@@ -1,4 +1,4 @@
-// Next.js Middleware — auth gate for protected routes.
+// Next.js Proxy — optimistic auth gate for protected routes.
 //
 // When JWT_SECRET is not configured (demo mode), middleware is a no-op
 // and all routes pass through (preserving backward compatibility).
@@ -72,7 +72,7 @@ function readCookie(req: NextRequest, name: string): string | undefined {
   return cookie?.value;
 }
 
-export async function middleware(req: NextRequest) {
+export async function proxy(req: NextRequest) {
   const secret = getSecret();
   // Demo mode: skip auth
   if (!secret) return NextResponse.next();
