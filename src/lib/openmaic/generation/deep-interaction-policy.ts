@@ -111,18 +111,17 @@ export function suggestTeachingWidget(outline: SceneOutline): TeachingWidgetSugg
 }
 
 /**
- * Apply the opt-in explanation-practice cadence after the PBL routing contract
+ * Apply the default explanation-practice cadence after the PBL routing contract
  * has normalized phase, audience, and purpose metadata.
  */
-export function applyInteractiveModePolicy(
+export function applyDeepInteractionPolicy(
   outlines: ReadonlyArray<SceneOutline>,
-  enabled: boolean,
   source: OutlineSource = 'generated',
 ): SceneOutline[] {
   // Once the teacher has confirmed the outline, its resource types are the
-  // generation contract. Interactive mode may shape planning, but must never
+  // generation contract. Default deep interaction may shape planning, but must never
   // silently turn a confirmed PPT page into a different resource afterwards.
-  if (!enabled || source === 'confirmed') return [...outlines];
+  if (source === 'confirmed') return [...outlines];
 
   const result: SceneOutline[] = [];
   const usedIds = new Set(outlines.map((outline) => outline.id).filter(Boolean));

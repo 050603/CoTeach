@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { SceneOutline } from '@openmaic/lib/types/generation';
-import { applyInteractiveModePolicy, suggestTeachingWidget } from './interactive-mode-policy';
+import { applyDeepInteractionPolicy, suggestTeachingWidget } from './deep-interaction-policy';
 
 function outline(overrides: Partial<SceneOutline> = {}): SceneOutline {
   return {
@@ -22,13 +22,7 @@ function outline(overrides: Partial<SceneOutline> = {}): SceneOutline {
   };
 }
 
-describe('interactive mode outline policy', () => {
-  it('is a strict opt-in and leaves default-mode outlines unchanged', () => {
-    const outlines = [outline()];
-
-    expect(applyInteractiveModePolicy(outlines, false)).toEqual(outlines);
-  });
-
+describe('deep interaction outline policy', () => {
   it('treats teacher-confirmed PPT, quiz, and interactive types as immutable', () => {
     const confirmed = [
       outline({ id: 'confirmed-ppt' }),
@@ -42,14 +36,14 @@ describe('interactive mode outline policy', () => {
       }),
     ];
 
-    expect(applyInteractiveModePolicy(confirmed, true, 'confirmed')).toEqual(confirmed);
+    expect(applyDeepInteractionPolicy(confirmed, 'confirmed')).toEqual(confirmed);
   });
 
   it('adds a related interaction after one explanation and before the final quiz', () => {
     const explanation = outline();
     const quiz = outline({ id: 'quiz', type: 'quiz', title: 'Comprehensive check' });
 
-    const result = applyInteractiveModePolicy([explanation, quiz], true);
+    const result = applyDeepInteractionPolicy([explanation, quiz]);
 
     expect(result.map((item) => item.type)).toEqual(['slide', 'interactive', 'quiz']);
     expect(result[1]).toMatchObject({
@@ -71,7 +65,7 @@ describe('interactive mode outline policy', () => {
       outline({ id: 's4', title: 'Concept D', knowledgePointIds: ['d'] }),
     ];
 
-    const result = applyInteractiveModePolicy(slides, true);
+    const result = applyDeepInteractionPolicy(slides);
 
     expect(result.map((item) => item.type)).toEqual([
       'slide', 'slide', 'interactive', 'slide', 'slide', 'interactive',
@@ -91,9 +85,9 @@ describe('interactive mode outline policy', () => {
     });
     const sequence = [outline({ id: 'explain' }), existing];
 
-    expect(applyInteractiveModePolicy(sequence, true)).toHaveLength(2);
-    expect(applyInteractiveModePolicy(applyInteractiveModePolicy(sequence, true), true))
-      .toEqual(applyInteractiveModePolicy(sequence, true));
+    expect(applyDeepInteractionPolicy(sequence)).toHaveLength(2);
+    expect(applyDeepInteractionPolicy(applyDeepInteractionPolicy(sequence)))
+      .toEqual(applyDeepInteractionPolicy(sequence));
   });
 
   it('never changes teacher resources outside student AI learning', () => {
@@ -110,7 +104,7 @@ describe('interactive mode outline policy', () => {
       generationPurpose: 'facilitation-scaffold',
     });
 
-    expect(applyInteractiveModePolicy([launch, make], true)).toEqual([launch, make]);
+    expect(applyDeepInteractionPolicy([launch, make])).toEqual([launch, make]);
   });
 
   it('supports generic non-PBL course outlines that have no stage metadata', () => {
@@ -121,7 +115,7 @@ describe('interactive mode outline policy', () => {
       parentActivityId: undefined,
     });
 
-    expect(applyInteractiveModePolicy([generic], true).map((item) => item.type))
+    expect(applyDeepInteractionPolicy([generic]).map((item) => item.type))
       .toEqual(['slide', 'interactive']);
   });
 
