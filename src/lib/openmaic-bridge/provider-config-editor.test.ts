@@ -5,7 +5,7 @@ vi.mock('@/lib/db/client', () => {
   const tx = { providerCredential: { findFirst: mocks.first, create: mocks.create, update: mocks.update, findMany: mocks.list, deleteMany: mocks.remove }, $queryRaw: mocks.lock };
   return { isProviderDatabaseConfigured: () => true, providerPrisma: { ...tx, $transaction: async (fn: (value: typeof tx) => unknown) => fn(tx) } };
 });
-vi.mock('@openmaic/lib/server/provider-config', () => ({ clearServerProviderConfigCache: vi.fn(), initializeServerProviderConfig: mocks.reload }));
+vi.mock('@openmaic/lib/server/provider-config', () => ({ clearServerProviderConfigCache: vi.fn(), refreshServerProviderConfigAfterWrite: mocks.reload }));
 import { saveProviderEntry, getProviderEntry, listProviders, deleteProviderEntry } from './provider-config-editor';
 import { decodeProviderSecret, encodeProviderSecret } from '@/lib/security/provider-secret';
 beforeEach(() => { vi.clearAllMocks(); mocks.first.mockResolvedValue(null); });

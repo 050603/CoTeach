@@ -2,7 +2,9 @@ import { prisma } from "./client";
 
 const MAX_PENDING_READS = 512;
 const MAX_JOIN_AGE_MS = 2_000;
-const pending = new Map<string, Promise<unknown>>();
+declare global { var __openPblStudentCourseReads: Map<string, Promise<unknown>> | undefined; }
+// Route bundles share the same in-flight work as well as the same Prisma client.
+const pending = globalThis.__openPblStudentCourseReads ??= new Map<string, Promise<unknown>>();
 
 /** Coalesce only identical, currently running public-data queries on the default
  * student's read connection. Never reuse a settled value, an authorization

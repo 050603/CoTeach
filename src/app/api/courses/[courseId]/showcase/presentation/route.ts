@@ -9,7 +9,9 @@ import {
   ShowcasePresentationError,
 } from "@/lib/showcase/presentation-service";
 import type { ShowcaseAction } from "@/lib/showcase/types";
+import { withHttpMetrics } from "@/lib/observability/http";
 import { canAccessLegacyCourse } from "@/lib/platform/access";
+import { withReadApiBoundary, readApiOptionsFor, readApiMethodNotAllowed } from "@/lib/auth/read-api-boundary";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -49,7 +51,7 @@ const ActionSchema = z.discriminatedUnion("action", [
   }).strict(),
 ]);
 
-export async function GET(
+async function getMeasured(
   request: Request,
   context: { params: Promise<{ courseId: string }> },
 ) {
@@ -66,8 +68,9 @@ export async function GET(
     return showcaseError(error);
   }
 }
+export const GET = withReadApiBoundary(withHttpMetrics("GET", "/api/courses/:courseId/showcase/presentation", getMeasured, { operation: "read" }));
 
-export async function POST(
+async function postMeasured(
   request: Request,
   context: { params: Promise<{ courseId: string }> },
 ) {
@@ -102,6 +105,11 @@ export async function POST(
     return showcaseError(error);
   }
 }
+export const POST = withReadApiBoundary(postMeasured);
+export const OPTIONS = readApiOptionsFor(["GET", "POST"]);
+export const PUT = readApiMethodNotAllowed;
+export const PATCH = readApiMethodNotAllowed;
+export const DELETE = readApiMethodNotAllowed;
 
 function showcaseError(error: unknown): Response {
   if (error instanceof ShowcasePresentationError) {

@@ -5,7 +5,7 @@ import type { AiInteractionEvent } from "@/lib/session/types";
 const mocks = vi.hoisted(() => ({
   loadAiEvents: vi.fn(),
 }));
-vi.mock("@/lib/ai-collaboration/audit-store", () => ({ loadCourseAiInteractionEvents: mocks.loadAiEvents }));
+vi.mock("@/lib/ai-collaboration/audit-read", () => ({ loadCourseAiInteractionEvents: mocks.loadAiEvents }));
 vi.mock("@/lib/companion/server-store", () => ({ loadCompanionState: vi.fn(async () => ({})) }));
 vi.mock("@/lib/showcase/state", () => ({ loadShowcaseState: vi.fn(async () => ({})) }));
 vi.mock("@/lib/project-practice/versions", () => ({ listProjectDocumentVersions: vi.fn(async () => []) }));

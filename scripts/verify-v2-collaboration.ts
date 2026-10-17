@@ -4,6 +4,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { Prisma } from "@prisma/client";
 import type { AuthClaims } from "../src/lib/auth/session";
 import type { CompanionTask, CompanionConfirmation, CompanionProcessRecord } from "../src/lib/session/types";
 
@@ -23,6 +24,7 @@ async function main() {
     process.env.JWT_SECRET = randomUUID() + randomUUID();
     delete process.env.REDIS_URL;
     const companion = await import("../src/lib/companion/server-store");
+    const { PlatformError } = await import("../src/lib/platform/repository");
     const audit = await import("../src/lib/ai-collaboration/audit-store");
     const { authorizeLegacyAiScope } = await import("../src/lib/ai-collaboration/legacy-scope");
     const { readAiCollaboration } = await import("../src/lib/platform/ai-collaboration");
@@ -48,17 +50,67 @@ async function main() {
     assert.equal((await authorizeLegacyAiScope(claims, instance.id, alice.id)).participation?.id, participation.id);
     await assert.rejects(() => authorizeLegacyAiScope(otherClaims, instance.id, alice.id), (error: { code: string }) => error.code === "STUDENT_SCOPE_MISMATCH");
 
-    const message = companion.companionMessage({ role: "student", content: "Verification research question", visibility: "student-and-teacher", conversationId: "verification-logical" });
-    const privateMessage = companion.companionMessage({ role: "system-trigger", content: "Teacher-only verification note", visibility: "teacher-only", conversationId: "verification-logical" });
+    // Deliberately insert equal-time IDs out of order; the existing read must
+    // return every message in createdAt/id order, including private evidence.
+    const readPrefix = `companion-read-${randomUUID()}`; const messageAt = new Date().toISOString();
+    const message = { ...companion.companionMessage({ role: "student", content: "Verification research question", visibility: "student-and-teacher", conversationId: "verification-logical", createdAt: messageAt }), id: `${readPrefix}-b` };
+    const privateMessage = { ...companion.companionMessage({ role: "system-trigger", content: "Teacher-only verification note", visibility: "teacher-only", conversationId: "verification-logical", createdAt: messageAt }), id: `${readPrefix}-a` };
     await Promise.all(Array.from({ length: 3 }, () => companion.appendCompanionMessages({ courseId: instance.id, studentId: alice.id, stageKey: "make", messages: [message, privateMessage] })));
     const thread = await companion.getCompanionThread(instance.id, alice.id, "make");
     assert.equal(thread?.messages.length, 2);
+    assert.ok(thread);
+    assert.deepEqual(thread.messages.map(row => row.id), [privateMessage.id, message.id]);
+    assert.equal(thread.messages[0].visibility, "teacher-only");
+    assert.deepEqual(thread.messages.map(row => row.content), [privateMessage.content, message.content]);
     assert.equal(await prisma.aiMessage.count({ where: { conversationId: thread!.id } }), 2);
     assert.equal(await prisma.aiInteractionEvent.count({ where: { conversationId: thread!.id, researchKey: enrollment.researchKey } }), 2);
     assert.equal(await companion.softDeleteCompanionMessage({ courseId: instance.id, studentId: alice.id, stageKey: "make", messageId: message.id, conversationId: "verification-logical" }), true);
     assert.equal((await prisma.aiMessage.findUniqueOrThrow({ where: { id: message.id } })).content, message.content);
     assert.equal((await readAiCollaboration(claims, participation.id)).conversations.find(row => row.id === thread!.id)?.messages.length, 0);
+    const retained = await companion.getCompanionThread(instance.id, alice.id, "make");
+    assert.equal(retained?.messages.length, 2);
+    assert.ok(retained);
+    assert.ok(retained.messages.find(row => row.id === message.id)?.hiddenFromStudentAt);
+    assert.equal(retained.messages.find(row => row.id === message.id)?.content, message.content);
     console.log("PASS real V2 companion append concurrency, message deduplication, research linkage and hidden-message visibility");
+
+    const scopeRejected = (operation: () => Promise<unknown>) => assert.rejects(operation, (error: unknown) =>
+      error instanceof PlatformError && error.code === "STUDENT_SCOPE_MISMATCH" && error.status === 403
+      && error.message === "协作记录不属于该课堂");
+    assert.equal(await companion.getCompanionThread(instance.id, bob.id, "make"), undefined);
+    await scopeRejected(() => companion.getCompanionThread(randomUUID(), alice.id, "make"));
+    await scopeRejected(() => companion.getCompanionThread(instance.id, randomUUID(), "make"));
+    // This disposable malformed participation has no messages/facts. Change
+    // only its relationship, proving each read checks the live offering chain.
+    const misplacedStudent = await user("collaboration-read-misplaced");
+    const foreignOffering = await prisma.courseOffering.create({ data: { name: "Read scope mismatch fixture" } });
+    const misplacedEnrollment = await prisma.enrollment.create({ data: { userId: misplacedStudent.id, offeringId: foreignOffering.id } });
+    const misplaced = await prisma.classroomParticipation.create({ data: { instanceId: instance.id, enrollmentId: misplacedEnrollment.id } });
+    try {
+      await scopeRejected(() => companion.getCompanionThread(instance.id, misplacedStudent.id, "make"));
+      await prisma.enrollment.update({ where: { id: misplacedEnrollment.id }, data: { offeringId: offering.id } });
+      assert.equal(await companion.getCompanionThread(instance.id, misplacedStudent.id, "make"), undefined);
+      await prisma.enrollment.update({ where: { id: misplacedEnrollment.id }, data: { offeringId: foreignOffering.id } });
+      await scopeRejected(() => companion.getCompanionThread(instance.id, misplacedStudent.id, "make"));
+    } finally {
+      await prisma.classroomParticipation.delete({ where: { id: misplaced.id } });
+      await prisma.enrollment.delete({ where: { id: misplacedEnrollment.id } });
+      await prisma.user.delete({ where: { id: misplacedStudent.id } });
+      await prisma.courseOffering.delete({ where: { id: foreignOffering.id } });
+    }
+    // Keep the pre-existing read semantics: completed/archived state is not a
+    // write authorization and must not remove a teacher's historical messages.
+    await prisma.enrollment.update({ where: { id: enrollment.id }, data: { status: "COMPLETED" } });
+    await prisma.classroomInstance.update({ where: { id: instance.id }, data: { status: "FINISHED" } });
+    await prisma.courseOffering.update({ where: { id: offering.id }, data: { status: "ARCHIVED" } });
+    try {
+      assert.deepEqual(await companion.getCompanionThread(instance.id, alice.id, "make"), retained);
+    } finally {
+      await prisma.enrollment.update({ where: { id: enrollment.id }, data: { status: enrollment.status } });
+      await prisma.classroomInstance.update({ where: { id: instance.id }, data: { status: instance.status } });
+      await prisma.courseOffering.update({ where: { id: offering.id }, data: { status: offering.status } });
+    }
+    console.log("PASS real joined companion read ownership, missing/empty scope, offering changes, equal-time history order and completed/archived reads");
 
     const now = new Date().toISOString();
     const task: CompanionTask = { id: randomUUID(), courseId: instance.id, studentId: alice.id, stageKey: "make", kind: "formal-action", title: "Verify proposal", request: "Save a verification proposal", status: "waiting-confirmation", createdAt: now, updatedAt: now };
@@ -77,6 +129,97 @@ async function main() {
     assert.equal(await prisma.aiSupportRecord.count({ where: { participationId: participation.id, type: "COMPANION_PROCESS" } }), 1);
     assert.equal(await prisma.domainEvent.count({ where: { participationId: participation.id, researchKey: enrollment.researchKey } }), 5);
     console.log("PASS real V2 companion task, confirmation and process-record round trips with durable domain facts");
+
+    // Exercise the actual PostgreSQL JSON-string predicate, including the
+    // empty-string historical stage. No task input/history is deleted to make
+    // the smaller companion projection possible.
+    const legacyInput = { request: "Retained historical task request", legacy: {
+      stageKey: "", title: "Historical task with empty stage", companionId: "historical-member", evidenceIds: ["historical-evidence"],
+    } };
+    const legacyReadTask = await prisma.aiTask.create({ data: { conversationId: thread.id, offeringId: offering.id,
+      createdById: alice.id, taskType: "formal-action", status: "SAVED", input: legacyInput,
+      output: { result: "Retained historical task result" }, error: "Retained historical diagnostic" } });
+    const beforeSnapshotTask = await companion.loadCompanionState(instance.id);
+    const beforeStudentSnapshotTask = await companion.loadCompanionState(instance.id, prisma, alice.id);
+    const reviewInput = { requestId: "read-projection-snapshot-fixture", reviewSnapshot: {
+      version: 1, course: { id: instance.id, stages: [{ key: "make", content: "Retained course material. ".repeat(4096) }] },
+      documentHtml: `<p>${"Retained original document evidence. ".repeat(8192)}</p>`,
+    } };
+    // Completed, not placed in the worker queue: this fixture cannot execute a
+    // model request. Its large immutable input must remain available by task ID.
+    const snapshotTask = await prisma.aiTask.create({ data: { conversationId: thread.id, offeringId: offering.id,
+      createdById: alice.id, taskType: "DOCUMENT_COLLABORATION", status: "COMPLETED", input: reviewInput } });
+    const afterSnapshotTask = await companion.loadCompanionState(instance.id);
+    assert.deepEqual(afterSnapshotTask, beforeSnapshotTask);
+    assert.deepEqual(await companion.loadCompanionState(instance.id, prisma, alice.id), beforeStudentSnapshotTask);
+    assert.deepEqual(afterSnapshotTask.companionTasks?.find(row => row.id === legacyReadTask.id), {
+      ...legacyInput.legacy, id: legacyReadTask.id, courseId: instance.id, studentId: alice.id, kind: "formal-action", status: "saved",
+      request: legacyInput.request, result: "Retained historical task result", error: "Retained historical diagnostic",
+      createdAt: legacyReadTask.createdAt.toISOString(), updatedAt: legacyReadTask.updatedAt.toISOString(),
+    });
+    assert.ok(!afterSnapshotTask.companionTasks?.some(row => row.id === snapshotTask.id));
+    const persistedSnapshot = await prisma.aiTask.findUniqueOrThrow({ where: { id: snapshotTask.id }, select: { input: true } });
+    assert.deepEqual(persistedSnapshot.input, reviewInput);
+    assert.ok(JSON.stringify(persistedSnapshot.input).length > 128 * 1024);
+    assert.deepEqual((await prisma.aiTask.findUniqueOrThrow({ where: { id: legacyReadTask.id }, select: { input: true } })).input, legacyInput);
+    console.log("PASS actual companion task string/empty-stage filter, teacher/student projection equality and durable large review snapshot retention");
+
+    // Keep the prompt projection equal to the full live student projection
+    // while leaving unrelated large workspace evidence in its original row.
+    const { loadDocumentCourseContext } = await import("../src/lib/ai-collaboration/document-course-context");
+    const { loadInstanceCourse } = await import("../src/lib/db/v2-course-projection");
+    const { buildAuthoritativeCourseContext } = await import("../src/lib/ai-collaboration/document-policy");
+    const contextTemplate = await prisma.classroomTemplate.create({ data: { ownerId: teacher.id, title: "Context read parity" } });
+    const contextSnapshot = (point: string) => ({ schemaVersion: 2, kind: "pbl-course", design: {
+      name: "Published context design", stages: [{ key: "proposal", label: "方案" }, { key: "make", label: "制作" }],
+      pblConfig: { makeArtifactMode: "document" }, content: { knowledgePoints: [{ id: "context-point", name: point }] },
+    } });
+    const contextVersion = await prisma.classroomTemplateVersion.create({ data: { templateId: contextTemplate.id, version: 1,
+      status: "PUBLISHED", snapshot: contextSnapshot("Published context concept") } });
+    const contextInstance = await prisma.classroomInstance.create({ data: { activityId: activity.id, runNo: 2, templateVersionId: contextVersion.id,
+      status: "TEACHING", runtimeConfig: { version: 7, currentStageIndex: 1, makeArtifactMode: "document" } } });
+    const contextParticipation = await prisma.classroomParticipation.create({ data: { instanceId: contextInstance.id, enrollmentId: enrollment.id } });
+    const contextPeer = await prisma.classroomParticipation.create({ data: { instanceId: contextInstance.id, enrollmentId: otherEnrollment.id } });
+    const contextWorkspace = await prisma.studentProjectWorkspace.create({ data: { participationId: contextParticipation.id } });
+    await prisma.studentProjectWorkspace.create({ data: { participationId: contextPeer.id, projectState: { aiLearningProgress: { foreign: "retained peer progress" } } } });
+    const largeDraft = "Retained private workspace draft. ".repeat(8192);
+    const progress = { knowledgeLectureAttempts: [{ questions: [{ correct: false, knowledgePointIds: ["context-point"],
+      prompt: "Context method", feedback: "Retain the full original progress" }] }], extension: { preserved: ["all", "nested", "fields"] } };
+    const workspaceCases: Array<{ stored: Prisma.InputJsonValue | typeof Prisma.JsonNull; progress?: unknown }> = [
+      { stored: Prisma.JsonNull }, { stored: "scalar" }, { stored: [] }, { stored: { unrelatedDraft: largeDraft } },
+      { stored: { aiLearningProgress: null } }, { stored: { aiLearningProgress: false } },
+      { stored: { aiLearningProgress: 7 }, progress: 7 }, { stored: { aiLearningProgress: [] }, progress: [] },
+      { stored: { aiLearningProgress: progress, unrelatedDraft: largeDraft }, progress },
+    ];
+    const contextFields = ["id", "name", "grade", "stages", "pblConfig", "content", "students", "groups", "feedback", "learningEvidence",
+      "teacherAgentDirectives", "aiLearningProgress", "status", "currentStageIndex", "version", "createdAt", "updatedAt"] as const;
+    for (const entry of workspaceCases) {
+      await prisma.studentProjectWorkspace.update({ where: { id: contextWorkspace.id }, data: { projectState: entry.stored } });
+      const full = await loadInstanceCourse(contextInstance.id, prisma, { studentId: alice.id });
+      const narrow = await loadDocumentCourseContext(contextInstance.id, alice.id);
+      assert.ok(full && narrow);
+      for (const key of contextFields) assert.deepEqual(narrow[key], full[key], `Document context field changed: ${key}`);
+      assert.deepEqual(narrow.aiLearningProgress, entry.progress ? { [alice.id]: entry.progress } : {});
+      assert.equal(buildAuthoritativeCourseContext(narrow, alice.id, "make"), buildAuthoritativeCourseContext(full, alice.id, "make"));
+    }
+    const originalWorkspace = await prisma.studentProjectWorkspace.findUniqueOrThrow({ where: { id: contextWorkspace.id } });
+    assert.deepEqual(originalWorkspace.projectState, { aiLearningProgress: progress, unrelatedDraft: largeDraft });
+    assert.ok(JSON.stringify(originalWorkspace.projectState).length > 128 * 1024);
+    const firstContext = (await loadDocumentCourseContext(contextInstance.id, alice.id))!;
+    firstContext.content.knowledgePoints[0].name = "Caller-local mutation";
+    assert.equal((await loadDocumentCourseContext(contextInstance.id, alice.id))?.content.knowledgePoints[0].name, "Published context concept");
+    const draftContextVersion = await prisma.classroomTemplateVersion.create({ data: { templateId: contextTemplate.id, version: 2,
+      status: "DRAFT", snapshot: contextSnapshot("Draft context one") } });
+    await prisma.classroomInstance.update({ where: { id: contextInstance.id }, data: { templateVersionId: draftContextVersion.id } });
+    assert.equal((await loadDocumentCourseContext(contextInstance.id, alice.id))?.content.knowledgePoints[0].name, "Draft context one");
+    await prisma.classroomTemplateVersion.update({ where: { id: draftContextVersion.id }, data: { snapshot: contextSnapshot("Draft context two") } });
+    assert.equal((await loadDocumentCourseContext(contextInstance.id, alice.id))?.content.knowledgePoints[0].name, "Draft context two");
+    await prisma.$transaction(async tx => {
+      assert.equal((await loadDocumentCourseContext(contextInstance.id, alice.id, tx))?.content.knowledgePoints[0].name, "Draft context two");
+      await tx.classroomTemplateVersion.update({ where: { id: draftContextVersion.id }, data: { snapshot: contextSnapshot("Uncommitted draft context") } });
+      assert.equal((await loadDocumentCourseContext(contextInstance.id, alice.id, tx))?.content.knowledgePoints[0].name, "Uncommitted draft context");
+    });
+    console.log("PASS actual document prompt/full-projection parity, complete progress JSON types, durable large draft, immutable published isolation and fresh draft/transaction reads");
 
     const auditInput = { courseId: instance.id, studentId: alice.id, stageKey: "make", conversationId: "verification-logical", source: "sidebar" as const, eventType: "decision" as const, actorRole: "student" as const, content: "Verification confirmed", requestId: "verification-audit-request" };
     await Promise.all([audit.appendAiInteractionEvents([auditInput]), audit.appendAiInteractionEvents([auditInput])]);
@@ -147,8 +290,8 @@ async function main() {
     console.log("PASS real AI/domain research export pagination, complete category coverage and opt-in content whitelist");
 
     const { projectGroupStorageId, resolveProjectGroupId } = await import("../src/lib/platform/group-identity");
-    const { createShowcaseStore } = await import("../src/lib/showcase/persistence");
-    const { executeShowcaseAction } = await import("../src/lib/showcase/presentation-service");
+    const { createShowcaseStore, showcaseStore } = await import("../src/lib/showcase/persistence");
+    const { executeShowcaseAction, getShowcaseData } = await import("../src/lib/showcase/presentation-service");
     const { POST: uploadArtifact } = await import("../src/app/api/courses/[courseId]/showcase/artifacts/pdf/route");
     const secondOffering = await prisma.courseOffering.create({ data: { name: "Second collaboration class", status: "OPEN", teachers: { create: { userId: teacher.id } } } });
     const secondEnrollment = await prisma.enrollment.create({ data: { offeringId: secondOffering.id, userId: alice.id } });
@@ -174,18 +317,123 @@ async function main() {
       const documentVersion = scope.instance.id === instance.id ? version : await prisma.artifactVersion.create({ data: { artifact: { create: { participationId: scope.participation.id, groupId, title: "Second document", type: "DOCUMENT_ARCHIVE", status: "SUBMITTED" } }, sequence: 1, sourceHtml: "<p>Second class evidence</p>", status: "SUBMITTED", submittedAt: new Date() } });
       await prisma.classroomInstance.update({ where: { id: scope.instance.id }, data: { runtimeConfig: { version: 1, currentStageIndex: 3 } } });
       await executeShowcaseAction(scope.instance.id, { action: "assign", groupId: alias, studentId: alice.id }, teacherClaims);
-      if (scope.instance.id === secondInstance.id) await assert.rejects(() => executeShowcaseAction(scope.instance.id, { action: "request", artifactKind: "document", artifactVersionId: version.id, displayMode: "continuous" }, claims), (error: { code: string }) => error.code === "ARTIFACT_NOT_LATEST");
-      const requested = await executeShowcaseAction(scope.instance.id, { action: "request", artifactKind: "document", artifactVersionId: documentVersion.id, displayMode: "continuous", requestId: randomUUID() }, claims);
+      if (scope.instance.id === secondInstance.id) await assert.rejects(() => executeShowcaseAction(scope.instance.id, { action: "start", studentId: alice.id, artifactKind: "document", artifactVersionId: version.id, displayMode: "continuous" }, teacherClaims), (error: { code: string }) => error.code === "ARTIFACT_NOT_LATEST");
+      await assert.rejects(() => executeShowcaseAction(scope.instance.id, { action: "start", studentId: alice.id, artifactKind: "document", artifactVersionId: documentVersion.id, displayMode: "continuous" }, claims), (error: { code: string }) => error.code === "FORBIDDEN");
+      const requested = await executeShowcaseAction(scope.instance.id, { action: "start", studentId: alice.id, artifactKind: "document", artifactVersionId: documentVersion.id, displayMode: "continuous" }, teacherClaims);
       assert.ok("id" in requested); assert.ok("groupId" in requested && requested.groupId === alias);
       const storedPresentation = await prisma.showcasePresentation.findUniqueOrThrow({ where: { id: requested.id } });
       assert.equal(storedPresentation.groupId, groupId); assert.equal(storedPresentation.artifactVersionId, documentVersion.id);
-      await executeShowcaseAction(scope.instance.id, { action: "review", presentationId: requested.id, decision: "approve" }, teacherClaims);
-      await executeShowcaseAction(scope.instance.id, { action: "end", presentationId: requested.id }, claims);
+      assert.equal(storedPresentation.status.toLowerCase(), "active");
+      assert.equal((storedPresentation.content as { reviewedBy?: string }).reviewedBy, teacher.id);
+      await assert.rejects(() => executeShowcaseAction(scope.instance.id, { action: "end", presentationId: requested.id }, claims), (error: { code: string }) => error.code === "FORBIDDEN");
+      await executeShowcaseAction(scope.instance.id, { action: "end", presentationId: requested.id }, teacherClaims);
       await executeShowcaseAction(scope.instance.id, { action: "finish-evaluation", presentationId: requested.id }, teacherClaims);
     }
     assert.notEqual(projectGroupStorageId(offering.id, alias), projectGroupStorageId(secondOffering.id, alias));
     assert.equal(await resolveProjectGroupId(prisma, secondOffering.id, projectGroupStorageId(offering.id, alias)), null);
     console.log("PASS same student in two offerings: personal group aliases, uploaded artifact FKs and full document showcase lifecycle");
+
+    // Compare complete responses with the previous broad database reads, not
+    // only a list of selected keys. The reference still executes real SQL in
+    // this marked disposable database and retains every historical row.
+    const { createPblTemplateCourse, decodePblTemplate } = await import("../src/lib/platform/pbl-template");
+    const showcaseObject = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+    const previousCourseRead = async (query: { where?: Record<string, unknown> }) => {
+      const row = await prisma.classroomInstance.findUnique({ where: { id: String(query.where?.id ?? "") }, include: { templateVersion: true } });
+      if (!row) return null;
+      const config = showcaseObject(row.runtimeConfig);
+      const design = createPblTemplateCourse(row.id, decodePblTemplate(row.templateVersion.snapshot) ?? {});
+      return { ...design, ...config, id: row.id, status: row.status.toLowerCase(), currentStageIndex: Number(config.currentStageIndex ?? 0),
+        version: Number(config.version ?? 1), name: design.name, stages: config.stages ?? design.stages, uiState: config.uiState ?? design.uiState ?? {},
+        presentingGroupId: typeof config.presentingGroupId === "string" ? config.presentingGroupId : null,
+        presentingStudentId: typeof config.presentingStudentId === "string" ? config.presentingStudentId : null };
+    };
+    const previousReadDb = {
+      artifactVersion: { findMany: (query: Prisma.ArtifactVersionFindManyArgs) => prisma.artifactVersion.findMany({ where: query.where,
+        include: { artifact: { include: { participation: { include: { enrollment: true } } } }, fileAsset: { select: { mimeType: true } } } }) },
+      showcasePresentation: { findMany: (query: Prisma.ShowcasePresentationFindManyArgs) => prisma.showcasePresentation.findMany({ where: query.where,
+        include: { participation: { include: { enrollment: true } } } }) },
+    };
+    const previousStore = createShowcaseStore(previousReadDb as unknown as Prisma.TransactionClient);
+    const originalReads = { loadCourse: showcaseStore.loadCourse, listFiles: showcaseStore.listFiles, listPresentations: showcaseStore.listPresentations, listDocuments: showcaseStore.listDocuments };
+    const withPreviousReads = async <T>(read: () => Promise<T>, exportBodies = false) => {
+      Object.assign(showcaseStore, { loadCourse: previousCourseRead, listFiles: previousStore.listFiles, listPresentations: previousStore.listPresentations,
+        ...(exportBodies ? { listDocuments: (query: Parameters<typeof store.listDocuments>[0]) => store.listDocuments({ ...query, select: { ...query.select, sourceHtml: true } }) } : {}) });
+      try { return await read(); }
+      finally { Object.assign(showcaseStore, originalReads); }
+    };
+    const historyAt = new Date("2026-01-01T00:00:00Z");
+    const privateHtml = "<p>Preserved historical document evidence.</p>".repeat(4096);
+    const nextDocument = await prisma.artifactVersion.create({ data: { artifactId: version.artifactId, sequence: 2, sourceHtml: privateHtml,
+      status: "SUBMITTED", submittedAt: new Date((version.submittedAt?.getTime() ?? Date.now()) + 1) } });
+    const cancelled = await prisma.showcasePresentation.create({ data: { artifactId: version.artifactId, artifactVersionId: version.id,
+      participationId: participation.id, groupId: projectGroupStorageId(offering.id, alias), status: "CANCELLED", createdAt: historyAt, updatedAt: historyAt,
+      content: { artifactKind: "document", artifactTitle: "Retained cancelled history", revision: 1, evaluationNote: "Private teacher evidence" } } });
+    await prisma.classroomParticipation.update({ where: { id: participation.id }, data: { stageProgress: { research: "Unneeded showcase relation data. ".repeat(4096) } } });
+    const filesBefore = await previousStore.listFiles({ where: { courseId: instance.id }, orderBy: { sequence: "desc" } });
+    assert.deepEqual(await store.listFiles({ where: { courseId: instance.id }, orderBy: { sequence: "desc" } }), filesBefore);
+    const presentationsBefore = await previousStore.listPresentations({ where: { courseId: instance.id }, orderBy: { updatedAt: "desc" } });
+    assert.deepEqual(await store.listPresentations({ where: { courseId: instance.id }, orderBy: { updatedAt: "desc" } }), presentationsBefore);
+    assert.ok(presentationsBefore.some(row => row.id === cancelled.id), "Full adapter history must retain cancelled records");
+    const gateSelect = { id: true, status: true, currentStageIndex: true, stages: true, presentingGroupId: true, presentingStudentId: true, uiState: true, content: true } as const;
+    const fullPrevious = await previousCourseRead({ where: { id: instance.id } });
+    assert.ok(fullPrevious);
+    assert.deepEqual(await store.loadCourse({ where: { id: instance.id }, select: gateSelect }),
+      Object.fromEntries(Object.keys(gateSelect).map(key => [key, fullPrevious[key as keyof typeof fullPrevious]])));
+    for (const actor of [teacherClaims, claims, otherClaims]) {
+      assert.deepEqual(await getShowcaseData(instance.id, actor), await withPreviousReads(() => getShowcaseData(instance.id, actor)));
+    }
+    const studentShowcase = await getShowcaseData(instance.id, otherClaims);
+    assert.ok(!JSON.stringify(studentShowcase).includes("Private teacher evidence"));
+    assert.ok(!JSON.stringify(studentShowcase).includes(privateHtml));
+    assert.equal((await prisma.artifactVersion.findUniqueOrThrow({ where: { id: nextDocument.id } })).sourceHtml, privateHtml);
+    assert.ok(JSON.stringify((await prisma.classroomParticipation.findUniqueOrThrow({ where: { id: participation.id } })).stageProgress).length > 64 * 1024);
+    // These reads use no design or permission cache: draft edits and an open
+    // transaction must be visible, including fields outside the read gate.
+    const contextGateSelect = { id: true, name: true, content: true, version: true } as const;
+    await prisma.classroomTemplateVersion.update({ where: { id: draftContextVersion.id }, data: { snapshot: contextSnapshot("Showcase draft one") } });
+    assert.equal((await store.loadCourse({ where: { id: contextInstance.id }, select: contextGateSelect }))?.content.knowledgePoints[0].name, "Showcase draft one");
+    await prisma.classroomTemplateVersion.update({ where: { id: draftContextVersion.id }, data: { snapshot: contextSnapshot("Showcase draft two") } });
+    assert.equal((await store.loadCourse({ where: { id: contextInstance.id }, select: contextGateSelect }))?.content.knowledgePoints[0].name, "Showcase draft two");
+    await prisma.$transaction(async tx => {
+      await tx.classroomTemplateVersion.update({ where: { id: draftContextVersion.id }, data: { snapshot: contextSnapshot("Showcase transaction draft") } });
+      assert.equal((await createShowcaseStore(tx).loadCourse({ where: { id: contextInstance.id }, select: contextGateSelect }))?.content.knowledgePoints[0].name, "Showcase transaction draft");
+    });
+    const { GET: readShowcaseArtifact } = await import("../src/app/api/courses/[courseId]/showcase/artifacts/[versionId]/route");
+    const { GET: exportShowcase } = await import("../src/app/api/courses/[courseId]/showcase/artifacts/export/route");
+    const { signTeacherToken } = await import("../src/lib/auth/session");
+    const teacherToken = await signTeacherToken({ teacherId: teacher.id, username: teacher.username, displayName: teacher.displayName, sessionVersion: teacher.sessionVersion });
+    const otherToken = await signStudentToken({ userId: bob.id, studentName: bob.displayName, sessionVersion: bob.sessionVersion });
+    const artifactRequest = (cookie: { cookieName: string; token: string }, courseId: string, artifactVersionId: string, role = "student") =>
+      new Request(`http://localhost/api/courses/${courseId}/showcase/artifacts/${artifactVersionId}`, { headers: { cookie: `${cookie.cookieName}=${cookie.token}`, "x-openpbl-role": role } });
+    const artifactParams = { params: Promise.resolve({ courseId: instance.id, versionId: nextDocument.id }) };
+    const actualDocument = await readShowcaseArtifact(artifactRequest(token, instance.id, nextDocument.id), artifactParams);
+    assert.equal(actualDocument.status, 200);
+    assert.equal((await actualDocument.json()).html, privateHtml, "Metadata narrowing must not alter the actual archived body");
+    assert.equal((await readShowcaseArtifact(artifactRequest(otherToken, instance.id, nextDocument.id), artifactParams)).status, 404);
+    assert.equal((await readShowcaseArtifact(artifactRequest(token, secondInstance.id, nextDocument.id), { params: Promise.resolve({ courseId: secondInstance.id, versionId: nextDocument.id }) })).status, 404);
+    const exportRequest = () => new Request(`http://localhost/api/courses/${instance.id}/showcase/artifacts/export`, { headers: { cookie: `${teacherToken.cookieName}=${teacherToken.token}`, "x-openpbl-role": "teacher" } });
+    const { default: JSZip } = await import("jszip");
+    const archiveEntries = async (response: Response) => {
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get("Cache-Control"), "private, no-store");
+      const zip = await JSZip.loadAsync(await response.arrayBuffer());
+      return Promise.all(Object.values(zip.files).filter(entry => !entry.dir).sort((a, b) => a.name.localeCompare(b.name)).map(async entry => [entry.name,
+        entry.name === "成果清单.txt" ? (await entry.async("string")).replace(/导出时间：[^\n]*/, "导出时间：[runtime]") : (await entry.async("nodebuffer")).toString("base64"),
+      ]));
+    };
+    const exportContext = { params: Promise.resolve({ courseId: instance.id }) };
+    assert.deepEqual(await archiveEntries(await exportShowcase(exportRequest(), exportContext)),
+      await archiveEntries(await withPreviousReads(() => exportShowcase(exportRequest(), exportContext), true)));
+    // The export route explicitly authenticates the teacher cookie. A student
+    // cookie is rejected at authentication, before its defensive role check.
+    assert.equal((await exportShowcase(artifactRequest(token, instance.id, nextDocument.id), exportContext)).status, 401);
+    await prisma.enrollment.update({ where: { id: enrollment.id }, data: { status: "WITHDRAWN" } });
+    try {
+      await assert.rejects(() => getShowcaseData(instance.id, claims), (error: { code: string; status: number }) => error.code === "FORBIDDEN" && error.status === 403);
+      assert.equal((await readShowcaseArtifact(artifactRequest(token, instance.id, nextDocument.id), artifactParams)).status, 403);
+    } finally { await prisma.enrollment.update({ where: { id: enrollment.id }, data: { status: "ACTIVE" } }); }
+    console.log("PASS real showcase broad/narrow full-response/ZIP equality, complete history, original artifact bytes, private evidence, draft/transaction freshness and immediate revocation");
 
     for (const operation of [() => prisma.user.delete({ where: { id: alice.id } }), () => prisma.classroomParticipation.delete({ where: { id: participation.id } }), () => prisma.aiConversation.delete({ where: { id: thread!.id } }), () => prisma.artifact.delete({ where: { id: version.artifactId } }), () => prisma.fileAsset.delete({ where: { id: result.docxUploadId } })]) {
       await assert.rejects(operation, (error: { code: string }) => error.code === "P2003");

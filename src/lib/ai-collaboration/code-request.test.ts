@@ -29,7 +29,8 @@ describe("code AI receipts", () => {
   });
   it("commits student-visible output, history and research audit together", async () => {
     const task = await beginCodeRequest(input);
-    const response = await task.finish!({ result: { message: "answer" } }, [], [{ courseId: "course", studentId: "student", stageKey: "make",
+    if (!('finish' in task)) throw new Error('Expected execution claim');
+    const response = await task.finish({ result: { message: "answer" } }, [], [{ courseId: "course", studentId: "student", stageKey: "make",
       source: "sidebar", eventType: "request", actorRole: "student", content: "help" }]);
     expect(await response.json()).toMatchObject({ status: "completed", artifactVersion: "artifact-hash" });
     expect(mocks.complete).toHaveBeenCalledWith(expect.objectContaining({ token: "lease", messages: [], auditEvents: [expect.objectContaining({ actor: "student", content: "help" })] }));
@@ -45,7 +46,8 @@ describe("code AI receipts", () => {
     mocks.prepare.mockResolvedValue(false);
     mocks.receipt.mockResolvedValue({ status: 202, body: { status: "processing" } });
     const task = await beginCodeRequest(input);
-    expect((await task.finish!({ result: "obsolete" }, [])).status).toBe(202);
+    if (!('finish' in task)) throw new Error('Expected execution claim');
+    expect((await task.finish({ result: "obsolete" }, [])).status).toBe(202);
     expect(mocks.complete).not.toHaveBeenCalled();
   });
   it("invalidates background reuse when prompts, model, language or operation change", async () => {

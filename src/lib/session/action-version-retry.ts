@@ -1,9 +1,12 @@
+import type { ClassroomSubmission } from "./types";
+
 export class SessionActionRequestError extends Error {
   constructor(
     readonly code: string,
     readonly status: number,
     readonly currentVersion?: number,
     message?: string,
+    readonly currentSubmission?: ClassroomSubmission,
   ) {
     super(message ?? code);
     this.name = "SessionActionRequestError";

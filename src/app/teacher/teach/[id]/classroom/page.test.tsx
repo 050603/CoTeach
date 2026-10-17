@@ -16,12 +16,13 @@ import { DEFAULT_STAGES } from "@/lib/session/types";
 const classroom = vi.hoisted(() => ({
   course: undefined as Course | undefined,
   flushSaves: vi.fn(), endTeaching: vi.fn(), retrySave: vi.fn(), replace: vi.fn(),
+  updateCourse: vi.fn(), setUiState: vi.fn(), initializeClassroomTiming: vi.fn(),
   saveState: "saved",
 }));
 vi.mock("next/navigation", () => ({ useParams: () => ({ id: "save-course" }), useRouter: () => ({ replace: classroom.replace }) }));
 vi.mock("@/lib/session/store", () => ({
   useCourse: () => classroom.course, useHydrated: () => true,
-  useSession: () => ({ user: { name: "测试教师" }, updateCourse: vi.fn(), endTeaching: classroom.endTeaching, flushSaves: classroom.flushSaves, retrySave: classroom.retrySave, saveState: classroom.saveState }),
+  useSession: () => ({ user: { name: "测试教师" }, updateCourse: classroom.updateCourse, setUiState: classroom.setUiState, initializeClassroomTiming: classroom.initializeClassroomTiming, endTeaching: classroom.endTeaching, flushSaves: classroom.flushSaves, retrySave: classroom.retrySave, saveState: classroom.saveState }),
 }));
 vi.mock("@/hooks/use-realtime-sync", () => ({ useRealtimeSync: vi.fn() }));
 vi.mock("@/hooks/use-course-presence", () => ({ useCoursePresence: () => ({ onlineStudentIds: new Set(), degraded: false }) }));
@@ -38,6 +39,9 @@ import TeachClassroomPage from "./page";
 describe("ending a classroom", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    classroom.updateCourse.mockReset();
+    classroom.setUiState.mockReset();
+    classroom.initializeClassroomTiming.mockReset().mockResolvedValue(true);
     classroom.saveState = "saved";
     classroom.course = {
       id: "save-course", name: "失败恢复课堂", status: "teaching", currentStageIndex: 0,
@@ -45,6 +49,15 @@ describe("ending a classroom", () => {
       uiState: { classroomTiming: { schemaVersion: 1, status: "paused", stages: [] } },
     } as unknown as Course;
     classroom.flushSaves.mockResolvedValue(true);
+  });
+
+  it("requests conditional initialization without inventing a client clock or replaying projection fields", () => {
+    classroom.course = { ...classroom.course!, stageVersion: 1, uiState: { projectionVersion: 1 } };
+    render(<TeachClassroomPage />);
+    expect(classroom.initializeClassroomTiming).toHaveBeenCalledExactlyOnceWith("save-course");
+    expect(classroom.updateCourse).not.toHaveBeenCalled();
+    expect(classroom.setUiState).not.toHaveBeenCalled();
+    expect(classroom.course.uiState).toEqual({ projectionVersion: 1 });
   });
 
   it("shows unsaved-data failures inside the confirmation and retries before ending", async () => {

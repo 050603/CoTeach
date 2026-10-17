@@ -9,6 +9,7 @@ import { getStagesForSystemMode } from "@/lib/system-mode";
 const mocks = vi.hoisted(() => ({
   course: undefined as Course | undefined,
   updateCourse: vi.fn(),
+  setUiState: vi.fn(),
   endTeaching: vi.fn(),
   flushSaves: vi.fn(),
   replace: vi.fn(),
@@ -18,7 +19,7 @@ vi.mock("next/navigation", () => ({ useParams: () => ({ id: "projection-course" 
 vi.mock("@/lib/session/store", () => ({
   useCourse: () => mocks.course,
   useHydrated: () => true,
-  useSession: () => ({ user: { name: "测试教师", role: "teacher" }, updateCourse: mocks.updateCourse, endTeaching: mocks.endTeaching, flushSaves: mocks.flushSaves, retrySave: vi.fn(), saveState: "saved" }),
+  useSession: () => ({ user: { name: "测试教师", role: "teacher" }, updateCourse: mocks.updateCourse, setUiState: mocks.setUiState, endTeaching: mocks.endTeaching, flushSaves: mocks.flushSaves, retrySave: vi.fn(), saveState: "saved" }),
 }));
 vi.mock("@/hooks/use-realtime-sync", () => ({ useRealtimeSync: vi.fn() }));
 vi.mock("@/hooks/use-course-presence", () => ({ useCoursePresence: () => ({ onlineStudentIds: new Set<string>(), degraded: false }) }));
@@ -201,13 +202,13 @@ describe("teacher full-screen classroom integration", () => {
     fireEvent.click(within(screen.getByRole("dialog", { name: "课堂工具" })).getByRole("button", { name: "课堂计时" }));
     const dialog = screen.getByRole("dialog", { name: "课堂计时" });
     fireEvent.click(within(dialog).getByRole("button", { name: "+2 分" }));
-    expect(mocks.updateCourse).toHaveBeenCalledOnce();
-    const firstPatch = mocks.updateCourse.mock.calls[0][1] as Partial<Course>;
+    expect(mocks.setUiState).toHaveBeenCalledOnce();
+    const firstPatch = mocks.setUiState.mock.calls[0][1] as NonNullable<Course["uiState"]>;
     const before = mocks.course!.uiState!.classroomTiming!;
-    const after = firstPatch.uiState!.classroomTiming!;
+    const after = firstPatch.classroomTiming!;
     expect(after.stages.find((stage) => stage.stageKey === "launch")!.adjustmentSec).toBe(before.stages.find((stage) => stage.stageKey === "launch")!.adjustmentSec + 120);
     fireEvent.click(within(dialog).getByRole("button", { name: /暂停/ }));
-    expect(mocks.updateCourse.mock.calls[1][1].uiState.classroomTiming.status).toBe("paused");
+    expect(mocks.setUiState.mock.calls[1][1].classroomTiming.status).toBe("paused");
     expect(screen.getByTestId("shell").dataset.immersive).toBe("true");
   });
 

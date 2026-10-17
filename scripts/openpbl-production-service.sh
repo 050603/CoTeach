@@ -63,7 +63,12 @@ apply_database_migrations() {
 
 run_app() {
   runtime_server=""
-  if [ ! -f "$PROJECT_ROOT/.next-build/standalone/server.js" ]; then
+  if [ "${OPENPBL_RUNTIME_BUILD_ID+x}" = x ]; then
+    # An explicit pin must never silently fall back to a different build. Keep
+    # this check before secrets/dependencies/migrations, then use the normal
+    # application environment and lifecycle below for the selected release.
+    runtime_server="$(/usr/bin/node "$PROJECT_ROOT/scripts/lib/production-runtime-release.mjs" "$PROJECT_ROOT" "$OPENPBL_RUNTIME_BUILD_ID")"
+  elif [ ! -f "$PROJECT_ROOT/.next-build/standalone/server.js" ]; then
     # A build may remove .next-build while the immutable release used by the
     # previous service is still valid. Keep serving that release until the new
     # build is complete, instead of entering an auto-restart failure loop.
@@ -125,8 +130,12 @@ run_app() {
 
   cd "$PROJECT_ROOT"
   export PORT="$APP_PORT"
+  export KEEP_ALIVE_TIMEOUT="${KEEP_ALIVE_TIMEOUT:-65000}"
   export HOSTNAME="${OPENPBL_HOSTNAME:-127.0.0.1}"
   if [ -n "$runtime_server" ]; then
+    # Prepared host releases embed .next-build. This direct path bypasses the
+    # normal launcher that sets NEXT_DIST_DIR for release-local runtime assets.
+    export NEXT_DIST_DIR=".next-build"
     exec /usr/bin/node "$runtime_server"
   fi
   exec /usr/bin/node scripts/run-next-production.mjs start

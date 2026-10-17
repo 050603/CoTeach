@@ -479,87 +479,127 @@ function clipboardResource(): ClassroomResource {
   return initial;
 }
 
-test('slide element keyboard copy, paste and cut preserve text editing and support undo', async ({ page, baseURL }) => {
-  test.setTimeout(60_000);
-  await page.setViewportSize({ width: 1440, height: 900 });
-  const fixture = await mockEditor(page, baseURL, clipboardResource());
-  const canvas = page.locator('.canvas');
-  const elements = canvas.locator('[data-slide-element-id]');
-  await expect(elements).toHaveCount(2);
-  await canvas.locator('#editable-element-clipboard-image .element-content').click();
-  await page.keyboard.press('ControlOrMeta+c');
-  await page.keyboard.press('ControlOrMeta+v');
-  await expect(elements).toHaveCount(3);
-  await page.getByRole('button', { name: '撤销', exact: true }).click();
-  await expect(elements).toHaveCount(2);
-  await page.getByRole('button', { name: '重做', exact: true }).click();
-  await expect(elements).toHaveCount(3);
-  const copy = elements.filter({ has: page.locator('.editable-element-image') }).last();
-  await copy.locator('.element-content').click();
-  await page.keyboard.press('ControlOrMeta+x');
-  await expect(elements).toHaveCount(2);
-  await page.keyboard.press('ControlOrMeta+v');
-  await expect(elements).toHaveCount(3);
+async function expectNativeClipboardSelection(text: Locator, selected: boolean) {
+  let previous = '';
+  let stablePolls = 0;
+  await expect.poll(async () => {
+    const snapshot = await text.evaluate((element) => {
+      const selection = window.getSelection();
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let lastText: Node | null = null;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        if (node.textContent) lastText = node;
+      }
+      return {
+        focused: document.activeElement === element,
+        text: element.textContent,
+        selectedText: selection?.toString() ?? '',
+        collapsed: selection?.isCollapsed ?? false,
+        inside: !!selection?.anchorNode && !!selection.focusNode
+          && element.contains(selection.anchorNode) && element.contains(selection.focusNode),
+        caretAtEnd: !!selection?.isCollapsed && !!lastText
+          && selection.focusNode === lastText && selection.focusOffset === lastText.textContent?.length,
+      };
+    });
+    const ready = snapshot.focused && snapshot.inside && snapshot.text === '保留文字复制粘贴'
+      && snapshot.selectedText === (selected ? '保留文字复制粘贴' : '')
+      && snapshot.collapsed === !selected && (selected || snapshot.caretAtEnd);
+    const signature = JSON.stringify(snapshot);
+    stablePolls = ready ? (signature === previous ? stablePolls + 1 : 1) : 0;
+    previous = signature;
+    return { ...snapshot, ready, stablePolls: Math.min(stablePolls, 2) };
+  }, { message: `Native text ${selected ? 'selection' : 'caret at the end'} must remain focused and stable`, intervals: [50, 100, 200] })
+    .toMatchObject({ ready: true, stablePolls: 2 });
+}
 
-  const text = canvas.locator('#editable-element-clipboard-text [contenteditable="true"]');
-  await text.click();
-  await page.keyboard.press('ControlOrMeta+a');
-  await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe('保留文字复制粘贴');
-  await page.keyboard.press('ControlOrMeta+c');
-  await page.keyboard.press('End');
-  await expect.poll(() => page.evaluate(() => window.getSelection()?.isCollapsed)).toBe(true);
-  await page.keyboard.press('ControlOrMeta+v');
-  await expect(text).toHaveText('保留文字复制粘贴保留文字复制粘贴');
-  await expect(elements).toHaveCount(3);
-  await expect(page.getByRole('button', { name: '保存课堂', exact: true })).toBeEnabled();
-  // Rich-text updates debounce for 300 ms; wait for the actual content to save.
-  await page.waitForTimeout(400);
-  const saved = (await saveClassroom(page, fixture, 1)).scenes[0];
-  if (saved.content.type !== 'slide') throw new Error('Expected slide content');
-  expect(saved.content.canvas.elements).toHaveLength(3);
-  const savedText = saved.content.canvas.elements.find((element) => element.id === 'clipboard-text');
-  if (savedText?.type !== 'text') throw new Error('Expected text element');
-  expect(savedText.content.replace(/<[^>]+>/g, '')).toBe('保留文字复制粘贴保留文字复制粘贴');
-  expect(new Set(saved.content.canvas.elements.map((element) => element.id)).size).toBe(3);
-  expect(saved.actions).toEqual(resource().scenes[0].actions);
-  expect(fixture.errors).toEqual([]);
-  expect(fixture.unexpected).toEqual([]);
-});
+test.describe('native clipboard isolation', () => {
+  // These cases share the browser's native clipboard; other editor tests remain parallel.
+  test.describe.configure({ mode: 'serial' });
 
-for (const nativeClipboard of [true, false]) {
-  test(`slide element context menus copy and paste across pages ${nativeClipboard ? 'with the native clipboard' : 'without clipboard permission'}`, async ({ page, baseURL }) => {
+  test('slide element keyboard copy, paste and cut preserve text editing and support undo', async ({ page, baseURL }) => {
     test.setTimeout(60_000);
     await page.setViewportSize({ width: 1440, height: 900 });
-    // Classroom hosts can use plain HTTP; menu operations must work without this API.
-    if (!nativeClipboard) {
-      await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined }));
-    }
     const fixture = await mockEditor(page, baseURL, clipboardResource());
     const canvas = page.locator('.canvas');
-    await canvas.locator('#editable-element-clipboard-image .element-content').click({ button: 'right' });
-    await page.getByRole('menuitem', { name: /^复制/ }).click();
-    await page.getByRole('button', { name: /粘贴目标页/ }).click();
-    await expect(canvas.locator('[data-slide-element-id]')).toHaveCount(0);
-    await canvas.click({ button: 'right', position: { x: 20, y: 20 } });
-    await page.getByRole('menuitem', { name: /^粘贴/ }).click();
-    await expect(canvas.locator('[data-slide-element-id]')).toHaveCount(1);
+    const elements = canvas.locator('[data-slide-element-id]');
+    await expect(elements).toHaveCount(2);
+    await canvas.locator('#editable-element-clipboard-image .element-content').click();
+    await page.keyboard.press('ControlOrMeta+c');
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect(elements).toHaveCount(3);
     await page.getByRole('button', { name: '撤销', exact: true }).click();
-    await expect(canvas.locator('[data-slide-element-id]')).toHaveCount(0);
+    await expect(elements).toHaveCount(2);
     await page.getByRole('button', { name: '重做', exact: true }).click();
-    await expect(canvas.locator('[data-slide-element-id]')).toHaveCount(1);
-    const patch = await saveClassroom(page, fixture, 1);
-    const target = patch.scenes[1];
-    expect(target.content.type).toBe('slide');
-    if (target.content.type !== 'slide') throw new Error('Expected slide content');
-    expect(target.content.canvas.elements[0]).toMatchObject({ type: 'image', src: imageDataUrl, left: 80, top: 80, width: 160, height: 120 });
-    expect(target.content.canvas.elements[0].id).not.toBe('clipboard-image');
-    await page.reload();
-    await page.getByRole('button', { name: /粘贴目标页/ }).click();
-    await expect(page.locator('.canvas [data-slide-element-id]')).toHaveCount(1);
+    await expect(elements).toHaveCount(3);
+    const copy = elements.filter({ has: page.locator('.editable-element-image') }).last();
+    await copy.locator('.element-content').click();
+    await page.keyboard.press('ControlOrMeta+x');
+    await expect(elements).toHaveCount(2);
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect(elements).toHaveCount(3);
+
+    const text = canvas.locator('#editable-element-clipboard-text [contenteditable="true"]');
+    await text.click();
+    await expect(text).toBeFocused();
+    await page.keyboard.press('ControlOrMeta+a');
+    await expectNativeClipboardSelection(text, true);
+    await page.keyboard.press('ControlOrMeta+c');
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('End');
+    await expectNativeClipboardSelection(text, false);
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect(text).toHaveText('保留文字复制粘贴保留文字复制粘贴');
+    await expect(elements).toHaveCount(3);
+    await expect(page.getByRole('button', { name: '保存课堂', exact: true })).toBeEnabled();
+    // Rich-text updates debounce for 300 ms; wait for the actual content to save.
+    await page.waitForTimeout(400);
+    const saved = (await saveClassroom(page, fixture, 1)).scenes[0];
+    if (saved.content.type !== 'slide') throw new Error('Expected slide content');
+    expect(saved.content.canvas.elements).toHaveLength(3);
+    const savedText = saved.content.canvas.elements.find((element) => element.id === 'clipboard-text');
+    if (savedText?.type !== 'text') throw new Error('Expected text element');
+    expect(savedText.content.replace(/<[^>]+>/g, '')).toBe('保留文字复制粘贴保留文字复制粘贴');
+    expect(new Set(saved.content.canvas.elements.map((element) => element.id)).size).toBe(3);
+    expect(saved.actions).toEqual(resource().scenes[0].actions);
     expect(fixture.errors).toEqual([]);
     expect(fixture.unexpected).toEqual([]);
   });
-}
+
+  for (const nativeClipboard of [true, false]) {
+    test(`slide element context menus copy and paste across pages ${nativeClipboard ? 'with the native clipboard' : 'without clipboard permission'}`, async ({ page, baseURL }) => {
+      test.setTimeout(60_000);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      // Classroom hosts can use plain HTTP; menu operations must work without this API.
+      if (!nativeClipboard) {
+        await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined }));
+      }
+      const fixture = await mockEditor(page, baseURL, clipboardResource());
+      const canvas = page.locator('.canvas');
+      await canvas.locator('#editable-element-clipboard-image .element-content').click({ button: 'right' });
+      await page.getByRole('menuitem', { name: /^复制/ }).click();
+      await page.getByRole('button', { name: /粘贴目标页/ }).click();
+      await expect(canvas.locator('[data-slide-element-id]')).toHaveCount(0);
+      await canvas.click({ button: 'right', position: { x: 20, y: 20 } });
+      await page.getByRole('menuitem', { name: /^粘贴/ }).click();
+      await expect(canvas.locator('[data-slide-element-id]')).toHaveCount(1);
+      await page.getByRole('button', { name: '撤销', exact: true }).click();
+      await expect(canvas.locator('[data-slide-element-id]')).toHaveCount(0);
+      await page.getByRole('button', { name: '重做', exact: true }).click();
+      await expect(canvas.locator('[data-slide-element-id]')).toHaveCount(1);
+      const patch = await saveClassroom(page, fixture, 1);
+      const target = patch.scenes[1];
+      expect(target.content.type).toBe('slide');
+      if (target.content.type !== 'slide') throw new Error('Expected slide content');
+      expect(target.content.canvas.elements[0]).toMatchObject({ type: 'image', src: imageDataUrl, left: 80, top: 80, width: 160, height: 120 });
+      expect(target.content.canvas.elements[0].id).not.toBe('clipboard-image');
+      await page.reload();
+      await page.getByRole('button', { name: /粘贴目标页/ }).click();
+      await expect(page.locator('.canvas [data-slide-element-id]')).toHaveCount(1);
+      expect(fixture.errors).toEqual([]);
+      expect(fixture.unexpected).toEqual([]);
+    });
+  }
+});
 
 function shapeTextResource(): ClassroomResource {
   const initial = resource();

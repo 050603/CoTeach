@@ -1,3 +1,6 @@
+import { withReadApiBoundary, readApiOptionsFor, readApiMethodNotAllowed } from "@/lib/auth/read-api-boundary";
+import { timeProgress, timeProgressSync } from "@/lib/observability/progress-request-timing";
+import { withHttpMetrics } from "@/lib/observability/http";
 import { createHash } from "node:crypto";
 // AI 课堂学习进度端点
 // GET  读取 course.aiLearningProgress
@@ -16,6 +19,7 @@ import { resolveStudentStateScope } from '@/lib/courses/student-state-scope';
 import { isDatabaseConfigured, prisma } from '@/lib/db/client';
 import type { StudentAiProgress } from '@/lib/session/types';
 import { persistStudentAiProgress } from '@/lib/courses/ai-progress-service';
+import { coalesceProgressWrite, progressBodyFingerprint } from '@/lib/courses/progress-inflight';
 import { readClassroom } from '@openmaic/lib/server/classroom-storage';
 import { selectStudentLearningScenes } from '@openmaic/lib/pbl/scene-routing';
 import { normalizeProgressUpdate } from '@openmaic/lib/progress/normalize-progress';
@@ -73,9 +77,9 @@ function computeMasteryLevel(
   return 'in-progress';
 }
 
-export async function GET(request: NextRequest) {
+async function getProgress(request: NextRequest) {
   try {
-    const auth = isAuthConfigured() ? await authenticateRequest(request) : null;
+    const auth = isAuthConfigured() ? await timeProgress("progress-auth", () => authenticateRequest(request)) : null;
     if (auth && 'response' in auth) return auth.response;
     const courseId = request.nextUrl.searchParams.get('courseId');
     const studentId = request.nextUrl.searchParams.get('studentId');
@@ -96,11 +100,11 @@ export async function GET(request: NextRequest) {
     ) {
       return apiError(API_ERROR_CODES.INVALID_REQUEST, 403, 'Progress is outside the signed-in student scope');
     }
-    if (auth && !('response' in auth) && !(await canReadProgressCourse(auth.claims, courseId))) {
+    if (auth && !('response' in auth) && !(await timeProgress("progress-scope", () => canReadProgressCourse(auth.claims, courseId)))) {
       return apiError(API_ERROR_CODES.INVALID_REQUEST, 403, 'Course is not accessible');
     }
 
-    const course = await loadAiProgressContext(courseId, studentId ?? undefined);
+    const course = await timeProgress("progress-context", () => loadAiProgressContext(courseId, studentId ?? undefined));
     if (!course) {
       return apiError(API_ERROR_CODES.INVALID_REQUEST, 404, 'Course not found');
     }
@@ -127,11 +131,11 @@ export async function GET(request: NextRequest) {
   }
 }
 
-export async function POST(request: NextRequest) {
+async function postProgress(request: NextRequest) {
   try {
-    const csrfError = requireSameOrigin(request);
+    const csrfError = timeProgressSync("progress-auth", () => requireSameOrigin(request));
     if (csrfError) return csrfError;
-    const auth = isAuthConfigured() ? await authenticateRequest(request) : null;
+    const auth = isAuthConfigured() ? await timeProgress("progress-auth", () => authenticateRequest(request)) : null;
     if (auth && 'response' in auth) return auth.response;
     const body = (await request.json()) as ProgressRequestBody;
     const {
@@ -168,7 +172,10 @@ export async function POST(request: NextRequest) {
     ) {
       return apiError(API_ERROR_CODES.INVALID_REQUEST, 403, 'Progress updates require the matching student identity');
     }
-    if (auth && !('response' in auth) && !(await canReadProgressCourse(auth.claims, courseId))) {
+    const canonicalScope = auth && isDatabaseConfigured()
+      ? await timeProgress("progress-scope", () => resolveStudentStateScope(prisma, courseId, studentId, { sessionVersion: auth.claims.sv })) : null;
+    if (auth && !(canonicalScope ? canonicalScope.accessible
+      : await timeProgress("progress-scope", () => canAccessLegacyCourse(auth.claims, courseId, 'read')))) {
       return apiError(API_ERROR_CODES.INVALID_REQUEST, 403, 'Course is locked');
     }
     if (!classroomId || typeof classroomId !== 'string') {
@@ -194,7 +201,7 @@ export async function POST(request: NextRequest) {
       currentSceneIndex, totalScenes, completedScenes, completionModelVersion: body.completionModelVersion,
       studentName, quizScore: body.quizScore })).digest('hex');
     const requestId = body.requestId ?? `legacy-${fingerprint}`;
-    const course = await loadAiProgressContext(courseId, studentId ?? undefined);
+    const course = await timeProgress("progress-context", () => loadAiProgressContext(courseId, studentId ?? undefined));
     if (!course) {
       return apiError(API_ERROR_CODES.INVALID_REQUEST, 404, 'Course not found');
     }
@@ -209,7 +216,7 @@ export async function POST(request: NextRequest) {
     if (!course.students.some((student) => student.id === studentId)) {
       return apiError(API_ERROR_CODES.INVALID_REQUEST, 403, 'Student is not enrolled in this course');
     }
-    const classroom = await readClassroom(classroomId);
+    const classroom = await timeProgress("progress-classroom", () => readClassroom(classroomId));
     if (!classroom || classroom.scenes.length === 0) {
       return apiError(API_ERROR_CODES.INVALID_REQUEST, 404, 'Classroom scenes not found');
     }
@@ -218,50 +225,71 @@ export async function POST(request: NextRequest) {
     const storedProgress = course.aiLearningProgress?.[studentId];
     const currentProgress = storedProgress?.classroomId === classroomId ? storedProgress : undefined;
 
-    const normalized = normalizeProgressUpdate({
-      validSceneIds: learningScenes.map((scene) => scene.id),
-      requestedCurrentSceneIndex: currentSceneIndex,
-      requestedCompletedScenes: Array.isArray(completedScenes) ? completedScenes : [],
-      previousCompletedScenes: isReliableAiProgress(currentProgress)
-        ? currentProgress?.completedScenes ?? []
-        : [],
+    const updatedEntry = timeProgressSync("progress-normalize", () => {
+      const normalized = normalizeProgressUpdate({
+        validSceneIds: learningScenes.map((scene) => scene.id),
+        requestedCurrentSceneIndex: currentSceneIndex,
+        requestedCompletedScenes: Array.isArray(completedScenes) ? completedScenes : [],
+        previousCompletedScenes: isReliableAiProgress(currentProgress)
+          ? currentProgress?.completedScenes ?? []
+          : [],
+      });
+      const masteryLevel = computeMasteryLevel(
+        normalized.currentSceneIndex,
+        normalized.totalScenes,
+        normalized.completedScenes,
+      );
+      const completedRuntimeIds = new Set(normalized.completedScenes);
+      const completedOutlineIds = Array.from(new Set(
+        learningScenes
+          .filter((scene) => completedRuntimeIds.has(scene.id))
+          .map((scene) => scene.outlineId?.trim() || scene.id),
+      ));
+
+      const now = new Date().toISOString();
+
+      const updatedEntry: StudentAiProgress = {
+        ...currentProgress,
+        classroomId,
+        studentId,
+        currentSceneIndex: normalized.currentSceneIndex,
+        totalScenes: normalized.totalScenes,
+        completedScenes: normalized.completedScenes,
+        completedOutlineIds,
+        completionModelVersion: AI_PROGRESS_COMPLETION_MODEL_VERSION,
+        lastActiveAt: now,
+        masteryLevel,
+        // A player-reported quiz score is not a verified grading source.
+        quizScore: undefined,
+      };
+      return updatedEntry;
     });
-    const masteryLevel = computeMasteryLevel(
-      normalized.currentSceneIndex,
-      normalized.totalScenes,
-      normalized.completedScenes,
-    );
-    const completedRuntimeIds = new Set(normalized.completedScenes);
-    const completedOutlineIds = Array.from(new Set(
-      learningScenes
-        .filter((scene) => completedRuntimeIds.has(scene.id))
-        .map((scene) => scene.outlineId?.trim() || scene.id),
-    ));
-
-    const now = new Date().toISOString();
-
-    const updatedEntry: StudentAiProgress = {
-      ...currentProgress,
-      classroomId,
-      studentId,
-      currentSceneIndex: normalized.currentSceneIndex,
-      totalScenes: normalized.totalScenes,
-      completedScenes: normalized.completedScenes,
-      completedOutlineIds,
-      completionModelVersion: AI_PROGRESS_COMPLETION_MODEL_VERSION,
-      lastActiveAt: now,
-      masteryLevel,
-      // A player-reported quiz score is not a verified grading source.
-      quizScore: undefined,
-    };
     void studentName;
-    const savedProgress = await persistStudentAiProgress(
+    const persist = () => persistStudentAiProgress(
       courseId,
       studentId,
       updatedEntry,
       learningScenes,
       { requestId, fingerprint, sessionVersion: auth && !('response' in auth) ? auth.claims.sv : undefined },
     );
+    const coalescingIdentity = auth && canonicalScope?.accessible && course.id === courseId
+      && body.requestId && Number.isSafeInteger(auth.claims.sv) && auth.claims.sv >= 1
+      ? { courseId, actorId: studentId, sessionVersion: auth.claims.sv, requestId,
+        bodyFingerprint: progressBodyFingerprint(body) } : null;
+    const savedProgress = coalescingIdentity ? await coalesceProgressWrite(coalescingIdentity, persist) : await persist();
+    if (coalescingIdentity) {
+      // Each waiter revalidates its own cookie/session and live enrollment.
+      // Read scope deliberately permits a committed replay after class closure.
+      const current = await timeProgress("progress-auth", () => authenticateRequest(request));
+      if ('response' in current) return current.response;
+      if (current.claims.role !== 'student' || current.claims.sub !== coalescingIdentity.actorId
+        || current.claims.sv !== coalescingIdentity.sessionVersion) {
+        return apiError(API_ERROR_CODES.INVALID_REQUEST, 403, 'Progress identity changed while saving');
+      }
+      const liveScope = await timeProgress("progress-scope", () => resolveStudentStateScope(prisma, courseId,
+        coalescingIdentity.actorId, { sessionVersion: current.claims.sv }));
+      if (!liveScope?.accessible) return apiError(API_ERROR_CODES.INVALID_REQUEST, 403, 'Course is no longer accessible');
+    }
 
     return apiSuccess({ data: { progress: {
       classroomId: savedProgress.classroomId, studentId: savedProgress.studentId,
@@ -281,3 +309,11 @@ export async function POST(request: NextRequest) {
     );
   }
 }
+
+export const GET = withReadApiBoundary(withHttpMetrics("GET", "/api/openmaic/progress", getProgress));
+export const POST = withReadApiBoundary(withHttpMetrics("POST", "/api/openmaic/progress", postProgress));
+
+export const OPTIONS = readApiOptionsFor(["GET", "POST"]);
+export const PUT = readApiMethodNotAllowed;
+export const PATCH = readApiMethodNotAllowed;
+export const DELETE = readApiMethodNotAllowed;

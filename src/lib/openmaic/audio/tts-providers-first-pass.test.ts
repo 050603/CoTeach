@@ -50,4 +50,20 @@ describe('TTS provider first-pass requests', () => {
       'https://example.test/api/v1/services/audio/tts/SpeechSynthesizer',
     );
   });
+
+  it('retains real Qwen throttling identity and Retry-After without retaining a credential or endpoint', async () => {
+    mocks.proxyFetch.mockResolvedValue(new Response(JSON.stringify({code:'Throttling.RateQuota',request_id:'upstream-123',
+      message:'Requests rate limit exceeded synthetic-secret https://provider.test/private'}), {status:429,headers:{'Retry-After':'7'}}));
+    await expect(generateTTS({providerId:'qwen-tts',voice:'longanfengyue',apiKey:'synthetic-secret'},'sample'))
+      .rejects.toMatchObject({name:'TTSRateLimitError',statusCode:429,retryAfterMs:7000,
+        upstreamCode:'Throttling.RateQuota',upstreamRequestId:'upstream-123',
+        message:'Qwen TTS API error (HTTP 429) Throttling.RateQuota (request_id=upstream-123): Requests rate limit exceeded [key] [url]'});
+    expect(mocks.proxyFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains terminal quota errors instead of converting them into transient 429', async () => {
+    mocks.proxyFetch.mockResolvedValue(new Response(JSON.stringify({code:'QuotaExhausted',message:'Free quota exhausted'}),{status:403}));
+    await expect(generateTTS({providerId:'qwen-tts',voice:'longanfengyue',apiKey:'synthetic'},'sample'))
+      .rejects.toMatchObject({statusCode:403,isRetryable:false,upstreamCode:'QuotaExhausted'});
+  });
 });

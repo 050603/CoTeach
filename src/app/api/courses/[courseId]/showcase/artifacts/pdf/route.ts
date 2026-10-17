@@ -1,7 +1,7 @@
-import { createHash, randomUUID } from "node:crypto";
-import { mkdir, stat, unlink, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
-import { fileTypeFromBuffer } from "file-type";
+import { fileTypeFromFile } from "file-type";
 import { z } from "zod";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import { checkDistributedRateLimit } from "@/lib/auth/distributed-rate-limit";
@@ -9,6 +9,9 @@ import { rateLimitedResponse } from "@/lib/auth/rate-limit";
 import { isDatabaseConfigured, prisma } from "@/lib/db/client";
 import { publishCourseEvent } from "@/lib/realtime/event-bus";
 import { ArtifactUploadError, canReadArtifactCourse, persistArtifactUpload, readArtifactUploadReceipt } from "@/lib/showcase/artifact-upload";
+import { UploadFileWriteError, writeUploadFile } from "@/lib/uploads/write-upload-file";
+
+import { withReadApiBoundary, readApiOptionsFor, readApiMethodNotAllowed } from "@/lib/auth/read-api-boundary";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -65,7 +68,7 @@ const MetadataSchema = z.object({
   requestId: z.string().uuid().optional(),
 }).strict();
 
-export async function POST(
+async function postArtifact(
   request: Request,
   context: { params: Promise<{ courseId: string }> },
 ) {
@@ -105,12 +108,27 @@ export async function POST(
     if (!metadata.success) return errorResponse("INVALID_METADATA", "成果提交信息无效。", 400);
     const title = metadata.data.title || originalName;
     if (title.length > 200) return errorResponse("INVALID_METADATA", "成果标题不能超过 200 个字符。", 400);
-    const bytes = Buffer.from(await file.arrayBuffer());
-    const detected = await fileTypeFromBuffer(bytes).catch(() => null);
+    const uploadId = randomUUID();
+    const storedName = `${uploadId}${extension}`;
+    const stagedPath = path.join(dataDir, storedName);
+    await mkdir(dataDir, { recursive: true });
+    // A private, unregistered storage key is not downloadable. Keeping the
+    // staging file here also preserves existing orphan cleanup after a crash.
+    const staged = await writeUploadFile(file, stagedPath, {
+      maxBytes: MAX_UPLOAD_BYTES, checkForNul: allowed.plainText, signal: request.signal,
+    });
+    // Acquire cleanup ownership only after exclusive creation has succeeded;
+    // an EEXIST failure must never delete an existing file.
+    targetPath = stagedPath;
+    mark('file');
     if (allowed.plainText) {
-      if (bytes.includes(0)) return errorResponse("FILE_SIGNATURE_MISMATCH", "代码或文本成果不能包含二进制内容。", 415);
-    } else if (!detected || !allowed.detected?.includes(detected.ext)) {
-      return errorResponse("FILE_SIGNATURE_MISMATCH", "文件内容与扩展名不一致。", 415);
+      if (staged.containsNul) return errorResponse("FILE_SIGNATURE_MISMATCH", "代码或文本成果不能包含二进制内容。", 415);
+    } else {
+      const detected = await fileTypeFromFile(targetPath, { signal: request.signal }).catch(() => null);
+      request.signal.throwIfAborted();
+      if (!detected || !allowed.detected?.includes(detected.ext)) {
+        return errorResponse("FILE_SIGNATURE_MISMATCH", "文件内容与扩展名不一致。", 415);
+      }
     }
 
     const headerRequestId = request.headers.get('idempotency-key');
@@ -119,8 +137,7 @@ export async function POST(
     const legacyTraceId = request.headers.get('x-request-id');
     const requestId = metadata.data.requestId ?? headerRequestId
       ?? (legacyTraceId && legacyTraceId.length <= 160 ? legacyTraceId : undefined) ?? randomUUID();
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
-    const input = { courseId, studentId, sessionVersion: auth.claims.sv, requestId, title, originalName, mimeType: allowed.mimeType, size: bytes.length, sha256, kind: allowed.kind };
+    const input = { courseId, studentId, sessionVersion: auth.claims.sv, requestId, title, originalName, mimeType: allowed.mimeType, size: staged.size, sha256: staged.sha256, kind: allowed.kind };
     mark('validation');
     const previous = await readArtifactUploadReceipt(input);
     mark('receipt');
@@ -128,15 +145,8 @@ export async function POST(
     const limit = await checkDistributedRateLimit({ namespace: 'showcase-artifact-submit', key: `${studentId}:${courseId}`, limit: 10, windowSeconds: 60 * 60 });
     if (!limit.allowed) return rateLimitedResponse(limit.retryAfterMs);
     mark('rate_limit');
-    const uploadId = randomUUID();
     const versionId = randomUUID();
-    const storedName = `${uploadId}${extension}`;
-    targetPath = path.join(dataDir, storedName);
-    await mkdir(dataDir, { recursive: true });
-    await writeFile(targetPath, bytes, { flag: "wx", mode: 0o600 });
-    const info = await stat(targetPath);
-    if (info.size !== bytes.length) throw new Error('Incomplete artifact file write');
-    mark('file');
+    request.signal.throwIfAborted();
     databaseCommitAttempted = true;
     const durable = await persistArtifactUpload({ ...input, uploadId, versionId, storageKey: storedName });
     mark('commit');
@@ -166,12 +176,26 @@ export async function POST(
       try { committed = Boolean(await prisma.fileAsset.findUnique({ where: { storageKey: path.basename(targetPath) }, select: { id: true } })); }
       catch { committed = true; } // Ambiguous COMMIT: preserve bytes until the database can confirm ownership.
     }
-    if (targetPath && !committed) await unlink(targetPath).catch(() => undefined);
     if (error instanceof ArtifactUploadError) return errorResponse(error.code, error.message, error.status);
+    if (error instanceof UploadFileWriteError) return error.code === "FILE_TOO_LARGE"
+      ? errorResponse("FILE_TOO_LARGE", "成果文件不能为空且不能超过 100 MiB。", 413)
+      : errorResponse("UPLOAD_INCOMPLETE", "成果文件上传不完整，请重新上传。", 400);
     console.error("[showcase/artifact] upload failed", error);
     return errorResponse("ARTIFACT_SUBMIT_FAILED", "成果文件提交失败，请稍后重试。", 500);
+  } finally {
+    // Includes validation, replay and rate-limit returns before any transaction.
+    // The ambiguous-COMMIT guard above keeps already owned bytes untouched.
+    if (targetPath && !committed) await unlink(targetPath).catch(() => undefined);
   }
 }
+
+export const POST = withReadApiBoundary(postArtifact);
+export const OPTIONS = readApiOptionsFor(["POST"]);
+export const GET = readApiMethodNotAllowed;
+export const HEAD = readApiMethodNotAllowed;
+export const PUT = readApiMethodNotAllowed;
+export const PATCH = readApiMethodNotAllowed;
+export const DELETE = readApiMethodNotAllowed;
 
 function errorResponse(code: string, message: string, status: number): Response {
   return Response.json({ code, message }, { status });

@@ -39,8 +39,6 @@ import { deriveStageReadiness } from "@/lib/learning-evidence/readiness";
 import { STAGE_READINESS_LABEL } from "@/lib/learning-evidence/types";
 import {
   adjustClassroomStageTiming,
-  createClassroomTimingState,
-  resolveCourseTimingMinutes,
   deriveClassroomTimingSnapshot,
   pauseClassroomTiming,
   resetActiveClassroomStageTiming,
@@ -65,7 +63,7 @@ export default function TeachClassroomPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const session = useSession();
-  const { user, endTeaching, updateCourse, flushSaves, retrySave, saveState } = session;
+  const { user, endTeaching, updateCourse, setUiState, initializeClassroomTiming, flushSaves, retrySave, saveState } = session;
   const course = useCourse(params?.id);
   useRealtimeSync(params?.id);
   const presence = useCoursePresence({
@@ -119,21 +117,8 @@ export default function TeachClassroomPage() {
     ) {
       return;
     }
-    const classroomTiming = createClassroomTimingState({
-      stages: course.stages,
-      totalMinutes: resolveCourseTimingMinutes(course),
-      projectMainline: course.content.projectMainline,
-      moduleTimingPlan: course.content.moduleTimingPlan,
-      stagePlan: course.content.stagePlan,
-      activeStageKey: course.stages[course.currentStageIndex]?.key,
-    });
-    updateCourse(course.id, {
-      uiState: {
-        ...(course.uiState ?? {}),
-        classroomTiming,
-      },
-    });
-  }, [course, updateCourse]);
+    void initializeClassroomTiming(course.id);
+  }, [course, initializeClassroomTiming]);
 
   const onlineCount = course?.students.filter((student) =>
     presence.onlineStudentIds.has(student.id)
@@ -205,12 +190,7 @@ export default function TeachClassroomPage() {
 
   function persistClassroomTiming(classroomTiming: ClassroomTimingState) {
     if (!course) return;
-    updateCourse(course.id, {
-      uiState: {
-        ...(course.uiState ?? {}),
-        classroomTiming,
-      },
-    });
+    setUiState(course.id, { classroomTiming });
   }
 
   function toggleClassroomTimer() {
@@ -265,6 +245,7 @@ export default function TeachClassroomPage() {
       currentStageIndex: targetStageIndex,
       stageTransitions: [...(course.stageTransitions ?? []), {
         id: makeRecordId("transition"),
+        baseStageVersion: course.stageVersion,
         fromStageKey: from.key,
         toStageKey: to.key,
         gateStatus: gateOverridden ? "overridden" : "passed",

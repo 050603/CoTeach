@@ -1,4 +1,5 @@
 import { mergeReflectionForCourse } from "@/lib/course-reflection";
+import { nextClassroomStageVersion } from "@/lib/classroom/stage-version";
 import { courseEvaluationPlan, normalizeCourseRubricScore } from "@/lib/evaluation/course-rubric";
 import type {
   ActivityRecord,
@@ -61,6 +62,12 @@ export type SessionState = {
   studentName?: string;
   hydrated: boolean;
   updatedAt?: string;
+};
+
+export type ClassroomTimingInitializationIntent = {
+  type: "initialize-classroom-timing";
+  baseStageVersion: number;
+  stageKey: string;
 };
 
 export type SessionAction =
@@ -150,7 +157,7 @@ export type SessionAction =
   | { type: "UPSERT_AI_CONTRIBUTION"; payload: { courseId: string; contribution: AiContribution } }
   | { type: "RECORD_STUDENT_AI_DECISION"; payload: { courseId: string; decision: StudentAiDecision } }
   | { type: "UPSERT_AI_ASSESSMENT_SUGGESTION"; payload: { courseId: string; suggestion: AiAssessmentSuggestion } }
-  | { type: "SET_UI_STATE"; payload: { courseId: string; patch: Partial<CourseUiState>; projectionControl?: { clientId: string; takeover?: boolean } } };
+  | { type: "SET_UI_STATE"; payload: { courseId: string; patch: Partial<CourseUiState>; projectionControl?: { clientId: string; takeover?: boolean }; intent?: ClassroomTimingInitializationIntent } };
 
 export function initialSessionState(): SessionState {
   return {
@@ -160,7 +167,21 @@ export function initialSessionState(): SessionState {
   };
 }
 
-export function applySessionAction(
+export function applySessionAction(state: SessionState, action: SessionAction): SessionState {
+  const next = reduceSessionAction(state, action);
+  if (action.type === "HYDRATE") return next;
+  const acknowledgement = action.type === "UPDATE_COURSE"
+    && Object.keys(action.payload.patch).every(key => key === "version" || key === "stageVersion");
+  if (acknowledgement) return next;
+  return { ...next, courses: next.courses.map(course => {
+    const before = state.courses.find(row => row.id === course.id);
+    if (before?.stageVersion === undefined) return course;
+    const stageVersion = nextClassroomStageVersion(before, course);
+    return course.stageVersion === stageVersion ? course : { ...course, stageVersion };
+  }) };
+}
+
+function reduceSessionAction(
   state: SessionState,
   action: SessionAction,
 ): SessionState {

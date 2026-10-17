@@ -1,10 +1,18 @@
 import { loader } from "@monaco-editor/react";
+import { MONACO_RUNTIME_BASE, MONACO_BUNDLE_RUNTIME_BASE } from "./runtime-asset-versions";
 
-const LOCALE_URL = "/api/openmaic/interactive-runtime/monaco/nls/lang/zh-cn.js";
+const LOCALE_URL = `${MONACO_RUNTIME_BASE}/nls/lang/zh-cn.js`;
 const LOAD_TIMEOUT_MS = 20_000;
 let runtime: Promise<void> | undefined;
 
-loader.config({ paths: { vs: "/api/openmaic/interactive-runtime/monaco" } });
+loader.config({ paths: { vs: MONACO_RUNTIME_BASE,
+  ...(process.env.NODE_ENV === "production" ? {
+    "vs/editor/editor.main": `${MONACO_BUNDLE_RUNTIME_BASE}/editor.main`,
+    // SDK paths use startsWith rather than a slash boundary. This longer rule
+    // keeps require.toUrl('vs/editor/editor.main.css') on the original tree.
+    "vs/editor/editor.main.css": `${MONACO_RUNTIME_BASE}/editor/editor.main.css`,
+  } : {}),
+} });
 
 /** Keep both locale and editor failures out of an endless loading indicator. */
 export function loadCodeEditorRuntime(): Promise<void> {

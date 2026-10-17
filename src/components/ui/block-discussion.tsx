@@ -81,9 +81,9 @@ const BlockCommentContent = ({ children, element }: PlateElementProps) => {
   const commentingBlock = usePluginOption(commentPlugin, 'commentingBlock');
   const activeCommentId = usePluginOption(commentPlugin, 'activeId');
   const isCommenting = activeCommentId === getDraftCommentKey();
-  const activeDiscussion =
-    activeCommentId &&
-    resolvedDiscussions.find((d) => d.id === activeCommentId);
+  const activeDiscussion = activeCommentId
+    ? resolvedDiscussions.find((d) => d.id === activeCommentId)
+    : undefined;
 
   const noneActive = !activeSuggestion && !activeDiscussion;
 
@@ -143,7 +143,13 @@ const BlockCommentContent = ({ children, element }: PlateElementProps) => {
       }
     }
 
-    if (!activeNode) return null;
+    if (!activeNode) {
+      // AI highlights are decorations, so there is no underlying marked leaf.
+      // The block index has already checked the exact current document anchor.
+      return activeDiscussion?.source === 'ai-proactive'
+        ? editor.api.toDOMNode(element) ?? null
+        : null;
+    }
 
     return editor.api.toDOMNode(activeNode[0])!;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -151,6 +157,8 @@ const BlockCommentContent = ({ children, element }: PlateElementProps) => {
     open,
     activeSuggestion,
     activeCommentId,
+    activeDiscussion,
+    element,
     editor.api,
     suggestionNodes,
     draftCommentNode,

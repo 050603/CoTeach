@@ -60,6 +60,16 @@ describe("durable knowledge tutor requests", () => {
     expect(mocks.tx.aiMessage.create).toHaveBeenCalledTimes(2);
     expect(mocks.tx.aiInteractionEvent.create).toHaveBeenCalledTimes(2);
   });
+  it.each([
+    { raw: '{"answer":"完整回答"},"boardNotes":[]}', syntaxRepair: "removed-extra-object-close-before-board-notes" as const },
+    { raw: '{"answer":"完整回答"}\n{"boardNotes":[]}', syntaxRepair: "joined-complete-answer-and-board-notes-objects" as const },
+    { raw: '{"answer":"完整回答"boardNotes":[]}', syntaxRepair: "inserted-missing-board-notes-key-separator" as const },
+  ])("retains original malformed model output and its syntax repair diagnostic atomically: $syntaxRepair", async ({ raw, syntaxRepair }) => {
+    const claim = await claimTutorRequest(input); if (!claim.run) throw new Error("claim failed");
+    await finishTutorRequest(input, claim.token, additions(), raw, "personalized", syntaxRepair);
+    expect([...mocks.tasks.values()][0].output).toMatchObject({ modelOutput: { raw,
+      sha256: createHash("sha256").update(raw).digest("hex"), syntaxRepair } });
+  });
   it("retains the complete conversation beyond the bounded UI cache", async () => {
     for (let index = 0; index < 20; index++) {
       const request = { ...input, requestId: `request-${index}` };

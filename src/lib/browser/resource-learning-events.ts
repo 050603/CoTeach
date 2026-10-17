@@ -1,15 +1,13 @@
-import type { LearningEvent } from '@/lib/session/types';
-import { createLearningEvent, postLearningEvents, resourceEventIdempotencyKey } from '@/lib/learning-analytics/telemetry';
+import { createLearningEvent, resourceEventIdempotencyKey } from '@/lib/learning-analytics/telemetry';
 import { browserRandomUUID } from './random-uuid';
-import { drainLearningWriteBatches, enqueueLearningWrite } from './learning-outbox';
+import { enqueueLearningEvent, flushLearningEvents } from './learning-event-outbox';
 
 /** A mounted reading session owns visits; the durable queue outlives that mount. */
 export function createResourceLearningReporter({ courseId, studentId, stageKey }: { courseId: string; studentId: string; stageKey: string }) {
-  const scope = `resource-events:${courseId}:${studentId}`;
   const visits = new Map<string, string>();
   const recorded = new Set<string>();
   const beginVisit = (resourceId: string) => { visits.set(resourceId, browserRandomUUID()); };
-  const flush = () => drainLearningWriteBatches<LearningEvent>(scope, events => postLearningEvents({ courseId, studentId, events }));
+  const flush = () => flushLearningEvents(courseId, studentId);
   function record(resourceId: string, type: 'open' | 'progress' | 'complete', progressPercent?: number, milestone?: number, source: 'student' | 'teacher-projection' = 'student') {
     if (!visits.has(resourceId)) beginVisit(resourceId);
     const idempotencyKey = `${resourceEventIdempotencyKey(courseId, studentId, resourceId, type, milestone, source)}:${visits.get(resourceId)}`;
@@ -22,8 +20,8 @@ export function createResourceLearningReporter({ courseId, studentId, stageKey }
     });
     // Persist the original ID, time and body before sending. Never recreate an
     // event after a lost ACK; a subsequent visit receives a different key.
-    enqueueLearningWrite(scope, event, event.id);
     recorded.add(idempotencyKey);
+    enqueueLearningEvent(event);
   }
   return { beginVisit, record, flush };
 }

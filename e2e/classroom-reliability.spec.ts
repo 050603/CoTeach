@@ -1,3 +1,4 @@
+import { createBrowserActionReceipts } from '../scripts/lib/classroom-acceptance-action-receipts.mjs';
 import { expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { SignJWT } from 'jose';
@@ -38,6 +39,7 @@ async function fixture(context: BrowserContext) {
   const aiReceipts = new Map<string, Record<string, unknown>>();
   const writes: Array<{ requestId: string; expectedVersion: number; content: string }> = [];
   const receipts = new Map<string, Record<string, unknown>>();
+  const actionReceipts = createBrowserActionReceipts(courseId, at);
   const finalizeIds: string[] = [];
   let finalizations = 0;
   let conflicts = 0;
@@ -81,7 +83,8 @@ async function fixture(context: BrowserContext) {
     if (path === '/api/ai-collaboration/memory') return json({ memories: [] });
     if (path === `/api/courses/${courseId}/actions`) {
       if (faults.offline) return route.abort('internetdisconnected');
-      if (receipts.has(body.requestId)) return json(receipts.get(body.requestId));
+      const previous = actionReceipts.lookup(body);
+      if (previous) return json(previous.body, previous.status);
       const action = body.action;
       if (action.type === 'UPSERT_SUBMISSION') {
         const next = action.payload.submission as ClassroomSubmission;
@@ -93,13 +96,12 @@ async function fixture(context: BrowserContext) {
         const version = (current?.version ?? 0) + 1;
         course.submissions = [...(course.submissions ?? []).filter(item => item.id !== next.id), { ...next, version }];
         course.version = (course.version ?? 0) + 1;
-        const ack = { requestId: body.requestId, courseVersion: course.version, submissionVersion: version, updatedAt: at };
-        receipts.set(body.requestId, ack);
+        const ack = actionReceipts.remember(body, { courseVersion: course.version, submissionVersion: version, updatedAt: at });
         writes.push({ requestId: body.requestId, expectedVersion: action.payload.expectedSubmissionVersion, content: next.content });
         if (faults.loseSaveAck) { faults.loseSaveAck = false; return route.abort('connectionreset'); }
         return json(ack);
       }
-      return json({ requestId: body.requestId, courseVersion: course.version, updatedAt: at });
+      return json(actionReceipts.remember(body, { courseVersion: course.version, updatedAt: at }));
     }
     if (path === '/api/project-practice/submissions/finalize') {
       finalizeIds.push(body.requestId);

@@ -1,12 +1,12 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { KnowledgeLectureAttempt, KnowledgeLectureTutorThread } from "@/lib/session/types";
+import type { KnowledgeLectureAttempt, KnowledgeLectureTutorThread, LearningEvent } from "@/lib/session/types";
 import type { KnowledgeLectureExplanation } from "@/lib/courses/knowledge-explanation-types";
 import { KnowledgeLectureBoard } from "./knowledge-lecture-board";
 
 const telemetry = vi.hoisted(() => ({
-  createLearningEvent: vi.fn((type, draft) => ({ type, ...draft })),
-  postLearningEvents: vi.fn(async () => undefined),
+  createLearningEvent: vi.fn((type, draft) => { const id = crypto.randomUUID(); return { type, ...draft, id, idempotencyKey: id, occurredAt: new Date().toISOString() }; }),
+  postLearningEvents: vi.fn<(input: { courseId: string; studentId: string; events: LearningEvent[] }, options?: { replay?: boolean }) => Promise<void>>(async () => undefined),
 }));
 vi.mock("@/lib/learning-analytics/telemetry", () => telemetry);
 
@@ -82,12 +82,46 @@ const thread: KnowledgeLectureTutorThread = {
 describe("KnowledgeLectureBoard question context", () => {
   beforeEach(() => {
     telemetry.createLearningEvent.mockClear();
-    telemetry.postLearningEvents.mockClear();
+    telemetry.postLearningEvents.mockReset().mockResolvedValue(undefined);
     sessionStorage.clear();
+    localStorage.clear();
     vi.stubGlobal("speechSynthesis", { speak: vi.fn(), cancel: vi.fn(), pause: vi.fn(), resume: vi.fn() });
     vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(public text: string) {} });
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it("keeps explanation visible and replays the original durable viewed event after a lost ACK", async () => {
+    mockFetch();
+    telemetry.postLearningEvents.mockRejectedValueOnce(new Error("ACK lost after commit"));
+    renderBoard();
+    expect(await screen.findByLabelText("统一题目讲解")).toHaveTextContent(explanation.text);
+    await screen.findByRole("button", { name: "重试同步" });
+    const original = structuredClone(telemetry.postLearningEvents.mock.calls[0][0]);
+    expect(localStorage.length).toBeGreaterThan(0);
+    fireEvent.click(screen.getByRole("button", { name: "重试同步" }));
+    await waitFor(() => expect(localStorage.length).toBe(0));
+    expect(telemetry.postLearningEvents.mock.calls[1][0]).toEqual(original);
+    expect(telemetry.postLearningEvents.mock.calls[0][1]).toBeUndefined();
+    expect(telemetry.postLearningEvents.mock.calls[1][1]).toEqual({ replay: true });
+    expect(telemetry.createLearningEvent).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "重试同步" })).not.toBeInTheDocument();
+  });
+
+  it("retains the viewed event through unavailable storage and retries on reconnect without recreating it", async () => {
+    mockFetch();
+    const storage = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("quota"); });
+    renderBoard();
+    expect(await screen.findByLabelText("统一题目讲解")).toHaveTextContent(explanation.text);
+    await screen.findByRole("button", { name: "重试同步" });
+    expect(telemetry.postLearningEvents).not.toHaveBeenCalled();
+    const original = telemetry.createLearningEvent.mock.results[0].value;
+    storage.mockRestore();
+    fireEvent(window, new Event("online"));
+    await waitFor(() => expect(telemetry.postLearningEvents).toHaveBeenCalledTimes(1));
+    expect(telemetry.postLearningEvents).toHaveBeenCalledWith({ courseId: "course-1", studentId: "student-1", events: [original] });
+    expect(telemetry.createLearningEvent).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(localStorage.length).toBe(0));
+  });
 
   it("shows the question stem and every choice in the tutor explanation", async () => {
     mockFetch();

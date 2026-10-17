@@ -220,13 +220,42 @@ function modificationFrom(event: AiInteractionEvent): StudentAiInteractionModifi
   return undefined;
 }
 
+/** Historical reply audits can share a database timestamp. A request ID
+ * proves the pair; a comment conversation ID alone does not. Move only that
+ * same-time pair within its existing positions, retaining all stored times.
+ */
+function orderEqualTimeCommentReplies(events: AiInteractionEvent[]): AiInteractionEvent[] {
+  const pairs = new Map<string, Array<{ event: AiInteractionEvent; index: number }>>();
+  events.forEach((event, index) => {
+    const at = Date.parse(eventTime(event));
+    if (event.source !== "proactive-comment" || !event.requestId?.trim() || !event.conversationId?.trim()
+      || !Number.isFinite(at)) return;
+    const question = event.actorRole === "student" && event.eventType === "request";
+    const answer = event.actorRole === "ai" && (event.eventType === "response" || event.eventType === "proposal");
+    if (!question && !answer) return;
+    const key = JSON.stringify([event.courseId, event.studentId, event.conversationId, event.requestId, at]);
+    const pair = pairs.get(key) ?? [];
+    pair.push({ event, index }); pairs.set(key, pair);
+  });
+  for (const pair of pairs.values()) {
+    if (pair.length !== 2) continue;
+    const question = pair.find(item => item.event.actorRole === "student");
+    const answer = pair.find(item => item.event.actorRole === "ai");
+    if (question && answer && question.index > answer.index) {
+      events[answer.index] = question.event;
+      events[question.index] = answer.event;
+    }
+  }
+  return events;
+}
+
 export function buildStudentAiInteractionTurns(
   sourceEvents: readonly AiInteractionEvent[],
 ): StudentAiInteractionTurn[] {
-  const events = sourceEvents
+  const events = orderEqualTimeCommentReplies(sourceEvents
     .flatMap((event) => legacyCommentEvents(event) ?? [event])
     .filter(isVisibleAiInteractionEvent)
-    .sort((left, right) => eventTime(left).localeCompare(eventTime(right)) || left.id.localeCompare(right.id));
+    .sort((left, right) => eventTime(left).localeCompare(eventTime(right)) || left.id.localeCompare(right.id)));
   const grouped = new Map<string, AiInteractionEvent[]>();
   events.forEach((event) => {
     const conversationId = event.conversationId || `未标记对话:${event.id}`;

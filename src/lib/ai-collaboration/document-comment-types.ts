@@ -10,6 +10,9 @@ export type DocumentAiCommentStatus = 'open' | 'resolved' | 'deferred' | 'not-ap
 export type DocumentAiCommentThread = {
   id: string;
   blockId?: string;
+  /** v1 proves blockId was present in the reviewed HTML. Missing means legacy
+   * volatile IDs, including historical threads that already have blockId. */
+  anchorVersion?: 1;
   blockIndex: number;
   blockText?: string;
   targetText: string;

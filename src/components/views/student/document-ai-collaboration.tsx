@@ -1,6 +1,6 @@
 "use client";
 
-import { COLLABORATION_BROWSER_TIMEOUT_MS } from "@/lib/ai-collaboration/request-budget";
+import { resolveDocumentCommentAnchor } from "@/lib/ai-collaboration/document-comment-anchor";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
@@ -22,6 +22,7 @@ import {
   type PlateDocumentSelection,
 } from "@/components/plate-document-editor";
 import { PrimaryButton } from "@/components/ui";
+import { Button } from "@/components/ui/button";
 import { FinalArtifactSubmission } from "@/components/views/student/final-artifact-submission";
 import { ExternalArtifactSubmission } from "@/components/views/student/external-artifact-submission";
 import { CollaborationProjectDetails } from "./collaboration-project-details";
@@ -65,10 +66,20 @@ import { boundedFetch } from "@/lib/browser/bounded-fetch";
 import { flushAiInteractionEvents, queueAiInteractionEvent } from "@/lib/browser/ai-event-outbox";
 import { acknowledgeDocumentReview, queueDocumentReview, readPendingDocumentReviews, type DocumentReviewBody, type PendingDocumentReview } from "@/lib/browser/document-review";
 import { documentVersionDigest } from "@/lib/ai-collaboration/document-version";
-import { acknowledgeDocumentDraft, documentDraftKey, readDocumentDrafts, writeDocumentDraft, type PendingDocumentDraft } from "@/lib/browser/document-draft";
+import { SubmissionSaveConflictPanel } from "./submission-save-conflict";
+import { buildDocumentDraftExport, documentDraftKey, readDocumentDrafts, writeDocumentDraft, type PendingDocumentDraft } from "@/lib/browser/document-draft";
 import collaborationStyles from "./collaboration-responsive.module.css";
+import { useWorkspaceToolbarOffset } from "./use-workspace-toolbar-offset";
+import { sendOrPollDocumentReview } from "@/lib/browser/document-review-transport";
+import { subscribeDocumentReviewCompletion } from "@/lib/browser/document-review-notifications";
+import { DocumentReviewScheduler } from "@/lib/browser/document-review-scheduler";
 
 type CollaborationMessage = AiMemberWorkspaceMessage;
+
+// A receipt owns this captured record, not a key another tab may have updated.
+function acknowledgeExactDocumentDraft(draft: PendingDocumentDraft) {
+  if (localStorage.getItem(draft.key) === JSON.stringify(draft)) localStorage.removeItem(draft.key);
+}
 
 type DocumentRequestSnapshot = {
   requestId: string;
@@ -143,8 +154,6 @@ const MODIFICATION_INTENTS = new Set<DocumentCollaborationIntent>(["edit"]);
 const WRITING_INTENTS = new Set<DocumentCollaborationIntent>(["edit", "organize", "delegate"]);
 const PROACTIVE_REVIEW_SETTLE_MS = 20_000;
 const PROACTIVE_REVIEW_JITTER_MS = 10_000;
-const PROACTIVE_REVIEW_RETRY_BASE_MS = 30_000;
-const PROACTIVE_REVIEW_RETRY_MAX_MS = 5 * 60_000;
 const REQUEST_RECOVERY_MAX_MS = 120_000;
 
 function pendingRequestStorageKey(scope: string): string {
@@ -199,13 +208,7 @@ function plainTextLength(html: string): number {
 }
 
 function isCommentThreadAnchored(thread: DocumentAiCommentThread, candidates: DocumentBlockCandidate[]): boolean {
-  const expected = (thread.blockText ?? thread.targetText).replace(/\s+/g, " ").trim();
-  const matches = (candidate: DocumentBlockCandidate | undefined) => Boolean(candidate
-    && candidate.text.includes(thread.targetText)
-    && (!thread.blockText || candidate.text.replace(/\s+/g, " ").trim() === expected));
-  if (thread.blockId) return matches(candidates.find((candidate) => candidate.blockId === thread.blockId));
-  if (matches(candidates.find((candidate) => candidate.blockIndex === thread.blockIndex))) return true;
-  return Boolean(thread.blockText && candidates.filter(matches).length === 1);
+  return resolveDocumentCommentAnchor(thread, candidates) >= 0;
 }
 
 function nowId(prefix: string): string {
@@ -244,6 +247,8 @@ export function DocumentAiCollaboration({
     role: "student",
     enabled: course?.status === "teaching",
     heartbeat: true,
+    readSnapshot: false,
+    readPendingSaves: session.readPendingSubmissionSaves,
   });
   const stageKey = stage?.key ?? "";
   const requestScope = `${resolvedCourseId ?? courseId}:${studentId}:${stageKey}:${workspaceKind}`;
@@ -254,8 +259,12 @@ export function DocumentAiCollaboration({
     courseId: resolvedCourseId ?? "",
     studentId,
     enabled: Boolean(resolvedCourseId && studentId && supportedStage),
+    initialRead: "deferred",
   });
+  const replaceProjectMemories = projectMemory.replaceMemories;
+  const refreshProjectMemories = projectMemory.refresh;
   const editorRef = useRef<PlateDocumentEditorHandle>(null);
+  const { headerRef: workspaceHeaderRef, toolbarTop } = useWorkspaceToolbarOffset();
   const submissionIdRef = useRef<string | undefined>(undefined);
   const submissionVersionRef = useRef(0);
   const pendingDraftRef = useRef<PendingDocumentDraft | null>(null);
@@ -263,6 +272,9 @@ export function DocumentAiCollaboration({
   const saveChainRef = useRef<Promise<unknown>>(Promise.resolve());
   const finalizeInFlightRef = useRef(false);
   const [saveRetry, setSaveRetry] = useState(0);
+  const recoveredDraftKeyRef = useRef<string | undefined>(undefined);
+  const recoveredDraftRef = useRef<PendingDocumentDraft | null>(null);
+  const saveConfirmationRef = useRef({ pending: 0, uncertain: false });
   const [localDraftError, setLocalDraftError] = useState<string | null>(null);
   const [interactionSyncError, setInteractionSyncError] = useState<string | null>(null);
   const loadedScopeRef = useRef("");
@@ -279,10 +291,10 @@ export function DocumentAiCollaboration({
   }>());
   const proactiveRequestRef = useRef<Set<string>>(new Set());
   const proactiveBatchRef = useRef(new Map<string, string>());
+  const terminalProactiveReviewsRef = useRef(new Set<string>());
   const [proactiveReviewSyncError, setProactiveReviewSyncError] = useState<string | null>(null);
+  const [failedProactiveReviewId, setFailedProactiveReviewId] = useState<string | null>(null);
   const analyzedParagraphsRef = useRef<Set<string>>(new Set());
-  const proactiveRetryTimerRef = useRef<number | null>(null);
-  const proactiveRetryAttemptRef = useRef(0);
   const savedContentRef = useRef("");
   const currentDocumentRef = useRef("");
   const currentConversationRef = useRef("legacy");
@@ -310,6 +322,9 @@ export function DocumentAiCollaboration({
   const [quickIntent, setQuickIntent] = useState<DocumentCollaborationIntent | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [proactiveReviewRetry, setProactiveReviewRetry] = useState(0);
+  const [proactiveReviewScheduler] = useState(() => new DocumentReviewScheduler(
+    () => setProactiveReviewRetry(current => current + 1),
+  ));
   const [proactiveReviewEnabled, setProactiveReviewEnabled] = useState(true);
   const [submittedVersion, setSubmittedVersion] = useState<{
     sequence: number;
@@ -330,6 +345,9 @@ export function DocumentAiCollaboration({
           || Boolean(group?.id && item.groupId === group.id)
         ))
       .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+  const saveConflict = session.submissionSaveConflicts?.find(item => item.action.payload.courseId === courseId
+    && item.actorId === studentId && item.action.payload.submission.stageKey === stageKey
+    && item.action.payload.submission.type === (isExternalArtifact ? "artifact-brief" : "document"));
   const documentTitle = isExternalArtifact
     ? "成果协作稿"
     : stageKey === "proposal"
@@ -352,32 +370,16 @@ export function DocumentAiCollaboration({
   }, [editNotice]);
 
   const scheduleProactiveReviewWake = useCallback((delayMs: number) => {
-    if (proactiveRetryTimerRef.current !== null) return;
-    proactiveRetryTimerRef.current = window.setTimeout(() => {
-      proactiveRetryTimerRef.current = null;
-      setProactiveReviewRetry((current) => current + 1);
-    }, delayMs);
-  }, []);
+    proactiveReviewScheduler.scheduleWake(delayMs);
+  }, [proactiveReviewScheduler]);
 
   const scheduleProactiveReviewRetry = useCallback((minimumDelayMs = 0) => {
-    if (proactiveRetryTimerRef.current !== null) return;
-    const exponentialDelay = Math.min(
-      PROACTIVE_REVIEW_RETRY_MAX_MS,
-      PROACTIVE_REVIEW_RETRY_BASE_MS * (2 ** proactiveRetryAttemptRef.current),
-    );
-    proactiveRetryAttemptRef.current = Math.min(proactiveRetryAttemptRef.current + 1, 4);
-    scheduleProactiveReviewWake(
-      Math.max(minimumDelayMs, exponentialDelay)
-      + Math.floor(Math.random() * PROACTIVE_REVIEW_JITTER_MS),
-    );
-  }, [scheduleProactiveReviewWake]);
+    proactiveReviewScheduler.scheduleRetry(minimumDelayMs);
+  }, [proactiveReviewScheduler]);
 
   useEffect(() => {
     const replay = () => {
-      if (proactiveRetryTimerRef.current !== null) {
-        window.clearTimeout(proactiveRetryTimerRef.current);
-        proactiveRetryTimerRef.current = null;
-      }
+      // Refocusing a student tab must not cancel the server's busy backoff.
       scheduleProactiveReviewWake(0);
     };
     window.addEventListener("online", replay);
@@ -385,11 +387,20 @@ export function DocumentAiCollaboration({
     return () => { window.removeEventListener("online", replay); window.removeEventListener("focus", replay); };
   }, [scheduleProactiveReviewWake]);
 
-  useEffect(() => () => {
-    if (proactiveRetryTimerRef.current !== null) {
-      window.clearTimeout(proactiveRetryTimerRef.current);
-    }
-  }, []);
+  useEffect(() => {
+    if (!resolvedCourseId || !studentId) return;
+    const scopeKey = `${resolvedCourseId}:${studentId}:${stageKey}:${workspaceKind}`;
+    return subscribeDocumentReviewCompletion({ courseId: resolvedCourseId, studentId }, ({ requestId }) => {
+      if (loadedScopeRef.current !== scopeKey) return;
+      try {
+        // Only the currently processed persisted head may expedite its status
+        // read; later/other requests cannot reorder or acknowledge this outbox.
+        if (readPendingDocumentReviews(scopeKey)[0]?.requestId === requestId) proactiveReviewScheduler.notifyCompleted(requestId);
+      } catch { /* The ordinary recovery path reports invalid local storage. */ }
+    });
+  }, [resolvedCourseId, studentId, stageKey, workspaceKind, proactiveReviewScheduler]);
+
+  useEffect(() => () => proactiveReviewScheduler.clear(), [proactiveReviewScheduler]);
 
   useEffect(() => {
     if (!hydrated) return;
@@ -404,19 +415,28 @@ export function DocumentAiCollaboration({
     if (loadedScopeRef.current === scopeKey) return;
     loadedScopeRef.current = scopeKey;
     setProactiveReviewSyncError(null);
+    setFailedProactiveReviewId(null);
+    terminalProactiveReviewsRef.current.clear();
     const localDrafts = readDocumentDrafts(scopeKey);
     const confirmedVersion = existingDocument?.version ?? 0;
     for (const draft of localDrafts) {
-      if (existingDocument && draft.content === existingDocument.content && draft.expectedVersion <= confirmedVersion) {
-        try { acknowledgeDocumentDraft(draft); } catch { /* Keep if local storage is unavailable. */ }
+      if (!draft.requiresConfirmation && existingDocument && draft.content === existingDocument.content && draft.expectedVersion <= confirmedVersion) {
+        try { acknowledgeExactDocumentDraft(draft); } catch { /* Keep if local storage is unavailable. */ }
       }
     }
-    const recoverable = localDrafts.filter(draft => draft.expectedVersion >= confirmedVersion && draft.content !== existingDocument?.content);
+    const recoverable = localDrafts.filter(draft => draft.expectedVersion >= confirmedVersion
+      && (draft.expectedVersion > confirmedVersion || draft.requiresConfirmation === true || draft.content !== existingDocument?.content));
     const recovered = recoverable[0];
-    const conflicting = localDrafts.filter(draft => draft.expectedVersion < confirmedVersion && draft.content !== existingDocument?.content);
+    const conflicting = localDrafts.filter(draft => draft.expectedVersion < confirmedVersion
+      && (draft.requiresConfirmation === true || draft.content !== existingDocument?.content));
     const serverContent = existingDocument?.content ?? (isExternalArtifact ? EXTERNAL_ARTIFACT_COLLABORATION_TEMPLATE : "");
     const initialContent = recovered?.content ?? serverContent;
     pendingDraftRef.current = recovered ?? null;
+    recoveredDraftKeyRef.current = recovered?.key;
+    recoveredDraftRef.current = recovered ?? null;
+    // A new scope must not inherit an old scope's in-flight completion counter.
+    saveConfirmationRef.current = { pending: 0, uncertain: recovered?.requiresConfirmation === true
+      || Boolean(recovered && recovered.expectedVersion > confirmedVersion) };
     draftKeyRef.current = documentDraftKey(scopeKey);
     submissionIdRef.current = recovered?.submissionId ?? existingDocument?.id ?? clientUUID();
     submissionVersionRef.current = recovered?.expectedVersion ?? existingDocument?.version ?? 0;
@@ -435,11 +455,11 @@ export function DocumentAiCollaboration({
     setDeliveryRevision(null);
     proactiveRequestRef.current = new Set();
     analyzedParagraphsRef.current = new Set();
-    proactiveRetryAttemptRef.current = 0;
+    proactiveReviewScheduler.clear();
     setAiCommentThreads([]);
     setUndoableEdit(null);
     requestSnapshotsRef.current = new Map(readPendingRequestSnapshots(scopeKey).map((snapshot) => [snapshot.requestId, snapshot]));
-  }, [course, existingDocument, existingDocument?.content, existingDocument?.id, existingDocument?.version, isExternalArtifact, stageKey, studentId, supportedStage, workspaceKind]);
+  }, [course, existingDocument, existingDocument?.content, existingDocument?.id, existingDocument?.version, isExternalArtifact, proactiveReviewScheduler, stageKey, studentId, supportedStage, workspaceKind]);
 
   useEffect(() => {
     const latest = (course?.projectDocumentVersions ?? [])
@@ -458,12 +478,14 @@ export function DocumentAiCollaboration({
     if (!resolvedCourseId || !studentId || !supportedStage) return;
     const controller = new AbortController();
     const query = new URLSearchParams({ courseId: resolvedCourseId, studentId, stageKey, workspaceKind });
-    void fetch(`/api/ai-collaboration/document?${query.toString()}`, {
+    void boundedFetch(`/api/ai-collaboration/document?${query.toString()}`, {
       cache: "no-store",
       signal: controller.signal,
     }).then(async (response) => {
-      if (!response.ok) return;
+      if (!response.ok) throw new Error("无法加载文档协作记录。");
       const payload = await response.json() as {
+        memories?: ProjectMemoryEntry[];
+        memoriesAvailable?: boolean;
         conversationId?: string;
         messages?: Array<{
           id: string;
@@ -541,11 +563,15 @@ export function DocumentAiCollaboration({
           reviewedFingerprints.add(documentParagraphVersionFingerprint(thread.blockText ?? ""));
         });
       analyzedParagraphsRef.current = reviewedFingerprints;
-    }).catch(() => undefined).finally(() => {
+      if (payload.memoriesAvailable !== false && Array.isArray(payload.memories)) replaceProjectMemories(payload.memories);
+      else void refreshProjectMemories(controller.signal);
+    }).catch(() => {
+      if (!controller.signal.aborted) void refreshProjectMemories(controller.signal);
+    }).finally(() => {
       if (!controller.signal.aborted) setHistoryLoaded(true);
     });
     return () => controller.abort();
-  }, [resolvedCourseId, stageKey, studentId, supportedStage, workspaceKind]);
+  }, [resolvedCourseId, stageKey, studentId, supportedStage, workspaceKind, replaceProjectMemories, refreshProjectMemories]);
 
   const keepLocalDraft = useCallback((content: string): PendingDocumentDraft | null => {
     if (!loadedScopeRef.current) return null;
@@ -556,6 +582,7 @@ export function DocumentAiCollaboration({
       expectedVersion: submissionVersionRef.current,
       content,
       updatedAt: Date.now(),
+      requiresConfirmation: saveConfirmationRef.current.pending > 0 || saveConfirmationRef.current.uncertain,
     };
     try {
       writeDocumentDraft(pending);
@@ -573,31 +600,77 @@ export function DocumentAiCollaboration({
     source: "auto" | "manual" | "ai" | "undo",
   ): Promise<boolean> => {
     const scope = loadedScopeRef.current;
+    if (saveConflict) return Promise.resolve(false);
+    const confirmation = saveConfirmationRef.current;
+    if (content === savedContentRef.current && confirmation.pending === 0 && !confirmation.uncertain
+      && !pendingDraftRef.current?.requiresConfirmation && session.saveState !== "error") return Promise.resolve(true);
+    confirmation.pending += 1;
     const perform = async (): Promise<boolean> => {
       if (loadedScopeRef.current !== scope || !course || !studentId || !supportedStage || finalizeInFlightRef.current) return false;
-      if (content === savedContentRef.current && session.saveState !== "error") return true;
-      const pending = pendingDraftRef.current?.content === content ? pendingDraftRef.current : keepLocalDraft(content);
+      // Recheck only after preceding operations have settled: two clicks can
+      // queue the same text before the first operation confirms it. A restored
+      // or failed attempt keeps uncertainty set and must still reconcile.
+      if (content === savedContentRef.current && !confirmation.uncertain) {
+        const settled = pendingDraftRef.current;
+        if (currentDocumentRef.current === content && settled?.content === content
+          && settled.submissionId === submissionIdRef.current
+          && settled.expectedVersion === submissionVersionRef.current) {
+          try { acknowledgeExactDocumentDraft(settled); } catch { /* Retaining a confirmed copy is safe. */ }
+          pendingDraftRef.current = null;
+        }
+        setSaveStatus(currentDocumentRef.current === content && confirmation.pending === 1 ? "saved" : "unsaved");
+        return true;
+      }
+      // A queued request owns its immutable payload, while the editing draft
+      // must keep any text entered after that request was queued.
+      const currentContent = currentDocumentRef.current;
+      const pending = pendingDraftRef.current?.content === currentContent && pendingDraftRef.current.requiresConfirmation
+        ? pendingDraftRef.current : keepLocalDraft(currentContent);
+      if (!pending) { setSaveStatus("error"); return false; }
+      const recovered = recoveredDraftRef.current;
+      const expectedVersion = submissionVersionRef.current;
+      const submissionId = submissionIdRef.current;
+      confirmation.uncertain = true;
       setSaveStatus("saving");
       try {
         const submission = await session.persistSubmission({
-          id: submissionIdRef.current, courseId: course.id, studentId,
+          id: submissionId, courseId: course.id, studentId,
           studentName: session.studentName ?? session.user.name,
           groupId: group?.id, stageKey,
           type: isExternalArtifact ? "artifact-brief" : "document",
-          title: documentTitle, content, expectedVersion: submissionVersionRef.current,
+          title: documentTitle, content, expectedVersion,
+          draftKey: draftKeyRef.current, recoveredDraftKey: recoveredDraftKeyRef.current,
         });
         if (loadedScopeRef.current !== scope) return false;
-        if (!submission) { setSaveStatus("error"); return false; }
+        if (!submission || !submission.id || submission.content !== content
+          || submission.courseId !== course.id || submission.studentId !== studentId || submission.stageKey !== stageKey
+          || !Number.isSafeInteger(submission.version) || (submission.version ?? 0) < 1
+          || (submission.version ?? 0) < expectedVersion) {
+          setSaveStatus("error"); return false;
+        }
         submissionIdRef.current = submission.id;
         submissionVersionRef.current = submission.version ?? 1;
         savedContentRef.current = content;
-        if (pending) {
-          try { acknowledgeDocumentDraft(pending); } catch { /* Retaining an acknowledged draft is safe. */ }
+        // The provider can return either an own receipt or a full-business-field
+        // equivalent server revision (including its canonical ID/same version).
+        // Keep its receipt distinction intact; do not manufacture a version bump.
+        // Persist newer text against that confirmed revision before cleanup.
+        if (currentDocumentRef.current !== content) {
+          if (!keepLocalDraft(currentDocumentRef.current)) { setSaveStatus("error"); return true; }
         }
-        // A newer edit keeps its content, now based on the acknowledged revision.
-        if (currentDocumentRef.current !== content) keepLocalDraft(currentDocumentRef.current);
-        else pendingDraftRef.current = null;
-        setSaveStatus(currentDocumentRef.current === content ? "saved" : "unsaved");
+        if (pending.submissionId === submissionId && pending.content === content) {
+          try { acknowledgeExactDocumentDraft(pending); } catch { /* Retaining an acknowledged draft is safe. */ }
+        }
+        if (recovered && recovered.submissionId === submissionId && recovered.content === content) {
+          try { acknowledgeExactDocumentDraft(recovered); } catch { /* Keep the exact original if storage is unavailable. */ }
+          if (recoveredDraftRef.current === recovered) {
+            recoveredDraftRef.current = null;
+            recoveredDraftKeyRef.current = undefined;
+          }
+        }
+        confirmation.uncertain = false;
+        if (currentDocumentRef.current === content) pendingDraftRef.current = null;
+        setSaveStatus(currentDocumentRef.current === content && confirmation.pending === 1 ? "saved" : "unsaved");
         void source;
         return true;
       } catch {
@@ -605,10 +678,10 @@ export function DocumentAiCollaboration({
         return false;
       }
     };
-    const saved = saveChainRef.current.then(perform, perform);
+    const saved = saveChainRef.current.then(perform, perform).finally(() => { confirmation.pending -= 1; });
     saveChainRef.current = saved;
     return saved;
-  }, [course, documentTitle, group, isExternalArtifact, keepLocalDraft, session, stageKey, studentId, supportedStage]);
+  }, [course, documentTitle, group, isExternalArtifact, keepLocalDraft, saveConflict, session, stageKey, studentId, supportedStage]);
 
   useEffect(() => {
     const retry = () => {
@@ -622,15 +695,20 @@ export function DocumentAiCollaboration({
 
   useEffect(() => {
     if (!documentReady || !course || !studentId || !supportedStage || saveStatus !== "unsaved") return;
-    if (documentHtml === savedContentRef.current) return;
+    if (documentHtml === savedContentRef.current && !saveConfirmationRef.current.uncertain
+      && !pendingDraftRef.current?.requiresConfirmation) return;
     const timer = window.setTimeout(() => void persistDocument(documentHtml, "auto"), 900);
     return () => window.clearTimeout(timer);
   }, [course, documentHtml, documentReady, persistDocument, saveRetry, saveStatus, stageKey, studentId, supportedStage]);
 
   useEffect(() => {
-    if (!documentReady || !historyLoaded || !course || !studentId || !supportedStage || !proactiveReviewEnabled) return;
+    // Peer saves and projection snapshots replace the course object without
+    // changing this student's settled text. Only review-relevant state should
+    // restart the wait before the first review.
+    if (!documentReady || !historyLoaded || !resolvedCourseId || !studentId || !supportedStage || !proactiveReviewEnabled) return;
     if (saveStatus !== "saved" || busy || pendingSuggestion || pendingDelivery) return;
-    const scopeKey = `${course.id}:${studentId}:${stageKey}:${workspaceKind}`;
+    if (proactiveReviewScheduler.isDeferred()) return;
+    const scopeKey = `${resolvedCourseId}:${studentId}:${stageKey}:${workspaceKind}`;
     const storageKey = `openpbl:ai-collaboration:paragraph-review:v${DOCUMENT_COMMENT_REVIEW_VERSION}:${scopeKey}`;
     const stableJitterMs = [...scopeKey].reduce(
       (hash, character) => (hash * 31 + character.charCodeAt(0)) % PROACTIVE_REVIEW_JITTER_MS,
@@ -639,11 +717,13 @@ export function DocumentAiCollaboration({
     let hasPending = false;
     try { hasPending = readPendingDocumentReviews(scopeKey).length > 0; }
     catch (error) { setProactiveReviewSyncError(error instanceof Error ? error.message : "本机批注请求无法读取，请保留当前浏览器。"); return; }
-    const timer = window.setTimeout(() => {
+    const cancelReviewAttempt = proactiveReviewScheduler.scheduleAttempt(() => {
       if (proactiveBatchRef.current.has(scopeKey)) return;
       let pending: PendingDocumentReview | undefined;
       try { pending = readPendingDocumentReviews(scopeKey)[0]; }
       catch (error) { setProactiveReviewSyncError(error instanceof Error ? error.message : "本机批注请求无法读取，请保留当前浏览器。"); return; }
+      if (pending && terminalProactiveReviewsRef.current.has(pending.requestId)) return;
+      const freshReview = !pending;
       const candidates = editorRef.current?.getBlockCandidates() ?? [];
 
       try {
@@ -675,7 +755,7 @@ export function DocumentAiCollaboration({
       const hasMoreCandidates = Boolean(pending) || candidatesToReview.length > newCandidates.length;
       try {
         pending ??= queueDocumentReview({
-          action: "proactive-document-comments", courseId: course.id, studentId, stageKey, workspaceKind,
+          action: "proactive-document-comments", courseId: resolvedCourseId, studentId, stageKey, workspaceKind,
           paragraphs: newCandidates.map(candidate => ({
             candidateId: candidate.blockId ? `block:${candidate.blockId}` : `index:${candidate.blockIndex}`,
             blockId: candidate.blockId, blockIndex: candidate.blockIndex, targetText: candidate.text,
@@ -693,12 +773,10 @@ export function DocumentAiCollaboration({
       }));
       requests.forEach(({ signature }) => proactiveRequestRef.current.add(signature));
       proactiveBatchRef.current.set(scopeKey, review.requestId);
-      void boundedFetch("/api/ai-collaboration/document", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
-        body: review.body,
-      }, COLLABORATION_BROWSER_TIMEOUT_MS).then(async (response) => {
+      void sendOrPollDocumentReview(review, freshReview, proactiveReviewScheduler.consumeCompletionPoll(review.requestId)).then(async (response) => {
         const payload = await response.json().catch(() => ({})) as {
+          error?: string;
+          retryable?: boolean;
           requestId?: string;
           status?: "processing" | "completed" | "failed" | "cancelled";
           retryAfterMs?: number;
@@ -712,13 +790,26 @@ export function DocumentAiCollaboration({
         };
         if (!response.ok && payload.status !== "cancelled") {
           const retryAfterSeconds = Number(response.headers.get("Retry-After"));
-          if (loadedScopeRef.current === scopeKey) scheduleProactiveReviewRetry(
-            Number.isFinite(retryAfterSeconds) ? retryAfterSeconds * 1_000 : 0,
-          );
+          if (loadedScopeRef.current === scopeKey) {
+            const minimum = Number.isFinite(retryAfterSeconds) ? retryAfterSeconds * 1_000 : 0;
+            if (response.status === 503 && payload.error === "AI_PROACTIVE_REVIEW_BUSY") {
+              proactiveReviewScheduler.scheduleCapacityRetry(minimum);
+            } else {
+              scheduleProactiveReviewRetry(minimum);
+            }
+          }
           return;
         }
         if (payload.proactiveReviewEnabled === false) {
           if (loadedScopeRef.current === scopeKey) setProactiveReviewEnabled(false);
+          return;
+        }
+        if (payload.status === "failed" && payload.retryable === false) {
+          terminalProactiveReviewsRef.current.add(review.requestId);
+          if (loadedScopeRef.current === scopeKey) {
+            setProactiveReviewSyncError("自动审阅暂未完成，原请求和文档已保留。");
+            setFailedProactiveReviewId(review.requestId);
+          }
           return;
         }
         const acknowledged = await acknowledgeDocumentReview(review, payload);
@@ -726,7 +817,7 @@ export function DocumentAiCollaboration({
         // course or an earlier document must not update the current editor.
         if (loadedScopeRef.current !== scopeKey) return;
         if (!acknowledged) {
-          scheduleProactiveReviewWake(Math.min(10_000, Math.max(1_000, payload.retryAfterMs ?? 5_000)));
+          proactiveReviewScheduler.scheduleStatusPoll(review.requestId, payload.retryAfterMs ?? 5_000);
           return;
         }
         setProactiveReviewSyncError(null);
@@ -754,7 +845,7 @@ export function DocumentAiCollaboration({
         if (payload.complete === false || confirmedRequests.length < requests.length) {
           scheduleProactiveReviewRetry();
         } else {
-          proactiveRetryAttemptRef.current = 0;
+          proactiveReviewScheduler.resetAttempts();
           if (hasMoreCandidates) {
             scheduleProactiveReviewWake(Math.floor(Math.random() * PROACTIVE_REVIEW_JITTER_MS));
           }
@@ -785,8 +876,8 @@ export function DocumentAiCollaboration({
         if (loadedScopeRef.current === scopeKey) requests.forEach(({ signature }) => proactiveRequestRef.current.delete(signature));
       });
     }, hasPending || proactiveReviewRetry > 0 ? 1_000 : PROACTIVE_REVIEW_SETTLE_MS + stableJitterMs);
-    return () => window.clearTimeout(timer);
-  }, [aiCommentThreads, busy, course, documentHtml, documentReady, historyLoaded, pendingDelivery, pendingSuggestion, proactiveReviewEnabled, proactiveReviewRetry, saveStatus, scheduleProactiveReviewRetry, scheduleProactiveReviewWake, stageKey, studentId, supportedStage, workspaceKind]);
+    return cancelReviewAttempt;
+  }, [aiCommentThreads, busy, resolvedCourseId, documentHtml, documentReady, historyLoaded, pendingDelivery, pendingSuggestion, proactiveReviewEnabled, proactiveReviewRetry, proactiveReviewScheduler, saveStatus, scheduleProactiveReviewRetry, scheduleProactiveReviewWake, stageKey, studentId, supportedStage, workspaceKind]);
 
   useEffect(() => {
     if (!documentReady) return;
@@ -887,6 +978,7 @@ export function DocumentAiCollaboration({
       .find((comment) => comment.role === "assistant")?.id;
     const selectionSnapshot = editorRef.current?.resolveCommentSelection({
       blockId: sourceThread.blockId,
+      anchorVersion: sourceThread.anchorVersion,
       blockIndex: sourceThread.blockIndex,
       expectedBlockText: sourceThread.blockText ?? sourceThread.targetText,
       targetText: suggestion.targetText,
@@ -1026,10 +1118,10 @@ export function DocumentAiCollaboration({
   }, [aiCommentThreads, course, stageKey, studentId, supportedStage, workspaceKind]);
 
   function handleDocumentChange(html: string) {
-    keepLocalDraft(html);
+    const retained = keepLocalDraft(html);
     currentDocumentRef.current = html;
     setDocumentHtml(html);
-    setSaveStatus(html === savedContentRef.current ? "saved" : "unsaved");
+    setSaveStatus(!retained ? "error" : html === savedContentRef.current && !retained.requiresConfirmation ? "saved" : "unsaved");
     if (undoableEdit && html !== undoableEdit.afterHtml) setUndoableEdit(null);
   }
 
@@ -1812,11 +1904,15 @@ export function DocumentAiCollaboration({
       setError(`${workspaceNoun}在 AI 修改后又发生了变化。为避免覆盖新内容，本次不能整体撤销。`);
       return;
     }
-    setDocumentHtml(undoableEdit.beforeHtml);
+    // Controlled editor replacements do not emit onChange. Keep the document
+    // ref, recoverable draft and save state aligned before saving the undo.
+    handleDocumentChange(undoableEdit.beforeHtml);
     setSelection(null);
-    session.resolveCompanionConfirmation(course.id, undoableEdit.confirmationId, "rejected");
+    // The approval and adopted decision describe what actually happened. Undo
+    // records a later student decision instead of rewriting those final facts.
+    const undoDecisionId = nowId("document-ai-undo-decision");
     session.recordStudentAiDecision({
-      id: undoableEdit.decisionId,
+      id: undoDecisionId,
       courseId: course.id,
       studentId,
       stageKey,
@@ -1840,7 +1936,8 @@ export function DocumentAiCollaboration({
       source: undoableEdit.source,
       eventType: "undo",
       content: `学生撤销 AI 修改：${undoableEdit.title}`,
-      payload: { contributionId: undoableEdit.contribution.id, decisionId: undoableEdit.decisionId },
+      payload: { contributionId: undoableEdit.contribution.id, decisionId: undoDecisionId,
+        adoptedDecisionId: undoableEdit.decisionId },
     });
     void persistDocument(undoableEdit.beforeHtml, "undo");
     setEditNotice({ kind: "undone", title: undoableEdit.title });
@@ -1857,7 +1954,8 @@ export function DocumentAiCollaboration({
       setError("文档还没有可提交的内容，请先完成自己的方案编写。");
       return;
     }
-    if (documentHtml !== savedContentRef.current && !await persistDocument(documentHtml, "manual")) {
+    if ((documentHtml !== savedContentRef.current || saveConfirmationRef.current.uncertain
+      || pendingDraftRef.current?.requiresConfirmation) && !await persistDocument(documentHtml, "manual")) {
       setError("文档尚未保存成功，请先处理保存错误后再提交。");
       return;
     }
@@ -1959,7 +2057,48 @@ export function DocumentAiCollaboration({
         role="student"
         userName={session.studentName ?? session.user.name}
       />
-      <header className={cn(collaborationStyles.workspaceHeader, "sticky top-16 z-[60] min-h-16 border-b border-[var(--pbl-border)] bg-[color-mix(in_srgb,var(--pbl-surface)_96%,transparent)] backdrop-blur-sm")}>
+      {saveConflict && <SubmissionSaveConflictPanel conflict={saveConflict} localContent={documentHtml} onResolve={async (choice) => {
+        const scope = loadedScopeRef.current;
+        const submittedContent = currentDocumentRef.current;
+        const confirmation = saveConfirmationRef.current;
+        confirmation.pending += 1;
+        confirmation.uncertain = true;
+        const resolve = async (): Promise<boolean> => {
+          if (loadedScopeRef.current !== scope) return false;
+          const pending = keepLocalDraft(submittedContent);
+          if (!pending) return false;
+          setSaveStatus("saving");
+          const submission = await session.resolveSubmissionSaveConflict(saveConflict.requestId, choice, submittedContent);
+          if (loadedScopeRef.current !== scope) return false;
+          if (!submission) { setSaveStatus("error"); return false; }
+          const latestContent = currentDocumentRef.current;
+          const editedWhileResolving = latestContent !== submittedContent;
+          submissionIdRef.current = submission.id;
+          submissionVersionRef.current = submission.version ?? 1;
+          savedContentRef.current = submission.content;
+          if (choice === "local") {
+            try { acknowledgeExactDocumentDraft(pending); } catch { /* Retaining a confirmed copy is safe. */ }
+          } else draftKeyRef.current = documentDraftKey(scope);
+          if (editedWhileResolving) {
+            // The ACK only confirms the selected snapshot. Preserve subsequent typing and
+            // let the normal save queue persist it against the newly confirmed revision.
+            const retained = keepLocalDraft(latestContent);
+            setSaveStatus(retained ? "unsaved" : "error");
+          } else {
+            currentDocumentRef.current = submission.content;
+            setDocumentHtml(submission.content);
+            pendingDraftRef.current = null;
+            if (confirmation.pending === 1) confirmation.uncertain = false;
+            setSaveStatus("saved");
+            setLocalDraftError(choice === "remote" ? "已采用服务器版本；原本机内容仍可下载。" : null);
+          }
+          return true;
+        };
+        const resolution = saveChainRef.current.then(resolve, resolve).finally(() => { confirmation.pending -= 1; });
+        saveChainRef.current = resolution;
+        await resolution;
+      }} />}
+      <header ref={workspaceHeaderRef} className={cn(collaborationStyles.workspaceHeader, "sticky top-16 z-[60] min-h-16 border-b border-[var(--pbl-border)] bg-[color-mix(in_srgb,var(--pbl-surface)_96%,transparent)] backdrop-blur-sm")}>
         <div className="flex min-h-16 w-full flex-wrap items-center justify-between gap-3 px-2 py-2 sm:px-3 lg:px-4">
           <CollaborationProjectDetails
             course={course}
@@ -1969,13 +2108,30 @@ export function DocumentAiCollaboration({
             label={isExternalArtifact ? "本地成果协作" : "选题方向"}
           />
           <div className={cn(collaborationStyles.headerActions, "flex items-center gap-2 sm:gap-3")}>
+            {session.saveState === "error" && session.saveError && <span role="alert" className="text-xs text-rose-700">{session.saveError}</span>}
             {localDraftError && <span role="alert" className="text-xs text-rose-700">{localDraftError}<button type="button" className="ml-2 underline" onClick={() => {
               const drafts = readDocumentDrafts(loadedScopeRef.current);
-              const url = URL.createObjectURL(new Blob([JSON.stringify(drafts, null, 2)], { type: "application/json" }));
+              const recovery = buildDocumentDraftExport({ scope: loadedScopeRef.current,
+                submissionId: submissionIdRef.current, expectedVersion: submissionVersionRef.current,
+                content: currentDocumentRef.current }, drafts);
+              const url = URL.createObjectURL(new Blob([JSON.stringify(recovery, null, 2)], { type: "application/json" }));
               const anchor = document.createElement("a"); anchor.href = url; anchor.download = "本机文档草稿.json"; anchor.click(); URL.revokeObjectURL(url);
             }}>下载本机草稿</button></span>}
             {interactionSyncError && <span role="alert" className="text-xs text-rose-700">{interactionSyncError}</span>}
             {proactiveReviewSyncError && <span role="alert" className="text-xs text-rose-700">{proactiveReviewSyncError}</span>}
+            {failedProactiveReviewId && <Button variant="outline" size="sm" onClick={async () => {
+              const requestId = failedProactiveReviewId;
+              try {
+                const response = await boundedFetch("/api/ai-collaboration/document", {
+                  method: "POST", headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
+                  body: JSON.stringify({ action: "resume-proactive-review", courseId: resolvedCourseId, studentId, stageKey, workspaceKind, requestId }),
+                }, 15_000);
+                if (!response.ok) throw new Error("暂时无法重新审阅，请稍后重试。");
+                terminalProactiveReviewsRef.current.delete(requestId);
+                setFailedProactiveReviewId(null); setProactiveReviewSyncError(null);
+                proactiveReviewScheduler.clear(); scheduleProactiveReviewWake(0);
+              } catch (error) { setProactiveReviewSyncError(error instanceof Error ? error.message : "暂时无法重新审阅。"); }
+            }}>重新审阅</Button>}
             {isExternalArtifact ? (
               <ExternalArtifactSubmission course={course} studentId={studentId} />
             ) : stageKey === "make" && inferStageCollectionMode(course.stages) === "new" ? (
@@ -2005,7 +2161,7 @@ export function DocumentAiCollaboration({
         </div>
       </header>
 
-      <div aria-hidden="true" className="pointer-events-none fixed inset-x-0 top-32 z-[59] h-3 bg-[var(--pbl-bg)]" />
+      <div aria-hidden="true" className="pointer-events-none fixed inset-x-0 z-[59] h-3 bg-[var(--pbl-bg)]" style={{ top: toolbarTop - 12 }} />
 
       <div className={cn(
         "relative w-full flex-1 px-2 py-3 transition-[padding] duration-300 sm:px-3 lg:px-4",
@@ -2015,6 +2171,7 @@ export function DocumentAiCollaboration({
           <div className="px-1 sm:px-2">
             {documentReady ? (
               <PlateDocumentEditor
+                appliedAiEdit={undoableEdit ? { title: undoableEdit.title, onUndo: undoAiEdit } : undefined}
                 aiCommentThreads={aiCommentThreads}
                 aiContext={{
                   courseId,
@@ -2024,7 +2181,7 @@ export function DocumentAiCollaboration({
                   currentTask: stage?.label,
                 }}
                 minHeight={700}
-                stickyToolbarTop={140}
+                stickyToolbarTop={toolbarTop}
                 workspaceLabel={isExternalArtifact ? "成果协作稿" : "文档"}
                 onChange={handleDocumentChange}
                 onAiCommentRead={markDocumentCommentRead}

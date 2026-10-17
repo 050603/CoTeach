@@ -4,6 +4,7 @@ import type { AiInteractionEventInput } from "./audit-store";
 import { claimDocumentRequest, completeDocumentRequest, failDocumentRequest, prepareDocumentRequestResponse, readDocumentRequestReceipt, type DocumentRequestInput } from "./document-request-store";
 import { getActiveAiSettings } from "@/lib/llm/settings";
 import { recordAiCacheEvent } from "@/lib/observability/classroom-ai";
+import type { Prisma } from '@prisma/client';
 
 export const codeRequestDigest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
@@ -24,7 +25,15 @@ export async function beginCodeRequest(input: DocumentRequestInput) {
     return { response: Response.json(receipt.body, { status: receipt.status }) };
   }
   recordAiCacheEvent("code-collaboration", "miss");
+  return resumeCodeRequest(input, claim);
+}
+
+/** The queue owns the token; this path never claims again or changes its lease. */
+export async function resumeCodeRequest(input: DocumentRequestInput,
+  claim: { token: string; history?: DocumentRequestInput['history']; preparedResponse?: Record<string, unknown> },
+  validate?: (tx: Prisma.TransactionClient) => Promise<void>, signal?: AbortSignal) {
   const finish = async (body: Record<string, unknown>, messages: CompanionMessage[], events: AiInteractionEventInput[] = []) => {
+      signal?.throwIfAborted();
       const response = { ...body, requestId: input.requestId, status: "completed", artifactVersion: input.documentVersion };
       const prepared = await prepareDocumentRequestResponse({ ...input, token: claim.token,
         response: { body, messages, events } });
@@ -32,7 +41,8 @@ export async function beginCodeRequest(input: DocumentRequestInput) {
         const receipt = await readDocumentRequestReceipt(input);
         return Response.json(receipt.body, { status: receipt.status });
       }
-      const committed = await completeDocumentRequest({ ...input, token: claim.token, messages, response,
+      signal?.throwIfAborted();
+      const committed = await completeDocumentRequest({ ...input, token: claim.token, messages, response, validate,
         auditEvents: events.map((event, index) => ({
           idempotencyKey: `code-ai:${input.participationId}:${input.requestId}:${index}`,
           eventType: event.eventType, actor: event.actorRole === "ai" ? "assistant" : event.actorRole,
@@ -55,7 +65,7 @@ export async function beginCodeRequest(input: DocumentRequestInput) {
       }
     }
   }
-  return { history: claim.history, finish,
+  return { history: claim.history ?? input.history, finish,
     async fail(error: unknown, fallback: Response) {
       await failDocumentRequest({ ...input, token: claim.token, error: error instanceof Error ? error.name : "CODE_AI_FAILED" });
       // A commit may have succeeded before its acknowledgement was lost.

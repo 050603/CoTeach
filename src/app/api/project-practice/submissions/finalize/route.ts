@@ -11,6 +11,7 @@ import { buildProjectDocumentDocx, ProjectDocumentArchiveError } from "@/lib/pro
 import { isDocumentConversionBusy } from "@/lib/project-practice/document-conversion-queue";
 import { PlatformError } from "@/lib/platform/repository";
 import { publishCourseEvent } from "@/lib/realtime/event-bus";
+import { withHttpMetrics } from "@/lib/observability/http";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
@@ -18,7 +19,7 @@ const BodySchema = z.object({ courseId: z.string().min(1).max(128), submissionId
 const DATA_DIR = process.env.UPLOAD_DIR?.trim() || path.resolve(".openpbl-data", "uploads");
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 function response(payload: Record<string, unknown>, timings: string[]) { return Response.json({ ok: true, versionId: payload.versionId, sequence: payload.sequence, submittedAt: payload.submittedAt, docxUploadId: payload.docxUploadId, submissionVersion: payload.submissionVersion, downloadUrl: `/api/uploads/${payload.docxUploadId}?download=1`, sha256: payload.sha256 }, { headers: { "Server-Timing": timings.join(", ") } }); }
-export async function POST(request: Request) {
+async function finalizeSubmission(request: Request) {
   const timings: string[] = [];
   let phaseStart = performance.now();
   const mark = (name: string) => { const now = performance.now(); timings.push(`${name};dur=${(now - phaseStart).toFixed(2)}`); phaseStart = now; };
@@ -98,7 +99,7 @@ export async function POST(request: Request) {
     })) timings.push(`archive_${name};dur=${duration.toFixed(2)}`);
     committed = !result.reused;
     if (result.reused) await unlink(writtenPath).catch(() => undefined);
-    try { await publishCourseEvent(body.courseId, { type: "course-updated", courseId: body.courseId, at: new Date().toISOString(), payload: { source: "document-finalized", studentId: scope.user.id } }); }
+    try { await publishCourseEvent(body.courseId, { type: "course-updated", courseId: body.courseId, at: new Date().toISOString(), payload: { source: "document-finalized", scope: "student", studentId: scope.user.id } }); }
     catch (error) { console.error("[document-finalize] realtime notification failed", error); }
     mark("notification");
     return response(result.payload, timings);
@@ -115,3 +116,4 @@ export async function POST(request: Request) {
     return legacyAiError(error);
   }
 }
+export const POST = withHttpMetrics("POST", "/api/project-practice/submissions/finalize", finalizeSubmission);

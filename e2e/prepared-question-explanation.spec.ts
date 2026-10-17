@@ -1,3 +1,4 @@
+import { browserLearningEventReceipt } from '../scripts/lib/classroom-acceptance-action-receipts.mjs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { SignJWT } from 'jose';
@@ -183,6 +184,10 @@ async function mountPreparedLecture(page: Page) {
     if (pathname === '/api/openmaic/generate/tts' && method === 'POST') {
       synthesisPosts.push(request.postDataJSON() as Record<string, unknown>);
       return json({ base64: wav.toString('base64'), format: 'wav' });
+    }
+    if (pathname === '/api/learning-events' && request.method() === 'POST') {
+      const receipt = browserLearningEventReceipt(request.postData(), Date.now());
+      return json(receipt.body, receipt.status);
     }
     if (pathname.includes('learning-events') || pathname.includes('learning-analytics')) return json({ success: true });
     if (/provider|server-providers/.test(pathname)) return json({ providers: [], models: [], success: true });

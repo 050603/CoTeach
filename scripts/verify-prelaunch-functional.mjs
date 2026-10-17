@@ -16,6 +16,19 @@ import JSZip from 'jszip';
 import PptxGenJS from 'pptxgenjs';
 import { browserConfiguration, inspectBrowserIdentity } from './lib/prelaunch-browser.mjs';
 import { startPrelaunchProxy } from './lib/prelaunch-proxy.mjs';
+import { createAppRequestJournal } from './lib/prelaunch-http-diagnostics.mjs';
+import { snapshotAcceptanceProviders } from './lib/classroom-acceptance-provider-snapshot.mjs';
+import { removeAcknowledgedDocumentDrafts } from './lib/classroom-acceptance-document-review-settlement.mjs';
+import { observeSubmissionSaveReceipts, confirmSubmissionSave } from './lib/classroom-acceptance-save-confirmation.mjs';
+import { observeQuietClassroom, evaluateClassroomSoak } from './lib/classroom-acceptance-soak.mjs';
+import { captureProcessTreeMemoryAnchor, sampleProcessTreeMemory } from './lib/process-tree-memory.mjs';
+import { assertIsolatedRestoreDatabase, restoredClassroomEnvironment, runFileCommand, stopIsolatedApplication } from './lib/classroom-acceptance-restored-app.mjs';
+import { verifyStaticRuntime } from './lib/prelaunch-static-runtime.mjs';
+import { verifyReadApiBoundaryHttp } from './lib/prelaunch-read-api-boundary.mjs';
+import { HTTP_UPSTREAM_POLICY } from './lib/http-upstream-policy.mjs';
+import { preserveAcceptanceFailureDatabases } from './lib/classroom-acceptance-failure-preservation.mjs';
+import { withCleanupRejectionGuard } from './lib/classroom-acceptance-promise-lifecycle.mjs';
+import { courseReadExperimentPrimaryURL, courseReadWorkerSettings, provisionCourseReadRole } from './lib/course-read-role.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const browserConfig = browserConfiguration();
@@ -37,6 +50,10 @@ const origin = `http://127.0.0.1:${port}`;
 const websocketEnabled = process.env.PRELAUNCH_WEBSOCKET === '1';
 const linkageOnly = process.env.PRELAUNCH_LINKAGE_ONLY === '1';
 const practiceOnly = process.env.PRELAUNCH_PRACTICE_ONLY === '1';
+const classroomAcceptance = process.env.PRELAUNCH_CLASSROOM_ACCEPTANCE === '1';
+const browserSuite = process.env.PRELAUNCH_BROWSER_SUITE;
+assert.ok(!browserSuite || ['ui', 'faults'].includes(browserSuite), 'Unknown acceptance browser suite');
+assert.ok(!classroomAcceptance || (!practiceOnly && !linkageOnly && !resumeSource && websocketEnabled), 'Whole-class acceptance requires an independent WebSocket instance');
 const practiceModes = (process.env.PRELAUNCH_PRACTICE_MODES || 'python,c,document').split(',');
 assert.ok(practiceModes.every(mode => ['python', 'c', 'document'].includes(mode)), 'Unknown practice mode');
 assert.ok(!practiceOnly || (!linkageOnly && !resumeSource), 'Practice acceptance cannot be combined with linkage-only or AI recovery');
@@ -48,6 +65,7 @@ const env = {
   DATABASE_URL: '',
   PROVIDER_CONFIG_DATABASE_URL: '',
   PROVIDER_CONFIG_ENCRYPTION_KEY: '',
+  OPENPBL_COURSE_READ_DATABASE_URL: '',
   REDIS_URL: '',
   PROVIDER_ENCRYPTION_KEY: randomBytes(32).toString('base64'),
   INTERNAL_MONITOR_TOKEN: randomBytes(32).toString('base64url'),
@@ -55,49 +73,146 @@ const env = {
   ENABLE_LOAD_TEST_API: 'false',
   JWT_SECRET: randomBytes(48).toString('base64url'),
   NEXT_DIST_DIR: distDir,
+  KEEP_ALIVE_TIMEOUT: process.env.KEEP_ALIVE_TIMEOUT || String(HTTP_UPSTREAM_POLICY.serverKeepAliveMs),
   NEXT_PUBLIC_OPENPBL_SYSTEM_MODE: 'new',
   ENABLE_WEBSOCKET: String(websocketEnabled),
   WEBSOCKET_HOST: '127.0.0.1',
   WEBSOCKET_PORT: '3199',
   ENABLE_TLDRAW_SYNC: 'false',
   COURSE_GENERATION_BACKGROUND_ENABLED: 'false',
-  KNOWLEDGE_EXPLANATION_WARMUP_ENABLED: 'false',
+  KNOWLEDGE_EXPLANATION_WARMUP_ENABLED: String(classroomAcceptance),
   ENABLE_PUBLIC_DISCUSSION: process.env.PRELAUNCH_CLASSROOM_AI === '1' ? 'true' : 'false',
   DOCUMENT_AI_PROACTIVE_REVIEW_ENABLED: practiceOnly ? 'false' : 'true',
   UPLOAD_DIR: path.join(temporary, 'uploads'),
   TTS_CACHE_DIR: path.join(temporary, 'tts-cache'),
   WHITEBOARD_DATA_DIR: path.join(temporary, 'whiteboards'),
   CLASSROOM_DATA_DIR: path.join(temporary, 'classrooms'),
+  AI_AUDIT_OUTBOX_DIR: path.join(temporary, 'ai-audit-outbox'),
   PUBLIC_BASE_URL: origin,
   NEXT_TELEMETRY_DISABLED: '1',
 };
+const courseReadSettings = courseReadWorkerSettings(env);
+let isolatedCourseReadRole;
 let started = false;
 let redisStarted = false;
+let restoredDatabaseCreated = false;
 let server;
 let localProxy;
 let browser;
 let browserIdentity;
 let db;
 let serverOutput = '';
+const appRequestJournal = classroomAcceptance
+  ? createAppRequestJournal(path.join(output, 'isolated-app-requests.ndjson')) : null;
+const appMemoryAnchors = new WeakMap();
+const observeServer = child => {
+  if (classroomAcceptance) appMemoryAnchors.set(child, captureProcessTreeMemoryAnchor({ pid: child.pid }));
+  const remember = chunk => { serverOutput = (serverOutput + chunk.toString()).slice(-12000); };
+  if (appRequestJournal) appRequestJournal.attach(child, remember);
+  else for (const stream of [child.stdout, child.stderr]) stream.on('data', remember);
+};
+const applicationProcessTreeMemory = async () => {
+  const child = server; const anchor = child ? await appMemoryAnchors.get(child) : null;
+  if (!child || child !== server || child.exitCode !== null || child.signalCode !== null || anchor?.status !== 'measured') return null;
+  return sampleProcessTreeMemory({ pid: child.pid, startTicks: anchor.startTicks });
+};
 let verifiedBuildId = null;
+let classroomAcceptanceReport = null;
+let classroomSoakReport = null;
 const results = [];
 const aiSamples = [];
 const record = (name, status, detail = '', evidence = name.startsWith('real-ai-') || name.startsWith('provider-') ? 'real-provider-api' : 'isolated-backend') => {
   results.push({ name, status, detail, evidence });
-  console.log(`${status} ${name}${detail ? `: ${detail}` : ''}`);
+  console.log(`${status} ${name}${detail ? `: ${typeof detail === 'object' ? JSON.stringify(detail) : detail}` : ''}`);
 };
 const command = (bin, args, options = {}) => execFileSync(bin, args, { cwd: root, env, encoding: 'utf8', timeout: 120_000, ...options }).trim();
+const sourceCommit = command('git', ['rev-parse', '--short', 'HEAD']);
 const report = () => writeFileSync(path.join(output, 'report.json'), JSON.stringify({
-  date: new Date().toISOString(), commit: command('git', ['rev-parse', '--short', 'HEAD']),
+  date: new Date().toISOString(), commit: sourceCommit,
   mode: 'isolated-production-build-and-disposable-database', buildId: verifiedBuildId,
   realClassroomAi: process.env.PRELAUNCH_CLASSROOM_AI === '1', browser: browserIdentity ?? null,
-  environment: { platform: process.platform, viewport: { width: 1366, height: 768 }, classroomTransport: websocketEnabled ? 'websocket-with-http-recovery' : 'http-polling', database: 'disposable-container', resources: 'temporary-directories', linkageOnly, practiceOnly, ...(practiceOnly ? { practiceModes } : {}) },
+  ...(classroomAcceptanceReport ? { classroomAcceptance: classroomAcceptanceReport } : {}),
+  ...(classroomSoakReport ? { classroomSoak: classroomSoakReport } : {}),
+  environment: { platform: process.platform, node: process.version, packageManager: process.env.npm_config_user_agent,
+    proxyProcess: localProxy ? { pid: localProxy.pid, driverPid: process.pid, port: localProxy.port } : null,
+    viewport: { width: 1366, height: 768 }, classroomTransport: websocketEnabled ? 'websocket-with-http-recovery' : 'http-polling',
+    httpConnections: { ...HTTP_UPSTREAM_POLICY, serverKeepAliveMs: Number(env.KEEP_ALIVE_TIMEOUT) },
+    database: 'disposable-container', resources: 'temporary-directories', linkageOnly, practiceOnly, ...(practiceOnly ? { practiceModes } : {}) },
   evidence: { 'isolated-backend': 'Real disposable database and application APIs', 'browser-real-backend': 'Browser operations against the disposable backend', 'real-provider-api': 'Actual configured provider requests; not proof of browser controls or audible hardware output', 'browser-media': 'Browser decoding/playback with advancing media time', 'injected-fault': 'Deterministic intercepted error with the remaining business flow on the real isolated backend' },
   limitations: ['Linux only; no physical microphone, speaker or projection hardware',
     ...(practiceOnly ? ['Practice-only run configures no paid AI providers; automatic code-review failures are recorded separately from editing, persistence and real sandbox execution'] : []),
     ...(websocketEnabled ? ['Loopback reverse proxy routes real upgrades to the isolated WebSocket server; deployment TLS/proxy is checked separately'] : ['WebSocket transport is disabled; classroom recovery checks HTTP polling']),
     'Native browser zoom is covered by the separate branded-native-zoom suite'], results,
 }, null, 2));
+
+async function captureAiUsageMetrics() {
+    try {
+      const metrics = await fetch(`${origin}/api/metrics`, {
+        headers: { Authorization: `Bearer ${env.INTERNAL_MONITOR_TOKEN}` }, signal: AbortSignal.timeout(5_000),
+      });
+      assert.equal(metrics.status, 200);
+      const aiMetrics = (await metrics.text()).split('\n').filter(line => /^classroom_ai_/.test(line));
+      writeFileSync(path.join(output, 'ai-usage-metrics.prom'), `${aiMetrics.join('\n')}\n`);
+      record('classroom-ai-usage-and-cache-metrics', '通过', '保留供应商token和unknown标记，不推算货币费用');
+    } catch (error) { record('classroom-ai-usage-and-cache-metrics', '失败', String(error.message).slice(0, 200)); }
+}
+
+// The orchestrator terminates this process group on identity changes or a
+// timeout. The server and database have independent lifetimes, so POSIX's
+// default signal exit would leak them and occupy the next suite's ports.
+let signalCleanup;
+let interruptPromiseRejections = 0;
+async function cleanupInterruptedRun(signal) {
+  if (signalCleanup) return signalCleanup;
+  signalCleanup = withCleanupRejectionGuard(async () => {
+    record('interrupted', '失败', `Isolated acceptance interrupted by ${signal}`);
+    try { report(); } catch (error) { console.error('Could not preserve interrupted report', error.message); }
+    const cleanup = await Promise.allSettled([browser?.close(), localProxy?.close(), db?.$disconnect(),
+      stopIsolatedApplication(server, { graceMs: 15000, killMs: 5000 })]);
+    if (cleanup.some(result => result.status === 'rejected')) {
+      record('isolated-interrupt-cleanup', '失败', 'One or more resources did not confirm shutdown before the database snapshot');
+    }
+    try { await appRequestJournal?.close(); }
+    catch { record('isolated-app-request-journal', '失败', 'Interrupted diagnostic journal incomplete'); }
+    // The interrupt path exits directly, so it must preserve its own evidence
+    // before removing the databases; it cannot rely on the normal finally.
+    await preserveFailureDatabases('interrupted');
+    if (interruptPromiseRejections > 3) record('isolated-interrupt-promise-rejection-summary', '失败', { count: interruptPromiseRejections, individuallyRecorded: 3 });
+    try { report(); } catch (error) { console.error('Could not preserve interrupted report', error.message); }
+    for (const name of [started && container, redisStarted && redisContainer].filter(Boolean)) {
+      try { command('docker', ['rm', '--force', name]); } catch { /* already removed */ }
+    }
+    rmSync(temporary, { recursive: true, force: true });
+    process.exit(signal === 'SIGINT' ? 130 : 143);
+  }, () => {
+    // The interrupted run is already failed. Avoid logging waiter messages:
+    // Playwright errors may contain request headers or private response data.
+    interruptPromiseRejections += 1;
+    if (interruptPromiseRejections <= 3) {
+      record('isolated-interrupt-promise-rejection', '失败', 'A pending operation rejected during controlled shutdown; preserving evidence before exit.');
+      try { report(); } catch { /* The final preservation/report path still runs. */ }
+    }
+  });
+  return signalCleanup;
+}
+// pnpm/tsx may forward the same signal after the process group receives it.
+// Keep both handlers until cleanup exits; a second signal must not restore the
+// default immediate exit and strand this run's disposable containers.
+process.on('SIGINT', () => { void cleanupInterruptedRun('SIGINT'); });
+process.on('SIGTERM', () => { void cleanupInterruptedRun('SIGTERM'); });
+
+async function preserveFailureDatabases(reason = 'failure') {
+  try {
+    const evidence = await preserveAcceptanceFailureDatabases({ started, container, output,
+      restoredDatabaseCreated, reason });
+    if (evidence.status === 'failed') {
+      record('isolated-database-preservation', '失败', `${reason}: one or more diagnostic snapshots failed; see database-${reason}-preservation.json`);
+    }
+  } catch (error) {
+    record('isolated-database-preservation', '失败', String(error.message ?? error)
+      .replace(/postgres(?:ql)?:\/\/\S+/g, '[database]').slice(0, 500));
+  }
+}
 
 async function checkedRequest(context, method, url, data, expected = 200) {
   const response = await context.request.fetch(`${origin}${url}`, {
@@ -295,12 +410,13 @@ async function checkPracticeAi(student, instance, learner, aiRequest) {
     } catch (error) { record('real-ai-code-discussion-and-request-replay', '失败', String(error.message).slice(0, 350)); }
 }
 
-async function checkPublicDiscussionAi(teacher, student, observer, instance, learner, aiRequest) {
+async function checkPublicDiscussionAi(teacher, student, observer, instance, learner, aiRequest,
+  { knowledgePointId = 'observation-kp', recordResult = record } = {}) {
   const route = `/api/courses/${instance.id}/public-discussion`;
   const clientId = `prelaunch-sound-${randomUUID()}`;
   try {
     let snapshot = await aiRequest(teacher, route, { action: 'start', requestId: randomUUID(),
-      knowledgePointId: 'observation-kp', topic: '科学观察证据', mode: 'inquiry',
+      knowledgePointId, topic: '科学观察证据', mode: 'inquiry',
       openingPrompt: '比较两个地点鸟类数量时，为什么需要保持观察时长一致？', studentId: learner.id });
     assert.equal(snapshot.session.status, 'inviting');
     snapshot = await aiRequest(student, route, { action: 'accept', requestId: randomUUID(), expectedVersion: snapshot.session.version });
@@ -320,15 +436,15 @@ async function checkPublicDiscussionAi(teacher, student, observer, instance, lea
     assert.ok(generatedTurn?.content, '公开讨论未保存真实模型回应');
     const replay = await aiRequest(student, route, replyRequest);
     assert.equal(replay.session.turns.filter(turn => turn.role === 'student').length, 1, '重复提交不得重复学生回答');
-    record('real-ai-public-discussion-answer-idempotent-replay', '通过');
+    recordResult('real-ai-public-discussion-answer-idempotent-replay', '通过', '', 'real-provider-api');
     aiSamples.push({ feature: 'public-discussion', input: replyRequest.content, response: generatedTurn.content });
-    await checkSavedPublicDiscussion(teacher, student, observer, instance, aiRequest);
+    await checkSavedPublicDiscussion(teacher, student, observer, instance, aiRequest, recordResult);
   } catch (error) {
-    record('real-ai-public-discussion', '失败', String(error.message).slice(0, 500));
+    recordResult('real-ai-public-discussion', '失败', String(error.message).slice(0, 500), 'real-provider-api');
   }
 }
 
-async function checkSavedPublicDiscussion(teacher, student, observer, instance, aiRequest) {
+async function checkSavedPublicDiscussion(teacher, student, observer, instance, aiRequest, recordResult = record) {
   const route = `/api/courses/${instance.id}/public-discussion`;
   const pages = [];
   try {
@@ -347,7 +463,7 @@ async function checkSavedPublicDiscussion(teacher, student, observer, instance, 
     assert.equal(otherSnapshot.session.isCurrentStudent, false);
     assert.equal(otherSnapshot.session.turns.at(-1).content, generatedTurn.content);
     aiSamples.push({ feature: 'saved-public-discussion', response: generatedTurn.content });
-    record('real-ai-public-discussion-invited-display-observer-snapshot', '通过', '点名学生显示真实模型回应；旁听学生无回答弹窗且持久化快照一致；播放完成状态由测试 API 驱动，语音另行验收', 'browser-real-backend');
+    recordResult('real-ai-public-discussion-invited-display-observer-snapshot', '通过', '点名学生显示真实模型回应；旁听学生无回答弹窗且持久化快照一致；播放完成状态由测试 API 驱动，语音另行验收', 'browser-real-backend');
     snapshot = await aiRequest(teacher, route, { action: 'finish', requestId: randomUUID(), expectedVersion: snapshot.session.version });
     for (let attempt = 0; attempt < 90 && snapshot.session.status === 'summarizing'; attempt++) {
       await delay(1000);
@@ -355,10 +471,12 @@ async function checkSavedPublicDiscussion(teacher, student, observer, instance, 
     }
     assert.equal(snapshot.session.status, 'ended', '讨论结束后应持久化收尾状态');
     assert.ok(snapshot.session.summary?.keyConclusion, '讨论结束应保存总结');
-    record('real-ai-public-discussion-finish-summary', '通过');
+    // A fallback summary is a valid durable ending. Its presence alone cannot
+    // prove the summary model succeeded; the generated answer is checked above.
+    recordResult('real-ai-public-discussion-finish-summary', '通过', '讨论结束及总结持久化；总结可能采用服务端回退内容，不作为总结模型成功证据', 'isolated-backend');
   } catch (error) {
     for (const [index, page] of pages.entries()) await page.screenshot({ path: path.join(output, `public-discussion-${index}-failure.png`) }).catch(() => undefined);
-    record('real-ai-public-discussion-saved-display-and-finish', '失败', String(error.message).slice(0, 500));
+    recordResult('real-ai-public-discussion-saved-display-and-finish', '失败', String(error.message).slice(0, 500), 'browser-real-backend');
   } finally { await Promise.all(pages.map(page => page.close())); }
 }
 
@@ -367,14 +485,16 @@ async function checkLinkedClassroomBrowsers(teacher, student, instance, activity
   const pages = [];
   const errors = [];
   const socketEvidence = [];
+  const pollingEvidence = [];
   const consoleEvidence = [];
   const responseEvidence = [];
   const responseReads = [];
   let transportPhase = 'connected';
-  const waitForSocketEvidence = async (predicate, message) => {
-    for (let attempt = 0; attempt < 150; attempt++) {
+  const waitForSocketEvidence = async (predicate, message, timeoutMs = 15000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
       if (predicate()) return;
-      await delay(100);
+      await delay(Math.min(100, Math.max(0, deadline - Date.now())));
     }
     assert.ok(predicate(), message);
   };
@@ -431,7 +551,7 @@ async function checkLinkedClassroomBrowsers(teacher, student, instance, activity
         socket.on('framereceived', ({ payload }) => {
           try {
             const message = JSON.parse(String(payload));
-            if (message.courseId === instance.id) socketEvidence.push({ client: index, type: message.type,
+            if (message.courseId === instance.id) socketEvidence.push({ client: index, phase: transportPhase, at: new Date().toISOString(), type: message.type,
               event: message.event?.type, action: message.event?.payload?.actionType });
           } catch { /* Only structured application messages are evidence. */ }
         });
@@ -452,10 +572,44 @@ async function checkLinkedClassroomBrowsers(teacher, student, instance, activity
     for (const page of [studentPage, otherPage]) {
       await page.locator('[data-teacher-resource-projection] canvas[aria-label="PPT 第 2 页"]').waitFor({ timeout: 30_000 });
     }
+    if (websocketEnabled) {
+      transportPhase = 'injected-websocket-unavailable';
+      const subscriptions = [0, 1, 2].map(client => socketEvidence.filter(row => row.client === client && row.type === 'subscribed').length);
+      const startedAt = Date.now();
+      await localProxy.setWebSocketsBlocked(true);
+      const httpDelivery = Promise.allSettled([studentPage, otherPage].map(async (page, index) => {
+        const response = await page.waitForResponse(response => response.request().method() === 'GET'
+          && new URL(response.url()).pathname === `/api/courses/${instance.id}/projection` && response.status() === 200,
+        { timeout: 30_000 });
+        const body = await response.json();
+        pollingEvidence.push({ client: index + 1, receivedAt: new Date().toISOString(), status: response.status(),
+          projectionVersion: body.projectionVersion ?? body.projection?.projectionVersion });
+      }));
+      await teacherPage.getByRole('button', { name: '上一页', exact: true }).filter({ visible: true }).first().click();
+      for (const page of [studentPage, otherPage]) {
+        await page.locator('[data-teacher-resource-projection] canvas[aria-label="PPT 第 1 页"]').waitFor({ timeout: 30_000 });
+      }
+      const fallbackResponses = await httpDelivery;
+      assert.ok(fallbackResponses.every(row => row.status === 'fulfilled'), fallbackResponses
+        .filter(row => row.status === 'rejected').map(row => String(row.reason)).join('\n'));
+      assert.deepEqual([0, 1, 2].map(client => socketEvidence.filter(row => row.client === client && row.type === 'subscribed').length), subscriptions,
+        'Projection fallback must render while WebSocket reconnection is still unavailable');
+      pollingEvidence.push({ startedAt: new Date(startedAt).toISOString(), renderedAt: new Date().toISOString(),
+        outageElapsedMs: Date.now() - startedAt, websocketUpgradesBlockedDuringDelivery: true });
+      record('three-browser-websocket-outage-http-polling-delivery', '通过', pollingEvidence, 'browser-real-backend');
+      await localProxy.setWebSocketsBlocked(false);
+      await waitForSocketEvidence(() => [0, 1, 2].every(client => socketEvidence.filter(row => row.client === client
+        && row.type === 'subscribed').length > subscriptions[client]), 'HTTP fallback ended without all browsers resubscribing', 35000);
+      transportPhase = 'websocket-restored-after-polling';
+      await teacherPage.getByRole('button', { name: '下一页', exact: true }).filter({ visible: true }).first().click();
+      for (const page of [studentPage, otherPage]) {
+        await page.locator('[data-teacher-resource-projection] canvas[aria-label="PPT 第 2 页"]').waitFor({ timeout: 30_000 });
+      }
+    }
     const beforeDisconnect = socketEvidence.filter(entry => entry.client === 2 && entry.type === 'subscribed').length;
     transportPhase = 'injected-disconnect';
     await second.setOffline(true);
-    if (websocketEnabled) localProxy.disconnectWebSockets();
+    if (websocketEnabled) await localProxy.disconnectWebSockets();
     await teacherPage.getByRole('button', { name: '上一页', exact: true }).filter({ visible: true }).first().click();
     await studentPage.locator('[data-teacher-resource-projection] canvas[aria-label="PPT 第 1 页"]').waitFor({ timeout: 30_000 });
     await second.setOffline(false);
@@ -497,6 +651,11 @@ async function checkLinkedClassroomBrowsers(teacher, student, instance, activity
     for (const [index, page] of pages.entries()) await page.screenshot({ path: path.join(output, `linked-classroom-${index}-failure.png`) }).catch(() => undefined);
     record('three-browser-classroom-linkage', '失败', String(error.message).slice(0, 500), 'browser-real-backend');
   } finally {
+    if (websocketEnabled) {
+      try { await localProxy.setWebSocketsBlocked(false); }
+      catch (error) { record('isolated-proxy-fault-cleanup', '失败', String(error.message)); }
+    }
+    writeFileSync(path.join(output, 'three-browser-polling-fallback-evidence.json'), JSON.stringify(pollingEvidence, null, 2));
     if (websocketEnabled) writeFileSync(path.join(output, 'three-browser-websocket-evidence.json'), JSON.stringify(socketEvidence, null, 2));
     await Promise.all(responseReads);
     writeFileSync(path.join(output, 'three-browser-console-evidence.json'), JSON.stringify(consoleEvidence, null, 2));
@@ -525,6 +684,7 @@ async function checkBrowserPractice(teacher, student, offering, chapter) {
     const page = await student.newPage();
     const errors = [];
     const backgroundAi = [];
+    let observedSaves;
     page.on('pageerror', error => errors.push(error.message));
     page.on('response', response => {
       const route = new URL(response.url()).pathname;
@@ -567,6 +727,14 @@ async function checkBrowserPractice(teacher, student, offering, chapter) {
         }
         throw new Error(`${mode} edited content did not persist in the isolated database`);
       };
+      observedSaves = observeSubmissionSaveReceipts(page, { origin, courseId: instance.id, studentId: learner.id });
+      const removeConfirmedDraftForReload = async (submission, workspaceKind, marker) => {
+        await confirmSubmissionSave({ page, db, courseId: instance.id, studentId: learner.id,
+          participationId: participation.id, submission, observations: () => observedSaves.entries, marker });
+        // The helper refuses newer/different draft contents. It never removes
+        // an outbox, another scope's draft, identity, telemetry or cache key.
+        await removeAcknowledgedDocumentDrafts(page, { courseId: instance.id, studentId: learner.id, submission, workspaceKind });
+      };
       const assertTeacherReceives = async (submission) => {
         const view = submission.payload.view ?? submission.payload;
         const state = await checkedRequest(teacher, 'GET', `/api/courses/${instance.id}/state`);
@@ -606,9 +774,9 @@ async function checkBrowserPractice(teacher, student, offering, chapter) {
         await editor.getByText(content, { exact: true }).waitFor({ timeout: 10_000 });
         await page.getByRole('button', { name: '保存', exact: true }).click();
         const saved = await persisted(view => view?.type === 'document' && view.content?.includes(content));
-        await page.getByText('服务器已保存', { exact: true }).waitFor();
-        // A fresh browser load must read the server draft, not a local recovery copy.
-        await page.evaluate(() => localStorage.clear());
+        await page.locator('[data-slot="save-status"]').getByText('已保存', { exact: true }).waitFor();
+        // Verify this save's real ACK and remove only its confirmed editor draft.
+        await removeConfirmedDraftForReload(saved, 'document', content);
         await page.reload({ waitUntil: 'domcontentloaded' });
         await editor.getByText(content, { exact: true }).waitFor({ timeout: 30_000 });
         await assertTeacherReceives(saved);
@@ -675,7 +843,7 @@ async function checkBrowserPractice(teacher, student, offering, chapter) {
             && artifact.files.some(file => file.path === helperPath && file.content === helperContent);
         });
         await page.getByText('已保存', { exact: true }).waitFor();
-        await page.evaluate(() => localStorage.clear());
+        await removeConfirmedDraftForReload(saved, `code:${mode}`, `${mode.toUpperCase()}_BROWSER_RESULT`);
         await page.reload({ waitUntil: 'domcontentloaded' });
         for (const [filePath, content] of [[mainPath, mainContent], [helperPath, helperContent]]) {
           await page.getByRole('button', { name: filePath, exact: true }).click({ timeout: 30_000 });
@@ -717,6 +885,7 @@ async function checkBrowserPractice(teacher, student, offering, chapter) {
       record(`browser-practice-${mode}`, '失败', String(error.message).slice(0, 500), 'browser-real-backend');
       evidence.push({ mode, error: String(error.message), errors, backgroundAi });
     } finally {
+      await observedSaves?.close();
       await page.close();
       writeFileSync(path.join(output, 'browser-practice-evidence.json'), JSON.stringify(evidence, null, 2));
     }
@@ -759,6 +928,7 @@ async function checkFiveStageClassroom(teacher, student, offering, chapter, invi
   }, 201);
   writeFileSync(path.join(output, 'five-stage-template.json'), JSON.stringify(template, null, 2));
   assert.equal(await db.knowledgeExplanationWarmup.count({ where: { courseId: template.id } }), 1, '正式模板发布入口未安排讲解预生成');
+  const publishedWarmup = await db.knowledgeExplanationWarmup.findFirstOrThrow({ where: { courseId: template.id } });
   record('five-stage-template-publication-queues-explanation-warmup', '通过');
   const activity = (await checkedRequest(teacher, 'POST', `/api/platform/offerings/${offering.id}/chapters/${chapter.id}/activities`, {
     type: 'Classroom', title: '五阶段功能验收', templateVersionId: template.versions[0].id,
@@ -770,8 +940,13 @@ async function checkFiveStageClassroom(teacher, student, offering, chapter, invi
   await checkedRequest(teacher, 'PATCH', `/api/platform/activities/${activity.id}`, { isOpen: true });
   const instance = await db.classroomInstance.findFirstOrThrow({ where: { activityId: activity.id } });
   await checkedRequest(teacher, 'POST', `/api/platform/classroom-instances/${instance.id}/start`, {});
-  assert.equal(await db.knowledgeExplanationWarmup.count({ where: { courseId: instance.id } }), 1, '正式开课入口未安排讲解预生成');
-  record('five-stage-start-queues-explanation-warmup-with-worker-disabled', '通过');
+  const sharedWarmups = await db.knowledgeExplanationWarmup.findMany({ where: { input: { path: ['classroomId'], equals: classroomId } } });
+  assert.equal(sharedWarmups.length, 1, '发布与开课必须按同一资源内容共用预热任务');
+  assert.equal(sharedWarmups[0].id, publishedWarmup.id);
+  assert.deepEqual(sharedWarmups[0].input, publishedWarmup.input, '开课不能改变已发布资源的预热输入');
+  assert.equal(sharedWarmups[0].status, 'PENDING', '关闭工作器时必须保留待处理任务');
+  assert.equal(sharedWarmups[0].attempts, 0);
+  record('five-stage-start-retains-shared-explanation-warmup-with-worker-disabled', '通过');
   await checkedRequest(student, 'GET', `/api/platform/activities/${activity.id}`);
   await checkedRequest(student, 'POST', `/api/platform/classroom-instances/${instance.id}/experiment`, {
     phase: 'pretest', answers: { 'pre-observation': '记录日期和时长' },
@@ -940,7 +1115,7 @@ try {
   }
   const address = command('docker', ['port', container, '5432/tcp']);
   assert.match(address, /^127\.0\.0\.1:\d+$/);
-  env.DATABASE_URL = `postgresql://postgres@${address}/postgres?schema=public`;
+  env.DATABASE_URL = courseReadExperimentPrimaryURL(`postgresql://postgres@${address}/postgres?schema=public`, env);
   if (resumeSource) {
     command('docker', ['exec', '-i', container, 'psql', '-U', 'postgres', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1'], {
       input: readFileSync(path.join(resumeSource, 'isolated-failure-database.sql'), 'utf8'), maxBuffer: 32 * 1024 * 1024,
@@ -955,6 +1130,17 @@ try {
   db = new PrismaClient({ datasources: { db: { url: env.DATABASE_URL } } });
   await db.$queryRaw`SELECT 1`;
   record('isolated-database-migration', '通过');
+  if (courseReadSettings.enabled) {
+    const roleName = `openpbl_course_read_${container.slice('openpbl-prelaunch-'.length).replaceAll('-', '')}`;
+    const password = randomBytes(32).toString('base64url');
+    const provisioned = await provisionCourseReadRole({ db, primaryDatabaseURL: env.DATABASE_URL, roleName, password,
+      workers: courseReadSettings.workers, perWorkerConnections: courseReadSettings.perWorkerConnections });
+    env.OPENPBL_COURSE_READ_DATABASE_URL = provisioned.readDatabaseURL;
+    isolatedCourseReadRole = { roleName, password };
+    record('isolated-course-read-role', '通过', { roleName, workers: courseReadSettings.workers,
+      connectionBudget: courseReadSettings.budget, primaryConnections: courseReadSettings.budget - courseReadSettings.workers * courseReadSettings.perWorkerConnections,
+      readerConnections: courseReadSettings.workers * courseReadSettings.perWorkerConnections, temporaryAllowed: provisioned.proof.temporaryAllowed });
+  }
   command('docker', ['run', '--detach', '--rm', '--name', redisContainer,
     '--publish', '127.0.0.1::6379', 'redis:7.4.5-alpine']);
   redisStarted = true;
@@ -965,12 +1151,15 @@ try {
   env.REDIS_URL = `redis://${command('docker', ['port', redisContainer, '6379/tcp'])}/0`;
   record('isolated-redis-start', '通过');
   if (process.env.PRELAUNCH_REAL_PROVIDERS === '1') {
-    env.PROVIDER_CONFIG_DATABASE_URL = readFileSync(path.join(root, 'deploy/secrets/database_url.txt'), 'utf8').trim();
+    const configurationSource = new PrismaClient({ datasourceUrl: readFileSync(path.join(root, 'deploy/secrets/database_url.txt'), 'utf8').trim() });
+    try { record('isolated-real-provider-snapshot', '通过', await snapshotAcceptanceProviders(configurationSource, db)); }
+    finally { await configurationSource.$disconnect(); }
+    env.PROVIDER_CONFIG_DATABASE_URL = env.DATABASE_URL;
     env.PROVIDER_CONFIG_ENCRYPTION_KEY = readFileSync(path.join(root, 'deploy/secrets/provider_encryption_key.txt'), 'utf8').trim();
     env.PROVIDER_ENCRYPTION_KEY = env.PROVIDER_CONFIG_ENCRYPTION_KEY;
     env.OPENPBL_OUTBOUND_PROXY = 'http://127.0.0.1:19999';
   }
-  if (practiceOnly) {
+  if (practiceOnly || classroomAcceptance) {
     const runner = new URL(process.env.PRELAUNCH_CODE_RUNNER_URL || 'http://127.0.0.1:3002');
     assert.ok(runner.protocol === 'http:' && runner.hostname === '127.0.0.1' && !runner.username && !runner.password,
       'Practice acceptance may use only the loopback code runner');
@@ -992,6 +1181,7 @@ try {
   record('isolated-generated-css-integrity', '通过');
   // Reused production output is read-only, including its traced local data.
   const sourceStandalone = path.join(root, distDir, 'standalone');
+  for (const directory of [env.UPLOAD_DIR, env.CLASSROOM_DATA_DIR, env.WHITEBOARD_DATA_DIR]) mkdirSync(directory, { recursive: true });
   const standalone = path.join(temporary, 'runtime');
   const excluded = ['.openpbl-data', '.openpbl-runtime', '.env', '.env.local', '.env.production', '.env.production.local']
     .map(name => path.join(sourceStandalone, name));
@@ -999,10 +1189,11 @@ try {
     filter: source => !excluded.some(item => source === item || source.startsWith(`${item}${path.sep}`)) });
   cpSync(path.join(root, 'public'), path.join(standalone, 'public'), { recursive: true, force: true });
   cpSync(path.join(root, distDir, 'static'), path.join(standalone, distDir, 'static'), { recursive: true, force: true });
-  if (websocketEnabled) localProxy = await startPrelaunchProxy({ port, appPort, websocketPort: 3199 });
+  if (websocketEnabled) localProxy = await startPrelaunchProxy({ port, appPort, websocketPort: 3199,
+    ...(classroomAcceptance ? { tracePath: path.join(output, 'isolated-proxy-http.ndjson') } : {}) });
   server = spawn(process.execPath, [path.join(standalone, 'server.js')],
     { cwd: root, env: { ...env, PORT: String(appPort), HOSTNAME: '127.0.0.1' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  for (const stream of [server.stdout, server.stderr]) stream.on('data', (chunk) => { serverOutput = (serverOutput + chunk.toString()).slice(-12000); });
+  observeServer(server);
   let ready = false;
   for (let i = 0; i < 180; i++) {
     if (server.exitCode !== null) throw new Error(`Isolated app exited ${server.exitCode}`);
@@ -1018,7 +1209,162 @@ try {
   browserIdentity = await inspectBrowserIdentity(browserConfig, teacher);
   record('browser-identity', '通过', `${browserIdentity.label} ${browserIdentity.version}`, 'browser-real-backend');
 
-  if (linkageOnly || practiceOnly) {
+  if (browserSuite) {
+    const suiteSecretFile = path.join(temporary, 'browser-jwt-secret.txt');
+    writeFileSync(suiteSecretFile, env.JWT_SECRET, { mode: 0o600 });
+    const suites = browserSuite === 'ui'
+      ? ['lecture-chat', 'prepared-question-explanation', 'student-usability', 'classroom-complete', 'teacher-player-isolation', 'project-workspace', 'teacher-presentation', 'posttest-stage', 'teacher-classroom-editor', 'branded-native-zoom']
+      : ['classroom-reliability', 'code-reliability', 'teacher-error-recovery', 'prelaunch-fault-recovery'];
+    // API fixtures in these tests are explicitly distinct from the real backend
+    // and model checks. The document, CSP and assets come from this build.
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn('pnpm', ['exec', 'playwright', 'test', ...suites.map(name => `e2e/${name}.spec.ts`), '--workers=2', '--reporter=json', `--output=${path.join(output, 'playwright')}`], {
+        cwd: root, env: { ...process.env, OPENPBL_RESOURCE_E2E_BASE_URL: origin,
+          JWT_SECRET: env.JWT_SECRET, OPENPBL_E2E_JWT_SECRET_FILE: suiteSecretFile, LAYOUT_JWT_SECRET_FILE: suiteSecretFile,
+          PLAYWRIGHT_JSON_OUTPUT_FILE: path.join(output, 'playwright.json') }, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let log = '';
+      for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { log += chunk; });
+      child.on('error', reject);
+      child.on('close', code => { writeFileSync(path.join(output, 'playwright.log'), log); resolve(code); });
+    });
+    record(`browser-${browserSuite}-regressions`, result === 0 ? '通过' : '失败', 'Business APIs are explicit browser fixtures; real build assets and browser interaction', 'browser-fixtures');
+    await teacher.close(); await student.close();
+  } else if (classroomAcceptance) {
+    const { runClassroomAcceptance } = await import('./lib/classroom-acceptance.mjs');
+    const soakClasses = Number(process.env.CLASSROOM_ACCEPTANCE_SOAK_CLASSES || 1);
+    assert.ok([1, 3].includes(soakClasses));
+    const lessons = [];
+    classroomSoakReport = soakClasses > 1 ? { status: 'running', classes: [] } : null;
+    for (let sequence = 1; sequence <= soakClasses; sequence++) {
+    const finalClass = sequence === soakClasses;
+    const classOutput = finalClass ? output : path.join(output, 'soak', `class-${sequence}`);
+    mkdirSync(classOutput, { recursive: true });
+    const classTeacher = sequence === 1 ? teacher : await browser.newContext({ viewport: { width: 1366, height: 768 } });
+    const lesson = await runClassroomAcceptance({ root, origin, env, output: classOutput, teacher: classTeacher, browser, db, password,
+      sequence, sustainedOnly: !finalClass,
+      applicationPid: () => server?.pid ?? null,
+      applicationProcessTreeMemory,
+      afterSustainedClass: soakClasses > 1 ? () => observeQuietClassroom({ origin, token: env.INTERNAL_MONITOR_TOKEN,
+        pid: server.pid, applicationProcessTreeMemory, output: classOutput, smoke: process.env.CLASSROOM_ACCEPTANCE_SMOKE === '1' }) : undefined,
+      request: checkedRequest, record: finalClass ? record : (name, status, detail, evidence) => record(`soak-${sequence}-${name}`, status, detail, evidence),
+      runPublicDiscussion: async ({ teacher: actor, students: participants, instance: active, fixture: lesson, record: publish }) => {
+        const send = async (context, route, data) => {
+          const response = await context.request.post(`${origin}${route}`, { data, headers: { Origin: origin }, timeout: 180000 });
+          const result = await response.json(); assert.equal(response.status(), 200, JSON.stringify(result).slice(0, 300)); return result;
+        };
+        await checkPublicDiscussionAi(actor.context, participants[0].context, participants[1].context, active, participants[0].user, send,
+          { knowledgePointId: lesson.designContent.knowledgePoints[0].id, recordResult: publish });
+      },
+      checkpoint: value => {
+        if (finalClass) classroomAcceptanceReport = value;
+        else writeFileSync(path.join(classOutput, 'classroom.json'), JSON.stringify(value, null, 2), { mode: 0o600 });
+        report();
+      },
+      disconnectSockets: async () => { await localProxy.disconnectWebSockets(); },
+      restart: async () => {
+        await stopIsolatedApplication(server);
+        server = spawn(process.execPath, [path.join(standalone, 'server.js')],
+          { cwd: root, env: { ...env, PORT: String(appPort), HOSTNAME: '127.0.0.1' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        observeServer(server);
+        for (let attempt = 0; attempt < 90; attempt++) {
+          if (server.exitCode !== null || server.signalCode !== null) throw new Error('Isolated replacement exited during boot');
+          try { if ((await fetch(`${origin}/api/health/ready`, {
+            headers: { Authorization: `Bearer ${env.INTERNAL_MONITOR_TOKEN}` }, signal: AbortSignal.timeout(5000),
+          })).ok) return; } catch { /* wait for the isolated replacement */ }
+          await delay(1000);
+        }
+        throw new Error('Isolated restart did not recover');
+      },
+      backupRestore: async () => {
+        await captureAiUsageMetrics();
+        await stopIsolatedApplication(server);
+        server = undefined;
+        const snapshotFile = path.join(output, 'isolated-backup.sql');
+        await runFileCommand('docker', ['exec', container, 'pg_dump', '-U', 'postgres', '--dbname', 'postgres'],
+          { outputFile: snapshotFile, env, cwd: root });
+        // Restore into a second database in the disposable container, never
+        // replace the source database or the installed application service.
+        command('docker', ['exec', container, 'createdb', '-U', 'postgres', 'acceptance_restore']);
+        restoredDatabaseCreated = true;
+        await runFileCommand('docker', ['exec', '-i', container, 'psql', '-U', 'postgres', '-d', 'acceptance_restore', '-v', 'ON_ERROR_STOP=1'],
+          { inputFile: snapshotFile, env, cwd: root });
+        for (const [name, directory] of Object.entries({ uploads: env.UPLOAD_DIR, classrooms: env.CLASSROOM_DATA_DIR, whiteboards: env.WHITEBOARD_DATA_DIR, 'ai-audit-outbox': env.AI_AUDIT_OUTBOX_DIR })) {
+          mkdirSync(directory, { recursive: true });
+          const backup = path.join(output, 'backup-files', name);
+          cpSync(directory, backup, { recursive: true, verbatimSymlinks: true });
+          cpSync(backup, path.join(temporary, 'restored-files', name), { recursive: true, verbatimSymlinks: true });
+        }
+        const restored = new PrismaClient({ datasourceUrl: restoredClassroomEnvironment(env, temporary).DATABASE_URL });
+        try {
+          await assertIsolatedRestoreDatabase(db, restored);
+          if (isolatedCourseReadRole) {
+            const restoredEnvironment = restoredClassroomEnvironment(env, temporary);
+            const provisioned = await provisionCourseReadRole({ db: restored, primaryDatabaseURL: restoredEnvironment.DATABASE_URL,
+              ...isolatedCourseReadRole, workers: courseReadSettings.workers, perWorkerConnections: courseReadSettings.perWorkerConnections });
+            assert.equal(provisioned.readDatabaseURL, restoredEnvironment.OPENPBL_COURSE_READ_DATABASE_URL,
+              'Restored readers must target their own restored database');
+            record('isolated-restored-course-read-role', '通过', { roleName: provisioned.roleName, database: 'acceptance_restore',
+              temporaryAllowed: provisioned.proof.temporaryAllowed });
+          }
+          return restored;
+        }
+        catch (error) { await restored.$disconnect(); throw error; }
+      },
+      bootRestored: async () => {
+        assert.equal(server, undefined, 'Source application must stop before booting the restore');
+        const restoredEnvironment = restoredClassroomEnvironment(env, temporary);
+        server = spawn(process.execPath, [path.join(standalone, 'server.js')],
+          { cwd: root, env: { ...restoredEnvironment, PORT: String(appPort), HOSTNAME: '127.0.0.1' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        observeServer(server);
+        for (let attempt = 0; attempt < 90; attempt++) {
+          if (server.exitCode !== null || server.signalCode !== null) throw new Error('Restored application exited during boot');
+          try { if ((await fetch(`${origin}/api/health/live`, { signal: AbortSignal.timeout(1500) })).ok) return; }
+          catch { /* wait for the restored application */ }
+          await delay(1000);
+        }
+        throw new Error('Restored application did not become live');
+      },
+    });
+    lessons.push(lesson);
+    if (classroomSoakReport) {
+      classroomSoakReport.classes.push({ sequence, directory: classOutput, classroomId: lesson.instanceId,
+        actualDurationSeconds: lesson.actualDurationSeconds, quietWindow: lesson.quietWindow });
+      report();
+    }
+    }
+    if (classroomSoakReport) {
+      Object.assign(classroomSoakReport, evaluateClassroomSoak(lessons, { count: soakClasses,
+        minutes: Number(process.env.CLASSROOM_ACCEPTANCE_MINUTES || 90),
+        students: Number(process.env.CLASSROOM_ACCEPTANCE_STUDENTS || 30), smoke: process.env.CLASSROOM_ACCEPTANCE_SMOKE === '1' }));
+      // Keep per-class evidence rather than replacing it with an aggregate count.
+      classroomSoakReport.classEvidence = lessons.map((lesson, index) => ({ ...lesson, sequence: index + 1,
+        buildId: verifiedBuildId, evidenceFile: index + 1 === soakClasses ? 'report.json'
+          : `soak/class-${index + 1}/classroom.json` }));
+      record('three-class-same-process-soak', classroomSoakReport.status === 'failed' ? '失败' : classroomSoakReport.status === 'passed' ? '通过' : '未验证', classroomSoakReport, 'isolated-backend');
+    }
+    // Run protocol probes after all timed classroom work. The final classroom
+    // has booted the restored database, so the proof client must follow it.
+    const proofEnvironment = restoredClassroomEnvironment(env, temporary);
+    const proofClient = new PrismaClient({ datasourceUrl: proofEnvironment.DATABASE_URL });
+    try {
+      const proof = await verifyReadApiBoundaryHttp({ baseURL: origin, jwtSecret: env.JWT_SECRET, db: proofClient,
+        isolation: { nonce: container.slice('openpbl-prelaunch-'.length), containerName: container,
+          databaseURL: proofEnvironment.DATABASE_URL, appPid: server?.pid, appPort,
+          runtimeRoot: standalone, distDir, buildId: verifiedBuildId,
+          classroomDataDir: proofEnvironment.CLASSROOM_DATA_DIR }, output,
+        readAppJournal: async () => readFileSync(path.join(output, 'isolated-app-requests.ndjson'), 'utf8')
+          .split('\n').filter(Boolean).map(line => JSON.parse(line)),
+      });
+      record('read-api-native-protocol', '通过', { buildId: proof.buildId, checks: proof.checks,
+        requestCount: proof.requests.length, restoration: proof.restoration, evidence: proof.evidence,
+        contractVersion: proof.contractVersion, protocolMode: proof.protocolMode,
+        coveredRoutes: proof.coveredRoutes, httpIdentity: proof.httpIdentity });
+    } catch (error) {
+      record('read-api-native-protocol', '失败', String(error.message).slice(0, 500));
+    } finally { await proofClient.$disconnect(); }
+    await student.close();
+  } else if (linkageOnly || practiceOnly) {
     assert.ok(!linkageOnly || websocketEnabled, 'Linkage-only acceptance requires real WebSocket transport');
     assert.notEqual(process.env.PRELAUNCH_REAL_PROVIDERS, '1', 'Scoped acceptance does not require paid providers');
     await checkedRequest(teacher, 'POST', '/api/platform/auth/teacher-register', {
@@ -1693,39 +2039,35 @@ try {
   await teacher.close();
   await student.close();
   }
+  // Run after the classroom and browser scenarios so this protocol/cache proof
+  // cannot prewarm the simultaneous student resource-loading measurements.
+  record('static-runtime-http-and-browser-cache', '通过', await verifyStaticRuntime({
+    root, baseURL: origin, browser, browserIdentity, output,
+  }), 'browser-real-backend');
 } catch (error) {
   record('fatal', '失败', String(error.message).slice(0, 500));
   const diagnostics = serverOutput.split('\n').filter((line) => /Error:|Module not found|Cannot find module/.test(line)).slice(-5);
   if (diagnostics.length) record('server-diagnostics', '失败', diagnostics.join(' | ').replace(/postgres(?:ql)?:\/\/\S+/g, '[database]'));
   process.exitCode = 1;
 } finally {
-  if (server && server.exitCode === null) {
-    try {
-      const metrics = await fetch(`${origin}/api/metrics`, {
-        headers: { Authorization: `Bearer ${env.INTERNAL_MONITOR_TOKEN}` }, signal: AbortSignal.timeout(5_000),
-      });
-      assert.equal(metrics.status, 200);
-      const aiMetrics = (await metrics.text()).split('\n').filter(line => /^classroom_ai_/.test(line));
-      writeFileSync(path.join(output, 'ai-usage-metrics.prom'), `${aiMetrics.join('\n')}\n`);
-      record('classroom-ai-usage-and-cache-metrics', '通过', '保留供应商token和unknown标记，不推算货币费用');
-    } catch (error) { record('classroom-ai-usage-and-cache-metrics', '失败', String(error.message).slice(0, 200)); }
-  }
+  if (signalCleanup) await signalCleanup;
+  if (server && server.exitCode === null && server.signalCode === null) await captureAiUsageMetrics();
   writeFileSync(path.join(output, 'ai-samples.json'), JSON.stringify(aiSamples, null, 2));
   report();
   await browser?.close();
-  await localProxy?.close();
+  try { await localProxy?.close(); }
+  catch (error) { record('isolated-proxy-close', '失败', String(error.message)); process.exitCode = 1; report(); }
   await db?.$disconnect();
   if (server?.pid) {
     try { process.kill(-server.pid, 'SIGTERM'); } catch { /* exited */ }
     await delay(1000);
     if (server.exitCode === null) try { process.kill(-server.pid, 'SIGKILL'); } catch { /* exited */ }
   }
+  try { await appRequestJournal?.close(); }
+  catch { record('isolated-app-request-journal', '失败', 'Diagnostic journal incomplete'); process.exitCode = 1; report(); }
   if (started && results.some(entry => entry.status === '失败')) {
-    try {
-      // Preserve only this disposable database for diagnosis; no deployed DB connection is used.
-      writeFileSync(path.join(output, 'isolated-failure-database.sql'), command('docker',
-        ['exec', container, 'pg_dump', '-U', 'postgres', '--dbname', 'postgres'], { maxBuffer: 32 * 1024 * 1024 }));
-    } catch { console.error('Could not preserve disposable database diagnostics'); }
+    await preserveFailureDatabases();
+    report();
   }
   if (started) try { command('docker', ['rm', '--force', container]); } catch { /* exited */ }
   if (redisStarted) try { command('docker', ['rm', '--force', redisContainer]); } catch { /* exited */ }

@@ -55,8 +55,12 @@ import type {
 } from "./types";
 import { projectionClientId } from "@/lib/realtime/projection-controller";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
+import { createScopedReadLane } from "@/lib/browser/scoped-read-lane";
 import type { ActionAck } from "@/lib/courses/contracts";
+import { acknowledgeSubmissionSave, readSubmissionSaves, retainSubmissionSave, sameSubmissionContent, type SubmissionSaveRecord, type SubmissionSaveConflict } from "@/lib/browser/submission-save-outbox";
 import { clientUUID } from "@/lib/uuid";
+import { submissionSaveTelemetry, unknownSubmissionSaveTelemetry } from "@/lib/browser/submission-save-telemetry";
+import type { PendingSaveTelemetry } from "@/lib/presence-save-telemetry";
 import { DEFAULT_EVALUATION_FLOWS } from "./types";
 import { getStagesForSystemMode } from "@/lib/system-mode";
 import { getNewSystemCourseReadiness } from "@/lib/classroom/new-system-course";
@@ -85,6 +89,9 @@ import {
   type RealtimeTransportMode,
 } from "@/lib/realtime/sync-policy";
 import { createCourseRefreshScheduler } from "@/lib/realtime/course-refresh-scheduler";
+import { decodeEventCursor } from "@/lib/realtime/event-cursor";
+import { advanceCourseVersionCoverage, PRIVATE_VERSION_COVERAGE_PROTOCOL } from "@/lib/realtime/course-version-coverage";
+import { createCourseCatchUpCoordinator } from "@/lib/realtime/course-catchup-coordinator";
 import {
   PROJECTION_COALESCE_MS,
   PROJECTION_CONNECTED_CHECK_INTERVAL_MS,
@@ -101,6 +108,7 @@ import {
 } from "@/lib/realtime/projection-state";
 import { LatestValueQueue } from "@/lib/realtime/latest-value-queue";
 import { emitShowcasePresentation } from "@/lib/showcase/realtime-client";
+import { emitDocumentReviewCompletion } from "@/lib/browser/document-review-notifications";
 import { emitPublicDiscussionUpdate } from "@/lib/public-discussion/realtime-client";
 import type { ShowcaseEventPayload } from "@/lib/showcase/types";
 
@@ -136,11 +144,22 @@ type IdentityState = Pick<
 type SubmissionInput = Omit<
   ClassroomSubmission,
   "id" | "courseId" | "createdAt" | "updatedAt"
-> & { id?: string; courseId?: string; expectedVersion?: number };
+> & { id?: string; courseId?: string; expectedVersion?: number; draftKey?: string; recoveredDraftKey?: string };
 
 type QueuedProjectionUpdate = {
   action: SessionAction;
   requestId: string;
+};
+
+type TimingInitializationScope = {
+  hydrationEpoch: number;
+  courseEpoch: number;
+  actorName: string;
+  courseId: string;
+  stageVersion: number;
+  stageKey: string;
+  // Only this request's validated ACK may advance its readback scope.
+  acknowledgedStageVersion?: number;
 };
 
 type SessionApi = SessionState & {
@@ -148,6 +167,9 @@ type SessionApi = SessionState & {
   lastSavedAt?: string;
   saveError?: string;
   retrySave: () => Promise<void>;
+  readPendingSubmissionSaves: (courseId: string) => PendingSaveTelemetry;
+  submissionSaveConflicts: SubmissionSaveConflict[];
+  resolveSubmissionSaveConflict: (requestId: string, choice: "local" | "remote", content?: string) => Promise<ClassroomSubmission | undefined>;
   /** Wait for queued autosaves before a server-side final submission. */
   flushSaves: () => Promise<boolean>;
   setUser: (u: SessionState["user"]) => void;
@@ -209,6 +231,7 @@ type SessionApi = SessionState & {
   recordStudentAiDecision: (decision: StudentAiDecision) => StudentAiDecision;
   upsertAiAssessmentSuggestion: (suggestion: AiAssessmentSuggestion) => AiAssessmentSuggestion;
   setUiState: (courseId: string, patch: Partial<CourseUiState>, control?: { takeover?: boolean }) => void;
+  initializeClassroomTiming: (courseId: string) => Promise<boolean>;
   addActivity: (courseId: string, action: string, detail?: string, actor?: string) => void;
   setPresentingGroup: (courseId: string, groupId: string) => void;
   getCourse: (id: string) => Course | undefined;
@@ -264,9 +287,25 @@ function redirectAfterUnauthorized(role: "teacher" | "student" | undefined) {
   window.location.assign("/student");
 }
 
+function studentClassroomForPath(pathname: string): string | undefined {
+  return pathname.match(/^\/student\/(?:classroom|ai-learning|ai-collaboration|micro-lesson)\/([^/]+)/)?.[1];
+}
+
+type SessionBootstrap = { courseId: string; eventCursor: string };
+type SessionHydrationFlight = {
+  path: string;
+  role: "teacher" | "student";
+  sequence: number;
+  scopeEpoch: number;
+  courseEpoch: number;
+  promise: Promise<void>;
+  superseded: Promise<void>;
+  supersede: () => void;
+};
+
 async function fetchSession(
   preferredRole?: "teacher" | "student",
-): Promise<SessionState> {
+): Promise<SessionState & { bootstrap?: SessionBootstrap }> {
   const role = preferredRole ?? getClientRole();
   const classroomId = typeof window !== "undefined" ? window.location.pathname.match(role === "student"
     ? /^\/student\/(?:classroom|ai-learning|ai-collaboration|micro-lesson)\/([^/]+)/
@@ -318,6 +357,7 @@ async function postSessionAction(
   requestId: string,
   expectedVersionOverride?: number,
   includeExpectedVersion = true,
+  requireSubmissionReceipt = false,
 ): Promise<ActionAck> {
   const role = getClientRole();
   const courseId = courseIdForAction(action);
@@ -344,7 +384,7 @@ async function postSessionAction(
           code?: string;
           error?: string;
           message?: string;
-          details?: { currentVersion?: number };
+          details?: { currentVersion?: number; currentSubmission?: ClassroomSubmission };
         }
       | null;
     if (res.status === 401) redirectAfterUnauthorized(role);
@@ -353,22 +393,51 @@ async function postSessionAction(
       res.status,
       body?.details?.currentVersion,
       body?.message ?? body?.error,
+      body?.details?.currentSubmission,
     );
   }
-  return (await res.json()) as ActionAck;
+  const receiptError = () => new Error("尚未收到与本次保存匹配的服务器回执，本机草稿已保留，请重试。");
+  const body = await res.json().catch((error: unknown) => {
+    if (requireSubmissionReceipt) throw receiptError();
+    throw error;
+  });
+  if (requireSubmissionReceipt) {
+    const positiveVersion = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+    const baseline = action.type === "UPSERT_SUBMISSION" ? action.payload.expectedSubmissionVersion : undefined;
+    if (res.status !== 200 || !body || typeof body !== "object" || Array.isArray(body)
+      || body.requestId !== requestId || typeof body.eventCursor !== "string" || !decodeEventCursor(body.eventCursor)
+      || !positiveVersion(body.courseVersion) || !positiveVersion(body.submissionVersion)
+      || !Number.isSafeInteger(baseline) || Number(baseline) < 0 || body.submissionVersion !== Number(baseline) + 1
+      || (body.stageVersion !== undefined && !positiveVersion(body.stageVersion))) {
+      // A transport success is not this immutable operation's durable receipt.
+      // Keep the original outbox entry for an exact replay, including after navigation.
+      throw receiptError();
+    }
+  }
+  if (action.type === "SET_UI_STATE" && action.payload.intent) {
+    const version = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+    if (res.status !== 200 || !body || typeof body !== "object" || Array.isArray(body)
+      || body.requestId !== requestId || typeof body.eventCursor !== "string" || !decodeEventCursor(body.eventCursor)
+      || !version(body.courseVersion) || !version(body.stageVersion)) {
+      throw new Error("尚未收到本次计时初始化的服务器回执，请保留页面并重试。");
+    }
+  }
+  return body as ActionAck;
 }
 
 async function postSessionActionWithRetry(
   action: SessionAction,
   state: SessionState,
   requestId: string,
+  beforeSend?: () => void,
+  requireSubmissionReceipt = false,
 ): Promise<ActionAck> {
   const courseId = courseIdForAction(action);
   const initialVersion = courseId
     ? state.courses.find((course) => course.id === courseId)?.version
     : undefined;
   return retryVersionConflict(
-    (expectedVersion) => postSessionAction(action, state, requestId, expectedVersion),
+    (expectedVersion) => { beforeSend?.(); return postSessionAction(action, state, requestId, expectedVersion, true, requireSubmissionReceipt); },
     initialVersion,
   );
 }
@@ -389,14 +458,37 @@ async function postProjectionActionWithRetry(
   );
 }
 
+function projectionPollDelay(intervalMs: number): number {
+  return intervalMs * (0.85 + Math.random() * 0.3);
+}
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const [state, dispatch] = useReducer(reducer, undefined, initialSessionState);
+  // Realtime course data can arrive before /api/courses authenticates the
+  // route's student identity. Cached "last joined" identity is not readiness
+  // for a different classroom, even when a snapshot has hydrated its data.
+  const [authenticatedStudentIdentity, setAuthenticatedStudentIdentity] = useState<{ courseId: string; studentId: string }>();
+  const authenticatedStudentIdentityRef = useRef(authenticatedStudentIdentity);
+  const pendingIdentityRefreshRef = useRef(false);
+  // A pending identity read may supply the INITIAL course cursor. This is not
+  // an HTTP/result cache: notifications and subsequent polls still catch up.
+  const sessionHydrationFlightRef = useRef<SessionHydrationFlight | null>(null);
+  const sessionHydrationSequenceRef = useRef(0);
+  const sessionHydrationScopeEpochRef = useRef(0);
   const stateRef = useRef(state);
   const [saveState, setSaveState] = useState<SessionApi["saveState"]>("idle");
-  const [lastSavedAt, setLastSavedAt] = useState<string>();
+  const [lastSavedReceipt, setLastSavedReceipt] = useState<{ at: string; studentScope?: { actorId: string; courseId: string } }>();
+  const lastStudentSaveScopeRef = useRef<{ actorId: string; courseId: string } | undefined>(undefined);
   const [saveError, setSaveError] = useState<string>();
-  const lastFailedActionRef = useRef<{ action: SessionAction; requestId: string } | null>(null);
+  const failedActionsRef = useRef(new Map<string, { action: SessionAction; requestId: string; actorId?: string; draftKey?: string; timingScope?: TimingInitializationScope }>());
+  const timingInitializationRef = useRef<{ scope: TimingInitializationScope; requestId: string; promise: Promise<boolean> } | null>(null);
+  const teacherTimingHydrationRef = useRef<{ scopeEpoch: number; path: string; courseId: string; actorName: string } | undefined>(undefined);
+  const savedSubmissionsRef = useRef(new Map<string, ClassroomSubmission>());
+  const savedSubmissionBaselinesRef = useRef(new Map<string, { version?: number; draftKey?: string; receipt: boolean }>());
+  const submissionOutboxReadErrorRef = useRef(false);
+  const saveRequestsRef = useRef(new Map<string, Promise<boolean>>());
+  const [submissionSaveConflicts, setSubmissionSaveConflicts] = useState<SubmissionSaveConflict[]>([]);
   const commitQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const pollingRef = useRef(true);
   // Tracks the number of in-flight commit POSTs. Only the LAST response
@@ -413,7 +505,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const wsCourseIdRef = useRef<string | undefined>(undefined);
   const wsModeRef = useRef<"websocket" | "polling">("polling");
   const eventCursorRef = useRef<Record<string, string>>({});
+  // A projection receipt can raise Course.version without reading the rest of
+  // its state. Keep personal-event coverage separate from that UI version and
+  // anchor it only to a full, accepted snapshot for this authenticated owner.
+  const reconciledStudentVersionRef = useRef<{ courseId: string; studentId: string; version: number } | undefined>(undefined);
+  const courseEtagsRef = useRef(new Map<string, { etag: string; version: number }>());
   const courseRefreshSchedulerRef = useRef<ReturnType<typeof createCourseRefreshScheduler> | null>(null);
+  const courseCatchUpCoordinatorRef = useRef<ReturnType<typeof createCourseCatchUpCoordinator> | null>(null);
   const coursePollTimerRef = useRef<number | null>(null);
   const coursePollInFlightRef = useRef(false);
   const courseRequestEpochRef = useRef(0);
@@ -423,8 +521,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const wsConnectionTimerRef = useRef<number | null>(null);
   const wsSubscriptionTimerRef = useRef<number | null>(null);
   const projectionPollTimerRef = useRef<number | null>(null);
-  const projectionPollAbortRef = useRef<AbortController | null>(null);
-  const projectionPollSequenceRef = useRef(0);
+  const projectionReadLaneRef = useRef<{
+    courseId: string;
+    epoch: number;
+    lane: ReturnType<typeof createScopedReadLane>;
+  } | null>(null);
   const projectionVersionRef = useRef<Record<string, number>>({});
   const projectionQueuesRef = useRef<Map<string, LatestValueQueue<QueuedProjectionUpdate>>>(new Map());
   const projectionFailureCountRef = useRef<Record<string, number>>({});
@@ -513,13 +614,61 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return result;
   }
 
-  async function refresh(preferredRole?: "teacher" | "student") {
+  function needsStudentIdentity(path: string): boolean {
+    const courseId = studentClassroomForPath(path);
+    const identity = authenticatedStudentIdentityRef.current;
+    return Boolean(courseId && (identity?.courseId !== courseId
+      || identity.studentId !== stateRef.current.studentId
+      || stateRef.current.user.role !== "student" || stateRef.current.joinedCourseId !== courseId));
+  }
+
+  function resumePendingIdentityRefresh() {
+    if (pendingCommitsRef.current > 0 || !pendingIdentityRefreshRef.current) return;
+    pendingIdentityRefreshRef.current = false;
+    if (needsStudentIdentity(window.location.pathname)) void refresh("student");
+  }
+
+  function isCurrentSessionHydration(flight: SessionHydrationFlight) {
+    return flight.path === window.location.pathname
+      && flight.scopeEpoch === sessionHydrationScopeEpochRef.current
+      && flight.sequence === sessionHydrationSequenceRef.current;
+  }
+
+  function refresh(preferredRole?: "teacher" | "student"): Promise<void> {
     const requestPath = window.location.pathname;
+    let supersede!: () => void;
+    const superseded = new Promise<void>((resolve) => { supersede = resolve; });
+    const previous = sessionHydrationFlightRef.current;
+    const flight: SessionHydrationFlight = {
+      path: requestPath,
+      role: preferredRole ?? (requestPath.startsWith("/teacher") ? "teacher" : "student"),
+      sequence: ++sessionHydrationSequenceRef.current,
+      scopeEpoch: sessionHydrationScopeEpochRef.current,
+      courseEpoch: courseRequestEpochRef.current,
+      promise: Promise.resolve(),
+      superseded,
+      supersede,
+    };
+    sessionHydrationFlightRef.current = flight;
+    // Wake initial-bootstrap waiters so a newer accepted identity can unblock
+    // fresh events even while the superseded HTTP request is still pending.
+    // This neither cancels the request nor shares/caches ordinary refreshes.
+    previous?.supersede();
+    flight.promise = Promise.resolve().then(() => refreshSession(flight)).finally(() => {
+      if (sessionHydrationFlightRef.current === flight) sessionHydrationFlightRef.current = null;
+    });
+    return flight.promise;
+  }
+
+  async function refreshSession(flight: SessionHydrationFlight) {
+    if (!isCurrentSessionHydration(flight)) return;
+    const requestPath = flight.path;
+    const preferredRole = flight.role;
     if (getSessionRouteMode(pathname) === "identity") {
       const role = preferredRole ?? (pathname.startsWith("/teacher") ? "teacher" : "student");
       const response = await boundedFetch("/api/auth/me", { cache: "no-store", headers: { "X-OpenPBL-Role": role } });
       const body = response.ok ? await response.json() as { user?: { role?: string; displayName?: string; studentName?: string } } : null;
-      if (window.location.pathname !== requestPath) return;
+      if (!isCurrentSessionHydration(flight)) return;
       const next = makeEmptyHydratedState();
       if (body?.user?.role === role) next.user = { ...next.user, role, name: body.user.displayName || body.user.studentName || (role === "teacher" ? "教师" : "学生") };
       dispatch({ type: "HYDRATE", payload: next });
@@ -529,24 +678,83 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // may not yet reflect those actions (they're queued), and HYDRATEing
     // would overwrite local optimistic state, causing the same
     // "course disappears" symptom as the commit race condition.
-    if (pendingCommitsRef.current > 0) return;
+    if (pendingCommitsRef.current > 0) {
+      if (needsStudentIdentity(requestPath)) pendingIdentityRefreshRef.current = true;
+      return;
+    }
     try {
-      const next = applyIdentity(await fetchSession(preferredRole));
-      if (window.location.pathname !== requestPath || pendingCommitsRef.current > 0) return;
+      const { bootstrap, ...fetched } = await fetchSession(preferredRole);
+      const next = applyIdentity(fetched);
+      if (!isCurrentSessionHydration(flight)) return;
+      if (pendingCommitsRef.current > 0) {
+        if (needsStudentIdentity(requestPath)) pendingIdentityRefreshRef.current = true;
+        return;
+      }
+      const previousState = stateRef.current;
+      const teacherClassroom = flight.role === "teacher" && fetched.user.role === "teacher"
+        ? /^\/teacher\/(?:teach|prepare)\/([^/]+)/.exec(requestPath)?.[1] : undefined;
+      const sameReadIdentity = next.user.role === previousState.user.role
+        && (next.user.role !== "student" || next.studentId === previousState.studentId)
+        && (next.user.role !== "teacher" || next.user.name === previousState.user.name);
+      // A retained course belongs to a previously authenticated route epoch.
+      // Only a successful teacher read in this epoch can justify its version
+      // winning over a fresh snapshot, including normal same-name login flows.
+      const retainTeacherProjection = !teacherClassroom
+        || hasCurrentTeacherTimingHydration(teacherClassroom, next.user.name);
+      const changedReadIdentity = previousState.hydrated && !sameReadIdentity;
+      const currentCourseScope = flight.courseEpoch === courseRequestEpochRef.current;
+      const subscribedCourse = wsCourseIdRef.current;
+      if (changedReadIdentity) {
+        // Course versions are not identities: a newer private projection from
+        // the previous student must never win over this authenticated snapshot.
+        // Retain durable failed saves for their owner, but retire old reads and
+        // receipt/baseline caches before accepting the new identity.
+        teardownWebSocket();
+        eventCursorRef.current = {};
+        reconciledStudentVersionRef.current = undefined;
+        projectionVersionRef.current = {};
+        savedSubmissionsRef.current.clear();
+        savedSubmissionBaselinesRef.current.clear();
+        confirmedSubmissionVersionsRef.current.clear();
+        lastStudentSaveScopeRef.current = undefined;
+        setLastSavedReceipt(undefined);
+      }
+      const requestedStudentClassroom = studentClassroomForPath(requestPath);
+      if (requestedStudentClassroom) {
+        const identity = fetched.user.role === "student" && fetched.studentId
+          && fetched.joinedCourseId === requestedStudentClassroom
+          ? { courseId: requestedStudentClassroom, studentId: fetched.studentId } : undefined;
+        authenticatedStudentIdentityRef.current = identity;
+        setAuthenticatedStudentIdentity(identity);
+      }
       // Initial session hydration can arrive after a newer per-course snapshot.
+      let acceptedBootstrapCourse = false;
+      let acceptedStudentSnapshot: Course | undefined;
       next.courses = next.courses.map((incoming) => {
-        const current = stateRef.current.courses.find((course) => course.id === incoming.id);
+        const current = sameReadIdentity && retainTeacherProjection
+          ? previousState.courses.find((course) => course.id === incoming.id) : undefined;
+        if (current && (current.version ?? 0) > (incoming.version ?? 0)) return current;
+        if (incoming.id === bootstrap?.courseId && Number.isSafeInteger(incoming.version)) acceptedBootstrapCourse = true;
+        if (incoming.id === requestedStudentClassroom && fetched.user.role === "student") acceptedStudentSnapshot = incoming;
         if (!current) return incoming;
-        if ((current.version ?? 0) > (incoming.version ?? 0)) return current;
         return { ...incoming, uiState: mergeCourseUiStateWithProjectionGuard(current.uiState, incoming.uiState, hasProjectionWork(incoming.id)) };
       });
+      const authenticatedTeacherClassroom = teacherClassroom
+        && fetched.courses.some(course => course.id === teacherClassroom) ? teacherClassroom : undefined;
       // Long-polling optimisation (Stage 4): skip HYDRATE if nothing changed.
       // When WebSocket is connected, we rely on patch-driven refreshes; the
       // 5s long-poll is only a fallback and shouldn't churn the UI.
       if (
         wsModeRef.current === "polling" &&
         lastSeenUpdatedAtRef.current &&
-        next.updatedAt === lastSeenUpdatedAtRef.current
+        next.updatedAt === lastSeenUpdatedAtRef.current &&
+        sameReadIdentity &&
+        next.studentId === stateRef.current.studentId &&
+        next.joinedCourseId === stateRef.current.joinedCourseId &&
+        next.courses.length === stateRef.current.courses.length &&
+        next.courses.every((course, index) => course.id === stateRef.current.courses[index]?.id)
+        // A matching old updatedAt is not current-epoch teacher authentication.
+        && (!teacherClassroom || hasCurrentTeacherTimingHydration(teacherClassroom, next.user.name))
       ) {
         return;
       }
@@ -555,12 +763,42 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       // this HYDRATE. Keep their merge source in sync with the authenticated
       // session so a first-load snapshot cannot erase the student identity.
       stateRef.current = next;
+      // Register only a successful, still-current authenticated scoped response,
+      // before dispatch lets the automatic page effect observe its course.
+      teacherTimingHydrationRef.current = authenticatedTeacherClassroom
+        ? { scopeEpoch: flight.scopeEpoch, path: requestPath, courseId: authenticatedTeacherClassroom, actorName: fetched.user.name }
+        : undefined;
+      if (acceptedStudentSnapshot && (currentCourseScope || changedReadIdentity)) rememberStudentSnapshotVersion(acceptedStudentSnapshot);
+      // Only this accepted, authenticated snapshot can seed the initial cursor.
+      // Retained newer courses, optimistic-save guards and early no-op returns
+      // must not acknowledge metadata from a discarded response.
+      if (bootstrap && acceptedBootstrapCourse && fetched.user.role === flight.role
+        && typeof bootstrap.eventCursor === "string"
+        && (bootstrap.eventCursor === "0" || decodeEventCursor(bootstrap.eventCursor))
+        && bootstrap.courseId === wsCourseIdRef.current
+        && currentCourseScope
+        && eventCursorRef.current[bootstrap.courseId] === undefined
+        && (flight.role === "teacher"
+          ? /^\/teacher\/(?:teach|prepare)\/([^/]+)/.exec(requestPath)?.[1] === bootstrap.courseId
+          : requestedStudentClassroom === bootstrap.courseId
+            && authenticatedStudentIdentityRef.current?.courseId === bootstrap.courseId
+            && authenticatedStudentIdentityRef.current.studentId === fetched.studentId)) {
+        eventCursorRef.current[bootstrap.courseId] = bootstrap.eventCursor;
+      }
       dispatch({ type: "HYDRATE", payload: next });
+      if (changedReadIdentity && subscribedCourse) connectWebSocket(subscribedCourse);
     } catch (error) {
-      if (window.location.pathname !== requestPath) return;
+      if (!isCurrentSessionHydration(flight)) return;
+      // A failed current-auth read cannot authorize a new timing command or
+      // its retry. Keep visible data and durable failures for fresh recovery.
+      teacherTimingHydrationRef.current = undefined;
       // 401（未登录）在公开页面轮询时属正常情况，静默处理不弹提示。
       // 仅对真正的服务器错误（500 等）弹出错误提示。
       const isUnauthorized = error instanceof Error && error.message === "SESSION_UNAUTHORIZED";
+      if (isUnauthorized) {
+        authenticatedStudentIdentityRef.current = undefined;
+        setAuthenticatedStudentIdentity(undefined);
+      }
       if (!isUnauthorized) {
         console.error("[session] Failed to fetch session state:", error);
         toast.error("无法读取课堂数据", { id: "session-read-error", description: "请检查会话接口或服务器数据文件后重试。" });
@@ -572,9 +810,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }
 
   function commit(
-    action: SessionAction,
-    options?: { localOnly?: boolean },
+    originalAction: SessionAction,
+    options?: { localOnly?: boolean; requestId?: string; actorId?: string; draftKey?: string; timingScope?: TimingInitializationScope },
   ): Promise<boolean> {
+    // Detach caller-owned arrays/objects so every retry has the same fingerprint.
+    let action: SessionAction = originalAction.type === "UPSERT_SUBMISSION" ? JSON.parse(JSON.stringify(originalAction)) : originalAction;
+    const actorId = options?.actorId ?? (originalAction.type === "UPSERT_SUBMISSION" && stateRef.current.user.role === "student" ? stateRef.current.studentId : undefined);
+    const requestId = options?.requestId ?? clientUUID();
+    const running = saveRequestsRef.current.get(requestId);
+    if (running) return running;
     if (action.type === "UPSERT_SUBMISSION") {
       const { courseId, submission } = action.payload;
       const key = `${courseId}:${submission.id}`;
@@ -584,68 +828,148 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         confirmedSubmissionVersionsRef.current.set(key, persisted?.version ?? 0);
       }
     }
-    dispatch(action);
-    // Identity and hydration are client state, never persisted business
-    // actions. Keep this invariant here so a future caller cannot accidentally
-    // send SET_USER to the role-protected action endpoint.
-    if (
-      options?.localOnly ||
-      action.type === "SET_USER" ||
-      action.type === "HYDRATE"
-    ) {
-      return Promise.resolve(true);
-    }
+    if (!options?.requestId) dispatch(action);
+    if (options?.localOnly || action.type === "SET_USER" || action.type === "HYDRATE") return Promise.resolve(true);
     setSaveState("saving");
-    setSaveError(undefined);
+    if (!options?.timingScope || !hasCurrentSaveFailures()) setSaveError(undefined);
     pendingCommitsRef.current++;
-    const requestId = clientUUID();
     const run = async () => {
-      if (action.type === "UPSERT_SUBMISSION" && action.payload.expectedSubmissionVersion === undefined) {
-        const key = `${action.payload.courseId}:${action.payload.submission.id}`;
-        action = { ...action, payload: { ...action.payload, expectedSubmissionVersion: confirmedSubmissionVersionsRef.current.get(key) ?? 0 } };
+      if (options?.timingScope && !isCurrentTimingInitializationScope(options.timingScope)) throw new Error("CLASSROOM_TIMING_SCOPE_RETIRED");
+      let record: SubmissionSaveRecord | undefined;
+      if (action.type === "UPSERT_SUBMISSION") {
+        const identity = authenticatedStudentIdentityRef.current;
+        if (actorId && (stateRef.current.user.role !== "student" || !identity
+          || identity.courseId !== action.payload.courseId || identity.studentId !== actorId || actorId !== action.payload.submission.studentId)) {
+          throw new Error("课堂身份已变化，草稿仍保留，请返回对应课堂后重试。");
+        }
+        if (action.payload.expectedSubmissionVersion === undefined) {
+          const key = `${action.payload.courseId}:${action.payload.submission.id}`;
+          action = { ...action, payload: { ...action.payload, expectedSubmissionVersion: confirmedSubmissionVersionsRef.current.get(key) ?? 0 } };
+        }
+        if (actorId) {
+          record = { requestId, actorId, draftKey: options?.draftKey, action, createdAt: Date.now(), state: "pending" };
+          try { retainSubmissionSave(record); }
+          catch { throw new Error("浏览器无法保存待发送草稿，请保留当前页面并下载本机草稿后重试。"); }
+        }
       }
-      const ack = await postSessionActionWithRetry(action, stateRef.current, requestId);
+      let ack: Pick<ActionAck, "courseVersion" | "stageVersion" | "submissionVersion">;
+      let reconciled: ClassroomSubmission | undefined;
+      let receivedDurableReceipt = false;
+      try {
+        const received = await postSessionActionWithRetry(action, stateRef.current, requestId, () => {
+          if (options?.timingScope && !isCurrentTimingInitializationScope(options.timingScope)) throw new Error("CLASSROOM_TIMING_SCOPE_RETIRED");
+          if (record && (authenticatedStudentIdentityRef.current?.studentId !== record.actorId
+            || authenticatedStudentIdentityRef.current?.courseId !== record.action.payload.courseId)) {
+            throw new Error("课堂身份已变化，未确认草稿已保留。返回对应课堂后可继续恢复。");
+          }
+        }, Boolean(record));
+        ack = received;
+        receivedDurableReceipt = received.requestId === requestId && typeof received.eventCursor === "string" && received.eventCursor.length > 0;
+      } catch (error) {
+        if (record && error instanceof SessionActionRequestError && error.code === "DRAFT_VERSION_CONFLICT" && error.currentSubmission) {
+          if (sameSubmissionContent(record.action.payload.submission, error.currentSubmission)) {
+            reconciled = error.currentSubmission;
+            // A read-confirmed identical revision is not a receipt for the rejected request.
+            ack = { courseVersion: stateRef.current.courses.find(course => course.id === record!.action.payload.courseId)?.version ?? 1,
+              submissionVersion: reconciled.version ?? error.currentVersion };
+          } else {
+            const conflict: SubmissionSaveConflict = { ...record, state: "conflict", remote: error.currentSubmission };
+            retainSubmissionSave(conflict);
+            setSubmissionSaveConflicts(current => [...current.filter(item => item.requestId !== requestId), conflict]);
+            throw error;
+          }
+        } else throw error;
+      }
+      if (options?.timingScope && !isCurrentTimingInitializationScope(options.timingScope)) throw new Error("CLASSROOM_TIMING_SCOPE_RETIRED");
+      if (record && (authenticatedStudentIdentityRef.current?.studentId !== record.actorId
+        || authenticatedStudentIdentityRef.current?.courseId !== record.action.payload.courseId)) {
+        acknowledgeSubmissionSave(record);
+        failedActionsRef.current.delete(requestId);
+        return;
+      }
       if (action.type === "UPSERT_SUBMISSION" && ack.submissionVersion !== undefined) {
+        const submission = reconciled ?? { ...action.payload.submission, version: ack.submissionVersion };
+        const savedKey = `${action.payload.courseId}:${action.payload.submission.id}`;
+        const previousSaved = savedSubmissionsRef.current.get(savedKey);
+        const previousBaseline = savedSubmissionBaselinesRef.current.get(savedKey);
+        // An identical read reconciliation is not this request's receipt. It
+        // also must not erase an earlier real receipt for the same revision;
+        // keep that receipt bound to its original editor and baseline.
+        const sameConfirmedRevision = previousBaseline?.receipt && previousSaved?.id === submission.id
+          && previousSaved.version === submission.version && sameSubmissionContent(previousSaved, submission);
+        savedSubmissionsRef.current.set(savedKey, submission);
+        if (receivedDurableReceipt || !sameConfirmedRevision) {
+          savedSubmissionBaselinesRef.current.set(savedKey, { version: action.payload.expectedSubmissionVersion, draftKey: record?.draftKey, receipt: receivedDurableReceipt });
+        }
+        confirmedSubmissionVersionsRef.current.set(`${action.payload.courseId}:${submission.id}`, ack.submissionVersion);
         confirmedSubmissionVersionsRef.current.set(`${action.payload.courseId}:${action.payload.submission.id}`, ack.submissionVersion);
+        const savedCourseId = action.payload.courseId;
+        const submittedId = action.payload.submission.id;
+        const submissions = stateRef.current.courses.find(course => course.id === savedCourseId)?.submissions ?? [];
+        const optimistic = submissions.find(item => item.id === submittedId);
+        // A receipt confirms its snapshot, never a newer optimistic edit queued behind it.
+        if (!optimistic || sameSubmissionContent(optimistic, action.payload.submission)) {
+          const savedAction: SessionAction = { type: "UPDATE_COURSE", payload: { id: action.payload.courseId, patch: {
+            submissions: [...submissions.filter(item => item.id !== submittedId && item.id !== submission.id), submission],
+          } } };
+          stateRef.current = applySessionAction(stateRef.current, savedAction);
+          dispatch(savedAction);
+        }
       }
       const courseId = courseIdForAction(action);
       if (courseId) {
-        const versionAction: SessionAction = {
-          type: "UPDATE_COURSE",
-          payload: { id: courseId, patch: { version: ack.courseVersion } },
-        };
+        const current = stateRef.current.courses.find(course => course.id === courseId);
+        const versionAction: SessionAction = { type: "UPDATE_COURSE", payload: { id: courseId, patch: {
+          version: Math.max(current?.version ?? 0, ack.courseVersion),
+          ...(ack.stageVersion === undefined ? {} : { stageVersion: Math.max(current?.stageVersion ?? 1, ack.stageVersion) }),
+        } } };
+        // The server initializes the clock under a fresh stage/timing token.
+        // Preserve the immutable raw base intent, but keep this request alive
+        // across its own ACK metadata update so it can read the actual clock.
+        // The strict original scope was checked above before adopting this ACK.
+        if (options?.timingScope && action.type === "SET_UI_STATE" && action.payload.intent
+          && receivedDurableReceipt && ack.stageVersion !== undefined) {
+          options.timingScope.acknowledgedStageVersion = ack.stageVersion;
+        }
         stateRef.current = applySessionAction(stateRef.current, versionAction);
         dispatch(versionAction);
       }
-      return ack;
+      if (record) acknowledgeSubmissionSave(record);
+      failedActionsRef.current.delete(requestId);
+      setSubmissionSaveConflicts(current => current.filter(item => item.requestId !== requestId));
     };
     const queued = commitQueueRef.current.then(run, run);
     commitQueueRef.current = queued.catch(() => undefined);
-    return queued
-      .then(() => {
-        pendingCommitsRef.current--;
-        if (pendingCommitsRef.current === 0) {
-          setLastSavedAt(new Date().toISOString());
-          setSaveState("saved");
-          lastFailedActionRef.current = null;
-        }
-        return true;
-      })
-      .catch((error) => {
-        pendingCommitsRef.current--;
-        console.error("[session] Failed to persist session action:", error);
-        lastFailedActionRef.current = { action, requestId };
-        setSaveState("error");
-        const reason = error instanceof SessionActionRequestError
-          ? error.message
-          : "数据保存失败，请检查服务器状态后重试。";
+    const result = queued.then(() => {
+      if (options?.timingScope && !isCurrentTimingInitializationScope(options.timingScope)) return false;
+      if (action.type !== "UPSERT_SUBMISSION" || !actorId) {
+        lastStudentSaveScopeRef.current = undefined;
+        setLastSavedReceipt({ at: new Date().toISOString() });
+      } else if (isCurrentSaveScope(action, actorId)
+        && studentClassroomForPath(window.location.pathname) === action.payload.courseId) {
+        lastStudentSaveScopeRef.current = { actorId, courseId: action.payload.courseId };
+        setLastSavedReceipt({ at: new Date().toISOString(), studentScope: { actorId, courseId: action.payload.courseId } });
+      }
+      return true;
+    }).catch((error) => {
+      if (options?.timingScope && !isCurrentTimingInitializationScope(options.timingScope)) return false;
+      console.error("[session] Failed to persist session action:", error);
+      failedActionsRef.current.set(requestId, { action, requestId, actorId, draftKey: options?.draftKey, ...(options?.timingScope ? { timingScope: options.timingScope } : {}) });
+      const reason = error instanceof Error ? error.message : "数据保存失败，请重试。";
+      if (isCurrentSaveScope(action, actorId, options?.timingScope)) {
         setSaveError(reason);
-        toast.error("课堂数据尚未保存", {
-          id: "session-write-error",
-          description: `${reason} 当前页面内容仍保留在本地，可直接重试。`,
-        });
-        return false;
-      });
+        toast.error("课堂数据尚未保存", { id: "session-write-error", description: reason });
+      }
+      return false;
+    }).finally(() => {
+      pendingCommitsRef.current--;
+      saveRequestsRef.current.delete(requestId);
+      setSaveState(pendingCommitsRef.current > 0 ? "saving" : hasCurrentSaveFailures() || submissionOutboxReadErrorRef.current ? "error"
+        : action.type === "UPSERT_SUBMISSION" && actorId ? settledStudentSaveState() : "saved");
+      resumePendingIdentityRefresh();
+    });
+    saveRequestsRef.current.set(requestId, result);
+    return result;
   }
 
   function projectionQueueFor(courseId: string) {
@@ -723,60 +1047,186 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return projectionQueuesRef.current.get(courseId)?.hasWork() ?? false;
   }
 
-  async function retrySave() {
-    const failed = lastFailedActionRef.current;
-    if (!failed) return;
-    setSaveState("saving");
-    setSaveError(undefined);
-    // Route retry through the same pendingCommitsRef serialization as commit():
-    // bump the in-flight counter so polling refresh is suppressed while the
-    // retry is in flight, and only HYDRATE from the response when this is the
-    // last pending commit. Otherwise a concurrent commit's response could be
-    // overwritten by the (older) retry response.
-    pendingCommitsRef.current++;
+  // Failed student saves belong to their authenticated classroom identity.
+  // Keep other scopes in memory and in the durable outbox for their own return.
+  function isCurrentSaveScope(action: SessionAction, actorId?: string, timingScope?: TimingInitializationScope): boolean {
+    if (timingScope) return isCurrentTimingInitializationScope(timingScope);
+    if (!actorId || action.type !== "UPSERT_SUBMISSION") return true;
+    const identity = authenticatedStudentIdentityRef.current;
+    return stateRef.current.user.role === "student" && identity?.studentId === actorId
+      && identity.courseId === action.payload.courseId;
+  }
+
+  function settledStudentSaveState(): "idle" | "saved" {
+    const scope = lastStudentSaveScopeRef.current;
+    const identity = authenticatedStudentIdentityRef.current;
+    return scope && stateRef.current.user.role === "student"
+      && identity?.studentId === scope.actorId && identity.courseId === scope.courseId
+      && studentClassroomForPath(window.location.pathname) === scope.courseId ? "saved" : "idle";
+  }
+
+  function hasCurrentSaveFailures(): boolean {
+    return [...failedActionsRef.current.values()].some(failed => isCurrentSaveScope(failed.action, failed.actorId, failed.timingScope));
+  }
+
+  function hasCurrentTeacherTimingHydration(courseId: string, actorName = stateRef.current.user.name): boolean {
+    const authenticated = teacherTimingHydrationRef.current;
+    return authenticated?.scopeEpoch === sessionHydrationScopeEpochRef.current
+      && authenticated.path === window.location.pathname && authenticated.courseId === courseId
+      && authenticated.actorName === actorName;
+  }
+
+  function isCurrentTimingInitializationScope(scope: TimingInitializationScope): boolean {
+    const current = stateRef.current;
+    const course = current.courses.find(item => item.id === scope.courseId);
+    const stageVersion = course?.stageVersion ?? 1;
+    // The browser exposes role/name, not teacher sub/SV. Epochs fence normal
+    // route/account transitions; only the server authorizes the actual actor.
+    return getClientRole() === "teacher" && current.user.role === "teacher"
+      && hasCurrentTeacherTimingHydration(scope.courseId, scope.actorName)
+      && current.user.name === scope.actorName
+      && sessionHydrationScopeEpochRef.current === scope.hydrationEpoch
+      && isCurrentCourseRead(scope.courseId, scope.courseEpoch)
+      && course?.status === "teaching" && Number.isSafeInteger(stageVersion) && stageVersion >= 1
+      && stageVersion === (scope.acknowledgedStageVersion ?? scope.stageVersion)
+      && course.stages[course.currentStageIndex]?.key === scope.stageKey;
+  }
+
+  async function refreshTimingInitialization(scope: TimingInitializationScope): Promise<void> {
+    // commit() settles pendingCommits before resolving. Wait for other already
+    // queued writes too, so the existing snapshot lane can read authoritative data.
+    await commitQueueRef.current;
+    await Promise.all([...saveRequestsRef.current.values()]);
+    if (!isCurrentTimingInitializationScope(scope)) return;
+    courseEtagsRef.current.delete(scope.courseId);
     try {
-      const ack = await postSessionActionWithRetry(
-        failed.action,
-        stateRef.current,
-        failed.requestId,
-      );
-      pendingCommitsRef.current--;
-      if (failed.action.type === "UPSERT_SUBMISSION" && ack.submissionVersion !== undefined) {
-        confirmedSubmissionVersionsRef.current.set(`${failed.action.payload.courseId}:${failed.action.payload.submission.id}`, ack.submissionVersion);
-      }
-      const courseId = courseIdForAction(failed.action);
-      if (courseId) {
-        const versionAction: SessionAction = {
-          type: "UPDATE_COURSE",
-          payload: { id: courseId, patch: { version: ack.courseVersion } },
-        };
-        stateRef.current = applySessionAction(stateRef.current, versionAction);
-        dispatch(versionAction);
-      }
-      if (pendingCommitsRef.current === 0) {
-        setLastSavedAt(new Date().toISOString());
-        setSaveState("saved");
-        lastFailedActionRef.current = null;
-        toast.success("已重新保存");
+      const refreshed = await refreshCourse(scope.courseId, undefined, "classroom-control");
+      if (isCurrentTimingInitializationScope(scope) && (!refreshed
+        || !stateRef.current.courses.find(item => item.id === scope.courseId)?.uiState?.classroomTiming)) {
+        toast.error("课堂计时仍待同步", { id: "classroom-timing-readback", description: "尚未读到服务器计时状态，请保留页面并重试同步。" });
       }
     } catch (error) {
-      pendingCommitsRef.current--;
-      console.error("[session] Retry failed:", error);
-      setSaveState("error");
-      const reason = error instanceof SessionActionRequestError
-        ? error.message
-        : "重试失败，请确认服务器可用。";
-      setSaveError(reason);
-      toast.error("重新保存失败", { description: reason });
+      if (isCurrentTimingInitializationScope(scope)) recordCourseSyncFailure(error);
+    }
+  }
+
+  function initializeClassroomTiming(courseId: string): Promise<boolean> {
+    const current = stateRef.current;
+    const course = current.courses.find(item => item.id === courseId);
+    const stageKey = course?.stages[course.currentStageIndex]?.key;
+    const stageVersion = course?.stageVersion ?? 1;
+    if (current.user.role !== "teacher" || getClientRole() !== "teacher" || course?.status !== "teaching"
+      || !hasCurrentTeacherTimingHydration(courseId) || !stageKey || !Number.isSafeInteger(stageVersion) || stageVersion < 1) return Promise.resolve(false);
+    if (course.uiState?.classroomTiming) return Promise.resolve(true);
+    const previous = timingInitializationRef.current;
+    if (previous && isCurrentTimingInitializationScope(previous.scope)) return previous.promise;
+    for (const [id, failed] of failedActionsRef.current) {
+      if (failed.timingScope && !isCurrentTimingInitializationScope(failed.timingScope)) failedActionsRef.current.delete(id);
+    }
+    const scope: TimingInitializationScope = { hydrationEpoch: sessionHydrationScopeEpochRef.current,
+      courseEpoch: courseRequestEpochRef.current, actorName: current.user.name, courseId,
+      stageVersion, stageKey };
+    if (!isCurrentTimingInitializationScope(scope)) return Promise.resolve(false);
+    const requestId = clientUUID();
+    const action: SessionAction = { type: "SET_UI_STATE", payload: { courseId, patch: {},
+      intent: { type: "initialize-classroom-timing", baseStageVersion: scope.stageVersion, stageKey } } };
+    const record = { scope, requestId, promise: Promise.resolve(false) };
+    // Store before enqueueing: no optimistic timer is installed, and re-renders
+    // during POST/ACK/readback must join this exact original command.
+    timingInitializationRef.current = record;
+    record.promise = commit(action, { requestId, timingScope: scope }).then(async saved => {
+      await refreshTimingInitialization(scope);
+      return saved;
+    });
+    return record.promise;
+  }
+
+  async function retrySave() {
+    for (const failed of [...failedActionsRef.current.values()]) {
+      if (!isCurrentSaveScope(failed.action, failed.actorId, failed.timingScope)) continue;
+      if (submissionSaveConflicts.some(item => item.requestId === failed.requestId)) continue;
+      await commit(failed.action, { requestId: failed.requestId, actorId: failed.actorId, draftKey: failed.draftKey, timingScope: failed.timingScope });
+      if (failed.timingScope) await refreshTimingInitialization(failed.timingScope);
     }
   }
 
   async function flushSaves(): Promise<boolean> {
     await commitQueueRef.current;
-    return pendingCommitsRef.current === 0 && !lastFailedActionRef.current;
+    await Promise.all([...saveRequestsRef.current.values()]);
+    return pendingCommitsRef.current === 0 && !hasCurrentSaveFailures() && !submissionOutboxReadErrorRef.current;
+  }
+
+  useEffect(() => {
+    const identity = authenticatedStudentIdentity;
+    if (!identity) return;
+    let cancelled = false;
+    const recover = () => {
+      if (cancelled) return;
+      try {
+        const records = readSubmissionSaves(identity.studentId, identity.courseId);
+        submissionOutboxReadErrorRef.current = false;
+        const conflicts = records.filter((record): record is SubmissionSaveConflict => record.state === "conflict" && Boolean(record.remote));
+        setSubmissionSaveConflicts(conflicts);
+        for (const record of records) {
+          if (record.state === "resolved") continue;
+          failedActionsRef.current.set(record.requestId, record);
+          if (record.state === "pending") void commit(record.action, { requestId: record.requestId, actorId: record.actorId, draftKey: record.draftKey });
+        }
+        setSaveState(pendingCommitsRef.current > 0 ? "saving" : hasCurrentSaveFailures() ? "error" : settledStudentSaveState());
+        if (!hasCurrentSaveFailures()) setSaveError(undefined);
+      } catch {
+        submissionOutboxReadErrorRef.current = true;
+        setSaveError("无法读取本机待保存记录，请保留浏览器数据并下载本机草稿后重试。");
+        setSaveState("error");
+      }
+    };
+    void Promise.resolve().then(recover);
+    window.addEventListener("online", recover);
+    window.addEventListener("focus", recover);
+    return () => { cancelled = true; window.removeEventListener("online", recover); window.removeEventListener("focus", recover); };
+    // Recovery always uses authenticated identity, never a cached identity.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authenticatedStudentIdentity?.courseId, authenticatedStudentIdentity?.studentId]);
+
+  async function resolveSubmissionSaveConflict(requestId: string, choice: "local" | "remote", content?: string) {
+    const conflict = submissionSaveConflicts.find(item => item.requestId === requestId);
+    const identity = authenticatedStudentIdentityRef.current;
+    if (!conflict || identity?.studentId !== conflict.actorId || identity.courseId !== conflict.action.payload.courseId) return undefined;
+    const submission = choice === "remote" ? conflict.remote : {
+      ...conflict.action.payload.submission, id: conflict.remote.id, createdAt: conflict.remote.createdAt,
+      ...(content === undefined ? {} : { content }),
+    };
+    // Keep both versions in the archived record, including after explicit adoption.
+    try { retainSubmissionSave({ ...conflict, state: "resolved" }); }
+    catch { setSaveError("无法保留冲突副本，请下载本机草稿后重试。"); return undefined; }
+    failedActionsRef.current.delete(requestId);
+    setSubmissionSaveConflicts(current => current.filter(item => item.requestId !== requestId));
+    if (choice === "local") {
+      const saved = await commit({ type: "UPSERT_SUBMISSION", payload: { courseId: conflict.action.payload.courseId,
+        submission, expectedSubmissionVersion: conflict.remote.version ?? 1 } });
+      if (!saved) return undefined;
+      return { ...submission, version: confirmedSubmissionVersionsRef.current.get(`${conflict.action.payload.courseId}:${submission.id}`) };
+    }
+    const action: SessionAction = { type: "UPSERT_SUBMISSION", payload: { courseId: conflict.action.payload.courseId, submission } };
+    stateRef.current = applySessionAction(stateRef.current, action);
+    dispatch(action);
+    confirmedSubmissionVersionsRef.current.set(`${conflict.action.payload.courseId}:${submission.id}`, submission.version ?? 1);
+    setSaveState(pendingCommitsRef.current ? "saving" : hasCurrentSaveFailures() || submissionOutboxReadErrorRef.current ? "error" : "saved");
+    return submission;
   }
 
   // ---- Stage 4: WebSocket realtime sync ----
+  function rememberStudentSnapshotVersion(course: Course) {
+    const identity = authenticatedStudentIdentityRef.current;
+    const version = course.version;
+    if (stateRef.current.user.role !== "student" || !identity || identity.courseId !== course.id
+      || identity.studentId !== stateRef.current.studentId || typeof version !== "number" || !Number.isSafeInteger(version) || version < 0) return;
+    // A newly accepted full snapshot replaces the evidence baseline, even if
+    // its version is below a previous peer-only watermark. Never keep a max
+    // across a restore/version reset or borrow a newer projection receipt.
+    reconciledStudentVersionRef.current = { ...identity, version };
+  }
+
   // The WebSocket server runs on a separate port (default 3001). Clients
   // try to connect once on mount; on 5 consecutive failures they give up
   // and stay on the durable per-course event polling fallback. The first
@@ -784,11 +1234,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // a lower-frequency durable cursor check for cross-instance correctness.
   function teardownWebSocket() {
     courseRequestEpochRef.current += 1;
+    courseEtagsRef.current.clear();
     courseReadControllerRef.current.abort();
     courseReadControllerRef.current = new AbortController();
     coursePollInFlightRef.current = false;
     courseRefreshSchedulerRef.current?.dispose();
     courseRefreshSchedulerRef.current = null;
+    courseCatchUpCoordinatorRef.current?.dispose();
+    courseCatchUpCoordinatorRef.current = null;
     if (wsRetryTimerRef.current !== null) {
       window.clearTimeout(wsRetryTimerRef.current);
       wsRetryTimerRef.current = null;
@@ -824,14 +1277,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  function stopProjectionPolling() {
+  function clearProjectionPollTimer() {
     if (projectionPollTimerRef.current !== null) {
-      window.clearInterval(projectionPollTimerRef.current);
+      window.clearTimeout(projectionPollTimerRef.current);
       projectionPollTimerRef.current = null;
     }
-    projectionPollAbortRef.current?.abort();
-    projectionPollAbortRef.current = null;
-    projectionPollSequenceRef.current += 1;
+  }
+
+  function stopProjectionPolling() {
+    clearProjectionPollTimer();
+    projectionReadLaneRef.current?.lane.dispose();
+    projectionReadLaneRef.current = null;
   }
 
   function recordCourseSyncSuccess() {
@@ -917,71 +1373,75 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return true;
   }
 
-  async function refreshProjectionState(courseId: string): Promise<void> {
+  function refreshProjectionState(courseId: string, needsFresh = false): Promise<void> {
     if (
       !isRealtimePollingActive(document.visibilityState)
-      || projectionPollAbortRef.current
       || wsCourseIdRef.current !== courseId
-    ) return;
-    const controller = new AbortController();
-    const sequence = ++projectionPollSequenceRef.current;
-    projectionPollAbortRef.current = controller;
-    const timeout = window.setTimeout(
-      () => controller.abort(),
-      PROJECTION_REQUEST_TIMEOUT_MS,
-    );
-    const requestStartedAt = Date.now();
-    try {
-      const response = await boundedFetch(
-        `/api/courses/${encodeURIComponent(courseId)}/projection`,
-        {
-          cache: "no-store",
-          headers: { "X-OpenPBL-Role": getClientRole() ?? "student" },
-          signal: controller.signal,
-        },
-      );
-      const responseReceivedAt = Date.now();
-      if (!response.ok) throw new Error(`PROJECTION_STATE_FAILED_${response.status}`);
-      const snapshot = await response.json() as ProjectionStateSnapshot;
-      if (
-        sequence !== projectionPollSequenceRef.current
-        || wsCourseIdRef.current !== courseId
-      ) return;
-      applyProjectionSnapshot(
-        courseId,
-        snapshot,
-        requestStartedAt,
-        responseReceivedAt,
-        hasProjectionWork(courseId),
-      );
-    } catch (error) {
-      // Opening/subscribing the socket deliberately replaces polling reads.
-      // Only the current request may report a failure; its own timeout still
-      // counts, even though that timeout also aborts its controller.
-      if (sequence === projectionPollSequenceRef.current && wsCourseIdRef.current === courseId) {
-        recordCourseSyncFailure(error);
-      }
-    } finally {
-      window.clearTimeout(timeout);
-      if (projectionPollAbortRef.current === controller) {
-        projectionPollAbortRef.current = null;
-      }
+    ) return Promise.resolve();
+    const epoch = courseRequestEpochRef.current;
+    let scoped = projectionReadLaneRef.current;
+    if (!scoped || scoped.courseId !== courseId || scoped.epoch !== epoch) {
+      scoped?.lane.dispose();
+      // Authenticated identity changes retire this epoch through teardown.
+      // Transport-mode/timer changes keep the same lane and its current read.
+      const role = getClientRole() ?? "student";
+      const lane = createScopedReadLane(async (signal) => {
+        if (signal.aborted || !isCurrentCourseRead(courseId, epoch)
+          || !isRealtimePollingActive(document.visibilityState)) return;
+        const requestStartedAt = Date.now();
+        try {
+          const response = await boundedFetch(
+            `/api/courses/${encodeURIComponent(courseId)}/projection`,
+            {
+              cache: "no-store",
+              headers: { "X-OpenPBL-Role": role },
+              signal,
+            },
+            PROJECTION_REQUEST_TIMEOUT_MS,
+          );
+          const responseReceivedAt = Date.now();
+          if (!response.ok) throw new Error(`PROJECTION_STATE_FAILED_${response.status}`);
+          const snapshot = await response.json() as ProjectionStateSnapshot;
+          if (signal.aborted || !isCurrentCourseRead(courseId, epoch)) return;
+          applyProjectionSnapshot(
+            courseId,
+            snapshot,
+            requestStartedAt,
+            responseReceivedAt,
+            hasProjectionWork(courseId),
+          );
+        } catch (error) {
+          // Only scope disposal suppresses a failure. A 750ms timeout belongs
+          // to this attempt, so the lane remains usable for the next trigger.
+          if (!signal.aborted && isCurrentCourseRead(courseId, epoch)) {
+            recordCourseSyncFailure(error);
+          }
+        }
+      });
+      scoped = { courseId, epoch, lane };
+      projectionReadLaneRef.current = scoped;
     }
+    return scoped.lane.request(needsFresh);
   }
 
   function startProjectionPolling(courseId: string | undefined): void {
-    stopProjectionPolling();
-    if (!courseId) return;
+    clearProjectionPollTimer();
+    if (!courseId) {
+      stopProjectionPolling();
+      return;
+    }
+    const epoch = courseRequestEpochRef.current;
     void refreshProjectionState(courseId);
     const interval = wsModeRef.current === "websocket"
       ? PROJECTION_CONNECTED_CHECK_INTERVAL_MS
       : PROJECTION_POLL_INTERVAL_MS;
     // Per-client jitter prevents a whole class from polling in lockstep.
     const tick = () => {
+      if (!isCurrentCourseRead(courseId, epoch)) return;
       void refreshProjectionState(courseId);
-      projectionPollTimerRef.current = window.setTimeout(tick, interval * (0.85 + Math.random() * 0.3));
+      projectionPollTimerRef.current = window.setTimeout(tick, projectionPollDelay(interval));
     };
-    projectionPollTimerRef.current = window.setTimeout(tick, interval * (0.85 + Math.random() * 0.3));
+    projectionPollTimerRef.current = window.setTimeout(tick, projectionPollDelay(interval));
   }
 
   function isCurrentCourseRead(courseId: string, epoch: number): boolean {
@@ -1004,18 +1464,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       coursePollInFlightRef.current = true;
       const epoch = courseRequestEpochRef.current;
       try {
-        // Seed the durable cursor from the current course snapshot. Afterwards
-        // only the lightweight event endpoint is polled. This is independent
-        // of process-local WebSocket delivery and therefore remains reliable
-        // behind reverse proxies, Redis outages, and blue/green instances.
-        if (eventCursorRef.current[courseId] === undefined) {
-          await refreshCourse(courseId);
-        } else {
-          await catchUpCourseEvents(courseId);
-        }
-        if (isCurrentCourseRead(courseId, epoch)) recordCourseSyncSuccess();
-      } catch (error) {
-        if (isCurrentCourseRead(courseId, epoch)) recordCourseSyncFailure(error);
+        // Polling and socket subscription share the same bootstrap/catch-up;
+        // subscription must not read from cursor 0 while its seed is pending.
+        await syncCourseRealtime(courseId, false);
       } finally {
         if (epoch === courseRequestEpochRef.current) coursePollInFlightRef.current = false;
       }
@@ -1059,11 +1510,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   async function readCourseSnapshot(courseId: string, cursor?: string): Promise<boolean> {
     const epoch = courseRequestEpochRef.current;
     if (pendingCommitsRef.current > 0) return false;
+    const localVersion = stateRef.current.courses.find(course => course.id === courseId)?.version;
+    const cached = courseEtagsRef.current.get(courseId);
     const response = await boundedFetch(`/api/courses/${encodeURIComponent(courseId)}/state`, {
       signal: courseReadControllerRef.current.signal,
       cache: "no-store",
-      headers: { "X-OpenPBL-Role": getClientRole() ?? "student" },
+      headers: { "X-OpenPBL-Role": getClientRole() ?? "student",
+        ...(cached && localVersion === cached.version ? { "If-None-Match": cached.etag } : {}) },
     });
+    if (response.status === 304) {
+      if (epoch !== courseRequestEpochRef.current || wsCourseIdRef.current !== courseId
+        || pendingCommitsRef.current > 0
+        || stateRef.current.courses.find(course => course.id === courseId)?.version !== localVersion) return false;
+      // The representation includes the confirmed event cursor. The requested
+      // cursor can be newer than this query; its trailing read is retained by
+      // the refresh scheduler, so do not acknowledge it here.
+      return true;
+    }
     if (!response.ok) throw new Error(`COURSE_STATE_FAILED_${response.status}`);
     const body = (await response.json()) as {
       course: Course;
@@ -1110,6 +1573,10 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       body.eventCursor,
     );
     stateRef.current = next;
+    rememberStudentSnapshotVersion(body.course);
+    const etag = response.headers.get("ETag");
+    if (etag) courseEtagsRef.current.set(courseId, { etag, version: body.course.version ?? 0 });
+    else courseEtagsRef.current.delete(courseId);
     dispatch({ type: "HYDRATE", payload: next });
     return true;
   }
@@ -1147,14 +1614,34 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       hasMore: boolean;
       requiresReconciliation?: boolean;
       courseVersion?: number;
+      privateVersionCoverage?: { protocol?: string; after?: string; through?: string; ranges?: unknown };
     };
     if (epoch !== courseRequestEpochRef.current || wsCourseIdRef.current !== courseId) return;
     const localVersion = stateRef.current.courses.find(
       (course) => course.id === courseId,
     )?.version ?? 0;
-    const versionGap = body.requiresReconciliation === true
+    let versionGap = body.requiresReconciliation === true
       && typeof body.courseVersion === "number"
       && body.courseVersion > localVersion;
+    const reconciled = reconciledStudentVersionRef.current;
+    const identity = authenticatedStudentIdentityRef.current;
+    const coverage = body.privateVersionCoverage;
+    const serverVersion = body.courseVersion;
+    let coveredPrivateVersion: number | undefined;
+    if (stateRef.current.user.role === "student" && body.events.length === 0 && reconciled && identity
+      && reconciled.courseId === courseId && identity.courseId === courseId
+      && reconciled.studentId === identity.studentId && identity.studentId === stateRef.current.studentId
+      && coverage?.protocol === PRIVATE_VERSION_COVERAGE_PROTOCOL && coverage.after === after && coverage.through === body.nextCursor
+      && typeof serverVersion === "number" && Number.isSafeInteger(serverVersion) && serverVersion >= 0) {
+      // A backwards version can be a late read or a restored server. Neither
+      // is evidence for keeping an old high peer-only watermark: obtain a full
+      // snapshot, whose existing version/identity guards decide acceptance.
+      if (serverVersion < reconciled.version) versionGap = true;
+      else {
+        coveredPrivateVersion = advanceCourseVersionCoverage(reconciled.version, coverage.ranges);
+        versionGap = body.requiresReconciliation === true && serverVersion > coveredPrivateVersion;
+      }
+    }
     const projectionsApplied = body.events.length > 0
       && body.events.every((event) => applyProjectionEvent(courseId, {
         type: event.type,
@@ -1173,21 +1660,51 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         eventCursorRef.current[courseId],
         body.nextCursor,
       );
+      if (coveredPrivateVersion !== undefined && reconciled && reconciledStudentVersionRef.current === reconciled) {
+        reconciledStudentVersionRef.current = { ...reconciled, version: coveredPrivateVersion };
+      }
     }
     if (body.hasMore) await catchUpCourseEvents(courseId);
   }
 
-  async function syncCourseRealtime(courseId: string) {
-    const epoch = courseRequestEpochRef.current;
-    try {
-      await Promise.all([catchUpCourseEvents(courseId), refreshProjectionState(courseId)]);
-      if (isCurrentCourseRead(courseId, epoch)) recordCourseSyncSuccess();
-    } catch (error) {
-      // Reconnect and course changes intentionally cancel the previous reads.
-      // Neither their failure nor their late success belongs to the new room;
-      // current-epoch timeouts and transport failures must still be reported.
-      if (isCurrentCourseRead(courseId, epoch)) recordCourseSyncFailure(error);
+  async function seedCourseRealtime(courseId: string, epoch: number): Promise<boolean> {
+    let flight = sessionHydrationFlightRef.current;
+    const role = getClientRole() ?? "student";
+    while (flight && isCurrentSessionHydration(flight) && flight.role === role
+      && flight.courseEpoch === epoch
+      && (role === "student" ? studentClassroomForPath(flight.path)
+        : /^\/teacher\/(?:teach|prepare)\/([^/]+)/.exec(flight.path)?.[1]) === courseId) {
+      await Promise.race([flight.promise, flight.superseded]);
+      if (!isCurrentCourseRead(courseId, epoch) || pendingCommitsRef.current > 0) return false;
+      const latest = sessionHydrationFlightRef.current;
+      if (eventCursorRef.current[courseId] !== undefined || latest === flight) break;
+      flight = latest;
     }
+    if (!isCurrentCourseRead(courseId, epoch) || pendingCommitsRef.current > 0) return false;
+    // Independent notifications may have reconciled /state while identity was
+    // pending. Never replace that real read with a cached hydration result.
+    if (eventCursorRef.current[courseId] !== undefined) return true;
+    return refreshCourse(courseId);
+  }
+
+  async function syncCourseRealtime(courseId: string, requireFreshCatchUp = true) {
+    const epoch = courseRequestEpochRef.current;
+    if (!isCurrentCourseRead(courseId, epoch)) return;
+    if (!courseCatchUpCoordinatorRef.current) {
+      courseCatchUpCoordinatorRef.current = createCourseCatchUpCoordinator({
+        isCurrent: () => isCurrentCourseRead(courseId, epoch),
+        hasCursor: () => eventCursorRef.current[courseId] !== undefined,
+        seed: () => seedCourseRealtime(courseId, epoch),
+        catchUp: () => catchUpCourseEvents(courseId),
+        onRefreshed: recordCourseSyncSuccess,
+        onError: recordCourseSyncFailure,
+      });
+    }
+    const catchUp = courseCatchUpCoordinatorRef.current.request(requireFreshCatchUp);
+    // Only the existing transport-recovery calls request projection refresh.
+    // Ordinary course polls must not increase the projection polling cadence.
+    if (requireFreshCatchUp) await Promise.all([catchUp, refreshProjectionState(courseId, true)]);
+    else await catchUp;
   }
 
   function applyProjectionEvent(
@@ -1275,11 +1792,13 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     ) {
       startCoursePolling(courseId, "polling");
       startProjectionPolling(courseId);
+      void refreshProjectionState(courseId, true);
       return;
     }
-    // Tear down any half-open socket before retrying.
+    // A new transport has not joined its room yet. Retire the previous mode
+    // and start the fast fallback once, before waiting for open/subscribed.
     teardownWebSocket();
-    startProjectionPolling(courseId);
+    switchToPolling();
 
     const role = getClientRole();
     if (!role) return;
@@ -1288,7 +1807,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // Without an explicit development URL, polling is the intended transport;
     // repeatedly opening a socket here only produces noisy browser errors.
     if (process.env.NODE_ENV === "development" && !configuredUrl) {
-      switchToPolling();
       return;
     }
     const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -1303,7 +1821,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       ws = new WebSocket(url);
     } catch (err) {
       console.warn("[session] WebSocket construction failed:", err);
-      switchToPolling();
       return;
     }
     wsRef.current = ws;
@@ -1313,10 +1830,6 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         ws.close();
       }
     }, 5_000);
-    // Keep the durable event-cursor fallback active while the upgrade is in
-    // flight. A proxy can leave a failed upgrade pending for several seconds.
-    startCoursePolling(courseId);
-
     ws.onopen = () => {
       if (wsRef.current !== ws) return;
       if (wsConnectionTimerRef.current !== null) {
@@ -1324,9 +1837,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         wsConnectionTimerRef.current = null;
       }
       wsFailureCountRef.current = 0;
-      // Opening the transport is not enough: stay in fast polling mode until
-      // the server confirms that this socket joined the requested room.
-      switchToPolling();
+      // Opening alone does not confirm room membership. Keep the existing
+      // fast fallback and its deadlines; subscribed performs fresh catch-up.
       try {
         ws.send(JSON.stringify({ type: "subscribe", courseId }));
         if (wsSubscriptionTimerRef.current !== null) {
@@ -1371,6 +1883,9 @@ export function SessionProvider({ children }: { children: ReactNode }) {
             return;
           }
           if (parsed.type === "course-event" && parsed.courseId === courseId) {
+            if (parsed.event?.type === "companion-message") {
+              emitDocumentReviewCompletion(courseId, parsed.event.payload ?? {});
+            }
             if (parsed.event?.type === "showcase-presentation") {
               emitShowcasePresentation(
                 courseId,
@@ -1441,6 +1956,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }
 
   useEffect(() => {
+    const scopeEpoch = ++sessionHydrationScopeEpochRef.current;
+    teacherTimingHydrationRef.current = undefined;
+    timingInitializationRef.current = null;
+    for (const [id, failed] of failedActionsRef.current) {
+      if (failed.timingScope) failedActionsRef.current.delete(id);
+    }
     const mode = getSessionRouteMode(pathname);
     const role = pathname.startsWith("/teacher") ? "teacher" : "student";
     let cancelled = false;
@@ -1453,7 +1974,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         && !cancelled
         && document.visibilityState === "visible"
         && pollingRef.current
-        && !wsCourseIdRef.current
+        && (!wsCourseIdRef.current || needsStudentIdentity(pathname))
       ) {
         void refresh(role);
       }
@@ -1494,7 +2015,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         if (
           isRealtimePollingActive(document.visibilityState)
           && pollingRef.current
-          && !wsCourseIdRef.current
+          && (!wsCourseIdRef.current || needsStudentIdentity(pathname))
         ) void refresh(role);
       }, SESSION_REFRESH_INTERVAL_MS);
     }
@@ -1504,6 +2025,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     void startSessionRefresh();
     return () => {
       cancelled = true;
+      if (sessionHydrationScopeEpochRef.current === scopeEpoch) sessionHydrationScopeEpochRef.current += 1;
+      if (teacherTimingHydrationRef.current?.scopeEpoch === scopeEpoch) teacherTimingHydrationRef.current = undefined;
       refreshEnabled = false;
       window.removeEventListener("focus", refreshWhenVisible);
       document.removeEventListener("visibilitychange", refreshWhenVisible);
@@ -1612,11 +2135,27 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
     return {
       ...state,
+      hydrated: state.hydrated && (!studentClassroomForPath(pathname)
+        || (authenticatedStudentIdentity !== undefined
+          && authenticatedStudentIdentity.courseId === studentClassroomForPath(pathname)
+          && authenticatedStudentIdentity.studentId === state.studentId && state.user.role === "student"
+          && state.joinedCourseId === authenticatedStudentIdentity.courseId)),
       saveState,
-      lastSavedAt,
+      lastSavedAt: !lastSavedReceipt?.studentScope || (state.user.role === "student"
+        && authenticatedStudentIdentity?.studentId === lastSavedReceipt.studentScope.actorId
+        && authenticatedStudentIdentity.courseId === lastSavedReceipt.studentScope.courseId
+        && studentClassroomForPath(pathname) === lastSavedReceipt.studentScope.courseId) ? lastSavedReceipt?.at : undefined,
       saveError,
       retrySave,
+      readPendingSubmissionSaves(courseId) {
+        const identity = authenticatedStudentIdentityRef.current;
+        if (!identity || identity.courseId !== courseId || stateRef.current.joinedCourseId !== courseId || stateRef.current.user.role !== "student"
+          || stateRef.current.studentId !== identity.studentId) return unknownSubmissionSaveTelemetry();
+        return submissionSaveTelemetry(identity.studentId, courseId);
+      },
       flushSaves,
+      submissionSaveConflicts,
+      resolveSubmissionSaveConflict,
       setUser(u) {
         commit({ type: "SET_USER", payload: u }, { localOnly: true });
       },
@@ -1922,8 +2461,41 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       async persistSubmission(input) {
         const prepared = prepareSubmission(input);
         if (!prepared) return undefined;
-        const persisted = await commit({ type: "UPSERT_SUBMISSION", payload: prepared });
-        return persisted ? { ...prepared.submission, version: confirmedSubmissionVersionsRef.current.get(`${prepared.courseId}:${prepared.submission.id}`) ?? prepared.submission.version } : undefined;
+        let confirmedOwnReceipt: ClassroomSubmission | undefined;
+        const identity = authenticatedStudentIdentityRef.current;
+        if (identity && identity.courseId === prepared.courseId && identity.studentId === prepared.submission.studentId) {
+          try {
+            for (const pending of readSubmissionSaves(identity.studentId, identity.courseId)) {
+              if (pending.state === "resolved" || pending.action.payload.submission.stageKey !== prepared.submission.stageKey
+                || pending.action.payload.submission.type !== prepared.submission.type) continue;
+              if (pending.state === "conflict" || !await commit(pending.action, { requestId: pending.requestId, actorId: pending.actorId, draftKey: pending.draftKey })) return undefined;
+              if (pending.draftKey && (pending.draftKey === input.draftKey || pending.draftKey === input.recoveredDraftKey)
+                && pending.action.payload.submission.id === prepared.submission.id
+                && pending.action.payload.expectedSubmissionVersion === prepared.expectedSubmissionVersion) {
+                const saved = savedSubmissionsRef.current.get(`${prepared.courseId}:${prepared.submission.id}`);
+                if (saved) {
+                  if (savedSubmissionBaselinesRef.current.get(`${prepared.courseId}:${prepared.submission.id}`)?.receipt) confirmedOwnReceipt = saved;
+                  prepared.expectedSubmissionVersion = saved.version;
+                  prepared.submission = { ...prepared.submission, id: saved.id, createdAt: saved.createdAt };
+                }
+              }
+            }
+          } catch { submissionOutboxReadErrorRef.current = true; setSaveError("无法读取本机待保存记录，请保留当前页面后重试。"); setSaveState("error"); return undefined; }
+        }
+        const known = savedSubmissionsRef.current.get(`${prepared.courseId}:${prepared.submission.id}`);
+        const knownBase = savedSubmissionBaselinesRef.current.get(`${prepared.courseId}:${prepared.submission.id}`);
+        if (known && knownBase?.draftKey && (knownBase.draftKey === input.draftKey || knownBase.draftKey === input.recoveredDraftKey)
+          && knownBase.version === prepared.expectedSubmissionVersion) {
+          // A recovered receipt proves this editor's old baseline advanced through its own pending request.
+          if (knownBase.receipt) confirmedOwnReceipt = known;
+          prepared.expectedSubmissionVersion = known.version;
+          prepared.submission = { ...prepared.submission, id: known.id, createdAt: known.createdAt };
+        }
+        // The restored editor can still run its old autosave timer after provider recovery.
+        // Return its own identical durable receipt instead of issuing a second write/version.
+        if (confirmedOwnReceipt && sameSubmissionContent(prepared.submission, confirmedOwnReceipt)) return confirmedOwnReceipt;
+        const persisted = await commit({ type: "UPSERT_SUBMISSION", payload: prepared }, { draftKey: input.draftKey });
+        return persisted ? savedSubmissionsRef.current.get(`${prepared.courseId}:${prepared.submission.id}`) ?? prepared.submission : undefined;
       },
       addFeedback(input) {
         const courseId = input.courseId;
@@ -2409,6 +2981,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         });
         return suggestion;
       },
+      initializeClassroomTiming,
       setUiState(courseId, patch, control) {
         const action: SessionAction = {
           type: "SET_UI_STATE",
@@ -2458,9 +3031,12 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     state,
+    pathname,
+    authenticatedStudentIdentity,
     saveState,
-    lastSavedAt,
+    lastSavedReceipt,
     saveError,
+    submissionSaveConflicts,
     realtimeMode,
   ]);
 

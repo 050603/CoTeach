@@ -50,7 +50,7 @@ export async function postLearningEvents(input: {
   courseId: string;
   studentId: string;
   events: LearningEvent[];
-}): Promise<void> {
+}, options: { replay?: boolean } = {}): Promise<void> {
   if (!input.events.length) return;
   const body = JSON.stringify(input);
   const response = await boundedFetch("/api/learning-events", {
@@ -58,9 +58,17 @@ export async function postLearningEvents(input: {
     headers: {
       "Content-Type": "application/json",
       "X-OpenPBL-Role": "student",
+      ...(options.replay ? { "X-OpenPBL-Learning-Replay": "1" } : {}),
     },
     body,
     keepalive: new TextEncoder().encode(body).byteLength < 60_000,
   });
   if (!response.ok) throw new Error(`学习事件上报失败（HTTP ${response.status}）`);
+  const receipt: unknown = await response.json();
+  const acceptedIds = receipt && typeof receipt === "object" && "acceptedIds" in receipt ? receipt.acceptedIds : undefined;
+  const expected = new Set(input.events.map(event => event.id));
+  if (response.status !== 200 || !Array.isArray(acceptedIds) || acceptedIds.length !== expected.size
+    || new Set(acceptedIds).size !== expected.size || acceptedIds.some(id => typeof id !== "string" || !expected.has(id))) {
+    throw new Error("学习事件回执不完整，已保留原记录等待重试。");
+  }
 }

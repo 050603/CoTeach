@@ -6,6 +6,7 @@ vi.mock('@/lib/db/client', () => ({ prisma: { $transaction: mock.transaction } }
 import { CourseAdmissionTimeoutError, hasCourseMutationAdmission, runMutationTransaction, tryCourseMutationAdmission, tryPersonalMutationAdmission, tryPersonalCourseMutationAdmission } from './transaction-retry';
 import { lockProjectedCourse } from './session-repository';
 import { courseAdmissionAttempts, courseAdmissionBusy, courseAdmissionWaiting, courseAdmissionQueued, courseAdmissionLocalActive, courseAdmissionQueueRejected } from '../observability/course-admission';
+import { collectProgressTimings, progressServerTimings, type ProgressTimingSpan } from '../observability/progress-request-timing';
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
@@ -230,6 +231,32 @@ it('lets teachers and other courses proceed while a local student queue is occup
   release(); await first;
 });
 
+it('correlates only the actual local permit wait with its request before opening a transaction', async () => {
+  mock.query.mockResolvedValue([{ acquired: true }]);
+  let release!: () => void, firstStarted!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const started = new Promise<void>(resolve => { firstStarted = resolve; });
+  const first = runMutationTransaction(async () => { firstStarted(); await gate; }, { lowPriorityCourseId: 'timed-course' });
+  await started;
+  const spans: ProgressTimingSpan[] = [];
+  let callbackStarted: number | undefined;
+  const second = collectProgressTimings(performance.now(), spans, () => runMutationTransaction(async () => {
+    callbackStarted = performance.now();
+    return 'saved';
+  }, { lowPriorityCourseId: 'timed-course' }));
+  await vi.advanceTimersByTimeAsync(137);
+  expect(mock.transaction).toHaveBeenCalledTimes(1);
+  expect(spans).toEqual([]);
+  release(); await first;
+  expect(await second).toBe('saved');
+  expect(spans).toEqual([
+    { phase: 'course-queue', sequence: 0, startMs: 0, endMs: 137, outcome: 'ok' },
+    { phase: 'course-admission', sequence: 1, startMs: 137, endMs: 137, outcome: 'ok' },
+  ]);
+  expect(callbackStarted).toBeGreaterThanOrEqual(spans[0].endMs);
+  expect(mock.transaction).toHaveBeenCalledTimes(2);
+});
+
 it('counts local queue time in the same 10s deadline and removes expired waiters before they can write', async () => {
   mock.query.mockResolvedValue([{ acquired: true }]);
   let release!: () => void, firstStarted!: () => void;
@@ -238,11 +265,14 @@ it('counts local queue time in the same 10s deadline and removes expired waiters
   const first = runMutationTransaction(async () => { firstStarted(); await gate; }, { lowPriorityCourseId: 'course' }).catch(error => error);
   await started;
   const write = vi.fn();
-  const queued = runMutationTransaction(write, { lowPriorityCourseId: 'course' }).catch(error => error);
+  const spans: ProgressTimingSpan[] = [];
+  const queued = collectProgressTimings(performance.now(), spans,
+    () => runMutationTransaction(write, { lowPriorityCourseId: 'course' })).catch(error => error);
   await vi.advanceTimersByTimeAsync(10000);
   expect(await queued).toBeInstanceOf(CourseAdmissionTimeoutError);
   expect(write).not.toHaveBeenCalled();
   expect(mock.transaction).toHaveBeenCalledTimes(1);
+  expect(spans).toEqual([{ phase: 'course-queue', sequence: 0, startMs: 0, endMs: 10000, outcome: 'error' }]);
   expect((await courseAdmissionQueued.get()).values[0].value).toBe(0);
   release(); expect(await first).toBeInstanceOf(CourseAdmissionTimeoutError);
   expect(globalThis.__openPblCourseMutationQueuesV2?.size).toBe(0);
@@ -325,4 +355,148 @@ it.each([0, 0.5, 0.9999])('bounds combined heartbeat contention within the origi
   expect(performance.now()).toBeGreaterThanOrEqual(9998);
   expect(performance.now()).toBeLessThanOrEqual(10000); expect(write).not.toHaveBeenCalled(); expect(mock.commits).toBe(0);
   expect(Number(mock.query.mock.calls.at(-1)?.[3])).toBeLessThan(1000);
+});
+
+it('shares exact transaction admission across independently evaluated modules without skipping another transaction or course lock', async () => {
+  vi.resetModules();
+  const other = await import('./transaction-retry');
+  expect(other.runMutationTransaction).not.toBe(runMutationTransaction);
+  mock.query.mockResolvedValue([{ acquired: true }]);
+  await other.runMutationTransaction(async tx => {
+    expect(hasCourseMutationAdmission(tx, 'course')).toBe(true);
+    expect(hasCourseMutationAdmission(tx, 'another-course')).toBe(false);
+    const unrelated = { $queryRaw: mock.query } as unknown as Prisma.TransactionClient;
+    expect(hasCourseMutationAdmission(unrelated, 'course')).toBe(false);
+    await lockProjectedCourse(tx, 'course');
+  }, { lowPriorityCourseId: 'course' });
+  expect(mock.query).toHaveBeenCalledTimes(2);
+  expect(mock.query.mock.calls[1][0].join('')).toContain('FOR UPDATE');
+});
+
+it('a foreign helper respects the original transaction remaining statement budget', async () => {
+  vi.resetModules();
+  const other = await import('./transaction-retry');
+  mock.query.mockResolvedValue([{ personal_acquired: true, acquired: true }]);
+  await other.runMutationTransaction(async tx => {
+    await vi.advanceTimersByTimeAsync(9500);
+    await tryPersonalCourseMutationAdmission(tx, 'personal', 'course');
+    expect(other.hasCourseMutationAdmission(tx, 'course')).toBe(true);
+  }, { lowPriorityCourseId: 'course', deferCourseAdmission: true });
+  expect(mock.query.mock.calls[0].slice(1)).toEqual(['personal', 'v2-course:course', '500']);
+  expect(mock.commits).toBe(1);
+});
+
+it('retries contention thrown by a foreign module while preserving fresh transaction identity', async () => {
+  vi.resetModules();
+  const other = await import('./transaction-retry');
+  const transactions = new Set<Prisma.TransactionClient>();
+  mock.query.mockResolvedValueOnce([{ personal_acquired: true, acquired: false }])
+    .mockResolvedValue([{ personal_acquired: true, acquired: true }]);
+  const write = vi.fn();
+  const task = other.runMutationTransaction(async tx => {
+    transactions.add(tx);
+    expect(hasCourseMutationAdmission(tx, 'course')).toBe(false);
+    await tryPersonalCourseMutationAdmission(tx, 'personal', 'course');
+    write();
+  }, { lowPriorityCourseId: 'course', deferCourseAdmission: true });
+  await vi.runAllTimersAsync(); await task;
+  expect(transactions.size).toBe(2); expect(write).toHaveBeenCalledTimes(1);
+  expect(mock.commits).toBe(1); expect(mock.active).toBe(0);
+});
+
+it('does not retry lookalike admission messages, incomplete codes or arbitrary objects', async () => {
+  for (const error of [new Error('COURSE_ADMISSION_CONTENDED'),
+    Object.assign(new Error(), { name: 'CourseAdmissionContended', code: 'OTHER' }),
+    Object.assign(new Error(), { code: 'COURSE_ADMISSION_CONTENDED' }),
+    { name: 'CourseAdmissionContended', code: 'COURSE_ADMISSION_CONTENDED' }]) {
+    const operation = vi.fn().mockRejectedValue(error);
+    await expect(runMutationTransaction(operation)).rejects.toBe(error);
+    expect(operation).toHaveBeenCalledTimes(1);
+  }
+});
+
+it('separates failed course admission query awaits, retry sleeps and successful admission in the same request', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0);
+  let attempts = 0;
+  mock.query.mockImplementation(async () => {
+    await new Promise(resolve => setTimeout(resolve, 7));
+    return [{ acquired: ++attempts > 1 }];
+  });
+  const spans: ProgressTimingSpan[] = [];
+  const value = { receipt: 'original receipt' };
+  const operation = vi.fn().mockResolvedValue(value);
+  const task = collectProgressTimings(performance.now(), spans,
+    () => runMutationTransaction(operation, { lowPriorityCourseId: 'private-course-id' }));
+  await vi.runAllTimersAsync();
+  expect(await task).toBe(value);
+  expect(operation).toHaveBeenCalledTimes(1);
+  expect(mock.commits).toBe(1);
+  expect(mock.active).toBe(0);
+  expect(spans).toEqual([
+    { phase: 'course-queue', sequence: 0, startMs: 0, endMs: 0, outcome: 'ok' },
+    { phase: 'course-admission', sequence: 1, startMs: 0, endMs: 7, outcome: 'error' },
+    { phase: 'course-admission-backoff', sequence: 2, startMs: 7, endMs: 17, outcome: 'ok' },
+    { phase: 'course-admission', sequence: 3, startMs: 17, endMs: 24, outcome: 'ok' },
+  ]);
+  expect(progressServerTimings(spans).join()).not.toContain('private-course-id');
+});
+
+it('keeps separate and combined personal admission attempts distinct without changing their lock order', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0);
+  let attempt = 0;
+  mock.query.mockImplementation(async () => {
+    await new Promise(resolve => setTimeout(resolve, 7));
+    return [{ personal_acquired: true, acquired: ++attempt > 1 }];
+  });
+  const combined: ProgressTimingSpan[] = [];
+  const task = collectProgressTimings(performance.now(), combined,
+    () => runMutationTransaction(async tx => {
+      await tryPersonalCourseMutationAdmission(tx, 'private-personal-key', 'course');
+      return 'saved';
+    }, { lowPriorityCourseId: 'course', deferCourseAdmission: true }));
+  await vi.runAllTimersAsync();
+  expect(await task).toBe('saved');
+  expect(combined.map(({ phase, startMs, endMs, outcome }) => ({ phase, startMs, endMs, outcome }))).toEqual([
+    { phase: 'course-queue', startMs: 0, endMs: 0, outcome: 'ok' },
+    { phase: 'personal-course-admission', startMs: 0, endMs: 7, outcome: 'error' },
+    { phase: 'course-admission-backoff', startMs: 7, endMs: 17, outcome: 'ok' },
+    { phase: 'personal-course-admission', startMs: 17, endMs: 24, outcome: 'ok' },
+  ]);
+  const separate: ProgressTimingSpan[] = [];
+  const next = collectProgressTimings(performance.now(), separate,
+    () => runMutationTransaction(async tx => {
+      await tryPersonalMutationAdmission(tx, 'private-personal-key');
+      await tryCourseMutationAdmission(tx, 'course');
+      return 'another receipt';
+    }, { lowPriorityCourseId: 'course', deferCourseAdmission: true }));
+  await vi.runAllTimersAsync();
+  expect(await next).toBe('another receipt');
+  expect(separate.map(({ phase, startMs, endMs, outcome }) => ({ phase, startMs, endMs, outcome }))).toEqual([
+    { phase: 'course-queue', startMs: 0, endMs: 0, outcome: 'ok' },
+    { phase: 'personal-admission', startMs: 0, endMs: 7, outcome: 'ok' },
+    { phase: 'course-admission', startMs: 7, endMs: 14, outcome: 'ok' },
+  ]);
+  expect(combined).toHaveLength(4);
+  expect(progressServerTimings([...combined, ...separate]).join()).not.toContain('private-personal-key');
+});
+
+it('reports database retry backoff separately while preserving the five-attempt limit and original failure', async () => {
+  vi.spyOn(Math, 'random').mockReturnValue(0);
+  const failure = new Prisma.PrismaClientKnownRequestError('private database detail', { code: 'P2034', clientVersion: 'test' });
+  const operation = vi.fn().mockRejectedValue(failure);
+  const spans: ProgressTimingSpan[] = [];
+  const task = collectProgressTimings(performance.now(), spans,
+    () => runMutationTransaction(operation)).catch(error => error);
+  await vi.runAllTimersAsync();
+  expect(await task).toBe(failure);
+  expect(operation).toHaveBeenCalledTimes(5);
+  expect(mock.commits).toBe(0);
+  expect(mock.active).toBe(0);
+  expect(spans).toEqual([
+    { phase: 'transaction-retry-backoff', sequence: 0, startMs: 0, endMs: 10, outcome: 'ok' },
+    { phase: 'transaction-retry-backoff', sequence: 1, startMs: 10, endMs: 30, outcome: 'ok' },
+    { phase: 'transaction-retry-backoff', sequence: 2, startMs: 30, endMs: 70, outcome: 'ok' },
+    { phase: 'transaction-retry-backoff', sequence: 3, startMs: 70, endMs: 150, outcome: 'ok' },
+  ]);
+  expect(progressServerTimings(spans).join()).not.toContain(failure.message);
 });

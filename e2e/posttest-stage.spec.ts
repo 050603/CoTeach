@@ -62,7 +62,7 @@ async function mockClassroom(page: Page, role: "student" | "teacher", assessment
     const method = route.request().method();
     const json = (value: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(value) });
     if (path === "/api/auth/me") return json({ user: { id: role === "student" ? studentId : "e2e-posttest-teacher", role, name: role === "student" ? "测试学生" : "测试教师", displayName: role === "student" ? "测试学生" : "测试教师" } });
-    if (path === "/api/courses") return json({ courses: [state], user: { role, name: "测试用户" }, studentId, studentName: "测试学生", hydrated: true, updatedAt: fixedTime });
+    if (path === "/api/courses") return json({ courses: [state], user: { role, name: "测试用户" }, studentId, studentName: "测试学生", ...(role === "student" ? { joinedCourseId: courseId } : {}), hydrated: true, updatedAt: fixedTime });
     if (path === `/api/courses/${courseId}/state`) return json({ course: state, eventCursor: "0" });
     if (path === `/api/courses/${courseId}/events`) return json({ events: [], nextCursor: "0", hasMore: false, courseVersion: 1 });
     if (path === `/api/courses/${courseId}/actions`) return json({ ok: true, requestId: route.request().postDataJSON()?.requestId, courseVersion: state.version, updatedAt: state.updatedAt });

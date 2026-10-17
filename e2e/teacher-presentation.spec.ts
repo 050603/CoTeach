@@ -2,6 +2,8 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { SignJWT } from "jose";
 import { PDFDocument, rgb } from "pdf-lib";
 import { readFileSync } from "node:fs";
+import { createBrowserActionReceipts } from "../scripts/lib/classroom-acceptance-action-receipts.mjs";
+import { ActionEnvelopeSchema, actionCourseId, type ActionAck, type ActionEnvelope } from "../src/lib/courses/contracts";
 import { emptyResourcePackageDraft } from "../src/lib/resource-package/types";
 import { DEFAULT_STAGES, type Course } from "../src/lib/session/types";
 
@@ -21,7 +23,12 @@ function classroom(): Course {
     students, resources: [], groups: [], inviteCode: "E2ETST",
     content: {
       pblOutline: "", knowledgePoints: [], lessonOutline: [], evaluationPlan: { dimensions: [], overallRubric: "" },
-      teachingOutline: DEFAULT_STAGES.map((stage) => ({ id: stage.key, stageKey: stage.key, title: `${stage.label}学习任务`, teachingGoal: "依据观察和证据说明方案", studentActivity: "完成观察记录，并提交节能方案。" })),
+      teachingOutline: DEFAULT_STAGES.map((stage) => ({
+        id: stage.key, stageKey: stage.key, title: `${stage.label}学习任务`, durationMin: 10,
+        teachingGoal: "依据观察和证据说明方案", teacherRole: "组织观察和交流",
+        platformRole: "展示任务并保留学习记录", aiRole: "按需协助理解和反思",
+        studentActivity: "完成观察记录，并提交节能方案。",
+      })),
     },
     uiState: { classroomTiming: {
       schemaVersion: 1, status: "paused", sessionStartedAt: fixedTime, pausedAt: fixedTime, activeStageKey: "launch", updatedAt: fixedTime,
@@ -87,6 +94,7 @@ async function mockClassroom(page: Page, options: { rejectFullscreen?: boolean; 
   if (options.pdfResource) course.resources = [{ id: "presentation-pdf", title: "校园能源观察与改进建议：两页课堂演示资料", stageKey: "launch", type: "PDF", size: "2 KB", url: "/api/uploads/e2e-presentation-pdf", displayMode: "slides", downloadedBy: [] }];
   if (options.empty) course.students = [];
   const writes: Array<{ path: string; body: Record<string, unknown> }> = [];
+  const actionReceipts = createBrowserActionReceipts(courseId, fixedTime);
   const unexpected: string[] = [];
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.stack ?? error.message));
@@ -125,7 +133,7 @@ async function mockClassroom(page: Page, options: { rejectFullscreen?: boolean; 
     const path = new URL(request.url()).pathname;
     const body = request.method() === "GET" ? {} : request.postDataJSON() ?? {};
     if (request.method() !== "GET") writes.push({ path, body });
-    const json = (value: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(value) });
+    const json = (value: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(value) });
     if (pdfBytes && (path === "/api/uploads/e2e-presentation-pdf" || path === `/api/courses/${courseId}/showcase/artifacts/e2e-artifact` || path.startsWith(`/api/courses/${courseId}/showcase/artifacts/artifact-student-`))) return route.fulfill({ status: 200, contentType: "application/pdf", body: pdfBytes });
     if (path === "/api/auth/me") return json({ user: { id: "e2e-presentation-teacher", role: "teacher", name: "大屏验收教师", displayName: "大屏验收教师" } });
     if (path === "/api/courses") return json({ courses: [course], user: { role: "teacher", name: "大屏验收教师" }, hydrated: true, updatedAt: course.updatedAt });
@@ -137,9 +145,28 @@ async function mockClassroom(page: Page, options: { rejectFullscreen?: boolean; 
       return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ enabled: false }) });
     }
     if (path === `/api/courses/${courseId}/actions`) {
-      const action = body.action as { type: string; payload: { patch?: Partial<Course> } };
-      if (action.type === "UPDATE_COURSE") course = { ...course, ...action.payload.patch, version: (course.version ?? 0) + 1, updatedAt: new Date().toISOString() };
-      return json({ ok: true, requestId: body.requestId, courseVersion: course.version, updatedAt: course.updatedAt });
+      const parsed = ActionEnvelopeSchema.safeParse(body);
+      if (!parsed.success) {
+        unexpected.push("Invalid action envelope");
+        return json({ code: "INVALID_ACTION", message: "Action envelope is invalid." }, 400);
+      }
+      const envelope = parsed.data as unknown as ActionEnvelope;
+      if (actionCourseId(envelope.action) !== courseId) return json({ code: "COURSE_MISMATCH" }, 400);
+      const previous = actionReceipts.lookup(envelope);
+      if (previous) return json(previous.body, previous.status);
+      const action = envelope.action;
+      if (action.type === "UPDATE_COURSE") course = { ...course, ...action.payload.patch };
+      else if (action.type === "SET_UI_STATE") {
+        if (envelope.expectedVersion !== undefined && envelope.expectedVersion !== course.version) {
+          return json({ code: "VERSION_CONFLICT", message: "课程已被其他操作更新", details: { currentVersion: course.version } }, 409);
+        }
+        course = { ...course, uiState: { ...course.uiState, ...action.payload.patch } };
+      } else {
+        unexpected.push(`Action ${action.type}`);
+        return json({ code: "FORBIDDEN_ACTION", message: "Unknown fixture action" }, 400);
+      }
+      course = { ...course, version: (course.version ?? 0) + 1, updatedAt: new Date().toISOString() };
+      return json(actionReceipts.remember(envelope, { courseVersion: course.version, updatedAt: course.updatedAt }));
     }
     if (path === `/api/platform/classroom-instances/${courseId}/experiment/results`) {
       resultReads.push(request.url());
@@ -710,24 +737,76 @@ test("five stages retain controls, hide details on view/stage changes, and prese
   await page.getByRole("dialog", { name: "课堂工具" }).getByRole("button", { name: "课堂计时" }).click();
   const timer = page.getByRole("dialog", { name: "课堂计时" });
   await expect(timer).toBeVisible();
-  await timer.getByRole("button", { name: "继续", exact: true }).click();
+  const timingWritesStart = fixture.writes.length;
+  const timingVersionStart = fixture.course().version!;
+  async function persistTimerControl(name: string) {
+    const beforeVersion = fixture.course().version!;
+    const receipt = page.waitForResponse((response) => {
+      const request = response.request();
+      return new URL(request.url()).pathname === `/api/courses/${courseId}/actions`
+        && request.method() === "POST" && request.postDataJSON()?.action?.type === "SET_UI_STATE";
+    });
+    await timer.getByRole("button", { name, exact: true }).click();
+    const response = await receipt;
+    const envelope = response.request().postDataJSON() as ActionEnvelope;
+    const ack = await response.json() as ActionAck;
+    expect(response.status()).toBe(200);
+    expect(envelope.expectedVersion).toBe(beforeVersion);
+    expect(envelope.action.type).toBe("SET_UI_STATE");
+    if (envelope.action.type !== "SET_UI_STATE") throw new Error("Timer sent a non-UI action");
+    expect(envelope.action.payload.courseId).toBe(courseId);
+    expect(Object.keys(envelope.action.payload).sort()).toEqual(["courseId", "patch", "projectionControl"]);
+    expect(Object.keys(envelope.action.payload.patch)).toEqual(["classroomTiming"]);
+    expect(ack.requestId).toBe(envelope.requestId);
+    expect(ack.courseVersion).toBe(beforeVersion + 1);
+    expect(ack.eventCursor).toEqual(expect.any(String));
+    expect(fixture.course().version).toBe(ack.courseVersion);
+    expect(fixture.course().uiState?.classroomTiming).toEqual(envelope.action.payload.patch.classroomTiming);
+  }
+  async function assertTimerAfterReload(plannedText: string) {
+    const timing = structuredClone(fixture.course().uiState!.classroomTiming!);
+    const version = fixture.course().version;
+    const writes = fixture.writes.length;
+    const bootstrap = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/courses" && response.request().method() === "GET");
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const body = await (await bootstrap).json() as { courses: Course[] };
+    const reloaded = body.courses.find((item) => item.id === courseId);
+    expect(reloaded?.version).toBe(version);
+    expect(reloaded?.uiState?.classroomTiming).toEqual(timing);
+    // The final (posttest) stage intentionally hides the teaching/analytics tabs.
+    await page.getByRole("button", { name: "全屏授课", exact: true }).filter({ visible: true }).click();
+    await expect(page.getByRole("button", { name: "退出全屏", exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "后测进度", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "工具", exact: true }).click();
+    await page.getByRole("dialog", { name: "课堂工具" }).getByRole("button", { name: "课堂计时" }).click();
+    await expect(timer.getByRole("button", { name: "继续", exact: true })).toBeVisible();
+    await expect(timer).toContainText("已暂停");
+    await expect(timer).toContainText(plannedText);
+    expect(fixture.writes).toHaveLength(writes);
+  }
+  await persistTimerControl("继续");
   await expect.poll(() => fixture.course().uiState?.classroomTiming?.status).toBe("running");
-  await timer.getByRole("button", { name: "暂停", exact: true }).click();
+  await persistTimerControl("暂停");
   await expect.poll(() => fixture.course().uiState?.classroomTiming?.status).toBe("paused");
   const adjustment = fixture.course().uiState!.classroomTiming!.stages[4]!.adjustmentSec;
-  await timer.getByRole("button", { name: "+2 分", exact: true }).click();
+  await persistTimerControl("+2 分");
   await expect.poll(() => fixture.course().uiState?.classroomTiming?.stages[4]?.adjustmentSec).toBe(adjustment + 120);
-  await timer.getByRole("button", { name: "-2 分", exact: true }).click();
+  await assertTimerAfterReload("计划 12 分");
+  await persistTimerControl("-2 分");
   await expect.poll(() => fixture.course().uiState?.classroomTiming?.stages[4]?.adjustmentSec).toBe(adjustment);
-  await timer.getByRole("button", { name: "重计", exact: true }).click();
+  await persistTimerControl("重计");
   await expect.poll(() => fixture.course().uiState?.classroomTiming?.stages[4]?.elapsedSec).toBe(0);
+  await assertTimerAfterReload("计划 10 分 · 已用 0 秒");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "结束课堂", exact: true }).click();
   await expect(page.getByRole("alertdialog")).toBeVisible();
   await page.getByRole("button", { name: "继续授课", exact: true }).click();
   expect(fixture.course().currentStageIndex).toBe(4);
   expect(fixture.writes.every(({ path }) => path.endsWith("/actions"))).toBe(true);
-  expect(fixture.writes.every(({ body }) => (body.action as { type: string }).type === "UPDATE_COURSE")).toBe(true);
+  expect(fixture.writes.slice(0, timingWritesStart).every(({ body }) => (body.action as { type: string }).type === "UPDATE_COURSE")).toBe(true);
+  expect(fixture.writes.slice(timingWritesStart)).toHaveLength(5);
+  expect(fixture.writes.slice(timingWritesStart).every(({ body }) => (body.action as { type: string }).type === "SET_UI_STATE")).toBe(true);
+  expect(fixture.course().version).toBe(timingVersionStart + 5);
   expect(fixture.unexpected).toEqual([]);
   expect(fixture.errors).toEqual([]);
 });
@@ -755,7 +834,7 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1280, height: 720
     await expect(page.getByRole("button", { name: "选择学生成果", exact: true })).toHaveCount(1);
     const overflow = await board.evaluate((node) => {
       const result = [];
-      for (let element: HTMLElement | null = node; element; element = element.parentElement) {
+      for (let element: Element | null = node; element; element = element.parentElement) {
         if (element.scrollHeight > element.clientHeight + 1) result.push({ tag: element.tagName, className: element.className });
       }
       return result;

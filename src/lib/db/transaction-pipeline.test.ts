@@ -88,3 +88,24 @@ it('only the candidate course uses blocking admission; another course retains no
   expect(calls[2][1]).toBe('v2-course:other-course');
   hold.resolve(); await first;
 });
+
+it('a foreign helper retains candidate admission mode and notifies the owning permit', async () => {
+  vi.resetModules();
+  const other = await import('./transaction-retry');
+  const hold = deferred(); const started = deferred();
+  const first = runMutationTransaction(async () => { started.resolve(); await hold.promise; }, { lowPriorityCourseId: 'course' });
+  await started.promise;
+  try {
+    await other.runMutationTransaction(async tx => {
+      const permit = globalThis.__openPblCourseMutationQueuesV2!.get('course')!.active[1];
+      // Model the state after attemptFinished; only the foreign helper can
+      // notify this owning permit that admission has succeeded again.
+      permit.admitted = false;
+      await tryCourseMutationAdmission(tx, 'course');
+      expect(permit.admitted).toBe(true);
+      await tryCourseMutationAdmission(tx, 'other-course');
+    }, { lowPriorityCourseId: 'course' });
+    expect(mock.query.mock.calls[2][0].join('')).toContain('WITH previous AS MATERIALIZED');
+    expect(mock.query.mock.calls[3][0].join('')).toContain('pg_try_advisory_xact_lock');
+  } finally { hold.resolve(); await first; }
+});

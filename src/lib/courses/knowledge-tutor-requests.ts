@@ -1,3 +1,4 @@
+import type { TutorSyntaxRepair } from './knowledge-tutor-payload';
 import { TUTOR_LEASE_MS } from "./knowledge-tutor-payload";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
@@ -40,7 +41,7 @@ export async function claimTutorRequest(input: TutorRequest): Promise<{ run: tru
   }, { lowPriorityCourseId: input.courseId });
 }
 
-export async function finishTutorRequest(input: TutorRequest, token: string, additions: KnowledgeLectureTutorThread, rawModelOutput?: string, resultSource?: "shared" | "personalized"): Promise<KnowledgeLectureTutorThread> {
+export async function finishTutorRequest(input: TutorRequest, token: string, additions: KnowledgeLectureTutorThread, rawModelOutput?: string, resultSource?: "shared" | "personalized", syntaxRepair?: TutorSyntaxRepair): Promise<KnowledgeLectureTutorThread> {
   const result = await runMutationTransaction(async tx => {
     await lockProjectedCourse(tx, input.courseId);
     const id = taskId(input);
@@ -59,7 +60,7 @@ export async function finishTutorRequest(input: TutorRequest, token: string, add
     await tx.aiMessage.create({ data: { id: `${id}:assistant`, conversationId: task.conversationId!, role: "assistant", content: assistant.content, metadata: json({ requestId: input.requestId, boardNotes: additions.boardNotes }) } });
     await tx.aiInteractionEvent.create({ data: { idempotencyKey: `${id}:answer`, userId: input.studentId, participationId: participation.id, offeringId: participation.enrollment.offeringId, researchKey: participation.enrollment.researchKey, conversationId: task.conversationId, taskId: id, requestId: input.requestId, eventType: "response", actor: "assistant", content: assistant.content, payload: json({ schemaVersion: 1, legacy: { stageKey: "ai-learning", source: "knowledge-tutor", conversationId: input.threadId }, detail: { boardNotes: additions.boardNotes, attemptId: input.attemptId, questionId: input.questionId } }) } });
     await tx.studentProjectWorkspace.update({ where: { participationId: participation.id }, data: { version: { increment: 1 }, projectState: json({ ...state, aiLearningProgress: { ...progress, knowledgeLectureTutorThreads: [...threads.filter(item => item.id !== thread.id), thread].slice(-60), lastActiveAt: thread.updatedAt } }) } });
-    await tx.aiTask.update({ where: { id }, data: { status: "COMPLETED", output: json({ thread, ...(resultSource ? { resultSource } : {}), ...(rawModelOutput === undefined ? {} : { modelOutput: { raw: rawModelOutput, sha256: createHash("sha256").update(rawModelOutput).digest("hex") } }) }), completedAt: new Date() } });
+    await tx.aiTask.update({ where: { id }, data: { status: "COMPLETED", output: json({ thread, ...(resultSource ? { resultSource } : {}), ...(rawModelOutput === undefined ? {} : { modelOutput: { raw: rawModelOutput, sha256: createHash("sha256").update(rawModelOutput).digest("hex"), ...(syntaxRepair ? { syntaxRepair } : {}) } }) }), completedAt: new Date() } });
     const runtime = object(participation.instance.runtimeConfig);
     const version = Number(runtime.version ?? 1) + 1;
     await tx.classroomInstance.update({ where: { id: input.courseId }, data: { runtimeConfig: json({ ...runtime, version }) } });

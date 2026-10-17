@@ -23,6 +23,15 @@ const target = path.resolve('.openpbl-data/uploads', file.storageKey);
 beforeEach(() => { vi.clearAllMocks(); mocks.claims = { sub: 'teacher-1', role: 'teacher' }; mocks.downloadScope.mockResolvedValue({ kind: 'legacy' }); mocks.access.mockResolvedValue(true); mocks.templateAccess.mockResolvedValue(false); mocks.file.mockResolvedValue(file); mocks.resource.mockResolvedValue(resource); mocks.count.mockResolvedValue(0); mocks.event.mockResolvedValue({ id: 'event' }); mocks.query.mockResolvedValue([{ referenced: false }]); });
 afterEach(async () => { await rm(target, { force: true }); });
 describe('V2 FileAsset routes', () => {
+  it('serves empty uploads and rejects ranges against an empty representation', async () => {
+    await mkdir(path.dirname(target), { recursive: true }); await writeFile(target, '');
+    const full = await GET(new Request(`http://localhost/api/uploads/${id}`), context);
+    expect(full.status).toBe(200); expect(full.headers.get('content-length')).toBe('0'); expect(await full.text()).toBe('');
+    for (const range of ['bytes=-1', 'bytes=0-']) {
+      const response = await GET(new Request(`http://localhost/api/uploads/${id}`, { headers: { range } }), context);
+      expect(response.status).toBe(416); expect(response.headers.get('content-range')).toBe('bytes */0');
+    }
+  });
   it('uses the verified student offering scope without another authorization graph and retains ranges and ETags', async () => {
     mocks.claims = { sub: 'student-1', role: 'student' };
     mocks.downloadScope.mockResolvedValue({ kind: 'allowed', file });

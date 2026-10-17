@@ -1,3 +1,5 @@
+import { prisma } from "@/lib/db/client";
+import { timeProgress, timeProgressSync } from "@/lib/observability/progress-request-timing";
 import { PlatformError } from "@/lib/platform/repository";
 import { createHash, randomUUID } from "node:crypto";
 import { publishCourseEvent } from "@/lib/realtime/event-bus";
@@ -14,6 +16,20 @@ export function playbackProgress(progress: StudentAiProgress): StudentAiProgress
 }
 
 type ProgressReceipt = { requestId: string; fingerprint: string; sessionVersion?: number };
+type StoredProgressReceipt = { receipt: unknown; matchesScope: boolean | null; classroomId: string | null };
+
+function replayProgressReceipt(stored: StoredProgressReceipt, studentId: string, progress: StudentAiProgress,
+  requestId: string, fingerprint: string): StudentAiProgress {
+  const receipt = stored.receipt as { fingerprint?: string; requestId?: string; studentId?: string;
+    stageKey?: string; scope?: string; response?: StudentAiProgress } | null;
+  if (!stored.matchesScope || receipt?.fingerprint !== fingerprint || receipt.requestId !== requestId
+    || receipt.studentId !== studentId || receipt.stageKey !== "ai-learning" || receipt.scope !== "student"
+    || progress.studentId !== studentId || receipt.response?.studentId !== studentId
+    || receipt.response.classroomId !== progress.classroomId || stored.classroomId !== progress.classroomId) {
+    throw new PlatformError("IDEMPOTENCY_CONFLICT", "请求标识已用于其他进度", 409);
+  }
+  return receipt.response;
+}
 
 export async function persistStudentAiProgress(
   courseId: string,
@@ -26,79 +42,120 @@ export async function persistStudentAiProgress(
   const fingerprint = request?.fingerprint ?? createHash("sha256").update(JSON.stringify({ ...fallback, lastActiveAt: undefined })).digest("hex");
   const requestId = request?.requestId ?? `legacy-${fingerprint}`;
   const receiptKey = `ai-progress:${courseId}:${studentId}:${requestId}`;
+  // A committed receipt is immutable and was inserted atomically with its
+  // workspace/version. Read it together with fresh ownership and permission in
+  // one statement; a miss still needs the original locked transaction below.
+  const [committed] = await timeProgress("progress-receipt-read", () => prisma.$queryRaw<Array<StoredProgressReceipt & {
+    participationId: string | null; userStatus: string | null; userRole: string | null;
+    sessionVersion: number | null; enrollmentStatus: string | null;
+  }>>`SELECT d.payload AS receipt, live.*,
+    (d."actorId" = ${studentId} AND d."classroomInstanceId" = ${courseId}
+      AND d."participationId" = live."participationId" AND d."offeringId" = live."offeringId"
+      AND d."eventType" = 'UPDATE_STUDENT_PROGRESS') AS "matchesScope"
+    FROM "DomainEvent" d LEFT JOIN (
+      SELECT p.id AS "participationId", e."offeringId", u.status AS "userStatus", u.role AS "userRole",
+        u."sessionVersion", e.status AS "enrollmentStatus",
+        COALESCE(v.snapshot #>> '{design,aiLearningClassroomId}', v.snapshot #>> '{design,content,_openmaicClassroomId}') AS "classroomId"
+      FROM "ClassroomParticipation" p JOIN "Enrollment" e ON e.id = p."enrollmentId"
+      JOIN "User" u ON u.id = e."userId" JOIN "ClassroomInstance" ci ON ci.id = p."instanceId"
+      JOIN "ClassroomTemplateVersion" v ON v.id = ci."templateVersionId"
+      JOIN "Activity" a ON a.id = ci."activityId" JOIN "Chapter" c ON c.id = a."chapterId"
+      JOIN "CourseOffering" o ON o.id = c."offeringId" AND o.id = e."offeringId"
+      WHERE p."instanceId" = ${courseId} AND e."userId" = ${studentId}
+        AND NOT EXISTS (SELECT 1 FROM "ClassroomTemplate" t WHERE t.id = ${courseId})
+        AND NOT EXISTS (SELECT 1 FROM "CourseOffering" same_id WHERE same_id.id = ${courseId})
+    ) live ON true WHERE d."idempotencyKey" = ${receiptKey}`);
+  if (committed) {
+    if (!committed.participationId) throw new PlatformError("STUDENT_NOT_FOUND", "未加入当前课堂", 403);
+    if (committed.userStatus?.toUpperCase() !== "ACTIVE" || committed.userRole?.toUpperCase() !== "STUDENT"
+      || (request?.sessionVersion !== undefined && committed.sessionVersion !== request.sessionVersion)
+      || !["ACTIVE", "COMPLETED"].includes(committed.enrollmentStatus?.toUpperCase() ?? "")) {
+      throw new PlatformError("FORBIDDEN", "账户或选课权限已变化", 403);
+    }
+    // Successful receipt replay deliberately remains available after closure or
+    // an enrolment becoming COMPLETED. New writes retain every guard below.
+    return replayProgressReceipt(committed, studentId, progress, requestId, fingerprint);
+  }
   // These allowlists belong to the immutable request context. Prepare them
   // before joining the course write queue; merge only against locked data.
   const validIds = allowedScenes && new Set(allowedScenes.map(scene => scene.id));
   const validOutlines = allowedScenes && new Set(allowedScenes.map(scene => scene.outlineId?.trim() || scene.id));
-  const result = await runMutationTransaction(async (tx) => {
-    await lockProjectedCourse(tx, courseId);
+  const result = await timeProgress("progress-transaction", () => runMutationTransaction(async (tx) => timeProgress("progress-callback", async () => {
+    await timeProgress("progress-rowlock", () => lockProjectedCourse(tx, courseId));
     // Read the current learner and classroom in one round trip while holding
     // the same course lock used by grading, autosave and classroom closure.
-    const [participation] = await tx.$queryRaw<Array<{
-      id: string; offeringId: string; researchKey: string; projectState: unknown;
-      userStatus: string; userRole: string; sessionVersion: number; enrollmentStatus: string; receipt: unknown;
+    const [participation] = await timeProgress("progress-read", () => tx.$queryRaw<Array<StoredProgressReceipt & {
+      id: string; offeringId: string; researchKey: string; projectState: unknown; hasReceipt: boolean;
+      userStatus: string; userRole: string; sessionVersion: number; enrollmentStatus: string;
       stageProgress: unknown; runtimeVersion: unknown; classroomStatus: string; offeringStatus: string; archivedAt: Date | null;
     }>>`SELECT p.id, e."offeringId", e."researchKey", w."projectState", p."stageProgress",
       u.status AS "userStatus", u.role AS "userRole", u."sessionVersion", e.status AS "enrollmentStatus",
-      (SELECT payload FROM "DomainEvent" WHERE "idempotencyKey" = ${receiptKey}) AS receipt,
+      d.payload AS receipt, d.id IS NOT NULL AS "hasReceipt",
+      (d."actorId" = ${studentId} AND d."classroomInstanceId" = ci.id AND d."participationId" = p.id
+        AND d."offeringId" = e."offeringId" AND d."eventType" = 'UPDATE_STUDENT_PROGRESS') AS "matchesScope",
+      COALESCE(v.snapshot #>> '{design,aiLearningClassroomId}', v.snapshot #>> '{design,content,_openmaicClassroomId}') AS "classroomId",
       ci."runtimeConfig"->'version' AS "runtimeVersion", ci.status AS "classroomStatus", o.status AS "offeringStatus", a."archivedAt"
       FROM "ClassroomParticipation" p JOIN "Enrollment" e ON e.id = p."enrollmentId" JOIN "User" u ON u.id = e."userId"
-      JOIN "ClassroomInstance" ci ON ci.id = p."instanceId"
+      JOIN "ClassroomInstance" ci ON ci.id = p."instanceId" JOIN "ClassroomTemplateVersion" v ON v.id = ci."templateVersionId"
       JOIN "Activity" a ON a.id = ci."activityId" JOIN "Chapter" c ON c.id = a."chapterId"
       JOIN "CourseOffering" o ON o.id = c."offeringId" AND o.id = e."offeringId"
       LEFT JOIN "StudentProjectWorkspace" w ON w."participationId" = p.id
-      WHERE p."instanceId" = ${courseId} AND e."userId" = ${studentId}`;
+      LEFT JOIN "DomainEvent" d ON d."idempotencyKey" = ${receiptKey}
+      WHERE p."instanceId" = ${courseId} AND e."userId" = ${studentId}`);
     if (!participation) throw new PlatformError("STUDENT_NOT_FOUND", "未加入当前课堂", 403);
     if (participation.userStatus.toUpperCase() !== "ACTIVE" || participation.userRole.toUpperCase() !== "STUDENT"
       || (request?.sessionVersion !== undefined && participation.sessionVersion !== request.sessionVersion)
       || !["ACTIVE", "COMPLETED"].includes(participation.enrollmentStatus.toUpperCase())) {
       throw new PlatformError("FORBIDDEN", "账户或选课权限已变化", 403);
     }
-    if (participation.receipt) {
-      const receipt = participation.receipt as { fingerprint: string; response: StudentAiProgress };
-      if (receipt.fingerprint !== fingerprint) throw new PlatformError("IDEMPOTENCY_CONFLICT", "请求标识已用于其他进度", 409);
-      return { progress: receipt.response };
+    if (participation.hasReceipt) {
+      // A receipt can commit after the unlocked read misses. Apply exactly the
+      // same scope validation here; never fall back to a global-key-only ACK.
+      return { progress: replayProgressReceipt(participation, studentId, progress, requestId, fingerprint) };
     }
     if (participation.enrollmentStatus.toUpperCase() !== "ACTIVE" || participation.classroomStatus !== "TEACHING" || participation.offeringStatus !== "OPEN" || participation.archivedAt) throw new PlatformError("CLASSROOM_READ_ONLY", "课堂已结束，无法更新进度", 409);
-    const projectState = (participation.projectState ?? {}) as Record<string, unknown>;
-    const previous = projectState.aiLearningProgress as StudentAiProgress | undefined;
-    const matchingPrevious = previous?.classroomId === progress.classroomId ? previous : undefined;
-    const completedScenes = Array.from(new Set([
-      ...(matchingPrevious?.completedScenes ?? []),
-      ...progress.completedScenes,
-    ])).filter(id => !validIds || validIds.has(id));
-    const completedOutlineIds = Array.from(new Set([
-      ...(matchingPrevious?.completedOutlineIds ?? []),
-      ...(progress.completedOutlineIds ?? []),
-    ])).filter(id => !validOutlines || validOutlines.has(id));
-    const mergedProgress: StudentAiProgress = {
-      ...matchingPrevious,
-      ...progress,
-      completedScenes,
-      completedOutlineIds,
-      // The playback update may have been built before a concurrent quiz/tutor
-      // transaction. Keep those independently persisted records from the row
-      // locked above instead of restoring the caller's older snapshot.
-      ...(matchingPrevious?.knowledgeLectureAttempts ? { knowledgeLectureAttempts: matchingPrevious.knowledgeLectureAttempts } : {}),
-      ...(matchingPrevious?.knowledgeLectureTutorThreads ? { knowledgeLectureTutorThreads: matchingPrevious.knowledgeLectureTutorThreads } : {}),
-      ...(matchingPrevious?.adaptiveLearning ? { adaptiveLearning: matchingPrevious.adaptiveLearning } : {}),
-      masteryLevel: completedScenes.length >= progress.totalScenes && progress.totalScenes > 0
-        ? "completed"
-        : completedScenes.length > 0 || progress.currentSceneIndex > 0 || (matchingPrevious?.knowledgeLectureAttempts?.length ?? 0) > 0
-          ? "in-progress"
-          : "not-started",
-      quizScore: undefined,
-    };
-    const response = playbackProgress(mergedProgress);
-    const stageProgress = Math.min(100, Math.round(completedScenes.length / Math.max(1, progress.totalScenes) * 100));
-    const stageState = (participation.stageProgress ?? {}) as Record<string, unknown>;
-    const values = (stageState.progress ?? {}) as Record<string, number>;
-    const version = Number(participation.runtimeVersion ?? 1) + 1;
-    const now = new Date();
+    const { projectState, mergedProgress, response, stageProgress, stageState, values, version, now } = timeProgressSync("progress-merge", () => {
+      const projectState = (participation.projectState ?? {}) as Record<string, unknown>;
+      const previous = projectState.aiLearningProgress as StudentAiProgress | undefined;
+      const matchingPrevious = previous?.classroomId === progress.classroomId ? previous : undefined;
+      const completedScenes = Array.from(new Set([
+        ...(matchingPrevious?.completedScenes ?? []),
+        ...progress.completedScenes,
+      ])).filter(id => !validIds || validIds.has(id));
+      const completedOutlineIds = Array.from(new Set([
+        ...(matchingPrevious?.completedOutlineIds ?? []),
+        ...(progress.completedOutlineIds ?? []),
+      ])).filter(id => !validOutlines || validOutlines.has(id));
+      const mergedProgress: StudentAiProgress = {
+        ...matchingPrevious,
+        ...progress,
+        completedScenes,
+        completedOutlineIds,
+        // The playback update may have been built before a concurrent quiz/tutor
+        // transaction. Keep those independently persisted records from the row
+        // locked above instead of restoring the caller's older snapshot.
+        ...(matchingPrevious?.knowledgeLectureAttempts ? { knowledgeLectureAttempts: matchingPrevious.knowledgeLectureAttempts } : {}),
+        ...(matchingPrevious?.knowledgeLectureTutorThreads ? { knowledgeLectureTutorThreads: matchingPrevious.knowledgeLectureTutorThreads } : {}),
+        ...(matchingPrevious?.adaptiveLearning ? { adaptiveLearning: matchingPrevious.adaptiveLearning } : {}),
+        masteryLevel: completedScenes.length >= progress.totalScenes && progress.totalScenes > 0
+          ? "completed"
+          : completedScenes.length > 0 || progress.currentSceneIndex > 0 || (matchingPrevious?.knowledgeLectureAttempts?.length ?? 0) > 0
+            ? "in-progress"
+            : "not-started",
+        quizScore: undefined,
+      };
+      const response = playbackProgress(mergedProgress);
+      const stageProgress = Math.min(100, Math.round(completedScenes.length / Math.max(1, progress.totalScenes) * 100));
+      const stageState = (participation.stageProgress ?? {}) as Record<string, unknown>;
+      const values = (stageState.progress ?? {}) as Record<string, number>;
+      const version = Number(participation.runtimeVersion ?? 1) + 1;
+      const now = new Date();
+      return { projectState, mergedProgress, response, stageProgress, stageState, values, version, now };
+    });
     // Keep lock acquisition and its fresh read in separate statements above.
     // Only the already validated writes share a statement: every receipt is
     // committed atomically with the workspace, percentage and course version.
-    const rows = await tx.$queryRaw<Array<{ id: string; createdAt: Date }>>`WITH course AS (
+    const rows = await timeProgress("progress-write", () => tx.$queryRaw<Array<{ id: string; createdAt: Date }>>`WITH course AS (
       UPDATE "ClassroomInstance" SET "runtimeConfig" = jsonb_set(
         CASE WHEN jsonb_typeof("runtimeConfig") = 'object' THEN "runtimeConfig" ELSE '{}'::jsonb END,
         '{version}', ${JSON.stringify(version)}::jsonb), "updatedAt" = ${now}
@@ -115,18 +172,19 @@ export async function persistStudentAiProgress(
     ) INSERT INTO "DomainEvent" (id, "idempotencyKey", "createdAt", "actorId", "offeringId", "classroomInstanceId", "participationId", "researchKey", "eventType", payload)
       SELECT ${randomUUID()}, ${receiptKey}, ${now}, ${studentId}, ${participation.offeringId}, ${courseId}, workspace."participationId", ${participation.researchKey ?? null},
         'UPDATE_STUDENT_PROGRESS', ${JSON.stringify({ studentId, stageKey: "ai-learning", progress: stageProgress, scope: "student", courseVersion: version, requestId, fingerprint, response })}::jsonb
-      FROM workspace RETURNING id, "createdAt"`;
+      FROM workspace RETURNING id, "createdAt"`);
     if (rows.length !== 1) throw new Error("PROGRESS_COMMIT_INCOMPLETE");
     const row = rows[0];
     return { event: { courseVersion: version, cursor: `${row.createdAt.toISOString()}~${row.id}` }, progress: response };
-  }, {
+  }), {
     lowPriorityCourseId: courseId,
     admissionTimeoutError: () => new PlatformError("COURSE_BUSY", "课堂保存繁忙，请稍后重试", 503),
-  });
+  }));
 
-  if (!result.event) return result.progress;
+  const event = result.event;
+  if (!event) return result.progress;
   try {
-    await publishCourseEvent(courseId, {
+    await timeProgress("progress-publish", () => publishCourseEvent(courseId, {
       type: "course-updated",
       courseId,
       at: new Date().toISOString(),
@@ -134,15 +192,15 @@ export async function persistStudentAiProgress(
         actionType: "UPDATE_STUDENT_PROGRESS",
         scope: "student",
         studentId,
-        courseVersion: result.event.courseVersion,
-        eventCursor: result.event.cursor.toString(),
+        courseVersion: event.courseVersion,
+        eventCursor: event.cursor.toString(),
       },
-    });
+    }));
   } catch (error) {
     console.error("[ai-progress] realtime invalidation failed; clients will reconcile by cursor", {
       courseId,
       studentId,
-      eventCursor: result.event.cursor.toString(),
+      eventCursor: event.cursor.toString(),
       error: error instanceof Error ? error.message : String(error),
     });
   }

@@ -8,6 +8,7 @@ import { useRealtimeSync } from "@/hooks/use-realtime-sync";
 import { useCourse, useHydrated } from "@/lib/session/store";
 import { normalizePblCourseConfig } from "@/lib/pbl-course-config";
 import { OtherArtifactCollaboration } from "@/components/views/student/other-artifact-collaboration";
+import { StudentResourceProjection } from "@/components/classroom/simple-stage-resources";
 
 export default function StudentAiCollaborationPage() {
   const params = useParams<{ id: string }>();
@@ -40,20 +41,25 @@ export default function StudentAiCollaborationPage() {
     );
   }
 
-  if (currentStage?.key === "make" && makeArtifactMode === "other") {
-    return <OtherArtifactCollaboration courseId={params.id} />;
-  }
-
-  if (artifactType === "python" || artifactType === "c") {
-    return (
+  const uploadedProjection = course?.uiState?.resourceProjection?.stageKey === currentStage?.key
+    ? course?.uiState?.resourceProjection : undefined;
+  const projectedResource = uploadedProjection
+    ? course?.resources?.find(resource => resource.id === uploadedProjection.resourceId) : undefined;
+  const workspace = currentStage?.key === "make" && makeArtifactMode === "other"
+    ? <OtherArtifactCollaboration courseId={params.id} />
+    : artifactType === "python" || artifactType === "c" ? (
       <CodeAiCollaboration
         courseId={params.id}
         language={artifactType}
       />
-    );
-  }
+    ) : <DocumentAiCollaboration courseId={params.id} />;
 
   return (
-    <DocumentAiCollaboration courseId={params.id} />
+    <>
+      <div inert={Boolean(projectedResource && uploadedProjection)}>{workspace}</div>
+      {projectedResource && uploadedProjection ? (
+        <StudentResourceProjection course={course} projection={uploadedProjection} resource={projectedResource} />
+      ) : null}
+    </>
   );
 }

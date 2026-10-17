@@ -25,6 +25,40 @@ export function legacyAiError(error: unknown) {
   return Response.json({ error: "DATABASE_UNAVAILABLE", message: "课堂数据暂时不可用，请重试" }, { status: 503 });
 }
 
+/** A fresh authorization read, not an access cache. Student collaboration
+ * only needs its participation ID; do not assemble the offering's teachers and
+ * complete instance hierarchy on every history/status/memory poll. Keep the
+ * general teacher/export scope above for callers which need those records.
+ */
+async function studentParticipation(claims: AuthClaims, instanceId: string, requestedStudentId: string, write: boolean) {
+  const [row] = await prisma.$queryRaw<Array<{
+    id: string; role: string; status: string; sessionVersion: number;
+    instanceId: string | null; instanceStatus: string | null; offeringStatus: string | null;
+    archivedAt: Date | null; participationId: string | null; enrollmentStatus: string | null;
+  }>>`SELECT u.id, u.role, u.status, u."sessionVersion", ci.id AS "instanceId",
+      ci.status AS "instanceStatus", o.status AS "offeringStatus", a."archivedAt",
+      p.id AS "participationId", e.status AS "enrollmentStatus"
+    FROM "User" u
+    LEFT JOIN "ClassroomInstance" ci ON ci.id = ${instanceId}
+    LEFT JOIN "Activity" a ON a.id = ci."activityId"
+    LEFT JOIN "Chapter" c ON c.id = a."chapterId"
+    LEFT JOIN "CourseOffering" o ON o.id = c."offeringId"
+    LEFT JOIN "Enrollment" e ON e."offeringId" = o.id AND e."userId" = u.id
+      AND e.status IN ('ACTIVE', 'active', 'COMPLETED', 'completed')
+    LEFT JOIN "ClassroomParticipation" p ON p."instanceId" = ci.id AND p."enrollmentId" = e.id
+    WHERE u.id = ${claims.sub ?? ""}`;
+  // Recheck the session in the same snapshot as membership. A revocation
+  // between authenticateRequest and this query must not admit an old cookie.
+  if (!row || row.role.toLowerCase() !== "student" || row.status.toLowerCase() !== "active"
+    || row.sessionVersion !== claims.sv) throw new PlatformError("UNAUTHENTICATED", "请重新登录", 401);
+  if (!row.instanceId) throw new PlatformError("COURSE_NOT_FOUND", "课堂不存在", 404);
+  if (requestedStudentId && requestedStudentId !== row.id) throw new PlatformError("STUDENT_SCOPE_MISMATCH", "无权访问其他学生", 403);
+  if (!row.participationId) throw new PlatformError("STUDENT_SCOPE_MISMATCH", "未加入该课堂", 403);
+  if (write && (row.instanceStatus?.toUpperCase() !== "TEACHING" || row.offeringStatus?.toUpperCase() !== "OPEN"
+    || row.archivedAt || row.enrollmentStatus?.toUpperCase() !== "ACTIVE")) throw new PlatformError("COURSE_LOCKED", "课堂当前不可写入", 409);
+  return { studentId: row.id, participationId: row.participationId };
+}
+
 export async function authenticateLegacyAiStudent(request: Request, instanceId: string, requestedStudentId: string) {
   const write = !["GET", "HEAD"].includes(request.method);
   if (write) { const csrf = requireSameOrigin(request); if (csrf) return csrf; }
@@ -32,7 +66,6 @@ export async function authenticateLegacyAiStudent(request: Request, instanceId: 
   if ("response" in auth) return auth.response;
   if (auth.claims.role !== "student") return Response.json({ error: "FORBIDDEN" }, { status: 403 });
   try {
-    const scope = await authorizeLegacyAiScope(auth.claims, instanceId, requestedStudentId || undefined, write);
-    return { claims: auth.claims, studentId: scope.user.id, participationId: scope.participation!.id };
+    return { claims: auth.claims, ...await studentParticipation(auth.claims, instanceId, requestedStudentId, write) };
   } catch (error) { return legacyAiError(error); }
 }

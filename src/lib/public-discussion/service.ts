@@ -6,6 +6,7 @@ import { getCourse } from "@/lib/session/server-store";
 import type { Course, Student } from "@/lib/session/types";
 import { firstKnowledgeLectureAttempts } from "@/lib/knowledge-lecture";
 import { prisma } from "@/lib/db/client";
+import { readStudentCourseCommon } from "@/lib/db/student-read-coalescing";
 import { getRedisClient } from "@/lib/redis/client";
 import { runMutationTransaction } from "@/lib/db/transaction-retry";
 import { encodeEventCursor } from "@/lib/realtime/event-cursor";
@@ -183,7 +184,21 @@ export async function getPublicDiscussionSnapshot(
   soundClientId?: string,
 ): Promise<PublicDiscussionSnapshot> {
   if (!isPublicDiscussionEnabled()) return { enabled: false };
-  return snapshotFromRow(await latestSession(courseId), claims, soundClientId);
+  const row = await readStudentCourseCommon(
+    prisma,
+    claims.role === "student" ? claims.sub : undefined,
+    courseId,
+    "public-discussion-session",
+    {
+      activeStatuses: ACTIVE_STATUSES,
+      include: sessionInclude,
+      orderBy: { updatedAt: "desc" },
+      fallback: "latest-by-course",
+    },
+    () => latestSession(courseId),
+  );
+  // Identity-dependent projection and the sound lease clock remain per caller.
+  return snapshotFromRow(row, claims, soundClientId);
 }
 
 async function onlineStudentIds(courseId: string): Promise<Set<string>> {

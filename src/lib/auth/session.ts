@@ -4,6 +4,7 @@
 // Student JWT: 1-day expiry, payload { sub, role: "student", userId, studentName }
 
 import { SignJWT, jwtVerify, type JWTPayload } from "jose";
+import { getHs256VerificationKey } from "./hmac-verification-key";
 
 const TEACHER_COOKIE = "openpbl_teacher";
 const STUDENT_COOKIE = "openpbl_student";
@@ -103,7 +104,7 @@ export async function signStudentToken(payload: {
 
 export async function verifyToken(token: string): Promise<AuthClaims | null> {
   try {
-    const { payload } = await jwtVerify(token, getSecret(), {
+    const { payload } = await jwtVerify(token, await getHs256VerificationKey(getSecret()), {
       algorithms: [ALGORITHM],
       issuer: ISSUER,
       audience: AUDIENCE,

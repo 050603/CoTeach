@@ -3,6 +3,10 @@ import { spawn } from "node:child_process";
 import { access, cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { publishMonacoRuntime, verifyMonacoRuntimeArtifact } from "./monaco-static-runtime.mjs";
+import { HTTP_UPSTREAM_POLICY } from "./lib/http-upstream-policy.mjs";
+import { verifyCourseReadWorkerRuntime } from "./check-course-read-worker.mjs";
+import { materializeCourseReadPrismaRuntime } from "./lib/course-read-worker-artifact.mjs";
 
 const args = process.argv.slice(2);
 if (args.length === 0) {
@@ -29,6 +33,8 @@ if (args[0] === "start" || args[0] === "prepare") {
   const workerManifest = JSON.parse(await readFile(path.join(standaloneDir, "workers/docx-converter-manifest.json"), "utf8"));
   const workerBytes = await readFile(path.join(standaloneDir, "workers/docx-converter.cjs"));
   if (workerManifest.protocol !== 1 || workerManifest.sha256 !== createHash("sha256").update(workerBytes).digest("hex")) throw new Error("Incomplete DOCX worker release artifact");
+  const readWorkerManifest = await verifyCourseReadWorkerRuntime(standaloneDir);
+  const monacoManifest = await verifyMonacoRuntimeArtifact(path.resolve(distDir));
 
   const buildId = (await readFile(path.resolve(distDir, "BUILD_ID"), "utf8")).trim();
   const releaseDir = path.resolve(".openpbl-runtime", "releases", buildId);
@@ -70,6 +76,8 @@ if (args[0] === "start" || args[0] === "prepare") {
   const releasedManifest = JSON.parse(await readFile(path.join(releaseDir, "workers/docx-converter-manifest.json"), "utf8"));
   const releasedWorker = await readFile(path.join(releaseDir, "workers/docx-converter.cjs"));
   if (releasedManifest.sha256 !== workerManifest.sha256 || releasedManifest.sha256 !== createHash("sha256").update(releasedWorker).digest("hex")) throw new Error("Immutable release DOCX worker does not match its build");
+  await verifyCourseReadWorkerRuntime(releaseDir, readWorkerManifest);
+  await verifyMonacoRuntimeArtifact(path.join(releaseDir, distDir), monacoManifest);
 
   // Prepare the immutable release before restarting the service. Its startup
   // probes can take long enough for another build to clear the staging folder.
@@ -81,6 +89,7 @@ if (args[0] === "start" || args[0] === "prepare") {
 
   childEnv.PORT ||= "3000";
   childEnv.HOSTNAME ||= "0.0.0.0";
+  childEnv.KEEP_ALIVE_TIMEOUT ||= String(HTTP_UPSTREAM_POLICY.serverKeepAliveMs);
   executableArgs = [releaseServerFile];
 }
 
@@ -95,10 +104,22 @@ child.on("error", (error) => {
   process.exitCode = 1;
 });
 
-child.on("exit", (code, signal) => {
+child.on("exit", async (code, signal) => {
   if (signal) {
     process.kill(process.pid, signal);
     return;
   }
   process.exitCode = code ?? 1;
+  if (code === 0 && args[0] === "build") {
+    try {
+      // NFT may flatten @prisma/client while retaining its generated peer in
+      // pnpm's traced tree. Normalize from that standalone tree, never source.
+      await materializeCourseReadPrismaRuntime(path.resolve(distDir, "standalone"));
+      const manifest = await publishMonacoRuntime({ distDir: path.resolve(distDir) });
+      console.log(`Monaco browser runtime verified and published: ${manifest.version}/${manifest.treeSha256} (${manifest.fileCount} files)`);
+    } catch (error) {
+      console.error(`Could not finalize production runtime artifacts: ${error.message}`);
+      process.exitCode = 1;
+    }
+  }
 });

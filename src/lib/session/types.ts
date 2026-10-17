@@ -1469,6 +1469,8 @@ export type TeacherIntervention = {
 
 export type StageTransitionRecord = {
   id: string;
+  /** Teacher stage/timing revision when this transition was confirmed. */
+  baseStageVersion?: number;
   fromStageKey: string;
   toStageKey: string;
   gateStatus: "passed" | "overridden";
@@ -1480,6 +1482,8 @@ export type StageTransitionRecord = {
 };
 
 export type Course = {
+  /** Classroom stage/timing token, independent of student progress writes. */
+  stageVersion?: number;
   /** Navigation context of a projected platform classroom; never part of a template snapshot. */
   platformContext?: { offeringId: string; activityId: string; templateId: string; templateVersionId: string };
   experimentPosttestSummary?: {

@@ -7,6 +7,8 @@ import { prisma, isDatabaseConfigured } from "@/lib/db/client";
 import { getRedisClient } from "@/lib/redis/client";
 import { webSocketReadiness } from "@/lib/realtime/websocket-lifecycle";
 import { documentConversionHealth } from "@/lib/project-practice/document-conversion-pool";
+import { documentReviewWorkerHealth } from "@/lib/ai-collaboration/document-review-worker";
+import { courseReadWorkerHealth } from "@/lib/courses/course-read-worker-pool";
 import { randomUUID } from "node:crypto";
 import {
   getServerProviders,
@@ -19,6 +21,10 @@ export interface CheckResult {
   ok: boolean;
   latencyMs?: number;
   error?: string;
+  /** For LLM only, ok checks configuration, never model execution. */
+  okScope?: "configuration";
+  networkReachability?: "reachable" | "unreachable" | "unknown";
+  modelExecution?: "not_checked";
 }
 
 export interface ReadinessResult {
@@ -66,31 +72,57 @@ async function checkDb(): Promise<CheckResult> {
 }
 
 /**
- * LLM reachability: we deliberately do NOT call /chat/completions
- * (cost + rate limits). We treat LLM as "reachable" if at least one provider
- * is configured. If a baseUrl is available we do a best-effort HEAD request
- * with the 2s timeout to verify network reachability.
+ * Configuration is the LLM readiness requirement. HEAD only observes network
+ * reachability; even an HTTP response cannot prove model execution works.
+ * All providers share one cancellable budget, including sequential failures.
  */
 async function checkLlm(): Promise<CheckResult> {
-  const providerIds = Object.keys(getServerProviders());
-  if (providerIds.length === 0) {
-    return { ok: false, error: "no_llm_provider_configured" };
-  }
-  for (const providerId of providerIds) {
-    const baseUrl = resolveBaseUrl(providerId);
-    if (!baseUrl) continue;
-    try {
-      const res = await fetch(baseUrl, {
-        method: "HEAD",
-        signal: AbortSignal.timeout(DEPENDENCY_TIMEOUT_MS),
-        headers: { "User-Agent": "openpbl-healthcheck/1.0" },
-      });
-      if (res.status < 500) return { ok: true };
-    } catch {
-      // try next provider
+  const start = Date.now();
+  const result: CheckResult = {
+    ok: false, okScope: "configuration", networkReachability: "unknown", modelExecution: "not_checked",
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const providerIds = Object.keys(getServerProviders());
+    if (providerIds.length === 0) { result.error = "no_llm_provider_configured"; return result; }
+    result.ok = true;
+    const controller = new AbortController();
+    const expired = new Promise<null>((resolve) => {
+      timer = setTimeout(() => { controller.abort(); resolve(null); }, DEPENDENCY_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    let attempted = false;
+    let unobserved = false;
+    for (const providerId of providerIds) {
+      if (controller.signal.aborted) return result;
+      const baseUrl = resolveBaseUrl(providerId);
+      if (!baseUrl) { unobserved = true; continue; }
+      attempted = true;
+      try {
+        const response = await Promise.race([fetch(baseUrl, {
+          method: "HEAD", signal: controller.signal,
+          headers: { "User-Agent": "openpbl-healthcheck/1.0" },
+        }), expired]);
+        if (!response || controller.signal.aborted) return result;
+        void response.body?.cancel().catch(() => undefined);
+        if (response.status < 500) {
+          result.networkReachability = "reachable";
+          return result;
+        }
+      } catch {
+        if (controller.signal.aborted) return result;
+        // No provider URL, key or raw transport error enters the response.
+      }
     }
+    if (attempted && !unobserved) result.networkReachability = "unreachable";
+    return result;
+  } catch {
+    result.error = "llm_configuration_unavailable";
+    return result;
+  } finally {
+    if (timer) clearTimeout(timer);
+    result.latencyMs = Date.now() - start;
   }
-  return { ok: true };
 }
 
 /** Probe the directories that actually hold durable classroom data. */
@@ -130,7 +162,7 @@ async function checkRedis(): Promise<CheckResult | undefined> {
 export async function runReadinessChecks(): Promise<ReadinessResult> {
   const [db, llm, fs, redisResult] = await Promise.all([
     withTimeout("db", checkDb),
-    withTimeout("llm", checkLlm),
+    checkLlm(),
     withTimeout("fs", checkFs),
     withTimeout("redis", async () =>
       (await checkRedis()) ?? {
@@ -143,6 +175,14 @@ export async function runReadinessChecks(): Promise<ReadinessResult> {
 
   const dependencies: Record<string, CheckResult> = { db, llm, fs };
   if (process.env.NODE_ENV === "production") dependencies.documentConversion = documentConversionHealth();
+  if (process.env.OPENPBL_COURSE_READ_WORKERS && process.env.OPENPBL_COURSE_READ_WORKERS !== "0") {
+    dependencies.courseReads = courseReadWorkerHealth();
+  }
+  // Code review and task starters share this executor. The document feature
+  // flag only prevents new document reviews; it cannot hide a stopped worker.
+  if (process.env.NODE_ENV === "production" && isDatabaseConfigured()) {
+    dependencies.documentReview = documentReviewWorkerHealth();
+  }
   // Surface `redis` only when it was actually checked (configured). The
   // legacy openmaic/health route doesn't expect a `redis` field, so callers
   // that want it should use /api/health/ready.

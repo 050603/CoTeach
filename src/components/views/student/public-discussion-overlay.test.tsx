@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PublicDiscussionSnapshot, PublicDiscussionStatus } from "@/lib/public-discussion/types";
 
@@ -76,6 +76,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: undefined });
 });
@@ -222,4 +223,74 @@ describe("student public discussion overlay", () => {
     expect(startCalls).toBe(1);
     expect(getUserMedia).toHaveBeenCalledTimes(1);
   });
+});
+
+
+it("coalesces slow ordinary polls and follows realtime hints with one fresh read", async () => {
+  vi.useFakeTimers();
+  const pending: Array<(response: Response) => void> = [];
+  vi.mocked(fetch).mockImplementation(() => new Promise<Response>(resolve => pending.push(resolve)));
+  const { unmount } = render(<PublicDiscussionStudentOverlay courseId="course-1" />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
+  expect(pending).toHaveLength(1);
+  const notify = mocks.subscribe.mock.calls.at(-1)![1];
+  act(() => { notify(); notify(); }); expect(pending).toHaveLength(1);
+  await act(async () => { pending[0](Response.json(snapshot("inviting", true, 3))); });
+  expect(pending).toHaveLength(2);
+  await act(async () => { pending[1](Response.json(snapshot("inviting", true, 4))); });
+  expect(pending).toHaveLength(2); expect(screen.getByRole("dialog")).toBeVisible(); unmount();
+});
+
+it("aborts a previous course read and ignores its late result even if fetch ignores cancellation", async () => {
+  vi.useFakeTimers();
+  const pending: Array<{ signal?: AbortSignal | null; resolve: (response: Response) => void }> = [];
+  vi.mocked(fetch).mockImplementation((_url, init) => new Promise<Response>(resolve => pending.push({ signal: init?.signal, resolve })));
+  const { rerender, unmount } = render(<PublicDiscussionStudentOverlay courseId="course-1" />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  rerender(<PublicDiscussionStudentOverlay courseId="course-2" />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  expect(pending[0].signal?.aborted).toBe(true);
+  const next = snapshot("inviting"); next.session = { ...next.session!, courseId: "course-2", openingPrompt: "New course question" };
+  await act(async () => { pending[1].resolve(Response.json(next)); });
+  await act(async () => { pending[0].resolve(Response.json(snapshot("inviting"))); });
+  expect(screen.getByText("New course question")).toBeVisible();
+  expect(screen.queryByText("你的判断依据是什么？")).toBeNull(); unmount();
+});
+
+it("rejects an older version of the same session while allowing a fresh session to take over", async () => {
+  vi.useFakeTimers();
+  const current = snapshot("inviting", true, 5); current.session!.openingPrompt = "Version five";
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(current));
+  const { unmount } = render(<PublicDiscussionStudentOverlay courseId="course-1" />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const notify = mocks.subscribe.mock.calls.at(-1)![1];
+  const stale = snapshot("inviting", true, 3); stale.session!.openingPrompt = "Stale question";
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(stale));
+  await act(async () => { notify(); });
+  expect(screen.getByText("Version five")).toBeVisible(); expect(screen.queryByText("Stale question")).toBeNull();
+  const next = snapshot("inviting", true, 1); next.session!.id = "session-2"; next.session!.openingPrompt = "New session";
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json(next));
+  await act(async () => { notify(); });
+  expect(screen.getByText("New session")).toBeVisible(); unmount();
+});
+
+it("keeps a newer action receipt when an older GET returns a different prior session afterward", async () => {
+  vi.useFakeTimers();
+  let finishOld!: (response: Response) => void; let reads = 0;
+  vi.mocked(fetch).mockImplementation(async (_url, init) => {
+    if (init?.method === "POST") {
+      const next = snapshot("inviting", false, 1); next.session!.id = "replacement-session";
+      return Response.json(next);
+    }
+    if (++reads === 1) return Response.json(snapshot("inviting", true, 5));
+    return new Promise<Response>(resolve => { finishOld = resolve; });
+  });
+  const { unmount } = render(<PublicDiscussionStudentOverlay courseId="course-1" />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  await act(async () => { mocks.subscribe.mock.calls.at(-1)![1](); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "暂不参与" })); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await act(async () => { finishOld(Response.json(snapshot("inviting", true, 5))); });
+  expect(screen.queryByRole("dialog")).toBeNull(); unmount();
 });

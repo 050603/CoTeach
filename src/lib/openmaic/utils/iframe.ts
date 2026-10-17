@@ -1,3 +1,5 @@
+import { INTERACTIVE_RUNTIME_VERSIONS } from '@/lib/browser/runtime-asset-versions';
+
 /**
  * In-memory localStorage/sessionStorage shim, injected as the FIRST thing in the
  * document so the page's own scripts see working storage.
@@ -34,7 +36,7 @@ const STORAGE_SHIM = `<script data-iframe-storage-shim>
 </script>`;
 
 const INTERACTIVE_RUNTIME_BASE = '/api/openmaic/interactive-runtime';
-const PYODIDE_RUNTIME_BASE = `${INTERACTIVE_RUNTIME_BASE}/pyodide/`;
+const PYODIDE_RUNTIME_BASE = `${INTERACTIVE_RUNTIME_BASE}/pyodide/${INTERACTIVE_RUNTIME_VERSIONS.pyodide}/`;
 const PYODIDE_LOADER_URL = `${PYODIDE_RUNTIME_BASE}pyodide.js`;
 const THREE_RUNTIME_BASE = `${INTERACTIVE_RUNTIME_BASE}/three/0.160.0/`;
 
@@ -87,13 +89,18 @@ function rewriteInteractiveRuntimeUrls(html: string): string {
     .replace(
       /https?:\/\/cdn\.jsdelivr\.net\/npm\/katex@[^/"'\s<>]+\/dist\//gi,
       `${INTERACTIVE_RUNTIME_BASE}/katex/`,
-    );
+    )
+    // Persisted generated HTML remains untouched. Version its known local
+    // executable dependencies when rendering, including relative imports and
+    // loader indexURL bases, so all browser cache keys include package identity.
+    .replace(/(\/api\/openmaic\/interactive-runtime\/)(codemirror|katex|pyodide)\/(?!\d+\.\d+\.\d+\/)/gi,
+      (_match, prefix: string, name: string) => `${prefix}${name.toLowerCase()}/${INTERACTIVE_RUNTIME_VERSIONS[name.toLowerCase()]}/`);
 
   // Pyodide 0.25 constructs `new URL(indexURL)` without a base, so a root-
   // relative string is invalid inside srcDoc (`window.location` is
   // `about:srcdoc`). Resolve it against the inherited document base first.
   return rewritten.replace(
-    /(\bindexURL\s*:\s*)(["'])\/api\/openmaic\/interactive-runtime\/pyodide\/\2/gi,
+    /(\bindexURL\s*:\s*)(["'])\/api\/openmaic\/interactive-runtime\/pyodide\/(?:\d+\.\d+\.\d+\/)?\2/gi,
     (_match, prefix: string) =>
       `${prefix}new URL('${PYODIDE_RUNTIME_BASE}', document.baseURI).href`,
   );

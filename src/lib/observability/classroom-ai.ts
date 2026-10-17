@@ -5,7 +5,9 @@ import { getOrCreateRegisteredMetric } from './metrics';
 import { logger } from './logger';
 
 type UsageContext = { feature: string; courseId?: string; studentId?: string; requestId?: string };
-const context = new AsyncLocalStorage<UsageContext>();
+declare global { var __openPblClassroomAiUsageContext: AsyncLocalStorage<UsageContext> | undefined; }
+// Instrumentation workers and route bundles must propagate the same request scope.
+const context = globalThis.__openPblClassroomAiUsageContext ??= new AsyncLocalStorage<UsageContext>();
 export function withClassroomAiUsage<T>(scope: UsageContext, operation: () => T): T {
   return context.run(scope, operation);
 }
@@ -22,10 +24,19 @@ const cache = getOrCreateRegisteredMetric(register, 'classroom_ai_cache_total', 
   name: 'classroom_ai_cache_total', help: 'Application result reuse, separate from provider token caching.',
   labelNames: ['feature', 'outcome'] as const,
 }));
-const wait = getOrCreateRegisteredMetric(register, 'classroom_ai_admission_seconds', () => new Histogram({
-  name: 'classroom_ai_admission_seconds', help: 'Time waiting for classroom AI capacity.',
-  labelNames: ['priority', 'outcome'] as const, buckets: [0.001, 0.01, 0.1, 0.5, 1, 2, 5, 10],
-}));
+const wait = getOrCreateRegisteredMetric(register, 'classroom_ai_admission_seconds', () => {
+  const histogram = new Histogram({
+    name: 'classroom_ai_admission_seconds', help: 'Time waiting for classroom AI capacity.',
+    labelNames: ['priority', 'outcome'] as const, buckets: [0.001, 0.01, 0.1, 0.5, 1, 2, 5, 10],
+  });
+  // Expose all four bounded label combinations before the first admission.
+  // Zero initializes counters without inventing an observed wait; only this
+  // creation branch may run it, so module reuse cannot reset live counters.
+  for (const priority of ['interactive', 'background'] as const) {
+    for (const outcome of ['admitted', 'rejected'] as const) histogram.zero({ priority, outcome });
+  }
+  return histogram;
+});
 
 export function recordAiCacheEvent(feature: string, outcome: 'hit' | 'miss' | 'joined'): void {
   try {

@@ -1,3 +1,5 @@
+import { withReadApiBoundary, readApiOptionsFor, readApiMethodNotAllowed } from "@/lib/auth/read-api-boundary";
+import { withHttpMetrics } from "@/lib/observability/http";
 import { z } from "zod";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import { getRedisClient } from "@/lib/redis/client";
@@ -5,6 +7,7 @@ import { prisma } from "@/lib/db/client";
 import type { AuthClaims } from "@/lib/auth/session";
 import type { PresenceMember, PresenceSnapshot } from "@/lib/presence";
 import { canAccessLegacyCourse } from "@/lib/platform/access";
+import { readPresenceSaveTelemetry, recordPendingSaveReport } from "@/lib/observability/pending-save-reports";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -29,7 +32,7 @@ async function redisOrDatabase() {
   }
 }
 
-export async function PUT(
+async function putMeasured(
   request: Request,
   context: { params: Promise<{ courseId: string }> },
 ) {
@@ -42,6 +45,11 @@ export async function PUT(
   if (!(await canAccessLegacyCourse(auth.claims, parsed.data.courseId, "write"))) {
     return new Response(null, { status: 403 });
   }
+  const captureSaveTelemetry = async () => {
+    if (auth.claims.role !== "student" || !auth.claims.sub) return;
+    try { recordPendingSaveReport(auth.claims.sub, parsed.data.courseId, await readPresenceSaveTelemetry(request)); }
+    catch { /* Optional diagnostics cannot reject a valid presence heartbeat. */ }
+  };
   const redis = await redisOrDatabase();
   if (!redis) {
     if (auth.claims.role === "student") {
@@ -55,6 +63,7 @@ export async function PUT(
         },
       });
     }
+    await captureSaveTelemetry();
     return Response.json({ online: true, degraded: true, source: "database" });
   }
 
@@ -70,6 +79,7 @@ export async function PUT(
     .expire(zset, KEY_TTL_SECONDS)
     .expire(details, KEY_TTL_SECONDS)
     .exec();
+  await captureSaveTelemetry();
   return Response.json({
     online: true,
     expiresInSeconds: PRESENCE_TTL_MS / 1_000,
@@ -77,7 +87,7 @@ export async function PUT(
   });
 }
 
-export async function DELETE(
+async function deleteMeasured(
   request: Request,
   context: { params: Promise<{ courseId: string }> },
 ) {
@@ -110,7 +120,7 @@ export async function DELETE(
   return new Response(null, { status: 204 });
 }
 
-export async function GET(
+async function getMeasured(
   request: Request,
   context: { params: Promise<{ courseId: string }> },
 ) {
@@ -169,3 +179,11 @@ function presenceKey(courseId: string): string {
 function detailsKey(courseId: string): string {
   return `openpbl:presence-details:${courseId}`;
 }
+
+export const GET = withReadApiBoundary(withHttpMetrics("GET", "/api/courses/:courseId/presence", getMeasured));
+export const PUT = withReadApiBoundary(withHttpMetrics("PUT", "/api/courses/:courseId/presence", putMeasured, { operation: "write" }));
+export const DELETE = withReadApiBoundary(withHttpMetrics("DELETE", "/api/courses/:courseId/presence", deleteMeasured, { operation: "write" }));
+
+export const OPTIONS = readApiOptionsFor(["GET", "PUT", "DELETE"]);
+export const POST = readApiMethodNotAllowed;
+export const PATCH = readApiMethodNotAllowed;

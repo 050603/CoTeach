@@ -1,14 +1,21 @@
 import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import { CLASSROOMS_DIR } from '@openmaic/lib/server/classroom-storage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 const mocks = vi.hoisted(() => ({
   authenticate: vi.fn(), user: vi.fn(), versions: vi.fn(), templates: vi.fn(), template: vi.fn(),
   instances: vi.fn(), instance: vi.fn(), offering: vi.fn(), participation: vi.fn(), teacher: vi.fn(),
-  stat: vi.fn(), readFile: vi.fn(), jobs: vi.fn(), sourceTemplates: vi.fn(),
+  stat: vi.fn(), readFile: vi.fn(), stream: vi.fn(), jobs: vi.fn(), sourceTemplates: vi.fn(),
+  scope: vi.fn(),
 }));
 vi.mock('@/lib/auth/request-guards', () => ({ authenticateRequest: mocks.authenticate }));
+vi.mock('@/lib/uploads/file-stream', async original => ({
+  ...await original<typeof import('@/lib/uploads/file-stream')>(), streamFileBytes: mocks.stream,
+}));
 vi.mock('@/lib/auth/session', async (original) => ({ ...await original<typeof import('@/lib/auth/session')>(), isAuthConfigured: () => true }));
 vi.mock('@/lib/db/client', () => ({ prisma: {
+  $queryRaw: mocks.scope,
   user: { findUnique: mocks.user },
   classroomTemplateVersion: { findMany: mocks.versions },
   classroomTemplate: { findMany: (args: { select?: { ownerId?: boolean } }) => args.select?.ownerId ? mocks.sourceTemplates(args) : mocks.templates(args), findUnique: mocks.template },
@@ -32,6 +39,7 @@ beforeEach(() => {
   vi.spyOn(fs, 'readFile').mockImplementation(mocks.readFile);
   revision++;
   mocks.authenticate.mockResolvedValue({ claims: { sub: 'owner', role: 'teacher' } });
+  mocks.scope.mockResolvedValue([]);
   mocks.user.mockResolvedValue({ id: 'owner', role: 'TEACHER', status: 'ACTIVE', username: 'owner', displayName: 'Owner', sessionVersion: 1 });
   mocks.versions.mockResolvedValue([]);
   mocks.jobs.mockResolvedValue([{ targetId: 'original-template' }]);
@@ -40,7 +48,12 @@ beforeEach(() => {
   mocks.instances.mockResolvedValue([]);
   mocks.template.mockResolvedValue(null);
   mocks.offering.mockResolvedValue(null);
-  mocks.stat.mockImplementation(async () => ({ dev: BigInt(1), ino: BigInt(1), size: BigInt(100), mtimeNs: BigInt(revision), ctimeNs: BigInt(revision) }));
+  mocks.stat.mockImplementation(async (file: string) => file.endsWith('.json')
+    ? { dev: BigInt(1), ino: BigInt(1), size: BigInt(100), mtimeNs: BigInt(revision), ctimeNs: BigInt(revision) }
+    : { size: Buffer.byteLength('persisted-audio') });
+  mocks.stream.mockImplementation(async () => new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(Buffer.from('persisted-audio')); controller.close(); },
+  }));
   mocks.readFile.mockImplementation(async (file: string) => file.endsWith('.json')
     ? JSON.stringify({ scenes: [{ actions: [{ type: 'speech', audioUrl: exact }] }] })
     : Buffer.from('persisted-audio'));
@@ -54,6 +67,9 @@ describe('precisely adopted classroom media access', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     expect(await response.text()).toBe('persisted-audio');
+    expect(response.headers.get('Content-Length')).toBe(String(Buffer.byteLength('persisted-audio')));
+    expect(mocks.stream).toHaveBeenCalledExactlyOnceWith(path.resolve(CLASSROOMS_DIR, 'source-test', 'audio', 'speech-1.mp3'),
+      { signal: expect.any(AbortSignal) });
     expect((await authorizeLegacyClassroomRead(request(), 'source-test'))?.status).toBe(403);
     expect((await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'private.mp3']))?.status).toBe(403);
     expect(mocks.templates).toHaveBeenCalledWith(expect.objectContaining({
@@ -61,20 +77,31 @@ describe('precisely adopted classroom media access', () => {
     }));
   });
 
+  it.each([401, 403])('does not open the media stream when actual authorization rejects the request (%s)', async status => {
+    if (status === 401) mocks.authenticate.mockResolvedValue({ response: new Response('Unauthorized', { status: 401 }) });
+    else mocks.templates.mockResolvedValue([]);
+    const response = await mediaGET(request(), { params: Promise.resolve({ classroomId: 'source-test', path: ['audio', 'speech-1.mp3'] }) });
+    expect(response.status).toBe(status);
+    expect(mocks.stream).not.toHaveBeenCalled();
+    expect(mocks.readFile).not.toHaveBeenCalled();
+  });
+
   it('allows a participating student only through the adopted published instance and rechecks revoked enrollment', async () => {
-    mocks.authenticate.mockResolvedValue({ claims: { sub: 'student', role: 'student' } });
+    mocks.authenticate.mockResolvedValue({ claims: { sub: 'student', role: 'student', sv: 1 } });
     mocks.user.mockResolvedValue({ id: 'student', role: 'STUDENT', status: 'ACTIVE', username: 'student', displayName: 'Student', sessionVersion: 1 });
     mocks.instances.mockResolvedValue([{ id: 'published-run', templateVersion: { snapshot: adoptedSnapshot, template: { ownerId: 'owner' } } }]);
     mocks.instance.mockResolvedValue({ id: 'published-run', status: 'TEACHING', activity: { chapter: { offeringId: 'offering', offering: { status: 'OPEN' } } } });
-    mocks.participation.mockResolvedValue({ id: 'member', enrollment: { status: 'ACTIVE' } });
+    mocks.scope.mockResolvedValue([{ accessible: true }]);
     expect(await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'speech-1.mp3'])).toBeNull();
     expect(mocks.templates).not.toHaveBeenCalled();
-    expect(mocks.participation).toHaveBeenCalledWith(expect.objectContaining({
-      where: { instanceId: 'published-run', enrollment: { userId: 'student', offeringId: 'offering', status: { in: ['ACTIVE', 'active', 'COMPLETED', 'completed'] } } },
-    }));
-    mocks.participation.mockResolvedValue(null);
+    expect(mocks.scope).toHaveBeenCalledTimes(1);
+    expect(mocks.scope.mock.calls[0].slice(1)).toEqual(['student', false, 1, true, 'published-run', 'published-run', 'published-run']);
+    expect(mocks.instance).not.toHaveBeenCalled();
+    expect(mocks.participation).not.toHaveBeenCalled();
+    mocks.scope.mockResolvedValue([{ accessible: false }]);
     expect((await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'speech-1.mp3']))?.status).toBe(403);
     expect((await authorizeLegacyClassroomRead(request(), 'source-test'))?.status).toBe(403);
+    expect(mocks.scope).toHaveBeenCalledTimes(2);
   });
 
   it('denies unaffiliated users and never treats a quoted URL in narration as media adoption', async () => {

@@ -1,3 +1,4 @@
+import { browserLearningEventReceipt, createBrowserActionReceipts } from '../../scripts/lib/classroom-acceptance-action-receipts.mjs';
 import type { Course, KnowledgeLectureAttempt } from '../../src/lib/session/types';
 
 const now = '2026-10-13T00:00:00.000Z';
@@ -17,8 +18,10 @@ const attempt: KnowledgeLectureAttempt = {
 // never writes these synthetic student/course identities to the service.
 export function nativeLearningFixture() {
   let active = false;
+  let role: 'teacher' | 'student' = 'student';
   let failedExplanation = false;
   let failSave = true;
+  const actionReceipts = createBrowserActionReceipts(id, now);
   const tutorMessages = [{ id: 'native-explanation', role: 'assistant', content: '先比较相同的观察时长，再依据记录讨论差异。', createdAt: now }];
   const course = {
     id, version: 1, name: '原生缩放科学观察课堂', subject: '科学', grade: '初中', hours: 1,
@@ -36,16 +39,37 @@ export function nativeLearningFixture() {
     aiLearningProgress: { [studentId]: { classroomId: 'native-learning-classroom', currentSceneIndex: 0, totalScenes: 1,
       completedScenes: ['native-scene'], lastActiveAt: now, knowledgeLectureAttempts: [attempt] } },
   } as Course;
-  const state = () => ({ courses: [course], hydrated: true, user: { role: 'student', name: '原生缩放验收' },
-    studentId, studentName: '原生缩放验收', joinedCourseId: id });
+  const state = () => ({ courses: [course], hydrated: true, user: { role, name: '原生缩放验收' },
+    ...(role === 'student' ? { studentId, studentName: '原生缩放验收', joinedCourseId: id } : {}) });
   return {
     id,
     question,
     setMode(mode: 'quiz' | 'python' | 'document') {
       active = true;
+      role = 'student';
       failSave = true;
       course.currentStageIndex = mode === 'quiz' ? 1 : 2;
       course.pblConfig = { ...course.pblConfig, makeArtifactMode: mode === 'document' ? 'document' : 'python' };
+    },
+    setTeacherMode() {
+      active = true;
+      role = 'teacher';
+      course.currentStageIndex = 1;
+      course.students = Array.from({ length: 30 }, (_, index) => ({ id: index ? `${studentId}-${index}` : studentId,
+        name: `缩放验收学生${index + 1}`, joinedAt: now, stageProgress: {} }));
+      course.classroomPopulation = { enrolledCount: 30, enteredCount: 30 };
+      course.aiLearningProgress = Object.fromEntries(course.students.map(student => [student.id, {
+        classroomId: 'native-learning-classroom', studentId: student.id, currentSceneIndex: 0, totalScenes: 1,
+        completedScenes: ['native-scene'], lastActiveAt: now,
+        knowledgeLectureAttempts: [{ ...attempt, id: `native-attempt-${student.id}` }],
+      }]));
+      // The same paused timing contract as teacher-presentation.spec.ts keeps
+      // this layout audit independent of a running lesson timer.
+      course.uiState = { classroomTiming: {
+        schemaVersion: 1, status: 'paused', sessionStartedAt: now, pausedAt: now, activeStageKey: 'ai-learning', updatedAt: now,
+        stages: course.stages.map((stage, index) => ({ stageKey: stage.key, label: stage.label, basePlannedSec: 600,
+          adjustmentSec: 0, elapsedSec: 0, status: index === 1 ? 'active' : index < 1 ? 'completed' : 'pending' })),
+      } };
     },
     recoverSave() { failSave = false; },
     response(pathname: string, method: string, body: Record<string, unknown>) {
@@ -56,15 +80,23 @@ export function nativeLearningFixture() {
       if (pathname === `/api/courses/${id}/events`) return ok({ events: [], nextCursor: '0', hasMore: false, courseVersion: course.version });
       if (pathname === `/api/courses/${id}/presence`) return ok({ members: [] });
       if (pathname === `/api/courses/${id}/projection`) return ok({ courseId: id, courseVersion: course.version, projectionVersion: 0, resourceProjection: null, teacherResourceProjection: null });
-      if (pathname === `/api/courses/${id}/public-discussion`) return ok({ enabled: false, session: null });
+      if (pathname === `/api/courses/${id}/public-discussion` || pathname === `/api/courses/${id}/public-discussion/settings`) return ok({ enabled: false, session: null });
       if (pathname === `/api/courses/${id}/actions`) {
-        const action = body.action as { type?: string; payload?: { submission?: NonNullable<Course['submissions']>[number] } } | undefined;
+        const previous = actionReceipts.lookup(body);
+        if (previous) return previous;
+        let submissionVersion: number | undefined;
+        const action = body.action as { type?: string; payload?: { submission?: NonNullable<Course['submissions']>[number]; patch?: Partial<Course> } } | undefined;
+        if (action?.type === 'UPDATE_COURSE' && action.payload?.patch) Object.assign(course, action.payload.patch);
         if (action?.type === 'UPSERT_SUBMISSION') {
           if (failSave) return { status: 503, body: { message: '验收故障：服务器暂时无法保存，草稿仍保留在本机。' } };
-          if (action.payload?.submission) course.submissions = [...(course.submissions ?? []).filter(item => item.id !== action.payload!.submission!.id), action.payload.submission];
+          if (action.payload?.submission) {
+            const saved = action.payload.submission;
+            submissionVersion = (course.submissions?.find(item => item.id === saved.id)?.version ?? 0) + 1;
+            course.submissions = [...(course.submissions ?? []).filter(item => item.id !== saved.id), { ...saved, version: submissionVersion }];
+          }
         }
         course.version = (course.version ?? 0) + 1;
-        return ok({ ok: true, requestId: body.requestId, courseVersion: course.version, submissionVersion: 1, updatedAt: now });
+        return ok(actionReceipts.remember(body, { ok: true, courseVersion: course.version, ...(submissionVersion === undefined ? {} : { submissionVersion }), updatedAt: now }));
       }
       if (pathname === '/api/openmaic/classroom') return ok({ success: true, classroom: {
         stage: { id: course.aiLearningClassroomId, name: course.name, createdAt: now, updatedAt: now },
@@ -87,10 +119,11 @@ export function nativeLearningFixture() {
           messages: tutorMessages, boardNotes: [], createdAt: now, updatedAt: now } });
       }
       if (pathname === '/api/ai-collaboration/code' || pathname === '/api/ai-collaboration/document') {
-        return ok({ messages: [], commentThreads: [], starters: [], conversations: [], complete: true });
+        return ok({ messages: [], commentThreads: [], starters: [], conversations: [], proactiveReviewEnabled: false });
       }
       if (pathname === '/api/ai-collaboration/memory') return ok({ memories: [], continuation: null });
       if (['/api/openmaic/server-providers', '/api/openmaic/provider-config', '/api/server-providers'].includes(pathname)) return ok({ providers: [], models: [], success: true });
+      if (pathname === '/api/learning-events' && method === 'POST') return browserLearningEventReceipt(body, Date.now());
       if (pathname === '/api/learning-events') return ok({ success: true });
       if (pathname === '/api/ai-collaboration/events') return ok({ events: [], success: true });
       if (pathname === `/api/courses/${id}/learning-events` || pathname === `/api/courses/${id}/learning-analytics`) return ok({ success: true });

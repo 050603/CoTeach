@@ -1,3 +1,4 @@
+import { browserLearningEventReceipt } from '../scripts/lib/classroom-acceptance-action-receipts.mjs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { SignJWT } from 'jose';
 import { readFileSync } from 'node:fs';
@@ -87,6 +88,10 @@ async function fixture(page: Page) {
     if (path === '/api/openmaic/classroom') return json({ success: true, classroom: { stage: { id: classroomId, name: course.name, createdAt: 1, updatedAt: 1 }, scenes } });
     if (path === '/api/openmaic/progress') return json({ data: { progress: {} } });
     if (['/api/openmaic/provider-config', '/api/openmaic/server-providers', '/api/server-providers'].includes(path)) return json({ success: true, providers: [], models: [] });
+    if (path === '/api/learning-events' && method === 'POST') {
+      const receipt = browserLearningEventReceipt(request.postData(), Date.now());
+      return json(receipt.body, receipt.status);
+    }
     if (path === '/api/learning-events') return json({ success: true });
     unexpected.push(`${method} ${path}`);
     return json({ error: 'Unconfigured isolated fixture request' }, 404);

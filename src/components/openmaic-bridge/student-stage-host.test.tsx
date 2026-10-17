@@ -41,8 +41,8 @@ const stageMock = vi.hoisted(() => {
 const telemetryMock = vi.hoisted(() => ({
   createLearningEvent: vi.fn((type: string, draft: Record<string, unknown>) => ({
     ...draft,
-    id: `event-${type}`,
-    idempotencyKey: `event-${type}`,
+    id: crypto.randomUUID(),
+    idempotencyKey: crypto.randomUUID(),
     type,
     occurredAt: "2026-07-11T10:00:00.000Z",
   })),

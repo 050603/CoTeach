@@ -477,7 +477,7 @@ export async function POST(request: NextRequest) {
       id: threadId, attemptId: attempt.id, questionId: question.questionId,
       messages: [...(initialExplanation ? [] : [studentMessage]), assistantMessage],
       boardNotes: tutorPayload.notes, createdAt: now, updatedAt: now,
-    }, rawModelOutput, resultSource);
+    }, rawModelOutput, resultSource, tutorPayload.syntaxRepair);
     return Response.json({ thread, resultSource });
   }
   let savedThread: KnowledgeLectureTutorThread | undefined;

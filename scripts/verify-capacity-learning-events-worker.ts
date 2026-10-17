@@ -20,7 +20,7 @@ async function main() {
   process.env.JWT_SECRET = randomUUID() + randomUUID(); delete process.env.REDIS_URL;
   const { POST } = await import('../src/app/api/learning-events/route');
   const { signStudentToken } = await import('../src/lib/auth/session');
-  const { subscribeCourseEvents } = await import('../src/lib/realtime/event-bus');
+  const { subscribeCourseEvents, unsubscribeCourseEvents } = await import('../src/lib/realtime/event-bus');
   const { lockProjectedCourse } = await import('../src/lib/db/session-repository');
   await prisma.courseOffering.update({ where: { id: 'fault-offering' }, data: { status: 'OPEN' } });
   const instance = await prisma.classroomInstance.update({ where: { id: 'fault-course' }, data: { status: 'TEACHING', runtimeConfig: { version: 1, currentStageIndex: 1, sentinel: 'must-survive' } }, include: { activity: true } });
@@ -44,11 +44,11 @@ async function main() {
   }));
   for (let index = 0; index < histories.length; index += 1000) await prisma.learningEvent.createMany({ data: histories.slice(index, index + 1000) });
   assert.equal(await prisma.learningEvent.count(), 14400);
-  const emitted: unknown[] = []; const unsubscribe = subscribeCourseEvents(instance.id, item => emitted.push(item));
+  const emitted: unknown[] = []; const subscription = subscribeCourseEvents(instance.id, item => emitted.push(item));
   const version = async () => (await prisma.classroomInstance.findUniqueOrThrow({ where: { id: instance.id } })).runtimeConfig as { version: number; sentinel: string };
-  const post = async (student: typeof students[number], events: LearningEvent[]) => {
+  const post = async (student: typeof students[number], events: LearningEvent[], replay = false) => {
     const start = performance.now();
-    const response = await POST(new Request('http://localhost/api/learning-events', { method: 'POST', headers: { origin: 'http://localhost', cookie: student.cookie, 'content-type': 'application/json' }, body: JSON.stringify({ courseId: instance.id, studentId: student.userId, events }) }));
+    const response = await POST(new Request('http://localhost/api/learning-events', { method: 'POST', headers: { origin: 'http://localhost', cookie: student.cookie, 'content-type': 'application/json', ...(replay ? { 'X-OpenPBL-Learning-Replay': '1' } : {}) }, body: JSON.stringify({ courseId: instance.id, studentId: student.userId, events }) }));
     const body = await response.json();
     return { status: response.status, body, ms: performance.now() - start };
   };
@@ -75,13 +75,48 @@ async function main() {
     for (const row of notifications) { assert.ok(row.participationId && row.researchKey); assert.equal((row.payload as { scope: string }).scope, 'student'); }
     await all(students.map(async (student, index) => {
       const reordered = JSON.parse(JSON.stringify(fresh[index])); reordered.metadata = { b: 'test', a: 1 };
-      const response = await post(student, [reordered]); assert.equal(response.status, 200); assert.deepEqual(response.body.acceptedIds, [fresh[index].id]); assert.equal(response.body.duplicateCount, 1);
+      const response = await post(student, [reordered], true); assert.equal(response.status, 200); assert.deepEqual(response.body.acceptedIds, [fresh[index].id]); assert.equal(response.body.duplicateCount, 1);
       for (const patch of [{ durationMs: 17 }, { id: randomUUID() }]) {
-        const conflict = await post(student, [{ ...fresh[index], ...patch }]); assert.equal(conflict.status, 409); assert.equal(conflict.body.error, 'LEARNING_EVENT_CONFLICT');
+        const conflict = await post(student, [{ ...fresh[index], ...patch }], true); assert.equal(conflict.status, 409); assert.equal(conflict.body.error, 'LEARNING_EVENT_CONFLICT');
       }
     }));
     assert.equal(await prisma.learningEvent.count(), 14440); assert.equal(await prisma.domainEvent.count(), 40); assert.equal((await version()).version, 41); assert.equal(emitted.length, 40);
     console.log('PASS 40 lost-ack replays acknowledge all original IDs; JSON property order ignored; 80 changed-body/changed-event-ID conflicts; no duplicate facts, version increments or notifications');
+    // A confirmed immutable retry needs no course admission. Hold the actual
+    // advisory + row lock until the response, rather than releasing on a timer.
+    let replayLocked!: () => void, releaseReplay!: () => void;
+    const replayLockHeld = new Promise<void>(resolve => { replayLocked = resolve; });
+    const replayRelease = new Promise<void>(resolve => { releaseReplay = resolve; });
+    const replayBlocker = prisma.$transaction(async tx => {
+      await lockProjectedCourse(tx, instance.id); replayLocked(); await replayRelease;
+    });
+    // Keep a failing blocker observable in finally without an unhandled
+    // rejection terminating the test before the barrier can be released.
+    void replayBlocker.catch(() => undefined);
+    await replayLockHeld;
+    const attemptsBeforeReplay = (await admissionMetrics.courseAdmissionAttempts.get()).values[0]?.value;
+    try {
+      const response = await post(students[0], [fresh[0], fresh[0]], true);
+      assert.equal(response.status, 200); assert.deepEqual(response.body.acceptedIds, [fresh[0].id]);
+      assert.equal(response.body.duplicateCount, 2);
+      assert.equal((await admissionMetrics.courseAdmissionAttempts.get()).values[0]?.value, attemptsBeforeReplay);
+    } finally { releaseReplay(); await replayBlocker; }
+    // Historical facts without a stored fingerprint still take the original
+    // locked enrichment comparison, without creating another fact or version.
+    const historical = (histories[0].metadata as { legacy: LearningEvent }).legacy;
+    const beforeHistorical = (await admissionMetrics.courseAdmissionAttempts.get()).values[0]?.value ?? 0;
+    const historicalReplay = await post(students[0], [historical], true);
+    assert.equal(historicalReplay.status, 200); assert.equal(historicalReplay.body.duplicateCount, 1);
+    assert.ok(((await admissionMetrics.courseAdmissionAttempts.get()).values[0]?.value ?? 0) > beforeHistorical);
+    const ownedFact = await prisma.learningEvent.findFirstOrThrow({ where: { userId: students[0].userId, idempotencyKey: rawKey(fresh[0]) } });
+    await prisma.learningEvent.update({ where: { id: ownedFact.id }, data: { participationId: students[1].participation.id } });
+    try {
+      const wrongScope = await post(students[0], [fresh[0]], true);
+      assert.equal(wrongScope.status, 409); assert.equal(wrongScope.body.error, 'LEARNING_EVENT_CONFLICT');
+    } finally { await prisma.learningEvent.update({ where: { id: ownedFact.id }, data: { participationId: ownedFact.participationId } }); }
+    assert.equal(await prisma.learningEvent.count(), 14440); assert.equal((await version()).version, 41);
+    assert.equal(await prisma.domainEvent.count(), 40); assert.equal(emitted.length, 40);
+    console.log('PASS retry completes before held course lock is released with zero admissions; duplicate occurrences all checked; historical no-fingerprint fallback and real foreign-participant rejection preserve all facts/versions/notices');
     await all(students.map(async (student, index) => {
       const finish = event(student, `${student.userId}-complete`, { type: 'stage-goal-complete', sceneId: undefined, occurredAt: new Date(now + 1000).toISOString() });
       const pair = await all([post(student, [finish]), post(student, [finish])]);
@@ -109,7 +144,7 @@ async function main() {
     await lockHeld;
     await all(students.map(async (student, index) => {
       const response = await post(student, [event(student, `${student.userId}-after-close`)]); assert.equal(response.status, 409); assert.equal(response.body.error, 'COURSE_LOCKED');
-      const replay = await post(student, [failedEvents[index]]); assert.equal(replay.status, 200); assert.deepEqual(replay.body.acceptedIds, [failedEvents[index].id]);
+      const replay = await post(student, [failedEvents[index]], true); assert.equal(replay.status, 200); assert.deepEqual(replay.body.acceptedIds, [failedEvents[index].id]);
     })); await closure;
     assert.equal(await prisma.learningEvent.count(), 14520); assert.equal((await version()).version, 121); assert.equal(await prisma.domainEvent.count(), 120);
     console.log('PASS classroom closure wins the shared lock order: all 40 new events rejected, all 40 previously committed retries acknowledged, retained 14,520 facts and exactly 120 durable/live notifications');
@@ -121,11 +156,11 @@ async function main() {
     const claims = { sub: student.userId, role: 'student', sv: 1 } as AuthClaims;
     for (const patch of [{ status: 'DISABLED' }, { role: 'TEACHER' }, { sessionVersion: 2 }]) {
       await prisma.user.update({ where: { id: student.userId }, data: patch });
-      await assert.rejects(ingestClassroomLearningEvents(claims, replayInput), (error: unknown) => (error as { code: string }).code === 'UNAUTHENTICATED');
+      for (const replay of [false, true]) await assert.rejects(ingestClassroomLearningEvents(claims, replayInput, { replay }), (error: unknown) => (error as { code: string }).code === 'UNAUTHENTICATED');
       await prisma.user.update({ where: { id: student.userId }, data: { status: 'ACTIVE', role: 'STUDENT', sessionVersion: 1 } });
     }
     await prisma.enrollment.update({ where: { id: student.participation.enrollmentId }, data: { status: 'WITHDRAWN' } });
-    await assert.rejects(ingestClassroomLearningEvents(claims, replayInput), (error: unknown) => (error as { code: string }).code === 'STUDENT_SCOPE_MISMATCH');
+    for (const replay of [false, true]) await assert.rejects(ingestClassroomLearningEvents(claims, replayInput, { replay }), (error: unknown) => (error as { code: string }).code === 'STUDENT_SCOPE_MISMATCH');
     assert.equal(await prisma.learningEvent.count(), 14520); assert.equal(await prisma.domainEvent.count(), 120);
     console.log('PASS committed receipts still reject disabled users, changed roles/session versions, and withdrawn enrollment after acquiring locks');
     // Differential regression: the production reader now selects only relevant
@@ -166,6 +201,61 @@ async function main() {
     }
     assert.equal((await version()).sentinel, 'must-survive');
     console.log('PASS SQL-scoped history equals full-history analysis across five multi-scene/stage batches, stage completion/revisit, absent scene, unrelated signals and mutable intervention attempts; runtime sentinel preserved');
+    // The unified browser sender preserves three independent source facts in
+    // one immutable batch. Exercise the real route and the existing atomic
+    // transaction, including a lost ACK and a teacher closing the classroom.
+    const mixedBatch = [
+      event(student, 'unified-scene', { stageKey: 'unified', sceneId: 'scene', type: 'scene-enter' }),
+      event(student, 'unified-resource', { stageKey: 'unified', sceneId: 'resource', type: 'resource-open', metadata: { source: 'student', resourceId: 'resource' } }),
+      event(student, 'unified-explanation', { stageKey: 'unified', sceneId: 'scene', type: 'knowledge_explanation_view', metadata: { attemptId: 'attempt', questionId: 'question', explanationId: 'prepared', source: 'prepared' } }),
+    ];
+    const mixedSnapshot = async () => ({
+      facts: await prisma.learningEvent.count(), signals: await prisma.learningSignal.findMany({ orderBy: { id: 'asc' } }),
+      runtime: await version(), notices: await prisma.domainEvent.count(), published: emitted.length,
+    });
+    const beforeMixed = await mixedSnapshot();
+    await prisma.$executeRawUnsafe(`CREATE FUNCTION verification_reject_notice() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'isolated mixed batch notification failure'; END; $$`);
+    await prisma.$executeRawUnsafe('CREATE TRIGGER verification_reject_notice BEFORE INSERT ON "DomainEvent" FOR EACH ROW EXECUTE FUNCTION verification_reject_notice()');
+    try {
+      const failed = await post(student, mixedBatch);
+      assert.equal(failed.status, 503); assert.equal(failed.body.acceptedIds, undefined);
+      assert.deepEqual(await mixedSnapshot(), beforeMixed, 'all three facts, signals, runtime and notice roll back together');
+    } finally {
+      await prisma.$executeRawUnsafe('DROP TRIGGER verification_reject_notice ON "DomainEvent"');
+      await prisma.$executeRawUnsafe('DROP FUNCTION verification_reject_notice()');
+    }
+    const committedMixed = await post(student, mixedBatch);
+    assert.equal(committedMixed.status, 200); assert.deepEqual(committedMixed.body.acceptedIds, mixedBatch.map(item => item.id));
+    assert.equal(committedMixed.body.duplicateCount, 0);
+    const afterMixed = await mixedSnapshot();
+    assert.equal(afterMixed.facts, beforeMixed.facts + 3);
+    assert.equal(afterMixed.runtime.version, beforeMixed.runtime.version + 1);
+    assert.equal(afterMixed.notices, beforeMixed.notices + 1); assert.equal(afterMixed.published, beforeMixed.published + 1);
+    const mixedRows = await prisma.learningEvent.findMany({ where: { userId: student.userId, idempotencyKey: { in: mixedBatch.map(rawKey) } } });
+    for (const original of mixedBatch) {
+      const row = mixedRows.find(item => item.idempotencyKey === rawKey(original));
+      assert.ok(row); assert.deepEqual((row.metadata as { legacy: LearningEvent }).legacy, original);
+    }
+    const replayMixed = await post(student, JSON.parse(JSON.stringify(mixedBatch)), true);
+    assert.equal(replayMixed.status, 200); assert.deepEqual(replayMixed.body.acceptedIds, committedMixed.body.acceptedIds);
+    assert.equal(replayMixed.body.duplicateCount, 3); assert.deepEqual(await mixedSnapshot(), afterMixed);
+    let mixedLocked!: () => void;
+    const mixedLockHeld = new Promise<void>(resolve => { mixedLocked = resolve; });
+    const mixedClosure = prisma.$transaction(async tx => {
+      await lockProjectedCourse(tx, instance.id); mixedLocked(); await delay(50);
+      await tx.classroomInstance.update({ where: { id: instance.id }, data: { status: 'FINISHED' } });
+    });
+    await mixedLockHeld;
+    const [closedMixed] = await Promise.all([
+      post(student, [...mixedBatch, event(student, 'unified-after-close', { stageKey: 'unified', type: 'resource-complete' })], true),
+      mixedClosure,
+    ]);
+    assert.equal(closedMixed.status, 409); assert.equal(closedMixed.body.error, 'COURSE_LOCKED');
+    assert.equal(closedMixed.body.acceptedIds, undefined, 'a mixed old/new batch cannot receive a partial ACK');
+    const closedReplay = await post(student, mixedBatch, true);
+    assert.equal(closedReplay.status, 200); assert.deepEqual(closedReplay.body.acceptedIds, committedMixed.body.acceptedIds);
+    assert.equal(closedReplay.body.duplicateCount, 3); assert.deepEqual(await mixedSnapshot(), afterMixed);
+    console.log('PASS unified scene/resource/explanation batch: exact bodies and IDs, atomic rollback, one version/notice per commit, lost-ACK replay with zero mutations; teacher close rejects the entire old/new batch while committed original receipts still replay');
     await prisma.$executeRawUnsafe('ANALYZE "LearningEvent"');
     for (const requestedStage of ['ai-learning', 'make']) {
       const selection = JSON.stringify([{ stageKey: requestedStage, sceneId: requestedStage === 'ai-learning' ? 'scene' : '', wholeStage: false }]);
@@ -179,6 +269,6 @@ async function main() {
     }
     assert.equal(latencyFailure, undefined, latencyFailure);
     console.log('PASS 40 telemetry request P95 meets the agreed ≤2s gate; max reported above');
-  } finally { unsubscribe(); }
+  } finally { unsubscribeCourseEvents(instance.id, subscription); }
 }
 main().finally(() => prisma.$disconnect()).catch(error => { console.error(error); process.exitCode = 1; });

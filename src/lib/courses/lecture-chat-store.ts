@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { AiMessage, AiTask, Prisma } from '@prisma/client';
+import { prisma } from '@/lib/db/client';
 import { lockProjectedCourse } from '@/lib/db/session-repository';
 import { runMutationTransaction } from '@/lib/db/transaction-retry';
 import { PlatformError } from '@/lib/platform/repository';
@@ -101,19 +102,31 @@ async function expireTasks(tx: Prisma.TransactionClient, scope: LectureChatStore
   }
 }
 
+async function readHistorySnapshot(tx: Prisma.TransactionClient, scope: LectureChatStoreScope, writable: boolean) {
+  const [thread, tasks] = await Promise.all([
+    readThread(tx, scope),
+    tx.aiTask.findMany({ where: { conversationId: lectureChatConversationId(scope), createdById: scope.studentId,
+      taskType: 'LECTURE_CHAT' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
+  ]);
+  const requests = tasks.map(task => ({ requestId: String(object(task.input).requestId ?? ''),
+    status: task.status as LectureChatRequestState['status'], ...(task.error ? { error: task.error } : {}) }));
+  return { history: { thread, requests, writable }, hasExpiredTasks: tasks.some(task => task.status === 'RUNNING' && expired(task)) };
+}
+
 /** Private durable messages stay complete, including answers older than the model's history window. */
 export async function readLectureChatHistory(scope: LectureChatStoreScope, writable: boolean): Promise<LectureChatHistory> {
+  // A single snapshot keeps a completed receipt and its answer consistent while
+  // ordinary history reads avoid the classroom's mutation queue and write lock.
+  const snapshot = await prisma.$transaction(tx => readHistorySnapshot(tx, scope, writable), {
+    isolationLevel: 'RepeatableRead', maxWait: 5_000, timeout: 10_000,
+  });
+  if (!snapshot.hasExpiredTasks) return snapshot.history;
+  // Recover abandoned leases only when needed. Keep recovery under the same
+  // course lock as claim/finish so it cannot race a valid worker's final write.
   return runMutationTransaction(async tx => {
     await lockProjectedCourse(tx, scope.courseId);
     await expireTasks(tx, scope);
-    const [thread, tasks] = await Promise.all([
-      readThread(tx, scope),
-      tx.aiTask.findMany({ where: { conversationId: lectureChatConversationId(scope), createdById: scope.studentId,
-        taskType: 'LECTURE_CHAT' }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] }),
-    ]);
-    const requests = tasks.map(task => ({ requestId: String(object(task.input).requestId ?? ''),
-      status: task.status as LectureChatRequestState['status'], ...(task.error ? { error: task.error } : {}) }));
-    return { thread, requests, writable };
+    return (await readHistorySnapshot(tx, scope, writable)).history;
   }, { lowPriorityCourseId: scope.courseId });
 }
 

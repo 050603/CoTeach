@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SubmissionSaveConflictPanel } from "./submission-save-conflict";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import Editor, {
   DiffEditor,
   type Monaco,
@@ -62,8 +63,9 @@ import { useProjectMemory } from "@/components/views/student/use-project-memory"
 
 import { useCodeDraft } from "./use-code-draft";
 import { CollaborationProjectDetails } from "./collaboration-project-details";
-import { acknowledgeCodeAiRequest, readPendingCodeAiRequest, requestBackgroundCodeAi, requestCodeAi, type PendingCodeAiRequest } from "@/lib/browser/code-ai-request";
+import { acknowledgeCodeAiRequest, readPendingCodeAiRequest, requestBackgroundCodeAi, requestCodeAi, readPendingBackgroundCodeAi, codeBackgroundScope, type PendingCodeAiRequest } from "@/lib/browser/code-ai-request";
 import { loadCodeEditorRuntime } from "@/lib/browser/code-editor-runtime";
+import { boundedFetch } from "@/lib/browser/bounded-fetch";
 import collaborationStyles from "./collaboration-responsive.module.css";
 const PROACTIVE_REVIEW_IDLE_MS = 9_000;
 const RUNNER_MARKER_OWNER = "openpbl-code-runner";
@@ -180,6 +182,8 @@ export function CodeAiCollaboration({
     role: "student",
     enabled: course?.status === "teaching",
     heartbeat: true,
+    readSnapshot: false,
+    readPendingSaves: session.readPendingSubmissionSaves,
   });
   const stageKey = stage?.key ?? "";
   const supportedStage = stageKey === "make" && course?.status === "teaching";
@@ -187,10 +191,12 @@ export function CodeAiCollaboration({
     courseId,
     studentId,
     enabled: Boolean(course && studentId && supportedStage),
+    initialRead: "deferred",
   });
   const replaceProjectMemories = projectMemory.replaceMemories;
+  const refreshProjectMemories = projectMemory.refresh;
+  const historyCourseId = course?.id;
   const loadedScopeRef = useRef("");
-  const historyScopeRef = useRef("");
   const editorRef = useRef<MonacoEditor | null>(null);
   const monacoRef = useRef<Monaco | null>(null);
   const editorDisposablesRef = useRef<MonacoDisposable[]>([]);
@@ -201,6 +207,7 @@ export function CodeAiCollaboration({
   const lastReviewedArtifactRef = useRef("");
   const proactiveAbortRef = useRef<AbortController | null>(null);
   const startersAbortRef = useRef<AbortController | null>(null);
+  const backgroundResumeAbortRef = useRef<AbortController | null>(null);
   const lastStartersFingerprintRef = useRef("");
   const [backgroundRetry, setBackgroundRetry] = useState(0);
   const backgroundRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -242,7 +249,12 @@ export function CodeAiCollaboration({
   }, [aiRequestScope]);
   const [aiDraft, setAiDraft] = useState("");
   const [aiError, setAiError] = useState<string | null>(null);
-  const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [backgroundFailureScope, setBackgroundFailureScope] = useState<string | null>(null);
+  const [backgroundResumeBusy, setBackgroundResumeBusy] = useState(false);
+  const [historyRevision, refreshRecoveredHistory] = useReducer((revision: number) => revision + 1, 0);
+  const historyIdentity = useMemo(() => ({ scope: aiRequestScope, ready: artifactReady && supportedStage }), [aiRequestScope, artifactReady, supportedStage]);
+  const [loadedHistory, setLoadedHistory] = useState<typeof historyIdentity | null>(null);
+  const historyLoaded = loadedHistory === historyIdentity;
   const [conversationId, setConversationId] = useState("legacy");
   const [messages, setMessages] = useState<CodeAiWorkspaceMessage[]>([]);
   const [selection, setSelection] = useState<CodeSelection | undefined>(undefined);
@@ -329,9 +341,77 @@ export function CodeAiCollaboration({
   const activeCommentSiblingIndex = activeCommentThread
     ? Math.max(0, siblingCommentThreads.findIndex((thread) => thread.id === activeCommentThread.id))
     : 0;
-  const currentStartersFingerprint = `${serializedArtifact}:${JSON.stringify(runContext)}:${memberMode}`;
-  const liveBackgroundContext = useRef({ review: "", starters: "" });
-  useEffect(() => { liveBackgroundContext.current = { review: `${serializedArtifact}:${JSON.stringify(runContext)}`, starters: currentStartersFingerprint }; }, [currentStartersFingerprint, serializedArtifact, runContext]);
+  const currentStartersFingerprint = `${aiRequestScope}:${serializedArtifact}:${JSON.stringify(runContext)}:${memberMode}`;
+  const liveBackgroundContext = useRef({ review: "", starters: "", scope: aiRequestScope });
+  useEffect(() => { liveBackgroundContext.current = { review: `${aiRequestScope}:${serializedArtifact}:${JSON.stringify(runContext)}`, starters: currentStartersFingerprint, scope: aiRequestScope }; }, [aiRequestScope, currentStartersFingerprint, serializedArtifact, runContext]);
+  useEffect(() => () => { proactiveAbortRef.current?.abort(); startersAbortRef.current?.abort(); }, [aiRequestScope]);
+  const acceptBackgroundReceipt = useCallback((original: Record<string, unknown>, payload: { starters?: string[] }) => {
+    refreshRecoveredHistory();
+    const recovered = parseCodeArtifact(typeof original.artifact === 'string' ? original.artifact : JSON.stringify(original.artifact), language);
+    if (!recovered) return;
+    const fingerprint = `${aiRequestScope}:${serializeCodeArtifact(recovered)}:${JSON.stringify(original.run)}`;
+    if (original.intent === 'proactive-review' && liveBackgroundContext.current.review === fingerprint) lastReviewedArtifactRef.current = fingerprint;
+    const startersFingerprint = `${fingerprint}:${original.mode === 'task' ? 'task' : 'discuss'}`;
+    if (original.action === 'code-task-starters' && liveBackgroundContext.current.starters === startersFingerprint && Array.isArray(payload.starters)) {
+      setTaskStarters(payload.starters); setTaskStartersFingerprint(startersFingerprint);
+      lastStartersFingerprintRef.current = startersFingerprint;
+    }
+  }, [aiRequestScope, language]);
+  useEffect(() => {
+    if (!studentId || !supportedStage || !artifactReady) return;
+    const controller = new AbortController();
+    const restore = async () => {
+      try {
+        const rows = readPendingBackgroundCodeAi(codeBackgroundScope({ courseId, studentId, stageKey, language }));
+        for (const row of rows) {
+          if (row.terminalScope) continue;
+          controller.signal.throwIfAborted();
+          try {
+            const original = JSON.parse(row.body);
+            const response = await requestBackgroundCodeAi(original, controller.signal);
+            const payload = await response.json();
+            controller.signal.throwIfAborted();
+            if (!response.ok || payload.status !== 'completed') throw new Error(payload.message || '代码审阅恢复暂时失败，原请求已保留。');
+            // Refresh persisted history even if the original version is now old.
+            // Only matching artifact/run results may affect current UI suggestions.
+            acceptBackgroundReceipt(original, payload);
+          } catch (error) {
+            if (controller.signal.aborted) throw error;
+            setBackgroundFailureScope(aiRequestScope);
+            setAiError(error instanceof Error ? error.message : '代码审阅恢复暂时失败，原请求已保留。');
+          }
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) { setBackgroundFailureScope(aiRequestScope); setAiError(error instanceof Error ? error.message : '代码审阅恢复暂时失败，原请求已保留。'); }
+      }
+    };
+    void restore();
+    return () => { controller.abort(); backgroundResumeAbortRef.current?.abort(); };
+  }, [courseId, studentId, stageKey, language, supportedStage, artifactReady, acceptBackgroundReceipt, aiRequestScope]);
+  const retryBackground = async () => {
+    if (backgroundResumeBusy) return;
+    const controller = new AbortController(); backgroundResumeAbortRef.current = controller;
+    setBackgroundResumeBusy(true);
+    try {
+      const restarted = new Set<string>();
+      for (const row of readPendingBackgroundCodeAi(codeBackgroundScope({ courseId, studentId, stageKey, language }))) {
+        let original = JSON.parse(row.body);
+        if (row.terminalScope) {
+          const kind = original.action || original.intent;
+          if (restarted.has(kind)) continue;
+          restarted.add(kind);
+          original = { ...original, artifact: artifactRef.current, run: runContext, mode: memberMode };
+        }
+        const response = await requestBackgroundCodeAi(original, controller.signal, row.terminalScope ? undefined : { resume: true });
+        const payload = await response.json(); controller.signal.throwIfAborted();
+        if (!response.ok || payload.status !== 'completed') throw new Error(payload.message || '代码审阅重试未完成，原请求已保留。');
+        acceptBackgroundReceipt(original, payload);
+      }
+      setBackgroundFailureScope(null); setAiError(null);
+    } catch (error) {
+      if (!controller.signal.aborted) setAiError(error instanceof Error ? error.message : '代码审阅重试未完成，原请求已保留。');
+    } finally { if (backgroundResumeAbortRef.current === controller) setBackgroundResumeBusy(false); }
+  };
   const visibleTaskStarters = taskStartersFingerprint === currentStartersFingerprint && taskStarters.length
     ? taskStarters
     : fallbackTaskStarters;
@@ -397,33 +477,39 @@ export function CodeAiCollaboration({
       const recovered = parseCodeArtifact(content, language);
       if (recovered) { artifactRef.current = recovered; setArtifact(recovered); }
     },
-    persist: (content, id, expectedVersion) => session.persistSubmission({
+    persist: (content, id, expectedVersion, draftKey, recoveredDraftKey) => session.persistSubmission({
       id, courseId, studentId, studentName: session.studentName ?? session.user.name,
-      groupId: group?.id, stageKey, type: "code", title: codeSubmissionTitle(language), content, expectedVersion,
+      groupId: group?.id, stageKey, type: "code", title: codeSubmissionTitle(language), content, expectedVersion, draftKey, recoveredDraftKey,
     }),
   });
+  const saveConflict = session.submissionSaveConflicts?.find(item => item.action.payload.courseId === courseId
+    && item.actorId === studentId && item.action.payload.submission.stageKey === stageKey && item.action.payload.submission.type === "code");
   const saveStatus = codeDraft.status;
   const persistArtifact = codeDraft.save;
 
   useEffect(() => {
-    if (!artifactReady || !course || !studentId || !supportedStage) return;
-    const scopeKey = `${course.id}:${studentId}:${stageKey}:${language}`;
-    if (historyScopeRef.current === scopeKey) return;
-    historyScopeRef.current = scopeKey;
-    setHistoryLoaded(false);
+    if (!artifactReady || !historyCourseId || !studentId || !supportedStage) return;
+    const controller = new AbortController();
     const query = new URLSearchParams({ courseId, studentId, stageKey, language });
-    void fetch(`/api/ai-collaboration/code?${query.toString()}`, { cache: "no-store" })
+    void boundedFetch(`/api/ai-collaboration/code?${query.toString()}`, { cache: "no-store", signal: controller.signal })
       .then(async (response) => {
         const payload = await response.json() as { messages?: unknown[]; conversationId?: string; commentThreads?: CodeAiCommentThread[]; memories?: ProjectMemoryEntry[]; message?: string };
+        if (controller.signal.aborted) return;
         if (!response.ok) throw new Error(payload.message || "无法加载代码协作记录。");
         setMessages((payload.messages ?? []).map(collaborationMessage).filter((item): item is CodeAiWorkspaceMessage => Boolean(item)));
         setConversationId(payload.conversationId || "legacy");
         setCommentThreads(payload.commentThreads ?? []);
-        if (payload.memories) replaceProjectMemories(payload.memories);
+        if (Array.isArray(payload.memories)) replaceProjectMemories(payload.memories);
+        else void refreshProjectMemories(controller.signal);
       })
-      .catch((error) => setAiError(error instanceof Error ? error.message : "无法加载代码协作记录。"))
-      .finally(() => setHistoryLoaded(true));
-  }, [artifactReady, course, courseId, language, replaceProjectMemories, stageKey, studentId, supportedStage]);
+      .catch((error) => {
+        if (controller.signal.aborted) return;
+        setAiError(error instanceof Error ? error.message : "无法加载代码协作记录。");
+        void refreshProjectMemories(controller.signal);
+      })
+      .finally(() => { if (!controller.signal.aborted) setLoadedHistory(historyIdentity); });
+    return () => controller.abort();
+  }, [artifactReady, historyCourseId, historyIdentity, historyRevision, courseId, language, replaceProjectMemories, refreshProjectMemories, stageKey, studentId, supportedStage]);
 
   const captureSelection = useCallback((editor = editorRef.current): CodeSelection | undefined => {
     const model = editor?.getModel();
@@ -596,12 +682,13 @@ export function CodeAiCollaboration({
   useEffect(() => {
     if (
       !artifactReady
+      || !supportedStage || !studentId
       || aiBusy
       || pendingChangeSet
       || running
       || artifact.files.every((file) => file.content.trim().length < 40)
     ) return;
-    const reviewFingerprint = `${serializedArtifact}:${JSON.stringify(runContext)}`;
+    const reviewFingerprint = `${aiRequestScope}:${serializedArtifact}:${JSON.stringify(runContext)}`;
     if (reviewFingerprint === lastReviewedArtifactRef.current) return;
     const timer = window.setTimeout(() => {
       const controller = new AbortController();
@@ -612,6 +699,7 @@ export function CodeAiCollaboration({
         intent: "proactive-review", artifact, run: runContext,
       }, controller.signal).then(async (response) => {
         const payload = await response.json() as { result?: CodeCollaborationResponse; commentThreads?: CodeAiCommentThread[]; message?: string };
+        if (controller.signal.aborted || liveBackgroundContext.current.scope !== aiRequestScope) return;
         if (!response.ok) throw new Error(payload.message || "主动检查暂时未完成。");
         const currentFingerprint = liveBackgroundContext.current.review;
         if (currentFingerprint === fingerprint) {
@@ -625,16 +713,17 @@ export function CodeAiCollaboration({
           }
         }
       }).catch((error) => {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || liveBackgroundContext.current.scope !== aiRequestScope) return;
+        setBackgroundFailureScope(aiRequestScope);
         scheduleBackgroundRetry();
         console.warn("[code-collaboration] proactive review failed", error);
       });
     }, runResult?.status === "failed" ? 1_200 : PROACTIVE_REVIEW_IDLE_MS);
     return () => window.clearTimeout(timer);
-  }, [aiBusy, artifact, artifactReady, backgroundRetry, courseId, language, pendingChangeSet, runContext, runResult?.status, running, scheduleBackgroundRetry, serializedArtifact, stageKey, studentId]);
+  }, [aiBusy, aiRequestScope, artifact, artifactReady, backgroundRetry, courseId, language, pendingChangeSet, runContext, runResult?.status, running, scheduleBackgroundRetry, serializedArtifact, stageKey, studentId, supportedStage]);
 
   useEffect(() => {
-    if (!memberOpen || !artifactReady || pendingChangeSet || aiBusy) return;
+    if (!memberOpen || !artifactReady || !supportedStage || !studentId || pendingChangeSet || aiBusy) return;
     const fingerprint = currentStartersFingerprint;
     if (lastStartersFingerprintRef.current === fingerprint) return;
     const timer = window.setTimeout(() => {
@@ -645,6 +734,7 @@ export function CodeAiCollaboration({
         action: "code-task-starters", mode: memberMode, artifact, run: runContext,
       }, controller.signal).then(async (response) => {
         const payload = await response.json() as { starters?: string[]; message?: string };
+        if (controller.signal.aborted || liveBackgroundContext.current.scope !== aiRequestScope) return;
         if (!response.ok) throw new Error(payload.message || "暂时无法生成代码建议。");
         if (liveBackgroundContext.current.starters !== fingerprint) return;
         if (payload.starters?.length) {
@@ -653,11 +743,11 @@ export function CodeAiCollaboration({
         }
         lastStartersFingerprintRef.current = fingerprint;
       }).catch((error) => {
-        if (!controller.signal.aborted) { scheduleBackgroundRetry(); console.warn("[code-collaboration] starter refresh failed", error); }
+        if (!controller.signal.aborted && liveBackgroundContext.current.scope === aiRequestScope) { setBackgroundFailureScope(aiRequestScope); scheduleBackgroundRetry(); console.warn("[code-collaboration] starter refresh failed", error); }
       });
     }, 1_600);
     return () => window.clearTimeout(timer);
-  }, [aiBusy, artifact, artifactReady, backgroundRetry, courseId, currentStartersFingerprint, language, memberMode, memberOpen, pendingChangeSet, runContext, scheduleBackgroundRetry, stageKey, studentId]);
+  }, [aiBusy, aiRequestScope, artifact, artifactReady, backgroundRetry, courseId, currentStartersFingerprint, language, memberMode, memberOpen, pendingChangeSet, runContext, scheduleBackgroundRetry, stageKey, studentId, supportedStage]);
 
   function updateActiveFile(content: string) {
     setArtifact((current) => ({
@@ -982,12 +1072,20 @@ export function CodeAiCollaboration({
         role="student"
         userName={session.studentName ?? session.user.name}
       />
+      {backgroundFailureScope === aiRequestScope && <div className="flex items-center justify-between gap-3 bg-amber-50 px-4 py-2 text-xs text-amber-900" role="alert">
+        <span>后台代码审阅尚未完成，原请求与代码已保留。</span>
+        <PrimaryButton disabled={backgroundResumeBusy} onClick={() => { void retryBackground(); }} size="sm" tone="slate" variant="outline">{backgroundResumeBusy ? '正在恢复…' : '重试后台审阅'}</PrimaryButton>
+      </div>}
+      {saveConflict && <SubmissionSaveConflictPanel conflict={saveConflict} localContent={serializedArtifact} onResolve={async (choice) => {
+        await codeDraft.resolveConflict(content => session.resolveSubmissionSaveConflict(saveConflict.requestId, choice, content));
+      }} />}
       <header className={cn(collaborationStyles.workspaceHeader, "sticky top-16 z-[60] min-h-16 border-b border-[var(--pbl-border)] bg-[color-mix(in_srgb,var(--pbl-surface)_96%,transparent)] backdrop-blur-sm")}>
         <div className="flex min-h-16 w-full flex-wrap items-center justify-between gap-3 px-2 py-2 sm:px-3 lg:px-4">
           <CollaborationProjectDetails course={course} stageKey={stageKey} projectTitle={projectTitle} projectGoal={group?.goal} />
           <div className={cn(collaborationStyles.headerActions, "flex items-center gap-2 sm:gap-3")}>
             {pendingAiRecovery && <button disabled={aiBusy || Boolean(pendingChangeSet)} type="button" className="min-h-11 text-xs underline" onClick={() => { void submitAiRequest({ message: String(pendingAiRecovery.body.message), intent: pendingAiRecovery.body.intent as CodeCollaborationIntent, selection: pendingAiRecovery.body.selection as CodeSelection | undefined }); }}>恢复上次 AI 结果</button>}
             {pendingCommentRecovery && <button disabled={commentBusy || Boolean(pendingChangeSet)} type="button" className="min-h-11 text-xs underline" onClick={() => { void submitCommentReply(undefined, pendingCommentRecovery); }}>恢复批注回复</button>}
+            {session.saveState === "error" && session.saveError && <span role="alert" className="text-xs text-rose-700">{session.saveError}</span>}
             {codeDraft.error && <span role="alert" className="max-w-md text-xs text-red-700">{codeDraft.error}<button type="button" onClick={codeDraft.download} className="ml-2 min-h-11 underline">下载本机代码草稿</button></span>}
             <PrimaryButton disabled={saveStatus === "saving"} onClick={() => { void persistArtifact(serializedArtifact); }} size="sm" tone="slate" variant="outline"><Save size={14} />保存</PrimaryButton>
           </div>

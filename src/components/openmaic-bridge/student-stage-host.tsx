@@ -32,8 +32,9 @@ import { migrateScene } from '@openmaic/lib/edit/slide-schema';
 import { createLogger } from '@openmaic/lib/logger';
 import type { Scene, Stage as StageType } from '@openmaic/lib/types/stage';
 import { boundedFetch } from '@/lib/browser/bounded-fetch';
-import { enqueueLearningWrite, drainLearningWrites, drainLearningWriteBatches, readLearningWrites } from '@/lib/browser/learning-outbox';
-import { createLearningEvent, postLearningEvents } from '@/lib/learning-analytics/telemetry';
+import { enqueueLearningWrite, drainLearningWrites, readLearningWrites } from '@/lib/browser/learning-outbox';
+import { createLearningEvent } from '@/lib/learning-analytics/telemetry';
+import { enqueueLearningEvent, flushLearningEvents } from '@/lib/browser/learning-event-outbox';
 import type {
   KnowledgeGraph,
   KnowledgePoint,
@@ -411,7 +412,6 @@ export function StudentStageHost({
   const unsubscribeRef = useRef<(() => void) | null>(null);
   // 是否已成功 hydrate store（用于阻止 hydrate 前的 subscribe 触发误报）
   const hydratedRef = useRef<boolean>(false);
-  const telemetryQueueRef = useRef<LearningEvent[]>([]);
   const telemetryFlushingRef = useRef(false);
   const telemetryFailureCountRef = useRef(0);
   const sceneEnteredAtRef = useRef<number | null>(null);
@@ -427,7 +427,6 @@ export function StudentStageHost({
     adaptiveInsertions.filter((insertion) => insertion.placement === 'before-current'),
   );
   const trackingEnabled = !standalone && shouldTrackStudentLearning(mode) && Boolean(courseId && studentId);
-  const telemetryScope = `events:${courseId}:${studentId}:${classroomId}`;
   const progressScope = `progress:${courseId}:${studentId}:${classroomId}`;
   const flushProgress = useCallback(async () => {
     if (!trackingEnabled) return;
@@ -459,14 +458,7 @@ export function StudentStageHost({
     if (!trackingEnabled || !courseId || !studentId || telemetryFlushingRef.current) return;
     telemetryFlushingRef.current = true;
     try {
-      // Storage failures keep an in-memory copy and are surfaced to the learner.
-      while (telemetryQueueRef.current.length) {
-        const event = telemetryQueueRef.current[0];
-        enqueueLearningWrite(telemetryScope, event, event.id);
-        telemetryQueueRef.current.shift();
-      }
-      await drainLearningWriteBatches<LearningEvent>(telemetryScope, (events) =>
-        postLearningEvents({ courseId, studentId, events }));
+      await flushLearningEvents(courseId, studentId);
       if (telemetryFailureCountRef.current >= 3) {
         toast.success('学习记录同步已恢复', {
           id: `learning-events-sync-${courseId}-${studentId}`,
@@ -485,7 +477,7 @@ export function StudentStageHost({
     } finally {
       telemetryFlushingRef.current = false;
     }
-  }, [courseId, studentId, telemetryScope, trackingEnabled]);
+  }, [courseId, studentId, trackingEnabled]);
 
   const queueTelemetry = useCallback((
     type: LearningEventType,
@@ -525,12 +517,11 @@ export function StudentStageHost({
       } : {}),
     });
     try {
-      enqueueLearningWrite(telemetryScope, event, event.id);
+      enqueueLearningEvent(event);
     } catch {
-      telemetryQueueRef.current.push(event);
       toast.error('浏览器无法暂存学习记录', { id: 'learning-storage-error', description: '请保持本页面打开并联系教师，避免刷新后丢失未同步记录。' });
     }
-  }, [courseId, studentId, telemetryScope, trackingEnabled]);
+  }, [courseId, studentId, trackingEnabled]);
 
   const loadClassroom = useCallback(async () => {
     classroomLoadControllerRef.current?.abort();

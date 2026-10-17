@@ -159,7 +159,13 @@ try {
     'server-only': [path.join(root, 'node_modules/next/dist/compiled/server-only/empty.js')],
   } } }));
   environment.NODE_OPTIONS = [environment.NODE_OPTIONS, "--conditions=import"].filter(Boolean).join(" ");
-  if (process.env.OPENPBL_VERIFY_EXPLANATION_ONLY === "1") {
+  if (process.env.OPENPBL_VERIFY_EVENTS_ONLY === "1") {
+    console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-course-event-read-worker.ts"], { cwd: root, env: { ...environment, OPENPBL_VERIFICATION_MARKER: container }, timeout: 180_000 }));
+  } else if (process.env.OPENPBL_VERIFY_REVIEW_QUEUE_ONLY === "1") {
+    console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-document-review-queue-worker.ts"], { cwd: root, env: { ...environment, DATABASE_URL: `${databaseUrl}&connection_limit=12&pool_timeout=20`, REDIS_URL: "", OPENPBL_VERIFICATION_MARKER: container }, timeout: 180_000 }));
+  } else if (process.env.OPENPBL_VERIFY_COLLABORATION_ONLY === "1") {
+    console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-v2-collaboration.ts"], { cwd: root, env: { ...environment, OPENPBL_VERIFICATION_MARKER: container }, timeout: 180_000 }));
+  } else if (process.env.OPENPBL_VERIFY_EXPLANATION_ONLY === "1") {
     console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-knowledge-explanation-worker.ts"], { cwd: root, env: { ...environment, DATABASE_URL: `${databaseUrl}&connection_limit=12&pool_timeout=20`, PROVIDER_CONFIG_DATABASE_URL: databaseUrl, REDIS_URL: "", OPENPBL_VERIFICATION_MARKER: container }, timeout: 180_000 }));
   } else if (process.env.OPENPBL_VERIFY_REVIEW_ONLY === "1") {
     console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-capacity-document-review-worker.ts"], { cwd: root, env: { ...environment, DATABASE_URL: `${databaseUrl}&connection_limit=12&pool_timeout=20`, OPENPBL_VERIFICATION_MARKER: container }, timeout: 180_000 }));

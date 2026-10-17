@@ -353,6 +353,24 @@ function getProviderConfigRuntimeState(): ProviderConfigRuntimeState {
   };
 }
 
+/** Reuse process-wide capability settings; authentication still runs per request.
+ * Startup and the existing five-second refresh own loading the global snapshot.
+ */
+export async function ensureServerProviderConfigInitialized(): Promise<void> {
+  if (getProviderConfigRuntimeState().databaseYamlData === null) {
+    await initializeServerProviderConfig();
+  }
+}
+
+/** A refresh started before the write may contain its old snapshot. Always
+ * start/join a refresh whose read begins after that prior flight settles.
+ */
+export async function refreshServerProviderConfigAfterWrite(): Promise<void> {
+  const prior = getProviderConfigRuntimeState().initialization;
+  if (prior) await prior.catch(() => undefined);
+  await initializeServerProviderConfig();
+}
+
 export async function initializeServerProviderConfig(): Promise<void> {
   const state = getProviderConfigRuntimeState();
   if (state.initialization) return state.initialization;

@@ -4,7 +4,7 @@ import type { Course } from "@/lib/session/types";
 import { prisma } from "@/lib/db/client";
 import { runMutationTransaction } from "@/lib/db/transaction-retry";
 import type { PlatformDb } from "./access";
-import { PlatformError } from "./repository";
+import { PlatformError } from "./platform-error";
 import { createPblTemplateCourse, decodePblTemplate, encodePblTemplate } from "./pbl-template";
 import { enqueueKnowledgeExplanationWarmup } from "@/lib/courses/knowledge-explanation-enqueue";
 
@@ -164,14 +164,8 @@ export async function getPblTemplatePublicationState(
   };
 }
 
-export async function loadPblTemplateCourse(id: string, db: PlatformDb = prisma): Promise<Course | null> {
-  const template = await db.classroomTemplate.findUnique({ where: { id }, include: { versions: { orderBy: { version: "desc" }, take: 1 } } });
-  if (!template || template.status.toUpperCase() === "DELETED") return null;
-  const version = template.versions[0];
-  const design = decodePblTemplate(version?.snapshot);
-  if (!design) return null;
-  return { ...createPblTemplateCourse(id, design, { createdAt: template.createdAt.toISOString(), updatedAt: template.updatedAt.toISOString() }), version: template.updatedAt.getTime(), status: version.status === "PUBLISHED" ? "ready" : "preparing" };
-}
+export { loadPblTemplateCourse } from "./pbl-template-read";
+import { loadPblTemplateCourse } from "./pbl-template-read";
 
 /** Internal persistence boundary; request callers must establish template ownership first. */
 export async function savePblTemplateCourse(course: Course, ownerId?: string, db?: Prisma.TransactionClient): Promise<Course> {

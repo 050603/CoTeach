@@ -125,6 +125,7 @@ scripts/                   运维、初始化、恢复与验证工具
 | `pnpm test:ci` | 运行 `src` 范围测试，最多两个 worker |
 | `pnpm test:e2e` | Playwright 浏览器测试；先核对配置中的运行环境 |
 | `pnpm test:db:research` | 在隔离 PostgreSQL 中检查平台及研究持久化 |
+| `OPENPBL_VERIFY_EVENTS_ONLY=1 pnpm test:db:research` | 单独回归课堂事件投影、私有版本覆盖、游标和即时权限校验 |
 | `pnpm test:course-generation-acceptance` | 正式生成验收；真实模型调用需显式开关 |
 | `pnpm db:generate` / `pnpm db:status` | 生成客户端 / 核对迁移 |
 | `pnpm db:migrate` / `pnpm db:migrate:prod` | 开发迁移 / 应用已提交迁移 |

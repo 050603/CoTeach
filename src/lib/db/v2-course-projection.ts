@@ -4,7 +4,8 @@ import type { Course, StudentAiProgress, LearningSignal, TeacherAgentDirective }
 import { prisma } from "./client";
 import { projectGroupStorageId, projectGroupViewId } from "@/lib/platform/group-identity";
 import { normalizeCourse } from "@/lib/session/actions";
-import { createPblTemplateCourse, decodePblTemplate, encodePblTemplate } from "@/lib/platform/pbl-template";
+import { nextClassroomStageVersion } from "@/lib/classroom/stage-version";
+import { createPblTemplateCourse, encodePblTemplate } from "@/lib/platform/pbl-template";
 import { loadShowcaseState } from "@/lib/showcase/state";
 import { aggregateCommonIssues } from "@/lib/learning-analytics/analyzer";
 import { listProjectDocumentVersions } from "@/lib/project-practice/versions";
@@ -13,7 +14,8 @@ import { experimentConfigFromActivity, posttestOpenedAt } from "@/lib/platform/e
 import { loadAiLearningTiming } from "./ai-learning-timing";
 import { readStudentCourseCommon } from "./student-read-coalescing";
 import { loadStudentPrivateRows } from "./student-private-read-bundle";
-import { loadCourseAiInteractionEvents } from "@/lib/ai-collaboration/audit-store";
+import { loadCourseAiInteractionEvents } from "@/lib/ai-collaboration/audit-read";
+import { readClassroomDesign } from "./classroom-design-cache";
 
 export class ClassroomProjectionError extends Error {
   constructor(readonly code: string, message: string, readonly status = 409) { super(message); this.name = "ClassroomProjectionError"; }
@@ -80,16 +82,26 @@ const selectReadInstance = {
   activity: { include: { chapter: { include: { offering: { select: { invitations: { where: { status: "ACTIVE" }, take: 1 } } } } } } },
   participations: { include: { enrollment: { select: { userId: true, joinedAt: true, user: { select: { id: true, displayName: true } } } } } },
 } satisfies Prisma.ClassroomInstanceInclude;
+const selectLiveReadInstance = {
+  ...selectReadInstance,
+  templateVersion: { select: { id: true, status: true, templateId: true } },
+} satisfies Prisma.ClassroomInstanceInclude;
 
 /** Only opt in on authenticated read paths; mutation snapshots must remain complete. */
 export type CourseReadScope = { studentId: string };
 
 /** Old UI Course is a read projection, never a stored aggregate or a legacy table. */
 export async function loadInstanceCourse(id: string, db: Prisma.TransactionClient = prisma, readScope?: CourseReadScope): Promise<Course | undefined> {
+  if (db === prisma && readScope?.studentId) return readStudentCourseCommon(db, readScope.studentId, id,
+    "student-projection", { studentId: readScope.studentId }, () => projectInstanceCourse(id, db, readScope));
+  return projectInstanceCourse(id, db, readScope);
+}
+
+async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, readScope?: CourseReadScope): Promise<Course | undefined> {
   const studentId = readScope?.studentId;
   const common = <A, T>(operation: string, parameters: A, query: (parameters: A) => PromiseLike<T>) =>
     readStudentCourseCommon(db, studentId, id, operation, parameters, () => query(parameters));
-  const instance = await common("instance", { where: { id }, include: selectReadInstance }, args => db.classroomInstance.findUnique(args));
+  const instance = await common("instance", { where: { id }, include: db === prisma ? selectLiveReadInstance : selectReadInstance }, args => db.classroomInstance.findUnique(args));
   if (!instance) return undefined;
   const offeringId = instance.activity.chapter.offeringId;
   const participationIds = instance.participations.map(p => p.id);
@@ -107,7 +119,10 @@ export async function loadInstanceCourse(id: string, db: Prisma.TransactionClien
     { payload: { path: ["collection"], equals: "artifactSnapshots" } },
   ] } : {};
   const runtime = object(instance.runtimeConfig);
-  const base = createPblTemplateCourse(id, decodePblTemplate(instance.templateVersion.snapshot) ?? { name: instance.activity.title }, { createdAt: instance.createdAt.toISOString(), updatedAt: instance.updatedAt.toISOString() });
+  const design = await readClassroomDesign(db, { id: instance.templateVersionId,
+    status: "status" in instance.templateVersion ? String(instance.templateVersion.status) : "DRAFT",
+    ...("snapshot" in instance.templateVersion ? { snapshot: instance.templateVersion.snapshot } : {}) });
+  const base = createPblTemplateCourse(id, design ?? { name: instance.activity.title }, { createdAt: instance.createdAt.toISOString(), updatedAt: instance.updatedAt.toISOString() });
   const privateRows = studentId && db === prisma ? loadStudentPrivateRows(db, {
     courseId: id, offeringId, studentId, participationIds, ownParticipationIds, studentGroupIds,
   }) : null;
@@ -130,7 +145,7 @@ export async function loadInstanceCourse(id: string, db: Prisma.TransactionClien
     loadAiLearningTiming(id, instance.participations.filter(p => !studentId || p.enrollment.userId === studentId).map(p => p.enrollment.userId), db),
     common("enrolledCount", { where: { offeringId, status: { in: ["ACTIVE", "active", "COMPLETED", "completed"] } } }, args => db.enrollment.count(args)),
     loadShowcaseState(id, db, studentId),
-    listProjectDocumentVersions({ courseId: id, ...(studentId ? { studentId } : {}) }, db),
+    listProjectDocumentVersions({ courseId: id, ...(studentId ? { studentId } : {}), includeSourceHtml: false }, db),
     common("experimentAssignments", { where: { instanceId: id }, select: { enrollmentId: true } }, args => db.experimentAssessmentAssignment.findMany(args)),
     common("experimentDrafts", { where: { assignment: { instanceId: id }, phase: "posttest" }, select: { assignment: { select: { enrollmentId: true } } } }, args => db.experimentAssessmentDraft.findMany(args)),
     common("experimentSubmissions", { where: { instanceId: id, phase: "posttest" }, select: { enrollmentId: true } }, args => db.experimentAssessmentSubmission.findMany(args)),
@@ -166,7 +181,7 @@ export async function loadInstanceCourse(id: string, db: Prisma.TransactionClien
       submittedCount: experimentStudentRows.filter(item => item.status === "submitted").length,
       studentRows: experimentStudentRows,
     },
-    name: instance.activity.title, version: Number(runtime.version ?? 1),
+    name: instance.activity.title, version: Number(runtime.version ?? 1), stageVersion: Number(runtime.stageVersion ?? 1),
     status: instance.status.toUpperCase() === "TEACHING" ? "teaching" : instance.status.toUpperCase() === "FINISHED" ? "finished" : "ready",
     currentStageIndex: Number(runtime.currentStageIndex ?? 0),
     pblConfig: {
@@ -259,7 +274,7 @@ export async function persistInstanceCourse(db: Prisma.TransactionClient, before
   const current = object(instance.runtimeConfig);
   const transitionAt = new Date();
   const opensPosttest = after.stages[after.currentStageIndex]?.key === "reflection" && after.status === "teaching";
-  await db.classroomInstance.update({ where: { id: instance.id }, data: { runtimeConfig: json({ ...current, ...(opensPosttest && !posttestOpenedAt(current) ? { posttestOpenedAt: transitionAt.toISOString() } : {}), version: (before.version ?? 1) + 1, currentStageIndex: after.currentStageIndex, classConfig: after.classConfig, makeArtifactMode: after.pblConfig?.makeArtifactMode, practiceWebSearchEnabled: after.pblConfig?.practiceWebSearchEnabled, uiState: after.uiState, presentingStudentId: after.presentingStudentId, presentingGroupId: after.presentingGroupId, resolvedInterventionSignalIds: after.resolvedInterventionSignalIds, courseSummaryPresentation: after.content.courseSummaryPresentation }), status: after.status === "teaching" ? "TEACHING" : after.status === "finished" ? "FINISHED" : "SCHEDULED", ...(after.status === "teaching" && !instance.startedAt ? { startedAt: transitionAt } : {}), ...(after.status === "finished" && !instance.endedAt ? { endedAt: transitionAt } : {}) } });
+  await db.classroomInstance.update({ where: { id: instance.id }, data: { runtimeConfig: json({ ...current, ...(opensPosttest && !posttestOpenedAt(current) ? { posttestOpenedAt: transitionAt.toISOString() } : {}), version: (before.version ?? 1) + 1, stageVersion: nextClassroomStageVersion({ ...before, stageVersion: Number(current.stageVersion ?? 1) }, after), currentStageIndex: after.currentStageIndex, classConfig: after.classConfig, makeArtifactMode: after.pblConfig?.makeArtifactMode, practiceWebSearchEnabled: after.pblConfig?.practiceWebSearchEnabled, uiState: after.uiState, presentingStudentId: after.presentingStudentId, presentingGroupId: after.presentingGroupId, resolvedInterventionSignalIds: after.resolvedInterventionSignalIds, courseSummaryPresentation: after.content.courseSummaryPresentation }), status: after.status === "teaching" ? "TEACHING" : after.status === "finished" ? "FINISHED" : "SCHEDULED", ...(after.status === "teaching" && !instance.startedAt ? { startedAt: transitionAt } : {}), ...(after.status === "finished" && !instance.endedAt ? { endedAt: transitionAt } : {}) } });
   if (before.status !== after.status) {
     const action = after.status === "teaching" ? "start" : "finish";
     if (action === "finish") await db.classroomParticipation.updateMany({ where: { instanceId: instance.id, completedAt: null }, data: { completedAt: transitionAt } });

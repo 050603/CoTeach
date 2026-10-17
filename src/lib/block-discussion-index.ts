@@ -18,6 +18,7 @@ import {
   type Path,
   type TCommentText,
   type TElement,
+  type TText,
   type TSuggestionText,
   ElementApi,
   KEYS,
@@ -32,6 +33,8 @@ import {
 } from '@/components/editor/plugins/discussion-kit';
 
 import type { TComment } from '@/components/ui/comment';
+import { resolveDocumentCommentAnchor } from '@/lib/ai-collaboration/document-comment-anchor';
+import type { DocumentBlockCandidate } from '@/lib/ai-collaboration/document-comment-types';
 
 export interface ResolvedSuggestion extends TResolvedSuggestion {
   comments: TComment[];
@@ -366,6 +369,48 @@ const toResolvedSuggestion = ({
   return null;
 };
 
+type AnchorSuggestionReader = (node: TElement | TSuggestionText) =>
+  { type: 'insert' | 'remove' | 'update' } | undefined;
+
+function commentAnchorSourceText(
+  node: TElement | TText,
+  readSuggestion: AnchorSuggestionReader,
+): string {
+  // Native AI red/green previews have not changed the submitted body yet.
+  // Only omit explicitly transient insertions; removals still represent the
+  // original text until the student accepts the proposal. Ordinary edits and
+  // non-transient student suggestions retain their actual current content.
+  if (node[getTransientSuggestionKey()]
+    && readSuggestion(node as TElement | TSuggestionText)?.type === 'insert') return '';
+  if (TextApi.isText(node)) return node.text;
+  return node.children.map(child => commentAnchorSourceText(child, readSuggestion)).join('');
+}
+
+function commentAnchorCandidates(
+  entries: BlockDiscussionEntry[],
+  readSuggestion: AnchorSuggestionReader,
+): DocumentBlockCandidate[] {
+  return entries.flatMap(([node, path]) => {
+    if (path.length !== 1 || !ElementApi.isElement(node)) return [];
+    const text = commentAnchorSourceText(node, readSuggestion).trim();
+    return text ? [{
+      blockId: typeof node.id === 'string' ? node.id : undefined,
+      blockIndex: path[0],
+      text,
+      type: node.type,
+    }] : [];
+  });
+}
+
+/** The same current-source projection is used by the highlight and its card. */
+export function documentAiCommentBlockCandidates(editor: PlateEditor): DocumentBlockCandidate[] {
+  const suggestionApi = editor.getApi(SuggestionPlugin).suggestion;
+  return commentAnchorCandidates(
+    editor.children.map((node, index): BlockDiscussionEntry => [node, [index]]),
+    node => suggestionApi.suggestionData(node),
+  );
+}
+
 export const buildBlockDiscussionIndex = ({
   discussions,
   entries,
@@ -376,6 +421,7 @@ export const buildBlockDiscussionIndex = ({
   isBlockSuggestion,
   isTransientSuggestion,
 }: BuildBlockDiscussionIndexOptions): BlockDiscussionIndex => {
+  const candidates = commentAnchorCandidates(entries, getSuggestionData);
   const commentOwnerById = new Map<string, Path>();
   const suggestionOwnerById = new Map<string, Path>();
   const commentIds = new Set<string>();
@@ -418,11 +464,16 @@ export const buildBlockDiscussionIndex = ({
   const discussionsByBlock = new Map<string, TDiscussion[]>();
 
   discussions.forEach((discussion) => {
-    const ownerPath = commentOwnerById.get(discussion.id);
-
-    if (!ownerPath || !commentIds.has(discussion.id) || discussion.isResolved) {
+    let ownerPath = commentOwnerById.get(discussion.id);
+    if (discussion.source === 'ai-proactive' && discussion.aiAnchor) {
+      // No marks are stored in text nodes for server AI comments. Revalidate
+      // their exact full-block identity on every editor version, including Undo.
+      const index = resolveDocumentCommentAnchor(discussion.aiAnchor, candidates);
+      ownerPath = index >= 0 ? [index] : undefined;
+    } else if (!commentIds.has(discussion.id)) {
       return;
     }
+    if (!ownerPath || discussion.isResolved) return;
 
     appendByKey(discussionsByBlock, getBlockKey(ownerPath), {
       ...discussion,

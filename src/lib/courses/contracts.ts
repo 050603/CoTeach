@@ -215,8 +215,16 @@ const UiStateActionSchema = z.object({
     courseId: z.string().min(1).max(128),
     projectionControl: z.object({ clientId: z.string().min(1).max(160), takeover: z.boolean().optional() }).strict().optional(),
     patch: z.record(z.string().min(1).max(128), JsonValueSchema),
+    intent: z.object({
+      type: z.literal("initialize-classroom-timing"),
+      baseStageVersion: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+      stageKey: z.string().min(1).max(64),
+    }).strict().optional(),
   }).strict(),
 }).strict().superRefine((action, context) => {
+  if (action.payload.intent && (Object.keys(action.payload.patch).length > 0 || action.payload.projectionControl !== undefined)) {
+    context.addIssue({ code: "custom", path: ["payload"], message: "Timing initialization cannot carry patches or projection control" });
+  }
   const keys = Object.keys(action.payload.patch);
   if (keys.includes("projectionController")) context.addIssue({ code: "custom", path: ["payload", "patch", "projectionController"], message: "Projection ownership is server managed" });
   if (
@@ -275,6 +283,7 @@ export type ActionEnvelope = {
 export type ActionAck = {
   requestId: string;
   courseVersion: number;
+  stageVersion?: number;
   eventCursor: string;
   projection?: ProjectionStateSnapshot;
   submissionVersion?: number;

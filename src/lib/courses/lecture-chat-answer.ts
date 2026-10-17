@@ -20,7 +20,7 @@ export function lectureChatSystemPrompt(context: Pick<LectureChatContext, 'pageT
   return `${LECTURE_CHAT_SYSTEM}\n当前页面与讲解位置（帮助理解问题）：\n${page}\n本次教材检索资料：\n${evidence.prompt}\n引用标记映射：\n${mapping || '无可用教材原文，不添加教材引用标记。'}`;
 }
 
-const marker = /\[(S\d+|source-[a-f\d]+)\]/g;
+const marker = /[\[［]([Ss][0-9０-９]+|source-[a-f\d]+)[\]］]/g;
 
 /** Only server-retrieved source records can appear in the citation drawer. */
 export function lectureChatAnswer(raw: string, available: LectureChatCitation[]): {
@@ -31,7 +31,10 @@ export function lectureChatAnswer(raw: string, available: LectureChatCitation[])
   const used = new Map<string, LectureChatCitation>();
   let unknownReferences = false;
   const content = raw.replace(marker, (_full, key: string) => {
-    const citation = allowed.get(key);
+    // Normalize only the numbered marker syntax; source identities still
+    // require an exact server-provided match.
+    const normalized = key.normalize('NFKC').replace(/^s(?=\d+$)/, 'S');
+    const citation = allowed.get(normalized);
     if (citation) used.set(citation.id, citation);
     else unknownReferences = true;
     return '';
@@ -45,9 +48,9 @@ export function createLectureChatTextFilter() {
   return {
     push(text: string): string {
       buffered += text;
-      const opening = buffered.lastIndexOf('[');
+      const opening = Math.max(buffered.lastIndexOf('['), buffered.lastIndexOf('［'));
       const tail = opening >= 0 ? buffered.slice(opening) : '';
-      if (opening >= 0 && /^\[(?:S\d*|source-[a-f\d]*)?$/.test(tail)) {
+      if (opening >= 0 && /^[\[［](?:[Ss][0-9０-９]*|source-[a-f\d]*)?$/.test(tail)) {
         const ready = buffered.slice(0, opening).replace(marker, '');
         buffered = tail;
         return ready;

@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({ canAccess: vi.fn(), course: {} as Record<strin
   createPresentation: vi.fn(), updatePresentation: vi.fn(), updatePresentations: vi.fn(), lock: vi.fn(), updateCourse: vi.fn(), transaction: vi.fn(),
 } }));
 vi.mock("server-only", () => ({}));
+vi.mock("@/lib/db/client", () => ({ prisma: {} }));
 vi.mock("./persistence", () => ({ showcaseStore: mocks.store }));
 vi.mock("./state", () => ({ rowToSnapshot: (row: unknown) => row, loadShowcaseState: vi.fn() }));
 vi.mock("@/lib/platform/access", () => ({ canAccessLegacyCourse: mocks.canAccess }));
@@ -56,6 +57,60 @@ describe("selected showcase lifecycle", () => {
     expect(studentView.queue.map(row => row.studentId)).toEqual(teacherView.queue.map(row => row.studentId));
     expect(JSON.stringify(studentView)).not.toContain("private-s1");
     expect(JSON.stringify(studentView)).toContain("private-s2");
+  });
+  it("joins identical student GET inputs only while pending, then independently redacts complete results", async () => {
+    const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(yes => { resolve = yes; }); return { promise, resolve }; };
+    const roster = deferred<Array<{ id: string; name: string }>>();
+    const documents = deferred<Array<Record<string, unknown>>>();
+    const presentations = deferred<Array<Record<string, unknown>>>();
+    mocks.course.content = { stagePlan: { schemaVersion: 1, stages: [] } };
+    mocks.store.listStudents.mockImplementation(() => roster.promise);
+    mocks.store.listDocuments.mockImplementation(() => documents.promise);
+    mocks.store.listPresentations.mockImplementation(() => presentations.promise);
+    const a = getShowcaseData("course", { role: "student", sub: "s1" } as AuthClaims);
+    const b = getShowcaseData("course", student);
+    await vi.waitFor(() => expect(mocks.store.listStudents).toHaveBeenCalledOnce());
+    expect(mocks.canAccess).toHaveBeenCalledTimes(2);
+    expect(mocks.store.loadCourse).toHaveBeenCalledTimes(2);
+    expect(mocks.store.listMembers).toHaveBeenCalledOnce();
+    roster.resolve([{ id: "s1", name: "甲" }, { id: "s2", name: "乙" }]);
+    await vi.waitFor(() => expect(mocks.store.listDocuments).toHaveBeenCalledOnce());
+    expect(mocks.store.listFiles).toHaveBeenCalledOnce();
+    const docRows = ["s1", "s2"].flatMap(studentId => [1, 2].map(sequence => ({ id: `${studentId}-${sequence}`, courseId: "course", submissionId: studentId,
+      studentId, stageKey: "make", sequence, sourceVersion: sequence, title: `private-${studentId}-${sequence}`, sourceHtml: "", status: "submitted", createdAt: new Date(sequence * 1000), submittedAt: new Date(sequence * 1000) })));
+    documents.resolve(docRows);
+    await vi.waitFor(() => expect(mocks.store.listPresentations).toHaveBeenCalledOnce());
+    const presentationRows = ["s1", "s2"].flatMap(studentId => ["ended", "rejected"].map(status => ({ id: `${studentId}-${status}`, studentId, status, updatedAt: "2026-10-01T00:00:00Z", evaluationNote: "teacher-private", evaluatedBy: "teacher" })));
+    presentations.resolve(presentationRows);
+    const [left, right] = await Promise.all([a, b]);
+    expect(left.queue.map(row => row.studentId)).toEqual(right.queue.map(row => row.studentId));
+    expect(left.presentations.map(row => row.id)).toEqual(["s1-ended", "s1-rejected"]);
+    expect(right.presentations.map(row => row.id)).toEqual(["s2-ended", "s2-rejected"]);
+    expect(JSON.stringify(left)).not.toContain("private-s2");
+    expect(JSON.stringify(right)).not.toContain("private-s1");
+    expect(JSON.stringify([left, right])).not.toContain("teacher-private");
+    left.queue[0].studentName = "mutated response";
+    expect(right.queue[0].studentName).not.toBe("mutated response");
+    expect(presentationRows[0].evaluationNote).toBe("teacher-private");
+    // No settled response reuse: complete underlying history is read again.
+    mocks.store.listPresentations.mockResolvedValue([...presentationRows, { id: "new", studentId: "s2", status: "ended", updatedAt: "2026-10-02T00:00:00Z" }]);
+    const fresh = await getShowcaseData("course", student);
+    expect(fresh.presentations.map(row => row.id)).toContain("new");
+    for (const read of [mocks.store.listStudents, mocks.store.listMembers, mocks.store.listDocuments, mocks.store.listFiles, mocks.store.listPresentations]) expect(read).toHaveBeenCalledTimes(2);
+  });
+  it("does not share teacher or mutation readback inputs and never shares an access decision", async () => {
+    let release!: (value: Array<{ id: string; name: string }>) => void;
+    const roster = new Promise<Array<{ id: string; name: string }>>(yes => { release = yes; });
+    mocks.store.listStudents.mockImplementation(() => roster);
+    const reads = [getShowcaseData("course", student), getShowcaseData("course", teacher), getShowcaseData("course", student, false)];
+    await vi.waitFor(() => expect(mocks.store.listStudents).toHaveBeenCalledTimes(3));
+    mocks.canAccess.mockResolvedValueOnce(false);
+    await expect(getShowcaseData("course", student)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(mocks.store.listStudents).toHaveBeenCalledTimes(3);
+    release([{ id: "s1", name: "甲" }, { id: "s2", name: "乙" }]);
+    await Promise.all(reads);
+    expect(mocks.canAccess).toHaveBeenCalledTimes(4);
+    for (const read of [mocks.store.listMembers, mocks.store.listDocuments, mocks.store.listFiles, mocks.store.listPresentations]) expect(read).toHaveBeenCalledTimes(3);
   });
   it("starts with an empty shortlist, keeps the complete roster and persists selected seconds", async () => {
     expect((await getShowcaseData("course", teacher)).queue).toEqual([]);

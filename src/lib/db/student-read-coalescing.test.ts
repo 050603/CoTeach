@@ -29,6 +29,20 @@ describe("in-flight public course reads", () => {
     ];
     await Promise.resolve(); expect(query).toHaveBeenCalledTimes(4); gate.resolve(1); await Promise.all(reads);
   });
+  it("joins across route module copies while private projection parameters keep students separate", async () => {
+    vi.resetModules();
+    const secondModule = await import("./student-read-coalescing");
+    const gate = deferred<{ owner: string }>();
+    const query = vi.fn(() => gate.promise);
+    const first = readStudentCourseCommon(database, "a", "cross-bundle", "student-projection", { studentId: "a" }, query);
+    const joined = secondModule.readStudentCourseCommon(database, "a", "cross-bundle", "student-projection", { studentId: "a" }, query);
+    const other = secondModule.readStudentCourseCommon(database, "b", "cross-bundle", "student-projection", { studentId: "b" }, async () => ({ owner: "b" }));
+    await Promise.resolve(); expect(query).toHaveBeenCalledOnce();
+    expect(await other).toEqual({ owner: "b" });
+    gate.resolve({ owner: "a" });
+    const [a, b] = await Promise.all([first, joined]);
+    expect(a).toEqual({ owner: "a" }); expect(b).toEqual(a); expect(b).not.toBe(a);
+  });
   it("never shares teacher or transaction reads", async () => {
     const gate = deferred<number>(); const query = vi.fn(() => gate.promise);
     const tx = {};

@@ -4,14 +4,35 @@ import { courseAdmissionAttempts, courseAdmissionBackoff, courseAdmissionBusy, c
 
 import { acquireLocalCourseSlot } from "./course-mutation-queue";
 import { observeMutationPhase } from "@/lib/observability/mutation-timing";
+import { timeProgress } from "@/lib/observability/progress-request-timing";
 
 const MAX_ATTEMPTS = 5;
 const ADMISSION_BUDGET_MS = 10_000;
-class CourseAdmissionContended extends Error {}
-const admittedStatementBudgets = new WeakMap<Prisma.TransactionClient, () => number>();
-const blockingCourseAdmissions = new WeakMap<Prisma.TransactionClient, string>();
-const admissionNotifiers = new WeakMap<Prisma.TransactionClient, () => void>();
-const admittedCourseLocks = new WeakMap<Prisma.TransactionClient, Set<string>>();
+class CourseAdmissionContended extends Error {
+  readonly code = "COURSE_ADMISSION_CONTENDED";
+  constructor() { super(); this.name = "CourseAdmissionContended"; }
+}
+function isCourseAdmissionContended(error: unknown): error is CourseAdmissionContended {
+  return error instanceof Error && error.name === "CourseAdmissionContended"
+    && "code" in error && error.code === "COURSE_ADMISSION_CONTENDED";
+}
+
+type AdmissionState = {
+  admittedStatementBudgets: WeakMap<Prisma.TransactionClient, () => number>;
+  blockingCourseAdmissions: WeakMap<Prisma.TransactionClient, string>;
+  admissionNotifiers: WeakMap<Prisma.TransactionClient, () => void>;
+  admittedCourseLocks: WeakMap<Prisma.TransactionClient, Set<string>>;
+};
+// Instrumentation and routes can evaluate separate copies of this module.
+// Share metadata only for the exact transaction object, never a course-wide
+// admission flag; another transaction must still acquire its own xact locks.
+const ADMISSION_STATE = Symbol.for("openpbl.transaction-admission.v1");
+const admissionGlobal = globalThis as typeof globalThis & { [ADMISSION_STATE]?: AdmissionState };
+const { admittedStatementBudgets, blockingCourseAdmissions, admissionNotifiers, admittedCourseLocks } =
+  admissionGlobal[ADMISSION_STATE] ??= {
+    admittedStatementBudgets: new WeakMap(), blockingCourseAdmissions: new WeakMap(),
+    admissionNotifiers: new WeakMap(), admittedCourseLocks: new WeakMap(),
+  };
 
 /** Only this exact transaction's successfully acquired xact locks qualify. */
 export function hasCourseMutationAdmission(tx: Prisma.TransactionClient, courseId: string): boolean {
@@ -41,46 +62,52 @@ type MutationOptions = {
 /** Deferred callers may acquire only NONBLOCKING narrower locks before course
  * admission. A busy result rolls the entire transaction back immediately. */
 export async function tryPersonalMutationAdmission(tx: Prisma.TransactionClient, key: string) {
-  courseAdmissionAttempts.inc();
-  const [lock] = await tx.$queryRaw<Array<{ acquired: boolean }>>`
-    SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS acquired`;
-  if (!lock.acquired) { courseAdmissionBusy.inc(); throw new CourseAdmissionContended(); }
+  return timeProgress("personal-admission", async () => {
+    courseAdmissionAttempts.inc();
+    const [lock] = await tx.$queryRaw<Array<{ acquired: boolean }>>`
+      SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS acquired`;
+    if (!lock.acquired) { courseAdmissionBusy.inc(); throw new CourseAdmissionContended(); }
+  });
 }
 
 /** Heartbeat-only combination: MATERIALIZED evaluates the personal lock once;
  * CASE prevents acquiring course when personal is busy. Any busy result throws
  * out of the callback, rolling back BOTH xact locks and the LOCAL setting. */
 export async function tryPersonalCourseMutationAdmission(tx: Prisma.TransactionClient, key: string, courseId: string) {
-  const milliseconds = admittedStatementBudgets.get(tx)?.() ?? 1_000;
-  courseAdmissionAttempts.inc();
-  const [lock] = await tx.$queryRaw<Array<{ personal_acquired: boolean; acquired: boolean }>>`
-    WITH personal AS MATERIALIZED (
-      SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS acquired
-    ) SELECT personal.acquired AS personal_acquired,
-      CASE WHEN personal.acquired THEN pg_try_advisory_xact_lock(hashtextextended(${`v2-course:${courseId}`}, 0)) ELSE false END AS acquired,
-      set_config('statement_timeout', ${String(milliseconds)}, true) AS statement_budget
-    FROM personal`;
-  if (lock.personal_acquired) courseAdmissionAttempts.inc();
-  if (!lock.personal_acquired || !lock.acquired) { courseAdmissionBusy.inc(); throw new CourseAdmissionContended(); }
-  const locks = admittedCourseLocks.get(tx) ?? new Set<string>();
-  locks.add(courseId);
-  admittedCourseLocks.set(tx, locks);
+  return timeProgress("personal-course-admission", async () => {
+    const milliseconds = admittedStatementBudgets.get(tx)?.() ?? 1_000;
+    courseAdmissionAttempts.inc();
+    const [lock] = await tx.$queryRaw<Array<{ personal_acquired: boolean; acquired: boolean }>>`
+      WITH personal AS MATERIALIZED (
+        SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS acquired
+      ) SELECT personal.acquired AS personal_acquired,
+        CASE WHEN personal.acquired THEN pg_try_advisory_xact_lock(hashtextextended(${`v2-course:${courseId}`}, 0)) ELSE false END AS acquired,
+        set_config('statement_timeout', ${String(milliseconds)}, true) AS statement_budget
+      FROM personal`;
+    if (lock.personal_acquired) courseAdmissionAttempts.inc();
+    if (!lock.personal_acquired || !lock.acquired) { courseAdmissionBusy.inc(); throw new CourseAdmissionContended(); }
+    const locks = admittedCourseLocks.get(tx) ?? new Set<string>();
+    locks.add(courseId);
+    admittedCourseLocks.set(tx, locks);
+  });
 }
 
 export async function tryCourseMutationAdmission(tx: Prisma.TransactionClient, courseId: string) {
-  if (blockingCourseAdmissions.get(tx) === courseId) return waitCourseMutationAdmission(tx, courseId);
-  // Acquire the nonblocking lock and set its local query budget in one trip.
-  // A busy result immediately rolls back; LOCAL cannot leak into the pool.
-  const milliseconds = admittedStatementBudgets.get(tx)?.() ?? 1_000;
-  courseAdmissionAttempts.inc();
-  const [lock] = await tx.$queryRaw<Array<{ acquired: boolean }>>`
-    SELECT pg_try_advisory_xact_lock(hashtextextended(${`v2-course:${courseId}`}, 0)) AS acquired,
-      set_config('statement_timeout', ${String(milliseconds)}, true) AS statement_budget`;
-  if (!lock.acquired) { courseAdmissionBusy.inc(); throw new CourseAdmissionContended(); }
-  const locks = admittedCourseLocks.get(tx) ?? new Set<string>();
-  locks.add(courseId);
-  admittedCourseLocks.set(tx, locks);
-  admissionNotifiers.get(tx)?.();
+  return timeProgress("course-admission", async () => {
+    if (blockingCourseAdmissions.get(tx) === courseId) return waitCourseMutationAdmission(tx, courseId);
+    // Acquire the nonblocking lock and set its local query budget in one trip.
+    // A busy result immediately rolls back; LOCAL cannot leak into the pool.
+    const milliseconds = admittedStatementBudgets.get(tx)?.() ?? 1_000;
+    courseAdmissionAttempts.inc();
+    const [lock] = await tx.$queryRaw<Array<{ acquired: boolean }>>`
+      SELECT pg_try_advisory_xact_lock(hashtextextended(${`v2-course:${courseId}`}, 0)) AS acquired,
+        set_config('statement_timeout', ${String(milliseconds)}, true) AS statement_budget`;
+    if (!lock.acquired) { courseAdmissionBusy.inc(); throw new CourseAdmissionContended(); }
+    const locks = admittedCourseLocks.get(tx) ?? new Set<string>();
+    locks.add(courseId);
+    admittedCourseLocks.set(tx, locks);
+    admissionNotifiers.get(tx)?.();
+  });
 }
 
 /** Experimental candidate only: lock_timeout starts when PostgreSQL waits for
@@ -136,8 +163,8 @@ export async function runMutationTransaction<T>(
   // predecessor holds admission. Queued requests consume no DB connection.
   // Teachers bypass the local queue and retain the same PostgreSQL lock.
   const permit = options.lowPriorityCourseId
-    ? await acquireLocalCourseSlot(options.lowPriorityCourseId, deadline!, timeoutError,
-      () => options.admissionTimeoutError?.() ?? new CourseAdmissionTimeoutError(), !options.deferCourseAdmission)
+    ? await timeProgress("course-queue", () => acquireLocalCourseSlot(options.lowPriorityCourseId!, deadline!, timeoutError,
+      () => options.admissionTimeoutError?.() ?? new CourseAdmissionTimeoutError(), !options.deferCourseAdmission))
     : undefined;
   try {
     let failures = 0;
@@ -189,13 +216,13 @@ export async function runMutationTransaction<T>(
       } catch (error) {
         transactionFinished = performance.now();
         permit?.attemptFinished();
-        if (error instanceof CourseAdmissionContended) {
+        if (isCourseAdmissionContended(error)) {
           if (!remaining()) throw timeoutError();
           contention++;
           const cap = Math.min(20 * 2 ** Math.min(contention - 1, 2), 50);
           const started = performance.now();
           courseAdmissionWaiting.inc();
-          try { await delay(Math.min(remaining(), cap / 2 + Math.random() * cap / 2)); }
+          try { await timeProgress("course-admission-backoff", () => delay(Math.min(remaining(), cap / 2 + Math.random() * cap / 2))); }
           finally { courseAdmissionWaiting.dec(); courseAdmissionBackoff.observe((performance.now() - started) / 1000); }
           continue;
         }
@@ -205,7 +232,7 @@ export async function runMutationTransaction<T>(
         if (!isRetryableTransactionError(error) || ++failures >= MAX_ATTEMPTS) {
           throw error;
         }
-        await delay(Math.min(remaining(), retryDelayMs(failures)));
+        await timeProgress("transaction-retry-backoff", () => delay(Math.min(remaining(), retryDelayMs(failures))));
       } finally {
         permit?.attemptFinished();
         const finished = transactionFinished ?? performance.now();

@@ -1,3 +1,4 @@
+import { browserLearningEventReceipt } from '../scripts/lib/classroom-acceptance-action-receipts.mjs';
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { SignJWT } from 'jose';
@@ -144,6 +145,10 @@ async function mountLecture(page: Page, stream = false) {
     if (pathname.endsWith('/public-discussion')) return json({ enabled: false, session: null });
     if (pathname === '/api/openmaic/classroom') return json({ success: true, classroom: { stage: { id: classroomId, name: course.name, createdAt: 1, updatedAt: 1 }, scenes } });
     if (pathname === '/api/openmaic/progress') return json({ data: { progress: {} } });
+    if (pathname === '/api/learning-events' && request.method() === 'POST') {
+      const receipt = browserLearningEventReceipt(request.postData(), Date.now());
+      return json(receipt.body, receipt.status);
+    }
     if (pathname.includes('learning-events') || pathname.includes('learning-analytics')) return json({ success: true });
     if (/provider|server-providers/.test(pathname)) return json({ providers: [], models: [], success: true });
     if (pathname.endsWith('/actions')) return json({ success: true, courseVersion: 1 });

@@ -36,4 +36,35 @@ describe('shared speech results', () => {
     expect(ttsResultCacheKey({ ...config, providerOptions: { a: 1, b: 2 } }, 'text'))
       .toBe(ttsResultCacheKey({ ...config, providerOptions: { b: 2, a: 1 } }, 'text'));
   });
+
+  it('cancels one listener without interrupting another listener of the same speech', async () => {
+    const first = new AbortController(), second = new AbortController();
+    let complete!: (value: {audio:Uint8Array;format:string}) => void;
+    const generate = vi.fn((signal: AbortSignal) => new Promise<{audio:Uint8Array;format:string}>(resolve => {
+      expect(signal.aborted).toBe(false); complete = resolve;
+    }));
+    const a = cachedTtsResult(config, 'shared cancellation', generate, {signal:first.signal});
+    const b = cachedTtsResult(config, 'shared cancellation', generate, {signal:second.signal});
+    const rejected = expect(a).rejects.toMatchObject({name:'AbortError'});
+    await vi.waitFor(() => expect(generate).toHaveBeenCalledTimes(1));
+    first.abort(); await rejected;
+    expect(generate.mock.calls[0][0].aborted).toBe(false);
+    complete({audio:new Uint8Array([4]),format:'wav'});
+    expect((await b).audio.length).toBe(1);
+  });
+
+  it('aborts abandoned synthesis and permits a fresh same-text request', async () => {
+    const controller = new AbortController();
+    const first = vi.fn((signal: AbortSignal) => new Promise<never>((_resolve,reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), {once:true});
+    }));
+    const work = cachedTtsResult(config, 'abandoned', first, {signal:controller.signal});
+    const rejected = expect(work).rejects.toMatchObject({name:'AbortError'});
+    await vi.waitFor(() => expect(first).toHaveBeenCalledTimes(1));
+    controller.abort(); await rejected;
+    expect(first.mock.calls[0][0].aborted).toBe(true);
+    const replacement = vi.fn(async () => ({audio:new Uint8Array([5]),format:'wav'}));
+    expect((await cachedTtsResult(config, 'abandoned', replacement)).audio.length).toBe(1);
+    expect(replacement).toHaveBeenCalledTimes(1);
+  });
 });

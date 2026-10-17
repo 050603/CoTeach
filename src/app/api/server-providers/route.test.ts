@@ -9,7 +9,7 @@ vi.mock('@/lib/auth/request-guards', () => ({
 }));
 
 vi.mock('@openmaic/lib/server/provider-config', () => ({
-  initializeServerProviderConfig: vi.fn(),
+  ensureServerProviderConfigInitialized: vi.fn(),
   getServerProviders: () => ({ qwen: { models: ['qwen-plus'] } }),
   getServerTTSProviders: () => ({ 'qwen-tts': { defaultModel: 'qwen3-tts-flash' } }),
   getServerASRProviders: () => ({ 'qwen-asr': { defaultModel: 'qwen3-asr-flash' } }),

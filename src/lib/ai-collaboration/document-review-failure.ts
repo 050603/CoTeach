@@ -1,5 +1,5 @@
 import { LlmTimeoutError } from '@/lib/llm/errors';
-import { ProactiveReviewCapacityError } from './proactive-review-capacity';
+import { isProactiveReviewCapacityError } from './proactive-review-capacity';
 
 /** Persist only bounded categories, never provider messages, URLs or credentials. */
 export function documentReviewFailure(error: unknown, cancelled: boolean, deadlineExpired: boolean) {
@@ -8,7 +8,7 @@ export function documentReviewFailure(error: unknown, cancelled: boolean, deadli
     || ((error instanceof Error || error instanceof DOMException) && error.name === 'TimeoutError')) {
     return { code: 'AI_COLLABORATION_TIMEOUT', kind: 'timeout', error: new LlmTimeoutError(40_000) };
   }
-  if (error instanceof ProactiveReviewCapacityError) {
+  if (isProactiveReviewCapacityError(error)) {
     return { code: 'AI_PROACTIVE_REVIEW_BUSY', kind: 'capacity', error };
   }
   if (error instanceof Error && ['AI_REVIEW_INVALID_STRUCTURE', 'AI_RESPONSE_INVALID_STRUCTURE'].includes(error.message)) {

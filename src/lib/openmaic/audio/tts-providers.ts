@@ -119,10 +119,13 @@ export interface TTSGenerationResult {
  * Thrown when a TTS provider returns a rate-limit / concurrency-quota error.
  * Allows downstream consumers to distinguish rate-limit errors from other TTS failures.
  *
- * TODO: The API route currently catches all errors uniformly as GENERATION_FAILED.
- * This class enables future retry/backoff logic without changing the throw sites.
+ * Preserve retry and upstream identifiers without exposing credentials or text.
  */
 export class TTSRateLimitError extends Error {
+  statusCode?: number;
+  retryAfterMs?: number;
+  upstreamCode?: string;
+  upstreamRequestId?: string;
   constructor(
     public readonly provider: string,
     message: string,
@@ -736,9 +739,15 @@ async function generateQwenTTS(config: TTSModelConfig, text: string): Promise<TT
   });
 
   if (!response.ok) {
-    throwIfTtsRateLimited('Qwen', response.status, response.headers);
-    const errorText = await response.text().catch(() => response.statusText);
-    throw new Error(`Qwen TTS API error: ${errorText}`);
+    const detail = await qwenHttpErrorDetail(response, config.apiKey);
+    const message = `Qwen TTS API error (HTTP ${response.status})${detail.code ? ` ${detail.code}` : ''}${detail.requestId ? ` (request_id=${detail.requestId})` : ''}${detail.message ? `: ${detail.message}` : ''}`;
+    throw Object.assign(response.status === 429 ? new TTSRateLimitError('Qwen', message) : new Error(message), {
+      statusCode: response.status, retryAfterMs: retryAfterMilliseconds(response.headers),
+      upstreamCode: detail.code, upstreamRequestId: detail.requestId,
+      // Balance/free-tier failures require configuration or account changes;
+      // Throttling.AllocationQuota is a rate quota and remains retryable.
+      ...(/Arrearage|QuotaExhausted|InsufficientQuota|FreeTierOnly/i.test(detail.code ?? '') ? { isRetryable: false } : {}),
+    });
   }
 
   const contentType = response.headers.get('content-type') || '';
@@ -781,6 +790,30 @@ async function generateQwenTTS(config: TTSModelConfig, text: string): Promise<TT
     audio: normalizePlayableWav(await downloadQwenAudio(data, config.signal)),
     format: 'wav', // Qwen3 TTS returns WAV format
   };
+}
+
+async function qwenHttpErrorDetail(response: Response, credential?: string): Promise<{ code?: string; requestId?: string; message?: string }> {
+  const reader = response.body?.getReader();
+  if (!reader) return {};
+  const chunks: Uint8Array[] = []; let bytes = 0;
+  try {
+    while (bytes < 8192) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const selected = value.subarray(0, 8192 - bytes); chunks.push(selected); bytes += selected.length;
+    }
+  } finally { await reader.cancel().catch(() => undefined); }
+  const body = new Uint8Array(bytes); let offset = 0;
+  for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.length; }
+  try {
+    const value = JSON.parse(new TextDecoder().decode(body)) as { code?: unknown; request_id?: unknown; message?: unknown };
+    return {
+      code: typeof value.code === 'string' && /^[\w.-]{1,100}$/.test(value.code) ? value.code : undefined,
+      requestId: typeof value.request_id === 'string' && /^[\w-]{1,100}$/.test(value.request_id) ? value.request_id : undefined,
+      message: typeof value.message === 'string' ? (credential ? value.message.split(credential).join('[key]') : value.message).slice(0, 300)
+        .replace(/https?:\/\/\S+/g, '[url]').replace(/sk-[\w-]+/gi, '[key]') : undefined,
+    };
+  } catch { return {}; }
 }
 
 function incompleteQwenStream(message: string): Error {

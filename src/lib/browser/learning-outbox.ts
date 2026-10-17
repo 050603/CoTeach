@@ -6,6 +6,28 @@ const drains = new Map<string, Promise<void>>();
 
 function prefix(scope: string): string { return `${PREFIX}${encodeURIComponent(scope)}:`; }
 
+/** Discover legacy scopes without moving or deleting their durable entries. */
+export function learningWriteScopes(): string[] {
+  const scopes = new Set<string>();
+  for (let index = 0; index < localStorage.length; index++) {
+    const key = localStorage.key(index);
+    if (!key?.startsWith(PREFIX)) continue;
+    const end = key.indexOf(':', PREFIX.length);
+    if (end < 0) continue;
+    try { scopes.add(decodeURIComponent(key.slice(PREFIX.length, end))); }
+    catch { /* An unrelated malformed key is retained, never sent or deleted. */ }
+  }
+  return [...scopes];
+}
+
+/** An ACK owns only the exact persisted snapshot that was sent. */
+export function acknowledgeLearningWrites<T>(scope: string, entries: OutboxEntry<T>[]): void {
+  for (const entry of entries) {
+    const key = `${prefix(scope)}${entry.id}`;
+    if (localStorage.getItem(key) === JSON.stringify(entry)) localStorage.removeItem(key);
+  }
+}
+
 /** Each item has its own key, so another tab cannot overwrite the queue. */
 export function enqueueLearningWrite<T>(scope: string, value: T, id = browserRandomUUID()): OutboxEntry<T> {
   const latest = readLearningWrites<T>(scope).at(-1)?.createdAt ?? 0;

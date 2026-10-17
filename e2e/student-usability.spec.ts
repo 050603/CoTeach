@@ -1,8 +1,11 @@
+import { browserLearningEventReceipt, createBrowserActionReceipts } from '../scripts/lib/classroom-acceptance-action-receipts.mjs';
 import { expect, test, type BrowserContext, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { SignJWT } from 'jose';
 import { DEFAULT_STAGES, type ClassroomSubmission, type Course, type KnowledgeLectureAttempt } from '../src/lib/session/types';
 import type { CodeArtifact } from '../src/lib/ai-collaboration/code-artifact';
+import type { SubmissionSaveRecord } from '../src/lib/browser/submission-save-outbox';
 
 // Shipped UI with isolated browser fixtures. No business writes reach the service.
 const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || 'http://localhost:3000';
@@ -17,6 +20,14 @@ const at = '2026-10-13T00:00:00.000Z';
 const prompt = '为了比较两处绿地的鸟类数量，下列哪种记录方式更可靠？';
 const explanation = '比较应保持观察时长一致，并保存日期、地点与数量记录，避免仅凭主观印象判断。';
 const options = [{ value: 'A', label: '在相同观察时长下记录日期、地点和鸟类数量' }, { value: 'B', label: '仅凭印象判断哪处鸟更多' }];
+const mainCContent = '#include <stdio.h>\nint helper(void);\nint main(void) { printf("%d\\n", helper()); return 0; }\n';
+const saveAttemptJournals = new WeakMap<BrowserContext, Array<{ at: string; offline: boolean; body: unknown }>>();
+test.afterEach(async ({ context }, info) => {
+  const attempts = saveAttemptJournals.get(context);
+  if (attempts?.length && info.status !== info.expectedStatus) {
+    await info.attach('submission-save-attempts', { body: JSON.stringify(attempts, null, 2), contentType: 'application/json' });
+  }
+});
 const attempt: KnowledgeLectureAttempt = {
   id: 'attempt', sectionId: 'section', quizOutlineId: 'quiz', runtimeSceneId: 'quiz',
   submittedAt: at, score: 0, maxScore: 1, gradingSource: 'server', gradingStatus: 'graded', knowledgePointIds: [],
@@ -33,7 +44,7 @@ async function fixture(context: BrowserContext, mode: 'learning' | 'python' | 'c
   await context.addCookies([{ name: 'openpbl_student', value: token, url: baseURL }]);
   const isCode = mode === 'python' || mode === 'c';
   const code = JSON.stringify({ version: 1, language: mode === 'c' ? 'c' : 'python', activeFileId: 'main', files: [{ id: 'main',
-    path: mode === 'c' ? 'main.c' : 'main.py', content: mode === 'c' ? '#include <stdio.h>\nint helper(void);\nint main(void) { printf("%d\\n", helper()); return 0; }\n' : 'print(1)\n' }] });
+    path: mode === 'c' ? 'main.c' : 'main.py', content: mode === 'c' ? mainCContent : 'print(1)\n' }] });
   const thread = { id: 'thread', attemptId: attempt.id, questionId: 'question',
     messages: [{ id: 'explanation', role: 'assistant', content: explanation, createdAt: at }],
     boardNotes: [{ id: 'note', title: '记录与核验', body: explanation.repeat(5) }], createdAt: at, updatedAt: at };
@@ -65,8 +76,10 @@ async function fixture(context: BrowserContext, mode: 'learning' | 'python' | 'c
   const unexpected: string[] = [];
   const pageErrors: string[] = [];
   const faults = { offline: false };
-  const saves: Array<{ content: string; expectedVersion: number }> = [];
-  const receipts = new Map<string, unknown>();
+  const saveAttempts: Array<{ at: string; offline: boolean; body: unknown }> = [];
+  saveAttemptJournals.set(context, saveAttempts);
+  const saves: Array<{ requestId: string; content: string; expectedVersion: number; submissionVersion: number }> = [];
+  const actionReceipts = createBrowserActionReceipts(courseId, at);
   const runs: Array<{ language: string; artifact: CodeArtifact; stdin: string }> = [];
   context.on('page', page => page.on('pageerror', error => pageErrors.push(error.message)));
   await context.routeWebSocket(/.*/, socket => socket.onMessage(message => {
@@ -90,8 +103,12 @@ async function fixture(context: BrowserContext, mode: 'learning' | 'python' | 'c
     if (path === `/api/courses/${courseId}/public-discussion`) return json({ enabled: false, session: null });
     if (path === `/api/courses/${courseId}/actions`) {
       const body = request.postDataJSON();
+      if (body.action?.type === 'UPSERT_SUBMISSION' && saveAttempts.length < 256) {
+        saveAttempts.push({ at: new Date().toISOString(), offline: faults.offline, body });
+      }
       if (faults.offline) return route.abort('internetdisconnected');
-      if (receipts.has(body.requestId)) return json(receipts.get(body.requestId));
+      const previous = actionReceipts.lookup(body);
+      if (previous) return json(previous.body, previous.status);
       if (body.action?.type === 'UPSERT_SUBMISSION') {
         const submission = body.action.payload.submission as ClassroomSubmission;
         const current = course.submissions?.find(item => item.id === submission.id);
@@ -100,12 +117,11 @@ async function fixture(context: BrowserContext, mode: 'learning' | 'python' | 'c
         const version = (current?.version ?? 0) + 1;
         course.submissions = [...(course.submissions ?? []).filter(item => item.id !== submission.id), { ...submission, version }];
         course.version = (course.version ?? 0) + 1;
-        const ack = { requestId: body.requestId, courseVersion: course.version, submissionVersion: version, updatedAt: at };
-        receipts.set(body.requestId, ack);
-        saves.push({ content: submission.content, expectedVersion });
+        const ack = actionReceipts.remember(body, { courseVersion: course.version, submissionVersion: version, updatedAt: at });
+        saves.push({ requestId: body.requestId, content: submission.content, expectedVersion, submissionVersion: version });
         return json(ack);
       }
-      return json({ requestId: body.requestId, courseVersion: course.version, submissionVersion: 3, updatedAt: at });
+      return json(actionReceipts.remember(body, { courseVersion: course.version, updatedAt: at }));
     }
     if (path === '/api/knowledge-lecture/settings') return json({ settings: {} });
     if (path === '/api/knowledge-lecture') {
@@ -118,13 +134,17 @@ async function fixture(context: BrowserContext, mode: 'learning' | 'python' | 'c
     } });
     if (path === '/api/openmaic/progress') return json({ data: { progress: {} } });
     if (['/api/openmaic/provider-config', '/api/openmaic/server-providers', '/api/server-providers'].includes(path)) return json({ success: true, providers: [], models: [] });
+    if (path === '/api/learning-events' && method === 'POST') {
+      const receipt = browserLearningEventReceipt(request.postData(), Date.now());
+      return json(receipt.body, receipt.status);
+    }
     if (path === '/api/learning-events') return json({ success: true });
     if (path === '/api/ai-collaboration/code/run') {
       runs.push(request.postDataJSON());
       // UI contract only. Real Python/C sandbox execution has separate operational acceptance.
       return json({ status: 'success', phase: 'run', exitCode: 0, stdout: 'C 模拟运行结果：7\n', stderr: '', durationMs: 12, diagnostics: [] });
     }
-    if (path === '/api/ai-collaboration/code' || path === '/api/ai-collaboration/document') return json({ conversationId: 'legacy', messages: [], commentThreads: [], memories: [], starters: [], complete: true });
+    if (path === '/api/ai-collaboration/code' || path === '/api/ai-collaboration/document') return json({ conversationId: 'legacy', messages: [], commentThreads: [], memories: [], starters: [], proactiveReviewEnabled: false });
     if (path === '/api/ai-collaboration/memory') return json({ memories: [] });
     if (path === '/api/ai-collaboration/events') return json({ events: [], success: true });
     unexpected.push(`${method} ${path}`);
@@ -141,7 +161,7 @@ async function fixture(context: BrowserContext, mode: 'learning' | 'python' | 'c
       }
     }, { scope: `${courseId}:${studentId}:make:${isCode ? `code:${mode}` : 'document'}`, content: isCode ? code.replace('print(1)', 'print(2)').replace('return 0;', 'return 1;') : '<p>本机未同步的记录</p>', aiScope: isCode ? `${courseId}:${studentId}:make:${mode}` : null, origin: new URL(baseURL).origin });
   }
-  return { tutorMessages, unexpected, pageErrors, faults, saves, runs };
+  return { tutorMessages, unexpected, pageErrors, faults, saves, saveAttempts, runs };
 }
 
 for (const viewport of [{ width: 1366, height: 512 }, { width: 1024, height: 576 }, { width: 390, height: 844 }]) {
@@ -156,9 +176,14 @@ for (const viewport of [{ width: 1366, height: 512 }, { width: 1024, height: 576
     const graph = page.getByRole('dialog', { name: '课程思维导图', exact: true });
     await expect(graph).toBeVisible();
     const bounds = await graph.boundingBox();
-    expect(bounds!.width).toBeCloseTo(Math.min(960, viewport.width - 24), 0);
-    expect(bounds!.height).toBeLessThanOrEqual(viewport.height - 24);
-    expect(bounds!.y).toBeGreaterThanOrEqual(12);
+    // The expanded map uses the available screen, with 8px mobile / 16px desktop margins.
+    const margin = viewport.width <= 700 ? 8 : 16;
+    expect(bounds!.width).toBeCloseTo(Math.min(1440, viewport.width - 2 * margin), 0);
+    expect(bounds!.height).toBeCloseTo(Math.min(900, viewport.height - 2 * margin), 0);
+    expect(bounds!.x).toBeGreaterThanOrEqual(margin);
+    expect(bounds!.y).toBeGreaterThanOrEqual(margin);
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width - margin);
+    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(viewport.height - margin);
     // These controls must be both on screen and unobscured by the dialog clip.
     for (const title of ['Zoom In', 'Zoom Out', 'Fit View']) {
       const control = graph.getByRole('button', { name: title, exact: true });
@@ -351,15 +376,49 @@ test('student C files survive a failed save and reload, then save and run with m
     return monaco?.editor.getModels().find(model => model.uri.toString().endsWith('/helper.c'))?.getValue();
   }), { timeout: 25_000 }).toBe(helperContent);
   await expect(page.getByText('保存失败', { exact: true }).last()).toBeVisible();
+  const pending: SubmissionSaveRecord[] = await page.evaluate(({ courseId, studentId }) => Object.keys(localStorage)
+    .filter(key => key.startsWith('openpbl:submission-save:v1:'))
+    .map(key => JSON.parse(localStorage.getItem(key)!))
+    .filter(record => record.actorId === studentId && record.action?.payload.courseId === courseId), { courseId, studentId });
+  expect(pending).toHaveLength(1);
+  expect(pending[0].state).toBe('pending');
+  const pendingContent = pending[0].action.payload.submission.content;
+  const pendingArtifact = JSON.parse(pendingContent) as CodeArtifact;
+  const localContent: string = await page.evaluate(scope => Object.keys(localStorage)
+    .filter(key => key.startsWith('openpbl:document-draft:v1:'))
+    .map(key => JSON.parse(localStorage.getItem(key)!))
+    .filter(draft => draft.scope === scope).sort((left, right) => right.updatedAt - left.updatedAt)[0]?.content,
+  `${courseId}:${studentId}:make:code:c`);
+  expect(localContent).toEqual(expect.any(String));
+  const expectedArtifact = JSON.parse(localContent) as CodeArtifact;
+  expect(expectedArtifact).toEqual({ version: 1, language: 'c', activeFileId: expectedArtifact.files[1]?.id,
+    files: [{ id: 'main', path: 'main.c', content: mainCContent }, { id: expect.any(String), path: 'helper.c', content: helperContent }] });
+  // A slow editor can send the newly created empty file before typing. That
+  // unknown request must get its own original ACK before saving the newer edit.
+  const expectedWrites = isDeepStrictEqual(pendingArtifact, expectedArtifact) ? 1 : 2;
   audit.faults.offline = false;
   await page.getByRole('button', { name: '保存', exact: true }).click();
   await expect(page.getByText('已保存', { exact: true })).toBeVisible();
-  await expect.poll(() => audit.saves.length).toBe(1);
-  const saved = JSON.parse(audit.saves[0].content) as CodeArtifact;
+  await expect.poll(() => audit.saves.length).toBe(expectedWrites);
+  expect(audit.saves[0].requestId).toBe(pending[0].requestId);
+  expect(audit.saves[0].content).toBe(pendingContent);
   expect(audit.saves[0].expectedVersion).toBe(2);
-  expect(saved.language).toBe('c');
-  expect(saved.files.map(file => file.path)).toEqual(['main.c', 'helper.c']);
-  expect(saved.files[1].content).toBe(helperContent);
+  expect(new Set(audit.saves.map(save => save.requestId)).size).toBe(expectedWrites);
+  expect(new Set(audit.saves.map(save => save.content)).size).toBe(expectedWrites);
+  for (const [index, save] of audit.saves.entries()) {
+    expect(save.expectedVersion).toBe(2 + index);
+    expect(save.submissionVersion).toBe(3 + index);
+  }
+  const originalAttempts = audit.saveAttempts.map(attempt => attempt.body as { requestId: string; action: unknown })
+    .filter(body => body.requestId === pending[0].requestId);
+  expect(originalAttempts.length).toBeGreaterThan(1);
+  for (const body of originalAttempts) expect(body.action).toEqual(pending[0].action);
+  const saved = JSON.parse(audit.saves.at(-1)!.content) as CodeArtifact;
+  expect(saved).toEqual(expectedArtifact);
+  await expect.poll(() => page.evaluate(({ courseId, studentId }) => Object.keys(localStorage)
+    .filter(key => key.startsWith('openpbl:submission-save:v1:'))
+    .map(key => JSON.parse(localStorage.getItem(key)!))
+    .filter(record => record.actorId === studentId && record.action?.payload.courseId === courseId).length, { courseId, studentId })).toBe(0);
 
   await page.getByRole('button', { name: '标准输入', exact: true }).click();
   await page.getByPlaceholder('需要 input() 或 scanf() 时，在这里预先输入；每行会按顺序提供给程序。').fill('7\n');
@@ -368,6 +427,7 @@ test('student C files survive a failed save and reload, then save and run with m
   await expect(page.getByText('C 模拟运行结果：7', { exact: true })).toBeVisible();
   expect(audit.runs).toHaveLength(1);
   expect(audit.runs[0]).toMatchObject({ language: 'c', artifact: saved, stdin: '7\n' });
+  expect(audit.saves).toHaveLength(expectedWrites);
   await page.screenshot({ path: info.outputPath('student-c-recovered-run.png') });
   expect(audit.pageErrors).toEqual([]);
   expect(audit.unexpected).toEqual([]);

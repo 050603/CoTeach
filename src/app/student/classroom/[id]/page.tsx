@@ -29,12 +29,14 @@ export default function StudentClassroomPage() {
   const course = useCourse(params?.id);
   useRealtimeSync(params?.id);
   const hydrated = useHydrated();
-  const { user, studentName, joinedCourseId } = useSession();
+  const { user, studentName, joinedCourseId, readPendingSubmissionSaves } = useSession();
   useCoursePresence({
     courseId: course?.id,
     role: "student",
     enabled: course?.status === "teaching" && course.id === joinedCourseId,
     heartbeat: true,
+    readSnapshot: false,
+    readPendingSaves: readPendingSubmissionSaves,
   });
   const [optionalProjectionOpen, setOptionalProjectionOpen] = useState(false);
   const activeStageKey = course?.stages[course.currentStageIndex]?.key;

@@ -3,15 +3,18 @@
 // source into distinct module IDs for instrumentation and request handlers.
 
 import { PrismaClient } from "@prisma/client";
+import { resolveCourseReadWorkerConfig } from "@/lib/courses/course-read-worker-config";
 
 declare global {
   var __openPblPrisma: PrismaClient | undefined;
   var __openPblProviderPrisma: PrismaClient | undefined;
 }
 
+const primaryDatabaseUrl = resolveCourseReadWorkerConfig().primaryDatabaseUrl;
 export const prisma: PrismaClient =
   globalThis.__openPblPrisma ??
   new PrismaClient({
+    ...(primaryDatabaseUrl ? { datasourceUrl: primaryDatabaseUrl } : {}),
     log:
       process.env.NODE_ENV === "development"
         ? ["warn", "error"]

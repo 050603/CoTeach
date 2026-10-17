@@ -44,25 +44,4 @@ export async function requestCodeAi(scope: string, channel: CodeAiRequestChannel
   return { response, pending };
 }
 
-/** Background duplicates join the original receipt; HTTP 202 is not a completed review. */
-export async function requestBackgroundCodeAi(body: Record<string, unknown>, signal: AbortSignal) {
-  let response = await boundedFetch("/api/ai-collaboration/code", {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal,
-  }, COLLABORATION_BROWSER_TIMEOUT_MS);
-  const deadline = Date.now() + COLLABORATION_BROWSER_TIMEOUT_MS;
-  while (response.status === 202 && Date.now() < deadline) {
-    const payload = await response.json() as { requestId?: string };
-    if (!payload.requestId) throw new Error("AI 后台检查尚未取得请求回执。");
-    await new Promise<void>((resolve, reject) => {
-      const abort = () => { clearTimeout(timer); signal.removeEventListener("abort", abort); reject(signal.reason); };
-      const timer = setTimeout(() => { signal.removeEventListener("abort", abort); resolve(); }, 1_500);
-      signal.addEventListener("abort", abort, { once: true });
-      if (signal.aborted) abort();
-    });
-    const query = new URLSearchParams({ courseId: String(body.courseId), studentId: String(body.studentId),
-      stageKey: String(body.stageKey), language: String(body.language), requestId: payload.requestId });
-    response = await boundedFetch(`/api/ai-collaboration/code?${query}`, { cache: "no-store", signal });
-  }
-  if (response.status === 202) throw new Error("AI 后台检查仍在处理中，稍后自动恢复。");
-  return response;
-}
+export { requestBackgroundCodeAi, readPendingBackgroundCodeAi, codeBackgroundScope } from './code-background-request';

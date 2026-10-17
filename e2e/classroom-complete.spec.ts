@@ -1,3 +1,4 @@
+import { browserLearningEventReceipt } from '../scripts/lib/classroom-acceptance-action-receipts.mjs';
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { SignJWT } from 'jose';
@@ -58,7 +59,7 @@ async function openReview(page: Page, baseURL: string, mode: 'graded' | 'pending
   await page.route('**/api/**', async route => {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
-    const json = (body: unknown) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(body) });
+    const json = (body: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (pathname === '/api/auth/me') return json({ user: { id: studentId, role: 'student', displayName: '学习回顾验收' } });
     if (pathname === '/api/courses') return json({ courses: [course], hydrated: true, user: { role: 'student', name: '学习回顾验收' }, studentId, joinedCourseId: courseId });
     if (pathname === `/api/courses/${courseId}/state`) return json({ course, eventCursor: '0' });
@@ -70,6 +71,10 @@ async function openReview(page: Page, baseURL: string, mode: 'graded' | 'pending
     if (pathname === '/api/openmaic/progress') return json({ data: { progress: {} } });
     if (pathname === '/api/knowledge-lecture/settings') return json({ settings: {} });
     if (pathname.endsWith('/lecture-chat')) return json({ thread: { id: 'review-thread', messages: [] }, requests: [], writable: true });
+    if (pathname === '/api/learning-events' && request.method() === 'POST') {
+      const receipt = browserLearningEventReceipt(request.postData(), Date.now());
+      return json(receipt.body, receipt.status);
+    }
     if (pathname.includes('learning-events') || pathname.includes('learning-analytics')) return json({ success: true });
     if (/provider|server-providers/.test(pathname)) return json({ providers: [], models: [], success: true });
     if (pathname.endsWith('/actions')) return json({ success: true, courseVersion: 1 });

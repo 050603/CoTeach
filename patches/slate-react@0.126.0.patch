@@ -1,0 +1,356 @@
+diff --git a/dist/index.es.js b/dist/index.es.js
+index 193ea6f4991a60c0fc996579d8d4a52e627725cf..975a01bbaa9a2fe70346452515b738da899d25ef 100644
+--- a/dist/index.es.js
++++ b/dist/index.es.js
+@@ -2553,6 +2553,10 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+   // Keep track of some state for the event handler logic.
+   var state = useMemo(() => ({
+     isDraggingInternally: false,
++      // Backport https://github.com/ianstormtaylor/slate/pull/6179 (f851cbc).
++      pendingSelection: null,
++      // Desktop native caret guard; expanded pointer selection remains owned by Slate/Plate.
++      nativeSelection: null,
+     isUpdatingSelection: false,
+     latestElement: null,
+     hasMarkPlaceholder: false
+@@ -2576,6 +2580,23 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+    * it needs to be initialized.
+    */
+   var androidInputManagerRef = useRef();
++  var syncNativeInteraction = useCallback(() => {
++    var pending = state.nativeSelection;
++    if (!pending) return;
++    if (pending.basedOn !== editor.selection) { state.nativeSelection = null; return; }
++    var manager = androidInputManagerRef.current;
++    if (ReactEditor.isComposing(editor) || IS_NODE_MAP_DIRTY.get(editor) || state.isDraggingInternally || (manager && (manager.hasPendingChanges() || manager.isFlushing()))) return;
++    var root = ReactEditor.findDocumentOrShadowRoot(editor);
++    if (root.activeElement !== ReactEditor.toDOMNode(editor, editor)) return;
++    var dom = getSelection(root);
++    if (!dom || !ReactEditor.hasEditableTarget(editor, dom.anchorNode) || !ReactEditor.hasTarget(editor, dom.focusNode)) return;
++    var range = ReactEditor.toSlateRange(editor, dom, { exactMatch: false, suppressThrow: true });
++    if (range) {
++      state.pendingSelection = null;
++      state.nativeSelection = null;
++      Transforms.select(editor, range);
++    }
++  }, [editor, state]);
+   // Listen on the native `selectionchange` event to be able to update any time
+   // the selection changes. This is required because React's `onSelect` is leaky
+   // and non-standard so it doesn't fire until after a selection has been
+@@ -2586,6 +2607,7 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+       onDOMSelectionChange();
+       return;
+     }
++    state.pendingSelection = null;
+     var el = ReactEditor.toDOMNode(editor, editor);
+     var root = el.getRootNode();
+     if (!processing.current && IS_WEBKIT && root instanceof ShadowRoot) {
+@@ -2630,6 +2652,8 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+         if (range) {
+           if (!ReactEditor.isComposing(editor) && !(androidInputManager !== null && androidInputManager !== void 0 && androidInputManager.hasPendingChanges()) && !(androidInputManager !== null && androidInputManager !== void 0 && androidInputManager.isFlushing())) {
+             Transforms.select(editor, range);
++            if (state.nativeSelection?.kind === 'pointer' && Range.isCollapsed(range)) state.nativeSelection.basedOn = editor.selection;
++            else state.nativeSelection = null;
+           } else {
+             androidInputManager === null || androidInputManager === void 0 || androidInputManager.handleUserSelect(range);
+           }
+@@ -2728,6 +2752,14 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+         });
+         return;
+       }
++      if (!forceChange && !readOnly && state.nativeSelection && state.nativeSelection.basedOn === selection) return;
++      state.nativeSelection = null;
++      var pending = state.pendingSelection;
++      state.pendingSelection = null;
++      if (pending && !forceChange && pending.basedOn === selection && !(selection && Range.equals(pending.range, selection))) {
++        Transforms.select(editor, pending.range);
++        return;
++      }
+       // Otherwise the DOM selection is out of sync, so update it.
+       state.isUpdatingSelection = true;
+       var newDomRange = null;
+@@ -3089,6 +3121,14 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+     // <textarea> elements are appended to the DOM, causing
+     // `editor.selection` to be overwritten in some circumstances.
+     // (2025/01/16) https://issues.chromium.org/issues/389368412
++    var readUnsyncedSelection = function () {
++      var androidInputManager = androidInputManagerRef.current;
++      if (state.isUpdatingSelection || state.isDraggingInternally || ReactEditor.isComposing(editor) || (androidInputManager && (androidInputManager.hasPendingChanges() || androidInputManager.isFlushing())) || IS_NODE_MAP_DIRTY.get(editor)) return null;
++      var domSelection = getSelection(ReactEditor.findDocumentOrShadowRoot(editor));
++      if (!domSelection || !(ReactEditor.hasEditableTarget(editor, domSelection.anchorNode) || ReactEditor.isTargetInsideNonReadonlyVoid(editor, domSelection.anchorNode)) || !ReactEditor.hasTarget(editor, domSelection.focusNode)) return null;
++      var range = ReactEditor.toSlateRange(editor, domSelection, {exactMatch: false, suppressThrow: true});
++      return range ? {range: range, basedOn: editor.selection} : null;
++    };
+     var onSelectionChange = _ref => {
+       var {
+         target
+@@ -3098,6 +3138,7 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+       if (targetTagName === 'INPUT' || targetTagName === 'TEXTAREA') {
+         return;
+       }
++      state.pendingSelection = readUnsyncedSelection();
+       scheduleOnDOMSelectionChange();
+     };
+     // Attach a native DOM event handler for `selectionchange`, because React's
+@@ -3106,6 +3147,15 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+     // want to fire for any change to the selection inside the editor.
+     // (2019/11/04) https://github.com/facebook/react/issues/5785
+     window.document.addEventListener('selectionchange', onSelectionChange);
++    var cancelNativeSelection = () => { state.nativeSelection = null; };
++    var releaseOutsideNativeSelection = event => {
++      var pending = state.nativeSelection;
++      var element = EDITOR_TO_ELEMENT.get(editor);
++      if (pending?.kind === 'pointer' && pending.pointerId === event.pointerId && (event.type === 'pointercancel' || !element || !event.composedPath().includes(element))) state.nativeSelection = null;
++    };
++    window.addEventListener('blur', cancelNativeSelection);
++    window.document.addEventListener('pointerup', releaseOutsideNativeSelection, true);
++    window.document.addEventListener('pointercancel', releaseOutsideNativeSelection, true);
+     // Listen for dragend and drop globally. In Firefox, if a drop handler
+     // initiates an operation that causes the originally dragged element to
+     // unmount, that element will not emit a dragend event. (2024/06/21)
+@@ -3116,10 +3166,13 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+     window.document.addEventListener('drop', stoppedDragging);
+     return () => {
+       window.document.removeEventListener('selectionchange', onSelectionChange);
++      window.removeEventListener('blur', cancelNativeSelection);
++      window.document.removeEventListener('pointerup', releaseOutsideNativeSelection, true);
++      window.document.removeEventListener('pointercancel', releaseOutsideNativeSelection, true);
+       window.document.removeEventListener('dragend', stoppedDragging);
+       window.document.removeEventListener('drop', stoppedDragging);
+     };
+-  }, [scheduleOnDOMSelectionChange, state]);
++  }, [editor, scheduleOnDOMSelectionChange, state]);
+   var decorations = decorate([editor, []]);
+   var decorateContext = useDecorateContext(decorate);
+   var showPlaceholder = placeholder && editor.children.length === 1 && Array.from(Node.texts(editor)).length === 1 && Node.string(editor) === '' && !isComposing;
+@@ -3272,7 +3325,31 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+         handleNativeHistoryEvents(editor, event.nativeEvent);
+       }
+     }, [attributes.onInput, editor]),
++    onKeyUp: useCallback(event => {
++      if (isEventHandled(event, attributes.onKeyUp)) { state.nativeSelection = null; return; }
++      if (!readOnly && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && state.nativeSelection?.kind === 'key' && state.nativeSelection.key === event.key) syncNativeInteraction();
++    }, [readOnly, state, attributes.onKeyUp, syncNativeInteraction]),
++    onPointerDown: useCallback(event => {
++      var dom = getSelection(ReactEditor.findDocumentOrShadowRoot(editor));
++      if (!readOnly && !IS_ANDROID && !ReactEditor.isComposing(editor) && (!editor.selection || Range.isCollapsed(editor.selection)) && dom?.isCollapsed && ReactEditor.hasEditableTarget(editor, event.target)) {
++        state.nativeSelection = { kind: 'pointer', pointerId: event.pointerId, basedOn: editor.selection };
++      }
++      if (isEventHandled(event, attributes.onPointerDown)) state.nativeSelection = null;
++    }, [editor, readOnly, state, attributes.onPointerDown]),
++    onPointerUp: useCallback(event => {
++      if (isEventHandled(event, attributes.onPointerUp)) { state.nativeSelection = null; return; }
++      if (!readOnly && state.nativeSelection?.kind === 'pointer' && state.nativeSelection.pointerId === event.pointerId) {
++        var dom = getSelection(ReactEditor.findDocumentOrShadowRoot(editor));
++        if (!dom?.isCollapsed) { state.nativeSelection = null; return; }
++        syncNativeInteraction();
++      }
++    }, [editor, readOnly, state, attributes.onPointerUp, syncNativeInteraction]),
++    onPointerCancel: useCallback(event => {
++      state.nativeSelection = null;
++      isEventHandled(event, attributes.onPointerCancel);
++    }, [state, attributes.onPointerCancel]),
+     onBlur: useCallback(event => {
++      state.nativeSelection = null;
+       if (readOnly || state.isUpdatingSelection || !ReactEditor.hasSelectableTarget(editor, event.target) || isEventHandled(event, attributes.onBlur)) {
+         return;
+       }
+@@ -3539,9 +3616,13 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+           IS_COMPOSING.set(editor, false);
+           setIsComposing(false);
+         }
++        if (nativeEvent.key === 'Escape') state.nativeSelection = null;
+         if (isEventHandled(event, attributes.onKeyDown) || ReactEditor.isComposing(editor)) {
+           return;
+         }
++        if (!IS_ANDROID && !nativeEvent.isComposing && nativeEvent.keyCode !== 229 && /^(ArrowLeft|ArrowRight|ArrowUp|ArrowDown|Home|End|PageUp|PageDown)$/.test(nativeEvent.key)) {
++          state.nativeSelection = { kind: 'key', key: nativeEvent.key, basedOn: editor.selection };
++        }
+         var {
+           selection
+         } = editor;
+@@ -4113,4 +4194,4 @@ var withReact = function withReact(editor) {
+ };
+ 
+ export { DefaultElement, DefaultLeaf, DefaultPlaceholder, DefaultText, Editable, ReactEditor, Slate, defaultScrollSelectionIntoView, useComposing, useEditor, useElement, useElementIf, useFocused, useReadOnly, useSelected, useSlate, useSlateSelection, useSlateSelector, useSlateStatic, useSlateWithV, withReact };
+-//# sourceMappingURL=index.es.js.map
++
+diff --git a/dist/index.js b/dist/index.js
+index aa31a1a118a786fb141a20607e14deec55b4feb6..9028aeac0ebdacdc44ff5b317efe2afb72d3b876 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -3014,6 +3014,10 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+   var state = React.useMemo(function () {
+     return {
+       isDraggingInternally: false,
++      // Backport https://github.com/ianstormtaylor/slate/pull/6179 (f851cbc).
++      pendingSelection: null,
++      // Desktop native caret guard; expanded pointer selection remains owned by Slate/Plate.
++      nativeSelection: null,
+       isUpdatingSelection: false,
+       latestElement: null,
+       hasMarkPlaceholder: false
+@@ -3038,6 +3042,23 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+    * it needs to be initialized.
+    */
+   var androidInputManagerRef = React.useRef();
++  var syncNativeInteraction = React.useCallback(() => {
++    var pending = state.nativeSelection;
++    if (!pending) return;
++    if (pending.basedOn !== editor.selection) { state.nativeSelection = null; return; }
++    var manager = androidInputManagerRef.current;
++    if (ReactEditor.isComposing(editor) || slateDom.IS_NODE_MAP_DIRTY.get(editor) || state.isDraggingInternally || (manager && (manager.hasPendingChanges() || manager.isFlushing()))) return;
++    var root = ReactEditor.findDocumentOrShadowRoot(editor);
++    if (root.activeElement !== ReactEditor.toDOMNode(editor, editor)) return;
++    var dom = slateDom.getSelection(root);
++    if (!dom || !ReactEditor.hasEditableTarget(editor, dom.anchorNode) || !ReactEditor.hasTarget(editor, dom.focusNode)) return;
++    var range = ReactEditor.toSlateRange(editor, dom, { exactMatch: false, suppressThrow: true });
++    if (range) {
++      state.pendingSelection = null;
++      state.nativeSelection = null;
++      slate.Transforms.select(editor, range);
++    }
++  }, [editor, state]);
+   // Listen on the native `selectionchange` event to be able to update any time
+   // the selection changes. This is required because React's `onSelect` is leaky
+   // and non-standard so it doesn't fire until after a selection has been
+@@ -3049,6 +3070,7 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+         onDOMSelectionChange();
+         return;
+       }
++      state.pendingSelection = null;
+       var el = ReactEditor.toDOMNode(editor, editor);
+       var root = el.getRootNode();
+       if (!processing.current && slateDom.IS_WEBKIT && root instanceof ShadowRoot) {
+@@ -3089,7 +3111,9 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+           if (range) {
+             if (!ReactEditor.isComposing(editor) && !(androidInputManager !== null && androidInputManager !== void 0 && androidInputManager.hasPendingChanges()) && !(androidInputManager !== null && androidInputManager !== void 0 && androidInputManager.isFlushing())) {
+               slate.Transforms.select(editor, range);
+-            } else {
++            if (state.nativeSelection?.kind === 'pointer' && slate.Range.isCollapsed(range)) state.nativeSelection.basedOn = editor.selection;
++            else state.nativeSelection = null;
++          } else {
+               androidInputManager === null || androidInputManager === void 0 || androidInputManager.handleUserSelect(range);
+             }
+           }
+@@ -3188,6 +3212,14 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+         });
+         return;
+       }
++      if (!forceChange && !readOnly && state.nativeSelection && state.nativeSelection.basedOn === selection) return;
++      state.nativeSelection = null;
++      var pending = state.pendingSelection;
++      state.pendingSelection = null;
++      if (pending && !forceChange && pending.basedOn === selection && !(selection && slate.Range.equals(pending.range, selection))) {
++        slate.Transforms.select(editor, pending.range);
++        return;
++      }
+       // Otherwise the DOM selection is out of sync, so update it.
+       state.isUpdatingSelection = true;
+       var newDomRange = null;
+@@ -3552,6 +3584,14 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+     // <textarea> elements are appended to the DOM, causing
+     // `editor.selection` to be overwritten in some circumstances.
+     // (2025/01/16) https://issues.chromium.org/issues/389368412
++    var readUnsyncedSelection = function () {
++      var androidInputManager = androidInputManagerRef.current;
++      if (state.isUpdatingSelection || state.isDraggingInternally || ReactEditor.isComposing(editor) || (androidInputManager && (androidInputManager.hasPendingChanges() || androidInputManager.isFlushing())) || slateDom.IS_NODE_MAP_DIRTY.get(editor)) return null;
++      var domSelection = slateDom.getSelection(ReactEditor.findDocumentOrShadowRoot(editor));
++      if (!domSelection || !(ReactEditor.hasEditableTarget(editor, domSelection.anchorNode) || ReactEditor.isTargetInsideNonReadonlyVoid(editor, domSelection.anchorNode)) || !ReactEditor.hasTarget(editor, domSelection.focusNode)) return null;
++      var range = ReactEditor.toSlateRange(editor, domSelection, {exactMatch: false, suppressThrow: true});
++      return range ? {range: range, basedOn: editor.selection} : null;
++    };
+     var onSelectionChange = function onSelectionChange(_ref) {
+       var target = _ref.target;
+       var targetElement = target instanceof HTMLElement ? target : null;
+@@ -3559,6 +3599,7 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+       if (targetTagName === 'INPUT' || targetTagName === 'TEXTAREA') {
+         return;
+       }
++      state.pendingSelection = readUnsyncedSelection();
+       scheduleOnDOMSelectionChange();
+     };
+     // Attach a native DOM event handler for `selectionchange`, because React's
+@@ -3567,6 +3608,15 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+     // want to fire for any change to the selection inside the editor.
+     // (2019/11/04) https://github.com/facebook/react/issues/5785
+     window.document.addEventListener('selectionchange', onSelectionChange);
++    var cancelNativeSelection = () => { state.nativeSelection = null; };
++    var releaseOutsideNativeSelection = event => {
++      var pending = state.nativeSelection;
++      var element = slateDom.EDITOR_TO_ELEMENT.get(editor);
++      if (pending?.kind === 'pointer' && pending.pointerId === event.pointerId && (event.type === 'pointercancel' || !element || !event.composedPath().includes(element))) state.nativeSelection = null;
++    };
++    window.addEventListener('blur', cancelNativeSelection);
++    window.document.addEventListener('pointerup', releaseOutsideNativeSelection, true);
++    window.document.addEventListener('pointercancel', releaseOutsideNativeSelection, true);
+     // Listen for dragend and drop globally. In Firefox, if a drop handler
+     // initiates an operation that causes the originally dragged element to
+     // unmount, that element will not emit a dragend event. (2024/06/21)
+@@ -3577,10 +3627,13 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+     window.document.addEventListener('drop', stoppedDragging);
+     return function () {
+       window.document.removeEventListener('selectionchange', onSelectionChange);
++      window.removeEventListener('blur', cancelNativeSelection);
++      window.document.removeEventListener('pointerup', releaseOutsideNativeSelection, true);
++      window.document.removeEventListener('pointercancel', releaseOutsideNativeSelection, true);
+       window.document.removeEventListener('dragend', stoppedDragging);
+       window.document.removeEventListener('drop', stoppedDragging);
+     };
+-  }, [scheduleOnDOMSelectionChange, state]);
++  }, [editor, scheduleOnDOMSelectionChange, state]);
+   var decorations = decorate([editor, []]);
+   var decorateContext = useDecorateContext(decorate);
+   var showPlaceholder = placeholder && editor.children.length === 1 && Array.from(slate.Node.texts(editor)).length === 1 && slate.Node.string(editor) === '' && !isComposing;
+@@ -3727,7 +3780,31 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+         handleNativeHistoryEvents(editor, event.nativeEvent);
+       }
+     }, [attributes.onInput, editor]),
++    onKeyUp: React.useCallback(function (event) {
++      if (isEventHandled(event, attributes.onKeyUp)) { state.nativeSelection = null; return; }
++      if (!readOnly && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && state.nativeSelection?.kind === 'key' && state.nativeSelection.key === event.key) syncNativeInteraction();
++    }, [readOnly, state, attributes.onKeyUp, syncNativeInteraction]),
++    onPointerDown: React.useCallback(function (event) {
++      var dom = slateDom.getSelection(ReactEditor.findDocumentOrShadowRoot(editor));
++      if (!readOnly && !slateDom.IS_ANDROID && !ReactEditor.isComposing(editor) && (!editor.selection || slate.Range.isCollapsed(editor.selection)) && dom?.isCollapsed && ReactEditor.hasEditableTarget(editor, event.target)) {
++        state.nativeSelection = { kind: 'pointer', pointerId: event.pointerId, basedOn: editor.selection };
++      }
++      if (isEventHandled(event, attributes.onPointerDown)) state.nativeSelection = null;
++    }, [editor, readOnly, state, attributes.onPointerDown]),
++    onPointerUp: React.useCallback(function (event) {
++      if (isEventHandled(event, attributes.onPointerUp)) { state.nativeSelection = null; return; }
++      if (!readOnly && state.nativeSelection?.kind === 'pointer' && state.nativeSelection.pointerId === event.pointerId) {
++        var dom = slateDom.getSelection(ReactEditor.findDocumentOrShadowRoot(editor));
++        if (!dom?.isCollapsed) { state.nativeSelection = null; return; }
++        syncNativeInteraction();
++      }
++    }, [editor, readOnly, state, attributes.onPointerUp, syncNativeInteraction]),
++    onPointerCancel: React.useCallback(function (event) {
++      state.nativeSelection = null;
++      isEventHandled(event, attributes.onPointerCancel);
++    }, [state, attributes.onPointerCancel]),
+     onBlur: React.useCallback(function (event) {
++      state.nativeSelection = null;
+       if (readOnly || state.isUpdatingSelection || !ReactEditor.hasSelectableTarget(editor, event.target) || isEventHandled(event, attributes.onBlur)) {
+         return;
+       }
+@@ -3988,9 +4065,13 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+           slateDom.IS_COMPOSING.set(editor, false);
+           setIsComposing(false);
+         }
++        if (nativeEvent.key === 'Escape') state.nativeSelection = null;
+         if (isEventHandled(event, attributes.onKeyDown) || ReactEditor.isComposing(editor)) {
+           return;
+         }
++        if (!slateDom.IS_ANDROID && !nativeEvent.isComposing && nativeEvent.keyCode !== 229 && /^(ArrowLeft|ArrowRight|ArrowUp|ArrowDown|Home|End|PageUp|PageDown)$/.test(nativeEvent.key)) {
++          state.nativeSelection = { kind: 'key', key: nativeEvent.key, basedOn: editor.selection };
++        }
+         var selection = editor.selection;
+         var element = editor.children[selection !== null ? selection.focus.path[0] : 0];
+         var isRTL = getDirection(slate.Node.string(element)) === 'rtl';
+@@ -4599,4 +4680,4 @@ exports.useSlateSelector = useSlateSelector;
+ exports.useSlateStatic = useSlateStatic;
+ exports.useSlateWithV = useSlateWithV;
+ exports.withReact = withReact;
+-//# sourceMappingURL=index.js.map
++

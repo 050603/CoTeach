@@ -40,6 +40,8 @@ vi.mock('@openmaic/lib/server/classroom-storage', () => ({
 import { GET, POST } from './route';
 import { loadAiProgressContext } from '@/lib/courses/ai-progress-context';
 import { canAccessLegacyCourse } from '@/lib/platform/access';
+import { PlatformError } from '@/lib/platform/repository';
+import { timeProgress } from '@/lib/observability/progress-request-timing';
 
 function request(body: Record<string, unknown>) {
   return new NextRequest('http://localhost/api/openmaic/progress', {
@@ -76,6 +78,7 @@ describe('progress route integrity', () => {
     auth.requireSameOrigin.mockReturnValue(null);
     auth.scope.mockReset(); auth.scope.mockResolvedValue({ accessible: true });
     vi.mocked(canAccessLegacyCourse).mockReset(); vi.mocked(canAccessLegacyCourse).mockResolvedValue(true);
+    auth.authenticateRequest.mockReset();
     auth.authenticateRequest.mockResolvedValue({
       claims: {
         sub: 'student-1',
@@ -91,12 +94,14 @@ describe('progress route integrity', () => {
   it('rejects another student before querying progress data', async () => {
     const response = await GET(new NextRequest('http://localhost/api/openmaic/progress?courseId=course-1&studentId=other'));
     expect(response.status).toBe(403);
+    expect(response.headers.get('Server-Timing')).toMatch(/(?:^|, )handler;dur=\d+\.\d{2}$/);
     expect(loadAiProgressContext).not.toHaveBeenCalled();
   });
 
   it('reads only the authenticated learner progress context', async () => {
     const response = await GET(new NextRequest('http://localhost/api/openmaic/progress?courseId=course-1&studentId=student-1'));
     expect(response.status).toBe(200);
+    expect(response.headers.get('Server-Timing')).toMatch(/(?:^|, )handler;dur=\d+\.\d{2}$/);
     expect(loadAiProgressContext).toHaveBeenCalledWith('course-1', 'student-1');
     expect(Object.keys((await response.json()).data.progress)).toEqual(['student-1']);
     expect(auth.scope).toHaveBeenCalledWith(expect.anything(), 'course-1', 'student-1');
@@ -140,6 +145,7 @@ describe('progress route integrity', () => {
     }));
 
     expect(response.status).toBe(200);
+    expect(response.headers.get('Server-Timing')).toMatch(/(?:^|, )handler;dur=\d+\.\d{2}$/);
     const body = await response.json();
     expect(body.data.progress).toMatchObject({
       currentSceneIndex: 1,
@@ -235,6 +241,174 @@ describe('progress route integrity', () => {
     }));
 
     expect(response.status).toBe(403);
+    expect(response.headers.get('Server-Timing')).toMatch(/(?:^|, )handler;dur=\d+\.\d{2}$/);
     expect(courseStore.persistStudentAiProgress).not.toHaveBeenCalled();
   });
+
+  it('preserves the actual authentication rejection and records no later business phase', async () => {
+    const original = Response.json({ code: 'UNAUTHORIZED', marker: 'original-body' }, { status: 401, headers: { 'Cache-Control': 'no-store' } });
+    auth.authenticateRequest.mockResolvedValueOnce({ response: original });
+    const response = await GET(new NextRequest('http://localhost/api/openmaic/progress?courseId=course-1&studentId=student-1'));
+    expect(response).toBe(original);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ code: 'UNAUTHORIZED', marker: 'original-body' });
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(response.headers.get('Server-Timing')).toContain('progress-auth;dur=');
+    expect(response.headers.get('Server-Timing')).not.toContain('progress-context;');
+    expect(loadAiProgressContext).not.toHaveBeenCalled();
+  });
+
+  it('adds fixed diagnostic spans to a real successful save without changing its payload', async () => {
+    const response = await POST(request({ courseId: 'course-1', studentId: 'student-1', classroomId: 'classroom-1',
+      currentSceneIndex: 1, totalScenes: 2, completedScenes: ['s2'], requestId: 'private-request-id' }));
+    expect(response.status).toBe(200);
+    expect((await response.json()).data.progress).toMatchObject({ studentId: 'student-1', completedScenes: ['s1', 's2'], totalScenes: 2 });
+    const timing = response.headers.get('Server-Timing')!;
+    expect(timing).toContain('progress-context;dur=');
+    expect(timing).toContain('progress-classroom;dur=');
+    expect(timing).toContain('progress-normalize;dur=');
+    expect(timing.match(/progress-auth;dur=/g)).toHaveLength(3);
+    expect(timing).not.toContain('student-1'); expect(timing).not.toContain('private-request-id');
+    expect(courseStore.persistStudentAiProgress).toHaveBeenCalledOnce();
+  });
+
+  it('coalesces an exact retry after caller abort while preserving independent response timings', async () => {
+    const body = { courseId: 'course-1', studentId: 'student-1', classroomId: 'classroom-1',
+      requestId: 'pending-abort-retry', currentSceneIndex: 0, totalScenes: 2, completedScenes: [] };
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    courseStore.persistStudentAiProgress.mockImplementation(async (_course, _student, progress) => {
+      await timeProgress('progress-transaction', () => pending);
+      return progress;
+    });
+    const controller = new AbortController();
+    const firstRequest = new NextRequest(request(body), { signal: controller.signal });
+    const original = POST(firstRequest);
+    await vi.waitFor(() => expect(courseStore.persistStudentAiProgress).toHaveBeenCalledOnce());
+    controller.abort();
+    courseStore.course!.aiLearningProgress = { 'student-1': { classroomId: 'classroom-1', completedScenes: ['s1', 's2'], completionModelVersion: 2 } };
+    const replay = POST(request(body));
+    await vi.waitFor(() => expect(loadAiProgressContext).toHaveBeenCalledTimes(2));
+    for (let index = 0; index < 20; index++) await Promise.resolve();
+    const callsWhilePending = courseStore.persistStudentAiProgress.mock.calls.length;
+    release();
+    const [first, second] = await Promise.all([original, replay]);
+    expect(callsWhilePending).toBe(1);
+    expect(first).not.toBe(second);
+    expect(first.status).toBe(200); expect(second.status).toBe(200);
+    const firstBody = await first.json();
+    expect(firstBody.data.progress.completedScenes).toEqual(['s1']);
+    expect(await second.json()).toEqual(firstBody);
+    expect(first.headers.get('Server-Timing')).toContain('progress-transaction;');
+    expect(second.headers.get('Server-Timing')).not.toContain('progress-transaction;');
+  });
+
+  it('keeps changed bodies separate so the existing DB collision guard rejects them', async () => {
+    const body = { courseId: 'course-1', studentId: 'student-1', classroomId: 'classroom-1',
+      requestId: 'collision', currentSceneIndex: 0, totalScenes: 2, completedScenes: ['s1'] };
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    courseStore.persistStudentAiProgress.mockImplementationOnce(async (_c, _s, progress) => { await pending; return progress; })
+      .mockRejectedValueOnce(new PlatformError('IDEMPOTENCY_CONFLICT', 'Changed request body', 409));
+    const original = POST(request(body));
+    await vi.waitFor(() => expect(courseStore.persistStudentAiProgress).toHaveBeenCalledOnce());
+    const changed = await POST(request({ ...body, completedScenes: ['s2'] }));
+    expect(changed.status).toBe(409);
+    expect(courseStore.persistStudentAiProgress.mock.calls[0][4].fingerprint)
+      .not.toBe(courseStore.persistStudentAiProgress.mock.calls[1][4].fingerprint);
+    release(); expect((await original).status).toBe(200);
+  });
+
+  it('does not share changes to ignored body fields or legacy namespace fallback', async () => {
+    for (const canonical of [true, false]) {
+      auth.scope.mockResolvedValue(canonical ? { accessible: true } : null);
+      const body = { courseId: 'course-1', studentId: 'student-1', classroomId: 'classroom-1',
+        requestId: `full-body-${canonical}`, currentSceneIndex: 0, totalScenes: 2, completedScenes: [] };
+      let release!: () => void;
+      const pending = new Promise<void>(resolve => { release = resolve; });
+      courseStore.persistStudentAiProgress.mockClear();
+      courseStore.persistStudentAiProgress.mockImplementation(async (_c, _s, progress) => { await pending; return progress; });
+      const first = POST(request(body));
+      await vi.waitFor(() => expect(courseStore.persistStudentAiProgress).toHaveBeenCalledOnce());
+      const second = POST(request(canonical ? { ...body, extra: 'different' } : body));
+      await vi.waitFor(() => expect(courseStore.persistStudentAiProgress).toHaveBeenCalledTimes(2));
+      release(); expect((await Promise.all([first, second])).map(r => r.status)).toEqual([200, 200]);
+    }
+  });
+
+  it.each(['session', 'enrollment', 'claims'] as const)('revalidates each caller after waiting: %s revoked', async revoked => {
+    const body = { courseId: 'course-1', studentId: 'student-1', classroomId: 'classroom-1',
+      requestId: `revoked-${revoked}`, currentSceneIndex: 0, totalScenes: 2, completedScenes: [] };
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    courseStore.persistStudentAiProgress.mockImplementation(async (_c, _s, progress) => { await pending; return progress; });
+    const first = POST(request(body));
+    await vi.waitFor(() => expect(courseStore.persistStudentAiProgress).toHaveBeenCalledOnce());
+    const second = POST(request(body));
+    await vi.waitFor(() => expect(loadAiProgressContext).toHaveBeenCalledTimes(2));
+    for (let index = 0; index < 20; index++) await Promise.resolve();
+    if (revoked === 'session') auth.authenticateRequest.mockImplementation(async () => ({ response: Response.json({ code: 'UNAUTHORIZED' }, { status: 401 }) }));
+    if (revoked === 'enrollment') auth.scope.mockResolvedValue({ accessible: false });
+    if (revoked === 'claims') auth.authenticateRequest.mockResolvedValue({ claims: { sub: 'student-1', role: 'student', sv: 2 } });
+    release();
+    expect((await Promise.all([first, second])).map(r => r.status)).toEqual(revoked === 'session' ? [401, 401] : [403, 403]);
+    expect(auth.authenticateRequest).toHaveBeenCalledTimes(4);
+    expect(courseStore.persistStudentAiProgress).toHaveBeenCalledOnce();
+  });
+
+  it('removes failed pending work so a later retry consults the DB again', async () => {
+    const body = { courseId: 'course-1', studentId: 'student-1', classroomId: 'classroom-1',
+      requestId: 'failed-pending', currentSceneIndex: 0, totalScenes: 2, completedScenes: [] };
+    let fail!: (error: Error) => void;
+    const pending = new Promise<never>((_resolve, reject) => { fail = reject; });
+    courseStore.persistStudentAiProgress.mockImplementationOnce(() => pending);
+    const first = POST(request(body));
+    await vi.waitFor(() => expect(courseStore.persistStudentAiProgress).toHaveBeenCalledOnce());
+    const second = POST(request(body));
+    await vi.waitFor(() => expect(loadAiProgressContext).toHaveBeenCalledTimes(2));
+    for (let index = 0; index < 20; index++) await Promise.resolve();
+    fail(new PlatformError('COURSE_BUSY', 'retry later', 503));
+    expect((await Promise.all([first, second])).map(r => r.status)).toEqual([503, 503]);
+    expect(courseStore.persistStudentAiProgress).toHaveBeenCalledOnce();
+    expect((await POST(request(body))).status).toBe(200);
+    expect(courseStore.persistStudentAiProgress).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves committed replay after closure and does not cache a completed authorization decision', async () => {
+    const body = { courseId: 'course-1', studentId: 'student-1', classroomId: 'classroom-1',
+      requestId: 'closed-replay', currentSceneIndex: 0, totalScenes: 2, completedScenes: [] };
+    courseStore.course!.status = 'FINISHED';
+    const committed = { classroomId: 'classroom-1', studentId: 'student-1', completedScenes: ['s1'], lastActiveAt: '2026-10-16T00:00:00.000Z' };
+    courseStore.persistStudentAiProgress.mockResolvedValue(committed);
+    for (let index = 0; index < 2; index++) {
+      const response = await POST(request(body));
+      expect(response.status).toBe(200); expect((await response.json()).data.progress).toEqual(committed);
+    }
+    expect(courseStore.persistStudentAiProgress).toHaveBeenCalledTimes(2);
+    expect(auth.scope).toHaveBeenCalledWith(expect.anything(), 'course-1', 'student-1', { sessionVersion: 1 });
+    auth.scope.mockResolvedValue({ accessible: false });
+    expect((await POST(request(body))).status).toBe(403);
+    expect(courseStore.persistStudentAiProgress).toHaveBeenCalledTimes(2);
+  });
+
+  it('checks each waiting HTTP session independently instead of sharing the first authorization', async () => {
+    const body = { courseId: 'course-1', studentId: 'student-1', classroomId: 'classroom-1',
+      requestId: 'individual-auth', currentSceneIndex: 0, totalScenes: 2, completedScenes: [] };
+    let release!: () => void; let revoked = false;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const claims = { sub: 'student-1', role: 'student', sv: 1 };
+    auth.authenticateRequest.mockImplementation(async (req: NextRequest) => revoked && req.headers.has('x-test-replay')
+      ? { response: Response.json({ code: 'UNAUTHORIZED' }, { status: 401 }) } : { claims });
+    courseStore.persistStudentAiProgress.mockImplementation(async (_c, _s, progress) => { await pending; return progress; });
+    const first = POST(request(body));
+    await vi.waitFor(() => expect(courseStore.persistStudentAiProgress).toHaveBeenCalledOnce());
+    const retryRequest = request(body); retryRequest.headers.set('x-test-replay', '1');
+    const second = POST(retryRequest);
+    await vi.waitFor(() => expect(loadAiProgressContext).toHaveBeenCalledTimes(2));
+    for (let index = 0; index < 20; index++) await Promise.resolve();
+    revoked = true; release();
+    expect((await Promise.all([first, second])).map(r => r.status)).toEqual([200, 401]);
+    expect(courseStore.persistStudentAiProgress).toHaveBeenCalledOnce();
+  });
+
 });

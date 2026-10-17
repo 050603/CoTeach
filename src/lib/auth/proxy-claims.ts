@@ -1,4 +1,5 @@
-import type { JWTPayload } from "jose";
+import { jwtVerify, type JWTPayload } from "jose";
+import { getHs256VerificationKey } from "./hmac-verification-key";
 
 type ProxyAuthClaims = JWTPayload & {
   role: "teacher" | "student";
@@ -29,4 +30,22 @@ export function hasValidProxyAuthClaims(
     );
   }
   return typeof payload.userId === "string" && payload.userId === payload.sub && typeof payload.studentName === "string";
+}
+
+/** The existing optimistic gate; never substitutes for live Route Handler authorization. */
+export async function verifyProxyCookie(
+  token: string | undefined,
+  secret: Uint8Array,
+): Promise<ProxyAuthClaims | null> {
+  if (!token) return null;
+  try {
+    const { payload } = await jwtVerify(token, await getHs256VerificationKey(secret), {
+      algorithms: ["HS256"],
+      issuer: "openpbl",
+      audience: "openpbl-app",
+    });
+    return hasValidProxyAuthClaims(payload) ? payload : null;
+  } catch {
+    return null;
+  }
 }

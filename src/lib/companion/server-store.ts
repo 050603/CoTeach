@@ -3,13 +3,14 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/client";
 import { runMutationTransaction } from "@/lib/db/transaction-retry";
 import type { PlatformDb } from "@/lib/platform/access";
-import { PlatformError } from "@/lib/platform/repository";
-import type { CompanionMessage, CompanionThread, CompanionTriggerKind, Course, CompanionTask, CompanionConfirmation, CompanionProcessRecord } from "@/lib/session/types";
+import { PlatformError } from "@/lib/platform/platform-error";
+import type { CompanionMessage, CompanionThread, CompanionTriggerKind, Course, CompanionTask, CompanionConfirmation } from "@/lib/session/types";
+import { companionThreadId as threadId } from "./scoped-message-batch";
+import { persistCompanionProcessRecord, projectCompanionProcessRecord } from "./process-record-store";
 
 export type CompanionState = Pick<Course, "companionThreads" | "companionTasks" | "companionConfirmations" | "companionProcessRecords">;
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
-const threadId = (instanceId: string, userId: string, stageKey: string) => `companion:${createHash("sha256").update(JSON.stringify([instanceId, userId, stageKey])).digest("hex")}`;
 
 async function participationFor(db: PlatformDb, instanceId: string, userId: string) {
   const row = await db.classroomParticipation.findFirst({ where: { instanceId, enrollment: { userId } }, include: { enrollment: true, instance: { include: { activity: { include: { chapter: true } } } } } });
@@ -37,7 +38,9 @@ export async function loadCompanionState(instanceId: string, db: PlatformDb = pr
   // loading messages. Course configuration cannot prove historical threads absent.
   const [conversations, tasks, confirmations, records] = await Promise.all([
     db.aiConversation.findMany({ where: { participation: { instanceId }, ...(studentId ? { userId: studentId } : {}), metadata: { path: ["legacyStageKey"], string_starts_with: "" } }, include: { messages: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] } } }),
-    db.aiTask.findMany({ where: { conversation: { participation: { instanceId } }, ...(studentId ? { createdById: studentId } : {}) } }),
+    // Non-legacy durable AI tasks may carry full course/document snapshots;
+    // the projection below discards them, so exclude them before materializing input.
+    db.aiTask.findMany({ where: { conversation: { participation: { instanceId } }, ...(studentId ? { createdById: studentId } : {}), input: { path: ["legacy", "stageKey"], string_starts_with: "" } } }),
     db.aiActionConfirmation.findMany({ where: { payload: { path: ["legacy", "instanceId"], equals: instanceId }, ...(studentId ? { requestedById: studentId } : {}) } }),
     db.aiSupportRecord.findMany({ where: { participation: { instanceId }, type: "COMPANION_PROCESS", ...(studentId ? { createdById: studentId } : {}) } }),
   ]);
@@ -55,19 +58,53 @@ export async function loadCompanionState(instanceId: string, db: PlatformDb = pr
     const legacy = object(object(row.payload).legacy);
     return { id: row.id, courseId: instanceId, studentId: row.requestedById, stageKey: String(legacy.stageKey ?? ""), action: row.actionType as CompanionConfirmation["action"], title: String(legacy.title ?? ""), summary: String(legacy.summary ?? ""), taskId: row.taskId ?? undefined, payload: object(object(row.payload).detail), status: row.status === "APPROVED" ? "confirmed" : row.status === "REJECTED" ? "rejected" : "pending", createdAt: row.createdAt.toISOString(), resolvedAt: row.decidedAt?.toISOString() };
   });
-  const companionProcessRecords = records.map((row): CompanionProcessRecord => {
-    const data = object(row.structuredPayload);
-    return { ...data, id: row.id, courseId: instanceId, studentId: row.createdById, stageKey: String(data.stageKey ?? ""), title: String(data.title ?? ""), summary: row.summary ?? "", source: (data.source ?? "system") as CompanionProcessRecord["source"], createdAt: row.createdAt.toISOString() };
-  });
+  const companionProcessRecords = records.map(row => projectCompanionProcessRecord(instanceId, row));
   return { companionThreads, companionTasks, companionConfirmations, companionProcessRecords };
 }
 
-export async function getCompanionThread(courseId: string, studentId: string, stageKey: string): Promise<CompanionThread | undefined> {
-  await participationFor(prisma, courseId, studentId);
-  const row = await prisma.aiConversation.findUnique({ where: { id: threadId(courseId, studentId, stageKey) }, include: { messages: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] } } });
-  if (!row) return undefined;
+async function assertCurrentThreadParticipation(courseId: string, studentId: string) {
+  // Readers need only this current ownership relationship. Do not load course
+  // snapshots or impose write/status gates on historical/teacher-visible reads.
+  // LIMIT 1 retains participationFor's existing unordered findFirst semantics.
+  const [participation] = await prisma.$queryRaw<Array<{ matchesOffering: boolean }>>`
+    SELECT e."offeringId" = c."offeringId" AS "matchesOffering"
+    FROM "ClassroomParticipation" p
+    JOIN "Enrollment" e ON e.id = p."enrollmentId"
+    JOIN "ClassroomInstance" i ON i.id = p."instanceId"
+    JOIN "Activity" a ON a.id = i."activityId"
+    JOIN "Chapter" c ON c.id = a."chapterId"
+    WHERE p."instanceId" = ${courseId} AND e."userId" = ${studentId}
+    LIMIT 1`;
+  if (!participation?.matchesOffering) throw new PlatformError("STUDENT_SCOPE_MISMATCH", "协作记录不属于该课堂", 403);
+}
+
+type ThreadWithMessages = Prisma.AiConversationGetPayload<{ include: { messages: true } }>;
+function projectThread(row: ThreadWithMessages, courseId: string, studentId: string, stageKey: string): CompanionThread {
   const metadata = object(row.metadata);
   return { id: row.id, courseId, studentId, stageKey, messages: row.messages.map(projectMessage), openingSentAt: typeof metadata.openingSentAt === "string" ? metadata.openingSentAt : undefined, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
+}
+
+export async function getCompanionThread(courseId: string, studentId: string, stageKey: string): Promise<CompanionThread | undefined> {
+  await assertCurrentThreadParticipation(courseId, studentId);
+  const row = await prisma.aiConversation.findUnique({ where: { id: threadId(courseId, studentId, stageKey) }, include: { messages: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] } } });
+  return row ? projectThread(row, courseId, studentId, stageKey) : undefined;
+}
+
+/** Request-local history pair: callers supply two server-derived stage keys
+ * after live authentication/stage checks. Recheck membership here, including
+ * for empty history; never reuse an earlier request's authorization result. */
+export async function getCompanionThreadPair(courseId: string, studentId: string,
+  stageKeys: readonly [string, string]): Promise<[CompanionThread | undefined, CompanionThread | undefined]> {
+  await assertCurrentThreadParticipation(courseId, studentId);
+  const ids = stageKeys.map(stageKey => threadId(courseId, studentId, stageKey));
+  const rows = await prisma.aiConversation.findMany({ where: { id: { in: ids } },
+    include: { messages: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] } } });
+  const byId = new Map(rows.map(row => [row.id, row]));
+  const read = (index: 0 | 1) => {
+    const row = byId.get(ids[index]);
+    return row ? projectThread(row, courseId, studentId, stageKeys[index]) : undefined;
+  };
+  return [read(0), read(1)];
 }
 
 async function putMessages(db: Prisma.TransactionClient, conversationId: string, studentId: string, messages: CompanionMessage[]) {
@@ -152,14 +189,13 @@ export async function persistCompanionState(tx: Prisma.TransactionClient, instan
   }
   for (const record of changed(before.companionProcessRecords, after.companionProcessRecords)) {
     const participation = await participationFor(tx, instanceId, record.studentId);
-    const old = await tx.aiSupportRecord.findUnique({ where: { id: record.id } });
-    if (old) { if (old.participationId !== participation.id) throw new PlatformError("RECORD_SCOPE_MISMATCH", "过程记录归属不一致", 409); continue; }
-    await tx.aiSupportRecord.create({ data: { id: record.id, participationId: participation.id, offeringId: participation.enrollment.offeringId, createdById: record.studentId, type: "COMPANION_PROCESS", summary: record.summary, structuredPayload: json({ stageKey: record.stageKey, title: record.title, source: record.source, companionId: record.companionId, taskId: record.taskId, evidenceIds: record.evidenceIds }), createdAt: new Date(record.createdAt) } });
+    await persistCompanionProcessRecord(tx, { courseId: instanceId, participationId: participation.id,
+      studentId: record.studentId, offeringId: participation.enrollment.offeringId,
+      researchKey: participation.enrollment.researchKey }, record);
   }
   const facts = [
     ...changed(before.companionTasks, after.companionTasks).map(row => ({ row, eventType: "companion_task_changed", revision: row.updatedAt, status: row.status })),
     ...changed(before.companionConfirmations, after.companionConfirmations).map(row => ({ row, eventType: "companion_confirmation_changed", revision: row.resolvedAt ?? row.createdAt, status: row.status })),
-    ...changed(before.companionProcessRecords, after.companionProcessRecords).map(row => ({ row, eventType: "companion_process_recorded", revision: row.createdAt, status: "RECORDED" })),
   ];
   for (const { row, eventType, revision, status } of facts) {
     const participation = await participationFor(tx, instanceId, row.studentId);

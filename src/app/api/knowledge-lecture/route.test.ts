@@ -258,6 +258,24 @@ describe("knowledge lecture server-authoritative grading", () => {
     expect(callLLM).not.toHaveBeenCalled();
   });
 
+  it("preserves both notes and raw evidence when repairing the observed extra JSON close", async () => {
+    const response = await POST(request({ "choice-1": "B", "short-1": "因为" }));
+    const { attempt } = await response.json() as { attempt: KnowledgeLectureAttempt };
+    store.durable = true;
+    store.claimTutor.mockResolvedValue({ run: true, token: "token" });
+    store.finishTutor.mockImplementation(async (_input, _token, thread) => thread);
+    const raw = '{"answer":"相同观察时长才能公平比较。"},"boardNotes":[{"title":"公平比较","body":"保持时长相同","kind":"concept"}]}';
+    vi.mocked(callLLM).mockClear();
+    vi.mocked(callLLM).mockResolvedValue({ text: raw } as never);
+    const result = await POST(request({}, { action: "tutor-message", attemptId: attempt.id, questionId: "choice-1", message: "为什么", requestId: "repair-request" }));
+    expect(result.status).toBe(200);
+    const { thread } = await result.json();
+    expect(thread.messages.at(-1).content).toBe("相同观察时长才能公平比较。");
+    expect(thread.boardNotes).toEqual([expect.objectContaining({ title: "公平比较", body: "保持时长相同" })]);
+    expect(store.finishTutor.mock.calls.at(-1)?.slice(3)).toEqual([raw, "personalized", "removed-extra-object-close-before-board-notes"]);
+    expect(callLLM).toHaveBeenCalledOnce();
+  });
+
   it("returns answers beyond 3000 characters and passes exact raw JSON to durable storage", async () => {
     const response = await POST(request({ "choice-1": "B", "short-1": "因为" }));
     const { attempt } = await response.json() as { attempt: KnowledgeLectureAttempt };

@@ -2,9 +2,10 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "./client";
 import { hasCourseMutationAdmission, runMutationTransaction } from "./transaction-retry";
-import { loadInstanceCourse, persistInstanceCourse, json, type CourseReadScope } from "./v2-course-projection";
-import { loadPblTemplateCourse, savePblTemplateCourse } from "@/lib/platform/pbl-template-repository";
-import { applySessionAction, initialSessionState, type SessionAction, type SessionState } from "@/lib/session/actions";
+import { loadInstanceCourse, persistInstanceCourse, json } from "./v2-course-projection";
+import { nextClassroomStageVersion } from "@/lib/classroom/stage-version";
+import { savePblTemplateCourse } from "@/lib/platform/pbl-template-repository";
+import { applySessionAction, type SessionAction, type SessionState } from "@/lib/session/actions";
 import type { Course } from "@/lib/session/types";
 import { actionCourseId } from "@/lib/courses/contracts";
 
@@ -13,16 +14,8 @@ export class CourseVersionConflictError extends Error { constructor(public reado
 export async function retryCourseVersionConflict<T>(operation: () => Promise<T>, attempts = 5, delayMs = 10): Promise<T> {
   for (let attempt = 1; ; attempt++) { try { return await operation(); } catch (error) { if (!(error instanceof CourseVersionConflictError) || attempt >= attempts) throw error; if (delayMs) await new Promise(resolve => setTimeout(resolve, delayMs)); } }
 }
-export async function loadCourse(courseId: string, db: Prisma.TransactionClient = prisma, readScope?: CourseReadScope): Promise<Course | undefined> { return await loadInstanceCourse(courseId, db, readScope) ?? await loadPblTemplateCourse(courseId, db) ?? undefined; }
-export function stateFor(courses: Course[]): SessionState { return { ...initialSessionState(), courses, hydrated: true, updatedAt: new Date().toISOString() }; }
-export async function loadSessionState(ownerId?: string): Promise<SessionState> {
-  const [templates, instances] = await Promise.all([
-    prisma.classroomTemplate.findMany({ where: { ...(ownerId ? { ownerId } : {}), status: { notIn: ["ARCHIVED", "archived", "DELETED", "deleted"] } }, select: { id: true } }),
-    prisma.classroomInstance.findMany({ where: ownerId ? { activity: { chapter: { offering: { teachers: { some: { userId: ownerId } } } } } } : {}, select: { id: true } }),
-  ]);
-  const courses = await Promise.all([...templates, ...instances].map(t => loadCourse(t.id)));
-  return stateFor(courses.filter((c): c is Course => Boolean(c)));
-}
+export { loadCourse, stateFor, loadSessionState } from "./session-read-repository";
+import { loadCourse, stateFor } from "./session-read-repository";
 export async function loadCourseByInviteCode(inviteCode: string): Promise<Course | undefined> {
   const invitation = await prisma.courseInvitation.findUnique({ where: { code: inviteCode } });
   if (!invitation || invitation.status !== "ACTIVE") return undefined;
@@ -54,11 +47,12 @@ export async function mutateProjectedCourse(tx: Prisma.TransactionClient, action
   if (instance && action.type === "RESTART_TEACHING") throw new Error("请创建新的课堂场次，原场次历史将保留");
   const after = applySessionAction(stateFor([before]), action).courses.find(c => c.id === id)!;
   if (instance) await persistInstanceCourse(tx, before, after, actor); else await savePblTemplateCourse(after, ownerId, tx);
-  // The action endpoint only needs the committed version for SET_STAGE's receipt.
+  // The action endpoint only needs the committed version for a stage receipt.
   // Keep the full reducer/persistence path (including reflection gates), but avoid
   // reloading all classroom evidence solely to obtain that known version.
-  if (instance && action.type === "SET_STAGE" && options?.skipStageReadback) {
-    return { ...after, version: (before.version ?? 1) + 1 };
+  if (instance && options?.skipStageReadback && (action.type === "SET_STAGE"
+    || action.type === "UPDATE_COURSE" && action.payload.patch.currentStageIndex !== undefined)) {
+    return { ...after, version: (before.version ?? 1) + 1, stageVersion: nextClassroomStageVersion(before, after) };
   }
   return (await loadCourse(id, tx))!;
 }

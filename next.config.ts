@@ -1,7 +1,10 @@
 import type { NextConfig } from "next";
 import { contentSecurityPolicy } from "./src/lib/security/content-security-policy";
+import { defaultHttpResponseHeaders } from "./src/lib/security/response-headers";
+import { MONACO_STATIC_RUNTIME_BASE, MONACO_BUNDLE_RUNTIME_BASE } from "./src/lib/browser/runtime-asset-versions";
 
 const nextConfig: NextConfig = {
+  compress: true,
   experimental: {
     webpackBuildWorker: true,
     webpackMemoryOptimizations: true,
@@ -21,6 +24,12 @@ const nextConfig: NextConfig = {
       tracePlugin.traceIgnores.push(
         "**/.openpbl-data/**",
         "**/.openpbl-runtime/**",
+        "**/.cache/**",
+        // These immutable assets are published, copied and hash-verified by
+        // monaco-static-runtime.mjs after compilation. Exclude the directory
+        // itself too: NFT checks a dynamic directory glob before traversing.
+        "**/static/openpbl-runtime/monaco",
+        "**/static/openpbl-runtime/monaco/**",
         "**/.next*/**",
         "**/test-results/**",
         "**/core.*",
@@ -46,6 +55,7 @@ const nextConfig: NextConfig = {
     "/**": [
       "./.openpbl-data/**/*",
       "./.openpbl-runtime/**/*",
+      "./.cache/**/*",
       "./data/classrooms/**/*",
       "./deploy/secrets/**/*",
       "./deploy/.deploy.env",
@@ -102,6 +112,14 @@ const nextConfig: NextConfig = {
     "/**": [
       "./workers/docx-converter.cjs",
       "./workers/docx-converter-manifest.json",
+      "./workers/course-read-worker.cjs",
+      "./workers/course-read-worker-manifest.json",
+      // The read worker retains Prisma externally. Its generated client/native
+      // engine are dynamic dependencies; preserve both pnpm and flat layouts.
+      "./node_modules/@prisma/client/**/*",
+      "./node_modules/.prisma/client/**/*",
+      "./node_modules/.pnpm/@prisma+client@*/node_modules/@prisma/client/**/*",
+      "./node_modules/.pnpm/@prisma+client@*/node_modules/.prisma/client/**/*",
       "./node_modules/@img/**",
       // PromptLoader reads the Markdown prompt templates with fs at runtime.
       // Keep them in every standalone production build.
@@ -154,24 +172,34 @@ const nextConfig: NextConfig = {
     minimumCacheTTL: 86400,
   },
   async rewrites() {
-    return [
-      {
-        source: "/logos/:path*",
-        destination: "/openmaic/logos/:path*",
-      },
-      {
-        source: "/avatars/:path*",
-        destination: "/openmaic/avatars/:path*",
-      },
-      {
-        source: "/logo-horizontal.png",
-        destination: "/openmaic/logo-horizontal.png",
-      },
-      {
-        source: "/openmaic-mark.png",
-        destination: "/openmaic/openmaic-mark.png",
-      },
-    ];
+    return {
+      beforeFiles: [{
+        source: `${MONACO_STATIC_RUNTIME_BASE}/:path*`,
+        destination: `${MONACO_STATIC_RUNTIME_BASE.replace('/_next/static/openpbl-runtime/', '/api/openmaic/interactive-runtime/')}/:path*`,
+      }, {
+        source: `${MONACO_BUNDLE_RUNTIME_BASE}/editor.main.js`,
+        destination: `${MONACO_BUNDLE_RUNTIME_BASE.replace('/_next/static/openpbl-runtime/', '/api/openmaic/interactive-runtime/')}/editor.main.js`,
+      }],
+      afterFiles: [
+        {
+          source: "/logos/:path*",
+          destination: "/openmaic/logos/:path*",
+        },
+        {
+          source: "/avatars/:path*",
+          destination: "/openmaic/avatars/:path*",
+        },
+        {
+          source: "/logo-horizontal.png",
+          destination: "/openmaic/logo-horizontal.png",
+        },
+        {
+          source: "/openmaic-mark.png",
+          destination: "/openmaic/openmaic-mark.png",
+        },
+      ],
+      fallback: [],
+    };
   },
   async headers() {
     return [
@@ -182,51 +210,7 @@ const nextConfig: NextConfig = {
         // handlers via `setRequestContext` / middleware (when present), and
         // any value set on the Response by a handler overrides this default.
         source: "/:path*",
-        headers: [
-          {
-            key: "X-Request-Id",
-            value: "unset",
-          },
-          // ---- Security headers (Stage 3 API hardening) ----
-          // HSTS: enforce HTTPS for 1 year, include subdomains, preload-ready.
-          {
-            key: "Strict-Transport-Security",
-            value: "max-age=31536000; includeSubDomains; preload",
-          },
-          // Prevent MIME-type sniffing.
-          {
-            key: "X-Content-Type-Options",
-            value: "nosniff",
-          },
-          // Disallow framing of the app (clickjacking protection). The
-          // OpenMAIC interactive iframe content is served from the same
-          // origin via `srcdoc`/blob URLs and is not affected.
-          {
-            key: "X-Frame-Options",
-            value: "DENY",
-          },
-          // Control referrer information sent on outbound navigations.
-          {
-            key: "Referrer-Policy",
-            value: "strict-origin-when-cross-origin",
-          },
-          // Permissions policy: disable camera/microphone/geolocation by
-          // default. Individual pages can re-enable via the Permissions-Policy
-          // header if needed.
-          {
-            key: "Permissions-Policy",
-            value: "camera=(), microphone=(self), geolocation=()",
-          },
-          // Content Security Policy. Allows same-origin scripts/styles,
-          // inline styles (Tailwind / styled-components need this), data:
-          // images, and https: media. `connect-src` includes ws:/wss: so the
-          // realtime WebSocket can connect. `data:` and `blob:` support
-          // generated media and interactive classroom workers.
-          {
-            key: "Content-Security-Policy",
-            value: contentSecurityPolicy(),
-          },
-        ],
+        headers: defaultHttpResponseHeaders(),
       },
       {
         // Only the embedded resource runtime may be framed, and only by this app.
@@ -234,6 +218,23 @@ const nextConfig: NextConfig = {
         headers: [
           { key: "X-Frame-Options", value: "SAMEORIGIN" },
           { key: "Content-Security-Policy", value: contentSecurityPolicy().replace("frame-ancestors 'none'", "frame-ancestors 'self'") },
+        ],
+      },
+      {
+        // Only this pinned public package tree may be read cross-origin.
+        // Next sets immutable caching for existing /_next/static files itself;
+        // do not attach a year-long cache lifetime to missing resources.
+        source: `${MONACO_STATIC_RUNTIME_BASE}/:path*`,
+        headers: [
+          { key: "Access-Control-Allow-Origin", value: "*" },
+          { key: "Cross-Origin-Resource-Policy", value: "cross-origin" },
+        ],
+      },
+      {
+        source: `${MONACO_BUNDLE_RUNTIME_BASE}/editor.main.js`,
+        headers: [
+          { key: "Access-Control-Allow-Origin", value: "*" },
+          { key: "Cross-Origin-Resource-Policy", value: "cross-origin" },
         ],
       },
     ];

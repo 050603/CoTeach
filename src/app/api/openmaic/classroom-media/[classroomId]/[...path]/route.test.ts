@@ -1,10 +1,12 @@
+// @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFile as readRealFile } from 'node:fs/promises';
 import type { NextRequest } from 'next/server';
 import { normalizePlayableWav } from '@openmaic/lib/audio/wav-container';
 
-const mocks = vi.hoisted(() => ({ readFile: vi.fn(), authorize: vi.fn() }));
+const mocks = vi.hoisted(() => ({ readFile: vi.fn(), stat: vi.fn(), stream: vi.fn(), authorize: vi.fn() }));
 vi.mock('fs', () => {
-  const fsModule = { promises: { readFile: mocks.readFile } };
+  const fsModule = { promises: { readFile: mocks.readFile, stat: mocks.stat } };
   return { ...fsModule, default: fsModule };
 });
 vi.mock('@openmaic/lib/server/classroom-storage', () => ({
@@ -12,13 +14,17 @@ vi.mock('@openmaic/lib/server/classroom-storage', () => ({
   isValidClassroomId: (value: string) => /^[a-zA-Z0-9_-]+$/.test(value),
 }));
 vi.mock('@/lib/platform/classroom-media-access', () => ({ authorizeClassroomMediaRead: mocks.authorize }));
+vi.mock('@/lib/uploads/file-stream', async importOriginal => ({
+  ...await importOriginal<typeof import('@/lib/uploads/file-stream')>(), streamFileBytes: mocks.stream,
+}));
 
 import { GET } from './route';
 
 const context = { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', 'voice.mp3'] }) };
-function request(range?: string) {
+function request(range?: string, signal?: AbortSignal) {
   return new Request('http://localhost/api/openmaic/classroom-media/classroom/audio/voice.mp3', {
     headers: range === undefined ? {} : { Range: range },
+    signal,
   }) as NextRequest;
 }
 
@@ -45,6 +51,11 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.authorize.mockResolvedValue(null);
   mocks.readFile.mockResolvedValue(Buffer.from('0123456789'));
+  mocks.stat.mockResolvedValue({ size: 10 });
+  mocks.stream.mockImplementation(async (_path: string, options: { start?: number; end?: number }) => {
+    const bytes = Buffer.from('0123456789').subarray(options.start ?? 0, options.end === undefined ? undefined : options.end + 1);
+    return new ReadableStream({ start(controller) { controller.enqueue(bytes); controller.close(); } });
+  });
 });
 
 describe('classroom media byte ranges', () => {
@@ -57,6 +68,8 @@ describe('classroom media byte ranges', () => {
     expect(response.headers.get('content-type')).toBe('audio/mpeg');
     expect(response.headers.get('cache-control')).toBe('private, no-store');
     expect(response.headers.get('content-range')).toBeNull();
+    expect(mocks.readFile).not.toHaveBeenCalled();
+    expect(mocks.stream).toHaveBeenCalledWith('/classroom-media-test/classroom/audio/voice.mp3', { signal: expect.any(AbortSignal) });
   });
 
   it.each([
@@ -109,6 +122,51 @@ describe('classroom media byte ranges', () => {
     expect(new DataView(source.buffer).getUint32(4, true)).toBe(source.byteLength - 8);
   });
 
+  it('streams canonical WAV bytes in bounded shared views without a whole-body Response copy', async () => {
+    const source = Buffer.from(wav(Buffer.alloc(200_000, 17)));
+    const before = Buffer.from(source);
+    mocks.readFile.mockResolvedValue(source);
+    const wavContext = { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', 'voice.wav'] }) };
+    const response = await GET(request(), wavContext);
+    expect(response.headers.get('content-length')).toBe(String(source.length));
+    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    const reader = response.body!.getReader();
+    let count = 0;
+    for (;;) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      expect(chunk.value.byteLength).toBeLessThanOrEqual(64 * 1024);
+      expect(chunk.value.buffer).toBe(source.buffer);
+      expect(chunk.value.byteOffset).toBe(source.byteOffset + count);
+      expect(Buffer.from(chunk.value)).toEqual(before.subarray(count, count + chunk.value.byteLength));
+      count += chunk.value.byteLength;
+    }
+    expect(count).toBe(source.length);
+    expect(source).toEqual(before);
+    expect(mocks.readFile).toHaveBeenCalledWith('/classroom-media-test/classroom/audio/voice.wav', { signal: expect.any(AbortSignal) });
+    expect(mocks.stream).not.toHaveBeenCalled();
+  });
+
+  it('aborts an unread WAV stream without damaging an independent range and rechecks authorization', async () => {
+    const source = Buffer.from(wav(Buffer.alloc(200_000, 19)));
+    mocks.readFile.mockResolvedValue(source);
+    const wavContext = { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', 'voice.wav'] }) };
+    const abort = new AbortController();
+    const interrupted = await GET(request(undefined, abort.signal), wavContext);
+    const survivor = await GET(request('bytes=44-99'), wavContext);
+    abort.abort();
+    await expect(interrupted.body!.getReader().read()).rejects.toMatchObject({ name: 'AbortError' });
+    expect(new Uint8Array(await survivor.arrayBuffer())).toEqual(new Uint8Array(source.subarray(44, 100)));
+    expect(survivor.headers.get('content-range')).toBe(`bytes 44-99/${source.length}`);
+    expect(survivor.headers.get('content-length')).toBe('56');
+    mocks.authorize.mockResolvedValueOnce(new Response('Denied', { status: 403 }));
+    const denied = await GET(request('bytes=44-99'), wavContext);
+    expect(denied.status).toBe(403);
+    expect(mocks.authorize).toHaveBeenCalledTimes(3);
+    expect(mocks.readFile).toHaveBeenCalledTimes(2);
+    expect(source.length).toBe(200_044);
+  });
+
   it.each([401, 403])('authorizes range requests before reading bytes or exposing their size (%s)', async (status) => {
     const denied = new Response('Denied', { status });
     mocks.authorize.mockResolvedValue(denied);
@@ -116,6 +174,7 @@ describe('classroom media byte ranges', () => {
     expect(response).toBe(denied);
     expect(response.headers.get('content-range')).toBeNull();
     expect(mocks.readFile).not.toHaveBeenCalled();
+    expect(mocks.stat).not.toHaveBeenCalled(); expect(mocks.stream).not.toHaveBeenCalled();
   });
 
   it('rejects paths outside the classroom directory before reading', async () => {
@@ -128,6 +187,7 @@ describe('classroom media byte ranges', () => {
 
   it('keeps empty files valid for a full read and rejects their byte ranges', async () => {
     mocks.readFile.mockResolvedValue(Buffer.alloc(0));
+    mocks.stat.mockResolvedValue({ size: 0 });
     expect((await GET(request(), context)).status).toBe(200);
     for (const range of ['bytes=0-', 'bytes=-1']) {
       const response = await GET(request(range), context);
@@ -138,6 +198,26 @@ describe('classroom media byte ranges', () => {
 
   it('retains missing-file errors even when a range is requested', async () => {
     mocks.readFile.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
+    mocks.stat.mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
     expect((await GET(request('bytes=0-1'), context)).status).toBe(404);
+  });
+
+  it('distinguishes a cancelled WAV read from server failures before response headers', async () => {
+    const abort = new AbortController(); abort.abort();
+    const wavContext = { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', 'voice.wav'] }) };
+    const aborted = await readRealFile(new URL('./route.ts', import.meta.url), { signal: abort.signal }).catch(error => error);
+    expect(aborted).toMatchObject({ name: 'AbortError', code: 'ABORT_ERR' });
+    mocks.readFile.mockRejectedValueOnce(aborted);
+    const cancelled = await GET(request(undefined, abort.signal), wavContext);
+    expect(cancelled.status).toBe(499);
+    expect(cancelled.headers.get('cache-control')).toBe('private, no-store');
+    expect(await cancelled.text()).toBe('');
+    mocks.readFile.mockRejectedValueOnce(Object.assign(new Error('disk failure'), { code: 'EIO' }));
+    expect((await GET(request(undefined, abort.signal), wavContext)).status).toBe(500);
+    mocks.readFile.mockRejectedValueOnce(aborted);
+    expect((await GET(request(), wavContext)).status).toBe(500);
+    // The existing non-WAV file-stream error contract is outside this change.
+    mocks.stat.mockRejectedValueOnce(aborted);
+    expect((await GET(request(undefined, abort.signal), context)).status).toBe(500);
   });
 });

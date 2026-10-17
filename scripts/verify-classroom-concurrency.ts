@@ -5,11 +5,11 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { PrismaClient } from "@prisma/client";
+import { PrismaClient, type Prisma } from "@prisma/client";
 import { setTimeout as delay } from "node:timers/promises";
 import type { AuthClaims } from "../src/lib/auth/session";
 import type { ActionEnvelope, ActionAck } from "../src/lib/courses/contracts";
-import type { ClassroomSubmission, KnowledgeLectureAttempt } from "../src/lib/session/types";
+import type { ClassroomSubmission, KnowledgeLectureAttempt, StudentAiProgress } from "../src/lib/session/types";
 
 async function main() {
   const marker = process.env.OPENPBL_VERIFICATION_MARKER;
@@ -30,9 +30,12 @@ async function main() {
     const { executeCourseAction } = await import("../src/lib/courses/action-service");
     const { POST: finalize } = await import("../src/app/api/project-practice/submissions/finalize/route");
     const { signStudentToken } = await import("../src/lib/auth/session");
-    const { persistStudentAiProgress } = await import("../src/lib/courses/ai-progress-service");
+    const { authenticateLegacyAiStudent } = await import("../src/lib/ai-collaboration/legacy-scope");
+    const { persistStudentAiProgress, playbackProgress } = await import("../src/lib/courses/ai-progress-service");
     const { persistKnowledgeLectureAttempt, loadKnowledgeLectureContext } = await import("../src/lib/courses/knowledge-lecture-attempts");
     const { claimTutorRequest, finishTutorRequest } = await import("../src/lib/courses/knowledge-tutor-requests");
+    const { resolveLegacyCourseAccess } = await import("../src/lib/platform/access");
+    const { resolveStudentStateScope } = await import("../src/lib/courses/student-state-scope");
     const { createPblTemplateCourse, encodePblTemplate } = await import("../src/lib/platform/pbl-template");
     const createUser = (name: string, role = "STUDENT") => prisma.user.create({ data: { username: name, usernameKey: name, displayName: name, role, passwordHash: "test-only-unusable" } });
     const teachers = await Promise.all([createUser("concurrent-teacher-1", "TEACHER"), createUser("concurrent-teacher-2", "TEACHER")]);
@@ -55,6 +58,36 @@ async function main() {
       const draft: ClassroomSubmission = { id: randomUUID(), courseId: instance.id, studentId: user.id, groupId: groupViewId, studentName: user.displayName, type: "document", stageKey: "make", title: user.username, content: `<p>${user.username}-initial</p>`, status: "draft", version: 1, createdAt: now, updatedAt: now };
       return { user, enrollment, participation, group, token, claims, draft };
     }));
+    const readAccess = () => resolveLegacyCourseAccess(students[0].claims, instance.id, "read", prisma);
+    const aiScope = (student = students[0], { courseId = instance.id, studentId = student.user.id, write = false } = {}) =>
+      authenticateLegacyAiStudent(new Request("http://localhost/api/ai-collaboration/document", {
+        method: write ? "POST" : "GET", headers: { Cookie: `${student.token.cookieName}=${student.token.token}`, Origin: "http://localhost" },
+      }), courseId, studentId);
+    const initialAiScope = await aiScope();
+    assert.ok(!(initialAiScope instanceof Response));
+    assert.equal(initialAiScope.claims.sub, students[0].user.id);
+    assert.equal(initialAiScope.studentId, students[0].user.id);
+    assert.equal(initialAiScope.participationId, students[0].participation.id);
+    assert.equal((await aiScope(students[0], { studentId: students[1].user.id }) as Response).status, 403);
+    assert.equal((await aiScope(students[0], { courseId: randomUUID() }) as Response).status, 404);
+    assert.deepEqual(await readAccess(), { accessible: true,
+      studentInstanceScope: { accessible: true, offeringId: offering.id, version: 1 } });
+    try {
+      for (const [stored, expected] of [[17, 17], ["17", 1], [null, 1]] as const) {
+        await prisma.classroomInstance.update({ where: { id: instance.id }, data: {
+          runtimeConfig: { version: stored, currentStageIndex: 2 },
+        } });
+        assert.equal((await readAccess()).studentInstanceScope?.version, expected,
+          "Fresh SQL scope retains number-only event version semantics");
+      }
+    } finally {
+      await prisma.classroomInstance.update({ where: { id: instance.id }, data: {
+        runtimeConfig: instance.runtimeConfig as Prisma.InputJsonValue,
+      } });
+    }
+    assert.equal(await resolveStudentStateScope(prisma, offering.id, students[0].user.id), null);
+    assert.equal(await resolveStudentStateScope(prisma, template.id, students[0].user.id), null);
+    console.log("PASS fresh authorized event metadata uses actual SQL JSON number/string/null versions and preserves legacy namespace fallback");
     const saveEnvelope = (student: typeof students[number], expected: number, suffix: string): ActionEnvelope => ({ requestId: randomUUID(), action: { type: "UPSERT_SUBMISSION", payload: { courseId: instance.id, expectedSubmissionVersion: expected, submission: { ...student.draft, content: `<p>${student.user.username}-${suffix}</p>` } } } });
     const save = (student: typeof students[number], envelope: ActionEnvelope) => executeCourseAction(instance.id, envelope, student.claims);
     const foreignGroup = saveEnvelope(students[0], 0, "foreign-group");
@@ -106,6 +139,11 @@ async function main() {
     for (const revocation of revocations) {
       await revocation.apply();
       try {
+        assert.equal((await readAccess()).accessible, false,
+          `${revocation.name}: a later event poll must recheck current permission`);
+        const aiRead = await aiScope(); const aiWrite = await aiScope(students[0], { write: true });
+        assert.ok(aiRead instanceof Response && [401, 403].includes(aiRead.status), `${revocation.name}: fresh AI history scope rejects revoked access`);
+        assert.ok(aiWrite instanceof Response && [401, 403].includes(aiWrite.status), `${revocation.name}: fresh AI write scope rejects revoked access`);
         await assert.rejects(save(checkedStudent, initial[0]), error => (error as { status: number }).status === 403, `${revocation.name}: old receipt cannot bypass current authorization`);
         await assert.rejects(save(checkedStudent, saveEnvelope(checkedStudent, 1, "revoked")), error => (error as { status: number }).status === 403);
       } finally { await revocation.restore(); }
@@ -117,6 +155,23 @@ async function main() {
     try { await assert.rejects(save(checkedStudent, saveEnvelope(checkedStudent, 1, "left-group")), error => (error as { code: string }).code === "FORBIDDEN_ACTION_SCOPE"); }
     finally { await prisma.groupMember.updateMany({ where: { groupId: checkedStudent.group.id, userId: checkedStudent.user.id }, data: { leftAt: null } }); }
     console.log("PASS disabled/role/session/enrollment/offering revocations reject both old receipts and new drafts; group exit rejects new writes without version/receipt changes");
+
+    const aiHistoryCases = [
+      { name: "finished classroom", apply: () => prisma.classroomInstance.update({ where: { id: instance.id }, data: { status: "FINISHED" } }), restore: () => prisma.classroomInstance.update({ where: { id: instance.id }, data: { status: "TEACHING" } }) },
+      { name: "completed enrollment", apply: () => prisma.enrollment.update({ where: { id: checkedStudent.enrollment.id }, data: { status: "COMPLETED" } }), restore: () => prisma.enrollment.update({ where: { id: checkedStudent.enrollment.id }, data: { status: "ACTIVE" } }) },
+      { name: "closed offering", apply: () => prisma.courseOffering.update({ where: { id: offering.id }, data: { status: "CLOSED" } }), restore: () => prisma.courseOffering.update({ where: { id: offering.id }, data: { status: "OPEN" } }) },
+      { name: "archived activity", apply: () => prisma.activity.update({ where: { id: activity.id }, data: { archivedAt: new Date() } }), restore: () => prisma.activity.update({ where: { id: activity.id }, data: { archivedAt: null } }) },
+    ];
+    for (const scenario of aiHistoryCases) {
+      await scenario.apply();
+      try {
+        assert.equal((await aiScope() as { participationId: string }).participationId, checkedStudent.participation.id, `${scenario.name}: history remains readable`);
+        const response = await aiScope(checkedStudent, { write: true }) as Response;
+        assert.equal(response.status, 409, `${scenario.name}: writes remain closed`);
+        assert.equal((await response.json()).error, "COURSE_LOCKED");
+      } finally { await scenario.restore(); }
+    }
+    console.log("PASS joined AI scope: actual signed cookies/SQL preserve identity, foreign offering and live revocations; completed/finished/archived histories remain read-only");
 
     await verifyWriteRollback("existing draft", () => save(students[0], saveEnvelope(students[0], 1, "failure-check")), "ClassroomSubmission");
 
@@ -222,6 +277,166 @@ async function main() {
     const laterWorkspace = await prisma.studentProjectWorkspace.findUniqueOrThrow({ where: { participationId: students[0].participation.id } });
     assert.deepEqual(await persistStudentAiProgress(instance.id, students[0].user.id, progressRequests[0].body, undefined, progressRequests[0].receipt), progressReplies[0]);
     assert.deepEqual(await prisma.studentProjectWorkspace.findUniqueOrThrow({ where: { participationId: students[0].participation.id } }), laterWorkspace);
+    // Separate actual-PG timing fixture: never contributes to the existing
+    // forty-student classroom's progress/submission/event totals.
+    const timingTag = randomUUID();
+    const timingTeachers = await Promise.all([0, 1].map(i => createUser(`timing-${timingTag}-teacher-${i}`, "TEACHER")));
+    const timingClaims = timingTeachers.map((teacher): AuthClaims => ({ sub: teacher.id, role: "teacher",
+      username: teacher.username, displayName: teacher.displayName, sv: teacher.sessionVersion }));
+    const timingOffering = await prisma.courseOffering.create({ data: { name: `Timing verification ${timingTag}`, status: "OPEN",
+      teachers: { create: timingTeachers.map(teacher => ({ userId: teacher.id })) } } });
+    const timingChapter = await prisma.chapter.create({ data: { offeringId: timingOffering.id, title: "Timing", position: 0, isOpen: true } });
+    const timingActivity = await prisma.activity.create({ data: { chapterId: timingChapter.id, title: "Timing", type: "CLASSROOM", position: 0, isOpen: true } });
+    const timingTemplate = await prisma.classroomTemplate.create({ data: { title: "Timing", ownerId: timingTeachers[0].id } });
+    const timingClassroomId = `timing-classroom-${timingTag}`;
+    const timingDesign = createPblTemplateCourse(timingTemplate.id, { name: "Timing", aiLearningClassroomId: timingClassroomId });
+    const timingTemplateVersion = await prisma.classroomTemplateVersion.create({ data: { templateId: timingTemplate.id, version: 1,
+      status: "PUBLISHED", snapshot: JSON.parse(JSON.stringify(encodePblTemplate(timingDesign))) } });
+    const timingInstance = await prisma.classroomInstance.create({ data: { activityId: timingActivity.id,
+      templateVersionId: timingTemplateVersion.id, status: "TEACHING", runtimeConfig: { version: 1, stageVersion: 4, currentStageIndex: 2 } } });
+    const timingStudents = await Promise.all(Array.from({ length: 30 }, async (_, i) => {
+      const user = await createUser(`timing-${timingTag}-student-${i}`);
+      const enrollment = await prisma.enrollment.create({ data: { userId: user.id, offeringId: timingOffering.id } });
+      const participation = await prisma.classroomParticipation.create({ data: { instanceId: timingInstance.id, enrollmentId: enrollment.id } });
+      return { user, participation };
+    }));
+    const { loadCourse: loadTimingCourse } = await import("../src/lib/db/session-repository");
+    const initialTimingCourse = await loadTimingCourse(timingInstance.id);
+    assert.ok(initialTimingCourse); assert.equal(initialTimingCourse.version, 1); assert.equal(initialTimingCourse.stageVersion, 4);
+    assert.equal(initialTimingCourse.uiState?.classroomTiming, undefined);
+    const timingInputs = timingStudents.map(({ user }) => {
+      const body: StudentAiProgress = { studentId: user.id, classroomId: timingClassroomId, currentSceneIndex: 0,
+        totalScenes: 2, completedScenes: ["timing-scene-a"], masteryLevel: "in-progress", lastActiveAt: new Date().toISOString() };
+      return { body, receipt: { requestId: randomUUID(), sessionVersion: user.sessionVersion,
+        fingerprint: createHash("sha256").update(JSON.stringify(body)).digest("hex") } };
+    });
+    await Promise.all(timingStudents.map(({ user }, i) => persistStudentAiProgress(timingInstance.id, user.id,
+      timingInputs[i].body, undefined, timingInputs[i].receipt)));
+    const beforeTiming = await loadTimingCourse(timingInstance.id);
+    assert.ok(beforeTiming); assert.equal(beforeTiming.version, 31); assert.equal(beforeTiming.stageVersion, 4);
+    assert.equal(Object.keys(beforeTiming.aiLearningProgress ?? {}).length, 30);
+    const timingStage = beforeTiming.stages[beforeTiming.currentStageIndex]!.key;
+    const timingCommand = (requestId = randomUUID(), stageVersion = 4, stageKey = timingStage): ActionEnvelope => ({ requestId, expectedVersion: 1,
+      action: { type: "SET_UI_STATE", payload: { courseId: timingInstance.id, patch: {},
+        intent: { type: "initialize-classroom-timing", baseStageVersion: stageVersion, stageKey } } } });
+    const timingCommands = [timingCommand(), timingCommand()];
+    const timingAcks = await Promise.all(timingClaims.map((claims, i) => executeCourseAction(timingInstance.id, timingCommands[i], claims)));
+    assert.ok(timingAcks.every((ack, i) => ack.requestId === timingCommands[i].requestId && ack.courseVersion === 32 && ack.stageVersion === 5));
+    assert.notEqual(timingAcks[0].eventCursor, timingAcks[1].eventCursor);
+    const afterTiming = await loadTimingCourse(timingInstance.id);
+    assert.ok(afterTiming?.uiState?.classroomTiming); assert.equal(afterTiming.version, 32);
+    assert.deepEqual(afterTiming.aiLearningProgress, beforeTiming.aiLearningProgress);
+    assert.deepEqual(afterTiming.students, beforeTiming.students);
+    assert.equal(afterTiming.uiState.classroomTiming.activeStageKey, timingStage);
+    assert.deepEqual(afterTiming.uiState.classroomTiming.stages.map(stage => stage.stageKey), beforeTiming.stages.map(stage => stage.key));
+    const timingEvents = await prisma.domainEvent.findMany({ where: { classroomInstanceId: timingInstance.id, eventType: "COURSE_ACTION" } });
+    assert.equal(timingEvents.length, 2);
+    assert.deepEqual(timingEvents.map(event => (event.payload as { timingInitialization: { outcome: string } }).timingInitialization.outcome).sort(),
+      ["already-present", "initialized"]);
+    for (let i = 0; i < 2; i++) {
+      const event = timingEvents.find(row => row.idempotencyKey === `course-action:${timingClaims[i].sub}:${timingCommands[i].requestId}`)!;
+      assert.ok(event); assert.equal(event.actorId, timingClaims[i].sub);
+      assert.deepEqual((event.payload as { ack: unknown }).ack, timingAcks[i]);
+      assert.deepEqual((event.payload as { requestedAction: unknown }).requestedAction, timingCommands[i].action);
+    }
+    const timingSnapshot = async () => ({
+      instance: await prisma.classroomInstance.findUniqueOrThrow({ where: { id: timingInstance.id } }),
+      participations: await prisma.classroomParticipation.findMany({ where: { instanceId: timingInstance.id }, orderBy: { id: "asc" } }),
+      workspaces: await prisma.studentProjectWorkspace.findMany({ where: { participation: { instanceId: timingInstance.id } }, orderBy: { id: "asc" } }),
+      events: await prisma.domainEvent.findMany({ where: { classroomInstanceId: timingInstance.id }, orderBy: { id: "asc" } }),
+    });
+    const replayTimingReceipts = async () => {
+      const before = await timingSnapshot();
+      for (let i = 0; i < 2; i++) assert.deepEqual(await executeCourseAction(timingInstance.id, timingCommands[i], timingClaims[i]), timingAcks[i]);
+      assert.deepEqual(await timingSnapshot(), before, "Original timing receipts never mutate timer, versions, timestamps or events");
+    };
+    await replayTimingReceipts();
+    const existingTimerCommand = timingCommand();
+    const existingTimerAck = await executeCourseAction(timingInstance.id, existingTimerCommand, timingClaims[0]);
+    assert.equal(existingTimerAck.courseVersion, 32);
+    assert.deepEqual((await loadTimingCourse(timingInstance.id))!.uiState!.classroomTiming, afterTiming.uiState.classroomTiming);
+    assert.equal(await prisma.domainEvent.count({ where: { classroomInstanceId: timingInstance.id, eventType: "COURSE_ACTION" } }), 3);
+    const beforeInvalidTiming = await timingSnapshot();
+    for (const envelope of [timingCommand(randomUUID(), 3), timingCommand(randomUUID(), 4, "wrong-stage")]) {
+      await assert.rejects(executeCourseAction(timingInstance.id, envelope, timingClaims[0]),
+        error => (error as { code: string; status: number }).code === "CLASSROOM_STAGE_CONFLICT" && (error as { status: number }).status === 409);
+    }
+    await assert.rejects(executeCourseAction(timingInstance.id, timingCommand(timingCommands[0].requestId, 5), timingClaims[0]),
+      error => (error as { code: string; status: number }).code === "IDEMPOTENCY_CONFLICT" && (error as { status: number }).status === 409);
+    await assert.rejects(executeCourseAction(timingInstance.id, { requestId: randomUUID(), expectedVersion: 1,
+      action: { type: "SET_UI_STATE", payload: { courseId: timingInstance.id,
+        patch: { classroomTiming: { ...afterTiming.uiState.classroomTiming, status: "paused" } } } } }, timingClaims[0]),
+      error => (error as { code: string; status: number }).code === "VERSION_CONFLICT" && (error as { status: number }).status === 409);
+    assert.deepEqual(await timingSnapshot(), beforeInvalidTiming);
+    // Ordinary teacher clock editing retains its real monotonic token advance;
+    // the old initialization receipt cannot authorize a reset after that edit.
+    await executeCourseAction(timingInstance.id, { requestId: randomUUID(), expectedVersion: 32,
+      action: { type: "SET_UI_STATE", payload: { courseId: timingInstance.id,
+        patch: { classroomTiming: { ...afterTiming.uiState.classroomTiming, status: "paused" } } } } }, timingClaims[0]);
+    const pausedTiming = await loadTimingCourse(timingInstance.id);
+    assert.equal(pausedTiming!.stageVersion, 6); assert.equal(pausedTiming!.version, 33);
+    const beforeStalePaused = await timingSnapshot();
+    await assert.rejects(executeCourseAction(timingInstance.id, timingCommand(), timingClaims[0]),
+      error => (error as { code: string; status: number }).code === "CLASSROOM_STAGE_CONFLICT" && (error as { status: number }).status === 409);
+    assert.deepEqual(await timingSnapshot(), beforeStalePaused);
+    // A unique blocker holds only this fixture's row. pg_blocking_pids proves
+    // the actual command reached that lock before any identity is revoked.
+    const timingObserverUrl = new URL(target); timingObserverUrl.searchParams.set("connection_limit", "1");
+    const timingObserver = new PrismaClient({ datasourceUrl: timingObserverUrl.toString() });
+    const timingTeacher = timingTeachers[0];
+    const timingMembership = await prisma.courseTeacher.findFirstOrThrow({ where: { userId: timingTeacher.id, offeringId: timingOffering.id } });
+    const timingRevocations = [
+      { name: "status", apply: () => prisma.user.update({ where: { id: timingTeacher.id }, data: { status: "DISABLED" } }), restore: () => prisma.user.update({ where: { id: timingTeacher.id }, data: { status: timingTeacher.status } }) },
+      { name: "role", apply: () => prisma.user.update({ where: { id: timingTeacher.id }, data: { role: "STUDENT" } }), restore: () => prisma.user.update({ where: { id: timingTeacher.id }, data: { role: timingTeacher.role } }) },
+      { name: "session", apply: () => prisma.user.update({ where: { id: timingTeacher.id }, data: { sessionVersion: { increment: 1 } } }), restore: () => prisma.user.update({ where: { id: timingTeacher.id }, data: { sessionVersion: timingTeacher.sessionVersion } }) },
+      { name: "membership", apply: () => prisma.courseTeacher.delete({ where: { id: timingMembership.id } }), restore: () => prisma.courseTeacher.create({ data: timingMembership }) },
+    ];
+    try {
+      for (const revocation of timingRevocations) for (const replay of [false, true]) {
+        const before = await timingSnapshot();
+        let releaseTimingLock!: () => void; let readyTimingLock!: (pid: number) => void; let rejectTimingLock!: (error: unknown) => void;
+        const readyTiming = new Promise<number>((resolve, reject) => { readyTimingLock = resolve; rejectTimingLock = reject; });
+        const releaseTiming = new Promise<void>(resolve => { releaseTimingLock = resolve; });
+        const heldTiming = prisma.$transaction(async tx => {
+          await tx.$queryRaw`SELECT id FROM "ClassroomInstance" WHERE id = ${timingInstance.id} FOR UPDATE`;
+          const [backend] = await tx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`;
+          readyTimingLock(backend.pid); await releaseTiming;
+        }, { timeout: 10_000 });
+        void heldTiming.catch(rejectTimingLock);
+        let pendingTiming: Promise<{ status: "fulfilled"; value: ActionAck } | { status: "rejected"; reason: unknown }> | undefined;
+        let revoked = false;
+        try {
+          const blocker = await readyTiming;
+          const command = replay ? timingCommands[0] : timingCommand(randomUUID(), pausedTiming!.stageVersion!);
+          pendingTiming = executeCourseAction(timingInstance.id, command, timingClaims[0]).then(
+            value => ({ status: "fulfilled" as const, value }), reason => ({ status: "rejected" as const, reason }));
+          let waiters: Array<{ pid: number }> = [];
+          const waitDeadline = performance.now() + 2000;
+          while (performance.now() < waitDeadline) {
+            waiters = await timingObserver.$queryRaw<Array<{ pid: number }>>`SELECT pid FROM pg_stat_activity
+              WHERE datname = current_database() AND wait_event_type = 'Lock'
+                AND ${blocker} = ANY(pg_blocking_pids(pid)) AND pid <> pg_backend_pid()`;
+            if (waiters.length) break;
+            await delay(10);
+          }
+          assert.equal(waiters.length, 1, `${revocation.name}/${replay ? "replay" : "new"}: exact owned row blocker must block the one real command`);
+          await revocation.apply(); revoked = true;
+          releaseTimingLock(); await heldTiming;
+          const result = await pendingTiming;
+          assert.equal(result.status, "rejected");
+          if (result.status !== "rejected") throw new Error("Revoked timing command unexpectedly succeeded");
+          assert.equal((result.reason as { status: number }).status, 403);
+          assert.equal((result.reason as { code: string }).code, "FORBIDDEN");
+          assert.deepEqual(await timingSnapshot(), before, `${revocation.name}: no timing, workspace, participation, event or receipt change`);
+        } finally {
+          releaseTimingLock(); await Promise.allSettled([heldTiming, ...(pendingTiming ? [pendingTiming] : [])]);
+          if (revoked) await revocation.restore();
+        }
+      }
+    } finally { await timingObserver.$disconnect(); }
+    await replayTimingReceipts();
+    console.log("PASS independent30-student timing: one initialization/version, two teacher durable receipts, exact no-op replays, existing timer preserved, stage/body/CAS conflicts, eight proven post-lock live-permission revocations");
+
     // Restart only the nonce-bound disposable container whose loopback port is this database.
     const inspected = JSON.parse(execFileSync("docker", ["inspect", marker!], { encoding: "utf8" }))[0];
     assert.equal(inspected.Name, `/${marker}`);
@@ -235,11 +450,182 @@ async function main() {
     }
     assert.ok(ready, "Disposable PostgreSQL recovers after restart");
     assert.equal((await prisma.$queryRaw<Array<{ marker: string }>>`SELECT marker FROM "_OpenpblVerification" WHERE marker = ${marker}`)[0].marker, marker);
+    await replayTimingReceipts();
+    console.log("PASS both original timing ACKs replay exactly after the existing disposable PostgreSQL restart, with no new facts or version");
     const replayVersion = await prisma.classroomInstance.findUniqueOrThrow({ where: { id: instance.id } });
     await Promise.all(students.map(async (student, index) => assert.deepEqual(await persistStudentAiProgress(instance.id, student.user.id, progressRequests[index].body, undefined, progressRequests[index].receipt), progressReplies[index])));
     assert.deepEqual(await prisma.classroomInstance.findUniqueOrThrow({ where: { id: instance.id } }), replayVersion);
     assert.equal(await prisma.domainEvent.count({ where: { classroomInstanceId: instance.id, eventType: "UPDATE_STUDENT_PROGRESS" } }), progressEventCount + 41);
     console.log("PASS progress 40 duplicate requests yield 40 receipts, changed bodies conflict, older receipt cannot rewind newer state, PostgreSQL restart replays exactly without new events/version");
+
+    // Exercise the real service/parameterized SQL inside this nonce-bound
+    // disposable database, not an alternate receipt implementation.
+    const { collectProgressTimings } = await import("../src/lib/observability/progress-request-timing");
+    const { subscribeCourseEvents, unsubscribeCourseEvents } = await import("../src/lib/realtime/event-bus");
+    type ProgressSpan = import("../src/lib/observability/progress-request-timing").ProgressTimingSpan;
+    const progressSnapshot = async () => {
+      const [course, participation, workspace, events] = await Promise.all([
+        prisma.classroomInstance.findUniqueOrThrow({ where: { id: instance.id } }),
+        prisma.classroomParticipation.findUniqueOrThrow({ where: { id: students[0].participation.id } }),
+        prisma.studentProjectWorkspace.findUniqueOrThrow({ where: { participationId: students[0].participation.id } }),
+        prisma.domainEvent.findMany({ where: { classroomInstanceId: instance.id }, orderBy: { id: "asc" } }),
+      ]);
+      return { course, participation, workspace, events };
+    };
+    const boundedProgress = async <T>(promise: Promise<T>, message: string) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([promise, new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(message)), 2_000);
+        })]);
+      } finally { if (timer) clearTimeout(timer); }
+    };
+    const waitForProgress = async (condition: () => Promise<boolean> | boolean, message: string) => {
+      const deadline = performance.now() + 2_000;
+      while (!(await condition())) { assert.ok(performance.now() < deadline, message); await delay(10); }
+    };
+
+    // Pause the actual writer after its receipt INSERT and before commit. A
+    // sequence makes only the first attempt stop (including a rolled-back one).
+    await prisma.$executeRawUnsafe('CREATE TABLE "_OpenpblProgressReceiptGate" ("receiptKey" text PRIMARY KEY, "abortCommit" boolean NOT NULL)');
+    await prisma.$executeRawUnsafe('CREATE SEQUENCE "_OpenpblProgressReceiptGateAttempt"');
+    await prisma.$executeRawUnsafe(`CREATE FUNCTION verification_progress_receipt_gate() RETURNS trigger LANGUAGE plpgsql AS $$
+      DECLARE abort_commit boolean;
+      BEGIN
+        SELECT "abortCommit" INTO abort_commit FROM "_OpenpblProgressReceiptGate" WHERE "receiptKey" = NEW."idempotencyKey";
+        IF FOUND THEN
+          IF nextval('"_OpenpblProgressReceiptGateAttempt"') = 1 THEN
+            PERFORM pg_advisory_xact_lock(2026101601::bigint);
+            IF abort_commit THEN RAISE EXCEPTION 'isolated progress commit rollback'; END IF;
+          END IF;
+        END IF;
+        RETURN NEW;
+      END; $$`);
+    await prisma.$executeRawUnsafe('CREATE TRIGGER verification_progress_receipt_gate AFTER INSERT ON "DomainEvent" FOR EACH ROW EXECUTE FUNCTION verification_progress_receipt_gate()');
+    try {
+      for (const rollback of [false, true]) {
+        const body = { ...newProgress, lastActiveAt: new Date().toISOString() };
+        const request = { requestId: randomUUID(), fingerprint: createHash("sha256").update(JSON.stringify(body)).digest("hex"), sessionVersion: students[0].claims.sv };
+        const receiptKey = `ai-progress:${instance.id}:${students[0].user.id}:${request.requestId}`;
+        await prisma.$executeRaw`DELETE FROM "_OpenpblProgressReceiptGate"`;
+        await prisma.$executeRaw`INSERT INTO "_OpenpblProgressReceiptGate" ("receiptKey", "abortCommit") VALUES (${receiptKey}, ${rollback})`;
+        await prisma.$queryRaw`SELECT setval('"_OpenpblProgressReceiptGateAttempt"', 1, false)`;
+        const before = await progressSnapshot();
+        let entered!: () => void; let fail!: (error: unknown) => void; let release!: () => void;
+        const ready = new Promise<void>((resolve, reject) => { entered = resolve; fail = reject; });
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const blocker = prisma.$transaction(async tx => {
+          await tx.$queryRaw`SELECT pg_advisory_xact_lock(2026101601::bigint)::text`;
+          entered(); await gate;
+        }, { timeout: 10_000 });
+        void blocker.catch(fail);
+        let first: Promise<StudentAiProgress> | undefined; let replay: Promise<StudentAiProgress> | undefined;
+        const published: string[] = [];
+        const listener = subscribeCourseEvents(instance.id, event => { published.push(event.type); });
+        try {
+          await ready;
+          first = persistStudentAiProgress(instance.id, students[0].user.id, body, undefined, request);
+          const outcome = first.then(value => ({ ok: true as const, value }), reason => ({ ok: false as const, reason }));
+          await waitForProgress(async () => {
+            const [row] = await prisma.$queryRaw<Array<{ waiting: boolean }>>`SELECT EXISTS (
+              SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND classid = 0
+                AND objid = 2026101601::oid AND objsubid = 1 AND NOT granted
+            ) AS waiting`;
+            return row.waiting;
+          }, "Actual progress writer must reach its uncommitted receipt gate");
+          const spans: ProgressSpan[] = []; let replaySettled = false;
+          replay = collectProgressTimings(performance.now(), spans, () =>
+            persistStudentAiProgress(instance.id, students[0].user.id, body, undefined, request));
+          void replay.then(() => { replaySettled = true; }, () => { replaySettled = true; });
+          await waitForProgress(() => spans.some(span => span.phase === "progress-receipt-read"), "Duplicate must finish its actual receipt read");
+          assert.deepEqual(await progressSnapshot(), before, "Uncommitted progress/receipt is not visible");
+          assert.equal(replaySettled, false, "Uncommitted receipt cannot acknowledge success or conflict");
+          assert.equal(published.length, 0);
+          release(); await blocker;
+          const firstOutcome = await outcome; const acknowledged = await replay;
+          assert.equal(firstOutcome.ok, !rollback);
+          if (firstOutcome.ok) assert.deepEqual(acknowledged, firstOutcome.value);
+          else assert.match(String(firstOutcome.reason), /isolated progress commit rollback/);
+          const after = await progressSnapshot();
+          assert.equal(after.workspace.version, before.workspace.version + 1);
+          assert.equal(Number((after.course.runtimeConfig as { version: number }).version), Number((before.course.runtimeConfig as { version: number }).version) + 1);
+          assert.equal(after.events.length, before.events.length + 1);
+          assert.equal(after.events.filter(event => event.idempotencyKey === receiptKey).length, 1);
+          assert.equal(published.length, 1, "Exactly the committed write publishes; replay/rollback never does");
+          assert.deepEqual(JSON.parse(JSON.stringify(playbackProgress((after.workspace.projectState as { aiLearningProgress: StudentAiProgress }).aiLearningProgress))),
+            JSON.parse(JSON.stringify(acknowledged)));
+        } finally {
+          release(); await Promise.allSettled([blocker, ...(first ? [first] : []), ...(replay ? [replay] : [])]);
+          unsubscribeCourseEvents(instance.id, listener);
+        }
+      }
+    } finally {
+      await prisma.$executeRawUnsafe('DROP TRIGGER verification_progress_receipt_gate ON "DomainEvent"');
+      await prisma.$executeRawUnsafe('DROP FUNCTION verification_progress_receipt_gate()');
+      await prisma.$executeRawUnsafe('DROP SEQUENCE "_OpenpblProgressReceiptGateAttempt"');
+      await prisma.$executeRawUnsafe('DROP TABLE "_OpenpblProgressReceiptGate"');
+    }
+    console.log("PASS uncommitted progress receipts never acknowledge early; commit replays once and rollback permits exactly one genuine later commit");
+
+    // Corrupt only synthetic fixture rows to exercise actual SQL scope joins;
+    // restore the original immutable receipt before checking the full snapshot.
+    const progressReceipt = await prisma.domainEvent.findUniqueOrThrow({ where: { idempotencyKey: `ai-progress:${instance.id}:${students[0].user.id}:${progressRequests[0].receipt.requestId}` } });
+    const otherInstance = await prisma.classroomInstance.create({ data: { activityId: activity.id, templateVersionId: version.id, runNo: 2, status: "SCHEDULED" } });
+    const restoreReceipt = { actorId: progressReceipt.actorId, offeringId: progressReceipt.offeringId, classroomInstanceId: progressReceipt.classroomInstanceId,
+      participationId: progressReceipt.participationId, eventType: progressReceipt.eventType, payload: progressReceipt.payload as Prisma.InputJsonValue };
+    const beforeScopeChecks = await progressSnapshot();
+    try {
+      const corruptions: Prisma.DomainEventUncheckedUpdateInput[] = [{ actorId: students[1].user.id }, { offeringId: foreignOffering.id },
+        { classroomInstanceId: otherInstance.id }, { participationId: students[1].participation.id }, { eventType: "UNRELATED_EVENT" },
+        { payload: { ...(progressReceipt.payload as Prisma.JsonObject), response: { ...progressReplies[0], classroomId: "foreign-classroom" } } as Prisma.InputJsonValue }];
+      for (const data of corruptions) {
+        await prisma.domainEvent.update({ where: { id: progressReceipt.id }, data });
+        try {
+          await assert.rejects(persistStudentAiProgress(instance.id, students[0].user.id, progressRequests[0].body, undefined, progressRequests[0].receipt),
+            error => (error as { code: string }).code === "IDEMPOTENCY_CONFLICT");
+        } finally { await prisma.domainEvent.update({ where: { id: progressReceipt.id }, data: restoreReceipt }); }
+      }
+      assert.deepEqual(await progressSnapshot(), beforeScopeChecks);
+    } finally { await prisma.classroomInstance.delete({ where: { id: otherInstance.id } }); }
+    // A foreign receipt may become visible only after the fast read misses.
+    // The locked replay must reject it as well, rather than trust the key/hash.
+    const lateForeignRequest = { ...progressRequests[0].receipt, requestId: randomUUID() };
+    const lateForeignKey = `ai-progress:${instance.id}:${students[0].user.id}:${lateForeignRequest.requestId}`;
+    let foreignEntered!: () => void; let foreignFailed!: (error: unknown) => void; let foreignRelease!: () => void;
+    const foreignReady = new Promise<void>((resolve, reject) => { foreignEntered = resolve; foreignFailed = reject; });
+    const foreignGate = new Promise<void>(resolve => { foreignRelease = resolve; });
+    const foreignInsert = prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`v2-course:${instance.id}`}, 0))::text`;
+      await tx.$queryRaw`SELECT id FROM "ClassroomInstance" WHERE id = ${instance.id} FOR UPDATE`;
+      await tx.domainEvent.create({ data: { idempotencyKey: lateForeignKey, actorId: students[1].user.id,
+        offeringId: offering.id, classroomInstanceId: instance.id, participationId: students[0].participation.id,
+        eventType: "UPDATE_STUDENT_PROGRESS", payload: { ...(progressReceipt.payload as Prisma.JsonObject), requestId: lateForeignRequest.requestId } as Prisma.InputJsonValue } });
+      foreignEntered(); await foreignGate;
+    }, { timeout: 10_000 });
+    void foreignInsert.catch(foreignFailed);
+    let lateForeignReplay: Promise<StudentAiProgress> | undefined;
+    const foreignPublished: string[] = [];
+    const foreignListener = subscribeCourseEvents(instance.id, event => { foreignPublished.push(event.type); });
+    try {
+      await foreignReady;
+      const spans: ProgressSpan[] = []; let settled = false;
+      lateForeignReplay = collectProgressTimings(performance.now(), spans, () => persistStudentAiProgress(instance.id, students[0].user.id,
+        progressRequests[0].body, undefined, lateForeignRequest));
+      void lateForeignReplay.then(() => { settled = true; }, () => { settled = true; });
+      await waitForProgress(() => spans.some(span => span.phase === "progress-receipt-read"), "Foreign fixture must remain invisible to the first read");
+      assert.deepEqual(await progressSnapshot(), beforeScopeChecks);
+      assert.equal(settled, false);
+      foreignRelease(); await foreignInsert;
+      await assert.rejects(lateForeignReplay, error => (error as { code: string }).code === "IDEMPOTENCY_CONFLICT");
+      assert.ok(spans.some(span => span.phase === "progress-read"));
+      assert.equal(foreignPublished.length, 0);
+    } finally {
+      foreignRelease(); await Promise.allSettled([foreignInsert, ...(lateForeignReplay ? [lateForeignReplay] : [])]);
+      unsubscribeCourseEvents(instance.id, foreignListener);
+      await prisma.domainEvent.deleteMany({ where: { idempotencyKey: lateForeignKey } });
+    }
+    assert.deepEqual(await progressSnapshot(), beforeScopeChecks);
+    console.log("PASS foreign actor/offering/instance/participation/type/response cannot turn a matching key into an acknowledgement");
 
     await Promise.all(students.map(async student => {
       const request = { courseId: instance.id, classroomId: "verification-classroom", studentId: student.user.id, requestId: randomUUID(), threadId: "verification-thread", attemptId: "attempt", questionId: "question", message: "Why?", initial: false };
@@ -356,6 +742,41 @@ async function main() {
       assert.deepEqual(await persistStudentAiProgress(instance.id, student.user.id, progressRequests[index].body, undefined, progressRequests[index].receipt), progressReplies[index]);
       await assert.rejects(persistStudentAiProgress(instance.id, student.user.id, progressRequests[index].body, undefined, { ...progressRequests[index].receipt, requestId: randomUUID() }), error => (error as { code: string }).code === "CLASSROOM_READ_ONLY");
     }));
+    // Historical read permission survives terminal classroom/offering states.
+    // It must not wait behind either of the course writer locks or publish anew.
+    const replayEnrollment = await prisma.enrollment.findUniqueOrThrow({ where: { id: students[0].enrollment.id } });
+    await prisma.enrollment.update({ where: { id: replayEnrollment.id }, data: { status: "COMPLETED" } });
+    await prisma.courseOffering.update({ where: { id: offering.id }, data: { status: "CLOSED" } });
+    await prisma.activity.update({ where: { id: activity.id }, data: { archivedAt: new Date() } });
+    let enteredReplayLock!: () => void; let failReplayLock!: (error: unknown) => void; let releaseReplayLock!: () => void;
+    const replayLockReady = new Promise<void>((resolve, reject) => { enteredReplayLock = resolve; failReplayLock = reject; });
+    const replayLockGate = new Promise<void>(resolve => { releaseReplayLock = resolve; });
+    const heldReplayLock = prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`v2-course:${instance.id}`}, 0))::text`;
+      await tx.$queryRaw`SELECT id FROM "ClassroomInstance" WHERE id = ${instance.id} FOR UPDATE`;
+      enteredReplayLock(); await replayLockGate;
+    }, { timeout: 10_000 });
+    void heldReplayLock.catch(failReplayLock);
+    const replayPublished: string[] = [];
+    const replayListener = subscribeCourseEvents(instance.id, event => { replayPublished.push(event.type); });
+    let lockedReplay: Promise<StudentAiProgress> | undefined;
+    try {
+      await replayLockReady;
+      const before = await progressSnapshot(); const spans: ProgressSpan[] = [];
+      lockedReplay = collectProgressTimings(performance.now(), spans, () => persistStudentAiProgress(instance.id, students[0].user.id,
+        progressRequests[0].body, undefined, progressRequests[0].receipt));
+      assert.deepEqual(await boundedProgress(lockedReplay, "Committed replay must finish while both course writer locks remain held"), progressReplies[0]);
+      assert.deepEqual(spans.map(span => span.phase), ["progress-receipt-read"]);
+      assert.deepEqual(await progressSnapshot(), before);
+      assert.equal(replayPublished.length, 0);
+    } finally {
+      releaseReplayLock(); await Promise.allSettled([heldReplayLock, ...(lockedReplay ? [lockedReplay] : [])]);
+      unsubscribeCourseEvents(instance.id, replayListener);
+      await prisma.enrollment.update({ where: { id: replayEnrollment.id }, data: { status: replayEnrollment.status } });
+      await prisma.courseOffering.update({ where: { id: offering.id }, data: { status: offering.status } });
+      await prisma.activity.update({ where: { id: activity.id }, data: { archivedAt: activity.archivedAt } });
+    }
+    console.log("PASS committed receipt bypasses held course advisory/row locks after finish/completed/closed/archive with original timestamp, full state and zero publications");
     for (const revocation of revocations) {
       await revocation.apply();
       try { await assert.rejects(persistStudentAiProgress(instance.id, students[0].user.id, progressRequests[0].body, undefined, progressRequests[0].receipt), error => (error as { status: number }).status === 403); }

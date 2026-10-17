@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { NodeApi, PathApi, PointApi, RangeApi, TextApi, type TElement, type TRange, type TText, type Value } from 'platejs';
+import { KEYS, NodeApi, PathApi, PointApi, RangeApi, TextApi, type TElement, type TRange, type TText, type Value } from 'platejs';
 import { Plate, usePlateEditor } from 'platejs/react';
 import { withAIBatch } from '@platejs/ai';
 import {
@@ -33,6 +33,8 @@ import type {
   DocumentBlockCandidate,
 } from '@/lib/ai-collaboration/document-comment-types';
 import { documentAiCommentStatus } from '@/lib/ai-collaboration/document-comment-types';
+import { documentAiCommentBlockCandidates } from '@/lib/block-discussion-index';
+import { DOCUMENT_BLOCK_ID_ATTRIBUTE, isDocumentBlockId, resolveDocumentCommentAnchor, withoutDocumentBlockIds } from '@/lib/ai-collaboration/document-comment-anchor';
 import type { DelegatedWorkDocumentAction } from '@/lib/ai-collaboration/document-policy';
 
 export type PlateSelectionPoint = { path: number[]; offset: number };
@@ -56,6 +58,7 @@ export type PlateDocumentEditorHandle = {
   getBlockCandidates: () => DocumentBlockCandidate[];
   resolveCommentSelection: (input: {
     blockId?: string;
+    anchorVersion?: 1;
     blockIndex: number;
     expectedBlockText: string;
     targetText: string;
@@ -154,13 +157,50 @@ function serializeText(node: TText & Record<string, unknown>): string {
   return styles ? `<span style="${styles}">${html}</span>` : html;
 }
 
+function serializeChildren(nodes: (Value[number] | TText)[]): string {
+  const parts: string[] = [];
+  let pending: (TText & Record<string, unknown>) | undefined;
+  let pendingFormat: string | undefined;
+  const flush = () => {
+    if (pending) parts.push(serializeText(pending));
+    pending = undefined;
+  };
+
+  for (const node of nodes) {
+    if (TextApi.isText(node)) {
+      // Comment marks split Slate leaves without changing saved formatting.
+      // Compare the actual serialized formats, keeping editor nodes untouched.
+      const format = serializeText({ ...node, text: '' });
+      if (pending && format === pendingFormat) {
+        pending.text += node.text;
+      } else {
+        flush();
+        pending = { ...node };
+        pendingFormat = format;
+      }
+    } else {
+      flush();
+      parts.push(serializeNode(node));
+    }
+  }
+  flush();
+  return parts.join('');
+}
+
 function serializeNode(node: Value[number] | TText): string {
+  const html = serializeNodeContent(node);
+  if (TextApi.isText(node) || !isDocumentBlockId(node.id)) return html;
+  const tag = (node as TElement).type === 'img' ? /<img\b/ : /^<(?:p|h[1-6]|blockquote|table|tr|td|th|pre|hr)\b/;
+  return html.replace(tag, (opening) => `${opening} ${DOCUMENT_BLOCK_ID_ATTRIBUTE}="${node.id}"`);
+}
+
+function serializeNodeContent(node: Value[number] | TText): string {
   if ('text' in node) {
     return serializeText(node as TText & Record<string, unknown>);
   }
 
   const element = node as TElement & Record<string, unknown>;
-  const children = element.children.map((child) => serializeNode(child)).join('');
+  const children = serializeChildren(element.children);
   const styles = [
     typeof element.align === 'string' ? `text-align:${escapeHtml(element.align)}` : '',
     typeof element.lineHeight === 'number' || typeof element.lineHeight === 'string'
@@ -206,7 +246,7 @@ function serializeNode(node: Value[number] | TText): string {
 }
 
 export function serializePlateDocument(value: Value): string {
-  return value.map((node) => serializeNode(node)).join('');
+  return serializeChildren(value);
 }
 
 export function hasTransientPlateSuggestion(value: Value): boolean {
@@ -256,10 +296,6 @@ function cloneSelection(selection: TRange, text: string): PlateDocumentSelection
   };
 }
 
-function normalizeBlockText(value: string): string {
-  return value.replace(/\s+/g, ' ').trim();
-}
-
 function findUniqueTextRange(
   block: Value[number],
   blockIndex: number,
@@ -290,6 +326,15 @@ function findUniqueTextRange(
   const anchor = pointAtOffset(startOffset);
   const focus = pointAtOffset(startOffset + targetText.length);
   return anchor && focus ? { anchor, focus } : null;
+}
+
+function documentBlockCandidates(value: Value): DocumentBlockCandidate[] {
+  return value.map((node, blockIndex) => ({
+    blockId: typeof (node as TElement).id === 'string' ? (node as TElement).id as string : undefined,
+    blockIndex,
+    text: NodeApi.string(node).trim(),
+    type: String((node as TElement).type ?? ''),
+  })).filter(candidate => candidate.text.length > 0);
 }
 
 function hasMeaningfulAiComment(value: string): boolean {
@@ -324,13 +369,18 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
     );
     const shellRef = React.useRef<HTMLDivElement>(null);
     const editorRef = React.useRef<HTMLDivElement>(null);
-    const lastEmittedRef = React.useRef(value);
+    const lastControlledValueRef = React.useRef(value);
+    const lastEmittedRef = React.useRef<string | null>(null);
+    if (lastEmittedRef.current === null) {
+      // Hydrated/legacy HTML may contain redundant adjacent format wrappers.
+      // Normalizing that baseline must not count as a student edit.
+      lastEmittedRef.current = serializePlateDocument(editor.children);
+    }
     const aiPreviewRef = React.useRef<{
       beforeHtml: string;
       beforeValue: Value;
       presentation: 'inline' | 'blocks';
     } | null>(null);
-    const aiCommentIdsRef = React.useRef<string[]>([]);
 
     React.useEffect(() => {
       document.body.classList.add('plate-default-theme');
@@ -341,9 +391,13 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
     }, []);
 
     React.useEffect(() => {
+      if (value === lastControlledValueRef.current) return;
+      lastControlledValueRef.current = value;
       if (value === lastEmittedRef.current) return;
-      editor.tf.setValue(value || EMPTY_VALUE);
-      lastEmittedRef.current = value;
+      const nextValue = (value ? editor.api.html.deserialize({ element: value }) : EMPTY_VALUE) as Value;
+      lastEmittedRef.current = serializePlateDocument(nextValue);
+      editor.tf.setValue(nextValue);
+      lastEmittedRef.current = serializePlateDocument(editor.children);
     }, [editor, value]);
 
     React.useEffect(() => {
@@ -391,31 +445,10 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
       const existingDiscussions = editor
         .getOption(discussionPlugin, 'discussions')
         .filter((discussion) => discussion.source !== 'ai-proactive');
-      const resolveThreadIndex = (thread: DocumentAiCommentThread): number => {
-        const expectedBlockText = normalizeBlockText(thread.blockText ?? thread.targetText);
-        const matches = (index: number) => {
-          const node = editor.children[index];
-          if (!node) return false;
-          const text = NodeApi.string(node);
-          return text.includes(thread.targetText)
-            && (!thread.blockText || normalizeBlockText(text) === expectedBlockText);
-        };
-        if (thread.blockId) {
-          const index = editor.children.findIndex((node) =>
-            String((node as TElement & { id?: unknown }).id ?? '') === thread.blockId);
-          return index >= 0 && matches(index) ? index : -1;
-        }
-        if (matches(thread.blockIndex)) return thread.blockIndex;
-        // Legacy threads without block IDs may follow an unchanged paragraph
-        // to a new position, but never attach to a different paragraph that
-        // merely repeats a short target phrase.
-        if (!thread.blockText) return -1;
-        const indexes = editor.children.flatMap((_, index) => matches(index) ? [index] : []);
-        return indexes.length === 1 ? indexes[0] : -1;
-      };
+      const candidates = documentAiCommentBlockCandidates(editor);
       const activeThreads = aiCommentThreads
         .filter((thread) => documentAiCommentStatus(thread) === 'open')
-        .map((thread) => ({ thread, index: resolveThreadIndex(thread) }))
+        .map((thread) => ({ thread, index: resolveDocumentCommentAnchor(thread, candidates) }))
         .filter((entry) => entry.index >= 0);
       const aiDiscussions: TDiscussion[] = activeThreads.map(({ thread }) => ({
         id: thread.id,
@@ -433,6 +466,13 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
           })),
         createdAt: new Date(thread.createdAt),
         documentContent: thread.targetText,
+        aiAnchor: {
+          blockId: thread.blockId,
+          anchorVersion: thread.anchorVersion,
+          blockIndex: thread.blockIndex,
+          blockText: thread.blockText,
+          targetText: thread.targetText,
+        },
         isResolved: false,
         aiStatus: documentAiCommentStatus(thread),
         isUnread: (() => {
@@ -453,63 +493,31 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
         ...aiDiscussions,
       ]);
 
-      const oldKeys = aiCommentIdsRef.current.map(getCommentKey);
-      if (oldKeys.length) {
-        editor.tf.unsetNodes(oldKeys, {
-          at: [],
-          match: (node) => TextApi.isText(node),
-        });
-      }
-
-      for (const { thread, index: resolvedIndex } of activeThreads) {
-        const range = findUniqueTextRange(
-          editor.children[resolvedIndex],
-          resolvedIndex,
-          thread.targetText,
-        );
-        editor.tf.setNodes(
-          { [getCommentKey(thread.id)]: true },
-          {
-            at: range ?? [resolvedIndex],
-            match: (node) => TextApi.isText(node),
-            split: Boolean(range),
-          },
-        );
-      }
-      aiCommentIdsRef.current = activeThreads.map(({ thread }) => thread.id);
     }, [aiCommentThreads, editor, value]);
+
+    // Server-owned AI comments are a view of the current document. Applying
+    // split/set/unset transforms here would enter Undo history; skipping their
+    // history instead would leave earlier text operations with stale leaf paths.
+    // Decorations keep both the document tree and its real edit history intact.
+    const decorateAiComments = React.useCallback<
+      NonNullable<React.ComponentProps<typeof Editor>['decorate']>
+    >(({ entry: [node, path] }) => {
+      if (path.length !== 1 || TextApi.isText(node)) return [];
+      const candidates = documentAiCommentBlockCandidates(editor);
+      return aiCommentThreads.flatMap((thread) => {
+        if (documentAiCommentStatus(thread) !== 'open'
+          || resolveDocumentCommentAnchor(thread, candidates) !== path[0]) return [];
+        const range = findUniqueTextRange(node as Value[number], path[0], thread.targetText);
+        return range ? [{ ...range, [KEYS.comment]: true, [getCommentKey(thread.id)]: true }] : [];
+      });
+    }, [aiCommentThreads, editor]);
 
     React.useImperativeHandle(ref, () => ({
       focus: () => editorRef.current?.focus(),
-      getBlockCandidates: () => editor.children
-        .map((node, blockIndex): DocumentBlockCandidate => ({
-          blockId: typeof (node as TElement & { id?: unknown }).id === 'string'
-            ? (node as TElement & { id: string }).id
-            : undefined,
-          blockIndex,
-          text: NodeApi.string(node).trim(),
-          type: String((node as TElement).type ?? ''),
-        }))
-        .filter((candidate) => candidate.text.length > 0),
+      getBlockCandidates: () => documentBlockCandidates(editor.children),
       resolveCommentSelection: (input) => {
-        const normalizedExpected = normalizeBlockText(input.expectedBlockText);
-        let resolvedIndex = input.blockId
-          ? editor.children.findIndex((node) =>
-              String((node as TElement & { id?: unknown }).id ?? '') === input.blockId
-            )
-          : -1;
-        if (
-          resolvedIndex < 0
-          && editor.children[input.blockIndex]
-          && normalizeBlockText(NodeApi.string(editor.children[input.blockIndex])) === normalizedExpected
-        ) {
-          resolvedIndex = input.blockIndex;
-        }
-        if (resolvedIndex < 0) {
-          resolvedIndex = editor.children.findIndex(
-            (node) => normalizeBlockText(NodeApi.string(node)) === normalizedExpected
-          );
-        }
+        const resolvedIndex = resolveDocumentCommentAnchor({ ...input, blockText: input.expectedBlockText },
+          documentBlockCandidates(editor.children));
         if (resolvedIndex < 0) return null;
 
         const block = editor.children[resolvedIndex];
@@ -857,7 +865,9 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
               // student accepts or rejects the suggestion.
               if (hasTransientPlateSuggestion(nextValue)) return;
               const html = serializePlateDocument(nextValue);
+              const previous = lastEmittedRef.current;
               lastEmittedRef.current = html;
+              if (previous !== null && withoutDocumentBlockIds(html) === withoutDocumentBlockIds(previous)) return;
               onChange(html);
             }}
           >
@@ -866,6 +876,7 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
               style={unifiedEditorStyle}
             >
               <Editor
+                decorate={decorateAiComments}
                 className="bg-white pb-16"
                 placeholder={placeholder}
                 ref={editorRef}

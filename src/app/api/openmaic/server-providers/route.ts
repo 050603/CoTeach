@@ -8,7 +8,7 @@ import {
   getServerWebSearchProviders,
   getClassroomSceneConcurrency,
   getParallelSceneConcurrency,
-  initializeServerProviderConfig,
+  ensureServerProviderConfigInitialized,
 } from '@openmaic/lib/server/provider-config';
 import { apiError, apiSuccess } from '@openmaic/lib/server/api-response';
 import { createLogger } from '@openmaic/lib/logger';
@@ -23,7 +23,7 @@ export async function GET(request: Request) {
   const auth = await authenticateRequest(request);
   if ('response' in auth) return auth.response;
   try {
-    await initializeServerProviderConfig();
+    await ensureServerProviderConfigInitialized();
     return apiSuccess({
       providers: getServerProviders(),
       tts: getServerTTSProviders(),

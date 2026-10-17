@@ -16,6 +16,8 @@ vi.mock("@/lib/db/transaction-retry", async importOriginal => ({ ...await import
 vi.mock("@/lib/project-practice/document-archive", () => ({ buildProjectDocumentDocx: mocks.archive, ProjectDocumentArchiveError: class extends Error {} }));
 vi.mock("@/lib/realtime/event-bus", () => ({ publishCourseEvent: vi.fn() }));
 import { POST } from "./route";
+import { publishCourseEvent } from "@/lib/realtime/event-bus";
+import { shouldDeliverMutationToStudent } from "@/lib/realtime/event-visibility";
 import { DocumentConversionBusyError } from "@/lib/project-practice/document-conversion-queue";
 const draft = () => ({ id: "db-submission", payload: { view: { id: "ui-submission", stageKey: "make", type: "document", content: "<p>内容</p>", title: "成果", version: 2 } } });
 const request = () => new Request("http://localhost/api/project-practice/submissions/finalize", { method: "POST", body: JSON.stringify({ courseId: "instance", submissionId: "ui-submission", stageKey: "make", expectedVersion: 2, requestId: "request" }) });
@@ -68,6 +70,15 @@ describe("V2 document finalize", () => {
     expect(payloads).toContainEqual(expect.objectContaining({ submissionId: "ui-submission", sourceVersion: 2, versionId: receipt.versionId }));
     expect(mocks.db.classroomInstance.findUniqueOrThrow).not.toHaveBeenCalled();
     expect(mocks.unlink).not.toHaveBeenCalled();
+  });
+  it("invalidates the author's state and the teacher without making every peer reload a private archive", async () => {
+    const result = await POST(request()); expect(result.status).toBe(200);
+    const event = vi.mocked(publishCourseEvent).mock.calls.at(-1)?.[1];
+    expect(event?.payload).toMatchObject({ source: "document-finalized", scope: "student", studentId: "student" });
+    const payload = event!.payload!;
+    const scope = { scope: payload.scope as "student", targetStudentId: String(payload.studentId) };
+    expect(shouldDeliverMutationToStudent(scope, "student")).toBe(true);
+    expect(shouldDeliverMutationToStudent(scope, "other-student")).toBe(false);
   });
   it.each(["DOCUMENT_CONVERSION_BUSY", "DOCUMENT_CONVERSION_UNAVAILABLE"])("returns retryable 503 for %s without writing a file or receipt", async code => {
     mocks.archive.mockRejectedValue(code === "DOCUMENT_CONVERSION_BUSY" ? new DocumentConversionBusyError() : Object.assign(new Error("Worker unavailable"), { code }));

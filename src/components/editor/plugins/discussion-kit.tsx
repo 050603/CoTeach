@@ -5,7 +5,7 @@ import type { TComment } from '@/components/ui/comment';
 import { createPlatePlugin } from 'platejs/react';
 
 import { BlockDiscussion } from '@/components/ui/block-discussion';
-import type { DocumentAiCommentStatus } from '@/lib/ai-collaboration/document-comment-types';
+import type { DocumentAiCommentStatus, DocumentAiCommentThread } from '@/lib/ai-collaboration/document-comment-types';
 
 export type TDiscussion = {
   id: string;
@@ -17,6 +17,9 @@ export type TDiscussion = {
   isUnread?: boolean;
   aiStatus?: DocumentAiCommentStatus;
   source?: 'ai-proactive' | 'student';
+  /** AI-only display anchor; always revalidated against the current editor tree. */
+  aiAnchor?: Pick<DocumentAiCommentThread,
+    'blockId' | 'anchorVersion' | 'blockIndex' | 'blockText' | 'targetText'>;
 };
 
 export type AiDiscussionReplyHandler = (input: {

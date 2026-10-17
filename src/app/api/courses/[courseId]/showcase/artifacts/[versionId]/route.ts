@@ -6,6 +6,7 @@ import { z } from "zod";
 import { authenticateRequest } from "@/lib/auth/request-guards";
 import { canAccessLegacyCourse } from "@/lib/platform/access";
 import { isDatabaseConfigured, prisma } from "@/lib/db/client";
+import { withHttpMetrics } from "@/lib/observability/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,7 +16,7 @@ const ParamsSchema = z.object({
   versionId: z.string().uuid(),
 });
 
-export async function GET(
+async function getMeasured(
   request: Request,
   context: { params: Promise<{ courseId: string; versionId: string }> },
 ) {
@@ -68,6 +69,8 @@ export async function GET(
     },
   });
 }
+// The clock ends at the Response boundary; file transmission continues afterward.
+export const GET = withHttpMetrics("GET", "/api/courses/:courseId/showcase/artifacts/:versionId", getMeasured, { operation: "read" });
 
 function parseRange(value: string | null, size: number): { start: number; end: number } | null {
   if (!value) return null;

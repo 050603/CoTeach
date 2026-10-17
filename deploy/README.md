@@ -35,11 +35,78 @@ curl --fail http://127.0.0.1:3000/api/health/live
 
 逐步执行，前一步失败时停止后续切换。构建或准备失败保留当前运行版本；健康检查失败不能宣称页面已更新。纯文档和不进入运行产物的工具修改无需重启。
 
+学生草稿在发送前保留按账号与课堂隔离的本机待确认请求，刷新后先验证身份，再以原请求编号和原内容取得回执。退出或切课不会删除未确认请求，返回原账号与课堂后继续恢复；不要通过清空整站浏览器存储处理保存异常。真实版本冲突保留本机与服务器两份内容，页面提供对比、选择和下载入口。浏览器存储不可用时明确显示未保存状态，须保留页面并导出当前内容，不能将另一项操作的成功视作全部草稿已确认。
+
 `pnpm start` 会从 `.next-build` 创建 `.openpbl-runtime/releases/<BUILD_ID>` 不可变运行目录，避免下一次构建覆盖正在服务的版本。重启前先执行 `prepare`，可避免服务启动探测期间另一个构建清空暂存目录、导致服务继续使用旧版本。健康检查通过后，还应核对实际运行目录的 `BUILD_ID` 与本次准备的版本一致。
+
+需要人工恢复明确的上一可用构建时，`openpbl.service` 支持 `OPENPBL_RUNTIME_BUILD_ID`。它只选择现有 `.openpbl-runtime/releases/<BUILD_ID>`，校验非空安全字符、真实目录与可读 `server.js`，以及 `.release-ready` 和内嵌 `.next-build/BUILD_ID` 都与指定编号一致；坏 pin 会在读取密钥、连接依赖或执行迁移前失败，不会悄悄选择别的构建。它不要求旧版本具备新的 Monaco 清单，不创建构建、不自动回滚。未设置时保持原当前构建/历史版本 fallback 行为；显式空值会拒绝。示例中的 `nnqWCt3nGF7C-B5617Dl4` 是本机已保留版本，其他环境换成实际已验证编号。
+
+先确认旧代码与当前数据库迁移、已接收后台任务的格式兼容，并保留配套备份。以下预检只读取文件，不启动应用或数据库：
+
+```bash
+node scripts/lib/production-runtime-release.mjs /home/lkj/OpenPBL/openPBL nnqWCt3nGF7C-B5617Dl4
+install -d -m 0755 /home/lkj/.config/systemd/user/openpbl.service.d
+cat > /home/lkj/.config/systemd/user/openpbl.service.d/40-runtime-build.conf <<'EOF'
+[Service]
+Environment=OPENPBL_RUNTIME_BUILD_ID=nnqWCt3nGF7C-B5617Dl4
+EOF
+systemctl --user daemon-reload
+systemctl --user restart openpbl.service
+curl --fail http://127.0.0.1:3000/api/health/live
+```
+
+逐步执行，任一步失败即停止后续步骤；核对实际 Next 子进程的运行目录与 `BUILD_ID`，完成关键保存和任务恢复检查。pin 仍通过原 launcher 加载密钥、等待依赖、执行已提交迁移，并保留端口、长连接、文件目录和后台执行器配置；它不绕过迁移兼容性检查，也不会修复不兼容 schema。不要用直接运行旧 `server.js` 代替该流程。
+
+解除这次 pin 时，先确认要恢复的当前构建已经验收并运行 `node scripts/run-next-production.mjs prepare`；再仅删除本次创建的 `40-runtime-build.conf`，执行 `systemctl --user daemon-reload`、重启 `openpbl.service` 并重新核对构建与健康状态。保留其他 drop-in（例如 edge 日志路径）。后续部署前也要明确解除或更新 pin，否则新构建不会自动取代被固定的版本。隔离回归入口为 `node --test scripts/lib/production-runtime-release.test.mjs`。
+
+Monaco 浏览器资源在构建成功后发布到该构建的 `/_next/static/openpbl-runtime/monaco/<版本>/<完整 SHA>/vs`，构建和 `prepare` 都会核验清单与文件内容。升级锁定依赖时需同时审查 [资源清单](../src/lib/browser/monaco-runtime-manifest.json)，生成文件不纳入源码。生产编辑器入口使用 [独立 bundle 清单](../src/lib/browser/monaco-browser-bundle-manifest.json) 固定的 104 个具名 AMD 模块，按静态依赖顺序连接；模块列表、原资源树与派生文件分别校验 SHA。入口使用 bundle 的 SHA 地址，CSS、语言、加载器及 worker 保留原资源树地址；原 151 个资源和旧 API 仍可用。依赖升级后若清单未同步，发布会明确失败。
+
+身份、gzip 和 Brotli 表示中的小文件共用现有公共资源正文缓存（最多 8 MiB、256 项、单项 512 KiB），每次先核对文件元数据，同资源并发读取合并；大文件与入口 bundle 独立流式传输，取消一个响应不影响其他客户端，HEAD／304 不读取正文。Nginx 的 `/_next/static/` 规则优先于扩展名规则，并保留 Next 对成功文件和缺失文件分别给出的缓存头。公开缓存只用于这些固定公共资源，私有教材和成果仍按各自权限读取。
 
 AI 课堂右侧编辑接口 `/api/openmaic/agent/edit` 使用 SSE。所有 Nginx 模板须将其纳入流式路由，关闭代理缓冲与 gzip，并使用 300 秒读取超时；接口在模型或工具尚无新输出时每 15 秒发送注释心跳，并返回 `X-Accel-Buffering: no`。不能将工具等待期间的无输出视为请求已完成，也不能通过自动重放整次编辑来恢复断线，以免重复应用已完成的修改。
 
-第三阶段文档项目的后台主动批注默认开启。需要暂停新检查时，在应用服务环境中设置 `DOCUMENT_AI_PROACTIVE_REVIEW_ENABLED=false` 并重启 `openpbl.service`；已有批注及学生主动发起的文稿检查、讨论和辅助任务仍可使用。移除该变量或设为其他值后重启即可恢复。该开关只作用于文档协作，不影响编程工作区。
+第三阶段文档项目的后台主动批注默认开启。需要暂停新检查时，在应用服务环境中设置 `DOCUMENT_AI_PROACTIVE_REVIEW_ENABLED=false` 并重启 `openpbl.service`；已有批注及学生主动发起的文稿检查、讨论和辅助任务仍可使用。移除该变量或设为其他值后重启即可恢复。该开关只停止接收新的文档主动检查，不停止共享执行器；已接收任务继续恢复，编程工作区不受影响。
+
+文档主动审阅、代码主动审阅和代码任务建议由同一应用进程内的持久执行器处理，HTTP 202 表示任务已接收，最终完成以持久回执为准。默认合计最多8个后台执行，另有80个等待位置，每名学生串行，交互模型请求优先。等待与执行占位分别检查，不能在空闲时将执行位置当成额外等待位置；租约恢复或降低并发配置时保留全部已接收任务，暂时超出等待上限则停止接收新任务。输入、执行租约和准备结果保存在 `AiTask`，应用重启后接管未完成任务；准备结果已保存时只恢复数据库提交。真实模型执行最多自动恢复三轮，每轮保留原有模型与结构修复预算；仍失败时页面保留输入和明确重试入口。本地容量等待不消耗模型失败预算。
+
+代码后台请求在发送前持久保存客户端编号与完整载荷；服务端用 `AiTaskRequestAlias` 保留每个编号、原始载荷及其任务映射，继续按原模型输入去重。丢失202后先查原编号，不用新编号猜测旧请求是否提交。同编号异体在所有动作的副作用前拒绝。明确重试使用独立命令编号指向原任务，命令重放不能再次重置失败预算；原输入和准备结果不改。身份或阶段换代后，旧未完成任务保留原终态与编号，新请求可在当前授权代际创建稳定派生任务；同代际继续去重，已完成的相同模型输入继续复用。浏览器只将匹配当前身份、课堂及代码／运行版本的结果应用到界面，完成通知仅提示查询真实回执。
+
+任务失败后记录审计、安排恢复的过渡期仍保留租约和执行占位，查询继续返回处理中并附真实诊断；清除租约后才成为终态失败。取消保留原输入和准备结果，并阻止旧执行者继续提交或恢复该任务。最老任务年龄包含这些尚未结束的保留任务，等待数量将已过期或缺失租约的执行任务计入恢复等待。
+
+当前模型准入计数属于同一应用进程，运行时与后台执行器共享容量池。不要直接拆出第二个 AI 进程或并行启动多个生产应用实例来增加执行器；增加实例前须先实现跨进程统一准入。`/api/health/ready` 检查已启用的关键工作器，`/api/health/live` 只证明进程存活。审阅排队、租约接管、准备结果提交恢复、外部内存及各路由的操作延迟由受令牌保护的 `/api/metrics` 暴露；采样缺失保留未知状态。
+
+就绪响应中的 `dependencies.llm.okScope=configuration` 明确说明该项 `ok` 沿用供应商配置检查。独立的 `networkReachability` 为 `reachable`、`unreachable` 或 `unknown`；所有 HEAD 共用两秒预算，未配置探测地址或预算用尽时保留未知。HEAD 收到响应只证明网络可达，`modelExecution=not_checked` 表示没有执行模型；供应商调用是否成功仍应检查真实任务回执、错误指标和相关功能验收。
+
+### 可选的课程只读线程
+
+`OPENPBL_COURSE_READ_WORKERS` 默认 `0`，可显式设置为 `1` 或 `2`。启用后把课程列表、课程状态、事件游标和投屏状态四类 GET 交给同一应用进程内的 Worker threads；每次执行仍重新核验会话版本与当前访问权限，主进程保留 HTTP 认证边界、响应与指标。主进程继续处理所有写入、模型调用和持久审阅，后台 AI 的8个执行位置和80个等待位置不增加。它不启动第二个 Next 进程或新端口，不能把线程配置本身称作课堂性能验收通过。
+
+启用必须同时指定 `OPENPBL_COURSE_READ_CONNECTION_BUDGET`、`OPENPBL_COURSE_READ_PER_WORKER_CONNECTIONS` 和 `OPENPBL_COURSE_READ_DATABASE_URL`。只读URL须使用专用身份，主机、端口、数据库及 `public` schema 与主URL一致。运行时保留原 `DATABASE_URL`，仅给主 Prisma 客户端计算剩余连接数。例如总预算57、每线程16时，关闭为主57，两个线程为主25＋只读2×16；对照验收还须让两臂的原主URL均显式带 `connection_limit=57`，不能比较两个不同总池预算。
+
+使用受权的数据库管理员连接运行下面的运维入口。它不会安装 drop-in、重启服务或运行迁移；正常应用启动仍执行原迁移与依赖检查。把路径替换为该宿主的实际绝对路径，私有文件放在不可变 release 目录之外：
+
+```bash
+node scripts/provision-course-read-role.mjs \
+  --database-url-file /home/lkj/OpenPBL/openPBL/deploy/secrets/database_url.txt \
+  --environment-file /home/lkj/.config/openpbl/course-read.env \
+  --workers 2 --connection-budget 57 --per-worker-connections 16
+```
+
+该入口生成专用 `openpbl_course_reader` LOGIN 角色，授予目标库 CONNECT、`public` USAGE及表 SELECT，并为当前迁移拥有者设置后续表的 SELECT 默认权限；迁移由其他拥有者创建表时需重新授权并复验。角色没有超级用户、创建数据库/角色、复制、绕过RLS、角色成员、对象所有权和永久CREATE或表列DML/序列写权限，默认事务为只读。PUBLIC 的 TEMP 权限可以保留，不能声称任意SQL下连临时对象也无法创建。若现有PUBLIC等权限仍让角色获得永久CREATE或写权限，工具拒绝启用，不修改其他用户的PUBLIC权限。
+
+初次生成的密码先写入0600私有文件并保持线程关闭，角色和实际登录验证通过后才写入启用值；失败时不要重启服务，修复后以同一路径重跑。后续执行保留同一密码，不覆盖未标记的既有角色，不输出数据库URL或密码。私有文件须由服务用户拥有，目录不能让其他用户写入；不要将其提交、复制进构建或放进公开日志。
+
+验证成功后，按本机的发布流程准备构建，再创建独立的 systemd drop-in：
+
+```ini
+# /home/lkj/.config/systemd/user/openpbl.service.d/50-course-read.conf
+[Service]
+EnvironmentFile=/home/lkj/.config/openpbl/course-read.env
+```
+
+随后按原更新流程 daemon-reload、重启并核对构建、readiness及实际只读线程状态，再验收保存与读取。关闭时只移除本次的 `50-course-read.conf`，保留其他 drop-in，重新 daemon-reload和重启；若另有配置仍设置该组变量须一并核对。保留私有文件和专用角色可供回退后复用，不直接删除数据库角色。
+
+课程备份会包含只读角色的授权ACL。隔离恢复验收在同一独立PG实例中恢复到 `acceptance_restore`，重新授权并生成指向恢复库的只读URL，不复用源库URL；完整模型数据对账仍须通过。恢复到另一PG实例时，先按审核的角色恢复步骤建立相同角色，再恢复带ACL备份并重新授权验证，不能用忽略ACL错误或指回源数据库代替恢复。工具回归入口为 `node --test scripts/lib/course-read-role.test.mjs scripts/lib/classroom-acceptance-restored-app.test.mjs`。
 
 ## IPv6 主机的模型出站
 
@@ -103,7 +170,35 @@ docker compose --env-file deploy/.deploy.env \
 
 首次准备 [Secret 文件](secrets.example/README.md)、`deploy/.deploy.env` 和 HTTPS 证书。Compose 中有必需变量插值，包括迁移镜像标识、域名和精简备份目标；按实际启用服务准备其配置。证书初始化入口见 [bootstrap-certificate.sh](bootstrap-certificate.sh)。
 
-监控按需启用 observability profile；生产 Compose 的 Grafana 默认映射 `127.0.0.1:3002`，启用前需在部署覆盖中改为空闲端口，以免与代码运行器冲突。异地仅保留管理员显式触发的学生账号与首课问卷精简备份，范围见[备份说明](backup/README.md)。Nginx 的应用、WebSocket 和内部检查端口须与已安装服务一致。
+当前宿主启用监控时，在上述两个 Compose 文件之后追加 [宿主覆盖](monitoring/docker-compose.host.yml)，仅启动 Prometheus。它使用本机缓存的固定镜像，以监控令牌文件的属主运行，保留令牌 `0600` 权限；采集现有 `127.0.0.1:18082` 内部入口，面板仅监听 `127.0.0.1:9090`。先确认该端口空闲，当前操作用户与令牌文件属主一致，再逐步执行；前一步失败时停止：
+
+```bash
+export OPENPBL_MONITOR_UID="$(stat -c %u deploy/secrets/monitor_token.txt)"
+export OPENPBL_MONITOR_GID="$(stat -c %g deploy/secrets/monitor_token.txt)"
+install -d -m 0700 .openpbl-data/prometheus
+docker compose --env-file deploy/.deploy.env \
+  -f docker-compose.prod.yml -f docker-compose.ip.yml -f deploy/monitoring/docker-compose.host.yml \
+  --profile observability config --quiet
+docker compose --env-file deploy/.deploy.env \
+  -f docker-compose.prod.yml -f docker-compose.ip.yml -f deploy/monitoring/docker-compose.host.yml \
+  --profile observability up -d --no-deps --no-build --pull never prometheus
+```
+
+启动后检查实际采集目标健康、至少两轮 `up{job="openpbl"}=1`、正数采集样本及规则评估健康；面板存活不能代替采集成功。宿主配置只列已启用的应用采集，未部署 exporter 的指标仍是未知。当前没有外部通知目的地，规则状态可在本机面板/API 查看，不能称作外部通知已经送达。停止时使用相同三个 Compose 文件，仅执行 `stop prometheus`，保留数据目录。
+
+完整 bridge 网络的 observability profile 仍使用 [原采集配置](monitoring/prometheus.yml)。不要在当前宿主直接启动整个 profile：Grafana 默认映射 `127.0.0.1:3002`，与代码运行器冲突，其余 exporter 也需适配实际端口后才能启用。异地仅保留管理员显式触发的学生账号与首课问卷精简备份，范围见[备份说明](backup/README.md)。Nginx 的应用、WebSocket 和内部检查端口须与已安装服务一致。
+
+可选的 [Nginx edge 日志覆盖](monitoring/docker-compose.nginx-edge.yml) 将固定课堂 API 的 Nginx 首字节到响应完成时长汇总给现有应用 `/api/metrics`。它能测到 Node 解析 HTTP 之前的等待，也包含客户端上传/响应发送时间；不能测浏览器发请求前排队、渲染或绕过 Nginx 的3000直连。后者保持未知。GET/HEAD普通读、已确定的进度/学习事件写按1秒/2秒观测；混合AI POST单独标记，不把202当审阅成功。不配置时只有监控未知，应用 readiness 不受影响。
+
+启用前必须先完成真实隔离 Nginx 的读取权限、轮转及协议验证。不要把 Docker stdout 的50MiB×5策略当作 bind日志的轮转。该覆盖只复用已有 Nginx 容器和 reload循环，不增加监控服务：
+
+1. 用宿主应用实际主组ID设置 `OPENPBL_EDGE_LOG_GID`；预先创建专用 `.openpbl-data/nginx-edge` 目录。覆盖启动时以容器master用户把**此目录**设为 `nginx:<应用组>`、2750，current文件0640。nginx worker能写、宿主应用通过组只读；不要让应用读取 Docker socket，也不要用0777解决权限。验证实际 UID/GID/文件新建方式，不假定已有named volume宿主可读。
+2. 在现有 prod、ip、monitoring host Compose文件之后追加 `-f deploy/monitoring/docker-compose.nginx-edge.yml`；先检查合成配置和 `nginx -t`，再按现发布流程更新这一 Nginx 实例。专用http-context include仅在启用此覆盖时挂载；服务器/端点未改变。actions location另挂一个仅含edge access_log的include，保留原专用日志并避免丢继承或重复edge计数；未启用时glob为空，原行为保留。
+3. 宿主 `openpbl.service` 的环境明确设置 `OPENPBL_NGINX_EDGE_LOG=/home/lkj/OpenPBL/openPBL/.openpbl-data/nginx-edge/current.ndjson`（路径随实际仓库调整），使用已有systemd用户服务drop-in，再按完整构建/同步流程daemon-reload及重启。应用启动前读取现EOF作为这次计数生命周期起点，不能临时只在终端export后声称服务已配置。可选文件初始化和每次metrics刷新最多等待500毫秒，超时标未知且保留同一个实际I/O；迟到打开的FD在关闭后释放，不重复并发打开。这个计时器也会受到JS调度影响，不是硬实时保证。
+4. 维护循环每30秒检查当前文件，达到50MiB后rename/reopen，保留5份旧文件并回收最老文件，同时保留原每6小时nginx reload。文件在检查间隔内可能超过50MiB，这不是文件系统硬配额；`maintenance.json` 超过90秒、reopen失败、采集积压或权限失效另报未知。可通过同一Compose组合 `exec -T nginx /bin/sh /usr/local/bin/openpbl-nginx-edge-maintenance once` 执行一次检查，不手动copytruncate。磁盘容量仍需正常监控。
+5. collector每次最多读取256KiB/单行4KiB，重叠采集合并。轮转先读出已知旧文件字节，再从新文件头接续；没有Nginx写者关闭确认协议，因此**轮转后5分钟保守标不完整**，不宣称无损。损坏/丢代、截断、读失败也如此；已读到的慢样本仍保留并能告警，未知不会压掉已知故障。维护/collector健康且没有流量只表示日志可读，延迟仍无样本/未知。计数随应用重启，旧日志不重放为新流量。固定成功SLO路由在首次创建直方图时初始化空计数，不伪造0秒样本；通常以一分钟内至少20个真实计数增量、无重置及两次抓取判定。采集生命周期开始不足60秒时，可按本生命周期的真实绝对bucket/计数识别第一次抓取前已完成的突发；scope缺失、未知、过期及不足20个样本均不启用这条补线。
+
+启用或退出必须同步Nginx覆盖、服务环境及指标来源；撤销时不删除旧日志证据。原Node/handler指标保留，面板须标明来源和边界，不能把本可选日志的“已读样本”当全部终端coverage。规则测试使用 `monitoring/edge-ingress.rules.test.yml`；正式30人门槛仍由相同构建完整验收判断。
 
 不要运行 `docker compose down -v`，因为 `-v` 会删除持久化数据卷。备份与恢复演练说明位于 `deploy/backup/`。
 
@@ -116,3 +211,7 @@ docker compose --env-file deploy/.deploy.env \
 首次安装服务时，将 `deploy/systemd/` 模板中的路径、域名与端口改成目标环境配置，再安装到用户 systemd 目录。CI 更新不覆盖这些环境配置。默认健康检查访问 3000 端口；非默认端口通过 GitHub environment 变量 `DEPLOY_PORT` 设置，并与服务配置一致。
 
 部署 checkout 必须干净（凭据和运行数据应保持忽略），并允许切换到 detached HEAD。执行前完成上文要求的备份。脚本以 Git 锁防止同一 checkout 同时更新；构建失败不会重启当前服务。应用服务启动时执行已提交迁移，健康检查失败会明确退出；数据库迁移后不自动回滚旧代码，需根据迁移兼容性恢复。实际入口为 `bash deploy/deploy-systemd.sh <完整提交SHA> <项目绝对路径> [应用端口]`。
+
+HTTP 上游默认保留最多 256 个空闲连接，代理空闲期限为 60 秒，仓库提供的 Next 生产启动入口空闲期限为 65 秒；Nginx、systemd、Docker 和隔离课堂验收使用相同默认值。`KEEP_ALIVE_TIMEOUT` 仍可由部署环境显式覆盖，变更时同时核对代理的空闲期限。模型执行、业务 HTTP 期限和活动请求并发沿用现有配置；空闲连接上限不充当活动任务并发上限。
+
+变更连接策略后分别核验冷进入与复用流量、正常及取消响应、服务重启及原保存回执，并以实际浏览器的原 P95 门槛复验。上游响应中的 `Keep-Alive` 提示只说明该连接的空闲期限，不等同于模型期限或课堂已通过。

@@ -5,7 +5,7 @@ import path from 'node:path';
 import yaml from 'js-yaml';
 import {
   clearServerProviderConfigCache,
-  initializeServerProviderConfig,
+  refreshServerProviderConfigAfterWrite,
 } from '@openmaic/lib/server/provider-config';
 import { providerPrisma, isProviderDatabaseConfigured } from '@/lib/db/client';
 import {
@@ -104,7 +104,7 @@ export async function mergeProviderTtsTimingCalibration(
       else await tx.providerCredential.create({ data: { ownerId: null, name: 'tts', provider: providerId, secret: '', config, status: 'ACTIVE' } });
       return merged;
     });
-    await initializeServerProviderConfig();
+    await refreshServerProviderConfigAfterWrite();
     return aggregate;
   }
 
@@ -151,7 +151,7 @@ export async function saveProviderEntry(
       if (existing) await tx.providerCredential.update({ where: { id: existing.id }, data });
       else await tx.providerCredential.create({ data: { ownerId: null, name: section, provider: providerId, ...data } });
     });
-    await initializeServerProviderConfig();
+    await refreshServerProviderConfigAfterWrite();
     return;
   }
   await withProviderConfigWrite(async () => {
@@ -216,7 +216,7 @@ export async function deleteProviderEntry(
 ): Promise<void> {
   if (isProviderDatabaseConfigured()) {
     await providerPrisma.providerCredential.deleteMany({ where: { ownerId: null, name: section, provider: providerId } });
-    await initializeServerProviderConfig();
+    await refreshServerProviderConfigAfterWrite();
     return;
   }
   await withProviderConfigWrite(async () => {

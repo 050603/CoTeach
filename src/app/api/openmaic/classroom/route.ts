@@ -1,3 +1,5 @@
+import { withReadApiBoundary, readApiOptionsFor, readApiMethodNotAllowed } from "@/lib/auth/read-api-boundary";
+import { withHttpMetrics } from "@/lib/observability/http";
 import { type NextRequest } from 'next/server';
 import { apiSuccess, apiError, API_ERROR_CODES } from '@openmaic/lib/server/api-response';
 import {
@@ -15,7 +17,7 @@ import { classroomPreviewStatus } from '@/lib/course-generation/classroom-previe
 
 const log = createLogger('Classroom API');
 
-export async function GET(request: NextRequest) {
+async function getMeasured(request: NextRequest) {
   try {
     const id = request.nextUrl.searchParams.get('id');
 
@@ -62,3 +64,11 @@ export async function GET(request: NextRequest) {
     );
   }
 }
+
+export const GET = withReadApiBoundary(withHttpMetrics("GET", "/api/openmaic/classroom", getMeasured));
+
+export const OPTIONS = readApiOptionsFor(["GET"]);
+export const POST = readApiMethodNotAllowed;
+export const PUT = readApiMethodNotAllowed;
+export const PATCH = readApiMethodNotAllowed;
+export const DELETE = readApiMethodNotAllowed;

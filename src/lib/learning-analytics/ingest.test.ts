@@ -11,12 +11,14 @@ vi.mock("@/lib/db/transaction-retry", () => ({ tryPersonalCourseMutationAdmissio
   domainEvent: { create: mocks.notification }, $queryRaw: mocks.query,
 }); } }));
 import { ingestClassroomLearningEvents } from "./ingest";
+import { learningEventBatchSize } from "@/lib/observability/learning-event-batches";
 const claims = { role: "student", sub: "student", sv: 1 } as AuthClaims;
 const event: LearningEvent = { id: "event", idempotencyKey: "key", studentId: "student", courseId: "course", stageKey: "learn", sceneId: "scene", type: "heartbeat", durationMs: 10000, occurredAt: new Date().toISOString(), metadata: { a: 1, b: "two" } };
 const input = (events = [event]) => ({ courseId: "course", studentId: "student", events });
 const instance = { id: "course", status: "TEACHING", runtimeConfig: { version: 8, uiState: { keep: true } }, templateVersionId: "template", activityId: "activity", activity: { archivedAt: null, chapterId: "chapter", chapter: { offeringId: "offering", offering: { status: "OPEN" } } } };
 beforeEach(() => {
   vi.resetAllMocks();
+  learningEventBatchSize.reset();
   mocks.user.mockResolvedValue({ id: "student" }); mocks.instance.mockResolvedValue(instance);
   mocks.participation.mockResolvedValue({ id: "participation", enrollmentId: "enrollment", enrollment: { status: "ACTIVE", researchKey: "research" } });
   mocks.events.mockImplementation(({ where }) => Promise.resolve(where.idempotencyKey ? [] : []));
@@ -45,6 +47,17 @@ beforeEach(() => {
   mocks.notification.mockResolvedValue({ id: "notice", createdAt: new Date("2026-09-26T00:00:00Z") });
 });
 describe("narrow classroom telemetry transaction", () => {
+  it("counts batch size once per validated ingestion attempt, including replay but excluding invalid scope", async () => {
+    await expect(ingestClassroomLearningEvents(claims, {})).rejects.toMatchObject({ code: "INVALID_EVENTS" });
+    await expect(ingestClassroomLearningEvents({ ...claims, sub: "other" }, input())).rejects.toMatchObject({ code: "STUDENT_SCOPE_MISMATCH" });
+    await ingestClassroomLearningEvents(claims, input());
+    mocks.events.mockResolvedValue([mocks.insert.mock.calls[0][0].data[0]]);
+    await ingestClassroomLearningEvents(claims, input());
+    const metric = await learningEventBatchSize.get();
+    expect(metric.values).toContainEqual(expect.objectContaining({ metricName: "openpbl_learning_event_batch_size_count", value: 2 }));
+    expect(metric.values).toContainEqual(expect.objectContaining({ metricName: "openpbl_learning_event_batch_size_sum", value: 2 }));
+    expect(mocks.insert).toHaveBeenCalledTimes(1);
+  });
   it("keeps personal→course admission→row lock→fresh scope reads and writes in that order", async () => {
     await ingestClassroomLearningEvents(claims, input());
     expect(mocks.options).toHaveBeenCalledWith(expect.objectContaining({ lowPriorityCourseId: "course", deferCourseAdmission: true }));
@@ -151,4 +164,88 @@ it("rejects an already committed event when the session version has been revoked
   await ingestClassroomLearningEvents(claims, input());
   mocks.events.mockResolvedValue([mocks.insert.mock.calls[0][0].data[0]]);
   await expect(ingestClassroomLearningEvents({ ...claims, sv: 2 }, input())).rejects.toMatchObject({ code: "UNAUTHENTICATED", status: 401 });
+});
+
+describe("committed immutable retry before admission", () => {
+  async function prepare(events = [event]) {
+    await ingestClassroomLearningEvents(claims, input(events));
+    const rows = mocks.insert.mock.calls[0][0].data;
+    mocks.events.mockImplementation(({ where }) => Promise.resolve(where.idempotencyKey ? rows : []));
+    mocks.admission.mockClear(); mocks.lock.mockClear(); mocks.insert.mockClear(); mocks.version.mockClear(); mocks.notification.mockClear(); mocks.publish.mockClear();
+    return {
+      id: "course", actorStatus: "ACTIVE", actorRole: "student", actorSessionVersion: 1,
+      participationId: "participation", enrollmentId: "enrollment", enrollmentStatus: "ACTIVE", matchesOffering: true,
+      existing: rows.map((row: { idempotencyKey: string; metadata: unknown }) => ({ ...row, matchesScope: true })),
+      ownSignalRows: [],
+    };
+  }
+
+  it("acknowledges every original event without waiting for an unrelated course write", async () => {
+    const context = await prepare();
+    mocks.query.mockResolvedValueOnce([context]);
+    mocks.admission.mockRejectedValue(new Error("must not wait on course admission"));
+    const result = await ingestClassroomLearningEvents(claims, input(), { replay: true });
+    expect(result).toEqual({ acceptedIds: ["event"], duplicateCount: 1, signals: [], commonIssues: [] });
+    expect(mocks.admission).not.toHaveBeenCalled(); expect(mocks.lock).not.toHaveBeenCalled();
+    expect(mocks.insert).not.toHaveBeenCalled(); expect(mocks.version).not.toHaveBeenCalled();
+    expect(mocks.notification).not.toHaveBeenCalled(); expect(mocks.publish).not.toHaveBeenCalled();
+  });
+
+  it("checks each original occurrence, including duplicate keys and reordered JSON", async () => {
+    const context = await prepare();
+    mocks.query.mockResolvedValueOnce([context]);
+    expect(await ingestClassroomLearningEvents(claims, input([event, { ...event, metadata: { b: "two", a: 1 } }]), { replay: true }))
+      .toMatchObject({ acceptedIds: ["event"], duplicateCount: 2 });
+    for (const changed of [{ ...event, id: "changed-id" }, { ...event, durationMs: 42 }]) {
+      mocks.query.mockResolvedValueOnce([context]);
+      await expect(ingestClassroomLearningEvents(claims, input([event, changed]), { replay: true }))
+        .rejects.toMatchObject({ code: "LEARNING_EVENT_CONFLICT", status: 409 });
+    }
+    expect(mocks.admission).not.toHaveBeenCalled();
+  });
+
+  it("uses fresh private signals and keeps committed receipts readable after closure", async () => {
+    const context = await prepare();
+    const signal = { id: "current-signal", studentId: "student", kind: "dwell-overrun", evidenceEventIds: ["event"] };
+    mocks.instance.mockResolvedValue({ ...instance, status: "FINISHED" });
+    mocks.query.mockResolvedValueOnce([{ ...context, enrollmentStatus: "COMPLETED", ownSignalRows: [{ payload: { view: signal } }] }]);
+    expect(await ingestClassroomLearningEvents(claims, input(), { replay: true })).toMatchObject({ duplicateCount: 1, signals: [signal] });
+    expect(mocks.admission).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ actorStatus: "DISABLED" }, "UNAUTHENTICATED", 401],
+    [{ actorRole: "teacher" }, "UNAUTHENTICATED", 401],
+    [{ actorSessionVersion: 2 }, "UNAUTHENTICATED", 401],
+    [{ enrollmentStatus: "WITHDRAWN" }, "STUDENT_SCOPE_MISMATCH", 403],
+    [{ participationId: null }, "STUDENT_SCOPE_MISMATCH", 403],
+    [{ matchesOffering: false }, "STUDENT_SCOPE_MISMATCH", 403],
+  ])("revalidates live actor and ownership before accepting a retry: %j", async (patch, code, status) => {
+    const context = await prepare(); mocks.query.mockResolvedValueOnce([{ ...context, ...patch }]);
+    await expect(ingestClassroomLearningEvents(claims, input(), { replay: true })).rejects.toMatchObject({ code, status });
+    expect(mocks.admission).not.toHaveBeenCalled(); expect(mocks.insert).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the existing locked path when any fact is missing or uses a legacy fingerprint", async () => {
+    const context = await prepare();
+    mocks.query.mockResolvedValueOnce([{ ...context, existing: [] }]);
+    expect(await ingestClassroomLearningEvents(claims, input(), { replay: true })).toMatchObject({ duplicateCount: 1 });
+    expect(mocks.admission).toHaveBeenCalledOnce();
+    const historical = structuredClone(context); delete historical.existing[0].metadata.requestFingerprint;
+    mocks.query.mockResolvedValueOnce([historical]);
+    expect(await ingestClassroomLearningEvents(claims, input(), { replay: true })).toMatchObject({ duplicateCount: 1 });
+    expect(mocks.admission).toHaveBeenCalledTimes(2);
+    mocks.query.mockResolvedValueOnce([context]);
+    mocks.instance.mockResolvedValue({ ...instance, status: "FINISHED" });
+    await expect(ingestClassroomLearningEvents(claims, input([event, { ...event, id: "new", idempotencyKey: "new" }]), { replay: true }))
+      .rejects.toMatchObject({ code: "COURSE_LOCKED", status: 409 });
+    expect(mocks.insert).not.toHaveBeenCalled();
+  });
+
+  it("does not trust a matching fingerprint on a fact owned by a different classroom participant", async () => {
+    const context = await prepare(); context.existing[0].matchesScope = false;
+    mocks.query.mockResolvedValueOnce([context]);
+    await expect(ingestClassroomLearningEvents(claims, input(), { replay: true })).rejects.toMatchObject({ code: "LEARNING_EVENT_CONFLICT", status: 409 });
+    expect(mocks.admission).not.toHaveBeenCalled();
+  });
 });

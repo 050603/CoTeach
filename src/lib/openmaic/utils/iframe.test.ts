@@ -56,14 +56,14 @@ describe('patchHtmlForIframe interactive runtimes', () => {
 
     const patched = patchHtmlForIframe(html);
 
-    expect(patched).toContain('/api/openmaic/interactive-runtime/codemirror/lib/codemirror.css');
-    expect(patched).toContain('/api/openmaic/interactive-runtime/codemirror/lib/codemirror.js');
-    expect(patched).toContain('/api/openmaic/interactive-runtime/codemirror/mode/python/python.js');
-    expect(patched).toContain('/api/openmaic/interactive-runtime/pyodide/pyodide.js');
-    expect(patched).toContain('/api/openmaic/interactive-runtime/katex/katex.min.css');
-    expect(patched).toContain('/api/openmaic/interactive-runtime/katex/contrib/auto-render.min.js');
+    expect(patched).toContain('/api/openmaic/interactive-runtime/codemirror/5.65.16/lib/codemirror.css');
+    expect(patched).toContain('/api/openmaic/interactive-runtime/codemirror/5.65.16/lib/codemirror.js');
+    expect(patched).toContain('/api/openmaic/interactive-runtime/codemirror/5.65.16/mode/python/python.js');
+    expect(patched).toContain('/api/openmaic/interactive-runtime/pyodide/0.25.0/pyodide.js');
+    expect(patched).toContain('/api/openmaic/interactive-runtime/katex/0.16.33/katex.min.css');
+    expect(patched).toContain('/api/openmaic/interactive-runtime/katex/0.16.33/contrib/auto-render.min.js');
     expect(patched).toContain(
-      "indexURL: new URL('/api/openmaic/interactive-runtime/pyodide/', document.baseURI).href",
+      "indexURL: new URL('/api/openmaic/interactive-runtime/pyodide/0.25.0/', document.baseURI).href",
     );
     expect(patched).not.toContain('cdnjs.cloudflare.com');
     expect(patched).not.toContain('cdn.jsdelivr.net/pyodide');
@@ -81,9 +81,9 @@ describe('patchHtmlForIframe interactive runtimes', () => {
 
     const patched = patchHtmlForIframe(html);
 
-    expect(patched).toContain('/api/openmaic/interactive-runtime/pyodide/pyodide.js');
-    expect(patched).toContain('/api/openmaic/interactive-runtime/codemirror/lib/codemirror.js');
-    expect(patched).toContain('/api/openmaic/interactive-runtime/katex/katex.min.css');
+    expect(patched).toContain('/api/openmaic/interactive-runtime/pyodide/0.25.0/pyodide.js');
+    expect(patched).toContain('/api/openmaic/interactive-runtime/codemirror/5.65.16/lib/codemirror.js');
+    expect(patched).toContain('/api/openmaic/interactive-runtime/katex/0.16.33/katex.min.css');
     expect(patched).not.toContain('unpkg.com');
     expect(patched).not.toContain('cdnjs.cloudflare.com');
     expect(patched).not.toContain('cdn.jsdelivr.net');
@@ -96,7 +96,7 @@ describe('patchHtmlForIframe interactive runtimes', () => {
     expect(patched).toContain('data-iframe-pyodide-loader');
     expect(patched).toContain("script.src = loaderUrl");
     expect(patched).toContain(
-      "runtimeBase = new URL('/api/openmaic/interactive-runtime/pyodide/', document.baseURI).href",
+      "runtimeBase = new URL('/api/openmaic/interactive-runtime/pyodide/0.25.0/', document.baseURI).href",
     );
     expect(patched).toContain("safeOptions.indexURL = runtimeBase");
     expect(patched).toContain("loaderPromise = null");

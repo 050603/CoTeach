@@ -2,8 +2,26 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { LlmRateLimitError } from './errors';
 import { recordAiAdmission } from '@/lib/observability/classroom-ai';
 
+/** Admission saturation, distinct from an upstream provider rate limit. */
+export class BackgroundAiCapacityError extends LlmRateLimitError {
+  readonly code = 'CLASSROOM_BACKGROUND_CAPACITY';
+  constructor(retryAfterMs: number) {
+    super(retryAfterMs, '课堂后台 AI 容量正忙');
+    this.name = 'BackgroundAiCapacityError';
+  }
+}
+
+/** Next instrumentation and route bundles may have distinct constructors. */
+export function isBackgroundAiCapacityError(error: unknown): error is BackgroundAiCapacityError {
+  return error instanceof Error && 'code' in error && error.code === 'CLASSROOM_BACKGROUND_CAPACITY'
+    && 'retryAfterMs' in error && typeof error.retryAfterMs === 'number'
+    && Number.isFinite(error.retryAfterMs) && error.retryAfterMs >= 0;
+}
+
 type Waiter = { start: () => void; reject: (error: unknown) => void; cleanup: () => void };
-const priorityContext = new AsyncLocalStorage<'background'>();
+declare global { var __openPblClassroomAiPriorityContext: AsyncLocalStorage<'background'> | undefined; }
+// Share context with the process-wide gate even when Next evaluates this module twice.
+const priorityContext = globalThis.__openPblClassroomAiPriorityContext ??= new AsyncLocalStorage<'background'>();
 
 export function createClassroomAiCapacity(limit: number, maxPending = 80, waitMs = 10_000) {
   let active = 0;
@@ -17,7 +35,8 @@ export function createClassroomAiCapacity(limit: number, maxPending = 80, waitMs
       return Promise.resolve(releaseOnce());
     }
     // Background checks yield immediately; interactive work owns the waiting queue.
-    if (background || queue.length >= maxPending) return Promise.reject(new LlmRateLimitError(waitMs, '课堂 AI 正忙，请稍后重试'));
+    if (background) return Promise.reject(new BackgroundAiCapacityError(waitMs));
+    if (queue.length >= maxPending) return Promise.reject(new LlmRateLimitError(waitMs, '课堂 AI 正忙，请稍后重试'));
     return new Promise((resolve, reject) => {
       const remove = (error: unknown) => {
         const index = queue.indexOf(waiter);
@@ -66,6 +85,9 @@ export async function withClassroomAiCapacity<T>(operation: () => Promise<T>, si
   try { signal?.throwIfAborted(); return await operation(); } finally { release(); }
 }
 export async function acquireClassroomAiCapacity(signal?: AbortSignal): Promise<() => void> {
+  if (process.env.OPENPBL_INTERNAL_COURSE_READ_THREAD === '1') {
+    throw new Error('Models cannot execute in a course read thread');
+  }
   const started = performance.now();
   const priority = priorityContext.getStore() === 'background' ? 'background' : 'interactive';
   try {

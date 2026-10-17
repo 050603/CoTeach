@@ -787,9 +787,5 @@ export function legacyStudentIdFor(_offeringId: string, userId: string): string 
   return userId;
 }
 
-export class PlatformError extends Error {
-  constructor(public readonly code: string, message: string, public readonly status: number, public readonly details?: unknown) {
-    super(message);
-    this.name = "PlatformError";
-  }
-}
+export { PlatformError } from "./platform-error";
+import { PlatformError } from "./platform-error";

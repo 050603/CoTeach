@@ -1,3 +1,5 @@
+import { withReadApiBoundary, readApiOptionsFor, readApiMethodNotAllowed } from "@/lib/auth/read-api-boundary";
+import { withHttpMetrics } from "@/lib/observability/http";
 import { z } from "zod";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import { canAccessLegacyCourse } from "@/lib/platform/access";
@@ -66,7 +68,7 @@ const ActionSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("complete-playback"), requestId, expectedVersion, clientId: z.string().min(8).max(160) }).strict(),
 ]);
 
-export async function GET(
+async function getMeasured(
   request: Request,
   context: { params: Promise<{ courseId: string }> },
 ) {
@@ -81,7 +83,9 @@ export async function GET(
     headers: { "Cache-Control": "private, no-store" },
   });
 }
-export async function POST(
+export const GET = withReadApiBoundary(withHttpMetrics("GET", "/api/courses/:courseId/public-discussion", getMeasured, { operation: "read" }));
+
+async function postPublicDiscussion(
   request: Request,
   context: { params: Promise<{ courseId: string }> },
 ) {
@@ -199,3 +203,10 @@ function publicDiscussionError(error: unknown): Response {
   console.error("[public-discussion] request failed", error);
   return Response.json({ code: "PUBLIC_DISCUSSION_FAILED", message: "课堂公开讨论操作未完成，请稍后重试。" }, { status: 500 });
 }
+
+export const POST = withReadApiBoundary(postPublicDiscussion);
+
+export const OPTIONS = readApiOptionsFor(["GET", "POST"]);
+export const PUT = readApiMethodNotAllowed;
+export const PATCH = readApiMethodNotAllowed;
+export const DELETE = readApiMethodNotAllowed;

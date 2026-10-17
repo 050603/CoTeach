@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { createScopedReadLane, startPhasedPolling, waitForScopedRead } from "@/lib/browser/scoped-read-lane";
 import {
   onlineStudentIds,
   type PresenceMember,
@@ -11,9 +12,11 @@ import {
   PRESENCE_SNAPSHOT_INTERVAL_MS,
   shouldReadPresence,
 } from "@/lib/realtime/presence-policy";
+import { unknownSubmissionSaveTelemetry } from "@/lib/browser/submission-save-telemetry";
+import type { PendingSaveTelemetry } from "@/lib/presence-save-telemetry";
 
 const HEARTBEAT_INTERVAL_MS = 20_000;
-type CoursePresenceSnapshot = PresenceSnapshot & { courseId?: string };
+type CoursePresenceSnapshot = PresenceSnapshot & { courseId?: string; role?: "teacher" | "student"; readScope?: object };
 const EMPTY_MEMBERS: PresenceMember[] = [];
 
 export function useCoursePresence({
@@ -21,27 +24,42 @@ export function useCoursePresence({
   role,
   enabled = true,
   heartbeat = false,
+  readSnapshot = true,
+  readPendingSaves,
 }: {
   courseId?: string;
   role: "teacher" | "student";
   enabled?: boolean;
   heartbeat?: boolean;
+  readSnapshot?: boolean;
+  readPendingSaves?: (courseId: string) => PendingSaveTelemetry;
 }) {
   const [snapshot, setSnapshot] = useState<CoursePresenceSnapshot>({ members: [] });
-  const [transportDegraded, setTransportDegraded] = useState(false);
+  // A disabled/replaced read scope cannot keep the independent heartbeat in a
+  // failed state, or make an old snapshot visible when reads resume.
+  const readScope = useMemo(() => ({ courseId, role, enabled, readSnapshot }), [courseId, role, enabled, readSnapshot]);
+  const readScopeRef = useRef(readScope);
+  const [readDegradedScope, setReadDegradedScope] = useState<typeof readScope | null>(null);
+  const [heartbeatDegraded, setHeartbeatDegraded] = useState(false);
   const readFailuresRef = useRef(0);
   const heartbeatFailuresRef = useRef(0);
-  const readSequenceRef = useRef(0);
+  const readLaneRef = useRef<{ scope: string; lane: ReturnType<typeof createScopedReadLane> } | undefined>(undefined);
+  const pendingSaveReaderRef = useRef(readPendingSaves);
+  useEffect(() => { pendingSaveReaderRef.current = readPendingSaves; }, [readPendingSaves]);
+  useEffect(() => {
+    readScopeRef.current = readScope;
+    readFailuresRef.current = 0;
+  }, [readScope]);
 
   const recordSuccess = useCallback((channel: "read" | "heartbeat") => {
     const failures = channel === "read" ? readFailuresRef : heartbeatFailuresRef;
-    if (failures.current >= 3) {
+    const otherFailures = channel === "read" ? heartbeatFailuresRef : readFailuresRef;
+    if (failures.current >= 3 && otherFailures.current < 3) {
       toast.success("在线状态同步已恢复", { id: `presence-sync-${role}-${courseId}` });
     }
     failures.current = 0;
-    if (readFailuresRef.current < 3 && heartbeatFailuresRef.current < 3) {
-      setTransportDegraded(false);
-    }
+    if (channel === "read") setReadDegradedScope(null);
+    else setHeartbeatDegraded(false);
   }, [courseId, role]);
 
   const recordFailure = useCallback((channel: "read" | "heartbeat", error: unknown) => {
@@ -49,7 +67,8 @@ export function useCoursePresence({
     failures.current += 1;
     console.error("[presence] synchronization failed", error);
     if (failures.current === 3) {
-      setTransportDegraded(true);
+      if (channel === "read") setReadDegradedScope(readScopeRef.current);
+      else setHeartbeatDegraded(true);
       toast.error("在线状态同步中断", {
         id: `presence-sync-${role}-${courseId}`,
         description: "服务器未能确认最新在线状态，正在自动重试。",
@@ -58,58 +77,56 @@ export function useCoursePresence({
   }, [courseId, role]);
 
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    if (!courseId || !enabled) return;
-    const sequence = ++readSequenceRef.current;
-    const response = await fetch(
-      `/api/courses/${encodeURIComponent(courseId)}/presence`,
-      {
-        headers: { "X-OpenPBL-Role": role },
-        cache: "no-store",
-        signal,
-      },
-    );
-    if (!response.ok) throw new Error(`Presence request failed: ${response.status}`);
-    const body = (await response.json()) as PresenceSnapshot;
-    if (signal?.aborted || sequence !== readSequenceRef.current) return;
-    setSnapshot({
-      ...body,
-      courseId,
-    });
-    recordSuccess("read");
-  }, [courseId, enabled, recordSuccess, role]);
+    if (signal?.aborted) throw signal.reason ?? new DOMException("Aborted", "AbortError");
+    if (!courseId || !enabled || !readSnapshot) return;
+    const current = readLaneRef.current;
+    if (current?.scope !== `${role}:${courseId}`) return;
+    await waitForScopedRead(current.lane.request(true), signal);
+  }, [courseId, enabled, readSnapshot, role]);
 
   useEffect(() => {
-    if (!courseId || !enabled) {
-      return;
-    }
-
-    const controller = new AbortController();
-    const updateSnapshot = () => {
+    if (!courseId || !enabled || !readSnapshot) return;
+    const lane = createScopedReadLane(async signal => {
+      try {
+        const response = await fetch(`/api/courses/${encodeURIComponent(courseId)}/presence`, {
+          headers: { "X-OpenPBL-Role": role }, cache: "no-store", signal,
+        });
+        if (!response.ok) throw new Error(`Presence request failed: ${response.status}`);
+        const body = (await response.json()) as PresenceSnapshot;
+        if (signal.aborted) return;
+        setSnapshot({ ...body, courseId, role, readScope });
+        recordSuccess("read");
+      } catch (error) {
+        if (!signal.aborted) recordFailure("read", error);
+        throw error;
+      }
+    });
+    const owner = { scope: `${role}:${courseId}`, lane }; readLaneRef.current = owner;
+    const updateSnapshot = (fresh = false) => {
       if (!shouldReadPresence(document.visibilityState)) return;
-      void refresh(controller.signal).catch((error) => {
-        if (!controller.signal.aborted) recordFailure("read", error);
-      });
+      void lane.request(fresh).catch(() => undefined);
     };
+    const visibilityChanged = () => updateSnapshot(true);
     updateSnapshot();
-    document.addEventListener("visibilitychange", updateSnapshot);
-    const intervalId = window.setInterval(
-      updateSnapshot,
-      PRESENCE_SNAPSHOT_INTERVAL_MS[role],
-    );
+    document.addEventListener("visibilitychange", visibilityChanged);
+    const stopPolling = startPhasedPolling(() => updateSnapshot(), PRESENCE_SNAPSHOT_INTERVAL_MS[role]);
     return () => {
-      controller.abort();
-      document.removeEventListener("visibilitychange", updateSnapshot);
-      window.clearInterval(intervalId);
+      lane.dispose(); stopPolling();
+      document.removeEventListener("visibilitychange", visibilityChanged);
+      if (readLaneRef.current === owner) readLaneRef.current = undefined;
     };
-  }, [courseId, enabled, recordFailure, refresh, role]);
+  }, [courseId, enabled, readSnapshot, readScope, recordFailure, recordSuccess, role]);
 
   useEffect(() => {
     if (!courseId || !enabled || !heartbeat || role !== "student") return;
 
     const sendHeartbeat = () => {
+      let pendingSaves = unknownSubmissionSaveTelemetry();
+      try { pendingSaves = pendingSaveReaderRef.current?.(courseId) ?? pendingSaves; } catch { /* Diagnostic only. */ }
       void fetch(`/api/courses/${encodeURIComponent(courseId)}/presence`, {
         method: "PUT",
-        headers: { "X-OpenPBL-Role": "student" },
+        headers: { "X-OpenPBL-Role": "student", "Content-Type": "application/json" },
+        body: JSON.stringify({ pendingSaves }),
         keepalive: true,
       })
         .then((response) => {
@@ -124,7 +141,9 @@ export function useCoursePresence({
     return () => window.clearInterval(intervalId);
   }, [courseId, enabled, heartbeat, recordFailure, recordSuccess, role]);
 
-  const visibleMembers = enabled && snapshot.courseId === courseId
+  const transportDegraded = heartbeatDegraded || (readSnapshot && readDegradedScope === readScope);
+  const isCurrentSnapshot = enabled && readSnapshot && snapshot.courseId === courseId && snapshot.role === role && snapshot.readScope === readScope;
+  const visibleMembers = isCurrentSnapshot
     ? snapshot.members
     : EMPTY_MEMBERS;
   const studentIds = useMemo(
@@ -136,8 +155,8 @@ export function useCoursePresence({
     members: visibleMembers,
     onlineStudentIds: studentIds,
     onlineCount: studentIds.size,
-    degraded: snapshot.degraded === true || transportDegraded,
-    source: snapshot.source,
+    degraded: (isCurrentSnapshot && snapshot.degraded === true) || transportDegraded,
+    source: isCurrentSnapshot ? snapshot.source : undefined,
     refresh,
   };
 }

@@ -52,6 +52,7 @@ import {
   type TTableRowElement,
   KEYS,
   PathApi,
+  RangeApi,
 } from 'platejs';
 import {
   type PlateElementProps,
@@ -613,6 +614,7 @@ export const TableElement = withHOC(
       'isSelectionAreaVisible'
     );
     const hasControls = !readOnly && !isSelectionAreaVisible;
+    const editor = useEditorRef();
     const { marginLeft, props: tableProps } = useTableElement();
     const colSizes = useTableColSizes();
     const controlColumnWidth = hasControls ? TABLE_CONTROL_COLUMN_WIDTH : 0;
@@ -673,6 +675,47 @@ export const TableElement = withHOC(
     );
 
     const isSelectingTable = useBlockSelected(props.element.id as string);
+    const handleMouseDown = React.useCallback(
+      (event: React.MouseEvent<HTMLTableElement>) => {
+        if (
+          !hasControls || isSelectingTable || event.defaultPrevented || event.button !== 0 || event.detail !== 1
+          || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey || editor.api.isComposing()
+          || (!editor.getApi(TablePlugin).table.isSelectingCell() && !editor.api.isExpanded())
+        ) return tableProps.onMouseDown();
+
+        const target = event.target;
+        const cell = target instanceof Element
+          ? target.closest('td[data-slate-node="element"],th[data-slate-node="element"]')
+          : null;
+        if (
+          !cell || cell.closest('table') !== event.currentTarget || !editor.api.hasEditableTarget(target)
+          || (target as Element).closest('button,input,textarea,select,[role="button"],[contenteditable="false"]')
+        ) return tableProps.onMouseDown();
+
+        let clickedRange;
+        let cellPath;
+        try {
+          const cellNode = editor.api.toSlateNode(cell);
+          cellPath = cellNode ? editor.api.findPath(cellNode) : undefined;
+          clickedRange = editor.api.findEventRange(event);
+        } catch {
+          return tableProps.onMouseDown();
+        }
+        if (
+          !cellPath || !clickedRange || !RangeApi.isCollapsed(clickedRange)
+          || !PathApi.isAncestor(cellPath, clickedRange.anchor.path)
+          || !PathApi.isAncestor(cellPath, clickedRange.focus.path)
+        ) return tableProps.onMouseDown();
+
+        // Releasing a table drag outside the editor can leave an expanded range
+        // within one cell or across a preceding paragraph. It is no longer a
+        // multi-cell selection, but Slate can still restore it before typing.
+        // Synchronize this click's owned native caret before that reconciliation;
+        // never replay it after later native or programmatic selection.
+        editor.tf.select(clickedRange);
+      },
+      [editor, hasControls, isSelectingTable, tableProps]
+    );
 
     const content = (
       <PlateElement
@@ -711,6 +754,7 @@ export const TableElement = withHOC(
               )}
               style={tableStyle}
               {...tableProps}
+              onMouseDown={handleMouseDown}
             >
               {resolvedColSizes.length > 0 && (
                 <colgroup>

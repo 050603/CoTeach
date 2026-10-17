@@ -72,3 +72,16 @@ describe('durable automatic document review', () => {
     expect(localStorage.getItem(pending.key)).toBe('damaged');
   });
 });
+
+// Receipt diagnostics do not acknowledge the durable browser request.
+it.each(['running', 'queued'])('keeps the exact persisted request for a recoverable failure in phase %s', async phase => {
+  const pending = queueDocumentReview(body()); const bytes = localStorage.getItem(pending.key);
+  const documentVersion = await documentVersionDigest(body().documentHtml);
+  expect(await acknowledgeDocumentReview(pending, { requestId: pending.requestId, status: 'processing', phase,
+    retryable: false, error: 'AI_RESPONSE_INVALID_STRUCTURE', documentVersion })).toBe(false);
+  expect(localStorage.getItem(pending.key)).toBe(bytes);
+  expect(readPendingDocumentReviews(scope)).toEqual([pending]);
+  expect(await acknowledgeDocumentReview(pending, { requestId: pending.requestId, status: 'completed', documentVersion,
+    reviewDecision: { action: body().action, documentVersion } })).toBe(true);
+  expect(readPendingDocumentReviews(scope)).toEqual([]);
+});

@@ -7,6 +7,8 @@ export type PendingDocumentDraft = {
   expectedVersion: number;
   content: string;
   updatedAt: number;
+  /** Current typing still needs reconciliation with this editor's older immutable save. */
+  requiresConfirmation?: boolean;
 };
 const prefix = 'openpbl:document-draft:v1:';
 
@@ -44,4 +46,17 @@ export function acknowledgeDocumentDraft(draft: PendingDocumentDraft): void {
   if (current?.content === draft.content && current?.updatedAt === draft.updatedAt) {
     localStorage.removeItem(draft.key);
   }
+}
+
+/** Recovery export: live typing and durable records are distinct sources. */
+export function buildDocumentDraftExport(
+  current: Pick<PendingDocumentDraft, 'scope' | 'submissionId' | 'expectedVersion' | 'content'>,
+  persisted: readonly PendingDocumentDraft[],
+) {
+  return {
+    schemaVersion: 1 as const,
+    current: { ...current, source: 'memory' as const },
+    persisted: persisted.filter(draft => draft.scope === current.scope)
+      .map(draft => ({ ...draft, source: 'local-storage' as const })),
+  };
 }

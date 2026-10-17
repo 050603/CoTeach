@@ -1,5 +1,6 @@
 "use client";
 
+import { createScopedReadLane, startPhasedPolling } from "@/lib/browser/scoped-read-lane";
 import { browserRandomUUID } from "@/lib/browser/random-uuid";
 import { audioRecordingFileName, createAudioRecorder } from "@/lib/browser/audio-recording";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -41,7 +42,20 @@ async function parseResponse(response: Response): Promise<PublicDiscussionSnapsh
 }
 
 export function PublicDiscussionStudentOverlay({ courseId }: { courseId: string }) {
-  const [snapshot, setSnapshot] = useState<PublicDiscussionSnapshot>();
+  const [storedSnapshot, setStoredSnapshot] = useState<{ courseId: string; value: PublicDiscussionSnapshot }>();
+  const snapshot = storedSnapshot?.courseId === courseId ? storedSnapshot.value : undefined;
+  const activeCourseRef = useRef<string | undefined>(undefined);
+  const snapshotRevisionRef = useRef(0);
+  const readLaneRef = useRef<{ courseId: string; lane: ReturnType<typeof createScopedReadLane> } | undefined>(undefined);
+  const setSnapshot = useCallback((next: PublicDiscussionSnapshot) => {
+    if (activeCourseRef.current !== courseId) return;
+    snapshotRevisionRef.current++;
+    setStoredSnapshot(previous => {
+      const current = previous?.courseId === courseId ? previous.value : undefined;
+      if (current?.session && next.session?.id === current.session.id && next.session.version < current.session.version) return previous;
+      return { courseId, value: next };
+    });
+  }, [courseId]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [answer, setAnswer] = useState("");
@@ -57,25 +71,32 @@ export function PublicDiscussionStudentOverlay({ courseId }: { courseId: string 
   const activeSessionIdRef = useRef<string | undefined>(undefined);
   const timerRef = useRef<number | undefined>(undefined);
 
-  const load = useCallback(async () => {
-    const response = await fetch(`/api/courses/${encodeURIComponent(courseId)}/public-discussion`, {
-      cache: "no-store",
-      headers: { "X-OpenPBL-Role": "student" },
-    });
-    if (response.status === 404) return;
-    setSnapshot(await parseResponse(response));
+  const load = useCallback((fresh = true) => {
+    const current = readLaneRef.current;
+    return current?.courseId === courseId ? current.lane.request(fresh) : Promise.resolve();
   }, [courseId]);
 
   useEffect(() => {
-    const initial = window.setTimeout(() => void load().catch(() => undefined), 0);
-    const unsubscribe = subscribePublicDiscussionUpdates(courseId, () => void load().catch(() => undefined));
-    const timer = window.setInterval(() => void load().catch(() => undefined), 2_500);
+    activeCourseRef.current = courseId;
+    const lane = createScopedReadLane(async signal => {
+      const revision = snapshotRevisionRef.current;
+      const response = await fetch(`/api/courses/${encodeURIComponent(courseId)}/public-discussion`, {
+        cache: "no-store", headers: { "X-OpenPBL-Role": "student" }, signal,
+      });
+      if (response.status === 404) return;
+      const next = await parseResponse(response);
+      // A later action receipt owns the UI even if this old GET finishes last.
+      if (!signal.aborted && revision === snapshotRevisionRef.current) setSnapshot(next);
+    });
+    const owner = { courseId, lane }; readLaneRef.current = owner;
+    const initial = window.setTimeout(() => void load(false).catch(() => undefined), 0);
+    const unsubscribe = subscribePublicDiscussionUpdates(courseId, () => void load(true).catch(() => undefined));
+    const stopPolling = startPhasedPolling(() => void load(false).catch(() => undefined), 2_500);
     return () => {
-      unsubscribe();
-      window.clearTimeout(initial);
-      window.clearInterval(timer);
+      lane.dispose(); unsubscribe(); stopPolling(); window.clearTimeout(initial);
+      if (readLaneRef.current === owner) { readLaneRef.current = undefined; activeCourseRef.current = undefined; }
     };
-  }, [courseId, load]);
+  }, [courseId, load, setSnapshot]);
 
   const session = snapshot?.session;
   const discussionActive = Boolean(snapshot?.enabled && session && session.status !== "ended");
@@ -155,7 +176,7 @@ export function PublicDiscussionStudentOverlay({ courseId }: { courseId: string 
     } catch (cause) {
       if (response === "accept") setTextFallbackMode(true);
       setError(cause instanceof Error ? cause.message : "邀请响应失败");
-      void load();
+      void load().catch(() => undefined);
     } finally {
       setBusy(false);
     }
@@ -184,7 +205,7 @@ export function PublicDiscussionStudentOverlay({ courseId }: { courseId: string 
       if (!response.ok || !payload.text) throw new Error(payload.message || "语音识别失败");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "语音识别失败，请重新回答或改用文字");
-      void load();
+      void load().catch(() => undefined);
     } finally {
       setBusy(false);
     }
@@ -269,7 +290,7 @@ export function PublicDiscussionStudentOverlay({ courseId }: { courseId: string 
       setTextFallbackMode(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "回答提交失败");
-      void load();
+      void load().catch(() => undefined);
     } finally {
       setBusy(false);
     }

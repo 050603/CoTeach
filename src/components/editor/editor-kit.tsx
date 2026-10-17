@@ -15,6 +15,7 @@ import { ColumnKit } from '@/components/editor/plugins/column-kit';
 import { CommentKit } from '@/components/editor/plugins/comment-kit';
 import { CursorOverlayKit } from '@/components/editor/plugins/cursor-overlay-kit';
 import { DiscussionKit } from '@/components/editor/plugins/discussion-kit';
+import { DocumentBlockIdentityPlugin } from '@/components/editor/plugins/document-block-identity-kit';
 import { DndKit } from '@/components/editor/plugins/dnd-kit';
 import { ExitBreakKit } from '@/components/editor/plugins/exit-break-kit';
 import { FixedToolbarKit } from '@/components/editor/plugins/fixed-toolbar-kit';
@@ -69,6 +70,7 @@ export const EditorKit = [
 
   // Parsers
   ...MarkdownKit,
+  DocumentBlockIdentityPlugin,
 
   // UI
   ...BlockPlaceholderKit,

@@ -11,7 +11,8 @@ log_format classroom_action_timing escape=json
 # The application and realtime server run as systemd user services on the host.
 upstream openpbl_new_app {
     server 127.0.0.1:3000;
-    keepalive 64;
+    keepalive 256;
+    keepalive_timeout 60s;
 }
 
 upstream openpbl_new_ws {
@@ -123,6 +124,7 @@ server {
 
     location ~ ^/api/courses/[^/]+/actions$ {
         access_log /dev/stdout classroom_action_timing;
+        include /etc/nginx/openpbl-edge-location/*.conf;
         limit_req zone=general burst=1200 nodelay;
         proxy_pass http://openpbl_new_app;
     }
@@ -175,9 +177,9 @@ server {
         tcp_nopush on;
     }
 
-    location /_next/static/ {
+    location ^~ /_next/static/ {
         proxy_pass http://openpbl_new_app;
-        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        # Next supplies immutable caching only for existing hashed files.
         access_log off;
     }
 

@@ -1,4 +1,5 @@
-import { cachedTtsResult } from '@openmaic/lib/server/tts-result-cache';
+import { generateInteractiveTts } from '@openmaic/lib/server/interactive-tts';
+import { TtsCapacityError } from '@openmaic/lib/server/tts-provider-limiter';
 /**
  * Single TTS Generation API
  *
@@ -9,7 +10,7 @@ import { cachedTtsResult } from '@openmaic/lib/server/tts-result-cache';
  */
 
 import { NextRequest } from 'next/server';
-import { generateTTS, TTSRateLimitError } from '@openmaic/lib/audio/tts-providers';
+import { TTSRateLimitError } from '@openmaic/lib/audio/tts-providers';
 import {
   isServerConfiguredProvider,
   isServerTTSProviderDisabled,
@@ -32,7 +33,8 @@ import { checkMediaRateLimit } from '@/lib/auth/media-rate-limit';
 
 const log = createLogger('TTS API');
 
-export const maxDuration = 30;
+// The shared 120-second synthesis budget includes local admission and retries.
+export const maxDuration = 150;
 
 export async function POST(req: NextRequest) {
   const limitResponse = await checkMediaRateLimit(req, 'tts');
@@ -140,21 +142,30 @@ export async function POST(req: NextRequest) {
     );
 
     // Generate audio
-    const { audio, format } = await cachedTtsResult(config, text,
-      () => generateTTS({ ...config, signal: AbortSignal.timeout(120_000) }, text));
+    const { audio, format } = await generateInteractiveTts(config, text, req.signal);
 
     // Convert to base64
     const base64 = Buffer.from(audio).toString('base64');
 
     return apiSuccess({ audioId, base64, format });
   } catch (error) {
+    if (req.signal.aborted) return new Response(null, { status: 499 });
     log.error(
       `TTS generation failed [provider=${ttsProviderId ?? 'unknown'}, voice=${ttsVoice ?? 'unknown'}, audioId=${audioId ?? 'unknown'}]:`,
       error,
     );
     if (error instanceof TTSRateLimitError) {
-      return apiError('RATE_LIMITED', 429, error.message);
+      const response = apiError('RATE_LIMITED', 429, error.message,
+        JSON.stringify({ upstreamCode: error.upstreamCode, upstreamRequestId: error.upstreamRequestId }));
+      if (error.retryAfterMs && error.retryAfterMs > 0) response.headers.set('Retry-After', String(Math.ceil(error.retryAfterMs / 1000)));
+      return response;
     }
+    if (error instanceof TtsCapacityError) {
+      const response = apiError('RATE_LIMITED', 503, error.message);
+      response.headers.set('Retry-After', String(Math.ceil(error.retryAfterMs / 1000)));
+      return response;
+    }
+    if (error instanceof Error && error.name === 'TimeoutError') return apiError('GENERATION_FAILED', 504, '语音合成等待或生成超时，请重试');
     return apiError(
       'GENERATION_FAILED',
       500,

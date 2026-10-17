@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog as DialogPrimitive } from "radix-ui";
 import {
   Bot,
@@ -19,7 +19,8 @@ import type {
   KnowledgeLectureTutorThread,
 } from "@/lib/session/types";
 import type { KnowledgeLectureExplanation } from "@/lib/courses/knowledge-explanation-types";
-import { createLearningEvent, postLearningEvents } from "@/lib/learning-analytics/telemetry";
+import { createLearningEvent } from "@/lib/learning-analytics/telemetry";
+import { enqueueLearningEvent, flushLearningEvents } from "@/lib/browser/learning-event-outbox";
 import { browserRandomUUID } from "@/lib/browser/random-uuid";
 import { cn } from "@/lib/utils";
 import { dispatchPlaybackModalBlock } from "@openmaic/lib/playback/activity-events";
@@ -150,6 +151,30 @@ export function KnowledgeLectureBoard({
   const [pendingExplanations, setPendingExplanations] = useState<string[]>([]);
   const [explanationRetry, setExplanationRetry] = useState(0);
   const [error, setError] = useState<string>();
+  const [telemetryError, setTelemetryError] = useState<string>();
+  const telemetryScopeRef = useRef<object | undefined>(undefined);
+  const replayLearningEvents = useCallback(() => {
+    const scope = telemetryScopeRef.current;
+    void flushLearningEvents(courseId, studentId).then(() => {
+      if (scope && telemetryScopeRef.current === scope) setTelemetryError(undefined);
+    }, () => {
+      if (scope && telemetryScopeRef.current === scope) setTelemetryError("学习记录尚未同步，请保持页面打开；恢复连接或存储后会自动重试。");
+    });
+  }, [courseId, studentId]);
+  useEffect(() => {
+    const scope = {};
+    telemetryScopeRef.current = scope;
+    replayLearningEvents();
+    const timer = window.setInterval(replayLearningEvents, 10_000);
+    window.addEventListener("online", replayLearningEvents);
+    window.addEventListener("focus", replayLearningEvents);
+    return () => {
+      if (telemetryScopeRef.current === scope) telemetryScopeRef.current = undefined;
+      window.clearInterval(timer);
+      window.removeEventListener("online", replayLearningEvents);
+      window.removeEventListener("focus", replayLearningEvents);
+    };
+  }, [replayLearningEvents]);
   const [audioState, setAudioState] = useState<"idle" | "loading" | "playing" | "paused">("idle");
   const audioSettingsRef = useRef<Promise<TutorAudioSettings | undefined> | undefined>(undefined);
   const activeSynthesisAbortRef = useRef<AbortController | undefined>(undefined);
@@ -233,16 +258,24 @@ export function KnowledgeLectureBoard({
 
   useEffect(() => {
     if (!question || !explanation) return;
-    const key = `${attempt.id}:${question.questionId}:${explanation.id}`;
+    const key = JSON.stringify([courseId, studentId, attempt.id, question.questionId, explanation.id]);
     if (viewedExplanationsRef.current.has(key)) return;
     viewedExplanationsRef.current.add(key);
-    void postLearningEvents({ courseId, studentId, events: [createLearningEvent("knowledge_explanation_view", {
+    const event = createLearningEvent("knowledge_explanation_view", {
       courseId, studentId, stageKey: "ai-learning", sceneId: attempt.runtimeSceneId,
       content: { knowledgePointIds: question.knowledgePointIds },
       metadata: { attemptId: attempt.id, questionId: question.questionId, explanationId: explanation.id,
         questionFingerprint: explanation.questionFingerprint, source: explanation.source },
-    })] }).catch(() => undefined);
-  }, [attempt.id, attempt.runtimeSceneId, courseId, studentId, question, explanation]);
+    });
+    try { enqueueLearningEvent(event); }
+    catch {
+      const scope = telemetryScopeRef.current;
+      queueMicrotask(() => {
+        if (scope && telemetryScopeRef.current === scope) setTelemetryError("浏览器暂存学习记录失败，请保持页面打开；恢复存储后会自动重试。");
+      });
+    }
+    replayLearningEvents();
+  }, [attempt.id, attempt.runtimeSceneId, courseId, studentId, question, explanation, replayLearningEvents]);
 
   useEffect(() => {
     return () => {
@@ -612,6 +645,7 @@ export function KnowledgeLectureBoard({
                 <button className="grid w-11 shrink-0 place-items-center rounded-xl bg-cyan-950 text-white disabled:opacity-40" disabled={!message.trim() || sending || initialExplaining} onClick={() => void sendMessage()} type="button" aria-label="发送追问">{sending || initialExplaining ? <Loader2 className="animate-spin" size={18} /> : <Send size={18} />}</button>
               </div>
               {error ? <p className="mt-2 text-xs font-semibold text-rose-700">{error}</p> : null}
+              {telemetryError ? <p role="status" className="mt-2 text-xs text-amber-800">{telemetryError} <button type="button" className="underline" onClick={replayLearningEvents}>重试同步</button></p> : null}
             </div>
           </aside>
         </div>

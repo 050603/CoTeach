@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { LlmTimeoutError } from '@/lib/llm/errors';
 import { ProactiveReviewCapacityError } from './proactive-review-capacity';
 import { documentReviewFailure } from './document-review-failure';
@@ -18,6 +18,15 @@ describe('document review failure classification', () => {
   it('preserves bounded capacity and structure categories', () => {
     expect(documentReviewFailure(new ProactiveReviewCapacityError(1000), false, false).kind).toBe('capacity');
     expect(documentReviewFailure(new Error('AI_RESPONSE_INVALID_STRUCTURE'), false, false).code).toBe('AI_RESPONSE_INVALID_STRUCTURE');
+  });
+  it('preserves capacity classification and retry delay across independently loaded bundles', async () => {
+    vi.resetModules();
+    const foreign = await import('./proactive-review-capacity');
+    const error = new foreign.ProactiveReviewCapacityError(12_000);
+    expect(error).not.toBeInstanceOf(ProactiveReviewCapacityError);
+    expect(documentReviewFailure(error, false, false)).toMatchObject({
+      code: 'AI_PROACTIVE_REVIEW_BUSY', kind: 'capacity', error: { retryAfterMs: 12_000 },
+    });
   });
   it('never includes provider text in persisted failure categories', () => {
     const error = new Error('https://private-provider.invalid?token=secret');

@@ -7,6 +7,7 @@ import {
   TEMPLATE_COVER_MEDIA_PREFIX,
 } from "./classroom-cover";
 import { findCourseGenerationPreviewCourseId } from "@/lib/course-generation/generation-preview";
+import { resolveStudentStateScope } from "@/lib/courses/student-state-scope";
 
 export type PlatformDb = PrismaClient | Prisma.TransactionClient;
 
@@ -78,9 +79,31 @@ export async function findLegacyParticipation(db: PlatformDb, instanceId: string
   return db.classroomParticipation.findFirst({ where: { instanceId, enrollment: { userId: studentId, status: { in: ["ACTIVE", "active", "COMPLETED", "completed"] } } }, select: { id: true } });
 }
 
+type LegacyCourseAccess = {
+  accessible: boolean;
+  studentInstanceScope?: NonNullable<Awaited<ReturnType<typeof resolveStudentStateScope>>>;
+};
+
+/** Keep the fresh authorization result and its instance metadata together.
+ * Callers cannot supply a previously resolved scope or bypass the live query.
+ */
+export async function resolveLegacyCourseAccess(claims: AuthClaims, courseId: string, mode: "read" | "write" = "read", db?: PlatformDb): Promise<LegacyCourseAccess> {
+  const database = db ?? (await import("@/lib/db/client")).prisma;
+  if (claims.role === "student" && claims.sub) {
+    const scope = await resolveStudentStateScope(database, courseId, claims.sub, { mode, sessionVersion: claims.sv });
+    // A known instance with denied membership must not fall through to a more
+    // permissive legacy branch. This is a live query, never an access cache.
+    if (scope) return { accessible: scope.accessible, studentInstanceScope: scope };
+  }
+  return { accessible: await canAccessLegacyCourseFallback(claims, courseId, mode, database) };
+}
+
 /** Resolve the teaching view to its existing V2 template or classroom run. */
 export async function canAccessLegacyCourse(claims: AuthClaims, courseId: string, mode: "read" | "write" = "read", db?: PlatformDb): Promise<boolean> {
-  const database = db ?? (await import("@/lib/db/client")).prisma;
+  return (await resolveLegacyCourseAccess(claims, courseId, mode, db)).accessible;
+}
+
+async function canAccessLegacyCourseFallback(claims: AuthClaims, courseId: string, mode: "read" | "write", database: PlatformDb): Promise<boolean> {
   const user = await getPlatformUser(claims, database); if (!user) return false;
   const template = await database.classroomTemplate.findUnique({ where: { id: courseId }, select: { ownerId: true, status: true } });
   if (template) return user.role === "teacher" && template.ownerId === user.id && template.status.toUpperCase() === "ACTIVE";

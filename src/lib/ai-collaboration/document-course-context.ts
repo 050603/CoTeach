@@ -1,7 +1,8 @@
-import type { Prisma } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 import { isDatabaseConfigured, prisma } from "@/lib/db/client";
 import { readStudentCourseCommon } from "@/lib/db/student-read-coalescing";
-import { createPblTemplateCourse, decodePblTemplate } from "@/lib/platform/pbl-template";
+import { readClassroomDesign } from "@/lib/db/classroom-design-cache";
+import { createPblTemplateCourse } from "@/lib/platform/pbl-template";
 import { loadPblTemplateCourse } from "@/lib/platform/pbl-template-repository";
 import { projectGroupViewId } from "@/lib/platform/group-identity";
 import { getCourse } from "@/lib/session/server-store";
@@ -33,7 +34,7 @@ export async function loadDocumentCourseContext(
     readStudentCourseCommon(db, studentId, courseId, `document-context:${operation}`, parameters, query);
   const instance = await common("instance", { courseId }, () => db.classroomInstance.findUnique({ where: { id: courseId }, select: {
     id: true, status: true, runtimeConfig: true, createdAt: true, updatedAt: true,
-    templateVersion: { select: { snapshot: true } },
+    templateVersion: { select: { id: true, status: true } },
     activity: { select: { title: true, chapter: { select: { offeringId: true } } } },
     participations: { select: { id: true, firstEnteredAt: true, lastEnteredAt: true, stageProgress: true,
       enrollment: { select: { userId: true, joinedAt: true, user: { select: { displayName: true } } } },
@@ -43,7 +44,8 @@ export async function loadDocumentCourseContext(
   const offeringId = instance.activity.chapter.offeringId;
   const participationIds = instance.participations.map(participation => participation.id);
   const ownParticipationIds = instance.participations.filter(participation => participation.enrollment.userId === studentId).map(participation => participation.id);
-  const [groups, evaluations, directives, evidence, workspaces] = await Promise.all([
+  const [design, groups, evaluations, directives, evidence, workspaces] = await Promise.all([
+    readClassroomDesign(db, instance.templateVersion),
     common("groups", { offeringId }, () => db.projectGroup.findMany({ where: { offeringId }, include: {
       members: { where: { leftAt: null }, include: { user: { select: { displayName: true } } } },
       board: { select: { snapshot: true } },
@@ -57,11 +59,17 @@ export async function loadDocumentCourseContext(
     common("evidence", { participationIds }, () => db.classroomSubmission.findMany({ where: { participationId: { in: participationIds },
       payload: { path: ["collection"], equals: "learningEvidence" },
     }, select: { payload: true } })),
-    db.studentProjectWorkspace.findMany({ where: { participationId: { in: ownParticipationIds } }, select: { participationId: true, projectState: true } }),
+    // This read consumes only progress. Keep saved drafts and other workspace
+    // evidence durable without transferring and parsing them into prompt context.
+    ownParticipationIds.length ? db.$queryRaw<Array<{ participationId: string; projectState: Prisma.JsonValue }>>(Prisma.sql`
+      SELECT w."participationId", jsonb_build_object('aiLearningProgress', w."projectState"->'aiLearningProgress') AS "projectState"
+      FROM "StudentProjectWorkspace" w
+      WHERE w."participationId" IN (${Prisma.join(ownParticipationIds)})
+    `) : Promise.resolve([]),
   ]);
   const runtime = object(instance.runtimeConfig);
   const base = createPblTemplateCourse(courseId,
-    decodePblTemplate(instance.templateVersion.snapshot) ?? { name: instance.activity.title },
+    design ?? { name: instance.activity.title },
     { createdAt: instance.createdAt.toISOString(), updatedAt: instance.updatedAt.toISOString() });
   return {
     ...base,

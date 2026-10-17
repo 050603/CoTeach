@@ -4,6 +4,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import type { AuthClaims } from "@/lib/auth/session";
 import { showcaseStore as store } from "./persistence";
+import { prisma } from "@/lib/db/client";
+import { readStudentCourseCommon } from "@/lib/db/student-read-coalescing";
 import { rowToSnapshot } from "./state";
 export { loadShowcaseState } from "./state";
 import { publishCourseEvent } from "@/lib/realtime/event-bus";
@@ -234,7 +236,7 @@ function showcaseBudget(course: CourseGate, queue: ReturnType<typeof buildShowca
   return { stageRemainingSec, plannedRemainingSec: Math.ceil(plannedRemainingSec), overrunSec: Math.max(0, Math.ceil(plannedRemainingSec - stageRemainingSec)) };
 }
 
-function assertSelectedPresenter(course: CourseGate, studentId: string): void {
+function assertSelectedPresenter(course: Pick<CourseGate, "uiState" | "content">, studentId: string): void {
   const config = parseShowcaseQueueConfig(course.uiState, course.content);
   if (config?.selectionMode === "teacher-selected" && !config.selectedStudentIds?.includes(studentId)) {
     throw new ShowcasePresentationError("STUDENT_NOT_SELECTED", "该学生尚未被教师选入现场汇报名单。", 409);
@@ -372,6 +374,7 @@ async function findLatestArtifact(
 export async function getShowcaseData(
   courseId: string,
   claims: AuthClaims,
+  shareStudentReads = true,
 ): Promise<ShowcaseData> {
   if (!(await canAccessLegacyCourse(claims, courseId, "read"))) throw new ShowcasePresentationError("FORBIDDEN", "无权访问该课堂。", 403);
   const course = await loadCourseGate(courseId);
@@ -379,7 +382,13 @@ export async function getShowcaseData(
   if (claims.role === "student") assertStudentCourse(claims, courseId);
   assertShowcaseStage(course);
 
-  const { students, members } = await loadStudentAndGroupRows(courseId);
+  // Only the GET's classroom-wide inputs may join identical in-flight reads.
+  // Authorization/gate remain request-local; mutation readbacks explicitly opt
+  // out so a just-committed response cannot join an older pre-commit read.
+  const common = <T>(operation: string, parameters: unknown, read: () => Promise<T>) =>
+    readStudentCourseCommon(prisma, shareStudentReads && claims.role === "student" ? claims.sub : undefined,
+      courseId, `showcase-${operation}`, parameters, read);
+  const { students, members } = await common("roster", {}, () => loadStudentAndGroupRows(courseId));
   if (claims.role === "student" && !students.some((student) => student.id === claims.sub!)) {
     throw new ShowcasePresentationError("FORBIDDEN", "学生尚未加入该课程。", 403);
   }
@@ -389,7 +398,7 @@ export async function getShowcaseData(
     ?? members.find((member) => member.groupId === course.presentingGroupId)?.studentId;
   // Load the full roster's readiness timestamps to derive one shared queue.
   // Student-facing responses redact other students' artifact metadata below.
-  const finalVersions = await loadFinalVersions(courseId, undefined, false);
+  const finalVersions = await common("final-versions", { includeSourceHtml: false }, () => loadFinalVersions(courseId, undefined, false));
   const artifactsByStudent = latestByStudent(finalVersions.documents, finalVersions.pdfs);
   const firstPresentableByStudent = firstPresentableSubmissionByStudent(finalVersions.documents, finalVersions.pdfs);
 
@@ -407,13 +416,14 @@ export async function getShowcaseData(
     };
   });
   const presentingStudent = studentSummaries.find((student) => student.isAssigned);
-  const allPresentationRows = await store.listPresentations({
+  const presentationQuery = {
     where: {
       courseId,
       status: { in: ["pending", "active", "rejected", "evaluating", "ended"] },
     },
-  orderBy: { updatedAt: "desc" },
-  });
+    orderBy: { updatedAt: "desc" },
+  };
+  const allPresentationRows = await common("presentations", presentationQuery, () => store.listPresentations(presentationQuery));
   const names = new Map(students.map((student) => [student.id, student.name]));
   const allPresentations = allPresentationRows.map((row) => rowToSnapshot(row, names.get(row.studentId)));
   const presentations = claims.role === "teacher"
@@ -571,7 +581,7 @@ async function assignPresenter(courseId: string, groupId: string | null, request
       ? { scope: "course", snapshot }
       : { scope: "student", studentId: snapshot.studentId, snapshot });
   }
-  return getShowcaseData(courseId, claims);
+  return getShowcaseData(courseId, claims, false);
 }
 
 async function saveShowcaseQueue(
@@ -655,7 +665,7 @@ async function saveShowcaseQueue(
     at: new Date().toISOString(),
     payload: { actionType: "SET_UI_STATE" },
   }).catch(() => undefined);
-  const result = await getShowcaseData(courseId, claims);
+  const result = await getShowcaseData(courseId, claims, false);
   await publishShowcaseEvent(courseId, {
     scope: "course",
     minutesPerStudent: result.minutesPerStudent,
@@ -818,7 +828,7 @@ async function finishEvaluation(
     await tx.lock(courseId);
     const lockedCourse = await tx.loadCourse({
       where: { id: courseId },
-      select: { id: true, status: true, currentStageIndex: true, stages: true, presentingGroupId: true, presentingStudentId: true, uiState: true },
+      select: { id: true, status: true, currentStageIndex: true, stages: true, presentingGroupId: true, presentingStudentId: true, uiState: true, content: true },
     });
     if (!lockedCourse) throw new ShowcasePresentationError("COURSE_NOT_FOUND", "课程不存在。", 404);
     assertShowcaseStage(lockedCourse);
@@ -911,11 +921,11 @@ async function finishEvaluation(
     snapshot = rowToSnapshot(updated, names.get(updated.studentId));
   });
   if (!snapshot) throw new ShowcasePresentationError("PRESENTATION_FAILED", "评价状态未能更新。", 500);
-  if (alreadyCompleted) return getShowcaseData(courseId, claims);
+  if (alreadyCompleted) return getShowcaseData(courseId, claims, false);
   const presenterGroupId = nextPresenterRef.value?.groupId ?? null;
   const presenterStudentId = nextPresenterRef.value?.studentId ?? null;
   const presenterStudentName = nextPresenterRef.value?.studentName;
-  const result = await getShowcaseData(courseId, claims);
+  const result = await getShowcaseData(courseId, claims, false);
   await publishShowcaseEvent(courseId, {
     scope: "course",
     snapshot: { ...snapshot, evaluationNote: undefined, evaluatedBy: undefined },

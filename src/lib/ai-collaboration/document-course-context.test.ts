@@ -1,28 +1,36 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Prisma } from "@prisma/client";
 import { buildAuthoritativeCourseContext } from "./document-policy";
 
 const mocks = vi.hoisted(() => ({
   instance: vi.fn(), groups: vi.fn(), evaluations: vi.fn(), directives: vi.fn(), evidence: vi.fn(), workspaces: vi.fn(),
-  configured: vi.fn(), fallback: vi.fn(), template: vi.fn(),
+  configured: vi.fn(), fallback: vi.fn(), template: vi.fn(), design: vi.fn(),
 }));
 vi.mock("@/lib/db/client", () => ({ isDatabaseConfigured: mocks.configured, prisma: {
   classroomInstance: { findUnique: mocks.instance }, projectGroup: { findMany: mocks.groups },
+  classroomTemplateVersion: { findUnique: mocks.design },
   evaluation: { findMany: mocks.evaluations }, teacherAgentDirective: { findMany: mocks.directives },
-  classroomSubmission: { findMany: mocks.evidence }, studentProjectWorkspace: { findMany: mocks.workspaces },
+  classroomSubmission: { findMany: mocks.evidence }, $queryRaw: mocks.workspaces,
 } }));
 vi.mock("@/lib/session/server-store", () => ({ getCourse: mocks.fallback }));
 vi.mock("@/lib/platform/pbl-template-repository", () => ({ loadPblTemplateCourse: mocks.template }));
 import { getDocumentCourseContext, loadDocumentCourseContext } from "./document-course-context";
+import { prisma } from "@/lib/db/client";
 
 const time = new Date("2026-09-27T00:00:00.000Z");
+let versionSequence = 0;
+let versionId = "";
+function snapshot(point = "控制变量") {
+  return { schemaVersion: 2, kind: "pbl-course", design: {
+    name: "旧模板标题", grade: "七年级", stages: [{ key: "proposal", label: "方案" }, { key: "make", label: "制作", description: "对比节能结果" }],
+    pblConfig: { makeArtifactMode: "document" }, content: { knowledgePoints: [{ id: "kp", name: point }] },
+  } };
+}
 function instance() {
   return {
     id: "course", status: "TEACHING", runtimeConfig: { version: 9, currentStageIndex: 1, makeArtifactMode: "other" }, createdAt: time, updatedAt: time,
     activity: { title: "实例标题", chapter: { offeringId: "offering" } },
-    templateVersion: { snapshot: { schemaVersion: 2, kind: "pbl-course", design: {
-      name: "旧模板标题", grade: "七年级", stages: [{ key: "proposal", label: "方案" }, { key: "make", label: "制作", description: "对比节能结果" }],
-      pblConfig: { makeArtifactMode: "document" }, content: { knowledgePoints: [{ id: "kp", name: "控制变量" }] },
-    } } },
+    templateVersion: { id: versionId, status: "PUBLISHED" },
     participations: ["self", "peer"].map(id => ({ id: `p-${id}`, firstEnteredAt: null, lastEnteredAt: time, stageProgress: { progress: { make: 10 } },
       enrollment: { userId: id, joinedAt: time, user: { displayName: id } },
     })),
@@ -31,7 +39,8 @@ function instance() {
 
 describe("document AI course context", () => {
   beforeEach(() => {
-    vi.resetAllMocks(); mocks.configured.mockReturnValue(true); mocks.instance.mockResolvedValue(instance());
+    vi.resetAllMocks(); versionId = `document-context-${++versionSequence}`;
+    mocks.configured.mockReturnValue(true); mocks.instance.mockResolvedValue(instance()); mocks.design.mockResolvedValue({ snapshot: snapshot() });
     for (const fn of [mocks.groups, mocks.evaluations, mocks.directives, mocks.evidence, mocks.workspaces]) fn.mockResolvedValue([]);
   });
 
@@ -41,7 +50,12 @@ describe("document AI course context", () => {
     expect(result?.students).toEqual(["self", "peer"].map(id => ({ id, name: id, joinedAt: time.toISOString(), lastSeenAt: time.toISOString(), stageProgress: { make: 10 } })));
     expect(result?.content.knowledgePoints).toEqual([{ id: "kp", name: "控制变量" }]);
     for (const key of ["learningEvents", "companionThreads", "showcasePresentations", "projectDocumentVersions", "aiLearningTimingByStudent"]) expect(result).not.toHaveProperty(key);
-    expect(mocks.workspaces).toHaveBeenCalledWith({ where: { participationId: { in: ["p-self"] } }, select: { participationId: true, projectState: true } });
+    expect(mocks.instance.mock.calls[0][0].select.templateVersion).toEqual({ select: { id: true, status: true } });
+    expect(mocks.design).toHaveBeenCalledWith({ where: { id: versionId }, select: { snapshot: true } });
+    const workspaceQuery = mocks.workspaces.mock.calls[0][0] as Prisma.Sql;
+    expect(workspaceQuery.sql).toContain("jsonb_build_object('aiLearningProgress', w.\"projectState\"->'aiLearningProgress')");
+    expect(workspaceQuery.sql).toContain('w."participationId" IN (?)');
+    expect(workspaceQuery.values).toEqual(["p-self"]);
     expect(mocks.fallback).not.toHaveBeenCalled(); expect(mocks.template).not.toHaveBeenCalled();
   });
 
@@ -76,14 +90,60 @@ describe("document AI course context", () => {
   });
 
   it("shares only simultaneous common reads and keeps each student's workspace separate", async () => {
-    mocks.workspaces.mockImplementation(({ where }: { where: { participationId: { in: string[] } } }) => Promise.resolve([
-      { participationId: where.participationId.in[0], projectState: { aiLearningProgress: { owner: where.participationId.in[0] } } },
+    mocks.workspaces.mockImplementation((query: Prisma.Sql) => Promise.resolve([
+      { participationId: query.values[0], projectState: { aiLearningProgress: { owner: query.values[0] } } },
     ]));
     const [self, peer] = await Promise.all([loadDocumentCourseContext("course", "self"), loadDocumentCourseContext("course", "peer")]);
     expect(mocks.instance).toHaveBeenCalledTimes(1); expect(mocks.groups).toHaveBeenCalledTimes(1);
     expect(mocks.workspaces).toHaveBeenCalledTimes(2);
     expect(self?.aiLearningProgress).toEqual({ self: { owner: "p-self" } });
     expect(peer?.aiLearningProgress).toEqual({ peer: { owner: "p-peer" } });
+  });
+
+  it("reuses the published immutable design but keeps runtime and progress reads fresh and independent", async () => {
+    mocks.workspaces.mockResolvedValueOnce([{ participationId: "p-self", projectState: { aiLearningProgress: { marker: "old" } } }]);
+    const first = (await loadDocumentCourseContext("course", "self"))!;
+    first.content.knowledgePoints[0].name = "caller mutation";
+    const changed = instance(); changed.runtimeConfig = { version: 10, currentStageIndex: 0, makeArtifactMode: "document" };
+    mocks.instance.mockResolvedValue(changed);
+    mocks.workspaces.mockResolvedValueOnce([{ participationId: "p-self", projectState: { aiLearningProgress: { marker: "new" } } }]);
+    const second = (await loadDocumentCourseContext("course", "self"))!;
+    expect(second.content.knowledgePoints[0].name).toBe("控制变量");
+    expect(second).toMatchObject({ version: 10, currentStageIndex: 0, aiLearningProgress: { self: { marker: "new" } } });
+    expect(mocks.design).toHaveBeenCalledOnce(); expect(mocks.instance).toHaveBeenCalledTimes(2); expect(mocks.workspaces).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads drafts freshly through the existing design loader", async () => {
+    const draft = instance(); draft.templateVersion.status = "DRAFT"; mocks.instance.mockResolvedValue(draft);
+    mocks.design.mockResolvedValueOnce({ snapshot: snapshot("draft one") }).mockResolvedValueOnce({ snapshot: snapshot("draft two") });
+    const first = await loadDocumentCourseContext("course", "self");
+    const second = await loadDocumentCourseContext("course", "self");
+    expect(first?.content.knowledgePoints[0].name).toBe("draft one");
+    expect(second?.content.knowledgePoints[0].name).toBe("draft two");
+    expect(mocks.design).toHaveBeenCalledTimes(2);
+  });
+
+  it("never joins a cached published design into a transaction read", async () => {
+    await loadDocumentCourseContext("course", "self");
+    const txDesign = vi.fn().mockResolvedValueOnce({ snapshot: snapshot("transaction one") }).mockResolvedValueOnce({ snapshot: snapshot("transaction two") });
+    const tx = { ...prisma, classroomTemplateVersion: { findUnique: txDesign } } as unknown as Prisma.TransactionClient;
+    const first = await loadDocumentCourseContext("course", "self", tx);
+    const second = await loadDocumentCourseContext("course", "self", tx);
+    expect(first?.content.knowledgePoints[0].name).toBe("transaction one");
+    expect(second?.content.knowledgePoints[0].name).toBe("transaction two");
+    expect(txDesign).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([undefined, null, false, 0, "", {}, [], { completed: ["one"], nested: { untouched: true } }])("preserves the previous progress projection for %j", async progress => {
+    mocks.workspaces.mockResolvedValue([{ participationId: "p-self", projectState: { aiLearningProgress: progress } }]);
+    expect((await loadDocumentCourseContext("course", "self"))?.aiLearningProgress).toEqual(progress ? { self: progress } : {});
+  });
+
+  it("does not issue an invalid empty workspace IN query when the live roster has no own participation", async () => {
+    const changed = instance(); changed.participations = changed.participations.filter(row => row.enrollment.userId !== "self");
+    mocks.instance.mockResolvedValue(changed);
+    expect((await loadDocumentCourseContext("course", "self"))?.aiLearningProgress).toEqual({});
+    expect(mocks.workspaces).not.toHaveBeenCalled();
   });
 
   it("stops missing-instance reads and retains the original template namespace fallback", async () => {

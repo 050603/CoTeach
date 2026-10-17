@@ -5,12 +5,25 @@ import { createRef, useState } from "react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { EditorKit } from "@/components/editor/editor-kit";
 import type { DocumentAiCommentThread } from "@/lib/ai-collaboration/document-comment-types";
+import { withoutDocumentBlockIds } from "@/lib/ai-collaboration/document-comment-anchor";
 import {
   hasTransientPlateSuggestion,
   insertTransientPlateSuggestion,
   PlateDocumentEditor,
+  serializePlateDocument,
   type PlateDocumentEditorHandle,
 } from "./plate-document-editor";
+
+// Plate disables NodeId in tests. Exercise the same node identity behavior as
+// the production editor, including during partial native suggestion previews.
+vi.mock("platejs/react", async original => {
+  const actual = await original<typeof import("platejs/react")>();
+  return {
+    ...actual,
+    usePlateEditor: (options: Parameters<typeof actual.usePlateEditor>[0] = {}) =>
+      actual.usePlateEditor({ ...options, nodeId: {} }),
+  };
+});
 
 beforeAll(() => {
   if (!(Range.prototype as Range & { getBoundingClientRect?: () => DOMRect }).getBoundingClientRect) {
@@ -22,6 +35,91 @@ beforeAll(() => {
 });
 
 describe("PlateDocumentEditor collaboration edits", () => {
+  it("serializes comment-split leaves as one run without changing any saved text format", () => {
+    const formats = {
+      bold: true, italic: true, underline: true, strikethrough: true,
+      code: true, highlight: true, superscript: true, subscript: true,
+      fontSize: "18px", color: "#123456", backgroundColor: "#abcdef", fontFamily: "A&B",
+    };
+    const nodes = [{ type: "p", children: [
+      { text: "前缀", ...formats },
+      { text: "目标", ...formats, comment_thread: true },
+      { text: "后缀", ...formats, comment_other: true },
+    ] }];
+    const before = structuredClone(nodes);
+    expect(serializePlateDocument(nodes)).toBe(serializePlateDocument([
+      { type: "p", children: [{ text: "前缀目标后缀", ...formats }] },
+    ]));
+    expect(nodes).toEqual(before);
+    for (const [key, value] of Object.entries(formats)) {
+      const changed = typeof value === "boolean" ? false : `${value}-changed`;
+      const actual = serializePlateDocument([{ type: "p", children: [
+        { text: "甲", ...formats }, { text: "乙", ...formats, [key]: changed },
+      ] }]);
+      expect(actual, key).not.toBe(serializePlateDocument([
+        { type: "p", children: [{ text: "甲乙", ...formats }] },
+      ]));
+      expect(actual, key).toContain("甲");
+      expect(actual, key).toContain("乙");
+    }
+    expect(serializePlateDocument([{ type: "p", children: [
+      { text: "左", bold: true },
+      { type: "a", url: "/evidence", children: [{ text: "引用", bold: true }] },
+      { text: "右", bold: true },
+    ] }])).toBe('<p><strong>左</strong><a href="/evidence" target="_blank" rel="noreferrer"><strong>引用</strong></a><strong>右</strong></p>');
+  });
+
+  it.each([false, true])("does not reopen submitted HTML when a late AI comment splits a formatted run (legacy=%s)", async (legacy) => {
+    const canonical = "<p><em><strong>编辑验收：公平比较须记录日期。</strong></em></p>";
+    const value = legacy
+      ? "<p><em><strong>编辑验收：</strong></em><em><strong>公平比较须记录日期</strong></em><em><strong>。</strong></em></p>"
+      : canonical;
+    const onChange = vi.fn();
+    const editorRef = createRef<PlateDocumentEditorHandle>();
+    const thread: DocumentAiCommentThread = {
+      id: "late-review", blockIndex: 0,
+      blockText: "编辑验收：公平比较须记录日期。", targetText: "公平比较须记录日期",
+      createdAt: "2026-10-16T01:49:46.151Z",
+      comments: [{ id: "late-comment", role: "assistant", content: "还需要核对两个地点的观察时长。", createdAt: "2026-10-16T01:49:46.151Z" }],
+    };
+    const view = render(<PlateDocumentEditor value={value} onChange={onChange} ref={editorRef} />);
+    await act(async () => {});
+    expect(onChange).not.toHaveBeenCalled();
+    view.rerender(<PlateDocumentEditor value={value} onChange={onChange} ref={editorRef} aiCommentThreads={[thread]} />);
+    expect(await view.findByRole("button", { name: "查看未读批注，共 1 条" })).toBeTruthy();
+    await act(async () => {});
+    expect(onChange).not.toHaveBeenCalled();
+
+    view.rerender(<PlateDocumentEditor value={value} onChange={onChange} ref={editorRef} aiCommentThreads={[{ ...thread, status: "resolved" }]} />);
+    await waitFor(() => expect(view.queryByRole("button", { name: /查看未读批注/ })).toBeNull());
+    expect(onChange).not.toHaveBeenCalled();
+    const selection = editorRef.current?.resolveCommentSelection({
+      blockIndex: 0, expectedBlockText: thread.blockText!, targetText: thread.targetText,
+    });
+    expect(selection).not.toBeNull();
+    await act(async () => {
+      expect(editorRef.current?.replaceRange({ ...selection!, replacement: "公平比较须记录日期与时长" }).ok).toBe(true);
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(withoutDocumentBlockIds(onChange.mock.calls.at(-1)![0])).toBe("<p><em><strong>编辑验收：公平比较须记录日期与时长。</strong></em></p>");
+  });
+
+  it("treats asynchronously hydrated legacy HTML as the baseline, then reports a real formatting edit", async () => {
+    const onChange = vi.fn();
+    const editorRef = createRef<PlateDocumentEditorHandle>();
+    const view = render(<PlateDocumentEditor value="" onChange={onChange} ref={editorRef} />);
+    view.rerender(<PlateDocumentEditor value="<p><strong>第一句</strong><strong>第二句</strong></p>" onChange={onChange} ref={editorRef} />);
+    await waitFor(() => expect(view.container.querySelector("[data-slate-editor]")?.textContent).toBe("第一句第二句"));
+    expect(onChange).not.toHaveBeenCalled();
+    await act(async () => {
+      expect(editorRef.current?.applyDelegatedWorkPlan([{
+        operation: "replace", targetText: "第一句第二句", content: "第一句**第二句**", description: "调整第一句格式",
+      }]).ok).toBe(true);
+    });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(withoutDocumentBlockIds(onChange.mock.calls.at(-1)![0])).toBe("<p>第一句<strong>第二句</strong></p><p></p>");
+  });
+
   it("uses a concise Chinese version of Plate's default empty placeholder", async () => {
     const view = render(
       <PlateDocumentEditor onChange={() => undefined} value="" />,

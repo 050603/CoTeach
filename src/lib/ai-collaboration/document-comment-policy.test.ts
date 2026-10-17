@@ -49,6 +49,53 @@ describe('document comment collaboration policy', () => {
     expect(prompts.system).toContain('不要复制示例充当本次证据');
     expect(prompts.system).toContain('双引号必须按 JSON 规则转义');
   });
+  it.each(['proactive', 'on-demand'] as const)('explains the enforced independent-evidence boundary in %s batch prompts', (reviewMode) => {
+    const candidate = { candidateId: 'p-1', blockIndex: 0, targetText: '汇总表写成东侧40只、西侧7只，两个地点总计44只。' };
+    const single = buildProactiveDocumentCommentPrompts({
+      course, studentId: 'student', stageKey: 'make',
+      documentText: candidate.targetText, targetText: candidate.targetText,
+    });
+    const batch = buildBatchProactiveDocumentCommentPrompts({
+      course, studentId: 'student', stageKey: 'make', documentText: candidate.targetText,
+      candidates: [candidate], reviewFocus: 'comprehensive', reviewMode,
+    });
+    for (const prompts of [single, batch]) {
+      expect(prompts.system).toContain('quotedText 引用被质疑的具体断言，evidenceQuote 引用支持判断的另一处依据');
+      expect(prompts.system).toContain('quotedText 与 evidenceQuote 不能相互包含');
+      expect(prompts.system).toContain('不要复制示例充当本次证据');
+      expect(prompts.user).toContain(candidate.targetText);
+    }
+  });
+
+  it('keeps exact independent arithmetic evidence while rejecting the observed equal or enclosing quotes', () => {
+    const disputedSentence = '东侧40只、西侧7只，并据此宣称东侧比西侧更多，两个地点总计44只';
+    const candidate = {
+      candidateId: 'p-1', blockIndex: 0,
+      targetText: `汇总表却写成${disputedSentence}。汇报稿准备直接沿用这个总数。`,
+    };
+    const comment = {
+      candidateId: candidate.candidateId, severity: 'critical', needsInterventionNow: true,
+      issueType: '数据矛盾', quotedText: '两个地点总计44只',
+      evidenceSource: 'document', evidenceQuote: '东侧40只、西侧7只',
+      impact: '这个总数会被直接用于最终汇报',
+      comment: '40加7等于47，与总计44对不上。可以先核对分项和加总，再决定汇报数字。',
+    };
+    const normalize = (proposal: typeof comment) => normalizeBatchProactiveDocumentComments(
+      { comments: [proposal] }, [candidate], { documentText: candidate.targetText },
+    );
+    expect(normalize(comment)).toEqual([{
+      candidateId: comment.candidateId, severity: comment.severity,
+      issueType: comment.issueType, quotedText: comment.quotedText,
+      evidenceSource: comment.evidenceSource, evidenceQuote: comment.evidenceQuote,
+      impact: comment.impact, comment: comment.comment,
+    }]);
+    // Both shapes occurred in real batch responses. Do not repair the model's
+    // quotes by inventing or selecting narrower evidence inside the normalizer.
+    expect(normalize({ ...comment, quotedText: disputedSentence, evidenceQuote: disputedSentence })).toEqual([]);
+    expect(normalize({ ...comment, quotedText: disputedSentence, evidenceQuote: `汇总表却写成${disputedSentence}。` })).toEqual([]);
+    expect(normalize({ ...comment, evidenceQuote: '东侧30只、西侧7只' })).toEqual([]);
+  });
+
   it('uses content rather than transient Plate IDs to identify a reviewed paragraph version', () => {
     expect(documentParagraphVersionFingerprint('  我们选择这个方案。\n因为成本更低。  '))
       .toBe(documentParagraphVersionFingerprint('我们选择这个方案。 因为成本更低。'));

@@ -22,7 +22,8 @@ vi.mock('@openmaic/lib/server/provider-config', () => ({
   resolveTTSModel: mocks.model, resolveTTSVoice: mocks.voice, getTtsConcurrencyLimit: () => 1,
 }));
 vi.mock('@openmaic/lib/audio/tts-providers', () => ({ generateTTS: mocks.generate }));
-import { prepareExplanationAudio, readableExplanationAudio } from './knowledge-explanation-audio';
+import { cachedTtsResult } from '@openmaic/lib/server/tts-result-cache';
+import { prepareExplanationAudio, readableExplanationAudio, resolveExplanationTtsConfig } from './knowledge-explanation-audio';
 
 type Audio = {
   filename: string; audioUrl: string; audioDurationSec: number; bytes: number; fingerprint: string;
@@ -89,6 +90,29 @@ afterEach(async () => {
 });
 
 describe('durable shared explanation audio', () => {
+  it('keeps shared synthesis alive when the first preparation is cancelled but another listener remains', async () => {
+    let synthesisSignal: AbortSignal | undefined;
+    let complete!: (value: { audio: Uint8Array; format: string }) => void;
+    mocks.generate.mockImplementation((config: { signal: AbortSignal }) => {
+      synthesisSignal = config.signal;
+      return new Promise(resolve => { complete = resolve; });
+    });
+    const controller = new AbortController();
+    const preparation = prepareExplanationAudio(input, controller.signal);
+    const failedPreparation = expect(preparation).rejects.toThrow('This operation was aborted');
+    await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
+    const config = await resolveExplanationTtsConfig();
+    const duplicate = vi.fn();
+    const joined = cachedTtsResult(config!, input.text, duplicate);
+    controller.abort();
+    await failedPreparation;
+    expect(synthesisSignal?.aborted).toBe(false);
+    complete({ audio: wav(), format: 'wav' });
+    expect(await joined).toMatchObject({ audio: wav(), format: 'wav' });
+    expect(duplicate).not.toHaveBeenCalled();
+    expect(row).toMatchObject({ status: 'COMPLETED', raw: committedText, audio: null, audioToken: null });
+  });
+
   it('persists playable audio and serves it without resolving model or provider settings', async () => {
     const result = await prepare();
     expect(result).toEqual({ audioUrl: `/api/openmaic/classroom-media/${input.classroomId}/audio/${row.audio!.filename}`, audioDurationSec: 2 });

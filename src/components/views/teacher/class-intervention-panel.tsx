@@ -123,6 +123,7 @@ export function ClassInterventionPanel({
   useEffect(() => () => { sceneRequestRef.current?.abort(); }, [course.id, course.aiLearningClassroomId]);
   const [selectionSource, setSelectionSource] = useState<"teacher" | "recommendation">("teacher");
   const [selectedRecommendationId, setSelectedRecommendationId] = useState("");
+  const [projectionMode, setProjectionMode] = useState<NonNullable<TeacherResourceProjection["mode"]>>("forced");
   const projection = course.uiState?.teacherResourceProjection;
   const controlsProjection = ownsProjection(course.uiState);
   const needsTakeover = Boolean(course.uiState?.projectionController && !controlsProjection);
@@ -130,7 +131,8 @@ export function ClassInterventionPanel({
   const selectedPageNumber = selectedOutline
     ? outlines.findIndex((outline) => outline.id === selectedOutline.id) + 1
     : 0;
-  const isProjected = Boolean(selectedScene && projection?.sceneId === selectedScene.id);
+  const isProjected = Boolean(selectedScene && projection?.sceneId === selectedScene.id
+    && (projection.mode ?? "forced") === projectionMode);
   const selectedRecommendation = recommendations.find((item) => item.id === selectedRecommendationId);
   const selectedKnowledgePoint = rows.find((item) => item.knowledgePointId === selectedRecommendationId);
 
@@ -185,7 +187,7 @@ export function ClassInterventionPanel({
       title: `全班补讲 · ${scene.title}`,
       sceneType: scene.type,
       startedAt: new Date().toISOString(),
-      mode: "forced",
+      mode: projectionMode,
       version: (projection?.version ?? 0) + 1,
       updatedAt: new Date().toISOString(),
       engineMode: "idle",
@@ -271,6 +273,14 @@ export function ClassInterventionPanel({
               <p className="mt-1 text-xs leading-5 text-stone-500">教师既可采用平台推荐，也可自主选择任意知识讲授页面进行补充讲解。</p>
             </div>
           </div>
+          <label className="flex items-center gap-2 text-xs font-semibold text-stone-600">
+            投屏方式
+            <select aria-label="投屏方式" className="h-9 rounded-[8px] border border-stone-200 bg-white px-2 text-xs text-stone-700 outline-none focus:border-[var(--pbl-teacher)]"
+              value={projectionMode} onChange={(event) => setProjectionMode(event.target.value === "optional" ? "optional" : "forced")}>
+              <option value="forced">强制全屏</option>
+              <option value="optional">自主查看</option>
+            </select>
+          </label>
         </div>
       </header>
 

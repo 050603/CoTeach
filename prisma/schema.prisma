@@ -446,6 +446,7 @@ model PublicDiscussionTurn {
 }
 
 model ClassroomParticipation {
+  aiTaskRequestAliases AiTaskRequestAlias[]
   id             String    @id @default(uuid())
   instanceId     String
   enrollmentId   String
@@ -1278,12 +1279,17 @@ model AiMessage {
 }
 
 model AiTask {
+  requestAliases AiTaskRequestAlias[]
   id             String    @id @default(uuid())
   conversationId String?
   offeringId     String?
   createdById    String
   taskType       String
   status         String    @default("PENDING")
+  queueKey       String?
+  availableAt    DateTime?
+  leaseUntil     DateTime?
+  attemptCount   Int       @default(0)
   input          Json?
   output         Json?
   error          String?   @db.Text
@@ -1300,6 +1306,23 @@ model AiTask {
 
   @@index([createdById, status, createdAt])
   @@index([offeringId, status])
+  @@index([queueKey, status, availableAt])
+  @@index([queueKey, createdById, startedAt])
+}
+
+model AiTaskRequestAlias {
+  participationId String
+  clientRequestId String
+  taskId          String
+  bodyDigest      String
+  requestBody     Json
+  createdAt       DateTime @default(now())
+
+  participation ClassroomParticipation @relation(fields: [participationId], references: [id], onDelete: Cascade)
+  task          AiTask                 @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@id([participationId, clientRequestId])
+  @@index([taskId])
 }
 
 model AiActionConfirmation {

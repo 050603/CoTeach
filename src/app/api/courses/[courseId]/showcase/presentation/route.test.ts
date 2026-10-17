@@ -1,6 +1,9 @@
 // @vitest-environment node
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { logger } from "@/lib/observability/logger";
+import { ACTION_PROXY_STARTED_HEADER, ACTION_PROXY_ENDED_HEADER, NODE_HTTP_RECEIVED_HEADER } from "@/lib/observability/action-entry-timing";
+vi.mock("@/lib/observability/logger", () => ({ logger: { info: vi.fn() } }));
 
 const mocks = vi.hoisted(() => ({
   canAccess: vi.fn(async () => true),
@@ -24,7 +27,7 @@ vi.mock("@/lib/showcase/presentation-service", () => ({
 
 vi.mock("@/lib/platform/access", () => ({ canAccessLegacyCourse: mocks.canAccess }));
 
-import { GET, POST } from "./route";
+import { DELETE, GET, OPTIONS, PATCH, POST, PUT } from "./route";
 
 import { ShowcasePresentationError } from "@/lib/showcase/presentation-service";
 
@@ -55,6 +58,37 @@ describe("showcase presentation route", () => {
     expect(mocks.canAccess).not.toHaveBeenCalled();
     mocks.getShowcaseData.mockRejectedValueOnce(new ShowcasePresentationError("FORBIDDEN", "revoked", 403));
     expect((await GET(new Request("http://localhost/showcase"), context)).status).toBe(403);
+  });
+
+  it("keeps the original authentication gate ahead of reads, commands and automatic method responses", async () => {
+    vi.stubEnv("JWT_SECRET", "showcase-boundary-regression-secret-at-least-32-bytes");
+    try {
+      const incoming = (method: string) => new Request(`http://localhost/api/courses/${courseId}/showcase/presentation`, { method });
+      expect((await GET(incoming("GET"), context)).status).toBe(401);
+      expect((await POST(incoming("POST"), context)).status).toBe(401);
+      for (const [method, endpoint] of [["OPTIONS", OPTIONS], ["PUT", PUT], ["PATCH", PATCH], ["DELETE", DELETE]] as const) {
+        expect((await endpoint(incoming(method))).status).toBe(401);
+      }
+      expect(mocks.getShowcaseData).not.toHaveBeenCalled();
+      expect(mocks.executeShowcaseAction).not.toHaveBeenCalled();
+      expect(mocks.canAccess).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("records the fixed GET route and entry clocks without changing the private snapshot", async () => {
+    const snapshot = { queue: [{ studentId: "student-1" }], presentations: [] };
+    mocks.getShowcaseData.mockResolvedValueOnce(snapshot);
+    const started = Date.now() - 60;
+    const response = await GET(new Request(`http://localhost/api/courses/${courseId}/showcase/presentation`, { headers: {
+      [NODE_HTTP_RECEIVED_HEADER]: String(started), [ACTION_PROXY_STARTED_HEADER]: String(started + 10), [ACTION_PROXY_ENDED_HEADER]: String(started + 30),
+    } }), context);
+    expect(response.headers.get("Server-Timing")).toMatch(/node-dispatch;dur=10\.00.*proxy;dur=20\.00.*handler;dur=/);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    await expect(response.json()).resolves.toEqual(snapshot);
+    expect(logger.info).toHaveBeenCalledWith(expect.objectContaining({ route: "/api/courses/:courseId/showcase/presentation", method: "GET", status: 200, nodeHttpReceivedAtMs: started }), "request completed");
+    expect(mocks.canAccess).not.toHaveBeenCalled();
   });
 
   it("accepts the optional empty evaluation note and dispatches the action", async () => {

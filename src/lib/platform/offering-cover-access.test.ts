@@ -150,6 +150,7 @@ describe("offering cover media access", () => {
 
 describe("offering file access", () => {
   const accessDb = {
+    $queryRaw: vi.fn().mockResolvedValue([]),
     user: { findUnique: mocks.user },
     classroomTemplate: { findUnique: vi.fn().mockResolvedValue(null) },
     courseOffering: { findUnique: vi.fn().mockResolvedValue({ id: "offering-1" }) },

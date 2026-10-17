@@ -1,7 +1,5 @@
-import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
-import { Readable } from "node:stream";
 import { z } from "zod";
 import { prisma } from "@/lib/db/client";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
@@ -10,6 +8,8 @@ import { canReadTemplateAsset } from "@/lib/uploads/scope";
 import { canAccessLegacyCourse } from "@/lib/platform/access";
 import type { AuthClaims } from "@/lib/auth/session";
 import { readStudentOfferingDownload, type DownloadFile } from "@/lib/uploads/download-scope";
+import { parseByteRange, streamFileBytes } from "@/lib/uploads/file-stream";
+import { withHttpMetrics } from "@/lib/observability/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,7 +22,7 @@ const dataDir =
   process.env.UPLOAD_DIR?.trim() ||
   path.resolve(".openpbl-data", "uploads");
 
-export async function GET(
+async function getUpload(
   request: Request,
   context: { params: Promise<{ id: string }> },
 ) {
@@ -60,7 +60,8 @@ export async function GET(
     return new Response(null, { status: 404 });
   }
 
-  const range = parseRange(request.headers.get("range"), info.size);
+  const rangeHeader = request.headers.get("range");
+  const range = rangeHeader === null ? null : parseByteRange(rangeHeader, info.size);
   if (request.headers.has("range") && !range) {
     return new Response(null, {
       status: 416,
@@ -105,8 +106,8 @@ export async function GET(
       },
     });
   }
-  const stream = createReadStream(/* turbopackIgnore: true */ target, { start, end });
-  return new Response(Readable.toWeb(stream) as unknown as ReadableStream<Uint8Array>, {
+  const stream = info.size === 0 ? null : await streamFileBytes(target, { start, end, signal: request.signal });
+  return new Response(stream, {
     status: range ? 206 : 200,
     headers: {
       ...responseHeaders,
@@ -115,6 +116,7 @@ export async function GET(
     },
   });
 }
+export const GET = withHttpMetrics("GET", "/api/uploads/:id", getUpload);
 
 async function readLegacyDownloadFile(claims: AuthClaims, id: string): Promise<DownloadFile | null> {
   const file = await prisma.fileAsset.findFirst({
@@ -201,30 +203,4 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
 function classroomPreviewName(fileName: string): string {
   const parsed = path.parse(fileName);
   return `${parsed.name}-课堂版.pdf`;
-}
-
-function parseRange(
-  header: string | null,
-  totalSize: number,
-): { start: number; end: number } | null {
-  if (!header) return null;
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
-  if (!match || (!match[1] && !match[2])) return null;
-  if (!match[1]) {
-    const suffix = Number(match[2]);
-    if (!Number.isSafeInteger(suffix) || suffix <= 0) return null;
-    return { start: Math.max(0, totalSize - suffix), end: totalSize - 1 };
-  }
-  const start = Number(match[1]);
-  const end = match[2] ? Number(match[2]) : totalSize - 1;
-  if (
-    !Number.isSafeInteger(start) ||
-    !Number.isSafeInteger(end) ||
-    start < 0 ||
-    start >= totalSize ||
-    end < start
-  ) {
-    return null;
-  }
-  return { start, end: Math.min(end, totalSize - 1) };
 }

@@ -153,6 +153,12 @@ const PROACTIVE_INTERVENTION_RULES = [
   '若没有明显且有价值的问题，必须选择不介入。宁可不介入，也不要制造存在感。',
 ];
 
+// Keep single and batch prompts aligned with hasIndependentEvidence.
+const DOCUMENT_COMMENT_INDEPENDENT_EVIDENCE_RULES = [
+  '判断数据或推理矛盾时，quotedText 引用被质疑的具体断言，evidenceQuote 引用支持判断的另一处依据；两者可以在同一段落中，但不能把争议断言原样当作它自己的依据。',
+  'quotedText 只引用最小的被质疑断言，不要引用同时包含断言与依据的整段；quotedText 与 evidenceQuote 不能相互包含。例如原文是「8 人中 5 人支持，因此所有同学都支持」，quotedText 可为「所有同学都支持」，evidenceQuote 可为「8 人中 5 人支持」。仅当实际原文存在这些内容时才能这样引用，不要复制示例充当本次证据。',
+];
+
 export function buildProactiveDocumentCommentPrompts(input: {
   course: Course;
   studentId: string;
@@ -167,8 +173,7 @@ export function buildProactiveDocumentCommentPrompts(input: {
       '只返回严格 JSON。无须介入时示例：{"shouldComment":false,"reason":"说明为何当前不需要介入","comment":""}。不得为了生成批注而虚构问题。',
       '确有必要时示例：{"shouldComment":true,"severity":"critical","issueType":"数据矛盾","quotedText":"目标段落中逐字连续、唯一的原文","evidenceSource":"document","evidenceQuote":"成果中逐字复制的独立依据","impact":"会怎样影响当前项目","needsInterventionNow":true,"comment":"给学生看的批注"}。',
       'shouldComment、needsInterventionNow 必须是布尔值。severity 只可选择 critical、improvement、style 中一个；evidenceSource 只可选择 document 或 course。issueType 只可选择 数据矛盾、要求冲突、关键推理、关键单位、核心事实核验、关键含义、关键方案风险 中一个，不得把多个值用竖线连接。',
-      '判断数据或推理矛盾时，quotedText 引用被质疑的具体断言，evidenceQuote 引用支持判断的另一处依据；两者可以在同一段落中，但不能把争议断言原样当作它自己的依据。',
-      'quotedText 只引用最小的被质疑断言，不要引用同时包含断言与依据的整段；quotedText 与 evidenceQuote 不能相互包含。例如原文是「8 人中 5 人支持，因此所有同学都支持」，quotedText 可为「所有同学都支持」，evidenceQuote 可为「8 人中 5 人支持」。仅当实际原文存在这些内容时才能这样引用，不要复制示例充当本次证据。',
+      ...DOCUMENT_COMMENT_INDEPENDENT_EVIDENCE_RULES,
       '输出前逐项检查必需字段，尤其 evidenceSource；所有字符串内的双引号必须按 JSON 规则转义，正文引用可用中文引号「」，不要让未转义的双引号截断 impact 或 comment 字符串。',
 
     ].join('\n'),
@@ -273,6 +278,7 @@ export function buildBatchProactiveDocumentCommentPrompts(input: {
       '每个问题都必须提供 quotedText：它必须是候选段落中逐字复制、连续且只出现一次的最小必要原文。词语或句法问题通常只引用所在分句或单句；跨句逻辑问题引用必要的连续句子；只有整段结构都有问题时才允许引用整段。不得改字、补字、概括或使用省略号。',
       `issueType 只允许：${[...(reviewMode === 'proactive' ? PROACTIVE_ISSUE_TYPES : ON_DEMAND_ISSUE_TYPES)].join('、')}。severity 只允许 critical、improvement、style。needsInterventionNow 说明是否必须此刻提醒。`,
       'evidenceSource 为 document 或 course；evidenceQuote 必须从完整成果或课程要求逐字复制，不能概括、虚构或用“缺少证据”作为依据。impact 要具体说明继续沿用会怎样影响项目。comment 用同伴语气说清原文、影响和一个可行下一步。',
+      ...DOCUMENT_COMMENT_INDEPENDENT_EVIDENCE_RULES,
       '文档或课程内容过长导致上下文不完整时，不得凭未看到的部分推断内容不存在。请仅依据实际看到且能引用的内容判断。',
       '每个候选段落完整审阅后，才把其 candidateId 加入 checkedCandidateIds；即使该段没有问题也要加入。只有所有输入候选都已完整审阅时 complete 才为 true。无法完成时返回已经完成的候选，不要把未检查的段落当成无问题。',
       'candidateId 必须逐字复制输入值。只返回严格 JSON，不使用 Markdown 代码块：',

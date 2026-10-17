@@ -124,3 +124,36 @@ describe("student AI interaction transcript", () => {
     }));
   });
 });
+
+
+describe("historical same-time paragraph reply order", () => {
+  const at = "2026-10-16T03:56:21.093Z";
+  const question: AiInteractionEvent = { ...base, id: "z-question", source: "proactive-comment", requestId: "reply-1",
+    eventType: "request", actorRole: "student", content: "请核对数字。", createdAt: at };
+  const answer: AiInteractionEvent = { ...question, id: "a-answer", eventType: "response", actorRole: "ai", content: "先看原始日志。" };
+  const roles = (events: AiInteractionEvent[]) => buildStudentAiInteractionTurns(events).flatMap(turn => turn.messages.map(message => message.role));
+
+  it("orders only a proven same-request pair without altering raw event data or time", () => {
+    const events = [answer, question]; const original = structuredClone(events);
+    const [turn] = buildStudentAiInteractionTurns(events);
+    expect(turn.messages.map(message => [message.role, message.content, message.occurredAt]))
+      .toEqual([["student", question.content, at], ["ai", answer.content, at]]);
+    expect(events).toEqual(original);
+  });
+
+  it("does not infer a pair from roles alone or override different actual occurrence times", () => {
+    expect(roles([{ ...answer, requestId: "another-request" }, question])).toEqual(["ai", "student"]);
+    expect(roles([{ ...answer, requestId: undefined }, { ...question, requestId: undefined }])).toEqual(["ai", "student"]);
+    expect(roles([{ ...answer, payload: { occurredAt: "2026-10-16T03:56:20.000Z" } }, question]))
+      .toEqual(["ai", "student"]);
+  });
+
+  it("leaves ambiguous repeated answers and unrelated in-thread records in their original positions", () => {
+    const unrelated: AiInteractionEvent = { ...answer, id: "m-unrelated", requestId: "other-reply", content: "另一轮回答。" };
+    const [turn] = buildStudentAiInteractionTurns([question, unrelated, answer]);
+    expect(turn.messages.map(message => message.content)).toEqual([question.content, unrelated.content, answer.content]);
+    const second = { ...answer, id: "b-second-answer", eventType: "proposal" as const, content: "另一份回答，无法推断对应关系。" };
+    expect(buildStudentAiInteractionTurns([question, second, answer])[0].messages.map(message => message.id))
+      .toEqual([answer.id, second.id, question.id]);
+  });
+});

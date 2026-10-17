@@ -87,8 +87,11 @@ export async function prepareExplanationAudio(input: { id: string; classroomId: 
       if (ready.audioUrl) return ready;
     }
     const executionSignal = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
-    const generated = await cachedTtsResult(config, input.text, () => runWithGlobalTtsProviderSlot(config.providerId,
-      getTtsConcurrencyLimit(config.providerId), () => generateTTS({ ...config, signal: executionSignal }, input.text), executionSignal));
+    const generated = await cachedTtsResult(config, input.text, sharedSignal => {
+      const synthesisSignal = AbortSignal.any([sharedSignal, AbortSignal.timeout(120_000)]);
+      return runWithGlobalTtsProviderSlot(config.providerId, getTtsConcurrencyLimit(config.providerId),
+        () => generateTTS({ ...config, signal: synthesisSignal }, input.text), synthesisSignal);
+    }, { signal: executionSignal });
     executionSignal.throwIfAborted();
     const prepared = prepareGeneratedClassroomAudio(generated.audio, generated.format);
     const directory = path.join(CLASSROOMS_DIR, input.classroomId, 'audio');

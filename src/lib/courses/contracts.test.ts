@@ -161,3 +161,26 @@ describe("ActionEnvelopeSchema", () => {
     }).success).toBe(false);
   });
 });
+
+describe("conditional classroom timer initialization", () => {
+  const payload = { courseId: "course-1", patch: {},
+    intent: { type: "initialize-classroom-timing", baseStageVersion: 4, stageKey: "launch" } };
+  const parse = (value: unknown) => ActionEnvelopeSchema.safeParse({ requestId, expectedVersion: 1,
+    action: { type: "SET_UI_STATE", payload: value } });
+  it("accepts the explicit empty-patch intent and keeps ordinary old-client UI edits valid", () => {
+    expect(parse(payload).success).toBe(true);
+    expect(parse({ courseId: "course-1", patch: { classroomTiming: { schemaVersion: 1, status: "paused", stages: [] } } }).success).toBe(true);
+  });
+  it.each([
+    { ...payload, patch: { resourceProjection: null } },
+    { ...payload, patch: { classroomTiming: { schemaVersion: 1 } } },
+    { ...payload, projectionControl: { clientId: "browser" } },
+    { ...payload, intent: { ...payload.intent, baseStageVersion: 0 } },
+    { ...payload, intent: { ...payload.intent, baseStageVersion: Number.MAX_SAFE_INTEGER + 1 } },
+    { ...payload, intent: { ...payload.intent, stageKey: "" } },
+    { ...payload, intent: { ...payload.intent, type: "replace-classroom-timing" } },
+    { ...payload, intent: { ...payload.intent, classroomTiming: {} } },
+  ])("rejects mixed patches, invalid stage tokens and unknown intent fields (%#)", value => {
+    expect(parse(value).success).toBe(false);
+  });
+});

@@ -10,6 +10,16 @@ it("returns the durable acknowledgement and signals unchanged", async () => {
   const result = { acceptedIds: ["original-id"], duplicateCount: 1, signals: [], commonIssues: [] }; mocks.ingest.mockResolvedValue(result);
   expect(await (await POST(request())).json()).toEqual(result);
 });
+it("passes the explicit retry hint independently of the immutable JSON body", async () => {
+  mocks.ingest.mockResolvedValue({ acceptedIds: ["original-id"], duplicateCount: 1, signals: [], commonIssues: [] });
+  const retry = request('{"courseId":"course","studentId":"student","events":[]}');
+  retry.headers.set("X-OpenPBL-Learning-Replay", "1");
+  expect((await POST(retry)).status).toBe(200);
+  expect(mocks.ingest).toHaveBeenCalledWith(expect.anything(), { courseId: "course", studentId: "student", events: [] }, { replay: true });
+  mocks.ingest.mockClear();
+  expect((await POST(request())).status).toBe(200);
+  expect(mocks.ingest).toHaveBeenCalledWith(expect.anything(), {}, { replay: false });
+});
 it("rejects invalid JSON, origin and unauthenticated requests before persistence", async () => {
   expect((await POST(request("{"))).status).toBe(400);
   mocks.origin.mockReturnValue(new Response(null, { status: 403 })); expect((await POST(request())).status).toBe(403); mocks.origin.mockReset();

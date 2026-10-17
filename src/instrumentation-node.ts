@@ -25,6 +25,11 @@ export function register(): Promise<void> {
 async function initialize(): Promise<void> {
   const { assertProductionEnvironment } = await import("@/lib/config/env");
   assertProductionEnvironment();
+  const { registerShutdownHook } = await import("@/lib/runtime/lifecycle");
+  const { startNodeHttpIngressClock, stopNodeHttpIngressClock } = await import("@/lib/observability/node-http-ingress");
+  if (startNodeHttpIngressClock()) {
+    registerShutdownHook("node-http-ingress", async () => { stopNodeHttpIngressClock(); });
+  }
   const { installEnvironmentHttpProxy } = await import(
     "@/lib/network/environment-http-proxy"
   );
@@ -38,11 +43,20 @@ async function initialize(): Promise<void> {
   // fails startup rather than advertising an unusable submission feature.
   const { initializeProjectDocumentArchive } = await import("@/lib/project-practice/document-archive");
   await initializeProjectDocumentArchive();
-  const { registerShutdownHook } = await import("@/lib/runtime/lifecycle");
   const { stopDocumentConversionPool } = await import("@/lib/project-practice/document-conversion-pool");
   registerShutdownHook("document-converters", stopDocumentConversionPool, { timeout: 10_000 });
   // Side-effect import: triggers collectDefaultMetrics() exactly once.
   await import("@/lib/observability/metrics");
+  const { initializeCourseReadWorkers, stopCourseReadWorkers } = await import("@/lib/courses/course-read-worker-pool");
+  await initializeCourseReadWorkers();
+  registerShutdownHook("course-read-workers", stopCourseReadWorkers, { timeout: 10_000 });
+  // Edge timing is optional monitoring, never a readiness dependency. Establish
+  // the current log EOF before serving so the first classroom burst is retained.
+  try {
+    const edge = await import("@/lib/observability/nginx-edge-metrics");
+    registerShutdownHook("nginx-edge-log", edge.closeNginxEdgeMetrics);
+    await edge.initializeNginxEdgeMetrics();
+  } catch { console.warn("Nginx edge telemetry initialization unavailable"); }
 
   const { isBackgroundCourseGenerationEnabled } = await import("@/lib/course-generation/capability");
   if (isBackgroundCourseGenerationEnabled()) {
@@ -79,6 +93,10 @@ async function initialize(): Promise<void> {
   const { startKnowledgeExplanationWorker, stopKnowledgeExplanationWorker } = await import("@/lib/courses/knowledge-explanation-warmup");
   startKnowledgeExplanationWorker();
   registerShutdownHook("knowledge-explanation-worker", stopKnowledgeExplanationWorker);
+
+  const { startDocumentReviewWorker, stopDocumentReviewWorker } = await import("@/lib/ai-collaboration/document-review-worker");
+  startDocumentReviewWorker();
+  registerShutdownHook("document-review-worker", stopDocumentReviewWorker, { timeout: 7_000 });
 
   // Register graceful-shutdown signal handlers (Stage 7).
   await installShutdownHandlers();

@@ -36,6 +36,7 @@ export function CommentLeaf(props: PlateLeafProps<TCommentText>) {
       )}
       attributes={{
         ...props.attributes,
+        'data-discussion-id': currentId,
         onClick: () => setOption('activeId', currentId ?? null),
         onMouseEnter: () => setOption('hoverId', currentId ?? null),
         onMouseLeave: () => setOption('hoverId', null),

@@ -6,6 +6,7 @@ import { z } from "zod";
 import { authenticateRequest } from "@/lib/auth/request-guards";
 import { isDatabaseConfigured, prisma } from "@/lib/db/client";
 import { canAccessLegacyCourse } from "@/lib/platform/access";
+import { withHttpMetrics } from "@/lib/observability/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,7 +18,7 @@ function safeFilePart(value: string): string {
   return value.replace(/[\\/:*?"<>|\u0000-\u001F]/g, "-").replace(/\s+/g, " ").trim().slice(0, 100) || "未命名";
 }
 
-export async function GET(
+async function getMeasured(
   request: Request,
   context: { params: Promise<{ courseId: string }> },
 ) {
@@ -35,7 +36,7 @@ export async function GET(
     showcaseStore.listStudents({ where: { courseId }, select: { id: true, name: true }, orderBy: [{ name: "asc" }, { id: "asc" }] }),
     showcaseStore.listDocuments({
       where: { courseId, stageKey: "make", status: "submitted", docxUploadId: { not: null } },
-      select: { studentId: true, sequence: true, title: true, docxUploadId: true, submittedAt: true, createdAt: true },
+      select: { studentId: true, sequence: true, title: true, docxUploadId: true, submittedAt: true, createdAt: true, sourceHtml: false },
       orderBy: [{ studentId: "asc" }, { submittedAt: "desc" }, { createdAt: "desc" }, { sequence: "desc" }],
     }),
     showcaseStore.listFiles({
@@ -96,3 +97,4 @@ export async function GET(
     },
   });
 }
+export const GET = withHttpMetrics("GET", "/api/courses/:courseId/showcase/artifacts/export", getMeasured, { operation: "read" });

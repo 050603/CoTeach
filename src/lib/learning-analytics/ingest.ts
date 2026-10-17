@@ -9,6 +9,8 @@ import { publishCourseEvent } from "@/lib/realtime/event-bus";
 import { encodeEventCursor } from "@/lib/realtime/event-cursor";
 import type { CourseContent, LearningEvent, LearningSignal } from "@/lib/session/types";
 import { aggregateCommonIssues, analyzeStudentLearning } from "./analyzer";
+import { timeProgress } from "@/lib/observability/progress-request-timing";
+import { learningEventBatchSize } from "@/lib/observability/learning-event-batches";
 
 const text = z.string().min(1).max(500);
 const seconds = z.number().finite().nonnegative().optional();
@@ -40,13 +42,70 @@ function enrich(event: LearningEvent, content: Partial<CourseContent>): Learning
   return { ...event, content: { ...event.content, ...(activity?.title ? { activityTitle: activity.title } : {}), ...(labels.length ? { knowledgePointLabels: labels } : {}) } };
 }
 
+/** A retry hint only selects this read path. Current ownership and every full
+ * immutable event fingerprint must match before the course queue is bypassed.
+ * A missing fact or pre-fingerprint historical row retains the locked writer's
+ * original validation/enrichment path; a hint can never acknowledge a new fact.
+ */
+async function readCommittedLearningRetry(claims: AuthClaims, courseId: string, studentId: string, events: LearningEvent[]) {
+  const [context] = await prisma.$queryRaw<Array<{
+    id: string | null; actorStatus: string; actorRole: string; actorSessionVersion: number;
+    participationId: string | null; enrollmentId: string | null; enrollmentStatus: string | null; matchesOffering: boolean | null;
+    existing: Array<{ idempotencyKey: string; metadata: unknown; matchesScope: boolean }>;
+    ownSignalRows: Array<{ payload: unknown }>;
+  }>>`SELECT ci.id, u.status AS "actorStatus", u.role AS "actorRole", u."sessionVersion" AS "actorSessionVersion",
+    p.id AS "participationId", e.id AS "enrollmentId", e.status AS "enrollmentStatus",
+    e."offeringId" = c."offeringId" AS "matchesOffering",
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('idempotencyKey', le."idempotencyKey", 'metadata', le.metadata,
+      'matchesScope', le."classroomInstanceId" = ci.id AND le."participationId" = p.id
+        AND le."enrollmentId" = e.id AND le."offeringId" = c."offeringId"))
+      FROM "LearningEvent" le WHERE le."userId" = u.id
+        AND le."idempotencyKey" = ANY(${events.map(event => key(courseId, event))}::text[])), '[]'::jsonb) AS existing,
+    COALESCE((SELECT jsonb_agg(jsonb_build_object('payload', s.payload)) FROM "LearningSignal" s
+      WHERE s."participationId" = p.id), '[]'::jsonb) AS "ownSignalRows"
+    FROM "User" u LEFT JOIN "ClassroomInstance" ci ON ci.id = ${courseId}
+    LEFT JOIN "Activity" a ON a.id = ci."activityId" LEFT JOIN "Chapter" c ON c.id = a."chapterId"
+    LEFT JOIN "Enrollment" e ON e."offeringId" = c."offeringId" AND e."userId" = u.id
+    LEFT JOIN "ClassroomParticipation" p ON p."instanceId" = ci.id AND p."enrollmentId" = e.id
+    WHERE u.id = ${studentId}`;
+  if (!context || context.actorStatus.toUpperCase() !== "ACTIVE" || context.actorRole.toLowerCase() !== claims.role
+    || context.actorSessionVersion !== claims.sv) throw new PlatformError("UNAUTHENTICATED", "请重新登录", 401);
+  if (!context.id) throw new PlatformError("COURSE_NOT_FOUND", "课堂不存在", 404);
+  if (!context.participationId || !context.enrollmentId || !context.matchesOffering
+    || !["ACTIVE", "COMPLETED"].includes(context.enrollmentStatus?.toUpperCase() ?? "")) {
+    throw new PlatformError("STUDENT_SCOPE_MISMATCH", "未加入该课堂", 403);
+  }
+  const stored = new Map(context.existing.map(row => [row.idempotencyKey, row]));
+  // Keep per-occurrence validation: two different bodies with the same key in
+  // this batch must conflict even when the unique-key count is unchanged.
+  let complete = true;
+  for (const event of events) {
+    const row = stored.get(key(courseId, event));
+    if (!row) { complete = false; continue; }
+    const metadata = object(row.metadata);
+    if (typeof metadata.requestFingerprint !== "string") { complete = false; continue; }
+    if (!row.matchesScope || metadata.requestFingerprint !== fingerprint(event)) {
+      throw new PlatformError("LEARNING_EVENT_CONFLICT", "事件标识已用于不同内容，请保留原始记录", 409);
+    }
+  }
+  if (!complete) return null;
+  return { response: { acceptedIds: [...new Set(events.map(event => event.id))], duplicateCount: events.length,
+    signals: context.ownSignalRows.map(row => object(row.payload).view as LearningSignal).filter(Boolean) },
+    notification: undefined };
+}
+
 /** Append-only evidence and derived signals commit together, without a full Course projection. */
-export async function ingestClassroomLearningEvents(claims: AuthClaims, input: unknown) {
+export async function ingestClassroomLearningEvents(claims: AuthClaims, input: unknown, options: { replay?: boolean } = {}) {
   const parsed = batchSchema.safeParse(input);
   if (!parsed.success) throw new PlatformError("INVALID_EVENTS", "学习事件格式无效", 400);
   const { courseId, studentId, events } = parsed.data;
   if (claims.role !== "student" || studentId !== claims.sub) throw new PlatformError("STUDENT_SCOPE_MISMATCH", "无权写入其他学生的记录", 403);
   if (events.some(event => event.courseId !== courseId || event.studentId !== studentId || Date.parse(event.occurredAt) > Date.now() + 300_000)) throw new PlatformError("INVALID_EVENTS", "学习事件归属或时间无效", 400);
+  learningEventBatchSize.observe(events.length);
+  // Normal first attempts perform no extra query. An existing browser batch
+  // checkpoint may be retried after navigation, disconnect or a lost receipt.
+  const committedRetry = options.replay
+    ? await timeProgress("learning-context", () => readCommittedLearningRetry(claims, courseId, studentId, events)) : null;
   // Stage completion affects every scene in that stage. Other events need only
   // their own scene plus stage-wide completion evidence; retain received order.
   const historyScopes = [...new Map(events.map(event => [scope(event), {
@@ -54,14 +113,14 @@ export async function ingestClassroomLearningEvents(claims: AuthClaims, input: u
   }])).values()];
   const completedStages = [...new Set(events.filter(event => event.type === "stage-goal-complete").map(event => event.stageKey))];
   const historySelection = historyScopes.map(item => ({ ...item, wholeStage: completedStages.includes(item.stageKey) }));
-  const result = await runMutationTransaction(async tx => {
+  const result = committedRetry ?? await timeProgress("learning-transaction", () => runMutationTransaction(async tx => {
     // Keep the established personal -> course order for all deployed writers.
-    await tryPersonalCourseMutationAdmission(tx, `learning-events:${courseId}:${studentId}`, courseId);
-    await lockProjectedCourse(tx, courseId);
+    await timeProgress("learning-admission", () => tryPersonalCourseMutationAdmission(tx, `learning-events:${courseId}:${studentId}`, courseId));
+    await timeProgress("learning-rowlock", () => lockProjectedCourse(tx, courseId));
     // A separate statement after BOTH locks obtains fresh state, including
     // changes from row-only close/archive writers. Scope all large reads to
     // this participant; none of this preparation performs external I/O.
-    const [context] = await tx.$queryRaw<Array<{
+    const [context] = await timeProgress("learning-context", () => tx.$queryRaw<Array<{
       id: string | null; status: string; runtimeVersion: unknown; templateVersionId: string;
       activityId: string; chapterId: string; offeringId: string; offeringStatus: string; archivedAt: Date | null;
       participationId: string | null; enrollmentId: string | null; enrollmentStatus: string | null; researchKey: string;
@@ -92,7 +151,7 @@ export async function ingestClassroomLearningEvents(claims: AuthClaims, input: u
       LEFT JOIN "Chapter" c ON c.id = a."chapterId" LEFT JOIN "CourseOffering" o ON o.id = c."offeringId"
       LEFT JOIN "Enrollment" e ON e."offeringId" = o.id AND e."userId" = u.id
       LEFT JOIN "ClassroomParticipation" p ON p."instanceId" = ci.id AND p."enrollmentId" = e.id
-      WHERE u.id = ${studentId}`;
+      WHERE u.id = ${studentId}`);
     if (!context || context.actorStatus.toUpperCase() !== "ACTIVE" || context.actorRole.toLowerCase() !== claims.role || context.actorSessionVersion !== claims.sv) throw new PlatformError("UNAUTHENTICATED", "请重新登录", 401);
     if (!context.id) throw new PlatformError("COURSE_NOT_FOUND", "课堂不存在", 404);
     if (!context.participationId || !context.enrollmentId || !["ACTIVE", "COMPLETED"].includes(context.enrollmentStatus?.toUpperCase() ?? "")) throw new PlatformError("STUDENT_SCOPE_MISMATCH", "未加入该课堂", 403);
@@ -150,7 +209,7 @@ export async function ingestClassroomLearningEvents(claims: AuthClaims, input: u
       // One atomic statement records all evidence and derived facts. The
       // notice depends on the course update; any constraint/trigger failure
       // rolls back every CTE and the surrounding transaction together.
-      const [event] = await tx.$queryRaw<Array<{ id: string; createdAt: Date }>>`WITH facts AS (
+      const [event] = await timeProgress("learning-write", () => tx.$queryRaw<Array<{ id: string; createdAt: Date }>>`WITH facts AS (
         INSERT INTO "LearningEvent" (id, "userId", "idempotencyKey", "researchKey", "offeringId", "enrollmentId", "chapterId", "activityId", "classroomInstanceId", "participationId", "eventType", "occurredAt", "durationMs", source, metadata)
         SELECT f.id, ${studentId}, f."idempotencyKey", ${participation.enrollment.researchKey}, ${context.offeringId}, ${participation.enrollmentId}, ${context.chapterId}, ${context.activityId}, ${courseId}, ${participation.id}, f."eventType", f."occurredAt", f."durationMs", 'legacy-classroom', f.metadata
         FROM jsonb_to_recordset(${JSON.stringify(newFacts)}::jsonb) AS f(id text, "idempotencyKey" text, "eventType" text, "occurredAt" timestamptz, "durationMs" integer, metadata jsonb) RETURNING id
@@ -170,24 +229,24 @@ export async function ingestClassroomLearningEvents(claims: AuthClaims, input: u
         SELECT ${randomUUID()}, ${now}, ${randomUUID()}, ${studentId}, ${context.offeringId}, course.id,
           ${participation.id}, ${participation.enrollment.researchKey}, 'UPDATE_COURSE',
           ${JSON.stringify({ source: "learning-events", scope: "student", studentId, courseVersion })}::jsonb FROM course
-        RETURNING id, "createdAt"`;
+        RETURNING id, "createdAt"`);
       if (!event) throw new Error("LEARNING_EVENT_COMMIT_INCOMPLETE");
       notification = { cursor: encodeEventCursor(event), at: event.createdAt.toISOString(), courseVersion };
     }
     return { response: { acceptedIds: [...new Set(events.map(event => event.id))], duplicateCount: events.length - accepted.length, signals: ownSignals }, notification };
   }, { lowPriorityCourseId: courseId, deferCourseAdmission: true,
-    admissionTimeoutError: () => new PlatformError("COURSE_BUSY", "课堂记录保存繁忙，请保留原事件稍后重试", 503) });
+    admissionTimeoutError: () => new PlatformError("COURSE_BUSY", "课堂记录保存繁忙，请保留原事件稍后重试", 503) }));
   if (result.notification) {
     try { await publishCourseEvent(courseId, { type: "course-updated", courseId, at: result.notification.at, payload: { actionType: "UPDATE_COURSE", scope: "student", studentId, courseVersion: result.notification.courseVersion, eventCursor: result.notification.cursor } }); }
     catch { console.error("[learning-events] live invalidation failed; durable course cursor retained", { courseId }); }
   }
   // Class-wide grouping is a response view, not an atomic learning fact. Read
   // after commit to release the course lock first; it may include later commits.
-  const [allSignals, studentCount] = await Promise.all([
+  const [allSignals, studentCount] = await timeProgress("learning-readback", () => Promise.all([
     prisma.$queryRaw<Array<{ view: LearningSignal }>>`
       SELECT (s.payload -> 'view') - 'evidenceEventIds' AS view FROM "LearningSignal" s
       JOIN "ClassroomParticipation" p ON p.id = s."participationId" WHERE p."instanceId" = ${courseId}`,
     prisma.classroomParticipation.count({ where: { instanceId: courseId } }),
-  ]);
+  ]));
   return { ...result.response, commonIssues: aggregateCommonIssues(allSignals.map(row => row.view).filter(Boolean), studentCount) };
 }

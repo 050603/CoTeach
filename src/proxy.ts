@@ -13,10 +13,9 @@
 // Edge runtime: must use only Edge-compatible APIs (jose works on Edge).
 
 import { NextResponse, type NextRequest } from "next/server";
-import { jwtVerify } from "jose";
-import { hasValidProxyAuthClaims } from "@/lib/auth/proxy-claims";
+import { verifyProxyCookie as verifyCookie } from "@/lib/auth/proxy-claims";
 import { contentSecurityPolicy, requestCspOrigin } from "@/lib/security/content-security-policy";
-import { ACTION_PROXY_STARTED_HEADER, ACTION_PROXY_ENDED_HEADER, isActionTimingRequest } from "@/lib/observability/action-entry-timing";
+import { ACTION_PROXY_STARTED_HEADER, ACTION_PROXY_ENDED_HEADER, isHttpEntryTimingRequest } from "@/lib/observability/action-entry-timing";
 
 export const config = {
   matcher: [
@@ -31,15 +30,11 @@ export const config = {
     // Upload route handlers perform their own same-origin and role checks.
     // Keep them out of Proxy: Next.js buffers matched request bodies and
     // truncates them at 10 MiB by default, which corrupts streamed videos.
-    "/api/((?!uploads).*)",
-    "/api/courses",
-    "/api/courses/:path*",
-    "/api/teacher-directives",
-    "/api/teacher-directives/:path*",
-    "/api/learning-events",
-    "/api/learning-events/:path*",
-    "/api/openmaic/provider-config",
-    "/api/openmaic/provider-config/:path*",
+    // These exact API route modules retain the complete optimistic gate,
+    // live authorization and every method boundary; APIs use static CSP. HTML
+    // pages retain the request-specific Proxy CSP.
+    // No broader courses pattern may OR-match these paths back into Proxy.
+    "/api/((?!uploads|server-providers/?$|courses/?$|courses/[^/]+/(?:state|events|projection|presence|public-discussion|showcase/(?:presentation|artifacts/pdf))/?$|openmaic/(?:classroom|progress)/?$|learning-events/?$|ai-collaboration/(?:code|document|memory)/?$).*)",
   ],
 };
 
@@ -51,24 +46,6 @@ function getSecret(): Uint8Array | null {
   const raw = process.env.JWT_SECRET;
   if (!raw || raw.length < 32) return null;
   return new TextEncoder().encode(raw);
-}
-
-async function verifyCookie(
-  token: string | undefined,
-  secret: Uint8Array,
-): Promise<{ role: "teacher" | "student"; [k: string]: unknown } | null> {
-  if (!token) return null;
-  try {
-    const { payload } = await jwtVerify(token, secret, {
-      algorithms: ["HS256"],
-      issuer: "openpbl",
-      audience: "openpbl-app",
-    });
-    if (!hasValidProxyAuthClaims(payload)) return null;
-    return payload as { role: "teacher" | "student"; [k: string]: unknown };
-  } catch {
-    return null;
-  }
 }
 
 function readCookie(req: NextRequest, name: string): string | undefined {
@@ -92,6 +69,12 @@ async function authProxy(req: NextRequest, diagnosticHeaders?: Headers) {
   if (!secret) return next();
 
   const { pathname } = req.nextUrl;
+
+  // This allowlisted endpoint serves versioned public runtime assets, including
+  // opaque-origin iframe requests. Cookie signatures do not authorize it; keep
+  // the outer CSP and ingress timing while avoiding redundant crypto per asset.
+  if ((req.method === "GET" || req.method === "HEAD")
+    && pathname.startsWith("/api/openmaic/interactive-runtime/")) return next();
 
   // ---------- Page guards ----------
   // A teacher session is persisted across browser restarts. When the teacher
@@ -232,7 +215,7 @@ async function authProxy(req: NextRequest, diagnosticHeaders?: Headers) {
 }
 
 export async function proxy(req: NextRequest) {
-  const diagnosticHeaders = isActionTimingRequest(req.method, req.nextUrl.pathname)
+  const diagnosticHeaders = isHttpEntryTimingRequest(req.method, req.nextUrl.pathname)
     ? new Headers(req.headers)
     : undefined;
   if (diagnosticHeaders) {

@@ -1,5 +1,8 @@
+import { withReadApiBoundary, readApiOptionsFor, readApiMethodNotAllowed } from "@/lib/auth/read-api-boundary";
 import { NextRequest } from "next/server";
 import { authenticateLegacyAiStudent } from "@/lib/ai-collaboration/legacy-scope";
+import { withHttpMetrics } from "@/lib/observability/http";
+import { timeProgress } from "@/lib/observability/progress-request-timing";
 import {
   dismissProjectMemories,
   listProjectMemories,
@@ -26,14 +29,15 @@ async function scope(request: NextRequest, values?: { courseId?: unknown; studen
   return { courseId, authentication };
 }
 
-export async function GET(request: NextRequest) {
-  const resolved = await scope(request);
+async function getMemories(request: NextRequest) {
+  const resolved = await timeProgress("memory-scope", () => scope(request));
   if (resolved instanceof Response) return resolved;
-  const memories = await listProjectMemories(resolved.authentication.participationId);
+  const memories = await timeProgress("memory-read", () => listProjectMemories(resolved.authentication.participationId));
   return Response.json({ memories, continuation: projectMemoryContinuation(memories) });
 }
+export const GET = withReadApiBoundary(withHttpMetrics("GET", "/api/ai-collaboration/memory", getMemories));
 
-export async function PATCH(request: NextRequest) {
+async function patchMemories(request: NextRequest) {
   let body: Record<string, unknown>;
   try {
     body = await request.json() as Record<string, unknown>;
@@ -58,7 +62,7 @@ export async function PATCH(request: NextRequest) {
   return Response.json({ memories: await listProjectMemories(resolved.authentication.participationId) });
 }
 
-export async function DELETE(request: NextRequest) {
+async function deleteMemories(request: NextRequest) {
   const resolved = await scope(request);
   if (resolved instanceof Response) return resolved;
   const url = new URL(request.url);
@@ -72,3 +76,11 @@ export async function DELETE(request: NextRequest) {
   });
   return Response.json({ changed, memories: await listProjectMemories(resolved.authentication.participationId) });
 }
+
+export const PATCH = withReadApiBoundary(patchMemories);
+
+export const DELETE = withReadApiBoundary(deleteMemories);
+
+export const OPTIONS = readApiOptionsFor(["GET", "PATCH", "DELETE"]);
+export const POST = readApiMethodNotAllowed;
+export const PUT = readApiMethodNotAllowed;

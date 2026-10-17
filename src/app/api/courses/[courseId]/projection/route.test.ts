@@ -15,6 +15,7 @@ vi.mock("@/lib/observability/http", () => ({
   withHttpMetrics: (_method: string, _route: string, handler: unknown) => handler,
 }));
 
+vi.mock('@/lib/courses/course-read-worker-pool', () => ({ dispatchCourseRead: vi.fn(async () => null) }));
 import { GET } from "./route";
 
 describe("projection state endpoint", () => {

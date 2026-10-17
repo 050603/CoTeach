@@ -53,9 +53,38 @@ async function measureAndCapture(page: Page, info: TestInfo, scenario: string, f
   return { scenario, factor, ...dimensions };
 }
 
+// Keep the teacher presentation suite's frame and 40px control assertions at
+// actual browser zoom. Center-point hit testing also detects covered controls.
+async function assertTeacherPresentationControls(page: Page) {
+  const dimensions = await page.evaluate(() => ({ width: document.documentElement.clientWidth,
+    scrollWidth: document.documentElement.scrollWidth, height: innerHeight, scrollHeight: document.documentElement.scrollHeight }));
+  expect(dimensions.scrollWidth).toBeLessThanOrEqual(dimensions.width + 1);
+  expect(dimensions.scrollHeight).toBeLessThanOrEqual(dimensions.height + 1);
+  for (const name of ['退出全屏', '授课展示', '班级学情', '课堂操作', '工具', '教学建议', '结束课堂']) {
+    const button = page.getByRole('button', { name, exact: true });
+    // Native zoom quantizes scroll offsets. Centering avoids placing a control
+    // fractionally outside the scrollport after nearest-edge alignment.
+    await button.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }));
+    await expect(button).toBeInViewport({ ratio: 1 });
+    const size = await button.evaluate(node => {
+      const style = getComputedStyle(node);
+      return { actual: node.getBoundingClientRect().height, computed: Number.parseFloat(style.height), minimum: Number.parseFloat(style.minHeight) };
+    });
+    expect(size.computed, `${name} computed height`).toBeGreaterThanOrEqual(40);
+    expect(size.minimum, `${name} minimum height`).toBeGreaterThanOrEqual(40);
+    // 125% native zoom can report a 40px box as 39.999969482421875px.
+    expect(size.actual + 0.01, `${name} click target (${size.actual}px)`).toBeGreaterThanOrEqual(40);
+    expect(await button.evaluate(node => {
+      const bounds = node.getBoundingClientRect();
+      const hit = document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+      return hit === node || node.contains(hit);
+    }), `${name} must remain unobstructed`).toBe(true);
+  }
+}
+
 for (const physical of [{ width: 1024, height: 768 }, { width: 1280, height: 720 }, { width: 1366, height: 768 }, { width: 1920, height: 1080 }]) {
   for (const factor of factors) {
-    test(`${brand} native ${Math.round(factor * 100)}% at ${physical.width}x${physical.height}: accounts, player, tutor and collaboration`, async ({ browserName }, info) => {
+    test(`${brand} native ${Math.round(factor * 100)}% at ${physical.width}x${physical.height}: accounts, teaching, analytics, player, tutor and collaboration`, async ({ browserName }, info) => {
       test.skip(browserName !== 'chromium' || !executablePath, 'Supply an actual Chrome/Edge executable for this native preference audit.');
       test.setTimeout(180_000);
       const profile = await mkdtemp(path.join(tmpdir(), 'openpbl-brand-native-zoom-'));
@@ -239,6 +268,46 @@ for (const physical of [{ width: 1024, height: 768 }, { width: 1280, height: 720
         learning.recoverSave();
         await page.getByRole('button', { name: '保存', exact: true }).click();
         await expect(page.locator('[data-slot="save-status"]')).toContainText('已保存');
+
+        currentRole = 'teacher';
+        learning.setTeacherMode();
+        await signIn(page, 'teacher');
+        await page.goto(`${baseURL}/teacher/teach/${learning.id}/classroom`);
+        const enterPresentation = page.getByRole('button', { name: '全屏授课', exact: true }).filter({ visible: true });
+        await expect(enterPresentation).toBeVisible();
+        await enterPresentation.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }));
+        await expect(enterPresentation).toBeInViewport({ ratio: 1 });
+        await expect(page.locator('section.classroom-stage').filter({ visible: true })).toBeVisible();
+        measurements.push(await measureAndCapture(page, info, 'teacher-classroom-ordinary', factor, physical));
+
+        await enterPresentation.click();
+        await expect(page.getByRole('button', { name: '授课展示', exact: true })).toHaveAttribute('aria-pressed', 'true');
+        await expect(page.locator('.teacher-presentation header').filter({ hasText: '已进入 30' })).toBeVisible();
+        await assertTeacherPresentationControls(page);
+        measurements.push(await measureAndCapture(page, info, 'teacher-classroom-fullscreen', factor, physical));
+
+        await page.getByRole('button', { name: '班级学情', exact: true }).click();
+        await expect(page.getByRole('button', { name: '班级学情', exact: true })).toHaveAttribute('aria-pressed', 'true');
+        const analytics = page.getByRole('region', { name: '班级学情大屏', exact: true });
+        await expect(analytics).toBeVisible();
+        await expect(analytics.getByText('知识讲授 · 教学班 30 人 · 已进入本场 30 人', { exact: true })).toBeVisible();
+        await expect(analytics.getByRole('img', { name: '章节测验完成率100%', exact: true })).toBeVisible();
+        await expect(analytics.getByRole('img', { name: '小测累计班级均分0分', exact: true })).toBeVisible();
+        await assertTeacherPresentationControls(page);
+        measurements.push(await measureAndCapture(page, info, 'teacher-classroom-analytics', factor, physical));
+        await analytics.getByRole('button', { name: '查看明细', exact: true }).click();
+        const returnToSummary = page.locator('.teacher-presentation footer').getByRole('button', { name: '返回汇总', exact: true });
+        await returnToSummary.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }));
+        await expect(returnToSummary).toBeInViewport({ ratio: 1 });
+        await expect(page.locator("section.classroom-stage[data-details='true']")).toBeVisible();
+        await returnToSummary.click();
+        await expect(analytics).toBeVisible();
+        await page.getByRole('button', { name: '授课展示', exact: true }).click();
+        await expect(page.getByRole('button', { name: '授课展示', exact: true })).toHaveAttribute('aria-pressed', 'true');
+        await page.getByRole('button', { name: '退出全屏', exact: true }).click();
+        await expect(enterPresentation).toBeVisible();
+        await expect(page.locator('.teacher-presentation')).toHaveCount(0);
+        measurements.push(await measureAndCapture(page, info, 'teacher-classroom-restored', factor, physical));
         expect(errors).toEqual([]);
       } finally {
         const evidencePath = info.outputPath('native-zoom-evidence.json');

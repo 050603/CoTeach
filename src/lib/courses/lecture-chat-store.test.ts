@@ -16,8 +16,9 @@ const mocks = vi.hoisted(() => {
     aiConversation: { findFirst: vi.fn(), upsert: vi.fn(), update: vi.fn() },
     aiMessage: { findMany: vi.fn(), create: vi.fn() },
   };
-  return { tasks, conversations, messages, tx, lock: vi.fn(), transaction: vi.fn() };
+  return { tasks, conversations, messages, tx, lock: vi.fn(), transaction: vi.fn(), snapshot: vi.fn() };
 });
+vi.mock('@/lib/db/client', () => ({ prisma: { $transaction: mocks.snapshot } }));
 vi.mock('@/lib/db/transaction-retry', () => ({ runMutationTransaction: mocks.transaction }));
 vi.mock('@/lib/db/session-repository', () => ({ lockProjectedCourse: mocks.lock }));
 
@@ -43,6 +44,7 @@ beforeEach(() => {
     queue = run.catch(() => undefined);
     return run;
   });
+  mocks.snapshot.mockImplementation((operation: (tx: typeof mocks.tx) => Promise<unknown>) => operation(mocks.tx));
   const matches = (row: Task, where: Record<string, unknown>) => Object.entries(where).every(([key, value]) => row[key as keyof Task] === value);
   mocks.tx.aiTask.findUnique.mockImplementation(async ({ where }) => mocks.tasks.get(where.id) ?? null);
   mocks.tx.aiTask.findFirst.mockImplementation(async ({ where }) => [...mocks.tasks.values()].find(row => matches(row, where)) ?? null);
@@ -91,6 +93,48 @@ describe('durable private lecture questions', () => {
     expect(await finishLectureChatRequest(request, 'late-writer', '被替换的回答', [], 'invalid', guard)).toEqual(thread);
     expect(mocks.messages).toHaveLength(2);
     expect([...mocks.tasks.values()][0].output).toMatchObject({ raw: `${answer}[S1]`, citations });
+  });
+
+  it('reads thirty completed private histories without joining the classroom mutation queue', async () => {
+    const claim = await claimLectureChatRequest(request, guard);
+    if (!claim.run) throw new Error('not claimed');
+    await finishLectureChatRequest(request, claim.token, '持久化回答', citations, '持久化回答[S1]', guard);
+    mocks.lock.mockClear(); mocks.transaction.mockClear(); mocks.tx.aiTask.update.mockClear();
+    const histories = await Promise.all(Array.from({ length: 30 }, () => readLectureChatHistory(request, false)));
+    for (const history of histories) {
+      expect(history.thread.messages.map(message => message.content)).toEqual([request.message, '持久化回答']);
+      expect(history.requests).toEqual([{ requestId: request.requestId, status: 'COMPLETED' }]);
+      expect(history.writable).toBe(false);
+    }
+    expect(mocks.snapshot).toHaveBeenCalledTimes(30);
+    expect(mocks.snapshot).toHaveBeenCalledWith(expect.any(Function), {
+      isolationLevel: 'RepeatableRead', maxWait: 5_000, timeout: 10_000,
+    });
+    expect(mocks.lock).not.toHaveBeenCalled();
+    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(mocks.tx.aiTask.update).not.toHaveBeenCalled();
+    expect(mocks.messages).toHaveLength(2);
+  });
+
+  it('reads a live worker without changing its lease or taking a write lock', async () => {
+    await claimLectureChatRequest(request, guard);
+    const before = structuredClone([...mocks.tasks.values()][0]);
+    mocks.lock.mockClear(); mocks.transaction.mockClear(); mocks.tx.aiTask.update.mockClear();
+    const history = await readLectureChatHistory(request, true);
+    expect(history.requests).toEqual([{ requestId: request.requestId, status: 'RUNNING' }]);
+    expect([...mocks.tasks.values()][0]).toEqual(before);
+    expect(mocks.lock).not.toHaveBeenCalled();
+    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(mocks.tx.aiTask.update).not.toHaveBeenCalled();
+  });
+
+  it('propagates snapshot read failures without starting a recovery mutation', async () => {
+    const failure = new Error('read connection unavailable');
+    mocks.snapshot.mockRejectedValueOnce(failure);
+    await expect(readLectureChatHistory(request, true)).rejects.toBe(failure);
+    expect(mocks.lock).not.toHaveBeenCalled();
+    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(mocks.tx.aiTask.update).not.toHaveBeenCalled();
   });
 
   it('isolates other students, pages, source classrooms, versions and changed page content', async () => {
@@ -167,11 +211,52 @@ describe('durable private lecture questions', () => {
     await claimLectureChatRequest(request, guard);
     const task = [...mocks.tasks.values()][0];
     task.input.leaseUntil = new Date(Date.now() - 1).toISOString();
+    mocks.lock.mockClear(); mocks.transaction.mockClear();
     const history = await readLectureChatHistory(request, false);
+    expect(mocks.snapshot).toHaveBeenCalledOnce();
+    expect(mocks.lock).toHaveBeenCalledWith(mocks.tx, request.courseId);
+    expect(mocks.transaction).toHaveBeenCalledOnce();
+    expect(task.status).toBe('FAILED');
     expect(history.writable).toBe(false);
     expect(history.requests).toEqual([{ requestId: 'request', status: 'FAILED', error: 'REQUEST_INTERRUPTED' }]);
     expect(await claimLectureChatRequest(request, guard)).toMatchObject({ run: false, status: 'FAILED' });
     expect(await claimLectureChatRequest({ ...request, requestId: 'retry-new-id' }, guard)).toMatchObject({ run: true });
+  });
+
+  it('rechecks completion under the lock instead of expiring an older read snapshot', async () => {
+    await claimLectureChatRequest(request, guard);
+    const task = [...mocks.tasks.values()][0];
+    task.input.leaseUntil = new Date(Date.now() - 1).toISOString();
+    mocks.tx.aiTask.update.mockClear();
+    mocks.transaction.mockImplementationOnce(async (operation: (tx: typeof mocks.tx) => Promise<unknown>) => {
+      // A finish transaction committed after the read snapshot, before recovery acquired admission.
+      task.status = 'COMPLETED'; task.completedAt = new Date();
+      mocks.messages.push({ id: 'answer', conversationId: task.conversationId, role: 'assistant',
+        content: '已提交的回答', metadata: { requestId: request.requestId }, createdAt: new Date() });
+      return operation(mocks.tx);
+    });
+    const history = await readLectureChatHistory(request, false);
+    expect(history.requests).toEqual([{ requestId: request.requestId, status: 'COMPLETED' }]);
+    expect(history.thread.messages.at(-1)?.content).toBe('已提交的回答');
+    expect(mocks.tx.aiTask.update).not.toHaveBeenCalled();
+    expect(task.status).toBe('COMPLETED');
+  });
+
+  it('does not expire a newer worker lease while recovering an older read snapshot', async () => {
+    await claimLectureChatRequest(request, guard);
+    const task = [...mocks.tasks.values()][0];
+    task.input.leaseUntil = new Date(Date.now() - 1).toISOString();
+    mocks.tx.aiTask.update.mockClear();
+    mocks.transaction.mockImplementationOnce(async (operation: (tx: typeof mocks.tx) => Promise<unknown>) => {
+      task.input = { ...task.input, token: 'renewed-worker', leaseUntil: new Date(Date.now() + 60_000).toISOString() };
+      task.startedAt = new Date();
+      return operation(mocks.tx);
+    });
+    const history = await readLectureChatHistory(request, true);
+    expect(history.requests).toEqual([{ requestId: request.requestId, status: 'RUNNING' }]);
+    expect(mocks.tx.aiTask.update).not.toHaveBeenCalled();
+    expect(task.input.token).toBe('renewed-worker');
+    expect(task.status).toBe('RUNNING');
   });
 
   it('reclaims a complete saved answer with a new owner token without recording another student message', async () => {

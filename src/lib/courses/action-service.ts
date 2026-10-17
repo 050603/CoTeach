@@ -21,6 +21,9 @@ import type { ClassroomSubmission, Course, CourseUiState } from "@/lib/session/t
 import { createPblTemplateCourse, decodePblTemplate } from "@/lib/platform/pbl-template";
 import { CourseReflectionValidationError } from "@/lib/course-reflection";
 import { CourseRubricValidationError } from "@/lib/evaluation/course-rubric";
+import { isStudentAiRecordAction, saveStudentAiRecord } from "./student-ai-action-store";
+import { ClassroomStageTransitionError, rebaseClassroomStageTransition } from "./classroom-stage-transition";
+import { ClassroomTimingInitializationError, classroomTimingInitializationIntent, resolveClassroomTimingInitialization } from "./classroom-timing-initialization";
 
 export class CourseActionError extends Error { constructor(readonly code: string, message: string, readonly status: number, readonly details?: unknown) { super(message); } }
 
@@ -127,9 +130,19 @@ async function savePersonalSubmission(
 }
 export async function executeCourseAction(courseId: string, envelope: ActionEnvelope, claims: AuthClaims, mark?: (phase: string) => void): Promise<ActionAck> {
   if (!claims.sub || !isActionAllowed(claims.role, envelope.action.type)) throw new CourseActionError("FORBIDDEN_ACTION", "无权执行此操作", 403);
+  const personalAiRecord = claims.role === "student" && isStudentAiRecordAction(envelope.action);
   const personalSubmission = claims.role === "student" && envelope.action.type === "UPSERT_SUBMISSION"
     && envelope.action.payload.submission.studentId === claims.sub;
   if (claims.role === "student" && !isStudentActionForSelf(envelope.action, claims.sub, courseId)) throw new CourseActionError("FORBIDDEN", "不能代替其他学生提交", 403);
+  if (envelope.action.type === "SET_UI_STATE" && envelope.action.payload.intent !== undefined) {
+    try {
+      classroomTimingInitializationIntent(envelope.action);
+      return await executeClassroomTimingInitialization(courseId, { ...envelope, action: envelope.action }, claims, mark);
+    } catch (error) {
+      if (error instanceof ClassroomTimingInitializationError) throw new CourseActionError(error.code, error.message, error.status);
+      throw error;
+    }
+  }
   if (envelope.action.type === "SET_UI_STATE") {
     const keys = Object.keys(envelope.action.payload.patch);
     if (keys.includes("projectionController")) throw new CourseActionError("FORBIDDEN_ACTION", "投屏控制权由服务器管理", 403);
@@ -141,13 +154,24 @@ export async function executeCourseAction(courseId: string, envelope: ActionEnve
     return executeProjectionAction(courseId, envelope, claims, projectionPatch, mark);
   }
   // Personal drafts and projection controls authorize in their fresh locked scope read.
-  if (!personalSubmission && envelope.action.type !== "CREATE_COURSE" && !await canAccessLegacyCourse(claims, courseId, "read")) throw new CourseActionError("FORBIDDEN", "课程无权访问或已关闭", 403);
+  if (!personalSubmission && !personalAiRecord && envelope.action.type !== "CREATE_COURSE" && !await canAccessLegacyCourse(claims, courseId, "read")) throw new CourseActionError("FORBIDDEN", "课程无权访问或已关闭", 403);
 
   const key = `course-action:${claims.sub}:${envelope.requestId}`;
   const fingerprint = createHash("sha256").update(JSON.stringify([courseId, envelope.action])).digest("hex");
   const result = await runMutationTransaction(async tx => {
     await lockProjectedCourse(tx, courseId);
     if (personalSubmission) return savePersonalSubmission(tx, courseId, envelope, claims, key, fingerprint);
+    if (personalAiRecord) {
+      try {
+        const ack = await saveStudentAiRecord(tx, courseId, envelope, claims, key, fingerprint);
+        return { ack, event: realtimeEventForAction(courseId, envelope, ack, claims) };
+      } catch (error) {
+        if (error instanceof PlatformError || error instanceof StudentActionScopeError) {
+          throw new CourseActionError(error.code, error.message, error.status);
+        }
+        throw error;
+      }
+    }
     const previous = await tx.domainEvent.findUnique({ where: { idempotencyKey: key } });
     if (previous) {
       const payload = previous.payload as { fingerprint: string; ack: ActionAck };
@@ -155,6 +179,16 @@ export async function executeCourseAction(courseId: string, envelope: ActionEnve
       return { ack: payload.ack, event: realtimeEventForAction(courseId, envelope, payload.ack, claims) };
     }
     const before = await loadCourse(courseId, tx);
+    let classroomStageTransition = false;
+    if (before && claims.role === "teacher") {
+      try {
+        const rebased = rebaseClassroomStageTransition(before, envelope.action);
+        if (rebased) { envelope = { ...envelope, action: rebased }; classroomStageTransition = true; }
+      } catch (error) {
+        if (error instanceof ClassroomStageTransitionError) throw new CourseActionError(error.code, error.message, error.status);
+        throw error;
+      }
+    }
     if (before && envelope.action.type === "UPDATE_COURSE" && envelope.action.payload.patch.uiState) {
       const patch = envelope.action.payload.patch;
       const transition = (patch.currentStageIndex !== undefined && patch.currentStageIndex !== before.currentStageIndex) || (patch.status !== undefined && patch.status !== before.status);
@@ -168,7 +202,7 @@ export async function executeCourseAction(courseId: string, envelope: ActionEnve
       try { assertStudentActionScope(before, envelope.action, claims.sub!); }
       catch (error) { if (error instanceof StudentActionScopeError) throw new CourseActionError(error.code, error.message, error.status); throw error; }
     }
-    if (before && claims.role === "teacher" && envelope.expectedVersion !== undefined && before.version !== envelope.expectedVersion) throw new CourseActionError("VERSION_CONFLICT", "课程已被其他操作更新", 409, { currentVersion: before.version });
+    if (before && claims.role === "teacher" && !classroomStageTransition && envelope.expectedVersion !== undefined && before.version !== envelope.expectedVersion) throw new CourseActionError("VERSION_CONFLICT", "课程已被其他操作更新", 409, { currentVersion: before.version });
     if (before && ["PUBLISH_COURSE", "START_TEACHING", "RESTART_TEACHING"].includes(envelope.action.type)) {
       const { assertCourseTeacherReview, CourseReviewError } = await import("@/lib/course-quality-review/review-service");
       const version = before.platformContext
@@ -190,7 +224,7 @@ export async function executeCourseAction(courseId: string, envelope: ActionEnve
       envelope = { ...envelope, action: { ...envelope.action, payload: { ...envelope.action.payload, submission: { ...submission, version } } } };
     }
     let after;
-    try { after = await mutateProjectedCourse(tx, envelope.action, claims.role === "teacher" ? claims.sub : undefined, { id: claims.sub!, role: claims.role }, before, { skipStageReadback: envelope.action.type === "SET_STAGE" }); }
+    try { after = await mutateProjectedCourse(tx, envelope.action, claims.role === "teacher" ? claims.sub : undefined, { id: claims.sub!, role: claims.role }, before, { skipStageReadback: envelope.action.type === "SET_STAGE" || classroomStageTransition }); }
     catch (error) {
       if (error instanceof ClassroomProjectionError || error instanceof PlatformError) throw new CourseActionError(error.code, error.message, error.status);
       if (error instanceof CourseReflectionValidationError) throw new CourseActionError("INVALID_COURSE_REFLECTION", error.message, 422);
@@ -203,10 +237,10 @@ export async function executeCourseAction(courseId: string, envelope: ActionEnve
     const instance = await tx.classroomInstance.findUnique({ where: { id: courseId }, include: { activity: { include: { chapter: true } } } });
     const participation = instance && claims.role === "student" ? await tx.classroomParticipation.findFirst({ where: { instanceId: instance.id, enrollment: { userId: claims.sub } }, include: { enrollment: true } }) : null;
     const now = new Date(); const id = crypto.randomUUID();
-    const ack = { requestId: envelope.requestId, courseVersion: after?.version ?? (before?.version ?? 0) + 1, eventCursor: `${now.toISOString()}~${id}`, ...(envelope.action.type === "UPSERT_SUBMISSION" ? { submissionVersion: envelope.action.payload.submission.version } : {}) };
+    const ack = { requestId: envelope.requestId, courseVersion: after?.version ?? (before?.version ?? 0) + 1, ...(after?.stageVersion === undefined ? {} : { stageVersion: after.stageVersion }), eventCursor: `${now.toISOString()}~${id}`, ...(envelope.action.type === "UPSERT_SUBMISSION" ? { submissionVersion: envelope.action.payload.submission.version } : {}) };
     await tx.domainEvent.create({ data: { id, createdAt: now, idempotencyKey: key, actorId: claims.sub, offeringId: instance?.activity.chapter.offeringId, classroomInstanceId: instance?.id, participationId: participation?.id, researchKey: participation?.enrollment.researchKey, eventType: "COURSE_ACTION", payload: JSON.parse(JSON.stringify({ fingerprint, ack, action: envelope.action, ...(!instance ? { templateId: courseId } : {}), scope: claims.role === "student" ? "student" : "course", studentId: participation?.enrollment.userId })) } });
     return { ack, event: realtimeEventForAction(courseId, envelope, ack, claims) };
-  }, personalSubmission ? {
+  }, personalSubmission || personalAiRecord ? {
     lowPriorityCourseId: courseId,
     admissionTimeoutError: () => new CourseActionError("COURSE_BUSY", "课堂保存繁忙，请稍后重试", 503),
   } : undefined);
@@ -230,6 +264,78 @@ export function courseForTeacherReviewSnapshot(
     ?? course.platformContext?.templateId
     ?? course.id;
   return createPblTemplateCourse(reviewedCourseId, design);
+}
+
+async function executeClassroomTimingInitialization(
+  courseId: string,
+  envelope: ActionEnvelope & { action: Extract<ActionEnvelope["action"], { type: "SET_UI_STATE" }> },
+  claims: AuthClaims,
+  mark?: (phase: string) => void,
+): Promise<ActionAck> {
+  const key = "course-action:" + claims.sub + ":" + envelope.requestId;
+  // Never fingerprint the generated timer, its server time, or a rebased patch.
+  const fingerprint = createHash("sha256").update(JSON.stringify([courseId, envelope.action])).digest("hex");
+  const result = await runMutationTransaction(async tx => {
+    mark?.("transaction");
+    await lockProjectedCourse(tx, courseId);
+    mark?.("locks");
+    const [scope] = await tx.$queryRaw<Array<{
+      offeringId: string; userStatus: string; userRole: string; sessionVersion: number;
+      isTeacher: boolean; receipt: unknown | null;
+    }>>`SELECT c."offeringId", u.status AS "userStatus", u.role AS "userRole", u."sessionVersion",
+      true AS "isTeacher",
+      (SELECT d.payload FROM "DomainEvent" d WHERE d."idempotencyKey" = ${key}) AS receipt
+      FROM "ClassroomInstance" ci JOIN "Activity" a ON a.id = ci."activityId"
+      JOIN "Chapter" c ON c.id = a."chapterId"
+      JOIN "CourseTeacher" ct ON ct."offeringId" = c."offeringId"
+      JOIN "User" u ON u.id = ct."userId"
+      WHERE ci.id = ${courseId} AND u.id = ${claims.sub}
+      FOR SHARE OF u, ct`;
+    mark?.("scope");
+    if (claims.role !== "teacher" || !scope || scope.userStatus.toUpperCase() !== "ACTIVE"
+      || scope.userRole.toUpperCase() !== "TEACHER" || scope.sessionVersion !== claims.sv || !scope.isTeacher) {
+      throw new CourseActionError("FORBIDDEN", "账户或授课权限已变化，请重新登录或检查课堂权限", 403);
+    }
+    // Even an already committed command must authenticate in the locked scope.
+    if (scope.receipt) {
+      const previous = scope.receipt as { fingerprint: string; ack: ActionAck };
+      if (previous.fingerprint !== fingerprint) throw new CourseActionError("IDEMPOTENCY_CONFLICT", "请求标识已用于其他内容", 409);
+      return { ack: previous.ack, event: realtimeEventForAction(courseId, envelope, previous.ack, claims) };
+    }
+    const before = await loadCourse(courseId, tx);
+    mark?.("read");
+    if (!before) throw new CourseActionError("NOT_FOUND", "课堂不存在", 404);
+    const now = new Date();
+    const intent = classroomTimingInitializationIntent(envelope.action)!;
+    // Only an existing clock with exactly one token advance needs provenance.
+    // Same-ID replay above and ordinary current-token no-ops do no extra read.
+    const initializationProof = before.uiState?.classroomTiming
+      && (before.stageVersion ?? 1) === intent.baseStageVersion + 1
+      ? await tx.domainEvent.findFirst({ where: { classroomInstanceId: courseId, eventType: "COURSE_ACTION",
+        payload: { path: ["timingInitialization", "outcome"], equals: "initialized" } },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { payload: true } })
+      : undefined;
+    const effectiveAction = resolveClassroomTimingInitialization(before, envelope.action, now.toISOString(), initializationProof?.payload);
+    const after = effectiveAction
+      ? await mutateProjectedCourse(tx, effectiveAction, claims.sub, { id: claims.sub!, role: claims.role }, before)
+      : before;
+    mark?.("mutation");
+    if (!after) throw new CourseActionError("NOT_FOUND", "课堂不存在", 404);
+    const id = crypto.randomUUID();
+    const ack: ActionAck = { requestId: envelope.requestId, courseVersion: after.version ?? 1,
+      stageVersion: after.stageVersion ?? 1, eventCursor: now.toISOString() + "~" + id };
+    await tx.domainEvent.create({ data: { id, createdAt: now, idempotencyKey: key, actorId: claims.sub,
+      offeringId: scope.offeringId, classroomInstanceId: courseId, eventType: "COURSE_ACTION",
+      payload: JSON.parse(JSON.stringify({ fingerprint, ack, action: effectiveAction ?? envelope.action,
+        requestedAction: envelope.action, scope: "course",
+        timingInitialization: { outcome: effectiveAction ? "initialized" : "already-present" } })) } });
+    mark?.("receipt");
+    return { ack, event: realtimeEventForAction(courseId, envelope, ack, claims) };
+  });
+  mark?.("commit");
+  await publishRealtimeEvent(result.event);
+  mark?.("notification");
+  return result.ack;
 }
 
 async function executeProjectionAction(
