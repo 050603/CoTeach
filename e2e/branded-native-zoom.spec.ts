@@ -9,7 +9,13 @@ import { nativeLearningFixture } from './fixtures/native-learning';
 const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || 'http://127.0.0.1:3000';
 const executablePath = process.env.PRELAUNCH_E2E_EXECUTABLE_PATH;
 const brand = process.env.PRELAUNCH_E2E_BROWSER_LABEL || 'branded-browser';
-const factors = [0.8, 1, 1.25, 1.5];
+const factors = (process.env.OPENPBL_NATIVE_ZOOM_FACTORS || '0.8,0.9,1,1.1,1.25,1.5,1.75,2').split(',').map(Number);
+if (factors.some(factor => !Number.isFinite(factor) || factor < 0.8 || factor > 2)) throw new Error('Invalid native zoom factor');
+const physicalSizes = (process.env.OPENPBL_NATIVE_ZOOM_WINDOWS || '1366x768,1920x1080').split(',').map(value => {
+  const match = /^(\d+)x(\d+)$/.exec(value);
+  if (!match) throw new Error(`Invalid native window: ${value}`);
+  return { width: Number(match[1]), height: Number(match[2]) };
+});
 if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(baseURL).hostname)) {
   throw new Error('Native zoom fixture flows require a local acceptance service.');
 }
@@ -82,7 +88,7 @@ async function assertTeacherPresentationControls(page: Page) {
   }
 }
 
-for (const physical of [{ width: 1024, height: 768 }, { width: 1280, height: 720 }, { width: 1366, height: 768 }, { width: 1920, height: 1080 }]) {
+for (const physical of physicalSizes) {
   for (const factor of factors) {
     test(`${brand} native ${Math.round(factor * 100)}% at ${physical.width}x${physical.height}: accounts, teaching, analytics, player, tutor and collaboration`, async ({ browserName }, info) => {
       test.skip(browserName !== 'chromium' || !executablePath, 'Supply an actual Chrome/Edge executable for this native preference audit.');

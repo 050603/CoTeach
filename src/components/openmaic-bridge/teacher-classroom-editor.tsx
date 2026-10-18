@@ -16,6 +16,7 @@ import type { Scene, Stage as StageType } from '@openmaic/lib/types/stage';
 import { collectClassroomAudioUploads } from '@openmaic/lib/audio/classroom-edit-audio';
 import { classroomFingerprint, reconcileClassroomSave } from '@/lib/openmaic-bridge/classroom-editor-save';
 import { toast } from '@/components/ui';
+import styles from './teacher-classroom-editor.module.css';
 
 type PersistedClassroom = {
   id: string;
@@ -268,8 +269,8 @@ export function TeacherClassroomEditor({
       <I18nProvider locale="zh-CN">
         <ServerProvidersInit />
         <MediaStageProvider value={classroomId}>
-          <main className="flex h-dvh min-h-0 flex-col overflow-hidden bg-[#F4F2ED] text-[#1F2933]">
-            <header className="flex min-h-[76px] shrink-0 flex-wrap items-center gap-2 border-b border-[#D8D6D0] bg-[#FCFBF8] px-3 py-2 sm:flex-nowrap sm:gap-4 sm:px-6">
+          <main className={`${styles.editor} flex h-dvh min-h-0 flex-col bg-[#F4F2ED] text-[#1F2933]`}>
+            <header className={`${styles.header} flex min-h-[76px] shrink-0 flex-wrap items-center gap-2 border-b border-[#D8D6D0] bg-[#FCFBF8] px-3 py-2 sm:flex-nowrap sm:gap-4 sm:px-6`}>
               <button
                 aria-label="返回预览发布"
                 className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[8px] px-2 text-sm font-medium text-[#5F6B76] hover:bg-[#EFEEE8] hover:text-[#1F2933] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#344A6A]"
@@ -314,7 +315,7 @@ export function TeacherClassroomEditor({
               )}
             </header>
 
-            <section className="relative flex min-h-0 flex-1">
+            <section className={`${styles.workspace} relative flex`}>
               {state === 'loading' ? (
                 <div className="grid h-full w-full place-items-center bg-[#FCFBF8] text-sm text-[#5F6B76]">
                   <span className="inline-flex items-center gap-2"><Loader2 className="animate-spin" size={18} />正在打开课堂编辑器…</span>

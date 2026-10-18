@@ -5,6 +5,8 @@ import type { PPTVideoElement } from '@openmaic/dsl';
 import { DEFAULT_STAGES, type Course } from '../src/lib/session/types';
 import type { Action } from '../src/lib/openmaic/types/action';
 import type { Scene, Stage } from '../src/lib/openmaic/types/stage';
+import type { ActivityPauseAction } from '../src/lib/openmaic/utils/speech-pause';
+import { captureDesktopScreenshot, desktopAcceptanceProfiles, withDesktopProfile } from './fixtures/desktop-coverage';
 
 // Every API request and WebSocket is intercepted; saves only update this
 // in-memory fixture. Unknown endpoints fail closed instead of reaching the DB.
@@ -253,6 +255,9 @@ async function assertNoPageOverflow(page: Page) {
 }
 
 async function assertEditorChrome(page: Page) {
+  // Low-height desktop windows scroll the timeline below the canvas. Return to
+  // the canvas after editing a board without changing the measured viewport.
+  await page.locator('main').evaluate((element) => element.scrollTo({ top: 0 }));
   await expect(page.locator('main header')).toHaveCount(1);
   await expect(page.getByRole('button', { name: '返回预览发布', exact: true })).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole('button', { name: '保存课堂', exact: true })).toBeInViewport({ ratio: 1 });
@@ -270,8 +275,10 @@ async function assertEditorChrome(page: Page) {
     const insertControl = page.getByRole('button', { name, exact: true });
     await expect(insertControl).toBeInViewport({ ratio: 1 });
     const buttonBounds = await insertControl.boundingBox();
-    expect(buttonBounds?.width).toBeGreaterThanOrEqual(44);
-    expect(buttonBounds?.height).toBeGreaterThanOrEqual(44);
+    // Blink quantizes physical layout to 1/64px; native fractional zoom can
+    // measure a 44 CSS px target as 43.984375. Keep that bounded tolerance.
+    expect(buttonBounds?.width).toBeGreaterThanOrEqual(44 - 0.02);
+    expect(buttonBounds?.height).toBeGreaterThanOrEqual(44 - 0.02);
   }
   await assertNoPageOverflow(page);
 }
@@ -279,6 +286,9 @@ async function assertEditorChrome(page: Page) {
 async function addBoard(page: Page) {
   const add = page.getByRole('button', { name: '添加白板', exact: true });
   await add.scrollIntoViewIfNeeded();
+  await expect(page.getByRole('button', { name: '返回预览发布', exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('button', { name: '保存课堂', exact: true })).toBeInViewport({ ratio: 1 });
+  await page.getByRole('button', { name: '返回预览发布', exact: true }).click({ trial: true });
   await add.click();
   const dialog = page.getByRole('dialog', { name: '编辑白板', exact: true });
   await expect(dialog).toBeVisible({ timeout: 2_000 });
@@ -292,8 +302,9 @@ async function assertDialogControls(page: Page, dialog: Locator) {
     const control = dialog.getByRole('button', { name, exact: true });
     await expect(control).toBeInViewport({ ratio: 1 });
     const bounds = await control.boundingBox();
-    expect(bounds?.height).toBeGreaterThanOrEqual(44);
-    expect(bounds?.width).toBeGreaterThanOrEqual(44);
+    // Use the same bounded physical-layout quantization as the editor toolbar.
+    expect(bounds?.height).toBeGreaterThanOrEqual(44 - 0.02);
+    expect(bounds?.width).toBeGreaterThanOrEqual(44 - 0.02);
   }
   for (const name of ['从头播放', '上一步', '下一步']) {
     const control = dialog.getByRole('button', { name, exact: true });
@@ -318,7 +329,7 @@ async function saveClassroom(page: Page, fixture: Fixture, expectedCount: number
 
 async function screenshot(page: Page, info: TestInfo, name: string) {
   const path = info.outputPath(`${name}.png`);
-  await page.screenshot({ path, fullPage: true });
+  await captureDesktopScreenshot(page, path, true);
   await info.attach(name, { path, contentType: 'image/png' });
 }
 
@@ -342,7 +353,8 @@ function untouchedTextResource(): ClassroomResource {
   second.id = 'untouched-second'; second.title = '第二页合法活动等待'; second.order = 1;
   if (second.content.type !== 'slide') throw new Error('Expected slide');
   second.content.canvas.id = 'untouched-second-canvas';
-  second.actions = [{ id: 'activity', type: 'speech', text: '', activityPauseSec: 60, activityPausePurpose: 'interaction' }] as Action[];
+  const activity: ActivityPauseAction = { id: 'activity', type: 'speech', text: '', activityPauseSec: 60, activityPausePurpose: 'interaction' };
+  second.actions = [activity];
   initial.scenes.push(second);
   return initial;
 }
@@ -999,10 +1011,11 @@ test('diagram labels and attached arrows follow edits, and derivations render st
   expect(fixture.errors).toEqual([]);
 });
 
-for (const viewport of [{ width: 1024, height: 576 }, { width: 1440, height: 900 }, { width: 390, height: 844 }]) {
-  test(`classroom editor and whiteboard controls fit ${viewport.width}x${viewport.height}`, async ({ page, baseURL }, info) => {
+for (const profile of desktopAcceptanceProfiles([{ width: 1024, height: 576 }, { width: 1440, height: 900 }, { width: 390, height: 844 }])) {
+  const { viewport } = profile;
+  test(`classroom editor and whiteboard controls fit ${viewport.width}x${viewport.height} ${profile.name}`, async ({ browser, baseURL }, info) => {
     test.setTimeout(60_000);
-    await page.setViewportSize(viewport);
+    await withDesktopProfile(profile, browser, info, async ({ page }) => {
     const fixture = await mockEditor(page, baseURL);
     await assertEditorChrome(page);
     await screenshot(page, info, 'compact-editor');
@@ -1018,10 +1031,14 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1440, height: 900
     await screenshot(page, info, 'whiteboard-editor');
     await dialog.getByRole('button', { name: '完成编辑', exact: true }).click();
     await expect(dialog).toHaveCount(0);
+    // The pinned save action remains usable after the timeline scrolled into
+    // view, before assertEditorChrome returns to the top of the canvas.
+    await page.getByRole('button', { name: '保存课堂', exact: true }).click({ trial: true });
     await assertEditorChrome(page);
     expect(fixture.patches).toEqual([]);
     expect(fixture.unexpected).toEqual([]);
     expect(fixture.errors).toEqual([]);
+    }, baseURL);
   });
 }
 

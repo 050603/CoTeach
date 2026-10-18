@@ -5,10 +5,12 @@ import { useCodeDraft } from "@/components/views/student/use-code-draft";
 import { documentDraftKey, readDocumentDrafts, writeDocumentDraft } from "@/lib/browser/document-draft";
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { toast } from 'sonner';
 import { SessionProvider, useSession } from './store';
 import { readSubmissionSaves, retainSubmissionSave, type SubmissionAction } from '@/lib/browser/submission-save-outbox';
 import type { ClassroomSubmission } from './types';
-vi.mock('next/navigation', () => ({ usePathname: () => '/student/ai-collaboration/course' }));
+const navigation = vi.hoisted(() => ({ pathname: '/student/ai-collaboration/course' }));
+vi.mock('next/navigation', () => ({ usePathname: () => navigation.pathname }));
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() } }));
 let api: ReturnType<typeof useSession>;
 function Probe() { const session = useSession(); useEffect(() => { api = session; }, [session]); return <span data-testid="save">{session.saveState}</span>; }
@@ -16,18 +18,58 @@ const course = { id: 'course', name: '课堂', status: 'teaching', version: 1, u
 const submission: ClassroomSubmission = { id: 'draft', courseId: 'course', studentId: 'student', studentName: '学生', stageKey: 'make', type: 'document', title: '成果', content: 'hello', status: 'draft', version: 1, createdAt: 'now', updatedAt: 'now' };
 type Envelope = { requestId: string; action: SubmissionAction };
 const action: SubmissionAction = { type: 'UPSERT_SUBMISSION', payload: { courseId: 'course', expectedSubmissionVersion: 0, submission } };
-function mockServer(send: (body: Envelope) => Promise<Response> | Response, studentId = 'student') {
+function mockServer(send: (body: Envelope) => Promise<Response> | Response, studentId = 'student', role: 'student' | 'teacher' = 'student') {
   vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) => {
     if (url.endsWith('/actions')) return Promise.resolve(send(JSON.parse(String(options?.body))));
-    if (url.startsWith('/api/courses?')) return Promise.resolve(Response.json({ courses: [course], user: { role: 'student', name: '学生' }, studentId, joinedCourseId: 'course', updatedAt: course.updatedAt }));
+    if (url.startsWith('/api/courses?')) return Promise.resolve(Response.json({ courses: [course], user: { role, name: role === 'student' ? '学生' : '教师' }, studentId, joinedCourseId: 'course', updatedAt: course.updatedAt }));
     throw new Error(`Unexpected ${url}`);
   }));
 }
 async function mount() { const view = render(<SessionProvider><Probe /></SessionProvider>); await waitFor(() => expect(api.hydrated).toBe(true)); return view; }
 const input = (content = 'hello') => ({ ...submission, content, expectedVersion: 0, draftKey: 'editor' });
 const ack = (body: Envelope, version = 1) => Response.json({ requestId: body.requestId, courseVersion: version + 1, submissionVersion: version, eventCursor: receiptCursor });
-beforeEach(() => { localStorage.clear(); window.history.replaceState({}, '', '/student/ai-collaboration/course'); });
+beforeEach(() => { localStorage.clear(); navigation.pathname = '/student/ai-collaboration/course'; window.history.replaceState({}, '', navigation.pathname); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
+it.each(['code', 'document'] as const)('keeps %s save diagnostics and retry without an overlapping workspace toast', async (type) => {
+  vi.mocked(toast.error).mockClear();
+  const sent: Envelope[] = [];
+  let failing = true;
+  const reason = '服务器暂时无法保存，草稿仍保留在本机。';
+  mockServer(body => { sent.push(body); return failing
+    ? Response.json({ code: 'SAVE_UNAVAILABLE', message: reason }, { status: 400 }) : ack(body); });
+  await mount();
+  await act(async () => { expect(await api.persistSubmission({ ...input(), type })).toBeUndefined(); });
+  expect(api.saveState).toBe('error');
+  expect(api.saveError).toBe(reason);
+  expect(readSubmissionSaves('student', 'course')).toHaveLength(1);
+  await act(async () => { await api.retrySave(); });
+  expect(api.saveState).toBe('error');
+  expect(api.saveError).toBe(reason);
+  expect(toast.error).not.toHaveBeenCalledWith('课堂数据尚未保存', expect.anything());
+  failing = false;
+  await act(async () => { await api.retrySave(); });
+  expect(sent).toHaveLength(3);
+  expect(sent[1]).toEqual(sent[0]);
+  expect(sent[2]).toEqual(sent[0]);
+  expect(api.saveState).toBe('saved');
+  expect(api.saveError).toBeUndefined();
+  expect(readSubmissionSaves('student', 'course')).toHaveLength(0);
+});
+it.each([
+  ['student', '/student/classroom/course'],
+  ['teacher', '/teacher/teach/course/classroom'],
+] as const)('retains the save failure toast on other %s pages', async (role, pathname) => {
+  vi.mocked(toast.error).mockClear();
+  navigation.pathname = pathname;
+  window.history.replaceState({}, '', pathname);
+  const reason = '保存服务暂时不可用';
+  mockServer(() => Response.json({ code: 'SAVE_UNAVAILABLE', message: reason }, { status: 400 }), 'student', role);
+  await mount();
+  act(() => api.updateCourse('course', { name: '待保存的课程名称' }));
+  await waitFor(() => expect(api.saveState).toBe('error'));
+  expect(api.saveError).toBe(reason);
+  expect(toast.error).toHaveBeenCalledWith('课堂数据尚未保存', { id: 'session-write-error', description: reason });
+});
 it('replays a committed request after a lost response and remount using the identical request and action', async () => {
   const sent: Envelope[] = [];
   mockServer(body => { sent.push(body); return Response.json({ code: 'RESPONSE_LOST', message: 'response lost' }, { status: 400 }); });

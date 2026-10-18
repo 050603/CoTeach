@@ -287,13 +287,22 @@ function redirectAfterUnauthorized(role: "teacher" | "student" | undefined) {
   window.location.assign("/student");
 }
 
-function studentClassroomForPath(pathname: string): string | undefined {
-  return pathname.match(/^\/student\/(?:classroom|ai-learning|ai-collaboration|micro-lesson)\/([^/]+)/)?.[1];
+function studentClassroomForPath(
+  pathname: string,
+  search = typeof window === "undefined" ? "" : window.location.search,
+): string | undefined {
+  // The standalone player's path identifies the native learning classroom;
+  // its authenticated CoTeach course is carried separately in the query.
+  if (/^\/student\/ai-learning\/[^/]+/.test(pathname)) {
+    return new URLSearchParams(search).get("courseId") || undefined;
+  }
+  return pathname.match(/^\/student\/(?:classroom|ai-collaboration|micro-lesson)\/([^/]+)/)?.[1];
 }
 
 type SessionBootstrap = { courseId: string; eventCursor: string };
 type SessionHydrationFlight = {
   path: string;
+  search: string;
   role: "teacher" | "student";
   sequence: number;
   scopeEpoch: number;
@@ -305,11 +314,12 @@ type SessionHydrationFlight = {
 
 async function fetchSession(
   preferredRole?: "teacher" | "student",
+  pathname = typeof window === "undefined" ? "" : window.location.pathname,
+  search = typeof window === "undefined" ? "" : window.location.search,
 ): Promise<SessionState & { bootstrap?: SessionBootstrap }> {
   const role = preferredRole ?? getClientRole();
-  const classroomId = typeof window !== "undefined" ? window.location.pathname.match(role === "student"
-    ? /^\/student\/(?:classroom|ai-learning|ai-collaboration|micro-lesson)\/([^/]+)/
-    : /^\/teacher\/(?:teach|prepare)\/([^/]+)/)?.[1] : undefined;
+  const classroomId = role === "student" ? studentClassroomForPath(pathname, search)
+    : pathname.match(/^\/teacher\/(?:teach|prepare)\/([^/]+)/)?.[1];
   const res = await boundedFetch(classroomId ? `/api/courses?courseId=${encodeURIComponent(classroomId)}` : "/api/courses", {
     cache: "no-store",
     headers: role ? { "X-OpenPBL-Role": role } : undefined,
@@ -462,8 +472,9 @@ function projectionPollDelay(intervalMs: number): number {
   return intervalMs * (0.85 + Math.random() * 0.3);
 }
 
-export function SessionProvider({ children }: { children: ReactNode }) {
+export function SessionProvider({ children, search }: { children: ReactNode; search?: string }) {
   const pathname = usePathname();
+  const studentCourseId = studentClassroomForPath(pathname, search);
   const [state, dispatch] = useReducer(reducer, undefined, initialSessionState);
   // Realtime course data can arrive before /api/courses authenticates the
   // route's student identity. Cached "last joined" identity is not readiness
@@ -614,8 +625,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     return result;
   }
 
-  function needsStudentIdentity(path: string): boolean {
-    const courseId = studentClassroomForPath(path);
+  function needsStudentIdentity(path: string, search?: string): boolean {
+    const courseId = studentClassroomForPath(path, search);
     const identity = authenticatedStudentIdentityRef.current;
     return Boolean(courseId && (identity?.courseId !== courseId
       || identity.studentId !== stateRef.current.studentId
@@ -630,6 +641,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
 
   function isCurrentSessionHydration(flight: SessionHydrationFlight) {
     return flight.path === window.location.pathname
+      && (flight.role !== "student" || studentClassroomForPath(flight.path, flight.search)
+        === studentClassroomForPath(window.location.pathname, window.location.search))
       && flight.scopeEpoch === sessionHydrationScopeEpochRef.current
       && flight.sequence === sessionHydrationSequenceRef.current;
   }
@@ -641,6 +654,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const previous = sessionHydrationFlightRef.current;
     const flight: SessionHydrationFlight = {
       path: requestPath,
+      search: window.location.search,
       role: preferredRole ?? (requestPath.startsWith("/teacher") ? "teacher" : "student"),
       sequence: ++sessionHydrationSequenceRef.current,
       scopeEpoch: sessionHydrationScopeEpochRef.current,
@@ -679,15 +693,15 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     // would overwrite local optimistic state, causing the same
     // "course disappears" symptom as the commit race condition.
     if (pendingCommitsRef.current > 0) {
-      if (needsStudentIdentity(requestPath)) pendingIdentityRefreshRef.current = true;
+      if (needsStudentIdentity(requestPath, flight.search)) pendingIdentityRefreshRef.current = true;
       return;
     }
     try {
-      const { bootstrap, ...fetched } = await fetchSession(preferredRole);
+      const { bootstrap, ...fetched } = await fetchSession(preferredRole, requestPath, flight.search);
       const next = applyIdentity(fetched);
       if (!isCurrentSessionHydration(flight)) return;
       if (pendingCommitsRef.current > 0) {
-        if (needsStudentIdentity(requestPath)) pendingIdentityRefreshRef.current = true;
+        if (needsStudentIdentity(requestPath, flight.search)) pendingIdentityRefreshRef.current = true;
         return;
       }
       const previousState = stateRef.current;
@@ -719,7 +733,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
         lastStudentSaveScopeRef.current = undefined;
         setLastSavedReceipt(undefined);
       }
-      const requestedStudentClassroom = studentClassroomForPath(requestPath);
+      const requestedStudentClassroom = studentClassroomForPath(requestPath, flight.search);
       if (requestedStudentClassroom) {
         const identity = fetched.user.role === "student" && fetched.studentId
           && fetched.joinedCourseId === requestedStudentClassroom
@@ -958,7 +972,14 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       const reason = error instanceof Error ? error.message : "数据保存失败，请重试。";
       if (isCurrentSaveScope(action, actorId, options?.timingScope)) {
         setSaveError(reason);
-        toast.error("课堂数据尚未保存", { id: "session-write-error", description: reason });
+        // Code/document workspaces show this exact error inline, with retry
+        // and local-draft recovery. Repeated autosave toasts can cover those
+        // controls in a zoomed desktop window.
+        const inlineWorkspaceFeedback = stateRef.current.user.role === "student"
+          && /^\/student\/ai-collaboration\/[^/]+(?:\/|$)/.test(window.location.pathname);
+        if (!inlineWorkspaceFeedback) {
+          toast.error("课堂数据尚未保存", { id: "session-write-error", description: reason });
+        }
       }
       return false;
     }).finally(() => {
@@ -1672,7 +1693,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     const role = getClientRole() ?? "student";
     while (flight && isCurrentSessionHydration(flight) && flight.role === role
       && flight.courseEpoch === epoch
-      && (role === "student" ? studentClassroomForPath(flight.path)
+      && (role === "student" ? studentClassroomForPath(flight.path, flight.search)
         : /^\/teacher\/(?:teach|prepare)\/([^/]+)/.exec(flight.path)?.[1]) === courseId) {
       await Promise.race([flight.promise, flight.superseded]);
       if (!isCurrentCourseRead(courseId, epoch) || pendingCommitsRef.current > 0) return false;
@@ -2032,10 +2053,11 @@ export function SessionProvider({ children }: { children: ReactNode }) {
       document.removeEventListener("visibilitychange", refreshWhenVisible);
       if (intervalId !== undefined) window.clearInterval(intervalId);
     };
-    // refresh reads mutable state through refs. Pathname is the intended
-    // lifecycle boundary; render-local callback identities are not.
+    // The standalone player's query can change its course without changing
+    // its native-classroom path. Both define the authenticated route scope.
+    // refresh reads mutable state through refs, not callback identities.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pathname]);
+  }, [pathname, studentCourseId]);
 
   // Classroom pages subscribe through useRealtimeSync. Connections fail
   // silently and the per-course event cursor keeps the UI fresh regardless.
@@ -2135,16 +2157,16 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
     return {
       ...state,
-      hydrated: state.hydrated && (!studentClassroomForPath(pathname)
+      hydrated: state.hydrated && (!studentCourseId
         || (authenticatedStudentIdentity !== undefined
-          && authenticatedStudentIdentity.courseId === studentClassroomForPath(pathname)
+          && authenticatedStudentIdentity.courseId === studentCourseId
           && authenticatedStudentIdentity.studentId === state.studentId && state.user.role === "student"
           && state.joinedCourseId === authenticatedStudentIdentity.courseId)),
       saveState,
       lastSavedAt: !lastSavedReceipt?.studentScope || (state.user.role === "student"
         && authenticatedStudentIdentity?.studentId === lastSavedReceipt.studentScope.actorId
         && authenticatedStudentIdentity.courseId === lastSavedReceipt.studentScope.courseId
-        && studentClassroomForPath(pathname) === lastSavedReceipt.studentScope.courseId) ? lastSavedReceipt?.at : undefined,
+        && studentCourseId === lastSavedReceipt.studentScope.courseId) ? lastSavedReceipt?.at : undefined,
       saveError,
       retrySave,
       readPendingSubmissionSaves(courseId) {
@@ -3032,6 +3054,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [
     state,
     pathname,
+    studentCourseId,
     authenticatedStudentIdentity,
     saveState,
     lastSavedReceipt,

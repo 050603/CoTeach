@@ -2,14 +2,16 @@
 // WebSocket reaches the server; only compiled pages and static runtime assets do.
 // Run after building: node scripts/check-teaching-layout.mjs [--assert]
 // Filters: TEACHING_SCENARIOS=preparation,code,player TEACHING_DEVICES=phone-portrait
-// Browser zoom equivalent: TEACHING_ZOOM=1.5 divides physical profile dimensions
-// by 1.5 and uses deviceScaleFactor=1.5 (DPR alone does not model browser zoom).
+// TEACHING_NATIVE_ZOOM=1 uses real browser zoom with a fixed outer window.
+// Without it, TEACHING_ZOOM only models equivalent CSS viewports, not acceptance.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium, firefox, webkit } from '@playwright/test';
 import { SignJWT } from 'jose';
 import katex from 'katex';
+import { browserLearningEventReceipt, createBrowserActionReceipts } from './lib/classroom-acceptance-action-receipts.mjs';
+import { desktopSizes, selectLayoutCases, runLayoutCases, deployedLayoutBuild, settleLayoutAssets, openLayoutContext, measureLayoutEnvironment, captureLayoutScreenshot, resizeLayoutWindow } from './lib/layout-browser.mjs';
 
 const baseURL = process.env.LAYOUT_BASE_URL || 'http://127.0.0.1:3000';
 if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(baseURL).hostname)) throw new Error('Only local instances are supported');
@@ -20,9 +22,10 @@ const browserLabel = process.env.TEACHING_BROWSER_LABEL || browserName;
 if (executablePath && browserName !== 'chromium') throw new Error('TEACHING_EXECUTABLE_PATH is supported only for chromium');
 if (!/^[a-z0-9-]+$/i.test(browserLabel)) throw new Error('TEACHING_BROWSER_LABEL must contain only letters, numbers or hyphens');
 const zoom = Number(process.env.TEACHING_ZOOM || 1);
-if (!Number.isFinite(zoom) || zoom < 1 || zoom > 2) throw new Error('TEACHING_ZOOM must be between 1 and 2');
-const dpr = Number(process.env.TEACHING_DPR || zoom);
-if (!Number.isFinite(dpr) || dpr < 1 || dpr > 3) throw new Error('TEACHING_DPR must be between 1 and 3');
+if (!Number.isFinite(zoom) || zoom < 0.8 || zoom > 2) throw new Error('TEACHING_ZOOM must be between 0.8 and 2');
+const nativeZoom = process.env.TEACHING_NATIVE_ZOOM === '1';
+const dpr = Number(process.env.TEACHING_DPR || (nativeZoom ? 1 : zoom));
+if (!Number.isFinite(dpr) || dpr < 0.8 || dpr > 3) throw new Error('TEACHING_DPR must be between 0.8 and 3');
 const health = await fetch(`${baseURL}/api/health/live`, { signal: AbortSignal.timeout(5000) });
 if (!health.ok) throw new Error(`Local service is not ready (${health.status})`);
 const output = process.env.TEACHING_OUTPUT_DIR ? path.resolve(process.env.TEACHING_OUTPUT_DIR) : fs.mkdtempSync(path.join(os.tmpdir(), 'openpbl-teaching-'));
@@ -56,22 +59,37 @@ const fixtureCourse = {
   aiLearningClassroomId: 'layout-player', pblConfig: { makeArtifactMode: 'python' },
 };
 const profiles = [
-  ['desktop-1024x768', 1024, 768, false],
-  ['desktop-1280x720', 1280, 720, false], ['desktop-1366x768', 1366, 768, false], ['desktop-1920x1080', 1920, 1080, false], ['desktop-2560x1440', 2560, 1440, false],
+  ...desktopSizes.map(([width, height]) => [`desktop-${width}x${height}`, width, height, false]),
   ['desktop-split', 768, 576, false], ['desktop-laptop', 1024, 576, false], ['desktop', 1440, 900, false], ['desktop-4k', 3840, 2160, false], ['pad-portrait', 768, 1024, true], ['pad-landscape', 1024, 768, true],
   ['phone-portrait', 390, 844, true], ['phone-landscape', 844, 390, true], ['phone-small', 320, 568, true], ['phone-small-landscape', 568, 320, true],
 ];
 const scenarios = [
   ['student-player', '/student/classroom/layout-teaching', '[aria-label="AI 授课字幕与播放控制"]', async page => {
     const close = page.getByRole('button', { name: '收起页面目录' });
-    if ((page.viewportSize()?.width ?? 0) <= 1023) {
+    if ((await page.evaluate(() => innerWidth)) <= 1023) {
       await close.waitFor({ state: 'hidden', timeout: 5000 });
       const open = page.getByRole('button', { name: '打开页面目录' });
       if (await open.count()) await open.waitFor({ state: 'visible', timeout: 5000 });
     }
     else if (await close.isVisible()) await close.click();
   }],
-  ['student-standalone-player', '/student/ai-learning/layout-player?courseId=layout-teaching', '[aria-label="AI 授课字幕与播放控制"]', async () => {}],
+  ['student-standalone-player', '/student/ai-learning/layout-player?courseId=layout-teaching', '[aria-label="AI 授课字幕与播放控制"]', async page => {
+    return page.evaluate(async () => {
+      const families = ['SourceHanSans', 'SourceHanSerif', 'LXGWWenKai', 'ZhuQueFangSong', 'WenDingPLKaiTi', 'ZcoolHappy'];
+      let timer;
+      try {
+        return await Promise.race([
+          Promise.all(families.map(async family => {
+            const faces = await document.fonts.load(`16px "${family}"`, '中文课程 Aa');
+            const loaded = faces.length > 0 && faces.every(face => face.status === 'loaded') && document.fonts.check(`16px "${family}"`, '中文课程 Aa');
+            if (!loaded) throw new Error(`The original slide font did not load: ${family}`);
+            return { family, faces: faces.length, loaded };
+          })),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Original slide fonts did not load within 15s')), 15_000); }),
+        ]);
+      } finally { clearTimeout(timer); }
+    });
+  }],
   ['teacher-classroom', '/teacher/teach/layout-teaching/classroom', 'button[aria-label="在线学生"]', async page => {
     await page.getByRole('button', { name: '在线学生', exact: true }).filter({ visible: true }).click();
     await page.getByText('0 在线 / 12 总数', { exact: true }).filter({ visible: true }).waitFor();
@@ -80,7 +98,7 @@ const scenarios = [
     const chart = page.locator('[aria-labelledby="knowledge-section-chart-title"]');
     await chart.evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' }));
     await chart.locator('.recharts-surface').waitFor({ state: 'visible' });
-    await page.evaluate(() => document.fonts.ready);
+    await settleLayoutAssets(page);
     await page.waitForFunction(() => {
       const curves = [...document.querySelectorAll('[aria-labelledby="knowledge-section-chart-title"] .recharts-line-curve')];
       return curves.length === 2 && curves.every(curve => {
@@ -150,7 +168,7 @@ const scenarios = [
     await page.getByRole('tab', { name: '学生课堂预览' }).click();
     await page.locator('[data-testid="scene-list"]').waitFor({ state: 'attached' });
     const close = page.getByRole('button', { name: '收起页面目录' });
-    if ((page.viewportSize()?.width ?? 0) <= 1023) {
+    if ((await page.evaluate(() => innerWidth)) <= 1023) {
       await close.waitFor({ state: 'hidden', timeout: 5000 });
       const open = page.getByRole('button', { name: '打开页面目录' });
       if (await open.count()) await open.waitFor({ state: 'visible', timeout: 5000 });
@@ -158,20 +176,26 @@ const scenarios = [
     else if (await close.isVisible()) await close.click();
   }],
 ];
-const select = (items, env) => env ? items.filter(([id]) => env.split(',').includes(id)) : items;
+const select = (items, env) => selectLayoutCases(items, env, item => item[0]);
 const secret = process.env.LAYOUT_JWT_SECRET || fs.readFileSync(process.env.LAYOUT_JWT_SECRET_FILE || 'deploy/secrets/jwt_secret.txt', 'utf8').trim();
 const cookies = await Promise.all(['teacher', 'student'].map(async role => ({
   name: `openpbl_${role}`, url: baseURL,
   value: await new SignJWT({ role, sv: 1, username: 'layout', displayName: '布局测试', userId: `layout-${role}`, studentName: '布局测试' })
     .setProtectedHeader({ alg: 'HS256' }).setSubject(`layout-${role}`).setIssuer('openpbl').setAudience('openpbl-app').setExpirationTime('1h').sign(new TextEncoder().encode(secret)),
 })));
-const browser = await ({ chromium, firefox, webkit })[browserName].launch(executablePath ? { executablePath } : {});
+const buildId = await deployedLayoutBuild(baseURL);
+const browser = nativeZoom ? null : await ({ chromium, firefox, webkit })[browserName].launch(executablePath ? { executablePath } : {});
 const reports = [];
 try {
-  for (const [device, physicalWidth, physicalHeight, touch] of select(profiles, process.env.TEACHING_DEVICES)) {
+  const jobs = select(profiles, process.env.TEACHING_DEVICES).flatMap(([device, physicalWidth, physicalHeight, touch]) =>
+    select(scenarios, process.env.TEACHING_SCENARIOS).map(([id, route, ready, exercise]) => ({ device, physicalWidth, physicalHeight, touch, id, route, ready, exercise })));
+  await runLayoutCases(jobs, Number(process.env.TEACHING_WORKERS || 1), async ({ device, physicalWidth, physicalHeight, touch, id, route, ready, exercise }) => {
     const width = Math.floor(physicalWidth / zoom), height = Math.floor(physicalHeight / zoom);
-    for (const [id, route, ready, exercise] of select(scenarios, process.env.TEACHING_SCENARIOS)) {
-      const context = await browser.newContext({ viewport: { width, height }, ...(browserName === 'firefox' ? {} : { isMobile: touch && width < 1024 }), hasTouch: touch, deviceScaleFactor: dpr });
+      const session = await openLayoutContext({ browser, engine: browserName, executablePath, label: browserLabel,
+        viewport: { width: physicalWidth, height: physicalHeight }, ...(browserName === 'firefox' ? {} : { isMobile: touch && width < 1024 }),
+        hasTouch: touch, dpr, zoom, nativeZoom, reducedMotion: 'reduce', serviceWorkers: 'block' });
+      const { context, identity } = session;
+      try {
       await context.addCookies(cookies);
       await context.routeWebSocket('**/*', ws => ws.close());
       const page = await context.newPage();
@@ -179,9 +203,19 @@ try {
       page.setDefaultTimeout(20000);
       const errors = [], missingFixtures = [], failedResources = [], interceptedWrites = [];
       page.on('pageerror', error => errors.push(error.message));
-      page.on('response', response => { if (response.status() >= 400 && /\.(?:png|jpg|webp|woff2?|css|js)(?:\?|$)/.test(response.url())) failedResources.push(`${response.status()} ${response.url()}`); });
+      page.on('requestfailed', request => {
+        const failure = request.failure()?.errorText;
+        if (!['net::ERR_ABORTED', 'NS_BINDING_ABORTED', 'Load request cancelled'].includes(failure)) failedResources.push({ url: request.url(), type: request.resourceType(), error: failure });
+      });
+      page.on('response', response => {
+        const pathname = new URL(response.url()).pathname;
+        if (response.status() >= 400 && (!pathname.startsWith('/api/') || pathname.startsWith('/api/openmaic/interactive-runtime/'))) {
+          failedResources.push(`${response.status()} ${response.url()}`);
+        }
+      });
       const role = route.startsWith('/teacher') ? 'teacher' : 'student';
       const course = structuredClone(fixtureCourse);
+      const actionReceipts = createBrowserActionReceipts(course.id, course.createdAt);
       if (id === 'teacher-classroom') course.students = Array.from({ length: 12 }, (_, index) => ({ ...course.students[0], id: `layout-student-${index}`, name: `跨学科项目测试学生${index + 1}` }));
       if (id === 'code') course.currentStageIndex = 2;
       if (id === 'student-player' || id === 'student-standalone-player') course.currentStageIndex = 1;
@@ -190,6 +224,13 @@ try {
         course.content.knowledgeLectureSections = [0, 1].map(index => ({ id: `section-${index}`, title: `知识讲授第${index + 1}节`, order: index, knowledgePointIds: [], sceneOutlineIds: [], quizOutlineId: `quiz-${index}` }));
         course.aiLearningProgress = { 'layout-student': { classroomId: course.aiLearningClassroomId, knowledgeLectureAttempts: [0, 1].map(index => ({ id: `attempt-${index}`, sectionId: `section-${index}`, quizOutlineId: `quiz-${index}`, submittedAt: '2026-09-25T00:00:00Z', gradingSource: 'server', knowledgePointIds: [], questions: [{ questionId: `question-${index}`, prompt: '请选择正确解释', knowledgePointIds: [], gradingStatus: 'graded', points: 10, earned: index ? 8 : 6, correct: false, feedback: '核对证据' }] })) } };
       }
+      course.uiState.classroomTiming = {
+        schemaVersion: 1, status: 'paused', sessionStartedAt: course.createdAt, pausedAt: course.createdAt,
+        activeStageKey: course.stages[course.currentStageIndex].key, updatedAt: course.updatedAt,
+        stages: course.stages.map((stage, index) => ({ stageKey: stage.key, label: stage.label,
+          basePlannedSec: 600, adjustmentSec: 0, elapsedSec: 0,
+          status: index === course.currentStageIndex ? 'active' : index < course.currentStageIndex ? 'completed' : 'pending' })),
+      };
       const state = { courses: [course], hydrated: true, user: { role, name: '布局测试' }, studentId: 'layout-student', studentName: '布局测试学生', joinedCourseId: course.id };
       await context.route('**/api/**', async intercepted => {
         const request = intercepted.request(), pathname = new URL(request.url()).pathname;
@@ -203,7 +244,22 @@ try {
         else if (pathname.endsWith('/projection')) body = { courseId: course.id, courseVersion: 0, projectionVersion: 0, projectionUpdatedAt: course.updatedAt, serverTime: new Date().toISOString() };
         else if (pathname.endsWith('/public-discussion')) body = { enabled: false, session: null };
         else if (pathname.endsWith('/design-workspace')) body = { course, sections: [], statuses: Object.fromEntries(['materials', 'stage-plan', 'knowledge', 'timing', 'blueprint', 'classroom'].map(key => [key, 'missing'])), pendingUpdates: [], publication: { latestVersion: null, publishedVersion: null, draftVersion: null }, jobs: { design: null, classroom: null } };
-        else if (pathname.endsWith('/actions')) body = { state, course, success: true };
+        else if (pathname.endsWith('/actions')) {
+          const envelope = request.postDataJSON();
+          const previous = actionReceipts.lookup(envelope);
+          if (previous) return intercepted.fulfill({ status: previous.status, contentType: 'application/json', body: JSON.stringify(previous.body) });
+          const action = envelope.action;
+          let submissionVersion;
+          if (action?.type === 'UPDATE_COURSE' && action.payload?.patch) Object.assign(course, action.payload.patch);
+          else if (action?.type === 'SET_UI_STATE') Object.assign(course.uiState, action.payload?.patch);
+          else if (action?.type === 'UPSERT_SUBMISSION' && action.payload?.submission) {
+            const saved = action.payload.submission;
+            submissionVersion = (course.submissions.find(item => item.id === saved.id)?.version ?? 0) + 1;
+            course.submissions = [...course.submissions.filter(item => item.id !== saved.id), { ...saved, version: submissionVersion }];
+          } else missingFixtures.push(`${pathname}: ${action?.type}`);
+          course.version = (course.version ?? 0) + 1;
+          body = actionReceipts.remember(envelope, { courseVersion: course.version, ...(submissionVersion ? { submissionVersion } : {}), updatedAt: course.updatedAt });
+        }
         else if (pathname.endsWith('/design-generation')) body = { job: null };
         else if (pathname.endsWith('/generation')) body = { backgroundEnabled: false, job: null };
         else if (pathname.endsWith('/resource-repair')) body = { issues: [] };
@@ -215,17 +271,36 @@ try {
         else if (pathname === '/api/textbooks') body = { items: [] };
         else if (pathname.endsWith('/resource-package')) body = { job: null };
         else if (/provider|server-providers/.test(pathname)) body = { providers: [], models: [], success: true };
+        else if (pathname === '/api/learning-events' && request.method() === 'POST') {
+          const receipt = browserLearningEventReceipt(request.postDataJSON(), Date.now());
+          return intercepted.fulfill({ status: receipt.status, contentType: 'application/json', body: JSON.stringify(receipt.body) });
+        }
         else if (pathname.includes('learning-events') || pathname.includes('learning-analytics') || pathname.includes('/learning/')) body = { success: true };
         else { if (!missingFixtures.includes(pathname)) missingFixtures.push(pathname); body = {}; }
         if (!['GET', 'HEAD'].includes(request.method())) interceptedWrites.push(pathname);
         await intercepted.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
       });
-      const report = { id, device, browser: browserLabel, engine: browserName, dpr, zoom, physicalWidth, physicalHeight, width, height, sourceCss: process.argv.includes('--source-css'), errors, missingFixtures, failedResources, interceptedWrites };
+      const report = { id, device, buildId, identity, browser: browserLabel, engine: browserName, dpr, zoom, physicalWidth, physicalHeight, width, height, sourceCss: process.argv.includes('--source-css'), errors, missingFixtures, failedResources, interceptedWrites };
       report.userAgent = await page.evaluate(() => navigator.userAgent);
       try {
         await page.goto(baseURL + route, { waitUntil: 'load' });
         await page.locator(ready).filter({ visible: true }).first().waitFor();
         const exerciseEvidence = await exercise(page);
+        if (id === 'student-standalone-player') report.loadedSlideFonts = exerciseEvidence;
+        Object.assign(report, await measureLayoutEnvironment(page, { zoom, dpr, nativeZoom, physicalWidth, physicalHeight }));
+        if (id === 'teacher-knowledge-analytics' && device === 'desktop-1366x768' && zoom === 1 && dpr === 1) {
+          const previousSize = nativeZoom ? await page.evaluate(() => ({ width: outerWidth, height: outerHeight })) : page.viewportSize();
+          try {
+            await resizeLayoutWindow(page, { width: 1024, height: 576 }, nativeZoom);
+            await exercise(page);
+            const otherTab = await context.newPage();
+            await otherTab.bringToFront();
+            await page.bringToFront();
+            await otherTab.close();
+          } finally { await resizeLayoutWindow(page, previousSize, nativeZoom); }
+          await exercise(page);
+          report.dynamicResizeAndTabReturn = true;
+        }
         if (id === 'teacher-knowledge-analytics') {
           report.renderedSectionChart = await page.locator('[aria-labelledby="knowledge-section-chart-title"]').evaluate(root => ({
             width: root.querySelector('.recharts-surface').getBoundingClientRect().width,
@@ -287,11 +362,7 @@ try {
           await lastStudent.scrollIntoViewIfNeeded();
           if (!await lastStudent.evaluate(el => { const r = el.getBoundingClientRect(); return r.top >= 0 && r.bottom <= innerHeight; })) throw new Error('The final student is outside the visible viewport');
         }
-        await page.evaluate(async () => {
-          await document.fonts.ready;
-          for (const img of document.images) img.loading = 'eager';
-          await Promise.all([...document.images].map(img => Promise.race([img.decode().catch(() => {}), new Promise(resolve => setTimeout(resolve, 5000))])));
-        });
+        await settleLayoutAssets(page);
         if (['student-player', 'student-standalone-player', 'player'].includes(id)) {
           // The player shell can load while its lazy slide renderer stays blank.
           // Check the actual main slide, not the thumbnails in the scene list.
@@ -346,19 +417,19 @@ try {
           return { scrollWidth: document.documentElement.scrollWidth, viewportWidth: innerWidth, panels, headingIssues, narrowText, canvasBoxes, controlIssues, brokenImages: [...document.images].filter(img => visible(img) && (!img.complete || !img.naturalWidth)).map(img => img.src) };
         }));
       } catch (error) { report.scenarioError = error.message; report.body = (await page.locator('body').innerText({ timeout: 3000 }).catch(() => 'Page text unavailable')).slice(0, 800); }
-      report.failed = !!(report.scenarioError || errors.length || missingFixtures.length || failedResources.length || report.scrollWidth > width + 2 || report.panels?.some(panel => panel.clipped) || report.headingIssues?.length || report.narrowText?.length || report.controlIssues?.length || report.canvasBoxes?.some(box => box.height < 120 || box.width < 200) || report.brokenImages?.length);
+      report.failed = !!(report.scenarioError || errors.length || missingFixtures.length || failedResources.length || report.scrollWidth > (report.viewportWidth ?? width) + 2 || report.panels?.some(panel => panel.clipped) || report.headingIssues?.length || report.narrowText?.length || report.controlIssues?.length || report.canvasBoxes?.some(box => box.height < 120 || box.width < 200) || report.brokenImages?.length);
       report.screenshot = path.join(output, `${browserLabel}-${id}-${device}-dpr${dpr}-zoom${zoom}.png`);
-      await page.screenshot({ path: report.screenshot });
+      try { await captureLayoutScreenshot(page, report.screenshot, nativeZoom); }
+      catch (error) { errors.push(`Screenshot: ${error.message}`); report.failed = true; }
       report.trace = report.failed ? path.join(output, `${browserLabel}-${id}-${device}-dpr${dpr}-zoom${zoom}.zip`) : undefined;
       await context.tracing.stop(report.trace ? { path: report.trace } : undefined);
       reports.push(report);
       fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(reports, null, 2));
       console.log(`${report.failed ? 'FAIL' : 'PASS'} ${id}@${device}`);
-      await context.close();
-    }
-  }
-} finally { await browser.close(); }
-const summary = { output, browser: browserLabel, engine: browserName, browserVersion: browser.version(), executablePath, userAgent: reports[0]?.userAgent, dpr, zoom, checks: reports.length, failures: reports.filter(r => r.failed).length, failedChecks: reports.filter(r => r.failed).map(r => `${r.id}@${r.device}`) };
+      } finally { await session.close(); }
+  });
+} finally { await browser?.close(); }
+const summary = { output, buildId, nativeZoom, browser: browserLabel, engine: browserName, browserVersion: reports[0]?.identity.version ?? browser?.version(), executablePath, userAgent: reports[0]?.userAgent, dpr, zoom, checks: reports.length, failures: reports.filter(r => r.failed).length, failedChecks: reports.filter(r => r.failed).map(r => `${r.id}@${r.device}`) };
 fs.writeFileSync(path.join(output, 'summary.json'), JSON.stringify(summary, null, 2));
 console.log(JSON.stringify(summary));
 if (process.argv.includes('--assert') && reports.some(report => report.failed)) process.exitCode = 1;

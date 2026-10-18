@@ -101,9 +101,9 @@ export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmis
                 <dd>{t('classroomComplete.questionCount', { count: assessment.correctCount })}</dd>
               </div>
               <div>
-                <dt>{t(`classroomComplete.${fullyGraded ? 'scoreLabel' : assessment.pendingCount ? 'pendingLabel' : 'unsubmittedLabel'}`)}</dt>
-                <dd>{fullyGraded && quiz
-                  ? t('classroomComplete.scorePoints', { score: quiz.score, total: quiz.total })
+                <dt>{t(`classroomComplete.${fullyGraded ? 'accuracyLabel' : assessment.pendingCount ? 'pendingLabel' : 'unsubmittedLabel'}`)}</dt>
+                <dd className={fullyGraded ? styles.accuracy : undefined}>{fullyGraded
+                  ? t('classroomComplete.accuracyPercent', { percent: Math.round(assessment.correctCount / assessment.questionCount * 100) })
                   : t('classroomComplete.questionCount', { count: assessment.pendingCount || assessment.unsubmittedCount })}</dd>
               </div>
             </dl>

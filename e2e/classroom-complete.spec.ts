@@ -108,7 +108,16 @@ for (const viewport of [
       ...(process.env.PRELAUNCH_E2E_BROWSER === 'firefox' ? {} : { isMobile: true }) } : {}) });
     test('keeps results and review actions readable and reachable', async ({ page, baseURL }, testInfo) => {
       const { review, errors } = await openReview(page, baseURL!);
-      await expect(review.getByText('35 / 45 分')).toBeVisible();
+      await expect(review.getByText('正确率', { exact: true })).toBeVisible();
+      const accuracy = review.locator('dd').filter({ hasText: /^67%$/ });
+      await expect(accuracy).toBeVisible();
+      await expect(review.getByText(/\d+ \/ \d+ 分/)).toHaveCount(0);
+      const accuracyLayout = await accuracy.evaluate(element => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return { lines: range.getClientRects().length, overflow: element.scrollWidth > element.clientWidth + 1 };
+      });
+      expect(accuracyLayout).toEqual({ lines: 1, overflow: false });
       await expect(review.getByText('3 / 3 题')).toBeVisible();
       await expect(review.getByText('完全答对')).toBeVisible();
       await expect(review.getByText('2 题', { exact: true })).toBeVisible();
@@ -157,7 +166,8 @@ test('late server grades replace pending feedback on the open ending page', asyn
     { questionId: 'evidence', correct: null, status: 'graded', earned: 15 },
     { questionId: 'method', correct: null, status: 'graded', earned: 10 },
   ] } })));
-  await expect(review.getByText('45 / 45 分')).toBeVisible();
+  await expect(review.getByText('正确率', { exact: true })).toBeVisible();
+  await expect(review.getByText('100%', { exact: true })).toBeVisible();
   await expect(review.getByText('3 题', { exact: true })).toBeVisible();
   await expect(review.getByText(/这次小测全部答对了/)).toBeVisible();
   await expect(review.getByText('待批阅', { exact: true })).toHaveCount(0);
@@ -170,7 +180,7 @@ test('unfinished quiz feedback leads directly back to the unanswered quiz', asyn
   await expect(review.getByText('0 / 3 题')).toBeVisible();
   await expect(review.getByText('待提交', { exact: true })).toBeVisible();
   await expect(review.getByText(/还有小测未完成/)).toBeVisible();
-  await expect(review.getByText('小测得分', { exact: true })).toHaveCount(0);
+  await expect(review.getByText('正确率', { exact: true })).toHaveCount(0);
   await review.getByRole('button', { name: '继续完成小测' }).click();
   await expect(review).toHaveCount(0);
   await page.getByRole('button', { name: '开始答题', exact: true }).click();

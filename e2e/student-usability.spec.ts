@@ -3,16 +3,18 @@ import { expect, test, type BrowserContext, type Locator, type Page } from '@pla
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { SignJWT } from 'jose';
-import { DEFAULT_STAGES, type ClassroomSubmission, type Course, type KnowledgeLectureAttempt } from '../src/lib/session/types';
+import { DEFAULT_STAGES, type ClassroomSubmission, type Course, type KnowledgeLectureAttempt, type KnowledgeLectureTutorThread } from '../src/lib/session/types';
 import type { CodeArtifact } from '../src/lib/ai-collaboration/code-artifact';
 import type { SubmissionSaveRecord } from '../src/lib/browser/submission-save-outbox';
+import { normalizePblCourseConfig } from '../src/lib/pbl-course-config';
+import { captureDesktopScreenshot, desktopAcceptanceProfiles, withDesktopProfile } from './fixtures/desktop-coverage';
 
 // Shipped UI with isolated browser fixtures. No business writes reach the service.
 const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || 'http://localhost:3000';
 if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(baseURL).hostname)) {
   throw new Error('Student usability fixtures require a local acceptance service');
 }
-test.use({ baseURL, serviceWorkers: 'block', reducedMotion: 'reduce' });
+test.use({ baseURL, serviceWorkers: 'block', contextOptions: { reducedMotion: 'reduce' } });
 const courseId = 'student-usability-course';
 const studentId = 'student-usability-student';
 const classroomId = 'student-usability-player';
@@ -45,19 +47,21 @@ async function fixture(context: BrowserContext, mode: 'learning' | 'python' | 'c
   const isCode = mode === 'python' || mode === 'c';
   const code = JSON.stringify({ version: 1, language: mode === 'c' ? 'c' : 'python', activeFileId: 'main', files: [{ id: 'main',
     path: mode === 'c' ? 'main.c' : 'main.py', content: mode === 'c' ? mainCContent : 'print(1)\n' }] });
-  const thread = { id: 'thread', attemptId: attempt.id, questionId: 'question',
+  const thread: KnowledgeLectureTutorThread = { id: 'thread', attemptId: attempt.id, questionId: 'question',
     messages: [{ id: 'explanation', role: 'assistant', content: explanation, createdAt: at }],
-    boardNotes: [{ id: 'note', title: '记录与核验', body: explanation.repeat(5) }], createdAt: at, updatedAt: at };
+    boardNotes: [{ id: 'note', title: '记录与核验', body: explanation.repeat(5), kind: 'concept', createdAt: at }], createdAt: at, updatedAt: at };
   const course = {
     id: courseId, name: '学生课堂与中文输入适配验收', version: 1, status: 'teaching',
     subject: '科学', grade: '七年级', hours: 1, summary: '', drivingQuestion: '如何比较观察结果？',
     stages: DEFAULT_STAGES.map(stage => ({ ...stage })), currentStageIndex: mode === 'learning' ? 1 : 2,
-    pblConfig: { makeArtifactMode: isCode ? mode : 'document' }, aiLearningClassroomId: classroomId,
+    pblConfig: normalizePblCourseConfig({ makeArtifactMode: isCode ? mode : 'document' }), aiLearningClassroomId: classroomId,
     students: [{ id: studentId, name: '适配验收学生', joinedAt: at, stageProgress: {} }],
     groups: [], resources: [], activityLog: [], uiState: {},
     submissions: [{ id: 'draft', courseId, studentId, stageKey: 'make', type: isCode ? 'code' : 'document',
       title: '观察成果', content: isCode ? code : '<p>我的观察记录</p>', status: 'draft', version: 2, createdAt: at, updatedAt: at }],
-    aiLearningProgress: { [studentId]: { classroomId, knowledgeLectureAttempts: [attempt], knowledgeLectureTutorThreads: [thread] } },
+    aiLearningProgress: { [studentId]: { classroomId, studentId, currentSceneIndex: 0, totalScenes: 1,
+      completedScenes: [], lastActiveAt: at, masteryLevel: 'in-progress',
+      knowledgeLectureAttempts: [attempt], knowledgeLectureTutorThreads: [thread] } },
     content: { pblOutline: '', knowledgePoints: [
       { id: 'observation', name: '观察记录', description: '记录日期、地点、观察时长与数量。' },
       { id: 'comparison', name: '证据比较', description: '统一观察条件后比较记录。' },
@@ -164,11 +168,11 @@ async function fixture(context: BrowserContext, mode: 'learning' | 'python' | 'c
   return { tutorMessages, unexpected, pageErrors, faults, saves, saveAttempts, runs };
 }
 
-for (const viewport of [{ width: 1366, height: 512 }, { width: 1024, height: 576 }, { width: 390, height: 844 }]) {
-  test(`student classroom knowledge graph supports selection and returning to the lesson at ${viewport.width}x${viewport.height}`, async ({ context }, info) => {
+for (const profile of desktopAcceptanceProfiles([{ width: 1366, height: 512 }, { width: 1024, height: 576 }, { width: 390, height: 844 }])) {
+  const { viewport } = profile;
+  test(`student classroom knowledge graph supports selection and returning to the lesson at ${viewport.width}x${viewport.height} ${profile.name}`, async ({ browser }, info) => {
+    await withDesktopProfile(profile, browser, info, async ({ context, page }) => {
     const audit = await fixture(context, 'learning');
-    const page = await context.newPage();
-    await page.setViewportSize(viewport);
     await page.goto(`/student/classroom/${courseId}`);
     const openGraph = page.getByRole('button', { name: '完整浏览课程思维导图', exact: true });
     await expectReachable(openGraph, page);
@@ -176,14 +180,17 @@ for (const viewport of [{ width: 1366, height: 512 }, { width: 1024, height: 576
     const graph = page.getByRole('dialog', { name: '课程思维导图', exact: true });
     await expect(graph).toBeVisible();
     const bounds = await graph.boundingBox();
+    const actual = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     // The expanded map uses the available screen, with 8px mobile / 16px desktop margins.
-    const margin = viewport.width <= 700 ? 8 : 16;
-    expect(bounds!.width).toBeCloseTo(Math.min(1440, viewport.width - 2 * margin), 0);
-    expect(bounds!.height).toBeCloseTo(Math.min(900, viewport.height - 2 * margin), 0);
-    expect(bounds!.x).toBeGreaterThanOrEqual(margin);
-    expect(bounds!.y).toBeGreaterThanOrEqual(margin);
-    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width - margin);
-    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(viewport.height - margin);
+    const margin = actual.width <= 700 ? 8 : 16;
+    // innerWidth/Height are integers; native zoom can lay out 100dvw/dvh at
+    // fractional CSS pixels. Keep a single-pixel bound for that rounding.
+    expect(Math.abs(bounds!.width - Math.min(1440, actual.width - 2 * margin))).toBeLessThanOrEqual(1);
+    expect(Math.abs(bounds!.height - Math.min(900, actual.height - 2 * margin))).toBeLessThanOrEqual(1);
+    expect(bounds!.x).toBeGreaterThanOrEqual(margin - 1);
+    expect(bounds!.y).toBeGreaterThanOrEqual(margin - 1);
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(actual.width - margin + 1);
+    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(actual.height - margin + 1);
     // These controls must be both on screen and unobscured by the dialog clip.
     for (const title of ['Zoom In', 'Zoom Out', 'Fit View']) {
       const control = graph.getByRole('button', { name: title, exact: true });
@@ -195,6 +202,10 @@ for (const viewport of [{ width: 1366, height: 512 }, { width: 1024, height: 576
     }
     await expect(graph.locator('.react-flow__node')).toHaveCount(2);
     await expect(graph.locator('.react-flow__edge')).toHaveCount(1);
+    for (const node of await graph.locator('.react-flow__node').all()) {
+      await expect(node).toBeInViewport({ ratio: 1 - 1e-6 });
+      await node.click({ trial: true });
+    }
     const concept = graph.getByLabel('证据比较，核心', { exact: true });
     // Scaled canvas nodes can report 0.99999988 even when completely inside the clip.
     await expect(concept).toBeInViewport({ ratio: 1 - 1e-6 });
@@ -208,13 +219,14 @@ for (const viewport of [{ width: 1366, height: 512 }, { width: 1024, height: 576
     await expect(graph.locator('.react-flow__node[data-id="comparison"]')).toHaveClass(/selected/);
     const closeGraph = graph.getByRole('button', { name: '关闭对话框', exact: true });
     await expectReachable(closeGraph, page);
-    await page.screenshot({ path: info.outputPath('student-classroom-knowledge-graph.png') });
+    await captureDesktopScreenshot(page, info.outputPath('student-classroom-knowledge-graph.png'));
     await closeGraph.click();
     await expect(graph).toHaveCount(0);
     await expect(page.locator('[data-stage-host-mode="student"]')).toHaveAttribute('data-active-scene-id', 'quiz');
     await expect(page.getByRole('button', { name: '助教讲解', exact: true })).toBeVisible();
     expect(audit.pageErrors).toEqual([]);
     expect(audit.unexpected).toEqual([]);
+    }, baseURL);
   });
 }
 
@@ -266,18 +278,19 @@ async function expectReachable(control: Locator, page: Page) {
   expect(bounds).not.toBeNull();
   expect(bounds!.x).toBeGreaterThanOrEqual(0);
   expect(bounds!.y).toBeGreaterThanOrEqual(0);
-  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1);
-  expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(page.viewportSize()!.height + 1);
+  const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
+  expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(viewport.width + 1);
+  expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(viewport.height + 1);
   // Includes occlusion checks, beyond merely having an in-viewport bounding box.
   await control.click({ trial: true });
 }
 
-for (const viewport of [{ width: 1366, height: 768 }, { width: 911, height: 512 }, { width: 390, height: 844 }]) {
-  test(`student tutor keeps explanation, composer and keyboard usable at ${viewport.width}x${viewport.height}`, async ({ context }, info) => {
+for (const profile of desktopAcceptanceProfiles([{ width: 1366, height: 768 }, { width: 911, height: 512 }, { width: 390, height: 844 }])) {
+  const { viewport } = profile;
+  test(`student tutor keeps explanation, composer and keyboard usable at ${viewport.width}x${viewport.height} ${profile.name}`, async ({ browser }, info) => {
+    await withDesktopProfile(profile, browser, info, async ({ context, page }) => {
     await context.setDefaultTimeout(15_000);
     const audit = await fixture(context, 'learning');
-    const page = await context.newPage();
-    await page.setViewportSize(viewport);
     await page.goto(`/student/classroom/${courseId}`);
     const trigger = page.getByRole('button', { name: '助教讲解', exact: true });
     await trigger.click();
@@ -291,7 +304,7 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 911, height: 512 
     await question.scrollIntoViewIfNeeded();
     await expect(question).toBeInViewport();
     const explanationScreenshot = info.outputPath('student-tutor-explanation.png');
-    await page.screenshot({ path: explanationScreenshot });
+    await captureDesktopScreenshot(page, explanationScreenshot);
     await info.attach('student-tutor-explanation', { path: explanationScreenshot, contentType: 'image/png' });
     const input = dialog.getByPlaceholder('把不明白的地方告诉助教…');
     await input.fill('请解释比较的方法');
@@ -303,7 +316,7 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 911, height: 512 
     const send = dialog.getByRole('button', { name: '发送追问' });
     await expectReachable(send, page);
     const composerScreenshot = info.outputPath('student-tutor-composer.png');
-    await page.screenshot({ path: composerScreenshot });
+    await captureDesktopScreenshot(page, composerScreenshot);
     await info.attach('student-tutor-composer', { path: composerScreenshot, contentType: 'image/png' });
     await input.press('Enter');
     await expect.poll(() => audit.tutorMessages).toEqual(['请解释比较的方法']);
@@ -313,14 +326,16 @@ for (const viewport of [{ width: 1366, height: 768 }, { width: 911, height: 512 
     await expect(trigger).toBeFocused();
     expect(audit.pageErrors).toEqual([]);
     expect(audit.unexpected).toEqual([]);
+    }, baseURL);
   });
 }
 
 for (const mode of ['python', 'c', 'document'] as const) {
-  test(`student ${mode} retains draft recovery and save actions in a narrow desktop window`, async ({ context }, info) => {
+  for (const profile of desktopAcceptanceProfiles([{ width: 768, height: 576 }])) {
+  const { viewport } = profile;
+  test(`student ${mode} retains draft recovery and save actions in a narrow desktop window ${viewport.width}x${viewport.height} ${profile.name}`, async ({ browser }, info) => {
+    await withDesktopProfile(profile, browser, info, async ({ context, page }) => {
     const audit = await fixture(context, mode);
-    const page = await context.newPage();
-    await page.setViewportSize({ width: 768, height: 576 });
     await page.goto(`/student/ai-collaboration/${courseId}`);
     const download = page.getByRole('button', { name: mode === 'document' ? '下载本机草稿' : '下载本机代码草稿', exact: true });
     await expectReachable(download, page);
@@ -341,10 +356,14 @@ for (const mode of ['python', 'c', 'document'] as const) {
       await expect(fileName).toHaveCount(0);
       await expect(page.getByRole('button', { name: helperName, exact: true })).toBeVisible();
     }
-    await page.screenshot({ path: info.outputPath(`student-${mode}-recovery-header.png`) });
+    const recoveryScreenshot = info.outputPath(`student-${mode}-recovery-header.png`);
+    await captureDesktopScreenshot(page, recoveryScreenshot);
+    await info.attach(`student-${mode}-recovery-header`, { path: recoveryScreenshot, contentType: 'image/png' });
     expect(audit.pageErrors).toEqual([]);
     expect(audit.unexpected).toEqual([]);
+    }, baseURL);
   });
+  }
 }
 
 test('student C files survive a failed save and reload, then save and run with mocked API', async ({ context }, info) => {

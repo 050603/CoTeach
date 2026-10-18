@@ -26,6 +26,7 @@ import { assertIsolatedRestoreDatabase, restoredClassroomEnvironment, runFileCom
 import { verifyStaticRuntime } from './lib/prelaunch-static-runtime.mjs';
 import { verifyReadApiBoundaryHttp } from './lib/prelaunch-read-api-boundary.mjs';
 import { HTTP_UPSTREAM_POLICY } from './lib/http-upstream-policy.mjs';
+import { desktopSizes, openLayoutContext, measureLayoutEnvironment, captureLayoutScreenshot, deployedLayoutBuild, settleLayoutAssets } from './lib/layout-browser.mjs';
 import { preserveAcceptanceFailureDatabases } from './lib/classroom-acceptance-failure-preservation.mjs';
 import { withCleanupRejectionGuard } from './lib/classroom-acceptance-promise-lifecycle.mjs';
 import { courseReadExperimentPrimaryURL, courseReadWorkerSettings, provisionCourseReadRole } from './lib/course-read-role.mjs';
@@ -223,7 +224,7 @@ async function checkedRequest(context, method, url, data, expected = 200) {
   return body;
 }
 
-async function pageCheck(context, name, route, expected, expectedApiErrors = []) {
+async function pageCheckAtViewport(context, name, route, expected, expectedApiErrors = [], layout) {
   const page = await context.newPage();
   const pageErrors = [];
   const resources = [];
@@ -246,6 +247,25 @@ async function pageCheck(context, name, route, expected, expectedApiErrors = [])
     assert.deepEqual(pageErrors, [], 'uncaught browser error');
     assert.deepEqual(resources, [], 'broken static resource');
     assert.deepEqual(apiErrors, [], 'unexpected API response');
+    if (layout) {
+      await settleLayoutAssets(page);
+      const runtime = await measureLayoutEnvironment(page, layout);
+      const brokenImages = await page.evaluate(() => [...document.images].filter(img => img.getClientRects().length && (!img.complete || !img.naturalWidth)).map(img => img.currentSrc || img.src));
+      assert.deepEqual(brokenImages, [], 'page images decoded');
+      const controls = [];
+      if (/classroom-setup@/.test(name)) {
+        for (const button of await page.getByRole('button').all()) {
+          if (!await button.isVisible()) continue;
+          const label = await button.getAttribute('aria-label') || (await button.innerText()).trim();
+          const enabled = await button.isEnabled();
+          if (enabled) await button.click({ trial: true, timeout: 5000 });
+          controls.push({ label, enabled, reachable: enabled ? true : null });
+        }
+      }
+      const file = path.join(output, `${name.replaceAll('/', '-')}`);
+      await captureLayoutScreenshot(page, `${file}.png`, layout.nativeZoom);
+      writeFileSync(`${file}.json`, JSON.stringify({ route, buildId: await deployedLayoutBuild(origin), browser: layout.identity, runtime, controls, pageErrors, resources, apiErrors }, null, 2));
+    }
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
     assert.ok(overflow <= 2, `horizontal overflow ${overflow}px`);
     record(name, '通过', '', 'browser-real-backend');
@@ -254,6 +274,30 @@ async function pageCheck(context, name, route, expected, expectedApiErrors = [])
     await page.screenshot({ path: shot, fullPage: true }).catch(() => undefined);
     record(name, '失败', String(error.message).slice(0, 350), 'browser-real-backend');
   } finally { await page.close(); }
+}
+
+// These server-rendered routes read repositories before browser interception.
+// Exercise them with real synthetic accounts in the disposable database.
+async function pageCheck(context, name, route, expected, expectedApiErrors = []) {
+  if (process.env.PRELAUNCH_DESKTOP_LAYOUT !== '1'
+    || !['teacher/legacy-template-setup', 'teacher/compatible-classroom-setup', 'teacher/pbl-classroom-setup', 'teacher/legacy-classroom-history'].includes(name)) {
+    return pageCheckAtViewport(context, name, route, expected, expectedApiErrors);
+  }
+  const matrices = [
+    ...desktopSizes.map(([width, height]) => ({ viewport: { width, height }, zoom: 1, dpr: 1, nativeZoom: false })),
+    ...[[1366, 768], [1920, 1080]].flatMap(([width, height]) => [0.8, 0.9, 1, 1.1, 1.25, 1.5]
+      .map(zoom => ({ viewport: { width, height }, zoom, dpr: 1, nativeZoom: true }))),
+  ];
+  for (const matrix of matrices) {
+    const session = await openLayoutContext({ browser, ...matrix, ...browserConfig,
+      reducedMotion: 'reduce', serviceWorkers: 'block' });
+    try {
+      await session.context.addCookies(await context.cookies());
+      const suffix = `${matrix.viewport.width}x${matrix.viewport.height}-${matrix.nativeZoom ? 'native' : 'viewport'}-${matrix.zoom}`;
+      await pageCheckAtViewport(session.context, `${name}@${suffix}`, route, expected, expectedApiErrors,
+        { ...matrix, identity: session.identity, physicalWidth: matrix.viewport.width, physicalHeight: matrix.viewport.height });
+    } finally { await session.close(); }
+  }
 }
 
 async function checkConfiguredProviders(teacher) {
@@ -939,6 +983,7 @@ async function checkFiveStageClassroom(teacher, student, offering, chapter, invi
   }, 201)).activity;
   await checkedRequest(teacher, 'PATCH', `/api/platform/activities/${activity.id}`, { isOpen: true });
   const instance = await db.classroomInstance.findFirstOrThrow({ where: { activityId: activity.id } });
+  await pageCheck(teacher, 'teacher/pbl-classroom-setup', `/teacher/teach/${instance.id}/setup`, '班级配置');
   await checkedRequest(teacher, 'POST', `/api/platform/classroom-instances/${instance.id}/start`, {});
   const sharedWarmups = await db.knowledgeExplanationWarmup.findMany({ where: { input: { path: ['classroomId'], equals: classroomId } } });
   assert.equal(sharedWarmups.length, 1, '发布与开课必须按同一资源内容共用预热任务');
@@ -1004,7 +1049,7 @@ async function checkFiveStageClassroom(teacher, student, offering, chapter, invi
     await player.route('**/api/openmaic/generate/tts', route => route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"INJECTED_TTS_UNAVAILABLE"}' }));
     await player.getByRole('button', { name: '助教讲解', exact: true }).click();
     await player.getByRole('button', { name: '重试讲解', exact: true }).waitFor({ timeout: 30_000 });
-    await player.getByText('助教讲解暂时不可用，题目解析仍可查看。请点击重试讲解。', { exact: true }).waitFor();
+    await player.getByText('助教讲解暂时无法加载，原题仍可查看。请点击重试讲解重新加载。', { exact: true }).waitFor();
     await player.getByRole('dialog', { name: '助教题目讲解' }).getByText(question.analysis).first().waitFor();
     assert.equal(injectedFailures, 1, '首次讲解失败不应无界重试');
     assert.deepEqual(playerErrors, [], '故障注入后出现非预期浏览器或接口异常');
@@ -1831,6 +1876,7 @@ try {
   }, 201)).activity;
   await checkedRequest(teacher, 'PATCH', `/api/platform/activities/${classroomActivity.id}`, { isOpen: true });
   const instance = await db.classroomInstance.findFirstOrThrow({ where: { activityId: classroomActivity.id } });
+  await pageCheck(teacher, 'teacher/compatible-classroom-setup', `/teacher/teach/${instance.id}/setup`, '课堂工作台');
   await checkedRequest(teacher, 'POST', `/api/platform/classroom-instances/${instance.id}/start`, {});
   const entered = await checkedRequest(student, 'POST', `/api/platform/classroom-instances/${instance.id}/enter`, {});
   const participationId = entered.participation?.id;

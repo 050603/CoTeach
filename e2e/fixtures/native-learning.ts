@@ -1,5 +1,6 @@
 import { browserLearningEventReceipt, createBrowserActionReceipts } from '../../scripts/lib/classroom-acceptance-action-receipts.mjs';
 import type { Course, KnowledgeLectureAttempt } from '../../src/lib/session/types';
+import { normalizePblCourseConfig } from '../../src/lib/pbl-course-config';
 
 const now = '2026-10-13T00:00:00.000Z';
 const id = 'native-learning-course';
@@ -23,22 +24,24 @@ export function nativeLearningFixture() {
   let failSave = true;
   const actionReceipts = createBrowserActionReceipts(id, now);
   const tutorMessages = [{ id: 'native-explanation', role: 'assistant', content: '先比较相同的观察时长，再依据记录讨论差异。', createdAt: now }];
-  const course = {
+  const course: Course = {
     id, version: 1, name: '原生缩放科学观察课堂', subject: '科学', grade: '初中', hours: 1,
     status: 'teaching', summary: '', drivingQuestion: '如何比较鸟类数量？', createdAt: now, updatedAt: now,
-    stages: [{ key: 'launch', label: '项目启动', view: 'simple-resource' }, { key: 'ai-learning', label: '知识讲授', view: 'ai-learning' },
-      { key: 'make', label: '项目实践', view: 'ai-collaboration' }, { key: 'showcase', label: '成果汇报', view: 'showcase-reporting' },
-      { key: 'reflection', label: '学习反思', view: 'reflection-survey' }], currentStageIndex: 1,
+    stages: [{ key: 'launch', label: '项目启动', view: 'simple-resource', description: '查看课堂任务与观察要求。' },
+      { key: 'ai-learning', label: '知识讲授', view: 'ai-learning', description: '学习科学观察方法并完成检测。' },
+      { key: 'make', label: '项目实践', view: 'ai-collaboration', description: '记录观察结果并保存项目成果。' },
+      { key: 'showcase', label: '成果汇报', view: 'showcase-reporting', description: '展示观察证据与结论。' },
+      { key: 'reflection', label: '学习反思', view: 'reflection-survey', description: '回顾观察方法与学习收获。' }], currentStageIndex: 1,
     students: [{ id: studentId, name: '原生缩放验收', joinedAt: now, stageProgress: {} }],
     resources: [], groups: [], submissions: [], activityLog: [], uiState: {},
-    aiLearningClassroomId: 'native-learning-classroom', pblConfig: { makeArtifactMode: 'python' },
+    aiLearningClassroomId: 'native-learning-classroom', pblConfig: normalizePblCourseConfig({ makeArtifactMode: 'python' }),
     content: { pblOutline: '记录观察证据', lessonOutline: [], evaluationPlan: { dimensions: [], overallRubric: '' },
       knowledgePoints: [{ id: 'native-point', name: '科学观察', description: question.analysis }],
-      knowledgeLectureSections: [{ id: 'native-section', title: '科学观察', order: 0, quizOutlineId: 'native-quiz',
+      knowledgeLectureSections: [{ id: 'native-section', title: '科学观察', order: 0, estimatedMinutes: 5, quizOutlineId: 'native-quiz',
         sceneOutlineIds: [], knowledgePointIds: ['native-point'] }] },
-    aiLearningProgress: { [studentId]: { classroomId: 'native-learning-classroom', currentSceneIndex: 0, totalScenes: 1,
-      completedScenes: ['native-scene'], lastActiveAt: now, knowledgeLectureAttempts: [attempt] } },
-  } as Course;
+    aiLearningProgress: { [studentId]: { classroomId: 'native-learning-classroom', studentId, currentSceneIndex: 0, totalScenes: 1,
+      completedScenes: ['native-scene'], lastActiveAt: now, masteryLevel: 'in-progress', knowledgeLectureAttempts: [attempt] } },
+  };
   const state = () => ({ courses: [course], hydrated: true, user: { role, name: '原生缩放验收' },
     ...(role === 'student' ? { studentId, studentName: '原生缩放验收', joinedCourseId: id } : {}) });
   return {
@@ -49,7 +52,7 @@ export function nativeLearningFixture() {
       role = 'student';
       failSave = true;
       course.currentStageIndex = mode === 'quiz' ? 1 : 2;
-      course.pblConfig = { ...course.pblConfig, makeArtifactMode: mode === 'document' ? 'document' : 'python' };
+      course.pblConfig = normalizePblCourseConfig({ ...course.pblConfig, makeArtifactMode: mode === 'document' ? 'document' : 'python' });
     },
     setTeacherMode() {
       active = true;
@@ -60,7 +63,7 @@ export function nativeLearningFixture() {
       course.classroomPopulation = { enrolledCount: 30, enteredCount: 30 };
       course.aiLearningProgress = Object.fromEntries(course.students.map(student => [student.id, {
         classroomId: 'native-learning-classroom', studentId: student.id, currentSceneIndex: 0, totalScenes: 1,
-        completedScenes: ['native-scene'], lastActiveAt: now,
+        completedScenes: ['native-scene'], lastActiveAt: now, masteryLevel: 'in-progress',
         knowledgeLectureAttempts: [{ ...attempt, id: `native-attempt-${student.id}` }],
       }]));
       // The same paused timing contract as teacher-presentation.spec.ts keeps

@@ -51,10 +51,12 @@ afterEach(() => {
 });
 
 describe("classroom completion review", () => {
-  it("displays the actual weighted grade including AI-graded answers", () => {
+  it("displays accuracy including fully correct AI-graded answers without a points total", () => {
     saveQuiz();
     render(<I18nProvider locale="zh-CN"><ClassroomCompletePage scenes={[scene]} title="课程" /></I18nProvider>);
-    expect(screen.getByText("25 / 25 分")).toBeInTheDocument();
+    expect(metric("正确率")).toHaveTextContent("100%");
+    expect(screen.queryByText("小测得分")).toBeNull();
+    expect(screen.queryByText(/\d+ \/ \d+ 分/)).toBeNull();
     expect(metric("已提交")).toHaveTextContent("2 / 2 题");
     expect(metric("完全答对")).toHaveTextContent("2 题");
     expect(screen.getByText(/这次小测全部答对了/)).toBeInTheDocument();
@@ -62,6 +64,14 @@ describe("classroom completion review", () => {
     expect(screen.getByRole("group", { name: "小测回顾" })).toBeInTheDocument();
     expect(screen.queryByText(/原始得分|掌握率|知识讲授|随堂检测回顾|本课内容/)).toBeNull();
     expect(screen.getAllByRole("heading")).toHaveLength(1);
+  });
+
+  it.each([0, 5])("counts an AI answer earning %s of 10 points below full credit as needing review", (earned) => {
+    saveQuiz([grades[0], { ...grades[1], earned }]);
+    render(<I18nProvider locale="zh-CN"><ClassroomCompletePage scenes={[scene]} title="课程" /></I18nProvider>);
+    expect(metric("正确率")).toHaveTextContent("50%");
+    expect(metric("完全答对")).toHaveTextContent("1 题");
+    expect(screen.getByText(/别忘了回看错题与解析/)).toBeInTheDocument();
   });
 
   it("shows pending grading without treating submitted questions as unanswered", () => {
@@ -73,6 +83,7 @@ describe("classroom completion review", () => {
     expect(screen.getByText(/批阅完成后记得回来/)).toBeInTheDocument();
     expect(screen.queryByRole("meter")).toBeNull();
     expect(screen.queryByText("待提交")).toBeNull();
+    expect(screen.queryByText("正确率")).toBeNull();
   });
 
   it("offers the unfinished quiz and forwards review choices to the player", () => {
@@ -96,7 +107,7 @@ describe("classroom completion review", () => {
     expect(metric("完全答对")).toHaveTextContent("1 题");
     expect(metric("待批阅")).toHaveTextContent("1 题");
     expect(screen.getByText(/还有小测未完成/)).toBeInTheDocument();
-    expect(screen.queryByText("小测得分")).toBeNull();
+    expect(screen.queryByText("正确率")).toBeNull();
     expect(screen.queryByRole("meter")).toBeNull();
   });
 
@@ -104,7 +115,7 @@ describe("classroom completion review", () => {
     saveQuiz(grades.map((grade) => ({ ...grade, earned: 0, status: "incorrect" })));
     render(<I18nProvider locale="zh-CN"><ClassroomCompletePage scenes={[scene]} title="课程" onReviewScene={vi.fn()} /></I18nProvider>);
     expect(screen.getByRole("heading", { name: "又向前迈进了一步！" })).toBeInTheDocument();
-    expect(screen.getByText("0 / 25 分")).toBeInTheDocument();
+    expect(metric("正确率")).toHaveTextContent("0%");
     expect(metric("完全答对")).toHaveTextContent("0 题");
     expect(screen.getByText(/别忘了回看错题与解析/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "回看错题与解析" })).toBeInTheDocument();
@@ -119,6 +130,7 @@ describe("classroom completion review", () => {
         ...grade, status: "graded", earned: id === reviewScene.id && grade.questionId === "blank" ? 5 : grade.earned,
       })) })} /></I18nProvider>);
     expect(metric("完全答对")).toHaveTextContent("3 题");
+    expect(metric("正确率")).toHaveTextContent("75%");
     fireEvent.click(screen.getByRole("button", { name: "回看错题与解析" }));
     expect(onReviewScene).toHaveBeenCalledWith(reviewScene.id);
   });
@@ -137,7 +149,7 @@ describe("classroom completion review", () => {
   it.each(["missing", "stale"])("prefers saved server attempts by outline identity over %s browser grades", (cache) => {
     if (cache === "stale") saveQuiz(grades.map((grade) => ({ ...grade, earned: 0 })));
     renderConnected(serverAttempt());
-    expect(screen.getByText("25 / 25 分")).toBeInTheDocument();
+    expect(metric("正确率")).toHaveTextContent("100%");
     expect(metric("已提交")).toHaveTextContent("2 / 2 题");
     expect(metric("完全答对")).toHaveTextContent("2 题");
   });
@@ -148,7 +160,7 @@ describe("classroom completion review", () => {
     act(() => window.dispatchEvent(new CustomEvent("openpbl:knowledge-lecture-server-graded", {
       detail: { sceneId: scene.id, results: grades },
     })));
-    expect(screen.getByText("25 / 25 分")).toBeInTheDocument();
+    expect(metric("正确率")).toHaveTextContent("100%");
     expect(metric("完全答对")).toHaveTextContent("2 题");
     expect(screen.queryByText("待批阅")).toBeNull();
   });
@@ -162,7 +174,7 @@ describe("classroom completion review", () => {
     view.rerender(<I18nProvider locale="zh-CN"><KnowledgeLectureQuizLockProvider attemptsBySceneId={new Map([[scene.outlineId!, serverAttempt()]])}>
       <ClassroomCompletePageConnected />
     </KnowledgeLectureQuizLockProvider></I18nProvider>);
-    expect(screen.getByText("25 / 25 分")).toBeInTheDocument();
+    expect(metric("正确率")).toHaveTextContent("100%");
   });
 
   it("refreshes browser submissions changed in another tab", () => {
@@ -170,7 +182,7 @@ describe("classroom completion review", () => {
     expect(metric("待提交")).toHaveTextContent("2 题");
     saveQuiz();
     act(() => window.dispatchEvent(new StorageEvent("storage", { key: `quizResults:${scene.id}` })));
-    expect(screen.getByText("25 / 25 分")).toBeInTheDocument();
+    expect(metric("正确率")).toHaveTextContent("100%");
     expect(metric("已提交")).toHaveTextContent("2 / 2 题");
   });
 });

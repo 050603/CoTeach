@@ -44,6 +44,7 @@
 .stats > div + div { border-left: 1px solid var(--pbl-border); }
 .stats dt { color: var(--pbl-text-muted); font-size: 14px; line-height: 1.5; }
 .stats dd { margin: 7px 0 0; color: var(--pbl-student); font-size: 28px; font-weight: 600; line-height: 1.4; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.accuracy { white-space: nowrap; }
 .guidance { margin: 18px 0 0; color: var(--pbl-text-muted); font-size: 16px; line-height: 1.8; text-wrap: pretty; }
 
 .actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; max-width: 100%; margin-top: 24px; }

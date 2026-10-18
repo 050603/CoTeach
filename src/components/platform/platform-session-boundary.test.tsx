@@ -1,9 +1,9 @@
 import "@testing-library/jest-dom/vitest";
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-const route = vi.hoisted(() => ({ pathname: "/student/courses/demo" }));
-vi.mock("next/navigation", () => ({ usePathname: () => route.pathname }));
-vi.mock("@/lib/session/store", () => ({ SessionProvider: ({ children }: { children: React.ReactNode }) => <div data-testid="classroom-session">{children}</div> }));
+const route = vi.hoisted(() => ({ pathname: "/student/courses/demo", search: "" }));
+vi.mock("next/navigation", () => ({ usePathname: () => route.pathname, useSearchParams: () => new URLSearchParams(route.search) }));
+vi.mock("@/lib/session/store", () => ({ SessionProvider: ({ children, search }: { children: React.ReactNode; search?: string }) => <div data-testid="classroom-session" data-session-search={search}>{children}</div> }));
 import { PlatformSessionBoundary } from "./platform-session-boundary";
 describe("platform session boundary", () => {
   it("applies platform styles to the student profile without loading classroom state", () => {
@@ -44,5 +44,14 @@ describe("platform session boundary", () => {
     route.pathname = "/teacher/prepare/demo/verify";
     render(<PlatformSessionBoundary>备课</PlatformSessionBoundary>);
     expect(screen.getByTestId("classroom-session")).toBeInTheDocument();
+  });
+  it("updates the standalone player's session scope when its course query changes", () => {
+    route.pathname = "/student/ai-learning/native-player";
+    route.search = "courseId=course-1";
+    const view = render(<PlatformSessionBoundary>播放器</PlatformSessionBoundary>);
+    expect(screen.getByTestId("classroom-session")).toHaveAttribute("data-session-search", "courseId=course-1");
+    route.search = "courseId=course-2";
+    view.rerender(<PlatformSessionBoundary>播放器</PlatformSessionBoundary>);
+    expect(screen.getByTestId("classroom-session")).toHaveAttribute("data-session-search", "courseId=course-2");
   });
 });

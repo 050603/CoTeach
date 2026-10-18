@@ -10,7 +10,7 @@
 node scripts/check-desktop-layout.mjs --assert
 ```
 
-默认使用 Chromium，检查 10 个桌面分辨率、平板横竖屏、390/320 像素手机横竖屏。移动设备使用对应的 User-Agent、触控与移动视口配置，每个场景重新访问页面；登录旋转场景还检查横竖切换后学号输入值仍保留。WebKit 可单独运行：
+默认使用 Chromium，检查 13 个桌面分辨率、平板横竖屏、390/320 像素手机横竖屏。移动设备使用对应的 User-Agent、触控与移动视口配置，每个场景重新访问页面；登录旋转场景还检查横竖切换后学号输入值仍保留。WebKit 可单独运行：
 
 ```bash
 LAYOUT_BROWSER=webkit LAYOUT_DEVICES=pad-portrait,pad-landscape,phone-portrait,phone-landscape node scripts/check-desktop-layout.mjs --assert
@@ -28,7 +28,7 @@ LAYOUT_SCENARIOS=home,student-login-rotation,teacher-course-dialog LAYOUT_DEVICE
 
 - 页面横向溢出、关键容器内容溢出、弹窗超出屏幕、文字云裁切、柱图交互宽度。
 - 自然长中文标题的宽度和行数、意外文字溢出或被挤成极窄多行；明确配置的省略号和行数截断允许保留。
-- 页面 JavaScript 异常、HTTP 失败资源、网络失败、可见图片加载与解码、资源耗时及传输体积。
+- 页面 JavaScript 异常、HTTP 失败资源、网络失败、页面图片加载与解码（包括屏外图片）、资源耗时及传输体积。
 - 首页和课程夹具使用仓库实际静态图片，图片资源经过应用真实服务加载。
 
 结果持续写入 `/tmp/openpbl-responsive-*/report.json`，末尾生成 `summary.json`；失败场景及主要桌面/移动设备保存截图。`--assert` 在检测失败时返回非零状态。预期可横向滚动的内部容器不等同于页面溢出。
@@ -64,7 +64,7 @@ OPENPBL_RESOURCE_E2E_BASE_URL=http://127.0.0.1:3000 \
 pnpm exec playwright test e2e/branded-native-zoom.spec.ts --workers=1
 ```
 
-Edge 使用其实际路径与 `PRELAUNCH_E2E_BROWSER_LABEL=microsoft-edge`。原生缩放采用临时浏览器用户目录的原生页面缩放配置，固定外窗大小，验证 80%、100%、125%、150% 下实际 CSS 视口、DPR 和截图；不设置 CSS zoom、CDP pageScale 或模拟 viewport。测试包含师生登录、课程设置、学生问卷、真实播放器组件、助教错误与重试、中文输入组合态、焦点圈定与恢复，以及代码和文档协作保存错误与恢复。全部业务响应为浏览器内显式夹具，不能据此声称真实后端保存或真实 AI 通过。
+Edge 使用其实际路径与 `PRELAUNCH_E2E_BROWSER_LABEL=microsoft-edge`。原生缩放采用临时浏览器用户目录的原生页面缩放配置，固定外窗大小，验证 80%、90%、100%、110%、125%、150%、175%、200% 下实际 CSS 视口、DPR 和截图；不设置 CSS zoom、CDP pageScale 或模拟 viewport。测试包含师生登录、课程设置、学生问卷、真实播放器组件、助教错误与重试、中文输入组合态、焦点圈定与恢复，以及代码和文档协作保存错误与恢复。全部业务响应为浏览器内显式夹具，不能据此声称真实后端保存或真实 AI 通过。
 
 统一布局入口支持顺序运行两个真实浏览器，并将 DPR 检查与等效缩放视口分别标记：
 
@@ -77,6 +77,39 @@ node scripts/run-prelaunch-audit.mjs --browser-only --with-zoom
 ```
 
 `--with-zoom` 仅为等效视口回归；原生缩放仍使用上述 Playwright 测试。桌面默认包含 768×576、1024×576 等分屏和低高度场景；完整手机、平板矩阵可通过原有设备筛选单独运行。原生缩放并不等于 Windows/macOS 系统缩放或真机输入法、外接投影仪验收。
+
+## 仅桌面 Chrome、Edge 上线检查
+
+```bash
+PRELAUNCH_BROWSERS=google-chrome,microsoft-edge \
+PRELAUNCH_CHROME_EXECUTABLE_PATH=/absolute/path/to/chrome \
+PRELAUNCH_EDGE_EXECUTABLE_PATH=/absolute/path/to/msedge \
+PRELAUNCH_OUTPUT_DIR=test-results/desktop-compat/final \
+node scripts/run-prelaunch-audit.mjs --desktop-compat
+```
+
+此入口只选择桌面场景。100% 下覆盖 768×576、1024×576、1024×768、1280×720、1280×800、1366×768、1440×900、1536×864、1920×1080、1920×1200、2560×1440、3440×1440、3840×2160；1366×768 与 1920×1080 下覆盖原生 80%、90%、100%、110%、125%、150%，以及核心场景的 175%、200%。独立 DPR 1.25、1.5、2 检查保持 100% 页面缩放。固定外窗、实际内容视口、运行时浏览器身份、原生缩放、DPR 和已部署构建编号分别记录，资源与界面检查使用当前服务实际产物。
+
+矩阵使用独立浏览器上下文运行；平台与教学脚本可分别通过 `LAYOUT_WORKERS`、`TEACHING_WORKERS` 设置 1–8 个并行任务，桌面统一入口默认 4。屏外懒加载图片也先启用实际加载再等待解码；HTTP 200 但无法解码仍判失败。字体和图片整体等待上限为 15 秒，超时保留未完成资源诊断并判失败。
+
+独立学生播放器使用应用自托管的六个原始字体，资源与原许可证位于 `public/fonts/openmaic/`，保留原字族和二进制文件；`src/app/openmaic/fonts.css` 与应用的同源字体安全策略配套，不再依赖外部字体 CDN。
+
+入口复用平台、教学、素材故障及 Playwright 场景，包含正常内容、长文本、错误恢复、真实播放器、图表/公式、教材库网格/列表与阅读图谱、课件编辑、文档/代码恢复工具栏和五阶段课堂操作。完整前后测模板、指代说明、学生作答与固定操作栏沿用 `posttest-stage` 桌面回归。`e2e/fixtures/desktop-coverage.ts` 维护师生页面路由与检查的对应关系；库存测试会拒绝遗漏的新页面。Server Component 的开课配置、历史记录需要以下隔离后端检查，浏览器内 API 夹具不能替代这些页面的数据读取：
+
+```bash
+PRELAUNCH_REUSE_BUILD=1 PRELAUNCH_DESKTOP_LAYOUT=1 \
+PRELAUNCH_E2E_EXECUTABLE_PATH=/absolute/path/to/chrome \
+PRELAUNCH_E2E_BROWSER_LABEL=google-chrome \
+PRELAUNCH_REAL_PROVIDERS=0 PRELAUNCH_CLASSROOM_AI=0 \
+PRELAUNCH_OUTPUT_DIR=test-results/desktop-compat/isolated-chrome \
+node scripts/verify-prelaunch-functional.mjs
+```
+
+Edge 使用自己的实际可执行文件、标签与输出目录，两个隔离检查顺序执行。开课配置和历史记录执行相同的 13 个尺寸与两种窗口的六档常用原生缩放；其余真实后端和资源链路使用该脚本原有验收场景。使用 `PRELAUNCH_REUSE_BUILD=1` 时必须等生产构建完成后再启动隔离实例。
+
+单独补测可使用 `LAYOUT_NATIVE_ZOOM=1 LAYOUT_ZOOM=1.25` 或 `TEACHING_NATIVE_ZOOM=1 TEACHING_ZOOM=1.25`，同时指定品牌标签、可执行文件及桌面设备筛选；原生模式不得再设置模拟 DPR。素材故障检查支持 `LAYOUT_EXECUTABLE_PATH`、`LAYOUT_BROWSER_LABEL`、`LAYOUT_DEVICES=desktop` 和 `LAYOUT_OUTPUT_DIR`。新增页面专项支持 `OPENPBL_DESKTOP_VIEWPORTS`、`OPENPBL_DESKTOP_SCENARIOS`、`OPENPBL_DESKTOP_NATIVE_ZOOM` 和 `OPENPBL_DESKTOP_DPRS`；现有教材、图谱、助教、课件编辑和后测专项使用 `OPENPBL_E2E_DESKTOP_ONLY=1` 选择桌面矩阵。局部筛选结果只代表实际选择的场景，不能替代完整验收。
+
+本机自动检查不代表 Windows 真机验收。后补复核固定使用 Windows 上的 Chrome、Edge，在 1366×768、1920×1080 屏幕下组合系统显示缩放 100%、125%、150% 与浏览器缩放 100%、125%、150%；检查中文字体、弹窗/下拉菜单、图表/图谱、代码与文档编辑器、全屏进入/退出和窗口拖动后重绘。记录浏览器版本、实际桌面分辨率、系统缩放、页面缩放及结果截图；真机未执行项保持“待复核”。
 
 ## 隔离业务、师生联动与真实 AI
 

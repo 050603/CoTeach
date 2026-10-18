@@ -7,16 +7,22 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { chromium, webkit, devices } from '@playwright/test';
 import { SignJWT } from 'jose';
+import { selectLayoutCases, deployedLayoutBuild, openLayoutContext, measureLayoutEnvironment, captureLayoutScreenshot } from './lib/layout-browser.mjs';
 
 const baseURL = process.env.LAYOUT_BASE_URL || 'http://127.0.0.1:3000';
 if (!['127.0.0.1', 'localhost', '[::1]'].includes(new URL(baseURL).hostname)) throw new Error('Only local instances are supported');
 const browserName = process.env.LAYOUT_BROWSER || 'chromium';
 if (!['chromium', 'webkit'].includes(browserName)) throw new Error('LAYOUT_BROWSER must be chromium or webkit');
+const executablePath = process.env.LAYOUT_EXECUTABLE_PATH;
+const browserLabel = process.env.LAYOUT_BROWSER_LABEL || browserName;
+if (executablePath && browserName !== 'chromium') throw new Error('Branded image checks require Chromium');
+const buildId = await deployedLayoutBuild(baseURL);
 const secret = process.env.LAYOUT_JWT_SECRET || fs.readFileSync(process.env.LAYOUT_JWT_SECRET_FILE || 'deploy/secrets/jwt_secret.txt', 'utf8').trim();
 const token = await new SignJWT({ role: 'teacher', sv: 1, username: 'layout', displayName: '素材测试教师' })
   .setProtectedHeader({ alg: 'HS256' }).setSubject('layout-teacher').setIssuer('openpbl').setAudience('openpbl-app').setExpirationTime('1h').sign(new TextEncoder().encode(secret));
-const output = fs.mkdtempSync(path.join(os.tmpdir(), 'openpbl-image-stability-'));
-const browser = await ({ chromium, webkit })[browserName].launch();
+const output = process.env.LAYOUT_OUTPUT_DIR ? path.resolve(process.env.LAYOUT_OUTPUT_DIR) : fs.mkdtempSync(path.join(os.tmpdir(), 'openpbl-image-stability-'));
+fs.mkdirSync(output, { recursive: true });
+const browser = await ({ chromium, webkit })[browserName].launch(executablePath ? { executablePath } : {});
 const reports = [];
 const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><rect width="640" height="360" fill="#dce6df"/><path d="M200 120h100l20 15 20-15h100v140H340l-20 15-20-15H200z" fill="#fff" stroke="#658578" stroke-width="5"/></svg>';
 const profiles = [
@@ -25,9 +31,10 @@ const profiles = [
 ];
 
 try {
-  for (const { id, ...profile } of profiles) {
+  for (const { id, ...profile } of selectLayoutCases(profiles, process.env.LAYOUT_DEVICES)) {
     delete profile.defaultBrowserType;
-    const context = await browser.newContext({ ...profile, reducedMotion: 'reduce', serviceWorkers: 'block' });
+    const session = await openLayoutContext({ browser, engine: browserName, executablePath, label: browserLabel, ...profile, reducedMotion: 'reduce', serviceWorkers: 'block' });
+    const { context, identity } = session;
     await context.addCookies([{ name: 'openpbl_teacher', value: token, url: baseURL }]);
     await context.routeWebSocket('**/*', socket => socket.close());
     const page = await context.newPage();
@@ -37,7 +44,7 @@ try {
     const imageGate = new Promise(resolve => { releaseImage = resolve; });
     let sawSlowRequest;
     const slowRequested = new Promise(resolve => { sawSlowRequest = resolve; });
-    const report = { device: id, errors: [], unexpectedRequests: [], expected404s: 0, checks: [] };
+    const report = { device: id, buildId, identity, errors: [], unexpectedRequests: [], expected404s: 0, checks: [] };
     page.on('pageerror', error => report.errors.push(error.message));
     await page.route('**/api/**', route => {
       const request = route.request(), pathname = new URL(request.url()).pathname;
@@ -64,11 +71,12 @@ try {
     })));
     try {
       await page.goto(`${baseURL}/teacher/classes`, { waitUntil: 'domcontentloaded' });
+      Object.assign(report, await measureLayoutEnvironment(page));
       await page.getByRole('img', { name: '社区生态调查课程教学班封面（图片暂不可用）' }).waitFor();
       assert.equal(await page.locator('.pbl-teacher-class-cover img').count(), 0);
       assert.equal(await page.locator('.pbl-teacher-class-cover .pbl-learning-art').count(), 1);
       report.checks.push('404 switches to network-independent teaching illustration');
-      await page.screenshot({ path: path.join(output, `${id}-404.png`) });
+      await captureLayoutScreenshot(page, path.join(output, `${id}-404.png`));
 
       phase = 'slow';
       await page.reload({ waitUntil: 'domcontentloaded' });
@@ -106,20 +114,21 @@ try {
       assert.deepEqual(report.brokenImages, []);
       assert.deepEqual(report.errors, []);
       assert.deepEqual(report.unexpectedRequests, []);
-      await page.screenshot({ path: path.join(output, `${id}-recovered.png`) });
+      await captureLayoutScreenshot(page, path.join(output, `${id}-recovered.png`));
     } catch (error) {
       report.failure = error.message;
-      await page.screenshot({ path: path.join(output, `${id}-failed.png`) }).catch(() => {});
+      await captureLayoutScreenshot(page, path.join(output, `${id}-failed.png`)).catch(() => {});
     } finally {
       releaseImage();
       reports.push(report);
-      await context.close();
+      await session.close();
     }
   }
 } finally {
   await browser.close();
 }
-const summary = { browser: browserName, output, checks: reports.length, failures: reports.filter(report => report.failure).length, reports };
+const summary = { browser: browserLabel, buildId, output, checks: reports.length, failures: reports.filter(report => report.failure).length, reports };
+fs.writeFileSync(path.join(output, 'summary.json'), JSON.stringify(summary, null, 2));
 fs.writeFileSync(path.join(output, 'report.json'), JSON.stringify(summary, null, 2));
 console.log(JSON.stringify(summary, null, 2));
 if (summary.failures) process.exitCode = 1;

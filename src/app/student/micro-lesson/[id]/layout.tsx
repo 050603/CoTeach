@@ -1,4 +1,4 @@
-import '@openmaic/renderer/fonts.css';
+import '@/app/openmaic/fonts.css';
 import 'animate.css';
 import 'katex/dist/katex.min.css';
 import '@/app/openmaic/globals.css';

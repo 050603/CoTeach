@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { DEFAULT_STAGES, type Course } from "../src/lib/session/types";
 import { composeExperimentForms, publicExperimentQuestions, type ExperimentConfig, type ExperimentQuestion } from "../src/lib/platform/experiment";
 import { COTEACH_COMMUNITY_REFERENCE, COTEACH_SYSTEM_REFERENCE, COTEACH_TEACHER_REFERENCE, createCoTeachAssessmentTemplate } from "../src/lib/platform/experiment-templates";
+import { desktopAcceptanceViewports, desktopOnly } from './fixtures/desktop-coverage';
 
 test.use({ serviceWorkers: "block" });
 
@@ -97,14 +98,14 @@ async function mockClassroom(page: Page, role: "student" | "teacher", assessment
   return baseURL;
 }
 
-const templateViewports = [
+const templateViewports = desktopAcceptanceViewports([
   { width: 390, height: 844 },
   { width: 844, height: 390 },
   { width: 820, height: 1180 },
   { width: 1180, height: 820 },
   { width: 1366, height: 768 },
   { width: 768, height: 576 },
-];
+]);
 
 for (const viewport of templateViewports) {
   test(`teacher applies and saves the CoTeach template at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
@@ -199,6 +200,7 @@ for (const { phase, viewport, short } of [
   { phase: "posttest" as const, viewport: { width: 1024, height: 576 }, short: true },
 ]) {
   test(`standalone ${phase} keeps actions fixed and returns to the activity`, async ({ page }) => {
+    test.skip(desktopOnly && viewport.width === 390, 'Desktop acceptance excludes phone and tablet scenarios.');
     await page.setViewportSize(viewport);
     const activeQuestions = short ? questions.slice(0, 1) : questions;
     const baseURL = await mockClassroom(page, "student", phase, activeQuestions);
@@ -240,7 +242,7 @@ for (const { phase, viewport, short } of [
   });
 }
 
-for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 }, { width: 1366, height: 768 }]) {
+for (const viewport of desktopAcceptanceViewports([{ width: 390, height: 844 }, { width: 820, height: 1180 }, { width: 1366, height: 768 }])) {
   test(`student posttest works at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
     const baseURL = await mockClassroom(page, "student");
@@ -268,7 +270,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 820, height: 1180 
   });
 }
 
-for (const viewport of [{ width: 390, height: 844 }, { width: 1366, height: 768 }]) {
+for (const viewport of desktopAcceptanceViewports([{ width: 390, height: 844 }, { width: 1366, height: 768 }])) {
   test(`teacher posttest shows status and roster at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
     const baseURL = await mockClassroom(page, "teacher");

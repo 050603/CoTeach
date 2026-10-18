@@ -148,6 +148,65 @@ it('does not expose cached previous-classroom identity as hydrated when realtime
   expect(screen.getByTestId('course-version').textContent).toBe('3');
 });
 
+it('authenticates a standalone player with its course query instead of its native classroom ID', async () => {
+  navigation.pathname = '/student/ai-learning/native-player';
+  window.history.replaceState({}, '', `${navigation.pathname}?courseId=course-1`);
+  const session = deferred<Response>();
+  const fetcher = pendingIdentityFetch(session);
+  vi.stubGlobal('fetch', fetcher); inactiveSocket();
+  render(<SessionProvider><StudentProbe /></SessionProvider>);
+  await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/courses?courseId=course-1', expect.anything()));
+  expect(fetcher).not.toHaveBeenCalledWith('/api/courses?courseId=native-player', expect.anything());
+  expect(screen.getByTestId('hydrated').textContent).toBe('false');
+  await act(async () => { session.resolve(Response.json({ courses: [course], user: { role: 'student', name: '学生' },
+    studentId: 'student-1', studentName: '学生', joinedCourseId: course.id, updatedAt: course.updatedAt })); });
+  await waitFor(() => expect(screen.getByTestId('hydrated').textContent).toBe('true'));
+  expect(screen.getByTestId('joined-course').textContent).toBe(course.id);
+});
+
+it('reauthenticates a query-only player course change and rejects the previous course response', async () => {
+  navigation.pathname = '/student/ai-learning/native-player';
+  window.history.replaceState({}, '', `${navigation.pathname}?courseId=course-1`);
+  const oldRefresh = deferred<Response>();
+  const nextIdentity = deferred<Response>();
+  let refreshingOld = false;
+  const otherRequests = progressSaveFetch(deferred<Response>());
+  const fetcher = vi.fn((input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === '/api/courses?courseId=course-1' && refreshingOld) return oldRefresh.promise;
+    if (url === '/api/courses?courseId=course-2') return nextIdentity.promise;
+    return otherRequests(input);
+  });
+  vi.stubGlobal('fetch', fetcher); inactiveSocket();
+  const view = render(<SessionProvider search="courseId=course-1"><StudentProbe /></SessionProvider>);
+  await waitFor(() => expect(screen.getByTestId('hydrated').textContent).toBe('true'));
+  refreshingOld = true;
+  fireEvent.click(screen.getByRole('button', { name: 'refresh' }));
+  await waitFor(() => expect(fetcher.mock.calls.filter(([url]) => url === '/api/courses?courseId=course-1')).toHaveLength(2));
+  window.history.replaceState({}, '', `${navigation.pathname}?courseId=course-2`);
+  view.rerender(<SessionProvider search="courseId=course-2"><StudentProbe courseId="course-2" /></SessionProvider>);
+  expect(screen.getByTestId('hydrated').textContent).toBe('false');
+  await waitFor(() => expect(fetcher).toHaveBeenCalledWith('/api/courses?courseId=course-2', expect.anything()));
+  await act(async () => { nextIdentity.resolve(Response.json({ courses: [{ ...course, id: 'course-2' }],
+    user: { role: 'student', name: '学生' }, studentId: 'student-1', studentName: '学生', joinedCourseId: 'course-2', updatedAt: course.updatedAt })); });
+  await waitFor(() => expect(screen.getByTestId('hydrated').textContent).toBe('true'));
+  await act(async () => { oldRefresh.resolve(Response.json({ courses: [{ ...course, version: 99 }],
+    user: { role: 'student', name: '学生' }, studentId: 'student-1', studentName: '学生', joinedCourseId: course.id, updatedAt: course.updatedAt })); });
+  expect(screen.getByTestId('joined-course').textContent).toBe('course-2');
+  expect(screen.getByTestId('hydrated').textContent).toBe('true');
+});
+
+it('keeps a standalone player unready when authentication returns another course identity', async () => {
+  navigation.pathname = '/student/ai-learning/native-player';
+  window.history.replaceState({}, '', `${navigation.pathname}?courseId=course-1`);
+  const session = deferred<Response>(); vi.stubGlobal('fetch', pendingIdentityFetch(session)); inactiveSocket();
+  render(<SessionProvider search="courseId=course-1"><StudentProbe /></SessionProvider>);
+  await act(async () => { session.resolve(Response.json({ courses: [course], user: { role: 'student', name: '学生' },
+    studentId: 'student-1', studentName: '学生', joinedCourseId: 'another-course', updatedAt: course.updatedAt })); });
+  await waitFor(() => expect(screen.getByText('student-1')).toBeTruthy());
+  expect(screen.getByTestId('hydrated').textContent).toBe('false');
+});
+
 it('requires a fresh authenticated identity when the mounted provider navigates to another classroom', async () => {
   navigation.pathname = '/student/ai-collaboration/previous-python-classroom';
   window.history.replaceState({}, '', navigation.pathname);

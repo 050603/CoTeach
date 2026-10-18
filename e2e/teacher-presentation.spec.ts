@@ -6,6 +6,7 @@ import { createBrowserActionReceipts } from "../scripts/lib/classroom-acceptance
 import { ActionEnvelopeSchema, actionCourseId, type ActionAck, type ActionEnvelope } from "../src/lib/courses/contracts";
 import { emptyResourcePackageDraft } from "../src/lib/resource-package/types";
 import { DEFAULT_STAGES, type Course } from "../src/lib/session/types";
+import { captureDesktopScreenshot, desktopAcceptanceProfiles, withDesktopProfile } from "./fixtures/desktop-coverage";
 
 // All API traffic and sockets are intercepted. This suite never creates users,
 // writes classroom state, or requires a real teacher account in the database.
@@ -260,7 +261,7 @@ async function assertNoPageOverflow(page: Page, mode: "classroom" | "posttest" =
 
 async function screenshot(page: Page, info: TestInfo, name: string) {
   const path = info.outputPath(`${name}.png`);
-  await page.screenshot({ path, fullPage: true });
+  await captureDesktopScreenshot(page, path, true);
   await info.attach(name, { path, contentType: "image/png" });
 }
 
@@ -526,8 +527,10 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1366, height: 768
   });
 }
 
-test("all five classroom workspaces stay unframed and clear of the footer at low height", async ({ page }, info) => {
-  await page.setViewportSize({ width: 1024, height: 576 });
+for (const profile of desktopAcceptanceProfiles([{ width: 1024, height: 576 }])) {
+test(`all five classroom workspaces stay unframed and clear of the footer ${profile.viewport.width}x${profile.viewport.height} ${profile.name}`, async ({ browser }, info) => {
+  test.setTimeout(60_000);
+  await withDesktopProfile(profile, browser, info, async ({ page }) => {
   const fixture = await mockClassroom(page);
   await enterFullscreen(page);
   for (let index = 0; index < DEFAULT_STAGES.length; index++) {
@@ -542,7 +545,9 @@ test("all five classroom workspaces stay unframed and clear of the footer at low
   }
   expect(fixture.unexpected).toEqual([]);
   expect(fixture.errors).toEqual([]);
+  });
 });
+}
 
 async function assertCanvasFits(page: Page, label: string) {
   const canvas = page.locator(`canvas[aria-label="${label}"]`).filter({ visible: true });
