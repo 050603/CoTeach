@@ -32,6 +32,7 @@ import { migrateScene } from '@openmaic/lib/edit/slide-schema';
 import { createLogger } from '@openmaic/lib/logger';
 import type { Scene, Stage as StageType } from '@openmaic/lib/types/stage';
 import { boundedFetch } from '@/lib/browser/bounded-fetch';
+import { courseReviewKey, courseReviewPages, hasCourseReview, rememberCourseReview } from '@/lib/browser/course-review-access';
 import { enqueueLearningWrite, drainLearningWrites, readLearningWrites } from '@/lib/browser/learning-outbox';
 import { createLearningEvent } from '@/lib/learning-analytics/telemetry';
 import { enqueueLearningEvent, flushLearningEvents } from '@/lib/browser/learning-event-outbox';
@@ -132,6 +133,7 @@ export function prefetchAdaptiveClassroom(
 }
 
 interface ProgressEntry {
+  classroomId?: string;
   currentSceneIndex: number;
   totalScenes: number;
   completedScenes: string[];
@@ -387,6 +389,13 @@ export function StudentStageHost({
   const [loadingMessage, setLoadingMessage] = useState('正在加载知识讲授课堂...');
   const [activeMediaClassroomId, setActiveMediaClassroomId] = useState(classroomId);
   const [autoplaySceneId, setAutoplaySceneId] = useState<string>();
+  const reviewScope = JSON.stringify([mode, courseId, studentId, classroomId]);
+  const reviewKey = courseReviewKey(courseId, studentId, classroomId);
+  const [reviewAccess, setReviewAccess] = useState<{ scope: string; pages: string; unlocked: boolean }>();
+  const [reviewSidebarCollapsed, setReviewSidebarCollapsed] = useState(true);
+  const reviewAccessRef = useRef(reviewAccess);
+  const reviewTelemetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => { reviewAccessRef.current = reviewAccess; }, [reviewAccess]);
   const adaptiveReturnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lectureChatBlockedRef = useRef(false);
   const [previewStatus, setPreviewStatus] = useState<GenerationPreviewStatus>();
@@ -426,6 +435,15 @@ export function StudentStageHost({
   const initialPrerequisiteInsertionsRef = useRef(
     adaptiveInsertions.filter((insertion) => insertion.placement === 'before-current'),
   );
+  const beginCourseReview = useCallback(() => {
+    if (mode !== 'student' || !hydratedRef.current) return;
+    const scenes = useStageStore.getState().scenes;
+    if (!scenes.length) return;
+    const pages = courseReviewPages(scenes);
+    rememberCourseReview(reviewKey, pages);
+    setReviewAccess({ scope: reviewScope, pages, unlocked: true });
+    setReviewSidebarCollapsed(false);
+  }, [mode, reviewKey, reviewScope]);
   const trackingEnabled = !standalone && shouldTrackStudentLearning(mode) && Boolean(courseId && studentId);
   const progressScope = `progress:${courseId}:${studentId}:${classroomId}`;
   const flushProgress = useCallback(async () => {
@@ -454,11 +472,24 @@ export function StudentStageHost({
     });
   }, [variant]);
 
-  const flushTelemetry = useCallback(async () => {
-    if (!trackingEnabled || !courseId || !studentId || telemetryFlushingRef.current) return;
+  const flushTelemetry = useCallback(async (coalesce = false) => {
+    if (reviewTelemetryTimerRef.current !== null) {
+      clearTimeout(reviewTelemetryTimerRef.current);
+      reviewTelemetryTimerRef.current = null;
+    }
+    if (!trackingEnabled || !courseId || !studentId) return;
+    // Update the shared sender even while a previous batch is in flight. In
+    // particular, pagehide/completion must wake a pending review batch now.
+    const flight = coalesce
+      ? flushLearningEvents(courseId, studentId, { coalesce: true })
+      : flushLearningEvents(courseId, studentId);
+    if (telemetryFlushingRef.current) {
+      void flight.catch(() => undefined); // The owner reports this shared flight.
+      return;
+    }
     telemetryFlushingRef.current = true;
     try {
-      await flushLearningEvents(courseId, studentId);
+      await flight;
       if (telemetryFailureCountRef.current >= 3) {
         toast.success('学习记录同步已恢复', {
           id: `learning-events-sync-${courseId}-${studentId}`,
@@ -478,6 +509,28 @@ export function StudentStageHost({
       telemetryFlushingRef.current = false;
     }
   }, [courseId, studentId, trackingEnabled]);
+
+  const flushPageTelemetry = useCallback(() => {
+    const access = reviewAccessRef.current;
+    if (access?.scope !== reviewScope || !access.unlocked) {
+      void flushTelemetry();
+      return;
+    }
+    // Every event is already durably queued. Combine rapid review selections
+    // into one send without changing facts, timestamps or the heartbeat rate.
+    // A fixed deadline prevents continuous navigation from postponing writes.
+    if (reviewTelemetryTimerRef.current === null) {
+      reviewTelemetryTimerRef.current = setTimeout(() => {
+        reviewTelemetryTimerRef.current = null;
+        void flushTelemetry(true);
+      }, 500);
+    }
+  }, [flushTelemetry, reviewScope]);
+
+  const flushScheduledTelemetry = useCallback(() => {
+    const access = reviewAccessRef.current;
+    return flushTelemetry(access?.scope === reviewScope && access.unlocked);
+  }, [flushTelemetry, reviewScope]);
 
   const queueTelemetry = useCallback((
     type: LearningEventType,
@@ -576,6 +629,7 @@ export function StudentStageHost({
       // 2. 拉取已有进度（用于恢复 currentSceneIndex）
       let restoredIndex = 0;
       let restoredCompleted: string[] = [];
+      let serverCompleted = false;
       const previewCursor = teacherPreviewCursorRef.current;
       if (mode === 'teacher-preview' && courseId && previewCursor?.courseId === courseId) {
         restoredIndex = Math.max(0, studentScenes.findIndex((scene) => scene.id === previewCursor.sceneId));
@@ -601,6 +655,9 @@ export function StudentStageHost({
               Math.max(0, studentScenes.length - 1),
             );
             restoredCompleted = entry.completedScenes ?? [];
+            const completedIds = new Set(restoredCompleted);
+            serverCompleted = entry.classroomId === classroomId
+              && studentScenes.every((scene) => completedIds.has(scene.id));
           }
         } catch (error) {
           if (
@@ -656,6 +713,10 @@ export function StudentStageHost({
         insertedAdaptiveIdsRef.current.add(insertion.id),
       );
       const initialSceneId = initialQueue.activatedSceneId ?? restoredMainSceneId ?? undefined;
+      const reviewPages = courseReviewPages(initialQueue.scenes);
+      setReviewAccess({ scope: reviewScope, pages: reviewPages, unlocked: mode === 'student'
+        && (hasCourseReview(reviewKey, reviewPages) || (serverCompleted && !preparedPrerequisites.length)) });
+      setReviewSidebarCollapsed(true);
       useStageStore.getState().setStage(stage);
       useStageStore.setState({
         scenes: initialQueue.scenes,
@@ -725,7 +786,7 @@ export function StudentStageHost({
         classroomLoadControllerRef.current = null;
       }
     }
-  }, [classroomId, courseId, flushTelemetry, mode, onActiveSceneChange, queueTelemetry, requirePreparedAudio, standalone, studentId, trackingEnabled, progressScope]);
+  }, [classroomId, courseId, flushTelemetry, mode, onActiveSceneChange, queueTelemetry, requirePreparedAudio, standalone, studentId, trackingEnabled, progressScope, reviewKey, reviewScope]);
 
   const refreshGenerationPreview = useCallback(async (beforePlaybackSceneId?: string) => {
     const epoch = previewEpochRef.current;
@@ -1030,6 +1091,11 @@ export function StudentStageHost({
     let prevSceneId = useStageStore.getState().currentSceneId;
     unsubscribeRef.current = useStageStore.subscribe((current, previous) => {
       if (!hydratedRef.current) return;
+      if (current.scenes !== previous.scenes) {
+        const pages = courseReviewPages(current.scenes);
+        setReviewAccess((access) => access?.scope === reviewScope && access.pages === pages ? access
+          : { scope: reviewScope, pages, unlocked: hasCourseReview(reviewKey, pages) });
+      }
       if (current.currentSceneId === prevSceneId) return;
       if (adaptiveReturnTimerRef.current !== null) {
         clearTimeout(adaptiveReturnTimerRef.current);
@@ -1069,7 +1135,7 @@ export function StudentStageHost({
         sceneEnteredAtRef.current = Date.now();
         lastHeartbeatAtRef.current = Date.now();
         queueTelemetry('scene-enter', current.currentSceneId);
-        void flushTelemetry();
+        flushPageTelemetry();
       }
       lastReportedSceneRef.current = current.currentSceneId;
       void reportProgress(current.currentSceneId);
@@ -1080,7 +1146,7 @@ export function StudentStageHost({
         unsubscribeRef.current = null;
       }
     };
-  }, [classroomId, flushTelemetry, onActiveSceneChange, queueTelemetry, reportProgress, settleScene, state]);
+  }, [classroomId, flushPageTelemetry, onActiveSceneChange, queueTelemetry, reportProgress, settleScene, state, reviewKey, reviewScope]);
 
   useEffect(() => {
     if (state !== 'ready' || !trackingEnabled) return;
@@ -1093,7 +1159,7 @@ export function StudentStageHost({
         visible: true,
       });
       lastHeartbeatAtRef.current = now;
-      void flushTelemetry();
+      void flushScheduledTelemetry();
     }, 10_000);
     const handleVisibility = () => {
       lastHeartbeatAtRef.current = Date.now();
@@ -1104,12 +1170,13 @@ export function StudentStageHost({
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [flushTelemetry, queueTelemetry, state, trackingEnabled]);
+  }, [flushScheduledTelemetry, flushTelemetry, queueTelemetry, state, trackingEnabled]);
 
   useEffect(() => {
     if (!trackingEnabled) return;
-    const replay = () => {
-      void flushTelemetry();
+    const replay = (event?: Event) => {
+      if (event?.type === 'pagehide') void flushTelemetry();
+      else void flushScheduledTelemetry();
       void flushProgress().catch((error) => {
         log.error('Pending learning progress retry failed:', error);
       });
@@ -1125,7 +1192,7 @@ export function StudentStageHost({
       window.removeEventListener('focus', replay);
       window.removeEventListener('pagehide', replay);
     };
-  }, [flushProgress, flushTelemetry, trackingEnabled]);
+  }, [flushProgress, flushScheduledTelemetry, flushTelemetry, trackingEnabled]);
 
   // 初次加载
   useEffect(() => {
@@ -1214,10 +1281,11 @@ export function StudentStageHost({
                     active={active}
                     autoplaySceneId={autoplaySceneId}
                     experience="student-course"
-                    allowSceneDirectory={mode === 'teacher-preview'}
+                    allowSceneDirectory={mode === 'teacher-preview' || (reviewAccess?.scope === reviewScope && reviewAccess.unlocked)}
+                    onCourseReviewStart={beginCourseReview}
                     onPlaybackStateChange={handlePlaybackStateChange}
-                    sidebarCollapsed={sidebarCollapsed}
-                    onSidebarCollapsedChange={onSidebarCollapsedChange}
+                    sidebarCollapsed={mode === 'student' ? reviewSidebarCollapsed : sidebarCollapsed}
+                    onSidebarCollapsedChange={mode === 'student' ? setReviewSidebarCollapsed : onSidebarCollapsedChange}
                   />
                   </PlaybackPreparationContext.Provider>
                   </LectureChatProvider>

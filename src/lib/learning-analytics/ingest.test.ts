@@ -1,11 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthClaims } from "@/lib/auth/session";
-import type { LearningEvent } from "@/lib/session/types";
-const mocks = vi.hoisted(() => ({ admission: vi.fn(), options: vi.fn(), lock: vi.fn(), user: vi.fn(), instance: vi.fn(), participation: vi.fn(), events: vi.fn(), insert: vi.fn(), signals: vi.fn(), remove: vi.fn(), upsert: vi.fn(), version: vi.fn(), notification: vi.fn(), count: vi.fn(), query: vi.fn(), publish: vi.fn() }));
-vi.mock("@/lib/db/session-repository", () => ({ lockProjectedCourse: mocks.lock }));
+import type { LearningEvent, LearningSignal } from "@/lib/session/types";
+const mocks = vi.hoisted(() => ({ admission: vi.fn(), options: vi.fn(), user: vi.fn(), instance: vi.fn(), participation: vi.fn(), events: vi.fn(), insert: vi.fn(), signals: vi.fn(), remove: vi.fn(), upsert: vi.fn(), version: vi.fn(), notification: vi.fn(), count: vi.fn(), query: vi.fn(), publish: vi.fn() }));
 vi.mock("@/lib/realtime/event-bus", () => ({ publishCourseEvent: mocks.publish }));
 vi.mock("@/lib/db/client", () => ({ prisma: { $queryRaw: mocks.query, classroomParticipation: { count: mocks.count } } }));
-vi.mock("@/lib/db/transaction-retry", () => ({ tryPersonalCourseMutationAdmission: mocks.admission, runMutationTransaction: (operation: (tx: unknown) => unknown, options: unknown) => { mocks.options(options); return operation({
+vi.mock("@/lib/db/transaction-retry", () => ({ tryPersonalCourseRowMutationAdmission: mocks.admission, runMutationTransaction: (operation: (tx: unknown) => unknown, options: unknown) => { mocks.options(options); return operation({
   classroomInstance: { findUnique: mocks.instance, update: mocks.version }, classroomParticipation: { findFirst: mocks.participation, count: mocks.count },
   learningEvent: { findMany: mocks.events, createMany: mocks.insert }, learningSignal: { findMany: mocks.signals, deleteMany: mocks.remove, upsert: mocks.upsert },
   domainEvent: { create: mocks.notification }, $queryRaw: mocks.query,
@@ -58,14 +57,14 @@ describe("narrow classroom telemetry transaction", () => {
     expect(metric.values).toContainEqual(expect.objectContaining({ metricName: "openpbl_learning_event_batch_size_sum", value: 2 }));
     expect(mocks.insert).toHaveBeenCalledTimes(1);
   });
-  it("keeps personal→course admission→row lock→fresh scope reads and writes in that order", async () => {
+  it("keeps combined personal→course→row admission before fresh scope reads and writes", async () => {
     await ingestClassroomLearningEvents(claims, input());
     expect(mocks.options).toHaveBeenCalledWith(expect.objectContaining({ lowPriorityCourseId: "course", deferCourseAdmission: true }));
     expect(mocks.admission).toHaveBeenCalledWith(expect.anything(), "learning-events:course:student", "course");
-    expect(mocks.admission.mock.invocationCallOrder[0]).toBeLessThan(mocks.lock.mock.invocationCallOrder[0]);
-    expect(mocks.lock.mock.invocationCallOrder[0]).toBeLessThan(mocks.query.mock.invocationCallOrder[0]);
+    expect(mocks.admission.mock.invocationCallOrder[0]).toBeLessThan(mocks.query.mock.invocationCallOrder[0]);
     expect(mocks.query.mock.calls[0][0].join("")).toContain('le."userId" = u.id AND le."classroomInstanceId" = ci.id AND le."participationId" = p.id');
-    expect(mocks.lock.mock.invocationCallOrder[0]).toBeLessThan(mocks.insert.mock.invocationCallOrder[0]);
+    expect(mocks.admission.mock.invocationCallOrder[0]).toBeLessThan(mocks.insert.mock.invocationCallOrder[0]);
+    expect(mocks.query.mock.calls[0][0].join("")).toContain("jsonb_build_object('legacy', (le.metadata -> 'legacy') - 'metadata')");
   });
   it("persists owned evidence, version and durable notification and reads only personal history", async () => {
     expect(await ingestClassroomLearningEvents(claims, input())).toMatchObject({ acceptedIds: ["event"], duplicateCount: 0, signals: [], commonIssues: [] });
@@ -154,8 +153,131 @@ describe("narrow classroom telemetry transaction", () => {
   });
 });
 
-it("reads runtime after admission and row lock so a preceding teacher projection is retained", async () => {
-  mocks.lock.mockImplementation(async () => { mocks.instance.mockResolvedValue({ ...instance, runtimeConfig: { version: 41, uiState: { projectionController: { teacherId: 'teacher', clientId: 'tab' }, currentSlide: 3 } } }); });
+describe("stable learning issue derivations", () => {
+  let facts: Array<{ idempotencyKey: string; metadata: { legacy: LearningEvent } }>;
+  let signalRows: Map<string, { id: string; payload: { view: LearningSignal; components?: LearningSignal[] } }>;
+
+  function frictionEvents(sceneId: string, dwell: boolean, knowledgePointId?: string): LearningEvent[] {
+    const now = Date.now();
+    const make = (suffix: string, type: LearningEvent["type"], ageMs: number, patch: Partial<LearningEvent> = {}): LearningEvent => ({
+      ...event, id: `${sceneId}-${suffix}`, idempotencyKey: `${sceneId}-${suffix}`, sceneId, type,
+      occurredAt: new Date(now - ageMs).toISOString(),
+      content: { sceneTitle: sceneId, ...(knowledgePointId ? { knowledgePointIds: [knowledgePointId] } : {}) },
+      ...patch,
+    });
+    return [
+      make("enter", "scene-enter", 100_000),
+      make("replay-1", "scene-replay", 80_000),
+      make("replay-2", "scene-replay", 60_000),
+      make("replay-3", "scene-replay", 40_000),
+      make("heartbeat", "heartbeat", 1_000, { durationMs: dwell ? 100_000 : 1_000, visible: true, expectedDurationSec: 1 }),
+    ];
+  }
+
+  beforeEach(() => {
+    facts = [];
+    signalRows = new Map();
+    mocks.events.mockImplementation(() => Promise.resolve(facts));
+    mocks.signals.mockImplementation(() => Promise.resolve([...signalRows.values()]));
+    mocks.insert.mockImplementation(({ data }) => { facts.push(...data); });
+    mocks.upsert.mockImplementation((row) => { signalRows.set(row.id, row); });
+    mocks.remove.mockImplementation(({ where }) => { where.id.in.forEach((id: string) => signalRows.delete(id)); });
+  });
+
+  it("writes one stable issue for simultaneous dwell and replay, preserving every fact and both reasons", async () => {
+    const events = frictionEvents("scene", true);
+    const result = await ingestClassroomLearningEvents(claims, input(events));
+    expect(result.acceptedIds).toEqual(events.map(item => item.id));
+    expect(facts.map(row => row.metadata.legacy)).toEqual(events);
+    expect(result.signals).toHaveLength(1);
+    expect(result.signals[0]).toMatchObject({
+      id: "learning-signal-student-comprehension-friction-learn-scene-scene",
+      kind: "dwell-overrun", severity: "warning", normalizedIssueKey: "comprehension-friction:learn:scene:scene",
+    });
+    expect(new Set(result.signals[0].evidenceEventIds)).toEqual(new Set(["scene-heartbeat", "scene-replay-1", "scene-replay-2", "scene-replay-3"]));
+    expect(result.signals[0].summary).toContain("本次进入后前台有效学习");
+    expect(result.signals[0].summary).toContain("该内容已重复播放 3 次");
+    expect(mocks.upsert).toHaveBeenCalledTimes(1);
+    expect(result.signals[0]).not.toHaveProperty("components");
+    expect([...signalRows.values()][0].payload.components).toHaveLength(2);
+
+    const replay = await ingestClassroomLearningEvents(claims, input(events));
+    expect(replay).toMatchObject({ acceptedIds: events.map(item => item.id), duplicateCount: events.length, signals: result.signals });
+    expect(mocks.insert).toHaveBeenCalledTimes(1);
+    expect(mocks.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["same batch", "later batch"])("merges the same knowledge point across scenes in %s and removes only expired components", async (batch) => {
+    const first = frictionEvents("first", true, "kp-shared");
+    const second = frictionEvents("second", false, "kp-shared");
+    if (batch === "later batch") await ingestClassroomLearningEvents(claims, input(first));
+    const initial = await ingestClassroomLearningEvents(claims, input(batch === "same batch" ? [...first, ...second] : second));
+    expect(initial.signals).toHaveLength(1);
+    const signalId = "learning-signal-student-comprehension-friction-learn-kp-kp-shared";
+    expect(initial.signals[0]).toMatchObject({ id: signalId, severity: "warning", kind: "dwell-overrun" });
+    expect(new Set(initial.signals[0].evidenceEventIds)).toEqual(new Set([
+      "first-heartbeat", "first-replay-1", "first-replay-2", "first-replay-3",
+      "second-replay-1", "second-replay-2", "second-replay-3",
+    ]));
+    expect(signalRows.size).toBe(1);
+
+    const close = (sceneId: string, type: "scene-complete" | "scene-leave"): LearningEvent => ({
+      ...event, id: `${sceneId}-${type}`, idempotencyKey: `${sceneId}-${type}`, sceneId, type,
+      occurredAt: new Date().toISOString(), progressMarker: "completed",
+    });
+    const afterFirst = await ingestClassroomLearningEvents(claims, input([close("first", "scene-complete")]));
+    expect(afterFirst.signals).toHaveLength(1);
+    expect(afterFirst.signals[0]).toMatchObject({ id: signalId, sceneId: "second", severity: "notice", kind: "repeated-playback" });
+    expect(new Set(afterFirst.signals[0].evidenceEventIds)).toEqual(new Set(["second-replay-1", "second-replay-2", "second-replay-3"]));
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(signalRows.size).toBe(1);
+
+    const afterSecond = await ingestClassroomLearningEvents(claims, input([close("second", "scene-leave")]));
+    expect(afterSecond.signals).toEqual([]);
+    expect(signalRows.size).toBe(0);
+    expect(mocks.remove).toHaveBeenCalledWith({ where: { participationId: "participation", id: { in: [`participation:${signalId}`] } } });
+    expect(facts.map(row => row.metadata.legacy).slice(0, 10)).toEqual([...first, ...second]);
+  });
+
+  it("retains legacy evidence, the highest severity and issue detection times when another scene contributes", async () => {
+    const first = frictionEvents("first", true, "kp-shared");
+    await ingestClassroomLearningEvents(claims, input(first));
+    const stored = [...signalRows.values()][0];
+    const oldDetection = "2026-07-11T10:00:00.000Z";
+    stored.payload.view = { ...stored.payload.view, severity: "high", aiInterventionAttempts: 2, firstDetectedAt: oldDetection };
+    delete stored.payload.components;
+    const before = structuredClone(stored.payload.view);
+
+    const result = await ingestClassroomLearningEvents(claims, input(frictionEvents("second", false, "kp-shared")));
+    expect(result.signals).toHaveLength(1);
+    expect(result.signals[0]).toMatchObject({ id: before.id, severity: "high", aiInterventionAttempts: 2, firstDetectedAt: oldDetection });
+    expect(new Set(result.signals[0].evidenceEventIds)).toEqual(new Set([...before.evidenceEventIds, "second-replay-1", "second-replay-2", "second-replay-3"]));
+    expect(result.signals[0].summary).toContain(before.summary);
+    expect(Date.parse(result.signals[0].lastDetectedAt)).toBeGreaterThanOrEqual(Date.parse(before.lastDetectedAt));
+  });
+
+  it("does not rewrite an unrelated handled issue or its private evidence", async () => {
+    await ingestClassroomLearningEvents(claims, input(frictionEvents("scene", true)));
+    const unrelated: LearningSignal = {
+      ...[...signalRows.values()][0].payload.view,
+      id: "unrelated", stageKey: "make", sceneId: "different-scene", status: "handled",
+      handledAt: "2026-07-11T10:00:00.000Z", evidenceEventIds: ["unrelated-evidence"],
+    };
+    const untouched = { id: "participation:unrelated", payload: { view: unrelated } };
+    signalRows.set(untouched.id, untouched);
+    mocks.upsert.mockClear();
+    const next: LearningEvent = { ...event, id: "next-heartbeat", idempotencyKey: "next-heartbeat", occurredAt: new Date().toISOString() };
+    const result = await ingestClassroomLearningEvents(claims, input([next]));
+    expect(result.signals.find(signal => signal.id === unrelated.id)).toEqual(unrelated);
+    expect(signalRows.get(untouched.id)).toBe(untouched);
+    expect(mocks.upsert).toHaveBeenCalledTimes(1);
+    expect(mocks.upsert.mock.calls[0][0].id).not.toBe(untouched.id);
+    expect(mocks.remove).not.toHaveBeenCalled();
+  });
+});
+
+it("reads runtime after combined admission so a preceding teacher projection is retained", async () => {
+  mocks.admission.mockImplementation(async () => { mocks.instance.mockResolvedValue({ ...instance, runtimeConfig: { version: 41, uiState: { projectionController: { teacherId: 'teacher', clientId: 'tab' }, currentSlide: 3 } } }); });
   await ingestClassroomLearningEvents(claims, input());
   expect(mocks.version).toHaveBeenCalledWith({ where: { id: "course" }, data: { runtimeConfig: { version: 42, uiState: { projectionController: { teacherId: 'teacher', clientId: 'tab' }, currentSlide: 3 } } } });
 });
@@ -171,7 +293,7 @@ describe("committed immutable retry before admission", () => {
     await ingestClassroomLearningEvents(claims, input(events));
     const rows = mocks.insert.mock.calls[0][0].data;
     mocks.events.mockImplementation(({ where }) => Promise.resolve(where.idempotencyKey ? rows : []));
-    mocks.admission.mockClear(); mocks.lock.mockClear(); mocks.insert.mockClear(); mocks.version.mockClear(); mocks.notification.mockClear(); mocks.publish.mockClear();
+    mocks.admission.mockClear(); mocks.insert.mockClear(); mocks.version.mockClear(); mocks.notification.mockClear(); mocks.publish.mockClear();
     return {
       id: "course", actorStatus: "ACTIVE", actorRole: "student", actorSessionVersion: 1,
       participationId: "participation", enrollmentId: "enrollment", enrollmentStatus: "ACTIVE", matchesOffering: true,
@@ -186,7 +308,7 @@ describe("committed immutable retry before admission", () => {
     mocks.admission.mockRejectedValue(new Error("must not wait on course admission"));
     const result = await ingestClassroomLearningEvents(claims, input(), { replay: true });
     expect(result).toEqual({ acceptedIds: ["event"], duplicateCount: 1, signals: [], commonIssues: [] });
-    expect(mocks.admission).not.toHaveBeenCalled(); expect(mocks.lock).not.toHaveBeenCalled();
+    expect(mocks.admission).not.toHaveBeenCalled();
     expect(mocks.insert).not.toHaveBeenCalled(); expect(mocks.version).not.toHaveBeenCalled();
     expect(mocks.notification).not.toHaveBeenCalled(); expect(mocks.publish).not.toHaveBeenCalled();
   });

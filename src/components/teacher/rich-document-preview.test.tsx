@@ -12,4 +12,12 @@ describe("RichDocumentPreview", () => {
     expect(screen.getByText("这是学生实时提交的内容。")).toBeTruthy();
     expect(view.container.querySelector("[data-document-preview=true]")).toBeTruthy();
   });
+
+  it("replaces the visible document when a newer saved draft arrives", () => {
+    const { rerender } = render(<RichDocumentPreview html="<p>第一版草稿</p>" />);
+    rerender(<RichDocumentPreview html="<h2>更新后的方案</h2><p>学生刚刚保存的内容。</p>" />);
+    expect(screen.queryByText("第一版草稿")).toBeNull();
+    expect(screen.getByRole("heading", { name: "更新后的方案" })).toBeTruthy();
+    expect(screen.getByText("学生刚刚保存的内容。")).toBeTruthy();
+  });
 });

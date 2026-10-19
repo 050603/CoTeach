@@ -3,14 +3,14 @@ import { ResilientImage } from "@/components/resilient-image";
 import type { ReactNode } from "react";
 import { WorkspaceNav } from "./workspace-nav";
 
-export function StudentShell({ children, focus = false, backHref, backLabel }: { children: ReactNode; focus?: boolean; backHref?: string; backLabel?: string }) {
+export function StudentShell({ children, focus = false, backHref, backLabel, contentClassName = "" }: { children: ReactNode; focus?: boolean; backHref?: string; backLabel?: string; contentClassName?: string }) {
   if (focus) {
     return <main className="pbl-platform-page-student min-h-screen text-[var(--pbl-text)]"><div className="mx-auto min-h-screen w-full">{children}</div></main>;
   }
   return (
     <main className="pbl-platform-page pbl-platform-page-student pbl-workspace min-h-screen text-[var(--pbl-text)]">
       <WorkspaceNav role="student" backHref={backHref} backLabel={backLabel} />
-      <div className="pbl-workspace-content">{children}</div>
+      <div className={`pbl-workspace-content ${contentClassName}`.trim()}>{children}</div>
     </main>
   );
 }

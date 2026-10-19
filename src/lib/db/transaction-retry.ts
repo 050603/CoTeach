@@ -92,6 +92,46 @@ export async function tryPersonalCourseMutationAdmission(tx: Prisma.TransactionC
   });
 }
 
+/** Learning-event admission only: acquire personal -> course -> instance row
+ * in one pure-lock statement. NOWAIT keeps the row lock nonblocking because a
+ * statement_timeout installed here must not be assumed to time this statement.
+ * Every business read still belongs in a separate statement after this one. */
+export async function tryPersonalCourseRowMutationAdmission(tx: Prisma.TransactionClient, key: string, courseId: string) {
+  return timeProgress("personal-course-row-admission", async () => {
+    const milliseconds = admittedStatementBudgets.get(tx)?.() ?? 1_000;
+    courseAdmissionAttempts.inc();
+    let lock: { personal_acquired: boolean; acquired: boolean };
+    try {
+      [lock] = await tx.$queryRaw<Array<{ personal_acquired: boolean; acquired: boolean }>>`
+        WITH settings AS MATERIALIZED (
+          SELECT set_config('statement_timeout', ${String(milliseconds)}, true) AS statement_budget
+        ), personal AS MATERIALIZED (
+          SELECT pg_try_advisory_xact_lock(hashtextextended(${key}, 0)) AS acquired FROM settings
+        ), course AS MATERIALIZED (
+          SELECT personal.acquired AS personal_acquired,
+            CASE WHEN personal.acquired THEN pg_try_advisory_xact_lock(hashtextextended(${`v2-course:${courseId}`}, 0)) ELSE false END AS acquired
+          FROM personal
+        ), locked AS MATERIALIZED (
+          SELECT ci.id FROM "ClassroomInstance" ci CROSS JOIN course
+          WHERE course.acquired AND ci.id = ${courseId} FOR UPDATE OF ci NOWAIT
+        ) SELECT course.personal_acquired, course.acquired,
+          EXISTS (SELECT 1 FROM locked) AS row_locked FROM course`;
+    } catch (error) {
+      // Only this pure-lock query can translate NOWAIT contention. A 55P03
+      // from any later domain statement remains the original business failure.
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2010" && String(error.meta?.code) === "55P03") {
+        courseAdmissionAttempts.inc(); courseAdmissionBusy.inc(); throw new CourseAdmissionContended();
+      }
+      throw error;
+    }
+    if (lock.personal_acquired) courseAdmissionAttempts.inc();
+    if (!lock.personal_acquired || !lock.acquired) { courseAdmissionBusy.inc(); throw new CourseAdmissionContended(); }
+    const locks = admittedCourseLocks.get(tx) ?? new Set<string>();
+    locks.add(courseId);
+    admittedCourseLocks.set(tx, locks);
+  });
+}
+
 export async function tryCourseMutationAdmission(tx: Prisma.TransactionClient, courseId: string) {
   return timeProgress("course-admission", async () => {
     if (blockingCourseAdmissions.get(tx) === courseId) return waitCourseMutationAdmission(tx, courseId);

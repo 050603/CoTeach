@@ -37,11 +37,14 @@ export type CourseTeacherReview = {
 };
 
 /** Presentation hint only; the server verifies the receipt's HMAC, snapshot and classroom before opening a session. */
-export function hasCourseAudioPublicationIdentity(course: Pick<Course, 'id' | 'content' | 'aiLearningClassroomId'>): boolean {
+export function hasCourseAudioPublicationIdentity(course: Pick<Course, 'id' | 'content' | 'aiLearningClassroomId' | 'platformContext'>): boolean {
   const publication = course.content.teachingRevisionState?.audioPublication;
   const review = course.content.teacherReview;
+  // A teaching run keeps the published template's receipt, while its own ID
+  // identifies the classroom instance rather than the authored course.
+  const templateId = course.platformContext?.templateId ?? course.id;
   return Boolean(publication && review && publication.schemaVersion === 1
-    && publication.kind === 'course-audio-publication' && publication.courseId === course.id
+    && publication.kind === 'course-audio-publication' && publication.courseId === templateId
     && publication.classroomId === (course.aiLearningClassroomId || course.content._openmaicClassroomId)
     && publication.teacherId === review.teacherId && publication.teacherReviewSeal === review.seal
     && /^[a-f0-9]{64}$/.test(publication.seal));

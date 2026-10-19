@@ -51,6 +51,18 @@ afterEach(() => {
 });
 
 describe("classroom completion review", () => {
+  it("keeps the complete course name and offers content review without inventing a quiz recap", () => {
+    const title = "科学观察与证据推理：从生活中的完整实验过程理解变量、条件以及结论的适用范围";
+    const onReviewScene = vi.fn();
+    render(<I18nProvider locale="zh-CN"><ClassroomCompletePage scenes={[{ id: "intro", type: "slide" } as Scene]}
+      title={title} onReviewScene={onReviewScene} /></I18nProvider>);
+    expect(screen.getByRole("region", { name: "本课学习完成" })).toBeInTheDocument();
+    expect(screen.getByText(title, { exact: true })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "小测回顾" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "回顾本课内容" }));
+    expect(onReviewScene).toHaveBeenCalledExactlyOnceWith("intro");
+  });
+
   it("displays accuracy including fully correct AI-graded answers without a points total", () => {
     saveQuiz();
     render(<I18nProvider locale="zh-CN"><ClassroomCompletePage scenes={[scene]} title="课程" /></I18nProvider>);
@@ -111,10 +123,10 @@ describe("classroom completion review", () => {
     expect(screen.queryByRole("meter")).toBeNull();
   });
 
-  it("keeps the same encouraging headline for a low score with a direct review action", () => {
+  it("shows lesson completion for a low score with a direct review action", () => {
     saveQuiz(grades.map((grade) => ({ ...grade, earned: 0, status: "incorrect" })));
     render(<I18nProvider locale="zh-CN"><ClassroomCompletePage scenes={[scene]} title="课程" onReviewScene={vi.fn()} /></I18nProvider>);
-    expect(screen.getByRole("heading", { name: "又向前迈进了一步！" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "本课学习完成" })).toBeInTheDocument();
     expect(metric("正确率")).toHaveTextContent("0%");
     expect(metric("完全答对")).toHaveTextContent("0 题");
     expect(screen.getByText(/别忘了回看错题与解析/)).toBeInTheDocument();
@@ -137,7 +149,7 @@ describe("classroom completion review", () => {
 
   it("does not invent scores or actions for a course without quizzes or content", () => {
     const view = render(<I18nProvider locale="zh-CN"><ClassroomCompletePage scenes={[{ id: "intro", type: "slide" } as Scene]} title="课程" /></I18nProvider>);
-    expect(screen.getByRole("heading", { name: "又向前迈进了一步！" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "本课学习完成" })).toBeInTheDocument();
     expect(screen.getByText("课程", { exact: true })).toBeInTheDocument();
     expect(screen.queryByRole("group", { name: "小测回顾" })).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();

@@ -49,6 +49,8 @@ export async function saveClassroomOutcome(claims: AuthClaims, participationId: 
   return runMutationTransaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`outcomes:${participationId}`}, 0))`;
     const { participation, user, offeringId } = await context(tx, claims, participationId);
+    const evaluation = input.action === "evaluate";
+    if (evaluation && user.role !== "teacher") throw new PlatformError("FORBIDDEN", "只有教师可提交评价与评分", 403);
     const receiptKey = `classroom-outcome:${user.id}:${input.idempotencyKey}`;
     const receipt = await tx.domainEvent.findUnique({ where: { idempotencyKey: receiptKey } });
     if (receipt) {
@@ -59,7 +61,6 @@ export async function saveClassroomOutcome(claims: AuthClaims, participationId: 
     const { instance } = participation;
     const { activity } = instance;
     const offeringStatus = activity.chapter.offering.status.toLowerCase();
-    const evaluation = input.action === "evaluate";
     if (user.role === "teacher" && !evaluation) throw new PlatformError("FORBIDDEN", "学生成果必须由学生本人提交", 403);
     if (evaluation && user.role === "teacher") {
       if (!["open", "finished"].includes(offeringStatus) || !["teaching", "finished"].includes(instance.status.toLowerCase())) throw new PlatformError("CLASSROOM_LOCKED", "当前课堂不可评价", 409);
@@ -93,7 +94,7 @@ export async function saveClassroomOutcome(claims: AuthClaims, participationId: 
     } else if (input.action === "reflect") {
       result = await tx.reflection.create({ data: { participationId, activityId: activity.id, authorId: user.id, content: input.content } });
     } else if (input.action === "evaluate") {
-      result = await tx.evaluation.create({ data: { participationId, activityId: activity.id, studentId: participation.enrollment.userId, evaluatorId: user.id, evaluatorType: user.role === "teacher" ? "TEACHER" : "SELF", type: input.type, score: input.score, content: input.content } });
+      result = await tx.evaluation.create({ data: { participationId, activityId: activity.id, studentId: participation.enrollment.userId, evaluatorId: user.id, evaluatorType: "TEACHER", type: input.type, score: input.score, content: input.content } });
     } else {
       const version = await tx.artifactVersion.findFirst({ where: { id: input.artifactVersionId, artifactId: input.artifactId, artifact: { participationId }, status: "SUBMITTED" } });
       if (!version) throw new PlatformError("INVALID_ARTIFACT_VERSION", "请选择本人已提交的作品版本", 400);

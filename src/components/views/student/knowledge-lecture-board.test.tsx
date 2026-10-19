@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { KnowledgeLectureAttempt, KnowledgeLectureTutorThread, LearningEvent } from "@/lib/session/types";
 import type { KnowledgeLectureExplanation } from "@/lib/courses/knowledge-explanation-types";
@@ -43,8 +43,14 @@ function requestBody(init: RequestInit | undefined): Record<string, unknown> {
   return JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
 }
 
-function mockFetch(resource: KnowledgeLectureExplanation = explanation) {
-  const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => Response.json({ explanation: resource }));
+const audioSettings = { ttsProviderId: "qwen-tts", ttsModelId: "configured-model", ttsVoice: "configured-voice", ttsSpeed: 1.1 };
+
+function mockFetch(resource: KnowledgeLectureExplanation = { ...explanation, audioUrl: "/prepared.mp3" }) {
+  const fetch = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async (url) => {
+    if (url.includes("/settings")) return Response.json({ settings: audioSettings });
+    if (url.endsWith("/tts")) return Response.json({ base64: "audio", format: "mp3" });
+    return Response.json({ explanation: resource });
+  });
   vi.stubGlobal("fetch", fetch);
   return fetch;
 }
@@ -85,7 +91,9 @@ describe("KnowledgeLectureBoard question context", () => {
     telemetry.postLearningEvents.mockReset().mockResolvedValue(undefined);
     sessionStorage.clear();
     localStorage.clear();
-    vi.stubGlobal("speechSynthesis", { speak: vi.fn(), cancel: vi.fn(), pause: vi.fn(), resume: vi.fn() });
+    mockStoredAudio();
+    vi.stubGlobal("speechSynthesis", { speak: vi.fn(), cancel: vi.fn(), pause: vi.fn(), resume: vi.fn(),
+      getVoices: vi.fn(() => [{ voiceURI: "configured-browser-voice", name: "配置音色", lang: "zh-CN" }]) });
     vi.stubGlobal("SpeechSynthesisUtterance", class { constructor(public text: string) {} });
   });
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
@@ -159,14 +167,18 @@ describe("KnowledgeLectureBoard question context", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "重试讲解" })).not.toBeInTheDocument());
   });
 
-  it("loads once without a personal receipt, settings lookup or realtime TTS, including replay", async () => {
-    const fetch = mockFetch();
+  it("uses the configured API/model for missing shared audio and replay without creating a personal receipt", async () => {
+    const fetch = mockFetch(explanation);
     renderBoard();
     await screen.findByLabelText("统一题目讲解");
-    await waitFor(() => expect(window.speechSynthesis.speak).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(fetch.mock.calls.filter(([url]) => url.endsWith("/tts"))).toHaveLength(1));
     fireEvent.click(screen.getByRole("button", { name: "再听一遍" }));
-    await waitFor(() => expect(window.speechSynthesis.speak).toHaveBeenCalledTimes(2));
-    expect(fetch).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(fetch.mock.calls.filter(([url]) => url.endsWith("/tts"))).toHaveLength(2));
+    expect(fetch.mock.calls.filter(([url]) => url.includes("/settings"))).toHaveLength(1);
+    for (const [, init] of fetch.mock.calls.filter(([url]) => url.endsWith("/tts"))) {
+      expect(requestBody(init)).toMatchObject({ ...audioSettings, text: explanation.text, ttsScenario: "realtime-interaction" });
+    }
+    expect(window.speechSynthesis.speak).not.toHaveBeenCalled();
     expect(requestBody(fetch.mock.calls[0]?.[1])).toMatchObject({ action: "tutor-explain" });
     expect(requestBody(fetch.mock.calls[0]?.[1])).not.toHaveProperty("requestId");
     expect(telemetry.createLearningEvent).toHaveBeenCalledWith("knowledge_explanation_view", expect.objectContaining({
@@ -195,13 +207,72 @@ describe("KnowledgeLectureBoard question context", () => {
     expect(window.speechSynthesis.speak).not.toHaveBeenCalled();
   });
 
-  it("uses browser speech when prepared audio fails without requesting synthesis", async () => {
-    vi.stubGlobal("Audio", class { play = vi.fn(async () => { throw new Error("media unavailable"); }); pause = vi.fn(); });
+  it("recovers broken prepared audio using the configured API without browser speech", async () => {
+    const instances = mockStoredAudio();
+    // Only the saved URL fails; generated audio remains playable.
+    const originalAudio = Audio;
+    vi.stubGlobal("Audio", class extends originalAudio {
+      constructor(src: string) {
+        super(src);
+        if (src === "/missing.mp3") this.play = vi.fn(async () => { throw new Error("media unavailable"); });
+      }
+    });
     const fetch = mockFetch({ ...explanation, audioUrl: "/missing.mp3" });
     renderBoard();
-    await waitFor(() => expect(window.speechSynthesis.speak).toHaveBeenCalledTimes(1));
-    expect(fetch).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(instances).toHaveLength(2));
+    expect(instances[1]?.src).toBe("data:audio/mp3;base64,audio");
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith("/tts"))).toHaveLength(1);
+    expect(window.speechSynthesis.speak).not.toHaveBeenCalled();
     expect(screen.getByLabelText("统一题目讲解")).toHaveTextContent(explanation.text);
+  });
+
+  it("retries a failed settings lookup without silently switching to browser speech", async () => {
+    let lookups = 0;
+    const fetch = mockFetch(explanation);
+    fetch.mockImplementation(async (url) => {
+      if (url.includes("/settings")) return ++lookups === 1
+        ? Response.json({ error: "助教语音配置不可用" }, { status: 503 })
+        : Response.json({ settings: audioSettings });
+      if (url.endsWith("/tts")) return Response.json({ base64: "audio", format: "mp3" });
+      return Response.json({ explanation });
+    });
+    renderBoard();
+    await screen.findByText(/助教语音配置不可用/);
+    expect(window.speechSynthesis.speak).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "播放讲解" }));
+    await waitFor(() => expect(fetch.mock.calls.filter(([url]) => url.endsWith("/tts"))).toHaveLength(1));
+    await waitFor(() => expect(screen.queryByText(/助教语音配置不可用/)).not.toBeInTheDocument());
+    expect(lookups).toBe(2);
+  });
+
+  it("keeps the text and reports API synthesis failure without using browser speech", async () => {
+    const fetch = mockFetch(explanation);
+    fetch.mockImplementation(async (url) => {
+      if (url.includes("/settings")) return Response.json({ settings: audioSettings });
+      if (url.endsWith("/tts")) return Response.json({ error: "upstream unavailable" }, { status: 503 });
+      return Response.json({ explanation });
+    });
+    renderBoard();
+    await screen.findByText(/助教语音生成失败/);
+    expect(screen.getByLabelText("统一题目讲解")).toHaveTextContent(explanation.text);
+    expect(window.speechSynthesis.speak).not.toHaveBeenCalled();
+  });
+
+  it("uses the selected browser voice only when browser speech is explicitly configured", async () => {
+    const fetch = mockFetch(explanation);
+    fetch.mockImplementation(async (url) => url.includes("/settings")
+      ? Response.json({ settings: { ttsProviderId: "browser-native-tts", ttsVoice: "configured-browser-voice", ttsSpeed: 1.2 } })
+      : Response.json({ explanation }));
+    renderBoard();
+    await waitFor(() => expect(window.speechSynthesis.speak).toHaveBeenCalledTimes(1));
+    const utterance = vi.mocked(window.speechSynthesis.speak).mock.calls[0]![0];
+    expect(utterance).toMatchObject({ text: explanation.text, rate: 1.2, voice: { voiceURI: "configured-browser-voice" } });
+    expect(fetch.mock.calls.filter(([url]) => url.endsWith("/tts"))).toHaveLength(0);
+    act(() => utterance.onstart?.(new Event("start") as SpeechSynthesisEvent));
+    fireEvent.click(screen.getByRole("button", { name: "暂停播放" }));
+    expect(window.speechSynthesis.pause).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "继续播放" }));
+    expect(window.speechSynthesis.resume).toHaveBeenCalledOnce();
   });
 
   it("shows reference fallback without using personalized grading feedback", async () => {
@@ -210,7 +281,7 @@ describe("KnowledgeLectureBoard question context", () => {
     renderBoard();
     expect(await screen.findByLabelText("统一题目讲解")).toHaveTextContent(resource.text);
     expect(screen.queryByText(attempt.questions[0]!.feedback)).not.toBeInTheDocument();
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls.filter(([url]) => url === "/api/knowledge-lecture")).toHaveLength(1);
   });
 
   it("treats short_answer fill_blank as a shared lesson", async () => {
@@ -221,14 +292,13 @@ describe("KnowledgeLectureBoard question context", () => {
     expect(requestBody(fetch.mock.calls[0]?.[1])).not.toHaveProperty("requestId");
   });
 
-  it("reads a legacy fill blank with no format without TTS or settings requests", async () => {
-    const fetch = mockFetch();
+  it("reads a legacy fill blank with no format using configured synthesis", async () => {
+    const fetch = mockFetch(explanation);
     renderBoard({ attempt: { ...attempt, questions: [{ ...attempt.questions[0]!, questionType: "short_answer" }] } });
     await screen.findByLabelText("统一题目讲解");
-    expect(fetch).toHaveBeenCalledTimes(1);
     expect(requestBody(fetch.mock.calls[0]?.[1]).requestId).toEqual(expect.any(String));
-    await waitFor(() => expect(window.speechSynthesis.speak).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(window.speechSynthesis.speak).mock.calls[0]?.[0].text).toBe(explanation.text);
+    await waitFor(() => expect(fetch.mock.calls.filter(([url]) => url.endsWith("/tts"))).toHaveLength(1));
+    expect(window.speechSynthesis.speak).not.toHaveBeenCalled();
     expect(sessionStorage.length).toBe(0);
   });
 
@@ -238,7 +308,8 @@ describe("KnowledgeLectureBoard question context", () => {
     sessionStorage.setItem(key, receipt);
     const posts: Array<Record<string, unknown>> = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith("/settings")) return Response.json({ settings: {} });
+      if (url.includes("/settings")) return Response.json({ settings: audioSettings });
+      if (url.endsWith("/tts")) return Response.json({ base64: "audio", format: "mp3" });
       posts.push(requestBody(init));
       return posts.length === 1
         ? Response.json({ error: "TUTOR_REQUEST_RUNNING", status: "RUNNING" }, { status: 202 })
@@ -263,7 +334,7 @@ describe("KnowledgeLectureBoard question context", () => {
       { id: "deep-student", role: "student", content: "以前的深度追问", createdAt: attempt.submittedAt },
       { id: "deep-assistant", role: "assistant", content: "以前的深度回答", createdAt: attempt.submittedAt }] };
     const fetch = vi.fn(async (url: string) => {
-      if (url.endsWith("/settings")) return Response.json({ settings: { ttsProviderId: "test-tts", ttsVoice: "voice" } });
+      if (url.includes("/settings")) return Response.json({ settings: { ttsProviderId: "test-tts", ttsVoice: "voice" } });
       if (url.endsWith("/tts")) return Response.json({ base64: "audio", format: "mp3" });
       return Response.json({ thread: history });
     });
@@ -278,6 +349,7 @@ describe("KnowledgeLectureBoard question context", () => {
   });
 
   it("does not automatically speak historical follow-ups when reopened", async () => {
+    const instances = mockStoredAudio();
     const history = { ...thread, messages: [...thread.messages,
       { id: "student-old", role: "student" as const, content: "以前的追问", createdAt: attempt.submittedAt },
       { id: "assistant-old", role: "assistant" as const, content: "以前的追问回答", createdAt: attempt.submittedAt }] };
@@ -285,13 +357,13 @@ describe("KnowledgeLectureBoard question context", () => {
     const first = renderBoard({ initialThreads: [history] });
     await screen.findByLabelText("统一题目讲解");
     expect(screen.getByText("以前的追问回答")).toBeInTheDocument();
-    await waitFor(() => expect(window.speechSynthesis.speak).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(instances).toHaveLength(1));
     first.unmount();
     renderBoard({ initialThreads: [history] });
     await screen.findByLabelText("统一题目讲解");
-    await waitFor(() => expect(window.speechSynthesis.speak).toHaveBeenCalledTimes(2));
-    const spoken = vi.mocked(window.speechSynthesis.speak).mock.calls.map(([item]) => item.text);
-    expect(spoken).toEqual([explanation.text, explanation.text]);
+    await waitFor(() => expect(instances).toHaveLength(2));
+    expect(instances.map((audio) => audio.src)).toEqual(["/prepared.mp3", "/prepared.mp3"]);
+    expect(window.speechSynthesis.speak).not.toHaveBeenCalled();
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
@@ -302,7 +374,7 @@ describe("KnowledgeLectureBoard question context", () => {
       { id: "student-new", role: "student", content: "为什么B错？", createdAt: attempt.submittedAt },
       { id: "assistant-new", role: "assistant", content: reply, createdAt: attempt.submittedAt }] };
     const fetch = vi.fn(async (url: string, init?: RequestInit) => {
-      if (url.endsWith("/settings")) return Response.json({ settings: { ttsProviderId: "test-tts", ttsVoice: "voice" } });
+      if (url.includes("/settings")) return Response.json({ settings: { ttsProviderId: "test-tts", ttsVoice: "voice" } });
       if (url.endsWith("/tts")) return Response.json({ base64: "audio", format: "mp3" });
       return Response.json(requestBody(init).action === "tutor-message" ? { thread: updatedThread }
         : { explanation: { ...explanation, audioUrl: "/prepared.mp3" } });

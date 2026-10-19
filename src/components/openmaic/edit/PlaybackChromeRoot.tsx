@@ -7,6 +7,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -94,8 +95,9 @@ interface PlaybackChromeRootProps {
    * manipulations replayed. No-op for other experiences.
    */
   readonly interactionState?: Record<string, unknown> | null;
-  /** Only teacher preview can open the full directory and jump between scenes. */
+  /** Teacher preview and students reviewing a course can browse its directory. */
   readonly allowSceneDirectory?: boolean;
+  readonly onCourseReviewStart?: () => void;
   /** When provided, controls the page-thumbnail rail without mutating the
    * persisted player preference. */
   readonly sidebarCollapsed?: boolean;
@@ -118,6 +120,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     onPlaybackStateChange,
     interactionState,
     allowSceneDirectory = false,
+    onCourseReviewStart,
     sidebarCollapsed: controlledSidebarCollapsed,
     onSidebarCollapsedChange,
   }, ref) {
@@ -141,6 +144,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     const capabilities = getStageExperienceCapabilities(experience);
     const isStudentCourse = capabilities.isStudentCourse;
     const showSceneDirectory = isStudentCourse && allowSceneDirectory;
+    const directoryId = useId();
     const isTeacherResource = capabilities.showMinimalControls;
     const isProjectedReadonly = capabilities.readOnly;
     const onPlaybackStateChangeRef = useRef(onPlaybackStateChange);
@@ -167,7 +171,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       const collapseOverlayOnNarrowWindow = () => {
         if (narrowWindow.matches) setSidebarCollapsed(true);
       };
-      collapseOverlayOnNarrowWindow();
+      // Explicit review may open the directory on a narrow screen. Only a
+      // later resize into the overlay layout should collapse it automatically.
       narrowWindow.addEventListener('change', collapseOverlayOnNarrowWindow);
       return () => narrowWindow.removeEventListener('change', collapseOverlayOnNarrowWindow);
     }, [showSceneDirectory, setSidebarCollapsed]);
@@ -1128,6 +1133,16 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
       [currentSceneId, isTopicActive, setCurrentSceneId],
     );
 
+    const handleReviewScene = useCallback((sceneId: string) => {
+      if (!scenes.some((scene) => scene.id === sceneId)) return;
+      // Completion can retain an auto-start intended for a pending generated
+      // page. Explicit review should leave the chosen page ready to read.
+      autoStartRef.current = false;
+      clearAutoAdvanceTimer();
+      onCourseReviewStart?.();
+      gatedSceneSwitch(sceneId);
+    }, [scenes, clearAutoAdvanceTimer, onCourseReviewStart, gatedSceneSwitch]);
+
     /** User confirmed scene switch via AlertDialog */
     const confirmSceneSwitch = useCallback(() => {
       if (!pendingSceneId) return;
@@ -1275,7 +1290,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
 
       return (
         target.closest(
-          ['input', 'textarea', 'select', '[role="slider"]', 'input[type="range"]'].join(', '),
+          ['input', 'textarea', 'select', '[role="slider"]', 'input[type="range"]', '[data-course-directory]', '[data-course-directory-toggle]'].join(', '),
         ) !== null
       );
     }, []);
@@ -1438,6 +1453,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         )}
       >
         {showSceneDirectory ? <SceneSidebar
+          id={directoryId}
           collapsed={sidebarCollapsed}
           onCollapseChange={setSidebarCollapsed}
           onSceneSelect={gatedSceneSwitch}
@@ -1466,9 +1482,12 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               </div>
             </div>
           ) : null}
-          {showSceneDirectory && sidebarCollapsed && (useSideTeachingRail || isShowingCourseReview) ? (
+          {showSceneDirectory && sidebarCollapsed ? (
             <button
-              aria-label="打开页面目录"
+              aria-label="展开页面目录"
+              aria-expanded={false}
+              aria-controls={directoryId}
+              data-course-directory-toggle
               className="absolute left-3 top-3 z-30 grid size-11 place-items-center rounded-xl border border-stone-200 bg-white/95 text-stone-700 shadow-sm hover:bg-stone-50"
               onClick={(event) => { if (event.detail === 0) setSidebarCollapsed(false); }}
               onPointerDown={(event) => {
@@ -1476,7 +1495,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                 event.stopPropagation();
                 setSidebarCollapsed(false);
               }}
-              title="打开页面目录"
+              title="展开页面目录"
               type="button"
             >
               <PanelLeftOpen size={20} />
@@ -1511,7 +1530,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
                 : undefined}
               onPrevSlide={handlePreviousScene}
               onNextSlide={handleNextScene}
-              onReviewScene={gatedSceneSwitch}
+              onReviewScene={handleReviewScene}
               onPlayPause={handlePlayPause}
               onWhiteboardClose={isStudentCourse ? handleWhiteboardToggle : () => undefined}
               isPresenting={isPresenting}

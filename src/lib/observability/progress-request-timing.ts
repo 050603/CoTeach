@@ -4,7 +4,7 @@ export type ProgressPhase =
   | "course-read-worker"
   | "course-read-queue" | "course-read-execution"
   | "course-queue"
-  | "personal-admission" | "personal-course-admission" | "course-admission"
+  | "personal-admission" | "personal-course-admission" | "personal-course-row-admission" | "course-admission"
   | "course-admission-backoff" | "transaction-retry-backoff"
   | "progress-auth" | "progress-scope" | "progress-context"
   | "progress-classroom" | "progress-normalize" | "progress-receipt-read" | "progress-transaction"

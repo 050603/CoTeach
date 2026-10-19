@@ -66,6 +66,19 @@ describe("V2 classroom outcomes", () => {
     const p = participation(); p.instance.status = "FINISHED"; mocks.participation.mockResolvedValue(p);
     await expect(saveClassroomOutcome(claims, "p", stage)).rejects.toMatchObject({ code: "CLASSROOM_LOCKED" });
   });
+  it.each(["TEACHING", "FINISHED"])("rejects student evaluations before reading receipts or saving scores during %s", async (status) => {
+    const p = participation(); p.instance.status = status; mocks.participation.mockResolvedValue(p);
+    mocks.evaluation.mockResolvedValue({ id: "self-evaluation" });
+    await expect(saveClassroomOutcome(claims, "p", { action: "evaluate", type: "FORMATIVE", content: "Self-assigned feedback", score: 100, idempotencyKey })).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+    expect(mocks.receipt).not.toHaveBeenCalled();
+    expect(mocks.evaluation).not.toHaveBeenCalled();
+    expect(mocks.event).not.toHaveBeenCalled();
+  });
+  it("requires the teacher's course relationship to submit an evaluation", async () => {
+    mocks.user.mockResolvedValue({ id: "teacher", role: "teacher" });
+    await expect(saveClassroomOutcome(claims, "p", { action: "evaluate", type: "FORMATIVE", content: "Feedback", score: 75, idempotencyKey })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(mocks.evaluation).not.toHaveBeenCalled();
+  });
   it("allows the course teacher to append a post-class evaluation", async () => {
     const p = participation(); p.instance.status = "FINISHED"; mocks.participation.mockResolvedValue(p);
     mocks.user.mockResolvedValue({ id: "teacher", role: "teacher" }); mocks.teacher.mockResolvedValue({ id: "link" });

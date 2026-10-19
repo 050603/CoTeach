@@ -95,6 +95,10 @@
   .pbl-platform-theme .pbl-workspace-brand img { max-width: 132px; height: auto; }
   .pbl-platform-theme .pbl-workspace-back { max-width: 55%; }
   .pbl-platform-theme .pbl-workspace-content { padding-block: 20px 36px; }
+  .pbl-platform-theme .pbl-workspace-content.pbl-student-resource-layout { padding: 12px; }
+  .pbl-platform-theme .pbl-student-resource-page { height: calc(100dvh - 134px); }
+  .pbl-platform-theme .pbl-student-resource-heading { gap: 12px; }
+  .pbl-platform-theme .pbl-student-resource-heading h1 { font-size: 20px; }
   .pbl-platform-theme .pbl-workspace-content.pbl-settings-layout { padding-block: 16px; }
   .pbl-platform-theme .pbl-settings-masthead { align-items: flex-start; }
   .pbl-platform-theme .pbl-settings-masthead .pbl-settings-section-nav { width: 100%; }

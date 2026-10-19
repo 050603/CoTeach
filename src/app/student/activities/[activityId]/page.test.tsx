@@ -22,7 +22,7 @@ describe("student classroom history", () => {
     render(<Page />);
     expect(await screen.findByRole("img", { name: "课堂课堂封面" })).toHaveAttribute("src", expect.stringContaining("classroom-cover.png"));
     fireEvent.click(await screen.findByRole("button", { name: /查看课堂记录/ }));
-    await waitFor(() => expect(fetcher).toHaveBeenCalledWith("/api/platform/classroom-instances/finished-run/enter", { method: "POST" }));
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith("/api/platform/classroom-instances/finished-run/enter", expect.objectContaining({ method: "POST" })));
     expect(await screen.findByRole("alert")).toHaveTextContent("活动尚未开放学习");
     expect(screen.queryByRole("button", { name: "进入课堂" })).toBeNull();
   });
@@ -83,6 +83,8 @@ describe("student reference material", () => {
       : pdfActivity)));
     render(<Page />);
     expect(await screen.findByLabelText("PDF 阅读器 观察方法.pdf")).toHaveTextContent("/api/uploads/8f31b270-b23d-4ec1-bd2b-8543210bcf88");
+    expect(screen.getByRole("link", { name: "下载文件" })).toHaveAttribute("href", `${pdfActivity.activity.config.url}?download=1`);
+    expect(screen.getByRole("link", { name: "下载文件" })).toHaveAttribute("download", "观察方法.pdf");
     expect(screen.queryByRole("link", { name: /打开 观察方法.pdf/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "标记为已学习" })).toBeNull();
     expect(fetcher).toHaveBeenCalledTimes(1);
@@ -97,7 +99,27 @@ describe("student reference material", () => {
     fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ activity: { ...pdfActivity.activity, config: { url: pdfActivity.activity.config.url }, progress: { status: "completed" } } })));
     render(<Page />);
     expect(await screen.findByLabelText("PDF 阅读器 阅读材料")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "下载文件" })).toHaveAttribute("download", "");
     fireEvent.click(screen.getByRole("button", { name: "模拟 PDF 解析完成" }));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the PDF download available for a finished offering", async () => {
+    fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ activity: {
+      ...pdfActivity.activity, offering: { ...pdfActivity.activity.offering, status: "finished" },
+    } })));
+    render(<Page />);
+    expect(await screen.findByRole("link", { name: "下载文件" })).toHaveAttribute("href", `${pdfActivity.activity.config.url}?download=1`);
+    fireEvent.click(screen.getByRole("button", { name: "模拟 PDF 解析完成" }));
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides the PDF reader and download until the resource is unlocked", async () => {
+    fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ activity: { ...pdfActivity.activity, isOpen: false } })));
+    render(<Page />);
+    expect(await screen.findByText("此任务尚未解锁，请等待教师开放。")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "下载文件" })).toBeNull();
+    expect(screen.queryByLabelText("PDF 阅读器 观察方法.pdf")).toBeNull();
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
@@ -118,6 +140,7 @@ describe("student reference material", () => {
     render(<Page />);
     const link = await screen.findByRole("link", { name: "打开参考资料 ↗" });
     expect(link).toHaveAttribute("href", "https://example.com/reference");
+    expect(screen.queryByRole("link", { name: "下载文件" })).toBeNull();
     expect(fetcher).toHaveBeenCalledTimes(1);
     fireEvent.click(link);
     await waitFor(() => expect(fetcher).toHaveBeenCalledWith("/api/platform/activities/activity/submit", expect.objectContaining({ method: "POST" })));
@@ -163,6 +186,7 @@ describe("student classroom experiment", () => {
     const legacy = { id: "run-0", status: "finished", canWrite: false, experiment: null };
     fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ activity: { ...baseActivity, instance: current, instances: [current, historical, legacy] } })));
     render(<Page />);
+    fireEvent.click(await screen.findByRole("button", { name: /历史课堂/ }));
     const link = await screen.findByRole("link", { name: "开始后测" });
     expect(link).toHaveAttribute("href", "/student/activities/activity/assessments/run-1/posttest");
     expect(screen.getAllByRole("link", { name: "开始后测" })).toHaveLength(1);

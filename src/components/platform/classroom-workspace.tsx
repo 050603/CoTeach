@@ -29,8 +29,8 @@ type AiState = {
 const field = "mt-2 w-full rounded-xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-3 text-sm";
 const button = "min-h-11 rounded-xl border border-[var(--pbl-border)] px-4 py-2 text-sm font-medium disabled:opacity-50";
 
-async function request<T>(url: string, method = "GET", body?: unknown): Promise<T> {
-  const response = await fetch(url, { method, cache: "no-store", ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) });
+async function request<T>(url: string, role: "teacher" | "student", method = "GET", body?: unknown): Promise<T> {
+  const response = await fetch(url, { method, cache: "no-store", headers: { "X-OpenPBL-Role": role, ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const data = await response.json();
   if (!response.ok) throw new Error(data.message ?? "请求失败，请重试");
   return data as T;
@@ -53,7 +53,7 @@ export function ClassroomWorkspace({ participationId, role = "student", returnHr
   const [message, setMessage] = useState("");
   const [score, setScore] = useState("");
   const [feedback, setFeedback] = useState("");
-  const [tab, setTab] = useState<string | null>(null);
+  const [activeTab, setTab] = useState("outcomes");
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -62,11 +62,11 @@ export function ClassroomWorkspace({ participationId, role = "student", returnHr
   // A failed transport can have committed; retain the key for an identical retry.
   const [pending, setPending] = useState<{ signature: string; key: string } | null>(null);
   const load = useCallback(async () => {
-    const [current, results, conversations] = await Promise.all([request<Classroom>(base), request<Outcomes>(`${base}/outcomes`), request<AiState>(`${base}/ai`)]);
+    const [current, results, conversations] = await Promise.all([request<Classroom>(base, role), request<Outcomes>(`${base}/outcomes`, role), request<AiState>(`${base}/ai`, role)]);
     setError(""); setClassroom(current); setOutcomes(results); setAi(conversations);
     setDocument(current.workspace.projectState?.document ?? ""); setCode(current.workspace.projectState?.code ?? ""); setStage(current.workspace.projectState?.stageKey ?? "0");
     setDirty(false);
-  }, [base]);
+  }, [base, role]);
   useEffect(() => { const controller = { cancelled: false }; queueMicrotask(() => { if (!controller.cancelled) void load().catch((reason: Error) => setError(reason.message)); }); return () => { controller.cancelled = true; }; }, [load]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => { if (dirty) { event.preventDefault(); event.returnValue = ""; } };
@@ -79,18 +79,18 @@ export function ClassroomWorkspace({ participationId, role = "student", returnHr
     const receipt = pending?.signature === signature ? pending : { signature, key: browserRandomUUID() };
     setPending(receipt);
     try {
-      const result = await request<{ version?: number }>(`${base}${path}`, method, { ...data, idempotencyKey: receipt.key });
+      const result = await request<{ version?: number }>(`${base}${path}`, role, method, { ...data, idempotencyKey: receipt.key });
       setPending(null);
       if (path === "") { setClassroom((current) => current ? { ...current, workspace: { ...current.workspace, version: result.version ?? current.workspace.version } } : current); setDirty(false); }
       else if (path === "/ai") { setAi(result as unknown as AiState); setMessage(""); }
-      else { setOutcomes(await request<Outcomes>(`${base}/outcomes`)); }
+      else { setOutcomes(await request<Outcomes>(`${base}/outcomes`, role)); }
       setNotice("已保存");
     } catch (reason) { setError(reason instanceof Error ? reason.message : "保存失败，请重试"); }
     finally { setBusy(false); }
   }
   if (!classroom) return <WorkspaceShell role={role}><div className="rounded-2xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-8"><p role={error ? "alert" : "status"}>{error || "正在加载课堂…"}</p>{error ? <button className={`${button} mt-4`} onClick={() => { setError(""); void load().catch((e: Error) => setError(e.message)); }}>重试</button> : <div className="mt-6 h-48 rounded-xl bg-[var(--pbl-bg)] motion-safe:animate-pulse"/>}</div></WorkspaceShell>;
-  const teacher = classroom.isTeacher;
-  const activeTab = tab ?? (teacher || classroom.instance.status.toLowerCase() === "finished" ? "outcomes" : "lesson");
+  const teacher = role === "teacher" && classroom.isTeacher;
+  const teacherEvaluations = outcomes?.evaluations.filter((evaluation) => evaluation.evaluatorType === "TEACHER") ?? [];
   const content = readTemplateContent(classroom.instance.snapshot);
   const active = ai?.conversations.find((item) => item.id === selectedConversation) ?? ai?.conversations.find((item) => item.status === "OPEN") ?? ai?.conversations[0];
   const canWrite = classroom.canWrite && !busy;
@@ -113,12 +113,17 @@ export function ClassroomWorkspace({ participationId, role = "student", returnHr
     {activeTab === "ai" && <section className="space-y-5 rounded-2xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-5 shadow-sm md:p-8"><h2 className="text-xl font-semibold">AI 协作与教师求助</h2><div className="flex flex-wrap gap-2">{ai?.conversations.map((conversation) => <button key={conversation.id} className={button} onClick={() => setSelectedConversation(conversation.id)}>{conversation.title}{conversation.status === "CLOSED" ? "（已结束）" : ""}</button>)}{!teacher && classroom.canWrite && <button className={button} disabled={!canWrite} onClick={() => { setSelectedConversation(""); void mutate("/ai", { op: "create_conversation", title: `项目讨论 ${(ai?.conversations.length ?? 0) + 1}` }); }}>新建讨论</button>}</div>
       {!active && <div className="rounded-xl bg-[var(--pbl-bg)] p-6 text-sm text-[var(--pbl-text-muted)]">{teacher || !classroom.canWrite ? "本次课堂还没有协作讨论记录。" : "新建一段讨论，梳理你的想法，或向教师发起求助。"}</div>}{active && <><div className="space-y-4">{active.messages.map((entry) => <article key={entry.id} className="border-l-2 border-[var(--pbl-border)] pl-4"><p className="text-sm font-semibold">{entry.role === "assistant" ? "AI 学习助手" : "学生"}</p><p className="mt-2 whitespace-pre-wrap leading-7">{entry.content}</p></article>)}</div>{active.tasks.filter((task) => task.status === "FAILED" || task.status === "RUNNING").map((task) => <p key={task.id} role="status">{task.status === "FAILED" ? `生成未完成：${task.error ?? "请重新发送"}` : "正在生成，可稍后刷新查看结果"}</p>)}{active.tasks.filter((task) => task.confirmation?.status === "PENDING").map((task) => <div key={task.id}><p>有一条协作建议等待确认</p>{!teacher && classroom.canWrite && ["APPROVED", "REJECTED"].map((decision) => <button key={decision} className={button} disabled={!canWrite} onClick={() => void mutate("/ai", { op: "decide_action", conversationId: active.id, confirmationId: task.confirmation!.id, decision })}>{decision === "APPROVED" ? "采纳" : "不采纳"}</button>)}</div>)}</>}
       {!teacher && classroom.canWrite && <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); if (active) void mutate("/ai", { op: "send_message", conversationId: active.id, content: message }); }}><label className="block">问题或想法<textarea required maxLength={12000} className={`${field} min-h-28`} value={message} onChange={(event) => setMessage(event.target.value)} /></label><div className="flex flex-wrap gap-2"><button disabled={!canWrite || !active || active.status !== "OPEN"} className={button}>发送给 AI</button><button type="button" disabled={!canWrite || !message.trim()} className={button} onClick={() => void mutate("/ai", { op: "create_support", summary: message.slice(0, 4000) })}>向教师求助</button>{active && <button type="button" className={button} disabled={!canWrite || !message.trim() || active.status !== "OPEN"} onClick={() => void mutate("/ai", { op: "request_action", conversationId: active.id, content: message.slice(0, 4000) })}>记录待确认方案</button>}</div></form>}
-      <button className={button} disabled={busy} onClick={() => void request<AiState>(`${base}/ai`).then(setAi).catch((reason: Error) => setError(reason.message))}>刷新对话状态</button>
+      <button className={button} disabled={busy} onClick={() => void request<AiState>(`${base}/ai`, role).then(setAi).catch((reason: Error) => setError(reason.message))}>刷新对话状态</button>
       {ai?.supportRecords.map((support) => <article key={support.id} className="border-t py-4"><p className="whitespace-pre-wrap">{support.summary}</p><p className="text-sm">{support.status === "RESOLVED" ? "已处理" : "等待教师处理"}</p>{teacher && support.status === "OPEN" && <button className={button} disabled={busy} onClick={() => void mutate("/ai", { op: "resolve_support", supportId: support.id })}>标记已处理</button>}</article>)}
     </section>}
     {activeTab === "outcomes" && <section className="space-y-6 rounded-2xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-5 shadow-sm md:p-8"><h2 className="text-xl font-semibold">成果、反思与评价</h2><p className="text-sm leading-7 text-[var(--pbl-text-muted)]">回看实践过程中的作品与思考，让每一份反馈成为下一步的方向。</p>{!outcomes?.artifacts.length && <div className="rounded-xl border border-dashed border-[var(--pbl-border)] bg-[var(--pbl-bg)] px-5 py-8 text-center"><FolderOpen size={28} className="mx-auto text-[var(--pbl-text-muted)]"/><p className="mt-3 text-sm font-medium">还没有提交项目成果</p><p className="mt-2 text-xs text-[var(--pbl-text-muted)]">{classroom.instance.status === "finished" ? "本场课堂未保存项目成果，可以继续查看学习反思与评价。" : teacher ? "学生提交后，可在这里查看作品版本并给出评价。" : "完成项目工作区后，提交一份作品记录你的探索。"}</p></div>}{!teacher && classroom.canWrite && <div className="space-y-3"><p>将当前工作区内容提交为新的成果版本。</p><button className={button} disabled={!canWrite || (!code.trim() && !document.trim())} onClick={() => void mutate("/outcomes", { action: "save_artifact", ...(outcomes?.artifacts[0] ? { artifactId: outcomes.artifacts[0].id } : {}), title: `${classroom.instance.title} · 项目成果`, type: code.trim() ? "HTML" : "TEXT", sourceHtml: code.trim() ? code : document })}>提交成果新版本</button></div>}{outcomes?.artifacts.map((artifact) => <article className="border-t pt-4" key={artifact.id}><h3 className="font-semibold">{artifact.title}</h3>{artifact.versions.map((version) => <details key={version.id} className="my-3"><summary className="cursor-pointer py-2">版本 {version.sequence}</summary><pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-[6px] border p-3 text-sm">{version.sourceHtml}</pre>{!teacher && classroom.canWrite && <button className={button} disabled={!canWrite} onClick={() => void mutate("/outcomes", { action: "showcase", artifactId: artifact.id, artifactVersionId: version.id })}>展示此版本</button>}</details>)}</article>)}<p>已保存 {outcomes?.showcases.length ?? 0} 次展示记录。</p>
       {!teacher && classroom.canWrite && <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void mutate("/outcomes", { action: "reflect", content: reflection }); }}><label className="block">学习反思<textarea required maxLength={30000} className={`${field} min-h-28`} value={reflection} onChange={(event) => setReflection(event.target.value)} /></label><button disabled={!canWrite} className={button}>提交反思</button></form>}{outcomes?.reflections.map((item) => <p className="whitespace-pre-wrap border-l-2 pl-4" key={item.id}>{item.content}</p>)}
-      {(teacher || classroom.canWrite) && <form className="space-y-3 border-t pt-5" onSubmit={(event) => { event.preventDefault(); void mutate("/outcomes", { action: "evaluate", content: feedback, ...(score !== "" ? { score: Number(score) } : {}) }); }}><h3 className="font-semibold">{teacher ? "教师评价" : "学生自评"}</h3><label className="block">评价内容<textarea required maxLength={30000} className={`${field} min-h-28`} value={feedback} onChange={(event) => setFeedback(event.target.value)} /></label><label className="block">评分（可选，0–100）<input type="number" min={0} max={100} step="0.01" className={field} value={score} onChange={(event) => setScore(event.target.value)} /></label><button className={button} disabled={busy || (!teacher && !classroom.canWrite)}>保存评价</button></form>}{outcomes?.evaluations.map((evaluation) => <article className="border-t pt-4" key={evaluation.id}><p className="font-semibold">{evaluation.evaluatorType === "TEACHER" ? "教师评价" : "学生自评"}{evaluation.score !== null ? ` · ${evaluation.score} 分` : ""}</p><p className="mt-2 whitespace-pre-wrap">{evaluation.content}</p></article>)}
+      <section className="space-y-4 border-t pt-5" aria-labelledby="teacher-evaluation-heading">
+        <h3 id="teacher-evaluation-heading" className="font-semibold">教师评价</h3>
+        {teacher && <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void mutate("/outcomes", { action: "evaluate", content: feedback, ...(score !== "" ? { score: Number(score) } : {}) }); }}><label className="block">评价内容<textarea required maxLength={30000} className={`${field} min-h-28`} value={feedback} onChange={(event) => setFeedback(event.target.value)} /></label><label className="block">评分（可选，0–100）<input type="number" min={0} max={100} step="0.01" className={field} value={score} onChange={(event) => setScore(event.target.value)} /></label><button className={button} disabled={busy}>保存评价</button></form>}
+        {teacherEvaluations.length ? teacherEvaluations.map((evaluation) => <article className="border-l-2 border-[var(--pbl-border)] pl-4" key={evaluation.id}>{evaluation.score !== null && <p className="font-semibold">{evaluation.score} 分</p>}<p className="mt-2 whitespace-pre-wrap">{evaluation.content}</p></article>) : <p className="text-sm text-[var(--pbl-text-muted)]">教师暂未提交评价</p>}
+      </section>
+      {outcomes?.evaluations.filter((evaluation) => evaluation.evaluatorType !== "TEACHER").map((evaluation) => <article className="border-t pt-4" key={evaluation.id}><p className="font-semibold">学生自评{evaluation.score !== null ? ` · ${evaluation.score} 分` : ""}</p><p className="mt-2 whitespace-pre-wrap">{evaluation.content}</p></article>)}
     </section>}
   </WorkspaceShell>;
 }

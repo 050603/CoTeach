@@ -757,7 +757,7 @@ export async function runLearningAcceptance({ teacher, students, instance, class
         await expect(dialog).toBeHidden({ timeout: 30_000 });
         await closeChat(page);
         const release = page.getByRole('button', { name: '我已经理解，可以继续', exact: true });
-        const ending = page.getByRole('region', { name: '又向前迈进了一步！' });
+        const ending = page.getByRole('region', { name: '本课学习完成' });
         const confirmed = page.getByRole('button', { name: '已确认理解', exact: true });
         const ready = await until(async () => {
           if (await ending.isVisible()) return 'ending';

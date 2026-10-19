@@ -1,11 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
 import { createPortal } from "react-dom";
-import { AlertCircle, Check, CheckCircle2, ChevronLeft, ChevronRight, ClipboardCheck, Cloud, CloudOff, List, RotateCcw } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronLeft, ChevronRight, ClipboardCheck, Cloud, CloudOff, RotateCcw } from "lucide-react";
 import { ExperimentQuestionList, type ExperimentDisplayAnswer, type ExperimentDisplayQuestion } from "./experiment-question-card";
+import { ExperimentReferenceDialog } from "./experiment-reference-dialog";
 import type { ExperimentQuestionGroup } from "@/lib/platform/experiment";
 import { completeDesignAnswer, designPromptParts } from "@/lib/platform/experiment-design-answer";
+import styles from "./experiment-assessment.module.css";
 
 export type ExperimentQuestion = ExperimentDisplayQuestion;
 export type ExperimentPhase = "pretest" | "posttest";
@@ -23,8 +25,8 @@ export function paginateExperimentQuestions(questions: ExperimentQuestion[]): Pa
   for (let index = 0; index < questions.length;) {
     const group = questions[index].group;
     let end = index + 1;
-    if (group) while (end < questions.length && questions[end].group?.id === group.id && end - index < 4) end++;
-    else while (end < questions.length && !questions[end].group && end - index < 5) end++;
+    while (end < questions.length && questions[end].group?.id === group?.id) end++;
+    // A page follows an authored topic, never an arbitrary question count or screen size.
     pages.push({ questions: questions.slice(index, end), startIndex: index, ...(group ? { group } : {}) });
     index = end;
   }
@@ -59,16 +61,21 @@ export function StudentExperimentAssessment({ instanceId, phase, onCancel, onSub
   layout?: "contained" | "full";
 }) {
   const endpoint = `/api/platform/classroom-instances/${encodeURIComponent(instanceId)}/experiment`;
+  const instructionsId = useId();
   const [assessment, setAssessment] = useState<Assessment | null>(null);
   const [answers, setAnswers] = useState<Answers>({});
   const [pageIndex, setPageIndex] = useState(0);
   const [review, setReview] = useState(false);
-  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [readReferences, setReadReferences] = useState<string[]>([]);
+  const [reopenedReference, setReopenedReference] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const footerMounted = useSyncExternalStore(subscribeToDocument, () => true, () => false);
   const [footerHeight, setFooterHeight] = useState(96);
+  const [headerHeight, setHeaderHeight] = useState(96);
   const footerRef = useRef<HTMLElement | null>(null);
+  const headerRef = useRef<HTMLElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "pending" | "conflict">("saved");
   const [saveTick, setSaveTick] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -84,6 +91,8 @@ export function StudentExperimentAssessment({ instanceId, phase, onCancel, onSub
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pages = useMemo(() => paginateExperimentQuestions(assessment?.questions ?? []), [assessment?.questions]);
   const currentPage = pages[Math.min(pageIndex, Math.max(0, pages.length - 1))];
+  const referenceGroup = currentPage?.group;
+  const referenceKey = JSON.stringify([instanceId, phase, assessment?.studentKey, referenceGroup?.id, referenceGroup?.referenceNote]);
   const answeredCount = (assessment?.questions ?? []).filter((question) => questionAnswered(question, answers[question.id])).length;
   const requiredQuestions = (assessment?.questions ?? []).filter((question) => !question.optional);
   const requiredAnswered = requiredQuestions.filter((question) => questionAnswered(question, answers[question.id])).length;
@@ -193,10 +202,14 @@ export function StudentExperimentAssessment({ instanceId, phase, onCancel, onSub
   useEffect(() => {
     if (!footerMounted || !footerRef.current) return;
     const footer = footerRef.current;
-    const updateHeight = () => setFooterHeight(footer.getBoundingClientRect().height || 96);
+    const updateHeight = () => {
+      setFooterHeight(footer.getBoundingClientRect().height || 96);
+      setHeaderHeight(headerRef.current?.getBoundingClientRect().height || 96);
+    };
     updateHeight();
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(updateHeight) : null;
     observer?.observe(footer);
+    if (headerRef.current) observer?.observe(headerRef.current);
     return () => observer?.disconnect();
   }, [footerMounted, assessment, review, pageIndex, submitting, onCancel]);
 
@@ -234,9 +247,11 @@ export function StudentExperimentAssessment({ instanceId, phase, onCancel, onSub
     }
     setPageIndex(bounded);
     setReview(false);
-    setDirectoryOpen(false);
-    if (questionId) window.requestAnimationFrame(() => document.getElementById(`experiment-${phase}-${questionId}`)?.focus());
-    else window.scrollTo({ top: 0, behavior: "smooth" });
+    window.requestAnimationFrame(() => {
+      const target = questionId ? document.getElementById(`experiment-${phase}-${questionId}`) : contentRef.current;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView?.({ block: "start", behavior: "instant" });
+    });
   }
   function resolveConflict(useLocal: boolean) {
     if (!conflictDraft) return;
@@ -314,25 +329,62 @@ export function StudentExperimentAssessment({ instanceId, phase, onCancel, onSub
   const StatusIcon = submitted || saveStatus === "saved" ? CheckCircle2 : saveStatus === "conflict" ? AlertCircle : saveStatus === "pending" ? CloudOff : Cloud;
   const title = phaseLabel[phase];
   const scenario = assessment.variant === "none" || !assessment.variant ? null : phase === "pretest" ? assessment.variant === "A_PRE_B_POST" ? "A" : "B" : assessment.variant === "A_PRE_B_POST" ? "B" : "A";
-  const questionButton = (question: ExperimentQuestion, index: number, page: number) => <button aria-label={`前往第 ${index + 1} 题`} className={`grid size-11 place-items-center rounded-lg border text-xs font-semibold ${questionAnswered(question, activeAnswers[question.id]) ? "border-[var(--pbl-student)] bg-[var(--pbl-student-soft)] text-[var(--pbl-student)]" : "border-[var(--pbl-border)] text-[var(--pbl-text-muted)]"}`} key={question.id} onClick={() => goToPage(page, question.id)} type="button">{questionAnswered(question, activeAnswers[question.id]) ? <Check size={15} aria-hidden="true" /> : index + 1}</button>;
+  const openReview = () => {
+    setReview(true);
+    window.requestAnimationFrame(() => {
+      contentRef.current?.focus({ preventScroll: true });
+      contentRef.current?.scrollIntoView?.({ block: "start", behavior: "instant" });
+    });
+  };
 
-  return <div className={`mx-auto ${layout === "full" ? "mt-4 w-full max-w-none" : "mt-6 max-w-6xl"}`} style={{ paddingBottom: footerHeight + 24 }}>
-    <header className="rounded-2xl border border-[var(--pbl-student-border)] bg-[var(--pbl-student-soft)] p-5 sm:p-7">
-      <div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-xs font-semibold tracking-widest text-[var(--pbl-student)]">课堂实验 · {phase === "pretest" ? "课前" : "第 5 阶段"}</p><h2 className="mt-2 font-serif text-3xl font-bold">{title}{scenario ? `｜情境${scenario}` : ""}</h2><p className="mt-2 text-sm leading-6 text-[var(--pbl-text-muted)]">{submitted ? "已完成提交，下面可以查看你的作答。" : "请根据自己的真实想法作答，进度会自动保存。"}</p>{assessment.minutes ? <p className="mt-2 text-xs font-semibold text-[var(--pbl-student)]">共 {assessment.questions.length} 题 · 建议 {assessment.minutes} 分钟</p> : null}</div><span aria-live="polite" className={`inline-flex min-h-11 items-center gap-2 rounded-full bg-white px-4 text-sm font-semibold ${saveStatus === "conflict" ? "text-[var(--pbl-danger)]" : "text-[var(--pbl-student)]"}`}><StatusIcon size={16} />{status}</span></div>
-      {assessment.introduction ? <p className="mt-4 whitespace-pre-wrap rounded-xl bg-white/80 p-4 text-sm leading-6 text-[var(--pbl-text-strong)]">{assessment.introduction}</p> : null}
-      <div className="mt-6 flex items-center justify-between gap-3 text-sm"><span className="font-semibold">{submitted ? "完成作答" : requiredQuestions.length === assessment.questions.length ? `已完成 ${answeredCount} / ${assessment.questions.length} 题` : `必答已完成 ${requiredAnswered} / ${requiredQuestions.length} 题 · 已答选答 ${answeredCount - requiredAnswered} 题`}</span><span className="tabular-nums text-[var(--pbl-text-muted)]">{submitted ? "100%" : `${Math.round(progressAnswered / progressTotal * 100)}%`}</span></div>
-      <div aria-label={`${title}作答进度`} aria-valuemax={progressTotal} aria-valuemin={0} aria-valuenow={submitted ? progressTotal : progressAnswered} className="mt-2 h-2 overflow-hidden rounded-full bg-white" role="progressbar"><div className="h-full rounded-full bg-[var(--pbl-student)] transition-[width] motion-reduce:transition-none" style={{ width: `${submitted ? 100 : progressAnswered / progressTotal * 100}%` }} /></div>
-      {submitted ? <p className="mt-3 text-xs text-[var(--pbl-text-muted)]">提交时间：{new Date(assessment.submission!.submittedAt).toLocaleString("zh-CN")}</p> : null}
+  return <div className={`${styles.assessment}${layout === "full" ? ` ${styles.full}` : ""}`} style={{ paddingBottom: footerHeight + 16, "--assessment-header-height": `${headerHeight}px` } as CSSProperties}>
+    <header className={styles.header} ref={headerRef}>
+      <div className={styles.headerInner}>
+        <div className={styles.heading}>
+          <h2>{title}{scenario ? `｜情境${scenario}` : ""}</h2>
+          <span aria-live="polite" className={styles.status} data-conflict={saveStatus === "conflict"}><StatusIcon size={15} />{status}</span>
+        </div>
+        <div className={styles.progress}>
+          <div aria-label={`${title}作答进度`} aria-valuemax={progressTotal} aria-valuemin={0} aria-valuenow={submitted ? progressTotal : progressAnswered} className={styles.progressTrack} role="progressbar">
+            <div className={styles.progressFill} style={{ width: `${submitted ? 100 : progressAnswered / progressTotal * 100}%` }} />
+          </div>
+          <span>{submitted ? "完成作答" : `已完成 ${Math.round(progressAnswered / progressTotal * 100)}%`}</span>
+        </div>
+      </div>
     </header>
-    {conflictDraft ? <div className="mt-5 rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950" role="alert"><p className="font-semibold">另一页面更新了这份草稿</p><p className="mt-1 leading-6">请选择使用服务器上的作答，或保留当前页面的作答并同步。</p><div className="mt-4 flex flex-wrap gap-3"><button className="min-h-11 rounded-lg border border-amber-400 bg-white px-4 font-semibold" onClick={() => resolveConflict(false)} type="button">使用服务器版本</button><button className="min-h-11 rounded-lg bg-[var(--pbl-student)] px-4 font-semibold text-white" onClick={() => resolveConflict(true)} type="button">保留本机作答</button></div></div> : null}
-    {error && !conflictDraft ? <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--pbl-danger)] bg-white p-4 text-sm text-[var(--pbl-danger)]" role="alert"><span>{error}</span>{saveStatus === "pending" ? <button className="inline-flex min-h-11 items-center gap-2 font-semibold underline" onClick={() => void saveNow()} type="button"><RotateCcw size={16} />重试同步</button> : null}</div> : null}
-    <div className="mt-6 grid gap-6 lg:grid-cols-[240px_minmax(0,1fr)]">
-      <aside className="hidden self-start rounded-2xl border border-[var(--pbl-border)] bg-white p-4 lg:sticky lg:top-5 lg:block"><p className="mb-3 text-sm font-bold">答题目录</p>{pages.map((page, index) => <div className="mb-3" key={page.startIndex}><button className={`min-h-11 w-full rounded-lg px-3 text-left text-sm font-semibold ${pageIndex === index && !review ? "bg-[var(--pbl-student-soft)] text-[var(--pbl-student)]" : "text-[var(--pbl-text)] hover:bg-[var(--pbl-bg)]"}`} onClick={() => goToPage(index)} type="button">{page.group?.title || `第 ${page.startIndex + 1}–${page.startIndex + page.questions.length} 题`}</button><div className="mt-1 flex flex-wrap gap-1.5 px-1">{page.questions.map((question, offset) => questionButton(question, page.startIndex + offset, index))}</div></div>)}<button className="min-h-11 w-full rounded-lg border border-[var(--pbl-border)] px-3 text-left text-sm font-semibold" onClick={() => setReview(true)} type="button">提交检查</button></aside>
-      <div className="min-w-0">
-        <div className="mb-4 lg:hidden"><button aria-expanded={directoryOpen} className="flex min-h-11 w-full items-center justify-between rounded-xl border border-[var(--pbl-border)] bg-white px-4 text-sm font-semibold" onClick={() => setDirectoryOpen((open) => !open)} type="button"><span className="inline-flex items-center gap-2"><List size={17} />答题目录</span><span>{review ? "提交检查" : `第 ${pageIndex + 1} / ${pages.length} 页`}</span></button>{directoryOpen ? <div className="mt-2 rounded-xl border border-[var(--pbl-border)] bg-white p-3">{pages.map((page, index) => <div key={page.startIndex}><button className="flex min-h-11 w-full items-center justify-between rounded-lg px-3 text-left text-sm hover:bg-[var(--pbl-student-soft)]" onClick={() => goToPage(index)} type="button"><span>{page.group?.title || `第 ${page.startIndex + 1}–${page.startIndex + page.questions.length} 题`}</span><span>{page.questions.filter((question) => questionAnswered(question, activeAnswers[question.id])).length}/{page.questions.length}</span></button><div className="flex flex-wrap gap-1 px-3 pb-2">{page.questions.map((question, offset) => questionButton(question, page.startIndex + offset, index))}</div></div>)}<button className="min-h-11 w-full rounded-lg px-3 text-left text-sm font-semibold" onClick={() => { setReview(true); setDirectoryOpen(false); }} type="button">提交检查</button></div> : null}</div>
-        {review && !submitted ? <section className="rounded-2xl border border-[var(--pbl-border)] bg-white p-5 sm:p-7"><p className="text-xs font-bold tracking-wider text-[var(--pbl-student)]">提交前检查</p><h3 className="mt-2 text-2xl font-bold">{missing.length ? `还有 ${missing.length} 题待完成` : assessment.questions.some((question) => question.optional) ? "必答题已完成" : "所有题目已完成"}</h3><p className="mt-2 text-sm text-[var(--pbl-text-muted)]">提交后答案将锁定，请确认作答内容。{assessment.questions.some((question) => question.optional) ? "选答题和允许跳过的体验题可以留空。" : ""}</p>{missing.length ? <div className="mt-5 flex flex-wrap gap-2">{missing.map((question) => { const index = assessment.questions.indexOf(question); return <button className="min-h-11 rounded-lg border border-amber-300 bg-amber-50 px-4 text-sm font-semibold text-amber-900" key={question.id} onClick={() => goToPage(pages.findIndex((page) => page.questions.some((item) => item.id === question.id)), question.id)} type="button">第 {index + 1} 题未答</button>; })}</div> : <div className="mt-5 flex items-center gap-2 rounded-xl bg-[var(--pbl-student-soft)] p-4 text-sm font-semibold text-[var(--pbl-student)]"><CheckCircle2 size={18} />可以提交{title}</div>}{skippedWithReason.length ? <label className="mt-5 block text-sm font-semibold">{assessment.skipReasonPrompt || "跳过体验题的原因"}<textarea aria-label="跳题原因" className="mt-2 min-h-20 w-full rounded-lg border border-[var(--pbl-border)] p-3 text-sm" maxLength={1000} value={typeof answers.__skipReason === "string" ? answers.__skipReason : ""} onChange={(event) => updateAnswer("__skipReason", event.target.value)} />{reasonMissing ? <span className="mt-1 block text-xs text-[var(--pbl-danger)]">请填写跳题原因</span> : null}</label> : null}</section> : <><p className="mb-3 text-sm font-semibold text-[var(--pbl-text-muted)]">{currentPage.group?.title || `第 ${currentPage.startIndex + 1}–${currentPage.startIndex + currentPage.questions.length} 题`} · 第 {pageIndex + 1}/{pages.length} 页</p><ExperimentQuestionList answers={activeAnswers} inputNamePrefix={`experiment-${phase}`} invalidQuestionId={invalidQuestionId} onAnswerChange={updateAnswer} questionIdPrefix={`experiment-${phase}`} questions={currentPage.questions} readOnly={submitted} startIndex={currentPage.startIndex} /></>}
+    <div className={styles.body}>
+      <section aria-labelledby={instructionsId} className={styles.introduction}>
+        <h3 id={instructionsId}>{title}作答说明</h3>
+        <p>{assessment.introduction || (phase === "pretest" ? "请根据课前的知识理解独立作答，并先阅读下面各题组的说明。" : "请根据本次课堂的知识理解与真实学习体验作答，并先阅读各题组的说明与评分含义。")}</p>
+        {assessment.minutes ? <p className={styles.duration}>建议用时 {assessment.minutes} 分钟</p> : null}
+      </section>
+      {submitted ? <p className="mt-2 text-xs text-[var(--pbl-text-muted)]">提交时间：{new Date(assessment.submission!.submittedAt).toLocaleString("zh-CN")}</p> : null}
+      {conflictDraft ? <div className="mt-5 rounded-xl border border-amber-300 bg-amber-50 p-5 text-sm text-amber-950" role="alert"><p className="font-semibold">另一页面更新了这份草稿</p><p className="mt-1 leading-6">请选择使用服务器上的作答，或保留当前页面的作答并同步。</p><div className="mt-4 flex flex-wrap gap-3"><button className="min-h-11 rounded-lg border border-amber-400 bg-white px-4 font-semibold" onClick={() => resolveConflict(false)} type="button">使用服务器版本</button><button className="min-h-11 rounded-lg bg-[var(--pbl-student)] px-4 font-semibold text-white" onClick={() => resolveConflict(true)} type="button">保留本机作答</button></div></div> : null}
+      {error && !conflictDraft ? <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--pbl-danger)] bg-white p-4 text-sm text-[var(--pbl-danger)]" role="alert"><span>{error}</span>{saveStatus === "pending" ? <button className="inline-flex min-h-11 items-center gap-2 font-semibold underline" onClick={() => void saveNow()} type="button"><RotateCcw size={16} />重试同步</button> : null}</div> : null}
+      <div className={styles.content} ref={contentRef} tabIndex={-1}>
+          {review && !submitted ? <section className="rounded-2xl border border-[var(--pbl-border)] bg-white p-5 sm:p-7"><p className="text-xs font-bold tracking-wider text-[var(--pbl-student)]">提交前检查</p><h3 className="mt-2 text-2xl font-bold">{missing.length ? `还有 ${missing.length} 题待完成` : assessment.questions.some((question) => question.optional) ? "必答题已完成" : "所有题目已完成"}</h3><p className="mt-2 text-sm text-[var(--pbl-text-muted)]">提交后答案将锁定，请确认作答内容。{assessment.questions.some((question) => question.optional) ? "选答题和允许跳过的体验题可以留空。" : ""}</p>{missing.length ? <div className="mt-5 flex flex-wrap gap-2">{missing.map((question) => { const index = assessment.questions.indexOf(question); return <button className="min-h-11 rounded-lg border border-amber-300 bg-amber-50 px-4 text-sm font-semibold text-amber-900" key={question.id} onClick={() => goToPage(pages.findIndex((page) => page.questions.some((item) => item.id === question.id)), question.id)} type="button">第 {index + 1} 题未答</button>; })}</div> : <div className="mt-5 flex items-center gap-2 rounded-xl bg-[var(--pbl-student-soft)] p-4 text-sm font-semibold text-[var(--pbl-student)]"><CheckCircle2 size={18} />可以提交{title}</div>}{skippedWithReason.length ? <label className="mt-5 block text-sm font-semibold">{assessment.skipReasonPrompt || "跳过体验题的原因"}<textarea aria-label="跳题原因" className="mt-2 min-h-20 w-full rounded-lg border border-[var(--pbl-border)] p-3 text-sm" maxLength={1000} value={typeof answers.__skipReason === "string" ? answers.__skipReason : ""} onChange={(event) => updateAnswer("__skipReason", event.target.value)} />{reasonMissing ? <span className="mt-1 block text-xs text-[var(--pbl-danger)]">请填写跳题原因</span> : null}</label> : null}</section> : <><div className={styles.pageHeading}><span>{currentPage.questions.every((question) => question.type === "scale") ? "按真实感受，每行选择一个分值" : "请依次完成以下作答"}</span><span>{currentPage.questions.length} 题</span></div><ExperimentQuestionList compact onReadReference={() => setReopenedReference(referenceKey)} answers={activeAnswers} inputNamePrefix={`experiment-${phase}`} invalidQuestionId={invalidQuestionId} onAnswerChange={updateAnswer} questionIdPrefix={`experiment-${phase}`} questions={currentPage.questions} readOnly={submitted} startIndex={currentPage.startIndex} /></>}
       </div>
     </div>
-    {footerMounted ? createPortal(<footer ref={footerRef} className={`${layout === "full" ? "pbl-platform-theme " : ""}pointer-events-none fixed inset-x-0 bottom-0 z-[90] px-3 pb-[max(12px,env(safe-area-inset-bottom))] sm:px-6`} aria-label={`${title}操作栏`}><div className="pointer-events-auto mx-auto max-w-6xl rounded-2xl border border-[var(--pbl-border)] bg-white/95 p-3 shadow-lg backdrop-blur sm:p-4"><div className="flex flex-wrap items-center justify-between gap-3"><div className="text-xs font-medium text-[var(--pbl-text-muted)]">{submitted ? "答案已锁定" : review ? "请检查后提交" : `第 ${pageIndex + 1} / ${pages.length} 页`}</div><div className="flex flex-wrap gap-2">{onCancel ? <button className="min-h-11 rounded-lg border border-[var(--pbl-border)] px-4 text-sm font-semibold" onClick={onCancel} type="button">返回</button> : null}{review ? <button className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-[var(--pbl-border)] px-4 text-sm font-semibold" onClick={() => setReview(false)} type="button"><ChevronLeft size={16} />返回作答</button> : <button className="inline-flex min-h-11 items-center gap-1 rounded-lg border border-[var(--pbl-border)] px-4 text-sm font-semibold disabled:opacity-40" disabled={pageIndex === 0} onClick={() => goToPage(pageIndex - 1)} type="button"><ChevronLeft size={16} />上一步</button>}{submitted ? null : review ? <button className="min-h-11 rounded-lg bg-[var(--pbl-student)] px-5 text-sm font-bold text-white disabled:opacity-50" disabled={Boolean(missing.length) || reasonMissing || submitting || Boolean(conflictDraft)} onClick={() => void submit()} type="button">{submitting ? "提交中…" : `确认提交${title}`}</button> : <button className="inline-flex min-h-11 items-center gap-1 rounded-lg bg-[var(--pbl-student)] px-5 text-sm font-bold text-white" onClick={() => pageIndex === pages.length - 1 ? setReview(true) : goToPage(pageIndex + 1)} type="button">{pageIndex === pages.length - 1 ? "检查并提交" : "下一步"}<ChevronRight size={16} /></button>}</div></div></div></footer>, document.body) : null}
+    {referenceGroup?.referenceNote && !review && !conflictDraft ? <ExperimentReferenceDialog
+      note={referenceGroup.referenceNote}
+      onAcknowledge={() => {
+        setReadReferences((current) => current.includes(referenceKey) ? current : [...current, referenceKey]);
+        setReopenedReference(null);
+      }}
+      onReturnFocus={() => document.getElementById(`experiment-${phase}-${currentPage.questions[0].id}`)?.focus({ preventScroll: true })}
+      open={reopenedReference === referenceKey || (!submitted && assessment.available && !readReferences.includes(referenceKey))}
+      title={referenceGroup.title}
+    /> : null}
+    {footerMounted ? createPortal(<footer ref={footerRef} className={`${layout === "full" ? "pbl-platform-theme " : ""}${styles.footer}`} aria-label={`${title}操作栏`}>
+      <div className={styles.footerInner}>
+        <div className={styles.footerInfo}>{submitted ? "答案已锁定" : review ? "请检查后提交" : pages.length === 1 ? "请完成作答" : `第 ${pageIndex + 1} / ${pages.length} 部分`}</div>
+        <div className={styles.footerActions}>
+          {onCancel ? <button className="rounded-lg border border-[var(--pbl-border)] px-4 text-sm font-semibold" onClick={onCancel} type="button">返回</button> : null}
+          {review && !submitted ? <button className="inline-flex items-center gap-1 rounded-lg border border-[var(--pbl-border)] px-4 text-sm font-semibold" onClick={() => goToPage(pageIndex)} type="button"><ChevronLeft size={16} />返回作答</button> : pages.length > 1 ? <button className="inline-flex items-center gap-1 rounded-lg border border-[var(--pbl-border)] px-4 text-sm font-semibold disabled:opacity-40" disabled={pageIndex === 0} onClick={() => goToPage(pageIndex - 1)} type="button"><ChevronLeft size={16} />上一步</button> : null}
+          {!submitted && !review && pageIndex < pages.length - 1 ? <button className="px-3 text-sm font-semibold text-[var(--pbl-student)]" onClick={openReview} type="button">提交检查</button> : null}
+          {review && !submitted ? <button className="rounded-lg bg-[var(--pbl-student)] px-5 text-sm font-bold text-white disabled:opacity-50" disabled={Boolean(missing.length) || reasonMissing || submitting || Boolean(conflictDraft)} onClick={() => void submit()} type="button">{submitting ? "提交中…" : `确认提交${title}`}</button> : !submitted || pageIndex < pages.length - 1 ? <button className="inline-flex items-center gap-1 rounded-lg bg-[var(--pbl-student)] px-5 text-sm font-bold text-white" onClick={() => pageIndex === pages.length - 1 ? openReview() : goToPage(pageIndex + 1)} type="button">{pageIndex === pages.length - 1 ? "检查并提交" : "下一步"}<ChevronRight size={16} /></button> : null}
+        </div>
+      </div>
+    </footer>, document.body) : null}
   </div>;
 }

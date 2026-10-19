@@ -270,7 +270,7 @@ export async function listStudentOfferings(claims: AuthClaims) {
   });
 }
 
-export async function getStudentActivity(claims: AuthClaims, activityId: string) {
+export async function getStudentActivity(claims: AuthClaims, activityId: string, options: { refresh?: boolean } = {}) {
   const user = await requireStudentUser(claims);
   const activity = await prisma.activity.findUnique({
     where: { id: activityId },
@@ -283,7 +283,7 @@ export async function getStudentActivity(claims: AuthClaims, activityId: string)
   if (!enrollment || !ACTIVE_ENROLLMENT_STATUSES.includes(enrollment.status)) throw new PlatformError("ENROLLMENT_REQUIRED", "请先加入教学班", 403);
   const open = isActivityOpen(activity.chapter, activity, new Date());
   let progress = enrollment.activityProgress[0] ?? null;
-  if (open && normalizedStatus(offering.status) === "open" && normalizedStatus(enrollment.status) === "active") {
+  if (!options.refresh && open && normalizedStatus(offering.status) === "open" && normalizedStatus(enrollment.status) === "active") {
     const accessedAt = new Date();
     progress = await runMutationTransaction(async (tx) => {
       const key = { enrollmentId: enrollment.id, activityId };
@@ -339,7 +339,7 @@ export async function getStudentActivity(claims: AuthClaims, activityId: string)
     offering: { id: offering.id, name: offering.name, status: normalizedStatus(offering.status) },
     enrollment: { id: enrollment.id },
     progress: progress ? { status: normalizedStatus(progress.status), startedAt: progress.startedAt, completedAt: progress.completedAt, lastAccessedAt: progress.lastAccessedAt, progressData: progress.progressData } : { status: "not_started", startedAt: null, completedAt: null, lastAccessedAt: null },
-    instances: activity.classroomInstances.map((instance) => ({ id: instance.id, status: normalizedStatus(instance.status), posttestAvailable: isPosttestOpen(instance.status, instance.runtimeConfig), startedAt: instance.startedAt, endedAt: instance.endedAt, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot), experiment: open ? instanceExperiment(instance) : null, pretestSubmitted: submitted(instance.id, "pretest"), posttestSubmitted: submitted(instance.id, "posttest") })),
+    instances: activity.classroomInstances.map((instance) => ({ id: instance.id, runNo: instance.runNo, status: normalizedStatus(instance.status), posttestAvailable: isPosttestOpen(instance.status, instance.runtimeConfig), startedAt: instance.startedAt, endedAt: instance.endedAt, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot), experiment: open ? instanceExperiment(instance) : null, pretestSubmitted: submitted(instance.id, "pretest"), posttestSubmitted: submitted(instance.id, "posttest") })),
     instance: activity.classroomInstances[0] ? { ...activity.classroomInstances[0], templateVersion: { ...activity.classroomInstances[0].templateVersion, snapshot: publicResourcePackageSnapshot(activity.classroomInstances[0].templateVersion.snapshot) }, status: normalizedStatus(activity.classroomInstances[0].status), posttestAvailable: isPosttestOpen(activity.classroomInstances[0].status, activity.classroomInstances[0].runtimeConfig), coverImageUrl: classroomCoverImageUrl(activity.classroomInstances[0].templateVersion.snapshot), canWrite: open && normalizedStatus(offering.status) === "open" && normalizedStatus(enrollment.status) === "active" && normalizedStatus(activity.classroomInstances[0].status) === "teaching", experiment: open ? instanceExperiment(activity.classroomInstances[0]) : null, pretestSubmitted: submitted(activity.classroomInstances[0].id, "pretest"), posttestSubmitted: submitted(activity.classroomInstances[0].id, "posttest") } : null,
   };
 }

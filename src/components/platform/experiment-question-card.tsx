@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useId, useRef } from "react";
+import { useEffect, useId, useRef, type CSSProperties } from "react";
 import { Check, Info } from "lucide-react";
 import { groupExperimentQuestions, type ExperimentQuestionGroup } from "@/lib/platform/experiment";
 import { designPromptParts, parseDesignAnswer, serializeDesignAnswer } from "@/lib/platform/experiment-design-answer";
+import styles from "./experiment-assessment.module.css";
 
 export type ExperimentDisplayQuestion = {
   id: string;
@@ -39,14 +40,43 @@ function promptParagraphs(prompt: string) {
   return (prompt.trim().replace(/\r\n?/g, "\n") || "未填写题干").split(/\n\s*\n/);
 }
 
-function ReferenceNote({ note, id }: { note: string; id: string }) {
-  return <div className="mt-4 flex items-start gap-3 rounded-[10px] border border-[var(--pbl-student-border)] border-l-4 border-l-[var(--pbl-student)] bg-[var(--pbl-student-soft)] p-4 text-[var(--pbl-student)]" id={id}>
-    <Info aria-hidden="true" className="mt-0.5 shrink-0" size={20} />
-    <div className="min-w-0"><p className="text-sm font-bold">指代说明 · 请先阅读</p><p className="mt-1 whitespace-pre-wrap text-sm font-semibold leading-7 [overflow-wrap:anywhere]">{note}</p></div>
+// Older assigned snapshots and copied questions can still contain template codes.
+function displayPrompt(prompt: string) {
+  return prompt.trim().replace(/^(?:K|CoI|CY|S)\d{1,3}(?:\s+|[.．、:：]\s*)/i, "");
+}
+
+function displayInstruction(instruction?: string) {
+  return instruction?.split(/\n\s*\n/).filter((paragraph) => !/^量表[：:]\s*Chinese System Usability Scale\b/i.test(paragraph.trim())).join("\n\n");
+}
+
+function ReferenceNote({ note, id, onReadReference, compact = false }: { note: string; id: string; onReadReference?: () => void; compact?: boolean }) {
+  if (compact) return <div className={styles.reference} id={id}>
+    <div className={styles.referenceHeading}><span>指代说明 · 请先阅读</span>{onReadReference ? <button onClick={onReadReference} type="button">重新阅读说明</button> : null}</div>
+    <p>{note}</p>
+  </div>;
+  return <div className="mt-4 rounded-xl border border-orange-200 bg-orange-50 p-4 text-orange-950 sm:p-5" id={id}>
+    <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <p className="inline-flex items-center gap-2 text-sm font-bold text-orange-800"><Info aria-hidden="true" className="shrink-0" size={20} />指代说明 · 请先阅读</p>
+      {onReadReference ? <button className="min-h-11 rounded-lg px-3 text-sm font-semibold text-orange-800 underline decoration-orange-300 underline-offset-4 hover:bg-orange-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-700" onClick={onReadReference} type="button">重新阅读说明</button> : null}
+    </div>
+    <p className="mt-2 whitespace-pre-wrap text-base font-semibold leading-8 [overflow-wrap:anywhere]">{note}</p>
   </div>;
 }
 
-export function ExperimentQuestionCard({ question, index, answer, onAnswerChange, inputName, id, invalid = false, grouped = false, descriptionId, readOnly = false }: {
+function ScaleScoreGuide({ scale, id }: { scale: NonNullable<ExperimentDisplayQuestion["scale"]>; id: string }) {
+  const scores = Array.from({ length: scale.max - scale.min + 1 }, (_, offset) => scale.min + offset);
+  return <div aria-label="分值含义" className={styles.scoreLabels} id={id} role="list" style={{ "--score-columns": Math.min(scores.length, 5) } as CSSProperties}>
+    {scores.map((score) => {
+      const meaning = score === scale.min ? scale.minLabel || "最低" : score === scale.max ? scale.maxLabel || "最高" : "";
+      return <span aria-label={`${score} 分${meaning ? ` · ${meaning}` : ""}`} className={styles.scoreCaption} key={score} role="listitem">
+        <span className={styles.scoreMeaning}>{meaning || "\u00a0"}</span>
+        <span>{score} 分</span>
+      </span>;
+    })}
+  </div>;
+}
+
+export function ExperimentQuestionCard({ question, index, answer, onAnswerChange, inputName, id, invalid = false, grouped = false, descriptionId, readOnly = false, compact = false, sharedScale = false }: {
   question: ExperimentDisplayQuestion;
   index: number;
   answer?: ExperimentDisplayAnswer;
@@ -57,8 +87,12 @@ export function ExperimentQuestionCard({ question, index, answer, onAnswerChange
   grouped?: boolean;
   descriptionId?: string;
   readOnly?: boolean;
+  compact?: boolean;
+  sharedScale?: boolean;
 }) {
   const headingId = useId();
+  const scaleGuideId = `${headingId}-scale-guide`;
+  const prompt = displayPrompt(question.prompt);
   const referenceNoteId = `${headingId}-reference`;
   const standaloneReference = !grouped ? question.group?.referenceNote : undefined;
   const textArea = useRef<HTMLTextAreaElement>(null);
@@ -70,24 +104,57 @@ export function ExperimentQuestionCard({ question, index, answer, onAnswerChange
   const choices = question.type === "true-false" ? ["true", "false"] : question.options ?? [];
   const scores = question.scale && question.scale.max > question.scale.min
     ? Array.from({ length: question.scale.max - question.scale.min + 1 }, (_, offset) => String(question.scale!.min + offset)) : [];
-  const design = question.type === "short-answer" ? designPromptParts(question.prompt) : null;
+  const design = question.type === "short-answer" ? designPromptParts(prompt) : null;
   const designAnswer = design ? parseDesignAnswer(typeof answer === "string" ? answer : undefined) : null;
+
+  if (compact && question.type === "scale" && scores.length) return <fieldset
+    aria-invalid={invalid || undefined}
+    aria-labelledby={headingId}
+    aria-describedby={[descriptionId, !sharedScale ? scaleGuideId : undefined, standaloneReference ? referenceNoteId : undefined].filter(Boolean).join(" ") || undefined}
+    className={`${styles.scaleRow} ${!grouped ? styles.scaleStandalone : ""} ${invalid ? styles.invalid : ""}`}
+    id={id}
+    onKeyDown={(event) => {
+      if (readOnly || event.ctrlKey || event.metaKey || event.altKey || !/^\d$/.test(event.key) || !scores.includes(event.key)) return;
+      event.preventDefault();
+      onAnswerChange(event.key);
+    }}
+    tabIndex={-1}
+  >
+    <div className={styles.scalePrompt} id={headingId}>
+      <span aria-hidden="true" className={styles.number}>{String(index + 1).padStart(2, "0")}</span>
+      <span className="sr-only">第 {index + 1} 题，{question.optional ? "选答" : "必答"}：</span>
+      <div>{promptParagraphs(prompt).map((paragraph, paragraphIndex) => <p key={paragraphIndex}>{paragraph}</p>)}</div>
+    </div>
+    <div className={styles.scaleAnswer}>
+      {!sharedScale ? <ScaleScoreGuide id={scaleGuideId} scale={question.scale!} /> : null}
+      <div className={styles.scoreOptions} style={{ "--score-columns": Math.min(scores.length, 5) } as CSSProperties}>
+        {scores.map((score) => <label className={styles.score} key={score}>
+          <input aria-label={`${score} 分`} checked={answer === score} className="sr-only" disabled={readOnly} name={inputName} onChange={() => onAnswerChange(score)} type="radio" value={score} />
+          {score}
+        </label>)}
+      </div>
+    </div>
+    {standaloneReference ? <div className={styles.rowDetails}><ReferenceNote compact id={referenceNoteId} note={standaloneReference} /></div> : null}
+    <span aria-live="polite" className="sr-only">{answer ? `已选择 ${answer} 分` : "尚未选择"}</span>
+    {question.optional && !readOnly ? <button className={`${styles.clearScore} ${styles.rowDetails} disabled:text-[var(--pbl-text-muted)] disabled:no-underline`} disabled={!answer} onClick={() => onAnswerChange("")} type="button">{answer ? "清除作答并跳过" : "可跳过"}</button> : null}
+    {invalid ? <p className={`${styles.rowDetails} text-xs text-[var(--pbl-danger)]`}>请完成这道题后再提交。</p> : null}
+  </fieldset>;
 
   return <fieldset
     aria-invalid={invalid || undefined}
     aria-labelledby={headingId}
     aria-describedby={[descriptionId, standaloneReference ? referenceNoteId : undefined].filter(Boolean).join(" ") || undefined}
-    className={`min-w-0 scroll-mt-24 bg-white py-5 sm:py-6 ${grouped ? "border-b px-4 last:border-b-0 sm:px-6" : "rounded-[14px] border px-4 sm:px-6"} ${invalid ? "border-[var(--pbl-danger)]" : "border-[var(--pbl-border)]"}`}
+    className={`min-w-0 scroll-mt-24 bg-white py-5 sm:py-6 ${grouped ? "border-b px-4 last:border-b-0 sm:px-6" : "rounded-[14px] border px-4 sm:px-6"} ${invalid ? "border-[var(--pbl-danger)]" : "border-[var(--pbl-border)]"} ${compact ? styles.compactCard : ""}`}
     id={id}
     tabIndex={-1}
   >
     <div className="flex min-w-0 items-start gap-3 sm:gap-4">
       <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-[10px] bg-[var(--pbl-student-soft)] text-sm font-bold tabular-nums text-[var(--pbl-student)]">{String(index + 1).padStart(2, "0")}</span>
       <div className="min-w-0 flex-1">
-        <p className="text-xs font-semibold text-[var(--pbl-student)]">{typeLabel[question.type]}{question.category ? ` · ${categoryLabel[question.category] ?? question.category}` : ""}</p>
-        <div className={`mt-2 space-y-3 text-[16px] font-semibold leading-8 text-[var(--pbl-text-strong)] ${design ? "" : "max-w-[68ch]"}`} id={headingId}>
+        {question.type !== "scale" ? <p className="text-xs font-semibold text-[var(--pbl-student)]">{typeLabel[question.type]}{question.category ? ` · ${categoryLabel[question.category] ?? question.category}` : ""}</p> : null}
+        <div className={`${question.type === "scale" ? "" : "mt-2"} space-y-3 text-[16px] font-semibold leading-8 text-[var(--pbl-text-strong)] ${design ? "" : "max-w-[68ch]"}`} id={headingId}>
           <span className="sr-only">第 {index + 1} 题，{question.optional ? "选答" : "必答"}：</span>
-          {design ? <p>情境设计：根据证据改进 8 分钟活动</p> : promptParagraphs(question.prompt).map((paragraph, paragraphIndex) => <p className="whitespace-pre-wrap [overflow-wrap:anywhere]" key={paragraphIndex}>{paragraph}</p>)}
+          {design ? <p>情境设计：根据证据改进 8 分钟活动</p> : promptParagraphs(prompt).map((paragraph, paragraphIndex) => <p className="whitespace-pre-wrap [overflow-wrap:anywhere]" key={paragraphIndex}>{paragraph}</p>)}
         </div>
       </div>
       <span aria-hidden="true" className="hidden shrink-0 text-xs font-medium text-[var(--pbl-text-muted)] sm:block">{question.optional ? "可跳过" : "必答"}</span>
@@ -116,7 +183,7 @@ export function ExperimentQuestionCard({ question, index, answer, onAnswerChange
       </div> : question.type === "short-answer" ? <div>
         <label className="mb-2 block text-xs font-medium text-[var(--pbl-text-muted)]" htmlFor={`${inputName}-text`}>你的回答</label>
         <textarea
-          aria-label={question.prompt.trim() || `第 ${index + 1} 题简答`}
+          aria-label={prompt || `第 ${index + 1} 题简答`}
           className="min-h-36 w-full resize-y rounded-[10px] border border-[var(--pbl-border)] bg-[var(--pbl-bg)] px-4 py-3 text-sm leading-7 text-[var(--pbl-text-strong)] outline-none transition-colors placeholder:text-[var(--pbl-text-muted)] focus:border-[var(--pbl-student)] focus:ring-2 focus:ring-[var(--pbl-student-border)] motion-reduce:transition-none"
           readOnly={readOnly}
           ref={textArea}
@@ -171,7 +238,7 @@ export function ExperimentQuestionCard({ question, index, answer, onAnswerChange
   </fieldset>;
 }
 
-export function ExperimentQuestionList({ questions, answers, onAnswerChange, inputNamePrefix, questionIdPrefix, invalidQuestionId, startIndex = 0, readOnly = false }: {
+export function ExperimentQuestionList({ questions, answers, onAnswerChange, inputNamePrefix, questionIdPrefix, invalidQuestionId, startIndex = 0, readOnly = false, onReadReference, compact = false }: {
   questions: ExperimentDisplayQuestion[];
   answers: Record<string, ExperimentDisplayAnswer>;
   onAnswerChange: (questionId: string, answer: ExperimentDisplayAnswer) => void;
@@ -180,20 +247,28 @@ export function ExperimentQuestionList({ questions, answers, onAnswerChange, inp
   invalidQuestionId?: string | null;
   startIndex?: number;
   readOnly?: boolean;
+  onReadReference?: () => void;
+  compact?: boolean;
 }) {
   const listId = useId();
   const sections = groupExperimentQuestions(questions);
   const ordered = sections.flatMap((section) => section.questions);
 
-  return <div className="space-y-5">
+  return <div className={compact ? styles.questionList : "space-y-5"}>
     {sections.map((section, sectionIndex) => {
       const group = section.group;
+      const instruction = displayInstruction(group?.instruction);
       const titleId = `${listId}-group-${sectionIndex}-title`;
       const instructionId = `${listId}-group-${sectionIndex}-instruction`;
       const referenceNoteId = `${listId}-group-${sectionIndex}-reference`;
+      const scale = section.questions[0]?.scale;
+      const sharedScale = compact && Boolean(group) && Boolean(scale) && section.questions.every((question) => question.type === "scale" && JSON.stringify(question.scale) === JSON.stringify(scale));
+      const scaleId = `${listId}-group-${sectionIndex}-scale`;
       const content = section.questions.map((question) => <ExperimentQuestionCard
         answer={answers[question.id]}
-        descriptionId={[group?.instruction ? instructionId : undefined, group?.referenceNote ? referenceNoteId : undefined].filter(Boolean).join(" ") || undefined}
+        compact={compact}
+        sharedScale={sharedScale}
+        descriptionId={[instruction ? instructionId : undefined, group?.referenceNote ? referenceNoteId : undefined, sharedScale ? scaleId : undefined].filter(Boolean).join(" ") || undefined}
         grouped={Boolean(group)}
         id={questionIdPrefix ? `${questionIdPrefix}-${question.id}` : undefined}
         index={startIndex + ordered.findIndex((item) => item.id === question.id)}
@@ -205,14 +280,15 @@ export function ExperimentQuestionList({ questions, answers, onAnswerChange, inp
         readOnly={readOnly}
       />);
       if (!group) return <div key={`question-${section.questions[0].id}`}>{content}</div>;
-      return <section aria-labelledby={titleId} className="overflow-hidden rounded-[14px] border border-[var(--pbl-student-border)] bg-white" key={`group-${group.id}`}>
-        <div className="border-b border-[var(--pbl-student-border)] bg-[var(--pbl-student-soft)] px-4 py-5 sm:px-6">
-          <p className="text-xs font-semibold tracking-wider text-[var(--pbl-student)]">题组 · {section.questions.length} 题</p>
-          <h3 className="mt-1.5 whitespace-pre-wrap text-lg font-bold leading-7 text-[var(--pbl-text-strong)] [overflow-wrap:anywhere]" id={titleId}>{group.title || "未填写题组标题"}</h3>
-          {group.instruction ? <div className="mt-3 space-y-2 text-sm leading-7 text-[var(--pbl-text)]" id={instructionId}>
-            {promptParagraphs(group.instruction).map((paragraph, index) => <p className="whitespace-pre-wrap [overflow-wrap:anywhere]" key={index}>{paragraph}</p>)}
+      return <section aria-labelledby={titleId} className={compact ? styles.questionGroup : "overflow-hidden rounded-[14px] border border-[var(--pbl-student-border)] bg-white"} key={`group-${group.id}`}>
+        <div className={compact ? styles.groupHeader : "border-b border-[var(--pbl-student-border)] bg-[var(--pbl-student-soft)] px-4 py-5 sm:px-6"}>
+          {!compact ? <p className="text-xs font-semibold tracking-wider text-[var(--pbl-student)]">题组 · {section.questions.length} 题</p> : null}
+          <h3 className={compact ? styles.groupTitle : "mt-1.5 whitespace-pre-wrap text-lg font-bold leading-7 text-[var(--pbl-text-strong)] [overflow-wrap:anywhere]"} id={titleId}>{group.title || "未填写题组标题"}</h3>
+          {instruction ? <div className={compact ? styles.instruction : "mt-3 space-y-2 text-sm leading-7 text-[var(--pbl-text)]"} id={instructionId}>
+            {promptParagraphs(instruction).map((paragraph, index) => <p className="whitespace-pre-wrap [overflow-wrap:anywhere]" key={index}>{paragraph}</p>)}
           </div> : null}
-          {group.referenceNote ? <ReferenceNote id={referenceNoteId} note={group.referenceNote} /> : null}
+          {group.referenceNote ? <ReferenceNote compact={compact} id={referenceNoteId} note={group.referenceNote} onReadReference={onReadReference} /> : null}
+          {sharedScale && scale ? <div className={styles.scaleGuide}><span className={styles.scaleGuideHint}>每行选择一个分值</span><ScaleScoreGuide id={scaleId} scale={scale} /></div> : null}
         </div>
         <div>{content}</div>
       </section>;

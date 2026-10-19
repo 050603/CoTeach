@@ -16,8 +16,9 @@ describe("CoTeach knowledge, CoI and C-SUS template", () => {
     expect(groupExperimentQuestions(forms.posttest).map((section) => section.questions.length)).toEqual([9, 13, 9, 12, 10]);
     expect(forms.pretest.every((question) => question.options?.length === 5 && question.options[4] === "不知道")).toBe(true);
     expect(forms.posttest.slice(9).every((question) => question.scale?.min === 1 && question.scale.max === 5 && question.scale.minLabel === "非常不同意" && question.scale.maxLabel === "非常同意")).toBe(true);
-    expect(forms.posttest.find((question) => question.id === "CoI15")?.prompt).toBe("CoI15　我能够对一些课程参与者形成清晰的印象。");
-    expect(forms.posttest.find((question) => question.id === "S06")?.prompt).toBe("S06　在使用该系统的过程中，我发现很多操作结果和预想功能不一致。");
+    expect(forms.posttest.find((question) => question.id === "CoI15")?.prompt).toBe("我能够对一些课程参与者形成清晰的印象。");
+    expect(forms.posttest.find((question) => question.id === "S06")?.prompt).toBe("在使用该系统的过程中，我发现很多操作结果和预想功能不一致。");
+    expect(forms.posttest.every((question) => !/^(?:K|CoI|S)\d+/.test(question.prompt))).toBe(true);
     expect(config).not.toHaveProperty("scenarioPair");
     expect(config).not.toHaveProperty("posttestMinutes");
     expect(forms.posttest.every((question) => !question.optional && question.correctAnswer === undefined)).toBe(true);
@@ -36,7 +37,8 @@ describe("CoTeach knowledge, CoI and C-SUS template", () => {
     expect(publicQuestions[9].group?.referenceNote).toBe(COTEACH_TEACHER_REFERENCE);
     expect(publicQuestions[22].group?.referenceNote).toBe(COTEACH_COMMUNITY_REFERENCE);
     expect(publicQuestions[43].group?.referenceNote).toBe(COTEACH_SYSTEM_REFERENCE);
-    expect(publicQuestions[43].group?.instruction).toContain("10.1080/10447318.2019.1700644");
+    expect(publicQuestions[43].group?.instruction).toContain("1＝非常不同意；5＝非常同意");
+    expect(publicQuestions[43].group?.instruction).not.toMatch(/量表：|来源：|DOI/);
     expect(publicQuestions.every((question) => !Object.hasOwn(question, "correctAnswer"))).toBe(true);
     expect(publicQuestions.map((question) => question.prompt)).toEqual([...config.sharedQuestions, ...config.posttest].map((question) => question.prompt));
     expect(publicQuestions[9].id).not.toBe(config.posttest[0].id);

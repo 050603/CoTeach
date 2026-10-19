@@ -9,6 +9,7 @@ import { toast } from 'sonner';
 import { SessionProvider, useSession } from './store';
 import { readSubmissionSaves, retainSubmissionSave, type SubmissionAction } from '@/lib/browser/submission-save-outbox';
 import type { ClassroomSubmission } from './types';
+import type { ActionEnvelope } from '@/lib/courses/contracts';
 const navigation = vi.hoisted(() => ({ pathname: '/student/ai-collaboration/course' }));
 vi.mock('next/navigation', () => ({ usePathname: () => navigation.pathname }));
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() } }));
@@ -30,6 +31,51 @@ const input = (content = 'hello') => ({ ...submission, content, expectedVersion:
 const ack = (body: Envelope, version = 1) => Response.json({ requestId: body.requestId, courseVersion: version + 1, submissionVersion: version, eventCursor: receiptCursor });
 beforeEach(() => { localStorage.clear(); navigation.pathname = '/student/ai-collaboration/course'; window.history.replaceState({}, '', navigation.pathname); });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); localStorage.clear(); });
+it('recovers a failed teacher activity after projection succeeds and permits a saved classroom finish', async () => {
+  navigation.pathname = '/teacher/teach/course/classroom';
+  window.history.replaceState({}, '', navigation.pathname);
+  const projection = { classroomId: 'lecture', sceneId: 'scene', stageKey: 'ai-learning', title: '能量守恒', sceneType: 'slide' as const, startedAt: course.updatedAt };
+  const sent: ActionEnvelope[] = [];
+  let rejectActivity = true;
+  let version = 1;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (url.startsWith('/api/courses?')) return Response.json({ courses: [course], user: { role: 'teacher', name: '教师' }, updatedAt: course.updatedAt });
+    if (url.endsWith('/actions')) {
+      const envelope = JSON.parse(String(options?.body)) as ActionEnvelope;
+      sent.push(envelope);
+      if (envelope.action.type === 'ADD_ACTIVITY' && rejectActivity) return Response.json({ code: 'FORBIDDEN_ACTION', message: '无权执行此操作' }, { status: 403 });
+      version++;
+      return Response.json({ requestId: envelope.requestId, courseVersion: version, eventCursor: receiptCursor,
+        ...(envelope.action.type === 'SET_UI_STATE' ? { projection: {
+          courseId: course.id, courseVersion: version, projectionVersion: 1, projectionUpdatedAt: course.updatedAt,
+          serverTime: course.updatedAt, resourceProjection: null, teacherResourceProjection: projection,
+        } } : {}),
+      });
+    }
+    throw new Error(`Unexpected ${url}`);
+  }));
+  await mount();
+  act(() => api.setUiState(course.id, { teacherResourceProjection: projection }));
+  await waitFor(() => expect(api.getCourse(course.id)?.uiState?.projectionVersion).toBe(1));
+  act(() => api.addActivity(course.id, '投屏知识讲授历史页面', projection.title));
+  await waitFor(() => expect(api.saveState).toBe('error'));
+  expect(await api.flushSaves()).toBe(false);
+  expect(api.getCourse(course.id)?.uiState?.teacherResourceProjection?.sceneId).toBe('scene');
+  expect(api.saveError).toBe('无权执行此操作');
+  const failed = sent.find(item => item.action.type === 'ADD_ACTIVITY')!;
+  rejectActivity = false;
+  await act(async () => { await api.retrySave(); });
+  expect(sent.filter(item => item.action.type === 'ADD_ACTIVITY')).toEqual([failed, failed]);
+  expect(api.saveState).toBe('saved');
+  expect(api.saveError).toBeUndefined();
+  expect(await api.flushSaves()).toBe(true);
+  expect(api.getCourse(course.id)?.activityLog?.filter(item => item.id === (failed.action as Extract<ActionEnvelope['action'], { type: 'ADD_ACTIVITY' }>).payload.activity.id)).toHaveLength(1);
+  await act(async () => { api.endTeaching(course.id); await api.flushSaves(); });
+  expect(sent.at(-1)?.action.type).toBe('END_TEACHING');
+  expect(api.getCourse(course.id)?.status).toBe('finished');
+  expect(api.saveState).toBe('saved');
+  expect(await api.flushSaves()).toBe(true);
+});
 it.each(['code', 'document'] as const)('keeps %s save diagnostics and retry without an overlapping workspace toast', async (type) => {
   vi.mocked(toast.error).mockClear();
   const sent: Envelope[] = [];

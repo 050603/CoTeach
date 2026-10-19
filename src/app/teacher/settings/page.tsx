@@ -810,7 +810,7 @@ function KnowledgeTutorConfig() {
             const provider = voiceProviders.find((item) => item.providerId === event.target.value);
             setSettings((current) => ({ ...current, ttsProviderId: event.target.value || undefined, ttsModelId: provider?.modelGroups[0]?.modelId, ttsVoice: provider?.voices[0]?.id }));
           }}>
-            <option value="">浏览器默认语音（兜底）</option>
+            <option value="">跟随系统语音配置</option>
             {voiceProviders.map((provider) => <option key={provider.providerId} value={provider.providerId}>{provider.providerName}</option>)}
           </select>
         </Field>
@@ -1062,7 +1062,7 @@ function AiServiceOverview({
       const model = formatConfiguredModel(knowledgeSettings?.modelString);
       const voiceProvider = knowledgeSettings?.ttsProviderId
         ? getTtsProviderName(knowledgeSettings.ttsProviderId)
-        : "浏览器默认语音";
+        : "跟随系统语音配置";
       return {
         tab,
         configured: Boolean(knowledgeSettings?.modelString || knowledgeSettings?.ttsProviderId),

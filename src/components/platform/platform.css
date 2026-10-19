@@ -72,6 +72,21 @@
 .pbl-platform-theme .pbl-teacher-account-label small { overflow: hidden; margin-top: 3px; color: var(--pbl-text-muted); font-size: 11px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
 .pbl-platform-theme .pbl-teacher-account-menu [data-slot=dropdown-menu-item] { min-height: 40px; padding-inline: 10px; border-radius: 7px; }
 .pbl-platform-theme .pbl-workspace-content { width: 100%; min-width: 0; max-width: 1540px; margin-inline: auto; padding: 36px 42px 68px; animation: pbl-platform-enter .32s ease both; }
+.pbl-platform-theme .pbl-workspace-content.pbl-student-resource-layout { max-width: 1648px; padding: 16px 24px; }
+.pbl-platform-theme .pbl-student-resource-page { display: grid; grid-template-rows: auto minmax(240px,1fr); gap: 12px; height: calc(100dvh - 4.5rem - 32px); min-height: 420px; }
+.pbl-platform-theme .pbl-student-resource-header { min-width: 0; }
+.pbl-platform-theme .pbl-student-resource-heading { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 20px; }
+.pbl-platform-theme .pbl-student-resource-heading h1 { margin: 0; font-size: 22px; font-weight: 700; line-height: 1.4; overflow-wrap: anywhere; }
+.pbl-platform-theme .pbl-student-resource-context { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; margin-top: 4px; color: var(--pbl-text-muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.pbl-platform-theme .pbl-student-resource-context > span:last-child { flex-shrink: 0; color: var(--pbl-student); }
+.pbl-platform-theme .pbl-student-resource-download { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: 8px; padding: 0 16px; border: 1px solid var(--pbl-student-border); border-radius: 8px; background: white; color: var(--pbl-student); font-size: 13px; font-weight: 600; white-space: nowrap; }
+.pbl-platform-theme .pbl-student-resource-download:hover { background: var(--pbl-student-soft); }
+.pbl-platform-theme .pbl-student-resource-download:focus-visible { outline: 2px solid var(--pbl-student); outline-offset: 2px; }
+.pbl-platform-theme .pbl-student-resource-description { margin-top: 8px; color: var(--pbl-text-muted); font-size: 13px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pbl-platform-theme .pbl-student-resource-viewer { min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--pbl-border); border-radius: 10px; background: #f1f5f9; }
+.pbl-platform-theme .pbl-student-pdf-floating-tools { position: absolute; z-index: 30; bottom: var(--pdf-floating-bottom,12px); left: 50%; width: max-content; max-width: calc(100% - 24px); max-height: var(--pdf-floating-max-height,calc(100% - 24px)); overflow: auto; padding: 4px 6px; border: 1px solid var(--pbl-border); border-radius: 12px; background: rgb(255 255 255 / .92); box-shadow: 0 4px 20px rgb(15 23 42 / .1); backdrop-filter: blur(8px); transform: translateX(-50%); transition: opacity 180ms ease, transform 180ms ease; }
+.pbl-platform-theme .pbl-student-pdf-floating-tools[data-visible=false] { pointer-events: none; opacity: 0; transform: translate(-50%,8px); }
+.pbl-platform-theme .pbl-student-pdf-floating-tools:focus-within { pointer-events: auto; opacity: 1; transform: translateX(-50%); }
 .pbl-platform-theme .pbl-workspace-content > a:first-child[href^="/teacher/classes/"] { display: none; }
 .pbl-platform-theme .pbl-page-heading { position: relative; isolation: isolate; display: flex; min-height: 152px; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 24px; padding: 8px 0 28px; margin-bottom: 24px; border: 0; border-bottom: 1px solid var(--pbl-border); border-radius: 0; background: transparent; box-shadow: none; }
 .pbl-platform-theme .pbl-page-heading > div:first-of-type { max-width: 580px; }

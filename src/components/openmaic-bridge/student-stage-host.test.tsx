@@ -60,6 +60,9 @@ const renderedStage = vi.hoisted(() => ({
   props: null as null | {
     autoplaySceneId?: string;
     allowSceneDirectory?: boolean;
+    onCourseReviewStart?: () => void;
+    sidebarCollapsed?: boolean;
+    onSidebarCollapsedChange?: (collapsed: boolean) => void;
     onPlaybackStateChange?: (state: {
       engineMode: "idle" | "playing" | "paused" | "live";
       snapshot: { sceneIndex: number; actionIndex: number; consumedDiscussions: string[]; sceneId?: string };
@@ -198,6 +201,13 @@ function classroomResponse() {
     }, { status: 200 });
 }
 
+function useTelemetryFakeClock() {
+  const startedAt = performance.now();
+  const wallStart = Date.now();
+  vi.useFakeTimers();
+  vi.spyOn(performance, 'now').mockImplementation(() => startedAt + Date.now() - wallStart);
+}
+
 describe("StudentStageHost reporting modes", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -219,6 +229,7 @@ describe("StudentStageHost reporting modes", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -228,6 +239,126 @@ describe("StudentStageHost reporting modes", () => {
   ])("sets scene directory access for $mode", async ({ mode, allowSceneDirectory }) => {
     render(<StudentStageHost backHref="#" classroomId="classroom-1" mode={mode} />);
     await waitFor(() => expect(renderedStage.props?.allowSceneDirectory).toBe(allowSceneDirectory));
+  });
+
+  it("persists review access without changing progress, resets on changed pages and isolates students", async () => {
+    const props = { backHref: '#', classroomId: 'classroom-1', courseId: 'course-1', studentId: 'student-1' };
+    const first = render(<StudentStageHost {...props} />);
+    await waitFor(() => expect(renderedStage.props?.allowSceneDirectory).toBe(false));
+    const before = vi.mocked(fetch).mock.calls.length;
+    act(() => renderedStage.props?.onCourseReviewStart?.());
+    expect(renderedStage.props?.allowSceneDirectory).toBe(true);
+    expect(renderedStage.props?.sidebarCollapsed).toBe(false);
+    act(() => renderedStage.props?.onSidebarCollapsedChange?.(true));
+    expect(renderedStage.props?.sidebarCollapsed).toBe(true);
+    act(() => renderedStage.props?.onCourseReviewStart?.());
+    expect(renderedStage.props?.sidebarCollapsed).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(before);
+    expect(stageMock.state.currentSceneId).toBe('scene-1');
+    first.unmount();
+
+    const second = render(<StudentStageHost {...props} />);
+    await waitFor(() => expect(stageMock.state.setStage).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(renderedStage.props?.allowSceneDirectory).toBe(true));
+    expect(renderedStage.props?.sidebarCollapsed).toBe(true);
+    act(() => stageMock.setState({ scenes: [...stageMock.state.scenes, { id: 'new-page', title: '新增页', actions: [] }] }));
+    expect(renderedStage.props?.allowSceneDirectory).toBe(false);
+    second.rerender(<StudentStageHost {...props} studentId="student-2" />);
+    await waitFor(() => expect(renderedStage.props?.allowSceneDirectory).toBe(false));
+    await waitFor(() => expect(stageMock.state.scenes).toHaveLength(1));
+    second.unmount();
+  });
+
+  it.each([
+    { classroomId: 'classroom-1', completedScenes: ['scene-1'], version: 2, allowed: true },
+    { classroomId: 'other-classroom', completedScenes: ['scene-1'], version: 2, allowed: false },
+    { classroomId: 'classroom-1', completedScenes: ['unrelated-page'], version: 2, allowed: false },
+    { classroomId: 'classroom-1', completedScenes: ['scene-1'], version: 1, allowed: false },
+  ])("restores review from reliable matching server completion: $classroomId/$version/$allowed", async ({ classroomId, completedScenes, version, allowed }) => {
+    vi.mocked(fetch).mockImplementation(async (input) => String(input).includes('/api/openmaic/classroom') ? classroomResponse()
+      : Response.json({ data: { progress: { 'student-1': { classroomId, currentSceneIndex: 0, totalScenes: 1,
+        completedScenes, completionModelVersion: version } } } }));
+    render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await waitFor(() => expect(renderedStage.props?.allowSceneDirectory).toBe(allowed));
+  });
+
+  it("allows review in memory if local storage cannot save the preference", async () => {
+    render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await waitFor(() => expect(renderedStage.props?.allowSceneDirectory).toBe(false));
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked'); });
+    act(() => renderedStage.props?.onCourseReviewStart?.());
+    expect(renderedStage.props?.allowSceneDirectory).toBe(true);
+    expect(renderedStage.props?.sidebarCollapsed).toBe(false);
+    storage.mockRestore();
+  });
+
+  it.each(['deadline', 'pagehide', 'unmount'])("preserves every rapid review event and flushes on %s", async (trigger) => {
+    const scenes = [
+      { id: 'scene-1', title: '第一页', actions: [] },
+      { id: 'scene-2', title: '第二页', actions: [] },
+    ];
+    vi.mocked(fetch).mockImplementation(async (input) => String(input).includes('/api/openmaic/classroom')
+      ? Response.json({ success: true, classroom: { stage: { id: 'classroom-1' }, scenes } })
+      : Response.json({ data: { progress: { 'student-1': { classroomId: 'classroom-1', currentSceneIndex: 0,
+        totalScenes: 2, completedScenes: scenes.map(scene => scene.id), completionModelVersion: 2 } } } }));
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await waitFor(() => expect(renderedStage.props?.allowSceneDirectory).toBe(true));
+    await act(async () => {});
+    telemetryMock.postLearningEvents.mockClear();
+    useTelemetryFakeClock();
+    act(() => stageMock.setState({ currentSceneId: 'scene-2' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    act(() => stageMock.setState({ currentSceneId: 'scene-1' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(399); });
+    act(() => stageMock.setState({ currentSceneId: 'scene-2' }));
+    const scope = `learning-events:${JSON.stringify(['course-1', 'student-1'])}`;
+    const queued = readLearningWrites(scope).map(entry => entry.value);
+    expect(queued.length).toBeGreaterThanOrEqual(6);
+    expect(telemetryMock.postLearningEvents).not.toHaveBeenCalled();
+    if (trigger === 'deadline') {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(telemetryMock.postLearningEvents).not.toHaveBeenCalled();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    }
+    else if (trigger === 'pagehide') await act(async () => { window.dispatchEvent(new Event('pagehide')); });
+    else await act(async () => view.unmount());
+    expect(telemetryMock.postLearningEvents).toHaveBeenCalledTimes(1);
+    const sent = telemetryMock.postLearningEvents.mock.calls[0][0].events;
+    expect(sent.slice(0, queued.length)).toEqual(queued);
+    expect(readLearningWrites(scope)).toEqual([]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(telemetryMock.postLearningEvents).toHaveBeenCalledTimes(1);
+  });
+
+  it("wakes an owned review batch immediately on pagehide", async () => {
+    const scenes = [{ id: 'scene-1', title: '第一页', actions: [] }, { id: 'scene-2', title: '第二页', actions: [] }];
+    vi.mocked(fetch).mockImplementation(async (input) => String(input).includes('/api/openmaic/classroom')
+      ? Response.json({ success: true, classroom: { stage: { id: 'classroom-1' }, scenes } })
+      : Response.json({ data: { progress: { 'student-1': { classroomId: 'classroom-1', currentSceneIndex: 0,
+        totalScenes: 2, completedScenes: scenes.map(scene => scene.id), completionModelVersion: 2 } } } }));
+    render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await waitFor(() => expect(renderedStage.props?.allowSceneDirectory).toBe(true));
+    await act(async () => {});
+    telemetryMock.postLearningEvents.mockClear();
+    useTelemetryFakeClock();
+    act(() => stageMock.setState({ currentSceneId: 'scene-2' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(telemetryMock.postLearningEvents).not.toHaveBeenCalled();
+    await act(async () => { window.dispatchEvent(new Event('pagehide')); });
+    expect(telemetryMock.postLearningEvents).toHaveBeenCalledTimes(1);
+    expect(readLearningWrites(`learning-events:${JSON.stringify(['course-1', 'student-1'])}`)).toEqual([]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+    expect(telemetryMock.postLearningEvents).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends ordinary learning page events immediately before review is unlocked", async () => {
+    render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await waitFor(() => expect(renderedStage.props?.allowSceneDirectory).toBe(false));
+    await act(async () => {});
+    telemetryMock.postLearningEvents.mockClear();
+    vi.useFakeTimers();
+    await act(async () => stageMock.setState({ currentSceneId: 'scene-2' }));
+    expect(telemetryMock.postLearningEvents).toHaveBeenCalledTimes(1);
   });
 
   it("updates same-ID assets, preserves the selected page, and stops polling when generation ends", async () => {

@@ -1,30 +1,21 @@
 "use client";
 
-import { ResilientImage } from "@/components/resilient-image";
 import { StudentShell } from "@/components/platform/student-shell";
 import { useParams } from "next/navigation";
-import Link from "next/link";
+import { Download } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { activityTypeLabel, instanceStatusLabel, progressStatusLabel } from "@/lib/platform/labels";
+import { activityTypeLabel, progressStatusLabel } from "@/lib/platform/labels";
 
-import { studentClassroomHref } from "@/lib/platform/classroom-entry";
+import { StudentClassroomDetail, StudentClassroomDetailSkeleton } from "@/components/platform/student-classroom-detail";
+import type { StudentClassroomActivity } from "@/components/platform/student-classroom-detail.types";
 import { SurveyQuestionFields } from "@/components/platform/survey-question-fields";
 import { surveyTextAnswer, type SurveyAnswer, type SurveyQuestion } from "@/lib/platform/survey";
 import { StudentSurveyExperience } from "@/components/platform/student-survey-experience";
 import { StudentPdfResourceViewer } from "@/components/classroom/simple-stage-resources";
-import type { ExperimentPhase, ExperimentQuestion } from "@/components/platform/student-experiment-assessment";
-import { studentExperimentHref } from "@/lib/platform/experiment-entry";
+type Activity = StudentClassroomActivity & { type: string; description: string | null; config?: { content?: string; url?: string; resourceKind?: "link" | "file"; fileName?: string; questions?: SurveyQuestion[] }; progress: { status: string; progressData?: { answer?: string; answers?: Record<string, SurveyAnswer> } } };
 
-type Experiment = { enabled: boolean; pretest: ExperimentQuestion[]; posttest: ExperimentQuestion[] };
-type ActivityInstance = { id: string; status: string; startedAt: string | null; endedAt: string | null; canWrite?: boolean; coverImageUrl?: string | null; pretestSubmitted?: boolean; posttestSubmitted?: boolean; posttestAvailable?: boolean; experiment?: Experiment | null };
-type Activity = { id: string; type: string; title: string; description: string | null; isOpen: boolean; offering: { id: string; name: string; status: string }; chapter: { title: string }; config?: { content?: string; url?: string; resourceKind?: "link" | "file"; fileName?: string; questions?: SurveyQuestion[] }; experiment?: Experiment | null; progress: { status: string; progressData?: { answer?: string; answers?: Record<string, SurveyAnswer> } }; instance: ActivityInstance | null; instances?: ActivityInstance[] };
-
-function experimentForInstance(activity: Activity, instance: ActivityInstance): Experiment | null | undefined {
-  return instance.experiment === undefined ? activity.experiment : instance.experiment;
-}
-
-async function fetchActivity(activityId: string): Promise<Activity> {
-  const response = await fetch(`/api/platform/activities/${activityId}`, { cache: "no-store" });
+async function fetchActivity(activityId: string, signal: AbortSignal): Promise<Activity> {
+  const response = await fetch(`/api/platform/activities/${activityId}`, { cache: "no-store", signal });
   const data = await response.json();
   if (!response.ok) throw new Error(data.message ?? "无法加载活动");
   return data.activity as Activity;
@@ -32,16 +23,30 @@ async function fetchActivity(activityId: string): Promise<Activity> {
 
 export default function StudentActivityPage() {
   const params = useParams<{ activityId: string }>();
+  return <StudentActivityContent key={params.activityId} activityId={params.activityId} />;
+}
+
+function StudentActivityContent({ activityId }: { activityId: string }) {
   const [activity, setActivity] = useState<Activity | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [answer, setAnswer] = useState("");
   const [answers, setAnswers] = useState<Record<string, SurveyAnswer>>({});
   const [saved, setSaved] = useState(false);
-  const [participationId, setParticipationId] = useState<string | null>(null);
   const recordingResource = useRef<string | null>(null);
 
-  useEffect(() => { fetchActivity(params.activityId).then((data) => { setActivity(data); setAnswer(data.progress?.progressData?.answer ?? ""); setAnswers(data.progress?.progressData?.answers ?? {}); }).catch((reason) => setError(reason instanceof Error ? reason.message : "加载失败")); }, [params.activityId]);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchActivity(activityId, controller.signal).then((data) => {
+      if (controller.signal.aborted) return;
+      setActivity(data);
+      setAnswer(data.progress?.progressData?.answer ?? "");
+      setAnswers(data.progress?.progressData?.answers ?? {});
+    }).catch((reason) => {
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "加载失败");
+    });
+    return () => controller.abort();
+  }, [activityId]);
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -53,25 +58,6 @@ export default function StudentActivityPage() {
       if (!response.ok) throw new Error(data.message ?? "提交失败");
       setActivity({ ...activity, progress: { status: "completed", progressData: data.progress.progressData } }); setSaved(true);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "提交失败，请重试"); }
-    finally { setBusy(false); }
-  }
-
-  async function enterClassroom(target = activity?.instance) {
-    if (!target || busy) return;
-    const experiment = activity ? experimentForInstance(activity, target) : null;
-    if (experiment?.enabled && experiment.pretest.length > 0 && !target.pretestSubmitted) {
-      setError("请先完成本次课堂前测，再进入课堂。");
-      return;
-    }
-    setBusy(true); setError(null);
-    try {
-      const response = await fetch(`/api/platform/classroom-instances/${target.id}/enter`, { method: "POST" });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.message ?? "无法进入课堂");
-      setParticipationId(data.participation?.id ?? null);
-      if (data.participation?.id) window.location.assign(studentClassroomHref(data.instance.id, data.participation.id, data.instance?.templateVersion?.snapshot?.kind, data.instance?.status));
-      if (data.instance?.status?.toLowerCase() === "teaching") setActivity((current) => current ? { ...current, progress: { ...current.progress, status: "in_progress" } } : current);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "无法进入课堂"); }
     finally { setBusy(false); }
   }
 
@@ -103,36 +89,37 @@ export default function StudentActivityPage() {
   }, [activity]);
 
   if (error && !activity) return <StudentShell backHref="/student?all=1" backLabel="返回我的课程"><section className="mx-auto max-w-2xl py-20"><h1 className="text-xl font-semibold">暂时无法打开活动</h1><p role="alert" className="mt-3 text-sm text-[var(--pbl-danger)]">{error}</p><button type="button" className="mt-6 min-h-11 rounded-xl bg-[var(--pbl-student)] px-6 text-sm font-semibold text-white" onClick={() => window.location.reload()}>重新加载</button></section></StudentShell>;
-  if (!activity) return <StudentShell backHref="/student?all=1" backLabel="返回我的课程"><section aria-busy="true" aria-label="正在加载活动" className="mx-auto max-w-3xl space-y-5 py-20"><div className="h-6 w-24 animate-pulse rounded-lg bg-emerald-100 motion-reduce:animate-none" /><div className="h-10 w-2/3 animate-pulse rounded-lg bg-emerald-50 motion-reduce:animate-none" /><div className="h-40 animate-pulse rounded-xl bg-white/70 motion-reduce:animate-none" /><p role="status" className="text-sm text-[var(--pbl-text-muted)]">正在展开活动…</p></section></StudentShell>;
+  if (!activity || activity.id !== activityId) return <StudentShell backHref="/student?all=1" backLabel="返回我的课程"><StudentClassroomDetailSkeleton /></StudentShell>;
   const classroom = activity.type.toUpperCase() === "CLASSROOM";
-  const instance = activity.instance;
-  const finishedInstances = (activity.instances ?? []).filter((item) => item.status === "finished");
-  function renderExperiment(target: ActivityInstance, phase: ExperimentPhase) {
-    const experiment = activity ? experimentForInstance(activity, target) : null;
-    const questions = experiment?.enabled ? experiment[phase] : [];
-    if (!questions?.length) return null;
-    const submitted = phase === "pretest" ? target.pretestSubmitted : target.posttestSubmitted;
-    const label = phase === "pretest" ? "前测" : "后测";
-    const href = studentExperimentHref(params.activityId, target.id, phase);
-    if (submitted) return <div className="mt-3 flex flex-wrap items-center gap-3"><p role="status" className="text-xs font-semibold text-[var(--pbl-student)]">{label}已提交，答案已保存到本次课堂记录。</p><Link className="inline-flex min-h-11 items-center rounded-[10px] border border-[var(--pbl-border)] bg-white px-3 text-xs font-semibold text-[var(--pbl-student)]" href={href}>查看{label}答案</Link></div>;
-    const available = phase === "pretest" ? ["scheduled", "teaching"].includes(target.status) : Boolean(target.posttestAvailable ?? target.status === "finished");
-    if (!available) return phase === "posttest"
-      ? <p className="mt-3 text-xs text-[var(--pbl-text-muted)]">后测将在教师进入第 5 阶段后开放。</p> : null;
-    if (!activity?.isOpen) return <p className="mt-3 text-xs text-[var(--pbl-text-muted)]">本次课堂活动尚未开放，暂时无法提交{label}。</p>;
-    return <div className="mt-5 rounded-[14px] border border-[var(--pbl-student-border)] bg-white p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2"><span className="rounded-full bg-[var(--pbl-student-soft)] px-3 py-1 text-xs font-semibold text-[var(--pbl-student)]">{phase === "pretest" ? "课前前测" : "课后后测"}</span><span className="text-xs font-medium tabular-nums text-[var(--pbl-text-muted)]">共 {questions.length} 题</span></div>
-        <p className="mt-3 text-base font-semibold text-[var(--pbl-text-strong)]">{phase === "pretest" ? "开始学习前，请先完成前测" : "课堂已结束，请完成后测"}</p>
-        <p className="mt-1 text-sm leading-6 text-[var(--pbl-text-muted)]">按自己的真实想法作答，答案会与本次课堂记录关联。</p>
-        <Link className="mt-4 inline-flex min-h-11 w-full items-center justify-center rounded-[10px] bg-[var(--pbl-student)] px-5 text-sm font-bold text-white sm:w-auto" href={href}>{phase === "pretest" ? "开始前测" : "开始后测"}</Link>
-      </div>;
-  }
   if (activity.type === "Form") return <StudentSurveyExperience activity={activity} answers={answers} busy={busy} error={error} saved={saved} onAnswersChange={(next) => { setAnswers(next); setSaved(false); }} onSubmit={submit} />;
   if (activity.type === "Resource") {
     const resourceUrl = activity.config?.url;
     const uploadedPdf = Boolean(resourceUrl && /^\/api\/uploads\/[0-9a-f-]+$/i.test(resourceUrl));
     const externalLink = resourceUrl && /^https?:\/\//i.test(resourceUrl);
+    if (uploadedPdf && resourceUrl) return <StudentShell backHref={`/student/courses/${activity.offering.id}`} backLabel="返回课程" contentClassName="pbl-student-resource-layout">
+      <section className="pbl-student-resource-page">
+        <header className="pbl-student-resource-header">
+          <div className="pbl-student-resource-heading">
+            <div className="min-w-0">
+              <h1>{activity.title}</h1>
+              <p className="pbl-student-resource-context"><span>{activity.offering.name} · {activity.chapter.title}</span><span>{activity.progress.status === "completed" ? "已学习" : progressStatusLabel(activity.progress.status)}</span></p>
+            </div>
+            {activity.isOpen ? <a className="pbl-student-resource-download" download={activity.config?.fileName || true} href={`${resourceUrl}?download=1`}><Download aria-hidden="true" size={16} />下载文件</a> : null}
+          </div>
+          {activity.description ? <p className="pbl-student-resource-description">{activity.description}</p> : null}
+          {!activity.isOpen ? <p className="mt-3 text-sm" role="status">此任务尚未解锁，请等待教师开放。</p> : <>
+            {activity.config?.content ? <div className="pbl-student-resource-description">{activity.config.content}</div> : null}
+            {error ? <div className="mt-2" role="alert"><p className="text-sm text-[var(--pbl-danger)]">{error}</p><button className="min-h-11 text-sm font-semibold text-[var(--pbl-student)] underline" onClick={() => void recordResourceOpen(activity)} type="button">重试保存学习记录</button></div> : null}
+            {activity.offering.status !== "open" ? <p className="mt-2 text-xs text-[var(--pbl-text-muted)]">课程已结束，可查看学习资料。</p> : null}
+          </>}
+        </header>
+        {activity.isOpen ? <div aria-label="PDF 阅读区域" className="pbl-student-resource-viewer" role="region">
+          <StudentPdfResourceViewer key={activity.id} onReady={() => void recordResourceOpen(activity)} progressKey={`activity:${activity.id}`} title={activity.config?.fileName || activity.title} url={resourceUrl} />
+        </div> : null}
+      </section>
+    </StudentShell>;
     return <StudentShell backHref={`/student/courses/${activity.offering.id}`} backLabel="返回课程">
-      <div className={uploadedPdf ? "mx-auto max-w-6xl" : "mx-auto max-w-3xl"}>
+      <div className="mx-auto max-w-3xl">
         <section className="pbl-content-card p-5 md:p-7">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="rounded-full bg-[var(--pbl-bg)] px-3 py-1 text-xs font-bold text-[var(--pbl-student)]">{activityTypeLabel(activity.type)}</span>
@@ -143,9 +130,7 @@ export default function StudentActivityPage() {
           {activity.description ? <p className="mt-5 whitespace-pre-wrap text-sm leading-7">{activity.description}</p> : null}
           {!activity.isOpen ? <p className="mt-6" role="status">此任务尚未解锁，请等待教师开放。</p> : <>
             {activity.config?.content ? <div className="mt-6 whitespace-pre-wrap text-sm leading-8">{activity.config.content}</div> : null}
-            {uploadedPdf && resourceUrl ? <div className="mt-6 h-[min(78vh,900px)] min-h-[32rem] overflow-hidden rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-slate-100">
-              <StudentPdfResourceViewer key={activity.id} onReady={() => void recordResourceOpen(activity)} progressKey={`activity:${activity.id}`} title={activity.config?.fileName || activity.title} url={resourceUrl} />
-            </div> : externalLink ? <a className="mt-6 inline-flex min-h-11 items-center text-[var(--pbl-student)] underline underline-offset-4" href={resourceUrl} onClick={() => void recordResourceOpen(activity)} rel="noopener noreferrer" target="_blank">打开参考资料 ↗</a> : null}
+            {externalLink ? <a className="mt-6 inline-flex min-h-11 items-center text-[var(--pbl-student)] underline underline-offset-4" href={resourceUrl} onClick={() => void recordResourceOpen(activity)} rel="noopener noreferrer" target="_blank">打开参考资料 ↗</a> : null}
             {error ? <div className="mt-4" role="alert"><p className="text-sm text-[var(--pbl-danger)]">{error}</p><button className="mt-2 text-sm font-semibold text-[var(--pbl-student)] underline" onClick={() => void recordResourceOpen(activity)} type="button">重试保存学习记录</button></div> : null}
             {activity.offering.status !== "open" ? <p className="mt-4 text-sm text-[var(--pbl-text-muted)]">课程已结束，可查看学习资料。</p> : null}
           </>}
@@ -153,48 +138,7 @@ export default function StudentActivityPage() {
       </div>
     </StudentShell>;
   }
-  if (classroom) {
-    const activeExperiment = instance ? experimentForInstance(activity, instance) : null;
-    const activePretestPending = Boolean(activeExperiment?.enabled && activeExperiment.pretest.length > 0 && !instance?.pretestSubmitted);
-    return <StudentShell backHref={`/student/courses/${activity.offering.id}`} backLabel="返回课程">
-      <div className="mx-auto max-w-3xl">
-        <section className="pbl-content-card p-6 md:p-10">
-          <div className="flex items-center justify-between gap-3">
-            <span className="rounded-full bg-[var(--pbl-bg)] px-3 py-1 text-xs font-bold text-[var(--pbl-student)]">课堂</span>
-            <span className="text-xs font-semibold text-[var(--pbl-text-muted)]">{progressStatusLabel(activity.progress.status)}</span>
-          </div>
-          <h1 className="mt-5 text-3xl font-bold">{activity.title}</h1>
-          <p className="mt-2 text-sm text-[var(--pbl-text-muted)]">{activity.offering.name} · {activity.chapter.title}</p>
-          {activity.description ? <p className="mt-6 whitespace-pre-wrap text-sm leading-7 text-[var(--pbl-text)]">{activity.description}</p> : null}
-          {error ? <p role="alert" className="mt-5 rounded-xl border border-[var(--pbl-danger)] p-4 text-sm text-[var(--pbl-danger)]">{error}</p> : null}
-          <div className="mt-8 overflow-hidden rounded-xl bg-[var(--pbl-bg)] text-sm">
-            {instance?.coverImageUrl ? <div className="relative aspect-[16/7] w-full"><ResilientImage src={instance.coverImageUrl} alt={`${activity.title}课堂封面`} fill unoptimized className="object-cover" /></div> : null}
-            <div className="p-5">
-              <p className="font-semibold text-[var(--pbl-text)]">课堂活动</p>
-              <p className="mt-1 leading-6 text-[var(--pbl-text-muted)]">进入课堂，与同伴一起完成学习任务，保存你的作品与学习记录。</p>
-              {participationId ? <p className="mt-3 rounded-lg bg-white/70 px-3 py-2 text-xs text-[var(--pbl-text)]">已进入课堂，参与记录已保存。</p>
-                : instance?.canWrite && activity.isOpen && activity.offering.status === "open" && !activePretestPending
-                  ? <button className="mt-4 min-h-11 rounded-lg bg-[var(--pbl-student)] px-5 text-sm font-bold text-white disabled:opacity-50" disabled={busy} onClick={() => void enterClassroom()} type="button">{busy ? "进入中…" : "进入课堂"}</button>
-                  : <p className="mt-3 text-xs text-[var(--pbl-student)]">{instance?.status === "finished" ? "本次课堂已结束。" : instance ? `课堂状态：${instanceStatusLabel(instance.status)}` : "教师尚未创建课堂实例。"}</p>}
-              {instance ? renderExperiment(instance, "pretest") : null}
-              {instance ? renderExperiment(instance, "posttest") : null}
-              {finishedInstances.length > 0 ? <div className="mt-5 border-t border-indigo-100 pt-4">
-                <p className="text-xs font-semibold text-[var(--pbl-text)]">历史课堂</p>
-                <div className="mt-3 space-y-3">{finishedInstances.map((item, index) => {
-                  const historyExperiment = experimentForInstance(activity, item);
-                  const historyPretestPending = Boolean(historyExperiment?.enabled && historyExperiment.pretest.length > 0 && !item.pretestSubmitted);
-                  return <div className="rounded-lg border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-3" key={item.id}>
-                    <button type="button" disabled={busy || !activity.isOpen || historyPretestPending} onClick={() => void enterClassroom(item)} className="min-h-11 rounded-lg border border-[var(--pbl-border)] bg-white px-3 py-2 text-xs font-semibold text-[var(--pbl-student)] disabled:opacity-50">第 {finishedInstances.length - index} 次 · 查看课堂记录</button>
-                    {item.id !== instance?.id ? renderExperiment(item, "posttest") : null}
-                  </div>;
-                })}</div>
-              </div> : null}
-            </div>
-          </div>
-        </section>
-      </div>
-    </StudentShell>;
-  }
+  if (classroom) return <StudentShell backHref={`/student/courses/${activity.offering.id}`} backLabel="返回课程"><StudentClassroomDetail key={activity.id} initialActivity={activity} /></StudentShell>;
   return <StudentShell backHref={`/student/courses/${activity.offering.id}`} backLabel="返回课程"><div className="mx-auto max-w-3xl"><section className="pbl-content-card p-6 md:p-10"><div className="flex items-center justify-between gap-3"><span className="rounded-full bg-[var(--pbl-bg)] px-3 py-1 text-xs font-bold text-[var(--pbl-student)]">{activityTypeLabel(activity.type)}</span><span className="text-xs font-semibold text-[var(--pbl-text-muted)]">{progressStatusLabel(activity.progress.status)}</span></div><h1 className="mt-5 text-3xl font-bold">{activity.title}</h1><p className="mt-2 text-sm text-[var(--pbl-text-muted)]">{activity.offering.name} · {activity.chapter.title}</p>{activity.description && !(activity.type === "Form" && activity.description === activity.config?.content) ? <p className="mt-6 whitespace-pre-wrap text-sm leading-7 text-[var(--pbl-text)]">{activity.description}</p> : null}<form className="mt-8 space-y-6 border-t border-[var(--pbl-border)] pt-6" onSubmit={submit}>
           {!activity.isOpen ? <p role="status">此任务尚未解锁，请等待教师开放。</p> : <>
             {activity.config?.content && <div className="whitespace-pre-wrap text-sm leading-8">{activity.config.content}</div>}

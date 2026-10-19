@@ -12,6 +12,7 @@
 }
 
 .content {
+  box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -24,15 +25,20 @@
   text-align: center;
 }
 
-.mark { width: 188px; flex-shrink: 0; margin-bottom: 24px; color: var(--pbl-student); }
-.mark svg { display: block; width: 100%; height: auto; overflow: visible; }
-.halo { fill: var(--pbl-student-soft); }
+.mark { width: 248px; max-width: 100%; flex-shrink: 0; margin-bottom: 16px; overflow: hidden; pointer-events: none; color: var(--pbl-student); }
+.mark svg { display: block; width: 100%; height: auto; overflow: hidden; }
+.halo { fill: var(--pbl-student-soft); transform-origin: 100px 100px; animation: haloEnter 1.6s .15s ease-out both; }
 .disc { fill: currentColor; }
-.seal { transform-origin: 100px 100px; animation: sealEnter .7s cubic-bezier(.2,.8,.2,1) both; }
-.rim { stroke: var(--pbl-student-border); stroke-width: 1.5; stroke-dasharray: 1; stroke-dashoffset: 0; transform: rotate(-90deg); transform-origin: 100px 100px; animation: rimDraw .85s .1s ease both; }
-.checkmark { stroke: white; stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 0; animation: checkDraw .55s .4s cubic-bezier(.4,0,.2,1) both; }
-.pulse { stroke: currentColor; stroke-width: 1.5; opacity: 0; transform-origin: 100px 100px; animation: pulseOut 1.4s .35s ease-out both; }
-.sparks { fill: currentColor; opacity: 0; transform-origin: 100px 100px; animation: sparkOut 1.15s .4s ease-out both; }
+.ribbon { fill: var(--pbl-student-border); }
+.innerRim { stroke: white; stroke-width: 1; opacity: .3; }
+.seal { transform-origin: 100px 100px; animation: sealEnter 1.3s cubic-bezier(.2,.8,.2,1) both; }
+.rim { stroke: var(--pbl-student-border); stroke-width: 1.5; stroke-dasharray: 1; stroke-dashoffset: 0; transform: rotate(-90deg); transform-origin: 100px 100px; animation: rimDraw 1s .3s ease both; }
+.checkmark { stroke: white; stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 0; animation: checkDraw .65s .6s cubic-bezier(.4,0,.2,1) both; }
+.pulse { stroke: currentColor; stroke-width: 2; opacity: 0; transform-origin: 100px 100px; animation: pulseOut 1.65s .45s ease-out both; }
+.secondPulse { stroke-width: 1; animation-delay: .85s; }
+.confetti { fill: currentColor; opacity: 0; animation: confettiOut 2.2s var(--confetti-delay) cubic-bezier(.14,.7,.32,1) both; }
+.confetti:nth-child(3n + 1) { fill: var(--pbl-warning); }
+.confetti:nth-child(3n + 2) { fill: var(--pbl-teacher); }
 
 .copy { min-width: 0; max-width: 100%; animation: enter .45s .2s ease both; }
 .copy h2 { margin: 0; color: var(--pbl-text-strong); font-size: clamp(32px, 4.2cqw, 50px); font-weight: 700; letter-spacing: -.04em; line-height: 1.4; text-wrap: balance; }
@@ -48,7 +54,8 @@
 .guidance { margin: 18px 0 0; color: var(--pbl-text-muted); font-size: 16px; line-height: 1.8; text-wrap: pretty; }
 
 .actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; max-width: 100%; margin-top: 24px; }
-.primaryAction, .secondaryAction { display: inline-flex; align-items: center; justify-content: center; gap: 12px; min-height: 48px; padding: 12px 24px; border: 1px solid var(--pbl-student); border-radius: var(--radius-md); font-size: 16px; font-weight: 600; line-height: 1.5; cursor: pointer; transition: background-color .18s, border-color .18s, color .18s; }
+.primaryAction, .secondaryAction { display: inline-flex; align-items: center; justify-content: center; gap: 12px; min-width: 0; min-height: 48px; max-width: 100%; padding: 12px 24px; border: 1px solid var(--pbl-student); border-radius: var(--radius-md); font-size: 16px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; cursor: pointer; transition: background-color .18s, border-color .18s, color .18s; }
+.primaryAction svg, .secondaryAction svg { flex-shrink: 0; }
 .primaryAction { background: var(--pbl-student); color: white; }
 .primaryAction:hover { background: var(--pbl-student-hover); border-color: var(--pbl-student-hover); }
 .secondaryAction { border-color: var(--pbl-border); background: var(--pbl-surface); color: var(--pbl-text-muted); }
@@ -57,7 +64,7 @@
 
 @container completion (max-width: 479px) {
   .content { padding: 28px 20px; }
-  .mark { width: 136px; margin-bottom: 20px; }
+  .mark { width: 172px; margin-bottom: 16px; }
   .copy h2 { font-size: clamp(28px, 8cqw, 34px); }
   .courseTitle { margin-top: 12px; font-size: 16px; }
   .recap { margin-top: 24px; }
@@ -68,6 +75,11 @@
   .guidance { margin-top: 16px; font-size: 15px; }
   .actions { width: 100%; }
   .primaryAction, .secondaryAction { width: 100%; }
+}
+
+@container completion (max-width: 479px) and (max-height: 520px) {
+  .content { padding-block: 20px; }
+  .mark { width: 112px; margin-bottom: 12px; }
 }
 
 @container completion (min-width: 480px) and (max-height: 520px) {
@@ -95,11 +107,23 @@
 }
 
 @keyframes enter { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
-@keyframes sealEnter { 0% { opacity: 0; transform: scale(.75); } 65% { opacity: 1; transform: scale(1.04); } 100% { opacity: 1; transform: scale(1); } }
+@keyframes sealEnter {
+  0% { opacity: 0; transform: translateY(52px) scale(.28) rotate(-24deg); }
+  48% { opacity: 1; transform: translateY(-10px) scale(1.13) rotate(8deg); }
+  70% { transform: translateY(4px) scale(.95) rotate(-4deg); }
+  86% { transform: translateY(-2px) scale(1.03) rotate(2deg); }
+  100% { opacity: 1; transform: translateY(0) scale(1) rotate(0); }
+}
+@keyframes haloEnter { 0% { opacity: 0; transform: scale(.35); } 55% { opacity: 1; transform: scale(1.12); } 100% { opacity: 1; transform: scale(1); } }
 @keyframes rimDraw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 @keyframes checkDraw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
-@keyframes pulseOut { 0% { opacity: 0; transform: scale(.85); } 20% { opacity: .24; } 100% { opacity: 0; transform: scale(1.35); } }
-@keyframes sparkOut { 0% { opacity: 0; transform: scale(.8); } 35% { opacity: .6; } 100% { opacity: 0; transform: scale(1.15); } }
+@keyframes pulseOut { 0% { opacity: 0; transform: scale(.7); } 18% { opacity: .4; } 100% { opacity: 0; transform: scale(1.52); } }
+@keyframes confettiOut {
+  0% { opacity: 0; transform: translate(0, 0) rotate(0) scale(.25); }
+  12% { opacity: 1; }
+  72% { opacity: .9; }
+  100% { opacity: 0; transform: translate(var(--confetti-x), var(--confetti-y)) rotate(var(--confetti-turn)) scale(.8); }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .page *, .page *::before, .page *::after { animation: none !important; transition: none !important; }

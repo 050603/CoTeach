@@ -2,14 +2,18 @@ import type { LearningEvent } from '@/lib/session/types';
 import { postLearningEvents } from '@/lib/learning-analytics/telemetry';
 import { acknowledgeLearningWrites, enqueueLearningWrite, learningWriteScopes, readLearningWrites, type OutboxEntry } from './learning-outbox';
 
-type Lane = { pending: Map<string, LearningEvent>; revision: number; flight?: Promise<void> };
+type Lane = {
+  pending: Map<string, LearningEvent>; revision: number; flight?: Promise<void>;
+  coalesceMs: number; lastAckAt?: number; wake?: () => void;
+};
+const REVIEW_COALESCE_MS = 1500;
 const lanes = new Map<string, Lane>();
 const scopeFor = (courseId: string, studentId: string) => `learning-events:${JSON.stringify([courseId, studentId])}`;
 const storageMessage = '浏览器无法暂存学习记录，请保持页面打开；恢复存储后会重试。';
 
 function laneFor(scope: string): Lane {
   let lane = lanes.get(scope);
-  if (!lane) { lane = { pending: new Map(), revision: 0 }; lanes.set(scope, lane); }
+  if (!lane) { lane = { pending: new Map(), revision: 0, coalesceMs: 0 }; lanes.set(scope, lane); }
   return lane;
 }
 
@@ -47,6 +51,7 @@ export function enqueueLearningEvent(event: LearningEvent): void {
   if (old && JSON.stringify(old.value) !== JSON.stringify(snapshot)) throw new Error('学习事件标识已用于其他内容，请保留原记录。');
   lane.pending.set(event.id, snapshot);
   persistPending(scope, lane);
+  if (isCompletion(snapshot)) lane.wake?.();
 }
 
 type StoredEvent = { scope: string; entry: OutboxEntry<LearningEvent> };
@@ -72,27 +77,68 @@ function pendingEvents(courseId: string, studentId: string): StoredEvent[] {
   return entries.sort((a, b) => a.entry.createdAt - b.entry.createdAt || a.scope.localeCompare(b.scope) || a.entry.id.localeCompare(b.entry.id));
 }
 
+function isCompletion(event: LearningEvent) {
+  return event.type === 'scene-complete' || event.type === 'stage-goal-complete';
+}
+function batchCheckpoint(batchScope: string) {
+  const saved = readLearningWrites<StoredEvent[]>(batchScope);
+  if (saved.length > 1) throw new Error('学习记录发送批次异常，请保留原记录。');
+  return saved[0];
+}
+function waitForBatch(lane: Lane, milliseconds: number): Promise<void> {
+  return new Promise(resolve => {
+    const finish = () => {
+      clearTimeout(timer);
+      if (lane.wake === finish) lane.wake = undefined;
+      resolve();
+    };
+    const timer = setTimeout(finish, milliseconds);
+    lane.wake = finish;
+  });
+}
+
 /** All event producers for one actor/course share one flight. Progress and AI
- * interaction queues deliberately have different protocols and stay separate. */
-export function flushLearningEvents(courseId: string, studentId: string): Promise<void> {
+ * interaction queues deliberately have different protocols and stay separate.
+ * Review may gather facts for a fixed window after an ACK; normal calls force
+ * pending work through immediately, including an existing review wait. */
+export function flushLearningEvents(courseId: string, studentId: string, options?: { coalesce?: boolean }): Promise<void> {
   const scope = scopeFor(courseId, studentId);
   const lane = laneFor(scope);
   lane.revision++;
+  lane.coalesceMs = options?.coalesce ? REVIEW_COALESCE_MS : 0;
+  if (!lane.coalesceMs) lane.wake?.();
+  else if (lane.wake) {
+    try { if (pendingEvents(courseId, studentId).some(item => isCompletion(item.entry.value))) lane.wake?.(); }
+    catch { lane.wake?.(); } // Surface storage/ownership errors from the existing flight.
+  }
   if (lane.flight) return lane.flight;
   const sendBatches = async () => {
     const batchScope = `learning-event-batch:${JSON.stringify([courseId, studentId])}`;
     for (;;) {
       persistPending(scope, lane);
-      const saved = readLearningWrites<StoredEvent[]>(batchScope);
-      if (saved.length > 1) throw new Error('学习记录发送批次异常，请保留原记录。');
-      let checkpoint = saved[0];
-      const replay = Boolean(checkpoint);
+      let checkpoint = batchCheckpoint(batchScope);
+      let replay = Boolean(checkpoint);
       if (!checkpoint) {
-        const batch = pendingEvents(courseId, studentId).slice(0, 20);
-        if (!batch.length) return;
+        let available = pendingEvents(courseId, studentId);
+        if (!available.length) return;
+        const delay = lane.coalesceMs && lane.lastAckAt !== undefined
+          ? Math.max(0, lane.lastAckAt + lane.coalesceMs - performance.now()) : 0;
+        // Scan the whole queue: a completion beyond the first 20 requires all
+        // preceding batches to drain immediately until that fact is ACKed.
+        if (delay && !available.some(item => isCompletion(item.entry.value))) {
+          await waitForBatch(lane, delay);
+          persistPending(scope, lane);
+          checkpoint = batchCheckpoint(batchScope);
+          replay = Boolean(checkpoint);
+          available = pendingEvents(courseId, studentId);
+        }
         // Persist the selected batch before sending: lost ACK + reload retries
         // the identical payload before incorporating any subsequently added fact.
-        checkpoint = enqueueLearningWrite(batchScope, batch, 'flight');
+        if (!checkpoint) {
+          const batch = available.slice(0, 20);
+          if (!batch.length) return;
+          checkpoint = enqueueLearningWrite(batchScope, batch, 'flight');
+        }
       }
       if (!Array.isArray(checkpoint.value) || !checkpoint.value.length || checkpoint.value.length > 20) throw new Error('学习记录发送批次异常，请保留原记录。');
       validateEvents(checkpoint.value, courseId, studentId);
@@ -101,13 +147,14 @@ export function flushLearningEvents(courseId: string, studentId: string): Promis
       // This hint grants no authority: the server verifies every stored fact.
       if (replay) await postLearningEvents(input, { replay: true });
       else await postLearningEvents(input);
+      lane.lastAckAt = performance.now();
       for (const item of checkpoint.value) acknowledgeLearningWrites(item.scope, [item.entry]);
       acknowledgeLearningWrites(batchScope, [checkpoint]);
     }
   };
   const flight = (async () => {
-    // Combine events queued by synchronous scene/resource callbacks, without a
-    // timer, a lower sampling frequency, or rewriting an already-sent batch.
+    // Let synchronous scene/resource callbacks join the first batch in this
+    // microtask. Only the opt-in review window after an ACK uses a timer.
     await Promise.resolve();
     try {
       // Web Locks serialize tabs as well as producers within this JS realm.

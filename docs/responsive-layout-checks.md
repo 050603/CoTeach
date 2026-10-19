@@ -111,6 +111,33 @@ Edge 使用自己的实际可执行文件、标签与输出目录，两个隔离
 
 本机自动检查不代表 Windows 真机验收。后补复核固定使用 Windows 上的 Chrome、Edge，在 1366×768、1920×1080 屏幕下组合系统显示缩放 100%、125%、150% 与浏览器缩放 100%、125%、150%；检查中文字体、弹窗/下拉菜单、图表/图谱、代码与文档编辑器、全屏进入/退出和窗口拖动后重绘。记录浏览器版本、实际桌面分辨率、系统缩放、页面缩放及结果截图；真机未执行项保持“待复核”。
 
+## 学生结课与回顾专项
+
+完成生产构建后，复用隔离后端执行真实 Chrome、Edge 的结课回顾并发与适配验证：
+
+```bash
+PRELAUNCH_REUSE_BUILD=1 PRELAUNCH_WEBSOCKET=1 PRELAUNCH_COMPLETION_REVIEW=1 \
+COMPLETION_REVIEW_CONTEXTS_PER_BROWSER=5 COMPLETION_REVIEW_PREPARATION_CONCURRENCY=8 \
+PRELAUNCH_OUTPUT_DIR=test-results/completion-review \
+pnpm exec tsx scripts/verify-prelaunch-functional.mjs
+```
+
+此入口使用一次性 PostgreSQL、Redis 和独立应用实例，默认 40 个学生会话（两个浏览器各 20 个）持续至少 3 分钟，验证回顾翻页、刷新恢复、答案与进度隔离、重复完成写入以及学习事件。读取 P95 上限为 1 秒，写入为 2 秒；主动导航取消另行统计。随后每个浏览器检查 13 档桌面、6 档触屏尺寸、两种外窗下的 8 档原生缩放及 3 档独立 DPR，保存动画、结课页和目录截图，以及键盘焦点检查证据。
+
+本机存在 `deploy/secrets/course-read.env` 时，仅继承其中三个读取进程与连接预算数值，显式环境变量可覆盖；隔离实例重新创建只读数据库角色，不复用正式数据库地址。报告记录有效配置及其与已安装配置的对应关系。浏览器沿用容量工具的后台节流设置及独立音频输出，默认每进程最多 10 个隔离学生上下文，共四进程；`COMPLETION_REVIEW_CONTEXTS_PER_BROWSER=1` 可改为每名学生独立浏览器进程，用于核对共用浏览器主进程造成的排队。此设置允许 1–10，报告保留实际进程分组。
+
+可用 `COMPLETION_REVIEW_CONTEXTS_PER_BROWSER=5` 将 40 个会话分在八个浏览器进程中；`COMPLETION_REVIEW_PREPARATION_CONCURRENCY=8` 仅将首次学习的准备工作分批进行，后续真实播放恢复检查与至少三分钟的回顾窗口仍由全部 40 个独立学生同时执行。准备阶段和回顾阶段的错误分别保留，不因准备分批而缩短并发窗口。
+
+适配矩阵轮换使用另一品牌已完成课程的学生身份，通过无本地回顾标记的新上下文验证服务端恢复；同批用不同身份，避免测试自身反复复制单个身份而触发既有 WebSocket 连接与重连限制。只有一个可用来源身份时串行执行，仍保留真实认证及限流错误。
+
+回顾翻页的学习事件立即进入原有本地队列，成功回执后的 1500 毫秒内合并后续批次，事实、采样频率和每批 20 条上限保持不变；完成、页面隐藏或离开时立即发起同步，已发送批次的原样重试也不等待合并窗口。接口响应耗时与事件实际发生到数据库接收的耗时分别报告，不能用前者代替完整交付延迟。
+
+验收使用合成课程及本地生成的提示音，经实际媒体路由播放并完成学习流程；业务写入和结果对账使用真实隔离后端，不调用付费 TTS，也不作为讲稿、语音模型或课程生成质量验收。
+
+浏览器默认使用 `.cache/browsers/` 下已有的真实品牌可执行文件，可通过 `COMPLETION_REVIEW_CHROME_PATH`、`COMPLETION_REVIEW_EDGE_PATH` 指定。`COMPLETION_REVIEW_STUDENTS`、`COMPLETION_REVIEW_MINUTES`、`COMPLETION_REVIEW_LAYOUT=0` 及 `COMPLETION_REVIEW_LAYOUT_CASES` 仅用于缩小调试范围；人数不足 40、时长不足 3 分钟或未完成全部适配时，专项结果标为 `partial`，不能作为完整验收。报告保留在输出目录的 `completion-review.json`，不涉及运行中的业务数据，也不代表 Windows 真机系统缩放验收。
+
+`COMPLETION_REVIEW_MODE=layout` 可独立执行适配矩阵：先由两个真实学生完成隔离课程，再用新的浏览器上下文恢复回顾入口并验证布局。此模式标为 `partial`，不能替代并发验收。完整模式中，性能、资源或浏览器错误会分别记录失败，仍继续适配检查，避免一个门槛失败掩盖其他结果。
+
 ## 隔离业务、师生联动与真实 AI
 
 `scripts/verify-prelaunch-functional.mjs` 启动一次性 PostgreSQL、Redis 和独立应用实例；数据库、上传文件、课件与 TTS 缓存均与运行中的系统隔离。`PRELAUNCH_REUSE_BUILD=1` 复用已经完成的生产构建，仍将 standalone 复制到临时运行目录；构建尚未结束时不能启动复制。执行需要 Docker、可用的对应镜像和本机空闲 3198 端口。

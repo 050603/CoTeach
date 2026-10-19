@@ -42,6 +42,34 @@ describe("original classroom setup integration", () => {
     expect(screen.getByText(/课堂页面尚未生成/)).toBeVisible();
     expect(screen.getByRole("button", { name: "开始上课" })).toBeDisabled();
     expect(mocks.start).not.toHaveBeenCalled();
+    expect(screen.getByRole("link", { name: "返回发布中心" })).toHaveAttribute("href", "/teacher/prepare/template/preview");
+  });
+
+  it("opens the original template's review panel when teacher confirmation is missing", () => {
+    mocks.readiness.mockReturnValue([{ id: "teacher-review", label: "教师终审", ok: false, message: "请在预览发布页面确认当前版本可以授课。" }]);
+    render(<TeachSetupWorkspace {...props} />);
+    expect(screen.getByRole("button", { name: "开始上课" })).toBeDisabled();
+    expect(screen.getByRole("link", { name: "返回发布中心" })).toHaveAttribute("href", "/teacher/prepare/template/preview?view=checks");
+    expect(screen.queryByRole("link", { name: "返回备课生成" })).toBeNull();
+  });
+
+  it("allows a teaching run to use the original template's reviewed audio publication", async () => {
+    const { getNewSystemCourseReadiness } = await vi.importActual<typeof import("@/lib/classroom/new-system-course")>("@/lib/classroom/new-system-course");
+    course.aiLearningClassroomId = "updated-audio-classroom";
+    course.content.qualityReviewRequired = true;
+    course.content.teacherReview = { schemaVersion: 1, courseId: "template", classroomId: "original-classroom", signature: "a".repeat(64),
+      teacherId: "teacher", confirmedAt: "2026-10-19", acceptedIssueIds: [], seal: "b".repeat(64) };
+    course.content.teachingRevisionState = { schemaVersion: 1, changeType: "narration", baseClassroomRevision: 1,
+      classroomRevision: 2, affectedSceneIds: [], invalidated: [], updatedAt: "2026-10-19", audioPublication: {
+        schemaVersion: 1, kind: "course-audio-publication", courseId: "template", classroomId: "updated-audio-classroom", teacherId: "teacher",
+        teacherReviewSeal: course.content.teacherReview.seal, seal: "c".repeat(64),
+      } as never };
+    mocks.readiness.mockImplementation((current: Course) => getNewSystemCourseReadiness(current).filter((check) => check.id === "teacher-review"));
+    render(<TeachSetupWorkspace {...props} />);
+    expect(screen.queryByText(/开课前还需完成/)).toBeNull();
+    expect(screen.getByRole("button", { name: "开始上课" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "开始上课" }));
+    await waitFor(() => expect(mocks.push).toHaveBeenCalledWith("/teacher/teach/run-1/classroom"));
   });
 
   it("saves the current run's configuration without starting or navigating", async () => {

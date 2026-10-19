@@ -29,7 +29,8 @@ import { HTTP_UPSTREAM_POLICY } from './lib/http-upstream-policy.mjs';
 import { desktopSizes, openLayoutContext, measureLayoutEnvironment, captureLayoutScreenshot, deployedLayoutBuild, settleLayoutAssets } from './lib/layout-browser.mjs';
 import { preserveAcceptanceFailureDatabases } from './lib/classroom-acceptance-failure-preservation.mjs';
 import { withCleanupRejectionGuard } from './lib/classroom-acceptance-promise-lifecycle.mjs';
-import { courseReadExperimentPrimaryURL, courseReadWorkerSettings, provisionCourseReadRole } from './lib/course-read-role.mjs';
+import { courseReadExperimentPrimaryURL, courseReadWorkerSettings, provisionCourseReadRole, readCourseReadEnvironmentFile } from './lib/course-read-role.mjs';
+import { completionCourseReadEnvironment } from './lib/completion-review-environment.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
 const browserConfig = browserConfiguration();
@@ -52,9 +53,11 @@ const websocketEnabled = process.env.PRELAUNCH_WEBSOCKET === '1';
 const linkageOnly = process.env.PRELAUNCH_LINKAGE_ONLY === '1';
 const practiceOnly = process.env.PRELAUNCH_PRACTICE_ONLY === '1';
 const classroomAcceptance = process.env.PRELAUNCH_CLASSROOM_ACCEPTANCE === '1';
+const completionReviewOnly = process.env.PRELAUNCH_COMPLETION_REVIEW === '1';
 const browserSuite = process.env.PRELAUNCH_BROWSER_SUITE;
 assert.ok(!browserSuite || ['ui', 'faults'].includes(browserSuite), 'Unknown acceptance browser suite');
 assert.ok(!classroomAcceptance || (!practiceOnly && !linkageOnly && !resumeSource && websocketEnabled), 'Whole-class acceptance requires an independent WebSocket instance');
+assert.ok(!completionReviewOnly || (!classroomAcceptance && !practiceOnly && !linkageOnly && !resumeSource && !browserSuite && websocketEnabled), 'Completion review requires an independent WebSocket instance');
 const practiceModes = (process.env.PRELAUNCH_PRACTICE_MODES || 'python,c,document').split(',');
 assert.ok(practiceModes.every(mode => ['python', 'c', 'document'].includes(mode)), 'Unknown practice mode');
 assert.ok(!practiceOnly || (!linkageOnly && !resumeSource), 'Practice acceptance cannot be combined with linkage-only or AI recovery');
@@ -92,6 +95,13 @@ const env = {
   PUBLIC_BASE_URL: origin,
   NEXT_TELEMETRY_DISABLED: '1',
 };
+let completionReadConfiguration;
+if (completionReviewOnly) {
+  const installed = await readCourseReadEnvironmentFile(path.join(root, 'deploy/secrets/course-read.env'));
+  const resolved = completionCourseReadEnvironment(process.env, installed);
+  Object.assign(env, resolved.environment);
+  completionReadConfiguration = resolved.evidence;
+}
 const courseReadSettings = courseReadWorkerSettings(env);
 let isolatedCourseReadRole;
 let started = false;
@@ -103,11 +113,11 @@ let browser;
 let browserIdentity;
 let db;
 let serverOutput = '';
-const appRequestJournal = classroomAcceptance
+const appRequestJournal = classroomAcceptance || completionReviewOnly
   ? createAppRequestJournal(path.join(output, 'isolated-app-requests.ndjson')) : null;
 const appMemoryAnchors = new WeakMap();
 const observeServer = child => {
-  if (classroomAcceptance) appMemoryAnchors.set(child, captureProcessTreeMemoryAnchor({ pid: child.pid }));
+  if (classroomAcceptance || completionReviewOnly) appMemoryAnchors.set(child, captureProcessTreeMemoryAnchor({ pid: child.pid }));
   const remember = chunk => { serverOutput = (serverOutput + chunk.toString()).slice(-12000); };
   if (appRequestJournal) appRequestJournal.attach(child, remember);
   else for (const stream of [child.stdout, child.stderr]) stream.on('data', remember);
@@ -138,7 +148,8 @@ const report = () => writeFileSync(path.join(output, 'report.json'), JSON.string
     proxyProcess: localProxy ? { pid: localProxy.pid, driverPid: process.pid, port: localProxy.port } : null,
     viewport: { width: 1366, height: 768 }, classroomTransport: websocketEnabled ? 'websocket-with-http-recovery' : 'http-polling',
     httpConnections: { ...HTTP_UPSTREAM_POLICY, serverKeepAliveMs: Number(env.KEEP_ALIVE_TIMEOUT) },
-    database: 'disposable-container', resources: 'temporary-directories', linkageOnly, practiceOnly, ...(practiceOnly ? { practiceModes } : {}) },
+    database: 'disposable-container', resources: 'temporary-directories', linkageOnly, practiceOnly,
+    ...(completionReviewOnly ? { completionReadConfiguration } : {}), ...(practiceOnly ? { practiceModes } : {}) },
   evidence: { 'isolated-backend': 'Real disposable database and application APIs', 'browser-real-backend': 'Browser operations against the disposable backend', 'real-provider-api': 'Actual configured provider requests; not proof of browser controls or audible hardware output', 'browser-media': 'Browser decoding/playback with advancing media time', 'injected-fault': 'Deterministic intercepted error with the remaining business flow on the real isolated backend' },
   limitations: ['Linux only; no physical microphone, speaker or projection hardware',
     ...(practiceOnly ? ['Practice-only run configures no paid AI providers; automatic code-review failures are recorded separately from editing, persistence and real sandbox execution'] : []),
@@ -1235,7 +1246,7 @@ try {
   cpSync(path.join(root, 'public'), path.join(standalone, 'public'), { recursive: true, force: true });
   cpSync(path.join(root, distDir, 'static'), path.join(standalone, distDir, 'static'), { recursive: true, force: true });
   if (websocketEnabled) localProxy = await startPrelaunchProxy({ port, appPort, websocketPort: 3199,
-    ...(classroomAcceptance ? { tracePath: path.join(output, 'isolated-proxy-http.ndjson') } : {}) });
+    ...(classroomAcceptance || completionReviewOnly ? { tracePath: path.join(output, 'isolated-proxy-http.ndjson') } : {}) });
   server = spawn(process.execPath, [path.join(standalone, 'server.js')],
     { cwd: root, env: { ...env, PORT: String(appPort), HOSTNAME: '127.0.0.1' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   observeServer(server);
@@ -1248,13 +1259,20 @@ try {
   }
   assert.ok(ready, 'Isolated app did not start');
   record('isolated-app-start', '通过');
-  browser = await chromium.launch(browserConfig.executablePath ? { executablePath: browserConfig.executablePath } : {});
+  browser = await chromium.launch({ ...(browserConfig.executablePath ? { executablePath: browserConfig.executablePath } : {}),
+    ...(completionReviewOnly ? { handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false } : {}) });
   const teacher = await browser.newContext({ viewport: { width: 1366, height: 768 } });
   const student = await browser.newContext({ viewport: { width: 1366, height: 768 } });
   browserIdentity = await inspectBrowserIdentity(browserConfig, teacher);
   record('browser-identity', '通过', `${browserIdentity.label} ${browserIdentity.version}`, 'browser-real-backend');
 
-  if (browserSuite) {
+  if (completionReviewOnly) {
+    const { runCompletionReviewAcceptance } = await import('./lib/completion-review-acceptance.mjs');
+    await runCompletionReviewAcceptance({ root, origin, env, output, db, password, buildId: verifiedBuildId,
+      courseReadConfiguration: { ...completionReadConfiguration, readerProvisioned: !!isolatedCourseReadRole }, request: checkedRequest,
+      record, applicationProcessTreeMemory });
+    await teacher.close(); await student.close();
+  } else if (browserSuite) {
     const suiteSecretFile = path.join(temporary, 'browser-jwt-secret.txt');
     writeFileSync(suiteSecretFile, env.JWT_SECRET, { mode: 0o600 });
     const suites = browserSuite === 'ui'
@@ -2087,7 +2105,7 @@ try {
   }
   // Run after the classroom and browser scenarios so this protocol/cache proof
   // cannot prewarm the simultaneous student resource-loading measurements.
-  record('static-runtime-http-and-browser-cache', '通过', await verifyStaticRuntime({
+  if (!completionReviewOnly) record('static-runtime-http-and-browser-cache', '通过', await verifyStaticRuntime({
     root, baseURL: origin, browser, browserIdentity, output,
   }), 'browser-real-backend');
 } catch (error) {

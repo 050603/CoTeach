@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   PanelLeftClose,
@@ -25,6 +25,7 @@ import { CoTeachLogoMark } from '@/components/brand/coteach-logo';
 import styles from './scene-sidebar.module.css';
 
 interface SceneSidebarProps {
+  readonly id?: string;
   readonly collapsed: boolean;
   readonly onCollapseChange: (collapsed: boolean) => void;
   readonly onSceneSelect?: (sceneId: string) => void;
@@ -37,6 +38,7 @@ const MIN_WIDTH = 170;
 const MAX_WIDTH = 400;
 
 export function SceneSidebar({
+  id,
   collapsed,
   onCollapseChange,
   onSceneSelect,
@@ -52,6 +54,64 @@ export function SceneSidebar({
   const viewportRatio = useCanvasStore.use.viewportRatio();
 
   const [retryingOutlineId, setRetryingOutlineId] = useState<string | null>(null);
+  const [overlay, setOverlay] = useState(false);
+  const sidebarRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const query = window.matchMedia('(max-width: 1023px)');
+    const update = () => setOverlay(query.matches);
+    update();
+    query.addEventListener('change', update);
+    return () => query.removeEventListener('change', update);
+  }, []);
+
+  useEffect(() => {
+    if (collapsed) return;
+    const root = sidebarRef.current;
+    if (!root) return;
+    const previous = document.activeElement;
+    const focusables = () => Array.from(root.querySelectorAll<HTMLElement>('button:not(:disabled), [tabindex="0"], a[href]'))
+      .filter((element) => !element.closest('[inert]') && element.getClientRects().length > 0);
+    if (overlay) {
+      (root.querySelector<HTMLElement>('[aria-current="page"]') ?? focusables()[0])?.focus();
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onCollapseChange(true);
+      }
+      if (overlay && event.key === 'Tab') {
+        const items = focusables();
+        const first = items[0];
+        const last = items.at(-1);
+        if (event.shiftKey && (document.activeElement === first || !root.contains(document.activeElement))) {
+          event.preventDefault();
+          last?.focus();
+        } else if (!event.shiftKey && (document.activeElement === last || !root.contains(document.activeElement))) {
+          event.preventDefault();
+          first?.focus();
+        }
+      }
+    };
+    root.addEventListener('keydown', onKey);
+    return () => {
+      root.removeEventListener('keydown', onKey);
+      queueMicrotask(() => {
+        if (root.isConnected && root.getAttribute('aria-hidden') !== 'true') return;
+        // The opener is conditionally mounted, so it may already have been
+        // removed before this effect captured document.activeElement.
+        const target = root.parentElement?.querySelector<HTMLElement>('[data-course-directory-toggle]')
+          ?? (previous instanceof HTMLElement && previous.isConnected && !root.contains(previous) ? previous : null);
+        target?.focus();
+      });
+    };
+  }, [collapsed, overlay, onCollapseChange]);
+
+  const selectScene = (sceneId: string) => {
+    if (onSceneSelect) onSceneSelect(sceneId);
+    else setCurrentSceneId(sceneId);
+    if (window.matchMedia?.('(max-width: 1023px)').matches) onCollapseChange(true);
+  };
 
   const handleRetryOutline = async (outlineId: string) => {
     if (!onRetryOutline) return;
@@ -113,7 +173,16 @@ export function SceneSidebar({
   const displayWidth = collapsed ? 0 : effectiveSidebarWidth;
 
   return (
+    <>
+    {!collapsed && <button type="button" tabIndex={-1} aria-label="关闭页面目录" className={styles.backdrop} onClick={() => onCollapseChange(true)} />}
     <div
+      ref={sidebarRef}
+      id={id}
+      data-course-directory
+      role={overlay ? 'dialog' : 'navigation'}
+      aria-label="页面目录"
+      aria-modal={overlay && !collapsed ? true : undefined}
+      aria-hidden={collapsed}
       style={{
         width: displayWidth,
         transition: isDragging ? 'none' : 'width 0.3s ease',
@@ -124,13 +193,13 @@ export function SceneSidebar({
       {!collapsed && (
         <div
           onMouseDown={handleDragStart}
-          className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize z-50 group hover:bg-purple-400/30 dark:hover:bg-purple-600/30 active:bg-purple-500/40 dark:active:bg-purple-500/40 transition-colors"
+          className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize z-50 group hover:bg-[var(--pbl-student-soft)] active:bg-[var(--pbl-student-border)] transition-colors"
         >
-          <div className="absolute right-0.5 top-1/2 -translate-y-1/2 w-0.5 h-8 rounded-full bg-gray-300 dark:bg-gray-600 group-hover:bg-purple-400 dark:group-hover:bg-purple-500 transition-colors" />
+          <div className="absolute right-0.5 top-1/2 -translate-y-1/2 w-0.5 h-8 rounded-full bg-gray-300 dark:bg-gray-600 group-hover:bg-[var(--pbl-student)] transition-colors" />
         </div>
       )}
 
-      <div className={cn('flex flex-col w-full h-full overflow-hidden', collapsed && 'hidden')}>
+      {!collapsed && <div className="flex flex-col w-full h-full overflow-hidden">
         {/* Logo Header */}
         <div className="h-10 flex items-center justify-between shrink-0 relative mt-3 mb-1 px-3">
           <button
@@ -179,21 +248,22 @@ export function SceneSidebar({
               <div
                 key={scene.id}
                 data-testid="scene-item"
-                onClick={() => {
-                  if (onSceneSelect) {
-                    onSceneSelect(scene.id);
-                  } else {
-                    setCurrentSceneId(scene.id);
-                  }
-                  if (window.matchMedia?.('(max-width: 1023px)').matches) {
-                    onCollapseChange(true);
+                role="button"
+                tabIndex={collapsed ? -1 : 0}
+                aria-label={`第 ${index + 1} 页：${scene.title}`}
+                aria-current={isActive ? 'page' : undefined}
+                onClick={() => selectScene(scene.id)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault();
+                    selectScene(scene.id);
                   }
                 }}
                 className={cn(
-                  'group relative rounded-lg transition-all duration-200 cursor-pointer flex flex-col gap-1 p-1.5',
+                  'group relative min-h-11 rounded-lg transition-all duration-200 cursor-pointer flex flex-col gap-1 p-1.5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-student)]',
                   isActive
-                    ? 'bg-purple-50 dark:bg-purple-900/20 ring-1 ring-purple-200 dark:ring-purple-700'
-                    : 'hover:bg-gray-50/80 dark:hover:bg-gray-800/50',
+                    ? 'bg-[var(--pbl-student-soft)] ring-1 ring-[var(--pbl-student-border)]'
+                    : 'hover:bg-[var(--pbl-student-soft)] dark:hover:bg-[color-mix(in_srgb,var(--pbl-student)_20%,transparent)]',
                 )}
               >
                 {/* Scene Header */}
@@ -203,7 +273,7 @@ export function SceneSidebar({
                       className={cn(
                         'text-[10px] font-bold w-4 h-4 rounded-full flex items-center justify-center shrink-0',
                         isActive
-                          ? 'bg-purple-600 dark:bg-purple-500 text-white shadow-sm shadow-purple-500/30'
+                          ? 'bg-[var(--pbl-student)] text-white shadow-sm'
                           : 'bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400',
                       )}
                     >
@@ -214,7 +284,7 @@ export function SceneSidebar({
                       className={cn(
                         'text-xs font-bold truncate transition-colors',
                         isActive
-                          ? 'text-purple-700 dark:text-purple-300'
+                          ? 'text-[var(--pbl-student)]'
                           : 'text-gray-600 dark:text-gray-300 group-hover:text-gray-900 dark:group-hover:text-gray-100',
                       )}
                     >
@@ -224,7 +294,7 @@ export function SceneSidebar({
                 </div>
 
                 {/* Thumbnail */}
-                <div className="relative aspect-video w-full rounded overflow-hidden bg-gray-100 dark:bg-gray-800 ring-1 ring-black/5 dark:ring-white/5">
+                <div inert aria-hidden="true" className="relative aspect-video w-full rounded overflow-hidden bg-gray-100 dark:bg-gray-800 ring-1 ring-black/5 dark:ring-white/5">
                   <div className="absolute inset-0 flex items-center justify-center">
                     {isSlide && slideContent ? (
                       <SlideThumbnail
@@ -347,9 +417,9 @@ export function SceneSidebar({
                     {isSlide && (
                       <div
                         className={cn(
-                          'absolute inset-0 bg-purple-500/0 transition-colors',
+                          'absolute inset-0 bg-transparent transition-colors',
                           isActive
-                            ? 'bg-purple-500/0'
+                            ? 'bg-transparent'
                             : 'group-hover:bg-black/5 dark:group-hover:bg-white/5',
                         )}
                       />
@@ -384,11 +454,11 @@ export function SceneSidebar({
                     'group relative rounded-lg flex flex-col gap-1 p-1.5 transition-all duration-200',
                     isFailed
                       ? 'opacity-100 cursor-default'
-                      : 'cursor-pointer hover:bg-gray-50/80 dark:hover:bg-gray-800/50',
+                      : 'cursor-pointer hover:bg-[var(--pbl-student-soft)] dark:hover:bg-[color-mix(in_srgb,var(--pbl-student)_20%,transparent)]',
                     !isFailed && !isActive && 'opacity-60',
                     isActive &&
                       !isFailed &&
-                      'bg-purple-50 dark:bg-purple-900/20 ring-1 ring-purple-200 dark:ring-purple-700 opacity-100',
+                      'bg-[var(--pbl-student-soft)] ring-1 ring-[var(--pbl-student-border)] opacity-100',
                   )}
                 >
                   {/* Scene Header */}
@@ -398,7 +468,7 @@ export function SceneSidebar({
                         className={cn(
                           'text-[10px] font-bold w-4 h-4 rounded-full flex items-center justify-center shrink-0',
                           isActive && !isFailed
-                            ? 'bg-purple-600 dark:bg-purple-500 text-white shadow-sm shadow-purple-500/30'
+                            ? 'bg-[var(--pbl-student)] text-white shadow-sm'
                             : 'bg-gray-100 dark:bg-gray-700 text-gray-400 dark:text-gray-500',
                         )}
                       >
@@ -408,7 +478,7 @@ export function SceneSidebar({
                         className={cn(
                           'text-xs font-bold truncate transition-colors',
                           isActive && !isFailed
-                            ? 'text-purple-700 dark:text-purple-300'
+                            ? 'text-[var(--pbl-student)]'
                             : isFailed
                               ? 'text-gray-700 dark:text-gray-200'
                               : 'text-gray-400 dark:text-gray-500',
@@ -492,10 +562,7 @@ export function SceneSidebar({
                   key="course-complete-slot"
                   type="button"
                   aria-current={isActive ? 'page' : undefined}
-                  onClick={() => {
-                    if (onSceneSelect) onSceneSelect(PENDING_SCENE_ID);
-                    else setCurrentSceneId(PENDING_SCENE_ID);
-                  }}
+                  onClick={() => selectScene(PENDING_SCENE_ID)}
                   className={cn(
                     'group relative flex w-full flex-col gap-1 rounded-lg p-1.5 text-left transition-colors hover:bg-[var(--pbl-student-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-student)]',
                     isActive && 'bg-[var(--pbl-student-soft)] ring-1 ring-[var(--pbl-student-border)]',
@@ -519,7 +586,8 @@ export function SceneSidebar({
 
         {/* Spacer to push toggle button area */}
         <div className="mt-auto" />
-      </div>
+      </div>}
     </div>
+    </>
   );
 }

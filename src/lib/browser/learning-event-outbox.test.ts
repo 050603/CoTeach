@@ -12,7 +12,7 @@ const event = (id: string, patch: Partial<LearningEvent> = {}): LearningEvent =>
 });
 const load = () => import('./learning-event-outbox');
 beforeEach(() => { localStorage.clear(); vi.resetModules(); send.mockReset().mockResolvedValue(undefined); });
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 it('combines synchronous producers in one actor/course flight without changing any event', async () => {
   const { enqueueLearningEvent: enqueue, flushLearningEvents: flush } = await load();
@@ -180,5 +180,161 @@ it('serializes independently loaded producers sharing browser storage with a sco
   await Promise.all([first.flushLearningEvents('course', 'student'), second.flushLearningEvents('course', 'student')]);
   expect(send).toHaveBeenCalledTimes(1);
   expect(send.mock.calls[0][0].events).toEqual([event('scene'), event('resource', { type: 'resource-open' })]);
+  expect(localStorage.length).toBe(0);
+});
+
+it('applies review coalescing to an existing flight and gathers new facts until its fixed ACK deadline', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const api = await load();
+  let release!: () => void;
+  send.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+  api.enqueueLearningEvent(event('first'));
+  const flight = api.flushLearningEvents('course', 'student');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(send).toHaveBeenCalledTimes(1);
+  api.enqueueLearningEvent(event('during-send'));
+  expect(api.flushLearningEvents('course', 'student', { coalesce: true })).toBe(flight);
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(learningWriteScopes().some(scope => scope.startsWith('learning-event-batch:'))).toBe(false);
+  await vi.advanceTimersByTimeAsync(1000);
+  api.enqueueLearningEvent(event('during-window'));
+  api.flushLearningEvents('course', 'student', { coalesce: true });
+  await vi.advanceTimersByTimeAsync(499);
+  expect(send).toHaveBeenCalledTimes(1);
+  api.enqueueLearningEvent(event('near-deadline'));
+  api.flushLearningEvents('course', 'student', { coalesce: true });
+  await vi.advanceTimersByTimeAsync(1);
+  await flight;
+  expect(send.mock.calls.map(call => call[0].events)).toEqual([
+    [event('first')], [event('during-send'), event('during-window'), event('near-deadline')],
+  ]);
+  await vi.advanceTimersByTimeAsync(1); // jsdom queues storage notifications for the next tick.
+  expect(vi.getTimerCount()).toBe(0);
+  expect(localStorage.length).toBe(0);
+});
+
+it('remembers ACK time between flights while sending the first review batch immediately and staying idle without facts', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const api = await load();
+  api.enqueueLearningEvent(event('first'));
+  await api.flushLearningEvents('course', 'student', { coalesce: true });
+  expect(send).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(0);
+  await api.flushLearningEvents('course', 'student', { coalesce: true });
+  expect(send).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(500);
+  api.enqueueLearningEvent(event('next-flight'));
+  const next = api.flushLearningEvents('course', 'student', { coalesce: true });
+  await vi.advanceTimersByTimeAsync(999);
+  expect(send).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  await next;
+  expect(send.mock.calls[1][0].events).toEqual([event('next-flight')]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('isolates review windows and forced drains by both student and course', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const api = await load();
+  api.enqueueLearningEvent(event('seed'));
+  await api.flushLearningEvents('course', 'student', { coalesce: true });
+  api.enqueueLearningEvent(event('waiting'));
+  const waiting = api.flushLearningEvents('course', 'student', { coalesce: true });
+  await vi.advanceTimersByTimeAsync(0);
+  api.enqueueLearningEvent(event('other-student', { studentId: 'other' }));
+  await api.flushLearningEvents('course', 'other', { coalesce: true });
+  api.enqueueLearningEvent(event('other-course', { courseId: 'other' }));
+  await api.flushLearningEvents('other', 'student');
+  expect(send.mock.calls.map(call => call[0].events)).toEqual([[event('seed')], [event('other-student', { studentId: 'other' })], [event('other-course', { courseId: 'other' })]]);
+  await vi.advanceTimersByTimeAsync(1500);
+  await waiting;
+  expect(send.mock.calls[3][0].events).toEqual([event('waiting')]);
+});
+
+it('cancels a review wait when the normal flush forces an immediate drain', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const api = await load();
+  api.enqueueLearningEvent(event('seed'));
+  await api.flushLearningEvents('course', 'student');
+  api.enqueueLearningEvent(event('waiting'));
+  const flight = api.flushLearningEvents('course', 'student', { coalesce: true });
+  await vi.advanceTimersByTimeAsync(200);
+  api.enqueueLearningEvent(event('before-unmount'));
+  expect(api.flushLearningEvents('course', 'student')).toBe(flight);
+  await flight;
+  expect(send.mock.calls[1][0].events).toEqual([event('waiting'), event('before-unmount')]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it.each(['scene-complete', 'stage-goal-complete'] as const)('drains every preceding batch through %s despite later coalescing calls', async (type) => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const api = await load();
+  api.enqueueLearningEvent(event('seed'));
+  await api.flushLearningEvents('course', 'student');
+  const preceding = Array.from({ length: 45 }, (_, index) => event(`before-${index}`));
+  preceding.forEach(item => api.enqueueLearningEvent(item));
+  const critical = event('completion', { type });
+  api.enqueueLearningEvent(critical);
+  const following = Array.from({ length: 25 }, (_, index) => event(`after-${index}`));
+  following.forEach(item => api.enqueueLearningEvent(item));
+  send.mockImplementation(async () => { api.flushLearningEvents('course', 'student', { coalesce: true }); });
+  const flight = api.flushLearningEvents('course', 'student', { coalesce: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(send.mock.calls.slice(1).map(call => call[0].events.length)).toEqual([20, 20, 20]);
+  expect(send.mock.calls[3][0].events).toContainEqual(critical);
+  expect(send.mock.calls.slice(1).flatMap(call => call[0].events).slice(0, 46)).toEqual([...preceding, critical]);
+  await vi.advanceTimersByTimeAsync(1499);
+  expect(send).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(1);
+  await flight;
+  expect(send.mock.calls.slice(1).flatMap(call => call[0].events)).toEqual([...preceding, critical, ...following]);
+  expect(send.mock.calls.slice(1).map(call => call[0].events.length)).toEqual([20, 20, 20, 11]);
+  expect(localStorage.length).toBe(0);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('wakes a review window when a completion is appended beyond the first batch', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const api = await load();
+  api.enqueueLearningEvent(event('seed'));
+  await api.flushLearningEvents('course', 'student');
+  for (let index = 0; index < 25; index++) api.enqueueLearningEvent(event(`waiting-${index}`));
+  const flight = api.flushLearningEvents('course', 'student', { coalesce: true });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(send).toHaveBeenCalledTimes(1);
+  const critical = event('completion', { type: 'scene-complete' });
+  api.enqueueLearningEvent(critical);
+  api.flushLearningEvents('course', 'student', { coalesce: true });
+  await vi.advanceTimersByTimeAsync(0);
+  await flight;
+  expect(send.mock.calls.slice(1).map(call => call[0].events.length)).toEqual([20, 6]);
+  expect(send.mock.calls[2][0].events).toContainEqual(critical);
+  expect(performance.now()).toBe(500);
+  expect(localStorage.length).toBe(0);
+});
+
+it('replays an immutable checkpoint immediately before applying a review window to newer facts', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  const api = await load();
+  api.enqueueLearningEvent(event('seed'));
+  await api.flushLearningEvents('course', 'student');
+  api.enqueueLearningEvent(event('lost-ack'));
+  send.mockRejectedValueOnce(new Error('ACK lost'));
+  await expect(api.flushLearningEvents('course', 'student')).rejects.toThrow('ACK lost');
+  const original = JSON.stringify(send.mock.calls[1][0]);
+  api.enqueueLearningEvent(event('newer'));
+  const flight = api.flushLearningEvents('course', 'student', { coalesce: true });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(send).toHaveBeenCalledTimes(3);
+  expect(JSON.stringify(send.mock.calls[2][0])).toBe(original);
+  expect(send.mock.calls[2][1]).toEqual({ replay: true });
+  await vi.advanceTimersByTimeAsync(1500);
+  await flight;
+  expect(send.mock.calls[3][0].events).toEqual([event('newer')]);
   expect(localStorage.length).toBe(0);
 });

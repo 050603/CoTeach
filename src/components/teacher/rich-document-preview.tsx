@@ -1,7 +1,6 @@
 "use client";
 
 import { Plate, usePlateEditor } from "platejs/react";
-import { useEffect } from "react";
 import { BaseEditorKit } from "@/components/editor/editor-base-kit";
 import { EditorStatic } from "@/components/ui/editor-static";
 
@@ -20,10 +19,7 @@ export function RichDocumentPreview({
   const editor = usePlateEditor({
     plugins: BaseEditorKit,
     value: html || EMPTY_DOCUMENT,
-  });
-  useEffect(() => {
-    editor.tf.setValue(html || EMPTY_DOCUMENT);
-  }, [editor, html]);
+  }, [html]);
   return (
     <div
       className={className}

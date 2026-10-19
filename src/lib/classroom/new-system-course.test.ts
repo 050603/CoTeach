@@ -112,7 +112,7 @@ describe("new-system course contract", () => {
     course.content.teacherReview.classroomId = "old-classroom";
     expect(getNewSystemCourseReadiness(course).find((check) => check.id === "teacher-review")?.ok).toBe(false);
   });
-  it("shows an inherited content review for an audio publication without claiming a new teacher audio review", () => {
+  it.each([false, true])("shows an inherited content review for an audio publication (teaching run: %s)", (teachingRun) => {
     const course = readyCourse();
     course.content.qualityReviewRequired = true;
     course.content.teacherReview = { schemaVersion: 1, courseId: course.id, classroomId: "old-classroom", signature: "a".repeat(64),
@@ -122,9 +122,27 @@ describe("new-system course contract", () => {
         schemaVersion: 1, kind: "course-audio-publication", courseId: course.id, teacherId: "teacher", classroomId: "classroom-ai",
         teacherReviewSeal: course.content.teacherReview.seal, seal: "c".repeat(64),
       } as never };
+    if (teachingRun) {
+      course.platformContext = { offeringId: "offering", activityId: "activity", templateId: course.id, templateVersionId: "published-version" };
+      course.id = "teaching-run";
+    }
     expect(getNewSystemCourseReadiness(course).find((check) => check.id === "teacher-review"))
       .toMatchObject({ ok: true, message: "已沿用原内容终审，音频已更新并重新同步页面动作。" });
+    expect(isNewSystemCourseReady(course)).toBe(true);
+    const publication = course.content.teachingRevisionState.audioPublication!;
+    publication.courseId = "another-template";
+    expect(getNewSystemCourseReadiness(course).find((check) => check.id === "teacher-review")?.ok).toBe(false);
+    publication.courseId = course.platformContext?.templateId ?? course.id;
     course.content.teachingRevisionState.audioPublication!.teacherId = "another-teacher";
+    expect(getNewSystemCourseReadiness(course).find((check) => check.id === "teacher-review")?.ok).toBe(false);
+    publication.teacherId = "teacher";
+    publication.classroomId = "another-classroom";
+    expect(getNewSystemCourseReadiness(course).find((check) => check.id === "teacher-review")?.ok).toBe(false);
+    publication.classroomId = "classroom-ai";
+    publication.teacherReviewSeal = "another-review";
+    expect(getNewSystemCourseReadiness(course).find((check) => check.id === "teacher-review")?.ok).toBe(false);
+    publication.teacherReviewSeal = course.content.teacherReview.seal;
+    delete course.content.teacherReview;
     expect(getNewSystemCourseReadiness(course).find((check) => check.id === "teacher-review")?.ok).toBe(false);
   });
   it("keeps a single-lesson production sample out of the publishable state", () => {

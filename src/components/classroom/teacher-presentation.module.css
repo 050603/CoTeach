@@ -1,14 +1,34 @@
 .shell { height: 100%; min-height: 0; display: flex; flex-direction: column; background: #f4f6f8; color: #1f2933; --presentation-font: clamp(20px, 1.35vw, 28px); }
 .heading { display: flex; align-items: center; gap: clamp(12px, 1.5vw, 28px); flex: none; padding: 8px clamp(16px, 2.5vw, 48px); background: #fcfbf8; border-bottom: 1px solid #d8d6d0; }
-.identity { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, auto) minmax(0, 1fr) minmax(160px, 22vw); align-items: center; gap: clamp(10px, 1.25vw, 24px); }
-.identity p { margin: 0; font-size: clamp(13px, .85vw, 17px); font-weight: 600; color: #344a6a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.identity p span { color: #5f6b76; font-weight: 400; }
-.identity h1 { margin: 0; font-size: clamp(20px, 1.35vw, 28px); line-height: 1.2; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.progress { display: flex; align-items: center; gap: 4px; max-width: 420px; }
-.progress i { height: 4px; border-radius: 6px; background: #d8d6d0; flex: 1; }
+.identity { flex: 1; min-width: 0; display: flex; align-items: center; gap: clamp(16px, 1.5vw, 28px); }
+.identity h1 { flex: 0 1 auto; max-width: min(32vw, 520px); min-width: 0; margin: 0; color: #344a6a; font-size: clamp(16px, 1vw, 20px); line-height: 1.4; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stageProgress { position: relative; flex: 1; min-width: 180px; max-width: 420px; height: 44px; }
+.stageName { position: absolute; top: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(14px, .9vw, 18px); font-weight: 600; line-height: 1.5; transition: left 240ms ease, transform 240ms ease; }
+.progress { position: absolute; inset: auto 0 4px; display: flex; align-items: center; gap: 4px; height: 6px; }
+.progress i { height: 4px; border-radius: 6px; background: #d8d6d0; flex: 1; transition: background-color 240ms ease, height 240ms ease; }
 .progress i[data-state="complete"] { background: #2f6f65; }
 .progress i[data-state="current"] { background: #344a6a; height: 6px; }
-.progress span { margin-left: 6px; color: #5f6b76; font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.timing { flex: none; padding-left: clamp(12px, 1.5vw, 24px); border-left: 1px solid #d8d6d0; color: #5f6b76; }
+.timingTrigger { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 6px; border: 0; border-radius: 6px; color: inherit; background: transparent; text-align: left; cursor: pointer; }
+.timingTrigger:hover, .timingTrigger[data-state="open"] { background: #e8edf3; }
+.timingTrigger > svg { flex: none; }
+.timingValues { display: flex; gap: clamp(12px, 1.25vw, 24px); }
+.timingValues > span { display: flex; flex-direction: column; }
+.timingValues > span > span { font-size: 12px; line-height: 1.5; white-space: nowrap; }
+.timingValues strong { color: #344a6a; font-size: clamp(16px, 1vw, 20px); font-weight: 600; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.timing [data-overtime="true"] :is(span, strong), .timingState { color: #8a6422; }
+.timingState { font-size: 12px; line-height: 1.4; white-space: nowrap; }
+.timerPopover { z-index: 100; width: 290px; max-width: calc(100vw - 24px); max-height: var(--radix-popover-content-available-height); overflow: auto; padding: 12px; border: 1px solid #d8d6d0; border-radius: 8px; background: #fcfbf8; color: #1f2933; box-shadow: 0 8px 28px #1f29331a; }
+.timerPopoverHeading { display: flex; align-items: center; justify-content: space-between; }
+.timerPopoverHeading > strong { font-size: 15px; }
+.timerPopover button { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 1px solid #c7cfd8; border-radius: 6px; color: #344a6a; background: transparent; font-size: 14px; cursor: pointer; }
+.timerPopoverHeading button { border: 0; }
+.timerPopover button:hover { background: #e8edf3; }
+.timerPopover button:disabled { opacity: .4; cursor: default; }
+.timerPopover :focus-visible { outline: 2px solid #344a6a; outline-offset: -2px; }
+.timerPopover p { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0; color: #5f6b76; font-size: 13px; }
+.timerPopover p strong { color: #344a6a; font-variant-numeric: tabular-nums; }
+.timerActions { display: grid; grid-template-columns: 1fr 1.3fr; gap: 8px; margin-top: 12px; }
 .status { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
 .status p { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; color: #5f6b76; font-size: 16px; margin: 0; }
 .status em { color: #8a6422; font-style: normal; }
@@ -17,6 +37,7 @@
 .shell :is(button,select,a):focus-visible { outline: 2px solid #344a6a; outline-offset: -2px; }
 .controls button:disabled { opacity: .4; cursor: default; }
 .body { flex: 1; min-height: 0; overflow: auto; padding: clamp(12px, 1.5vw, 32px) clamp(16px, 2.5vw, 64px); }
+.studentWorkBody { padding: 12px 16px; }
 .content { height: 100%; min-height: 0; min-width: 0; }
 .stage { height: 100%; min-height: 0; min-width: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; padding: 0; overflow: auto; }
 /* The operation pages keep their normal document flow. A fixed-height inner
@@ -61,6 +82,7 @@
 .controls .stageActions select { width: min(180px, 16vw); max-width: min(180px, 16vw); }
 .controls .stageControls select { width: min(160px, 14vw); max-width: min(160px, 14vw); }
 .views { display: flex; flex: 0 0 auto; gap: 4px; }
+.views button { min-height: 44px; }
 .views .discussionEntry:not([aria-pressed="true"]) { color: #075985; border-color: #67e8f9; background: #ecfeff; }
 .views .discussionEntry:not([aria-pressed="true"]):hover { background: #cffafe; }
 .views button[aria-pressed="true"] { color: #fff; background: #344a6a; border-color: #344a6a; }
@@ -79,8 +101,9 @@
 .advice { font-size: 20px; }
 .advice :is(p, strong, h3, button) { font-size: inherit; line-height: 1.6; }
 .advice button { min-height: 44px; min-width: 44px; }
-@media (max-width: 900px) { .identity { grid-template-columns: minmax(0, 1fr) minmax(120px, 28vw); } .identity p { display: none; } }
-@media (max-width: 700px) { .heading { flex-wrap: wrap; gap: 8px 12px; padding: 8px 16px; } .identity { flex-basis: 60%; } .status { order: 3; flex-direction: row; gap: 16px; align-items: center; justify-content: space-between; width: 100%; } .status p { margin: 0; } .exit { margin-left: auto; } .controls { gap: 16px; padding: 8px; } .controls button, .controls select { font-size: 14px; padding: 6px 8px; } }
-@media (max-height: 650px) { .heading { padding-top: 6px; padding-bottom: 6px; } .identity h1 { font-size: 20px; } .controls { padding-top: 6px; padding-bottom: 6px; } .body { padding-top: 10px; padding-bottom: 10px; } }
+@media (max-width: 1200px) { .status p { font-size: 13px; gap: 4px; } }
+@media (max-width: 900px) { .heading { flex-wrap: wrap; gap: 8px 12px; padding: 8px 16px; } .identity { flex-basis: calc(100% - 140px); } .identity h1 { max-width: 40%; } .exit { order: 1; margin-left: auto; } .timing { order: 2; padding-left: 0; border-left: 0; } .status { order: 3; margin-left: auto; } }
+@media (max-width: 700px) { .identity { flex-direction: column; align-items: stretch; gap: 4px; } .identity h1 { max-width: none; flex: none; } .stageProgress { flex: none; min-width: 0; width: 100%; height: 36px; } .status { flex-direction: row; flex-wrap: wrap; gap: 4px 16px; align-items: center; justify-content: space-between; width: 100%; margin-left: 0; } .controls { gap: 16px; padding: 8px; } .controls button, .controls select { font-size: 14px; padding: 6px 8px; } }
+@media (max-height: 650px) { .heading { padding-top: 6px; padding-bottom: 6px; } .controls { padding-top: 6px; padding-bottom: 6px; } .body { padding-top: 10px; padding-bottom: 10px; } }
 @media (max-height: 650px), (max-width: 1100px) { .stage[data-details="true"] :global(.classroom-split-aside) { position: static; } }
 @media (prefers-reduced-motion: reduce) { .shell *, .shell *::before, .shell *::after { animation: none !important; transition: none !important; } }

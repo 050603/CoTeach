@@ -7,7 +7,7 @@ export const runtime = "nodejs"; export const dynamic = "force-dynamic";
 export async function GET(request: Request, context: { params: Promise<{ activityId: string }> }) {
   const auth = await authenticateRequest(request, "student"); if ("response" in auth) return auth.response;
   try {
-    const activity = await getStudentActivity(auth.claims, (await context.params).activityId);
+    const activity = await getStudentActivity(auth.claims, (await context.params).activityId, { refresh: new URL(request.url).searchParams.get("refresh") === "1" });
     return Response.json({ activity }, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) { if (error instanceof PlatformError) return jsonError(request, error.code, error.message, error.status); return jsonError(request, "ACTIVITY_UNAVAILABLE", "无法加载活动", 503); }
 }

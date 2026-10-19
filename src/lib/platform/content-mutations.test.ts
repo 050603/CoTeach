@@ -4,11 +4,12 @@ import type { AuthClaims } from "@/lib/auth/session";
 const mocks = vi.hoisted(() => {
   const model = () => ({ findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), aggregate: vi.fn(), count: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() });
   const tx = { $queryRaw: vi.fn(), courseTeacher: model(), courseOffering: model(), chapter: model(), activity: model(), activitySubmission: model(), resource: model(), classroomTemplate: model(), classroomTemplateVersion: model(), classroomInstance: model(), activityProgress: model(), courseInvitation: model(), generationJob: model() };
-  return { tx, transaction: vi.fn(), teacher: vi.fn(), student: vi.fn(), activity: vi.fn(), enrollment: vi.fn(), offerings: vi.fn(), experiments: vi.fn(), assignments: vi.fn() };
+  return { tx, transaction: vi.fn(), teacher: vi.fn(), student: vi.fn(), activity: vi.fn(), enrollment: vi.fn(), offerings: vi.fn(), experiments: vi.fn(), assignments: vi.fn(), events: vi.fn(), ensureAssignment: vi.fn() };
 });
 vi.mock("@/lib/db/client", () => ({ prisma: { activity: { findUnique: mocks.activity }, enrollment: { findUnique: mocks.enrollment }, courseOffering: { findMany: mocks.offerings }, classroomTemplate: mocks.tx.classroomTemplate, generationJob: mocks.tx.generationJob, experimentAssessmentSubmission: { findMany: mocks.experiments }, experimentAssessmentAssignment: { findMany: mocks.assignments } } }));
 vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: mocks.transaction }));
-vi.mock("./learning-events", () => ({ appendValidatedLearningEvents: vi.fn().mockResolvedValue([]) }));
+vi.mock("./learning-events", () => ({ appendValidatedLearningEvents: mocks.events }));
+vi.mock("./experiment-service", () => ({ ensureExperimentAssignment: mocks.ensureAssignment }));
 vi.mock("./access", () => ({ requireTeacherUser: mocks.teacher, requireStudentUser: mocks.student, normalizeUsername: (value: string) => value }));
 
 import { createActivity, createChapter, createClassroomInstance, createTemplateVersion, deleteArchivedPrivateTemplate, getStudentActivity, listPrivateTemplates, listTeacherOfferings, resetOfferingInvitation, restorePrivateTemplate, updateActivity, updateChapter, updateOffering } from "./repository";
@@ -257,6 +258,28 @@ describe("course library lifecycle", () => {
 });
 
 describe("activity access concurrent with completion", () => {
+  it("refreshes state without touching progress or appending another visit, while retaining experiment initialization", async () => {
+    mocks.activity.mockResolvedValue({ id: "activity", type: "CLASSROOM", config: { schemaVersion: 1, experiment: { enabled: true, pretest: [{ id: "q", type: "short-answer", prompt: "想法" }], posttest: [{ id: "after", type: "short-answer", prompt: "收获" }] } }, ...release,
+      chapterId: "chapter", chapter: { id: "chapter", ...release, offering: { id: "offering", status: "OPEN" } },
+      classroomInstances: [{ id: "run", runNo: 2, status: "TEACHING", templateVersion: { snapshot: {} } }] });
+    mocks.enrollment.mockResolvedValue({ id: "enrollment", status: "ACTIVE", activityProgress: [{ status: "COMPLETED", progressData: { answer: "saved" } }] });
+    const result = await getStudentActivity(studentClaims, "activity", { refresh: true });
+    expect(result.instance).toMatchObject({ id: "run", status: "teaching", canWrite: true });
+    expect(result.instances[0].runNo).toBe(2);
+    expect(result.progress).toMatchObject({ status: "completed", progressData: { answer: "saved" } });
+    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(mocks.tx.activityProgress.upsert).not.toHaveBeenCalled();
+    expect(mocks.events).not.toHaveBeenCalled();
+    expect(mocks.ensureAssignment).toHaveBeenCalledWith("run", "enrollment");
+  });
+
+  it("still checks enrollment during a background refresh", async () => {
+    mocks.activity.mockResolvedValue({ id: "activity", ...release, chapter: { offering: { id: "offering", status: "OPEN" } } });
+    mocks.enrollment.mockResolvedValue(null);
+    await expect(getStudentActivity(studentClaims, "activity", { refresh: true })).rejects.toMatchObject({ code: "ENROLLMENT_REQUIRED" });
+    expect(mocks.events).not.toHaveBeenCalled();
+  });
+
   it("preserves the committed completion even when the initial enrollment snapshot was not started", async () => {
     mocks.activity.mockResolvedValue({ id: "activity", type: "ASSIGNMENT", ...release, chapterId: "chapter", chapter: { id: "chapter", ...release, offering: { id: "offering", status: "OPEN" } }, classroomInstances: [] });
     mocks.enrollment.mockResolvedValue({ id: "enrollment", status: "ACTIVE", activityProgress: [{ status: "NOT_STARTED", startedAt: null }] });
@@ -266,6 +289,7 @@ describe("activity access concurrent with completion", () => {
     expect(mocks.tx.activityProgress.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { enrollmentId: "enrollment", activityId: "activity", status: { in: ["NOT_STARTED", "not_started"] } } }));
     expect(result.progress.status).toBe("completed");
     expect(result.progress.progressData).toEqual({ answer: "saved" });
+    expect(mocks.events).toHaveBeenCalledOnce();
   });
 
   it("projects the preparation cover onto student classroom instances", async () => {

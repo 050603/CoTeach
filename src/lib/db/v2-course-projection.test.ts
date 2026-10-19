@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Prisma } from "@prisma/client";
-import type { Course } from "@/lib/session/types";
+import type { Course, LearningSignal } from "@/lib/session/types";
 import { applySessionAction, initialSessionState, normalizeCourse } from "@/lib/session/actions";
 import { createPblTemplateCourse } from "@/lib/platform/pbl-template";
 vi.mock("@/lib/companion/server-store", () => ({ loadCompanionState: vi.fn(async () => ({})), persistCompanionState: vi.fn(async () => undefined) }));
@@ -20,6 +20,35 @@ beforeEach(() => {
   db = delegates as unknown as Prisma.TransactionClient;
 });
 describe("V2 classroom projection writes", () => {
+  it("persists a teacher projection activity with an idempotent classroom record", async () => {
+    const before = normalizeCourse(fixture());
+    const record = { id: "projection-activity", actor: "教师", action: "投屏知识讲授历史页面", detail: "能量守恒", createdAt: "2026-10-19T08:46:03Z" };
+    const after = applySessionAction({ ...initialSessionState(), courses: [before] }, {
+      type: "ADD_ACTIVITY", payload: { courseId: before.id, activity: record },
+    }).courses[0]!;
+    await persistInstanceCourse(db, before, after, teacher);
+    expect(delegates.domainEvent.upsert).toHaveBeenCalledWith({
+      where: { idempotencyKey: "activity:instance:projection-activity" },
+      create: expect.objectContaining({ actorId: teacher.id, classroomInstanceId: before.id, eventType: "CLASSROOM_ACTIVITY", payload: expect.objectContaining({ view: record }) }),
+      update: {},
+    });
+  });
+
+  it("rejects an activity from a teacher removed from the offering before persistence", async () => {
+    const before = fixture();
+    const instance = await db.classroomInstance.findUniqueOrThrow({ where: { id: before.id }, include: {
+      activity: { include: { chapter: { include: { offering: { include: { teachers: true } } } } } },
+    } });
+    delegates.classroomInstance.findUniqueOrThrow.mockResolvedValue({ ...instance, activity: { ...instance.activity, chapter: {
+      ...instance.activity.chapter, offering: { ...instance.activity.chapter.offering, teachers: [] },
+    } } });
+    await expect(persistInstanceCourse(db, before, { ...before, activityLog: [{
+      id: "projection-activity", actor: "教师", action: "投屏", createdAt: "2026-10-19T08:46:03Z",
+    }] }, teacher)).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+    expect(delegates.classroomInstance.update).not.toHaveBeenCalled();
+    expect(delegates.domainEvent.upsert).not.toHaveBeenCalled();
+  });
+
   it("restores the canonical upload URL for a classroom video", () => {
     expect(projectStoredCourseResource({
       id: "video-resource",
@@ -179,5 +208,57 @@ describe("V2 classroom projection writes", () => {
     const before = fixture();
     await persistInstanceCourse(db, before, { ...before, uploads: [{ id: "asset", courseId: "instance", studentId: "a", stageKey: "make", category: "artifact", title: "File", fileName: "forged", fileType: "HTML", size: "wrong", url: "https://foreign.example/file", createdAt: "2026-09-01T00:00:00Z" }] }, { id: "a", role: "student" });
     expect(delegates.classroomSubmission.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ payload: expect.objectContaining({ view: expect.objectContaining({ fileName: "actual.pdf", fileType: "application/pdf", url: "/api/uploads/asset", size: "12" }) }) }) }));
+  });
+
+  it.each(["handled", "resolved"] as const)("keeps private issue derivations when the teacher marks a signal %s", async (status) => {
+    const detectedAt = new Date().toISOString();
+    const signal: LearningSignal = {
+      id: "friction", courseId: "instance", studentId: "a", stageKey: "ai-learning", sceneId: "first",
+      kind: "dwell-overrun", severity: "warning", status: "open", title: "需要关注", summary: "停留较久；反复回顾",
+      normalizedIssueKey: "comprehension-friction:ai-learning:kp:shared", evidenceEventIds: ["heartbeat", "replay"],
+      aiInterventionAttempts: 0, firstDetectedAt: detectedAt, lastDetectedAt: detectedAt,
+    };
+    const components = [
+      { ...signal, evidenceEventIds: ["heartbeat"] },
+      { ...signal, sceneId: "second", kind: "repeated-playback", severity: "notice", evidenceEventIds: ["replay"] },
+    ];
+    const unchanged = { ...signal, id: "unrelated", studentId: "b" };
+    const before = fixture();
+    before.learningSignals = [signal, unchanged];
+    const after = status === "resolved" ? applySessionAction(
+      { ...initialSessionState(), hydrated: true, courses: [before] },
+      { type: "RESOLVE_INTERVENTION_SIGNALS", payload: { courseId: before.id, signalIds: [signal.id] } },
+    ).courses[0]! : { ...before, learningSignals: [{ ...signal, status, handledAt: "2026-09-01T00:02:00Z" }, unchanged] };
+    delegates.learningSignal.findUnique.mockResolvedValue({ payload: { view: signal, components, staleMetadata: true } });
+
+    await persistInstanceCourse(db, before, after, teacher);
+
+    expect(delegates.learningSignal.findUnique).toHaveBeenCalledExactlyOnceWith({ where: { id: "p-a:friction" }, select: { payload: true } });
+    expect(delegates.learningSignal.upsert).toHaveBeenCalledTimes(1);
+    const write = delegates.learningSignal.upsert.mock.calls[0][0];
+    expect(write.where).toEqual({ id: "p-a:friction" });
+    expect(write.update.status).toBe(status);
+    expect(write.update.payload.components).toEqual(components);
+    expect(write.update.payload.view).toEqual(after.learningSignals!.find(item => item.id === signal.id));
+    expect(write.update.payload.view.status).toBe(status);
+    expect(write.update.payload.view).not.toHaveProperty("components");
+    expect(write.update.payload).not.toHaveProperty("staleMetadata");
+    expect(write.update.payload.provenance).toEqual({ actorId: "teacher-2", actorRole: "teacher" });
+  });
+
+  it("keeps signal writes scoped to participants and accepts legacy payloads without private derivations", async () => {
+    const before = fixture();
+    const signal = {
+      id: "help", courseId: "instance", studentId: "a", stageKey: "ai-learning", kind: "student-help-request",
+      severity: "warning", status: "open", title: "请求帮助", summary: "问题", normalizedIssueKey: "help-request",
+      evidenceEventIds: [], aiInterventionAttempts: 0, firstDetectedAt: "2026-09-01T00:00:00Z", lastDetectedAt: "2026-09-01T00:00:00Z",
+    } as LearningSignal;
+    delegates.learningSignal.findUnique.mockResolvedValue({ payload: { view: signal } });
+    await persistInstanceCourse(db, before, { ...before, learningSignals: [signal] }, teacher);
+    expect(delegates.learningSignal.upsert.mock.calls[0][0].update.payload).not.toHaveProperty("components");
+    delegates.learningSignal.findUnique.mockClear(); delegates.learningSignal.upsert.mockClear();
+    await expect(persistInstanceCourse(db, before, { ...before, learningSignals: [{ ...signal, studentId: "foreign" }] }, teacher)).rejects.toThrow("SIGNAL_PARTICIPATION_REQUIRED");
+    expect(delegates.learningSignal.findUnique).not.toHaveBeenCalled();
+    expect(delegates.learningSignal.upsert).not.toHaveBeenCalled();
   });
 });

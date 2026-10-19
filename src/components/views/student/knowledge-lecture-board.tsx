@@ -24,6 +24,7 @@ import { enqueueLearningEvent, flushLearningEvents } from "@/lib/browser/learnin
 import { browserRandomUUID } from "@/lib/browser/random-uuid";
 import { cn } from "@/lib/utils";
 import { dispatchPlaybackModalBlock } from "@openmaic/lib/playback/activity-events";
+import { ensureVoicesLoaded, resolveBrowserVoice } from "@openmaic/lib/audio/browser-tts-preview";
 import styles from "./knowledge-lecture-board.module.css";
 
 /** Keep the same receipt across a lost response or a page reload. */
@@ -64,7 +65,7 @@ type TutorAudioSettings = {
   ttsSpeed?: number;
 };
 
-type AudioQueueItem = { id: string; text: string; audioUrl?: string; allowSynthesis: boolean };
+type AudioQueueItem = { id: string; text: string; audioUrl?: string };
 
 function normalizedBoardText(value: string): string {
   return value.replace(/[\s，。；：、,.!?！？;:]/g, "").toLowerCase();
@@ -176,7 +177,7 @@ export function KnowledgeLectureBoard({
     };
   }, [replayLearningEvents]);
   const [audioState, setAudioState] = useState<"idle" | "loading" | "playing" | "paused">("idle");
-  const audioSettingsRef = useRef<Promise<TutorAudioSettings | undefined> | undefined>(undefined);
+  const audioSettingsRef = useRef<Promise<TutorAudioSettings> | undefined>(undefined);
   const activeSynthesisAbortRef = useRef<AbortController | undefined>(undefined);
   const audioRef = useRef<HTMLAudioElement | undefined>(undefined);
   const returnFocusRef = useRef<HTMLElement | null>(null);
@@ -313,25 +314,30 @@ export function KnowledgeLectureBoard({
     });
   }
 
-  async function speakInBrowser(text: string, generation: number, speed = 1): Promise<void> {
-    if (!("speechSynthesis" in window)) throw new Error("当前设备不支持语音播放");
-    await new Promise<void>((resolve) => {
+  async function speakInBrowser(text: string, generation: number, settings: TutorAudioSettings): Promise<void> {
+    if (!window.speechSynthesis) throw new Error("当前设备不支持语音播放");
+    const voices = await ensureVoicesLoaded();
+    if (generation !== playbackGenerationRef.current) return;
+    await new Promise<void>((resolve, reject) => {
       const utterance = new SpeechSynthesisUtterance(text);
       let settled = false;
-      const finish = () => {
+      const finish = (error?: Error) => {
         if (settled) return;
         settled = true;
         activePlaybackResolveRef.current = undefined;
-        resolve();
+        if (error) reject(error);
+        else resolve();
       };
-      activePlaybackResolveRef.current = finish;
-      utterance.lang = "zh-CN";
-      utterance.rate = speed;
+      activePlaybackResolveRef.current = () => finish();
+      const { voice, lang } = resolveBrowserVoice(voices, settings.ttsVoice ?? "", text);
+      if (voice) utterance.voice = voice;
+      utterance.lang = lang;
+      utterance.rate = settings.ttsSpeed ?? 1;
       utterance.onstart = () => {
         if (generation === playbackGenerationRef.current) setAudioState("playing");
       };
-      utterance.onend = finish;
-      utterance.onerror = finish;
+      utterance.onend = () => finish();
+      utterance.onerror = () => finish(new Error("浏览器语音播放失败"));
       window.speechSynthesis.speak(utterance);
     });
   }
@@ -340,6 +346,7 @@ export function KnowledgeLectureBoard({
     const clean = item.text.trim();
     if (!clean || generation !== playbackGenerationRef.current) return;
     setAudioState("loading");
+    setError(undefined);
     try {
       if (item.audioUrl) {
         try {
@@ -348,16 +355,24 @@ export function KnowledgeLectureBoard({
         } catch {
           if (generation !== playbackGenerationRef.current) return;
           audioRef.current = undefined;
-          // Prepared narration stays local when its stored audio is unavailable.
+          // Recover missing/broken prepared audio with the configured TTS.
         }
       }
-      const audioSettings = item.allowSynthesis
-        ? await (audioSettingsRef.current ??= fetch("/api/knowledge-lecture/settings")
-          .then(async (response) => response.ok ? (await response.json()).settings as TutorAudioSettings : undefined)
-          .catch(() => undefined))
-        : undefined;
+      const audioSettings = await (audioSettingsRef.current ??= fetch("/api/knowledge-lecture/settings?purpose=audio")
+        .then(async (response) => {
+          const payload = await response.json();
+          if (!response.ok || !payload.settings?.ttsProviderId) throw new Error(payload.error || "助教语音配置读取失败");
+          return payload.settings as TutorAudioSettings;
+        }).catch((cause: unknown) => {
+          audioSettingsRef.current = undefined;
+          throw cause;
+        }));
       if (generation !== playbackGenerationRef.current) return;
-      if (item.allowSynthesis && audioSettings?.ttsProviderId && audioSettings.ttsProviderId !== "browser-native-tts" && audioSettings.ttsVoice) {
+      if (audioSettings.ttsProviderId === "browser-native-tts") {
+        await speakInBrowser(clean, generation, audioSettings);
+        return;
+      }
+      if (audioSettings.ttsProviderId && audioSettings.ttsVoice) {
         const controller = new AbortController();
         activeSynthesisAbortRef.current = controller;
         const response = await fetch("/api/openmaic/generate/tts", {
@@ -378,12 +393,12 @@ export function KnowledgeLectureBoard({
         if (activeSynthesisAbortRef.current === controller) activeSynthesisAbortRef.current = undefined;
         const base64 = payload?.base64 ?? payload?.data?.base64;
         const format = payload?.format ?? payload?.data?.format ?? "mp3";
-        if (!response.ok || !base64) throw new Error("语音生成失败");
+        if (!response.ok || !base64) throw new Error("助教语音生成失败");
         if (generation !== playbackGenerationRef.current) return;
         await playAudioUrl(`data:audio/${format};base64,${base64}`, generation);
         return;
       }
-      await speakInBrowser(clean, generation, audioSettings?.ttsSpeed);
+      throw new Error("助教语音配置不完整，请联系教师检查语音设置");
     } catch (cause) {
       if (generation !== playbackGenerationRef.current) return;
       setAudioState("idle");
@@ -439,7 +454,7 @@ export function KnowledgeLectureBoard({
   useEffect(() => {
     if (!question || !coreNarration) return;
     enqueueAudio({ id: `core:${question.questionId}`, text: coreNarration,
-      audioUrl: explanation?.audioUrl, allowSynthesis: !sharedExplanation });
+      audioUrl: explanation?.audioUrl });
     // Historical follow-ups remain readable; only sendMessage queues a new reply.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [question?.questionId, coreNarration, explanation?.audioUrl, sharedExplanation]);
@@ -468,7 +483,7 @@ export function KnowledgeLectureBoard({
         setMessage("");
         const reply = payload.thread.messages.findLast((item) => item.role === "assistant");
         if (reply && !existingMessageIds.has(reply.id)) {
-          enqueueAudio({ id: `message:${reply.id}`, text: reply.content, allowSynthesis: true });
+          enqueueAudio({ id: `message:${reply.id}`, text: reply.content });
         }
       }
     } catch (cause) {
@@ -492,14 +507,14 @@ export function KnowledgeLectureBoard({
       setAudioState("playing");
     } else {
       enqueueAudio({ id: `manual:${question.questionId}:${audioSequenceRef.current++}`, text: coreNarration,
-        audioUrl: explanation?.audioUrl, allowSynthesis: !sharedExplanation });
+        audioUrl: explanation?.audioUrl });
     }
   }
 
   function replayCoreExplanation() {
     stopAudioQueue();
     enqueueAudio({ id: `replay:${question.questionId}:${audioSequenceRef.current++}`, text: coreNarration,
-      audioUrl: explanation?.audioUrl, allowSynthesis: !sharedExplanation });
+      audioUrl: explanation?.audioUrl });
   }
 
   function selectQuestion(index: number) {

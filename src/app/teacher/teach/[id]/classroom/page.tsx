@@ -49,6 +49,7 @@ import {
 import { copyTextToClipboard } from "@/lib/browser/copy-text";
 import { normalizeInviteCode } from "@/lib/session/invite-code";
 import type { TeacherStageFocus } from "@/lib/classroom/teacher-dashboard-metrics";
+import { defaultTeacherPresentationView, type TeacherPresentationView } from "@/lib/classroom/presentation";
 import {
   ClassroomToolPopover,
   DEFAULT_CLASSROOM_DATA_SIDEBAR_COLLAPSED,
@@ -63,7 +64,7 @@ export default function TeachClassroomPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const session = useSession();
-  const { user, endTeaching, updateCourse, setUiState, initializeClassroomTiming, flushSaves, retrySave, saveState } = session;
+  const { user, endTeaching, updateCourse, setUiState, initializeClassroomTiming, flushSaves, retrySave, saveState, saveError } = session;
   const course = useCourse(params?.id);
   useRealtimeSync(params?.id);
   const presence = useCoursePresence({
@@ -81,7 +82,16 @@ export default function TeachClassroomPage() {
   const [dataSidebarCollapsed, setDataSidebarCollapsed] = useState(DEFAULT_CLASSROOM_DATA_SIDEBAR_COLLAPSED);
   const [dashboardFocus, setDashboardFocus] = useState<TeacherStageFocus>();
   const presentation = useTeacherPresentation();
-  const [presentationView, setPresentationView] = useState<"teaching" | "analytics">("teaching");
+  const presentationStage = course?.stages[course.currentStageIndex];
+  const presentationStageScope = `${course?.id}:${course?.currentStageIndex}:${presentationStage?.key}`;
+  const [appliedPresentationStage, setAppliedPresentationStage] = useState(presentationStageScope);
+  const [presentationView, setPresentationView] = useState<TeacherPresentationView>(() => defaultTeacherPresentationView(presentationStage));
+  if (appliedPresentationStage !== presentationStageScope) {
+    setAppliedPresentationStage(presentationStageScope);
+    setPresentationView(defaultTeacherPresentationView(presentationStage));
+  } else if (presentationView === "student-work" && presentationStage?.view !== "ai-collaboration") {
+    setPresentationView(defaultTeacherPresentationView(presentationStage));
+  }
   const [presentationDetails, setPresentationDetails] = useState(false);
   const [presentationDiscussion, setPresentationDiscussion] = useState(false);
   const [stageActionsTarget, setStageActionsTarget] = useState<HTMLDivElement | null>(null);
@@ -169,7 +179,7 @@ export default function TeachClassroomPage() {
     setPresentationDetails(false);
     setPresentationDiscussion(false);
     setPresentationTool(null);
-    setPresentationView("teaching");
+    setPresentationView(defaultTeacherPresentationView(presentationStage));
     void presentation.enter();
   }
 
@@ -331,7 +341,7 @@ export default function TeachClassroomPage() {
       }
     >
       <div className={presentation.active ? cn("teacher-presentation", presentationStyles.shell) : undefined}>
-      {presentation.active ? <TeacherPresentationHeader course={course} degraded={presence.degraded} onlineCount={onlineCount} onExit={() => void presentation.exit()} saveStatus={<SaveStatus lastSavedAt={session.lastSavedAt} onRetry={() => void session.retrySave()} state={session.saveState} />} /> : null}
+      {presentation.active ? <TeacherPresentationHeader course={course} degraded={presence.degraded} onlineCount={onlineCount} onExit={() => void presentation.exit()} timing={timingSnapshot} onTogglePause={toggleClassroomTimer} onResetTimer={resetActiveStageTimer} saveStatus={<SaveStatus lastSavedAt={session.lastSavedAt} onRetry={() => void session.retrySave()} state={session.saveState} />} /> : null}
       {/* 移动端工具栏：小屏幕上显示精简版 */}
       <div className={cn("mb-3 flex flex-wrap items-center gap-2 md:hidden", presentation.active && "!hidden")}>
         <label className="order-first w-full"><span className="sr-only">当前教学阶段</span><select aria-label="当前教学阶段" className="h-9 w-full truncate rounded-[var(--radius-sm)] border border-blue-200 bg-blue-50/70 px-2 text-xs font-bold text-blue-800 outline-none focus-visible:ring-2 focus-visible:ring-blue-500" onChange={(event) => requestStage(Number(event.target.value))} value={course.currentStageIndex}>{course.stages.map((stage, index) => <option key={stage.key} value={index}>{index + 1}. {stage.label}</option>)}</select></label>
@@ -365,7 +375,7 @@ export default function TeachClassroomPage() {
       </div>
 
       {/* 主显示区；班级概览按需展开。 */}
-      <div className={cn(presentation.active ? presentationStyles.body : "grid gap-3 pb-8", showDataSidebar && "xl:pr-[21.25rem]")}>
+      <div className={cn(presentation.active ? presentationStyles.body : "grid gap-3 pb-8", presentation.active && presentationView === "student-work" && !presentationDetails && presentationStyles.studentWorkBody, showDataSidebar && "xl:pr-[21.25rem]")}>
         {/* 中间：阶段控制 + 横幅 + 阶段视图 */}
         <div className={presentation.active ? presentationStyles.content : "min-w-0 space-y-3"}>
           {showDataSidebar && course.uiState?.aiAnalysisPending ? (
@@ -410,7 +420,8 @@ export default function TeachClassroomPage() {
                 focus={dashboardFocus}
                 showcaseController={showcaseController}
                 view={currentStage.view}
-                presentation={!presentation.active || presentationDetails ? "workspace" : presentationView}
+                presentation={!presentation.active || presentationDetails ? "workspace" : presentationView === "student-work" ? "teaching" : presentationView}
+                showStudentWork={presentation.active && !presentationDetails && presentationView === "student-work"}
                 immersive={presentation.active}
                 projectTimerControls={{ onTogglePause: toggleClassroomTimer, onAdjust: adjustActiveStage, onReset: resetActiveStageTimer }}
               />
@@ -488,13 +499,17 @@ export default function TeachClassroomPage() {
         </DialogContent>
       </Dialog>
 
-      {targetStageIndex !== null ? <StageGateDialog course={course} onConfirm={confirmStage} onOpenChange={(open) => { if (!open) setTargetStageIndex(null); }} open targetIndex={targetStageIndex} /> : null}
+      {targetStageIndex !== null ? <StageGateDialog course={course} onConfirm={confirmStage} onOpenChange={(open) => { if (!open) setTargetStageIndex(null); }} open targetIndex={targetStageIndex} presentation={presentation.active} /> : null}
 
       <AlertDialog onOpenChange={setEndDialogOpen} open={endDialogOpen}>
         <AlertDialogContent>
           <AlertDialogTitle>结束本次课堂？</AlertDialogTitle>
           <AlertDialogDescription>课堂结束后学生将进入只读回看。结束前请确认授课资源和项目实践产物已经保存；保存成功后将进入课堂学习记录。</AlertDialogDescription>
-          {endError ? <p role="alert" className="text-sm text-red-700">{endError}</p> : null}
+          {endError ? <div role="alert" className="space-y-2 text-sm text-red-700">
+            <p>{endError}</p>
+            {saveError ? <p>{saveError}</p> : null}
+            <p>可再次点击“结束课堂”重试，保存成功后才会结束。</p>
+          </div> : null}
           <AlertDialogFooter>
             <AlertDialogCancel>继续授课</AlertDialogCancel>
             <Button disabled={ending} onClick={() => void endClass()}>{ending ? "正在结束…" : "结束课堂"}</Button>

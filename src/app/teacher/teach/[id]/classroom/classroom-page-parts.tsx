@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import { Clock3, Pause, Play, RotateCcw, X } from "lucide-react";
 import { ProgressBar } from "@/components/ui";
 import type { ClassroomTimingSnapshot } from "@/lib/classroom/timing";
+import { formatClock } from "@/lib/classroom/format-clock";
 import type { Course } from "@/lib/session/types";
 import { userFacingStageLabel } from "@/lib/user-facing-labels";
 import { cn } from "@/lib/utils";
@@ -120,15 +121,7 @@ export function ClassroomToolPopover({
   );
 }
 
-export function formatClock(totalSeconds: number): string {
-  const safeSeconds = Math.max(0, Math.round(totalSeconds));
-  const hours = Math.floor(safeSeconds / 3_600);
-  const minutes = Math.floor(safeSeconds % 3_600 / 60);
-  const seconds = safeSeconds % 60;
-  return hours > 0
-    ? `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`
-    : `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
-}
+export { formatClock };
 
 function formatMinutes(totalSeconds: number): string {
   if (totalSeconds < 60) return `${Math.max(0, Math.round(totalSeconds))} 秒`;

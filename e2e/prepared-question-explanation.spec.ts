@@ -63,7 +63,7 @@ async function audioSnapshot(page: Page): Promise<AudioSnapshot[]> {
   return page.evaluate(() => (window as typeof window & { __preparedAudio: () => AudioSnapshot[] }).__preparedAudio());
 }
 
-async function mountPreparedLecture(page: Page) {
+async function mountPreparedLecture(page: Page, audioMode: 'stored' | 'missing' | 'broken' = 'stored') {
   const pageErrors: string[] = [];
   const unexpected: string[] = [];
   const tutorPosts: Array<Record<string, unknown>> = [];
@@ -101,6 +101,9 @@ async function mountPreparedLecture(page: Page) {
     .setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
   await page.context().addCookies([{ name: 'openpbl_student', value: token, url: baseURL }]);
   await page.addInitScript(() => {
+    let browserSpeechCalls = 0;
+    window.speechSynthesis.speak = () => { browserSpeechCalls += 1; };
+    (window as typeof window & { __preparedBrowserSpeechCalls: () => number }).__preparedBrowserSpeechCalls = () => browserSpeechCalls;
     const NativeAudio = window.Audio;
     const observed: Array<{ audio: HTMLAudioElement; pauseCalls: number; playCalls: number }> = [];
     const InstrumentedAudio = function (src?: string) {
@@ -138,6 +141,7 @@ async function mountPreparedLecture(page: Page) {
     }
     if (method === 'GET' && pathname.startsWith('/api/openmaic/interactive-runtime/')) return route.continue();
     if (method === 'GET' && pathname.startsWith(`/api/openmaic/classroom-media/${classroomId}/`)) {
+      if (audioMode === 'broken') return route.fulfill({ status: 404, body: 'missing audio' });
       return route.fulfill({ contentType: 'audio/wav', body: wav });
     }
     if (pathname === '/api/auth/me') return json({ user: { id: studentId, role: 'student', displayName: '讲解验收学生' } });
@@ -158,7 +162,7 @@ async function mountPreparedLecture(page: Page) {
     if (pathname === '/api/openmaic/progress') return json({ data: { progress: {} } });
     if (pathname === '/api/knowledge-lecture/settings') {
       settingsReads.push(pathname);
-      return json({ settings: { ttsProviderId: 'fixture-tts', ttsVoice: 'fixture-voice' } });
+      return json({ settings: { ttsProviderId: 'fixture-tts', ttsModelId: 'fixture-model', ttsVoice: 'fixture-voice', ttsSpeed: 1.1 } });
     }
     if (pathname === '/api/knowledge-lecture' && method === 'POST') {
       const body = request.postDataJSON() as Record<string, unknown>;
@@ -167,7 +171,7 @@ async function mountPreparedLecture(page: Page) {
       if (body.action === 'tutor-explain') {
         const explanation: KnowledgeLectureExplanation = { id: `prepared-${questionId}`, questionFingerprint: `fingerprint-${questionId}`,
           text: questionId === 'blank' ? fillText : sharedText, boardNotes: [], source: 'prepared', audioDurationSec: 60,
-          audioUrl: `/api/openmaic/classroom-media/${classroomId}/audio/prepared-${questionId}.wav` };
+          ...(audioMode === 'missing' ? {} : { audioUrl: `/api/openmaic/classroom-media/${classroomId}/audio/prepared-${questionId}.wav` }) };
         return json({ explanation });
       }
       if (body.action === 'tutor-message') {
@@ -197,6 +201,28 @@ async function mountPreparedLecture(page: Page) {
   await page.goto(`${baseURL}/student/classroom/${courseId}`);
   await expect(page.getByRole('button', { name: '助教讲解', exact: true }).first()).toBeVisible();
   return { pageErrors, unexpected, tutorPosts, synthesisPosts, settingsReads };
+}
+
+for (const audioMode of ['missing', 'broken'] as const) {
+  test(`uses configured TTS when shared question audio is ${audioMode}`, async ({ page }) => {
+    const fixture = await mountPreparedLecture(page, audioMode);
+    await page.getByRole('button', { name: '助教讲解', exact: true }).first().click();
+    const dialog = page.getByRole('dialog', { name: '助教题目讲解', exact: true });
+    await expect(dialog.getByLabel('统一题目讲解', { exact: true })).toHaveText(sharedText);
+    await expect.poll(() => fixture.synthesisPosts.length).toBe(1);
+    expect(fixture.synthesisPosts[0]).toMatchObject({ text: sharedText,
+      ttsProviderId: 'fixture-tts', ttsModelId: 'fixture-model', ttsVoice: 'fixture-voice', ttsSpeed: 1.1,
+      ttsScenario: 'realtime-interaction' });
+    await expect.poll(async () => (await audioSnapshot(page)).at(-1)?.paused).toBe(false);
+    await dialog.getByRole('button', { name: '再听一遍', exact: true }).click();
+    await expect.poll(() => fixture.synthesisPosts.length).toBe(2);
+    expect(fixture.settingsReads).toHaveLength(1);
+    expect(fixture.tutorPosts).toHaveLength(1);
+    expect(await page.evaluate(() => (window as typeof window & { __preparedBrowserSpeechCalls: () => number }).__preparedBrowserSpeechCalls())).toBe(0);
+    await dialog.getByRole('button', { name: '关闭讲解', exact: true }).click();
+    expect(fixture.pageErrors).toEqual([]);
+    expect(fixture.unexpected).toEqual([]);
+  });
 }
 
 async function reachable(control: Locator) {

@@ -399,8 +399,14 @@ export async function persistInstanceCourse(db: Prisma.TransactionClient, before
   }
   for (const row of changed("learningSignals") as NonNullable<Course["learningSignals"]>) {
     const p = participationFor(row.studentId); if (!p) throw new Error("SIGNAL_PARTICIPATION_REQUIRED");
-    const data = { userId: row.studentId, offeringId, enrollmentId: p.enrollmentId, participationId: p.id, type: row.kind, severity: row.severity, status: row.status, payload: meta("learningSignals", row) };
-    await db.learningSignal.upsert({ where: { id: `${p.id}:${row.id}` }, create: { id: `${p.id}:${row.id}`, ...data }, update: data });
+    const id = `${p.id}:${row.id}`;
+    const previous = await db.learningSignal.findUnique({ where: { id }, select: { payload: true } });
+    const components = object(previous?.payload).components;
+    // Teacher status changes replace the public view, retaining only the
+    // private derivations needed to expire individual scene contributions.
+    const payload = json({ ...object(meta("learningSignals", row)), ...(Array.isArray(components) ? { components } : {}) });
+    const data = { userId: row.studentId, offeringId, enrollmentId: p.enrollmentId, participationId: p.id, type: row.kind, severity: row.severity, status: row.status, payload };
+    await db.learningSignal.upsert({ where: { id }, create: { id, ...data }, update: data });
   }
   for (const row of changed("teacherAgentDirectives") as NonNullable<Course["teacherAgentDirectives"]>) {
     if (row.targetStudentIds.some(id => !participationFor(id))) throw new Error("DIRECTIVE_STUDENT_SCOPE_MISMATCH");

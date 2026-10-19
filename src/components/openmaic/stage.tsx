@@ -40,6 +40,7 @@ export function Stage({
   onPlaybackStateChange,
   interactionState,
   allowSceneDirectory = false,
+  onCourseReviewStart,
   sidebarCollapsed,
   onSidebarCollapsedChange,
   editorCourseId,
@@ -58,8 +59,9 @@ export function Stage({
    * see the teacher's manipulations replayed on their device.
    */
   interactionState?: Record<string, unknown> | null;
-  /** Teacher preview may browse the full scene directory and jump to a scene. */
+  /** Teacher preview and students reviewing a course may browse its directory. */
   allowSceneDirectory?: boolean;
+  onCourseReviewStart?: () => void;
   /** Controlled page-thumbnail rail state for embedded preview surfaces. */
   sidebarCollapsed?: boolean;
   onSidebarCollapsedChange?: (collapsed: boolean) => void;
@@ -189,6 +191,7 @@ export function Stage({
               onPlaybackStateChange={onPlaybackStateChange}
               interactionState={interactionState}
               allowSceneDirectory={allowSceneDirectory}
+              onCourseReviewStart={onCourseReviewStart}
               sidebarCollapsed={sidebarCollapsed}
               onSidebarCollapsedChange={onSidebarCollapsedChange}
             />

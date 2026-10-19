@@ -145,9 +145,9 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
               </ul>
               <Link
                 className="mt-4 inline-flex h-10 items-center rounded-[7px] bg-amber-900 px-4 text-sm font-bold text-white hover:bg-amber-800"
-                href={`/teacher/prepare/${templateId}/verify`}
+                href={`/teacher/prepare/${encodeURIComponent(templateId)}/preview${readinessBlockers.some((check) => check.id === "teacher-review") ? "?view=checks" : ""}`}
               >
-                返回备课生成
+                返回发布中心
               </Link>
             </Card>
           ) : null}

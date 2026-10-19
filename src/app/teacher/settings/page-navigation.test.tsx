@@ -60,7 +60,7 @@ describe("TeacherSettingsPage navigation", () => {
 
     expect(await screen.findByRole("heading", { name: "配置概览" })).toBeInTheDocument();
     expect(screen.getByText("直接查看当前服务商、模型和默认策略")).toBeInTheDocument();
-    expect(await screen.findByText("系统默认模型 · 浏览器默认语音")).toBeInTheDocument();
+    expect(await screen.findByText("系统默认模型 · 跟随系统语音配置")).toBeInTheDocument();
     expect(screen.getByText("使用每门课程锁定的生成模型")).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "课程设计与质量" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "语音与智能体" })).toBeInTheDocument();

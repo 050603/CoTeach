@@ -6,6 +6,67 @@ import { ExperimentQuestionCard, ExperimentQuestionList } from "./experiment-que
 afterEach(cleanup);
 
 describe("experiment question presentation", () => {
+  it("uses the same ordered score columns for the shared guide and each compact rating", () => {
+    const scale = { min: 1, max: 5, minLabel: "非常不同意", maxLabel: "非常同意" };
+    const group = { id: "ratings", title: "学习体验" };
+    render(<ExperimentQuestionList compact answers={{}} inputNamePrefix="rating" onAnswerChange={vi.fn()} questions={[
+      { id: "r1", type: "scale", prompt: "我能完成任务", scale, group },
+      { id: "r2", type: "scale", prompt: "我能解决问题", scale, group },
+    ]} />);
+    const guide = screen.getByRole("list", { name: "分值含义" });
+    expect(within(guide).getAllByRole("listitem").map((item) => item.getAttribute("aria-label"))).toEqual(["1 分 · 非常不同意", "2 分", "3 分", "4 分", "5 分 · 非常同意"]);
+    for (const row of screen.getAllByRole("group")) {
+      expect(row).toHaveAccessibleDescription(expect.stringContaining("非常不同意"));
+      expect(within(row).getAllByRole("radio").map((input) => input.getAttribute("aria-label"))).toEqual(["1 分", "2 分", "3 分", "4 分", "5 分"]);
+    }
+  });
+
+  it("supports compact keyboard scoring and clearing optional answers without changing a locked answer", () => {
+    const question = { id: "rating", type: "scale" as const, prompt: "我能完成任务", optional: true, scale: { min: 1, max: 5 } };
+    const onAnswerChange = vi.fn();
+    const { rerender } = render(<ExperimentQuestionCard compact index={0} inputName="rating" question={question} answer="3" onAnswerChange={onAnswerChange} />);
+    const fieldset = screen.getByRole("group");
+    fireEvent.keyDown(fieldset, { key: "5" });
+    expect(onAnswerChange).toHaveBeenLastCalledWith("5");
+    fireEvent.keyDown(fieldset, { key: "0" });
+    expect(onAnswerChange).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "清除作答并跳过" }));
+    expect(onAnswerChange).toHaveBeenLastCalledWith("");
+    rerender(<ExperimentQuestionCard compact readOnly index={0} inputName="rating" question={question} answer="3" onAnswerChange={onAnswerChange} />);
+    fireEvent.keyDown(fieldset, { key: "4" });
+    expect(onAnswerChange).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("radio", { name: "3 分" })).toBeChecked();
+  });
+
+  it.each(["K01　", "CoI14　", "CY02：", "S06 "])("hides the legacy %s code while keeping the question number and answer identity", (prefix) => {
+    const onAnswerChange = vi.fn();
+    render(<ExperimentQuestionList answers={{}} inputNamePrefix="posttest" onAnswerChange={onAnswerChange} questions={[
+      { id: "copied-id", type: "single-choice", prompt: `${prefix}请选择最符合的描述。`, options: ["第一项", "第二项"] },
+    ]} />);
+    expect(screen.getByRole("group")).toHaveAccessibleName("第 1 题，必答： 请选择最符合的描述。");
+    expect(screen.queryByText(new RegExp(`^${prefix}`))).not.toBeInTheDocument();
+    expect(screen.getByText("01")).toBeVisible();
+    fireEvent.click(screen.getByRole("radio", { name: "第一项" }));
+    expect(onAnswerChange).toHaveBeenCalledWith("copied-id", "第一项");
+  });
+
+  it("hides the old C-SUS publication paragraph and keeps response guidance", () => {
+    const group = { id: "copied-sus", title: "系统使用体验问卷（C-SUS）", instruction: "请根据实际使用感受作答。\n\n1＝非常不同意；5＝非常同意。\n\n量表：Chinese System Usability Scale（C-SUS），10题。来源：Wang et al. DOI: 10.1080/10447318.2019.1700644。" };
+    render(<ExperimentQuestionList answers={{}} inputNamePrefix="posttest" onAnswerChange={vi.fn()} questions={[
+      { id: "copied-sus-1", type: "scale", prompt: "S01　我愿意经常使用这个系统。", scale: { min: 1, max: 5 }, group },
+    ]} />);
+    expect(screen.getByText("请根据实际使用感受作答。")).toBeVisible();
+    expect(screen.getByRole("group")).toHaveAccessibleDescription(expect.stringContaining("1＝非常不同意；5＝非常同意"));
+    expect(screen.queryByText(/Chinese System|来源：|DOI/)).not.toBeInTheDocument();
+    expect(screen.queryByText("量表题")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("radio")).toHaveLength(5);
+  });
+
+  it("preserves numbers and codes that belong to the question content", () => {
+    render(<ExperimentQuestionCard index={0} inputName="content" onAnswerChange={vi.fn()} question={{ id: "content", type: "short-answer", prompt: "比较 K01 和 K02 的记录，说明 3 个差异。" }} />);
+    expect(screen.getByRole("textbox")).toHaveAccessibleName("比较 K01 和 K02 的记录，说明 3 个差异。");
+  });
+
   it("keeps paragraph breaks and line breaks in long prompts and options", () => {
     const onAnswerChange = vi.fn();
     const question = { id: "choice", type: "single-choice" as const, prompt: "阅读下面的情境：\r\n你和同伴需要完成调查。\n\n你会先做什么？", options: ["先观察\n再记录", "直接提出结论"] };

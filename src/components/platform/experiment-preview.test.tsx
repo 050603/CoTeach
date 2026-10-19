@@ -35,7 +35,7 @@ describe("teacher experiment preview", () => {
     fireEvent.click(screen.getByRole("tab", { name: "后测" }));
     expect(screen.getByRole("group", { name: /情境 A 问题/ })).toBeInTheDocument();
     expect(screen.getByRole("group", { name: /课后信心/ })).toBeInTheDocument();
-    expect(screen.getByText("量表题 · 学习信心")).toBeInTheDocument();
+    expect(screen.queryByText("量表题 · 学习信心")).not.toBeInTheDocument();
     expect(screen.getByText(/1 分 · 低/)).toBeInTheDocument();
     expect(screen.getByText(/5 分 · 高/)).toBeInTheDocument();
     expect(screen.queryByText("仅供教师查看的参考答案")).toBeNull();

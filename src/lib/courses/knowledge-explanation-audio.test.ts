@@ -23,7 +23,8 @@ vi.mock('@openmaic/lib/server/provider-config', () => ({
 }));
 vi.mock('@openmaic/lib/audio/tts-providers', () => ({ generateTTS: mocks.generate }));
 import { cachedTtsResult } from '@openmaic/lib/server/tts-result-cache';
-import { prepareExplanationAudio, readableExplanationAudio, resolveExplanationTtsConfig } from './knowledge-explanation-audio';
+import { prepareExplanationAudio, readableExplanationAudio } from './knowledge-explanation-audio';
+import { resolveExplanationTtsConfig } from './knowledge-tutor-tts-config';
 
 type Audio = {
   filename: string; audioUrl: string; audioDurationSec: number; bytes: number; fingerprint: string;
@@ -90,6 +91,26 @@ afterEach(async () => {
 });
 
 describe('durable shared explanation audio', () => {
+  it('inherits the server model and voice when no tutor override is saved', async () => {
+    mocks.settings.mockResolvedValue({ ttsSpeed: 1.1 });
+    mocks.model.mockReturnValue('server-realtime-model');
+    mocks.voice.mockReturnValue('server-realtime-voice');
+    expect(await resolveExplanationTtsConfig()).toMatchObject({
+      providerId: 'openai-tts', modelId: 'server-realtime-model', voice: 'server-realtime-voice', speed: 1.1,
+      apiKey: 'test-secret', baseUrl: 'https://tts.example.test/v1',
+    });
+    expect(mocks.model).toHaveBeenCalledWith('openai-tts', undefined, 'realtime-interaction');
+    expect(mocks.voice).toHaveBeenCalledWith('openai-tts', undefined, 'realtime-interaction');
+  });
+
+  it('keeps the configured tutor voice while using the managed model and credentials', async () => {
+    mocks.settings.mockResolvedValue({ ttsProviderId: 'openai-tts', ttsModelId: 'feature-model', ttsVoice: 'feature-voice' });
+    expect(await resolveExplanationTtsConfig()).toMatchObject({
+      providerId: 'openai-tts', modelId: 'test-model', voice: 'feature-voice', apiKey: 'test-secret',
+    });
+    expect(mocks.model).toHaveBeenCalledWith('openai-tts', 'feature-model', 'realtime-interaction');
+  });
+
   it('keeps shared synthesis alive when the first preparation is cancelled but another listener remains', async () => {
     let synthesisSignal: AbortSignal | undefined;
     let complete!: (value: { audio: Uint8Array; format: string }) => void;

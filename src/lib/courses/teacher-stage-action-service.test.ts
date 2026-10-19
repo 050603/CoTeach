@@ -3,11 +3,11 @@ import type { AuthClaims } from "@/lib/auth/session";
 import type { ActionEnvelope } from "./contracts";
 import { createPblTemplateCourse } from "@/lib/platform/pbl-template";
 
-const mocks = vi.hoisted(() => ({ lock: vi.fn(), load: vi.fn(), mutate: vi.fn(), publish: vi.fn(),
+const mocks = vi.hoisted(() => ({ lock: vi.fn(), load: vi.fn(), mutate: vi.fn(), publish: vi.fn(), access: vi.fn(async () => true),
   tx: { domainEvent: { findUnique: vi.fn(), create: vi.fn() }, classroomInstance: { findUnique: vi.fn() } } }));
 vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: (operation: (tx: typeof mocks.tx) => unknown) => operation(mocks.tx) }));
 vi.mock("@/lib/db/session-repository", () => ({ lockProjectedCourse: mocks.lock, loadCourse: mocks.load, mutateProjectedCourse: mocks.mutate }));
-vi.mock("@/lib/platform/access", () => ({ canAccessLegacyCourse: vi.fn(async () => true) }));
+vi.mock("@/lib/platform/access", () => ({ canAccessLegacyCourse: mocks.access }));
 vi.mock("@/lib/realtime/event-bus", () => ({ publishCourseEvent: mocks.publish }));
 import { executeCourseAction } from "./action-service";
 
@@ -49,4 +49,38 @@ it("retains the aggregate version guard for ordinary teacher edits", async () =>
     action: { type: "UPDATE_COURSE", payload: { id: before.id, patch: { name: "编辑课程" } } } }, claims))
     .rejects.toMatchObject({ code: "VERSION_CONFLICT", status: 409, details: { currentVersion: 800 } });
   expect(mocks.mutate).not.toHaveBeenCalled();
+});
+
+function activityEnvelope(): ActionEnvelope {
+  return { requestId: "activity-request", expectedVersion: 800, action: { type: "ADD_ACTIVITY", payload: {
+    courseId: "course", activity: { id: "activity", actor: "教师", action: "投屏知识讲授历史页面", detail: "能量守恒", createdAt: now },
+  } } };
+}
+
+it("accepts a teacher projection activity and replays the receipt without a second write", async () => {
+  const { before } = fixture();
+  const envelope = activityEnvelope();
+  mocks.load.mockResolvedValue(before);
+  mocks.mutate.mockResolvedValue({ ...before, version: 801 });
+  const ack = await executeCourseAction("course", envelope, claims);
+  expect(ack).toMatchObject({ requestId: envelope.requestId, courseVersion: 801, eventCursor: expect.any(String) });
+  expect(mocks.mutate).toHaveBeenCalledWith(mocks.tx, envelope.action, claims.sub, { id: claims.sub, role: "teacher" }, before, { skipStageReadback: false });
+  mocks.tx.domainEvent.findUnique.mockResolvedValue(mocks.tx.domainEvent.create.mock.calls[0]![0].data);
+  expect(await executeCourseAction("course", envelope, claims)).toEqual(ack);
+  expect(mocks.mutate).toHaveBeenCalledOnce();
+  expect(mocks.tx.domainEvent.create).toHaveBeenCalledOnce();
+});
+
+it("rejects a student-authored activity before any write", async () => {
+  await expect(executeCourseAction("course", activityEnvelope(), { ...claims, role: "student", studentName: "学生" }))
+    .rejects.toMatchObject({ code: "FORBIDDEN_ACTION", status: 403 });
+  expect(mocks.mutate).not.toHaveBeenCalled();
+  expect(mocks.tx.domainEvent.create).not.toHaveBeenCalled();
+});
+
+it("rejects a teacher without classroom access even when replaying an activity request", async () => {
+  mocks.access.mockResolvedValue(false);
+  await expect(executeCourseAction("course", activityEnvelope(), claims)).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+  expect(mocks.mutate).not.toHaveBeenCalled();
+  expect(mocks.tx.domainEvent.findUnique).not.toHaveBeenCalled();
 });

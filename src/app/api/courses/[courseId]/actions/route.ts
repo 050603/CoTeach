@@ -8,6 +8,7 @@ import {
 } from "@/lib/courses/contracts";
 import { CourseActionError, executeCourseAction } from "@/lib/courses/action-service";
 import { withHttpMetrics } from "@/lib/observability/http";
+import { logger } from "@/lib/observability/logger";
 import { isProjectionOnlyAction } from "@/lib/realtime/projection-state";
 
 export const runtime = "nodejs";
@@ -54,6 +55,15 @@ async function postCourseAction(
     return Response.json(ack, { headers: { "Server-Timing": timings.join(", ") } });
   } catch (error) {
     if (error instanceof CourseActionError) {
+      logger.warn({
+        event: "course-action-rejected",
+        actionType: envelope.action.type,
+        errorCode: error.code,
+        courseId,
+        requestId: envelope.requestId,
+        httpRequestId: request.headers.get("x-request-id") ?? "unknown",
+        status: error.status,
+      }, "Course action rejected");
       return apiError(request, error.code, error.message, error.status, error.details);
     }
     console.error("[course-actions] action failed", {

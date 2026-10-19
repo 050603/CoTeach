@@ -36,10 +36,11 @@ const cognitiveGroup: ExperimentQuestionGroup = {
   title: "课程学习体验问卷（CoI）· 认知存在（第23—34题）",
   instruction: coiInstruction,
 };
+// C-SUS wording: Wang, Lei & Liu (2020), Table 7. DOI: 10.1080/10447318.2019.1700644.
 const usabilityGroup: ExperimentQuestionGroup = {
   id: "coteach-sus",
   title: "系统使用体验问卷（C-SUS）",
-  instruction: "请根据实际使用感受作答，而不是评价课程知识难度或自己的能力。每行选择一个数。\n\n1＝非常不同意；5＝非常同意。2–4表示两端之间的不同程度。\n\n量表：Chinese System Usability Scale（C-SUS），10题。中文题项完整采用最终发表版本；来源：[3] Wang, Y., Lei, T., & Liu, X. (2020). Chinese System Usability Scale: Translation, Revision, Psychological Measurement. International Journal of Human–Computer Interaction, 36(10), 953–963，表7。DOI: 10.1080/10447318.2019.1700644。",
+  instruction: "请根据实际使用感受作答，而不是评价课程知识难度或自己的能力。每行选择一个数。\n\n1＝非常不同意；5＝非常同意。2–4 表示两端之间的不同程度。",
   referenceNote: COTEACH_SYSTEM_REFERENCE,
 };
 
@@ -47,7 +48,7 @@ const knowledgeQuestions = [
   {
     "id": "K01",
     "type": "single-choice",
-    "prompt": "K01　按照本课“教学理论—教学模式—教学方法”的划分，下列哪项是对“教学模式”的恰当界定？",
+    "prompt": "按照本课“教学理论—教学模式—教学方法”的划分，下列哪项是对“教学模式”的恰当界定？",
     "options": [
       "对教学现象及其规律的系统解释，为组织教学活动提供一般依据。",
       "为实现具体教学目标采取的活动方式，直接用于开展某项教学活动。",
@@ -60,7 +61,7 @@ const knowledgeQuestions = [
   {
     "id": "K02",
     "type": "single-choice",
-    "prompt": "K02　建构主义所强调的“主动建构”，主要指学习者进行哪一种活动？",
+    "prompt": "建构主义所强调的“主动建构”，主要指学习者进行哪一种活动？",
     "options": [
       "自主选择学习内容与进度，并按照个人偏好调整学习活动。",
       "依据已有经验解释新信息，通过比较与反思调整知识联系。",
@@ -73,7 +74,7 @@ const knowledgeQuestions = [
   {
     "id": "K03",
     "type": "single-choice",
-    "prompt": "K03　按照本课的具身认知观点，身体经验与概念理解的关系主要是：",
+    "prompt": "按照本课的具身认知观点，身体经验与概念理解的关系主要是：",
     "options": [
       "身体经验提供感官材料，概念的组织由后续独立的符号加工完成。",
       "身体经验帮助巩固已有概念，概念形成后的动作再现促进记忆。",
@@ -86,7 +87,7 @@ const knowledgeQuestions = [
   {
     "id": "K04",
     "type": "single-choice",
-    "prompt": "K04　项目式教学与一般的作品制作活动，最关键的区别在于：",
+    "prompt": "项目式教学与一般的作品制作活动，最关键的区别在于：",
     "options": [
       "围绕驱动问题组织知识学习与持续探究，并据此形成和完善成果。",
       "围绕真实作品组织已学知识的综合应用，并通过成品检验掌握程度。",
@@ -99,7 +100,7 @@ const knowledgeQuestions = [
   {
     "id": "K05",
     "type": "single-choice",
-    "prompt": "K05　下列哪项最能体现探究式教学中“形成解释”的核心要求？",
+    "prompt": "下列哪项最能体现探究式教学中“形成解释”的核心要求？",
     "options": [
       "按给定程序再现实验现象，用结果与教材结论的一致程度确认解释。",
       "比较证据对不同解释的支持程度，据此形成、检验或修订自己的解释。",
@@ -112,7 +113,7 @@ const knowledgeQuestions = [
   {
     "id": "K06",
     "type": "single-choice",
-    "prompt": "K06　按照本课的区分，问题式教学最强调以下哪种组织关系？",
+    "prompt": "按照本课的区分，问题式教学最强调以下哪种组织关系？",
     "options": [
       "先系统学习相关知识，再选择复杂问题检验知识的综合运用。",
       "围绕待检验的假设选择资料或开展实验，以形成对规律的解释。",
@@ -125,7 +126,7 @@ const knowledgeQuestions = [
   {
     "id": "K07",
     "type": "single-choice",
-    "prompt": "K07　任务驱动教学中的“任务”，区别于一般作业要求的主要作用是：",
+    "prompt": "任务驱动教学中的“任务”，区别于一般作业要求的主要作用是：",
     "options": [
       "使学习内容的选取和应用围绕完成任务的需要展开。",
       "使知识学习结束后的应用表现能够通过完成结果得到评价。",
@@ -138,7 +139,7 @@ const knowledgeQuestions = [
   {
     "id": "K08",
     "type": "single-choice",
-    "prompt": "K08　决定是否进一步撤除学习支架时，下列哪项表现最能支持这一决定？",
+    "prompt": "决定是否进一步撤除学习支架时，下列哪项表现最能支持这一决定？",
     "options": [
       "保留原有步骤提示，能够稳定获得正确结果且完成速度逐步提高。",
       "不再查看步骤提示，能够准确复述步骤并解释各步骤的先后关系。",
@@ -151,7 +152,7 @@ const knowledgeQuestions = [
   {
     "id": "K09",
     "type": "single-choice",
-    "prompt": "K09　抛锚式教学中，情境作为“锚”的核心作用是：",
+    "prompt": "抛锚式教学中，情境作为“锚”的核心作用是：",
     "options": [
       "用典型案例呈现知识应用过程，使学习者依据既有原理解释案例。",
       "为问题界定、信息需求和方案评价提供共同依据，持续组织后续学习。",
@@ -355,7 +356,7 @@ function scaleQuestions(items: readonly (readonly [string, string])[], group: Ex
   return items.map(([number, prompt]) => ({
     id: `${prefix}${number}`,
     type: "scale" as const,
-    prompt: `${prefix}${number}　${prompt}`,
+    prompt,
     scale: { min: 1, max: 5, minLabel: "非常不同意", maxLabel: "非常同意" },
     group,
   }));

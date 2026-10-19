@@ -451,7 +451,7 @@ export function LectureSubtitleDock({
             <span
               className={cn(
                 'absolute bottom-1 right-1 h-2.5 w-2.5 rounded-full ring-2 ring-white dark:ring-slate-950',
-                isPlaying ? 'bg-emerald-500' : 'bg-slate-300 dark:bg-slate-600',
+                isPlaying ? 'bg-[var(--pbl-student)] dark:bg-[var(--pbl-student-border)]' : 'bg-slate-300 dark:bg-slate-600',
               )}
             />
           </div>
@@ -462,7 +462,7 @@ export function LectureSubtitleDock({
                 <span className="flex h-4 items-end gap-[2px]" aria-label="正在讲解">
                   {[8, 13, 10].map((height, index) => (
                     <span
-                      className="w-[2px] animate-pulse rounded-full bg-teal-600 dark:bg-teal-400"
+                      className="w-[2px] animate-pulse rounded-full bg-[var(--pbl-student)] dark:bg-[var(--pbl-student-border)]"
                       key={height}
                       style={{ height, animationDelay: `${index * 120}ms` }}
                     />
@@ -517,7 +517,7 @@ export function LectureSubtitleDock({
                         ? 'translate-x-0.5 font-semibold text-slate-900 opacity-100 dark:text-slate-50'
                         : isBrowsingSubtitles
                           ? index < activeSubtitleLineIndex
-                            ? 'cursor-pointer text-slate-400 opacity-45 hover:text-teal-800 hover:opacity-100 dark:text-slate-500 dark:hover:text-teal-200'
+                            ? 'cursor-pointer text-slate-400 opacity-45 hover:text-[var(--pbl-student-hover)] hover:opacity-100 dark:text-slate-500 dark:hover:text-[var(--pbl-student-border)]'
                             : 'cursor-pointer text-slate-500 opacity-60 hover:text-slate-800 hover:opacity-100 dark:text-slate-400 dark:hover:text-slate-100'
                           : 'pointer-events-none text-slate-400 opacity-0 dark:text-slate-500',
                     )}
@@ -623,7 +623,7 @@ export function LectureSubtitleDock({
             </IconButton>
             <button
               aria-label={isPlaying ? '暂停讲解' : '继续讲解'}
-              className="mx-1 grid h-11 w-11 place-items-center rounded-full bg-teal-700 text-white transition hover:bg-teal-800 active:scale-95 dark:bg-teal-500 dark:text-slate-950"
+              className="mx-1 grid h-11 w-11 place-items-center rounded-full bg-[var(--pbl-student)] text-white transition hover:bg-[var(--pbl-student-hover)] active:scale-95 dark:bg-[var(--pbl-student-border)] dark:text-slate-950"
               onClick={lectureChat.onPlayPause}
               type="button"
             >
@@ -639,7 +639,7 @@ export function LectureSubtitleDock({
 
           <div className="flex items-center gap-1 xl:justify-between">
             <button
-              className="inline-flex h-8 items-center gap-1 rounded-md px-1.5 text-xs font-semibold text-slate-500 transition hover:text-teal-700 disabled:opacity-25 dark:text-slate-400 dark:hover:text-teal-300"
+              className="inline-flex h-8 items-center gap-1 rounded-md px-1.5 text-xs font-semibold text-slate-500 transition hover:text-[var(--pbl-student)] disabled:opacity-25 dark:text-slate-400 dark:hover:text-[var(--pbl-student-border)]"
               disabled={!canGoPrevious}
               onClick={onPrevious}
               type="button"
@@ -650,7 +650,7 @@ export function LectureSubtitleDock({
               aria-pressed={autoPlay}
               className={cn(
                 'hidden h-8 items-center gap-1 rounded-md px-2 text-xs font-semibold transition sm:inline-flex',
-                autoPlay ? 'text-teal-700 dark:text-teal-300' : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300',
+                autoPlay ? 'text-[var(--pbl-student)] dark:text-[var(--pbl-student-border)]' : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-300',
               )}
               onClick={onToggleAutoPlay}
               type="button"
@@ -658,7 +658,7 @@ export function LectureSubtitleDock({
               <Repeat2 size={14} /> 自动
             </button>
             <button
-              className="inline-flex h-8 items-center gap-1 rounded-md px-1.5 text-xs font-semibold text-slate-700 transition hover:text-teal-700 disabled:opacity-25 dark:text-slate-200 dark:hover:text-teal-300"
+              className="inline-flex h-8 items-center gap-1 rounded-md px-1.5 text-xs font-semibold text-slate-700 transition hover:text-[var(--pbl-student)] disabled:opacity-25 dark:text-slate-200 dark:hover:text-[var(--pbl-student-border)]"
               disabled={!canGoNext}
               onClick={onNext}
               type="button"
@@ -688,7 +688,7 @@ function IconButton({
   return (
     <button
       aria-label={label}
-      className="grid h-9 min-w-9 place-items-center rounded-full px-1 text-slate-500 transition hover:bg-slate-100 hover:text-teal-700 active:scale-95 disabled:pointer-events-none disabled:opacity-20 dark:text-slate-400 dark:hover:bg-white/8 dark:hover:text-teal-300"
+      className="grid h-9 min-w-9 place-items-center rounded-full px-1 text-slate-500 transition hover:bg-slate-100 hover:text-[var(--pbl-student)] active:scale-95 disabled:pointer-events-none disabled:opacity-20 dark:text-slate-400 dark:hover:bg-white/8 dark:hover:text-[var(--pbl-student-border)]"
       disabled={disabled}
       onClick={onClick}
       title={label}

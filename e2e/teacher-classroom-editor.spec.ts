@@ -896,7 +896,7 @@ test('video playback shows a retry when the browser denies automatic play', asyn
   await page.screenshot({ path: info.outputPath('video-autoplay-denied.png') });
   await page.setViewportSize({ width: 768, height: 576 });
   await expect(page.getByRole('button', { name: '收起页面目录' })).toBeHidden();
-  await page.getByRole('button', { name: '打开页面目录' }).click();
+  await page.getByRole('button', { name: '展开页面目录' }).click();
   await expect(page.getByRole('button', { name: '收起页面目录' })).toBeVisible();
   await expect.poll(() => page.locator('[data-testid="scene-list"]').evaluate((list) =>
     list.parentElement?.parentElement?.getBoundingClientRect().width ?? 0)).toBeGreaterThan(210);
@@ -909,7 +909,7 @@ test('video playback shows a retry when the browser denies automatic play', asyn
   });
   await page.getByRole('button', { name: '收起页面目录' }).click();
   try {
-    await expect(page.getByRole('button', { name: '打开页面目录' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '展开页面目录' })).toBeVisible();
   } catch (error) {
     const closeEvents = await page.evaluate(() => (window as Window & { __prelaunchCloseEvents?: string[] }).__prelaunchCloseEvents);
     throw new Error(`${String(error)}\n${JSON.stringify({ closeEvents })}`);

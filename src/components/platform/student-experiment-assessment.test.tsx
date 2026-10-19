@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { StudentExperimentAssessment, paginateExperimentQuestions, type ExperimentQuestion } from "./student-experiment-assessment";
 import { parseDesignAnswer } from "@/lib/platform/experiment-design-answer";
@@ -30,7 +30,64 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("student experiment assessment", () => {
-  it("repeats the full community explanation on every social-presence page and after draft restoration", async () => {
+  it.each(["pretest", "posttest"] as const)("shows %s instructions openly and keeps nine knowledge questions on one page", async (phase) => {
+    const config = createCoTeachAssessmentTemplate();
+    const form = publicExperimentQuestions(composeExperimentForms(config, "none", () => 0).pretest);
+    const introduction = phase === "pretest" ? config.pretestIntroduction : config.posttestIntroduction;
+    vi.mocked(fetch).mockResolvedValue(response({ ...assessment({ answers: { [form[0].id]: form[0].options![0] }, currentPage: 2, version: 1, updatedAt: "2026-01-01T00:00:00Z" }), questions: form, introduction, minutes: 12 }));
+    render(<StudentExperimentAssessment instanceId="run-1" phase={phase} />);
+    const instructions = await screen.findByRole("region", { name: `${phase === "pretest" ? "前测" : "后测"}作答说明` });
+    expect(instructions).toBeVisible();
+    expect(instructions).toHaveTextContent(introduction!);
+    expect(instructions.closest("details")).toBeNull();
+    expect(screen.queryByText("自动保存进度")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("group")).toHaveLength(9);
+    expect(screen.queryByRole("button", { name: "下一步" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "上一步" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "检查并提交" })).toBeVisible();
+    expect(screen.getByRole("radio", { name: form[0].options![0] })).toBeChecked();
+  });
+
+  it("offers compact ratings without a directory and lets students revisit missing answers", async () => {
+    const ratings: ExperimentQuestion[] = Array.from({ length: 9 }, (_, index) => ({ id: `r${index}`, prompt: `我的感受 ${index + 1}`, type: "scale", scale: { min: 1, max: 5, minLabel: "不同意", maxLabel: "同意" }, group }));
+    vi.mocked(fetch).mockImplementation(async (_url, options) => options?.method === "PUT"
+      ? response({ draft: { ...JSON.parse(String(options.body)), version: 1, updatedAt: "2026-01-01T00:00:00Z" } })
+      : response({ ...assessment(), questions: [...ratings, { ...ratings[0], id: "extra", prompt: "补充感受", group: { id: "extra-group", title: "补充体验" } }] }));
+    render(<StudentExperimentAssessment instanceId="run-1" phase="pretest" />);
+    await screen.findByText("我的感受 1");
+    expect(screen.queryByText("答题目录")).not.toBeInTheDocument();
+    expect(screen.queryByRole("complementary")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("group")).toHaveLength(9);
+    expect(screen.getAllByRole("listitem", { name: "1 分 · 不同意" })).toHaveLength(1);
+    fireEvent.click(screen.getAllByRole("radio", { name: "4 分" })[0]);
+    fireEvent.click(screen.getAllByRole("radio", { name: "3 分" })[1]);
+    fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+    expect(screen.getAllByRole("group")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "上一步" }));
+    expect(screen.getAllByRole("radio", { name: "4 分" })[0]).toBeChecked();
+    expect(screen.getAllByRole("radio", { name: "3 分" })[1]).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "提交检查" }));
+    expect(screen.getByText("还有 8 题待完成")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "第 10 题未答" }));
+    expect(screen.getByText("补充感受")).toBeVisible();
+    expect(screen.queryByText("我的感受 1")).not.toBeInTheDocument();
+  });
+
+  it("preserves topic navigation and locked answers during submitted review", async () => {
+    const ratings: ExperimentQuestion[] = Array.from({ length: 6 }, (_, index) => ({ id: `r${index}`, prompt: `感受 ${index}`, type: "scale", scale: { min: 1, max: 5 }, group: index < 3 ? group : { id: "next-topic", title: "另一主题" } }));
+    vi.mocked(fetch).mockResolvedValue(response({ ...assessment(null, { id: "s1", answers: { r0: "4", r3: "2" }, submittedAt: "2026-01-01T00:00:00Z" }), questions: ratings }));
+    render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
+    await screen.findByText("感受 0");
+    // Submitted answers must also use the same page boundaries as active answering.
+    expect(screen.getAllByRole("radio", { name: "4 分" })[0]).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+    expect(screen.getByText("感受 3")).toBeVisible();
+    expect(screen.getAllByRole("radio", { name: "2 分" })[0]).toBeChecked();
+    expect(screen.getAllByRole("radio").every((input) => (input as HTMLInputElement).disabled)).toBe(true);
+    expect(screen.queryByRole("button", { name: /确认提交/ })).not.toBeInTheDocument();
+  });
+
+  it("restores the complete social-presence group with its full explanation", async () => {
     const form = publicExperimentQuestions(composeExperimentForms(createCoTeachAssessmentTemplate(), "none", () => 0).posttest);
     const pages = paginateExperimentQuestions(form);
     const socialStart = pages.findIndex((page) => page.questions[0].id === "CoI14");
@@ -38,17 +95,50 @@ describe("student experiment assessment", () => {
       ? response({ draft: { ...JSON.parse(String(options.body)), version: 2, updatedAt: "2026-01-01T00:00:00Z" } })
       : response({ ...assessment({ answers: {}, currentPage: socialStart, version: 1, updatedAt: "2026-01-01T00:00:00Z" }), questions: form }));
     render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
-    await screen.findByText(/^CoI14/);
+    const dialog = await screen.findByRole("dialog", { name: "先读懂题目中的指代" });
+    expect(within(dialog).getByText(COTEACH_COMMUNITY_REFERENCE)).toBeVisible();
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(dialog).toBeVisible();
+    fireEvent.click(within(dialog).getByRole("button", { name: "我已阅读，开始作答" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByText(form.find((question) => question.id === "CoI14")!.prompt)).toBeVisible();
     expect(screen.getByText(COTEACH_COMMUNITY_REFERENCE)).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "下一步" }));
-    expect(screen.getByText(/^CoI18/)).toBeVisible();
+    expect(screen.getAllByRole("group")).toHaveLength(9);
+    expect(screen.getByText(form.find((question) => question.id === "CoI19")!.prompt)).toBeVisible();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByText(COTEACH_COMMUNITY_REFERENCE)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "重新阅读说明" }));
+    expect(screen.getByRole("dialog")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "我已阅读，开始作答" }));
+    expect(screen.getByText(form.find((question) => question.id === "CoI22")!.prompt)).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "下一步" }));
-    expect(screen.getByText(/^CoI22/)).toBeVisible();
-    expect(screen.getByText(COTEACH_COMMUNITY_REFERENCE)).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "下一步" }));
-    expect(screen.getByText(/^CoI23/)).toBeVisible();
+    expect(screen.getByText(form.find((question) => question.id === "CoI23")!.prompt)).toBeVisible();
     expect(screen.queryByText(COTEACH_COMMUNITY_REFERENCE)).not.toBeInTheDocument();
+  });
+
+  it("shows each new referent once, preserves answers, and does not interrupt submitted review", async () => {
+    const form = publicExperimentQuestions(composeExperimentForms(createCoTeachAssessmentTemplate(), "none", () => 0).posttest);
+    const active = [form[9], form[22], form[43]];
+    vi.mocked(fetch).mockImplementation(async (_url, options) => options?.method === "PUT"
+      ? response({ draft: { ...JSON.parse(String(options.body)), version: 2, updatedAt: "2026-01-01T00:00:00Z" } })
+      : response({ ...assessment(), questions: active }));
+    const { unmount } = render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
+    for (const question of active) {
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog).toHaveAccessibleDescription(question.group!.referenceNote);
+      fireEvent.click(within(dialog).getByRole("button", { name: "我已阅读，开始作答" }));
+      fireEvent.click(screen.getByRole("radio", { name: "4 分" }));
+      if (question !== active[2]) fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+    }
+    fireEvent.click(screen.getByRole("button", { name: "上一步" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "4 分" })).toBeChecked();
+    unmount();
+    vi.mocked(fetch).mockResolvedValue(response({ ...assessment(null, { id: "submitted", answers: { [active[0].id]: "4" }, submittedAt: "2026-01-01T00:00:00Z" }), questions: active }));
+    render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
+    await screen.findByText("答案已锁定");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "4 分" })).toBeChecked();
   });
 
   it.each(["confirmed", "recovered"] as const)("calls onSubmitted only after a %s server submission", async (mode) => {
@@ -135,15 +225,20 @@ describe("student experiment assessment", () => {
     const post = fetchMock.mock.calls.find(([, options]) => options?.method === "POST");
     expect(JSON.parse(String(post?.[1]?.body)).answers).toEqual({ knowledge: "甲", __skipReason: "技术故障" });
   });
-  it("keeps authored groups together and paginates consecutive ungrouped questions in fives", () => {
+  it("keeps each authored topic complete regardless of question count or question type", () => {
     const input = [...questions.slice(0, 2), ...Array.from({ length: 32 }, (_, index) => ({ id: `u${index}`, type: "short-answer" as const, prompt: `问题 ${index}` }))];
     const pages = paginateExperimentQuestions(input);
-    expect(pages.map((page) => page.questions.length)).toEqual([2, 5, 5, 5, 5, 5, 5, 2]);
+    expect(pages.map((page) => page.questions.length)).toEqual([2, 32]);
     expect(pages[0].group?.title).toBe("研究情境");
-    expect(pages.at(-1)?.startIndex).toBe(32);
+    expect(pages.at(-1)?.startIndex).toBe(2);
     expect(pages.flatMap((page) => page.questions.map((question) => question.id))).toEqual(input.map((question) => question.id));
-    const longGroup = Array.from({ length: 8 }, (_, index) => ({ id: `knowledge-${index}`, type: "single-choice" as const, prompt: `知识题 ${index + 1}`, options: ["甲", "乙"], group }));
-    expect(paginateExperimentQuestions(longGroup).map((page) => page.questions.length)).toEqual([4, 4]);
+    const knowledge = Array.from({ length: 9 }, (_, index) => ({ id: `k${index}`, type: "single-choice" as const, prompt: `知识题 ${index + 1}`, options: ["甲", "乙"], group }));
+    expect(paginateExperimentQuestions(knowledge).map((page) => page.questions.length)).toEqual([9]);
+    const ratings = Array.from({ length: 13 }, (_, index) => ({ id: `rating-${index}`, type: "scale" as const, prompt: `感受 ${index}`, scale: { min: 1, max: 5 }, group }));
+    expect(paginateExperimentQuestions(ratings).map((page) => page.questions.length)).toEqual([13]);
+    const forms = composeExperimentForms(createCoTeachAssessmentTemplate(), "none", () => 0);
+    expect(paginateExperimentQuestions(publicExperimentQuestions(forms.pretest)).map((page) => page.questions.length)).toEqual([9]);
+    expect(paginateExperimentQuestions(publicExperimentQuestions(forms.posttest)).map((page) => page.questions.length)).toEqual([9, 13, 9, 12, 10]);
   });
 
   it("restores the assigned draft and submits all question types through the check page", async () => {
@@ -155,7 +250,7 @@ describe("student experiment assessment", () => {
         : response(assessment({ answers: { q1: "甲", q2: ["甲"], q3: "true", q4: "3" }, currentPage: 1, version: 2, updatedAt: "2026-01-01T00:00:00Z" })));
     render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
     await screen.findByText("第三题");
-    expect(screen.getByText(/已完成 4 \/ 5 题/)).toBeInTheDocument();
+    expect(screen.getByText("已完成 80%")).toBeInTheDocument();
     fireEvent.change(screen.getByRole("textbox", { name: "第五题" }), { target: { value: "我的想法" } });
     fireEvent.click(screen.getByRole("button", { name: "检查并提交" }));
     expect(screen.getByText("所有题目已完成")).toBeInTheDocument();

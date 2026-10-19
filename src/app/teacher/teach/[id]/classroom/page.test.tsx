@@ -18,11 +18,12 @@ const classroom = vi.hoisted(() => ({
   flushSaves: vi.fn(), endTeaching: vi.fn(), retrySave: vi.fn(), replace: vi.fn(),
   updateCourse: vi.fn(), setUiState: vi.fn(), initializeClassroomTiming: vi.fn(),
   saveState: "saved",
+  saveError: undefined as string | undefined,
 }));
 vi.mock("next/navigation", () => ({ useParams: () => ({ id: "save-course" }), useRouter: () => ({ replace: classroom.replace }) }));
 vi.mock("@/lib/session/store", () => ({
   useCourse: () => classroom.course, useHydrated: () => true,
-  useSession: () => ({ user: { name: "测试教师" }, updateCourse: classroom.updateCourse, setUiState: classroom.setUiState, initializeClassroomTiming: classroom.initializeClassroomTiming, endTeaching: classroom.endTeaching, flushSaves: classroom.flushSaves, retrySave: classroom.retrySave, saveState: classroom.saveState }),
+  useSession: () => ({ user: { name: "测试教师" }, updateCourse: classroom.updateCourse, setUiState: classroom.setUiState, initializeClassroomTiming: classroom.initializeClassroomTiming, endTeaching: classroom.endTeaching, flushSaves: classroom.flushSaves, retrySave: classroom.retrySave, saveState: classroom.saveState, saveError: classroom.saveError }),
 }));
 vi.mock("@/hooks/use-realtime-sync", () => ({ useRealtimeSync: vi.fn() }));
 vi.mock("@/hooks/use-course-presence", () => ({ useCoursePresence: () => ({ onlineStudentIds: new Set(), degraded: false }) }));
@@ -43,6 +44,7 @@ describe("ending a classroom", () => {
     classroom.setUiState.mockReset();
     classroom.initializeClassroomTiming.mockReset().mockResolvedValue(true);
     classroom.saveState = "saved";
+    classroom.saveError = undefined;
     classroom.course = {
       id: "save-course", name: "失败恢复课堂", status: "teaching", currentStageIndex: 0,
       stages: DEFAULT_STAGES, students: [], content: { knowledgePoints: [] },
@@ -88,6 +90,23 @@ describe("ending a classroom", () => {
     await waitFor(() => expect(classroom.replace).toHaveBeenCalledWith("/teacher/classrooms/save-course"));
     expect(classroom.retrySave).toHaveBeenCalledOnce();
     expect(classroom.endTeaching).toHaveBeenCalledOnce();
+  });
+
+  it.each(["pending activity", "finish acknowledgement"])("shows the current server error for a failed %s and keeps retry available", async (failure) => {
+    classroom.flushSaves.mockResolvedValueOnce(failure === "finish acknowledgement");
+    if (failure === "finish acknowledgement") classroom.flushSaves.mockResolvedValueOnce(false);
+    const view = render(<TeachClassroomPage />);
+    fireEvent.click(screen.getAllByRole("button", { name: "结束授课" })[0]);
+    const dialog = screen.getByRole("alertdialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "结束课堂" }));
+    await within(dialog).findByRole("alert");
+    classroom.saveState = "error";
+    classroom.saveError = "课堂记录暂时无法保存，请检查连接。";
+    view.rerender(<TeachClassroomPage />);
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(classroom.saveError);
+    expect(within(dialog).getByRole("alert")).toHaveTextContent("可再次点击“结束课堂”重试");
+    expect(within(dialog).getByRole("button", { name: "结束课堂" })).toBeEnabled();
+    expect(classroom.replace).not.toHaveBeenCalled();
   });
 });
 

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useId, useReducer, useRef } from 'react';
+import { useCallback, useEffect, useId, useReducer, useRef, type CSSProperties } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { useKnowledgeLectureQuizAttempts } from '@/components/openmaic-bridge/knowledge-lecture-quiz-lock';
 import { useI18n } from '@openmaic/lib/hooks/use-i18n';
@@ -11,22 +11,38 @@ import { readSubmittedState } from '@openmaic/lib/quiz/persistence';
 import type { QuestionResult } from '@openmaic/lib/quiz/grading';
 import styles from './classroom-complete.module.css';
 
+const confetti = [
+  [-84, -60, -210], [-52, -86, 170], [-14, -91, -160], [31, -87, 220],
+  [70, -70, -230], [91, -29, 180], [86, 22, -190], [63, 67, 240],
+  [24, 86, -160], [-22, 87, 200], [-67, 64, -220], [-90, 20, 190],
+  [-91, -25, -170], [-70, -80, 250], [63, -87, -200], [89, 55, 230],
+] as const;
+
 function CompletionMark() {
   return (
     <div className={styles.mark} aria-hidden="true">
-      <svg viewBox="0 0 200 200" fill="none">
-        <circle cx="100" cy="100" r="72" className={styles.pulse} />
-        <circle cx="100" cy="100" r="84" className={styles.halo} />
+      <svg viewBox="0 0 200 200" fill="none" focusable="false">
+        <circle cx="100" cy="100" r="74" className={styles.halo} />
+        <circle cx="100" cy="100" r="63" className={styles.pulse} />
+        <circle cx="100" cy="100" r="63" className={`${styles.pulse} ${styles.secondPulse}`} />
         <circle cx="100" cy="100" r="76" pathLength="1" className={styles.rim} />
         <g className={styles.seal}>
+          <path d="M67 135L62 177L82 165L97 180L103 139M98 140L105 180L120 165L140 177L133 134" className={styles.ribbon} />
           <circle cx="100" cy="100" r="61" className={styles.disc} />
+          <circle cx="100" cy="100" r="52" className={styles.innerRim} />
           <path d="M73 101L92 120L128 81" pathLength="1" className={styles.checkmark} />
         </g>
-        <g className={styles.sparks}>
-          <circle cx="30" cy="40" r="3" />
-          <circle cx="165" cy="35" r="3" />
-          <circle cx="174" cy="150" r="3" />
-          <circle cx="32" cy="158" r="3" />
+        <g transform="translate(100 100)">
+          {confetti.map(([x, y, rotation], index) => (
+            <g key={index} className={styles.confetti} style={{
+              '--confetti-x': `${x}px`, '--confetti-y': `${y}px`,
+              '--confetti-turn': `${rotation}deg`, '--confetti-delay': `${.48 + index % 4 * .07}s`,
+            } as CSSProperties}>
+              {index % 3 === 0 ? <circle r="2.4" />
+                : index % 3 === 1 ? <path d="M0 -4L1.3 -1.3L4 0L1.3 1.3L0 4L-1.3 1.3L-4 0L-1.3 -1.3Z" />
+                  : <rect x="-2" y="-4" width="4" height="8" rx="1" />}
+            </g>
+          ))}
         </g>
       </svg>
     </div>

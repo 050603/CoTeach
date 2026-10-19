@@ -5,17 +5,14 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { prisma } from '@/lib/db/client';
-import { getKnowledgeLectureTutorSettings } from '@/lib/knowledge-lecture-settings';
 import { CLASSROOMS_DIR, isValidClassroomId } from '@openmaic/lib/server/classroom-storage';
 import { prepareGeneratedClassroomAudio, mediaServingUrl } from '@openmaic/lib/server/classroom-media-generation';
-import { getServerTTSProviders, getTtsConcurrencyLimit, isServerTTSProviderDisabled, resolveTTSApiKey, resolveTTSBaseUrl, resolveTTSModel, resolveTTSVoice } from '@openmaic/lib/server/provider-config';
-import { DEFAULT_TTS_VOICES } from '@openmaic/lib/audio/constants';
-import { qwenAudioTtsModelForVoice } from '@openmaic/lib/audio/qwen-audio-tts-catalog';
+import { getTtsConcurrencyLimit } from '@openmaic/lib/server/provider-config';
 import { generateTTS } from '@openmaic/lib/audio/tts-providers';
-import type { TTSModelConfig, TTSProviderId } from '@openmaic/lib/audio/types';
 import { runWithGlobalTtsProviderSlot } from '@openmaic/lib/server/tts-provider-limiter';
 import { cachedTtsResult } from '@openmaic/lib/server/tts-result-cache';
 import { TUTOR_LEASE_MS } from './knowledge-tutor-payload';
+import { resolveExplanationTtsConfig } from './knowledge-tutor-tts-config';
 
 type StoredAudio = { filename: string; audioUrl: string; audioDurationSec: number; bytes: number; fingerprint: string };
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -38,21 +35,6 @@ export async function readableExplanationAudio(classroomId: string, value: unkno
     if (!content || !audio.filename.startsWith(`explanation-${createHash('sha256').update(content).digest('hex')}.`)) return {};
   }
   return { audioUrl: mediaServingUrl('', classroomId, `audio/${audio.filename}`), audioDurationSec: audio.audioDurationSec };
-}
-export async function resolveExplanationTtsConfig(): Promise<TTSModelConfig | null> {
-  const settings = await getKnowledgeLectureTutorSettings();
-  if (settings.ttsProviderId === 'browser-native-tts') return null;
-  const providerId = (settings.ttsProviderId || Object.entries(getServerTTSProviders()).find(([id, info]) => id !== 'browser-native-tts' && !info.disabled)?.[0]) as TTSProviderId | undefined;
-  if (!providerId) return null;
-  if (isServerTTSProviderDisabled(providerId)) throw new Error('EXPLANATION_TTS_PROVIDER_DISABLED');
-  const modelId = resolveTTSModel(providerId, settings.ttsModelId, 'realtime-interaction');
-  const preferredVoice = settings.ttsVoice || DEFAULT_TTS_VOICES[providerId as keyof typeof DEFAULT_TTS_VOICES];
-  const scenarioVoice = resolveTTSVoice(providerId, preferredVoice, 'realtime-interaction');
-  const voice = providerId === 'qwen-tts' && preferredVoice && qwenAudioTtsModelForVoice(preferredVoice) !== modelId
-    ? scenarioVoice : preferredVoice || scenarioVoice;
-  if (!voice) throw new Error('EXPLANATION_TTS_VOICE_MISSING');
-  return { providerId, modelId, voice, speed: settings.ttsSpeed ?? 1,
-    apiKey: resolveTTSApiKey(providerId), baseUrl: resolveTTSBaseUrl(providerId) };
 }
 /** A separate durable lease coalesces audio after the text has already committed. */
 export async function prepareExplanationAudio(input: { id: string; classroomId: string; text: string; audio?: unknown }, signal: AbortSignal): Promise<{ audioUrl?: string; audioDurationSec?: number }> {

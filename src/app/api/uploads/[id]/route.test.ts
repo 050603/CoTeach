@@ -49,7 +49,20 @@ describe('V2 FileAsset routes', () => {
     mocks.claims = { sub: 'student-1', role: 'student' };
     mocks.downloadScope.mockResolvedValue({ kind: 'denied' });
     expect((await GET(new Request(`http://localhost/api/uploads/${id}`), context)).status).toBe(404);
+    expect((await GET(new Request(`http://localhost/api/uploads/${id}?download=1`), context)).status).toBe(404);
     expect(mocks.file).not.toHaveBeenCalled(); expect(mocks.access).not.toHaveBeenCalled(); expect(mocks.templateAccess).not.toHaveBeenCalled();
+  });
+  it('downloads the original PDF with its Chinese filename for an authorized student', async () => {
+    mocks.claims = { sub: 'student-1', role: 'student' };
+    const originalName = '观察方法.pdf';
+    mocks.downloadScope.mockResolvedValue({ kind: 'allowed', file: { ...file, originalName } });
+    await mkdir(path.dirname(target), { recursive: true }); await writeFile(target, '%PDF-1.7 original');
+    const response = await GET(new Request(`http://localhost/api/uploads/${id}?download=1`), context);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/pdf');
+    expect(response.headers.get('content-disposition')).toBe(`attachment; filename*=UTF-8''${encodeURIComponent(originalName)}`);
+    expect(await response.text()).toBe('%PDF-1.7 original');
+    expect(mocks.downloadScope).toHaveBeenCalledWith('student-1', id);
   });
   it('serves offering resources with byte ranges to enrolled students without legacy course claims', async () => {
     mocks.claims = { sub: 'student-1', role: 'student' };

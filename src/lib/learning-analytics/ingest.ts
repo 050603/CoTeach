@@ -1,9 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { AuthClaims } from "@/lib/auth/session";
-import { runMutationTransaction, tryPersonalCourseMutationAdmission } from "@/lib/db/transaction-retry";
+import { runMutationTransaction, tryPersonalCourseRowMutationAdmission } from "@/lib/db/transaction-retry";
 import { prisma } from "@/lib/db/client";
-import { lockProjectedCourse } from "@/lib/db/session-repository";
 import { PlatformError } from "@/lib/platform/repository";
 import { publishCourseEvent } from "@/lib/realtime/event-bus";
 import { encodeEventCursor } from "@/lib/realtime/event-cursor";
@@ -40,6 +39,34 @@ function enrich(event: LearningEvent, content: Partial<CourseContent>): Learning
   const activity = content.teachingOutline?.find(item => item.id === event.content?.activityId) ?? content.lessonOutline?.find(item => item.id === event.content?.activityId);
   const labels = (event.content.knowledgePointIds ?? []).flatMap(id => content.knowledgePoints?.find(item => item.id === id)?.name ?? []);
   return { ...event, content: { ...event.content, ...(activity?.title ? { activityTitle: activity.title } : {}), ...(labels.length ? { knowledgePointLabels: labels } : {}) } };
+}
+
+function signalComponents(payload: unknown): LearningSignal[] {
+  const stored = object(payload);
+  const view = stored.view as LearningSignal | undefined;
+  if (!view) return [];
+  const components = Array.isArray(stored.components)
+    ? stored.components.filter((component): component is LearningSignal => object(component).id === view.id) : [];
+  return (components.length ? components : [view]).map(component => ({
+    ...component, aiInterventionAttempts: Math.max(component.aiInterventionAttempts, view.aiInterventionAttempts),
+  }));
+}
+
+/** A stable issue can have multiple reasons and scene scopes. Keep its public
+ * view singular, while retaining each derivation privately for later expiry. */
+function mergeSignalComponents(components: LearningSignal[], previous?: LearningSignal): LearningSignal {
+  const rank = { notice: 0, warning: 1, high: 2 };
+  const representative = components.reduce((current, signal) => rank[signal.severity] > rank[current.severity] ? signal : current);
+  const detectionTimes = (field: "firstDetectedAt" | "lastDetectedAt") => [...components.map(component => component[field]), previous?.[field]]
+    .filter((value): value is string => typeof value === "string").sort();
+  return {
+    ...representative,
+    summary: [...new Set(components.map(component => component.summary))].join("；"),
+    evidenceEventIds: [...new Set(components.flatMap(component => component.evidenceEventIds))],
+    aiInterventionAttempts: Math.max(...components.map(component => component.aiInterventionAttempts)),
+    firstDetectedAt: detectionTimes("firstDetectedAt")[0] ?? representative.firstDetectedAt,
+    lastDetectedAt: detectionTimes("lastDetectedAt").at(-1) ?? representative.lastDetectedAt,
+  };
 }
 
 /** A retry hint only selects this read path. Current ownership and every full
@@ -115,11 +142,12 @@ export async function ingestClassroomLearningEvents(claims: AuthClaims, input: u
   const historySelection = historyScopes.map(item => ({ ...item, wholeStage: completedStages.includes(item.stageKey) }));
   const result = committedRetry ?? await timeProgress("learning-transaction", () => runMutationTransaction(async tx => {
     // Keep the established personal -> course order for all deployed writers.
-    await timeProgress("learning-admission", () => tryPersonalCourseMutationAdmission(tx, `learning-events:${courseId}:${studentId}`, courseId));
-    await timeProgress("learning-rowlock", () => lockProjectedCourse(tx, courseId));
-    // A separate statement after BOTH locks obtains fresh state, including
+    await timeProgress("learning-admission", () => tryPersonalCourseRowMutationAdmission(tx, `learning-events:${courseId}:${studentId}`, courseId));
+    // A separate statement after all locks obtains fresh state, including
     // changes from row-only close/archive writers. Scope all large reads to
     // this participant; none of this preparation performs external I/O.
+    // Historical analysis does not read business metadata or retry fingerprints.
+    // Original evidence and the immutable-retry lookup retain both unchanged.
     const [context] = await timeProgress("learning-context", () => tx.$queryRaw<Array<{
       id: string | null; status: string; runtimeVersion: unknown; templateVersionId: string;
       activityId: string; chapterId: string; offeringId: string; offeringStatus: string; archivedAt: Date | null;
@@ -134,7 +162,7 @@ export async function ingestClassroomLearningEvents(claims: AuthClaims, input: u
         u.role AS "actorRole", u.status AS "actorStatus", u."sessionVersion" AS "actorSessionVersion",
         COALESCE((SELECT jsonb_agg(jsonb_build_object('idempotencyKey', le."idempotencyKey", 'metadata', le.metadata))
           FROM "LearningEvent" le WHERE le."userId" = u.id AND le."idempotencyKey" = ANY(${events.map(event => key(courseId, event))}::text[])), '[]'::jsonb) AS existing,
-        COALESCE((SELECT jsonb_agg(jsonb_build_object('metadata', le.metadata) ORDER BY le."receivedAt")
+        COALESCE((SELECT jsonb_agg(jsonb_build_object('metadata', jsonb_build_object('legacy', (le.metadata -> 'legacy') - 'metadata')) ORDER BY le."receivedAt")
           FROM "LearningEvent" le WHERE le."userId" = u.id AND le."classroomInstanceId" = ci.id AND le."participationId" = p.id
           AND EXISTS (SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(historySelection)}::jsonb)
             AS affected("stageKey" text, "sceneId" text, "wholeStage" boolean)
@@ -159,20 +187,23 @@ export async function ingestClassroomLearningEvents(claims: AuthClaims, input: u
     const { existing, history, ownSignalRows } = context;
     const design = { content: context.content };
     const seen = new Map(existing.map(event => [event.idempotencyKey, object(event.metadata)]));
+    const acceptedFingerprints = new Map<string, string>();
     const accepted: LearningEvent[] = [];
     for (const event of events) {
       const eventKey = key(courseId, event);
+      const requestFingerprint = fingerprint(event);
       const previous = seen.get(eventKey);
       if (previous) {
         // Historical rows predate the explicit fingerprint; compare their full
         // enriched legacy event. Never accept a changed event ID or body.
         const matches = typeof previous.requestFingerprint === "string"
-          ? previous.requestFingerprint === fingerprint(event)
+          ? previous.requestFingerprint === requestFingerprint
           : previous.legacy && fingerprint(previous.legacy as LearningEvent) === fingerprint(enrich(event, design?.content ?? {}));
         if (!matches) throw new PlatformError("LEARNING_EVENT_CONFLICT", "事件标识已用于不同内容，请保留原始记录", 409);
       } else {
         accepted.push(event);
-        seen.set(eventKey, { requestFingerprint: fingerprint(event) });
+        seen.set(eventKey, { requestFingerprint });
+        acceptedFingerprints.set(event.idempotencyKey, requestFingerprint);
       }
     }
     const incoming = accepted.map(event => enrich(event, design?.content ?? {}));
@@ -181,29 +212,46 @@ export async function ingestClassroomLearningEvents(claims: AuthClaims, input: u
     // Durable retries can still be acknowledged after closure; no new fact can.
     if (accepted.length) {
       const learningEvents = [...history.map(row => object(row.metadata).legacy as LearningEvent).filter(Boolean), ...incoming];
+      const previousComponents = ownSignalRows.flatMap(row => signalComponents(row.payload));
       const affected = new Set(incoming.map(scope));
       for (const event of incoming) if (event.type === "stage-goal-complete") {
-        for (const previous of [...learningEvents, ...ownSignals]) if (previous.stageKey === event.stageKey) affected.add(scope(previous));
+        for (const previous of [...learningEvents, ...previousComponents]) if (previous.stageKey === event.stageKey) affected.add(scope(previous));
       }
-      const nextSignals = [...affected].flatMap(value => {
+      const freshComponents = [...affected].flatMap(value => {
         const [stageKey, sceneId] = JSON.parse(value) as [string, string];
         const scoped = learningEvents.filter(event => event.stageKey === stageKey && ((event.sceneId ?? "") === sceneId || event.type === "stage-goal-complete"));
         const last = <K extends "expectedDurationSec" | "ttsDurationSec" | "plannedStudentActivitySec">(field: K) => [...scoped].reverse().find(event => typeof event[field] === "number")?.[field];
-        const attempts = ownSignals.filter(signal => scope(signal) === value).reduce((max, signal) => Math.max(max, signal.aiInterventionAttempts), 0);
+        const attempts = previousComponents.filter(signal => scope(signal) === value).reduce((max, signal) => Math.max(max, signal.aiInterventionAttempts), 0);
         return analyzeStudentLearning({ events: scoped, expectedDurationSec: last("expectedDurationSec") ?? 0, ttsDurationSec: last("ttsDurationSec"), plannedStudentActivitySec: last("plannedStudentActivitySec"), aiInterventionAttempts: attempts }).signals;
       });
-      const obsolete = ownSignalRows.filter(row => { const signal = object(row.payload).view as LearningSignal | undefined; return signal && affected.has(scope(signal)) && !nextSignals.some(next => next.id === signal.id); }).map(row => row.id);
+      const affectedIds = new Set([...previousComponents.filter(component => affected.has(scope(component))), ...freshComponents].map(component => component.id));
+      const grouped = new Map<string, LearningSignal[]>();
+      for (const component of [...previousComponents.filter(component => !affected.has(scope(component))), ...freshComponents]) {
+        if (affectedIds.has(component.id)) grouped.set(component.id, [...(grouped.get(component.id) ?? []), component]);
+      }
+      const nextSignals = [...grouped].map(([id, components]) => {
+        const previous = ownSignals.find(signal => signal.id === id);
+        const view = mergeSignalComponents(components, previous);
+        // Expiring one scope must not reset an intervention on another scope.
+        if (previous && !freshComponents.some(component => component.id === id)) {
+          view.status = previous.status;
+          if (previous.handledAt) view.handledAt = previous.handledAt;
+          if (previous.resolvedAt) view.resolvedAt = previous.resolvedAt;
+        }
+        return { view, components };
+      });
+      const obsolete = ownSignalRows.filter(row => { const signal = object(row.payload).view as LearningSignal | undefined; return signal && affectedIds.has(signal.id) && !grouped.has(signal.id); }).map(row => row.id);
       if (context.status.toUpperCase() !== "TEACHING" || context.offeringStatus.toUpperCase() !== "OPEN" || context.archivedAt || context.enrollmentStatus?.toUpperCase() !== "ACTIVE") throw new PlatformError("COURSE_LOCKED", "课堂当前不可写入", 409);
       const newFacts = incoming.map(event => ({
         id: randomUUID(), idempotencyKey: key(courseId, event), eventType: event.type,
         occurredAt: event.occurredAt, durationMs: event.durationMs ?? null,
-        metadata: { legacy: event, requestFingerprint: fingerprint(accepted.find(original => original.idempotencyKey === event.idempotencyKey)!) },
+        metadata: { legacy: event, requestFingerprint: acceptedFingerprints.get(event.idempotencyKey)! },
       }));
-      const newSignals = nextSignals.map(signal => ({
+      const newSignals = nextSignals.map(({ view: signal, components }) => ({
         id: `${participation.id}:${signal.id}`, type: signal.kind, severity: signal.severity, status: signal.status,
-        payload: { instanceId: courseId, collection: "learningSignals", provenance: { actorId: studentId, actorRole: "student" }, view: signal },
+        payload: { instanceId: courseId, collection: "learningSignals", provenance: { actorId: studentId, actorRole: "student" }, view: signal, components },
       }));
-      ownSignals = [...ownSignals.filter(signal => !affected.has(scope(signal))), ...nextSignals];
+      ownSignals = [...ownSignals.filter(signal => !affectedIds.has(signal.id)), ...nextSignals.map(signal => signal.view)];
       const courseVersion = Number(context.runtimeVersion ?? 1) + 1;
       const now = new Date();
       // One atomic statement records all evidence and derived facts. The
