@@ -10,6 +10,7 @@ import { SessionProvider, useSession } from './store';
 import { readSubmissionSaves, retainSubmissionSave, type SubmissionAction } from '@/lib/browser/submission-save-outbox';
 import type { ClassroomSubmission } from './types';
 import type { ActionEnvelope } from '@/lib/courses/contracts';
+import { getStagesForSystemMode } from '@/lib/system-mode';
 const navigation = vi.hoisted(() => ({ pathname: '/student/ai-collaboration/course' }));
 vi.mock('next/navigation', () => ({ usePathname: () => navigation.pathname }));
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn(), warning: vi.fn() } }));
@@ -39,7 +40,7 @@ it('recovers a failed teacher activity after projection succeeds and permits a s
   let rejectActivity = true;
   let version = 1;
   vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
-    if (url.startsWith('/api/courses?')) return Response.json({ courses: [course], user: { role: 'teacher', name: '教师' }, updatedAt: course.updatedAt });
+    if (url.startsWith('/api/courses?')) return Response.json({ courses: [{ ...course, stages: getStagesForSystemMode(), currentStageIndex: 1, stageVersion: 7 }], user: { role: 'teacher', name: '教师' }, updatedAt: course.updatedAt });
     if (url.endsWith('/actions')) {
       const envelope = JSON.parse(String(options?.body)) as ActionEnvelope;
       sent.push(envelope);
@@ -57,6 +58,7 @@ it('recovers a failed teacher activity after projection succeeds and permits a s
   await mount();
   act(() => api.setUiState(course.id, { teacherResourceProjection: projection }));
   await waitFor(() => expect(api.getCourse(course.id)?.uiState?.projectionVersion).toBe(1));
+  expect(sent[0].action).toMatchObject({ type: 'SET_UI_STATE', payload: { projectionControl: { baseStageVersion: 7, stageKey: 'ai-learning' } } });
   act(() => api.addActivity(course.id, '投屏知识讲授历史页面', projection.title));
   await waitFor(() => expect(api.saveState).toBe('error'));
   expect(await api.flushSaves()).toBe(false);
@@ -75,6 +77,36 @@ it('recovers a failed teacher activity after projection succeeds and permits a s
   expect(api.getCourse(course.id)?.status).toBe('finished');
   expect(api.saveState).toBe('saved');
   expect(await api.flushSaves()).toBe(true);
+});
+it('keeps the original projection stage token when a transport retry arrives after a stage change', async () => {
+  navigation.pathname = '/teacher/teach/course/classroom';
+  window.history.replaceState({}, '', navigation.pathname);
+  const sent: ActionEnvelope[] = [];
+  let stageIndex = 0;
+  let stageVersion = 7;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (url.startsWith('/api/courses?') || url.endsWith('/state')) return Response.json({ courses: [{ ...course, stages: getStagesForSystemMode(), currentStageIndex: stageIndex, stageVersion }], user: { role: 'teacher', name: '教师' }, updatedAt: course.updatedAt });
+    if (url.endsWith('/actions')) {
+      const envelope = JSON.parse(String(options?.body)) as ActionEnvelope;
+      sent.push(envelope);
+      if (envelope.action.type === 'SET_UI_STATE') {
+        if (sent.filter(item => item.action.type === 'SET_UI_STATE').length === 1) throw new Error('network unavailable');
+        return Response.json({ code: 'CLASSROOM_STAGE_CONFLICT', message: '课堂阶段已变化' }, { status: 409 });
+      }
+      stageIndex = 3; stageVersion = 8;
+      return Response.json({ requestId: envelope.requestId, courseVersion: 2, stageVersion, eventCursor: receiptCursor });
+    }
+    throw new Error(`Unexpected ${url}`);
+  }));
+  await mount();
+  act(() => api.setUiState(course.id, { resourceProjection: { resourceId: 'video', stageKey: 'launch', title: '项目视频', startedAt: course.updatedAt } }));
+  await waitFor(() => expect(sent.filter(item => item.action.type === 'SET_UI_STATE')).toHaveLength(1));
+  await act(async () => { api.setStage(course.id, 3); await api.flushSaves(); });
+  await waitFor(() => expect(sent.filter(item => item.action.type === 'SET_UI_STATE')).toHaveLength(2));
+  const attempts = sent.filter(item => item.action.type === 'SET_UI_STATE');
+  expect(attempts[1]).toEqual(attempts[0]);
+  expect(attempts[1].action).toMatchObject({ payload: { projectionControl: { baseStageVersion: 7, stageKey: 'launch' } } });
+  expect(api.getCourse(course.id)?.currentStageIndex).toBe(3);
 });
 it.each(['code', 'document'] as const)('keeps %s save diagnostics and retry without an overlapping workspace toast', async (type) => {
   vi.mocked(toast.error).mockClear();

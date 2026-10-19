@@ -106,6 +106,7 @@ describe("ActionEnvelopeSchema", () => {
         type: "SET_UI_STATE",
         payload: {
           courseId: "course-1",
+          projectionControl: { clientId: "tab", baseStageVersion: 2, stageKey: "launch" },
           patch: { resourceProjection: null },
         },
       },
@@ -129,6 +130,17 @@ describe("ActionEnvelopeSchema", () => {
     });
     expect(valid.success).toBe(true);
     expect(invalid.success).toBe(false);
+  });
+
+  it.each([
+    undefined,
+    { clientId: "old-tab" },
+    { clientId: "tab", baseStageVersion: 0, stageKey: "launch" },
+    { clientId: "tab", baseStageVersion: 1, stageKey: "" },
+  ])("rejects projection commands without a valid classroom stage token (%#)", projectionControl => {
+    expect(ActionEnvelopeSchema.safeParse({ requestId, action: { type: "SET_UI_STATE", payload: {
+      courseId: "course-1", projectionControl, patch: { resourceProjection: null },
+    } } }).success).toBe(false);
   });
 
   it("rejects incomplete survey scores or answers", () => {

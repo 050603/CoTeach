@@ -93,7 +93,8 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1366, height: 768
     fixture.fault.discussion = true;
     await page.goto(`/teacher/teach/${courseId}/classroom`);
     await page.getByRole("button", { name: "全屏授课", exact: true }).filter({ visible: true }).click();
-    await page.getByRole("button", { name: "AI 公开讨论", exact: true }).click();
+    await page.getByRole("button", { name: "工具", exact: true }).click();
+    await page.getByRole("dialog", { name: "课堂工具", exact: true }).getByRole("button", { name: "AI 公开讨论", exact: true }).click();
     const workspace = page.getByRole("region", { name: "AI 公开讨论工作台" });
     await expect(workspace.getByRole("alert")).toContainText("讨论暂时无法读取");
     fixture.fault.discussion = false;

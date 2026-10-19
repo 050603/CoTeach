@@ -29,6 +29,6 @@ services:
       - -ec
       - |
         /bin/sh /usr/local/bin/openpbl-nginx-edge-maintenance init
-        /docker-entrypoint.d/20-envsubst-on-templates.sh
+        /bin/sh /etc/nginx/openpbl-templates/render-config.sh
         /bin/sh /usr/local/bin/openpbl-nginx-edge-maintenance loop &
         exec nginx -g 'daemon off;'

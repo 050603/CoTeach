@@ -58,7 +58,7 @@ describe("course action rate limits", () => {
           requestId: "018f47a2-89d4-7c12-a4f4-18f244f6ec0b",
           action: {
             type: "SET_UI_STATE",
-            payload: { courseId: "course-1", patch: { resourceProjection: null } },
+            payload: { courseId: "course-1", projectionControl: { clientId: "tab", baseStageVersion: 1, stageKey: "launch" }, patch: { resourceProjection: null } },
           },
         }),
       },

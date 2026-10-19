@@ -7,7 +7,8 @@ import { prisma } from "@/lib/db/client";
 import type { AuthClaims } from "@/lib/auth/session";
 import type { PresenceMember, PresenceSnapshot } from "@/lib/presence";
 import { canAccessLegacyCourse } from "@/lib/platform/access";
-import { readPresenceSaveTelemetry, recordPendingSaveReport } from "@/lib/observability/pending-save-reports";
+import { readPresenceHeartbeat, recordPendingSaveReport } from "@/lib/observability/pending-save-reports";
+import { readShowcaseReceipts, recordShowcaseReceipt } from "@/lib/showcase/projection-receipts";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -47,7 +48,11 @@ async function putMeasured(
   }
   const captureSaveTelemetry = async () => {
     if (auth.claims.role !== "student" || !auth.claims.sub) return;
-    try { recordPendingSaveReport(auth.claims.sub, parsed.data.courseId, await readPresenceSaveTelemetry(request)); }
+    try {
+      const metadata = await readPresenceHeartbeat(request);
+      recordPendingSaveReport(auth.claims.sub, parsed.data.courseId, metadata?.pendingSaves);
+      await recordShowcaseReceipt(parsed.data.courseId, auth.claims.sub, metadata?.showcaseReceipt, redis);
+    }
     catch { /* Optional diagnostics cannot reject a valid presence heartbeat. */ }
   };
   const redis = await redisOrDatabase();
@@ -140,6 +145,7 @@ async function getMeasured(
     const members: PresenceMember[] = participations.map((row) => ({ id: row.enrollment.user.id, role: 'student', name: row.enrollment.user.displayName }));
     const snapshot: PresenceSnapshot = {
       members,
+      ...(auth.claims.role === "teacher" ? { showcaseReceipts: await readShowcaseReceipts(parsed.data.courseId, null) } : {}),
       degraded: true,
       source: "database",
     };
@@ -153,6 +159,7 @@ async function getMeasured(
     ? await redis.hmGet(detailsKey(parsed.data.courseId), members)
     : [];
   const snapshot: PresenceSnapshot = {
+    ...(auth.claims.role === "teacher" ? { showcaseReceipts: await readShowcaseReceipts(parsed.data.courseId, redis) } : {}),
     members: details.flatMap((value) => {
       if (!value) return [];
       try {

@@ -3,6 +3,7 @@ import { access, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { verifyMonacoRuntimeArtifact } from './monaco-static-runtime.mjs';
 import { verifyCourseReadWorkerRuntime } from './check-course-read-worker.mjs';
+import { verifyBuildAssetSnapshot } from './lib/production-assets.mjs';
 
 const standalone = path.resolve(process.env.NEXT_DIST_DIR || '.next-build', 'standalone');
 const forbidden = ['.openpbl-data', '.openpbl-runtime', '.cache', 'data/classrooms', 'deploy/secrets', 'deploy/.deploy.env', 'test-results'];
@@ -26,3 +27,5 @@ console.log('Monaco static browser runtime integrity and build manifest verified
 
 await verifyCourseReadWorkerRuntime(standalone);
 console.log('Standalone course read worker integrity and isolated Prisma runtime verified.');
+await verifyBuildAssetSnapshot(process.cwd(), process.env.NEXT_DIST_DIR || '.next-build');
+console.log('Public assets, browser chunks and workers match the production build snapshot.');

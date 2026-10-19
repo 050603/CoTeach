@@ -2,7 +2,7 @@
 
 import { useState, type ReactNode, type Ref } from "react";
 import { Popover } from "radix-ui";
-import { BarChart3, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, Lightbulb, MessagesSquare, Minimize2, MonitorUp, PanelTop, Pause, Play, RotateCcw, Users, Wrench, X } from "lucide-react";
+import { BarChart3, BookOpenCheck, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, Minimize2, MonitorUp, PanelTop, Pause, Play, RotateCcw, Users, Wrench, X } from "lucide-react";
 import type { Course } from "@/lib/session/types";
 import type { TeacherPresentationView } from "@/lib/classroom/presentation";
 import type { ClassroomTimingSnapshot } from "@/lib/classroom/timing";
@@ -49,7 +49,7 @@ function PresentationTimer({ timing, onTogglePause, onReset }: {
           <Clock3 aria-hidden="true" size={16} />
           <span className={styles.timingValues}>
             <span data-overtime={overtime}><span>{overtime ? "阶段超时" : "阶段剩余"}</span><strong>{stageClock}</strong></span>
-            <span><span>课程总时长</span><strong>{timing ? formatClock(timing.coursePlannedSec) : "--:--"}</strong></span>
+            <span><span>累计授课</span><strong>{timing ? formatClock(timing.courseElapsedSec) : "--:--"}</strong></span>
           </span>
           {paused ? <span className={styles.timingState}>已暂停</span> : null}
           <ChevronDown aria-hidden="true" size={12} />
@@ -70,12 +70,12 @@ function PresentationTimer({ timing, onTogglePause, onReset }: {
   </Popover.Root>;
 }
 
-export function TeacherPresentationControls({ course, view, details, discussion, discussionAvailable, onView, onDiscussion, onWorkspace, onDetailsClose, onStage, onTools, onAdvice, onEnd, stageActionsRef }: {
-  course: Course; view: TeacherPresentationView; details: boolean; discussion: boolean; discussionAvailable: boolean;
+export function TeacherPresentationControls({ course, view, details, discussion, onView, onWorkspace, onDetailsClose, onStage, onTools, onEnd, stageActionsRef, stageTransitionPending = false }: {
+  course: Course; view: TeacherPresentationView; details: boolean; discussion: boolean;
   onView: (view: TeacherPresentationView) => void; onWorkspace: () => void; onDetailsClose: () => void;
-  onDiscussion: () => void;
-  onStage: (index: number) => void; onTools: () => void; onAdvice: () => void; onEnd: () => void;
+  onStage: (index: number) => void; onTools: () => void; onEnd: () => void;
   stageActionsRef?: Ref<HTMLDivElement>;
+  stageTransitionPending?: boolean;
 }) {
   const isReflection = course.stages[course.currentStageIndex]?.key === "reflection";
   return <footer aria-label="全屏课堂操作栏" className={styles.controls} data-layout="single-row">
@@ -83,23 +83,22 @@ export function TeacherPresentationControls({ course, view, details, discussion,
       {!isReflection ? <div className={styles.views} aria-label="大屏视图">
         <button aria-pressed={!discussion && view === "teaching"} onClick={() => onView("teaching")} type="button"><MonitorUp size={20} />授课展示</button>
         <button aria-pressed={!discussion && view === "analytics"} onClick={() => onView("analytics")} type="button"><BarChart3 size={20} />班级学情</button>
+        {course.stages[course.currentStageIndex]?.key === "ai-learning" ? <button aria-pressed={!discussion && !details && view === "knowledge-review"} onClick={() => onView("knowledge-review")} type="button"><BookOpenCheck size={20} />知识点补讲</button> : null}
         {course.stages[course.currentStageIndex]?.view === "ai-collaboration" ? <button aria-pressed={!discussion && view === "student-work"} onClick={() => onView("student-work")} type="button"><FileText size={20} />学生成果</button> : null}
-        {discussionAvailable ? <button aria-pressed={discussion} className={styles.discussionEntry} onClick={onDiscussion} type="button"><MessagesSquare size={20} />AI 公开讨论</button> : null}
       </div> : null}
       <div className={styles.stageActions} ref={stageActionsRef} role="group" aria-label="当前阶段常用操作" />
     </div>
     <div className={styles.controlsRight} role="group" aria-label="右侧课堂操作">
-      {details ? <button onClick={onDetailsClose} type="button"><ChevronLeft size={18} />{view === "analytics" ? "返回汇总" : view === "student-work" ? "返回成果" : "返回展示"}</button> : <button onClick={onWorkspace} type="button"><PanelTop size={20} />课堂操作</button>}
+      {details ? <button onClick={onDetailsClose} type="button"><ChevronLeft size={18} />{view === "analytics" ? "返回汇总" : view === "student-work" ? "返回成果" : view === "knowledge-review" ? "返回补讲" : "返回展示"}</button> : <button onClick={onWorkspace} type="button"><PanelTop size={20} />课堂操作</button>}
       <div className={styles.stageControls}>
-        <button aria-label="上一教学阶段" disabled={course.currentStageIndex === 0} onClick={() => onStage(course.currentStageIndex - 1)} type="button"><ChevronLeft size={20} /></button>
-        <select aria-label="全屏教学阶段" onChange={(event) => onStage(Number(event.target.value))} value={course.currentStageIndex}>
+        <button aria-label="上一教学阶段" disabled={stageTransitionPending || course.currentStageIndex === 0} onClick={() => onStage(course.currentStageIndex - 1)} type="button"><ChevronLeft size={20} /></button>
+        <select aria-label="全屏教学阶段" disabled={stageTransitionPending} onChange={(event) => onStage(Number(event.target.value))} value={course.currentStageIndex}>
           {course.stages.map((stage, index) => <option key={stage.key} value={index}>{index + 1}. {stage.label}</option>)}
         </select>
-        <button aria-label="下一教学阶段" disabled={course.currentStageIndex === course.stages.length - 1} onClick={() => onStage(course.currentStageIndex + 1)} type="button"><ChevronRight size={20} /></button>
+        <button aria-label="下一教学阶段" disabled={stageTransitionPending || course.currentStageIndex === course.stages.length - 1} onClick={() => onStage(course.currentStageIndex + 1)} type="button"><ChevronRight size={20} /></button>
       </div>
       <button onClick={onTools} type="button"><Wrench size={20} />工具</button>
-      <button onClick={onAdvice} type="button"><Lightbulb size={20} />教学建议</button>
-      <button className={styles.end} onClick={onEnd} type="button">结束课堂</button>
+      <button className={styles.end} disabled={stageTransitionPending} onClick={onEnd} type="button">结束课堂</button>
     </div>
   </footer>;
 }

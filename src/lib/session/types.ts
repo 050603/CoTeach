@@ -648,6 +648,11 @@ export type ShowcaseViewState = {
   page?: number;
   /** Normalised scroll position for rich documents and continuous PDFs. */
   scrollRatio?: number;
+  /** Stable rich-document block and relative position within it. */
+  blockId?: string;
+  blockOffset?: number;
+  /** Relative vertical position within the current PDF page. */
+  pageOffset?: number;
   updatedAt: string;
   revision: number;
 };
@@ -666,6 +671,10 @@ export type ShowcasePresentationSnapshot = {
   status: ShowcasePresentationStatus;
   /** Monotonic lifecycle and viewport revision assigned by the server. */
   revision: number;
+  /** Classroom-wide projection generation; survives presenter changes. */
+  projectionVersion?: number;
+  controllerClientId?: string;
+  controlEpoch?: number;
   viewState?: ShowcaseViewState;
   rejectionReason?: string;
   requestedAt: string;
@@ -2440,9 +2449,9 @@ export const DEFAULT_STAGES: Stage[] = [
   },
   {
     key: "showcase",
-    label: "成果汇报与评价",
+    label: "成果汇报",
     view: "showcase-reporting",
-    description: "查看最终成果、申请汇报并跟随课堂同步展示",
+    description: "查看最终成果，由教师选择汇报学生并跟随全班同步展示",
   },
   {
     key: "reflection",

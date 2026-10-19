@@ -35,9 +35,12 @@ vi.mock("@/components/views/teacher/public-discussion-workspace", () => ({
   PublicDiscussionTeacherWorkspace: ({ hidden }: { hidden: boolean }) => <section aria-label="AI 公开讨论工作台" hidden={hidden}>讨论工作台内容<input aria-label="讨论临时记录" defaultValue="" /></section>,
 }));
 vi.mock("@/components/classroom/teacher-classroom-pulse", () => ({ TeacherClassroomPulse: () => null }));
-vi.mock("@/components/classroom/teacher-stage-dashboard", () => ({ TeacherStageDashboard: () => null, RealtimeTeachingActions: () => <div>当前教学建议</div> }));
+vi.mock("@/components/classroom/teacher-stage-dashboard", () => ({ TeacherStageDashboard: () => null, RealtimeTeachingActions: ({ stageKey }: { stageKey: string }) => <div>当前教学建议：{stageKey}</div> }));
 vi.mock("@/components/classroom/teacher-presentation-analytics", () => ({
   TeacherPresentationAnalytics: ({ onDetails }: { onDetails: () => void }) => <section aria-label="班级汇总"><button type="button" onClick={onDetails}>查看明细</button></section>,
+}));
+vi.mock("@/components/classroom/teacher-knowledge-review", () => ({
+  TeacherKnowledgeReview: ({ active }: { active: boolean }) => <section aria-label="知识点补讲" hidden={!active}><input aria-label="补讲本地选择" defaultValue="" /></section>,
 }));
 vi.mock("@/components/classroom/classroom-chrome", () => ({
   StageGateDialog: ({ open, onConfirm, targetIndex }: { open: boolean; onConfirm: () => void; targetIndex: number }) => open ? <div role="dialog" aria-label="阶段切换确认"><span>目标阶段 {targetIndex + 1}</span><button type="button" onClick={onConfirm}>确认阶段切换</button></div> : null,
@@ -60,6 +63,11 @@ function enterPresentation(expectedView = "teaching") {
   fireEvent.click(screen.getAllByRole("button", { name: "全屏授课" })[0]);
   expect(screen.getByTestId("shell").dataset.immersive).toBe("true");
   expect(screen.getByTestId("stage").dataset.presentation).toBe(expectedView);
+}
+
+function openPublicDiscussion() {
+  fireEvent.click(screen.getByRole("button", { name: "工具" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "课堂工具" })).getByRole("button", { name: "AI 公开讨论" }));
 }
 
 describe("teacher full-screen classroom integration", () => {
@@ -107,7 +115,7 @@ describe("teacher full-screen classroom integration", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(screen.getByTestId("stage").dataset.presentation).toBe(index === 1 ? "analytics" : "teaching");
       expect(screen.getByRole("button", { name: index === 1 ? "班级学情" : "授课展示" })).toHaveAttribute("aria-pressed", "true");
-      if (index === 1) fireEvent.click(screen.getByRole("button", { name: "AI 公开讨论" }));
+      if (index === 1) openPublicDiscussion();
       expect(screen.getByTestId("shell").dataset.immersive).toBe("true");
     }
     expect(mocks.updateCourse).not.toHaveBeenCalled();
@@ -165,15 +173,16 @@ describe("teacher full-screen classroom integration", () => {
     expect(mocks.updateCourse).not.toHaveBeenCalled();
   });
 
-  it("opens public discussion from its own footer entry and keeps it separate from classroom operations", () => {
+  it("opens public discussion from tools and retains discussion and classroom drafts", () => {
     mocks.course = { ...makeCourse(), currentStageIndex: 1 };
     render(<TeachClassroomPage />);
     fireEvent.change(screen.getByLabelText("阶段编辑草稿"), { target: { value: "保留课堂操作草稿" } });
     enterPresentation("analytics");
 
-    const discussionButton = screen.getByRole("button", { name: "AI 公开讨论" });
-    fireEvent.click(discussionButton);
-    expect(discussionButton).toHaveAttribute("aria-pressed", "true");
+    expect(within(screen.getByRole("contentinfo", { name: "全屏课堂操作栏" })).queryByRole("button", { name: "AI 公开讨论" })).toBeNull();
+    openPublicDiscussion();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "班级学情" })).toHaveAttribute("aria-pressed", "false");
     const discussionWorkspace = screen.getByRole("region", { name: "AI 公开讨论工作台" });
     expect(discussionWorkspace).not.toHaveAttribute("hidden");
     expect(screen.getByTestId("stage").closest("section")).toHaveAttribute("hidden");
@@ -186,15 +195,90 @@ describe("teacher full-screen classroom integration", () => {
     expect((screen.getByLabelText("阶段编辑草稿") as HTMLInputElement).value).toBe("保留课堂操作草稿");
     expect(discussionWorkspace).toHaveAttribute("hidden");
 
-    fireEvent.click(screen.getByRole("button", { name: "AI 公开讨论" }));
+    openPublicDiscussion();
     expect((screen.getByLabelText("讨论临时记录") as HTMLInputElement).value).toBe("保留讨论状态");
     expect(screen.getByTestId("stage").closest("section")).toHaveAttribute("hidden");
+    fireEvent.click(screen.getByRole("button", { name: "授课展示" }));
+    expect(discussionWorkspace).toHaveAttribute("hidden");
+    expect(screen.getByTestId("stage").dataset.presentation).toBe("teaching");
   });
 
   it("only shows the public discussion entry during knowledge teaching", () => {
     render(<TeachClassroomPage />);
     enterPresentation();
+    fireEvent.click(screen.getByRole("button", { name: "工具" }));
     expect(screen.queryByRole("button", { name: "AI 公开讨论" })).toBeNull();
+  });
+
+  it.each([0, 1, 2, 3, 4])("only offers knowledge review in the second stage, after analytics (stage %i)", (index) => {
+    mocks.course = { ...makeCourse(), currentStageIndex: index };
+    render(<TeachClassroomPage />);
+    expect(screen.queryByRole("button", { name: "知识点补讲" })).toBeNull();
+    enterPresentation(index === 1 ? "analytics" : "teaching");
+    const views = within(screen.getByRole("group", { name: "左侧展示操作" }));
+    if (index === 1) {
+      expect(views.getAllByRole("button").slice(0, 3).map((button) => button.textContent)).toEqual(["授课展示", "班级学情", "知识点补讲"]);
+    } else {
+      expect(views.queryByRole("button", { name: "知识点补讲" })).toBeNull();
+    }
+  });
+
+  it("keeps knowledge review selections while switching views and does not change the student projection", () => {
+    mocks.course = { ...makeCourse(), currentStageIndex: 1 };
+    const { rerender } = render(<TeachClassroomPage />);
+    enterPresentation("analytics");
+    fireEvent.click(screen.getByRole("button", { name: "知识点补讲" }));
+    const review = screen.getByRole("region", { name: "知识点补讲" });
+    const selection = within(review).getByRole("textbox", { name: "补讲本地选择" });
+    fireEvent.change(selection, { target: { value: "保留第二个知识点与预览页" } });
+    expect(screen.getByRole("button", { name: "知识点补讲" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "班级学情" })).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTestId("stage").closest("section")).toHaveAttribute("hidden");
+    expect(screen.queryByRole("region", { name: "班级汇总" })).toBeNull();
+    expect(screen.getByTestId("shell")).toHaveAttribute("data-immersive", "true");
+
+    for (const name of ["班级学情", "授课展示", "课堂操作"]) {
+      fireEvent.click(screen.getByRole("button", { name }));
+      expect(review).toHaveAttribute("hidden");
+      fireEvent.click(screen.getByRole("button", { name: "知识点补讲" }));
+      expect(screen.getByRole("region", { name: "知识点补讲" })).toBe(review);
+      expect(selection).toHaveValue("保留第二个知识点与预览页");
+    }
+    // A realtime course update must not remount the dedicated workspace.
+    mocks.course = { ...mocks.course!, updatedAt: "2026-10-19T00:00:00.000Z" };
+    rerender(<TeachClassroomPage />);
+    expect(selection).toHaveValue("保留第二个知识点与预览页");
+    fireEvent.click(screen.getByRole("button", { name: "退出全屏" }));
+    expect(review).toHaveAttribute("hidden");
+    enterPresentation("analytics");
+    fireEvent.click(screen.getByRole("button", { name: "知识点补讲" }));
+    expect(selection).toHaveValue("保留第二个知识点与预览页");
+    expect(mocks.updateCourse).not.toHaveBeenCalled();
+    expect(mocks.setUiState).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 1, 2, 3, 4])("opens stage %i teaching advice through tools", (index) => {
+    mocks.course = { ...makeCourse(), currentStageIndex: index };
+    render(<TeachClassroomPage />);
+    enterPresentation(index === 1 ? "analytics" : "teaching");
+    expect(within(screen.getByRole("contentinfo", { name: "全屏课堂操作栏" })).queryByRole("button", { name: "教学建议" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "工具" }));
+    const tools = screen.getByRole("dialog", { name: "课堂工具" });
+    fireEvent.click(within(tools).getByRole("button", { name: "教学建议" }));
+    expect(screen.getByRole("dialog", { name: "教学建议" })).toHaveTextContent(`当前教学建议：${mocks.course!.stages[index].key}`);
+    expect(screen.getByTestId("shell")).toHaveAttribute("data-immersive", "true");
+    expect(mocks.updateCourse).not.toHaveBeenCalled();
+  });
+
+  it("keeps the course preview link bound to the original template", () => {
+    mocks.course = { ...makeCourse(), platformContext: { offeringId: "offering", activityId: "activity", templateId: "template", templateVersionId: "version" } };
+    render(<TeachClassroomPage />);
+    enterPresentation();
+    fireEvent.click(screen.getByRole("button", { name: "工具" }));
+    const tools = within(screen.getByRole("dialog", { name: "课堂工具" }));
+    const link = tools.getByRole("link", { name: "查看课程" });
+    expect(link).toHaveAttribute("href", "/teacher/prepare/template/preview");
+    expect(link).toHaveAttribute("target", "_blank");
   });
 
   it("keeps all three practice views available and highlights only the selected view", () => {
@@ -238,7 +322,7 @@ describe("teacher full-screen classroom integration", () => {
     expect(mocks.updateCourse).not.toHaveBeenCalled();
   });
 
-  it("uses the stage gate and existing transition audit before advancing from fullscreen", () => {
+  it("uses the stage gate and existing transition audit before advancing from fullscreen", async () => {
     const { rerender } = render(<TeachClassroomPage />);
     enterPresentation();
     fireEvent.click(screen.getByRole("button", { name: "课堂操作" }));
@@ -254,7 +338,7 @@ describe("teacher full-screen classroom integration", () => {
     expect(patch.uiState?.classroomTiming?.activeStageKey).toBe("ai-learning");
     mocks.course = { ...mocks.course!, ...patch };
     rerender(<TeachClassroomPage />);
-    expect(screen.getByTestId("stage").dataset.presentation).toBe("analytics");
+    await waitFor(() => expect(screen.getByTestId("stage").dataset.presentation).toBe("analytics"));
     expect(screen.getByTestId("stage").dataset.immersive).toBe("true");
   });
 
@@ -268,17 +352,17 @@ describe("teacher full-screen classroom integration", () => {
       enterPresentation();
       const time = screen.getByRole("group", { name: "课堂时间" });
       const stageTime = within(time).getByText("阶段剩余").parentElement!;
-      const courseTime = within(time).getByText("课程总时长").parentElement!;
-      expect(courseTime).toHaveTextContent("01:00:00");
+      const courseTime = within(time).getByText("累计授课").parentElement!;
+      expect(courseTime).toHaveTextContent("00:00");
+      const initialStageTime = stageTime.textContent;
+      act(() => vi.advanceTimersByTime(5_000));
+      expect(courseTime).toHaveTextContent("00:05");
+      expect(stageTime.textContent).not.toBe(initialStageTime);
+
       fireEvent.click(within(time).getByRole("button", { name: "课堂计时控制" }));
       const timer = screen.getByRole("dialog", { name: "课堂计时控制" });
       const elapsed = within(timer).getByText("累计授课").closest("p")!;
-      expect(elapsed).toHaveTextContent("00:00");
-      const initialStageTime = stageTime.textContent;
-      act(() => vi.advanceTimersByTime(5_000));
       expect(elapsed).toHaveTextContent("00:05");
-      expect(courseTime).toHaveTextContent("01:00:00");
-      expect(stageTime.textContent).not.toBe(initialStageTime);
 
       fireEvent.click(screen.getByRole("button", { name: "班级学情" }));
       expect(time).toBeVisible();
@@ -290,6 +374,7 @@ describe("teacher full-screen classroom integration", () => {
       const pausedStageTime = stageTime.textContent;
       act(() => vi.advanceTimersByTime(10_000));
       expect(elapsed).toHaveTextContent("00:05");
+      expect(courseTime).toHaveTextContent("00:05");
       expect(stageTime.textContent).toBe(pausedStageTime);
       expect(mocks.setUiState).not.toHaveBeenCalled();
     } finally {
@@ -308,7 +393,7 @@ describe("teacher full-screen classroom integration", () => {
       let time = screen.getByRole("group", { name: "课堂时间" });
       act(() => vi.advanceTimersByTime(65_000));
       expect(within(time).getByText("阶段超时").parentElement).toHaveTextContent("+00:05");
-      expect(within(time).getByText("课程总时长").parentElement).toHaveTextContent("05:00");
+      expect(within(time).getByText("累计授课").parentElement).toHaveTextContent("01:05");
       fireEvent.click(within(time).getByRole("button", { name: "课堂计时控制" }));
       expect(within(screen.getByRole("dialog", { name: "课堂计时控制" })).getByText("累计授课").closest("p")).toHaveTextContent("01:05");
 
@@ -318,10 +403,13 @@ describe("teacher full-screen classroom integration", () => {
       time = screen.getByRole("group", { name: "课堂时间" });
       expect(within(time).queryByText("阶段超时")).toBeNull();
       expect(within(time).getByText("阶段剩余").parentElement).toHaveTextContent("01:00");
-      expect(within(time).getByText("课程总时长").parentElement).toHaveTextContent("05:00");
+      expect(within(time).getByText("累计授课").parentElement).toHaveTextContent("01:05");
       expect(screen.queryByRole("dialog", { name: "课堂计时控制" })).toBeNull();
       fireEvent.click(within(time).getByRole("button", { name: "课堂计时控制" }));
       expect(within(screen.getByRole("dialog", { name: "课堂计时控制" })).getByText("累计授课").closest("p")).toHaveTextContent("01:05");
+      act(() => vi.advanceTimersByTime(5_000));
+      expect(within(time).getByText("累计授课").parentElement).toHaveTextContent("01:10");
+      expect(within(screen.getByRole("dialog", { name: "课堂计时控制" })).getByText("累计授课").closest("p")).toHaveTextContent("01:10");
     } finally {
       vi.useRealTimers();
     }

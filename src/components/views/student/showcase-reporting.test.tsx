@@ -128,10 +128,12 @@ describe("NewShowcaseStudentView", () => {
     expect(screen.getByTestId("student-showcase-sidebar").textContent).not.toContain("成果未就绪");
   });
 
-  it("explains that the teacher is evaluating after the projection ends", () => {
+  it("treats a legacy evaluation as completed without a classroom evaluation step", () => {
     const evaluation = { ...state().data.queue[0], status: "evaluating" as const };
     mocks.state = { ...state(), data: { ...state().data, queue: [evaluation], currentQueueItem: evaluation, presentations: [{ id: "p1", courseId: "course-1", groupId: "g1", studentId: "s1", artifactKind: "document" as const, artifactVersionId: "a1", artifactTitle: artifact.title, displayMode: "continuous" as const, status: "evaluating" as const, revision: 2, requestedAt: now, endedAt: now, updatedAt: now }] } };
     render(<NewShowcaseStudentView course={course} />);
-    expect(screen.getByText("教师正在进行课堂点评，评价结束后会自动进入下一位。")).toBeTruthy();
+    expect(screen.getByText("本次汇报已完成")).toBeTruthy();
+    expect(screen.queryByText(/教师正在进行.*点评/)).toBeNull();
+    expect(screen.getByRole("list", { name: "汇报流程" }).children).toHaveLength(5);
   });
 });

@@ -47,3 +47,47 @@
 @container (max-width: 1099px) { .layout, .teacherLayout { grid-template-columns: minmax(0, 1fr); } .immersiveLayout { height: auto; flex: none; } .immersiveMain { overflow: visible; } .teacherPreview.immersivePreview { height: clamp(17rem, calc(100dvh - 19rem), 48rem); flex: none; } .immersiveAside { max-height: min(34rem, 65dvh); } .projectedLayout { grid-template-columns: minmax(0, 1fr); } .projectedLayout .aside { display: none; } }
 @container (max-width: 767px) { .picker { flex-basis: 100%; max-width: none; } .header { gap: .3rem; } .toolbar { gap: .35rem; } .slidesPreview { height: clamp(19rem, 42dvh, 27rem); } .student .slidesPreview { height: clamp(18rem, calc(100dvh - 19rem), 38rem); } }
 @media (max-height: 650px) { .preview { height: max(15rem, calc(100dvh - 16.5rem)); } .teacherPreview { height: max(15rem, calc(100dvh - 18rem)); } }
+
+/* Teacher selection keeps the roster beside the preview, and out of projection. */
+.selectionSummary { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1.1rem; min-height: 2.75rem; padding: .4rem .2rem; font-size: .8125rem; color: var(--pbl-text-muted); }
+.selectionLayout { display: grid; grid-template-columns: 17.5rem minmax(0, 1fr); gap: .75rem; flex: 1; min-height: 0; }
+.selectionAside { min-width: 0; min-height: 0; overflow: hidden; border: 1px solid var(--pbl-border); border-radius: var(--radius-md); background: var(--pbl-surface); }
+.studentList { display: flex; height: 100%; min-height: 0; flex-direction: column; }
+.selectionTabs { display: flex; flex-shrink: 0; gap: .25rem; padding: .35rem; border-bottom: 1px solid var(--pbl-border); }
+.selectionTabs button { min-width: 0; min-height: 2.75rem; flex: 1; border-radius: var(--radius-xs); padding: .25rem; font-size: .75rem; font-weight: 600; }
+.selectionTabs button[aria-selected="true"] { color: var(--pbl-teacher); background: var(--pbl-teacher-soft); }
+.studentSearch { min-height: 2.75rem; width: calc(100% - 1rem); margin: .5rem; padding: .5rem .7rem; border: 1px solid var(--pbl-border); border-radius: var(--radius-xs); font-size: 1rem; }
+.studentListBody { min-height: 0; max-height: calc(100dvh - 24rem); overflow-y: auto; }
+.studentRow { border-top: 1px solid var(--pbl-border); }
+.studentRow[data-current="true"] { background: var(--pbl-teacher-soft); box-shadow: inset 3px 0 var(--pbl-teacher); }
+.studentRowPreview { display: flex; width: 100%; min-height: 2.75rem; flex-direction: column; align-items: flex-start; gap: .2rem; padding: .75rem .8rem .35rem; text-align: left; }
+.studentRowPreview strong { font-size: .875rem; }
+.studentRowPreview span, .studentRowPreview small { font-size: .75rem; line-height: 1.5; overflow-wrap: anywhere; color: var(--pbl-text-muted); }
+.studentRowActions { display: flex; gap: .35rem; padding: 0 .5rem .35rem; }
+.studentRowActions button { min-height: 2.75rem; min-width: 2.75rem; display: inline-flex; align-items: center; justify-content: center; padding: .35rem .6rem; font-size: .75rem; font-weight: 600; color: var(--pbl-teacher); }
+.studentRowActions button:disabled { opacity: .4; }
+.previewStudentHeader { display: flex; min-height: 3.5rem; flex-shrink: 0; flex-wrap: wrap; align-items: center; gap: .5rem; padding: .5rem .75rem; border-bottom: 1px solid var(--pbl-border); }
+.openStudentList { display: none; }
+.recommendationReasons { display: flex; flex-wrap: wrap; gap: .4rem .8rem; padding: .5rem .75rem; border-bottom: 1px solid var(--pbl-border); background: var(--pbl-teacher-soft); font-size: .75rem; line-height: 1.6; }
+.recommendationReasons details { min-width: 0; max-width: 100%; }
+.recommendationReasons summary { cursor: pointer; overflow-wrap: anywhere; }
+.recommendationReasons p { max-width: 50rem; margin-top: .35rem; color: var(--pbl-text-muted); overflow-wrap: anywhere; }
+.selectionFooter { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; padding: .65rem 0; }
+.handoff { margin-bottom: .6rem; padding: .65rem .8rem; border-radius: var(--radius-sm); background: #ecfdf5; color: #065f46; font-size: .8125rem; line-height: 1.6; }
+.projectionOverlay { position: fixed; inset: 0; z-index: 180; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--pbl-surface, white); color: var(--pbl-text, #292524); }
+.projectionOverlay[hidden] { display: none; }
+.projectionHeader, .projectionFooter { display: flex; flex-wrap: wrap; align-items: center; flex-shrink: 0; gap: .5rem .75rem; min-height: 3.5rem; padding: .35rem .75rem; background: white; }
+.projectionHeader { border-bottom: 1px solid var(--pbl-border); }
+.projectionHeader strong { color: var(--pbl-teacher); }
+.projectionFooter { border-top: 1px solid var(--pbl-border); }
+.projectionBody { min-height: 0; min-width: 0; flex: 1; overflow: hidden; }
+.browseBackdrop { position: fixed; inset: 0; z-index: 185; padding: .75rem; background: #1f2933a6; }
+.browseDialog { display: flex; height: 100%; min-height: 0; overflow: auto; border-radius: var(--radius-md); background: var(--pbl-surface); padding: .75rem; }
+.browseDialog > .workspace { display: flex; width: 100%; min-height: 0; flex-direction: column; }
+.immersiveWorkspace .selectionLayout > .main, .browseDialog .selectionLayout > .main { min-height: 0; overflow: hidden; }
+.immersiveWorkspace .studentListBody, .browseDialog .studentListBody { max-height: none; flex: 1; }
+.browseDialog .teacherPreview { height: auto; min-height: 0; flex: 1; }
+button.toolbarButton:disabled { opacity: .5; }
+@container (max-width: 900px) { .selectionLayout { grid-template-columns: minmax(0, 1fr); } .selectionAside { display: none; } .openStudentList { display: inline-flex; } }
+@media (max-height: 650px) { .selectionAside { display: none; } .selectionLayout { grid-template-columns: minmax(0, 1fr); } .openStudentList { display: inline-flex; } .selectionSummary { gap: .25rem .75rem; } .projectionHeader, .projectionFooter { min-height: 3rem; padding-block: .1rem; } .browseDialog .teacherPreview { min-height: 8rem; } }
+@media (max-width: 640px) { .projectionHeader, .projectionFooter { gap: .25rem .4rem; padding-inline: .4rem; } .projectionHeader { font-size: .8125rem; } .projectionFooter > :first-child { margin-right: auto; } .browseBackdrop { padding: 0; } .browseDialog { padding: .5rem; border-radius: 0; } .selectionFooter > :first-child { flex-basis: 100%; } }

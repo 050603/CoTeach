@@ -3,7 +3,7 @@ import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
 import { DEFAULT_STAGES, type Course } from "../src/lib/session/types";
 import { composeExperimentForms, publicExperimentQuestions, type ExperimentConfig, type ExperimentQuestion } from "../src/lib/platform/experiment";
-import { COTEACH_COMMUNITY_REFERENCE, COTEACH_SYSTEM_REFERENCE, COTEACH_TEACHER_REFERENCE, createCoTeachAssessmentTemplate } from "../src/lib/platform/experiment-templates";
+import { COTEACH_ASSESSMENT_TEMPLATE, COTEACH_COMMUNITY_REFERENCE, COTEACH_SYSTEM_REFERENCE, COTEACH_TEACHER_REFERENCE, createCoTeachAssessmentTemplate } from "../src/lib/platform/experiment-templates";
 import { captureDesktopScreenshot, desktopAcceptanceProfiles, desktopAcceptanceViewports, desktopOnly, withDesktopProfile } from './fixtures/desktop-coverage';
 
 test.use({ serviceWorkers: "block" });
@@ -248,15 +248,16 @@ for (const viewport of templateViewports) {
     });
     await page.goto(`${baseURL}/teacher/classes/offering/activities/activity/experiment`);
     const template = page.getByRole("region", { name: "前后测模板", exact: true });
-    const description = await template.getByText("前测 9 道知识题；后测 9 道知识题、34 道 CoI 和 10 道系统使用体验题。", { exact: true }).boundingBox();
+    const description = await template.getByText(COTEACH_ASSESSMENT_TEMPLATE.description, { exact: true }).boundingBox();
     expect(description && description.width > 200).toBe(true);
     await page.getByRole("button", { name: "一键应用前后测模板" }).click();
     await expect(page.getByRole("tab", { name: "共用题 9" })).toBeVisible();
-    await expect(page.getByRole("tab", { name: "后测专属 44" })).toBeVisible();
+    await expect(page.getByRole("tab", { name: "后测专属 45" })).toBeVisible();
     await page.getByRole("tab", { name: "学生视角预览" }).click();
     await page.getByRole("tab", { name: "后测", exact: true }).click();
     const preview = page.getByLabel("后测题目预览");
-    await expect(preview.locator("fieldset")).toHaveCount(53);
+    await expect(preview.locator("fieldset")).toHaveCount(54);
+    await expect(preview.getByRole("region", { name: "意见与建议（选填）" }).getByRole("textbox")).toBeVisible();
     await expect(preview.getByText(/^(?:K|CoI|S)\d+　/)).toHaveCount(0);
     await expect(preview.getByText(/Chinese System Usability Scale|来源：|DOI:/)).toHaveCount(0);
     for (const note of [COTEACH_TEACHER_REFERENCE, COTEACH_COMMUNITY_REFERENCE, COTEACH_SYSTEM_REFERENCE]) {
@@ -272,7 +273,8 @@ for (const viewport of templateViewports) {
     expect(savedVersion).toBe(1);
     expect(config.customSetting).toBe("preserved");
     expect(config.experiment?.sharedQuestions).toHaveLength(9);
-    expect(config.experiment?.posttest).toHaveLength(44);
+    expect(config.experiment?.posttest).toHaveLength(45);
+    expect(config.experiment?.posttest.at(-1)).toMatchObject({ type: "short-answer", optional: true });
     expect(config.experiment?.posttest[13].group?.referenceNote).toBe(COTEACH_COMMUNITY_REFERENCE);
   });
 
@@ -322,8 +324,12 @@ for (const viewport of templateViewports) {
         if (!await next.count()) break;
         await next.click();
       }
+      const feedback = page.getByRole("region", { name: "意见与建议（选填）" });
+      await expect(feedback.getByRole("textbox")).toHaveValue("");
+      await expect(page.locator("fieldset")).toHaveCount(1);
       await page.getByRole("button", { name: "检查并提交", exact: true }).click();
-      await expect(page.getByText("所有题目已完成", { exact: true })).toBeVisible();
+      await expect(page.getByText("必答题已完成", { exact: true })).toBeVisible();
+      await expect(page.getByRole("textbox", { name: "跳题原因" })).toHaveCount(0);
       const request = page.waitForRequest((candidate) => new URL(candidate.url()).pathname.endsWith("/experiment") && candidate.method() === "POST");
       await page.getByRole("button", { name: "确认提交后测", exact: true }).click();
       expect(Object.keys((await request).postDataJSON().answers)).toHaveLength(53);

@@ -37,9 +37,15 @@ curl --fail http://127.0.0.1:3000/api/health/live
 
 学生草稿在发送前保留按账号与课堂隔离的本机待确认请求，刷新后先验证身份，再以原请求编号和原内容取得回执。退出或切课不会删除未确认请求，返回原账号与课堂后继续恢复；不要通过清空整站浏览器存储处理保存异常。真实版本冲突保留本机与服务器两份内容，页面提供对比、选择和下载入口。浏览器存储不可用时明确显示未保存状态，须保留页面并导出当前内容，不能将另一项操作的成功视作全部草稿已确认。
 
-`pnpm start` 会从 `.next-build` 创建 `.openpbl-runtime/releases/<BUILD_ID>` 不可变运行目录，避免下一次构建覆盖正在服务的版本。重启前先执行 `prepare`，可避免服务启动探测期间另一个构建清空暂存目录、导致服务继续使用旧版本。健康检查通过后，还应核对实际运行目录的 `BUILD_ID` 与本次准备的版本一致。
+`pnpm build` 在全部检查通过后自动准备 `.openpbl-runtime/releases/<BUILD_ID>` 不可变运行目录，再退出成功；`prepare` 可以重复执行。`pnpm start` 也会先在锁内准备版本，只把完成的运行路径交给服务进程，不在服务运行期间持有构建锁。健康检查通过后，还应核对实际运行目录的 `BUILD_ID` 与本次准备的版本一致。
 
-需要人工恢复明确的上一可用构建时，`openpbl.service` 支持 `OPENPBL_RUNTIME_BUILD_ID`。它只选择现有 `.openpbl-runtime/releases/<BUILD_ID>`，校验非空安全字符、真实目录与可读 `server.js`，以及 `.release-ready` 和内嵌 `.next-build/BUILD_ID` 都与指定编号一致；坏 pin 会在读取密钥、连接依赖或执行迁移前失败，不会悄悄选择别的构建。它不要求旧版本具备新的 Monaco 清单，不创建构建、不自动回滚。未设置时保持原当前构建/历史版本 fallback 行为；显式空值会拒绝。示例中的 `nnqWCt3nGF7C-B5617Dl4` 是本机已保留版本，其他环境换成实际已验证编号。
+生产构建、类型检查和发布准备共用 `.openpbl-runtime/production-task.lock` 的操作系统锁；并发操作在写入前以退出码 75 明确失败，不清空另一项操作的产物。锁随进程结束释放。Linux 宿主需要 `flock`（util-linux），构建镜像已安装。
+
+构建会同步被 Git 忽略的文档解析器和 PDF.js，在 `.next-build/public` 保存本次公共资源快照，并对公共文件、浏览器 chunk 和两个后台 worker 记录 SHA-256 清单。`prepare` 只复制本次快照，完成文件和依赖检查后才写 `.release-ready`；后续工作区清理不能改变已构建版本。启动时优先选择校验通过的完整运行目录，不把暂存目录里刚出现的 `server.js` 当成构建完成。不能仅凭 `/api/health/live` 成功判定 PPT/PDF 预览可用，还需检查模块 MIME 和实际课件加载。
+
+PDF.js 主模块与 worker 使用 `src/lib/browser/pdf-runtime-version.json` 固定的同一版本目录；升级依赖时同步更新该文件，版本不一致会使同步失败。宿主发布会从保留的完整运行版本携带旧的 PDF 版本目录，避免长驻课堂在升级后混用主模块与 worker；旧固定 URL 继续供已有页面使用。成功加载的模块共用，明确的网络加载失败最多重试一次，失败不会永久缓存。
+
+需要人工恢复明确的上一可用构建时，`openpbl.service` 支持 `OPENPBL_RUNTIME_BUILD_ID`。它只选择现有 `.openpbl-runtime/releases/<BUILD_ID>`，校验非空安全字符、真实目录与可读 `server.js`，以及 `.release-ready` 和内嵌 `.next-build/BUILD_ID` 都与指定编号一致；新版本同时核对资源清单，旧版本至少检查文档解析入口与 PDF.js 主模块、worker。缺资源或坏 pin 会在读取密钥、连接依赖或执行迁移前失败，不会悄悄选择别的构建。它不要求旧版本具备新的 Monaco 清单，不创建构建、不自动回滚。未设置时选择已完成且校验通过的运行目录；显式空值会拒绝。CI 部署在重启前核对显式 pin 与本次构建是否一致，不一致时保留运行服务并明确报错。示例中的 `nnqWCt3nGF7C-B5617Dl4` 仅作编号示例，应使用实际校验通过的版本。
 
 先确认旧代码与当前数据库迁移、已接收后台任务的格式兼容，并保留配套备份。以下预检只读取文件，不启动应用或数据库：
 
@@ -169,6 +175,23 @@ docker compose --env-file deploy/.deploy.env \
 ```
 
 首次准备 [Secret 文件](secrets.example/README.md)、`deploy/.deploy.env` 和 HTTPS 证书。Compose 中有必需变量插值，包括迁移镜像标识、域名和精简备份目标；按实际启用服务准备其配置。证书初始化入口见 [bootstrap-certificate.sh](bootstrap-certificate.sh)。
+
+Nginx 将整个 `deploy/nginx/` 目录只读挂载到 `/etc/nginx/openpbl-templates/`，避免 Git checkout 或编辑器原子替换文件后，单文件 bind 仍引用旧 inode。启动入口 [render-config.sh](nginx/render-config.sh) 只选择 `OPENPBL_NGINX_TEMPLATE` 指定的一份模板（默认 HTTPS，另支持 HTTP 和证书 bootstrap），通过镜像自带 envsubst 生成 `conf.d/default.conf`；不会把目录里的多个模板全部加载，也不会覆盖其他站点或 edge 日志 include。
+
+从旧单文件挂载迁移时，先核对实际 Compose 组合，保存容器内另外维护的 `conf.d/*.conf` 和已有挂载；检查 `docker compose ... config --quiet` 后，仅重建 Nginx：`docker compose ... up -d --no-deps --no-build --pull never --force-recreate nginx`。新增挂载必须重建容器，单独 reload 或 restart 不会应用 Compose 的挂载变更。及时恢复额外站点配置并执行 `nginx -t`，再 reload 和检查其入口；不能用重建整个服务栈代替。当前本机的 `praixis-ai-dialogue.conf` 由独立 `openpbl-ai-dialogue-proxy.service` 写入容器层，需在迁移时保留并恢复，或调用该服务所属项目的 `reconcile-proxy` 入口重新安装；不要将其误认为持久 bind。
+
+目录挂载生效后，模板更新仍需明确渲染、检查并重新加载。渲染器先验证包含其他站点的完整候选配置，通过后才原子替换 `default.conf`，语法错误会保留旧文件。依次执行下列命令，任一步失败即停止；操作前仍应备份 `default.conf`，用于后续加载失败时恢复。六小时维护循环只 reload 已生成配置，不会自动发布尚未检查的模板修改：
+
+```bash
+docker compose --env-file deploy/.deploy.env -f docker-compose.prod.yml -f docker-compose.ip.yml \
+  exec -T nginx /bin/sh /etc/nginx/openpbl-templates/render-config.sh
+docker compose --env-file deploy/.deploy.env -f docker-compose.prod.yml -f docker-compose.ip.yml \
+  exec -T nginx nginx -t
+docker compose --env-file deploy/.deploy.env -f docker-compose.prod.yml -f docker-compose.ip.yml \
+  exec -T nginx nginx -s reload
+```
+
+按实际配置追加已有覆盖文件。核对宿主和容器中所选模板的 `sha256sum` 相同，并从公网验证现有哈希资源、`/vendor/` 资源及缺失资源的状态和缓存头；应用健康接口不能代替代理资源验收。隔离回归入口为 `node --test scripts/lib/nginx-static-cache.test.mjs scripts/lib/nginx-template-render.test.mjs`，涉及真实 Nginx 的测试仅使用已缓存镜像，不拉取镜像或操作生产代理。
 
 当前宿主启用监控时，在上述两个 Compose 文件之后追加 [宿主覆盖](monitoring/docker-compose.host.yml)，仅启动 Prometheus。它使用本机缓存的固定镜像，以监控令牌文件的属主运行，保留令牌 `0600` 权限；采集现有 `127.0.0.1:18082` 内部入口，面板仅监听 `127.0.0.1:9090`。先确认该端口空闲，当前操作用户与令牌文件属主一致，再逐步执行；前一步失败时停止：
 

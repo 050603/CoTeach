@@ -6,8 +6,13 @@ import { startPhasedPolling } from "@/lib/browser/scoped-read-lane";
 import type { FinalArtifactSummary, ShowcasePresentationSnapshot } from "@/lib/session/types";
 import { subscribeShowcasePresentation } from "@/lib/showcase/realtime-client";
 import type { ShowcaseAction, ShowcaseData, ShowcaseEventPayload } from "@/lib/showcase/types";
+import { projectionClientId } from "@/lib/realtime/projection-controller";
+import { LatestValueQueue } from "@/lib/realtime/latest-value-queue";
+import type { ShowcaseViewStatePatch } from "@/components/showcase/showcase-artifact-viewer";
 
 type HookState = {
+  courseId: string | undefined;
+  role: "teacher" | "student";
   data?: ShowcaseData;
   loading: boolean;
   error?: string;
@@ -20,20 +25,22 @@ function isTeacherPage(): boolean {
 function mergeSnapshot(
   data: ShowcaseData,
   snapshot: ShowcasePresentationSnapshot,
+  includeHistory = true,
 ): ShowcaseData {
-  const previous = data.presentations.find((item) => item.id === snapshot.id);
+  const previous = data.activePresentation?.id === snapshot.id ? data.activePresentation : data.presentations.find((item) => item.id === snapshot.id);
   const merged = {
     ...previous,
     ...snapshot,
     studentName: snapshot.studentName ?? previous?.studentName,
   };
-  const presentations = [
+  const presentations = includeHistory || data.presentations.some(item => item.id === snapshot.id) ? [
     merged,
     ...data.presentations.filter((item) => item.id !== snapshot.id),
-  ];
+  ] : data.presentations;
   return {
     ...data,
     presentations,
+    projectionVersion: Math.max(data.projectionVersion ?? 0, snapshot.projectionVersion ?? 0),
     activePresentation: snapshot.status === "active"
       ? merged
       : data.activePresentation?.id === snapshot.id
@@ -45,7 +52,10 @@ function mergeSnapshot(
 function applyRealtimePayload(
   data: ShowcaseData,
   payload: ShowcaseEventPayload,
+  includeHistory = true,
 ): ShowcaseData {
+  const version = payload.projectionVersion ?? payload.snapshot?.projectionVersion;
+  if (version !== undefined && version < (data.projectionVersion ?? 0)) return data;
   let next = data;
   if (Object.prototype.hasOwnProperty.call(payload, "presentingGroupId")
     || Object.prototype.hasOwnProperty.call(payload, "presentingStudentId")
@@ -83,16 +93,17 @@ function applyRealtimePayload(
   }
   if (payload.snapshot) {
     const incomingRevision = payload.snapshot.revision ?? payload.snapshot.viewState?.revision ?? 0;
-    const existingRevision = next.presentations.find((item) => item.id === payload.snapshot!.id)?.revision
+    const existingRevision = (next.activePresentation?.id === payload.snapshot.id ? next.activePresentation.revision : undefined)
+      ?? next.presentations.find((item) => item.id === payload.snapshot!.id)?.revision
       ?? next.presentations.find((item) => item.id === payload.snapshot!.id)?.viewState?.revision
       ?? 0;
     // Every lifecycle and viewport update carries the same server revision.
     // Do not let a delayed terminal event clear a newer active snapshot.
     if (incomingRevision >= existingRevision) {
-      next = mergeSnapshot(next, payload.snapshot);
+      next = mergeSnapshot(next, payload.snapshot, includeHistory);
     }
   }
-  return next;
+  return version === undefined ? next : { ...next, projectionVersion: Math.max(next.projectionVersion ?? 0, version) };
 }
 
 function mergeLoadedData(current: ShowcaseData | undefined, incoming: ShowcaseData): ShowcaseData {
@@ -106,7 +117,14 @@ function mergeLoadedData(current: ShowcaseData | undefined, incoming: ShowcaseDa
   // `presentations` is the revision-merged source of truth. Looking up the
   // active row there avoids resurrecting a delayed lower-revision
   // `activePresentation` field from a polling response.
-  const activePresentation = presentations.find((item) => item.status === "active") ?? null;
+  const incomingVersion = incoming.projectionVersion ?? 0;
+  const currentVersion = current.projectionVersion ?? 0;
+  let activePresentation = incoming.activePresentation ?? null;
+  if (incomingVersion < currentVersion) return { ...incoming, ...current, presentations, ownArtifacts: incoming.ownArtifacts };
+  const previousActive = current.activePresentation;
+  if (previousActive && activePresentation?.id === previousActive.id && activePresentation.revision < previousActive.revision) activePresentation = previousActive;
+  const historical = activePresentation && presentations.find(item => item.id === activePresentation!.id);
+  if (historical && historical.revision >= activePresentation!.revision) activePresentation = historical.status === "active" ? historical : null;
   return {
     ...incoming,
     presentations,
@@ -131,9 +149,16 @@ type ReadScope = {
 };
 
 export function useShowcasePresentation(courseId: string | undefined) {
-  const [state, setState] = useState<HookState>({ loading: Boolean(courseId) });
-  const scopeRef = useRef<ReadScope | null>(null);
   const role = isTeacherPage() ? "teacher" : "student";
+  const [state, setState] = useState<HookState>({ courseId, role, loading: Boolean(courseId) });
+  const scopeRef = useRef<ReadScope | null>(null);
+  const [controlError, setControlError] = useState<string>();
+  const viewportQueue = useRef<LatestValueQueue<ShowcaseViewStatePatch> | null>(null);
+  const pendingViewport = useRef<ShowcaseViewStatePatch>({});
+  const active = state.courseId === courseId && state.role === role ? state.data?.activePresentation : undefined;
+  const needsTakeover = role === "teacher" && Boolean(active && (active.controllerClientId !== projectionClientId() || active.controlEpoch === undefined));
+  const activeId = active?.id;
+  const activeControlEpoch = active?.controlEpoch ?? 0;
 
   const load = useCallback(() => {
     const scope = scopeRef.current;
@@ -142,9 +167,11 @@ export function useShowcasePresentation(courseId: string | undefined) {
   }, [courseId, role]);
 
   useEffect(() => {
-    setState({ loading: Boolean(courseId) });
+    setState({ courseId, role, loading: Boolean(courseId) });
+    setControlError(undefined);
     if (!courseId) return;
     const controller = new AbortController();
+    pendingViewport.current = {};
     let inFlight: Promise<void> | undefined;
     let pendingFreshRead = false;
     const scope: ReadScope = {
@@ -170,12 +197,13 @@ export function useShowcasePresentation(courseId: string | undefined) {
               if (!response.ok) throw new Error(payload?.message ?? `汇报状态读取失败（${response.status}）`);
               if (scope.active && !pendingFreshRead) {
                 setState((current) => ({
+                  ...current,
                   data: mergeLoadedData(current.data, payload as ShowcaseData),
                   loading: false, error: undefined,
                 }));
               }
             } catch (error) {
-              if (scope.active && !controller.signal.aborted) {
+              if (scope.active && !controller.signal.aborted && !pendingFreshRead) {
                 setState((current) => ({ ...current, loading: false, error: error instanceof Error ? error.message : "汇报状态读取失败" }));
               }
             }
@@ -206,11 +234,7 @@ export function useShowcasePresentation(courseId: string | undefined) {
         scope.invalidatePending();
       }
       if (payload.snapshot || Object.prototype.hasOwnProperty.call(payload, "presentingGroupId") || Object.prototype.hasOwnProperty.call(payload, "presentingStudentId") || Object.prototype.hasOwnProperty.call(payload, "presentingStudentName")) {
-        // Student devices only need queue/lifecycle refreshes. The active
-        // artifact and viewport stay teacher-side because the room watches
-        // the physical teacher projection.
-        const visiblePayload = role === "teacher" ? payload : { ...payload, snapshot: undefined };
-        setState((current) => current.data ? { ...current, data: applyRealtimePayload(current.data, visiblePayload), error: undefined } : current);
+        setState((current) => current.data ? { ...current, data: applyRealtimePayload(current.data, payload, role === "teacher"), error: undefined } : current);
         if (!payload.queue && (Object.prototype.hasOwnProperty.call(payload, "presentingStudentId") || payload.snapshot?.status !== "active")) {
           void scope.request(true);
         }
@@ -221,26 +245,81 @@ export function useShowcasePresentation(courseId: string | undefined) {
     const stopPolling = startPhasedPolling(() => {
       if (document.visibilityState === "visible") void scope.request(false);
     }, 3_000);
+    const reconcile = () => { if (document.visibilityState === "visible") void scope.request(true); };
+    window.addEventListener("online", reconcile);
+    document.addEventListener("visibilitychange", reconcile);
     return () => {
       scope.active = false;
       if (scopeRef.current === scope) scopeRef.current = null;
       controller.abort();
       unsubscribe();
       stopPolling();
+      window.removeEventListener("online", reconcile);
+      document.removeEventListener("visibilitychange", reconcile);
     };
   }, [courseId, role]);
+
+  useEffect(() => {
+    if (!courseId || role !== "teacher" || !activeId || needsTakeover) return;
+    const controller = new AbortController();
+    pendingViewport.current = {};
+    const presentationId = activeId;
+    const controlEpoch = activeControlEpoch;
+    let sequence = Date.now();
+    let lastSentAt = 0;
+    const queue = new LatestValueQueue<ShowcaseViewStatePatch>(async viewState => {
+      if (pendingViewport.current === viewState) pendingViewport.current = {};
+      const delay = Math.max(0, lastSentAt + 250 - Date.now());
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      if (controller.signal.aborted) return;
+      lastSentAt = Date.now();
+      const { displayMode, ...position } = viewState;
+      const response = await boundedFetch(`/api/courses/${encodeURIComponent(courseId)}/showcase/presentation`, {
+        method: "PATCH", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "teacher" },
+        body: JSON.stringify({ presentationId, clientId: projectionClientId(), controlEpoch, sequence: ++sequence, viewState: position, ...(displayMode ? { displayMode } : {}) }),
+      }, 5_000);
+      const payload = await response.json().catch(() => null) as ShowcasePresentationSnapshot & { message?: string } | null;
+      if (controller.signal.aborted) return;
+      if (!response.ok || !payload?.id) {
+        const message = payload?.message ?? "阅读位置同步失败，正在重试";
+        if ([403, 404, 409].includes(response.status)) {
+          setControlError(message);
+          queue.dispose();
+          void scopeRef.current?.request(true);
+          return;
+        }
+        throw new Error(message);
+      }
+      setControlError(undefined);
+      setState(current => current.courseId === courseId && current.data ? { ...current, data: applyRealtimePayload(current.data, { snapshot: payload }) } : current);
+    }, 250, 1_000, error => {
+      if (!controller.signal.aborted) setControlError(error instanceof Error ? error.message : "阅读位置同步失败");
+    });
+    viewportQueue.current = queue;
+    return () => {
+      controller.abort(); queue.dispose();
+      if (viewportQueue.current === queue) viewportQueue.current = null;
+    };
+  }, [activeId, activeControlEpoch, courseId, needsTakeover, role]);
+
+  const updateViewState = useCallback((patch: ShowcaseViewStatePatch) => {
+    const next = patch.displayMode ? patch : { ...pendingViewport.current, ...patch };
+    pendingViewport.current = next;
+    viewportQueue.current?.enqueue(next, Boolean(patch.displayMode));
+  }, []);
 
   const runAction = useCallback(async (action: ShowcaseAction) => {
     const scope = scopeRef.current;
     if (!courseId || !scope?.active || scope.courseId !== courseId || scope.role !== role) throw new Error("COURSE_REQUIRED");
     const sequence = ++scope.actionSequence;
-    const response = await fetch(`/api/courses/${encodeURIComponent(courseId)}/showcase/presentation`, {
+    const response = await boundedFetch(`/api/courses/${encodeURIComponent(courseId)}/showcase/presentation`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-OpenPBL-Role": role,
       },
-      body: JSON.stringify(action),
+      body: JSON.stringify(action.action === "start" ? { ...action, clientId: projectionClientId() } : action),
     });
     const payload = await response.json().catch(() => null) as ShowcaseData | ShowcasePresentationSnapshot | { message?: string } | null;
     if (!response.ok) {
@@ -260,14 +339,28 @@ export function useShowcasePresentation(courseId: string | undefined) {
     setState((current) => {
       if (!current.data || !payload || typeof payload !== "object") return current;
       if ("courseId" in payload && "status" in payload && "id" in payload) {
-        return { ...current, data: applyRealtimePayload(current.data, { snapshot: payload as ShowcasePresentationSnapshot }) };
+        return { ...current, data: applyRealtimePayload(current.data, { snapshot: payload as ShowcasePresentationSnapshot }, role === "teacher") };
       }
       return { ...current, data: payload as ShowcaseData, error: undefined };
     });
+    if (action.action === "end" || action.action === "start" || action.action === "take-control") void scope.request(true);
     return payload;
   }, [courseId, role]);
 
-  return useMemo(() => ({ ...state, runAction, reload: load }), [load, runAction, state]);
+  const takeControl = useCallback(async () => {
+    if (!active) return;
+    await runAction({ action: "take-control", presentationId: active.id, clientId: projectionClientId() });
+    setControlError(undefined);
+  }, [active, runAction]);
+
+  // A new course or role must render its own loading state before the effect
+  // cleans up the old scope, including when the previous read left an error.
+  return useMemo(() => {
+    const visibleState: Pick<HookState, "data" | "loading" | "error"> = state.courseId === courseId && state.role === role
+      ? { data: state.data, loading: state.loading, error: state.error }
+      : { loading: Boolean(courseId) };
+    return { ...visibleState, runAction, reload: load, updateViewState, controlError, needsTakeover, takeControl };
+  }, [courseId, load, role, runAction, state, updateViewState, controlError, needsTakeover, takeControl]);
 }
 
 /** Shared controller shape used by the classroom shell and both showcase views. */

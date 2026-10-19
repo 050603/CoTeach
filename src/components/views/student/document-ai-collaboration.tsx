@@ -63,6 +63,9 @@ import type { ProjectMemoryEntry, ProjectSupportDetails } from "@/lib/ai-collabo
 import { useProjectMemory } from "@/components/views/student/use-project-memory";
 import { clientUUID } from "@/lib/uuid";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
+import { sendOrRecoverDocumentRequest, DocumentRequestUnconfirmedError, DOCUMENT_RECEIPT_TIMEOUT_MS } from "@/lib/browser/document-collaboration-transport";
+import { inferDocumentMemberIntent } from "@/lib/ai-collaboration/document-member-intent";
+import { documentRequestFailureDetails } from "@/lib/ai-collaboration/document-request-failure";
 import { flushAiInteractionEvents, queueAiInteractionEvent } from "@/lib/browser/ai-event-outbox";
 import { acknowledgeDocumentReview, queueDocumentReview, readPendingDocumentReviews, type DocumentReviewBody, type PendingDocumentReview } from "@/lib/browser/document-review";
 import { documentVersionDigest } from "@/lib/ai-collaboration/document-version";
@@ -75,6 +78,15 @@ import { subscribeDocumentReviewCompletion } from "@/lib/browser/document-review
 import { DocumentReviewScheduler } from "@/lib/browser/document-review-scheduler";
 
 type CollaborationMessage = AiMemberWorkspaceMessage;
+
+function readOnlyResultMessage(result: DocumentCollaborationResponse, notice: string): string {
+  return [
+    result.message,
+    result.deliverable?.content,
+    result.suggestion ? `建议内容（仅供阅读）：\n\n${result.suggestion.replacement}` : "",
+    notice,
+  ].filter(Boolean).join("\n\n");
+}
 
 // A receipt owns this captured record, not a key another tab may have updated.
 function acknowledgeExactDocumentDraft(draft: PendingDocumentDraft) {
@@ -101,6 +113,8 @@ type DocumentRequestPayload = {
   retryable?: boolean;
   error?: string;
   message?: string;
+  failureMessage?: string;
+  phase?: "queued" | "running";
   result?: DocumentCollaborationResponse;
   companionId?: AiContribution["companionId"];
   conversationId?: string;
@@ -126,6 +140,7 @@ type PendingDelivery = {
   confirmationId: string;
   contribution: AiContribution;
   deliverable: DelegatedWorkDeliverable;
+  documentHtml: string;
   error?: string | null;
 };
 
@@ -154,7 +169,6 @@ const MODIFICATION_INTENTS = new Set<DocumentCollaborationIntent>(["edit"]);
 const WRITING_INTENTS = new Set<DocumentCollaborationIntent>(["edit", "organize", "delegate"]);
 const PROACTIVE_REVIEW_SETTLE_MS = 20_000;
 const PROACTIVE_REVIEW_JITTER_MS = 10_000;
-const REQUEST_RECOVERY_MAX_MS = 120_000;
 
 function pendingRequestStorageKey(scope: string): string {
   return `openpbl:document-collaboration:requests:${scope}`;
@@ -164,7 +178,7 @@ function requestFailureMessage(error?: string, message?: string, originalMessage
   if (error === "REQUEST_INTERRUPTED") return "这次回答中断了，你的消息已保留。可以重新尝试。";
   if (error === "REQUEST_ID_CONFLICT") return "这次请求的内容已变化。请编辑后作为新消息发送。";
   if (message && message !== originalMessage) return message;
-  return "这次回答没能完成，你的消息已保留。可以重新尝试。";
+  return documentRequestFailureDetails(error).failureMessage;
 }
 
 function readPendingRequestSnapshots(scope: string): DocumentRequestSnapshot[] {
@@ -215,18 +229,6 @@ function nowId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function inferMemberIntent(request: string, selectedText?: string): DocumentCollaborationIntent {
-  const value = request.replace(/\s+/g, "");
-  if (selectedText && /(?:改|润色|校对|重写|精简|扩写|调整表达|格式|纠正)/.test(value)) {
-    return "edit";
-  }
-  if (/(?:整理|归纳|查找|检索|补充资料|资料|来源|列出|做一份|生成清单|分组|排版)/.test(value)) {
-    return "delegate";
-  }
-  if (/(?:检查|审阅|找问题|哪里不|是否完整|逻辑)/.test(value)) return "check";
-  if (/(?:总结|梳理进展|概括)/.test(value)) return "summarize";
-  return "discuss";
-}
 
 export function DocumentAiCollaboration({
   courseId,
@@ -280,6 +282,8 @@ export function DocumentAiCollaboration({
   const loadedScopeRef = useRef("");
   const requestSnapshotsRef = useRef<Map<string, DocumentRequestSnapshot>>(new Map());
   const activeRequestRef = useRef<{ id: string; controller: AbortController } | null>(null);
+  const readOnlyRecoveryControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const cancellationControllersRef = useRef<Map<string, AbortController>>(new Map());
   const recoveredRequestIdsRef = useRef<Set<string>>(new Set());
   const recoverRequestRef = useRef<((requestId: string) => void) | null>(null);
   const commentReplySnapshotRef = useRef(new Map<string, {
@@ -314,12 +318,13 @@ export function DocumentAiCollaboration({
   const [error, setError] = useState<string | null>(null);
   const [pendingSuggestion, setPendingSuggestion] = useState<PendingSuggestion | null>(null);
   const [pendingDelivery, setPendingDelivery] = useState<PendingDelivery | null>(null);
+  const pendingReviewRef = useRef(false);
+  pendingReviewRef.current = Boolean(pendingSuggestion || pendingDelivery);
   const [deliveryRevision, setDeliveryRevision] = useState<DeliveryRevision | null>(null);
   const [suggestionError, setSuggestionError] = useState<string | null>(null);
   const [undoableEdit, setUndoableEdit] = useState<UndoableEdit | null>(null);
   const [editNotice, setEditNotice] = useState<EditNotice | null>(null);
   const [memberOpen, setMemberOpen] = useState(false);
-  const [quickIntent, setQuickIntent] = useState<DocumentCollaborationIntent | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [proactiveReviewRetry, setProactiveReviewRetry] = useState(0);
   const [proactiveReviewScheduler] = useState(() => new DocumentReviewScheduler(
@@ -403,6 +408,21 @@ export function DocumentAiCollaboration({
   useEffect(() => () => proactiveReviewScheduler.clear(), [proactiveReviewScheduler]);
 
   useEffect(() => {
+    const recoveries = readOnlyRecoveryControllersRef.current;
+    const cancellations = cancellationControllersRef.current;
+    const recoveredIds = recoveredRequestIdsRef.current;
+    return () => {
+      activeRequestRef.current?.controller.abort();
+      activeRequestRef.current = null;
+      recoveries.forEach((controller) => controller.abort());
+      recoveries.clear();
+      cancellations.forEach((controller) => controller.abort());
+      cancellations.clear();
+      recoveredIds.clear();
+    };
+  }, [resolvedCourseId, studentId, stageKey, workspaceKind]);
+
+  useEffect(() => {
     if (!hydrated) return;
     if (session.joinedCourseId && session.joinedCourseId !== courseId) {
       router.replace("/student");
@@ -414,6 +434,7 @@ export function DocumentAiCollaboration({
     const scopeKey = `${course.id}:${studentId}:${stageKey}:${workspaceKind}`;
     if (loadedScopeRef.current === scopeKey) return;
     loadedScopeRef.current = scopeKey;
+    setBusy(false);
     setProactiveReviewSyncError(null);
     setFailedProactiveReviewId(null);
     terminalProactiveReviewsRef.current.clear();
@@ -505,6 +526,7 @@ export function DocumentAiCollaboration({
           status: "processing" | "failed" | "cancelled";
           createdAt?: string;
           error?: string;
+          failureMessage?: string;
           retryable?: boolean;
         }>;
       };
@@ -540,7 +562,7 @@ export function DocumentAiCollaboration({
           createdAt: request?.createdAt ?? snapshot?.createdAt ?? new Date().toISOString(),
           requestId,
           requestStatus: request?.status === "failed" ? "failed" : request?.status === "cancelled" ? "cancelled" : "recovering",
-          requestError: request?.status === "failed" ? requestFailureMessage(request.error, undefined, content) : undefined,
+          requestError: request?.status === "failed" ? requestFailureMessage(request.error, request.failureMessage, content) : undefined,
           retryable: Boolean(snapshot) && request?.retryable !== false,
         });
       }
@@ -916,52 +938,23 @@ export function DocumentAiCollaboration({
     commentReplySnapshotRef.current.set(threadId, replySnapshot);
     const { requestId, contributionId } = replySnapshot;
     const query = new URLSearchParams({ courseId: course.id, studentId, stageKey, workspaceKind, requestId });
-    const readStatus = async () => {
-      const response = await fetch(`/api/ai-collaboration/document?${query.toString()}`, { cache: "no-store" });
-      return { response, payload: await response.json().catch(() => ({})) as {
-        commentThread?: DocumentAiCommentThread;
-        message?: string;
-        result?: DocumentAiCommentReplyResult;
-        status?: string;
-        retryAfterMs?: number;
-      } };
-    };
-    let current: Awaited<ReturnType<typeof readStatus>>;
-    try {
-      const response = await fetch("/api/ai-collaboration/document", {
+    const { response, payload } = await sendOrRecoverDocumentRequest<{
+      status?: "processing" | "completed" | "failed" | "cancelled";
+      retryAfterMs?: number; retryable?: boolean;
+      commentThread?: DocumentAiCommentThread; message?: string;
+      result?: DocumentAiCommentReplyResult;
+    }>({
+      statusUrl: `/api/ai-collaboration/document?${query}`,
+      retry: Boolean(previousReply && previousReply.requestId === requestId),
+      submit: {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student", "X-Request-Id": requestId },
-        body: JSON.stringify({
-          action: "reply-document-comment",
-          commentThreadId: threadId,
-          courseId: course.id,
-          studentId,
-          stageKey,
-          workspaceKind,
-          documentHtml: replySnapshot.documentHtml,
-          message: replySnapshot.message,
-          requestId,
-          contributionId,
-        }),
-      });
-      current = { response, payload: await response.json().catch(() => ({})) };
-      if (response.ok && !current.payload.commentThread && current.payload.status !== "processing") {
-        current = await readStatus();
-      }
-    } catch {
-      current = await readStatus();
-    }
-    const deadline = Date.now() + REQUEST_RECOVERY_MAX_MS;
-    while (current.response.status === 202 || current.payload.status === "processing") {
-      if (Date.now() >= deadline) throw new Error("回复仍在处理中，原文已保留。请稍后再试。");
-      await new Promise<void>((resolve) => window.setTimeout(resolve, Math.min(5_000, Math.max(750, current.payload.retryAfterMs ?? 1_500))));
-      current = await readStatus();
-    }
-    const { response, payload } = current as { response: Response; payload: {
-      commentThread?: DocumentAiCommentThread;
-      message?: string;
-      result?: DocumentAiCommentReplyResult;
-    } };
+        body: JSON.stringify({ action: "reply-document-comment", commentThreadId: threadId,
+          courseId: course.id, studentId, stageKey, workspaceKind,
+          documentHtml: replySnapshot.documentHtml, message: replySnapshot.message,
+          requestId, contributionId }),
+      },
+    });
     if (!response.ok || !payload.commentThread) {
       throw new Error(payload.message ?? "AI 组员暂时无法回复这条批注，请稍后重试。");
     }
@@ -1061,7 +1054,7 @@ export function DocumentAiCollaboration({
     setAiCommentThreads((current) => current.map((thread) =>
       thread.id === threadId ? { ...thread, readAt: optimisticReadAt } : thread
     ));
-    const response = await fetch("/api/ai-collaboration/document", {
+    const response = await boundedFetch("/api/ai-collaboration/document", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
       body: JSON.stringify({
@@ -1094,7 +1087,7 @@ export function DocumentAiCollaboration({
     setCommentStatusError(null);
     setAiCommentThreads((current) => current.map((thread) => thread.id === threadId ? { ...thread, status } : thread));
     try {
-      const response = await fetch("/api/ai-collaboration/document", {
+      const response = await boundedFetch("/api/ai-collaboration/document", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
         body: JSON.stringify({
@@ -1180,8 +1173,8 @@ export function DocumentAiCollaboration({
     statusOnly = false,
   ) {
     const requestText = (retrySnapshot?.message ?? preset ?? draft).trim();
-    if (!requestText || !course || !studentId || busy || !supportedStage) return null;
-    if ((pendingSuggestion || pendingDelivery) && WRITING_INTENTS.has(requestedIntent)) {
+    if (!requestText || !course || !studentId || busy || activeRequestRef.current || !supportedStage) return null;
+    if (!statusOnly && (pendingSuggestion || pendingDelivery) && WRITING_INTENTS.has(requestedIntent)) {
       setError("已有一项修改或交付待审阅。你可以继续讨论；请先处理它，再安排新的写入工作。");
       return null;
     }
@@ -1195,7 +1188,7 @@ export function DocumentAiCollaboration({
           focus: { ...currentSelection.focus, path: [...currentSelection.focus.path] },
         }
       : null;
-    if (MODIFICATION_INTENTS.has(requestedIntent) && !selectionSnapshot) {
+    if (!statusOnly && MODIFICATION_INTENTS.has(requestedIntent) && !selectionSnapshot) {
       setIntent(requestedIntent);
       setError(`局部修改必须先选中文字。这样 AI 只能处理你指定的范围，不会接管整篇${workspaceNoun}。`);
       return null;
@@ -1230,7 +1223,6 @@ export function DocumentAiCollaboration({
       return current.map((message, itemIndex) => itemIndex === index ? { ...message, ...optimistic, id: message.id } : message);
     });
     if (!retrySnapshot) setDraft("");
-    setQuickIntent(null);
     setIntent(requestedIntent);
     setBusy(true);
     setError(null);
@@ -1239,72 +1231,45 @@ export function DocumentAiCollaboration({
     activeRequestRef.current = { id: requestId, controller };
     let retryable = true;
     try {
-      const query = new URLSearchParams({ courseId: course.id, studentId, stageKey, workspaceKind, requestId });
-      const fetchStatus = async (): Promise<{ response: Response; payload: DocumentRequestPayload }> => {
-        const response = await fetch(`/api/ai-collaboration/document?${query.toString()}`, { cache: "no-store", signal: controller.signal });
-        return { response, payload: await response.json().catch(() => ({})) as DocumentRequestPayload };
-      };
-      let current: { response: Response; payload: DocumentRequestPayload };
-      if (statusOnly) {
-        current = await fetchStatus();
-      } else {
-        try {
-          const response = await fetch("/api/ai-collaboration/document", {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "X-OpenPBL-Role": "student",
-              "X-Request-Id": requestId,
-            },
-            signal: controller.signal,
-            body: JSON.stringify({
-              courseId: course.id,
-              studentId,
-              stageKey,
-              workspaceKind,
-              conversationId: snapshot.conversationId,
-              requestId,
-              intent: snapshot.intent,
-              message: snapshot.message,
-              documentHtml: snapshot.documentHtml,
-              selectedText: snapshot.selection?.text,
-              contributionId: snapshot.contributionId,
-              revisionOf: snapshot.revisionOf,
-            }),
-          });
-          current = { response, payload: await response.json().catch(() => ({})) as DocumentRequestPayload };
-        } catch (requestError) {
-          if (controller.signal.aborted) throw requestError;
-          // The server may have completed the request even if its response was lost.
-          current = await fetchStatus();
-        }
-      }
-      const deadline = Date.now() + REQUEST_RECOVERY_MAX_MS;
-      while (current.payload.status === "processing" || current.response.status === 202) {
-        setMessages((messagesNow) => messagesNow.map((message) => message.requestId === requestId
-          ? { ...message, requestStatus: "processing" }
-          : message));
-        if (Date.now() >= deadline) throw new Error("回答仍在处理中，你的消息已保留。请稍后重新尝试。");
-        await new Promise<void>((resolve) => window.setTimeout(resolve, Math.min(5_000, Math.max(750, current.payload.retryAfterMs ?? 1_500))));
-        if (controller.signal.aborted) return null;
-        current = await fetchStatus();
-      }
+      const query = new URLSearchParams({ courseId: course.id, studentId, stageKey, workspaceKind, requestId, conversationId: snapshot.conversationId });
+      const current = await sendOrRecoverDocumentRequest<DocumentRequestPayload>({
+        statusUrl: `/api/ai-collaboration/document?${query}`,
+        signal: controller.signal,
+        retry: Boolean(retrySnapshot),
+        submit: statusOnly ? undefined : {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student", "X-Request-Id": requestId },
+          body: JSON.stringify({
+            courseId: course.id, studentId, stageKey, workspaceKind,
+            conversationId: snapshot.conversationId, requestId, intent: snapshot.intent,
+            message: snapshot.message, documentHtml: snapshot.documentHtml,
+            selectedText: snapshot.selection?.text, contributionId: snapshot.contributionId,
+            revisionOf: snapshot.revisionOf,
+          }),
+        },
+        onProcessing: ({ recovering, phase }) => setMessages((current) => current.map((message) => message.requestId === requestId
+          ? { ...message, requestStatus: recovering ? "recovering" : "processing", requestPhase: phase }
+          : message)),
+      });
       if (activeRequestRef.current?.id !== requestId) return null;
       const { response, payload } = current;
       if (snapshot.conversationId !== currentConversationRef.current) return null;
       const currentVersion = payload.documentVersion
         ? await documentVersionDigest(currentDocumentRef.current).catch(() => null)
         : null;
+      if (controller.signal.aborted || activeRequestRef.current?.id !== requestId
+        || loadedScopeRef.current !== requestScope || snapshot.conversationId !== currentConversationRef.current) return null;
       const matchesCurrentWorkspace = snapshot.documentHtml === currentDocumentRef.current
         && snapshot.conversationId === currentConversationRef.current
         && (!payload.documentVersion || currentVersion === null || currentVersion === payload.documentVersion);
+      const canReview = matchesCurrentWorkspace && !pendingReviewRef.current;
       if (payload.conversationId) {
         currentConversationRef.current = payload.conversationId;
         setConversationId(payload.conversationId);
       }
       if (!response.ok || payload.status === "failed" || payload.status === "cancelled" || !payload.result) {
         retryable = payload.retryable !== false && response.status !== 409 && payload.status !== "cancelled";
-        throw new Error(requestFailureMessage(payload.error, payload.message, snapshot.message));
+        throw new Error(requestFailureMessage(payload.error, payload.failureMessage ?? payload.message, snapshot.message));
       }
       requestSnapshotsRef.current.delete(requestId);
       writePendingRequestSnapshots(requestScope, [...requestSnapshotsRef.current.values()]);
@@ -1312,9 +1277,11 @@ export function DocumentAiCollaboration({
         id: payload.messages?.find((message) => message.role === "agent")?.id
           ?? nowId("ai-message"),
         role: "assistant",
-        content: matchesCurrentWorkspace || (!payload.result.suggestion && !payload.result.deliverable)
+        content: canReview || (!payload.result.suggestion && !payload.result.deliverable)
           ? payload.result.message
-          : `${payload.result.message}\n\n文稿或对话已更新，这次结果仅供参考。若要应用，请基于当前内容重新提出请求。`,
+          : readOnlyResultMessage(payload.result, matchesCurrentWorkspace
+            ? "已有另一项修改待审阅，这次恢复的完整结果仅供阅读。请先处理待审阅内容，再基于当前文稿提出修改请求。"
+            : "文稿或对话已更新，这次结果仅供参考。若要应用，请基于当前内容重新提出请求。"),
         createdAt: new Date().toISOString(),
         kind: payload.result.kind,
         support: payload.result.support,
@@ -1322,7 +1289,8 @@ export function DocumentAiCollaboration({
       const persistedStudentId = payload.messages?.find((message) => message.role === "student")?.id;
       setMessages((current) => [
         ...current
-          .filter((message) => message.id !== optimistic.id && message.requestId !== requestId && message.id !== assistantMessage.id),
+          .filter((message) => message.id !== optimistic.id && message.requestId !== requestId
+            && message.id !== assistantMessage.id && message.id !== persistedStudentId),
         {
           ...optimistic,
           id: persistedStudentId ?? optimistic.id,
@@ -1366,7 +1334,7 @@ export function DocumentAiCollaboration({
         source: "agent",
         companionId: contribution.companionId,
       });
-      if (matchesCurrentWorkspace && payload.result.suggestion && selectionSnapshot) {
+      if (canReview && payload.result.suggestion && selectionSnapshot) {
         const preview = editorRef.current?.previewAiSuggestion({
           operation: "replace",
           ...selectionSnapshot,
@@ -1402,7 +1370,7 @@ export function DocumentAiCollaboration({
         });
         setSuggestionError(preview?.ok ? null : preview?.reason ?? "未能在正文中生成修改标记，请重新选择目标内容后再试。");
       }
-      if (matchesCurrentWorkspace && payload.result.suggestion && !selectionSnapshot && payload.result.suggestion.operation === "insert") {
+      if (canReview && payload.result.suggestion && !selectionSnapshot && payload.result.suggestion.operation === "insert") {
         const preview = editorRef.current?.previewAiSuggestion({
           operation: "insert",
           replacement: payload.result.suggestion.replacement,
@@ -1434,7 +1402,7 @@ export function DocumentAiCollaboration({
         });
         setSuggestionError(preview?.ok ? null : preview?.reason ?? "未能在正文中生成新增标记，请把光标放到目标位置后再试。");
       }
-      if (matchesCurrentWorkspace && payload.result.deliverable) {
+      if (canReview && payload.result.deliverable) {
         const deliverable = payload.result.deliverable;
         const confirmation = session.upsertCompanionConfirmation({
           courseId: course.id,
@@ -1458,6 +1426,7 @@ export function DocumentAiCollaboration({
           confirmationId: confirmation.id,
           contribution,
           deliverable,
+          documentHtml: snapshot.documentHtml,
           error: null,
         });
         setDeliveryRevision(null);
@@ -1474,9 +1443,9 @@ export function DocumentAiCollaboration({
       setMessages((current) => current.map((message) => message.requestId === requestId
         ? {
             ...message,
-            requestStatus: "failed",
+            requestStatus: requestError instanceof DocumentRequestUnconfirmedError ? "unconfirmed" : "failed",
             requestError: requestError instanceof Error ? requestError.message : "这次回答没能完成，你的消息已保留。可以重新尝试。",
-            retryable,
+            retryable: !(requestError instanceof DocumentRequestUnconfirmedError) && retryable,
           }
         : message));
       return null;
@@ -1490,8 +1459,11 @@ export function DocumentAiCollaboration({
 
   recoverRequestRef.current = (requestId) => {
     if (recoveredRequestIdsRef.current.has(requestId)) return;
-    if (activeRequestRef.current) {
-      window.setTimeout(() => recoverRequestRef.current?.(requestId), 1_000);
+    if (activeRequestRef.current || busy) {
+      const capturedScope = loadedScopeRef.current;
+      window.setTimeout(() => {
+        if (capturedScope === loadedScopeRef.current) recoverRequestRef.current?.(requestId);
+      }, 1_000);
       return;
     }
     recoveredRequestIdsRef.current.add(requestId);
@@ -1505,46 +1477,41 @@ export function DocumentAiCollaboration({
     void (async () => {
       if (!course || !studentId) return;
       const query = new URLSearchParams({ courseId: course.id, studentId, stageKey, workspaceKind, requestId });
-      const deadline = Date.now() + REQUEST_RECOVERY_MAX_MS;
+      const controller = new AbortController();
+      const capturedConversation = currentConversationRef.current;
+      query.set("conversationId", capturedConversation);
+      readOnlyRecoveryControllersRef.current.set(requestId, controller);
       try {
-        while (Date.now() < deadline) {
-          const response = await fetch(`/api/ai-collaboration/document?${query.toString()}`, { cache: "no-store" });
-          const payload = await response.json().catch(() => ({})) as DocumentRequestPayload;
-          if (payload.status === "processing" || response.status === 202) {
-            await new Promise<void>((resolve) => window.setTimeout(resolve, Math.min(5_000, Math.max(750, payload.retryAfterMs ?? 1_500))));
-            continue;
-          }
-          if (response.ok && payload.status === "completed" && payload.result) {
-            const studentMessageId = payload.messages?.find((message) => message.role === "student")?.id;
-            const assistantMessageId = payload.messages?.find((message) => message.role === "agent")?.id ?? nowId("ai-message");
-            setMessages((current) => [
-              ...current.filter((message) => message.requestId !== requestId && message.id !== assistantMessageId),
-              ...current.filter((message) => message.requestId === requestId).map((message) => ({ ...message, id: studentMessageId ?? message.id, requestStatus: undefined })),
-              {
-                id: assistantMessageId,
-                role: "assistant" as const,
-                content: payload.result!.suggestion || payload.result!.deliverable
-                  ? `${payload.result!.message}\n\n这次结果已恢复。如需应用修改，请基于当前文稿重新提出请求。`
-                  : payload.result!.message,
-                createdAt: new Date().toISOString(),
-                kind: payload.result!.kind,
-                support: payload.result!.support,
-              },
-            ]);
-          } else {
-            setMessages((current) => current.map((message) => message.requestId === requestId
-              ? { ...message, requestStatus: payload.status === "cancelled" ? "cancelled" : "failed", requestError: requestFailureMessage(payload.error, payload.message, message.content), retryable: false }
-              : message));
-          }
-          return;
+        const { response, payload } = await sendOrRecoverDocumentRequest<DocumentRequestPayload>({
+          statusUrl: `/api/ai-collaboration/document?${query}`, signal: controller.signal,
+        });
+        if (controller.signal.aborted || capturedConversation !== currentConversationRef.current) return;
+        if (response.ok && payload.status === "completed" && payload.result) {
+          const studentMessageId = payload.messages?.find((message) => message.role === "student")?.id;
+          const assistantMessageId = payload.messages?.find((message) => message.role === "agent")?.id ?? nowId("ai-message");
+          setMessages((current) => [
+            ...current.filter((message) => message.requestId !== requestId && message.id !== assistantMessageId && message.id !== studentMessageId),
+            ...current.filter((message) => message.requestId === requestId).map((message) => ({ ...message, id: studentMessageId ?? message.id, requestStatus: undefined })),
+            {
+              id: assistantMessageId, role: "assistant" as const,
+              content: payload.result!.suggestion || payload.result!.deliverable
+                ? readOnlyResultMessage(payload.result!, "这次结果已恢复。如需应用修改，请基于当前文稿重新提出请求。")
+                : payload.result!.message,
+              createdAt: new Date().toISOString(), kind: payload.result!.kind, support: payload.result!.support,
+            },
+          ]);
+        } else {
+          setMessages((current) => current.map((message) => message.requestId === requestId
+            ? { ...message, requestStatus: payload.status === "cancelled" ? "cancelled" : "failed", requestError: requestFailureMessage(payload.error, payload.failureMessage ?? payload.message, message.content), retryable: false }
+            : message));
         }
+      } catch (error) {
+        if (controller.signal.aborted || capturedConversation !== currentConversationRef.current) return;
         setMessages((current) => current.map((message) => message.requestId === requestId
-          ? { ...message, requestStatus: "failed", requestError: "回答仍在处理中，请稍后刷新查看。", retryable: false }
+          ? { ...message, requestStatus: "unconfirmed", requestError: error instanceof Error ? error.message : new DocumentRequestUnconfirmedError().message, retryable: false }
           : message));
-      } catch {
-        setMessages((current) => current.map((message) => message.requestId === requestId
-          ? { ...message, requestStatus: "failed", requestError: "暂时无法确认这次请求的状态，请稍后刷新。", retryable: false }
-          : message));
+      } finally {
+        if (readOnlyRecoveryControllersRef.current.get(requestId) === controller) readOnlyRecoveryControllersRef.current.delete(requestId);
       }
     })();
   };
@@ -1552,23 +1519,30 @@ export function DocumentAiCollaboration({
   function retryMessage(requestId: string) {
     const snapshot = requestSnapshotsRef.current.get(requestId);
     if (!snapshot) {
-      setError("这次请求的原始内容已不可用，请编辑原消息后重新发送。");
+      recoveredRequestIdsRef.current.delete(requestId);
+      recoverRequestRef.current?.(requestId);
       return;
     }
     recoveredRequestIdsRef.current.delete(requestId);
-    void sendRequest(snapshot.intent, snapshot.message, snapshot.selection, snapshot);
+    const unconfirmed = messages.some((message) => message.requestId === requestId && message.requestStatus === "unconfirmed");
+    void sendRequest(snapshot.intent, snapshot.message, snapshot.selection, snapshot, unconfirmed);
   }
 
   function editMessage(messageId: string) {
     const message = messages.find((item) => item.id === messageId);
     if (!message) return;
     setDraft(message.content);
-    setQuickIntent(null);
     setError(null);
   }
 
   async function cancelMessage(requestId: string) {
     if (!course || !studentId) return;
+    const controller = new AbortController();
+    cancellationControllersRef.current.get(requestId)?.abort();
+    cancellationControllersRef.current.set(requestId, controller);
+    const capturedScope = requestScope;
+    const stillCurrent = () => !controller.signal.aborted && loadedScopeRef.current === capturedScope;
+    readOnlyRecoveryControllersRef.current.get(requestId)?.abort();
     if (activeRequestRef.current?.id === requestId) {
       activeRequestRef.current.controller.abort();
       activeRequestRef.current = null;
@@ -1578,17 +1552,19 @@ export function DocumentAiCollaboration({
       ? { ...message, requestStatus: "recovering", requestError: undefined }
       : message));
     try {
-      const response = await fetch("/api/ai-collaboration/document", {
+      const response = await boundedFetch("/api/ai-collaboration/document", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
+        signal: controller.signal,
         body: JSON.stringify({ action: "cancel-request", courseId: course.id, studentId, stageKey, workspaceKind, requestId }),
-      });
+      }, DOCUMENT_RECEIPT_TIMEOUT_MS);
       const payload = await response.json().catch(() => ({})) as DocumentRequestPayload;
+      if (!stillCurrent()) return;
       if (response.ok && payload.status === "completed") {
         // Completion can win the race with cancellation. Recover the saved
         // answer rather than showing a failure for a successful request.
         recoveredRequestIdsRef.current.delete(requestId);
-        window.setTimeout(() => recoverRequestRef.current?.(requestId), 0);
+        window.setTimeout(() => { if (stillCurrent()) recoverRequestRef.current?.(requestId); }, 0);
         return;
       }
       if (!response.ok || payload.status !== "cancelled") throw new Error(payload.message ?? "取消状态未能确认。");
@@ -1598,14 +1574,17 @@ export function DocumentAiCollaboration({
         ? { ...message, requestStatus: "cancelled", retryable: false }
         : message));
     } catch {
+      if (!stillCurrent()) return;
       setMessages((current) => current.map((message) => message.requestId === requestId
-        ? { ...message, requestStatus: "failed", requestError: "取消状态未能确认。你的原消息已保留，可以重新尝试或刷新查看。", retryable: requestSnapshotsRef.current.has(requestId) }
+        ? { ...message, requestStatus: "unconfirmed", requestError: "取消状态未能确认。你的消息已保留，可以查询结果或再次取消。", retryable: false }
         : message));
+    } finally {
+      if (cancellationControllersRef.current.get(requestId) === controller) cancellationControllersRef.current.delete(requestId);
     }
   }
 
   function submitMemberRequest() {
-    const nextIntent = quickIntent ?? inferMemberIntent(draft, selection?.text);
+    const nextIntent = inferDocumentMemberIntent(draft, selection?.text);
     void sendRequest(nextIntent, undefined, selection);
   }
 
@@ -1614,7 +1593,7 @@ export function DocumentAiCollaboration({
     setBusy(true);
     setError(null);
     try {
-      const response = await fetch("/api/ai-collaboration/document", {
+      const response = await boundedFetch("/api/ai-collaboration/document", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
         body: JSON.stringify({
@@ -1658,7 +1637,7 @@ export function DocumentAiCollaboration({
       messageId,
     });
     setMessages((current) => current.filter((message) => message.id !== messageId));
-    const response = await fetch(`/api/ai-collaboration/document?${query.toString()}`, {
+    const response = await boundedFetch(`/api/ai-collaboration/document?${query.toString()}`, {
       method: "DELETE",
       headers: { "X-OpenPBL-Role": "student" },
     });
@@ -1836,6 +1815,10 @@ export function DocumentAiCollaboration({
 
     const documentActions = deliverable.documentActions
       .filter((action) => action.operation !== "none");
+    if (documentActions.length && currentDocumentRef.current !== pendingDelivery.documentHtml) {
+      setPendingDelivery({ ...pendingDelivery, error: "文稿已更新，不能应用基于旧版本的交付。请退回修改，基于当前文稿重新安排。" });
+      return;
+    }
     const result = documentActions.length
       ? editorRef.current?.applyDelegatedWorkPlan(documentActions)
       : null;
@@ -2242,18 +2225,13 @@ export function DocumentAiCollaboration({
             memories={projectMemory.memories}
             memoryContinuation={projectMemory.continuation}
             onAcceptChange={() => resolveSuggestion("adopted")}
-            onChangeDraft={(value) => { setDraft(value); setQuickIntent(null); }}
+            onChangeDraft={setDraft}
             onClose={() => setMemberOpen(false)}
             onDismissError={() => setError(null)}
             onDeleteMessage={(messageId) => { void deleteConversationMessage(messageId); }}
             onRetryMessage={retryMessage}
             onEditMessage={editMessage}
             onCancelMessage={(requestId) => { void cancelMessage(requestId); }}
-            onQuickAction={(actionIntent, prompt) => {
-              setQuickIntent(prompt ? actionIntent : null);
-              setDraft(prompt);
-              setError(null);
-            }}
             onNewConversation={() => { void startNewConversation(); }}
             onRejectChange={() => resolveSuggestion("rejected")}
             onAdoptDelivery={() => resolveDelivery("adopted")}

@@ -718,9 +718,10 @@ async function checkLinkedClassroomBrowsers(teacher, student, instance, activity
     await second.setOffline(false);
     await Promise.all(pages.map(page => page.close()));
     await second.close();
+    const cleanupCourse = (await checkedRequest(teacher, 'GET', `/api/courses/${instance.id}/state`)).course;
     await checkedRequest(teacher, 'POST', `/api/courses/${instance.id}/actions`, {
       requestId: randomUUID(), action: { type: 'SET_UI_STATE', payload: { courseId: instance.id, patch: { resourceProjection: null },
-        projectionControl: { clientId: `prelaunch-cleanup-${randomUUID()}`, takeover: true } } },
+        projectionControl: { clientId: `prelaunch-cleanup-${randomUUID()}`, takeover: true, baseStageVersion: cleanupCourse.stageVersion ?? 1, stageKey: cleanupCourse.stages[cleanupCourse.currentStageIndex].key } } },
     });
   }
 }

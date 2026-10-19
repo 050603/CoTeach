@@ -13,16 +13,18 @@ async function main() {
   try {
     assert.equal((await db.$queryRaw<Array<{ marker: string }>>`SELECT marker FROM "_OpenpblVerification" WHERE marker = ${marker}`).length, 1);
     const { executeCourseAction } = await import("../src/lib/courses/action-service");
-    const { lockProjectedCourse } = await import("../src/lib/db/session-repository");
+    const { lockProjectedCourse, loadCourse } = await import("../src/lib/db/session-repository");
     const teachers = await Promise.all([0, 1].map(i => db.user.create({ data: { username: `teacher-${i}`, usernameKey: `teacher-${i}`, displayName: `Teacher${i}`, role: "TEACHER", passwordHash: "test-only" } })));
     const offering = await db.courseOffering.create({ data: { name: "Projection authorization", status: "OPEN", teachers: { create: teachers.map(t => ({ userId: t.id })) } } });
     const chapter = await db.chapter.create({ data: { offeringId: offering.id, title: "Chapter", position: 0 } });
     const activity = await db.activity.create({ data: { chapterId: chapter.id, title: "Classroom", position: 0, type: "CLASSROOM" } });
     const template = await db.classroomTemplate.create({ data: { title: "Classroom", ownerId: teachers[0].id } });
     const version = await db.classroomTemplateVersion.create({ data: { templateId: template.id, version: 1, status: "PUBLISHED", snapshot: {} } });
-    const instance = await db.classroomInstance.create({ data: { activityId: activity.id, templateVersionId: version.id, status: "TEACHING", runtimeConfig: { version: 1, preserved: "runtime-marker" } } });
+    const instance = await db.classroomInstance.create({ data: { activityId: activity.id, templateVersionId: version.id, status: "TEACHING", runtimeConfig: { version: 1, currentStageIndex: 2, preserved: "runtime-marker" } } });
+    const projectionCourse = await loadCourse(instance.id);
+    assert.ok(projectionCourse);
     const claims = teachers.map(t => ({ role: "teacher", sub: t.id, username: t.username, displayName: t.displayName, sv: t.sessionVersion }) as AuthClaims);
-    const envelope = (takeover = false): ActionEnvelope => ({ requestId: randomUUID(), action: { type: "SET_UI_STATE", payload: { courseId: instance.id, projectionControl: { clientId: "test-tab", takeover }, patch: { resourceProjection: { resourceId: "fixture-resource", stageKey: "make", title: "Projection", startedAt: new Date().toISOString() } } } } });
+    const envelope = (takeover = false): ActionEnvelope => ({ requestId: randomUUID(), action: { type: "SET_UI_STATE", payload: { courseId: instance.id, projectionControl: { clientId: "test-tab", takeover, baseStageVersion: projectionCourse.stageVersion ?? 1, stageKey: projectionCourse.stages[projectionCourse.currentStageIndex].key }, patch: { resourceProjection: { resourceId: "fixture-resource", stageKey: "make", title: "Projection", startedAt: new Date().toISOString() } } } } });
     const original = envelope();
     const first = await executeCourseAction(instance.id, original, claims[0]);
     assert.equal(first.courseVersion, 2);

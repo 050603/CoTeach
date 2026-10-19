@@ -24,6 +24,7 @@ import type {
   ShowcaseEventPayload,
   ShowcaseQueueConfig,
   ShowcaseStudentSummary,
+  ShowcaseViewportUpdate,
 } from "./types";
 import {
   buildShowcaseQueue,
@@ -99,6 +100,15 @@ function asRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {};
+}
+
+function projectionVersionOf(uiState: unknown): number {
+  const value = Number(asRecord(uiState).projectionVersion ?? 0);
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+export function publicShowcaseSnapshot(snapshot: ShowcasePresentationSnapshot): ShowcasePresentationSnapshot {
+  return { ...snapshot, reviewedBy: undefined, evaluationNote: undefined, evaluatedBy: undefined, evaluatedAt: undefined, rejectionReason: undefined };
 }
 
 function documentSummary(version: ProjectDocumentVersion): FinalArtifactSummary {
@@ -207,7 +217,7 @@ function parseShowcaseQueueConfig(value: unknown, content?: CourseContent): Part
     const presenterCount = typeof raw.presenterCount === "number" && Number.isInteger(raw.presenterCount) && raw.presenterCount > 0
       ? raw.presenterCount : packagePlan?.presenterCount;
     return { schemaVersion: 2, selectionMode: "teacher-selected", selectedStudentIds: ids(raw.selectedStudentIds), orderedStudentIds: ids(raw.orderedStudentIds),
-      presentationSec, discussionSec, transitionSec, minutesPerStudent: (presentationSec + discussionSec + transitionSec) / 60,
+      presentationSec, discussionSec, transitionSec, minutesPerStudent: (presentationSec + transitionSec) / 60,
       ...(presenterCount ? { presenterCount } : {}),
       updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : "" };
   }
@@ -314,37 +324,6 @@ async function publishShowcaseEvent(
   }
 }
 
-async function latestSnapshot(courseId: string, id: string) {
-  return store.findPresentation({ where: { courseId, id } });
-}
-
-async function assertAssignedStudent(
-  course: CourseGate,
-  courseId: string,
-  studentId: string,
-): Promise<{ groupId: string; studentName: string }> {
-  if (!course.presentingGroupId) {
-    throw new ShowcasePresentationError("PRESENTER_NOT_ASSIGNED", "教师尚未设置汇报学生。", 409);
-  }
-  const effectivePresentingStudentId = course.presentingStudentId
-    ?? (await store.findMember({
-      where: { courseId, groupId: course.presentingGroupId },
-      orderBy: { joinedAt: "asc" },
-      select: { studentId: true },
-    }))?.studentId;
-  if (effectivePresentingStudentId && effectivePresentingStudentId !== studentId) {
-    throw new ShowcasePresentationError("PRESENTER_NOT_ASSIGNED", "当前学生不是教师指定的汇报学生。", 403);
-  }
-  const member = await store.findMember({
-    where: { courseId, groupId: course.presentingGroupId, studentId },
-    select: { groupId: true, studentName: true },
-  });
-  if (!member) {
-    throw new ShowcasePresentationError("PRESENTER_NOT_ASSIGNED", "当前学生不是教师指定的汇报学生。", 403);
-  }
-  return { groupId: member.groupId, studentName: member.studentName };
-}
-
 async function findLatestArtifact(
   courseId: string,
   studentId: string,
@@ -430,10 +409,9 @@ export async function getShowcaseData(
     ? allPresentations
     : allPresentations
       .filter((presentation) => presentation.studentId === claims.sub!)
-      .map((presentation) => ({ ...presentation, evaluationNote: undefined, evaluatedBy: undefined }));
-  const activePresentation = claims.role === "teacher"
-    ? presentations.find((presentation) => presentation.status === "active")
-    : undefined;
+      .map(publicShowcaseSnapshot);
+  const active = allPresentations.find((presentation) => presentation.status === "active");
+  const activePresentation = active && (claims.role === "teacher" ? active : publicShowcaseSnapshot(active));
   const ownArtifacts = claims.role === "student"
     ? artifactsByStudent.get(claims.sub!) ?? []
     : [];
@@ -482,6 +460,7 @@ export async function getShowcaseData(
     students: claims.role === "teacher" ? studentSummaries : [],
     ownArtifacts,
     activePresentation: activePresentation ?? null,
+    projectionVersion: projectionVersionOf(course.uiState),
     presentations,
     queue,
     minutesPerStudent: queueResult.minutesPerStudent,
@@ -509,15 +488,11 @@ async function assignPresenter(courseId: string, groupId: string | null, request
     if (!course) throw new ShowcasePresentationError("COURSE_NOT_FOUND", "课程不存在。", 404);
     assertShowcaseStage({ ...course, id: courseId, presentingGroupId: null, presentingStudentId: null, uiState: null });
     const inProgress = await tx.findPresentation({
-      where: { courseId, status: { in: ["active", "evaluating"] } },
+      where: { courseId, status: "active" },
       select: { id: true, status: true },
     });
     if (inProgress) {
-      throw new ShowcasePresentationError(
-        inProgress.status === "evaluating" ? "EVALUATION_IN_PROGRESS" : "PRESENTATION_ACTIVE",
-        inProgress.status === "evaluating" ? "请先结束当前教师点评，再点名下一位学生。" : "当前已有学生正在汇报。",
-        409,
-      );
+      throw new ShowcasePresentationError("PRESENTATION_ACTIVE", "当前已有学生正在汇报。", 409);
     }
     let presentingStudent: { studentId: string; studentName: string } | null = null;
     if (groupId) {
@@ -622,18 +597,21 @@ async function saveShowcaseQueue(
     const previousConfig = parseShowcaseQueueConfig(locked.uiState, locked.content);
     const previousOrder = normalizeShowcaseQueueOrder(queueStudents, previousConfig?.orderedStudentIds, previousConfig?.selectionMode === "teacher-selected" ? previousConfig.selectedStudentIds : undefined);
     const activeRows = await tx.listPresentations({ where: { courseId, status: { in: ["pending", "active", "rejected", "evaluating", "ended"] } } });
-    const lockedStudentIds = new Set(activeRows.map((row) => row.studentId));
-    const assignedStudentId = locked.presentingStudentId ?? queueStudents.find((student) => student.groupId === locked.presentingGroupId)?.studentId;
-    if (assignedStudentId) lockedStudentIds.add(assignedStudentId);
+    const lockedStudentIds = new Set(activeRows.filter((row) => ["active", "evaluating", "ended"].includes(row.status)).map((row) => row.studentId));
     if (selectedMode && [...lockedStudentIds].some((id) => !selectedIds?.includes(id))) {
-      throw new ShowcasePresentationError("QUEUE_LOCKED", "已点名、开始或完成汇报的学生须保留在本场次名单中。", 409);
+      throw new ShowcasePresentationError("QUEUE_LOCKED", "已开始或完成汇报的学生须保留在本场次名单中。", 409);
     }
     const nextOrder = !selectedMode && action.orderedStudentIds.length === 0
       ? preserveShowcaseQueueLockedPositions(previousOrder, mergedOrder, lockedStudentIds) : mergedOrder;
     const oldLockedOrder = previousOrder.filter((id) => lockedStudentIds.has(id));
     const nextLockedOrder = nextOrder.filter((id) => lockedStudentIds.has(id));
-    if (selectedMode ? oldLockedOrder.some((id, i) => id !== nextLockedOrder[i]) : [...lockedStudentIds].some((id) => previousOrder.indexOf(id) !== nextOrder.indexOf(id))) {
+    if ([...lockedStudentIds].some((id) => previousOrder.indexOf(id) !== nextOrder.indexOf(id)) || oldLockedOrder.some((id, i) => id !== nextLockedOrder[i])) {
       throw new ShowcasePresentationError("QUEUE_LOCKED", "已开始或完成的汇报顺序不能改变。", 409);
+    }
+    if (selectedMode) {
+      for (const row of activeRows.filter((item) => item.status === "pending" && !selectedIds?.includes(item.studentId))) {
+        await tx.updatePresentation({ where: { id: row.id }, data: { status: "cancelled", endedAt: new Date(), revision: { increment: 1 } } });
+      }
     }
     const presenterCount = action.presenterCount ?? previousConfig?.presenterCount;
     const nextConfig: ShowcaseQueueConfig = selectedMode ? {
@@ -646,15 +624,23 @@ async function saveShowcaseQueue(
     } : { schemaVersion: 1, orderedStudentIds: nextOrder, minutesPerStudent: normalizeMinutesPerStudent(action.minutesPerStudent), updatedAt: new Date().toISOString() };
     if (selectedMode) {
       nextConfig.minutesPerStudent = showcaseSlotSeconds(nextConfig) / 60;
-      const planned = buildShowcaseQueue(queueStudents, activeRows.map((row) => rowToSnapshot(row)), locked.presentingStudentId, nextConfig);
-      const budget = showcaseBudget(locked, planned, nextConfig);
-      if (budget.overrunSec > 0) throw new ShowcasePresentationError("SHOWCASE_BUDGET_EXCEEDED", `已选学生含汇报、点评和衔接共需 ${budget.plannedRemainingSec} 秒，阶段剩余 ${Math.floor(budget.stageRemainingSec)} 秒；请减少人数、调整单人安排或先调整阶段时间。`, 409);
+    }
+    const hasLiveProjection = activeRows.some((row) => row.status === "active"
+      || (row.status === "pending" && (!selectedMode || selectedIds?.includes(row.studentId))));
+    let preparedPresenter: { presentingGroupId: string | null; presentingStudentId: string | null } | undefined;
+    if (locked.presentingStudentId && !hasLiveProjection) {
+      const nextQueue = buildShowcaseQueue(queueStudents,
+        activeRows.filter((row) => row.status !== "pending").map((row) => rowToSnapshot(row)),
+        null, nextConfig);
+      const firstReady = nextQueue.items.find((item) => item.status === "waiting" && item.groupId);
+      preparedPresenter = { presentingGroupId: firstReady?.groupId ?? null, presentingStudentId: firstReady?.studentId ?? null };
     }
     const uiState = asRecord(locked.uiState);
     await tx.updateCourse({
       where: { id: courseId },
       data: {
         uiState: { ...uiState, showcaseReporting: nextConfig } as Prisma.InputJsonValue,
+        ...preparedPresenter,
         version: { increment: 1 },
       },
     });
@@ -682,7 +668,8 @@ async function startPresentation(courseId: string, action: Extract<ShowcaseActio
   assertCourseExists(course);
   assertShowcaseStage(course);
   assertSelectedPresenter(course, action.studentId);
-  const { groupId, studentName } = await assertAssignedStudent(course, courseId, action.studentId);
+  let groupId = "";
+  let studentName = "";
   if (action.artifactKind === "document" && action.displayMode !== "continuous") {
     throw new ShowcasePresentationError("INVALID_DISPLAY_MODE", "富文档只支持连续阅读。", 400);
   }
@@ -698,22 +685,13 @@ async function startPresentation(courseId: string, action: Extract<ShowcaseActio
     if (!lockedCourse) throw new ShowcasePresentationError("COURSE_NOT_FOUND", "课程不存在。", 404);
     assertShowcaseStage(lockedCourse);
     assertSelectedPresenter(lockedCourse, action.studentId);
-    const lockedAssignedStudentId = lockedCourse.presentingStudentId
-      ?? (lockedCourse.presentingGroupId
-        ? (await tx.findMember({
-            where: { courseId, groupId: lockedCourse.presentingGroupId },
-            orderBy: { joinedAt: "asc" },
-            select: { studentId: true },
-          }))?.studentId
-        : undefined);
-    if (lockedCourse.presentingGroupId !== groupId || lockedAssignedStudentId !== action.studentId) {
-      throw new ShowcasePresentationError("PRESENTER_CHANGED", "当前汇报学生已发生变化，请刷新后重试。", 409);
-    }
     const lockedMember = await tx.findMember({
-      where: { courseId, groupId, studentId: action.studentId },
-      select: { id: true },
+      where: { courseId, studentId: action.studentId },
+      select: { groupId: true, studentName: true },
     });
-    if (!lockedMember) throw new ShowcasePresentationError("PRESENTER_NOT_ASSIGNED", "当前学生不是教师指定的汇报学生。", 409);
+    if (!lockedMember) throw new ShowcasePresentationError("PRESENTER_NOT_ASSIGNED", "学生尚未加入当前课堂项目组。", 409);
+    groupId = lockedMember.groupId;
+    studentName = lockedMember.studentName;
     const latestLocked = action.artifactKind === "pdf"
       ? await tx.findFile({ where: { id: action.artifactVersionId, courseId, studentId: action.studentId, stageKey: "make", status: "submitted", kind: "pdf" }, select: { id: true } })
       : await tx.findDocument({ where: { id: action.artifactVersionId, courseId, studentId: action.studentId, stageKey: "make", status: "submitted" }, select: { id: true } });
@@ -722,13 +700,9 @@ async function startPresentation(courseId: string, action: Extract<ShowcaseActio
       ? latestLocked
       : await tx.findDocument({ where: { courseId, studentId: action.studentId, stageKey: "make", status: "submitted" }, orderBy: [{ submittedAt: "desc" }, { createdAt: "desc" }, { sequence: "desc" }], select: { id: true } });
     if (latestForStudent?.id !== action.artifactVersionId) throw new ShowcasePresentationError("ARTIFACT_NOT_LATEST", "只能投屏该学生最新的已提交成果。", 409);
-    const inProgress = await tx.findPresentation({ where: { courseId, status: { in: ["active", "evaluating"] } }, select: { id: true, status: true } });
+    const inProgress = await tx.findPresentation({ where: { courseId, status: "active" }, select: { id: true, status: true } });
     if (inProgress) {
-      throw new ShowcasePresentationError(
-        inProgress.status === "evaluating" ? "EVALUATION_IN_PROGRESS" : "PRESENTATION_ACTIVE",
-        inProgress.status === "evaluating" ? "请先结束当前教师点评。" : "当前已有学生正在汇报。",
-        409,
-      );
+      throw new ShowcasePresentationError("PRESENTATION_ACTIVE", "当前已有学生正在汇报。", 409);
     }
     const now = new Date();
     await tx.updatePresentations({
@@ -736,10 +710,21 @@ async function startPresentation(courseId: string, action: Extract<ShowcaseActio
       data: { status: "cancelled", endedAt: now, revision: { increment: 1 } },
     });
     const uiState = asRecord(lockedCourse.uiState);
+    const owner = asRecord(uiState.projectionController);
+    const clientId = action.clientId ?? `legacy:${claims.sub}`;
+    if (owner.clientId && (owner.clientId !== clientId || owner.teacherId !== claims.sub) && !action.takeover) {
+      throw new ShowcasePresentationError("PROJECTION_CONTROL_CONFLICT", "另一位教师或窗口正在控制投屏，请显式接管。", 409);
+    }
+    const projectionVersion = projectionVersionOf(uiState) + 1;
+    await tx.updatePresentations({ where: { courseId, status: "evaluating" }, data: { status: "ended", revision: { increment: 1 } } });
     await tx.updateCourse({
       where: { id: courseId },
       data: {
-        uiState: { ...uiState, resourceProjection: null, teacherResourceProjection: null } as Prisma.InputJsonValue,
+        presentingGroupId: groupId,
+        presentingStudentId: action.studentId,
+        uiState: { ...uiState, resourceProjection: null, teacherResourceProjection: null,
+          projectionController: { teacherId: claims.sub!, clientId }, projectionVersion,
+          projectionUpdatedAt: now.toISOString() } as Prisma.InputJsonValue,
         version: { increment: 1 },
       },
     });
@@ -754,6 +739,7 @@ async function startPresentation(courseId: string, action: Extract<ShowcaseActio
         artifactTitle: artifact.title,
         displayMode: action.displayMode,
         status: "active",
+        projectionVersion, controllerClientId: clientId, controlEpoch: 1, clientSequence: 0,
         viewState: { scrollRatio: 0, page: 1, updatedAt: now.toISOString() },
         reviewedAt: now,
         reviewedBy: claims.sub!,
@@ -768,7 +754,8 @@ async function startPresentation(courseId: string, action: Extract<ShowcaseActio
     presentingGroupId: groupId,
     presentingStudentId: action.studentId,
     presentingStudentName: studentName,
-    snapshot,
+    snapshot: snapshot && publicShowcaseSnapshot(snapshot),
+    projectionVersion: snapshot?.projectionVersion,
   });
   await publishCourseEvent(courseId, {
     type: "course-updated",
@@ -781,34 +768,9 @@ async function startPresentation(courseId: string, action: Extract<ShowcaseActio
 }
 
 async function endPresentation(courseId: string, action: Extract<ShowcaseAction, { action: "end" }>, claims: AuthClaims) {
-  if (claims.role !== "teacher") throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以结束汇报投屏。", 403);
-  const row = await latestSnapshot(courseId, action.presentationId);
-  if (!row) throw new ShowcasePresentationError("PRESENTATION_NOT_FOUND", "汇报投屏不存在。", 404);
-  let snapshot: ShowcasePresentationSnapshot | undefined;
-  await store.transaction(async (tx) => {
-    await tx.lock(courseId);
-    const current = await tx.findPresentation({ where: { courseId, id: action.presentationId } });
-    if (!current) throw new ShowcasePresentationError("PRESENTATION_NOT_FOUND", "汇报投屏不存在。", 404);
-    if (!["pending", "active"].includes(current.status)) {
-      snapshot = rowToSnapshot(current);
-      return;
-    }
-    const updated = await tx.updatePresentation({
-      where: { id: current.id },
-      data: current.status === "pending"
-        ? { status: "cancelled", endedAt: new Date(), revision: { increment: 1 } }
-        : { status: "evaluating", endedAt: new Date(), revision: { increment: 1 } },
-    });
-    snapshot = rowToSnapshot(updated);
-  });
-  if (!snapshot) throw new ShowcasePresentationError("PRESENTATION_FAILED", "汇报状态未能更新。", 500);
-  await publishShowcaseEvent(courseId, {
-    scope: snapshot.status === "evaluating" ? "course" : "student",
-    ...(snapshot.status === "cancelled" ? { studentId: snapshot.studentId } : {}),
-    snapshot: snapshot.status === "evaluating"
-      ? { ...snapshot, evaluationNote: undefined, evaluatedBy: undefined }
-      : snapshot,
-  });
+  const result = await completePresentation(courseId, action.presentationId, claims);
+  const snapshot = result.presentations.find((item) => item.id === action.presentationId);
+  if (!snapshot) throw new ShowcasePresentationError("PRESENTATION_NOT_FOUND", "汇报投屏不存在。", 404);
   return snapshot;
 }
 
@@ -817,7 +779,11 @@ async function finishEvaluation(
   action: Extract<ShowcaseAction, { action: "finish-evaluation" }>,
   claims: AuthClaims,
 ) {
-  if (claims.role !== "teacher") throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以结束现场评价。", 403);
+  return completePresentation(courseId, action.presentationId, claims, action.note);
+}
+
+async function completePresentation(courseId: string, presentationId: string, claims: AuthClaims, note?: string | null) {
+  if (claims.role !== "teacher") throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以结束汇报。", 403);
   const course = await loadCourseGate(courseId);
   assertCourseExists(course);
   assertShowcaseStage(course);
@@ -832,22 +798,22 @@ async function finishEvaluation(
     });
     if (!lockedCourse) throw new ShowcasePresentationError("COURSE_NOT_FOUND", "课程不存在。", 404);
     assertShowcaseStage(lockedCourse);
-    const current = await tx.findPresentation({ where: { courseId, id: action.presentationId } });
+    const current = await tx.findPresentation({ where: { courseId, id: presentationId } });
     if (!current) throw new ShowcasePresentationError("PRESENTATION_NOT_FOUND", "汇报记录不存在。", 404);
-    if (current.status === "ended") {
+    if (current.status === "ended" || current.status === "cancelled") {
       snapshot = rowToSnapshot(current);
       alreadyCompleted = true;
       return;
     }
-    if (current.status !== "evaluating") throw new ShowcasePresentationError("EVALUATION_NOT_PENDING", "当前汇报尚未进入教师点评阶段。", 409);
+    if (!["active", "evaluating", "pending"].includes(current.status)) throw new ShowcasePresentationError("PRESENTATION_NOT_ACTIVE", "当前汇报已经结束。", 409);
     const evaluatedAt = new Date();
     const updated = await tx.updatePresentation({
       where: { id: current.id },
       data: {
-        status: "ended",
-        evaluationNote: action.note?.trim() || null,
-        evaluatedAt,
-        evaluatedBy: claims.sub!,
+        status: current.status === "pending" ? "cancelled" : "ended",
+        endedAt: current.endedAt ?? evaluatedAt,
+        ...(note !== undefined ? { evaluationNote: note?.trim() || null, evaluatedAt, evaluatedBy: claims.sub! } : {}),
+        projectionVersion: projectionVersionOf(lockedCourse.uiState) + 1,
         revision: { increment: 1 },
       },
     });
@@ -913,6 +879,9 @@ async function finishEvaluation(
     await tx.updateCourse({
       where: { id: courseId },
       data: {
+        uiState: { ...asRecord(lockedCourse.uiState), resourceProjection: null, teacherResourceProjection: null,
+          projectionController: null, projectionVersion: projectionVersionOf(lockedCourse.uiState) + 1,
+          projectionUpdatedAt: evaluatedAt.toISOString() } as Prisma.InputJsonValue,
         presentingGroupId: nextPresenterRef.value?.groupId ?? null,
         presentingStudentId: nextPresenterRef.value?.studentId ?? null,
         version: { increment: 1 },
@@ -920,7 +889,7 @@ async function finishEvaluation(
     });
     snapshot = rowToSnapshot(updated, names.get(updated.studentId));
   });
-  if (!snapshot) throw new ShowcasePresentationError("PRESENTATION_FAILED", "评价状态未能更新。", 500);
+  if (!snapshot) throw new ShowcasePresentationError("PRESENTATION_FAILED", "汇报状态未能更新。", 500);
   if (alreadyCompleted) return getShowcaseData(courseId, claims, false);
   const presenterGroupId = nextPresenterRef.value?.groupId ?? null;
   const presenterStudentId = nextPresenterRef.value?.studentId ?? null;
@@ -928,7 +897,8 @@ async function finishEvaluation(
   const result = await getShowcaseData(courseId, claims, false);
   await publishShowcaseEvent(courseId, {
     scope: "course",
-    snapshot: { ...snapshot, evaluationNote: undefined, evaluatedBy: undefined },
+    snapshot: publicShowcaseSnapshot(snapshot),
+    projectionVersion: snapshot.projectionVersion,
     presentingGroupId: presenterGroupId,
     presentingStudentId: presenterStudentId,
     presentingStudentName: presenterStudentName,
@@ -941,6 +911,67 @@ async function finishEvaluation(
     payload: { actionType: "SET_PRESENTING_GROUP" },
   }).catch(() => undefined);
   return result;
+}
+
+async function takeShowcaseControl(courseId: string, action: Extract<ShowcaseAction, { action: "take-control" }>, claims: AuthClaims) {
+  if (claims.role !== "teacher") throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以接管汇报投屏。", 403);
+  let snapshot!: ShowcasePresentationSnapshot;
+  await store.transaction(async (tx) => {
+    await tx.lock(courseId);
+    const course = await tx.loadCourse({ where: { id: courseId } });
+    assertCourseExists(course);
+    assertShowcaseStage(course);
+    const current = await tx.findPresentation({ where: { courseId, id: action.presentationId, status: "active" } });
+    if (!current) throw new ShowcasePresentationError("PRESENTATION_NOT_ACTIVE", "当前汇报已经结束或切换。", 409);
+    const now = new Date().toISOString();
+    const projectionVersion = projectionVersionOf(course.uiState) + 1;
+    const updated = await tx.updatePresentation({ where: { id: current.id }, data: {
+      controllerClientId: action.clientId, controlEpoch: Number(current.controlEpoch ?? 0) + 1, clientSequence: 0,
+      projectionVersion, revision: { increment: 1 },
+    } });
+    await tx.updateCourse({ where: { id: courseId }, data: {
+      uiState: { ...asRecord(course.uiState), projectionController: { teacherId: claims.sub!, clientId: action.clientId },
+        projectionVersion, projectionUpdatedAt: now } as Prisma.InputJsonValue,
+      version: { increment: 1 },
+    } });
+    snapshot = rowToSnapshot(updated);
+  });
+  await publishShowcaseEvent(courseId, { scope: "course", snapshot: publicShowcaseSnapshot(snapshot), projectionVersion: snapshot.projectionVersion });
+  return snapshot;
+}
+
+export async function updateShowcaseViewport(courseId: string, update: ShowcaseViewportUpdate, claims: AuthClaims) {
+  if (claims.role !== "teacher" || !(await canAccessLegacyCourse(claims, courseId, "write"))) {
+    throw new ShowcasePresentationError("FORBIDDEN", "只有本课堂教师可以控制汇报。", 403);
+  }
+  let snapshot!: ShowcasePresentationSnapshot;
+  let changed = false;
+  await store.transaction(async (tx) => {
+    await tx.lock(courseId);
+    const course = await tx.loadCourse({ where: { id: courseId } });
+    assertCourseExists(course);
+    assertShowcaseStage(course);
+    const current = await tx.findPresentation({ where: { courseId, id: update.presentationId, status: "active" } });
+    if (!current) throw new ShowcasePresentationError("PRESENTATION_NOT_ACTIVE", "当前汇报已经结束或切换。", 409);
+    const owner = asRecord(asRecord(course.uiState).projectionController);
+    if (current.controllerClientId !== update.clientId || current.controlEpoch !== update.controlEpoch
+      || owner.teacherId !== claims.sub || owner.clientId !== update.clientId) {
+      throw new ShowcasePresentationError("PROJECTION_CONTROL_CONFLICT", "投屏控制权已变化，请显式接管后继续。", 409);
+    }
+    if (update.sequence <= current.clientSequence) { snapshot = rowToSnapshot(current); return; }
+    if (update.displayMode === "slides" && current.artifactKind !== "pdf") {
+      throw new ShowcasePresentationError("INVALID_DISPLAY_MODE", "富文档只支持连续阅读。", 400);
+    }
+    const now = new Date().toISOString();
+    const updated = await tx.updatePresentation({ where: { id: current.id }, data: {
+      viewState: { ...update.viewState, updatedAt: now }, clientSequence: update.sequence,
+      ...(update.displayMode ? { displayMode: update.displayMode } : {}), revision: { increment: 1 },
+    } });
+    snapshot = rowToSnapshot(updated);
+    changed = true;
+  });
+  if (changed) await publishShowcaseEvent(courseId, { scope: "course", snapshot: publicShowcaseSnapshot(snapshot), projectionVersion: snapshot.projectionVersion });
+  return snapshot;
 }
 
 export async function executeShowcaseAction(
@@ -956,6 +987,8 @@ export async function executeShowcaseAction(
       return saveShowcaseQueue(courseId, action, claims);
     case "start":
       return startPresentation(courseId, action, claims);
+    case "take-control":
+      return takeShowcaseControl(courseId, action, claims);
     case "end":
       return endPresentation(courseId, action, claims);
     case "finish-evaluation":

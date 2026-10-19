@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ ws: vi.fn(), audit: vi.fn(), eventBus: vi.fn(), archive: vi.fn(), shutdown: vi.fn(), ingressStart: vi.fn(), ingressStop: vi.fn(),
-  edgeInitialize: vi.fn(), edgeClose: vi.fn(), warmup: vi.fn(), review: vi.fn() }));
+  edgeInitialize: vi.fn(), edgeClose: vi.fn(), warmup: vi.fn(), review: vi.fn(), recommendations: vi.fn(), stopRecommendations: vi.fn() }));
 vi.mock('@/lib/config/env', () => ({ assertProductionEnvironment: () => {} }));
 vi.mock('@/lib/network/environment-http-proxy', () => ({ installEnvironmentHttpProxy: () => {} }));
 vi.mock('@/lib/openmaic/server/provider-config', () => ({ initializeServerProviderConfig: async () => {} }));
@@ -16,6 +16,7 @@ vi.mock('@/lib/realtime/event-bus', () => ({ initializeEventBus: mocks.eventBus 
 vi.mock('@/lib/realtime/websocket-server', () => ({ startWebSocketServer: mocks.ws }));
 vi.mock('@/lib/courses/knowledge-explanation-warmup', () => ({ startKnowledgeExplanationWorker: mocks.warmup, stopKnowledgeExplanationWorker: vi.fn() }));
 vi.mock('@/lib/ai-collaboration/document-review-worker', () => ({ startDocumentReviewWorker: mocks.review, stopDocumentReviewWorker: vi.fn() }));
+vi.mock('@/lib/showcase/recommendation-worker', () => ({ startShowcaseRecommendationWorker: mocks.recommendations, stopShowcaseRecommendationWorker: mocks.stopRecommendations }));
 vi.mock('@/lib/ai-collaboration/audit-outbox', () => ({ startAiAuditOutbox: mocks.audit }));
 vi.mock('@/lib/observability/logger', () => ({ logger: { error: vi.fn(), warn: vi.fn() } }));
 beforeEach(() => {
@@ -47,6 +48,14 @@ it('does not start a websocket listener when disabled', async () => {
   vi.stubEnv('ENABLE_WEBSOCKET', 'false');
   const { register } = await import('./instrumentation-node'); await register();
   expect(mocks.ws).not.toHaveBeenCalled(); expect(mocks.audit).toHaveBeenCalledOnce();
+});
+
+it('starts and stops durable showcase recommendations through the existing worker lifecycle', async () => {
+  const { register } = await import('./instrumentation-node'); await register(); await register();
+  expect(mocks.recommendations).toHaveBeenCalledOnce();
+  const hooks = mocks.shutdown.mock.calls.filter(call => call[0] === 'showcase-recommendation-worker');
+  expect(hooks).toHaveLength(1);
+  await (hooks[0][1] as () => Promise<void>)(); expect(mocks.stopRecommendations).toHaveBeenCalledOnce();
 });
 
 it('starts the native HTTP clock before serving and unregisters it through the existing shutdown lifecycle', async () => {

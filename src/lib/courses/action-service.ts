@@ -24,6 +24,7 @@ import { CourseRubricValidationError } from "@/lib/evaluation/course-rubric";
 import { isStudentAiRecordAction, saveStudentAiRecord } from "./student-ai-action-store";
 import { ClassroomStageTransitionError, rebaseClassroomStageTransition } from "./classroom-stage-transition";
 import { ClassroomTimingInitializationError, classroomTimingInitializationIntent, resolveClassroomTimingInitialization } from "./classroom-timing-initialization";
+import { getStagesForSystemMode } from "@/lib/system-mode";
 
 export class CourseActionError extends Error { constructor(readonly code: string, message: string, readonly status: number, readonly details?: unknown) { super(message); } }
 
@@ -356,20 +357,29 @@ async function executeProjectionAction(
     // A separate statement after both locks observes the latest runtime and authorization.
     // Receipt replay must also honor revoked membership, account and session state.
     const [instance] = await tx.$queryRaw<Array<{
-      runtimeConfig: unknown; offeringId: string; userStatus: string; userRole: string;
-      sessionVersion: number; isTeacher: boolean; receipt: unknown | null;
-    }>>`SELECT ci."runtimeConfig", c."offeringId", u.status AS "userStatus",
+      runtimeConfig: unknown; offeringId: string; userStatus: string; userRole: string; instanceStatus: string; templateStages: unknown;
+      sessionVersion: number; isTeacher: boolean; receipt: unknown | null; showcaseActive?: boolean;
+    }>>`SELECT ci."runtimeConfig", ci.status AS "instanceStatus", tv.snapshot #> '{design,stages}' AS "templateStages",
+        c."offeringId", u.status AS "userStatus",
         u.role AS "userRole", u."sessionVersion",
         EXISTS (SELECT 1 FROM "CourseTeacher" ct WHERE ct."offeringId" = c."offeringId"
           AND ct."userId" = u.id) AS "isTeacher",
-        (SELECT d.payload FROM "DomainEvent" d WHERE d."idempotencyKey" = ${key}) AS receipt
+        (SELECT d.payload FROM "DomainEvent" d WHERE d."idempotencyKey" = ${key}) AS receipt,
+        EXISTS (SELECT 1 FROM "ShowcasePresentation" sp JOIN "ClassroomParticipation" p ON p.id = sp."participationId"
+          WHERE p."instanceId" = ${courseId} AND sp.status = 'ACTIVE') AS "showcaseActive"
       FROM "ClassroomInstance" ci JOIN "Activity" a ON a.id = ci."activityId"
+      JOIN "ClassroomTemplateVersion" tv ON tv.id = ci."templateVersionId"
       JOIN "Chapter" c ON c.id = a."chapterId" CROSS JOIN "User" u
       WHERE ci.id = ${courseId} AND u.id = ${claims.sub}`;
     mark?.("scope");
     if (!instance || instance.userStatus.toUpperCase() !== "ACTIVE"
       || instance.userRole.toUpperCase() !== "TEACHER" || instance.sessionVersion !== claims.sv
       || !instance.isTeacher) throw new CourseActionError("FORBIDDEN", "账户或授课权限已变化，请重新登录或检查课堂权限", 403);
+    const control = envelope.action.type === "SET_UI_STATE" ? envelope.action.payload.projectionControl : undefined;
+    if (!control?.clientId || !Number.isSafeInteger(control.baseStageVersion) || control.baseStageVersion < 1
+      || typeof control.stageKey !== "string" || !control.stageKey) {
+      throw new CourseActionError("PROJECTION_STAGE_REQUIRED", "投屏请求缺少当前课堂阶段，请刷新页面后重试", 400);
+    }
     if (instance.receipt) {
       const payload = asRecord(instance.receipt) as {
         fingerprint?: string;
@@ -387,8 +397,17 @@ async function executeProjectionAction(
 
     const runtime = asRecord(instance.runtimeConfig);
     const currentUiState = asRecord(runtime.uiState) as CourseUiState;
-    const control = envelope.action.type === "SET_UI_STATE" ? envelope.action.payload.projectionControl : undefined;
-    if (!control?.clientId) throw new CourseActionError("PROJECTION_CLIENT_REQUIRED", "投屏请求缺少控制端标识", 400);
+    const stages = Array.isArray(runtime.stages) ? runtime.stages
+      : Array.isArray(instance.templateStages) ? instance.templateStages : getStagesForSystemMode();
+    const stageKey = asRecord(stages[Number(runtime.currentStageIndex ?? 0)]).key;
+    if (instance.instanceStatus.toUpperCase() !== "TEACHING"
+      || Number(runtime.stageVersion ?? 1) !== control.baseStageVersion || stageKey !== control.stageKey
+      || [requestedPatch.resourceProjection, requestedPatch.teacherResourceProjection].some(value => value && value.stageKey !== stageKey)) {
+      throw new CourseActionError("CLASSROOM_STAGE_CONFLICT", "课堂阶段已变化，请查看当前课堂后重新发起投屏", 409);
+    }
+    if (instance.showcaseActive) {
+      throw new CourseActionError("SHOWCASE_ACTIVE", "学生作品正在投屏，请先结束汇报", 409);
+    }
     const owner = currentUiState.projectionController;
     if (owner && (owner.teacherId !== claims.sub || owner.clientId !== control.clientId) && !control.takeover) {
       throw new CourseActionError("PROJECTION_CONTROL_CONFLICT", "另一位教师或窗口正在控制投屏，请显式接管", 409, { controller: owner });

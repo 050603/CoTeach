@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { access, readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { verifyDocumentBrowserAssets, verifyProductionAssets, verifyReleaseReady } from './production-assets.mjs';
 
 // Select only an existing prepared release. Do not prepare, migrate or start it.
 export async function resolvePreparedRuntimeBuild(projectRoot, buildId) {
@@ -25,10 +26,22 @@ export async function resolvePreparedRuntimeBuild(projectRoot, buildId) {
     const { file, size } = await readableFile(name);
     if (size > 1024) throw new Error('指定运行版本的身份文件过大');
     const value = await readFile(file, 'utf8');
-    if (value !== buildId && value !== `${buildId}\n` && value !== `${buildId}\r\n`) {
+    if (name !== '.release-ready' && value !== buildId && value !== `${buildId}\n` && value !== `${buildId}\r\n`) {
       throw new Error('指定运行版本的 ready 标记或 BUILD_ID 不一致');
     }
   }
+  const ready = await verifyReleaseReady(release, '.next-build', buildId);
+  // Explicit pins bypass the normal staging launcher. Check their dependencies
+  // here too, before secrets, migrations or a service restart are attempted.
+  try {
+    await stat(path.join(release, '.next-build/runtime-assets.json'));
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    if (!ready.legacy) throw error;
+    await verifyDocumentBrowserAssets(release);
+    return (await readableFile('server.js')).file;
+  }
+  await verifyProductionAssets(release, '.next-build');
   return (await readableFile('server.js')).file;
 }
 

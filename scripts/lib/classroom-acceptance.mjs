@@ -571,10 +571,13 @@ export async function runClassroomAcceptance({ root, origin, env, output, teache
           title: '实践同步核对资料', courseId: instance.id, stageKey: 'make', bindAsCourseResource: 'true', pdfDisplayMode: 'slides',
         } });
         assert.equal(asset.status(), 201); const resource = await asset.json();
-        const project = page => request(teacherContext, 'POST', `/api/courses/${instance.id}/actions`, { requestId: randomUUID(),
-          action: { type: 'SET_UI_STATE', payload: { courseId: instance.id, projectionControl: { clientId, takeover: true },
+        const project = async page => {
+          const current = await teacherState();
+          return request(teacherContext, 'POST', `/api/courses/${instance.id}/actions`, { requestId: randomUUID(),
+          action: { type: 'SET_UI_STATE', payload: { courseId: instance.id, projectionControl: { clientId, takeover: true, baseStageVersion: current.stageVersion ?? 1, stageKey: current.stages[current.currentStageIndex].key },
             patch: { resourceProjection: page ? { resourceId: resource.id, stageKey: 'make', title: '实践同步核对资料', startedAt: new Date().toISOString(),
               viewState: { page, scrollRatio: 0, updatedAt: new Date().toISOString(), revision: Date.now() } } : null } } } });
+        };
         let jobsPromise;
         const attempts = new Map();
         try {

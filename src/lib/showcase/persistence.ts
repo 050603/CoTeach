@@ -113,6 +113,10 @@ export function createShowcaseStore(db: Prisma.TransactionClient = prisma) {
     const date = (key: string) => typeof content[key] === 'string' ? new Date(content[key]) : null;
     return { ...content, id: row.id, courseId: row.participation.instanceId, studentId: row.participation.enrollment.userId,
       groupId: row.groupId ? projectGroupViewId(row.participation.enrollment.offeringId, row.groupId) : '', artifactVersionId: row.artifactVersionId ?? '', status: row.status.toLowerCase(), revision: Number(content.revision ?? 1),
+      projectionVersion: typeof content.projectionVersion === 'number' ? content.projectionVersion : undefined,
+      controllerClientId: typeof content.controllerClientId === 'string' ? content.controllerClientId : undefined,
+      controlEpoch: typeof content.controlEpoch === 'number' ? content.controlEpoch : undefined,
+      clientSequence: typeof content.clientSequence === 'number' ? content.clientSequence : 0,
       artifactKind: str(content.artifactKind), artifactTitle: str(content.artifactTitle), displayMode: str(content.displayMode),
       rejectionReason: typeof content.rejectionReason === 'string' ? content.rejectionReason : null,
       reviewedBy: typeof content.reviewedBy === 'string' ? content.reviewedBy : null,

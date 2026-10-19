@@ -35,6 +35,7 @@ COPY packages/ ./packages/
 # `scripts/run-prisma.mjs` are invoked by postinstall and must also be present.
 COPY prisma ./prisma
 COPY scripts/sync-maic-importer.mjs scripts/run-prisma.mjs ./scripts/
+COPY src/lib/browser/pdf-runtime-version.json ./src/lib/browser/pdf-runtime-version.json
 
 # Install with the frozen lockfile. `--ignore-scripts` is NOT used because
 # postinstall builds the workspace packages the app imports at runtime.
@@ -59,6 +60,7 @@ CMD ["pnpm", "exec", "prisma", "migrate", "deploy"]
 # ============================================================================
 FROM node:22-alpine AS builder
 
+RUN apk add --no-cache util-linux
 RUN corepack enable && corepack prepare pnpm@10.4.1 --activate
 
 WORKDIR /app

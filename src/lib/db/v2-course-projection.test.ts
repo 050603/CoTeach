@@ -79,6 +79,31 @@ describe("V2 classroom projection writes", () => {
     expect(delegates.classroomParticipation.updateMany).toHaveBeenCalledWith({ where: { instanceId: "instance", completedAt: null }, data: { completedAt: expect.any(Date) } });
     expect(delegates.domainEvent.upsert).toHaveBeenCalledWith(expect.objectContaining({ where: { idempotencyKey: "classroom:instance:finish" }, create: expect.objectContaining({ eventType: "classroom_finished", actorId: "teacher-2" }) }));
   });
+  it("atomically revokes the showcase projection and its controller when leaving the stage", async () => {
+    const before = normalizeCourse(fixture());
+    before.currentStageIndex = 3;
+    before.presentingStudentId = "a";
+    before.presentingGroupId = "group";
+    before.uiState = { projectionVersion: 5, projectionController: { teacherId: "teacher-2", clientId: "tab" } };
+    const executeRaw = vi.fn();
+    Object.assign(db, { $executeRaw: executeRaw });
+    await persistInstanceCourse(db, before, { ...before, currentStageIndex: 4 }, teacher);
+    const runtime = delegates.classroomInstance.update.mock.calls[0][0].data.runtimeConfig;
+    expect(runtime).toMatchObject({ uiState: { projectionVersion: 6, projectionController: null, resourceProjection: null, teacherResourceProjection: null } });
+    expect(runtime).not.toHaveProperty("presentingStudentId");
+    expect(runtime).not.toHaveProperty("presentingGroupId");
+    expect(executeRaw).toHaveBeenCalledOnce();
+    expect(executeRaw.mock.calls[0][0].join(" ")).toContain("sp.status IN ('PENDING', 'ACTIVE', 'EVALUATING')");
+  });
+  it.each([1, 3])("advances the projection generation when leaving stage one for stage index %i", async currentStageIndex => {
+    const before = normalizeCourse(fixture());
+    before.uiState = { projectionVersion: 9, projectionController: { teacherId: teacher.id, clientId: "tab" },
+      resourceProjection: { resourceId: "video", title: "Stage-one video", stageKey: "launch", startedAt: new Date().toISOString() } };
+    await persistInstanceCourse(db, before, { ...before, currentStageIndex }, teacher);
+    const runtime = delegates.classroomInstance.update.mock.calls[0][0].data.runtimeConfig;
+    expect(runtime).toMatchObject({ uiState: { projectionVersion: 10, projectionUpdatedAt: expect.any(String),
+      projectionController: null, resourceProjection: null, teacherResourceProjection: null } });
+  });
   it("starts a scheduled instance without changing its snapshot", async () => {
     const before = fixture(); before.status = "ready";
     const instance = await db.classroomInstance.findUniqueOrThrow({ where: { id: "instance" } });

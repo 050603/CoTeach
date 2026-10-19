@@ -101,6 +101,10 @@ async function finalizeSubmission(request: Request) {
     if (result.reused) await unlink(writtenPath).catch(() => undefined);
     try { await publishCourseEvent(body.courseId, { type: "course-updated", courseId: body.courseId, at: new Date().toISOString(), payload: { source: "document-finalized", scope: "student", studentId: scope.user.id } }); }
     catch (error) { console.error("[document-finalize] realtime notification failed", error); }
+    try {
+      const { enqueueShowcaseRecommendationForStudent } = await import("@/lib/showcase/recommendation-service");
+      await enqueueShowcaseRecommendationForStudent(body.courseId, scope.user.id);
+    } catch (error) { console.error("[document-finalize] recommendation analysis will be recovered on showcase entry", error); }
     mark("notification");
     return response(result.payload, timings);
   } catch (error) {

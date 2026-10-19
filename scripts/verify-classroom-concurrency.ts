@@ -662,7 +662,9 @@ async function main() {
     console.log("PASS 40 full tutor answers/raw JSON hashes retained; failed output commit rolls back task/messages/facts and same request retry writes exactly two facts");
 
     const teacherClaims = teachers.map((teacher): AuthClaims => ({ sub: teacher.id, role: "teacher", username: teacher.username, displayName: teacher.displayName, sv: teacher.sessionVersion }));
-    const project = (teacherIndex: number, takeover = false): ActionEnvelope => ({ requestId: randomUUID(), action: { type: "SET_UI_STATE", payload: { courseId: instance.id, projectionControl: { clientId: `teacher-tab-${teacherIndex}`, takeover }, patch: { resourceProjection: { resourceId: "resource", stageKey: "make", title: "投屏", startedAt: new Date().toISOString() } } } } });
+    const projectionCourse = await loadTimingCourse(instance.id);
+    assert.ok(projectionCourse);
+    const project = (teacherIndex: number, takeover = false): ActionEnvelope => ({ requestId: randomUUID(), action: { type: "SET_UI_STATE", payload: { courseId: instance.id, projectionControl: { clientId: `teacher-tab-${teacherIndex}`, takeover, baseStageVersion: projectionCourse.stageVersion ?? 1, stageKey: projectionCourse.stages[projectionCourse.currentStageIndex].key }, patch: { resourceProjection: { resourceId: "resource", stageKey: "make", title: "投屏", startedAt: new Date().toISOString() } } } } });
     const projections = await Promise.allSettled(teacherClaims.map((claims, index) => executeCourseAction(instance.id, project(index), claims)));
     assert.equal(projections.filter(result => result.status === "fulfilled").length, 1);
     const rejectedTeacher = projections[0].status === "rejected" ? 0 : 1;

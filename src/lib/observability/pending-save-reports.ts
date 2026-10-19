@@ -56,6 +56,10 @@ export function pendingSaveReportSnapshot(now = Date.now()) {
  * original heartbeat or permits an unbounded JSON body to enter diagnostics.
  */
 export async function readPresenceSaveTelemetry(request: Request): Promise<unknown> {
+  return (await readPresenceHeartbeat(request))?.pendingSaves;
+}
+
+export async function readPresenceHeartbeat(request: Request): Promise<{ pendingSaves?: unknown; showcaseReceipt?: unknown } | undefined> {
   if (!request.body || Number(request.headers.get('content-length')) > 2048) return undefined;
   const reader = request.body.getReader(); const chunks: Uint8Array[] = []; let length = 0; let timer: ReturnType<typeof setTimeout> | undefined;
   const read = async () => {
@@ -67,7 +71,7 @@ export async function readPresenceSaveTelemetry(request: Request): Promise<unkno
     }
     const bytes = new Uint8Array(length); let offset = 0;
     for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-    try { return (JSON.parse(new TextDecoder().decode(bytes)) as { pendingSaves?: unknown })?.pendingSaves; }
+    try { return JSON.parse(new TextDecoder().decode(bytes)) as { pendingSaves?: unknown; showcaseReceipt?: unknown }; }
     catch { return undefined; }
   };
   try { return await Promise.race([read(), new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 200); })]); }

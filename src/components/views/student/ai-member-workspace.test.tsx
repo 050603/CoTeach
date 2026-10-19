@@ -32,7 +32,6 @@ function workspaceProps(overrides: Record<string, unknown> = {}) {
     onRetryMessage: vi.fn(),
     onEditMessage: vi.fn(),
     onCancelMessage: vi.fn(),
-    onQuickAction: vi.fn(),
     onNewConversation: vi.fn(),
     onRejectDelivery: vi.fn(),
     onRejectChange: vi.fn(),
@@ -62,7 +61,7 @@ describe("document AI member workspace", () => {
     expect(screen.getByPlaceholderText(/把你的判断/)).not.toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "发送给 AI 组员" }));
     expect(props.onSubmit).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole("button", { name: "安排辅助工作" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "完成审阅" })).toBeInTheDocument();
   });
 
   it("keeps a failed message and offers same-request retry or editing", () => {
@@ -88,11 +87,11 @@ describe("document AI member workspace", () => {
     const { rerender } = render(<AiMemberWorkspace {...props} />);
     expect(screen.getByText("帮我整理资料")).toBeInTheDocument();
     expect(screen.queryByText("正在发送…")).not.toBeInTheDocument();
-    expect(screen.getByRole("status", { name: "AI 组员正在处理" })).toHaveTextContent("思考中");
+    expect(screen.getByRole("status", { name: "AI 组员正在处理" })).toHaveTextContent("正在发送请求并等待回答");
     fireEvent.click(screen.getByRole("button", { name: "取消这次请求" }));
     expect(props.onCancelMessage).toHaveBeenCalledWith("request-1");
     rerender(<AiMemberWorkspace {...props} messages={[{ ...request, requestStatus: "recovering" }]} />);
-    expect(screen.getByRole("status", { name: "AI 组员正在处理" })).toHaveTextContent("正在恢复回答");
+    expect(screen.getByRole("status", { name: "AI 组员正在处理" })).toHaveTextContent("正在查询已保存的回答");
     rerender(<AiMemberWorkspace {...props} messages={[{ ...request, requestStatus: "cancelled" }]} />);
     expect(screen.queryByRole("status", { name: "AI 组员正在处理" })).not.toBeInTheDocument();
     expect(screen.getByText("已取消")).toBeInTheDocument();
@@ -114,27 +113,29 @@ describe("document AI member workspace", () => {
     expect(log.scrollTop).toBe(1000);
   });
 
-  it("offers separate logic and language checks", () => {
-    const props = workspaceProps();
-    render(<AiMemberWorkspace {...props} />);
-    fireEvent.click(screen.getByRole("button", { name: "检查文稿" }));
-    fireEvent.click(screen.getByRole("button", { name: "语言表达" }));
-    expect(props.onQuickAction).toHaveBeenCalledWith("check", expect.stringContaining("语言表达"));
-  });
-
-  it("shows only four compact actions and hides empty memory", () => {
+  it("uses natural language without permanent action prompts", () => {
     const props = workspaceProps({ draft: "" });
     render(<AiMemberWorkspace {...props} />);
-
-    expect(screen.getByLabelText("协作入口").querySelectorAll("button")).toHaveLength(4);
-    expect(screen.getByRole("button", { name: "讨论思路" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "检查文稿" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "安排辅助工作" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "整理当前进展" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("协作入口")).not.toBeInTheDocument();
+    for (const name of ["讨论思路", "安排辅助工作", "整理当前进展", "检查文稿", "语言表达", "项目逻辑"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+    }
     expect(screen.queryByText("项目记忆面板")).not.toBeInTheDocument();
-    expect(screen.queryByText(/正在根据当前文稿更新工作建议/)).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "安排辅助工作" }));
-    expect(props.onQuickAction).toHaveBeenCalledWith("delegate", expect.stringContaining("项目要求"));
+    fireEvent.change(screen.getByPlaceholderText(/把你的判断/), { target: { value: "把已有记录排成表格" } });
+    expect(props.onChangeDraft).toHaveBeenCalledWith("把已有记录排成表格");
+  });
+
+  it("offers query and cancellation, without resubmission, while the result is unconfirmed", () => {
+    const props = workspaceProps({ messages: [{ id: "m", role: "user", content: "整理已有记录", createdAt: "2026-10-19T08:00:00Z",
+      requestId: "r", requestStatus: "unconfirmed", requestError: "暂未确认处理结果，你的消息已保留。", retryable: false }] });
+    render(<AiMemberWorkspace {...props} />);
+    expect(screen.queryByRole("button", { name: "重新尝试" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "编辑后发送" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("status", { name: "AI 组员正在处理" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "查询结果" }));
+    fireEvent.click(screen.getByRole("button", { name: "取消这次请求" }));
+    expect(props.onRetryMessage).toHaveBeenCalledWith("r");
+    expect(props.onCancelMessage).toHaveBeenCalledWith("r");
   });
 
   it("shows project memory when a student memory exists", () => {

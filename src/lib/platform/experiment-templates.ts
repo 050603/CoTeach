@@ -4,7 +4,7 @@ import { ExperimentConfigSchema, type ExperimentConfig, type ExperimentQuestionG
 export const COTEACH_ASSESSMENT_TEMPLATE = {
   id: "coteach-coi34-sus10",
   title: "CoTeach 教学理解与学习体验",
-  description: "前测 9 道知识题；后测 9 道知识题、34 道 CoI 和 10 道系统使用体验题。",
+  description: "前测 9 道知识题；后测 9 道知识题、34 道 CoI、10 道系统使用体验题，最后附 1 道选填简答题。",
   settings: "按文档顺序展示题目与选项，量表为 1–5 分，不设置建议时长。",
   answerKeyNote: "文档未提供知识题答案键；模板记录作答，教师补充参考答案后可自动计分。",
 } as const;
@@ -42,6 +42,11 @@ const usabilityGroup: ExperimentQuestionGroup = {
   title: "系统使用体验问卷（C-SUS）",
   instruction: "请根据实际使用感受作答，而不是评价课程知识难度或自己的能力。每行选择一个数。\n\n1＝非常不同意；5＝非常同意。2–4 表示两端之间的不同程度。",
   referenceNote: COTEACH_SYSTEM_REFERENCE,
+};
+const feedbackGroup: ExperimentQuestionGroup = {
+  id: "coteach-feedback",
+  title: "意见与建议（选填）",
+  instruction: "本题自愿填写。欢迎分享你对 CoTeach 系统或本次学习体验的意见与建议；不填写可直接跳过，无需说明原因。",
 };
 
 const knowledgeQuestions = [
@@ -373,9 +378,17 @@ export function createCoTeachAssessmentTemplate(): ExperimentConfig {
       ...scaleQuestions(socialItems, socialGroup, "CoI"),
       ...scaleQuestions(cognitiveItems, cognitiveGroup, "CoI"),
       ...scaleQuestions(usabilityItems, usabilityGroup, ""),
+      {
+        id: "F01",
+        type: "short-answer",
+        prompt: "你对 CoTeach 系统或本次学习体验有什么意见或建议？",
+        category: "other",
+        group: feedbackGroup,
+        optional: true,
+      },
     ],
     pretestIntroduction: "本次前测包含 9 道知识题。请根据课前的知识理解独立作答；如确实不知道，请选择 E. 不知道，不必猜测。",
-    posttestIntroduction: "本次后测包含 9 道知识题、34 道课程学习体验题（CoI）和 10 道系统使用体验题（C-SUS）。请先阅读各题组的作答说明与指代说明，再根据知识理解和真实体验作答。",
+    posttestIntroduction: "本次后测包含 9 道知识题、34 道课程学习体验题（CoI）和 10 道系统使用体验题（C-SUS），最后附 1 道自愿填写的意见与建议简答题，留空可直接提交。请先阅读各题组的作答说明与指代说明，再根据知识理解和真实体验作答。",
     randomizeQuestionOrder: false,
     randomizeOptionOrder: false,
   });

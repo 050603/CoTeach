@@ -20,6 +20,7 @@ SPEC = importlib.util.spec_from_file_location(
 )
 backup = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(backup)
+REPOSITORY = Path(__file__).resolve().parents[2]
 
 
 class LocalBackupTest(unittest.TestCase):
@@ -267,6 +268,72 @@ class LocalBackupTest(unittest.TestCase):
         target = self.root / "snapshots" / name
         target.mkdir()
         return target
+
+    def prepare_production_source_fixture(self):
+        self.prepare_source_fixture()
+        package_path = self.root / "package.json"
+        package = json.loads(package_path.read_text())
+        current_package = json.loads((REPOSITORY / "package.json").read_text())
+        package["scripts"]["build"] = current_package["scripts"]["build"]
+        package_path.write_text(json.dumps(package))
+        for relative in backup.SOURCE_PRODUCTION_TASK_FILES:
+            destination = self.root / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPOSITORY / relative, destination)
+
+    def test_production_task_source_snapshot_and_restore_keep_actual_pipeline_inputs(self):
+        self.prepare_production_source_fixture()
+        target = self.source_target()
+        metadata = backup.snapshot_source(target)
+        restored = self.root / "restored-production-source"
+        shutil.copytree(target, restored)
+        shutil.rmtree(self.root / "scripts")
+        report = backup.verify_source(restored, metadata)
+        self.assertTrue(report["verified"])
+        self.assertTrue(report["workerBuildInputsVerified"])
+        for relative in ("scripts/run-production-task.mjs", "scripts/lib/production-assets.mjs",
+                         "scripts/lib/production-runtime-release.mjs", "src/lib/browser/pdf-runtime-version.json"):
+            self.assertEqual((restored / "source" / relative).read_bytes(), (REPOSITORY / relative).read_bytes())
+
+    def test_production_task_snapshot_rejects_missing_new_build_dependencies(self):
+        self.prepare_production_source_fixture()
+        required = ("scripts/run-production-task.mjs", "scripts/lib/production-assets.mjs",
+                    "scripts/lib/production-runtime-release.mjs", "src/lib/browser/pdf-runtime-version.json",
+                    "scripts/build-course-read-worker.mjs", "scripts/check-course-read-worker.mjs",
+                    "scripts/lib/course-read-worker-artifact.mjs", "src/lib/courses/course-read-worker-entry.ts")
+        for index, relative in enumerate(required):
+            with self.subTest(relative=relative):
+                path = self.root / relative
+                contents = path.read_bytes()
+                path.unlink()
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "production task build inputs"):
+                        backup.snapshot_source(self.source_target(f"missing-production-{index}"))
+                finally:
+                    path.write_bytes(contents)
+
+    def test_production_task_driver_must_still_generate_docx_worker(self):
+        self.prepare_production_source_fixture()
+        driver = self.root / "scripts/run-production-task.mjs"
+        driver.write_text(driver.read_text().replace("scripts/build-document-converter-worker.mjs", "scripts/omitted-worker.mjs"))
+        with self.assertRaisesRegex(RuntimeError, "does not generate the DOCX worker"):
+            backup.snapshot_source(self.source_target())
+
+    def test_production_build_cannot_select_only_typecheck_task(self):
+        self.prepare_production_source_fixture()
+        package_path = self.root / "package.json"
+        package = json.loads(package_path.read_text())
+        package["scripts"]["build"] = "node scripts/run-production-task.mjs typecheck"
+        package_path.write_text(json.dumps(package))
+        with self.assertRaisesRegex(RuntimeError, "does not select the production build task"):
+            backup.snapshot_source(self.source_target())
+
+    def test_legacy_direct_build_snapshot_remains_restorable_without_new_pipeline_files(self):
+        self.prepare_source_fixture()
+        self.assertTrue(all(not (self.root / relative).exists() for relative in backup.SOURCE_PRODUCTION_TASK_FILES))
+        target = self.source_target()
+        metadata = backup.snapshot_source(target)
+        self.assertTrue(backup.verify_source(target, metadata)["verified"])
 
     def test_source_snapshot_preserves_working_tree_and_excludes_credentials_and_generated_data(self):
         self.prepare_source_fixture()

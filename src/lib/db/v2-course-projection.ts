@@ -273,6 +273,21 @@ export async function persistInstanceCourse(db: Prisma.TransactionClient, before
   const meta = (collection: string, row: unknown) => json({ instanceId: instance.id, collection, provenance: actor ? { actorId: actor.id, actorRole: actor.role } : { actorRole: "system" }, view: row });
   const current = object(instance.runtimeConfig);
   const transitionAt = new Date();
+  if (after.currentStageIndex !== before.currentStageIndex || after.status !== before.status) {
+    const projectionVersion = Math.max(Number(before.uiState?.projectionVersion ?? 0), Number(after.uiState?.projectionVersion ?? 0)) + 1;
+    after.uiState = { ...after.uiState, resourceProjection: null, teacherResourceProjection: null,
+      projectionController: null, projectionVersion, projectionUpdatedAt: transitionAt.toISOString() };
+    if (before.stages[before.currentStageIndex]?.key === "showcase") {
+      after.presentingGroupId = undefined;
+      after.presentingStudentId = undefined;
+      await db.$executeRaw`UPDATE "ShowcasePresentation" sp SET status = CASE WHEN sp.status = 'PENDING' THEN 'CANCELLED' ELSE 'ENDED' END,
+      "updatedAt" = ${transitionAt}, content = COALESCE(sp.content, '{}'::jsonb) ||
+        jsonb_build_object('endedAt', ${transitionAt.toISOString()}::text,
+          'revision', COALESCE((sp.content ->> 'revision')::int, 1) + 1, 'projectionVersion', ${projectionVersion}::int)
+      FROM "ClassroomParticipation" p WHERE p.id = sp."participationId" AND p."instanceId" = ${instance.id}
+        AND sp.status IN ('PENDING', 'ACTIVE', 'EVALUATING')`;
+    }
+  }
   const opensPosttest = after.stages[after.currentStageIndex]?.key === "reflection" && after.status === "teaching";
   await db.classroomInstance.update({ where: { id: instance.id }, data: { runtimeConfig: json({ ...current, ...(opensPosttest && !posttestOpenedAt(current) ? { posttestOpenedAt: transitionAt.toISOString() } : {}), version: (before.version ?? 1) + 1, stageVersion: nextClassroomStageVersion({ ...before, stageVersion: Number(current.stageVersion ?? 1) }, after), currentStageIndex: after.currentStageIndex, classConfig: after.classConfig, makeArtifactMode: after.pblConfig?.makeArtifactMode, practiceWebSearchEnabled: after.pblConfig?.practiceWebSearchEnabled, uiState: after.uiState, presentingStudentId: after.presentingStudentId, presentingGroupId: after.presentingGroupId, resolvedInterventionSignalIds: after.resolvedInterventionSignalIds, courseSummaryPresentation: after.content.courseSummaryPresentation }), status: after.status === "teaching" ? "TEACHING" : after.status === "finished" ? "FINISHED" : "SCHEDULED", ...(after.status === "teaching" && !instance.startedAt ? { startedAt: transitionAt } : {}), ...(after.status === "finished" && !instance.endedAt ? { endedAt: transitionAt } : {}) } });
   if (before.status !== after.status) {

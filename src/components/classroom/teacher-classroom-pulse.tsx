@@ -90,12 +90,12 @@ export function deriveTeacherClassroomPulse(
 
   if (stageKey === "showcase") {
     const data = deriveShowcaseDashboardMetrics(course, showcaseData);
-    const active = data.queue.filter((item) => ["called", "pending-approval", "presenting", "evaluating", "rejected"].includes(item.status)).length;
+    const active = data.queue.filter((item) => ["called", "pending-approval", "presenting", "rejected"].includes(item.status)).length;
     return {
       chartLabel: data.pendingApprovals.length ? `汇报队列 · ${data.pendingApprovals.length} 人待投屏` : "汇报队列",
       metrics: data.headlines,
       segments: [
-        { label: "已评价", count: data.statusCounts.completed, className: "bg-emerald-600" },
+        { label: "已汇报", count: data.statusCounts.completed + data.statusCounts.evaluating, className: "bg-emerald-600" },
         { label: "进行中", count: active, className: "bg-blue-600" },
         { label: "等待中", count: data.statusCounts.waiting, className: "bg-amber-500" },
         { label: "未就绪", count: data.statusCounts["not-ready"], className: "bg-stone-300" },

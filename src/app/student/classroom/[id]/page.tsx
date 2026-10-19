@@ -22,8 +22,15 @@ import { StudentClassroomHeaderStatus } from "@/components/classroom/student-cla
 import { normalizePblCourseConfig, type MakeArtifactMode } from "@/lib/pbl-course-config";
 import { PublicDiscussionStudentOverlay } from "@/components/views/student/public-discussion-overlay";
 import { StudentClassroomFinishedState } from "@/components/classroom/student-classroom-finished-state";
+import { StudentShowcaseProvider } from "@/components/showcase/student-showcase-projection";
 
 export default function StudentClassroomPage() {
+  const params = useParams<{ id: string }>();
+  const course = useCourse(params?.id);
+  return <StudentShowcaseProvider course={course}><StudentClassroomContent /></StudentShowcaseProvider>;
+}
+
+function StudentClassroomContent() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const course = useCourse(params?.id);

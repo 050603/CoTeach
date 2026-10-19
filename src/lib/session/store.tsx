@@ -3007,9 +3007,16 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
       setUiState(courseId, patch, control) {
         const action: SessionAction = {
           type: "SET_UI_STATE",
-          payload: { courseId, patch, projectionControl: { clientId: projectionClientId(), ...control } },
+          payload: { courseId, patch },
         };
-        if (projectionPatchFromAction(action)) queueProjectionAction(action);
+        if (projectionPatchFromAction(action)) {
+          const course = stateRef.current.courses.find(item => item.id === courseId);
+          const stageKey = course?.stages[course.currentStageIndex]?.key;
+          if (!course || course.status !== "teaching" || !stageKey) return;
+          action.payload.projectionControl = { clientId: projectionClientId(), ...control,
+            baseStageVersion: course.stageVersion ?? 1, stageKey };
+          queueProjectionAction(action);
+        }
         else void commit(action);
       },
       addActivity(courseId, action, detail, actor = state.user.name) {

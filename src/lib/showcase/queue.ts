@@ -48,7 +48,7 @@ export function normalizeShowcaseQueueOrder(
 
 export function showcaseSlotSeconds(config?: Partial<ShowcaseQueueConfig>): number {
   return config?.schemaVersion === 2
-    ? (config.presentationSec ?? 180) + (config.discussionSec ?? 60) + (config.transitionSec ?? 20)
+    ? (config.presentationSec ?? 180) + (config.transitionSec ?? 20)
     : normalizeMinutesPerStudent(config?.minutesPerStudent) * 60;
 }
 
@@ -88,7 +88,7 @@ function statusForStudent(
   presentation: ShowcasePresentationSnapshot | undefined,
   presentingStudentId: string | null | undefined,
 ): ShowcaseQueueItemStatus {
-  if (presentation?.status === "evaluating") return "evaluating";
+  if (presentation?.status === "evaluating") return "completed";
   if (presentation?.status === "active") return "presenting";
   if (presentation?.status === "pending") return "pending-approval";
   if (presentation?.status === "rejected" && presentingStudentId === student.studentId) return "rejected";
@@ -106,10 +106,9 @@ export function showcaseRemainingSeconds(item: ShowcaseQueueItem, config?: Parti
   if (item.status === "completed") return 0;
   const elapsedSince = (timestamp?: string) => timestamp && Number.isFinite(Date.parse(timestamp)) ? Math.max(0, (now - Date.parse(timestamp)) / 1000) : 0;
   if (config?.schemaVersion === 2) {
-    const discussion = config.discussionSec ?? 60;
     const transition = config.transitionSec ?? 20;
-    if (item.status === "evaluating") return Math.max(0, discussion - elapsedSince(item.endedAt)) + transition;
-    if (item.status === "presenting") return Math.max(0, (config.presentationSec ?? 180) - elapsedSince(item.startedAt)) + discussion + transition;
+    if (item.status === "evaluating") return 0;
+    if (item.status === "presenting") return Math.max(0, (config.presentationSec ?? 180) - elapsedSince(item.startedAt)) + transition;
     return showcaseSlotSeconds(config);
   }
   if (item.status === "not-ready" || item.status === "evaluating") return 0;

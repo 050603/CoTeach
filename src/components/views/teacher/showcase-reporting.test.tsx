@@ -1,21 +1,15 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Course } from "@/lib/session/types";
+import type { Course, ShowcasePresentationSnapshot } from "@/lib/session/types";
 import type { ShowcaseData, ShowcaseQueueItem } from "@/lib/showcase/types";
+import type { ShowcaseRecommendations } from "@/lib/showcase/recommendation-types";
 import { getStagesForSystemMode } from "@/lib/system-mode";
 
-type MockState = { loading: boolean; error?: string; data: ShowcaseData };
-
-const mocks = vi.hoisted(() => ({
-  state: undefined as MockState | undefined,
-  runAction: vi.fn(),
-}));
-
-vi.mock("@/hooks/use-showcase-presentation", () => ({
-  useShowcasePresentation: () => ({ ...mocks.state, runAction: mocks.runAction }),
-}));
-vi.mock("@/components/showcase/showcase-artifact-viewer", () => ({ ShowcaseArtifactViewer: ({ artifact, displayMode, mode }: { artifact: { versionId: string }; displayMode?: string; mode: string }) => <div data-display-mode={displayMode} data-mode={mode} data-testid="artifact-viewer" data-version-id={artifact.versionId} /> }));
-
+type MockState = { loading: boolean; error?: string; data: ShowcaseData; needsTakeover?: boolean };
+const mocks = vi.hoisted(() => ({ state: undefined as MockState | undefined, runAction: vi.fn(), updateViewState: vi.fn(), reload: vi.fn(), takeControl: vi.fn(), fetch: vi.fn() }));
+vi.mock("@/hooks/use-showcase-presentation", () => ({ useShowcasePresentation: () => ({ ...mocks.state, runAction: mocks.runAction, updateViewState: mocks.updateViewState, reload: mocks.reload, takeControl: mocks.takeControl }) }));
+vi.mock("@/components/showcase/showcase-artifact-viewer", () => ({ ShowcaseArtifactViewer: ({ artifact, displayMode, mode, presentationLayout, onViewStateChange }: { artifact: { versionId: string }; displayMode?: string; mode: string; presentationLayout?: boolean; onViewStateChange?: (patch: { page: number }) => void }) => <div data-display-mode={displayMode} data-mode={mode} data-presentation-layout={presentationLayout} data-testid="artifact-viewer" data-version-id={artifact.versionId}><button onClick={() => onViewStateChange?.({ page: 2 })} type="button">模拟翻页</button></div> }));
+vi.mock("@/components/showcase/showcase-projection-status", () => ({ ShowcaseProjectionStatus: () => <span>投屏已启动 · 作品已打开 2/2</span> }));
 import { TeacherPresentationActionsProvider } from "@/components/classroom/teacher-presentation-actions";
 import { NewShowcaseTeacherView } from "./showcase-reporting";
 
@@ -23,235 +17,209 @@ const now = "2026-09-05T10:00:00.000Z";
 const artifact = { kind: "document" as const, versionId: "a1", title: "校园节水方案", sequence: 1, submittedAt: now, displayModes: ["continuous" as const] };
 const pdfArtifact = { kind: "pdf" as const, versionId: "pdf-1", title: "校园节水汇报.pdf", sequence: 2, submittedAt: now, displayModes: ["continuous" as const, "slides" as const] };
 const course: Course = {
-  id: "course-1", name: "测试课", subject: "科学", grade: "六年级", hours: 2, summary: "", drivingQuestion: "", status: "teaching",
-  stages: getStagesForSystemMode("new"), currentStageIndex: 3,
-  students: [{ id: "s1", name: "小林", joinedAt: now, stageProgress: {} }],
+  id: "course-1", name: "测试课", subject: "科学", grade: "六年级", hours: 2, summary: "", drivingQuestion: "", status: "teaching", stages: getStagesForSystemMode("new"), currentStageIndex: 3,
+  students: [{ id: "s1", name: "小林", joinedAt: now, stageProgress: {} }, { id: "s2", name: "小周", joinedAt: now, stageProgress: {} }],
   groups: [{ id: "g1", name: "小林的个人项目", topic: "节水", keywords: [], selectedForms: [], members: [{ studentId: "s1", name: "小林" }], createdAt: now, updatedAt: now }],
-  content: { pblOutline: "", knowledgePoints: [], lessonOutline: [], evaluationPlan: { dimensions: [], overallRubric: "" } },
-  createdAt: now, updatedAt: now,
+  content: { pblOutline: "", knowledgePoints: [], lessonOutline: [], evaluationPlan: { dimensions: [], overallRubric: "" } }, createdAt: now, updatedAt: now,
 };
-
+const first: ShowcaseQueueItem = { studentId: "s1", studentName: "小林", groupId: "g1", position: 1, status: "waiting", artifacts: [artifact], primaryArtifactTitle: artifact.title };
+const second: ShowcaseQueueItem = { ...first, studentId: "s2", studentName: "小周", groupId: "g2", position: 2, artifacts: [pdfArtifact] };
+const active: ShowcasePresentationSnapshot = { id: "p1", courseId: course.id, groupId: "g1", studentId: "s1", studentName: "小林", artifactKind: "document", artifactVersionId: "a1", artifactTitle: artifact.title, displayMode: "continuous", status: "active", revision: 2, requestedAt: now, updatedAt: now };
 function baseState(overrides: Partial<ShowcaseData> = {}): MockState {
-  const queueItem: ShowcaseQueueItem = { studentId: "s1", studentName: "小林", groupId: "g1", position: 1, status: "waiting", artifacts: [artifact], primaryArtifactTitle: artifact.title };
-  return {
-    loading: false,
-    error: undefined,
-    data: {
-      courseId: "course-1", stageKey: "showcase", presentingGroupId: undefined, presentingStudentId: undefined,
-      students: [], ownArtifacts: [], activePresentation: null, presentations: [], queue: [queueItem], minutesPerStudent: 5,
-      currentQueueItem: null, nextQueueItem: queueItem,
-      ...overrides,
-    },
-  };
+  return { loading: false, data: { courseId: course.id, stageKey: "showcase", students: [{ studentId: "s1", name: "小林", groupId: "g1", isAssigned: false, artifacts: [artifact, pdfArtifact] }, { studentId: "s2", name: "小周", groupId: "g2", isAssigned: false, artifacts: [pdfArtifact] }], ownArtifacts: [], activePresentation: null, presentations: [], queue: [first], queueConfig: { schemaVersion: 1, orderedStudentIds: ["s1"], minutesPerStudent: 5, updatedAt: now }, minutesPerStudent: 5, currentQueueItem: null, nextQueueItem: first, ...overrides } };
+}
+function recommendations(overrides: Partial<ShowcaseRecommendations> = {}): ShowcaseRecommendations {
+  return { courseId: course.id, targetCount: 3, targetSource: "default", recommendedStudentIds: ["s2"], candidates: [{ studentId: "s2", studentName: "小周", artifactVersionId: "pdf-1", artifactKind: "pdf", analysisStatus: "complete", qualityScore: 95, aiRequestCount: 18, reasons: [{ kind: "quality", text: "结论与实验数据对应清晰", location: "第 2 页", quote: "每天节水 20 升" }, { kind: "ai-interactions", text: "AI 协作请求 18 次" }] }], pendingCount: 0, updatedAt: now, revision: "r1", ...overrides };
 }
 
-describe("NewShowcaseTeacherView", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.state = baseState();
-    mocks.runAction.mockResolvedValue(baseState().data);
-  });
+beforeEach(() => { vi.clearAllMocks(); mocks.state = baseState(); mocks.runAction.mockResolvedValue(baseState().data); mocks.fetch.mockImplementation(async (url: string) => Response.json(url.endsWith("/presentation") ? mocks.state?.data : recommendations())); vi.stubGlobal("fetch", mocks.fetch); });
+afterEach(() => { vi.unstubAllGlobals(); document.querySelectorAll('[data-testid="showcase-footer"]').forEach((element) => element.remove()); });
 
-  it("starts the default queue from the prominent current-report panel", async () => {
+describe("showcase teacher selection and handoff", () => {
+  it("does not mistake an unsaved legacy class-wide queue for a teacher-selected roster", async () => {
+    mocks.state = baseState({ queueConfig: undefined, queue: [first, second] });
     render(<NewShowcaseTeacherView course={course} />);
-    expect(screen.getByText(/当前：尚未点名/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "开始汇报" }));
-    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith({ action: "assign", groupId: "g1", studentId: "s1" }));
-  });
-
-  it("puts teacher evaluation in the flow and finishes it with an optional note", async () => {
-    const evaluation = { id: "p1", courseId: "course-1", groupId: "g1", studentId: "s1", studentName: "小林", artifactKind: "document" as const, artifactVersionId: "a1", artifactTitle: artifact.title, displayMode: "continuous" as const, status: "evaluating" as const, revision: 2, requestedAt: now, endedAt: now, updatedAt: now };
-    mocks.state = baseState({
-      presentingGroupId: "g1", presentingStudentId: "s1",
-      queue: [{ studentId: "s1", studentName: "小林", groupId: "g1", position: 1, status: "evaluating", artifacts: [artifact], primaryArtifactTitle: artifact.title, presentationId: "p1" }],
-      currentQueueItem: { studentId: "s1", studentName: "小林", groupId: "g1", position: 1, status: "evaluating", artifacts: [artifact], primaryArtifactTitle: artifact.title, presentationId: "p1" },
-      nextQueueItem: null, presentations: [evaluation],
-    });
-    render(<NewShowcaseTeacherView course={course} />);
-    fireEvent.change(screen.getByRole("textbox", { name: "课堂点评记录（可选）" }), { target: { value: "表达清楚" } });
-    fireEvent.click(screen.getByRole("button", { name: "结束点评并点名下一位" }));
-    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith({ action: "finish-evaluation", presentationId: "p1", note: "表达清楚" }));
-  });
-
-  it("previews each student's uploaded material and projects the teacher-selected PDF mode", async () => {
-    const current = { ...baseState().data.queue[0], status: "called" as const, artifacts: [artifact, pdfArtifact] };
-    mocks.state = baseState({ currentQueueItem: current, queue: [current] });
-    render(<NewShowcaseTeacherView course={course} />);
-    fireEvent.click(screen.getByRole("button", { name: "选择学生汇报材料" }));
-    fireEvent.click(screen.getByRole("option", { name: /校园节水汇报\.pdf/ }));
-    expect(screen.getByTestId("artifact-viewer").getAttribute("data-version-id")).toBe("pdf-1");
-    fireEvent.click(screen.getByRole("button", { name: "逐页演示" }));
-    fireEvent.click(screen.getByRole("button", { name: "教师发起投屏" }));
-    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith({ action: "start", studentId: "s1", artifactKind: "pdf", artifactVersionId: "pdf-1", displayMode: "slides" }));
-  });
-
-  it("lets the teacher inspect materials from students outside the live presentation queue", () => {
-    mocks.state = baseState({ students: [
-      { studentId: "s1", name: "小林", groupId: "g1", isAssigned: false, artifacts: [artifact] },
-      { studentId: "s2", name: "小周", groupId: "g2", isAssigned: false, artifacts: [pdfArtifact] },
-    ] });
-    render(<NewShowcaseTeacherView course={course} />);
-    fireEvent.change(screen.getByRole("combobox", { name: "选择查看材料的学生" }), { target: { value: "s2" } });
-    expect((screen.getByRole("combobox", { name: "选择查看材料的学生" }) as HTMLSelectElement).value).toBe("s2");
-    expect(screen.getByTestId("artifact-viewer").getAttribute("data-version-id")).toBe("pdf-1");
-    expect(screen.queryByRole("button", { name: "投屏此材料" })).toBeNull();
-  });
-
-  it("keeps the real presenter as the action target while inspecting another student", () => {
-    const called = { ...baseState().data.queue[0], status: "called" as const };
-    mocks.state = baseState({ currentQueueItem: called, queue: [called], students: [
-      { studentId: "s1", name: "小林", groupId: "g1", isAssigned: true, artifacts: [artifact] },
-      { studentId: "s2", name: "小周", groupId: "g2", isAssigned: false, artifacts: [pdfArtifact] },
-    ] });
-    render(<NewShowcaseTeacherView course={course} />);
-    fireEvent.change(screen.getByRole("combobox", { name: "选择查看材料的学生" }), { target: { value: "s2" } });
-    expect(screen.getByText(/当前汇报者：小林；正在查看其他学生的材料/)).toBeTruthy();
-    expect(screen.getByText(/操作对象：小林/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "返回当前汇报" }));
-    expect((screen.getByRole("combobox", { name: "选择查看材料的学生" }) as HTMLSelectElement).value).toBe("s1");
-  });
-
-  it("keeps the inspected material and PDF mode through fullscreen teaching", () => {
-    const called = { ...baseState().data.queue[0], status: "called" as const };
-    mocks.state = baseState({ currentQueueItem: called, queue: [called], students: [
-      { studentId: "s1", name: "小林", groupId: "g1", isAssigned: true, artifacts: [artifact] },
-      { studentId: "s2", name: "小周", groupId: "g2", isAssigned: false, artifacts: [artifact, pdfArtifact] },
-    ] });
-    const { rerender } = render(<NewShowcaseTeacherView course={course} presentation="workspace" />);
-    fireEvent.change(screen.getByRole("combobox", { name: "选择查看材料的学生" }), { target: { value: "s2" } });
-    fireEvent.click(screen.getByRole("button", { name: "选择学生汇报材料" }));
-    fireEvent.click(screen.getByRole("option", { name: /校园节水汇报\.pdf/ }));
-    fireEvent.click(screen.getByRole("button", { name: "逐页演示" }));
-    for (const presentation of ["teaching", "workspace"] as const) {
-      rerender(<NewShowcaseTeacherView course={course} presentation={presentation} immersive={presentation === "teaching"} />);
-      expect((screen.getByRole("combobox", { name: "选择查看材料的学生" }) as HTMLSelectElement).value).toBe("s2");
-      expect(screen.getByTestId("artifact-viewer").getAttribute("data-version-id")).toBe("pdf-1");
-      expect(screen.getByTestId("artifact-viewer").getAttribute("data-display-mode")).toBe("slides");
-    }
-  });
-});
-
-
-describe("showcase projection", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.state = baseState();
-    mocks.runAction.mockResolvedValue(baseState().data);
-  });
-
-  it("keeps the queue in the fullscreen management rail while preserving the start control", async () => {
-    const { rerender } = render(<NewShowcaseTeacherView course={course} presentation="teaching" />);
-    expect(within(screen.getByTestId("teacher-showcase-management")).getByRole("heading", { name: "汇报队列" })).toBeTruthy();
-    expect(screen.queryByText("成果查看")).toBeNull();
-    expect(screen.queryByRole("dialog", { name: "汇报管理" })).toBeNull();
-    rerender(<NewShowcaseTeacherView course={course} presentation="analytics" />);
-    rerender(<NewShowcaseTeacherView course={course} presentation="teaching" />);
-    expect(within(screen.getByTestId("teacher-showcase-management")).getByRole("heading", { name: "汇报队列" })).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "开始汇报" }));
-    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith({ action: "assign", groupId: "g1", studentId: "s1" }));
-  });
-
-  it("keeps one active viewer inline across presentation changes and ends through the controller", async () => {
-    const active = { id: "p1", courseId: "course-1", groupId: "g1", studentId: "s1", studentName: "小林", artifactKind: "document" as const, artifactVersionId: "a1", artifactTitle: artifact.title, displayMode: "continuous" as const, status: "active" as const, revision: 2, requestedAt: now, updatedAt: now };
-    mocks.state = baseState({ activePresentation: active, presentations: [active] });
-    const target = document.createElement("footer");
-    document.body.append(target);
-    const view = (mode: "teaching" | "analytics" | "workspace") => <TeacherPresentationActionsProvider target={target}><NewShowcaseTeacherView course={course} presentation={mode} immersive /></TeacherPresentationActionsProvider>;
-    const { rerender } = render(view("teaching"));
-    const projection = screen.getByRole("region", { name: artifact.title });
-    const viewer = within(projection).getByTestId("artifact-viewer");
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(viewer.closest(".fixed")).toBeNull();
-    rerender(view("analytics"));
-    expect(within(screen.getByRole("region", { name: artifact.title, hidden: true })).getByTestId("artifact-viewer")).toBe(viewer);
-    expect(viewer.closest("[hidden]")).toBeTruthy();
-    rerender(view("workspace"));
-    expect(within(screen.getByRole("region", { name: artifact.title })).getByTestId("artifact-viewer")).toBe(viewer);
-    expect(viewer.closest(".fixed")).toBeNull();
-    fireEvent.click(within(target).getByRole("button", { name: "结束汇报" }));
-    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith({ action: "end", presentationId: "p1" }));
-    target.remove();
-  });
-});
-
-
-describe("showcase fullscreen footer actions", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    mocks.state = baseState();
-    mocks.runAction.mockResolvedValue(baseState().data);
-  });
-  afterEach(() => document.querySelectorAll('[data-testid="showcase-footer"]').forEach((element) => element.remove()));
-
-  function renderFooter(presentation: "teaching" | "analytics" | "workspace" = "teaching") {
-    const target = document.createElement("footer");
-    target.dataset.testid = "showcase-footer";
-    document.body.append(target);
-    const renderView = (mode: typeof presentation) => <TeacherPresentationActionsProvider target={target}><NewShowcaseTeacherView course={course} presentation={mode} immersive /></TeacherPresentationActionsProvider>;
-    const result = render(renderView(presentation));
-    return { footer: within(target), target, rerender: (mode: typeof presentation = presentation) => result.rerender(renderView(mode)) };
-  }
-
-  it("starts the first eligible student in the existing queue from the analytics footer", async () => {
-    const first = baseState().data.queue[0];
-    mocks.state = baseState({ queue: [
-      { ...first, studentId: "not-ready", status: "not-ready", groupId: undefined },
-      { ...first, studentId: "s2", studentName: "小周", groupId: "g2" },
-      first,
-    ] });
-    const { footer, target } = renderFooter("analytics");
-    expect(target.closest("[hidden]")).toBeNull();
-    expect(footer.queryByText("小周")).toBeNull();
-    expect(footer.getByRole("button", { name: "开始汇报" }).dataset.tone).toBe("primary");
+    await screen.findByText("AI 协作请求 18 次", { selector: "small" });
+    expect(screen.getByText("已选 0 人")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "请先选择汇报学生" })).toBeDisabled();
     expect(mocks.runAction).not.toHaveBeenCalled();
-    fireEvent.click(footer.getByRole("button", { name: "开始汇报" }));
-    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledExactlyOnceWith({ action: "assign", groupId: "g2", studentId: "s2" }));
+    fireEvent.click(screen.getByRole("button", { name: "采用推荐名单" }));
+    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith(expect.objectContaining({ action: "save-queue", selectedStudentIds: ["s2"], orderedStudentIds: ["s2"] })));
   });
-
-  it("lets the teacher directly start projection for the called student", async () => {
-    const item = { ...baseState().data.queue[0], status: "called" as const };
-    mocks.state = baseState({ currentQueueItem: item, queue: [item] });
-    const { footer } = renderFooter();
-    expect(mocks.runAction).not.toHaveBeenCalled();
-    fireEvent.click(footer.getByRole("button", { name: "教师发起投屏" }));
+  it("starts the selected next student in one action, independent of the locally browsed recommendation", async () => {
+    render(<NewShowcaseTeacherView course={course} />);
+    await screen.findByText("AI 协作请求 18 次", { selector: "small" });
+    expect(screen.getByTestId("artifact-viewer").dataset.versionId).toBe("pdf-1");
+    fireEvent.click(screen.getByRole("button", { name: "开始汇报并投屏" }));
     await waitFor(() => expect(mocks.runAction).toHaveBeenCalledExactlyOnceWith({ action: "start", studentId: "s1", artifactKind: "document", artifactVersionId: "a1", displayMode: "continuous" }));
   });
 
-  it("ends an active report directly from the analytics footer", async () => {
-    const active = { id: "p1", courseId: course.id, groupId: "g1", studentId: "s1", artifactKind: "document" as const, artifactVersionId: "a1", artifactTitle: artifact.title, displayMode: "continuous" as const, status: "active" as const, revision: 2, requestedAt: now, updatedAt: now };
+  it("shows evidence and browses all students without changing the presenter", async () => {
+    render(<NewShowcaseTeacherView course={course} />);
+    const evidence = await screen.findByText("结论与实验数据对应清晰", { selector: "summary" });
+    fireEvent.click(evidence);
+    expect(screen.getByText("第 2 页：每天节水 20 升")).toBeTruthy();
+    fireEvent.click(screen.getByRole("tab", { name: "全部学生" }));
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索学生姓名" }), { target: { value: "小林" } });
+    expect(screen.queryByRole("button", { name: "浏览小周作品" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "浏览小林作品" }));
+    expect(screen.getByTestId("artifact-viewer").dataset.versionId).toBe("a1");
+    expect(mocks.runAction).not.toHaveBeenCalled();
+  });
+
+  it("defaults a selected PDF to slides and starts the exact selected version", async () => {
+    render(<NewShowcaseTeacherView course={course} />);
+    fireEvent.click(screen.getByRole("tab", { name: "全部学生" }));
+    fireEvent.click(screen.getByRole("button", { name: "浏览小林作品" }));
+    fireEvent.click(screen.getByRole("button", { name: "选择学生汇报材料" }));
+    fireEvent.click(screen.getByRole("option", { name: /校园节水汇报\.pdf/ }));
+    expect(screen.getByTestId("artifact-viewer").dataset.displayMode).toBe("slides");
+    fireEvent.click(screen.getByRole("button", { name: "开始汇报并投屏" }));
+    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith({ action: "start", studentId: "s1", artifactKind: "pdf", artifactVersionId: "pdf-1", displayMode: "slides" }));
+  });
+
+  it("adds the inspected student and preserves a failed selection for retry", async () => {
+    mocks.runAction.mockRejectedValueOnce(new Error("网络中断"));
+    render(<NewShowcaseTeacherView course={course} />);
+    await screen.findByText("AI 协作请求 18 次", { selector: "small" });
+    fireEvent.click(screen.getByRole("button", { name: "加入汇报名单" }));
+    await screen.findByText("网络中断");
+    expect(screen.getByRole("button", { name: "已加入 · 移出名单" })).toBeTruthy();
+    expect(mocks.runAction).toHaveBeenCalledWith(expect.objectContaining({ action: "save-queue", selectedStudentIds: ["s1", "s2"], orderedStudentIds: ["s1", "s2"] }));
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledTimes(2));
+  });
+
+  it("adopts recommendations by filling the target without replacing the teacher's order", async () => {
+    render(<NewShowcaseTeacherView course={course} />);
+    await screen.findByText("AI 协作请求 18 次", { selector: "small" });
+    fireEvent.click(screen.getByRole("button", { name: "补充推荐学生" }));
+    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith(expect.objectContaining({ action: "save-queue", selectedStudentIds: ["s1", "s2"], orderedStudentIds: ["s1", "s2"] })));
+    expect(mocks.fetch).toHaveBeenCalledWith(expect.stringContaining("/recommendations"), expect.objectContaining({ cache: "no-store" }));
+  });
+
+  it("makes a browsed student next and saves immediately", async () => {
+    render(<NewShowcaseTeacherView course={course} />);
+    await screen.findByText("AI 协作请求 18 次", { selector: "small" });
+    fireEvent.click(screen.getByRole("button", { name: "设为下一位" }));
+    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith(expect.objectContaining({ selectedStudentIds: ["s2", "s1"], orderedStudentIds: ["s2", "s1"] })));
+  });
+
+  it("uses the new roster order even when an earlier student was already called", async () => {
+    mocks.state = baseState({ queue: [second, { ...first, status: "called" }], currentQueueItem: { ...first, status: "called" } });
+    render(<NewShowcaseTeacherView course={course} />);
+    fireEvent.click(screen.getByRole("button", { name: "开始汇报并投屏" }));
+    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith(expect.objectContaining({ action: "start", studentId: "s2", displayMode: "slides" })));
+  });
+
+  it("preserves completed slots when a teacher makes another student next", async () => {
+    const third = { ...first, studentId: "s3", studentName: "小张", position: 3 };
+    const state = baseState({ queue: [first, { ...second, status: "completed" }, third] });
+    state.data.students.push({ studentId: "s3", name: "小张", groupId: "g3", isAssigned: false, artifacts: [artifact] });
+    mocks.state = state;
+    render(<NewShowcaseTeacherView course={course} />);
+    fireEvent.click(screen.getByRole("tab", { name: "全部学生" }));
+    fireEvent.click(screen.getByRole("button", { name: "浏览小张作品" }));
+    fireEvent.click(screen.getByRole("button", { name: "设为下一位" }));
+    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith(expect.objectContaining({ orderedStudentIds: ["s3", "s2", "s1"] })));
+  });
+
+  it("requires reviewing recommendations when the recommended version is no longer current", async () => {
+    mocks.fetch.mockImplementation(async (url: string) => Response.json(url.endsWith("/presentation") ? { ...baseState().data, students: [{ studentId: "s2", name: "小周", artifacts: [{ ...pdfArtifact, versionId: "pdf-2" }] }] } : recommendations()));
+    render(<NewShowcaseTeacherView course={course} />);
+    await screen.findByText("AI 协作请求 18 次", { selector: "small" });
+    fireEvent.click(screen.getByRole("button", { name: "补充推荐学生" }));
+    await screen.findByText(/作品已更新，已刷新推荐，请核对后采用/);
+    expect(mocks.runAction).not.toHaveBeenCalled();
+    expect(mocks.reload).toHaveBeenCalledOnce();
+  });
+
+  it("offers the normal stage transition after the last report", () => {
+    mocks.state = baseState({ queue: [{ ...first, status: "completed" }], nextQueueItem: null });
+    const onNextStage = vi.fn();
+    render(<NewShowcaseTeacherView course={course} onNextStage={onNextStage} />);
+    fireEvent.click(screen.getByRole("button", { name: "进入下一阶段" }));
+    expect(onNextStage).toHaveBeenCalledOnce();
+  });
+
+  it("treats historical evaluating as finished and offers the next student without evaluation", async () => {
+    mocks.state = baseState({ queue: [{ ...first, status: "evaluating" }, second], currentQueueItem: { ...first, status: "evaluating" }, nextQueueItem: second });
+    render(<NewShowcaseTeacherView course={course} />);
+    expect(screen.queryByText("教师点评中")).toBeNull();
+    expect(screen.queryByRole("textbox", { name: /点评/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "开始小周汇报" }));
+    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith(expect.objectContaining({ action: "start", studentId: "s2", displayMode: "slides" })));
+  });
+
+  it("locks completed and active students while allowing the remaining roster to reorder", async () => {
+    mocks.state = baseState({ queue: [{ ...first, status: "completed" }, second] });
+    render(<NewShowcaseTeacherView course={course} />);
+    fireEvent.click(screen.getByRole("tab", { name: /已选名单/ }));
+    expect(screen.getByRole("button", { name: "移除小林汇报名单" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "小周上移" })).toBeDisabled();
+    expect(screen.getByText("已汇报 1 人")).toBeTruthy();
+  });
+
+  it("keeps manual browsing available if AI recommendation loading fails", async () => {
+    mocks.fetch.mockResolvedValue(Response.json({ message: "分析暂不可用" }, { status: 503 }));
+    render(<NewShowcaseTeacherView course={course} />);
+    await screen.findByText(/分析暂不可用/);
+    fireEvent.click(screen.getByRole("tab", { name: "全部学生" }));
+    expect(screen.getByRole("button", { name: "浏览小周作品" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "开始汇报并投屏" })).toBeEnabled();
+  });
+});
+
+describe("showcase fullscreen projection", () => {
+  it("uses the whole viewport and keeps browsing local while the active controller stays mounted", async () => {
+    mocks.state = baseState({ activePresentation: active, presentations: [active], queue: [{ ...first, status: "presenting" }, second] });
+    render(<NewShowcaseTeacherView course={course} presentation="teaching" immersive />);
+    const projection = screen.getByRole("region", { name: `作品全屏展示：${artifact.title}` });
+    const viewer = within(projection).getByTestId("artifact-viewer");
+    expect(viewer.dataset.presentationLayout).toBe("true");
+    expect(screen.queryByTestId("teacher-showcase-management")).toBeNull();
+    fireEvent.click(within(projection).getByRole("button", { name: "模拟翻页" }));
+    expect(mocks.updateViewState).toHaveBeenCalledWith({ page: 2 });
+    mocks.updateViewState.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: "浏览学生作品" }));
+    const browser = screen.getByRole("dialog", { name: "浏览学生作品" });
+    await within(browser).findByText("AI 协作请求 18 次", { selector: "small" });
+    fireEvent.click(within(browser).getByRole("button", { name: "模拟翻页" }));
+    expect(mocks.updateViewState).not.toHaveBeenCalled();
+    fireEvent.click(within(browser).getByRole("button", { name: "返回当前汇报" }));
+    expect(within(projection).getByTestId("artifact-viewer")).toBe(viewer);
+  });
+
+  it("exits local fullscreen without ending the public presentation", async () => {
     mocks.state = baseState({ activePresentation: active, presentations: [active] });
-    const { footer } = renderFooter("analytics");
-    fireEvent.click(footer.getByRole("button", { name: "结束汇报" }));
+    render(<NewShowcaseTeacherView course={course} />);
+    fireEvent.click(screen.getByRole("button", { name: "退出本机全屏" }));
+    expect(screen.queryByRole("region", { name: `作品全屏展示：${artifact.title}` })).toBeNull();
+    expect(screen.getByRole("button", { name: "恢复作品全屏展示" })).toBeTruthy();
+    expect(mocks.runAction).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "恢复作品全屏展示" }));
+    fireEvent.click(screen.getByRole("button", { name: "结束汇报" }));
     await waitFor(() => expect(mocks.runAction).toHaveBeenCalledExactlyOnceWith({ action: "end", presentationId: "p1" }));
   });
 
-  it("submits the existing evaluation draft and keeps it after a failed footer action", async () => {
-    const evaluation = { id: "p1", courseId: course.id, groupId: "g1", studentId: "s1", artifactKind: "document" as const, artifactVersionId: "a1", artifactTitle: artifact.title, displayMode: "continuous" as const, status: "evaluating" as const, revision: 2, requestedAt: now, updatedAt: now };
-    mocks.state = baseState({ currentQueueItem: { ...baseState().data.queue[0], status: "evaluating", presentationId: "p1" }, presentations: [evaluation] });
-    const { footer, rerender } = renderFooter("workspace");
-    fireEvent.change(screen.getByRole("textbox", { name: "课堂点评记录（可选）" }), { target: { value: "保留学生的关键证据" } });
-    rerender("analytics");
-    mocks.runAction.mockRejectedValueOnce(new Error("保存点评失败，请重试"));
-    fireEvent.click(footer.getByRole("button", { name: "结束点评并点名下一位" }));
-    await waitFor(() => expect(footer.getByRole("alert").textContent).toBe("保存点评失败，请重试"));
-    expect(mocks.runAction).toHaveBeenCalledWith({ action: "finish-evaluation", presentationId: "p1", note: "保留学生的关键证据" });
-    rerender("workspace");
-    expect((screen.getByRole("textbox", { name: "课堂点评记录（可选）" }) as HTMLInputElement).value).toBe("保留学生的关键证据");
+  it("provides explicit takeover when another window owns the projection", () => {
+    mocks.state = { ...baseState({ activePresentation: active, presentations: [active] }), needsTakeover: true };
+    render(<NewShowcaseTeacherView course={course} />);
+    expect(screen.getByTestId("artifact-viewer").dataset.mode).toBe("teacher");
+    fireEvent.click(screen.getByRole("button", { name: "接管投屏" }));
+    expect(mocks.takeControl).toHaveBeenCalledOnce();
   });
 
-  it("disables empty queues and avoids duplicate submissions while a start is pending", async () => {
-    mocks.state = baseState({ queue: [], nextQueueItem: null });
-    const { footer, rerender } = renderFooter();
-    expect((footer.getByRole("button", { name: "暂无待汇报成果" }) as HTMLButtonElement).disabled).toBe(true);
-    mocks.state = baseState();
+  it("preserves the footer action on analytics and prevents duplicate starts", async () => {
+    const footer = document.createElement("footer"); footer.dataset.testid = "showcase-footer"; document.body.append(footer);
     let finish: (value: ShowcaseData) => void = () => undefined;
     mocks.runAction.mockImplementationOnce(() => new Promise<ShowcaseData>((resolve) => { finish = resolve; }));
-    rerender();
-    fireEvent.click(footer.getByRole("button", { name: "开始汇报" }));
-    expect((footer.getByRole("button", { name: "开始汇报" }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(footer.getByRole("button", { name: "开始汇报" }));
+    render(<TeacherPresentationActionsProvider target={footer}><NewShowcaseTeacherView course={course} presentation="analytics" immersive /></TeacherPresentationActionsProvider>);
+    const button = within(footer).getByRole("button", { name: "开始汇报并投屏" });
+    fireEvent.click(button); fireEvent.click(button);
+    expect(button).toBeDisabled();
     expect(mocks.runAction).toHaveBeenCalledOnce();
     finish(baseState().data);
-    await waitFor(() => expect((footer.getByRole("button", { name: "开始汇报" }) as HTMLButtonElement).disabled).toBe(false));
+    await waitFor(() => expect(button).toBeEnabled());
   });
 });

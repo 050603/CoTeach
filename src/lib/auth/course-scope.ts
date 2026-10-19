@@ -7,7 +7,7 @@ export function scopeCourseForClaims(course: Course, claims: AuthClaims): Course
   const stages = (course.stages ?? []).map((stage) =>
     stage.key === "ai-learning" && stage.label !== "知识讲授"
       ? { ...stage, label: "知识讲授" }
-      : stage,
+      : stage.key === "showcase" && stage.label === "成果汇报与评价" ? { ...stage, label: "成果汇报" } : stage,
   );
   if (claims.role === "teacher") return { ...course, stages };
   const studentId = claims.sub ?? "";
@@ -43,8 +43,8 @@ export function scopeCourseForClaims(course: Course, claims: AuthClaims): Course
       item.studentId === studentId,
     ),
     showcasePresentations: (course.showcasePresentations ?? []).filter((item) =>
-      item.status === "active" || item.studentId === studentId,
-    ),
+      (item.status === "active" && course.status === "teaching" && stages[course.currentStageIndex]?.key === "showcase") || item.studentId === studentId,
+    ).map((item) => ({ ...item, reviewedBy: undefined, evaluationNote: undefined, evaluatedBy: undefined, evaluatedAt: undefined, rejectionReason: undefined })),
     aiInteractionEvents: (course.aiInteractionEvents ?? []).filter((item) =>
       item.studentId === studentId && isStudentVisibleAiInteractionEvent(item),
     ),

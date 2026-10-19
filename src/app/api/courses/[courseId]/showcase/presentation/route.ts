@@ -7,6 +7,7 @@ import {
   executeShowcaseAction,
   getShowcaseData,
   ShowcasePresentationError,
+  updateShowcaseViewport,
 } from "@/lib/showcase/presentation-service";
 import type { ShowcaseAction } from "@/lib/showcase/types";
 import { withHttpMetrics } from "@/lib/observability/http";
@@ -42,7 +43,10 @@ const ActionSchema = z.discriminatedUnion("action", [
       (value) => value === "document" ? "continuous" : value,
       z.enum(["continuous", "slides"]),
     ).default("continuous"),
+    clientId: z.string().min(1).max(128).optional(),
+    takeover: z.boolean().optional(),
   }).strict(),
+  z.object({ action: z.literal("take-control"), presentationId: z.string().min(1).max(128), clientId: z.string().min(1).max(128) }).strict(),
   z.object({ action: z.literal("end"), presentationId: z.string().uuid() }).strict(),
   z.object({
     action: z.literal("finish-evaluation"),
@@ -106,9 +110,40 @@ async function postMeasured(
   }
 }
 export const POST = withReadApiBoundary(postMeasured);
-export const OPTIONS = readApiOptionsFor(["GET", "POST"]);
+const ViewportSchema = z.object({
+  presentationId: z.string().min(1).max(128),
+  clientId: z.string().min(1).max(128),
+  controlEpoch: z.number().int().min(1),
+  sequence: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+  displayMode: z.enum(["continuous", "slides"]).optional(),
+  viewState: z.object({
+    page: z.number().int().min(1).max(100_000).optional(),
+    scrollRatio: z.number().finite().min(0).max(1).optional(),
+    blockId: z.string().min(1).max(128).optional(),
+    blockOffset: z.number().finite().min(0).max(1).optional(),
+    pageOffset: z.number().finite().min(0).max(1).optional(),
+  }).strict(),
+}).strict();
+
+async function patchViewport(request: Request, context: { params: Promise<{ courseId: string }> }) {
+  const csrfError = requireSameOrigin(request);
+  if (csrfError) return csrfError;
+  const auth = await authenticateRequest(request);
+  if ("response" in auth) return auth.response;
+  if (auth.claims.role !== "teacher") return Response.json({ code: "FORBIDDEN", message: "只有教师可以控制汇报。" }, { status: 403 });
+  if (!isDatabaseConfigured()) return Response.json({ code: "DATABASE_REQUIRED", message: "成果汇报需要连接数据库。" }, { status: 503 });
+  const { courseId } = await context.params;
+  const parsed = ViewportSchema.safeParse(await request.json().catch(() => null));
+  if (!parsed.success) return Response.json({ code: "INVALID_VIEWPORT", message: "汇报阅读位置无效。" }, { status: 400 });
+  const rate = await checkDistributedRateLimit({ namespace: "showcase-viewport", key: `${auth.claims.sub}:${courseId}`, limit: 300, windowSeconds: 60 });
+  if (!rate.allowed) return rateLimitedResponse(rate.retryAfterMs);
+  try {
+    return Response.json(await updateShowcaseViewport(courseId, parsed.data, auth.claims), { headers: { "Cache-Control": "private, no-store" } });
+  } catch (error) { return showcaseError(error); }
+}
+export const PATCH = withReadApiBoundary(patchViewport);
+export const OPTIONS = readApiOptionsFor(["GET", "POST", "PATCH"]);
 export const PUT = readApiMethodNotAllowed;
-export const PATCH = readApiMethodNotAllowed;
 export const DELETE = readApiMethodNotAllowed;
 
 function showcaseError(error: unknown): Response {

@@ -6,6 +6,7 @@ export type PresenceMember = {
 
 export type PresenceSnapshot = {
   members: PresenceMember[];
+  showcaseReceipts?: import("@/lib/showcase/projection-receipt-types").ShowcaseProjectionReport[];
   degraded?: boolean;
   source?: "redis" | "database";
 };

@@ -19,6 +19,34 @@ const CURRENT_EXTERNAL_FACT = /(?:最新|近期|现行|今年|本月|实时|当�
 const STUDENT_DECISION = /(?:我(?:决定|选择|确定|打算|采用|不采用)|我们(?:决定|选择|确定|打算|采用|不采用)|最终选|先用|改成)/;
 const STUDENT_ATTEMPT = /(?:我|我们).{0,12}(?:试过|尝试|运行|测试|实验|测量|调查|收集|修改|调整|失败|成功|结果|发现)/;
 const PROJECT_GOAL = /(?:项目|作品|研究).{0,12}(?:目标|要解决|想做|准备做|希望实现)/;
+export const PROJECT_MEMORY_READ_TIMEOUT_MS = 2_000;
+export const PROJECT_RETRIEVAL_TIMEOUT_MS = 6_000;
+
+/** Prisma reads cannot be cancelled in flight. Bound the caller's wait and
+ * prevent subsequent reads after cancellation; consume any late rejection. */
+async function boundedSupportRead<T>(
+  read: (signal: AbortSignal) => Promise<T>,
+  timeoutMs: number,
+  parentSignal?: AbortSignal,
+): Promise<T> {
+  parentSignal?.throwIfAborted();
+  const deadline = new AbortController();
+  const signal = parentSignal ? AbortSignal.any([parentSignal, deadline.signal]) : deadline.signal;
+  const timer = setTimeout(() => deadline.abort(new DOMException("Optional project context read timed out", "TimeoutError")), timeoutMs);
+  let onAbort: () => void = () => {};
+  try {
+    return await Promise.race([
+      new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+      Promise.resolve().then(() => { signal.throwIfAborted(); return read(signal); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
+  }
+}
 
 type ProjectSupportContext = {
   promptContext: string;
@@ -66,12 +94,15 @@ function memoryFromRow(row: {
   };
 }
 
-export async function listProjectMemories(participationId: string): Promise<ProjectMemoryEntry[]> {
-  const rows = await prisma.aiSupportRecord.findMany({
+export async function listProjectMemories(
+  participationId: string,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<ProjectMemoryEntry[]> {
+  const rows = await boundedSupportRead(() => prisma.aiSupportRecord.findMany({
     where: { participationId, type: MEMORY_RECORD_TYPE, status: "OPEN" },
     orderBy: [{ updatedAt: "desc" }, { id: "asc" }],
     take: 40,
-  });
+  }), options.timeoutMs ?? PROJECT_MEMORY_READ_TIMEOUT_MS, options.signal);
   return rows.flatMap((row) => {
     const memory = memoryFromRow(row);
     return memory ? [memory] : [];
@@ -249,12 +280,14 @@ function textbookSelections(course: Course): Array<{ revisionId: string; section
   });
 }
 
-async function sourcesFromHits(hits: Array<{ retrievalItemId: string }>): Promise<ProjectSupportSource[]> {
+async function sourcesFromHits(hits: Array<{ retrievalItemId: string }>, signal: AbortSignal): Promise<ProjectSupportSource[]> {
+  signal.throwIfAborted();
   if (!hits.length) return [];
   const records = await prisma.textbookRetrievalItem.findMany({
     where: { id: { in: hits.map((hit) => hit.retrievalItemId) } },
     include: { revision: { include: { textbook: true } }, section: true },
   });
+  signal.throwIfAborted();
   const byId = new Map(records.map((record) => [record.id, record]));
   return hits.flatMap((hit): ProjectSupportSource[] => {
     const record = byId.get(hit.retrievalItemId);
@@ -269,10 +302,11 @@ async function sourcesFromHits(hits: Array<{ retrievalItemId: string }>): Promis
   });
 }
 
-async function retrieveSelectedTextbookSources(course: Course, query: string): Promise<{
+async function retrieveSelectedTextbookSources(course: Course, query: string, signal: AbortSignal): Promise<{
   sources: ProjectSupportSource[];
   sufficient: boolean;
 }> {
+  signal.throwIfAborted();
   const selections = textbookSelections(course);
   if (!selections.length) return { sources: [], sufficient: false };
   const results = await Promise.all(selections.map((selection) => searchTextbookEvidence({
@@ -284,7 +318,7 @@ async function retrieveSelectedTextbookSources(course: Course, query: string): P
   const hits: TextbookEvidenceSearchHit[] = results.flatMap((result) => result.hits)
     .sort((left, right) => right.score - left.score)
     .slice(0, 8);
-  const sources = await sourcesFromHits(hits);
+  const sources = await sourcesFromHits(hits, signal);
   return {
     sources,
     // Retrieval ranks decide whether to widen the search; the answer model
@@ -295,9 +329,10 @@ async function retrieveSelectedTextbookSources(course: Course, query: string): P
   };
 }
 
-async function retrieveLibraryTextbookSources(query: string): Promise<ProjectSupportSource[]> {
+async function retrieveLibraryTextbookSources(query: string, signal: AbortSignal): Promise<ProjectSupportSource[]> {
+  signal.throwIfAborted();
   const result = await searchLibraryTextbookEvidence({ query, limit: 8 });
-  return sourcesFromHits(result.hits);
+  return sourcesFromHits(result.hits, signal);
 }
 
 export async function resolveProjectSupportContext(input: {
@@ -309,8 +344,8 @@ export async function resolveProjectSupportContext(input: {
   allowRetrieval: boolean;
   signal?: AbortSignal;
 }): Promise<ProjectSupportContext> {
-  const memories = await listProjectMemories(input.participationId).catch((error) => {
-    if (input.signal?.aborted) throw error;
+  const memories = await listProjectMemories(input.participationId, { signal: input.signal }).catch((error) => {
+    input.signal?.throwIfAborted();
     console.warn("[project-support] Project memory unavailable", error instanceof Error ? error.message : error);
     return [];
   });
@@ -322,27 +357,35 @@ export async function resolveProjectSupportContext(input: {
   const query = [previousQuestion, clean(input.message, 500)].filter(Boolean).join("；");
   const needsRetrieval = input.allowRetrieval && shouldRetrieve(input.course, query);
   if (needsRetrieval) {
-    let primarySufficient = false;
     try {
-      const primary = await retrieveSelectedTextbookSources(input.course, query);
-      sources = primary.sources;
-      primarySufficient = primary.sufficient;
+      await boundedSupportRead(async signal => {
+        let primarySufficient = false;
+        try {
+          const primary = await retrieveSelectedTextbookSources(input.course, query, signal);
+          signal.throwIfAborted();
+          sources = primary.sources;
+          primarySufficient = primary.sufficient;
+        } catch (error) {
+          signal.throwIfAborted();
+          console.warn("[project-support] Selected textbook evidence unavailable", error instanceof Error ? error.name : "UnknownError");
+        }
+        if (!primarySufficient) {
+          const library = await retrieveLibraryTextbookSources(query, signal);
+          signal.throwIfAborted();
+          const combined = [...sources.slice(0, 4), ...library.slice(0, 8)];
+          sources = [...new Map(combined.map((source) => [source.id, source])).values()].slice(0, 8);
+        }
+      }, PROJECT_RETRIEVAL_TIMEOUT_MS, input.signal);
     } catch (error) {
-      if (input.signal?.aborted) throw error;
-      console.warn("[project-support] Selected textbook evidence unavailable", error instanceof Error ? error.message : error);
+      input.signal?.throwIfAborted();
+      console.warn("[project-support] Textbook evidence unavailable", error instanceof Error ? error.name : "UnknownError");
     }
-    if (!primarySufficient) {
-      try {
-        const library = await retrieveLibraryTextbookSources(query);
-        const combined = [...sources.slice(0, 4), ...library.slice(0, 8)];
-        sources = [...new Map(combined.map((source) => [source.id, source])).values()].slice(0, 8);
-      } catch (error) {
-        if (input.signal?.aborted) throw error;
-        console.warn("[project-support] Library textbook evidence unavailable", error instanceof Error ? error.message : error);
-      }
+    retrievalStatus = sources.length ? "textbook-supported" : "unavailable";
+    if (!sources.length) {
+      retrievalNote = "本轮未取得可引用的教材依据；可继续根据当前项目材料回答，不补造来源或未经核验的事实。";
     }
-    if (sources.length) retrievalStatus = "textbook-supported";
   }
+  input.signal?.throwIfAborted();
   const promptContext = [
     "【项目记忆】",
     memories.length

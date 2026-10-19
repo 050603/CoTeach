@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { __resetShowcaseRealtimeForTests, emitShowcasePresentation } from "@/lib/showcase/realtime-client";
 import type { ShowcaseData } from "@/lib/showcase/types";
 import { useShowcasePresentation } from "./use-showcase-presentation";
+import { projectionClientId } from "@/lib/realtime/projection-controller";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -101,6 +102,33 @@ it("coalesces multiple realtime invalidations into exactly one fresh trailing re
   expect(pending).toHaveLength(2);
 });
 
+it.each(["network", "inactive stage"])("discards an invalidated read's %s error while awaiting fresh state", async kind => {
+  const pending = requests();
+  const errors: (string | undefined)[] = [];
+  const { result } = renderHook(() => {
+    const showcase = useShowcasePresentation("A");
+    errors.push(showcase.error);
+    return showcase;
+  });
+  act(() => { emitShowcasePresentation("A", {}); });
+  await act(async () => {
+    if (kind === "inactive stage") {
+      pending[0].response.resolve(Response.json({
+        code: "SHOWCASE_INACTIVE",
+        message: "只有授课中的第四阶段可以进行成果汇报。",
+      }, { status: 409 }));
+    } else {
+      pending[0].response.reject(new Error("offline"));
+    }
+  });
+  expect(pending).toHaveLength(2);
+  expect(result.current.loading).toBe(true);
+  expect(result.current.error).toBeUndefined();
+  await complete(pending[1], data("A", "fresh"));
+  expect(result.current.data?.presentingStudentName).toBe("fresh");
+  expect(errors.every(error => error === undefined)).toBe(true);
+});
+
 it("keeps a notification during the trailing read and lets explicit reload await freshness", async () => {
   const pending = requests();
   const { result } = renderHook(() => useShowcasePresentation("A"));
@@ -149,6 +177,47 @@ it("captures the role for each scope and prevents a teacher response from enteri
   await complete(pending[1], data("A", "student"));
   await complete(pending[0], data("A", "teacher private"));
   expect(result.current.data?.presentingStudentName).toBe("student");
+});
+
+it.each(["course", "role", "disabled"])("hides previous content and errors on the first render after a %s change", async change => {
+  const pending = requests();
+  const rendered: { courseId?: string; error?: string; loading: boolean }[] = [];
+  const { result, rerender } = renderHook(({ id }) => {
+    const showcase = useShowcasePresentation(id);
+    rendered.push({ courseId: showcase.data?.courseId, error: showcase.error, loading: showcase.loading });
+    return showcase;
+  }, { initialProps: { id: "A" as string | undefined } });
+  await complete(pending[0]);
+  await tick();
+  await act(async () => { pending[1].response.reject(new Error("old scope error")); });
+  expect(result.current.data?.courseId).toBe("A");
+  expect(result.current.error).toBe("old scope error");
+  rendered.length = 0;
+  if (change === "role") window.history.replaceState({}, "", "/student/classroom/A");
+  rerender({ id: change === "course" ? "B" : change === "disabled" ? undefined : "A" });
+  expect(rendered.length).toBeGreaterThan(0);
+  expect(rendered.every(state => state.courseId === undefined && state.error === undefined && state.loading === (change !== "disabled"))).toBe(true);
+  if (change !== "disabled") {
+    const nextCourseId = change === "course" ? "B" : "A";
+    await complete(pending[2], data(nextCourseId, "current scope"));
+    expect(result.current.data?.presentingStudentName).toBe("current scope");
+  }
+});
+
+it("shows a current inactive-stage error and recovers on the next normal poll", async () => {
+  const pending = requests();
+  const { result } = renderHook(() => useShowcasePresentation("A"));
+  const message = "只有授课中的第四阶段可以进行成果汇报。";
+  await act(async () => {
+    pending[0].response.resolve(Response.json({ code: "SHOWCASE_INACTIVE", message }, { status: 409 }));
+  });
+  expect(result.current.loading).toBe(false);
+  expect(result.current.error).toBe(message);
+  await tick();
+  expect(pending).toHaveLength(2);
+  await complete(pending[1]);
+  expect(result.current.error).toBeUndefined();
+  expect(result.current.data?.courseId).toBe("A");
 });
 
 it.each(["network", "abort", "http"])("recovers from a %s failure on the next normal poll", async kind => {
@@ -309,4 +378,51 @@ it.each(["fetch", "body"])("recovers on the next normal poll after a hanging %s 
   });
   expect(result.current.data?.presentingStudentName).toBe("recovered");
   expect(pending).toHaveLength(2);
+});
+
+it("keeps a student's public presentation independent of their private history", async () => {
+  window.history.replaceState({}, "", "/student/classroom/A");
+  const pending = requests();
+  const { result } = renderHook(() => useShowcasePresentation("A"));
+  const initial = lifecycleData();
+  initial.presentations = [];
+  initial.projectionVersion = 2;
+  initial.activePresentation = { ...initial.activePresentation!, projectionVersion: 2 };
+  await complete(pending[0], initial);
+  await tick();
+  act(() => emitShowcasePresentation("A", { snapshot: { ...initial.activePresentation!, revision: 5,
+    viewState: { revision: 5, updatedAt: "2026-10-20T00:00:00Z", scrollRatio: .6 } } }));
+  await complete(pending[1], initial);
+  expect(result.current.data?.activePresentation?.revision).toBe(5);
+  expect(result.current.data?.presentations).toEqual([]);
+  act(() => emitShowcasePresentation("A", { projectionVersion: 3,
+    snapshot: { ...initial.activePresentation!, status: "ended", revision: 6, projectionVersion: 3 } }));
+  expect(result.current.data?.activePresentation).toBeNull();
+  act(() => emitShowcasePresentation("A", { snapshot: initial.activePresentation! }));
+  expect(result.current.data?.activePresentation).toBeNull();
+});
+
+it("coalesces viewport writes and discards a pending scroll after the presentation ends", async () => {
+  const pending = requests();
+  const { result } = renderHook(() => useShowcasePresentation("A"));
+  const initial = lifecycleData();
+  initial.activePresentation = { ...initial.activePresentation!, controllerClientId: projectionClientId(), controlEpoch: 4, projectionVersion: 10 };
+  initial.presentations = [initial.activePresentation]; initial.projectionVersion = 10;
+  await complete(pending[0], initial);
+  act(() => {
+    result.current.updateViewState({ scrollRatio: .1 });
+    result.current.updateViewState({ scrollRatio: .7, blockId: "block-3", blockOffset: .2 });
+  });
+  await tick(250);
+  const writes = pending.filter(item => item.init?.method === "PATCH");
+  expect(writes).toHaveLength(1);
+  expect(JSON.parse(String(writes[0].init?.body))).toMatchObject({ presentationId: "presentation", clientId: projectionClientId(), controlEpoch: 4,
+    viewState: { scrollRatio: .7, blockId: "block-3", blockOffset: .2 } });
+  act(() => result.current.updateViewState({ scrollRatio: .9 }));
+  act(() => emitShowcasePresentation("A", { projectionVersion: 11, snapshot: { ...initial.activePresentation!, status: "ended", revision: 9, projectionVersion: 11 } }));
+  expect(writes[0].init?.signal?.aborted).toBe(true);
+  await act(async () => writes[0].response.resolve(Response.json({ ...initial.activePresentation!, revision: 8 })));
+  await tick(500);
+  expect(pending.filter(item => item.init?.method === "PATCH")).toHaveLength(1);
+  expect(result.current.data?.activePresentation).toBeNull();
 });

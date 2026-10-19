@@ -21,6 +21,11 @@ export type CourseCoverVisualPlan = {
   sceneDescription: string;
 };
 
+export type CourseCoverStreamEvent =
+  | { type: "pending" }
+  | { type: "complete"; coverImageUrl: string }
+  | { type: "error"; code: string; message: string; status: number };
+
 const COVER_STYLE = "contemporary educational editorial illustration, gouache texture, natural forms";
 
 /**
@@ -56,8 +61,12 @@ export async function requestCourseCoverImage(
 ): Promise<string | null> {
   const response = await fetch(`/api/courses/${encodeURIComponent(course.id)}/cover`, {
     method: "POST",
+    headers: { Accept: "application/x-ndjson" },
     signal,
   });
+  if (response.ok && response.headers.get("content-type")?.includes("application/x-ndjson")) {
+    return readCourseCoverStream(response, signal);
+  }
   const payload = (await response.json().catch(() => ({}))) as {
     coverImageUrl?: string;
     message?: string;
@@ -66,6 +75,46 @@ export async function requestCourseCoverImage(
     throw new Error(payload.message || `封面生成失败（${response.status}）`);
   }
   return payload.coverImageUrl ?? null;
+}
+
+async function readCourseCoverStream(response: Response, signal?: AbortSignal): Promise<string> {
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("封面生成连接已中断，请重新生成");
+  const decoder = new TextDecoder();
+  const abort = () => { void reader.cancel(signal?.reason).catch(() => undefined); };
+  signal?.addEventListener("abort", abort, { once: true });
+  let buffer = "";
+  try {
+    while (true) {
+      signal?.throwIfAborted();
+      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      if (done && buffer.trim()) lines.push(buffer);
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let event: CourseCoverStreamEvent;
+        try {
+          event = JSON.parse(line) as CourseCoverStreamEvent;
+        } catch {
+          throw new Error("封面生成响应无效，请重试");
+        }
+        if (event?.type === "error") throw new Error(event.message || "封面生成失败，请重试");
+        if (event?.type === "complete") {
+          if (!event.coverImageUrl) throw new Error("图片服务未返回可用的封面，请重试");
+          return event.coverImageUrl;
+        }
+      }
+      if (done) break;
+    }
+    throw new Error("封面生成连接已中断，请重新生成");
+  } finally {
+    signal?.removeEventListener("abort", abort);
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
 }
 
 export async function uploadCourseCoverImage(

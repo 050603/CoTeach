@@ -41,13 +41,14 @@ describe("独立实验模式配置页", () => {
     render(<Page />);
     fireEvent.click(await screen.findByRole("button", { name: "一键应用前后测模板" }));
     expect(screen.getByRole("tab", { name: "共用题 9" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "后测专属 44" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "后测专属 45" })).toBeInTheDocument();
     expect(fetcher.mock.calls.some(([, options]) => options?.method === "PATCH")).toBe(false);
     fireEvent.click(screen.getByRole("tab", { name: "学生视角预览" }));
     expect(within(screen.getByLabelText("前测题目预览")).getAllByRole("group")).toHaveLength(9);
     fireEvent.click(screen.getByRole("tab", { name: "后测" }));
     const preview = screen.getByLabelText("后测题目预览");
-    expect(within(preview).getAllByRole("group")).toHaveLength(53);
+    expect(within(preview).getAllByRole("group")).toHaveLength(54);
+    expect(within(preview).getByRole("region", { name: "意见与建议（选填）" })).toContainElement(within(preview).getByRole("textbox"));
     for (const explanation of [COTEACH_TEACHER_REFERENCE, COTEACH_COMMUNITY_REFERENCE, COTEACH_SYSTEM_REFERENCE]) {
       expect(within(preview).getByText(explanation)).toBeVisible();
     }
@@ -56,7 +57,8 @@ describe("独立实验模式配置页", () => {
     const saved = savedExperiment();
     expect(saved.config).toMatchObject({ content: "课堂说明", customSetting: { sample: "preserve" } });
     expect(saved.config.experiment.sharedQuestions).toHaveLength(9);
-    expect(saved.config.experiment.posttest).toHaveLength(44);
+    expect(saved.config.experiment.posttest).toHaveLength(45);
+    expect(saved.config.experiment.posttest.at(-1)).toMatchObject({ type: "short-answer", optional: true });
     expect(saved.config.experiment.posttest[13].group.referenceNote).toBe(COTEACH_COMMUNITY_REFERENCE);
   });
 

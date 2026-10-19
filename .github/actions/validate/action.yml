@@ -56,7 +56,10 @@ runs:
 
     - name: Deployment failure boundaries
       shell: bash
-      run: python3 tests/deploy/test_systemd_deploy.py
+      run: |
+        node --test scripts/run-production-task.test.mjs scripts/lib/document-browser-release.test.mjs scripts/lib/production-runtime-release.test.mjs scripts/monaco-static-runtime.test.mjs scripts/lib/nginx-static-cache.test.mjs scripts/lib/nginx-template-render.test.mjs
+        python3 tests/deploy/test_systemd_deploy.py
+        python3 tests/deploy/test_local_backup.py
 
     - name: Production dependency audit
       shell: bash

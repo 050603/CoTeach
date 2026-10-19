@@ -25,6 +25,9 @@ export function rowToSnapshot(
     status: string;
     viewState: Prisma.JsonValue | null;
     revision: number;
+    projectionVersion?: unknown;
+    controllerClientId?: unknown;
+    controlEpoch?: unknown;
     rejectionReason: string | null;
     requestedAt: Date;
     reviewedAt: Date | null;
@@ -43,6 +46,9 @@ export function rowToSnapshot(
     ? {
         page: typeof rawViewState.page === "number" ? rawViewState.page : undefined,
         scrollRatio: typeof rawViewState.scrollRatio === "number" ? rawViewState.scrollRatio : undefined,
+        blockId: typeof rawViewState.blockId === "string" ? rawViewState.blockId : undefined,
+        blockOffset: typeof rawViewState.blockOffset === "number" ? rawViewState.blockOffset : undefined,
+        pageOffset: typeof rawViewState.pageOffset === "number" ? rawViewState.pageOffset : undefined,
         updatedAt: typeof rawViewState.updatedAt === "string" ? rawViewState.updatedAt : row.updatedAt.toISOString(),
         revision: row.revision,
       }
@@ -59,6 +65,9 @@ export function rowToSnapshot(
     displayMode: asDisplayMode(row.displayMode),
     status: asShowcaseStatus(row.status),
     revision: row.revision,
+    projectionVersion: typeof row.projectionVersion === "number" ? row.projectionVersion : undefined,
+    controllerClientId: typeof row.controllerClientId === "string" ? row.controllerClientId : undefined,
+    controlEpoch: typeof row.controlEpoch === "number" ? row.controlEpoch : undefined,
     viewState,
     rejectionReason: row.rejectionReason ?? undefined,
     requestedAt: row.requestedAt.toISOString(),

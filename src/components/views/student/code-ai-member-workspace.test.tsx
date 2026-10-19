@@ -22,7 +22,7 @@ describe("code AI member workspace", () => {
     };
     const { rerender } = render(<CodeAiMemberWorkspace {...props} />);
     expect(screen.getByText("检查这段代码")).toBeInTheDocument();
-    expect(screen.getByRole("status", { name: "AI 组员正在处理" })).toHaveTextContent("思考中");
+    expect(screen.getByRole("status", { name: "AI 组员正在处理" })).toHaveTextContent("正在等待 AI 回答");
     rerender(<CodeAiMemberWorkspace {...props} busy={false} />);
     expect(screen.queryByRole("status", { name: "AI 组员正在处理" })).not.toBeInTheDocument();
   });

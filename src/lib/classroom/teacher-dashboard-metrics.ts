@@ -459,7 +459,7 @@ export function deriveShowcaseDashboardMetrics(course: Course, data?: ShowcaseDa
     return [{ studentName: student?.name ?? presentation.studentName ?? "学生", actualMinutes: Math.round(elapsed * 10) / 10, plannedMinutes }];
   });
   const readyCount = queue.filter((item) => item.status !== "not-ready").length;
-  const completedCount = queue.filter((item) => item.status === "completed").length;
+  const completedCount = queue.filter((item) => ["completed", "evaluating"].includes(item.status)).length;
   const now = Date.now();
   const remainingMinutes = data?.budget ? data.budget.plannedRemainingSec / 60 : queue.filter((item) => !["completed", "not-ready"].includes(item.status)).reduce((sum, item) => {
     if (item.status === "presenting" && item.startedAt) {
@@ -473,7 +473,7 @@ export function deriveShowcaseDashboardMetrics(course: Course, data?: ShowcaseDa
   return {
     headlines: [
       { metricId: "showcase-ready", label: "成果已就绪", value: ratio(readyCount, queue.length), helper: "已有可投屏文档或 PDF" },
-      { metricId: "showcase-evaluated", label: "已完成评价", value: ratio(completedCount, queue.length), helper: "教师已结束汇报评价", tone: completedCount === queue.length && queue.length > 0 ? "success" : "info" },
+      { metricId: "showcase-evaluated", label: "已汇报", value: ratio(completedCount, queue.length), helper: "已经结束作品汇报", tone: completedCount === queue.length && queue.length > 0 ? "success" : "info" },
       { metricId: "showcase-eta", label: "预计剩余", value: remainingMinutes > 0 ? `${Math.round(remainingMinutes)} 分钟` : "—", helper: queue.length ? `按每人约 ${plannedMinutes} 分钟估算` : "暂无可汇报队列" },
     ],
     expectedEndAt: remainingMinutes > 0 ? new Date(now + remainingMinutes * 60_000).toISOString() : undefined,
@@ -481,7 +481,7 @@ export function deriveShowcaseDashboardMetrics(course: Course, data?: ShowcaseDa
     statusCounts,
     pendingApprovals: queue.filter((item) => item.status === "pending-approval"),
     actualDurations,
-    current: data?.currentQueueItem ?? queue.find((item) => ["called", "pending-approval", "presenting", "evaluating", "rejected"].includes(item.status)),
+    current: (data?.currentQueueItem?.status === "evaluating" ? undefined : data?.currentQueueItem) ?? queue.find((item) => ["called", "pending-approval", "presenting", "rejected"].includes(item.status)),
     next: data?.nextQueueItem ?? queue.find((item) => item.status === "waiting"),
   };
 }

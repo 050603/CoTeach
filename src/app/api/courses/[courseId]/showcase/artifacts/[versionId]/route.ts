@@ -7,6 +7,7 @@ import { authenticateRequest } from "@/lib/auth/request-guards";
 import { canAccessLegacyCourse } from "@/lib/platform/access";
 import { isDatabaseConfigured, prisma } from "@/lib/db/client";
 import { withHttpMetrics } from "@/lib/observability/http";
+import { canReadActiveShowcaseArtifact } from "@/lib/showcase/artifact-access";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,7 +31,8 @@ async function getMeasured(
   const version = await prisma.artifactVersion.findFirst({ where: { id: versionId, status: 'SUBMITTED', artifact: { participation: { instanceId: courseId } } },
     include: { artifact: { include: { participation: { include: { enrollment: true } } } }, fileAsset: true } });
   if (!version) return new Response(null, { status: 404 });
-  if (auth.claims.role === 'student' && version.artifact.participation.enrollment.userId !== auth.claims.sub) {
+  if (auth.claims.role === 'student' && version.artifact.participation.enrollment.userId !== auth.claims.sub
+    && !(await canReadActiveShowcaseArtifact(auth.claims, courseId, version.id))) {
     return new Response(null, { status: 404 });
   }
   if (version.artifact.type === 'DOCUMENT_ARCHIVE') return Response.json({ kind: 'document', versionId: version.id,

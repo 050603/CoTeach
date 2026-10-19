@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Image from "next/image";
 import { uploadMultipartWithReceipt } from '@/lib/browser/upload-request';
+import { loadPdfRuntime } from "@/lib/browser/pdf-runtime";
 import { Avatar } from "@/components/dashboard-shell";
 import {
   BookOpen,
@@ -1227,13 +1228,7 @@ function PdfViewer({
       .then(async (response) => {
         if (!response.ok) throw new Error(`PDF 读取失败（${response.status}）`);
         const data = await response.arrayBuffer();
-        const pdfModuleUrl = "/vendor/pdfjs/pdf.legacy.min.mjs";
-        const pdfjs = await import(
-          /* webpackIgnore: true */
-          /* @vite-ignore */
-          pdfModuleUrl
-        ) as unknown as PdfJsModule;
-        pdfjs.GlobalWorkerOptions.workerSrc = "/vendor/pdfjs/pdf.worker.legacy.min.mjs";
+        const pdfjs = await loadPdfRuntime() as PdfJsModule;
         loadedPdf = await pdfjs.getDocument({ data }).promise;
         if (!controller.signal.aborted) {
           setPdf(loadedPdf);

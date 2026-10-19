@@ -169,6 +169,12 @@ async function postArtifact(
         studentId,
       },
     }).catch(() => undefined);
+    if (input.kind === "pdf") {
+      try {
+        const { enqueueShowcaseRecommendationForStudent } = await import("@/lib/showcase/recommendation-service");
+        await enqueueShowcaseRecommendationForStudent(courseId, studentId);
+      } catch (error) { console.error("[artifact-upload] recommendation analysis will be recovered on showcase entry", error); }
+    }
     mark('notification');
     return success(durable.response, 201);
   } catch (error) {

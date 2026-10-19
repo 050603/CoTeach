@@ -157,7 +157,7 @@ export type SessionAction =
   | { type: "UPSERT_AI_CONTRIBUTION"; payload: { courseId: string; contribution: AiContribution } }
   | { type: "RECORD_STUDENT_AI_DECISION"; payload: { courseId: string; decision: StudentAiDecision } }
   | { type: "UPSERT_AI_ASSESSMENT_SUGGESTION"; payload: { courseId: string; suggestion: AiAssessmentSuggestion } }
-  | { type: "SET_UI_STATE"; payload: { courseId: string; patch: Partial<CourseUiState>; projectionControl?: { clientId: string; takeover?: boolean }; intent?: ClassroomTimingInitializationIntent } };
+  | { type: "SET_UI_STATE"; payload: { courseId: string; patch: Partial<CourseUiState>; projectionControl?: { clientId: string; takeover?: boolean; baseStageVersion: number; stageKey: string }; intent?: ClassroomTimingInitializationIntent } };
 
 export function initialSessionState(): SessionState {
   return {

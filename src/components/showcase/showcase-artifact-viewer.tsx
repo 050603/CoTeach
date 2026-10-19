@@ -1,12 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, FileText, LoaderCircle } from "lucide-react";
 import { RichDocumentPreview } from "@/components/teacher/rich-document-preview";
+import { loadPdfRuntime } from "@/lib/browser/pdf-runtime";
 import type { FinalArtifactSummary, ShowcaseDisplayMode, ShowcasePresentationSnapshot } from "@/lib/session/types";
+import { applyViewPosition, indexDocumentBlocks, readViewPosition } from "@/lib/showcase/view-position";
+import styles from "./showcase-viewer.module.css";
 
 export type ShowcaseViewerMode = "self" | "controller" | "follower" | "teacher";
-export type ShowcaseViewStatePatch = { page?: number; scrollRatio?: number };
+export type ShowcaseViewStatePatch = { page?: number; scrollRatio?: number; blockId?: string; blockOffset?: number; pageOffset?: number; displayMode?: ShowcaseDisplayMode };
+export type ShowcaseLoadState = "loading" | "ready" | "error";
 
 export function ShowcaseArtifactViewer({
   courseId,
@@ -17,6 +21,9 @@ export function ShowcaseArtifactViewer({
   teacherFollowing = true,
   onViewStateChange,
   initialViewState,
+  presentationLayout = false,
+  scale = 1,
+  onLoadStateChange,
 }: {
   courseId: string;
   artifact: FinalArtifactSummary;
@@ -26,12 +33,22 @@ export function ShowcaseArtifactViewer({
   teacherFollowing?: boolean;
   onViewStateChange?: (patch: ShowcaseViewStatePatch) => void;
   initialViewState?: ShowcaseViewStatePatch;
+  presentationLayout?: boolean;
+  scale?: number;
+  onLoadStateChange?: (state: ShowcaseLoadState, message?: string) => void;
 }) {
   const canScroll = mode === "self" || mode === "controller" || (mode === "teacher" && !teacherFollowing);
   const follow = mode === "follower" || (mode === "teacher" && teacherFollowing);
   const [documentHtml, setDocumentHtml] = useState<{ url: string; html: string }>();
   const [error, setError] = useState<{ url: string; message: string }>();
+  const [retry, setRetry] = useState(0);
+  const callbackRef = useRef(onLoadStateChange);
+  useEffect(() => { callbackRef.current = onLoadStateChange; }, [onLoadStateChange]);
+  const notify = useCallback((state: ShowcaseLoadState, message?: string) => callbackRef.current?.(state, message), []);
+  const retryLoad = () => { setError(undefined); setDocumentHtml(undefined); setRetry(value => value + 1); };
   const contentUrl = `/api/courses/${encodeURIComponent(courseId)}/showcase/artifacts/${encodeURIComponent(artifact.versionId)}`;
+
+  useEffect(() => { notify("loading"); }, [contentUrl, notify, retry]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -43,12 +60,15 @@ export function ShowcaseArtifactViewer({
         if (!controller.signal.aborted) setDocumentHtml({ url: contentUrl, html: payload.html });
       })
       .catch((caught) => {
-        if (!controller.signal.aborted) setError({ url: contentUrl, message: caught instanceof Error ? caught.message : "文档成果读取失败" });
+        if (!controller.signal.aborted) {
+          const message = caught instanceof Error ? caught.message : "文档成果读取失败";
+          setError({ url: contentUrl, message }); notify("error", message);
+        }
       });
     return () => controller.abort();
-  }, [artifact.kind, artifact.versionId, contentUrl]);
+  }, [artifact.kind, artifact.versionId, contentUrl, retry, notify]);
 
-  if (error?.url === contentUrl) return <ViewerError message={error.message} />;
+  if (error?.url === contentUrl) return <ViewerError message={error.message} onRetry={retryLoad} />;
   if (artifact.kind === "document") {
     if (!documentHtml || documentHtml.url !== contentUrl) return <ViewerLoading label="正在打开最终文档…" />;
     return (
@@ -60,6 +80,10 @@ export function ShowcaseArtifactViewer({
         onViewStateChange={onViewStateChange}
         initialViewState={initialViewState}
         presentation={presentation}
+        presentationLayout={presentationLayout}
+        scale={scale}
+        onLoadStateChange={notify}
+        onRetry={retryLoad}
       />
     );
   }
@@ -73,6 +97,10 @@ export function ShowcaseArtifactViewer({
       onViewStateChange={onViewStateChange}
       initialViewState={initialViewState}
       presentation={presentation}
+      key={`${artifact.versionId}:${retry}`}
+      scale={scale}
+      onLoadStateChange={notify}
+      onRetry={retryLoad}
     />
   );
 }
@@ -85,6 +113,10 @@ function DocumentArtifactViewer({
   canScroll,
   onViewStateChange,
   initialViewState,
+  presentationLayout,
+  scale,
+  onLoadStateChange,
+  onRetry,
 }: {
   html: string;
   mode: ShowcaseViewerMode;
@@ -93,21 +125,39 @@ function DocumentArtifactViewer({
   canScroll: boolean;
   onViewStateChange?: (patch: ShowcaseViewStatePatch) => void;
   initialViewState?: ShowcaseViewStatePatch;
+  presentationLayout: boolean;
+  scale: number;
+  onLoadStateChange: (state: ShowcaseLoadState, message?: string) => void;
+  onRetry: () => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [imageError, setImageError] = useState(false);
   const timerRef = useRef<number | undefined>(undefined);
-  const initialRatio = useRef(initialViewState?.scrollRatio ?? 0);
+  const savedPosition = useRef<ShowcaseViewStatePatch>(initialViewState ?? presentation?.viewState ?? {});
+  useEffect(() => {
+    const images = Array.from(scrollRef.current?.querySelectorAll("img") ?? []);
+    let failed = false;
+    const report = () => {
+      if (failed) return;
+      if (images.some(image => image.complete && image.naturalWidth === 0)) {
+        failed = true; setImageError(true); onLoadStateChange("error", "作品中的图片读取失败");
+      } else if (images.every(image => image.complete)) onLoadStateChange("ready");
+    };
+    images.forEach(image => { image.addEventListener("load", report); image.addEventListener("error", report); });
+    report();
+    return () => images.forEach(image => { image.removeEventListener("load", report); image.removeEventListener("error", report); });
+  }, [html, onLoadStateChange]);
   useEffect(() => () => {
     if (timerRef.current !== undefined) window.clearTimeout(timerRef.current);
   }, []);
   useEffect(() => {
     if (!follow) return;
-    const ratio = presentation?.viewState?.scrollRatio ?? 0;
+    savedPosition.current = presentation?.viewState ?? {};
     const applyRatio = () => {
       const container = scrollRef.current;
       if (!container) return;
-      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-      container.scrollTop = maxScroll * Math.min(1, Math.max(0, ratio));
+      indexDocumentBlocks(container);
+      applyViewPosition(container, presentation?.viewState ?? {}, "document");
     };
     const frame = window.requestAnimationFrame(applyRatio);
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(applyRatio);
@@ -116,27 +166,26 @@ function DocumentArtifactViewer({
       window.cancelAnimationFrame(frame);
       observer?.disconnect();
     };
-  }, [follow, html, presentation?.viewState?.revision, presentation?.viewState?.scrollRatio]);
+  }, [follow, html, presentation?.viewState, scale]);
   useEffect(() => {
     if (follow) return;
     const applyRatio = () => {
       const container = scrollRef.current;
-      if (container) container.scrollTop = Math.max(0, container.scrollHeight - container.clientHeight) * initialRatio.current;
+      if (container) { indexDocumentBlocks(container); applyViewPosition(container, savedPosition.current, "document"); }
     };
     const frame = window.requestAnimationFrame(applyRatio);
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(applyRatio);
     if (observer && scrollRef.current) observer.observe(scrollRef.current.firstElementChild ?? scrollRef.current);
     return () => { window.cancelAnimationFrame(frame); observer?.disconnect(); };
-  }, [follow, html]);
+  }, [follow, html, scale]);
 
   function queueSync() {
     if (!(["controller", "self"].includes(mode)) || !onViewStateChange) return;
     if (mode === "self") {
       const container = scrollRef.current;
       if (container) {
-        const ratio = Math.min(1, Math.max(0, container.scrollTop / Math.max(1, container.scrollHeight - container.clientHeight)));
-        initialRatio.current = ratio;
-        onViewStateChange({ scrollRatio: ratio });
+        savedPosition.current = readViewPosition(container, "document");
+        onViewStateChange(savedPosition.current);
       }
       return;
     }
@@ -145,22 +194,21 @@ function DocumentArtifactViewer({
       timerRef.current = undefined;
       const container = scrollRef.current;
       if (!container) return;
-      const maxScroll = Math.max(1, container.scrollHeight - container.clientHeight);
-      const ratio = Math.min(1, Math.max(0, container.scrollTop / maxScroll));
-      initialRatio.current = ratio;
-      onViewStateChange({ scrollRatio: ratio });
+      savedPosition.current = readViewPosition(container, "document");
+      onViewStateChange(savedPosition.current);
     }, 140);
   }
 
   return (
-    <div className="relative h-full min-h-72 overflow-hidden rounded-lg bg-stone-100">
+    <div className={`relative h-full min-h-0 overflow-hidden bg-stone-100 ${presentationLayout ? styles.presentationDocument : "rounded-lg"}`} style={{ "--showcase-font-size": `${(presentationLayout ? 24 : 14) * scale}px` } as React.CSSProperties}>
+      {imageError ? <div role="alert" className="absolute right-3 top-3 z-10 rounded-md border border-rose-200 bg-white px-3 text-xs text-rose-700">作品中的图片读取失败 <button type="button" className="min-h-11 font-semibold underline" onClick={onRetry}>重试打开作品</button></div> : null}
       <div
         aria-label={follow ? "跟随汇报学生的文档" : "最终文档预览"}
-        className={`h-full overflow-y-auto p-4 sm:p-7 ${canScroll ? "" : "pointer-events-none overscroll-none"}`}
+        className={`h-full overflow-y-auto ${presentationLayout ? "p-2 sm:p-3" : "p-4 sm:p-7"} ${canScroll ? "" : "pointer-events-none overscroll-none"}`}
         onScroll={queueSync}
         ref={scrollRef}
       >
-        <div className="mx-auto min-h-full max-w-4xl rounded-lg bg-white p-5 shadow-sm sm:p-8">
+        <div className={`mx-auto min-h-full bg-white ${presentationLayout ? "w-full px-4 py-4 sm:px-10" : "max-w-4xl rounded-lg p-5 shadow-sm sm:p-8"}`}>
           <RichDocumentPreview html={html} minHeight={280} />
         </div>
       </div>
@@ -177,6 +225,9 @@ function PdfArtifactViewer({
   canScroll,
   onViewStateChange,
   initialViewState,
+  scale,
+  onLoadStateChange,
+  onRetry,
 }: {
   contentUrl: string;
   mode: ShowcaseViewerMode;
@@ -186,9 +237,17 @@ function PdfArtifactViewer({
   canScroll: boolean;
   onViewStateChange?: (patch: ShowcaseViewStatePatch) => void;
   initialViewState?: ShowcaseViewStatePatch;
+  scale: number;
+  onLoadStateChange: (state: ShowcaseLoadState, message?: string) => void;
+  onRetry: () => void;
 }) {
   const [pdf, setPdf] = useState<PdfDocument>();
   const [error, setError] = useState<string>();
+  const hadRenderError = useRef(false);
+  const reportRender = useCallback((state: ShowcaseLoadState, message?: string) => {
+    if (state === "error") hadRenderError.current = true;
+    if (state !== "ready" || !hadRenderError.current) onLoadStateChange(state, message);
+  }, [onLoadStateChange]);
   useEffect(() => {
     const controller = new AbortController();
     let loaded: PdfDocument | undefined;
@@ -196,25 +255,22 @@ function PdfArtifactViewer({
       .then(async (response) => {
         if (!response.ok) throw new Error(`PDF 读取失败（${response.status}）`);
         const data = await response.arrayBuffer();
-        const pdfModuleUrl = "/vendor/pdfjs/pdf.legacy.min.mjs";
-        const pdfjs = await import(
-          /* webpackIgnore: true */
-          /* @vite-ignore */
-          pdfModuleUrl
-        ) as unknown as PdfJsModule;
-        pdfjs.GlobalWorkerOptions.workerSrc = "/vendor/pdfjs/pdf.worker.legacy.min.mjs";
+        const pdfjs = await loadPdfRuntime() as PdfJsModule;
         loaded = await pdfjs.getDocument({ data }).promise;
         if (!controller.signal.aborted) setPdf(loaded);
       })
       .catch((caught) => {
-        if (!controller.signal.aborted) setError(caught instanceof Error ? caught.message : "PDF 读取失败");
+        if (!controller.signal.aborted) {
+          const message = caught instanceof Error ? caught.message : "PDF 读取失败";
+          setError(message); onLoadStateChange("error", message);
+        }
       });
     return () => {
       controller.abort();
       void loaded?.destroy?.();
     };
-  }, [contentUrl]);
-  if (error) return <ViewerError message={error} />;
+  }, [contentUrl, onLoadStateChange]);
+  if (error) return <ViewerError message={error} onRetry={onRetry} />;
   if (!pdf) return <ViewerLoading label="正在解析最终 PDF…" />;
   const slides = (presentation?.displayMode ?? displayMode) === "slides";
   return slides ? (
@@ -226,6 +282,9 @@ function PdfArtifactViewer({
       initialViewState={initialViewState}
       pdf={pdf}
       presentation={presentation}
+      scale={scale}
+      onLoadStateChange={reportRender}
+      onRetry={onRetry}
     />
   ) : (
     <PdfContinuousViewer
@@ -236,6 +295,9 @@ function PdfArtifactViewer({
       initialViewState={initialViewState}
       pdf={pdf}
       presentation={presentation}
+      scale={scale}
+      onLoadStateChange={reportRender}
+      onRetry={onRetry}
     />
   );
 }
@@ -248,6 +310,9 @@ function PdfContinuousViewer({
   canScroll,
   onViewStateChange,
   initialViewState,
+  scale,
+  onLoadStateChange,
+  onRetry,
 }: {
   pdf: PdfDocument;
   mode: ShowcaseViewerMode;
@@ -256,21 +321,23 @@ function PdfContinuousViewer({
   canScroll: boolean;
   onViewStateChange?: (patch: ShowcaseViewStatePatch) => void;
   initialViewState?: ShowcaseViewStatePatch;
+  scale: number;
+  onLoadStateChange: (state: ShowcaseLoadState, message?: string) => void;
+  onRetry: () => void;
 }) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const timerRef = useRef<number | undefined>(undefined);
-  const initialRatio = useRef(initialViewState?.scrollRatio ?? 0);
+  const savedPosition = useRef<ShowcaseViewStatePatch>(initialViewState ?? presentation?.viewState ?? {});
   useEffect(() => () => {
     if (timerRef.current !== undefined) window.clearTimeout(timerRef.current);
   }, []);
   useEffect(() => {
     if (!follow) return;
-    const ratio = presentation?.viewState?.scrollRatio ?? 0;
+    savedPosition.current = presentation?.viewState ?? {};
     const applyRatio = () => {
       const container = scrollRef.current;
       if (!container) return;
-      const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
-      container.scrollTop = maxScroll * Math.min(1, Math.max(0, ratio));
+      applyViewPosition(container, presentation?.viewState ?? {}, "pdf");
     };
     const frame = window.requestAnimationFrame(applyRatio);
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(applyRatio);
@@ -279,26 +346,25 @@ function PdfContinuousViewer({
       window.cancelAnimationFrame(frame);
       observer?.disconnect();
     };
-  }, [follow, pdf, presentation?.viewState?.revision, presentation?.viewState?.scrollRatio]);
+  }, [follow, pdf, presentation?.viewState, scale]);
   useEffect(() => {
     if (follow) return;
     const applyRatio = () => {
       const container = scrollRef.current;
-      if (container) container.scrollTop = Math.max(0, container.scrollHeight - container.clientHeight) * initialRatio.current;
+      if (container) applyViewPosition(container, savedPosition.current, "pdf");
     };
     const frame = window.requestAnimationFrame(applyRatio);
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(applyRatio);
     if (observer && scrollRef.current) observer.observe(scrollRef.current.firstElementChild ?? scrollRef.current);
     return () => { window.cancelAnimationFrame(frame); observer?.disconnect(); };
-  }, [follow, pdf]);
+  }, [follow, pdf, scale]);
   function queueSync() {
     if (!(["controller", "self"].includes(mode)) || !onViewStateChange) return;
     if (mode === "self") {
       const container = scrollRef.current;
       if (container) {
-        const ratio = Math.min(1, Math.max(0, container.scrollTop / Math.max(1, container.scrollHeight - container.clientHeight)));
-        initialRatio.current = ratio;
-        onViewStateChange({ scrollRatio: ratio });
+        savedPosition.current = readViewPosition(container, "pdf");
+        onViewStateChange(savedPosition.current);
       }
       return;
     }
@@ -307,17 +373,15 @@ function PdfContinuousViewer({
       timerRef.current = undefined;
       const container = scrollRef.current;
       if (!container) return;
-      const maxScroll = Math.max(1, container.scrollHeight - container.clientHeight);
-      const ratio = Math.min(1, Math.max(0, container.scrollTop / maxScroll));
-      initialRatio.current = ratio;
-      onViewStateChange({ scrollRatio: ratio });
+      savedPosition.current = readViewPosition(container, "pdf");
+      onViewStateChange(savedPosition.current);
     }, 140);
   }
   return (
-    <div className="relative h-full min-h-72 overflow-hidden rounded-lg bg-stone-200">
+    <div className="relative h-full min-h-0 overflow-hidden bg-stone-200">
       <div className={`h-full overflow-y-auto p-3 sm:p-5 ${canScroll ? "" : "pointer-events-none overscroll-none"}`} onScroll={queueSync} ref={scrollRef}>
-        <div className="mx-auto max-w-5xl space-y-4">
-          {Array.from({ length: pdf.numPages }, (_, index) => <PdfPageCanvas key={index + 1} pageNumber={index + 1} pdf={pdf} />)}
+        <div className="mx-auto space-y-4" style={{ width: `${scale * 100}%` }}>
+          {Array.from({ length: pdf.numPages }, (_, index) => <div data-showcase-page={index + 1} key={index + 1}><PdfPageCanvas pageNumber={index + 1} pdf={pdf} onLoadStateChange={onLoadStateChange} onRetry={onRetry} /></div>)}
         </div>
       </div>
     </div>
@@ -332,6 +396,9 @@ function PdfSlidesViewer({
   canScroll,
   onViewStateChange,
   initialViewState,
+  scale,
+  onLoadStateChange,
+  onRetry,
 }: {
   pdf: PdfDocument;
   mode: ShowcaseViewerMode;
@@ -340,6 +407,9 @@ function PdfSlidesViewer({
   canScroll: boolean;
   onViewStateChange?: (patch: ShowcaseViewStatePatch) => void;
   initialViewState?: ShowcaseViewStatePatch;
+  scale: number;
+  onLoadStateChange: (state: ShowcaseLoadState, message?: string) => void;
+  onRetry: () => void;
 }) {
   const [localPage, setLocalPage] = useState(() => initialViewState?.page ?? presentation?.viewState?.page ?? 1);
   const projectedPage = presentation?.viewState?.page ?? 1;
@@ -351,9 +421,9 @@ function PdfSlidesViewer({
     if (mode === "controller" || mode === "self") onViewStateChange?.({ page: value });
   }
   return (
-    <div className="flex h-full min-h-72 flex-col overflow-hidden rounded-lg bg-stone-950">
-      <div className={`min-h-0 flex-1 items-center justify-center p-3 sm:p-5 ${canScroll ? "flex" : "pointer-events-none flex"}`}>
-        <PdfSlideCanvas key={safePage} pageNumber={safePage} pdf={pdf} />
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-stone-950">
+      <div className={`min-h-0 flex-1 items-center justify-center overflow-auto p-2 ${canScroll ? "flex" : "pointer-events-none flex"}`}>
+        <PdfSlideCanvas key={safePage} pageNumber={safePage} pdf={pdf} scale={scale} onLoadStateChange={onLoadStateChange} onRetry={onRetry} />
       </div>
       <div className="flex h-14 shrink-0 items-center justify-center gap-4 border-t border-white/10 bg-stone-900 px-4 text-white">
         {canScroll ? <button aria-label="上一页" className="grid size-11 place-items-center rounded-full bg-white/10 hover:bg-white/20 disabled:opacity-30" disabled={safePage <= 1} onClick={() => changePage(safePage - 1)} type="button"><ChevronLeft size={19} /></button> : null}
@@ -364,7 +434,7 @@ function PdfSlidesViewer({
   );
 }
 
-function PdfSlideCanvas({ pdf, pageNumber }: { pdf: PdfDocument; pageNumber: number }) {
+function PdfSlideCanvas({ pdf, pageNumber, scale, onLoadStateChange, onRetry }: { pdf: PdfDocument; pageNumber: number; scale: number; onLoadStateChange: (state: ShowcaseLoadState, message?: string) => void; onRetry: () => void }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -379,20 +449,20 @@ function PdfSlideCanvas({ pdf, pageNumber }: { pdf: PdfDocument; pageNumber: num
       canvas.width = viewport.width;
       canvas.height = viewport.height;
       task = page.render({ canvas, canvasContext: context, viewport });
-      return task.promise;
+      return task.promise.then(() => { if (!cancelled) onLoadStateChange("ready"); });
     }).catch(() => {
-      if (!cancelled) setError(true);
+      if (!cancelled) { setError(true); onLoadStateChange("error", `第 ${pageNumber} 页加载失败`); }
     });
     return () => {
       cancelled = true;
       task?.cancel?.();
     };
-  }, [pageNumber, pdf]);
-  if (error) return <div className="grid aspect-video w-full max-w-6xl place-items-center rounded bg-white text-sm text-rose-700">第 {pageNumber} 页加载失败</div>;
-  return <canvas aria-label={`PDF 第 ${pageNumber} 页`} className="block max-h-full max-w-full rounded bg-white shadow-2xl" ref={canvasRef} />;
+  }, [pageNumber, pdf, onLoadStateChange]);
+  if (error) return <ViewerError message={`第 ${pageNumber} 页加载失败`} onRetry={onRetry} />;
+  return <canvas aria-label={`PDF 第 ${pageNumber} 页`} className="block max-h-full max-w-full bg-white shadow-2xl" style={scale > 1 ? { maxWidth: "none", maxHeight: "none", width: `${scale * 100}%`, flexShrink: 0 } : undefined} ref={canvasRef} />;
 }
 
-function PdfPageCanvas({ pdf, pageNumber }: { pdf: PdfDocument; pageNumber: number }) {
+function PdfPageCanvas({ pdf, pageNumber, onLoadStateChange, onRetry }: { pdf: PdfDocument; pageNumber: number; onLoadStateChange: (state: ShowcaseLoadState, message?: string) => void; onRetry: () => void }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -407,16 +477,16 @@ function PdfPageCanvas({ pdf, pageNumber }: { pdf: PdfDocument; pageNumber: numb
       canvas.width = viewport.width;
       canvas.height = viewport.height;
       task = page.render({ canvas, canvasContext: context, viewport });
-      return task.promise;
+      return task.promise.then(() => { if (!cancelled && pageNumber === 1) onLoadStateChange("ready"); });
     }).catch(() => {
-      if (!cancelled) setError(true);
+      if (!cancelled) { setError(true); onLoadStateChange("error", `第 ${pageNumber} 页加载失败`); }
     });
     return () => {
       cancelled = true;
       task?.cancel?.();
     };
-  }, [pageNumber, pdf]);
-  if (error) return <div className="grid min-h-40 place-items-center rounded bg-white text-sm text-rose-700">第 {pageNumber} 页加载失败</div>;
+  }, [pageNumber, pdf, onLoadStateChange]);
+  if (error) return <ViewerError message={`第 ${pageNumber} 页加载失败`} onRetry={onRetry} />;
   return <canvas aria-label={`PDF 第 ${pageNumber} 页`} className="block w-full rounded bg-white shadow-sm" ref={canvasRef} />;
 }
 
@@ -424,8 +494,8 @@ function ViewerLoading({ label }: { label: string }) {
   return <div className="grid h-full min-h-72 place-items-center rounded-lg border border-stone-200 bg-stone-50 text-sm text-stone-500"><span className="inline-flex items-center gap-2"><LoaderCircle className="animate-spin" size={18} />{label}</span></div>;
 }
 
-function ViewerError({ message }: { message: string }) {
-  return <div className="grid h-full min-h-72 place-items-center rounded-lg border border-rose-200 bg-rose-50 px-5 text-center text-sm text-rose-700"><div><FileText className="mx-auto" size={24} /><p className="mt-2">{message}</p></div></div>;
+function ViewerError({ message, onRetry }: { message: string; onRetry?: () => void }) {
+  return <div className="grid h-full min-h-0 place-items-center border border-rose-200 bg-rose-50 px-5 text-center text-sm text-rose-700"><div><FileText className="mx-auto" size={24} /><p className="mt-2">{message}</p>{onRetry ? <button className="mt-3 min-h-11 rounded-md border border-rose-300 bg-white px-4 font-semibold" onClick={onRetry} type="button">重试打开作品</button> : null}</div></div>;
 }
 
 type PdfPage = { getViewport: (input: { scale: number }) => { width: number; height: number }; render: (input: { canvas: HTMLCanvasElement; canvasContext: CanvasRenderingContext2D; viewport: { width: number; height: number } }) => { promise: Promise<void>; cancel?: () => void } };

@@ -6,10 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { logger } from "@/lib/observability/logger";
 import { ACTION_PROXY_STARTED_HEADER, ACTION_PROXY_ENDED_HEADER, NODE_HTTP_RECEIVED_HEADER } from "@/lib/observability/action-entry-timing";
 
-const mocks = vi.hoisted(() => ({ auth: vi.fn(), access: vi.fn(), configured: vi.fn(), version: vi.fn() }));
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), access: vi.fn(), configured: vi.fn(), version: vi.fn(), projectionAccess: vi.fn() }));
 vi.mock("@/lib/auth/request-guards", () => ({ authenticateRequest: mocks.auth }));
 vi.mock("@/lib/platform/access", () => ({ canAccessLegacyCourse: mocks.access }));
 vi.mock("@/lib/db/client", () => ({ isDatabaseConfigured: mocks.configured, prisma: { artifactVersion: { findFirst: mocks.version } } }));
+vi.mock("@/lib/showcase/artifact-access", () => ({ canReadActiveShowcaseArtifact: mocks.projectionAccess }));
 vi.mock("@/lib/observability/logger", () => ({ logger: { info: vi.fn() } }));
 
 import { GET } from "./route";
@@ -27,6 +28,7 @@ describe("showcase artifact GET timing and access", () => {
     process.env.UPLOAD_DIR = directory;
     mocks.auth.mockResolvedValue({ claims: { sub: "student", role: "student" } });
     mocks.access.mockResolvedValue(true);
+    mocks.projectionAccess.mockResolvedValue(false);
     mocks.configured.mockReturnValue(true);
     mocks.version.mockResolvedValue({ id: versionId, artifact, sourceHtml: "<p>Private archived evidence</p>", sequence: 4, submittedAt: new Date("2026-10-01T10:00:00Z") });
   });
@@ -71,5 +73,14 @@ describe("showcase artifact GET timing and access", () => {
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(Buffer.from(await response.arrayBuffer())).toEqual(bytes.subarray(6));
     expect((await GET(new Request(`http://localhost${pathname}`, { headers: { range: "bytes=20-30" } }), context)).status).toBe(416);
+  });
+
+  it("allows another student's exact currently projected document and revokes it after ending", async () => {
+    mocks.version.mockResolvedValue({ id: versionId, artifact: { ...artifact, participation: { enrollment: { userId: "presenter" } } }, sourceHtml: "<p>Shared work</p>" });
+    mocks.projectionAccess.mockResolvedValueOnce(true);
+    const response = await GET(new Request(`http://localhost${pathname}`), context);
+    expect(response.status).toBe(200);
+    expect(mocks.projectionAccess).toHaveBeenCalledWith({ sub: "student", role: "student" }, "course", versionId);
+    expect((await GET(new Request(`http://localhost${pathname}`), context)).status).toBe(404);
   });
 });

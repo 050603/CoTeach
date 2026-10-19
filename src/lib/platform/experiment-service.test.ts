@@ -62,7 +62,7 @@ beforeEach(() => {
 });
 
 describe("classroom experiment submissions", () => {
-  it("publishes and saves the full 53-question template with its original reference notes", async () => {
+  it.each([undefined, "希望系统能更清晰地显示学习进度。"])("publishes the complete template and saves optional feedback %s", async (feedback) => {
     const config = createCoTeachAssessmentTemplate();
     const forms = composeExperimentForms(config, "none", () => 0);
     mocks.tx.classroomInstance.findUnique.mockResolvedValue({ ...instance, status: "FINISHED", runtimeConfig: { currentStageIndex: 4 }, activity: { ...instance.activity, config: { experiment: config } } });
@@ -70,9 +70,11 @@ describe("classroom experiment submissions", () => {
     mocks.tx.experimentAssessmentSubmission.findUnique.mockImplementation(({ where }) => where.instanceId_enrollmentId_phase.phase === "pretest" ? { id: "pre" } : null);
     const view = await getStudentExperimentAssessment(claims, "run", "posttest");
     expect(view.available).toBe(true);
-    expect(view.questions).toHaveLength(53);
+    expect(view.questions).toHaveLength(54);
+    expect(view.questions.at(-1)).toMatchObject({ id: "F01", type: "short-answer", optional: true });
     expect(view.questions[22].group?.referenceNote).toBe(COTEACH_COMMUNITY_REFERENCE);
-    const answers = Object.fromEntries(forms.posttest.map((question) => [question.id, question.type === "scale" ? "4" : "不知道"]));
+    const answers = Object.fromEntries(forms.posttest.filter((question) => !question.optional).map((question) => [question.id, question.type === "scale" ? "4" : "不知道"]));
+    if (feedback !== undefined) answers.F01 = feedback;
     const row = await submitExperimentAssessment(claims, "run", { phase: "posttest", answers });
     expect(row).toMatchObject({ answers, objectiveTotal: 0 });
     expect(ExperimentConfigSchema.safeParse(row.questionnaire).success).toBe(true);

@@ -225,6 +225,34 @@ describe("student experiment assessment", () => {
     const post = fetchMock.mock.calls.find(([, options]) => options?.method === "POST");
     expect(JSON.parse(String(post?.[1]?.body)).answers).toEqual({ knowledge: "甲", __skipReason: "技术故障" });
   });
+  it.each(["", "希望学习进度提示更清晰。"])("submits the full CoTeach posttest with optional final feedback %s and no skip reason", async (feedback) => {
+    const form = publicExperimentQuestions(composeExperimentForms(createCoTeachAssessmentTemplate(), "none", () => 0).posttest);
+    const pages = paginateExperimentQuestions(form);
+    const requiredAnswers = Object.fromEntries(form.filter((question) => !question.optional).map((question) => [question.id, question.type === "scale" ? "4" : "不知道"]));
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockImplementation(async (_url, options) => options?.method === "POST"
+      ? response({ submission: { id: "submitted", submittedAt: "2026-01-01T00:01:00Z" } })
+      : options?.method === "PUT"
+        ? response({ draft: { ...JSON.parse(String(options.body)), version: 2, updatedAt: "2026-01-01T00:00:00Z" } })
+        : response({ ...assessment({ answers: requiredAnswers, currentPage: pages.length - 1, version: 1, updatedAt: "2026-01-01T00:00:00Z" }), questions: form }));
+    render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
+    const section = await screen.findByRole("region", { name: "意见与建议（选填）" });
+    expect(within(section).getAllByRole("textbox")).toHaveLength(1);
+    expect(screen.getAllByRole("group")).toHaveLength(1);
+    expect(section).toHaveTextContent("不填写可直接跳过，无需说明原因");
+    expect(screen.getByRole("progressbar", { name: "后测作答进度" })).toHaveAttribute("aria-valuenow", "53");
+    expect(screen.getByRole("progressbar", { name: "后测作答进度" })).toHaveAttribute("aria-valuemax", "53");
+    if (feedback) fireEvent.change(within(section).getByRole("textbox"), { target: { value: feedback } });
+    fireEvent.click(screen.getByRole("button", { name: "检查并提交" }));
+    expect(screen.getByText("必答题已完成")).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "跳题原因" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "确认提交后测" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "确认提交后测" }));
+    await screen.findByText(/提交时间：/);
+    const post = fetchMock.mock.calls.find(([, options]) => options?.method === "POST");
+    expect(JSON.parse(String(post?.[1]?.body)).answers).toEqual({ ...requiredAnswers, ...(feedback ? { F01: feedback } : {}) });
+  });
+
   it("keeps each authored topic complete regardless of question count or question type", () => {
     const input = [...questions.slice(0, 2), ...Array.from({ length: 32 }, (_, index) => ({ id: `u${index}`, type: "short-answer" as const, prompt: `问题 ${index}` }))];
     const pages = paginateExperimentQuestions(input);
@@ -238,7 +266,7 @@ describe("student experiment assessment", () => {
     expect(paginateExperimentQuestions(ratings).map((page) => page.questions.length)).toEqual([13]);
     const forms = composeExperimentForms(createCoTeachAssessmentTemplate(), "none", () => 0);
     expect(paginateExperimentQuestions(publicExperimentQuestions(forms.pretest)).map((page) => page.questions.length)).toEqual([9]);
-    expect(paginateExperimentQuestions(publicExperimentQuestions(forms.posttest)).map((page) => page.questions.length)).toEqual([9, 13, 9, 12, 10]);
+    expect(paginateExperimentQuestions(publicExperimentQuestions(forms.posttest)).map((page) => page.questions.length)).toEqual([9, 13, 9, 12, 10, 1]);
   });
 
   it("restores the assigned draft and submits all question types through the check page", async () => {

@@ -68,21 +68,21 @@ run_app() {
     # this check before secrets/dependencies/migrations, then use the normal
     # application environment and lifecycle below for the selected release.
     runtime_server="$(/usr/bin/node "$PROJECT_ROOT/scripts/lib/production-runtime-release.mjs" "$PROJECT_ROOT" "$OPENPBL_RUNTIME_BUILD_ID")"
-  elif [ ! -f "$PROJECT_ROOT/.next-build/standalone/server.js" ]; then
-    # A build may remove .next-build while the immutable release used by the
-    # previous service is still valid. Keep serving that release until the new
-    # build is complete, instead of entering an auto-restart failure loop.
+  elif [ -d "$PROJECT_ROOT/.openpbl-runtime/releases" ]; then
+    # A staged server.js may already exist while its chunks/workers are still
+    # being built. Select a fully checked release even when staging exists.
     for release_dir in $(ls -dt "$PROJECT_ROOT"/.openpbl-runtime/releases/* 2>/dev/null); do
       if [ -f "$release_dir/.release-ready" ] && [ -f "$release_dir/server.js" ]; then
-        runtime_server="$release_dir/server.js"
-        break
+        if runtime_server="$(/usr/bin/node "$PROJECT_ROOT/scripts/lib/production-runtime-release.mjs" "$PROJECT_ROOT" "${release_dir##*/}")"; then
+          break
+        fi
+        runtime_server=""
       fi
     done
-    if [ -z "$runtime_server" ]; then
-      echo "未找到平台生产构建或可用的历史版本，请先运行：pnpm build" >&2
-      exit 1
-    fi
-    echo "新构建尚未完成，暂时沿用上一可用版本。"
+  fi
+  if [ -z "$runtime_server" ] && [ ! -f "$PROJECT_ROOT/.next-build/standalone/server.js" ]; then
+    echo "未找到平台生产构建或可用的历史版本，请先运行：pnpm build" >&2
+    exit 1
   fi
 
   load_shared_environment

@@ -91,8 +91,9 @@ services:
       LOAD_TEST_CLIENT_IP: ${LOAD_TEST_CLIENT_IP:-127.0.0.1}
       OPENPBL_UPSTREAM_HOST: ${OPENPBL_UPSTREAM_HOST:-host.docker.internal}
       NGINX_INTERNAL_LISTEN: ${NGINX_INTERNAL_LISTEN:-8080}
+      OPENPBL_NGINX_TEMPLATE: ${OPENPBL_NGINX_TEMPLATE:-openpbl.conf.template}
     volumes:
-      - ./deploy/nginx/openpbl.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./deploy/nginx:/etc/nginx/openpbl-templates:ro
       - ./.openpbl-data/uploads:/srv/openpbl/uploads:ro
       - letsencrypt:/etc/letsencrypt:ro
       - acme-webroot:/var/www/acme:ro
@@ -111,6 +112,7 @@ services:
       - /bin/sh
       - -ec
       - |
+        /bin/sh /etc/nginx/openpbl-templates/render-config.sh
         (while sleep 21600; do nginx -s reload; done) &
         exec nginx -g 'daemon off;'
     healthcheck:
@@ -126,11 +128,18 @@ services:
     profiles: ["certificate-bootstrap"]
     environment:
       PUBLIC_HOST: ${PUBLIC_HOST:?Set PUBLIC_HOST}
+      OPENPBL_NGINX_TEMPLATE: bootstrap.conf.template
     volumes:
-      - ./deploy/nginx/bootstrap.conf.template:/etc/nginx/templates/default.conf.template:ro
+      - ./deploy/nginx:/etc/nginx/openpbl-templates:ro
       - acme-webroot:/var/www/acme
     ports:
       - "80:80"
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        /bin/sh /etc/nginx/openpbl-templates/render-config.sh
+        exec nginx -g 'daemon off;'
     restart: unless-stopped
     logging: *logging
 

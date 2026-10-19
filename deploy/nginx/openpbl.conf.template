@@ -232,13 +232,19 @@ server {
 
     location ^~ /_next/static/ {
         proxy_pass http://openpbl_app;
-        # Next supplies immutable caching only for existing hashed files.
+        # Preserve Next's immutable successes and no-store errors unchanged.
+        access_log off;
+    }
+
+    # Stable parser URLs must revalidate, including after a release switch.
+    location ^~ /vendor/ {
+        proxy_pass http://openpbl_app;
         access_log off;
     }
 
     location /_next/image {
         proxy_pass http://openpbl_app;
-        add_header Cache-Control "public, max-age=86400" always;
+        add_header Cache-Control "public, max-age=86400";
         access_log off;
     }
 

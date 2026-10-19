@@ -154,7 +154,7 @@ describe("read API boundary preserves the composed authentication contract", () 
 
 const expandedModules = [
   { pathname: '/api/courses/course/showcase/artifacts/pdf', methods: ['POST'], allow: 'OPTIONS, POST' },
-  { pathname: '/api/courses/course/showcase/presentation', methods: ['GET', 'POST'], allow: 'GET, HEAD, OPTIONS, POST' },
+  { pathname: '/api/courses/course/showcase/presentation', methods: ['GET', 'POST', 'PATCH'], allow: 'GET, HEAD, OPTIONS, PATCH, POST' },
   { pathname: '/api/courses/course/public-discussion', methods: ['GET', 'POST'], allow: 'GET, HEAD, OPTIONS, POST' },
   { pathname: '/api/courses/course/presence', methods: ['GET', 'PUT', 'DELETE'], allow: 'DELETE, GET, HEAD, OPTIONS, PUT' },
   { pathname: '/api/openmaic/classroom', methods: ['GET'], allow: 'GET, HEAD, OPTIONS' },

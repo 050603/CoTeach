@@ -263,12 +263,13 @@ async function connect(actor, timeoutMs = 10000) {
   } });
 }
 async function project(stageKey = 'ai-learning') {
+  const { course } = await request(users[0], 'GET', `/api/courses/${fixture.instanceId}/state`, undefined, { category: 'projection-stage-read' });
   const marker = `${runId}-${randomUUID()}`;
   sentProjection.set(marker, performance.now());
   projectionPhases.set(marker, workloadPhase);
   projectionReceivers.set(marker, new Set());
   return action(users[0], { type: 'SET_UI_STATE', payload: { courseId: fixture.instanceId,
-    projectionControl: { clientId: runId }, patch: { teacherResourceProjection: { classroomId: fixture.classroomId, sceneId: fixture.quizId, sceneType: 'quiz', stageKey, title: marker, startedAt: new Date().toISOString() } } } }, { category: 'projection-write' });
+    projectionControl: { clientId: runId, baseStageVersion: course.stageVersion ?? 1, stageKey: course.stages[course.currentStageIndex].key }, patch: { teacherResourceProjection: { classroomId: fixture.classroomId, sceneId: fixture.quizId, sceneType: 'quiz', stageKey, title: marker, startedAt: new Date().toISOString() } } } }, { category: 'projection-write' });
 }
 async function saveStudent(user) {
   const state = expected.get(user.id);

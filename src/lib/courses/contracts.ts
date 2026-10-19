@@ -213,7 +213,9 @@ const UiStateActionSchema = z.object({
   type: z.literal("SET_UI_STATE"),
   payload: z.object({
     courseId: z.string().min(1).max(128),
-    projectionControl: z.object({ clientId: z.string().min(1).max(160), takeover: z.boolean().optional() }).strict().optional(),
+    projectionControl: z.object({ clientId: z.string().min(1).max(160), takeover: z.boolean().optional(),
+      baseStageVersion: z.number().int().positive().max(Number.MAX_SAFE_INTEGER), stageKey: z.string().min(1).max(64),
+    }).strict().optional(),
     patch: z.record(z.string().min(1).max(128), JsonValueSchema),
     intent: z.object({
       type: z.literal("initialize-classroom-timing"),
@@ -231,6 +233,7 @@ const UiStateActionSchema = z.object({
     keys.length === 0
     || !keys.every((key) => key === "resourceProjection" || key === "teacherResourceProjection")
   ) return;
+  if (!action.payload.projectionControl) context.addIssue({ code: "custom", path: ["payload", "projectionControl"], message: "Projection control requires a classroom stage token" });
   const projectionPatch = z.object({
     resourceProjection: ResourceProjectionSchema.nullable().optional(),
     teacherResourceProjection: TeacherProjectionSchema.nullable().optional(),

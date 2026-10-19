@@ -25,7 +25,7 @@ import {
 import { AiLearningTeacherPreview } from "./ai-learning-preview";
 import { StudentLearningDetail, type StudentLearningDetailTab } from "./student-learning-detail";
 import { isReliableAiProgress } from "@openmaic/lib/progress/completion-model";
-import { aggregateCommonIssues, calculateToleratedDurationSec, isLearningSignalRelevant } from "@/lib/learning-analytics/analyzer";
+import { calculateToleratedDurationSec, isLearningSignalRelevant } from "@/lib/learning-analytics/analyzer";
 import { formatLearningContentReference } from "@/lib/learning-analytics/content-reference";
 import { cn } from "@/lib/utils";
 import { deriveClassroomTimingSnapshot } from "@/lib/classroom/timing";
@@ -33,6 +33,7 @@ import { isOpaqueInternalId, userFacingName } from "@/lib/user-facing-labels";
 import { ClassInterventionPanel } from "./class-intervention-panel";
 import { KnowledgeLectureAnalytics } from "./knowledge-lecture-analytics";
 import { firstKnowledgeLectureAttempts, isCurrentAiLearningEntry } from "@/lib/knowledge-lecture";
+import { knowledgeReviewCommonIssues } from "@/lib/classroom/knowledge-review";
 import { StagePageHeader } from "@/components/classroom/classroom-ui";
 import type { TeacherStageFocus } from "@/lib/classroom/teacher-dashboard-metrics";
 
@@ -217,8 +218,7 @@ export function AiLearningTeacherView({
     () => course.students.map((student) => summarizeAiLearningStudent(course, student)),
     [course],
   );
-  const unresolvedSignals = summaries.flatMap((summary) => summary.signals);
-  const commonIssues = aggregateCommonIssues(unresolvedSignals, course.students.length);
+  const commonIssues = useMemo(() => knowledgeReviewCommonIssues(course), [course]);
   const sortedSummaries = useMemo(() => [...summaries].sort((left, right) => {
     const leftValue = sortMetric === "progress" ? left.progress : left.accuracy;
     const rightValue = sortMetric === "progress" ? right.progress : right.accuracy;

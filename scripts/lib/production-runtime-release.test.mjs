@@ -10,11 +10,13 @@ const repository = fileURLToPath(new URL('../../', import.meta.url));
 const legacyBuild = 'nnqWCt3nGF7C-B5617Dl4';
 
 async function fixture(t) {
+  await mkdir(path.join(repository, '.cache'), { recursive: true });
   const root = await mkdtemp(path.join(repository, '.cache/runtime-pin-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const scripts = path.join(root, 'scripts');
   await mkdir(path.join(scripts, 'lib'), { recursive: true });
   await copyFile(new URL('./production-runtime-release.mjs', import.meta.url), path.join(scripts, 'lib/production-runtime-release.mjs'));
+  await copyFile(new URL('./production-assets.mjs', import.meta.url), path.join(scripts, 'lib/production-assets.mjs'));
   const proofFile = path.join(root, 'run-proof.json');
   const callFile = path.join(root, 'calls.txt');
   const shim = path.join(scripts, 'fixture-node');
@@ -69,6 +71,11 @@ esac
     await writeFile(path.join(directory, '.release-ready'), `${buildId}\n`);
     await writeFile(path.join(directory, '.next-build/BUILD_ID'), `${buildId}\n`);
     await writeFile(path.join(directory, 'server.js'), server(buildId, directory));
+    for (const asset of ['vendor/maic-importer/index.js', 'vendor/maic-importer/index.runtime.js', 'vendor/pdfjs/pdf.legacy.min.mjs', 'vendor/pdfjs/pdf.worker.legacy.min.mjs']) {
+      const file = path.join(directory, 'public', asset);
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(file, 'fixture browser asset');
+    }
     return directory;
   }
   async function stage() {
@@ -186,17 +193,17 @@ test('an explicit empty or unsafe pin never silently falls back to an existing c
   }
 });
 
-test('without a pin the existing staged build, historical fallback and missing-build failure are preserved', async t => {
+test('without a pin only fully prepared releases are selected while staging may still be incomplete', async t => {
   const f = await fixture(t);
   const previous = await f.release('previous'); const newest = await f.release('newest');
   await utimes(previous, 100, 100); await utimes(newest, 200, 200);
   await f.stage();
   const staged = await f.run(); assert.equal(staged.status, 0, staged.stderr);
-  assert.equal(staged.proof.selected, 'staged-default'); assert.equal(staged.proof.pin, null);
-  assert.equal(staged.proof.distDirectory, null, 'Unset dist remains owned by the normal run-next-production launcher');
+  assert.equal(staged.proof.selected, 'newest'); assert.equal(staged.proof.pin, null);
+  assert.equal(staged.proof.distDirectory, '.next-build');
   const customStaged = await f.run({ NEXT_DIST_DIR: '.custom-staging' });
   assert.equal(customStaged.status, 0, customStaged.stderr);
-  assert.equal(customStaged.proof.selected, 'staged-default'); assert.equal(customStaged.proof.distDirectory, '.custom-staging');
+  assert.equal(customStaged.proof.selected, 'newest'); assert.equal(customStaged.proof.distDirectory, '.next-build');
   await rm(path.join(f.root, '.next-build'), { recursive: true });
   const fallback = await f.run(); assert.equal(fallback.status, 0, fallback.stderr);
   assert.equal(fallback.proof.selected, 'newest'); assert.equal(fallback.proof.pin, null);
@@ -207,6 +214,28 @@ test('without a pin the existing staged build, historical fallback and missing-b
   await rm(path.join(f.root, '.openpbl-runtime'), { recursive: true });
   const missing = await f.run(); assert.equal(missing.status, 1);
   assert.equal(missing.proof, null); assert.equal(missing.calls, '');
+});
+
+test('a legacy pin missing the PDF module is rejected before dependencies or migrations', async t => {
+  const f = await fixture(t);
+  const release = await f.release(legacyBuild);
+  await rm(path.join(release, 'public/vendor/pdfjs/pdf.legacy.min.mjs'));
+  const result = await f.run({ OPENPBL_RUNTIME_BUILD_ID: legacyBuild });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Missing document browser asset/);
+  assert.equal(result.calls, '');
+  assert.equal(result.proof, null);
+});
+
+test('the launcher skips a damaged newer release and preserves a complete fallback', async t => {
+  const f = await fixture(t);
+  const complete = await f.release('complete');
+  const damaged = await f.release('damaged');
+  await rm(path.join(damaged, 'public/vendor/pdfjs/pdf.worker.legacy.min.mjs'));
+  await utimes(complete, 100, 100); await utimes(damaged, 200, 200);
+  const result = await f.run();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.proof.selected, 'complete');
 });
 
 test('a valid pin still stops before the server when the existing migration step fails', async t => {

@@ -25,9 +25,9 @@ export function AiLearningTeacherPreview({ course, presentation = "workspace", w
 
   return (
     <section className={cn("overflow-hidden rounded-[var(--radius-lg)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)]", teaching && "teacher-course-preview flex h-full min-h-0 flex-col")} hidden={presentation === "analytics" || (workspace && !workspacePreviewEnabled)}>
-      {presentation !== "analytics" && (teaching || workspacePreviewEnabled) ? <TeacherPresentationActions>
-        <button aria-expanded={teaching ? teachingDirectoryOpen : expanded} data-tone="primary" onClick={() => { if (teaching) setTeachingDirectoryOpen((value) => !value); else setExpanded((value) => !value); }} type="button">
-          <PanelLeft size={20} />{teaching ? teachingDirectoryOpen ? "收起课程目录" : "课程目录" : expanded ? "收起课程预览" : "打开课程预览"}
+      {workspace && workspacePreviewEnabled ? <TeacherPresentationActions>
+        <button aria-expanded={expanded} data-tone="primary" onClick={() => setExpanded((value) => !value)} type="button">
+          <PanelLeft size={20} />{expanded ? "收起课程预览" : "打开课程预览"}
         </button>
       </TeacherPresentationActions> : null}
       {workspace && workspacePreviewEnabled ? <button
@@ -62,7 +62,6 @@ export function AiLearningTeacherPreview({ course, presentation = "workspace", w
         </span>
       </button> : null}
 
-      {teaching ? <div className="flex shrink-0 justify-end border-b border-stone-200 p-2"><button aria-expanded={teachingDirectoryOpen} className="inline-flex min-h-11 items-center gap-2 rounded-[6px] border border-stone-300 bg-white px-4 text-lg font-semibold" onClick={() => setTeachingDirectoryOpen((value) => !value)} type="button"><PanelLeft size={20} />{teachingDirectoryOpen ? "收起课程目录" : "课程目录"}</button></div> : null}
       {previewVisited ? <div hidden={!visible} className={cn("p-3", teaching && "min-h-0 flex-1 !p-0")} id={`ai-learning-teacher-preview-${course.id}`}>
         {workspacePreviewEnabled ? <div hidden={teaching} className="mb-3 flex items-center gap-2 rounded-[6px] bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 ring-1 ring-emerald-100"><ShieldCheck size={15} />预览操作不会写入学生进度；可通过左侧缩略页快速切换课程内容。</div> : null}
         <StudentStageHost

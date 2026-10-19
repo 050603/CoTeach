@@ -15,12 +15,24 @@ vi.mock("@/lib/db/client", () => ({ prisma: mocks.db }));
 vi.mock("@/lib/db/transaction-retry", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/db/transaction-retry")>(), runMutationTransaction: mocks.transaction, hasCourseMutationAdmission: mocks.admission }));
 vi.mock("@/lib/project-practice/document-archive", () => ({ buildProjectDocumentDocx: mocks.archive, ProjectDocumentArchiveError: class extends Error {} }));
 vi.mock("@/lib/realtime/event-bus", () => ({ publishCourseEvent: vi.fn() }));
+vi.mock("@/lib/showcase/recommendation-service", () => ({ enqueueShowcaseRecommendationForStudent: vi.fn() }));
 import { POST } from "./route";
 import { publishCourseEvent } from "@/lib/realtime/event-bus";
 import { shouldDeliverMutationToStudent } from "@/lib/realtime/event-visibility";
 import { DocumentConversionBusyError } from "@/lib/project-practice/document-conversion-queue";
+import { enqueueShowcaseRecommendationForStudent } from "@/lib/showcase/recommendation-service";
 const draft = () => ({ id: "db-submission", payload: { view: { id: "ui-submission", stageKey: "make", type: "document", content: "<p>内容</p>", title: "成果", version: 2 } } });
 const request = () => new Request("http://localhost/api/project-practice/submissions/finalize", { method: "POST", body: JSON.stringify({ courseId: "instance", submissionId: "ui-submission", stageKey: "make", expectedVersion: 2, requestId: "request" }) });
+
+it("keeps a committed document available when optional recommendation enqueue fails", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  vi.mocked(enqueueShowcaseRecommendationForStudent).mockRejectedValueOnce(new Error("queue unavailable"));
+  const result = await POST(request());
+  expect(result.status).toBe(200);
+  expect(enqueueShowcaseRecommendationForStudent).toHaveBeenCalledWith("instance", "student");
+  expect(mocks.unlink).not.toHaveBeenCalled();
+  log.mockRestore();
+});
 beforeEach(() => {
   vi.resetAllMocks(); mocks.transaction.mockImplementation((operation: (db: unknown) => unknown, options: { lowPriorityCourseId: string }) => { expect(options.lowPriorityCourseId).toBe("instance"); return operation(mocks.db); }); mocks.auth.mockResolvedValue({ claims: { sub: "student", role: "student", sv: 1 } });
   mocks.scope.mockResolvedValue({ user: { id: "student" }, offering: { id: "offering" }, participation: { id: "participation", enrollmentId: "enrollment" } });

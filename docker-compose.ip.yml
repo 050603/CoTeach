@@ -28,18 +28,9 @@ services:
       # 8080 已被宿主机其他服务占用，仅在回环地址暴露内部检查。
       NGINX_INTERNAL_LISTEN: 127.0.0.1:18082
     volumes:
-      - ./deploy/nginx/openpbl.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ./.openpbl-data/letsencrypt:/etc/letsencrypt:ro
     ports: !override []
-    # 原生产 Compose 的自定义 command(/bin/sh ...)会让镜像入口脚本跳过
-    # 模板 envsubst(仅当 $1 为 nginx 时才执行),这里显式先渲染模板再启动
-    command: !override
-      - /bin/sh
-      - -ec
-      - |
-        /docker-entrypoint.d/20-envsubst-on-templates.sh
-        (while sleep 21600; do nginx -s reload; done) &
-        exec nginx -g 'daemon off;'
+    # Inherit the production directory bind and explicit template renderer.
 
   postgres:
     network_mode: host

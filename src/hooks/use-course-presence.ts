@@ -14,6 +14,7 @@ import {
 } from "@/lib/realtime/presence-policy";
 import { unknownSubmissionSaveTelemetry } from "@/lib/browser/submission-save-telemetry";
 import type { PendingSaveTelemetry } from "@/lib/presence-save-telemetry";
+import { showcaseReceipt } from "@/lib/showcase/projection-receipt-client";
 
 const HEARTBEAT_INTERVAL_MS = 20_000;
 type CoursePresenceSnapshot = PresenceSnapshot & { courseId?: string; role?: "teacher" | "student"; readScope?: object };
@@ -126,7 +127,7 @@ export function useCoursePresence({
       void fetch(`/api/courses/${encodeURIComponent(courseId)}/presence`, {
         method: "PUT",
         headers: { "X-OpenPBL-Role": "student", "Content-Type": "application/json" },
-        body: JSON.stringify({ pendingSaves }),
+        body: JSON.stringify({ pendingSaves, showcaseReceipt: showcaseReceipt(courseId) }),
         keepalive: true,
       })
         .then((response) => {
@@ -137,8 +138,12 @@ export function useCoursePresence({
     };
 
     sendHeartbeat();
+    const receiptChanged = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === courseId) sendHeartbeat();
+    };
+    window.addEventListener("openpbl-showcase-receipt", receiptChanged);
     const intervalId = window.setInterval(sendHeartbeat, HEARTBEAT_INTERVAL_MS);
-    return () => window.clearInterval(intervalId);
+    return () => { window.clearInterval(intervalId); window.removeEventListener("openpbl-showcase-receipt", receiptChanged); };
   }, [courseId, enabled, heartbeat, recordFailure, recordSuccess, role]);
 
   const transportDegraded = heartbeatDegraded || (readSnapshot && readDegradedScope === readScope);
@@ -157,6 +162,7 @@ export function useCoursePresence({
     onlineCount: studentIds.size,
     degraded: (isCurrentSnapshot && snapshot.degraded === true) || transportDegraded,
     source: isCurrentSnapshot ? snapshot.source : undefined,
+    showcaseReceipts: isCurrentSnapshot ? snapshot.showcaseReceipts : undefined,
     refresh,
   };
 }

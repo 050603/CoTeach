@@ -1,3 +1,4 @@
+import { canReadActiveShowcaseAsset } from "@/lib/showcase/artifact-access";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -33,8 +34,9 @@ async function getUpload(
 
   const scope = auth.claims.role === 'student' && auth.claims.sub
     ? await readStudentOfferingDownload(auth.claims.sub, parsed.data.id) : { kind: 'legacy' as const };
-  if (scope.kind === 'denied') return new Response(null, { status: 404 });
-  const file = scope.kind === 'allowed' ? scope.file : await readLegacyDownloadFile(auth.claims, parsed.data.id);
+  const file = scope.kind === 'allowed' ? scope.file
+    : scope.kind === 'denied' ? await readProjectedDownloadFile(auth.claims, parsed.data.id)
+      : await readLegacyDownloadFile(auth.claims, parsed.data.id);
   if (!file) return new Response(null, { status: 404 });
   const classroomVariant = new URL(request.url).searchParams.get('variant') === 'classroom';
   const metadata = assetMetadata(file.resource?.metadata);
@@ -118,12 +120,18 @@ async function getUpload(
 }
 export const GET = withHttpMetrics("GET", "/api/uploads/:id", getUpload);
 
+async function readProjectedDownloadFile(claims: AuthClaims, id: string): Promise<DownloadFile | null> {
+  const file = await prisma.fileAsset.findFirst({ where: { id, deletedAt: null }, include: { resource: true } });
+  return file && await canReadActiveShowcaseAsset(claims, file) ? file : null;
+}
+
 async function readLegacyDownloadFile(claims: AuthClaims, id: string): Promise<DownloadFile | null> {
   const file = await prisma.fileAsset.findFirst({
     where: { id, deletedAt: null }, include: { resource: true, textbookFigures: { select: { id: true } }, artifactVersions: { select: { artifact: { select: { participation: { select: { enrollment: { select: { userId: true } } } } } } } } },
   });
   if (!file) return null;
   const owns = file.uploadedById === claims.sub;
+  if (!owns && await canReadActiveShowcaseAsset(claims, file)) return file;
   const courseAccess = file.offeringId && await canAccessLegacyCourse(claims, file.offeringId, 'read');
   const templateAccess = !file.offeringId && !owns && claims.role === 'student' && claims.sub
     && await canReadTemplateAsset(claims.sub, file);

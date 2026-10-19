@@ -55,7 +55,7 @@ function projectionEnvelope(requestId = "018f47a2-89d4-7c12-a4f4-18f244f6ec0b"):
       type: "SET_UI_STATE",
       payload: {
         courseId: "course-1",
-        projectionControl: { clientId: "tab-1" },
+        projectionControl: { clientId: "tab-1", baseStageVersion: 4, stageKey: "launch" },
         patch: {
           resourceProjection: {
             resourceId: "resource-1",
@@ -86,7 +86,8 @@ describe("projection course action", () => {
     mocks.tx.domainEvent.findUnique.mockResolvedValue(null);
     mocks.tx.domainEvent.create.mockResolvedValue({});
     mocks.tx.$queryRaw.mockResolvedValue([{
-      runtimeConfig: { version: 5, uiState: { projectionVersion: 7 } },
+      runtimeConfig: { version: 5, stageVersion: 4, uiState: { projectionVersion: 7 } },
+      instanceStatus: "TEACHING", templateStages: [{ key: "launch" }, { key: "showcase" }],
       offeringId: "offering-1", userStatus: "ACTIVE", userRole: "TEACHER",
       sessionVersion: 1, isTeacher: true, receipt: null,
     }]);
@@ -160,7 +161,7 @@ describe("projection course action", () => {
       .rejects.toMatchObject({ code: "PROJECTION_CONTROL_CONFLICT", status: 409 });
     expect(mocks.tx.$executeRaw).not.toHaveBeenCalled();
     const envelope = projectionEnvelope();
-    if (envelope.action.type === "SET_UI_STATE") envelope.action.payload.projectionControl = { clientId: "tab-1", takeover: true };
+    if (envelope.action.type === "SET_UI_STATE") envelope.action.payload.projectionControl = { clientId: "tab-1", takeover: true, baseStageVersion: 4, stageKey: "launch" };
     await executeCourseAction("course-1", envelope, claims);
     expect(writtenRuntime()).toMatchObject({ uiState: { projectionController: { teacherId: "teacher-1", clientId: "tab-1" } } });
   });
@@ -172,6 +173,63 @@ describe("projection course action", () => {
     if (envelope.action.type === "SET_UI_STATE") envelope.action.payload.patch = { resourceProjection: null, teacherResourceProjection: null };
     await executeCourseAction("course-1", envelope, claims);
     expect(writtenRuntime()).toMatchObject({ uiState: { projectionController: null } });
+  });
+
+  it("rejects a delayed resource stop while a student work owns the projection", async () => {
+    const [instance] = await mocks.tx.$queryRaw();
+    instance.showcaseActive = true;
+    instance.runtimeConfig.uiState.projectionController = { teacherId: "teacher-1", clientId: "tab-1" };
+    const envelope = projectionEnvelope();
+    if (envelope.action.type === "SET_UI_STATE") envelope.action.payload.patch = { resourceProjection: null, teacherResourceProjection: null };
+    await expect(executeCourseAction("course-1", envelope, claims)).rejects.toMatchObject({ code: "SHOWCASE_ACTIVE", status: 409 });
+    expect(mocks.tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it("rejects a delayed nonempty resource write from the same controller while student work is active", async () => {
+    const [instance] = await mocks.tx.$queryRaw();
+    instance.showcaseActive = true;
+    instance.runtimeConfig.uiState.projectionController = { teacherId: "teacher-1", clientId: "tab-1" };
+    const envelope = projectionEnvelope();
+    if (envelope.action.type === "SET_UI_STATE") envelope.action.payload.projectionControl!.takeover = true;
+    await expect(executeCourseAction("course-1", envelope, claims)).rejects.toMatchObject({ code: "SHOWCASE_ACTIVE", status: 409 });
+    expect(mocks.tx.$executeRaw).not.toHaveBeenCalled();
+    expect(mocks.publishCourseEvent).not.toHaveBeenCalled();
+  });
+
+  it.each(["FINISHED", "SCHEDULED"])("rejects resource writes when the classroom is %s", async status => {
+    const [instance] = await mocks.tx.$queryRaw();
+    instance.instanceStatus = status;
+    await expect(executeCourseAction("course-1", projectionEnvelope(), claims)).rejects.toMatchObject({ code: "CLASSROOM_STAGE_CONFLICT", status: 409 });
+    expect(mocks.tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stage-one request released after the classroom enters stage four", async () => {
+    const [instance] = await mocks.tx.$queryRaw();
+    instance.runtimeConfig.currentStageIndex = 1;
+    instance.runtimeConfig.stageVersion = 5;
+    await expect(executeCourseAction("course-1", projectionEnvelope(), claims)).rejects.toMatchObject({ code: "CLASSROOM_STAGE_CONFLICT", status: 409 });
+    expect(mocks.tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it("rejects a request from an earlier visit to the same stage", async () => {
+    const [instance] = await mocks.tx.$queryRaw();
+    instance.runtimeConfig.stageVersion = 6;
+    await expect(executeCourseAction("course-1", projectionEnvelope(), claims)).rejects.toMatchObject({ code: "CLASSROOM_STAGE_CONFLICT", status: 409 });
+    expect(mocks.tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it("rejects a wrong-stage resource even when the control token names the current stage", async () => {
+    const envelope = projectionEnvelope();
+    if (envelope.action.type === "SET_UI_STATE") envelope.action.payload.patch.resourceProjection!.stageKey = "showcase";
+    await expect(executeCourseAction("course-1", envelope, claims)).rejects.toMatchObject({ code: "CLASSROOM_STAGE_CONFLICT", status: 409 });
+    expect(mocks.tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it("safely rejects legacy requests without a stage token", async () => {
+    const envelope = projectionEnvelope();
+    if (envelope.action.type === "SET_UI_STATE") delete envelope.action.payload.projectionControl;
+    await expect(executeCourseAction("course-1", envelope, claims)).rejects.toMatchObject({ code: "PROJECTION_STAGE_REQUIRED", status: 400 });
+    expect(mocks.tx.$executeRaw).not.toHaveBeenCalled();
   });
 
   it("rejects forged control ownership and mixed projection patches", async () => {

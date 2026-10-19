@@ -262,7 +262,7 @@ for (const viewport of [
     await enterFullscreen(page);
     const time = page.getByRole("group", { name: "课堂时间", exact: true });
     await expect(time).toContainText("阶段剩余10:00");
-    await expect(time).toContainText("课程总时长50:00");
+    await expect(time).toContainText("累计授课00:00");
     await expect(time).toContainText("已暂停");
     await expect(time).toBeInViewport({ ratio: 1 });
     const header = page.locator("header").filter({ has: time });
@@ -304,14 +304,22 @@ test("header timer controls share the classroom clock and stage progress follows
   const time = page.getByRole("group", { name: "课堂时间", exact: true });
   await time.getByRole("button", { name: "课堂计时控制", exact: true }).click();
   const timer = page.getByRole("dialog", { name: "课堂计时控制", exact: true });
+  const headerElapsed = time.getByText("累计授课", { exact: true }).locator("..").locator("strong");
+  const popupElapsed = timer.locator("p").filter({ hasText: "累计授课" }).locator("strong");
   for (const name of ["继续", "暂停", "重计本阶段"]) {
     const receipt = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/courses/${courseId}/actions` && response.request().method() === "POST");
     await timer.getByRole("button", { name, exact: true }).click();
     expect((await receipt).status()).toBe(200);
     await expect.poll(() => fixture.course().uiState!.classroomTiming!.status).toBe(name === "继续" ? "running" : "paused");
-    await expect(time).toContainText("课程总时长50:00");
-    if (name === "继续") await expect(timer.getByRole("button", { name: "暂停", exact: true })).toBeVisible();
-    else await expect(timer.getByRole("button", { name: "继续", exact: true })).toBeVisible();
+    if (name === "继续") {
+      await expect(timer.getByRole("button", { name: "暂停", exact: true })).toBeVisible();
+      await expect(headerElapsed).not.toHaveText("00:00");
+    } else {
+      await expect(timer.getByRole("button", { name: "继续", exact: true })).toBeVisible();
+      await expect(popupElapsed).toHaveText(await headerElapsed.innerText());
+      if (name === "重计本阶段") await expect(headerElapsed).toHaveText("00:00");
+      else await expect(headerElapsed).not.toHaveText("00:00");
+    }
   }
   expect(fixture.course().uiState!.classroomTiming!.stages[0].elapsedSec).toBe(0);
   await page.keyboard.press("Escape");
@@ -398,8 +406,8 @@ async function assertNoPageOverflow(page: Page, mode: "classroom" | "posttest" =
   // The presentation's content area may scroll; the fixed outer frame must fit.
   expect(dimensions.scrollHeight).toBeLessThanOrEqual(dimensions.height + 1);
   const controls = mode === "posttest"
-    ? ["退出全屏", "课堂操作", "工具", "教学建议", "结束课堂"]
-    : ["退出全屏", "授课展示", "班级学情", "课堂操作", "工具", "教学建议", "结束课堂"];
+    ? ["退出全屏", "课堂操作", "工具", "结束课堂"]
+    : ["退出全屏", "授课展示", "班级学情", "课堂操作", "工具", "结束课堂"];
   for (const name of controls) {
     const control = page.getByRole("button", { name, exact: true });
     await control.scrollIntoViewIfNeeded();
@@ -416,11 +424,19 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
 }
 
 async function inspectClassroomTools(page: Page) {
+  const footer = page.getByRole("contentinfo", { name: "全屏课堂操作栏" });
+  await expect(footer.getByRole("button", { name: "教学建议", exact: true })).toHaveCount(0);
+  await expect(footer.getByRole("button", { name: "AI 公开讨论", exact: true })).toHaveCount(0);
   for (const name of ["学生邀请码", "在线学生"]) {
     await page.getByRole("button", { name: "工具", exact: true }).click();
     const tools = page.getByRole("dialog", { name: "课堂工具", exact: true });
     await expect(tools).toBeVisible();
     await expect(tools.getByRole("link", { name: "查看课程" })).toHaveAttribute("target", "_blank");
+    const appearance = (element: Element) => {
+      const style = getComputedStyle(element);
+      return [style.height, style.fontSize, style.fontWeight, style.color, style.backgroundColor, style.border, style.borderRadius];
+    };
+    expect(await tools.getByRole("link", { name: "查看课程" }).evaluate(appearance)).toEqual(await tools.getByRole("button", { name: "课堂计时" }).evaluate(appearance));
     await tools.getByRole("button", { name, exact: true }).click();
     const detail = page.getByRole("dialog", { name, exact: true });
     await expect(detail).toBeVisible();
@@ -430,7 +446,8 @@ async function inspectClassroomTools(page: Page) {
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "退出全屏", exact: true })).toBeVisible();
   }
-  await page.getByRole("button", { name: "教学建议", exact: true }).click();
+  await page.getByRole("button", { name: "工具", exact: true }).click();
+  await page.getByRole("dialog", { name: "课堂工具", exact: true }).getByRole("button", { name: "教学建议", exact: true }).click();
   await expect(page.getByRole("dialog", { name: "教学建议", exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -800,6 +817,7 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1920, height: 108
 for (const viewport of [
   { width: 1280, height: 720 }, { width: 1920, height: 1080 }, { width: 3840, height: 2160 },
   { width: 1024, height: 768 }, { width: 1024, height: 576 }, { width: 390, height: 844 },
+  { width: 768, height: 1024 }, { width: 844, height: 390 },
 ]) {
   test(`projection layout ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     await page.setViewportSize(viewport);

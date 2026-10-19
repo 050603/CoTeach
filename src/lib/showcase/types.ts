@@ -2,6 +2,7 @@ import type {
   FinalArtifactSummary,
   ShowcaseDisplayMode,
   ShowcasePresentationSnapshot,
+  ShowcaseViewState,
 } from "@/lib/session/types";
 
 export type ShowcaseQueueItemStatus =
@@ -63,8 +64,9 @@ export type ShowcaseData = {
   presentingStudentName?: string;
   students: ShowcaseStudentSummary[];
   ownArtifacts: FinalArtifactSummary[];
-  /** Active teacher-side projection. Student responses intentionally omit it. */
+  /** Current classroom projection, with private teacher fields removed for students. */
   activePresentation?: ShowcasePresentationSnapshot | null;
+  projectionVersion?: number;
   /** The current student's own history, or all teacher-visible presentation records. */
   presentations: ShowcasePresentationSnapshot[];
   queue: ShowcaseQueueItem[];
@@ -98,7 +100,10 @@ export type ShowcaseAction =
       artifactKind: "document" | "pdf";
       artifactVersionId: string;
       displayMode: ShowcaseDisplayMode;
+      clientId?: string;
+      takeover?: boolean;
     }
+  | { action: "take-control"; presentationId: string; clientId: string }
   | {
       action: "end";
       presentationId: string;
@@ -110,6 +115,7 @@ export type ShowcaseAction =
     };
 
 export type ShowcaseEventPayload = {
+  projectionVersion?: number;
   scope?: "course" | "student";
   studentId?: string;
   snapshot?: ShowcasePresentationSnapshot;
@@ -118,4 +124,13 @@ export type ShowcaseEventPayload = {
   presentingStudentName?: string;
   queue?: ShowcaseQueueItem[];
   minutesPerStudent?: number;
+};
+
+export type ShowcaseViewportUpdate = {
+  presentationId: string;
+  clientId: string;
+  controlEpoch: number;
+  sequence: number;
+  displayMode?: ShowcaseDisplayMode;
+  viewState: Omit<ShowcaseViewState, "updatedAt" | "revision">;
 };

@@ -26,45 +26,11 @@ import type {
 import { ownsProjection } from "@/lib/realtime/projection-controller";
 import { useSession } from "@/lib/session/store";
 import { cn } from "@/lib/utils";
-
-type Recommendation = {
-  id: string;
-  name: string;
-  unmetRate: number;
-  scoreLossRate: number;
-  responseCoverage: number;
-  incorrectStudents: number;
-  answeredStudents: number;
-  explanation: string;
-  teachingStrategy: string;
-  misconceptionGroups: Array<{ code: string; label: string; studentCount: number; examples: string[] }>;
-  issues: ClassCommonIssue[];
-  pages: Array<{ outline: OpenMaicSceneOutlineSnapshot; pageNumber: number }>;
-};
-
-function teachingOutlines(course: Course): OpenMaicSceneOutlineSnapshot[] {
-  return (course.content._openmaicSceneOutlines ?? [])
-    .filter((outline) =>
-      outline.stageKey === "ai-learning"
-      && outline.audience !== "teacher"
-      && outline.type !== "quiz",
-    )
-    .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-}
+import { findTeachingScene, knowledgeRecommendations, knowledgeProjection, knowledgeProjectionPlayback, teachingOutlines } from "@/lib/classroom/knowledge-review";
 
 function recommendationTone(unmetRate: number): string {
   if (unmetRate >= 50) return "border-rose-200 bg-rose-50/55";
   return "border-amber-200 bg-amber-50/55";
-}
-
-function strategyFor(code?: string): string {
-  if (code === "concept") return "重新界定概念，用正反例对比后安排一道快速检查题。";
-  if (code === "interpretation") return "标出题目条件和关键词，示范如何把题意转换为判断依据。";
-  if (code === "calculation") return "定位共同出错步骤，示范校验方法后让学生独立复核。";
-  if (code === "evidence") return "先给出结论，再补充能够支撑结论的证据或理由。";
-  if (code === "method") return "拆解关键步骤，完整示范一题后安排同结构迁移练习。";
-  if (code === "unanswered") return "先确认题意与作答要求，再用口头提问帮助学生启动作答。";
-  return "澄清核心判断依据，用原页面例子重新验证后进行快速检查。";
 }
 
 export function ClassInterventionPanel({
@@ -81,37 +47,7 @@ export function ClassInterventionPanel({
     [course, progress],
   );
   const outlines = useMemo(() => teachingOutlines(course), [course]);
-  const recommendations = useMemo<Recommendation[]>(() => rows
-    .filter((row) => row.status === "confirmed")
-    .slice(0, 4)
-    .map((row) => {
-      const point = course.content.knowledgePoints.find((item) => item.id === row.knowledgePointId);
-      const pages = outlines.flatMap((outline, index) =>
-        outline.knowledgePointIds?.includes(row.knowledgePointId)
-          ? [{ outline, pageNumber: index + 1 }]
-          : [],
-      );
-      const issues = commonIssues.filter((issue) =>
-        issue.content?.knowledgePointIds?.includes(row.knowledgePointId),
-      );
-      const pageGuidance = pages[0]?.outline.teachingObjective
-        || pages[0]?.outline.description
-        || pages[0]?.outline.keyPoints?.join("、");
-      return {
-        id: row.knowledgePointId,
-        name: row.name,
-        unmetRate: row.unmetRate,
-        scoreLossRate: row.scoreLossRate,
-        responseCoverage: row.responseCoverage,
-        incorrectStudents: row.incorrectStudents,
-        answeredStudents: row.answeredStudents,
-        explanation: point?.description || pageGuidance || `重新梳理“${row.name}”的判断依据与应用步骤。`,
-        teachingStrategy: strategyFor(row.misconceptionGroups[0]?.code),
-        misconceptionGroups: row.misconceptionGroups,
-        issues,
-        pages,
-      };
-    }), [commonIssues, course.content.knowledgePoints, outlines, rows]);
+  const recommendations = useMemo(() => knowledgeRecommendations(course, commonIssues).slice(0, 4), [course, commonIssues]);
   const observingRows = rows.filter((row) => row.status === "observing").slice(0, 4);
   const mappedIssueIds = new Set(recommendations.flatMap((item) => item.issues.map((issue) => issue.id)));
   const otherIssues = commonIssues.filter((issue) => !mappedIssueIds.has(issue.id));
@@ -146,9 +82,7 @@ export function ClassInterventionPanel({
     setSelectionSource(source);
     setSelectedOutlineId(outline.id);
     if (selectedOutlineId !== outline.id) setSelectedScene(undefined);
-    const cached = sceneCache?.find((scene) =>
-      scene.outlineId === outline.id || scene.title === outline.title,
-    );
+    const cached = sceneCache && findTeachingScene(sceneCache, outline);
     if (cached) {
       setLoadingOutlineId("");
       setSelectedScene(cached);
@@ -166,7 +100,7 @@ export function ClassInterventionPanel({
       if (controller.signal.aborted || sceneRequestRef.current !== controller) return undefined;
       const scenes = payload.classroom?.scenes ?? [];
       setSceneCache(scenes);
-      const scene = scenes.find((item) => item.outlineId === outline.id || item.title === outline.title);
+      const scene = findTeachingScene(scenes, outline);
       if (!scene) throw new Error("未找到该知识点对应的课堂页面");
       setSelectedScene(scene);
       return scene;
@@ -179,23 +113,6 @@ export function ClassInterventionPanel({
     }
   }
 
-  function projectionFor(scene: Scene): TeacherResourceProjection {
-    return {
-      classroomId: course.aiLearningClassroomId!,
-      sceneId: scene.id,
-      stageKey: "ai-learning",
-      title: `全班补讲 · ${scene.title}`,
-      sceneType: scene.type,
-      startedAt: new Date().toISOString(),
-      mode: projectionMode,
-      version: (projection?.version ?? 0) + 1,
-      updatedAt: new Date().toISOString(),
-      engineMode: "idle",
-      playback: { sceneIndex: 0, actionIndex: 0, consumedDiscussions: [], sceneId: scene.id },
-      interactionState: null,
-    };
-  }
-
   async function projectOutline(
     outline: OpenMaicSceneOutlineSnapshot,
     source: "teacher" | "recommendation" = "teacher",
@@ -203,7 +120,7 @@ export function ClassInterventionPanel({
     if (course.status !== "teaching") return;
     const scene = await resolveScene(outline, source);
     if (!scene) return;
-    setUiState(course.id, { teacherResourceProjection: projectionFor(scene) }, ...(needsTakeover ? [{ takeover: true }] : []));
+    setUiState(course.id, { teacherResourceProjection: knowledgeProjection(course.aiLearningClassroomId!, scene, projectionMode, projection) }, ...(needsTakeover ? [{ takeover: true }] : []));
     addActivity(course.id, "投屏全班补讲页面", scene.title);
     toast.success("已投屏给全班");
   }
@@ -214,7 +131,7 @@ export function ClassInterventionPanel({
     });
   }
 
-  function selectRecommendation(item: Recommendation) {
+  function selectRecommendation(item: ReturnType<typeof knowledgeRecommendations>[number]) {
     setSelectedRecommendationId(item.id);
     const firstPage = item.pages[0]?.outline;
     if (firstPage) void resolveScene(firstPage, "recommendation");
@@ -252,13 +169,7 @@ export function ClassInterventionPanel({
   function syncProjection(state: Omit<PlaybackSyncState, "version">) {
     if (!controlsProjection || !selectedScene || !projection || projection.sceneId !== selectedScene.id) return;
     setUiState(course.id, {
-      teacherResourceProjection: {
-        ...projection,
-        version: (projection.version ?? 0) + 1,
-        updatedAt: new Date().toISOString(),
-        engineMode: state.engineMode,
-        playback: state.snapshot,
-      },
+      teacherResourceProjection: knowledgeProjectionPlayback(projection, state),
     });
   }
 

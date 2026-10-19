@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Course } from "@/lib/session/types";
 
 const mocks = vi.hoisted(() => ({
@@ -19,7 +19,7 @@ vi.mock("@/lib/textbook/service", () => ({
   searchLibraryTextbookEvidence: mocks.searchLibraryTextbookEvidence,
 }));
 
-import { resolveProjectSupportContext } from "./project-support-server";
+import { listProjectMemories, PROJECT_MEMORY_READ_TIMEOUT_MS, PROJECT_RETRIEVAL_TIMEOUT_MS, resolveProjectSupportContext } from "./project-support-server";
 
 function course(bound = true): Course {
   return {
@@ -50,6 +50,7 @@ const input = (bound = true) => ({
 });
 
 describe("resolveProjectSupportContext", () => {
+  afterEach(() => { vi.useRealTimers(); });
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.memoryFindMany.mockResolvedValue([]);
@@ -93,7 +94,7 @@ describe("resolveProjectSupportContext", () => {
     const result = await resolveProjectSupportContext(input());
     expect(mocks.searchLibraryTextbookEvidence).toHaveBeenCalled();
     expect(result.sources).toEqual([]);
-    expect(result.retrievalStatus).toBe("not-needed");
+    expect(result.retrievalStatus).toBe("unavailable");
     expect(result.promptContext).toContain("正常运用模型知识");
     expect(result.promptContext).not.toContain("联网搜索服务尚未配置");
   });
@@ -130,5 +131,70 @@ describe("resolveProjectSupportContext", () => {
     expect(result.promptContext).toContain("周二突然增加");
     expect(result.promptContext).toContain("解释可能原因及如何验证");
     expect(result.promptContext).not.toContain("第 1 层");
+  });
+
+  it("continues without optional memories when their read never settles", async () => {
+    vi.useFakeTimers();
+    mocks.memoryFindMany.mockImplementation(() => new Promise(() => {}));
+    const result = resolveProjectSupportContext({ ...input(), allowRetrieval: false });
+    await vi.advanceTimersByTimeAsync(PROJECT_MEMORY_READ_TIMEOUT_MS);
+    expect((await result).promptContext).toContain("尚无项目记忆");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("bounds stalled evidence retrieval and does not continue from a late response", async () => {
+    vi.useFakeTimers();
+    let finish!: (value: { hits: ReturnType<typeof hit>[] }) => void;
+    mocks.searchTextbookEvidence.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    const result = resolveProjectSupportContext(input());
+    await vi.advanceTimersByTimeAsync(PROJECT_RETRIEVAL_TIMEOUT_MS);
+    expect(await result).toMatchObject({ sources: [], retrievalStatus: "unavailable" });
+    finish({ hits: [hit("late")] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.retrievalFindMany).not.toHaveBeenCalled();
+    expect(mocks.searchLibraryTextbookEvidence).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("preserves real course sources when optional library retrieval times out", async () => {
+    vi.useFakeTimers();
+    mocks.searchTextbookEvidence.mockResolvedValue({ hits: [hit("item-1", null)] });
+    mocks.searchLibraryTextbookEvidence.mockImplementation(() => new Promise(() => {}));
+    const result = resolveProjectSupportContext(input());
+    await vi.advanceTimersByTimeAsync(PROJECT_RETRIEVAL_TIMEOUT_MS);
+    expect(await result).toMatchObject({ sources: [expect.objectContaining({ id: "textbook:item-1" })], retrievalStatus: "textbook-supported" });
+  });
+
+  it("propagates cancellation promptly while an optional memory read hangs", async () => {
+    vi.useFakeTimers();
+    mocks.memoryFindMany.mockImplementation(() => new Promise(() => {}));
+    const controller = new AbortController();
+    const result = resolveProjectSupportContext({ ...input(), signal: controller.signal });
+    const rejected = expect(result).rejects.toThrow("task cancelled");
+    controller.abort(new Error("task cancelled"));
+    await rejected;
+    expect(mocks.searchTextbookEvidence).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("propagates cancellation during textbook retrieval without library fallback", async () => {
+    vi.useFakeTimers();
+    mocks.searchTextbookEvidence.mockImplementation(() => new Promise(() => {}));
+    const controller = new AbortController();
+    const result = resolveProjectSupportContext({ ...input(), signal: controller.signal });
+    const rejected = expect(result).rejects.toThrow("task cancelled");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.searchTextbookEvidence).toHaveBeenCalled();
+    controller.abort(new Error("task cancelled"));
+    await rejected;
+    expect(mocks.searchLibraryTextbookEvidence).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("does not begin optional reads for an already cancelled task", async () => {
+    const controller = new AbortController();
+    controller.abort(new Error("already cancelled"));
+    await expect(listProjectMemories("participation-1", { signal: controller.signal })).rejects.toThrow("already cancelled");
+    expect(mocks.memoryFindMany).not.toHaveBeenCalled();
   });
 });

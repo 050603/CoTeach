@@ -24,9 +24,9 @@ const SYSTEM_STAGES: readonly Stage[] = [
   },
   {
     key: "showcase",
-    label: "成果汇报与评价",
+    label: "成果汇报",
     view: "showcase-reporting",
-    description: "查看最终成果、申请汇报并跟随课堂同步展示",
+    description: "查看最终成果，由教师选择汇报学生并跟随全班同步展示",
   },
   {
     key: "reflection",

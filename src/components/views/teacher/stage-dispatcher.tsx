@@ -28,6 +28,7 @@ export function TeacherStageView({
   immersive = false,
   projectTimerControls,
   showStudentWork = false,
+  onNextStage,
 }: {
   active?: boolean;
   presentation?: TeacherPresentationMode;
@@ -39,6 +40,7 @@ export function TeacherStageView({
   showcaseController?: ShowcasePresentationController;
   projectTimerControls?: ProjectTimerControls;
   showStudentWork?: boolean;
+  onNextStage?: () => void;
 }) {
   const currentStage = course.stages[course.currentStageIndex];
   const normalizedView = view === "simple-resource"
@@ -74,7 +76,7 @@ export function TeacherStageView({
     case "ai-collaboration":
       return <AiCollaborationTeacherMonitor course={course} presentation={presentation} showStudentWork={showStudentWork} focus={focus?.stageKey === "make" ? focus : undefined} projectTimerControls={projectTimerControls} />;
     case "showcase-reporting":
-      return <NewShowcaseTeacherView immersive={immersive} course={course} presentation={presentation} focus={focus?.stageKey === "showcase" ? focus : undefined} controller={showcaseController} />;
+      return <NewShowcaseTeacherView immersive={immersive} course={course} presentation={presentation} focus={focus?.stageKey === "showcase" ? focus : undefined} controller={showcaseController} onNextStage={onNextStage} />;
     case "experiment-posttest":
       return <NewExperimentPosttestTeacherView course={course} presentation={presentation} focus={focus?.stageKey === "reflection" ? focus : undefined} />;
     default:

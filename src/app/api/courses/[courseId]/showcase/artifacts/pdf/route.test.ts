@@ -11,6 +11,7 @@ vi.mock('@/lib/auth/request-guards', () => ({ requireSameOrigin: () => null, aut
 vi.mock('@/lib/auth/distributed-rate-limit', () => ({ checkDistributedRateLimit: mocks.limit }));
 vi.mock('@/lib/db/client', () => ({ isDatabaseConfigured: () => true, prisma: { fileAsset: { findUnique: mocks.file } } }));
 vi.mock('@/lib/realtime/event-bus', () => ({ publishCourseEvent: mocks.publish }));
+vi.mock('@/lib/showcase/recommendation-service', () => ({ enqueueShowcaseRecommendationForStudent: vi.fn() }));
 vi.mock('@/lib/showcase/artifact-upload', async importOriginal => ({
   ...(await importOriginal<typeof import('@/lib/showcase/artifact-upload')>()), readArtifactUploadReceipt: mocks.read, persistArtifactUpload: mocks.save, canReadArtifactCourse: mocks.allowed,
 }));

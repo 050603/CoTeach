@@ -271,7 +271,12 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1366, height: 768
     await page.getByRole('button', { name: '授课展示', exact: true }).click();
     await expect(preview).toBeVisible();
     await retainedMainLesson(preview);
-    await page.getByRole('button', { name: '课程目录', exact: true }).filter({ visible: true }).first().click();
+    const footer = page.getByRole('contentinfo', { name: '全屏课堂操作栏' });
+    for (const name of ['AI 公开讨论', '教学建议', '课程目录', '收起课程目录']) {
+      await expect(footer.getByRole('button', { name, exact: true })).toHaveCount(0);
+    }
+    await expect(page.getByRole('button', { name: /^(收起)?课程目录$/ })).toHaveCount(0);
+    await preview.getByRole('button', { name: '展开页面目录', exact: true }).click();
     await expect(preview.getByTestId('scene-list')).toBeVisible();
     await retainedMainLesson(preview);
 
@@ -283,7 +288,12 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1366, height: 768
     await page.getByRole('button', { name: '授课展示', exact: true }).click();
     await expect(preview).toBeVisible();
     await retainedMainLesson(preview);
-    await page.getByRole('button', { name: 'AI 公开讨论', exact: true }).click();
+    await page.getByRole('button', { name: '工具', exact: true }).click();
+    const tools = page.getByRole('dialog', { name: '课堂工具', exact: true });
+    await expect(tools.getByRole('button', { name: '教学建议', exact: true })).toBeVisible();
+    await page.screenshot({ path: info.outputPath('knowledge-teaching-tools.png') });
+    await tools.getByRole('button', { name: 'AI 公开讨论', exact: true }).click();
+    await expect(tools).toHaveCount(0);
     await expect(page.getByRole('region', { name: 'AI 公开讨论工作台', exact: true })).toBeVisible();
     await expect(preview).toBeHidden();
     await pressSpaceOutsidePlayer(page);

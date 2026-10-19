@@ -14,7 +14,7 @@ vi.mock("@/components/openmaic-bridge/student-stage-host", async () => {
     StudentStageHost: (props: Record<string, unknown>) => {
       hostPropsSpy(props);
       React.useEffect(() => () => hostUnmountSpy(), []);
-      return <div data-testid="student-stage-host">课程播放器</div>;
+      return <div data-testid="student-stage-host">课程播放器<button type="button" onClick={() => (props.onSidebarCollapsedChange as (collapsed: boolean) => void)(!props.sidebarCollapsed)}>{props.sidebarCollapsed ? "展开页面目录" : "收起页面目录"}</button></div>;
     },
   };
 });
@@ -49,15 +49,17 @@ describe("AiLearningTeacherPreview", () => {
     expect(hostPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ active: true }));
   });
 
-  it("controls the same teacher preview from the fullscreen footer", () => {
+  it("uses the player's own directory controls without duplicate header or footer actions", () => {
     const target = render(<div />).container.firstElementChild as HTMLElement;
     render(<TeacherPresentationActionsProvider target={target}>
       <AiLearningTeacherPreview course={course} presentation="teaching" />
     </TeacherPresentationActionsProvider>);
     const player = screen.getByTestId("student-stage-host");
-    fireEvent.click(within(target).getByRole("button", { name: "课程目录" }));
+    expect(within(target).queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("button", { name: /课程目录/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "展开页面目录" }));
     expect(hostPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ mode: "teacher-preview", sidebarCollapsed: false }));
-    fireEvent.click(within(target).getByRole("button", { name: "收起课程目录" }));
+    fireEvent.click(screen.getByRole("button", { name: "收起页面目录" }));
     expect(hostPropsSpy).toHaveBeenLastCalledWith(expect.objectContaining({ mode: "teacher-preview", sidebarCollapsed: true }));
     expect(screen.getByTestId("student-stage-host")).toBe(player);
   });

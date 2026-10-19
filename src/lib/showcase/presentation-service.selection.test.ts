@@ -14,7 +14,7 @@ vi.mock("./state", () => ({ rowToSnapshot: (row: unknown) => row, loadShowcaseSt
 vi.mock("@/lib/platform/access", () => ({ canAccessLegacyCourse: mocks.canAccess }));
 vi.mock("@/lib/realtime/event-bus", () => ({ publishCourseEvent: vi.fn(async () => undefined) }));
 
-import { executeShowcaseAction, getShowcaseData } from "./presentation-service";
+import { executeShowcaseAction, getShowcaseData, updateShowcaseViewport } from "./presentation-service";
 const teacher = { sub: "teacher", role: "teacher" } as AuthClaims;
 const student = { sub: "s2", role: "student" } as AuthClaims;
 const action = { action: "save-queue" as const, selectionMode: "teacher-selected" as const, selectedStudentIds: ["s1"], orderedStudentIds: ["s1"], minutesPerStudent: 2, presentationSec: 80, discussionSec: 30, transitionSec: 10 };
@@ -115,16 +115,38 @@ describe("selected showcase lifecycle", () => {
   it("starts with an empty shortlist, keeps the complete roster and persists selected seconds", async () => {
     expect((await getShowcaseData("course", teacher)).queue).toEqual([]);
     const result = await executeShowcaseAction("course", action, teacher);
-    expect(result).toMatchObject({ students: [{ studentId: "s1" }, { studentId: "s2" }], queue: [{ studentId: "s1" }], budget: { plannedRemainingSec: 120, stageRemainingSec: 180, overrunSec: 0 } });
+    expect(result).toMatchObject({ students: [{ studentId: "s1" }, { studentId: "s2" }], queue: [{ studentId: "s1" }], budget: { plannedRemainingSec: 90, stageRemainingSec: 180, overrunSec: 0 } });
     expect((await getShowcaseData("course", teacher)).queue.map((item) => item.studentId)).toEqual(["s1"]);
   });
   it("uses the confirmed resource-package presenter count and timings before the teacher saves a queue", async () => {
     mocks.course.content = { stagePlan: { schemaVersion: 2, stages: [{ key: "showcase", durationMin: 10, requirements: "每位学生汇报90秒，点评30秒，衔接5秒", teacherActions: "选取5名学生现场汇报", aiActions: "", outputs: "" }] } };
     const result = await getShowcaseData("course", teacher);
-    expect(result.queueConfig).toMatchObject({ presenterCount: 5, presentationSec: 90, discussionSec: 30, transitionSec: 5, minutesPerStudent: 125 / 60 });
+    expect(result.queueConfig).toMatchObject({ presenterCount: 5, presentationSec: 90, discussionSec: 30, transitionSec: 5, minutesPerStudent: 95 / 60 });
   });
-  it("rejects a shortlist exceeding the stage budget and rejects foreign students", async () => {
-    await expect(executeShowcaseAction("course", { ...action, selectedStudentIds: ["s1", "s2"] }, teacher)).rejects.toMatchObject({ code: "SHOWCASE_BUDGET_EXCEEDED" });
+  it("updates the prepared presenter when the teacher places another ready student next", async () => {
+    mocks.course.presentingStudentId = "s1";
+    mocks.course.presentingGroupId = "g1";
+    mocks.course.uiState = { showcaseReporting: { schemaVersion: 2, selectionMode: "teacher-selected", selectedStudentIds: ["s1", "s2"], orderedStudentIds: ["s1", "s2"] } };
+    mocks.store.listFiles.mockResolvedValue(["s1", "s2"].map((studentId) => ({ id: `pdf-${studentId}`, studentId, courseId: "course", kind: "pdf", status: "submitted", stageKey: "make", title: studentId, sequence: 1, createdAt: new Date(1000), submittedAt: new Date(1000) })));
+    const result = await executeShowcaseAction("course", { ...action, selectedStudentIds: ["s1", "s2"], orderedStudentIds: ["s2", "s1"] }, teacher);
+    expect(result).toMatchObject({ presentingStudentId: "s2", presentingGroupId: "g2", currentQueueItem: { studentId: "s2", status: "called" } });
+    expect(await getShowcaseData("course", student)).toMatchObject({ presentingStudentId: "s2", presentingStudentName: "乙", activePresentation: null });
+    expect(mocks.store.updateCourse).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ presentingStudentId: "s2", presentingGroupId: "g2", uiState: expect.objectContaining({ showcaseReporting: expect.objectContaining({ orderedStudentIds: ["s2", "s1"] }) }) }) }));
+  });
+  it("clears a removed prepared presenter without a replacement and does not call a student from an idle queue", async () => {
+    mocks.course.presentingStudentId = "s1";
+    mocks.course.presentingGroupId = "g1";
+    mocks.course.uiState = { showcaseReporting: { schemaVersion: 2, selectionMode: "teacher-selected", selectedStudentIds: ["s1"], orderedStudentIds: ["s1"] } };
+    expect(await executeShowcaseAction("course", { ...action, selectedStudentIds: [], orderedStudentIds: [] }, teacher)).toMatchObject({ queue: [], currentQueueItem: null });
+    expect(mocks.course).toMatchObject({ presentingStudentId: null, presentingGroupId: null });
+    mocks.store.listFiles.mockResolvedValue([{ id: "pdf-s2", studentId: "s2", courseId: "course", kind: "pdf", status: "submitted", stageKey: "make", title: "乙的作品", sequence: 1, createdAt: new Date(1000), submittedAt: new Date(1000) }]);
+    await executeShowcaseAction("course", { ...action, selectedStudentIds: ["s2"], orderedStudentIds: ["s2"] }, teacher);
+    expect(mocks.course).toMatchObject({ presentingStudentId: null, presentingGroupId: null });
+  });
+  it("allows a shortlist exceeding the stage budget with an honest warning and rejects foreign students", async () => {
+    const saved = await executeShowcaseAction("course", { ...action, selectedStudentIds: ["s1", "s2"], presentationSec: 100 }, teacher);
+    expect(saved).toMatchObject({ budget: { plannedRemainingSec: 220, stageRemainingSec: 180, overrunSec: 40 } });
+    mocks.store.updateCourse.mockClear();
     await expect(executeShowcaseAction("course", { ...action, selectedStudentIds: ["foreign"] }, teacher)).rejects.toMatchObject({ code: "INVALID_QUEUE" });
     expect(mocks.store.updateCourse).not.toHaveBeenCalled();
   });
@@ -134,9 +156,9 @@ describe("selected showcase lifecycle", () => {
     const clock = { schemaVersion: 1, status: "running", sessionStartedAt: "2026-09-12T10:00:00Z", lastResumedAt: "2026-09-12T10:00:00Z", activeStageKey: "showcase", updatedAt: "2026-09-12T10:00:00Z", stages: [{ stageKey: "showcase", label: "汇报", basePlannedSec: 180, adjustmentSec: 0, elapsedSec: 10, status: "active" }] };
     mocks.course.uiState = { classroomTiming: clock };
     expect((await getShowcaseData("course", teacher)).budget?.stageRemainingSec).toBe(110);
-    await expect(executeShowcaseAction("course", action, teacher)).rejects.toMatchObject({ code: "SHOWCASE_BUDGET_EXCEEDED" });
+    expect(await executeShowcaseAction("course", { ...action, presentationSec: 120 }, teacher)).toMatchObject({ budget: { overrunSec: 20 } });
     const saved = await executeShowcaseAction("course", { ...action, presentationSec: 70 }, teacher);
-    expect("budget" in saved && saved.budget).toMatchObject({ stageRemainingSec: 110, plannedRemainingSec: 110 });
+    expect("budget" in saved && saved.budget).toMatchObject({ stageRemainingSec: 110, plannedRemainingSec: 80 });
     expect((mocks.course.uiState as Record<string, unknown>).classroomTiming).toEqual(clock);
   });
   it("rejects assigning or starting projection for an unselected student and blocks student-side starts", async () => {
@@ -145,8 +167,6 @@ describe("selected showcase lifecycle", () => {
     await expect(executeShowcaseAction("course", { action: "start", studentId: "s2", artifactKind: "pdf", artifactVersionId: "artifact", displayMode: "slides" }, student)).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
   it("creates an active projection directly from the teacher-selected student's material", async () => {
-    mocks.course.presentingStudentId = "s2";
-    mocks.course.presentingGroupId = "g2";
     mocks.course.uiState = { showcaseReporting: { schemaVersion: 2, selectionMode: "teacher-selected", selectedStudentIds: ["s2"], orderedStudentIds: ["s2"] } };
     mocks.store.findFile.mockResolvedValue({ id: "artifact", title: "乙的汇报.pdf" });
     const result = await executeShowcaseAction("course", { action: "start", studentId: "s2", artifactKind: "pdf", artifactVersionId: "artifact", displayMode: "slides" }, teacher);
@@ -159,6 +179,51 @@ describe("selected showcase lifecycle", () => {
       status: "active",
       reviewedBy: "teacher",
     }) });
+    expect(mocks.course).toMatchObject({ presentingStudentId: "s2", presentingGroupId: "g2" });
+  });
+  it("shares only the active public projection with classmates while keeping their own history separate", async () => {
+    mocks.rows = [{ id: "active", studentId: "s1", artifactTitle: "Public work", status: "active", updatedAt: "2026-10-01", reviewedBy: "private-teacher", evaluationNote: "private-note", evaluatedBy: "private-evaluator", projectionVersion: 9 }];
+    const result = await getShowcaseData("course", student);
+    expect(result.activePresentation).toMatchObject({ id: "active", artifactTitle: "Public work", projectionVersion: 9 });
+    expect(result.presentations).toEqual([]);
+    expect(JSON.stringify(result)).not.toContain("private-");
+  });
+  it("ends immediately, prepares the next selected presenter atomically and remains idempotent", async () => {
+    mocks.course.presentingStudentId = "s1";
+    mocks.course.presentingGroupId = "g1";
+    mocks.course.uiState = { showcaseReporting: { schemaVersion: 2, selectionMode: "teacher-selected", selectedStudentIds: ["s1", "s2"], orderedStudentIds: ["s1", "s2"] }, projectionVersion: 4 };
+    mocks.rows = [{ id: "p1", studentId: "s1", status: "active", updatedAt: "2026-10-01", revision: 1 }];
+    mocks.store.findPresentation.mockImplementation(async ({ where }) => mocks.rows.find((row) => row.id === where.id && (!where.status || row.status === where.status)) ?? null);
+    mocks.store.updatePresentation.mockImplementation(async ({ where, data }) => {
+      const row = mocks.rows.find((item) => item.id === where.id)!;
+      Object.assign(row, data, { revision: Number(row.revision) + 1 });
+      return row;
+    });
+    mocks.store.listFiles.mockResolvedValue(["s1", "s2"].map((studentId) => ({ id: `pdf-${studentId}`, studentId, courseId: "course", kind: "pdf", status: "submitted", stageKey: "make", title: studentId, sequence: 1, createdAt: new Date(1000), submittedAt: new Date(1000) })));
+    expect(await executeShowcaseAction("course", { action: "end", presentationId: "p1" }, teacher)).toMatchObject({ status: "ended", projectionVersion: 5 });
+    expect(mocks.course).toMatchObject({ presentingStudentId: "s2", presentingGroupId: "g2", uiState: { projectionVersion: 5, projectionController: null } });
+    expect(mocks.rows[0].status).toBe("ended");
+    await executeShowcaseAction("course", { action: "end", presentationId: "p1" }, teacher);
+    expect(mocks.store.updatePresentation).toHaveBeenCalledOnce();
+    expect((await getShowcaseData("course", teacher)).activePresentation).toBeNull();
+  });
+  it("rejects stale controller epochs, ignores old sequence numbers and persists the final reading position", async () => {
+    mocks.course.uiState = { projectionVersion: 8, projectionController: { teacherId: "teacher", clientId: "tab" } };
+    mocks.rows = [{ id: "p", studentId: "s1", status: "active", artifactKind: "pdf", updatedAt: "2026-10-01", revision: 1, controllerClientId: "tab", controlEpoch: 2, clientSequence: 3, projectionVersion: 8 }];
+    mocks.store.findPresentation.mockImplementation(async ({ where }) => mocks.rows.find((row) => row.id === where.id && row.status === where.status) ?? null);
+    mocks.store.updatePresentation.mockImplementation(async ({ data }) => {
+      Object.assign(mocks.rows[0], data, { revision: Number(mocks.rows[0].revision) + 1 });
+      return mocks.rows[0];
+    });
+    const update = { presentationId: "p", clientId: "tab", controlEpoch: 2, sequence: 4, viewState: { page: 7, pageOffset: 0.4 } };
+    expect(await updateShowcaseViewport("course", update, teacher)).toMatchObject({ revision: 2, viewState: { page: 7, pageOffset: 0.4 } });
+    await updateShowcaseViewport("course", { ...update, sequence: 3, viewState: { page: 1 } }, teacher);
+    expect(mocks.store.updatePresentation).toHaveBeenCalledOnce();
+    await executeShowcaseAction("course", { action: "take-control", presentationId: "p", clientId: "new-tab" }, teacher);
+    expect(mocks.rows[0]).toMatchObject({ controllerClientId: "new-tab", controlEpoch: 3, projectionVersion: 9 });
+    await expect(updateShowcaseViewport("course", { ...update, sequence: 5 }, teacher)).rejects.toMatchObject({ code: "PROJECTION_CONTROL_CONFLICT" });
+    mocks.rows[0].status = "ended";
+    await expect(updateShowcaseViewport("course", update, teacher)).rejects.toMatchObject({ code: "PRESENTATION_NOT_ACTIVE" });
   });
   it("keeps old v1 classrooms on their original roster queue and preserves started history", async () => {
     mocks.course.content = { stagePlan: { schemaVersion: 1, stages: [] } };

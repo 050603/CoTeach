@@ -11,6 +11,7 @@ import { getCourse, updateCourse } from "@/lib/session/server-store";
 import { jsonError } from "@/lib/platform/http";
 import { TEMPLATE_COVER_MEDIA_PREFIX } from "@/lib/platform/classroom-cover";
 import { authorizeTemplateRequest } from "@/lib/platform/template-access";
+import type { CourseCoverStreamEvent } from "@/lib/course-cover";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -55,6 +56,63 @@ async function persistCover(courseId: string, ownerId: string, coverImageUrl: st
   return coverImageUrl;
 }
 
+function streamCoverGeneration(request: Request, generate: (signal: AbortSignal) => Promise<string>) {
+  const abortController = new AbortController();
+  const signal = AbortSignal.any([request.signal, abortController.signal]);
+  const encoder = new TextEncoder();
+  let cancel = () => {};
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      let closed = false;
+      const emit = (event: CourseCoverStreamEvent) => {
+        if (!closed) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
+      };
+      // Planning and drawing can each be silent longer than the gateway's 60s
+      // idle timeout. Flush immediately, then keep the response active throughout.
+      const heartbeat = setInterval(() => emit({ type: "pending" }), 15_000);
+      const finish = () => {
+        clearInterval(heartbeat);
+        signal.removeEventListener("abort", finish);
+        if (!closed) {
+          closed = true;
+          controller.close();
+        }
+      };
+      cancel = () => {
+        closed = true;
+        abortController.abort();
+        finish();
+      };
+      signal.addEventListener("abort", finish, { once: true });
+      if (signal.aborted) { finish(); return; }
+      emit({ type: "pending" });
+      void (async () => {
+        try {
+          const coverImageUrl = await generate(signal);
+          emit({ type: "complete", coverImageUrl });
+        } catch (error) {
+          if (!signal.aborted) {
+            const response = coverError(request, error);
+            const { code, message } = await response.json();
+            emit({ type: "error", code, message, status: response.status });
+          }
+        } finally {
+          finish();
+        }
+      })();
+    },
+    cancel() { cancel(); },
+  });
+  return new Response(stream, {
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "private, no-store, no-transform",
+      "X-Accel-Buffering": "no",
+      Vary: "Accept",
+    },
+  });
+}
+
 export async function POST(request: Request, context: CoverContext) {
   const { courseId } = await context.params;
   const ownerId = await authorizeTemplateRequest(request, courseId);
@@ -62,14 +120,21 @@ export async function POST(request: Request, context: CoverContext) {
   try {
     const course = await getCourse(courseId);
     if (!course) return jsonError(request, "NOT_FOUND", "课堂不存在", 404);
-    const coverImageUrl = await generateCourseCoverImageOnServer(
-      course,
-      `${TEMPLATE_COVER_MEDIA_PREFIX}${courseId}`,
-      request.signal,
-      `classroom-cover-v${course.version ?? 0}-${randomUUID()}`,
-    );
+    const generate = async (signal: AbortSignal) => {
+      const coverImageUrl = await generateCourseCoverImageOnServer(
+        course,
+        `${TEMPLATE_COVER_MEDIA_PREFIX}${courseId}`,
+        signal,
+        `classroom-cover-v${course.version ?? 0}-${randomUUID()}`,
+      );
+      signal.throwIfAborted();
+      return persistCover(courseId, ownerId, coverImageUrl);
+    };
+    if (request.headers.get("accept")?.includes("application/x-ndjson")) {
+      return streamCoverGeneration(request, generate);
+    }
     return Response.json(
-      { coverImageUrl: await persistCover(courseId, ownerId, coverImageUrl) },
+      { coverImageUrl: await generate(request.signal) },
       { headers: { "Cache-Control": "private, no-store" } },
     );
   } catch (error) {

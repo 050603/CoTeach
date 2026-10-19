@@ -4,7 +4,8 @@ import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 const mocks = vi.hoisted(() => ({ file: vi.fn(), resource: vi.fn(), update: vi.fn(), remove: vi.fn(), count: vi.fn(),
-  access: vi.fn(), downloadScope: vi.fn(), templateAccess: vi.fn(), query: vi.fn(), claims: { sub: 'teacher-1', role: 'teacher' }, event: vi.fn(), resourceUpdate: vi.fn() }));
+  access: vi.fn(), projectionAccess: vi.fn(), downloadScope: vi.fn(), templateAccess: vi.fn(), query: vi.fn(), claims: { sub: 'teacher-1', role: 'teacher' }, event: vi.fn(), resourceUpdate: vi.fn() }));
+vi.mock('@/lib/showcase/artifact-access', () => ({ canReadActiveShowcaseAsset: mocks.projectionAccess }));
 vi.mock('@/lib/auth/request-guards', () => ({ authenticateRequest: async () => ({ claims: mocks.claims }), requireSameOrigin: () => null }));
 vi.mock('@/lib/platform/access', () => ({ canAccessLegacyCourse: mocks.access }));
 vi.mock('@/lib/db/client', () => {
@@ -45,12 +46,12 @@ describe('V2 FileAsset routes', () => {
     expect(mocks.downloadScope).toHaveBeenCalledWith('student-1', id);
     expect(mocks.file).not.toHaveBeenCalled(); expect(mocks.access).not.toHaveBeenCalled();
   });
-  it('never falls through an explicit student offering denial to legacy or template authorization', async () => {
+  it('only checks the active projection exception after an explicit offering denial', async () => {
     mocks.claims = { sub: 'student-1', role: 'student' };
     mocks.downloadScope.mockResolvedValue({ kind: 'denied' });
     expect((await GET(new Request(`http://localhost/api/uploads/${id}`), context)).status).toBe(404);
     expect((await GET(new Request(`http://localhost/api/uploads/${id}?download=1`), context)).status).toBe(404);
-    expect(mocks.file).not.toHaveBeenCalled(); expect(mocks.access).not.toHaveBeenCalled(); expect(mocks.templateAccess).not.toHaveBeenCalled();
+    expect(mocks.projectionAccess).toHaveBeenCalledTimes(2); expect(mocks.access).not.toHaveBeenCalled(); expect(mocks.templateAccess).not.toHaveBeenCalled();
   });
   it('downloads the original PDF with its Chinese filename for an authorized student', async () => {
     mocks.claims = { sub: 'student-1', role: 'student' };
@@ -100,6 +101,15 @@ describe('V2 FileAsset routes', () => {
   });
   it('denies students access to another student private upload', async () => {
     mocks.claims = { sub: 'student-1', role: 'student' }; mocks.file.mockResolvedValue({ ...file, resource: null, uploadedById: 'student-2' });
+    expect((await GET(new Request(`http://localhost/api/uploads/${id}`), context)).status).toBe(404);
+  });
+  it('serves a protected inline image only while the active document authorizes it', async () => {
+    mocks.claims = { sub: 'student-1', role: 'student' };
+    mocks.downloadScope.mockResolvedValue({ kind: 'denied' });
+    mocks.file.mockResolvedValue({ ...file, resource: null, uploadedById: 'student-2' });
+    mocks.projectionAccess.mockResolvedValueOnce(true);
+    await mkdir(path.dirname(target), { recursive: true }); await writeFile(target, 'shared image bytes');
+    expect((await GET(new Request(`http://localhost/api/uploads/${id}`), context)).status).toBe(200);
     expect((await GET(new Request(`http://localhost/api/uploads/${id}`), context)).status).toBe(404);
   });
   it.each(['package.zip', 'knowledge.docx', 'lesson.docx'])('denies students direct and preview URLs for teacher-only %s', async (name) => {

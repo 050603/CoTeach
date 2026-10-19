@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -55,6 +56,13 @@ SOURCE_REQUIRED_FILES = frozenset(("package.json", "pnpm-lock.yaml", "pnpm-works
     "src/lib/project-practice/document-archive.ts", "packages/mathml2omml/package.json", "packages/pptxgenjs/package.json",
     "packages/@openmaic/dsl/package.json", "packages/@openmaic/generation/package.json",
     "packages/@openmaic/importer/package.json", "packages/@openmaic/renderer/package.json"))
+# Require the added inputs only for snapshots whose package actually uses the
+# production task driver. Older, direct-build recovery points remain valid.
+SOURCE_PRODUCTION_TASK_FILES = frozenset(("scripts/run-production-task.mjs",
+    "scripts/lib/production-assets.mjs", "scripts/lib/production-runtime-release.mjs",
+    "src/lib/browser/pdf-runtime-version.json", "scripts/build-course-read-worker.mjs",
+    "scripts/check-course-read-worker.mjs", "scripts/lib/course-read-worker-artifact.mjs",
+    "src/lib/courses/course-read-worker-entry.ts"))
 
 
 def run(args, **kwargs):
@@ -268,7 +276,22 @@ def check_source_inputs(root, files):
     if not any(name.startswith("prisma/migrations/") and name.endswith("/migration.sql") for name in files):
         raise RuntimeError("Source snapshot has no database migrations")
     package = json.loads((root / "package.json").read_text())
-    if "scripts/build-document-converter-worker.mjs" not in package.get("scripts", {}).get("build", ""):
+    build_command = package.get("scripts", {}).get("build", "")
+    if not isinstance(build_command, str):
+        raise RuntimeError("Source snapshot has an invalid build command")
+    try:
+        build_parts = shlex.split(build_command)
+    except ValueError:
+        raise RuntimeError("Source snapshot has an invalid build command") from None
+    driver = "scripts/run-production-task.mjs"
+    if driver in build_parts:
+        missing = SOURCE_PRODUCTION_TASK_FILES - files.keys()
+        if missing:
+            raise RuntimeError("Source snapshot missing production task build inputs: " + ", ".join(sorted(missing)))
+        if not any(build_parts[index:index + 2] == [driver, "build"] for index in range(len(build_parts))):
+            raise RuntimeError("Source snapshot build does not select the production build task")
+        build_command = (root / driver).read_text()
+    if "scripts/build-document-converter-worker.mjs" not in build_command:
         raise RuntimeError("Source snapshot build does not generate the DOCX worker")
     for patch_file in package.get("pnpm", {}).get("patchedDependencies", {}).values():
         if not isinstance(patch_file, str) or patch_file not in files or not source_path_allowed(patch_file):

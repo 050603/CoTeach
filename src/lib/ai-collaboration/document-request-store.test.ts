@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from 'node:crypto';
 import type { Course } from '@/lib/session/types';
 
@@ -128,6 +128,7 @@ import {
   listDocumentRequests,
   projectDocumentTask,
   readDocumentRequestReceipt,
+  readDelegatedWorkSummary,
   type DocumentRequestInput,
 } from "./document-request-store";
 
@@ -655,6 +656,117 @@ describe("document collaboration request receipts", () => {
     await cancelDocumentRequest(input());
     expect(await completeDocumentRequest({ ...input(), token: claim.token, messages: [], response: {} })).toBe(false);
     expect(await readDocumentRequestReceipt(input())).toMatchObject({ status: 409, body: { status: "cancelled" } });
+  });
+  it("reads scoped delegation summaries across logical chats without loading document bodies", async () => {
+    mocks.db.$queryRaw.mockResolvedValueOnce([
+      { requestId: "newer", createdAt: new Date("2026-10-19T08:00:00Z"), scope: "整理单位", kind: "work-delivery", title: "单位表", summary: "已转换单位", responsibility: "独立分析", decision: "adopted" },
+      { requestId: "older", createdAt: new Date("2026-10-19T07:00:00Z"), scope: "排版资料", kind: "work-delivery", title: "资料表", summary: "排版完成", responsibility: "独立判断", decision: null },
+    ]);
+    const summary = await readDelegatedWorkSummary(input());
+    expect(summary.indexOf('"requestId":"newer"')).toBeLessThan(summary.indexOf('"requestId":"older"'));
+    expect(summary).toContain('"studentDecision":"未确认"');
+    expect(summary).toContain('"studentDecision":"已采纳"');
+    const [query, ...values] = mocks.db.$queryRaw.mock.calls.at(-1)!;
+    const sql = query.join("?");
+    expect(sql).toContain('participation."instanceId" =');
+    expect(sql).toContain('enrollment."userId" =');
+    expect(sql).toContain("task.input ->> 'stageKey' =");
+    expect(sql).toContain("task.input ->> 'workspaceKind' =");
+    expect(sql).not.toMatch(/SELECT\s+task\.(?:input|output)\s*(?:,|FROM)/);
+    expect(sql).not.toContain("deliverable,content");
+    expect(values).toContain(input().participationId);
+    expect(values).toContain(input().courseId);
+    expect(values).not.toContain(input().conversationId);
+  });
+  it("marks truncated delegation history as incomplete and never invents an adoption", async () => {
+    mocks.db.$queryRaw.mockResolvedValueOnce(Array.from({ length: 100 }, (_, index) => ({
+      requestId: String(index), createdAt: new Date(), scope: "辅助工作", kind: "work-delivery", title: "交付", summary: "摘要", responsibility: null,
+      decision: index === 0 ? "rejected" : index === 1 ? "undone" : "unknown",
+    })));
+    const summary = await readDelegatedWorkSummary(input());
+    expect(summary).toContain("更早内容未展开");
+    expect(summary).toContain('"studentDecision":"已拒绝"');
+    expect(summary).toContain('"studentDecision":"采纳后已撤销"');
+    expect(summary).not.toContain('"studentDecision":"已采纳"');
+    expect(summary.startsWith("【历史不完整】")).toBe(true);
+    expect(summary.length).toBeLessThanOrEqual(6_000);
+  });
+  it("does not turn an unavailable delegation history into an empty safe history", async () => {
+    mocks.db.$queryRaw.mockRejectedValueOnce(new Error("database unavailable"));
+    await expect(readDelegatedWorkSummary(input())).rejects.toMatchObject({ code: "DOCUMENT_DELEGATION_HISTORY_UNAVAILABLE" });
+  });
+  it("keeps the newest delegations and an upfront warning when fewer than 100 rows exceed the summary budget", async () => {
+    mocks.db.$queryRaw.mockResolvedValueOnce(Array.from({ length: 10 }, (_, index) => ({
+      requestId: `request-${index}`, createdAt: new Date(), scope: "范围".repeat(300), kind: "work-delivery", title: "标题".repeat(80),
+      summary: "摘要".repeat(250), responsibility: "责任".repeat(200), decision: null,
+    })));
+    const summary = await readDelegatedWorkSummary(input());
+    expect(summary.startsWith("【历史不完整】")).toBe(true);
+    expect(summary.length).toBeLessThanOrEqual(6_000);
+    const included = summary.split("\n").filter(line => line.startsWith("{")).map(line => JSON.parse(line));
+    expect(included[0].requestId).toBe("request-0");
+    expect(included.at(-1).requestId).not.toBe("request-9");
+    expect(included.length).toBeGreaterThan(1);
+  });
+  it("retains a readable newest row even when JSON escaping expands its bounded fields", async () => {
+    mocks.db.$queryRaw.mockResolvedValueOnce([{
+      requestId: "newest", createdAt: new Date(), scope: "\u0001".repeat(600), kind: "work-delivery", title: "\u0001".repeat(160),
+      summary: "\u0001".repeat(500), responsibility: "\u0001".repeat(400), decision: null,
+    }]);
+    const summary = await readDelegatedWorkSummary(input());
+    expect(summary.startsWith("【历史不完整】")).toBe(true);
+    expect(summary.length).toBeLessThanOrEqual(6_000);
+    expect(JSON.parse(summary.split("\n").at(-1)!)).toMatchObject({ requestId: "newest", entryTruncated: true });
+  });
+  describe("delegation history read deadlines", () => {
+    beforeEach(() => { vi.useFakeTimers(); });
+    afterEach(() => { vi.useRealTimers(); });
+    it("fails a hanging mandatory history read after the default eight seconds", async () => {
+      mocks.db.$queryRaw.mockImplementationOnce(() => new Promise(() => {}));
+      const result = readDelegatedWorkSummary(input());
+      const assertion = expect(result).rejects.toMatchObject({ message: "DOCUMENT_DELEGATION_HISTORY_UNAVAILABLE", code: "DOCUMENT_DELEGATION_HISTORY_UNAVAILABLE" });
+      await vi.advanceTimersByTimeAsync(8_000);
+      await assertion;
+      expect(vi.getTimerCount()).toBe(0);
+    });
+    it("uses an explicit deadline and consumes a late query rejection", async () => {
+      let rejectQuery!: (error: unknown) => void;
+      mocks.db.$queryRaw.mockImplementationOnce(() => new Promise((_, reject) => { rejectQuery = reject; }));
+      const result = readDelegatedWorkSummary(input(), { timeoutMs: 100 });
+      const assertion = expect(result).rejects.toHaveProperty("code", "DOCUMENT_DELEGATION_HISTORY_UNAVAILABLE");
+      await vi.advanceTimersByTimeAsync(100);
+      await assertion;
+      rejectQuery(new Error("late database failure"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+    it("cancels promptly using the parent signal and does not start an already cancelled read", async () => {
+      mocks.db.$queryRaw.mockImplementationOnce(() => new Promise(() => {}));
+      const controller = new AbortController();
+      const result = readDelegatedWorkSummary(input(), { signal: controller.signal });
+      const assertion = expect(result).rejects.toThrow("parent cancelled");
+      controller.abort(new Error("parent cancelled"));
+      await assertion;
+      const count = mocks.db.$queryRaw.mock.calls.length;
+      await expect(readDelegatedWorkSummary(input(), { signal: controller.signal })).rejects.toThrow("parent cancelled");
+      expect(mocks.db.$queryRaw).toHaveBeenCalledTimes(count);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
+  it.each([
+    ["AI_COLLABORATION_TIMEOUT", "超时", true],
+    ["AI_COLLABORATION_RATE_LIMITED", "请求较多", true],
+    ["AI_RESPONSE_INVALID_STRUCTURE", "格式", true],
+    ["AI_DISCUSSION_REVIEW_FAILED", "事实与推理检查", false],
+    ["AI_DELEGATED_DELIVERY_INCOMPLETE", "请调整问题后重新发送", false],
+    ["AI_COLLABORATION_INPUT_REJECTED", "编辑原消息", false],
+    ["REVIEW_STAGE_CHANGED", "课程或对话", false],
+  ] as const)("preserves the explanation and retry policy for recovered %s failures", async (error, explanation, retryable) => {
+    const claim = await claimDocumentRequest(input()); if (claim.kind !== "run") throw new Error("expected run");
+    await failDocumentRequest({ ...input(), token: claim.token, error });
+    const state = await getDocumentRequest(input());
+    expect(state).toMatchObject({ status: "failed", error, retryable, failureMessage: expect.stringContaining(explanation), message: input().message });
+    expect(await readDocumentRequestReceipt(input())).toMatchObject({ body: { error, retryable, failureMessage: state!.failureMessage } });
   });
   it("commits a no-comment review with a scoped decision receipt and replays it without extra messages", async () => {
     const review = { ...input(), intent: "proactive-document-comment" };

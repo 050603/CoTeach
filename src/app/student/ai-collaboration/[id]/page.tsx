@@ -9,8 +9,15 @@ import { useCourse, useHydrated } from "@/lib/session/store";
 import { normalizePblCourseConfig } from "@/lib/pbl-course-config";
 import { OtherArtifactCollaboration } from "@/components/views/student/other-artifact-collaboration";
 import { StudentResourceProjection } from "@/components/classroom/simple-stage-resources";
+import { StudentShowcaseProvider } from "@/components/showcase/student-showcase-projection";
 
 export default function StudentAiCollaborationPage() {
+  const params = useParams<{ id: string }>();
+  const course = useCourse(params.id);
+  return <StudentShowcaseProvider course={course}><StudentAiCollaborationContent /></StudentShowcaseProvider>;
+}
+
+function StudentAiCollaborationContent() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
   const course = useCourse(params.id);

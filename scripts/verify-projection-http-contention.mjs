@@ -133,10 +133,11 @@ async function connect(user) {
   });
 }
 async function projection(scene, category) {
+  const { course } = await request(users[0], 'GET', `/api/courses/${instanceId}/state`, undefined, 'projection-stage-read');
   const marker = `${runId}-${randomUUID()}`;
   const pending = { started: performance.now(), receivers: new Map() };
   pendingProjection.set(marker, pending);
-  const result = await action(users[0], { type: 'SET_UI_STATE', payload: { courseId: instanceId, projectionControl: { clientId: runId },
+  const result = await action(users[0], { type: 'SET_UI_STATE', payload: { courseId: instanceId, projectionControl: { clientId: runId, baseStageVersion: course.stageVersion ?? 1, stageKey: course.stages[course.currentStageIndex].key },
     patch: { teacherResourceProjection: { classroomId, sceneId: scene.id, sceneType: 'quiz', stageKey: 'ai-learning', title: marker, startedAt: new Date().toISOString() } } } }, `${category}-projection-http`);
   const httpMs = performance.now() - pending.started;
   while (pending.receivers.size < users.length && performance.now() - pending.started < 10_000) await delay(10);

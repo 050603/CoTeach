@@ -161,6 +161,8 @@ for (const exitCode of [0, 2]) {
     await mkdir(path.join(f.root, 'scripts/lib'), { recursive: true });
     await cp(path.join(repository, 'scripts/lib/http-upstream-policy.mjs'), path.join(f.root, 'scripts/lib/http-upstream-policy.mjs'));
     await cp(path.join(repository, 'scripts/lib/monaco-browser-bundle.mjs'), path.join(f.root, 'scripts/lib/monaco-browser-bundle.mjs'));
+    await cp(path.join(repository, 'scripts/run-production-task.mjs'), path.join(f.root, 'scripts/run-production-task.mjs'));
+    await writeFile(path.join(f.root, 'scripts/lib/production-assets.mjs'), 'export async function snapshotProductionAssets() {} export async function verifyBuildAssetSnapshot() {} export async function verifyProductionAssets() {} export async function retainPdfRuntimeVersions() {} export async function writeReleaseAssetManifest() {} export async function writeReleaseReady() {} export async function verifyReleaseReady() {}');
     // This fixture verifies child-exit publication ordering only. Real worker
     // artifact/Prisma isolation has its own native tests; no fake proof here.
     await writeFile(path.join(f.root, 'scripts/check-course-read-worker.mjs'), 'export async function verifyCourseReadWorkerRuntime(){throw new Error("unexpected start/prepare in build fixture");}');

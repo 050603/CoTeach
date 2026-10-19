@@ -91,14 +91,17 @@ export async function verifyCapacityProjectionBrowser({ users, fixture, origin, 
   const stageIndex = original.stages.findIndex(stage => stage.key === 'ai-learning');
   assert.ok(stageIndex >= 0);
   const clientId = `browser-${randomUUID()}`;
-  const project = (sceneId, sceneType, title) => act(teachers[0], 'SET_UI_STATE', {
-    courseId: fixture.instanceId, projectionControl: { clientId, takeover: true },
+  const project = async (sceneId, sceneType, title) => {
+    const current = (await readState()).course;
+    return act(teachers[0], 'SET_UI_STATE', {
+    courseId: fixture.instanceId, projectionControl: { clientId, takeover: true, baseStageVersion: current.stageVersion ?? 1, stageKey: current.stages[current.currentStageIndex].key },
     patch: { resourceProjection: null, teacherResourceProjection: {
       classroomId: fixture.classroomId, sceneId, sceneType, stageKey: 'ai-learning', title,
       startedAt: new Date().toISOString(), mode: 'forced', engineMode: 'idle',
       playback: { sceneId, sceneIndex: 0, actionIndex: 0, consumedDiscussions: [] },
     } },
   });
+  };
   let browser;
   const errors = [];
   const observerWrites = [];
@@ -243,8 +246,9 @@ export async function verifyCapacityProjectionBrowser({ users, fixture, origin, 
     await act(teachers[0], 'SET_STAGE', { id: fixture.instanceId, index: original.currentStageIndex });
     const oldController = original.uiState?.projectionController;
     const restoreActor = teachers.find(teacher => teacher.id === oldController?.teacherId) ?? teachers[0];
+    const restoringCourse = (await readState()).course;
     await act(restoreActor, 'SET_UI_STATE', { courseId: fixture.instanceId,
-      projectionControl: { clientId: oldController?.clientId ?? clientId, takeover: true },
+      projectionControl: { clientId: oldController?.clientId ?? clientId, takeover: true, baseStageVersion: restoringCourse.stageVersion ?? 1, stageKey: restoringCourse.stages[restoringCourse.currentStageIndex].key },
       patch: { teacherResourceProjection: original.uiState?.teacherResourceProjection ?? null, resourceProjection: original.uiState?.resourceProjection ?? null },
     });
     const restored = (await readState()).course;

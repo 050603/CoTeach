@@ -33,17 +33,50 @@ python3 scripts/setup-survey-nlp.py
 python3 scripts/setup-speech-alignment.py
 pnpm install --frozen-lockfile
 pnpm build
+# A successful build must have prepared this exact immutable runtime, including
+# its browser dependencies, before any running service is interrupted.
+build_id=$(<.next-build/BUILD_ID)
+node scripts/lib/production-runtime-release.mjs "$project_path" "$build_id" >/dev/null
 # The application service applies committed migrations before it starts.
 # Failed builds never restart the currently serving immutable release.
 systemctl --user daemon-reload
+systemctl --user show openpbl.service --property=Environment --value | python3 -c '
+import shlex
+import sys
+
+try:
+    environment = shlex.split(sys.stdin.read())
+except ValueError:
+    sys.exit("Cannot inspect openpbl.service runtime version configuration")
+pins = [entry.split("=", 1)[1] for entry in environment
+        if entry.startswith("OPENPBL_RUNTIME_BUILD_ID=")]
+if pins and pins[-1] != sys.argv[1]:
+    sys.exit("openpbl.service has a different OPENPBL_RUNTIME_BUILD_ID; "
+             "deployment stopped before restart. Review the explicit version pin.")
+' "$build_id"
 systemctl --user restart openpbl-outbound-proxy.service openpbl-code-runner.service openpbl-survey-nlp.service openpbl-speech-alignment.service openpbl.service
+
+check_javascript_asset() {
+  local metadata status mime
+  metadata=$(curl --fail --silent --show-error --max-time 10 --output /dev/null \
+    --write-out '%{http_code} %{content_type}' "$1") || return 1
+  status=${metadata%% *}
+  mime=${metadata#* }
+  [[ "$status" =~ ^2[0-9]{2}$ ]] || return 1
+  case "${mime,,}" in
+    application/javascript|application/javascript\;*|text/javascript|text/javascript\;*|application/x-javascript|application/x-javascript\;*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
 for attempt in {1..60}; do
   if systemctl --user is-active --quiet openpbl.service openpbl-code-runner.service openpbl-survey-nlp.service openpbl-speech-alignment.service openpbl-outbound-proxy.service &&
     curl --fail --silent --show-error --max-time 10 "http://127.0.0.1:19999/health/ready" >/dev/null 2>&1 &&
     curl --fail --silent --show-error --max-time 3 "http://127.0.0.1:3003/health/live" >/dev/null 2>&1 &&
     curl --fail --silent --show-error --max-time 3 "http://127.0.0.1:3004/health/live" >/dev/null 2>&1 &&
-    curl --fail --silent --show-error --max-time 3 "http://127.0.0.1:$app_port/api/health/live" >/dev/null 2>&1; then
+    curl --fail --silent --show-error --max-time 3 "http://127.0.0.1:$app_port/api/health/live" >/dev/null 2>&1 &&
+    check_javascript_asset "http://127.0.0.1:$app_port/vendor/pdfjs/pdf.legacy.min.mjs" >/dev/null 2>&1 &&
+    check_javascript_asset "http://127.0.0.1:$app_port/vendor/pdfjs/pdf.worker.legacy.min.mjs" >/dev/null 2>&1; then
     printf 'Healthy deployment: %s\n' "$revision"
     exit 0
   fi

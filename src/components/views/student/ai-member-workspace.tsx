@@ -19,7 +19,6 @@ import {
 import type {
   DelegatedWorkDocumentAction,
   DelegatedWorkSource,
-  DocumentCollaborationIntent,
   DocumentCollaborationResponse,
 } from "@/lib/ai-collaboration/document-policy";
 import { cn } from "@/lib/utils";
@@ -35,7 +34,8 @@ export type AiMemberWorkspaceMessage = {
   kind?: DocumentCollaborationResponse["kind"];
   support?: ProjectSupportDetails;
   requestId?: string;
-  requestStatus?: "sending" | "processing" | "recovering" | "failed" | "cancelled";
+  requestStatus?: "sending" | "processing" | "recovering" | "unconfirmed" | "failed" | "cancelled";
+  requestPhase?: "queued" | "running";
   requestError?: string;
   retryable?: boolean;
 };
@@ -78,7 +78,6 @@ type AiMemberWorkspaceProps = {
   onRetryMessage: (requestId: string) => void;
   onEditMessage: (messageId: string) => void;
   onCancelMessage: (requestId: string) => void;
-  onQuickAction: (intent: DocumentCollaborationIntent, prompt: string) => void;
   onNewConversation: () => void;
   onRejectDelivery: () => void;
   onRejectChange: () => void;
@@ -90,12 +89,6 @@ type AiMemberWorkspaceProps = {
   /** Label for the editable proxy ("文档" for document mode). */
   workspaceLabel?: string;
 };
-
-const QUICK_ACTIONS: Array<{ label: string; intent: DocumentCollaborationIntent; prompt: string }> = [
-  { label: "讨论思路", intent: "discuss", prompt: "请结合项目要求和当前文稿，帮我梳理可比较的思路和判断依据。" },
-  { label: "安排辅助工作", intent: "delegate", prompt: "请把当前项目要求整理成一份可核对的清单，保留需要我自己决定的事项。" },
-  { label: "整理当前进展", intent: "summarize", prompt: "请概括当前已经完成的内容、未解决的问题和可以执行的下一步。" },
-];
 
 function formatMessageTime(value: string): string {
   const time = new Date(value);
@@ -126,7 +119,6 @@ export function AiMemberWorkspace({
   onRetryMessage,
   onEditMessage,
   onCancelMessage,
-  onQuickAction,
   onNewConversation,
   onRejectDelivery,
   onRejectChange,
@@ -142,7 +134,6 @@ export function AiMemberWorkspace({
   const previousMessageCountRef = useRef(0);
   const [confirmNewConversation, setConfirmNewConversation] = useState(false);
   const [showNewMessages, setShowNewMessages] = useState(false);
-  const [showCheckOptions, setShowCheckOptions] = useState(false);
   const deliveryChangesDocument = pendingDelivery?.documentActions
     .some((action) => action.operation !== "none") ?? false;
 
@@ -294,15 +285,19 @@ export function AiMemberWorkspace({
               ) : (
                 <>
                   <p className="whitespace-pre-wrap">{message.content}</p>
-                  {message.requestStatus === "failed" || message.requestStatus === "cancelled" ? (
+                  {message.requestStatus === "failed" || message.requestStatus === "unconfirmed" || message.requestStatus === "cancelled" ? (
                     <div className="mt-2 border-t border-white/20 pt-2 text-[11px] text-stone-200">
                       {message.requestStatus === "cancelled" ? "已取消" : null}
-                      {message.requestStatus === "failed" ? (
+                      {message.requestStatus === "failed" || message.requestStatus === "unconfirmed" ? (
                         <>
                           <p role="alert">{message.requestError || "这次回答没能完成，你的消息已保留。可以重新尝试。"}</p>
                           <div className="mt-2 flex flex-wrap gap-2">
+                            {message.requestStatus === "unconfirmed" && message.requestId ? <>
+                              <button className="min-h-11 rounded-md border border-white/40 px-2 py-1 font-medium text-white hover:bg-white/15" onClick={() => onRetryMessage(message.requestId!)} type="button">查询结果</button>
+                              <button className="min-h-11 rounded-md border border-white/40 px-2 py-1 font-medium text-white hover:bg-white/15" onClick={() => onCancelMessage(message.requestId!)} type="button">取消这次请求</button>
+                            </> : null}
                             {message.retryable && message.requestId ? <button className="rounded-md border border-white/40 px-2 py-1 font-medium text-white hover:bg-white/15" onClick={() => onRetryMessage(message.requestId!)} type="button">重新尝试</button> : null}
-                            <button className="rounded-md border border-white/40 px-2 py-1 font-medium text-white hover:bg-white/15" onClick={() => onEditMessage(message.id)} type="button">编辑后发送</button>
+                            {message.requestStatus === "failed" ? <button className="rounded-md border border-white/40 px-2 py-1 font-medium text-white hover:bg-white/15" onClick={() => onEditMessage(message.id)} type="button">编辑后发送</button> : null}
                           </div>
                         </>
                       ) : null}
@@ -312,7 +307,7 @@ export function AiMemberWorkspace({
               )}
             </article>
             {message.role === "user" && (message.requestStatus === "sending" || message.requestStatus === "processing" || message.requestStatus === "recovering") ? <div>
-              <AiMemberProcessingBubble recovering={message.requestStatus === "recovering"} />
+              <AiMemberProcessingBubble recovering={message.requestStatus === "recovering"} phase={message.requestPhase ?? (message.requestStatus === "sending" ? "sending" : undefined)} />
               {message.requestId ? <button className="mt-1 min-h-8 rounded-md px-2 text-[11px] font-medium text-stone-500 hover:bg-stone-100 hover:text-stone-800" onClick={() => onCancelMessage(message.requestId!)} type="button">取消这次请求</button> : null}
             </div> : null}
             </Fragment>
@@ -436,19 +431,6 @@ export function AiMemberWorkspace({
           </div>
         ) : null}
 
-        <div className="mb-1.5 grid grid-cols-4 gap-1" aria-label="协作入口">
-          {QUICK_ACTIONS.map((action) => (
-            <button className="min-h-9 min-w-0 whitespace-nowrap rounded-md border border-stone-200 px-1 py-1.5 text-[10px] text-stone-700 hover:border-stone-400 hover:bg-stone-50 disabled:opacity-40 sm:text-[11px]" disabled={busy || (action.intent === "delegate" && Boolean(pendingChange || pendingDelivery))} key={action.label} onClick={() => { setShowCheckOptions(false); onQuickAction(action.intent, action.prompt); }} type="button">{action.label}</button>
-          ))}
-          <button className="min-h-9 min-w-0 whitespace-nowrap rounded-md border border-stone-200 px-1 py-1.5 text-[10px] text-stone-700 hover:border-stone-400 hover:bg-stone-50 disabled:opacity-40 sm:text-[11px]" disabled={busy} onClick={() => setShowCheckOptions((current) => !current)} type="button">检查文稿</button>
-        </div>
-        {showCheckOptions ? (
-          <div className="mb-2 flex items-center gap-1.5 text-[11px] text-stone-600">
-            <span>检查侧重：</span>
-            <button className="rounded-md border border-stone-200 px-2 py-1 hover:bg-stone-50" onClick={() => { onQuickAction("check", "请检查当前文稿的项目逻辑、关键证据和前后矛盾，说明具体依据和下一步。暂不处理普通措辞问题。"); setShowCheckOptions(false); }} type="button">项目逻辑</button>
-            <button className="rounded-md border border-stone-200 px-2 py-1 hover:bg-stone-50" onClick={() => { onQuickAction("check", "请按需检查当前文稿的语言表达、结构和可读性。指出具体位置及可操作的修改建议，不直接替我决定项目结论。"); setShowCheckOptions(false); }} type="button">语言表达</button>
-          </div>
-        ) : null}
         <div className="flex items-end gap-2 rounded-xl border border-stone-300 bg-white p-1.5 shadow-sm transition focus-within:border-stone-500 focus-within:ring-2 focus-within:ring-stone-100">
           <textarea
             className="max-h-28 min-h-12 flex-1 resize-none bg-transparent px-1.5 py-1 text-sm leading-5 text-stone-900 outline-none placeholder:text-stone-400"

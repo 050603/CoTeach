@@ -1,4 +1,6 @@
+import { DOCUMENT_DISCUSSION_FIDELITY_VERSION, DOCUMENT_DISCUSSION_FIDELITY_RULE, inspectDocumentDiscussionFidelity } from "./document-discussion-fidelity";
 import { timeProgress, timeProgressSync } from "@/lib/observability/progress-request-timing";
+import { documentRequestFailureDetails } from "./document-request-failure";
 import { isBackgroundAiCapacityError } from "@/lib/llm/classroom-capacity";
 import { recordDocumentReviewLifecycle } from "@/lib/observability/metrics";
 import { enqueueDocumentReview, resumeDocumentReview, assertDocumentReviewScope, DocumentReviewScopeChanged, isDocumentReviewScopeChanged, type QueuedDocumentReview } from "./document-review-queue";
@@ -6,9 +8,17 @@ import { DOCUMENT_COMMENT_ANCHOR_VERSION, persistedDocumentBlockIds } from "@/li
 import { restoreDocumentCommentReplyOrder } from "@/lib/ai-collaboration/document-comment-history";
 import { COLLABORATION_EXECUTION_TIMEOUT_MS } from "@/lib/ai-collaboration/request-budget";
 import { createHash, randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { NextRequest } from "next/server";
 import {
   buildDocumentCollaborationPrompts,
+  buildDocumentDiscussionReviewPrompts,
+  coreConclusionResponsePolicy,
+  inspectCoreConclusionResponse,
+  documentDiscussionReviewPassed,
+  isValidDocumentDiscussionReview,
+  DOCUMENT_DISCUSSION_REVIEW_VERSION,
+  DOCUMENT_COLLABORATION_POLICY_VERSION,
   buildAuthoritativeCourseContext,
   documentHtmlToPlainText,
   evaluateAiWorkPolicy,
@@ -46,12 +56,20 @@ import {
   assessmentToBoundaryResponse,
   buildDelegatedWorkAssessmentPrompts,
   buildDelegatedWorkExecutionPrompts,
+  buildDelegatedWorkDeliveryReviewPrompts,
+  isValidDelegatedWorkAssessment,
+  inspectDelegatedWorkPlacement,
+  isValidDelegatedWorkDeliveryReview,
+  normalizeDelegatedWorkDeliveryReview,
   buildDelegatedWorkStarterReviewPrompts,
   buildDelegatedWorkStarterPrompts,
   generateDelegatedDeliveryWithRepair,
   normalizeDelegatedWorkAssessment,
   normalizeDelegatedWorkDelivery,
   normalizeDelegatedWorkStarters,
+  type DelegatedDeliveryCheckpoint,
+  DELEGATED_DELIVERY_POLICY_VERSION,
+  headingNumberingAssessmentPolicy,
 } from "@/lib/ai-collaboration/delegated-work-policy";
 import {
   activeConversationId,
@@ -120,6 +138,7 @@ import {
   readDocumentRequestReceipt,
   prepareDocumentRequestResponse,
   listDocumentRequests,
+  readDelegatedWorkSummary,
   type DocumentRequestInput,
 } from "@/lib/ai-collaboration/document-request-store";
 
@@ -200,6 +219,155 @@ async function callStructuredCollaborationModel(
       { role: "user", content: "上一条回答的 JSON 结构不完整。请只返回一个严格 JSON 对象，保留本轮任务和教学边界，完整填写必需字段。" },
     ], signal),
   });
+}
+
+type PaidReviewOutput = { fingerprint: string; repairStructure: boolean; raw: string };
+function savedReviewOutputs(value: unknown): PaidReviewOutput[] {
+  return Array.isArray(value) ? value.filter((item): item is PaidReviewOutput => item && typeof item === "object"
+    && typeof item.fingerprint === "string" && typeof item.repairStructure === "boolean" && typeof item.raw === "string").slice(-2) : [];
+}
+
+/** Draft structure, review structure and content share one persisted repair. */
+async function reviewedDocumentDiscussion(input: {
+  messages: DocumentModelMessage[];
+  compactMessages: () => DocumentModelMessage[];
+  request: string;
+  expectedKind: "boundary" | "discussion" | "task-clarification";
+  documentText: string;
+  studentHistory: string[];
+  initialDraft?: string;
+  initialRepairUsed?: boolean;
+  lockedResponse?: Record<string, unknown>;
+  signal: AbortSignal;
+  prepared?: Record<string, unknown>;
+  checkpoint: (value: Record<string, unknown>) => Promise<void>;
+  record: (step: string, attempt: StructuredModelAttempt) => Promise<void>;
+  visibleCandidate: (candidate: Record<string, unknown>) => Record<string, unknown>;
+}): Promise<Record<string, unknown>> {
+  const fingerprint = digest({ version: DOCUMENT_DISCUSSION_REVIEW_VERSION, paidReviewVersion: 1, messages: input.messages, request: input.request,
+    expectedKind: input.expectedKind, lockedResponse: input.lockedResponse,
+    fidelityVersion: DOCUMENT_DISCUSSION_FIDELITY_VERSION, documentText: input.documentText, studentHistory: input.studentHistory,
+    ...coreConclusionResponsePolicy(input.request, input.expectedKind, input.expectedKind === "boundary") });
+  type PendingRepair = { kind: "draft" | "review"; issues: string[] };
+  const prepared = input.prepared?.discussionReview as { fingerprint?: unknown; drafts?: unknown; repairUsed?: unknown; pendingRepair?: PendingRepair | null; reviewOutputs?: unknown } | undefined;
+  const reusable = prepared?.fingerprint === fingerprint && Array.isArray(prepared.drafts)
+    && prepared.drafts.length <= 2 && prepared.drafts.every(raw => typeof raw === "string")
+    && typeof prepared.repairUsed === "boolean";
+  const state = { fingerprint, drafts: reusable ? [...prepared.drafts as string[]] : [] as string[],
+    repairUsed: reusable ? prepared.repairUsed as boolean : input.initialRepairUsed ?? false,
+    pendingRepair: reusable ? prepared.pendingRepair ?? null : null as PendingRepair | null,
+    reviewOutputs: reusable ? savedReviewOutputs(prepared.reviewOutputs) : [] as PaidReviewOutput[] };
+  const save = () => input.checkpoint({ discussionReview: { ...state, drafts: [...state.drafts], reviewOutputs: [...state.reviewOutputs] } });
+  const reserveRepair = async (kind: PendingRepair["kind"], issues: string[]) => {
+    if (state.repairUsed) throw new Error("AI_DISCUSSION_REVIEW_FAILED");
+    state.repairUsed = true;
+    state.pendingRepair = { kind, issues };
+    await save();
+    input.signal.throwIfAborted();
+  };
+  const generate = async (issues?: string[]) => {
+    input.signal.throwIfAborted();
+    const repairMessages: DocumentModelMessage[] = issues ? [
+        { role: "assistant" as const, content: state.drafts.at(-1) ?? "" },
+        { role: "user" as const, content: `修复本轮回复，保持原任务和教学边界，不扩大范围。纠正以下具体问题并返回完整严格JSON，kind=${input.expectedKind}、非空message、suggestion=null；${input.expectedKind === "boundary" ? "保持强制核心学习边界，不得降级为普通讨论或在拒绝后交付替代分析/结论。" : input.expectedKind === "task-clarification" ? "只修正澄清问题，不执行尚未获准的任务。" : "按本轮请求进行讨论、检查或忠实总结，不提供替写。"}${input.lockedResponse ? "只可修改message/focus，其余判定、责任与字段由服务端保留，不得新增操作或交付物。" : ""}\n${issues.join("\n")}` },
+    ] : [];
+    let raw: string;
+    try {
+      raw = await timeProgress(issues ? "document-discussion-repair" : "document-discussion-initial",
+        () => callCollaborationModel([...input.messages, ...repairMessages], input.signal));
+    } catch (error) {
+      if (!(error instanceof LlmCallFailedError) || upstreamFailureCategory(error) !== "context-limit") throw error;
+      // Preserve the existing context-limit recovery; there are no draft bytes
+      // to repair yet, and this call shares the original deadline and settings.
+      raw = await timeProgress("document-model-context-retry", () => callLLM([...input.compactMessages(), ...repairMessages], {
+        jsonMode: false, abortSignal: input.signal, maxTransientRetries: COLLABORATION_TRANSIENT_RETRIES,
+      }));
+    }
+    state.drafts.push(raw);
+    if (issues) state.pendingRepair = null;
+    // Save paid bytes before parsing or reviewing, including malformed drafts.
+    await save();
+    await input.record("discussion-draft", { raw, sha256: digest(raw), attempt: state.drafts.length, validation: "received" });
+    input.signal.throwIfAborted();
+    return raw;
+  };
+  if (!state.drafts.length && input.initialDraft !== undefined) {
+    state.drafts.push(input.initialDraft);
+    await save();
+    await input.record("discussion-seed", { raw: input.initialDraft, sha256: digest(input.initialDraft), attempt: 1, validation: "received" });
+  }
+  // A transport failure with no returned repair bytes resumes that unfinished
+  // phase on an explicit failed-request retry. A saved repair is never regenerated.
+  let raw = state.pendingRepair?.kind === "draft" ? await generate(state.pendingRepair.issues)
+    : state.drafts.at(-1) ?? await generate();
+  let reviewAttempt = 0;
+  while (true) {
+    input.signal.throwIfAborted();
+    let candidate: Record<string, unknown> | undefined;
+    try {
+      const value = parseLLMJson<Record<string, unknown>>(raw);
+      if (value && typeof value === "object" && !Array.isArray(value)
+        && typeof value.message === "string" && value.message.trim()
+        && ["discussion", "boundary", "edit-suggestion", "task-clarification"].includes(String(value.kind))) candidate = value;
+    } catch { /* Structure failures consume the same repair as semantic errors. */ }
+    if (!candidate) {
+      const issues = ["回复JSON结构不完整或message为空。"];
+      await reserveRepair("draft", issues);
+      raw = await generate(issues);
+      continue;
+    }
+    const visibleCandidate = input.visibleCandidate(candidate);
+    const conclusionIssues = [...inspectCoreConclusionResponse(input.request, input.expectedKind, visibleCandidate, input.expectedKind === "boundary"),
+      ...inspectDocumentDiscussionFidelity({ documentText: input.documentText, request: input.request, studentHistory: input.studentHistory }, visibleCandidate)];
+    const prompts = buildDocumentDiscussionReviewPrompts({ context: input.messages.map(message => message.content).join("\n\n"), request: input.request, candidate: visibleCandidate, expectedKind: input.expectedKind });
+    const review = async (repairStructure = false) => recordedStructuredResponse({
+      signal: input.signal, maxCalls: 1, parse: parseLLMJson, valid: isValidDocumentDiscussionReview,
+      generate: async () => {
+        const reviewFingerprint = digest({ prompts, draftAttempt: state.drafts.length });
+        const paid = state.reviewOutputs.find(output => output.fingerprint === reviewFingerprint && output.repairStructure === repairStructure);
+        if (paid) return paid.raw;
+        const reviewRaw = await timeProgress("document-discussion-review", () => callCollaborationModel([
+          { role: "system", content: prompts.system }, { role: "user", content: prompts.user },
+          ...(repairStructure ? [{ role: "user" as const, content: "上一条复核JSON结构不完整；只修复复核结构，完整填写全部checks、passed与issues。不要改写候选回复。" }] : []),
+        ], input.signal));
+        state.reviewOutputs.push({ fingerprint: reviewFingerprint, repairStructure, raw: reviewRaw });
+        await save();
+        return reviewRaw;
+      },
+      record: async attempt => {
+        await input.record("discussion-review", { ...attempt, attempt: ++reviewAttempt });
+      },
+    });
+    let verdict: Record<string, unknown>;
+    try {
+      const paidRepair = state.reviewOutputs.some(output => output.fingerprint === digest({ prompts, draftAttempt: state.drafts.length }) && output.repairStructure);
+      verdict = await review(state.pendingRepair?.kind === "review" || paidRepair);
+      if (state.pendingRepair?.kind === "review") { state.pendingRepair = null; await save(); }
+    }
+    catch (error) {
+      if (!(error instanceof Error) || error.message !== "AI_RESPONSE_INVALID_STRUCTURE") throw error;
+      if (state.pendingRepair?.kind === "review") { state.pendingRepair = null; await save(); }
+      await reserveRepair("review", ["复核JSON结构不完整。"]);
+      try { verdict = await review(true); state.pendingRepair = null; await save(); }
+      catch (repairError) {
+        if (repairError instanceof Error && repairError.message === "AI_RESPONSE_INVALID_STRUCTURE") throw new Error("AI_DISCUSSION_REVIEW_FAILED");
+        throw repairError;
+      }
+    }
+    const changedLockedFields = input.lockedResponse && Object.entries(candidate).some(([key, value]) =>
+      !["message", "focus"].includes(key) && !(key === "suggestion" && value == null)
+      && !isDeepStrictEqual(value, input.lockedResponse![key]));
+    if (documentDiscussionReviewPassed(verdict) && candidate.kind === input.expectedKind && candidate.suggestion == null && !changedLockedFields && !conclusionIssues.length) return candidate;
+    const issues = (verdict.issues as string[]).filter(Boolean);
+    const repairIssues = [...issues, ...conclusionIssues,
+      ...(candidate.kind !== input.expectedKind ? [`本轮必须保持 kind=${input.expectedKind}，不能改变服务端判定的教学边界。`] : []),
+      ...(candidate.suggestion != null ? ["本轮不得生成文稿修改操作。"] : []),
+      ...(changedLockedFields ? ["只允许修正message/focus，不得改变已锁定的判定、学生责任或新增字段/交付。"] : []),
+    ];
+    if (!repairIssues.length) repairIssues.push("回复未通过事实、推理或教学边界检查；按原任务回应，不生成替写或文稿操作。");
+    await reserveRepair("draft", repairIssues);
+    raw = await generate(repairIssues);
+  }
 }
 
 async function recordInteractionEvents(
@@ -531,12 +699,17 @@ async function executeDelegatedWork(input: {
   student: Student;
   stageKey: string;
   request: string;
+  auxiliaryRequest?: string;
   documentText: string;
+  documentHeadings: Array<{ text: string; level: number }>;
   history: Array<{ role: "user" | "assistant"; content: string }>;
   signal: AbortSignal;
   revisionOf?: DelegatedWorkRevision;
   workspaceKind: CollaborationWorkspaceKind;
   projectSupportContext: Awaited<ReturnType<typeof resolveProjectSupportContext>>;
+  deliveredWorkSummary: string;
+  prepared?: Record<string, unknown>;
+  checkpoint: (value: Record<string, unknown>) => Promise<void>;
   recordModel: (step: string, attempt: StructuredModelAttempt) => Promise<void>;
 }): Promise<DocumentCollaborationResponse> {
   const assessmentPrompts = buildDelegatedWorkAssessmentPrompts({
@@ -545,18 +718,126 @@ async function executeDelegatedWork(input: {
     studentName: input.student.name,
     stageKey: input.stageKey,
     request: input.request,
+    auxiliaryRequest: input.auxiliaryRequest,
     documentText: input.documentText,
+    documentHeadings: input.documentHeadings,
     history: input.history,
     revisionOf: input.revisionOf,
+    deliveredWorkSummary: input.deliveredWorkSummary,
   });
-  const assessment = normalizeDelegatedWorkAssessment(await callStructuredCollaborationModel([
-    { role: "system", content: withWorkspaceInstruction(assessmentPrompts.system, input.workspaceKind) },
-    { role: "user", content: assessmentPrompts.user },
-  ], input.signal, (value) =>
-    ["accepted", "protected", "clarify"].includes(String(value.decision))
-    && typeof value.reason === "string", attempt => input.recordModel("delegation-assessment", attempt)));
+  assessmentPrompts.system += `\n若判定为protected或clarify，给学生的解释也必须遵守：${DOCUMENT_DISCUSSION_FIDELITY_RULE}`;
+  const assessmentContext = {
+    courseText: buildAuthoritativeCourseContext(input.course, input.student.id, input.stageKey),
+    documentText: input.documentText, request: input.request, auxiliaryRequest: input.auxiliaryRequest,
+    documentHeadings: input.documentHeadings,
+  };
+  const assessmentFingerprint = digest({ ...assessmentContext,
+    deliveredWorkSummary: input.deliveredWorkSummary, policyVersion: DOCUMENT_COLLABORATION_POLICY_VERSION,
+    deliveryPolicyVersion: DELEGATED_DELIVERY_POLICY_VERSION, explanationFidelityVersion: DOCUMENT_DISCUSSION_FIDELITY_VERSION,
+    ...headingNumberingAssessmentPolicy(input.request) });
+  const sameAssessmentContext = input.prepared?.delegationContextFingerprint === assessmentFingerprint;
+  const preparedAssessment = sameAssessmentContext ? jsonRecord(input.prepared?.delegationAssessment) : null;
+  const reuseAssessment = Boolean(preparedAssessment && isValidDelegatedWorkAssessment(preparedAssessment, assessmentContext));
+  type AssessmentGeneration = { version: 1; drafts: string[]; repairUsed: boolean; pendingRepair: boolean };
+  const savedGeneration = sameAssessmentContext ? input.prepared?.delegationAssessmentGeneration as Partial<AssessmentGeneration> | undefined : undefined;
+  const reusableGeneration = savedGeneration?.version === 1 && Array.isArray(savedGeneration.drafts)
+    && savedGeneration.drafts.length <= 2 && savedGeneration.drafts.every(raw => typeof raw === "string")
+    && typeof savedGeneration.repairUsed === "boolean" && typeof savedGeneration.pendingRepair === "boolean";
+  const generation: AssessmentGeneration = reusableGeneration
+    ? { ...savedGeneration as AssessmentGeneration, drafts: [...savedGeneration!.drafts!] }
+    : { version: 1, drafts: [], repairUsed: false, pendingRepair: false };
+  let assessmentRepairUsed = (sameAssessmentContext && input.prepared?.delegationAssessmentRepairUsed === true) || generation.repairUsed;
+  const saveAssessmentGeneration = () => input.checkpoint({ delegationContextFingerprint: assessmentFingerprint,
+    delegationAssessmentGeneration: { ...generation, drafts: [...generation.drafts] }, delegationAssessmentRepairUsed: assessmentRepairUsed });
+  const obtainAssessment = async (): Promise<Record<string, unknown>> => {
+    while (true) {
+      input.signal.throwIfAborted();
+      let raw = generation.pendingRepair ? undefined : generation.drafts.at(-1);
+      if (raw === undefined) {
+        raw = await timeProgress("document-delegation-assessment", () => callCollaborationModel([
+          { role: "system", content: withWorkspaceInstruction(assessmentPrompts.system, input.workspaceKind) },
+          { role: "user", content: assessmentPrompts.user },
+          ...(generation.pendingRepair ? [{ role: "user" as const, content: "上一条回答的 JSON 结构不完整。请只返回一个严格 JSON 对象，保留本轮任务和教学边界，完整填写必需字段。" }] : []),
+        ], input.signal));
+        generation.drafts.push(raw);
+        generation.pendingRepair = false;
+        // Paid bytes precede audit, parsing, and any attempt to reserve a repair.
+        await saveAssessmentGeneration();
+      }
+      let parsed: Record<string, unknown> | undefined;
+      let validation: StructuredModelAttempt["validation"] = "invalid-json";
+      try {
+        const value = parseLLMJson<Record<string, unknown>>(raw);
+        validation = "invalid-schema";
+        if (value && typeof value === "object" && !Array.isArray(value) && isValidDelegatedWorkAssessment(value, assessmentContext)) {
+          parsed = value; validation = "valid";
+        }
+      } catch { /* Keep the exact invalid output for recovery. */ }
+      await input.recordModel("delegation-assessment", { raw, sha256: createHash("sha256").update(raw).digest("hex"),
+        attempt: generation.drafts.length, validation });
+      input.signal.throwIfAborted();
+      if (parsed) return parsed;
+      if (assessmentRepairUsed) throw new Error("AI_DELEGATED_DELIVERY_INCOMPLETE");
+      assessmentRepairUsed = true;
+      generation.repairUsed = true;
+      generation.pendingRepair = true;
+      await saveAssessmentGeneration();
+    }
+  };
+  let assessment = normalizeDelegatedWorkAssessment(reuseAssessment ? preparedAssessment! : await obtainAssessment());
+  if (!reuseAssessment) await input.checkpoint({ delegationAssessment: assessment, delegationContextFingerprint: assessmentFingerprint,
+    delegationAssessmentRepairUsed: assessmentRepairUsed });
+  const placementIssues = inspectDelegatedWorkPlacement(assessment, assessmentContext);
+  if (placementIssues.length) {
+    const saved = reuseAssessment ? input.prepared?.delegationPlacementRepair as {
+      version?: number; pending?: boolean; raw?: string;
+    } | undefined : undefined;
+    const repair = saved?.version === 1 && typeof saved.pending === "boolean" ? saved : undefined;
+    let raw = typeof repair?.raw === "string" ? repair.raw : undefined;
+    if (raw === undefined) {
+      if (assessmentRepairUsed && !repair?.pending) throw new Error("AI_DELEGATED_DELIVERY_INCOMPLETE");
+      assessmentRepairUsed = true;
+      await input.checkpoint({ delegationAssessment: assessment, delegationContextFingerprint: assessmentFingerprint,
+        delegationAssessmentRepairUsed: true, delegationPlacementRepair: { version: 1, pending: true } });
+      raw = await timeProgress("document-delegation-placement-repair", () => callCollaborationModel([
+        { role: "system", content: withWorkspaceInstruction(assessmentPrompts.system, input.workspaceKind) },
+        { role: "user", content: assessmentPrompts.user },
+        { role: "assistant", content: JSON.stringify(assessment) },
+        { role: "user", content: `上次接单的用途/位置与原始安排不一致：${placementIssues.join("；")}。这是本轮唯一修复机会，只修正接单一致性并返回完整严格JSON；保留原始限制与教学边界。若当前文稿缺少真实目标，改为clarify并询问所缺材料，不能编造目标、擅自追加或扩大任务。` },
+      ], input.signal));
+      // Retain paid repair bytes and consumed allowance before parsing/audit.
+      await input.checkpoint({ delegationAssessment: assessment, delegationContextFingerprint: assessmentFingerprint,
+        delegationAssessmentRepairUsed: true, delegationPlacementRepair: { version: 1, pending: false, raw } });
+      await input.recordModel("delegation-placement-repair", { raw, sha256: createHash("sha256").update(raw).digest("hex"), attempt: 2, validation: "received" });
+      input.signal.throwIfAborted();
+    }
+    let corrected: Record<string, unknown>;
+    try { corrected = parseLLMJson<Record<string, unknown>>(raw); }
+    catch { throw new Error("AI_DELEGATED_DELIVERY_INCOMPLETE"); }
+    if (!corrected || !isValidDelegatedWorkAssessment(corrected, assessmentContext)) throw new Error("AI_DELEGATED_DELIVERY_INCOMPLETE");
+    const normalized = normalizeDelegatedWorkAssessment(corrected);
+    if (inspectDelegatedWorkPlacement(normalized, assessmentContext).length) throw new Error("AI_DELEGATED_DELIVERY_INCOMPLETE");
+    assessment = normalized;
+    assessmentRepairUsed = true;
+    await input.checkpoint({ delegationAssessment: assessment, delegationContextFingerprint: assessmentFingerprint,
+      delegationAssessmentRepairUsed: true, delegationPlacementRepair: { version: 1, pending: false, raw } });
+  }
   if (assessment.decision !== "accepted") {
-    return assessmentToBoundaryResponse(assessment);
+    const seed = assessmentToBoundaryResponse(assessment);
+    const expectedKind = seed.kind === "boundary" ? "boundary" : "task-clarification";
+    const locked = seed as unknown as Record<string, unknown>;
+    const messages: DocumentModelMessage[] = [
+      { role: "system", content: withWorkspaceInstruction(`你是项目AI组员。委派判定已由服务端完成并锁定，本轮只修正给学生的解释，不重新判定或执行任务。${DOCUMENT_DISCUSSION_FIDELITY_RULE}只返回严格JSON，kind=${expectedKind}，message为完整回复，focus为焦点，suggestion=null。其余判定和学生责任由服务端保留。拒绝核心代做后只提供方法帮助，不能交付替代分析或可复制的结论；澄清只询问真正缺少的信息。`, input.workspaceKind) },
+      { role: "user", content: `${assessmentPrompts.user}\n\n【已锁定的委派判定与原回复】\n${JSON.stringify(seed)}` },
+    ];
+    const visibleCandidate = (candidate: Record<string, unknown>) => ({ ...locked,
+      message: boundedString(candidate.message, 1_800), focus: boundedString(candidate.focus, 160) || seed.focus });
+    const reviewed = await reviewedDocumentDiscussion({ messages, compactMessages: () => messages,
+      request: input.request, expectedKind, signal: input.signal, prepared: input.prepared,
+      documentText: input.documentText, studentHistory: input.history.filter(message => message.role === "user").map(message => message.content),
+      initialDraft: JSON.stringify(seed), initialRepairUsed: assessmentRepairUsed, lockedResponse: locked,
+      checkpoint: input.checkpoint, record: input.recordModel, visibleCandidate });
+    return visibleCandidate(reviewed) as unknown as DocumentCollaborationResponse;
   }
 
   const sources = input.projectSupportContext.sources.flatMap((source) =>
@@ -569,27 +850,82 @@ async function executeDelegatedWork(input: {
     studentId: input.student.id,
     stageKey: input.stageKey,
     request: input.request,
+    auxiliaryRequest: input.auxiliaryRequest,
     documentText: input.documentText,
+    documentHeadings: input.documentHeadings,
     assessment,
     history: input.history,
     researchContext: input.projectSupportContext.promptContext,
     revisionOf: input.revisionOf,
+    deliveredWorkSummary: input.deliveredWorkSummary,
   });
   const deliveryMessages: Array<{ role: "system" | "user"; content: string }> = [
     { role: "system", content: withWorkspaceInstruction(executionPrompts.system, input.workspaceKind) },
     { role: "user", content: executionPrompts.user },
   ];
-  let deliveryAttempt = 0;
+  const savedDelivery = reuseAssessment ? input.prepared?.delegationDelivery as Partial<DelegatedDeliveryCheckpoint> | undefined : undefined;
+  const reusableDeliveryState = savedDelivery?.version === 1 && Array.isArray(savedDelivery.drafts)
+    && savedDelivery.drafts.length <= 2 && savedDelivery.drafts.every(raw => typeof raw === "string")
+    && typeof savedDelivery.repairUsed === "boolean" && (savedDelivery.drafts.length < 2 || savedDelivery.repairUsed)
+    && (savedDelivery.pendingRepair === null || (savedDelivery.repairUsed
+      && ["delivery", "review"].includes(savedDelivery.pendingRepair?.kind ?? "")
+      && Array.isArray(savedDelivery.pendingRepair?.issues) && savedDelivery.pendingRepair.issues.every(issue => typeof issue === "string")));
+  const legacyDraft = reuseAssessment && typeof input.prepared?.delegationDraft === "string" ? input.prepared.delegationDraft : undefined;
+  const deliveryState: DelegatedDeliveryCheckpoint = reusableDeliveryState
+    ? { ...savedDelivery as DelegatedDeliveryCheckpoint, repairUsed: savedDelivery!.repairUsed! || assessmentRepairUsed }
+    // An old paid draft has unknown repair history: review it, but do not grant
+    // a new repair allowance merely because its older checkpoint omitted it.
+    : { version: 1, drafts: legacyDraft === undefined ? [] : [legacyDraft], repairUsed: assessmentRepairUsed || legacyDraft !== undefined, pendingRepair: null };
+  const saveDelivery = (state: DelegatedDeliveryCheckpoint) => input.checkpoint({
+    delegationAssessment: assessment, delegationAssessmentRepairUsed: assessmentRepairUsed,
+    delegationContextFingerprint: assessmentFingerprint, delegationDelivery: state,
+    ...(state.drafts.length ? { delegationDraft: state.drafts.at(-1) } : {}),
+  });
+  if (!reusableDeliveryState && legacyDraft !== undefined) await saveDelivery(deliveryState);
+  let deliveryAttempt = deliveryState.drafts.length;
+  let reviewAttempt = 0;
+  const deliveryReviewOutputs = sameAssessmentContext ? savedReviewOutputs(input.prepared?.delegationReviewOutputs) : [];
   const delivery = await generateDelegatedDeliveryWithRepair(
-    async (repair) => {
-      const raw = await callDelegatedWorkModel(repair
-      ? [...deliveryMessages, { role: "user", content: "上次没有返回完整的 deliverable.content。请保持已批准的任务范围，重新返回完整严格 JSON，并实际完成可交付内容；不要因缺少教材依据而放弃。" }]
-      : deliveryMessages, input.signal);
-      await input.recordModel("delegation-delivery", { raw, sha256: createHash("sha256").update(raw).digest("hex"),
-        attempt: ++deliveryAttempt, validation: "received" });
-      return raw;
+    async (repair, issues) => {
+      return timeProgress("document-delegation-delivery", () => callDelegatedWorkModel(repair
+      ? [...deliveryMessages, { role: "user", content: `上次交付未通过校验：${(issues ?? []).join("；")}。仅在原批准范围内修复，返回完整严格 JSON 与真实可用的交付；不能以清单或扩大代做范围替代。` }]
+      : deliveryMessages, input.signal));
     },
     input.signal,
+    async (candidate, repairStructure) => {
+      const prompts = buildDelegatedWorkDeliveryReviewPrompts({
+        course: input.course, studentId: input.student.id, stageKey: input.stageKey,
+        request: input.request, auxiliaryRequest: input.auxiliaryRequest, documentText: input.documentText, assessment,
+        documentHeadings: input.documentHeadings,
+        history: input.history, researchContext: input.projectSupportContext.promptContext,
+        deliveredWorkSummary: input.deliveredWorkSummary, delivery: candidate,
+      });
+      const reviewFingerprint = digest({ prompts, workspaceKind: input.workspaceKind, draftAttempt: deliveryAttempt });
+      repairStructure = Boolean(repairStructure) || deliveryReviewOutputs.some(output => output.fingerprint === reviewFingerprint && output.repairStructure);
+      const review = await timeProgress("document-delegation-review", () => recordedStructuredResponse({
+        signal: input.signal, maxCalls: 1, parse: parseLLMJson, valid: isValidDelegatedWorkDeliveryReview,
+        generate: async () => {
+          const paid = deliveryReviewOutputs.find(output => output.fingerprint === reviewFingerprint && output.repairStructure === Boolean(repairStructure));
+          if (paid) return paid.raw;
+          const raw = await callCollaborationModel([
+            { role: "system", content: withWorkspaceInstruction(prompts.system, input.workspaceKind) },
+            { role: "user", content: prompts.user },
+            ...(repairStructure ? [{ role: "user" as const, content: "上一条交付复核JSON结构不完整。只修复复核结构，完整填写全部checks、passed与issues，不改写交付。" }] : []),
+          ], input.signal);
+          deliveryReviewOutputs.push({ fingerprint: reviewFingerprint, repairStructure: Boolean(repairStructure), raw });
+          await input.checkpoint({ delegationReviewOutputs: [...deliveryReviewOutputs] });
+          return raw;
+        },
+        record: attempt => input.recordModel(`delegation-review-${deliveryAttempt}`, { ...attempt, attempt: ++reviewAttempt }),
+      }));
+      return normalizeDelegatedWorkDeliveryReview(review);
+    },
+    { assessment, documentText: input.documentText, request: input.request, auxiliaryRequest: input.auxiliaryRequest, courseText: assessmentContext.courseText,
+      documentHeadings: input.documentHeadings },
+    { state: deliveryState, checkpoint: saveDelivery, recordDraft: async (raw, attempt) => {
+      deliveryAttempt = attempt;
+      await input.recordModel("delegation-delivery", { raw, sha256: createHash("sha256").update(raw).digest("hex"), attempt, validation: "received" });
+    } },
   );
   const result = normalizeDelegatedWorkDelivery({
     raw: delivery,
@@ -611,11 +947,22 @@ function collaborationFailureResponse(
   if (error instanceof CourseAdmissionTimeoutError) {
     return Response.json({ error: error.code, message: error.message }, { status: error.status });
   }
-  if (error instanceof DocumentModelStructureError) {
+  if (error instanceof DocumentModelStructureError || (error instanceof Error && error.message === "AI_RESPONSE_INVALID_STRUCTURE")) {
     return Response.json({
-      error: error.code,
+      error: "AI_RESPONSE_INVALID_STRUCTURE",
       message: "AI 回答格式暂时不完整，你的消息已保留。请重试这条消息。",
     }, { status: 503 });
+  }
+  if (error instanceof Error && error.message === "AI_DELEGATED_DELIVERY_INCOMPLETE") {
+    const details = documentRequestFailureDetails("AI_DELEGATED_DELIVERY_INCOMPLETE");
+    return Response.json({ error: "AI_DELEGATED_DELIVERY_INCOMPLETE", message: details.failureMessage, retryable: details.retryable }, { status: 503 });
+  }
+  if (error instanceof Error && error.message === "AI_DISCUSSION_REVIEW_FAILED") {
+    const details = documentRequestFailureDetails("AI_DISCUSSION_REVIEW_FAILED");
+    return Response.json({ error: "AI_DISCUSSION_REVIEW_FAILED", message: details.failureMessage, retryable: details.retryable }, { status: 503 });
+  }
+  if (error instanceof Error && error.message === "DOCUMENT_DELEGATION_HISTORY_UNAVAILABLE") {
+    return Response.json({ error: "DOCUMENT_DELEGATION_HISTORY_UNAVAILABLE", message: "暂时无法读取项目协作记录，尚未执行这项工作。你的消息已保留，请稍后重试。" }, { status: 503 });
   }
   if (error instanceof LlmRateLimitError) {
     const retryAfterSeconds = Math.max(1, Math.ceil(error.retryAfterMs / 1_000));
@@ -1983,6 +2330,13 @@ export async function POST(request: NextRequest) {
   const taskSignal = AbortSignal.any([deadlineSignal, controller.signal]);
   const activeKey = documentRequestKey(scope.authentication.participationId, requestId);
   activeDocumentRequests.set(activeKey, controller);
+  let preparedCheckpoint: Record<string, unknown> = { ...claim.preparedResponse };
+  const checkpoint = async (patch: Record<string, unknown>) => {
+    preparedCheckpoint = { ...preparedCheckpoint, ...patch };
+    if (!await prepareDocumentRequestResponse({ ...taskInput, token: claim.token, response: preparedCheckpoint })) {
+      controller.abort(); taskSignal.throwIfAborted();
+    }
+  };
 
   try {
     // These are operation boundaries, not provider-only or DB-only time: support
@@ -2004,13 +2358,21 @@ export async function POST(request: NextRequest) {
         course: scope.course,
         student: scope.student,
         stageKey,
-        request: auxiliaryRequest ?? message,
+        request: message,
+        auxiliaryRequest: auxiliaryRequest ?? undefined,
         documentText,
+        // Plain text deliberately omits markup; preserve heading identity for
+        // formatting requests so prose cannot silently become a new heading.
+        documentHeadings: [...documentHtml.matchAll(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1\s*>/gi)]
+          .map((match) => ({ text: documentHtmlToPlainText(match[2]), level: Number(match[1]) })),
         history: requestHistory,
         signal: taskSignal,
         revisionOf,
         workspaceKind,
         projectSupportContext,
+        deliveredWorkSummary: await timeProgress("document-delegation-history", () => readDelegatedWorkSummary(taskInput, { signal: taskSignal })),
+        prepared: claim.preparedResponse,
+        checkpoint,
         recordModel: (step, attempt) => recordInteractionEvents([{
           id: `document-delegation-model:${claim.token}:${step}:${attempt.attempt}`, courseId, studentId: scope.student.id,
           participationId: scope.authentication.participationId, stageKey, conversationId: currentConversationId,
@@ -2037,6 +2399,7 @@ export async function POST(request: NextRequest) {
         intent: effectiveIntent,
         request: message,
         documentText,
+        documentHtml,
         selectedText,
         history: requestHistory,
         protectedBoundary,
@@ -2047,6 +2410,40 @@ export async function POST(request: NextRequest) {
         { role: "system" as const, content: withWorkspaceInstruction(prompts.system, workspaceKind) },
         { role: "user" as const, content: prompts.user },
       ];
+      const reviewDiscussion = !selectedText && !proactive
+        && (Boolean(protectedBoundary) || ["discuss", "check", "summarize"].includes(effectiveIntent));
+      let parsed: Record<string, unknown>;
+      if (reviewDiscussion) {
+        parsed = await reviewedDocumentDiscussion({
+          messages: llmMessages, request: message, documentText,
+          studentHistory: requestHistory.filter(item => item.role === "user").map(item => item.content),
+          expectedKind: protectedBoundary ? "boundary" : "discussion", signal: taskSignal, prepared: claim.preparedResponse,
+          compactMessages: () => {
+            const compact = buildDocumentCollaborationPrompts({ course: scope.course, studentId: scope.student.id,
+              studentName: scope.student.name, stageKey, intent: effectiveIntent, request: message, documentText, documentHtml,
+              selectedText, history: requestHistory, protectedBoundary, proactive, compact: true,
+              projectSupportContext: projectSupportContext.promptContext });
+            return [{ role: "system", content: withWorkspaceInstruction(compact.system, workspaceKind) },
+              { role: "user", content: compact.user }];
+          },
+          visibleCandidate: candidate => {
+            const response = normalizeDocumentCollaborationResponse(candidate, selectedText, protectedBoundary, effectiveIntent);
+            const { replyBlocks, ...visibleSupport } = normalizeProjectSupportOutput(candidate.support,
+              projectSupportContext.sources, projectSupportContext, projectSupportContext.knowledgePointLabels).details;
+            return { ...response, message: replyBlocks?.length ? replyBlocks.map(block => block.content).join("\n\n") : response.message,
+              support: visibleSupport };
+          },
+          checkpoint,
+          record: (step, attempt) => recordInteractionEvents([{
+            id: `document-discussion-model:${claim.token}:${step}:${attempt.attempt}`,
+            courseId, studentId: scope.student.id, participationId: scope.authentication.participationId,
+            stageKey, conversationId: currentConversationId, source: "sidebar", eventType: "response", actorRole: "system",
+            requestId, content: attempt.raw,
+            payload: { kind: "model-output", modelStep: step, requestAttemptId: claim.token, modelAttempt: attempt.attempt,
+              validation: attempt.validation, rawSha256: attempt.sha256, rawLength: attempt.raw.length, documentVersion },
+          }], workspaceKind),
+        });
+      } else {
       let raw: string;
       try {
         raw = await timeProgress("document-model-initial", () => callCollaborationModel(llmMessages, taskSignal));
@@ -2080,7 +2477,7 @@ export async function POST(request: NextRequest) {
           maxTransientRetries: COLLABORATION_TRANSIENT_RETRIES,
         }));
       }
-      const parsed = await repairDocumentModelResponse({ raw, messages: llmMessages, signal: taskSignal,
+      parsed = await repairDocumentModelResponse({ raw, messages: llmMessages, signal: taskSignal,
         generate: (messages, signal) => timeProgress("document-model-repair", () => callCollaborationModel(messages, signal)),
         recordSuccess: output => timeProgress("document-audit-success", () => recordInteractionEvents([{
           id: `document-model-success:${claim.token}:${output.attempt}`,
@@ -2101,6 +2498,7 @@ export async function POST(request: NextRequest) {
             intent, effectiveIntent, documentVersion },
         }], workspaceKind)),
       });
+      }
       result = normalizeDocumentCollaborationResponse(
         parsed,
         selectedText,
@@ -2140,7 +2538,9 @@ export async function POST(request: NextRequest) {
         projectSupport: result.support,
       }),
     ];
-    const memories = await timeProgress("document-memory-read", () => listProjectMemories(scope.authentication.participationId)).catch((memoryError) => {
+    // Once a valid answer exists, optional memory must not consume its right to commit.
+    taskSignal.throwIfAborted();
+    const memories = await timeProgress("document-memory-read", () => listProjectMemories(scope.authentication.participationId, { signal: taskSignal })).catch((memoryError) => {
       console.warn("[ai-collaboration] project memory read unavailable", memoryError);
       return null;
     });
@@ -2155,7 +2555,7 @@ export async function POST(request: NextRequest) {
       status: "completed",
       documentVersion,
     };
-    taskSignal.throwIfAborted();
+    controller.signal.throwIfAborted();
     const committed = await completeDocumentRequest({
       ...taskInput,
       token: claim.token,
@@ -2223,7 +2623,9 @@ export async function POST(request: NextRequest) {
         },
         requestId,
       },
-    ], workspaceKind);
+    ], workspaceKind).catch((auditError) => {
+      console.error("[ai-collaboration] audit deferred after completed receipt", { requestId, error: auditError instanceof Error ? auditError.name : "UnknownError" });
+    });
     return Response.json(response);
   } catch (error) {
     if (controller.signal.aborted) return persistedDocumentRequestResponse(taskInput);
@@ -2275,7 +2677,7 @@ export async function POST(request: NextRequest) {
       ...failureBody,
       requestId,
       status: "failed",
-      retryable: failureResponse.status !== 422,
+      retryable: typeof failureBody.retryable === "boolean" ? failureBody.retryable : failureResponse.status !== 422,
       documentVersion,
     }, { status: failureResponse.status, headers: failureResponse.headers });
   } finally {

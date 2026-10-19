@@ -83,8 +83,6 @@
 .controls .stageControls select { width: min(160px, 14vw); max-width: min(160px, 14vw); }
 .views { display: flex; flex: 0 0 auto; gap: 4px; }
 .views button { min-height: 44px; }
-.views .discussionEntry:not([aria-pressed="true"]) { color: #075985; border-color: #67e8f9; background: #ecfeff; }
-.views .discussionEntry:not([aria-pressed="true"]):hover { background: #cffafe; }
 .views button[aria-pressed="true"] { color: #fff; background: #344a6a; border-color: #344a6a; }
 .stageActions { display: flex; flex: 0 0 auto; align-items: center; min-width: 0; max-width: none; flex-wrap: nowrap; gap: 4px; }
 .stageActions:empty { display: none; }
@@ -98,6 +96,7 @@
 .save { min-height: 20px; font-size: 12px; }
 .controls .end { color: #8a3e3e; }
 .dialog { width: min(860px, calc(100vw - 32px)); max-width: none; max-height: 85dvh; overflow: auto; }
+.tools > :is(button, a) { min-height: 44px; font: inherit; }
 .advice { font-size: 20px; }
 .advice :is(p, strong, h3, button) { font-size: inherit; line-height: 1.6; }
 .advice button { min-height: 44px; min-width: 44px; }
