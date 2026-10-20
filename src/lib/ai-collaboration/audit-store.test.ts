@@ -73,7 +73,7 @@ describe("legacy AI research fact bridge", () => {
     const page = await listAiInteractionEvents({ courseId: "instance", limit: 1 });
     expect(page.events[0].content).toBe("完整 canonical 正文");
     expect(page.nextCursor).toBeDefined();
-    expect(mocks.db.aiMessage.findMany).toHaveBeenCalledWith({ where: { OR: [expect.objectContaining({ id: "message", conversationId: "owned",
+    expect(mocks.db.aiMessage.findMany).toHaveBeenCalledWith({ where: { OR: [expect.objectContaining({ id: { in: ["message"] }, conversationId: "owned",
       conversation: { userId: "student", participationId: "participation", offeringId: "offering", participation: { instanceId: "instance" } } })] },
     select: { id: true, conversationId: true, userId: true, content: true,
       conversation: { select: { userId: true, participationId: true, offeringId: true } } } });
@@ -87,5 +87,57 @@ describe("legacy AI research fact bridge", () => {
     const { events } = await listAiInteractionEvents({ courseId: "instance" });
     expect(events[0].content).toBeUndefined();
     expect(events[0].payload).toMatchObject({ messageId: "foreign", contentReferenceMissing: true });
+  });
+  it("batches canonical message IDs by complete ownership while retaining duplicate audit events and order", async () => {
+    const row = (id: string, messageId: string, conversationId = "owned", userId = "student", participationId = "participation", offeringId = "offering") => ({
+      id, userId, conversationId, participationId, offeringId, eventType: "response", actor: "assistant", content: null,
+      payload: { schemaVersion: 2, legacy: { stageKey: "make" }, detail: { contentRef: "AiMessage", messageId } }, createdAt: new Date("2026-10-20T00:00:00Z"),
+    });
+    mocks.db.aiInteractionEvent.findMany.mockResolvedValue([
+      row("event-1", "message-1"), row("event-2", "message-2"), row("event-3", "message-1"),
+      row("event-4", "message-3", "second"),
+      row("event-5", "message-4", "owned", "other-student"),
+      row("event-6", "message-5", "owned", "student", "other-participation"),
+      row("event-7", "message-6", "owned", "student", "participation", "other-offering"),
+    ]);
+    const message = (id: string, conversationId = "owned", userId = "student", participationId = "participation", offeringId = "offering") => ({
+      id, conversationId, userId: null, content: `完整正文 ${id}`, conversation: { userId, participationId, offeringId },
+    });
+    mocks.db.aiMessage.findMany.mockResolvedValue([
+      message("message-1"), message("message-2"), message("message-3", "second"),
+      message("message-4", "owned", "other-student"), message("message-5", "owned", "student", "other-participation"),
+      message("message-6", "owned", "student", "participation", "other-offering"),
+    ]);
+
+    const events = await loadCourseAiInteractionEvents("instance", mocks.db as never);
+
+    const branches = mocks.db.aiMessage.findMany.mock.calls[0][0].where.OR;
+    expect(branches).toHaveLength(5);
+    expect(branches[0]).toEqual({ id: { in: ["message-1", "message-2"] }, conversationId: "owned",
+      conversation: { userId: "student", participationId: "participation", offeringId: "offering", participation: { instanceId: "instance" } } });
+    expect(branches.slice(1).map((branch: { id: { in: string[] } }) => branch.id.in)).toEqual([["message-3"], ["message-4"], ["message-5"], ["message-6"]]);
+    expect(branches.every((branch: { conversation: { participation: { instanceId: string } } }) => branch.conversation.participation.instanceId === "instance")).toBe(true);
+    expect(events.map(item => [item.id, item.content])).toEqual([
+      ["event-1", "完整正文 message-1"], ["event-2", "完整正文 message-2"], ["event-3", "完整正文 message-1"],
+      ["event-4", "完整正文 message-3"], ["event-5", "完整正文 message-4"], ["event-6", "完整正文 message-5"], ["event-7", "完整正文 message-6"],
+    ]);
+  });
+  it.each([
+    ["conversation", { conversationId: "foreign-course-conversation" }],
+    ["message author", { userId: "other-student" }],
+    ["conversation owner", { conversation: { userId: "other-student", participationId: "participation", offeringId: "offering" } }],
+    ["classroom participation", { conversation: { userId: "student", participationId: "foreign-course-participation", offeringId: "offering" } }],
+    ["offering", { conversation: { userId: "student", participationId: "participation", offeringId: "other-offering" } }],
+  ])("still rejects a canonical reference with a mismatching %s after batching", async (_label, mismatch) => {
+    mocks.db.aiInteractionEvent.findMany.mockResolvedValue([{ id: "event", userId: "student", conversationId: "owned", participationId: "participation", offeringId: "offering", eventType: "response", actor: "assistant", content: null,
+      payload: { schemaVersion: 2, detail: { contentRef: "AiMessage", messageId: "foreign" } }, createdAt: new Date("2026-10-20T00:00:00Z") }]);
+    mocks.db.aiMessage.findMany.mockResolvedValue([{ id: "foreign", conversationId: "owned", userId: null, content: "不得暴露的正文",
+      conversation: { userId: "student", participationId: "participation", offeringId: "offering" }, ...mismatch }]);
+
+    const events = await loadCourseAiInteractionEvents("instance", mocks.db as never);
+
+    expect(events[0].content).toBeUndefined();
+    expect(events[0].payload?.contentReferenceMissing).toBe(true);
+    expect(mocks.db.aiMessage.findMany.mock.calls[0][0].where.OR[0].conversation.participation).toEqual({ instanceId: "instance" });
   });
 });

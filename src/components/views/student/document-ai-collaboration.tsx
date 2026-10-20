@@ -1,7 +1,5 @@
 "use client";
 
-import { resolveDocumentCommentAnchor } from "@/lib/ai-collaboration/document-comment-anchor";
-
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { uploadMultipartWithReceipt } from '@/lib/browser/upload-request';
@@ -22,7 +20,6 @@ import {
   type PlateDocumentSelection,
 } from "@/components/plate-document-editor";
 import { PrimaryButton } from "@/components/ui";
-import { Button } from "@/components/ui/button";
 import { FinalArtifactSubmission } from "@/components/views/student/final-artifact-submission";
 import { ExternalArtifactSubmission } from "@/components/views/student/external-artifact-submission";
 import { CollaborationProjectDetails } from "./collaboration-project-details";
@@ -36,18 +33,6 @@ import type {
   DocumentCollaborationResponse,
   DocumentCollaborationSuggestion,
 } from "@/lib/ai-collaboration/document-policy";
-import type {
-  DocumentAiCommentReplyResult,
-  DocumentAiCommentThread,
-  DocumentBlockCandidate,
-} from "@/lib/ai-collaboration/document-comment-types";
-import { documentAiCommentStatus } from "@/lib/ai-collaboration/document-comment-types";
-import {
-  documentParagraphVersionFingerprint,
-  DOCUMENT_COMMENT_REVIEW_BATCH_SIZE,
-  DOCUMENT_COMMENT_REVIEW_VERSION,
-  isReviewableDocumentParagraph,
-} from "@/lib/ai-collaboration/document-comment-policy";
 import type { AiContribution } from "@/lib/learning-evidence/types";
 import { useCourse, useHydrated, useSession } from "@/lib/session/store";
 import { cn } from "@/lib/utils";
@@ -67,15 +52,12 @@ import { sendOrRecoverDocumentRequest, DocumentRequestUnconfirmedError, DOCUMENT
 import { inferDocumentMemberIntent } from "@/lib/ai-collaboration/document-member-intent";
 import { documentRequestFailureDetails } from "@/lib/ai-collaboration/document-request-failure";
 import { flushAiInteractionEvents, queueAiInteractionEvent } from "@/lib/browser/ai-event-outbox";
-import { acknowledgeDocumentReview, queueDocumentReview, readPendingDocumentReviews, type DocumentReviewBody, type PendingDocumentReview } from "@/lib/browser/document-review";
 import { documentVersionDigest } from "@/lib/ai-collaboration/document-version";
 import { SubmissionSaveConflictPanel } from "./submission-save-conflict";
 import { buildDocumentDraftExport, documentDraftKey, readDocumentDrafts, writeDocumentDraft, type PendingDocumentDraft } from "@/lib/browser/document-draft";
 import collaborationStyles from "./collaboration-responsive.module.css";
 import { useWorkspaceToolbarOffset } from "./use-workspace-toolbar-offset";
-import { sendOrPollDocumentReview } from "@/lib/browser/document-review-transport";
-import { subscribeDocumentReviewCompletion } from "@/lib/browser/document-review-notifications";
-import { DocumentReviewScheduler } from "@/lib/browser/document-review-scheduler";
+import { DocumentWorkspaceLayout, useDocumentWorkspaceLayout } from "./document-workspace-layout";
 
 type CollaborationMessage = AiMemberWorkspaceMessage;
 
@@ -131,8 +113,6 @@ type PendingSuggestion = {
   selection: PlateDocumentSelection | null;
   presentation: "inline" | "blocks";
   previewReady: boolean;
-  sourceThreadId?: string;
-  sourceCommentId?: string;
 };
 
 type PendingDelivery = {
@@ -167,8 +147,6 @@ type EditNotice = {
 
 const MODIFICATION_INTENTS = new Set<DocumentCollaborationIntent>(["edit"]);
 const WRITING_INTENTS = new Set<DocumentCollaborationIntent>(["edit", "organize", "delegate"]);
-const PROACTIVE_REVIEW_SETTLE_MS = 20_000;
-const PROACTIVE_REVIEW_JITTER_MS = 10_000;
 
 function pendingRequestStorageKey(scope: string): string {
   return `openpbl:document-collaboration:requests:${scope}`;
@@ -221,10 +199,6 @@ function plainTextLength(html: string): number {
   return (node.textContent ?? "").replace(/\s+/g, "").length;
 }
 
-function isCommentThreadAnchored(thread: DocumentAiCommentThread, candidates: DocumentBlockCandidate[]): boolean {
-  return resolveDocumentCommentAnchor(thread, candidates) >= 0;
-}
-
 function nowId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -267,6 +241,7 @@ export function DocumentAiCollaboration({
   const refreshProjectMemories = projectMemory.refresh;
   const editorRef = useRef<PlateDocumentEditorHandle>(null);
   const { headerRef: workspaceHeaderRef, toolbarTop } = useWorkspaceToolbarOffset();
+  const workspace = useDocumentWorkspaceLayout(studentId ?? "", toolbarTop);
   const submissionIdRef = useRef<string | undefined>(undefined);
   const submissionVersionRef = useRef(0);
   const pendingDraftRef = useRef<PendingDocumentDraft | null>(null);
@@ -286,19 +261,6 @@ export function DocumentAiCollaboration({
   const cancellationControllersRef = useRef<Map<string, AbortController>>(new Map());
   const recoveredRequestIdsRef = useRef<Set<string>>(new Set());
   const recoverRequestRef = useRef<((requestId: string) => void) | null>(null);
-  const commentReplySnapshotRef = useRef(new Map<string, {
-    requestId: string;
-    contributionId: string;
-    threadId: string;
-    message: string;
-    documentHtml: string;
-  }>());
-  const proactiveRequestRef = useRef<Set<string>>(new Set());
-  const proactiveBatchRef = useRef(new Map<string, string>());
-  const terminalProactiveReviewsRef = useRef(new Set<string>());
-  const [proactiveReviewSyncError, setProactiveReviewSyncError] = useState<string | null>(null);
-  const [failedProactiveReviewId, setFailedProactiveReviewId] = useState<string | null>(null);
-  const analyzedParagraphsRef = useRef<Set<string>>(new Set());
   const savedContentRef = useRef("");
   const currentDocumentRef = useRef("");
   const currentConversationRef = useRef("legacy");
@@ -309,9 +271,6 @@ export function DocumentAiCollaboration({
   const [intent, setIntent] = useState<DocumentCollaborationIntent>("discuss");
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<CollaborationMessage[]>([]);
-  const [aiCommentThreads, setAiCommentThreads] = useState<DocumentAiCommentThread[]>([]);
-  const [invalidCommentIds, setInvalidCommentIds] = useState<Set<string>>(new Set());
-  const [commentStatusError, setCommentStatusError] = useState<string | null>(null);
   const [conversationId, setConversationId] = useState("legacy");
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -324,13 +283,8 @@ export function DocumentAiCollaboration({
   const [suggestionError, setSuggestionError] = useState<string | null>(null);
   const [undoableEdit, setUndoableEdit] = useState<UndoableEdit | null>(null);
   const [editNotice, setEditNotice] = useState<EditNotice | null>(null);
-  const [memberOpen, setMemberOpen] = useState(false);
+  const memberOpen = workspace.memberOpen;
   const [submitting, setSubmitting] = useState(false);
-  const [proactiveReviewRetry, setProactiveReviewRetry] = useState(0);
-  const [proactiveReviewScheduler] = useState(() => new DocumentReviewScheduler(
-    () => setProactiveReviewRetry(current => current + 1),
-  ));
-  const [proactiveReviewEnabled, setProactiveReviewEnabled] = useState(true);
   const [submittedVersion, setSubmittedVersion] = useState<{
     sequence: number;
     submittedAt?: string;
@@ -374,39 +328,6 @@ export function DocumentAiCollaboration({
     return () => window.clearTimeout(timer);
   }, [editNotice]);
 
-  const scheduleProactiveReviewWake = useCallback((delayMs: number) => {
-    proactiveReviewScheduler.scheduleWake(delayMs);
-  }, [proactiveReviewScheduler]);
-
-  const scheduleProactiveReviewRetry = useCallback((minimumDelayMs = 0) => {
-    proactiveReviewScheduler.scheduleRetry(minimumDelayMs);
-  }, [proactiveReviewScheduler]);
-
-  useEffect(() => {
-    const replay = () => {
-      // Refocusing a student tab must not cancel the server's busy backoff.
-      scheduleProactiveReviewWake(0);
-    };
-    window.addEventListener("online", replay);
-    window.addEventListener("focus", replay);
-    return () => { window.removeEventListener("online", replay); window.removeEventListener("focus", replay); };
-  }, [scheduleProactiveReviewWake]);
-
-  useEffect(() => {
-    if (!resolvedCourseId || !studentId) return;
-    const scopeKey = `${resolvedCourseId}:${studentId}:${stageKey}:${workspaceKind}`;
-    return subscribeDocumentReviewCompletion({ courseId: resolvedCourseId, studentId }, ({ requestId }) => {
-      if (loadedScopeRef.current !== scopeKey) return;
-      try {
-        // Only the currently processed persisted head may expedite its status
-        // read; later/other requests cannot reorder or acknowledge this outbox.
-        if (readPendingDocumentReviews(scopeKey)[0]?.requestId === requestId) proactiveReviewScheduler.notifyCompleted(requestId);
-      } catch { /* The ordinary recovery path reports invalid local storage. */ }
-    });
-  }, [resolvedCourseId, studentId, stageKey, workspaceKind, proactiveReviewScheduler]);
-
-  useEffect(() => () => proactiveReviewScheduler.clear(), [proactiveReviewScheduler]);
-
   useEffect(() => {
     const recoveries = readOnlyRecoveryControllersRef.current;
     const cancellations = cancellationControllersRef.current;
@@ -435,9 +356,6 @@ export function DocumentAiCollaboration({
     if (loadedScopeRef.current === scopeKey) return;
     loadedScopeRef.current = scopeKey;
     setBusy(false);
-    setProactiveReviewSyncError(null);
-    setFailedProactiveReviewId(null);
-    terminalProactiveReviewsRef.current.clear();
     const localDrafts = readDocumentDrafts(scopeKey);
     const confirmedVersion = existingDocument?.version ?? 0;
     for (const draft of localDrafts) {
@@ -474,13 +392,9 @@ export function DocumentAiCollaboration({
     setPendingSuggestion(null);
     setPendingDelivery(null);
     setDeliveryRevision(null);
-    proactiveRequestRef.current = new Set();
-    analyzedParagraphsRef.current = new Set();
-    proactiveReviewScheduler.clear();
-    setAiCommentThreads([]);
     setUndoableEdit(null);
     requestSnapshotsRef.current = new Map(readPendingRequestSnapshots(scopeKey).map((snapshot) => [snapshot.requestId, snapshot]));
-  }, [course, existingDocument, existingDocument?.content, existingDocument?.id, existingDocument?.version, isExternalArtifact, proactiveReviewScheduler, stageKey, studentId, supportedStage, workspaceKind]);
+  }, [course, existingDocument, existingDocument?.content, existingDocument?.id, existingDocument?.version, isExternalArtifact, stageKey, studentId, supportedStage, workspaceKind]);
 
   useEffect(() => {
     const latest = (course?.projectDocumentVersions ?? [])
@@ -515,9 +429,6 @@ export function DocumentAiCollaboration({
           createdAt: string;
           projectSupport?: ProjectSupportDetails;
         }>;
-        commentThreads?: DocumentAiCommentThread[];
-        reviewedParagraphFingerprints?: string[];
-        proactiveReviewEnabled?: boolean;
         requests?: Array<{
           requestId: string;
           conversationId?: string;
@@ -531,7 +442,6 @@ export function DocumentAiCollaboration({
         }>;
       };
       if (controller.signal.aborted) return;
-      setProactiveReviewEnabled(payload.proactiveReviewEnabled !== false);
       const loadedConversationId = payload.conversationId || "legacy";
       currentConversationRef.current = loadedConversationId;
       setConversationId(loadedConversationId);
@@ -573,18 +483,6 @@ export function DocumentAiCollaboration({
           window.setTimeout(() => recoverRequestRef.current?.(requestId), 0);
         }
       }
-      const commentThreads = payload.commentThreads ?? [];
-      setAiCommentThreads(commentThreads);
-      const reviewedFingerprints = new Set(payload.reviewedParagraphFingerprints ?? []);
-      commentThreads
-        .filter((thread) =>
-          thread.reviewVersion === DOCUMENT_COMMENT_REVIEW_VERSION
-          && Boolean(thread.blockText)
-        )
-        .forEach((thread) => {
-          reviewedFingerprints.add(documentParagraphVersionFingerprint(thread.blockText ?? ""));
-        });
-      analyzedParagraphsRef.current = reviewedFingerprints;
       if (payload.memoriesAvailable !== false && Array.isArray(payload.memories)) replaceProjectMemories(payload.memories);
       else void refreshProjectMemories(controller.signal);
     }).catch(() => {
@@ -722,393 +620,6 @@ export function DocumentAiCollaboration({
     const timer = window.setTimeout(() => void persistDocument(documentHtml, "auto"), 900);
     return () => window.clearTimeout(timer);
   }, [course, documentHtml, documentReady, persistDocument, saveRetry, saveStatus, stageKey, studentId, supportedStage]);
-
-  useEffect(() => {
-    // Peer saves and projection snapshots replace the course object without
-    // changing this student's settled text. Only review-relevant state should
-    // restart the wait before the first review.
-    if (!documentReady || !historyLoaded || !resolvedCourseId || !studentId || !supportedStage || !proactiveReviewEnabled) return;
-    if (saveStatus !== "saved" || busy || pendingSuggestion || pendingDelivery) return;
-    if (proactiveReviewScheduler.isDeferred()) return;
-    const scopeKey = `${resolvedCourseId}:${studentId}:${stageKey}:${workspaceKind}`;
-    const storageKey = `openpbl:ai-collaboration:paragraph-review:v${DOCUMENT_COMMENT_REVIEW_VERSION}:${scopeKey}`;
-    const stableJitterMs = [...scopeKey].reduce(
-      (hash, character) => (hash * 31 + character.charCodeAt(0)) % PROACTIVE_REVIEW_JITTER_MS,
-      0,
-    );
-    let hasPending = false;
-    try { hasPending = readPendingDocumentReviews(scopeKey).length > 0; }
-    catch (error) { setProactiveReviewSyncError(error instanceof Error ? error.message : "本机批注请求无法读取，请保留当前浏览器。"); return; }
-    const cancelReviewAttempt = proactiveReviewScheduler.scheduleAttempt(() => {
-      if (proactiveBatchRef.current.has(scopeKey)) return;
-      let pending: PendingDocumentReview | undefined;
-      try { pending = readPendingDocumentReviews(scopeKey)[0]; }
-      catch (error) { setProactiveReviewSyncError(error instanceof Error ? error.message : "本机批注请求无法读取，请保留当前浏览器。"); return; }
-      if (pending && terminalProactiveReviewsRef.current.has(pending.requestId)) return;
-      const freshReview = !pending;
-      const candidates = editorRef.current?.getBlockCandidates() ?? [];
-
-      try {
-        const stored = JSON.parse(window.sessionStorage.getItem(storageKey) ?? "[]") as unknown;
-        if (Array.isArray(stored)) {
-          stored.filter((item): item is string => typeof item === "string")
-            .forEach((item) => analyzedParagraphsRef.current.add(item));
-        }
-      } catch {
-        window.sessionStorage.removeItem(storageKey);
-      }
-
-      const candidatesToReview = candidates.filter((item) => {
-        const type = item.type.toLowerCase();
-        if (!["p", "blockquote", "h1", "h2", "h3"].includes(type)) return false;
-        if (!isReviewableDocumentParagraph(item.text)) return false;
-        const signature = documentParagraphVersionFingerprint(item.text);
-        const hasCompletedReview = aiCommentThreads.some((thread) =>
-          thread.reviewVersion === DOCUMENT_COMMENT_REVIEW_VERSION
-          && Boolean(thread.blockText)
-          && documentParagraphVersionFingerprint(thread.blockText ?? "") === signature
-        );
-        return !analyzedParagraphsRef.current.has(signature)
-          && !hasCompletedReview
-          && !proactiveRequestRef.current.has(signature);
-      });
-      if (!pending && !candidatesToReview.length) return;
-      const newCandidates = candidatesToReview.slice(0, DOCUMENT_COMMENT_REVIEW_BATCH_SIZE);
-      const hasMoreCandidates = Boolean(pending) || candidatesToReview.length > newCandidates.length;
-      try {
-        pending ??= queueDocumentReview({
-          action: "proactive-document-comments", courseId: resolvedCourseId, studentId, stageKey, workspaceKind,
-          paragraphs: newCandidates.map(candidate => ({
-            candidateId: candidate.blockId ? `block:${candidate.blockId}` : `index:${candidate.blockIndex}`,
-            blockId: candidate.blockId, blockIndex: candidate.blockIndex, targetText: candidate.text,
-          })), documentHtml,
-        });
-      } catch (error) {
-        setProactiveReviewSyncError(error instanceof Error ? error.message : "本机无法保留批注请求，恢复浏览器存储后将重试。");
-        return;
-      }
-      const review = pending;
-      const reviewBody = JSON.parse(review.body) as DocumentReviewBody;
-      const requests = reviewBody.paragraphs.map(paragraph => ({
-        candidate: { blockId: paragraph.blockId, blockIndex: paragraph.blockIndex, text: paragraph.targetText },
-        signature: documentParagraphVersionFingerprint(paragraph.targetText),
-      }));
-      requests.forEach(({ signature }) => proactiveRequestRef.current.add(signature));
-      proactiveBatchRef.current.set(scopeKey, review.requestId);
-      void sendOrPollDocumentReview(review, freshReview, proactiveReviewScheduler.consumeCompletionPoll(review.requestId)).then(async (response) => {
-        const payload = await response.json().catch(() => ({})) as {
-          error?: string;
-          retryable?: boolean;
-          requestId?: string;
-          status?: "processing" | "completed" | "failed" | "cancelled";
-          retryAfterMs?: number;
-          reviewDecision?: { action?: string; documentVersion?: string };
-          commentThreads?: DocumentAiCommentThread[];
-          reviewedParagraphFingerprints?: string[];
-          reviewedCandidateIds?: string[];
-          complete?: boolean;
-          documentVersion?: string;
-          proactiveReviewEnabled?: boolean;
-        };
-        if (!response.ok && payload.status !== "cancelled") {
-          const retryAfterSeconds = Number(response.headers.get("Retry-After"));
-          if (loadedScopeRef.current === scopeKey) {
-            const minimum = Number.isFinite(retryAfterSeconds) ? retryAfterSeconds * 1_000 : 0;
-            if (response.status === 503 && payload.error === "AI_PROACTIVE_REVIEW_BUSY") {
-              proactiveReviewScheduler.scheduleCapacityRetry(minimum);
-            } else {
-              scheduleProactiveReviewRetry(minimum);
-            }
-          }
-          return;
-        }
-        if (payload.proactiveReviewEnabled === false) {
-          if (loadedScopeRef.current === scopeKey) setProactiveReviewEnabled(false);
-          return;
-        }
-        if (payload.status === "failed" && payload.retryable === false) {
-          terminalProactiveReviewsRef.current.add(review.requestId);
-          if (loadedScopeRef.current === scopeKey) {
-            setProactiveReviewSyncError("自动审阅暂未完成，原请求和文档已保留。");
-            setFailedProactiveReviewId(review.requestId);
-          }
-          return;
-        }
-        const acknowledged = await acknowledgeDocumentReview(review, payload);
-        // Clearing is bound to this persisted request. A late reply from another
-        // course or an earlier document must not update the current editor.
-        if (loadedScopeRef.current !== scopeKey) return;
-        if (!acknowledged) {
-          proactiveReviewScheduler.scheduleStatusPoll(review.requestId, payload.retryAfterMs ?? 5_000);
-          return;
-        }
-        setProactiveReviewSyncError(null);
-        if (payload.status === "cancelled") { scheduleProactiveReviewRetry(); return; }
-        const currentHash = payload.documentVersion
-          ? await documentVersionDigest(currentDocumentRef.current).catch(() => null)
-          : null;
-        if (currentDocumentRef.current !== reviewBody.documentHtml || (payload.documentVersion && currentHash !== null && currentHash !== payload.documentVersion)) {
-          scheduleProactiveReviewWake(1_500);
-          return;
-        }
-        const confirmedFingerprints = new Set(payload.reviewedParagraphFingerprints ?? []);
-        const confirmedCandidateIds = new Set(payload.reviewedCandidateIds ?? []);
-        const confirmedRequests = requests.filter(({ signature, candidate }) =>
-          confirmedFingerprints.has(signature)
-          || confirmedCandidateIds.has(candidate.blockId ? `block:${candidate.blockId}` : `index:${candidate.blockIndex}`)
-        );
-        confirmedRequests.forEach(({ signature }) => analyzedParagraphsRef.current.add(signature));
-        try {
-          window.sessionStorage.setItem(
-            storageKey,
-            JSON.stringify([...analyzedParagraphsRef.current].slice(-200)),
-          );
-        } catch { /* Server review checkpoints remain authoritative. */ }
-        if (payload.complete === false || confirmedRequests.length < requests.length) {
-          scheduleProactiveReviewRetry();
-        } else {
-          proactiveReviewScheduler.resetAttempts();
-          if (hasMoreCandidates) {
-            scheduleProactiveReviewWake(Math.floor(Math.random() * PROACTIVE_REVIEW_JITTER_MS));
-          }
-        }
-        const liveCandidates = editorRef.current?.getBlockCandidates() ?? [];
-        const incoming = (payload.commentThreads ?? []).filter((thread) => {
-          const original = requests.find(({ candidate }) =>
-            candidate.blockId ? candidate.blockId === thread.blockId : candidate.blockIndex === thread.blockIndex);
-          if (!original) return false;
-          const live = liveCandidates.find((candidate) =>
-            original.candidate.blockId ? candidate.blockId === original.candidate.blockId : candidate.blockIndex === original.candidate.blockIndex);
-          return Boolean(live
-            && live.text.replace(/\s+/g, " ").trim() === original.candidate.text.replace(/\s+/g, " ").trim()
-            && live.text.includes(thread.targetText));
-        });
-        if (!incoming.length) return;
-        const incomingIds = new Set(incoming.map((thread) => thread.id));
-        setAiCommentThreads((current) => [
-          ...current.filter((thread) => !incomingIds.has(thread.id)),
-          ...incoming,
-        ]);
-      }).catch((error) => {
-        if (loadedScopeRef.current !== scopeKey) return;
-        setProactiveReviewSyncError(error instanceof Error ? error.message : "后台审阅尚未同步，恢复连接后将重试。");
-        scheduleProactiveReviewRetry();
-      }).finally(() => {
-        if (proactiveBatchRef.current.get(scopeKey) === review.requestId) proactiveBatchRef.current.delete(scopeKey);
-        if (loadedScopeRef.current === scopeKey) requests.forEach(({ signature }) => proactiveRequestRef.current.delete(signature));
-      });
-    }, hasPending || proactiveReviewRetry > 0 ? 1_000 : PROACTIVE_REVIEW_SETTLE_MS + stableJitterMs);
-    return cancelReviewAttempt;
-  }, [aiCommentThreads, busy, resolvedCourseId, documentHtml, documentReady, historyLoaded, pendingDelivery, pendingSuggestion, proactiveReviewEnabled, proactiveReviewRetry, proactiveReviewScheduler, saveStatus, scheduleProactiveReviewRetry, scheduleProactiveReviewWake, stageKey, studentId, supportedStage, workspaceKind]);
-
-  useEffect(() => {
-    if (!documentReady) return;
-    const candidates = editorRef.current?.getBlockCandidates();
-    if (!candidates) return;
-    setInvalidCommentIds(new Set(aiCommentThreads
-      .filter((thread) => !isCommentThreadAnchored(thread, candidates))
-      .map((thread) => thread.id)));
-  }, [aiCommentThreads, documentHtml, documentReady]);
-
-  const replyToDocumentComment = useCallback(async ({
-    threadId,
-    message,
-  }: {
-    threadId: string;
-    message: string;
-  }) => {
-    if (!course || !studentId || !supportedStage) {
-      throw new Error("当前项目状态已经变化，请刷新页面后重试。");
-    }
-    if ((pendingSuggestion || pendingDelivery) && /(?:修改|改写|替换|润色|重写|直接改)/.test(message)) {
-      throw new Error("已有修改或交付待审阅。你可以继续讨论这条批注；请先处理现有内容，再请求新的修改。");
-    }
-    const sourceThread = aiCommentThreads.find((thread) => thread.id === threadId);
-    if (!sourceThread) throw new Error("这条批注已经失效，请刷新页面后重试。");
-    const previousReply = commentReplySnapshotRef.current.get(threadId);
-    const replySnapshot = previousReply?.message === message && previousReply.documentHtml === documentHtml
-      ? previousReply
-      : {
-          requestId: nowId("document-comment-ai-request"),
-          contributionId: nowId("document-comment-ai-contribution"),
-          threadId,
-          message,
-          documentHtml,
-        };
-    commentReplySnapshotRef.current.set(threadId, replySnapshot);
-    const { requestId, contributionId } = replySnapshot;
-    const query = new URLSearchParams({ courseId: course.id, studentId, stageKey, workspaceKind, requestId });
-    const { response, payload } = await sendOrRecoverDocumentRequest<{
-      status?: "processing" | "completed" | "failed" | "cancelled";
-      retryAfterMs?: number; retryable?: boolean;
-      commentThread?: DocumentAiCommentThread; message?: string;
-      result?: DocumentAiCommentReplyResult;
-    }>({
-      statusUrl: `/api/ai-collaboration/document?${query}`,
-      retry: Boolean(previousReply && previousReply.requestId === requestId),
-      submit: {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student", "X-Request-Id": requestId },
-        body: JSON.stringify({ action: "reply-document-comment", commentThreadId: threadId,
-          courseId: course.id, studentId, stageKey, workspaceKind,
-          documentHtml: replySnapshot.documentHtml, message: replySnapshot.message,
-          requestId, contributionId }),
-      },
-    });
-    if (!response.ok || !payload.commentThread) {
-      throw new Error(payload.message ?? "AI 组员暂时无法回复这条批注，请稍后重试。");
-    }
-    commentReplySnapshotRef.current.delete(threadId);
-    setAiCommentThreads((current) => [
-      ...current.filter((thread) => thread.id !== payload.commentThread!.id),
-      payload.commentThread!,
-    ]);
-    if (!payload.result?.suggestion || pendingSuggestion || pendingDelivery) return;
-
-    const suggestion = payload.result.suggestion;
-    const sourceCommentId = [...payload.commentThread.comments]
-      .reverse()
-      .find((comment) => comment.role === "assistant")?.id;
-    const selectionSnapshot = editorRef.current?.resolveCommentSelection({
-      blockId: sourceThread.blockId,
-      anchorVersion: sourceThread.anchorVersion,
-      blockIndex: sourceThread.blockIndex,
-      expectedBlockText: sourceThread.blockText ?? sourceThread.targetText,
-      targetText: suggestion.targetText,
-    }) ?? null;
-    const preview = selectionSnapshot
-      ? editorRef.current?.previewAiSuggestion({
-          operation: "replace",
-          ...selectionSnapshot,
-          replacement: suggestion.replacement,
-        })
-      : undefined;
-    const contribution: AiContribution = {
-      id: contributionId,
-      courseId: course.id,
-      studentId,
-      stageKey,
-      companionId: "critic",
-      impact: "high",
-      request: message,
-      suggestion: `${payload.result.message}\n${suggestion.replacement || "（删除所选内容）"}`,
-      sourceEvidenceIds: (course.learningEvidence ?? [])
-        .filter((item) => item.studentId === studentId && item.stageKey === stageKey)
-        .slice(-8)
-        .map((item) => item.id),
-      proposedChange: suggestion.title,
-      status: "pending-decision",
-      createdAt: new Date().toISOString(),
-    };
-    session.upsertAiContribution(contribution);
-    const confirmation = session.upsertCompanionConfirmation({
-      courseId: course.id,
-      studentId,
-      stageKey,
-      action: "edit-workspace",
-      title: suggestion.title,
-      summary: suggestion.reason,
-      payload: {
-        kind: "document-comment-edit",
-        documentTitle,
-        commentThreadId: threadId,
-        targetText: suggestion.targetText,
-        replacement: suggestion.replacement,
-        selectionAnchor: selectionSnapshot?.anchor,
-        selectionFocus: selectionSnapshot?.focus,
-        contributionId: contribution.id,
-      },
-      status: "pending",
-    });
-    setPendingSuggestion({
-      id: nowId("comment-suggestion"),
-      confirmationId: confirmation.id,
-      contribution,
-      suggestion,
-      selection: selectionSnapshot,
-      presentation: preview?.presentation
-        ?? (suggestion.targetText.length >= 220 ? "blocks" : "inline"),
-      previewReady: preview?.ok === true,
-      sourceThreadId: threadId,
-      sourceCommentId,
-    });
-    setSuggestionError(
-      preview?.ok
-        ? null
-        : preview?.reason ?? "批注对应的文字已经变化，未能在正文中标出修改。请拒绝本次建议后重新讨论。",
-    );
-    session.addCompanionProcessRecord({
-      courseId: course.id,
-      studentId,
-      stageKey,
-      title: "AI 组员从段落批注提出修改",
-      summary: suggestion.reason,
-      source: "agent",
-      companionId: "critic",
-    });
-  }, [aiCommentThreads, course, documentHtml, documentTitle, pendingDelivery, pendingSuggestion, session, stageKey, studentId, supportedStage, workspaceKind]);
-
-  const markDocumentCommentRead = useCallback(async ({ threadId }: { threadId: string }) => {
-    if (!course || !studentId || !supportedStage) return;
-    const optimisticReadAt = new Date().toISOString();
-    setAiCommentThreads((current) => current.map((thread) =>
-      thread.id === threadId ? { ...thread, readAt: optimisticReadAt } : thread
-    ));
-    const response = await boundedFetch("/api/ai-collaboration/document", {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
-      body: JSON.stringify({
-        action: "read-document-comment",
-        commentThreadId: threadId,
-        courseId: course.id,
-        studentId,
-        stageKey,
-        workspaceKind,
-      }),
-    });
-    const payload = await response.json().catch(() => ({})) as { readAt?: string };
-    if (response.ok && payload.readAt) {
-      setAiCommentThreads((current) => current.map((thread) =>
-        thread.id === threadId ? { ...thread, readAt: payload.readAt } : thread
-      ));
-    }
-  }, [course, stageKey, studentId, supportedStage, workspaceKind]);
-
-  const updateDocumentCommentStatus = useCallback(async ({
-    threadId,
-    status,
-  }: {
-    threadId: string;
-    status: "open" | "resolved" | "deferred" | "not-applicable";
-  }) => {
-    if (!course || !studentId || !supportedStage) throw new Error("当前项目状态已变化，请刷新后重试。");
-    const previous = aiCommentThreads.find((thread) => thread.id === threadId);
-    if (!previous) throw new Error("这条批注已失效，请刷新后重试。");
-    setCommentStatusError(null);
-    setAiCommentThreads((current) => current.map((thread) => thread.id === threadId ? { ...thread, status } : thread));
-    try {
-      const response = await boundedFetch("/api/ai-collaboration/document", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
-        body: JSON.stringify({
-          action: "set-document-comment-status",
-          commentThreadId: threadId,
-          status,
-          courseId: course.id,
-          studentId,
-          stageKey,
-          workspaceKind,
-        }),
-      });
-      const payload = await response.json().catch(() => ({})) as { commentThread?: DocumentAiCommentThread; message?: string };
-      if (!response.ok || !payload.commentThread) throw new Error(payload.message ?? "批注状态未能保存，请稍后重试。");
-      setAiCommentThreads((current) => current.map((thread) => thread.id === threadId ? payload.commentThread! : thread));
-    } catch (statusError) {
-      setAiCommentThreads((current) => current.map((thread) => thread.id === threadId ? previous : thread));
-      setCommentStatusError(statusError instanceof Error ? statusError.message : "批注状态未能保存，请稍后重试。");
-      throw statusError;
-    }
-  }, [aiCommentThreads, course, stageKey, studentId, supportedStage, workspaceKind]);
 
   function handleDocumentChange(html: string) {
     const retained = keepLocalDraft(html);
@@ -1335,6 +846,7 @@ export function DocumentAiCollaboration({
         companionId: contribution.companionId,
       });
       if (canReview && payload.result.suggestion && selectionSnapshot) {
+        workspace.revealDocument();
         const preview = editorRef.current?.previewAiSuggestion({
           operation: "replace",
           ...selectionSnapshot,
@@ -1371,6 +883,7 @@ export function DocumentAiCollaboration({
         setSuggestionError(preview?.ok ? null : preview?.reason ?? "未能在正文中生成修改标记，请重新选择目标内容后再试。");
       }
       if (canReview && payload.result.suggestion && !selectionSnapshot && payload.result.suggestion.operation === "insert") {
+        workspace.revealDocument();
         const preview = editorRef.current?.previewAiSuggestion({
           operation: "insert",
           replacement: payload.result.suggestion.replacement,
@@ -1663,6 +1176,7 @@ export function DocumentAiCollaboration({
 
   function resolveSuggestion(decision: "adopted" | "rejected") {
     if (!pendingSuggestion || !course) return;
+    workspace.revealDocument();
     const decisionId = `document-ai-decision-${pendingSuggestion.contribution.id}`;
     if (decision === "rejected") {
       if (pendingSuggestion.previewReady) {
@@ -1695,8 +1209,8 @@ export function DocumentAiCollaboration({
         companionId: pendingSuggestion.contribution.companionId,
       });
       recordAiInteraction({
-        conversationId: pendingSuggestion.sourceThreadId ?? conversationId,
-        source: pendingSuggestion.sourceThreadId ? "proactive-comment" : "selection",
+        conversationId: conversationId,
+        source: "selection",
         eventType: "decision",
         content: "学生拒绝 AI 修改建议，保留原文。",
         payload: { decision: "rejected", contributionId: pendingSuggestion.contribution.id },
@@ -1741,8 +1255,8 @@ export function DocumentAiCollaboration({
       companionId: pendingSuggestion.contribution.companionId,
     });
     recordAiInteraction({
-      conversationId: pendingSuggestion.sourceThreadId ?? conversationId,
-      source: pendingSuggestion.sourceThreadId ? "proactive-comment" : "selection",
+      conversationId: conversationId,
+      source: "selection",
       eventType: "decision",
       content: `学生确认应用 AI 修改：${pendingSuggestion.suggestion.title}`,
       payload: { decision: "adopted", contributionId: pendingSuggestion.contribution.id, confirmationId: pendingSuggestion.confirmationId },
@@ -1754,8 +1268,8 @@ export function DocumentAiCollaboration({
       confirmationId: pendingSuggestion.confirmationId,
       contribution: pendingSuggestion.contribution,
       decisionId,
-      conversationId: pendingSuggestion.sourceThreadId ?? conversationId,
-      source: pendingSuggestion.sourceThreadId ? "proactive-comment" : "selection",
+      conversationId: conversationId,
+      source: "selection",
     });
     setEditNotice({ kind: "applied", title: pendingSuggestion.suggestion.title });
     setPendingSuggestion(null);
@@ -2017,9 +1531,6 @@ export function DocumentAiCollaboration({
     );
   }
 
-  const historicalComments = aiCommentThreads.filter((thread) =>
-    documentAiCommentStatus(thread) !== "open" || invalidCommentIds.has(thread.id));
-
   return (
     <main className="flex min-h-dvh flex-col bg-[var(--pbl-bg)] pt-16 text-[var(--pbl-text)]">
       <DashboardTopBar
@@ -2081,7 +1592,7 @@ export function DocumentAiCollaboration({
         saveChainRef.current = resolution;
         await resolution;
       }} />}
-      <header ref={workspaceHeaderRef} className={cn(collaborationStyles.workspaceHeader, "sticky top-16 z-[60] min-h-16 border-b border-[var(--pbl-border)] bg-[color-mix(in_srgb,var(--pbl-surface)_96%,transparent)] backdrop-blur-sm")}>
+      <header ref={workspaceHeaderRef} className={cn(collaborationStyles.workspaceHeader, "sticky top-16 z-[60] min-h-16 border-b border-[var(--pbl-border)] bg-[color-mix(in_srgb,var(--pbl-surface)_96%,transparent)] backdrop-blur-sm")} style={{ maxHeight: "max(88px, calc(100dvh - 256px))" }}>
         <div className="flex min-h-16 w-full flex-wrap items-center justify-between gap-3 px-2 py-2 sm:px-3 lg:px-4">
           <CollaborationProjectDetails
             course={course}
@@ -2101,20 +1612,6 @@ export function DocumentAiCollaboration({
               const anchor = document.createElement("a"); anchor.href = url; anchor.download = "本机文档草稿.json"; anchor.click(); URL.revokeObjectURL(url);
             }}>下载本机草稿</button></span>}
             {interactionSyncError && <span role="alert" className="text-xs text-rose-700">{interactionSyncError}</span>}
-            {proactiveReviewSyncError && <span role="alert" className="text-xs text-rose-700">{proactiveReviewSyncError}</span>}
-            {failedProactiveReviewId && <Button variant="outline" size="sm" onClick={async () => {
-              const requestId = failedProactiveReviewId;
-              try {
-                const response = await boundedFetch("/api/ai-collaboration/document", {
-                  method: "POST", headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
-                  body: JSON.stringify({ action: "resume-proactive-review", courseId: resolvedCourseId, studentId, stageKey, workspaceKind, requestId }),
-                }, 15_000);
-                if (!response.ok) throw new Error("暂时无法重新审阅，请稍后重试。");
-                terminalProactiveReviewsRef.current.delete(requestId);
-                setFailedProactiveReviewId(null); setProactiveReviewSyncError(null);
-                proactiveReviewScheduler.clear(); scheduleProactiveReviewWake(0);
-              } catch (error) { setProactiveReviewSyncError(error instanceof Error ? error.message : "暂时无法重新审阅。"); }
-            }}>重新审阅</Button>}
             {isExternalArtifact ? (
               <ExternalArtifactSubmission course={course} studentId={studentId} />
             ) : stageKey === "make" && inferStageCollectionMode(course.stages) === "new" ? (
@@ -2144,18 +1641,12 @@ export function DocumentAiCollaboration({
         </div>
       </header>
 
-      <div aria-hidden="true" className="pointer-events-none fixed inset-x-0 z-[59] h-3 bg-[var(--pbl-bg)]" style={{ top: toolbarTop - 12 }} />
-
-      <div className={cn(
-        "relative w-full flex-1 px-2 py-3 transition-[padding] duration-300 sm:px-3 lg:px-4",
-        memberOpen && "xl:pr-[32rem]",
-      )}>
-        <section className="min-w-0 overflow-visible border-y border-[var(--pbl-border)] bg-white lg:border-x-0">
+      <DocumentWorkspaceLayout controller={workspace} editor={
+        <section className="min-w-0 overflow-visible bg-white">
           <div className="px-1 sm:px-2">
             {documentReady ? (
               <PlateDocumentEditor
                 appliedAiEdit={undoableEdit ? { title: undoableEdit.title, onUndo: undoAiEdit } : undefined}
-                aiCommentThreads={aiCommentThreads}
                 aiContext={{
                   courseId,
                   studentId,
@@ -2164,27 +1655,17 @@ export function DocumentAiCollaboration({
                   currentTask: stage?.label,
                 }}
                 minHeight={700}
-                stickyToolbarTop={toolbarTop}
+                containedWorkspace
+                stickyToolbarTop={0}
+                aiMemberControls={workspace.aiMemberControls}
                 workspaceLabel={isExternalArtifact ? "成果协作稿" : "文档"}
                 onChange={handleDocumentChange}
-                onAiCommentRead={markDocumentCommentRead}
-                onAiCommentReply={replyToDocumentComment}
-                onAiCommentStatusChange={updateDocumentCommentStatus}
                 onAiSuggestionDecision={(decision) => {
                   resolveSuggestion(decision === "accepted" ? "adopted" : "rejected");
                 }}
                 onImageUpload={uploadDocumentImage}
-                onOpenAiMember={() => { setMemberOpen(true); setError(null); }}
+                onOpenAiMember={() => { workspace.openMember(); setError(null); }}
                 onSelectionChange={setSelection}
-                pendingAiCommentSuggestion={pendingSuggestion?.sourceThreadId ? {
-                  threadId: pendingSuggestion.sourceThreadId,
-                  assistantCommentId: pendingSuggestion.sourceCommentId,
-                  title: pendingSuggestion.suggestion.title,
-                  targetText: pendingSuggestion.suggestion.targetText,
-                  replacement: pendingSuggestion.suggestion.replacement,
-                  reason: pendingSuggestion.suggestion.reason,
-                  error: suggestionError,
-                } : undefined}
                 ref={editorRef}
                 value={documentHtml}
               />
@@ -2194,28 +1675,8 @@ export function DocumentAiCollaboration({
             <span>{plainTextLength(documentHtml)} 字 · {isExternalArtifact ? "成果协作稿自动保存" : "当前草稿自动保存"}</span>
             {canSubmitFinal && submittedVersion ? <a className="ml-3 font-semibold text-emerald-700 hover:underline" download href={submittedVersion.downloadUrl}>下载第 {submittedVersion.sequence} 版 Word</a> : null}
           </footer>
-          {historicalComments.length ? (
-            <details className="border-t border-stone-100 px-5 py-3 text-xs text-stone-600">
-              <summary className="cursor-pointer font-medium">批注历史 · {historicalComments.length} 条</summary>
-              {commentStatusError ? <p className="mt-2 text-rose-700" role="alert">{commentStatusError}</p> : null}
-              <div className="mt-3 space-y-2">
-                {historicalComments.map((thread) => {
-                  const status = invalidCommentIds.has(thread.id) ? "invalidated" : documentAiCommentStatus(thread);
-                  const label = status === "resolved" ? "已处理" : status === "deferred" ? "暂不处理" : status === "not-applicable" ? "不适用" : "依据已失效";
-                  return <div className="rounded-lg border border-stone-200 bg-stone-50 p-2.5" key={thread.id}>
-                    <div className="flex items-start justify-between gap-3">
-                      <p className="min-w-0 flex-1 line-clamp-2 text-stone-800">{thread.comments.find((comment) => comment.role === "assistant")?.content ?? thread.targetText}</p>
-                      <span className="shrink-0 text-stone-500">{label}</span>
-                    </div>
-                    {status !== "invalidated" ? <button className="mt-2 rounded border border-stone-300 px-2 py-1 text-stone-700 hover:bg-white" onClick={() => void updateDocumentCommentStatus({ threadId: thread.id, status: "open" }).catch(() => undefined)} type="button">重新打开</button> : null}
-                  </div>;
-                })}
-              </div>
-            </details>
-          ) : null}
         </section>
-
-        {memberOpen ? (
+      } member={
           <AiMemberWorkspace
             busy={busy}
             draft={draft}
@@ -2226,7 +1687,8 @@ export function DocumentAiCollaboration({
             memoryContinuation={projectMemory.continuation}
             onAcceptChange={() => resolveSuggestion("adopted")}
             onChangeDraft={setDraft}
-            onClose={() => setMemberOpen(false)}
+            onClose={workspace.closeMember}
+            onViewDocument={workspace.revealDocument}
             onDismissError={() => setError(null)}
             onDeleteMessage={(messageId) => { void deleteConversationMessage(messageId); }}
             onRetryMessage={retryMessage}
@@ -2242,7 +1704,7 @@ export function DocumentAiCollaboration({
             onDeleteMemory={projectMemory.deleteMemory}
             onClearMemories={projectMemory.clearMemories}
             workspaceLabel={isExternalArtifact ? "成果协作稿" : "文档"}
-            pendingChange={pendingSuggestion && !pendingSuggestion.sourceThreadId ? {
+            pendingChange={pendingSuggestion ? {
               title: pendingSuggestion.suggestion.title,
               reason: pendingSuggestion.suggestion.reason,
               operation: pendingSuggestion.suggestion.operation,
@@ -2254,14 +1716,19 @@ export function DocumentAiCollaboration({
               error: pendingDelivery.error,
             } : null}
             projectTitle={projectTitle}
+            panelId={workspace.aiMemberControls.panelId}
+            avatarRef={workspace.memberAvatarRef}
+            headingRef={workspace.memberHeadingRef}
+            avatarHidden={workspace.phase === "opening" || workspace.phase === "closing"}
           />
-        ) : null}
-        {!memberOpen && (pendingDelivery || (pendingSuggestion && !pendingSuggestion.sourceThreadId)) ? (
+      } />
+      <div>
+        {!memberOpen && (pendingDelivery || (pendingSuggestion)) ? (
           <button
             className="fixed bottom-5 right-5 z-[79] inline-flex items-center gap-2 rounded-xl border border-stone-200 bg-white px-4 py-3 text-xs font-semibold text-stone-900 shadow-[0_16px_48px_-18px_rgba(28,25,23,0.5)] transition hover:-translate-y-0.5 hover:shadow-xl"
             onClick={() => {
               setIntent(pendingDelivery ? "delegate" : "edit");
-              setMemberOpen(true);
+              workspace.openMember();
             }}
             type="button"
           >

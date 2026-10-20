@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { randomUUID } from "node:crypto";
 import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
@@ -170,10 +171,12 @@ async function postArtifact(
       },
     }).catch(() => undefined);
     if (input.kind === "pdf") {
-      try {
-        const { enqueueShowcaseRecommendationForStudent } = await import("@/lib/showcase/recommendation-service");
-        await enqueueShowcaseRecommendationForStudent(courseId, studentId);
-      } catch (error) { console.error("[artifact-upload] recommendation preparation will be recovered by the background worker", error); }
+      after(async () => {
+        try {
+          const { enqueueShowcaseRecommendationForStudent } = await import("@/lib/showcase/recommendation-service");
+          await enqueueShowcaseRecommendationForStudent(courseId, studentId);
+        } catch (error) { console.error("[artifact-upload] recommendation preparation will be recovered by the background worker", error); }
+      });
     }
     mark('notification');
     return success(durable.response, 201);

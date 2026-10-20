@@ -12,13 +12,12 @@ import {
   RotateCcwIcon,
   StrikethroughIcon,
   UnderlineIcon,
-  WandSparklesIcon,
 } from 'lucide-react';
 import { KEYS } from 'platejs';
 import { useEditorReadOnly } from 'platejs/react';
 import { useOpenPblEditorContext } from '@/components/editor/openpbl-editor-context';
 
-import { AIToolbarButton } from './ai-toolbar-button';
+import { AiMemberLauncher } from '@/components/editor/ai-member-launcher';
 import { AlignToolbarButton } from './align-toolbar-button';
 import { CommentToolbarButton } from './comment-toolbar-button';
 import { FontColorToolbarButton } from './font-color-toolbar-button';
@@ -82,15 +81,6 @@ export function FixedToolbarButtons() {
       {
         id: 'history',
         content: <><UndoToolbarButton /><RedoToolbarButton /></>,
-      },
-      {
-        id: 'ai-member',
-        content: (
-          <AIToolbarButton tooltip="AI 协作">
-            <WandSparklesIcon />
-            <span>AI 组员</span>
-          </AIToolbarButton>
-        ),
       },
       {
         id: 'insert-and-style',
@@ -206,7 +196,9 @@ export function FixedToolbarButtons() {
   );
 
   return (
-    <div className="flex min-w-0 w-full overflow-hidden" ref={containerRef}>
+    <div className="flex min-w-0 w-full overflow-hidden">
+      {!readOnly ? <AiMemberLauncher /> : null}
+      <div className="flex min-w-0 flex-1 overflow-hidden" ref={containerRef}>
       {groups.filter((group) => !hiddenIdSet.has(group.id)).map((group) => renderGroup(group))}
       <div className="grow" />
       <ToolbarGroup data-toolbar-overflow-more>
@@ -217,6 +209,7 @@ export function FixedToolbarButtons() {
           overflowCount={hiddenGroupIds.length}
         />
       </ToolbarGroup>
+      </div>
     </div>
   );
 }

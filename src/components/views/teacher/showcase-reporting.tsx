@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { boundedFetch } from "@/lib/browser/bounded-fetch";
 import { createPortal } from "react-dom";
 import { ArrowDown, ArrowUp, Download, FileText, List, LoaderCircle, Maximize, Minus, MonitorUp, Plus, Square, X } from "lucide-react";
 import { ShowcaseSelectionPanel } from "@/components/showcase/showcase-selection-panel";
@@ -47,7 +48,7 @@ export function NewShowcaseTeacherView({ course, focus, controller, presentation
   const [selectedStudentId, setSelectedStudentId] = useState<string>();
   const [selectedArtifactVersionId, setSelectedArtifactVersionId] = useState<string>();
   const [selectedDisplayMode, setSelectedDisplayMode] = useState<"continuous" | "slides">("slides");
-  const [listTab, setListTab] = useState<"recommended" | "all" | "selected">("recommended");
+  const [listTab, setListTab] = useState<"recommended" | "all" | "selected">("all");
   const [query, setQuery] = useState("");
   const [browsePresentationId, setBrowsePresentationId] = useState<string>();
   const [studentsOpen, setStudentsOpen] = useState(false);
@@ -57,6 +58,8 @@ export function NewShowcaseTeacherView({ course, focus, controller, presentation
   const [moreOpen, setMoreOpen] = useState(false);
   const [assessmentStudentId, setAssessmentStudentId] = useState("");
   const [readingPositions, setReadingPositions] = useState<Record<string, ShowcaseViewStatePatch>>({});
+  const [localFullscreen, setLocalFullscreen] = useState<{ artifact: FinalArtifactSummary; studentName: string; displayMode: "continuous" | "slides" }>();
+  const localFullscreenTrigger = useRef<HTMLButtonElement>(null);
   const [recommendations, setRecommendations] = useState<ShowcaseRecommendations>();
   const [recommendationError, setRecommendationError] = useState<string>();
   const [recommendationUpdated, setRecommendationUpdated] = useState(false);
@@ -70,7 +73,7 @@ export function NewShowcaseTeacherView({ course, focus, controller, presentation
     let timer: ReturnType<typeof setTimeout>;
     const read = async (method: "GET") => {
       try {
-        const response = await fetch(recommendationsUrl, { method, cache: "no-store", signal: abort.signal });
+        const response = await boundedFetch(recommendationsUrl, { method, cache: "no-store", signal: abort.signal });
         const result = await response.json();
         if (!response.ok) throw new Error(result.message ?? "推荐读取失败");
         if (abort.signal.aborted) return;
@@ -103,7 +106,7 @@ export function NewShowcaseTeacherView({ course, focus, controller, presentation
   const targetSource = recommendations?.targetSource ?? (data?.queueConfig?.presenterCount ? "teacher" : course.content.stagePlan?.showcasePlan?.presenterCount ? "plan" : "default");
   const presentableCount = students.filter((student) => presentable(student.artifacts)).length;
   const candidateIds = recommendations?.candidates.map((candidate) => candidate.studentId) ?? students.filter((student) => presentable(student.artifacts) && !protectedIds.includes(student.studentId)).map((student) => student.studentId);
-  const recommendedIds = recommendations?.recommendedStudentIds ?? candidateIds.slice(0, Math.max(0, targetCount - selectedIds.length));
+  const recommendedIds = recommendations?.recommendedStudentIds ?? [];
   const next = queue.find((item) => selectedIds.includes(item.studentId) && !completedStatuses.includes(item.status) && item.status !== "presenting" && presentable(item.artifacts));
   const startTarget = active ? undefined : next;
   const selectedStudent = students.find((student) => student.studentId === (selectedStudentId ?? focus?.studentId))
@@ -113,11 +116,12 @@ export function NewShowcaseTeacherView({ course, focus, controller, presentation
   const selectedQueueItem = queue.find((item) => item.studentId === selectedStudent?.studentId);
   const activeArtifact = active ? artifactForPresentation(active) : undefined;
   const showingProjection = Boolean(active && minimizedId !== active.id && presentation !== "analytics");
-  const displayIds = listTab === "recommended" ? (recommendedIds.length ? recommendedIds : candidateIds.slice(0, targetCount)) : listTab === "selected" ? selectedIds : students.map((student) => student.studentId);
+  const showingLocalFullscreen = Boolean(localFullscreen && presentation !== "analytics");
+  const displayIds = listTab === "recommended" ? recommendedIds : listTab === "selected" ? selectedIds : students.map((student) => student.studentId);
   const visibleStudents = displayIds.flatMap((id) => students.find((student) => student.studentId === id) ?? []).filter((student) => student.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
 
   useEffect(() => {
-    if (!browseOpen) return;
+    if (!browseOpen || showingLocalFullscreen) return;
     const dialog = document.querySelector<HTMLElement>('[aria-label="浏览学生作品"]');
     const previousFocus = document.activeElement as HTMLElement | null;
     const first = dialog?.querySelector<HTMLElement>("button:not(:disabled),input:not(:disabled)");
@@ -132,14 +136,20 @@ export function NewShowcaseTeacherView({ course, focus, controller, presentation
     };
     document.addEventListener("keydown", onKeyDown);
     return () => { document.removeEventListener("keydown", onKeyDown); previousFocus?.focus(); };
-  }, [browseOpen]);
+  }, [browseOpen, showingLocalFullscreen]);
 
   useEffect(() => {
-    if (!showingProjection && !browseOpen) return;
+    if (!showingProjection && !browseOpen && !showingLocalFullscreen) return;
     const overflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => { document.body.style.overflow = overflow; };
-  }, [showingProjection, browseOpen]);
+  }, [showingProjection, browseOpen, showingLocalFullscreen]);
+
+  function closeLocalFullscreen() {
+    setLocalFullscreen(undefined);
+    if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => undefined);
+    window.requestAnimationFrame(() => localFullscreenTrigger.current?.focus());
+  }
 
   async function runTeacherAction(action: ShowcaseAction, fallback: string) {
     if (busyRef.current) return false;
@@ -197,8 +207,8 @@ export function NewShowcaseTeacherView({ course, focus, controller, presentation
     adoptingRef.current = true; setBusy(true); setRecommendationUpdated(false);
     try {
       const [response, currentResponse] = await Promise.all([
-        fetch(recommendationsUrl, { cache: "no-store" }),
-        fetch(`/api/courses/${encodeURIComponent(course.id)}/showcase/presentation`, { cache: "no-store", headers: { "X-OpenPBL-Role": "teacher" } }),
+        boundedFetch(recommendationsUrl, { cache: "no-store" }),
+        boundedFetch(`/api/courses/${encodeURIComponent(course.id)}/showcase/presentation`, { cache: "no-store", headers: { "X-OpenPBL-Role": "teacher" } }),
       ]);
       const latest = await response.json() as ShowcaseRecommendations & { message?: string };
       const currentData = await currentResponse.json() as ShowcaseData & { message?: string };
@@ -267,8 +277,10 @@ export function NewShowcaseTeacherView({ course, focus, controller, presentation
     {error || localError || control.controlError ? <div className="my-2 flex flex-wrap items-center gap-2 rounded-md bg-rose-50 p-3 text-sm text-rose-700" role="alert">{localError ?? control.controlError ?? error}<button className={styles.toolbarButton} disabled={busy} onClick={() => { if (retryRef.current) void runTeacherAction(retryRef.current, "操作失败"); else void reload?.(); }} type="button">重试</button></div> : null}
     <div className={styles.selectionLayout}><aside className={styles.selectionAside} data-testid="teacher-showcase-management">{studentList}</aside><main className={styles.main}>
       <div className={styles.previewStudentHeader}><button className={`${styles.toolbarButton} ${styles.openStudentList}`} onClick={() => setStudentsOpen(true)} type="button"><List size={16} />选择学生</button><div className="min-w-0 flex-1"><strong>{selectedStudent?.name ?? "暂无学生"}</strong><span className="ml-2 text-xs text-stone-500">正在浏览{selectedQueueItem ? ` · ${statusLabels[selectedQueueItem.status]}` : ""}</span></div>{selectedStudent ? <><button className={styles.toolbarButton} disabled={busy || protectedIds.includes(selectedStudent.studentId) || !presentable(selectedStudent.artifacts)} onClick={() => toggleSelected(selectedStudent.studentId)} type="button">{selectedIds.includes(selectedStudent.studentId) ? "已加入 · 移出名单" : "加入汇报名单"}</button><button className={styles.toolbarButton} disabled={busy || protectedIds.includes(selectedStudent.studentId) || !presentable(selectedStudent.artifacts)} onClick={() => setNext(selectedStudent.studentId)} type="button">设为下一位</button></> : null}</div>
-      {selectedCandidate ? <div className={styles.recommendationReasons}>{selectedCandidate.reasons.map((reason, index) => <details key={`${reason.kind}:${index}`}><summary>{reason.text}</summary>{reason.location || reason.quote ? <p>{reason.location}{reason.quote ? `：${reason.quote}` : ""}</p> : <p>依据本课堂已提交作品及过程记录。</p>}</details>)}{selectedCandidate.analysisStatus === "complete" && selectedCandidate.qualityScore === undefined ? <span>质量依据不足，可人工选择</span> : null}{selectedCandidate.analysisFreshness === "minor-change" ? <span>参考上次分析，少量修改未重分析</span> : selectedCandidate.analysisFreshness === "outdated" ? <span>作品已更新，旧分析不参与当前质量排序</span> : selectedCandidate.analysisFreshness === "reused" ? <span>正文相同，已复用分析并核对引用位置</span> : null}{selectedCandidate.analyzedAt ? <span>初筛时间：{new Date(selectedCandidate.analyzedAt).toLocaleString("zh-CN")}</span> : null}{selectedCandidate.coverage?.mode === "sampled" ? <span>部分正文初筛（{selectedCandidate.coverage.analyzedCharacters}/{selectedCandidate.coverage.sourceCharacters} 字符）</span> : null}{selectedCandidate.analysisStatus !== "complete" ? <span>质量{selectedCandidate.analysisStatus === "running" ? "分析中" : "待分析"}</span> : null}{selectedArtifact && selectedCandidate.artifactVersionId !== selectedArtifact.versionId ? <span>作品已更新，分析对应先前版本</span> : null}</div> : null}
-      <ShowcaseMaterialToolbar artifacts={selectedStudent?.artifacts ?? []} selected={selectedArtifact} onSelect={(item) => { setSelectedArtifactVersionId(item.versionId); setSelectedDisplayMode("slides"); }} displayMode={selectedDisplayMode} onDisplayModeChange={setSelectedDisplayMode} tone="teacher" />
+      {selectedCandidate ? <div className={styles.recommendationReasons}>{selectedCandidate.reasons.map((reason, index) => <details key={`${reason.kind}:${index}`}><summary>{reason.text}</summary>{reason.location || reason.quote ? <p>{reason.location}{reason.quote ? `：${reason.quote}` : ""}</p> : <p>依据本课堂已提交作品及过程记录。</p>}</details>)}{selectedCandidate.analysisStatus === "complete" && selectedCandidate.qualityScore === undefined ? <span>质量依据不足，可人工选择</span> : null}{selectedCandidate.analysisFreshness === "minor-change" ? <span>参考上次分析，少量修改未重分析</span> : selectedCandidate.analysisFreshness === "outdated" ? <span>作品已更新，旧分析不参与当前质量排序</span> : selectedCandidate.analysisFreshness === "reused" ? <span>正文相同，已复用分析并核对引用位置</span> : null}{selectedCandidate.analyzedAt ? <span>初筛时间：{new Date(selectedCandidate.analyzedAt).toLocaleString("zh-CN")}</span> : null}{selectedCandidate.coverage?.mode === "sampled" ? <span>部分正文初筛（{selectedCandidate.coverage.analyzedCharacters}/{selectedCandidate.coverage.sourceCharacters} 字符）</span> : null}{selectedCandidate.analysisStatus !== "complete" ? <span>质量{selectedCandidate.analysisStatus === "failed" ? "分析暂不可用，可人工选择" : selectedCandidate.analysisStatus === "unreadable" ? "无法分析，可人工选择" : selectedCandidate.analysisStatus === "running" ? "分析中" : "待分析"}</span> : null}{selectedArtifact && selectedCandidate.artifactVersionId !== selectedArtifact.versionId ? <span>作品已更新，分析对应先前版本</span> : null}</div> : null}
+      <ShowcaseMaterialToolbar artifacts={selectedStudent?.artifacts ?? []} selected={selectedArtifact} onSelect={(item) => { setSelectedArtifactVersionId(item.versionId); setSelectedDisplayMode("slides"); }} displayMode={selectedDisplayMode} onDisplayModeChange={setSelectedDisplayMode} tone="teacher">
+        <button className={styles.toolbarButton} disabled={!selectedArtifact || selectedArtifact.kind === "file"} onClick={() => { if (selectedArtifact && selectedStudent) setLocalFullscreen({ artifact: selectedArtifact, studentName: selectedStudent.name, displayMode: selectedDisplayMode }); }} ref={localFullscreenTrigger} type="button"><Maximize size={16} />本机全屏展示</button>
+      </ShowcaseMaterialToolbar>
       <div className={`${styles.preview} ${styles.teacherPreview} ${immersive ? styles.immersivePreview : ""}`}>
         {!selectedArtifact ? <StageEmptyState className="h-full border-0" title="尚无可展示作品" description="学生提交主文档或 PDF 后即可选择汇报。" /> : selectedArtifact.kind === "file" ? <div className="grid h-full place-items-center p-6 text-center"><div><FileText className="mx-auto text-stone-400" size={30} /><p className="mt-2 text-sm">此材料可下载查看；投屏请选择主文档或 PDF。</p>{selectedArtifact.downloadUrl ? <a className={`${styles.toolbarButton} mt-3`} download href={selectedArtifact.downloadUrl}><Download size={15} />下载资料</a> : null}</div></div> : <ShowcaseArtifactViewer artifact={selectedArtifact} courseId={course.id} displayMode={selectedArtifact.kind === "pdf" ? selectedDisplayMode : "continuous"} initialViewState={readingPositions[selectedArtifact.versionId]} key={`${selectedStudent?.studentId}:${selectedArtifact.versionId}`} mode="self" onViewStateChange={(patch) => setReadingPositions((old) => ({ ...old, [selectedArtifact.versionId]: { ...old[selectedArtifact.versionId], ...patch } }))} />}
       </div>
@@ -279,10 +291,14 @@ export function NewShowcaseTeacherView({ course, focus, controller, presentation
   const projection = active && activeArtifact ? <TeacherPresentationOverlay artifact={activeArtifact} courseId={course.id} presentation={active} busy={busy} hidden={!showingProjection} onEnd={() => void stopPresentation()} onBrowse={() => { setBrowseOpen(true); }} onMinimize={() => { setMinimizedId(active.id); if (document.fullscreenElement) void document.exitFullscreen?.().catch(() => undefined); }} initialViewState={readingPositions[`projection:${active.id}`]} needsTakeover={control.needsTakeover} takeControl={() => void control.takeControl?.()} controlError={control.controlError ?? localError} onViewStateChange={(patch) => { setReadingPositions((old) => ({ ...old, [`projection:${active.id}`]: { ...old[`projection:${active.id}`], ...patch } })); control.updateViewState?.(patch); }} /> : null;
   return <div className={`classroom-stage teacher-presentation-content ${immersive ? "flex h-full min-h-0 flex-col" : ""}`} hidden={presentation === "analytics"}>
     <TeacherPresentationActions>{flowAction()}{localError ? <span role="alert" className="text-sm text-rose-700">{localError}</span> : null}</TeacherPresentationActions>
-    {!showingProjection ? workspace : null}
+    {!showingProjection && !showingLocalFullscreen ? workspace : null}
     {projection && typeof document !== "undefined" ? createPortal(projection, document.body) : null}
     {active && !showingProjection && presentation !== "analytics" ? <button className={`${styles.toolbarButton} mt-3`} onClick={() => setMinimizedId(undefined)} type="button"><MonitorUp size={16} />恢复作品全屏展示</button> : null}
-    {browseOpen && showingProjection && typeof document !== "undefined" ? createPortal(<div className={styles.browseBackdrop}><section aria-label="浏览学生作品" aria-modal="true" className={styles.browseDialog} role="dialog">{workspace}</section></div>, document.body) : null}
+    {browseOpen && showingProjection && !showingLocalFullscreen && typeof document !== "undefined" ? createPortal(<div className={styles.browseBackdrop}><section aria-label="浏览学生作品" aria-modal="true" className={styles.browseDialog} role="dialog">{workspace}</section></div>, document.body) : null}
+    {showingLocalFullscreen && localFullscreen && typeof document !== "undefined" ? createPortal(<TeacherPresentationOverlay artifact={localFullscreen.artifact} courseId={course.id} studentName={localFullscreen.studentName} displayMode={localFullscreen.displayMode} hidden={false} onMinimize={closeLocalFullscreen} initialViewState={readingPositions[localFullscreen.artifact.versionId]} onViewStateChange={(patch) => {
+      setReadingPositions((old) => ({ ...old, [localFullscreen.artifact.versionId]: { ...old[localFullscreen.artifact.versionId], ...patch } }));
+      if (patch.displayMode) { const displayMode = patch.displayMode; setSelectedDisplayMode(displayMode); setLocalFullscreen((old) => old ? { ...old, displayMode } : old); }
+    }} />, document.body) : null}
     {studentsOpen ? <ShowcaseDrawer title="选择汇报学生" onClose={() => setStudentsOpen(false)}>{studentList}</ShowcaseDrawer> : null}
     {settingsOpen && data ? <ShowcaseDrawer title="人数与时间" onClose={() => setSettingsOpen(false)}><ShowcaseSelectionPanel key={data.queueConfig?.updatedAt} data={data} busy={busy} save={async (action) => { if (!await runTeacherAction(action, "保存设置失败")) throw new Error("保存失败，请重试"); }} /></ShowcaseDrawer> : null}
     {requirementsOpen ? <ShowcaseDrawer title="教案要求" onClose={() => setRequirementsOpen(false)}><CourseStageRequirements course={course} stageKey="showcase" teacher expanded /></ShowcaseDrawer> : null}
@@ -290,20 +306,25 @@ export function NewShowcaseTeacherView({ course, focus, controller, presentation
   </div>;
 }
 
-function TeacherPresentationOverlay({ artifact, courseId, presentation, busy, hidden, onEnd, onBrowse, onMinimize, initialViewState, onViewStateChange, needsTakeover, takeControl, controlError }: {
-  artifact: FinalArtifactSummary; courseId: string; presentation: ShowcasePresentationSnapshot; busy: boolean; hidden: boolean;
-  onEnd: () => void; onBrowse: () => void; onMinimize: () => void; initialViewState?: ShowcaseViewStatePatch;
-  onViewStateChange: (patch: ShowcaseViewStatePatch) => void; needsTakeover?: boolean; takeControl: () => void; controlError?: string;
+function TeacherPresentationOverlay({ artifact, courseId, presentation, studentName, displayMode = "slides", busy, hidden, onEnd, onBrowse, onMinimize, initialViewState, onViewStateChange, needsTakeover, takeControl, controlError }: {
+  artifact: FinalArtifactSummary; courseId: string; presentation?: ShowcasePresentationSnapshot; studentName?: string; displayMode?: "continuous" | "slides"; busy?: boolean; hidden: boolean;
+  onEnd?: () => void; onBrowse?: () => void; onMinimize: () => void; initialViewState?: ShowcaseViewStatePatch;
+  onViewStateChange: (patch: ShowcaseViewStatePatch) => void; needsTakeover?: boolean; takeControl?: () => void; controlError?: string;
 }) {
   const [scale, setScale] = useState(1);
   const [elapsed, setElapsed] = useState(0);
   const overlayRef = useRef<HTMLElement>(null);
+  const minimizeRef = useRef(onMinimize);
+  const localOnly = !presentation;
+  const startedAt = presentation?.startedAt ?? presentation?.requestedAt;
+  useEffect(() => { minimizeRef.current = onMinimize; }, [onMinimize]);
   useEffect(() => {
     if (hidden) return;
     const previousFocus = document.activeElement as HTMLElement | null;
     overlayRef.current?.querySelector<HTMLElement>("button:not(:disabled)")?.focus();
     const keydown = (event: KeyboardEvent) => {
-      if (event.key !== "Tab" || document.querySelector('[aria-modal="true"]')) return;
+      if (localOnly && event.key === "Escape") { event.preventDefault(); minimizeRef.current(); }
+      if (event.key !== "Tab" || (!localOnly && document.querySelector('[aria-modal="true"]'))) return;
       const controls = [...overlayRef.current?.querySelectorAll<HTMLElement>("button:not(:disabled),summary") ?? []].filter((element) => element.getClientRects().length);
       const first = controls[0]; const last = controls[controls.length - 1];
       if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus(); }
@@ -311,15 +332,17 @@ function TeacherPresentationOverlay({ artifact, courseId, presentation, busy, hi
     };
     document.addEventListener("keydown", keydown);
     return () => { document.removeEventListener("keydown", keydown); previousFocus?.focus(); };
-  }, [hidden]);
+  }, [hidden, localOnly]);
   useEffect(() => {
-    const update = () => setElapsed(Math.max(0, Math.floor((Date.now() - Date.parse(presentation.startedAt ?? presentation.requestedAt)) / 1000)));
+    if (!startedAt) return;
+    const update = () => setElapsed(Math.max(0, Math.floor((Date.now() - Date.parse(startedAt)) / 1000)));
     update(); const timer = setInterval(update, 1000); return () => clearInterval(timer);
-  }, [presentation.startedAt, presentation.requestedAt]);
-  return <section aria-label={`作品全屏展示：${artifact.title}`} className={styles.projectionOverlay} hidden={hidden} ref={overlayRef} role="region">
-    <header className={styles.projectionHeader}><strong>{presentation.studentName ?? "学生"}</strong><span className="min-w-0 flex-1 truncate">{artifact.title}</span><time className="font-mono text-sm tabular-nums" aria-label="汇报时长">{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")}</time><ShowcaseProjectionStatus courseId={courseId} presentation={presentation} /><button className={styles.toolbarButton} onClick={onMinimize} type="button">退出本机全屏</button></header>
+  }, [startedAt]);
+  const currentDisplayMode = presentation?.displayMode ?? displayMode;
+  return <section aria-label={`作品全屏展示：${artifact.title}`} aria-modal={presentation ? undefined : true} className={`${styles.projectionOverlay} ${presentation ? "" : styles.localFullscreen}`} hidden={hidden} ref={overlayRef} role={presentation ? "region" : "dialog"}>
+    <header className={styles.projectionHeader}><strong>{presentation?.studentName ?? studentName ?? "学生"}</strong><span className="min-w-0 flex-1 truncate">{artifact.title}</span>{presentation ? <><time className="font-mono text-sm tabular-nums" aria-label="汇报时长">{Math.floor(elapsed / 60)}:{String(elapsed % 60).padStart(2, "0")}</time><ShowcaseProjectionStatus courseId={courseId} presentation={presentation} /></> : <span className="text-xs text-stone-500">仅本机展示</span>}<button className={styles.toolbarButton} onClick={onMinimize} type="button">退出本机全屏</button></header>
     {controlError || needsTakeover ? <div className="flex min-h-11 items-center gap-3 bg-amber-50 px-4 text-sm text-amber-900" role="alert"><span>{controlError ?? "另一教师窗口正在控制投屏"}</span>{needsTakeover ? <button className={styles.toolbarButton} onClick={takeControl} type="button">接管投屏</button> : null}</div> : null}
-    <div className={styles.projectionBody}><ShowcaseArtifactViewer artifact={artifact} courseId={courseId} initialViewState={initialViewState} key={presentation.id} mode={needsTakeover ? "teacher" : "controller"} presentation={presentation} presentationLayout scale={scale} onViewStateChange={onViewStateChange} /></div>
-    <footer className={styles.projectionFooter}><div className="flex items-center gap-1"><button aria-label="缩小作品" className={styles.toolbarButton} disabled={scale <= .75} onClick={() => setScale((value) => Math.max(.75, value - .1))} type="button"><Minus size={16} /></button><span className="w-12 text-center text-xs tabular-nums">{Math.round(scale * 100)}%</span><button aria-label="放大作品" className={styles.toolbarButton} disabled={scale >= 2} onClick={() => setScale((value) => Math.min(2, value + .1))} type="button"><Plus size={16} /></button><button aria-label="浏览器全屏" className={styles.toolbarButton} onClick={() => { void document.documentElement.requestFullscreen?.().catch(() => undefined); }} type="button"><Maximize size={16} /></button></div><span className="hidden flex-1 text-center text-xs text-stone-500 sm:block">全班跟随当前作品</span>{artifact.kind === "pdf" ? <button aria-label="切换投屏阅读方式" className={styles.toolbarButton} disabled={needsTakeover} onClick={() => onViewStateChange({ displayMode: presentation.displayMode === "slides" ? "continuous" : "slides", page: 1, scrollRatio: 0 })} type="button">{presentation.displayMode === "slides" ? "连续阅读" : "逐页演示"}</button> : null}<button className={styles.toolbarButton} onClick={onBrowse} type="button"><List size={16} />浏览学生作品</button><div className={styles.flowAction}><button data-tone="danger" disabled={busy} onClick={onEnd} type="button"><Square size={16} />结束汇报</button></div></footer>
+    <div className={styles.projectionBody}><ShowcaseArtifactViewer artifact={artifact} courseId={courseId} displayMode={currentDisplayMode} initialViewState={initialViewState} key={presentation?.id ?? artifact.versionId} mode={presentation ? needsTakeover ? "teacher" : "controller" : "self"} presentation={presentation} presentationLayout scale={scale} onViewStateChange={onViewStateChange} /></div>
+    <footer className={styles.projectionFooter}><div className="flex items-center gap-1"><button aria-label="缩小作品" className={styles.toolbarButton} disabled={scale <= .75} onClick={() => setScale((value) => Math.max(.75, value - .1))} type="button"><Minus size={16} /></button><span className="w-12 text-center text-xs tabular-nums">{Math.round(scale * 100)}%</span><button aria-label="放大作品" className={styles.toolbarButton} disabled={scale >= 2} onClick={() => setScale((value) => Math.min(2, value + .1))} type="button"><Plus size={16} /></button><button aria-label="浏览器全屏" className={styles.toolbarButton} onClick={() => { void document.documentElement.requestFullscreen?.().catch(() => undefined); }} type="button"><Maximize size={16} /></button></div><span className="hidden flex-1 text-center text-xs text-stone-500 sm:block">{presentation ? "全班跟随当前作品" : "本机全屏展示"}</span>{artifact.kind === "pdf" ? <button aria-label={presentation ? "切换投屏阅读方式" : "切换本机阅读方式"} className={styles.toolbarButton} disabled={needsTakeover} onClick={() => onViewStateChange({ displayMode: currentDisplayMode === "slides" ? "continuous" : "slides", page: 1, scrollRatio: 0 })} type="button">{currentDisplayMode === "slides" ? "连续阅读" : "逐页演示"}</button> : null}{presentation ? <><button className={styles.toolbarButton} onClick={onBrowse} type="button"><List size={16} />浏览学生作品</button><div className={styles.flowAction}><button data-tone="danger" disabled={busy} onClick={onEnd} type="button"><Square size={16} />结束汇报</button></div></> : null}</footer>
   </section>;
 }

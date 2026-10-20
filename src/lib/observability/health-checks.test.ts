@@ -28,17 +28,22 @@ it('does not require a websocket listener when the feature is disabled', async (
   const result = await runReadinessChecks();
   expect(result.ok).toBe(true); expect(result.dependencies).not.toHaveProperty('websocket'); expect(mocks.websocket).not.toHaveBeenCalled();
 });
-it('reports a required review worker failure even when the process and database are live', async () => {
+it('reports optional review worker failure while keeping the classroom ready', async () => {
   mocks.websocket.mockReturnValue({ ok: true });
   mocks.review.mockReturnValue({ ok: false, error: 'DOCUMENT_REVIEW_WORKER_UNAVAILABLE' } as { ok: boolean });
-  expect(await runReadinessChecks()).toMatchObject({ ok: false, dependencies: { documentReview: { ok: false } } });
+  expect(await runReadinessChecks()).toMatchObject({ ok: true, dependencies: { documentReview: { ok: false } } });
 });
-it('still requires the shared code/document worker when new document reviews are disabled', async () => {
+it('keeps diagnosing the shared worker after document reviews retire', async () => {
   vi.stubEnv('DOCUMENT_AI_PROACTIVE_REVIEW_ENABLED', 'false'); mocks.websocket.mockReturnValue({ ok: true });
   expect(await runReadinessChecks()).toMatchObject({ ok: true, dependencies: { documentReview: { ok: true } } });
   mocks.review.mockReturnValue({ ok: false, error: 'DOCUMENT_REVIEW_WORKER_UNAVAILABLE' } as { ok: boolean });
-  expect(await runReadinessChecks()).toMatchObject({ ok: false, dependencies: { documentReview: { ok: false } } });
+  expect(await runReadinessChecks()).toMatchObject({ ok: true, dependencies: { documentReview: { ok: false } } });
   expect(mocks.review).toHaveBeenCalledTimes(2);
+});
+it('still fails readiness for a real database outage alongside optional review failure', async () => {
+  mocks.review.mockReturnValue({ ok: false, error: 'DOCUMENT_REVIEW_WORKER_UNAVAILABLE' } as { ok: boolean });
+  mocks.query.mockRejectedValueOnce(new Error('database unavailable'));
+  expect(await runReadinessChecks()).toMatchObject({ ok: false, dependencies: { db: { ok: false }, documentReview: { ok: false } } });
 });
 it('keeps configured readiness separate from unknown network and unchecked model execution', async () => {
   const result = await runReadinessChecks();

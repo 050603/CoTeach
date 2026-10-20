@@ -289,6 +289,17 @@ export async function claimQueuedDocumentReview(): Promise<QueuedBackgroundRevie
   return claimed;
 }
 
+/** Retire document-only work while preserving immutable inputs, output and code jobs. */
+export async function cancelRetiredDocumentReviews(job?: QueuedDocumentReview) {
+  return prisma.aiTask.updateMany({ where: { queueKey: DOCUMENT_REVIEW_QUEUE,
+    ...(job ? { id: job.id, input: { path: ['token'], equals: job.token } } : {}),
+    OR: [{ input: { path: ['intent'], equals: 'proactive-document-comments' } },
+      { input: { path: ['intent'], equals: 'proactive-document-comment' } }],
+    AND: [{ OR: [{ status: { in: ['PENDING', 'RUNNING'] } }, { status: 'FAILED', leaseUntil: { not: null } }] }],
+  }, data: { status: 'CANCELLED', error: 'DOCUMENT_AUTOMATIC_REVIEW_RETIRED',
+    leaseUntil: null, availableAt: null, completedAt: new Date() } });
+}
+
 export async function renewDocumentReviewLease(job: QueuedBackgroundReview): Promise<boolean> {
   const result = await prisma.aiTask.updateMany({ where: { id: job.id, status: 'RUNNING', queueKey: DOCUMENT_REVIEW_QUEUE,
     input: { path: ['token'], equals: job.token } }, data: { leaseUntil: new Date(Date.now() + COLLABORATION_REQUEST_LEASE_MS) } });

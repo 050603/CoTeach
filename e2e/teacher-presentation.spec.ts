@@ -152,6 +152,10 @@ async function mockClassroom(page: Page, options: { rejectFullscreen?: boolean; 
     if (path === `/api/courses/${courseId}/events`) return json({ events: [], nextCursor: "0", hasMore: false, courseVersion: course.version, requiresReconciliation: Boolean(options.studentWorks) });
     if (path === `/api/courses/${courseId}/presence`) return json({ members: [], degraded: false });
     if (path === `/api/courses/${courseId}/projection`) return json({ courseVersion: course.version, resourceProjection: course.uiState?.resourceProjection ?? null, teacherResourceProjection: null });
+    if (path === `/api/courses/${courseId}/showcase/recommendations` && request.method() === "GET") return json({
+      courseId, targetCount: 3, targetSource: "default", recommendedStudentIds: [], candidates: [], pendingCount: 0,
+      revision: "presentation-layout-fixture", updatedAt: fixedTime,
+    });
     if (path === `/api/courses/${courseId}/public-discussion` || path === `/api/courses/${courseId}/public-discussion/settings`) {
       return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ enabled: false }) });
     }
@@ -463,8 +467,8 @@ async function assertWorkspaceFrame(page: Page) {
   expect(appearance.background).toBe("rgba(0, 0, 0, 0)");
   expect(appearance.border).toEqual(["0px", "0px", "0px", "0px"]);
   expect(appearance.shadow).toBe("none");
-  const layout = await workspace.evaluate((node: HTMLElement) => {
-    const footer = document.querySelector(".teacher-presentation footer")!;
+  const measureLayout = () => workspace.evaluate((node: HTMLElement) => {
+    const footer = document.querySelector('footer[aria-label="全屏课堂操作栏"]')!;
     const footerBounds = footer.getBoundingClientRect();
     let scrollHost: HTMLElement | undefined;
     for (let candidate: HTMLElement | null = node; candidate; candidate = candidate.parentElement) {
@@ -481,9 +485,13 @@ async function assertWorkspaceFrame(page: Page) {
     }
     return { bottom: bounds.bottom, footerTop: footerBounds.top, needsScroll: Boolean(scrollHost), scrolled };
   });
-  expect(layout.bottom).toBeLessThanOrEqual(layout.footerTop + 1);
+  let layout = await measureLayout();
+  await expect.poll(async () => {
+    layout = await measureLayout();
+    return layout.bottom - layout.footerTop;
+  }, { message: "The stage transition settles with the workspace above the fixed footer" }).toBeLessThanOrEqual(1);
   if (layout.needsScroll) expect(layout.scrolled).toBe(true);
-  const returnButton = page.locator(".teacher-presentation footer").getByRole("button", { name: /^返回(展示|汇总)$/ });
+  const returnButton = page.locator('footer[aria-label="全屏课堂操作栏"]').getByRole("button", { name: /^返回(展示|汇总)$/ });
   await expect(returnButton).toBeInViewport({ ratio: 1 });
   // Real hit testing catches a workspace child painting over the fixed footer.
   expect(await returnButton.evaluate((node) => {
@@ -708,7 +716,7 @@ test(`all five classroom workspaces stay unframed and clear of the footer ${prof
     await page.getByRole("button", { name: "课堂操作", exact: true }).click();
     await assertWorkspaceFrame(page);
     await screenshot(page, info, `workspace-${index}`);
-    await page.getByRole("button", { name: "返回展示", exact: true }).click();
+    await page.locator('footer[aria-label="全屏课堂操作栏"]').getByRole("button", { name: /^返回(展示|汇总)$/ }).click();
   }
   expect(fixture.unexpected).toEqual([]);
   expect(fixture.errors).toEqual([]);

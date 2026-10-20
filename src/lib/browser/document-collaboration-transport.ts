@@ -1,4 +1,4 @@
-import { COLLABORATION_BROWSER_TIMEOUT_MS } from '@/lib/ai-collaboration/request-budget';
+import { DOCUMENT_COLLABORATION_BROWSER_TIMEOUT_MS } from '@/lib/ai-collaboration/request-budget';
 import { boundedFetch } from './bounded-fetch';
 
 export const DOCUMENT_RECEIPT_TIMEOUT_MS = 8_000;
@@ -39,13 +39,17 @@ export async function sendOrRecoverDocumentRequest<T extends DocumentTransportRe
   signal?: AbortSignal;
   onProcessing?: (state: { recovering: boolean; phase?: 'queued' | 'running' }) => void;
 }): Promise<{ response: Response; payload: T }> {
-  const deadline = Date.now() + COLLABORATION_BROWSER_TIMEOUT_MS;
+  const deadline = Date.now() + DOCUMENT_COLLABORATION_BROWSER_TIMEOUT_MS;
   const remaining = () => Math.max(0, deadline - Date.now());
   const read = async (post: boolean) => {
     if (!remaining()) throw new DocumentRequestUnconfirmedError();
+    const submitHeaders = new Headers(input.submit?.headers);
+    if (!submitHeaders.get('Prefer')?.split(',').some((value) => value.trim().toLowerCase() === 'respond-async')) {
+      submitHeaders.append('Prefer', 'respond-async');
+    }
     const response = await boundedFetch(post ? '/api/ai-collaboration/document' : input.statusUrl,
-      { ...(post ? input.submit : { cache: 'no-store' as const }), signal: input.signal },
-      post ? Math.max(1, remaining() - DOCUMENT_RECEIPT_TIMEOUT_MS) : Math.min(DOCUMENT_RECEIPT_TIMEOUT_MS, remaining()));
+      { ...(post ? { ...input.submit, headers: submitHeaders } : { cache: 'no-store' as const }), signal: input.signal },
+      Math.min(DOCUMENT_RECEIPT_TIMEOUT_MS, remaining()));
     const payload = await response.json() as T;
     if (!payload || typeof payload !== 'object') throw new DocumentRequestUnconfirmedError();
     return { response, payload };

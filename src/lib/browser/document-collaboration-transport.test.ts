@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { DOCUMENT_COLLABORATION_BROWSER_TIMEOUT_MS } from '@/lib/ai-collaboration/request-budget';
 import { DocumentRequestUnconfirmedError, sendOrRecoverDocumentRequest } from './document-collaboration-transport';
 
 const statusUrl = '/api/ai-collaboration/document?requestId=request-1';
@@ -13,7 +14,7 @@ it('bounds an initial hung POST and keeps an unconfirmed outcome instead of resu
   fetchMock.mockImplementation(() => new Promise(() => {}));
   const result = sendOrRecoverDocumentRequest({ statusUrl, submit });
   const assertion = expect(result).rejects.toBeInstanceOf(DocumentRequestUnconfirmedError);
-  await vi.advanceTimersByTimeAsync(120_000);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_COLLABORATION_BROWSER_TIMEOUT_MS);
   await assertion;
   expect(fetchMock.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
 });
@@ -22,7 +23,7 @@ it('bounds every status read within the same overall window', async () => {
   fetchMock.mockResolvedValueOnce(pending()).mockImplementation(() => new Promise(() => {}));
   const result = sendOrRecoverDocumentRequest({ statusUrl, submit });
   const assertion = expect(result).rejects.toBeInstanceOf(DocumentRequestUnconfirmedError);
-  await vi.advanceTimersByTimeAsync(120_000);
+  await vi.advanceTimersByTimeAsync(DOCUMENT_COLLABORATION_BROWSER_TIMEOUT_MS);
   await assertion;
   expect(fetchMock.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
 });
@@ -30,9 +31,40 @@ it('bounds every status read within the same overall window', async () => {
 it('bounds a body that never arrives and recovers the paid result by receipt', async () => {
   fetchMock.mockResolvedValueOnce(new Response(new ReadableStream({ start() {} }))).mockResolvedValueOnce(completed());
   const result = sendOrRecoverDocumentRequest({ statusUrl, submit });
-  await vi.advanceTimersByTimeAsync(114_000);
+  await vi.advanceTimersByTimeAsync(9_500);
   expect((await result).payload.status).toBe('completed');
   expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+it('requests asynchronous processing while preserving caller headers and preferences', async () => {
+  fetchMock.mockResolvedValue(completed());
+  const headers = new Headers({ 'Content-Type': 'application/json', 'X-Request-Id': 'request-1', Prefer: 'return=representation' });
+  await sendOrRecoverDocumentRequest({ statusUrl, submit: { ...submit, headers } });
+  const sentHeaders = new Headers(fetchMock.mock.calls[0][1].headers);
+  expect(sentHeaders.get('Content-Type')).toBe('application/json');
+  expect(sentHeaders.get('X-Request-Id')).toBe('request-1');
+  expect(sentHeaders.get('Prefer')).toBe('return=representation, respond-async');
+  expect(headers.get('Prefer')).toBe('return=representation');
+});
+
+it('keeps polling asynchronous work beyond the old two-minute window without resubmitting', async () => {
+  const started = Date.now();
+  fetchMock.mockImplementation(async () => Date.now() - started >= 150_000 ? completed() : pending());
+  const result = sendOrRecoverDocumentRequest({ statusUrl, submit });
+  await vi.advanceTimersByTimeAsync(150_000);
+  expect((await result).payload.status).toBe('completed');
+  expect(fetchMock.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+  expect(new Headers(fetchMock.mock.calls[0][1].headers).get('Prefer')).toBe('respond-async');
+  expect(fetchMock.mock.calls.slice(1).every(([url, init]) => url === statusUrl && init.method !== 'POST')).toBe(true);
+});
+
+it('recovers a POST that never acknowledges asynchronous processing after eight seconds', async () => {
+  fetchMock.mockImplementationOnce(() => new Promise(() => {})).mockResolvedValueOnce(completed());
+  const result = sendOrRecoverDocumentRequest({ statusUrl, submit });
+  await vi.advanceTimersByTimeAsync(9_500);
+  expect((await result).payload.status).toBe('completed');
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(fetchMock.mock.calls[1][0]).toBe(statusUrl);
 });
 
 it.each(['lost', 'http503', 'invalid-json'])('recovers %s submission without another execution', async failure => {

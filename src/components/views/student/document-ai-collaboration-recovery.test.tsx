@@ -5,6 +5,7 @@ import type { Course } from '@/lib/session/types';
 import type { PlateDocumentEditor } from '@/components/plate-document-editor';
 import type { AiMemberWorkspace } from './ai-member-workspace';
 import { createPblTemplateCourse } from '@/lib/platform/pbl-template';
+import { DOCUMENT_COLLABORATION_BROWSER_TIMEOUT_MS } from '@/lib/ai-collaboration/request-budget';
 
 type WorkspaceProps = ComponentProps<typeof AiMemberWorkspace>;
 type RequestBody = { requestId: string; courseId?: string; action?: string; message?: string; documentHtml?: string;
@@ -149,12 +150,14 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); localStorage.clear(); sessionStorage.clear(); });
 
-it('exits loading within 120 seconds after a hung POST, retaining an unconfirmed question that can be queried or cancelled', async () => {
+it('keeps loading past the old deadline and retains a queryable question when the document wait window expires', async () => {
   state.post.mockReturnValue(new Promise<Response>(() => undefined));
   state.receipt.mockReturnValue(new Promise<Response>(() => undefined));
   await submit();
   expect(state.workspace.busy).toBe(true);
   await tick(120_000);
+  expect(state.workspace.busy).toBe(true);
+  await tick(DOCUMENT_COLLABORATION_BROWSER_TIMEOUT_MS - 120_000);
   expect(state.workspace.busy).toBe(false);
   expect(state.workspace.messages).toEqual([expect.objectContaining({ role: 'user', requestStatus: 'unconfirmed', retryable: false, content: '这些记录还需要核对什么？' })]);
   expect(screen.getByRole('button', { name: '发送' })).toBeEnabled();
@@ -317,7 +320,7 @@ it('queries an unconfirmed delegation beside a pending delivery without replacin
   state.receipt.mockImplementation(() => new Promise(() => {}));
   await submit('请把已有原始记录排成表格，保留所有数值。');
   const firstRequestId = state.post.mock.calls[0][0].requestId;
-  await tick(120_000);
+  await tick(DOCUMENT_COLLABORATION_BROWSER_TIMEOUT_MS);
   expect(state.workspace.messages.find(message => message.requestId === firstRequestId)?.requestStatus).toBe('unconfirmed');
 
   state.post.mockImplementation(async body => delivery(body.requestId, '仍待审阅的第二份表格', '| 周二 | 8 升 |'));

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { captureDesktopScreenshot, desktopAcceptanceProfiles, visibleLayoutClipping, withDesktopProfile } from "./fixtures/desktop-coverage";
 import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
 import { browserLearningEventReceipt, createBrowserActionReceipts } from "../scripts/lib/classroom-acceptance-action-receipts.mjs";
@@ -12,7 +13,7 @@ const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || "http://localhost:3
 if (!["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname)) {
   throw new Error("Knowledge review fixtures require a local acceptance service");
 }
-test.use({ baseURL, serviceWorkers: "block", reducedMotion: "reduce" });
+test.use({ baseURL, serviceWorkers: "block", contextOptions: { reducedMotion: "reduce" } });
 const courseId = "teacher-knowledge-review-course";
 const classroomId = "teacher-knowledge-review-classroom";
 const at = "2026-10-19T00:00:00.000Z";
@@ -59,7 +60,7 @@ async function fixture(page: Page, options: { noKnowledgePoints?: boolean } = {}
       ], _openmaicSceneOutlines: outlines, sceneOutlines: outlines,
     },
     aiLearningProgress: Object.fromEntries(Array.from({ length: 3 }, (_, index) => [`student-${index + 1}`, {
-      classroomId, studentId: `student-${index + 1}`, currentSceneIndex: 1, totalScenes: 3, completedScenes: [], lastActiveAt: at,
+      classroomId, studentId: `student-${index + 1}`, currentSceneIndex: 1, totalScenes: 3, completedScenes: [], lastActiveAt: at, masteryLevel: "in-progress",
       knowledgeLectureAttempts: ["point-1", "point-2", ...(index === 0 ? ["point-3"] : [])].map((pointId) => ({
         id: `attempt-${index}-${pointId}`, sectionId: pointId === "point-2" ? "section-2" : "section-1",
         quizOutlineId: `quiz-${pointId}`, runtimeSceneId: `quiz-scene-${pointId}`, submittedAt: at,
@@ -145,13 +146,14 @@ async function fixture(page: Page, options: { noKnowledgePoints?: boolean } = {}
   return { course: () => course, actions, unexpected, pageErrors };
 }
 
-for (const viewport of [
+for (const profile of desktopAcceptanceProfiles([
   { width: 1920, height: 1080 }, { width: 1366, height: 768 },
   { width: 768, height: 1024 }, { width: 390, height: 844 },
-]) {
-  test(`knowledge review remains readable and reachable at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+])) {
+  const { viewport } = profile;
+  test(`knowledge review remains readable and reachable at ${viewport.width}x${viewport.height} ${profile.name}`, async ({ browser }, info) => {
     test.setTimeout(60_000);
-    await page.setViewportSize(viewport);
+    await withDesktopProfile(profile, browser, info, async ({ page }) => {
     const audit = await fixture(page);
     const review = page.getByRole("region", { name: "知识点补讲", exact: true });
     await expect(review).toBeVisible();
@@ -164,14 +166,32 @@ for (const viewport of [
     await review.getByRole("button", { name: "观察证据", exact: true }).click();
     await expect(review.getByRole("button", { name: "开始补讲并同步", exact: true })).toBeVisible();
     await expect(review.frameLocator("iframe").getByText(`补讲第 1 页：${titles[0]}`, { exact: true })).toBeVisible({ timeout: 20_000 });
-    if (viewport.width >= 1000) await expect(review.getByRole("region", { name: "课件预览", exact: true })).toBeInViewport({ ratio: 1 });
+    if (await page.evaluate(() => innerWidth >= 1000)) {
+      const preview = review.getByRole("region", { name: "课件预览", exact: true });
+      await expect(preview).toBeVisible();
+      // Short desktop windows retain a separate scroll area above the fixed
+      // synchronization controls. A teacher may scroll that area to read it.
+      await preview.scrollIntoViewIfNeeded();
+      await info.attach("knowledge-review-preview-layout", { body: JSON.stringify(await preview.evaluate(element => {
+        const nodes = [];
+        for (let node: Element | null = element; node; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          nodes.push({ tag: node.tagName, className: node.className, bounds: node.getBoundingClientRect().toJSON(),
+            clientHeight: node.clientHeight, scrollHeight: node.scrollHeight, overflow: style.overflow, scrollTop: node.scrollTop });
+        }
+        return nodes;
+      }), null, 2), contentType: "application/json" });
+      await expect.poll(() => visibleLayoutClipping(preview), { message: "Ordinary scrolling reveals the complete preview within one CSS pixel" }).toBeLessThanOrEqual(1);
+      await expect(review.getByRole("button", { name: "开始补讲并同步", exact: true })).toBeInViewport({ ratio: 1 });
+    }
     expect(audit.course().uiState?.teacherResourceProjection).toBeUndefined();
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     const screenshot = info.outputPath("knowledge-review.png");
-    await page.screenshot({ path: screenshot });
+    await captureDesktopScreenshot(page, screenshot);
     await info.attach("knowledge-review", { path: screenshot, contentType: "image/png" });
     expect(audit.unexpected).toEqual([]);
     expect(audit.pageErrors).toEqual([]);
+    }, baseURL);
   });
 }
 

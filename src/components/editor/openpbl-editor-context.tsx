@@ -10,6 +10,15 @@ export type OpenPblEditorAiContext = {
   currentTask?: string;
 };
 
+export type AiMemberPhase = 'closed' | 'opening' | 'open' | 'closing';
+
+export type EditorAiMemberControls = {
+  phase: AiMemberPhase;
+  panelId: string;
+  avatarRef: React.Ref<HTMLSpanElement>;
+  launcherRef: React.Ref<HTMLButtonElement>;
+};
+
 type OpenPblEditorContextValue = {
   ai?: OpenPblEditorAiContext;
   appliedAiEdit?: {
@@ -17,6 +26,7 @@ type OpenPblEditorContextValue = {
     onUndo: () => void;
   };
   openAiMember?: () => void;
+  aiMember?: EditorAiMemberControls;
   uploadImage?: (file: File) => Promise<string>;
 };
 

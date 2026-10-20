@@ -178,8 +178,8 @@ export async function runReadinessChecks(): Promise<ReadinessResult> {
   if (process.env.OPENPBL_COURSE_READ_WORKERS && process.env.OPENPBL_COURSE_READ_WORKERS !== "0") {
     dependencies.courseReads = courseReadWorkerHealth();
   }
-  // Code review and task starters share this executor. The document feature
-  // flag only prevents new document reviews; it cannot hide a stopped worker.
+  // Shared background analysis is optional: diagnose it without taking the
+  // classroom's saving, reporting and stage transitions out of service.
   if (process.env.NODE_ENV === "production" && isDatabaseConfigured()) {
     dependencies.documentReview = documentReviewWorkerHealth();
   }
@@ -190,6 +190,6 @@ export async function runReadinessChecks(): Promise<ReadinessResult> {
 
   if (process.env.ENABLE_WEBSOCKET === "true") dependencies.websocket = webSocketReadiness();
 
-  const ok = Object.values(dependencies).every((d) => d.ok);
+  const ok = Object.entries(dependencies).every(([name, d]) => name === "documentReview" || d.ok);
   return { ok, dependencies };
 }

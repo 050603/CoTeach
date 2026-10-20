@@ -168,12 +168,11 @@ const scenarios = [
     await page.getByRole('tab', { name: '学生课堂预览' }).click();
     await page.locator('[data-testid="scene-list"]').waitFor({ state: 'attached' });
     const close = page.getByRole('button', { name: '收起页面目录' });
-    if ((await page.evaluate(() => innerWidth)) <= 1023) {
-      await close.waitFor({ state: 'hidden', timeout: 5000 });
-      const open = page.getByRole('button', { name: '展开页面目录' });
-      if (await open.count()) await open.waitFor({ state: 'visible', timeout: 5000 });
-    }
-    else if (await close.isVisible()) await close.click();
+    // The publication preview intentionally starts with its directory open,
+    // including on narrow screens. Exercise the teacher's actual collapse.
+    if (await close.isVisible()) await close.click();
+    await close.waitFor({ state: 'hidden', timeout: 5000 });
+    await page.getByRole('button', { name: '展开页面目录' }).waitFor({ state: 'visible', timeout: 5000 });
   }],
 ];
 const select = (items, env) => selectLayoutCases(items, env, item => item[0]);
@@ -394,7 +393,8 @@ try {
         }
         await page.waitForTimeout(250);
         Object.assign(report, await page.evaluate(() => {
-          const visible = el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
+          const visible = el => !el.closest('[hidden],[inert],[aria-hidden="true"]')
+            && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden';
           const panels = [...document.querySelectorAll('[class*="memberPanel"],.pbl-glass,[role=dialog]')].filter(visible).map(el => {
             const r = el.getBoundingClientRect(); return { className: String(el.className), left: r.left, right: r.right, top: r.top, bottom: r.bottom, clipped: r.left < -1 || r.right > innerWidth + 1 || r.top < -1 || r.bottom > innerHeight + 1 };
           });

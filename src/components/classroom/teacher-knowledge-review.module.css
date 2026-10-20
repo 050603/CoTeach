@@ -49,7 +49,7 @@
 .previewHeading { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 16px; margin-bottom: 10px; font-size: 16px; }
 .previewHeading strong { font-weight: 600; overflow-wrap: anywhere; }
 .previewHeading span { color: var(--review-muted); }
-.preview { height: clamp(220px, 30dvh, 440px); min-height: 220px; background: white; border: 1px solid var(--review-border); }
+.preview { --review-preview-height: clamp(220px, 30dvh, 440px); height: var(--review-preview-height); min-height: 220px; background: white; border: 1px solid var(--review-border); }
 .previewPlayer { width: 100%; height: 100%; }
 .placeholder { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 20px; text-align: center; color: var(--review-muted); font-size: 18px; }
 .placeholder p { margin: 0; line-height: 1.6; }
@@ -93,4 +93,22 @@
 @media (max-width: 480px) { .pageCards { grid-template-columns: 1fr; } .root .pageCards .pageButton { flex-direction: row; gap: 12px; } .pageCards .thumbnail { width: 108px; flex: none; } .pageCards .pageButton > span:last-child { flex: 1; } .startActions { align-items: stretch; flex-direction: column; } .startActions label { justify-content: space-between; } .drawerCards { grid-template-columns: 1fr; } .detailHeading h3 { font-size: 24px; } .currentProjection { flex-wrap: wrap; } }
 @media (max-height: 650px) and (min-width: 801px) { .root { gap: 10px; } .heading h2 { font-size: 28px; } .heading p { margin-top: 2px; } .lecturePlayer { min-height: 160px; } }
 
-@media (max-height: 850px) and (min-width: 801px) { .detailHeading { margin-bottom: 10px; } .detailHeading > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; } .eyebrow { margin: 0; } .guidance { font-size: 18px; line-height: 1.5; margin-bottom: 12px; } .preview { height: 200px; min-height: 200px; } }
+@media (max-height: 850px) and (min-width: 801px) { .detailHeading { margin-bottom: 10px; } .detailHeading > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; } .eyebrow { margin: 0; } .guidance { font-size: 18px; line-height: 1.5; margin-bottom: 12px; } .preview { --review-preview-height: 200px; height: var(--review-preview-height); min-height: 200px; } }
+
+/* The flex parent assigns this scroll area a definite desktop height. Fit the
+   preview to that area while keeping the synchronization controls outside it.
+   Mobile content retains its natural document flow and preview dimensions. */
+@media (min-width: 801px) {
+  .detailContent { container-type: size; }
+  .preview { height: min(var(--review-preview-height), 100cqh); min-height: 0; }
+}
+
+/* A landscape phone can retain the two-column layout while its fixed header
+   and footer consume most of the height. Let the outer content scroll rather
+   than assigning a zero-height size container to the preview. */
+@media (max-height: 450px) and (min-width: 801px) {
+  .root { height: auto; min-height: 100%; }
+  .grid { flex: none; }
+  .detailContent { flex: none; container-type: normal; overflow: visible; }
+  .preview { height: var(--review-preview-height); min-height: 200px; }
+}

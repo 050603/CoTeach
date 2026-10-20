@@ -10,7 +10,7 @@ const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || 'http://localhost:3
 if (!['localhost', '127.0.0.1', '[::1]'].includes(new URL(baseURL).hostname)) {
   throw new Error('Player isolation fixtures require a local acceptance service');
 }
-test.use({ baseURL, serviceWorkers: 'block', reducedMotion: 'reduce' });
+test.use({ baseURL, serviceWorkers: 'block', contextOptions: { reducedMotion: 'reduce' } });
 const courseId = 'teacher-player-isolation-course';
 const classroomId = 'teacher-player-isolation-classroom';
 const at = '2026-10-13T00:00:00.000Z';
@@ -55,7 +55,7 @@ async function fixture(page: Page, options: { projection?: boolean; activityErro
     course.content._openmaicSceneOutlines![0]!.knowledgePointIds = ['point-1'];
     course.students = [{ id: 'student-1', name: '验收学生', joinedAt: at, stageProgress: {} }];
     course.aiLearningProgress = { 'student-1': {
-      classroomId, studentId: 'student-1', currentSceneIndex: 1, totalScenes: 3, completedScenes: [], lastActiveAt: at,
+      classroomId, studentId: 'student-1', currentSceneIndex: 1, totalScenes: 3, completedScenes: [], lastActiveAt: at, masteryLevel: 'in-progress',
       knowledgeLectureAttempts: [{ id: 'attempt-1', sectionId: 'section-1', quizOutlineId: 'quiz-1', runtimeSceneId: 'quiz-scene-1', submittedAt: at,
         score: 0, maxScore: 1, gradingSource: 'server', gradingStatus: 'graded', knowledgePointIds: ['point-1'],
         questions: [{ questionId: 'question-1', prompt: '如何验证观察结果？', answer: '凭印象判断', points: 1, earned: 0,
@@ -151,9 +151,10 @@ async function fixture(page: Page, options: { projection?: boolean; activityErro
 }
 
 for (const scenario of [
-  { name: 'saved activity', fail: false, fallback: false },
-  { name: 'failed activity recovery', fail: true, fallback: false },
-  { name: 'failed activity recovery without native fullscreen', fail: true, fallback: true },
+  { name: 'saved activity', fail: false, fallback: false, transitionFirst: true },
+  { name: 'failed activity recovery', fail: true, fallback: false, transitionFirst: false },
+  { name: 'failed activity recovery without native fullscreen', fail: true, fallback: true, transitionFirst: false },
+  { name: 'failed activity stage transition recovery', fail: true, fallback: false, transitionFirst: true },
 ]) {
   test(`knowledge projection permits a saved classroom finish: ${scenario.name}`, async ({ page }, info) => {
     test.setTimeout(60_000);
@@ -174,14 +175,29 @@ for (const scenario of [
 
     await page.getByRole('button', { name: '全屏授课', exact: true }).filter({ visible: true }).click();
     await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(!scenario.fallback);
-    await page.getByRole('combobox', { name: '全屏教学阶段' }).selectOption('2');
-    await page.getByRole('dialog').getByRole('button', { name: /进入“/ }).click();
-    await expect(page.getByRole('progressbar', { name: '教学阶段', exact: true })).toHaveAttribute('aria-valuenow', '3');
-    if (scenario.fail) await expect(page.locator('[data-slot="save-status"]').filter({ visible: true })).toContainText('保存失败');
+    if (scenario.transitionFirst) {
+      await page.getByRole('combobox', { name: '全屏教学阶段' }).selectOption('2');
+      await page.getByRole('dialog').getByRole('button', { name: /进入“/ }).click();
+      await expect(page.getByRole('progressbar', { name: '教学阶段', exact: true })).toHaveAttribute('aria-valuenow', '3');
+      if (scenario.fail) {
+        await expect(page.getByRole('alert').filter({ hasText: '阶段切换尚未保存' })).toBeVisible();
+        await expect(page.getByRole('button', { name: '结束课堂', exact: true })).toBeDisabled();
+        // The stage command can be acknowledged while an earlier independent
+        // activity save is still pending; the guard waits for the whole flush.
+        expect(audit.course().currentStageIndex).toBe(2);
+        expect(audit.actions.some(item => item.action.type === 'END_TEACHING')).toBe(false);
+        await page.screenshot({ path: info.outputPath('stage-save-error.png') });
+        audit.recoverActivity();
+        await page.getByRole('button', { name: '重试阶段切换', exact: true }).click();
+        await expect(page.getByRole('button', { name: '结束课堂', exact: true })).toBeEnabled();
+        expect(audit.course().currentStageIndex).toBe(2);
+      }
+    }
+    if (scenario.fail && !scenario.transitionFirst) await expect(page.locator('[data-slot="save-status"]').filter({ visible: true })).toContainText('保存失败');
     await page.getByRole('button', { name: '结束课堂', exact: true }).click();
     const dialog = page.getByRole('alertdialog');
     await expect(dialog).toBeInViewport({ ratio: 1 });
-    if (scenario.fail) {
+    if (scenario.fail && !scenario.transitionFirst) {
       await dialog.getByRole('button', { name: '结束课堂', exact: true }).click();
       await expect(dialog.getByRole('alert')).toContainText(reason);
       await expect(dialog.getByRole('alert')).toContainText('可再次点击“结束课堂”重试');
@@ -197,8 +213,11 @@ for (const scenario of [
     const activities = audit.actions.filter(item => item.action.type === 'ADD_ACTIVITY');
     if (scenario.fail) {
       const identities = activities.map(({ requestId, action }) => ({ requestId, action }));
-      expect(identities.slice(2, 4)).toEqual(identities.slice(0, 2));
-      expect(identities.slice(4)).toEqual(identities.slice(0, 2));
+      expect(identities).toHaveLength(scenario.transitionFirst ? 4 : 6);
+      for (let offset = 2; offset < identities.length; offset += 2) {
+        expect(identities.slice(offset, offset + 2)).toEqual(identities.slice(0, 2));
+      }
+      expect(audit.course().activityLog).toHaveLength(2);
     }
     expect(audit.unexpected).toEqual([]);
     expect(audit.pageErrors).toEqual([]);
@@ -219,9 +238,12 @@ async function retainedMainLesson(preview: Locator) {
   await expect(preview.getByTestId('scene-item')).toHaveCount(3);
   await expect(preview.getByTestId('scene-title')).toHaveText(titles);
   await expect(preview).toHaveAttribute('data-active-scene-id', 'native-scene-2');
-  if (wasCollapsed) await preview.getByRole('button', { name: '收起页面目录', exact: true }).click();
-  await expect.poll(() => preview.evaluate(element => element.getAnimations({ subtree: true })
-    .filter(animation => animation instanceof CSSTransition).length)).toBe(0);
+  if (wasCollapsed) {
+    await preview.getByRole('button', { name: '收起页面目录', exact: true }).click();
+    const directory = preview.locator('[data-course-directory]');
+    await expect(directory).toHaveAttribute('aria-hidden', 'true');
+    await expect.poll(() => directory.evaluate(element => element.getBoundingClientRect().width)).toBeLessThanOrEqual(1);
+  }
 }
 
 async function pressSpaceOutsidePlayer(page: Page) {

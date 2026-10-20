@@ -15,13 +15,24 @@ async function projectEvents(rows: EventRow[], courseId: string, db: Prisma.Tran
   const referenced = rows.filter(row => row.content === null && object(row.payload).schemaVersion === 2
     && object(object(row.payload).detail).contentRef === "AiMessage");
   if (!referenced.length) return rows.map(row => projectEvent(row, courseId));
-  const references = referenced.flatMap(row => {
+  // Group only identical authorization scopes. Repeating the same relation
+  // predicates for every message creates a very large OR query as history grows.
+  const referenceGroups = new Map<string, { ids: Set<string>; where: Prisma.AiMessageWhereInput }>();
+  for (const row of referenced) {
     const id = object(object(row.payload).detail).messageId;
-    return typeof id === "string" && row.conversationId ? [{ id, conversationId: row.conversationId,
-      conversation: { userId: row.userId, participationId: row.participationId, offeringId: row.offeringId,
-        participation: { instanceId: courseId } } }] : [];
-  });
-  const messages = await db.aiMessage.findMany({ where: { OR: references },
+    if (typeof id !== "string" || !row.conversationId) continue;
+    const key = JSON.stringify([row.conversationId, row.userId, row.participationId, row.offeringId, courseId]);
+    let group = referenceGroups.get(key);
+    if (!group) {
+      group = { ids: new Set(), where: { conversationId: row.conversationId,
+        conversation: { userId: row.userId, participationId: row.participationId, offeringId: row.offeringId,
+          participation: { instanceId: courseId } } } };
+      referenceGroups.set(key, group);
+    }
+    group.ids.add(id);
+  }
+  const messages = await db.aiMessage.findMany({ where: { OR: [...referenceGroups.values()]
+    .map(group => ({ ...group.where, id: { in: [...group.ids] } })) },
     select: { id: true, conversationId: true, userId: true, content: true,
       conversation: { select: { userId: true, participationId: true, offeringId: true } } } });
   const byId = new Map(messages.map(message => [message.id, message]));

@@ -1,13 +1,12 @@
 "use client";
 
 import { useParams, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   FilePenLine,
   Hourglass,
   LogIn,
   MonitorUp,
-  X,
 } from "lucide-react";
 import { DashboardShell } from "@/components/dashboard-shell";
 import { Pill, PrimaryButton } from "@/components/ui";
@@ -46,6 +45,14 @@ function StudentClassroomContent() {
     readPendingSaves: readPendingSubmissionSaves,
   });
   const [optionalProjectionOpen, setOptionalProjectionOpen] = useState(false);
+  const optionalProjectionEntry = useRef<HTMLDivElement>(null);
+  const returnToProjectionEntry = useRef(false);
+
+  useEffect(() => {
+    if (optionalProjectionOpen || !returnToProjectionEntry.current) return;
+    returnToProjectionEntry.current = false;
+    optionalProjectionEntry.current?.querySelector("button")?.focus({ preventScroll: true });
+  }, [optionalProjectionOpen]);
   const activeStageKey = course?.stages[course.currentStageIndex]?.key;
   const makeArtifactMode = normalizePblCourseConfig(course?.pblConfig).makeArtifactMode;
 
@@ -106,7 +113,8 @@ function StudentClassroomContent() {
   const optionalProjection = projectedResource?.mode === "optional" ? projectedResource : null;
   // Suspend personal playback while the student watches the teacher's scene.
   // Remounting personal learning restores its persisted progress after projection.
-  const teacherPlayerOpen = Boolean(forcedProjection || (optionalProjection && optionalProjectionOpen));
+  const viewingProjection = forcedProjection ?? (optionalProjectionOpen ? optionalProjection : null);
+  const teacherPlayerOpen = Boolean(viewingProjection);
   const uploadedProjection =
     course.uiState?.resourceProjection?.stageKey === currentStage?.key
       ? course.uiState.resourceProjection
@@ -174,14 +182,12 @@ function StudentClassroomContent() {
       ) : currentStage ? (
         <>
           <div className={activeStageKey === "ai-learning" ? "flex h-full min-h-0 flex-col gap-3" : "space-y-3"}>
-              {forcedProjection ? <StudentProjectedTeacherResource projection={forcedProjection} projectionVersion={course.uiState?.projectionVersion} /> : null}
-              {optionalProjection ? (
-                <div className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)]/80">
+              {optionalProjection && !optionalProjectionOpen ? (
+                <div ref={optionalProjectionEntry} className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)]/80">
                   <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
                     <div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-full bg-white text-[var(--pbl-teacher)]"><MonitorUp size={18} /></span><div><p className="font-bold text-stone-900">教师正在投屏：{optionalProjection.title}</p><p className="text-xs text-[var(--pbl-teacher)]">你可以继续当前任务，也可以打开只读实时演示。</p></div></div>
-                    <PrimaryButton onClick={() => setOptionalProjectionOpen((value) => !value)} type="button" variant="outline">{optionalProjectionOpen ? <><X size={15} />收起投屏</> : <><MonitorUp size={15} />查看投屏</>}</PrimaryButton>
+                    <PrimaryButton onClick={() => setOptionalProjectionOpen(true)} type="button" variant="outline"><MonitorUp size={15} />查看投屏</PrimaryButton>
                   </div>
-                  {optionalProjectionOpen ? <div className="border-t border-[var(--pbl-teacher-border)] bg-white p-3"><StudentProjectedTeacherResource projection={optionalProjection} projectionVersion={course.uiState?.projectionVersion} /></div> : null}
                 </div>
               ) : null}
               {activeStageKey === "proposal" || activeStageKey === "make" ? (
@@ -192,17 +198,23 @@ function StudentClassroomContent() {
                     : () => router.push(`/student/ai-collaboration/${course.id}${activeStageKey === "make" && (makeArtifactMode === "python" || makeArtifactMode === "c") ? `?artifact=${makeArtifactMode}` : ""}`)}
                 />
               ) : null}
-              <section className={activeStageKey === "ai-learning"
+              {uploadedProjection || teacherPlayerOpen ? null : <section className={activeStageKey === "ai-learning"
                 ? "min-h-0 flex-1 overflow-hidden rounded-[var(--radius-lg)] border border-blue-100 bg-[linear-gradient(180deg,#f8fbff_0%,#ffffff_42%)] shadow-[0_16px_42px_rgba(30,64,175,0.08)]"
                 : "overflow-hidden rounded-[var(--radius-lg)]"}>
-                {uploadedProjection || teacherPlayerOpen ? null : (
-                  <StudentStageView
-                    course={course}
-                    view={currentStage.view}
-                  />
-                )}
-              </section>
+                <StudentStageView
+                  course={course}
+                  view={currentStage.view}
+                />
+              </section>}
           </div>
+          {viewingProjection ? <StudentProjectedTeacherResource
+            projection={viewingProjection}
+            projectionVersion={course.uiState?.projectionVersion}
+            onClose={forcedProjection ? undefined : () => {
+              returnToProjectionEntry.current = true;
+              setOptionalProjectionOpen(false);
+            }}
+          /> : null}
         </>
       ) : null}
       {uploadedProjectionResource ? (

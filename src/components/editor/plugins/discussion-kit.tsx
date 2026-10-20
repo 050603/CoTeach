@@ -94,7 +94,7 @@ const usersData: Record<
   },
   'ai-member': {
     id: 'ai-member',
-    avatarUrl: '/openmaic/avatars/assist.png',
+    avatarUrl: '/openmaic/avatars/ai-teammate.webp',
     name: 'AI 组员',
   },
 };

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { captureDesktopScreenshot, desktopAcceptanceProfiles, withDesktopProfile } from "./fixtures/desktop-coverage";
 import { SignJWT } from "jose";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -83,10 +84,11 @@ async function mockLaunch(page: Page) {
   return { course: () => course, errors, unexpected };
 }
 
-for (const viewport of [{ width: 1024, height: 576 }, { width: 1920, height: 1080 }]) {
-  test(`package launch preview, ten pages and projection ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+for (const profile of desktopAcceptanceProfiles([{ width: 1024, height: 576 }, { width: 1920, height: 1080 }])) {
+  const { viewport } = profile;
+  test(`package launch preview, ten pages and projection ${viewport.width}x${viewport.height} ${profile.name}`, async ({ browser }, info) => {
     test.setTimeout(120_000);
-    await page.setViewportSize(viewport);
+    await withDesktopProfile(profile, browser, info, async ({ page }) => {
     const fixture = await mockLaunch(page);
     await expect(page.locator('canvas[aria-label="PPT 第 1 页"]').filter({ visible: true })).toBeVisible({ timeout: 30_000 });
     await expect(page.getByText("建议改传PDF", { exact: true })).toHaveCount(0);
@@ -97,6 +99,16 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1920, height: 108
     const hashes = new Set<string>();
     for (let number = 1; number <= 10; number++) {
       const next = page.getByRole("button", { name: "下一页", exact: true }).filter({ visible: true });
+      await next.scrollIntoViewIfNeeded();
+      if (number === 1) await info.attach("launch-controls-layout", { body: JSON.stringify(await next.evaluate(element => {
+        const nodes = [];
+        for (let node: Element | null = element; node; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          nodes.push({ tag: node.tagName, className: node.className, bounds: node.getBoundingClientRect().toJSON(),
+            clientHeight: node.clientHeight, scrollHeight: node.scrollHeight, overflow: style.overflow, scrollTop: node.scrollTop });
+        }
+        return nodes;
+      }), null, 2), contentType: "application/json" });
       await expect(next).toBeInViewport({ ratio: 1 });
       await expect(page.getByRole("spinbutton", { name: "跳转页码", exact: true })).toBeInViewport({ ratio: 1 });
       if (number > 1) await next.click();
@@ -118,6 +130,9 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1920, height: 108
       await info.attach(`launch-page-${number}`, { path: picture, contentType: "image/png" });
     }
     expect(hashes.size).toBe(10);
+    const windowPicture = info.outputPath("launch-classroom-window.png");
+    await captureDesktopScreenshot(page, windowPicture);
+    await info.attach("launch-classroom-window", { path: windowPicture, contentType: "image/png" });
     await expect(page.getByRole("button", { name: "下一页", exact: true })).toBeDisabled();
     await page.getByRole("button", { name: "班级学情", exact: true }).click();
     await page.getByRole("button", { name: "授课展示", exact: true }).click();
@@ -126,5 +141,6 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1920, height: 108
     await expect.poll(() => fixture.course().uiState?.resourceProjection).toBeNull();
     expect(fixture.errors).toEqual([]);
     expect(fixture.unexpected).toEqual([]);
+    }, baseURL);
   });
 }

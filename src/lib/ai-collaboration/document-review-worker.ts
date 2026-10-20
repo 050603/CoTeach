@@ -4,7 +4,7 @@ import { withClassroomAiUsage } from '@/lib/observability/classroom-ai';
 import { isBackgroundAiCapacityError, classroomAiCapacitySnapshot } from '@/lib/llm/classroom-capacity';
 import { isProactiveReviewCapacityError, proactiveReviewCapacitySnapshot, resolveProactiveReviewConcurrency, withProactiveReviewCapacity } from './proactive-review-capacity';
 import {
-  assertDocumentReviewScope, claimQueuedDocumentReview, documentReviewRecoveredLeases, DOCUMENT_REVIEW_QUEUE, isDocumentReviewScopeChanged,
+  cancelRetiredDocumentReviews, assertDocumentReviewScope, claimQueuedDocumentReview, documentReviewRecoveredLeases, DOCUMENT_REVIEW_QUEUE, isDocumentReviewScopeChanged,
   renewDocumentReviewLease, rescheduleDocumentReview, type QueuedBackgroundReview,
 } from './document-review-queue';
 
@@ -14,6 +14,10 @@ export type DocumentReviewWorkerSnapshot = { initialized: boolean; running: bool
 /** The injectable executor keeps lease/retry tests independent of model/network
  * services. Production uses exactly the shared document review implementation. */
 export async function runQueuedDocumentReview(job: QueuedBackgroundReview, stopSignal: AbortSignal, execute: Executor): Promise<void> {
+  if (job.snapshot.version === 1) {
+    await cancelRetiredDocumentReviews();
+    return;
+  }
   const lease = new AbortController();
   const signal = AbortSignal.any([stopSignal, lease.signal]);
   let renewal: Promise<void> | undefined;
@@ -77,8 +81,10 @@ export function startDocumentReviewWorker(): void {
   if (!isDatabaseConfigured() || process.env.NEXT_PHASE === 'phase-production-build') return;
   const controller = runtime.controller = new AbortController();
   runtime.snapshot.running = true;
+  let retired = false;
   const tick = async () => {
     try {
+      if (!retired) { await cancelRetiredDocumentReviews(); retired = true; }
       const { executeQueuedDocumentReview } = await import('./document-handlers');
       const execute: Executor = async (job, signal) => job.snapshot.version === 2
         ? (await import('./code-handlers')).executeQueuedCodeReview({ ...job, snapshot: job.snapshot }, signal)

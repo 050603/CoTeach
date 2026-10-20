@@ -293,6 +293,7 @@ for (const profile of desktopAcceptanceProfiles([{ width: 1366, height: 768 }, {
     const audit = await fixture(context, 'learning');
     await page.goto(`/student/classroom/${courseId}`);
     const trigger = page.getByRole('button', { name: '助教讲解', exact: true });
+    await expectReachable(trigger, page);
     await trigger.click();
     const dialog = page.getByRole('dialog', { name: '助教题目讲解' });
     await expect(dialog).toBeVisible();

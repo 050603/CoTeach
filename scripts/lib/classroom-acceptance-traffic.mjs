@@ -49,8 +49,11 @@ export function measureClassroomRequestTiming(timing, startedAtMs, finishedAtMs)
       nativeFinishedAtEpochMs: timing.startTime + timing.responseEnd } : {}) };
 }
 
-/** Preserve every attempt; latency gates use completed operations, including retry time. */
-export function summarizeClassroomTraffic(traffic, phase) {
+/** Preserve every attempt; latency gates use completed operations, including
+ * retry time. Explicitly correlated deadlines are failures, without inventing
+ * a completed native latency sample for the aborted transport.
+ */
+export function summarizeClassroomTraffic(traffic, phase, { timeoutRequests = new Set() } = {}) {
   const selected = traffic.filter(row => row.phase === phase && !row.injected && ['read', 'write'].includes(row.category));
   const groups = new Map();
   for (const row of selected) {
@@ -59,13 +62,14 @@ export function summarizeClassroomTraffic(traffic, phase) {
     groups.get(key).push(row);
   }
   const result = {};
+  const isCancellation = row => row.status === 0 && row.networkFailure === 'net::ERR_ABORTED' && !timeoutRequests.has(row);
   for (const [operation, rows] of groups) {
     const times = []; const observerTimes = [];
     let failures = 0; let cancellations = 0; let recoveredConflicts = 0; let expectedBoundaryResponses = 0; let unmeasured = 0;
     const consumed = new Set();
     for (const row of rows) {
       if (consumed.has(row)) continue;
-      if (row.status === 0 && row.networkFailure === 'net::ERR_ABORTED') { cancellations++; continue; }
+      if (isCancellation(row)) { cancellations++; continue; }
       if (row.method === 'GET' && row.path.endsWith('/showcase/presentation') && row.status === 409
         && row.errorCode === 'SHOWCASE_INACTIVE' && row.stageTransition === true) { expectedBoundaryResponses++; continue; }
       if (row.requestId && [409, 428].includes(row.status) && ['VERSION_CONFLICT', 'EXPECTED_VERSION_REQUIRED'].includes(row.errorCode)) {
@@ -78,7 +82,7 @@ export function summarizeClassroomTraffic(traffic, phase) {
             && ['VERSION_CONFLICT', 'EXPECTED_VERSION_REQUIRED'].includes(candidate.errorCode);
           recoveredConflicts += attempts.filter(isConflict).length;
           failures += attempts.filter(candidate => (candidate.status === 0 || candidate.status >= 400) && !isConflict(candidate)
-            && candidate.networkFailure !== 'net::ERR_ABORTED').length;
+            && !isCancellation(candidate)).length;
           observerTimes.push(completed.finishedAtMs - Math.min(...attempts.map(candidate => candidate.startedAtMs)));
           if (attempts.some(candidate => candidate.timingSource === 'unavailable')) unmeasured++;
           else if (attempts.every(candidate => candidate.timingSource === 'browser-resource-timing')) {
@@ -98,6 +102,7 @@ export function summarizeClassroomTraffic(traffic, phase) {
       p95Ms: times.length ? times[Math.ceil(times.length * 0.95) - 1] : null,
       observerP95Ms: observerTimes.length ? observerTimes[Math.ceil(observerTimes.length * 0.95) - 1] : null,
       failures, cancellations, recoveredConflicts, expectedBoundaryResponses, unmeasured,
+      timeouts: rows.filter(row => timeoutRequests.has(row)).length,
       firstAttemptFailures: rows.filter(row => row.status === 0 || row.status >= 400).length };
   }
   return result;

@@ -120,7 +120,10 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1366, height: 768
     await page.getByRole("button", { name: "结束授课", exact: true }).filter({ visible: true }).click();
     const dialog = page.getByRole("alertdialog");
     await dialog.getByRole("button", { name: "结束课堂", exact: true }).click();
-    await expect(dialog.getByRole("alert")).toHaveText("结束课堂未保存，请重试", { timeout: 15_000 });
+    const alert = dialog.getByRole("alert");
+    await expect(alert.getByText("结束课堂未保存，请重试", { exact: true })).toBeVisible({ timeout: 15_000 });
+    await expect(alert.getByText("模拟课堂保存失败，请重试", { exact: true })).toBeVisible();
+    await expect(alert).toContainText("保存成功后才会结束");
     await expect(dialog.getByRole("button", { name: "结束课堂", exact: true })).toBeInViewport({ ratio: 1 });
     await expect(page).toHaveURL(new RegExp(`/teacher/teach/${courseId}/classroom$`));
     expect(fixture.course.status).toBe("teaching");

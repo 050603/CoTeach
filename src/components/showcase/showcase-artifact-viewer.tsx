@@ -161,7 +161,10 @@ function DocumentArtifactViewer({
     };
     const frame = window.requestAnimationFrame(applyRatio);
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(applyRatio);
-    if (observer && scrollRef.current) observer.observe(scrollRef.current.firstElementChild ?? scrollRef.current);
+    if (observer && scrollRef.current) {
+      observer.observe(scrollRef.current);
+      if (scrollRef.current.firstElementChild) observer.observe(scrollRef.current.firstElementChild);
+    }
     return () => {
       window.cancelAnimationFrame(frame);
       observer?.disconnect();
@@ -175,7 +178,10 @@ function DocumentArtifactViewer({
     };
     const frame = window.requestAnimationFrame(applyRatio);
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(applyRatio);
-    if (observer && scrollRef.current) observer.observe(scrollRef.current.firstElementChild ?? scrollRef.current);
+    if (observer && scrollRef.current) {
+      observer.observe(scrollRef.current);
+      if (scrollRef.current.firstElementChild) observer.observe(scrollRef.current.firstElementChild);
+    }
     return () => { window.cancelAnimationFrame(frame); observer?.disconnect(); };
   }, [follow, html, scale]);
 
@@ -341,7 +347,10 @@ function PdfContinuousViewer({
     };
     const frame = window.requestAnimationFrame(applyRatio);
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(applyRatio);
-    if (observer && scrollRef.current) observer.observe(scrollRef.current.firstElementChild ?? scrollRef.current);
+    if (observer && scrollRef.current) {
+      observer.observe(scrollRef.current);
+      if (scrollRef.current.firstElementChild) observer.observe(scrollRef.current.firstElementChild);
+    }
     return () => {
       window.cancelAnimationFrame(frame);
       observer?.disconnect();
@@ -355,7 +364,10 @@ function PdfContinuousViewer({
     };
     const frame = window.requestAnimationFrame(applyRatio);
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(applyRatio);
-    if (observer && scrollRef.current) observer.observe(scrollRef.current.firstElementChild ?? scrollRef.current);
+    if (observer && scrollRef.current) {
+      observer.observe(scrollRef.current);
+      if (scrollRef.current.firstElementChild) observer.observe(scrollRef.current.firstElementChild);
+    }
     return () => { window.cancelAnimationFrame(frame); observer?.disconnect(); };
   }, [follow, pdf, scale]);
   function queueSync() {

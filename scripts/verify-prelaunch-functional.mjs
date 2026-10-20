@@ -3,12 +3,12 @@
 // Run after dependencies are installed: node scripts/verify-prelaunch-functional.mjs
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
-import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import { hash } from '@node-rs/argon2';
 import { chromium } from 'playwright';
 import { PDFDocument } from 'pdf-lib';
@@ -54,10 +54,14 @@ const linkageOnly = process.env.PRELAUNCH_LINKAGE_ONLY === '1';
 const practiceOnly = process.env.PRELAUNCH_PRACTICE_ONLY === '1';
 const classroomAcceptance = process.env.PRELAUNCH_CLASSROOM_ACCEPTANCE === '1';
 const completionReviewOnly = process.env.PRELAUNCH_COMPLETION_REVIEW === '1';
+const incrementalOnly = process.env.PRELAUNCH_INCREMENTAL === '1';
 const browserSuite = process.env.PRELAUNCH_BROWSER_SUITE;
 assert.ok(!browserSuite || ['ui', 'faults'].includes(browserSuite), 'Unknown acceptance browser suite');
 assert.ok(!classroomAcceptance || (!practiceOnly && !linkageOnly && !resumeSource && websocketEnabled), 'Whole-class acceptance requires an independent WebSocket instance');
 assert.ok(!completionReviewOnly || (!classroomAcceptance && !practiceOnly && !linkageOnly && !resumeSource && !browserSuite && websocketEnabled), 'Completion review requires an independent WebSocket instance');
+assert.ok(!incrementalOnly || (!classroomAcceptance && !completionReviewOnly && !practiceOnly && !linkageOnly
+  && !resumeSource && !browserSuite && websocketEnabled && process.env.PRELAUNCH_REAL_PROVIDERS === '1'),
+'Incremental acceptance requires an independent WebSocket instance, real providers and no other acceptance mode');
 const practiceModes = (process.env.PRELAUNCH_PRACTICE_MODES || 'python,c,document').split(',');
 assert.ok(practiceModes.every(mode => ['python', 'c', 'document'].includes(mode)), 'Unknown practice mode');
 assert.ok(!practiceOnly || (!linkageOnly && !resumeSource), 'Practice acceptance cannot be combined with linkage-only or AI recovery');
@@ -96,7 +100,7 @@ const env = {
   NEXT_TELEMETRY_DISABLED: '1',
 };
 let completionReadConfiguration;
-if (completionReviewOnly) {
+if (completionReviewOnly || incrementalOnly) {
   const installed = await readCourseReadEnvironmentFile(path.join(root, 'deploy/secrets/course-read.env'));
   const resolved = completionCourseReadEnvironment(process.env, installed);
   Object.assign(env, resolved.environment);
@@ -113,11 +117,11 @@ let browser;
 let browserIdentity;
 let db;
 let serverOutput = '';
-const appRequestJournal = classroomAcceptance || completionReviewOnly
+const appRequestJournal = classroomAcceptance || completionReviewOnly || incrementalOnly
   ? createAppRequestJournal(path.join(output, 'isolated-app-requests.ndjson')) : null;
 const appMemoryAnchors = new WeakMap();
 const observeServer = child => {
-  if (classroomAcceptance || completionReviewOnly) appMemoryAnchors.set(child, captureProcessTreeMemoryAnchor({ pid: child.pid }));
+  if (classroomAcceptance || completionReviewOnly || incrementalOnly) appMemoryAnchors.set(child, captureProcessTreeMemoryAnchor({ pid: child.pid }));
   const remember = chunk => { serverOutput = (serverOutput + chunk.toString()).slice(-12000); };
   if (appRequestJournal) appRequestJournal.attach(child, remember);
   else for (const stream of [child.stdout, child.stderr]) stream.on('data', remember);
@@ -141,15 +145,16 @@ const sourceCommit = command('git', ['rev-parse', '--short', 'HEAD']);
 const report = () => writeFileSync(path.join(output, 'report.json'), JSON.stringify({
   date: new Date().toISOString(), commit: sourceCommit,
   mode: 'isolated-production-build-and-disposable-database', buildId: verifiedBuildId,
-  realClassroomAi: process.env.PRELAUNCH_CLASSROOM_AI === '1', browser: browserIdentity ?? null,
+  realClassroomAi: incrementalOnly || process.env.PRELAUNCH_CLASSROOM_AI === '1', browser: browserIdentity ?? null,
   ...(classroomAcceptanceReport ? { classroomAcceptance: classroomAcceptanceReport } : {}),
   ...(classroomSoakReport ? { classroomSoak: classroomSoakReport } : {}),
   environment: { platform: process.platform, node: process.version, packageManager: process.env.npm_config_user_agent,
     proxyProcess: localProxy ? { pid: localProxy.pid, driverPid: process.pid, port: localProxy.port } : null,
     viewport: { width: 1366, height: 768 }, classroomTransport: websocketEnabled ? 'websocket-with-http-recovery' : 'http-polling',
     httpConnections: { ...HTTP_UPSTREAM_POLICY, serverKeepAliveMs: Number(env.KEEP_ALIVE_TIMEOUT) },
-    database: 'disposable-container', resources: 'temporary-directories', linkageOnly, practiceOnly,
-    ...(completionReviewOnly ? { completionReadConfiguration } : {}), ...(practiceOnly ? { practiceModes } : {}) },
+    database: 'disposable-container', resources: 'temporary-directories', linkageOnly, practiceOnly, incremental: incrementalOnly,
+    ...(completionReviewOnly ? { completionReadConfiguration } : {}),
+    ...(incrementalOnly ? { incrementalReadConfiguration: completionReadConfiguration } : {}), ...(practiceOnly ? { practiceModes } : {}) },
   evidence: { 'isolated-backend': 'Real disposable database and application APIs', 'browser-real-backend': 'Browser operations against the disposable backend', 'real-provider-api': 'Actual configured provider requests; not proof of browser controls or audible hardware output', 'browser-media': 'Browser decoding/playback with advancing media time', 'injected-fault': 'Deterministic intercepted error with the remaining business flow on the real isolated backend' },
   limitations: ['Linux only; no physical microphone, speaker or projection hardware',
     ...(practiceOnly ? ['Practice-only run configures no paid AI providers; automatic code-review failures are recorded separately from editing, persistence and real sandbox execution'] : []),
@@ -1187,6 +1192,11 @@ try {
   db = new PrismaClient({ datasources: { db: { url: env.DATABASE_URL } } });
   await db.$queryRaw`SELECT 1`;
   record('isolated-database-migration', '通过');
+  if (incrementalOnly) {
+    await db.$executeRaw`CREATE TABLE "_OpenpblVerification" (marker TEXT PRIMARY KEY)`;
+    await db.$executeRaw`INSERT INTO "_OpenpblVerification" (marker) VALUES (${container})`;
+    env.OPENPBL_VERIFICATION_MARKER = container;
+  }
   if (courseReadSettings.enabled) {
     const roleName = `openpbl_course_read_${container.slice('openpbl-prelaunch-'.length).replaceAll('-', '')}`;
     const password = randomBytes(32).toString('base64url');
@@ -1247,7 +1257,7 @@ try {
   cpSync(path.join(root, 'public'), path.join(standalone, 'public'), { recursive: true, force: true });
   cpSync(path.join(root, distDir, 'static'), path.join(standalone, distDir, 'static'), { recursive: true, force: true });
   if (websocketEnabled) localProxy = await startPrelaunchProxy({ port, appPort, websocketPort: 3199,
-    ...(classroomAcceptance || completionReviewOnly ? { tracePath: path.join(output, 'isolated-proxy-http.ndjson') } : {}) });
+    ...(classroomAcceptance || completionReviewOnly || incrementalOnly ? { tracePath: path.join(output, 'isolated-proxy-http.ndjson') } : {}) });
   server = spawn(process.execPath, [path.join(standalone, 'server.js')],
     { cwd: root, env: { ...env, PORT: String(appPort), HOSTNAME: '127.0.0.1' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
   observeServer(server);
@@ -1261,13 +1271,49 @@ try {
   assert.ok(ready, 'Isolated app did not start');
   record('isolated-app-start', '通过');
   browser = await chromium.launch({ ...(browserConfig.executablePath ? { executablePath: browserConfig.executablePath } : {}),
-    ...(completionReviewOnly ? { handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false } : {}) });
+    ...(completionReviewOnly || incrementalOnly ? { handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false } : {}) });
   const teacher = await browser.newContext({ viewport: { width: 1366, height: 768 } });
   const student = await browser.newContext({ viewport: { width: 1366, height: 768 } });
   browserIdentity = await inspectBrowserIdentity(browserConfig, teacher);
   record('browser-identity', '通过', `${browserIdentity.label} ${browserIdentity.version}`, 'browser-real-backend');
 
-  if (completionReviewOnly) {
+  if (incrementalOnly) {
+    const { runIncrementalClassroomAcceptance } = await import('./lib/incremental-classroom-acceptance.mjs');
+    const json = value => JSON.stringify(value, (_key, item) => typeof item === 'bigint' ? item.toString() : item);
+    const sha = value => createHash('sha256').update(value).digest('hex');
+    const fileManifest = (directory, prefix = '') => readdirSync(directory, { withFileTypes: true })
+      .sort((left, right) => left.name.localeCompare(right.name)).flatMap(entry => {
+        const relative = path.join(prefix, entry.name);
+        if (entry.isDirectory()) return fileManifest(path.join(directory, entry.name), relative);
+        assert.ok(entry.isFile(), 'Incremental backup cannot follow symbolic links');
+        const bytes = readFileSync(path.join(directory, entry.name));
+        return [{ path: relative, bytes: bytes.length, sha256: sha(bytes) }];
+      });
+    const { createIncrementalSnapshot } = await import('./lib/incremental-snapshots.mjs');
+    const incrementalSnapshot = createIncrementalSnapshot({ output, root, temporary, container, env, db,
+      Prisma: { Prisma, PrismaClient }, runFileCommand, command, json, sha, fileManifest,
+      stopApplication: async () => { await stopIsolatedApplication(server); server = undefined; },
+    });
+    await runIncrementalClassroomAcceptance({ root, origin, env, output, db, browser, teacher,
+      buildId: verifiedBuildId, request: checkedRequest, record, applicationProcessTreeMemory,
+      restart: async () => {
+        await stopIsolatedApplication(server);
+        server = spawn(process.execPath, [path.join(standalone, 'server.js')],
+          { cwd: root, env: { ...env, PORT: String(appPort), HOSTNAME: '127.0.0.1' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        observeServer(server);
+        for (let attempt = 0; attempt < 90; attempt++) {
+          if (server.exitCode !== null || server.signalCode !== null) throw new Error('Isolated incremental replacement exited during boot');
+          try { if ((await fetch(`${origin}/api/health/ready`, {
+            headers: { Authorization: `Bearer ${env.INTERNAL_MONITOR_TOKEN}` }, signal: AbortSignal.timeout(5000),
+          })).ok) return; } catch { /* wait for the isolated replacement */ }
+          await delay(1000);
+        }
+        throw new Error('Isolated incremental restart did not recover');
+      },
+      snapshot: incrementalSnapshot,
+    });
+    await teacher.close(); await student.close();
+  } else if (completionReviewOnly) {
     const { runCompletionReviewAcceptance } = await import('./lib/completion-review-acceptance.mjs');
     await runCompletionReviewAcceptance({ root, origin, env, output, db, password, buildId: verifiedBuildId,
       courseReadConfiguration: { ...completionReadConfiguration, readerProvisioned: !!isolatedCourseReadRole }, request: checkedRequest,
@@ -2106,7 +2152,7 @@ try {
   }
   // Run after the classroom and browser scenarios so this protocol/cache proof
   // cannot prewarm the simultaneous student resource-loading measurements.
-  if (!completionReviewOnly) record('static-runtime-http-and-browser-cache', '通过', await verifyStaticRuntime({
+  if (!completionReviewOnly && !incrementalOnly) record('static-runtime-http-and-browser-cache', '通过', await verifyStaticRuntime({
     root, baseURL: origin, browser, browserIdentity, output,
   }), 'browser-real-backend');
 } catch (error) {

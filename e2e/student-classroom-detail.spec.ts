@@ -1,10 +1,11 @@
 import { expect, test, type BrowserContext } from "@playwright/test";
+import { captureDesktopScreenshot, desktopAcceptanceProfiles, withDesktopProfile } from "./fixtures/desktop-coverage";
 import { readFileSync } from "node:fs";
 import { SignJWT } from "jose";
 
 const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || "http://localhost:3000";
 if (!["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname)) throw new Error("Classroom detail fixtures require a local service");
-test.use({ baseURL, serviceWorkers: "block", reducedMotion: "reduce" });
+test.use({ baseURL, serviceWorkers: "block", contextOptions: { reducedMotion: "reduce" } });
 
 function classroom() {
   return {
@@ -49,15 +50,18 @@ const profiles = [
   { name: "phone-small", width: 320, height: 740 },
 ];
 
-for (const profile of profiles) {
-  test(`${profile.name}: content order, controls and long text remain accessible`, async ({ page, context }, info) => {
+for (const profile of desktopAcceptanceProfiles(profiles)) {
+  const label = `${profile.viewport.width}x${profile.viewport.height} ${profile.name}`;
+  test(`${label}: content order, controls and long text remain accessible`, async ({ browser }, info) => {
+    test.setTimeout(60_000);
+    await withDesktopProfile(profile, browser, info, async ({ page, context }) => {
     const state = await fixture(context);
-    if (profile.name !== "desktop") {
+    if (profile.viewport.width !== 1440 || profile.viewport.height !== 1000) {
       state.activity.title += "——保持观察条件一致，比较结果并表达我们的新发现";
       state.activity.description = state.activity.description.repeat(8);
     }
-    await page.setViewportSize(profile);
     await page.goto("/student/activities/detail-activity");
+    const viewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(state.activity.title);
     await expect(page.getByRole("button", { name: "进入课堂", exact: true })).toBeVisible();
     const sidebar = page.getByRole("complementary", { name: "本次课堂" });
@@ -70,7 +74,7 @@ for (const profile of profiles) {
     const [coverBox, sidebarBox, introBox] = await Promise.all([cover.boundingBox(), sidebar.boundingBox(), introduction.boundingBox()]);
     expect(coverBox && sidebarBox && introBox).toBeTruthy();
     expect(Math.abs(coverBox!.width / coverBox!.height - 16 / 9)).toBeLessThan(.02);
-    if (profile.width >= 1024) {
+    if (viewport.width >= 1024) {
       expect(sidebarBox!.x).toBeGreaterThan(coverBox!.x + coverBox!.width);
       expect(sidebarBox!.width).toBeCloseTo(340, 0);
       expect(sidebarBox!.y).toBeLessThan(introBox!.y);
@@ -84,16 +88,17 @@ for (const profile of profiles) {
     await enter.scrollIntoViewIfNeeded();
     const enterBox = await enter.boundingBox();
     expect(enterBox!.height).toBeGreaterThanOrEqual(44);
-    if (profile.width >= 1024 && profile.height < 800) expect(await sidebar.evaluate((element) => getComputedStyle(element).position)).toBe("static");
+    if (viewport.width >= 1024 && viewport.height < 800) expect(await sidebar.evaluate((element) => getComputedStyle(element).position)).toBe("static");
     await enter.focus();
     expect(await enter.evaluate((element) => getComputedStyle(element).outlineStyle)).toBe("solid");
     await enter.evaluate((element) => { if (element instanceof HTMLElement) element.blur(); });
-    await page.screenshot({ path: info.outputPath(`${profile.name}.png`), fullPage: true });
+    await captureDesktopScreenshot(page, info.outputPath("classroom-detail.png"), true);
     await page.getByRole("button", { name: /历史课堂/ }).click();
     await expect(page.getByRole("heading", { name: "第 1 次课堂" })).toBeVisible();
     await page.getByRole("button", { name: "查看课堂记录", exact: true }).click();
     await expect(page.getByRole("region", { name: "历史课堂" }).getByRole("alert")).toHaveText("课堂暂时不可用，请重试");
     expect(state.entryRequests).toBe(1);
+    }, baseURL);
   });
 }
 

@@ -4,7 +4,7 @@ import type { PPTElement } from '@openmaic/dsl';
 import { useWhiteboardPagesStore } from '@openmaic/lib/store/whiteboard-pages';
 
 vi.mock('@openmaic/components/stage/scene-renderer', () => ({
-  SceneRenderer: () => <div>scene</div>,
+  SceneRenderer: ({ fitToContainer }: { fitToContainer?: boolean }) => <div data-fit-to-container={fitToContainer}>scene</div>,
 }));
 vi.mock('@openmaic/lib/contexts/scene-context', () => ({
   SceneProvider: ({ children }: { children: React.ReactNode }) => children,
@@ -71,6 +71,18 @@ it('passes completion review navigation back to the player', () => {
   render(<CanvasArea {...baseProps} currentScene={null} whiteboardOpen={false} isPendingScene isCourseComplete onReviewScene={onReviewScene} />);
   fireEvent.click(screen.getByRole('button', { name: 'complete' }));
   expect(onReviewScene).toHaveBeenCalledWith('review-scene');
+});
+
+it('fits projected courseware to its container without an extra card or local scene number', () => {
+  const { container, rerender } = render(<CanvasArea {...baseProps} whiteboardOpen={false} readOnly />);
+  expect(screen.getByText('scene')).toHaveAttribute('data-fit-to-container', 'true');
+  expect(container.querySelector('[data-projected-canvas]')).toHaveClass('w-full', 'bg-transparent', 'shadow-none');
+  expect(screen.queryByText('01')).toBeNull();
+
+  rerender(<CanvasArea {...baseProps} whiteboardOpen={false} />);
+  expect(screen.getByText('scene')).toHaveAttribute('data-fit-to-container', 'false');
+  expect(container.querySelector('[data-projected-canvas]')).toBeNull();
+  expect(screen.getByText('01')).toBeVisible();
 });
 
 describe('CanvasArea whiteboard restore entry', () => {

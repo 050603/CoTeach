@@ -14,12 +14,21 @@ export function readViewPosition(container: HTMLElement, kind: "document" | "pdf
   const anchor = items.find(item => item.getBoundingClientRect().bottom > top + 1) ?? items.at(-1);
   const bounds = anchor?.getBoundingClientRect();
   const offset = bounds ? Math.min(1, Math.max(0, (top - bounds.top) / Math.max(1, bounds.height))) : 0;
-  const scrollRatio = Math.min(1, Math.max(0, container.scrollTop / Math.max(1, container.scrollHeight - container.clientHeight)));
+  const maxScrollTop = Math.max(0, container.scrollHeight - container.clientHeight);
+  // Browsers can round scroll geometry differently at fractional zoom levels.
+  const scrollRatio = container.scrollTop <= 1 || maxScrollTop === 0 ? 0
+    : container.scrollTop >= maxScrollTop - 1 ? 1 : container.scrollTop / maxScrollTop;
   return { scrollRatio, ...(anchor ? kind === "document" ? { blockId: anchor.dataset.showcaseBlock, blockOffset: offset }
     : { page: Number(anchor.dataset.showcasePage), pageOffset: offset } : {}) };
 }
 
 export function applyViewPosition(container: HTMLElement, view: ShowcaseViewStatePatch, kind: "document" | "pdf"): void {
+  // At either boundary, preserve the boundary across viewport sizes and reflow.
+  // Aligning only the top block can otherwise leave the final content offscreen.
+  if (view.scrollRatio === 0 || view.scrollRatio === 1) {
+    container.scrollTop = Math.max(0, container.scrollHeight - container.clientHeight) * view.scrollRatio;
+    return;
+  }
   const anchor = Array.from(container.querySelectorAll<HTMLElement>(kind === "document" ? "[data-showcase-block]" : "[data-showcase-page]"))
     .find(item => kind === "document" ? item.dataset.showcaseBlock === view.blockId : Number(item.dataset.showcasePage) === view.page);
   if (anchor) {

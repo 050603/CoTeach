@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -101,10 +102,12 @@ async function finalizeSubmission(request: Request) {
     if (result.reused) await unlink(writtenPath).catch(() => undefined);
     try { await publishCourseEvent(body.courseId, { type: "course-updated", courseId: body.courseId, at: new Date().toISOString(), payload: { source: "document-finalized", scope: "student", studentId: scope.user.id } }); }
     catch (error) { console.error("[document-finalize] realtime notification failed", error); }
-    try {
-      const { enqueueShowcaseRecommendationForStudent } = await import("@/lib/showcase/recommendation-service");
-      await enqueueShowcaseRecommendationForStudent(body.courseId, scope.user.id);
-    } catch (error) { console.error("[document-finalize] recommendation preparation will be recovered by the background worker", error); }
+    after(async () => {
+      try {
+        const { enqueueShowcaseRecommendationForStudent } = await import("@/lib/showcase/recommendation-service");
+        await enqueueShowcaseRecommendationForStudent(body.courseId, scope.user.id);
+      } catch (error) { console.error("[document-finalize] recommendation preparation will be recovered by the background worker", error); }
+    });
     mark("notification");
     return response(result.payload, timings);
   } catch (error) {

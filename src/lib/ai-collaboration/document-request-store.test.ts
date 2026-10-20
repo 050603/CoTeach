@@ -217,7 +217,7 @@ describe("document collaboration request receipts", () => {
         const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
         return tasks.map(row => ({ status: row.status, error: row.error, createdAt: row.createdAt,
           startedAt: row.startedAt, queueKey: row.queueKey, leaseUntil: row.leaseUntil, conversationId: row.conversationId,
-          input: Object.fromEntries(['requestId', 'stageKey', 'workspaceKind', 'conversationId', 'documentVersion', 'message', 'intent'].map(key => [key, object(row.input)[key] ?? null])),
+          input: Object.fromEntries(['requestId', 'stageKey', 'workspaceKind', 'conversationId', 'documentVersion', 'message', 'intent', 'executionMode'].map(key => [key, object(row.input)[key] ?? null])),
           output: { response: object(row.output).response ?? null, schemaVersion: object(row.output).schemaVersion,
             responseContentRefs: object(row.output).responseContentRefs },
         }));
@@ -509,6 +509,22 @@ describe("document collaboration request receipts", () => {
     expect(await failDocumentRequest({ ...input(), token: first.token, error: "old worker" })).toBe(false);
     expect(await getDocumentRequest(input())).toMatchObject({ status: "processing" });
     expect(await completeDocumentRequest({ ...input(), token: replacement.token, messages: [], response: {} })).toBe(true);
+  });
+
+  it("keeps background work owned after the old lease expires, then permits bounded recovery", async () => {
+    const task = { ...input(), executionMode: "background" as const };
+    const first = await claimDocumentRequest(task);
+    if (first.kind !== "run") throw new Error("expected run");
+    const row = [...mocks.rows.values()][0];
+    row.startedAt = new Date(Date.now() - 150_000);
+    expect(await getDocumentRequest(task)).toMatchObject({ status: "processing" });
+    // Even an older tab cannot steal the live background task.
+    expect(await claimDocumentRequest(input())).toMatchObject({ kind: "existing", state: { status: "processing" } });
+    row.startedAt = new Date(Date.now() - 336_000);
+    expect(await getDocumentRequest(task)).toMatchObject({ status: "failed", error: "REQUEST_INTERRUPTED" });
+    const replacement = await claimDocumentRequest(task);
+    expect(replacement.kind).toBe("run");
+    expect(await completeDocumentRequest({ ...task, token: first.token, messages: [], response: {} })).toBe(false);
   });
 
   it.each([{ courseId: "other-course" }, { studentId: "other-student" }, { stageKey: "other-stage" },

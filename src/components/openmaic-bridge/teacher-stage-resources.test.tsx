@@ -1,11 +1,13 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Course, TeacherResourceScene } from "@/lib/session/types";
+import type { Course, TeacherResourceScene, TeacherResourceProjection } from "@/lib/session/types";
+import type { OpenMaicResourcePlayer } from "./openmaic-resource-player";
 import { DEFAULT_STAGES } from "@/lib/session/types";
 
 const mocks = vi.hoisted(() => ({
   setUiState: vi.fn(), resources: [] as TeacherResourceScene[],
-  playerProps: undefined as undefined | { onPlaybackStateChange?: (state: unknown) => void; experience: string },
+  playerProps: undefined as undefined | ComponentProps<typeof OpenMaicResourcePlayer>,
 }));
 vi.mock("@/lib/session/store", () => ({
   useSession: () => ({ addActivity: vi.fn(), refresh: vi.fn(), setUiState: mocks.setUiState }),
@@ -22,7 +24,7 @@ vi.mock("@openmaic/lib/store/interaction-sync", () => ({
   useInteractionSyncStore: (selector: (state: { versions: Record<string, number>; states: Record<string, unknown> }) => unknown) => selector({ versions: {}, states: {} }),
 }));
 
-import { TeacherStageResources } from "./teacher-stage-resources";
+import { StudentProjectedTeacherResource, TeacherStageResources } from "./teacher-stage-resources";
 
 const course: Course = {
   id: "course-1",
@@ -68,5 +70,40 @@ describe("TeacherStageResources", () => {
     fireEvent.click(trigger);
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByText("本阶段暂无生成的授课资源。")).toBeNull();
+  });
+});
+
+describe("StudentProjectedTeacherResource", () => {
+  const projection: TeacherResourceProjection = {
+    classroomId: "room-1", sceneId: "slide-1", stageKey: "ai-learning", title: "观察与记录",
+    sceneType: "slide", startedAt: "now", mode: "forced", version: 3, engineMode: "idle",
+    playback: { sceneId: "slide-1", sceneIndex: 0, actionIndex: 0, consumedDiscussions: [] },
+    interactionState: { value: "teacher" },
+  };
+
+  it("uses the shared projection surface and keeps teacher playback and interaction read-only", () => {
+    const originalOverflow = document.body.style.overflow;
+    const view = render(<StudentProjectedTeacherResource projection={projection} projectionVersion={8} />);
+    expect(screen.getByRole("dialog", { name: "教师投屏：观察与记录" })).toBeTruthy();
+    expect(screen.getByText("同步中")).toBeTruthy();
+    expect(screen.getByRole("status")).toHaveTextContent("跟随教师 · 知识点补讲");
+    expect(screen.queryByRole("button", { name: "收起投屏" })).toBeNull();
+    expect(mocks.playerProps).toMatchObject({
+      experience: "projected-readonly", classroomId: "room-1", sceneId: "slide-1",
+      playbackState: { version: 8, engineMode: "idle", snapshot: projection.playback },
+      interactionState: projection.interactionState,
+    });
+    expect(mocks.playerProps?.onPlaybackStateChange).toBeUndefined();
+    expect(document.body.style.overflow).toBe("hidden");
+    view.unmount();
+    expect(document.body.style.overflow).toBe(originalOverflow);
+  });
+
+  it("allows a student to close optional viewing without stopping teacher projection", () => {
+    const onClose = vi.fn();
+    render(<StudentProjectedTeacherResource projection={{ ...projection, mode: "optional" }} onClose={onClose} />);
+    fireEvent.click(screen.getByRole("button", { name: "收起投屏" }));
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(mocks.playerProps?.playbackState?.version).toBe(3);
   });
 });

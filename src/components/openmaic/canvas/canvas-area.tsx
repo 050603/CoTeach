@@ -127,28 +127,30 @@ export function CanvasArea({
   return (
     <div className={cn(
       'group/canvas flex h-full w-full flex-col',
-      integrated ? 'bg-white dark:bg-slate-950' : 'bg-gray-50 dark:bg-gray-900',
+      readOnly ? 'bg-transparent' : integrated ? 'bg-white dark:bg-slate-950' : 'bg-gray-50 dark:bg-gray-900',
     )}>
       {/* Slide area — takes remaining space */}
       <div
         className={cn(
           'relative flex min-h-0 flex-1 items-center justify-center overflow-hidden transition-colors duration-500',
-          integrated ? 'bg-white p-0 dark:bg-slate-950' : 'p-2',
-          currentScene?.type === 'interactive'
+          readOnly ? 'bg-transparent p-0' : integrated ? 'bg-white p-0 dark:bg-slate-950' : 'p-2',
+          !readOnly && (currentScene?.type === 'interactive'
             ? 'bg-blue-50/30 dark:bg-blue-900/10'
-            : 'bg-gray-50/30 dark:bg-gray-900/30',
+            : 'bg-gray-50/30 dark:bg-gray-900/30'),
         )}
       >
         <div
           className={cn(
-            'relative aspect-[16/9] h-full max-h-full max-w-full overflow-hidden bg-white transition-all duration-700 dark:bg-gray-800',
-            integrated ? 'rounded-none shadow-none ring-0' : 'rounded-lg shadow-2xl',
+            'relative h-full max-h-full max-w-full overflow-hidden transition-all duration-700',
+            readOnly ? 'w-full bg-transparent' : 'aspect-[16/9] bg-white dark:bg-gray-800',
+            integrated || readOnly ? 'rounded-none shadow-none ring-0' : 'rounded-lg shadow-2xl',
             showControls && !isLiveSession && !autoAdvancePending && currentScene?.type === 'slide' && 'cursor-pointer',
             readOnly && 'pointer-events-none select-none',
-            currentScene?.type === 'interactive'
+            !readOnly && (currentScene?.type === 'interactive'
               ? !integrated && 'shadow-blue-200/50 dark:shadow-blue-900/50 ring-1 ring-blue-900/5 dark:ring-blue-500/10'
-              : !integrated && 'shadow-gray-200/50 dark:shadow-gray-800/50 ring-1 ring-gray-950/5 dark:ring-white/5',
+              : !integrated && 'shadow-gray-200/50 dark:shadow-gray-800/50 ring-1 ring-gray-950/5 dark:ring-white/5'),
           )}
+          data-projected-canvas={readOnly || undefined}
           onClick={handleSlideClick}
         >
           {/* Whiteboard Layer */}
@@ -163,7 +165,7 @@ export function CanvasArea({
           {currentScene && !whiteboardVisible && (
             <div className="absolute inset-0">
               <SceneProvider>
-                <SceneRenderer scene={currentScene} mode={mode} />
+                <SceneRenderer scene={currentScene} mode={mode} fitToContainer={readOnly} />
               </SceneProvider>
             </div>
           )}
@@ -263,7 +265,7 @@ export function CanvasArea({
           </AnimatePresence>
 
           {/* Scene Number Badge */}
-          {currentScene && (
+          {currentScene && !readOnly && (
             <div className="absolute top-4 right-4 text-gray-200 dark:text-gray-700 font-bold text-4xl opacity-50 pointer-events-none select-none mix-blend-multiply dark:mix-blend-screen">
               {(currentSceneIndex + 1).toString().padStart(2, '0')}
             </div>

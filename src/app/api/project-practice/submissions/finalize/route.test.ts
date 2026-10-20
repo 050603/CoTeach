@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
-  admission: vi.fn(), transaction: vi.fn(), auth: vi.fn(), scope: vi.fn(), archive: vi.fn(), write: vi.fn(), unlink: vi.fn(),
+  after: vi.fn(), admission: vi.fn(), transaction: vi.fn(), auth: vi.fn(), scope: vi.fn(), archive: vi.fn(), write: vi.fn(), unlink: vi.fn(),
   db: { $queryRaw: vi.fn(), domainEvent: { findUnique: vi.fn(), create: vi.fn() }, classroomSubmission: { findFirst: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn() }, classroomInstance: { findUniqueOrThrow: vi.fn(), update: vi.fn() }, enrollment: { findUniqueOrThrow: vi.fn() }, artifact: { upsert: vi.fn() }, artifactVersion: { findFirst: vi.fn(), create: vi.fn() }, fileAsset: { create: vi.fn(), findUnique: vi.fn() }, aiInteractionEvent: { create: vi.fn() } },
 }));
+vi.mock("next/server", async original => ({ ...await original<typeof import("next/server")>(), after: mocks.after }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   const overridden = { ...actual, mkdir: vi.fn(), writeFile: mocks.write, unlink: mocks.unlink };
@@ -29,9 +30,20 @@ it("keeps a committed document available when optional recommendation enqueue fa
   vi.mocked(enqueueShowcaseRecommendationForStudent).mockRejectedValueOnce(new Error("queue unavailable"));
   const result = await POST(request());
   expect(result.status).toBe(200);
+  expect(enqueueShowcaseRecommendationForStudent).not.toHaveBeenCalled();
+  await mocks.after.mock.calls[0][0]();
   expect(enqueueShowcaseRecommendationForStudent).toHaveBeenCalledWith("instance", "student");
   expect(mocks.unlink).not.toHaveBeenCalled();
   log.mockRestore();
+});
+it("returns a committed document before optional recommendation work can hang", async () => {
+  vi.mocked(enqueueShowcaseRecommendationForStudent).mockImplementationOnce(() => new Promise(() => {}));
+  const result = await POST(request());
+  expect(result.status).toBe(200);
+  expect(await result.json()).toMatchObject({ ok: true, sequence: 1 });
+  expect(mocks.after).toHaveBeenCalledOnce();
+  expect(enqueueShowcaseRecommendationForStudent).not.toHaveBeenCalled();
+  void mocks.after.mock.calls[0][0]();
 });
 beforeEach(() => {
   vi.resetAllMocks(); mocks.transaction.mockImplementation((operation: (db: unknown) => unknown, options: { lowPriorityCourseId: string }) => { expect(options.lowPriorityCourseId).toBe("instance"); return operation(mocks.db); }); mocks.auth.mockResolvedValue({ claims: { sub: "student", role: "student", sv: 1 } });

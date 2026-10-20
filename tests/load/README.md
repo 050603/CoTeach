@@ -1,5 +1,36 @@
 # 课堂容量与稳定性验收
 
+## 修改后增量补测
+
+已有报告只能按实际通过的场景及其源码、依赖和配置证据沿用。先固定候选源码和构建，再用布局脚本的场景筛选、Playwright 文件/用例筛选及受影响单元测试补测；未修改且没有受共用依赖影响的页面无需重新跑矩阵。
+
+保存、AI 和展示的混合补测复用隔离应用生命周期：
+
+```bash
+PRELAUNCH_INCREMENTAL=1 PRELAUNCH_WEBSOCKET=1 PRELAUNCH_REAL_PROVIDERS=1 \
+PRELAUNCH_REUSE_BUILD=1 PRELAUNCH_DIST_DIR=.next-build \
+PRELAUNCH_E2E_EXECUTABLE_PATH=/absolute/path/to/chrome \
+PRELAUNCH_E2E_BROWSER_LABEL=google-chrome \
+PRELAUNCH_CHROME_EXECUTABLE_PATH=/absolute/path/to/chrome \
+PRELAUNCH_EDGE_EXECUTABLE_PATH=/absolute/path/to/msedge \
+PRELAUNCH_OUTPUT_DIR=test-results/incremental/current/mixed \
+pnpm exec tsx scripts/verify-prelaunch-functional.mjs
+```
+
+此模式强制一次性 PostgreSQL、Redis、独立应用和 WebSocket，仅读取已授权的供应商配置并复制到隔离库；业务数据写入隔离实例。默认 40 名学生（两品牌各 20）、2 名教师，5 分钟预热、20 分钟稳定负载、5 分钟恢复、5 分钟空闲观察；每 5 秒通过独立认证上下文保存和读取，稳定窗口执行两轮 30 人真实 AI 请求，并保留真实浏览器、原生保存恢复和投屏消息证据。周期协议负载与实际 UI 操作分别标记。`INCREMENTAL_SMOKE=1` 仅验证工具链，结果最多为 `partial`；同时设置 `INCREMENTAL_SHOWCASE_ONLY=1` 可只诊断归档、推荐改版、预览控制与隔离恢复，不能作为容量结果。
+
+稳定负载期间，同一隔离应用另建两品牌代表参加的成果展示课程，执行真实归档、推荐改版、Word/PDF预览、投屏与控制权切换；主课程40人继续保存、读取和AI活动，分别核对课程归属与版本。采用独立课程是为了遵守制作阶段与展示阶段的现有权限约束，不把停载后执行的成果功能计作混合压力。重启后重放已完成AI请求并核对原回执、原任务和消息；这项证据不代表模型执行中途重启已通过。
+
+`INCREMENTAL_SMOKE=1 INCREMENTAL_CALLERS_ONLY=1` 只执行受影响的代码AI、助教代表性真实后端调用及隔离恢复；两个入口分别使用自己的现有模型预算，结果不计作压力验收。工具判定回归可定向运行 `node --test scripts/lib/incremental-classroom-contract.test.mjs scripts/lib/incremental-showcase-acceptance.test.mjs scripts/projection-contention-config.test.mjs`。
+
+已取得推荐证据、只需复验上传/预览修复时，可用 `INCREMENTAL_SMOKE=1 INCREMENTAL_SHOWCASE_ONLY=1 INCREMENTAL_VIEWERS_ONLY=1`，跳过推荐模型，仅验证真实Word/PDF、控制权和阶段结束；报告明确不包含推荐质量，正式40人模式禁止此开关。AI瞬态5xx且回执允许重试时，混合模式最多用原编号重试一次，保留首次失败与恢复结果；120秒门槛仍从首次请求开始计算。
+
+仅补成果展示在保存负载下的失败场景时，在上述隔离入口增加 `INCREMENTAL_SHOWCASE_LOAD_ONLY=1`，保留 `INCREMENTAL_SMOKE=0`。此模式仍使用两品牌各20名学生、2名教师，每5秒保存和读取；在独立课堂由两品牌代表各完成初版和改版推荐、Word/PDF预览与投屏后立即收尾，逐人核对保存回执和重放。性能按42个客户端分别检查，避免学生快读掩盖教师慢读。它不重复两轮30人AI、导出备份或故障注入，结果只代表 `showcase-save-load-only` 专项，不代表35分钟或整课验收通过，且不能与其他局部模式同时启用。
+
+`incremental-classroom.json` 保留各检查、原始失败、注入故障、分阶段/操作性能和源码指纹；原始请求、资源采样、AI 回执、导出、在线备份及最终停写恢复分别留证。普通读写继续使用 P95 1 秒/2 秒，投屏 HTTP 与最后接收者 P95 500 毫秒；AI 沿用各调用入口的既有预算：混合负载端到端完成门槛为120秒，文档讨论还受90秒路由预留5秒后的85秒操作期限约束，代码执行期限为110秒，助教使用自身的 `TUTOR_EXECUTION_MS`。重试不重置首次请求的验收计时，端到端门槛不延长内部执行期限。短时补测不代替整课或连续三堂验收。故障或缺测不能改标为通过。
+
+投屏竞争独立工具也支持 `PROJECTION_CONTENTION_MODE=incremental`，必须显式传入隔离 `CAPACITY_BASE_URL`、`CAPACITY_DATABASE_URL`、`JWT_SECRET`、`CLASSROOM_DATA_DIR`、`PROJECTION_CONTENTION_OUTPUT_DIR` 和数据库 `_OpenpblVerification` 表中已有的 `OPENPBL_VERIFICATION_MARKER`；缺项不读取正式凭据、不回退正式环境。原完整模式保持原入口行为。
+
 ## 单教师 30 学生整课验收
 
 统一入口 `pnpm test:classroom-acceptance` 默认验证 1 位教师、30 位学生（真实 Google Chrome 与 Microsoft Edge 各 15 位）和同一应用进程连续三堂、每堂至少 90 分钟的五阶段课堂。它先记录实际源码（含未提交及未忽略的新文件）与迁移文件 SHA-256，再执行 `pnpm build`，绑定 BUILD_ID；各专项之间和运行中持续复核身份。它不重启已安装的生产服务，业务验收使用同一候选构建的隔离 PostgreSQL、Redis、上传目录和应用实例。

@@ -1,9 +1,9 @@
 // @vitest-environment node
 import { beforeEach, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ update: vi.fn(), query: vi.fn(), unique: vi.fn(), course: vi.fn(), prepare: vi.fn(), first: vi.fn(), many: vi.fn(), write: vi.fn(), latest: vi.fn(), instances: vi.fn(), input: { requests: [] as Array<{ at: string }> } }));
+const mocks = vi.hoisted(() => ({ update: vi.fn(), query: vi.fn(), unique: vi.fn(), course: vi.fn(), prepare: vi.fn(), first: vi.fn(), many: vi.fn(), write: vi.fn(), latest: vi.fn(), instances: vi.fn(), participations: vi.fn(), input: { requests: [] as Array<{ at: string }> } }));
 vi.mock("server-only", () => ({}));
 const db = { aiTask: { updateMany: mocks.update, findUnique: mocks.unique, findFirst: mocks.first, findMany: mocks.many, update: mocks.write }, artifactVersion: { findFirst: mocks.latest }, $executeRaw: vi.fn() };
-vi.mock("@/lib/db/client", () => ({ isDatabaseConfigured: () => false, prisma: { classroomInstance: { findMany: mocks.instances }, get aiTask() { return db.aiTask; }, $queryRaw: mocks.query, $transaction: (run: (arg: typeof db) => unknown) => run(db) } }));
+vi.mock("@/lib/db/client", () => ({ isDatabaseConfigured: () => false, prisma: { classroomParticipation: { findMany: mocks.participations }, classroomInstance: { findMany: mocks.instances }, get aiTask() { return db.aiTask; }, $queryRaw: mocks.query, $transaction: (run: (arg: typeof db) => unknown) => run(db) } }));
 vi.mock("@/lib/llm/classroom-capacity", () => ({ isBackgroundAiCapacityError: (error: { code?: string }) => error?.code === "CLASSROOM_BACKGROUND_CAPACITY" }));
 vi.mock("./persistence", () => ({ showcaseStore: { loadCourse: mocks.course }, createShowcaseStore: () => ({ loadCourse: mocks.course }) }));
 vi.mock("./recommendation-facts", () => ({ refreshShowcaseFacts: vi.fn() }));
@@ -11,6 +11,7 @@ vi.mock("./recommendation-service", () => ({ SHOWCASE_RECOMMENDATION_QUEUE: "ana
   enqueueShowcaseRecommendationForStudent: vi.fn(), prepareShowcaseRecommendation: mocks.prepare, showcaseJson: (x: unknown) => x, showcasePreparationId: () => "state", showcaseAnalysisContext: () => ({ contextFingerprint: "digest" }) }));
 vi.mock("./recommendation-analysis", () => ({ executeShowcaseRecommendationAnalysis: vi.fn(), ShowcaseUnreadableArtifact: class extends Error {}, ShowcaseRecommendationScopeChanged: class extends Error {} }));
 import { claimShowcaseRecommendation, runShowcaseRecommendationJob, reserveShowcaseModelRequest, reconcileShowcaseRecommendations } from "./recommendation-worker";
+import { enqueueShowcaseRecommendationForStudent } from "./recommendation-service";
 import { ShowcaseRecommendationScopeChanged } from "./recommendation-analysis";
 import { LlmJsonModeUnsupportedError } from "@/lib/llm/errors";
 const task = { schemaVersion: 2 as const, analysisVersion: 2, courseId: "course", studentId: "s", artifactVersionId: "v", artifactKind: "document" as const, contextFingerprint: "digest", requirements: "req", dimensions: [], snapshot: { blocks: [], text: "abc", fingerprint: "fp", structure: "s" } };
@@ -73,4 +74,15 @@ it("limits deployment repair to recently active teaching sessions instead of aba
     expect.objectContaining({ participations: expect.any(Object) }),
   ]) }) }));
   expect(mocks.prepare).not.toHaveBeenCalled();
+});
+
+it("recovers a missing submission notification and leaves matching prepared versions alone", async () => {
+  mocks.instances.mockResolvedValue([{ id: "course" }]);
+  mocks.participations.mockResolvedValue([{ enrollment: { userId: "s" }, artifacts: [{ versions: [{ id: "v", submittedAt: new Date(), createdAt: new Date() }] }] }]);
+  mocks.unique.mockResolvedValueOnce(null);
+  await reconcileShowcaseRecommendations();
+  expect(enqueueShowcaseRecommendationForStudent).toHaveBeenCalledExactlyOnceWith("course", "s");
+  mocks.unique.mockResolvedValueOnce({ status: "READY", output: { artifactVersionId: "v", contextFingerprint: "digest" } });
+  await reconcileShowcaseRecommendations();
+  expect(enqueueShowcaseRecommendationForStudent).toHaveBeenCalledOnce();
 });

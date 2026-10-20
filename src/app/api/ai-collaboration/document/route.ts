@@ -4,7 +4,7 @@ import { withHttpMetrics } from "@/lib/observability/http";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 120;
+export const maxDuration = 360;
 export const GET = withReadApiBoundary(withHttpMetrics("GET", "/api/ai-collaboration/document", getDocument, {
   operation: request => new URL(request.url).searchParams.has("requestId") ? "ai-background" : "read",
 }));

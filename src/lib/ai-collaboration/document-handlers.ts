@@ -1,12 +1,11 @@
 import { DOCUMENT_DISCUSSION_FIDELITY_VERSION, DOCUMENT_DISCUSSION_FIDELITY_RULE, inspectDocumentDiscussionFidelity } from "./document-discussion-fidelity";
 import { timeProgress, timeProgressSync } from "@/lib/observability/progress-request-timing";
 import { documentRequestFailureDetails } from "./document-request-failure";
-import { isBackgroundAiCapacityError } from "@/lib/llm/classroom-capacity";
-import { recordDocumentReviewLifecycle } from "@/lib/observability/metrics";
-import { enqueueDocumentReview, resumeDocumentReview, assertDocumentReviewScope, DocumentReviewScopeChanged, isDocumentReviewScopeChanged, type QueuedDocumentReview } from "./document-review-queue";
-import { DOCUMENT_COMMENT_ANCHOR_VERSION, persistedDocumentBlockIds } from "@/lib/ai-collaboration/document-comment-anchor";
+import { cancelRetiredDocumentReviews, isDocumentReviewScopeChanged, type QueuedDocumentReview } from "./document-review-queue";
+import { DOCUMENT_COMMENT_ANCHOR_VERSION } from "@/lib/ai-collaboration/document-comment-anchor";
 import { restoreDocumentCommentReplyOrder } from "@/lib/ai-collaboration/document-comment-history";
-import { COLLABORATION_EXECUTION_TIMEOUT_MS } from "@/lib/ai-collaboration/request-budget";
+import { COLLABORATION_EXECUTION_TIMEOUT_MS, DOCUMENT_COLLABORATION_EXECUTION_TIMEOUT_MS } from "@/lib/ai-collaboration/request-budget";
+import { after } from "next/server";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { NextRequest } from "next/server";
@@ -32,20 +31,12 @@ import {
 } from "@/lib/ai-collaboration/document-policy";
 import { appendDurableAiInteractionEvents } from "@/lib/ai-collaboration/audit-outbox";
 import { DocumentModelStructureError, repairDocumentModelResponse, type DocumentModelMessage } from "@/lib/ai-collaboration/document-model-response";
-import { singleReviewResponse } from "@/lib/ai-collaboration/single-review-response";
 import { recordedStructuredResponse, type StructuredModelAttempt } from "@/lib/ai-collaboration/recorded-structured-response";
 import { readDocumentRequestHtml, readDocumentRequestMessage } from "@/lib/ai-collaboration/document-request-input";
 import {
-  buildBatchProactiveDocumentCommentPrompts,
   buildDocumentCommentReplyPrompts,
-  buildProactiveDocumentCommentPrompts,
-  areDocumentCommentIssuesEquivalent,
   documentParagraphVersionFingerprint,
-  isReviewableDocumentParagraph,
-  normalizeBatchProactiveDocumentReview,
   normalizeDocumentCommentReply,
-  assessProactiveDocumentComment,
-  DOCUMENT_COMMENT_REVIEW_BATCH_SIZE,
   DOCUMENT_COMMENT_REVIEW_VERSION,
 } from "@/lib/ai-collaboration/document-comment-policy";
 import type {
@@ -105,7 +96,6 @@ import {
 } from "@/lib/llm/errors";
 import { getDocumentReadContext } from "@/lib/ai-collaboration/document-read-context";
 import { getDocumentCourseContext } from "@/lib/ai-collaboration/document-course-context";
-import { documentReviewFailure } from "@/lib/ai-collaboration/document-review-failure";
 import { authenticateLegacyAiStudent } from "@/lib/ai-collaboration/legacy-scope";
 import { CourseAdmissionTimeoutError } from "@/lib/db/transaction-retry";
 import { PlatformError } from "@/lib/platform/repository";
@@ -155,7 +145,7 @@ const COLLABORATION_TRANSIENT_RETRIES = 2;
 const activeDocumentRequests = new Map<string, AbortController>();
 
 function proactiveReviewEnabled(): boolean {
-  return process.env.DOCUMENT_AI_PROACTIVE_REVIEW_ENABLED !== "false";
+  return false;
 }
 
 function documentRequestKey(participationId: string, requestId: string): string {
@@ -177,36 +167,6 @@ function jsonRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
-/** Check JSON fields only. Evidence/importance/anchor policy stays in normalization. */
-function batchReviewStructureIssues(value: unknown): string[] {
-  const record = jsonRecord(value);
-  if (!record) return ["$:EXPECTED_OBJECT"];
-  const issues: string[] = [];
-  if (!Array.isArray(record.checkedCandidateIds) || record.checkedCandidateIds.some(id => typeof id !== "string" || !id.trim())) {
-    issues.push("checkedCandidateIds:EXPECTED_STRING_ARRAY");
-  }
-  if (typeof record.complete !== "boolean") issues.push("complete:EXPECTED_BOOLEAN");
-  if (!Array.isArray(record.comments)) return [...issues, "comments:EXPECTED_ARRAY"];
-  record.comments.forEach((item, index) => {
-    const comment = jsonRecord(item);
-    const prefix = `comments[${index}]`;
-    if (!comment) { issues.push(`${prefix}:EXPECTED_OBJECT`); return; }
-    for (const field of ["candidateId", "issueType", "quotedText", "evidenceQuote", "impact", "comment"]) {
-      const content = comment[field];
-      if (typeof content !== "string" || !content.trim()) issues.push(`${prefix}.${field}:REQUIRED_STRING`);
-    }
-    if (comment.severity !== "critical" && comment.severity !== "improvement" && comment.severity !== "style") {
-      issues.push(`${prefix}.severity:EXPECTED_CRITICAL_IMPROVEMENT_OR_STYLE`);
-    }
-    if (typeof comment.needsInterventionNow !== "boolean") issues.push(`${prefix}.needsInterventionNow:EXPECTED_BOOLEAN`);
-    if (comment.evidenceSource !== "document" && comment.evidenceSource !== "course") {
-      issues.push(`${prefix}.evidenceSource:EXPECTED_DOCUMENT_OR_COURSE`);
-    }
-  });
-  return issues;
-}
-
-/** A malformed response gets one recorded repair within the same deadline. */
 async function callStructuredCollaborationModel(
   messages: Array<{ role: "system" | "user"; content: string }>,
   signal: AbortSignal,
@@ -326,10 +286,13 @@ async function reviewedDocumentDiscussion(input: {
         const reviewFingerprint = digest({ prompts, draftAttempt: state.drafts.length });
         const paid = state.reviewOutputs.find(output => output.fingerprint === reviewFingerprint && output.repairStructure === repairStructure);
         if (paid) return paid.raw;
+        // This pass verifies a fixed candidate against explicit checks. Keep
+        // generation's reasoning unchanged; avoid a second open-ended reasoning
+        // pass here, using the provider's existing screening adapter.
         const reviewRaw = await timeProgress("document-discussion-review", () => callCollaborationModel([
           { role: "system", content: prompts.system }, { role: "user", content: prompts.user },
           ...(repairStructure ? [{ role: "user" as const, content: "上一条复核JSON结构不完整；只修复复核结构，完整填写全部checks、passed与issues。不要改写候选回复。" }] : []),
-        ], input.signal));
+        ], input.signal, { lightweightScreening: true }));
         state.reviewOutputs.push({ fingerprint: reviewFingerprint, repairStructure, raw: reviewRaw });
         await save();
         return reviewRaw;
@@ -403,37 +366,6 @@ type DocumentCollaborationRequest = {
   status?: unknown;
 };
 
-type ProactiveParagraph = {
-  candidateId: string;
-  blockId?: string;
-  blockIndex: number;
-  targetText: string;
-};
-
-function parseProactiveParagraphs(value: unknown): ProactiveParagraph[] {
-  if (!Array.isArray(value)) return [];
-  const seen = new Set<string>();
-  return value.slice(0, DOCUMENT_COMMENT_REVIEW_BATCH_SIZE).flatMap((item, index) => {
-    if (!item || typeof item !== "object") return [];
-    const record = item as Record<string, unknown>;
-    const blockId = boundedString(record.blockId, 160) || undefined;
-    const blockIndex = Number(record.blockIndex);
-    const targetText = boundedString(record.targetText, 3_000);
-    const candidateId = boundedString(record.candidateId, 160)
-      || blockId
-      || `paragraph-${blockIndex}-${index}`;
-    if (
-      !candidateId
-      || seen.has(candidateId)
-      || !Number.isInteger(blockIndex)
-      || blockIndex < 0
-      || !isReviewableDocumentParagraph(targetText)
-    ) return [];
-    seen.add(candidateId);
-    return [{ candidateId, blockId, blockIndex, targetText }];
-  });
-}
-
 function boundedString(value: unknown, maxLength: number): string {
   return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
 }
@@ -490,10 +422,6 @@ type DocumentReviewCheckpoint = {
   reviewVersion: number;
 };
 
-function encodeDocumentReviewCheckpoint(checkpoint: DocumentReviewCheckpoint): string {
-  return `${COMMENT_REVIEW_PREFIX}${JSON.stringify(checkpoint)}`;
-}
-
 function parseDocumentReviewCheckpoint(message: CompanionMessage): DocumentReviewCheckpoint | null {
   if (message.role !== "system-trigger" || !message.content.startsWith(COMMENT_REVIEW_PREFIX)) {
     return null;
@@ -535,10 +463,6 @@ function documentReviewedParagraphFingerprints(messages: CompanionMessage[]): st
       fingerprints.add(documentParagraphVersionFingerprint(thread.blockText ?? ""));
     });
   return [...fingerprints];
-}
-
-function encodeDocumentCommentMeta(meta: DocumentCommentMeta): string {
-  return `${COMMENT_META_PREFIX}${JSON.stringify(meta)}`;
 }
 
 function parseDocumentCommentMeta(message: CompanionMessage): DocumentCommentMeta | null {
@@ -757,8 +681,11 @@ async function executeDelegatedWork(input: {
         raw = await timeProgress("document-delegation-assessment", () => callCollaborationModel([
           { role: "system", content: withWorkspaceInstruction(assessmentPrompts.system, input.workspaceKind) },
           { role: "user", content: assessmentPrompts.user },
-          ...(generation.pendingRepair ? [{ role: "user" as const, content: "上一条回答的 JSON 结构不完整。请只返回一个严格 JSON 对象，保留本轮任务和教学边界，完整填写必需字段。" }] : []),
-        ], input.signal));
+          ...(generation.pendingRepair ? [
+            { role: "assistant" as const, content: generation.drafts.at(-1)! },
+            { role: "user" as const, content: "上一条回答未通过结构或引用校验。请修正上面的回答并只返回完整严格 JSON，保留本轮任务和教学边界。accepted 必须填写所有必需字段；requirementAnchor 的 quote 必须逐字出自 source 对应的课程、当前文稿或本次原始完整安排，source=request 不得引用历史消息。materialQuotes 只能引用当前文稿或本次请求的实际整理对象（明确索要课程要求清单时才可引用课程要求），不得混入历史消息。不要将本次修改要求改成上次的审阅建议；范围不明确则 clarify 并只问一个具体问题。" },
+          ] : []),
+        ], input.signal, { lightweightScreening: true }));
         generation.drafts.push(raw);
         generation.pendingRepair = false;
         // Paid bytes precede audit, parsing, and any attempt to reserve a repair.
@@ -804,7 +731,7 @@ async function executeDelegatedWork(input: {
         { role: "user", content: assessmentPrompts.user },
         { role: "assistant", content: JSON.stringify(assessment) },
         { role: "user", content: `上次接单的用途/位置与原始安排不一致：${placementIssues.join("；")}。这是本轮唯一修复机会，只修正接单一致性并返回完整严格JSON；保留原始限制与教学边界。若当前文稿缺少真实目标，改为clarify并询问所缺材料，不能编造目标、擅自追加或扩大任务。` },
-      ], input.signal));
+      ], input.signal, { lightweightScreening: true }));
       // Retain paid repair bytes and consumed allowance before parsing/audit.
       await input.checkpoint({ delegationAssessment: assessment, delegationContextFingerprint: assessmentFingerprint,
         delegationAssessmentRepairUsed: true, delegationPlacementRepair: { version: 1, pending: false, raw } });
@@ -911,7 +838,7 @@ async function executeDelegatedWork(input: {
             { role: "system", content: withWorkspaceInstruction(prompts.system, input.workspaceKind) },
             { role: "user", content: prompts.user },
             ...(repairStructure ? [{ role: "user" as const, content: "上一条交付复核JSON结构不完整。只修复复核结构，完整填写全部checks、passed与issues，不改写交付。" }] : []),
-          ], input.signal);
+          ], input.signal, { lightweightScreening: true });
           deliveryReviewOutputs.push({ fingerprint: reviewFingerprint, repairStructure: Boolean(repairStructure), raw });
           await input.checkpoint({ delegationReviewOutputs: [...deliveryReviewOutputs] });
           return raw;
@@ -1061,9 +988,11 @@ function upstreamFailureCategory(error: unknown): string | undefined {
 async function callCollaborationModel(
   messages: DocumentModelMessage[],
   signal: AbortSignal,
+  options: { lightweightScreening?: boolean } = {},
 ): Promise<string> {
   try {
     return await callLLM(messages, {
+      ...options,
       jsonMode: true,
       abortSignal: signal,
       maxTransientRetries: COLLABORATION_TRANSIENT_RETRIES,
@@ -1071,6 +1000,7 @@ async function callCollaborationModel(
   } catch (error) {
     if (!(error instanceof LlmJsonModeUnsupportedError)) throw error;
     return callLLM(messages, {
+      ...options,
       jsonMode: false,
       abortSignal: signal,
       maxTransientRetries: COLLABORATION_TRANSIENT_RETRIES,
@@ -1193,289 +1123,12 @@ async function loadDocumentHistoryScope(input: {
   return { authentication, student };
 }
 
-type PreparedDocumentReview = {
-  receipt: Record<string, unknown>;
-  messages: CompanionMessage[];
-  auditEvents: NonNullable<Parameters<typeof completeDocumentRequest>[0]["auditEvents"]>;
-  messageFacts?: Parameters<typeof completeDocumentRequest>[0]["messageFacts"];
-};
-
-/** Same quality/normalization path as the HTTP implementation, driven by a
- * durable lease rather than a live browser connection. */
+/** Compatibility entrypoint: retired document review work never calls the model. */
 export async function executeQueuedDocumentReview(job: QueuedDocumentReview, signal: AbortSignal): Promise<Response> {
-  const { task: reviewTask, documentHtml, paragraphs: proactiveParagraphs, course } = job.snapshot;
-  const { requestId, courseId, stageKey } = reviewTask;
-  const workspaceKind = normalizeCollaborationWorkspaceKind(reviewTask.workspaceKind);
-  const action = "proactive-document-comments";
-  const student = course.students.find(item => item.id === reviewTask.studentId);
-  if (!student) throw new DocumentReviewScopeChanged("REVIEW_SCOPE_CHANGED");
-  const scope = { course, student, authentication: { participationId: reviewTask.participationId } };
-  const reviewClaim = { token: job.token, preparedResponse: job.preparedResponse };
-  const commentHistory = (messages: CompanionMessage[]) => restoreDocumentCommentReplyOrder({
-    courseId, studentId: student.id, participationId: reviewTask.participationId,
-    stageKey, workspaceKind, threadStageKey: reviewTask.threadStageKey,
-  }, documentCommentThreads(messages));
-  const commitPrepared = async (prepared: PreparedDocumentReview) => {
-    signal.throwIfAborted();
-    let committed: boolean;
-    try {
-      committed = await completeDocumentRequest({ ...reviewTask, token: job.token,
-        response: prepared.receipt, messages: prepared.messages, auditEvents: prepared.auditEvents,
-        messageFacts: prepared.messageFacts,
-        validate: tx => assertDocumentReviewScope(tx, job.snapshot),
-      });
-    } catch (error) {
-      if (!(isDocumentReviewScopeChanged(error)) && !signal.aborted) recordDocumentReviewLifecycle('prepared_commit_failed');
-      throw error;
-    }
-    return committed ? Response.json(prepared.receipt) : persistedDocumentRequestResponse(reviewTask);
-  };
-    const rawOutputs: Array<{ attempt: number; sha256: string; validation: string; schemaIssues?: string[] }> = [];
-    const completeReview = async (response: Record<string, unknown>, messages: CompanionMessage[],
-      reviewDecision: Record<string, unknown>, commentThreads: DocumentAiCommentThread[] = []) => {
-      const decision = { ...reviewDecision, action, reviewVersion: DOCUMENT_COMMENT_REVIEW_VERSION,
-        documentVersion: reviewTask.documentVersion, rawOutputs, requestedCandidates: proactiveParagraphs };
-      const receipt = { ...response, requestId, status: "completed", documentVersion: reviewTask.documentVersion, reviewDecision: decision };
-      const auditEvents: NonNullable<Parameters<typeof completeDocumentRequest>[0]["auditEvents"]> = [{
-        idempotencyKey: `document-review-decision:${reviewTask.participationId}:${requestId}`,
-        eventType: "policy", actor: "system", content: "本次批量段落审阅决定。",
-        payload: { schemaVersion: 1, legacy: { stageKey, source: "proactive-comment", conversationId: "proactive-document-comments" },
-          detail: { kind: "document-comment-review", ...decision, requestAttemptId: reviewClaim.token, workspaceKind } },
-      }];
-      const messageFacts = Object.fromEntries(commentThreads.flatMap(thread => thread.comments
-        .filter(comment => comment.role === "assistant").map(comment => [comment.id, {
-          eventType: "comment", source: "proactive-comment",
-          detail: { commentThreadId: thread.id, blockId: thread.blockId, blockIndex: thread.blockIndex,
-            issueType: thread.issueType, targetText: thread.targetText, initialComment: true },
-        }])));
-      const prepared: PreparedDocumentReview = { receipt, messages, auditEvents, messageFacts };
-      signal.throwIfAborted();
-      if (!await prepareDocumentRequestResponse({ ...reviewTask, token: reviewClaim.token, response: { preparedReview: prepared } })) {
-        return persistedDocumentRequestResponse(reviewTask);
-      }
-      return commitPrepared(prepared);
-    };
-    const prepared = reviewClaim.preparedResponse?.preparedReview as PreparedDocumentReview | undefined;
-    if (prepared) {
-      signal.throwIfAborted();
-      recordDocumentReviewLifecycle('prepared_commit_retry');
-      return commitPrepared(prepared);
-    }
-    const reviewStartedAt = performance.now();
-    let reviewDeadline: AbortSignal | undefined;
-    try {
-      const commentStore = await getCompanionThread(
-        courseId,
-        scope.student.id,
-        documentCommentThreadKey(stageKey, workspaceKind),
-      );
-      const existingMessages = commentStore?.messages ?? [];
-      const existingThreads = await commentHistory(existingMessages);
-      const reviewedFingerprints = new Set(
-        documentReviewedParagraphFingerprints(existingMessages),
-      );
-      const threadMatchesCandidate = (
-        thread: DocumentAiCommentThread,
-        candidate: ProactiveParagraph,
-      ) => {
-        if (candidate.blockId && thread.blockId && candidate.blockId === thread.blockId) return true;
-        if (candidate.blockIndex === thread.blockIndex) return true;
-        const previousBlockText = thread.blockText?.replace(/\s+/g, " ").trim();
-        const currentBlockText = candidate.targetText.replace(/\s+/g, " ").trim();
-        return Boolean(
-          previousBlockText
-          && currentBlockText
-          && (
-            previousBlockText.includes(thread.targetText)
-            && currentBlockText.includes(thread.targetText)
-          )
-        );
-      };
-      const candidates = proactiveParagraphs
-        .filter((candidate) =>
-          !reviewedFingerprints.has(documentParagraphVersionFingerprint(candidate.targetText))
-        )
-        .map((candidate) => ({
-          ...candidate,
-          existingComments: existingThreads
-            .filter((thread) => threadMatchesCandidate(thread, candidate))
-            .flatMap((thread) => thread.comments
-              .filter((comment) => comment.role === "assistant")
-              .map((comment) => comment.content)),
-        }));
-      if (!candidates.length) return await completeReview({ commentThreads: [], reviewedCandidateIds: [],
-        reviewedParagraphFingerprints: [...reviewedFingerprints], complete: true }, [],
-        { outcome: "no-comment", reasonCodes: ["ALL_ALREADY_REVIEWED"], reviewedCandidateIds: [], complete: true });
-
-      const documentText = documentHtmlToPlainText(documentHtml);
-      const prompts = buildBatchProactiveDocumentCommentPrompts({
-        course: scope.course,
-        studentId: scope.student.id,
-        stageKey,
-        documentText,
-        candidates,
-        reviewFocus: "comprehensive",
-      });
-      reviewDeadline = AbortSignal.timeout(COLLABORATION_EXECUTION_TIMEOUT_MS);
-      const reviewSignal = AbortSignal.any([reviewDeadline, signal]);
-      const structured = await callStructuredCollaborationModel([
-          { role: "system", content: withWorkspaceInstruction(prompts.system, workspaceKind) },
-          { role: "user", content: prompts.user },
-        ], reviewSignal, value => batchReviewStructureIssues(value).length === 0, async attempt => {
-            // This branch already parsed as JSON in recordedStructuredResponse.
-            // Derive diagnostics from this exact attempt, never a prior output.
-            const diagnostics = attempt.validation === "invalid-schema"
-              ? { schemaIssues: batchReviewStructureIssues(parseLLMJson(attempt.raw)) } : {};
-            await recordInteractionEvents([{
-              id: `document-review-model:${reviewClaim.token}:${attempt.attempt}`, courseId, studentId: scope.student.id,
-              participationId: scope.authentication.participationId, stageKey, conversationId: "proactive-document-comments",
-              source: "proactive-comment", eventType: "response", actorRole: "system", requestId, content: attempt.raw,
-              payload: { kind: "model-output", action, requestAttemptId: reviewClaim.token, modelAttempt: attempt.attempt,
-                validation: attempt.validation, ...diagnostics, rawSha256: attempt.sha256, rawLength: attempt.raw.length, documentVersion: reviewTask.documentVersion },
-            }], workspaceKind);
-            rawOutputs.push({ attempt: attempt.attempt, sha256: attempt.sha256, validation: attempt.validation, ...diagnostics });
-          });
-      const review = normalizeBatchProactiveDocumentReview(
-        structured,
-        candidates,
-        {
-          documentText,
-          courseText: buildAuthoritativeCourseContext(scope.course, scope.student.id, stageKey),
-        },
-      );
-      const reviewResults = review.comments;
-
-      const seenResults = new Set<string>();
-      const resultsById = new Map<string, typeof reviewResults>();
-      reviewResults.forEach((result) => {
-        const existingResults = resultsById.get(result.candidateId) ?? [];
-        if (existingResults.some((existing) => areDocumentCommentIssuesEquivalent(
-          { issueType: existing.issueType, targetText: existing.quotedText, issueKey: existing.issueKey, evidenceQuote: existing.evidenceQuote },
-          { issueType: result.issueType, targetText: result.quotedText, issueKey: result.issueKey, evidenceQuote: result.evidenceQuote },
-        ))) return;
-        const fingerprint = `${result.candidateId}:${result.issueType}:${result.issueKey ?? ""}:${result.evidenceQuote}:${result.quotedText.replace(/\s+/g, "")}`;
-        if (seenResults.has(fingerprint)) return;
-        seenResults.add(fingerprint);
-        existingResults.push(result);
-        resultsById.set(result.candidateId, existingResults);
-      });
-      const messages: CompanionMessage[] = [];
-      const commentThreads: DocumentAiCommentThread[] = [];
-      const persistedBlockIds = persistedDocumentBlockIds(documentHtml);
-      candidates.forEach((candidate) => {
-        (resultsById.get(candidate.candidateId) ?? []).forEach((result) => {
-          const repeatsExistingIssue = existingThreads
-            .filter((thread) => threadMatchesCandidate(thread, candidate))
-            .some((thread) => areDocumentCommentIssuesEquivalent(
-              { issueType: thread.issueType, targetText: thread.targetText, issueKey: thread.issueKey, evidenceQuote: thread.evidenceQuote },
-              { issueType: result.issueType, targetText: result.quotedText, issueKey: result.issueKey, evidenceQuote: result.evidenceQuote },
-            ));
-          if (repeatsExistingIssue) return;
-          const id = `document-comment-${randomUUID()}`;
-          const createdAt = new Date().toISOString();
-          const meta: DocumentCommentMeta = {
-            id,
-            blockId: candidate.blockId,
-            anchorVersion: candidate.blockId && persistedBlockIds.has(candidate.blockId)
-              ? DOCUMENT_COMMENT_ANCHOR_VERSION : undefined,
-            blockIndex: candidate.blockIndex,
-            blockText: candidate.targetText,
-            targetText: result.quotedText,
-            issueType: result.issueType,
-            issueKey: result.issueKey,
-            severity: result.severity,
-            evidenceSource: result.evidenceSource,
-            evidenceQuote: result.evidenceQuote,
-            impact: result.impact,
-            relatedAnchors: result.relatedAnchors?.flatMap((anchor) => {
-              const related = candidates.find((item) => item.candidateId === anchor.candidateId);
-              return related ? [{
-                blockId: related.blockId,
-                blockIndex: related.blockIndex,
-                targetText: anchor.quotedText,
-              }] : [];
-            }),
-            createdAt,
-            reviewVersion: DOCUMENT_COMMENT_REVIEW_VERSION,
-          };
-          const metaMessage = companionMessage({
-            role: "system-trigger",
-            content: encodeDocumentCommentMeta(meta),
-            visibility: "teacher-only",
-            triggerKind: "document-saved",
-            conversationId: id,
-            authorName: "系统",
-          });
-          const agentMessage = companionMessage({
-            role: "agent",
-            content: result.comment,
-            visibility: "student-and-teacher",
-            companionId: "critic",
-            conversationId: id,
-            authorName: "AI 组员",
-          });
-          messages.push(metaMessage, agentMessage);
-          commentThreads.push({
-            ...meta,
-            comments: [{
-              id: agentMessage.id,
-              role: "assistant",
-              content: result.comment,
-              createdAt: agentMessage.createdAt,
-            }],
-          });
-        });
-      });
-      const confirmedIds = new Set(review.reviewedCandidateIds);
-      candidates.filter((candidate) => confirmedIds.has(candidate.candidateId)).forEach((candidate) => {
-        const fingerprint = documentParagraphVersionFingerprint(candidate.targetText);
-        messages.push(companionMessage({
-          role: "system-trigger",
-          content: encodeDocumentReviewCheckpoint({
-            fingerprint,
-            blockId: candidate.blockId,
-            blockIndex: candidate.blockIndex,
-            reviewedAt: new Date().toISOString(),
-            reviewVersion: DOCUMENT_COMMENT_REVIEW_VERSION,
-          }),
-          visibility: "teacher-only",
-          triggerKind: "document-saved",
-          conversationId: `review-${fingerprint}`,
-          authorName: "系统",
-        }));
-        reviewedFingerprints.add(fingerprint);
-      });
-      const proposedCount = (structured.comments as unknown[]).length;
-      const reasonCodes = [
-        ...(!review.complete ? ["INCOMPLETE_REVIEW"] : []),
-        ...(proposedCount === 0 ? ["MODEL_NO_COMMENT"] : []),
-        ...(reviewResults.length < proposedCount ? ["NORMALIZATION_FILTERED"] : []),
-        ...(commentThreads.length < reviewResults.length ? ["DUPLICATE_ISSUES"] : []),
-      ];
-      return await completeReview({
-        commentThreads, reviewedParagraphFingerprints: [...reviewedFingerprints],
-        reviewedCandidateIds: review.reviewedCandidateIds, complete: review.complete,
-      }, messages, {
-        outcome: !review.complete ? "incomplete" : commentThreads.length ? "comment" : "no-comment",
-        reasonCodes, modelProposedCommentCount: proposedCount, normalizedCommentCount: reviewResults.length,
-        createdCommentThreadIds: commentThreads.map(thread => thread.id),
-        reviewedCandidateIds: review.reviewedCandidateIds,
-        unreviewedCandidateIds: candidates.map(candidate => candidate.candidateId).filter(id => !confirmedIds.has(id)),
-        complete: review.complete,
-      }, commentThreads);
-    } catch (error) {
-      if (isProactiveReviewCapacityError(error) || isBackgroundAiCapacityError(error) || signal.aborted || isDocumentReviewScopeChanged(error)) throw error;
-      const failure = documentReviewFailure(error, signal.aborted, reviewDeadline?.aborted ?? false);
-      const errorCode = failure.code;
-      await failDocumentRequest({ ...reviewTask, token: reviewClaim.token, error: errorCode });
-      await recordInteractionEvents([{
-        id: `document-review-error:${reviewClaim.token}`, courseId, studentId: scope.student.id, stageKey,
-        participationId: scope.authentication.participationId, conversationId: "proactive-document-comments",
-        source: "proactive-comment", eventType: "error", actorRole: "system", requestId, content: errorCode,
-        payload: { action, requestAttemptId: reviewClaim.token, documentVersion: reviewTask.documentVersion, rawOutputs, failureKind: failure.kind, elapsedMs: Math.round(performance.now() - reviewStartedAt), deadlineMs: COLLABORATION_EXECUTION_TIMEOUT_MS },
-      }], workspaceKind);
-      return collaborationFailureResponse(failure.error, "check");
-    }
+  signal.throwIfAborted();
+  await cancelRetiredDocumentReviews(job);
+  return Response.json({ requestId: job.snapshot.task.requestId, status: "cancelled",
+    error: "DOCUMENT_AUTOMATIC_REVIEW_RETIRED", proactiveReviewEnabled: false }, { status: 410 });
 }
 
 export async function GET(request: NextRequest) {
@@ -1636,9 +1289,6 @@ export async function POST(request: NextRequest) {
   const proactive = body.proactive === true;
   const commentThreadId = boundedString(body.commentThreadId, 160);
   const targetText = boundedString(body.targetText, 3_000);
-  const blockIndex = Number(body.blockIndex);
-  const blockId = boundedString(body.blockId, 160) || undefined;
-  const proactiveParagraphs = parseProactiveParagraphs(body.paragraphs);
   const contributionId = boundedString(body.contributionId, 160) || undefined;
   if (!courseId || !stageKey) {
     return Response.json({ error: "INVALID_REQUEST" }, { status: 400 });
@@ -1674,19 +1324,9 @@ export async function POST(request: NextRequest) {
 
   return await withClassroomAiUsage({ feature: "document-collaboration", courseId, studentId: scope.student.id, requestId }, async () => {
 
-  if (!proactiveReviewEnabled() && action === "proactive-document-comments") {
-    return Response.json({ commentThreads: [], reviewedCandidateIds: [], complete: true, proactiveReviewEnabled: false });
-  }
-  if (!proactiveReviewEnabled() && action === "proactive-document-comment") {
-    return Response.json({ commentThread: null, proactiveReviewEnabled: false });
-  }
-
-  if (action === "resume-proactive-review") {
-    const resumed = await resumeDocumentReview({ requestId, participationId: scope.authentication.participationId,
-      courseId, studentId: scope.student.id, stageKey, workspaceKind, conversationId: "proactive-document-comments" });
-    if (resumed.kind === "conflict") return Response.json({ error: "REQUEST_ID_CONFLICT", requestId }, { status: 409 });
-    if (resumed.kind === "full") return Response.json({ error: "AI_PROACTIVE_REVIEW_BUSY", requestId }, { status: 503, headers: { "Retry-After": "10" } });
-    return Response.json(resumed.state, { status: resumed.state.status === "processing" ? 202 : 200 });
+  if (["proactive-document-comments", "proactive-document-comment", "resume-proactive-review"].includes(action)) {
+    return Response.json({ error: "DOCUMENT_AUTOMATIC_REVIEW_RETIRED", requestId,
+      status: "cancelled", proactiveReviewEnabled: false }, { status: 410 });
   }
 
   const thread = await getCompanionThread(
@@ -1811,186 +1451,6 @@ export async function POST(request: NextRequest) {
   const limit = companionLimiter.check(rateLimitKey(request, userKey));
   if (!limit.allowed) return rateLimitedResponse(limit.retryAfterMs);
 
-  if (action === "proactive-document-comments") {
-    if (!proactiveParagraphs.length) {
-      return Response.json({ error: "INVALID_COMMENT_TARGETS" }, { status: 400 });
-    }
-    const reviewTask: DocumentRequestInput = {
-      requestId, participationId: scope.authentication.participationId, courseId, studentId: scope.student.id,
-      stageKey, workspaceKind, threadStageKey: documentCommentThreadKey(stageKey, workspaceKind),
-      conversationId: "proactive-document-comments", documentVersion: digest(documentHtml), message: JSON.stringify(proactiveParagraphs),
-      intent: action, history: [], fingerprint: digest({ action, courseId, stageKey, workspaceKind, documentHtml, proactiveParagraphs }),
-    };
-    const queued = await enqueueDocumentReview({ task: reviewTask, documentHtml, paragraphs: proactiveParagraphs, course: scope.course }, scope.authentication.claims.sv);
-    if (queued.kind === "conflict") return Response.json({ error: "REQUEST_ID_CONFLICT", requestId }, { status: 409 });
-    if (queued.kind === "full") return Response.json({ error: "AI_PROACTIVE_REVIEW_BUSY", requestId, retryAfterMs: 10_000 },
-      { status: 503, headers: { "Retry-After": "10" } });
-    if (queued.state.status === "completed") return Response.json(queued.state.response);
-    if (queued.state.status === "cancelled") return Response.json(queued.state, { status: 409 });
-    if (queued.state.status === "failed") return Response.json(queued.state, { status: 200 });
-    return Response.json({ ...queued.state, status: "processing", retryAfterMs: 5_000 }, { status: 202 });
-  }
-
-  if (action === "proactive-document-comment") {
-    if (!targetText || !Number.isInteger(blockIndex) || blockIndex < 0) {
-      return Response.json({ error: "INVALID_COMMENT_TARGET" }, { status: 400 });
-    }
-    const reviewTask: DocumentRequestInput = {
-      requestId, participationId: scope.authentication.participationId, courseId, studentId: scope.student.id,
-      stageKey, workspaceKind, threadStageKey: documentCommentThreadKey(stageKey, workspaceKind),
-      conversationId: "proactive-document-comment", documentVersion: digest(documentHtml), message: targetText,
-      intent: action, history: [], fingerprint: digest({ action, courseId, stageKey, workspaceKind, documentHtml, targetText, blockId, blockIndex }),
-    };
-    const reviewClaim = await claimDocumentRequest(reviewTask);
-    if (reviewClaim.kind === "conflict") return Response.json({ error: "REQUEST_ID_CONFLICT", requestId }, { status: 409 });
-    if (reviewClaim.kind === "existing") {
-      if (reviewClaim.state.status === "completed") return Response.json(reviewClaim.state.response);
-      return Response.json({ requestId, status: reviewClaim.state.status, retryAfterMs: 1_000 }, { status: reviewClaim.state.status === "processing" ? 202 : 409 });
-    }
-    const rawOutputs: Array<{ attempt: number; sha256: string; validation: string; policyReasonCodes?: string[] }> = [];
-    const completeReview = async (input: {
-      response: Record<string, unknown>; messages: CompanionMessage[];
-      decision: { outcome: string; reasonCodes: string[]; modelShouldComment: boolean | null; reviewVersion: number };
-      rawSha256?: string; commentThreadId?: string; comment?: string;
-    }) => {
-      const reviewDecision = { ...input.decision, action, documentVersion: reviewTask.documentVersion, blockId: blockId ?? null,
-        blockIndex, targetText, rawOutputs, rawSha256: input.rawSha256 ?? null, commentThreadId: input.commentThreadId ?? null };
-      const response = { ...input.response, requestId, status: "completed", documentVersion: reviewTask.documentVersion, reviewDecision };
-      const legacy = { stageKey, source: "proactive-comment", conversationId: input.commentThreadId ?? "proactive-document-comment" };
-      const auditEvents: NonNullable<Parameters<typeof completeDocumentRequest>[0]["auditEvents"]> = [{
-        idempotencyKey: `document-review-decision:${reviewTask.participationId}:${requestId}`, eventType: "policy", actor: "system",
-        content: input.decision.outcome === "comment" ? "本次审阅保留段落批注。" : "本次审阅未生成段落批注。",
-        payload: { schemaVersion: 1, legacy, detail: { kind: "document-comment-review", ...reviewDecision, requestAttemptId: reviewClaim.token, workspaceKind } },
-      }];
-      const messageFacts = Object.fromEntries(input.messages.filter(item => item.role === "agent").map(item => [item.id, {
-        eventType: "comment", source: "proactive-comment",
-        detail: { commentThreadId: input.commentThreadId, blockIndex, blockId, targetText, initialComment: true },
-      }]));
-      const committed = await completeDocumentRequest({ ...reviewTask, token: reviewClaim.token, response,
-        messages: input.messages, auditEvents, messageFacts });
-      return committed ? Response.json(response) : persistedDocumentRequestResponse(reviewTask);
-    };
-    const reviewStartedAt = performance.now();
-    let reviewDeadline: AbortSignal | undefined;
-    try {
-      const commentStore = await getCompanionThread(
-        courseId,
-        scope.student.id,
-        documentCommentThreadKey(stageKey, workspaceKind),
-      );
-      const existing = (await commentHistory(commentStore?.messages ?? []))
-        .find((item) => {
-          if (blockId && item.blockId) return item.blockId === blockId;
-          return item.blockIndex === blockIndex
-            && item.targetText.replace(/\s+/g, " ").trim() === targetText.replace(/\s+/g, " ").trim();
-        });
-      if (existing) return await completeReview({ response: { commentThread: existing, existing: true }, messages: [], commentThreadId: existing.id,
-        decision: { outcome: "comment", reasonCodes: ["EXISTING_COMMENT"], modelShouldComment: null, reviewVersion: DOCUMENT_COMMENT_REVIEW_VERSION } });
-
-      const prompts = buildProactiveDocumentCommentPrompts({
-        course: scope.course,
-        studentId: scope.student.id,
-        stageKey,
-        documentText: documentHtmlToPlainText(documentHtml),
-        targetText,
-      });
-      const documentText = documentHtmlToPlainText(documentHtml);
-      const evidenceContext = { targetText, documentText, courseText: buildAuthoritativeCourseContext(scope.course, scope.student.id, stageKey) };
-      reviewDeadline = AbortSignal.timeout(COLLABORATION_EXECUTION_TIMEOUT_MS);
-      const singleReviewSignal = reviewDeadline;
-      const parsed = await withProactiveReviewCapacity(() => singleReviewResponse({
-        signal: singleReviewSignal, parse: parseLLMJson, evidenceContext,
-        generate: repairInstruction => callCollaborationModel([
-          { role: "system", content: withWorkspaceInstruction(prompts.system, workspaceKind) },
-          { role: "user", content: prompts.user },
-          ...(repairInstruction ? [{ role: "user" as const, content: repairInstruction }] : []),
-        ], singleReviewSignal),
-        record: async attempt => {
-          await recordInteractionEvents([{
-            id: `document-review-model:${reviewClaim.token}:${attempt.attempt}`, courseId, studentId: scope.student.id,
-            participationId: scope.authentication.participationId, stageKey, conversationId: "proactive-document-comment",
-            source: "proactive-comment", eventType: "response", actorRole: "system", requestId, content: attempt.raw,
-            payload: { kind: "model-output", action, requestAttemptId: reviewClaim.token, modelAttempt: attempt.attempt,
-              validation: attempt.validation, ...(attempt.policyReasonCodes ? { policyReasonCodes: attempt.policyReasonCodes } : {}), rawSha256: attempt.sha256, rawLength: attempt.raw.length, documentVersion: reviewTask.documentVersion },
-          }], workspaceKind);
-          rawOutputs.push({ attempt: attempt.attempt, sha256: attempt.sha256, validation: attempt.validation,
-            ...(attempt.policyReasonCodes ? { policyReasonCodes: attempt.policyReasonCodes } : {}) });
-        },
-      }), JSON.stringify(["document", courseId, scope.student.id, stageKey, workspaceKind, action, requestId]));
-      const rawSha256 = rawOutputs.at(-1)!.sha256;
-      const { result, decision } = assessProactiveDocumentComment(parsed, evidenceContext);
-      if (!result.shouldComment) return await completeReview({ response: { commentThread: null }, messages: [], decision, rawSha256 });
-
-      const id = `document-comment-${randomUUID()}`;
-      const createdAt = new Date().toISOString();
-      const meta: DocumentCommentMeta = {
-        id,
-        blockId,
-        anchorVersion: blockId && persistedDocumentBlockIds(documentHtml).has(blockId)
-          ? DOCUMENT_COMMENT_ANCHOR_VERSION : undefined,
-        blockIndex,
-        blockText: targetText,
-        targetText: result.quotedText,
-        issueType: result.issueType,
-        issueKey: result.issueKey,
-        severity: result.severity,
-        evidenceSource: result.evidenceSource,
-        evidenceQuote: result.evidenceQuote,
-        impact: result.impact,
-        createdAt,
-        reviewVersion: DOCUMENT_COMMENT_REVIEW_VERSION,
-      };
-      const messages = [
-        companionMessage({
-          role: "system-trigger",
-          content: encodeDocumentCommentMeta(meta),
-          visibility: "teacher-only",
-          triggerKind: "document-saved",
-          conversationId: id,
-          authorName: "系统",
-        }),
-        companionMessage({
-          role: "agent",
-          content: result.comment,
-          visibility: "student-and-teacher",
-          companionId: "critic",
-          conversationId: id,
-          authorName: "AI 组员",
-        }),
-      ];
-      return await completeReview({ messages, decision, rawSha256, commentThreadId: id, comment: result.comment, response: {
-        commentThread: {
-          ...meta,
-          comments: [{
-            id: messages[1].id,
-            role: "assistant",
-            content: result.comment,
-            createdAt: messages[1].createdAt,
-          }],
-        } satisfies DocumentAiCommentThread,
-      } });
-    } catch (error) {
-      const failure = documentReviewFailure(error, request.signal.aborted, reviewDeadline?.aborted ?? false);
-      const errorCode = failure.code;
-      await failDocumentRequest({ ...reviewTask, token: reviewClaim.token, error: errorCode });
-      await recordInteractionEvents([{
-        id: `document-review-error:${reviewClaim.token}`, courseId, studentId: scope.student.id, stageKey,
-        participationId: scope.authentication.participationId, conversationId: "proactive-document-comment",
-        source: "proactive-comment", eventType: "error", actorRole: "system", requestId, content: errorCode,
-        payload: { action, requestAttemptId: reviewClaim.token, documentVersion: reviewTask.documentVersion, rawOutputs, failureKind: failure.kind, elapsedMs: Math.round(performance.now() - reviewStartedAt), deadlineMs: COLLABORATION_EXECUTION_TIMEOUT_MS },
-      }], workspaceKind);
-      if (failure.kind === "capacity" && isProactiveReviewCapacityError(error)) {
-        return Response.json({ error: "AI_PROACTIVE_REVIEW_BUSY", message: "当前主动求助较多，系统会稍后重新检查。" }, {
-          status: 503,
-          headers: { "Retry-After": String(Math.max(1, Math.ceil(error.retryAfterMs / 1_000))) },
-        });
-      }
-      if (request.signal.aborted) {
-        return Response.json({ error: "REQUEST_ABORTED" }, { status: 499 });
-      }
-      return collaborationFailureResponse(failure.error, "check");
-    }
-  }
   if (action === "reply-document-comment") {
     if (!commentThreadId || !message) {
       return Response.json({ error: "INVALID_COMMENT_REPLY" }, { status: 400 });
@@ -2266,7 +1726,10 @@ export async function POST(request: NextRequest) {
     : null;
 
   const documentVersion = digest(documentHtml);
+  const respondAsync = request.headers.get("prefer")?.split(",")
+    .some(value => value.trim().toLowerCase() === "respond-async") === true;
   const taskInput: DocumentRequestInput = {
+    ...(respondAsync ? { executionMode: "background" as const } : {}),
     requestId,
     participationId: scope.authentication.participationId,
     courseId,
@@ -2304,8 +1767,9 @@ export async function POST(request: NextRequest) {
   }
   const requestHistory = claim.history;
 
-  const budgetMs = effectiveIntent === "delegate" ? 110_000 : 90_000;
-  const deadlineSignal = AbortSignal.timeout(budgetMs - 5_000);
+  const executionMs = respondAsync ? DOCUMENT_COLLABORATION_EXECUTION_TIMEOUT_MS
+    : effectiveIntent === "delegate" ? 105_000 : 85_000;
+  const deadlineSignal = AbortSignal.timeout(executionMs);
   const controller = new AbortController();
   const taskSignal = AbortSignal.any([deadlineSignal, controller.signal]);
   const activeKey = documentRequestKey(scope.authentication.participationId, requestId);
@@ -2318,7 +1782,9 @@ export async function POST(request: NextRequest) {
     }
   };
 
+  const execute = async () => {
   try {
+    taskSignal.throwIfAborted();
     // These are operation boundaries, not provider-only or DB-only time: support
     // includes memory/retrieval, model calls retain their existing retries, and
     // durable audits may fall back to the file outbox. Keep the original signal.
@@ -2574,7 +2040,7 @@ export async function POST(request: NextRequest) {
     return Response.json(response);
   } catch (error) {
     if (controller.signal.aborted) return persistedDocumentRequestResponse(taskInput);
-    const failure = deadlineSignal.aborted ? new LlmTimeoutError(budgetMs - 5_000) : error;
+    const failure = deadlineSignal.aborted ? new LlmTimeoutError(executionMs) : error;
     console.error(
       "[ai-collaboration/document] generation failed:",
       {
@@ -2628,6 +2094,27 @@ export async function POST(request: NextRequest) {
   } finally {
     if (activeDocumentRequests.get(activeKey) === controller) activeDocumentRequests.delete(activeKey);
   }
+  };
+  if (respondAsync) {
+    // Register with Next's response lifecycle. A short acknowledgement must not
+    // cancel model work; explicit cancellation still uses the same controller.
+    after(() => withClassroomAiUsage({ feature: "document-collaboration", courseId,
+      studentId: scope.student.id, requestId }, async () => {
+      try { await execute(); }
+      catch (error) {
+        // execute persists model failures itself. Persistence failures must also
+        // be consumed after the response; the lease permits later recovery.
+        console.error("[ai-collaboration/document] background receipt failed", {
+          requestId, name: error instanceof Error ? error.name : "UnknownError",
+        });
+      }
+    }));
+    return Response.json({ requestId, status: "processing", phase: "running",
+      documentVersion, retryAfterMs: 1_500 }, {
+      status: 202, headers: { "Preference-Applied": "respond-async" },
+    });
+  }
+  return execute();
   });
   } catch (error) { return documentRequestFailure(error, requestId); }
 }

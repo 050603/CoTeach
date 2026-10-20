@@ -1,4 +1,4 @@
-import { COLLABORATION_REQUEST_LEASE_MS } from "./request-budget";
+import { COLLABORATION_REQUEST_LEASE_MS, DOCUMENT_COLLABORATION_REQUEST_LEASE_MS } from "./request-budget";
 import { documentRequestFailureDetails } from "./document-request-failure";
 import { createHash, randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
@@ -13,6 +13,8 @@ import { compressDocumentResponse, hydrateDocumentResponse } from "./document-re
 
 const TASK_TYPE = "DOCUMENT_COLLABORATION";
 const LEASE_MS = COLLABORATION_REQUEST_LEASE_MS;
+const requestLeaseMs = (input: Record<string, unknown>) =>
+  input.executionMode === "background" ? DOCUMENT_COLLABORATION_REQUEST_LEASE_MS : LEASE_MS;
 
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -35,6 +37,7 @@ export type DocumentRequestIdentity = {
 };
 
 export type DocumentRequestInput = DocumentRequestIdentity & {
+  executionMode?: "background";
   threadStageKey: string;
   fingerprint: string;
   documentVersion: string;
@@ -72,7 +75,7 @@ export function projectDocumentTask(task: {
   const input = record(task.input);
   const output = record(task.output);
   const leaseExpired = !task.queueKey && task.status === "RUNNING"
-    && (!task.startedAt || task.startedAt.getTime() < Date.now() - LEASE_MS);
+    && (!task.startedAt || task.startedAt.getTime() < Date.now() - requestLeaseMs(input));
   // The executor marks a failed model attempt before recording its audit and
   // returning to the worker. A retained lease is still recoverable work, not a
   // terminal task receipt. Expiry means queued recovery, never completion.
@@ -82,6 +85,8 @@ export function projectDocumentTask(task: {
   const error = task.error ?? (leaseExpired ? "REQUEST_INTERRUPTED" : undefined);
   return {
     ...(failed ? documentRequestFailureDetails(error) : {}),
+    ...(!task.queueKey && input.executionMode === "background" && task.status === "RUNNING" && !failed
+      ? { phase: "running" as const, retryAfterMs: 1_500 } : {}),
     ...(task.queueKey ? { retryable: false, ...(["PENDING", "RUNNING"].includes(task.status) || retainedFailure
       ? { phase: task.status === "PENDING" || recoveryWaiting ? "queued" as const : "running" as const, retryAfterMs: 5_000 } : {}) } : {}),
     requestId: String(input.requestId ?? ""),
@@ -122,7 +127,8 @@ const DOCUMENT_RECEIPT_COLUMNS = Prisma.sql`
     'conversationId', task.input -> 'conversationId',
     'documentVersion', task.input -> 'documentVersion',
     'message', task.input -> 'message',
-    'intent', task.input -> 'intent'
+    'intent', task.input -> 'intent',
+    'executionMode', task.input -> 'executionMode'
   ) AS input,
   jsonb_build_object('response', task.output -> 'response', 'schemaVersion', task.output -> 'schemaVersion',
     'responseContentRefs', task.output -> 'responseContentRefs') AS output`;
@@ -338,7 +344,7 @@ export async function claimDocumentRequest(input: DocumentRequestInput): Promise
         || saved.conversationId !== input.conversationId || saved.documentVersion !== input.documentVersion
       ) return { kind: "conflict" };
       const stale = existing.status === "RUNNING"
-        && (!existing.startedAt || existing.startedAt.getTime() < Date.now() - LEASE_MS);
+        && (!existing.startedAt || existing.startedAt.getTime() < Date.now() - requestLeaseMs(saved));
       if (!stale && existing.status !== "FAILED") {
         return { kind: "existing", state: await projectDocumentTaskReceipt(existing, input, tx) };
       }
@@ -366,6 +372,7 @@ export async function claimDocumentRequest(input: DocumentRequestInput): Promise
       fingerprint: input.fingerprint,
       message: input.message,
       intent: input.intent,
+      ...(input.executionMode ? { executionMode: input.executionMode } : {}),
       history,
       token,
     } satisfies Prisma.InputJsonObject;

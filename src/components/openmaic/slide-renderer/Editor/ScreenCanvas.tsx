@@ -14,7 +14,7 @@ import type { PPTElement, SlideBackground } from '@openmaic/dsl';
 import { useViewportSize } from './Canvas/hooks/useViewportSize';
 import { useRef, useMemo } from 'react';
 
-export function ScreenCanvas() {
+export function ScreenCanvas({ fitToContainer = false }: { readonly fitToContainer?: boolean }) {
   const canvasScale = useCanvasStore.use.canvasScale();
   const elements = useSceneSelector<SlideContent, PPTElement[]>(
     (content) => content.canvas.elements,
@@ -23,7 +23,7 @@ export function ScreenCanvas() {
   const slideRootRef = useRef<HTMLDivElement>(null);
 
   // Viewport size and positioning
-  const { viewportStyles } = useViewportSize(canvasRef);
+  const { viewportStyles } = useViewportSize(canvasRef, fitToContainer);
 
   // Get background style
   const background = useSceneSelector<SlideContent, SlideBackground | undefined>(

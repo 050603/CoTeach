@@ -1,10 +1,14 @@
 /** Independent real HTTP/WS contention probe. Creates only UUID-owned fixtures;
  * never restarts services or changes a non-fixture classroom. Short JWTs remain
- * in memory. Run: CAPACITY_CONNECT_HOST=172.16.185.157 pnpm exec tsx scripts/verify-projection-http-contention.mjs
+ * in memory. Historical full run: CAPACITY_CONNECT_HOST=172.16.185.157 pnpm exec tsx scripts/verify-projection-http-contention.mjs
+ * Disposable incremental run: set PROJECTION_CONTENTION_MODE=incremental,
+ * CAPACITY_BASE_URL, CAPACITY_DATABASE_URL, JWT_SECRET, CLASSROOM_DATA_DIR,
+ * PROJECTION_CONTENTION_OUTPUT_DIR and OPENPBL_VERIFICATION_MARKER explicitly.
+ * The harness must create _OpenpblVerification and insert the same marker.
  */
 import assert from 'node:assert/strict';
 import { randomUUID, randomBytes } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PrismaClient } from '@prisma/client';
@@ -12,11 +16,14 @@ import { SignJWT } from 'jose';
 import { WebSocket } from 'ws';
 import { configureCapacityNetwork } from './capacity-network.mjs';
 import { pairCapacityRequestTiming } from './capacity-request-timing.mjs';
+import { projectionContentionConfiguration, projectionWebsocketUrl, verifyProjectionDatabase } from './projection-contention-config.mjs';
 import templateModule from '../src/lib/platform/pbl-template.ts';
 const { createPblTemplateCourse, encodePblTemplate } = templateModule;
 
 const runId = `capacity-${randomUUID()}`;
-const origin = 'https://coteach.cn';
+const config = await projectionContentionConfiguration({ runId });
+const { origin, output, classroomDataDir } = config;
+if (config.mode === 'incremental') process.env.CAPACITY_CONNECT_HOST = config.connectHost;
 const network = configureCapacityNetwork(origin);
 const rounds = Number(process.env.PROJECTION_CONTENTION_ROUNDS || 50);
 const heartbeats = process.env.PROJECTION_CONTENTION_HEARTBEATS !== '0';
@@ -24,13 +31,12 @@ const includeState = process.env.PROJECTION_CONTENTION_INCLUDE_STATE !== '0';
 const modes = (process.env.PROJECTION_CONTENTION_MODES || 'draft,mixed').split(',');
 assert.ok(modes.length > 0 && new Set(modes).size === modes.length && modes.every(mode => ['draft', 'mixed'].includes(mode)));
 assert.ok(Number.isInteger(rounds) && rounds >= 2 && rounds <= 60);
-const output = path.resolve('test-results/capacity', runId);
 await mkdir(output, { recursive: true, mode: 0o700 });
-const url = new URL((await readFile('deploy/secrets/database_url.txt', 'utf8')).trim());
+const url = new URL(config.databaseUrl);
 url.searchParams.set('connection_limit', '2');
 const db = new PrismaClient({ datasourceUrl: url.href });
-const secret = new TextEncoder().encode((await readFile('deploy/secrets/jwt_secret.txt', 'utf8')).trim());
-const report = { runId, origin, connectAddress: network.address, startedAt: new Date().toISOString(), rounds, heartbeats, includeState, modes,
+const secret = new TextEncoder().encode(config.jwtSecret);
+const report = { runId, executionMode: config.mode, origin, connectAddress: network.address, startedAt: new Date().toISOString(), rounds, heartbeats, includeState, modes,
   network: { scope: 'internal', connectAddress: network.address, transportMode: network.transportMode },
   deploymentId: process.env.PROJECTION_DEPLOYMENT_ID || null,
   workload: `real HTTP/42 WebSocket receivers; no mocked API; practice=40 draft${includeState ? '+40 state' : ''}${heartbeats ? '+40 heartbeat' : ''}; extra cross-stage stress=those plus40 quiz+40 progress`,
@@ -47,7 +53,8 @@ async function request(actor, method, endpoint, body, category) {
   try {
     const response = await fetch(`${origin}${endpoint}`, { method, headers: { Origin: origin,
       Cookie: actor.cookie, 'X-OpenPBL-Role': actor.role, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(30_000), dispatcher: network.dispatcherForActor(actor) });
+    ...(body ? { body: JSON.stringify(body) } : {}), ...(config.mode === 'incremental' ? { redirect: 'error' } : {}),
+    signal: AbortSignal.timeout(30_000), dispatcher: network.dispatcherForActor(actor) });
     const payload = await response.json().catch(() => null);
     const paired = pairCapacityRequestTiming({ category, requestId: body?.requestId,
       elapsedMs: performance.now() - start, serverTiming: response.headers.get('server-timing') });
@@ -105,15 +112,15 @@ async function seed() {
     const enrollment = await db.enrollment.create({ data: { offeringId: offering.id, userId: user.id } });
     await db.classroomParticipation.create({ data: { instanceId, enrollmentId: enrollment.id, firstEnteredAt: new Date() } });
   }
-  await mkdir('.openpbl-data/classrooms', { recursive: true });
-  await writeFile(`.openpbl-data/classrooms/${classroomId}.json`, JSON.stringify({ id: classroomId, revision: 1, createdAt: new Date().toISOString(),
+  await mkdir(classroomDataDir, { recursive: true });
+  await writeFile(path.join(classroomDataDir, `${classroomId}.json`), JSON.stringify({ id: classroomId, revision: 1, createdAt: new Date().toISOString(),
     stage: { id: classroomId, name: design.name, description: design.drivingQuestion, mode: 'playback', createdAt: Date.now(), updatedAt: Date.now() }, scenes }));
   report.fixture = { offeringId: offering.id, templateId: template.id, instanceId, activityId: activity.id, chapterId: chapter.id, classroomId, userIds: users.map(user => user.id) };
   await writeFile(path.join(output, 'report.json'), JSON.stringify(report, null, 2));
   return scenes;
 }
 async function connect(user) {
-  const socket = new WebSocket(`wss://coteach.cn/ws?role=${user.role}`, { headers: { Cookie: user.cookie, Origin: origin }, lookup: network.lookup, handshakeTimeout: 10_000 });
+  const socket = new WebSocket(projectionWebsocketUrl(origin, user.role), { headers: { Cookie: user.cookie, Origin: origin }, lookup: network.lookup, handshakeTimeout: 10_000 });
   sockets.push(socket);
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Subscribe timeout')), 10_000);
@@ -161,6 +168,7 @@ async function heartbeat(user, scene, mode) {
   assert.ok(result.acceptedIds.includes(id));
 }
 try {
+  await verifyProjectionDatabase(db, config);
   const scenes = await seed();
   await allFinished(users.map(connect));
   monitorRunning = true;

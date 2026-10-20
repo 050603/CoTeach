@@ -57,7 +57,6 @@ import { DocumentAiCollaboration } from '@/components/views/student/document-ai-
 
 const html = '<p>甲地观察记录为十二次，乙地观察记录为六次，比较两个地点应采用相同观察时长。</p>';
 const scope = 'course-1:student-1:make:document';
-const settle = 20_000 + [...scope].reduce((hash, character) => (hash * 31 + character.charCodeAt(0)) % 10_000, 0);
 function fixture(id = 'course-1'): Course {
   return { ...createPblTemplateCourse(id), name: '课堂', status: 'teaching', version: 1,
     stages: [{ key: 'make', label: '项目实践', view: 'project-making', description: '' }], currentStageIndex: 0, groups: [],
@@ -88,125 +87,49 @@ async function mount() {
   return view;
 }
 
-it.each(['peer save', 'projection', 'same-version refresh'])('reviews unchanged saved text by its original deadline despite %s snapshots every five seconds', async (change) => {
+it('never submits automatic reviews after typing, autosave, refresh or completion notifications', async () => {
   const view = await mount();
-  for (let elapsed = 5_000; elapsed < settle; elapsed += 5_000) {
-    await tick(5_000);
-    state.course = { ...state.course,
-      version: change === 'same-version refresh' ? state.course.version : (state.course.version ?? 0) + 1,
-      updatedAt: new Date().toISOString(),
-      ...(change === 'projection' ? { uiState: { projectionVersion: elapsed } } : {}),
-    };
-    view.rerender(<DocumentAiCollaboration courseId="course-1" />);
-  }
-  await tick(settle % 5_000);
-  expect(state.review).toHaveBeenCalledTimes(1);
-  expect(state.review).toHaveBeenCalledWith(expect.objectContaining({ courseId: 'course-1', documentHtml: html }));
+  const revised = '<p>我已补充观察时长和实际数据，并保存新的课堂记录。</p>';
+  act(() => state.editor.onChange(revised));
+  await tick(900); expect(state.persist).toHaveBeenCalledOnce();
+  await tick(5 * 60_000);
+  view.rerender(<DocumentAiCollaboration courseId="course-1" />);
+  await act(async () => { emitDocumentReviewCompletion('course-1', {
+    source: 'ai-interaction-event', scope: 'student', studentId: 'student-1', requestId: 'old-review',
+  }); });
+  await tick(30_000);
+  expect(state.review).not.toHaveBeenCalled(); expect(state.post).not.toHaveBeenCalled();
+  expect(screen.queryByText(/自动审阅|重新审阅/)).toBeNull();
 });
 
-async function askMember() {
+it('ignores retained and malformed legacy review outboxes without blocking document saves', async () => {
+  localStorage.setItem('openpbl:document-review:v1:legacy', '{corrupt');
+  state.pending = [{ key: 'legacy', scope, requestId: 'old-review', createdAt: Date.now(), body: '{}' }];
+  await mount();
+  act(() => state.editor.onChange('<p>这是继续编辑的新正文，旧审阅任务不影响保存。</p>'));
+  await tick(900); await tick(60_000);
+  expect(state.persist).toHaveBeenCalledOnce(); expect(state.post).not.toHaveBeenCalled();
+  expect(localStorage.getItem('openpbl:document-review:v1:legacy')).toBe('{corrupt');
+  expect(screen.queryByText(/自动审阅|重新审阅|批注请求/)).toBeNull();
+});
+
+it('does not restore historical automatic comments even when an older history response includes them', async () => {
+  const previousFetch = globalThis.fetch;
+  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => String(input).startsWith('/api/ai-collaboration/document?')
+    ? Promise.resolve(Response.json({ messages: [], commentThreads: [{ id: 'old', targetText: '旧批注', comments: [{ role: 'assistant', content: '后台旧建议' }] }], proactiveReviewEnabled: true }))
+    : previousFetch(input, init)));
+  await mount(); await tick(60_000);
+  expect(state.editor.aiCommentThreads).toBeUndefined();
+  expect(screen.queryByText(/批注历史|后台旧建议|重新审阅/)).toBeNull();
+});
+
+it('keeps student-initiated AI collaboration available', async () => {
+  state.manual.mockResolvedValue(Response.json({ status: 'completed', result: { kind: 'discussion', message: '可以核对相同观察时长内的数据。' } }));
+  await mount();
   act(() => state.editor.onOpenAiMember?.());
   act(() => state.member.onChangeDraft('请检查当前观察记录。'));
-  act(() => state.member.onSubmit());
-  await tick(0);
-}
-
-it('cancels the queued review while a manual request is busy and starts a fresh wait after it completes', async () => {
-  let finish!: (response: Response) => void;
-  state.manual.mockImplementation(() => new Promise<Response>((resolve) => { finish = resolve; }));
-  await mount(); await tick(settle - 1); await askMember();
-  expect(state.member.busy).toBe(true);
-  await tick(60_000); expect(state.review).not.toHaveBeenCalled();
-  await act(async () => { finish(Response.json({ status: 'completed', result: { kind: 'discussion', message: '可以比较相同观察时长内的次数。' } })); });
-  expect(state.member.busy).toBe(false);
-  await tick(settle - 1); expect(state.review).not.toHaveBeenCalled();
-  await tick(1); expect(state.review).toHaveBeenCalledTimes(1);
-});
-
-it.each(['suggestion', 'delivery'])('keeps automatic review cancelled while a %s awaits the student’s decision', async (pending) => {
-  state.manual.mockResolvedValue(Response.json({ status: 'completed', result: {
-    kind: pending === 'suggestion' ? 'edit-suggestion' : 'work-delivery', message: '请先检查这项建议。',
-    ...(pending === 'suggestion'
-      ? { suggestion: { title: '补充核验说明', reason: '核对观察时长', operation: 'insert', targetText: '', replacement: '补充相同观察时长的比较。' } }
-      : { deliverable: { title: '待确认的观察清单', summary: '核验比较条件', content: '记录观察时长。', documentActions: [], sources: [] } }),
-  } }));
-  await mount(); await tick(settle - 1); await askMember();
-  expect(state.member.busy).toBe(false);
-  expect(pending === 'suggestion' ? state.member.pendingChange : state.member.pendingDelivery).toBeTruthy();
-  await tick(60_000); expect(state.review).not.toHaveBeenCalled();
-});
-
-it('restarts the settle period for the student’s own new text after its save is acknowledged', async () => {
-  await mount(); await tick(10_000);
-  const revised = '<p>最新的独立正文已补充新的观察数据，需要重新等待保存和稳定。</p>';
-  act(() => state.editor.onChange(revised));
-  await tick(900); expect(state.persist).toHaveBeenCalledTimes(1);
-  await tick(settle - 1); expect(state.review).not.toHaveBeenCalled();
-  await tick(1); expect(state.review).toHaveBeenCalledWith(expect.objectContaining({ documentHtml: revised }));
-});
-
-it('cancels the old course deadline on a course switch', async () => {
-  const view = await mount(); await tick(settle - 1);
-  state.course = fixture('course-2'); view.rerender(<DocumentAiCollaboration courseId="course-2" />);
-  await tick(1); expect(state.review).not.toHaveBeenCalled();
-  await tick(30_000); expect(state.review).toHaveBeenCalledTimes(1);
-  expect(state.review).toHaveBeenCalledWith(expect.objectContaining({ courseId: 'course-2' }));
-});
-
-it.each(['finished', 'different-stage', 'unmount'])('cancels queued review on %s', async (change) => {
-  const view = await mount(); await tick(settle - 1);
-  if (change === 'unmount') view.unmount();
-  else {
-    state.course = change === 'finished' ? { ...state.course, status: 'finished' }
-      : { ...state.course, stages: [{ key: 'reflection', label: '反思', view: 'reflection', description: '' }] };
-    view.rerender(<DocumentAiCollaboration courseId="course-1" />);
-  }
-  await tick(60_000); expect(state.review).not.toHaveBeenCalled();
-});
-
-
-it('uses an owned completion hint for one read-only receipt query while keeping unrelated hints and fallback polling safe', async () => {
-  const pending: PendingDocumentReview = { key: 'review-key', scope, requestId: 'persisted-review', createdAt: Date.now(), body: JSON.stringify({
-    requestId: 'persisted-review', action: 'proactive-document-comments', courseId: 'course-1', studentId: 'student-1', stageKey: 'make', workspaceKind: 'document',
-    documentHtml: html, paragraphs: [{ candidateId: 'block:p1', blockId: 'p1', blockIndex: 0, targetText: html.replace(/<[^>]*>/g, '') }],
-  }) };
-  state.pending = [pending];
-  const previousFetch = globalThis.fetch; const receipt = vi.fn(async () => Response.json({ requestId: pending.requestId, status: 'processing', retryAfterMs: 5000 }));
-  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => String(input).includes('requestId=persisted-review')
-    ? receipt() : previousFetch(input, init)));
-  const view = await mount(); await tick(1000); expect(receipt).toHaveBeenCalledOnce();
-  const hint = { source: 'ai-interaction-event', scope: 'student', studentId: 'student-1', requestId: pending.requestId };
-  await act(async () => {
-    emitDocumentReviewCompletion('other-course', hint);
-    emitDocumentReviewCompletion('course-1', { ...hint, studentId: 'other-student' });
-    emitDocumentReviewCompletion('course-1', { ...hint, requestId: 'old-request' });
-  });
-  await tick(1000); expect(receipt).toHaveBeenCalledOnce();
-  await act(async () => { emitDocumentReviewCompletion('course-1', hint); emitDocumentReviewCompletion('course-1', hint); });
-  await tick(0); await tick(1000); expect(receipt).toHaveBeenCalledTimes(2);
-  expect(state.post).not.toHaveBeenCalled(); expect(state.pending).toEqual([pending]);
-  await tick(7500); await tick(1000); expect(receipt).toHaveBeenCalledTimes(3);
-  receipt.mockResolvedValueOnce(Response.json({ error: 'REQUEST_NOT_FOUND' }, { status: 404 }));
-  await act(async () => { emitDocumentReviewCompletion('course-1', hint); });
-  await tick(0); await tick(1000); expect(receipt).toHaveBeenCalledTimes(4);
-  expect(state.post).not.toHaveBeenCalled(); expect(state.pending).toEqual([pending]);
-  view.unmount();
-});
-
-it.each(['running', 'queued'])('continues read-only polling after recoverable failure diagnostics in phase %s', async phase => {
-  const pending: PendingDocumentReview = { key: 'review-key', scope, requestId: 'persisted-review', createdAt: Date.now(), body: JSON.stringify({
-    requestId: 'persisted-review', action: 'proactive-document-comments', courseId: 'course-1', studentId: 'student-1', stageKey: 'make', workspaceKind: 'document',
-    documentHtml: html, paragraphs: [{ candidateId: 'block:p1', blockId: 'p1', blockIndex: 0, targetText: html.replace(/<[^>]*>/g, '') }],
-  }) };
-  state.pending = [pending];
-  const previousFetch = globalThis.fetch;
-  const receipt = vi.fn(async () => Response.json({ requestId: pending.requestId, status: 'processing', phase,
-    retryable: false, error: 'AI_RESPONSE_INVALID_STRUCTURE', retryAfterMs: 5000 }));
-  vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => String(input).includes('requestId=persisted-review')
-    ? receipt() : previousFetch(input, init)));
-  const view = await mount(); await tick(1000); expect(receipt).toHaveBeenCalledOnce();
-  await tick(5000); await tick(1000); expect(receipt).toHaveBeenCalledTimes(2);
-  expect(state.post).not.toHaveBeenCalled(); expect(state.pending).toEqual([pending]);
-  expect(screen.queryByText('自动审阅暂未完成，原请求和文档已保留。')).toBeNull();
-  view.unmount();
+  act(() => state.member.onSubmit()); await tick(0);
+  expect(state.manual).toHaveBeenCalledOnce(); expect(state.member.busy).toBe(false);
+  expect(state.member.messages.some(message => message.content === '可以核对相同观察时长内的数据。')).toBe(true);
+  expect(state.review).not.toHaveBeenCalled();
 });

@@ -2,13 +2,70 @@
 import { describe, expect, it, vi } from 'vitest';
 import nextConfig from '../next.config';
 import { createRequire } from 'node:module';
-import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises';
+import { copyFile, lstat, mkdtemp, mkdir, readFile, readlink, symlink, writeFile, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const require = createRequire(import.meta.url);
 
 describe('Content Security Policy', () => {
+  it('keeps staged-file detection native and ships its dynamic Node tokenizer in standalone output', async () => {
+    const { webpack } = require('next/dist/compiled/webpack/webpack');
+    const { nodeFileTrace } = require('next/dist/compiled/@vercel/nft');
+    const glob = require('next/dist/compiled/glob');
+    const { PDFDocument } = await import('pdf-lib');
+    const project = process.cwd();
+    await mkdir(path.join(project, '.cache'), { recursive: true });
+    const work = await mkdtemp(path.join(project, '.cache/file-type-config-'));
+    const standalone = await mkdtemp(path.join(tmpdir(), 'openpbl-file-type-standalone-'));
+    try {
+      const entry = path.join(work, 'entry.cjs');
+      await writeFile(entry, "module.exports = require('file-type');\n");
+      const compiler = webpack({ mode: 'production', target: 'node22', context: project, entry,
+        // Exercise Next's module/external rules without its separate minifier
+        // integration; signature detection does not depend on minification.
+        optimization: { minimize: false },
+        output: { path: work, filename: 'bundle.cjs', library: { type: 'commonjs2' } },
+        externals: Object.fromEntries((nextConfig.serverExternalPackages ?? []).map(name => [name, `commonjs ${name}`])),
+      });
+      try {
+        await new Promise<void>((resolve, reject) => compiler.run((error: Error | null, stats: { hasErrors(): boolean; hasWarnings(): boolean; toString(): string } | undefined) => {
+          if (error) reject(error);
+          else if (!stats || stats.hasErrors() || stats.hasWarnings()) reject(new Error(stats?.toString() ?? 'Missing compiler result'));
+          else resolve();
+        }));
+      } finally { await new Promise<void>((resolve, reject) => compiler.close((error: Error | null) => error ? reject(error) : resolve())); }
+      const bundle = path.join(work, 'bundle.cjs');
+      expect(await readFile(bundle, 'utf8')).toMatch(/require\(["']file-type["']\)/);
+      const traced = await nodeFileTrace([bundle], { base: project, processCwd: project });
+      const files = new Set<string>(traced.fileList);
+      for (const pattern of nextConfig.outputFileTracingIncludes?.['/api/courses/*/showcase/artifacts/pdf'] ?? []) {
+        for (const filename of glob.sync(pattern, { cwd: project, dot: true })) files.add(filename);
+      }
+      expect([...files].some(file => file.endsWith('/strtok3/lib/FileTokenizer.js'))).toBe(true);
+      for (const filename of files) {
+        const source = path.resolve(project, filename), destination = path.resolve(standalone, filename);
+        expect(destination.startsWith(`${standalone}${path.sep}`)).toBe(true);
+        const info = await lstat(source);
+        await mkdir(path.dirname(destination), { recursive: true });
+        if (info.isSymbolicLink()) await symlink(await readlink(source), destination);
+        else if (info.isDirectory()) await mkdir(destination, { recursive: true });
+        else await copyFile(source, destination);
+      }
+      const pdf = await PDFDocument.create(); pdf.addPage(); pdf.addPage();
+      const fixture = path.join(standalone, 'valid-two-page.pdf'); await writeFile(fixture, await pdf.save());
+      const isolatedBundle = path.resolve(standalone, path.relative(project, bundle));
+      const probe = `require(${JSON.stringify(isolatedBundle)}).fileTypeFromFile(${JSON.stringify(fixture)}).then(result => process.stdout.write(JSON.stringify(result))).catch(error => { console.error(error); process.exitCode = 1; });`;
+      const result = await promisify(execFile)(process.execPath, ['-e', probe], { cwd: standalone,
+        env: { ...process.env, NODE_PATH: '' }, timeout: 10_000 });
+      expect(JSON.parse(result.stdout)).toEqual({ ext: 'pdf', mime: 'application/pdf' });
+    } finally {
+      await Promise.all([rm(work, { recursive: true, force: true }), rm(standalone, { recursive: true, force: true })]);
+    }
+  });
+
   it('excludes private diagnostic files from actual entry tracing and final packaging', async () => {
     const { nodeFileTrace } = require('next/dist/compiled/@vercel/nft');
     const picomatch = require('next/dist/compiled/picomatch');

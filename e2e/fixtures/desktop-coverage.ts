@@ -1,4 +1,4 @@
-import type { Browser, BrowserContext, Page, TestInfo } from '@playwright/test';
+import type { Browser, BrowserContext, Locator, Page, TestInfo } from '@playwright/test';
 import { captureLayoutScreenshot, deployedLayoutBuild, measureLayoutEnvironment, openLayoutContext } from '../../scripts/lib/layout-browser.mjs';
 
 /** Desktop browser content areas. A small desktop window is still a desktop:
@@ -42,9 +42,22 @@ type DesktopProfile = {
   dpr: number;
   nativeZoom: boolean;
   name: string;
+  hasTouch?: boolean;
+  isMobile?: boolean;
 };
 
 export function desktopAcceptanceProfiles(ordinary: Array<{ width: number; height: number }>): DesktopProfile[] {
+  if (process.env.OPENPBL_E2E_TOUCH_ONLY === '1') {
+    if (desktopOnly || process.env.OPENPBL_DESKTOP_NATIVE_ZOOM || process.env.OPENPBL_DESKTOP_DPRS) {
+      throw new Error('Touchscreen profiles require an independent run from desktop zoom and DPR.');
+    }
+    return [
+      { width: 768, height: 1024 }, { width: 1024, height: 768 },
+      { width: 390, height: 844 }, { width: 844, height: 390 },
+      { width: 320, height: 568 }, { width: 568, height: 320 },
+    ].map(viewport => ({ viewport, zoom: 1, dpr: 1, nativeZoom: false, hasTouch: true,
+      isMobile: viewport.width < 1024, name: 'touch zoom 100% DPR 1' }));
+  }
   const nativeZoom = Boolean(process.env.OPENPBL_DESKTOP_NATIVE_ZOOM);
   const zooms = nativeZoom ? process.env.OPENPBL_DESKTOP_NATIVE_ZOOM!.split(',').map(Number) : [1];
   const dprs = process.env.OPENPBL_DESKTOP_DPRS ? process.env.OPENPBL_DESKTOP_DPRS.split(',').map(Number) : [1];
@@ -62,6 +75,21 @@ export async function captureDesktopScreenshot(page: Page, path: string, fullPag
   return page.screenshot({ path, fullPage, animations: 'disabled' });
 }
 
+/** Measure clipping in CSS pixels so fractional native scroll positions do not
+ * turn a subpixel border into an inaccessible whole-canvas assertion. */
+export async function visibleLayoutClipping(locator: Locator) {
+  return locator.evaluate(element => {
+    const bounds = element.getBoundingClientRect();
+    const clips = [Math.max(0, -bounds.left, bounds.right - innerWidth, -bounds.top, bounds.bottom - innerHeight)];
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      const style = getComputedStyle(parent), clip = parent.getBoundingClientRect();
+      if (/auto|scroll|hidden|clip/.test(style.overflowX)) clips.push(Math.max(0, clip.left - bounds.left, bounds.right - clip.right));
+      if (/auto|scroll|hidden|clip/.test(style.overflowY)) clips.push(Math.max(0, clip.top - bounds.top, bounds.bottom - clip.bottom));
+    }
+    return Math.max(...clips);
+  });
+}
+
 /** Reuse each suite's existing business fixture and assertions in a measured
  * desktop context. Native mode uses a real persistent Chrome/Edge profile;
  * no call to setViewportSize, CSS zoom or User-Agent substitution is involved. */
@@ -71,6 +99,7 @@ export async function withDesktopProfile(profile: DesktopProfile, browser: Brows
   const session = await openLayoutContext({ browser, engine: browser.browserType().name(), executablePath: process.env.PRELAUNCH_E2E_EXECUTABLE_PATH,
     label: process.env.PRELAUNCH_E2E_BROWSER_LABEL || browser.browserType().name(), viewport: profile.viewport,
     zoom: profile.zoom, dpr: profile.dpr, nativeZoom: profile.nativeZoom,
+    ...(profile.hasTouch ? { hasTouch: true, ...(browser.browserType().name() === 'firefox' ? {} : { isMobile: profile.isMobile }) } : {}),
     baseURL, serviceWorkers: 'allow', reducedMotion: 'reduce' });
   // Keep sandboxed source previews untouched while preventing any top-level
   // service worker from bypassing the suites' explicit business API routes.

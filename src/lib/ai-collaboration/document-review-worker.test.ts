@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { QueuedDocumentReview, QueuedBackgroundReview } from './document-review-queue';
-const mocks = vi.hoisted(() => ({ assert: vi.fn(), renew: vi.fn(), reschedule: vi.fn(), query: vi.fn(), claim: vi.fn() }));
-vi.mock('@/lib/db/client', () => ({ prisma: { $queryRaw: mocks.query }, isDatabaseConfigured: () => true }));
+import type { QueuedBackgroundReview } from './document-review-queue';
+const mocks = vi.hoisted(() => ({ assert: vi.fn(), renew: vi.fn(), reschedule: vi.fn(), query: vi.fn(), claim: vi.fn(), cancel: vi.fn() }));
+vi.mock('@/lib/db/client', () => ({ prisma: { $queryRaw: mocks.query, aiTask: { updateMany: mocks.cancel } }, isDatabaseConfigured: () => true }));
 vi.mock('@/lib/observability/classroom-ai', () => ({ withClassroomAiUsage: (_: unknown, run: () => unknown) => run(), recordAiAdmission: vi.fn() }));
 vi.mock('./document-review-queue', async original => ({ ...await original<typeof import('./document-review-queue')>(),
   assertDocumentReviewScope: mocks.assert, renewDocumentReviewLease: mocks.renew, rescheduleDocumentReview: mocks.reschedule,
@@ -12,7 +12,7 @@ import { DocumentReviewScopeChanged } from './document-review-queue';
 import { BackgroundAiCapacityError } from '@/lib/llm/classroom-capacity';
 import { runQueuedDocumentReview, documentReviewWorkerHealth, readDocumentReviewBacklog, startDocumentReviewWorker, stopDocumentReviewWorker } from './document-review-worker';
 const job = { id: 'task', token: 'current-token', attemptCount: 1,
-  snapshot: { task: { courseId: 'course', studentId: 'student', requestId: 'request' } } } as QueuedDocumentReview;
+  snapshot: { version: 2, task: { courseId: 'course', studentId: 'student', requestId: 'request' } } } as QueuedBackgroundReview;
 beforeEach(() => { vi.resetAllMocks(); mocks.renew.mockResolvedValue(true); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); });
 it('does not execute a task whose live ownership/stage guard fails', async () => {
@@ -99,4 +99,17 @@ it('reports recoverable expired leases as queued and retains the oldest unfinish
   // this checks monitor mapping does not collapse pending/recovery to zero.
   mocks.query.mockResolvedValue([{ waiting: BigInt(3), outstanding: BigInt(4), oldest }]);
   expect(await readDocumentReviewBacklog()).toEqual({ queued: 3, oldestQueuedAt: oldest.getTime() });
+});
+
+it('cancels retired document tasks without executing a provider or spending retries', async () => {
+  const execute = vi.fn();
+  await runQueuedDocumentReview({ ...job, snapshot: { ...job.snapshot, version: 1 } } as QueuedBackgroundReview, new AbortController().signal, execute);
+  expect(execute).not.toHaveBeenCalled(); expect(mocks.assert).not.toHaveBeenCalled(); expect(mocks.reschedule).not.toHaveBeenCalled();
+  expect(mocks.cancel).toHaveBeenCalledWith(expect.objectContaining({
+    where: expect.objectContaining({ queueKey: 'document-review-v1', OR: [
+      { input: { path: ['intent'], equals: 'proactive-document-comments' } },
+      { input: { path: ['intent'], equals: 'proactive-document-comment' } },
+    ] }),
+    data: expect.objectContaining({ status: 'CANCELLED', error: 'DOCUMENT_AUTOMATIC_REVIEW_RETIRED', leaseUntil: null }),
+  }));
 });

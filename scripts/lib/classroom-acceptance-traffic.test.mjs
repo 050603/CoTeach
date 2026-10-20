@@ -90,6 +90,21 @@ test('cancellation is retained separately and does not fabricate a completed lat
   assert.equal(result.samples, 0); assert.equal(result.p95Ms, null); assert.equal(result.cancellations, 1);
   assert.equal(summary([row({ status: 0, networkFailure: 'net::ERR_CONNECTION_REFUSED' })]).failures, 1);
 });
+test('a separately proven deadline abort remains failed and unmeasured instead of becoming navigation cancellation or a completed sample', () => {
+  const deadline = Object.freeze(row({ method: 'GET', operation: 'GET', category: 'read', path: '/api/courses/example/projection',
+    status: 0, networkFailure: 'net::ERR_ABORTED', timingSource: 'unavailable', elapsedMs: 530 }));
+  const cancelled = { ...deadline, startedAtMs: 2000, finishedAtMs: 2050 };
+  const success = { ...deadline, startedAtMs: 3000, finishedAtMs: 3100, status: 200, networkFailure: undefined,
+    elapsedMs: 100, timingSource: 'browser-resource-timing' };
+  const options = { timeoutRequests: new Set([deadline]) };
+  const result = Object.values(summarizeClassroomTraffic([deadline, cancelled, success], 'make', options))[0];
+  assert.equal(result.failures, 1); assert.equal(result.timeouts, 1); assert.equal(result.unmeasured, 1);
+  assert.equal(result.cancellations, 1); assert.equal(result.samples, 1); assert.equal(result.p95Ms, 100);
+  const onlyTimeout = Object.values(summarizeClassroomTraffic([deadline], 'make', options))[0];
+  assert.equal(onlyTimeout.p95Ms, null); assert.equal(onlyTimeout.samples, 0); assert.equal(onlyTimeout.failures, 1);
+  assert.equal(summary([deadline]).cancellations, 1, 'Existing callers retain their default cancellation policy');
+  assert.equal(deadline.networkFailure, 'net::ERR_ABORTED'); assert.equal(deadline.elapsedMs, 530);
+});
 test('an inactive showcase response is expected only during an observed stage transition', () => {
   const inactive = row({ path: '/api/courses/example/showcase/presentation', method: 'GET', operation: 'GET', category: 'read', status: 409, errorCode: 'SHOWCASE_INACTIVE' });
   assert.equal(summary([inactive]).failures, 1);

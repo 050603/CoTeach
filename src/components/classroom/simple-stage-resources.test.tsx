@@ -1,9 +1,12 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectionClientId } from "@/lib/realtime/projection-controller";
 import type { Course } from "@/lib/session/types";
 import { TeacherPresentationActionsProvider } from "./teacher-presentation-actions";
-import { SimplifiedStudentStageView, SimplifiedTeacherStageView, StudentProjectionPrecache, StudentResourceProjection, videoPrecacheRanges } from "./simple-stage-resources";
+import { SimplifiedStudentStageView, SimplifiedTeacherStageView, StudentPdfResourceViewer, StudentProjectionPrecache, StudentResourceProjection, videoPrecacheRanges } from "./simple-stage-resources";
+
+const pdfRuntime = vi.hoisted(() => ({ load: vi.fn() }));
+vi.mock("@/lib/browser/pdf-runtime", () => ({ loadPdfRuntime: pdfRuntime.load }));
 
 const session = vi.hoisted(() => ({
   refresh: vi.fn(),
@@ -352,5 +355,36 @@ describe("simplified stage resources", () => {
     expect(patchCall?.[0]).toBe("/api/uploads/reflection-file");
     expect(JSON.parse(String(patchCall?.[1]?.body))).toEqual({ displayMode: "slides" });
     expect(session.refresh).toHaveBeenCalledWith("teacher");
+  });
+});
+
+describe("compact PDF reading input", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it.each(["touch", "mouse"])("keeps the intended hide behavior after %s leaves the reader", async (pointerType) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }));
+    pdfRuntime.load.mockResolvedValue({ getDocument: () => ({ promise: Promise.resolve({ numPages: 2, getPage: vi.fn() }) }) });
+    render(<StudentPdfResourceViewer url="/contact-fixture.pdf" title="观察记录" progressKey={`contact-${pointerType}`} onReady={vi.fn()} />);
+    const toolbar = await screen.findByRole("toolbar", { name: "PDF 阅读工具" });
+    const reader = screen.getByRole("region", { name: "PDF 页面" }).parentElement!;
+    vi.useFakeTimers();
+    function pointer(type: "pointerdown" | "pointerout") {
+      const event = new MouseEvent(type, { bubbles: true, relatedTarget: type === "pointerout" ? document.body : null });
+      Object.defineProperty(event, "pointerType", { value: pointerType });
+      fireEvent(reader, event);
+    }
+    pointer("pointerdown");
+    pointer("pointerout");
+    expect(toolbar).toHaveAttribute("data-visible", String(pointerType === "touch"));
+    if (pointerType === "touch") {
+      act(() => vi.advanceTimersByTime(1_799));
+      expect(toolbar).toHaveAttribute("data-visible", "true");
+      act(() => vi.advanceTimersByTime(1));
+      expect(toolbar).toHaveAttribute("data-visible", "false");
+    }
   });
 });

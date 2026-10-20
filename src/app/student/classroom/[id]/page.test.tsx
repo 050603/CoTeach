@@ -14,7 +14,7 @@ vi.mock("@/lib/session/store", () => ({
 }));
 vi.mock("@/components/dashboard-shell", () => ({ DashboardShell: ({ children }: PropsWithChildren) => <main>{children}</main> }));
 vi.mock("@/components/ui", () => ({ Pill: ({ children }: PropsWithChildren) => <span>{children}</span>, PrimaryButton: ({ children, onClick }: PropsWithChildren<{ onClick?: () => void }>) => <button onClick={onClick}>{children}</button> }));
-vi.mock("@/components/openmaic-bridge/teacher-stage-resources", () => ({ StudentProjectedTeacherResource: () => <div>教师投屏播放器</div> }));
+vi.mock("@/components/openmaic-bridge/teacher-stage-resources", () => ({ StudentProjectedTeacherResource: ({ onClose }: { onClose?: () => void }) => <div>教师投屏播放器{onClose ? <button onClick={onClose}>收起投屏</button> : null}</div> }));
 vi.mock("@/components/views/student/stage-dispatcher", () => ({ StudentStageView: function PersonalPlayer() {
   useEffect(() => { lifecycle.mounts++; return () => { lifecycle.unmounts++; }; }, []);
   return <div>个人学习播放器</div>;
@@ -44,6 +44,8 @@ describe("student classroom player ownership", () => {
     view.rerender(<StudentClassroomPage />);
     expect(screen.queryByText("个人学习播放器")).toBeNull();
     expect(screen.getByText("教师投屏播放器")).toBeTruthy();
+    expect(view.container.querySelector("section")).toBeNull();
+    expect(screen.queryByRole("button", { name: "收起投屏" })).toBeNull();
     expect(lifecycle.unmounts).toBe(1);
     course.uiState = { ...course.uiState, projectionVersion: 2 };
     view.rerender(<StudentClassroomPage />);
@@ -51,6 +53,7 @@ describe("student classroom player ownership", () => {
     course.uiState = { projectionVersion: 3, teacherResourceProjection: null };
     view.rerender(<StudentClassroomPage />);
     expect(screen.getByText("个人学习播放器")).toBeTruthy();
+    expect(view.container.querySelector("section")).toContainElement(screen.getByText("个人学习播放器"));
     expect(screen.queryByText("教师投屏播放器")).toBeNull();
     expect(lifecycle.mounts).toBe(2);
     course.uiState = { projectionVersion: 4 };
@@ -70,6 +73,7 @@ describe("student classroom player ownership", () => {
     fireEvent.click(screen.getByRole("button", { name: "收起投屏" }));
     expect(screen.getByText("个人学习播放器")).toBeTruthy();
     expect(lifecycle.mounts).toBe(2);
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "查看投屏" }));
   });
 
   it("preserves uploaded resource projection and ignores teacher projection from a different stage", () => {

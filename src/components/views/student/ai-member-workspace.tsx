@@ -2,7 +2,8 @@
 
 import responsiveStyles from "./collaboration-responsive.module.css";
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState, type Ref } from "react";
+import Image from "next/image";
 import {
   CheckCircle2,
   ClipboardCheck,
@@ -88,6 +89,11 @@ type AiMemberWorkspaceProps = {
   onClearMemories: () => void;
   /** Label for the editable proxy ("文档" for document mode). */
   workspaceLabel?: string;
+  panelId?: string;
+  avatarRef?: Ref<HTMLSpanElement>;
+  headingRef?: Ref<HTMLHeadingElement>;
+  avatarHidden?: boolean;
+  onViewDocument?: () => void;
 };
 
 function formatMessageTime(value: string): string {
@@ -128,6 +134,11 @@ export function AiMemberWorkspace({
   onDeleteMemory,
   onClearMemories,
   workspaceLabel = "文档",
+  panelId,
+  avatarRef,
+  headingRef,
+  avatarHidden = false,
+  onViewDocument,
 }: AiMemberWorkspaceProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const wasNearBottomRef = useRef(true);
@@ -168,14 +179,17 @@ export function AiMemberWorkspace({
   return (
     <section
       aria-label="AI 组员工作区"
-      className={`${responsiveStyles.memberPanel} fixed inset-x-3 bottom-2 top-[136px] z-[80] flex min-h-0 flex-col overflow-hidden rounded-xl border border-stone-200/80 bg-white text-stone-950 shadow-[0_16px_48px_-24px_rgba(28,25,23,0.28)] sm:left-auto sm:right-2 sm:w-[min(500px,calc(100vw-32px))]`}
+      className={`${responsiveStyles.memberPanel} flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-white text-stone-950`}
+      id={panelId}
     >
-      <header className="relative shrink-0 border-b border-stone-200/80 bg-white px-3 py-2">
+      <header className="relative shrink-0 border-b border-[var(--pbl-border)] bg-white px-3 py-1">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <span aria-hidden="true" className="grid size-8 shrink-0 place-items-center rounded-lg bg-[var(--pbl-ai)] text-[11px] font-semibold text-white">AI</span>
+            <span className="block size-8 shrink-0" ref={avatarRef} style={{ visibility: avatarHidden ? "hidden" : undefined }}>
+              <Image alt="AI 组员头像" className="size-8 rounded-full object-cover" height={32} src="/openmaic/avatars/ai-teammate.webp" width={32} />
+            </span>
             <div className="flex min-w-0 items-center gap-2">
-              <h2 className="shrink-0 text-sm font-semibold">AI 组员</h2>
+              <h2 className="shrink-0 text-sm font-semibold outline-none" ref={headingRef} tabIndex={-1}>AI 组员</h2>
               <span aria-hidden="true" className="text-stone-300">·</span>
               <p className="truncate text-[11px] text-stone-500">{projectTitle}</p>
             </div>
@@ -183,7 +197,7 @@ export function AiMemberWorkspace({
           <div className="flex shrink-0 items-center gap-1">
             <button
               aria-label="开始新对话"
-              className="grid size-8 place-items-center rounded-lg text-stone-500 transition hover:bg-stone-100 hover:text-stone-900 disabled:opacity-40"
+              className="grid size-11 place-items-center rounded-lg text-stone-500 transition hover:bg-stone-100 hover:text-stone-900 disabled:opacity-40"
               disabled={busy || Boolean(pendingChange) || Boolean(pendingDelivery)}
               onClick={() => setConfirmNewConversation(true)}
               title="开始新对话"
@@ -193,7 +207,7 @@ export function AiMemberWorkspace({
             </button>
             <button
               aria-label="收起 AI 组员"
-              className="grid size-8 place-items-center rounded-lg text-stone-500 transition hover:bg-stone-100 hover:text-stone-900"
+              className="grid size-11 place-items-center rounded-lg text-stone-500 transition hover:bg-stone-100 hover:text-stone-900"
               onClick={onClose}
               type="button"
             >
@@ -315,6 +329,7 @@ export function AiMemberWorkspace({
 
           {pendingChange ? (
             <section className="rounded-xl border border-stone-200 bg-white p-3" aria-label="待确认的 AI 修改">
+              {onViewDocument ? <button className="mb-2 min-h-11 text-xs font-semibold text-emerald-800 underline underline-offset-4" onClick={onViewDocument} type="button">查看正文中的修改</button> : null}
               <div className="flex items-start gap-2.5">
                 <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-stone-900 text-white"><FilePenLine size={14} /></span>
                 <div className="min-w-0 flex-1">

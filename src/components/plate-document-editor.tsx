@@ -18,6 +18,7 @@ import { EditorKit } from '@/components/editor/editor-kit';
 import {
   OpenPblEditorProvider,
   type OpenPblEditorAiContext,
+  type EditorAiMemberControls,
 } from '@/components/editor/openpbl-editor-context';
 import { aiChatPlugin } from '@/components/editor/plugins/ai-kit';
 import {
@@ -101,6 +102,8 @@ type PlateDocumentEditorProps = {
   pendingAiCommentSuggestion?: AiPendingCommentSuggestion;
   onSelectionChange?: (selection: PlateDocumentSelection | null) => void;
   onOpenAiMember?: () => void;
+  aiMemberControls?: EditorAiMemberControls;
+  containedWorkspace?: boolean;
   onAiCommentRead?: (input: { threadId: string }) => Promise<void>;
   onAiCommentReply?: (input: { threadId: string; message: string }) => Promise<void>;
   onAiCommentStatusChange?: (input: { threadId: string; status: 'open' | 'resolved' | 'deferred' | 'not-applicable' }) => Promise<void>;
@@ -350,6 +353,8 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
     onChange,
     onImageUpload,
     onOpenAiMember,
+    aiMemberControls,
+    containedWorkspace = false,
     onAiCommentRead,
     onAiCommentReply,
     onAiCommentStatusChange,
@@ -364,8 +369,8 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
     const workspaceNoun = workspaceLabel;
     const editor = usePlateEditor({ plugins: EditorKit, value: value || EMPTY_VALUE });
     const unifiedEditorStyle = React.useMemo<React.CSSProperties>(
-      () => ({ minHeight: `max(${minHeight}px, calc(100vh - 210px))` }),
-      [minHeight]
+      () => ({ minHeight: containedWorkspace ? `${minHeight}px` : `max(${minHeight}px, calc(100vh - 210px))` }),
+      [minHeight, containedWorkspace]
     );
     const shellRef = React.useRef<HTMLDivElement>(null);
     const editorRef = React.useRef<HTMLDivElement>(null);
@@ -835,6 +840,7 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
         ai: aiContext,
         appliedAiEdit,
         openAiMember: onOpenAiMember,
+        aiMember: aiMemberControls,
         uploadImage: onImageUpload,
       }}>
         <TooltipProvider>

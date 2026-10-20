@@ -47,6 +47,7 @@ import { deriveLaunchDashboardMetrics } from "@/lib/classroom/teacher-dashboard-
 import { crossedResourceProgressThresholds } from "@/lib/learning-analytics/telemetry";
 import { createResourceLearningReporter } from "@/lib/browser/resource-learning-events";
 import { useAutoHidingControls } from "./use-auto-hiding-controls";
+import { StudentProjectionSurface } from "./student-projection-surface";
 
 const UPLOAD_ACCEPT = [
   ".pdf", ".mp4", ".mov", ".webm", ".docx", ".xlsx",
@@ -969,20 +970,12 @@ export function StudentResourceProjection({
   // student actively opened or completed the resource. Avoiding those writes
   // also keeps projection actions out of the classroom persistence queue.
   return (
-    <div
-      className="fixed inset-0 z-[150] bg-slate-100"
-      data-teacher-resource-projection
-      data-projection-version={course?.uiState?.projectionVersion}
-      role="presentation"
+    <StudentProjectionSurface
+      title={resource.title}
+      projectionVersion={course?.uiState?.projectionVersion}
     >
-      <section aria-label={`教师投屏：${resource.title}`} aria-modal="true" className="relative h-full w-full overflow-hidden bg-[var(--pbl-surface)]" role="dialog">
-        <div className="pointer-events-none absolute inset-x-0 top-3 z-30 flex items-center justify-between gap-3 px-4">
-          <div className="max-w-[70vw] truncate rounded-full bg-slate-950/65 px-3 py-1.5 text-xs font-semibold text-white/90 shadow-lg backdrop-blur"><span className="mr-2 text-white/55">教师投屏</span>{resource.title}</div>
-          <Pill className="shrink-0 bg-white/90 shadow-lg" tone="green">同步中</Pill>
-        </div>
-        <div className="h-full min-h-0"><ResourceViewer fullscreen mode="follower" projection={projection} resource={resource} /></div>
-      </section>
-    </div>
+      <ResourceViewer fullscreen mode="follower" projection={projection} resource={resource} />
+    </StudentProjectionSurface>
   );
 }
 
@@ -1454,7 +1447,9 @@ function PdfViewer({
         scrollRef.current?.focus({ preventScroll: true });
         floatingControls.dismiss();
       } else if (event.key === "Tab") floatingControls.reveal();
-    } : undefined} onPointerDown={compact ? floatingControls.reveal : undefined} onPointerLeave={compact ? floatingControls.hide : undefined} onPointerMove={compact ? floatingControls.reveal : fullscreen ? revealControls : undefined} ref={viewerRef}>
+    } : undefined} onPointerDown={compact ? floatingControls.reveal : undefined} onPointerLeave={compact ? (event) => {
+      if (event.pointerType !== "touch") floatingControls.hide();
+    } : undefined} onPointerMove={compact ? floatingControls.reveal : fullscreen ? revealControls : undefined} ref={viewerRef}>
       {fullscreen || compact ? <div aria-label={`阅读进度 ${Math.round(readingProgress * 100)}%`} aria-valuemax={100} aria-valuemin={0} aria-valuenow={Math.round(readingProgress * 100)} className={cn("absolute inset-x-0 top-0 z-40 h-1 bg-slate-200/70", compact && "h-[3px]")} role="progressbar"><div className="h-full bg-[var(--pbl-student)] transition-[width] duration-150" style={{ width: `${Math.round(readingProgress * 100)}%` }} /></div> : null}
       <div aria-label={compact ? "PDF 阅读工具" : undefined} className={cn("shrink-0 border-b border-[var(--pbl-border)] bg-white px-3 py-2.5 shadow-sm sm:px-4", compact && "pbl-student-pdf-floating-tools", fullscreen && "resource-pdf-controls", fullscreen && "absolute bottom-5 left-1/2 z-20 w-fit max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-full border bg-white/[0.92] px-3 py-2 shadow-2xl backdrop-blur transition duration-200", fullscreen && !controlsVisible && "pointer-events-none translate-y-3 opacity-0")} data-visible={compact ? floatingControls.visible : undefined} onBlurCapture={compact ? (event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) floatingControls.release("focus");

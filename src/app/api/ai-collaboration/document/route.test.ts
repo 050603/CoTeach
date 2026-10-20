@@ -3,11 +3,15 @@ import type { AiInteractionEvent, CompanionMessage } from "@/lib/session/types";
 import { buildStudentAiInteractionTurns } from "@/lib/ai-collaboration/interaction-transcript";
 import { companionLimiter, getClientIp, rateLimitKey } from "@/lib/auth/rate-limit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { register } from 'prom-client';
 import { createHash } from 'node:crypto';
 import { buildAuthoritativeCourseContext, DOCUMENT_COLLABORATION_POLICY_VERSION, DOCUMENT_DISCUSSION_REVIEW_VERSION } from '@/lib/ai-collaboration/document-policy';
 import { DOCUMENT_DISCUSSION_FIDELITY_VERSION } from '@/lib/ai-collaboration/document-discussion-fidelity';
 import { DELEGATED_DELIVERY_POLICY_VERSION } from '@/lib/ai-collaboration/delegated-work-policy';
+import { DOCUMENT_COLLABORATION_EXECUTION_TIMEOUT_MS } from '@/lib/ai-collaboration/request-budget';
+const background = vi.hoisted(() => ({ after: vi.fn(), receipt: vi.fn() }));
+vi.mock("next/server", async original => ({
+  ...await original<typeof import("next/server")>(), after: background.after,
+}));
 const mocks = vi.hoisted(() => ({ claim: vi.fn(), receipt: vi.fn(), model: vi.fn(), scope: vi.fn(), readScope: vi.fn(), authentication: vi.fn(), audit: vi.fn(), complete: vi.fn(), fail: vi.fn(), thread: vi.fn(), pair: vi.fn(), requests: vi.fn(), historicalReceipts: vi.fn(), messageIds: [] as string[], replyPrompts: vi.fn(), cancel: vi.fn(), enqueue: vi.fn(), prepare: vi.fn(), support: vi.fn(), memories: vi.fn(), delegationSummary: vi.fn(), normalizeSupport: vi.fn(), collaborationPrompts: vi.fn() }));
 vi.mock("@/lib/ai-collaboration/document-review-queue", async original => ({
   ...await original<typeof import("@/lib/ai-collaboration/document-review-queue")>(),
@@ -43,26 +47,12 @@ vi.mock("@/lib/llm/client", () => ({ callLLM: mocks.model, parseLLMJson: JSON.pa
 vi.mock("@/lib/observability/classroom-ai", () => ({ recordAiCacheEvent: vi.fn(), withClassroomAiUsage: (_scope: unknown, operation: () => unknown) => operation() }));
 vi.mock("@/lib/ai-collaboration/document-request-store", () => ({ claimDocumentRequest: mocks.claim, getDocumentRequest: mocks.receipt,
   cancelDocumentRequest: mocks.cancel, completeDocumentRequest: mocks.complete, failDocumentRequest: mocks.fail,
-  readDocumentRequestReceipt: vi.fn(), prepareDocumentRequestResponse: mocks.prepare, listDocumentRequests: mocks.requests, readDelegatedWorkSummary: mocks.delegationSummary }));
+  readDocumentRequestReceipt: background.receipt, prepareDocumentRequestResponse: mocks.prepare, listDocumentRequests: mocks.requests, readDelegatedWorkSummary: mocks.delegationSummary }));
 import { LlmCallFailedError } from "@/lib/llm/errors";
 import { CourseAdmissionTimeoutError } from "@/lib/db/transaction-retry";
 import { PlatformError } from "@/lib/platform/repository";
 import { GET, POST } from "./route";
-import { executeQueuedDocumentReview } from "@/lib/ai-collaboration/document-handlers";
-import type { DocumentReviewSnapshot } from "@/lib/ai-collaboration/document-review-queue";
 import { DOCUMENT_COMMENT_REVIEW_VERSION } from "@/lib/ai-collaboration/document-comment-policy";
-
-// Quality regressions cross both boundaries explicitly: POST only accepts the
-// immutable input, then the worker executes it independently of that request.
-async function submitAndExecuteReview(request: NextRequest) {
-  const accepted = await POST(request);
-  expect(accepted.status).toBe(202);
-  const input = mocks.enqueue.mock.calls.at(-1)![0];
-  const claim = await mocks.claim(input.task);
-  return executeQueuedDocumentReview({ id: "test-review-task", token: claim.token, attemptCount: 1,
-    snapshot: { version: 1, ...input, guard: { templateVersionId: "template", stageVersion: 1, stageIndex: 0, offeringId: "offering" } } as DocumentReviewSnapshot,
-  }, new AbortController().signal);
-}
 
 const body = { courseId: "course", studentId: "student", stageKey: "make", requestId: "request-1", intent: "check",
   conversationId: "legacy", message: "请检查证据", documentHtml: "<p>我的观察记录</p>" };
@@ -94,6 +84,75 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("document route request admission and replay", () => {
+  it("acknowledges background work before calling the model and persists the reviewed answer after disconnect", async () => {
+    mocks.claim.mockResolvedValue({ kind: "run", token: "async-attempt", history: [] });
+    mocks.complete.mockResolvedValue(true);
+    mocks.model.mockResolvedValueOnce(JSON.stringify({ kind: "discussion", message: "请核对原始记录", focus: "证据" }))
+      .mockResolvedValueOnce(passingDiscussionReview);
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const controller = new AbortController();
+    const response = await POST(new NextRequest("http://localhost/api/ai-collaboration/document", {
+      method: "POST", headers: { Prefer: "respond-async" }, body: JSON.stringify(body), signal: controller.signal,
+    }));
+    expect(response.status).toBe(202);
+    expect(response.headers.get("Preference-Applied")).toBe("respond-async");
+    expect(await response.json()).toMatchObject({ requestId: body.requestId, status: "processing", phase: "running" });
+    expect(mocks.claim).toHaveBeenCalledWith(expect.objectContaining({ executionMode: "background" }));
+    expect(mocks.model).not.toHaveBeenCalled();
+    controller.abort();
+    await background.after.mock.calls[0][0]();
+    expect(timeout).toHaveBeenCalledWith(DOCUMENT_COLLABORATION_EXECUTION_TIMEOUT_MS);
+    expect(mocks.model).toHaveBeenCalledTimes(2);
+    expect(mocks.model.mock.calls[0][1].abortSignal.aborted).toBe(false);
+    expect(mocks.model.mock.calls[0][1]).not.toHaveProperty("lightweightScreening");
+    expect(mocks.model.mock.calls[1][1]).toMatchObject({ lightweightScreening: true });
+    for (const [, options] of mocks.model.mock.calls) expect(options).not.toHaveProperty("maxOutputTokens");
+    expect(mocks.complete).toHaveBeenCalledWith(expect.objectContaining({
+      requestId: body.requestId, token: "async-attempt", response: expect.objectContaining({ status: "completed" }),
+    }));
+  });
+
+  it("persists a background model failure for receipt polling", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.claim.mockResolvedValue({ kind: "run", token: "async-attempt", history: [] });
+    mocks.model.mockRejectedValue(new Error("provider unavailable"));
+    const response = await POST(new NextRequest("http://localhost/api/ai-collaboration/document", {
+      method: "POST", headers: { Prefer: "respond-async" }, body: JSON.stringify(body),
+    }));
+    expect(response.status).toBe(202);
+    await background.after.mock.calls[0][0]();
+    expect(mocks.fail).toHaveBeenCalledWith(expect.objectContaining({ requestId: body.requestId, token: "async-attempt" }));
+    expect(mocks.complete).not.toHaveBeenCalled();
+  });
+
+  it("joins existing background work without scheduling another model execution", async () => {
+    mocks.claim.mockResolvedValue({ kind: "existing", state: { status: "processing" } });
+    const response = await POST(new NextRequest("http://localhost/api/ai-collaboration/document", {
+      method: "POST", headers: { Prefer: "respond-async" }, body: JSON.stringify(body),
+    }));
+    expect(response.status).toBe(202);
+    expect(background.after).not.toHaveBeenCalled();
+    expect(mocks.model).not.toHaveBeenCalled();
+  });
+
+  it("cancels an acknowledged request before its background callback starts", async () => {
+    mocks.claim.mockResolvedValue({ kind: "run", token: "async-cancel", history: [] });
+    const response = await POST(new NextRequest("http://localhost/api/ai-collaboration/document", {
+      method: "POST", headers: { Prefer: "respond-async" }, body: JSON.stringify(body),
+    }));
+    expect(response.status).toBe(202);
+    const cancelled = await POST(new NextRequest("http://localhost/api/ai-collaboration/document", {
+      method: "POST", body: JSON.stringify({ ...body, action: "cancel-request" }),
+    }));
+    expect(await cancelled.json()).toMatchObject({ status: "cancelled" });
+    background.receipt.mockResolvedValue({ status: 409, body: { requestId: body.requestId, status: "cancelled" } });
+    await background.after.mock.calls[0][0]();
+    expect(mocks.support).not.toHaveBeenCalled();
+    expect(mocks.model).not.toHaveBeenCalled();
+    expect(mocks.complete).not.toHaveBeenCalled();
+    expect(mocks.fail).not.toHaveBeenCalled();
+  });
+
   it("returns the real busy code and request identity when claim admission rejects", async () => {
     mocks.claim.mockRejectedValue(new CourseAdmissionTimeoutError());
     const response = await post();
@@ -283,31 +342,7 @@ describe("old comment reply history uses its durable receipt", () => {
 });
 
 
-const reviewPost = () => submitAndExecuteReview(new NextRequest("http://localhost/api/ai-collaboration/document", {
-  method: "POST", body: JSON.stringify({ ...body, requestId: "review-next", action: "proactive-document-comments",
-    paragraphs: [{ candidateId: "block:one", blockId: "one", blockIndex: 0, targetText: "我们在校园记录了两次鸟类数量，需要核对相同观察时长和原始数据。" }] }),
-}));
-
 describe("background admission and comment preparation cleanup", () => {
-  it("allows a review alongside a pending manual request when the real priority pool has room", async () => {
-    let finish!: (value: string) => void;
-    mocks.claim.mockResolvedValue({ kind: "run", token: "attempt", history: [] });
-    mocks.complete.mockResolvedValue(true);
-    mocks.model.mockImplementationOnce(() => new Promise<string>(resolve => { finish = resolve; }))
-      .mockResolvedValueOnce(JSON.stringify({ checkedCandidateIds: ["block:one"], complete: true, comments: [] }))
-      .mockResolvedValueOnce(passingDiscussionReview);
-    const manual = post();
-    try {
-      await vi.waitFor(() => expect(mocks.model).toHaveBeenCalledTimes(1));
-      const review = await reviewPost();
-      expect(review.status).toBe(200);
-      expect(mocks.model).toHaveBeenCalledTimes(2);
-    } finally {
-      finish?.(JSON.stringify({ kind: "discussion", message: "核对原始记录", focus: "证据" }));
-      expect((await manual).status).toBe(200);
-    }
-  });
-
   it("fails a claimed reply when prompt construction throws and removes its cancellation controller", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const at = "2026-01-01T00:00:00.000Z";
@@ -332,7 +367,6 @@ describe("background admission and comment preparation cleanup", () => {
     mocks.thread.mockResolvedValue({ messages: [] });
     mocks.complete.mockResolvedValue(true);
     mocks.model.mockResolvedValue(JSON.stringify({ checkedCandidateIds: ["block:one"], complete: true, comments: [] }));
-    expect((await reviewPost()).status).toBe(200);
   });
 });
 
@@ -356,192 +390,22 @@ describe("persisted comment anchor projection", () => {
 });
 
 
-it.each([false, true])("binds a new comment to persistent identity only when reviewed HTML contains it (persisted=%s)", async persisted => {
-  const paragraph = "调查记录显示8人中5人支持。我们却据此确定所有同学都支持该方案，准备把这个结论直接放进汇报稿。";
-  mocks.claim.mockResolvedValue({ kind: "run", token: "anchor-review", history: [] });
-  mocks.complete.mockResolvedValue(true);
-  mocks.model.mockResolvedValue(JSON.stringify({ checkedCandidateIds: ["block:one"], complete: true, comments: [{
-    candidateId: "block:one", severity: "critical", needsInterventionNow: true, issueType: "数据矛盾",
-    quotedText: "所有同学都支持该方案", evidenceSource: "document", evidenceQuote: "8人中5人支持",
-    impact: "汇报会把局部支持夸大为全体结论", comment: "记录是8人中5人支持，这里写所有同学都支持。请先核对人数和结论范围。",
-  }] }));
-  const response = await submitAndExecuteReview(new NextRequest("http://localhost/api/ai-collaboration/document", { method: "POST", body: JSON.stringify({
-    ...body, action: "proactive-document-comments", requestId: "new-anchor-review",
-    documentHtml: `<p${persisted ? ' data-openpbl-block-id="one"' : ''}>${paragraph}</p>`,
-    paragraphs: [{ candidateId: "block:one", blockId: "one", blockIndex: 0, targetText: paragraph }],
-  }) }));
-  expect(response.status).toBe(200);
-  const payload = await response.json(); expect(payload.commentThreads).toHaveLength(1);
-  expect(payload.commentThreads[0].anchorVersion).toBe(persisted ? 1 : undefined);
-  const committed = mocks.complete.mock.calls.at(-1)![0];
-  const metaMessage = committed.messages.find((message: CompanionMessage) => message.content.startsWith("OPENPBL_DOCUMENT_COMMENT_META:"));
-  expect(JSON.parse(metaMessage.content.slice("OPENPBL_DOCUMENT_COMMENT_META:".length)).anchorVersion).toBe(persisted ? 1 : undefined);
-});
-
-
-describe("batch review required JSON fields and bounded repair", () => {
-  const paragraph = "观察表记载东侧40只、西侧7只。汇报稿准备直接使用两个地点总计44只作为最终结论。";
-  const comment = {
-    candidateId: "block:one", severity: "critical", needsInterventionNow: true, issueType: "数据矛盾",
-    quotedText: "两个地点总计44只", evidenceSource: "document", evidenceQuote: "东侧40只、西侧7只",
-    impact: "错误总数会直接进入汇报稿并影响验证结果", comment: "40加7是47，与总计44对不上。可以先核对分项和总计，再确定汇报数字。",
-  };
-  const batch = (comments: unknown[]) => ({ checkedCandidateIds: ["block:one"], complete: true, comments });
-  const request = () => submitAndExecuteReview(new NextRequest("http://localhost/api/ai-collaboration/document", { method: "POST", body: JSON.stringify({
-    ...body, action: "proactive-document-comments", requestId: "required-field-review",
-    documentHtml: `<p data-openpbl-block-id="one">${paragraph}</p>`,
-    paragraphs: [{ candidateId: "block:one", blockId: "one", blockIndex: 0, targetText: paragraph }],
-  }) }));
-  const prepare = () => {
-    mocks.claim.mockResolvedValue({ kind: "run", token: "required-field-attempt", history: [] });
-    mocks.complete.mockResolvedValue(true);
-  };
-
-  it("repairs missing evidenceSource using the existing second call while retaining both raw outputs", async () => {
-    prepare();
-    const incomplete: Record<string, unknown> = { ...comment }; delete incomplete.evidenceSource;
-    const firstRaw = JSON.stringify(batch([incomplete])); const repairedRaw = JSON.stringify(batch([comment]));
-    mocks.model.mockResolvedValueOnce(firstRaw).mockResolvedValueOnce(repairedRaw);
-    const response = await request(); expect(response.status).toBe(200);
-    const result = await response.json(); expect(result.commentThreads).toHaveLength(1);
-    expect(result.commentThreads[0]).toMatchObject({ targetText: comment.quotedText, evidenceSource: "document", evidenceQuote: comment.evidenceQuote });
-    expect(result.reviewDecision.rawOutputs).toEqual([
-      expect.objectContaining({ attempt: 1, validation: "invalid-schema", schemaIssues: ["comments[0].evidenceSource:EXPECTED_DOCUMENT_OR_COURSE"] }),
-      expect.objectContaining({ attempt: 2, validation: "valid" }),
-    ]);
-    expect(mocks.audit).toHaveBeenNthCalledWith(1, [expect.objectContaining({ content: firstRaw,
-      payload: expect.objectContaining({ validation: "invalid-schema", schemaIssues: ["comments[0].evidenceSource:EXPECTED_DOCUMENT_OR_COURSE"] }) })]);
-    expect(mocks.audit).toHaveBeenNthCalledWith(2, [expect.objectContaining({ content: repairedRaw,
-      payload: expect.objectContaining({ validation: "valid" }) })]);
-    expect(mocks.model).toHaveBeenCalledTimes(2); expect(mocks.claim).toHaveBeenCalledTimes(1);
-    expect(mocks.model.mock.calls[1][1].abortSignal).toBe(mocks.model.mock.calls[0][1].abortSignal);
-    expect(mocks.complete).toHaveBeenCalledTimes(1); expect(mocks.fail).not.toHaveBeenCalled();
-  });
-
-  it("keeps an actual empty comments array valid without another model call", async () => {
-    prepare(); mocks.model.mockResolvedValue(JSON.stringify(batch([])));
-    const response = await request(); expect(response.status).toBe(200);
-    const result = await response.json(); expect(result.commentThreads).toEqual([]);
-    expect(result.reviewDecision).toMatchObject({ outcome: "no-comment", reasonCodes: ["MODEL_NO_COMMENT"] });
-    expect(result.reviewDecision.rawOutputs).toEqual([expect.objectContaining({ attempt: 1, validation: "valid" })]);
-    expect(mocks.model).toHaveBeenCalledTimes(1); expect(mocks.complete).toHaveBeenCalledTimes(1);
-  });
-
-  it.each([
-    { patch: { evidenceSource: "invented" }, issue: "comments[0].evidenceSource:EXPECTED_DOCUMENT_OR_COURSE" },
-    { patch: { quotedText: undefined }, issue: "comments[0].quotedText:REQUIRED_STRING" },
-    { patch: { severity: "urgent" }, issue: "comments[0].severity:EXPECTED_CRITICAL_IMPROVEMENT_OR_STYLE" },
-  ])("retains invalid field $issue after exhausting only the existing two attempts", async ({ patch, issue }) => {
-    prepare(); vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const raw = JSON.stringify(batch([{ ...comment, ...patch }])); mocks.model.mockResolvedValue(raw);
-    const response = await request(); expect(response.status).toBeGreaterThanOrEqual(400);
-    expect(mocks.model).toHaveBeenCalledTimes(2); expect(mocks.complete).not.toHaveBeenCalled();
-    expect(mocks.fail).toHaveBeenCalledWith(expect.objectContaining({ requestId: "required-field-review", error: "AI_RESPONSE_INVALID_STRUCTURE" }));
-    const errorEvents = mocks.audit.mock.calls.flatMap(([events]) => events)
-      .filter(event => event.eventType === "error");
-    expect(errorEvents).toHaveLength(1);
-    expect(errorEvents[0].payload).toMatchObject({ failureKind: "invalid-output", rawOutputs: [
-      expect.objectContaining({ attempt: 1, validation: "invalid-schema", schemaIssues: [issue] }),
-      expect.objectContaining({ attempt: 2, validation: "invalid-schema", schemaIssues: [issue] }),
-    ] });
-  });
-
-  it("does not start a repair after the original execution deadline has expired", async () => {
-    prepare(); const controller = new AbortController();
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(controller.signal);
-    const incomplete: Record<string, unknown> = { ...comment }; delete incomplete.evidenceSource;
-    mocks.model.mockResolvedValue(JSON.stringify(batch([incomplete])));
-    mocks.audit.mockImplementationOnce(async () => { controller.abort(); });
-    const response = await request(); expect(response.status).toBe(504);
-    expect(timeout).toHaveBeenCalledWith(110000); expect(mocks.model).toHaveBeenCalledTimes(1);
-    expect(mocks.complete).not.toHaveBeenCalled();
-    expect(mocks.fail).toHaveBeenCalledWith(expect.objectContaining({ error: "AI_COLLABORATION_TIMEOUT" }));
-  });
-
-  it("leaves independent-evidence rejection to the unchanged normalizer rather than forcing a comment", async () => {
-    prepare(); mocks.model.mockResolvedValue(JSON.stringify(batch([{ ...comment, evidenceQuote: comment.quotedText }])));
-    const response = await request(); expect(response.status).toBe(200);
-    const result = await response.json(); expect(result.commentThreads).toEqual([]);
-    expect(result.reviewDecision).toMatchObject({ outcome: "no-comment", reasonCodes: ["NORMALIZATION_FILTERED"] });
-    expect(mocks.model).toHaveBeenCalledTimes(1); expect(mocks.fail).not.toHaveBeenCalled();
+describe("retired automatic document review", () => {
+  it.each(['proactive-document-comment', 'proactive-document-comments', 'resume-proactive-review'])('rejects %s without calling or resuming a model job', async action => {
+    const response = await POST(new NextRequest('http://localhost/api/ai-collaboration/document', {
+      method: 'POST', body: JSON.stringify({ ...body, action }),
+    }));
+    expect(response.status).toBe(410);
+    expect(await response.json()).toMatchObject({ status: 'cancelled', error: 'DOCUMENT_AUTOMATIC_REVIEW_RETIRED', proactiveReviewEnabled: false });
+    expect(mocks.model).not.toHaveBeenCalled(); expect(mocks.enqueue).not.toHaveBeenCalled(); expect(mocks.claim).not.toHaveBeenCalled();
   });
 });
-
-
-describe("durable batch review HTTP contract", () => {
-  const request = () => new NextRequest("http://localhost/api/ai-collaboration/document", { method: "POST", body: JSON.stringify({
-    ...body, action: "proactive-document-comments", paragraphs: [{ candidateId: "block:one", blockId: "one", blockIndex: 0, targetText: "观察表记载东侧40只、西侧7只，需要核对合计数。" }],
-  }) });
-  it("returns 202 without claiming a model execution or calling the provider", async () => {
-    const response = await POST(request());
-    expect(response.status).toBe(202);
-    expect(await response.json()).toMatchObject({ requestId: "request-1", status: "processing", phase: "queued", retryAfterMs: 5000 });
-    expect(mocks.enqueue).toHaveBeenCalledWith(expect.objectContaining({ documentHtml: body.documentHtml,
-      course: expect.objectContaining({ id: "course" }), task: expect.objectContaining({ requestId: "request-1" }) }), 1);
-    expect(mocks.claim).not.toHaveBeenCalled(); expect(mocks.model).not.toHaveBeenCalled(); expect(mocks.fail).not.toHaveBeenCalled();
-  });
-  it("preserves a completed receipt without another execution", async () => {
-    mocks.enqueue.mockResolvedValue({ kind: "existing", state: { status: "completed", response: { status: "completed", requestId: "request-1", complete: true } } });
-    const response = await POST(request()); expect(response.status).toBe(200);
-    expect(await response.json()).toMatchObject({ requestId: "request-1", complete: true });
-    expect(mocks.model).not.toHaveBeenCalled();
-  });
-  it("reports full admission without fabricating a failed task or model audit", async () => {
-    mocks.enqueue.mockResolvedValue({ kind: "full" });
-    const response = await POST(request()); expect(response.status).toBe(503); expect(response.headers.get("Retry-After")).toBe("10");
-    expect(mocks.fail).not.toHaveBeenCalled(); expect(mocks.audit).not.toHaveBeenCalled(); expect(mocks.model).not.toHaveBeenCalled();
-  });
-  it("reads an owned task after stage changes without rebuilding prompt context", async () => {
-    mocks.scope.mockRejectedValue(new Error("Mutable classroom context must not be read"));
-    mocks.receipt.mockResolvedValue({ requestId: "request-1", status: "processing", phase: "queued", intent: "proactive-document-comments", retryable: false });
-    const response = await GET(new NextRequest("http://localhost/api/ai-collaboration/document?courseId=course&studentId=student&stageKey=make&requestId=request-1"));
-    expect(response.status).toBe(200); expect(await response.json()).toMatchObject({ phase: "queued", retryable: false });
-    expect(mocks.scope).not.toHaveBeenCalled(); expect(mocks.claim).not.toHaveBeenCalled();
-  });
-  it("commits a prepared receipt after recovery without calling the model or generating new IDs", async () => {
-    mocks.complete.mockResolvedValue(true);
-    await POST(request()); const input = mocks.enqueue.mock.calls.at(-1)![0];
-    const prepared = { receipt: { requestId: "request-1", status: "completed" }, messages: [], auditEvents: [] };
-    const response = await executeQueuedDocumentReview({ id: "task", token: "new-lease", attemptCount: 2,
-      snapshot: { version: 1, ...input, guard: {} } as DocumentReviewSnapshot, preparedResponse: { preparedReview: prepared },
-    }, new AbortController().signal);
-    expect(response.status).toBe(200); expect(mocks.model).not.toHaveBeenCalled(); expect(mocks.prepare).not.toHaveBeenCalled();
-    expect(mocks.complete).toHaveBeenCalledWith(expect.objectContaining({ token: "new-lease", response: prepared.receipt, messages: prepared.messages }));
-  });
-  it('counts prepared commit retries/failures separately without repeating the model', async () => {
-    const count = async (event: string) => (await register.getSingleMetric('openpbl_document_review_lifecycle_total')!.get()).values
-      .find(value => value.labels?.event === event)?.value ?? 0;
-    const retries = await count('prepared_commit_retry'); const failures = await count('prepared_commit_failed');
-    await POST(request()); const input = mocks.enqueue.mock.calls.at(-1)![0];
-    const prepared = { receipt: { requestId: 'request-1', status: 'completed' }, messages: [], auditEvents: [] };
-    const job = { id: 'task', token: 'new-lease', attemptCount: 2,
-      snapshot: { version: 1, ...input, guard: {} } as DocumentReviewSnapshot, preparedResponse: { preparedReview: prepared } };
-    mocks.complete.mockRejectedValueOnce(new Error('commit unavailable')).mockResolvedValueOnce(true);
-    await expect(executeQueuedDocumentReview(job, new AbortController().signal)).rejects.toThrow('commit unavailable');
-    expect((await executeQueuedDocumentReview(job, new AbortController().signal)).status).toBe(200);
-    expect(await count('prepared_commit_retry')).toBe(retries + 2);
-    expect(await count('prepared_commit_failed')).toBe(failures + 1);
-    expect(mocks.model).not.toHaveBeenCalled();
-    expect(mocks.prepare).not.toHaveBeenCalled();
-  });
-});
-
-it.each(['running', 'queued'])('GET preserves recoverable failure phase %s without turning it into a terminal HTTP receipt', async phase => {
-  mocks.receipt.mockResolvedValue({ requestId: 'request-1', status: 'processing', phase,
-    intent: 'proactive-document-comments', retryable: false, error: 'AI_RESPONSE_INVALID_STRUCTURE', retryAfterMs: 5000 });
-  const response = await GET(new NextRequest('http://localhost/api/ai-collaboration/document?courseId=course&studentId=student&stageKey=make&requestId=request-1'));
-  expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({ requestId: 'request-1', status: 'processing', phase,
-    retryable: false, error: 'AI_RESPONSE_INVALID_STRUCTURE', retryAfterMs: 5000 });
-  expect(mocks.claim).not.toHaveBeenCalled(); expect(mocks.model).not.toHaveBeenCalled();
-});
-
 
 describe("document history-only scope", () => {
   const history = (query = "") => GET(new NextRequest(`http://localhost/api/ai-collaboration/document?courseId=course&studentId=student&stageKey=make${query}`));
   it("returns the original history contract without loading prompt context", async () => {
     const response = await history(); expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ messages: [], memories: [], memoriesAvailable: true, proactiveReviewEnabled: true,
+    expect(await response.json()).toEqual({ messages: [], memories: [], memoriesAvailable: true, proactiveReviewEnabled: false,
       continuation: null, conversationId: "legacy", workspaceKind: "document", commentThreads: [], reviewedParagraphFingerprints: [] });
     expect(mocks.scope).not.toHaveBeenCalled(); expect(mocks.thread).not.toHaveBeenCalled();
     expect(mocks.pair).toHaveBeenCalledExactlyOnceWith("course", "student", ["ai-collaboration:make", "ai-collaboration-comments:make"]);
@@ -583,7 +447,7 @@ describe("document history-only scope", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       messages: visible.slice(-40), requests, memories, memoriesAvailable: true,
-      proactiveReviewEnabled: true, continuation: null, conversationId: "active", workspaceKind: "document",
+      proactiveReviewEnabled: false, continuation: null, conversationId: "active", workspaceKind: "document",
       commentThreads: [{ id: "comment", blockId: "block", anchorVersion: 1, blockIndex: 0, targetText: "Original evidence",
         createdAt: at, readAt: at, status: "resolved", comments: [
           { id: "answer", role: "assistant", content: "Retained comment", createdAt: at },
@@ -1513,6 +1377,9 @@ describe("current-document placement consistency and shared repair", () => {
     expect(await response.json()).toMatchObject({ result: { kind: "work-delivery", deliverable: { documentActions: [{ operation: "replace", targetText: original }] } } });
     expect(mocks.model).toHaveBeenCalledTimes(4);
     expect(mocks.model.mock.calls[1][0].at(-1).content).toContain("documentPlacement 应为 document");
+    expect(mocks.model.mock.calls[0][1]).toMatchObject({ lightweightScreening: true });
+    expect(mocks.model.mock.calls[1][1]).toMatchObject({ lightweightScreening: true });
+    expect(mocks.model.mock.calls[2][1]).not.toHaveProperty("lightweightScreening");
     expect(checkpoint()).toMatchObject({ delegationAssessment: rightAssessment, delegationAssessmentRepairUsed: true,
       delegationPlacementRepair: { version: 1, pending: false, raw: JSON.stringify(rightAssessment) }, delegationDelivery: { repairUsed: true } });
   });
@@ -1579,7 +1446,8 @@ describe("current-document placement consistency and shared repair", () => {
     mocks.model.mockResolvedValueOnce(JSON.stringify(rightAssessment)).mockResolvedValueOnce(JSON.stringify(delivery)).mockResolvedValueOnce(JSON.stringify(review));
     expect((await send()).status).toBe(200);
     expect(mocks.model).toHaveBeenCalledTimes(5);
-    expect(mocks.model.mock.calls[2][0].at(-1).content).toContain("JSON 结构不完整");
+    expect(mocks.model.mock.calls[2][0].at(-1).content).toContain("结构或引用校验");
+    expect(mocks.model.mock.calls[2][0].at(-2)).toEqual({ role: "assistant", content: "bad assessment JSON" });
     expect(checkpoint().delegationDelivery.repairUsed).toBe(true);
   });
   it("retains exhausted initial assessment bytes and never grants another structure repair", async () => {
@@ -1588,6 +1456,27 @@ describe("current-document placement consistency and shared repair", () => {
     mocks.claim.mockResolvedValue({ kind: "run", token: "exhausted-assessment", history: [], preparedResponse: checkpoint() });
     expect(await (await send()).json()).toMatchObject({ error: "AI_DELEGATED_DELIVERY_INCOMPLETE", retryable: false });
     expect(mocks.model).toHaveBeenCalledTimes(2);
+  });
+  it("repairs historical request citations before executing the current editing task", async () => {
+    const previousRequest = "帮我看看文档还有什么地方可以修改";
+    const invalid = JSON.stringify({ ...rightAssessment,
+      requirementAnchor: { source: "request", quote: previousRequest },
+      materialQuotes: [original, previousRequest],
+    });
+    mocks.model.mockResolvedValueOnce(invalid).mockResolvedValueOnce(JSON.stringify(rightAssessment))
+      .mockResolvedValueOnce(JSON.stringify(delivery)).mockResolvedValueOnce(JSON.stringify(review));
+    const response = await send();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ result: { kind: "work-delivery" } });
+    const repairMessages = mocks.model.mock.calls[1][0];
+    expect(repairMessages.at(-2)).toEqual({ role: "assistant", content: invalid });
+    expect(repairMessages.at(-1).content).toContain("source=request 不得引用历史消息");
+    expect(repairMessages.at(-1).content).toContain("不得混入历史消息");
+    expect(mocks.model.mock.calls[0][1]).toMatchObject({ lightweightScreening: true });
+    expect(mocks.model.mock.calls[1][1]).toMatchObject({ lightweightScreening: true });
+    expect(mocks.model.mock.calls[2][1]).not.toHaveProperty("lightweightScreening");
+    for (const [, options] of mocks.model.mock.calls) expect(options).not.toHaveProperty("maxOutputTokens");
+    expect(checkpoint()).toMatchObject({ delegationAssessment: rightAssessment, delegationAssessmentRepairUsed: true });
   });
   it.each([false, true])("checkpoints paid assessment bytes before an audit failure, repaired=%s", async repaired => {
     const paid = JSON.stringify(rightAssessment);

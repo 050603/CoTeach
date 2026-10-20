@@ -14,7 +14,7 @@ import { classifyClassroomRequest, measureClassroomRequestTiming, summarizeClass
 import { resourceMetricLines } from './classroom-acceptance-soak.mjs';
 import { capacityBrowserEnvironment } from '../capacity-network.mjs';
 import { createCapacityAudioSink } from '../capacity-audio-sink.mjs';
-import { createCompletionResponseTracker, isCompletionResponseCleanupCancellation, isCompletionConsoleNavigationCancellation } from './completion-review-response-tracker.mjs';
+import { createCompletionResponseTracker, isCompletionResponseCleanupCancellation, inspectCompletionBrowserTraffic } from './completion-review-response-tracker.mjs';
 import { completionReviewContextsPerBrowser, completionReviewPreparationConcurrency, completionReviewLayoutPlan } from './completion-review-environment.mjs';
 import { summarizeCompletionEventDelivery, inspectCompletionLearningQueue } from './completion-review-delivery.mjs';
 
@@ -225,13 +225,11 @@ export async function runCompletionReviewAcceptance({ root, origin, env, output,
     try { return await action(); } finally { window.finishedAtMs = performance.now(); }
   };
   const inspectBrowserErrors = (onlyPhase) => {
-    const expected = browserErrors.filter(entry => isCompletionConsoleNavigationCancellation(entry, navigationWindows, traffic));
-    report.navigationConsoleCancellations = expected;
-    return {
-      unexpectedBrowserErrors: browserErrors.filter(entry => (!onlyPhase || entry.phase === onlyPhase) && !expected.includes(entry)),
-      apiFailures: traffic.filter(row => (!onlyPhase || row.phase === onlyPhase)
-        && (row.status >= 400 || (row.status === 0 && row.networkFailure !== 'net::ERR_ABORTED'))),
-    };
+    const inspected = inspectCompletionBrowserTraffic(browserErrors, navigationWindows, traffic, onlyPhase);
+    report.navigationConsoleCancellations = inspected.navigationConsoleCancellations;
+    if (onlyPhase === 'layout') report.layoutSynchronizationTimeouts = inspected.requestTimeouts;
+    else if (!onlyPhase) report.synchronizationTimeouts = inspected.requestTimeouts;
+    return inspected;
   };
   const assertNoBrowserErrors = (onlyPhase) => {
     const inspected = inspectBrowserErrors(onlyPhase);
@@ -574,17 +572,18 @@ export async function runCompletionReviewAcceptance({ root, origin, env, output,
       return reconcileStudentRecords('eventDeliveryAfterSoak');
     }, { continueOnFailure: true });
     await check('request-performance-and-browser-errors', async () => {
-      report.traffic = summarizeClassroomTraffic(traffic, 'review');
-      report.initialProgressTraffic = Object.fromEntries(Object.entries(summarizeClassroomTraffic(traffic, 'preparation'))
+      const inspected = inspectBrowserErrors();
+      const timeoutRequests = new Set(inspected.requestTimeouts.map(match => match.request));
+      report.traffic = summarizeClassroomTraffic(traffic, 'review', { timeoutRequests });
+      report.initialProgressTraffic = Object.fromEntries(Object.entries(summarizeClassroomTraffic(traffic, 'preparation', { timeoutRequests }))
         .filter(([operation]) => operation.startsWith('POST /api/openmaic/progress ')));
       assert.ok(Object.keys(report.initialProgressTraffic).length, 'Initial real progress writes must be measured');
       await writeFile(path.join(output, 'completion-review-traffic.json'), JSON.stringify(traffic, null, 2), { mode: 0o600 });
       report.performanceFailures = [...Object.entries(report.traffic), ...Object.entries(report.initialProgressTraffic)]
         .filter(([, value]) => value.failures || value.unmeasured || value.p95Ms === null || value.p95Ms > (value.category === 'read' ? 1000 : 2000))
         .map(([operation, value]) => ({ kind: 'performance', operation, p95Ms: value.p95Ms,
-          budgetMs: value.category === 'read' ? 1000 : 2000, failures: value.failures, unmeasured: value.unmeasured }));
+          budgetMs: value.category === 'read' ? 1000 : 2000, failures: value.failures, unmeasured: value.unmeasured, timeouts: value.timeouts }));
       report.gateFailures.push(...report.performanceFailures);
-      const inspected = inspectBrowserErrors();
       report.unexpectedBrowserErrors = inspected.unexpectedBrowserErrors; report.apiFailures = inspected.apiFailures;
       if (inspected.unexpectedBrowserErrors.length) report.gateFailures.push({ kind: 'browser', count: inspected.unexpectedBrowserErrors.length });
       if (inspected.apiFailures.length) report.gateFailures.push({ kind: 'api', count: inspected.apiFailures.length });

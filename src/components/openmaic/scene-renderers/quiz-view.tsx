@@ -1012,7 +1012,7 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
 
   return (
     <MotionConfig reducedMotion={prefersReducedMotion ? 'always' : 'user'}>
-      <div className="flex h-full w-full flex-col overflow-hidden bg-[var(--pbl-bg)] text-[var(--pbl-text)]">
+      <div className="flex h-full min-h-0 w-full flex-col overflow-x-hidden overflow-y-auto bg-[var(--pbl-bg)] text-[var(--pbl-text)]">
         <AnimatePresence mode="wait">
           {phase === 'not_started' && (
             <motion.div
@@ -1062,7 +1062,7 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
                 </div>
               </header>
 
-              <main className="flex-1 overflow-y-auto">
+              <main className="min-h-32 flex-1 overflow-y-auto">
                 <div className="mx-auto max-w-4xl space-y-4 px-3 py-4 sm:px-6 sm:py-6">
                   {questions.map((q, i) => {
                     if (q.format === 'matching') {
@@ -1174,7 +1174,10 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
                 </div>
               </header>
 
-              <main className="flex-1 overflow-y-auto">
+              {/* Preserve a reachable question area when the player is shorter
+                  than its header and confirmation footer together. The outer
+                  quiz scrolls to keep both the question and footer available. */}
+              <main className="min-h-32 flex-1 overflow-y-auto">
                 <div className="mx-auto max-w-4xl space-y-4 px-3 py-4 sm:px-6 sm:py-6">
                   <ScoreBanner questions={questions} results={results} courseTotalPoints={courseTotalPoints} />
 

@@ -98,6 +98,13 @@ const nextConfig: NextConfig = {
   // same-origin route. They are read with fs at request time, so explicitly
   // retain them in the standalone image.
   outputFileTracingIncludes: {
+    // file-type loads strtok3's Node entry dynamically when detecting staged
+    // uploads. NFT sees its static core import, but misses FileTokenizer and
+    // the Node entry; retain them for both pnpm and flat standalone layouts.
+    "/api/courses/*/showcase/artifacts/pdf": [
+      "./node_modules/strtok3/**/*",
+      "./node_modules/.pnpm/strtok3@*/node_modules/strtok3/**/*",
+    ],
     "/api/openmaic/interactive-runtime/**": [
       "./node_modules/codemirror/**/*",
       "./node_modules/katex/dist/**/*",
@@ -151,6 +158,9 @@ const nextConfig: NextConfig = {
   ],
   serverExternalPackages: [
     "sharp",
+    // file-type's Node file reader uses runtime imports. Bundling replaces
+    // them with an empty import context and rejects valid staged uploads.
+    "file-type",
     "playwright",
     "playwright-core",
     "elkjs",

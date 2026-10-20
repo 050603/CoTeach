@@ -17,6 +17,45 @@ export function isCompletionConsoleNavigationCancellation(entry, windows, traffi
       && row.status === 0 && row.networkFailure === 'net::ERR_ABORTED' && Math.abs(row.finishedAtMs - entry.at) < 2000);
 }
 
+/** A native abort alone cannot distinguish navigation from boundedFetch's
+ * deadline. Match the explicit session timeout to one same-client
+ * projection abort. Collector callbacks may arrive in either order; keep a
+ * narrow window and choose the closest pair without reusing either record.
+ * Raw browser and request evidence is never changed.
+ */
+export function inspectCompletionBrowserTraffic(browserErrors, windows, traffic, onlyPhase) {
+  const timeoutPattern = /^\[session\] Course synchronization failed:\s+TypeError: 服务器响应超时(?:，请检查网络后重试。)?(?:\n|$)/;
+  const candidates = [];
+  for (const console of browserErrors) {
+    if (!timeoutPattern.test(console.console ?? '') || !Number.isFinite(console.at)) continue;
+    for (const request of traffic) {
+      if (request.client !== console.client || request.method !== 'GET' || !/^\/api\/courses\/[^/]+\/projection$/.test(request.path)
+        || request.status !== 0 || request.networkFailure !== 'net::ERR_ABORTED'
+        || !Number.isFinite(request.finishedAtMs)) continue;
+      const differenceMs = Math.abs(request.finishedAtMs - console.at);
+      if (differenceMs <= 250) candidates.push({ console, request, differenceMs });
+    }
+  }
+  candidates.sort((left, right) => left.differenceMs - right.differenceMs);
+  const matchedConsoles = new Set(), matchedRequests = new Set(), timeouts = [];
+  for (const match of candidates) {
+    if (matchedConsoles.has(match.console) || matchedRequests.has(match.request)) continue;
+    matchedConsoles.add(match.console); matchedRequests.add(match.request); timeouts.push(match);
+  }
+  const inPhase = row => !onlyPhase || row.phase === onlyPhase;
+  const navigationConsoleCancellations = browserErrors.filter(entry => isCompletionConsoleNavigationCancellation(entry, windows, traffic));
+  const timeoutByRequest = new Map(timeouts.map(match => [match.request, match]));
+  return {
+    navigationConsoleCancellations,
+    requestTimeouts: timeouts.filter(match => inPhase(match.request)),
+    unexpectedBrowserErrors: browserErrors.filter(entry => inPhase(entry) && !navigationConsoleCancellations.includes(entry)),
+    apiFailures: traffic.filter(row => inPhase(row) && (row.status >= 400 || (row.status === 0
+      && (row.networkFailure !== 'net::ERR_ABORTED' || matchedRequests.has(row)))))
+      .map(row => timeoutByRequest.has(row) ? { ...row, failureKind: 'request-timeout',
+        timeoutConsoleAtMs: timeoutByRequest.get(row).console.at } : row),
+  };
+}
+
 /** Playwright may leave response.finished() unresolved after native navigation
  * cancellation. Settle only the same Request; unrelated or genuinely pending
  * responses retain their diagnostic deadline. */

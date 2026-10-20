@@ -6,7 +6,9 @@ import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import { fileTypeFromBuffer } from 'file-type';
-const mocks = vi.hoisted(() => ({ read: vi.fn(), save: vi.fn(), file: vi.fn(), allowed: vi.fn(), limit: vi.fn(), publish: vi.fn() }));
+import { PDFDocument } from 'pdf-lib';
+const mocks = vi.hoisted(() => ({ after: vi.fn(), read: vi.fn(), save: vi.fn(), file: vi.fn(), allowed: vi.fn(), limit: vi.fn(), publish: vi.fn() }));
+vi.mock('next/server', async original => ({ ...await original<typeof import('next/server')>(), after: mocks.after }));
 vi.mock('@/lib/auth/request-guards', () => ({ requireSameOrigin: () => null, authenticateRequest: async () => ({ claims: { role: 'student', sub: 'student', sv: 7 } }) }));
 vi.mock('@/lib/auth/distributed-rate-limit', () => ({ checkDistributedRateLimit: mocks.limit }));
 vi.mock('@/lib/db/client', () => ({ isDatabaseConfigured: () => true, prisma: { fileAsset: { findUnique: mocks.file } } }));
@@ -15,6 +17,7 @@ vi.mock('@/lib/showcase/recommendation-service', () => ({ enqueueShowcaseRecomme
 vi.mock('@/lib/showcase/artifact-upload', async importOriginal => ({
   ...(await importOriginal<typeof import('@/lib/showcase/artifact-upload')>()), readArtifactUploadReceipt: mocks.read, persistArtifactUpload: mocks.save, canReadArtifactCourse: mocks.allowed,
 }));
+import { enqueueShowcaseRecommendationForStudent } from '@/lib/showcase/recommendation-service';
 import { ArtifactUploadError } from '@/lib/showcase/artifact-upload';
 let POST: typeof import('./route').POST;
 let directory: string;
@@ -177,6 +180,33 @@ describe('local artifact upload route', () => {
     expect(saved.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
     expect(saved.size).toBe(bytes.byteLength);
     expect(await readFile(path.join(directory, saved.storageKey))).toEqual(Buffer.from(bytes));
+  });
+
+  it('accepts a complete two-page PDF through the real staged-file detector', async () => {
+    const pdf = await PDFDocument.create(); pdf.addPage([960, 540]); pdf.addPage([960, 540]);
+    const bytes = await pdf.save();
+    const result = await POST(request('two-page-evidence.pdf', new Uint8Array(bytes).buffer), context);
+    expect(result.status).toBe(201);
+    const saved = mocks.save.mock.calls[0][0];
+    expect(saved.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
+    const stored = await readFile(path.join(directory, saved.storageKey));
+    expect(stored).toEqual(Buffer.from(bytes));
+    expect((await PDFDocument.load(stored)).getPageCount()).toBe(2);
+  });
+
+  it.each(['failure', 'hang'])('returns a committed PDF before optional recommendation %s', async failure => {
+    const pdf = await PDFDocument.create(); pdf.addPage();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(enqueueShowcaseRecommendationForStudent).mockImplementationOnce(() => failure === 'failure'
+      ? Promise.reject(new Error('optional queue unavailable')) : new Promise(() => {}));
+    const result = await POST(request('report.pdf', new Uint8Array(await pdf.save()).buffer), context);
+    expect(result.status).toBe(201); expect(await result.json()).toMatchObject({ ok: true });
+    expect(enqueueShowcaseRecommendationForStudent).not.toHaveBeenCalled();
+    expect(mocks.after).toHaveBeenCalledOnce();
+    const background = mocks.after.mock.calls[0][0]();
+    if (failure === 'failure') await background;
+    expect(mocks.file).not.toHaveBeenCalled();
+    log.mockRestore();
   });
 
   it('preserves committed bytes when both commit acknowledgement and subsequent ownership lookup fail', async () => {

@@ -9,6 +9,8 @@ describe("showcase content positions", () => {
     const teacher = document.createElement("div");
     teacher.innerHTML = '<div data-document-preview><div data-slate-editor><p data-slate-node="element">First</p><p data-slate-node="element">Second</p></div></div>';
     indexDocumentBlocks(teacher);
+    Object.defineProperties(teacher, { scrollHeight: { value: 2000 }, clientHeight: { value: 600 } });
+    teacher.scrollTop = 400;
     geometry(teacher, 100, 600);
     const teacherBlocks = teacher.querySelectorAll<HTMLElement>("p");
     geometry(teacherBlocks[0], -200, 200); geometry(teacherBlocks[1], 0, 400);
@@ -33,5 +35,32 @@ describe("showcase content positions", () => {
     Object.defineProperties(container, { scrollHeight: { value: 2000 }, clientHeight: { value: 400 } });
     applyViewPosition(container, { scrollRatio: .5 }, "document");
     expect(container.scrollTop).toBe(800);
+  });
+  it.each(["document", "pdf"] as const)("keeps the end of %s visible despite a matching anchor and a shorter viewport", (kind) => {
+    const container = document.createElement("div");
+    container.innerHTML = '<p data-showcase-block="block-2" data-showcase-page="3">Final content</p>';
+    Object.defineProperties(container, { scrollHeight: { value: 3000 }, clientHeight: { value: 400 } });
+    geometry(container, 0, 400);
+    geometry(container.firstElementChild as HTMLElement, 100, 600);
+    applyViewPosition(container, { scrollRatio: 1, blockId: "block-2", blockOffset: .2, page: 3, pageOffset: .2 }, kind);
+    expect(container.scrollTop).toBe(2600);
+  });
+  it("keeps the top margin visible when returning to the first block", () => {
+    const container = document.createElement("div");
+    container.innerHTML = '<p data-showcase-block="block-0">First content</p>';
+    Object.defineProperties(container, { scrollHeight: { value: 2000 }, clientHeight: { value: 400 } });
+    geometry(container, 0, 400);
+    geometry(container.firstElementChild as HTMLElement, 40, 200);
+    container.scrollTop = 100;
+    applyViewPosition(container, { scrollRatio: 0, blockId: "block-0", blockOffset: 0 }, "document");
+    expect(container.scrollTop).toBe(0);
+  });
+  it("treats fractional scroll rounding as the end of the document", () => {
+    const container = document.createElement("div");
+    Object.defineProperties(container, { scrollHeight: { value: 2000 }, clientHeight: { value: 400 } });
+    container.scrollTop = 1599.5;
+    expect(readViewPosition(container, "document").scrollRatio).toBe(1);
+    container.scrollTop = 800;
+    expect(readViewPosition(container, "document").scrollRatio).toBe(.5);
   });
 });

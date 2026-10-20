@@ -22,3 +22,9 @@ it.each([
 it.each(['请检查哪些地方需要修正', '帮我检查哪些地方需要修正', '只检查逻辑，不修改文档', '怎样修正这段内容才能通过审阅？'])('does not turn review or method questions into edit permission: %s', request => {
   expect(['check', 'discuss']).toContain(inferDocumentMemberIntent(request));
 });
+it.each(['帮我看看文档还有什么地方可以修改', '看看这篇文章有哪些问题', '哪些地方需要完善？'])('treats feedback requests as checks: %s', request => {
+  expect(inferDocumentMemberIntent(request)).toBe('check');
+});
+it.each(['我想做一个好滴项目', '我们准备做一个校园调查项目', '我希望写一份好报告'])('treats a student goal as discussion: %s', request => {
+  expect(inferDocumentMemberIntent(request)).toBe('discuss');
+});

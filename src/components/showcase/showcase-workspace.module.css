@@ -76,6 +76,7 @@
 .handoff { margin-bottom: .6rem; padding: .65rem .8rem; border-radius: var(--radius-sm); background: #ecfdf5; color: #065f46; font-size: .8125rem; line-height: 1.6; }
 .projectionOverlay { position: fixed; inset: 0; z-index: 180; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--pbl-surface, white); color: var(--pbl-text, #292524); }
 .projectionOverlay[hidden] { display: none; }
+.localFullscreen { z-index: 200; }
 .projectionHeader, .projectionFooter { display: flex; flex-wrap: wrap; align-items: center; flex-shrink: 0; gap: .5rem .75rem; min-height: 3.5rem; padding: .35rem .75rem; background: white; }
 .projectionHeader { border-bottom: 1px solid var(--pbl-border); }
 .projectionHeader strong { color: var(--pbl-teacher); }

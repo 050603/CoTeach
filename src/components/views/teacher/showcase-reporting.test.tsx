@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Course, ShowcasePresentationSnapshot } from "@/lib/session/types";
 import type { ShowcaseData, ShowcaseQueueItem } from "@/lib/showcase/types";
@@ -8,7 +8,7 @@ import { getStagesForSystemMode } from "@/lib/system-mode";
 type MockState = { loading: boolean; error?: string; data: ShowcaseData; needsTakeover?: boolean };
 const mocks = vi.hoisted(() => ({ state: undefined as MockState | undefined, runAction: vi.fn(), updateViewState: vi.fn(), reload: vi.fn(), takeControl: vi.fn(), fetch: vi.fn() }));
 vi.mock("@/hooks/use-showcase-presentation", () => ({ useShowcasePresentation: () => ({ ...mocks.state, runAction: mocks.runAction, updateViewState: mocks.updateViewState, reload: mocks.reload, takeControl: mocks.takeControl }) }));
-vi.mock("@/components/showcase/showcase-artifact-viewer", () => ({ ShowcaseArtifactViewer: ({ artifact, displayMode, mode, presentationLayout, onViewStateChange }: { artifact: { versionId: string }; displayMode?: string; mode: string; presentationLayout?: boolean; onViewStateChange?: (patch: { page: number }) => void }) => <div data-display-mode={displayMode} data-mode={mode} data-presentation-layout={presentationLayout} data-testid="artifact-viewer" data-version-id={artifact.versionId}><button onClick={() => onViewStateChange?.({ page: 2 })} type="button">模拟翻页</button></div> }));
+vi.mock("@/components/showcase/showcase-artifact-viewer", () => ({ ShowcaseArtifactViewer: ({ artifact, displayMode, mode, presentationLayout, initialViewState, onViewStateChange }: { artifact: { versionId: string }; displayMode?: string; mode: string; presentationLayout?: boolean; initialViewState?: { page?: number }; onViewStateChange?: (patch: { page: number }) => void }) => <div data-display-mode={displayMode} data-mode={mode} data-presentation-layout={presentationLayout} data-initial-page={initialViewState?.page} data-testid="artifact-viewer" data-version-id={artifact.versionId}><button onClick={() => onViewStateChange?.({ page: 2 })} type="button">模拟翻页</button></div> }));
 vi.mock("@/components/showcase/showcase-projection-status", () => ({ ShowcaseProjectionStatus: () => <span>投屏已启动 · 作品已打开 2/2</span> }));
 import { TeacherPresentationActionsProvider } from "@/components/classroom/teacher-presentation-actions";
 import { NewShowcaseTeacherView } from "./showcase-reporting";
@@ -33,7 +33,7 @@ function recommendations(overrides: Partial<ShowcaseRecommendations> = {}): Show
 }
 
 beforeEach(() => { vi.clearAllMocks(); mocks.state = baseState(); mocks.runAction.mockResolvedValue(baseState().data); mocks.fetch.mockImplementation(async (url: string) => Response.json(url.endsWith("/presentation") ? mocks.state?.data : recommendations())); vi.stubGlobal("fetch", mocks.fetch); });
-afterEach(() => { vi.unstubAllGlobals(); document.querySelectorAll('[data-testid="showcase-footer"]').forEach((element) => element.remove()); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); document.querySelectorAll('[data-testid="showcase-footer"]').forEach((element) => element.remove()); });
 
 describe("showcase teacher selection and handoff", () => {
   it("does not mistake an unsaved legacy class-wide queue for a teacher-selected roster", async () => {
@@ -170,7 +170,93 @@ describe("showcase teacher selection and handoff", () => {
   });
 });
 
+describe("optional recommendation failures", () => {
+  it.each(['error', 'empty', 'timeout'] as const)('keeps the full manual reporting flow available with recommendation %s', async failure => {
+    if (failure === 'timeout') vi.useFakeTimers();
+    mocks.state = baseState({ queue: [], queueConfig: undefined });
+    mocks.fetch.mockImplementation(async () => failure === 'timeout' ? new Promise(() => {})
+      : failure === 'error' ? Response.json({ message: '分析暂不可用' }, { status: 503 })
+      : Response.json(recommendations({ recommendedStudentIds: [], candidates: [] })));
+    mocks.runAction.mockImplementation(async action => {
+      const data = mocks.state!.data;
+      if (action.action === 'save-queue') {
+        data.queue = action.orderedStudentIds.map((id: string) => ({ ...(id === 's1' ? first : second), status: 'waiting' }));
+        data.queueConfig = { ...action, schemaVersion: 1, updatedAt: now };
+      } else if (action.action === 'start') data.activePresentation = { ...active, studentId: action.studentId };
+      else if (action.action === 'end') {
+        data.activePresentation = null;
+        data.queue = data.queue.map(row => ({ ...row, status: 'completed' }));
+      }
+      return data;
+    });
+    const advance = vi.fn();
+    const view = render(<NewShowcaseTeacherView course={course} onNextStage={advance} />);
+    if (failure === 'timeout') {
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_001); });
+      vi.useRealTimers();
+    } else await act(async () => {});
+    expect(screen.getByRole('tab', { name: '全部学生' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('button', { name: '采用推荐名单' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '浏览小林作品' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '浏览小周作品' })).toBeEnabled();
+    fireEvent.click(screen.getByRole('button', { name: '加入小林汇报名单' }));
+    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'save-queue', selectedStudentIds: ['s1'] })));
+    view.rerender(<NewShowcaseTeacherView course={course} onNextStage={advance} />);
+    fireEvent.click(screen.getByRole('button', { name: '开始汇报并投屏' }));
+    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'start', studentId: 's1' })));
+    view.rerender(<NewShowcaseTeacherView course={course} onNextStage={advance} />);
+    fireEvent.click(screen.getByRole('button', { name: '结束汇报' }));
+    await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith({ action: 'end', presentationId: active.id }));
+    view.rerender(<NewShowcaseTeacherView course={course} onNextStage={advance} />);
+    fireEvent.click(screen.getByRole('button', { name: '进入下一阶段' }));
+    expect(advance).toHaveBeenCalledOnce();
+  });
+});
+
 describe("showcase fullscreen projection", () => {
+  it("opens a document locally without a reporting roster and restores the reading position on exit", async () => {
+    mocks.state = baseState({ queue: [], queueConfig: undefined });
+    render(<NewShowcaseTeacherView course={course} />);
+    await screen.findByText("AI 协作请求 18 次", { selector: "small" });
+    fireEvent.click(screen.getByRole("button", { name: "浏览小林作品" }));
+    fireEvent.click(screen.getByRole("button", { name: "本机全屏展示" }));
+    const fullscreen = screen.getByRole("dialog", { name: `作品全屏展示：${artifact.title}` });
+    expect(within(fullscreen).getByText("仅本机展示")).toBeTruthy();
+    expect(within(fullscreen).getByTestId("artifact-viewer")).toHaveAttribute("data-mode", "self");
+    expect(within(fullscreen).getByTestId("artifact-viewer")).toHaveAttribute("data-presentation-layout", "true");
+    expect(within(fullscreen).queryByRole("button", { name: "结束汇报" })).toBeNull();
+    expect(document.body.style.overflow).toBe("hidden");
+    fireEvent.click(within(fullscreen).getByRole("button", { name: "模拟翻页" }));
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByTestId("artifact-viewer")).toHaveAttribute("data-initial-page", "2");
+    expect(document.body.style.overflow).not.toBe("hidden");
+    expect(mocks.runAction).not.toHaveBeenCalled();
+    expect(mocks.updateViewState).not.toHaveBeenCalled();
+  });
+
+  it("keeps PDF mode and page changes local while another student's work is projected", async () => {
+    mocks.state = baseState({ activePresentation: active, presentations: [active] });
+    render(<NewShowcaseTeacherView course={course} />);
+    const projection = screen.getByRole("region", { name: `作品全屏展示：${artifact.title}` });
+    const publicViewer = within(projection).getByTestId("artifact-viewer");
+    fireEvent.click(screen.getByRole("button", { name: "浏览学生作品" }));
+    const browser = screen.getByRole("dialog", { name: "浏览学生作品" });
+    await within(browser).findByText("AI 协作请求 18 次", { selector: "small" });
+    fireEvent.click(within(browser).getByRole("button", { name: "本机全屏展示" }));
+    const fullscreen = screen.getByRole("dialog", { name: `作品全屏展示：${pdfArtifact.title}` });
+    fireEvent.click(within(fullscreen).getByRole("button", { name: "切换本机阅读方式" }));
+    expect(within(fullscreen).getByTestId("artifact-viewer")).toHaveAttribute("data-display-mode", "continuous");
+    fireEvent.click(within(fullscreen).getByRole("button", { name: "模拟翻页" }));
+    fireEvent.click(within(fullscreen).getByRole("button", { name: "退出本机全屏" }));
+    const restoredBrowser = screen.getByRole("dialog", { name: "浏览学生作品" });
+    expect(within(restoredBrowser).getByTestId("artifact-viewer")).toHaveAttribute("data-initial-page", "2");
+    expect(within(restoredBrowser).getByTestId("artifact-viewer")).toHaveAttribute("data-display-mode", "continuous");
+    expect(within(projection).getByTestId("artifact-viewer")).toBe(publicViewer);
+    expect(mocks.runAction).not.toHaveBeenCalled();
+    expect(mocks.updateViewState).not.toHaveBeenCalled();
+  });
+
   it("uses the whole viewport and keeps browsing local while the active controller stays mounted", async () => {
     mocks.state = baseState({ activePresentation: active, presentations: [active], queue: [{ ...first, status: "presenting" }, second] });
     render(<NewShowcaseTeacherView course={course} presentation="teaching" immersive />);
