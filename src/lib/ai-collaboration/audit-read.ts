@@ -9,6 +9,36 @@ export function projectEvent(row: EventRow, courseId: string): AiInteractionEven
   return { id: row.id, courseId, studentId: row.userId, stageKey: String(legacy.stageKey ?? "make"), conversationId: typeof legacy.conversationId === "string" ? legacy.conversationId : row.conversationId ?? undefined, source: (legacy.source ?? "system") as AiInteractionEvent["source"], eventType: row.eventType as AiInteractionEvent["eventType"], actorRole: (row.actor === "assistant" ? "ai" : row.actor) as AiInteractionEvent["actorRole"], actorId: typeof legacy.actorId === "string" ? legacy.actorId : undefined, content: row.content ?? undefined, payload: { ...object(envelope.detail), ...(typeof legacy.occurredAt === "string" ? { occurredAt: legacy.occurredAt } : {}) }, requestId: row.requestId ?? undefined, createdAt: row.createdAt.toISOString() };
 }
 
+/** Resolve only explicit canonical references, and only in the event's owned
+ * conversation. Old inline events remain readable without a message lookup. */
+async function projectEvents(rows: EventRow[], courseId: string, db: Prisma.TransactionClient) {
+  const referenced = rows.filter(row => row.content === null && object(row.payload).schemaVersion === 2
+    && object(object(row.payload).detail).contentRef === "AiMessage");
+  if (!referenced.length) return rows.map(row => projectEvent(row, courseId));
+  const references = referenced.flatMap(row => {
+    const id = object(object(row.payload).detail).messageId;
+    return typeof id === "string" && row.conversationId ? [{ id, conversationId: row.conversationId,
+      conversation: { userId: row.userId, participationId: row.participationId, offeringId: row.offeringId,
+        participation: { instanceId: courseId } } }] : [];
+  });
+  const messages = await db.aiMessage.findMany({ where: { OR: references },
+    select: { id: true, conversationId: true, userId: true, content: true,
+      conversation: { select: { userId: true, participationId: true, offeringId: true } } } });
+  const byId = new Map(messages.map(message => [message.id, message]));
+  return rows.map(row => {
+    const event = projectEvent(row, courseId);
+    const detail = object(object(row.payload).detail);
+    if (row.content !== null || object(row.payload).schemaVersion !== 2 || detail.contentRef !== "AiMessage") return event;
+    const message = byId.get(String(detail.messageId));
+    if (message && (message.userId === null || message.userId === row.userId)
+      && message.conversationId === row.conversationId && message.conversation.userId === row.userId
+      && message.conversation.participationId === row.participationId && message.conversation.offeringId === row.offeringId) {
+      return { ...event, content: message.content };
+    }
+    return { ...event, payload: { ...event.payload, contentReferenceMissing: true } };
+  });
+}
+
 function decodeCursor(cursor: string | null): { createdAt: Date; id: string } | null {
   if (!cursor) return null;
   try {
@@ -23,9 +53,8 @@ export function encodeAiInteractionCursor(event: Pick<AiInteractionEvent, "id" |
   return Buffer.from(JSON.stringify({ createdAt: event.createdAt, id: event.id }), "utf8").toString("base64url");
 }
 
-/** Classroom projections need the complete practice history; export uses the
- * paged reader below. Keep the same stage predicate in both paths so the
- * companion-message research facts do not duplicate their richer audit facts. */
+/** Classroom projections need the complete practice history, with canonical
+ * message references resolved just as in the paged reader below. */
 export async function loadCourseAiInteractionEvents(
   courseId: string,
   db: Prisma.TransactionClient = prisma,
@@ -39,7 +68,7 @@ export async function loadCourseAiInteractionEvents(
     },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
   });
-  return rows.map(row => projectEvent(row, courseId));
+  return projectEvents(rows, courseId, db);
 }
 
 export async function listAiInteractionEvents(input: { courseId: string; studentId?: string; stageKey?: string; limit?: number; cursor?: string | null }): Promise<{ events: AiInteractionEvent[]; nextCursor?: string }> {
@@ -52,7 +81,7 @@ export async function listAiInteractionEvents(input: { courseId: string; student
   }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: limit + 1 });
   const hasMore = rows.length > limit;
   const page = hasMore ? rows.slice(0, limit) : rows;
-  const events = page.map(row => projectEvent(row, input.courseId));
+  const events = await projectEvents(page, input.courseId, prisma);
   return { events, ...(hasMore && events.length ? { nextCursor: encodeAiInteractionCursor(events[events.length - 1]) } : {}) };
 }
 

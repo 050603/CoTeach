@@ -7,8 +7,9 @@ import { runMutationTransaction } from "@/lib/db/transaction-retry";
 import { publishCourseEvent } from "@/lib/realtime/event-bus";
 import { recordDocumentReviewLifecycle } from "@/lib/observability/metrics";
 import { ensureCompanionThreadWithinTransaction } from "@/lib/companion/server-store";
-import { appendScopedCompanionMessages, companionThreadId, readCompanionMessageScope } from "@/lib/companion/scoped-message-batch";
+import { appendScopedCompanionMessages, companionThreadId, readCompanionMessageScope, type CompanionMessageFact } from "@/lib/companion/scoped-message-batch";
 import type { CompanionMessage } from "@/lib/session/types";
+import { compressDocumentResponse, hydrateDocumentResponse } from "./document-request-receipt";
 
 const TASK_TYPE = "DOCUMENT_COLLABORATION";
 const LEASE_MS = COLLABORATION_REQUEST_LEASE_MS;
@@ -101,12 +102,19 @@ export function projectDocumentTask(task: {
 
 type DocumentTaskReceiptProjection = Parameters<typeof projectDocumentTask>[0];
 
+export async function projectDocumentTaskReceipt(task: DocumentTaskReceiptProjection & { conversationId?: string | null },
+  identity: DocumentRequestIdentity, db: Prisma.TransactionClient = prisma): Promise<DocumentRequestState> {
+  const state = projectDocumentTask(task);
+  const response = await hydrateDocumentResponse(db, task.conversationId, identity, task.output);
+  return response ? { ...state, response } : state;
+}
+
 // Keep JSON values typed: ->> would change legacy non-string values before the
 // public projector applies its existing String/default/shape rules. Never read
 // reviewSnapshot, history, token, preparedResponse or unrelated task metadata
-// for a polling/history receipt. The complete final response remains intact.
+// for a polling/history receipt. Canonical message text is hydrated separately.
 const DOCUMENT_RECEIPT_COLUMNS = Prisma.sql`
-  task.status, task.error, task."createdAt", task."startedAt", task."queueKey", task."leaseUntil",
+  task.status, task.error, task."createdAt", task."startedAt", task."queueKey", task."leaseUntil", task."conversationId",
   jsonb_build_object(
     'requestId', task.input -> 'requestId',
     'stageKey', task.input -> 'stageKey',
@@ -116,10 +124,11 @@ const DOCUMENT_RECEIPT_COLUMNS = Prisma.sql`
     'message', task.input -> 'message',
     'intent', task.input -> 'intent'
   ) AS input,
-  jsonb_build_object('response', task.output -> 'response') AS output`;
+  jsonb_build_object('response', task.output -> 'response', 'schemaVersion', task.output -> 'schemaVersion',
+    'responseContentRefs', task.output -> 'responseContentRefs') AS output`;
 
 export async function getDocumentRequest(input: DocumentRequestIdentity): Promise<DocumentRequestState | null> {
-  const [task] = await prisma.$queryRaw<DocumentTaskReceiptProjection[]>`
+  const [task] = await prisma.$queryRaw<Array<DocumentTaskReceiptProjection & { conversationId: string | null }>>`
     SELECT ${DOCUMENT_RECEIPT_COLUMNS}
     FROM "AiTask" task
     JOIN "AiConversation" conversation ON conversation.id = task."conversationId"
@@ -131,7 +140,7 @@ export async function getDocumentRequest(input: DocumentRequestIdentity): Promis
   const saved = record(task.input);
   if (saved.stageKey !== input.stageKey || saved.workspaceKind !== input.workspaceKind) return null;
   if (input.conversationId && saved.conversationId !== input.conversationId) return null;
-  return projectDocumentTask(task);
+  return projectDocumentTaskReceipt(task, input);
 }
 
 /** Project-wide delegation history survives a cleared chat. Only narrow task
@@ -244,7 +253,13 @@ async function readDelegatedWorkSummaryRows(input: Omit<DocumentRequestIdentity,
 export async function readDocumentRequestReceipt(input: DocumentRequestIdentity): Promise<{
   status: number; body: Record<string, unknown>;
 }> {
-  const state = await getDocumentRequest(input);
+  let state: DocumentRequestState | null;
+  try { state = await getDocumentRequest(input); }
+  catch (error) {
+    if (record(error).code !== "REQUEST_RECEIPT_MISSING") throw error;
+    return { status: 503, body: { requestId: input.requestId, status: "failed", error: "REQUEST_RECEIPT_MISSING",
+      ...documentRequestFailureDetails("REQUEST_RECEIPT_MISSING") } };
+  }
   if (!state) return { status: 503, body: { requestId: input.requestId, status: "failed", error: "REQUEST_STATE_UNAVAILABLE", ...documentRequestFailureDetails("REQUEST_STATE_UNAVAILABLE") } };
   if (state.status === "completed") {
     return state.response ? { status: 200, body: state.response }
@@ -300,7 +315,7 @@ export async function claimDocumentRequest(input: DocumentRequestInput): Promise
       && saved.documentVersion === input.documentVersion) {
       const scope = await readCompanionMessageScope(prisma, { ...input, conversationId: completed.conversationId, stageKey: input.threadStageKey });
       if (completed.offeringId !== scope.offeringId) throw new Error("REVIEW_EVENT_SCOPE_MISMATCH");
-      return { kind: "existing", state: projectDocumentTask(completed) };
+      return { kind: "existing", state: await projectDocumentTaskReceipt(completed, input) };
     }
   }
   return runMutationTransaction(async (tx) => {
@@ -325,7 +340,7 @@ export async function claimDocumentRequest(input: DocumentRequestInput): Promise
       const stale = existing.status === "RUNNING"
         && (!existing.startedAt || existing.startedAt.getTime() < Date.now() - LEASE_MS);
       if (!stale && existing.status !== "FAILED") {
-        return { kind: "existing", state: projectDocumentTask(existing) };
+        return { kind: "existing", state: await projectDocumentTaskReceipt(existing, input, tx) };
       }
       if (Array.isArray(saved.history)) {
         history = saved.history.flatMap((turn) => {
@@ -472,6 +487,7 @@ export async function completeDocumentRequest(input: DocumentRequestInput & {
   messages: CompanionMessage[];
   response: Record<string, unknown>;
   validate?: (tx: Prisma.TransactionClient) => Promise<void>;
+  messageFacts?: Record<string, CompanionMessageFact>;
   auditEvents?: Array<{ idempotencyKey: string; eventType: string; actor: "system" | "assistant" | "student" | "teacher";
     content: string; payload: Record<string, unknown> }>;
 }): Promise<boolean> {
@@ -490,7 +506,8 @@ export async function completeDocumentRequest(input: DocumentRequestInput & {
     // No-comment reviews and empty suggestions still commit their receipt/audit,
     // but have no history to merge or conversation metadata to rewrite.
     if (input.messages.length) {
-      await appendScopedCompanionMessages(tx, { ...input, scope, conversationId: task.conversationId, stageKey: input.threadStageKey });
+      await appendScopedCompanionMessages(tx, { ...input, scope, taskId: id, researchStageKey: input.stageKey,
+        conversationId: task.conversationId, stageKey: input.threadStageKey });
     }
     if (input.auditEvents?.length) {
       await tx.aiInteractionEvent.createMany({ data: input.auditEvents.map(event => ({
@@ -500,13 +517,14 @@ export async function completeDocumentRequest(input: DocumentRequestInput & {
         requestId: input.requestId,
       })) });
     }
+    const output = await compressDocumentResponse(tx, task.conversationId, input.response);
     await tx.aiTask.update({
       where: { id },
       data: {
         status: "COMPLETED",
         leaseUntil: null,
         availableAt: null,
-        output: { schemaVersion: 1, response: input.response } as Prisma.InputJsonObject,
+        output: output as Prisma.InputJsonObject,
         completedAt: new Date(),
       },
     });
@@ -517,10 +535,10 @@ export async function completeDocumentRequest(input: DocumentRequestInput & {
     recordDocumentReviewLifecycle('completed');
     if (result.recovered) recordDocumentReviewLifecycle('completed_recovered');
   }
-  if (committed && (input.auditEvents?.length || (result && result.queued))) {
+  if (committed && (input.messages.length || input.auditEvents?.length || (result && result.queued))) {
     try {
       await publishCourseEvent(input.courseId, { type: "companion-message", courseId: input.courseId,
-        at: new Date().toISOString(), payload: { source: input.auditEvents?.length ? "ai-interaction-event" : "ai-task-completed", scope: "student",
+        at: new Date().toISOString(), payload: { source: input.messages.length || input.auditEvents?.length ? "ai-interaction-event" : "ai-task-completed", scope: "student",
           studentId: input.studentId, stageKey: input.stageKey, requestId: input.requestId } });
     } catch { console.error("[document-ai] review saved; realtime notification failed"); }
   }
@@ -559,7 +577,7 @@ export async function cancelDocumentRequest(input: DocumentRequestIdentity): Pro
     if (saved.stageKey !== input.stageKey || saved.workspaceKind !== input.workspaceKind
       || saved.conversationId !== input.conversationId) return null;
     const retainedFailure = Boolean(task.queueKey && task.status === "FAILED" && task.leaseUntil != null);
-    if (!["PENDING", "RUNNING"].includes(task.status) && !retainedFailure) return projectDocumentTask(task);
+    if (!["PENDING", "RUNNING"].includes(task.status) && !retainedFailure) return projectDocumentTaskReceipt(task, input, tx);
     const updated = await tx.aiTask.update({ where: { id }, data: { status: "CANCELLED", leaseUntil: null, availableAt: null, completedAt: new Date() } });
     return projectDocumentTask(updated);
   }, { lowPriorityCourseId: input.courseId });

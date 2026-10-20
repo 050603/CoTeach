@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
-  db: { $queryRaw: vi.fn(), classroomParticipation: { findFirst: vi.fn() }, aiConversation: { findFirst: vi.fn(), upsert: vi.fn() }, aiInteractionEvent: { findUnique: vi.fn(), create: vi.fn(), findMany: vi.fn() } },
+  db: { $queryRaw: vi.fn(), classroomParticipation: { findFirst: vi.fn() }, aiConversation: { findFirst: vi.fn(), upsert: vi.fn() }, aiMessage: { findMany: vi.fn() }, aiInteractionEvent: { findUnique: vi.fn(), create: vi.fn(), findMany: vi.fn() } },
 }));
 vi.mock("@/lib/db/client", () => ({ prisma: mocks.db }));
 vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: (operation: (db: unknown) => unknown) => operation(mocks.db) }));
@@ -13,6 +13,7 @@ beforeEach(() => {
   mocks.db.aiConversation.upsert.mockImplementation(({ create }) => Promise.resolve(create));
   mocks.db.aiInteractionEvent.create.mockImplementation(({ data }) => Promise.resolve({ id: "event", createdAt: new Date(), ...data }));
   mocks.db.aiInteractionEvent.findMany.mockResolvedValue([]);
+  mocks.db.aiMessage.findMany.mockResolvedValue([]);
 });
 describe("legacy AI research fact bridge", () => {
   it("resolves logical editor conversation IDs and preserves the legacy response contract", async () => {
@@ -59,5 +60,32 @@ describe("legacy AI research fact bridge", () => {
       ["logical-conversation", "student", "如何验证假设？"],
       ["logical-conversation", "ai", "先列出可测量的指标。"],
     ]);
+  });
+  it("resolves canonical message text for paged and classroom readers while retaining old inline evidence", async () => {
+    const rows = [
+      { id: "new", userId: "student", conversationId: "owned", offeringId: "offering", participationId: "participation", eventType: "response", actor: "assistant", content: null, requestId: "request",
+        payload: { schemaVersion: 2, legacy: { stageKey: "make" }, detail: { contentRef: "AiMessage", messageId: "message" } }, createdAt: new Date("2026-10-20T00:00:01Z") },
+      { id: "old", userId: "student", conversationId: "owned", eventType: "response", actor: "assistant", content: "旧记录正文", payload: {}, createdAt: new Date("2026-10-20T00:00:00Z") },
+    ];
+    mocks.db.aiInteractionEvent.findMany.mockResolvedValue(rows);
+    mocks.db.aiMessage.findMany.mockResolvedValue([{ id: "message", conversationId: "owned", userId: null, content: "完整 canonical 正文",
+      conversation: { userId: "student", participationId: "participation", offeringId: "offering" } }]);
+    const page = await listAiInteractionEvents({ courseId: "instance", limit: 1 });
+    expect(page.events[0].content).toBe("完整 canonical 正文");
+    expect(page.nextCursor).toBeDefined();
+    expect(mocks.db.aiMessage.findMany).toHaveBeenCalledWith({ where: { OR: [expect.objectContaining({ id: "message", conversationId: "owned",
+      conversation: { userId: "student", participationId: "participation", offeringId: "offering", participation: { instanceId: "instance" } } })] },
+    select: { id: true, conversationId: true, userId: true, content: true,
+      conversation: { select: { userId: true, participationId: true, offeringId: true } } } });
+    expect((await loadCourseAiInteractionEvents("instance", mocks.db as never)).map(event => event.content))
+      .toEqual(["完整 canonical 正文", "旧记录正文"]);
+  });
+  it("marks missing or foreign canonical content without exposing unrelated messages", async () => {
+    mocks.db.aiInteractionEvent.findMany.mockResolvedValue([{ id: "new", userId: "student", conversationId: "owned", eventType: "response", actor: "assistant", content: null,
+      payload: { schemaVersion: 2, detail: { contentRef: "AiMessage", messageId: "foreign" } }, createdAt: new Date() }]);
+    mocks.db.aiMessage.findMany.mockResolvedValue([{ id: "foreign", conversationId: "other-conversation", userId: null, content: "他人的正文" }]);
+    const { events } = await listAiInteractionEvents({ courseId: "instance" });
+    expect(events[0].content).toBeUndefined();
+    expect(events[0].payload).toMatchObject({ messageId: "foreign", contentReferenceMissing: true });
   });
 });

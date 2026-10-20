@@ -6,7 +6,7 @@ import { runMutationTransaction } from '@/lib/db/transaction-retry';
 import { ensureCompanionThreadWithinTransaction } from '@/lib/companion/server-store';
 import { type Course } from '@/lib/session/types';
 import { normalizePblCourseConfig } from '@/lib/pbl-course-config';
-import { documentTaskId, projectDocumentTask, type DocumentRequestIdentity, type DocumentRequestInput, type DocumentRequestState } from './document-request-store';
+import { documentTaskId, projectDocumentTask, projectDocumentTaskReceipt, type DocumentRequestIdentity, type DocumentRequestInput, type DocumentRequestState } from './document-request-store';
 import { COLLABORATION_REQUEST_LEASE_MS } from './request-budget';
 import { resolveProactiveReviewConcurrency } from './proactive-review-capacity';
 import { hasDocumentReviewAdmissionCapacity } from './document-review-admission';
@@ -203,7 +203,7 @@ async function enqueueReview(originalInput: Omit<DocumentReviewSnapshot, 'guard'
         && (!existing.startedAt || existing.startedAt.getTime() <= Date.now() - COLLABORATION_REQUEST_LEASE_MS);
       if (existing.queueKey || (existing.status !== 'FAILED' && !staleLegacy)) {
         await saveAlias();
-        return { kind: 'existing', state: projectDocumentTask(existing) };
+        return { kind: 'existing', state: await projectDocumentTaskReceipt(existing, input.task, tx) };
       }
     }
     const scope = await readReviewScope(tx, input.task);
@@ -335,7 +335,7 @@ export async function resumeDocumentReview(identity: DocumentRequestIdentity, co
     };
     if (task.status !== 'FAILED' || task.leaseUntil !== null) {
       await saveCommand();
-      return { kind: 'existing', state: projectDocumentTask(task) };
+      return { kind: 'existing', state: await projectDocumentTaskReceipt(task, identity, tx) };
     }
     const snapshot = saved.reviewSnapshot as SharedReviewSnapshot | undefined;
     if (!snapshot) return { kind: 'conflict' };

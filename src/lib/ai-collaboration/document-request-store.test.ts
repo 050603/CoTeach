@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from 'node:crypto';
-import type { Course } from '@/lib/session/types';
+import type { CompanionMessage, Course } from '@/lib/session/types';
 
 type FailureWhere = {
   id: string; status: string; taskType: string; createdById: string;
@@ -26,13 +26,16 @@ type Row = {
 
 const mocks = vi.hoisted(() => {
   const rows = new Map<string, Row>();
-  const append = vi.fn(async () => undefined);
+  const messages = new Map<string, { id: string; conversationId: string; content: string }>();
+  const append = vi.fn<(db: unknown, input: { conversationId: string; messages: CompanionMessage[] }) => Promise<void>>().mockResolvedValue(undefined);
   const publish = vi.fn(async () => undefined);
   const db = {
     $queryRaw: vi.fn<(query: TemplateStringsArray, ...values: unknown[]) => Promise<unknown[]>>(async () => []),
     classroomParticipation: { findUniqueOrThrow: vi.fn(async () => ({ instanceId: "course-1", enrollment: { userId: "student-1", offeringId: "offering-1", researchKey: "research-1" },
       instance: { activity: { chapter: { offeringId: "offering-1" } } } })) },
     aiInteractionEvent: { createMany: vi.fn(async () => ({ count: 1 })) },
+    aiMessage: { findMany: vi.fn(async ({ where }: { where: { conversationId: string; id: { in: string[] } } }) =>
+      [...messages.values()].filter(message => message.conversationId === where.conversationId && where.id.in.includes(message.id))) },
     aiTask: {
       count: vi.fn(async () => rows.size),
       findUnique: vi.fn(async ({ where }: { where: { id: string; status?: string } }) => {
@@ -72,7 +75,7 @@ const mocks = vi.hoisted(() => {
       }),
     },
   };
-  return { rows, append, publish, db, transaction: vi.fn(), lifecycle: vi.fn(), replayNextTransaction: false,
+  return { rows, messages, append, publish, db, transaction: vi.fn(), lifecycle: vi.fn(), replayNextTransaction: false,
     identity: { userRole: 'STUDENT', userStatus: 'ACTIVE', userSessionVersion: 1 } };
 });
 
@@ -164,9 +167,15 @@ function queuedInput() {
 describe("document collaboration request receipts", () => {
   beforeEach(() => {
     mocks.rows.clear();
+    mocks.messages.clear();
     mocks.replayNextTransaction = false;
     Object.assign(mocks.identity, { userRole: 'STUDENT', userStatus: 'ACTIVE', userSessionVersion: 1 });
     vi.clearAllMocks();
+    mocks.append.mockImplementation(async (_tx, input) => {
+      for (const message of input.messages) if (!mocks.messages.has(message.id)) {
+        mocks.messages.set(message.id, { id: message.id, conversationId: input.conversationId, content: message.content });
+      }
+    });
     mocks.db.$queryRaw.mockImplementation(async (query, ...values) => {
       const sql = query.join("");
       if (sql.includes('COUNT(*) AS outstanding')) {
@@ -207,9 +216,10 @@ describe("document collaboration request receipts", () => {
           .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, single ? 1 : 30);
         const object = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
         return tasks.map(row => ({ status: row.status, error: row.error, createdAt: row.createdAt,
-          startedAt: row.startedAt, queueKey: row.queueKey, leaseUntil: row.leaseUntil,
+          startedAt: row.startedAt, queueKey: row.queueKey, leaseUntil: row.leaseUntil, conversationId: row.conversationId,
           input: Object.fromEntries(['requestId', 'stageKey', 'workspaceKind', 'conversationId', 'documentVersion', 'message', 'intent'].map(key => [key, object(row.input)[key] ?? null])),
-          output: { response: object(row.output).response ?? null },
+          output: { response: object(row.output).response ?? null, schemaVersion: object(row.output).schemaVersion,
+            responseContentRefs: object(row.output).responseContentRefs },
         }));
       }
       return sql.includes('FROM "AiConversation"') ? [{
@@ -596,6 +606,58 @@ describe("document collaboration request receipts", () => {
     expect(mocks.db.aiTask.update).not.toHaveBeenCalled();
   });
 
+  it("stores response message references and restores identical responses for polling, retry and cancellation", async () => {
+    const claim = await claimDocumentRequest(input()); if (claim.kind !== "run") throw new Error("expected run");
+    const response = { requestId: input().requestId, messages: [answerMessage], result: { message: "结构化结果仍完整保留" } };
+    await completeDocumentRequest({ ...input(), token: claim.token, messages: [answerMessage], response });
+    expect([...mocks.rows.values()][0].output).toMatchObject({ schemaVersion: 2,
+      responseContentRefs: [{ path: "messages.0", messageId: answerMessage.id }],
+      response: { result: response.result, messages: [expect.not.objectContaining({ content: expect.any(String) })] },
+    });
+    mocks.messages.set("later-message", { id: "later-message", conversationId: [...mocks.rows.values()][0].conversationId, content: "之后的消息" });
+    expect((await getDocumentRequest(input()))?.response).toEqual(response);
+    expect(await readDocumentRequestReceipt(input())).toEqual({ status: 200, body: response });
+    expect(await claimDocumentRequest(input())).toMatchObject({ kind: "existing", state: { response } });
+    expect((await cancelDocumentRequest(input()))?.response).toEqual(response);
+  });
+
+  it("compacts existing comment history by stable message IDs without changing legacy inline entries", async () => {
+    const claim = await claimDocumentRequest(input()); if (claim.kind !== "run") throw new Error("expected run");
+    const oldMessage = { id: "old-message", role: "assistant", content: "原有完整批注", createdAt: answerMessage.createdAt };
+    mocks.messages.set(oldMessage.id, { id: oldMessage.id, conversationId: [...mocks.rows.values()][0].conversationId, content: oldMessage.content });
+    const legacyMessage = { id: "legacy-missing-row", role: "assistant", content: "缺少原始消息行的旧批注，继续保留正文" };
+    const response = { commentThread: { id: "comment-thread", comments: [oldMessage, legacyMessage, { ...answerMessage, role: "assistant" }] },
+      commentThreads: [{ id: "comment-thread", comments: [oldMessage] }] };
+    await completeDocumentRequest({ ...input(), token: claim.token, messages: [answerMessage], response });
+    const output = [...mocks.rows.values()][0].output!;
+    expect(output.responseContentRefs).toEqual([
+      { path: "commentThread.comments.0", messageId: oldMessage.id },
+      { path: "commentThread.comments.2", messageId: answerMessage.id },
+      { path: "commentThreads.0.comments.0", messageId: oldMessage.id },
+    ]);
+    expect(JSON.stringify(output.response)).toContain(legacyMessage.content);
+    expect(JSON.stringify(output.response)).not.toContain(oldMessage.content);
+    expect((await getDocumentRequest(input()))?.response).toEqual(response);
+  });
+
+  it("keeps legacy receipts readable and fails a missing reference until its message is available again", async () => {
+    const claim = await claimDocumentRequest(input()); if (claim.kind !== "run") throw new Error("expected run");
+    const response = { messages: [answerMessage] };
+    await completeDocumentRequest({ ...input(), token: claim.token, messages: [answerMessage], response });
+    const storedMessage = mocks.messages.get(answerMessage.id)!;
+    mocks.messages.delete(answerMessage.id);
+    await expect(getDocumentRequest(input())).rejects.toMatchObject({ code: "REQUEST_RECEIPT_MISSING", status: 503 });
+    expect(await readDocumentRequestReceipt(input())).toMatchObject({ status: 503,
+      body: { error: "REQUEST_RECEIPT_MISSING", retryable: true } });
+    expect([...mocks.rows.values()][0].status).toBe("COMPLETED");
+    mocks.messages.set(answerMessage.id, storedMessage);
+    expect((await getDocumentRequest(input()))?.response).toEqual(response);
+    [...mocks.rows.values()][0].output = { schemaVersion: 1, response };
+    mocks.db.aiMessage.findMany.mockClear();
+    expect((await getDocumentRequest(input()))?.response).toEqual(response);
+    expect(mocks.db.aiMessage.findMany).not.toHaveBeenCalled();
+  });
+
   it.each([
     { fingerprint: "other" }, { stageKey: "proposal" }, { workspaceKind: "external-artifact" },
     { conversationId: "another-logical-thread" }, { documentVersion: "changed" },
@@ -620,6 +682,18 @@ describe("document collaboration request receipts", () => {
     await expect(completeDocumentRequest({ ...input(), token: claim.token, messages: [answerMessage], response: {} }))
       .rejects.toThrow("batch evidence write failed");
     expect((await getDocumentRequest(input()))?.status).toBe("processing");
+  });
+
+  it("passes the immutable task/request/stage association to canonical message facts", async () => {
+    const claim = await claimDocumentRequest(input()); if (claim.kind !== "run") throw new Error("expected run");
+    const messageFacts = { [answerMessage.id]: { source: "selection", detail: { contributionId: "suggestion" } } };
+    await completeDocumentRequest({ ...input(), token: claim.token, messages: [answerMessage], response: {}, messageFacts });
+    expect(mocks.append).toHaveBeenCalledWith(mocks.db, expect.objectContaining({
+      requestId: input().requestId, taskId: expect.any(String), stageKey: input().threadStageKey,
+      researchStageKey: input().stageKey, messageFacts,
+    }));
+    expect(mocks.publish).toHaveBeenCalledWith(input().courseId, expect.objectContaining({ type: "companion-message",
+      payload: expect.objectContaining({ source: "ai-interaction-event", requestId: input().requestId }) }));
   });
 
   it("lets an expired lease be reclaimed without accepting the old worker's result", async () => {

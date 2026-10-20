@@ -16,6 +16,10 @@ export type ShowcaseRecommendationCandidate = {
   reasons: ShowcaseRecommendationReason[];
   firstSubmittedAt?: string;
   aiRequestCount: number;
+  analyzedArtifactVersionId?: string;
+  analyzedAt?: string;
+  analysisFreshness?: "exact" | "reused" | "minor-change" | "outdated" | "none";
+  coverage?: ShowcaseAnalysisCoverage;
 };
 
 export type ShowcaseRecommendations = {
@@ -30,9 +34,11 @@ export type ShowcaseRecommendations = {
 };
 
 export type ShowcaseQualityDimension = { id: string; name: string; description: string; weight: number };
-export type ShowcaseEvidenceBlock = { location: string; text: string };
+export type ShowcaseEvidenceBlock = { location: string; text: string; heading?: boolean };
+export type ShowcaseAnalysisCoverage = { mode: "full" | "sampled"; sourceCharacters: number; analyzedCharacters: number };
 export type ShowcaseQualityAnalysis = {
   qualityScore: number;
   dimensionScores: Record<string, number>;
   reasons: ShowcaseRecommendationReason[];
+  coverage?: ShowcaseAnalysisCoverage;
 };

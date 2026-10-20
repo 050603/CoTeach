@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { AiInteractionEvent, CompanionThread } from "@/lib/session/types";
 import type { ShowcaseRecommendationCandidate } from "./recommendation-types";
-import { chunkShowcaseEvidence, DEFAULT_SHOWCASE_DIMENSIONS, rankShowcaseCandidates, showcaseAiRequestCounts, showcaseArtifactDimensions, showcaseRecommendationTarget, validateShowcaseQualityAnalysis } from "./recommendations";
+import { DEFAULT_SHOWCASE_DIMENSIONS, rankShowcaseCandidates, showcaseAiRequestCounts, showcaseArtifactDimensions, showcaseRecommendationTarget, validateShowcaseQualityAnalysis } from "./recommendations";
 
 const candidate = (studentId: string, score?: number, options: Partial<ShowcaseRecommendationCandidate> = {}): ShowcaseRecommendationCandidate => ({
   studentId, studentName: studentId, artifactVersionId: `v-${studentId}`, artifactKind: "document", analysisStatus: score === undefined ? "pending" : "complete",
@@ -70,10 +70,4 @@ describe("showcase recommendations", () => {
     expect(() => validateShowcaseQualityAnalysis({ ...raw, dimensionScores: {} }, dimensions, blocks)).toThrow("QUALITY_INVALID_SCORES");
   });
 
-  it("chunks long paragraphs without dropping source text or its locator", () => {
-    const text = "甲".repeat(30_000);
-    const chunks = chunkShowcaseEvidence([{ location: "段落 1", text }, { location: "段落 2", text: "结尾" }]);
-    expect(chunks.flat().map(item => item.text).join("")).toBe(`${text}结尾`);
-    expect(chunks.flat().slice(0, 2).every(item => item.location === "段落 1")).toBe(true);
-  });
 });

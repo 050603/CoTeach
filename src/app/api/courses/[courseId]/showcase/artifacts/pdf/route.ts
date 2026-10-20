@@ -173,7 +173,7 @@ async function postArtifact(
       try {
         const { enqueueShowcaseRecommendationForStudent } = await import("@/lib/showcase/recommendation-service");
         await enqueueShowcaseRecommendationForStudent(courseId, studentId);
-      } catch (error) { console.error("[artifact-upload] recommendation analysis will be recovered on showcase entry", error); }
+      } catch (error) { console.error("[artifact-upload] recommendation preparation will be recovered by the background worker", error); }
     }
     mark('notification');
     return success(durable.response, 201);

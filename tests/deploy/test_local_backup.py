@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -24,6 +25,21 @@ REPOSITORY = Path(__file__).resolve().parents[2]
 
 
 class LocalBackupTest(unittest.TestCase):
+    def test_explicit_base_refresh_does_not_acknowledge_a_skipped_locked_job(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "status").mkdir()
+            with (root / "status/backup.lock").open("w") as handle:
+                backup.fcntl.flock(handle, backup.fcntl.LOCK_EX | backup.fcntl.LOCK_NB)
+                environment = {**os.environ, "OPENPBL_LOCAL_BACKUP_DIR": str(root)}
+                command = [backup.sys.executable, str(REPOSITORY / "deploy/backup/local-backup.py"), "backup"]
+                ordinary = subprocess.run(command, env=environment, text=True, capture_output=True, timeout=10)
+                explicit = subprocess.run([*command, "--force-base"], env=environment, text=True, capture_output=True, timeout=10)
+                self.assertEqual(ordinary.returncode, 0)
+                self.assertEqual(explicit.returncode, 1)
+                self.assertIn("already holds", explicit.stdout)
+                self.assertFalse((root / "status/last-success.json").exists())
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -99,6 +115,292 @@ class LocalBackupTest(unittest.TestCase):
         self.assertTrue((self.root / "wal/000000010000000000000001.partial").exists())
         self.assertTrue((self.root / "wal/000000020000000000000001").exists())
 
+    def test_default_base_reuses_a_verified_base_less_than_24_hours_old(self):
+        base = self.root / "bases/20261019T000000000000Z"
+        base.mkdir()
+        complete = {"completedEpoch": time.time() - 3600, "firstWal": "000000010000000000000001",
+                    "image": "fixture-image", "recoverySettings": {"max_connections": "100"}}
+        backup.write_json(base / "complete.json", complete)
+        with patch.object(backup, "run") as run, patch.object(backup, "sql") as sql:
+            self.assertEqual(backup.take_base(), base)
+        run.assert_not_called()
+        sql.assert_not_called()
+        self.assertEqual(json.loads((base / "complete.json").read_text()), complete)
+
+    def base_command(self, verification_error=None):
+        def execute(arguments, **_kwargs):
+            command = Path(arguments[0]).name
+            if command == "pg_basebackup":
+                directory = Path(arguments[arguments.index("-D") + 1])
+                directory.mkdir()
+                backup.write_json(directory / "backup_manifest", {"WAL-Ranges": [{"Start-LSN": "0/2000000"}]})
+            elif command == "pg_verifybackup":
+                self.assertFalse((Path(arguments[1]).parent / "complete.json").exists())
+                self.assertTrue((Path(arguments[1]) / "backup_manifest").is_file())
+                if verification_error:
+                    raise verification_error
+            else:
+                self.fail("Unexpected PostgreSQL base command: " + command)
+            return subprocess.CompletedProcess(arguments, 0, "")
+        return execute
+
+    def test_force_base_verifies_a_new_base_even_when_the_previous_one_is_fresh(self):
+        previous = self.root / "bases/20261019T000000000000Z"
+        previous.mkdir()
+        marker = {"completedEpoch": time.time(), "firstWal": "000000010000000000000001"}
+        backup.write_json(previous / "complete.json", marker)
+        with patch.object(backup, "client", side_effect=lambda command, *args: [command, *args]), \
+                patch.object(backup, "run", side_effect=self.base_command()) as run, \
+                patch.object(backup, "sql", return_value="000000010000000000000002"), \
+                patch.object(backup, "image", return_value="fixture-image"), \
+                patch.object(backup, "recovery_settings", return_value={"max_connections": "100"}), \
+                patch("builtins.print"):
+            current = backup.take_base(force=True)
+        self.assertNotEqual(current, previous)
+        self.assertEqual([Path(call.args[0][0]).name for call in run.call_args_list], ["pg_basebackup", "pg_verifybackup"])
+        self.assertEqual(json.loads((previous / "complete.json").read_text()), marker)
+        self.assertEqual(json.loads((current / "complete.json").read_text())["image"], "fixture-image")
+
+    def test_force_base_verification_failure_keeps_the_last_acknowledged_recovery_point(self):
+        previous = {"snapshot": "previous", "startedEpoch": time.time()}
+        backup.write_json(self.root / "status/last-success.json", previous)
+        with patch.object(backup, "client", side_effect=lambda command, *args: [command, *args]), \
+                patch.object(backup, "run", side_effect=self.base_command(RuntimeError("base verification failed"))), \
+                patch.object(backup.shutil, "disk_usage", return_value=SimpleNamespace(free=20 * 1024**3)), \
+                patch.object(backup, "dump_consistent") as dump:
+            with self.assertRaisesRegex(RuntimeError, "base verification failed"):
+                backup.backup(force_base=True)
+        self.assertEqual(json.loads((self.root / "status/last-success.json").read_text()), previous)
+        self.assertEqual(backup.bases(), [])
+        self.assertEqual(backup.snapshots(), [])
+        dump.assert_not_called()
+
+    def recovery_snapshot(self, name, base_name="base-0", days=0, first_wal="000000010000000000000002"):
+        completed = time.time() - days * 86400
+        base = self.root / "bases" / base_name
+        if not base.exists():
+            (base / "data").mkdir(parents=True)
+            backup.write_json(base / "complete.json", {"completedEpoch": completed - 60,
+                                                       "firstWal": first_wal, "image": "isolated-fixture-image"})
+        target = self.root / "snapshots" / name
+        (target / "files").mkdir(parents=True)
+        database = target / "database.dump"
+        database.write_bytes(b"isolated database fixture")
+        backup.write_json(target / "manifest.json", {
+            "startedEpoch": completed - 10, "completedEpoch": completed, "base": base_name,
+            "restorePoint": "openpbl_local_" + name, "lsn": "0/1000002", "lastWal": first_wal, "tables": {}, "assets": [],
+            "files": {database.name: {"sha256": backup.sha256(database), "size": database.stat().st_size}},
+        })
+        return target
+
+    def test_classroom_seal_is_indefinite_idempotent_and_does_not_follow_newer_snapshots(self):
+        original = self.recovery_snapshot("snapshot-1")
+        with patch("builtins.print"):
+            record = backup.seal("intro-ai-2026-10-20")
+            self.recovery_snapshot("snapshot-2", "base-1")
+            self.assertEqual(backup.seal("intro-ai-2026-10-20"), record)
+            self.assertEqual(backup.seal("intro-ai-2026-10-20", original.name), record)
+            with self.assertRaisesRegex(RuntimeError, "cannot be rebound"):
+                backup.seal("intro-ai-2026-10-20", "snapshot-2")
+        self.assertEqual(record["retention"], "indefinite")
+        self.assertEqual(record["snapshot"], original.name)
+        self.assertEqual(backup.select_snapshot(session=record["session"]), original)
+        self.assertEqual(backup.select_snapshot("snapshot-2").name, "snapshot-2")
+        with self.assertRaisesRegex(RuntimeError, "does not match"):
+            backup.select_snapshot("snapshot-2", record["session"])
+        self.assertEqual(len(list((self.root / "seals").glob("*.json"))), 1)
+
+    def test_classroom_seal_rejects_invalid_incomplete_corrupt_or_external_snapshots(self):
+        target = self.recovery_snapshot("valid")
+        (self.root / "snapshots/unfinished").mkdir()
+        linked = self.root / "snapshots/linked"
+        linked.symlink_to(target, target_is_directory=True)
+        for name in ("../valid", "/valid", "missing", "unfinished", "linked"):
+            with self.subTest(name=name), self.assertRaises(RuntimeError):
+                backup.seal("session", name)
+        with self.assertRaisesRegex(RuntimeError, "Invalid session"):
+            backup.seal("../session", target.name)
+        (target / "database.dump").write_bytes(b"changed fixture contents")
+        with self.assertRaisesRegex(RuntimeError, "checksum mismatch"):
+            backup.seal("session", target.name)
+        self.assertEqual(list((self.root / "seals").glob("*.json")), [])
+        (self.root / "bases/base-0/complete.json").unlink()
+        with self.assertRaisesRegex(RuntimeError, "completed PostgreSQL base"):
+            backup.seal("session", target.name)
+
+    def test_seal_rejects_uninventoried_database_or_incomplete_recovery_metadata(self):
+        target = self.recovery_snapshot("valid")
+        manifest_path = target / "manifest.json"
+        original = json.loads(manifest_path.read_text())
+        for changes in ({"files": {}}, {"completedEpoch": None}, {"restorePoint": "unsafe'point"}, {"tables": []}):
+            with self.subTest(changes=changes):
+                backup.write_json(manifest_path, {**original, **changes})
+                with self.assertRaises(RuntimeError):
+                    backup.seal("session", target.name)
+        self.assertEqual(list((self.root / "seals").glob("*.json")), [])
+
+    def test_seal_selection_and_creation_share_the_backup_lock(self):
+        self.recovery_snapshot("completed")
+        with backup.lock():
+            with self.assertRaises(BlockingIOError):
+                backup.seal("session")
+        self.assertEqual(list((self.root / "seals").glob("*.json")), [])
+        with patch("builtins.print"):
+            backup.seal("session")
+        self.assertEqual(backup.select_snapshot(session="session").name, "completed")
+
+    def test_expired_classroom_seal_preserves_snapshot_base_and_wal_until_explicit_removal(self):
+        sealed = self.recovery_snapshot("snapshot-0", "base-0", days=50)
+        expired = self.recovery_snapshot("snapshot-1", "base-1", days=40,
+                                         first_wal="000000010000000000000003")
+        recent = self.recovery_snapshot("snapshot-2", "base-2", days=1,
+                                        first_wal="000000010000000000000004")
+        for number in range(1, 5):
+            (self.root / "wal" / f"00000001000000000000000{number}").touch()
+        with patch("builtins.print"):
+            backup.seal("classroom", sealed.name)
+        backup.prune()
+        self.assertTrue(sealed.exists())
+        self.assertFalse(expired.exists())
+        self.assertTrue(recent.exists())
+        self.assertEqual([path.name for path in backup.bases()], ["base-0", "base-1", "base-2"])
+        self.assertFalse((self.root / "wal/000000010000000000000001").exists())
+        self.assertTrue((self.root / "wal/000000010000000000000002").exists())
+        # There is deliberately no automatic expiry or command to remove seals.
+        (self.root / "seals/classroom.json").unlink()
+        backup.prune()
+        self.assertFalse(sealed.exists())
+        self.assertFalse((self.root / "bases/base-0").exists())
+        self.assertFalse((self.root / "wal/000000010000000000000002").exists())
+
+    def test_retention_preserves_each_timeline_needed_by_sealed_bases(self):
+        self.recovery_snapshot("snapshot-0", "base-0", days=50)
+        self.recovery_snapshot("snapshot-1", "base-1", days=1,
+                               first_wal="000000020000000000000004")
+        for name in ("000000010000000000000001", "000000010000000000000002",
+                     "000000020000000000000003", "000000020000000000000004",
+                     "000000020000000000000003.partial", "00000002.history", "000000030000000000000001"):
+            (self.root / "wal" / name).touch()
+        with patch("builtins.print"):
+            backup.seal("classroom", "snapshot-0")
+        backup.prune()
+        self.assertFalse((self.root / "wal/000000010000000000000001").exists())
+        self.assertFalse((self.root / "wal/000000020000000000000003").exists())
+        for name in ("000000010000000000000002", "000000020000000000000004",
+                     "000000020000000000000003.partial", "00000002.history", "000000030000000000000001"):
+            self.assertTrue((self.root / "wal" / name).exists())
+
+    def test_pin_keeps_only_its_bounded_wal_interval_outside_the_normal_window(self):
+        pinned = self.recovery_snapshot("snapshot-0", "base-0", days=50)
+        manifest = json.loads((pinned / "manifest.json").read_text())
+        manifest["lastWal"] = "000000010000000000000004"
+        backup.write_json(pinned / "manifest.json", manifest)
+        self.recovery_snapshot("snapshot-1", "base-1", days=31,
+                               first_wal="000000010000000000000007")
+        self.recovery_snapshot("snapshot-2", "base-2", days=1,
+                               first_wal="000000010000000000000009")
+        for number in range(1, 11):
+            (self.root / "wal" / f"0000000100000000000000{number:02X}").touch()
+        with patch("builtins.print"):
+            record = backup.seal("classroom", pinned.name)
+        backup.prune()
+        self.assertEqual(record["lastWal"], manifest["lastWal"])
+        expected = {2, 3, 4, 7, 8, 9, 10}
+        self.assertEqual({int(path.name[-2:], 16) for path in (self.root / "wal").iterdir()}, expected)
+        self.assertTrue((self.root / "bases/base-0").exists())
+
+    def test_legacy_pin_is_conservative_until_explicit_reseal_records_its_endpoint(self):
+        pinned = self.recovery_snapshot("snapshot-0", "base-0", days=50)
+        self.recovery_snapshot("snapshot-1", "base-1", days=31,
+                               first_wal="000000010000000000000007")
+        self.recovery_snapshot("snapshot-2", "base-2", days=1,
+                               first_wal="000000010000000000000009")
+        with patch("builtins.print"):
+            record = backup.seal("classroom", pinned.name)
+        record.pop("lastWal")
+        record.pop("walRetention")
+        seal_path = self.root / "seals/classroom.json"
+        backup.write_json(seal_path, record)
+        gap = self.root / "wal/000000010000000000000005"
+        gap.touch()
+        self.assertIn("legacy-unbounded", backup.read_seal(seal_path)["walRetention"])
+        backup.prune()
+        self.assertTrue(gap.exists())
+        with patch("builtins.print"):
+            upgraded = backup.seal("classroom")
+        self.assertEqual(upgraded["lastWal"], "000000010000000000000002")
+        self.assertEqual(upgraded["walRetention"], "bounded")
+        backup.prune()
+        self.assertFalse(gap.exists())
+
+    def test_historical_snapshot_endpoint_uses_read_only_lsn_query(self):
+        pinned = self.recovery_snapshot("snapshot-0")
+        manifest = json.loads((pinned / "manifest.json").read_text())
+        manifest.pop("lastWal")
+        backup.write_json(pinned / "manifest.json", manifest)
+        with patch("builtins.print"), patch.object(backup, "sql", return_value="000000010000000000000003") as sql:
+            record = backup.seal("classroom", pinned.name)
+        sql.assert_called_once_with("SELECT pg_walfile_name('0/1000002'::pg_lsn)")
+        self.assertEqual(record["lastWal"], "000000010000000000000003")
+
+    def test_corrupt_or_missing_seal_dependency_stops_prune_before_any_deletion(self):
+        pinned = self.recovery_snapshot("snapshot-0", "base-0", days=50)
+        expired = self.recovery_snapshot("snapshot-1", "base-1", days=40)
+        with patch("builtins.print"):
+            backup.seal("classroom", pinned.name)
+        manifest = pinned / "manifest.json"
+        original = manifest.read_bytes()
+        manifest.write_bytes(original + b"\n")
+        with self.assertRaisesRegex(RuntimeError, "Sealed recovery metadata changed"):
+            backup.prune()
+        self.assertTrue(expired.exists())
+        manifest.write_bytes(original)
+        shutil.rmtree(self.root / "bases/base-0")
+        with self.assertRaisesRegex(RuntimeError, "completed PostgreSQL base"):
+            backup.prune()
+        self.assertTrue(expired.exists())
+
+    def test_drill_can_target_a_sealed_snapshot_instead_of_the_latest(self):
+        pinned = self.recovery_snapshot("snapshot-0")
+        with patch("builtins.print"):
+            backup.seal("classroom", pinned.name)
+        self.recovery_snapshot("snapshot-1", "base-1")
+        for arguments in ({"session": "classroom"}, {"snapshot_name": pinned.name}):
+            with self.subTest(arguments=arguments), \
+                    patch.object(backup, "verify_files", side_effect=RuntimeError("stop before restore")) as verify:
+                with self.assertRaisesRegex(RuntimeError, "stop before restore"):
+                    backup.drill(**arguments)
+                verify.assert_called_once_with(pinned)
+
+    def test_cli_passes_seal_and_drill_selectors_and_rejects_unrelated_flags(self):
+        with patch.object(backup.sys, "argv", ["local-backup.py", "pin", "--session", "classroom", "--snapshot", "completed"]), \
+                patch.object(backup, "seal") as seal:
+            self.assertEqual(backup.main(), 0)
+            seal.assert_called_once_with("classroom", "completed")
+        with patch.object(backup.sys, "argv", ["local-backup.py", "drill", "--session", "classroom"]), \
+                patch.object(backup, "drill") as drill:
+            drill.return_value = None
+            self.assertEqual(backup.main(), 0)
+            drill.assert_called_once_with(snapshot_name=None, session="classroom")
+        with patch.object(backup.sys, "argv", ["local-backup.py", "backup", "--session", "classroom"]), \
+                patch.object(backup.sys, "stderr"):
+            with self.assertRaises(SystemExit) as raised:
+                backup.main()
+            self.assertEqual(raised.exception.code, 2)
+
+    def test_cli_force_base_is_explicit_and_only_valid_for_backup(self):
+        for arguments, forced in ((["backup"], False), (["backup", "--force-base"], True)):
+            with self.subTest(arguments=arguments), \
+                    patch.object(backup.sys, "argv", ["local-backup.py", *arguments]), \
+                    patch.object(backup, "backup", return_value=None) as perform:
+                self.assertEqual(backup.main(), 0)
+                perform.assert_called_once_with(force_base=forced)
+        with patch.object(backup.sys, "argv", ["local-backup.py", "drill", "--force-base"]), \
+                patch.object(backup.sys, "stderr"):
+            with self.assertRaises(SystemExit) as raised:
+                backup.main()
+            self.assertEqual(raised.exception.code, 2)
+
     def test_wal_flush_timeout_does_not_acknowledge_a_recovery_point(self):
         with patch.object(backup, "sql", return_value="f"):
             with self.assertRaisesRegex(RuntimeError, "not durably flushed"):
@@ -141,6 +443,43 @@ class LocalBackupTest(unittest.TestCase):
         backup.write_json(target / "manifest.json", {"files": files, "assets": []})
         backup.verify_files(target)
         return target, files
+
+    def test_installed_user_units_dropins_timer_and_allowlisted_config_preserve_bytes_and_modes(self):
+        units = self.root / ".config/systemd/user"
+        expected = {
+            "installed-user-units/openpbl.service": (b"[Service]\nExecStart=/fixture/application\n", 0o644),
+            "installed-user-units/openpbl-local-backup.timer": (b"[Timer]\nOnUnitActiveSec=5min\n", 0o640),
+            "installed-user-units/openpbl.service.d/40-runtime-build.conf": (b"[Service]\nEnvironment=BUILD_DIR=fixture\n", 0o640),
+            "installed-user-units/openpbl.service.d/50-course-read.conf": (b"[Service]\nEnvironmentFile=%h/.config/openpbl/course-read.env\n", 0o600),
+            "installed-user-config/course-read.env": (b"COURSE_READ_DATABASE_URL=isolated-fixture\n", 0o600),
+        }
+        for relative, (contents, mode) in expected.items():
+            source = (units / relative.removeprefix("installed-user-units/")
+                      if relative.startswith("installed-user-units/") else self.root / ".config/openpbl/course-read.env")
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(contents)
+            source.chmod(mode)
+        excluded = ("systemd/user/other.service", "systemd/user/other.timer",
+                    "systemd/user/other.service.d/50-secret.conf", "systemd/user/openpbl.service.d/unrelated.env",
+                    "openpbl/other.env", "other-app/course-read.env")
+        for relative in excluded:
+            source = self.root / ".config" / relative
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(b"excluded private fixture")
+        snapshot, files = self.evidence_snapshot("installed-runtime-config")
+        recorded = {relative.removeprefix("configuration/") for relative in files if relative.startswith("configuration/installed-")}
+        self.assertEqual(recorded, set(expected))
+        for relative, (contents, mode) in expected.items():
+            restored = snapshot / "configuration" / relative
+            self.assertEqual(restored.read_bytes(), contents)
+            self.assertEqual(restored.stat().st_mode & 0o777, mode)
+            self.assertEqual(files["configuration/" + relative]["mode"], mode)
+
+    def test_missing_optional_user_config_and_units_keep_old_deployments_verifiable(self):
+        snapshot, files = self.evidence_snapshot("without-user-runtime-config")
+        self.assertFalse(any(relative.startswith("configuration/installed-") for relative in files))
+        self.assertFalse((snapshot / "configuration/installed-user-config").exists())
+        backup.verify_files(snapshot)
 
     def test_optional_evidence_absent_keeps_older_deployment_backup_valid(self):
         _, files = self.evidence_snapshot("without-evidence")

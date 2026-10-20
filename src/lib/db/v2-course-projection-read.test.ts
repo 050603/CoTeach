@@ -13,7 +13,7 @@ vi.mock("@/lib/project-practice/versions", () => ({ listProjectDocumentVersions:
 import { loadInstanceCourse } from "./v2-course-projection";
 
 describe("V2 classroom AI evidence readback", () => {
-  it("includes the saved practice transcript in the teacher course projection", async () => {
+  it("includes the practice transcript and compact/legacy outcome views in the teacher projection", async () => {
     const event: AiInteractionEvent = {
       id: "event-1", courseId: "instance", studentId: "student", stageKey: "make",
       conversationId: "conversation", source: "sidebar", eventType: "request",
@@ -30,15 +30,33 @@ describe("V2 classroom AI evidence readback", () => {
       participations: [],
     };
     const empty = { findMany: vi.fn(async () => []), count: vi.fn(async () => 0) };
+    const reflectionView = { id: "new-reflection", courseId: "instance", studentId: "student", studentName: "学生",
+      improvementPlan: "补充验证", createdAt: now.toISOString(), updatedAt: now.toISOString() };
+    const oldReflection = { ...reflectionView, id: "old-reflection", content: "旧反思正文" };
+    const newFeedback = { id: "new-feedback", content: "新格式教师反馈" };
+    const oldFeedback = { id: "old-feedback", content: "旧格式教师反馈" };
+    const outcomes = {
+      reflection: { findMany: vi.fn(async () => [
+        { id: reflectionView.id, participationId: "participation", content: "新反思正文", metadata: { collection: "reflections", view: reflectionView }, createdAt: now, updatedAt: now },
+        { id: oldReflection.id, participationId: "participation", content: oldReflection.content, metadata: { collection: "reflections", view: oldReflection }, createdAt: now, updatedAt: now },
+      ]) },
+      evaluation: { findMany: vi.fn(async () => [
+        { metadata: { schemaVersion: 2, collection: "feedback" }, result: newFeedback },
+        { metadata: { collection: "feedback", view: oldFeedback }, result: null },
+      ]) },
+    };
     const db = new Proxy({}, {
       get: (_, name) => typeof name === "symbol" || name === "then"
         ? undefined
-        : name === "classroomInstance" ? { findUnique: vi.fn(async () => instance) } : empty,
+        : name === "classroomInstance" ? { findUnique: vi.fn(async () => instance) }
+          : name === "reflection" || name === "evaluation" ? outcomes[name] : empty,
     }) as Prisma.TransactionClient;
 
     const course = await loadInstanceCourse("instance", db);
 
     expect(mocks.loadAiEvents).toHaveBeenCalledWith("instance", db, undefined);
     expect(course?.aiInteractionEvents).toEqual([event]);
+    expect(course?.reflections).toEqual([{ ...reflectionView, content: "新反思正文" }, oldReflection]);
+    expect(course?.feedback).toEqual([newFeedback, oldFeedback]);
   });
 });

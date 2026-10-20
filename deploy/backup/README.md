@@ -1,4 +1,74 @@
-# 本机完整备份与手动精简备份
+# 本机完整备份与课堂精简异地备份
+
+## 单次课堂保护与研究封存
+
+完整数据保存在本机，阿里云保存正式教学班的精简研究包。入口为 `classroom-research-backup.py`，
+使用现有 Docker 备份镜像和三份 Restic/S3 密钥，在 Bucket 的独立 `openpbl-classroom-research/` 前缀加密存储。
+旧手动精简仓库保持可读。系统凭据、服务商密钥、完整源码、教材向量和附件/媒体字节不进入云包。
+学生账号记录包含密码哈希，研究正文可能包含身份信息，因此包不是匿名数据；明文目录使用 `0700` 权限，
+不应上传到 Git 或共享报告。
+
+研究包按绑定的教学班 ID 纳入已有和随后创建的课堂，不依赖课程名称匹配，也不按当天时间裁掉前测或既有问卷。
+每次导出使用同一 `REPEATABLE READ READ ONLY` 事务，按表保存 JSONL：账号与选课、课程/题目与课堂版本、
+学习事件、AI 会话/完整消息/任务/操作事实、阶段提交、项目工作区、前后测分配/草稿/正式答案、反思评价、
+讨论干预、小组协作和成果版本。文件仅包含引用、大小与摘要，恢复文件字节仍需本地完整恢复点。
+`manifest.json` 保存格式版本、快照时间、数量和 SHA-256；研究键、场次、阶段和操作标识保留在原记录中。
+原始事件与消息分别存放，不能把两者的行数相加当作交互轮数。新包的 `diagnostics` 统计研究键和消息引用异常，
+重复措辞只标记为疑似重复，不删除原记录，也不自动计零分。
+
+首次启用新仓库时显式初始化；仅在 Restic 明确返回“仓库不存在”时初始化，认证或网络失败直接报错。
+普通备份和定时任务从不隐式初始化。
+
+```bash
+python3 deploy/backup/classroom-research-backup.py init-repository
+python3 deploy/backup/local-backup.py backup --force-base
+python3 deploy/backup/classroom-research-backup.py arm \
+  --session 2026-10-20-formal --offering <正式教学班UUID> \
+  --start 2026-10-20T13:30:00+08:00 --end 2026-10-20T17:00:00+08:00 \
+  --install-timer
+python3 deploy/backup/classroom-research-backup.py backup --session 2026-10-20-formal
+python3 deploy/backup/classroom-research-backup.py status --session 2026-10-20-formal
+```
+
+`arm --install-timer` 安装当前用户服务和场次专用有限日期定时器：从课前 15 分钟至课后 1 小时，
+每 5 分钟检查一次；云端间隔 15 分钟备份，内容未变且此前回读成功时不新增快照。
+上述场次仅覆盖北京时间 2026-10-20 13:15–18:00，次日不再触发。
+更改教学班或时间应使用新的 session，避免复用标签改变证据范围。
+既有本地每 5 分钟恢复点及持续 WAL 保持运行；没有新增每日轮转策略。
+课前显式执行 `backup --force-base` 会先创建并校验新基础备份，即使上一份尚未满 24 小时；
+可避免基础备份恰好在课堂高并发时过期。校验失败不会更新成功恢复点。
+
+课后 15 分钟起，连续两次间隔至少 5 分钟观察到相同研究内容，且服务端 AI 任务及本班待补写/隔离审计队列均收敛后，
+先完成云端上传与实际下载验证，再建立新的本地完整恢复点，复核无迟到数据后封存。
+本地备份锁忙时延后重试，不能把已有旧恢复点充当最终封存。
+课堂不存在、待处理项未收敛、校验失败或上传失败时保留原数据与待传包并记录原因；
+到截止时间仍未完成时状态为 `incomplete`，不会声明封存成功；仍尝试上传截止时的最新研究包，
+并将最新完整本地恢复点标记为临时长期封存，避免因未收齐数据而在 30 天后丢失恢复副本。
+临时封存由 `provisionalSealSession` 标识，`provisionalSnapshotIsFinal=false`；两端失败分别记录错误，
+一端失败不会阻止另一端保留。可用原 `tick` 命令重试截止保护，正常最终封存与临时副本保持区别。
+浏览器中未发送到服务器的内容无法由服务器备份观察或保存。
+
+```bash
+systemctl --user status openpbl-classroom-backup@2026-10-20-formal.timer
+journalctl --user -u openpbl-classroom-backup@2026-10-20-formal.service
+python3 deploy/backup/classroom-research-backup.py tick --session 2026-10-20-formal
+python3 deploy/backup/classroom-research-backup.py export --session 2026-10-20-formal
+python3 deploy/backup/classroom-research-backup.py verify --directory <研究包目录>
+```
+
+上传失败不会更新成功回执。成功必须包含实际下载、核对完整文件集合、逐文件摘要、JSONL 解析与数量验证。
+回执位于 `.openpbl-data/classroom-backup/status/<session>-cloud.json`，场次状态为 `<session>-session.json`。
+待传包保存在 `packages/`；未变化的表文件使用硬链接复用，最终包不自动过期，没有执行云端 `forget/prune` 的日历清理。
+研究包支持重新读取研究记录，不提供完整数据库外键恢复、附件字节或整站重建保证。
+
+本地最终快照通过 `local-backup.py seal --session <标签> [--snapshot <已完成快照>]` 固定，
+清单位于本地备份根目录 `seals/`，默认不自动过期。同标签重试幂等，不能改绑其他快照。
+可用 `local-backup.py drill --session <标签>` 在隔离容器中恢复指定封存。
+普通 30 天清理保留封存快照、基础备份和所需的有限 WAL 区间，避免旧封存导致未来 WAL 无限累积；
+历史无结束 WAL 的封存保守保留，显式对原标签再次 `seal` 可补齐结束段。
+损坏的封存清单会阻止清理，不能静默丢弃依赖。
+
+本地验证、云端验证和课堂最终封存是三个独立状态；课前演练不能证明尚未发生的下午课堂已封存。
 
 ## 本机课堂恢复点
 
@@ -8,6 +78,7 @@
 - `openpbl-local-wal.service` 持续同步接收 WAL；专用复制槽保留 WAL，上限 4 GiB，接收器长期离线时避免无限占用生产磁盘。超限丢失 WAL 后必须重新建立基础备份，状态检查不会继续报告健康。
 - 每 5 分钟生成完整逻辑数据库快照（包括账号、所有学习过程、AI 对话、原始答案与实践版本），在同一 MVCC 快照记录每张表的行数和内容摘要。目录格式按表压缩，未变化的表数据复用前一快照的硬链接，避免重复保存大型教材与向量表。
 - 同时保存全部 uploads、classrooms、whiteboards、AI 审计待补写队列和运行所需配置/密钥，使用硬链接复用未变化的文件；SQLite 使用在线备份 API。待补写队列在数据库快照之前复制，确保消费中的事件至少存在于队列副本或后续数据库快照。为所有文件生成 SHA-256，并按数据库的 `FileAsset` 引用检查上传内容，任何缺失或摘要不符均不得确认成功。
+- 本机配置还保存当前用户实际安装的 `openpbl*.service`、`openpbl*.timer` 和 `openpbl*.service.d/*.conf`，还原时将 `configuration/installed-user-units/` 下的相对路径映射回 `~/.config/systemd/user/`。精确白名单 `~/.config/openpbl/course-read.env` 保存为 `configuration/installed-user-config/course-read.env`，恢复到原路径并保留原权限；其他用户应用配置不扫描。这些配置只进入私有本地备份，不进入云端研究包；旧部署没有上述可选文件时仍可备份和验证。
 - 若 `.openpbl-data/capacity-evidence/` 存在，额外保存容量验收原始证据至 `files/capacity-evidence/`，包含逐运行报告与附件，沿用增量硬链接、完整文件 SHA-256、隔离恢复逐文件校验及 30 天保留策略；没有该目录的旧部署与旧恢复点仍可验证业务数据。uploads/classrooms/whiteboards 仍为必需目录。验收目录和内部符号链接会拒绝备份，避免读取目录外数据。此副本只保留当时原始字节，不重建已丢失报告，也不把进行中或失败的验收结论改为通过。
 - `source/` 独立保存当前工作树的应用/工作区包源码、静态资源、脚本、依赖锁文件与补丁、Prisma schema/全部迁移、Next/TypeScript 构建配置及部署工具，包含已跟踪文件的未提交修改和未忽略的新文件。`source-manifest.json` 记录各文件 SHA-256、字节数和权限，以及整树摘要、Git HEAD 和 dirty 标记；外层 manifest 另外记录源码清单的 SHA-256。Git HEAD 只是基准提交，**不代表备份源码等于该提交或当前运行的 immutable release**。发现复制期间源码变化或必要构建输入缺失时，不确认该恢复点。
 - 源码只从明确的源码目录/根配置白名单选择；排除 `.git`、Git/SSH/registry 凭据、`node_modules`、运行数据库文件、测试报告/大产物、生成的 `dist`/`workers`/Next 构建与 runtime 目录，并拒绝源码符号链接。密钥仍只走原有私有 `configuration/` 范围。DOCX worker 的 engine/pool/入口、`build-document-converter-worker.mjs`、锁定依赖与 DOCX 补丁必须齐全；生成 bundle 可以重建，不重复备份依赖目录。所有内容继续在权限 `0700` 的本机备份根目录内，未修改 30 天策略。
@@ -54,7 +125,8 @@ SQLite 在线备份必须在计算文件清单前显式关闭源、目的连接�
 
 ## 手动精简备份
 
-当前异地备份只在管理员显式执行时保存下述精简范围；本机完整备份和持续 WAL 使用独立的本地流程。
+旧版精简入口仍可由管理员显式执行，保存下述账号与首课问卷范围。
+正式课堂核心研究数据的自动异地备份使用上文的单次课堂入口；本机完整备份和持续 WAL 使用独立的本地流程。
 
 管理员需要备份时，显式运行一次：
 

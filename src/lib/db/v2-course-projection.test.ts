@@ -20,6 +20,22 @@ beforeEach(() => {
   db = delegates as unknown as Prisma.TransactionClient;
 });
 describe("V2 classroom projection writes", () => {
+  it("stores reflection text once and evaluation views in their canonical result", async () => {
+    const before = fixture();
+    const reflection = { id: "reflection", courseId: "instance", studentId: "a", studentName: "Alex", content: "完整反思正文",
+      improvementPlan: "下次验证来源", createdAt: "2026-10-20T01:00:00Z", updatedAt: "2026-10-20T01:00:00Z" };
+    const feedback = { id: "feedback", courseId: "instance", targetType: "student" as const, targetId: "a", stageKey: "make",
+      kind: "comment" as const, content: "完整教师反馈", createdAt: "2026-10-20T01:00:00Z" };
+    await persistInstanceCourse(db, before, { ...before, reflections: [reflection], feedback: [feedback] }, teacher);
+    const savedReflection = delegates.reflection.upsert.mock.calls[0][0].create;
+    expect(savedReflection.content).toBe(reflection.content);
+    expect(savedReflection.metadata.view).not.toHaveProperty("content");
+    expect(savedReflection.metadata.view).toMatchObject({ improvementPlan: reflection.improvementPlan, studentId: "a" });
+    const savedFeedback = delegates.evaluation.upsert.mock.calls[0][0].create;
+    expect(savedFeedback.result).toEqual(feedback);
+    expect(savedFeedback.metadata).toMatchObject({ schemaVersion: 2, instanceId: "instance", collection: "feedback" });
+    expect(savedFeedback.metadata).not.toHaveProperty("view");
+  });
   it("persists a teacher projection activity with an idempotent classroom record", async () => {
     const before = normalizeCourse(fixture());
     const record = { id: "projection-activity", actor: "教师", action: "投屏知识讲授历史页面", detail: "能量守恒", createdAt: "2026-10-19T08:46:03Z" };

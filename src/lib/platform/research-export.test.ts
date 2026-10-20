@@ -2,9 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthClaims } from "@/lib/auth/session";
 import { exportOfferingResearch } from "./research-export";
 
-const mocks = vi.hoisted(() => ({ teacher: vi.fn(), link: vi.fn(), events: vi.fn(), submissions: vi.fn(), experiments: vi.fn(), outcomes: vi.fn(), ai: vi.fn() }));
+const mocks = vi.hoisted(() => ({ teacher: vi.fn(), link: vi.fn(), events: vi.fn(), submissions: vi.fn(), experiments: vi.fn(), outcomes: vi.fn(), ai: vi.fn(), messages: vi.fn(), referencedMessages: vi.fn() }));
 vi.mock("./access", () => ({ requireTeacherUser: mocks.teacher }));
 vi.mock("@/lib/db/client", () => ({ prisma: {
+  $queryRaw: mocks.messages,
+  aiMessage: { findMany: mocks.referencedMessages },
   aiInteractionEvent: { findMany: mocks.ai }, domainEvent: { findMany: mocks.outcomes }, courseTeacher: { findFirst: mocks.link }, learningEvent: { findMany: mocks.events }, activitySubmission: { findMany: mocks.submissions }, experimentAssessmentSubmission: { findMany: mocks.experiments },
 } }));
 const claims = { sub: "teacher", role: "teacher" } as AuthClaims;
@@ -23,6 +25,106 @@ beforeEach(() => {
   mocks.events.mockResolvedValue([event]);
   mocks.submissions.mockResolvedValue([{ id: ids[0], researchKey: "research-key", activityId: "activity", activityVersion: 2, submittedAt: at,
     enrollmentId: "real-enrollment", activitySnapshot: { title: "Private question" }, payload: { answer: "Private answer" } }]);
+});
+
+describe("complete AI message history research export", () => {
+  const message = {
+    id: ids[0], researchKey: "research-key", conversationId: "private-conversation", role: "assistant", createdAt: at,
+    classroomInstanceId: "classroom", activityId: "activity", chapterId: "chapter", stageKey: "ai-learning", feature: "lecture-chat",
+    content: "Private answer", metadata: { visibility: "teacher-only", authorId: "private-user" },
+    conversationMetadata: { courseId: "private-course", sceneId: "page" },
+  };
+
+  it("exports every message kind with a stable pseudonymous thread, without private text or raw owner/thread IDs", async () => {
+    mocks.messages.mockResolvedValue([message, { ...message, id: ids[1], role: "user" }]);
+    const result = await exportOfferingResearch(claims, "course", { type: "ai_messages" });
+    expect(result.rows).toMatchObject([
+      { id: ids[0], researchKey: "research-key", quality: "complete", association: "classroom", role: "assistant", stageKey: "ai-learning", feature: "lecture-chat" },
+      { id: ids[1], role: "user" },
+    ]);
+    const [first, second] = result.rows as Array<{ researchConversationKey: string }>;
+    expect(first.researchConversationKey).toMatch(/^[a-f0-9]{64}$/);
+    expect(second.researchConversationKey).toBe(first.researchConversationKey);
+    for (const row of result.rows) for (const field of ["userId", "conversationId", "participationId", "content", "metadata", "conversationMetadata"]) expect(row).not.toHaveProperty(field);
+    expect(JSON.stringify(result)).not.toContain("private-");
+    const sql = mocks.messages.mock.calls[0][0].sql as string;
+    expect(sql).not.toContain("m.content");
+    expect(sql).not.toContain("m.metadata");
+    expect(sql).not.toContain("hiddenFromStudentAt");
+    expect(sql).not.toContain("visibility");
+    const again = await exportOfferingResearch(claims, "course", { type: "ai_messages" });
+    expect(again.rows[0]).toHaveProperty("researchConversationKey", first.researchConversationKey);
+  });
+
+  it("only includes full message and conversation metadata when content is explicitly requested", async () => {
+    mocks.messages.mockResolvedValue([message]);
+    const result = await exportOfferingResearch(claims, "course", { type: "ai_messages", includeContent: "true" });
+    expect(result.rows[0]).toMatchObject({ content: message.content, metadata: message.metadata, conversationMetadata: message.conversationMetadata });
+    expect(result.rows[0]).not.toHaveProperty("conversationId");
+    expect(mocks.messages.mock.calls[0][0].sql).toContain('m.content, m.metadata, c.metadata AS "conversationMetadata"');
+  });
+
+  it.each([
+    ["ai-collaboration:make", "make", "document"],
+    ["ai-collaboration-comments:proposal", "proposal", "document"],
+    ["ai-collaboration:external-artifact:proposal", "proposal", "external-artifact"],
+    ["ai-collaboration-comments:external-artifact:make", "make", "external-artifact"],
+    ["make", "make", null], ["ai-learning", "ai-learning", null],
+    ["unknown-prefix:make", null, null], ["ai-code-collaboration:make:python", null, null],
+    ["ai-collaboration:unknown-workspace:make", null, null], ["ai-collaboration:unknown-stage", null, null],
+    ["ai-collaboration:make:extra", null, null], [null, null, null],
+  ])("separates the saved thread key %s from its teaching stage and workspace", async (sourceStageKey, stageKey, workspaceKind) => {
+    mocks.messages.mockResolvedValue([{ ...message, stageKey: sourceStageKey }]);
+    const result = await exportOfferingResearch(claims, "course", { type: "ai_messages" });
+    expect(result.rows[0]).toMatchObject({ sourceStageKey, stageKey, workspaceKind });
+    expect(result.rows[0]).not.toHaveProperty("metadata");
+    expect(result.rows[0]).not.toHaveProperty("conversationMetadata");
+  });
+
+  it("checks both course paths and the owner inside the query before applying a page limit", async () => {
+    mocks.messages.mockResolvedValue([]);
+    await exportOfferingResearch(claims, "course", { type: "ai_messages", take: "3" });
+    const query = mocks.messages.mock.calls[0][0];
+    expect(query.sql).toContain('e."userId" = c."userId" AND e."offeringId" = ?');
+    expect(query.sql).toContain('p."enrollmentId" = e.id');
+    expect(query.sql).toContain('c."offeringId" = ? OR (c."offeringId" IS NULL AND p.id IS NOT NULL)');
+    expect(query.sql).toContain('c."participationId" IS NULL OR ch."offeringId" = ?');
+    expect(query.sql).toContain('m."userId" IS NULL OR m."userId" = c."userId"');
+    expect(query.sql).toContain('LEFT JOIN "ClassroomInstance" i ON i.id = p."instanceId"');
+    expect(query.sql).toContain('LEFT JOIN "Activity" a ON a.id = i."activityId"');
+    expect(query.sql).toContain('LEFT JOIN "Chapter" ch ON ch.id = a."chapterId"');
+    expect(query.sql).not.toContain('e.status');
+    expect(query.values).toEqual(["course", "course", "course", expect.any(Date), expect.any(Date), 4]);
+  });
+
+  it("labels offering-only history without manufacturing a classroom or phase", async () => {
+    mocks.messages.mockResolvedValue([{ ...message, classroomInstanceId: null, activityId: null, chapterId: null, stageKey: null, feature: null }]);
+    const result = await exportOfferingResearch(claims, "course", { type: "ai_messages" });
+    expect(result.rows[0]).toMatchObject({ researchKey: "research-key", association: "offering_only", classroomInstanceId: null, activityId: null, chapterId: null, stageKey: null });
+  });
+
+  it("pages all historical messages at identical timestamps and binds every cursor scope", async () => {
+    mocks.messages.mockResolvedValue([{ ...message, id: "legacy-message-1" }, { ...message, id: "legacy-message-2" }]);
+    const first = await exportOfferingResearch(claims, "course", { type: "ai_messages", take: "1", includeContent: "true" });
+    mocks.messages.mockResolvedValue([{ ...message, id: "legacy-message-2" }]);
+    const second = await exportOfferingResearch(claims, "course", { type: "ai_messages", cursor: first.nextCursor!, includeContent: "true" });
+    expect(second.rows.map(row => row.id)).toEqual(["legacy-message-2"]);
+    expect(second.window).toEqual(first.window);
+    expect(second.nextCursor).toBeNull();
+    const query = mocks.messages.mock.lastCall?.[0];
+    expect(query.sql).toContain('m."createdAt" > ?');
+    expect(query.sql).toContain('m."createdAt" = ? AND m.id > ?');
+    expect(query.values).toContain("legacy-message-1");
+    const changedQueries: Array<Record<string, string>> = [{ type: "ai" }, { includeContent: "false" }, { until: "2026-09-03T00:00:00Z" }];
+    for (const changed of changedQueries) {
+      await expect(exportOfferingResearch(claims, "course", { type: "ai_messages", includeContent: "true", cursor: first.nextCursor!, ...changed })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    }
+    await expect(exportOfferingResearch(claims, "other-course", { type: "ai_messages", includeContent: "true", cursor: first.nextCursor! })).rejects.toMatchObject({ code: "INVALID_INPUT" });
+    mocks.link.mockResolvedValue(null);
+    mocks.messages.mockClear();
+    await expect(exportOfferingResearch(claims, "course", { type: "ai_messages", cursor: first.nextCursor!, includeContent: "true" })).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(mocks.messages).not.toHaveBeenCalled();
+  });
 });
 
 describe("offering research export", () => {
@@ -141,6 +243,39 @@ describe("classroom outcomes export", () => {
 describe("AI and complete domain research export", () => {
   const aiRow = { id: ids[0], researchKey: "research", participation: { instanceId: "classroom" }, eventType: "response", actor: "assistant", createdAt: at, userId: "private-user", participationId: "private-participation", conversationId: "private-conversation", requestId: "private-client-key", content: "Private answer", payload: { detail: "Private prompt" } };
   const domainRow = { id: ids[0], researchKey: "research", classroomInstanceId: "classroom", eventType: "UPSERT_SUBMISSION", createdAt: at, actorId: "private-user", participationId: "private-participation", payload: { action: { text: "Private submission" } } };
+
+  it("resolves a new message reference within the authorized course and conversation without changing old inline content", async () => {
+    const reference = { schemaVersion: 2, detail: { contentRef: "AiMessage", messageId: "message" } };
+    mocks.ai.mockResolvedValue([{ ...aiRow, content: null, payload: reference }, { ...aiRow, id: ids[1], payload: reference }]);
+    mocks.referencedMessages.mockResolvedValue([{ id: "message", conversationId: "private-conversation", userId: null, content: "Retained answer", conversation: { userId: "private-user", participationId: "private-participation", participation: { enrollment: { userId: "private-user" } } } }]);
+    const result = await exportOfferingResearch(claims, "course", { type: "ai", includeContent: "true" });
+    expect(result.rows).toMatchObject([{ content: "Retained answer", payload: reference }, { content: "Private answer" }]);
+    expect(mocks.referencedMessages).toHaveBeenCalledWith(expect.objectContaining({ where: {
+      OR: [{ id: "message", conversationId: "private-conversation", conversation: { userId: "private-user", participationId: "private-participation" } }],
+      conversation: { offeringId: "course", participation: { enrollment: { offeringId: "course" }, instance: { activity: { chapter: { offeringId: "course" } } } } },
+    } }));
+    expect(result.rows[0]).not.toHaveProperty("userId");
+    expect(result.rows[0]).not.toHaveProperty("conversationId");
+  });
+
+  it.each(["missing", "other-conversation", "other-owner", "other-enrollment", "other-message-author", "other-participation"])("keeps an unresolved message reference empty for %s", async mismatch => {
+    const payload = { schemaVersion: 2, detail: { contentRef: "AiMessage", messageId: "message" } };
+    mocks.ai.mockResolvedValue([{ ...aiRow, content: null, payload }]);
+    mocks.referencedMessages.mockResolvedValue(mismatch === "missing" ? [] : [{
+      id: "message", conversationId: mismatch === "other-conversation" ? "foreign" : "private-conversation",
+      userId: mismatch === "other-message-author" ? "foreign" : null, content: "Do not disclose",
+      conversation: { userId: mismatch === "other-owner" ? "foreign" : "private-user", participationId: mismatch === "other-participation" ? "foreign" : "private-participation", participation: { enrollment: { userId: mismatch === "other-enrollment" ? "foreign" : "private-user" } } },
+    }]);
+    const result = await exportOfferingResearch(claims, "course", { type: "ai", includeContent: "true" });
+    expect(result.rows[0]).toMatchObject({ content: null, payload, contentResolution: "message_reference_unresolved" });
+    expect(JSON.stringify(result)).not.toContain("Do not disclose");
+  });
+
+  it("does not fetch referenced text under the default content policy", async () => {
+    mocks.ai.mockResolvedValue([{ ...aiRow, content: null, payload: { schemaVersion: 2, detail: { contentRef: "AiMessage", messageId: "message" } } }]);
+    await exportOfferingResearch(claims, "course", { type: "ai" });
+    expect(mocks.referencedMessages).not.toHaveBeenCalled();
+  });
 
   it("exports AI facts with a pseudonym and category fields, without identity or text by default", async () => {
     mocks.ai.mockResolvedValue([aiRow]);

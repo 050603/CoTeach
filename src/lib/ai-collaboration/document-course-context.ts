@@ -13,9 +13,9 @@ const object = (value: unknown): Record<string, unknown> =>
 
 /** Preserve the full projection's last-value/first-position Map semantics.
  * Target/stage filtering and trailing windows belong to the prompt builders. */
-function collection<T extends { id: string }>(rows: Array<{ metadata: unknown }>, name: string): T[] {
+function collection<T extends { id: string }>(rows: Array<{ metadata: unknown; result?: unknown }>, name: string): T[] {
   return Array.from(new Map(rows.filter(row => object(row.metadata).collection === name).map(row => {
-    const value = object(row.metadata).view as T;
+    const value = (object(row.metadata).view ?? row.result) as T;
     return [value.id, value];
   })).values());
 }
@@ -50,7 +50,7 @@ export async function loadDocumentCourseContext(
       members: { where: { leftAt: null }, include: { user: { select: { displayName: true } } } },
       board: { select: { snapshot: true } },
     } })),
-    common("feedback", { participationIds }, () => db.evaluation.findMany({ where: { participationId: { in: participationIds } }, select: { metadata: true } })),
+    common("feedback", { participationIds }, () => db.evaluation.findMany({ where: { participationId: { in: participationIds } }, select: { metadata: true, result: true } })),
     common("directives", { offeringId, participationIds }, () => db.teacherAgentDirective.findMany({ where: { offeringId, OR: [
       { participationId: { in: participationIds } }, { payload: { path: ["instanceId"], equals: courseId } },
     ] }, select: { payload: true } })),

@@ -96,7 +96,7 @@ def initialize_dirs():
     os.umask(0o077)
     ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)
     ROOT.chmod(0o700)
-    for name in ("bases", "wal", "snapshots", "status", "drills"):
+    for name in ("bases", "wal", "snapshots", "status", "drills", "seals"):
         (ROOT / name).mkdir(exist_ok=True, mode=0o700)
 
 
@@ -162,9 +162,121 @@ def snapshots():
                   if path.is_dir() and (path / "manifest.json").is_file())
 
 
-def take_base():
+def safe_identifier(value, kind):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value):
+        raise RuntimeError(f"Invalid {kind} identifier")
+    return value
+
+
+def completed_snapshot(name):
+    safe_identifier(name, "snapshot")
+    path = ROOT / "snapshots" / name
+    if (path.is_symlink() or not path.is_dir() or (path / "manifest.json").is_symlink()
+            or not (path / "manifest.json").is_file()):
+        raise RuntimeError("Snapshot is not a completed local recovery point")
+    try:
+        manifest = json.loads((path / "manifest.json").read_text())
+        base_name = safe_identifier(manifest["base"], "base")
+        if (not isinstance(manifest["startedEpoch"], (int, float))
+                or not isinstance(manifest["completedEpoch"], (int, float))
+                or manifest["completedEpoch"] < manifest["startedEpoch"]
+                or not re.fullmatch(r"openpbl_local_[A-Za-z0-9_.-]+", manifest["restorePoint"])
+                or not re.fullmatch(r"[0-9A-F]+/[0-9A-F]+", manifest["lsn"])
+                or not isinstance(manifest["files"], dict) or not isinstance(manifest["assets"], list)
+                or not isinstance(manifest["tables"], dict)):
+            raise RuntimeError("Snapshot has invalid recovery metadata")
+        base = ROOT / "bases" / base_name
+        if (base.is_symlink() or (base / "data").is_symlink() or not (base / "data").is_dir()
+                or (base / "complete.json").is_symlink() or not (base / "complete.json").is_file()):
+            raise RuntimeError("Snapshot requires a completed PostgreSQL base")
+        base_metadata = json.loads((base / "complete.json").read_text())
+        if (not re.fullmatch(r"[0-9A-F]{24}", base_metadata["firstWal"])
+                or not isinstance(base_metadata["image"], str) or not base_metadata["image"]):
+            raise RuntimeError("Snapshot base has invalid WAL metadata")
+        logical_file = "database/toc.dat" if (path / "database").is_dir() else "database.dump"
+        if logical_file not in manifest["files"] or not (path / logical_file).is_file():
+            raise RuntimeError("Snapshot is missing its logical database backup")
+    except (KeyError, ValueError, TypeError) as error:
+        raise RuntimeError("Snapshot has incomplete recovery metadata") from error
+    return path, manifest, base_metadata
+
+
+def read_seal(path):
+    if path.is_symlink():
+        raise RuntimeError("Classroom seal must be a regular local file")
+    try:
+        record = json.loads(path.read_text())
+        safe_identifier(record["session"], "session")
+        if path.name != record["session"] + ".json" or record["formatVersion"] != 1:
+            raise RuntimeError("Invalid classroom seal metadata")
+        snapshot, manifest, base = completed_snapshot(record["snapshot"])
+        if (sha256(snapshot / "manifest.json") != record["manifestSha256"]
+                or manifest["base"] != record["base"] or base["firstWal"] != record["firstWal"]):
+            raise RuntimeError("Sealed recovery metadata changed; refusing retention cleanup")
+        if "lastWal" in record and (not re.fullmatch(r"[0-9A-F]{24}", record["lastWal"])
+                                     or record["lastWal"] < record["firstWal"]):
+            raise RuntimeError("Invalid classroom seal WAL range")
+        if manifest.get("lastWal") and record.get("lastWal", manifest["lastWal"]) != manifest["lastWal"]:
+            raise RuntimeError("Sealed WAL endpoint does not match its snapshot")
+        if "lastWal" not in record:
+            record["walRetention"] = "legacy-unbounded; run seal again to record the WAL endpoint"
+        return record
+    except (KeyError, ValueError, TypeError) as error:
+        raise RuntimeError("Invalid classroom seal metadata") from error
+
+
+def select_snapshot(snapshot_name=None, session=None):
+    # The caller holds the backup lock while resolving and using this name.
+    if session is not None:
+        safe_identifier(session, "session")
+        path = ROOT / "seals" / (session + ".json")
+        if not path.is_file():
+            raise RuntimeError("No local classroom seal exists for this session")
+        sealed_name = read_seal(path)["snapshot"]
+        if snapshot_name is not None and snapshot_name != sealed_name:
+            raise RuntimeError("Snapshot does not match the classroom seal")
+        snapshot_name = sealed_name
+    if snapshot_name is None:
+        available = snapshots()
+        if not available:
+            raise RuntimeError("No completed local snapshot is available")
+        snapshot_name = available[-1].name
+    return completed_snapshot(snapshot_name)[0]
+
+
+def seal(session, snapshot_name=None):
+    safe_identifier(session, "session")
+    with lock():
+        destination = ROOT / "seals" / (session + ".json")
+        if destination.exists() or destination.is_symlink():
+            record = read_seal(destination)
+            if snapshot_name is not None and snapshot_name != record["snapshot"]:
+                raise RuntimeError("A classroom seal cannot be rebound to another snapshot")
+            manifest = verify_files(ROOT / "snapshots" / record["snapshot"])
+        else:
+            snapshot = select_snapshot(snapshot_name)
+            manifest = verify_files(snapshot)
+            _, _, base = completed_snapshot(snapshot.name)
+            record = {"formatVersion": 1, "session": session, "snapshot": snapshot.name,
+                      "base": manifest["base"], "firstWal": base["firstWal"],
+                      "manifestSha256": sha256(snapshot / "manifest.json"),
+                      "snapshotCompletedEpoch": manifest["completedEpoch"], "sealedEpoch": time.time(),
+                      "retention": "indefinite"}
+        if "lastWal" not in record:
+            # New snapshots save the segment at creation. Older snapshots can
+            # still be sealed using a read-only PostgreSQL LSN-to-file query.
+            last_wal = manifest.get("lastWal") or sql(f"SELECT pg_walfile_name('{manifest['lsn']}'::pg_lsn)")
+            if not re.fullmatch(r"[0-9A-F]{24}", last_wal) or last_wal < record["firstWal"]:
+                raise RuntimeError("Cannot determine the sealed snapshot WAL endpoint")
+            record.update(lastWal=last_wal, walRetention="bounded")
+            write_json(destination, record)
+        print(json.dumps(record), flush=True)
+        return record
+
+
+def take_base(force=False):
     available = bases()
-    if available:
+    if available and not force:
         completed = json.loads((available[-1] / "complete.json").read_text())
         if time.time() - completed["completedEpoch"] < 86400:
             if "recoverySettings" not in completed:
@@ -429,10 +541,19 @@ def snapshot_files(target, previous):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
     installed_units = Path.home() / ".config/systemd/user"
-    for source in installed_units.glob("openpbl*.service"):
-        destination = config / "installed-user-units" / source.name
-        destination.parent.mkdir(exist_ok=True)
-        shutil.copy2(source, destination)
+    for pattern in ("openpbl*.service", "openpbl*.timer", "openpbl*.service.d/*.conf"):
+        for source in sorted(installed_units.glob(pattern)):
+            if source.is_file():
+                destination = config / "installed-user-units" / source.relative_to(installed_units)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(source, destination)
+    # This read-role configuration is required by the installed production
+    # drop-in. Keep the exact local allowlist; never scan other home configs.
+    course_read_config = Path.home() / ".config/openpbl/course-read.env"
+    if course_read_config.is_file():
+        destination = config / "installed-user-config/course-read.env"
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(course_read_config, destination)
     checksums = {str(path.relative_to(target)): {"sha256": sha256(path), "size": path.stat().st_size,
                                                 "mode": stat.S_IMODE(path.stat().st_mode)}
                  for path in sorted(target.rglob("*")) if path.is_file()}
@@ -487,25 +608,58 @@ def ensure_wal_received(lsn, timeout=30):
 
 def prune():
     cutoff = time.time() - RETENTION_DAYS * 86400
+    # Validate every pin before deleting anything. A damaged pin or a missing
+    # dependency must stop cleanup rather than silently discard classroom data.
+    seals = [read_seal(path) for path in sorted((ROOT / "seals").glob("*.json"))]
+    pinned_snapshots = {record["snapshot"] for record in seals}
+    retained_snapshot_bases = set()
+    expired_snapshots = []
+    for path in snapshots():
+        manifest = json.loads((path / "manifest.json").read_text())
+        if manifest["startedEpoch"] < cutoff and path.name not in pinned_snapshots:
+            expired_snapshots.append(path)
+        elif manifest["startedEpoch"] >= cutoff and manifest.get("base"):
+            retained_snapshot_bases.add(manifest["base"])
     current_bases = bases()
     # Keep the base immediately before the 30-day boundary to replay any
-    # retained recovery point, plus every newer base.
+    # retained recovery point, every newer base and all sealed dependencies.
     older = [path for path in current_bases if json.loads((path / "complete.json").read_text())["completedEpoch"] < cutoff]
-    for path in older[:-1]:
-        shutil.rmtree(path)
-    for path in snapshots():
-        if json.loads((path / "manifest.json").read_text())["startedEpoch"] < cutoff:
+    normal_bases = {path.name for path in current_bases if path not in older}
+    normal_bases.update(retained_snapshot_bases)
+    if older:
+        normal_bases.add(older[-1].name)
+    retained_bases = normal_bases | {record["base"] for record in seals}
+    for path in current_bases:
+        if path.name not in retained_bases:
             shutil.rmtree(path)
+    for path in expired_snapshots:
+        shutil.rmtree(path)
     current_bases = bases()
-    if current_bases:
-        earliest = json.loads((current_bases[0] / "complete.json").read_text())["firstWal"]
-        for path in (ROOT / "wal").iterdir():
-            # Never remove partial or history files, or a different timeline.
-            if re.fullmatch(r"[0-9A-F]{24}", path.name) and path.name[:8] == earliest[:8] and path.name < earliest:
-                path.unlink()
+    earliest_by_timeline = {}
+    known_timelines = set()
+    for base in current_bases:
+        first = json.loads((base / "complete.json").read_text())["firstWal"]
+        timeline = first[:8]
+        known_timelines.add(timeline)
+        if base.name in normal_bases:
+            earliest_by_timeline[timeline] = min(first, earliest_by_timeline.get(timeline, first))
+    for path in (ROOT / "wal").iterdir():
+        # Never remove partial/history files or WAL for an unknown timeline.
+        if not re.fullmatch(r"[0-9A-F]{24}", path.name):
+            continue
+        timeline = path.name[:8]
+        earliest = earliest_by_timeline.get(timeline)
+        if earliest and path.name >= earliest:
+            continue
+        if any(record["firstWal"] <= path.name <= record.get("lastWal", "F" * 24) for record in seals):
+            continue
+        covered_timeline = any(record["firstWal"][:8] <= timeline <= record.get("lastWal", "F" * 24)[:8]
+                               for record in seals)
+        if timeline in known_timelines or covered_timeline:
+            path.unlink()
 
 
-def backup():
+def backup(force_base=False):
     with lock():
         # A failed/interrupted attempt never becomes a recovery point. Remove
         # only unfinished backup-owned directories, so repeated failures cannot
@@ -516,7 +670,7 @@ def backup():
                     shutil.rmtree(path)
         if shutil.disk_usage(ROOT).free < 10 * 1024**3:
             raise RuntimeError("Less than 10 GiB free; refusing a new snapshot")
-        base = take_base()
+        base = take_base(force=force_base)
         previous = snapshots()
         target = ROOT / "snapshots" / stamp()
         target.mkdir()
@@ -528,10 +682,11 @@ def backup():
         validate_assets(target, assets)
         restore_point = "openpbl_local_" + target.name
         lsn = sql(f"SELECT pg_create_restore_point('{restore_point}')")
+        last_wal = sql(f"SELECT pg_walfile_name('{lsn}'::pg_lsn)")
         sql("SELECT pg_switch_wal();")
         ensure_wal_received(lsn)
         manifest = {"startedEpoch": started, "completedEpoch": time.time(), "base": base.name,
-                    "restorePoint": restore_point, "lsn": lsn, "tables": records, "assets": assets,
+                    "restorePoint": restore_point, "lsn": lsn, "lastWal": last_wal, "tables": records, "assets": assets,
                     "files": files, "recoverySettings": recovery_settings(),
                     "gitSha": source["gitHead"], "source": source}
         write_json(target / "manifest.json", manifest)
@@ -605,10 +760,10 @@ def verify_files(snapshot):
     return manifest
 
 
-def drill(verify_recovered=None):
+def drill(verify_recovered=None, snapshot_name=None, session=None):
     with lock():
         started = time.time()
-        snapshot = snapshots()[-1]
+        snapshot = select_snapshot(snapshot_name, session)
         manifest = verify_files(snapshot)
         work = ROOT / "drills" / stamp()
         work.mkdir()
@@ -701,9 +856,25 @@ def drill(verify_recovered=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("setup", "wal", "backup", "status", "monitor", "drill"))
+    parser.add_argument("command", choices=("setup", "wal", "backup", "status", "monitor", "drill", "seal", "pin"))
+    parser.add_argument("--snapshot", help="completed local snapshot name for seal/pin or drill")
+    parser.add_argument("--session", help="classroom seal label (required for seal/pin, optional for drill)")
+    parser.add_argument("--force-base", action="store_true", help="create a verified fresh PostgreSQL base before backup")
     args = parser.parse_args()
+    if args.command in ("seal", "pin") and not args.session:
+        parser.error("seal/pin requires --session")
+    if (args.snapshot or args.session) and args.command not in ("seal", "pin", "drill"):
+        parser.error("--snapshot and --session apply only to seal/pin or drill")
+    if args.force_base and args.command != "backup":
+        parser.error("--force-base applies only to backup")
     initialize_dirs()
+    if args.command in ("seal", "pin"):
+        seal(args.session, args.snapshot)
+        return 0
+    if args.command == "drill":
+        return drill(snapshot_name=args.snapshot, session=args.session) or 0
+    if args.command == "backup":
+        return backup(force_base=args.force_base) or 0
     actions = {"setup": setup, "wal": receive_wal, "backup": backup, "status": status, "monitor": monitor, "drill": drill}
     return actions[args.command]() or 0
 
@@ -713,7 +884,7 @@ if __name__ == "__main__":
         sys.exit(main())
     except BlockingIOError:
         print("A local backup or restore drill already holds the backup lock; no duplicate job started.")
-        sys.exit(0 if len(sys.argv) > 1 and sys.argv[1] == "backup" else 1)
+        sys.exit(0 if len(sys.argv) > 1 and sys.argv[1] == "backup" and "--force-base" not in sys.argv else 1)
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         # Do not print database stderr, config contents, credentials or SQL data.
         print(f"Local backup failed: {type(error).__name__}: {error}", file=sys.stderr)

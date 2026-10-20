@@ -14,6 +14,11 @@ export type CompanionMessageScope = {
   metadata: unknown; instanceId: string; enrollmentUserId: string; enrollmentOfferingId: string;
   researchKey: string; chapterOfferingId: string;
 };
+export type CompanionMessageFact = {
+  eventType?: string;
+  source?: string;
+  detail?: Record<string, unknown>;
+};
 
 function assertScope(scope: CompanionMessageScope | undefined, input: Identity): asserts scope is CompanionMessageScope {
   if (!scope || scope.conversationId !== input.conversationId
@@ -48,7 +53,9 @@ export async function readCompanionMessageScope(db: Pick<Prisma.TransactionClien
  * message IDs are checked before any write. Uniqueness errors intentionally
  * roll back the caller's receipt transaction; no conflicting evidence is skipped. */
 export async function appendScopedCompanionMessages(db: Prisma.TransactionClient,
-  input: Identity & { scope: CompanionMessageScope; messages: CompanionMessage[] }) {
+  input: Identity & { scope: CompanionMessageScope; messages: CompanionMessage[];
+    requestId?: string; taskId?: string; researchStageKey?: string; workspaceKind?: string;
+    messageFacts?: Record<string, CompanionMessageFact> }) {
   assertScope(input.scope, input);
   if (!input.messages.length) return;
   const previous = await db.aiMessage.findMany({ where: { id: { in: [...new Set(input.messages.map(message => message.id))] } },
@@ -64,7 +71,8 @@ export async function appendScopedCompanionMessages(db: Prisma.TransactionClient
     for (const key of ["id", "role", "content", "createdAt"]) delete extension[key];
     const prior = pending.get(id);
     pending.set(id, { message: prior?.message ?? message,
-      metadata: json({ ...object(prior?.metadata ?? existing.get(id)?.metadata), ...extension, legacyRole: role }) });
+      metadata: json({ ...object(prior?.metadata ?? existing.get(id)?.metadata), ...extension, legacyRole: role,
+        ...(input.requestId && !existing.has(id) ? { requestId: input.requestId, taskId: input.taskId } : {}) }) });
   }
   const fresh = [...pending.values()].filter(entry => !existing.has(entry.message.id));
   if (fresh.length) {
@@ -78,11 +86,18 @@ export async function appendScopedCompanionMessages(db: Prisma.TransactionClient
       idempotencyKey: `companion-message:${message.id}`, userId: input.studentId,
       offeringId: input.scope.offeringId, participationId: input.participationId,
       conversationId: input.conversationId, researchKey: input.scope.researchKey,
-      eventType: message.role === "student" ? "request" : message.role === "agent" ? "response" : "comment",
+      taskId: input.taskId, requestId: input.requestId,
+      eventType: input.messageFacts?.[message.id]?.eventType ?? (message.role === "student" ? "request" : message.role === "agent" ? "response" : "comment"),
       actor: message.role === "student" ? "student" : message.role === "agent" ? "assistant" : "system",
-      content: message.content, payload: json({ schemaVersion: 1,
-        legacy: { stageKey: input.stageKey, source: "sidebar", actorId: message.authorId, conversationId: message.conversationId },
-        detail: { messageId: message.id, visibility: message.visibility, triggerKind: message.triggerKind } }),
+      // Message text has one canonical home. The fact retains its operation
+      // context and can be resolved without guessing from matching text/time.
+      content: null, payload: json({ schemaVersion: 2,
+        legacy: { stageKey: input.researchStageKey ?? input.stageKey,
+          source: input.messageFacts?.[message.id]?.source ?? (message.role === "student" || message.role === "agent" ? "sidebar" : "system"), actorId: message.authorId,
+          conversationId: message.conversationId, occurredAt: message.createdAt },
+        detail: { ...input.messageFacts?.[message.id]?.detail, messageId: message.id,
+          contentRef: "AiMessage", visibility: message.visibility, triggerKind: message.triggerKind,
+          ...(input.workspaceKind ? { workspaceKind: input.workspaceKind } : {}) } }),
     })) });
   }
   for (const [id, entry] of pending) {

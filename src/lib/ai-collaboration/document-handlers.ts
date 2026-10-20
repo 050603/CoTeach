@@ -1197,6 +1197,7 @@ type PreparedDocumentReview = {
   receipt: Record<string, unknown>;
   messages: CompanionMessage[];
   auditEvents: NonNullable<Parameters<typeof completeDocumentRequest>[0]["auditEvents"]>;
+  messageFacts?: Parameters<typeof completeDocumentRequest>[0]["messageFacts"];
 };
 
 /** Same quality/normalization path as the HTTP implementation, driven by a
@@ -1220,6 +1221,7 @@ export async function executeQueuedDocumentReview(job: QueuedDocumentReview, sig
     try {
       committed = await completeDocumentRequest({ ...reviewTask, token: job.token,
         response: prepared.receipt, messages: prepared.messages, auditEvents: prepared.auditEvents,
+        messageFacts: prepared.messageFacts,
         validate: tx => assertDocumentReviewScope(tx, job.snapshot),
       });
     } catch (error) {
@@ -1239,15 +1241,14 @@ export async function executeQueuedDocumentReview(job: QueuedDocumentReview, sig
         eventType: "policy", actor: "system", content: "本次批量段落审阅决定。",
         payload: { schemaVersion: 1, legacy: { stageKey, source: "proactive-comment", conversationId: "proactive-document-comments" },
           detail: { kind: "document-comment-review", ...decision, requestAttemptId: reviewClaim.token, workspaceKind } },
-      }, ...commentThreads.map(thread => ({
-        idempotencyKey: `document-review-comment:${reviewTask.participationId}:${requestId}:${thread.id}`,
-        eventType: "comment", actor: "assistant" as const,
-        content: thread.comments.find(comment => comment.role === "assistant")!.content,
-        payload: { schemaVersion: 1, legacy: { stageKey, source: "proactive-comment", conversationId: thread.id },
+      }];
+      const messageFacts = Object.fromEntries(commentThreads.flatMap(thread => thread.comments
+        .filter(comment => comment.role === "assistant").map(comment => [comment.id, {
+          eventType: "comment", source: "proactive-comment",
           detail: { commentThreadId: thread.id, blockId: thread.blockId, blockIndex: thread.blockIndex,
-            issueType: thread.issueType, targetText: thread.targetText, initialComment: true, workspaceKind } },
-      }))];
-      const prepared: PreparedDocumentReview = { receipt, messages, auditEvents };
+            issueType: thread.issueType, targetText: thread.targetText, initialComment: true },
+        }])));
+      const prepared: PreparedDocumentReview = { receipt, messages, auditEvents, messageFacts };
       signal.throwIfAborted();
       if (!await prepareDocumentRequestResponse({ ...reviewTask, token: reviewClaim.token, response: { preparedReview: prepared } })) {
         return persistedDocumentRequestResponse(reviewTask);
@@ -1861,11 +1862,12 @@ export async function POST(request: NextRequest) {
         content: input.decision.outcome === "comment" ? "本次审阅保留段落批注。" : "本次审阅未生成段落批注。",
         payload: { schemaVersion: 1, legacy, detail: { kind: "document-comment-review", ...reviewDecision, requestAttemptId: reviewClaim.token, workspaceKind } },
       }];
-      if (input.comment && input.commentThreadId) auditEvents.push({
-        idempotencyKey: `document-review-comment:${reviewTask.participationId}:${requestId}`, eventType: "comment", actor: "assistant", content: input.comment,
-        payload: { schemaVersion: 1, legacy, detail: { commentThreadId: input.commentThreadId, blockIndex, blockId, targetText, initialComment: true, workspaceKind } },
-      });
-      const committed = await completeDocumentRequest({ ...reviewTask, token: reviewClaim.token, response, messages: input.messages, auditEvents });
+      const messageFacts = Object.fromEntries(input.messages.filter(item => item.role === "agent").map(item => [item.id, {
+        eventType: "comment", source: "proactive-comment",
+        detail: { commentThreadId: input.commentThreadId, blockIndex, blockId, targetText, initialComment: true },
+      }]));
+      const committed = await completeDocumentRequest({ ...reviewTask, token: reviewClaim.token, response,
+        messages: input.messages, auditEvents, messageFacts });
       return committed ? Response.json(response) : persistedDocumentRequestResponse(reviewTask);
     };
     const reviewStartedAt = performance.now();
@@ -2134,37 +2136,15 @@ export async function POST(request: NextRequest) {
         status: "completed",
         documentVersion,
       };
-      const committed = await completeDocumentRequest({ ...replyTask, token: replyClaim.token, messages, response });
+      const committed = await completeDocumentRequest({ ...replyTask, token: replyClaim.token, messages, response,
+        messageFacts: {
+          [studentMessage.id]: { eventType: "request", source: "proactive-comment",
+            detail: { commentThreadId, targetText: existing.targetText } },
+          [agentMessage.id]: { eventType: reply.suggestion ? "proposal" : "response", source: "proactive-comment",
+            detail: { commentThreadId, contributionId, kind: reply.kind, suggestion: reply.suggestion ?? null } },
+        },
+      });
       if (!committed) return persistedDocumentRequestResponse(replyTask);
-      await recordInteractionEvents([
-        {
-          courseId,
-          studentId: scope.student.id,
-          stageKey,
-          conversationId: commentThreadId,
-          source: "proactive-comment",
-          eventType: "request",
-          actorRole: "student",
-          actorId: scope.student.id,
-          content: message,
-          createdAt: studentMessage.createdAt,
-          payload: { commentThreadId, targetText: existing.targetText },
-          requestId,
-        },
-        {
-          courseId,
-          studentId: scope.student.id,
-          stageKey,
-          conversationId: commentThreadId,
-          source: "proactive-comment",
-          eventType: reply.suggestion ? "proposal" : "response",
-          actorRole: "ai",
-          content: reply.message,
-          createdAt: agentMessage.createdAt,
-          payload: { commentThreadId, contributionId, kind: reply.kind, suggestion: reply.suggestion ?? null },
-          requestId,
-        },
-      ], workspaceKind);
       return Response.json(response);
     } catch (error) {
       if (replyController.signal.aborted) return persistedDocumentRequestResponse(replyTask);
@@ -2556,11 +2536,25 @@ export async function POST(request: NextRequest) {
       documentVersion,
     };
     controller.signal.throwIfAborted();
+    const source = selectedText || intent === "edit" ? "selection" : "sidebar";
     const committed = await completeDocumentRequest({
       ...taskInput,
       token: claim.token,
       messages: persistedMessages,
       response,
+      messageFacts: Object.fromEntries(persistedMessages.map(item => [item.id, {
+        source,
+        detail: item.role === "student"
+          ? { intent, effectiveIntent, selectedText, documentLength: documentText.length }
+          : { kind: result.kind, companionId, contributionId, suggestion: result.suggestion ?? null,
+              deliverable: result.deliverable ?? null, support: result.support ?? null },
+      }])),
+      auditEvents: [{
+        idempotencyKey: `document-policy:${taskInput.participationId}:${requestId}`,
+        eventType: "policy", actor: "system", content: policyDecision.reason,
+        payload: { schemaVersion: 1, legacy: { stageKey, source, conversationId: currentConversationId },
+          detail: { ...policyDecision, workspaceKind } },
+      }],
     });
     if (!committed) {
       return persistedDocumentRequestResponse(taskInput);
@@ -2577,55 +2571,6 @@ export async function POST(request: NextRequest) {
         console.warn("[ai-collaboration] project memory write unavailable", memoryError);
       });
     }
-    const source = selectedText || intent === "edit" ? "selection" : "sidebar";
-    await recordInteractionEvents([
-      {
-        courseId: scope.course.id,
-        studentId: scope.student.id,
-        stageKey,
-        conversationId: currentConversationId,
-        source,
-        eventType: "request",
-        actorRole: "student",
-        actorId: scope.student.id,
-        content: message,
-        payload: { intent, effectiveIntent, selectedText, documentLength: documentText.length },
-        requestId,
-      },
-      {
-        courseId: scope.course.id,
-        studentId: scope.student.id,
-        stageKey,
-        conversationId: currentConversationId,
-        source,
-        eventType: "policy",
-        actorRole: "system",
-        content: policyDecision.reason,
-        payload: policyDecision as unknown as Record<string, unknown>,
-        requestId,
-      },
-      {
-        courseId: scope.course.id,
-        studentId: scope.student.id,
-        stageKey,
-        conversationId: currentConversationId,
-        source,
-        eventType: "response",
-        actorRole: "ai",
-        content: assistantRecord,
-        payload: {
-          kind: result.kind,
-          companionId,
-          contributionId,
-          suggestion: result.suggestion ?? null,
-          deliverable: result.deliverable ?? null,
-          support: result.support ?? null,
-        },
-        requestId,
-      },
-    ], workspaceKind).catch((auditError) => {
-      console.error("[ai-collaboration] audit deferred after completed receipt", { requestId, error: auditError instanceof Error ? auditError.name : "UnknownError" });
-    });
     return Response.json(response);
   } catch (error) {
     if (controller.signal.aborted) return persistedDocumentRequestResponse(taskInput);

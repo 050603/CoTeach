@@ -159,7 +159,9 @@ try {
     'server-only': [path.join(root, 'node_modules/next/dist/compiled/server-only/empty.js')],
   } } }));
   environment.NODE_OPTIONS = [environment.NODE_OPTIONS, "--conditions=import"].filter(Boolean).join(" ");
-  if (process.env.OPENPBL_VERIFY_EVENTS_ONLY === "1") {
+  if (process.env.OPENPBL_VERIFY_RESEARCH_EXPORT_ONLY === "1") {
+    console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-classroom-research-export.ts"], { cwd: root, env: { ...environment, OPENPBL_VERIFICATION_MARKER: container }, timeout: 180_000 }));
+  } else if (process.env.OPENPBL_VERIFY_EVENTS_ONLY === "1") {
     console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-course-event-read-worker.ts"], { cwd: root, env: { ...environment, OPENPBL_VERIFICATION_MARKER: container }, timeout: 180_000 }));
   } else if (process.env.OPENPBL_VERIFY_REVIEW_QUEUE_ONLY === "1") {
     console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-document-review-queue-worker.ts"], { cwd: root, env: { ...environment, DATABASE_URL: `${databaseUrl}&connection_limit=12&pool_timeout=20`, REDIS_URL: "", OPENPBL_VERIFICATION_MARKER: container }, timeout: 180_000 }));

@@ -10,6 +10,31 @@ const base = {
 } as const;
 
 describe("student AI interaction transcript", () => {
+  it("displays a retried question once using its stable operation identity and earliest known time", () => {
+    const legacy: AiInteractionEvent = { ...base, id: "failed-question", source: "sidebar", eventType: "request", actorRole: "student",
+      requestId: "same-request", content: "请核对原始记录", createdAt: "2026-10-20T00:00:00Z" };
+    const canonical: AiInteractionEvent = { ...legacy, id: "canonical-question", createdAt: "2026-10-20T00:02:00Z",
+      payload: { contentRef: "AiMessage", messageId: "message", occurredAt: "2026-10-20T00:01:00Z" } };
+    const events = [legacy, canonical];
+    const [turn] = buildStudentAiInteractionTurns(events);
+    expect(turn.messages).toEqual([expect.objectContaining({ id: canonical.id, content: legacy.content,
+      requestId: "same-request", occurredAt: legacy.createdAt })]);
+    expect(events).toEqual([legacy, canonical]);
+    expect(canonical.payload?.occurredAt).toBe("2026-10-20T00:01:00Z");
+  });
+
+  it.each([
+    { requestId: undefined }, { content: "同一个请求出现不同正文，不能合并" }, { studentId: "other-student" },
+    { conversationId: "other-conversation" }, { stageKey: "other-stage" },
+    { payload: { contentRef: "AiMessage", messageId: "another-canonical-message" } },
+  ])("retains unproven or conflicting request facts: %j", patch => {
+    const legacy: AiInteractionEvent = { ...base, id: "question", source: "sidebar", eventType: "request", actorRole: "student",
+      requestId: "same-request", content: "同样的正文", createdAt: "2026-10-20T00:00:00Z", ...patch };
+    const canonical: AiInteractionEvent = { ...base, id: "canonical-question", source: "sidebar", eventType: "request", actorRole: "student",
+      requestId: "same-request", content: "同样的正文", createdAt: "2026-10-20T00:01:00Z", payload: { contentRef: "AiMessage", messageId: "message" } };
+    expect(buildStudentAiInteractionTurns([legacy, canonical]).flatMap(turn => turn.messages)).toHaveLength(2);
+  });
+
   it("recovers unaudited practice messages without duplicating audited turns", () => {
     const threads = [{
       id: "stored-thread", courseId: "course-1", studentId: "student-1", stageKey: "ai-code-collaboration:make:python",

@@ -2,7 +2,7 @@
 
 分页研究接口为 `GET /api/platform/offerings/{offeringId}/research-export`。每页重新验证教师账号及该教学班的 `CourseTeacher` 关系，响应禁止缓存。实现见[研究导出服务](../../src/lib/platform/research-export.ts)；采集语义与留存要求见[研究留存合同](research-integrity.md)。
 
-## 六类分页数据
+## 七类分页数据
 
 | `type` | 数据源与范围 | 排序时间 | 默认字段（另含 `id`、`researchKey`、`quality`） |
 | --- | --- | --- | --- |
@@ -11,13 +11,20 @@
 | `experiments` | 选课与场次均属于该教学班的 `ExperimentAssessmentSubmission` | `submittedAt` | 课堂实例、活动、场次编号、测量阶段、A/B 次序、客观分数及总分、提交时间 |
 | `outcomes` | 该教学班 `DomainEvent` 中 `CLASSROOM_` 前缀事件 | `createdAt` | 课堂实例、事件类型、记录时间 |
 | `ai` | 该教学班的 `AiInteractionEvent` | `createdAt` | 课堂实例、事件类型、角色类别、记录时间 |
+| `ai_messages` | 归属可核实的 `AiMessage` 全部历史，不受课堂页面和模型上下文条数限制 | `createdAt` | 研究会话键、关联层级、课堂实例、活动、章节、角色、教学阶段键、原始阶段/线程键、工作区类别、功能类型、记录时间 |
 | `domain` | 该教学班全部 `DomainEvent`，含课堂操作、实验提交、公开讨论等业务事实 | `createdAt` | 课堂实例、事件类型、记录时间 |
 
 `outcomes` 是 `domain` 的子集，不能拼接后当成互不重复的数据。`domain` 包含课程管理和教师/系统操作，总条数不等于学生学习行为次数。一次操作也可能分别产生学习事件、AI 事件和业务事实，三类记录表达不同层面的证据。
 
+`ai` 记录交互事实，`ai_messages` 记录消息，两者不能相加计算问答轮数；一次请求可能产生请求、答复、策略、采纳或错误等不同事件。`ai_messages.researchConversationKey` 为带教学班范围和版本标签的 SHA-256 稳定会话键，同一会话的消息可关联，不返回数据库会话原 ID。它仍是假名标识，不能当作匿名化保证。
+
+`ai_messages.sourceStageKey` 保留会话 `legacyStageKey` / `stageKey` 原值。`stageKey` 表示教学阶段：普通 `make`、`ai-learning` 等无冒号键保持原值；只对文档服务实际使用的 `ai-collaboration:{proposal|make}`、`ai-collaboration-comments:{proposal|make}` 及其 `:external-artifact:` 形式解析出教学阶段，分别标记 `workspaceKind=document` 或 `external-artifact`。其他带冒号的未知或畸形线程键仅保留 `sourceStageKey`，`stageKey` 与 `workspaceKind` 为 `null`；普通阶段键和缺失值的工作区也为 `null`，不根据阶段名称猜工作区。
+
+消息先在数据库内核对 `AiConversation → ClassroomParticipation → Enrollment` 与 `ClassroomInstance → Activity → Chapter` 的教学班，以及会话用户、选课用户、非空消息用户的一致性，再按时间和 ID 分页。会话教学班为空时，只有完整参与链可以证明归属才纳入；显式填写其他教学班的会话排除。已退出选课和已结束场次不因当前状态被排除。早期无参与记录的会话只有明确绑定本教学班、并存在同用户同教学班选课时才导出，标记 `association=offering_only`，课堂、活动和章节为 `null`，不从自由文本或 metadata 猜测场次。有参与链的记录为 `association=classroom`。无法证明归属的历史消息不强行匹配，需要在受控全库核查中单独诊断。
+
 `experiments.phase` 为 `pretest` 或 `posttest`；`variant` 为 `none`、`A_PRE_B_POST` 或 `B_PRE_A_POST`，表示题目情境的前后测次序，不能自行解释为实验组/控制组。配对分析至少同时使用 `researchKey + classroomInstanceId`，避免混合不同场次。
 
-此接口导出上述事实与提交记录，不是全库备份。AI 对话全量、公开讨论逐轮正文、干预实体、成果文件和所有评价并没有独立的分页类型；是否有相应事件应按实际写入入口核对，不能把未返回的数据推断为没有发生。
+此接口导出上述事实、消息与提交记录，不是全库备份。公开讨论逐轮正文、干预实体、成果文件和所有评价没有独立的分页类型；部分历史 AI 正文仅在旧事件 payload 中，不是 `AiMessage`，须同时保留 `type=ai&includeContent=true`。是否有相应记录应按实际写入入口核对，不能把未返回的数据推断为没有发生。
 
 ## 内容与身份
 
@@ -31,9 +38,12 @@
 | `submissions` | `activitySnapshot`、`payload` |
 | `experiments` | `questionnaire`、`answers` |
 | `ai` | `content`、`payload` |
+| `ai_messages` | `content`、消息 `metadata`、`conversationMetadata` |
 | `outcomes`、`domain` | `payload` |
 
 内容可能含账号标识、自由文本身份信息和业务关联字段，服务不会自动脱敏；题目快照也可能含评分所需信息。启用内容导出仍不会增加顶层 `userId`、`actorId` 等字段。
+
+新 AI 事实可使用 `payload.schemaVersion=2`、`payload.detail.contentRef=AiMessage` 和 `messageId` 引用唯一正文。`type=ai&includeContent=true` 会批量读取这些消息，并核对事件会话、用户、参与及教学班归属后填充 `content`；旧的内联正文优先保留。消息缺失或归属冲突时保留原始引用和空正文，并增加 `contentResolution=message_reference_unresolved`，不能把它解释为学生发送了空文本。默认内容关闭时不读取引用正文。原始数据库或研究包中应同时保留事件和消息两表，以便离线解析引用。
 
 `quality=complete` 仅表示有 `researchKey`，不表示课程质量、测量有效性或记录完整性已经通过检查。`missing_research_key` 表示缺少研究身份快照；课程级、教师级事实本来可能不对应某条选课，部分历史记录也无法可靠回填。应结合事件语义处理，不能伪造匹配或统一认定为采集丢失。
 
@@ -41,13 +51,14 @@
 
 ```text
 GET /api/platform/offerings/{offeringId}/research-export?type=ai&take=200
+GET /api/platform/offerings/{offeringId}/research-export?type=ai_messages&includeContent=true
 GET /api/platform/offerings/{offeringId}/research-export?type=experiments&includeContent=true
 GET /api/platform/offerings/{offeringId}/research-export?type=domain&take=200&includeContent=true
 ```
 
 | 参数 | 规则 |
 | --- | --- |
-| `type` | 上述六种值，默认 `events` |
+| `type` | 上述七种值，默认 `events` |
 | `take` | 1–500 的整数，默认 200 |
 | `since`、`until` | 带时区的 ISO 时间；起点不能晚于终点。未指定起点时从 Unix epoch 开始，未指定终点时固定为首请求时间 |
 | `includeContent` | 仅接受 `true` 或 `false`，默认 `false` |
@@ -57,9 +68,9 @@ GET /api/platform/offerings/{offeringId}/research-export?type=domain&take=200&in
 
 下一页将 `nextCursor` 作为 `cursor`，继续携带相同 `type` 和 `includeContent`。`since`、`until` 可省略，由游标恢复；切换教学班、数据类型、内容开关或时间窗口时重新开始导出。持续请求直到 `nextCursor=null`，不能只保存第一页。无论游标如何变化，每页都会检查教师对当前教学班的权限。
 
-排序使用“时间 + id”，同一毫秒多条记录也可连续翻页。学习事件按服务器 `receivedAt` 导出，保留客户端 `occurredAt`；AI/业务事实按服务器 `createdAt` 排序，不能直接据此推断实际学习发生时刻。
+排序使用“时间 + id”，同一毫秒多条记录也可连续翻页。学习事件按服务器 `receivedAt` 导出，保留客户端 `occurredAt`；AI 消息及 AI/业务事实按服务器 `createdAt` 排序，不能直接据此推断实际学习发生时刻。
 
-固定窗口不是跨 HTTP 请求的数据库快照：在途事务可能在首请求后提交，但其记录时间仍落在窗口内。正式封存应先停止采集并等待在途事务完成；持续增量导出应重叠窗口，按每种类型的记录 `id` 去重，并保存导出类型、窗口、内容开关和版本。
+固定窗口不是跨 HTTP 请求的数据库快照：在途事务可能在首请求后提交，但其记录时间仍落在窗口内。正式封存使用数据库一致性快照，并核对在途任务与待补写队列；采集继续期间的封存需要后续增量补齐。持续增量导出应重叠窗口，按每种类型的记录 `id` 去重，并保存导出类型、窗口、内容开关和版本。
 
 ## 教学管理导出
 

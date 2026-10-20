@@ -88,6 +88,15 @@ describe("document AI course context", () => {
     expect(await loadDocumentCourseContext("course", "self")).toMatchObject({ version: 10, currentStageIndex: 0, status: "finished", pblConfig: { makeArtifactMode: "document" } });
     expect(mocks.instance).toHaveBeenCalledTimes(2); expect(mocks.groups).toHaveBeenCalledTimes(2);
   });
+  it("reads canonical feedback results alongside older metadata views", async () => {
+    const canonical = { id: "new-feedback", stageKey: "make", targetType: "student", targetId: "self", content: "新格式反馈" };
+    const legacy = { id: "old-feedback", stageKey: "make", targetType: "student", targetId: "self", content: "旧格式反馈" };
+    mocks.evaluations.mockResolvedValue([
+      { metadata: { schemaVersion: 2, collection: "feedback" }, result: canonical },
+      { metadata: { collection: "feedback", view: legacy }, result: null },
+    ]);
+    expect((await loadDocumentCourseContext("course", "self"))?.feedback).toEqual([canonical, legacy]);
+  });
 
   it("shares only simultaneous common reads and keeps each student's workspace separate", async () => {
     mocks.workspaces.mockImplementation((query: Prisma.Sql) => Promise.resolve([

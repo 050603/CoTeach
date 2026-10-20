@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { AiTask, Prisma } from '@prisma/client';
 import { prisma } from '@/lib/db/client';
-import { projectDocumentTask, type DocumentRequestIdentity, type DocumentRequestState } from './document-request-store';
+import { projectDocumentTaskReceipt, type DocumentRequestIdentity, type DocumentRequestState } from './document-request-store';
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -18,7 +18,7 @@ export function codeBackgroundBodyDigest(body: Record<string, unknown>): string 
   return stableCodeDigest(codeBackgroundBody(body));
 }
 export type CodeRequestAlias = { requestId: string; body: Record<string, unknown> };
-export async function findCodeBackgroundAlias(db: Pick<Prisma.TransactionClient, '$queryRaw'>, identity: DocumentRequestIdentity) {
+export async function findCodeBackgroundAlias(db: Prisma.TransactionClient, identity: DocumentRequestIdentity) {
   const [row] = await db.$queryRaw<Array<AiTask & { bodyDigest: string; requestBody: Record<string, unknown> }>>`
     SELECT t.*, a."bodyDigest", a."requestBody" FROM "AiTaskRequestAlias" a
     JOIN "AiTask" t ON t.id = a."taskId"
@@ -33,7 +33,7 @@ export async function findCodeBackgroundAlias(db: Pick<Prisma.TransactionClient,
   const saved = row.input as Record<string, unknown> | null;
   if (saved?.stageKey !== identity.stageKey || saved?.workspaceKind !== identity.workspaceKind
     || !row.requestBody || codeBackgroundBodyDigest(row.requestBody) !== row.bodyDigest) return { conflict: true as const };
-  return { row, state: projectDocumentTask(row) };
+  return { row, state: await projectDocumentTaskReceipt(row, identity, db) };
 }
 export function codeAliasResponse(state: DocumentRequestState, clientRequestId: string): Response {
   const body = state.status === 'completed' ? state.response : state;

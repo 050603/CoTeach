@@ -104,7 +104,7 @@ async function finalizeSubmission(request: Request) {
     try {
       const { enqueueShowcaseRecommendationForStudent } = await import("@/lib/showcase/recommendation-service");
       await enqueueShowcaseRecommendationForStudent(body.courseId, scope.user.id);
-    } catch (error) { console.error("[document-finalize] recommendation analysis will be recovered on showcase entry", error); }
+    } catch (error) { console.error("[document-finalize] recommendation preparation will be recovered by the background worker", error); }
     mark("notification");
     return response(result.payload, timings);
   } catch (error) {

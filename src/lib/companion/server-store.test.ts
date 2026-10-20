@@ -23,12 +23,23 @@ describe("V2 companion persistence", () => {
   it("persists each message and its research fact in the mutation transaction", async () => {
     await appendCompanionMessages({ courseId: "instance", studentId: "student", stageKey: "make", messages: [message] });
     expect(mocks.db.aiMessage.create).toHaveBeenCalledWith({ data: expect.objectContaining({ id: "message", role: "user", content: "问题", conversationId: "conversation" }) });
-    expect(mocks.db.aiInteractionEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({ userId: "student", researchKey: "research", participationId: "participation", content: "问题" }) });
+    expect(mocks.db.aiInteractionEvent.create).toHaveBeenCalledWith({ data: expect.objectContaining({ userId: "student", researchKey: "research", participationId: "participation", content: null,
+      payload: { schemaVersion: 2, legacy: expect.objectContaining({ occurredAt: message.createdAt }),
+        detail: expect.objectContaining({ contentRef: "AiMessage", messageId: message.id }) } }) });
   });
   it("keeps retries from duplicating message history", async () => {
     mocks.db.aiMessage.findUnique.mockResolvedValue({ id: "message", conversationId: "conversation", metadata: {} });
     await appendCompanionMessages({ courseId: "instance", studentId: "student", stageKey: "make", messages: [message] });
     expect(mocks.db.aiMessage.create).not.toHaveBeenCalled(); expect(mocks.db.aiInteractionEvent.create).not.toHaveBeenCalled();
+  });
+  it("preserves the original message and inline research fact when updating old metadata", async () => {
+    mocks.db.aiMessage.findUnique.mockResolvedValue({ id: "message", conversationId: "conversation",
+      content: "旧原文", metadata: { retained: true } });
+    await appendCompanionMessages({ courseId: "instance", studentId: "student", stageKey: "make",
+      messages: [{ ...message, content: "不能改写旧原文", hiddenFromStudentAt: "2026-10-20T00:00:00Z" }] });
+    expect(mocks.db.aiMessage.update).toHaveBeenCalledWith({ where: { id: message.id }, data: { metadata: expect.objectContaining({ retained: true }) } });
+    expect(mocks.db.aiMessage.update.mock.calls[0][0].data).not.toHaveProperty("content");
+    expect(mocks.db.aiInteractionEvent.create).not.toHaveBeenCalled();
   });
   it("rejects a message ID belonging to another conversation", async () => {
     mocks.db.aiMessage.findUnique.mockResolvedValue({ id: "message", conversationId: "other" });

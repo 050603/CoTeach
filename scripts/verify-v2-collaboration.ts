@@ -263,6 +263,60 @@ async function main() {
     assert.equal(await prisma.aiInteractionEvent.count({ where: { participationId: participation.id, eventType: "submit", researchKey: enrollment.researchKey } }), 1);
     console.log("PASS real authenticated DOCX finalization, FileAsset/ArtifactVersion binding, digest, receipt idempotency and stale-draft rejection");
 
+    const documentRequests = await import("../src/lib/ai-collaboration/document-request-store");
+    const documentInput = { requestId: "canonical-document-verification", courseId: instance.id, studentId: alice.id,
+      participationId: participation.id, stageKey: "make", workspaceKind: "document", conversationId: "canonical-document-logical",
+      threadStageKey: "make:canonical-document-verification", fingerprint: "canonical-document-verification-v1",
+      documentVersion: "verification-version-1", message: "Synthetic document question", intent: "discuss", history: [] };
+    const documentClaim = await documentRequests.claimDocumentRequest(documentInput);
+    assert.equal(documentClaim.kind, "run");
+    if (documentClaim.kind !== "run") throw new Error("Expected fresh isolated document claim");
+    const documentQuestion = companion.companionMessage({ role: "student", content: documentInput.message,
+      conversationId: documentInput.conversationId, visibility: "student-and-teacher" });
+    const documentAnswer = companion.companionMessage({ role: "agent", content: "Synthetic document answer",
+      conversationId: documentInput.conversationId, visibility: "student-and-teacher" });
+    const documentResponse = { requestId: documentInput.requestId,
+      result: { kind: "discussion", message: "Retained structured result" },
+      messages: [documentQuestion, documentAnswer], commentThread: { comments: [documentAnswer] } };
+    const policyKey = "canonical-document-policy-verification";
+    const documentCompletion = { ...documentInput, token: documentClaim.token,
+      messages: [documentQuestion, documentAnswer], response: documentResponse,
+      auditEvents: [{ idempotencyKey: policyKey, eventType: "policy", actor: "system" as const, content: "",
+        payload: { schemaVersion: 1, legacy: { stageKey: "make", source: "document" }, detail: { allowed: true } } }] };
+    // A late policy-insert failure must roll back earlier canonical messages,
+    // their reference facts and the completion receipt in the same transaction.
+    await prisma.aiInteractionEvent.create({ data: { idempotencyKey: policyKey, offeringId: offering.id,
+      userId: alice.id, participationId: participation.id, researchKey: enrollment.researchKey,
+      eventType: "policy", actor: "system" } });
+    await assert.rejects(() => documentRequests.completeDocumentRequest(documentCompletion), (error: { code: string }) => error.code === "P2002");
+    const documentTaskId = documentRequests.documentTaskId(participation.id, documentInput.requestId);
+    assert.equal(await prisma.aiMessage.count({ where: { id: { in: [documentQuestion.id, documentAnswer.id] } } }), 0);
+    assert.equal(await prisma.aiInteractionEvent.count({ where: { taskId: documentTaskId } }), 0);
+    assert.equal((await prisma.aiTask.findUniqueOrThrow({ where: { id: documentTaskId } })).status, "RUNNING");
+    await prisma.aiInteractionEvent.delete({ where: { idempotencyKey: policyKey } });
+    assert.equal(await documentRequests.completeDocumentRequest(documentCompletion), true);
+    assert.equal(await documentRequests.completeDocumentRequest(documentCompletion), false);
+    const completedDocumentTask = await prisma.aiTask.findUniqueOrThrow({ where: { id: documentTaskId } });
+    const savedDocumentOutput = completedDocumentTask.output as Prisma.JsonObject;
+    assert.equal(savedDocumentOutput.schemaVersion, 2);
+    assert.equal(JSON.stringify(savedDocumentOutput).includes(documentQuestion.content), false);
+    assert.equal(JSON.stringify(savedDocumentOutput).includes(documentAnswer.content), false);
+    assert.deepEqual((savedDocumentOutput.response as Prisma.JsonObject).result, documentResponse.result);
+    const canonicalFacts = await prisma.aiInteractionEvent.findMany({ where: { taskId: documentTaskId, eventType: { in: ["request", "response"] } } });
+    assert.equal(canonicalFacts.length, 2);
+    assert.ok(canonicalFacts.every(row => row.content === null && (row.payload as Prisma.JsonObject).schemaVersion === 2));
+    assert.deepEqual(new Set(canonicalFacts.map(row => ((row.payload as Prisma.JsonObject).detail as Prisma.JsonObject).messageId)), new Set([documentQuestion.id, documentAnswer.id]));
+    assert.equal(await prisma.aiMessage.count({ where: { conversationId: completedDocumentTask.conversationId! } }), 2);
+    assert.equal(await prisma.aiInteractionEvent.count({ where: { taskId: documentTaskId, eventType: "policy" } }), 1);
+    assert.deepEqual(await documentRequests.readDocumentRequestReceipt(documentInput), { status: 200, body: documentResponse });
+    const documentRetry = await documentRequests.claimDocumentRequest(documentInput);
+    assert.equal(documentRetry.kind, "existing");
+    if (documentRetry.kind === "existing") assert.deepEqual(documentRetry.state.response, documentResponse);
+    const canonicalRead = await audit.listAiInteractionEvents({ courseId: instance.id, studentId: alice.id, stageKey: "make" });
+    assert.equal(canonicalRead.events.find(row => row.requestId === documentInput.requestId && row.eventType === "request")?.content, documentQuestion.content);
+    assert.equal(canonicalRead.events.find(row => row.requestId === documentInput.requestId && row.eventType === "response")?.content, documentAnswer.content);
+    console.log("PASS real document canonical messages/reference facts, atomic policy rollback, compact receipt hydration, original-request retry and audit-reader compatibility without model calls");
+
     const { exportOfferingResearch } = await import("../src/lib/platform/research-export");
     const teacherClaims: AuthClaims = { sub: teacher.id, role: "teacher", username: teacher.username, displayName: teacher.displayName, sv: teacher.sessionVersion };
     const exportPages = async (type: "ai" | "domain", includeContent: boolean) => {

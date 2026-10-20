@@ -136,7 +136,7 @@ describe("document route request admission and replay", () => {
     expect(await response.json()).toMatchObject({ error: "DATABASE_UNAVAILABLE", requestId: "request-1", status: "failed" });
   });
 
-  it("retains a failed question in its error batch and uses the identical request fact after a successful retry", async () => {
+  it("retains a failed question and links a successful retry through canonical message facts", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     mocks.claim.mockResolvedValueOnce({ kind: "run", token: "attempt-1", history: [] })
       .mockResolvedValueOnce({ kind: "run", token: "attempt-2", history: [] });
@@ -154,10 +154,15 @@ describe("document route request admission and replay", () => {
     expect(failedBatch[0]).not.toHaveProperty("id");
     const success = await post();
     expect(success.status).toBe(200);
-    const successfulBatch = mocks.audit.mock.calls.at(-1)![0];
-    expect(successfulBatch.find((event: { eventType: string }) => event.eventType === "request")).toEqual(failedBatch[0]);
-    // audit-store hashes these exact fields; its separate persistence regression
-    // verifies that replaying the identical fact creates no second question.
+    const completion = mocks.complete.mock.calls.at(-1)![0];
+    const question = completion.messages.find((item: CompanionMessage) => item.role === "student");
+    expect(question.content).toBe(body.message);
+    expect(completion.requestId).toBe(body.requestId);
+    expect(completion.messageFacts[question.id]).toMatchObject({ source: "sidebar", detail: { intent: body.intent } });
+    expect(completion.auditEvents.map((event: { eventType: string }) => event.eventType)).toEqual(["policy"]);
+    expect(mocks.audit.mock.calls.slice(1).flatMap(([events]) => events)
+      .filter((event: AiInteractionEvent) => event.payload?.kind !== "model-output"
+        && (event.eventType === "request" || event.eventType === "response"))).toEqual([]);
     expect(mocks.model).toHaveBeenCalledTimes(3);
   });
 });
@@ -209,7 +214,16 @@ describe("document comment reply chronology", () => {
       const history = await refresh.json();
       expect(history.commentThreads.find((thread: { id: string }) => thread.id === commentId).comments)
         .toEqual(result.commentThread.comments);
-      const audit = mocks.audit.mock.calls.at(-1)![0] as AiInteractionEvent[];
+      const completion = mocks.complete.mock.calls[0][0];
+      expect(mocks.audit.mock.calls.flatMap(([events]) => events)
+        .filter((event: AiInteractionEvent) => event.payload?.kind !== "model-output"
+          && (event.eventType === "request" || event.eventType === "response"))).toEqual([]);
+      const audit = storedReply.map((message: CompanionMessage) => ({
+        ...completion.messageFacts[message.id], id: message.id, courseId: "course", studentId: "student", stageKey: "make",
+        conversationId: commentId, eventType: completion.messageFacts[message.id].eventType,
+        actorRole: message.role === "student" ? "student" : "ai", content: message.content, createdAt: message.createdAt,
+        payload: completion.messageFacts[message.id].detail,
+      })) as AiInteractionEvent[];
       expect(audit.map(event => [event.actorRole, event.createdAt])).toEqual([["student", requestedAt], ["ai", completedAt]]);
       // audit-store stores the real occurrence time in legacy.occurredAt;
       // database receipt timestamps can still tie and sort by reverse IDs.
@@ -1039,7 +1053,7 @@ describe("delegated work delivery and durable continuation", () => {
   });
 });
 
-it("keeps the completed answer successful when audit compensation subsequently rejects", async () => {
+it("commits the policy with the answer and sends no duplicate success audit afterward", async () => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   mocks.claim.mockResolvedValue({ kind: "run", token: "completed-before-audit", history: [] });
   mocks.model.mockResolvedValueOnce(JSON.stringify({ kind: "discussion", message: "请核对现有记录", focus: "记录" }))
@@ -1049,6 +1063,8 @@ it("keeps the completed answer successful when audit compensation subsequently r
   const response = await post();
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({ status: "completed", result: { message: "请核对现有记录" } });
+  expect(mocks.complete.mock.calls[0][0].auditEvents).toEqual([expect.objectContaining({ eventType: "policy" })]);
+  expect(mocks.audit).toHaveBeenCalledTimes(2);
   expect(mocks.fail).not.toHaveBeenCalled();
 });
 

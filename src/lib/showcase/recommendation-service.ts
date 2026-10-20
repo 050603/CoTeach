@@ -1,127 +1,183 @@
 import "server-only";
-import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/client";
 import type { AuthClaims } from "@/lib/auth/session";
-import type { CourseContent, CompanionThread } from "@/lib/session/types";
-import { loadCourseAiInteractionEvents } from "@/lib/ai-collaboration/audit-read";
+import type { CourseContent } from "@/lib/session/types";
+import { recordAiCacheEvent } from "@/lib/observability/classroom-ai";
 import { inferResourcePackageShowcasePlan } from "@/lib/resource-package/types";
 import { showcaseStore } from "./persistence";
 import { getShowcaseData, ShowcasePresentationError } from "./presentation-service";
+import { loadShowcaseRecommendationSnapshot, ShowcaseUnreadableArtifact } from "./recommendation-analysis";
 import type { ShowcaseData } from "./types";
 import type { ShowcaseQualityAnalysis, ShowcaseQualityDimension, ShowcaseRecommendationCandidate, ShowcaseRecommendations } from "./recommendation-types";
-import { rankShowcaseCandidates, SHOWCASE_ANALYSIS_VERSION, showcaseAiRequestCounts, showcaseArtifactDimensions, showcaseRecommendationTarget } from "./recommendations";
+import { rankShowcaseCandidates, SHOWCASE_ANALYSIS_VERSION, showcaseArtifactDimensions, showcaseRecommendationTarget } from "./recommendations";
+import { digestShowcaseContent, remapShowcaseReasons, showcaseAnalysisAvailableAt, showcaseContentChange, type ShowcaseContentSnapshot } from "./recommendation-preparation";
+import { readShowcaseFactCounts } from "./recommendation-facts";
 
-export const SHOWCASE_RECOMMENDATION_QUEUE = "showcase-recommendation-v1";
-export const SHOWCASE_RECOMMENDATION_MAX_ATTEMPTS = 3;
-const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
-export const showcaseRecommendationDigest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-
+export const SHOWCASE_RECOMMENDATION_QUEUE = "showcase-recommendation-v2";
+export const SHOWCASE_PREPARATION_QUEUE = "showcase-preparation-v2";
+export const SHOWCASE_RECOMMENDATION_MAX_ATTEMPTS = 2;
+export const showcaseRecommendationDigest = digestShowcaseContent;
+const object = (v: unknown): Record<string, unknown> => v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : {};
+export const showcaseJson = (v: unknown) => JSON.parse(JSON.stringify(v)) as Prisma.InputJsonValue;
 export type ShowcaseRecommendationTask = {
-  schemaVersion: 1;
-  analysisVersion: number;
-  courseId: string;
-  studentId: string;
-  artifactVersionId: string;
-  artifactKind: "document" | "pdf";
-  contextFingerprint: string;
-  requirements: string;
-  dimensions: ShowcaseQualityDimension[];
+  schemaVersion: 1 | 2; analysisVersion: number; courseId: string; studentId: string;
+  artifactVersionId: string; artifactKind: "document" | "pdf"; contextFingerprint: string;
+  requirements: string; dimensions: ShowcaseQualityDimension[]; snapshot?: ShowcaseContentSnapshot;
+  priority?: number; jsonMode?: boolean; requests?: Array<{ at: string }>;
 };
-
-export function showcaseRecommendationTaskId(input: ShowcaseRecommendationTask): string {
-  return `showcase:${showcaseRecommendationDigest(input)}`;
+export type ShowcasePreparedState = {
+  artifactVersionId: string; artifactKind: "document" | "pdf"; contextFingerprint: string;
+  snapshot: ShowcaseContentSnapshot; taskId?: string; baselineTaskId?: string; pendingSince?: number;
+  freshness: "exact" | "reused" | "minor-change" | "outdated" | "none";
+  unreadable?: boolean; firstSubmittedAt?: string;
+};
+export const showcasePreparationId = (courseId: string, studentId: string) => `showcase-prepared:${digestShowcaseContent([courseId, studentId])}`;
+export function showcaseRecommendationTaskId(task: ShowcaseRecommendationTask): string {
+  return `showcase:${digestShowcaseContent(task.schemaVersion === 2 && task.snapshot
+    ? [task.analysisVersion, task.courseId, task.studentId, task.snapshot.fingerprint, task.contextFingerprint]
+    : task)}`;
 }
-
 export function showcaseAnalysisContext(content: CourseContent) {
-  const stage = content.stagePlan?.stages.find(item => item.key === "make");
+  const stage = content.stagePlan?.stages.find(s => s.key === "make");
   const requirements = JSON.stringify({ projectTask: content.stagePlan?.projectTask, drivingQuestion: content.stagePlan?.drivingQuestion,
     requirements: stage?.requirements, outputs: stage?.outputs, finalDeliverables: content.stagePlan?.finalDeliverables,
-    // Older classroom designs still keep the assignment in the PBL outline.
     pblOutline: content.stagePlan ? undefined : content.pblOutline });
   const dimensions = showcaseArtifactDimensions(content.stagePlan?.evaluationRubric?.dimensions ?? content.evaluationPlan?.dimensions);
-  return { requirements, dimensions, contextFingerprint: showcaseRecommendationDigest({ requirements, dimensions, rubric: content.stagePlan?.evaluationRubric }) };
+  return { requirements, dimensions, contextFingerprint: digestShowcaseContent({ requirements, dimensions, rubric: content.stagePlan?.evaluationRubric }) };
 }
 
-function taskFor(courseId: string, candidate: { studentId: string; artifactVersionId: string; artifactKind: "document" | "pdf" }, content: CourseContent): ShowcaseRecommendationTask {
-  // The same artifact enters through submission and through the candidate list.
-  // Display metadata and analysis state must not create a different cache key.
-  return { schemaVersion: 1, analysisVersion: SHOWCASE_ANALYSIS_VERSION, courseId,
-    studentId: candidate.studentId, artifactVersionId: candidate.artifactVersionId, artifactKind: candidate.artifactKind,
-    ...showcaseAnalysisContext(content) };
-}
-
-export async function enqueueShowcaseRecommendationTask(input: ShowcaseRecommendationTask): Promise<void> {
-  await prisma.aiTask.upsert({ where: { id: showcaseRecommendationTaskId(input) },
-    create: { id: showcaseRecommendationTaskId(input), createdById: input.studentId, taskType: "SHOWCASE_RECOMMENDATION",
-      status: "PENDING", queueKey: SHOWCASE_RECOMMENDATION_QUEUE, availableAt: new Date(), input: json(input) }, update: {} });
-}
-
-/** Runs after a durable submission. Recommendation infrastructure cannot undo a submission. */
+/** Only durable local preparation is scheduled on the submission path. No extraction or model call here. */
 export async function enqueueShowcaseRecommendationForStudent(courseId: string, studentId: string): Promise<void> {
-  const [course, documents, files] = await Promise.all([
-    showcaseStore.loadCourse({ where: { id: courseId }, select: { content: true } }),
-    showcaseStore.listDocuments({ where: { courseId, studentId }, select: { sourceHtml: false } }),
-    showcaseStore.listFiles({ where: { courseId, studentId } }),
-  ]);
-  if (!course) return;
-  const candidates = [
-    ...documents.filter(item => item.status === "submitted").map(item => ({ artifactVersionId: item.id, artifactKind: "document" as const, at: item.submittedAt ?? item.createdAt })),
-    ...files.filter(item => item.status === "submitted" && item.kind === "pdf").map(item => ({ artifactVersionId: item.id, artifactKind: "pdf" as const, at: item.submittedAt })),
-  ].sort((a, b) => b.at.getTime() - a.at.getTime());
-  const latest = candidates[0];
-  if (latest) await enqueueShowcaseRecommendationTask(taskFor(courseId, { studentId, artifactVersionId: latest.artifactVersionId, artifactKind: latest.artifactKind }, course.content));
+  const identity = { courseId, studentId, queuedAt: new Date().toISOString() };
+  // Preserve the first notification in a burst, including while a local preparation lease is running.
+  await prisma.aiTask.updateMany({ where: { id: showcasePreparationId(courseId, studentId), status: "READY" },
+    data: { status: "PENDING", input: identity, availableAt: new Date(), error: null, leaseUntil: null } });
+  await prisma.aiTask.upsert({ where: { id: showcasePreparationId(courseId, studentId) }, create: {
+    id: showcasePreparationId(courseId, studentId), createdById: studentId, taskType: "SHOWCASE_RECOMMENDATION_PREPARATION",
+    queueKey: SHOWCASE_PREPARATION_QUEUE, status: "PENDING", input: identity, availableAt: new Date(),
+  }, update: { status: "PENDING", availableAt: new Date(), error: null, leaseUntil: null } });
 }
 
-async function historicalPracticeThreads(courseId: string): Promise<CompanionThread[]> {
-  const rows = await prisma.aiConversation.findMany({ where: { participation: { instanceId: courseId }, metadata: { path: ["legacyStageKey"], string_contains: "make" } },
-    select: { id: true, userId: true, metadata: true, createdAt: true, updatedAt: true,
-      messages: { where: { role: { in: ["user", "student"] } }, select: { id: true, role: true, content: true, metadata: true, createdAt: true } } } });
-  return rows.map(row => ({ id: row.id, courseId, studentId: row.userId, stageKey: String(object(row.metadata).legacyStageKey ?? ""),
-    createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(), messages: row.messages.filter(message => !object(message.metadata).legacyRole || object(message.metadata).legacyRole === "student").map(message => ({
-      ...object(message.metadata), id: message.id, role: "student" as const, content: message.content, createdAt: message.createdAt.toISOString(), visibility: "student-and-teacher" as const,
-    })) }));
+const previousFirstSubmission = (value: unknown) => (value as ShowcasePreparedState | null)?.firstSubmittedAt;
+export type ShowcaseRecommendationJob = { id: string; input: unknown; output?: unknown; attemptCount: number; startedAt: Date; queueKey?: string };
+export async function prepareShowcaseRecommendation(job: ShowcaseRecommendationJob): Promise<void> {
+  const identity = object(job.input), courseId = String(identity.courseId), studentId = String(identity.studentId);
+  const course = await showcaseStore.loadCourse({ where: { id: courseId }, select: { content: true, status: true } });
+  const guard = { id: job.id, status: "RUNNING", startedAt: job.startedAt };
+  if (!course || course.status !== "teaching") {
+    await prisma.aiTask.updateMany({ where: guard, data: { status: "READY", leaseUntil: null } }); return;
+  }
+  const latest = await prisma.artifactVersion.findFirst({ where: { status: "SUBMITTED", artifact: {
+    type: { in: ["DOCUMENT_ARCHIVE", "PDF_ARCHIVE"] }, participation: { instanceId: courseId, enrollment: { userId: studentId } },
+  } }, orderBy: [{ submittedAt: "desc" }, { createdAt: "desc" }, { id: "desc" }], select: { id: true, artifact: { select: { type: true } } } });
+  if (!latest) { await prisma.aiTask.updateMany({ where: guard, data: { status: "READY", leaseUntil: null } }); return; }
+  const earliest = previousFirstSubmission(job.output) ?? (await prisma.artifactVersion.findFirst({ where: { status: "SUBMITTED", artifact: { type: { in: ["DOCUMENT_ARCHIVE", "PDF_ARCHIVE"] }, participation: { instanceId: courseId, enrollment: { userId: studentId } } } }, orderBy: [{ submittedAt: "asc" }, { createdAt: "asc" }], select: { submittedAt: true, createdAt: true } }));
+  const firstSubmittedAt = typeof earliest === "string" ? earliest : earliest ? (earliest.submittedAt ?? earliest.createdAt).toISOString() : undefined;
+  const artifactKind = latest.artifact.type === "PDF_ARCHIVE" ? "pdf" as const : "document" as const;
+  const context = showcaseAnalysisContext(course.content);
+  const task: ShowcaseRecommendationTask = { schemaVersion: 2, analysisVersion: SHOWCASE_ANALYSIS_VERSION, courseId, studentId, artifactVersionId: latest.id, artifactKind, ...context };
+  const previous = job.output as ShowcasePreparedState | null;
+  let snapshot: ShowcaseContentSnapshot;
+  try { snapshot = previous?.artifactVersionId === latest.id && previous.snapshot ? previous.snapshot : await loadShowcaseRecommendationSnapshot(task); }
+  catch (e) {
+    if (!(e instanceof ShowcaseUnreadableArtifact)) throw e;
+    await prisma.aiTask.updateMany({ where: guard, data: { status: "READY", leaseUntil: null, error: e.message,
+      output: showcaseJson({ artifactVersionId: latest.id, artifactKind, contextFingerprint: context.contextFingerprint, freshness: "none", unreadable: true, firstSubmittedAt }) } }); return;
+  }
+  await prisma.$transaction(async db => {
+    await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`showcase:${courseId}:${studentId}`}))`;
+    if (!await db.aiTask.findFirst({ where: guard, select: { id: true } })) return;
+    const records = await db.aiTask.findMany({ where: { taskType: "SHOWCASE_RECOMMENDATION", createdById: studentId,
+      input: { path: ["courseId"], equals: courseId } }, orderBy: { completedAt: "desc" } });
+    const successes = records.filter(r => r.status === "COMPLETED" && (r.input as ShowcaseRecommendationTask)?.contextFingerprint === context.contextFingerprint);
+    // Previously completed exact-version analyses remain valid; no mass re-analysis on upgrade.
+    const baseline = successes.find(r => (r.input as ShowcaseRecommendationTask).snapshot?.fingerprint === snapshot.fingerprint
+      || (r.input as ShowcaseRecommendationTask).artifactVersionId === latest.id) ?? successes[0];
+    const baselineInput = baseline?.input as ShowcaseRecommendationTask | undefined;
+    const baselineSnapshot = baselineInput?.snapshot ?? (baselineInput?.artifactVersionId === latest.id ? snapshot : undefined);
+    const change = baselineSnapshot ? showcaseContentChange(baselineSnapshot, snapshot) : "significant";
+    const enough = snapshot.text.length >= 20;
+    const target = { ...task, snapshot, priority: baseline ? 1 : 0 };
+    const id = showcaseRecommendationTaskId(target);
+    const now = Date.now();
+    const priorPending = records.find(r => r.id === previous?.taskId && ["PENDING", "RUNNING"].includes(r.status));
+    const queuedAt = typeof identity.queuedAt === "string" ? Date.parse(identity.queuedAt) : now;
+    const pendingSince = priorPending && previous?.contextFingerprint === context.contextFingerprint && previous.pendingSince ? previous.pendingSince : Number.isFinite(queuedAt) ? queuedAt : now;
+    const requested = records.flatMap(r => ((r.input as ShowcaseRecommendationTask)?.requests ?? []).map(x => Date.parse(x.at)));
+    let taskId: string | undefined;
+    if (enough && baseline && change !== "significant") { taskId = baseline.id; recordAiCacheEvent("showcase-recommendation", "hit"); }
+    else if (enough) {
+      const availableAt = showcaseAnalysisAvailableAt(now, pendingSince, requested.length ? Math.max(...requested) : undefined);
+      await db.aiTask.upsert({ where: { id }, create: { id, createdById: studentId, taskType: "SHOWCASE_RECOMMENDATION", queueKey: SHOWCASE_RECOMMENDATION_QUEUE,
+        status: "PENDING", input: showcaseJson(target), availableAt }, update: {} });
+      if (previous?.artifactVersionId !== latest.id) await db.aiTask.updateMany({ where: { id, status: "PENDING", attemptCount: 0 }, data: { availableAt } });
+      // A canceled obsolete target may become current again. Its existing request budget is retained.
+      await db.aiTask.updateMany({ where: { id, status: "CANCELLED", attemptCount: { lt: SHOWCASE_RECOMMENDATION_MAX_ATTEMPTS } }, data: { status: "PENDING", availableAt } });
+      taskId = id;
+      recordAiCacheEvent("showcase-recommendation", records.some(r => r.id === id) ? "joined" : "miss");
+    }
+    await db.aiTask.updateMany({ where: { queueKey: SHOWCASE_RECOMMENDATION_QUEUE, createdById: studentId,
+      input: { path: ["courseId"], equals: courseId }, status: "PENDING", ...(taskId ? { id: { not: taskId } } : {}) }, data: { status: "CANCELLED", error: "QUALITY_SUPERSEDED", completedAt: new Date(), leaseUntil: null } });
+    const state: ShowcasePreparedState = { firstSubmittedAt, artifactVersionId: latest.id, artifactKind, contextFingerprint: context.contextFingerprint, snapshot,
+      taskId, baselineTaskId: baseline?.id, pendingSince: change === "significant" && enough ? pendingSince : undefined,
+      freshness: baseline && change !== "significant" ? change === "minor" ? "minor-change" : baselineInput?.artifactVersionId === latest.id ? "exact" : "reused" : baseline ? "outdated" : "none", unreadable: !enough };
+    await db.aiTask.updateMany({ where: guard, data: { status: "READY", output: showcaseJson(state), completedAt: new Date(), leaseUntil: null, error: null } });
+  });
 }
 
-export async function getShowcaseRecommendations(courseId: string, claims: AuthClaims, ensureAnalysis = false): Promise<ShowcaseRecommendations> {
+export async function getShowcaseRecommendations(courseId: string, claims: AuthClaims, _ensureAnalysis = false): Promise<ShowcaseRecommendations> {
+  // Compatibility POST is read-only; background repair owns all scheduling.
+  void _ensureAnalysis;
   if (claims.role !== "teacher") throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以查看汇报推荐。", 403);
   const showcase = await getShowcaseData(courseId, claims);
   const course = await showcaseStore.loadCourse({ where: { id: courseId }, select: { content: true, uiState: true } });
   if (!course) throw new ShowcasePresentationError("COURSE_NOT_FOUND", "课程不存在。", 404);
   const rawQueue = object(object(course.uiState).showcaseReporting);
-  const packagePlan = course.content.stagePlan?.showcasePlan ?? inferResourcePackageShowcasePlan(course.content.stagePlan?.stages.find(item => item.key === "showcase"));
-  const target = showcaseRecommendationTarget(rawQueue.presenterCount, packagePlan?.presenterCount);
-  const completed = new Set(showcase.queue.filter(item => item.status === "completed" || item.status === "evaluating").map(item => item.studentId));
-  const candidates: ShowcaseRecommendationCandidate[] = showcase.students.filter(item => !completed.has(item.studentId)).flatMap(student => {
-    const artifact = student.artifacts.filter(item => item.kind === "document" || item.kind === "pdf").sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))[0];
-    return artifact ? [{ studentId: student.studentId, studentName: student.name, artifactVersionId: artifact.versionId,
-      artifactKind: artifact.kind as "document" | "pdf", analysisStatus: "pending", reasons: [], firstSubmittedAt: student.firstPresentableSubmissionAt, aiRequestCount: 0 }] : [];
+  const plan = course.content.stagePlan?.showcasePlan ?? inferResourcePackageShowcasePlan(course.content.stagePlan?.stages.find(s => s.key === "showcase"));
+  const target = showcaseRecommendationTarget(rawQueue.presenterCount, plan?.presenterCount);
+  const context = showcaseAnalysisContext(course.content);
+  const completed = new Set(showcase.queue.filter(q => q.status === "completed" || q.status === "evaluating").map(q => q.studentId));
+  const candidates: ShowcaseRecommendationCandidate[] = showcase.students.filter(s => !completed.has(s.studentId)).flatMap(s => {
+    const artifact = s.artifacts.filter(a => a.kind === "document" || a.kind === "pdf").sort((a, b) => b.submittedAt.localeCompare(a.submittedAt) || b.versionId.localeCompare(a.versionId))[0];
+    return artifact ? [{ studentId: s.studentId, studentName: s.name, artifactVersionId: artifact.versionId, artifactKind: artifact.kind as "document" | "pdf",
+      analysisStatus: "pending", analysisFreshness: "none", reasons: [], firstSubmittedAt: s.firstPresentableSubmissionAt, aiRequestCount: 0 }] : [];
   });
-  const tasks = candidates.map(candidate => taskFor(courseId, candidate, course.content));
-  if (ensureAnalysis) await Promise.all(tasks.map(enqueueShowcaseRecommendationTask));
-  const [records, events, threads] = await Promise.all([
-    tasks.length ? prisma.aiTask.findMany({ where: { id: { in: tasks.map(showcaseRecommendationTaskId) }, taskType: "SHOWCASE_RECOMMENDATION" }, select: { id: true, status: true, output: true, updatedAt: true } }) : [],
-    loadCourseAiInteractionEvents(courseId), historicalPracticeThreads(courseId),
+  const [prepared, counts] = await Promise.all([
+    prisma.aiTask.findMany({ where: { id: { in: candidates.map(c => showcasePreparationId(courseId, c.studentId)) } } }), readShowcaseFactCounts(courseId),
   ]);
-  const requestCounts = showcaseAiRequestCounts(events, threads);
-  const recordsById = new Map(records.map(record => [record.id, record]));
-  for (const [index, candidate] of candidates.entries()) {
-    const record = recordsById.get(showcaseRecommendationTaskId(tasks[index]));
-    candidate.aiRequestCount = requestCounts.get(candidate.studentId) ?? 0;
-    candidate.analysisStatus = record?.status === "COMPLETED" ? "complete" : record?.status === "RUNNING" ? "running" : record?.status === "FAILED" ? "failed" : record?.status === "UNREADABLE" ? "unreadable" : "pending";
-    if (candidate.analysisStatus === "complete") {
-      const analysis = record!.output as ShowcaseQualityAnalysis | null;
+  const states = new Map(prepared.map(r => [r.createdById, r.output as ShowcasePreparedState | null]));
+  const ids = candidates.flatMap(c => { const state = states.get(c.studentId); return [state?.taskId, state?.baselineTaskId].filter((id): id is string => !!id); });
+  // Legacy exact-version cache remains readable, including finished classrooms that are never backfilled.
+  const legacyIds = candidates.map(c => showcaseRecommendationTaskId({ schemaVersion: 1, analysisVersion: 1, courseId, studentId: c.studentId, artifactVersionId: c.artifactVersionId, artifactKind: c.artifactKind, ...context }));
+  const records = await prisma.aiTask.findMany({ where: { id: { in: [...ids, ...legacyIds] } } });
+  const byId = new Map(records.map(r => [r.id, r]));
+  for (const [i, c] of candidates.entries()) {
+    c.aiRequestCount = counts.get(c.studentId) ?? 0;
+    const s = states.get(c.studentId);
+    if (s?.firstSubmittedAt) c.firstSubmittedAt = s.firstSubmittedAt;
+    const current = s?.artifactVersionId === c.artifactVersionId && s.contextFingerprint === context.contextFingerprint;
+    const row = current && s.taskId ? byId.get(s.taskId) : byId.get(legacyIds[i]);
+    c.analysisStatus = current && s.unreadable ? "unreadable" : row?.status === "COMPLETED" ? "complete" : row?.status === "RUNNING" ? "running" : row?.status === "FAILED" ? "failed" : "pending";
+    if (row?.status === "COMPLETED") {
+      const analysis = row.output as ShowcaseQualityAnalysis | null;
+      const input = row.input as ShowcaseRecommendationTask;
       if (analysis && typeof analysis.qualityScore === "number" && Array.isArray(analysis.reasons)) {
-        candidate.qualityScore = analysis.qualityScore;
-        candidate.reasons = analysis.reasons;
-      } else candidate.analysisStatus = "failed";
+        const reasons = current && input.artifactVersionId !== c.artifactVersionId ? remapShowcaseReasons(analysis.reasons, s.snapshot.blocks) : analysis.reasons;
+        c.qualityScore = reasons.length ? analysis.qualityScore : undefined;
+        c.reasons = reasons; c.coverage = analysis.coverage;
+        c.analyzedArtifactVersionId = input.artifactVersionId; c.analyzedAt = row.completedAt?.toISOString();
+        c.analysisFreshness = current ? input.snapshot?.fingerprint === s.snapshot.fingerprint ? input.artifactVersionId === c.artifactVersionId ? "exact" : "reused" : s.freshness : "exact";
+      } else c.analysisStatus = "failed";
+    } else if (current && s.baselineTaskId) {
+      const prior = byId.get(s.baselineTaskId);
+      c.analysisFreshness = "outdated"; c.analyzedArtifactVersionId = (prior?.input as ShowcaseRecommendationTask | undefined)?.artifactVersionId;
+      c.analyzedAt = prior?.completedAt?.toISOString();
     }
   }
-  return buildShowcaseRecommendationResult(courseId, target, candidates, showcase, records.map(record => record.updatedAt.toISOString()),
-    showcase.students.map(student => ({ firstSubmittedAt: student.firstPresentableSubmissionAt, aiRequestCount: requestCounts.get(student.studentId) ?? 0 })));
+  return buildShowcaseRecommendationResult(courseId, target, candidates, showcase, records.map(r => r.updatedAt.toISOString()),
+    showcase.students.map(s => ({ firstSubmittedAt: s.firstPresentableSubmissionAt, aiRequestCount: counts.get(s.studentId) ?? 0 })));
 }
-
 export function buildShowcaseRecommendationResult(courseId: string, target: Pick<ShowcaseRecommendations, "targetCount" | "targetSource">,
   candidates: ShowcaseRecommendationCandidate[], showcase: Pick<ShowcaseData, "queue" | "queueConfig">, updates: string[] = [],
   population?: Array<{ firstSubmittedAt?: string; aiRequestCount: number }>): ShowcaseRecommendations {

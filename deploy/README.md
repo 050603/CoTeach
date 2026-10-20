@@ -209,7 +209,7 @@ docker compose --env-file deploy/.deploy.env \
 
 启动后检查实际采集目标健康、至少两轮 `up{job="openpbl"}=1`、正数采集样本及规则评估健康；面板存活不能代替采集成功。宿主配置只列已启用的应用采集，未部署 exporter 的指标仍是未知。当前没有外部通知目的地，规则状态可在本机面板/API 查看，不能称作外部通知已经送达。停止时使用相同三个 Compose 文件，仅执行 `stop prometheus`，保留数据目录。
 
-完整 bridge 网络的 observability profile 仍使用 [原采集配置](monitoring/prometheus.yml)。不要在当前宿主直接启动整个 profile：Grafana 默认映射 `127.0.0.1:3002`，与代码运行器冲突，其余 exporter 也需适配实际端口后才能启用。异地仅保留管理员显式触发的学生账号与首课问卷精简备份，范围见[备份说明](backup/README.md)。Nginx 的应用、WebSocket 和内部检查端口须与已安装服务一致。
+完整 bridge 网络的 observability profile 仍使用 [原采集配置](monitoring/prometheus.yml)。不要在当前宿主直接启动整个 profile：Grafana 默认映射 `127.0.0.1:3002`，与代码运行器冲突，其余 exporter 也需适配实际端口后才能启用。异地支持绑定正式教学班的单次课堂研究备份，并保留旧账号与首课问卷手动入口，范围和有限调度见[备份说明](backup/README.md)。Nginx 的应用、WebSocket 和内部检查端口须与已安装服务一致。
 
 可选的 [Nginx edge 日志覆盖](monitoring/docker-compose.nginx-edge.yml) 将固定课堂 API 的 Nginx 首字节到响应完成时长汇总给现有应用 `/api/metrics`。它能测到 Node 解析 HTTP 之前的等待，也包含客户端上传/响应发送时间；不能测浏览器发请求前排队、渲染或绕过 Nginx 的3000直连。后者保持未知。GET/HEAD普通读、已确定的进度/学习事件写按1秒/2秒观测；混合AI POST单独标记，不把202当审阅成功。不配置时只有监控未知，应用 readiness 不受影响。
 

@@ -120,7 +120,15 @@ async function putMessages(db: Prisma.TransactionClient, conversationId: string,
       await db.aiMessage.update({ where: { id }, data: { metadata } });
     } else {
       await db.aiMessage.create({ data: { id, conversationId, userId: role === "student" ? studentId : null, role: role === "student" ? "user" : role === "agent" ? "assistant" : "system", content, createdAt: new Date(createdAt), metadata } });
-      await db.aiInteractionEvent.create({ data: { idempotencyKey: `companion-message:${id}`, userId: studentId, offeringId: conversation.offeringId, participationId: conversation.participation.id, conversationId, researchKey: conversation.participation.enrollment.researchKey, eventType: role === "student" ? "request" : role === "agent" ? "response" : "comment", actor: role === "student" ? "student" : role === "agent" ? "assistant" : "system", content, payload: json({ schemaVersion: 1, legacy: { stageKey: object(conversation.metadata).legacyStageKey, source: "sidebar", actorId: message.authorId, conversationId: message.conversationId }, detail: { messageId: id, visibility: message.visibility, triggerKind: message.triggerKind } }) } });
+      await db.aiInteractionEvent.create({ data: {
+        idempotencyKey: `companion-message:${id}`, userId: studentId, offeringId: conversation.offeringId,
+        participationId: conversation.participation.id, conversationId, researchKey: conversation.participation.enrollment.researchKey,
+        eventType: role === "student" ? "request" : role === "agent" ? "response" : "comment",
+        actor: role === "student" ? "student" : role === "agent" ? "assistant" : "system", content: null,
+        payload: json({ schemaVersion: 2, legacy: { stageKey: object(conversation.metadata).legacyStageKey,
+          source: "sidebar", actorId: message.authorId, conversationId: message.conversationId, occurredAt: createdAt },
+        detail: { contentRef: "AiMessage", messageId: id, visibility: message.visibility, triggerKind: message.triggerKind } }),
+      } });
     }
   }
 }

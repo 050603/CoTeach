@@ -1,15 +1,10 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ transport: vi.fn() }));
+const mocks = vi.hoisted(() => ({ transport: vi.fn(), settings: { endpoint: "https://api.deepseek.com/v1", apiKey: "test-key", model: "deepseek-chat", proxy: "http://managed-proxy.internal:8080" } }));
 vi.mock("@openmaic/lib/server/proxy-fetch", () => ({ proxyFetch: mocks.transport }));
 vi.mock("./settings", () => ({
-  getActiveAiSettings: async () => ({
-    endpoint: "https://api.deepseek.com/v1",
-    apiKey: "test-key",
-    model: "deepseek-chat",
-    proxy: "http://managed-proxy.internal:8080",
-  }),
+  getActiveAiSettings: async () => mocks.settings,
 }));
 vi.mock("@/lib/course-generation/llm-concurrency", () => ({
   isCourseGenerationLlmContext: () => false,
@@ -23,6 +18,7 @@ import { callLLM, callLLMStream } from "./client";
 describe("teacher and student LLM network transport", () => {
   beforeEach(() => {
     mocks.transport.mockReset();
+    mocks.settings.endpoint = "https://api.deepseek.com/v1"; mocks.settings.model = "deepseek-chat";
     // A direct fetch must never bypass the deployment's managed transport.
     vi.stubGlobal("fetch", vi.fn(() => { throw new Error("unexpected direct network request"); }));
   });
@@ -40,6 +36,20 @@ describe("teacher and student LLM network transport", () => {
     expect(JSON.parse(init.body)).toMatchObject({ model: "deepseek-chat", messages: [{ role: "user", content: "问题" }] });
     controller.abort();
     expect(init.signal.aborted).toBe(true);
+  });
+
+  it("bounds screening output and reserves the actual request before transport", async () => {
+    mocks.transport.mockResolvedValue(Response.json({ choices: [{ message: { content: "初筛" } }] }));
+    mocks.settings.endpoint = "https://deployment.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
+    mocks.settings.model = "deepseek-v4.1-flash-1017";
+    const beforeRequest = vi.fn(async () => { expect(mocks.transport).not.toHaveBeenCalled(); });
+    await callLLM([{ role: "user", content: "作品" }], { maxOutputTokens: 1024, lightweightScreening: true, beforeRequest });
+    expect(beforeRequest).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(mocks.transport.mock.calls[0][1].body)).toMatchObject({ max_tokens: 1024, enable_thinking: false });
+    mocks.transport.mockClear();
+    const refusal = new Error("budget exhausted");
+    await expect(callLLM([{ role: "user", content: "作品" }], { beforeRequest: async () => { throw refusal; } })).rejects.toBe(refusal);
+    expect(mocks.transport).not.toHaveBeenCalled();
   });
 
   it("uses the same managed transport for the full streaming answer on the first attempt", async () => {

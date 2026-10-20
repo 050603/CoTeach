@@ -249,12 +249,37 @@ function orderEqualTimeCommentReplies(events: AiInteractionEvent[]): AiInteracti
   return events;
 }
 
+/** A failed legacy attempt can retain its question before a canonical success
+ * fact exists. Merge only that proven operation in the display projection;
+ * the original events remain intact for research and failure analysis. */
+function mergeRetriedRequestEvents(events: AiInteractionEvent[]): AiInteractionEvent[] {
+  const groups = new Map<string, AiInteractionEvent[]>();
+  for (const event of events) {
+    if (event.actorRole !== "student" || event.eventType !== "request"
+      || !event.requestId?.trim() || !event.conversationId?.trim() || !event.content) continue;
+    const key = JSON.stringify([event.courseId, event.studentId, event.stageKey, event.conversationId,
+      event.requestId, event.source, event.actorRole, event.eventType, record(event.payload).workspaceKind ?? "document"]);
+    const group = groups.get(key) ?? []; group.push(event); groups.set(key, group);
+  }
+  const removed = new Set<AiInteractionEvent>();
+  const replacements = new Map<AiInteractionEvent, AiInteractionEvent>();
+  for (const group of groups.values()) {
+    const canonical = group.filter(event => record(event.payload).contentRef === "AiMessage"
+      && text(record(event.payload).messageId));
+    if (canonical.length !== 1 || group.length < 2 || group.some(event => event.content !== canonical[0].content)) continue;
+    const firstAt = group.map(eventTime).sort((left, right) => Date.parse(left) - Date.parse(right))[0];
+    for (const event of group) if (event !== canonical[0]) removed.add(event);
+    replacements.set(canonical[0], { ...canonical[0], payload: { ...canonical[0].payload, occurredAt: firstAt } });
+  }
+  return events.filter(event => !removed.has(event)).map(event => replacements.get(event) ?? event);
+}
+
 export function buildStudentAiInteractionTurns(
   sourceEvents: readonly AiInteractionEvent[],
 ): StudentAiInteractionTurn[] {
-  const events = orderEqualTimeCommentReplies(sourceEvents
+  const events = orderEqualTimeCommentReplies(mergeRetriedRequestEvents(sourceEvents
     .flatMap((event) => legacyCommentEvents(event) ?? [event])
-    .filter(isVisibleAiInteractionEvent)
+    .filter(isVisibleAiInteractionEvent))
     .sort((left, right) => eventTime(left).localeCompare(eventTime(right)) || left.id.localeCompare(right.id)));
   const grouped = new Map<string, AiInteractionEvent[]>();
   events.forEach((event) => {

@@ -5,7 +5,7 @@ import type {
   ShowcaseRecommendationCandidate, ShowcaseRecommendationReason,
 } from "./recommendation-types";
 
-export const SHOWCASE_ANALYSIS_VERSION = 1;
+export const SHOWCASE_ANALYSIS_VERSION = 2;
 export const DEFAULT_SHOWCASE_DIMENSIONS: ShowcaseQualityDimension[] = [
   { id: "completion", name: "任务完成度", description: "实际作品对项目要求和必交成果的完成情况", weight: 35 },
   { id: "accuracy", name: "内容准确性", description: "事实、概念和必要条件的准确性", weight: 30 },
@@ -82,20 +82,4 @@ export function validateShowcaseQualityAnalysis(value: unknown, dimensions: Show
   if (!reasons.length) throw new Error("QUALITY_EVIDENCE_REQUIRED");
   const dimensionScores = Object.fromEntries(dimensions.map(item => [item.id, Number(scores[item.id])]));
   return { qualityScore: Math.round(dimensions.reduce((sum, item) => sum + dimensionScores[item.id] * item.weight, 0)) / 100, dimensionScores, reasons };
-}
-
-export function chunkShowcaseEvidence(blocks: ShowcaseEvidenceBlock[], maxCharacters = 18_000): ShowcaseEvidenceBlock[][] {
-  const chunks: ShowcaseEvidenceBlock[][] = [];
-  let current: ShowcaseEvidenceBlock[] = [];
-  let length = 0;
-  for (const block of blocks) {
-    // Long paragraphs retain the source locator; no source content is silently dropped.
-    for (let start = 0; start < block.text.length; start += maxCharacters) {
-      const part = { ...block, text: block.text.slice(start, start + maxCharacters) };
-      if (length && length + part.text.length > maxCharacters) { chunks.push(current); current = []; length = 0; }
-      current.push(part); length += part.text.length;
-    }
-  }
-  if (current.length) chunks.push(current);
-  return chunks;
 }

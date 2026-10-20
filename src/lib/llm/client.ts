@@ -138,6 +138,9 @@ export type LlmCallOptions = {
   abortSignal?: AbortSignal;
   requestClass?: LlmRequestClass;
   maxTransientRetries?: number;
+  maxOutputTokens?: number;
+  lightweightScreening?: boolean;
+  beforeRequest?: () => Promise<void>;
 };
 
 export async function callLLM(
@@ -149,6 +152,9 @@ export async function callLLM(
     abortSignal: opts.abortSignal,
     requestClass: opts.requestClass ?? "standard",
     maxTransientRetries: opts.maxTransientRetries ?? 0,
+    maxOutputTokens: opts.maxOutputTokens,
+    lightweightScreening: opts.lightweightScreening,
+    beforeRequest: opts.beforeRequest,
   }), opts.abortSignal);
 }
 
@@ -318,6 +324,9 @@ async function callChatCompletions(
     abortSignal?: AbortSignal;
     requestClass: LlmRequestClass;
     maxTransientRetries: number;
+    maxOutputTokens?: number;
+    lightweightScreening?: boolean;
+    beforeRequest?: () => Promise<void>;
   },
 ): Promise<string> {
   const timeoutMs = resolveLlmRequestTimeoutMs(opts.requestClass);
@@ -328,6 +337,9 @@ async function callChatCompletions(
         jsonMode: opts.jsonMode,
         abortSignal: opts.abortSignal,
         timeoutMs,
+        maxOutputTokens: opts.maxOutputTokens,
+        lightweightScreening: opts.lightweightScreening,
+        beforeRequest: opts.beforeRequest,
       }), { callId: randomUUID(), source: "legacy-course-authoring", attempt, transportRetry: attempt > 1 }),
       { signal: opts.abortSignal },
     ),
@@ -377,7 +389,7 @@ function retainLegacyCourseResponse(error: unknown, rawResponse: string | undefi
 
 async function callChatCompletionsWithoutCourseLimit(
   messages: ChatMessage[],
-  opts: { jsonMode: boolean; abortSignal?: AbortSignal; timeoutMs: number },
+  opts: { jsonMode: boolean; abortSignal?: AbortSignal; timeoutMs: number; maxOutputTokens?: number; lightweightScreening?: boolean; beforeRequest?: () => Promise<void> },
 ): Promise<string> {
   if (isLlmCoolingDown()) {
     throw new LlmRateLimitError(Math.max(0, llmCooldownUntil - Date.now()));
@@ -393,6 +405,11 @@ async function callChatCompletionsWithoutCourseLimit(
   const url = endpoint.replace(/\/+$/, "") + "/chat/completions";
   const { signal, timeoutSignal } = withTimeout(opts.abortSignal, opts.timeoutMs);
   const courseGeneration = isCourseGenerationLlmContext();
+  const thinkingBody = opts.lightweightScreening
+    ? (await import("./screening-request")).screeningThinkingBody(model, endpoint) : {};
+  opts.abortSignal?.throwIfAborted();
+  // Reserve before starting usage observation: a deferred job has sent no provider request.
+  await opts.beforeRequest?.();
   const finishObservation = startClassroomAiCall("legacy-chat", "openai.chat", model);
   const inputCharacters = messages.reduce((sum, message) => sum + message.content.length, 0);
   let data: LegacyChatCompletion | undefined;
@@ -465,6 +482,8 @@ async function callChatCompletionsWithoutCourseLimit(
         model,
         messages,
         temperature: 0.5,
+        ...thinkingBody,
+        ...(opts.maxOutputTokens !== undefined ? { max_tokens: opts.maxOutputTokens } : {}),
         ...(useJsonMode ? { response_format: { type: "json_object" } } : {}),
       }),
       signal,

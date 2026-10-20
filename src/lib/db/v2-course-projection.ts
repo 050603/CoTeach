@@ -129,7 +129,7 @@ async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, r
   const [submissions, reflections, evaluations, supports, interventions, announcements, todos, resources, signals, directives, events, workspaces, companions, aiInteractionEvents, aiLearningTimingByStudent, enrolledCount, showcase, documentVersions, experimentAssignments, experimentDrafts, experimentPosttests] = await Promise.all([
     privateRows ? privateRows.then(rows => rows.submissions) : db.classroomSubmission.findMany({ where: { participationId: { in: participationIds }, ...submissionScope } }),
     privateRows ? privateRows.then(rows => rows.reflections) : db.reflection.findMany({ where: { participationId: { in: ownParticipationIds } } }),
-    common("evaluations", { where: { participationId: { in: participationIds } }, select: { metadata: true } }, args => db.evaluation.findMany(args)),
+    common("evaluations", { where: { participationId: { in: participationIds } }, select: { metadata: true, result: true } }, args => db.evaluation.findMany(args)),
     privateRows ? privateRows.then(rows => rows.supports) : db.aiSupportRecord.findMany({ where: { offeringId, OR: [{ participationId: { in: participationIds } }, { structuredPayload: { path: ["instanceId"], equals: id } }],
       ...(studentId ? { AND: [{ OR: ["aiAssessmentSuggestions", "aiSupports", "aiContributions", "studentAiDecisions"].map(collection => ({ structuredPayload: { path: ["collection"], equals: collection } })) }] } : {}) } }),
     common("interventions", { where: { offeringId, metadata: { path: ["instanceId"], equals: id } } }, args => db.intervention.findMany(args)),
@@ -157,7 +157,7 @@ async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, r
     status: submittedEnrollments.has(item.enrollmentId) ? "submitted" as const : draftEnrollments.has(item.enrollmentId) ? "in-progress" as const : "not-started" as const,
   }));
   const findUser = (participationId: string) => instance.participations.find(p => p.id === participationId)?.enrollment.user;
-  const collection = <K extends keyof Course>(rows: Array<{ metadata: unknown }>, name: K): Course[K] => Array.from(new Map(rows.filter(r => object(r.metadata).collection === name).map(r => { const item = view<{ id: string }>(r.metadata); return [item.id, item]; })).values()) as Course[K];
+  const collection = <K extends keyof Course>(rows: Array<{ metadata: unknown; result?: unknown }>, name: K): Course[K] => Array.from(new Map(rows.filter(r => object(r.metadata).collection === name).map(r => { const item = (view(r.metadata) ?? r.result) as { id: string }; return [item.id, item]; })).values()) as Course[K];
   const uploadViews = collection(submissions.filter(submission => submission.status !== "ARCHIVED").map(submission => ({ metadata: submission.payload })), "uploads") ?? [];
   const uploadAssets = uploadViews.length ? await db.fileAsset.findMany({ where: { id: { in: uploadViews.map(upload => upload.id) }, deletedAt: null }, select: { id: true, offeringId: true, uploadedById: true, originalName: true, mimeType: true, size: true } }) : [];
   const uploads = uploadViews.flatMap(upload => {
@@ -196,7 +196,8 @@ async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, r
     students: instance.participations.map(p => ({ id: p.enrollment.userId, name: p.enrollment.user.displayName, joinedAt: (p.firstEnteredAt ?? p.enrollment.joinedAt).toISOString(), stageProgress: object(p.stageProgress).progress as Record<string, number> ?? {}, lastSeenAt: p.lastEnteredAt?.toISOString() })),
     aiLearningProgress: Object.fromEntries(workspaces.flatMap(w => { const user = findUser(w.participationId); const progress = object(w.projectState).aiLearningProgress as StudentAiProgress | undefined; return user && progress ? [[user.id, progress]] : []; })),
     submissions: Array.from(new Map(submissions.filter(s => !s.stageKey.startsWith("evidence:")).map(s => { const value: NonNullable<Course["submissions"]>[number] = view<Course["submissions"] extends Array<infer T> | undefined ? T : never>(s.payload) ?? { id: s.id, courseId: id, studentId: findUser(s.participationId)?.id, stageKey: s.stageKey, type: "document", title: s.stageKey, content: JSON.stringify(s.payload), createdAt: s.createdAt.toISOString(), updatedAt: s.updatedAt.toISOString() }; return [value.id, value]; })).values()),
-    reflections: reflections.map(r => view<NonNullable<Course["reflections"]>[number]>(r.metadata) ?? { id: r.id, courseId: id, studentId: findUser(r.participationId)?.id ?? "", studentName: findUser(r.participationId)?.displayName ?? "", content: r.content, createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString() }),
+    reflections: reflections.map(r => ({ id: r.id, courseId: id, studentId: findUser(r.participationId)?.id ?? "", studentName: findUser(r.participationId)?.displayName ?? "", createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(),
+      ...view<Partial<NonNullable<Course["reflections"]>[number]>>(r.metadata), content: r.content })),
     evaluations: collection(evaluations, "evaluations"), feedback: collection(evaluations, "feedback"), rubricScores: collection(evaluations, "rubricScores"), learningEvidence: collection(submissions.map(s => ({ metadata: s.payload })), "learningEvidence"), artifactSnapshots: collection(submissions.map(s => ({ metadata: s.payload })), "artifactSnapshots"), aiAssessmentSuggestions: supports.filter(s => object(s.structuredPayload).collection === "aiAssessmentSuggestions").map(s => view(s.structuredPayload)),
     aiSupports: supports.filter(s => object(s.structuredPayload).collection === "aiSupports").map(s => view(s.structuredPayload)),
     aiContributions: supports.filter(s => object(s.structuredPayload).collection === "aiContributions").map(s => view(s.structuredPayload)),
@@ -329,7 +330,9 @@ export async function persistInstanceCourse(db: Prisma.TransactionClient, before
   for (const row of changed("reflections") as NonNullable<Course["reflections"]>) {
     const p = participationFor(row.studentId); if (!p) throw new Error("REFLECTION_PARTICIPATION_REQUIRED");
     const previous = await db.reflection.findUnique({ where: { id: row.id } }); if (previous && previous.participationId !== p.id) throw new Error("REFLECTION_SCOPE_MISMATCH");
-    await db.reflection.upsert({ where: { id: row.id }, create: { id: row.id, participationId: p.id, activityId: instance.activityId, authorId: row.studentId, content: row.content, metadata: meta("reflections", row) }, update: { content: row.content, metadata: meta("reflections", row) } });
+    const { content, ...reflectionView } = row;
+    const metadata = meta("reflections", reflectionView);
+    await db.reflection.upsert({ where: { id: row.id }, create: { id: row.id, participationId: p.id, activityId: instance.activityId, authorId: row.studentId, content, metadata }, update: { content, metadata } });
   }
   for (const collection of ["learningEvidence", "artifactSnapshots", "teamContributions"] as const) for (const item of changed(collection)) {
     const row = item as Record<string, unknown>;
@@ -345,7 +348,8 @@ export async function persistInstanceCourse(db: Prisma.TransactionClient, before
       const participants = participantsFor(row, true);
       for (const p of participants) { if (!p) continue;
         const id = `${collection}:${item.id}:${p.id}`;
-        const data = { participationId: p.id, studentId: p.enrollment.userId, activityId: instance.activityId, type: collection.toUpperCase(), evaluatorType: row.sourceRole === "ai" ? "AI" : actor?.role.toUpperCase() ?? "SYSTEM", evaluatorId: row.sourceRole === "ai" ? undefined : actor?.id, score: typeof (row.score ?? row.total ?? row.finalTotal) === "number" ? Number(row.score ?? row.total ?? row.finalTotal) : undefined, rubric: row.dimensionScores ? json(row.dimensionScores) : undefined, result: json(item), content: String(row.content ?? row.comment ?? row.summary ?? ""), metadata: meta(collection, item) };
+        const data = { participationId: p.id, studentId: p.enrollment.userId, activityId: instance.activityId, type: collection.toUpperCase(), evaluatorType: row.sourceRole === "ai" ? "AI" : actor?.role.toUpperCase() ?? "SYSTEM", evaluatorId: row.sourceRole === "ai" ? undefined : actor?.id, score: typeof (row.score ?? row.total ?? row.finalTotal) === "number" ? Number(row.score ?? row.total ?? row.finalTotal) : undefined, rubric: row.dimensionScores ? json(row.dimensionScores) : undefined, result: json(item), content: String(row.content ?? row.comment ?? row.summary ?? ""), metadata: json({ schemaVersion: 2, instanceId: instance.id, collection,
+          provenance: actor ? { actorId: actor.id, actorRole: actor.role } : { actorRole: "system" } }) };
         await db.evaluation.upsert({ where: { id }, create: { id, ...data }, update: data });
       }
     }
