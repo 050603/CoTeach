@@ -3,36 +3,51 @@
 # Excludes anything that isn't needed for `next build` so the build context
 # stays small and the build cache isn't invalidated by local artifacts.
 
+# ---- Secrets — never bake into a layer ----
+.env*
+**/.env*
+!.env.example
+server-providers.yml
+**/server-providers.yml
+*.pem
+**/*.pem
+*.key
+**/*.key
+*.crt
+**/*.crt
+
 # ---- Dependencies & build artifacts (regenerated inside the image) ----
 node_modules
 **/node_modules
 .next*
+**/.next*
 out
+**/out
 dist
+**/dist
 build
+**/build
 coverage
+**/coverage
 .nyc_output
+**/.nyc_output
 
 # ---- Local runtime data (must NOT ship inside the image) ----
 .openpbl-data
+**/.openpbl-data
 .openpbl-runtime
+**/.openpbl-runtime
 .cache
+**/.cache
 data
 backups
+**/backups
 artifacts
 output
 # Rebuilt by the production build and dependency installation.
 workers
 public/vendor/maic-importer
 public/vendor/pdfjs
-
-# ---- Secrets — never bake into a layer ----
-.env*
-!.env.example
-server-providers.yml
-*.pem
-*.key
-*.crt
 
 # ---- Version control / IDE ----
 .git
@@ -48,6 +63,7 @@ Thumbs.db
 
 # ---- Logs ----
 *.log
+**/*.log
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

@@ -27,6 +27,7 @@ WORKDIR /app
 # Copy only the manifests needed for `pnpm install --frozen-lockfile` so the
 # layer is cached across source changes.
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY patches/ ./patches/
 COPY packages/ ./packages/
 
 # `postinstall` builds the workspace packages (mathml2omml, pptxgenjs,

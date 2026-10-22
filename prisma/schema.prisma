@@ -447,13 +447,13 @@ model PublicDiscussionTurn {
 
 model ClassroomParticipation {
   aiTaskRequestAliases AiTaskRequestAlias[]
-  id             String    @id @default(uuid())
-  instanceId     String
-  enrollmentId   String
-  firstEnteredAt DateTime?
-  lastEnteredAt  DateTime?
-  completedAt    DateTime?
-  stageProgress  Json?
+  id                   String               @id @default(uuid())
+  instanceId           String
+  enrollmentId         String
+  firstEnteredAt       DateTime?
+  lastEnteredAt        DateTime?
+  completedAt          DateTime?
+  stageProgress        Json?
 
   instance            ClassroomInstance        @relation(fields: [instanceId], references: [id], onDelete: Cascade)
   enrollment          Enrollment               @relation(fields: [enrollmentId], references: [id], onDelete: Cascade)
@@ -1280,23 +1280,23 @@ model AiMessage {
 
 model AiTask {
   requestAliases AiTaskRequestAlias[]
-  id             String    @id @default(uuid())
+  id             String               @id @default(uuid())
   conversationId String?
   offeringId     String?
   createdById    String
   taskType       String
-  status         String    @default("PENDING")
+  status         String               @default("PENDING")
   queueKey       String?
   availableAt    DateTime?
   leaseUntil     DateTime?
-  attemptCount   Int       @default(0)
+  attemptCount   Int                  @default(0)
   input          Json?
   output         Json?
-  error          String?   @db.Text
+  error          String?              @db.Text
   startedAt      DateTime?
   completedAt    DateTime?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
 
   conversation      AiConversation?       @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   offering          CourseOffering?       @relation(fields: [offeringId], references: [id], onDelete: Cascade)
