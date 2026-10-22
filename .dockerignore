@@ -15,14 +15,20 @@ coverage
 
 # ---- Local runtime data (must NOT ship inside the image) ----
 .openpbl-data
+.openpbl-runtime
+.cache
+data
+backups
+artifacts
 output
+# Rebuilt by the production build and dependency installation.
+workers
+public/vendor/maic-importer
+public/vendor/pdfjs
 
 # ---- Secrets — never bake into a layer ----
-.env
-.env.local
-.env.*.local
-.env.production
-.env.development
+.env*
+!.env.example
 server-providers.yml
 *.pem
 *.key

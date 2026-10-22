@@ -2,7 +2,6 @@ import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import type { Course } from '@/lib/session/types';
-import type { PendingDocumentReview } from '@/lib/browser/document-review';
 import { emitDocumentReviewCompletion } from '@/lib/browser/document-review-notifications';
 import type { PlateDocumentEditor } from '@/components/plate-document-editor';
 import type { AiMemberWorkspace } from '@/components/views/student/ai-member-workspace';
@@ -11,7 +10,7 @@ import { createPblTemplateCourse } from '@/lib/platform/pbl-template';
 const state = vi.hoisted(() => ({ course: undefined as unknown as Course,
   editor: undefined as unknown as ComponentProps<typeof PlateDocumentEditor>,
   member: undefined as unknown as ComponentProps<typeof AiMemberWorkspace>,
-  persist: vi.fn(), post: vi.fn(), review: vi.fn(), manual: vi.fn(), pending: [] as PendingDocumentReview[] }));
+  persist: vi.fn(), post: vi.fn(), review: vi.fn(), manual: vi.fn() }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ replace: vi.fn() }) }));
 vi.mock('@/lib/session/store', () => ({
   useCourse: () => state.course, useHydrated: () => true,
@@ -31,11 +30,6 @@ vi.mock('@/components/views/student/final-artifact-submission', () => ({ FinalAr
 vi.mock('@/components/views/student/external-artifact-submission', () => ({ ExternalArtifactSubmission: () => null }));
 vi.mock('@/components/views/student/ai-member-workspace', () => ({ AiMemberWorkspace: (props: ComponentProps<typeof AiMemberWorkspace>) => { state.member = props; return null; } }));
 vi.mock('@/lib/browser/ai-event-outbox', () => ({ flushAiInteractionEvents: async () => undefined, queueAiInteractionEvent: vi.fn() }));
-vi.mock('@/lib/browser/document-review', () => ({
-  readPendingDocumentReviews: (scope: string) => state.pending.filter(row => row.scope === scope),
-  queueDocumentReview: (body: unknown) => ({ body: JSON.stringify(body), requestId: 'review-1' }),
-  acknowledgeDocumentReview: async (_row: unknown, payload: { status?: string }) => payload.status !== 'processing',
-}));
 vi.mock('@/components/plate-document-editor', async () => {
   const { useImperativeHandle } = await import('react');
   return { PlateDocumentEditor: (props: ComponentProps<typeof PlateDocumentEditor>) => {
@@ -65,7 +59,7 @@ function fixture(id = 'course-1'): Course {
 }
 beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-01-01T00:00:00Z')); vi.spyOn(Math, 'random').mockReturnValue(0);
-  state.pending = []; state.course = fixture(); state.post.mockReset(); state.review.mockReset(); state.persist.mockReset(); state.manual.mockReset();
+  state.course = fixture(); state.post.mockReset(); state.review.mockReset(); state.persist.mockReset(); state.manual.mockReset();
   state.persist.mockImplementation(async (input) => ({ ...input, version: 2 }));
   state.review.mockImplementation(() => new Promise(() => undefined));
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -104,12 +98,18 @@ it('never submits automatic reviews after typing, autosave, refresh or completio
 
 it('ignores retained and malformed legacy review outboxes without blocking document saves', async () => {
   localStorage.setItem('openpbl:document-review:v1:legacy', '{corrupt');
-  state.pending = [{ key: 'legacy', scope, requestId: 'old-review', createdAt: Date.now(), body: '{}' }];
+  const key = `openpbl:document-review:v1:${encodeURIComponent(scope)}:old-review`;
+  const retained = JSON.stringify({ key, scope, requestId: 'old-review', createdAt: Date.now(), body: JSON.stringify({
+    action: 'proactive-document-comments', courseId: 'course-1', studentId: 'student-1', stageKey: 'make', workspaceKind: 'document',
+    requestId: 'old-review', documentHtml: html, paragraphs: [{ candidateId: 'p1', blockIndex: 0, targetText: '观察记录' }],
+  }) });
+  localStorage.setItem(key, retained);
   await mount();
   act(() => state.editor.onChange('<p>这是继续编辑的新正文，旧审阅任务不影响保存。</p>'));
   await tick(900); await tick(60_000);
   expect(state.persist).toHaveBeenCalledOnce(); expect(state.post).not.toHaveBeenCalled();
   expect(localStorage.getItem('openpbl:document-review:v1:legacy')).toBe('{corrupt');
+  expect(localStorage.getItem(key)).toBe(retained);
   expect(screen.queryByText(/自动审阅|重新审阅|批注请求/)).toBeNull();
 });
 

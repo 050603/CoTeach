@@ -73,7 +73,7 @@ test('smoke parameters are explicit; selecting only unit requires no browsers or
   });
   assert.ok(unit.args.includes('--reporter=json'));
   assert.ok(unit.args.includes('--maxWorkers=4'));
-  for (const entry of ['src/next-config.test.ts', 'src/lib/browser/document-review.test.ts', 'src/lib/openmaic/utils/iframe.test.ts', 'src/lib/observability/edge-log-reader.test.ts', 'src/lib/observability/nginx-edge-metrics.test.ts',
+  for (const entry of ['src/next-config.test.ts', 'src/lib/browser/document-review-notifications.test.ts', 'src/lib/openmaic/utils/iframe.test.ts', 'src/lib/observability/edge-log-reader.test.ts', 'src/lib/observability/nginx-edge-metrics.test.ts',
     'src/lib/observability/metrics.test.ts', 'src/lib/observability/main-thread-cpu.test.ts',
     'src/lib/openmaic/server/encoded-monaco-runtime.test.ts',
     'src/lib/openmaic/server/encoded-monaco-bundle.test.ts',
