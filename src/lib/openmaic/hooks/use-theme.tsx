@@ -12,6 +12,12 @@ interface ThemeContextType {
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
+// Resource players may overlap. Restore the remaining player's theme (or the
+// host page's original theme) when one closes, rather than leaking .dark into
+// the light project workspace after client-side navigation.
+const activeDocumentThemes = new Map<symbol, 'light' | 'dark'>();
+let originalDocumentDark = false;
+
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<Theme>('system');
   const [systemTheme, setSystemTheme] = useState<'light' | 'dark'>('light');
@@ -34,11 +40,16 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // Apply theme to document
   useEffect(() => {
     const root = document.documentElement;
-    if (resolvedTheme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
+    const owner = Symbol('openmaic-theme');
+    if (!activeDocumentThemes.size) originalDocumentDark = root.classList.contains('dark');
+    activeDocumentThemes.set(owner, resolvedTheme);
+    root.classList.toggle('dark', resolvedTheme === 'dark');
+
+    return () => {
+      activeDocumentThemes.delete(owner);
+      const remainingTheme = [...activeDocumentThemes.values()].at(-1);
+      root.classList.toggle('dark', remainingTheme ? remainingTheme === 'dark' : originalDocumentDark);
+    };
   }, [resolvedTheme]);
 
   // Listen to system theme changes

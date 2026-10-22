@@ -1,8 +1,8 @@
-# 功能状态与保留边界
+# 功能开关、实现限制与兼容边界
 
-本表记录功能入口、开关和维护边界，供仓库清理与后续开发使用。源码存在、配置启用、页面可用和完整验收是不同事实；保留或清理代码本身不代表功能已通过实际课堂验收。未列出的模块仍须核对调用方、持久化数据与运维入口，不能据此判为废弃。
+本文面向维护者，记录容易误判为废弃的功能、启用条件和已知实现限制。教师与学生操作见[使用说明](user-guide.md)，总体模块关系见[系统架构](architecture.md)。源码实现与实际部署状态分别核对，本文不保存某台机器的开关或验收快照；未列出的模块仍须检查调用方、持久化数据与运维入口。
 
-## 当前产品入口
+## 当前入口的维护边界
 
 | 能力 | 当前入口与行为 | 维护边界 |
 | --- | --- | --- |
@@ -10,10 +10,10 @@
 | 课堂编辑与 AI 修改 | 备课发布中心进入[课堂编辑器](../src/app/teacher/prepare/[id]/classroom-editor/page.tsx)；携带课程身份的 AI 编辑经过模板授权 | 不能因通用 Pro 切换按钮隐藏而删除教师编辑器、编辑 Agent 或工作区包 |
 | 实验前后测、独立后测、问卷及结果 | 课堂实验配置、教学班章节活动、教师结果页与学生活动页 | 保留答题、草稿、提交、复看和导出；课程结束后的写入限制见[用户说明](user-guide.md)与服务端合同 |
 | 文档与代码 AI 协作 | 学生项目实践工作台；文档由学生主动发起讨论、检查或委派 | 保留异步请求回执、后台任务、代码审阅队列、恢复与审计；文档自动批注旧客户端不再承担入口职责 |
-| 公开追问与辩论 | [公开讨论服务](../src/lib/public-discussion/service.ts)要求 `ENABLE_PUBLIC_DISCUSSION=true`；本机部署当前已启用 | 属于在用课堂能力。配置缺省时关闭不代表废弃；后续变更需验证师生同步、权限、回应与总结 |
+| 公开追问与辩论 | [公开讨论服务](../src/lib/public-discussion/service.ts)要求 `ENABLE_PUBLIC_DISCUSSION=true`；教师从知识讲授阶段的课堂工具进入，学生在课堂中接收点名 | 保留师生入口和讨论记录；缺省关闭。启用后需验证师生同步、权限、语音或文字回应与总结 |
 | 已结束课堂复看与研究留存 | 学生学习记录、教师课堂记录及研究导出 | 内容、答案、解释、AI 过程与版本应继续可读；清理自动测试数据不能删除真实记录或人工测试课程 |
 
-## 可选能力与未接入入口
+## 开关与可选入口
 
 | 能力 | 源码事实与启用条件 | 保留原因、缺口与启用前验证 |
 | --- | --- | --- |
@@ -26,16 +26,16 @@
 
 `NEXT_PUBLIC_*` 在 Next.js 构建时进入浏览器产物，修改运行服务环境后仅重启不能更新这类前端开关。服务端变量按实际读取位置生效；核对部署状态时应同时确认构建身份、服务环境与真实请求，不能把源码缺省值当成当前发布值。
 
-## 保留的功能缺口
+## 已知实现限制
 
 | 能力 | 已有实现与明确缺口 | 后续验收 |
 | --- | --- | --- |
-| tldraw 协作白板同步 | [服务端](../src/lib/realtime/tldraw-sync-server.ts)具有课堂授权、WebSocket 与 SQLite 持久化；[启动入口](../src/instrumentation-node.ts)由 `ENABLE_TLDRAW_SYNC=true` 控制。当前未确认应用内客户端接线，本机进程未设置此开关 | 接入客户端后验证权限、多人同步、离线重连及恢复；使用独立端口，避免与代码运行器占用的 3002 冲突 |
+| tldraw 协作白板同步 | [服务端](../src/lib/realtime/tldraw-sync-server.ts)具有课堂授权、WebSocket 与 SQLite 持久化；[启动入口](../src/instrumentation-node.ts)由 `ENABLE_TLDRAW_SYNC=true` 控制。应用内尚未发现连接该同步服务的客户端入口 | 接入客户端后验证权限、多人同步、离线重连及恢复；通过 `TLDRAW_SYNC_PORT` 使用独立端口，避免与代码运行器默认的 3002 冲突 |
 | 画布插入与链接 | [画布](../src/components/openmaic/slide-renderer/Editor/Canvas/index.tsx)保留已有元素编辑；双击插入文本、自定义形状和 LinkDialog 仍有空实现。[框选创建](../src/components/openmaic/slide-renderer/Editor/Canvas/hooks/useInsertFromCreateSelection.ts)已支持文本，但形状、线段创建仍待实现，拖放文本入口也需接通 | 分别验证文本插入、形状与线段创建、拖放、超链接保存及撤销，不能由已有拖动/缩放推断所有创建手势可用 |
 | 表格内容及音频元素编辑 | [表格](../src/components/openmaic/slide-renderer/components/element/TableElement/index.tsx)已有选中、拖动与缩放，单元格编辑未完成；[可编辑元素](../src/components/openmaic/slide-renderer/Editor/Canvas/EditableElement.tsx)与[屏幕元素](../src/components/openmaic/slide-renderer/Editor/ScreenElement.tsx)的音频映射仍未接入 | 表格展示继续保留；补齐后分别验证内容修改、保存回读、音频元素播放及编辑，不与现有讲课音轨混淆 |
 | MAIC Agent 配额源 | [配额 hook](../src/lib/openmaic/agent/runtime/quota.ts)存在；[Agent 构建](../src/lib/openmaic/agent/runtime/build-agent.ts)暂以 `Number.MAX_SAFE_INTEGER` 作为剩余额度，真实预算源未接入。已有工具白名单、模型与编辑链路保留 | 接入真实额度后验证耗尽、并发扣减和失败恢复；当前不能声称已实施配额限制 |
 
-## 退役界面与仍需保留的兼容职责
+## 退役界面的兼容职责
 
 | 已退役部分 | 保留的实际职责 | 回归边界 |
 | --- | --- | --- |

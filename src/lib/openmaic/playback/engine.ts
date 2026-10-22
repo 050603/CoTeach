@@ -1383,12 +1383,22 @@ export class PlaybackEngine {
         };
 
         const preserveSpeechForRetry = () => {
+          if (this.speechClockTimer) clearInterval(this.speechClockTimer);
+          this.speechClockTimer = null;
           this.actionIndex = speechActionIndex;
           this.pendingSpeechStartRatio = speechStartRatio;
           if (this.mode !== 'paused') this.setMode('idle');
           this.actionEngine.clearEffects();
           this.activeEffectRange = null;
         };
+
+        this.audioPlayer.onError?.((error) => {
+          if ((this.mode !== 'playing' && this.mode !== 'paused')
+            || this.currentSpeechActionId !== speechAction.id
+            || this.seekVersion !== speechPlaybackVersion) return;
+          preserveSpeechForRetry();
+          this.callbacks.onError?.(error);
+        });
 
         this.audioPlayer
           .play(speechAction.audioId || '', speechAction.audioUrl, speechStartRatio)

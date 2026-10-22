@@ -7,7 +7,7 @@
 | 记录 | 含义与使用方式 |
 | --- | --- |
 | `ActivityProgress` | 某条选课对活动的最新状态和答案投影；重交会更新，不能据此恢复历次尝试 |
-| `ActivitySubmission` | 每次普通活动成功提交的活动版本、配置、答案和研究键快照；与最新进度在同一事务写入 |
+| `ActivitySubmission` | 普通活动的历次提交与独立后测的一次正式提交，保存活动版本、配置、答案和研究键快照；与最新进度在同一事务写入 |
 | `ClassroomParticipation`、`StudentProjectWorkspace`、`ClassroomSubmission` | 课堂参与、项目和各阶段的当前状态；阶段提交不是逐次操作历史 |
 | `ArtifactVersion` | 成果的独立版本、文件/HTML 引用和提交状态；已保存版本不被后续提交覆盖 |
 | `ExperimentAssessmentAssignment` | 某场次某条选课固定的前后测题目与情境次序，后续题目配置变化不替换已分配内容 |
@@ -15,9 +15,10 @@
 | `ExperimentAssessmentSubmission` | 每个场次、选课、测量阶段的一次正式题目和答案快照；相同答案重试复用已提交记录，不同答案重交返回冲突 |
 | `LearningEvent`、`AiInteractionEvent`、`DomainEvent` | 分别记录学习、AI 交互与业务操作事实；同一操作可在多个事实层记录，不能简单相加为实验尝试次数 |
 | `AiConversation`、`AiMessage`、`AiTask` | 会话、完整消息历史与生成任务回执；页面或模型只读取近期消息不代表旧消息已删除。任务状态与消息证据要分别保留，失败回执不能冒充成功答复 |
+| `AiTaskRequestAlias` | 已接收代码后台请求的原编号、原载荷和任务映射；重放可关联原回执，不等同于新增模型尝试 |
 | `GenerationJob`、`GenerationCheckpoint` | 生成与恢复的运行状态；检查点按任务和步骤更新，不是追加式实验档案 |
 
-[活动提交服务](../../src/lib/platform/submissions.ts)在事务内确认活动版本，题目已变化时拒绝旧版本答案。再次提交相同普通活动答案仍新增历史记录；实验测量使用相反的“一阶段一次正式提交”规则。分析必须区分这两种计数。
+[活动提交服务](../../src/lib/platform/submissions.ts)在事务内确认活动版本，题目已变化时拒绝旧版本答案。再次提交相同普通活动答案仍新增历史记录；实验测量使用“一阶段一次正式提交”规则。[独立后测](../../src/lib/platform/posttest-service.ts)也只保留一次正式提交，但使用 `ActivitySubmission`；开放期间相同题目与答案的重放复用原回执，不同答案重交拒绝。其草稿位于 `ActivityProgress.progressData.posttestDraft`，正式提交后移除。分析应先区分活动类型和测量入口，不能将同一表的所有记录统一解释为可重交作业。
 
 发布课堂使用场次绑定的模板版本；设计修改经备课入口形成相应草稿/版本，不能通过授课动作覆盖已发布设计。模板 snapshot 存设计，实例 runtimeConfig 存运行控制，提交 payload 存学生内容，事实 payload 存单次操作。教材修订、实际采用章节和证据快照用于解释生成依据，不能以当前教材内容替代当时采用的证据。
 
@@ -33,7 +34,7 @@
 | 项目草稿、阶段提交、白板和成果版本 | `StudentProjectWorkspace`、`ClassroomSubmission`、`GroupBoard`、`ArtifactVersion`；课程动作通过 `COURSE_ACTION` 保存成功操作与幂等回执 | `type=domain` 保留动作历史；学生 ZIP 只覆盖其约定的正式记录。当前草稿、白板、引用文件与成果版本需联合备份，编辑器尚未上传的内容不算已留存 |
 | 展示与公共讨论 | `ShowcasePresentation`、`PublicDiscussionSession`、`PublicDiscussionTurn` 及相关操作事实 | `type=domain` 不替代逐轮讨论正文；需保留讨论轮次、场次、学生身份和成果版本引用，文件字节由本地完整备份保护 |
 | 反思、体验问卷、自评互评和教师评价 | `Reflection`、`Evaluation` 及课程动作/课堂结果事实；部分投影通过同 ID upsert 更新 | 不能将实体当前值当成每次提交历史；结合 `type=domain` / `outcomes` 的成功操作和回执，学生 ZIP 提供当前记录 |
-| 前后测、首课及普通活动问卷 | `ExperimentAssessmentAssignment`、草稿/正式提交、`ActivitySubmission` 和最新 `ActivityProgress` | `type=experiments`、`submissions` 保存题目与答案快照；首次问卷 CSV 是最新值，不能替代历次提交 |
+| 前后测、独立后测及普通活动问卷 | `ExperimentAssessmentAssignment`、草稿/正式提交、`ActivitySubmission` 和最新 `ActivityProgress` | 课堂测量使用 `type=experiments`；独立后测和普通活动使用 `type=submissions`。问卷 CSV 是最新值，不能替代历次提交 |
 | 教师干预与教学调控 | `Intervention`、`TeacherAgentDirective`、`LearningSignal`、`AiSupportRecord` 及相关 `DomainEvent` | 同时保留实体和动作，研究键可能为空；系统推断、教师判断和学生原始行为应保持类别差异 |
 
 当前课程动作由[课程动作服务](../../src/lib/courses/action-service.ts)提交，投影由[课堂投影持久化](../../src/lib/db/v2-course-projection.ts)写入；正式课堂结果另有[结果服务](../../src/lib/platform/classroom-outcomes.ts)。不同入口的成功事实可能使用不同事件类型，不能只过滤 `CLASSROOM_` 前缀就宣称覆盖五阶段全部操作。

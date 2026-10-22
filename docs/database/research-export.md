@@ -7,7 +7,7 @@
 | `type` | 数据源与范围 | 排序时间 | 默认字段（另含 `id`、`researchKey`、`quality`） |
 | --- | --- | --- | --- |
 | `events`（默认） | 该教学班的 `LearningEvent` | `receivedAt` | 章节、活动、课堂实例、事件类型与版本、发生/接收时间、来源、时长 |
-| `submissions` | 选课与活动均属于该教学班的 `ActivitySubmission` | `submittedAt` | 活动 ID、活动版本、提交时间 |
+| `submissions` | 选课与活动均属于该教学班的 `ActivitySubmission`，含独立后测正式答案 | `submittedAt` | 活动 ID、活动版本、提交时间 |
 | `experiments` | 选课与场次均属于该教学班的 `ExperimentAssessmentSubmission` | `submittedAt` | 课堂实例、活动、场次编号、测量阶段、A/B 次序、客观分数及总分、提交时间 |
 | `outcomes` | 该教学班 `DomainEvent` 中 `CLASSROOM_` 前缀事件 | `createdAt` | 课堂实例、事件类型、记录时间 |
 | `ai` | 该教学班的 `AiInteractionEvent` | `createdAt` | 课堂实例、事件类型、角色类别、记录时间 |
@@ -23,6 +23,8 @@
 消息先在数据库内核对 `AiConversation → ClassroomParticipation → Enrollment` 与 `ClassroomInstance → Activity → Chapter` 的教学班，以及会话用户、选课用户、非空消息用户的一致性，再按时间和 ID 分页。会话教学班为空时，只有完整参与链可以证明归属才纳入；显式填写其他教学班的会话排除。已退出选课和已结束场次不因当前状态被排除。早期无参与记录的会话只有明确绑定本教学班、并存在同用户同教学班选课时才导出，标记 `association=offering_only`，课堂、活动和章节为 `null`，不从自由文本或 metadata 猜测场次。有参与链的记录为 `association=classroom`。无法证明归属的历史消息不强行匹配，需要在受控全库核查中单独诊断。
 
 `experiments.phase` 为 `pretest` 或 `posttest`；`variant` 为 `none`、`A_PRE_B_POST` 或 `B_PRE_A_POST`，表示题目情境的前后测次序，不能自行解释为实验组/控制组。配对分析至少同时使用 `researchKey + classroomInstanceId`，避免混合不同场次。
+
+教学班目录直接添加的后测属于 `Activity.type=POSTTEST`，通过 `type=submissions&includeContent=true` 导出提交时的 `activitySnapshot` 和 `payload.answers`，不会出现在 `type=experiments` 中。其草稿保存在最新活动进度中，不属于正式提交导出。普通活动可以多次提交，独立后测锁定一次正式答案，两者不能采用相同的重交次数解释。
 
 此接口导出上述事实、消息与提交记录，不是全库备份。公开讨论逐轮正文、干预实体、成果文件和所有评价没有独立的分页类型；部分历史 AI 正文仅在旧事件 payload 中，不是 `AiMessage`，须同时保留 `type=ai&includeContent=true`。是否有相应记录应按实际写入入口核对，不能把未返回的数据推断为没有发生。
 

@@ -219,10 +219,7 @@ describe("AdaptiveAiLearningRuntime seamless sequencing", () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       void input;
       void init;
-      return {
-        ok: true,
-        json: async () => ({ state: completedState }),
-      };
+      return Response.json({ state: completedState });
     });
     vi.stubGlobal("fetch", fetchMock);
 
@@ -257,10 +254,7 @@ describe("AdaptiveAiLearningRuntime seamless sequencing", () => {
   });
 
   it("keeps one main player mounted and inserts prepared scenes into its queue", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => ({
-      ok: true,
-      json: async () => ({ state: adaptiveState }),
-    })));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ state: adaptiveState })));
     render(
       <AdaptiveAiLearningRuntime
         backHref="/student/course-1"
@@ -284,7 +278,9 @@ describe("AdaptiveAiLearningRuntime seamless sequencing", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("does not mount the main player while a persisted prerequisite gap is being queued", async () => {
+  it.each(['none', 'stall', 'lost-ack'])("keeps prerequisite preparation recoverable after %s", async (fault) => {
+    const stalls = fault !== 'none';
+    if (stalls) vi.useFakeTimers();
     const courseWithGap = structuredClone(course) as Course;
     const plan = courseWithGap.content.adaptiveLearningPlan!;
     plan.pretest.questions = [{
@@ -329,9 +325,17 @@ describe("AdaptiveAiLearningRuntime seamless sequencing", () => {
     const firstRequest = new Promise<void>((resolve) => {
       releaseRequest = resolve;
     });
-    vi.stubGlobal("fetch", vi.fn(async () => {
-      await firstRequest;
-      return { ok: true, json: async () => ({ state: stateWithGap }) } as Response;
+    const savedRunIds: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (_input, init) => {
+      const body = JSON.parse(String(init?.body));
+      if (fault === 'lost-ack') {
+        if (body.action === 'upsert-branch-run') {
+          savedRunIds.push(body.run.id);
+          stateWithGap.branchRuns = [...stateWithGap.branchRuns.filter((run) => run.id !== body.run.id), body.run];
+          if (savedRunIds.length === 1) await firstRequest;
+        }
+      } else await firstRequest;
+      return Response.json({ state: stateWithGap });
     }));
 
     render(
@@ -346,6 +350,22 @@ describe("AdaptiveAiLearningRuntime seamless sequencing", () => {
 
     expect(screen.queryByTestId("stage-host")).toBeNull();
     expect(screen.getByText("正在准备必需的先决知识回顾")).toBeTruthy();
+    if (stalls) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(31_000); });
+      expect(screen.getByText('先决知识回顾暂未准备好')).toBeTruthy();
+      expect(screen.getByText(/服务器响应超时/)).toBeTruthy();
+      expect(screen.queryByTestId('stage-host')).toBeNull();
+      releaseRequest?.();
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重新准备' })); });
+      expect(screen.getByTestId('stage-host')).toBeTruthy();
+      if (fault === 'lost-ack') {
+        expect(savedRunIds).toHaveLength(2);
+        expect(new Set(savedRunIds).size).toBe(1);
+        expect(stateWithGap.branchRuns).toHaveLength(1);
+        expect(screen.getByTestId('stage-host').getAttribute('data-insertions')).toBe('1');
+      }
+      return;
+    }
     releaseRequest?.();
     await waitFor(() => expect(screen.getByTestId("stage-host")).toBeTruthy());
     expect(screen.getByTestId("stage-host").getAttribute("data-insertions")).toBe("1");
@@ -459,10 +479,7 @@ describe("AdaptiveAiLearningRuntime seamless sequencing", () => {
         }],
       },
     };
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      json: async () => ({ state: adaptiveState }),
-    }));
+    const fetchMock = vi.fn(async () => Response.json({ state: adaptiveState }));
     vi.stubGlobal("fetch", fetchMock);
 
     render(

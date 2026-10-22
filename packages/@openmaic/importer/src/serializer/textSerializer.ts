@@ -1,7 +1,7 @@
 /**
  * Text serializer — maps TextBody to HTML for pptxtojson `content` (Shape.content / Text.content).
  * Migration of pptx-renderer `TextRenderer.renderTextBody`: same inheritance and merge logic;
- * output is an HTML string instead of a DOM container. See textSerializer.md (this folder).
+ * output is an HTML string instead of a DOM container. See ../../DESIGN.md#文本序列化.
  */
 
 import katex from 'katex';

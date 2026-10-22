@@ -1,6 +1,19 @@
 # CoTeach 系统架构
 
-CoTeach 的应用与教学服务在同一 Next.js 工程中实现。PostgreSQL 保存业务事实和任务，Redis 提供缓存、限流及实时消息传递，文件存储保存教材、上传、课堂媒体和白板。当前部署拓扑见[部署说明](../deploy/README.md)。
+CoTeach 的应用与教学服务在同一 Next.js 工程中实现。PostgreSQL 保存业务事实和任务，Redis 提供缓存、限流及实时消息传递，文件存储保存教材、上传、课堂媒体和白板。当前部署拓扑见[部署说明](../deploy/README.md)，字段与迁移见[数据库说明](database.md)。
+
+## 模块职责
+
+| 模块 | 责任 |
+| --- | --- |
+| `src/app`、`src/components` | 页面、接口处理器与师生交互 |
+| `src/lib/platform` | 账号权限、教学班、活动、模板、场次和研究导出 |
+| `src/lib/textbook`、`course-design`、`course-generation` | 教材证据、教学设计、持久生成任务与恢复 |
+| `src/lib/openmaic`、`packages/@openmaic` | 模型适配、页面与动作契约、导入、渲染和播放器 |
+| `src/lib/project-practice`、`ai-collaboration` | 私有作品空间、成果版本、AI 请求与审计 |
+| `src/lib/realtime`、`src/lib/code-runner` | 实时事件与投屏、独立代码执行服务的调用 |
+
+Web 应用、WebSocket 服务和代码运行器各有启动入口。后台任务由相应工作器执行，开关、端口、资源目录及部署参数以[部署说明](../deploy/README.md)和[环境模板](../.env.example)为准。
 
 ## 教学设计与授课分离
 
@@ -16,11 +29,13 @@ flowchart LR
     P --> R[学习事件、项目版本、AI 交互与评价]
 ```
 
-`CourseOffering` 组织长期教学班，`Chapter` 和 `Activity` 组织教学内容与开放状态，`Enrollment` 记录学生的课程访问。普通活动的当前进度与提交历史分别保存。
+`CourseOffering` 组织长期教学班，`Chapter` 和 `Activity` 组织教学内容与开放状态，`Enrollment` 记录学生的课程访问。普通活动的当前进度与提交历史分别保存。目录后测是独立的 `POSTTEST` 活动，通过 `ActivityProgress` 保存草稿、通过 `ActivitySubmission` 保存正式答卷与题目快照，不要求先进入课堂或完成课堂前测；实现见[后测服务](../src/lib/platform/posttest-service.ts)。
 
 `ClassroomTemplate` 保存可编辑教学设计，`ClassroomTemplateVersion` 保存发布快照，`ClassroomInstance` 保存某次授课的运行配置，`ClassroomParticipation` 绑定该场学生。进入待授课场次与开始授课是两个动作；再次授课建立新场次，完成与未完成记录按各自场次留存。
 
-当前五阶段配置是项目启动、知识讲授、项目实践、成果汇报与评价、后测。实验测评绑定课堂活动与场次，草稿和正式答卷分开保存。反思等历史字段仍可被兼容代码读取，其存在不改变当前阶段定义。
+当前五阶段配置是项目启动、知识讲授、项目实践、成果汇报、后测。实验测评绑定课堂活动与场次，草稿和正式答卷分开保存。反思等历史字段仍可被兼容代码读取，其存在不改变当前阶段定义。
+
+课堂结束后，学生通过已有参与记录只读复习课件、作答、解析和已保存的 AI 讲解，不更新原学习进度、学习事件、作答或项目成果。课堂实验后测在课堂结束或教学班不再开放时关闭草稿和提交；目录后测另核对教学班、选课及章节活动开放状态。已提交答案按其提交时的题目快照回看，不能因当前题目配置改变而重写历史。
 
 教材的文档、解析版本、章节、证据、图片、知识关系和检索向量独立管理。课程确认的来源绑定具体版本与证据；后续教材重新解析不应静默替换已确认的教学来源。生成任务的质量、页面归属与恢复规则见[课程生成合同](course-generation.md)。
 
@@ -40,9 +55,9 @@ flowchart LR
 
 认证使用统一用户与数据库会话版本。服务端按角色、选课关系、模板所有权、课堂参与和文件归属校验；客户端传来的身份与模型正文不能替代权限依据。Provider 凭据集中加密保存，运行期配置与业务数据库可通过明确的共享 Provider 配置连接分开管理。
 
-`/api/server-providers`、`/api/courses`、`/api/courses/:courseId/{state,events,projection,presence,public-discussion,showcase/presentation,showcase/artifacts/pdf}`、`/api/openmaic/{classroom,progress}`、`/api/learning-events` 和 `/api/ai-collaboration/{code,document,memory}` 在[接口边界](../src/lib/auth/read-api-boundary.ts)保留原有 JWT 门槛，业务处理器继续每次核验实时会话与权限，避免重复进入 Next Proxy 适配层。边界传递原始请求和响应，不读取或复制请求正文；写入的身份、CSRF、版本和幂等检查保持原位。相邻路径仍受 Proxy 保护，同路径的 HEAD、OPTIONS 和不支持的方法也保留认证边界；原方法集合决定 OPTIONS，只有原有 GET 的接口支持 HEAD。成果上传入口保持业务文件上限 100 MiB，避免 Next Proxy 默认 10 MiB 正文克隆截断 multipart；文件内容、摘要、幂等回执和实时权限仍由上传处理器核验。这些接口使用构建时的全局 CSP，页面与相邻路径继续使用 Proxy 的请求级 CSP。
+部分高频 JSON、流式和空体 API 使用[接口边界](../src/lib/auth/read-api-boundary.ts)，路径集合与 [Proxy](../src/proxy.ts) 保持一致。边界保留 JWT 门槛，直接传递请求和响应，不复制正文；业务处理器仍核验实时会话、权限、CSRF、版本和幂等身份。相邻路径以及 HEAD、OPTIONS 和不支持的方法同样需要正确认证，新增接口不能只复制路由名称便绕过这些检查。
 
-这 13 个 API 模块的 JSON、流及空体响应统一采用 `next.config.ts` 的全局静态 CSP；它与旧 Proxy 响应头不逐字相同，不添加请求 origin。受保护 HTML 页面仍由 Proxy 设置动态 origin CSP；API 的 fetch 响应不会替换发起页面的策略。Next 16 的发送层保留已设置的同名响应头，因此不在接口边界写入会被忽略的动态 CSP，也不为设置错误响应头而吞掉异常。原生协议验收从该构建的 `routes-manifest.json` 读取全局策略，逐字核对 API、框架错误与页面的对应策略，并独立核验请求体、流取消及被拒绝写入不改变业务事实。缺少 Proxy 的请求时钟段保持未知。
+这些直接处理的 API 使用 [next.config.ts](../next.config.ts) 的全局静态 CSP，受保护 HTML 页面由 Proxy 设置请求级 CSP。成果上传上限为 100 MiB，上传处理器核对文件内容、摘要、归属及幂等回执；维护传输边界时同时验证大请求正文、流取消和被拒绝写入不改变业务事实。
 
 ## Provider 与课堂工具
 
@@ -70,7 +85,7 @@ PPT 保留稳定结构、结论和需要持续观察的材料，白板处理需�
 - 代码运行器是独立的内部鉴权服务，使用 Bubblewrap 隔离执行和资源限制。Next.js 通过[运行器客户端](../src/lib/code-runner/client.ts)调用；服务缺失时显示不可用，不直接在 Web 进程执行学生代码。
 - 草稿保存、最终归档、文件上传与 AI 请求使用各自稳定身份和幂等回执；冲突、断网与在途任务不能被显示成成功。
 
-本机编辑草稿与已发送的待确认请求分别保存。刷新后先按已鉴权身份重放原请求编号和完整载荷，取得原回执后再保存后续编辑。在旧请求可能已经提交时，即使当前内容回到旧的已确认值，也必须保留待确认草稿；迟到回执只清除匹配的请求和完整草稿快照。未发送的编辑撤回可清除本页自己的草稿，不能清除其他标签页或已恢复的副本。真实版本冲突保留双方内容，由学生选择或合并。
+文档请求采用持久接单、异步执行和回执查询，传输结果未知时不重复执行模型任务。本机草稿、在途保存和模型请求分别恢复，真实版本冲突保留双方内容。意图判断、确认与撤销、请求预算及回归入口见[文档 AI 协作合同](ai-collaboration/README.md)。
 
 AI 原始请求、模型输出、工具/任务状态、建议决策与审计分别持久化，待补写审计队列支持恢复。教师监控读取该场过程证据；课件编辑 Agent 的浏览器对话历史是另一套存储，见[编辑 Agent 说明](../src/lib/openmaic/agent/README.md)。
 
@@ -104,6 +119,6 @@ WebSocket 传递课堂与投屏更新，Redis Pub/Sub 提供跨进程通知，�
 
 `FileAsset` 记录 SHA-256、来源、作用域、源文件依赖和重建配方。`REQUIRED` 表示需保留的资源，`REGENERATE` 表示已有可执行重建配方的派生资源，`EPHEMERAL` 表示临时资源；AI 生成本身不构成可丢弃依据。
 
-PPTX 原件与 PDF 预览关联保存，受控转换可重建预览；讲稿、Provider、音色等完整配方可用于缺失语音恢复。恢复工具见[资源重建入口](../scripts/rehydrate-storage.ts)。当前本机完整备份实际保存完整课堂媒体，备份范围以[备份实现说明](../deploy/backup/README.md)为准。
+PPTX 原件与 PDF 预览关联保存，受控转换可重建预览；讲稿、Provider、音色等完整配方可用于缺失语音恢复。恢复工具见[资源重建入口](../scripts/rehydrate-storage.ts)。本机完整备份工具包含完整课堂媒体，备份范围以[备份实现说明](../deploy/backup/README.md)为准。
 
 PostgreSQL 保存关系与研究事实，文件保存二进制和课堂内容，Redis 不承担唯一持久记录。上传下载、孤立文件清理和恢复必须同时核对归属、引用及摘要。研究留存和导出权限见[研究数据完整性](database/research-integrity.md)与[研究导出](database/research-export.md)。

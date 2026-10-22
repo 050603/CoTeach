@@ -32,6 +32,7 @@ import { migrateScene } from '@openmaic/lib/edit/slide-schema';
 import { createLogger } from '@openmaic/lib/logger';
 import type { Scene, Stage as StageType } from '@openmaic/lib/types/stage';
 import { boundedFetch } from '@/lib/browser/bounded-fetch';
+import { measuredSceneTtsDurationSec } from '@/lib/browser/scene-audio-duration';
 import { courseReviewKey, courseReviewPages, hasCourseReview, rememberCourseReview } from '@/lib/browser/course-review-access';
 import { enqueueLearningWrite, drainLearningWrites, readLearningWrites } from '@/lib/browser/learning-outbox';
 import { createLearningEvent } from '@/lib/learning-analytics/telemetry';
@@ -93,12 +94,29 @@ function waitForClassroomPoll(ms: number, signal: AbortSignal): Promise<void> {
       reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
       return;
     }
-    const timer = globalThis.setTimeout(resolve, ms);
-    signal.addEventListener('abort', () => {
+    const timer = globalThis.setTimeout(() => {
+      signal.removeEventListener('abort', abort);
+      resolve();
+    }, ms);
+    const abort = () => {
       globalThis.clearTimeout(timer);
       reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
-    }, { once: true });
+    };
+    signal.addEventListener('abort', abort, { once: true });
   });
+}
+
+// Only reads are retried. Failed progress writes retain their outbox identity.
+async function readClassroomResource(url: string, init: RequestInit = {}): Promise<Response> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      const response = await boundedFetch(url, init);
+      if (attempt || ![408, 500, 502, 503, 504].includes(response.status)) return response;
+    } catch (error) {
+      if (attempt || init.signal?.aborted || !(error instanceof TypeError)) throw error;
+    }
+    await waitForClassroomPoll(400 + Math.random() * 400, init.signal ?? new AbortController().signal);
+  }
 }
 
 const preparedClassroomCache = new Map<string, Promise<ClassroomPayload>>();
@@ -108,7 +126,7 @@ export function prefetchAdaptiveClassroom(
 ): Promise<ClassroomPayload> {
   const cached = preparedClassroomCache.get(preparedClassroomId);
   if (cached) return cached;
-  const request = fetch(
+  const request = readClassroomResource(
     `/api/openmaic/classroom?id=${encodeURIComponent(preparedClassroomId)}`,
     { cache: 'no-store' },
   )
@@ -319,48 +337,6 @@ function expectedDurationSec(scene?: Scene): number | undefined {
     .map((action) => 'text' in action && typeof action.text === 'string' ? action.text : '')
     .join('\n');
   return speechText ? Math.max(30, estimateSpeechDurationSec(speechText)) : undefined;
-}
-
-function sceneAudioUrls(scene?: Scene): string[] {
-  if (!scene) return [];
-  return [...new Set((scene.actions ?? []).flatMap((action) =>
-    action.type === 'speech' && action.audioUrl ? [action.audioUrl] : [],
-  ))];
-}
-
-function audioDurationSec(url: string): Promise<number | undefined> {
-  return new Promise((resolve) => {
-    const audio = new Audio();
-    let settled = false;
-    let timer = 0;
-    const finish = (duration: number | undefined) => {
-      if (settled) return;
-      settled = true;
-      window.clearTimeout(timer);
-      audio.onloadedmetadata = null;
-      audio.onerror = null;
-      audio.removeAttribute('src');
-      audio.load();
-      resolve(duration);
-    };
-    timer = window.setTimeout(() => finish(undefined), 8_000);
-    audio.preload = 'metadata';
-    audio.onloadedmetadata = () => finish(Number.isFinite(audio.duration) ? audio.duration : undefined);
-    audio.onerror = () => finish(undefined);
-    audio.src = url;
-  });
-}
-
-async function measuredSceneTtsDurationSec(scene: Scene): Promise<number | undefined> {
-  const speechActions = (scene.actions ?? []).filter((action) => action.type === 'speech');
-  const persisted = speechActions.reduce((sum, action) =>
-    sum + (typeof action.audioDurationSec === 'number' && Number.isFinite(action.audioDurationSec) ? action.audioDurationSec : 0), 0);
-  const unresolvedUrls = [...new Set(speechActions.flatMap((action) =>
-    action.audioUrl && !(typeof action.audioDurationSec === 'number' && action.audioDurationSec > 0) ? [action.audioUrl] : [],
-  ))];
-  const durations = await Promise.all(unresolvedUrls.map(audioDurationSec));
-  const measured = persisted + durations.reduce<number>((sum, duration) => sum + (duration ?? 0), 0);
-  return measured > 0 ? measured : undefined;
 }
 
 export function StudentStageHost({
@@ -591,7 +567,7 @@ export function StudentStageHost({
       // 1. 拉取课堂
       let classroom: ClassroomPayload | undefined;
       for (let attempt = 0; attempt < (requirePreparedAudio ? 100 : 1); attempt += 1) {
-        const res = await boundedFetch(
+        const res = await readClassroomResource(
           `/api/openmaic/classroom?id=${encodeURIComponent(classroomId)}`,
           { cache: 'no-store', signal: loadController.signal },
         );
@@ -640,7 +616,7 @@ export function StudentStageHost({
       }
       if (!standalone && mode === 'student' && courseId && studentId) {
         try {
-          const progRes = await boundedFetch(
+          const progRes = await readClassroomResource(
             `/api/openmaic/progress?courseId=${encodeURIComponent(courseId)}&studentId=${encodeURIComponent(studentId)}`,
             {
               cache: 'no-store',
@@ -754,17 +730,6 @@ export function StudentStageHost({
       }));
       hydratedRef.current = true;
       ttsDurationBySceneRef.current.clear();
-      for (const scene of initialQueue.scenes) {
-        if (!sceneAudioUrls(scene).length) continue;
-        void measuredSceneTtsDurationSec(scene).then((duration) => {
-          if (!duration || !hydratedRef.current) return;
-          ttsDurationBySceneRef.current.set(scene.id, duration);
-          if (useStageStore.getState().currentSceneId === scene.id) {
-            queueTelemetry('heartbeat', scene.id, { durationMs: 0, visible: true });
-            void flushTelemetry();
-          }
-        });
-      }
       if (trackingEnabled && initialSceneId) {
         seenSceneIdsRef.current.add(initialSceneId);
         sceneEnteredAtRef.current = Date.now();
@@ -839,6 +804,11 @@ export function StudentStageHost({
   }, [classroomId, standalone]);
 
   const preparePreviewPlayback = useCallback(async (sceneId: string) => {
+    // Published student lessons already have durable media. Re-downloading the
+    // whole classroom before every page makes playback depend on another HTTP
+    // round-trip even though this page is ready locally.
+    if (mode === 'student' && !previewStatus?.active
+      && previewStatus?.scenes[sceneId]?.status === 'ready') return true;
     try {
       const classroom = await refreshGenerationPreview(sceneId);
       return classroom?.generationPreview?.scenes[sceneId]?.status === 'ready';
@@ -846,7 +816,7 @@ export function StudentStageHost({
       setPreviewSyncError(error instanceof Error ? error.message : '课堂更新失败，请稍后重试');
       return false;
     }
-  }, [refreshGenerationPreview]);
+  }, [mode, previewStatus, refreshGenerationPreview]);
 
   useEffect(() => {
     if (state !== 'ready' || !previewStatus?.active) return;
@@ -875,6 +845,8 @@ export function StudentStageHost({
 
   useEffect(() => {
     if (state !== 'ready' || !previewStatus) return;
+    if (mode === 'student' && !previewStatus.active
+      && Object.values(previewStatus.scenes).every((scene) => scene.status === 'ready')) return;
     const refreshWhenVisible = () => {
       if (document.visibilityState === 'hidden') return;
       void refreshGenerationPreview().catch((error) => {
@@ -887,13 +859,39 @@ export function StudentStageHost({
       window.removeEventListener('focus', refreshWhenVisible);
       document.removeEventListener('visibilitychange', refreshWhenVisible);
     };
-  }, [previewStatus, refreshGenerationPreview, state]);
+  }, [mode, previewStatus, refreshGenerationPreview, state]);
 
   const loadPreparedClassroom = useCallback(
     (preparedClassroomId: string) =>
       prefetchAdaptiveClassroom(preparedClassroomId),
     [],
   );
+
+  useEffect(() => {
+    if (state !== 'ready' || !trackingEnabled) return;
+    let controller: AbortController | undefined;
+    const measureCurrentScene = () => {
+      controller?.abort();
+      const current = useStageStore.getState();
+      const scene = current.scenes.find((item) => item.id === current.currentSceneId);
+      if (!scene || ttsDurationBySceneRef.current.has(scene.id)) return;
+      const measurement = new AbortController();
+      controller = measurement;
+      // Analytics must not request every audio track in the course at startup.
+      // Measure only this page, one asset at a time, and release it on navigation.
+      void measuredSceneTtsDurationSec(scene, measurement.signal).then((duration) => {
+        if (!duration || measurement.signal.aborted) return;
+        ttsDurationBySceneRef.current.set(scene.id, duration);
+        queueTelemetry('heartbeat', scene.id, { durationMs: 0, visible: true });
+        void flushTelemetry();
+      });
+    };
+    measureCurrentScene();
+    const unsubscribe = useStageStore.subscribe((current, previous) => {
+      if (current.currentSceneId !== previous.currentSceneId) measureCurrentScene();
+    });
+    return () => { controller?.abort(); unsubscribe(); };
+  }, [state, trackingEnabled, queueTelemetry, flushTelemetry]);
 
   useEffect(() => {
     if (!prefetchClassroomKey) return;
@@ -1201,11 +1199,13 @@ export function StudentStageHost({
 
   // 初次加载
   useEffect(() => {
+    let disposed = false;
     queueMicrotask(() => {
-      void loadClassroom();
+      if (!disposed) void loadClassroom();
     });
     // 组件卸载时清空 store，避免跨课堂污染
     return () => {
+      disposed = true;
       classroomLoadControllerRef.current?.abort();
       previewEpochRef.current += 1;
       previewRefreshRef.current = null;

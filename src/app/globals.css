@@ -322,6 +322,9 @@ select {
    surrounding project and AI surfaces continue to use CoTeach identity colors. */
 .pbl-document-editor,
 body.plate-default-theme {
+  /* This canvas stays white even when the preceding AI classroom is dark.
+     Keep native text cursors, selection controls and form controls light too. */
+  color-scheme: only light;
   --background: #ffffff;
   --foreground: oklch(0.145 0 0);
   --card: #ffffff;
@@ -342,6 +345,10 @@ body.plate-default-theme {
   --brand: oklch(0.623 0.214 259.815);
   background: #ffffff;
   color: var(--foreground);
+}
+
+.pbl-document-editor [data-slate-editor="true"] {
+  caret-color: var(--foreground);
 }
 
 /* Plate toolbar overlays use the original floating-card treatment: the

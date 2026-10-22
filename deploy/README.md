@@ -1,10 +1,12 @@
 # CoTeach 生产部署与服务维护
 
-当前宿主部署由 systemd 用户服务托管 Next.js 应用、代码运行器、本地问卷分词、语音强制对齐和出站代理；Docker Compose 管理 PostgreSQL、Redis、Nginx、可选迁移容器、监控与手动备份。系统能力和本地开发见 [README](../README.md)，日常恢复见[备份说明](backup/README.md)。
+仓库提供的宿主部署方案由 systemd 用户服务托管 Next.js 应用、代码运行器、本地问卷分词、语音强制对齐和出站代理；Docker Compose 管理 PostgreSQL、Redis、Nginx、可选迁移容器、监控与手动备份。系统能力和本地开发见 [README](../README.md)，日常恢复见[备份说明](backup/README.md)。本文以仓库模板为准，已安装服务可能有环境覆盖，操作前核对 `systemctl --user cat <服务名>` 和实际 Compose 组合。
+
+常用入口：[服务与端口](#服务与端口) · [首次部署](#首次部署) · [更新流程](#更新流程) · [固定运行版本](#固定运行版本) · [后台任务与健康检查](#后台任务与健康检查) · [基础设施](#基础设施) · [GitHub Actions](#github-actions)。
 
 ## 服务与端口
 
-| 服务 | 当前宿主配置 | 检查入口 |
+| 服务 | 仓库宿主模板 | 检查入口 |
 | --- | --- | --- |
 | `openpbl.service` | 应用 `127.0.0.1:3000`，WebSocket `127.0.0.1:3001` | `/api/health/live`；受令牌保护的 `/api/health/ready` |
 | `openpbl-code-runner.service` | `127.0.0.1:3002` | `/health` |
@@ -15,6 +17,15 @@
 | Nginx | `80/443`，内部检查 `127.0.0.1:18082` | 网关及受权依赖检查 |
 
 模板中的工作目录、域名和端口属于当前宿主配置，新环境先替换再安装。课堂 WebSocket 与可选 tldraw 同步是独立能力；启用 `ENABLE_TLDRAW_SYNC` 时必须另配空闲端口，不能占用代码运行器的 3002。
+
+## 首次部署
+
+1. 准备 Linux、Node.js 22、pnpm 10.4.1、Python 3.10+、Docker Compose、Git、curl、rsync 和 flock；将仓库放在固定目录，使用实际服务用户安装依赖。运行 `pnpm install --frozen-lockfile`，保留 postinstall 的工作区构建、解析器同步与 Prisma 生成。
+2. 按 [Secret 配置](secrets.example/README.md)准备 `deploy/secrets/` 和 `deploy/.deploy.env`，选择公开域名及 HTTPS 证书。区分宿主数据库端口与容器网络地址，先核对合并 Compose 配置，再按[基础设施](#基础设施)准备 PostgreSQL、Redis 和网关。
+3. 检查 [数据库迁移](../docs/database.md#迁移与验证)，确认目标是新库或已审查的增量升级。准备本地辅助模型和 Playwright Chromium，按下文对应章节选择服务与出站方式。
+4. 将 [systemd 模板](systemd/)中的仓库路径、域名、网络出口和端口改为目标环境配置，安装到该用户的 `~/.config/systemd/user/`。需要开机后持续运行时，核对用户 linger 和服务启用状态；不要只依赖当前 SSH 会话的环境变量。
+5. 按[更新流程](#更新流程)构建、启动并检查实际运行版本。数据库无教师时，按根 README 的首教师初始化步骤创建账号；完成登录、加入教学班和关键功能冒烟。
+6. 按[备份说明](backup/README.md)启用所需保护并完成隔离恢复或云端回读。应用健康、备份成功和恢复验证分别记录，不以安装成功替代恢复证据。
 
 ## 更新流程
 
@@ -45,31 +56,41 @@ curl --fail http://127.0.0.1:3000/api/health/live
 
 PDF.js 主模块与 worker 使用 `src/lib/browser/pdf-runtime-version.json` 固定的同一版本目录；升级依赖时同步更新该文件，版本不一致会使同步失败。宿主发布会从保留的完整运行版本携带旧的 PDF 版本目录，避免长驻课堂在升级后混用主模块与 worker；旧固定 URL 继续供已有页面使用。成功加载的模块共用，明确的网络加载失败最多重试一次，失败不会永久缓存。
 
-需要人工恢复明确的上一可用构建时，`openpbl.service` 支持 `OPENPBL_RUNTIME_BUILD_ID`。它只选择现有 `.openpbl-runtime/releases/<BUILD_ID>`，校验非空安全字符、真实目录与可读 `server.js`，以及 `.release-ready` 和内嵌 `.next-build/BUILD_ID` 都与指定编号一致；新版本同时核对资源清单，旧版本至少检查文档解析入口与 PDF.js 主模块、worker。缺资源或坏 pin 会在读取密钥、连接依赖或执行迁移前失败，不会悄悄选择别的构建。它不要求旧版本具备新的 Monaco 清单，不创建构建、不自动回滚。未设置时选择已完成且校验通过的运行目录；显式空值会拒绝。CI 部署在重启前核对显式 pin 与本次构建是否一致，不一致时保留运行服务并明确报错。示例中的 `nnqWCt3nGF7C-B5617Dl4` 仅作编号示例，应使用实际校验通过的版本。
+### 固定运行版本
 
-先确认旧代码与当前数据库迁移、已接收后台任务的格式兼容，并保留配套备份。以下预检只读取文件，不启动应用或数据库：
+需要人工恢复明确的上一可用构建时，`openpbl.service` 支持 `OPENPBL_RUNTIME_BUILD_ID`。它只选择现有 `.openpbl-runtime/releases/<BUILD_ID>`，校验非空安全字符、真实目录与可读 `server.js`，以及 `.release-ready` 和内嵌 `.next-build/BUILD_ID` 都与指定编号一致；新版本同时核对资源清单，旧版本至少检查文档解析入口与 PDF.js 主模块、worker。缺资源或坏 pin 会在读取密钥、连接依赖或执行迁移前失败，不会悄悄选择别的构建。它不要求旧版本具备新的 Monaco 清单，不创建构建、不自动回滚。未设置时选择已完成且校验通过的运行目录；显式空值会拒绝。CI 部署在重启前核对显式 pin 与本次构建是否一致，不一致时保留运行服务并明确报错。
+
+先确认旧代码与当前数据库迁移、已接收后台任务的格式兼容，并保留配套备份。以下从仓库根执行：先只读检查指定版本，成功后才写入固定版本配置并重启应用。子 shell 中任一步失败即停止后续操作，不退出当前终端。
 
 ```bash
-node scripts/lib/production-runtime-release.mjs /home/lkj/OpenPBL/openPBL nnqWCt3nGF7C-B5617Dl4
-install -d -m 0755 /home/lkj/.config/systemd/user/openpbl.service.d
-cat > /home/lkj/.config/systemd/user/openpbl.service.d/40-runtime-build.conf <<'EOF'
+(
+set -e
+runtime_build_id="${OPENPBL_RUNTIME_BUILD_ID:?设置已经检查的现有BUILD_ID}"
+node scripts/lib/production-runtime-release.mjs "$PWD" "$runtime_build_id"
+install -d -m 0755 ~/.config/systemd/user/openpbl.service.d
+cat > ~/.config/systemd/user/openpbl.service.d/40-runtime-build.conf <<EOF
 [Service]
-Environment=OPENPBL_RUNTIME_BUILD_ID=nnqWCt3nGF7C-B5617Dl4
+Environment=OPENPBL_RUNTIME_BUILD_ID=$runtime_build_id
 EOF
 systemctl --user daemon-reload
 systemctl --user restart openpbl.service
 curl --fail http://127.0.0.1:3000/api/health/live
+)
 ```
 
 逐步执行，任一步失败即停止后续步骤；核对实际 Next 子进程的运行目录与 `BUILD_ID`，完成关键保存和任务恢复检查。pin 仍通过原 launcher 加载密钥、等待依赖、执行已提交迁移，并保留端口、长连接、文件目录和后台执行器配置；它不绕过迁移兼容性检查，也不会修复不兼容 schema。不要用直接运行旧 `server.js` 代替该流程。
 
 解除这次 pin 时，先确认要恢复的当前构建已经验收并运行 `node scripts/run-next-production.mjs prepare`；再仅删除本次创建的 `40-runtime-build.conf`，执行 `systemctl --user daemon-reload`、重启 `openpbl.service` 并重新核对构建与健康状态。保留其他 drop-in（例如 edge 日志路径）。后续部署前也要明确解除或更新 pin，否则新构建不会自动取代被固定的版本。隔离回归入口为 `node --test scripts/lib/production-runtime-release.test.mjs`。
 
+### 静态资源与流式代理
+
 Monaco 浏览器资源在构建成功后发布到该构建的 `/_next/static/openpbl-runtime/monaco/<版本>/<完整 SHA>/vs`，构建和 `prepare` 都会核验清单与文件内容。升级锁定依赖时需同时审查 [资源清单](../src/lib/browser/monaco-runtime-manifest.json)，生成文件不纳入源码。生产编辑器入口使用 [独立 bundle 清单](../src/lib/browser/monaco-browser-bundle-manifest.json) 固定的 104 个具名 AMD 模块，按静态依赖顺序连接；模块列表、原资源树与派生文件分别校验 SHA。入口使用 bundle 的 SHA 地址，CSS、语言、加载器及 worker 保留原资源树地址；原 151 个资源和旧 API 仍可用。依赖升级后若清单未同步，发布会明确失败。
 
 身份、gzip 和 Brotli 表示中的小文件共用现有公共资源正文缓存（最多 8 MiB、256 项、单项 512 KiB），每次先核对文件元数据，同资源并发读取合并；大文件与入口 bundle 独立流式传输，取消一个响应不影响其他客户端，HEAD／304 不读取正文。Nginx 的 `/_next/static/` 规则优先于扩展名规则，并保留 Next 对成功文件和缺失文件分别给出的缓存头。公开缓存只用于这些固定公共资源，私有教材和成果仍按各自权限读取。
 
 AI 课堂右侧编辑接口 `/api/openmaic/agent/edit` 使用 SSE。所有 Nginx 模板须将其纳入流式路由，关闭代理缓冲与 gzip，并使用 300 秒读取超时；接口在模型或工具尚无新输出时每 15 秒发送注释心跳，并返回 `X-Accel-Buffering: no`。不能将工具等待期间的无输出视为请求已完成，也不能通过自动重放整次编辑来恢复断线，以免重复应用已完成的修改。
+
+## 后台任务与健康检查
 
 学生文档的自动段落批注已停用，`DOCUMENT_AI_PROACTIVE_REVIEW_ENABLED` 不再控制或恢复该功能。旧自动批注和恢复接口返回 HTTP 410 与 `DOCUMENT_AUTOMATIC_REVIEW_RETIRED`；共享执行器启动时将遗留待执行文档审阅标为取消，保留原输入、历史批注与审计。学生主动发起的文稿检查、讨论和辅助任务继续可用，编程工作区不受影响。共享后台执行器的故障保留在就绪检查的 `documentReview` 诊断中，但不单独导致就绪失败。
 
@@ -180,7 +201,7 @@ docker compose --env-file deploy/.deploy.env \
 
 Nginx 将整个 `deploy/nginx/` 目录只读挂载到 `/etc/nginx/openpbl-templates/`，避免 Git checkout 或编辑器原子替换文件后，单文件 bind 仍引用旧 inode。启动入口 [render-config.sh](nginx/render-config.sh) 只选择 `OPENPBL_NGINX_TEMPLATE` 指定的一份模板（默认 HTTPS，另支持 HTTP 和证书 bootstrap），通过镜像自带 envsubst 生成 `conf.d/default.conf`；不会把目录里的多个模板全部加载，也不会覆盖其他站点或 edge 日志 include。
 
-从旧单文件挂载迁移时，先核对实际 Compose 组合，保存容器内另外维护的 `conf.d/*.conf` 和已有挂载；检查 `docker compose ... config --quiet` 后，仅重建 Nginx：`docker compose ... up -d --no-deps --no-build --pull never --force-recreate nginx`。新增挂载必须重建容器，单独 reload 或 restart 不会应用 Compose 的挂载变更。及时恢复额外站点配置并执行 `nginx -t`，再 reload 和检查其入口；不能用重建整个服务栈代替。当前本机的 `praixis-ai-dialogue.conf` 由独立 `openpbl-ai-dialogue-proxy.service` 写入容器层，需在迁移时保留并恢复，或调用该服务所属项目的 `reconcile-proxy` 入口重新安装；不要将其误认为持久 bind。
+从旧单文件挂载迁移时，先核对实际 Compose 组合，保存容器内另外维护的 `conf.d/*.conf` 和已有挂载；检查 `docker compose ... config --quiet` 后，仅重建 Nginx：`docker compose ... up -d --no-deps --no-build --pull never --force-recreate nginx`。新增挂载必须重建容器，单独 reload 或 restart 不会应用 Compose 的挂载变更。及时恢复额外站点配置并执行 `nginx -t`，再 reload 和检查其入口；不能用重建整个服务栈代替。其他项目若把站点配置直接写入容器层，需要单独保留并按其维护流程恢复，不能将其误认为持久 bind。
 
 目录挂载生效后，模板更新仍需明确渲染、检查并重新加载。渲染器先验证包含其他站点的完整候选配置，通过后才原子替换 `default.conf`，语法错误会保留旧文件。依次执行下列命令，任一步失败即停止；操作前仍应备份 `default.conf`，用于后续加载失败时恢复。六小时维护循环只 reload 已生成配置，不会自动发布尚未检查的模板修改：
 

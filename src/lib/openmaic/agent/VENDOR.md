@@ -1,37 +1,19 @@
-# Vendoring Intent: pi-agent-core
+# pi Agent 依赖与来源
 
-## Upstream
+课件编辑 Agent 通过 npm 依赖使用 pi 运行循环；本目录维护 CoTeach 的适配代码，没有复制整套 pi 源码。
 
-- Repository: github.com/earendil-works/pi
-- Author: Mario Zechner (MIT License)
-- Baseline tag: `0.78.0`
+## 当前依赖
 
-## What we use
+- 上游：`github.com/earendil-works/pi`，作者 Mario Zechner，MIT 许可。
+- `@earendil-works/pi-agent-core` 与 `@earendil-works/pi-ai` 在根 [package.json](../../../../package.json) 中固定为 `0.78.0`，安装解析由锁文件固定。
+- [build-agent.ts](runtime/build-agent.ts) 使用 Agent 循环与工具调用钩子；历史消息、工具白名单和请求上下文由应用提供。
+- [stream-fn.ts](runtime/stream-fn.ts) 经项目 `streamLLM` 调用已配置模型，并适配 pi 消息事件流，不直接使用 pi 的 Provider 实现。该文件包含本地事件流队列适配。
 
-- `@earendil-works/pi-agent-core` — agent loop / harness (session management, skills, compaction, hooks)
-- `@earendil-works/pi-ai` — types and event protocol
+当前集成未使用 pi 的终端界面和 coding agent；功能范围见 [README.md](README.md)。不能从依赖包具备某项能力推断 CoTeach 已开放会话压缩、技能或其他工具。
 
-We do NOT use:
-- `pi-ai` provider implementations (LLM calls are routed through the project's own connector via an adapter)
-- `pi-tui` (terminal UI)
-- `pi-coding-agent` (coding-specific agent)
+## 升级维护
 
-## Pinning rationale
-
-Both packages are pinned at exact version `0.78.0` (no caret range) in the root `package.json`. This ensures reproducible installs and a stable baseline for any future fork/vendor operation.
-
-## Fork / vendor rule
-
-**Do not vendor the source until you actually need to modify the loop.**
-
-When that time comes:
-
-1. Vendor the source at the recorded baseline (`0.78.0`) by copying the relevant packages into this repository.
-2. Run `diff baseline..upstream` to identify changes in newer upstream releases.
-3. Cherry-pick any desired upstream improvements onto the vendored copy.
-4. Remove the npm dependency and update all imports to point at the local copy.
-
-This "lazy modification" approach avoids the module-resolution overhead of full source vendoring until it is actually necessary.
+升级时同时核对两个包的版本、消息与工具协议、流式错误和结束事件，再运行应用中受影响的 Agent 回归。若未来确需复制或修改上游源码，应另行记录来源版本、修改范围与许可；尚未实施的复制计划不作为当前架构说明。
 
 ## MIT Attribution
 

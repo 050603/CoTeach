@@ -23,6 +23,7 @@ class FakeAudio extends EventTarget {
     this.paused = true;
   });
   load = vi.fn();
+  removeAttribute = vi.fn((name: string) => { if (name === 'src') this.src = ''; });
 }
 
 describe('AudioPlayer playback', () => {
@@ -35,6 +36,138 @@ describe('AudioPlayer playback', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it('recovers a media start that never settles by downloading a bounded fallback', async () => {
+    class StuckAudio extends FakeAudio {
+      override play = vi.fn(() => this.src.startsWith('blob:')
+        ? Promise.resolve().then(() => { this.paused = false; })
+        : new Promise<void>(() => {}));
+    }
+    vi.stubGlobal('Audio', StuckAudio);
+    vi.stubGlobal('Blob', NodeBlob);
+    vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:recovered'), revokeObjectURL: vi.fn() });
+    const fetchAudio = vi.fn().mockResolvedValue({ ok: true, blob: async () => new NodeBlob(['audio']) });
+    vi.stubGlobal('fetch', fetchAudio);
+    const player = new AudioPlayer();
+    const playback = player.play('', '/stuck.mp3');
+    const original = (player as unknown as { audio: FakeAudio }).audio;
+
+    await vi.advanceTimersByTimeAsync(15_650);
+
+    await expect(playback).resolves.toBe(true);
+    expect(fetchAudio).toHaveBeenCalledOnce();
+    expect(original.removeAttribute).toHaveBeenCalledWith('src');
+    expect(original.load).toHaveBeenCalledOnce();
+    player.stop();
+  });
+
+  it('bounds a stalled fallback response body and leaves the cue available for retry', async () => {
+    class FailedAudio extends FakeAudio {
+      override play = vi.fn(async () => { throw new Error('decode failed'); });
+    }
+    vi.stubGlobal('Audio', FailedAudio);
+    let downloadSignal!: AbortSignal;
+    vi.stubGlobal('fetch', vi.fn(async (_url, { signal }: { signal: AbortSignal }) => {
+      downloadSignal = signal;
+      return { ok: true, blob: () => new Promise((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      }) };
+    }));
+    const player = new AudioPlayer();
+    const result = player.play('', '/stalled.mp3').catch((error: Error) => error);
+    await vi.advanceTimersByTimeAsync(15_000);
+
+    expect((await result as Error).message).toContain('加载超时');
+    expect(downloadSignal.aborted).toBe(true);
+    expect(player.hasActiveAudio()).toBe(false);
+  });
+
+  it('does not redownload media when the browser requires a user gesture', async () => {
+    class BlockedAudio extends FakeAudio {
+      override play = vi.fn(async () => { throw new DOMException('user gesture required', 'NotAllowedError'); });
+    }
+    vi.stubGlobal('Audio', BlockedAudio);
+    const fetchAudio = vi.fn();
+    vi.stubGlobal('fetch', fetchAudio);
+    const player = new AudioPlayer();
+
+    await expect(player.play('', '/blocked.mp3')).rejects.toThrow('点击播放按钮');
+    expect(fetchAudio).not.toHaveBeenCalled();
+    expect(player.hasActiveAudio()).toBe(false);
+  });
+
+  it('cancels a pending media start immediately when leaving the page', async () => {
+    class StuckAudio extends FakeAudio {
+      override play = vi.fn(() => new Promise<void>(() => {}));
+    }
+    vi.stubGlobal('Audio', StuckAudio);
+    const fetchAudio = vi.fn();
+    vi.stubGlobal('fetch', fetchAudio);
+    const player = new AudioPlayer();
+    const playback = player.play('', '/stuck.mp3');
+    await vi.advanceTimersByTimeAsync(0);
+    player.stop();
+
+    await expect(playback).resolves.toBe(false);
+    expect(fetchAudio).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each([
+    ['error', false], ['waiting', false], ['error', true],
+  ] as const)('retries the current speech after a midstream %s (paused: %s) instead of skipping it', async (event, paused) => {
+    const player = new AudioPlayer();
+    const onError = vi.fn();
+    const onSpeechStart = vi.fn();
+    const scene = { id: 'lesson', type: 'slide', actions: [
+      { id: 'current', type: 'speech', text: '当前讲解', audioUrl: '/current.mp3' },
+      { id: 'next', type: 'speech', text: '下一段', audioUrl: '/next.mp3' },
+    ] } as Scene;
+    const engine = new PlaybackEngine([scene], {
+      clearEffects: vi.fn(), restoreWhiteboard: vi.fn().mockResolvedValue(undefined),
+    } as unknown as ActionEngine, player, { onSpeechStart, onError });
+    engine.start();
+    await vi.advanceTimersByTimeAsync(650);
+    const original = (player as unknown as { audio: FakeAudio }).audio;
+    original.currentTime = 3;
+    if (paused) engine.pause();
+    original.dispatchEvent(new Event(event));
+    if (event === 'waiting') await vi.advanceTimersByTimeAsync(15_000);
+
+    expect(engine.getMode()).toBe(paused ? 'paused' : 'idle');
+    expect(onError).toHaveBeenCalledOnce();
+    expect(player.hasActiveAudio()).toBe(false);
+    expect(onSpeechStart.mock.calls.map(([text]) => text)).toEqual(['当前讲解']);
+    if (paused) engine.resume();
+    else engine.continuePlayback();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onSpeechStart.mock.calls.map(([text]) => text)).toEqual(['当前讲解', '当前讲解']);
+    expect((player as unknown as { audio: FakeAudio }).audio.src).toBe('/current.mp3');
+    original.dispatchEvent(new Event('error'));
+    expect(onError).toHaveBeenCalledOnce();
+    engine.stop();
+  });
+
+  it.each(['progress', 'pause', 'ended', 'page change'] as const)('does not treat %s as a stalled playback failure', async (recovery) => {
+    const player = new AudioPlayer();
+    const onError = vi.fn();
+    player.onError(onError);
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650);
+    await playback;
+    const original = (player as unknown as { audio: FakeAudio }).audio;
+    original.dispatchEvent(new Event('stalled'));
+    if (recovery === 'progress') {
+      original.currentTime = 1;
+      original.dispatchEvent(new Event('timeupdate'));
+    } else if (recovery === 'pause') player.pause();
+    else if (recovery === 'ended') original.dispatchEvent(new Event('ended'));
+    else await player.play('', '/next.mp3');
+    await vi.advanceTimersByTimeAsync(15_000);
+
+    expect(onError).not.toHaveBeenCalled();
+    player.stop();
   });
 
   it('downloads and retries a URL when the initial quiet preroll fails', async () => {
@@ -59,7 +192,7 @@ describe('AudioPlayer playback', () => {
     await vi.advanceTimersByTimeAsync(650);
 
     await expect(playback).resolves.toBe(true);
-    expect(fetchAudio).toHaveBeenCalledWith('/narration.wav');
+    expect(fetchAudio).toHaveBeenCalledWith('/narration.wav', { signal: expect.any(AbortSignal) });
     const audio = (player as unknown as { audio: FakeAudio }).audio;
     expect(audio.src).toBe('blob:repaired');
     expect(audio.volume).toBe(1);
@@ -224,7 +357,7 @@ describe('AudioPlayer playback', () => {
 
     await expect(playback).resolves.toBe(true);
     expect(original.play).not.toHaveBeenCalled();
-    expect(fetchAudio).toHaveBeenCalledWith('/long.mp3');
+    expect(fetchAudio).toHaveBeenCalledWith('/long.mp3', { signal: expect.any(AbortSignal) });
     expect(player.getCurrentTime()).toBe(5_500);
   });
 
@@ -667,7 +800,7 @@ describe('AudioPlayer playback', () => {
 
       await expect(playback).resolves.toBe(true);
       expect(original.play).toHaveBeenCalledOnce();
-      expect(fetchAudio).toHaveBeenCalledWith('/narration.mp3');
+      expect(fetchAudio).toHaveBeenCalledWith('/narration.mp3', { signal: expect.any(AbortSignal) });
       expect((player as unknown as { audio: FakeAudio }).audio.src).toBe('blob:complete');
       expect(player.getCurrentTime()).toBe(0);
     },

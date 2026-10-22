@@ -15,6 +15,7 @@ const PLAYBACK_WARMUP_MS = 650;
 const PLAYBACK_WARMUP_VOLUME = 0.001;
 const PLAYBACK_REWIND_TIMEOUT_MS = 1_000;
 const PLAYBACK_REWIND_EPSILON_SECONDS = 0.01;
+const MEDIA_WAIT_TIMEOUT_MS = 15_000;
 
 function isWavAudio(blob: Blob, format?: string): boolean {
   const lowerFormat = format?.toLowerCase();
@@ -57,6 +58,10 @@ export class AudioPlayer {
   private pendingAudio: HTMLAudioElement | null = null;
   private pendingPlaybackVersion: number | null = null;
   private wakePendingStart: (() => void) | null = null;
+  private cancelMediaStart: (() => void) | null = null;
+  private pendingDownload: AbortController | null = null;
+  private stopMonitoring: (() => void) | null = null;
+  private onErrorCallback: ((error: Error) => void) | null = null;
 
   /**
    * Play audio (from URL or IndexedDB pre-generated cache)
@@ -92,9 +97,13 @@ export class AudioPlayer {
         } catch (playError) {
           if (this.playbackVersion !== playbackVersion || this.audio !== audio) return false;
           this.clearCurrentAudio();
-          const response = await fetch(audioUrl);
-          if (!response.ok) throw playError;
-          const sourceBlob = await response.blob();
+          // Autoplay denial requires another user gesture, not a duplicate
+          // download (which would lose the gesture again on some browsers).
+          if (typeof playError === 'object' && playError !== null
+            && 'name' in playError && playError.name === 'NotAllowedError') {
+            throw new Error('浏览器尚未允许播放声音，请点击播放按钮重试');
+          }
+          const sourceBlob = await this.downloadAudio(audioUrl);
           const normalizedBlob = await normalizeAudioBlob(sourceBlob, audioUrl.split('.').pop());
           if (this.playbackVersion !== playbackVersion) return false;
           const blobUrl = URL.createObjectURL(normalizedBlob);
@@ -201,9 +210,16 @@ export class AudioPlayer {
   }
 
   private clearCurrentAudio(): void {
+    this.cancelMediaStart?.();
+    this.pendingDownload?.abort();
+    this.pendingDownload = null;
+    this.stopMonitoring?.();
+    this.stopMonitoring = null;
     if (this.audio) {
       this.audio.pause();
-      this.audio.currentTime = 0;
+      // Pausing alone leaves the browser downloading an abandoned clip.
+      this.audio.removeAttribute('src');
+      this.audio.load();
       if (this.warmupAudio === this.audio) this.warmupAudio = null;
       this.audio = null;
     }
@@ -223,8 +239,10 @@ export class AudioPlayer {
     if (this.pendingAudio === this.audio) return;
     if (this.audio?.paused && !this.audio.ended) {
       this.audio.playbackRate = this.playbackRate;
-      this.audio.play().catch((error) => {
-        log.error('Failed to resume audio:', error);
+      const audio = this.audio;
+      this.playWhenReady(audio).catch((error: unknown) => {
+        if (this.audio !== audio) return;
+        this.failActiveAudio(error instanceof Error ? error : new Error('语音恢复失败，请点击播放重试'));
       });
     }
   }
@@ -264,6 +282,11 @@ export class AudioPlayer {
    */
   public onEnded(callback: () => void): void {
     this.onEndedCallback = callback;
+  }
+
+  /** Media can fail after play() has already resolved. */
+  public onError(callback: (error: Error) => void): void {
+    this.onErrorCallback = callback;
   }
 
   /**
@@ -316,6 +339,7 @@ export class AudioPlayer {
   public destroy(): void {
     this.stop();
     this.onEndedCallback = null;
+    this.onErrorCallback = null;
   }
 
   private revokeObjectUrl(): void {
@@ -333,7 +357,8 @@ export class AudioPlayer {
       const prepared = await this.warmupIfNeeded(audio, startRatio);
       while (this.audio === audio && this.playbackPaused) await this.waitForResume();
       if (!prepared || this.audio !== audio) return false;
-      await audio.play();
+      await this.playWhenReady(audio);
+      if (this.audio === audio) this.monitorPlayback(audio);
       return this.audio === audio;
     } finally {
       if (this.pendingAudio === audio) this.pendingAudio = null;
@@ -363,7 +388,7 @@ export class AudioPlayer {
 
     this.warmupAudio = audio;
     this.applyVolume();
-    await audio.play();
+    await this.playWhenReady(audio);
     await new Promise<void>((resolve) => window.setTimeout(resolve, PLAYBACK_WARMUP_MS));
     if (this.audio !== audio || this.warmupAudio !== audio) return false;
 
@@ -374,6 +399,92 @@ export class AudioPlayer {
     this.warmupNextPlayback = false;
     this.applyVolume();
     return true;
+  }
+
+  private async downloadAudio(url: string): Promise<Blob> {
+    const controller = new AbortController();
+    this.pendingDownload = controller;
+    const timeout = window.setTimeout(() => controller.abort(), MEDIA_WAIT_TIMEOUT_MS);
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      if (!response.ok) throw new Error(`语音加载失败（${response.status}），请点击播放重试`);
+      return await response.blob();
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error('语音加载超时，请检查网络后点击播放重试');
+      throw error;
+    } finally {
+      window.clearTimeout(timeout);
+      if (this.pendingDownload === controller) this.pendingDownload = null;
+    }
+  }
+
+  /** Browsers can leave play() pending indefinitely while media is loading. */
+  private playWhenReady(audio: HTMLAudioElement): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const finish = (error?: unknown) => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timeout);
+        audio.removeEventListener('error', onError);
+        if (this.cancelMediaStart === cancel) this.cancelMediaStart = null;
+        if (error) reject(error);
+        else resolve();
+      };
+      const cancel = () => finish(new Error('语音播放已取消'));
+      const onError = () => finish(new Error('语音加载失败，请点击播放重试'));
+      const timeout = window.setTimeout(() => finish(new Error('语音加载超时，请检查网络后点击播放重试')), MEDIA_WAIT_TIMEOUT_MS);
+      this.cancelMediaStart = cancel;
+      audio.addEventListener('error', onError);
+      try { void audio.play().then(() => finish(), finish); }
+      catch (error) { finish(error); }
+    });
+  }
+
+  private failActiveAudio(error: Error): void {
+    this.clearCurrentAudio();
+    this.onErrorCallback?.(error);
+  }
+
+  private monitorPlayback(audio: HTMLAudioElement): void {
+    this.stopMonitoring?.();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let lastTime = audio.currentTime;
+    const clearWait = () => { if (timer !== undefined) clearTimeout(timer); timer = undefined; };
+    const onError = () => {
+      if (this.audio === audio) this.failActiveAudio(new Error('语音播放中断，请点击播放重试当前讲解'));
+    };
+    const onWait = () => {
+      if (timer !== undefined || this.playbackPaused || audio.ended) return;
+      lastTime = audio.currentTime;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (this.audio === audio && !this.playbackPaused && !audio.ended) {
+          this.failActiveAudio(new Error('语音缓冲超时，请检查网络后点击播放重试当前讲解'));
+        }
+      }, MEDIA_WAIT_TIMEOUT_MS);
+    };
+    const onProgress = () => {
+      if (audio.currentTime !== lastTime) clearWait();
+      lastTime = audio.currentTime;
+    };
+    audio.addEventListener('error', onError);
+    audio.addEventListener('waiting', onWait);
+    audio.addEventListener('stalled', onWait);
+    audio.addEventListener('timeupdate', onProgress);
+    audio.addEventListener('playing', clearWait);
+    audio.addEventListener('pause', clearWait);
+    audio.addEventListener('ended', clearWait);
+    this.stopMonitoring = () => {
+      clearWait();
+      audio.removeEventListener('error', onError);
+      audio.removeEventListener('waiting', onWait);
+      audio.removeEventListener('stalled', onWait);
+      audio.removeEventListener('timeupdate', onProgress);
+      audio.removeEventListener('playing', clearWait);
+      audio.removeEventListener('pause', clearWait);
+      audio.removeEventListener('ended', clearWait);
+    };
   }
 
   /**

@@ -12,9 +12,9 @@ test.use({ baseURL, serviceWorkers: 'block', reducedMotion: 'reduce' });
 test.setTimeout(60_000);
 
 /** Exercise shipped UI while keeping every business request in this fixture. */
-async function fixture(page: Page) {
+async function fixture(page: Page, { startInClassroom = false, recoverClassroomRead = false } = {}) {
   const baseline = nativeLearningFixture();
-  baseline.setMode('document');
+  baseline.setMode(startInClassroom ? 'quiz' : 'document');
   baseline.recoverSave();
   const course = (baseline.response('/api/courses', 'GET', {})!.body as { courses: Course[] }).courses[0]!;
   const studentId = course.students[0]!.id;
@@ -27,10 +27,15 @@ async function fixture(page: Page) {
     .setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
   await page.context().addCookies([{ name: 'openpbl_student', value: token, url: baseURL }]);
   const errors: string[] = [], unexpected: string[] = [], requests: string[] = [];
+  let classroomReads = 0;
+  let sendCourseUpdate: ((payload: unknown) => void) | undefined;
   page.on('pageerror', error => errors.push(error.message));
   await page.context().routeWebSocket(url => !url.pathname.startsWith('/_next/'), socket => {
     socket.onMessage(message => {
-      if (JSON.parse(String(message)).type === 'subscribe') socket.send(JSON.stringify({ type: 'subscribed', courseId: course.id }));
+      if (JSON.parse(String(message)).type === 'subscribe') {
+        sendCourseUpdate = payload => socket.send(JSON.stringify(payload));
+        socket.send(JSON.stringify({ type: 'subscribed', courseId: course.id }));
+      }
     });
   });
   await page.context().route('**/*', async route => {
@@ -40,20 +45,87 @@ async function fixture(page: Page) {
     requests.push(`${request.method()} ${path}`);
     if (path === '/api/auth/me') return route.fulfill({ json: { user: { id: studentId, role: 'student', name: '组员工作台验收' } } });
     const result = baseline.response(path, request.method(), request.postData() ? request.postDataJSON() : {});
+    if (path === '/api/openmaic/classroom' && request.method() === 'GET') {
+      classroomReads += 1;
+      if (recoverClassroomRead && classroomReads === 1) {
+        return route.fulfill({ status: 502, json: { error: 'Transient fixture gateway error' } });
+      }
+      if (recoverClassroomRead && result) {
+        const payload = result.body as { classroom: { scenes: Array<{ id: string }> } };
+        return route.fulfill({ json: { ...payload, classroom: { ...payload.classroom,
+          generationPreview: { active: false, contentVersion: 'published-fixture', jobStatus: 'completed',
+            scenes: Object.fromEntries(payload.classroom.scenes.map(scene => [scene.id, { status: 'ready' }])) },
+        } } });
+      }
+    }
     if (result) return route.fulfill({ status: result.status, json: result.body });
     unexpected.push(`${request.method()} ${path}`);
     return route.fulfill({ status: 404, json: { error: 'Unexpected layout fixture request' } });
   });
-  await page.goto(`/student/ai-collaboration/${course.id}`);
+  await page.goto(startInClassroom ? `/student/classroom/${course.id}` : `/student/ai-collaboration/${course.id}`);
   const workspace = page.locator('[data-document-workspace]');
-  try { await expect(workspace).toHaveAttribute('data-member-state', 'closed', { timeout: 15_000 }); }
+  try {
+    if (startInClassroom) await expect(page.locator('[data-stage-host-mode="student"]')).toBeVisible({ timeout: 15_000 });
+    else await expect(workspace).toHaveAttribute('data-member-state', 'closed', { timeout: 15_000 });
+  }
   catch (error) {
     await test.info().attach('workspace-bootstrap', { body: JSON.stringify({ errors, unexpected, requests }), contentType: 'application/json' });
     throw new Error(`Workspace bootstrap failed: ${JSON.stringify({ errors, unexpected, requests })}`, { cause: error });
   }
-  await expect(page.getByRole('button', { name: '唤醒 AI 组员', exact: true })).toBeVisible();
-  return { workspace, studentId, errors, unexpected };
+  if (!startInClassroom) await expect(page.getByRole('button', { name: '唤醒 AI 组员', exact: true })).toBeVisible();
+  return { workspace, studentId, errors, unexpected, get classroomReads() { return classroomReads; }, async advanceToProject() {
+    await expect.poll(() => Boolean(sendCourseUpdate)).toBe(true);
+    baseline.setMode('document');
+    baseline.recoverSave();
+    course.version = (course.version ?? 0) + 1;
+    sendCourseUpdate!({ type: 'course-event', courseId: course.id, event: {
+      type: 'course-updated', payload: { actionType: 'ADVANCE_STAGE', courseVersion: course.version },
+    } });
+  } };
 }
+
+test('restores the light document canvas after a dark classroom advances to project practice', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.addInitScript(() => localStorage.setItem('theme', 'system'));
+  const audit = await fixture(page, { startInClassroom: true });
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+  await audit.advanceToProject();
+  await expect(audit.workspace).toHaveAttribute('data-member-state', 'closed', { timeout: 15_000 });
+  await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+  const editor = page.locator('[data-slate-editor="true"]').first();
+  await expect(editor).toBeVisible();
+  const style = await editor.evaluate(element => {
+    const css = getComputedStyle(element);
+    return { caret: css.caretColor, color: css.color, background: css.backgroundColor,
+      scheme: css.colorScheme, cursor: css.cursor };
+  });
+  expect(style.scheme).toBe('light only');
+  expect(style.cursor).toBe('text');
+  expect(style.background).toBe('rgb(255, 255, 255)');
+  expect(style.caret).toBe('oklch(0.145 0 0)');
+  expect(style.color).toBe(style.caret);
+  expect(audit.errors).toEqual([]);
+  expect(audit.unexpected).toEqual([]);
+});
+
+test('recovers a transient classroom read and reuses completed content on playback and focus', async ({ page }) => {
+  const audit = await fixture(page, { startInClassroom: true, recoverClassroomRead: true });
+  await expect(page.getByText('比较鸟类数量时，为什么要保持观察时长一致？', { exact: true }).first()).toBeVisible();
+  expect(audit.classroomReads).toBe(2);
+  // Observe the real browser request path across both triggers. All business
+  // traffic remains intercepted; the completed lesson should need no refresh.
+  const redundantRead = page.waitForRequest(request => new URL(request.url()).pathname === '/api/openmaic/classroom',
+    { timeout: 1_500 }).then(() => true, () => false);
+  await page.getByRole('button', { name: '继续讲解', exact: true }).click();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  expect(await redundantRead).toBe(false);
+  expect(audit.classroomReads).toBe(2);
+  expect(audit.errors).toEqual([]);
+  expect(audit.unexpected).toEqual([]);
+});
 
 async function openMember(page: Page) {
   await page.getByRole('button', { name: '唤醒 AI 组员', exact: true }).click();

@@ -6,7 +6,7 @@
 
 1. 确认对应 runner 已退出、在途业务请求与浏览器操作已经结束。检查最终 `report.json` 的 `outcome` 和 `updatedAt`；主 runner 没有 `finishedAt` 字段，不能用探针的字段替代。`failed` 可以保留完整恢复证据，不能改成 `passed`；终止在中途的阶段仍须标明未执行。
 2. 最终逐学生数据库、附件、媒体及 AI 对账已完成，相关成功和失败报告保留；此时仍未删除任何测试数据。恢复成功不代表先前丢失的数据已补回，也不能覆盖质量失败结论。
-3. 本机 Docker、Python 3、rsync 可用；正式 PostgreSQL 和 WAL 接收器仍正常运行，镜像仍在本机。备份默认位于 `/home/lkj/OpenPBL/openPBL/.openpbl-data/local-backup`，目标容器/数据库仍使用已安装服务的配置。不要重新执行 `setup`，不要改复制槽、停止数据库、切换应用连接或停止定时器。
+3. 本机 Docker、Python 3、rsync 可用；正式 PostgreSQL 和 WAL 接收器仍正常运行，镜像仍在本机。备份默认位于仓库下 `.openpbl-data/local-backup`，目标容器/数据库使用已安装服务的配置。不要重新执行 `setup`，不要改复制槽、停止数据库、切换应用连接或停止定时器。
 4. 磁盘有足够空间容纳新增快照及完整隔离副本。`backup` 只强制检查至少 10GiB 空闲；这不是 `drill` 副本空间足够的证明，执行前还需结合当前基础备份与应用文件体量判断。此项现场检查也等最终运行结束后进行。
 5. 本机隔离恢复使用 [local-backup.py](../../deploy/backup/local-backup.py)，不增加云端传输。
 
@@ -69,7 +69,7 @@ python3 deploy/backup/local-backup.py status > "$capacity_backup_evidence/status
 
 默认 `python3 deploy/backup/local-backup.py drill` 仍可用于不指定某一验收运行的通用演练。
 
-`drill` 没有指定 snapshot 的命令行参数；它在取得同一文件锁后选择最新完整快照。若定时器恰好生成了更新快照，演练可以使用更新的配套恢复点，必须按 `restore.json.snapshot` 记录实际恢复对象，不能假称一定恢复了 `checkpoint.json.snapshot`。锁被占用时演练返回非零，应等待后重试；不能复制旧 `last-drill.json` 当作本次成功。
+以上逐运行恢复工具未指定快照，因此在取得同一文件锁后选择最新完整快照。若定时器恰好生成了更新快照，演练可以使用更新的配套恢复点，必须按 `restore.json.snapshot` 记录实际恢复对象，不能假称一定恢复了 `checkpoint.json.snapshot`。通用 `local-backup.py drill` 另支持 `--snapshot <快照名>` 和 `--session <封存标签>` 选择固定恢复对象；它不替代本页逐运行对账。锁被占用时演练返回非零，应等待后重试；不能复制旧 `last-drill.json` 当作本次成功。
 
 最后用实际恢复快照核对时间界限、RPO/RTO 和计数，生成不含配置正文或学生数据的摘要：
 

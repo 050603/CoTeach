@@ -1,7 +1,7 @@
 import { enqueueLearningWrite, readLearningWrites } from "@/lib/browser/learning-outbox";
 import { useContext } from "react";
 import { PlaybackPreparationContext } from "@openmaic/lib/contexts/playback-preparation-context";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { dispatchPlaybackActivityComplete, dispatchPlaybackActivityReset, dispatchPlaybackModalBlock } from "@openmaic/lib/playback/activity-events";
 
@@ -100,6 +100,7 @@ import {
   composeAdaptiveSceneQueue,
   isClassroomAudioPrepared,
   prepareAdaptiveInsertionScenes,
+  prefetchAdaptiveClassroom,
   quizScoreForScene,
   resolveAdaptiveInsertionIndex,
   selectStudentLearningScenes,
@@ -231,6 +232,56 @@ describe("StudentStageHost reporting modes", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("recovers a transient classroom failure without discarding saved progress", async () => {
+    const fetchMock = vi.mocked(fetch);
+    fetchMock.mockResolvedValueOnce(new Response('unavailable', { status: 502 }));
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await waitFor(() => expect(view.getByText('stage-ready')).toBeTruthy(), { timeout: 2_000 });
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/classroom?'))).toHaveLength(2);
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/progress?'))).toBe(true);
+  });
+
+  it("does not retry denied classroom reads", async () => {
+    vi.mocked(fetch).mockResolvedValue(new Response('denied', { status: 403 }));
+    const view = render(<StudentStageHost backHref="#" classroomId="denied" mode="teacher-preview" />);
+    await waitFor(() => expect(view.getByText('加载失败（HTTP 403）')).toBeTruthy());
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("bounds a hanging prerequisite body and lets the same classroom be retried", async () => {
+    vi.useFakeTimers();
+    vi.mocked(fetch).mockImplementation(async (input) => String(input).includes('hung-prerequisite')
+      ? new Response(new ReadableStream({ start() {} })) : classroomResponse());
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" mode="teacher-preview"
+      adaptiveInsertions={[{ id: 'prerequisite', classroomId: 'hung-prerequisite', placement: 'before-current' }]} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(21_000); });
+    expect(view.getByText(/服务器响应超时/)).toBeTruthy();
+    vi.mocked(fetch).mockImplementation(async () => classroomResponse());
+    await act(async () => { fireEvent.click(view.getByRole('button', { name: '重试' })); });
+    expect(view.getByText('stage-ready')).toBeTruthy();
+  });
+
+  it("evicts a failed prefetched classroom instead of caching its rejection", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response('missing', { status: 404 }));
+    await expect(prefetchAdaptiveClassroom('prefetch-retry')).rejects.toThrow('404');
+    await expect(prefetchAdaptiveClassroom('prefetch-retry')).resolves.toMatchObject({ scenes: [{ id: 'scene-1' }] });
+  });
+
+  it("does not probe audio from future pages when opening a course", async () => {
+    const audio = vi.fn(function () { return { removeAttribute: vi.fn(), load: vi.fn() }; });
+    vi.stubGlobal('Audio', audio);
+    vi.mocked(fetch).mockImplementation(async (input) => String(input).includes('/classroom?')
+      ? Response.json({ success: true, classroom: { stage: { id: 'classroom-1' }, scenes: [
+        { id: 'scene-1', actions: [] },
+        { id: 'future', actions: [{ id: 'speech', type: 'speech', text: '后续页', audioUrl: '/future.mp3' }] },
+      ] } }) : Response.json({ data: { progress: {} } }));
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await waitFor(() => expect(view.getByText('stage-ready')).toBeTruthy());
+    expect(audio).not.toHaveBeenCalled();
+    await act(async () => { stageMock.setState({ currentSceneId: 'future' }); });
+    expect(audio).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -515,6 +566,25 @@ describe("StudentStageHost reporting modes", () => {
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(view.getByRole("status").textContent).toContain("音频生成未完成");
     expect(stageMock.state.setStage).toHaveBeenCalledTimes(1);
+  });
+
+  it("plays a completed student lesson without downloading it again on each page or focus", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json({ success: true, classroom: {
+      stage: { id: 'published' }, scenes: [
+        { id: 'scene-1', actions: [] }, { id: 'scene-2', actions: [] },
+      ],
+      generationPreview: { contentVersion: '1', active: false, jobStatus: 'completed',
+        scenes: { 'scene-1': { status: 'ready' }, 'scene-2': { status: 'ready' } } },
+    } })).mockRejectedValue(new TypeError('offline'));
+    render(<StudentStageHost backHref="#" classroomId="published" mode="student" />);
+    await waitFor(() => expect(renderedStage.prepare).toBeTypeOf('function'));
+    await act(async () => {
+      expect(await renderedStage.prepare?.('scene-1')).toBe(true);
+      expect(await renderedStage.prepare?.('scene-2')).toBe(true);
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it("emits initial learning events in student mode", async () => {

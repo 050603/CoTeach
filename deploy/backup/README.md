@@ -1,5 +1,15 @@
 # 本机完整备份与课堂精简异地备份
 
+三种入口的保护范围不同，按恢复目标选用：
+
+| 入口 | 数据范围 | 用途与限制 |
+| --- | --- | --- |
+| `local-backup.py` | 全库、文件字节、私有配置与源码快照，配合基础备份和 WAL | 本机完整恢复；同盘副本不能覆盖整机或磁盘丢失 |
+| `classroom-research-backup.py` | 指定教学班的研究记录、题目与答案、AI 完整消息及文件引用 | 加密异地研究封存；不包含附件/媒体字节及完整运行环境 |
+| `manual-essential-backup.sh` | 指定教学班学生账号和首课问卷 | 兼容的手动精简备份；不能代替课堂研究包或全站恢复点 |
+
+以下命令从仓库根执行。部署依赖、Secret 与存储配置分别见[部署说明](../README.md)和[凭据说明](../secrets.example/README.md)。本文描述工具行为，不表示某台主机的定时器、云传输或恢复演练已完成。
+
 ## 单次课堂保护与研究封存
 
 完整数据保存在本机，阿里云保存正式教学班的精简研究包。入口为 `classroom-research-backup.py`，
@@ -16,23 +26,31 @@
 原始事件与消息分别存放，不能把两者的行数相加当作交互轮数。新包的 `diagnostics` 统计研究键和消息引用异常，
 重复措辞只标记为疑似重复，不删除原记录，也不自动计零分。
 
+先准备本机恢复服务、`deploy/.deploy.env` 中的 `BACKUP_S3_ENDPOINT`、`BACKUP_S3_BUCKET`、`BACKUP_S3_REGION`，以及 `deploy/secrets/` 中的 S3 与 Restic 密钥。构建备份镜像可用 `docker build -f deploy/backup/Dockerfile -t openpbl-backup:0.1.0 .`；使用其他镜像名时在执行环境设置 `OPENPBL_BACKUP_IMAGE`。
+
 首次启用新仓库时显式初始化；仅在 Restic 明确返回“仓库不存在”时初始化，认证或网络失败直接报错。
 普通备份和定时任务从不隐式初始化。
 
+为每次教学安排设置独立标签、正式教学班 UUID、带时区的开始与结束时间。下列四个环境变量由操作者填写；**所有场次命令显式传 `--session`**，避免采用脚本保留的历史默认标签。
+
 ```bash
+research_session="${CLASSROOM_BACKUP_SESSION:?设置本次唯一标签}"
+research_offering="${CLASSROOM_BACKUP_OFFERING:?设置正式教学班UUID}"
+research_start="${CLASSROOM_BACKUP_START:?设置带时区的开始时间}"
+research_end="${CLASSROOM_BACKUP_END:?设置带时区的结束时间}"
 python3 deploy/backup/classroom-research-backup.py init-repository
 python3 deploy/backup/local-backup.py backup --force-base
 python3 deploy/backup/classroom-research-backup.py arm \
-  --session 2026-10-20-formal --offering <正式教学班UUID> \
-  --start 2026-10-20T13:30:00+08:00 --end 2026-10-20T17:00:00+08:00 \
+  --session "$research_session" --offering "$research_offering" \
+  --start "$research_start" --end "$research_end" \
   --install-timer
-python3 deploy/backup/classroom-research-backup.py backup --session 2026-10-20-formal
-python3 deploy/backup/classroom-research-backup.py status --session 2026-10-20-formal
+python3 deploy/backup/classroom-research-backup.py backup --session "$research_session"
+python3 deploy/backup/classroom-research-backup.py status --session "$research_session"
 ```
 
 `arm --install-timer` 安装当前用户服务和场次专用有限日期定时器：从课前 15 分钟至课后 1 小时，
 每 5 分钟检查一次；云端间隔 15 分钟备份，内容未变且此前回读成功时不新增快照。
-上述场次仅覆盖北京时间 2026-10-20 13:15–18:00，次日不再触发。
+定时器仅含本次保护窗口的日期，不是每日重复计划。
 更改教学班或时间应使用新的 session，避免复用标签改变证据范围。
 既有本地每 5 分钟恢复点及持续 WAL 保持运行；没有新增每日轮转策略。
 课前显式执行 `backup --force-base` 会先创建并校验新基础备份，即使上一份尚未满 24 小时；
@@ -49,11 +67,12 @@ python3 deploy/backup/classroom-research-backup.py status --session 2026-10-20-f
 浏览器中未发送到服务器的内容无法由服务器备份观察或保存。
 
 ```bash
-systemctl --user status openpbl-classroom-backup@2026-10-20-formal.timer
-journalctl --user -u openpbl-classroom-backup@2026-10-20-formal.service
-python3 deploy/backup/classroom-research-backup.py tick --session 2026-10-20-formal
-python3 deploy/backup/classroom-research-backup.py export --session 2026-10-20-formal
-python3 deploy/backup/classroom-research-backup.py verify --directory <研究包目录>
+systemctl --user status "openpbl-classroom-backup@$research_session.timer"
+journalctl --user -u "openpbl-classroom-backup@$research_session.service"
+python3 deploy/backup/classroom-research-backup.py tick --session "$research_session"
+python3 deploy/backup/classroom-research-backup.py export --session "$research_session"
+python3 deploy/backup/classroom-research-backup.py verify \
+  --directory "${CLASSROOM_BACKUP_PACKAGE:?设置已导出或下载的研究包目录}"
 ```
 
 上传失败不会更新成功回执。成功必须包含实际下载、核对完整文件集合、逐文件摘要、JSONL 解析与数量验证。
@@ -68,7 +87,7 @@ python3 deploy/backup/classroom-research-backup.py verify --directory <研究包
 历史无结束 WAL 的封存保守保留，显式对原标签再次 `seal` 可补齐结束段。
 损坏的封存清单会阻止清理，不能静默丢弃依赖。
 
-本地验证、云端验证和课堂最终封存是三个独立状态；课前演练不能证明尚未发生的下午课堂已封存。
+本地验证、云端验证和课堂最终封存是三个独立状态；课前演练不能证明后续课堂已封存。
 
 ## 本机课堂恢复点
 
@@ -90,6 +109,7 @@ python3 deploy/backup/classroom-research-backup.py verify --directory <研究包
 
 ```bash
 python3 deploy/backup/local-backup.py setup
+install -d -m 0700 ~/.config/systemd/user
 install -m 0644 deploy/systemd/openpbl-local-{wal.service,backup.service,backup.timer,backup-health.service,backup-health.timer} ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now openpbl-local-wal.service
@@ -138,7 +158,7 @@ docker compose --env-file deploy/.deploy.env \
 
 命令执行结束后容器退出，不设定时器、不循环运行。`MANUAL_BACKUP_OFFERING_ID` 必须指向正式课程；脚本会在范围不明确时失败，而不是扩大备份。
 
-## 保存范围
+### 保存范围
 
 加密 Restic 仓库使用 Bucket 内的 `openpbl-manual-essential/` 前缀，只保存：
 
@@ -149,7 +169,7 @@ docker compose --env-file deploy/.deploy.env \
 
 不会保存教师账号、测试课程、其他活动、课堂运行数据、上传文件、白板、课堂 JSON、媒体、AI 记录、日志或监控数据。
 
-## 检查手动备份
+### 检查手动备份
 
 ```bash
 docker compose --env-file deploy/.deploy.env \

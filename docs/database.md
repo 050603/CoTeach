@@ -1,6 +1,6 @@
 # CoTeach 数据库设计
 
-系统使用 PostgreSQL 16、pgvector 与 Prisma 6，连接由 `DATABASE_URL` 配置。当前 [Prisma schema](../prisma/schema.prisma) 定义 **71 个业务与基础设施模型**，不含 Prisma 的迁移记录表；实际部署库以已应用的[迁移链](../prisma/migrations)为准。
+系统使用 PostgreSQL 16、pgvector 与 Prisma 6，连接由 `DATABASE_URL` 配置。当前 [Prisma schema](../prisma/schema.prisma) 定义 **72 个业务与基础设施模型**，不含 Prisma 的迁移记录表；实际部署库以已应用的[迁移链](../prisma/migrations)为准。
 
 数据库承载教学班、可复用备课、课堂运行、学生学习记录、教材证据与实验测量。应用中的 `Course` 等类型是读取视图，持久化以本文列出的实体为准。
 
@@ -42,9 +42,11 @@ TextbookRetrievalItem → TextbookEmbedding ← EmbeddingProfile
 | `CourseInvitation` | 课程邀请码、有效期、使用上限、计数和停用状态。 |
 | `Enrollment` | 学生与教学班的唯一选课关系、状态和假名研究键 `researchKey`。 |
 | `Chapter` | 教学班章节、顺序、开放时间、归档状态和版本。 |
-| `Activity` | 章节中的课堂、作业、测验、问卷或资源活动及其配置。 |
+| `Activity` | 章节中的课堂、作业、测验、问卷、独立后测或资料活动及其配置。 |
 | `ActivityProgress` | 每条选课对某活动的最新进度、访问与完成时间、最新答案投影。 |
-| `ActivitySubmission` | 普通活动的历次提交、提交时活动版本与题目配置快照、答案和研究键。 |
+| `ActivitySubmission` | 普通活动的历次提交及独立后测的一次正式提交，保存活动版本、题目配置快照、答案和研究键。 |
+
+目录中的独立后测使用 `Activity.type=POSTTEST`。草稿存于 `ActivityProgress.progressData.posttestDraft`，正式提交存于 `ActivitySubmission`，不创建课堂场次或 `ExperimentAssessment*` 记录；正式提交后删除草稿并锁定本次答案。具体写入规则见[独立后测服务](../src/lib/platform/posttest-service.ts)。
 
 ### 课堂内容、运行与生成（7）
 
@@ -126,13 +128,14 @@ TextbookRetrievalItem → TextbookEmbedding ← EmbeddingProfile
 | `Resource` | 课程资源、类型、活动和文件关联。 |
 | `FileAsset` | 存储键、文件名、MIME、大小、哈希、上传者、源文件关系与备份/再生策略。 |
 
-### AI 与教学支持（8）
+### AI 与教学支持（9）
 
 | 表 | 存储内容 |
 | --- | --- |
 | `AiConversation` | 用户的 AI 对话及教学班/课堂参与上下文。 |
 | `AiMessage` | 对话中的用户、助手或系统消息及元数据。 |
 | `AiTask` | AI 后台任务的输入、输出、状态、错误与时间。 |
+| `AiTaskRequestAlias` | 课堂参与和客户端请求编号到后台任务的持久映射，保存原请求正文及摘要，用于重放与同编号异体冲突校验。 |
 | `AiActionConfirmation` | AI 操作确认、请求者、决策者和决策状态。 |
 | `AiSupportRecord` | AI 诊断、教学支持和动态支架记录。 |
 | `LearningSignal` | 学习困难、风险或异常信号。 |

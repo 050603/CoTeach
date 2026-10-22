@@ -17,6 +17,7 @@
 | Markdown / 技能 | 检查链接、frontmatter、技能发现路径和 `git diff --check`；不触发应用全量测试 |
 | 应用逻辑 | `pnpm exec vitest run <测试路径>`；相关 ESLint；类型影响时 `pnpm typecheck` |
 | DSL | `pnpm --filter @openmaic/dsl test`；`pnpm --filter @openmaic/dsl typecheck` |
+| 生成基础包 | `pnpm --filter @openmaic/generation test`；`pnpm --filter @openmaic/generation typecheck`；涉及分发资产时构建并核对应用调用 |
 | 导入器 | `pnpm --filter @openmaic/importer test`；应用内验证前按导入器技能构建并同步浏览器产物 |
 | 渲染器 | `pnpm --dir packages/@openmaic/renderer exec vitest run`；`pnpm --filter @openmaic/renderer typecheck` |
 | UI / 交互 | 受影响组件测试与实际页面验证；需要端到端覆盖时选 `pnpm exec playwright test <测试路径>`，先读 `playwright.config.ts` 的环境要求 |
@@ -57,6 +58,8 @@
 ## CI 与发布
 
 [共享验证 action](../.github/actions/validate/action.yml) 供 CI 和部署 verify 使用，集中维护环境、安装、Prisma、应用类型、lint、应用及三个 OpenMAIC 子包的测试/类型检查、部署脚本隔离测试与依赖审计。CI 额外构建应用；部署在目标宿主机按已验证 SHA 构建并重启 systemd 服务。保持安装后的包构建与后续检查顺序，避免生成物竞争。
+
+共享 action 当前显式验证的三个子包为 DSL、导入器和渲染器；生成基础包的专属测试与类型检查仍需按上表单独执行，不能由 CI 已通过推断其已覆盖。
 
 CI 保留完整检查，不用路径跳过掩盖依赖影响；本地验证按上表缩小范围。修复一个失败后只重跑必要检查。发布前核对实际部署入口、环境与当前提交，完整要求见 [部署说明](../deploy/README.md)。
 

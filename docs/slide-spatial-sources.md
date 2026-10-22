@@ -20,7 +20,7 @@ CoTeach 的构图规则由本仓库自行编写；没有复制外部技能全文
 | [SlideCoder](https://github.com/vinsontang1/SlideCoder/tree/c71faa5b76caaa09e407e17c845bbabc0ed8a3fa) | `c71faa5b76caaa09e407e17c845bbabc0ed8a3fa` | 已读取的仓库根未取得明确许可证，故只参考公开说明的分区、层级布局及按对象组织知识的设计，未移植代码、权重或数据。 |
 | [dom-to-pptx](https://github.com/atharva9167j/dom-to-pptx/tree/c9f7519db743b6ae8fa64985d62b3ce8d939bf29) | `c9f7519db743b6ae8fa64985d62b3ce8d939bf29` | MIT。参考浏览器布局几何作为事实来源的思路；未增加 HTML→PPTX 输出链。 |
 | [elkjs](https://github.com/kieler/elkjs/tree/fe952eea315935dac82bdd35f10e8ed35eb41732) | `fe952eea315935dac82bdd35f10e8ed35eb41732` | EPL-2.0。当前运行依赖为未修改的 npm `0.12.0`，用于关系图候选布局；分发时保留包内许可与来源，源代码可从上游取得。 |
-| [PptxGenJS](https://github.com/gitbrent/PptxGenJS/tree/3c9ec1b687c174952166f6a34b5e87ebf69fa469) | `3c9ec1b687c174952166f6a34b5e87ebf69fa469` | MIT。继续使用工作区 `packages/pptxgenjs` 及已有本地修改完成可编辑导出。 |
+| [PptxGenJS](https://github.com/gitbrent/PptxGenJS/tree/3c9ec1b687c174952166f6a34b5e87ebf69fa469) | `3c9ec1b687c174952166f6a34b5e87ebf69fa469` | MIT。使用工作区 `packages/pptxgenjs` 及已有本地修改封装 PPTX；当前下载入口嵌入逐页渲染图片，讲稿保存到备注。 |
 | [Playwright](https://github.com/microsoft/playwright) | 运行依赖固定 `1.61.1` | Apache-2.0。使用 Chromium 完成字体/DOM 度量、真实页面渲染与程序草图输出，保留 npm 包的 LICENSE 和 NOTICE。 |
 
 ## 度量与布局边界

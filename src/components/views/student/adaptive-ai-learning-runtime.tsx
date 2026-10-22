@@ -30,6 +30,7 @@ import { KnowledgeLectureBoard } from "@/components/views/student/knowledge-lect
 import { toast } from "@/components/ui";
 import { KnowledgeLectureQuizLockProvider } from "@/components/openmaic-bridge/knowledge-lecture-quiz-lock";
 import { firstKnowledgeLectureAttempts } from "@/lib/knowledge-lecture";
+import { boundedFetch } from "@/lib/browser/bounded-fetch";
 
 const QUIZ_REVIEWED_EVENT = "openpbl:knowledge-lecture-quiz-reviewed";
 const EXPLAIN_QUESTION_EVENT = "openpbl:knowledge-lecture-explain-question";
@@ -112,6 +113,9 @@ export function AdaptiveAiLearningRuntime({
   const lectureAttemptRequestsRef = useRef(new Map<string, Promise<KnowledgeLectureAttempt | undefined>>());
   const restoredPreparationStartedRef = useRef(false);
   const switchingRef = useRef(false);
+  // A timed-out write may already have committed. Reuse its run identity until
+  // the complete queue is acknowledged, including on an explicit retry.
+  const pendingPrerequisitesRef = useRef(new Map<string, QueuedResource>());
   const checkpointSceneIds = useMemo(
     () => new Set(deriveMasteryAssessmentSceneIds(course.content._openmaicSceneOutlines ?? [])),
     [course.content._openmaicSceneOutlines],
@@ -217,7 +221,7 @@ export function AdaptiveAiLearningRuntime({
 
   async function persistState(body: Record<string, unknown>) {
     if (readOnly) return adaptiveState;
-    const response = await fetch("/api/adaptive-learning/state", {
+    const response = await boundedFetch("/api/adaptive-learning/state", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
       body: JSON.stringify({ courseId: course.id, studentId, ...body }),
@@ -274,6 +278,7 @@ export function AdaptiveAiLearningRuntime({
     let budget = remainingAdaptiveBudgetSec(simulatedState);
     const queue: QueuedResource[] = [];
     for (const branch of plan.branches.filter((item) => item.enabled !== false && item.trigger?.placement === "before-main-course")) {
+      if (state.branchRuns.some((run) => run.branchOutlineId === branch.id)) continue;
       const result = evaluateAdaptiveBranchDecision({
         plan,
         state: simulatedState,
@@ -299,12 +304,13 @@ export function AdaptiveAiLearningRuntime({
         }
         continue;
       }
-      const resource = toQueuedResource(
+      const resource = pendingPrerequisitesRef.current.get(branch.id) ?? toQueuedResource(
         result.decision.branch,
         result.decision.reason,
         "before-current",
       );
       if (!resource) continue;
+      pendingPrerequisitesRef.current.set(branch.id, resource);
       queue.push(resource);
       simulatedState = {
         ...simulatedState,
@@ -317,6 +323,7 @@ export function AdaptiveAiLearningRuntime({
       await persistState({ action: "upsert-branch-run", run: resource.run });
     }
     setInsertedResources((current) => [...current, ...queue]);
+    for (const resource of queue) pendingPrerequisitesRef.current.delete(resource.branch.id);
   }
 
   async function handlePretestSubmit(answers: Record<string, AdaptiveAssessmentAnswer>) {
@@ -684,7 +691,11 @@ export function AdaptiveAiLearningRuntime({
             ) {
               void handleResourceComplete(detail.scene);
             } else {
-              void handleMainSceneComplete(detail);
+              void handleMainSceneComplete(detail).catch((error) => {
+                toast.error('补充学习资源暂未加载', {
+                  description: error instanceof Error ? error.message : '请检查网络连接后重试。',
+                });
+              });
             }
           }}
           prefetchClassroomIds={preparedClassroomIds}
