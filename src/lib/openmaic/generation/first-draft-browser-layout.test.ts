@@ -260,7 +260,7 @@ describe('native slide authoring with actual renderer typography', () => {
     expect(audit.status).toBe('checked');
     expect(audit.findings).toEqual([]);
     expect(audit.issues).toEqual([]);
-  });
+  }, 30_000);
 
   it('preserves rich emphasis and balances only an orphan label inside its original rectangle', async () => {
     const element = { id: 'native-label', type: 'text' as const, left: 60, top: 120, width: 100, height: 82,
