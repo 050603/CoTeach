@@ -17,12 +17,13 @@ describe('browser media first-pass recovery', () => {
   it('retries downloads of the same result without another image generation', async () => {
     const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ success: true, result: { url: 'https://example.com/image.png' } }))
       .mockResolvedValueOnce(Response.json({ error: 'unavailable' }, { status: 503 }))
-      .mockResolvedValueOnce(new Response(new Blob(['image'])));
+      .mockResolvedValueOnce(new Response('image', { headers: { 'content-type': 'image/png' } }));
     vi.stubGlobal('fetch', fetcher);
     const pending = generateMediaForOutlines(outline('download'), 'stage');
     await vi.runAllTimersAsync(); await pending;
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/openmaic/generate/image', '/api/openmaic/proxy-media', '/api/openmaic/proxy-media']);
     expect(mocks.done).toHaveBeenCalledOnce();
+    expect(mocks.put).toHaveBeenCalledWith(expect.objectContaining({ size: 5, mimeType: 'image/png' }));
   });
   it('does not repeat the server operation after its provider request retries', async () => {
     const fetcher = vi.fn().mockImplementation(async () => Response.json({ error: 'unavailable' }, { status: 503 }));

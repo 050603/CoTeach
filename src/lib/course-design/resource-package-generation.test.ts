@@ -124,16 +124,19 @@ describe("confirmed resource package generation", () => {
     ];
     const find = vi.spyOn(designGenerationJobs, "findUnique").mockResolvedValue(job as never);
     const update = vi.spyOn(designGenerationJobs, "update").mockImplementation(async (input) => ({ ...job, ...input.data }) as never);
+    const loadCourse = vi.spyOn(courseStore, "getCourse").mockResolvedValue(createPblTemplateCourse("course-1"));
     const saveCourse = vi.spyOn(courseStore, "updateCourse").mockResolvedValue(undefined as never);
     try {
       await expect(resumeCourseDesignAfterOutlineReview("course-1", {
         reviewKind: "outline", sceneOutlines: sceneOutlines as never, testSectionId: "missing",
       })).rejects.toBeInstanceOf(TestLessonSelectionError);
       expect(update).not.toHaveBeenCalled();
+      expect(loadCourse).not.toHaveBeenCalled();
 
       await resumeCourseDesignAfterOutlineReview("course-1", {
         reviewKind: "outline", sceneOutlines: sceneOutlines as never, testSectionId: "section-a", actorId: "teacher-1",
       });
+      expect(loadCourse).toHaveBeenCalledExactlyOnceWith("course-1");
       expect(update).toHaveBeenCalledWith(expect.objectContaining({
         where: { id: "test-outline-review" },
         data: expect.objectContaining({
@@ -145,6 +148,7 @@ describe("confirmed resource package generation", () => {
     } finally {
       find.mockRestore();
       update.mockRestore();
+      loadCourse.mockRestore();
       saveCourse.mockRestore();
     }
   });

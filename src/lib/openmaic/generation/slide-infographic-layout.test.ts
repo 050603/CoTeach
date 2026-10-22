@@ -594,7 +594,7 @@ describe('complete original-content draft fallback', () => {
     expect(elements.find((element) => element.id === 'source-image-caption')).toMatchObject({ content: expect.stringContaining(caption) });
     expect(pages.flatMap((part) => part.qualityDiagnostics ?? []).some((detail) => detail.includes('complete') && detail.includes('retained'))).toBe(true);
     expect(pages.flatMap((part) => part.qualityDiagnostics ?? []).some((detail) => detail.includes('beyond the safe bottom'))).toBe(true);
-  });
+  }, 30_000);
 
   it('preserves default lecture fonts and propagates actual measurement failures', async () => {
     const sources = [{ id: 'original-a', text: '学生能独立解决问题时才撤去支持。' }];

@@ -79,8 +79,10 @@ describe('whiteboard teaching segments', () => {
       '<p style="font-size: 32px;">第一步：a &lt; b<br/>第二步：b &gt; c</p>',
     );
     expect(whiteboardTextHtml('<p><strong>已有富文本</strong></p>', 32)).toBe(
-      '<p><strong>已有富文本</strong></p>',
+      '<div style="font-size: 32px;"><p><strong>已有富文本</strong></p></div>',
     );
+    const sizedRichText = '<p style="font-size: 28px;"><strong>已有富文本</strong></p>';
+    expect(whiteboardTextHtml(sizedRichText, 32)).toBe(sizedRichText);
   });
 
   it('keeps chart matrix dimensions valid and rejects switches that would hide series', () => {

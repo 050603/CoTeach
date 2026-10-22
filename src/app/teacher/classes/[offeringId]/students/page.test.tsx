@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Blob as NodeBlob } from "node:buffer";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Page from "./page";
 
@@ -127,7 +128,11 @@ describe("教师学生学习记录页面", () => {
       body: JSON.stringify({ enrollmentIds: ["enrollment-1", "enrollment-2"], sections: ["summary", "activity_progress", "activity_submissions", "classrooms", "artifacts", "reflections"] }),
     })));
     await waitFor(() => expect(click).toHaveBeenCalled());
-    expect(URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
+    expect(URL.createObjectURL).toHaveBeenCalledWith(expect.any(NodeBlob));
+    const archive = vi.mocked(URL.createObjectURL).mock.calls[0]![0] as unknown as NodeBlob;
+    expect(archive.size).toBe(9);
+    expect(archive.type).toBe("application/zip");
+    expect(await archive.text()).toBe("zip-bytes");
   });
 
   it("generates a student-scoped reset link and copies it", async () => {

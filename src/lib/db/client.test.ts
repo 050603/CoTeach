@@ -19,6 +19,7 @@ beforeEach(() => {
   vi.stubEnv("NODE_ENV", "production");
   vi.stubEnv("DATABASE_URL", "postgresql://offline.invalid/main");
   vi.stubEnv("PROVIDER_CONFIG_DATABASE_URL", "");
+  vi.stubEnv("OPENPBL_COURSE_READ_WORKERS", "0");
 });
 afterEach(() => {
   globalThis.__openPblPrisma = originalPrisma;
@@ -36,7 +37,7 @@ describe("Prisma instance across production module evaluations", () => {
     expect(globalThis.__openPblPrisma).toBe(first.prisma);
     expect(second.providerPrisma).toBe(first.prisma);
     expect(constructors).toHaveBeenCalledTimes(1);
-    expect(constructors).toHaveBeenCalledWith({ log: ["error"] });
+    expect(constructors).toHaveBeenCalledWith({ datasourceUrl: "postgresql://offline.invalid/main", log: ["error"] });
   });
 
   it("retains a separate shared provider client only when its configured URL differs", async () => {

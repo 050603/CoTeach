@@ -20,7 +20,7 @@ describe("TeacherPresentationAnalytics", () => {
   it.each([
     ["launch", "资料阅读覆盖", "已完成0、阅读中1、未打开1"],
     ["make", "AI 协作汇总", "已提交0、编制中0、待形成2"],
-    ["showcase", "汇报安排", "已评价0、进行中0、等待中0、未就绪2"],
+    ["showcase", "汇报安排", "已汇报0、进行中0、等待中0、未就绪2"],
   ])("shows aggregate-only %s data and lets the teacher explicitly open details", (stageKey, title, distribution) => {
     const onDetails = vi.fn();
     const { container } = render(<TeacherPresentationAnalytics course={makeCourse()} stageKey={stageKey} onDetails={onDetails} />);
