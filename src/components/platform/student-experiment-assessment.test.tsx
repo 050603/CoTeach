@@ -30,6 +30,88 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("student experiment assessment", () => {
+  it.each(["classroom", "standalone"] as const)("blocks a closed %s posttest without restoring or syncing a pending local draft", async (source) => {
+    const key = source === "classroom" ? "experiment-draft:v1:student-1:run-1:posttest" : "posttest-draft:v1:student-1:task-1:questions-v1";
+    const saved = JSON.stringify({ answers: { q4: "4" }, currentPage: 0, version: 1, updatedAt: "2026-01-01T00:00:00Z", pending: true });
+    localStorage.setItem(key, saved);
+    vi.mocked(fetch).mockResolvedValue(response({ ...assessment(), available: false, questions: [], questionVersion: "questions-v1", blockedReason: "课程已结束，后测已关闭，仅可查看已提交的答案。" }));
+    render(source === "classroom" ? <StudentExperimentAssessment instanceId="run-1" phase="posttest" /> : <StudentExperimentAssessment activityId="task-1" phase="posttest" />);
+    expect(await screen.findByRole("heading", { name: "暂时无法作答后测" })).toBeVisible();
+    expect(screen.getByText("课程已结束，后测已关闭，仅可查看已提交的答案。")).toBeVisible();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认提交后测" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "刷新状态" }));
+    await screen.findByRole("heading", { name: "暂时无法作答后测" });
+    expect(vi.mocked(fetch).mock.calls.every(([, options]) => !options?.method)).toBe(true);
+    expect(localStorage.getItem(key)).toBe(saved);
+  });
+
+  it("closes an existing answering tab when saving discovers the classroom has ended", async () => {
+    const request = vi.mocked(fetch);
+    let closed = false;
+    request.mockImplementation(async (_url, options) => {
+      if (options?.method === "PUT") { closed = true; return response({ code: "ASSESSMENT_UNAVAILABLE", message: "当前无法保存测验草稿" }, 409); }
+      return response({ ...assessment(), available: !closed, questions: closed ? [] : [questions[3]], blockedReason: closed ? "课程已结束，后测已关闭，仅可查看已提交的答案。" : null });
+    });
+    render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
+    fireEvent.click(await screen.findByRole("radio", { name: "4 分" }));
+    const original = localStorage.getItem("experiment-draft:v1:student-1:run-1:posttest");
+    expect(await screen.findByRole("heading", { name: "暂时无法作答后测" }, { timeout: 2000 })).toBeVisible();
+    expect(screen.queryByRole("radio")).not.toBeInTheDocument();
+    expect(screen.queryByText("另一页面更新了这份草稿")).not.toBeInTheDocument();
+    fireEvent(window, new Event("online"));
+    expect(request.mock.calls.filter(([, options]) => options?.method === "PUT")).toHaveLength(1);
+    expect(request.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(0);
+    expect(localStorage.getItem("experiment-draft:v1:student-1:run-1:posttest")).toBe(original);
+  });
+
+  it("saves and submits a standalone posttest with an isolated draft and question version", async () => {
+    const request = vi.mocked(fetch);
+    request.mockImplementation(async (_url, options) => {
+      if (options?.method === "PUT") return response({ draft: { ...JSON.parse(String(options.body)), version: 1, updatedAt: "2026-01-01T00:00:00Z" } });
+      if (options?.method === "POST") return response({ submission: { id: "submission", submittedAt: "2026-01-01T00:00:00Z" } });
+      return response({ ...assessment(), questions: [questions[3]], questionVersion: "questions-v1" });
+    });
+    render(<StudentExperimentAssessment activityId="task-1" phase="posttest" />);
+    fireEvent.click(await screen.findByRole("radio", { name: "4 分" }));
+    expect(localStorage.getItem("posttest-draft:v1:student-1:task-1:questions-v1")).toContain('"q4":"4"');
+    expect(localStorage.getItem("experiment-draft:v1:student-1:task-1:posttest")).toBeNull();
+    await waitFor(() => expect(request).toHaveBeenCalledWith("/api/platform/activities/task-1/posttest", expect.objectContaining({ method: "PUT", body: JSON.stringify({ questionVersion: "questions-v1", answers: { q4: "4" }, currentPage: 0, version: 0 }) })), { timeout: 2000 });
+    fireEvent.click(screen.getByRole("button", { name: "检查并提交" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认提交后测" }));
+    await waitFor(() => expect(request).toHaveBeenCalledWith("/api/platform/activities/task-1/posttest", expect.objectContaining({ method: "POST", body: JSON.stringify({ questionVersion: "questions-v1", answers: { q4: "4" } }) })));
+    expect(await screen.findByText("答案已锁定")).toBeVisible();
+    expect(localStorage.getItem("posttest-draft:v1:student-1:task-1:questions-v1")).toBeNull();
+  });
+
+  it("requires reload when a teacher changes the standalone questions during answering", async () => {
+    vi.mocked(fetch).mockImplementation(async (_url, options) => options?.method === "PUT"
+      ? response({ code: "QUESTION_VERSION_CONFLICT", message: "题目已更新" }, 409)
+      : response({ ...assessment(), questions: [questions[3]], questionVersion: "old-questions" }));
+    render(<StudentExperimentAssessment activityId="task-1" phase="posttest" />);
+    fireEvent.click(await screen.findByRole("radio", { name: "4 分" }));
+    expect(await screen.findByRole("button", { name: "重新加载题目" }, { timeout: 2000 })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "保留本机作答" })).not.toBeInTheDocument();
+  });
+
+  it("keeps old answers separate when recovery after a failed submission finds changed questions", async () => {
+    let loads = 0;
+    vi.mocked(fetch).mockImplementation(async (_url, options) => {
+      if (options?.method === "PUT") return response({ draft: { ...JSON.parse(String(options.body)), version: 1, updatedAt: "2026-01-01T00:00:00Z" } });
+      if (options?.method === "POST") throw new Error("连接中断");
+      return response({ ...assessment(), questionVersion: ++loads === 1 ? "old" : "new", questions: [{ ...questions[3], prompt: loads === 1 ? "原有体验题" : "修改后的体验题" }] });
+    });
+    render(<StudentExperimentAssessment activityId="task-1" phase="posttest" />);
+    fireEvent.click(await screen.findByRole("radio", { name: "4 分" }));
+    fireEvent.click(screen.getByRole("button", { name: "检查并提交" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认提交后测" }));
+    expect(await screen.findByRole("button", { name: "重新加载题目" })).toBeVisible();
+    expect(screen.queryByText("修改后的体验题")).not.toBeInTheDocument();
+    expect(localStorage.getItem("posttest-draft:v1:student-1:task-1:old")).toContain('"q4":"4"');
+    expect(localStorage.getItem("posttest-draft:v1:student-1:task-1:new")).toBeNull();
+  });
+
   it.each(["pretest", "posttest"] as const)("shows %s instructions openly and keeps nine knowledge questions on one page", async (phase) => {
     const config = createCoTeachAssessmentTemplate();
     const form = publicExperimentQuestions(composeExperimentForms(config, "none", () => 0).pretest);
@@ -334,9 +416,15 @@ describe("student experiment assessment", () => {
   });
 
   it("shows saved answers after completion even when new submissions are closed", async () => {
+    const key = "experiment-draft:v1:student-1:run-1:posttest";
+    const original = JSON.stringify({ answers: { q1: "甲" }, currentPage: 0, version: 1, updatedAt: "2026-01-01T00:00:00Z", pending: true });
+    localStorage.setItem(key, original);
     vi.mocked(fetch).mockResolvedValueOnce(response({ ...assessment(null, { id: "s1", answers: { q1: "乙" }, submittedAt: "2026-01-01T00:00:00Z" }), available: false }));
     render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
     expect(await screen.findByText(/提交时间：/)).toBeInTheDocument();
     expect(screen.getByRole("radio", { name: "乙" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "下一步" }));
+    expect(localStorage.getItem(key)).toBe(original);
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(1);
   });
 });

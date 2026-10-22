@@ -127,15 +127,15 @@ export function LectureChat(props: LectureChatProps) {
   if (!scope || !page) {
     return props.children({ entry: null, transcript: null, expanded: false, active: false, hasContext: false, onPlayPause: props.onPlayPause });
   }
-  return <PageLectureChat {...props} courseId={scope.courseId} studentId={scope.studentId} page={page}
-    key={storageKey(scope.studentId, scope.courseId, page)} pageTitle={scene?.title || '当前讲解'} />;
+  return <PageLectureChat {...props} courseId={scope.courseId} studentId={scope.studentId} page={page} readOnly={scope.readOnly}
+    key={`${storageKey(scope.studentId, scope.courseId, page)}:${scope.readOnly ? 'review' : 'learning'}`} pageTitle={scene?.title || '当前讲解'} />;
 }
 
 function PageLectureChat({
-  courseId, studentId, page, pageTitle, activeActionIndex, mediaTimeMs, knowledgeLabel, engineMode, onPlayPause, children,
-}: LectureChatProps & { courseId: string; studentId: string; page: LectureChatPage; pageTitle: string }) {
+  courseId, studentId, page, pageTitle, readOnly = false, activeActionIndex, mediaTimeMs, knowledgeLabel, engineMode, onPlayPause, children,
+}: LectureChatProps & { courseId: string; studentId: string; page: LectureChatPage; pageTitle: string; readOnly?: boolean }) {
   const key = storageKey(studentId, courseId, page);
-  const [saved, setSaved] = useState<SavedQuestion>(() => readSavedQuestion(key));
+  const [saved, setSaved] = useState<SavedQuestion>(() => readOnly ? { draft: '' } : readSavedQuestion(key));
   const [thread, setThread] = useState<LectureChatThread | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [interrupted, setInterrupted] = useState(false);
@@ -143,7 +143,7 @@ function PageLectureChat({
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
   const [streamText, setStreamText] = useState('');
-  const [writable, setWritable] = useState(true);
+  const [writable, setWritable] = useState(!readOnly);
   const controllerRef = useRef<AbortController | null>(null);
   const blockedRef = useRef(false);
   const composingRef = useRef(false);
@@ -174,9 +174,9 @@ function PageLectureChat({
     const history = await response.json() as LectureChatHistory;
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     setThread(history.thread);
-    setWritable(history.writable);
+    setWritable(!readOnly && history.writable);
     return history;
-  }, [historyUrl]);
+  }, [historyUrl, readOnly]);
 
   const reconcile = useCallback((history: LectureChatHistory, question: PendingQuestion) => {
     const request = history.requests.find((item) => item.requestId === question.input.requestId);
@@ -213,8 +213,8 @@ function PageLectureChat({
   }, [readHistory, reconcile]);
 
   useEffect(() => {
-    saveQuestion(key, saved);
-  }, [key, saved]);
+    if (!readOnly) saveQuestion(key, saved);
+  }, [key, readOnly, saved]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -222,6 +222,7 @@ function PageLectureChat({
     const stored = readSavedQuestion(key);
     void (async () => {
       const history = await readHistory(controller.signal);
+      if (readOnly) return;
       const running = history.requests.find((request) => request.status === 'RUNNING');
       const student = running && history.thread.messages.find((message) => message.role === 'student'
         && message.requestId === running.requestId);
@@ -246,7 +247,7 @@ function PageLectureChat({
       controllerRef.current?.abort();
       releasePlayback();
     };
-  }, [key, page.classroomId, page.sceneId, readHistory, reconcile, recover, releasePlayback]);
+  }, [key, page.classroomId, page.sceneId, readHistory, readOnly, reconcile, recover, releasePlayback]);
 
   useLayoutEffect(() => {
     const container = scrollRef.current;
@@ -281,7 +282,7 @@ function PageLectureChat({
 
   const submitQuestion = async (question: PendingQuestion) => {
     const replay = saved.pending?.input.requestId === question.input.requestId;
-    if (busy || (!writable && !replay)) return;
+    if (readOnly || busy || (!writable && !replay)) return;
     blockPlayback();
     setExpanded(true);
     readingPositionRef.current = { requestId: question.input.requestId, positioned: false, complete: false, manual: false };
@@ -391,7 +392,7 @@ function PageLectureChat({
 
   const retry = () => {
     if (busy) return;
-    if (saved.pending && (writable || !saved.pending.terminal)) {
+    if (!readOnly && saved.pending && (writable || !saved.pending.terminal)) {
       const input = saved.pending.terminal
         ? { ...saved.pending.input, ...getPosition(activeActionIndex, mediaTimeMs), requestId: browserRandomUUID() }
         : saved.pending.input;
@@ -490,7 +491,7 @@ function PageLectureChat({
         onClick={retry} type="button">重试</button>
     </div> : null}
     {!writable ? <p className="mb-1 text-[11px] text-slate-400">当前课堂暂不可提问，已有问答仍可回看。</p> : null}
-    <form className={styles.chatComposer} onSubmit={(event) => { event.preventDefault(); sendDraft(); }}
+    {!readOnly && <form className={styles.chatComposer} onSubmit={(event) => { event.preventDefault(); sendDraft(); }}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing
@@ -517,7 +518,7 @@ function PageLectureChat({
         className={styles.chatSend}>
         <ArrowUp aria-hidden="true" size={17} strokeWidth={1.8} />
       </button>
-    </form>
+    </form>}
   </div>;
   // Slots contain DOM refs and callbacks, but the render function only places the slots in the dock.
   // eslint-disable-next-line react-hooks/refs

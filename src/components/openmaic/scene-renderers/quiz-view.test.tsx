@@ -4,12 +4,73 @@ import type { QuizQuestion } from "@openmaic/lib/types/stage";
 import type { KnowledgeLectureAttempt } from "@/lib/session/types";
 import { KnowledgeLectureQuizLockProvider } from "@/components/openmaic-bridge/knowledge-lecture-quiz-lock";
 import { I18nProvider } from "@openmaic/lib/hooks/use-i18n";
-import { QuizView } from "./quiz-view";
+import { KNOWLEDGE_LECTURE_EXPLAIN_EVENT, QuizView } from "./quiz-view";
 import { gradeShortAnswerQuestion } from "./quiz-grade-client";
 
 vi.mock("./quiz-grade-client", () => ({ gradeShortAnswerQuestion: vi.fn() }));
 
 describe("QuizView single-attempt review", () => {
+  it("browses unanswered quiz questions and explanations without trusting or changing local answers", async () => {
+    const sceneId = 'review-unanswered';
+    const questions: QuizQuestion[] = [
+      { id: 'choice', type: 'single', question: '哪项是原始证据？', options: [{ value: 'A', label: '观察记录' }, { value: 'B', label: '旧缓存选项' }], answer: ['A'], analysis: '观察记录保留直接证据。', points: 1 },
+      { id: 'short', type: 'short_answer', question: '说明判断依据。', analysis: '解释证据与判断的关系。', points: 2 },
+    ];
+    localStorage.setItem(`quizAnswers:${sceneId}`, JSON.stringify({ choice: 'B', short: '其他学生缓存答案' }));
+    localStorage.setItem(`quizResults:${sceneId}`, JSON.stringify([{ questionId: 'choice', status: 'incorrect', earned: 0 }]));
+    localStorage.setItem(`quizDraft:${sceneId}`, JSON.stringify({ short: '未提交草稿' }));
+    const localBefore = { ...localStorage };
+    const complete = vi.fn();
+    const explain = vi.fn();
+    window.addEventListener('openmaic:playback-activity-complete', complete);
+    window.addEventListener(KNOWLEDGE_LECTURE_EXPLAIN_EVENT, explain);
+    const view = render(<I18nProvider><QuizView questions={questions} sceneId={sceneId} readOnly stagedPlayback /></I18nProvider>);
+    expect(await screen.findByText('测验回看')).toBeTruthy();
+    expect(screen.getByText('观察记录保留直接证据。')).toBeTruthy();
+    expect(screen.getByText('解释证据与判断的关系。')).toBeTruthy();
+    expect(screen.getByText('当时未提交本次测验，可浏览题目、参考答案和解析。')).toBeTruthy();
+    expect(screen.queryByText('其他学生缓存答案')).toBeNull();
+    expect(screen.queryByText('未提交草稿')).toBeNull();
+    expect(screen.queryByText('你的选择')).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: /提交答案|Submit Answers|开始答题|Start Quiz|我已经理解|重试批阅/ })).toBeNull();
+    expect(screen.getByRole('button', { name: /观察记录/ })).toBeDisabled();
+    fireEvent.click(screen.getAllByRole('button', { name: '助教讲解' })[0]);
+    expect(explain).toHaveBeenCalledOnce();
+    expect((explain.mock.calls[0][0] as CustomEvent).detail).toEqual({ sceneId, questionId: 'choice' });
+    view.unmount();
+    expect(complete).not.toHaveBeenCalled();
+    expect({ ...localStorage }).toEqual(localBefore);
+    window.removeEventListener('openmaic:playback-activity-complete', complete);
+    window.removeEventListener(KNOWLEDGE_LECTURE_EXPLAIN_EVENT, explain);
+    for (const prefix of ['quizAnswers:', 'quizResults:', 'quizDraft:']) localStorage.removeItem(prefix + sceneId);
+  });
+
+  it("updates review from authoritative attempts without releasing playback or regrading pending answers", async () => {
+    const sceneId = 'review-server';
+    const questions: QuizQuestion[] = [{ id: 'short', type: 'short_answer', question: '说明观察结果。', analysis: '复核观察证据。', points: 2 }];
+    const attempt: KnowledgeLectureAttempt = { id: 'attempt-review', sectionId: 'section', quizOutlineId: 'outline-review', runtimeSceneId: 'old-id',
+      submittedAt: '2026-10-01T00:00:00.000Z', score: 0, maxScore: 2, knowledgePointIds: [], questions: [
+        { questionId: 'short', prompt: '说明观察结果。', answer: '当时我的答案', rawAnswer: '当时我的答案', points: 2, earned: 0,
+          correct: null, gradingStatus: 'pending', feedback: '原来的批阅状态', knowledgePointIds: [] },
+      ] };
+    const complete = vi.fn();
+    window.addEventListener('openmaic:playback-activity-complete', complete);
+    const makeView = (attempts: Map<string, KnowledgeLectureAttempt>) => <I18nProvider>
+      <KnowledgeLectureQuizLockProvider attemptsBySceneId={attempts}>
+        <QuizView questions={questions} sceneId={sceneId} quizOutlineId="outline-review" readOnly stagedPlayback />
+      </KnowledgeLectureQuizLockProvider>
+    </I18nProvider>;
+    const view = render(makeView(new Map()));
+    expect(screen.queryByText('当时我的答案')).toBeNull();
+    view.rerender(makeView(new Map([['outline-review', attempt]])));
+    expect(screen.getByText('当时我的答案')).toBeTruthy();
+    expect(screen.getByText('原来的批阅状态')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /重试批阅|我已经理解/ })).toBeNull();
+    expect(complete).not.toHaveBeenCalled();
+    view.unmount();
+    window.removeEventListener('openmaic:playback-activity-complete', complete);
+  });
   it("shows only the section score rather than a second percentage or raw score", () => {
     const sceneId = "weighted-report";
     const questions: QuizQuestion[] = [
@@ -26,7 +87,7 @@ describe("QuizView single-attempt review", () => {
     render(<I18nProvider><KnowledgeLectureQuizLockProvider attemptsBySceneId={new Map()}>
       <QuizView questions={questions} sceneId={sceneId} />
     </KnowledgeLectureQuizLockProvider></I18nProvider>);
-    expect(screen.getByText(/\/ 35 (Points|分)/)).toBeInTheDocument();
+    expect(screen.getByText(/\/ 35 (Points|pts|分)/)).toBeInTheDocument();
     expect(screen.queryByRole("img", { name: "100%" })).toBeNull();
     expect(screen.queryByText(/Raw points|原始得分/)).toBeNull();
     localStorage.removeItem(`quizAnswers:${sceneId}`);

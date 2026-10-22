@@ -5,7 +5,7 @@ import { useSession } from '@/lib/session/store';
 import type { Course } from '@/lib/session/types';
 
 export function AiLearningView({ course }: { course?: Course }) {
-  const classroomId = course?.aiLearningClassroomId;
+  const classroomId = course?.aiLearningClassroomId || course?.content._openmaicClassroomId;
   const { studentId, studentName, user } = useSession();
 
   if (!classroomId) {
@@ -21,13 +21,13 @@ export function AiLearningView({ course }: { course?: Course }) {
           <div className="mx-auto grid h-16 w-16 place-items-center rounded-full bg-[var(--pbl-warning-soft)] text-[var(--pbl-warning)]">
             <Bot size={32} />
           </div>
-          <h2 className="mt-4 text-2xl font-bold">知识讲授课堂尚未生成</h2>
+          <h2 className="mt-4 text-2xl font-bold">{course?.status === 'finished' ? '本次课堂未保存 AI 课程' : '知识讲授课堂尚未生成'}</h2>
           <p className="mt-2 text-sm text-stone-500">
-            请等待教师生成知识讲授内容。生成完成后，本阶段会直接显示分节学习课堂。
+            {course?.status === 'finished' ? '可以在“我的作答”中查看已保存的作答记录。' : '请等待教师生成知识讲授内容。生成完成后，本阶段会直接显示分节学习课堂。'}
           </p>
-          <PrimaryButton className="mx-auto mt-6" disabled variant="outline">
+          {course?.status !== 'finished' ? <PrimaryButton className="mx-auto mt-6" disabled variant="outline">
             等待课堂生成
-          </PrimaryButton>
+          </PrimaryButton> : null}
         </Card>
       </div>
     );

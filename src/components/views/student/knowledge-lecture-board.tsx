@@ -129,6 +129,7 @@ export function KnowledgeLectureBoard({
   knowledgePointNames,
   initialThreads,
   initialQuestionId,
+  readOnly = false,
   onClose,
 }: {
   attempt: KnowledgeLectureAttempt;
@@ -137,6 +138,7 @@ export function KnowledgeLectureBoard({
   knowledgePointNames: ReadonlyMap<string, string>;
   initialThreads: KnowledgeLectureTutorThread[];
   initialQuestionId?: string;
+  readOnly?: boolean;
   onClose: () => void;
 }) {
   const preferredIndex = initialQuestionId
@@ -155,14 +157,16 @@ export function KnowledgeLectureBoard({
   const [telemetryError, setTelemetryError] = useState<string>();
   const telemetryScopeRef = useRef<object | undefined>(undefined);
   const replayLearningEvents = useCallback(() => {
+    if (readOnly) return;
     const scope = telemetryScopeRef.current;
     void flushLearningEvents(courseId, studentId).then(() => {
       if (scope && telemetryScopeRef.current === scope) setTelemetryError(undefined);
     }, () => {
       if (scope && telemetryScopeRef.current === scope) setTelemetryError("学习记录尚未同步，请保持页面打开；恢复连接或存储后会自动重试。");
     });
-  }, [courseId, studentId]);
+  }, [courseId, studentId, readOnly]);
   useEffect(() => {
+    if (readOnly) return;
     const scope = {};
     telemetryScopeRef.current = scope;
     replayLearningEvents();
@@ -175,7 +179,7 @@ export function KnowledgeLectureBoard({
       window.removeEventListener("online", replayLearningEvents);
       window.removeEventListener("focus", replayLearningEvents);
     };
-  }, [replayLearningEvents]);
+  }, [replayLearningEvents, readOnly]);
   const [audioState, setAudioState] = useState<"idle" | "loading" | "playing" | "paused">("idle");
   const audioSettingsRef = useRef<Promise<TutorAudioSettings> | undefined>(undefined);
   const activeSynthesisAbortRef = useRef<AbortController | undefined>(undefined);
@@ -222,17 +226,18 @@ export function KnowledgeLectureBoard({
     setFailedQuestions(current => current.filter(id => id !== questionId));
     setError(undefined);
     const body = {
-        action: "tutor-explain",
+        action: readOnly ? "review-explanation" : "tutor-explain",
         courseId,
         studentId,
-        attemptId: attempt.id,
+        ...(!readOnly || attempt.submittedAt ? { attemptId: attempt.id } : {}),
+        ...(readOnly ? { runtimeSceneId: attempt.runtimeSceneId } : {}),
         questionId: question.questionId,
         options: question.options,
         matchingOptions: question.matchingOptions,
     };
     // Unknown legacy short answers may still need durable deep-answer polling.
     // Legacy fill blanks return their shared resource before any personal claim.
-    const needsTutorReceipt = question.questionType === "short_answer" && question.questionFormat !== "fill_blank";
+    const needsTutorReceipt = !readOnly && question.questionType === "short_answer" && question.questionFormat !== "fill_blank";
     const request = needsTutorReceipt ? fetchTutor(body) : fetch("/api/knowledge-lecture", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
@@ -255,10 +260,10 @@ export function KnowledgeLectureBoard({
       setFailedQuestions(current => [...current, questionId]);
       if (activeQuestionRef.current === questionId) setError("助教讲解暂时无法加载，原题仍可查看。请点击重试讲解重新加载。");
     }).finally(() => setPendingExplanations(current => current.filter(id => id !== questionId)));
-  }, [attempt.id, courseId, question, studentId, explanationRetry]);
+  }, [attempt.id, attempt.runtimeSceneId, attempt.submittedAt, courseId, question, studentId, explanationRetry, readOnly]);
 
   useEffect(() => {
-    if (!question || !explanation) return;
+    if (readOnly || !question || !explanation) return;
     const key = JSON.stringify([courseId, studentId, attempt.id, question.questionId, explanation.id]);
     if (viewedExplanationsRef.current.has(key)) return;
     viewedExplanationsRef.current.add(key);
@@ -276,7 +281,7 @@ export function KnowledgeLectureBoard({
       });
     }
     replayLearningEvents();
-  }, [attempt.id, attempt.runtimeSceneId, courseId, studentId, question, explanation, replayLearningEvents]);
+  }, [attempt.id, attempt.runtimeSceneId, courseId, studentId, question, explanation, replayLearningEvents, readOnly]);
 
   useEffect(() => {
     return () => {
@@ -460,6 +465,7 @@ export function KnowledgeLectureBoard({
   }, [question?.questionId, coreNarration, explanation?.audioUrl, sharedExplanation]);
 
   async function sendMessage() {
+    if (readOnly) return;
     const content = message.trim();
     const sendingQuestionId = question?.questionId;
     if (!content || !question || sending || initialExplaining) return;
@@ -647,18 +653,20 @@ export function KnowledgeLectureBoard({
             </section>
           </main>
 
-          <aside aria-label="助教追问" className={cn(styles.chat, "flex flex-col border-t border-stone-300 bg-white lg:border-l lg:border-t-0")}>
+          <aside aria-label={readOnly ? "历史讲题记录" : "助教追问"} className={cn(styles.chat, "flex flex-col border-t border-stone-300 bg-white lg:border-l lg:border-t-0")}>
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-              <p className="text-xs font-bold text-stone-500">针对这道题继续追问</p>
+              <p className="text-xs font-bold text-stone-500">{readOnly ? "当时的讲题与追问" : "针对这道题继续追问"}</p>
               {chatMessages.length ? chatMessages.map((item) => <div className={cn("max-w-[92%] whitespace-pre-wrap rounded-xl p-3 text-sm leading-6", item.role === "student" ? "ml-auto rounded-tr-sm bg-cyan-950 text-white" : "rounded-tl-sm bg-stone-100 text-stone-800")} key={item.id}>{item.content}</div>)
-                : <p className="text-sm leading-6 text-stone-500">听完讲解后，可以告诉助教你对哪个选项或解题步骤还有疑问。</p>}
+                : <p className="text-sm leading-6 text-stone-500">{readOnly ? "这道题没有保存追问记录，可回看题目解析并播放讲解。" : "听完讲解后，可以告诉助教你对哪个选项或解题步骤还有疑问。"}</p>}
             </div>
             <div className="border-t border-stone-100 p-3">
+              {readOnly ? <p className="text-sm leading-6 text-stone-500">只读回看，不会改变当时的作答与学习记录。</p> : <>
               <div className="mb-2 flex gap-1.5 overflow-x-scroll pb-2 [scrollbar-color:#94a3b8_#e7e5e4] [scrollbar-width:thin] [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-400 [&::-webkit-scrollbar-track]:rounded-full [&::-webkit-scrollbar-track]:bg-stone-200">{["我错在哪一步？", "请换个简单例子", "帮我梳理答题关键词"].map((prompt) => <button className="inline-flex h-7 min-w-[124px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full bg-stone-100 px-2.5 text-[10px] font-bold text-stone-600 hover:bg-stone-200" key={prompt} onClick={() => setMessage(prompt)} type="button"><MessageCircleQuestion size={11} />{prompt}</button>)}</div>
               <div className="flex gap-2">
                 <textarea className="min-h-20 min-w-0 flex-1 resize-none rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5 text-sm outline-none focus:border-cyan-700 focus:bg-white" maxLength={1000} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); void sendMessage(); } }} placeholder="把不明白的地方告诉助教…" value={message} />
                 <button className="grid w-11 shrink-0 place-items-center rounded-xl bg-cyan-950 text-white disabled:opacity-40" disabled={!message.trim() || sending || initialExplaining} onClick={() => void sendMessage()} type="button" aria-label="发送追问">{sending || initialExplaining ? <Loader2 className="animate-spin" size={18} /> : <Send size={18} />}</button>
               </div>
+              </>}
               {error ? <p className="mt-2 text-xs font-semibold text-rose-700">{error}</p> : null}
               {telemetryError ? <p role="status" className="mt-2 text-xs text-amber-800">{telemetryError} <button type="button" className="underline" onClick={replayLearningEvents}>重试同步</button></p> : null}
             </div>

@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { ArrowRight, BarChart3, BookOpen, Check, ChevronDown, ClipboardList, Copy, Download, FileText, Link2, LockKeyhole, MoreHorizontal, ArrowUpRight, PencilLine, Play, Plus, Settings2, Sparkles, Trash2, UnlockKeyhole, Upload, Users, X } from "lucide-react";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle } from "@/components/ui/overlays";
+import { teacherActivityResultsHref } from "@/lib/platform/activity";
 import { offeringStatusLabel, instanceStatusLabel } from "@/lib/platform/labels";
 import { teacherPlatformFetch } from "@/lib/platform/client";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -15,6 +16,8 @@ import { publishedClassroomVersion, teacherClassroomEntry } from "@/lib/platform
 import { createEmptySurveyQuestion, SurveyBuilder } from "@/components/platform/survey-builder";
 import type { ExperimentConfig } from "@/lib/platform/experiment";
 import type { SurveyQuestion } from "@/lib/platform/survey";
+import { PostTestBuilder, preparePostTest } from "@/components/platform/posttest-builder";
+import { COTEACH_POSTTEST_TEMPLATE, PostTestConfigSchema, createEmptyPostTest, type PostTestConfig } from "@/lib/platform/posttest";
 import { LearningArt } from "@/components/platform/learning-art";
 import { CoTeachLogo } from "@/components/brand/coteach-logo";
 import { clientUUID } from "@/lib/uuid";
@@ -93,10 +96,11 @@ type Template = {
         status: string;
     }>;
 };
-const types: Record<string, string> = { Classroom: "课堂", Form: "问卷", Assignment: "作业", Quiz: "测验", Resource: "资料" };
+const types: Record<string, string> = { Classroom: "课堂", Form: "问卷", PostTest: "后测", Assignment: "作业", Quiz: "测验", Resource: "资料" };
 const typeDescriptions: Record<string, string> = {
     Classroom: "关联课程库中已发布的教案，由原授课工作台完成配置与授课。",
     Form: "收集学生反馈，提交结果将在教师数据看板中汇总。",
+    PostTest: "发布课后知识与学习体验测评，支持选择题、量表题和简答题，可应用 CoTeach 后测模板。",
     Assignment: "向学生发布任务要求，供学生提交过程或成果。",
     Quiz: "创建文字回答题目，用于快速检查学习理解。",
     Resource: "发布说明、外部链接或 PDF 文档，供学生随时查阅。",
@@ -197,7 +201,8 @@ export default function TeacherClassEditorPage() {
         fileSize: string;
         questions: string;
         surveyQuestions: SurveyQuestion[];
-    }>({ title: "", type: "Classroom", templateVersionId: "", content: "", url: "", resourceKind: "link", file: null, fileId: "", fileName: "", fileSize: "", questions: "", surveyQuestions: [createEmptySurveyQuestion()] });
+        posttest: PostTestConfig;
+    }>({ title: "", type: "Classroom", templateVersionId: "", content: "", url: "", resourceKind: "link", file: null, fileId: "", fileName: "", fileSize: "", questions: "", surveyQuestions: [createEmptySurveyQuestion()], posttest: createEmptyPostTest() });
     const [preferredTemplateVersionId, setPreferredTemplateVersionId] = useState("");
     const [info, setInfo] = useState({ name: "", term: "", description: "", coverImageUrl: "", startsAt: "", endsAt: "", outline: "", referenceMaterials: "" });
     const [courseReferences, setCourseReferences] = useState<CourseReference[]>([]);
@@ -269,17 +274,31 @@ export default function TeacherClassEditorPage() {
             setOffering((current) => current ? { ...current, ...updated } : current);
         }, "课程封面已上传", false);
     }
-    function openActivity(chapter: Chapter, item?: Activity) {
+    const openActivity = useCallback((chapter: Chapter, item?: Activity) => {
         setChapterId(chapter.id);
         setEditActivity(item ?? null);
         setError(null);
         const preferredTemplate = !item ? templates.find((template) => template.versions.some((version) => version.id === preferredTemplateVersionId)) : undefined;
         const preferredVersion = readyVersion(preferredTemplate);
-        const configuredQuestions = item?.config?.questions?.map((question) => ({ ...question, type: question.type ?? "short-text", chartType: question.chartType ?? (question.type === "multiple-choice" ? "bar" : "donut"), options: question.options ?? [] })) ?? [];
+        const configuredQuestions = (item?.type === "PostTest" ? [] : item?.config?.questions)?.map((question) => ({ ...question, type: question.type ?? "short-text", chartType: question.chartType ?? (question.type === "multiple-choice" ? "bar" : "donut"), options: question.options ?? [] })) ?? [];
+        const parsedPostTest = item?.type === "PostTest" ? PostTestConfigSchema.safeParse(item.config) : null;
+        const posttest = parsedPostTest?.success ? parsedPostTest.data : createEmptyPostTest();
         const resourceKind = item?.config?.resourceKind ?? (item?.config?.url?.startsWith("/api/uploads/") ? "file" : "link");
-        setActivity({ title: item?.title ?? preferredTemplate?.title ?? "", type: item?.type ?? "Classroom", templateVersionId: item?.templateVersionId ?? preferredVersion?.id ?? "", content: item?.config?.content ?? item?.description ?? "", url: item?.config?.url ?? "", resourceKind, file: null, fileId: item?.config?.fileId ?? "", fileName: item?.config?.fileName ?? "", fileSize: item?.config?.fileSize ?? "", questions: configuredQuestions.map((question) => question.title).join("\n"), surveyQuestions: configuredQuestions.length ? configuredQuestions : [createEmptySurveyQuestion()] });
+        setActivity({ title: item?.title ?? preferredTemplate?.title ?? "", type: item?.type ?? "Classroom", templateVersionId: item?.templateVersionId ?? preferredVersion?.id ?? "", content: item?.config?.content ?? item?.description ?? "", url: item?.config?.url ?? "", resourceKind, file: null, fileId: item?.config?.fileId ?? "", fileName: item?.config?.fileName ?? "", fileSize: item?.config?.fileSize ?? "", questions: configuredQuestions.map((question) => question.title).join("\n"), surveyQuestions: configuredQuestions.length ? configuredQuestions : [createEmptySurveyQuestion()], posttest });
         setDialog("activity");
-    }
+    }, [preferredTemplateVersionId, templates]);
+    useEffect(() => {
+        if (!offering) return;
+        const url = new URL(window.location.href);
+        const target = url.searchParams.get("editActivity");
+        if (!target) return;
+        url.searchParams.delete("editActivity");
+        window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+        const chapter = offering.chapters.find((item) => item.activities.some((entry) => entry.id === target));
+        const item = chapter?.activities.find((entry) => entry.id === target);
+        if (chapter && item) openActivity(chapter, item);
+        else setError("该学习内容不存在或已从目录移除。");
+    }, [offering, openActivity]);
     function openInfo() {
         if (!offering)
             return;
@@ -331,7 +350,12 @@ export default function TeacherClassEditorPage() {
                     if (!response.ok || !data.id || !data.url) throw new Error(data.message ?? "PDF 上传失败，请重试");
                     resource = { url: data.url, fileId: data.id, fileName: data.fileName ?? activity.file.name, fileSize: data.size ?? "" };
                 }
-                const config = activity.type === "Form" && editActivity?.hasResponses
+                const preparedPostTest = activity.type === "PostTest" ? preparePostTest({ ...activity.posttest, content: activity.content }) : null;
+                if (preparedPostTest) {
+                    const parsed = PostTestConfigSchema.safeParse(preparedPostTest);
+                    if (!parsed.success) throw new Error(parsed.error.issues[0]?.message ?? "请完善后测题目");
+                }
+                const config = activity.type === "PostTest" ? preparedPostTest : activity.type === "Form" && editActivity?.hasResponses
                     ? { ...editActivity.config, content: activity.content }
                     : { ...(activity.type === "Classroom" ? editActivity?.config ?? {} : {}), schemaVersion: activity.type === "Form" ? 2 : 1, content: activity.content, ...(activity.type === "Resource" ? { resourceKind: activity.resourceKind, ...(resource.url ? { url: resource.url } : {}), ...(activity.resourceKind === "file" && resource.fileId ? { fileId: resource.fileId, fileName: resource.fileName, fileSize: resource.fileSize } : {}) } : activity.url ? { url: activity.url } : {}), ...(activity.type === "Form" ? { questions: activity.surveyQuestions } : activity.type === "Quiz" ? { questions: activity.questions.split("\n").map((title) => title.trim()).filter(Boolean).map((title, index) => ({ id: editActivity?.config?.questions?.[index]?.id ?? `q${index + 1}`, title, required: true })) } : {}) };
                 await mutate(editActivity ? `/api/platform/activities/${editActivity.id}/manage` : `/api/platform/offerings/${offeringId}/chapters/${chapterId}/activities`, { title: activity.title.trim(), description: activity.content, config, ...(editActivity ? { version: editActivity.version } : { type: activity.type }), ...(activity.type === "Classroom" ? { templateVersionId: activity.templateVersionId || undefined } : {}) }, editActivity ? "PATCH" : "POST");
@@ -491,12 +515,13 @@ export default function TeacherClassEditorPage() {
                         const template = templates.find((entry) => entry.id === item.templateId);
                         const entry = instance ? teacherClassroomEntry(instance) : null;
                         const version = readyVersion(template);
+                        const resultsHref = teacherActivityResultsHref(item.id, item.type);
                         const primaryLabel = item.type === "Classroom"
                           ? entry?.label ?? (version ? "进入课堂" : "前往课程库")
-                          : item.type === "Form" ? "数据看板" : "编辑内容";
+                          : resultsHref ? "查看结果" : "编辑内容";
                         const primaryHref = item.type === "Classroom"
                           ? entry?.href ?? (version ? null : "/teacher/templates")
-                          : item.type === "Form" ? "/teacher/surveys/" + item.id : null;
+                          : resultsHref;
                         const openDefaultActivity = () => {
                           if (item.type !== "Classroom" || !version) {
                             openActivity(chapter, item);
@@ -568,10 +593,11 @@ export default function TeacherClassEditorPage() {
                               ) : (
                                 <Link className={rowAction} href="/teacher/templates"><BookOpen size={14}/>前往课程库</Link>
                               )
-                            ) : item.type === "Form" ? (
-                              <Link className={rowAction} href={"/teacher/surveys/" + item.id}>
-                                <BarChart3 size={14} />数据看板
-                              </Link>
+                            ) : resultsHref ? (
+                              <>
+                                <Link className={rowAction} href={resultsHref}><BarChart3 size={14} />查看结果</Link>
+                                <button className={rowAction} onClick={() => openActivity(chapter, item)}><PencilLine size={14}/>编辑内容</button>
+                              </>
                             ) : (
                               <button className={rowAction} onClick={openDefaultActivity}><PencilLine size={14}/>编辑内容</button>
                             )}
@@ -596,7 +622,7 @@ export default function TeacherClassEditorPage() {
                                 </button>
                               </DropdownMenuTrigger>
                               <DropdownMenuContent align="end" className="pbl-platform-theme pbl-platform-dialog">
-                                <DropdownMenuItem onSelect={() => openActivity(chapter, item)}>{item.type === "Classroom" ? "编辑课堂设置" : "编辑名称与内容关联"}</DropdownMenuItem>
+                                <DropdownMenuItem onSelect={() => openActivity(chapter, item)}>{item.type === "Classroom" ? "编辑课堂设置" : "编辑内容"}</DropdownMenuItem>
                                 {item.type === "Classroom" ? <DropdownMenuItem asChild><Link href={`/teacher/classes/${offeringId}/activities/${item.id}/experiment`}>设置实验前后测</Link></DropdownMenuItem> : null}
                                 {item.type === "Form" ? (
                                   <DropdownMenuItem asChild>
@@ -730,7 +756,7 @@ export default function TeacherClassEditorPage() {
       )}
     </div>
     <Dialog open={dialog !== null} onOpenChange={(value) => { if (!value && !busy) setDialog(null); }}>
-      <DialogContent className={`pbl-platform-theme pbl-platform-dialog pbl-course-editor-dialog bg-[var(--pbl-surface)] ${dialog === "activity" && activity.type === "Form" ? "sm:max-w-4xl" : "sm:max-w-3xl"}`}>
+      <DialogContent className={`pbl-platform-theme pbl-platform-dialog pbl-course-editor-dialog bg-[var(--pbl-surface)] ${dialog === "activity" && ["Form", "PostTest"].includes(activity.type) ? "sm:max-w-4xl" : "sm:max-w-3xl"}`}>
         <DialogHeader className="pbl-course-dialog-header">
           <span className="pbl-dialog-header-icon">
             {dialog === "info" ? <Settings2 size={21}/> : dialog === "chapter" ? <BookOpen size={21}/> : editActivity ? <PencilLine size={21}/> : <Plus size={21}/>}
@@ -754,7 +780,7 @@ export default function TeacherClassEditorPage() {
                 <section className="pbl-course-dialog-section">
                   <div className="pbl-dialog-section-heading"><div><h3>内容身份</h3><p>先确定学习内容类型与学生看到的名称。</p></div><span>01</span></div>
                   <div className="pbl-activity-identity-grid">
-                    <label className="pbl-dialog-field"><span>内容类型 <small>{editActivity ? "编辑时不可更改" : "必填"}</small></span><select aria-label="内容类型" disabled={Boolean(editActivity)} className={field} value={activity.type} onChange={(event) => setActivity({ ...activity, type: event.target.value })}>{Object.entries(types).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><small>{typeDescriptions[activity.type]}</small></label>
+                    <label className="pbl-dialog-field"><span>内容类型 <small>{editActivity ? "编辑时不可更改" : "必填"}</small></span><select aria-label="内容类型" disabled={Boolean(editActivity)} className={field} value={activity.type} onChange={(event) => setActivity({ ...activity, type: event.target.value, title: event.target.value === "PostTest" && !activity.title ? COTEACH_POSTTEST_TEMPLATE.title : activity.title })}>{Object.entries(types).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select><small>{typeDescriptions[activity.type]}</small></label>
                     <label className="pbl-dialog-field"><span>内容标题 <small>必填</small></span><input aria-label="标题" autoFocus={!editActivity} required maxLength={160} className={field} value={activity.title} onChange={(event) => setActivity({ ...activity, title: event.target.value })} placeholder={activity.type === "Form" ? "例如：课堂即时反馈" : "输入学生将在目录中看到的名称"}/></label>
                   </div>
                 </section>
@@ -767,7 +793,7 @@ export default function TeacherClassEditorPage() {
                     </>
                   ) : (
                     <>
-                      <label className="pbl-dialog-field"><span>{activity.type === "Assignment" ? "作业要求" : activity.type === "Form" ? "问卷说明（可选）" : "内容说明"}</span><textarea className={`${field} min-h-24`} value={activity.content} onChange={(event) => setActivity({ ...activity, content: event.target.value })} placeholder={activity.type === "Form" ? "向学生说明本次问卷的目的，鼓励真实表达。" : "说明学习目标、完成要求或使用方式"}/></label>
+                      <label className="pbl-dialog-field"><span>{activity.type === "Assignment" ? "作业要求" : activity.type === "Form" ? "问卷说明（可选）" : activity.type === "PostTest" ? "后测说明（可选）" : "内容说明"}</span><textarea maxLength={activity.type === "PostTest" ? 1000 : undefined} className={`${field} min-h-24`} value={activity.content} onChange={(event) => setActivity({ ...activity, content: event.target.value })} placeholder={activity.type === "Form" ? "向学生说明本次问卷的目的，鼓励真实表达。" : "说明学习目标、完成要求或使用方式"}/></label>
                       {activity.type === "Resource" ? <div className="pbl-dialog-field">
                         <span>资料来源 <small>必填</small></span>
                         <div className="flex gap-2" role="group" aria-label="资料来源">
@@ -781,6 +807,7 @@ export default function TeacherClassEditorPage() {
                           <input aria-label="上传 PDF 文档" required={!activity.fileId} className="sr-only" type="file" accept="application/pdf,.pdf" onChange={(event) => { const file = event.target.files?.[0] ?? null; setActivity({ ...activity, file, fileId: file ? "" : activity.fileId, fileName: file?.name ?? activity.fileName, fileSize: file ? "" : activity.fileSize, url: file ? "" : activity.url }); }}/>
                         </label>}
                       </div> : null}
+                      {activity.type === "PostTest" ? <fieldset className="min-w-0" disabled={Boolean(editActivity?.hasResponses)}>{editActivity?.hasResponses ? <p className="mb-3 text-sm text-[var(--pbl-text-muted)]">已有学生提交此后测，题目和选项已锁定；可以修改标题、说明或开放状态。新题目请创建新后测。</p> : null}<PostTestBuilder value={{ ...activity.posttest, content: activity.content }} onChange={(posttest) => setActivity({ ...activity, posttest, content: posttest.content })}/></fieldset> : null}
                       {activity.type === "Form" ? <fieldset disabled={Boolean(editActivity?.hasResponses)}>{editActivity?.hasResponses ? <p className="mb-3 text-sm text-[var(--pbl-text-muted)]">已有学生提交此问卷，题目和选项已锁定；可以修改标题、说明或开放状态。新题目请创建新问卷。</p> : null}<SurveyBuilder questions={activity.surveyQuestions} onChange={(surveyQuestions) => setActivity({ ...activity, surveyQuestions })}/></fieldset> : activity.type === "Quiz" ? <label className="pbl-dialog-field"><span>测验题目 <small>每行一题</small></span><textarea required className={`${field} min-h-32`} value={activity.questions} onChange={(event) => setActivity({ ...activity, questions: event.target.value })} placeholder="请写出本节课的核心概念。"/></label> : null}
                     </>
                   )}

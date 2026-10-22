@@ -62,13 +62,26 @@ describe("classroom detail guidance", () => {
   });
 
   it("collapses older runs and shows their own dates and assessment links when expanded", () => {
-    render(<StudentClassroomDetail initialActivity={{ ...base, instances: [{ ...base.instances![0], pretestSubmitted: true, experiment }] }} />);
+    render(<StudentClassroomDetail initialActivity={{ ...base, instances: [{ ...base.instances![0], pretestSubmitted: true, posttestSubmitted: true, experiment }] }} />);
     expect(screen.queryByRole("link", { name: "开始后测" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /历史课堂/ }));
     const history = within(screen.getByRole("region", { name: "历史课堂" }));
     expect(history.getByRole("heading", { name: "第 1 次课堂" })).toBeInTheDocument();
     expect(history.getByText(/2026年10月12日/)).toBeInTheDocument();
-    expect(history.getByRole("link", { name: "开始后测" })).toHaveAttribute("href", "/student/activities/activity/assessments/run-1/posttest");
+    expect(history.getByRole("link", { name: "查看后测答案" })).toHaveAttribute("href", "/student/activities/activity/assessments/run-1/posttest");
+    expect(history.queryByRole("link", { name: "开始后测" })).toBeNull();
+  });
+
+  it.each([undefined, true])("hides unsubmitted posttest actions in finished current and historical classrooms even with a stale open flag %s", (posttestAvailable) => {
+    render(<StudentClassroomDetail initialActivity={{ ...base,
+      instance: { ...base.instance!, status: "finished", pretestSubmitted: true, posttestAvailable, experiment },
+      instances: [{ ...base.instances![0], pretestSubmitted: true, posttestAvailable, experiment }],
+    }} />);
+    expect(screen.getByRole("button", { name: "查看课堂记录" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "开始后测" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /历史课堂/ }));
+    expect(screen.queryByRole("link", { name: "开始后测" })).toBeNull();
+    expect(screen.getAllByText("已关闭").length).toBeGreaterThan(0);
   });
 
   it("keeps an abstract cover when the stored image fails", () => {

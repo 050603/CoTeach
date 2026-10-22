@@ -21,6 +21,7 @@ describe("student historical classroom access", () => {
   it("reads the student's finished PBL participation after course completion without writing", async () => {
     const record = await readClassroom(claims, "p");
     expect(record.canWrite).toBe(false);
+    expect(record.student.id).toBe("student");
     expect(record.instance.snapshot).toMatchObject({ kind: "pbl-course" });
     expect(record.instance.coverImageUrl).toBe("/history-cover.webp");
     expect(record.workspace.projectState).toEqual({ document: "已保存的历史文档" });

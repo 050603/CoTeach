@@ -11,8 +11,10 @@ vi.mock("@/components/openmaic-bridge/student-stage-host", () => ({
     classroomId,
     onSceneComplete,
     adaptiveInsertions = [],
+    readOnly,
   }: {
     classroomId: string;
+    readOnly?: boolean;
     adaptiveInsertions?: Array<{ id: string; classroomId: string; anchorSceneId?: string }>;
     onSceneComplete?: (detail: {
       scene: {
@@ -31,6 +33,7 @@ vi.mock("@/components/openmaic-bridge/student-stage-host", () => ({
       data-insertions={adaptiveInsertions.length}
       data-insertion-anchor={adaptiveInsertions[0]?.anchorSceneId}
       data-testid="stage-host"
+      data-readonly={readOnly}
       onClick={() => onSceneComplete?.({
         scene: classroomId === "main-classroom"
           ? {
@@ -155,6 +158,28 @@ describe("AdaptiveAiLearningRuntime seamless sequencing", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it("opens an ended course without a warm-up, new branches or progress writes", async () => {
+    const ended = structuredClone(course);
+    ended.status = "finished";
+    const state = ended.aiLearningProgress!["student-1"].adaptiveLearning!;
+    delete state.pretestCompletedAt;
+    ended.content.adaptiveLearningPlan!.pretest.questions = [{ id: "entry", type: "single-choice", prompt: "课前检查", options: ["A", "B"], correctOptionIndex: 0, knowledgePointIds: [] }];
+    state.branchRuns = [{ id: "completed-branch", branchOutlineId: "resource-1", kind: "application", status: "completed", classroomId: "resource-classroom", reason: "当时的补充学习", createdAt: "2026-07-26T00:00:00Z" }];
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    const before = structuredClone(ended);
+    render(<AdaptiveAiLearningRuntime backHref="/student" classroomId="main-classroom" course={ended} studentId="student-1" studentName="张三" />);
+    const host = screen.getByTestId("stage-host");
+    expect(host).toHaveAttribute("data-readonly", "true");
+    expect(host).toHaveAttribute("data-insertions", "1");
+    expect(screen.queryByText("课前检查")).toBeNull();
+    fireEvent.click(host);
+    fireEvent(window, new CustomEvent("openpbl:knowledge-lecture-quiz-reviewed", { detail: { sceneId: "runtime-quiz" } }));
+    await act(async () => undefined);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(ended).toEqual(before);
   });
 
   it("shows a student-friendly warm-up and marks unanswered questions as unknown when time expires", async () => {

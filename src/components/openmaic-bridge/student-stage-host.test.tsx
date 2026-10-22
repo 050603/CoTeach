@@ -241,6 +241,34 @@ describe("StudentStageHost reporting modes", () => {
     await waitFor(() => expect(renderedStage.props?.allowSceneDirectory).toBe(allowSceneDirectory));
   });
 
+  it("opens every review page without changing progress, queued writes, completion or local review access", async () => {
+    const progressScope = 'progress:course-1:student-1:classroom-1';
+    enqueueLearningWrite(progressScope, { currentSceneIndex: 0, completedScenes: [] }, 'pending-before-review');
+    const localBefore = { ...localStorage };
+    const onSceneComplete = vi.fn();
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1"
+      readOnly onSceneComplete={onSceneComplete} />);
+    await waitFor(() => expect(stageMock.state.scenes).toHaveLength(1));
+    expect(renderedStage.props?.allowSceneDirectory).toBe(true);
+    expect(renderedStage.props?.sidebarCollapsed).toBe(false);
+    expect(stageMock.state).toMatchObject({ persistenceReadOnly: true });
+    act(() => {
+      stageMock.setState({ scenes: [...stageMock.state.scenes, { id: 'new-page', title: '第二页', actions: [] }] });
+      stageMock.setState({ currentSceneId: 'new-page' });
+      renderedStage.props?.onPlaybackStateChange?.({ engineMode: 'idle', snapshot: { sceneIndex: 0, actionIndex: 0, consumedDiscussions: [] } });
+      renderedStage.props?.onCourseReviewStart?.();
+      window.dispatchEvent(new Event('focus'));
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(renderedStage.props?.allowSceneDirectory).toBe(true);
+    view.unmount();
+    expect(onSceneComplete).not.toHaveBeenCalled();
+    expect(telemetryMock.createLearningEvent).not.toHaveBeenCalled();
+    expect(readLearningWrites(progressScope)).toHaveLength(1);
+    expect({ ...localStorage }).toEqual(localBefore);
+    expect(vi.mocked(fetch).mock.calls.every(([, init]) => init?.method !== 'POST')).toBe(true);
+  });
+
   it("persists review access without changing progress, resets on changed pages and isolates students", async () => {
     const props = { backHref: '#', classroomId: 'classroom-1', courseId: 'course-1', studentId: 'student-1' };
     const first = render(<StudentStageHost {...props} />);

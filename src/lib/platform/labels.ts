@@ -14,11 +14,13 @@ const ACTIVITY_TYPE_LABELS: Record<string, string> = {
   Assignment: "作业",
   Quiz: "测验",
   Form: "问卷",
+  PostTest: "后测",
   Resource: "参考资料",
   CLASSROOM: "课堂",
   ASSIGNMENT: "作业",
   QUIZ: "测验",
   FORM: "问卷",
+  POSTTEST: "后测",
   RESOURCE: "参考资料",
 };
 

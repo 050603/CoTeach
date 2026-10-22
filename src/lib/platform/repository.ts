@@ -10,6 +10,7 @@ import { hashPassword, verifyPassword } from "@/lib/auth/password";
 import { generateInviteCode, normalizeInviteCode } from "@/lib/session/invite-code";
 import { ActivityConfigSchema, type ActivityType } from "./activity";
 import { SurveyConfigSchema } from "./survey";
+import { PostTestConfigSchema } from "./posttest";
 import { ExperimentConfigSchema, ExperimentQuestionSchema, experimentConfigFromActivity, isPosttestOpen, publicActivityConfig, publicExperimentQuestions } from "./experiment";
 import { buildSurveyAnalytics } from "./survey-analytics";
 import { classroomCoverImageUrl } from "./classroom-cover";
@@ -62,7 +63,7 @@ function normalizedStatus(value: string): string {
 }
 
 function activityTypeForApi(value: string): string {
-  const map: Record<string, string> = { CLASSROOM: "Classroom", ASSIGNMENT: "Assignment", QUIZ: "Quiz", FORM: "Form", RESOURCE: "Resource" };
+  const map: Record<string, string> = { CLASSROOM: "Classroom", ASSIGNMENT: "Assignment", QUIZ: "Quiz", FORM: "Form", POSTTEST: "PostTest", RESOURCE: "Resource" };
   return map[value.toUpperCase()] ?? value;
 }
 
@@ -77,16 +78,17 @@ function newToken(): string {
   return randomBytes(32).toString("hex");
 }
 
-function parsedActivityConfig(type: string, input: unknown) {
+function parsedActivityConfig(type: string, input: unknown): Record<string, unknown> {
   try {
     const config = ActivityConfigSchema.parse(input);
     if ("experiment" in config) {
       if (type.toUpperCase() !== "CLASSROOM") throw new Error("experiment is only available for classrooms");
       ExperimentConfigSchema.parse(config.experiment);
     }
+    if (type.toUpperCase() === "POSTTEST") return PostTestConfigSchema.parse(config);
     return type.toUpperCase() === "FORM" ? SurveyConfigSchema.parse(config) : config;
   } catch {
-    throw new PlatformError("INVALID_ACTIVITY_CONFIG", type.toUpperCase() === "FORM" ? "请完善问卷题目与单选选项" : type.toUpperCase() === "CLASSROOM" ? "请检查实验模式的前后测题目配置" : "活动配置无效", 400);
+    throw new PlatformError("INVALID_ACTIVITY_CONFIG", type.toUpperCase() === "POSTTEST" ? "请完善后测题目、选项与题组说明" : type.toUpperCase() === "FORM" ? "请完善问卷题目与单选选项" : type.toUpperCase() === "CLASSROOM" ? "请检查实验模式的前后测题目配置" : "活动配置无效", 400);
   }
 }
 
@@ -111,7 +113,7 @@ async function teacherForOffering(claims: AuthClaims, offeringId: string, db: Pl
   return teacher;
 }
 
-async function activityForTeacher(claims: AuthClaims, activityId: string, db: PlatformDb = prisma) {
+export async function activityForTeacher(claims: AuthClaims, activityId: string, db: PlatformDb = prisma) {
   const teacher = await requireTeacherUser(claims, db);
   const activity = await db.activity.findUnique({ include: { chapter: { include: { offering: true } } }, where: { id: activityId } });
   if (!activity) throw new PlatformError("NOT_FOUND", "活动不存在", 404);
@@ -283,7 +285,9 @@ export async function getStudentActivity(claims: AuthClaims, activityId: string,
   if (!enrollment || !ACTIVE_ENROLLMENT_STATUSES.includes(enrollment.status)) throw new PlatformError("ENROLLMENT_REQUIRED", "请先加入教学班", 403);
   const open = isActivityOpen(activity.chapter, activity, new Date());
   let progress = enrollment.activityProgress[0] ?? null;
-  if (!options.refresh && open && normalizedStatus(offering.status) === "open" && normalizedStatus(enrollment.status) === "active") {
+  const reviewingClassroom = activity.type.toUpperCase() === "CLASSROOM"
+    && normalizedStatus(activity.classroomInstances[0]?.status ?? "") === "finished";
+  if (!options.refresh && !reviewingClassroom && open && normalizedStatus(offering.status) === "open" && normalizedStatus(enrollment.status) === "active") {
     const accessedAt = new Date();
     progress = await runMutationTransaction(async (tx) => {
       const key = { enrollmentId: enrollment.id, activityId };
@@ -439,7 +443,7 @@ export async function createActivity(claims: AuthClaims, offeringId: string, cha
     if (!chapter) throw new PlatformError("NOT_FOUND", "章节不存在", 404);
     if (input.type.toUpperCase() === "CLASSROOM" && !input.templateVersionId) throw new PlatformError("TEMPLATE_REQUIRED", "请选择要绑定的课程版本", 400);
     const position = input.position ?? ((await tx.activity.aggregate({ where: { chapterId }, _max: { position: true } }))._max.position ?? -1) + 1;
-    const config = input.config === undefined ? undefined : parsedActivityConfig(input.type, input.config);
+    const config = input.config === undefined && input.type !== "PostTest" ? undefined : parsedActivityConfig(input.type, input.config ?? {});
     const selectedVersion = input.templateVersionId ? await readyTemplateVersion(claims, input.templateVersionId, tx) : null;
     const created = await tx.activity.create({ data: { chapterId, type: input.type.toUpperCase(), title: input.title, description: input.description, position, isOpen: false, config: config === undefined ? undefined : jsonValue(config) } });
     if (input.type.toUpperCase() === "CLASSROOM" && input.templateVersionId) {
@@ -477,8 +481,9 @@ export async function updateActivity(claims: AuthClaims, activityId: string, dat
     const activity = await activityForTeacher(claims, activityId, tx);
     if (data.version !== undefined && data.version !== activity.version) throw new PlatformError("VERSION_CONFLICT", "活动已被其他操作更新", 409);
     const config = data.config === undefined ? undefined : parsedActivityConfig(activity.type, data.config);
-    if (activity.type.toUpperCase() === "FORM" && config !== undefined) {
-      const previous = SurveyConfigSchema.safeParse(activity.config);
+    if (["FORM", "POSTTEST"].includes(activity.type.toUpperCase()) && config !== undefined) {
+      const posttest = activity.type.toUpperCase() === "POSTTEST";
+      const previous = posttest ? PostTestConfigSchema.safeParse(activity.config) : SurveyConfigSchema.safeParse(activity.config);
       const questionnaireChanged = !previous.success || JSON.stringify(previous.data.questions) !== JSON.stringify(config.questions);
       if (questionnaireChanged) {
         const [submittedCount, legacyResponse] = await Promise.all([
@@ -489,7 +494,7 @@ export async function updateActivity(claims: AuthClaims, activityId: string, dat
           }),
         ]);
         if (submittedCount > 0 || legacyResponse) {
-          throw new PlatformError("SURVEY_CONFIG_LOCKED", "已有学生提交此问卷，题目和选项不能修改；请新建问卷活动", 409);
+          throw new PlatformError(posttest ? "POSTTEST_CONFIG_LOCKED" : "SURVEY_CONFIG_LOCKED", posttest ? "已有学生提交此后测，题目和选项不能修改；请新建后测内容" : "已有学生提交此问卷，题目和选项不能修改；请新建问卷活动", 409);
         }
       }
     }

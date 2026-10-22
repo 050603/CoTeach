@@ -18,7 +18,7 @@ function assessmentState(activity: StudentClassroomActivity, instance: StudentCl
   const submitted = Boolean(phase === "pretest" ? instance.pretestSubmitted : instance.posttestSubmitted);
   const available = activity.isOpen && (phase === "pretest"
     ? activity.offering.status === "open" && ["scheduled", "teaching"].includes(instance.status)
-    : Boolean(instance.posttestAvailable ?? instance.status === "finished"));
+    : activity.offering.status === "open" && instance.status === "teaching" && Boolean(instance.posttestAvailable));
   return { count: questions?.length ?? 0, submitted, available, visible: submitted || Boolean(experiment?.enabled && (phase === "posttest" || questions?.length)) };
 }
 
@@ -104,7 +104,7 @@ export function StudentClassroomDetail({ initialActivity }: { initialActivity: S
     const actionable = !accessLost && !busy && activity.isOpen;
     return <div className={styles.assessmentRow} key={assessmentPhase}>
       <span className={state.submitted ? styles.checkIcon : styles.stepIcon} aria-hidden="true">{state.submitted ? <Check size={14} /> : <Circle size={14} />}</span>
-      <div className={styles.assessmentCopy}><strong>{label}</strong><span>{state.submitted ? "已提交" : state.available && state.count ? `${state.count} 题 · 待完成` : "尚未开放"}</span></div>
+      <div className={styles.assessmentCopy}><strong>{label}</strong><span>{state.submitted ? "已提交" : target.status === "finished" || activity.offering.status !== "open" ? "已关闭" : state.available && state.count ? `${state.count} 题 · 待完成` : "尚未开放"}</span></div>
       {state.submitted && actionable ? <Link className={styles.textAction} href={studentExperimentHref(activity.id, target.id, assessmentPhase)}>查看{label}答案</Link>
         : !isMain && state.available && state.count > 0 && actionable ? <Link className={styles.textAction} href={studentExperimentHref(activity.id, target.id, assessmentPhase)}>开始{label}</Link> : null}
     </div>;

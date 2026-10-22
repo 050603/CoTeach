@@ -33,6 +33,52 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("课程章节管理", () => {
+  it.each([
+    ["Form", "/teacher/surveys/assessment"],
+    ["PostTest", "/teacher/activities/assessment/results"],
+    ["Quiz", "/teacher/activities/assessment/results"],
+  ])("opens %s results by default and edits only from the explicit edit action", async (type, href) => {
+    fetcher.mockImplementation(async (url: string) => new Response(JSON.stringify(url === "/api/platform/templates" ? { templates: [] } : { offerings: [{ ...offering, chapters: [{ ...offering.chapters[0], activities: [{ id: "assessment", title: "学习检查", type, isOpen: true, config: {} }] }] }] })));
+    render(<Page />);
+    const entry = await screen.findByRole("link", { name: "打开“学习检查”：查看结果" });
+    expect(entry).toHaveAttribute("href", href);
+    expect(screen.getByRole("link", { name: "查看结果" })).toHaveAttribute("href", href);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(fetcher.mock.calls.some(([, options]) => options?.method)).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "编辑内容" }));
+    expect(await screen.findByRole("heading", { name: "编辑学习内容" })).toBeInTheDocument();
+  });
+
+  it("opens the requested editor when returning from an explicit edit link on the results page", async () => {
+    window.history.replaceState({}, "", "/teacher/classes/course-1?editActivity=assessment");
+    fetcher.mockImplementation(async (url: string) => new Response(JSON.stringify(url === "/api/platform/templates" ? { templates: [] } : { offerings: [{ ...offering, chapters: [{ ...offering.chapters[0], activities: [{ id: "assessment", title: "学习检查", type: "Quiz", isOpen: true, config: { questions: [{ id: "q1", title: "写出知识要点" }] } }] }] }] })));
+    render(<Page />);
+    expect(await screen.findByRole("heading", { name: "编辑学习内容" })).toBeInTheDocument();
+    expect(screen.getByLabelText("标题")).toHaveValue("学习检查");
+    expect(screen.getByLabelText("测验题目 每行一题")).toHaveValue("写出知识要点");
+    expect(window.location.search).toBe("");
+  });
+
+  it("adds a standalone posttest from the full template to the selected chapter", async () => {
+    render(<Page />);
+    fireEvent.click(await screen.findByRole("button", { name: "添加学习内容" }));
+    fireEvent.change(screen.getByLabelText("内容类型"), { target: { value: "PostTest" } });
+    expect(screen.queryByRole("switch", { name: "开启实验模式" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "应用 CoTeach 后测模板" }));
+    expect(screen.getByText("共 54 题 · 53 题必答")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("后测第 1 题题干"), { target: { value: "编辑后的知识题" } });
+    fireEvent.click(screen.getByRole("button", { name: "添加到章节" }));
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith("/api/platform/offerings/course-1/chapters/chapter-1/activities", expect.objectContaining({ method: "POST" })));
+    const request = fetcher.mock.calls.find(([url, options]) => url.endsWith("/activities") && options?.method === "POST");
+    const body = JSON.parse(String(request?.[1]?.body));
+    expect(body.type).toBe("PostTest");
+    expect(body.config.questions).toHaveLength(54);
+    expect(body.config.questions[0]).toMatchObject({ id: "K01", prompt: "编辑后的知识题" });
+    expect(body.config.questions.at(-1)).toMatchObject({ id: "F01", optional: true });
+    expect(body.config.content).toContain("本次后测包含 9 道知识题");
+    expect(body.templateVersionId).toBeUndefined();
+  });
+
   it("renders chapters as one continuous directory instead of nested cards", async () => {
     const { container } = render(<Page />);
     await screen.findByRole("heading", { name: "设计思维" });
@@ -163,7 +209,7 @@ describe("课程章节管理", () => {
     });
     render(<Page />);
     fireEvent.pointerDown(await screen.findByRole("button", { name: "原问卷更多操作" }), { button: 0, ctrlKey: false });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "编辑名称与内容关联" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "编辑内容" }));
     expect(await screen.findByText(/已有学生提交此问卷，题目和选项已锁定/)).toBeInTheDocument();
     expect(screen.getByLabelText("第 1 题题目内容")).toBeDisabled();
     fireEvent.change(screen.getByLabelText("标题"), { target: { value: "新问卷标题" } });
@@ -479,7 +525,7 @@ describe("课堂主入口", () => {
     )));
     render(<Page />);
     const classroom = await screen.findByRole("link", { name: "继续授课" });
-    const dashboard = screen.getByRole("link", { name: "数据看板" });
+    const dashboard = screen.getByRole("link", { name: "查看结果" });
     expect(classroom).toHaveClass("pbl-row-secondary-action");
     expect(dashboard).toHaveClass("pbl-row-secondary-action");
     expect(classroom.firstElementChild?.tagName.toLowerCase()).toBe("svg");

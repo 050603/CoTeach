@@ -4,7 +4,7 @@ import { createContext, useContext, type ReactNode } from 'react';
 import type { Scene } from '@openmaic/lib/types/stage';
 import type { LectureChatPage } from '@/lib/courses/lecture-chat-types';
 
-export type LectureChatScope = { courseId: string; classroomId: string; studentId: string };
+export type LectureChatScope = { courseId: string; classroomId: string; studentId: string; readOnly?: boolean };
 const LectureChatContext = createContext<LectureChatScope | null>(null);
 
 export function LectureChatProvider({ children, scope }: { children: ReactNode; scope: LectureChatScope | null }) {

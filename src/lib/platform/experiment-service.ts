@@ -25,6 +25,10 @@ function isPretestAvailable(instance: {
     && instance.activity.chapter.offering.status.toLowerCase() === "open";
 }
 
+function isPosttestAvailable(instance: Parameters<typeof isPretestAvailable>[0] & { runtimeConfig: unknown }) {
+  return isPretestAvailable(instance) && isPosttestOpen(instance.status, instance.runtimeConfig);
+}
+
 function assignedQuestions(assignment: { pretestForm: unknown; posttestForm: unknown }, phase: "pretest" | "posttest") {
   const parsed = assignedFormSchema.safeParse(phase === "pretest" ? assignment.pretestForm : assignment.posttestForm);
   if (!parsed.success) throw new PlatformError("INVALID_ASSESSMENT_ASSIGNMENT", "测验题目配置有误，请联系教师", 409);
@@ -53,7 +57,7 @@ export async function getStudentExperimentAssessment(claims: AuthClaims, instanc
   const assignment = await prisma.experimentAssessmentAssignment.findUnique({ where: { instanceId_enrollmentId: { instanceId, enrollmentId: enrollment.id } } });
   const enabled = Boolean(assignment || experimentConfigFromActivity(instance.activity.config));
   const available = phase === "posttest"
-    ? isPosttestOpen(instance.status, instance.runtimeConfig)
+    ? isPosttestAvailable(instance)
     : isPretestAvailable(instance);
   const [draft, submission, pretest, participation] = await Promise.all([
     assignment ? prisma.experimentAssessmentDraft.findUnique({ where: { assignmentId_phase: { assignmentId: assignment.id, phase } } }) : null,
@@ -69,7 +73,7 @@ export async function getStudentExperimentAssessment(claims: AuthClaims, instanc
     introduction: phase === "pretest" ? config?.pretestIntroduction : config?.posttestIntroduction,
     minutes: phase === "pretest" ? config?.pretestMinutes : config?.posttestMinutes,
     skipReasonPrompt: config?.skipReasonPrompt,
-    blockedReason: !enabled ? "本课堂未开启后测" : !available ? phase === "posttest" && instance.status.toLowerCase() === "finished" ? "本场课堂结束前未开放后测" : "教师进入第 5 阶段后开放后测" : !assignment ? "请先打开课堂活动，获取本人的测验题目" : phase === "posttest" && (!pretest || !participation) ? "请先完成前测并参与本场课堂" : null,
+    blockedReason: !enabled ? "本课堂未开启后测" : !available ? instance.status.toLowerCase() === "finished" || instance.activity.chapter.offering.status.toLowerCase() !== "open" ? "课程已结束，后测已关闭，仅可查看已提交的答案。" : "教师进入第 5 阶段后开放后测" : !assignment ? "请先打开课堂活动，获取本人的测验题目" : phase === "posttest" && (!pretest || !participation) ? "请先完成前测并参与本场课堂" : null,
     draft: canAnswer ? draftView(draft) : null,
     submission: submission ? { id: submission.id, answers: submission.answers, submittedAt: submission.submittedAt } : null,
     studentKey: enrollment.id,
@@ -87,7 +91,7 @@ export async function saveExperimentAssessmentDraft(claims: AuthClaims, instance
     if (!instance) throw new PlatformError("NOT_FOUND", "课堂不存在", 404);
     const enrollment = await tx.enrollment.findUnique({ where: { userId_offeringId: { userId: student.id, offeringId: instance.activity.chapter.offeringId } } });
     if (!enrollment || !ENROLLED.includes(enrollment.status)) throw new PlatformError("ENROLLMENT_REQUIRED", "请先加入教学班", 403);
-    const available = input.phase === "posttest" ? isPosttestOpen(instance.status, instance.runtimeConfig) : isPretestAvailable(instance);
+    const available = input.phase === "posttest" ? isPosttestAvailable(instance) : isPretestAvailable(instance);
     if (!available) throw new PlatformError("ASSESSMENT_UNAVAILABLE", "当前无法保存测验草稿", 409);
     await tx.$queryRaw`SELECT "id" FROM "ExperimentAssessmentAssignment" WHERE "instanceId" = ${instanceId} AND "enrollmentId" = ${enrollment.id} FOR UPDATE`;
     const assignment = await tx.experimentAssessmentAssignment.findUnique({ where: { instanceId_enrollmentId: { instanceId, enrollmentId: enrollment.id } } });
@@ -180,8 +184,8 @@ export async function submitExperimentAssessment(
       if (!["scheduled", "teaching"].includes(status) || offering.status.toLowerCase() !== "open" || !instance.activity.isOpen || !instance.activity.chapter.isOpen || instance.activity.opensAt && instance.activity.opensAt > now || instance.activity.chapter.opensAt && instance.activity.chapter.opensAt > now) {
         throw new PlatformError("PRETEST_UNAVAILABLE", "当前无法提交课前测", 409);
       }
-    } else if (!isPosttestOpen(instance.status, instance.runtimeConfig)) {
-      throw new PlatformError("POSTTEST_UNAVAILABLE", "教师进入后测阶段后才可提交", 409);
+    } else if (!isPosttestAvailable(instance)) {
+      throw new PlatformError("POSTTEST_UNAVAILABLE", status === "finished" || offering.status.toLowerCase() !== "open" ? "课程已结束，无法提交后测" : "教师进入后测阶段后才可提交", 409);
     }
     await tx.$queryRaw`SELECT "id" FROM "ExperimentAssessmentAssignment" WHERE "instanceId" = ${instanceId} AND "enrollmentId" = ${enrollment.id} FOR UPDATE`;
     const assignment = await tx.experimentAssessmentAssignment.findUnique({ where: { instanceId_enrollmentId: { instanceId, enrollmentId: enrollment.id } } });

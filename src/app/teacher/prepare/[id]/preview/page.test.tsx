@@ -1,10 +1,10 @@
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Course } from '@/lib/session/types';
 import type { CourseResourceIssue } from '@/lib/course-generation/resource-audit-server';
 
-const mocks = vi.hoisted(() => ({ resources: [] as CourseResourceIssue[], refresh: vi.fn(), publish: vi.fn() }));
+const mocks = vi.hoisted(() => ({ resources: [] as CourseResourceIssue[], refresh: vi.fn(), publish: vi.fn(), downloadPptx: vi.fn(), downloadResources: vi.fn() }));
 let course: Course;
 vi.mock('next/navigation', () => ({
   useParams: () => ({ id: 'course' }), useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
@@ -18,7 +18,7 @@ vi.mock('@/components/dashboard-shell', () => ({ DashboardShell: ({ children }: 
 vi.mock('@/hooks/use-course-generation-preview-sync', () => ({ useCourseGenerationPreviewSync: () => ({ refreshKey: 'saved' }) }));
 vi.mock('@/components/openmaic-bridge/student-stage-host', () => ({ StudentStageHost: () => null }));
 vi.mock('@/components/teacher/teaching-tool-runbook', () => ({ TeachingToolRunbook: () => null }));
-vi.mock('@/lib/course-resources/download-course-resources', () => ({ downloadCourseResources: vi.fn() }));
+vi.mock('@/lib/course-resources/download-course-resources', () => ({ downloadCourseResources: mocks.downloadResources, downloadCoursePptx: mocks.downloadPptx }));
 vi.mock('@/lib/classroom/new-system-course', () => ({ getNewSystemCourseReadiness: () => [
   { id: 'basics', label: '课程信息', ok: true, message: '信息完整。' },
   { id: 'full-classroom-generation', label: '完整课程', ok: true, message: '页面完整。' },
@@ -35,6 +35,7 @@ import PreviewCoursePage from './page';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.downloadPptx.mockResolvedValue(undefined);
   course = {
     id: 'course', name: '教学理论与方法', subject: '教育学', grade: '本科一年级', hours: 2,
     status: 'preparing', stages: [], aiLearningClassroomId: 'saved-classroom',
@@ -49,6 +50,32 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('course publication readiness', () => {
+  it('offers a PPT-only download and shows progress while guarding both download buttons', async () => {
+    let finish!: () => void;
+    mocks.downloadPptx.mockImplementationOnce(async (_id, onProgress) => {
+      onProgress({ completed: 2, total: 10 });
+      await new Promise<void>((resolve) => { finish = resolve; });
+    });
+    render(<PreviewCoursePage />);
+    fireEvent.click(screen.getByRole('button', { name: '下载 PPT' }));
+    await screen.findByRole('button', { name: '正在导出 2/10 页…' });
+    expect(mocks.downloadPptx).toHaveBeenCalledWith('course', expect.any(Function));
+    expect(mocks.downloadResources).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: '下载课程资源' })).toBeDisabled();
+    await act(async () => finish());
+    expect(screen.getByRole('button', { name: '下载 PPT' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '下载课程资源' })).toBeEnabled();
+  });
+
+  it('allows retrying the PPT download after a rendering failure', async () => {
+    mocks.downloadPptx.mockRejectedValueOnce(new Error('第 1 页图片缺失'));
+    render(<PreviewCoursePage />);
+    fireEvent.click(screen.getByRole('button', { name: '下载 PPT' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: '下载 PPT' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: '下载 PPT' }));
+    await waitFor(() => expect(mocks.downloadPptx).toHaveBeenCalledTimes(2));
+  });
+
   it('allows publication with quality diagnostics and keeps their actual details visible', async () => {
     render(<PreviewCoursePage />);
     await waitFor(() => expect(screen.getByRole('button', { name: '确认并发布' })).toBeEnabled());

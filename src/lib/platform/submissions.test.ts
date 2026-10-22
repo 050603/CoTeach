@@ -100,6 +100,12 @@ describe("learning task submission", () => {
     mocks.activity.mockResolvedValue({ ...activity, type: "CLASSROOM" });
     await expect(submitActivity(claims, "task", {})).rejects.toMatchObject({ code: "INVALID_ACTIVITY" });
   });
+  it("requires the dedicated assessment protocol for standalone posttests", async () => {
+    mocks.activity.mockResolvedValue({ ...activity, type: "POSTTEST" });
+    await expect(submitActivity(claims, "task", {})).rejects.toMatchObject({ code: "INVALID_ACTIVITY" });
+    expect(mocks.history).not.toHaveBeenCalled();
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
   it("trims empty answers and limits payloads", () => {
     expect(submissionSchema.parse({ answer: "  " }).answer).toBe("");
     expect(submissionSchema.safeParse({ answer: "x".repeat(30001) }).success).toBe(false);

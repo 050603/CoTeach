@@ -82,7 +82,8 @@ export function Chart({
       });
 
       if (option) {
-        chartInstance.current.setOption(option, true);
+        const exporting = chartRef.current?.closest('[data-pptx-export-canvas]');
+        chartInstance.current.setOption(exporting ? { ...option, animation: false } : option, true);
       } else {
         chartInstance.current.clear();
       }

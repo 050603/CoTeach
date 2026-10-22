@@ -56,6 +56,14 @@ const result = {
 afterEach(() => vi.clearAllMocks());
 
 describe("teacher survey dashboard", () => {
+  it("offers an explicit edit link while keeping the survey results visible", async () => {
+    mocks.fetch.mockResolvedValue(new Response(JSON.stringify(result)));
+    render(<SurveyDashboardPage />);
+    expect(await screen.findByRole("link", { name: "编辑内容" })).toHaveAttribute("href", "/teacher/classes/offering-1?editActivity=survey-1");
+    expect(screen.getByRole("heading", { name: "课堂反馈" })).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("places the all-responses button before the heading count and hides coverage statistics", async () => {
     mocks.fetch.mockResolvedValue(new Response(JSON.stringify({
       ...result,

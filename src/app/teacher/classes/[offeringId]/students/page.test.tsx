@@ -77,6 +77,23 @@ describe("教师学生学习记录页面", () => {
     expect(screen.getByText("校园环境")).toBeInTheDocument();
   });
 
+  it("shows standalone posttest prompts and judgment answers from the saved snapshot", async () => {
+    const fetcher = mockFetch();
+    const fallback = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation(async (input, init) => String(input).includes("/submissions?") ? Response.json({
+      activity: { id: "form", title: "独立后测", type: "POSTTEST" },
+      submissions: [{ id: "s1", activityVersion: 1, activitySnapshot: { config: { questions: [{ id: "judge", type: "true-false", prompt: "项目学习需要持续探究。" }, { id: "rating", type: "scale", prompt: "学习体验" }] } }, payload: { answers: { judge: "true", rating: "4", __skipReason: "未参与讨论" } }, submittedAt: "2026-09-10T08:00:00.000Z", snapshotSource: "submission" }],
+      pagination: { page: 1, pageSize: 20, total: 1, hasMore: false },
+    }) : fallback(input, init));
+    render(<Page/>);
+    await screen.findByRole("heading", { name: "小林" });
+    fireEvent.click(screen.getByRole("tab", { name: "提交记录" }));
+    expect(await screen.findByText("项目学习需要持续探究。")).toBeInTheDocument();
+    expect(screen.getByText("正确")).toBeInTheDocument();
+    expect(screen.getByText("学习体验")).toBeInTheDocument();
+    expect(screen.getByText("跳题原因")).toBeInTheDocument();
+  });
+
   it("keeps the latest selected student when an earlier detail request finishes later", async () => {
     let releaseFirst!: (response: Response) => void;
     const firstDetail = new Promise<Response>((resolve) => { releaseFirst = resolve; });

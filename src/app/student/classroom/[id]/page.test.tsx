@@ -12,7 +12,7 @@ vi.mock("@/lib/session/store", () => ({
   useCourse: () => course, useHydrated: () => true,
   useSession: () => ({ user: { name: "Student" }, studentName: "Student", joinedCourseId: "course" }),
 }));
-vi.mock("@/components/dashboard-shell", () => ({ DashboardShell: ({ children }: PropsWithChildren) => <main>{children}</main> }));
+vi.mock("@/components/dashboard-shell", () => ({ DashboardShell: ({ children, headerSlot }: PropsWithChildren<{ headerSlot?: React.ReactNode }>) => <main>{headerSlot}{children}</main> }));
 vi.mock("@/components/ui", () => ({ Pill: ({ children }: PropsWithChildren) => <span>{children}</span>, PrimaryButton: ({ children, onClick }: PropsWithChildren<{ onClick?: () => void }>) => <button onClick={onClick}>{children}</button> }));
 vi.mock("@/components/openmaic-bridge/teacher-stage-resources", () => ({ StudentProjectedTeacherResource: ({ onClose }: { onClose?: () => void }) => <div>教师投屏播放器{onClose ? <button onClick={onClose}>收起投屏</button> : null}</div> }));
 vi.mock("@/components/views/student/stage-dispatcher", () => ({ StudentStageView: function PersonalPlayer() {
@@ -23,7 +23,7 @@ vi.mock("@/components/classroom/simple-stage-resources", () => ({ StudentProject
 vi.mock("@/components/classroom/classroom-ui", () => ({ StageEmptyState: () => null }));
 vi.mock("@/components/classroom/student-classroom-header-status", () => ({ StudentClassroomHeaderStatus: () => null }));
 vi.mock("@/components/views/student/public-discussion-overlay", () => ({ PublicDiscussionStudentOverlay: () => null }));
-vi.mock("@/components/classroom/student-classroom-finished-state", () => ({ StudentClassroomFinishedState: () => null }));
+vi.mock("@/components/classroom/student-classroom-finished-state", () => ({ StudentClassroomFinishedState: () => <div>课后只读回看</div> }));
 
 const course = {
   id: "course", status: "teaching", currentStageIndex: 0,
@@ -34,8 +34,20 @@ const projection = (mode: "forced" | "optional"): TeacherResourceProjection => (
 });
 
 describe("student classroom player ownership", () => {
-  beforeEach(() => { lifecycle.mounts = 0; lifecycle.unmounts = 0; course.uiState = {}; });
+  beforeEach(() => { lifecycle.mounts = 0; lifecycle.unmounts = 0; course.uiState = {}; course.status = "teaching"; });
   afterEach(cleanup);
+
+  it("shows review after the classroom ends and ignores stale live projections", () => {
+    course.status = "finished";
+    course.resources = [{ id: "upload" }] as Course["resources"];
+    course.uiState = { teacherResourceProjection: projection("forced"), resourceProjection: { resourceId: "upload", title: "Old projection", stageKey: "ai-learning", startedAt: "2026-09-26T00:00:00Z" } };
+    render(<StudentClassroomPage />);
+    expect(screen.getByText("课后只读回看")).toBeVisible();
+    expect(screen.getByText("只读回看")).toBeVisible();
+    expect(screen.queryByText("上传资源投屏")).toBeNull();
+    expect(screen.queryByText("教师投屏播放器")).toBeNull();
+    expect(lifecycle.mounts).toBe(0);
+  });
 
   it("unmounts personal learning during forced projection and remounts it only when projection ends", () => {
     const view = render(<StudentClassroomPage />);

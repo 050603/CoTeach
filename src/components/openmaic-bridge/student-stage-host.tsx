@@ -44,6 +44,7 @@ import type {
 } from '@/lib/session/types';
 import { TeachingKnowledgeGraphProvider } from '@/components/openmaic-bridge/knowledge-graph-context';
 import { LectureChatProvider } from '@/components/openmaic-bridge/lecture-chat-context';
+import { StudentCourseReviewContext } from '@/components/openmaic-bridge/student-course-review-context';
 import { PLAYBACK_MODAL_BLOCK_EVENT, type PlaybackModalBlockDetail } from '@openmaic/lib/playback/activity-events';
 import {
   InstructorIdentityProvider,
@@ -159,6 +160,8 @@ interface StudentStageHostProps {
   backHref: string;
   variant?: 'fullscreen' | 'embedded';
   mode?: StudentStageHostMode;
+  /** Browse an ended course without changing any saved learning records. */
+  readOnly?: boolean;
   className?: string;
   onSceneComplete?: (detail: {
     scene: Scene;
@@ -369,6 +372,7 @@ export function StudentStageHost({
   backHref,
   variant = 'fullscreen',
   mode = 'student',
+  readOnly = false,
   className,
   onSceneComplete,
   onActiveSceneChange,
@@ -389,7 +393,7 @@ export function StudentStageHost({
   const [loadingMessage, setLoadingMessage] = useState('正在加载知识讲授课堂...');
   const [activeMediaClassroomId, setActiveMediaClassroomId] = useState(classroomId);
   const [autoplaySceneId, setAutoplaySceneId] = useState<string>();
-  const reviewScope = JSON.stringify([mode, courseId, studentId, classroomId]);
+  const reviewScope = JSON.stringify([mode, readOnly, courseId, studentId, classroomId]);
   const reviewKey = courseReviewKey(courseId, studentId, classroomId);
   const [reviewAccess, setReviewAccess] = useState<{ scope: string; pages: string; unlocked: boolean }>();
   const [reviewSidebarCollapsed, setReviewSidebarCollapsed] = useState(true);
@@ -440,11 +444,11 @@ export function StudentStageHost({
     const scenes = useStageStore.getState().scenes;
     if (!scenes.length) return;
     const pages = courseReviewPages(scenes);
-    rememberCourseReview(reviewKey, pages);
+    if (!readOnly) rememberCourseReview(reviewKey, pages);
     setReviewAccess({ scope: reviewScope, pages, unlocked: true });
     setReviewSidebarCollapsed(false);
-  }, [mode, reviewKey, reviewScope]);
-  const trackingEnabled = !standalone && shouldTrackStudentLearning(mode) && Boolean(courseId && studentId);
+  }, [mode, readOnly, reviewKey, reviewScope]);
+  const trackingEnabled = !readOnly && !standalone && shouldTrackStudentLearning(mode) && Boolean(courseId && studentId);
   const progressScope = `progress:${courseId}:${studentId}:${classroomId}`;
   const flushProgress = useCallback(async () => {
     if (!trackingEnabled) return;
@@ -714,9 +718,10 @@ export function StudentStageHost({
       );
       const initialSceneId = initialQueue.activatedSceneId ?? restoredMainSceneId ?? undefined;
       const reviewPages = courseReviewPages(initialQueue.scenes);
-      setReviewAccess({ scope: reviewScope, pages: reviewPages, unlocked: mode === 'student'
+      setReviewAccess({ scope: reviewScope, pages: reviewPages, unlocked: readOnly || mode === 'student'
         && (hasCourseReview(reviewKey, reviewPages) || (serverCompleted && !preparedPrerequisites.length)) });
-      setReviewSidebarCollapsed(true);
+      setReviewSidebarCollapsed(!readOnly);
+      useStageStore.setState({ persistenceReadOnly: readOnly });
       useStageStore.getState().setStage(stage);
       useStageStore.setState({
         scenes: initialQueue.scenes,
@@ -786,7 +791,7 @@ export function StudentStageHost({
         classroomLoadControllerRef.current = null;
       }
     }
-  }, [classroomId, courseId, flushTelemetry, mode, onActiveSceneChange, queueTelemetry, requirePreparedAudio, standalone, studentId, trackingEnabled, progressScope, reviewKey, reviewScope]);
+  }, [classroomId, courseId, flushTelemetry, mode, onActiveSceneChange, queueTelemetry, readOnly, requirePreparedAudio, standalone, studentId, trackingEnabled, progressScope, reviewKey, reviewScope]);
 
   const refreshGenerationPreview = useCallback(async (beforePlaybackSceneId?: string) => {
     const epoch = previewEpochRef.current;
@@ -949,7 +954,7 @@ export function StudentStageHost({
   // 上报进度到 /api/openmaic/progress
   const reportProgress = useCallback(
     async (nextSceneId: string | null, quizScore?: number) => {
-      if (standalone || mode !== 'student' || !courseId || !studentId || !classroomId) return;
+      if (!trackingEnabled || !courseId || !studentId || !classroomId) return;
       // 取当前 store 的 scenes 列表
       const storeState = useStageStore.getState();
       const scenes = storeState.scenes.filter((scene) =>
@@ -997,7 +1002,7 @@ export function StudentStageHost({
         });
       }
     },
-    [courseId, studentId, studentName, classroomId, mode, standalone, progressScope, flushProgress],
+    [courseId, studentId, studentName, classroomId, trackingEnabled, progressScope, flushProgress],
   );
 
   const settleScene = useCallback(
@@ -1006,7 +1011,7 @@ export function StudentStageHost({
       storeScenes: Scene[],
       options: { requireSubmittedAssessment?: boolean } = {},
     ): boolean => {
-      if (completedRef.current.has(scene.id)) return false;
+      if (readOnly || completedRef.current.has(scene.id)) return false;
       const quizScore = quizScoreForScene(scene);
       if (options.requireSubmittedAssessment && quizScore === undefined) return false;
 
@@ -1028,7 +1033,7 @@ export function StudentStageHost({
       void reportProgress(scene.id, quizScore);
       return true;
     },
-    [flushTelemetry, onSceneComplete, queueTelemetry, reportProgress],
+    [flushTelemetry, onSceneComplete, queueTelemetry, readOnly, reportProgress],
   );
 
   const handlePlaybackStateChange = useCallback(
@@ -1038,7 +1043,7 @@ export function StudentStageHost({
         clearTimeout(adaptiveReturnTimerRef.current);
         adaptiveReturnTimerRef.current = null;
       }
-      if (mode !== 'student') return;
+      if (mode !== 'student' || readOnly) return;
       const storeState = useStageStore.getState();
       const scene = storeState.scenes.find((item) => item.id === storeState.currentSceneId);
       if (!scene || !isScenePlaybackExhausted(scene, playbackState)) return;
@@ -1062,7 +1067,7 @@ export function StudentStageHost({
         }
       }
     },
-    [mode, settleScene],
+    [mode, readOnly, settleScene],
   );
 
   useEffect(() => () => {
@@ -1094,7 +1099,7 @@ export function StudentStageHost({
       if (current.scenes !== previous.scenes) {
         const pages = courseReviewPages(current.scenes);
         setReviewAccess((access) => access?.scope === reviewScope && access.pages === pages ? access
-          : { scope: reviewScope, pages, unlocked: hasCourseReview(reviewKey, pages) });
+          : { scope: reviewScope, pages, unlocked: readOnly || hasCourseReview(reviewKey, pages) });
       }
       if (current.currentSceneId === prevSceneId) return;
       if (adaptiveReturnTimerRef.current !== null) {
@@ -1146,7 +1151,7 @@ export function StudentStageHost({
         unsubscribeRef.current = null;
       }
     };
-  }, [classroomId, flushPageTelemetry, onActiveSceneChange, queueTelemetry, reportProgress, settleScene, state, reviewKey, reviewScope]);
+  }, [classroomId, flushPageTelemetry, onActiveSceneChange, queueTelemetry, readOnly, reportProgress, settleScene, state, reviewKey, reviewScope]);
 
   useEffect(() => {
     if (state !== 'ready' || !trackingEnabled) return;
@@ -1217,7 +1222,7 @@ export function StudentStageHost({
       useStageStore.getState().clearStore();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [classroomId, courseId, mode, flushTelemetry, queueTelemetry]);
+  }, [classroomId, courseId, mode, readOnly, flushTelemetry, queueTelemetry]);
 
   const activePreviewMedia = previewSceneId ? previewStatus?.scenes[previewSceneId] : undefined;
   const mediaLabel = activePreviewMedia?.phase === 'alignment' ? '教学动作对齐' : '音频生成';
@@ -1275,13 +1280,14 @@ export function StudentStageHost({
             ) : (
               <InstructorIdentityProvider value={instructorIdentity}>
                 <TeachingKnowledgeGraphProvider graph={knowledgeGraph} points={knowledgePoints} mindMap={courseMindMap}>
-                  <LectureChatProvider scope={mode === 'student' && !standalone && courseId && studentId ? { courseId, classroomId, studentId } : null}>
+                  <StudentCourseReviewContext.Provider value={readOnly}>
+                  <LectureChatProvider scope={mode === 'student' && !standalone && courseId && studentId ? { courseId, classroomId, studentId, readOnly } : null}>
                   <PlaybackPreparationContext.Provider value={previewStatus ? preparePreviewPlayback : undefined}>
                   <Stage
                     active={active}
                     autoplaySceneId={autoplaySceneId}
                     experience="student-course"
-                    allowSceneDirectory={mode === 'teacher-preview' || (reviewAccess?.scope === reviewScope && reviewAccess.unlocked)}
+                    allowSceneDirectory={readOnly || mode === 'teacher-preview' || (reviewAccess?.scope === reviewScope && reviewAccess.unlocked)}
                     onCourseReviewStart={beginCourseReview}
                     onPlaybackStateChange={handlePlaybackStateChange}
                     sidebarCollapsed={mode === 'student' ? reviewSidebarCollapsed : sidebarCollapsed}
@@ -1289,6 +1295,7 @@ export function StudentStageHost({
                   />
                   </PlaybackPreparationContext.Provider>
                   </LectureChatProvider>
+                  </StudentCourseReviewContext.Provider>
                 </TeachingKnowledgeGraphProvider>
               </InstructorIdentityProvider>
             )}

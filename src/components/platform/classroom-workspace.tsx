@@ -7,10 +7,11 @@ import { BookOpen, FolderOpen, MessagesSquare, Award } from "lucide-react";
 import { TeacherPlatformHeader, TeacherPlatformPage } from "./teacher-shell";
 import { StudentShell } from "./student-shell";
 import { readTemplateContent } from "@/lib/platform/template-content";
+import { StudentClassroomReview } from "./student-classroom-review";
 
 type Classroom = {
   participation: { id: string; completedAt: string | null };
-  student: { displayName: string };
+  student: { id: string; displayName: string };
   instance: { id: string; status: string; activityId: string; offeringId: string; offeringName: string; title: string; runNo: number; templateVersion: number; snapshot: unknown; coverImageUrl?: string | null };
   workspace: { version: number; projectState: { document?: string; code?: string; stageKey?: string } | null };
   isTeacher: boolean; canWrite: boolean;
@@ -28,6 +29,11 @@ type AiState = {
 };
 const field = "mt-2 w-full rounded-xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-3 text-sm";
 const button = "min-h-11 rounded-xl border border-[var(--pbl-border)] px-4 py-2 text-sm font-medium disabled:opacity-50";
+
+function isStudentReview(classroom: Classroom, role: "teacher" | "student") {
+  const snapshot = classroom.instance.snapshot;
+  return role === "student" && classroom.instance.status === "finished" && snapshot && typeof snapshot === "object" && "kind" in snapshot && snapshot.kind === "pbl-course";
+}
 
 async function request<T>(url: string, role: "teacher" | "student", method = "GET", body?: unknown): Promise<T> {
   const response = await fetch(url, { method, cache: "no-store", headers: { "X-OpenPBL-Role": role, ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -62,7 +68,8 @@ export function ClassroomWorkspace({ participationId, role = "student", returnHr
   // A failed transport can have committed; retain the key for an identical retry.
   const [pending, setPending] = useState<{ signature: string; key: string } | null>(null);
   const load = useCallback(async () => {
-    const [current, results, conversations] = await Promise.all([request<Classroom>(base, role), request<Outcomes>(`${base}/outcomes`, role), request<AiState>(`${base}/ai`, role)]);
+    const current = await request<Classroom>(base, role);
+    const [results, conversations] = isStudentReview(current, role) ? [null, null] : await Promise.all([request<Outcomes>(`${base}/outcomes`, role), request<AiState>(`${base}/ai`, role)]);
     setError(""); setClassroom(current); setOutcomes(results); setAi(conversations);
     setDocument(current.workspace.projectState?.document ?? ""); setCode(current.workspace.projectState?.code ?? ""); setStage(current.workspace.projectState?.stageKey ?? "0");
     setDirty(false);
@@ -89,6 +96,7 @@ export function ClassroomWorkspace({ participationId, role = "student", returnHr
     finally { setBusy(false); }
   }
   if (!classroom) return <WorkspaceShell role={role}><div className="rounded-2xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-8"><p role={error ? "alert" : "status"}>{error || "正在加载课堂…"}</p>{error ? <button className={`${button} mt-4`} onClick={() => { setError(""); void load().catch((e: Error) => setError(e.message)); }}>重试</button> : <div className="mt-6 h-48 rounded-xl bg-[var(--pbl-bg)] motion-safe:animate-pulse"/>}</div></WorkspaceShell>;
+  if (isStudentReview(classroom, role)) return <WorkspaceShell role="student" backHref={`/student/activities/${classroom.instance.activityId}`} backLabel="返回课堂活动"><StudentClassroomReview key={classroom.participation.id} record={classroom} /></WorkspaceShell>;
   const teacher = role === "teacher" && classroom.isTeacher;
   const teacherEvaluations = outcomes?.evaluations.filter((evaluation) => evaluation.evaluatorType === "TEACHER") ?? [];
   const content = readTemplateContent(classroom.instance.snapshot);

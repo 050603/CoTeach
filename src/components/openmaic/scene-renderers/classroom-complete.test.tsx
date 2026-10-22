@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Scene } from "@openmaic/lib/types/stage";
 import type { KnowledgeLectureAttempt } from "@/lib/session/types";
 import { KnowledgeLectureQuizLockProvider } from "@/components/openmaic-bridge/knowledge-lecture-quiz-lock";
+import { StudentCourseReviewContext } from "@/components/openmaic-bridge/student-course-review-context";
 import { I18nProvider } from "@openmaic/lib/hooks/use-i18n";
 import { useStageStore } from "@openmaic/lib/store";
 import i18n from "@openmaic/lib/i18n/config";
@@ -51,6 +52,21 @@ afterEach(() => {
 });
 
 describe("classroom completion review", () => {
+  it("keeps ended-course summaries independent of browser answers and grading events", () => {
+    saveQuiz();
+    useStageStore.setState({ scenes: [scene], stage: { id: "course", name: "科学观察", createdAt: 1, updatedAt: 1 } });
+    const before = localStorage.getItem(`quizResults:${scene.id}`);
+    render(<I18nProvider locale="zh-CN"><StudentCourseReviewContext.Provider value={true}>
+      <ClassroomCompletePageConnected onReviewScene={vi.fn()} />
+    </StudentCourseReviewContext.Provider></I18nProvider>);
+    expect(screen.getByRole("region", { name: "本课回看" })).toBeVisible();
+    expect(metric("已提交")).toHaveTextContent("0 / 2 题");
+    expect(screen.queryByRole("button", { name: "继续完成小测" })).toBeNull();
+    expect(screen.getByRole("button", { name: "回看题目与解析" })).toBeVisible();
+    act(() => window.dispatchEvent(new CustomEvent("openpbl:knowledge-lecture-server-graded", { detail: { sceneId: scene.id, results: grades } })));
+    expect(metric("已提交")).toHaveTextContent("0 / 2 题");
+    expect(localStorage.getItem(`quizResults:${scene.id}`)).toBe(before);
+  });
   it("keeps the complete course name and offers content review without inventing a quiz recap", () => {
     const title = "科学观察与证据推理：从生活中的完整实验过程理解变量、条件以及结论的适用范围";
     const onReviewScene = vi.fn();

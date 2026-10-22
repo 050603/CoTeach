@@ -71,6 +71,8 @@ interface StageState {
   // Scenes
   scenes: Scene[];
   currentSceneId: string | null;
+  /** Transient review sessions must never replace a saved learning cursor. */
+  persistenceReadOnly: boolean;
 
   // Chats
   chats: ChatSession[];
@@ -137,6 +139,7 @@ const useStageStoreBase = create<StageState>()((set, get) => ({
   stage: null,
   scenes: [],
   currentSceneId: null,
+  persistenceReadOnly: false,
   chats: [],
   mode: 'playback',
   toolbarState: 'ai',
@@ -401,6 +404,7 @@ const useStageStoreBase = create<StageState>()((set, get) => ({
   // durability (e.g. setGenerationComplete) can avoid recording state that
   // outruns the scene data.
   saveToStorage: async () => {
+    if (get().persistenceReadOnly) return false;
     const { stage, scenes, currentSceneId, chats } = get();
     if (!stage?.id) {
       log.warn('Cannot save: stage.id is required');
@@ -409,6 +413,7 @@ const useStageStoreBase = create<StageState>()((set, get) => ({
 
     try {
       const { saveStageData } = await import('@openmaic/lib/utils/stage-storage');
+      if (get().persistenceReadOnly || get().stage !== stage) return false;
       await saveStageData(stage.id, {
         stage,
         scenes,
@@ -508,6 +513,7 @@ const useStageStoreBase = create<StageState>()((set, get) => ({
       stage: null,
       scenes: [],
       currentSceneId: null,
+      persistenceReadOnly: false,
       chats: [],
       outlines: [],
       generationComplete: false,

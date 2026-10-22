@@ -33,6 +33,7 @@ import { dispatchPlaybackActivityComplete } from '@openmaic/lib/playback/activit
 import { gradeShortAnswerQuestion } from './quiz-grade-client';
 import matchingStyles from './matching-question.module.css';
 import { useLockedKnowledgeLectureAttempt } from '@/components/openmaic-bridge/knowledge-lecture-quiz-lock';
+import { StudentCourseReviewContext, useStudentCourseReview } from '@/components/openmaic-bridge/student-course-review-context';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -44,6 +45,7 @@ interface QuizViewProps {
   readonly quizOutlineId?: string;
   readonly stagedPlayback?: boolean;
   readonly courseTotalPoints?: number;
+  readonly readOnly?: boolean;
 }
 
 export const KNOWLEDGE_LECTURE_QUIZ_REVIEWED_EVENT = 'openpbl:knowledge-lecture-quiz-reviewed';
@@ -185,7 +187,8 @@ function SingleChoiceQuestion({
   result?: QuestionResult;
   onExplain?: () => void;
 }) {
-  const isReview = !!result;
+  const courseReview = useStudentCourseReview();
+  const isReview = !!result || courseReview;
 
   return (
     <QuestionCard question={question} index={index} result={result} onExplain={onExplain}>
@@ -249,8 +252,8 @@ function SingleChoiceQuestion({
                 <QuizMathText text={opt.label} />
               </span>
               {isReview && isCorrectOpt && <span className="shrink-0 text-xs font-semibold text-[var(--pbl-success)]">正确答案</span>}
-              {isReview && isWrong && !isCorrectOpt && (
-                <span className="shrink-0 text-xs font-semibold text-[var(--pbl-danger)]">你的选择</span>
+              {isReview && selected && (
+                <span className="shrink-0 text-xs font-semibold text-[var(--pbl-text-muted)]">你的选择</span>
               )}
             </button>
           );
@@ -277,7 +280,8 @@ function MultipleChoiceQuestion({
   result?: QuestionResult;
   onExplain?: () => void;
 }) {
-  const isReview = !!result;
+  const courseReview = useStudentCourseReview();
+  const isReview = !!result || courseReview;
   const selected = value ?? [];
 
   const toggle = (optValue: string) => {
@@ -355,7 +359,7 @@ function MultipleChoiceQuestion({
                 <QuizMathText text={opt.label} />
               </span>
               {isReview && isCorrectOpt && <span className="shrink-0 text-xs font-semibold text-[var(--pbl-success)]">正确答案</span>}
-              {isReview && isWrong && <span className="shrink-0 text-xs font-semibold text-[var(--pbl-danger)]">你的选择</span>}
+              {isReview && isSelected && <span className="shrink-0 text-xs font-semibold text-[var(--pbl-text-muted)]">你的选择</span>}
             </button>
           );
         })}
@@ -391,7 +395,7 @@ function MatchingQuestion({
   const rightById = new Map(pairs.map((pair) => [pair.rightId, pair.right]));
   const shuffledRight = pairs.length > 1 ? [...pairs.slice(1), pairs[0]!] : pairs;
   const correct = new Set(question.answer ?? []);
-  const review = Boolean(result);
+  const review = useStudentCourseReview() || Boolean(result);
 
   const assign = (leftId: string, rightId: string) => {
     if (disabled || review) return;
@@ -558,7 +562,8 @@ function ShortAnswerQuestion({
   result?: QuestionResult;
   onExplain?: () => void;
 }) {
-  const isReview = !!result;
+  const courseReview = useStudentCourseReview();
+  const isReview = !!result || courseReview;
   const { t } = useI18n();
   // Ref to track latest value for voice transcription append
   const valueRef = useRef(value);
@@ -612,7 +617,7 @@ function ShortAnswerQuestion({
               </span>
             )}
           </div>
-          {result.aiComment && (
+          {result?.aiComment && (
             <div className="flex items-start gap-2 rounded-[8px] border border-[var(--pbl-ai-border)] bg-[var(--pbl-ai-soft)] px-3 py-2">
               <div>
                 <p className="mb-0.5 text-xs font-semibold text-[var(--pbl-ai)]">
@@ -647,7 +652,8 @@ function QuestionCard({
   onExplain?: () => void;
 }) {
   const { t } = useI18n();
-  const isReview = !!result;
+  const courseReview = useStudentCourseReview();
+  const isReview = !!result || courseReview;
   const pts = question.points ?? 1;
 
   return (
@@ -657,14 +663,14 @@ function QuestionCard({
       transition={{ delay: index * 0.05 }}
       className={cn(
         'relative overflow-hidden rounded-[14px] border bg-[var(--pbl-surface)] p-4 sm:p-5',
-        !isReview && 'border-[var(--pbl-border)]',
+        !result && 'border-[var(--pbl-border)]',
         isReview &&
-          result.status === 'correct' &&
+          result?.status === 'correct' &&
           'border-[var(--pbl-success-border)]',
         isReview &&
-          result.status === 'incorrect' &&
+          result?.status === 'incorrect' &&
           'border-[var(--pbl-danger-border)]',
-        isReview && result.status === 'graded' && 'border-[var(--pbl-ai-border)]',
+        isReview && result?.status === 'graded' && 'border-[var(--pbl-ai-border)]',
       )}
     >
       {/* Header */}
@@ -673,17 +679,17 @@ function QuestionCard({
           <span
             className={cn(
               'flex size-8 shrink-0 items-center justify-center rounded-[8px] text-xs font-bold',
-              !isReview &&
+              !result &&
                 'bg-[var(--pbl-student-soft)] text-[var(--pbl-student)]',
               isReview &&
-                result.status === 'correct' &&
+                result?.status === 'correct' &&
                 'bg-[var(--pbl-success-soft)] text-[var(--pbl-success)]',
               isReview &&
-                result.status === 'incorrect' &&
+                result?.status === 'incorrect' &&
                 'bg-[var(--pbl-danger-soft)] text-[var(--pbl-danger)]',
-              isReview && result.status === 'pending' &&
+              isReview && result?.status === 'pending' &&
                 'bg-[var(--pbl-student-soft)] text-[var(--pbl-student)]',
-              isReview && result.status === 'graded' &&
+              isReview && result?.status === 'graded' &&
                 'bg-[var(--pbl-ai-soft)] text-[var(--pbl-ai)]',
             )}
           >
@@ -712,7 +718,7 @@ function QuestionCard({
             </p>
           </div>
         </div>
-        {isReview && (
+        {result && (
           <div className={cn(
             'ml-2 inline-flex min-h-7 shrink-0 items-center gap-1 rounded-full px-2.5 text-xs font-semibold',
             result.status === 'correct'
@@ -730,6 +736,7 @@ function QuestionCard({
       </div>
 
       {/* Body */}
+      {courseReview && !result && <p className="mb-3 text-xs text-[var(--pbl-text-muted)]">当时未作答</p>}
       {children}
 
       {/* Analysis (review only) */}
@@ -817,7 +824,9 @@ function isQuestionAnswered(question: QuizQuestion, answer: string | string[] | 
     && [...expectedLeftIds].every((id) => answeredLeftIds.has(id));
 }
 
-export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = false, courseTotalPoints }: QuizViewProps) {
+export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = false, courseTotalPoints, readOnly: readOnlyProp = false }: QuizViewProps) {
+  const courseReview = useStudentCourseReview();
+  const readOnly = readOnlyProp || courseReview;
   const { t, locale } = useI18n();
   const prefersReducedMotion = useReducedMotion();
   const lockedAttempt = useLockedKnowledgeLectureAttempt(sceneId, quizOutlineId);
@@ -850,28 +859,33 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
   }, [lockedAttempt, questions]);
 
   // Rehydrate submitted state from localStorage on first mount. Runs once.
-  const [initialSubmitted] = useState<SubmittedState>(() => lockedSubmitted ?? readSubmittedState(sceneId));
+  const [initialSubmitted] = useState<SubmittedState>(() => lockedSubmitted ?? (readOnly ? null : readSubmittedState(sceneId)));
 
-  const [phase, setPhase] = useState<Phase>(() => {
+  const [savedPhase, setPhase] = useState<Phase>(() => {
     if (initialSubmitted?.kind === 'reviewing') return 'reviewing';
     if (initialSubmitted?.kind === 'answering') return stagedPlayback ? 'grading' : 'answering';
     return 'not_started';
   });
-  const [answers, setAnswers] = useState<Record<string, string | string[]>>(
+  const [savedAnswers, setAnswers] = useState<Record<string, string | string[]>>(
     () => initialSubmitted?.answers ?? {},
   );
-  const [results, setResults] = useState<QuestionResult[]>(() =>
+  const [savedResults, setResults] = useState<QuestionResult[]>(() =>
     initialSubmitted?.kind === 'reviewing' ? initialSubmitted.results : [],
   );
   const [reviewReleased, setReviewReleased] = useState(false);
+  const phase = readOnly ? 'reviewing' : savedPhase;
+  const answers = useMemo(() => readOnly ? lockedSubmitted?.answers ?? {} : savedAnswers,
+    [lockedSubmitted, readOnly, savedAnswers]);
+  const results = useMemo(() => readOnly ? lockedSubmitted?.kind === 'reviewing' ? lockedSubmitted.results : [] : savedResults,
+    [lockedSubmitted, readOnly, savedResults]);
 
   // A restored submission may mount before the playback engine. The activity
   // event cache lets the submission gate open when that engine reaches it.
   useEffect(() => {
-    if (stagedPlayback && initialSubmitted) {
+    if (!readOnly && stagedPlayback && initialSubmitted) {
       dispatchPlaybackActivityComplete({ sceneId, purpose: 'quiz-submit' });
     }
-  }, [initialSubmitted, sceneId, stagedPlayback]);
+  }, [initialSubmitted, readOnly, sceneId, stagedPlayback]);
 
   useEffect(() => {
     const handleServerGrade = (event: Event) => {
@@ -898,6 +912,7 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
   if (cachedAnswers !== prevCachedAnswers) {
     setPrevCachedAnswers(cachedAnswers);
     if (
+      !readOnly &&
       !initialSubmitted &&
       cachedAnswers &&
       Object.keys(cachedAnswers).length > 0 &&
@@ -922,25 +937,27 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
 
   const handleSetAnswer = useCallback(
     (questionId: string, value: string | string[]) => {
+      if (readOnly) return;
       setAnswers((prev) => {
         const next = { ...prev, [questionId]: value };
         updateAnswersCache(next);
         return next;
       });
     },
-    [updateAnswersCache],
+    [readOnly, updateAnswersCache],
   );
 
   const handleSubmit = useCallback(() => {
+    if (readOnly) return;
     setPhase('grading');
     clearAnswersCache();
     writeSubmittedAnswers(sceneId, answers);
     if (stagedPlayback) dispatchPlaybackActivityComplete({ sceneId, purpose: 'quiz-submit' });
-  }, [clearAnswersCache, answers, sceneId, stagedPlayback]);
+  }, [clearAnswersCache, answers, readOnly, sceneId, stagedPlayback]);
 
   // When entering grading phase, grade choice questions locally + call API for short-answer
   useEffect(() => {
-    if (phase !== 'grading') return;
+    if (readOnly || phase !== 'grading') return;
     let cancelled = false;
 
     (async () => {
@@ -975,7 +992,7 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
     return () => {
       cancelled = true;
     };
-  }, [phase, questions, answers, locale, sceneId]);
+  }, [phase, questions, answers, locale, readOnly, sceneId]);
 
   const hasIncorrectAnswer = useMemo(
     () => results.some((result) => result.status === 'incorrect'),
@@ -985,11 +1002,11 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
   // Publishing results must never release the quiz gate. Perfect submissions
   // and restored reviews also remain here until explicit learner confirmation.
   useEffect(() => {
-    if (phase !== 'reviewing') return;
+    if (readOnly || phase !== 'reviewing') return;
     window.dispatchEvent(new CustomEvent(KNOWLEDGE_LECTURE_QUIZ_REVIEWED_EVENT, {
       detail: { sceneId },
     }));
-  }, [phase, sceneId]);
+  }, [phase, readOnly, sceneId]);
 
   const handleExplain = useCallback((questionId: string) => {
     window.dispatchEvent(new CustomEvent(KNOWLEDGE_LECTURE_EXPLAIN_EVENT, {
@@ -998,9 +1015,10 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
   }, [sceneId]);
 
   const handleContinueAfterReview = useCallback(() => {
+    if (readOnly) return;
     dispatchPlaybackActivityComplete({ sceneId, purpose: 'quiz' });
     setReviewReleased(true);
-  }, [sceneId]);
+  }, [readOnly, sceneId]);
 
   const resultMap = useMemo(() => {
     const map: Record<string, QuestionResult> = {};
@@ -1011,6 +1029,7 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
   }, [results]);
 
   return (
+    <StudentCourseReviewContext.Provider value={readOnly}>
     <MotionConfig reducedMotion={prefersReducedMotion ? 'always' : 'user'}>
       <div className="flex h-full min-h-0 w-full flex-col overflow-x-hidden overflow-y-auto bg-[var(--pbl-bg)] text-[var(--pbl-text)]">
         <AnimatePresence mode="wait">
@@ -1165,11 +1184,11 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
                 <div className="mx-auto flex max-w-4xl flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex items-center gap-2">
                     <CheckCircle2 className="size-4 text-[var(--pbl-success)]" aria-hidden="true" />
-                    <h3 className="text-sm font-semibold text-[var(--pbl-text-strong)]">{t('quiz.quizReport')}</h3>
+                    <h3 className="text-sm font-semibold text-[var(--pbl-text-strong)]">{readOnly ? '测验回看' : t('quiz.quizReport')}</h3>
                   </div>
                   <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--pbl-text-muted)]">
                     <LockKeyhole className="size-3.5" aria-hidden="true" />
-                    本小节测验仅可作答一次
+                    {readOnly ? '仅供复习，学习记录保持不变' : '本小节测验仅可作答一次'}
                   </span>
                 </div>
               </header>
@@ -1179,7 +1198,8 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
                   quiz scrolls to keep both the question and footer available. */}
               <main className="min-h-32 flex-1 overflow-y-auto">
                 <div className="mx-auto max-w-4xl space-y-4 px-3 py-4 sm:px-6 sm:py-6">
-                  <ScoreBanner questions={questions} results={results} courseTotalPoints={courseTotalPoints} />
+                  {(!readOnly || lockedSubmitted) && <ScoreBanner questions={questions} results={results} courseTotalPoints={courseTotalPoints} />}
+                  {readOnly && !lockedSubmitted && <p className="text-sm text-[var(--pbl-text-muted)]">当时未提交本次测验，可浏览题目、参考答案和解析。</p>}
 
                   {questions.map((q, i) => {
                     const r = resultMap[q.id];
@@ -1241,7 +1261,7 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
                 </div>
               </main>
 
-              <footer className="shrink-0 border-t border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-4 py-3 sm:px-6">
+              {!readOnly && <footer className="shrink-0 border-t border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-4 py-3 sm:px-6">
                 <div className="mx-auto flex max-w-4xl flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-[var(--pbl-text-strong)]">完成查看后，再继续课程</p>
@@ -1271,11 +1291,12 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
                     </button>
                   )}
                 </div>
-              </footer>
+              </footer>}
             </motion.div>
           )}
         </AnimatePresence>
       </div>
     </MotionConfig>
+    </StudentCourseReviewContext.Provider>
   );
 }

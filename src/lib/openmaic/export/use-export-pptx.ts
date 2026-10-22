@@ -7,11 +7,10 @@ import { saveAs } from 'file-saver';
 import { toast } from 'sonner';
 
 import { useStageStore } from '@openmaic/lib/store';
-import { useCanvasStore } from '@openmaic/lib/store/canvas';
 import { useMediaGenerationStore, isMediaPlaceholder } from '@openmaic/lib/store/media-generation';
 import { useI18n } from '@openmaic/lib/hooks/use-i18n';
 import type { Slide, PPTElementOutline, PPTElementShadow, PPTElementLink } from '@openmaic/dsl';
-import type { Scene, SlideContent } from '@openmaic/lib/types/stage';
+import type { Scene } from '@openmaic/lib/types/stage';
 import type { SpeechAction } from '@openmaic/lib/types/action';
 import { getElementRange, getLineElementPath, getTableSubThemeColor } from '@openmaic/lib/utils/element';
 import { type AST, toAST } from '@openmaic/lib/export/html-parser';
@@ -359,9 +358,8 @@ function buildSpeakerNotes(scene: Scene): string {
   return parts.join('\n');
 }
 
-// Exported for the round-trip integration test harness — the test wires its
-// own slides + ratios in and inspects the resulting PPTX bytes via JSZip.
-// The hook below is still the only intended runtime caller.
+// Editable conversion retained for the round-trip integration test harness.
+// User downloads use rendered page images to preserve text and layout.
 export async function buildPptxBlob(
   slides: Slide[],
   slideScenes: Scene[],
@@ -1100,19 +1098,12 @@ export function useExportPPTX() {
 
   const scenes = useStageStore((s) => s.scenes);
   const stage = useStageStore((s) => s.stage);
-  const viewportSize = useCanvasStore.use.viewportSize();
-  const viewportRatio = useCanvasStore.use.viewportRatio();
-
-  const ratioPx2Inch = 96 * (viewportSize / 960);
-  const ratioPx2Pt = (96 / 72) * (viewportSize / 960);
-
   const slideScenes = scenes.filter((s) => s.content.type === 'slide');
-  const slides = slideScenes.map((s) => (s.content as SlideContent).canvas);
 
   // Shared guard + state wrapper for export actions
   const withExportGuard = useCallback(
     (action: () => Promise<void>) => {
-      if (exportingRef.current || slides.length === 0) return;
+      if (exportingRef.current || slideScenes.length === 0) return;
       exportingRef.current = true;
       setExporting(true);
       setTimeout(async () => {
@@ -1127,33 +1118,22 @@ export function useExportPPTX() {
         }
       }, 100);
     },
-    [slides.length, t],
+    [slideScenes.length, t],
   );
 
   // ── Export PPTX only ──
   const exportPPTX = useCallback(() => {
     withExportGuard(async () => {
       const fileName = stage?.name || 'slides';
-      const blob = await buildPptxBlob(
-        slides,
-        slideScenes,
-        viewportRatio,
-        viewportSize,
-        ratioPx2Inch,
-        ratioPx2Pt,
-      );
+      const { buildImagePptxBlob } = await import('./image-pptx');
+      const blob = await buildImagePptxBlob(slideScenes);
       saveAs(blob, `${fileName}.pptx`);
       toast.success(t('export.exportSuccess'));
     });
   }, [
     withExportGuard,
-    slides,
     slideScenes,
     stage,
-    viewportSize,
-    viewportRatio,
-    ratioPx2Inch,
-    ratioPx2Pt,
     t,
   ]);
 
@@ -1165,14 +1145,8 @@ export function useExportPPTX() {
       const fileName = stage?.name || 'slides';
 
       // 1. Generate PPTX
-      const pptxBlob = await buildPptxBlob(
-        slides,
-        slideScenes,
-        viewportRatio,
-        viewportSize,
-        ratioPx2Inch,
-        ratioPx2Pt,
-      );
+      const { buildImagePptxBlob } = await import('./image-pptx');
+      const pptxBlob = await buildImagePptxBlob(slideScenes);
       zip.file(`${fileName}.pptx`, pptxBlob);
 
       // 2. Add interactive HTML pages
@@ -1221,14 +1195,9 @@ export function useExportPPTX() {
     });
   }, [
     withExportGuard,
-    slides,
     slideScenes,
     scenes,
     stage,
-    viewportSize,
-    viewportRatio,
-    ratioPx2Inch,
-    ratioPx2Pt,
     t,
   ]);
 

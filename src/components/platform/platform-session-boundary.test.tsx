@@ -6,6 +6,12 @@ vi.mock("next/navigation", () => ({ usePathname: () => route.pathname, useSearch
 vi.mock("@/lib/session/store", () => ({ SessionProvider: ({ children, search }: { children: React.ReactNode; search?: string }) => <div data-testid="classroom-session" data-session-search={search}>{children}</div> }));
 import { PlatformSessionBoundary } from "./platform-session-boundary";
 describe("platform session boundary", () => {
+  it("renders the empty export canvas without starting a classroom session", () => {
+    route.pathname = "/internal/slide-export";
+    const { container } = render(<PlatformSessionBoundary>导出画布</PlatformSessionBoundary>);
+    expect(screen.queryByTestId("classroom-session")).not.toBeInTheDocument();
+    expect(container.querySelector(".pbl-platform-theme")).not.toBeInTheDocument();
+  });
   it("applies platform styles to the student profile without loading classroom state", () => {
     route.pathname = "/student/profile";
     const { container } = render(<PlatformSessionBoundary>个人中心</PlatformSessionBoundary>);
@@ -26,6 +32,12 @@ describe("platform session boundary", () => {
   it("keeps survey dashboards inside the teacher platform theme", () => {
     route.pathname = "/teacher/surveys/activity";
     const { container } = render(<PlatformSessionBoundary>问卷看板</PlatformSessionBoundary>);
+    expect(container.querySelector(".pbl-platform-theme")).toBeInTheDocument();
+    expect(screen.queryByTestId("classroom-session")).not.toBeInTheDocument();
+  });
+  it("themes assessment results without starting a classroom session", () => {
+    route.pathname = "/teacher/activities/assessment/results";
+    const { container } = render(<PlatformSessionBoundary>后测结果</PlatformSessionBoundary>);
     expect(container.querySelector(".pbl-platform-theme")).toBeInTheDocument();
     expect(screen.queryByTestId("classroom-session")).not.toBeInTheDocument();
   });

@@ -63,6 +63,7 @@ import {
 import { continueAfterActivityConfirmation } from '@openmaic/lib/playback/activity-continuation';
 import { applyPlaybackModalBlock, createPlaybackModalGateState } from '@openmaic/lib/playback/modal-gate';
 import { sceneAutoAdvanceDelayMs } from '@openmaic/lib/playback/scene-completion';
+import { useStudentCourseReview } from '@/components/openmaic-bridge/student-course-review-context';
 
 /**
  * Imperative handle exposed via `ref` so the parent (`Stage`) can tear
@@ -125,6 +126,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     onSidebarCollapsedChange,
   }, ref) {
     const { t } = useI18n();
+    const courseReview = useStudentCourseReview();
     const preparePlayback = usePlaybackPreparation();
     const preparePlaybackRef = useRef(preparePlayback);
     preparePlaybackRef.current = preparePlayback;
@@ -791,7 +793,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           const stagedQuiz = currentScene?.type === 'quiz' && currentScene.actions?.some((action) =>
             action.type === 'speech'
             && (action as typeof action & { activityPausePurpose?: string }).activityPausePurpose === 'quiz-submit');
-          if (isPlaybackActivityComplete(activity)
+          if (courseReview || isPlaybackActivityComplete(activity)
             || (!stagedQuiz && completedActivitySceneIdsRef.current.has(activity.sceneId))) {
             if (activity.purpose !== 'quiz-submit') completedActivitySceneIdsRef.current.add(activity.sceneId);
             queueMicrotask(() => engine.completeActivity(activity.sceneId, activity.purpose));
@@ -897,7 +899,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
         // Load saved playback state and restore position (but never auto-play).
       }
       // eslint-disable-next-line react-hooks/exhaustive-deps -- Only re-run when scene changes, functions are stable refs
-    }, [currentScene, isTeacherResource]);
+    }, [currentScene, isTeacherResource, courseReview]);
 
     useEffect(() => {
       if (

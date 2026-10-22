@@ -41,6 +41,7 @@ export async function submitActivity(claims: AuthClaims, activityId: string, inp
   if (activity.chapter.offering.status.toLowerCase() !== "open" || !isActivityOpen(activity.chapter, activity)) throw new PlatformError("ACTIVITY_LOCKED", "当前任务未开放提交", 403);
   const type = activity.type.toUpperCase();
   if (type === "CLASSROOM") throw new PlatformError("INVALID_ACTIVITY", "课堂进度由课堂记录更新", 400);
+  if (type === "POSTTEST") throw new PlatformError("INVALID_ACTIVITY", "请通过后测界面提交作答", 400);
   const config = activity.config && typeof activity.config === "object" ? activity.config as Record<string, unknown> : {};
   if (type === "ASSIGNMENT" && !input.answer) throw new PlatformError("ANSWER_REQUIRED", "请填写作业内容", 400);
   if (type === "FORM" || type === "QUIZ") {

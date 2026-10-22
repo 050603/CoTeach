@@ -4,7 +4,8 @@ const mocks = vi.hoisted(() => ({ query: vi.fn(), workspace: vi.fn(), version: v
 vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: (fn: (tx: unknown) => unknown) => fn({ $queryRaw: mocks.query, studentProjectWorkspace: { upsert: mocks.workspace }, classroomInstance: { update: mocks.version }, domainEvent: { create: mocks.event } }) }));
 vi.mock("@/lib/db/session-repository", () => ({ lockProjectedCourse: mocks.lock }));
 vi.mock("@/lib/realtime/event-bus", () => ({ publishCourseEvent: mocks.publish }));
-import { persistKnowledgeLectureAttempt } from "./knowledge-lecture-attempts";
+vi.mock("@/lib/db/client", () => ({ prisma: { $queryRaw: mocks.query } }));
+import { loadKnowledgeLectureContext, persistKnowledgeLectureAttempt } from "./knowledge-lecture-attempts";
 const attempt: KnowledgeLectureAttempt = { id: "attempt", sectionId: "section", quizOutlineId: "quiz", runtimeSceneId: "scene", submittedAt: "2026-09-26T00:00:00.000Z", gradingSource: "server", gradingStatus: "pending", score: 0, maxScore: 0, knowledgePointIds: [], questions: [{ questionId: "question", prompt: "Why?", answer: "Original answer", rawAnswer: "Original answer", questionType: "short_answer", points: 5, earned: 0, correct: null, gradingStatus: "pending", feedback: "pending", knowledgePointIds: [], teachingUnitIds: [] }] };
 const input = { courseId: "course", studentId: "student", classroomId: "classroom", attempt };
 let row: { participationId: string; offeringId: string; researchKey: string; status: string; enrollmentStatus: string; offeringStatus: string; archivedAt: null; runtimeConfig: object; projectState: Record<string, unknown>; classroomId: string; userStatus: string; userRole: string; sessionVersion: number };
@@ -24,6 +25,20 @@ beforeEach(() => {
   mocks.event.mockImplementation(async ({ data }) => ({ id: "event", createdAt: data.createdAt }));
 });
 describe("knowledge lecture narrow persistence", () => {
+  it("reads the bound classroom status with the student's original progress without mutations", async () => {
+    const progress = { classroomId: "classroom", studentId: "student", knowledgeLectureAttempts: [attempt] };
+    mocks.query.mockResolvedValueOnce([{ status: "FINISHED", studentId: "student", progress,
+      snapshot: { schemaVersion: 2, kind: "pbl-course", design: { name: "历史课堂", stages: [],
+        aiLearningClassroomId: "classroom", content: { knowledgePoints: [] } } } }]);
+    expect(await loadKnowledgeLectureContext("course", "student")).toMatchObject({ id: "course", status: "finished",
+      aiLearningClassroomId: "classroom", students: [{ id: "student" }], aiLearningProgress: { student: progress } });
+    expect(mocks.query.mock.calls[0][0].join("")).toContain("ci.status");
+    expect(mocks.lock).not.toHaveBeenCalled();
+    expect(mocks.workspace).not.toHaveBeenCalled();
+    expect(mocks.version).not.toHaveBeenCalled();
+    expect(mocks.event).not.toHaveBeenCalled();
+  });
+
   it("preserves unrelated workspace/progress and atomically versions owned immutable evidence", async () => {
     expect(await persistKnowledgeLectureAttempt(input)).toEqual(attempt);
     expect(row.projectState).toMatchObject({ savedDocument: "must survive", aiLearningProgress: { completedScenes: ["earlier"], knowledgeLectureAttempts: [attempt] } });

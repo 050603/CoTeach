@@ -136,6 +136,8 @@ EnvironmentFile=/home/lkj/.config/openpbl/course-read.env
 
 课件容量与实际渲染检查使用 Playwright Chromium、播放器同源 Noto Sans SC、渲染器 CSS 与 KaTeX。首次宿主安装运行 `pnpm exec playwright install chromium`；已有系统 Chromium 可通过 `OPENPBL_CHROMIUM_EXECUTABLE_PATH` 指定。Docker 镜像已安装 Alpine Chromium 并设置该路径。浏览器不可用、容量过载与教学质量差异分别记录诊断，不能将辅助估计当成实际渲染通过。
 
+PPT 图片版导出复用同一 Chromium 启动配置，访问本机 `/internal/slide-export`，使用播放器组件逐页原生截图；该页面默认不载入课程，由隔离浏览器在内存中提供单页数据，不启动讲课或写入课堂状态。默认连接 `127.0.0.1:$PORT`（缺省 3000）；特殊本机入口可设置 `OPENPBL_SLIDE_EXPORT_URL`，仅接受 loopback 地址。截图浏览器不携带用户 Cookie，媒体由已授权客户端内联，字体与页面静态资源从本机构建加载；导出失败保留明确错误，不使用另一套渲染结果替代。
+
 当前正式生成按知识小节联合产出页面与连续讲稿，再执行原生页面编译；通用分区空间规划与 ELK 候选布局用于对应适配路径。局部修复、原稿选择和恢复遵循[生成合同](../docs/course-generation.md)，来源与计量职责见[空间设计参考](../docs/slide-spatial-sources.md)。
 
 课程预览默认显示“未检查”；教师可主动检查，也可在权限、版本与资源完整性满足时直接确认发布。打开预览、生成完成和资源更新均不自动安排质量审核或重新生成。

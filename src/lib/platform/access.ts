@@ -8,6 +8,8 @@ import {
 } from "./classroom-cover";
 import { findCourseGenerationPreviewCourseId } from "@/lib/course-generation/generation-preview";
 import { resolveStudentStateScope } from "@/lib/courses/student-state-scope";
+import { adaptiveReviewResources } from "@/lib/courses/adaptive-review-resources";
+import type { StudentAdaptiveLearningState } from "@/lib/session/types";
 
 export type PlatformDb = PrismaClient | Prisma.TransactionClient;
 
@@ -236,6 +238,32 @@ export async function authorizeLegacyClassroomRead(request: Request, classroomId
   for (const reference of references) {
     if (auth.claims.role === "teacher" && reference.template.ownerId === auth.claims.sub) return null;
     for (const instance of reference.instances) if (await canAccessLegacyCourse(auth.claims, instance.id)) return null;
+  }
+  if (auth.claims.role === "student" && auth.claims.sub) {
+    const resourceReference = JSON.stringify([{ classroomId }]);
+    const paths = await prisma.$queryRaw<Array<{
+      courseId: string;
+      classroomId: string | null;
+      mainClassroomId: string | null;
+      adaptiveLearning: StudentAdaptiveLearningState | null;
+    }>>`
+      SELECT p."instanceId" AS "courseId", w."projectState" #>> '{aiLearningProgress,classroomId}' AS "classroomId",
+        COALESCE(NULLIF(v.snapshot #>> '{design,aiLearningClassroomId}', ''), v.snapshot #>> '{design,content,_openmaicClassroomId}') AS "mainClassroomId",
+        w."projectState" #> '{aiLearningProgress,adaptiveLearning}' AS "adaptiveLearning"
+      FROM "StudentProjectWorkspace" w
+      JOIN "ClassroomParticipation" p ON p.id = w."participationId"
+      JOIN "Enrollment" e ON e.id = p."enrollmentId"
+      JOIN "ClassroomInstance" ci ON ci.id = p."instanceId"
+      JOIN "ClassroomTemplateVersion" v ON v.id = ci."templateVersionId"
+      WHERE e."userId" = ${auth.claims.sub} AND upper(e.status) IN ('ACTIVE', 'COMPLETED')
+        AND ((w."projectState" #> '{aiLearningProgress,adaptiveLearning,branchRuns}') @> ${resourceReference}::jsonb
+          OR (w."projectState" #> '{aiLearningProgress,adaptiveLearning,microLessons}') @> ${resourceReference}::jsonb)
+    `;
+    for (const path of paths) {
+      if (!path.courseId || !path.classroomId || path.classroomId !== path.mainClassroomId) continue;
+      if (!adaptiveReviewResources(path.adaptiveLearning ?? undefined).some(resource => resource.classroomId === classroomId)) continue;
+      if (await canAccessLegacyCourse(auth.claims, path.courseId)) return null;
+    }
   }
   return Response.json({ code: "FORBIDDEN", message: "无权读取此课堂内容" }, { status: 403 });
 }

@@ -184,12 +184,7 @@ export function posttestOpenedAt(runtimeConfig: unknown): string | null {
 }
 
 export function isPosttestOpen(status: string, runtimeConfig: unknown): boolean {
-  if (posttestOpenedAt(runtimeConfig)) return true;
-  // Older finished lessons have no release timestamp. Their final stage still
-  // indicates that the teacher reached the posttest before ending the lesson.
-  return status.toLowerCase() === "finished"
-    && Boolean(runtimeConfig && typeof runtimeConfig === "object" && !Array.isArray(runtimeConfig)
-      && Number((runtimeConfig as Record<string, unknown>).currentStageIndex) >= 4);
+  return status.toLowerCase() === "teaching" && Boolean(posttestOpenedAt(runtimeConfig));
 }
 
 /** A draft may be incomplete, but every saved value must match its assigned question. */
@@ -223,6 +218,14 @@ export function publicActivityConfig(config: unknown) {
   if (!config || typeof config !== "object" || Array.isArray(config)) return config;
   const { experiment: _experiment, ...safe } = config as Record<string, unknown>;
   void _experiment;
+  if (Array.isArray(safe.questions)) {
+    safe.questions = safe.questions.map((question: unknown) => {
+      if (!question || typeof question !== "object" || Array.isArray(question)) return question;
+      const { correctAnswer: _answer, ...publicQuestion } = question as Record<string, unknown>;
+      void _answer;
+      return publicQuestion;
+    });
+  }
   return safe;
 }
 

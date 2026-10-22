@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthClaims } from "@/lib/auth/session";
+import { createCoTeachPostTestTemplate } from "./posttest";
 
 const mocks = vi.hoisted(() => {
   const model = () => ({ findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), aggregate: vi.fn(), count: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() });
@@ -34,6 +35,26 @@ function expectLockedBefore(read: ReturnType<typeof vi.fn>, table: string) {
 }
 
 describe("serialized content changes", () => {
+  it("creates standalone posttests with the complete template and rejects empty configurations", async () => {
+    mocks.tx.chapter.findFirst.mockResolvedValue({ id: "chapter" });
+    mocks.tx.activity.aggregate.mockResolvedValue({ _max: { position: null } });
+    mocks.tx.activity.create.mockResolvedValue({ id: "activity" });
+    await expect(createActivity(teacherClaims, "offering", "chapter", { type: "PostTest", title: "后测" })).rejects.toMatchObject({ code: "INVALID_ACTIVITY_CONFIG" });
+    await createActivity(teacherClaims, "offering", "chapter", { type: "PostTest", title: "后测", config: createCoTeachPostTestTemplate() });
+    expect(mocks.tx.activity.create).toHaveBeenCalledWith({ data: expect.objectContaining({ type: "POSTTEST", config: expect.objectContaining({ questions: expect.arrayContaining([expect.objectContaining({ id: "K01" }), expect.objectContaining({ id: "S10" })]) }) }) });
+    expect(mocks.tx.classroomInstance.create).not.toHaveBeenCalled();
+  });
+
+  it("locks submitted posttest questions while allowing the teacher to edit instructions", async () => {
+    const config = createCoTeachPostTestTemplate();
+    mocks.tx.activity.findUnique.mockResolvedValue({ id: "activity", chapterId: "chapter", type: "POSTTEST", version: 2, config, chapter: { offeringId: "offering", isOpen: true } });
+    mocks.tx.activitySubmission.count.mockResolvedValue(1);
+    mocks.tx.activityProgress.findFirst.mockResolvedValue(null);
+    await expect(updateActivity(teacherClaims, "activity", { config: { ...config, questions: config.questions.slice(1) } })).rejects.toMatchObject({ code: "POSTTEST_CONFIG_LOCKED" });
+    await updateActivity(teacherClaims, "activity", { title: "新的后测标题", config: { ...config, content: "新的说明" } });
+    expect(mocks.tx.activity.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ title: "新的后测标题", config: expect.objectContaining({ content: "新的说明" }) }) }));
+  });
+
   it("allocates chapter position after locking its offering", async () => {
     mocks.tx.chapter.aggregate.mockResolvedValue({ _max: { position: 7 } });
     await createChapter(teacherClaims, "offering", { title: "Chapter" });
@@ -258,6 +279,21 @@ describe("course library lifecycle", () => {
 });
 
 describe("activity access concurrent with completion", () => {
+  it("preserves activity timestamps and events when reviewing a finished classroom in an open course", async () => {
+    const savedProgress = { status: "COMPLETED", startedAt: new Date("2026-09-01T00:00:00Z"), completedAt: new Date("2026-09-01T01:00:00Z"), lastAccessedAt: new Date("2026-09-01T00:30:00Z") };
+    mocks.activity.mockResolvedValue({
+      id: "activity", type: "CLASSROOM", ...release, chapterId: "chapter",
+      chapter: { id: "chapter", ...release, offering: { id: "offering", status: "OPEN" } },
+      classroomInstances: [{ id: "instance", status: "FINISHED", templateVersion: { snapshot: { schemaVersion: 2, kind: "pbl-course" } } }],
+    });
+    mocks.enrollment.mockResolvedValue({ id: "enrollment", status: "ACTIVE", activityProgress: [savedProgress] });
+    const result = await getStudentActivity(studentClaims, "activity");
+    expect(result.progress).toMatchObject({ ...savedProgress, status: "completed" });
+    expect(result.instance?.canWrite).toBe(false);
+    expect(mocks.transaction).not.toHaveBeenCalled();
+    expect(mocks.events).not.toHaveBeenCalled();
+    expect(mocks.ensureAssignment).not.toHaveBeenCalled();
+  });
   it("refreshes state without touching progress or appending another visit, while retaining experiment initialization", async () => {
     mocks.activity.mockResolvedValue({ id: "activity", type: "CLASSROOM", config: { schemaVersion: 1, experiment: { enabled: true, pretest: [{ id: "q", type: "short-answer", prompt: "想法" }], posttest: [{ id: "after", type: "short-answer", prompt: "收获" }] } }, ...release,
       chapterId: "chapter", chapter: { id: "chapter", ...release, offering: { id: "offering", status: "OPEN" } },

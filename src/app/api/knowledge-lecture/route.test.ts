@@ -5,6 +5,9 @@ import type { PersistedClassroomData } from "@openmaic/lib/server/classroom-stor
 import { callLLM } from "@openmaic/lib/ai/llm";
 import { getKnowledgeLectureTutorSettings } from "@/lib/knowledge-lecture-settings";
 import { resolveModel, resolveModelFromRequest } from "@openmaic/lib/server/resolve-model";
+import { updateCourse } from "@/lib/session/server-store";
+import { readClassroom } from "@openmaic/lib/server/classroom-storage";
+import { appendDurableAiInteractionEvents } from "@/lib/ai-collaboration/audit-outbox";
 
 const store = vi.hoisted(() => ({
   course: null as Course | null,
@@ -61,6 +64,7 @@ const attempts = () => store.course?.aiLearningProgress?.["student-1"]?.knowledg
 describe("knowledge lecture server-authoritative grading", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(readClassroom).mockImplementation(async () => store.classroom);
     store.authConfigured = false;
     store.durable = false;
     store.readExplanation.mockResolvedValue(null);
@@ -73,7 +77,7 @@ describe("knowledge lecture server-authoritative grading", () => {
     vi.mocked(getKnowledgeLectureTutorSettings).mockResolvedValue({ modelString: "" } as never);
     vi.mocked(callLLM).mockResolvedValue({ text: '{"score":5,"comment":"理解了核心概念"}' } as never);
     store.course = {
-      id: "course-1", students: [{ id: "student-1" }], aiLearningClassroomId: "classroom-1",
+      id: "course-1", status: "teaching", students: [{ id: "student-1" }], aiLearningClassroomId: "classroom-1",
       content: { knowledgePoints: [{ id: "kp-1", name: "变量关系" }],
         knowledgeLectureSections: [{ id: "section-1", quizOutlineId: "quiz-1", knowledgePointIds: ["kp-1"] }],
         teachingBlueprint: { sections: [{ id: "section-1", units: [{ id: "unit-1" }] }] } },
@@ -168,6 +172,25 @@ describe("knowledge lecture server-authoritative grading", () => {
     expect(responses.map((response) => response.status)).toEqual([200, 200]);
     expect(attempts()).toHaveLength(1);
     expect(attempts()[0]?.score).toBe(6);
+  });
+
+  it("finishes grading already accepted before classroom closure", async () => {
+    store.durable = true;
+    store.persistAttempt.mockImplementation(async input => input.attempt);
+    let release!: () => void;
+    vi.mocked(callLLM).mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve({ text: '{"score":2,"comment":"部分正确"}' } as never);
+    }));
+    const pending = POST(request({ "choice-1": "A", "short-1": "结课前已受理的答案" }));
+    await vi.waitFor(() => expect(callLLM).toHaveBeenCalledTimes(1));
+    store.course!.status = "finished";
+    release();
+    expect((await pending).status).toBe(200);
+    expect(callLLM).toHaveBeenCalledTimes(1);
+    expect(store.persistAttempt).toHaveBeenCalledTimes(2);
+    expect(store.persistAttempt).toHaveBeenLastCalledWith(expect.objectContaining({
+      courseId: "course-1", studentId: "student-1",
+    }), expect.any(Map));
   });
 
   it("retains more than forty earlier quiz records", async () => {
@@ -406,6 +429,207 @@ describe("knowledge lecture server-authoritative grading", () => {
     const tutor = await POST(request({}, { action: "tutor-message", attemptId: attempt.id, questionId: "choice-1", message: "为什么" }));
     expect(tutor.status).toBe(400);
     expect(store.claimTutor).not.toHaveBeenCalled();
+  });
+
+  describe("finished classroom explanation review", () => {
+    function finishClassroom() {
+      store.course!.status = "finished";
+      store.authConfigured = true;
+      store.durable = true;
+      store.claims = { role: "student", sub: "student-1" };
+      vi.clearAllMocks();
+    }
+    function expectReadOnly(before: string) {
+      expect(JSON.stringify(store.course)).toBe(before);
+      expect(store.persistAttempt).not.toHaveBeenCalled();
+      expect(updateCourse).not.toHaveBeenCalled();
+      expect(store.claimTutor).not.toHaveBeenCalled();
+      expect(store.finishTutor).not.toHaveBeenCalled();
+      expect(store.failTutor).not.toHaveBeenCalled();
+      expect(callLLM).not.toHaveBeenCalled();
+      expect(resolveModel).not.toHaveBeenCalled();
+      expect(resolveModelFromRequest).not.toHaveBeenCalled();
+      expect(getKnowledgeLectureTutorSettings).not.toHaveBeenCalled();
+      expect(appendDurableAiInteractionEvents).not.toHaveBeenCalled();
+    }
+
+    it.each([
+      { action: "retry-grading", role: "student", sub: "student-1" },
+      { action: "retry-grading", role: "teacher", sub: "teacher-1" },
+      { action: "record-attempt", role: "student", sub: "student-1" },
+    ])("rejects $role $action after closure without restarting a failed grade", async ({ action, role, sub }) => {
+      const answers = { "choice-1": "A", "short-1": "当时保存的答案" };
+      vi.mocked(callLLM).mockResolvedValueOnce({ text: "invalid" } as never);
+      const { attempt } = await (await POST(request(answers))).json();
+      expect(attempt.gradingStatus).toBe("failed");
+      finishClassroom();
+      store.claims = { role, sub };
+      store.persistAttempt.mockResolvedValue(attempt);
+      const before = JSON.stringify(store.course);
+      const response = await POST(request(answers, { action }));
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: "CLASSROOM_READ_ONLY" });
+      expectReadOnly(before);
+    });
+
+    it("reads the student's prepared explanation by original answer fingerprint without changing records", async () => {
+      const { attempt } = await (await POST(request({ "choice-1": "B", "short-1": "" }))).json();
+      finishClassroom();
+      const explanation = { id: "prepared", questionFingerprint: attempt.questions[0].authoredQuestionFingerprint,
+        text: "A符合题意，B混淆了变量方向。", boardNotes: [], source: "prepared", audioUrl: "/api/audio/prepared.mp3" };
+      store.readExplanation.mockResolvedValue(explanation);
+      const before = JSON.stringify(store.course);
+      const result = await POST(request({}, { action: "review-explanation", attemptId: attempt.id, questionId: "choice-1" }));
+      expect(result.status).toBe(200);
+      expect(await result.json()).toEqual({ explanation, resultSource: "shared" });
+      expect(store.readExplanation).toHaveBeenCalledWith({ classroomId: "classroom-1", sceneId: "runtime-quiz-1",
+        questionFingerprint: attempt.questions[0].authoredQuestionFingerprint });
+      expect(store.authenticate).toHaveBeenCalledWith(expect.anything(), "student");
+      expectReadOnly(before);
+    });
+
+    it("returns an existing deep-question AI thread without another task or model call", async () => {
+      const { attempt } = await (await POST(request({ "choice-1": "B", "short-1": "" }))).json();
+      const thread = { id: `lecture-tutor-${attempt.id}-short-1`, attemptId: attempt.id, questionId: "short-1",
+        messages: [{ id: "saved-message", role: "assistant" as const, content: "当时的 AI 讲解", createdAt: "2026-01-01T00:00:00.000Z" }],
+        boardNotes: [], createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
+      store.course!.aiLearningProgress!["student-1"].knowledgeLectureTutorThreads = [thread];
+      finishClassroom();
+      const before = JSON.stringify(store.course);
+      const result = await POST(request({}, { action: "review-explanation", attemptId: attempt.id, questionId: "short-1" }));
+      expect(await result.json()).toEqual({ thread, resultSource: "personalized" });
+      expectReadOnly(before);
+    });
+
+    it.each(["review-explanation", "tutor-explain"])("uses the saved authored reference for a deep question in %s without new AI work", async action => {
+      const scene = store.classroom!.scenes[0];
+      if (scene.content.type !== "quiz") throw new Error("fixture");
+      Object.assign(scene.content.questions[1], { format: "scenario_task", analysis: "原始推理路径。", referenceAnswer: "原始参考答案。" });
+      const { attempt } = await (await POST(request({ "choice-1": "B", "short-1": "" }))).json();
+      scene.content.questions[1].analysis = "教师后来改动的解析。";
+      scene.content.questions[1].referenceAnswer = "后来改动的参考答案。";
+      finishClassroom();
+      const before = JSON.stringify(store.course);
+      const result = await POST(request({}, { action, attemptId: attempt.id, questionId: "short-1", message: "不能触发新生成" }));
+      expect(await result.json()).toMatchObject({ explanation: { text: "原始推理路径。\n\n原始参考答案。", source: "reference" }, resultSource: "reference" });
+      expectReadOnly(before);
+    });
+
+    it("reads a prepared explanation for an unattempted source question without inventing a submission", async () => {
+      const { attempt } = await (await POST(request({ "choice-1": "B", "short-1": "" }))).json();
+      const questionFingerprint = attempt.questions[0].authoredQuestionFingerprint;
+      store.course!.aiLearningProgress = {};
+      finishClassroom();
+      const explanation = { id: "prepared-unanswered", questionFingerprint, text: "这道题的公共讲解。", boardNotes: [], source: "prepared" };
+      store.readExplanation.mockImplementation(async input => input.questionFingerprint === questionFingerprint ? explanation : null);
+      const before = JSON.stringify(store.course);
+      const result = await POST(request({ "choice-1": "forged-answer" }, { action: "review-explanation", questionId: "choice-1" }));
+      expect(await result.json()).toEqual({ explanation, resultSource: "shared" });
+      expect(store.readExplanation).toHaveBeenCalledWith({ classroomId: "classroom-1", sceneId: "runtime-quiz-1", questionFingerprint });
+      expectReadOnly(before);
+    });
+
+    it("falls back to source analysis and reference for an unattempted deep question", async () => {
+      const scene = store.classroom!.scenes[0];
+      if (scene.content.type !== "quiz") throw new Error("fixture");
+      Object.assign(scene.content.questions[1], { format: "scenario_task", analysis: "先比较变量条件。", referenceAnswer: "保持其他变量不变。" });
+      finishClassroom();
+      const before = JSON.stringify(store.course);
+      const result = await POST(request({}, { action: "review-explanation", questionId: "short-1", referenceAnswer: "浏览器伪造解析" }));
+      expect(await result.json()).toMatchObject({ explanation: { text: "先比较变量条件。\n\n保持其他变量不变。", source: "reference" }, resultSource: "reference" });
+      expectReadOnly(before);
+    });
+
+    it("shows the authored objective answer and option label when no separate analysis or reference is available", async () => {
+      finishClassroom();
+      const before = JSON.stringify(store.course);
+      const result = await POST(request({}, { action: "review-explanation", questionId: "choice-1" }));
+      expect(result.status).toBe(200);
+      expect(await result.json()).toMatchObject({ explanation: { text: "参考答案：A（变量增加）", source: "reference" }, resultSource: "reference" });
+      expectReadOnly(before);
+    });
+
+    it.each([
+      { kind: "branch", status: "ready", insertionId: "branch:run-1" },
+      { kind: "branch", status: "completed", insertionId: "branch:run-1" },
+      { kind: "micro", status: "ready", insertionId: "micro-lesson:lesson:one" },
+      { kind: "micro", status: "completed", insertionId: "micro-lesson:lesson:one" },
+    ])("reads a $status $kind quiz from its saved resource classroom with complete insertion ids", async ({ kind, status, insertionId }) => {
+      const resource = { id: kind === "branch" ? insertionId : "lesson:one", status, classroomId: "resource-room" };
+      store.course!.aiLearningProgress = { "student-1": { classroomId: "classroom-1", adaptiveLearning: {
+        evidence: [], branchRuns: kind === "branch" ? [resource] : [], microLessons: kind === "micro" ? [resource] : [],
+      } } } as unknown as Course["aiLearningProgress"];
+      finishClassroom();
+      const authored = { ...store.classroom!, id: "resource-room", scenes: [{ ...store.classroom!.scenes[0], id: "quiz:source" }] };
+      vi.mocked(readClassroom).mockImplementation(async id => id === "resource-room" ? authored : store.classroom);
+      const explanation = { id: "adaptive-prepared", questionFingerprint: "resource-fingerprint", text: "补充课程原题讲解", boardNotes: [], source: "prepared" };
+      store.readExplanation.mockResolvedValue(explanation);
+      const before = JSON.stringify(store.course);
+      const result = await POST(request({}, { action: "review-explanation", runtimeSceneId: `adaptive:${insertionId}:quiz:source`, questionId: "choice-1", classroomId: "forged-room" }));
+      expect(result.status).toBe(200);
+      expect(await result.json()).toEqual({ explanation, resultSource: "shared" });
+      expect(readClassroom).toHaveBeenCalledExactlyOnceWith("resource-room");
+      expect(store.readExplanation).toHaveBeenCalledWith(expect.objectContaining({ classroomId: "resource-room", sceneId: "quiz:source" }));
+      expectReadOnly(before);
+    });
+
+    it.each(["generating", "failed", "skipped", "foreign-student", "different-version", "unknown-insertion"])('rejects an adaptive explanation outside the saved ready/completed student path: %s', async condition => {
+      const owner = condition === "foreign-student" ? "other-student" : "student-1";
+      store.course!.aiLearningProgress = { [owner]: { classroomId: condition === "different-version" ? "old-classroom" : "classroom-1", adaptiveLearning: {
+        evidence: [], branchRuns: [{ id: "run-1", status: ["generating", "failed", "skipped"].includes(condition) ? condition : "completed", classroomId: "resource-room" }], microLessons: [],
+      } } } as unknown as Course["aiLearningProgress"];
+      finishClassroom();
+      const before = JSON.stringify(store.course);
+      const result = await POST(request({}, { action: "review-explanation", runtimeSceneId: `adaptive:${condition === "unknown-insertion" ? "run-10" : "run-1"}:runtime-quiz-1`, questionId: "choice-1", classroomId: "resource-room" }));
+      expect(result.status).toBe(404);
+      expect(readClassroom).not.toHaveBeenCalled();
+      expect(store.readExplanation).not.toHaveBeenCalled();
+      expectReadOnly(before);
+    });
+
+    it.each(["teaching", "ready"] as const)("does not expose unattempted question explanations while the classroom is %s", async status => {
+      finishClassroom(); store.course!.status = status;
+      const before = JSON.stringify(store.course);
+      const result = await POST(request({}, { action: "review-explanation", questionId: "choice-1" }));
+      expect(result.status).toBe(409);
+      expect(await result.json()).toEqual({ error: "CLASSROOM_NOT_FINISHED" });
+      expect(store.readExplanation).not.toHaveBeenCalled();
+      expectReadOnly(before);
+    });
+
+    it.each([{ role: "student", sub: "another-student" }, { role: "teacher", sub: "teacher-1" }])("requires the matching student's identity: %j", async claims => {
+      finishClassroom(); store.claims = claims;
+      const before = JSON.stringify(store.course);
+      expect((await POST(request({}, { action: "review-explanation", questionId: "choice-1" }))).status).toBe(403);
+      expect(store.readExplanation).not.toHaveBeenCalled();
+      expectReadOnly(before);
+    });
+
+    it.each([{ attemptId: "another-students-attempt", questionId: "choice-1" },
+      { runtimeSceneId: "foreign-scene", questionId: "choice-1" }, { questionId: "foreign-question" }])("rejects a question outside the owned source context: %j", async context => {
+      finishClassroom();
+      const before = JSON.stringify(store.course);
+      expect((await POST(request({}, { action: "review-explanation", ...context }))).status).toBe(404);
+      expect(store.readExplanation).not.toHaveBeenCalled();
+      expectReadOnly(before);
+    });
+
+    it("rejects a live enrollment denial without legacy permission fallback", async () => {
+      finishClassroom(); store.scope.mockResolvedValue({ accessible: false });
+      const before = JSON.stringify(store.course);
+      expect((await POST(request({}, { action: "review-explanation", questionId: "choice-1" }))).status).toBe(403);
+      expect(store.access).not.toHaveBeenCalled();
+      expectReadOnly(before);
+    });
+
+    it("does not expose a teacher-only quiz through the source scene review path", async () => {
+      Object.assign(store.classroom!.scenes[0], { audience: "teacher", stageKey: "ai-learning", generationPurpose: "knowledge-teaching" });
+      finishClassroom();
+      const before = JSON.stringify(store.course);
+      expect((await POST(request({}, { action: "review-explanation", questionId: "choice-1" }))).status).toBe(404);
+      expect(store.readExplanation).not.toHaveBeenCalled();
+      expectReadOnly(before);
+    });
   });
 
 });

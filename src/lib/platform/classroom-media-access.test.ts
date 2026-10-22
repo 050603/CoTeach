@@ -94,13 +94,24 @@ describe('precisely adopted classroom media access', () => {
     mocks.scope.mockResolvedValue([{ accessible: true }]);
     expect(await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'speech-1.mp3'])).toBeNull();
     expect(mocks.templates).not.toHaveBeenCalled();
-    expect(mocks.scope).toHaveBeenCalledTimes(1);
-    expect(mocks.scope.mock.calls[0].slice(1)).toEqual(['student', false, 1, true, 'published-run', 'published-run', 'published-run']);
+    expect(mocks.scope).toHaveBeenCalledTimes(2);
+    expect(mocks.scope.mock.calls[1].slice(1)).toEqual(['student', false, 1, true, 'published-run', 'published-run', 'published-run']);
     expect(mocks.instance).not.toHaveBeenCalled();
     expect(mocks.participation).not.toHaveBeenCalled();
     mocks.scope.mockResolvedValue([{ accessible: false }]);
     expect((await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'speech-1.mp3']))?.status).toBe(403);
     expect((await authorizeLegacyClassroomRead(request(), 'source-test'))?.status).toBe(403);
+    expect(mocks.scope).toHaveBeenCalledTimes(5);
+  });
+
+  it('serves a completed adaptive resource through the current student path without opening unrelated template media', async () => {
+    mocks.authenticate.mockResolvedValue({ claims: { sub: 'student', role: 'student', sv: 1 } });
+    mocks.scope.mockResolvedValueOnce([{ courseId: 'finished-run', classroomId: 'full-course', mainClassroomId: 'full-course',
+      adaptiveLearning: { branchRuns: [{ id: 'completed-run', status: 'completed', classroomId: 'source-test' }], microLessons: [] } }])
+      .mockResolvedValueOnce([{ accessible: true }]);
+    expect(await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'speech-1.mp3'])).toBeNull();
+    expect(mocks.templates).not.toHaveBeenCalled();
+    expect(mocks.readFile).not.toHaveBeenCalled();
     expect(mocks.scope).toHaveBeenCalledTimes(2);
   });
 

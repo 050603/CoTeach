@@ -1,7 +1,7 @@
 'use client';
 
 import type { PersistedClassroomData } from '@openmaic/lib/server/classroom-storage';
-import type { Scene, SlideContent } from '@openmaic/lib/types/stage';
+import type { PptxExportProgress } from '@openmaic/lib/export/image-pptx';
 
 type ResourceDownloadPayload = {
   schemaVersion: 1;
@@ -91,17 +91,38 @@ async function fetchSourceFile(url: string): Promise<Blob> {
   return response.blob();
 }
 
-export async function downloadCourseResources(courseId: string): Promise<void> {
+async function fetchCourseResources(courseId: string): Promise<ResourceDownloadPayload> {
   const response = await fetch(`/api/courses/${encodeURIComponent(courseId)}/resource-download`, {
     cache: 'no-store',
   });
   if (!response.ok) throw new Error(await responseError(response));
-  const payload = await response.json() as ResourceDownloadPayload;
+  return await response.json() as ResourceDownloadPayload;
+}
 
-  const [{ default: JSZip }, fileSaverModule, { buildPptxBlob }, { inlineHtmlAssets, createAssetFetcher }, { createProxiedFetch }] = await Promise.all([
+/** Download the main teaching deck directly, without an archive or source files. */
+export async function downloadCoursePptx(
+  courseId: string,
+  onProgress?: (progress: PptxExportProgress) => void,
+): Promise<void> {
+  const payload = await fetchCourseResources(courseId);
+  const entry = ['main', 'teacher', 'adaptive'].flatMap((kind) => payload.classrooms.filter((item) => item.kind === kind))
+    .find((item) => item.classroom.scenes.some((scene) => scene.content.type === 'slide'));
+  if (!entry) throw new Error('课程中暂无可导出的 PPT 页面');
+  const [{ buildImagePptxBlob }, { default: saveAs }] = await Promise.all([
+    import('@openmaic/lib/export/image-pptx'),
+    import('file-saver'),
+  ]);
+  const pptx = await buildImagePptxBlob(entry.classroom.scenes, onProgress);
+  saveAs(pptx, `${safeFileName(payload.course.name, '课程')}.pptx`);
+}
+
+export async function downloadCourseResources(courseId: string): Promise<void> {
+  const payload = await fetchCourseResources(courseId);
+
+  const [{ default: JSZip }, fileSaverModule, { buildImagePptxBlob }, { inlineHtmlAssets, createAssetFetcher }, { createProxiedFetch }] = await Promise.all([
     import('jszip'),
     import('file-saver'),
-    import('@openmaic/lib/export/use-export-pptx'),
+    import('@openmaic/lib/export/image-pptx'),
     import('@openmaic/lib/export/inline-assets'),
     import('@openmaic/lib/export/proxied-fetch'),
   ]);
@@ -115,21 +136,8 @@ export async function downloadCourseResources(courseId: string): Promise<void> {
   for (const [classroomIndex, entry] of payload.classrooms.entries()) {
     const folderName = `${String(classroomIndex + 1).padStart(2, '0')}-${safeFileName(entry.label, '课堂资源')}`;
     const folder = zip.folder(folderName)!;
-    const slideScenes = entry.classroom.scenes.filter(
-      (scene): scene is Scene & { content: SlideContent } => scene.content.type === 'slide',
-    );
-    if (slideScenes.length > 0) {
-      const firstCanvas = slideScenes[0].content.canvas;
-      const viewportSize = firstCanvas.viewportSize || 1000;
-      const viewportRatio = firstCanvas.viewportRatio || 0.5625;
-      const pptx = await buildPptxBlob(
-        slideScenes.map((scene) => scene.content.canvas),
-        slideScenes,
-        viewportRatio,
-        viewportSize,
-        96 * (viewportSize / 960),
-        (96 / 72) * (viewportSize / 960),
-      );
+    if (entry.classroom.scenes.some((scene) => scene.content.type === 'slide')) {
+      const pptx = await buildImagePptxBlob(entry.classroom.scenes);
       folder.file(`${safeFileName(entry.label, '课程')}.pptx`, pptx);
     }
     folder.file('讲稿.md', buildClassroomScript(entry.classroom, entry.label));
@@ -174,7 +182,8 @@ export async function downloadCourseResources(courseId: string): Promise<void> {
   zip.file('README.txt', [
     `${payload.course.name} · 完整课程资源`,
     '',
-    '每个课堂目录包含可编辑 PPTX、Markdown 讲稿、互动页面、音视频/图片素材与完整课堂资源 JSON。',
+    '每个课堂目录包含逐页图片版 PPTX、Markdown 讲稿、互动页面、音视频/图片素材与完整课堂资源 JSON。',
+    'PPTX 以高清图片保留页面中的中文、公式与排版，页内文字和图形不可单独编辑。视频仅保留静态画面。',
     'PPTX 的备注页中也保留了对应页面讲稿。',
     payload.sourceFiles.length ? '“原始教学资料”目录保存教师上传或课程关联的原始文件。' : '',
     warnings.length ? `\n未完整下载的项目：\n- ${warnings.join('\n- ')}` : '',

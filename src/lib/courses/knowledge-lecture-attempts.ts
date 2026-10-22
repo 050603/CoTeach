@@ -24,8 +24,8 @@ type Input = { courseId: string; studentId: string; classroomId: string; attempt
 
 /** Authorized quiz/tutor reads need authored context and one learner's progress only. */
 export async function loadKnowledgeLectureContext(courseId: string, studentId: string) {
-  const [row] = await prisma.$queryRaw<Array<{ snapshot: unknown; studentId: string | null; progress: StudentAiProgress | null }>>`
-    SELECT v.snapshot, e."userId" AS "studentId", w."projectState" -> 'aiLearningProgress' AS progress
+  const [row] = await prisma.$queryRaw<Array<{ snapshot: unknown; status: string; studentId: string | null; progress: StudentAiProgress | null }>>`
+    SELECT v.snapshot, ci.status, e."userId" AS "studentId", w."projectState" -> 'aiLearningProgress' AS progress
     FROM "ClassroomInstance" ci JOIN "ClassroomTemplateVersion" v ON v.id = ci."templateVersionId"
     LEFT JOIN "ClassroomParticipation" p ON p."instanceId" = ci.id AND p."enrollmentId" IN
       (SELECT id FROM "Enrollment" WHERE "userId" = ${studentId})
@@ -33,7 +33,7 @@ export async function loadKnowledgeLectureContext(courseId: string, studentId: s
     LEFT JOIN "StudentProjectWorkspace" w ON w."participationId" = p.id WHERE ci.id = ${courseId}`;
   if (!row) return undefined;
   const design = decodePblTemplate(row.snapshot);
-  return { id: courseId, aiLearningClassroomId: design?.aiLearningClassroomId,
+  return { id: courseId, status: row.status.toLowerCase(), aiLearningClassroomId: design?.aiLearningClassroomId,
     content: { knowledgePoints: [], ...design?.content }, students: row.studentId ? [{ id: row.studentId }] : [],
     aiLearningProgress: row.progress ? { [studentId]: row.progress } : {} as Record<string, StudentAiProgress> };
 }

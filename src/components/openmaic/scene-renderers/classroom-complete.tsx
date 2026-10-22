@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useReducer, useRef, type CSSProperties } from 'react';
 import { ArrowRight } from 'lucide-react';
 import { useKnowledgeLectureQuizAttempts } from '@/components/openmaic-bridge/knowledge-lecture-quiz-lock';
+import { useStudentCourseReview } from '@/components/openmaic-bridge/student-course-review-context';
 import { useI18n } from '@openmaic/lib/hooks/use-i18n';
 import { useStageStore } from '@openmaic/lib/store';
 import type { Scene } from '@openmaic/lib/types/stage';
@@ -57,12 +58,14 @@ interface ClassroomCompletePageProps {
 }
 
 export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmission = readSubmittedState }: ClassroomCompletePageProps) {
+  const readOnly = useStudentCourseReview();
   const { t } = useI18n();
   const headingId = useId();
   const [, refresh] = useReducer((value: number) => value + 1, 0);
   const serverResults = useRef(new Map<string, { reader: SubmissionReader; results: QuestionResult[] }>());
 
   useEffect(() => {
+    if (readOnly) return;
     const onGraded = (event: Event) => {
       const detail = (event as CustomEvent<{ sceneId?: string; results?: QuestionResult[] }>).detail;
       if (!detail?.sceneId || !scenes.some((scene) => scene.id === detail.sceneId)) return;
@@ -79,13 +82,13 @@ export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmis
       window.removeEventListener('openpbl:knowledge-lecture-server-graded', onGraded);
       window.removeEventListener('storage', onStorage);
     };
-  }, [scenes, readSubmission]);
+  }, [scenes, readSubmission, readOnly]);
 
   const { quiz, assessment } = summarizeScenes(scenes, (sceneId) => {
     const saved = readSubmission(sceneId);
     const latest = serverResults.current.get(sceneId);
     // A refreshed provider supersedes events received against an older snapshot.
-    return latest?.reader === readSubmission
+    return !readOnly && latest?.reader === readSubmission
       ? { kind: 'reviewing', answers: saved?.answers ?? {}, results: latest.results } : saved;
   });
   const fullyGraded = quiz?.pct !== undefined;
@@ -96,11 +99,11 @@ export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmis
 
   return (
     <section className={styles.page} aria-labelledby={headingId}>
-      <span className="sr-only" role="status">{t('classroomComplete.announcement')}</span>
+      <span className="sr-only" role="status">{readOnly ? '本课回看' : t('classroomComplete.announcement')}</span>
       <div className={styles.content}>
-        {scenes.length > 0 && <CompletionMark />}
+        {scenes.length > 0 && !readOnly && <CompletionMark />}
         <header className={styles.copy}>
-          <h2 id={headingId}>{t(`classroomComplete.${scenes.length ? 'headline' : 'emptyHeadline'}`)}</h2>
+          <h2 id={headingId}>{readOnly && scenes.length ? '本课回看' : t(`classroomComplete.${scenes.length ? 'headline' : 'emptyHeadline'}`)}</h2>
           {title && <p className={styles.courseTitle}>{title}</p>}
           {scenes.length === 0 && <p className={styles.emptyDescription}>{t('classroomComplete.emptyDescription')}</p>}
         </header>
@@ -123,7 +126,7 @@ export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmis
                   : t('classroomComplete.questionCount', { count: assessment.pendingCount || assessment.unsubmittedCount })}</dd>
               </div>
             </dl>
-            <p className={styles.guidance}>{t(`classroomComplete.${guidance}`)}</p>
+            <p className={styles.guidance}>{readOnly ? '以上为本次课堂保存的作答情况，可继续回看题目与解析。' : t(`classroomComplete.${guidance}`)}</p>
           </div>
         )}
 
@@ -131,7 +134,7 @@ export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmis
           <nav className={styles.actions}>
             {assessment && (
               <button type="button" className={styles.primaryAction} onClick={() => onReviewScene(assessment.reviewSceneId)}>
-                {t(`classroomComplete.${reviewLabel}`)}<ArrowRight size={18} aria-hidden="true" />
+                {readOnly ? '回看题目与解析' : t(`classroomComplete.${reviewLabel}`)}<ArrowRight size={18} aria-hidden="true" />
               </button>
             )}
             <button type="button" className={assessment ? styles.secondaryAction : styles.primaryAction} onClick={() => onReviewScene(scenes[0].id)}>
@@ -145,13 +148,14 @@ export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmis
 }
 
 export function ClassroomCompletePageConnected({ onReviewScene }: { readonly onReviewScene?: (sceneId: string) => void }) {
+  const readOnly = useStudentCourseReview();
   const stage = useStageStore((state) => state.stage);
   const scenes = useStageStore((state) => state.scenes);
   const attempts = useKnowledgeLectureQuizAttempts();
   const readSubmission = useCallback<SubmissionReader>((sceneId) => {
     const scene = scenes.find((item) => item.id === sceneId);
     const attempt = (scene?.outlineId ? attempts.get(scene.outlineId) : undefined) ?? attempts.get(sceneId);
-    if (!attempt) return readSubmittedState(sceneId);
+    if (!attempt) return readOnly ? null : readSubmittedState(sceneId);
     return {
       kind: 'reviewing',
       answers: Object.fromEntries(attempt.questions.map((question) => [question.questionId, question.rawAnswer ?? question.answer ?? ''])),
@@ -162,6 +166,6 @@ export function ClassroomCompletePageConnected({ onReviewScene }: { readonly onR
         earned: question.earned,
       })),
     };
-  }, [attempts, scenes]);
+  }, [attempts, scenes, readOnly]);
   return <ClassroomCompletePage scenes={scenes} title={stage?.name ?? ''} onReviewScene={onReviewScene} readSubmission={readSubmission} />;
 }

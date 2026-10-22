@@ -36,6 +36,15 @@ describe("proxy matcher", () => {
     })).toBe(false);
   });
 
+  it("leaves large slide-image bodies to the authenticated route without broadening adjacent exclusions", () => {
+    for (const suffix of ["", "/", "?page=1"]) {
+      expect(unstable_doesMiddlewareMatch({ config, url: `http://localhost:3000/api/openmaic/export/slide-image${suffix}` })).toBe(false);
+    }
+    for (const suffix of ["/extra", "-extra"]) {
+      expect(unstable_doesMiddlewareMatch({ config, url: `http://localhost:3000/api/openmaic/export/slide-image${suffix}` })).toBe(true);
+    }
+  });
+
   it("continues matching protected pages and other APIs", () => {
     expect(unstable_doesMiddlewareMatch({
       config,

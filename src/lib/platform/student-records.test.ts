@@ -156,4 +156,17 @@ describe("activity submission history", () => {
     const result = await getStudentActivitySubmissions(claims, "offering", "enrollment", "activity", 1, database);
     expect(result.submissions[0]).toMatchObject({ snapshotSource: "legacy", activityVersion: 3 });
   });
+
+  it("does not mistake standalone posttest drafts for legacy submissions", async () => {
+    const database = {
+      courseTeacher: { findFirst: vi.fn().mockResolvedValue({ id: "link" }) },
+      enrollment: { findFirst: vi.fn().mockResolvedValue({ id: "enrollment" }) },
+      activity: { findFirst: vi.fn().mockResolvedValue({ id: "activity", title: "后测", type: "POSTTEST", version: 1, config: { questions: [] } }) },
+      activitySubmission: { count: vi.fn().mockResolvedValue(0), findMany: vi.fn().mockResolvedValue([]) },
+      activityProgress: { findUnique: vi.fn().mockResolvedValue({ progressData: { posttestDraft: { answers: { q1: "4" }, version: 1 } }, completedAt: null }) },
+    } as never;
+    const result = await getStudentActivitySubmissions(claims, "offering", "enrollment", "activity", 1, database);
+    expect(result.submissions).toEqual([]);
+    expect(result.pagination.total).toBe(0);
+  });
 });

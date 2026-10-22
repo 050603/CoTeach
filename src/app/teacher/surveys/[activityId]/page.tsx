@@ -1,6 +1,8 @@
 "use client";
 /* eslint-disable react-hooks/set-state-in-effect */
 
+import Link from "next/link";
+import { teacherActivityEditHref } from "@/lib/platform/activity";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { BarChart3, ChevronLeft, ChevronRight, Clock3, ClipboardList, Maximize2, Minimize2, Pause, Play, Quote, RefreshCw, UserRound, UsersRound } from "lucide-react";
@@ -168,6 +170,7 @@ export default function SurveyDashboardPage() {
             <p>{result ? `${result.activity.offering.name} · ${result.activity.chapter.title}` : "正在连接课堂数据…"}</p>
           </div>
           <div className="survey-board-actions">
+            {result && !presentation ? <Link className="survey-screen-button" href={teacherActivityEditHref(result.activity.offering.id, activityId)}>编辑内容</Link> : null}
             {presentation && questions.length > 1 ? (
               <button className="survey-screen-button" onClick={() => setAutoPlay((value) => !value)} type="button">
                 {autoPlay ? <Pause size={16} /> : <Play size={16} />}

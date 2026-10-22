@@ -39,6 +39,11 @@ function getHighlighter() {
   return highlighterPromise;
 }
 
+/** Use the same prepared highlighter when capturing a playback page. */
+export async function prepareCodeHighlighting(): Promise<void> {
+  await getHighlighter();
+}
+
 // ==================== Helpers ====================
 
 /**

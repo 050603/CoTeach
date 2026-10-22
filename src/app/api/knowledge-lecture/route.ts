@@ -30,12 +30,14 @@ import { readClassroom } from "@openmaic/lib/server/classroom-storage";
 import { gradeChoiceQuestions } from "@openmaic/lib/quiz/grading";
 import { gradeKnowledgeLectureQuestion } from "@/lib/courses/knowledge-lecture-grading";
 import type { QuizQuestion, Scene } from "@openmaic/lib/types/stage";
+import { selectStudentLearningScenes } from "@openmaic/lib/pbl/scene-routing";
+import { adaptiveReviewResources } from "@/lib/courses/adaptive-review-resources";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type KnowledgeLectureRequest = {
-  action?: "record-attempt" | "retry-grading" | "tutor-message" | "tutor-explain";
+  action?: "record-attempt" | "retry-grading" | "tutor-message" | "tutor-explain" | "review-explanation";
   courseId?: string;
   studentId?: string;
   sectionId?: string;
@@ -95,18 +97,94 @@ function emptyProgress(studentId: string, classroomId: string): StudentAiProgres
   };
 }
 
-async function authorized(request: Request, courseId: string, studentId: string, submitting: boolean): Promise<{ claims: AuthClaims | null } | { response: Response }> {
+async function authorized(request: Request, courseId: string, studentId: string, submitting: boolean, studentOnly = false): Promise<{ claims: AuthClaims | null } | { response: Response }> {
   if (!isAuthConfigured()) return { claims: null };
-  const auth = await authenticateRequest(request, submitting ? "student" : undefined);
+  const auth = await authenticateRequest(request, submitting || studentOnly ? "student" : undefined);
   if ("response" in auth) return auth;
   const { claims } = auth;
   const forbidden = () => ({ response: Response.json({ error: "FORBIDDEN" }, { status: 403 }) });
-  if (claims.role === "teacher") return !submitting && await canAccessLegacyCourse(claims, courseId, "read") ? { claims } : forbidden();
+  if (claims.role === "teacher") return !submitting && !studentOnly && await canAccessLegacyCourse(claims, courseId, "read") ? { claims } : forbidden();
   if (claims.sub !== studentId) return forbidden();
   const studentScope = isDatabaseConfigured() ? await resolveStudentStateScope(prisma, courseId, studentId) : null;
   const allowed = studentScope ? studentScope.accessible
     : await canAccessLegacyCourse(claims, courseId, submitting && !isDatabaseConfigured() ? "write" : "read");
   return allowed ? { claims } : forbidden();
+}
+
+function referenceExplanation(
+  question: Pick<KnowledgeLectureQuestionReview, "prompt" | "options" | "matchingOptions" | "referenceAnswer" | "authoredAnalysis" | "authoredQuestionFingerprint">,
+  analysis: string | undefined,
+  fallback = "这道题的参考讲解尚未准备好，可以向助教提出具体问题。",
+): KnowledgeLectureExplanation {
+  const parts = [analysis, question.referenceAnswer && question.referenceAnswer !== analysis ? question.referenceAnswer : undefined].filter(Boolean);
+  const fingerprint = question.authoredQuestionFingerprint || createHash("sha256").update(JSON.stringify([
+    question.prompt, question.options, question.matchingOptions, question.referenceAnswer, question.authoredAnalysis,
+  ])).digest("hex");
+  return { id: `reference-${fingerprint}`, questionFingerprint: fingerprint,
+    text: parts.join("\n\n") || fallback, boardNotes: [], source: "reference" };
+}
+
+/** Review only reads authored resources and immutable answers; it never starts an AI task. */
+async function reviewExplanation(body: KnowledgeLectureRequest, course: {
+  aiLearningClassroomId?: string; content: Partial<CourseContent>; aiLearningProgress?: Record<string, StudentAiProgress>;
+}, studentId: string): Promise<Response> {
+  const classroomId = course.aiLearningClassroomId || course.content._openmaicClassroomId;
+  if (!classroomId) return Response.json({ error: "QUIZ_SCENE_NOT_FOUND" }, { status: 404 });
+  const storedProgress = course.aiLearningProgress?.[studentId];
+  const progress = storedProgress?.classroomId === classroomId ? storedProgress : undefined;
+  const attemptId = text(body.attemptId, 200);
+  const runtimeSceneId = text(body.runtimeSceneId, 160);
+  const questionId = text(body.questionId, 160);
+  const attempt = attemptId ? progress?.knowledgeLectureAttempts?.find(item => item.id === attemptId)
+    : progress?.knowledgeLectureAttempts?.find(item => item.runtimeSceneId === runtimeSceneId);
+  const savedQuestion = attempt?.questions.find(item => item.questionId === questionId);
+  if (!questionId || (attemptId && !savedQuestion) || (!attemptId && !runtimeSceneId)) {
+    return Response.json({ error: "QUESTION_CONTEXT_NOT_FOUND" }, { status: 404 });
+  }
+  const requestedSceneId = attempt?.runtimeSceneId || runtimeSceneId;
+  const adaptiveSource = requestedSceneId.startsWith("adaptive:")
+    ? adaptiveReviewResources(progress?.adaptiveLearning)
+      .sort((a, b) => b.insertionId.length - a.insertionId.length)
+      .find(resource => requestedSceneId.startsWith(`adaptive:${resource.insertionId}:`))
+    : undefined;
+  if (requestedSceneId.startsWith("adaptive:") && !adaptiveSource) {
+    return Response.json({ error: "QUESTION_CONTEXT_NOT_FOUND" }, { status: 404 });
+  }
+  const sourceClassroomId = adaptiveSource?.classroomId || classroomId;
+  const sourceSceneId = adaptiveSource
+    ? requestedSceneId.slice(`adaptive:${adaptiveSource.insertionId}:`.length)
+    : requestedSceneId;
+  const classroom = await readClassroom(sourceClassroomId);
+  const scene = classroom && selectStudentLearningScenes(classroom.scenes).find(item => item.id === sourceSceneId);
+  const sourceQuestion = scene?.content.type === "quiz" ? scene.content.questions.find(item => item.id === questionId) : undefined;
+  if (!savedQuestion && !sourceQuestion) return Response.json({ error: "QUESTION_CONTEXT_NOT_FOUND" }, { status: 404 });
+  const section = course.content.knowledgeLectureSections?.find(item => item.quizOutlineId === (scene?.outlineId || scene?.id));
+  const sectionUnits = course.content.teachingBlueprint?.sections.find(item => item.id === section?.id)?.units.map(item => item.id) ?? [];
+  const adoptedPoints = sourceQuestion?.knowledgePointIds?.filter(id => section?.knowledgePointIds.includes(id)) ?? [];
+  const adoptedUnits = sourceQuestion?.teachingUnitIds?.filter(id => sectionUnits.includes(id)) ?? [];
+  const evidence = knowledgeTutorEvidence(course.content,
+    savedQuestion?.knowledgePointIds ?? (adoptedPoints.length ? adoptedPoints : section?.knowledgePointIds ?? []),
+    savedQuestion?.teachingUnitIds ?? (adoptedUnits.length ? adoptedUnits : sectionUnits));
+  const sourceFingerprint = sourceQuestion ? authoredQuestionFingerprint(sourceQuestion, evidence) : undefined;
+  const sourceMatches = Boolean(sourceFingerprint && sourceFingerprint === savedQuestion?.authoredQuestionFingerprint);
+  const fingerprint = savedQuestion?.authoredQuestionFingerprint || (!savedQuestion ? sourceFingerprint : undefined);
+  const ordinary = savedQuestion ? isOrdinaryQuestion({ type: savedQuestion.questionType ?? "single", format: savedQuestion.questionFormat })
+    || Boolean(sourceMatches && sourceQuestion && isOrdinaryQuestion(sourceQuestion)) || (!savedQuestion.questionFormat && !sourceMatches)
+    : isOrdinaryQuestion(sourceQuestion!);
+  if (ordinary && fingerprint) {
+    const explanation = await readPreparedExplanation({ classroomId: sourceClassroomId, sceneId: sourceSceneId, questionFingerprint: fingerprint });
+    if (explanation) return Response.json({ explanation, resultSource: "shared" });
+  }
+  const thread = attempt && progress?.knowledgeLectureTutorThreads?.find(item => item.attemptId === attempt.id && item.questionId === questionId);
+  if (thread?.messages.some(item => item.role === "assistant")) return Response.json({ thread, resultSource: "personalized" });
+  const authoredAnswer = sourceQuestion?.answer?.map(value => {
+    const option = sourceQuestion.options?.find(item => item.value === value);
+    return option ? `${value}（${option.label}）` : value;
+  }).join("、");
+  const question = savedQuestion ?? { prompt: sourceQuestion!.question, referenceAnswer: sourceQuestion!.referenceAnswer || (authoredAnswer ? `参考答案：${authoredAnswer}` : undefined),
+    authoredAnalysis: sourceQuestion!.analysis, authoredQuestionFingerprint: fingerprint };
+  const analysis = savedQuestion ? savedQuestion.authoredAnalysis || (sourceMatches ? sourceQuestion?.analysis : undefined) : sourceQuestion!.analysis;
+  return Response.json({ explanation: referenceExplanation(question, analysis, "这道题尚未提供解析或参考答案。"), resultSource: "reference" });
 }
 
 function submittedAnswers(
@@ -265,14 +343,26 @@ export async function POST(request: NextRequest) {
   const body = await request.json().catch(() => null) as KnowledgeLectureRequest | null;
   const courseId = text(body?.courseId, 160);
   const studentId = text(body?.studentId, 160);
-  if (!body?.action || !["record-attempt", "retry-grading", "tutor-message", "tutor-explain"].includes(body.action) || !courseId || !studentId) {
+  if (!body?.action || !["record-attempt", "retry-grading", "tutor-message", "tutor-explain", "review-explanation"].includes(body.action) || !courseId || !studentId) {
     return Response.json({ error: "INVALID_REQUEST" }, { status: 400 });
   }
-  const authorization = await authorized(request, courseId, studentId, body.action === "record-attempt");
+  const authorization = await authorized(request, courseId, studentId, body.action === "record-attempt", body.action === "review-explanation");
   if ("response" in authorization) return authorization.response;
   const course = isDatabaseConfigured() ? await loadKnowledgeLectureContext(courseId, studentId) : await getCourse(courseId, { studentId });
   if (!course || !course.students.some((student) => student.id === studentId)) {
     return Response.json({ error: "STUDENT_NOT_FOUND" }, { status: 404 });
+  }
+
+  if (body.action === "review-explanation" || (body.action === "tutor-explain" && course.status === "finished")) {
+    if (course.status !== "finished") return Response.json({ error: "CLASSROOM_NOT_FINISHED" }, { status: 409 });
+    try { return await reviewExplanation(body, course, studentId); }
+    catch (error) { return legacyAiError(error); }
+  }
+
+  // Reject newly requested grading after closure, including answer replays.
+  // Jobs already running may still finish their accepted original answers.
+  if (course.status === "finished" && (body.action === "record-attempt" || body.action === "retry-grading")) {
+    return Response.json({ error: "CLASSROOM_READ_ONLY", message: "课堂已结束，仅可查看已保存的作答与批阅记录" }, { status: 409 });
   }
 
   if (body.action === "retry-grading") {
@@ -413,15 +503,7 @@ export async function POST(request: NextRequest) {
   }
   if (initialExplanation && ordinary) {
     const reference = question.authoredAnalysis || (sourceMatches ? sourceQuestion?.analysis : undefined);
-    const parts = [reference, question.referenceAnswer && question.referenceAnswer !== reference ? question.referenceAnswer : undefined].filter(Boolean);
-    const fingerprint = question.authoredQuestionFingerprint || createHash("sha256").update(JSON.stringify([
-      question.prompt, question.options, question.matchingOptions, question.referenceAnswer, question.authoredAnalysis,
-    ])).digest("hex");
-    const explanation: KnowledgeLectureExplanation = sharedExplanation ?? {
-      id: `reference-${fingerprint}`, questionFingerprint: fingerprint,
-      text: parts.join("\n\n") || "这道题的参考讲解尚未准备好，可以向助教提出具体问题。",
-      boardNotes: [], source: "reference",
-    };
+    const explanation = sharedExplanation ?? referenceExplanation(question, reference);
     return Response.json({ explanation, resultSource: sharedExplanation ? "shared" : "reference" });
   }
   if (initialExplanation && existingThread?.messages.some(item => item.role === "assistant")) {

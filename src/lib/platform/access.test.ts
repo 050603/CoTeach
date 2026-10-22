@@ -81,7 +81,34 @@ describe('published classroom resource boundaries', () => {
     ] } }));
     mocks.versions.mockResolvedValue([]);
     expect((await authorizeLegacyClassroomRead(request, 'foreign-or-unpublished-content'))?.status).toBe(403);
-    expect(mocks.raw).toHaveBeenCalledTimes(1);
+    expect(mocks.raw).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { resourceType: 'branchRuns', status: 'ready' },
+    { resourceType: 'branchRuns', status: 'completed' },
+    { resourceType: 'microLessons', status: 'ready' },
+    { resourceType: 'microLessons', status: 'completed' },
+  ])('allows the current student to read a persisted $status $resourceType resource after checking its classroom history', async ({ resourceType, status }) => {
+    mocks.versions.mockResolvedValue([]);
+    mocks.raw.mockResolvedValueOnce([{ courseId: 'finished-run', classroomId: 'main-room', mainClassroomId: 'main-room',
+      adaptiveLearning: { branchRuns: [], microLessons: [], [resourceType]: [{ id: 'resource:one', classroomId: 'content', status }] } }])
+      .mockResolvedValueOnce([{ accessible: true }]);
+    expect(await authorizeLegacyClassroomRead(request, 'content')).toBeNull();
+    expect(mocks.raw).toHaveBeenCalledTimes(2);
+    expect(mocks.raw.mock.calls[0].slice(1)).toEqual(['student', '[{"classroomId":"content"}]', '[{"classroomId":"content"}]']);
+    expect(mocks.raw.mock.calls[1].slice(1)).toEqual(['student', false, 7, true, 'finished-run', 'finished-run', 'finished-run']);
+  });
+
+  it.each(['generating', 'failed', 'skipped', 'different-classroom', 'different-version', 'revoked-enrollment', 'other-student-or-unknown'])('denies resources outside the current authorized saved path: %s', async condition => {
+    mocks.versions.mockResolvedValue([]);
+    mocks.raw.mockResolvedValueOnce(condition === 'other-student-or-unknown' ? [] : [{ courseId: 'finished-run',
+      classroomId: condition === 'different-version' ? 'old-main' : 'main-room', mainClassroomId: 'main-room',
+      adaptiveLearning: { branchRuns: [{ id: 'run', classroomId: condition === 'different-classroom' ? 'private-content' : 'content',
+        status: ['generating', 'failed', 'skipped'].includes(condition) ? condition : 'completed' }], microLessons: [] } }])
+      .mockResolvedValueOnce([{ accessible: false }]);
+    expect((await authorizeLegacyClassroomRead(request, 'content'))?.status).toBe(403);
+    expect(mocks.raw).toHaveBeenCalledTimes(condition === 'revoked-enrollment' ? 2 : 1);
   });
 
   it('does not grant a teacher-only generation preview through student membership', async () => {

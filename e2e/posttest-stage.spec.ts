@@ -33,7 +33,15 @@ function course(): Course {
   } as Course;
 }
 
-async function mockClassroom(page: Page, role: "student" | "teacher", assessmentPhase?: "pretest" | "posttest", assessmentQuestions: ExperimentQuestion[] = questions) {
+type FixtureRequest = { method: string; path: string };
+type ClassroomFixtureOptions = {
+  finished?: boolean;
+  closeOnDraftSave?: boolean;
+  submittedAnswers?: Record<string, string | string[]>;
+  requests?: FixtureRequest[];
+};
+
+async function mockClassroom(page: Page, role: "student" | "teacher", assessmentPhase?: "pretest" | "posttest", assessmentQuestions: ExperimentQuestion[] = questions, options: ClassroomFixtureOptions = {}) {
   const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || "http://localhost:3000";
   const secret = process.env.OPENPBL_E2E_JWT_SECRET_FILE
     ? readFileSync(process.env.OPENPBL_E2E_JWT_SECRET_FILE, "utf8").trim()
@@ -48,9 +56,12 @@ async function mockClassroom(page: Page, role: "student" | "teacher", assessment
   await page.context().addCookies([{ name: role === "student" ? "openpbl_student" : "openpbl_teacher", value: token, domain: new URL(baseURL).hostname, path: "/", httpOnly: true, sameSite: "Lax" }]);
 
   const state = course();
+  if (options.finished) state.status = "finished";
   if (role === "student" && !assessmentPhase) state.platformContext = undefined;
+  let assessmentAvailable = !options.finished;
   let draft = { answers: {} as Record<string, string | string[]>, currentPage: 0, version: 0, updatedAt: fixedTime };
-  let submission: { id: string; answers: typeof draft.answers; submittedAt: string } | null = null;
+  let submission: { id: string; answers: typeof draft.answers; submittedAt: string } | null = options.submittedAnswers
+    ? { id: "submitted", answers: options.submittedAnswers, submittedAt: fixedTime } : null;
   await page.routeWebSocket(/.*/, (socket) => {
     if (new URL(socket.url()).pathname.startsWith("/_next/")) { socket.connectToServer(); return; }
     socket.onMessage((message) => {
@@ -61,6 +72,7 @@ async function mockClassroom(page: Page, role: "student" | "teacher", assessment
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     const method = route.request().method();
+    options.requests?.push({ method, path });
     const json = (value: unknown, status = 200) => route.fulfill({ status, contentType: "application/json", body: JSON.stringify(value) });
     if (path === "/api/auth/me") return json({ user: { id: role === "student" ? studentId : "e2e-posttest-teacher", role, name: role === "student" ? "测试学生" : "测试教师", displayName: role === "student" ? "测试学生" : "测试教师" } });
     if (path === "/api/courses") return json({ courses: [state], user: { role, name: "测试用户" }, studentId, studentName: "测试学生", ...(role === "student" ? { joinedCourseId: courseId } : {}), hydrated: true, updatedAt: fixedTime });
@@ -73,14 +85,17 @@ async function mockClassroom(page: Page, role: "student" | "teacher", assessment
       id: "activity", type: "Classroom", title: "校园节能项目", description: null, isOpen: true,
       offering: { id: "offering", name: "科学课", status: "open" }, chapter: { title: "校园观察" },
       progress: { status: "in_progress" },
-      instance: { id: courseId, status: "teaching", startedAt: fixedTime, endedAt: null, canWrite: true, posttestAvailable: true,
+      instance: { id: courseId, status: state.status, startedAt: fixedTime, endedAt: state.status === "finished" ? fixedTime : null, canWrite: state.status === "teaching", posttestAvailable: true,
         pretestSubmitted: assessmentPhase === "pretest" ? Boolean(submission) : true,
         posttestSubmitted: assessmentPhase === "posttest" ? Boolean(submission) : false,
         experiment: { enabled: true, pretest: assessmentQuestions, posttest: assessmentQuestions } },
     } });
     if (path === `/api/platform/classroom-instances/${courseId}/experiment/results`) return json({ enabled: true, status: "teaching", enrollmentCount: 1, pretestCount: 1, posttestCount: 0, posttestDraftCount: 1, posttestOpenedAt: fixedTime, studentRows: [{ student: { id: studentId, displayName: "测试学生" }, status: "in-progress" }], variantCounts: { aPreBPost: 0, bPreAPost: 0 }, submissions: [] });
     if (path === `/api/platform/classroom-instances/${courseId}/experiment`) {
-      if (method === "GET") return json({ enabled: true, available: true, studentKey: studentId, questions: assessmentQuestions, introduction: assessmentPhase === "pretest" ? createCoTeachAssessmentTemplate().pretestIntroduction : createCoTeachAssessmentTemplate().posttestIntroduction, draft: draft.version ? draft : null, submission });
+      if (method === "GET") return json({ enabled: true, available: assessmentAvailable, studentKey: studentId, questions: assessmentQuestions, introduction: assessmentPhase === "pretest" ? createCoTeachAssessmentTemplate().pretestIntroduction : createCoTeachAssessmentTemplate().posttestIntroduction, draft: draft.version ? draft : null, submission,
+        blockedReason: assessmentAvailable ? null : "本场课堂已结束，后测作答已关闭。" });
+      if (method === "PUT" && options.closeOnDraftSave) { assessmentAvailable = false; state.status = "finished"; }
+      if (!assessmentAvailable && ["PUT", "POST"].includes(method)) return json({ code: "ASSESSMENT_UNAVAILABLE", message: "本场课堂已结束，后测作答已关闭。" }, 409);
       if (method === "PUT") {
         const input = route.request().postDataJSON() as { answers: typeof draft.answers; currentPage: number; version: number };
         if (input.version !== draft.version) return json({ message: "版本冲突" }, 409);
@@ -115,6 +130,116 @@ async function answerFixtureQuestions(page: Page) {
     await next.click();
   }
 }
+
+test.describe("finished classroom posttest", () => {
+  test.use({ viewport: { width: 1366, height: 768 }, reducedMotion: "reduce" });
+  const draftKey = `experiment-draft:v1:${studentId}:${courseId}:posttest`;
+  const endpoint = `/api/platform/classroom-instances/${courseId}/experiment`;
+  const assessmentPath = `/student/activities/activity/assessments/${courseId}/posttest`;
+  const writes = (requests: FixtureRequest[]) => requests.filter(request => !["GET", "HEAD", "OPTIONS"].includes(request.method));
+  const cachedDraft = (page: Page) => page.evaluate(key => localStorage.getItem(key), draftKey);
+
+  async function seedPendingDraft(page: Page) {
+    const raw = JSON.stringify({ answers: { q1: "乙：凭印象判断" }, currentPage: 0, version: 0, updatedAt: fixedTime, pending: true });
+    await page.addInitScript(({ key, value }) => {
+      // Seed once: navigation and reload must expose any cache cleanup instead
+      // of silently recreating the draft under test.
+      if (sessionStorage.getItem("e2e-posttest-draft-seeded")) return;
+      localStorage.setItem(key, value);
+      sessionStorage.setItem("e2e-posttest-draft-seeded", "true");
+    }, { key: draftKey, value: raw });
+    return raw;
+  }
+
+  async function expectClosed(page: Page) {
+    await expect(page.getByRole("heading", { name: "暂时无法作答后测", exact: true })).toBeVisible();
+    await expect(page.getByText("本场课堂已结束，后测作答已关闭。", { exact: true })).toBeVisible();
+    await expect(page.getByRole("radio")).toHaveCount(0);
+    await expect(page.getByRole("checkbox")).toHaveCount(0);
+    await expect(page.getByRole("textbox")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /开始后测|提交检查|检查并提交|确认提交后测|重试同步|保留本机作答/ })).toHaveCount(0);
+  }
+
+  async function triggerDraftRetryEvents(page: Page) {
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event("online"));
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+    // The normal autosave debounce is 700 ms; wait past it to catch a queued
+    // save or an online/visibility retry after the assessment has closed.
+    await page.waitForTimeout(900);
+  }
+
+  test("hides ended posttest entry and preserves an unsynced local draft", async ({ page }) => {
+    const requests: FixtureRequest[] = [];
+    const originalDraft = await seedPendingDraft(page);
+    const baseURL = await mockClassroom(page, "student", "posttest", questions.slice(0, 1), { finished: true, requests });
+    await page.goto(`${baseURL}/student/activities/activity`);
+    await expect(page.getByRole("heading", { name: "回顾本次课堂", exact: true })).toBeVisible();
+    // The fixture deliberately retains the old posttestAvailable=true flag.
+    await expect(page.getByRole("link", { name: "开始后测", exact: true })).toHaveCount(0);
+    await expect(page.getByText("已关闭", { exact: true })).toBeVisible();
+    expect(await cachedDraft(page)).toBe(originalDraft);
+
+    await page.goto(`${baseURL}${assessmentPath}`);
+    await expectClosed(page);
+    await triggerDraftRetryEvents(page);
+    expect(await cachedDraft(page)).toBe(originalDraft);
+    await page.reload();
+    await expectClosed(page);
+    expect(await cachedDraft(page)).toBe(originalDraft);
+    expect(writes(requests)).toEqual([]);
+  });
+
+  test("closes an already open answer page after an unavailable draft response without retrying writes", async ({ page }) => {
+    const requests: FixtureRequest[] = [];
+    const baseURL = await mockClassroom(page, "student", "posttest", questions.slice(0, 1), { closeOnDraftSave: true, requests });
+    await page.goto(`${baseURL}${assessmentPath}`);
+    const choice = page.getByRole("radio", { name: "甲：记录数据", exact: true });
+    await expect(choice).toBeEnabled();
+    const rejected = page.waitForResponse(response => new URL(response.url()).pathname === endpoint && response.request().method() === "PUT");
+    const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === endpoint && response.request().method() === "GET");
+    await choice.locator("..").click();
+    const pendingDraft = await cachedDraft(page);
+    expect(JSON.parse(pendingDraft!)).toMatchObject({ answers: { q1: "甲：记录数据" }, pending: true });
+    const response = await rejected;
+    expect(response.status()).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "ASSESSMENT_UNAVAILABLE" });
+    expect(await (await refreshed).json()).toMatchObject({ available: false, submission: null });
+    await expectClosed(page);
+    await triggerDraftRetryEvents(page);
+    expect(await cachedDraft(page)).toBe(pendingDraft);
+    expect(writes(requests)).toEqual([{ method: "PUT", path: endpoint }]);
+    await page.reload();
+    await expectClosed(page);
+    expect(await cachedDraft(page)).toBe(pendingDraft);
+    expect(writes(requests)).toEqual([{ method: "PUT", path: endpoint }]);
+  });
+
+  test("keeps submitted posttest answers read only after the classroom ends", async ({ page }) => {
+    const requests: FixtureRequest[] = [];
+    const originalDraft = await seedPendingDraft(page);
+    const baseURL = await mockClassroom(page, "student", "posttest", questions.slice(0, 1), {
+      finished: true, submittedAnswers: { q1: "甲：记录数据" }, requests,
+    });
+    await page.goto(`${baseURL}${assessmentPath}`);
+    const saved = page.getByRole("radio", { name: "甲：记录数据", exact: true });
+    const unsynced = page.getByRole("radio", { name: "乙：凭印象判断", exact: true });
+    await expect(saved).toBeChecked();
+    await expect(saved).toBeDisabled();
+    await expect(unsynced).not.toBeChecked();
+    await expect(unsynced).toBeDisabled();
+    await expect(page.getByText("答案已锁定", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: /提交检查|检查并提交|确认提交后测|重试同步|重新答题/ })).toHaveCount(0);
+    await triggerDraftRetryEvents(page);
+    expect(await cachedDraft(page)).toBe(originalDraft);
+    await page.reload();
+    await expect(saved).toBeChecked();
+    await expect(saved).toBeDisabled();
+    expect(await cachedDraft(page)).toBe(originalDraft);
+    expect(writes(requests)).toEqual([]);
+  });
+});
 
 for (const viewport of [
   { width: 1366, height: 768 }, { width: 1280, height: 560 },

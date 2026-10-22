@@ -323,7 +323,7 @@ export async function getStudentActivitySubmissions(
     db.activitySubmission.findMany({ where, orderBy: [{ submittedAt: "desc" }, { id: "desc" }], skip: (page - 1) * 20, take: 20, select: { id: true, activityVersion: true, activitySnapshot: true, payload: true, submittedAt: true } }),
     page === 1 ? db.activityProgress.findUnique({ where: { enrollmentId_activityId: { enrollmentId, activityId } }, select: { progressData: true, completedAt: true } }) : Promise.resolve(null),
   ]);
-  const legacy = total === 0 && progress?.progressData ? [{
+  const legacy = activity.type.toUpperCase() !== "POSTTEST" && total === 0 && progress?.progressData ? [{
     id: `legacy:${enrollmentId}:${activityId}`, activityVersion: activity.version,
     activitySnapshot: { type: activity.type, title: activity.title, config: activity.config, version: activity.version },
     payload: progress.progressData as Prisma.JsonValue, submittedAt: progress.completedAt ?? new Date(0), snapshotSource: "legacy" as const,

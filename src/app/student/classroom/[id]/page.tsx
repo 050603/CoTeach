@@ -145,24 +145,24 @@ function StudentClassroomContent() {
       role="student"
       userName={displayName}
       variant="bare"
-      wide={currentStage?.key === "ai-learning"}
+      wide={course.status === "finished" || currentStage?.key === "ai-learning"}
       viewportLocked={isTeaching && activeStageKey === "ai-learning"}
       hideCourseSwitcher
       currentCourse={{ id: course.id, name: course.name, status: course.status }}
-      currentStage={currentStage ? { index: course.currentStageIndex, total, label: currentStage.label } : undefined}
-      currentTask={currentStage?.description}
+      currentStage={isTeaching && currentStage ? { index: course.currentStageIndex, total, label: currentStage.label } : undefined}
+      currentTask={course.status === "finished" ? "课堂回看" : currentStage?.description}
       leadRole={currentStage?.key === "ai-learning" ? "AI" : currentStage?.key === "showcase" ? "教师" : "学生"}
       headerSlot={
         isTeaching && currentStage ? (
           <StudentClassroomHeaderStatus course={course} />
         ) : (
           <Pill tone={isTeaching ? "green" : "orange"} className="hidden md:inline-flex">
-            {isTeaching ? "课堂同步中" : "等待教师开始"}
+            {course.status === "finished" ? "只读回看" : isTeaching ? "课堂同步中" : "等待教师开始"}
           </Pill>
         )
       }
     >
-      <PublicDiscussionStudentOverlay courseId={course.id} />
+      {isTeaching ? <PublicDiscussionStudentOverlay courseId={course.id} /> : null}
       <span
         aria-hidden
         className="hidden"
@@ -217,7 +217,7 @@ function StudentClassroomContent() {
           /> : null}
         </>
       ) : null}
-      {uploadedProjectionResource ? (
+      {isTeaching && uploadedProjectionResource ? (
         <StudentResourceProjection
           course={course}
           projection={uploadedProjection!}

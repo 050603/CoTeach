@@ -98,6 +98,32 @@ describe("KnowledgeLectureBoard question context", () => {
   });
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+  it("reviews saved explanations without posting view events or offering new messages", async () => {
+    const fetch = mockFetch();
+    renderBoard({ readOnly: true });
+    expect(await screen.findByLabelText("统一题目讲解")).toHaveTextContent(explanation.text);
+    expect(screen.getByRole("complementary", { name: "历史讲题记录" })).toBeVisible();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "发送追问" })).toBeNull();
+    expect(fetch).toHaveBeenCalledWith("/api/knowledge-lecture", expect.objectContaining({ body: expect.stringContaining('"action":"review-explanation"') }));
+    fireEvent(window, new Event("online"));
+    fireEvent(window, new Event("focus"));
+    await act(async () => undefined);
+    expect(telemetry.createLearningEvent).not.toHaveBeenCalled();
+    expect(telemetry.postLearningEvents).not.toHaveBeenCalled();
+    expect(localStorage.length).toBe(0);
+  });
+
+  it("loads an unanswered question by source scene without inventing a saved attempt", async () => {
+    const fetch = mockFetch();
+    renderBoard({ readOnly: true, attempt: { ...attempt, id: "review-scene", submittedAt: "", questions: [{ ...attempt.questions[0], answer: "" }] } });
+    await screen.findByLabelText("统一题目讲解");
+    const body = requestBody(fetch.mock.calls.find(([url]) => url === "/api/knowledge-lecture")?.[1]);
+    expect(body).toMatchObject({ action: "review-explanation", runtimeSceneId: "scene-1", questionId: "q1" });
+    expect(body).not.toHaveProperty("attemptId");
+    expect(telemetry.postLearningEvents).not.toHaveBeenCalled();
+  });
+
   it("keeps explanation visible and replays the original durable viewed event after a lost ACK", async () => {
     mockFetch();
     telemetry.postLearningEvents.mockRejectedValueOnce(new Error("ACK lost after commit"));

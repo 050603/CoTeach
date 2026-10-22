@@ -83,6 +83,9 @@ export function AdaptiveAiLearningRuntime({
   backHref: string;
   variant?: "embedded" | "fullscreen";
 }) {
+  const readOnly = course.status === "finished";
+  const savedProgress = course.aiLearningProgress?.[studentId];
+  const lectureProgress = savedProgress?.classroomId === classroomId ? savedProgress : undefined;
   const candidatePlan = course.content.adaptiveLearningPlan;
   // Legacy or manually changed plans may contain plausible-looking questions that
   // actually test new lesson content. Only independently reviewed prerequisite
@@ -90,7 +93,7 @@ export function AdaptiveAiLearningRuntime({
   const plan = candidatePlan?.prerequisiteSemanticReview?.status === "passed"
     ? candidatePlan
     : undefined;
-  const initialState = course.aiLearningProgress?.[studentId]?.adaptiveLearning ?? {
+  const initialState = lectureProgress?.adaptiveLearning ?? {
     evidence: [],
     branchRuns: [],
     microLessons: [],
@@ -98,7 +101,7 @@ export function AdaptiveAiLearningRuntime({
   const [adaptiveState, setAdaptiveState] = useState<StudentAdaptiveLearningState>(initialState);
   const [insertedResources, setInsertedResources] = useState<QueuedResource[]>([]);
   const [preCoursePreparing, setPreCoursePreparing] = useState(
-    hasUnqueuedPrerequisiteGap(plan, initialState),
+    !readOnly && hasUnqueuedPrerequisiteGap(plan, initialState),
   );
   const [preCoursePreparationError, setPreCoursePreparationError] = useState<string>();
   const [reviewAttempt, setReviewAttempt] = useState<{
@@ -113,8 +116,7 @@ export function AdaptiveAiLearningRuntime({
     () => new Set(deriveMasteryAssessmentSceneIds(course.content._openmaicSceneOutlines ?? [])),
     [course.content._openmaicSceneOutlines],
   );
-  const remoteAdaptiveState = course.aiLearningProgress?.[studentId]?.adaptiveLearning;
-  const lectureProgress = course.aiLearningProgress?.[studentId];
+  const remoteAdaptiveState = lectureProgress?.adaptiveLearning;
   const lectureSections = course.content.knowledgeLectureSections ?? [];
   const lockedLectureAttempts = useMemo(() => {
     const attempts = new Map<string, KnowledgeLectureAttempt>();
@@ -159,7 +161,7 @@ export function AdaptiveAiLearningRuntime({
         });
       }
       for (const run of adaptiveState.branchRuns) {
-        if (run.status !== "ready" || !run.classroomId || insertions.has(run.id)) {
+        if ((run.status !== "ready" && !(readOnly && run.status === "completed")) || !run.classroomId || insertions.has(run.id)) {
           continue;
         }
         const branch = plan?.branches.find((item) => item.id === run.branchOutlineId);
@@ -172,7 +174,7 @@ export function AdaptiveAiLearningRuntime({
         });
       }
       for (const lesson of adaptiveState.microLessons) {
-        if (lesson.status !== "ready" || !lesson.classroomId) continue;
+        if ((lesson.status !== "ready" && !(readOnly && lesson.status === "completed")) || !lesson.classroomId) continue;
         const id = `micro-lesson:${lesson.id}`;
         insertions.set(id, {
           id,
@@ -182,7 +184,7 @@ export function AdaptiveAiLearningRuntime({
       }
       return [...insertions.values()];
     },
-    [adaptiveState.branchRuns, adaptiveState.microLessons, insertedResources, plan],
+    [adaptiveState.branchRuns, adaptiveState.microLessons, insertedResources, plan, readOnly],
   );
 
   useEffect(() => {
@@ -214,6 +216,7 @@ export function AdaptiveAiLearningRuntime({
   }
 
   async function persistState(body: Record<string, unknown>) {
+    if (readOnly) return adaptiveState;
     const response = await fetch("/api/adaptive-learning/state", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
@@ -331,7 +334,7 @@ export function AdaptiveAiLearningRuntime({
   }
 
   useEffect(() => {
-    if (!preCoursePreparing || !hasUnqueuedPrerequisiteGap(plan, initialState)) return;
+    if (readOnly || !preCoursePreparing || !hasUnqueuedPrerequisiteGap(plan, initialState)) return;
     if (restoredPreparationStartedRef.current) return;
     restoredPreparationStartedRef.current = true;
     void preparePreCourseResources(initialState)
@@ -351,6 +354,7 @@ export function AdaptiveAiLearningRuntime({
     const existing = firstKnowledgeLectureAttempts(lectureProgress).find(
       (attempt) => attempt.quizOutlineId === quizOutlineId,
     );
+    if (readOnly) return Promise.resolve(existing);
     if (existing?.gradingSource === "server" && existing.gradingStatus === "graded") return Promise.resolve(existing);
     const pending = lectureAttemptRequestsRef.current.get(scene.id);
     if (pending) return pending;
@@ -411,6 +415,7 @@ export function AdaptiveAiLearningRuntime({
       return activeSceneRef.current?.id === sceneId ? activeSceneRef.current : undefined;
     }
     const reviewed = (event: Event) => {
+      if (readOnly) return;
       const sceneId = (event as CustomEvent<{ sceneId?: string }>).detail?.sceneId;
       if (!sceneId) return;
       const scene = sceneForEvent(sceneId);
@@ -422,6 +427,22 @@ export function AdaptiveAiLearningRuntime({
       const scene = sceneForEvent(detail.sceneId);
       if (!scene) return;
       void recordLectureAttempt(scene).then((attempt) => {
+        if (!attempt && readOnly && scene.content?.type === "quiz") {
+          // A review-only projection of the authored quiz, never a submission.
+          attempt = {
+            id: `review-${scene.id}`, sectionId: scene.lectureSectionId ?? "",
+            quizOutlineId: scene.outlineId || scene.id, runtimeSceneId: scene.id,
+            submittedAt: "", score: 0, maxScore: 0, knowledgePointIds: scene.knowledgePointIds ?? [],
+            questions: scene.content.questions.map((question) => ({
+              questionId: question.id, prompt: question.question, ...questionDisplaySnapshot(question),
+              answer: "", questionType: question.type, questionFormat: question.format,
+              points: question.points ?? 1, earned: 0, correct: null,
+              feedback: "当时未作答", authoredAnalysis: question.analysis,
+              referenceAnswer: question.referenceAnswer || question.answer?.join("、"),
+              knowledgePointIds: question.knowledgePointIds ?? scene.knowledgePointIds ?? [],
+            })),
+          };
+        }
         if (!attempt) return;
         const sourceQuestions = new Map(scene.content?.type === "quiz"
           ? scene.content.questions.map((question) => [question.id, question])
@@ -451,9 +472,10 @@ export function AdaptiveAiLearningRuntime({
     };
     // Course identity and persisted progress replace the runtime component.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [course.id, studentId, lectureProgress?.knowledgeLectureAttempts]);
+  }, [course.id, studentId, lectureProgress?.knowledgeLectureAttempts, readOnly]);
 
   async function handleMainSceneComplete(detail: { scene: Scene; quizScore?: number }) {
+    if (readOnly) return;
     if (detail.scene.content?.type === "quiz") {
       await recordLectureAttempt(detail.scene);
     }
@@ -539,6 +561,7 @@ export function AdaptiveAiLearningRuntime({
   }, []);
 
   async function handleResourceComplete(scene: Scene) {
+    if (readOnly) return;
     const adaptiveScene = scene as Scene & {
       openpblAdaptiveInsertionId?: string;
       openpblAdaptiveLastScene?: boolean;
@@ -591,7 +614,7 @@ export function AdaptiveAiLearningRuntime({
   }
 
   if (
-    plan?.enabled
+    !readOnly && plan?.enabled
     && plan.status === "teacher-confirmed"
     && adaptiveState.enabled !== false
     && plan.pretest.questions.length > 0
@@ -600,7 +623,7 @@ export function AdaptiveAiLearningRuntime({
     return <AdaptivePretest plan={plan} onSubmit={handlePretestSubmit} variant={variant} />;
   }
 
-  if (preCoursePreparing || preCoursePreparationError) {
+  if (!readOnly && (preCoursePreparing || preCoursePreparationError)) {
     return (
       <div className={variant === "fullscreen"
         ? "grid h-dvh place-items-center overflow-y-auto bg-stone-50 p-6"
@@ -644,6 +667,7 @@ export function AdaptiveAiLearningRuntime({
       <div className="min-h-0 flex-1">
         <KnowledgeLectureQuizLockProvider attemptsBySceneId={lockedLectureAttempts}>
         <StudentStageHost
+          readOnly={readOnly}
           adaptiveInsertions={adaptiveInsertions}
           backHref={backHref}
           classroomId={classroomId}
@@ -653,7 +677,7 @@ export function AdaptiveAiLearningRuntime({
           courseMindMap={course.content.courseMindMap}
           knowledgePoints={course.content.knowledgePoints ?? []}
           onActiveSceneChange={handleActiveSceneChange}
-          onSceneComplete={(detail) => {
+          onSceneComplete={readOnly ? undefined : (detail) => {
             if (
               (detail.scene as Scene & { openpblAdaptiveInsertionId?: string })
                 .openpblAdaptiveInsertionId
@@ -678,6 +702,7 @@ export function AdaptiveAiLearningRuntime({
           initialThreads={lectureProgress?.knowledgeLectureTutorThreads ?? []}
           knowledgePointNames={knowledgePointNames}
           onClose={() => setReviewAttempt(undefined)}
+          readOnly={readOnly}
           studentId={studentId}
         />
       ) : null}

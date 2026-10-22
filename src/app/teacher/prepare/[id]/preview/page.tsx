@@ -49,7 +49,8 @@ import {
   type CourseQualityReviewSummary,
   type TeacherReviewDecision,
 } from "@/components/teacher/course-quality-review";
-import { downloadCourseResources } from "@/lib/course-resources/download-course-resources";
+import { downloadCoursePptx, downloadCourseResources } from "@/lib/course-resources/download-course-resources";
+import type { PptxExportProgress } from "@openmaic/lib/export/image-pptx";
 import styles from "./page.module.css";
 
 const STEPS = [
@@ -157,6 +158,7 @@ export default function PreviewCoursePage() {
   const [reviewDecision, setReviewDecision] = useState<TeacherReviewDecision>({ canConfirm: false, signature: "", acceptedIssueIds: [], acknowledgeFailedCheck: false });
   const [publishedHere, setPublishedHere] = useState(false);
   const [downloadingResources, setDownloadingResources] = useState(false);
+  const [pptxProgress, setPptxProgress] = useState<PptxExportProgress | null>(null);
   const [continuingFullCourse, setContinuingFullCourse] = useState(false);
   const [publicationState, setPublicationState] = useState<PublicationState | null>(null);
   const [reviewSummary, setReviewSummary] = useState<CourseQualityReviewSummary | null>(null);
@@ -509,6 +511,22 @@ export default function PreviewCoursePage() {
     }
   }
 
+  async function downloadPptx() {
+    setPptxProgress({ completed: 0, total: 0 });
+    try {
+      await downloadCoursePptx(courseId, setPptxProgress);
+      toast.success("PPT 已开始下载", {
+        description: "已导出逐页图片版课件，保留中文、公式与排版；页内文字和图形不可单独编辑。",
+      });
+    } catch (error) {
+      toast.error("PPT 下载失败", {
+        description: error instanceof Error ? error.message : "请稍后重试",
+      });
+    } finally {
+      setPptxProgress(null);
+    }
+  }
+
   function closeBranchPreview() {
     setPreviewBranch(undefined);
     if (requestedPreviewBranch) {
@@ -573,7 +591,19 @@ export default function PreviewCoursePage() {
               {classroomId ? <Link className={buttonVariants({ variant: "outline", className: "min-h-11" })} href={`/teacher/prepare/${course.id}/classroom-editor`}><Presentation size={15} />编辑 AI 课堂</Link> : null}
               <Button
                 className="min-h-11"
-                disabled={downloadingResources || !hasDownloadableResources}
+                disabled={pptxProgress !== null || downloadingResources || !hasDownloadableResources}
+                loading={pptxProgress !== null}
+                onClick={() => void downloadPptx()}
+                title="仅下载主课堂 PPT，逐页图片保留排版，页内文字和图形不可单独编辑"
+                variant="outline"
+                type="button"
+              >
+                <Download size={15} />
+                {pptxProgress ? pptxProgress.total ? `正在导出 ${pptxProgress.completed}/${pptxProgress.total} 页…` : "正在准备 PPT…" : "下载 PPT"}
+              </Button>
+              <Button
+                className="min-h-11"
+                disabled={downloadingResources || pptxProgress !== null || !hasDownloadableResources}
                 loading={downloadingResources}
                 onClick={() => void downloadResources()}
                 variant="outline"

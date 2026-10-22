@@ -5,6 +5,7 @@ export const ACTIVITY_TYPES = [
   "Assignment",
   "Quiz",
   "Form",
+  "PostTest",
   "Resource",
 ] as const;
 
@@ -22,5 +23,15 @@ export function isActivityType(value: string): value is ActivityType {
 
 export function isPlaceholderActivity(type: ActivityType): boolean {
   return type !== "Classroom";
+}
+
+export function teacherActivityResultsHref(activityId: string, type: string): string | null {
+  if (type.toUpperCase() === "FORM") return `/teacher/surveys/${encodeURIComponent(activityId)}`;
+  if (["POSTTEST", "QUIZ"].includes(type.toUpperCase())) return `/teacher/activities/${encodeURIComponent(activityId)}/results`;
+  return null;
+}
+
+export function teacherActivityEditHref(offeringId: string, activityId: string): string {
+  return `/teacher/classes/${encodeURIComponent(offeringId)}?editActivity=${encodeURIComponent(activityId)}`;
 }
 

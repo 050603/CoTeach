@@ -132,9 +132,10 @@ export function prepareExperiment(config: ExperimentConfig): ExperimentConfig {
   };
 }
 
-export function ExperimentQuestionBuilder({ value, onChange }: {
+export function ExperimentQuestionBuilder({ value, onChange, standalone = false }: {
   value: ExperimentConfig;
   onChange: (next: ExperimentConfig) => void;
+  standalone?: boolean;
 }) {
   const [section, setSection] = useState<Bank | "scenario" | "randomization">("sharedQuestions");
   function updateQuestions(bank: Bank, next: ExperimentQuestion[]) {
@@ -165,14 +166,15 @@ export function ExperimentQuestionBuilder({ value, onChange }: {
     const sections = groupExperimentQuestions(questions);
     const groups = sections.flatMap((section) => section.group ? [section.group] : []);
     const orderedQuestions = sections.flatMap((section) => section.questions);
-    const description = bank === "sharedQuestions"
+    const description = standalone ? "学生从课程目录进入后测，按题组顺序作答。"
+      : bank === "sharedQuestions"
       ? "同一题会出现在前测和后测，便于比较同一知识点。"
       : bank === "pretest" ? "仅在课前出现，检查学生进入课堂前的状态。" : "仅在课后出现，检查课堂后的变化。";
     return (
       <section key={bank} aria-label={`${name}题目`} className="space-y-3 rounded-[8px] border border-[var(--pbl-border)] bg-[var(--pbl-bg)] p-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h4 className="text-sm font-semibold text-[var(--pbl-text-strong)]">{bank === "sharedQuestions" ? "共用题（前后测共用）" : `${name}专属题`}</h4>
+            <h4 className="text-sm font-semibold text-[var(--pbl-text-strong)]">{standalone ? "后测题目" : bank === "sharedQuestions" ? "共用题（前后测共用）" : `${name}专属题`}</h4>
             <p className="mt-1 text-xs text-[var(--pbl-text-muted)]">{description}</p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -357,6 +359,8 @@ export function ExperimentQuestionBuilder({ value, onChange }: {
       </fieldset>
     );
   }
+
+  if (standalone) return renderBank("posttest");
 
   return (
     <section className="space-y-4">

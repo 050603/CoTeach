@@ -410,8 +410,8 @@ function SubmissionRecord({ submission, currentConfig, defaultOpen }: { submissi
   return <details open={defaultOpen} className="border-b border-[var(--pbl-border)] pb-4"><summary className="flex min-h-11 items-center justify-between gap-3 text-sm font-medium"><span>{formatTime(submission.submittedAt)}</span><span className="text-xs text-[var(--pbl-text-muted)]">版本 {submission.activityVersion}</span></summary>{submission.snapshotSource === "legacy" ? <p className="mb-3 text-xs text-amber-700">旧记录未保存题目快照，以下题目来自当前活动配置。</p> : null}{typeof payload.answer === "string" && payload.answer ? <p className="whitespace-pre-wrap text-sm leading-7">{payload.answer}</p> : null}{Object.keys(answers).length ? <dl className="space-y-3">{Object.entries(answers).map(([questionId, answer]) => {
     const question = questions.find((item) => item.id === questionId);
     const options = Array.isArray(question?.options) ? question.options.map(asObject) : [];
-    const labels = (Array.isArray(answer) ? answer : [answer]).map((value) => options.find((option) => option.id === value)?.label ?? String(value));
-    return <div key={questionId}><dt className="text-xs text-[var(--pbl-text-muted)]">{String(question?.title ?? questionId)}</dt><dd className="mt-1 whitespace-pre-wrap text-sm">{labels.join("、")}</dd></div>;
+    const labels = (Array.isArray(answer) ? answer : [answer]).map((value) => options.find((option) => option.id === value)?.label ?? (question?.type === "true-false" ? value === "true" ? "正确" : value === "false" ? "错误" : String(value) : String(value)));
+    return <div key={questionId}><dt className="text-xs text-[var(--pbl-text-muted)]">{String(question?.title ?? question?.prompt ?? (questionId === "__skipReason" ? "跳题原因" : questionId))}</dt><dd className="mt-1 whitespace-pre-wrap text-sm">{labels.join("、")}</dd></div>;
   })}</dl> : null}</details>;
 }
 

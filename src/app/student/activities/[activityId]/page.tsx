@@ -1,6 +1,7 @@
 "use client";
 
 import { StudentShell } from "@/components/platform/student-shell";
+import Link from "next/link";
 import { useParams } from "next/navigation";
 import { Download } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -10,6 +11,7 @@ import { StudentClassroomDetail, StudentClassroomDetailSkeleton } from "@/compon
 import type { StudentClassroomActivity } from "@/components/platform/student-classroom-detail.types";
 import { SurveyQuestionFields } from "@/components/platform/survey-question-fields";
 import { surveyTextAnswer, type SurveyAnswer, type SurveyQuestion } from "@/lib/platform/survey";
+import { StudentExperimentAssessment } from "@/components/platform/student-experiment-assessment";
 import { StudentSurveyExperience } from "@/components/platform/student-survey-experience";
 import { StudentPdfResourceViewer } from "@/components/classroom/simple-stage-resources";
 type Activity = StudentClassroomActivity & { type: string; description: string | null; config?: { content?: string; url?: string; resourceKind?: "link" | "file"; fileName?: string; questions?: SurveyQuestion[] }; progress: { status: string; progressData?: { answer?: string; answers?: Record<string, SurveyAnswer> } } };
@@ -91,6 +93,15 @@ function StudentActivityContent({ activityId }: { activityId: string }) {
   if (error && !activity) return <StudentShell backHref="/student?all=1" backLabel="返回我的课程"><section className="mx-auto max-w-2xl py-20"><h1 className="text-xl font-semibold">暂时无法打开活动</h1><p role="alert" className="mt-3 text-sm text-[var(--pbl-danger)]">{error}</p><button type="button" className="mt-6 min-h-11 rounded-xl bg-[var(--pbl-student)] px-6 text-sm font-semibold text-white" onClick={() => window.location.reload()}>重新加载</button></section></StudentShell>;
   if (!activity || activity.id !== activityId) return <StudentShell backHref="/student?all=1" backLabel="返回我的课程"><StudentClassroomDetailSkeleton /></StudentShell>;
   const classroom = activity.type.toUpperCase() === "CLASSROOM";
+  if (activity.type === "PostTest") return <StudentShell focus>
+    <div className="min-h-screen w-full pb-5 [--assessment-gutter:1rem] sm:[--assessment-gutter:1.5rem] lg:[--assessment-gutter:2rem] xl:[--assessment-gutter:2.5rem]">
+      <header className="bg-white pb-4 pt-5">
+        <nav aria-label="测验导航" className="mx-[var(--assessment-gutter)] flex min-h-11 items-center justify-between gap-4 border-b border-[var(--pbl-border)] pb-4"><Link className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold text-[var(--pbl-student)] hover:bg-[var(--pbl-student-soft)]" href={`/student/courses/${activity.offering.id}`}>← 返回课程</Link><span className="text-sm font-semibold text-[var(--pbl-text-muted)]">后测</span></nav>
+        <div className="mx-auto max-w-[1120px] px-[var(--assessment-gutter)] pt-4"><h1 className="text-2xl font-bold md:text-3xl">{activity.title}</h1><p className="mt-2 text-sm text-[var(--pbl-text-muted)]">{activity.offering.name} · {activity.chapter.title}</p></div>
+      </header>
+      <StudentExperimentAssessment activityId={activity.id} layout="full" phase="posttest" />
+    </div>
+  </StudentShell>;
   if (activity.type === "Form") return <StudentSurveyExperience activity={activity} answers={answers} busy={busy} error={error} saved={saved} onAnswersChange={(next) => { setAnswers(next); setSaved(false); }} onSubmit={submit} />;
   if (activity.type === "Resource") {
     const resourceUrl = activity.config?.url;

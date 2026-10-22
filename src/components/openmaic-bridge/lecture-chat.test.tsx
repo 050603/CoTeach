@@ -83,6 +83,27 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('lecture questions in the teaching rail', () => {
+  it('reads ended-course question history without reopening drafts, retrying requests, or changing storage', async () => {
+    const input: LectureChatInput = { ...page, actionIndex: 2, message: '过去的问题', requestId: 'previous-question' };
+    sessionStorage.setItem('openpbl:lecture-chat:student-one:course:room:page-one', JSON.stringify({ draft: '未发送草稿', pending: { input, terminal: false } }));
+    const savedBefore = { ...sessionStorage };
+    const fetchMock = vi.fn(async () => history(completedThread(input, '原来保存的答复')));
+    vi.stubGlobal('fetch', fetchMock);
+    const view = render(<LectureChatProvider scope={{ courseId: 'course', classroomId: 'room', studentId: 'student-one', readOnly: true }}>
+      <LectureChat activeActionIndex={2} engineMode="paused">
+        {(slots) => <>{slots.entry}{slots.transcript}</>}
+      </LectureChat>
+    </LectureChatProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: '本页问答 · 1' }));
+    expect(await screen.findByText('原来保存的答复')).toBeTruthy();
+    expect(screen.queryByRole('textbox', { name: '随课提问' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '发送问题' })).toBeNull();
+    expect(screen.queryByText('未发送草稿')).toBeNull();
+    view.unmount();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect({ ...sessionStorage }).toEqual(savedBefore);
+  });
+
   it('recovers a stalled connection after its deadline using the same request receipt', async () => {
     const deadline = new AbortController();
     const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);

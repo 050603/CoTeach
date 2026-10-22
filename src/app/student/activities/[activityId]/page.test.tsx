@@ -35,6 +35,22 @@ describe("student classroom history", () => {
 });
 
 describe("student questionnaire", () => {
+  it("opens standalone posttests in the existing assessment interface", async () => {
+    fetcher.mockImplementation(async (url: string) => new Response(JSON.stringify(url.endsWith("/posttest") ? {
+      enabled: true, available: true, studentKey: "enrollment", questionVersion: "a".repeat(64),
+      introduction: "请按真实体验作答", questions: [{ id: "rating", type: "scale", prompt: "课程学习体验", scale: { min: 1, max: 5 } }], draft: null, submission: null,
+    } : { activity: {
+      id: "activity", type: "PostTest", title: "独立后测", isOpen: true,
+      offering: { id: "offering", name: "课程", status: "open" }, chapter: { title: "章节" }, progress: { status: "in_progress" },
+    } })));
+    render(<Page />);
+    expect(await screen.findByRole("heading", { name: "独立后测" })).toBeInTheDocument();
+    expect(await screen.findByRole("radio", { name: "4 分" })).toBeVisible();
+    expect(screen.getByRole("region", { name: "后测作答说明" })).toHaveTextContent("请按真实体验作答");
+    expect(screen.queryByRole("button", { name: "提交问卷" })).not.toBeInTheDocument();
+    expect(fetcher).toHaveBeenCalledWith("/api/platform/activities/activity/posttest", { cache: "no-store" });
+  });
+
   it("renders mixed question types and submits option ids with text answers", async () => {
     fetcher.mockImplementation(async (_url: string, options?: RequestInit) => new Response(JSON.stringify(options?.method ? { progress: { progressData: JSON.parse(String(options.body)) } } : { activity: {
       id: "activity", type: "Form", title: "课堂反馈", description: null, isOpen: true,
@@ -180,15 +196,15 @@ describe("student classroom experiment", () => {
 
   it("uses each historical run's own snapshot and route", async () => {
     const current = { id: "run-2", status: "scheduled", canWrite: false, pretestSubmitted: true, posttestSubmitted: false };
-    const historical = { id: "run-1", status: "finished", canWrite: false, pretestSubmitted: true, posttestSubmitted: false, experiment: {
+    const historical = { id: "run-1", status: "finished", canWrite: false, pretestSubmitted: true, posttestSubmitted: true, experiment: {
       enabled: true, pretest: [], posttest: [{ id: "old", type: "short-answer", prompt: "第一次课堂的收获" }],
     } };
     const legacy = { id: "run-0", status: "finished", canWrite: false, experiment: null };
     fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ activity: { ...baseActivity, instance: current, instances: [current, historical, legacy] } })));
     render(<Page />);
     fireEvent.click(await screen.findByRole("button", { name: /历史课堂/ }));
-    const link = await screen.findByRole("link", { name: "开始后测" });
+    const link = await screen.findByRole("link", { name: "查看后测答案" });
     expect(link).toHaveAttribute("href", "/student/activities/activity/assessments/run-1/posttest");
-    expect(screen.getAllByRole("link", { name: "开始后测" })).toHaveLength(1);
+    expect(screen.queryByRole("link", { name: "开始后测" })).toBeNull();
   });
 });
