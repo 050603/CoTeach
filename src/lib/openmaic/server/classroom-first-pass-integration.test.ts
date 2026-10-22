@@ -355,6 +355,8 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     mocks.persist.mockImplementation(async (value: { id: string }) => ({ id: value.id, createdAt: '2026-09-14T00:00:00Z' }));
   });
 
+  // The first case includes cold Chromium/font measurement before authoring.
+  // Let it finish before the next case resets the shared provider mocks.
   it.each([false, true])('persists the original before one section render patch and resumes without more authoring (failure=%s)', async (failure) => {
     const { page, sourceOptions } = sourceFixture();
     page.teachingBrief!.pptPlanningVersion = 'joint-native-pages-4615-v1';
@@ -408,7 +410,7 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     await generateClassroom(input, options);
     expect(patchCalls).toBe(1);
     expect(mocks.ai.mock.calls.filter(([system]) => !system.includes('MANUSCRIPT_VISUAL_ACTIONS_V3'))).toHaveLength(contentRequests);
-  });
+  }, 30_000);
 
   it('persists progressive board contracts with the verbatim manuscript and restores without authoring', async () => {
     const { page, sourceOptions } = sourceFixture();
