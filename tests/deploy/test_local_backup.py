@@ -406,10 +406,26 @@ class LocalBackupTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "not durably flushed"):
                 backup.ensure_wal_received("0/123", timeout=0)
 
+    def test_low_disk_space_refuses_backup_without_acknowledging_a_recovery_point(self):
+        previous = {"snapshot": "previous", "startedEpoch": time.time()}
+        backup.write_json(self.root / "status/last-success.json", previous)
+        with patch.object(backup.shutil, "disk_usage", return_value=SimpleNamespace(free=10 * 1024**3 - 1)) as usage, \
+                patch.object(backup, "take_base") as take_base, \
+                patch.object(backup, "dump_consistent") as dump:
+            with self.assertRaisesRegex(RuntimeError, "Less than 10 GiB free"):
+                backup.backup()
+        usage.assert_called_once_with(self.root)
+        take_base.assert_not_called()
+        dump.assert_not_called()
+        self.assertEqual(json.loads((self.root / "status/last-success.json").read_text()), previous)
+        self.assertEqual(backup.bases(), [])
+        self.assertEqual(backup.snapshots(), [])
+
     def test_disk_write_failure_preserves_last_acknowledged_recovery_point(self):
         previous = {"snapshot": "previous", "startedEpoch": time.time()}
         backup.write_json(self.root / "status/last-success.json", previous)
-        with patch.object(backup, "take_base", return_value=self.root / "bases/previous"), \
+        with patch.object(backup.shutil, "disk_usage", return_value=SimpleNamespace(free=20 * 1024**3)), \
+                patch.object(backup, "take_base", return_value=self.root / "bases/previous"), \
                 patch.object(backup, "dump_consistent", return_value=({}, [])), \
                 patch.object(backup, "snapshot_source", return_value={"gitHead": "test"}), \
                 patch.object(backup, "snapshot_files", side_effect=OSError("No space left on device")):
@@ -777,7 +793,8 @@ class LocalBackupTest(unittest.TestCase):
     def test_source_failure_preserves_last_acknowledged_checkpoint(self):
         previous = {"snapshot": "previous", "startedEpoch": time.time()}
         backup.write_json(self.root / "status/last-success.json", previous)
-        with patch.object(backup, "take_base", return_value=self.root / "bases/previous"), \
+        with patch.object(backup.shutil, "disk_usage", return_value=SimpleNamespace(free=20 * 1024**3)), \
+                patch.object(backup, "take_base", return_value=self.root / "bases/previous"), \
                 patch.object(backup, "dump_consistent", return_value=({}, [])), \
                 patch.object(backup, "snapshot_source", side_effect=RuntimeError("source incomplete")):
             with self.assertRaisesRegex(RuntimeError, "source incomplete"):
