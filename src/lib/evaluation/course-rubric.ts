@@ -1,13 +1,18 @@
 import type { Course, EvaluationPlan, RubricScore } from "@/lib/session/types";
-import { DEFAULT_EVALUATION_FLOWS } from "@/lib/session/types";
+import { DEFAULT_EVALUATION_FLOWS, TEACHER_FINAL_EVALUATION_FLOWS } from "@/lib/session/types";
 export class CourseRubricValidationError extends Error {}
 
 export function confirmedCourseRubric(course: Pick<Course, "content">) {
   return course.content.stagePlan?.evaluationRubric;
 }
 
-export function courseEvaluationPlan(course: Pick<Course, "content">): EvaluationPlan {
+export function courseEvaluationPlan(course: Pick<Course, "content" | "evaluationContractVersion">): EvaluationPlan {
   const rubric = confirmedCourseRubric(course);
+  if (course.evaluationContractVersion === 2 || course.content.evaluationPlan.scoringMode === "teacher-final" || rubric?.scoringMode === "teacher-final") return {
+    ...course.content.evaluationPlan, scoringMode: "teacher-final", ...(rubric ? { rubricId: rubric.id, rubricVersion: rubric.version } : {}),
+    dimensions: (rubric?.dimensions ?? course.content.evaluationPlan.dimensions).map(dimension => ({ ...dimension, responsibleRole: "teacher" })),
+    flows: TEACHER_FINAL_EVALUATION_FLOWS.map(flow => ({ ...flow, evidenceRequirements: [...flow.evidenceRequirements] })),
+  };
   if (!rubric) return { ...course.content.evaluationPlan, flows: DEFAULT_EVALUATION_FLOWS.map((flow) => ({ ...flow, evidenceRequirements: [...flow.evidenceRequirements] })) };
   return { ...course.content.evaluationPlan, rubricId: rubric.id, rubricVersion: rubric.version,
     dimensions: rubric.dimensions.map((dimension) => ({ ...dimension })),
@@ -29,6 +34,14 @@ export function normalizeCourseRubricScore(course: Course, score: RubricScore): 
   if (!rubric) return score;
   const teacherTotal = weightedDimensionScore(rubric.dimensions, score.dimensionScores);
   const aiTotal = weightedDimensionScore(rubric.dimensions, score.aiDimensionScores);
+  // Freeze the scoring mode with each new score. Existing weighted snapshots stay historical.
+  const teacherFinal = previous?.rubricSnapshot ? previous.rubricSnapshot.scoringMode === "teacher-final"
+    : course.evaluationContractVersion === 2 || course.content.evaluationPlan.scoringMode === "teacher-final" || rubric.scoringMode === "teacher-final";
+  if (teacherFinal) {
+    if (score.status !== "draft" && teacherTotal === undefined) throw new CourseRubricValidationError("请按已确认量规完成教师评分后再提交。");
+    return { ...score, rubricSnapshot: { ...structuredClone(rubric), scoringMode: "teacher-final" }, teacherTotal, aiTotal: aiTotal ?? null,
+      finalTotal: teacherTotal, total: teacherTotal ?? 0, createdAt: previous?.createdAt ?? score.createdAt };
+  }
   const complete = (rubric.sourceWeights.teacher === 0 || teacherTotal !== undefined)
     && (rubric.sourceWeights.ai === 0 || aiTotal !== undefined);
   const finalTotal = complete ? Math.round(((teacherTotal ?? 0) * rubric.sourceWeights.teacher + (aiTotal ?? 0) * rubric.sourceWeights.ai)) / 100 : undefined;

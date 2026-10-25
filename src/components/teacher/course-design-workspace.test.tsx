@@ -1,14 +1,16 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
 import type { TeachingBlueprint } from '@/lib/session/types';
 import { createPblTemplateCourse } from '@/lib/platform/pbl-template';
 import { PPT_PAGE_PLANNING_VERSION } from '@/lib/course-design/ppt-page-planning-contract';
 import { COURSE_DESIGN_WORKSPACE_SECTIONS } from '@/lib/course-design/workspace';
+import { emptyResourcePackageDraft } from '@/lib/resource-package/types';
 
+const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), search: 'section=blueprint' }));
 vi.mock('next/navigation', () => ({ useParams: () => ({ id: 'course' }),
-  useRouter: () => ({ push: vi.fn() }), useSearchParams: () => new URLSearchParams('section=blueprint') }));
-vi.mock('@/components/dashboard-shell', () => ({ DashboardShell: ({ children }: { children: ReactNode }) => <>{children}</> }));
+  useRouter: () => navigation, useSearchParams: () => new URLSearchParams(navigation.search) }));
+vi.mock('@/components/teacher/preparation-shell', () => ({ preparationThemeClassName: 'preparation-theme', PreparationShell: ({ children, backHref, onNavigate, saveStatus }: { children: ReactNode; backHref: string; onNavigate?: (href: string) => void; saveStatus?: { state: string } }) => <><a href={backHref} onClick={(event) => { event.preventDefault(); onNavigate?.(backHref); }}>外层返回</a><output aria-label="保存状态">{saveStatus?.state}</output>{children}</> }));
 vi.mock('@/components/teacher/course-cover-settings', () => ({ CourseCoverSettings: () => null }));
 vi.mock('@/components/teacher/launch-presentation-replacement', () => ({ LaunchPresentationReplacement: () => null }));
 vi.mock('@/components/ui', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
@@ -35,6 +37,7 @@ function blueprint(native: boolean): TeachingBlueprint {
     }] };
 }
 
+beforeEach(() => { navigation.push.mockClear(); navigation.replace.mockClear(); navigation.search = 'section=blueprint'; });
 afterEach(() => vi.unstubAllGlobals());
 
 describe('native page plan in the teacher workspace', () => {
@@ -79,5 +82,97 @@ describe('native page plan in the teacher workspace', () => {
     expect(screen.getByText(native ? '原生要点' : '旧版显示要点')).toBeTruthy();
     expect(screen.getByText('概念与案例共同说明关系')).toBeTruthy();
     expect(screen.getByText('完整讲稿与证据原样保留。')).toBeTruthy();
+  });
+});
+
+function editableWorkspace() {
+  const course = createPblTemplateCourse('course', { name: '课程', subject: '科学', grade: '七年级', hours: 1 });
+  course.version = 1;
+  course.content.teachingBlueprint = blueprint(true);
+  return { course, statuses: Object.fromEntries(COURSE_DESIGN_WORKSPACE_SECTIONS.map(({ key }) => [key, 'ready'])),
+    pendingUpdates: [], publication: { latestVersion: null, publishedVersion: null, draftVersion: null },
+    jobs: { design: null, classroom: null } };
+}
+
+describe('collaborative preparation source isolation in the editor', () => {
+  it.each(['materials', 'knowledge'])('does not reuse a retained package in %s', async (section) => {
+    navigation.search = `section=${section}`;
+    const payload = editableWorkspace();
+    const draft = emptyResourcePackageDraft();
+    payload.course.content.preparationSource = 'collaborative-preparation';
+    payload.course.content.knowledgePoints = [{ id: 'kp', name: '实验观察', description: '观察与比较现象' }];
+    payload.course.content.resourcePackage = {
+      schemaVersion: 2, id: 'old-package', revision: 1,
+      source: { id: 'old-upload', fileName: '旧交接包.zip', url: '/api/uploads/old-upload' }, documents: {},
+      draft: { ...draft, stages: draft.stages.map((stage) => stage.key === 'ai-learning'
+        ? { ...stage, title: '旧包的讲授名称', requirements: '比较旧案例', aiActions: '提供其他指导' } : stage) },
+    };
+    payload.course.content.teachingRequirements = { schemaVersion: 1, conflicts: [], items: [
+      { id: 'legacy-requirement', kind: 'stage-requirement', source: 'resource-package', text: '比较旧案例', sourceKnowledgePointIds: [] },
+      { id: 'current-activity', kind: 'stage-requirement', source: 'teacher', responsibility: 'learner-activity', text: '观察新的实验现象', sourceKnowledgePointIds: [] },
+    ] };
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => payload })));
+    render(<CourseDesignWorkspace />);
+    await screen.findByText(/比较旧案例/);
+    expect(screen.queryByText('旧交接包.zip')).toBeNull();
+    if (section === 'materials') {
+      expect(screen.getByText(/讲授责任：比较旧案例/)).toBeTruthy();
+    } else {
+      expect(screen.getByText('阶段讲授要求')).toBeTruthy();
+      expect(screen.getByText('阶段：知识讲授 / 学习任务与要求')).toBeTruthy();
+      expect(screen.queryByText(/旧包的讲授名称/)).toBeNull();
+    }
+  });
+});
+
+describe('course editor navigation', () => {
+  it.each(['外层返回', '版本记录', '返回课程详情'])('protects unsaved edits from %s and keeps them after a save conflict', async (name) => {
+    const payload = editableWorkspace();
+    navigation.search += '&returnTo=' + encodeURIComponent('/teacher/prepare/course/preview?view=content&sceneId=page');
+    vi.stubGlobal('fetch', vi.fn(async (_url, options) => options?.method === 'PATCH'
+      ? { ok: false, json: async () => ({ message: '课程版本已更新' }) }
+      : { ok: true, json: async () => payload }));
+    render(<CourseDesignWorkspace />);
+    const point = await screen.findByDisplayValue('原生要点');
+    fireEvent.change(point, { target: { value: '本地修改' } });
+    fireEvent.click(screen.getByRole('link', { name }));
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(navigation.push).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '保存并继续' }));
+    await screen.findByText('课程版本已更新');
+    expect(point).toHaveValue('本地修改');
+    expect(navigation.push).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(point).toHaveValue('本地修改');
+  });
+
+  it('returns to the original detail position after discarding', async () => {
+    const payload = editableWorkspace();
+    const returnTo = '/teacher/prepare/course/preview?view=content&stage=ai-learning&sceneId=page';
+    navigation.search += '&returnTo=' + encodeURIComponent(returnTo);
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => payload })));
+    render(<CourseDesignWorkspace />);
+    fireEvent.change(await screen.findByDisplayValue('原生要点'), { target: { value: '本地修改' } });
+    fireEvent.click(screen.getByRole('link', { name: '返回课程详情' }));
+    fireEvent.click(screen.getByRole('button', { name: '放弃修改' }));
+    expect(navigation.push).toHaveBeenCalledWith(returnTo);
+  });
+
+  it('preserves newer edits while a save is pending and stays in the editor', async () => {
+    const payload = editableWorkspace();
+    let complete!: (value: unknown) => void;
+    const saving = new Promise((resolve) => { complete = resolve; });
+    vi.stubGlobal('fetch', vi.fn(async (_url, options) => options?.method === 'PATCH' ? saving : { ok: true, json: async () => payload }));
+    render(<CourseDesignWorkspace />);
+    const point = await screen.findByDisplayValue('原生要点');
+    fireEvent.change(point, { target: { value: '首次修改' } });
+    fireEvent.click(screen.getByRole('link', { name: '返回课程详情' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存并继续' }));
+    fireEvent.change(point, { target: { value: '保存期间的新修改' } });
+    complete({ ok: true, json: async () => payload });
+    await waitFor(() => expect(screen.getByLabelText('保存状态')).toHaveTextContent('unsaved'));
+    expect(point).toHaveValue('保存期间的新修改');
+    expect(navigation.push).not.toHaveBeenCalled();
   });
 });

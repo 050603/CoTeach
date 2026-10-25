@@ -12,7 +12,6 @@ import {
   FilePenLine,
   LoaderCircle,
   MessageSquarePlus,
-  Send,
   Trash2,
   Undo2,
   X,
@@ -25,6 +24,7 @@ import type {
 import { cn } from "@/lib/utils";
 import type { ProjectMemoryEntry, ProjectSupportDetails } from "@/lib/ai-collaboration/project-support-types";
 import { ProjectCitedMarkdown, ProjectMemoryPanel, ProjectReplyContent, ProjectSourceNumber, ProjectSupportCard, projectSourceAnchorId } from "./project-support-cards";
+import { AiMemberComposer } from "./ai-member-composer";
 import { AiMemberProcessingBubble } from "./ai-member-processing-bubble";
 
 export type AiMemberWorkspaceMessage = {
@@ -56,6 +56,7 @@ export type AiMemberPendingDelivery = {
   documentActions: DelegatedWorkDocumentAction[];
   sources: DelegatedWorkSource[];
   researchMode: "web" | "textbook" | "model" | "none";
+  previewReady?: boolean;
   error?: string | null;
 };
 
@@ -103,6 +104,44 @@ function formatMessageTime(value: string): string {
     hour: "2-digit",
     minute: "2-digit",
   }).format(time);
+}
+
+function AiMemberRequestProgress({ message, workspaceLabel }: {
+  message: AiMemberWorkspaceMessage;
+  workspaceLabel: string;
+}) {
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
+  useEffect(() => {
+    const createdAt = Date.parse(message.createdAt);
+    const startedAt = Number.isFinite(createdAt) ? createdAt : Date.now();
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const update = () => setElapsedSeconds(Math.max(0, Math.floor((Date.now() - startedAt) / 1_000)));
+    const syncVisibility = () => {
+      clearInterval(timer);
+      timer = undefined;
+      if (document.hidden) return;
+      update();
+      timer = setInterval(update, 1_000);
+    };
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", syncVisibility);
+    };
+  }, [message.createdAt]);
+
+  const elapsed = elapsedSeconds < 60
+    ? `${elapsedSeconds} 秒`
+    : `${Math.floor(elapsedSeconds / 60)} 分 ${elapsedSeconds % 60} 秒`;
+
+  return <>
+    <AiMemberProcessingBubble recovering={message.requestStatus === "recovering"} phase={message.requestPhase ?? (message.requestStatus === "sending" ? "sending" : undefined)} />
+    <p aria-live="off" className="mt-1 px-2 text-[11px] leading-5 text-stone-500">
+      已等待 {elapsed}，你可以继续编辑{workspaceLabel}。
+    </p>
+  </>;
 }
 
 export function AiMemberWorkspace({
@@ -321,7 +360,7 @@ export function AiMemberWorkspace({
               )}
             </article>
             {message.role === "user" && (message.requestStatus === "sending" || message.requestStatus === "processing" || message.requestStatus === "recovering") ? <div>
-              <AiMemberProcessingBubble recovering={message.requestStatus === "recovering"} phase={message.requestPhase ?? (message.requestStatus === "sending" ? "sending" : undefined)} />
+              <AiMemberRequestProgress message={message} workspaceLabel={workspaceLabel} />
               {message.requestId ? <button className="mt-1 min-h-8 rounded-md px-2 text-[11px] font-medium text-stone-500 hover:bg-stone-100 hover:text-stone-800" onClick={() => onCancelMessage(message.requestId!)} type="button">取消这次请求</button> : null}
             </div> : null}
             </Fragment>
@@ -364,6 +403,14 @@ export function AiMemberWorkspace({
 
           {pendingDelivery ? (
             <section className="overflow-hidden rounded-xl border border-sky-200 bg-white" aria-label="待审阅的 AI 组员交付物">
+              {pendingDelivery.previewReady ? <div className="border-b border-sky-100 px-3 py-2">
+                {onViewDocument ? <button className="min-h-11 text-xs font-semibold text-emerald-800 underline underline-offset-4" onClick={onViewDocument} type="button">查看正文中的修改</button> : null}
+                <p className="text-xs leading-5 text-stone-600">修改尚未应用，请查看正文标记后决定。</p>
+                <div className="mt-1 flex gap-3 text-[10px] text-stone-600">
+                  <span className="inline-flex items-center gap-1"><i className="size-2 rounded-sm bg-red-200 ring-1 ring-red-300" />拟删除</span>
+                  <span className="inline-flex items-center gap-1"><i className="size-2 rounded-sm bg-emerald-200 ring-1 ring-emerald-300" />拟新增</span>
+                </div>
+              </div> : null}
               <div className="border-b border-sky-100 bg-sky-50/70 px-3 py-3">
                 <div className="flex items-start gap-2.5">
                   <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-sky-600 text-white"><ClipboardCheck size={15} /></span>
@@ -423,7 +470,7 @@ export function AiMemberWorkspace({
                 <div className="grid grid-cols-2 gap-2">
                   <button className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-stone-700 transition hover:bg-stone-50" onClick={onRejectDelivery} type="button">暂不采用</button>
                   <button className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold text-stone-700 transition hover:bg-stone-50" onClick={onReviseDelivery} type="button"><Undo2 size={13} />退回修改</button>
-                  <button className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-lg bg-stone-950 px-3 py-2.5 text-xs font-semibold text-white transition hover:bg-stone-800" onClick={onAdoptDelivery} type="button"><CheckCircle2 size={14} />{deliveryChangesDocument ? `确认并应用到${workspaceLabel}` : "完成审阅"}</button>
+                  <button className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-lg bg-stone-950 px-3 py-2.5 text-xs font-semibold text-white transition hover:bg-stone-800 disabled:cursor-not-allowed disabled:opacity-40" disabled={Boolean(pendingDelivery.error)} onClick={onAdoptDelivery} type="button"><CheckCircle2 size={14} />{deliveryChangesDocument ? `确认并应用到${workspaceLabel}` : "完成审阅"}</button>
                 </div>
               </div>
             </section>
@@ -432,13 +479,7 @@ export function AiMemberWorkspace({
         {showNewMessages ? <button className="sticky bottom-2 left-1/2 z-10 -translate-x-1/2 rounded-full bg-stone-900 px-3 py-1.5 text-xs font-medium text-white shadow-md" onClick={jumpToLatest} type="button">查看新消息</button> : null}
       </div>
 
-      <form
-        className="shrink-0 border-t border-stone-200/80 bg-white p-2.5"
-        onSubmit={(event) => {
-          event.preventDefault();
-          onSubmit();
-        }}
-      >
+      <div className="shrink-0 border-t border-stone-200/80 bg-white p-2.5">
         {error ? (
           <div className="mb-2 flex items-start justify-between gap-3 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs leading-5 text-amber-800" role="alert">
             <span>{error}</span>
@@ -446,26 +487,16 @@ export function AiMemberWorkspace({
           </div>
         ) : null}
 
-        <div className="flex items-end gap-2 rounded-xl border border-stone-300 bg-white p-1.5 shadow-sm transition focus-within:border-stone-500 focus-within:ring-2 focus-within:ring-stone-100">
-          <textarea
-            className="max-h-28 min-h-12 flex-1 resize-none bg-transparent px-1.5 py-1 text-sm leading-5 text-stone-900 outline-none placeholder:text-stone-400"
-            disabled={busy}
-            maxLength={1200}
-            onChange={(event) => onChangeDraft(event.target.value)}
-            placeholder="把你的判断、疑问或希望 AI 组员协助的非核心工作告诉它…"
-            value={draft}
-          />
-          <button
-            aria-label="发送给 AI 组员"
-            className="grid size-8 shrink-0 place-items-center rounded-lg bg-stone-950 text-white transition hover:bg-stone-800 disabled:cursor-not-allowed disabled:opacity-40"
-            disabled={busy || !draft.trim()}
-            title="发送"
-            type="submit"
-          >
-            {busy ? <LoaderCircle className="animate-spin" size={14} /> : <Send size={14} />}
-          </button>
-        </div>
-      </form>
+        <AiMemberComposer
+          busy={busy}
+          disabled={busy}
+          draft={draft}
+          maxLength={1200}
+          onChangeDraft={onChangeDraft}
+          onSubmit={onSubmit}
+          placeholder="把你的判断、疑问或希望 AI 组员协助的非核心工作告诉它…"
+        />
+      </div>
     </section>
   );
 }

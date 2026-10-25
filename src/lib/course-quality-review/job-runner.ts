@@ -15,6 +15,7 @@ import { collectCourseStructureIssues, courseReviewSections, reviewCourseSection
 import { getCourseQualityReviewSettings } from "./settings";
 import { COURSE_QUALITY_REVIEW_POLICY_VERSION, type CourseQualityReport } from "./types";
 import { REVIEW_SOURCE_LIMIT } from "./source-selection";
+import { activeConfirmedPreparation, activeCourseResourcePackage, hasCurrentPreparationSource, type PreparationIdentity } from '@/lib/course-design/preparation-source';
 
 type ReviewRequest = {
   courseId: string;
@@ -69,7 +70,7 @@ export async function readCourseQualityReview(courseId: string): Promise<CourseQ
 export async function enqueueCourseQualityReview(courseId: string, options: { mode?: "check" | "retry" } = {}): Promise<CourseQualityReport | null> {
   const course = await getCourse(courseId);
   const classroomId = course?.aiLearningClassroomId || course?.content._openmaicClassroomId;
-  if (!course || !classroomId || (!course.content.qualityReviewRequired && course.content.resourcePackage?.schemaVersion !== 2 && course.content.stagePlan?.schemaVersion !== 2)) return null;
+  if (!course || !classroomId || (!course.content.qualityReviewRequired && activeCourseResourcePackage(course)?.schemaVersion !== 2 && course.content.stagePlan?.schemaVersion !== 2)) return null;
   const classroom = await readClassroom(classroomId);
   if (!classroom) return null;
   const signature = computeCourseQualitySignature(course, classroom);
@@ -80,6 +81,7 @@ export async function enqueueCourseQualityReview(courseId: string, options: { mo
   const generationRequest = generation?.request as {
     generationModelString?: string;
     teachingSourceContext?: string;
+    preparationIdentity?: PreparationIdentity;
   } | undefined;
   // An independent reviewer is opt-in. Without one, review follows the exact
   // model locked onto this course-generation job instead of resolving a new
@@ -87,8 +89,9 @@ export async function enqueueCourseQualityReview(courseId: string, options: { mo
   const reviewModelString = reviewSettings.modelString
     ?? generationRequest?.generationModelString
     ?? findServerDefaultModelString();
-  const sourceContext = generationRequest?.teachingSourceContext
-    ?? JSON.stringify({ teacherConfirmed: course.content.resourcePackage?.draft, knowledgePoints: course.content.knowledgePoints });
+  const sourceContext = (hasCurrentPreparationSource(course, generationRequest?.preparationIdentity) ? generationRequest?.teachingSourceContext : undefined)
+    ?? JSON.stringify({ teacherConfirmed: activeConfirmedPreparation(course)?.plan ?? activeCourseResourcePackage(course)?.draft,
+      knowledgePoints: course.content.knowledgePoints });
   const generationRun = course.content.classroomGenerationRun;
   const reviewScopeKind = generationRun?.scope === "test-lesson" ? "test-lesson" : "full-course";
   const checkedOutlineIds = reviewScopeKind === "test-lesson"

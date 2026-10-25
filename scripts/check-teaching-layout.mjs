@@ -53,7 +53,7 @@ const fixtureCourse = {
   status: 'teaching', systemMode: 'new', generationMode: 'detailed',
   summary: '以真实社区为研究对象，通过观察记录与团队讨论形成有证据支持的方案。', drivingQuestion: '我们如何通过生态调查改善社区环境？',
   createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z', stages, currentStageIndex: 0,
-  content: { pblOutline: '开展社区调查', knowledgePoints: [], lessonOutline: [], evaluationPlan: { dimensions: [], overallRubric: '基于证据开展分析' }, sceneOutlines: [{ id: scene.id, type: 'slide', title: scene.title, description: '课堂说明', keyPoints: [], order: 0, estimatedDuration: 60 }] },
+  content: { pblOutline: '开展社区调查', knowledgePoints: [], lessonOutline: [], evaluationPlan: { dimensions: [], overallRubric: '基于证据开展分析' }, _openmaicSceneOutlines: [{ id: scene.id, type: 'slide', stageKey: 'ai-learning', audience: 'student', title: scene.title, description: '课堂说明', keyPoints: [], order: 0, estimatedDuration: 60 }] },
   students: [{ id: 'layout-student', name: '布局测试学生', joinedAt: '2026-09-01T00:00:00Z', stageProgress: {} }],
   resources: [], groups: [], submissions: [], activityLog: [], uiState: {},
   aiLearningClassroomId: 'layout-player', pblConfig: { makeArtifactMode: 'python' },
@@ -164,12 +164,12 @@ const scenarios = [
     await page.getByRole('button', { name: 'AI 组员', exact: true }).click();
     await page.locator('[class*="memberPanel"]').waitFor();
   }],
-  ['player', '/teacher/prepare/layout-teaching/preview', '[role="tablist"]', async page => {
-    await page.getByRole('tab', { name: '学生课堂预览' }).click();
-    await page.locator('[data-testid="scene-list"]').waitFor({ state: 'attached' });
+  ['player', '/teacher/prepare/layout-teaching/preview?view=content&stage=ai-learning', '[role="tablist"]', async page => {
+    await page.locator('[data-stage-host-mode="teacher-preview"]').waitFor({ state: 'visible' });
+    await page.getByLabel('AI 授课字幕与播放控制').waitFor({ state: 'visible' });
     const close = page.getByRole('button', { name: '收起页面目录' });
-    // The publication preview intentionally starts with its directory open,
-    // including on narrow screens. Exercise the teacher's actual collapse.
+    // The course detail provides its own page directory; the embedded player
+    // starts collapsed and can still be expanded deliberately.
     if (await close.isVisible()) await close.click();
     await close.waitFor({ state: 'hidden', timeout: 5000 });
     await page.getByRole('button', { name: '展开页面目录' }).waitFor({ state: 'visible', timeout: 5000 });

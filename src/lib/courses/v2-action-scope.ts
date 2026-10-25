@@ -52,7 +52,11 @@ export function assertStudentActionScope(course: Course, action: SessionAction, 
     case "JOIN_CLASS":
       if (action.payload.student.id !== studentId) forbid();
       return;
-    case "LEAVE_CLASS": case "HEARTBEAT": case "UPDATE_STUDENT_PROGRESS":
+    case "UPDATE_STUDENT_PROGRESS":
+      if (course.evaluationContractVersion === 2 && action.payload.stageKey === "reflection") throw new StudentActionScopeError("项目评价进度由已提交的自评和互评记录确定");
+      if (action.payload.studentId !== studentId || !course.students.some((student) => student.id === studentId)) forbid();
+      return;
+    case "LEAVE_CLASS": case "HEARTBEAT":
       if (action.payload.studentId !== studentId || !course.students.some((student) => student.id === studentId)) forbid();
       return;
     case "JOIN_GROUP": {

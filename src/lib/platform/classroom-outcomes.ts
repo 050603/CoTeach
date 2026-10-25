@@ -31,7 +31,7 @@ async function context(db: PlatformDb, claims: AuthClaims, participationId: stri
 }
 
 export async function getClassroomOutcomes(claims: AuthClaims, participationId: string) {
-  await context(prisma, claims, participationId);
+  const { user } = await context(prisma, claims, participationId);
   const where = { participationId };
   const [submissions, artifacts, reflections, evaluations, showcases] = await Promise.all([
     prisma.classroomSubmission.findMany({ where, orderBy: { stageKey: "asc" } }),
@@ -40,7 +40,10 @@ export async function getClassroomOutcomes(claims: AuthClaims, participationId: 
     prisma.evaluation.findMany({ where, orderBy: { createdAt: "desc" } }),
     prisma.showcasePresentation.findMany({ where, orderBy: { createdAt: "desc" } }),
   ]);
-  return outcomeJson({ submissions, artifacts, reflections, evaluations, showcases });
+  // Versioned PBL records contain unpublished feedback, revision history and reviewer identities.
+  // Their dedicated endpoint applies the publication and anonymity contract.
+  const visibleEvaluations = user.role === "teacher" ? evaluations : evaluations.filter(row => !row.type.startsWith("PBL_"));
+  return outcomeJson({ submissions, artifacts, reflections, evaluations: visibleEvaluations, showcases });
 }
 
 export async function saveClassroomOutcome(claims: AuthClaims, participationId: string, raw: ClassroomOutcomeInput) {

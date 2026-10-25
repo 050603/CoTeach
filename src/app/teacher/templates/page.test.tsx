@@ -48,7 +48,7 @@ describe("teacher course library", () => {
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ templates: [{ ...template, id: "pbl", title: "五阶段项目", versions: [{ version: 1, status: "DRAFT", snapshot }] }] }) });
     render(<TeacherTemplatesPage />);
     expect((await screen.findByRole("link", { name: /打开课程 五阶段项目/ })).getAttribute("href")).toBe("/teacher/prepare/pbl/preview");
-    expect(screen.getByRole("link", { name: "查看并发布" }).getAttribute("href")).toBe("/teacher/prepare/pbl/preview");
+    expect(screen.getByRole("link", { name: "查看课程" }).getAttribute("href")).toBe("/teacher/prepare/pbl/preview");
     expect(screen.getByText("已完成未发布")).toBeTruthy();
     expect(screen.queryByRole("link", { name: "完整五阶段备课" })).toBeNull();
   });
@@ -64,7 +64,7 @@ describe("teacher course library", () => {
 
     expect((await screen.findByRole("link", { name: /打开课程 尚未完成的项目/ })).getAttribute("href"))
       .toBe("/teacher/prepare/pbl/verify");
-    expect(screen.getByRole("link", { name: "继续生成" }).getAttribute("href"))
+    expect(screen.getByRole("link", { name: "继续备课" }).getAttribute("href"))
       .toBe("/teacher/prepare/pbl/verify");
     expect(screen.getByText("未完成")).toBeTruthy();
   });

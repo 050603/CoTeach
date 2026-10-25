@@ -3,6 +3,26 @@ import { buildKnowledgeGraphPrompt, deduplicateKnowledgePromptSources } from './
 import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-types';
 
 describe('lossless knowledge prompt source references', () => {
+  it.each(['collaborative-preparation', 'resource-package'] as const)(
+    'keeps the confirmed knowledge contract without inventing file evidence for %s', (durationSource) => {
+      const prompt = buildKnowledgeGraphPrompt({ name: '蒸发', subject: '科学', grade: '七年级',
+        hours: 0.75, summary: '从湿布变干理解蒸发，不引入微观推导', drivingQuestion: '怎样让湿布更快变干？',
+        learningObjectives: ['用观察证据解释蒸发'], stages: [] }, {
+        teacherKnowledgePoints: [{ id: 'evaporation', name: '蒸发现象', description: '用观察证据解释，不进行微观推导' }],
+        teachingCapacity: { durationSource, durationRangeMin: 15, durationRangeMax: 15, planningDurationMin: 15,
+          assessmentReserveMin: 3, explanationAndActivityMin: 12 },
+      });
+      expect(prompt.user).toContain('教学职责目录是教师确认的本课必授范围');
+      expect(prompt.user).toContain('教学职责条目必须保留精确 id、name');
+      expect(prompt.user).toContain('"id":"evaporation"');
+      expect(prompt.user).toContain('不进行微观推导');
+      expect(prompt.user).toContain('知识讲授参考时长：原规划 15 分钟');
+      expect(prompt.user).toContain('未选择永久教材；依据教师确认的教学要求规划，不声称具有教材原文证据');
+      expect(prompt.user).toContain('已确认教学职责项不得标为 embedded 或 deferred');
+      expect(prompt.user).not.toContain('资源包');
+      expect(prompt.user).not.toContain('资源目录');
+    });
+
   it('plans from teacher goals and learner needs while allowing different textbook paths and explanations', () => {
     const evidence: CourseEvidenceSnapshot = {
       schemaVersion: 2, version: 1, fingerprint: 'different-book-paths', createdAt: '2026-10-01',

@@ -128,4 +128,5 @@ export * from './prompts/index.js';
 export { compileFlowLayout } from './flow-layout-compiler.js';
 export type { FlowLayout, FlowBlock, FlowGroup, FlowLeaf, CompiledFlowPage } from './flow-layout-compiler.js';
 export { compileMeasuredDiagramComponent, measureDiagramAllocations, resolveDiagramSequenceGroups, DiagramAllocationError } from './diagram-compiler.js';
+export { previousUnmeasuredDiagramPrompt } from './restored-component-authoring-contract.js';
 export type { DiagramAllocation, DiagramAllocationBounds, MeasuredDiagramCompilerOptions } from './diagram-compiler.js';

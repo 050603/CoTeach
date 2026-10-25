@@ -41,7 +41,7 @@ vi.mock('@/components/plate-document-editor', async () => {
   const { useImperativeHandle } = await import('react');
   return { PlateDocumentEditor: (props: ComponentProps<typeof PlateDocumentEditor>) => {
     useImperativeHandle(props.ref, () => ({ getBlockCandidates: () => [], resolveCommentSelection: () => null, focus: vi.fn(),
-      replaceRange: vi.fn(), insertAtCursor: vi.fn(), applyDelegatedWorkPlan: vi.fn(), previewAiSuggestion: vi.fn(), resolveAiSuggestion: vi.fn() }));
+      replaceRange: vi.fn(), insertAtCursor: vi.fn(), previewDelegatedWorkPlan: vi.fn(), applyDelegatedWorkPlan: vi.fn(), previewAiSuggestion: vi.fn(), resolveAiSuggestion: vi.fn() }));
     return null;
   } };
 });

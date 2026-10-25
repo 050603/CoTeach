@@ -1,11 +1,11 @@
 import type { Course, CourseContent, CourseResource } from "@/lib/session/types";
-import { DEFAULT_EVALUATION_FLOWS } from "@/lib/session/types";
+import { TEACHER_FINAL_EVALUATION_FLOWS } from "@/lib/session/types";
 import { getStagesForSystemMode } from "@/lib/system-mode";
 import { normalizePblCourseConfig } from "@/lib/pbl-course-config";
 
 const designFields = ["name", "subject", "grade", "hours", "summary", "drivingQuestion", "learningObjectives", "expectedOutcome", "learnerProfile", "stages", "pblConfig", "stageWorkspacePolicies", "coverImageUrl", "aiLearningClassroomId", "teacherClassroomId"] as const;
 const resourceFields = ["id", "title", "type", "size", "description", "stageKey", "url", "previewUrl", "previewType", "displayMode"] as const;
-const contentFields = ["resourcePackage", "textbookSelections", "courseEvidence", "stagePlan", "teachingRequirements", "qualityReviewRequired", "qualityReview", "renderReview", "teacherReview", "teacherReviewItems", "teacherReviewSummary", "teacherReviewVersion", "classroomGenerationRun", "pblOutline", "teacherRequiredKnowledgePoints", "knowledgeScopePlan", "knowledgePoints", "knowledgeGroups", "knowledgeGraph", "courseMindMap", "teachingBlueprint", "teachingTimingAudit", "teachingRevisionState", "designWorkspaceRevision", "projectMainline", "teachingOutline", "lessonOutline", "knowledgeLectureSections", "evaluationPlan", "_openmaicClassroomId", "_openmaicScenesCount", "_openmaicSceneOutlines", "moduleTimingPlan", "teacherResources", "teacherClassroomId", "adaptiveLearningPlan", "designGenerationTrace"] as const;
+const contentFields = ["preparationSource", "confirmedPreparation", "resourcePackage", "textbookSelections", "courseEvidence", "stagePlan", "teachingRequirements", "qualityReviewRequired", "qualityReview", "renderReview", "teacherReview", "teacherReviewItems", "teacherReviewSummary", "teacherReviewVersion", "classroomGenerationRun", "pblOutline", "teacherRequiredKnowledgePoints", "knowledgeScopePlan", "knowledgePoints", "knowledgeGroups", "knowledgeGraph", "courseMindMap", "teachingBlueprint", "teachingTimingAudit", "teachingRevisionState", "designWorkspaceRevision", "projectMainline", "teachingOutline", "lessonOutline", "knowledgeLectureSections", "evaluationPlan", "_openmaicClassroomId", "_openmaicScenesCount", "_openmaicSceneOutlines", "moduleTimingPlan", "teacherResources", "teacherClassroomId", "adaptiveLearningPlan", "designGenerationTrace"] as const;
 export type PblTemplateDesign = Pick<Course, typeof designFields[number]> & { content: Omit<CourseContent, "courseSummaryPresentation">; resources?: Omit<CourseResource, "downloadedBy">[] };
 export type PblTemplateSnapshot = { schemaVersion: 2; kind: "pbl-course"; design: PblTemplateDesign };
 function pick<T, K extends keyof T>(value: T, fields: readonly K[]): Pick<T, K> {
@@ -26,10 +26,11 @@ export function decodePblTemplate(snapshot: unknown): PblTemplateDesign | null {
 export function createPblTemplateCourse(id: string, input: Partial<PblTemplateDesign> = {}, timestamps?: { createdAt: string; updatedAt: string }): Course {
   const now = new Date().toISOString();
   return {
+    evaluationContractVersion: 2,
     id, name: input.name ?? "未命名课程", subject: input.subject ?? "", grade: input.grade ?? "", hours: input.hours ?? 1,
     summary: input.summary ?? "", drivingQuestion: input.drivingQuestion ?? "", status: "draft", stages: input.stages ?? getStagesForSystemMode(),
     currentStageIndex: 0, students: [], resources: (input.resources ?? []).map((resource) => ({ ...resource, downloadedBy: [] })), pblConfig: normalizePblCourseConfig(input.pblConfig),
-    content: { pblOutline: "", knowledgePoints: [], lessonOutline: [], evaluationPlan: { dimensions: [], overallRubric: "", flows: DEFAULT_EVALUATION_FLOWS.map((flow) => ({ ...flow, evidenceRequirements: [...flow.evidenceRequirements] })) }, ...input.content },
+    content: { pblOutline: "", knowledgePoints: [], lessonOutline: [], evaluationPlan: { scoringMode: "teacher-final", dimensions: [], overallRubric: "", flows: TEACHER_FINAL_EVALUATION_FLOWS.map((flow) => ({ ...flow, evidenceRequirements: [...flow.evidenceRequirements] })) }, ...input.content },
     ...pick(input, designFields), createdAt: timestamps?.createdAt ?? now, updatedAt: timestamps?.updatedAt ?? now,
   };
 }

@@ -173,4 +173,31 @@ describe("quick-design resume policy", () => {
       ],
     })).toBe(true);
   });
+
+  it('compares confirmed content across JSONB object ordering without ignoring teaching order or identity', () => {
+    const reorderObjects = (value: unknown): unknown => Array.isArray(value) ? value.map(reorderObjects)
+      : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).reverse().map(([key, nested]) => [key, reorderObjects(nested)])) : value;
+    const request = { courseId: 'course-1', teacherBrief: '', confirmedPreparation: {
+      sessionId: 'preparation-1', revision: 3, confirmedAt: '2026-10-23T00:00:00Z', confirmedBy: 'teacher-1',
+      referenceIds: [], textbookSelections: [],
+      plan: { courseName: '蒸发', grade: '七年级', knowledgePoints: [{ id: 'first', depth: '观察现象' }, { id: 'second', depth: '解释条件' }],
+        stagePlan: { stages: [{ key: 'launch', durationMin: 5 }, { key: 'ai-learning', durationMin: 15 }] } },
+    } };
+    const roundTripped = JSON.parse(JSON.stringify(reorderObjects(request)));
+    expect(JSON.stringify(roundTripped.confirmedPreparation)).not.toBe(JSON.stringify(request.confirmedPreparation));
+    expect(isSameCourseDesignRequest(request, roundTripped)).toBe(true);
+    expect(isSameCourseDesignRequest(request, { ...roundTripped,
+      confirmedPreparation: { ...roundTripped.confirmedPreparation, revision: 4 } })).toBe(false);
+    roundTripped.confirmedPreparation.plan.knowledgePoints.reverse();
+    expect(isSameCourseDesignRequest(request, roundTripped)).toBe(false);
+    roundTripped.confirmedPreparation.plan.knowledgePoints.reverse();
+    roundTripped.confirmedPreparation.plan.knowledgePoints[0].depth = '新增未确认深度';
+    expect(isSameCourseDesignRequest(request, roundTripped)).toBe(false);
+
+    const packageRequest = { courseId: 'course-1', teacherBrief: '', resourcePackage: { id: 'package', revision: 1,
+      source: { id: 'zip', fileName: 'course.zip' }, draft: { grade: '七年级', stages: [{ key: 'launch', durationMin: 5 }] } } };
+    expect(isSameCourseDesignRequest(packageRequest, reorderObjects(packageRequest))).toBe(true);
+    expect(isSameCourseDesignRequest(packageRequest, { ...packageRequest,
+      resourcePackage: { ...packageRequest.resourcePackage, revision: 2 } })).toBe(false);
+  });
 });

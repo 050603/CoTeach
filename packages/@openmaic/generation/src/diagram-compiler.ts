@@ -337,7 +337,7 @@ export function resolveDiagramSequenceGroups(plan: DiagramPlan): DiagramSequence
   });
 }
 
-function parseEdges(component: DiagramComponent): DirectedEdge[] {
+function parseEdges(component: DiagramPlan): DirectedEdge[] {
   const nodes = component.nodes;
   if (!Array.isArray(nodes) || nodes.length < (component.topology === 'cycle' ? 3 : 2) || nodes.length > 12) {
     fail('the topology requires 2–12 sequence/branch nodes or 3–12 cycle nodes');
@@ -410,8 +410,34 @@ function parseEdges(component: DiagramComponent): DirectedEdge[] {
   return [...required, ...extra];
 }
 
+/** A saved plan may label an explicitly complete fork as a sequence. Project
+ * only that unambiguous graph for execution; never alter the saved plan, infer
+ * an edge, reinterpret a full ordered chain, or relax the strict compiler. */
+export function projectExplicitBranchDiagram<T extends DiagramPlan>(plan: T,
+  onDiagnostic?: (detail: string) => void): T {
+  if (plan.topology !== 'sequence' || plan.sequenceGroups !== undefined
+    || ('presentation' in plan && plan.presentation === 'steps')
+    || !Array.isArray(plan.nodes) || plan.nodes.length < 3 || !Array.isArray(plan.edges) || !plan.edges.length) return plan;
+  try { parseEdges(plan); return plan; } catch { /* Preserve valid sequence and feedback contracts unchanged. */ }
+  const projected = { ...plan, topology: 'branch' as const };
+  try {
+    // The branch parser requires unique known nodes/edges, one root, complete
+    // reachability and an acyclic graph. Invalid or ambiguous data stays strict.
+    const edges = parseEdges(projected);
+    const outgoing = new Map<string, number>();
+    for (const edge of edges) outgoing.set(edge.from, (outgoing.get(edge.from) ?? 0) + 1);
+    if (![...outgoing.values()].some((count) => count > 1)) return plan;
+    const missingAdjacent = plan.nodes.slice(0, -1).some((node, index) =>
+      !edges.some((edge) => edge.from === node.id && edge.to === plan.nodes[index + 1]!.id));
+    if (!missingAdjacent) return plan;
+  } catch { return plan; }
+  onDiagnostic?.('图示类型误标已归一：完整显式边构成单根分支，按 branch 编译；原节点、边、标签与保存首稿不变，不补充线性相邻边');
+  return { ...plan, topology: 'branch' };
+}
+
 /** Reserve the same native identities that valid graph compilation emits. */
 export function diagramOutputIds(plan: DiagramPlan, id: string): string[] {
+  plan = projectExplicitBranchDiagram(plan);
   const component = { ...plan, type: 'diagram' as const, id } as DiagramComponent;
   const edges = parseEdges(component);
   const groups = resolveDiagramSequenceGroups(component);
@@ -422,7 +448,7 @@ export function diagramOutputIds(plan: DiagramPlan, id: string): string[] {
 
 /** Longest-path levels preserve every fork and merge without inventing a
  * transition between siblings. Node order only breaks ties within a level. */
-function branchLevels(component: DiagramComponent, edges: readonly DirectedEdge[]): string[][] {
+function branchLevels(component: DiagramPlan, edges: readonly DirectedEdge[]): string[][] {
   const incoming = new Map(component.nodes.map((node) => [node.id, 0]));
   const outgoing = new Map(component.nodes.map((node) => [node.id, [] as string[]]));
   for (const edge of edges) {
@@ -1243,6 +1269,7 @@ export async function compileMeasuredDiagramComponent(
   textMeasure: import('./text-layout-compiler.js').TextMeasure,
   options: MeasuredDiagramCompilerOptions = {},
 ): Promise<PPTElement[]> {
+  component = projectExplicitBranchDiagram(component, options.onDiagnostic);
   if (options.allowExternalAnnotation && component.annotationPlacement === 'external') {
     component = { ...component, annotation: undefined };
   }
@@ -1477,6 +1504,7 @@ export async function measureDiagramAllocations(
   options: Pick<MeasuredDiagramCompilerOptions, 'nodeFontSize' | 'preserveNativeComposition'>
     & Pick<DiagramComponent, 'orientation' | 'presentation'> = {},
 ): Promise<DiagramAllocation[]> {
+  plan = projectExplicitBranchDiagram(plan);
   const left = bounds.left ?? 50;
   const top = bounds.top ?? 140;
   const maxWidth = Math.min(bounds.maxWidth ?? 900, 950 - left);

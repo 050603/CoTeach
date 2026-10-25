@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { courseDetailedEditHref, courseLibraryStatus, coursePreparationHref, isCourseGenerationActive } from "./preparation-navigation";
+import { courseDetailHref, courseDetailedEditHref, courseEditorHref, courseLibraryStatus, coursePreparationHref, isCourseGenerationActive, resolvePreparationReturnHref } from "./preparation-navigation";
 
 describe("course preparation navigation", () => {
+  it("keeps the selected stage and page through an editor round trip", () => {
+    const detail = courseDetailHref("course/one", { view: "content", stage: "ai-learning", section: "section one", sceneId: "page/2" });
+    const editor = new URL(courseEditorHref("course/one", "classroom", { sceneId: "page/2", returnTo: detail }), "https://coteach.local");
+    expect(editor.searchParams.get("sceneId")).toBe("page/2");
+    expect(resolvePreparationReturnHref(editor.searchParams.get("returnTo"), "course/one")).toBe(detail);
+  });
+
+  it.each(["https://example.com", "//example.com", "javascript:alert(1)", "/teacher/prepare/other/preview", "/teacher/prepare/course/preview/extra", "/teacher/prepare/course/../other/preview", "/teacher/prepare/course/preview\\evil", "/teacher/prepare/course/preview\n"])("rejects unsafe or unrelated returns: %s", (value) => {
+    expect(resolvePreparationReturnHref(value, "course")).toBe("/teacher/prepare/course/preview");
+  });
   it("routes preview edits directly into the course design workspace", () => {
     const href = courseDetailedEditHref("course/one");
     expect(href).toBe("/teacher/prepare/course%2Fone/verify/edit");

@@ -1,3 +1,4 @@
+import { canReadPblPeerArtifact } from "@/lib/evaluation/pbl-artifact-access";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
@@ -32,7 +33,8 @@ async function getMeasured(
     include: { artifact: { include: { participation: { include: { enrollment: true } } } }, fileAsset: true } });
   if (!version) return new Response(null, { status: 404 });
   if (auth.claims.role === 'student' && version.artifact.participation.enrollment.userId !== auth.claims.sub
-    && !(await canReadActiveShowcaseArtifact(auth.claims, courseId, version.id))) {
+    && !(await canReadActiveShowcaseArtifact(auth.claims, courseId, version.id))
+    && !(await canReadPblPeerArtifact(auth.claims, courseId, version.id))) {
     return new Response(null, { status: 404 });
   }
   if (version.artifact.type === 'DOCUMENT_ARCHIVE') return Response.json({ kind: 'document', versionId: version.id,

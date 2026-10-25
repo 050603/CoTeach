@@ -6,6 +6,12 @@ import {
 } from "./pbl-course-config";
 
 describe("PBL course configuration", () => {
+  it("keeps document content monitoring opt-in and accepts only an explicit boolean", () => {
+    expect(normalizePblCourseConfig().documentPasteMonitoringEnabled).toBe(false);
+    expect(normalizePblCourseConfig({ documentPasteMonitoringEnabled: true }).documentPasteMonitoringEnabled).toBe(true);
+    expect(normalizePblCourseConfig({ documentPasteMonitoringEnabled: false }).documentPasteMonitoringEnabled).toBe(false);
+    expect(normalizePblCourseConfig({ documentPasteMonitoringEnabled: "true" as unknown as boolean }).documentPasteMonitoringEnabled).toBe(false);
+  });
   it("defaults project-practice web search off while preserving old config values", () => {
     expect(normalizePblCourseConfig().resourceInquiryMode).toBe("llm");
     expect(normalizePblCourseConfig().practiceWebSearchEnabled).toBe(false);
@@ -97,5 +103,6 @@ describe("PBL course configuration", () => {
     expect(text).toContain("companionStagePolicies");
     expect(text).not.toContain('"reflection": {');
     expect(text).toContain("过程记录");
+    expect(text).not.toContain("documentPasteMonitoringEnabled");
   });
 });

@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { teacherPlatformFetch } from "@/lib/platform/client";
 import { templateContentSchema, type TemplateContent } from "@/lib/platform/template-content";
-import { TeacherPlatformHeader, TeacherPlatformPage } from "@/components/platform/teacher-shell";
+import { PreparationShell } from "@/components/teacher/preparation-shell";
 
 type Step = 0 | 1 | 2;
 type Draft = { content: TemplateContent; brief: string; step: Step };
@@ -169,8 +169,7 @@ export default function NewTeacherTemplatePage() {
     }
   }
 
-  return <TeacherPlatformPage>
-    <TeacherPlatformHeader active="templates" backHref="/teacher/templates" backLabel="返回课程库" />
+  return <PreparationShell role="teacher">
 
     <div className="pbl-workspace-content">
       <div className="grid gap-8 lg:grid-cols-[250px_minmax(0,1fr)]">
@@ -221,5 +220,5 @@ export default function NewTeacherTemplatePage() {
         </section>
       </div>
     </div>
-  </TeacherPlatformPage>;
+  </PreparationShell>;
 }

@@ -12,7 +12,7 @@ import {
   RefreshCw,
   Users,
 } from "lucide-react";
-import { DashboardShell } from "@/components/dashboard-shell";
+import { PreparationShell } from "@/components/teacher/preparation-shell";
 import { InviteCodeCard } from "@/components/invite-code-card";
 import { Card, Pill, PrimaryButton, SaveStatus } from "@/components/ui";
 import { useSession, useCourse, useHydrated } from "@/lib/session/store";
@@ -20,6 +20,8 @@ import { useCoursePresence } from "@/hooks/use-course-presence";
 import { getNewSystemCourseReadiness } from "@/lib/classroom/new-system-course";
 import { isAdvisoryCourseReadinessCheck } from "@/lib/course-quality-review/teacher-review";
 import { MakeArtifactModeSetting } from "@/components/teacher/make-artifact-mode-setting";
+import { DocumentContentMonitorSetting } from "@/components/teacher/document-content-monitor-setting";
+import { EvaluationSetupEntry } from "@/components/evaluation/teacher-evaluation";
 
 export default function TeachSetupWorkspace({ activityId, offeringId, templateVersionId, templateId }: { activityId: string; offeringId: string; templateVersionId: string; templateId: string }) {
   const params = useParams<{ id: string }>();
@@ -53,22 +55,22 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
 
   if (!hydrated) {
     return (
-      <DashboardShell backHref={`/teacher/classes/${encodeURIComponent(offeringId)}`} backLabel="返回教学班" role="teacher" userName={user.name} variant="bare">
+      <PreparationShell backHref={`/teacher/classes/${encodeURIComponent(offeringId)}`} backLabel="返回教学班" role="teacher" userName={user.name} variant="bare">
         <div className="grid place-items-center py-20 text-stone-500">加载中…</div>
-      </DashboardShell>
+      </PreparationShell>
     );
   }
 
   if (!course) {
     return (
-      <DashboardShell backHref={`/teacher/classes/${encodeURIComponent(offeringId)}`} backLabel="返回教学班" role="teacher" userName={user.name} variant="bare">
+      <PreparationShell backHref={`/teacher/classes/${encodeURIComponent(offeringId)}`} backLabel="返回教学班" role="teacher" userName={user.name} variant="bare">
         <div className="grid place-items-center py-20 text-stone-500">
           未找到课程。
           <Link className="mt-4 text-blue-700 hover:underline" href={`/teacher/classes/${offeringId}`}>
             返回课程列表
           </Link>
         </div>
-      </DashboardShell>
+      </PreparationShell>
     );
   }
 
@@ -113,7 +115,7 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
   }
 
   return (
-    <DashboardShell
+    <PreparationShell
       backHref={`/teacher/classes/${encodeURIComponent(offeringId)}`}
       backLabel="返回教学班"
       role="teacher"
@@ -129,7 +131,7 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
           <ArrowLeft size={17} />
         </Link>
         <div>
-          <h1 className="text-[28px] font-bold">班级配置</h1>
+          <h1 className="text-[28px] font-bold">开课设置</h1>
         </div>
       </div>
 
@@ -147,7 +149,7 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
                 className="mt-4 inline-flex h-10 items-center rounded-[7px] bg-amber-900 px-4 text-sm font-bold text-white hover:bg-amber-800"
                 href={`/teacher/prepare/${encodeURIComponent(templateId)}/preview${readinessBlockers.some((check) => check.id === "teacher-review") ? "?view=checks" : ""}`}
               >
-                返回发布中心
+                返回课程详情
               </Link>
             </Card>
           ) : null}
@@ -164,9 +166,10 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
             <div className="flex flex-wrap items-start justify-between gap-3">
               <h2 className="text-xl font-bold">五阶段课堂</h2>
               {course.status !== "finished" ? <MakeArtifactModeSetting course={course} /> : null}
+              <EvaluationSetupEntry course={course} />
             </div>
             <div className="mt-4 space-y-3">
-              <p className="text-sm leading-6 text-stone-600">项目启动、成果汇报与评价采用轻量资源授课；知识讲授采用分节学习、小测与助教讲解；项目实践的成果形式由教师在右上角统一设置。第 5 阶段使用实验模式配置的后测题目。</p>
+              <p className="text-sm leading-6 text-stone-600">项目启动、成果汇报采用轻量资源授课；知识讲授采用分节学习、小测与助教讲解；项目实践的成果形式由教师统一设置。{course.evaluationContractVersion === 2 ? "第 5 阶段为项目评价，包含自评、互评与教师定评；AI 过程评价贯穿学习与实践。前后测在实验拓展中独立配置和开放。" : "第 5 阶段使用实验模式配置的后测题目。"}</p>
               <div className="grid gap-2 sm:grid-cols-5">
                 {course.stages.map((stage, index) => <div className="rounded-[8px] border border-blue-100 bg-blue-50/70 p-3" key={stage.key}><span className="text-xs font-black text-blue-700">阶段 {index + 1}</span><p className="mt-1 text-sm font-bold text-stone-900">{stage.label}</p></div>)}
               </div>
@@ -175,6 +178,7 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
 
           <Card>
             <h2 className="text-xl font-bold">人数与配置</h2>
+            <div className="mt-4"><DocumentContentMonitorSetting course={course} scope="classroom" /></div>
             <div className="mt-4 grid gap-4 sm:grid-cols-2">
               <label className="block">
                 <span className="mb-2 block text-sm font-semibold text-stone-700">
@@ -304,13 +308,13 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
                 onClick={start}
                 type="button"
               >
-                <PlayCircle size={18} /> {starting ? "正在开始…" : course.status === "finished" ? "本场课堂已结束" : "开始上课"}
+                <PlayCircle size={18} /> {starting ? "正在开始…" : course.status === "finished" ? "本场课堂已结束" : "开始课堂"}
               </PrimaryButton>
             )}
             <p className="mt-3 text-center text-xs text-stone-500">
               {isTeaching
                 ? "课堂已开启，可随时进入教室推进阶段"
-                : "开始上课后学生可进入本场课堂；教学班邀请码继续有效"}
+                : "开始课堂后学生可进入本场课堂；教学班邀请码继续有效"}
             </p>
             <SaveStatus state={saveState} lastSavedAt={lastSavedAt} onRetry={() => void retrySave()} />
             {startError ? <p className="mt-2 text-center text-xs font-semibold text-red-700">{startError}</p> : null}
@@ -342,6 +346,6 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
           )}
         </aside>
       </div>
-    </DashboardShell>
+    </PreparationShell>
   );
 }

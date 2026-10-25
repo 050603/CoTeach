@@ -28,6 +28,8 @@
 
 此接口导出上述事实、消息与提交记录，不是全库备份。公开讨论逐轮正文、干预实体、成果文件和所有评价没有独立的分页类型；部分历史 AI 正文仅在旧事件 payload 中，不是 `AiMessage`，须同时保留 `type=ai&includeContent=true`。是否有相应记录应按实际写入入口核对，不能把未返回的数据推断为没有发生。
 
+V2 项目评价页面另提供 JSON 导出，内容严格取当前身份获授权的评价快照。教师导出包含本场个人评价档案与可追溯互评；学生只导出本人的自评、分配任务及已发布结果，不绕过匿名或发布限制。发布的 AI 报告保留原版本，新任务不会改写既有学生导出。过程报告不与实验测量合并计分；研究备份还需保留 `Evaluation`、`PeerReviewAssignment` 和版本化的 `AiSupportRecord`。
+
 ## 内容与身份
 
 默认采用字段白名单，不返回顶层用户、选课、参与、请求或会话 ID，也不返回姓名、对话文本和自由文本 payload。保留的 `researchKey` 是选课假名标识，可关联同一选课下的事实，不是完全匿名数据。`ai.actor` 是 `student`、`assistant`、`system` 等角色类别。
@@ -48,6 +50,8 @@
 新 AI 事实可使用 `payload.schemaVersion=2`、`payload.detail.contentRef=AiMessage` 和 `messageId` 引用唯一正文。`type=ai&includeContent=true` 会批量读取这些消息，并核对事件会话、用户、参与及教学班归属后填充 `content`；旧的内联正文优先保留。消息缺失或归属冲突时保留原始引用和空正文，并增加 `contentResolution=message_reference_unresolved`，不能把它解释为学生发送了空文本。默认内容关闭时不读取引用正文。原始数据库或研究包中应同时保留事件和消息两表，以便离线解析引用。
 
 `quality=complete` 仅表示有 `researchKey`，不表示课程质量、测量有效性或记录完整性已经通过检查。`missing_research_key` 表示缺少研究身份快照；课程级、教师级事实本来可能不对应某条选课，部分历史记录也无法可靠回填。应结合事件语义处理，不能伪造匹配或统一认定为采集丢失。
+
+文档粘贴提醒使用独立业务事件 `document_content_reminder`，学生说明与教师核实使用追加的历史事件；它们表示观察和待核实状态，不是 AI 生成或违规结论，也不进入过程评分。`type=domain` 按既有 `includeContent` 规则导出。项目实践教学导出中的 `contentMonitorEvents` 与 AI 协作记录分开，默认不含片段、判断理由和自由文本说明，显式 `includeContent=true` 才包含这些正文。
 
 ## 参数与分页
 

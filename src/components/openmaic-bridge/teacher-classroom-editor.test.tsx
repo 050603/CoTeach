@@ -75,6 +75,21 @@ beforeEach(() => {
 });
 
 describe('teacher classroom save lifecycle', () => {
+  it('changes the URL page cursor without reloading or discarding the live draft', async () => {
+    const initial = classroom();
+    mocks.fetch.mockResolvedValueOnce(Response.json({ success: true, classroom: initial }));
+    const { rerender } = render(editor());
+    await screen.findByText('课堂编辑区域');
+    act(() => mocks.store.setState({ scenes: initial.scenes.map((scene) => ({ ...scene, title: '保留本地修改' })) }));
+    rerender(<TeacherClassroomEditor courseId="course-1" courseName="课程" backHref="/teacher" initialSceneId="s2" />);
+    expect(mocks.store.getState().currentSceneId).toBe('s2');
+    expect(mocks.store.getState().scenes[0].title).toBe('保留本地修改');
+    rerender(editor());
+    expect(mocks.store.getState().scenes[0].title).toBe('保留本地修改');
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+    expect(screen.getByRole('button', { name: '保存课堂' })).toBeEnabled();
+  });
+
   it('opens the requested review scene and selects a valid slide element', async () => {
     const initial = classroom();
     const reviewScene = initial.scenes[1];
@@ -144,5 +159,24 @@ describe('teacher classroom save lifecycle', () => {
     expect(mocks.fetch).toHaveBeenCalledTimes(2);
     expect(mocks.store.getState().scenes[0].title).toBe('未保存修改');
     confirm.mockRestore();
+  });
+
+  it('offers save, discard and cancel on return and retains the draft when save fails', async () => {
+    const initial = classroom();
+    mocks.fetch.mockResolvedValueOnce(Response.json({ success: true, classroom: initial }));
+    mocks.fetch.mockResolvedValueOnce(Response.json({ error: '暂时无法保存' }, { status: 503 }));
+    render(editor());
+    await screen.findByText('课堂编辑区域');
+    act(() => mocks.store.setState({ scenes: initial.scenes.map((scene) => ({ ...scene, title: '不能丢失的修改' })) }));
+    fireEvent.click(screen.getByRole('button', { name: '返回课程详情' }));
+    expect(screen.getByRole('dialog', { name: '保存当前修改后再离开？' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(mocks.store.getState().scenes[0].title).toBe('不能丢失的修改');
+    fireEvent.click(screen.getByRole('button', { name: '返回课程详情' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存并继续' }));
+    await screen.findByText('暂时无法保存');
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(mocks.store.getState().scenes[0].title).toBe('不能丢失的修改');
+    expect(screen.getByRole('button', { name: '放弃修改' })).toBeEnabled();
   });
 });

@@ -1172,6 +1172,26 @@ export class PlaybackEngine {
     return { action: res.action, sceneId: res.sceneId };
   }
 
+  /** One adjacent lecture clip; never preload beyond a student activity. */
+  private getNextNarrationUrl(): string | undefined {
+    for (let sceneIndex = this.sceneIndex; sceneIndex <= this.sceneIndex + 1; sceneIndex++) {
+      const scene = this.scenes[sceneIndex];
+      if (!scene || scene.type !== 'slide') return;
+      const actions = scene.actions ?? [];
+      const start = sceneIndex === this.sceneIndex ? this.actionIndex : 0;
+      for (let index = start; index < actions.length; index++) {
+        const action = actions[index];
+        if (action.type === 'discussion' && !this.consumedDiscussions.has(action.id)) return;
+        if (action.type === 'play_video') return;
+        if (action.type !== 'speech') continue;
+        const timed = action as SpeechAction & { activityPauseSec?: number; timelinePauseSec?: number };
+        if (Number(timed.activityPauseSec) > 0) return;
+        if (Number(timed.timelinePauseSec) > 0) continue;
+        return action.audioUrl;
+      }
+    }
+  }
+
   /**
    * Core processing loop: consume the next action.
    */
@@ -1412,6 +1432,7 @@ export class PlaybackEngine {
             }
             if (audioStarted) {
               this.startAudioSpeechClock(speechAction);
+              this.audioPlayer.preloadNext?.(this.getNextNarrationUrl());
             } else {
               if (this.scenes[this.sceneIndex]?.ttsPolicy === 'target-duration') {
                 const error = new Error(`课堂语音资源缺失：${speechAction.id}`);

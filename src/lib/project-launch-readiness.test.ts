@@ -95,6 +95,7 @@ describe("project launch readiness", () => {
         difficultyLevel: "standard",
         resourceInquiryMode: "llm",
         practiceWebSearchEnabled: true,
+        documentPasteMonitoringEnabled: false,
         makeArtifactMode: "document",
         evidenceRequirements: [],
         outcome: { artifact: "", presentation: "", reflection: "" },

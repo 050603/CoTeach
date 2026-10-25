@@ -42,6 +42,11 @@ async function main() {
   if (args[0] !== '--held') return (await runProductionTask(args)).code;
   process.env.OPENPBL_PRODUCTION_TASK_LOCK = lockFile;
   const [task, ...extra] = args.slice(1);
+  // The full Next.js type-check worker can exceed Node's default 4 GiB heap.
+  // This applies only to build children; explicit operator limits still win.
+  if (task === 'build' && !/(?:^|[\s"'])--max[-_]old[-_]space[-_]size(?:=|\s)/u.test(process.env.NODE_OPTIONS ?? '')) {
+    process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --max-old-space-size=8192`.trim();
+  }
   const node = script => [process.execPath, [script]];
   let commands;
   if (task === 'build') commands = [

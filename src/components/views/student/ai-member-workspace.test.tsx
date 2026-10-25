@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { AiMemberWorkspace, type AiMemberWorkspaceMessage } from "./ai-member-workspace";
@@ -27,6 +27,7 @@ function workspaceProps(overrides: Record<string, unknown> = {}) {
     onAdoptDelivery: vi.fn(),
     onChangeDraft: vi.fn(),
     onClose: vi.fn(),
+    onViewDocument: vi.fn(),
     onDismissError: vi.fn(),
     onDeleteMessage: vi.fn(),
     onRetryMessage: vi.fn(),
@@ -45,6 +46,24 @@ function workspaceProps(overrides: Record<string, unknown> = {}) {
 }
 
 describe("document AI member workspace", () => {
+  it("offers document preview, application and rejection in the chat", () => {
+    const props = workspaceProps({
+      onViewDocument: vi.fn(),
+      pendingDelivery: { title: "整理段落", summary: "保留原意", content: "整理后的记录",
+        documentActions: [{ operation: "replace", targetText: "原段落", content: "新段落", description: "整理现有记录" }],
+        sources: [], researchMode: "none", previewReady: true },
+    });
+    render(<AiMemberWorkspace {...props} />);
+    expect(screen.getByText("修改尚未应用，请查看正文标记后决定。")).toBeInTheDocument();
+    expect(screen.getByText("拟删除")).toBeInTheDocument();
+    expect(screen.getByText("拟新增")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "查看正文中的修改" }));
+    fireEvent.click(screen.getByRole("button", { name: "确认并应用到文档" }));
+    fireEvent.click(screen.getByRole("button", { name: "暂不采用" }));
+    expect(props.onViewDocument).toHaveBeenCalledOnce();
+    expect(props.onAdoptDelivery).toHaveBeenCalledOnce();
+    expect(props.onRejectDelivery).toHaveBeenCalledOnce();
+  });
   it("keeps discussion available while a delivery awaits review", () => {
     const props = workspaceProps({
       pendingDelivery: {
@@ -95,6 +114,32 @@ describe("document AI member workspace", () => {
     rerender(<AiMemberWorkspace {...props} messages={[{ ...request, requestStatus: "cancelled" }]} />);
     expect(screen.queryByRole("status", { name: "AI 组员正在处理" })).not.toBeInTheDocument();
     expect(screen.getByText("已取消")).toBeInTheDocument();
+  });
+
+  it("keeps elapsed waiting time through recovery and lets students return to editing", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-25T08:00:00Z"));
+    try {
+      const request: AiMemberWorkspaceMessage = {
+        id: "pending", role: "user", content: "统一标题编号", createdAt: "2026-10-25T08:00:00Z",
+        requestId: "pending-request", requestStatus: "processing", requestPhase: "running",
+      };
+      const props = workspaceProps({ busy: true, messages: [request] });
+      const { rerender, unmount } = render(<AiMemberWorkspace {...props} />);
+      expect(screen.getByText("已等待 0 秒，你可以继续编辑文档。")).toHaveAttribute("aria-live", "off");
+      act(() => vi.advanceTimersByTime(65_000));
+      expect(screen.getByText("已等待 1 分 5 秒，你可以继续编辑文档。")).toBeInTheDocument();
+      rerender(<AiMemberWorkspace {...props} messages={[{ ...request, requestStatus: "recovering" }]} />);
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(screen.getByText("已等待 1 分 6 秒，你可以继续编辑文档。")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "收起 AI 组员" }));
+      expect(props.onClose).toHaveBeenCalledOnce();
+      rerender(<AiMemberWorkspace {...props} busy={false} messages={[{ ...request, requestStatus: undefined }]} />);
+      expect(screen.queryByText(/已等待/)).not.toBeInTheDocument();
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not scroll away from history when a new message arrives", () => {

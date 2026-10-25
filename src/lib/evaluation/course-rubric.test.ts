@@ -21,3 +21,21 @@ describe("confirmed course rubric", () => {
     expect(normalizeCourseRubricScore({ ...changed, rubricScores: [score] }, score)).toBe(score);
   });
 });
+
+describe("teacher-final classroom rubric", () => {
+  it("preserves original weights as history while new grading needs only teacher evidence", () => {
+    const current = { ...course, evaluationContractVersion: 2 as const };
+    const plan = courseEvaluationPlan(current);
+    expect(plan.scoringMode).toBe("teacher-final");
+    expect(plan.flows?.find(f => f.sourceRole === "ai")).toMatchObject({ weight: 0, scored: false });
+    expect(plan.flows?.find(f => f.sourceRole === "peer")).toMatchObject({ enabled: false, scored: false });
+    const result = normalizeCourseRubricScore(current, { ...score, aiDimensionScores: undefined });
+    expect(result).toMatchObject({ teacherTotal: 86, aiTotal: null, finalTotal: 86, rubricSnapshot: { sourceWeights: { teacher: 70, ai: 30 }, scoringMode: "teacher-final" } });
+    expect(course.content.stagePlan?.evaluationRubric?.sourceWeights).toEqual({ teacher: 70, ai: 30 });
+  });
+  it("does not reinterpret an existing weighted score when the surrounding contract changes", () => {
+    const previous = normalizeCourseRubricScore(course, score);
+    const current = { ...course, evaluationContractVersion: 2 as const, rubricScores: [previous] };
+    expect(normalizeCourseRubricScore(current, score).finalTotal).toBe(80);
+  });
+});

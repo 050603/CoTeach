@@ -70,6 +70,23 @@ describe("simplified stage resources", () => {
     expect(screen.queryByText(/教案要求|仅供教师查看的要求/)).toBeNull();
   });
 
+  it("shows collaborative launch instructions to students and teachers without fabricating resource progress", () => {
+    const collaborative = { ...course, resources: [], learningObjectives: ["解释公平实验"], content: { stagePlan: {
+      source: "collaborative-preparation", totalMinutes: 45, projectTask: "设计公平实验", stages: [
+        { key: "launch", title: "项目启动", durationMin: 5, requirements: "观察湿布", outputs: "提出问题", teacherActions: "教师备课笔记" },
+      ],
+    } } } as unknown as Course;
+    const view = render(<SimplifiedStudentStageView course={collaborative} stageKey="launch" />);
+    expect(screen.getByRole("region", { name: "项目启动说明" })).toBeTruthy();
+    expect(screen.getByText("设计公平实验")).toBeTruthy();
+    expect(screen.queryByText("本阶段暂未发布学习资料")).toBeNull();
+    expect(session.markResourceDownloaded).not.toHaveBeenCalled();
+    expect(session.setUiState).not.toHaveBeenCalled();
+    view.rerender(<SimplifiedTeacherStageView course={collaborative} stageKey="launch" presentation="teaching" />);
+    expect(screen.getByRole("region", { name: "项目启动说明" })).toBeTruthy();
+    expect(screen.queryByText("教师备课笔记")).toBeNull();
+  });
+
   it("uses one consistent three-state reading vocabulary", () => {
     const readingCourse = {
       ...course,
@@ -133,13 +150,17 @@ describe("simplified stage resources", () => {
   it("shows only the active stage files and starts a classroom projection", () => {
     render(<SimplifiedTeacherStageView course={course} stageKey="reflection" />);
 
-    expect(screen.getAllByText("反思提示.pdf")).toHaveLength(2);
+    expect(screen.getAllByText("反思提示.pdf")).toHaveLength(1);
     expect(screen.queryByText("启动说明.pdf")).toBeNull();
-    expect(screen.getAllByRole("heading", { name: "学习资料" })).toHaveLength(2);
+    expect(screen.getAllByRole("heading", { name: "学习资料" })).toHaveLength(1);
     expect(screen.queryByText("轻量授课阶段")).toBeNull();
     expect(screen.queryByText(/会自动生成稳定/)).toBeNull();
     expect(screen.getByText(/PPT 请先导出为 PDF/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: "删除学习资料 反思提示.pdf" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "删除学习资料 反思提示.pdf" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "选择与管理资料" }));
+    const resources = screen.getByRole("dialog", { name: "选择与管理资料" });
+    expect(within(resources).getByRole("button", { name: "删除学习资料 反思提示.pdf" })).toBeTruthy();
+    fireEvent.click(within(resources).getByRole("button", { name: "关闭抽屉" }));
     fireEvent.click(screen.getByRole("button", { name: "全屏预览" }));
     expect(within(screen.getByRole("dialog", { name: "学习资料预览" })).getByRole("button", { name: "投屏" })).toBeTruthy();
     fireEvent.click(within(screen.getByRole("dialog", { name: "学习资料预览" })).getByRole("button", { name: "退出全屏阅读" }));
@@ -167,7 +188,9 @@ describe("simplified stage resources", () => {
       ],
     } as Course;
     const view = render(<SimplifiedTeacherStageView course={videoCourse} stageKey="launch" />);
+    fireEvent.click(screen.getByRole("button", { name: "选择与管理资料" }));
     fireEvent.click(screen.getByRole("button", { name: /^视频\s*演示二.mp4/ }));
+    expect(screen.queryByRole("dialog", { name: "选择与管理资料" })).toBeNull();
     const video = document.querySelector("video")!;
     video.currentTime = 37;
     fireEvent.click(screen.getByRole("button", { name: "全屏预览" }));

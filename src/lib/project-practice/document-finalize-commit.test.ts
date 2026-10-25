@@ -32,6 +32,11 @@ describe("admitted archive single-call commit", () => {
     expect(result.payload).toMatchObject({ sourceVersion: 3, submissionVersion: 4, stageKey: "make", submissionId: "view-id", size: 123 });
     expect(mark.mock.calls).toEqual([["lock_scope_write"]]);
   });
+  it("freezes the optional revision note in the draft and immutable receipt", async () => {
+    const result = await commitDocumentArchive(tx, { ...input(), revisionNote: "补充测试依据" });
+    expect(result.payload.revisionNote).toBe("补充测试依据");
+    expect(JSON.parse(mocks.query.mock.calls[0][3]).view.revisionNote).toBe("补充测试依据");
+  });
   it.each([null, [], "scalar", { view: null, retained: true }, { view: false, retained: true }, { view: 0, retained: true }, { view: "", retained: true }, { view: [], retained: true }, { content: "legacy-flat", version: 3 }])("keeps existing JS object/view semantics for %j", async original => {
     await commitDocumentArchive(tx, input(original));
     const plain = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};

@@ -8,6 +8,30 @@ const scope = "course:student:make:code:python";
 describe("confirmed code saves", () => {
   beforeEach(() => { localStorage.clear(); vi.useFakeTimers(); });
   afterEach(() => vi.useRealTimers());
+  it("serializes formal submission and advances the next edit to the archived revision", async () => {
+    let complete!: (value: { submissionVersion: number }) => void;
+    const commit = vi.fn(() => new Promise<{ submissionVersion: number }>(resolve => { complete = resolve; }));
+    const persist = vi.fn().mockResolvedValue({ id: "code", version: 3 });
+    const { result, rerender } = renderHook(({ content }) => useCodeDraft({ scope, content, initial: { id: "code", version: 1, content: "original" }, enabled: true, restore: vi.fn(), persist }), { initialProps: { content: "original" } });
+    let finalizing!: Promise<boolean>;
+    await act(async () => { finalizing = result.current.finalize(commit); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    expect(commit).toHaveBeenCalledWith({ id: "code", version: 1, content: "original" });
+    rerender({ content: "new edit" });
+    let saving!: Promise<boolean>;
+    await act(async () => { saving = result.current.save(); await Promise.resolve(); });
+    expect(persist).not.toHaveBeenCalled();
+    await act(async () => { complete({ submissionVersion: 2 }); await finalizing; await saving; });
+    expect(persist).toHaveBeenCalledWith("new edit", "code", 2, expect.any(String), undefined);
+    expect(result.current.status).toBe("saved");
+  });
+  it("retries an unacknowledged formal submission with the same saved version", async () => {
+    const commit = vi.fn().mockRejectedValueOnce(new Error("lost acknowledgement")).mockResolvedValueOnce({ submissionVersion: 2 });
+    const persist = vi.fn();
+    const { result } = renderHook(() => useCodeDraft({ scope, content: "code", initial: { id: "code", version: 1, content: "code" }, enabled: true, restore: vi.fn(), persist }));
+    await act(async () => { expect(await result.current.finalize(commit)).toBe(false); });
+    await act(async () => { expect(await result.current.finalize(commit)).toBe(true); });
+    expect(commit.mock.calls.map(call => call[0].version)).toEqual([1, 1]); expect(persist).not.toHaveBeenCalled();
+  });
   it("keeps a failed save durable and retries identical content without claiming success", async () => {
     const persist = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce({ id: "code", version: 2 });
     const { result, rerender } = renderHook(({ content }) => useCodeDraft({ scope, content,

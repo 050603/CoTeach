@@ -118,6 +118,23 @@ describe("resolveProjectSupportContext", () => {
     expect(result.sources).toHaveLength(1);
   });
 
+  it.each(["统一标题编号，不改正文。", "修正这段里的错别字。", "把已有记录排成表格，数值不变。", "这些怎么排成表格？", "这个标题怎么编号？"])("does not retrieve for a new local task after an earlier research question: %s", async (message) => {
+    const result = await resolveProjectSupportContext({
+      ...input(), message, history: [{ role: "user", content: "请查找边界值分析的最新资料。" }],
+    });
+    expect(result.retrievalStatus).toBe("not-needed");
+    expect(mocks.searchTextbookEvidence).not.toHaveBeenCalled();
+    expect(mocks.searchLibraryTextbookEvidence).not.toHaveBeenCalled();
+  });
+
+  it.each(["先查找参考资料，再整理格式。", "核验当前版本的 API 规范。", "请核实这个说法。", "请查证一下。", "边界值分析"])("preserves retrieval when the current request needs evidence: %s", async (message) => {
+    const result = await resolveProjectSupportContext({
+      ...input(), message, history: [{ role: "user", content: "统一标题编号。" }],
+    });
+    expect(mocks.searchTextbookEvidence).toHaveBeenCalledOnce();
+    expect(result.retrievalStatus).toBe("textbook-supported");
+  });
+
   it("bases help depth on the student's actual request and reported attempt", async () => {
     const result = await resolveProjectSupportContext({
       ...input(false),
@@ -139,6 +156,21 @@ describe("resolveProjectSupportContext", () => {
     const result = resolveProjectSupportContext({ ...input(), allowRetrieval: false });
     await vi.advanceTimersByTimeAsync(PROJECT_MEMORY_READ_TIMEOUT_MS);
     expect((await result).promptContext).toContain("尚无项目记忆");
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("starts retrieval alongside memory and shares their elapsed wait without extending either deadline", async () => {
+    vi.useFakeTimers();
+    mocks.memoryFindMany.mockImplementation(() => new Promise(() => {}));
+    mocks.searchTextbookEvidence.mockImplementation(() => new Promise(() => {}));
+    const result = resolveProjectSupportContext(input());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.memoryFindMany).toHaveBeenCalledOnce();
+    expect(mocks.searchTextbookEvidence).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(PROJECT_RETRIEVAL_TIMEOUT_MS);
+    const context = await result;
+    expect(context).toMatchObject({ sources: [], retrievalStatus: "unavailable" });
+    expect(context.promptContext).toContain("尚无项目记忆");
     expect(vi.getTimerCount()).toBe(0);
   });
 

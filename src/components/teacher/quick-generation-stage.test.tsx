@@ -32,6 +32,20 @@ afterEach(() => {
 });
 
 describe("QuickGenerationStage", () => {
+  it("lets the teacher leave without cancelling the persisted task", () => {
+    const onLeave = vi.fn();
+    const onCancel = vi.fn();
+    render(<QuickGenerationStage artifacts={[]} backgroundEnabled brief="课程要求" cancelling={false} completed={false}
+      confirmCancel={false} message="正在生成" onCancel={onCancel} onLeave={onLeave} onOpenCourse={vi.fn()}
+      onReview={vi.fn()} progress={20} paused={false} remainingLabel="继续生成中" reviewAvailable={false} startedAt={null} />);
+    fireEvent.click(screen.getByRole("button", { name: "返回课程库" }));
+    expect(onLeave).toHaveBeenCalledTimes(1);
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(screen.getByText("离开页面不会中断生成，可从课程库继续查看。")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "中断生成" }));
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     { completed: false, failed: false, paused: false, recovering: false },
     { completed: false, failed: false, paused: true, recovering: false },

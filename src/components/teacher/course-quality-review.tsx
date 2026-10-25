@@ -15,6 +15,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { Button } from '@/components/ui';
+import { resolvePreparationReturnHref } from '@/lib/courses/preparation-navigation';
 import { ReadonlySlideCanvas } from '@/components/openmaic/slide-renderer/Editor/ReadonlySlideCanvas';
 import type { PersistedClassroomData } from '@/lib/openmaic/server/classroom-storage';
 import type { CourseQualityIssue, CourseQualityReport, TeacherReviewItem } from '@/lib/course-quality-review/types';
@@ -84,10 +85,11 @@ function checkedAtLabel(value?: string): string | undefined {
   }).format(timestamp);
 }
 
-function editorIssueHref(courseId: string, sceneId: string, elementId?: string, questionId?: string): string {
+function editorIssueHref(courseId: string, sceneId: string, elementId?: string, questionId?: string, returnTo?: string): string {
   const params = new URLSearchParams({ sceneId });
   if (elementId) params.set('elementId', elementId);
   if (questionId) params.set('questionId', questionId);
+  if (returnTo) params.set('returnTo', resolvePreparationReturnHref(returnTo, courseId));
   return `/teacher/prepare/${encodeURIComponent(courseId)}/classroom-editor?${params.toString()}`;
 }
 
@@ -139,12 +141,13 @@ function RenderPageCheck({ scene, onComplete }: { scene: Scene; onComplete: (pag
   </div>;
 }
 
-export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, onSummaryChange, visible = true }: {
+export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, onSummaryChange, visible = true, returnTo }: {
   courseId: string;
   onDecisionChange: (value: TeacherReviewDecision) => void;
   onOpenPage: (sceneId: string) => void;
   onSummaryChange?: (summary: CourseQualityReviewSummary) => void;
   visible?: boolean;
+  returnTo?: string;
 }) {
   const [snapshot, setSnapshot] = useState<ReviewSnapshot | null>(null);
   const [error, setError] = useState('');
@@ -330,7 +333,7 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
   const fullCheckDisabled = !snapshot || qualityRunning || pageCheckActive || busy !== null;
 
   return <>
-  <section aria-label="课程质量与教师终审" aria-labelledby="publish-tab-checks" className="overflow-hidden rounded-[14px] border border-stone-200 bg-white" hidden={!visible} id="publish-panel-checks" role="tabpanel">
+  <section aria-label="课程质量与教师终审" className="overflow-hidden rounded-[14px] border border-stone-200 bg-white" hidden={!visible}>
     <header className="border-b border-stone-200 bg-stone-50/55 px-4 py-3 sm:px-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="max-w-3xl">
@@ -436,7 +439,7 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
           >{option.label}<span className="grid min-w-5 place-items-center rounded-full bg-black/5 px-1.5 py-0.5 tabular-nums text-[10px]">{option.count}</span></button>)}
         </div>
 
-        {filter === 'sources' ? <SourceReviewList courseId={courseId} items={snapshot.teacherReviewItems} onOpenPage={onOpenPage} scenes={snapshot.classroom.scenes} summary={snapshot.teacherReviewSummary} /> : filteredIssues.length ? <ol className="mt-4 space-y-3">
+        {filter === 'sources' ? <SourceReviewList courseId={courseId} items={snapshot.teacherReviewItems} onOpenPage={onOpenPage} scenes={snapshot.classroom.scenes} summary={snapshot.teacherReviewSummary} returnTo={returnTo} /> : filteredIssues.length ? <ol className="mt-4 space-y-3">
           {filteredIssues.map((issue) => {
             const blocking = isBlockingIssue(issue);
             const reviewed = acceptedSet.has(issue.id) || issue.status === 'accepted';
@@ -482,7 +485,7 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
 
               {scene && outlineId ? <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-1 border-t border-black/5 pt-2">
                 <button className="inline-flex min-h-11 items-center gap-1 text-xs font-bold text-[var(--pbl-teacher)] hover:underline" onClick={() => onOpenPage(outlineId)} type="button">查看页面 <ChevronRight size={14} /></button>
-                <Link className="inline-flex min-h-11 items-center gap-1 text-xs font-bold text-[var(--pbl-teacher)] hover:underline" href={editorIssueHref(courseId, scene.id, issue.elementId, issue.questionId)}>
+                <Link className="inline-flex min-h-11 items-center gap-1 text-xs font-bold text-[var(--pbl-teacher)] hover:underline" href={editorIssueHref(courseId, scene.id, issue.elementId, issue.questionId, returnTo)}>
                   定位并修改 <ExternalLink size={13} />
                 </Link>
               </div> : null}
@@ -501,12 +504,13 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
   </>;
 }
 
-function SourceReviewList({ courseId, items, onOpenPage, scenes, summary }: {
+function SourceReviewList({ courseId, items, onOpenPage, scenes, summary, returnTo }: {
   courseId: string;
   items: TeacherReviewItem[];
   onOpenPage: (sceneId: string) => void;
   scenes: Scene[];
   summary: string | null;
+  returnTo?: string;
 }) {
   if (!items.length && !summary) return <div className="mt-4 border border-dashed border-stone-300 px-5 py-8 text-center"><span className="mx-auto grid size-10 place-items-center rounded-full bg-emerald-50 text-emerald-700"><Check size={18} /></span><p className="mt-3 text-sm font-bold text-stone-900">当前没有来源或构造说明</p></div>;
   return <section className="mt-4" aria-labelledby="generation-review-title">
@@ -523,7 +527,7 @@ function SourceReviewList({ courseId, items, onOpenPage, scenes, summary }: {
         <p className="mt-2 text-sm font-bold leading-6 text-stone-900">{item.content}</p>
         <p className="mt-1 text-xs leading-5 text-stone-600"><strong>教学用途：</strong>{item.teachingPurpose}</p>
         {item.source ? <p className="mt-1 text-xs leading-5 text-stone-500"><strong>相关来源：</strong>{item.source}</p> : null}
-        {scene && outlineId ? <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1"><button className="inline-flex min-h-11 items-center gap-1 text-xs font-bold text-[var(--pbl-teacher)] hover:underline" onClick={() => onOpenPage(outlineId)} type="button">查看页面 <ChevronRight size={14} /></button><Link className="inline-flex min-h-11 items-center gap-1 text-xs font-bold text-[var(--pbl-teacher)] hover:underline" href={editorIssueHref(courseId, scene.id, item.elementId)}>定位并修改 <ExternalLink size={13} /></Link></div> : null}
+        {scene && outlineId ? <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1"><button className="inline-flex min-h-11 items-center gap-1 text-xs font-bold text-[var(--pbl-teacher)] hover:underline" onClick={() => onOpenPage(outlineId)} type="button">查看页面 <ChevronRight size={14} /></button><Link className="inline-flex min-h-11 items-center gap-1 text-xs font-bold text-[var(--pbl-teacher)] hover:underline" href={editorIssueHref(courseId, scene.id, item.elementId, undefined, returnTo)}>定位并修改 <ExternalLink size={13} /></Link></div> : null}
       </li>;
     })}</ul> : <p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-stone-600">{summary}</p>}
   </section>;

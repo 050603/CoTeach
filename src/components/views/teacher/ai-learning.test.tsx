@@ -53,11 +53,11 @@ describe("AiLearningTeacherView", () => {
     expect(screen.getByText("学生学习情况")).toBeTruthy();
     expect(screen.getByLabelText("学生状态总览")).toBeTruthy();
     const preview = screen.getByText("预览学生 AI 课程");
-    const analytics = screen.getByRole("heading", { name: "全班知识讲授学情" });
+    expect(screen.queryByRole("heading", { name: "全班知识讲授学情" })).toBeNull();
+    fireEvent.click(screen.getByText("补讲与课堂干预"));
     const intervention = screen.getByRole("heading", { name: "教师介入与 PPT 投屏" });
     const students = screen.getByRole("heading", { name: "学生学习情况" });
-    expect(preview.compareDocumentPosition(analytics) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(analytics.compareDocumentPosition(intervention) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(preview.compareDocumentPosition(intervention) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(intervention.compareDocumentPosition(students) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByText("先决知识证据")).toBeNull();
     expect(screen.queryByText("响应状态")).toBeNull();
@@ -143,30 +143,13 @@ describe("AiLearningTeacherView", () => {
         }],
       },
     }} />);
+    fireEvent.click(screen.getByText("补讲与课堂干预"));
 
     expect(screen.getByRole("heading", { name: "教师介入与 PPT 投屏" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "各小节完成率与均分" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "知识点未达标率排名" })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "各小节测验情况" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "各小节完成率与均分" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "知识点未达标率排名" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "各小节测验情况" })).toBeNull();
     expect(screen.queryByRole("heading", { name: "本节逐题详情" })).toBeNull();
-    expect(screen.queryByText("如何建立变量关系？")).toBeNull();
-
-    fireEvent.mouseMove(screen.getAllByText("建立变量关系")[0], { clientX: 100, clientY: 120 });
-    expect(screen.getByRole("tooltip").textContent).toBe("建立变量关系");
-    fireEvent.mouseLeave(screen.getAllByText("建立变量关系")[0]);
-    expect(screen.queryByRole("tooltip")).toBeNull();
-
-    const sectionButton = screen.getByRole("button", { name: /第一节 · 变量关系/ });
-    fireEvent.click(sectionButton);
-    expect(screen.getByRole("heading", { name: "本节逐题详情" })).toBeTruthy();
-    expect(screen.getByText("如何建立变量关系？")).toBeTruthy();
-    expect(screen.getByText("2 人已批阅")).toBeTruthy();
-    expect(sectionButton.getAttribute("aria-expanded")).toBe("true");
-
-    fireEvent.click(sectionButton);
-    expect(screen.queryByRole("heading", { name: "本节逐题详情" })).toBeNull();
-    expect(screen.queryByText("如何建立变量关系？")).toBeNull();
-    expect(screen.getAllByText("建立变量关系").length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText("100% 未达标率")).toBeTruthy();
     expect(screen.getByText("先明确自变量与因变量，再说明变化方向。")).toBeTruthy();
     expect(screen.getAllByText(/第 1 页 · 变量关系与建模/)).toHaveLength(2);
@@ -189,7 +172,7 @@ describe("AiLearningTeacherView", () => {
     };
     const view = render(<AiLearningTeacherView course={immersiveCourse} />);
     expect(screen.getByText("预览学生 AI 课程")).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "各小节完成率与均分" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "各小节完成率与均分" })).toBeNull();
 
     view.rerender(<AiLearningTeacherView course={immersiveCourse} immersive />);
     expect(screen.queryByText("预览学生 AI 课程")).toBeNull();

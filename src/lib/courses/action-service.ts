@@ -1,4 +1,5 @@
 import { enqueueKnowledgeExplanationWarmup } from "./knowledge-explanation-warmup";
+import { notifyProcessEvaluation } from "@/lib/evaluation/process-notifications";
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import type { AuthClaims } from "@/lib/auth/session";
@@ -25,6 +26,7 @@ import { isStudentAiRecordAction, saveStudentAiRecord } from "./student-ai-actio
 import { ClassroomStageTransitionError, rebaseClassroomStageTransition } from "./classroom-stage-transition";
 import { ClassroomTimingInitializationError, classroomTimingInitializationIntent, resolveClassroomTimingInitialization } from "./classroom-timing-initialization";
 import { getStagesForSystemMode } from "@/lib/system-mode";
+import { verifySubmissionAiRevision } from "./submission-ai-revision";
 
 export class CourseActionError extends Error { constructor(readonly code: string, message: string, readonly status: number, readonly details?: unknown) { super(message); } }
 
@@ -100,6 +102,8 @@ async function savePersonalSubmission(
     checkedSubmissionVersion(envelope.action.payload.expectedSubmissionVersion, latest ? asRecord(payload.view ?? payload) as ClassroomSubmission : undefined);
   }
   const submissionVersion = checkedSubmissionVersion(envelope.action.payload.expectedSubmissionVersion, current);
+  const verifiedAiRevision = await verifySubmissionAiRevision(tx, { participationId: participation.id, studentId: claims.sub!, stageKey: submitted.stageKey,
+    submissionType: submitted.type, beforeVersion: submissionVersion - 1, afterVersion: submissionVersion, content: submitted.content, source: envelope.action.payload.aiRevisionSource });
   const now = new Date();
   const submission = { ...submitted, ...(current ? { id: current.id, createdAt: current.createdAt } : {}), version: submissionVersion, updatedAt: now.toISOString() };
   // Raw SQL consumes JSON text directly. Avoid normalizing the complete document
@@ -108,7 +112,7 @@ async function savePersonalSubmission(
   const courseVersion = Number(participation.runtimeVersion ?? 1) + 1;
   const id = crypto.randomUUID();
   const ack: ActionAck = { requestId: envelope.requestId, courseVersion, submissionVersion, eventCursor: `${now.toISOString()}~${id}` };
-  const receiptPayload = { fingerprint, ack, action: { ...envelope.action, payload: { ...envelope.action.payload, submission } }, scope: "student", studentId: claims.sub };
+  const receiptPayload = { fingerprint, ack, action: { ...envelope.action, payload: { ...envelope.action.payload, submission, verifiedAiRevision } }, scope: "student", studentId: claims.sub };
   // Keep the lock and fresh reads separate; only the three durable writes share a statement.
   const committed = await tx.$queryRaw<Array<{ id: string }>>`WITH course AS (
     UPDATE "ClassroomInstance" SET "runtimeConfig" = jsonb_set(
@@ -246,6 +250,9 @@ export async function executeCourseAction(courseId: string, envelope: ActionEnve
     admissionTimeoutError: () => new CourseActionError("COURSE_BUSY", "课堂保存繁忙，请稍后重试", 503),
   } : undefined);
   await publishRealtimeEvent(result.event);
+  if (["UPSERT_SUBMISSION", "SET_STAGE", "ADVANCE_STAGE", "END_TEACHING", "UPDATE_COURSE", "UPSERT_REFLECTION", "UPDATE_STUDENT_PROGRESS"].includes(envelope.action.type)) {
+    notifyProcessEvaluation(courseId, claims.role === "student" ? claims.sub : undefined, ["SET_STAGE", "ADVANCE_STAGE", "END_TEACHING"].includes(envelope.action.type));
+  }
   return result.ack;
 }
 

@@ -27,14 +27,16 @@ const suggestion: AiAssessmentSuggestion = {
 };
 
 describe("process assessment presentation", () => {
-  it("counts unscorable dimensions as zero in the suggestion total", () => {
+  it("does not turn missing evidence into a zero or a misleading total", () => {
     expect(calculateProcessSuggestionTotal([
       { score: 50 },
       { score: undefined },
       { score: null },
       { score: 0 },
       { score: 70 },
-    ])).toBe(24);
+    ])).toBeNull();
+    expect(calculateProcessSuggestionTotal([])).toBeNull();
+    expect(calculateProcessSuggestionTotal([{ score: 0 }, { score: 80 }])).toBe(40);
   });
 
   it("only exposes a teacher-confirmed score to final scoring", () => {

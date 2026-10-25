@@ -40,4 +40,14 @@ describe("linkClassroomToCourse", () => {
     expect(saved.content._openmaicSceneOutlines?.[0]?.mediaGenerations).toHaveLength(1);
     expect(saved.content.teacherResources?.scenes).toHaveLength(1);
   });
+
+  it('checks the current confirmed source inside the course write before replacing its classroom', async () => {
+    const validateCourse = vi.fn(() => { throw new Error('PREPARATION_SOURCE_CHANGED'); });
+    await linkClassroomToCourse('course-1', 'stale-classroom', { scenesCount: 2, stageName: '旧方案' }, { validateCourse });
+    const updater = store.updateCourse.mock.calls[0]?.[1] as (course: Course) => Course;
+    const current = { aiLearningClassroomId: 'current-classroom', content: {} } as Course;
+    expect(() => updater(current)).toThrow('PREPARATION_SOURCE_CHANGED');
+    expect(validateCourse).toHaveBeenCalledWith(current);
+    expect(current.aiLearningClassroomId).toBe('current-classroom');
+  });
 });

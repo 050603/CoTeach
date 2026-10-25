@@ -72,3 +72,28 @@ test('a failed build step does not run later checks or publish a release', async
   assert.equal(result.status, 2, result.stderr);
   await assert.rejects(readFile(path.join(root, '.openpbl-runtime/releases')), { code: 'ENOENT' });
 });
+
+test('build children receive enough heap while preserving explicit operator limits and other options', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'production-task-heap-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(path.join(root, 'scripts'), { recursive: true });
+  await copyFile(new URL('./run-production-task.mjs', import.meta.url), path.join(root, 'scripts/run-production-task.mjs'));
+  await writeFile(path.join(root, 'scripts/build-document-converter-worker.mjs'), `
+    import { writeFileSync } from 'node:fs';
+    writeFileSync('child-options', process.env.NODE_OPTIONS ?? '');
+    process.exit(2);
+  `);
+  for (const [input, expected] of [
+    ['', '--max-old-space-size=8192'],
+    ['--trace-warnings', '--trace-warnings --max-old-space-size=8192'],
+    ['--max-old-space-size=2048', '--max-old-space-size=2048'],
+    ['--max_old_space_size=2048', '--max_old_space_size=2048'],
+    ['"--max-old-space-size=2048"', '"--max-old-space-size=2048"'],
+  ]) {
+    const result = spawnSync(process.execPath, ['scripts/run-production-task.mjs', 'build'], {
+      cwd: root, encoding: 'utf8', timeout: 3000, env: { ...process.env, NODE_OPTIONS: input },
+    });
+    assert.equal(result.status, 2, result.stderr);
+    assert.equal(await readFile(path.join(root, 'child-options'), 'utf8'), expected);
+  }
+});

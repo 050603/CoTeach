@@ -282,7 +282,7 @@ describe("document AI collaboration policy", () => {
     }
   });
 
-  it("allows only confirmed local work for an existing selection", () => {
+  it("requires student confirmation for an explicit local edit", () => {
     const decision = evaluateAiWorkPolicy({
       intent: "edit",
       request: "把这句话润色得更清楚",
@@ -310,7 +310,7 @@ describe("document AI collaboration policy", () => {
     expect(decision.allowedOperations).toEqual(["none"]);
   });
 
-  it("permits bounded auxiliary work while retaining confirmation", () => {
+  it("requires student confirmation for bounded auxiliary work", () => {
     const decision = evaluateAiWorkPolicy({
       intent: "delegate",
       request: "整理已有观察，列出需要核对的资料来源",

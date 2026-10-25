@@ -1,44 +1,40 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { ArrowLeft, Sparkles } from "lucide-react";
-import { DashboardShell } from "@/components/dashboard-shell";
-import { WizardStepper } from "@/components/wizard-stepper";
-import { Pill } from "@/components/ui";
+import { useParams, useSearchParams } from "next/navigation";
+import { Sparkles } from "lucide-react";
+import { PreparationShell } from "@/components/teacher/preparation-shell";
 import { useSession, useCourse, useHydrated } from "@/lib/session/store";
 import { TeacherResourceViewer } from "@/components/openmaic-bridge/teacher-resource-viewer";
 
-const STEPS = [
-  { key: "verify", label: "备课阶段" },
-  { key: "generate", label: "生成课程" },
-  { key: "preview", label: "预览发布" },
-];
+import { courseDetailHref, resolvePreparationReturnHref } from "@/lib/courses/preparation-navigation";
 
 export default function TeacherResourcesPage() {
   const params = useParams<{ id: string }>();
+  const searchParams = useSearchParams();
+  const backHref = resolvePreparationReturnHref(searchParams.get("returnTo"), params.id, courseDetailHref(params.id, { view: "content" }));
   const { user } = useSession();
   const course = useCourse(params?.id);
   const hydrated = useHydrated();
 
   if (!hydrated) {
     return (
-      <DashboardShell backHref={`/teacher/prepare/${encodeURIComponent(params.id)}/preview`} backLabel="返回发布中心" role="teacher" userName={user.name} variant="bare">
+      <PreparationShell backHref={backHref} backLabel="返回课程详情" role="teacher" userName={user.name} variant="bare">
         <div className="grid place-items-center py-20 text-stone-500">加载中…</div>
-      </DashboardShell>
+      </PreparationShell>
     );
   }
 
   if (!course) {
     return (
-      <DashboardShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name} variant="bare">
+      <PreparationShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name} variant="bare">
         <div className="grid place-items-center py-20 text-stone-500">
           未找到课程。
           <Link className="mt-4 text-blue-700 hover:underline" href="/teacher/templates">
             返回课程列表
           </Link>
         </div>
-      </DashboardShell>
+      </PreparationShell>
     );
   }
 
@@ -48,26 +44,15 @@ export default function TeacherResourcesPage() {
   // 无教师资源：提示教师先生成课程
   if (!teacherClassroomId) {
     return (
-      <DashboardShell
-        backHref={`/teacher/prepare/${encodeURIComponent(course.id)}/preview`}
-        backLabel="返回发布中心"
+      <PreparationShell
+        backHref={backHref}
+        backLabel="返回课程详情"
         role="teacher"
         userName={user.name}
         variant="bare"
         currentCourse={{ id: course.id, name: course.name, status: course.status }}
-        headerSlot={
-          <div className="ml-4 hidden min-w-0 lg:block">
-            <WizardStepper current={2} steps={STEPS} />
-          </div>
-        }
       >
         <div className="mb-5 flex items-center gap-3">
-          <Link
-            className="grid h-9 w-9 place-items-center rounded-[6px] border border-stone-200 bg-white text-stone-500 hover:bg-stone-50"
-            href={`/teacher/prepare/${course.id}/preview`}
-          >
-            <ArrowLeft size={17} />
-          </Link>
           <div>
             <h1 className="text-[28px] font-bold">教师授课资源</h1>
           </div>
@@ -79,40 +64,34 @@ export default function TeacherResourcesPage() {
             暂无教师授课资源。
           </p>
           <p className="mt-1 text-xs text-stone-400">
-            完成 AI 课程生成后，系统会按授课大纲拆分各阶段的 PPT、互动演示和讲稿。
+            可在课程详情的教学内容中查看现有课件、任务与讲稿。
           </p>
           <Link
             className="mt-5 inline-flex h-10 items-center gap-1.5 rounded-[6px] bg-blue-600 px-4 text-sm font-semibold text-white hover:bg-blue-700"
-            href={`/teacher/prepare/${course.id}/generate`}
+            href={courseDetailHref(course.id, { view: "content" })}
           >
-            去生成课程
+            查看教学内容
           </Link>
         </div>
-      </DashboardShell>
+      </PreparationShell>
     );
   }
 
   return (
-    <DashboardShell
-      backHref={`/teacher/prepare/${encodeURIComponent(course.id)}/preview`}
-      backLabel="返回发布中心"
+    <PreparationShell
+      backHref={backHref}
+      backLabel="返回课程详情"
       role="teacher"
       userName={user.name}
       variant="bare"
       currentCourse={{ id: course.id, name: course.name, status: course.status }}
-      headerSlot={
-        <div className="ml-4 flex items-center gap-2">
-          <WizardStepper current={2} steps={STEPS} />
-          <Pill tone="blue">教师资源</Pill>
-        </div>
-      }
     >
       <TeacherResourceViewer
         teacherClassroomId={teacherClassroomId}
         teacherResources={teacherResources}
         courseName={course.name}
-        backHref={`/teacher/prepare/${course.id}/preview`}
+        backHref={backHref}
       />
-    </DashboardShell>
+    </PreparationShell>
   );
 }

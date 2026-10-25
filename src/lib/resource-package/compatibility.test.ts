@@ -45,3 +45,16 @@ describe("resource package compatibility review", () => {
     expect(inspectPackageCompatibility(first.stages.map((stage) => JSON.stringify(stage)).join("\n"), []).conflicts).toEqual([]);
   });
 });
+
+describe("PBL resource assessment adaptation", () => {
+  it("preserves self/peer feedback and the original rubric without forcing AI into the final grade", () => {
+    const draft = emptyResourcePackageDraft();
+    draft.stages[4].requirements = "学生自评和同伴互评，形成改进建议。";
+    draft.evaluationRubric = { id: "r", version: 1, dimensions: [{ id: "a", name: "知识应用", description: "使用证据", weight: 100 }], sourceWeights: { teacher: 60, ai: 40 } };
+    const result = adaptResourcePackageDraft(draft).draft;
+    expect(result.evaluationRubric?.scoringMode).toBe("teacher-final");
+    expect(result.evaluationRubric?.sourceWeights).toEqual({ teacher: 60, ai: 40 });
+    expect(result.stages[4].requirements).toContain("同伴互评");
+    expect(result.evaluationCriteria).toContain("不自动加权"); expect(result.evaluationCriteria).not.toContain("教师60%");
+  });
+});

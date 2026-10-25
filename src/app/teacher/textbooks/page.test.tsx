@@ -3,8 +3,11 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
+const navigation = vi.hoisted(() => ({ query: "" }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(navigation.query) }));
+
 vi.mock("@/components/platform/teacher-shell", () => ({
-  TeacherPlatformHeader: () => <div data-testid="teacher-header" />,
+  TeacherPlatformHeader: ({ active, backHref, backLabel }: { active: string; backHref?: string; backLabel?: string }) => <div data-testid="teacher-header" data-active={active}>{backHref && <a href={backHref}>{backLabel}</a>}</div>,
   TeacherPlatformPage: ({ children }: { children: ReactNode }) => <main>{children}</main>,
 }));
 
@@ -13,7 +16,17 @@ import TeacherTextbooksPage from "./page";
 describe("TeacherTextbooksPage", () => {
   let fetcher: ReturnType<typeof vi.fn>;
 
+  it("preserves the preparation return link while opening a textbook", async () => {
+    navigation.query = "returnTo=" + encodeURIComponent("/teacher/prepare/course/verify");
+    render(<TeacherTextbooksPage />);
+    await screen.findByText("人工智能学科教师素养提升");
+    expect(screen.getByTestId("teacher-header")).toHaveAttribute("data-active", "textbooks");
+    expect(screen.getByRole("link", { name: "返回备课" })).toHaveAttribute("href", "/teacher/prepare/course/verify");
+    expect(screen.getAllByRole("link", { name: "查看教材" })[0]).toHaveAttribute("href", "/teacher/textbooks/book-1?returnTo=%2Fteacher%2Fprepare%2Fcourse%2Fverify");
+  });
+
   beforeEach(() => {
+    navigation.query = "";
     fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === "/api/textbooks" && init?.method === "POST") {

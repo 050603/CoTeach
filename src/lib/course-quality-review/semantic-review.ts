@@ -1,3 +1,4 @@
+import { activeConfirmedPreparation, activeCourseResourcePackage } from "@/lib/course-design/preparation-source";
 import { createHash } from "node:crypto";
 import type { Course } from "@/lib/session/types";
 import type { Scene } from "@/lib/openmaic/types/stage";
@@ -93,7 +94,8 @@ export function collectCourseStructureIssues(course: Course, scenes: readonly Sc
     || section.id === course.content.classroomGenerationRun?.testLesson?.sectionId
     || section.pages.some((page) => reviewedOutlines.some((outline) => (outline.spatialParentId ?? outline.id) === (page.outlineId ?? page.id))));
   const taught = new Set(outlines.filter((page) => page.type !== "quiz").flatMap((page) => page.knowledgePointIds ?? []));
-  const pack = course.content.resourcePackage;
+  const pack = activeCourseResourcePackage(course);
+  const preparation = activeConfirmedPreparation(course);
   for (const scene of scenes) {
     if (!containsAuthoringMetadata(scene)) continue;
     add({
@@ -115,6 +117,19 @@ export function collectCourseStructureIssues(course: Course, scenes: readonly Sc
       || adaptation.conflictVersion !== pack.conflictVersion || adaptation.draftSignature !== packageDraftSignature(draft))) {
       conflict("资源包组织或评价冲突尚未获有效适配授权", pack.conflicts.map((item) => item.summary).join("；"));
     }
+  }
+  const confirmedPlan = preparation ? {
+    grade: preparation.plan.grade, drivingQuestion: preparation.plan.stagePlan.drivingQuestion ?? '',
+    totalMinutes: preparation.plan.totalMinutes, stages: preparation.plan.stagePlan.stages,
+  } : pack?.schemaVersion === 2 ? pack.draft : undefined;
+  if (course.content.preparationSource === 'collaborative-preparation'
+    && (!preparation?.confirmedAt || !Number.isFinite(Date.parse(preparation.confirmedAt)))) {
+    add({ origin: 'structure', severity: 'error', title: '协同备课方案尚未确认', evidence: '当前协同备课缺少有效的教师确认。', suggestion: '回到协同备课确认当前方案。' });
+  }
+  if (confirmedPlan) {
+    const draft = confirmedPlan;
+    const conflict = (title: string, evidence: string) => add({ origin: 'structure', severity: 'error', title, evidence,
+      suggestion: preparation ? '核对协同备课确认方案与当前课程设计。' : '回到资源包信息确认页修正后重新生成课堂。' });
     for (const [label, confirmed, actual] of [["教学对象", draft.grade, course.grade], ["驱动问题", draft.drivingQuestion, course.drivingQuestion]] as const) {
       if (!confirmed.trim() || confirmed.trim() !== actual?.trim()) conflict(`${label}与教师确认内容不一致`, `已确认：${confirmed || "未填写"}；当前课程：${actual || "未填写"}`);
     }
@@ -123,7 +138,7 @@ export function collectCourseStructureIssues(course: Course, scenes: readonly Sc
       || Math.abs(course.hours * 60 - (draft.totalMinutes ?? 0)) > 0.000001 || plan?.totalMinutes !== draft.totalMinutes) {
       conflict("整课时长与教师确认分钟数不一致", `已确认：${draft.totalMinutes ?? "未填写"}分钟；课程：${course.hours * 60}分钟；五阶段计划：${plan?.totalMinutes ?? "缺失"}分钟`);
     }
-    if (draft.stages.length !== 5 || plan?.stages.length !== 5) conflict("教师确认的五阶段计划不完整", "资源包与运行计划必须各包含且只包含五个阶段。");
+    if (draft.stages.length !== 5 || plan?.stages.length !== 5) conflict("教师确认的五阶段计划不完整", "已确认方案与运行计划必须各包含且只包含五个阶段。");
     for (const key of RESOURCE_PACKAGE_STAGE_KEYS) {
       const sourceStages = draft.stages.filter((stage) => stage.key === key);
       const actualStages = plan?.stages.filter((stage) => stage.key === key) ?? [];

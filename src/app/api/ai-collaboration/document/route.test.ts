@@ -621,6 +621,7 @@ describe("delegated work delivery and durable continuation", () => {
     documentHeadings: [],
     deliveredWorkSummary: "（暂无已交付记录）", policyVersion: DOCUMENT_COLLABORATION_POLICY_VERSION,
     deliveryPolicyVersion: DELEGATED_DELIVERY_POLICY_VERSION, explanationFidelityVersion: DOCUMENT_DISCUSSION_FIDELITY_VERSION,
+    researchContext: "support",
   })).digest('hex');
   const delegate = () => POST(new NextRequest("http://localhost/api/ai-collaboration/document", { method: "POST",
     body: JSON.stringify({ ...body, intent: "delegate", message: request, documentHtml }) }));
@@ -693,7 +694,7 @@ describe("delegated work delivery and durable continuation", () => {
       body: JSON.stringify({ ...body, intent: "delegate", message: headingRequest, documentHtml: headingHtml }) }));
     expect(response.status).toBe(503);
     expect(mocks.model).toHaveBeenCalledOnce();
-    expect(mocks.model.mock.calls[0][0][0].content).toContain("你这一轮只判断能否接单");
+    expect(mocks.model.mock.calls[0][0][0].content).toContain("先判断能否接单");
     expect(mocks.model.mock.calls[0][0][0].content).toContain("标题序号是结构标记");
   });
 
@@ -767,7 +768,7 @@ describe("delegated work delivery and durable continuation", () => {
     expect((await delegate()).status).toBe(200);
     expect(mocks.model).toHaveBeenCalledTimes(3);
     expect(mocks.prepare.mock.calls[0][0].response.delegationContextFingerprint).not.toBe(legacyFingerprint);
-    expect(mocks.model.mock.calls[0][0][0].content).toContain("只判断能否接单");
+    expect(mocks.model.mock.calls[0][0][0].content).toContain("先判断能否接单");
   });
 
   const deliveryCheckpoint = () => mocks.prepare.mock.calls.map(call => call[0].response).filter(value => value.delegationDelivery).at(-1);
@@ -902,7 +903,7 @@ describe("delegated work delivery and durable continuation", () => {
       .mockResolvedValueOnce(JSON.stringify(mixedDelivery)).mockResolvedValueOnce(JSON.stringify(review));
     expect((await mixedDelegate()).status).toBe(200);
     expect(mocks.model).toHaveBeenCalledTimes(3);
-    expect(mocks.model.mock.calls[0][0][0].content).toContain("只判断能否接单");
+    expect(mocks.model.mock.calls[0][0][0].content).toContain("先判断能否接单");
     expect(mocks.model.mock.calls[0][0][1].content).toContain(mixedRequest);
     expect(mocks.prepare.mock.calls[0][0].response.delegationContextFingerprint).not.toBe(oldFingerprint);
   });
@@ -913,7 +914,7 @@ describe("delegated work delivery and durable continuation", () => {
     } });
     expect((await delegate()).status).toBe(200);
     expect(mocks.model).toHaveBeenCalledTimes(3);
-    expect(mocks.model.mock.calls[0][0][0].content).toContain("只判断能否接单");
+    expect(mocks.model.mock.calls[0][0][0].content).toContain("先判断能否接单");
   });
 });
 
@@ -1369,6 +1370,85 @@ describe("current-document placement consistency and shared repair", () => {
     mocks.complete.mockResolvedValue(true);
     vi.spyOn(console, "error").mockImplementation(() => undefined);
   });
+  it("reviews the combined assessment and delivery in two calls without regenerating the paid draft", async () => {
+    const combined = JSON.stringify({ ...rightAssessment, ...delivery });
+    mocks.model.mockResolvedValueOnce(combined).mockResolvedValueOnce(JSON.stringify(review));
+    const response = await send();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ result: { kind: "work-delivery", deliverable: {
+      documentActions: [{ operation: "replace", targetText: original, content: corrected }],
+    } } });
+    expect(mocks.model).toHaveBeenCalledTimes(2);
+    expect(mocks.model.mock.calls[0][1]).not.toHaveProperty("lightweightScreening");
+    expect(mocks.model.mock.calls[1][1]).toMatchObject({ lightweightScreening: true });
+    expect(checkpoint().delegationDelivery.drafts).toEqual([combined]);
+  });
+  it("resumes combined paid delivery after a review failure without a second generation", async () => {
+    const combined = JSON.stringify({ ...rightAssessment, ...delivery });
+    mocks.model.mockResolvedValueOnce(combined).mockRejectedValueOnce(new Error("review unavailable"));
+    expect((await send()).status).toBe(503);
+    mocks.claim.mockResolvedValue({ kind: "run", token: "resume-combined", history: [], preparedResponse: checkpoint() });
+    mocks.model.mockResolvedValueOnce(JSON.stringify(review));
+    expect((await send()).status).toBe(200);
+    expect(mocks.model).toHaveBeenCalledTimes(3);
+    expect(checkpoint().delegationDelivery.drafts).toEqual([combined]);
+  });
+  it("does not reuse a combined delivery whose original placement assessment failed", async () => {
+    mocks.model.mockResolvedValueOnce(JSON.stringify({ ...wrongAssessment, ...noneDelivery }))
+      .mockResolvedValueOnce(JSON.stringify(rightAssessment))
+      .mockResolvedValueOnce(JSON.stringify(delivery)).mockResolvedValueOnce(JSON.stringify(review));
+    expect((await send()).status).toBe(200);
+    expect(mocks.model).toHaveBeenCalledTimes(4);
+    expect(checkpoint().delegationDelivery.drafts).toEqual([JSON.stringify(delivery)]);
+  });
+  it.each([false, true])("reviews the valid delivery already produced by placement repair, audit recovery=%s", async auditRecovery => {
+    const repaired = JSON.stringify({ ...rightAssessment, ...delivery });
+    let auditFailed = false;
+    mocks.audit.mockImplementation(async (events: AiInteractionEvent[]) => {
+      if (auditRecovery && !auditFailed && events.some(event => event.payload?.modelStep === "delegation-placement-repair")) {
+        auditFailed = true;
+        throw new Error("audit unavailable");
+      }
+    });
+    mocks.model.mockResolvedValueOnce(JSON.stringify({ ...wrongAssessment, ...noneDelivery }))
+      .mockResolvedValueOnce(repaired).mockResolvedValueOnce(JSON.stringify(review));
+    if (auditRecovery) {
+      expect((await send()).status).toBe(503);
+      mocks.claim.mockResolvedValue({ kind: "run", token: "resume-placement-delivery", history: [], preparedResponse: checkpoint() });
+    }
+    expect(await (await send()).json()).toMatchObject({ result: { kind: "work-delivery", deliverable: {
+      documentActions: [{ operation: "replace", targetText: original, content: corrected }],
+    } } });
+    expect(mocks.model).toHaveBeenCalledTimes(3);
+    expect(checkpoint().delegationDelivery).toMatchObject({ drafts: [repaired], repairUsed: true });
+  });
+  it("does not grant another repair to an invalid embedded placement-repair delivery", async () => {
+    mocks.model.mockResolvedValueOnce(JSON.stringify({ ...wrongAssessment, ...noneDelivery }))
+      .mockResolvedValueOnce(JSON.stringify({ ...rightAssessment, ...noneDelivery }));
+    expect(await (await send()).json()).toMatchObject({ error: "AI_DELEGATED_DELIVERY_INCOMPLETE", retryable: false });
+    expect(mocks.model).toHaveBeenCalledTimes(2);
+    expect(mocks.complete).not.toHaveBeenCalled();
+  });
+  it("repairs a natural sentence-polishing request incorrectly delivered as conversation-only", async () => {
+    const naturalRequest = "帮我把当前这句话润色得通顺一点，顺便修正错别字。保留‘可能’和‘尚未验证’，不要增加观点或数据。";
+    const naturalAssessment = { ...wrongAssessment, requirementAnchor: { source: "document", quote: original },
+      proposedScope: "局部润色与纠错，保持原意", intendedUse: "提供可读版本" };
+    mocks.model.mockResolvedValueOnce(JSON.stringify({ ...naturalAssessment, ...noneDelivery }))
+      .mockResolvedValueOnce(JSON.stringify({ ...naturalAssessment, documentPlacement: "document", ...delivery }))
+      .mockResolvedValueOnce(JSON.stringify(review));
+    expect(await (await send({ message: naturalRequest })).json()).toMatchObject({ result: { kind: "work-delivery", deliverable: {
+      documentActions: [{ operation: "replace", targetText: original, content: corrected }],
+    } } });
+    expect(mocks.model).toHaveBeenCalledTimes(3);
+  });
+  it("repairs a combined delivery with changed facts before returning executable operations", async () => {
+    const invalid = { ...delivery, deliverable: { ...delivery.deliverable, content: corrected + "共99人。" } };
+    mocks.model.mockResolvedValueOnce(JSON.stringify({ ...rightAssessment, ...invalid }))
+      .mockResolvedValueOnce(JSON.stringify(delivery)).mockResolvedValueOnce(JSON.stringify(review));
+    expect((await send()).status).toBe(200);
+    expect(mocks.model).toHaveBeenCalledTimes(3);
+    expect(checkpoint().delegationDelivery).toMatchObject({ repairUsed: true });
+  });
   it("repairs the actual accepted none contradiction and delivers a reviewable replacement", async () => {
     mocks.model.mockResolvedValueOnce(JSON.stringify(wrongAssessment)).mockResolvedValueOnce(JSON.stringify(rightAssessment))
       .mockResolvedValueOnce(JSON.stringify(delivery)).mockResolvedValueOnce(JSON.stringify(review));
@@ -1377,7 +1457,7 @@ describe("current-document placement consistency and shared repair", () => {
     expect(await response.json()).toMatchObject({ result: { kind: "work-delivery", deliverable: { documentActions: [{ operation: "replace", targetText: original }] } } });
     expect(mocks.model).toHaveBeenCalledTimes(4);
     expect(mocks.model.mock.calls[1][0].at(-1).content).toContain("documentPlacement 应为 document");
-    expect(mocks.model.mock.calls[0][1]).toMatchObject({ lightweightScreening: true });
+    expect(mocks.model.mock.calls[0][1]).not.toHaveProperty("lightweightScreening");
     expect(mocks.model.mock.calls[1][1]).toMatchObject({ lightweightScreening: true });
     expect(mocks.model.mock.calls[2][1]).not.toHaveProperty("lightweightScreening");
     expect(checkpoint()).toMatchObject({ delegationAssessment: rightAssessment, delegationAssessmentRepairUsed: true,
@@ -1472,8 +1552,8 @@ describe("current-document placement consistency and shared repair", () => {
     expect(repairMessages.at(-2)).toEqual({ role: "assistant", content: invalid });
     expect(repairMessages.at(-1).content).toContain("source=request 不得引用历史消息");
     expect(repairMessages.at(-1).content).toContain("不得混入历史消息");
-    expect(mocks.model.mock.calls[0][1]).toMatchObject({ lightweightScreening: true });
-    expect(mocks.model.mock.calls[1][1]).toMatchObject({ lightweightScreening: true });
+    expect(mocks.model.mock.calls[0][1]).not.toHaveProperty("lightweightScreening");
+    expect(mocks.model.mock.calls[1][1]).not.toHaveProperty("lightweightScreening");
     expect(mocks.model.mock.calls[2][1]).not.toHaveProperty("lightweightScreening");
     for (const [, options] of mocks.model.mock.calls) expect(options).not.toHaveProperty("maxOutputTokens");
     expect(checkpoint()).toMatchObject({ delegationAssessment: rightAssessment, delegationAssessmentRepairUsed: true });

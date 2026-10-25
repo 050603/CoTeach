@@ -18,6 +18,7 @@ export function NewExperimentPosttestTeacherView({ course, presentation = "works
     instanceId={course.id}
     offeringId={context?.offeringId ?? ""}
     mode="posttest"
+    appearance="classroom"
     presentation={presentation}
     configHref={configHref}
     focusedStudentId={focus?.studentId}

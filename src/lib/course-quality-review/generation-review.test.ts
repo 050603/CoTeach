@@ -142,6 +142,34 @@ describe("fast draft and section-wide teaching review", () => {
     expect(collectCourseStructureIssues(course, [scene]).some((issue) => issue.title.includes("未获有效适配授权"))).toBe(true);
   });
 
+  it("reviews the active preparation plan while preserving an unrelated package draft", () => {
+    const course = confirmedCourse();
+    const draft = course.content.resourcePackage!.draft;
+    course.content.stagePlan!.source = "collaborative-preparation";
+    course.content.preparationSource = "collaborative-preparation";
+    course.content.confirmedPreparation = {
+      sessionId: "preparation", revision: 2, confirmedAt: "2026-10-23T00:00:00Z", confirmedBy: "teacher",
+      referenceIds: [], textbookSelections: [],
+      plan: { courseName: draft.courseName, subject: "信息科技", grade: draft.grade, totalMinutes: draft.totalMinutes!,
+        learnerContext: "已了解训练与测试", learningObjectives: draft.learningObjectives, knowledgePoints: [],
+        teachingApproach: "对比案例", teacherRequirements: [], stagePlan: structuredClone(course.content.stagePlan!) },
+    };
+    course.content.resourcePackage!.confirmedAt = undefined;
+    draft.grade = "旧交接包学段";
+    draft.drivingQuestion = "旧交接包问题";
+    draft.totalMinutes = 300;
+    expect(collectCourseStructureIssues(course, [scene]).filter((issue) => issue.origin === "structure")).toEqual([]);
+
+    course.grade = "与当前确认方案不同的学段";
+    course.content.stagePlan!.stages[1].durationMin = 31;
+    const titles = collectCourseStructureIssues(course, [scene]).map((issue) => issue.title);
+    expect(titles).toEqual(expect.arrayContaining(["教学对象与教师确认内容不一致", "知识讲授时间与教师确认计划不一致"]));
+    expect(titles).not.toContain("资源包尚未由教师确认");
+
+    course.content.confirmedPreparation = undefined;
+    expect(collectCourseStructureIssues(course, [scene]).map((issue) => issue.title)).toContain("协同备课方案尚未确认");
+  });
+
   it("reviews textbook-shaped course nodes instead of requiring upstream ids or wording verbatim", () => {
     const course = confirmedCourse();
     course.content.knowledgePoints = [];

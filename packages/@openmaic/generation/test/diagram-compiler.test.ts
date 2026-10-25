@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PPTLineElement, PPTShapeElement, PPTTextElement } from '@openmaic/dsl';
-import { compileDiagramComponent, compileMeasuredDiagramComponent, measureDiagramAllocations, resolveDiagramSequenceGroups, normalizeDiagramComponent, isDiagramComponent, DiagramAllocationError, type DiagramComponent } from '../src/diagram-compiler.js';
+import { compileDiagramComponent, compileMeasuredDiagramComponent, measureDiagramAllocations, resolveDiagramSequenceGroups, normalizeDiagramComponent, projectExplicitBranchDiagram, diagramOutputIds, isDiagramComponent, DiagramAllocationError, type DiagramComponent } from '../src/diagram-compiler.js';
 import type { TextMeasure } from '../src/text-layout-compiler.js';
 import { nativeSlideCollisions } from '../src/native-slide-collision.js';
 
@@ -91,6 +91,56 @@ function onBoundary(point: [number, number], node: PPTShapeElement): boolean {
 }
 
 describe('compileDiagramComponent', () => {
+  it('projects a complete explicit fork without inventing adjacency or changing the saved sequence label', async () => {
+    const saved: DiagramComponent = { type: 'diagram', id: 'evaporation', topology: 'sequence',
+      left: 60, top: 190, width: 590, height: 250,
+      nodes: [{ id: 'wet', label: '湿布或水迹' }, { id: 'dry', label: '水迹变小、湿布变干' }, { id: 'vapor', label: '看不见的水蒸气进入空气' }],
+      edges: [{ from: 'wet', to: 'dry', label: '可观察变化' }, { from: 'wet', to: 'vapor', label: '水没有消失' }] };
+    const original = structuredClone(saved), diagnostics: string[] = [];
+    // The low-level contract remains strict; only the execution projection
+    // can reconcile the label with this complete, explicit directed graph.
+    expect(() => compileDiagramComponent(saved)).toThrow(/sequence cross-links must point backward/);
+    const projected = projectExplicitBranchDiagram(saved);
+    expect(projected).toEqual({ ...saved, topology: 'branch' });
+    expect(projected.nodes).toBe(saved.nodes);
+    expect(projected.edges).toBe(saved.edges);
+    const allocations = await measureDiagramAllocations(saved, fontMeasure, {}, { preserveNativeComposition: true, nodeFontSize: 18 });
+    expect(allocations.length).toBeGreaterThan(0);
+    const elements = await compileMeasuredDiagramComponent(saved, fontMeasure,
+      { preserveNativeComposition: true, nodeFontSize: 18, onDiagnostic: (message) => diagnostics.push(message) });
+    const nodes = elements.filter((element): element is PPTShapeElement => element.type === 'shape');
+    const edges = elements.filter((element): element is PPTLineElement => element.type === 'line');
+    expect(nodes.map((node) => node.text?.content.replace(/<[^>]+>/gu, ''))).toEqual(saved.nodes.map((node) => node.label));
+    expect(edges).toHaveLength(2);
+    for (const [index, edge] of saved.edges!.entries()) {
+      const from = nodes.find((node) => node.id.endsWith(`-node-${edge.from}`))!;
+      const to = nodes.find((node) => node.id.endsWith(`-node-${edge.to}`))!;
+      expect(onBoundary(absoluteStart(edges[index]!), from)).toBe(true);
+      expect(onBoundary(absoluteEnd(edges[index]!), to)).toBe(true);
+    }
+    expect(elements.filter((element) => element.type === 'text').map((element) => element.content.replace(/<[^>]+>/gu, '')))
+      .toEqual(saved.edges!.map((edge) => edge.label));
+    expect(diagramOutputIds(saved, saved.id).filter((id) => /-edge-\d+$/.test(id))).toHaveLength(2);
+    expect(diagnostics).toContainEqual(expect.stringContaining('图示类型误标已归一'));
+    expect(saved).toEqual(original);
+  });
+
+  it.each([
+    { name: 'complete chain with an extra forward link', edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }, { from: 'a', to: 'c' }] },
+    { name: 'sequence with feedback', edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }, { from: 'c', to: 'a' }] },
+    { name: 'partial edge list', edges: [{ from: 'a', to: 'b' }] },
+    { name: 'unknown endpoint', edges: [{ from: 'a', to: 'b' }, { from: 'a', to: 'unknown' }] },
+    { name: 'duplicate edge', edges: [{ from: 'a', to: 'b' }, { from: 'a', to: 'c' }, { from: 'a', to: 'c' }] },
+    { name: 'multiple roots', edges: [{ from: 'a', to: 'c' }, { from: 'b', to: 'c' }] },
+    { name: 'explicit cycle', topology: 'cycle', edges: [{ from: 'a', to: 'b' }, { from: 'a', to: 'c' }] },
+    { name: 'explicit independent groups', sequenceGroups: [], edges: [{ from: 'a', to: 'b' }, { from: 'a', to: 'c' }] },
+    { name: 'explicit numbered steps', presentation: 'steps', edges: [{ from: 'a', to: 'b' }, { from: 'a', to: 'c' }] },
+  ])('does not reinterpret $name as an explicit branch', ({ name: _name, ...overrides }) => {
+    const plan = { ...branch, topology: 'sequence', nodes: [{ id: 'a', label: '甲' }, { id: 'b', label: '乙' }, { id: 'c', label: '丙' }],
+      ...overrides } as DiagramComponent;
+    expect(projectExplicitBranchDiagram(plan)).toBe(plan);
+  });
+
   it('fits a narrow seven-step native side column using real text padding and a local connector lane', async () => {
     const diagram: DiagramComponent = { type: 'diagram', id: 'seven-step-side-column', topology: 'sequence',
       left: 60, top: 180, width: 185, height: 332,

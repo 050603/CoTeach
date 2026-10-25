@@ -23,6 +23,6 @@
 问卷选项分布以有效提交为来源。单选按答卷人数、多选按选择人次统计，百分比用最大余数法保留一位且合计 100%。已有答卷后锁定题目配置；活动标题、说明和开放状态仍可修改。
 问卷提交率按当前有效教学班成员统计，分母为零或人数不一致时不展示百分比；这项指标不等同于某场课堂的参与率。
 
-默认第五阶段展示后测状态，来源为实际实验分配、草稿与正式提交；未开启实验时显示未开启。代码中的 `reflection` 阶段键保留为兼容标识，历史反思数量不能作为后测提交人数。当前入口见[后测看板](../src/components/classroom/teacher-stage-dashboard.tsx)，历史聚合见[指标实现](../src/lib/classroom/teacher-dashboard-metrics.ts)。
+V2 场次第五阶段展示项目评价，分别统计自评提交、已分配互评提交、教师定评和报告发布。学生阶段完成由自评与本人分配的互评决定，未启用互评不产生额外任务；后测、AI 任务状态和教师定评不计入学生任务完成度，也不阻止教师结束课堂。旧场次继续展示原后测指标。内部阶段键均保留 `reflection`，不能单凭键名推断是反思、后测还是新项目评价。实现见[阶段看板](../src/components/classroom/teacher-stage-dashboard.tsx)和[评价服务](../src/lib/evaluation/pbl-service.ts)。
 
 独立后测实现见[后测服务](../src/lib/platform/posttest-service.ts)，课堂实验实现见[实验服务](../src/lib/platform/experiment-service.ts)。新增指标应同时更新实现、行为测试与本表，不能将保存草稿、进入答题页或 AI 推荐分数计为正式完成或课程成绩。

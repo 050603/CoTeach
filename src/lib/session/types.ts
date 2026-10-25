@@ -61,6 +61,7 @@ export type StageViewKey =
   | "showcase"
   | "reflection-survey"
   | "experiment-posttest"
+  | "pbl-evaluation"
   | "reflection";
 
 export type Stage = {
@@ -580,6 +581,7 @@ export type CompanionThread = {
 };
 
 export type ProjectDocumentVersion = {
+  revisionNote?: string;
   id: string;
   courseId: string;
   submissionId: string;
@@ -1491,6 +1493,9 @@ export type StageTransitionRecord = {
 };
 
 export type Course = {
+  /** Per-instance evaluation contract. Missing means the historical classroom workflow. */
+  evaluationContractVersion?: 2;
+  posttestAccess?: { status: "closed" | "open"; version: number; openedAt?: string; closedAt?: string };
   /** Classroom stage/timing token, independent of student progress writes. */
   stageVersion?: number;
   /** Navigation context of a projected platform classroom; never part of a template snapshot. */
@@ -1608,6 +1613,10 @@ export type Course = {
 
 export type CourseContent = {
   knowledgeGroups?: Array<{ id: string; name: string; description: string; knowledgePointIds: string[] }>;
+  /** Active authoring source; absent on historical package templates. */
+  preparationSource?: "resource-package" | "collaborative-preparation";
+  /** Teacher-private, versioned target confirmed through collaborative preparation. */
+  confirmedPreparation?: import("@/lib/collaborative-preparation/types").ConfirmedPreparation;
   /** Private package provenance and teacher-confirmed authoring input. */
   resourcePackage?: import("@/lib/resource-package/types").CourseResourcePackage;
   /** Authoritative five-stage teaching requirements and minute budgets. */
@@ -2006,7 +2015,7 @@ export type KnowledgeScopePlan = {
   planningDurationMin: number;
   durationRangeMin: number;
   durationRangeMax: number;
-  durationSource: "resource-package" | "course-range";
+  durationSource: "resource-package" | "collaborative-preparation" | "course-range";
   assessmentReserveMin: number;
   explanationAndActivityMin: number;
   sourcePointCount: number;
@@ -2139,6 +2148,8 @@ export type LessonOutlineSection = {
 };
 
 export type EvaluationPlan = {
+  /** New classroom contracts keep AI, self and peer feedback separate from teacher final grades. */
+  scoringMode?: "teacher-final" | "legacy-weighted";
   rubricId?: string;
   rubricVersion?: number;
   dimensions: EvaluationDimension[];
@@ -2180,6 +2191,13 @@ export const DEFAULT_EVALUATION_FLOWS: EvaluationFlow[] = [
   { id: "evaluation-self", sourceRole: "self", name: "学生课程反思", weight: 0, evidenceRequirements: ["课程收获与困难", "成长总结", "后续改进与迁移计划"], enabled: true, scored: false },
 ];
 
+export const TEACHER_FINAL_EVALUATION_FLOWS: EvaluationFlow[] = [
+  { id: "evaluation-self", sourceRole: "self", name: "个人自评", weight: 0, evidenceRequirements: ["作品依据", "主要收获", "改进计划"], enabled: true, scored: false },
+  { id: "evaluation-peer", sourceRole: "peer", name: "同伴互评", weight: 0, evidenceRequirements: ["指定正式作品", "具体优点", "改进建议"], enabled: false, scored: false },
+  { id: "evaluation-teacher", sourceRole: "teacher", name: "教师定评", weight: 100, evidenceRequirements: ["作品与过程证据", "现场观察", "量规判断"], enabled: true, scored: true },
+  { id: "evaluation-ai", sourceRole: "ai", name: "AI 过程性评价", weight: 0, evidenceRequirements: ["学习与实践过程", "已保存版本的实质变化", "AI 协作与自主判断"], enabled: true, scored: false },
+];
+
 export type EvaluationDimension = {
   id: string;
   name: string;
@@ -2195,6 +2213,16 @@ export type Student = {
   stageProgress: Record<string, number>;
   /** ISO timestamp of the student's last heartbeat. Used to derive online status. */
   lastSeenAt?: string;
+};
+
+export type AiRevisionSource = {
+  requestId?: string;
+  contributionId?: string;
+  eventId?: string;
+  decisionEventId?: string;
+  action: "adopted" | "undo";
+  beforeContentHash: string;
+  afterContentHash: string;
 };
 
 export type ClassroomSubmission = {
@@ -2219,6 +2247,7 @@ export type ClassroomSubmission = {
   files?: { name: string; type: string; size?: string; url?: string }[];
   status?: "draft" | "submitted" | "failed";
   submittedAt?: string;
+  revisionNote?: string;
   version?: number;
   createdAt: string;
   updatedAt: string;
@@ -2455,9 +2484,9 @@ export const DEFAULT_STAGES: Stage[] = [
   },
   {
     key: "reflection",
-    label: "后测",
-    view: "experiment-posttest",
-    description: "完成教师设置的课堂后测",
+    label: "项目评价",
+    view: "pbl-evaluation",
+    description: "结合学习过程完成自评、互评与教师评价",
   },
 ];
 

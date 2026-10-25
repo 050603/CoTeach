@@ -5,24 +5,19 @@ import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
-  ChevronLeft,
-  CircleStop,
   Clock3,
   Copy,
   Eye,
   Lightbulb,
   LoaderCircle,
-  Maximize2,
   MessagesSquare,
   QrCode,
-  UserRoundCheck,
   Users,
-  X,
 } from "lucide-react";
 import { DashboardShell, Avatar } from "@/components/dashboard-shell";
 import { StageGateDialog } from "@/components/classroom/classroom-chrome";
 import { TeacherStageView } from "@/components/views/teacher/stage-dispatcher";
-import { RealtimeTeachingActions, TeacherStageDashboard } from "@/components/classroom/teacher-stage-dashboard";
+import { RealtimeTeachingActions } from "@/components/classroom/teacher-stage-dashboard";
 import { TeacherPresentationAnalytics } from "@/components/classroom/teacher-presentation-analytics";
 import { TeacherKnowledgeReview } from "@/components/classroom/teacher-knowledge-review";
 import { TeacherPresentationControls, TeacherPresentationHeader } from "@/components/classroom/teacher-presentation-chrome";
@@ -30,8 +25,8 @@ import { TeacherPresentationActionsProvider } from "@/components/classroom/teach
 import { PublicDiscussionTeacherWorkspace } from "@/components/views/teacher/public-discussion-workspace";
 import presentationStyles from "@/components/classroom/teacher-presentation.module.css";
 import { useTeacherPresentation } from "@/hooks/use-teacher-presentation";
-import { TeacherClassroomPulse } from "@/components/classroom/teacher-classroom-pulse";
-import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle, Button, Dialog, DialogContent, DialogDescription, DialogTitle, FlowActionBar, SaveStatus } from "@/components/ui";
+import { TeacherQuestionReview } from "@/components/classroom/teacher-question-review";
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle, Button, Dialog, DialogContent, DialogDescription, DialogTitle, SaveStatus } from "@/components/ui";
 import { buttonVariants } from "@/components/ui/button";
 import { useSession, useCourse, useHydrated } from "@/lib/session/store";
 import { cn } from "@/lib/utils";
@@ -57,14 +52,9 @@ import type { TeacherStageFocus } from "@/lib/classroom/teacher-dashboard-metric
 import type { Course } from "@/lib/session/types";
 import { defaultTeacherPresentationView, type TeacherPresentationView } from "@/lib/classroom/presentation";
 import {
-  ClassroomToolPopover,
-  DEFAULT_CLASSROOM_DATA_SIDEBAR_COLLAPSED,
-  formatClock,
-  shouldShowClassroomDataSidebar,
   TimerPanel,
 } from "./classroom-page-parts";
 
-type ToolPanel = "timer" | "students" | null;
 type StageTransitionScope = {
   id: string;
   owner: string;
@@ -110,14 +100,12 @@ function ClassroomPage({ courseId }: { courseId: string }) {
   });
   const hydrated = useHydrated();
   const [nowTick, setNowTick] = useState(0);
-  const [toolPanel, setToolPanel] = useState<ToolPanel>(null);
   const [targetStageIndex, setTargetStageIndex] = useState<number | null>(null);
   const [stageTransition, setStageTransition] = useState<StageTransitionState | null>(() => retainedStageTransition(course, user.name));
   const transitionRef = useRef<{ scope: StageTransitionScope; running: boolean } | null>(stageTransition ? { scope: stageTransition.scope, running: false } : null);
   const [ending, setEnding] = useState(false);
   const [endError, setEndError] = useState<string>();
   const [endDialogOpen, setEndDialogOpen] = useState(false);
-  const [dataSidebarCollapsed, setDataSidebarCollapsed] = useState(DEFAULT_CLASSROOM_DATA_SIDEBAR_COLLAPSED);
   const [dashboardFocus, setDashboardFocus] = useState<TeacherStageFocus>();
   const presentation = useTeacherPresentation();
   const presentationStage = course?.stages[course.currentStageIndex];
@@ -127,14 +115,14 @@ function ClassroomPage({ courseId }: { courseId: string }) {
   if (appliedPresentationStage !== presentationStageScope) {
     setAppliedPresentationStage(presentationStageScope);
     setPresentationView(defaultTeacherPresentationView(presentationStage));
-  } else if ((presentationView === "student-work" && presentationStage?.view !== "ai-collaboration") || (presentationView === "knowledge-review" && presentationStage?.key !== "ai-learning")) {
+  } else if ((presentationView === "student-work" && presentationStage?.view !== "ai-collaboration") || ((presentationView === "knowledge-review" || presentationView === "question-review") && presentationStage?.key !== "ai-learning")) {
     setPresentationView(defaultTeacherPresentationView(presentationStage));
   }
   const [presentationDetails, setPresentationDetails] = useState(false);
   const [presentationDiscussion, setPresentationDiscussion] = useState(false);
   const [stageActionsTarget, setStageActionsTarget] = useState<HTMLDivElement | null>(null);
   const [presentationTool, setPresentationTool] = useState<"timer" | "advice" | "tools" | "invite" | "students" | null>(null);
-  const displayScope = `${course?.id}:${course?.currentStageIndex}:${presentation.active}:${presentationView}`;
+  const displayScope = `${course?.id}:${course?.currentStageIndex}:${presentationView}`;
   const [appliedDisplayScope, setAppliedDisplayScope] = useState(displayScope);
   if (appliedDisplayScope !== displayScope) {
     setAppliedDisplayScope(displayScope);
@@ -241,27 +229,6 @@ function ClassroomPage({ courseId }: { courseId: string }) {
   }
 
   const currentStage = course.stages[course.currentStageIndex];
-  const showDataSidebar = !stageTransition && !presentation.active && shouldShowClassroomDataSidebar(currentStage?.key, dataSidebarCollapsed);
-  const canPrev = course.currentStageIndex > 0;
-  const canNext = course.currentStageIndex < course.stages.length - 1;
-  const previousStage = canPrev ? course.stages[course.currentStageIndex - 1] : undefined;
-  const nextStage = canNext ? course.stages[course.currentStageIndex + 1] : undefined;
-  const timerText = timingSnapshot?.activeStage
-    ? timingSnapshot.activeStage.overrunSec > 0
-      ? `+${formatClock(timingSnapshot.activeStage.overrunSec)}`
-      : formatClock(timingSnapshot.activeStage.remainingSec)
-    : "--:--";
-
-  function enterPresentation() {
-    setToolPanel(null);
-    setDashboardFocus(undefined);
-    setPresentationDetails(false);
-    setPresentationDiscussion(false);
-    setPresentationTool(null);
-    setPresentationView(defaultTeacherPresentationView(presentationStage));
-    void presentation.enter();
-  }
-
   async function endClass() {
     if (!course || ending || transitionRef.current) return;
     setEnding(true);
@@ -360,7 +327,6 @@ function ClassroomPage({ courseId }: { courseId: string }) {
     });
     setTargetStageIndex(null);
     setDashboardFocus(undefined);
-    setToolPanel(null);
     setPresentationTool(null);
     void finishStageTransition(scope, false);
   }
@@ -375,164 +341,56 @@ function ClassroomPage({ courseId }: { courseId: string }) {
     await finishStageTransition(pending.scope, true);
   }
 
-  const toolPanelContent = toolPanel === "timer" ? (
-    <TimerPanel snapshot={timingSnapshot} onTogglePause={toggleClassroomTimer} onReset={resetActiveStageTimer} onAdjust={adjustActiveStage} />
-  ) : toolPanel === "students" ? (
-    <StudentsPanel course={course} currentStageKey={currentStage?.key} onlineStudentIds={presence.onlineStudentIds} />
-  ) : null;
+  const isolatedView = presentationView === "analytics" || presentationView === "knowledge-review" || presentationView === "question-review";
+  const stageHidden = presentationDiscussion || (currentStage?.key !== "reflection" && isolatedView && !presentationDetails);
 
   return (
-    <TeacherPresentationActionsProvider target={presentation.active && !presentationDiscussion ? stageActionsTarget : null}>
-    <DashboardShell
-      backHref={`/teacher/teach/${encodeURIComponent(course.id)}/setup`}
-      backLabel="返回教学工作台"
-      role="teacher"
-      userName={user.name}
-      variant="bare"
-      immersive={presentation.active}
-      currentCourse={{ id: course.id, name: course.name, status: course.status }}
-      currentStage={currentStage ? { index: course.currentStageIndex, total: course.stages.length, label: currentStage.label } : undefined}
-      currentTask={currentStage ? `检查${currentStage.label}的阶段产出` : undefined}
-      leadRole={currentStage?.key === "ai-learning" ? "AI" : currentStage?.key === "proposal" || currentStage?.key === "make" ? "学生" : "教师"}
-      onSelectStage={requestStage}
-      stageOptions={stageTransition ? undefined : course.stages.map((stage, index) => ({ index, label: stage.label }))}
-      saveStatus={{ lastSavedAt: session.lastSavedAt, onRetry: () => void retryClassroomSave(), state: stageTransition?.saving ? "saving" : saveState }}
-      wide
-      hideAiSettings
-      hideNotifications
-      headerEndSlot={<button className="hidden min-h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-md border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher)] px-3 text-sm font-semibold text-white md:inline-flex" data-teacher-presentation-trigger onClick={enterPresentation} type="button"><Maximize2 className="shrink-0" size={17} />全屏授课</button>}
-      headerSlot={
-        <div className="hidden items-center gap-1 md:flex">
-          {/* 计时器 */}
-          <div className="relative">
-            <button
-              className="inline-flex h-8 items-center gap-1.5 rounded-[var(--radius-xs)] border border-stone-200 bg-white/80 px-2.5 text-[12px] font-semibold text-stone-600 transition hover:border-[var(--pbl-teacher-border)] hover:text-[var(--pbl-teacher)]"
-              onClick={() => setToolPanel((value) => value === "timer" ? null : "timer")}
-              type="button"
-            >
-              <Clock3 size={14} />
-              <span className="font-mono font-bold text-[var(--pbl-teacher)]">{timerText}</span>
-            </button>
-            {toolPanel === "timer" ? <ClassroomToolPopover onClose={() => setToolPanel(null)}>{toolPanelContent}</ClassroomToolPopover> : null}
-          </div>
-          {/* 在线学生 */}
-          <div className="relative">
-            <button
-              className="inline-flex h-8 items-center gap-1 rounded-[var(--radius-xs)] border border-stone-200 bg-white/80 px-2.5 text-[12px] font-semibold text-stone-600 transition hover:border-[var(--pbl-teacher-border)] hover:text-[var(--pbl-teacher)]"
-              onClick={() => setToolPanel((value) => value === "students" ? null : "students")}
-              type="button"
-              aria-label="在线学生"
-            >
-              <UserRoundCheck size={14} />
-              <span>{onlineCount}/{course.students.length}</span>
-              {onlineCount > 0 ? <span className="h-1.5 w-1.5 rounded-full bg-[var(--pbl-success)]" /> : null}
-            </button>
-            {toolPanel === "students" ? <ClassroomToolPopover align="right" onClose={() => setToolPanel(null)}>{toolPanelContent}</ClassroomToolPopover> : null}
-          </div>
-          {/* 结束授课 */}
-          <button
-            className="grid h-8 w-8 place-items-center rounded-[var(--radius-xs)] border border-orange-200 bg-white/80 text-[var(--pbl-danger)] transition hover:bg-[var(--pbl-danger-soft)]"
-            onClick={() => setEndDialogOpen(true)}
-            disabled={Boolean(stageTransition) || ending}
-            type="button"
-            aria-label="结束授课"
-          >
-            <CircleStop size={14} />
-          </button>
-        </div>
-      }
-    >
-      <div className={presentation.active ? cn("teacher-presentation", presentationStyles.shell) : undefined}>
-      {presentation.active ? <TeacherPresentationHeader course={course} degraded={presence.degraded} onlineCount={onlineCount} onExit={() => void presentation.exit()} timing={timingSnapshot} onTogglePause={toggleClassroomTimer} onResetTimer={resetActiveStageTimer} saveStatus={<SaveStatus lastSavedAt={session.lastSavedAt} onRetry={() => void retryClassroomSave()} state={stageTransition?.saving ? "saving" : saveState} />} /> : null}
-      {/* 移动端工具栏：小屏幕上显示精简版 */}
-      <div className={cn("mb-3 flex flex-wrap items-center gap-2 md:hidden", presentation.active && "!hidden")}>
-        <label className="order-first w-full"><span className="sr-only">当前教学阶段</span><select aria-label="当前教学阶段" disabled={Boolean(stageTransition) || ending} className="h-9 w-full truncate rounded-[var(--radius-sm)] border border-blue-200 bg-blue-50/70 px-2 text-xs font-bold text-blue-800 outline-none focus-visible:ring-2 focus-visible:ring-blue-500" onChange={(event) => requestStage(Number(event.target.value))} value={course.currentStageIndex}>{course.stages.map((stage, index) => <option key={stage.key} value={index}>{index + 1}. {stage.label}</option>)}</select></label>
-        <button
-          className="inline-flex h-9 items-center gap-1.5 rounded-[var(--radius-sm)] border border-stone-200 bg-white px-3 text-[13px] font-semibold text-stone-600"
-          onClick={() => setToolPanel("timer")}
-          type="button"
-        >
-          <Clock3 size={15} />
-          <span className="font-mono font-bold text-[var(--pbl-teacher)]">{timerText}</span>
-        </button>
-        <button
-          className="inline-flex h-9 items-center gap-1 rounded-[var(--radius-sm)] border border-stone-200 bg-white px-3 text-[13px] font-semibold text-stone-600"
-          onClick={() => setToolPanel("students")}
-          type="button"
-          aria-label="在线学生"
-        >
-          <UserRoundCheck size={15} /> {onlineCount}/{course.students.length}
-        </button>
-        <div className="ml-auto flex items-center gap-2">
-          <button
-            className="grid h-9 w-9 place-items-center rounded-[var(--radius-sm)] border border-orange-200 bg-white text-[var(--pbl-danger)]"
-            onClick={() => setEndDialogOpen(true)}
-            disabled={Boolean(stageTransition) || ending}
-            type="button"
-            aria-label="结束授课"
-          >
-            <CircleStop size={15} />
-          </button>
-          <button className="inline-flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-md bg-[var(--pbl-teacher)] px-3 text-sm font-semibold text-white" data-teacher-presentation-trigger onClick={enterPresentation} type="button"><Maximize2 className="shrink-0" size={17} />全屏授课</button>
-        </div>
-      </div>
+    <TeacherPresentationActionsProvider target={!presentationDiscussion && !stageHidden ? stageActionsTarget : null}>
+    <DashboardShell role="teacher" userName={user.name} variant="bare" immersive hideAiSettings hideNotifications>
+      <div className={cn("teacher-presentation", presentationStyles.shell)}>
+      <TeacherPresentationHeader
+        course={course} degraded={presence.degraded} onlineCount={onlineCount}
+        fullscreen={presentation.active} onFullscreen={() => void (presentation.active ? presentation.exit() : presentation.enter())}
+        fullscreenNotice={presentation.notice}
+        timing={timingSnapshot} onTogglePause={toggleClassroomTimer} onResetTimer={resetActiveStageTimer}
+        saveStatus={<SaveStatus lastSavedAt={session.lastSavedAt} onRetry={() => void retryClassroomSave()} state={stageTransition?.saving ? "saving" : saveState} />}
+      />
 
-      {/* 主显示区；班级概览按需展开。 */}
-      <div className={cn(presentation.active ? presentationStyles.body : "grid gap-3 pb-8", presentation.active && presentationView === "student-work" && !presentationDetails && presentationStyles.studentWorkBody, showDataSidebar && "xl:pr-[21.25rem]")}>
+      {/* The same classroom surface is mounted in windowed and fullscreen views. */}
+      <div className={cn(presentationStyles.body, presentationView === "student-work" && !presentationDetails && presentationStyles.studentWorkBody)}>
         {/* 中间：阶段控制 + 横幅 + 阶段视图 */}
-        <div className={presentation.active ? presentationStyles.content : "min-w-0 space-y-3"}>
+        <div className={presentationStyles.content}>
           {stageTransition ? <section className="pbl-card grid min-h-56 place-items-center rounded-[var(--radius-lg)] p-4" aria-busy={stageTransition.saving}>
             {stageTransition.saving ? <p role="status" className="inline-flex items-center gap-2 text-sm text-[var(--pbl-text-muted)]"><LoaderCircle aria-hidden="true" className="animate-spin motion-reduce:animate-none" size={18} />正在切换到{stageTransition.scope.label}…</p>
               : <div role="alert" className="space-y-3 text-center text-sm"><p className="text-[var(--pbl-danger)]">{saveError ?? stageTransition.error}</p><Button onClick={() => void retryClassroomSave()}>重试阶段切换</Button></div>}
           </section> : <>
-          {showDataSidebar && course.uiState?.aiAnalysisPending ? (
-            <div className="inline-flex items-center gap-2 rounded-full bg-[var(--pbl-warning-soft)] px-3 py-1 text-xs font-semibold text-[var(--pbl-warning)] ring-1 ring-orange-100">
-              <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--pbl-warning)]" />
-              学生有新更新，请刷新 AI 建议
-            </div>
-          ) : null}
-
-
-          {currentStage && currentStage.key !== "showcase" && !presentation.active ? (
-            <TeacherClassroomPulse
-              course={course}
-              degraded={presence.degraded}
-              showcaseData={showcaseController.data}
-              stageKey={currentStage.key}
-            />
-          ) : null}
-
-          {currentStage?.key === "ai-learning" && presentation.active ? (
+          {currentStage?.key === "ai-learning" ? (
             <PublicDiscussionTeacherWorkspace course={course} hidden={!presentationDiscussion} />
           ) : null}
 
-          {currentStage && currentStage.key !== "reflection" && presentation.active && !presentationDiscussion && presentationView === "analytics" && !presentationDetails ? <TeacherPresentationAnalytics course={course} stageKey={currentStage.key} showcaseData={showcaseController.data} degraded={presence.degraded} onDetails={() => setPresentationDetails(true)} onStudentDetails={(studentId) => { setDashboardFocus({ stageKey: "ai-learning", target: "student", studentId, tab: "trajectory" }); setPresentationDetails(true); }} /> : null}
+          {currentStage && currentStage.key !== "reflection" && !presentationDiscussion && presentationView === "analytics" && !presentationDetails ? <TeacherPresentationAnalytics course={course} stageKey={currentStage.key} showcaseData={showcaseController.data} degraded={presence.degraded} onQuestionReview={() => setPresentationView("question-review")} onDetails={() => setPresentationDetails(true)} onStudentDetails={(studentId) => { setDashboardFocus({ stageKey: "ai-learning", target: "student", studentId, tab: "trajectory" }); setPresentationDetails(true); }} /> : null}
 
-          {currentStage?.key === "ai-learning" ? <TeacherKnowledgeReview key={`${course.id}:${course.aiLearningClassroomId}`} course={course} degraded={presence.degraded} active={presentation.active && !presentationDiscussion && !presentationDetails && presentationView === "knowledge-review"} /> : null}
+          {currentStage?.key === "ai-learning" ? <TeacherKnowledgeReview key={`knowledge:${course.id}:${course.aiLearningClassroomId}`} course={course} degraded={presence.degraded} active={!presentationDiscussion && !presentationDetails && presentationView === "knowledge-review"} /> : null}
+
+          {currentStage?.key === "ai-learning" ? <TeacherQuestionReview key={`questions:${course.id}:${course.aiLearningClassroomId}`} course={course} active={!presentationDiscussion && !presentationDetails && presentationView === "question-review"} onBack={() => setPresentationView("analytics")} /> : null}
 
           {currentStage ? (
             <section
-              className={cn(
-                "classroom-stage",
-                presentation.active ? presentationStyles.stage : cn(
-                  "pbl-card rounded-[var(--radius-lg)] p-3 md:p-4",
-                  currentStage.key === "make" ? "overflow-visible" : "overflow-hidden",
-                ),
-              )}
-              data-details={presentation.active && presentationDetails}
-              hidden={presentationDiscussion || (currentStage.key !== "reflection" && presentation.active && (presentationView === "analytics" || presentationView === "knowledge-review") && !presentationDetails)}
+              className={cn("classroom-stage", presentationStyles.stage)}
+              data-details={presentationDetails}
+              hidden={stageHidden}
               key={currentStage.key}
             >
               <TeacherStageView
-                active={!presentationDiscussion && !(presentation.active && presentationView === "knowledge-review" && !presentationDetails)}
+                active={!stageHidden}
                 course={course}
                 focus={dashboardFocus}
                 showcaseController={showcaseController}
                 onNextStage={course.currentStageIndex + 1 < course.stages.length ? () => requestStage(course.currentStageIndex + 1) : undefined}
                 view={currentStage.view}
-                presentation={!presentation.active || presentationDetails ? "workspace" : presentationView === "student-work" ? "teaching" : presentationView === "knowledge-review" ? "analytics" : presentationView}
-                showStudentWork={presentation.active && !presentationDetails && presentationView === "student-work"}
-                immersive={presentation.active}
+                presentation={presentationDetails ? "workspace" : presentationView === "student-work" ? "teaching" : isolatedView ? "analytics" : "teaching"}
+                showStudentWork={!presentationDetails && presentationView === "student-work"}
+                immersive
                 projectTimerControls={{ onTogglePause: toggleClassroomTimer, onAdjust: adjustActiveStage, onReset: resetActiveStageTimer }}
               />
             </section>
@@ -540,44 +398,9 @@ function ClassroomPage({ courseId }: { courseId: string }) {
           </>}
         </div>
 
-        {showDataSidebar ? (
-          <div className="relative max-xl:fixed max-xl:bottom-3 max-xl:left-3 max-xl:right-3 max-xl:z-40 max-xl:h-[min(70dvh,560px)] xl:fixed xl:bottom-[4.5rem] xl:right-0 xl:top-16 xl:z-20 xl:w-[21.25rem] min-[1920px]:right-[4vw]">
-            <aside className="flex h-full flex-col overflow-hidden rounded-2xl border border-blue-100 bg-white/95 shadow-[0_18px_50px_rgba(30,64,175,0.10)] backdrop-blur">
-              <TeacherStageDashboard
-                active={showDataSidebar}
-                course={course}
-                degraded={presence.degraded}
-                onCollapse={() => setDataSidebarCollapsed(true)}
-                onFocus={setDashboardFocus}
-                onSelectStage={requestStage}
-                showcaseData={showcaseController.data}
-                stageKey={currentStage?.key ?? "launch"}
-              />
-            </aside>
-          </div>
-        ) : null}
       </div>
 
-      {!stageTransition && !showDataSidebar && !presentation.active ? (
-        <button
-          aria-label="显示班级概览"
-          aria-expanded="false"
-          className="fixed right-0 top-1/2 z-40 grid h-14 w-7 -translate-y-1/2 place-items-center rounded-l-xl border border-r-0 border-blue-200 bg-white/95 text-blue-500 shadow-[-6px_0_18px_rgba(30,64,175,0.12)] backdrop-blur transition hover:w-8 hover:bg-blue-50 hover:text-blue-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600"
-          onClick={() => setDataSidebarCollapsed(false)}
-          title="展开班级概览"
-          type="button"
-        >
-          <ChevronLeft size={16} strokeWidth={2.4} />
-        </button>
-      ) : null}
-
-
-      {!presentation.active ? <FlowActionBar
-        back={previousStage ? <Button disabled={Boolean(stageTransition) || ending} onClick={() => requestStage(course.currentStageIndex - 1)} variant="text">回退到「{previousStage.label}」</Button> : null}
-        persistent
-      >
-        {nextStage ? <Button disabled={Boolean(stageTransition) || ending} onClick={() => requestStage(course.currentStageIndex + 1)}>结束「{currentStage?.label}」并进入「{nextStage.label}」</Button> : <Button disabled={Boolean(stageTransition) || ending} onClick={() => setEndDialogOpen(true)}>结束本次课程</Button>}
-      </FlowActionBar> : <TeacherPresentationControls
+      <TeacherPresentationControls
         stageTransitionPending={Boolean(stageTransition) || ending}
         stageActionsRef={setStageActionsTarget}
         course={course}
@@ -590,9 +413,9 @@ function ClassroomPage({ courseId }: { courseId: string }) {
         onStage={requestStage}
         onTools={() => setPresentationTool("tools")}
         onEnd={() => setEndDialogOpen(true)}
-      />}
+      />
 
-      <Dialog open={presentation.active && presentationTool !== null} onOpenChange={(open) => { if (!open) setPresentationTool(null); }}>
+      <Dialog open={presentationTool !== null} onOpenChange={(open) => { if (!open) setPresentationTool(null); }}>
         <DialogContent className={presentationStyles.dialog}>
           <DialogTitle>{presentationTool === "timer" ? "课堂计时" : presentationTool === "advice" ? "教学建议" : presentationTool === "invite" ? "学生邀请码" : presentationTool === "students" ? "在线学生" : "课堂工具"}</DialogTitle>
           <DialogDescription>{currentStage?.label} · {course.name}</DialogDescription>
@@ -610,10 +433,10 @@ function ClassroomPage({ courseId }: { courseId: string }) {
         </DialogContent>
       </Dialog>
 
-      {targetStageIndex !== null ? <StageGateDialog course={course} onConfirm={confirmStage} onOpenChange={(open) => { if (!open) setTargetStageIndex(null); }} open targetIndex={targetStageIndex} presentation={presentation.active} /> : null}
+      {targetStageIndex !== null ? <StageGateDialog course={course} onConfirm={confirmStage} onOpenChange={(open) => { if (!open) setTargetStageIndex(null); }} open targetIndex={targetStageIndex} presentation /> : null}
 
       <AlertDialog onOpenChange={setEndDialogOpen} open={endDialogOpen}>
-        <AlertDialogContent>
+        <AlertDialogContent className={presentationStyles.dialog}>
           <AlertDialogTitle>结束本次课堂？</AlertDialogTitle>
           <AlertDialogDescription>课堂结束后学生将进入只读回看。结束前请确认授课资源和项目实践产物已经保存；保存成功后将进入课堂学习记录。</AlertDialogDescription>
           {endError ? <div role="alert" className="space-y-2 text-sm text-red-700">
@@ -629,23 +452,6 @@ function ClassroomPage({ courseId }: { courseId: string }) {
       </AlertDialog>
 
 
-      {/* 移动端工具弹窗；桌面端弹层直接锚定在对应顶栏按钮下方。 */}
-      {toolPanel && !presentation.active ? (
-        <>
-          <div className="fixed inset-0 z-[35] md:hidden" onClick={() => setToolPanel(null)} />
-          <div className="pbl-glass fixed left-1/2 top-20 z-40 max-h-[calc(100dvh-6rem)] w-[min(360px,calc(100vw-32px))] -translate-x-1/2 overflow-y-auto rounded-[var(--radius-md)] p-4 md:hidden">
-            <button
-              className="absolute right-3 top-3 grid h-7 w-7 place-items-center rounded-[var(--radius-xs)] text-stone-400 transition hover:bg-white hover:text-stone-700"
-              onClick={() => setToolPanel(null)}
-              type="button"
-              aria-label="关闭"
-            >
-              <X size={15} />
-            </button>
-            {toolPanelContent}
-          </div>
-        </>
-      ) : null}
       </div>
     </DashboardShell>
     </TeacherPresentationActionsProvider>

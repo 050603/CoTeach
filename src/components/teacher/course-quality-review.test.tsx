@@ -78,7 +78,7 @@ describe('optional course review panel', () => {
     fireEvent.click(screen.getByRole('button', { name: '检查页面' }));
     await waitFor(() => expect(mocks.canvas).toHaveBeenCalled());
     view.rerender(<CourseQualityReview courseId="course" onDecisionChange={onDecisionChange} onOpenPage={onOpenPage} onSummaryChange={onSummaryChange} visible={false} />);
-    expect(view.container.querySelector('#publish-panel-checks')?.hasAttribute('hidden')).toBe(true);
+    expect(view.container.querySelector('section[aria-label="课程质量与教师终审"]')?.hasAttribute('hidden')).toBe(true);
     expect(mocks.canvas).toHaveBeenCalled();
     view.unmount();
   });
@@ -146,13 +146,14 @@ describe('optional course review panel', () => {
     };
     const onDecisionChange = vi.fn();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => blocked }));
-    const view = render(<CourseQualityReview courseId="course" onDecisionChange={onDecisionChange} onOpenPage={vi.fn()} />);
+    const view = render(<CourseQualityReview courseId="course" onDecisionChange={onDecisionChange} onOpenPage={vi.fn()} returnTo="/teacher/prepare/course/preview?view=checks&sceneId=outline-1" />);
     expect(await screen.findByText('课件缺少必要材料')).toBeTruthy();
     await waitFor(() => expect(onDecisionChange).toHaveBeenLastCalledWith(expect.objectContaining({ canConfirm: false })));
     expect(screen.getByText('有阻断项')).toBeTruthy();
     const editorLink = screen.getByRole('link', { name: /定位并修改/ });
     expect(editorLink.getAttribute('href')).toContain('sceneId=slide');
     expect(editorLink.getAttribute('href')).toContain('elementId=element-1');
+    expect(new URL(editorLink.getAttribute('href')!, 'https://coteach.local').searchParams.get('returnTo')).toBe('/teacher/prepare/course/preview?view=checks&sceneId=outline-1');
     view.unmount();
   });
 

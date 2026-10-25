@@ -37,23 +37,21 @@ describe("teacher presentation fullscreen lifecycle", () => {
     expect(document.body.style.overflow).toBe("auto");
   });
 
-  it("keeps presentation usable when fullscreen is rejected and Escape exits the fallback", async () => {
+  it("reports rejected fullscreen without changing the window layout", async () => {
     requestFullscreen.mockRejectedValue(new Error("Denied"));
     const { result } = renderHook(useTeacherPresentation);
     await act(() => result.current.enter());
-    expect(result.current.active).toBe(true);
-    act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
     expect(result.current.active).toBe(false);
+    expect(result.current.notice).toContain("浏览器未允许全屏");
     expect(exitFullscreen).not.toHaveBeenCalled();
   });
 
-  it("supports browsers without the Fullscreen API", async () => {
+  it("reports browsers without the Fullscreen API and stays windowed", async () => {
     Object.defineProperty(document.documentElement, "requestFullscreen", { configurable: true, value: undefined });
     const { result } = renderHook(useTeacherPresentation);
     await act(() => result.current.enter());
-    expect(result.current.active).toBe(true);
-    await act(() => result.current.exit());
     expect(result.current.active).toBe(false);
+    expect(result.current.notice).toContain("浏览器不支持全屏");
   });
 
   it("follows native Escape and does not treat nested video fullscreen as leaving presentation", async () => {

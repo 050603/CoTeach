@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuthClaims } from "@/lib/auth/session";
 import { createCoTeachPostTestTemplate } from "./posttest";
+import { createPblTemplateCourse, encodePblTemplate } from "./pbl-template";
 
 const mocks = vi.hoisted(() => {
   const model = () => ({ findUnique: vi.fn(), findUniqueOrThrow: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), aggregate: vi.fn(), count: vi.fn(), create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), upsert: vi.fn() });
   const tx = { $queryRaw: vi.fn(), courseTeacher: model(), courseOffering: model(), chapter: model(), activity: model(), activitySubmission: model(), resource: model(), classroomTemplate: model(), classroomTemplateVersion: model(), classroomInstance: model(), activityProgress: model(), courseInvitation: model(), generationJob: model() };
-  return { tx, transaction: vi.fn(), teacher: vi.fn(), student: vi.fn(), activity: vi.fn(), enrollment: vi.fn(), offerings: vi.fn(), experiments: vi.fn(), assignments: vi.fn(), events: vi.fn(), ensureAssignment: vi.fn() };
+  return { tx, transaction: vi.fn(), teacher: vi.fn(), student: vi.fn(), activity: vi.fn(), enrollment: vi.fn(), offerings: vi.fn(), experiments: vi.fn(), assignments: vi.fn(), participations: vi.fn(), events: vi.fn(), ensureAssignment: vi.fn() };
 });
-vi.mock("@/lib/db/client", () => ({ prisma: { activity: { findUnique: mocks.activity }, enrollment: { findUnique: mocks.enrollment }, courseOffering: { findMany: mocks.offerings }, classroomTemplate: mocks.tx.classroomTemplate, generationJob: mocks.tx.generationJob, experimentAssessmentSubmission: { findMany: mocks.experiments }, experimentAssessmentAssignment: { findMany: mocks.assignments } } }));
+vi.mock("@/lib/db/client", () => ({ prisma: { classroomParticipation: { findMany: mocks.participations }, activity: { findUnique: mocks.activity }, enrollment: { findUnique: mocks.enrollment }, courseOffering: { findMany: mocks.offerings }, classroomTemplate: mocks.tx.classroomTemplate, generationJob: mocks.tx.generationJob, experimentAssessmentSubmission: { findMany: mocks.experiments }, experimentAssessmentAssignment: { findMany: mocks.assignments } } }));
 vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: mocks.transaction }));
 vi.mock("./learning-events", () => ({ appendValidatedLearningEvents: mocks.events }));
 vi.mock("./experiment-service", () => ({ ensureExperimentAssignment: mocks.ensureAssignment }));
@@ -22,6 +23,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.experiments.mockResolvedValue([]);
   mocks.assignments.mockResolvedValue([]);
+  mocks.participations.mockResolvedValue([]);
   mocks.transaction.mockImplementation((operation) => operation(mocks.tx));
   mocks.teacher.mockResolvedValue({ id: "teacher" });
   mocks.student.mockResolvedValue({ id: "student" });
@@ -70,8 +72,28 @@ describe("serialized content changes", () => {
     await createActivity(teacherClaims, "offering", "chapter", { type: "Classroom", title: "Class", templateVersionId: "version" });
     expectLockedBefore(mocks.tx.activity.aggregate, "Chapter");
     expect(mocks.tx.classroomTemplateVersion.findFirst).toHaveBeenCalledWith({ where: { id: "version", status: { in: ["PUBLISHED", "published"] }, template: { ownerId: "teacher", status: { in: ["ACTIVE", "active"] } } } });
-    expect(mocks.tx.classroomInstance.create).toHaveBeenCalledWith({ data: { activityId: "activity", templateVersionId: "version", runNo: 1, status: "SCHEDULED" } });
+    expect(mocks.tx.classroomInstance.create).toHaveBeenCalledWith({ data: { activityId: "activity", templateVersionId: "version", runNo: 1, status: "SCHEDULED", runtimeConfig: { evaluationContractVersion: 2, posttestAccess: { status: "closed", version: 0 }, documentPasteMonitoringEnabled: false } } });
     expect(mocks.transaction).toHaveBeenCalledOnce();
+  });
+
+  it.each(["create-activity", "replace-version", "new-run"])("copies the selected published monitoring default through %s", async (entry) => {
+    const course = createPblTemplateCourse("template");
+    course.pblConfig!.documentPasteMonitoringEnabled = true;
+    const version = { id: "version", status: "PUBLISHED", snapshot: encodePblTemplate(course), template: { ownerId: "teacher", status: "ACTIVE" } };
+    mocks.tx.chapter.findFirst.mockResolvedValue({ id: "chapter" });
+    mocks.tx.activity.aggregate.mockResolvedValue({ _max: { position: null } });
+    mocks.tx.activity.create.mockResolvedValue({ id: "activity" });
+    mocks.tx.activity.findUnique.mockResolvedValue({ id: "activity", chapterId: "chapter", type: "CLASSROOM", version: 1, chapter: { offeringId: "offering" } });
+    mocks.tx.classroomTemplateVersion.findFirst.mockResolvedValue(version);
+    mocks.tx.classroomTemplateVersion.findUnique.mockResolvedValue(version);
+    mocks.tx.classroomInstance.findFirst.mockResolvedValue(null);
+    mocks.tx.classroomInstance.aggregate.mockResolvedValue({ _max: { runNo: 1 } });
+    if (entry === "create-activity") await createActivity(teacherClaims, "offering", "chapter", { type: "Classroom", title: "Class", templateVersionId: "version" });
+    else if (entry === "replace-version") await updateActivity(teacherClaims, "activity", { templateVersionId: "version" });
+    else await createClassroomInstance(teacherClaims, "activity", "version");
+    expect(mocks.tx.classroomInstance.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      templateVersionId: "version", runtimeConfig: expect.objectContaining({ documentPasteMonitoringEnabled: true }),
+    }) }));
   });
 
   it("rejects a classroom activity without an exact course version", async () => {
@@ -194,17 +216,18 @@ describe("serialized content changes", () => {
     mocks.tx.classroomInstance.aggregate.mockResolvedValue({ _max: { runNo: 4 } });
     await createClassroomInstance(teacherClaims, "activity", "version");
     expectLockedBefore(mocks.tx.classroomInstance.aggregate, "Activity");
-    expect(mocks.tx.classroomInstance.create).toHaveBeenCalledWith({ data: expect.objectContaining({ runNo: 5 }), include: { templateVersion: true } });
+    expect(mocks.tx.classroomInstance.create).toHaveBeenCalledWith({ data: expect.objectContaining({ runNo: 5, runtimeConfig: { evaluationContractVersion: 2, posttestAccess: { status: "closed", version: 0 }, documentPasteMonitoringEnabled: false } }), include: { templateVersion: true } });
   });
 
   it.each(["SCHEDULED", "TEACHING"])("reuses an existing %s run on repeated entry", async (status) => {
     mocks.tx.activity.findUnique.mockResolvedValue({ id: "activity", chapter: { offeringId: "offering" } });
     mocks.tx.classroomTemplateVersion.findUnique.mockResolvedValue({ status: "PUBLISHED", template: { ownerId: "teacher", status: "ACTIVE" } });
-    const active = { id: "existing", status, runNo: 2 };
+    const active = { id: "existing", status, runNo: 2, runtimeConfig: { documentPasteMonitoringEnabled: false } };
     mocks.tx.classroomInstance.findFirst.mockResolvedValue(active);
     await expect(createClassroomInstance(teacherClaims, "activity", "version")).resolves.toEqual(active);
     expectLockedBefore(mocks.tx.classroomInstance.findFirst, "Activity");
     expect(mocks.tx.classroomInstance.create).not.toHaveBeenCalled();
+    expect(mocks.tx.classroomInstance.update).not.toHaveBeenCalled();
   });
 
   it("never reuses an active run from a different selected course version", async () => {
@@ -342,6 +365,29 @@ describe("activity access concurrent with completion", () => {
     const result = await getStudentActivity(studentClaims, "activity");
     expect(result.instances[0]).toMatchObject({ id: "instance", coverImageUrl: "/classroom-cover.webp" });
     expect(result.instance).toMatchObject({ id: "instance", coverImageUrl: "/classroom-cover.webp" });
+  });
+
+  it.each([
+    ["TEACHING", true, true, false],
+    ["FINISHED", false, true, false],
+    ["FINISHED", true, false, false],
+    ["FINISHED", true, true, true],
+  ])("projects posttest permission for %s / completed=%s / entered=%s", async (status, completed, entered, available) => {
+    const form = [{ id: "post", type: "short-answer", prompt: "学习之后" }];
+    const run = { id: "run", status, runtimeConfig: { evaluationContractVersion: 2, posttestAccess: { status: "open", version: 1 } }, templateVersion: { snapshot: {} } };
+    mocks.activity.mockResolvedValue({ id: "activity", type: "CLASSROOM", ...release, chapter: { ...release, offering: { id: "offering", status: "OPEN" } }, classroomInstances: [run] });
+    mocks.enrollment.mockResolvedValue({ id: "enrollment", status: "ACTIVE", activityProgress: [] });
+    mocks.experiments.mockResolvedValue([{ instanceId: "run", phase: "pretest" }]);
+    mocks.assignments.mockResolvedValue([{ instanceId: "run", pretestForm: form, posttestForm: form }]);
+    mocks.participations.mockResolvedValue([
+      { instanceId: "old-run", firstEnteredAt: new Date(), completedAt: new Date() },
+      { instanceId: "run", firstEnteredAt: entered ? new Date() : null, completedAt: completed ? new Date() : null },
+    ]);
+    const result = await getStudentActivity(studentClaims, "activity", { refresh: true });
+    expect(result.instance?.posttestAvailable).toBe(available);
+    expect(result.instances[0].posttestAvailable).toBe(available);
+    expect(result.experiment?.posttest).toHaveLength(available ? 1 : 0);
+    expect(mocks.participations).toHaveBeenCalledWith(expect.objectContaining({ where: { instanceId: { in: ["run"] }, enrollmentId: "enrollment" } }));
   });
 
   it("uses each classroom run's saved experiment questions without exposing answer keys", async () => {

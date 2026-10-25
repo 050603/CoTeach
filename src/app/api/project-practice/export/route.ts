@@ -8,6 +8,8 @@ import { listAiInteractionEvents } from "@/lib/ai-collaboration/audit-store";
 import { listProjectDocumentVersions } from "@/lib/project-practice/versions";
 import { loadCompanionState } from "@/lib/companion/server-store";
 import type { AiInteractionEvent } from "@/lib/session/types";
+import { listContentMonitorEvents, redactContentMonitorEvent } from "@/lib/project-practice/content-monitor-service";
+import type { ContentMonitorEvent } from "@/lib/project-practice/content-monitor-contract";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -16,6 +18,7 @@ export const maxDuration = 120;
 const QuerySchema = z.object({
   courseId: z.string().min(1).max(128),
   studentId: z.string().min(1).max(128).optional(),
+  includeContent: z.enum(["true", "false"]).optional(),
 }).strict();
 
 function safeFilePart(value: string): string {
@@ -44,6 +47,11 @@ export async function GET(request: Request) {
   do {
     const page = await listAiInteractionEvents({ ...query, stageKey: "make", limit: 500, cursor });
     eventRows.push(...page.events); cursor = page.nextCursor;
+  } while (cursor);
+  const contentMonitorEvents: ContentMonitorEvent[] = [];
+  do {
+    const page = await listContentMonitorEvents(auth.claims, { courseId: query.courseId, studentId: query.studentId, cursor });
+    contentMonitorEvents.push(...page.events); cursor = page.nextCursor;
   } while (cursor);
   const completeEvents = mergePracticeAiInteractionEvents(eventRows, companionPracticeEvents(companionState.companionThreads ?? []));
   const exportedAt = new Date().toISOString();
@@ -78,6 +86,9 @@ export async function GET(request: Request) {
       auditEvents,
       interactions,
       writingVersions,
+      // Independent observations; excluded from all AI-use and assessment totals.
+      contentMonitorEvents: contentMonitorEvents.filter(event => event.studentId === student.id)
+        .map(event => redactContentMonitorEvent(event, query.includeContent === "true")),
     };
   };
 

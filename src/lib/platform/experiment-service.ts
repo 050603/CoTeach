@@ -6,7 +6,7 @@ import { prisma } from "@/lib/db/client";
 import { runMutationTransaction } from "@/lib/db/transaction-retry";
 import { publishCourseEvent } from "@/lib/realtime/event-bus";
 import { requireStudentUser, requireTeacherUser } from "./access";
-import { EXPERIMENT_QUESTION_LIMIT, ExperimentConfigSchema, ExperimentPhaseSchema, ExperimentQuestionSchema, composeExperimentForms, experimentConfigFromActivity, gradeExperimentAnswers, isPosttestOpen, normalizeExperimentDraftAnswers, posttestOpenedAt, publicExperimentQuestions, type ExperimentVariant } from "./experiment";
+import { EXPERIMENT_QUESTION_LIMIT, ExperimentConfigSchema, ExperimentPhaseSchema, ExperimentQuestionSchema, composeExperimentForms, evaluationContractVersion, experimentConfigFromActivity, gradeExperimentAnswers, hasCompletedClassroomLearning, isPosttestOpen, normalizeExperimentDraftAnswers, posttestAccess, posttestOpenedAt, publicExperimentQuestions, type ExperimentVariant } from "./experiment";
 import { PlatformError } from "./repository";
 
 const ENROLLED = ["ACTIVE", "active", "COMPLETED", "completed"];
@@ -26,7 +26,17 @@ function isPretestAvailable(instance: {
 }
 
 function isPosttestAvailable(instance: Parameters<typeof isPretestAvailable>[0] & { runtimeConfig: unknown }) {
-  return isPretestAvailable(instance) && isPosttestOpen(instance.status, instance.runtimeConfig);
+  // A posttest is available after learning ends; finishing the main classroom
+  // does not reopen any classroom writes or bypass the activity's permissions.
+  const lifecycle = instance.status.toLowerCase() === "finished"
+    ? { ...instance, status: "TEACHING" } : instance;
+  return isPretestAvailable(lifecycle) && isPosttestOpen(instance.status, instance.runtimeConfig);
+}
+
+function assertPosttestAccessVersion(instance: { runtimeConfig: unknown }, phase: string, accessVersion?: number) {
+  if (phase === "posttest" && evaluationContractVersion(instance.runtimeConfig) === 2 && accessVersion !== posttestAccess(instance.runtimeConfig).version) {
+    throw new PlatformError("ASSESSMENT_ACCESS_VERSION_CONFLICT", "教师已调整后测开放状态，请重新加载后继续作答", 409);
+  }
 }
 
 function assignedQuestions(assignment: { pretestForm: unknown; posttestForm: unknown }, phase: "pretest" | "posttest") {
@@ -63,24 +73,26 @@ export async function getStudentExperimentAssessment(claims: AuthClaims, instanc
     assignment ? prisma.experimentAssessmentDraft.findUnique({ where: { assignmentId_phase: { assignmentId: assignment.id, phase } } }) : null,
     prisma.experimentAssessmentSubmission.findUnique({ where: { instanceId_enrollmentId_phase: { instanceId, enrollmentId: enrollment.id, phase } } }),
     phase === "posttest" ? prisma.experimentAssessmentSubmission.findUnique({ where: { instanceId_enrollmentId_phase: { instanceId, enrollmentId: enrollment.id, phase: "pretest" } }, select: { id: true } }) : null,
-    phase === "posttest" ? prisma.classroomParticipation.findUnique({ where: { instanceId_enrollmentId: { instanceId, enrollmentId: enrollment.id } }, select: { id: true } }) : null,
+    phase === "posttest" ? prisma.classroomParticipation.findUnique({ where: { instanceId_enrollmentId: { instanceId, enrollmentId: enrollment.id } }, select: { id: true, completedAt: true, firstEnteredAt: true, lastEnteredAt: true } }) : null,
   ]);
-  const canAnswer = enabled && available && Boolean(assignment) && (phase !== "posttest" || Boolean(pretest && participation));
+  const activeEnrollment = enrollment.status.toLowerCase() === "active";
+  const canAnswer = enabled && available && activeEnrollment && Boolean(assignment) && (phase !== "posttest" || Boolean(pretest && hasCompletedClassroomLearning(participation)));
   const questions = (canAnswer || submission) && assignment ? publicExperimentQuestions(assignedQuestions(assignment, phase)) : [];
   const config = experimentConfigFromActivity(instance.activity.config);
   return {
     enabled, available: canAnswer, questions, variant: assignment?.variant ?? "none",
+    ...(phase === "posttest" && evaluationContractVersion(instance.runtimeConfig) === 2 ? { accessVersion: posttestAccess(instance.runtimeConfig).version } : {}),
     introduction: phase === "pretest" ? config?.pretestIntroduction : config?.posttestIntroduction,
     minutes: phase === "pretest" ? config?.pretestMinutes : config?.posttestMinutes,
     skipReasonPrompt: config?.skipReasonPrompt,
-    blockedReason: !enabled ? "本课堂未开启后测" : !available ? instance.status.toLowerCase() === "finished" || instance.activity.chapter.offering.status.toLowerCase() !== "open" ? "课程已结束，后测已关闭，仅可查看已提交的答案。" : "教师进入第 5 阶段后开放后测" : !assignment ? "请先打开课堂活动，获取本人的测验题目" : phase === "posttest" && (!pretest || !participation) ? "请先完成前测并参与本场课堂" : null,
+    blockedReason: !enabled ? "本课堂未开启后测" : !activeEnrollment ? "学习记录已结束，仅可查看已提交的答案。" : !available ? evaluationContractVersion(instance.runtimeConfig) === 2 ? "后测暂未开放，请先完成课堂学习，并在课堂结束后等待教师开放；已提交答案仍可查看。" : instance.status.toLowerCase() === "finished" || instance.activity.chapter.offering.status.toLowerCase() !== "open" ? "课程已结束，后测已关闭，仅可查看已提交的答案。" : "后测暂未开放，请先完成课堂学习并等待课堂结束" : !assignment ? "请先打开课堂活动，获取本人的测验题目" : phase === "posttest" && (!pretest || !hasCompletedClassroomLearning(participation)) ? "请先完成前测和本场课堂学习" : null,
     draft: canAnswer ? draftView(draft) : null,
     submission: submission ? { id: submission.id, answers: submission.answers, submittedAt: submission.submittedAt } : null,
     studentKey: enrollment.id,
   };
 }
 
-export async function saveExperimentAssessmentDraft(claims: AuthClaims, instanceId: string, input: { phase: "pretest" | "posttest"; answers: unknown; currentPage: number; version: number }) {
+export async function saveExperimentAssessmentDraft(claims: AuthClaims, instanceId: string, input: { phase: "pretest" | "posttest"; answers: unknown; currentPage: number; version: number; accessVersion?: number }) {
   if (!Number.isInteger(input.currentPage) || input.currentPage < 0 || input.currentPage > 100 || !Number.isInteger(input.version) || input.version < 0) throw new PlatformError("INVALID_INPUT", "草稿页码或版本无效", 400);
   const result = await runMutationTransaction(async (tx) => {
     // Students share the classroom lifecycle guard. Their own assignment row
@@ -91,6 +103,8 @@ export async function saveExperimentAssessmentDraft(claims: AuthClaims, instance
     if (!instance) throw new PlatformError("NOT_FOUND", "课堂不存在", 404);
     const enrollment = await tx.enrollment.findUnique({ where: { userId_offeringId: { userId: student.id, offeringId: instance.activity.chapter.offeringId } } });
     if (!enrollment || !ENROLLED.includes(enrollment.status)) throw new PlatformError("ENROLLMENT_REQUIRED", "请先加入教学班", 403);
+    if (enrollment.status.toLowerCase() !== "active") throw new PlatformError("ASSESSMENT_UNAVAILABLE", "学习记录已结束，无法继续作答", 409);
+    assertPosttestAccessVersion(instance, input.phase, input.accessVersion);
     const available = input.phase === "posttest" ? isPosttestAvailable(instance) : isPretestAvailable(instance);
     if (!available) throw new PlatformError("ASSESSMENT_UNAVAILABLE", "当前无法保存测验草稿", 409);
     await tx.$queryRaw`SELECT "id" FROM "ExperimentAssessmentAssignment" WHERE "instanceId" = ${instanceId} AND "enrollmentId" = ${enrollment.id} FOR UPDATE`;
@@ -99,9 +113,9 @@ export async function saveExperimentAssessmentDraft(claims: AuthClaims, instance
     if (input.phase === "posttest") {
       const [pretest, participation] = await Promise.all([
         tx.experimentAssessmentSubmission.findUnique({ where: { instanceId_enrollmentId_phase: { instanceId, enrollmentId: enrollment.id, phase: "pretest" } }, select: { id: true } }),
-        tx.classroomParticipation.findUnique({ where: { instanceId_enrollmentId: { instanceId, enrollmentId: enrollment.id } }, select: { id: true } }),
+        tx.classroomParticipation.findUnique({ where: { instanceId_enrollmentId: { instanceId, enrollmentId: enrollment.id } }, select: { id: true, completedAt: true, firstEnteredAt: true, lastEnteredAt: true } }),
       ]);
-      if (!pretest || !participation) throw new PlatformError("CLASSROOM_PARTICIPATION_REQUIRED", "请先完成前测并参与本场课堂", 409);
+      if (!pretest || !hasCompletedClassroomLearning(participation)) throw new PlatformError("CLASSROOM_PARTICIPATION_REQUIRED", "请先完成前测和本场课堂学习", 409);
     }
     const submission = await tx.experimentAssessmentSubmission.findUnique({ where: { instanceId_enrollmentId_phase: { instanceId, enrollmentId: enrollment.id, phase: input.phase } }, select: { id: true } });
     if (submission) throw new PlatformError("ASSESSMENT_SUBMITTED", "本场测验已提交，不能修改草稿", 409);
@@ -162,7 +176,7 @@ export async function ensureExperimentAssignment(instanceId: string, enrollmentI
 export async function submitExperimentAssessment(
   claims: AuthClaims,
   instanceId: string,
-  input: { phase: unknown; answers: unknown },
+  input: { phase: unknown; answers: unknown; accessVersion?: number },
 ) {
   const phase = ExperimentPhaseSchema.safeParse(input.phase);
   if (!phase.success) throw new PlatformError("INVALID_INPUT", "请选择前测或后测", 400);
@@ -177,6 +191,8 @@ export async function submitExperimentAssessment(
     const offering = instance.activity.chapter.offering;
     const enrollment = await tx.enrollment.findUnique({ where: { userId_offeringId: { userId: student.id, offeringId: offering.id } } });
     if (!enrollment || !ENROLLED.includes(enrollment.status)) throw new PlatformError("ENROLLMENT_REQUIRED", "请先加入教学班", 403);
+    if (enrollment.status.toLowerCase() !== "active") throw new PlatformError("ASSESSMENT_UNAVAILABLE", "学习记录已结束，无法继续作答", 409);
+    assertPosttestAccessVersion(instance, phase.data, input.accessVersion);
     if (instance.activity.archivedAt || instance.activity.chapter.archivedAt) throw new PlatformError("ACTIVITY_LOCKED", "课堂已归档", 403);
     const status = instance.status.toLowerCase();
     if (phase.data === "pretest") {
@@ -185,7 +201,7 @@ export async function submitExperimentAssessment(
         throw new PlatformError("PRETEST_UNAVAILABLE", "当前无法提交课前测", 409);
       }
     } else if (!isPosttestAvailable(instance)) {
-      throw new PlatformError("POSTTEST_UNAVAILABLE", status === "finished" || offering.status.toLowerCase() !== "open" ? "课程已结束，无法提交后测" : "教师进入后测阶段后才可提交", 409);
+      throw new PlatformError("POSTTEST_UNAVAILABLE", "后测暂未开放，请先完成课堂学习，并在课堂结束、后测开放后作答", 409);
     }
     await tx.$queryRaw`SELECT "id" FROM "ExperimentAssessmentAssignment" WHERE "instanceId" = ${instanceId} AND "enrollmentId" = ${enrollment.id} FOR UPDATE`;
     const assignment = await tx.experimentAssessmentAssignment.findUnique({ where: { instanceId_enrollmentId: { instanceId, enrollmentId: enrollment.id } } });
@@ -194,9 +210,9 @@ export async function submitExperimentAssessment(
     if (phase.data === "posttest") {
       const [pretest, participation] = await Promise.all([
         tx.experimentAssessmentSubmission.findUnique({ where: { instanceId_enrollmentId_phase: { instanceId, enrollmentId: enrollment.id, phase: "pretest" } }, select: { id: true } }),
-        tx.classroomParticipation.findUnique({ where: { instanceId_enrollmentId: { instanceId, enrollmentId: enrollment.id } }, select: { id: true } }),
+        tx.classroomParticipation.findUnique({ where: { instanceId_enrollmentId: { instanceId, enrollmentId: enrollment.id } }, select: { id: true, completedAt: true, firstEnteredAt: true, lastEnteredAt: true } }),
       ]);
-      if (!pretest || !participation) throw new PlatformError("CLASSROOM_PARTICIPATION_REQUIRED", "请先完成前测并参与本场课堂", 409);
+      if (!pretest || !hasCompletedClassroomLearning(participation)) throw new PlatformError("CLASSROOM_PARTICIPATION_REQUIRED", "请先完成前测和本场课堂学习", 409);
     }
     const graded = gradeExperimentAnswers(questionnaire[phase.data], input.answers);
     if (!graded) throw new PlatformError("INVALID_ANSWERS", "请完成所有题目并检查选项后提交", 400);
@@ -214,14 +230,6 @@ export async function submitExperimentAssessment(
       objectiveTotal: graded.objectiveTotal,
     } });
     await tx.experimentAssessmentDraft.deleteMany({ where: { assignmentId: assignment.id, phase: phase.data } });
-    if (phase.data === "posttest") {
-      const participation = await tx.classroomParticipation.findUnique({ where: { instanceId_enrollmentId: { instanceId, enrollmentId: enrollment.id } }, select: { id: true, stageProgress: true } });
-      if (participation) {
-        const current = participation.stageProgress && typeof participation.stageProgress === "object" && !Array.isArray(participation.stageProgress) ? participation.stageProgress as Record<string, unknown> : {};
-        const progress = current.progress && typeof current.progress === "object" && !Array.isArray(current.progress) ? current.progress as Record<string, number> : {};
-        await tx.classroomParticipation.update({ where: { id: participation.id }, data: { stageProgress: { ...current, progress: { ...progress, reflection: 100 } } as Prisma.InputJsonValue } });
-      }
-    }
     await tx.domainEvent.create({ data: { id: randomUUID(), idempotencyKey: randomUUID(), actorId: student.id, offeringId: offering.id, classroomInstanceId: instanceId, researchKey: enrollment.researchKey, eventType: "experiment-assessment-submitted", payload: { scope: "student", studentId: student.id, phase: phase.data } } });
     return submitted;
   });
@@ -263,6 +271,8 @@ export async function getClassroomExperimentResults(claims: AuthClaims, instance
     activityId: instance.activityId,
     runNo: instance.runNo,
     status: instance.status.toLowerCase(),
+    evaluationContractVersion: evaluationContractVersion(instance.runtimeConfig),
+    ...(evaluationContractVersion(instance.runtimeConfig) === 2 ? { posttestAccess: posttestAccess(instance.runtimeConfig) } : {}),
     enabled: Boolean(experiment),
     posttestAvailable: isPosttestOpen(instance.status, instance.runtimeConfig),
     enrollmentCount: enrollments.length,

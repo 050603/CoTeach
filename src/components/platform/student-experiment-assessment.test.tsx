@@ -30,6 +30,26 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("student experiment assessment", () => {
+  it("keeps stale browser answers isolated after a posttest is closed and reopened", async () => {
+    localStorage.setItem("experiment-draft:v1:student-1:run-1:posttest:access-1", JSON.stringify({ answers: { q4: "5" }, currentPage: 0, version: 0, pending: true }));
+    vi.mocked(fetch).mockResolvedValue(response({ ...assessment(), accessVersion: 3, questions: [questions[3]] }));
+    render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
+    expect(await screen.findByRole("radio", { name: "5 分" })).not.toBeChecked();
+    expect(vi.mocked(fetch).mock.calls.every(([, options]) => !options?.method)).toBe(true);
+  });
+
+  it("sends the current access version and requires reloading after a lifecycle conflict", async () => {
+    vi.mocked(fetch).mockImplementation(async (_url, options) => options?.method === "PUT"
+      ? response({ code: "ASSESSMENT_ACCESS_VERSION_CONFLICT" }, 409)
+      : response({ ...assessment(), accessVersion: 1, questions: [questions[3]] }));
+    render(<StudentExperimentAssessment instanceId="run-1" phase="posttest" />);
+    fireEvent.click(await screen.findByRole("radio", { name: "4 分" }));
+    expect(await screen.findByRole("button", { name: "重新加载测验" }, { timeout: 2000 })).toBeVisible();
+    const calls = vi.mocked(fetch).mock.calls.filter(([, options]) => options?.method === "PUT");
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(String(calls[0][1]?.body))).toMatchObject({ accessVersion: 1, phase: "posttest", answers: { q4: "4" } });
+    expect(screen.queryByRole("button", { name: "保留本机作答" })).not.toBeInTheDocument();
+  });
   it.each(["classroom", "standalone"] as const)("blocks a closed %s posttest without restoring or syncing a pending local draft", async (source) => {
     const key = source === "classroom" ? "experiment-draft:v1:student-1:run-1:posttest" : "posttest-draft:v1:student-1:task-1:questions-v1";
     const saved = JSON.stringify({ answers: { q4: "4" }, currentPage: 0, version: 1, updatedAt: "2026-01-01T00:00:00Z", pending: true });

@@ -42,6 +42,64 @@ const instance = {
   activity: { id: "activity", chapterId: "chapter", archivedAt: null, isOpen: true, config: { schemaVersion: 1, experiment }, chapter: { offeringId: "course", archivedAt: null, isOpen: true, offering: { id: "course", status: "OPEN" } } },
 };
 
+describe("V2 experimental extension lifecycle", () => {
+  function setup(status = "FINISHED", accessStatus = "open", version = 3) {
+    const row = { ...instance, status, runtimeConfig: { evaluationContractVersion: 2, currentStageIndex: 4, posttestAccess: { status: accessStatus, version } } };
+    mocks.tx.classroomInstance.findUnique.mockResolvedValue(row);
+    mocks.tx.experimentAssessmentSubmission.findUnique.mockImplementation(({ where }) => where.instanceId_enrollmentId_phase.phase === "pretest" ? { id: "pre" } : null);
+    return row;
+  }
+  it("keeps stage five closed until a teacher explicitly opens the extension", async () => {
+    setup("TEACHING", "closed", 0);
+    expect(await getStudentExperimentAssessment(claims, "run", "posttest")).toMatchObject({ available: false, questions: [], accessVersion: 0 });
+  });
+  it("blocks reads, drafts and submissions during teaching even with an open switch and completed pretest", async () => {
+    setup("TEACHING");
+    expect(await getStudentExperimentAssessment(claims, "run", "posttest")).toMatchObject({ available: false, questions: [], draft: null });
+    await expect(saveExperimentAssessmentDraft(claims, "run", { phase: "posttest", accessVersion: 3, answers: { q2: "提前作答" }, currentPage: 0, version: 0 })).rejects.toMatchObject({ code: "ASSESSMENT_UNAVAILABLE" });
+    await expect(submitExperimentAssessment(claims, "run", { phase: "posttest", accessVersion: 3, answers: { q2: "提前作答" } })).rejects.toMatchObject({ code: "POSTTEST_UNAVAILABLE" });
+    expect(mocks.tx.experimentAssessmentDraft.create).not.toHaveBeenCalled();
+    expect(mocks.tx.experimentAssessmentSubmission.create).not.toHaveBeenCalled();
+  });
+  it.each([
+    null,
+    { id: "participation", firstEnteredAt: new Date(), completedAt: null },
+    { id: "participation", firstEnteredAt: null, lastEnteredAt: null, completedAt: new Date() },
+  ])("requires this student's completed learning record: %j", async (participation) => {
+    setup();
+    mocks.tx.classroomParticipation.findUnique.mockResolvedValue(participation);
+    expect(await getStudentExperimentAssessment(claims, "run", "posttest")).toMatchObject({ available: false, questions: [], draft: null });
+    await expect(saveExperimentAssessmentDraft(claims, "run", { phase: "posttest", accessVersion: 3, answers: { q2: "答案" }, currentPage: 0, version: 0 })).rejects.toMatchObject({ code: "CLASSROOM_PARTICIPATION_REQUIRED" });
+    await expect(submitExperimentAssessment(claims, "run", { phase: "posttest", accessVersion: 3, answers: { q2: "答案" } })).rejects.toMatchObject({ code: "CLASSROOM_PARTICIPATION_REQUIRED" });
+    expect(mocks.tx.experimentAssessmentDraft.create).not.toHaveBeenCalled();
+    expect(mocks.tx.experimentAssessmentSubmission.create).not.toHaveBeenCalled();
+  });
+  it("accepts the frozen assigned posttest after classroom completion without completing stage five", async () => {
+    setup();
+    expect(await getStudentExperimentAssessment(claims, "run", "posttest")).toMatchObject({ available: true, accessVersion: 3, questions: [{ id: "q2" }] });
+    await expect(submitExperimentAssessment(claims, "run", { phase: "posttest", accessVersion: 3, answers: { q2: "基于证据迭代" } })).resolves.toMatchObject({ phase: "posttest", answers: { q2: "基于证据迭代" } });
+    expect(mocks.tx.classroomParticipation.update).not.toHaveBeenCalled();
+  });
+  it.each([undefined, 1, 2])("rejects stale or missing access version %s after close and reopen", async (accessVersion) => {
+    setup();
+    await expect(saveExperimentAssessmentDraft(claims, "run", { phase: "posttest", accessVersion, answers: { q2: "旧页面" }, currentPage: 0, version: 0 })).rejects.toMatchObject({ code: "ASSESSMENT_ACCESS_VERSION_CONFLICT" });
+    await expect(submitExperimentAssessment(claims, "run", { phase: "posttest", accessVersion, answers: { q2: "旧页面" } })).rejects.toMatchObject({ code: "ASSESSMENT_ACCESS_VERSION_CONFLICT" });
+    expect(mocks.tx.experimentAssessmentDraft.create).not.toHaveBeenCalled();
+    expect(mocks.tx.experimentAssessmentSubmission.create).not.toHaveBeenCalled();
+  });
+  it.each(["offering", "enrollment", "activity", "chapter"])("keeps %s permissions after the classroom ends", async (guard) => {
+    const row = structuredClone(setup());
+    if (guard === "offering") row.activity.chapter.offering.status = "FINISHED";
+    if (guard === "enrollment") mocks.tx.enrollment.findUnique.mockResolvedValue({ id: "enrollment", status: "COMPLETED" });
+    if (guard === "activity") row.activity.isOpen = false;
+    if (guard === "chapter") row.activity.chapter.isOpen = false;
+    mocks.tx.classroomInstance.findUnique.mockResolvedValue(row);
+    expect(await getStudentExperimentAssessment(claims, "run", "posttest")).toMatchObject({ available: false, draft: null });
+    await expect(submitExperimentAssessment(claims, "run", { phase: "posttest", accessVersion: 3, answers: { q2: "答案" } })).rejects.toMatchObject({ status: 409 });
+    expect(mocks.tx.experimentAssessmentSubmission.create).not.toHaveBeenCalled();
+  });
+});
+
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.transaction.mockImplementation((operation) => operation(mocks.tx));
@@ -53,7 +111,7 @@ beforeEach(() => {
   mocks.tx.experimentAssessmentSubmission.findUnique.mockResolvedValue(null);
   mocks.tx.experimentAssessmentAssignment.findUnique.mockResolvedValue({ id: "assignment", variant: "none", pretestForm: experiment.pretest, posttestForm: experiment.posttest });
   mocks.tx.experimentAssessmentAssignment.findMany.mockResolvedValue([]);
-  mocks.tx.classroomParticipation.findUnique.mockResolvedValue({ id: "participation" });
+  mocks.tx.classroomParticipation.findUnique.mockResolvedValue({ id: "participation", firstEnteredAt: new Date("2026-09-25T00:00:00Z"), completedAt: new Date("2026-09-25T01:00:00Z") });
   mocks.tx.classroomParticipation.findMany.mockResolvedValue([]);
   mocks.tx.experimentAssessmentDraft.findMany.mockResolvedValue([]);
   mocks.tx.experimentAssessmentDraft.findUnique.mockResolvedValue(null);
@@ -65,7 +123,7 @@ describe("classroom experiment submissions", () => {
   it.each([undefined, "希望系统能更清晰地显示学习进度。"])("publishes the complete template and saves optional feedback %s", async (feedback) => {
     const config = createCoTeachAssessmentTemplate();
     const forms = composeExperimentForms(config, "none", () => 0);
-    mocks.tx.classroomInstance.findUnique.mockResolvedValue({ ...instance, status: "TEACHING", runtimeConfig: { currentStageIndex: 4, posttestOpenedAt: "2026-09-25T00:00:00.000Z" }, activity: { ...instance.activity, config: { experiment: config } } });
+    mocks.tx.classroomInstance.findUnique.mockResolvedValue({ ...instance, status: "FINISHED", runtimeConfig: { currentStageIndex: 4, posttestOpenedAt: "2026-09-25T00:00:00.000Z" }, activity: { ...instance.activity, config: { experiment: config } } });
     mocks.tx.experimentAssessmentAssignment.findUnique.mockResolvedValue({ id: "assignment", variant: "none", pretestForm: forms.pretest, posttestForm: forms.posttest });
     mocks.tx.experimentAssessmentSubmission.findUnique.mockImplementation(({ where }) => where.instanceId_enrollmentId_phase.phase === "pretest" ? { id: "pre" } : null);
     const view = await getStudentExperimentAssessment(claims, "run", "posttest");
@@ -93,9 +151,9 @@ describe("classroom experiment submissions", () => {
     expect(mocks.tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(mocks.tx.experimentAssessmentAssignment.findUnique.mock.invocationCallOrder[0]);
   });
 
-  it("requires an open posttest stage and the student's pretest plus participation", async () => {
+  it("requires an ended classroom, an open posttest and completed learning", async () => {
     await expect(submitExperimentAssessment(claims, "run", { phase: "posttest", answers: { q2: "说明" } })).rejects.toMatchObject({ code: "POSTTEST_UNAVAILABLE" });
-    mocks.tx.classroomInstance.findUnique.mockResolvedValue({ ...instance, status: "TEACHING", runtimeConfig: { currentStageIndex: 4, posttestOpenedAt: "2026-09-25T00:00:00.000Z" } });
+    mocks.tx.classroomInstance.findUnique.mockResolvedValue({ ...instance, status: "FINISHED", runtimeConfig: { currentStageIndex: 4, posttestOpenedAt: "2026-09-25T00:00:00.000Z" } });
     await expect(submitExperimentAssessment(claims, "run", { phase: "posttest", answers: { q2: "说明" } })).rejects.toMatchObject({ code: "CLASSROOM_PARTICIPATION_REQUIRED" });
     mocks.tx.experimentAssessmentSubmission.findUnique.mockResolvedValueOnce({ id: "pre" });
     const row = await submitExperimentAssessment(claims, "run", { phase: "posttest", answers: { q2: "说明" } });
@@ -183,13 +241,13 @@ describe("classroom experiment submissions", () => {
     expect(mocks.tx.experimentAssessmentAssignment.count).not.toHaveBeenCalled();
   });
 
-  it("opens the assigned posttest on stage five, but keeps the assigned form private before then", async () => {
+  it("opens the assigned posttest after the classroom ends, but keeps the form private before then", async () => {
     mocks.tx.classroomInstance.findUnique.mockResolvedValue({ ...instance, status: "TEACHING", runtimeConfig: {} });
     mocks.tx.experimentAssessmentSubmission.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "pre" });
     const closed = await getStudentExperimentAssessment(claims, "run", "posttest");
     expect(closed).toMatchObject({ enabled: true, available: false, questions: [] });
 
-    mocks.tx.classroomInstance.findUnique.mockResolvedValue({ ...instance, status: "TEACHING", runtimeConfig: { posttestOpenedAt: "2026-09-25T00:00:00.000Z" } });
+    mocks.tx.classroomInstance.findUnique.mockResolvedValue({ ...instance, status: "FINISHED", runtimeConfig: { posttestOpenedAt: "2026-09-25T00:00:00.000Z" } });
     mocks.tx.experimentAssessmentSubmission.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "pre" });
     const opened = await getStudentExperimentAssessment(claims, "run", "posttest");
     expect(opened).toMatchObject({ available: true, questions: [{ id: "q2", prompt: "解释你的方法" }] });
@@ -207,14 +265,14 @@ describe("classroom experiment submissions", () => {
 
   it.each([
     ["FINISHED", "OPEN", { currentStageIndex: 4 }],
-    ["FINISHED", "OPEN", { currentStageIndex: 4, posttestOpenedAt: "2026-09-25T00:00:00.000Z" }],
-    ["finished", "OPEN", { posttestOpenedAt: "2026-09-25T00:00:00.000Z" }],
+    ["TEACHING", "OPEN", { currentStageIndex: 4, posttestOpenedAt: "2026-09-25T00:00:00.000Z" }],
+    ["teaching", "OPEN", { posttestOpenedAt: "2026-09-25T00:00:00.000Z" }],
     ["TEACHING", "FINISHED", { posttestOpenedAt: "2026-09-25T00:00:00.000Z" }],
   ])("closes unsubmitted posttests and rejects draft/submit writes after %s / %s", async (status, offeringStatus, runtimeConfig) => {
     mocks.tx.classroomInstance.findUnique.mockResolvedValue({ ...instance, status, runtimeConfig, activity: { ...instance.activity, chapter: { ...instance.activity.chapter, offering: { id: "course", status: offeringStatus } } } });
     mocks.tx.experimentAssessmentSubmission.findUnique.mockImplementation(({ where }) => where.instanceId_enrollmentId_phase.phase === "pretest" ? { id: "pre" } : null);
     mocks.tx.experimentAssessmentDraft.findUnique.mockResolvedValue({ answers: { q2: "原草稿" }, currentPage: 0, version: 3, updatedAt: new Date() });
-    expect(await getStudentExperimentAssessment(claims, "run", "posttest")).toMatchObject({ available: false, questions: [], draft: null, submission: null, blockedReason: "课程已结束，后测已关闭，仅可查看已提交的答案。" });
+    expect(await getStudentExperimentAssessment(claims, "run", "posttest")).toMatchObject({ available: false, questions: [], draft: null, submission: null });
     await expect(saveExperimentAssessmentDraft(claims, "run", { phase: "posttest", answers: { q2: "修改答案" }, currentPage: 0, version: 3 })).rejects.toMatchObject({ code: "ASSESSMENT_UNAVAILABLE" });
     await expect(submitExperimentAssessment(claims, "run", { phase: "posttest", answers: { q2: "补交答案" } })).rejects.toMatchObject({ code: "POSTTEST_UNAVAILABLE" });
     expect(mocks.tx.experimentAssessmentDraft.create).not.toHaveBeenCalled();
@@ -227,7 +285,7 @@ describe("classroom experiment submissions", () => {
 
   it("keeps submitted posttest answers readable after closure without reopening the assessment", async () => {
     const submission = { id: "saved", answers: { q2: "当时的正式答案" }, submittedAt: new Date("2026-09-25T01:00:00.000Z") };
-    mocks.tx.classroomInstance.findUnique.mockResolvedValue({ ...instance, status: "FINISHED", runtimeConfig: { posttestOpenedAt: "2026-09-25T00:00:00.000Z" } });
+    mocks.tx.classroomInstance.findUnique.mockResolvedValue({ ...instance, status: "FINISHED", runtimeConfig: {} });
     mocks.tx.experimentAssessmentSubmission.findUnique.mockImplementation(({ where }) => where.instanceId_enrollmentId_phase.phase === "posttest" ? submission : { id: "pre" });
     expect(await getStudentExperimentAssessment(claims, "run", "posttest")).toMatchObject({ available: false, draft: null, questions: [{ id: "q2", prompt: "解释你的方法" }], submission });
     expect(mocks.tx.experimentAssessmentSubmission.create).not.toHaveBeenCalled();
@@ -236,7 +294,7 @@ describe("classroom experiment submissions", () => {
   });
 
   it("saves partial answers with versions and rejects a stale tab", async () => {
-    mocks.tx.classroomInstance.findUnique.mockResolvedValue({ ...instance, status: "TEACHING", runtimeConfig: { posttestOpenedAt: "2026-09-25T00:00:00.000Z" } });
+    mocks.tx.classroomInstance.findUnique.mockResolvedValue({ ...instance, status: "FINISHED", runtimeConfig: { posttestOpenedAt: "2026-09-25T00:00:00.000Z" } });
     mocks.tx.experimentAssessmentSubmission.findUnique.mockResolvedValueOnce({ id: "pre" });
     mocks.tx.experimentAssessmentDraft.create.mockImplementation(({ data }) => ({ ...data, version: 1, updatedAt: new Date() }));
     const saved = await saveExperimentAssessmentDraft(claims, "run", { phase: "posttest", answers: { q2: "" }, currentPage: 0, version: 0 });
@@ -249,7 +307,7 @@ describe("classroom experiment submissions", () => {
   it("accepts a complete assigned form larger than either teacher question bank", async () => {
     const shared = Array.from({ length: 50 }, (_, index) => ({ id: `shared-${index}`, type: "short-answer", prompt: `共用题 ${index}` }));
     const specific = Array.from({ length: 50 }, (_, index) => ({ id: `post-${index}`, type: "short-answer", prompt: `专属题 ${index}` }));
-    mocks.tx.classroomInstance.findUnique.mockResolvedValue({ ...instance, status: "TEACHING", runtimeConfig: { currentStageIndex: 4, posttestOpenedAt: "2026-09-25T00:00:00.000Z" } });
+    mocks.tx.classroomInstance.findUnique.mockResolvedValue({ ...instance, status: "FINISHED", runtimeConfig: { currentStageIndex: 4, posttestOpenedAt: "2026-09-25T00:00:00.000Z" } });
     mocks.tx.experimentAssessmentAssignment.findUnique.mockResolvedValue({ id: "assignment", pretestForm: shared, posttestForm: [...shared, ...specific] });
     mocks.tx.experimentAssessmentSubmission.findUnique.mockResolvedValueOnce({ id: "pre" });
     const row = await submitExperimentAssessment(claims, "run", { phase: "posttest", answers: Object.fromEntries([...shared, ...specific].map((question) => [question.id, "作答"])) });

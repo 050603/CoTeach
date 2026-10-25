@@ -38,7 +38,8 @@ vi.mock("@/lib/textbook/course-evidence", () => ({
   hydrateCourseEvidenceFigureReferences: mocks.hydrate,
 }));
 
-import { PATCH } from "./route";
+import { GET, PATCH } from "./route";
+import { runQueuedCourseGenerationToCompletion } from "@/lib/course-generation/job-runner";
 import { bindTeachingManuscript, teachingManuscripts } from "@/lib/course-design/teaching-manuscript";
 import { PPT_PAGE_PLANNING_VERSION } from "@/lib/course-design/ppt-page-planning-contract";
 
@@ -94,6 +95,47 @@ describe("course design workspace route", () => {
       course = { ...updater(course), version: (course.version ?? 0) + 1 };
       return { courses: [course] };
     });
+  });
+
+  it("reads only supplemental input metadata from a failed task without writing or starting generation", async () => {
+    const packageFileId = "123e4567-e89b-42d3-a456-426614174000";
+    const referenceId = "123e4567-e89b-42d3-a456-426614174001";
+    const source = { id: "package-current", revision: 3, documents: { knowledge: { id: packageFileId } } };
+    course.content.resourcePackage = source as NonNullable<Course["content"]["resourcePackage"]>;
+    mocks.designJob.mockResolvedValue({ status: "failed", step: "knowledge", message: "失败草稿", progress: 5,
+      request: { resourcePackage: { ...source, draft: { confidential: "资料正文" } }, teacherBrief: "保留本地案例。", options: { provider: "private" }, referenceMaterials: [
+        { id: packageFileId, fileName: "knowledge.docx", content: "包内正文" },
+        { id: `${packageFileId}:part-1`, fileName: "knowledge-part.docx", content: "包内分片正文" },
+        { id: referenceId, fileName: "补充案例.pdf", mimeType: "application/pdf", content: "私有资料全文", storageKey: "private-key" },
+        { id: referenceId, fileName: "重复文件.pdf", content: "私有正文" },
+      ] } });
+    const response = await GET(new Request("http://localhost/api/courses/course-1/design-workspace"), { params: Promise.resolve({ courseId: course.id }) });
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    const payload = await response.json();
+    expect(payload.generationInput).toEqual({ sourceStatus: "current", resourcePackageId: source.id, resourcePackageRevision: 3,
+      taskStatus: "failed", teacherBrief: "保留本地案例。", referenceMaterials: [{ id: referenceId, fileName: "补充案例.pdf", mimeType: "application/pdf" }] });
+    expect(JSON.stringify(payload.generationInput)).not.toMatch(/content|storageKey|options|私有资料全文|资料正文/);
+    expect(mocks.updateCourse).not.toHaveBeenCalled();
+    expect(runQueuedCourseGenerationToCompletion).not.toHaveBeenCalled();
+  });
+
+  it.each(["different-package", "different-revision", "missing-source"])("does not present inputs from %s as current course materials", async (mismatch) => {
+    course.content.resourcePackage = { id: "package-current", revision: 3 } as NonNullable<Course["content"]["resourcePackage"]>;
+    mocks.designJob.mockResolvedValue({ status: "completed", step: "completed", message: "已完成", progress: 100,
+      request: { resourcePackage: mismatch === "missing-source" ? undefined : { id: mismatch === "different-package" ? "package-old" : "package-current", revision: mismatch === "different-revision" ? 2 : 3 },
+        teacherBrief: "另一版课程的要求", referenceMaterials: [{ id: "123e4567-e89b-42d3-a456-426614174001", fileName: "旧版资料.pdf" }] } });
+    const response = await GET(new Request("http://localhost/api/courses/course-1/design-workspace"), { params: Promise.resolve({ courseId: course.id }) });
+    expect((await response.json()).generationInput).toMatchObject({ sourceStatus: mismatch === "missing-source" ? "unavailable" : "stale", teacherBrief: "", referenceMaterials: [] });
+    expect(mocks.updateCourse).not.toHaveBeenCalled();
+  });
+
+  it.each([403, 409])("retains the existing permission and archive guard before reading supplemental files (%s)", async (status) => {
+    mocks.authorize.mockResolvedValue(Response.json({ error: "ACCESS_DENIED" }, { status }));
+    const response = await GET(new Request("http://localhost/api/courses/course-1/design-workspace"), { params: Promise.resolve({ courseId: course.id }) });
+    expect(response.status).toBe(status);
+    expect(mocks.load).not.toHaveBeenCalled();
+    expect(mocks.designJob).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("saves independent textbook lists with a retained diagnostic for a missing adopted item (missing=%s)", async (missing) => {

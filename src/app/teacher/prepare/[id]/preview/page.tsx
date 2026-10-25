@@ -2,32 +2,28 @@
 
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
   BookOpenCheck,
   Check,
-  Clock3,
   Download,
-  Edit3,
-  Eye,
+  BookOpen,
   FlaskConical,
   Gauge,
   History,
   Layers3,
-  MonitorPlay,
-  PlayCircle,
-  Presentation,
-  Route,
+  MoreHorizontal,
+  Settings2,
   ShieldCheck,
   RotateCcw,
   X,
 } from "lucide-react";
-import { DashboardShell } from "@/components/dashboard-shell";
-import { WizardStepper } from "@/components/wizard-stepper";
-import { Button, FlowActionBar, Pill, SaveStatus, toast } from "@/components/ui";
-import { buttonVariants } from "@/components/ui/button";
+import { PreparationShell, preparationThemeClassName } from "@/components/teacher/preparation-shell";
+import { Button, FlowActionBar, Pill, toast } from "@/components/ui";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { CoursePublishPathPreview } from "@/components/teacher/course-publish-path-preview";
 import { TeachingToolRunbook } from "@/components/teacher/teaching-tool-runbook";
 import { StudentStageHost } from "@/components/openmaic-bridge/student-stage-host";
@@ -39,8 +35,8 @@ import type {
   CourseDesignWorkspaceSectionKey,
   OpenMaicSceneOutlineSnapshot,
 } from "@/lib/session/types";
-import { normalizeTeachingToolPlan } from "@/lib/openmaic/generation/teaching-tool-plan";
-import { courseDetailedEditHref } from "@/lib/courses/preparation-navigation";
+import type { Scene } from "@/lib/openmaic/types/stage";
+import { courseDetailHref, courseEditorHref } from "@/lib/courses/preparation-navigation";
 import { cn } from "@/lib/utils";
 import { getNewSystemCourseReadiness } from "@/lib/classroom/new-system-course";
 import { hasCourseAudioPublicationIdentity, isAdvisoryCourseReadinessCheck, isTechnicalCourseResourceIssue } from "@/lib/course-quality-review/teacher-review";
@@ -51,20 +47,17 @@ import {
 } from "@/components/teacher/course-quality-review";
 import { downloadCoursePptx, downloadCourseResources } from "@/lib/course-resources/download-course-resources";
 import type { PptxExportProgress } from "@openmaic/lib/export/image-pptx";
+import { CourseDetailContent, CourseDetailMaterials, CourseDetailOverview, CourseDetailSettings, courseDetailStages } from "./course-detail-panels";
+import type { CourseGenerationInputSummary } from "@/lib/course-design/generation-input-summary";
 import styles from "./page.module.css";
 
-const STEPS = [
-  { key: "generate", label: "一键生成" },
-  { key: "design", label: "课程设计" },
-  { key: "publish", label: "发布中心" },
-];
+type PreviewView = "overview" | "content" | "materials" | "settings" | "checks";
 
-type PreviewView = "overview" | "pages" | "checks" | "student";
-
-const PREVIEW_VIEWS: PreviewView[] = ["overview", "pages", "checks", "student"];
+const PREVIEW_VIEWS: PreviewView[] = ["overview", "content", "materials", "settings", "checks"];
 
 function parsePreviewView(value: string | null): PreviewView {
   if (value === "director" || !value) return "overview";
+  if (value === "pages" || value === "student") return "content";
   return PREVIEW_VIEWS.includes(value as PreviewView) ? value as PreviewView : "overview";
 }
 
@@ -97,13 +90,6 @@ type PublicationState = {
   draftVersion: number | null;
 };
 
-const SCENE_TYPE_LABEL: Record<string, string> = {
-  slide: "AI 讲解",
-  interactive: "互动探究",
-  quiz: "达标检测",
-  pbl: "项目任务",
-};
-
 function secondsLabel(seconds?: number): string {
   const value = Math.max(0, Math.round(seconds ?? 0));
   if (!value) return "未估时";
@@ -111,13 +97,6 @@ function secondsLabel(seconds?: number): string {
   const rest = value % 60;
   if (!minutes) return `${rest} 秒`;
   return rest ? `${minutes} 分 ${rest} 秒` : `${minutes} 分钟`;
-}
-
-function pageTypeClass(type?: string): string {
-  if (type === "interactive") return "border-emerald-200 bg-emerald-50 text-emerald-800";
-  if (type === "quiz") return "border-violet-200 bg-violet-50 text-violet-800";
-  if (type === "pbl") return "border-amber-200 bg-amber-50 text-amber-800";
-  return "border-sky-200 bg-sky-50 text-sky-800";
 }
 
 function buildPublishChecks(course: Course): PublishCheck[] {
@@ -146,9 +125,7 @@ export default function PreviewCoursePage() {
   });
   const [publishing, setPublishing] = useState(false);
   const view = parsePreviewView(searchParams.get("view"));
-  const [selectedOutlineId, setSelectedOutlineId] = useState<string>();
-  const [studentSidebarCollapsed, setStudentSidebarCollapsed] = useState(false);
-  const [previewBranch, setPreviewBranch] = useState<AdaptiveBranchOutline>();
+  const [studentSidebarCollapsed, setStudentSidebarCollapsed] = useState(true);
   const [resourceIssues, setResourceIssues] = useState<ResourceRepairIssue[]>([]);
   const [resourceAuditLoaded, setResourceAuditLoaded] = useState(false);
   const [resourceAuditError, setResourceAuditError] = useState("");
@@ -161,19 +138,43 @@ export default function PreviewCoursePage() {
   const [pptxProgress, setPptxProgress] = useState<PptxExportProgress | null>(null);
   const [continuingFullCourse, setContinuingFullCourse] = useState(false);
   const [publicationState, setPublicationState] = useState<PublicationState | null>(null);
+  const [generationInput, setGenerationInput] = useState<CourseGenerationInputSummary | null>();
+  const [generationInputError, setGenerationInputError] = useState("");
   const [reviewSummary, setReviewSummary] = useState<CourseQualityReviewSummary | null>(null);
   const [checkingTiming, setCheckingTiming] = useState(false);
   const [timingAuditError, setTimingAuditError] = useState("");
+  const onPreviewSceneChange = useCallback((scene: Scene) => {
+    const current = new URL(window.location.href);
+    if (current.pathname !== courseDetailHref(params.id)) return;
+    if (!["content", "pages", "student"].includes(current.searchParams.get("view") ?? "")) return;
+    const sceneId = scene.outlineId || scene.id;
+    if (current.searchParams.get("sceneId") === sceneId) return;
+    current.searchParams.set("sceneId", sceneId);
+    current.searchParams.set("stage", "ai-learning");
+    const outline = course?.content._openmaicSceneOutlines?.find((entry) => entry.id === sceneId);
+    const section = outline?.lectureSectionId ?? course?.content.knowledgeLectureSections?.find((entry) => entry.sceneOutlineIds.includes(sceneId))?.id;
+    if (section) current.searchParams.set("section", section);
+    else current.searchParams.delete("section");
+    router.replace(`${current.pathname}?${current.searchParams.toString()}`, { scroll: false });
+  }, [params.id, router, course]);
 
   useEffect(() => {
     if (!params?.id) return;
     const controller = new AbortController();
     void fetch(`/api/courses/${params.id}/design-workspace`, { cache: "no-store", signal: controller.signal })
-      .then(async (response) => response.ok ? response.json() as Promise<{ publication?: PublicationState }> : null)
-      .then((payload) => { if (payload?.publication && !controller.signal.aborted) setPublicationState(payload.publication); })
-      .catch(() => undefined);
+      .then(async (response) => {
+        if (!response.ok) throw new Error("补充资料暂时无法读取，请刷新后重试。");
+        return response.json() as Promise<{ publication?: PublicationState; generationInput?: CourseGenerationInputSummary | null }>;
+      })
+      .then((payload) => {
+        if (controller.signal.aborted) return;
+        if (payload.publication) setPublicationState(payload.publication);
+        setGenerationInput(payload.generationInput ?? null);
+        setGenerationInputError("");
+      })
+      .catch(() => { if (!controller.signal.aborted) setGenerationInputError("补充资料暂时无法读取，请刷新后重试。"); });
     return () => controller.abort();
-  }, [params?.id]);
+  }, [params?.id, course?.version]);
 
   useEffect(() => {
     if (!params?.id) return;
@@ -286,22 +287,22 @@ export default function PreviewCoursePage() {
 
   if (!hydrated) {
     return (
-      <DashboardShell backHref={courseDetailedEditHref(params.id)} backLabel="返回课程编辑" role="teacher" userName={user.name} variant="bare">
-        <div className="grid min-h-72 place-items-center text-sm text-stone-500">正在打开课程发布中心…</div>
-      </DashboardShell>
+      <PreparationShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name} variant="bare">
+        <div className="grid min-h-72 place-items-center text-sm text-stone-500">正在打开课程详情…</div>
+      </PreparationShell>
     );
   }
 
   if (!course) {
     return (
-      <DashboardShell backHref={courseDetailedEditHref(params.id)} backLabel="返回课程编辑" role="teacher" userName={user.name} variant="bare">
+      <PreparationShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name} variant="bare">
         <div className="grid min-h-72 place-items-center text-sm text-stone-500">
           <div className="text-center">
             <p>未找到课程。</p>
             <Link className="mt-3 inline-block font-semibold text-blue-700 hover:underline" href="/teacher/templates">返回课程列表</Link>
           </div>
         </div>
-      </DashboardShell>
+      </PreparationShell>
     );
   }
 
@@ -310,9 +311,17 @@ export default function PreviewCoursePage() {
   const isTestLesson = classroomGenerationRun?.scope === "test-lesson";
   const testLessonTitle = classroomGenerationRun?.testLesson?.sectionTitle ?? "一个完整知识小节";
   const studentOutlines = outlines.filter((outline) => outline.audience !== "teacher");
-  const selectedOutline = studentOutlines.find((outline) => outline.id === selectedOutlineId)
+  const detailStages = courseDetailStages(course);
+  const legacyLectureView = ["pages", "student"].includes(searchParams.get("view") ?? "");
+  const stageKey = legacyLectureView ? "ai-learning" : detailStages.find((stage) => stage.key === searchParams.get("stage"))?.key
+    ?? (searchParams.has("sceneId") || searchParams.has("section") ? "ai-learning" : detailStages[0]?.key) ?? "ai-learning";
+  const sectionId = searchParams.get("section") || undefined;
+  const requestedSceneId = searchParams.get("sceneId") || undefined;
+  const selectedOutline = studentOutlines.find((outline) => outline.id === requestedSceneId)
+    ?? studentOutlines.find((outline) => sectionId && (outline.lectureSectionId === sectionId
+      || course.content.knowledgeLectureSections?.find((section) => section.id === sectionId)?.sceneOutlineIds.includes(outline.id)))
     ?? studentOutlines[0];
-  const selectedToolPlan = normalizeTeachingToolPlan(selectedOutline?.teachingToolPlan);
+  const currentDetailHref = `${courseDetailHref(course.id)}${searchParams.size ? `?${searchParams.toString()}` : ""}`;
   const classroomId = course.aiLearningClassroomId || course.content._openmaicClassroomId;
   const adaptivePlan = course.content.adaptiveLearningPlan;
   const activeAdaptiveBranches = adaptivePlan?.branches.filter((branch) => branch.enabled !== false) ?? [];
@@ -321,11 +330,9 @@ export default function PreviewCoursePage() {
     || course.content.teacherClassroomId
     || activeAdaptiveBranches.some((branch) => branch.preparedResource?.classroomId),
   );
-  const requestedPreviewBranch = activeAdaptiveBranches.find(
-    (branch) => branch.id === searchParams.get("adaptiveBranchId")
-      && Boolean(branch.preparedResource?.classroomId),
-  );
-  const activePreviewBranch = previewBranch ?? requestedPreviewBranch;
+  const activePreviewBranch = activeAdaptiveBranches.find((branch) => Boolean(branch.preparedResource?.classroomId)
+    && (branch.id === searchParams.get("adaptiveBranchId")
+      || branch.preparedResource?.classroomId === searchParams.get("classroomId")));
   const publishChecks = buildPublishChecks(course);
   const reviewRequired = course.content.qualityReviewRequired === true || Number(course.content.resourcePackage?.schemaVersion ?? 0) >= 2 || Number(course.content.stagePlan?.schemaVersion ?? 0) >= 2;
   const prerequisiteChecks = getNewSystemCourseReadiness(course).filter((check) => check.id !== "teacher-review");
@@ -348,14 +355,6 @@ export default function PreviewCoursePage() {
     || course.status === "finished";
   const hasDesignDraft = course.status === "preparing" && Boolean(course.content.designWorkspaceRevision);
   const hasPublishedVersion = Boolean(publicationState?.publishedVersion);
-  const totalStudentSeconds = studentOutlines.reduce(
-    (sum, item) => sum + (item.targetDurationSec ?? item.estimatedDuration ?? 0),
-    0,
-  );
-  const toolPageCount = studentOutlines.filter(
-    (item) => normalizeTeachingToolPlan(item.teachingToolPlan).length > 0,
-  ).length;
-  const interactionCount = studentOutlines.filter((item) => item.type === "interactive").length;
   const missingResourceIssues = resourceIssues.filter((issue) => issue.type !== "speech-sync");
   const speechSyncIssues = resourceIssues.filter((issue) => issue.type === "speech-sync");
   const courseId = course.id;
@@ -386,7 +385,7 @@ export default function PreviewCoursePage() {
         setPublishedHere(true);
       } else publishCourse(courseId);
       toast.success("课程已发布", {
-        description: "发布中心仍会保留，你可以继续核对教学编排或体验学生课堂。",
+        description: "可继续浏览课程，或安排到教学班中授课。",
       });
     } catch (error) {
       toast.error("课程尚未达到发布条件", {
@@ -500,7 +499,7 @@ export default function PreviewCoursePage() {
     try {
       await downloadCourseResources(courseId);
       toast.success("课程资源已开始下载", {
-        description: "压缩包包含课程 PPT、讲稿、互动页面和原始教学资料。",
+        description: "压缩包包含课程 PPT、讲稿、互动页面和原始课程资料。",
       });
     } catch (error) {
       toast.error("课程资源下载失败", {
@@ -527,235 +526,129 @@ export default function PreviewCoursePage() {
     }
   }
 
-  function closeBranchPreview() {
-    setPreviewBranch(undefined);
-    if (requestedPreviewBranch) {
-      const next = new URLSearchParams(searchParams.toString());
-      next.delete("adaptiveBranchId");
-      router.replace(`/teacher/prepare/${courseId}/preview?${next.toString()}`, { scroll: false });
+  function changeDetailLocation(values: Record<string, string | undefined>) {
+    const next = new URLSearchParams(searchParams.toString());
+    for (const [key, value] of Object.entries(values)) {
+      if (value) next.set(key, value);
+      else next.delete(key);
     }
+    router.push(`${courseDetailHref(courseId)}${next.size ? `?${next}` : ""}`, { scroll: false });
+  }
+
+  function closeBranchPreview() {
+    changeDetailLocation({ classroomId: undefined, adaptiveBranchId: undefined });
   }
 
   function selectView(nextView: PreviewView) {
-    const next = new URLSearchParams(searchParams.toString());
-    next.set("view", nextView);
-    router.replace(`/teacher/prepare/${courseId}/preview?${next.toString()}`, { scroll: false });
+    changeDetailLocation({ view: nextView });
+  }
+
+  function selectStage(stage: string) {
+    changeDetailLocation({ view: "content", stage, section: undefined, sceneId: undefined });
+  }
+
+  function selectPage(outline: OpenMaicSceneOutlineSnapshot) {
+    changeDetailLocation({ view: "content", stage: outline.stageKey || "ai-learning", section: outline.lectureSectionId,
+      sceneId: outline.id });
   }
 
   function openReviewPage(outlineId: string) {
-    if (!studentOutlines.some((outline) => outline.id === outlineId)) {
-      toast.warning("该检查项不属于学生发布页", {
-        description: "请使用问题卡片中的“定位并修改”进入课堂编辑器。",
-      });
+    const outline = studentOutlines.find((item) => item.id === outlineId);
+    if (!outline) {
+      toast.info("请从检查项定位到对应内容", { description: "使用问题中的“定位并修改”可打开实际页面。" });
       return;
     }
-    setSelectedOutlineId(outlineId);
-    selectView("pages");
-    requestAnimationFrame(() => {
-      const workspace = document.getElementById("course-page-review");
-      workspace?.scrollIntoView({ behavior: "smooth", block: "start" });
-      workspace?.focus({ preventScroll: true });
-    });
+    selectPage(outline);
   }
 
   return (
-    <DashboardShell
-      backHref={courseDetailedEditHref(course.id)}
-      backLabel="返回课程编辑"
-      role="teacher"
-      userName={user.name}
-      variant="bare"
-      currentCourse={{ id: course.id, name: course.name, status: course.status }}
-      headerSlot={<div className="ml-4 hidden min-w-0 lg:block"><WizardStepper current={2} steps={STEPS} /></div>}
-      wide
-    >
-      <main>
-        <header className="rounded-[12px] border border-stone-200 bg-white px-4 py-3 sm:px-5">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-            <div className="min-w-[240px] flex-1">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.14em] text-[var(--pbl-teacher)]">
-                  <BookOpenCheck size={13} />
-                  {isTestLesson ? "正式链路测试结果" : "课程发布中心"}
-                </span>
-                <span className="text-xs text-stone-400">{[course.subject, course.grade].filter(Boolean).join(" · ")}</span>
-              </div>
-              <div className="mt-1 flex flex-wrap items-center gap-2">
-                <h1 className="min-w-0 break-words text-lg font-bold leading-snug text-stone-950 sm:text-xl" title={course.name}>{course.name}</h1>
-                {isTestLesson ? <Pill tone="amber">测试一节 · 不可发布</Pill> : isPublished ? <Pill tone="green">当前发布版本{publicationState?.publishedVersion ? ` v${publicationState.publishedVersion}` : ""}</Pill> : hasDesignDraft && hasPublishedVersion ? <><Pill tone="green">当前发布 v{publicationState!.publishedVersion}</Pill><Pill tone="amber">草稿{publicationState?.draftVersion ? ` v${publicationState.draftVersion}` : ""} · 待完成 {pendingPublishCount} 项</Pill></> : <Pill tone={readyToPublish ? "blue" : "amber"}>{readyToPublish ? "未发布 · 可以发布" : resourceAuditLoaded ? `待完成 ${pendingPublishCount} 项` : "正在核对资源"}</Pill>}
-              </div>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 lg:ml-auto lg:justify-end">
-              <Link className={buttonVariants({ variant: "outline", className: "min-h-11" })} href={`/teacher/prepare/${encodeURIComponent(course.id)}/versions`}><History size={15} />版本记录</Link>
-              <Link className={buttonVariants({ variant: "outline", className: "min-h-11" })} href={courseDetailedEditHref(course.id)}><Edit3 size={15} />编辑课程设计</Link>
-              {classroomId ? <Link className={buttonVariants({ variant: "outline", className: "min-h-11" })} href={`/teacher/prepare/${course.id}/classroom-editor`}><Presentation size={15} />编辑 AI 课堂</Link> : null}
-              <Button
-                className="min-h-11"
-                disabled={pptxProgress !== null || downloadingResources || !hasDownloadableResources}
-                loading={pptxProgress !== null}
-                onClick={() => void downloadPptx()}
-                title="仅下载主课堂 PPT，逐页图片保留排版，页内文字和图形不可单独编辑"
-                variant="outline"
-                type="button"
-              >
-                <Download size={15} />
-                {pptxProgress ? pptxProgress.total ? `正在导出 ${pptxProgress.completed}/${pptxProgress.total} 页…` : "正在准备 PPT…" : "下载 PPT"}
-              </Button>
-              <Button
-                className="min-h-11"
-                disabled={downloadingResources || pptxProgress !== null || !hasDownloadableResources}
-                loading={downloadingResources}
-                onClick={() => void downloadResources()}
-                variant="outline"
-                type="button"
-              >
-                <Download size={15} />
-                {downloadingResources ? "正在打包…" : "下载课程资源"}
-              </Button>
+    <PreparationShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name}
+      variant="bare" currentCourse={{ id: course.id, name: course.name, status: course.status }} wide>
+      <main className={styles.detail}>
+        <header className={styles.detailHeading}>
+          <div className={styles.courseIdentity}>
+            <p className={styles.eyebrow}>{isTestLesson ? "测试一节 · 待扩展为完整课程" : "课程详情"}</p>
+            <h1>{course.name}</h1>
+            <div className={styles.courseMeta}>
+              <span>{[course.subject, course.grade].filter(Boolean).join(" · ")}</span>
+              {isTestLesson ? <Pill tone="amber">测试一节 · 不可发布</Pill> : isPublished ? <Pill tone="green">当前发布版本{publicationState?.publishedVersion ? ` v${publicationState.publishedVersion}` : ""}</Pill>
+                : hasDesignDraft && hasPublishedVersion ? <><Pill tone="green">当前发布 v{publicationState!.publishedVersion}</Pill><Pill tone="amber">草稿{publicationState?.draftVersion ? ` v${publicationState.draftVersion}` : ""} · 待完成 {pendingPublishCount} 项</Pill></>
+                  : <Pill tone={readyToPublish ? "blue" : "amber"}>{readyToPublish ? "未发布 · 可以发布" : resourceAuditLoaded ? `待完成 ${pendingPublishCount} 项` : "正在核对资源"}</Pill>}
             </div>
           </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild><Button className="min-h-11" variant="outline" aria-label="课程更多操作"><MoreHorizontal size={18}/>更多</Button></DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className={cn("pbl-platform-theme min-w-56", preparationThemeClassName)}>
+              <DropdownMenuItem asChild><Link className="min-h-11" href={courseEditorHref(course.id, "versions", { returnTo: currentDetailHref })}><History size={16}/>版本记录</Link></DropdownMenuItem>
+              <DropdownMenuSeparator/>
+              <DropdownMenuItem className="min-h-11" disabled={pptxProgress !== null || downloadingResources || !hasDownloadableResources} onSelect={(event) => { event.preventDefault(); void downloadPptx(); }}><Download size={16}/>{pptxProgress ? pptxProgress.total ? `正在导出 ${pptxProgress.completed}/${pptxProgress.total} 页…` : "正在准备 PPT…" : "下载 PPT"}</DropdownMenuItem>
+              <DropdownMenuItem className="min-h-11" disabled={downloadingResources || pptxProgress !== null || !hasDownloadableResources} onSelect={(event) => { event.preventDefault(); void downloadResources(); }}><Download size={16}/>{downloadingResources ? "正在打包…" : "下载课程资源"}</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </header>
 
-        {isTestLesson ? (
-          <section className="mt-5 rounded-[12px] border border-amber-300 bg-amber-50 px-5 py-4 text-amber-950">
-            <div className="flex items-start gap-3">
-              <FlaskConical className="mt-0.5 shrink-0" size={18} />
-              <div>
-                <h2 className="text-sm font-black">正在验收正式生成链路中的“{testLessonTitle}”</h2>
-                <p className="mt-1 text-xs leading-5 text-amber-900">
-                  本样本使用与完整课程相同的资源包解析、知识图谱、正式大纲、页面生成、审校、配图和语音逻辑，只把输出范围限制为 {studentOutlines.length} 页；完整大纲共 {classroomGenerationRun?.fullOutlineCount ?? studentOutlines.length} 页。确认效果后可直接继续生成，已完成的测试页面会保留并复用。
-                </p>
-              </div>
-            </div>
-          </section>
-        ) : null}
+        {isTestLesson ? <div className={styles.notice}><FlaskConical size={18}/><p>当前预览“{testLessonTitle}”，共 {studentOutlines.length} 页。完整大纲共 {classroomGenerationRun?.fullOutlineCount ?? studentOutlines.length} 页，继续生成时会保留已完成页面。</p></div> : null}
+        {(pptxProgress || downloadingResources) ? <p className={styles.exportProgress} role="status">{downloadingResources ? "正在打包课程资源…" : pptxProgress?.total ? `正在导出 PPT：${pptxProgress.completed}/${pptxProgress.total} 页` : "正在准备 PPT…"}</p> : null}
 
-        <div className="mt-3 overflow-x-auto border-b border-stone-200" onKeyDown={(event) => {
-          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight" && event.key !== "Home" && event.key !== "End") return;
+        <div className={styles.tabs} onKeyDown={(event) => {
+          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
           const current = tabs.indexOf(document.activeElement as HTMLButtonElement);
-          const target = event.key === "Home" ? 0
-            : event.key === "End" ? tabs.length - 1
-              : event.key === "ArrowRight" ? (current + 1) % tabs.length
-                : (current - 1 + tabs.length) % tabs.length;
-          event.preventDefault();
-          tabs[target]?.focus();
-          tabs[target]?.click();
+          const target = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+            : event.key === "ArrowRight" ? (current + 1) % tabs.length : (current - 1 + tabs.length) % tabs.length;
+          event.preventDefault(); tabs[target]?.focus(); tabs[target]?.click();
         }}>
-          <div aria-label="发布中心视图" className="flex min-w-max gap-1" role="tablist">
-            <ViewTab active={view === "overview"} icon={<Layers3 size={16} />} id="overview" label="课程总览" onClick={() => selectView("overview")} />
-            <ViewTab active={view === "pages"} icon={<BookOpenCheck size={16} />} id="pages" label="逐页审阅" onClick={() => selectView("pages")} />
-            <ViewTab active={view === "checks"} icon={<ShieldCheck size={16} />} id="checks" label="检查与终审" onClick={() => selectView("checks")} />
-            <ViewTab active={view === "student"} icon={<PlayCircle size={16} />} id="student" label="学生课堂预览" onClick={() => selectView("student")} student />
+          <div aria-label="课程详情视图" role="tablist">
+            <ViewTab active={view === "overview"} icon={<Layers3 size={17}/>} id="overview" label="课程总览" onClick={() => selectView("overview")}/>
+            <ViewTab active={view === "content"} icon={<BookOpenCheck size={17}/>} id="content" label="教学内容" onClick={() => selectView("content")}/>
+            <ViewTab active={view === "materials"} icon={<BookOpen size={17}/>} id="materials" label="课程资料" onClick={() => selectView("materials")}/>
+            <ViewTab active={view === "settings"} icon={<Settings2 size={17}/>} id="settings" label="课程设置" onClick={() => selectView("settings")}/>
+            <ViewTab active={view === "checks"} icon={<ShieldCheck size={17}/>} id="checks" label="检查与发布" onClick={() => selectView("checks")}/>
           </div>
         </div>
 
-        <div className={view === "student" ? "mt-5" : styles.workspace}>
-          <div className={view === "student" ? "min-w-0" : styles.mainPanel}>
-            {view === "overview" ? <div aria-labelledby="publish-tab-overview" id="publish-panel-overview" role="tabpanel">
-              <section className="grid gap-px overflow-hidden rounded-[12px] border border-stone-200 bg-stone-200 sm:grid-cols-2 xl:grid-cols-4">
-                <Metric icon={<BookOpenCheck size={17} />} label="学生学习页面" value={`${studentOutlines.length} 页`} />
-                <Metric icon={<Clock3 size={17} />} label="AI 课堂估时" value={secondsLabel(totalStudentSeconds)} />
-                <Metric icon={<Presentation size={17} />} label="已规划工具页面" value={`${toolPageCount} 页`} />
-                <Metric icon={<Route size={17} />} label="互动探究页面" value={`${interactionCount} 页`} />
-              </section>
-              <CoursePublicationOverview course={course} />
-              {adaptivePlan ? <details className="mt-5 overflow-hidden rounded-[12px] border border-stone-200 bg-white">
-                <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 px-5 py-3 text-sm font-bold text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--pbl-teacher)]">
-                  <span>个性化学习路径</span>
-                  <span className="text-xs font-semibold text-stone-500">{activeAdaptiveBranches.length} 条分支 · 展开查看</span>
-                </summary>
-                <div className="border-t border-stone-200">
-                  <CoursePublishPathPreview mainScenes={studentOutlines} onPreviewBranch={setPreviewBranch} plan={adaptivePlan} />
-                </div>
-              </details> : null}
-            </div> : null}
-
-            {view === "pages" ? <section aria-labelledby="publish-tab-pages" className="grid min-h-[560px] scroll-mt-24 overflow-hidden rounded-[12px] border border-stone-200 bg-white outline-none lg:grid-cols-[260px_minmax(0,1fr)]" id="course-page-review" role="tabpanel" tabIndex={-1}>
-              <LessonPageRail onSelect={setSelectedOutlineId} outlines={studentOutlines} selectedId={selectedOutline?.id} />
-              <SelectedPageBrief onOpenStudentView={() => selectView("student")} outline={selectedOutline} toolPlan={selectedToolPlan} />
-            </section> : null}
-
-            {reviewRequired && !isTestLesson ? <CourseQualityReview
-              courseId={courseId}
-              onDecisionChange={setReviewDecision}
-              onOpenPage={openReviewPage}
-              onSummaryChange={setReviewSummary}
-              visible={view === "checks"}
-            /> : view === "checks" ? <section className="rounded-[12px] border border-stone-200 bg-white px-6 py-10 text-center text-sm text-stone-500">当前课程无需单独完成教师终审。</section> : null}
-
-            {view === "checks" ? <details className="mt-5 overflow-hidden rounded-[12px] border border-stone-200 bg-white">
-              <summary className="flex min-h-14 cursor-pointer list-none items-center justify-between gap-3 px-5 py-3 text-sm font-bold text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--pbl-teacher)]">
-                <span>AI 教学工具执行核对</span>
-                <span className="text-xs font-semibold text-stone-500">按需展开</span>
-              </summary>
-              <TeachingToolRunbook classroomId={classroomId} key={resourceRepairVersion} outlines={studentOutlines} title="AI 教学工具执行核对" />
-            </details> : null}
-
-            {view === "student" ? <StudentClassroomExperience
-              classroomId={livePreviewClassroomId || classroomId}
-              course={course}
-              previewRefreshKey={previewRefreshKey}
-              onBackToDirector={() => selectView("overview")}
-              onSidebarCollapsedChange={setStudentSidebarCollapsed}
-              sidebarCollapsed={studentSidebarCollapsed}
-            /> : null}
+        <div className={styles.workspace}>
+          {view === "overview" ? <div aria-labelledby="publish-tab-overview" id="publish-panel-overview" role="tabpanel"><CourseDetailOverview course={course} returnTo={currentDetailHref} onSelectStage={selectStage}/></div> : null}
+          {view === "content" ? <div aria-labelledby="publish-tab-content" id="publish-panel-content" role="tabpanel">
+            <CourseDetailContent course={course} stageKey={stageKey} sectionId={sectionId} selectedOutline={selectedOutline} returnTo={currentDetailHref}
+              onSelectStage={selectStage} onSelectPage={selectPage} preview={activePreviewBranch ? <p className={styles.empty}>正在预览个性化学习资源。</p> : <StudentClassroomExperience
+                classroomId={livePreviewClassroomId || classroomId} course={course} initialSceneId={requestedSceneId || selectedOutline?.id}
+                previewRefreshKey={previewRefreshKey} onActiveSceneChange={onPreviewSceneChange}
+                onSidebarCollapsedChange={setStudentSidebarCollapsed} sidebarCollapsed={studentSidebarCollapsed}/>}/>
+            {adaptivePlan && stageKey === "ai-learning" ? <details id="course-learning-path" className={styles.fold}><summary>个性化学习路径 · {activeAdaptiveBranches.length} 条</summary><CoursePublishPathPreview mainScenes={studentOutlines}
+              onPreviewBranch={(branch) => changeDetailLocation({ classroomId: branch.preparedResource?.classroomId })} plan={adaptivePlan}/></details> : null}
+          </div> : null}
+          {view === "materials" ? <div aria-labelledby="publish-tab-materials" id="publish-panel-materials" role="tabpanel"><CourseDetailMaterials course={course} returnTo={currentDetailHref} generationInput={generationInput} generationInputError={generationInputError}/></div> : null}
+          {view === "settings" ? <div aria-labelledby="publish-tab-settings" id="publish-panel-settings" role="tabpanel"><CourseDetailSettings course={course} returnTo={currentDetailHref}/></div> : null}
+          <div hidden={view !== "checks"} aria-labelledby="publish-tab-checks" id="publish-panel-checks" role="tabpanel" className={styles.checksPanel}>
+            <div className={styles.checksHeading}><div><h2>发布前检查</h2><p>查看资源完整性，核对课程建议并确认当前版本。</p></div><span>{resourceAuditLoaded ? `${readyCount}/${requiredChecks.length} 项必要条件就绪` : "正在核对课程资源"}</span></div>
+            {reviewRequired && !isTestLesson ? <CourseQualityReview courseId={courseId} returnTo={currentDetailHref}
+              onDecisionChange={setReviewDecision} onOpenPage={openReviewPage} onSummaryChange={setReviewSummary} visible={view === "checks"}/>
+              : <p className={styles.empty}>{isTestLesson ? "完成全课生成后再确认发布。" : "当前课程无需单独完成教师终审。"}</p>}
+            {view === "checks" ? <>
+              <PublicationStatusRail auditLoaded={resourceAuditLoaded} auditError={resourceAuditError} checks={prerequisitePublishChecks} course={course}
+                checkingTiming={checkingTiming} timingAuditError={timingAuditError}
+                missingResourceIssues={missingResourceIssues} onOpenReview={() => selectView("checks")}
+                onRecheckTiming={() => void recheckAudioTiming()} onRepairResources={() => void retryMissingResources()}
+                onRepairSpeech={() => void repairSpeechSynchronization()} onRetryAudit={() => setResourceRepairVersion((value) => value + 1)}
+                repairStatus={resourceRepairStatus} reviewRequired={reviewRequired} reviewSummary={reviewSummary}
+                speechStatus={speechSyncStatus} speechSyncIssues={speechSyncIssues} returnTo={currentDetailHref}/>
+              <details className={styles.fold}><summary>教学工具执行核对</summary><TeachingToolRunbook classroomId={classroomId} key={resourceRepairVersion} outlines={studentOutlines} title="AI 教学工具执行核对"/></details>
+            </> : null}
           </div>
-
-          {view !== "student" ? <PublicationStatusRail
-            auditLoaded={resourceAuditLoaded}
-            auditError={resourceAuditError}
-            checks={prerequisitePublishChecks}
-            course={course}
-            checkingTiming={checkingTiming}
-            timingAuditError={timingAuditError}
-            isPublished={isPublished}
-            isTestLesson={isTestLesson}
-            missingResourceIssues={missingResourceIssues}
-            onOpenReview={() => selectView("checks")}
-            onPublish={() => void publish()}
-            onRecheckTiming={() => void recheckAudioTiming()}
-            onRepairResources={() => void retryMissingResources()}
-            onRepairSpeech={() => void repairSpeechSynchronization()}
-            onRetryAudit={() => setResourceRepairVersion((value) => value + 1)}
-            repairStatus={resourceRepairStatus}
-            publishing={publishing}
-            readyToPublish={readyToPublish}
-            reviewRequired={reviewRequired}
-            reviewSummary={reviewSummary}
-            speechStatus={speechSyncStatus}
-            speechSyncIssues={speechSyncIssues}
-          /> : null}
         </div>
       </main>
 
-      {activePreviewBranch?.preparedResource?.classroomId ? (
-        <BranchClassroomPreview
-          branch={activePreviewBranch}
-          course={course}
-          onClose={closeBranchPreview}
-        />
-      ) : null}
-
-      <FlowActionBar
-        persistent
-        back={<Link className="inline-flex min-h-11 items-center text-sm font-semibold text-[var(--pbl-text-muted)]" href={courseDetailedEditHref(course.id)}>上一步</Link>}
-        saveStatus={<div className="flex min-w-0 items-center gap-3">
-          <SaveStatus lastSavedAt={session.lastSavedAt} state={session.saveState} onRetry={() => void session.retrySave()} />
-          {!isPublished && publishBlockReason ? <span className="truncate text-xs text-amber-700">{publishBlockReason}</span> : null}
-        </div>}
-      >
-        {isTestLesson ? (
-          <Button loading={continuingFullCourse} onClick={() => void continueFullCourse()}>
-            {continuingFullCourse ? "正在启动完整课程" : "继续生成完整课程"}
-          </Button>
-        ) : !isPublished ? (
-          <Button disabled={!readyToPublish || publishing} loading={publishing} onClick={() => void publish()}>{course.content.teachingTimingAudit?.complete && course.content.teachingTimingAudit.narrationDurationSource === "actual-audio" ? "按核查时长确认并发布" : reviewRequired ? "确认并发布" : "发布课程"}</Button>
-        ) : (
-          <Button onClick={() => router.push(`/teacher/teach/${course.id}/setup`)}>开始授课</Button>
-        )}
+      {activePreviewBranch?.preparedResource?.classroomId ? <BranchClassroomPreview branch={activePreviewBranch} course={course} onClose={closeBranchPreview}/> : null}
+      <FlowActionBar persistent saveStatus={<div className={styles.actionStatus}>
+        {!isPublished && publishBlockReason ? <button type="button" onClick={() => selectView("checks")}>{publishBlockReason}<ArrowRight size={14}/></button>
+          : <span>{isPublished ? "已发布，可安排到教学班" : readyToPublish ? "课程已就绪，确认后可安排授课" : "正在核对课程资源"}</span>}
+      </div>}>
+        {isTestLesson ? <Button className="min-h-11" loading={continuingFullCourse} onClick={() => void continueFullCourse()}>{continuingFullCourse ? "正在启动完整课程" : "继续生成完整课程"}</Button>
+          : !isPublished ? <Button className="min-h-11" disabled={!readyToPublish || publishing} loading={publishing} onClick={() => void publish()}>{course.content.teachingTimingAudit?.complete && course.content.teachingTimingAudit.narrationDurationSource === "actual-audio" ? "按核查时长确认并发布" : reviewRequired ? "确认并发布" : "发布课程"}</Button>
+            : <Button className="min-h-11" onClick={() => router.push(`/teacher/teach/${course.id}/setup`)}>安排到教学班</Button>}
       </FlowActionBar>
-    </DashboardShell>
+    </PreparationShell>
   );
 }
 
@@ -765,14 +658,12 @@ function ViewTab({
   id,
   label,
   onClick,
-  student = false,
 }: {
   active: boolean;
   icon: React.ReactNode;
   id: PreviewView;
   label: string;
   onClick: () => void;
-  student?: boolean;
 }) {
   return (
     <button
@@ -781,9 +672,7 @@ function ViewTab({
       className={cn(
         "relative inline-flex min-h-11 items-center gap-2 rounded-t-[8px] border-b-2 px-4 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--pbl-teacher)]",
         active
-          ? student
-            ? "border-[var(--pbl-student)] bg-[var(--pbl-student-soft)] text-[var(--pbl-student)]"
-            : "border-[var(--pbl-teacher)] bg-[var(--pbl-teacher-soft)] text-[var(--pbl-teacher)]"
+          ? "border-[var(--pbl-teacher)] bg-[var(--pbl-teacher-soft)] text-[var(--pbl-teacher)]"
           : "border-transparent text-stone-500 hover:bg-stone-50 hover:text-stone-800",
       )}
       id={`publish-tab-${id}`}
@@ -797,136 +686,6 @@ function ViewTab({
   );
 }
 
-function Metric({ icon, label, value }: { icon: React.ReactNode; label: string; value: string }) {
-  return (
-    <div className="flex items-center gap-3 bg-white px-4 py-4">
-      <span className="grid size-9 place-items-center rounded-[8px] border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] text-[var(--pbl-teacher)]">{icon}</span>
-      <div><p className="text-[11px] font-semibold text-stone-500">{label}</p><p className="mt-0.5 text-base font-black text-stone-950">{value}</p></div>
-    </div>
-  );
-}
-
-function LessonPageRail({
-  onSelect,
-  outlines,
-  selectedId,
-}: {
-  onSelect: (id: string) => void;
-  outlines: ReadonlyArray<OpenMaicSceneOutlineSnapshot>;
-  selectedId?: string;
-}) {
-  return (
-    <aside className="border-b border-stone-200 bg-stone-50/65 xl:border-b-0 xl:border-r">
-      <header className="border-b border-stone-200 px-4 py-4">
-        <p className="text-[10px] font-bold uppercase tracking-[0.15em] text-stone-400">学生学习时间线</p>
-        <h2 className="mt-1 text-sm font-black text-stone-900">逐页检查课程节奏</h2>
-      </header>
-      {outlines.length ? (
-        <ol className="max-h-[720px] overflow-y-auto px-2 py-2">
-          {outlines.map((outline, index) => {
-            const selected = outline.id === selectedId;
-            const tools = normalizeTeachingToolPlan(outline.teachingToolPlan);
-            return (
-              <li key={outline.id}>
-                <button
-                  className={cn(
-                    "group flex w-full gap-3 rounded-[8px] px-3 py-3 text-left transition",
-                    selected ? "bg-white shadow-sm ring-1 ring-[var(--pbl-teacher-border)]" : "hover:bg-white/80",
-                  )}
-                  onClick={() => onSelect(outline.id)}
-                  type="button"
-                >
-                  <span className={cn(
-                    "mt-0.5 grid size-7 shrink-0 place-items-center rounded-full text-[11px] font-black",
-                    selected ? "bg-[var(--pbl-teacher)] text-white" : "bg-stone-200 text-stone-600 group-hover:bg-[var(--pbl-teacher-soft)] group-hover:text-[var(--pbl-teacher)]",
-                  )}>{index + 1}</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-xs font-bold text-stone-900">{outline.title}</span>
-                    <span className="mt-1 flex flex-wrap items-center gap-1 text-[10px] font-semibold text-stone-500">
-                      <span>{SCENE_TYPE_LABEL[outline.type ?? "slide"] ?? "课程页面"}</span>
-                      <span>·</span>
-                      <span>{secondsLabel(outline.targetDurationSec ?? outline.estimatedDuration)}</span>
-                      {tools.length ? <span className="rounded-full bg-[var(--pbl-teacher-soft)] px-1.5 py-0.5 text-[var(--pbl-teacher)]">{tools.length} 个工具</span> : null}
-                    </span>
-                  </span>
-                </button>
-              </li>
-            );
-          })}
-        </ol>
-      ) : (
-        <p className="px-4 py-8 text-center text-xs leading-5 text-stone-500">尚未生成学生课堂页面。</p>
-      )}
-    </aside>
-  );
-}
-
-function SelectedPageBrief({
-  onOpenStudentView,
-  outline,
-  toolPlan,
-}: {
-  onOpenStudentView: () => void;
-  outline?: OpenMaicSceneOutlineSnapshot;
-  toolPlan: ReturnType<typeof normalizeTeachingToolPlan>;
-}) {
-  if (!outline) {
-    return <div className="grid min-h-80 place-items-center p-8 text-center text-sm text-stone-500">没有可检查的学生学习页面。</div>;
-  }
-  return (
-    <article className="min-w-0 border-b border-stone-200 p-5 sm:p-7 xl:border-b-0 xl:border-r">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className={cn("rounded-full border px-2.5 py-1 text-[11px] font-bold", pageTypeClass(outline.type))}>
-          {SCENE_TYPE_LABEL[outline.type ?? "slide"] ?? "课程页面"}
-        </span>
-        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-stone-500"><Clock3 size={12} /> {secondsLabel(outline.targetDurationSec ?? outline.estimatedDuration)}</span>
-      </div>
-      <h2 className="mt-4 font-editorial text-2xl font-semibold text-stone-950">{outline.title}</h2>
-      <p className="mt-3 text-sm leading-7 text-stone-600">{outline.description || "本页尚未填写教学说明。"}</p>
-
-      <section className="mt-6">
-        <h3 className="text-xs font-black uppercase tracking-[0.13em] text-stone-500">本页必须讲清</h3>
-        <ol className="mt-3 grid gap-2 sm:grid-cols-2">
-          {(outline.keyPoints ?? []).map((point, index) => (
-            <li className="flex gap-2 rounded-[8px] border border-stone-200 bg-stone-50/60 px-3 py-2.5 text-xs leading-5 text-stone-700" key={`${outline.id}-${point}`}>
-              <span className="font-black text-[var(--pbl-teacher)]">{String(index + 1).padStart(2, "0")}</span>
-              <span>{point}</span>
-            </li>
-          ))}
-        </ol>
-      </section>
-
-      <section className="mt-6 rounded-[10px] border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)]/45 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="flex items-center gap-2 text-sm font-black text-stone-950"><Presentation className="text-[var(--pbl-teacher)]" size={16} /> 本页呈现方式</h3>
-          <span className="text-[10px] font-bold text-[var(--pbl-teacher)]">{toolPlan.length ? "包含教学工具" : "页面直接呈现"}</span>
-        </div>
-        {toolPlan.length ? (
-          <div className="mt-3 space-y-3">
-            {toolPlan.map((item) => (
-              <div className="border-l-2 border-[var(--pbl-teacher)] pl-3" key={item.id}>
-                <p className="text-xs font-bold text-stone-900">{item.tool === "whiteboard" ? "AI 白板" : item.tool === "interactive-widget" ? "互动组件" : item.tool === "spotlight" ? "聚光标注" : "激光指示"}</p>
-                <p className="mt-1 text-xs leading-5 text-stone-600"><strong>何时触发：</strong>{item.trigger}</p>
-                <p className="mt-1 text-xs leading-5 text-stone-600"><strong>呈现内容：</strong>{item.content.join("；")}</p>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="mt-3 text-xs leading-5 text-stone-600">本页内容由课件或互动页面完整呈现，无需额外调用教学工具。</p>
-        )}
-      </section>
-
-      <button
-        className="mt-6 inline-flex h-10 items-center gap-2 rounded-[7px] bg-[var(--pbl-teacher)] px-4 text-xs font-bold text-white transition hover:bg-[var(--pbl-teacher-hover)]"
-        onClick={onOpenStudentView}
-        type="button"
-      >
-        <Eye size={15} /> 进入学生课堂实景查看
-      </button>
-    </article>
-  );
-}
-
 const PUBLISH_SECTION_BY_CHECK: Record<string, CourseDesignWorkspaceSectionKey | undefined> = {
   basics: "materials",
   stages: "stage-plan",
@@ -937,74 +696,44 @@ const PUBLISH_SECTION_BY_CHECK: Record<string, CourseDesignWorkspaceSectionKey |
   "design-workspace-freshness": "classroom",
 };
 
-function CoursePublicationOverview({ course }: { course: Course }) {
-  const stagePlan = course.content.stagePlan;
-  const lectureSections = course.content.knowledgeLectureSections ?? [];
-  return (
-    <section className="mt-5 overflow-hidden rounded-[12px] border border-stone-200 bg-white">
-      <header className="flex flex-wrap items-start justify-between gap-3 border-b border-stone-200 px-5 py-4">
-        <div>
-          <p className="text-[10px] font-bold uppercase tracking-[0.15em] text-stone-400">课程发布总览</p>
-          <h2 className="mt-1 text-base font-black text-stone-900">教学安排、知识小节与资源状态</h2>
-        </div>
-        <Link className="inline-flex min-h-10 items-center gap-2 rounded-[8px] border border-stone-300 px-3 text-xs font-bold text-stone-700" href={`${courseDetailedEditHref(course.id)}?section=stage-plan`}><Edit3 size={14} />定位并修改</Link>
-      </header>
-      <div className="bg-white p-5">
-          <h3 className="text-xs font-black text-stone-500">五阶段课堂安排</h3>
-          {stagePlan?.stages.length ? <ol className="mt-4 grid gap-2 sm:grid-cols-5">{stagePlan.stages.map((stage, index) => <li className="rounded-[8px] border border-stone-200 p-3" key={stage.key}><span className="text-[10px] font-black text-[var(--pbl-teacher)]">{String(index + 1).padStart(2, "0")}</span><p className="mt-1 text-xs font-bold text-stone-900">{stage.title}</p><p className="mt-2 text-[11px] text-stone-500">{stage.durationMin ?? 0} 分钟</p></li>)}</ol> : <p className="mt-4 text-sm text-stone-500">五阶段安排尚未生成。</p>}
-          <div className="mt-6 flex items-center justify-between gap-3"><h3 className="text-xs font-black text-stone-500">知识讲授小节</h3><Link className="text-xs font-bold text-[var(--pbl-teacher)] hover:underline" href={`${courseDetailedEditHref(course.id)}?section=blueprint`}>查看教学蓝图</Link></div>
-          {lectureSections.length ? <div className="mt-3 divide-y divide-stone-100 border-y border-stone-100">{lectureSections.map((section, index) => <div className="flex items-center gap-3 py-3" key={section.id}><span className="grid size-7 shrink-0 place-items-center rounded-full bg-stone-100 text-[10px] font-black text-stone-600">{index + 1}</span><div className="min-w-0 flex-1"><p className="truncate text-xs font-bold text-stone-900">{section.title}</p><p className="mt-1 text-[11px] text-stone-500">{section.sceneOutlineIds.length} 个讲授页面 + 1 个检测 · 约 {section.estimatedMinutes} 分钟</p></div><Link className="text-[11px] font-bold text-[var(--pbl-teacher)]" href={`${courseDetailedEditHref(course.id)}?section=classroom&lectureSectionId=${encodeURIComponent(section.id)}`}>定位</Link></div>)}</div> : <p className="mt-3 text-sm text-stone-500">知识讲授小节尚未生成。</p>}
-      </div>
-    </section>
-  );
-}
-
 function PublicationStatusRail({
   auditError,
   auditLoaded,
   checks,
   checkingTiming,
   course,
-  isPublished,
-  isTestLesson,
   missingResourceIssues,
   onOpenReview,
-  onPublish,
   onRecheckTiming,
   onRepairResources,
   onRepairSpeech,
   onRetryAudit,
-  publishing,
-  readyToPublish,
   repairStatus,
   reviewRequired,
   reviewSummary,
   speechStatus,
   speechSyncIssues,
   timingAuditError,
+  returnTo,
 }: {
   auditError: string;
   auditLoaded: boolean;
   checks: PublishCheck[];
   checkingTiming: boolean;
   course: Course;
-  isPublished: boolean;
-  isTestLesson: boolean;
   missingResourceIssues: ResourceRepairIssue[];
   onOpenReview: () => void;
-  onPublish: () => void;
   onRecheckTiming: () => void;
   onRepairResources: () => void;
   onRepairSpeech: () => void;
   onRetryAudit: () => void;
-  publishing: boolean;
-  readyToPublish: boolean;
   repairStatus: ResourceRepairStatus;
   reviewRequired: boolean;
   reviewSummary: CourseQualityReviewSummary | null;
   speechStatus: ResourceRepairStatus;
   speechSyncIssues: ResourceRepairIssue[];
   timingAuditError: string;
+  returnTo: string;
 }) {
   const hasClassroom = Boolean(course.aiLearningClassroomId || course.content._openmaicClassroomId);
   const timing = course.content.moduleTimingPlan;
@@ -1039,20 +768,20 @@ function PublicationStatusRail({
 
   return <aside aria-label="课程发布状态" className={styles.statusRail}>
     <div className="space-y-3">
-      {resourceNeedsAttention ? <section className={cn("rounded-[12px] border px-4 py-4", auditError || repairStatus.status === "failed" ? "border-rose-200 bg-rose-50/60" : "border-amber-200 bg-amber-50/55")} role="alert">
-        <div className="flex items-start justify-between gap-3">
+      {resourceNeedsAttention ? <details open={Boolean(requiredResourceIssues.length || auditError || repairStatus.status === "failed")} className={styles.fold}>
+        <summary className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2"><AlertTriangle className={auditError || repairStatus.status === "failed" ? "text-rose-700" : "text-amber-700"} size={17} /><h2 className="text-sm font-black text-stone-950">{requiredResourceIssues.length || auditError ? "课程资源需要处理" : "课程资源核对提示"}</h2></div>
           <StatusBadge tone={auditError || repairStatus.status === "failed" ? "danger" : "warning"}>{auditError ? "读取失败" : repairStatus.status === "failed" ? "补齐失败" : repairStatus.status === "running" ? "补齐中" : requiredResourceIssues.length ? `${requiredResourceIssues.length} 项未就绪` : "不阻断发布"}</StatusBadge>
-        </div>
+        </summary>
         {auditError ? <p className="mt-2 text-xs leading-5 text-rose-800">{auditError}</p> : <>
           {repairStatus.status === "failed" ? <p className="mt-2 text-xs leading-5 text-rose-800">{repairStatus.error || "上次资源补齐失败，请重试。"}</p> : null}
           {missingResourceIssues.length ? <ul className="mt-3 space-y-2 text-xs leading-5 text-stone-700">{missingResourceIssues.map((issue) => <li key={issue.id}><strong className="text-stone-950">{issue.title}</strong>：{issue.detail}</li>)}</ul> : null}
         </>}
         {auditError ? <Button className="mt-3 min-h-11 w-full" onClick={onRetryAudit} variant="outline"><RotateCcw size={14} />重新读取</Button> : <>
           <Button className="mt-3 min-h-11 w-full" loading={repairStatus.status === "running"} onClick={onRepairResources} variant="outline"><RotateCcw size={14} />重试缺失资源</Button>
-          <Link className="mt-1 inline-flex min-h-11 w-full items-center justify-center text-xs font-bold text-[var(--pbl-teacher)] hover:underline" href={`${courseDetailedEditHref(course.id)}?section=classroom`}>定位并修改</Link>
+          <Link className="mt-1 inline-flex min-h-11 w-full items-center justify-center text-xs font-bold text-[var(--pbl-teacher)] hover:underline" href={courseEditorHref(course.id, "design", { section: "classroom", returnTo })}>定位并修改</Link>
         </>}
-      </section> : <StatusSummaryRow label="课程资源" status={!auditLoaded ? "核对中" : repairStatus.status === "running" ? "补齐中" : "完整"} tone={auditLoaded && repairStatus.status !== "running" ? "success" : "neutral"} />}
+      </details> : <StatusSummaryRow label="课程资源" status={!auditLoaded ? "核对中" : repairStatus.status === "running" ? "补齐中" : "完整"} tone={auditLoaded && repairStatus.status !== "running" ? "success" : "neutral"} />}
 
       {speechNeedsAttention ? <section className={cn("rounded-[12px] border px-4 py-4", speechStatus.status === "failed" ? "border-rose-200 bg-rose-50/60" : "border-amber-200 bg-amber-50/55")} role={speechStatus.status === "failed" ? "alert" : undefined}>
         <div className="flex items-start justify-between gap-3">
@@ -1068,13 +797,13 @@ function PublicationStatusRail({
       {[
         { id: "required", items: incompleteChecks, title: `还需完成 ${incompleteChecks.length} 项`, badge: "影响发布" },
         { id: "advisory", items: advisoryChecks, title: "课程核对提示", badge: "不阻断发布" },
-      ].filter((group) => group.items.length > 0).map((group) => <section className="rounded-[12px] border border-amber-200 bg-amber-50/55 px-4 py-4" key={group.id}>
-        <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-black text-stone-950">{group.title}</h2><StatusBadge tone="warning">{group.badge}</StatusBadge></div>
+      ].filter((group) => group.items.length > 0).map((group) => <details className={styles.fold} open={group.id === "required"} key={group.id}>
+        <summary className="flex items-center justify-between gap-3"><span>{group.title}</span><StatusBadge tone="warning">{group.badge}</StatusBadge></summary>
         <ul className="mt-3 divide-y divide-amber-200/70">{group.items.map((item) => {
           const section = item.id === "design-workspace-freshness" ? course.content.designWorkspaceRevision?.pendingUpdates[0]?.target ?? "classroom" : PUBLISH_SECTION_BY_CHECK[item.id];
-          return <li className="py-2.5 first:pt-0 last:pb-0" key={item.id}><p className="text-xs font-bold text-stone-950">{item.label}</p><p className="mt-0.5 text-[11px] leading-5 text-stone-600">{item.detail}</p>{item.id === "timing" && hasClassroom && !timingAudit ? <Button className="mt-2 min-h-9 w-full" disabled={checkingTiming} loading={checkingTiming} onClick={onRecheckTiming} variant="outline" type="button"><RotateCcw size={13} />重新核查全部音频</Button> : null}{section ? <Link className="mt-1 inline-flex min-h-8 items-center gap-1 text-[11px] font-bold text-[var(--pbl-teacher)] hover:underline" href={`${courseDetailedEditHref(course.id)}?section=${section}`}>定位并修改 <ArrowRight size={11} /></Link> : null}</li>;
+          return <li className="py-2.5 first:pt-0 last:pb-0" key={item.id}><p className="text-xs font-bold text-stone-950">{item.label}</p><p className="mt-0.5 text-[11px] leading-5 text-stone-600">{item.detail}</p>{item.id === "timing" && hasClassroom && !timingAudit ? <Button className="mt-2 min-h-11 w-full" disabled={checkingTiming} loading={checkingTiming} onClick={onRecheckTiming} variant="outline" type="button"><RotateCcw size={13} />重新核查全部音频</Button> : null}{section ? <Link className="mt-1 inline-flex min-h-11 items-center gap-1 text-[11px] font-bold text-[var(--pbl-teacher)] hover:underline" href={courseEditorHref(course.id, "design", { section, returnTo })}>定位并修改 <ArrowRight size={11} /></Link> : null}</li>;
         })}</ul>
-      </section>)}
+      </details>)}
 
       {reviewNeedsAttention ? <section className={cn("rounded-[12px] border px-4 py-4", reviewStatus === "blocked" || reviewStatus === "error" ? "border-rose-200 bg-rose-50/60" : "border-amber-200 bg-amber-50/55")}>
         <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-black text-stone-950">教师终审</h2><StatusBadge tone={reviewStatus === "blocked" || reviewStatus === "error" ? "danger" : "warning"}>{reviewStatus === "blocked" ? "有阻断" : reviewStatus === "error" ? "读取失败" : "待核对"}</StatusBadge></div>
@@ -1083,16 +812,16 @@ function PublicationStatusRail({
       </section> : <section className="rounded-[12px] border border-stone-200 bg-white px-4 py-3">
         <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-bold text-stone-900">教师终审</h2><StatusBadge tone={reviewStatus === "confirmed" || reviewStatus === "ready" ? "success" : "neutral"}>{reviewStatus === "confirmed" ? "已确认" : reviewStatus === "ready" ? "可确认" : "读取中"}</StatusBadge></div>
         <p className="mt-1 text-xs leading-5 text-stone-500">{reviewLabel}{savedReview ? ` · ${new Date(savedReview.confirmedAt).toLocaleDateString("zh-CN")}` : ""}</p>
-        {reviewRequired ? <button className="mt-1 min-h-9 text-xs font-bold text-[var(--pbl-teacher)] hover:underline" onClick={onOpenReview} type="button">打开检查与终审</button> : null}
+        {reviewRequired ? <button className="mt-1 min-h-11 text-xs font-bold text-[var(--pbl-teacher)] hover:underline" onClick={onOpenReview} type="button">打开检查与终审</button> : null}
       </section>}
 
-      <section className="rounded-[12px] border border-stone-200 bg-white px-4 py-4" aria-label="课程音频时长核查">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+      <details className={styles.fold} aria-label="课程音频时长核查">
+        <summary className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-bold text-stone-900">全课音频时长核查</h2>
           <StatusBadge tone={!timingAudit || !timingAudit.complete ? "warning" : timingAudit.narrationDurationSource === "estimated-script" ? "neutral" : timingAudit.teachingRatioValid ? "success" : "warning"}>
             {!timingAudit ? "待核查" : !timingAudit.complete ? "音频未齐" : timingAudit.narrationDurationSource === "estimated-script" ? "讲稿估算" : timingAudit.teachingRatioValid ? "已核查" : "时长有偏差"}
           </StatusBadge>
-        </div>
+        </summary>
         <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-3">
           <div><dt className="text-[11px] text-stone-500">{missingAudioCount ? "已测音频合计" : "全部音频合计"}</dt><dd className="mt-1 text-sm font-bold text-stone-900">{timingAudit?.narrationDurationSource === "actual-audio" ? secondsLabel(measuredAudioSec) : "待测量"}</dd></div>
           <div><dt className="text-[11px] text-stone-500">AI 阶段总预算</dt><dd className="mt-1 text-sm font-bold text-stone-900">{timing ? `${timing.totalMinutes} 分钟` : "未规划"}</dd></div>
@@ -1109,12 +838,8 @@ function PublicationStatusRail({
         <p className="mt-1 text-[11px] leading-5 text-stone-500">AI 阶段总预算还包含学生阅读、互动和页面切换时间。</p>
         {timingAuditError ? <p className="mt-2 text-xs text-rose-700" role="alert">{timingAuditError}</p> : null}
         {hasClassroom ? <Button className="mt-3 min-h-11 w-full" disabled={checkingTiming} loading={checkingTiming} onClick={onRecheckTiming} variant="outline" type="button"><RotateCcw size={14} />{checkingTiming ? "正在核查全部音频" : "重新核查全部音频"}</Button> : null}
-        {timingAudit?.complete && timingAudit.narrationDurationSource === "actual-audio" && !isPublished && !isTestLesson ? <div className="mt-3 grid gap-2">
-          <Button className="min-h-11 w-full" disabled={!readyToPublish || publishing} loading={publishing} onClick={onPublish} type="button">按核查时长确认并发布</Button>
-          {!readyToPublish ? <p className="text-[11px] leading-5 text-stone-500">完成其他发布条件后，即可按本次核查结果发布。</p> : null}
-          <Link className="inline-flex min-h-9 items-center justify-center text-xs font-bold text-[var(--pbl-teacher)] hover:underline" href={`/teacher/prepare/${course.id}/classroom-editor`}>继续修改音频与页面</Link>
-        </div> : hasClassroom ? <Link className="mt-2 inline-flex min-h-9 w-full items-center justify-center text-xs font-bold text-[var(--pbl-teacher)] hover:underline" href={`/teacher/prepare/${course.id}/classroom-editor`}>返回课堂编辑</Link> : null}
-      </section>
+        {hasClassroom ? <Link className="mt-2 inline-flex min-h-11 items-center text-sm font-semibold text-[var(--pbl-teacher)] hover:underline" href={courseEditorHref(course.id, "classroom", { returnTo })}>编辑音频与页面<ArrowRight size={15}/></Link> : null}
+      </details>
 
       <PublishReadiness checks={checks} />
     </div>
@@ -1144,64 +869,21 @@ function PublishReadiness({ checks }: { checks: PublishCheck[] }) {
 }
 
 function StudentClassroomExperience({
-  classroomId,
-  course,
-  previewRefreshKey,
-  onBackToDirector,
-  onSidebarCollapsedChange,
-  sidebarCollapsed,
+  classroomId, course, initialSceneId, previewRefreshKey, onActiveSceneChange, onSidebarCollapsedChange, sidebarCollapsed,
 }: {
-  classroomId?: string;
-  course: Course;
-  previewRefreshKey: string;
-  onBackToDirector: () => void;
-  onSidebarCollapsedChange: (collapsed: boolean) => void;
-  sidebarCollapsed: boolean;
+  classroomId?: string; course: Course; initialSceneId?: string; previewRefreshKey: string;
+  onActiveSceneChange: (scene: Scene) => void; onSidebarCollapsedChange: (collapsed: boolean) => void; sidebarCollapsed: boolean;
 }) {
-  return (
-    <section aria-labelledby="publish-tab-student" className="overflow-hidden rounded-[12px] border border-stone-200 bg-white" id="publish-panel-student" role="tabpanel">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 bg-[var(--pbl-surface-soft)]/55 px-4 py-3">
-        <div className="flex items-center gap-3">
-          <span className="grid size-9 place-items-center rounded-[8px] border border-[var(--pbl-student-border)] bg-[var(--pbl-student-soft)] text-[var(--pbl-student)]"><MonitorPlay size={18} /></span>
-          <div>
-            <p className="text-sm font-black text-stone-900">学生 AI 课堂实景</p>
-            <p className="mt-0.5 text-[11px] text-stone-500">与正式课堂播放器一致；预览期间不记录学生进度。</p>
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--pbl-success-border)] bg-[var(--pbl-success-soft)] px-2.5 py-1 text-[10px] font-bold text-[var(--pbl-success)]"><ShieldCheck size={12} /> 安全预览</span>
-          <button className="h-9 rounded-[7px] border border-stone-200 bg-white px-3 text-xs font-bold text-stone-600 hover:border-[var(--pbl-teacher-border)] hover:text-[var(--pbl-teacher)]" onClick={onBackToDirector} type="button">返回发布总览</button>
-        </div>
-      </header>
-      {classroomId ? (
-        <div className="bg-stone-100 p-2 sm:p-3">
-          <StudentStageHost
-            backHref={`/teacher/prepare/${course.id}/preview`}
-            className="h-[min(820px,calc(100dvh-190px))] min-h-[520px] overflow-hidden rounded-[9px] border border-stone-200 bg-white lg:min-h-[650px]"
-            classroomId={classroomId}
-            courseId={course.id}
-            previewRefreshKey={previewRefreshKey}
-            knowledgeGraph={course.content.knowledgeGraph}
-            knowledgePoints={course.content.knowledgePoints}
-            courseMindMap={course.content.courseMindMap}
-            mode="teacher-preview"
-            onSidebarCollapsedChange={onSidebarCollapsedChange}
-            sidebarCollapsed={sidebarCollapsed}
-            variant="embedded"
-          />
-        </div>
-      ) : (
-        <div className="grid min-h-[520px] place-items-center bg-white px-6 text-center">
-          <div className="max-w-md">
-            <Gauge className="mx-auto text-stone-300" size={36} />
-            <h2 className="mt-4 text-lg font-black text-stone-900">学生课堂尚未生成</h2>
-            <p className="mt-2 text-sm leading-6 text-stone-500">完成学生 AI 课堂生成后，即可在此查看完整播放器、互动内容与教学工具。</p>
-            <Link className="mt-5 inline-flex h-10 items-center rounded-[7px] bg-[var(--pbl-teacher)] px-4 text-xs font-bold text-white hover:bg-[var(--pbl-teacher-hover)]" href={`/teacher/prepare/${course.id}/generate`}>返回生成课程</Link>
-          </div>
-        </div>
-      )}
-    </section>
-  );
+  return <section aria-label="学生课堂课前预览" className={styles.previewSurface}>
+    {classroomId ? <StudentStageHost backHref={courseDetailHref(course.id, { view: "content", stage: "ai-learning", sceneId: initialSceneId })}
+      className={styles.studentPlayer} classroomId={classroomId} courseId={course.id} initialSceneId={initialSceneId}
+      previewRefreshKey={previewRefreshKey} knowledgeGraph={course.content.knowledgeGraph} knowledgePoints={course.content.knowledgePoints}
+      courseMindMap={course.content.courseMindMap} mode="teacher-preview" onActiveSceneChange={onActiveSceneChange}
+      onSidebarCollapsedChange={onSidebarCollapsedChange} sidebarCollapsed={sidebarCollapsed} variant="embedded"/>
+      : <div className={styles.previewEmpty}><Gauge size={32}/><h3>学习页面尚未生成</h3><p>完成课程生成后，可以在这里查看课件、音频、小测和互动内容。</p>
+        <Link className={styles.textAction} href={`/teacher/prepare/${encodeURIComponent(course.id)}/verify`}>继续生成课程<ArrowRight size={15}/></Link></div>}
+    <p className={styles.previewNote}>课前预览使用实际课堂内容，操作不会记录为学生学习进度。</p>
+  </section>;
 }
 
 function BranchClassroomPreview({
@@ -1216,12 +898,12 @@ function BranchClassroomPreview({
   const classroomId = branch.preparedResource?.classroomId;
   if (!classroomId) return null;
   return (
-    <div aria-label={`${branch.title}课堂实景`} aria-modal="true" className="fixed inset-0 z-[120] grid place-items-center bg-stone-950/70 p-3 backdrop-blur-sm" role="dialog">
-      <div className="flex h-[min(900px,calc(100dvh-24px))] w-full max-w-[1220px] min-w-0 flex-col overflow-hidden rounded-[14px] border border-white/20 bg-white shadow-2xl">
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent aria-describedby={undefined} showCloseButton={false} className={cn("pbl-platform-theme flex h-[min(900px,calc(100dvh-24px))] w-[calc(100vw-24px)] max-w-[1220px] min-w-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-[1220px]", preparationThemeClassName)}>
         <header className="flex items-center justify-between gap-3 border-b border-stone-200 px-4 py-3">
           <div>
             <p className="text-[10px] font-black uppercase tracking-[0.16em] text-cyan-800">个性化插入资源 · 学生实景</p>
-            <h3 className="mt-0.5 text-sm font-black text-stone-900">{branch.title}</h3>
+            <DialogTitle className="mt-0.5 text-sm font-black text-stone-900">{branch.title}</DialogTitle>
           </div>
           <button aria-label="关闭课堂实景" className="grid size-11 shrink-0 place-items-center rounded-full text-stone-500 hover:bg-stone-100" onClick={onClose} type="button"><X size={18} /></button>
         </header>
@@ -1233,7 +915,7 @@ function BranchClassroomPreview({
           standalone
           variant="embedded"
         />
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 }

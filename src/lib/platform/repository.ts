@@ -11,9 +11,10 @@ import { generateInviteCode, normalizeInviteCode } from "@/lib/session/invite-co
 import { ActivityConfigSchema, type ActivityType } from "./activity";
 import { SurveyConfigSchema } from "./survey";
 import { PostTestConfigSchema } from "./posttest";
-import { ExperimentConfigSchema, ExperimentQuestionSchema, experimentConfigFromActivity, isPosttestOpen, publicActivityConfig, publicExperimentQuestions } from "./experiment";
+import { ExperimentConfigSchema, ExperimentQuestionSchema, evaluationContractVersion, experimentConfigFromActivity, initialClassroomRuntimeConfig, hasCompletedClassroomLearning, isPosttestOpen, publicActivityConfig, publicExperimentQuestions } from "./experiment";
 import { buildSurveyAnalytics } from "./survey-analytics";
 import { classroomCoverImageUrl } from "./classroom-cover";
+import { decodePblTemplate } from "./pbl-template";
 import { CourseReferenceLinksSchema, type CourseReferenceLink } from "./course-reference";
 import { normalizeUsername, requireStudentUser, requireTeacherUser, type PlatformDb, type PlatformUser } from "./access";
 
@@ -23,6 +24,14 @@ const ENROLLABLE_OFFERING_STATUSES = new Set(["draft", "open"]);
 
 function jsonValue(value: unknown): Prisma.InputJsonValue {
   return value as Prisma.InputJsonValue;
+}
+
+/** Copy the selected immutable version's defaults once, when creating a run. */
+function classroomRuntimeConfigFromSnapshot(snapshot: unknown) {
+  return {
+    ...initialClassroomRuntimeConfig(),
+    documentPasteMonitoringEnabled: decodePblTemplate(snapshot)?.pblConfig?.documentPasteMonitoringEnabled === true,
+  };
 }
 
 function courseDetails(settings: unknown): { outline: string; referenceMaterials: string; referenceLinks: CourseReferenceLink[] } {
@@ -311,7 +320,7 @@ export async function getStudentActivity(claims: AuthClaims, activityId: string,
     await ensureExperimentAssignment(activity.classroomInstances[0].id, enrollment.id);
   }
   const instanceIds = activity.classroomInstances.map((instance) => instance.id);
-  const [experimentRows, assignments] = activity.type.toUpperCase() === "CLASSROOM" && instanceIds.length
+  const [experimentRows, assignments, participations] = activity.type.toUpperCase() === "CLASSROOM" && instanceIds.length
     ? await Promise.all([
       prisma.experimentAssessmentSubmission.findMany({
         where: { instanceId: { in: instanceIds }, enrollmentId: enrollment.id },
@@ -321,16 +330,25 @@ export async function getStudentActivity(claims: AuthClaims, activityId: string,
         where: { instanceId: { in: instanceIds }, enrollmentId: enrollment.id },
         select: { instanceId: true, pretestForm: true, posttestForm: true },
       }),
-    ]) : [[], []];
+      prisma.classroomParticipation.findMany({
+        where: { instanceId: { in: instanceIds }, enrollmentId: enrollment.id },
+        select: { instanceId: true, completedAt: true, firstEnteredAt: true, lastEnteredAt: true },
+      }),
+    ]) : [[], [], []];
+  const submitted = (instanceId: string, phase: string) => experimentRows.some((row) => row.instanceId === instanceId && row.phase === phase);
+  const posttestAvailable = (instance: typeof activity.classroomInstances[number]) => open
+    && normalizedStatus(offering.status) === "open" && normalizedStatus(enrollment.status) === "active"
+    && isPosttestOpen(instance.status, instance.runtimeConfig)
+    && submitted(instance.id, "pretest")
+    && hasCompletedClassroomLearning(participations.find((row) => row.instanceId === instance.id));
   const instanceExperiment = (instance: typeof activity.classroomInstances[number]) => {
     const assignment = assignments.find((row) => row.instanceId === instance.id);
     if (!assignment) return null;
     const pretest = ExperimentQuestionSchema.array().safeParse(assignment.pretestForm);
     const posttest = ExperimentQuestionSchema.array().safeParse(assignment.posttestForm);
     if (!pretest.success || !posttest.success) return null;
-    return { enabled: true, pretest: publicExperimentQuestions(pretest.data), posttest: isPosttestOpen(instance.status, instance.runtimeConfig) && submitted(instance.id, "pretest") ? publicExperimentQuestions(posttest.data) : [] };
+    return { enabled: true, pretest: publicExperimentQuestions(pretest.data), posttest: (posttestAvailable(instance) || submitted(instance.id, "posttest")) ? publicExperimentQuestions(posttest.data) : [] };
   };
-  const submitted = (instanceId: string, phase: string) => experimentRows.some((row) => row.instanceId === instanceId && row.phase === phase);
   return {
     id: activity.id,
     type: activityTypeForApi(activity.type),
@@ -343,8 +361,8 @@ export async function getStudentActivity(claims: AuthClaims, activityId: string,
     offering: { id: offering.id, name: offering.name, status: normalizedStatus(offering.status) },
     enrollment: { id: enrollment.id },
     progress: progress ? { status: normalizedStatus(progress.status), startedAt: progress.startedAt, completedAt: progress.completedAt, lastAccessedAt: progress.lastAccessedAt, progressData: progress.progressData } : { status: "not_started", startedAt: null, completedAt: null, lastAccessedAt: null },
-    instances: activity.classroomInstances.map((instance) => ({ id: instance.id, runNo: instance.runNo, status: normalizedStatus(instance.status), posttestAvailable: isPosttestOpen(instance.status, instance.runtimeConfig), startedAt: instance.startedAt, endedAt: instance.endedAt, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot), experiment: open ? instanceExperiment(instance) : null, pretestSubmitted: submitted(instance.id, "pretest"), posttestSubmitted: submitted(instance.id, "posttest") })),
-    instance: activity.classroomInstances[0] ? { ...activity.classroomInstances[0], templateVersion: { ...activity.classroomInstances[0].templateVersion, snapshot: publicResourcePackageSnapshot(activity.classroomInstances[0].templateVersion.snapshot) }, status: normalizedStatus(activity.classroomInstances[0].status), posttestAvailable: isPosttestOpen(activity.classroomInstances[0].status, activity.classroomInstances[0].runtimeConfig), coverImageUrl: classroomCoverImageUrl(activity.classroomInstances[0].templateVersion.snapshot), canWrite: open && normalizedStatus(offering.status) === "open" && normalizedStatus(enrollment.status) === "active" && normalizedStatus(activity.classroomInstances[0].status) === "teaching", experiment: open ? instanceExperiment(activity.classroomInstances[0]) : null, pretestSubmitted: submitted(activity.classroomInstances[0].id, "pretest"), posttestSubmitted: submitted(activity.classroomInstances[0].id, "posttest") } : null,
+    instances: activity.classroomInstances.map((instance) => ({ id: instance.id, runNo: instance.runNo, status: normalizedStatus(instance.status), evaluationContractVersion: evaluationContractVersion(instance.runtimeConfig), posttestAvailable: posttestAvailable(instance), startedAt: instance.startedAt, endedAt: instance.endedAt, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot), experiment: open ? instanceExperiment(instance) : null, pretestSubmitted: submitted(instance.id, "pretest"), posttestSubmitted: submitted(instance.id, "posttest") })),
+    instance: activity.classroomInstances[0] ? { ...activity.classroomInstances[0], templateVersion: { ...activity.classroomInstances[0].templateVersion, snapshot: publicResourcePackageSnapshot(activity.classroomInstances[0].templateVersion.snapshot) }, status: normalizedStatus(activity.classroomInstances[0].status), evaluationContractVersion: evaluationContractVersion(activity.classroomInstances[0].runtimeConfig), posttestAvailable: posttestAvailable(activity.classroomInstances[0]), coverImageUrl: classroomCoverImageUrl(activity.classroomInstances[0].templateVersion.snapshot), canWrite: open && normalizedStatus(offering.status) === "open" && normalizedStatus(enrollment.status) === "active" && normalizedStatus(activity.classroomInstances[0].status) === "teaching", experiment: open ? instanceExperiment(activity.classroomInstances[0]) : null, pretestSubmitted: submitted(activity.classroomInstances[0].id, "pretest"), posttestSubmitted: submitted(activity.classroomInstances[0].id, "posttest") } : null,
   };
 }
 
@@ -447,7 +465,7 @@ export async function createActivity(claims: AuthClaims, offeringId: string, cha
     const selectedVersion = input.templateVersionId ? await readyTemplateVersion(claims, input.templateVersionId, tx) : null;
     const created = await tx.activity.create({ data: { chapterId, type: input.type.toUpperCase(), title: input.title, description: input.description, position, isOpen: false, config: config === undefined ? undefined : jsonValue(config) } });
     if (input.type.toUpperCase() === "CLASSROOM" && input.templateVersionId) {
-      if (selectedVersion) await tx.classroomInstance.create({ data: { activityId: created.id, templateVersionId: selectedVersion.id, runNo: 1, status: "SCHEDULED" } });
+      if (selectedVersion) await tx.classroomInstance.create({ data: { activityId: created.id, templateVersionId: selectedVersion.id, runNo: 1, status: "SCHEDULED", runtimeConfig: classroomRuntimeConfigFromSnapshot(selectedVersion.snapshot) } });
     }
     const resourceFileId = activityResourceFileId(input.type, config);
     if (resourceFileId) await bindActivityResource(tx, { activityId: created.id, fileId: resourceFileId, offeringId, teacherId: teacher.id });
@@ -523,7 +541,7 @@ export async function updateActivity(claims: AuthClaims, activityId: string, dat
       if (version) {
         const latest = await tx.classroomInstance.findFirst({ where: { activityId }, orderBy: { runNo: "desc" } });
         if (!latest || latest.status.toLowerCase() === "finished" || latest.templateVersionId !== version.id) {
-          await tx.classroomInstance.create({ data: { activityId, templateVersionId: version.id, runNo: (latest?.runNo ?? 0) + 1, status: "SCHEDULED" } });
+          await tx.classroomInstance.create({ data: { activityId, templateVersionId: version.id, runNo: (latest?.runNo ?? 0) + 1, status: "SCHEDULED", runtimeConfig: classroomRuntimeConfigFromSnapshot(version.snapshot) } });
         }
       }
     }
@@ -683,7 +701,7 @@ export async function createClassroomInstance(claims: AuthClaims, activityId: st
     if (active) return active;
     await assertTemplateReviewForPublication(version.snapshot, version.template.ownerId, version.templateId);
     const latest = await tx.classroomInstance.aggregate({ where: { activityId }, _max: { runNo: true } });
-    return tx.classroomInstance.create({ data: { activityId: activity.id, templateVersionId, runNo: (latest._max.runNo ?? 0) + 1, status: "SCHEDULED" }, include: { templateVersion: true } });
+    return tx.classroomInstance.create({ data: { activityId: activity.id, templateVersionId, runNo: (latest._max.runNo ?? 0) + 1, status: "SCHEDULED", runtimeConfig: classroomRuntimeConfigFromSnapshot(version.snapshot) }, include: { templateVersion: true } });
   });
 }
 

@@ -50,7 +50,7 @@ function course(id = "A", index = 2): Course {
   } as unknown as Course;
 }
 function confirmStage() {
-  fireEvent.change(screen.getByLabelText(classroom.fullscreen ? "全屏教学阶段" : "当前教学阶段"), { target: { value: "3" } });
+  fireEvent.change(screen.getByLabelText("当前教学阶段"), { target: { value: "3" } });
   fireEvent.click(screen.getByRole("button", { name: "确认阶段切换" }));
 }
 function showcaseResponse() {
@@ -82,8 +82,8 @@ describe.each([false, true])("stage save barrier (fullscreen: %s)", fullscreen =
     expect(screen.getByRole("status")).toHaveTextContent("正在切换到成果汇报…");
     expect(screen.queryByTestId("stage-content")).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
-    expect(screen.getByLabelText(fullscreen ? "全屏教学阶段" : "当前教学阶段")).toBeDisabled();
-    expect(screen.getAllByRole("button", { name: fullscreen ? "结束课堂" : "结束授课" }).every(button => (button as HTMLButtonElement).disabled)).toBe(true);
+    expect(screen.getByLabelText("当前教学阶段")).toBeDisabled();
+    expect(screen.getAllByRole("button", { name: "结束课堂" }).every(button => (button as HTMLButtonElement).disabled)).toBe(true);
     await act(async () => { saved.resolve(true); });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("stage-content")).toHaveTextContent("正在读取汇报状态…");

@@ -1,8 +1,9 @@
 "use client";
 
 import {
+  ArrowLeft,
   ArrowRight,
-  Blocks,
+  Check,
   FileText,
   FlaskConical,
   Image as ImageIcon,
@@ -19,16 +20,18 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { AnimatePresence, LayoutGroup } from "motion/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CoTeachLogo } from "@/components/brand/coteach-logo";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { CourseGenerationGlyph } from "@/components/course-workshop-animation";
 import { QuickKnowledgeReviewDialog } from "@/components/teacher/quick-knowledge-review-dialog";
 import { QuickOutlineReviewDialog } from "@/components/teacher/quick-outline-review-dialog";
 import { QuickGenerationStage } from "@/components/teacher/quick-generation-stage";
 import { StudentStageHost } from "@/components/openmaic-bridge/student-stage-host";
+import { CollaborativePreparation } from "@/components/teacher/collaborative-preparation";
+import type { ConfirmedPreparation } from "@/lib/collaborative-preparation/types";
 import { ResourcePackageForm } from "@/components/teacher/resource-package-form";
 import { CourseTextbookSelector } from "@/components/teacher/course-textbook-selector";
-import type { CourseResourcePackage } from "@/lib/resource-package/types";
+import type { CourseResourcePackage, ResourcePackageJobSnapshot } from "@/lib/resource-package/types";
+import { courseGenerationDraftKey, courseGenerationSettingsKey, readCourseGenerationDraft, readCourseGenerationSettings, type CourseGenerationInputDraft, type CourseGenerationSettings, type PreparationMode } from "@/lib/teacher/course-generation-draft";
 import {
   buildQuickClassroomArtifacts,
   combineQuickGenerationProgress,
@@ -56,6 +59,7 @@ import {
 } from "@/lib/course-design/generation-reference-policy";
 import type { ClassroomGenerationScope } from "@/lib/course-generation/generation-scope";
 import type { CourseEvidenceSnapshot, CourseTextbookSelection } from "@/lib/textbook/course-evidence-types";
+import styles from "./fast-course-generator.module.css";
 
 type JobStatus = "queued" | "running" | "review_available" | "paused" | "cancelling" | "cancelled" | "completed" | "failed";
 
@@ -98,6 +102,9 @@ type DesignJob = {
     teacherBrief?: string;
     resourcePackageId?: string;
     resourcePackageRevision?: number;
+    preparationSessionId?: string;
+    preparationRevision?: number;
+    confirmedPreparation?: ConfirmedPreparation;
     supplementalAnswers?: { brief?: string };
     generationScope?: ClassroomGenerationScope;
     testSectionId?: string;
@@ -165,8 +172,6 @@ const CLASSROOM_PAGE_STAGE_LABELS: Record<string, string> = {
   assembling: "组装保存",
 };
 
-const QUICK_TOOLBAR_CONTROL_CLASS =
-  "inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 text-xs font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-500";
 
 function sceneOutlinesForPreview(outlines: readonly OpenMaicSceneOutlineSnapshot[] = []): SceneOutline[] {
   return outlines.map((outline, index) => ({
@@ -257,7 +262,7 @@ function liveDesignArtifact(
       items: [
         { label: "课程主题", value: course.name || "本次课程" },
         { label: "生成内容", value: "知识点、层级与依赖关系" },
-        { label: "下一步", value: "教师确认后进入时长规划" },
+        { label: "下一步", value: job.status === "paused" || job.status === "review_available" ? "教师确认后进入时长规划" : "完成后继续规划讲授时长" },
       ],
     };
   }
@@ -297,17 +302,50 @@ function liveDesignArtifact(
 
 export function FastCourseGenerator({
   course,
+  teacherId,
   onOpenDetailed,
   simplified = false,
 }: {
   course: Course;
+  teacherId?: string;
   onOpenDetailed: () => void | Promise<void>;
   simplified?: boolean;
 }) {
   const router = useRouter();
   const [brief, setBrief] = useState("");
+  const [preparationMode, setPreparationMode] = useState<"resource-package" | "collaborative-preparation">(() => course.content?.preparationSource === "collaborative-preparation" ? "collaborative-preparation" : "resource-package");
+  const [hasChosenMode, setHasChosenMode] = useState(false);
+  const ideaInputId = useId();
+  const [initialIdea, setInitialIdea] = useState("");
+  const [initialMessage, setInitialMessage] = useState<string>();
+  const uploadInput = useRef<HTMLInputElement>(null);
+  const [packageUploadReady, setPackageUploadReady] = useState(false);
+  const ideaDraftKey = teacherId ? `openpbl:preparation-message:v1:${encodeURIComponent(teacherId)}:${encodeURIComponent(course.id)}` : "";
+  const consumeInitialMessage = useCallback(() => setInitialMessage(undefined), []);
+  useEffect(() => {
+    if (!ideaDraftKey) return;
+    try { const saved = window.sessionStorage.getItem(ideaDraftKey); if (saved) queueMicrotask(() => setInitialIdea(saved)); } catch { /* Browser draft is optional. */ }
+  }, [ideaDraftKey]);
+  function updateInitialIdea(value: string) {
+    setInitialIdea(value);
+    if (ideaDraftKey) try { window.sessionStorage.setItem(ideaDraftKey, value); } catch { /* Browser draft is optional. */ }
+  }
+  const [collaborativeReferences, setCollaborativeReferences] = useState<UploadedKnowledgeReference[]>([]);
+  const [collaborativeTextbooks, setCollaborativeTextbooks] = useState<CourseTextbookSelection[]>([]);
+  const collaborativeSourcesRestored = useRef(false);
+  const modeStorageKey = teacherId ? `openpbl:preparation-mode:v1:${encodeURIComponent(teacherId)}:${encodeURIComponent(course.id)}` : "";
+  const modeSettings = useRef<Partial<Record<PreparationMode, CourseGenerationSettings>>>({});
   const [confirmedPackage, setConfirmedPackage] = useState<CourseResourcePackage | null>(null);
   const [hasResourcePackage, setHasResourcePackage] = useState(false);
+  const [packageSnapshot, setPackageSnapshot] = useState<ResourcePackageJobSnapshot | null>();
+  const [inputStep, setInputStep] = useState(0);
+  const lastPackageTransition = useRef("");
+  const packageHasContent = useRef(false);
+  const [jobLoaded, setJobLoaded] = useState(false);
+  const [restoredInputKey, setRestoredInputKey] = useState("");
+  const restoredSourceKey = useRef<string | undefined>(undefined);
+  const requestHydrated = useRef(false);
+  const legacyInput = useRef(false);
   const [generationMode, setGenerationMode] = useState<CourseGenerationMode>("standard");
   const [generationScope, setGenerationScope] = useState<ClassroomGenerationScope>("full-course");
   const [assessmentMode, setAssessmentMode] = useState<AssessmentMode>("adaptive");
@@ -339,7 +377,6 @@ export function FastCourseGenerator({
     loadedScenesCount: number;
     revision: number;
   } | null>(null);
-  const autoOpenedClassroomId = useRef<string | null>(null);
   const [options, setOptions] = useState<GenerationOptions>({
     enableImageGeneration: true,
     enableTTS: true,
@@ -355,6 +392,7 @@ export function FastCourseGenerator({
   const legacyResumeAvailable = !hasResourcePackage && Boolean(savedRequest)
     && (job?.status === "failed" || job?.status === "cancelled")
     && !savedRequest?.resourcePackageId
+    && !savedRequest?.preparationSessionId
     && brief === (savedRequest?.teacherBrief ?? "")
     && generationMode === (savedRequest?.generationMode ?? "standard")
     && generationScope === (savedRequest?.generationScope ?? "full-course")
@@ -365,34 +403,140 @@ export function FastCourseGenerator({
     && JSON.stringify(referenceMaterials.map((item) => item.id).sort()) === JSON.stringify((savedRequest?.referenceMaterials ?? []).map((item) => item.id).sort())
     && JSON.stringify(textbookSelections) === JSON.stringify(savedRequest?.textbookSelections ?? []);
 
+  useEffect(() => {
+    if (!jobLoaded || !teacherId) return;
+    const settings = { generationMode, generationScope, assessmentMode, options };
+    modeSettings.current[preparationMode] = settings;
+    try {
+      window.localStorage.setItem(courseGenerationSettingsKey(teacherId, course.id, preparationMode), JSON.stringify(settings));
+    } catch { /* Settings remain usable when browser storage is unavailable. */ }
+  }, [assessmentMode, course.id, generationMode, generationScope, jobLoaded, options, preparationMode, teacherId]);
+
+  const restoreCollaborativeSources = useCallback((references: UploadedKnowledgeReference[], textbooks: CourseTextbookSelection[]) => {
+    if (collaborativeSourcesRestored.current) return;
+    collaborativeSourcesRestored.current = true;
+    setCollaborativeReferences(references);
+    setCollaborativeTextbooks(textbooks);
+  }, []);
+  function changePreparationMode(mode: "resource-package" | "collaborative-preparation") {
+    setHasChosenMode(true);
+    if (modeStorageKey) try { window.localStorage.setItem(modeStorageKey, mode); } catch { /* Optional browser preference. */ }
+    if (mode === preparationMode) return;
+    modeSettings.current[preparationMode] = { generationMode, generationScope, assessmentMode, options };
+    const settings = modeSettings.current[mode];
+    setGenerationMode(settings?.generationMode ?? "standard");
+    setGenerationScope(settings?.generationScope ?? "full-course");
+    setAssessmentMode(settings?.assessmentMode ?? "adaptive");
+    setOptions(settings?.options ?? { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false });
+    setPreparationMode(mode);
+  }
+
+  const handlePackageSnapshot = useCallback((next: ResourcePackageJobSnapshot | null) => {
+    setPackageSnapshot(next);
+    const pack = next?.package;
+    packageHasContent.current = Boolean(pack);
+    const transition = `${next?.id ?? "none"}:${next?.status ?? "none"}:${pack?.id ?? ""}:${pack?.revision ?? ""}:${pack?.confirmedAt ?? ""}`;
+    if (lastPackageTransition.current !== transition) {
+      lastPackageTransition.current = transition;
+      setInputStep(pack?.confirmedAt && next?.status === "ready" ? 2 : pack && ["ready", "blocked"].includes(next?.status ?? "") ? 1 : !next && legacyInput.current ? 2 : 0);
+    }
+  }, []);
+  const handleConfirmedPackage = useCallback((pack: CourseResourcePackage | null) => {
+    setConfirmedPackage(pack);
+    if (!pack && packageHasContent.current) setInputStep((current) => current === 2 ? 1 : current);
+  }, []);
+
+  const inputStorageKey = teacherId ? courseGenerationDraftKey(teacherId, course.id) : "";
+  const sourceKey = packageSnapshot?.package ? `${packageSnapshot.package.id}:${packageSnapshot.package.revision}` : "legacy";
+  const inputIdentity = `${inputStorageKey}:${sourceKey}:${job?.id ?? "new"}`;
+  useEffect(() => {
+    if (preparationMode !== "resource-package" || !inputStorageKey || !jobLoaded || packageSnapshot === undefined || restoredInputKey === inputIdentity) return;
+    const editable = !running && job?.status !== "completed";
+    // A local confirmation advances the same package's revision. Keep the live
+    // teacher input and bind it to that revision; only a different package (or
+    // teacher/course) replaces the source. Fresh mounts still require an exact
+    // revision match before restoring a browser draft.
+    const scopeKey = `${inputStorageKey}:${packageSnapshot?.package?.id ?? "legacy"}`;
+    const sameActiveSource = restoredSourceKey.current === scopeKey;
+    let saved: CourseGenerationInputDraft | null = null;
+    try { if (editable && !sameActiveSource) saved = readCourseGenerationDraft(window.sessionStorage, inputStorageKey, sourceKey, job?.id ?? null); } catch { /* Storage may be disabled by the browser. */ }
+    const sourceReplaced = restoredSourceKey.current !== undefined && !sameActiveSource;
+    queueMicrotask(() => {
+      if (editable && (saved || sourceReplaced)) {
+        setBrief(saved?.brief ?? "");
+        setGenerationMode(saved?.generationMode ?? "standard");
+        setGenerationScope(saved?.generationScope ?? "full-course");
+        setAssessmentMode(saved?.assessmentMode ?? "adaptive");
+        setOptions(saved?.options ?? { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false });
+        setReferenceMaterials(saved?.referenceMaterials ?? []);
+        setTextbookSelections(saved?.textbookSelections ?? []);
+      }
+      restoredSourceKey.current = scopeKey;
+      setRestoredInputKey(inputIdentity);
+    });
+  }, [inputIdentity, inputStorageKey, job?.id, job?.status, jobLoaded, packageSnapshot, preparationMode, restoredInputKey, running, sourceKey]);
+
+  useEffect(() => {
+    if (preparationMode !== "resource-package" || !inputStorageKey || restoredInputKey !== inputIdentity || running || job?.status === "completed") return;
+    const saved: CourseGenerationInputDraft = { sourceKey, jobId: job?.id ?? null, brief, generationMode, generationScope, assessmentMode, options, referenceMaterials, textbookSelections };
+    try { window.sessionStorage.setItem(inputStorageKey, JSON.stringify(saved)); } catch { /* Input remains usable when session storage is unavailable. */ }
+  }, [assessmentMode, brief, generationMode, generationScope, inputIdentity, inputStorageKey, job?.id, job?.status, options, preparationMode, referenceMaterials, restoredInputKey, running, sourceKey, textbookSelections]);
+
   const applyPayload = useCallback((payload: ResponsePayload) => {
     setBackgroundEnabled(payload.backgroundEnabled);
     setJob(payload.job);
-    const savedBrief = payload.job?.requestPreview?.teacherBrief;
-    if (savedBrief) setBrief(savedBrief);
-    if (payload.job?.requestPreview?.generationMode) {
-      setGenerationMode(payload.job.requestPreview.generationMode);
-    }
-    if (payload.job?.requestPreview?.generationScope) {
-      setGenerationScope(payload.job.requestPreview.generationScope);
-    }
-    if (payload.job?.requestPreview) {
-      setAssessmentMode(payload.job.requestPreview.assessmentMode ?? "adaptive");
-    }
-    const savedOptions = payload.job?.requestPreview?.options;
-    if (savedOptions) {
-      setOptions({
-        enableImageGeneration: savedOptions.enableImageGeneration !== false,
-        enableTTS: savedOptions.enableTTS !== false,
-        enableVideoGeneration: savedOptions.enableVideoGeneration === true,
-      });
-    }
-    const savedReferences = payload.job?.requestPreview?.referenceMaterials;
-    if (savedReferences?.length) {
-      setReferenceMaterials((current) => current.length > 0 ? current : savedReferences);
-    }
-    if (payload.job?.requestPreview?.textbookSelections?.length) {
-      setTextbookSelections((current) => current.length ? current : payload.job!.requestPreview!.textbookSelections!);
+    setJobLoaded(true);
+    if (!requestHydrated.current) {
+      requestHydrated.current = true;
+      const request = payload.job?.requestPreview;
+      const requestMode: PreparationMode = request?.preparationSessionId ? "collaborative-preparation" : "resource-package";
+      let remembered: string | null = null;
+      try {
+        remembered = modeStorageKey ? window.localStorage.getItem(modeStorageKey) ?? window.sessionStorage.getItem(modeStorageKey) : null;
+        if (teacherId) for (const mode of ["resource-package", "collaborative-preparation"] as const) {
+          const stored = readCourseGenerationSettings(window.localStorage, courseGenerationSettingsKey(teacherId, course.id, mode));
+          if (stored) modeSettings.current[mode] = stored;
+        }
+      } catch { /* Optional browser preferences. */ }
+      // A persisted course source takes precedence over an old browser preference
+      // or a retained generation task from the other preparation mode.
+      const activeMode: PreparationMode = course.content?.preparationSource
+        ?? (request ? requestMode : remembered === "collaborative-preparation" ? "collaborative-preparation" : "resource-package");
+      if (remembered === "resource-package" || remembered === "collaborative-preparation") setHasChosenMode(true);
+      if (request) {
+        const requestSettings: CourseGenerationSettings = {
+          generationMode: request.generationMode ?? "standard",
+          generationScope: request.generationScope ?? "full-course",
+          assessmentMode: request.assessmentMode ?? "adaptive",
+          options: {
+            enableImageGeneration: request.options?.enableImageGeneration !== false,
+            enableTTS: request.options?.enableTTS !== false,
+            enableVideoGeneration: request.options?.enableVideoGeneration === true,
+          },
+        };
+        const requestInProgress = payload.job && !["failed", "cancelled"].includes(payload.job.status);
+        if (requestInProgress || !modeSettings.current[requestMode]) modeSettings.current[requestMode] = requestSettings;
+      }
+      const settings = modeSettings.current[activeMode];
+      setPreparationMode(activeMode);
+      setGenerationMode(settings?.generationMode ?? "standard");
+      setGenerationScope(settings?.generationScope ?? "full-course");
+      setAssessmentMode(settings?.assessmentMode ?? "adaptive");
+      setOptions(settings?.options ?? { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false });
+      if (payload.job?.requestPreview && !payload.job.requestPreview.preparationSessionId && !payload.job.requestPreview.resourcePackageId && ["failed", "cancelled"].includes(payload.job.status)) {
+        legacyInput.current = true;
+        setInputStep(2);
+      }
+      const savedBrief = payload.job?.requestPreview?.teacherBrief;
+      if (savedBrief && !payload.job?.requestPreview?.preparationSessionId) setBrief(savedBrief);
+      const savedReferences = payload.job?.requestPreview?.referenceMaterials;
+      if (payload.job?.requestPreview?.preparationSessionId) {
+        setCollaborativeReferences(savedReferences ?? []);
+        setCollaborativeTextbooks(payload.job.requestPreview.textbookSelections ?? []);
+      } else {
+        if (savedReferences?.length) setReferenceMaterials((current) => current.length > 0 ? current : savedReferences);
+        if (payload.job?.requestPreview?.textbookSelections?.length) setTextbookSelections((current) => current.length ? current : payload.job!.requestPreview!.textbookSelections!);
+      }
     }
     if (payload.knowledgePreview) setKnowledgePreview(payload.knowledgePreview);
     if (payload.outlinePreview) setOutlinePreview(sceneOutlinesForPreview(payload.outlinePreview));
@@ -404,7 +548,7 @@ export function FastCourseGenerator({
       setError(undefined);
     }
     if (payload.job?.status === "cancelled") setError("本次快速生成已中断，可以修改要求后重新开始。");
-  }, []);
+  }, [course.content?.preparationSource, course.id, modeStorageKey, teacherId]);
 
   const fetchJobPayload = useCallback(async () => {
     const response = await fetch(`/api/courses/${course.id}/design-generation`, { cache: "no-store" });
@@ -489,8 +633,8 @@ export function FastCourseGenerator({
     return () => window.clearTimeout(timer);
   }, [confirmCancel]);
 
-  async function start() {
-    if (!confirmedPackage?.confirmedAt && !legacyResumeAvailable) {
+  async function start(preparation?: ConfirmedPreparation) {
+    if (!preparation && !confirmedPackage?.confirmedAt && !legacyResumeAvailable) {
       setError("请先上传资源包并确认教学要求。");
       return;
     }
@@ -501,8 +645,8 @@ export function FastCourseGenerator({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          teacherBrief: brief,
-          ...(confirmedPackage?.confirmedAt ? {
+          teacherBrief: preparation ? "" : brief,
+          ...(preparation ? { preparationSessionId: preparation.sessionId, preparationRevision: preparation.revision } : confirmedPackage?.confirmedAt ? {
             supplementalAnswers: { brief },
             resourcePackageId: confirmedPackage.id,
             resourcePackageRevision: confirmedPackage.revision,
@@ -511,8 +655,8 @@ export function FastCourseGenerator({
           generationScope,
           assessmentMode,
           options,
-          referenceIds: referenceMaterials.map((material) => material.id),
-          textbookSelections,
+          referenceIds: preparation?.referenceIds ?? referenceMaterials.map((material) => material.id),
+          textbookSelections: preparation?.textbookSelections ?? textbookSelections,
         }),
       });
       const payload = await readJsonResponse<ResponsePayload>(
@@ -520,6 +664,7 @@ export function FastCourseGenerator({
         "快速生成服务没有返回内容。请确认数据库迁移已完成，然后重试。",
       );
       if (!response.ok) throw new Error(payload.detail || payload.error || "无法启动快速生成");
+      if (!preparation && inputStorageKey) try { window.sessionStorage.removeItem(inputStorageKey); } catch { /* Optional draft storage. */ }
       applyPayload(payload);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "无法启动快速生成");
@@ -548,7 +693,10 @@ export function FastCourseGenerator({
   }
 
   async function uploadKnowledgeReferences(files: readonly File[]) {
-    const available = MAX_GENERATION_REFERENCE_FILES - referenceMaterials.length;
+    const collaborative = preparationMode === "collaborative-preparation";
+    const setReferences = collaborative ? setCollaborativeReferences : setReferenceMaterials;
+    const available = MAX_GENERATION_REFERENCE_FILES - (collaborative ? collaborativeReferences : referenceMaterials).length;
+    if (collaborative) collaborativeSourcesRestored.current = true;
     if (available <= 0) {
       setError(`最多上传 ${MAX_GENERATION_REFERENCE_FILES} 份知识资料。`);
       return;
@@ -570,7 +718,7 @@ export function FastCourseGenerator({
         if (!response.ok || !payload.id || !payload.fileName) {
           throw new Error(payload.message || payload.error || `无法上传“${file.name}”`);
         }
-        setReferenceMaterials((current) => current.some((item) => item.id === payload.id)
+        setReferences((current) => current.some((item) => item.id === payload.id)
           ? current
           : [...current, payload]);
       }
@@ -586,6 +734,13 @@ export function FastCourseGenerator({
 
   async function removeKnowledgeReference(material: UploadedKnowledgeReference) {
     setError(undefined);
+    if (preparationMode === "collaborative-preparation") {
+      // Submitted discussion revisions may still reference this source. Remove
+      // the current selection without deleting a historical source asset.
+      collaborativeSourcesRestored.current = true;
+      setCollaborativeReferences((current) => current.filter((item) => item.id !== material.id));
+      return;
+    }
     try {
       const response = await fetch(`/api/uploads/${material.id}`, { method: "DELETE" });
       if (!response.ok && response.status !== 404) throw new Error(`无法移除“${material.fileName}”`);
@@ -792,16 +947,6 @@ export function FastCourseGenerator({
   const showGenerationCanvas = running || job?.status === "completed" || classroomRunning || classroomCompleted;
   const outlineDetailsAvailable = outlinePreview.length > 0 || Boolean(blueprintPreview?.sections.length);
 
-  useEffect(() => {
-    const classroomId = classroomJob?.result?.id;
-    if (!classroomCompleted || !classroomId || outlineDetailsOpen || outlineReviewOpen || generationPreview || autoOpenedClassroomId.current === classroomId) return;
-    const timer = window.setTimeout(() => {
-      autoOpenedClassroomId.current = classroomId;
-      router.push(`/teacher/prepare/${course.id}/preview?view=student&classroomId=${encodeURIComponent(classroomId)}`);
-    }, 900);
-    return () => window.clearTimeout(timer);
-  }, [classroomCompleted, classroomJob?.result?.id, course.id, generationPreview, outlineDetailsOpen, outlineReviewOpen, router]);
-
   const outlineDetailsDialog = (
     <AnimatePresence>
       {outlineDetailsOpen ? (
@@ -832,8 +977,9 @@ export function FastCourseGenerator({
         failureMessage={classroomJob?.error || error}
         message={scopedActiveMessage}
         onCancel={() => void cancelGeneration()}
+        onLeave={() => router.push("/teacher/templates")}
         onOpenCourse={() => {
-          if (classroomJob?.result?.id) router.push(`/teacher/prepare/${course.id}/preview?view=student&classroomId=${encodeURIComponent(classroomJob.result.id)}`);
+          if (classroomJob?.result?.id) router.push(`/teacher/prepare/${encodeURIComponent(course.id)}/preview?view=overview&classroomId=${encodeURIComponent(classroomJob.result.id)}`);
         }}
         onPreviewGenerated={() => {
           if (!classroomJob?.preview) return;
@@ -899,274 +1045,134 @@ export function FastCourseGenerator({
     );
   }
 
-  return (
-    <section className="relative flex min-h-[calc(100vh-150px)] items-start justify-center px-4 py-14">
-      {!simplified ? <button
-        className="absolute right-1 top-1 inline-flex h-10 items-center gap-2 rounded-[9px] border border-stone-200 bg-white px-3.5 text-xs font-bold text-stone-600 shadow-sm transition hover:border-stone-400 hover:text-stone-900"
-        onClick={() => void onOpenDetailed()}
-        type="button"
-      >
-        <Settings2 className="size-4" />进入高级分步设计
-      </button> : null}
-
-      <div className="w-full max-w-[820px]">
-        <div className={cn("flex flex-col items-center justify-center", simplified ? "mb-8" : "mb-10")}>
-          <CoTeachLogo height={simplified ? 104 : 82} variant="horizontal" />
-          {simplified ? (
-            <p className="mt-3 text-[11px] font-semibold uppercase tracking-[0.32em] text-stone-400">
-              AI inside practice.
-            </p>
-          ) : null}
-        </div>
-
-        <ResourcePackageForm courseId={course.id} disabled={submitting || running || classroomRunning} onConfirmed={setConfirmedPackage} onPackagePresent={setHasResourcePackage} />
-        <div className="mb-4">
-          <CourseTextbookSelector
-            disabled={submitting || running || classroomRunning}
-            onChange={setTextbookSelections}
-            value={textbookSelections}
-          />
-        </div>
-        {legacyResumeAvailable ? <p className="mb-4 text-sm leading-6 text-stone-600">此旧任务可使用原有要求继续生成；修改教学要求或创建新课堂时，请上传资源包。</p> : null}
-        <div className="overflow-visible rounded-[14px] border border-stone-300 bg-white">
-          <textarea
-            aria-label="补充课程生成要求（可选）"
-            className="quick-course-brief min-h-[120px] w-full resize-none rounded-t-[14px] border-0 bg-transparent px-6 pb-3 pt-5 text-[15px] leading-7 text-stone-900 focus-visible:outline-2 focus-visible:outline-stone-500 placeholder:text-stone-400"
-            maxLength={4000}
-            onChange={(event) => setBrief(event.target.value)}
-            placeholder="补充要求（可选）：希望重点讲清的概念、学生常见困难、案例偏好……"
-            value={brief}
-          />
-
-          {!simplified ? <div className="px-5 pb-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <label
-                className={cn(
-                  "inline-flex h-9 cursor-pointer items-center gap-2 rounded-full border border-dashed px-3 text-xs font-semibold transition",
-                  uploadingReference || referenceMaterials.length >= MAX_GENERATION_REFERENCE_FILES
-                    ? "cursor-not-allowed border-stone-200 text-stone-300"
-                    : "border-stone-300 text-stone-600 hover:border-blue-400 hover:bg-blue-50 hover:text-blue-700",
-                )}
-                title="可选；资料只用于辅助课程构思，不会发布给学生"
-              >
-                {uploadingReference
-                  ? <LoaderCircle className="size-3.5 animate-spin" />
-                  : <Paperclip className="size-3.5" />}
-                {uploadingReference ? "正在上传并检查…" : "上传知识资料（可选）"}
-                <input
-                  accept={GENERATION_REFERENCE_ACCEPT}
-                  aria-label="上传知识资料"
-                  className="sr-only"
-                  disabled={uploadingReference || submitting || referenceMaterials.length >= MAX_GENERATION_REFERENCE_FILES}
-                  multiple
-                  onChange={(event) => {
-                    const files = Array.from(event.target.files ?? []);
-                    event.target.value = "";
-                    if (files.length) void uploadKnowledgeReferences(files);
-                  }}
-                  type="file"
-                />
-              </label>
-              <span className="text-[11px] leading-5 text-stone-400">
-                PDF、Word、PPT、TXT、Markdown，最多 {MAX_GENERATION_REFERENCE_FILES} 份；仅作为生成依据
-              </span>
+  const packageGenerationSettings = (
+        <details className="rounded-xl border border-slate-200 bg-white px-5 py-3 sm:px-6">
+          <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-900">生成设置<span className="ml-2 font-normal text-slate-500">{generationScope === "test-lesson" ? "测试一节" : "完整课程"} · {assessmentMode === "constructed-response" ? "综合简答" : "普通检测"} · {generationMode === "deep-interaction" ? "深度交互" : "普通交互"}</span></summary>
+          <fieldset className="space-y-5 border-t border-slate-100 py-4" disabled={submitting}>
+            <div role="group" aria-label="生成内容选项" className="flex flex-wrap gap-3">
+              <OptionToggle active={options.enableImageGeneration} description="为适合的课堂页面生成配图" icon={ImageIcon} label="图片" onClick={() => setOptions((current) => ({ ...current, enableImageGeneration: !current.enableImageGeneration }))} />
+              <OptionToggle active={options.enableTTS} description="为授课内容生成中文语音" icon={Volume2} label="语音" onClick={() => setOptions((current) => ({ ...current, enableTTS: !current.enableTTS }))} />
+              <OptionToggle active={options.enableVideoGeneration} description="在适合的页面尝试生成视频资源" icon={Video} label="视频" onClick={() => setOptions((current) => ({ ...current, enableVideoGeneration: !current.enableVideoGeneration }))} />
             </div>
-            {referenceMaterials.length > 0 ? (
-              <ul aria-label="已上传知识资料" className="mt-2 flex flex-wrap gap-2">
-                {referenceMaterials.map((material) => (
-                  <li className="inline-flex max-w-full items-center gap-2 rounded-full bg-stone-100 py-1.5 pl-2.5 pr-1.5 text-xs text-stone-700" key={material.id}>
-                    <FileText className="size-3.5 shrink-0 text-blue-600" />
-                    <span className="max-w-[260px] truncate font-medium">{material.fileName}</span>
-                    {material.size ? <span className="text-[10px] text-stone-400">{material.size}</span> : null}
-                    <button
-                      aria-label={`移除知识资料：${material.fileName}`}
-                      className="grid size-6 shrink-0 place-items-center rounded-full text-stone-400 transition hover:bg-white hover:text-red-600"
-                      disabled={uploadingReference || submitting}
-                      onClick={() => void removeKnowledgeReference(material)}
-                      type="button"
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </div> : null}
-
-          <div className={cn(
-            "flex flex-col items-stretch justify-between gap-3 sm:flex-row sm:items-center",
-            simplified
-              ? "rounded-b-[21px] border-t border-stone-100 bg-stone-50/80 px-3 py-3"
-              : "px-3 pb-3 pt-1",
-          )}>
-            {simplified ? (
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
-                <CompactKnowledgeUpload
-                  disabled={submitting || referenceMaterials.length >= MAX_GENERATION_REFERENCE_FILES}
-                  onFiles={(files) => void uploadKnowledgeReferences(files)}
-                  uploading={uploadingReference}
-                />
-                <span aria-hidden="true" className="mx-1 h-4 w-px bg-stone-200" />
-                <div aria-label="生成内容选项" className="flex items-center gap-0.5" role="group">
-                  <OptionToggle compact active={options.enableImageGeneration} description="为适合的课堂页面生成配图" icon={ImageIcon} label="图片" onClick={() => setOptions((current) => ({ ...current, enableImageGeneration: !current.enableImageGeneration }))} />
-                  <OptionToggle compact active={options.enableTTS} description="为授课内容生成中文语音" icon={Volume2} label="语音" onClick={() => setOptions((current) => ({ ...current, enableTTS: !current.enableTTS }))} />
-                  <OptionToggle compact active={options.enableVideoGeneration} description="在适合的页面尝试生成视频资源" icon={Video} label="视频" onClick={() => setOptions((current) => ({ ...current, enableVideoGeneration: !current.enableVideoGeneration }))} />
-                </div>
-                {referenceMaterials.length > 0 ? (
-                  <ul aria-label="已上传知识资料" className="flex min-w-0 flex-wrap items-center gap-1.5">
-                    {referenceMaterials.map((material) => (
-                      <li className="inline-flex max-w-[220px] items-center gap-1.5 rounded-full bg-stone-100 py-1 pl-2.5 pr-1 text-[11px] text-stone-700" key={material.id}>
-                        <FileText className="size-3 shrink-0 text-blue-600" />
-                        <span className="truncate font-medium">{material.fileName}</span>
-                        <button
-                          aria-label={`移除知识资料：${material.fileName}`}
-                          className="grid size-6 shrink-0 place-items-center rounded-full text-stone-400 transition hover:bg-white hover:text-red-600 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-blue-600"
-                          disabled={uploadingReference || submitting}
-                          onClick={() => void removeKnowledgeReference(material)}
-                          type="button"
-                        >
-                          <X className="size-3.5" />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-            ) : <div className="space-y-2">
-              <div className="flex flex-wrap gap-2">
-                <div aria-label="课程生成范围" className="inline-flex rounded-full border border-stone-200 bg-stone-50 p-1" role="group">
-                  <GenerationModeButton
-                    active={generationScope === "full-course"}
-                    description="生成正式大纲中的全部知识小节，可完成终审并发布"
-                    icon={Blocks}
-                    label="完整课程"
-                    onClick={() => setGenerationScope("full-course")}
-                  />
-                  <GenerationModeButton
-                    active={generationScope === "test-lesson"}
-                    description="完整走正式链路；大纲生成后由教师选一节测试，不能直接发布"
-                    icon={FlaskConical}
-                    label="测试一节"
-                    onClick={() => setGenerationScope("test-lesson")}
-                  />
-                </div>
-                <div aria-label="课程生成模式" className="inline-flex rounded-full border border-stone-200 bg-stone-50 p-1" role="group">
-                  <GenerationModeButton
-                    active={generationMode === "standard"}
-                    description="按教学必要性动态规划讲解、互动与检测，不设置互动页配额"
-                    icon={Blocks}
-                    label="普通模式"
-                    onClick={() => setGenerationMode("standard")}
-                  />
-                  <GenerationModeButton
-                    active={generationMode === "deep-interaction"}
-                    description="优先安排有真实操作价值的模拟、编程、探索与实践"
-                    icon={Sparkles}
-                    label="深度交互"
-                    onClick={() => setGenerationMode("deep-interaction")}
-                  />
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                <OptionToggle
-                  active={assessmentMode === "constructed-response"}
-                  description="开启后每小节仅设置 1 道综合简答题；关闭时动态设置 2–4 道单选、多选、判断、填空或拖拽配对题，不出简答题"
-                  icon={PenLine}
-                  label="深度作答"
-                  onClick={() => setAssessmentMode((current) => current === "constructed-response" ? "adaptive" : "constructed-response")}
-                />
-                <OptionToggle active={options.enableImageGeneration} description="为适合的课堂页面生成配图" icon={ImageIcon} label="图片" onClick={() => setOptions((current) => ({ ...current, enableImageGeneration: !current.enableImageGeneration }))} />
-                <OptionToggle active={options.enableTTS} description="为授课内容生成中文语音" icon={Volume2} label="语音" onClick={() => setOptions((current) => ({ ...current, enableTTS: !current.enableTTS }))} />
-                <OptionToggle active={options.enableVideoGeneration} description="在适合的页面尝试生成视频资源" icon={Video} label="视频" onClick={() => setOptions((current) => ({ ...current, enableVideoGeneration: !current.enableVideoGeneration }))} />
-              </div>
-            </div>}
-
-            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
-              {simplified ? (
-                <>
-                  <button
-                    aria-label={generationScope === "test-lesson" ? "关闭测试模式，生成完整课程" : "开启单节测试模式"}
-                    aria-pressed={generationScope === "test-lesson"}
-                    className={cn(
-                      QUICK_TOOLBAR_CONTROL_CLASS,
-                      generationScope === "test-lesson"
-                        ? "bg-white text-amber-700 shadow-sm ring-1 ring-stone-200"
-                        : "text-stone-500 hover:bg-white hover:text-amber-700",
-                    )}
-                    onClick={() => setGenerationScope((current) => current === "test-lesson" ? "full-course" : "test-lesson")}
-                    title="沿用正式课程的全部输入、设计和页面生成逻辑；大纲生成后由教师选择一个完整知识小节，测试样本不能直接发布"
-                    type="button"
-                  >
-                    <FlaskConical className="size-3.5" />
-                    测试一节
-                  </button>
-                  <button
-                    aria-label={assessmentMode === "constructed-response" ? "关闭深度作答，使用普通检测" : "开启深度作答模式"}
-                    aria-pressed={assessmentMode === "constructed-response"}
-                    className={cn(
-                      QUICK_TOOLBAR_CONTROL_CLASS,
-                      assessmentMode === "constructed-response"
-                        ? "bg-white text-blue-700 shadow-sm ring-1 ring-stone-200"
-                        : "text-stone-500 hover:bg-white hover:text-blue-700",
-                    )}
-                    onClick={() => setAssessmentMode((current) => current === "constructed-response" ? "adaptive" : "constructed-response")}
-                    title="开启后每小节仅设置 1 道综合简答题；默认每小节动态设置 2–4 道单选、多选、判断、填空或拖拽配对题，不出简答题"
-                    type="button"
-                  >
-                    <PenLine className="size-3.5" />
-                    深度作答
-                  </button>
-                  <button
-                    aria-label={generationMode === "deep-interaction" ? "关闭深度交互，使用普通模式" : "开启深度交互模式"}
-                    aria-pressed={generationMode === "deep-interaction"}
-                    className={cn(
-                      QUICK_TOOLBAR_CONTROL_CLASS,
-                      generationMode === "deep-interaction"
-                        ? "bg-white text-violet-700 shadow-sm ring-1 ring-stone-200"
-                        : "text-stone-500 hover:bg-white hover:text-violet-700",
-                    )}
-                    onClick={() => setGenerationMode((current) => current === "deep-interaction" ? "standard" : "deep-interaction")}
-                    title="开启后优先生成有真实操作价值的模拟、编程与探索页面"
-                    type="button"
-                  >
-                    <Sparkles className="size-3.5" />
-                    深度交互
-                  </button>
-                </>
-              ) : null}
-              {job?.status === "failed" && job.stepIndex === 2 ? (
-                <button
-                  className="inline-flex h-11 shrink-0 items-center gap-2 rounded-[9px] border border-blue-200 bg-blue-50 px-3 text-xs font-semibold text-blue-700 transition hover:bg-blue-100 disabled:cursor-wait disabled:opacity-45"
-                  disabled={submitting || uploadingReference}
-                  onClick={() => void resumeSavedFirstDraft()}
-                  type="button"
-                >
-                  <ArrowRight className="size-4" />继续已保存首稿
-                </button>
-              ) : null}
-              <button
-                aria-label={job?.status === "failed" ? "重生成失败阶段" : "开始生成课程"}
-                className="grid size-11 shrink-0 place-items-center rounded-[9px] bg-stone-950 text-white shadow-sm transition hover:bg-blue-700 disabled:cursor-wait disabled:opacity-45"
-                disabled={submitting || uploadingReference || (!confirmedPackage?.confirmedAt && !legacyResumeAvailable)}
-                onClick={() => void start()}
-                type="button"
-                title={job?.status === "failed" ? "重生成失败阶段" : "开始生成课程"}
-              >
-                {submitting ? <CourseGenerationGlyph className="size-5" /> : <Send className="size-4.5" />}
-              </button>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <GenerationModeButton active={generationScope === "test-lesson"} ariaLabel={generationScope === "test-lesson" ? "关闭测试模式，生成完整课程" : "开启单节测试模式"} icon={FlaskConical} label="测试一节" description="先生成完整设计，再选择一节试用；测试结果不能直接发布。" onClick={() => setGenerationScope((current) => current === "test-lesson" ? "full-course" : "test-lesson")} />
+              <GenerationModeButton active={assessmentMode === "constructed-response"} ariaLabel={assessmentMode === "constructed-response" ? "关闭深度作答，使用普通检测" : "开启深度作答模式"} icon={PenLine} label="深度作答" description="每小节用一道综合简答题检测理解；默认使用多种客观题。" onClick={() => setAssessmentMode((current) => current === "constructed-response" ? "adaptive" : "constructed-response")} />
+              <GenerationModeButton active={generationMode === "deep-interaction"} ariaLabel={generationMode === "deep-interaction" ? "关闭深度交互，使用普通模式" : "开启深度交互模式"} icon={Sparkles} label="深度交互" description="在适合的知识点安排模拟、编程与探索。" onClick={() => setGenerationMode((current) => current === "deep-interaction" ? "standard" : "deep-interaction")} />
             </div>
-          </div>
-        </div>
+          </fieldset>
+        </details>
+  );
 
-        {outlineDetailsAvailable ? (
-          <div className="mt-4 flex justify-center">
-            <button className="inline-flex min-h-11 items-center gap-2 rounded-[9px] border border-stone-300 bg-white px-4 text-sm font-semibold text-stone-700 transition hover:border-blue-300 hover:text-[var(--pbl-teacher)] focus-visible:outline-2 focus-visible:outline-[var(--pbl-teacher)]" onClick={() => void viewOutlineDetails()} type="button">
-              <FileText className="size-4" />查看大纲与蓝图
-            </button>
-          </div>
-        ) : null}
-        {error ? <p className="mx-auto mt-4 max-w-[760px] rounded-[10px] bg-red-50 px-4 py-3 text-center text-xs font-semibold leading-5 text-red-700">{error}</p> : null}
+  const generationSettings = preparationMode === "resource-package" ? packageGenerationSettings : (
+    <section aria-label="生成设置" className={styles.generationSettings}>
+      <header><h2>课程生成设置</h2><p>选择生成范围与课堂形式，确认后按以下设置生成。</p><span>{generationScope === "test-lesson" ? "测试一节" : "完整课程"} · {assessmentMode === "constructed-response" ? "综合简答" : "普通检测"} · {generationMode === "deep-interaction" ? "深度交互" : "普通交互"}</span></header>
+      <div className={styles.settingGroups}>
+        <GenerationChoiceGroup label="生成范围" value={generationScope} onChange={setGenerationScope} disabled={submitting} choices={[
+          { value: "full-course", label: "完整课程", description: "生成全部知识讲授内容，完成检查后可发布。" },
+          { value: "test-lesson", label: "单节测试", description: "先生成完整设计，再选择一节试用；测试结果不能直接发布。" },
+        ]} />
+        <GenerationChoiceGroup label="课堂检测" value={assessmentMode} onChange={setAssessmentMode} disabled={submitting} choices={[
+          { value: "adaptive", label: "普通检测", description: "每小节用多种客观题检查学生理解。" },
+          { value: "constructed-response", label: "综合简答", description: "每小节用一道综合简答题，引导学生解释思路。" },
+        ]} />
+        <GenerationChoiceGroup label="交互方式" value={generationMode} onChange={setGenerationMode} disabled={submitting} choices={[
+          { value: "standard", label: "普通交互", description: "通过讲解与练习推进知识学习。" },
+          { value: "deep-interaction", label: "深度交互", description: "在适合的知识点安排模拟、编程与探索。" },
+        ]} />
       </div>
+      <fieldset className={styles.mediaSettings} disabled={submitting}>
+        <legend>生成资源</legend><p>按课堂需要开启或关闭，蓝色表示已开启。</p>
+        <div role="group" aria-label="生成内容选项">
+          <OptionToggle active={options.enableImageGeneration} description="为适合的课堂页面生成配图" icon={ImageIcon} label="图片" showState onClick={() => setOptions((current) => ({ ...current, enableImageGeneration: !current.enableImageGeneration }))} />
+          <OptionToggle active={options.enableTTS} description="为授课内容生成中文语音" icon={Volume2} label="语音" showState onClick={() => setOptions((current) => ({ ...current, enableTTS: !current.enableTTS }))} />
+          <OptionToggle active={options.enableVideoGeneration} description="在适合的页面尝试生成视频资源" icon={Video} label="视频" showState onClick={() => setOptions((current) => ({ ...current, enableVideoGeneration: !current.enableVideoGeneration }))} />
+        </div>
+      </fieldset>
+    </section>
+  );
+
+  const modeChosen = hasChosenMode || Boolean(course.content?.preparationSource || course.content?.resourcePackage || packageSnapshot || job || outlineDetailsAvailable);
+
+  return (
+    <section className="mx-auto w-full max-w-[1120px] px-4 py-6 sm:px-6 sm:py-8">
+      <header className={styles.header} data-expanded={!modeChosen}>
+        <div className={styles.introduction}>
+          <h1>{modeChosen ? preparationMode === "collaborative-preparation" ? "AI 协同备课" : "准备课程资料" : "选择备课方式"}</h1>
+          {!modeChosen && <p>从已有资料开始，或与 AI 一起推敲教学想法。</p>}
+        </div>
+        {!jobLoaded && !error && !modeChosen ? <p role="status" className="text-sm text-slate-500">正在读取备课方式…</p> : <div role="group" aria-label="备课模式" className={styles.modes} data-expanded={!modeChosen}>
+          {modeChosen ? <>
+            <button type="button" aria-label="导入交接包" aria-pressed={preparationMode === "resource-package"} disabled={submitting || uploadingReference || (!jobLoaded && !error)} className={styles.modeButton} onClick={() => changePreparationMode("resource-package")}><FileText className={styles.modeIcon} aria-hidden="true" /><strong>导入交接包</strong></button>
+            <button type="button" aria-label="AI 协同备课" aria-pressed={preparationMode === "collaborative-preparation"} disabled={submitting || uploadingReference || (!jobLoaded && !error)} className={styles.modeButton} onClick={() => changePreparationMode("collaborative-preparation")}><Sparkles className={styles.modeIcon} aria-hidden="true" /><strong>AI 协同备课</strong></button>
+          </> : <>
+            <section aria-label="导入交接包" className={styles.entryCard}>
+              <div className={styles.entryHeading}><span><FileText aria-hidden="true" /></span><div><h2>导入交接包</h2><p>已有课程资料，从这里开始</p></div></div>
+              <p className={styles.entryDescription}>把整理好的教案与知识资料交给系统，核对解析结果后即可生成课程。</p>
+              <div className={styles.packageContents}><h3>一个 ZIP，带上课程资料</h3><ul><li><Check aria-hidden="true" />知识点文档</li><li><Check aria-hidden="true" />完整教案</li><li><Check aria-hidden="true" />项目启动课件</li></ul><p>支持 ZIP 格式，最大 50 MiB。</p></div>
+              <div className={styles.entryAction}><button type="button" className={styles.entryPrimary} disabled={!packageUploadReady || submitting} onClick={() => uploadInput.current?.click()}><Paperclip aria-hidden="true" />选择交接包<ArrowRight aria-hidden="true" /></button><div className={styles.entryFoot}><p>选择文件后自动上传并解析。</p><button type="button" onClick={() => changePreparationMode("resource-package")}>查看导入说明</button></div></div>
+            </section>
+            <section aria-label="AI 协同备课" className={styles.entryCard}>
+              <div className={styles.entryHeading}><span><Sparkles aria-hidden="true" /></span><div><h2>AI 协同备课</h2><p>从一个教学想法开始</p></div></div>
+              <p className={styles.entryDescription}>先说说想教什么，AI 会与你逐步讨论目标、活动和评价，共同形成课程方案。</p>
+              <form className={styles.ideaForm} onSubmit={(event) => { event.preventDefault(); if (!initialIdea.trim() || submitting) return; setInitialMessage(initialIdea.trim()); changePreparationMode("collaborative-preparation"); }}>
+                <label htmlFor={ideaInputId}>这次想和学生一起学什么？</label>
+                <textarea id={ideaInputId} aria-label="课程想法" maxLength={12000} value={initialIdea} onChange={(event) => updateInitialIdea(event.target.value)} placeholder="例如：给初一学生上一节 45 分钟的课，让他们用校园用水数据理解平均数，最后提出节水建议。" />
+                <div className={styles.entryAction}><button type="submit" className={styles.entryPrimary} disabled={!initialIdea.trim() || submitting}><Sparkles aria-hidden="true" />开始协同备课<ArrowRight aria-hidden="true" /></button><p>不必写完整教案，之后可以继续补充资料。</p></div>
+              </form>
+            </section>
+          </>}
+        </div>}
+        {!simplified ? <button className="min-h-11 rounded-lg border border-slate-300 bg-white px-4 text-sm" onClick={() => void onOpenDetailed()} type="button"><Settings2 className="mr-2 inline size-4" />课程设计</button> : null}
+      </header>
+      {/* Keep package recovery mounted while the teacher chooses a starting point. */}
+      <div hidden={!modeChosen}>
+      {preparationMode === "collaborative-preparation" && savedRequest?.preparationSessionId && job?.status === "failed" && job.stepIndex === 2 ? <section aria-label="恢复已保存的课程生成" className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] p-5">
+        <div><h2 className="font-semibold text-slate-900">课程首稿已保存</h2><p className="mt-1 text-sm leading-6 text-slate-600">沿用本次已确认方案，继续处理已保存的首稿。需要调整教学方案时，也可以在下方继续讨论并重新确认。</p></div>
+        <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--pbl-teacher-border)] bg-white px-4 text-sm font-semibold text-[var(--pbl-teacher)]" disabled={submitting || uploadingReference} onClick={() => void resumeSavedFirstDraft()} type="button">继续已保存首稿</button>
+      </section> : null}
+      {preparationMode === "collaborative-preparation" ? <CollaborativePreparation key={`${teacherId ?? "teacher"}:${course.id}`} courseId={course.id} teacherId={teacherId} disabled={submitting || uploadingReference} referenceMaterials={collaborativeReferences} textbookSelections={collaborativeTextbooks} onRestoreSources={restoreCollaborativeSources} onConfirmed={start} initialMessage={initialMessage} onInitialMessageConsumed={consumeInitialMessage} generationSettings={generationSettings} sourceControls={<section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 sm:p-6"><h2 className="text-base font-semibold text-slate-900">教材与参考资料（可选）</h2><p className="text-sm leading-7 text-slate-600">可以先讨论，再按需要补充。新增资料后，AI 会据此更新方案。</p><CompactKnowledgeUpload disabled={submitting || collaborativeReferences.length >= MAX_GENERATION_REFERENCE_FILES} uploading={uploadingReference} onFiles={(files) => void uploadKnowledgeReferences(files)} />{collaborativeReferences.length ? <ul aria-label="已上传知识资料" className="flex flex-wrap gap-2">{collaborativeReferences.map((item) => <li key={item.id} className="flex min-w-0 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 pl-3 text-sm"><span className="max-w-60 truncate">{item.fileName}</span><button className="grid size-11 shrink-0 place-items-center" aria-label={`移除知识资料 ${item.fileName}`} disabled={submitting || uploadingReference} type="button" onClick={() => void removeKnowledgeReference(item)}><X className="size-4" /></button></li>)}</ul> : null}<details><summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-900">选用教材（可选）</summary><CourseTextbookSelector disabled={submitting} value={collaborativeTextbooks} onChange={(value) => { collaborativeSourcesRestored.current = true; setCollaborativeTextbooks(value); }} returnTo={`/teacher/prepare/${encodeURIComponent(course.id)}/verify`} /></details></section>} /> : <>
+      <ol aria-label="备课步骤" className="mb-6 grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-white p-2">
+        {["上传资源包", "核对解析结果", "补充要求与生成"].map((label, index) => <li key={label}>
+          <button aria-current={inputStep === index ? "step" : undefined} className={cn("flex min-h-14 w-full items-center gap-2 rounded-lg px-2 py-3 text-left text-xs font-medium transition sm:px-4 sm:text-sm disabled:cursor-not-allowed disabled:opacity-45", inputStep === index ? "bg-[var(--pbl-teacher-soft)] text-[var(--pbl-teacher)]" : "text-slate-500 hover:bg-slate-50")}
+            disabled={submitting || (index === 1 && !packageSnapshot?.package) || (index === 2 && !confirmedPackage?.confirmedAt && !legacyResumeAvailable)} onClick={() => setInputStep(index)} type="button">
+            <span className={cn("grid size-7 shrink-0 place-items-center rounded-full border text-xs", inputStep === index ? "border-[var(--pbl-teacher)] bg-[var(--pbl-teacher)] text-white" : "border-slate-300")}>{index < inputStep ? <Check className="size-4" /> : index + 1}</span><span>{label}</span>
+          </button>
+        </li>)}
+      </ol>
+      <div hidden={inputStep === 2}>
+        <ResourcePackageForm uploadInputRef={uploadInput} onUploadAvailabilityChange={setPackageUploadReady} onUploadSelected={() => changePreparationMode("resource-package")} courseId={course.id} teacherId={teacherId} disabled={submitting || running || classroomRunning} displayStep={inputStep === 0 ? "upload" : "review"} onConfirmed={handleConfirmedPackage} onPackagePresent={setHasResourcePackage} onSnapshot={handlePackageSnapshot} />
+        <div className="flex flex-wrap justify-between gap-3">
+          {inputStep === 1 ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm text-slate-700" onClick={() => setInputStep(0)} type="button"><ArrowLeft className="size-4" />上一步：资源包</button> : <span />}
+          {inputStep === 0 && packageSnapshot?.package && ["ready", "blocked"].includes(packageSnapshot.status) ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white" onClick={() => setInputStep(1)} type="button">核对解析结果<ArrowRight className="size-4" /></button> : null}
+          {inputStep === 1 && confirmedPackage?.confirmedAt ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white" onClick={() => setInputStep(2)} type="button">继续：补充要求与生成<ArrowRight className="size-4" /></button> : null}
+        </div>
+      </div>
+      {inputStep === 2 ? <div className="space-y-5">
+        {confirmedPackage ? <section aria-label="已采用的课程资料" className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] px-5 py-4">
+          <div><p className="text-xs font-medium text-[var(--pbl-teacher)]">已确认的课程资料</p><h2 className="mt-1 font-semibold text-slate-900">{confirmedPackage.draft.courseName}</h2><p className="mt-1 text-sm text-slate-600">{confirmedPackage.draft.grade} · {confirmedPackage.draft.totalMinutes} 分钟 · {confirmedPackage.source.fileName}</p></div>
+          <button className="min-h-11 rounded-lg border border-[var(--pbl-teacher-border)] bg-white px-4 text-sm font-medium text-[var(--pbl-teacher)]" onClick={() => setInputStep(1)} type="button">查看或修改资料</button>
+        </section> : <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">旧任务可沿用原有要求继续。修改要求或创建新课堂时，需先上传并确认资源包。<button className="ml-2 min-h-11 font-semibold underline" onClick={() => setInputStep(0)} type="button">上传资源包</button></p>}
+        <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
+          <label className="block"><span className="text-base font-semibold text-slate-900">补充教学要求 <span className="text-sm font-normal text-slate-500">（可选）</span></span><span className="mt-2 block text-sm leading-6 text-slate-600">已有资料足够时可以直接生成，也可以补充教学重点、学生困难或案例偏好。</span>
+            <textarea aria-label="补充课程生成要求（可选）" className="mt-4 min-h-32 w-full resize-y rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm leading-7 text-slate-900 focus-visible:outline-2 focus-visible:outline-[var(--pbl-teacher)]" disabled={submitting} maxLength={4000} onChange={(event) => setBrief(event.target.value)} placeholder="例如：重点解释概念之间的区别，采用贴近学生生活的案例。" value={brief} />
+          </label>
+          <div className="mt-4"><CompactKnowledgeUpload disabled={submitting || referenceMaterials.length >= MAX_GENERATION_REFERENCE_FILES} onFiles={(files) => void uploadKnowledgeReferences(files)} uploading={uploadingReference} /></div>
+          {referenceMaterials.length ? <ul aria-label="已上传知识资料" className="mt-3 flex flex-wrap gap-2">{referenceMaterials.map((material) => <li className="flex min-w-0 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 pl-3 text-sm text-slate-700" key={material.id}><span className="max-w-72 truncate">{material.fileName}</span><button aria-label={`移除知识资料 ${material.fileName}`} className="grid size-11 shrink-0 place-items-center rounded-lg hover:bg-slate-200" disabled={submitting || uploadingReference} onClick={() => void removeKnowledgeReference(material)} type="button"><X className="size-4" /></button></li>)}</ul> : null}
+        </section>
+        <details className="rounded-xl border border-slate-200 bg-white px-5 py-3 sm:px-6"><summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-900">选用教材（可选）<span className="ml-2 font-normal text-slate-500">{textbookSelections.length ? `已选 ${textbookSelections.length} 本` : "使用教材原文作为课程依据"}</span></summary><div className="pb-2 pt-3"><CourseTextbookSelector disabled={submitting} onChange={setTextbookSelections} value={textbookSelections} returnTo={`/teacher/prepare/${encodeURIComponent(course.id)}/verify`} /></div></details>
+        {generationSettings}
+        <div className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white/95 p-4 shadow-lg backdrop-blur">
+          <div><button className="inline-flex min-h-11 items-center gap-2 text-sm text-slate-600" onClick={() => setInputStep(confirmedPackage ? 1 : 0)} type="button"><ArrowLeft className="size-4" />返回核对资料</button>{teacherId ? <p className="text-xs text-slate-500">未提交的要求保留在当前浏览器会话。</p> : null}</div>
+          <div className="flex flex-wrap gap-2">
+            {job?.status === "failed" && job.stepIndex === 2 ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] px-4 text-sm font-semibold text-[var(--pbl-teacher)]" disabled={submitting || uploadingReference} onClick={() => void resumeSavedFirstDraft()} type="button">继续已保存首稿</button> : null}
+            <button aria-label={job?.status === "failed" ? "重生成失败阶段" : "开始生成课程"} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-45" disabled={submitting || uploadingReference || (!confirmedPackage?.confirmedAt && !legacyResumeAvailable)} onClick={() => void start()} type="button">{submitting ? <CourseGenerationGlyph className="size-5" /> : <Send className="size-4" />}{submitting ? "正在提交…" : job?.status === "failed" ? "重生成失败阶段" : "开始生成课程"}</button>
+          </div>
+        </div>
+      </div> : null}
+      </>}
+      </div>
+      {outlineDetailsAvailable ? <div className="mt-5"><button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-700" onClick={() => void viewOutlineDetails()} type="button"><FileText className="size-4" />查看大纲与蓝图</button></div> : null}
+      {error ? <p role="alert" className="mt-4 rounded-lg bg-red-50 px-4 py-3 text-sm leading-6 text-red-700">{error}</p> : null}
       {outlineDetailsDialog}
     </section>
   );
@@ -1210,7 +1216,7 @@ function GenerationCheckpointPreview({
         </div>
         <div className="flex items-center gap-2">
           <button
-            className="inline-flex h-10 items-center gap-2 rounded-[8px] bg-stone-950 px-4 text-xs font-bold text-white transition hover:bg-blue-700"
+            className="inline-flex min-h-11 items-center gap-2 rounded-[8px] bg-stone-950 px-4 text-xs font-bold text-white transition hover:bg-[var(--pbl-teacher)]"
             onClick={onClose}
             type="button"
           >
@@ -1247,54 +1253,29 @@ function CompactKnowledgeUpload({
   onFiles: (files: File[]) => void;
   uploading: boolean;
 }) {
-  return (
-    <div className="relative shrink-0">
-      <label
-        className={cn(
-          QUICK_TOOLBAR_CONTROL_CLASS,
-          "cursor-pointer",
-          disabled || uploading
-            ? "cursor-not-allowed text-stone-300"
-            : "text-stone-500 hover:bg-white hover:text-stone-900",
-        )}
-      >
-        {uploading ? <LoaderCircle className="size-3.5 animate-spin" /> : <Paperclip className="size-3.5" />}
-        {uploading ? "正在上传…" : "上传资料"}
-        <input
-          accept={GENERATION_REFERENCE_ACCEPT}
-          aria-describedby="generation-reference-types"
-          aria-label="上传知识资料"
-          className="sr-only"
-          disabled={disabled || uploading}
-          multiple
-          onChange={(event) => {
-            const files = Array.from(event.target.files ?? []);
-            event.target.value = "";
-            if (files.length) onFiles(files);
-          }}
-          type="file"
-        />
-      </label>
-      <span className="group/reference-info absolute -right-1.5 -top-1.5 z-10">
-        <button
-          aria-label="查看支持的文件类型"
-          className="grid size-4.5 place-items-center rounded-full bg-stone-300 text-white shadow-sm ring-2 ring-white transition hover:bg-stone-400 focus-visible:bg-stone-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-500"
-          type="button"
-        >
-          <span aria-hidden="true" className="text-[11px] font-black leading-none">
-            !
-          </span>
-        </button>
-        <span
-          className="pointer-events-none invisible absolute bottom-[calc(100%+8px)] left-1/2 z-30 w-64 -translate-x-1/2 translate-y-1 rounded-[10px] bg-stone-950 px-3 py-2.5 text-left text-[11px] font-medium leading-5 text-white opacity-0 shadow-xl transition group-hover/reference-info:visible group-hover/reference-info:translate-y-0 group-hover/reference-info:opacity-100 group-focus-within/reference-info:visible group-focus-within/reference-info:translate-y-0 group-focus-within/reference-info:opacity-100"
-          id="generation-reference-types"
-          role="tooltip"
-        >
-          支持 PDF、Word（DOCX）、PPT（PPTX）、TXT 和 Markdown，最多上传 {MAX_GENERATION_REFERENCE_FILES} 份。资料仅作为课程生成依据，不会直接发布给学生。
-        </span>
-      </span>
-    </div>
-  );
+  return <div className="space-y-2">
+    <label className={cn("inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 px-4 text-sm font-medium text-slate-700", disabled || uploading ? "cursor-not-allowed opacity-50" : "cursor-pointer hover:bg-slate-50")}>
+      {uploading ? <LoaderCircle className="size-4 animate-spin" /> : <Paperclip className="size-4" />}{uploading ? "正在上传…" : "添加参考资料（可选）"}
+      <input accept={GENERATION_REFERENCE_ACCEPT} aria-describedby="generation-reference-types" aria-label="上传知识资料" className="sr-only" disabled={disabled || uploading} multiple onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; if (files.length) onFiles(files); }} type="file" />
+    </label>
+    <p className="text-xs leading-5 text-slate-500" id="generation-reference-types">支持 PDF、Word（DOCX）、PPT（PPTX）、TXT 和 Markdown，最多上传 {MAX_GENERATION_REFERENCE_FILES} 份。资料仅作为课程生成依据，不会直接发布给学生。</p>
+  </div>;
+}
+
+function GenerationChoiceGroup<T extends string>({ label, value, choices, onChange, disabled }: {
+  label: string;
+  value: T;
+  choices: Array<{ value: T; label: string; description: string }>;
+  onChange: (value: T) => void;
+  disabled: boolean;
+}) {
+  const name = useId();
+  return <fieldset role="radiogroup" aria-labelledby={`${name}-label`} className={styles.settingGroup} disabled={disabled}><legend id={`${name}-label`}>{label}</legend>{choices.map((choice) =>
+    <label key={choice.value} className={styles.settingChoice} data-selected={choice.value === value}>
+      <input type="radio" name={name} aria-label={choice.label} value={choice.value} checked={choice.value === value} onChange={() => onChange(choice.value)} />
+      <span><strong>{choice.label}</strong><small>{choice.description}</small></span>
+    </label>
+  )}</fieldset>;
 }
 
 function GenerationModeButton({
@@ -1302,68 +1283,63 @@ function GenerationModeButton({
   description,
   icon: Icon,
   label,
+  ariaLabel,
   onClick,
 }: {
   active: boolean;
+  ariaLabel: string;
   description: string;
-  icon: typeof Blocks;
+  icon: typeof Sparkles;
   label: string;
   onClick: () => void;
 }) {
   return (
     <button
       aria-pressed={active}
+      aria-label={ariaLabel}
       className={cn(
-        "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition",
+        "min-h-24 rounded-lg border border-slate-200 p-3 text-left text-sm transition",
         active
-          ? "bg-white text-stone-900 shadow-sm ring-1 ring-stone-200"
+          ? "border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] text-[var(--pbl-teacher)]"
           : "text-stone-500 hover:text-stone-800",
       )}
       onClick={onClick}
       title={description}
       type="button"
     >
-      <Icon className="size-3.5" />{label}
+      <span className="flex items-center gap-2 font-semibold"><Icon className="size-4" />{label}</span><span className="mt-2 block text-xs leading-5 text-slate-500">{description}</span>
     </button>
   );
 }
 
 function OptionToggle({
   active,
-  compact = false,
   description,
   icon: Icon,
   label,
   onClick,
+  showState = false,
 }: {
   active: boolean;
-  compact?: boolean;
   description: string;
   icon: typeof Mic2;
   label: string;
   onClick: () => void;
+  showState?: boolean;
 }) {
   return (
     <button
       aria-pressed={active}
       aria-label={`${label}：${description}`}
       className={cn(
-        compact
-          ? QUICK_TOOLBAR_CONTROL_CLASS
-          : "inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition",
-        compact
-          ? active
-            ? "bg-white text-blue-700 shadow-sm ring-1 ring-stone-200"
-            : "text-stone-500 hover:bg-white hover:text-stone-800"
-          : active
-            ? "border-blue-200 bg-blue-50 text-blue-700"
-            : "border-stone-200 bg-white text-stone-400 hover:bg-stone-50",
+        "inline-flex min-h-11 items-center gap-2 rounded-lg border px-4 text-sm font-medium transition",
+        active ? "border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] text-[var(--pbl-teacher)]" : "border-stone-200 bg-white text-stone-500 hover:bg-stone-50",
       )}
       onClick={onClick}
       title={description}
       type="button"
     >
-      <Icon className="size-3.5" />{label}
+      <Icon className="size-3.5" />{label}{showState && <span className="text-xs font-normal">{active ? "已开启" : "已关闭"}</span>}
     </button>
   );
 }

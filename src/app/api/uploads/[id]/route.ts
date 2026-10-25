@@ -1,3 +1,4 @@
+import { canReadPblPeerAsset } from "@/lib/evaluation/pbl-artifact-access";
 import { canReadActiveShowcaseAsset } from "@/lib/showcase/artifact-access";
 import { stat } from "node:fs/promises";
 import path from "node:path";
@@ -122,7 +123,7 @@ export const GET = withHttpMetrics("GET", "/api/uploads/:id", getUpload);
 
 async function readProjectedDownloadFile(claims: AuthClaims, id: string): Promise<DownloadFile | null> {
   const file = await prisma.fileAsset.findFirst({ where: { id, deletedAt: null }, include: { resource: true } });
-  return file && await canReadActiveShowcaseAsset(claims, file) ? file : null;
+  return file && (await canReadActiveShowcaseAsset(claims, file) || await canReadPblPeerAsset(claims, file)) ? file : null;
 }
 
 async function readLegacyDownloadFile(claims: AuthClaims, id: string): Promise<DownloadFile | null> {
@@ -131,7 +132,7 @@ async function readLegacyDownloadFile(claims: AuthClaims, id: string): Promise<D
   });
   if (!file) return null;
   const owns = file.uploadedById === claims.sub;
-  if (!owns && await canReadActiveShowcaseAsset(claims, file)) return file;
+  if (!owns && (await canReadActiveShowcaseAsset(claims, file) || await canReadPblPeerAsset(claims, file))) return file;
   const courseAccess = file.offeringId && await canAccessLegacyCourse(claims, file.offeringId, 'read');
   const templateAccess = !file.offeringId && !owns && claims.role === 'student' && claims.sub
     && await canReadTemplateAsset(claims.sub, file);

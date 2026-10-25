@@ -1166,7 +1166,7 @@ describe("reviewed knowledge structure generation", () => {
     expect(aiCall).toHaveBeenCalledWith(expect.stringContaining("知识"), expect.any(String));
     expect(aiCall.mock.calls[0]?.[1]).toContain("驱动问题、最终成果和资料中的“任务关联”不自动成为每个节点");
     expect(aiCall.mock.calls[0]?.[1]).toContain("不能因为某知识将来可用于成果制作");
-    expect(aiCall.mock.calls[0]?.[1]).toContain("资源包来源项不得标为 embedded 或 deferred");
+    expect(aiCall.mock.calls[0]?.[1]).toContain("已确认教学职责项不得标为 embedded 或 deferred");
     expect(aiCall.mock.calls[0]?.[0]).toContain("masteryBoundary 表示学生完成本课后");
     expect(aiCall.mock.calls[0]?.[0]).toContain("跨概念综合判断只能安排在相关概念均已建立之后");
     expect(aiCall.mock.calls[0]?.[1]).toContain("讲解、例子、比较、练习不得依赖尚未讲授的后续概念");

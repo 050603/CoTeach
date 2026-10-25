@@ -2,10 +2,13 @@
 /* eslint-disable react-hooks/set-state-in-effect */
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { resolveTeacherReturnHref } from "@/lib/navigation/teacher-return";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Archive, ArrowRight, BookOpen, CheckCircle2, FileUp, LayoutGrid, List, LoaderCircle, MoreHorizontal, RotateCcw, Search } from "lucide-react";
 import { PlatformEmpty, PlatformError, PlatformLoading } from "@/components/platform/platform-feedback";
 import { TeacherPlatformHeader, TeacherPlatformPage } from "@/components/platform/teacher-shell";
+import { TeacherLibraryHeading, teacherLibraryThemeClassName } from "@/components/teacher/library-heading";
 import {
   AlertDialog,
   AlertDialogContent,
@@ -48,6 +51,9 @@ function displayDate(value: string | undefined) {
 }
 
 export default function TeacherTextbooksPage() {
+  const searchParams = useSearchParams();
+  const returnTo = resolveTeacherReturnHref(searchParams.get("returnTo"));
+  const returnQuery = returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : "";
   const [items, setItems] = useState<TextbookListItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -152,23 +158,21 @@ export default function TeacherTextbooksPage() {
     }
   }
 
-  return <TeacherPlatformPage>
-    <TeacherPlatformHeader active="textbooks" />
-    <div className={`pbl-workspace-content ${styles.page}`}>
-      <header className={styles.heading}>
-        <div className={styles.headingCopy}>
-          <p className={styles.eyebrow}>DIGITAL LIBRARY</p>
-          <h1>教材库</h1>
-          <p>从章节开始阅读，在知识之间探索。</p>
-        </div>
-        <div className={styles.headingActions}>
-          <dl className={styles.metrics} aria-label="教材库概况">
-            <div><dt>在库教材</dt><dd>{loading ? "—" : librarySummary.active}</dd></div>
-            <div><dt>已就绪</dt><dd>{loading ? "—" : librarySummary.ready}</dd></div>
-          </dl>
+  return <TeacherPlatformPage className={teacherLibraryThemeClassName}>
+    <TeacherPlatformHeader active="textbooks" themeClassName={teacherLibraryThemeClassName} backHref={returnTo || undefined} backLabel={returnTo ? "返回备课" : undefined} />
+    <div className={`pbl-workspace-content pbl-teacher-dashboard ${styles.page}`}>
+      <TeacherLibraryHeading
+        eyebrow="教学资料"
+        title="教材库"
+        summaryLabel="教材库概况"
+        metrics={[
+          { label: "在库教材", value: loading ? "—" : librarySummary.active },
+          { label: "已就绪", value: loading ? "—" : librarySummary.ready },
+        ]}
+        action={
           <div className={styles.uploadArea}>
             <label className={styles.uploadControl}>
-              <span className={styles.primaryButton} aria-hidden="true">
+              <span className="pbl-teacher-create-button" aria-hidden="true">
                 {uploading ? <LoaderCircle className="animate-spin" size={17} /> : <FileUp size={17} />}
                 {uploading ? "正在上传…" : "导入教材"}
               </span>
@@ -187,17 +191,17 @@ export default function TeacherTextbooksPage() {
             </label>
             <small>支持 DOCX，单文件不超过 80 MiB</small>
           </div>
-        </div>
-      </header>
+        }
+      />
 
-      <div className={styles.toolbar}>
-        <label className={styles.search}>
+      <div className={`pbl-list-toolbar pbl-teacher-list-toolbar ${styles.toolbar}`}>
+        <label className={`pbl-teacher-search ${styles.search}`}>
           <Search size={18} />
           <input aria-label="搜索教材" placeholder="搜索书名或作者" value={query} onChange={event => setQuery(event.target.value)} />
         </label>
         <div className={styles.toolbarAside}>
           {!loading ? <span className={styles.resultCount}>显示 {visible.length} / {items.length} 本</span> : null}
-          <select aria-label="教材状态" className={styles.filter} value={filter} onChange={event => setFilter(event.target.value)}>
+          <select aria-label="教材状态" className={`pbl-teacher-filter-select ${styles.filter}`} value={filter} onChange={event => setFilter(event.target.value)}>
             <option value="active">可用与处理中</option>
             <option value="ready">可用于课程</option>
             <option value="working">正在解析</option>
@@ -206,7 +210,7 @@ export default function TeacherTextbooksPage() {
             <option value="archived">已归档</option>
             <option value="all">全部教材</option>
           </select>
-          <select aria-label="教材排序" className={styles.filter} value={sort} onChange={event => setSort(event.target.value)}>
+          <select aria-label="教材排序" className={`pbl-teacher-filter-select ${styles.filter}`} value={sort} onChange={event => setSort(event.target.value)}>
             <option value="updated">最近更新</option><option value="title">书名排序</option>
           </select>
           <div className={styles.viewSwitch} role="group" aria-label="教材展示方式">
@@ -219,13 +223,13 @@ export default function TeacherTextbooksPage() {
       {notice ? <p role="status" className={styles.notice}><CheckCircle2 size={16} />{notice}</p> : null}
       {error && !loading ? <PlatformError message={error} onRetry={() => void load()} /> : null}
 
-      {loading ? <PlatformLoading label="正在加载教材库…" /> : visible.length ? <div className={styles.libraryList} data-layout={layout}>
+      {loading ? <PlatformLoading label="正在加载教材库…" /> : visible.length ? <div className={`pbl-teacher-card-grid ${styles.libraryList}`} data-layout={layout}>
         {visible.map(item => {
           const status = statusView(item);
           const progress = progressPercent(item.currentRevision?.progress);
           const palette = Array.from(item.id).reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 0) % 5;
           return <article className={styles.bookRow} key={item.id}>
-            <Link className={styles.bookCover} data-palette={palette} href={`/teacher/textbooks/${item.id}`}>
+            <Link className={styles.bookCover} data-palette={palette} href={`/teacher/textbooks/${encodeURIComponent(item.id)}${returnQuery}`}>
               <span className={styles.coverTop}><BookOpen size={19} /><span>数字教材 · VOL. {String(item.currentRevision?.version ?? 1).padStart(2, "0")}</span></span>
               <div className={styles.coverTitle}><h2>{item.title}</h2><p>{item.author || item.authors || "作者信息待补充"}</p></div>
               <span className={styles.geometry} aria-hidden="true"><i /><i /><i /></span>
@@ -244,7 +248,7 @@ export default function TeacherTextbooksPage() {
               <small>{status.group === "ready" ? "章节、图谱和检索索引已就绪" : status.group === "archived" ? "已有课程仍可读取固定版本" : "页面会自动更新处理进度；百分比为阶段估计"}</small>
             </div>
             <div className={styles.rowActions}>
-              <Link aria-label="查看教材" className={styles.openBookButton} href={`/teacher/textbooks/${item.id}`}><span>打开教材</span><ArrowRight size={15} /></Link>
+              <Link aria-label="查看教材" className={styles.openBookButton} href={`/teacher/textbooks/${encodeURIComponent(item.id)}${returnQuery}`}><span>打开教材</span><ArrowRight size={15} /></Link>
               <details className={styles.moreMenu}>
                 <summary aria-label={`更多操作 ${item.title}`}><MoreHorizontal size={20} /></summary>
                 <div className={styles.menuPopover}>
@@ -260,7 +264,7 @@ export default function TeacherTextbooksPage() {
     </div>
 
     <AlertDialog open={Boolean(archiveTarget)} onOpenChange={open => { if (!open && !mutating) setArchiveTarget(null); }}>
-      <AlertDialogContent className="pbl-platform-theme">
+      <AlertDialogContent className={`pbl-platform-theme ${teacherLibraryThemeClassName}`}>
         <AlertDialogHeader>
           <AlertDialogTitle>{archiveTarget?.archivedAt ? "恢复这本教材？" : "归档这本教材？"}</AlertDialogTitle>
           <AlertDialogDescription>
@@ -271,7 +275,7 @@ export default function TeacherTextbooksPage() {
         </AlertDialogHeader>
         <AlertDialogFooter>
           <button className={styles.secondaryButton} disabled={mutating} type="button" onClick={() => setArchiveTarget(null)}>取消</button>
-          <button className={styles.dangerButton} disabled={mutating} type="button" onClick={() => { if (archiveTarget) void setArchived(archiveTarget); }}>
+          <button className={archiveTarget?.archivedAt ? styles.primaryButton : styles.dangerButton} disabled={mutating} type="button" onClick={() => { if (archiveTarget) void setArchived(archiveTarget); }}>
             {mutating ? "正在更新…" : archiveTarget?.archivedAt ? "恢复教材" : "确认归档"}
           </button>
         </AlertDialogFooter>

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Course } from "@/lib/session/types";
 import type { PersistedClassroomData } from "@/lib/openmaic/server/classroom-storage";
+import { activeConfirmedPreparation, activeCourseResourcePackage } from '@/lib/course-design/preparation-source';
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -11,13 +12,19 @@ function canonical(value: unknown): unknown {
 /** Review stamps cover teaching facts and the exact draft; diagnostics cannot invalidate themselves. */
 export function computeCourseQualitySignature(course: Course, classroom: PersistedClassroomData): string {
   const content = course.content;
+  // Classroom conduct settings do not change the reviewed teaching material.
+  const { documentPasteMonitoringEnabled: _monitoring, ...teachingConfig } = course.pblConfig ?? {};
+  void _monitoring;
   return createHash("sha256").update(JSON.stringify(canonical({
     schemaVersion: 2,
     course: { id: course.id, name: course.name, grade: course.grade, subject: course.subject,
       drivingQuestion: course.drivingQuestion, learningObjectives: course.learningObjectives,
-      expectedOutcome: course.expectedOutcome, hours: course.hours, pblConfig: course.pblConfig,
+      expectedOutcome: course.expectedOutcome, hours: course.hours, pblConfig: course.pblConfig ? teachingConfig : undefined,
       resources: course.resources?.map(({ downloadedBy: _downloadedBy, ...resource }) => { void _downloadedBy; return resource; }),
-      resourcePackage: content.resourcePackage, stagePlan: content.stagePlan,
+      resourcePackage: activeCourseResourcePackage(course), stagePlan: content.stagePlan,
+      ...(content.preparationSource === 'collaborative-preparation' ? {
+        preparationSource: content.preparationSource, confirmedPreparation: activeConfirmedPreparation(course),
+      } : {}),
       textbookSelections: content.textbookSelections,
       courseEvidence: content.courseEvidence ? {
         schemaVersion: content.courseEvidence.schemaVersion,

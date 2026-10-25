@@ -29,7 +29,7 @@ describe("ResourcePackageForm", () => {
       if (String(input) === "/api/uploads") return Response.json({ id: "zip-1" });
       return Response.json({ job: init?.method === "POST" ? ready() : null });
     }));
-    render(<ResourcePackageForm courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
     await waitFor(() => expect((screen.getByLabelText("上传课堂资源包") as HTMLInputElement).disabled).toBe(false));
     fireEvent.change(screen.getByLabelText("上传课堂资源包"), { target: { files: [new File(["example"], "资源包.zip", { type: "application/zip" })] } });
     expect(await screen.findByDisplayValue("本科一年级")).toBeTruthy();
@@ -45,7 +45,7 @@ describe("ResourcePackageForm", () => {
   it("rejects unsupported files and oversized ZIPs before upload", async () => {
     const fetchMock = vi.fn(async () => Response.json({ job: null }));
     vi.stubGlobal("fetch", fetchMock);
-    render(<ResourcePackageForm courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
     await waitFor(() => expect(fetchMock).toHaveBeenCalled());
     const input = screen.getByLabelText("上传课堂资源包");
     fireEvent.change(input, { target: { files: [new File(["text"], "教案.docx")] } });
@@ -70,7 +70,7 @@ describe("ResourcePackageForm", () => {
       }
       return Response.json({ job: ready(pack) });
     }));
-    render(<ResourcePackageForm courseId="course-1" disabled={false} onConfirmed={onConfirmed} />);
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={onConfirmed} />);
     const button = await screen.findByRole("button", { name: "确认并保存教学要求" });
     expect((button as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText("五阶段时长之和必须等于课程总分钟数，请修正教案时间。")).toBeTruthy();
@@ -93,7 +93,7 @@ describe("ResourcePackageForm", () => {
       if (init?.method === "PATCH") { mutation(JSON.parse(String(init.body))); return Response.json({ job: ready({ ...pack, revision: 2, confirmedAt: new Date().toISOString() }) }); }
       return Response.json({ job: ready(pack) });
     }));
-    render(<ResourcePackageForm courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
     expect(await screen.findByText(/格式 v1 · 项目 project-1/)).toBeTruthy();
     const confirm = screen.getByRole("button", { name: "确认并保存教学要求" });
     expect((confirm as HTMLButtonElement).disabled).toBe(true);
@@ -106,15 +106,15 @@ describe("ResourcePackageForm", () => {
     const pack = { ...makePackage(), confirmedAt: "2026-09-12T00:00:00Z" };
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ job: ready(pack) })));
     const callback = vi.fn();
-    const view = render(<ResourcePackageForm courseId="course-1" disabled={false} onConfirmed={callback} />);
+    const view = render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={callback} />);
     await screen.findByDisplayValue("本科一年级");
     fireEvent.change(screen.getByLabelText("授课对象（专业、年级或学段，必填）"), { target: { value: "本科二年级" } });
     expect(callback).toHaveBeenLastCalledWith(null);
     view.unmount();
-    render(<ResourcePackageForm courseId="course-1" disabled={false} onConfirmed={callback} />);
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={callback} />);
     expect(await screen.findByDisplayValue("本科二年级")).toBeTruthy();
     expect(callback).toHaveBeenLastCalledWith(null);
-    expect(screen.getByText("有修改待确认，草稿已在本机保留")).toBeTruthy();
+    expect(screen.getByText("有修改待确认")).toBeTruthy();
   });
 
   it("preserves parsed knowledge provenance when a child description is edited", async () => {
@@ -135,8 +135,8 @@ describe("ResourcePackageForm", () => {
       }
       return Response.json({ job: ready(pack) });
     }));
-    render(<ResourcePackageForm courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
-    const knowledgeSummary = await screen.findByText(/^4\. 知识与证据 ·/);
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
+    const knowledgeSummary = await screen.findByText("知识与证据", { selector: "strong" });
     (knowledgeSummary.closest("details") as HTMLDetailsElement).open = true;
     const field = await screen.findByLabelText(/^知识点 1 子知识点（每行一项，名称：说明）/);
     fireEvent.change(field, { target: { value: "建构主义：由学生主动建构\n认知主义：信息加工" } });
@@ -160,7 +160,7 @@ describe("ResourcePackageForm", () => {
       }
       return Response.json({ job: ready(pack) });
     }));
-    render(<ResourcePackageForm courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
     await screen.findByDisplayValue("本科一年级");
     fireEvent.change(screen.getByLabelText("成果展示：教师行动"), { target: { value: "随机选取3名同学现场汇报，每位同学汇报2分钟，提问30秒，衔接10秒。" } });
     await waitFor(() => expect((screen.getByLabelText("每人展示（秒）") as HTMLInputElement).value).toBe("120"));
@@ -175,7 +175,7 @@ describe("ResourcePackageForm", () => {
     pack.draft.teachingHighlights = ["辨析教学理论与方法"];
     pack.draft.teachingDifficulties = ["把抽象机制转化为活动"];
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ job: ready(pack) })));
-    render(<ResourcePackageForm courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
     expect(await screen.findByLabelText("项目任务")).toHaveProperty("value", "个人完成初步教案");
     expect(screen.getByLabelText("AI知识教学重点（每行一项）")).toHaveProperty("value", "辨析教学理论与方法");
     expect(screen.getByLabelText("AI知识理解难点（每行一项）")).toHaveProperty("value", "把抽象机制转化为活动");
@@ -191,7 +191,7 @@ describe("ResourcePackageForm", () => {
       if (init?.method === "PATCH") { retry(JSON.parse(String(init.body))); return Response.json({ job: ready() }); }
       return Response.json({ job: { id: "job-1", status: "needs_selection", progress: 20, message: "找到多份知识文档", candidates: { knowledge: ["文件夹/知识点一.md", "文件夹/知识点二.md"], lessonPlan: ["教案.md"], launchPresentation: ["项目启动.pptx"] } } });
     }));
-    render(<ResourcePackageForm courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
     const button = await screen.findByRole("button", { name: "使用所选文件继续解析" });
     expect((button as HTMLButtonElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText("知识点文档"), { target: { value: "文件夹/知识点二.md" } });
@@ -206,7 +206,7 @@ describe("ResourcePackageForm", () => {
       return Response.json({ job: { ...ready(), status: "failed", error: "启动 PPT 转换失败" } });
     }));
     const callback = vi.fn();
-    render(<ResourcePackageForm courseId="course-1" disabled={false} onConfirmed={callback} />);
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={callback} />);
     expect(await screen.findByText("启动 PPT 转换失败")).toBeTruthy();
     expect(screen.getByText("教学资源包.zip")).toBeTruthy();
     expect(callback).toHaveBeenLastCalledWith(null);
@@ -221,7 +221,7 @@ describe("ResourcePackageForm", () => {
       if (init?.method === "PATCH") { mutation(JSON.parse(String(init.body))); return Response.json({ job: { ...ready(pack), status: "queued" } }); }
       return Response.json({ job: { ...ready(pack), status: "blocked" } });
     }));
-    render(<ResourcePackageForm courseId="course-1" disabled={false} onConfirmed={onConfirmed} />);
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={onConfirmed} />);
     expect(await screen.findByText("先处理课堂流程冲突")).toBeTruthy();
     expect(screen.getByRole("link", { name: "下载上游修改反馈" }).getAttribute("href")).toContain("download=feedback");
     expect(mutation).not.toHaveBeenCalled();
@@ -235,7 +235,7 @@ describe("ResourcePackageForm", () => {
       reads += 1;
       return Response.json({ job: reads === 1 ? { id: "job-1", status: "running", progress: 55, message: "正在转换项目启动课件" } : ready() });
     }));
-    render(<ResourcePackageForm courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
     expect(await screen.findByText("正在转换项目启动课件")).toBeTruthy();
     expect((screen.getByLabelText("上传课堂资源包") as HTMLInputElement).disabled).toBe(true);
     expect((screen.getByRole("progressbar", { name: "资源包解析进度" }) as HTMLProgressElement).value).toBe(55);

@@ -8,10 +8,9 @@ import type {
 
 export function calculateProcessSuggestionTotal(
   dimensions: Array<{ score?: number | null }>,
-): number {
-  if (!dimensions.length) return 0;
-  const total = dimensions.reduce((sum, dimension) =>
-    sum + (typeof dimension.score === "number" ? dimension.score : 0), 0);
+): number | null {
+  if (!dimensions.length || dimensions.some(dimension => typeof dimension.score !== "number" || !Number.isFinite(dimension.score))) return null;
+  const total = dimensions.reduce((sum, dimension) => sum + dimension.score!, 0);
   return Math.round(total / dimensions.length);
 }
 

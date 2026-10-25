@@ -18,7 +18,7 @@ export const resourcePackageDraftSchema = z.object({
   stages: z.array(stageSchema).length(5), evaluationCriteria: z.string().max(16000), reflectionQuestions: z.array(z.string().max(4000)).max(100),
   parsingVersion: z.literal(2).optional(), originalEvaluationSources: z.string().max(8000).optional(), sourceEvidence: z.record(z.string(), z.array(sourceSchema)).optional(),
   finalDeliverables: z.array(z.object({ id: z.string().max(200), name: z.string().max(400), format: z.string().max(100), requirements: z.string().max(8000), required: z.boolean() })).max(50).optional(),
-  evaluationRubric: z.object({ id: z.string().max(200), version: z.number().int().positive(), dimensions: z.array(z.object({ id: z.string().max(200), name: z.string().max(400), weight: z.number().min(0).max(100), description: z.string().max(8000) })).max(50), sourceWeights: z.object({ teacher: z.number().min(0).max(100), ai: z.number().min(0).max(100) }), confirmedAt: z.string().optional() }).optional(),
+  evaluationRubric: z.object({ scoringMode: z.enum(["teacher-final", "legacy-weighted"]).optional(), id: z.string().max(200), version: z.number().int().positive(), dimensions: z.array(z.object({ id: z.string().max(200), name: z.string().max(400), weight: z.number().min(0).max(100), description: z.string().max(8000) })).max(50), sourceWeights: z.object({ teacher: z.number().min(0).max(100), ai: z.number().min(0).max(100) }), confirmedAt: z.string().optional() }).optional(),
   reflectionQuestionSet: z.object({ id: z.string().max(200), version: z.number().int().positive(), questions: z.array(z.object({ id: z.string().max(200), prompt: z.string().max(4000), required: z.boolean() })).max(100) }).optional(),
   preClassPreparation: z.array(z.string().max(4000)).max(100).optional(), organizationRequirements: z.array(z.string().max(4000)).max(100).optional(), aiUsagePolicy: z.string().max(8000).optional(),
   teachingHighlights: z.array(z.string().max(8000)).max(100).optional(), teachingDifficulties: z.array(z.string().max(8000)).max(100).optional(), facilitatorReference: z.array(z.string().max(8000)).max(100).optional(),
@@ -246,7 +246,7 @@ export function parseResourcePackageDraft(knowledge: ReturnType<typeof readDocx>
   const checkpoints = lines.filter((line) => /^第[一二三四五六七八九十\d]+课时[末中前后][：:]/.test(line));
   draft.stages.find((stage) => stage.key === "make")!.checkpoints = checkpoints;
   const evaluationRows = lesson.blocks.filter((row) => row.length >= 3 && /^\d+(?:\.\d+)?%$/.test(row[row.length - 1]));
-  if (evaluationRows.length) draft.evaluationRubric = { id: stablePackageId("rubric", draft.courseName), version: 1, dimensions: evaluationRows.map((row) => ({ id: stablePackageId("dimension", row[0]), name: row[0], description: row[1], weight: Number.parseFloat(row[row.length - 1]) })), sourceWeights: { teacher: 60, ai: 40 } };
+  if (evaluationRows.length) draft.evaluationRubric = { id: stablePackageId("rubric", draft.courseName), version: 1, dimensions: evaluationRows.map((row) => ({ id: stablePackageId("dimension", row[0]), name: row[0], description: row[1], weight: Number.parseFloat(row[row.length - 1]) })), scoringMode: "teacher-final", sourceWeights: { teacher: 100, ai: 0 } };
   if (!draft.evaluationRubric) {
     const dimensions = draft.evaluationCriteria.split(/[，,；;\n。]/).flatMap((text) => {
       const match = text.trim().match(/^(.+?)\s*[（(]?\s*(\d+(?:\.\d+)?)\s*[%％][）)]?$/);
@@ -254,7 +254,7 @@ export function parseResourcePackageDraft(knowledge: ReturnType<typeof readDocx>
       const name = match[1].replace(/[：:]$/, '').trim();
       return [{ id: stablePackageId('dimension', name), name, description: name, weight: Number(match[2]) }];
     });
-    if (dimensions.length) draft.evaluationRubric = { id: stablePackageId('rubric', draft.courseName), version: 1, dimensions, sourceWeights: { teacher: 60, ai: 40 } };
+    if (dimensions.length) draft.evaluationRubric = { id: stablePackageId('rubric', draft.courseName), version: 1, dimensions, scoringMode: "teacher-final", sourceWeights: { teacher: 100, ai: 0 } };
   }
   draft.originalEvaluationSources = lines.find((line) => /(?:互评|自评|教师.*评分).*(?:%|％)/.test(line)) ?? "";
   if (draft.evaluationRubric && !/互评|自评/.test(draft.originalEvaluationSources)) {
@@ -520,7 +520,7 @@ export function parseMarkdownResourcePackageDraft(knowledge: MarkdownResourceDoc
     const match = item.match(/^(.+?)[（(](\d+(?:\.\d+)?)%[）)]\s*[：:]\s*(.+)$/);
     return match ? [{ id: stablePackageId("dimension", match[1]), name: match[1].trim(), weight: Number(match[2]), description: match[3].trim() }] : [];
   });
-  if (dimensions.length) draft.evaluationRubric = { id: stablePackageId("rubric", draft.courseName), version: 1, dimensions, sourceWeights: { teacher: 60, ai: 40 } };
+  if (dimensions.length) draft.evaluationRubric = { id: stablePackageId("rubric", draft.courseName), version: 1, dimensions, scoringMode: "teacher-final", sourceWeights: { teacher: 100, ai: 0 } };
   draft.originalEvaluationSources = evaluationLines.map((line) => line.trim()).find((line) => /同伴互评|教师点评|AI评分|教师评分/.test(line));
   draft.reflectionQuestions = sectionItems(sectionBody(lesson.lines, "学生反思", 2));
   if (draft.reflectionQuestions.length) draft.reflectionQuestionSet = { id: stablePackageId("reflection", draft.courseName), version: 1,

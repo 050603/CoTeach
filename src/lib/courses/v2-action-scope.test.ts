@@ -31,6 +31,13 @@ function action(type: SessionAction["type"], payload: Record<string, unknown>): 
 function check(type: SessionAction["type"], payload: Record<string, unknown>, course = fixture()) { return () => assertStudentActionScope(course, action(type, payload), studentId); }
 
 describe("authoritative V2 student action scopes", () => {
+  it("reserves V2 evaluation progress for server records without blocking normal or legacy progress", () => {
+    const course = fixture(); course.evaluationContractVersion = 2;
+    expect(check("UPDATE_STUDENT_PROGRESS", { studentId, stageKey: "reflection", value: 100 }, course)).toThrow(StudentActionScopeError);
+    expect(check("UPDATE_STUDENT_PROGRESS", { studentId, stageKey: "ai-learning", value: 70 }, course)).not.toThrow();
+    delete course.evaluationContractVersion;
+    expect(check("UPDATE_STUDENT_PROGRESS", { studentId, stageKey: "reflection", value: 100 }, course)).not.toThrow();
+  });
   it("allows editing the student's group board, but rejects another group's board", () => {
     expect(check("UPSERT_GROUP_BOARD", { board: { groupId: "self-group", snapshot: {} } })).not.toThrow();
     expect(check("UPSERT_GROUP_BOARD", { board: { groupId: "other-group", snapshot: {} } })).toThrow(StudentActionScopeError);

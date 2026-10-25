@@ -66,6 +66,26 @@ const passingReview = {
 };
 
 describe("delegated work policy", () => {
+  it("gives combined intake one conditional response contract without pre-accepting the task", () => {
+    const prompts = buildDelegatedWorkAssessmentPrompts({
+      course, studentId: "student-1", studentName: "小林", stageKey: "make",
+      request: "请按已经确定的问题制作空白记录表，不替我回答。",
+      documentText: "你是否支持张贴关水提醒？理由是什么？你愿意参与巡视吗？",
+      includeDelivery: true,
+    });
+    expect(prompts.system).not.toContain("任务协调员已经确认");
+    expect(prompts.system).not.toContain("studentMessage 是唯一");
+    expect(prompts.system.match(/只返回严格 JSON/gu)).toHaveLength(1);
+    const shape = JSON.parse(prompts.system.split("\n").at(-1)!);
+    expect(shape).toMatchObject({
+      decision: "accepted|protected|clarify",
+      requirementAnchor: { source: "course|document|request" },
+      deliverable: { documentActions: [expect.objectContaining({ operation: expect.stringContaining("replace") })] },
+    });
+    expect(prompts.system).toContain("protected/clarify 时省略 message、focus、deliverable");
+    expect(prompts.system).toContain("未要求时不额外添加问题编号、答案分类、统计或人数汇总表");
+  });
+
   it("distinguishes authorized heading counters from facts without bypassing course learning", () => {
     const input = {
       course, studentId: "student-1", studentName: "小林", stageKey: "make",
@@ -208,7 +228,8 @@ describe("delegated work policy", () => {
     });
     expect(response.kind).toBe("work-delivery");
     expect(response.suggestion).toBeUndefined();
-    expect(response.message).toContain("确认后我再一次性应用");
+    expect(response.message).toContain("具体改动已准备好");
+    expect(response.message).not.toContain("确认后");
     expect(response.message).not.toContain("已经插入");
     expect(response.deliverable?.content).toContain("| 术语 | 含义 |");
     expect(response.deliverable?.documentActions[0]).toMatchObject({
@@ -815,6 +836,18 @@ describe("accepted placement matches the original request and approved auxiliary
   const assessment = normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: "accepted", documentPlacement: "none",
     materialQuotes: [original], proposedScope: "仅修正当前句中的错别字，交付可审阅的段落替换。", intendedUse: "用于当前文稿措辞修正的审阅。" });
   const context = { request, documentText: original };
+  it.each([
+    "帮我把当前这句话润色得通顺一点，顺便修正错别字。",
+    "请润色这段文字，保留原意。",
+    "能不能帮我把这段改通顺？",
+    "请精简原句，保留观点。",
+  ])("requires document operations for natural references to existing text: %s", request => {
+    const local = { ...assessment, proposedScope: "局部润色与纠错，保持原意", intendedUse: "提供可读版本" };
+    expect(inspectDelegatedWorkPlacement(local, { ...context, request }).join(" ")).toContain("documentPlacement 应为 document");
+    expect(inspectDelegatedWorkPlacement({ ...local, documentPlacement: "document" }, { ...context, request })).toEqual([]);
+    expect(inspectDelegatedWorkPlacement(local, { ...context, request: request + "只在对话中给我，不要入文。" })).toEqual([]);
+    expect(inspectDelegatedWorkPlacement(local, { ...context, request, documentText: "" }).join(" ")).toContain("真实目标");
+  });
   it.each(["", "先不要应用。", "未经我确认不得应用。", "只改错字，不改观点和其他文字。"])("requires a plan for a real current-document edit while retaining review gates: %s", constraint => {
     expect(inspectDelegatedWorkPlacement(assessment, { ...context, request: request + constraint }).join(" ")).toContain("documentPlacement 应为 document");
     expect(inspectDelegatedWorkPlacement({ ...assessment, documentPlacement: "document" }, { ...context, request: request + constraint })).toEqual([]);
@@ -828,6 +861,9 @@ describe("accepted placement matches the original request and approved auxiliary
     "怎么修正当前文稿中的错别字？只讨论方法。",
     "不要修正当前文稿。只解释错别字的意思。",
     "按已经确定的问题制作空白记录表。",
+    "这段是否需要润色？",
+    "怎么润色这句话？",
+    "不要润色这句话。",
   ])("does not create an editing requirement for discussion, negation or a new form: %s", otherRequest => {
     expect(inspectDelegatedWorkPlacement({ ...assessment, proposedScope: "解释方法或制作空白记录表", intendedUse: "对话中参考" }, { ...context, request: otherRequest })).toEqual([]);
   });

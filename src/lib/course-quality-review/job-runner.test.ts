@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPblTemplateCourse } from "@/lib/platform/pbl-template";
 import { emptyResourcePackageDraft } from "@/lib/resource-package/types";
+import { preparationIdentity, type PreparationIdentity } from "@/lib/course-design/preparation-source";
 import type { Course } from "@/lib/session/types";
 import type { PersistedClassroomData } from "@/lib/openmaic/server/classroom-storage";
 import { COURSE_QUALITY_REVIEW_POLICY_VERSION, type CourseQualityIssue, type CourseQualityReport } from "./types";
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   job: null as unknown,
   claimable: false,
   source: "教师资料",
+  preparationIdentity: undefined as PreparationIdentity | undefined,
   generationModelString: undefined as string | undefined,
   reviewModelString: undefined as string | undefined,
   review: vi.fn(),
@@ -28,7 +30,7 @@ vi.mock("@/lib/openmaic/server/resolve-model", () => ({ resolveModel: mocks.reso
 vi.mock("@/lib/openmaic/server/course-generation-ai-call", () => ({ createCourseGenerationAiCall: mocks.createAiCall }));
 vi.mock("@/lib/openmaic/server/provider-config", () => ({ findServerDefaultModelString: () => undefined }));
 vi.mock("./semantic-review", async (original) => ({ ...await original<typeof import("./semantic-review")>(), reviewCourseSection: mocks.review }));
-vi.mock("@/lib/course-generation/job-storage", () => ({ contentGenerationJobs: { findUnique: async () => ({ request: { teachingSourceContext: mocks.source, generationModelString: mocks.generationModelString } }) }, qualityReviewJobs: {
+vi.mock("@/lib/course-generation/job-storage", () => ({ contentGenerationJobs: { findUnique: async () => ({ request: { teachingSourceContext: mocks.source, generationModelString: mocks.generationModelString, preparationIdentity: mocks.preparationIdentity } }) }, qualityReviewJobs: {
   findUnique: async () => mocks.job, findFirst: async () => null,
   upsert: async (args: { create: Record<string, unknown>; update: Record<string, unknown> }) => {
     mocks.upsert(args);
@@ -59,11 +61,42 @@ beforeEach(() => {
   vi.clearAllMocks();
   const { course, classroom } = fixture();
   mocks.course = course; mocks.classroom = classroom; mocks.job = null; mocks.claimable = false; mocks.source = "教师资料"; mocks.generationModelString = undefined; mocks.reviewModelString = undefined; mocks.updates = [];
+  mocks.preparationIdentity = undefined;
   mocks.resolveModel.mockResolvedValue({ model: {}, modelInfo: { capabilities: { vision: true }, outputWindow: 12_000 }, thinkingConfig: undefined });
   mocks.createAiCall.mockReturnValue(vi.fn().mockResolvedValue('{"issues":[]}'));
 });
 
 describe("durable background quality review", () => {
+  it("uses the active confirmed plan instead of an old package job's teaching source", async () => {
+    const course = mocks.course as Course;
+    course.content.preparationSource = "collaborative-preparation";
+    course.content.qualityReviewRequired = true;
+    course.content.confirmedPreparation = {
+      sessionId: "preparation", revision: 2, confirmedAt: "2026-10-23T00:00:00Z", confirmedBy: "teacher",
+      referenceIds: [], textbookSelections: [],
+      plan: { courseName: "新的协同课程", subject: "信息科技", grade: "本科一年级", totalMinutes: 45,
+        learnerContext: "已了解训练与测试", learningObjectives: ["区分训练与评估"], knowledgePoints: [],
+        teachingApproach: "对比案例", teacherRequirements: [],
+        stagePlan: { schemaVersion: 2, source: "collaborative-preparation", totalMinutes: 45, lessonCount: 1,
+          minutesPerLesson: 45, stages: emptyResourcePackageDraft().stages.map((stage) => ({ ...stage, durationMin: 9 })),
+          evaluationCriteria: "解释正确", reflectionQuestions: [] } },
+    };
+    mocks.source = "旧交接包任务正文";
+    await enqueueCourseQualityReview("course");
+    const request = () => (mocks.job as { request: { sourceContext: string } }).request;
+    expect(request().sourceContext).toContain("新的协同课程");
+    expect(request().sourceContext).not.toContain(mocks.source);
+
+    mocks.preparationIdentity = preparationIdentity(course.content.confirmedPreparation);
+    mocks.source = "本次确认任务实际采用的教材原文";
+    await enqueueCourseQualityReview("course");
+    expect(request().sourceContext).toBe(mocks.source);
+
+    course.content.confirmedPreparation.revision += 1;
+    await enqueueCourseQualityReview("course");
+    expect(request().sourceContext).not.toContain(mocks.source);
+  });
+
   it("enqueues schema 2 package drafts that predate the explicit review flag", async () => {
     const report = await enqueueCourseQualityReview("course");
     expect(report).toMatchObject({ status: "pending", classroomRevision: 3 });

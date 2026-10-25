@@ -178,13 +178,39 @@ export function publicExperimentQuestions(questions: ExperimentQuestion[]) {
 }
 
 export function posttestOpenedAt(runtimeConfig: unknown): string | null {
+  if (evaluationContractVersion(runtimeConfig) === 2) return posttestAccess(runtimeConfig).openedAt ?? null;
   if (!runtimeConfig || typeof runtimeConfig !== "object" || Array.isArray(runtimeConfig)) return null;
   const value = (runtimeConfig as Record<string, unknown>).posttestOpenedAt;
   return typeof value === "string" && Number.isFinite(Date.parse(value)) ? value : null;
 }
 
 export function isPosttestOpen(status: string, runtimeConfig: unknown): boolean {
-  return status.toLowerCase() === "teaching" && Boolean(posttestOpenedAt(runtimeConfig));
+  if (evaluationContractVersion(runtimeConfig) === 2) return status.toLowerCase() === "finished" && posttestAccess(runtimeConfig).status === "open";
+  return status.toLowerCase() === "finished" && Boolean(posttestOpenedAt(runtimeConfig));
+}
+
+/** Use this run's completion record, never an activity-level result from an older run. */
+export function hasCompletedClassroomLearning(participation: { completedAt?: unknown; firstEnteredAt?: unknown; lastEnteredAt?: unknown } | null | undefined): boolean {
+  return Boolean(participation?.completedAt && (participation.firstEnteredAt || participation.lastEnteredAt));
+}
+
+export type PosttestAccess = { status: "closed" | "open"; version: number; openedAt?: string; closedAt?: string };
+
+export function evaluationContractVersion(runtimeConfig: unknown): 1 | 2 {
+  return runtimeConfig && typeof runtimeConfig === "object" && "evaluationContractVersion" in runtimeConfig && runtimeConfig.evaluationContractVersion === 2 ? 2 : 1;
+}
+
+export function posttestAccess(runtimeConfig: unknown): PosttestAccess {
+  const input = runtimeConfig && typeof runtimeConfig === "object" && "posttestAccess" in runtimeConfig ? runtimeConfig.posttestAccess : null;
+  if (!input || typeof input !== "object" || !("status" in input) || !("version" in input)
+    || !["closed", "open"].includes(String(input.status)) || !Number.isSafeInteger(input.version) || Number(input.version) < 0) return { status: "closed", version: 0 };
+  const fields = input as Record<string, unknown>;
+  const timestamp = (key: "openedAt" | "closedAt") => typeof fields[key] === "string" && Number.isFinite(Date.parse(fields[key])) ? fields[key] : undefined;
+  return { status: input.status as PosttestAccess["status"], version: Number(input.version), ...(timestamp("openedAt") ? { openedAt: timestamp("openedAt") } : {}), ...(timestamp("closedAt") ? { closedAt: timestamp("closedAt") } : {}) };
+}
+
+export function initialClassroomRuntimeConfig() {
+  return { evaluationContractVersion: 2, posttestAccess: { status: "closed", version: 0 } } as const;
 }
 
 /** A draft may be incomplete, but every saved value must match its assigned question. */

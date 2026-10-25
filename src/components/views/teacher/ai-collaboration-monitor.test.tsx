@@ -22,7 +22,11 @@ describe("AI collaboration teacher monitor", () => {
     expect(screen.getByRole("heading", { name: "项目实践进度" })).toBeTruthy();
     expect(screen.queryByText("成果完成情况")).toBeNull();
     expect(screen.queryByText("已保存成果")).toBeNull();
-    expect(screen.getByRole("heading", { name: "学生列表" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "学生列表" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "选择学生" }));
+    expect(screen.getByRole("dialog", { name: "学生列表" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /小明/ }));
+    expect(screen.queryByRole("dialog", { name: "学生列表" })).toBeNull();
     expect(screen.queryByText(/真实产物/)).toBeNull();
     expect(screen.queryByText(/名学生/)).toBeNull();
     expect(screen.queryByText(/\d+\/\d+ 已保存/)).toBeNull();
@@ -144,7 +148,7 @@ describe("AI collaboration teacher monitor", () => {
       }],
     } as Course} />);
 
-    expect(screen.getByText("项目展示.pptx")).toBeTruthy();
+    expect(screen.queryByRole("dialog", { name: "学生列表" })).toBeNull();
     expect(screen.getByText("学生上传的本地成果版本")).toBeTruthy();
     expect(screen.getByText("第 1 版 · 项目展示.pptx")).toBeTruthy();
     expect(screen.getByText("本地成果 1 版")).toBeTruthy();
@@ -167,6 +171,7 @@ describe("practice projection", () => {
     } as unknown as Course;
     const { rerender } = render(<AiCollaborationTeacherMonitor course={projectedCourse} presentation="teaching" />, { wrapper: ({ children }) => <TeacherPresentationActionsProvider target={document.body}>{children}</TeacherPresentationActionsProvider> });
     expect(screen.getByText("比较实验数据并提交方案。")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /外部内容提醒/ })).toBeNull();
     expect(screen.queryByText("小明")).toBeNull();
     expect(screen.queryByText("已经选中的公开作品")).toBeNull();
     rerender(<AiCollaborationTeacherMonitor course={projectedCourse} presentation="teaching" showStudentWork />);
@@ -180,7 +185,9 @@ describe("practice projection", () => {
     rerender(<AiCollaborationTeacherMonitor course={projectedCourse} presentation="teaching" showStudentWork />);
     expect(screen.getByText("已经选中的公开作品")).toBeTruthy();
     rerender(<AiCollaborationTeacherMonitor course={projectedCourse} presentation="workspace" />);
+    expect(screen.getByRole("button", { name: /外部内容提醒/ })).toBeTruthy();
     rerender(<AiCollaborationTeacherMonitor course={projectedCourse} presentation="teaching" showStudentWork />);
+    expect(screen.queryByRole("button", { name: /外部内容提醒/ })).toBeNull();
     expect(screen.queryByText("已经选中的公开作品")).toBeNull();
   });
 });

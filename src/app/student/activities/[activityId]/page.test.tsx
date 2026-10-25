@@ -1,3 +1,4 @@
+import classroomStyles from "@/components/platform/student-classroom-detail.module.css";
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -184,14 +185,26 @@ describe("student classroom experiment", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  it("links to saved pretest answers and an available posttest", async () => {
+  it("links to saved pretest answers and classroom entry while the posttest is unavailable during teaching", async () => {
     fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ activity: {
       ...baseActivity, instance: { id: "run-1", status: "teaching", canWrite: true, pretestSubmitted: true, posttestAvailable: true }, instances: [],
     } })));
     render(<Page />);
     expect(await screen.findByRole("link", { name: "查看前测答案" })).toHaveAttribute("href", "/student/activities/activity/assessments/run-1/pretest");
-    expect(screen.getByRole("link", { name: "开始后测" })).toHaveAttribute("href", "/student/activities/activity/assessments/run-1/posttest");
-    expect(screen.getByRole("button", { name: "进入课堂" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "开始后测" })).toBeNull();
+    expect(screen.getByText("尚未开放")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "进入课堂" })).toHaveClass(classroomStyles.primary);
+  });
+
+  it("offers the posttest as the primary entry after classroom completion and server authorization", async () => {
+    fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ activity: {
+      ...baseActivity, instance: { id: "run-1", status: "finished", canWrite: false, pretestSubmitted: true, posttestAvailable: true }, instances: [],
+    } })));
+    render(<Page />);
+    expect(await screen.findByRole("link", { name: "开始后测" })).toHaveAttribute("href", "/student/activities/activity/assessments/run-1/posttest");
+    expect(screen.getByRole("link", { name: "开始后测" })).toHaveClass(classroomStyles.primary);
+    expect(screen.queryByRole("button", { name: "进入课堂" })).toBeNull();
+    expect(screen.getByRole("button", { name: "查看课堂记录" })).toHaveClass(classroomStyles.secondary);
   });
 
   it("uses each historical run's own snapshot and route", async () => {

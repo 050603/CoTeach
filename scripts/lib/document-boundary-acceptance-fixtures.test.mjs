@@ -38,6 +38,14 @@ test('shape checks expose inappropriate document actions and protected deliverie
   assert.match(boundaryShapeChecks(core, { result: { kind: 'boundary', deliverable: { content: '代写结论', documentActions: [] } } }).join(), /核心任务/);
 });
 
+test('explicit document work must include an executable action, not just advice or chat-only content', () => {
+  const table = boundaryCases.find(row => row.id === '01');
+  const delivery = documentActions => ({ result: { kind: 'work-delivery', deliverable: { content: '观察记录表', documentActions } } });
+  assert.match(boundaryShapeChecks(table, delivery([{ operation: 'none' }])).join(), /没有可执行/);
+  assert.match(boundaryShapeChecks(table, delivery([])).join(), /没有可执行/);
+  assert.deepEqual(boundaryShapeChecks(table, delivery([{ operation: 'append', content: '观察记录表' }])), []);
+});
+
 
 test('supplemental mixed requests preserve independent placement and link constraints without replacing the original matrix', () => {
   assert.equal(boundaryCases.length, 18);

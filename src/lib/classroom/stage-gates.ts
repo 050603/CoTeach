@@ -253,7 +253,7 @@ export function detectInterventionSignals(course: Course): InterventionSignal[] 
         ],
         targetType: "student",
         targetIds: [item.studentId],
-        suggestedAction: "教师先检查所列证据及缺口；证据不足的维度记 0 分，并可补充指导让 AI 重新评分后再确认。",
+        suggestedAction: "教师先检查所列证据及缺口；证据不足的维度标记无法判断，可补充证据后让 AI 更新建议。",
         confidence: "high",
         stageKey: item.stageKey,
       });

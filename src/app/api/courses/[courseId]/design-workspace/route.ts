@@ -57,6 +57,7 @@ import { resolveCourseSourceSequenceContracts } from "@/lib/textbook/course-evid
 import { assertRequiredTextbookFiguresAvailable, bindRequiredTextbookFiguresToBlueprint,
   findBlueprintFigureSequenceIssues, assertSourceSequencesInOutlines } from "@/lib/textbook/course-visual-binding";
 import { auditCourseGeneratedResources } from "@/lib/course-generation/resource-audit-server";
+import { summarizeCourseGenerationInput } from "@/lib/course-design/generation-input-summary";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -438,7 +439,7 @@ function jobSummary(job: { status: string; step: string; message: string; progre
 
 async function responsePayload(course: Course) {
   const [designJob, contentJob, publication] = await Promise.all([
-    designGenerationJobs.findUnique({ where: { courseId: course.id }, select: { status: true, step: true, message: true, progress: true, error: true } }),
+    designGenerationJobs.findUnique({ where: { courseId: course.id }, select: { status: true, step: true, message: true, progress: true, error: true, request: true } }),
     contentGenerationJobs.findUnique({ where: { courseId: course.id }, select: { status: true, step: true, message: true, progress: true, error: true } }),
     getPblTemplatePublicationState(course.id),
   ]);
@@ -448,6 +449,7 @@ async function responsePayload(course: Course) {
     statuses: courseDesignWorkspaceStatuses(course),
     pendingUpdates: course.content.designWorkspaceRevision?.pendingUpdates ?? [],
     publication,
+    generationInput: summarizeCourseGenerationInput(course, designJob),
     jobs: { design: jobSummary(designJob), classroom: jobSummary(contentJob) },
   };
 }

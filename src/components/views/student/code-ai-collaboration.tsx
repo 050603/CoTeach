@@ -1,5 +1,7 @@
 "use client";
 
+import { queueAiInteractionEvent, flushAiInteractionEvents } from "@/lib/browser/ai-event-outbox";
+import { createAiRevisionSource } from "@/lib/browser/ai-revision-source";
 import { SubmissionSaveConflictPanel } from "./submission-save-conflict";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import Editor, {
@@ -266,8 +268,14 @@ export function CodeAiCollaboration({
   const [commentError, setCommentError] = useState<string | null>(null);
   const [pendingChangeSet, setPendingChangeSet] = useState<CodeAiChangeSet | null>(null);
   const [pendingChangeSourceThreadId, setPendingChangeSourceThreadId] = useState<string | null>(null);
+  const pendingChangeRequestId = useRef<string | undefined>(undefined);
+  const aiRevisionSources = useRef(new Map<string, { before: string; requestId: string; action: "adopted" | "undo" }>());
+  const [interactionSyncError, setInteractionSyncError] = useState<string | null>(null);
+  const [revisionNote, setRevisionNote] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [submittedSequence, setSubmittedSequence] = useState<number | null>(null);
   const [previewChangeIndex, setPreviewChangeIndex] = useState(0);
-  const [undoArtifact, setUndoArtifact] = useState<{ artifact: CodeArtifact; title: string } | null>(null);
+  const [undoArtifact, setUndoArtifact] = useState<{ artifact: CodeArtifact; title: string; requestId?: string; afterContent: string } | null>(null);
   const codeWorkspaceStackRef = useRef<HTMLDivElement | null>(null);
 
   const group = course?.groups?.find((item) =>
@@ -447,6 +455,10 @@ export function CodeAiCollaboration({
     const scopeKey = `${course.id}:${studentId}:${stageKey}:${language}`;
     if (loadedScopeRef.current === scopeKey) return;
     loadedScopeRef.current = scopeKey;
+    aiRevisionSources.current.clear();
+    pendingChangeRequestId.current = undefined;
+    setRevisionNote("");
+    setSubmittedSequence(null);
     const initialArtifact = existingCode
       ? parseCodeArtifact(existingCode.content, language) ?? createCodeArtifact(language)
       : createCodeArtifact(language);
@@ -477,10 +489,16 @@ export function CodeAiCollaboration({
       const recovered = parseCodeArtifact(content, language);
       if (recovered) { artifactRef.current = recovered; setArtifact(recovered); }
     },
-    persist: (content, id, expectedVersion, draftKey, recoveredDraftKey) => session.persistSubmission({
-      id, courseId, studentId, studentName: session.studentName ?? session.user.name,
-      groupId: group?.id, stageKey, type: "code", title: codeSubmissionTitle(language), content, expectedVersion, draftKey, recoveredDraftKey,
-    }),
+    persist: async (content, id, expectedVersion, draftKey, recoveredDraftKey) => {
+      const source = aiRevisionSources.current.get(content);
+      const aiRevisionSource = source ? await createAiRevisionSource(source.before, content, source) : undefined;
+      const saved = await session.persistSubmission({
+        id, courseId, studentId, studentName: session.studentName ?? session.user.name,
+        groupId: group?.id, stageKey, type: "code", title: codeSubmissionTitle(language), content, expectedVersion, draftKey, recoveredDraftKey, aiRevisionSource,
+      });
+      if (saved) aiRevisionSources.current.delete(content);
+      return saved;
+    },
   });
   const saveConflict = session.submissionSaveConflicts?.find(item => item.action.payload.courseId === courseId
     && item.actorId === studentId && item.action.payload.submission.stageKey === stageKey && item.action.payload.submission.type === "code");
@@ -884,6 +902,7 @@ export function CodeAiCollaboration({
       if (payload.result.changeSet && JSON.stringify(pending.body.artifact) !== JSON.stringify(artifactRef.current)) {
         setAiError("AI 的修改基于之前的代码。当前代码已变化，请以当前版本重新发起修改；本次回复已保留。");
       } else if (payload.result.changeSet) {
+        pendingChangeRequestId.current = pending.requestId;
         setPendingChangeSet(payload.result.changeSet);
         setPendingChangeSourceThreadId(null);
         setPreviewChangeIndex(0);
@@ -961,6 +980,7 @@ export function CodeAiCollaboration({
       if (payload.result.changeSet && JSON.stringify(pending.body.artifact) !== JSON.stringify(artifactRef.current)) {
         setCommentError("AI 的修改基于之前的代码。当前代码已变化，请以当前版本重新发起修改；本次回复已保留。");
       } else if (payload.result.changeSet) {
+        pendingChangeRequestId.current = pending.requestId;
         setPendingChangeSet(payload.result.changeSet);
         setPendingChangeSourceThreadId(thread.id);
         setPreviewChangeIndex(0);
@@ -985,12 +1005,34 @@ export function CodeAiCollaboration({
     }).catch(() => undefined);
   }
 
+  useEffect(() => {
+    if (!studentId || !supportedStage) return;
+    let active = true;
+    const replay = () => { void flushAiInteractionEvents(aiRequestScope).then(() => { if (active) setInteractionSyncError(null); }).catch(() => { if (active) setInteractionSyncError("协作过程记录已暂存，恢复连接后将重试。"); }); };
+    replay();
+    const timer = window.setInterval(replay, 15000);
+    window.addEventListener("online", replay); window.addEventListener("focus", replay); window.addEventListener("pagehide", replay);
+    return () => { active = false; clearInterval(timer); window.removeEventListener("online", replay); window.removeEventListener("focus", replay); window.removeEventListener("pagehide", replay); };
+  }, [aiRequestScope, studentId, supportedStage]);
+
+  function recordCodeDecision(decision: "adopted" | "rejected" | "undo", requestId: string | undefined, title: string) {
+    try {
+      queueAiInteractionEvent(aiRequestScope, { courseId, studentId, stageKey, actorRole: "student", source: "sidebar", eventType: decision === "undo" ? "undo" : "decision", content: `${decision === "adopted" ? "接受" : decision === "rejected" ? "拒绝" : "撤销"} AI 代码修改：${title}`, payload: { decision, ...(requestId ? { sourceRequestId: requestId } : {}) } });
+      void flushAiInteractionEvents(aiRequestScope).then(() => setInteractionSyncError(null)).catch(() => setInteractionSyncError("协作过程记录已暂存，恢复连接后将重试。"));
+    } catch { setInteractionSyncError("浏览器未能暂存协作过程记录，请保持此页打开。"); }
+  }
+
   function acceptChangeSet() {
     if (!pendingChangeSet) return;
     const before = artifact;
     const next = applyChangeSet(artifact, pendingChangeSet);
+    const afterContent = serializeCodeArtifact(next);
+    const requestId = pendingChangeRequestId.current;
+    if (requestId) aiRevisionSources.current.set(afterContent, { before: serializeCodeArtifact(before), requestId, action: "adopted" });
     setArtifact(next);
-    setUndoArtifact({ artifact: before, title: pendingChangeSet.title });
+    setUndoArtifact({ artifact: before, title: pendingChangeSet.title, requestId, afterContent });
+    recordCodeDecision("adopted", requestId, pendingChangeSet.title);
+    pendingChangeRequestId.current = undefined;
     if (pendingChangeSourceThreadId) resolveCommentThread(pendingChangeSourceThreadId);
     setPendingChangeSet(null);
     setPendingChangeSourceThreadId(null);
@@ -1000,9 +1042,30 @@ export function CodeAiCollaboration({
 
   function rejectChangeSet() {
     if (!pendingChangeSet) return;
+    recordCodeDecision("rejected", pendingChangeRequestId.current, pendingChangeSet.title);
+    pendingChangeRequestId.current = undefined;
     setPendingChangeSet(null);
     setPendingChangeSourceThreadId(null);
     setPreviewChangeIndex(0);
+  }
+
+  async function submitFinalCode() {
+    if (submitting || pendingChangeSet || !studentId || stageKey !== "make") return;
+    setSubmitting(true);
+    const scope = loadedScopeRef.current;
+    try {
+      await codeDraft.finalize(async snapshot => {
+        if (!await session.flushSaves()) throw new Error("代码尚未保存成功，请稍后重试。");
+        const response = await boundedFetch("/api/project-practice/submissions/finalize-code", {
+          method: "POST", headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
+          body: JSON.stringify({ courseId, studentId, submissionId: snapshot.id, expectedVersion: snapshot.version, stageKey: "make", requestId: `finalize-code:${snapshot.id}:${snapshot.version}`, ...(revisionNote.trim() ? { revisionNote: revisionNote.trim() } : {}) }),
+        });
+        const payload = await response.json() as { message?: string; sequence?: number; submissionVersion?: number };
+        if (!response.ok || !payload.submissionVersion || !payload.sequence) throw new Error(payload.message ?? "代码正式提交失败，请重试。");
+        if (scope === loadedScopeRef.current) setSubmittedSequence(payload.sequence);
+        return { submissionVersion: payload.submissionVersion };
+      });
+    } finally { setSubmitting(false); }
   }
 
   function reopenChangeExplanation() {
@@ -1086,8 +1149,14 @@ export function CodeAiCollaboration({
             {pendingAiRecovery && <button disabled={aiBusy || Boolean(pendingChangeSet)} type="button" className="min-h-11 text-xs underline" onClick={() => { void submitAiRequest({ message: String(pendingAiRecovery.body.message), intent: pendingAiRecovery.body.intent as CodeCollaborationIntent, selection: pendingAiRecovery.body.selection as CodeSelection | undefined }); }}>恢复上次 AI 结果</button>}
             {pendingCommentRecovery && <button disabled={commentBusy || Boolean(pendingChangeSet)} type="button" className="min-h-11 text-xs underline" onClick={() => { void submitCommentReply(undefined, pendingCommentRecovery); }}>恢复批注回复</button>}
             {session.saveState === "error" && session.saveError && <span role="alert" className="text-xs text-rose-700">{session.saveError}</span>}
+            {interactionSyncError && <span role="alert" className="text-xs text-amber-700">{interactionSyncError}</span>}
             {codeDraft.error && <span role="alert" className="max-w-md text-xs text-red-700">{codeDraft.error}<button type="button" onClick={codeDraft.download} className="ml-2 min-h-11 underline">下载本机代码草稿</button></span>}
-            <PrimaryButton disabled={saveStatus === "saving"} onClick={() => { void persistArtifact(serializedArtifact); }} size="sm" tone="slate" variant="outline"><Save size={14} />保存</PrimaryButton>
+            <PrimaryButton disabled={saveStatus === "saving" || submitting} onClick={() => { void persistArtifact(serializedArtifact); }} size="sm" tone="slate" variant="outline"><Save size={14} />保存</PrimaryButton>
+            {stageKey === "make" && <>
+              <details className="relative text-xs"><summary className="cursor-pointer">提交修改说明（可选）</summary><label className="absolute right-0 top-7 z-20 block w-72 rounded border bg-white p-3 shadow">本次改了什么，为什么这样改？<textarea aria-label="提交修改说明" className="mt-2 min-h-20 w-full rounded border p-2" value={revisionNote} maxLength={2000} onChange={event => setRevisionNote(event.target.value)} /></label></details>
+              <PrimaryButton size="sm" disabled={submitting || saveStatus === "saving" || Boolean(pendingChangeSet) || Boolean(saveConflict)} onClick={() => { void submitFinalCode(); }}>{submitting ? "正在提交…" : "正式提交代码"}</PrimaryButton>
+              {submittedSequence && <span role="status" className="text-xs text-emerald-700">第 {submittedSequence} 版已提交</span>}
+            </>}
           </div>
         </div>
       </header>
@@ -1167,7 +1236,13 @@ export function CodeAiCollaboration({
                       <div className="flex h-8 items-center gap-1.5 rounded-md bg-emerald-50 px-2 text-[10px] font-medium text-emerald-800 ring-1 ring-inset ring-emerald-200" title={`已应用 AI 组员修改“${undoArtifact.title}”`}>
                         <Check size={12} />
                         <span className="hidden xl:inline">已应用修改</span>
-                        <button className="inline-flex h-6 items-center gap-1 rounded px-1.5 font-semibold text-emerald-900 hover:bg-emerald-100" onClick={() => { setArtifact(undoArtifact.artifact); setUndoArtifact(null); setPendingChangeSet(null); }} type="button"><RotateCcw size={11} />撤销</button>
+                        <button className="inline-flex h-6 items-center gap-1 rounded px-1.5 font-semibold text-emerald-900 hover:bg-emerald-100" onClick={() => {
+                          if (serializedArtifact !== undoArtifact.afterContent) { setAiError("代码在应用修改后已发生变化，无法整体撤销。"); setUndoArtifact(null); return; }
+                          const content = serializeCodeArtifact(undoArtifact.artifact);
+                          if (undoArtifact.requestId) aiRevisionSources.current.set(content, { before: serializedArtifact, requestId: undoArtifact.requestId, action: "undo" });
+                          recordCodeDecision("undo", undoArtifact.requestId, undoArtifact.title);
+                          setArtifact(undoArtifact.artifact); setUndoArtifact(null); setPendingChangeSet(null);
+                        }} type="button"><RotateCcw size={11} />撤销</button>
                       </div>
                     ) : null}
                     <span className="hidden text-[10px] text-stone-400 xl:inline">{language === "python" ? "运行 main.py（缺失时运行当前文件），支持项目内导入" : "编译项目内全部 .c 文件"}</span>

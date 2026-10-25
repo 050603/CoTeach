@@ -14,8 +14,10 @@ import type {
 
 const MEMORY_RECORD_TYPE = "PROJECT_MEMORY";
 const KNOWLEDGE_REQUEST = /(?:概念|定义|解释|原理|理论|机制|模型|公式|算法|方法|含义|区别|作用|知识点|术语|依据|证据来源|实验方法|测试方法|数据分析)/i;
-const EXTERNAL_REQUEST = /(?:联网|上网|搜索|查找|查一下|资料|文献|来源|案例|最新|近期|当前|现行|标准|规范|官网|版本|API|市场|政策|统计)/i;
+const EXTERNAL_REQUEST = /(?:联网|上网|搜索|查找|查一下|查证|核验|核实|资料|文献|来源|案例|最新|近期|当前|现行|标准|规范|官网|版本|API|市场|政策|统计)/i;
 const CURRENT_EXTERNAL_FACT = /(?:最新|近期|现行|今年|本月|实时|当前版本|目前版本|当前价格|目前价格|现行政策|现行法规)/i;
+const CONTEXTUAL_KNOWLEDGE_FOLLOW_UP = /^(?:这个|这一步|这种情况|这些|那个|那一步|它们?|那么|那).{0,12}(?:怎么|怎样|如何|为什么|为何)|^(?:怎么做|怎么用|为什么|为何)[呢吗呀啊？?！!。\s]*$|^(?:继续|再).{0,8}(?:讲|解释|说明|举例|展开)/;
+const LOCAL_DOCUMENT_FORMAT_REQUEST = /(?:排版|格式|标题|编号|错别字|标点|表格|润色|字号|字体|行距)/;
 const STUDENT_DECISION = /(?:我(?:决定|选择|确定|打算|采用|不采用)|我们(?:决定|选择|确定|打算|采用|不采用)|最终选|先用|改成)/;
 const STUDENT_ATTEMPT = /(?:我|我们).{0,12}(?:试过|尝试|运行|测试|实验|测量|调查|收集|修改|调整|失败|成功|结果|发现)/;
 const PROJECT_GOAL = /(?:项目|作品|研究).{0,12}(?:目标|要解决|想做|准备做|希望实现)/;
@@ -344,19 +346,19 @@ export async function resolveProjectSupportContext(input: {
   allowRetrieval: boolean;
   signal?: AbortSignal;
 }): Promise<ProjectSupportContext> {
-  const memories = await listProjectMemories(input.participationId, { signal: input.signal }).catch((error) => {
-    input.signal?.throwIfAborted();
-    console.warn("[project-support] Project memory unavailable", error instanceof Error ? error.message : error);
-    return [];
-  });
   const knowledgePointLabels = Object.fromEntries(knowledgePointNames(input.course));
   let sources: ProjectSupportSource[] = [];
   let retrievalStatus: ProjectSupportDetails["retrievalStatus"] = "not-needed";
   let retrievalNote: string | undefined;
   const previousQuestion = input.history.filter((item) => item.role === "user").slice(-2).map((item) => clean(item.content, 180)).join("；");
   const query = [previousQuestion, clean(input.message, 500)].filter(Boolean).join("；");
-  const needsRetrieval = input.allowRetrieval && shouldRetrieve(input.course, query);
-  if (needsRetrieval) {
+  // History can disambiguate a knowledge follow-up, but an earlier research
+  // question must not make a new formatting request wait for retrieval.
+  const needsRetrieval = input.allowRetrieval && (shouldRetrieve(input.course, input.message)
+    || (CONTEXTUAL_KNOWLEDGE_FOLLOW_UP.test(input.message.trim())
+      && !LOCAL_DOCUMENT_FORMAT_REQUEST.test(input.message) && shouldRetrieve(input.course, previousQuestion)));
+  const retrieveSources = async () => {
+    if (!needsRetrieval) return;
     try {
       await boundedSupportRead(async signal => {
         let primarySufficient = false;
@@ -384,7 +386,17 @@ export async function resolveProjectSupportContext(input: {
     if (!sources.length) {
       retrievalNote = "本轮未取得可引用的教材依据；可继续根据当前项目材料回答，不补造来源或未经核验的事实。";
     }
-  }
+  };
+  // These optional reads have independent inputs and deadlines. Starting them
+  // together keeps a stalled memory read from delaying textbook retrieval.
+  const [memories] = await Promise.all([
+    listProjectMemories(input.participationId, { signal: input.signal }).catch((error) => {
+      input.signal?.throwIfAborted();
+      console.warn("[project-support] Project memory unavailable", error instanceof Error ? error.message : error);
+      return [];
+    }),
+    retrieveSources(),
+  ]);
   input.signal?.throwIfAborted();
   const promptContext = [
     "【项目记忆】",

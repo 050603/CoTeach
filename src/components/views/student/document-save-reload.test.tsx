@@ -30,7 +30,7 @@ vi.mock('@/components/plate-document-editor', async () => {
   return { PlateDocumentEditor: (props: ComponentProps<typeof PlateDocumentEditor>) => {
     state.editor = props;
     useImperativeHandle(props.ref, () => ({ getBlockCandidates: () => [], resolveCommentSelection: () => null,
-      replaceRange: vi.fn(), insertAtCursor: vi.fn(), applyDelegatedWorkPlan: vi.fn(), focus: vi.fn(), previewAiSuggestion: vi.fn(), resolveAiSuggestion: vi.fn() }));
+      replaceRange: vi.fn(), insertAtCursor: vi.fn(), previewDelegatedWorkPlan: vi.fn(), applyDelegatedWorkPlan: vi.fn(), focus: vi.fn(), previewAiSuggestion: vi.fn(), resolveAiSuggestion: vi.fn() }));
     return <div data-testid="document">{props.value}</div>;
   } };
 });

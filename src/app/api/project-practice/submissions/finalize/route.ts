@@ -1,3 +1,4 @@
+import { notifyProcessEvaluation } from "@/lib/evaluation/process-notifications";
 import { after } from "next/server";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
@@ -16,7 +17,7 @@ import { withHttpMetrics } from "@/lib/observability/http";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 120;
-const BodySchema = z.object({ courseId: z.string().min(1).max(128), submissionId: z.string().min(1).max(128), studentId: z.string().min(1).max(128).optional(), stageKey: z.literal("make"), expectedVersion: z.number().int().positive(), requestId: z.string().min(1).max(160).optional() }).strict();
+const BodySchema = z.object({ courseId: z.string().min(1).max(128), submissionId: z.string().min(1).max(128), studentId: z.string().min(1).max(128).optional(), stageKey: z.literal("make"), revisionNote: z.string().trim().max(2000).optional(), expectedVersion: z.number().int().positive(), requestId: z.string().min(1).max(160).optional() }).strict();
 const DATA_DIR = process.env.UPLOAD_DIR?.trim() || path.resolve(".openpbl-data", "uploads");
 const object = (value: unknown): Record<string, unknown> => value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 function response(payload: Record<string, unknown>, timings: string[]) { return Response.json({ ok: true, versionId: payload.versionId, sequence: payload.sequence, submittedAt: payload.submittedAt, docxUploadId: payload.docxUploadId, submissionVersion: payload.submissionVersion, downloadUrl: `/api/uploads/${payload.docxUploadId}?download=1`, sha256: payload.sha256 }, { headers: { "Server-Timing": timings.join(", ") } }); }
@@ -38,7 +39,7 @@ async function finalizeSubmission(request: Request) {
     const participation = scope.participation;
     const requestId = body.requestId ?? request.headers.get("x-request-id") ?? randomUUID();
     const receiptKey = `document-finalize:${createHash("sha256").update(JSON.stringify([participation.id, scope.user.id, requestId])).digest("hex")}`;
-    const fingerprint = createHash("sha256").update(JSON.stringify([body.submissionId, body.expectedVersion, body.stageKey])).digest("hex");
+    const fingerprint = createHash("sha256").update(JSON.stringify([body.submissionId, body.expectedVersion, body.stageKey, ...(body.revisionNote ? [body.revisionNote] : [])])).digest("hex");
     const existing = await prisma.domainEvent.findUnique({ where: { idempotencyKey: receiptKey } });
     mark("authorization");
     if (existing) {
@@ -80,7 +81,7 @@ async function finalizeSubmission(request: Request) {
           sessionVersion: auth.claims.sv,
           submissionId: submission.id, submissionViewId: body.submissionId, originalPayload: submission.payload,
           expectedVersion: body.expectedVersion, receiptKey, fingerprint, requestId, title, uploadId, storageKey,
-          size: archive.bytes.length, sha256: archive.sha256, sourceHtml: archive.sourceHtml,
+          size: archive.bytes.length, sha256: archive.sha256, sourceHtml: archive.sourceHtml, revisionNote: body.revisionNote,
         }, phase => {
           const now = performance.now(); commitPhases[phase] = (commitPhases[phase] ?? 0) + now - segmentStart; segmentStart = now;
         });
@@ -99,6 +100,7 @@ async function finalizeSubmission(request: Request) {
       remaining: Math.max(0, transactionEnd - transactionStart - callbackMs),
     })) timings.push(`archive_${name};dur=${duration.toFixed(2)}`);
     committed = !result.reused;
+    notifyProcessEvaluation(body.courseId, scope.user.id, true);
     if (result.reused) await unlink(writtenPath).catch(() => undefined);
     try { await publishCourseEvent(body.courseId, { type: "course-updated", courseId: body.courseId, at: new Date().toISOString(), payload: { source: "document-finalized", scope: "student", studentId: scope.user.id } }); }
     catch (error) { console.error("[document-finalize] realtime notification failed", error); }

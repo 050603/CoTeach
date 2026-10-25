@@ -8,6 +8,7 @@ import { SimplifiedTeacherStageView } from "@/components/classroom/simple-stage-
 import { AiCollaborationTeacherMonitor } from "./ai-collaboration-monitor";
 import type { ProjectTimerControls } from "./stage-task-presentation";
 import { NewShowcaseTeacherView } from "./showcase-reporting";
+import { TeacherPblEvaluation } from "@/components/evaluation/teacher-evaluation";
 
 /**
  * Teacher-side stage view dispatcher.
@@ -43,7 +44,9 @@ export function TeacherStageView({
   onNextStage?: () => void;
 }) {
   const currentStage = course.stages[course.currentStageIndex];
-  const normalizedView = view === "simple-resource"
+  const normalizedView = course.evaluationContractVersion === 2 && currentStage?.key === "reflection"
+    ? "pbl-evaluation"
+    : view === "simple-resource"
     && currentStage?.key === "showcase"
     ? "showcase-reporting"
     : view === "simple-resource"
@@ -79,6 +82,8 @@ export function TeacherStageView({
       return <NewShowcaseTeacherView immersive={immersive} course={course} presentation={presentation} focus={focus?.stageKey === "showcase" ? focus : undefined} controller={showcaseController} onNextStage={onNextStage} />;
     case "experiment-posttest":
       return <NewExperimentPosttestTeacherView course={course} presentation={presentation} focus={focus?.stageKey === "reflection" ? focus : undefined} />;
+    case "pbl-evaluation":
+      return course.evaluationContractVersion === 2 ? <TeacherPblEvaluation course={course} presentation={presentation} /> : <NewExperimentPosttestTeacherView course={course} presentation={presentation} />;
     default:
       return (
         <SimplifiedTeacherStageView

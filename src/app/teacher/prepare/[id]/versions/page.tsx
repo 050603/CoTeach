@@ -1,14 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { useParams, useRouter } from "next/navigation";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AlertTriangle, ArrowLeft, BookOpenCheck, Clock3, GitBranch, History, RotateCcw } from "lucide-react";
-import { DashboardShell } from "@/components/dashboard-shell";
+import { PreparationShell } from "@/components/teacher/preparation-shell";
 import { StudentStageHost } from "@/components/openmaic-bridge/student-stage-host";
 import { Button, toast } from "@/components/ui";
 import { buttonVariants } from "@/components/ui/button";
-import { courseDetailedEditHref } from "@/lib/courses/preparation-navigation";
+import { courseDetailedEditHref, resolvePreparationReturnHref } from "@/lib/courses/preparation-navigation";
 import { useCourse, useSession } from "@/lib/session/store";
 import type { PblTemplateVersionDetail, PblTemplateVersionSummary } from "@/lib/platform/pbl-template-repository";
 
@@ -40,6 +40,7 @@ function dateLabel(value: string): string {
 export default function CourseVersionsPage() {
   const params = useParams<{ id: string }>();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const session = useSession();
   const course = useCourse(params?.id);
   const [selectedVersion, setSelectedVersion] = useState<number>();
@@ -86,7 +87,7 @@ export default function CourseVersionsPage() {
       const payload = await response.json() as { version?: number; error?: string };
       if (!response.ok) throw new Error(payload.error || "恢复失败");
       await session.refresh("teacher");
-      toast.success(`已从 v${history.selected.version} 创建草稿 v${payload.version}`, { description: "请检查课程和音频，并按发布中心提示完成终审。" });
+      toast.success(`已从 v${history.selected.version} 创建草稿 v${payload.version}`, { description: "请检查课程和音频，并按课程详情提示完成终审。" });
       router.push(courseDetailedEditHref(params.id));
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "恢复失败";
@@ -99,9 +100,9 @@ export default function CourseVersionsPage() {
   const selected = history && history.selected.version === (selectedVersion ?? history.latestVersion) ? history.selected : undefined;
   const current = history?.versions[0];
   const isCurrent = Boolean(selected && selected.version === history?.latestVersion);
-  const backHref = `/teacher/prepare/${encodeURIComponent(params.id)}/preview`;
+  const backHref = resolvePreparationReturnHref(searchParams.get("returnTo"), params.id);
 
-  return <DashboardShell backHref={backHref} backLabel="返回发布中心" role="teacher" userName={session.user.name} variant="bare" currentCourse={course ? { id: course.id, name: course.name, status: course.status } : undefined} wide>
+  return <PreparationShell backHref={backHref} backLabel="返回课程详情" role="teacher" userName={session.user.name} variant="bare" currentCourse={course ? { id: course.id, name: course.name, status: course.status } : undefined} wide>
     <main className="mx-auto w-full max-w-[1480px] pb-16">
       <header className="flex flex-wrap items-start justify-between gap-4 border-b border-stone-200 pb-5">
         <div>
@@ -109,7 +110,7 @@ export default function CourseVersionsPage() {
           <h1 className="mt-2 font-editorial text-2xl font-semibold text-stone-950 sm:text-3xl">{course?.name || selected?.name || "课程版本"}</h1>
           <p className="mt-2 max-w-3xl text-sm leading-6 text-stone-600">查看已发布版本和保留的历史草稿。恢复会建立一个新草稿，现有发布版本和课堂记录会继续保留。</p>
         </div>
-        <Link className={buttonVariants({ variant: "outline", className: "min-h-11" })} href={backHref}><ArrowLeft size={16} />返回发布中心</Link>
+        <Link className={buttonVariants({ variant: "outline", className: "min-h-11" })} href={backHref}><ArrowLeft size={16} />返回课程详情</Link>
       </header>
 
       {error ? <div className="mt-5 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800" role="alert"><AlertTriangle size={17} className="mt-0.5 shrink-0" />{error}</div> : null}
@@ -140,7 +141,7 @@ export default function CourseVersionsPage() {
               {!selected.classroomAvailable ? <p className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">此版本引用的课堂文件已缺失，无法完整恢复或预览。</p> : null}
               {restorePending ? <div className="mt-5 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950" role="group" aria-label="确认恢复历史版本">
                 <p className="font-bold">从 v{selected.version} 创建新草稿？</p>
-                <p className="mt-1 leading-6">当前{current?.status.toUpperCase() === "DRAFT" ? `草稿 v${current.version} 将保留在历史记录中；` : ""}新草稿需重新检查，并按发布中心提示完成终审。浏览器里尚未保存的编辑不会进入历史记录。</p>
+                <p className="mt-1 leading-6">当前{current?.status.toUpperCase() === "DRAFT" ? `草稿 v${current.version} 将保留在历史记录中；` : ""}新草稿需重新检查，并按课程详情提示完成终审。浏览器里尚未保存的编辑不会进入历史记录。</p>
                 <div className="mt-3 flex flex-wrap gap-2"><Button disabled={restoring} loading={restoring} onClick={() => void restoreVersion()} type="button">确认恢复</Button><Button disabled={restoring} onClick={() => setRestorePending(false)} type="button" variant="outline">取消</Button></div>
               </div> : null}
             </section>
@@ -174,7 +175,7 @@ export default function CourseVersionsPage() {
         </div>
       </div> : null}
     </main>
-  </DashboardShell>;
+  </PreparationShell>;
 }
 
 function VersionMetric({ icon, label, before, after }: { icon: React.ReactNode; label: string; before: string; after: string }) {

@@ -35,6 +35,58 @@ beforeAll(() => {
 });
 
 describe("PlateDocumentEditor collaboration edits", () => {
+  it.each(['accepted', 'rejected'] as const)("previews a multi-step delivery without saving, then resolves it as %s", async decision => {
+    const ref = createRef<PlateDocumentEditorHandle>();
+    const onChange = vi.fn();
+    const original = '<h2>观察记录</h2><p><strong>周一记录 3.5 升。</strong></p><p>删除这条重复说明。</p><p>保留学生原有结论。</p>';
+    const view = render(<PlateDocumentEditor ref={ref} value={original} onChange={onChange} />);
+    await act(async () => {});
+    await act(async () => {
+      expect(ref.current?.previewDelegatedWorkPlan([
+        { operation: 'replace', targetText: '周一记录 3.5 升。', content: '| 日期 | 记录 |\n| --- | --- |\n| 周一 | 3.5 升 |', description: '整理为表格' },
+        { operation: 'delete', targetText: '删除这条重复说明。', content: '', description: '删除重复' },
+        { operation: 'insert-before', targetText: '保留学生原有结论。', content: '表格说明。', description: '新增说明' },
+        { operation: 'append', targetText: '', content: '补充记录。', description: '追加记录' },
+      ])).toMatchObject({ ok: true, presentation: 'blocks' });
+    });
+    expect(onChange).not.toHaveBeenCalled();
+    const editor = view.container.querySelector('[data-slate-editor]')!;
+    expect(editor.textContent).toContain('周一记录 3.5 升。');
+    expect(editor.textContent).toContain('表格说明。');
+    expect(editor.querySelector('.bg-red-100')).toBeTruthy();
+    expect(editor.querySelector('.bg-emerald-100')).toBeTruthy();
+    await act(async () => {
+      const result = ref.current?.resolveAiSuggestion(decision);
+      expect(result?.ok).toBe(true);
+      const html = withoutDocumentBlockIds(result!.afterHtml!);
+      if (decision === 'accepted') {
+        expect(html).toContain('<table>');
+        expect(html).toContain('3.5 升');
+        expect(html).toContain('表格说明。');
+        expect(html).toContain('补充记录。');
+        expect(html).not.toContain('删除这条重复说明');
+        expect(html).not.toContain('周一记录 3.5 升');
+      } else expect(html).toBe(original);
+    });
+    expect(editor.querySelector('.bg-red-100')).toBeNull();
+    expect(editor.querySelector('.bg-emerald-100')).toBeNull();
+    if (decision === 'rejected') expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("leaves the whole document intact when a later delivery action has an ambiguous anchor", async () => {
+    const ref = createRef<PlateDocumentEditorHandle>();
+    const onChange = vi.fn();
+    const view = render(<PlateDocumentEditor ref={ref} value="<p>首段。</p><p>重复。</p><p>重复。</p>" onChange={onChange} />);
+    await act(async () => {});
+    await act(async () => {
+      expect(ref.current?.previewDelegatedWorkPlan([
+        { operation: 'replace', targetText: '首段。', content: '修改首段。', description: '修改' },
+        { operation: 'delete', targetText: '重复。', content: '', description: '删除' },
+      ])).toMatchObject({ ok: false, reason: expect.stringContaining('多个相同') });
+    });
+    expect(view.container.querySelector('[data-slate-editor]')?.textContent).toBe('首段。重复。重复。');
+    expect(onChange).not.toHaveBeenCalled();
+  });
   it("serializes comment-split leaves as one run without changing any saved text format", () => {
     const formats = {
       bold: true, italic: true, underline: true, strikethrough: true,

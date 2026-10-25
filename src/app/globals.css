@@ -284,17 +284,20 @@ select {
   touch-action: manipulation;
 }
 
-:focus-visible {
-  /* Keep keyboard focus unmistakable without letting the ring collide with
-     neighbouring controls or divider lines. Tailwind ring utilities inherit
-     the same inset treatment, so local 2–3px rings do not expand outward. */
-  --tw-ring-inset: inset !important;
-  --tw-ring-offset-width: 0px !important;
-  --tw-ring-offset-shadow: 0 0 #0000 !important;
-  --tw-ring-shadow: 0 0 #0000 !important;
-  outline: 2px solid var(--pbl-focus-color, var(--pbl-teacher)) !important;
-  outline-offset: -2px !important;
-  border-radius: var(--radius-xs);
+@layer base {
+  /* A fallback for keyboard navigation. Inputs and editors own their focus
+     surface; their utilities or scoped styles must be able to replace this
+     without a second frame, changed corners, or overridden ring shadows. */
+  :where(:focus-visible) {
+    outline: 2px solid var(--pbl-focus-color, var(--pbl-teacher));
+    outline-offset: -2px;
+  }
+}
+
+/* Monaco's internal typing targets are not the visible editor boundary.
+   Keep its toolbar, search fields and other keyboard focus cues intact. */
+.monaco-editor :is(textarea.inputarea, .native-edit-context):focus {
+  outline: none;
 }
 
 /* The quick-course composer uses its rounded container as the focus surface. */

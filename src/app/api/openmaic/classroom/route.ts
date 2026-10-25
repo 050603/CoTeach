@@ -1,7 +1,9 @@
 import { withReadApiBoundary, readApiOptionsFor, readApiMethodNotAllowed } from "@/lib/auth/read-api-boundary";
 import { withHttpMetrics } from "@/lib/observability/http";
 import { type NextRequest } from 'next/server';
-import { apiSuccess, apiError, API_ERROR_CODES } from '@openmaic/lib/server/api-response';
+import { createHash } from 'node:crypto';
+import { apiError, API_ERROR_CODES } from '@openmaic/lib/server/api-response';
+import { runtimeAssetMatchesIfNoneMatch } from '@openmaic/lib/server/runtime-asset-cache';
 import {
   isValidClassroomId,
   readClassroom,
@@ -45,12 +47,25 @@ async function getMeasured(request: NextRequest) {
       return apiError(API_ERROR_CODES.INVALID_REQUEST, 404, 'Classroom not found');
     }
 
-    return apiSuccess({ classroom: {
+    const body = JSON.stringify({ success: true, classroom: {
       ...classroom,
       generationPreview: 'generationPreview' in classroom
         ? classroom.generationPreview
         : classroomPreviewStatus(classroom),
     } });
+    // Re-entering a classroom still checks live access and the exact content,
+    // while unchanged lessons need no second transfer over the campus uplink.
+    const etag = `W/"${createHash('sha256').update(body).digest('hex')}"`;
+    const headers = {
+      'Content-Type': 'application/json',
+      'Cache-Control': 'private, no-cache, must-revalidate',
+      Vary: 'Cookie, Authorization, X-OpenPBL-Role',
+      ETag: etag,
+    };
+    if (runtimeAssetMatchesIfNoneMatch(request.headers.get('if-none-match'), etag)) {
+      return new Response(null, { status: 304, headers });
+    }
+    return new Response(body, { headers });
   } catch (error) {
     log.error(
       `Classroom retrieval failed [id=${request.nextUrl.searchParams.get('id') ?? 'unknown'}]:`,

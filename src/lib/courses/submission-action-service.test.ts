@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActionEnvelope } from "./contracts";
 import type { AuthClaims } from "@/lib/auth/session";
@@ -11,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     classroomSubmission: { findFirst: vi.fn(), findUnique: vi.fn(), upsert: vi.fn() },
     classroomInstance: { update: vi.fn() },
     domainEvent: { findUnique: vi.fn(), create: vi.fn() },
+    aiInteractionEvent: { findFirst: vi.fn() },
   },
 }));
 vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: (fn: (tx: typeof mocks.tx) => unknown) => fn(mocks.tx) }));
@@ -44,6 +46,17 @@ describe("student draft receipts and versions", () => {
     expect(mocks.load).not.toHaveBeenCalled();
     expect(mocks.access).not.toHaveBeenCalled();
     expect(mocks.tx.classroomSubmission.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({ participationId: "participation", submittedAt: null, payload: expect.objectContaining({ view: expect.objectContaining({ version: 1, content: "新内容" }) }) }) }));
+  });
+  it("stores verified AI linkage only after scoped source and saved-version checks", async () => {
+    const before = "旧内容";
+    const hash = (content: string) => createHash("sha256").update(content).digest("hex");
+    mocks.tx.classroomSubmission.findUnique.mockResolvedValue({ payload: { view: { ...submission, content: before, version: 2 } } });
+    mocks.tx.aiInteractionEvent.findFirst.mockResolvedValue({ id: "authoritative-response", requestId: "ai-request", payload: { detail: { contributionId: "contribution" } } });
+    const request = envelope(2);
+    if (request.action.type !== "UPSERT_SUBMISSION") throw new Error("fixture");
+    request.action.payload.aiRevisionSource = { requestId: "ai-request", action: "adopted", beforeContentHash: hash(before), afterContentHash: hash(submission.content) };
+    expect(await executeCourseAction("course", request, claims)).toMatchObject({ submissionVersion: 3 });
+    expect(mocks.tx.domainEvent.create.mock.calls[0][0].data.payload.action.payload.verifiedAiRevision).toMatchObject({ status: "verified", eventId: "authoritative-response", beforeVersion: 2, afterVersion: 3 });
   });
   it("preserves immutable draft metadata without loading the previous document on successful CAS", async () => {
     const previous = { ...submission, id: "original", createdAt: "2025-01-01T00:00:00.000Z", content: "old".repeat(10000), version: 2 };

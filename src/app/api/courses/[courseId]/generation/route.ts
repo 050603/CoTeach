@@ -14,6 +14,7 @@ import { formatPersistedCourseGenerationErrorForTeacher } from "@/lib/course-gen
 import { courseGenerationPreviewClassroomId } from "@/lib/course-generation/generation-preview";
 import { authorizeTemplateRequest } from "@/lib/platform/template-access";
 import { loadPblTemplateCourse } from "@/lib/platform/pbl-template-repository";
+import { activeConfirmedPreparation, hasCurrentPreparationSource } from '@/lib/course-design/preparation-source';
 import {
   assertRequestedClassroomMediaProviders,
   classroomMediaConfigurationErrorResponse,
@@ -111,6 +112,13 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ c
     return Response.json({ error: "INVALID_GENERATION_ACTION" }, { status: 400 });
   }
   const backgroundEnabled = isBackgroundCourseGenerationEnabled();
+  const existingJob = await contentGenerationJobs.findUnique({ where: { courseId } });
+  if (existingJob) {
+    const course = await loadPblTemplateCourse(courseId);
+    if (course && !hasCurrentPreparationSource(course, (existingJob.request as unknown as PersistedCourseGenerationRequest).preparationIdentity)) {
+      return Response.json({ error: 'PREPARATION_SOURCE_CHANGED', detail: '协同备课目标已经修改或切换，请从最新确认的方案重新生成。' }, { status: 409 });
+    }
+  }
   if (body.action === "resume-from-checkpoints" || body.action === 'regenerate-failed-stages') {
     let resumed;
     try {
@@ -158,6 +166,13 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
   const body = await request.json() as PersistedCourseGenerationRequest;
   if (body.courseId !== courseId || typeof body.requirement !== "string" || !body.requirement.trim()) {
     return Response.json({ error: "Invalid generation request" }, { status: 400 });
+  }
+  if (activeConfirmedPreparation(course) || course.content?.preparationSource === 'collaborative-preparation' || body.preparationIdentity) {
+    const saved = await contentGenerationJobs.findUnique({ where: { courseId } });
+    if (!saved || !hasCurrentPreparationSource(course, (saved.request as unknown as PersistedCourseGenerationRequest).preparationIdentity)) {
+      return Response.json({ error: 'PREPARATION_SOURCE_CHANGED', detail: '请先使用已确认的协同备课方案完成课程设计。' }, { status: 409 });
+    }
+    return Response.json({ error: 'PERSISTED_GENERATION_REQUIRED', detail: '协同备课课程请继续已保存的课堂任务，避免覆盖已确认的大纲。' }, { status: 409 });
   }
   if (body.generationScope !== undefined
     && body.generationScope !== "full-course"

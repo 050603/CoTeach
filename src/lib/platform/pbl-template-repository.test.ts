@@ -35,6 +35,17 @@ describe("V2 PBL template persistence", () => {
     expect(mocks.updateVersion).not.toHaveBeenCalled();
     expect(mocks.createVersion).toHaveBeenCalledWith({ data: expect.objectContaining({ templateId: "template", version: 2, status: "DRAFT", snapshot: expect.objectContaining({ design: expect.objectContaining({ name: "Revised" }) }) }) });
   });
+  it("saves a monitoring default into a new draft while preserving the published classroom source", async () => {
+    const published = template("PUBLISHED");
+    mocks.template.mockResolvedValue(published);
+    await savePblTemplateCourse({ ...course, version: now.getTime(), status: "ready",
+      pblConfig: { ...course.pblConfig!, documentPasteMonitoringEnabled: true } }, "teacher");
+    expect(mocks.updateVersion).not.toHaveBeenCalled();
+    expect(mocks.createVersion).toHaveBeenCalledWith({ data: expect.objectContaining({ status: "DRAFT", version: 2,
+      snapshot: expect.objectContaining({ design: expect.objectContaining({ pblConfig: expect.objectContaining({ documentPasteMonitoringEnabled: true }) }) }),
+    }) });
+    expect(published.versions[0].snapshot.design.pblConfig?.documentPasteMonitoringEnabled).toBe(false);
+  });
   it("publishes a draft without mutating any previous version", async () => {
     await savePblTemplateCourse({ ...course, version: now.getTime(), status: "ready" }, "teacher");
     expect(mocks.updateVersion).toHaveBeenCalledWith({ where: { id: "v1" }, data: expect.objectContaining({ status: "PUBLISHED" }) });

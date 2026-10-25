@@ -7,10 +7,11 @@ import { AiLearningView } from "@/components/views/student/ai-learning";
 import { StudentCourseAnswerReview } from "@/components/classroom/student-course-answer-review";
 import { useSession } from "@/lib/session/store";
 import type { Course } from "@/lib/session/types";
+import { StudentPblEvaluation } from "@/components/evaluation/student-evaluation";
 
 export function StudentClassroomFinishedState({ course }: { course: Course }) {
   const { studentId } = useSession();
-  const [tab, setTab] = useState<"lesson" | "answers">("lesson");
+  const [tab, setTab] = useState<"lesson" | "answers" | "evaluation">("lesson");
   const [returnParticipationId, setReturnParticipationId] = useState<string>();
   useEffect(() => {
     let disposed = false;
@@ -38,8 +39,9 @@ export function StudentClassroomFinishedState({ course }: { course: Course }) {
         className={`inline-flex min-h-11 items-center gap-2 rounded-lg border px-4 text-sm font-semibold ${tab === key ? "border-[var(--pbl-student)] bg-[var(--pbl-student)] text-white" : "border-stone-200 bg-white text-stone-600"}`}
         key={key} onClick={() => setTab(key)} type="button"
       ><Icon size={17} />{title}</button>)}
+      {course.evaluationContractVersion === 2 ? <button aria-pressed={tab === "evaluation"} className={`inline-flex min-h-11 items-center gap-2 rounded-lg border px-4 text-sm font-semibold ${tab === "evaluation" ? "border-[var(--pbl-student)] bg-[var(--pbl-student)] text-white" : "border-stone-200 bg-white text-stone-600"}`} onClick={() => setTab("evaluation")} type="button">项目评价</button> : null}
     </nav>
-    {tab === "lesson" ? <section aria-label="AI 课程回看" className="h-[calc(100dvh-18rem)] min-h-80 overflow-hidden rounded-xl border border-stone-200 bg-white">
+    {tab === "evaluation" ? <StudentPblEvaluation course={course} initialTab="results" /> : tab === "lesson" ? <section aria-label="AI 课程回看" className="h-[calc(100dvh-18rem)] min-h-80 overflow-hidden rounded-xl border border-stone-200 bg-white">
       <AiLearningView course={course} />
     </section> : studentId ? <StudentCourseAnswerReview course={course} studentId={studentId} /> : <p className="py-8 text-sm text-stone-600">正在加载本人的作答记录…</p>}
   </div>;

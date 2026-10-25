@@ -1,6 +1,5 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFile as readRealFile } from 'node:fs/promises';
 import type { NextRequest } from 'next/server';
 import { normalizePlayableWav } from '@openmaic/lib/audio/wav-container';
 
@@ -18,7 +17,7 @@ vi.mock('@/lib/uploads/file-stream', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/uploads/file-stream')>(), streamFileBytes: mocks.stream,
 }));
 
-import { GET } from './route';
+import { GET, HEAD } from './route';
 
 const context = { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', 'voice.mp3'] }) };
 function request(range?: string, signal?: AbortSignal) {
@@ -26,6 +25,9 @@ function request(range?: string, signal?: AbortSignal) {
     headers: range === undefined ? {} : { Range: range },
     signal,
   }) as NextRequest;
+}
+function conditionalRequest(headers: Record<string, string>, method = 'GET') {
+  return new Request('http://localhost/api/openmaic/classroom-media/classroom/audio/voice.mp3', { headers, method }) as NextRequest;
 }
 
 function wav(payload: Uint8Array, sentinelSizes = false): Uint8Array {
@@ -47,11 +49,12 @@ function wav(payload: Uint8Array, sentinelSizes = false): Uint8Array {
   return bytes;
 }
 
+let fileRevision = 0;
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.authorize.mockResolvedValue(null);
   mocks.readFile.mockResolvedValue(Buffer.from('0123456789'));
-  mocks.stat.mockResolvedValue({ size: 10 });
+  mocks.stat.mockResolvedValue({ size: BigInt(10), dev: BigInt(1), ino: BigInt(2), mtimeNs: BigInt(++fileRevision), ctimeNs: BigInt(fileRevision) });
   mocks.stream.mockImplementation(async (_path: string, options: { start?: number; end?: number }) => {
     const bytes = Buffer.from('0123456789').subarray(options.start ?? 0, options.end === undefined ? undefined : options.end + 1);
     return new ReadableStream({ start(controller) { controller.enqueue(bytes); controller.close(); } });
@@ -59,6 +62,94 @@ beforeEach(() => {
 });
 
 describe('classroom media byte ranges', () => {
+  it('revalidates retained browser bytes after authorization without reopening the body', async () => {
+    const response = await GET(request(), context);
+    const etag = response.headers.get('etag')!;
+    expect(etag).toMatch(/^W\/"/);
+    expect(response.headers.get('vary')).toBe('Cookie, Authorization');
+    const cached = await GET(conditionalRequest({ 'If-None-Match': etag }), context);
+    expect(cached.status).toBe(304);
+    expect(await cached.text()).toBe('');
+    expect(cached.headers.get('etag')).toBe(etag);
+    expect(mocks.authorize).toHaveBeenCalledTimes(2);
+    expect(mocks.stream).toHaveBeenCalledTimes(1);
+    mocks.authorize.mockResolvedValueOnce(new Response('Denied', { status: 403 }));
+    expect((await GET(conditionalRequest({ 'If-None-Match': etag }), context)).status).toBe(403);
+    mocks.stat.mockResolvedValue({ size: BigInt(10), dev: BigInt(1), ino: BigInt(2), mtimeNs: BigInt(++fileRevision), ctimeNs: BigInt(fileRevision) });
+    const updated = await GET(conditionalRequest({ 'If-None-Match': etag }), context);
+    expect(updated.status).toBe(200);
+    expect(updated.headers.get('etag')).not.toBe(etag);
+  });
+
+  it('returns the full current body when If-Range cannot strongly validate it', async () => {
+    const first = await GET(request(), context);
+    for (const validator of [first.headers.get('etag')!, '"older"', 'Wed, 21 Oct 2015 07:28:00 GMT']) {
+      const response = await GET(conditionalRequest({ Range: 'bytes=2-5', 'If-Range': validator }), context);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-range')).toBeNull();
+      expect(await response.text()).toBe('0123456789');
+    }
+  });
+
+  it('serves HEAD metadata without opening a stream', async () => {
+    const response = await HEAD(conditionalRequest({ Range: 'bytes=2-5' }, 'HEAD'), context);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-length')).toBe('10');
+    expect(await response.text()).toBe('');
+    expect(mocks.stream).not.toHaveBeenCalled();
+  });
+
+  it('reuses normalized WAV reads and invalidates them when the source file changes', async () => {
+    const source = Buffer.from(wav(Uint8Array.from([1, 0, 2, 0])));
+    mocks.readFile.mockResolvedValue(source);
+    const wavContext = { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', 'voice.wav'] }) };
+    const initial = await Promise.all(Array.from({ length: 30 }, () => GET(request('bytes=44-47'), wavContext)));
+    expect(initial.every(response => response.status === 206)).toBe(true);
+    await Promise.all(initial.map(response => response.arrayBuffer()));
+    expect(mocks.readFile).toHaveBeenCalledTimes(1);
+    const etag = initial[0].headers.get('etag')!;
+    expect((await GET(conditionalRequest({ 'If-None-Match': etag }), wavContext)).status).toBe(304);
+    expect(mocks.readFile).toHaveBeenCalledTimes(1);
+    mocks.stat.mockResolvedValue({ size: BigInt(source.length), dev: BigInt(1), ino: BigInt(2), mtimeNs: BigInt(++fileRevision), ctimeNs: BigInt(fileRevision) });
+    mocks.readFile.mockResolvedValue(Buffer.from(wav(Uint8Array.from([3, 0, 4, 0]))));
+    const updated = await GET(request('bytes=44-47'), wavContext);
+    expect(new Uint8Array(await updated.arrayBuffer())).toEqual(Uint8Array.from([3, 0, 4, 0]));
+    expect(updated.headers.get('etag')).not.toBe(etag);
+    expect(mocks.readFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('resumes WAV byte ranges only when the exact playable representation still matches', async () => {
+    const source = Buffer.from(wav(Uint8Array.from([1, 0, 2, 0])));
+    mocks.readFile.mockResolvedValue(source);
+    const wavContext = { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', 'voice.wav'] }) };
+    const full = await GET(request(), wavContext);
+    const etag = full.headers.get('etag')!;
+    expect(etag).toMatch(/^"/);
+    const resumed = await GET(conditionalRequest({ Range: 'bytes=44-47', 'If-Range': etag }), wavContext);
+    expect(resumed.status).toBe(206);
+    expect(resumed.headers.get('etag')).toBe(etag);
+    expect(new Uint8Array(await resumed.arrayBuffer())).toEqual(Uint8Array.from([1, 0, 2, 0]));
+    const stale = await GET(conditionalRequest({ Range: 'bytes=44-47', 'If-Range': '"old-audio"' }), wavContext);
+    expect(stale.status).toBe(200);
+    expect(new Uint8Array(await stale.arrayBuffer())).toEqual(new Uint8Array(source));
+  });
+
+  it('retries a WAV changed during reading and never caches its bytes under the previous identity', async () => {
+    const oldStat = await mocks.stat();
+    const newStat = { ...oldStat, mtimeNs: BigInt(++fileRevision), ctimeNs: BigInt(fileRevision) };
+    mocks.stat.mockResolvedValue(newStat).mockResolvedValueOnce(oldStat);
+    mocks.readFile.mockResolvedValueOnce(Buffer.from(wav(Uint8Array.from([1, 0]))))
+      .mockResolvedValue(Buffer.from(wav(Uint8Array.from([2, 0]))));
+    const wavContext = { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', 'voice.wav'] }) };
+    const response = await GET(request('bytes=44-45'), wavContext);
+    expect(response.status).toBe(206);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(Uint8Array.from([2, 0]));
+    expect(mocks.readFile).toHaveBeenCalledTimes(2);
+    const replay = await GET(request('bytes=44-45'), wavContext);
+    expect(new Uint8Array(await replay.arrayBuffer())).toEqual(Uint8Array.from([2, 0]));
+    expect(mocks.readFile).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps full responses private and announces seekable byte-range support', async () => {
     const response = await GET(request(), context);
     expect(response.status).toBe(200);
@@ -66,7 +157,7 @@ describe('classroom media byte ranges', () => {
     expect(response.headers.get('accept-ranges')).toBe('bytes');
     expect(response.headers.get('content-length')).toBe('10');
     expect(response.headers.get('content-type')).toBe('audio/mpeg');
-    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.headers.get('cache-control')).toBe('private, no-cache, must-revalidate');
     expect(response.headers.get('content-range')).toBeNull();
     expect(mocks.readFile).not.toHaveBeenCalled();
     expect(mocks.stream).toHaveBeenCalledWith('/classroom-media-test/classroom/audio/voice.mp3', { signal: expect.any(AbortSignal) });
@@ -86,7 +177,8 @@ describe('classroom media byte ranges', () => {
     expect(response.headers.get('content-range')).toBe(contentRange);
     expect(response.headers.get('content-length')).toBe(String(body.length));
     expect(response.headers.get('accept-ranges')).toBe('bytes');
-    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.headers.get('etag')).toBeNull();
+    expect(response.headers.get('cache-control')).toBe('private, no-cache, must-revalidate');
     expect(mocks.authorize).toHaveBeenCalledOnce();
   });
 
@@ -95,7 +187,7 @@ describe('classroom media byte ranges', () => {
     expect(response.status).toBe(416);
     expect(response.headers.get('content-range')).toBe('bytes */10');
     expect(response.headers.get('accept-ranges')).toBe('bytes');
-    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.headers.get('cache-control')).toBe('private, no-cache, must-revalidate');
     expect(await response.text()).toBe('');
   });
 
@@ -129,7 +221,7 @@ describe('classroom media byte ranges', () => {
     const wavContext = { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', 'voice.wav'] }) };
     const response = await GET(request(), wavContext);
     expect(response.headers.get('content-length')).toBe(String(source.length));
-    expect(response.headers.get('cache-control')).toBe('private, no-store');
+    expect(response.headers.get('cache-control')).toBe('private, no-cache, must-revalidate');
     const reader = response.body!.getReader();
     let count = 0;
     for (;;) {
@@ -163,7 +255,7 @@ describe('classroom media byte ranges', () => {
     const denied = await GET(request('bytes=44-99'), wavContext);
     expect(denied.status).toBe(403);
     expect(mocks.authorize).toHaveBeenCalledTimes(3);
-    expect(mocks.readFile).toHaveBeenCalledTimes(2);
+    expect(mocks.readFile).toHaveBeenCalledTimes(1);
     expect(source.length).toBe(200_044);
   });
 
@@ -205,18 +297,16 @@ describe('classroom media byte ranges', () => {
   it('distinguishes a cancelled WAV read from server failures before response headers', async () => {
     const abort = new AbortController(); abort.abort();
     const wavContext = { params: Promise.resolve({ classroomId: 'classroom', path: ['audio', 'voice.wav'] }) };
-    const aborted = await readRealFile(new URL('./route.ts', import.meta.url), { signal: abort.signal }).catch(error => error);
-    expect(aborted).toMatchObject({ name: 'AbortError', code: 'ABORT_ERR' });
-    mocks.readFile.mockRejectedValueOnce(aborted);
     const cancelled = await GET(request(undefined, abort.signal), wavContext);
     expect(cancelled.status).toBe(499);
     expect(cancelled.headers.get('cache-control')).toBe('private, no-store');
     expect(await cancelled.text()).toBe('');
+    expect(mocks.readFile).not.toHaveBeenCalled();
     mocks.readFile.mockRejectedValueOnce(Object.assign(new Error('disk failure'), { code: 'EIO' }));
-    expect((await GET(request(undefined, abort.signal), wavContext)).status).toBe(500);
+    expect((await GET(request(), wavContext)).status).toBe(500);
+    const aborted = Object.assign(new Error('aborted'), { name: 'AbortError', code: 'ABORT_ERR' });
     mocks.readFile.mockRejectedValueOnce(aborted);
     expect((await GET(request(), wavContext)).status).toBe(500);
-    // The existing non-WAV file-stream error contract is outside this change.
     mocks.stat.mockRejectedValueOnce(aborted);
     expect((await GET(request(undefined, abort.signal), context)).status).toBe(500);
   });

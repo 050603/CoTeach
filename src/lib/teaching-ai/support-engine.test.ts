@@ -355,7 +355,7 @@ describe("teaching AI support engine", () => {
     expect(draft.evidence).toContain("当前文档只描述宣传方案");
   });
 
-  it("applies teacher guidance and converts unsupported process dimensions to zero", async () => {
+  it("applies teacher guidance without treating missing evidence as zero", async () => {
     llmMock.callLLM.mockResolvedValueOnce(JSON.stringify({
       summary: "学生已完成项目意图，尚缺少实践与迭代证据。",
       dimensions: [
@@ -414,7 +414,7 @@ describe("teaching AI support engine", () => {
       teacherGuidance: "重点检查测试方法是否可靠，不要因为选题新颖加分。",
     });
 
-    expect(result.dimensions.map((dimension) => dimension.score)).toEqual([60, 0, 0, 0, 0]);
+    expect(result.dimensions.map((dimension) => dimension.score)).toEqual([60, null, null, null, null]);
     const messages = llmMock.callLLM.mock.calls[0]?.[0] as Array<{ content: string }>;
     expect(messages[1]?.content).toContain("重点检查测试方法是否可靠");
     expect(messages[1]?.content).toContain("阶段=项目实践");

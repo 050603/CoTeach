@@ -98,7 +98,7 @@ export type SessionAction =
       type: "UPDATE_STUDENT_PROGRESS";
       payload: { courseId: string; studentId: string; stageKey: string; value: number };
     }
-  | { type: "UPSERT_SUBMISSION"; payload: { courseId: string; submission: ClassroomSubmission; expectedSubmissionVersion?: number } }
+  | { type: "UPSERT_SUBMISSION"; payload: { courseId: string; submission: ClassroomSubmission; expectedSubmissionVersion?: number; aiRevisionSource?: import("./types").AiRevisionSource } }
   | { type: "ADD_FEEDBACK"; payload: { courseId: string; feedback: TeacherFeedback } }
   | { type: "UPSERT_RUBRIC_SCORE"; payload: { courseId: string; score: RubricScore } }
   | { type: "UPSERT_REFLECTION"; payload: { courseId: string; reflection: ReflectionRecord } }
@@ -1002,7 +1002,7 @@ function activity(actor: string, action: string, detail: string | undefined, cre
 
 export function normalizeCourse(course: Course): Course {
   const observedStageKey = course.stages?.[course.currentStageIndex]?.key;
-  const stages = getStagesForSystemMode();
+  const stages = getStagesForSystemMode(undefined, course.evaluationContractVersion ?? 1);
   const currentStageIndex = Math.max(
     0,
     stages.findIndex((stage) => stage.key === mapStageKeyToSystemMode(observedStageKey)),

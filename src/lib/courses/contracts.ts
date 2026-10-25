@@ -106,6 +106,15 @@ const SubmissionActionSchema = z.object({
   payload: z.object({
     courseId: z.string().min(1).max(128),
     expectedSubmissionVersion: z.number().int().nonnegative().optional(),
+    aiRevisionSource: z.object({
+      requestId: z.string().min(1).max(160).optional(),
+      contributionId: z.string().min(1).max(160).optional(),
+      eventId: z.string().min(1).max(160).optional(),
+      decisionEventId: z.string().min(1).max(160).optional(),
+      action: z.enum(["adopted", "undo"]),
+      beforeContentHash: z.string().regex(/^[a-f0-9]{64}$/),
+      afterContentHash: z.string().regex(/^[a-f0-9]{64}$/),
+    }).strict().refine((source) => Boolean(source.requestId || source.contributionId || source.eventId), "请提供 AI 来源标识").optional(),
     submission: z.object({
       id: z.string().min(1).max(128),
       courseId: z.string().min(1).max(128),
@@ -134,6 +143,7 @@ const SubmissionActionSchema = z.object({
       }).strict()).max(20).optional(),
       status: z.enum(["draft", "submitted", "failed"]).optional(),
       submittedAt: z.iso.datetime().optional(),
+      revisionNote: z.string().trim().max(2000).optional(),
       version: z.number().int().positive().optional(),
       createdAt: z.iso.datetime(),
       updatedAt: z.iso.datetime(),

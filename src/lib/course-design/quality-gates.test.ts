@@ -218,3 +218,16 @@ describe("quick course design quality gates", () => {
     expect(result.issues.join("；")).toContain("尚未通过讲解页完整教学");
   });
 });
+
+describe("teacher-final design contract", () => {
+  it("keeps AI process feedback independent and never forces AI scoring weights", () => {
+    const plan = ensureEvaluationResponsibility({ scoringMode: "teacher-final", dimensions: [
+      { id: "knowledge", name: "知识应用", weight: 50, description: "应用知识", responsibleRole: "teacher" },
+      { id: "evidence", name: "证据论证", weight: 50, description: "验证", responsibleRole: "teacher" },
+    ], overallRubric: "教师定评" });
+    expect(plan.dimensions.map(d => d.weight)).toEqual([50, 50]);
+    expect(plan.flows?.find(f => f.sourceRole === "ai")).toMatchObject({ scored: false, weight: 0 });
+    expect(plan.flows?.find(f => f.sourceRole === "teacher")).toMatchObject({ scored: true, weight: 100 });
+    expect(evaluateEvaluationPlan(plan).passed).toBe(true);
+  });
+});

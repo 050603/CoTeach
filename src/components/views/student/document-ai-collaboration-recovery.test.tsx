@@ -74,7 +74,7 @@ vi.mock('@/components/plate-document-editor', async () => {
     useImperativeHandle(props.ref, () => ({
       getBlockCandidates: () => [], resolveCommentSelection: () => null,
       replaceRange: vi.fn(), insertAtCursor: vi.fn(),
-      applyDelegatedWorkPlan: state.apply, focus: vi.fn(),
+      applyDelegatedWorkPlan: state.apply, previewDelegatedWorkPlan: () => ({ ok: true, presentation: 'blocks' }), focus: vi.fn(),
       previewAiSuggestion: vi.fn(), resolveAiSuggestion: vi.fn(),
     }));
     return <>
@@ -249,7 +249,7 @@ it('blocks adoption after the document changes while a delivery waits for confir
     deliverable: { title: '原始记录表', summary: '按日期整理已有记录。', content: '| 周一 | 3.5 升 |\\n| 周二 | 8 升 |',
       documentActions: [{ operation: 'replace', targetText: '周一记录了 3.5 升，周二记录了 8 升。', content: '记录表', description: '整理原始记录格式' }], sources: [], researchMode: 'model' },
   } }));
-  await submit('请把已有原始记录排成表格，保留所有数值。');
+  await submit('请把已有原始记录排成表格，保留所有数值，先给我审阅，不要直接应用。');
   expect(state.workspace.pendingDelivery).not.toBeNull();
   const newer = '<p>学生新增了周三记录，不能被旧交付覆盖。</p>';
   act(() => state.editor.onChange(newer));

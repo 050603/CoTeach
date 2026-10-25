@@ -259,7 +259,7 @@ async function assertEditorChrome(page: Page) {
   // the canvas after editing a board without changing the measured viewport.
   await page.locator('main').evaluate((element) => element.scrollTo({ top: 0 }));
   await expect(page.locator('main header')).toHaveCount(1);
-  await expect(page.getByRole('button', { name: '返回预览发布', exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('button', { name: '返回课程详情', exact: true })).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole('button', { name: '保存课堂', exact: true })).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole('button', { name: '返回首页', exact: true })).toHaveCount(0);
   const logo = page.getByTestId('slide-nav-rail').getByRole('img', { name: 'CoTeach', exact: true });
@@ -286,9 +286,9 @@ async function assertEditorChrome(page: Page) {
 async function addBoard(page: Page) {
   const add = page.getByRole('button', { name: '添加白板', exact: true });
   await add.scrollIntoViewIfNeeded();
-  await expect(page.getByRole('button', { name: '返回预览发布', exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('button', { name: '返回课程详情', exact: true })).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole('button', { name: '保存课堂', exact: true })).toBeInViewport({ ratio: 1 });
-  await page.getByRole('button', { name: '返回预览发布', exact: true }).click({ trial: true });
+  await page.getByRole('button', { name: '返回课程详情', exact: true }).click({ trial: true });
   await add.click();
   const dialog = page.getByRole('dialog', { name: '编辑白板', exact: true });
   await expect(dialog).toBeVisible({ timeout: 2_000 });
@@ -404,7 +404,7 @@ test('opening and browsing text pages preserves data, saved status and valid wai
   await page.route(`**/teacher/prepare/${courseId}/preview`, (route) => route.fulfill({
     contentType: 'text/html; charset=utf-8', body: '<main>测试预览</main>',
   }));
-  await page.getByRole('button', { name: '返回预览发布', exact: true }).click();
+  await page.getByRole('button', { name: '返回课程详情', exact: true }).click();
   await expect(page.getByText('测试预览', { exact: true })).toBeVisible();
   expect(dialogs).toEqual([]);
   expect(fixture.unexpected).toEqual([]);
@@ -886,7 +886,7 @@ test('video playback shows a retry when the browser denies automatic play', asyn
   scene.actions = [{ id: 'e2e-play-video', type: 'play_video', elementId: 'e2e-video' }];
   const fixture = await mockEditor(page, baseURL, classroom);
   await page.goto(`/teacher/prepare/${courseId}/preview?view=student`);
-  await expect(page.getByRole('tabpanel', { name: '学生课堂预览' })).toBeVisible();
+  await expect(page.getByRole('tabpanel', { name: '教学内容' })).toBeVisible();
   const video = page.locator('#screen-element-e2e-video video');
   await expect(video).toBeVisible();
   await page.getByRole('button', { name: '继续讲解' }).click();
@@ -1125,6 +1125,84 @@ test('an interrupted AI edit keeps completed changes and restoration while faili
   await expect(board).toContainText(aiBoardText);
   const patch = await saveClassroom(page, fixture, 1);
   expect(patch.scenes[0].content).toEqual(initialContent);
+  expect(fixture.unexpected).toEqual([]);
+  expect(fixture.errors).toEqual([]);
+});
+
+
+test('unsaved editor return keeps local changes on failure and restores the exact detail location after saving', async ({ page, baseURL }) => {
+  test.setTimeout(60_000);
+  const fixture = await mockEditor(page, baseURL, untouchedTextResource());
+  const returnTo = `/teacher/prepare/${courseId}/preview?view=content&stage=ai-learning&sceneId=${sceneId}`;
+  await page.goto(`/teacher/prepare/${courseId}/classroom-editor?returnTo=${encodeURIComponent(returnTo)}`);
+  const note = page.locator('#editable-element-untouched-note .ProseMirror');
+  await expect(note).toBeVisible();
+  await note.fill('需要保存后返回的教师修改');
+  await note.blur();
+  await page.getByRole('button', { name: '返回课程详情', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '保存当前修改后再离开？' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(note).toHaveText('需要保存后返回的教师修改');
+  let failNext = true;
+  await page.route(`**/api/courses/${courseId}/classroom-resource`, async (route) => {
+    if (route.request().method() === 'PATCH' && failNext) {
+      failNext = false;
+      return route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ success: false, error: '暂时无法保存' }) });
+    }
+    return route.fallback();
+  });
+  await page.getByRole('button', { name: '返回课程详情', exact: true }).click();
+  await dialog.getByRole('button', { name: '保存并继续', exact: true }).click();
+  await expect(dialog).toBeVisible();
+  await expect(note).toHaveText('需要保存后返回的教师修改');
+  expect(fixture.patches).toHaveLength(0);
+  await page.route(`**/teacher/prepare/${courseId}/preview?*`, (route) => route.fulfill({
+    contentType: 'text/html; charset=utf-8', body: '<main>返回原课程位置</main>',
+  }));
+  await dialog.getByRole('button', { name: '保存并继续', exact: true }).click();
+  await expect(page.getByText('返回原课程位置', { exact: true })).toBeVisible();
+  expect(new URL(page.url()).pathname + new URL(page.url()).search).toBe(returnTo);
+  expect(fixture.patches).toHaveLength(1);
+  expect(fixture.unexpected).toEqual([]);
+  expect(fixture.errors).toEqual([]);
+});
+
+test('browser Back and Forward wait for the unsaved editor decision before changing its location', async ({ page, baseURL }) => {
+  test.setTimeout(60_000);
+  const fixture = await mockEditor(page, baseURL, untouchedTextResource());
+  const initialHref = page.url();
+  await page.evaluate((scene) => { history.pushState(null, '', `${location.pathname}?sceneId=${scene}`); }, sceneId);
+  const note = page.locator('#editable-element-untouched-note .ProseMirror');
+  await expect(note).toBeVisible();
+  await expect(page.getByRole('button', { name: '保存课堂', exact: true })).toBeDisabled();
+  await note.fill('浏览器返回前的本地修改');
+  await note.blur();
+  await page.evaluate(() => history.back());
+  const dialog = page.getByRole('dialog', { name: '保存当前修改后再离开？' });
+  await expect(dialog).toBeVisible();
+  expect(new URL(page.url()).searchParams.get('sceneId')).toBe(sceneId);
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(note).toHaveText('浏览器返回前的本地修改');
+  await page.evaluate(() => history.back());
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: '放弃修改', exact: true }).click();
+  await expect(page).toHaveURL(initialHref);
+  await expect(page.getByRole('button', { name: '保存课堂', exact: true })).toBeDisabled();
+  await expect(note).toHaveText('浏览时保留原文及尺寸');
+  await note.fill('浏览器前进前的本地修改');
+  await note.blur();
+  await page.evaluate(() => history.forward());
+  await expect(dialog).toBeVisible();
+  await expect(page).toHaveURL(initialHref);
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(note).toHaveText('浏览器前进前的本地修改');
+  await page.evaluate(() => history.forward());
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: '放弃修改', exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`sceneId=${sceneId}`));
+  await expect(note).toHaveText('浏览时保留原文及尺寸');
+  expect(fixture.patches).toHaveLength(0);
   expect(fixture.unexpected).toEqual([]);
   expect(fixture.errors).toEqual([]);
 });

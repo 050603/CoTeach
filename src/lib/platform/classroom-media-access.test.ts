@@ -65,7 +65,8 @@ describe('precisely adopted classroom media access', () => {
   it('serves reused test audio through the full-course owner without granting the old classroom or other source assets', async () => {
     const response = await mediaGET(request(), { params: Promise.resolve({ classroomId: 'source-test', path: ['audio', 'speech-1.mp3'] }) });
     expect(response.status).toBe(200);
-    expect(response.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(response.headers.get('Cache-Control')).toBe('private, no-cache, must-revalidate');
+    expect(response.headers.get('Vary')).toBe('Cookie, Authorization');
     expect(await response.text()).toBe('persisted-audio');
     expect(response.headers.get('Content-Length')).toBe(String(Buffer.byteLength('persisted-audio')));
     expect(mocks.stream).toHaveBeenCalledExactlyOnceWith(path.resolve(CLASSROOMS_DIR, 'source-test', 'audio', 'speech-1.mp3'),
@@ -75,6 +76,12 @@ describe('precisely adopted classroom media access', () => {
     expect(mocks.templates).toHaveBeenCalledWith(expect.objectContaining({
       where: { ownerId: 'owner', status: { in: ['ACTIVE', 'active'] } },
     }));
+    const conditional = new NextRequest('http://localhost' + exact, { headers: { 'If-None-Match': response.headers.get('ETag')! } });
+    const context = { params: Promise.resolve({ classroomId: 'source-test', path: ['audio', 'speech-1.mp3'] }) };
+    expect((await mediaGET(conditional, context)).status).toBe(304);
+    mocks.templates.mockResolvedValue([]);
+    expect((await mediaGET(conditional, context)).status).toBe(403);
+    expect(mocks.stream).toHaveBeenCalledTimes(1);
   });
 
   it.each([401, 403])('does not open the media stream when actual authorization rejects the request (%s)', async status => {

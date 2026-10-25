@@ -13,6 +13,7 @@ class FakeAudio extends EventTarget {
   playbackRate = 1;
   currentTime = 0;
   duration = 10;
+  buffered: TimeRanges = { length: 0, start: () => 0, end: () => 0 };
   paused = true;
   ended = false;
   play = vi.fn(async () => {
@@ -36,6 +37,124 @@ describe('AudioPlayer playback', () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it('preloads only after the current clip is fully buffered and reuses the partial next response', async () => {
+    const instances: FakeAudio[] = [];
+    class PreloadAudio extends FakeAudio {
+      constructor() { super(); instances.push(this); }
+    }
+    vi.stubGlobal('Audio', PreloadAudio);
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const player = new AudioPlayer();
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650);
+    await playback;
+    const current = instances[0];
+    player.preloadNext('/next.mp3');
+    current.buffered = { length: 1, start: () => 0, end: () => 5 };
+    current.dispatchEvent(new Event('canplaythrough'));
+    expect(instances).toHaveLength(1);
+
+    current.buffered = { length: 1, start: () => 0, end: () => 10 };
+    current.dispatchEvent(new Event('progress'));
+    current.dispatchEvent(new Event('progress'));
+    expect(instances).toHaveLength(2);
+    const next = instances[1];
+    expect(next.src).toBe('/next.mp3');
+    expect(next.play).not.toHaveBeenCalled();
+    expect(next.load).toHaveBeenCalledOnce();
+    expect(next.buffered.length).toBe(0);
+
+    // Native media emits pause at the end before the engine advances.
+    current.ended = true;
+    current.dispatchEvent(new Event('pause'));
+    await expect(player.play('', '/next.mp3')).resolves.toBe(true);
+    expect(instances).toHaveLength(2);
+    expect(next.removeAttribute).not.toHaveBeenCalled();
+    expect(next.load).toHaveBeenCalledOnce();
+    expect(next.play).toHaveBeenCalledOnce();
+    player.stop();
+  });
+
+  it.each(['pause', 'waiting', 'stalled', 'hidden', 'stop', 'page change'] as const)(
+    'releases speculative downloads on %s', async (reason) => {
+      const instances: FakeAudio[] = [];
+      class PreloadAudio extends FakeAudio {
+        override buffered = { length: 1, start: () => 0, end: () => 10 };
+        constructor() { super(); instances.push(this); }
+      }
+      vi.stubGlobal('Audio', PreloadAudio);
+      const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+      const player = new AudioPlayer();
+      const playback = player.play('', '/current.mp3');
+      await vi.advanceTimersByTimeAsync(650);
+      await playback;
+      player.preloadNext('/next.mp3');
+      const next = instances[1];
+      expect(next.src).toBe('/next.mp3');
+
+      if (reason === 'pause') player.pause();
+      else if (reason === 'stop') player.stop();
+      else if (reason === 'page change') await player.play('', '/elsewhere.mp3');
+      else if (reason === 'hidden') {
+        hidden.mockReturnValue(true);
+        document.dispatchEvent(new Event('visibilitychange'));
+      } else instances[0].dispatchEvent(new Event(reason));
+
+      expect(next.src).toBe('');
+      expect(next.removeAttribute).toHaveBeenCalledWith('src');
+      expect(next.load).toHaveBeenCalledTimes(2);
+      instances[0].dispatchEvent(new Event('progress'));
+      expect(instances).toHaveLength(reason === 'page change' ? 3 : 2);
+      player.stop();
+    },
+  );
+
+  it.each([{ saveData: true }, { effectiveType: '2g' }, { effectiveType: 'slow-2g' }])(
+    'does not preload when the browser reports %o', async (connection) => {
+      const instances: FakeAudio[] = [];
+      class PreloadAudio extends FakeAudio {
+        override buffered = { length: 1, start: () => 0, end: () => 10 };
+        constructor() { super(); instances.push(this); }
+      }
+      vi.stubGlobal('Audio', PreloadAudio);
+      vi.stubGlobal('navigator', { connection });
+      vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+      const player = new AudioPlayer();
+      const playback = player.play('', '/current.mp3');
+      await vi.advanceTimersByTimeAsync(650);
+      await playback;
+      player.preloadNext('/next.mp3');
+      expect(instances).toHaveLength(1);
+      player.stop();
+    },
+  );
+
+  it('leaves the current narration playing when speculative loading fails and allows direct retry', async () => {
+    const instances: FakeAudio[] = [];
+    class PreloadAudio extends FakeAudio {
+      override buffered = { length: 1, start: () => 0, end: () => 10 };
+      constructor() { super(); instances.push(this); }
+    }
+    vi.stubGlobal('Audio', PreloadAudio);
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    const player = new AudioPlayer();
+    const onError = vi.fn();
+    player.onError(onError);
+    const playback = player.play('', '/current.mp3');
+    await vi.advanceTimersByTimeAsync(650);
+    await playback;
+    player.preloadNext('/next.mp3');
+    instances[1].dispatchEvent(new Event('error'));
+    instances[0].dispatchEvent(new Event('progress'));
+    expect(instances).toHaveLength(2);
+    expect(player.isPlaying()).toBe(true);
+    expect(onError).not.toHaveBeenCalled();
+    await expect(player.play('', '/next.mp3')).resolves.toBe(true);
+    expect(instances).toHaveLength(3);
+    expect(instances[2].src).toBe('/next.mp3');
+    player.stop();
   });
 
   it('recovers a media start that never settles by downloading a bounded fallback', async () => {

@@ -15,9 +15,10 @@ import { loadSnippet } from '@/lib/openmaic/prompts';
 export const LEGACY_SPOKEN_SECTION_POLICY = 'source-spoken-section-v1';
 export const PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY = 'source-spoken-section-v2-native-pages-4615';
 export const PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY = 'source-spoken-section-v3-native-pages-4615';
-export const SPOKEN_SECTION_POLICY = 'source-spoken-section-v4-natural-oral-narration';
+export const PREVIOUS_ORAL_SPOKEN_SECTION_POLICY = 'source-spoken-section-v4-natural-oral-narration';
+export const SPOKEN_SECTION_POLICY = 'source-spoken-section-v5-distinct-requirement-references';
 export type SpokenSectionPolicy = typeof SPOKEN_SECTION_POLICY | typeof LEGACY_SPOKEN_SECTION_POLICY
-  | typeof PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY;
+  | typeof PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_ORAL_SPOKEN_SECTION_POLICY;
 type RecordValue = Record<string, unknown>;
 const object = (value: unknown): RecordValue => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('小节创作需要 JSON 对象');
@@ -33,6 +34,7 @@ export function savedSpokenSectionPolicy(rows: readonly { state: unknown }[]): S
     if (!state || typeof state !== 'object' || Array.isArray(state)) return [];
     const value = state as RecordValue;
     if (value.authoringPolicy === SPOKEN_SECTION_POLICY) return [SPOKEN_SECTION_POLICY];
+    if (value.authoringPolicy === PREVIOUS_ORAL_SPOKEN_SECTION_POLICY) return [PREVIOUS_ORAL_SPOKEN_SECTION_POLICY];
     if (value.authoringPolicy === PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY) return [PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY];
     if (value.authoringPolicy === PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY) return [PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY];
     if (value.authoringPolicy === LEGACY_SPOKEN_SECTION_POLICY) return [LEGACY_SPOKEN_SECTION_POLICY];
@@ -74,17 +76,24 @@ function nativePageResources(page: RecordValue, input: TeachingBlueprintInput, d
   if (!raw) return { resourceNeeds: resources };
   // Some complete joint responses select an offered textbook figure using
   // resourceIds/description/observationFocus without repeating the kind.
-  // Only that explicit source selection establishes a deterministic meaning;
-  // never infer a generated image or silently discard an unknown kind.
+  // A complete observation/composition can likewise explicitly request a new
+  // picture without its discriminant. Preserve that archived image intent,
+  // but never guess from display prose or override an explicit source/none.
   const sourceReferenceWithoutKind = raw.kind === undefined && Array.isArray(raw.resourceIds)
     && raw.resourceIds.length > 0 && raw.resourceIds.every((id) => typeof id === 'string' && text(id))
     && raw.imageWouldHelp !== false && raw.preserveOriginal !== false;
-  const kind = sourceReferenceWithoutKind ? 'source-image' : text(raw.kind);
+  const subjects = typeof raw.subjects === 'string' ? [text(raw.subjects)].filter(Boolean) : list(raw.subjects);
+  const generatedObservationWithoutKind = raw.kind === undefined && raw.imageWouldHelp !== false
+    && raw.resourceIds === undefined && raw.resourceId === undefined && raw.assetId === undefined
+    && raw.preserveOriginal !== true && !resources.some((need) => need.kind === 'source-image')
+    && subjects.length > 0 && (typeof raw.subjects === 'string' || (Array.isArray(raw.subjects) && subjects.length === raw.subjects.length))
+    && text(raw.composition) && text(raw.observableDifference) && text(raw.reason);
+  const kind = sourceReferenceWithoutKind ? 'source-image' : generatedObservationWithoutKind ? 'generated-image' : text(raw.kind);
   if (!['none', 'source-image', 'generated-image'].includes(kind)) throw new Error('案例观察类型不可执行');
   const reason = text(raw.reason) || (sourceReferenceWithoutKind ? text(raw.description) : '');
   const observableDifference = text(raw.observableDifference)
     || (sourceReferenceWithoutKind ? text(raw.observationFocus) : '');
-  const subjects = list(raw.subjects), composition = text(raw.composition), resourceIds = list(raw.resourceIds);
+  const composition = text(raw.composition), resourceIds = list(raw.resourceIds);
   const aspectRatio = text(raw.aspectRatio);
   if (aspectRatio && !['16:9', '4:3', '1:1', '9:16'].includes(aspectRatio)) throw new Error('案例观察图片比例无效');
   const caseObservation: NonNullable<TeachingBlueprintPage['caseObservation']> = {
@@ -97,6 +106,7 @@ function nativePageResources(page: RecordValue, input: TeachingBlueprintInput, d
   const retained = resources.filter((need) => need.kind !== 'image' && need.kind !== 'source-image');
   if (kind === 'generated-image') {
     if (input.resourceCapabilities?.imageGenerationEnabled === false) throw new Error('本次请求未启用图片生成');
+    if (generatedObservationWithoutKind) diagnostics.add(`${text(page.title)}：已按完整观察对象、目标与构图归一生成案例图，保留原始响应与配图要求`);
     if (!subjects.length || !composition || !observableDifference || !reason) {
       diagnostics.add(`${text(page.title)}：观察图缺少实际对象、观察目标或构图，保留页面首稿供复核`);
     } else retained.push({ kind: 'image', required: true, purpose: reason,
@@ -388,7 +398,7 @@ export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: 
   if (!plan) throw new Error('小节口播缺少已确认的小节范围');
   const sectionId = `teaching-section-${index + 1}`;
   const sourceBlocks = spokenSectionSources(input, plan, authoringPolicy === SPOKEN_SECTION_POLICY
-    || authoringPolicy === PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY);
+    || authoringPolicy === PREVIOUS_ORAL_SPOKEN_SECTION_POLICY || authoringPolicy === PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY);
   const budget = sectionBudget(input, index);
   const pointIds = new Set(plan.knowledgePointIds);
   const native = authoringPolicy !== LEGACY_SPOKEN_SECTION_POLICY;
@@ -424,9 +434,12 @@ export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: 
     textbookFigures: input.textbookFigures?.filter((figure) => figure.knowledgePointIds.some((id) => pointIds.has(id))),
     sourceSequences: input.sourceSequences?.filter((sequence) => sequence.knowledgePointIds.some((id) => pointIds.has(id))),
   });
-  const system = authoringPolicy === SPOKEN_SECTION_POLICY
+  const narrationSystem = authoringPolicy === SPOKEN_SECTION_POLICY || authoringPolicy === PREVIOUS_ORAL_SPOKEN_SECTION_POLICY
     ? `${SYSTEM}\n\n${loadSnippet('adaptive-narration-policy')}`
     : native ? SYSTEM : LEGACY_SYSTEM;
+  const system = authoringPolicy === SPOKEN_SECTION_POLICY
+    ? `${narrationSystem}\n\n引用身份：segments.sourceRefs 只引用本次 sourceBlocks 中实际提供的原文块 id。sourceBlocks 为空时 sourceRefs 必须为 []，不得用知识点、教学要求或规划 ID 代替原文。teacherBrief、teachingRequirements 与确认方案用于限定教学范围和讲法，不是教材事实或已验证证据；需要追踪其落实时，在对应 segment.requirementIds 填写本次 teachingRequirements.items 中的准确 id。未提供教材或参考资料时，使用准确的一般知识完成讲授，不声称来自教材原文或已上传资料。`
+    : narrationSystem;
   return { sectionId, system, prompt, sourceBlocks, authoringPolicy,
     fingerprint: fingerprintGenerationValue({ policy: authoringPolicy, model: input.generationModelFingerprint,
       system, prompt }) };
@@ -440,6 +453,16 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   const native = request.authoringPolicy !== LEGACY_SPOKEN_SECTION_POLICY;
   const allowed = new Set(plan.knowledgePointIds);
   const sourceDiagnostics = new Set<string>();
+  // Requirements are planning instructions, not original passages. Only IDs
+  // actually sent in this immutable section request can be reclassified.
+  const sentRequirements = object(JSON.parse(request.prompt)).teachingRequirements;
+  const sentRequirementIds = new Set(sentRequirements && typeof sentRequirements === 'object' && !Array.isArray(sentRequirements)
+    && Array.isArray((sentRequirements as RecordValue).items)
+    ? ((sentRequirements as RecordValue).items as unknown[]).flatMap((item) => {
+      const id = item && typeof item === 'object' && !Array.isArray(item) ? text((item as RecordValue).id) : '';
+      return id ? [id] : [];
+    }) : []);
+  const requirementIds = new Set<string>();
   const sequences = spokenSentSequences(input, request);
   const sourceCatalog = spokenCompilationSources(input, request);
   const resolveAtomicSource = createSpokenSourceResolver(sourceCatalog, ({ ref, resolvedCanonicalIds }) => {
@@ -470,7 +493,17 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
     idMap.set(id, stableId);
     const pointIds = list(segment.knowledgePointIds);
     if (!pointIds.length || pointIds.some((pointId) => !allowed.has(pointId))) throw new Error('口播段落知识归属超出已确认范围或为空');
-    const sourceBindings = [...new Map(list(segment.sourceRefs).flatMap(resolveSource)
+    for (const id of list(segment.requirementIds)) {
+      if (!sentRequirementIds.has(id)) throw new Error(`口播段落引用未知教学要求：${id}`);
+      requirementIds.add(id);
+    }
+    const sourceRefs = list(segment.sourceRefs).filter((ref) => {
+      if (!sentRequirementIds.has(ref)) return true;
+      requirementIds.add(ref);
+      sourceDiagnostics.add(`教学要求引用已归位：${ref}；仅追踪教学要求，不作为教材原文证据，讲稿正文保持不变`);
+      return false;
+    });
+    const sourceBindings = [...new Map(sourceRefs.flatMap(resolveSource)
       .map((binding) => [JSON.stringify(binding), binding])).values()];
     return { id: stableId, content, kind: kinds.has(text(segment.kind)) ? segment.kind as TeachingExplanationNode['kind'] : 'concept',
       knowledgePointIds: pointIds, prerequisiteNodeIds: [],
@@ -555,7 +588,13 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   const assessmentDurationSec = budget.assessment;
   const learnerActivityDurationSec = Math.max(0, Math.min(duration - assessmentDurationSec - pages.length, pages.length * 5));
   const learningObjective = text(raw.learningObjective) || plan.title;
-  const shared = native && raw.sharedContext ? object(raw.sharedContext) : {};
+  // Older complete responses may state the cross-page context as one paragraph.
+  // Keep it intact as context, without guessing a split into facts/boundaries or
+  // promoting it into source evidence.
+  const shared: RecordValue = native && typeof raw.sharedContext === 'string'
+    ? { caseFacts: text(raw.sharedContext) ? [text(raw.sharedContext)] : [] }
+    : native && raw.sharedContext ? object(raw.sharedContext) : {};
+  if (native && text(raw.sharedContext)) sourceDiagnostics.add(`${plan.title}：跨页上下文文本已完整保留为案例共同背景，不作为教材原文证据`);
   if (native) {
     const [min, max] = archivedPageRange(duration - assessmentDurationSec,
       input.knowledgePoints.filter((point) => allowed.has(point.id))).suggestedPageRange;
@@ -571,6 +610,7 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
       conceptBoundaries: list(shared.conceptBoundaries) },
     units: [{ id: unitId, title: plan.title, knowledgePointIds: [...plan.knowledgePointIds], learningOutcome: learningObjective,
       explanation: '', explanationNodes: nodes,
+      ...(requirementIds.size ? { requirementIds: [...requirementIds] } : {}),
       mechanism: '', workedExample: '', conditions: [], misconceptions: [], sourceKind: request.sourceBlocks.length ? 'course-source' : 'general-knowledge', evidenceQuotes: [] }],
     pages, assessmentFocus: [learningObjective],
     understandingCriteria: { goals: [learningObjective], answerEssentials: [], misconceptions: [], supportingUnitIds: [unitId] },

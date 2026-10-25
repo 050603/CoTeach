@@ -18,6 +18,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { cn } from "@/lib/utils";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui";
 import type { Course } from "@/lib/session/types";
+import { EvaluationDashboard } from "@/components/evaluation/evaluation-dashboard";
 import type { ShowcaseData } from "@/lib/showcase/types";
 import { buildTeacherDashboardAdvice, type TeacherDashboardAdvice } from "@/lib/teaching-ai/client-api";
 import {
@@ -70,7 +71,8 @@ function metricValue(metric: TeacherDashboardMetric): string {
 }
 
 function StageProgress({ course, onSelectStage }: { course: Course; onSelectStage: (index: number) => void }) {
-  const shortLabels: Record<string, string> = { launch: "启动", "ai-learning": "讲授", make: "实践", showcase: "汇报", reflection: "后测" };
+  const reflectionLabel = course.evaluationContractVersion === 2 ? "评价" : "后测";
+  const shortLabels: Record<string, string> = { launch: "启动", "ai-learning": "讲授", make: "实践", showcase: "汇报", reflection: reflectionLabel };
   return (
     <div className="relative mt-2.5">
       <ol aria-label="课堂阶段进度" className="grid grid-cols-5 gap-1">
@@ -81,13 +83,13 @@ function StageProgress({ course, onSelectStage }: { course: Course; onSelectStag
             <li className="min-w-0" key={stage.key}>
               <button
                 aria-current={current ? "step" : undefined}
-                aria-label={`第 ${index + 1} 阶段：${stage.key === "reflection" ? "后测" : stage.label}`}
+                aria-label={`第 ${index + 1} 阶段：${stage.key === "reflection" ? reflectionLabel : stage.label}`}
                 className={cn(
                   "flex w-full flex-col items-center gap-1 rounded-lg px-0.5 py-1 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700",
                   current ? "bg-blue-100 text-blue-800" : done ? "text-emerald-700 hover:bg-emerald-50" : "text-stone-400 hover:bg-stone-100",
                 )}
                 onClick={() => onSelectStage(index)}
-                title={stage.key === "reflection" ? "后测" : stage.label}
+                title={stage.key === "reflection" ? reflectionLabel : stage.label}
                 type="button"
               >
                 <span className={cn("grid size-5 place-items-center rounded-full text-[9px] font-black", current ? "bg-blue-700 text-white" : done ? "bg-emerald-500 text-white" : "bg-stone-200 text-stone-500")}>{index + 1}</span>
@@ -461,7 +463,7 @@ export function TeacherStageDashboard({ active = true, course, stageKey, degrade
         ? <MakeDashboard course={course} onFocus={onFocus} />
         : stageKey === "showcase"
           ? <ShowcaseDashboard course={course} data={showcaseData} onFocus={onFocus} />
-          : <PosttestDashboard course={course} onFocus={onFocus} />;
+          : course.evaluationContractVersion === 2 ? <EvaluationDashboard course={course} /> : <PosttestDashboard course={course} onFocus={onFocus} />;
   return (
     <div className="flex h-full min-h-0 flex-col">
       <header className="relative shrink-0 overflow-hidden border-b border-blue-100 bg-[linear-gradient(145deg,#eff6ff_0%,#ffffff_60%,#f5f3ff_100%)] px-3 pb-2.5 pt-3">
@@ -469,7 +471,7 @@ export function TeacherStageDashboard({ active = true, course, stageKey, degrade
         <div className="relative flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-start gap-2">
             <button aria-label="收起班级概览" aria-expanded="true" className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border border-blue-200 bg-white/85 text-blue-600 shadow-sm transition hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600" onClick={onCollapse} type="button"><ChevronRight size={15} strokeWidth={2.4} /></button>
-            <div className="min-w-0"><div className="text-[9px] font-bold uppercase tracking-[0.16em] text-blue-600">课堂实时监控</div><h2 className="mt-0.5 break-words text-sm font-black leading-5 text-stone-950">{currentStage?.key === "reflection" ? "后测" : currentStage?.label ?? "当前阶段"}</h2></div>
+            <div className="min-w-0"><div className="text-[9px] font-bold uppercase tracking-[0.16em] text-blue-600">课堂实时监控</div><h2 className="mt-0.5 break-words text-sm font-black leading-5 text-stone-950">{currentStage?.key === "reflection" ? course.evaluationContractVersion === 2 ? "项目评价" : "后测" : currentStage?.label ?? "当前阶段"}</h2></div>
           </div>
           {degraded ? <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-200 bg-amber-50/90 px-2 py-1 text-[9px] font-bold text-amber-700" title="课堂数据同步延迟"><AlertTriangle size={10} />同步延迟</span> : null}
         </div>

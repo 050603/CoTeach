@@ -77,6 +77,15 @@ function hasFinalClassroomOutput(participation: {
     || participation.artifacts.some((artifact) => artifact.versions.some((version) => FINAL_STATUSES.has(version.status.toUpperCase()) && version.submittedAt));
 }
 
+function isSubmittedTeacherEvaluation(evaluation: { evaluatorType: string; type?: string; result?: unknown }): boolean {
+  if (evaluation.evaluatorType.toUpperCase() !== "TEACHER") return false;
+  if (!evaluation.type?.startsWith("PBL_")) return true;
+  const result = evaluation.result && typeof evaluation.result === "object" && !Array.isArray(evaluation.result)
+    ? evaluation.result as Record<string, unknown> : {};
+  // Draft observations and publication receipts cannot stand in for a submitted teacher grade.
+  return evaluation.type === "PBL_TEACHER" && result.status === "submitted";
+}
+
 function hasClassroomLearningEvidence(participation: {
   firstEnteredAt: Date | null;
   lastEnteredAt: Date | null;
@@ -128,7 +137,7 @@ export async function getOfferingStudentsSummary(
               submissions: { select: { status: true, submittedAt: true } },
               artifacts: { select: { versions: { select: { status: true, submittedAt: true } } } },
               reflections: { select: { createdAt: true } },
-              evaluations: { select: { evaluatorType: true } },
+              evaluations: { select: { evaluatorType: true, type: true, result: true } },
             },
           },
         },
@@ -164,7 +173,7 @@ export async function getOfferingStudentsSummary(
     const submissionEvidence = enrollment.submissions.length > 0 || enrollment.participations.some(hasFinalClassroomOutput);
     const participated = progressEvidence || classroomEvidence || submissionEvidence;
     const pendingEvaluation = enrollment.participations.some((participation) => hasFinalClassroomOutput(participation)
-      && !participation.evaluations.some((evaluation) => evaluation.evaluatorType.toUpperCase() === "TEACHER"));
+      && !participation.evaluations.some(isSubmittedTeacherEvaluation));
     const incomplete = openActivityIds.size > 0 && completedOpenActivities < openActivityIds.size;
     const attentionReasons: StudentAttentionReason[] = [];
     if (!participated) attentionReasons.push("not_participated");
@@ -259,7 +268,7 @@ export async function getOfferingStudentDetail(claims: AuthClaims, offeringId: s
           submissions: { orderBy: { submittedAt: "desc" }, select: { id: true, stageKey: true, status: true, payload: true, submittedAt: true } },
           artifacts: { orderBy: { createdAt: "desc" }, select: { id: true, title: true, type: true, status: true, versions: { orderBy: { sequence: "desc" }, select: { id: true, sequence: true, status: true, sourceHtml: true, mimeType: true, submittedAt: true, createdAt: true } } } },
           reflections: { orderBy: { createdAt: "desc" }, select: { id: true, content: true, createdAt: true } },
-          evaluations: { orderBy: { createdAt: "desc" }, select: { id: true, evaluatorType: true, type: true, score: true, content: true, createdAt: true } },
+          evaluations: { orderBy: { createdAt: "desc" }, select: { id: true, evaluatorType: true, type: true, score: true, content: true, result: true, createdAt: true } },
         },
       },
     },
@@ -297,8 +306,8 @@ export async function getOfferingStudentDetail(claims: AuthClaims, offeringId: s
       submissions: participation.submissions.filter((item) => FINAL_STATUSES.has(item.status.toUpperCase())).map((item) => ({ ...item, status: item.status.toLowerCase(), submittedAt: iso(item.submittedAt) })),
       artifacts: participation.artifacts.map((artifact) => ({ ...artifact, status: artifact.status.toLowerCase(), versions: artifact.versions.filter((version) => FINAL_STATUSES.has(version.status.toUpperCase())).map((version) => ({ ...version, status: version.status.toLowerCase(), submittedAt: iso(version.submittedAt), createdAt: version.createdAt.toISOString() })) })).filter((artifact) => artifact.versions.length),
       reflections: participation.reflections.map((item) => ({ ...item, createdAt: item.createdAt.toISOString() })),
-      evaluations: participation.evaluations.map((item) => ({ ...item, score: item.score?.toString() ?? null, createdAt: item.createdAt.toISOString() })),
-      pendingTeacherEvaluation: hasFinalClassroomOutput(participation) && !participation.evaluations.some((item) => item.evaluatorType.toUpperCase() === "TEACHER"),
+      evaluations: participation.evaluations.map((item) => ({ id: item.id, evaluatorType: item.evaluatorType, type: item.type, content: item.content, score: item.score?.toString() ?? null, createdAt: item.createdAt.toISOString() })),
+      pendingTeacherEvaluation: hasFinalClassroomOutput(participation) && !participation.evaluations.some(isSubmittedTeacherEvaluation),
     })),
     updatedAt: at.toISOString(),
   };

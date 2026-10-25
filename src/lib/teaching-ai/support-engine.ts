@@ -1314,7 +1314,7 @@ export async function generateProcessEvaluation(input: {
   dimensions: Array<{
     dimensionId: string;
     name: string;
-    score: number;
+    score: number | null;
     rationale: string;
     evidenceIds: string[];
     evidenceGaps: string[];
@@ -1339,7 +1339,6 @@ export async function generateProcessEvaluation(input: {
     studentIds.has(snapshot.studentId));
   const evidence = (course.learningEvidence ?? []).filter((item) =>
     studentIds.has(item.studentId)
-    && item.countsTowardReadiness
     && ["submitted", "teacher-confirmed"].includes(item.status)
     && isLearningEvidenceStructurallyComplete(item, snapshots));
   const decisions = (course.studentAiDecisions ?? []).filter((item) =>
@@ -1400,13 +1399,13 @@ ${decisions.length
 要求：
 1. summary：1 段 100-200 字的过程性评价总结
 2. dimensions：严格按以下顺序返回且不得缺项：过程推进、AI协作健康度、证据与迭代质量、专业知识准确性、方案逻辑与可行性；每项包含 dimensionId、name、rationale、evidenceIds、evidenceGaps
-3. 每个维度都必须返回 score（0-100整数）；证据不足、无法评价时 score 必须为 0，并在 evidenceGaps 中说明缺少什么证据
+3. 每个维度返回 score（0-100整数或null）；证据不足、无法评价时 score 必须为 null，并在 evidenceGaps 中说明缺少什么证据
 4. evidenceIds 只能逐字引用上方方括号中的真实证据 ID，禁止引用聊天、保存、上传、页面、活动或自行编造的 ID
 5. evidenceIds：汇总所有维度引用；evidenceGaps：汇总所有关键缺口；confidence 只能是 low、medium、high
 6. highlights：2-3 条过程亮点
 7. improvements：2-3 条改进建议
 8. AI 协作健康度不能按使用频率评分：高频但有核验、修改和产出可为健康；低频但直接照搬或要求代做仍可能不健康
-9. 若某维度证据不足，明确说明“证据不足，本维度记 0 分”；不得评价教师负责的现场表达、答辩和课堂通用表现
+9. 若某维度证据不足，明确说明“证据不足，无法判断”；不得评价教师负责的现场表达、答辩和课堂通用表现
 
 仅返回 JSON：{ "summary": "string", "dimensions": [{ "dimensionId": "string", "name": "string", "score": 80, "rationale": "string", "evidenceIds": ["真实ID"], "evidenceGaps": [] }], "evidenceIds": ["真实ID"], "evidenceGaps": [], "confidence": "medium", "highlights": ["string"], "improvements": ["string"] }`,
     { abortSignal: opts.abortSignal },
@@ -1419,17 +1418,17 @@ ${decisions.length
         allowedEvidenceIds.has(id));
       const score = evidenceIds.length && typeof dimension?.score === "number"
         ? Math.max(0, Math.min(100, Math.round(dimension.score)))
-        : 0;
+        : null;
       return {
         dimensionId: expected.dimensionId,
         name: expected.name,
         score,
-        rationale: dimension?.rationale?.trim() || "未获得可核验理由，证据不足，本维度记 0 分。",
+        rationale: dimension?.rationale?.trim() || "未获得可核验理由，证据不足，无法判断。",
         evidenceIds: dimension ? evidenceIds : [],
         evidenceGaps: Array.isArray(dimension?.evidenceGaps) && dimension.evidenceGaps.some(Boolean)
           ? dimension.evidenceGaps.filter(Boolean)
-          : score === 0
-            ? ["证据不足，本维度记 0 分"]
+          : score === null
+            ? ["证据不足，无法判断"]
             : [],
       };
     });

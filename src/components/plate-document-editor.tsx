@@ -37,6 +37,7 @@ import { documentAiCommentStatus } from '@/lib/ai-collaboration/document-comment
 import { documentAiCommentBlockCandidates } from '@/lib/block-discussion-index';
 import { DOCUMENT_BLOCK_ID_ATTRIBUTE, isDocumentBlockId, resolveDocumentCommentAnchor, withoutDocumentBlockIds } from '@/lib/ai-collaboration/document-comment-anchor';
 import type { DelegatedWorkDocumentAction } from '@/lib/ai-collaboration/document-policy';
+import { normalizeMonitorText } from '@/lib/project-practice/content-monitor-text';
 
 export type PlateSelectionPoint = { path: number[]; offset: number };
 
@@ -45,6 +46,16 @@ export type PlateDocumentSelection = {
   focus: PlateSelectionPoint;
   text: string;
   rect?: { left: number; top: number };
+};
+
+/** Observes browser pastes only; editor/AI transforms never emit this event. */
+export type PlateDocumentPaste = {
+  text: string;
+  beforeText: string;
+  blockId?: string;
+  internalTransfer?: boolean;
+  /** Captured from Plate nodes after the native paste has actually applied. */
+  documentText?: string;
 };
 
 export type PlateAiPreviewResult = {
@@ -82,6 +93,7 @@ export type PlateDocumentEditorHandle = {
     beforeHtml?: string;
     afterHtml?: string;
   };
+  previewDelegatedWorkPlan: (actions: DelegatedWorkDocumentAction[]) => PlateAiPreviewResult;
   previewAiSuggestion: (input:
     | ({ operation: 'replace'; replacement: string } & PlateDocumentSelection)
     | { operation: 'insert'; replacement: string }
@@ -101,6 +113,7 @@ type PlateDocumentEditorProps = {
   aiCommentThreads?: DocumentAiCommentThread[];
   pendingAiCommentSuggestion?: AiPendingCommentSuggestion;
   onSelectionChange?: (selection: PlateDocumentSelection | null) => void;
+  onDocumentPaste?: (paste: PlateDocumentPaste) => void;
   onOpenAiMember?: () => void;
   aiMemberControls?: EditorAiMemberControls;
   containedWorkspace?: boolean;
@@ -291,6 +304,39 @@ export function insertTransientPlateSuggestion(
   editor.tf.insertFragment(nodes);
 }
 
+// Plan against a detached array so a later invalid anchor cannot partially edit
+// the live document. Unchanged nodes retain their identity for the preview.
+function planDelegatedDocumentValue(
+  editor: Parameters<typeof deserializeMd>[0],
+  beforeValue: Value,
+  actions: DelegatedWorkDocumentAction[],
+  workspaceNoun: string,
+): Value {
+  const next = [...beforeValue];
+  for (const action of actions) {
+    if (action.operation === 'none') continue;
+    const target = action.targetText.replace(/\s+/g, ' ').trim();
+    const matches = next.flatMap((node, index) =>
+      target && NodeApi.string(node).replace(/\s+/g, ' ').trim() === target ? [index] : []);
+    if (action.operation !== 'append' && matches.length !== 1) {
+      throw new Error(matches.length > 1
+        ? `${workspaceNoun}中存在多个相同的目标段落：“${action.targetText.slice(0, 80)}”`
+        : `AI 计划定位的段落已经发生变化：“${action.targetText.slice(0, 80)}”`);
+    }
+    const nodes = action.content ? deserializeMd(editor, action.content) : [];
+    if (action.operation !== 'delete' && !nodes.length) {
+      throw new Error('AI 计划中有一项操作缺少可写入的内容。');
+    }
+    const index = matches[0];
+    if (action.operation === 'append') next.push(...nodes);
+    else if (action.operation === 'insert-before') next.splice(index, 0, ...nodes);
+    else if (action.operation === 'insert-after') next.splice(index + 1, 0, ...nodes);
+    else if (action.operation === 'replace') next.splice(index, 1, ...nodes);
+    else next.splice(index, 1);
+  }
+  return next;
+}
+
 function cloneSelection(selection: TRange, text: string): PlateDocumentSelection {
   return {
     anchor: { path: [...selection.anchor.path], offset: selection.anchor.offset },
@@ -360,6 +406,7 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
     onAiCommentStatusChange,
     onAiSuggestionDecision,
     onSelectionChange,
+    onDocumentPaste,
     pendingAiCommentSuggestion,
     placeholder = '在这里输入内容…',
     stickyToolbarTop = 0,
@@ -374,6 +421,8 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
     );
     const shellRef = React.useRef<HTMLDivElement>(null);
     const editorRef = React.useRef<HTMLDivElement>(null);
+    const copiedDocumentTextRef = React.useRef('');
+    const pendingPastesRef = React.useRef<Array<{ paste: PlateDocumentPaste; expiresAt: number }>>([]);
     const lastControlledValueRef = React.useRef(value);
     const lastEmittedRef = React.useRef<string | null>(null);
     if (lastEmittedRef.current === null) {
@@ -396,9 +445,14 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
     }, []);
 
     React.useEffect(() => {
+      if (!onDocumentPaste) pendingPastesRef.current = [];
+    }, [onDocumentPaste]);
+
+    React.useEffect(() => {
       if (value === lastControlledValueRef.current) return;
       lastControlledValueRef.current = value;
       if (value === lastEmittedRef.current) return;
+      pendingPastesRef.current = [];
       const nextValue = (value ? editor.api.html.deserialize({ element: value }) : EMPTY_VALUE) as Value;
       lastEmittedRef.current = serializePlateDocument(nextValue);
       editor.tf.setValue(nextValue);
@@ -555,6 +609,7 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
           : null;
       },
       insertAtCursor: (text) => {
+        pendingPastesRef.current = [];
         try {
           const beforeHtml = serializePlateDocument(editor.children);
           editor.getApi(suggestionPlugin).suggestion.withoutSuggestions(() => {
@@ -571,6 +626,7 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
         }
       },
       applyDelegatedWorkPlan: (actions) => {
+        pendingPastesRef.current = [];
         const beforeValue = structuredClone(editor.children) as Value;
         try {
           const beforeHtml = serializePlateDocument(editor.children);
@@ -630,7 +686,61 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
           };
         }
       },
+      previewDelegatedWorkPlan: (actions) => {
+        pendingPastesRef.current = [];
+        if (aiPreviewRef.current || hasTransientPlateSuggestion(editor.children)) {
+          return { ok: false, reason: `${workspaceNoun}中已有一项待确认的修改，请先接受或拒绝后再继续。` };
+        }
+        const beforeValue = structuredClone(editor.children) as Value;
+        const beforeHtml = serializePlateDocument(beforeValue);
+        const previousUserId = editor.getOption(suggestionPlugin, 'currentUserId');
+        try {
+          const afterValue = planDelegatedDocumentValue(editor, beforeValue, actions, workspaceNoun);
+          if (serializePlateDocument(afterValue) === beforeHtml) {
+            return { ok: false, reason: `这份交付不包含需要写入${workspaceNoun}的变化。` };
+          }
+          editor.setOption(suggestionPlugin, 'currentUserId', 'ai-member');
+          const transientKey = getTransientSuggestionKey();
+          const id = `ai-plan-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+          let markIndex = 0;
+          const mark = (node: Value[number], deletion: boolean): Value[number] => ({
+            ...node,
+            ...getSuggestionProps(editor, node, {
+              id: `${id}-${markIndex++}`,
+              suggestionDeletion: deletion,
+              transient: true,
+            }),
+            [transientKey]: true,
+          });
+          const preview: Value = [];
+          let beforeIndex = 0;
+          let afterIndex = 0;
+          // The plan only inserts/removes/replaces; surviving original blocks
+          // stay in order. Emit removed blocks before their green replacements.
+          for (let index = 0; index < afterValue.length; index++) {
+            const originalIndex = beforeValue.indexOf(afterValue[index]);
+            if (originalIndex < 0) continue;
+            while (beforeIndex < originalIndex) preview.push(mark(beforeValue[beforeIndex++], true));
+            while (afterIndex < index) preview.push(mark(afterValue[afterIndex++], false));
+            preview.push(afterValue[index]);
+            beforeIndex++;
+            afterIndex++;
+          }
+          while (beforeIndex < beforeValue.length) preview.push(mark(beforeValue[beforeIndex++], true));
+          while (afterIndex < afterValue.length) preview.push(mark(afterValue[afterIndex++], false));
+          aiPreviewRef.current = { beforeHtml, beforeValue, presentation: 'blocks' };
+          withAIBatch(editor, () => editor.tf.setValue(preview));
+          return { ok: true, beforeHtml, presentation: 'blocks' };
+        } catch (error) {
+          editor.tf.setValue(beforeValue);
+          aiPreviewRef.current = null;
+          return { ok: false, reason: error instanceof Error ? error.message : '无法生成段落修改预览，请退回交付后重新规划。' };
+        } finally {
+          editor.setOption(suggestionPlugin, 'currentUserId', previousUserId);
+        }
+      },
       replaceRange: (input) => {
+        pendingPastesRef.current = [];
         try {
           const range: TRange = {
             anchor: { path: [...input.anchor.path], offset: input.anchor.offset },
@@ -652,6 +762,7 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
         }
       },
       previewAiSuggestion: (input) => {
+        pendingPastesRef.current = [];
         try {
           if (aiPreviewRef.current || hasTransientPlateSuggestion(editor.children)) {
             return { ok: false, reason: `${workspaceNoun}中已有一项待确认的修改，请先接受或拒绝后再继续。` };
@@ -790,6 +901,7 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
         }
       },
       resolveAiSuggestion: (decision) => {
+        pendingPastesRef.current = [];
         const preview = aiPreviewRef.current;
         if (!preview) return { ok: false, reason: '当前没有待确认的 AI 修改。' };
         try {
@@ -875,11 +987,60 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
               lastEmittedRef.current = html;
               if (previous !== null && withoutDocumentBlockIds(html) === withoutDocumentBlockIds(previous)) return;
               onChange(html);
+              if (!onDocumentPaste) { pendingPastesRef.current = []; return; }
+              if (pendingPastesRef.current.length) {
+                const documentText = nextValue.map(node => NodeApi.string(node)).join('\n');
+                const normalized = normalizeMonitorText(documentText);
+                const pending = pendingPastesRef.current;
+                pendingPastesRef.current = [];
+                for (const captured of pending) {
+                  if (captured.expiresAt < Date.now()) continue;
+                  const pastedText = normalizeMonitorText(captured.paste.text);
+                  if (pastedText && normalized.includes(pastedText)) {
+                    try { onDocumentPaste({ ...captured.paste, documentText }); } catch { /* Monitoring cannot disrupt saving. */ }
+                  } else pendingPastesRef.current.push(captured);
+                }
+              }
             }}
           >
             <EditorContainer
               className="overflow-y-visible bg-white"
               style={unifiedEditorStyle}
+              onCopyCapture={() => {
+                copiedDocumentTextRef.current = editor.selection
+                  ? editor.api.fragment(editor.selection).map(node => NodeApi.string(node)).join('\n')
+                  : '';
+              }}
+              onCutCapture={() => {
+                copiedDocumentTextRef.current = editor.selection
+                  ? editor.api.fragment(editor.selection).map(node => NodeApi.string(node)).join('\n')
+                  : '';
+              }}
+              onPasteCapture={(event) => {
+                if (!onDocumentPaste) return;
+                // Do not preventDefault or return true: Plate must retain its
+                // native rich-text, table, and image paste behaviour.
+                try {
+                  let text = event.clipboardData.getData('text/plain');
+                  if (!text) {
+                    const document = new DOMParser().parseFromString(event.clipboardData.getData('text/html'), 'text/html');
+                    document.querySelectorAll('script,style').forEach(node => node.remove());
+                    document.querySelectorAll('p,li,tr,br').forEach(node => node.append('\n'));
+                    text = document.body.textContent ?? '';
+                  }
+                  if (!text.trim()) return;
+                  const block = editor.selection ? editor.children[editor.selection.anchor.path[0]] : undefined;
+                  pendingPastesRef.current.push({ paste: {
+                    text,
+                    beforeText: editor.children.map(node => NodeApi.string(node)).join('\n'),
+                    ...(block && isDocumentBlockId(block.id) ? { blockId: block.id } : {}),
+                    internalTransfer: Boolean(copiedDocumentTextRef.current)
+                      && copiedDocumentTextRef.current.replace(/\s/gu, '') === text.replace(/\s/gu, ''),
+                  }, expiresAt: Date.now() + 5_000 });
+                } catch {
+                  // Optional monitoring must never break the paste itself.
+                }
+              }}
             >
               <Editor
                 decorate={decorateAiComments}

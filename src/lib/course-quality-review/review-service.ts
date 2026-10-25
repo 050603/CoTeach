@@ -10,6 +10,7 @@ import { hasAuthenticCourseAudioPublication } from './audio-publication';
 import { collectCourseStructureIssues } from './semantic-review';
 import { COURSE_QUALITY_REVIEW_POLICY_VERSION, type CourseQualityIssue, type CourseQualityReport } from './types';
 import { COURSE_RENDER_REVIEW_POLICY_VERSION, isAdvisoryCourseReadinessCheck, isTechnicalCourseResourceIssue, unresolvedHardIssues, type CourseRenderPageReview, type CourseRenderReview, type CourseTeacherReview } from './teacher-review';
+import { activeCourseResourcePackage } from '@/lib/course-design/preparation-source';
 
 export class CourseReviewError extends Error {
   constructor(public readonly code: string, message: string, public readonly status = 409) { super(message); }
@@ -17,7 +18,7 @@ export class CourseReviewError extends Error {
 
 export function requiresCourseTeacherReview(course: Pick<Course, 'content'>): boolean {
   return course.content.qualityReviewRequired === true
-    || Number(course.content.resourcePackage?.schemaVersion ?? 0) >= 2
+    || Number(activeCourseResourcePackage(course)?.schemaVersion ?? 0) >= 2
     || Number(course.content.stagePlan?.schemaVersion ?? 0) >= 2;
 }
 

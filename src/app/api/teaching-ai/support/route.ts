@@ -75,6 +75,19 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: "MISSING_FIELDS" }, { status: 400 });
   }
 
+  if (body.action === "generateProcessEvaluation") {
+    const auth = await authenticateRequest(req, "teacher");
+    if ("response" in auth) return auth.response;
+    const input = body.input as { course?: { id?: unknown }; groupId?: unknown; teacherGuidance?: unknown };
+    const courseId = input?.course?.id;
+    if (typeof courseId !== "string" || !await canAccessLegacyCourse(auth.claims, courseId)) return Response.json({ error: "FORBIDDEN" }, { status: 403 });
+    const course = await getCourse(courseId);
+    if (!course) return Response.json({ error: "COURSE_NOT_FOUND" }, { status: 404 });
+    if (course.evaluationContractVersion === 2) return Response.json({ error: "USE_PROCESS_EVALUATION_QUEUE", message: "请通过课堂过程评价入口读取真实证据并生成报告" }, { status: 409 });
+    body.input = { course, ...(typeof input.groupId === "string" ? { groupId: input.groupId } : {}),
+      ...(typeof input.teacherGuidance === "string" ? { teacherGuidance: input.teacherGuidance.slice(0, 4000) } : {}) };
+  }
+
   if (body.action === "buildTeacherDashboardAdvice") {
     const csrfError = requireSameOrigin(req);
     if (csrfError) return csrfError;

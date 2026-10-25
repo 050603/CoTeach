@@ -7,7 +7,7 @@ import { jsonError } from "@/lib/platform/http";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const bodySchema = z.object({ phase: z.enum(["pretest", "posttest"]), answers: z.record(z.string(), z.union([z.string(), z.array(z.string())])) }).strict();
+const bodySchema = z.object({ phase: z.enum(["pretest", "posttest"]), answers: z.record(z.string(), z.union([z.string(), z.array(z.string())])), accessVersion: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional() }).strict();
 const draftSchema = bodySchema.extend({ currentPage: z.number().int().min(0).max(100), version: z.number().int().min(0) });
 
 export async function GET(request: Request, context: { params: Promise<{ instanceId: string }> }) {

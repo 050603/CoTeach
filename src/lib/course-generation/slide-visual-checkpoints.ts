@@ -1,8 +1,9 @@
 import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import { SLIDE_VISUAL_LAYOUT_VERSION, SLIDE_VISUAL_AUTHORING_VERSION, slideVisualOperation, usesSlideVisualProjection } from '@/lib/openmaic/generation/slide-visual-projection';
 import { NATIVE_LECTURE_AUTHORING_VERSION, usesNativeLectureAuthoring } from '@/lib/openmaic/generation/slide-native-authoring';
-import { usesRestoredSlideAuthoring } from '@/lib/openmaic/generation/restored-slide-authoring';
+import { RESTORED_SLIDE_OPERATION, usesRestoredSlideAuthoring } from '@/lib/openmaic/generation/restored-slide-authoring';
 import { fingerprintGenerationValue } from './page-checkpoints';
+import { previousUnmeasuredDiagramPrompt } from '@openmaic/generation';
 
 /** The PPT policy is independent of curriculum, narration and quiz contracts. */
 export const SLIDE_VISUAL_STRATEGY_VERSION = 'openmaic-native-4615a98d-v1';
@@ -51,4 +52,14 @@ export function slideVisualRequestFingerprint(contentInputFingerprint: string, s
     // It must never replay a legacy native response or a different page prompt.
     request: fingerprintGenerationValue({ system, prompt,
       ...(images?.length ? { images: images.map((image) => fingerprintGenerationValue(image)) } : {}) }) });
+}
+
+/** A local compiler fix may make a previously unmeasurable explicit branch
+ * measurable. Reconstruct only that exact historical prompt; the ordinary raw
+ * response loader still verifies the complete request, source and model. */
+export function previousSlideVisualRequestFingerprints(outline: SceneOutline, contentInputFingerprint: string,
+  system: string, prompt: string, images?: readonly { id: string; src: string }[]): string[] {
+  if (!usesRestoredSlideAuthoring(outline) || !system.includes(`## ${RESTORED_SLIDE_OPERATION}`)) return [];
+  const previous = previousUnmeasuredDiagramPrompt(outline, prompt);
+  return previous === null ? [] : [slideVisualRequestFingerprint(contentInputFingerprint, system, previous, images)];
 }

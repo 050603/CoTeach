@@ -4,7 +4,9 @@ import { SLIDE_VISUAL_AUTHORING_VERSION, SLIDE_VISUAL_LAYOUT_VERSION, SLIDE_VISU
 import { NATIVE_LECTURE_AUTHORING_VERSION, NATIVE_LECTURE_OPERATION } from '@/lib/openmaic/generation/slide-native-authoring';
 import { fingerprintGenerationValue, fingerprintSceneOutline, restoreSceneCheckpoint, restoreSceneStageCheckpoint } from './page-checkpoints';
 import { fingerprintStageAuthoringInput, restoreAuthoringResponse } from './authoring-checkpoints';
-import { legacySlideVisualContentFingerprint, previousSlideVisualContentFingerprints, slideVisualContentFingerprint, slideVisualRequestFingerprint, SLIDE_VISUAL_STRATEGY_VERSION } from './slide-visual-checkpoints';
+import { legacySlideVisualContentFingerprint, previousSlideVisualContentFingerprints, previousSlideVisualRequestFingerprints, slideVisualContentFingerprint, slideVisualRequestFingerprint, SLIDE_VISUAL_STRATEGY_VERSION } from './slide-visual-checkpoints';
+import { restoredComponentAuthoringContract } from '../../../packages/@openmaic/generation/src/restored-component-authoring-contract';
+import { RESTORED_SLIDE_OPERATION } from '@/lib/openmaic/generation/restored-slide-authoring';
 
 const page: SceneOutline = { id: 'page', type: 'slide', title: '支架撤除', description: '', keyPoints: [], order: 0,
   audience: 'student', generationPurpose: 'knowledge-teaching', teachingBrief: {
@@ -14,6 +16,36 @@ const page: SceneOutline = { id: 'page', type: 'slide', title: '支架撤除', d
   } };
 
 describe('PPT-only visual checkpoint identities', () => {
+  it('replays only the exact old unmeasurable branch request while retaining every source and model guard', () => {
+    const outline: SceneOutline = { ...page, visualIntent: { representation: 'native-diagram', observationGoal: '两条真实关系',
+      diagram: { topology: 'sequence', nodes: [{ id: 'wet', label: '湿布' }, { id: 'dry', label: '变干' }, { id: 'vapor', label: '水蒸气' }],
+        edges: [{ from: 'wet', to: 'dry', label: '观察' }, { from: 'wet', to: 'vapor', label: '解释' }] } } };
+    const system = `native instructions\n## ${RESTORED_SLIDE_OPERATION}`;
+    const wrap = (advice: string) => `unchanged original sources\n${advice}\nunchanged adopted narration`;
+    const previous = wrap(restoredComponentAuthoringContract(outline).user);
+    const current = wrap(restoredComponentAuthoringContract(outline, [{ width: 590, height: 250 }]).user);
+    const images = [{ id: 'original-figure', src: '/unchanged-image' }];
+    const savedRequest = slideVisualRequestFingerprint('source-context', system, previous, images);
+    expect(slideVisualRequestFingerprint('source-context', system, current, images)).not.toBe(savedRequest);
+    expect(previousSlideVisualRequestFingerprints(outline, 'source-context', system, current, images)).toEqual([savedRequest]);
+    const saved = { schemaVersion: 1 as const, pageKey: outline.id, stage: 'content' as const,
+      outlineFingerprint: fingerprintSceneOutline(outline), modelFingerprint: 'original-model',
+      inputFingerprint: fingerprintStageAuthoringInput(outline, 'content', savedRequest),
+      source: 'scene-content', text: 'original raw', complete: true, systemCharacters: system.length, promptCharacters: previous.length };
+    const restore = (candidate: SceneOutline, content: string, sys: string, prompt: string,
+      attachments = images, modelFingerprint = 'original-model') => previousSlideVisualRequestFingerprints(candidate, content, sys, prompt, attachments)
+      .map((fingerprint) => restoreAuthoringResponse({ outline: candidate, stage: 'content', modelFingerprint,
+        inputFingerprint: fingerprintStageAuthoringInput(candidate, 'content', fingerprint), checkpoint: saved })).filter(Boolean);
+    expect(restore(outline, 'source-context', system, current)).toEqual(['original raw']);
+    expect(restore(outline, 'changed-context', system, current)).toEqual([]);
+    expect(restore(outline, 'source-context', system + 'changed policy', current)).toEqual([]);
+    expect(restore(outline, 'source-context', system, current + 'changed narration')).toEqual([]);
+    expect(restore(outline, 'source-context', system, current, [{ ...images[0]!, src: '/changed-image' }])).toEqual([]);
+    expect(restore(outline, 'source-context', system, current, images, 'changed-model')).toEqual([]);
+    expect(restore({ ...outline, keyPoints: ['changed teaching scope'] }, 'source-context', system, current)).toEqual([]);
+    expect(previousSlideVisualRequestFingerprints(outline, 'source-context', 'legacy protocol', current)).toEqual([]);
+    expect(previousSlideVisualRequestFingerprints(outline, 'source-context', system, previous)).toEqual([]);
+  });
   it('changes only the unfinished content identity and keeps original outlines usable for narration', () => {
     const saved = structuredClone(page);
     const visual = slideVisualContentFingerprint(page, 'original-input');

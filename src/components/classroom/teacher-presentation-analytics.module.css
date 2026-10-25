@@ -109,3 +109,5 @@
 @media (max-width: 1100px) { .knowledgeGrid { grid-template-columns: minmax(0, 1fr); } .knowledgePanel { min-height: 220px; } .mountainHeading { flex-direction: column; } .mountainStats { justify-content: flex-start; } }
 @media (max-width: 600px) { .metrics { grid-template-columns: minmax(0, 1fr); } }
 @media (max-height: 650px) { .root { padding: 16px; } .header { margin-bottom: 12px; } .metrics { padding-bottom: 16px; } .charts { margin-top: 16px; } }
+
+.headerActions { display: flex; flex-wrap: wrap; gap: 8px; }

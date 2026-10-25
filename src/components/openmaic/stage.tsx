@@ -1,11 +1,11 @@
 'use client';
 
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useStageStore } from '@openmaic/lib/store';
 import { isCurrentSceneEditable } from '@openmaic/lib/edit/stage-mode';
 import { isMaicEditorEnabled } from '@openmaic/lib/config/feature-flags';
-import { EditChromeRoot } from '@openmaic/components/edit/EditChromeRoot';
+import { LazyEditChromeRoot, preloadEditChrome } from '@openmaic/components/edit/LazyEditChromeRoot';
 import {
   PlaybackChromeRoot,
   type PlaybackChromeRootHandle,
@@ -14,7 +14,6 @@ import { useEditModeLock } from '@openmaic/components/edit/use-edit-mode-lock';
 import { MultiTabEditConflictPrompt } from '@openmaic/components/edit/MultiTabEditConflictPrompt';
 import { InteractiveIframeHost } from '@openmaic/components/scene-renderers/InteractiveIframeHost';
 import { CHROME_EASE } from '@openmaic/lib/edit/transitions';
-import { preloadEditor } from '@openmaic/lib/edit/preload-editor';
 import type { PlaybackSyncState, StageExperience } from '@openmaic/components/stage-experience';
 
 /**
@@ -88,6 +87,9 @@ export function Stage({
   const editLock = useEditModeLock(stage?.id);
 
   const playbackRef = useRef<PlaybackChromeRootHandle>(null);
+  const editorLoadingRef = useRef(false);
+  const [editorLoading, setEditorLoading] = useState(false);
+  const [editorError, setEditorError] = useState<string | null>(null);
 
   // Pro Switch handler. Edit→playback is a plain flip (PlaybackChromeRoot
   // will mount fresh; its engine effect re-inits). Playback→edit must
@@ -98,25 +100,30 @@ export function Stage({
       setMode('playback');
       return;
     }
+    if (editorLoadingRef.current) return;
     if (!editLock.acquire()) return;
-    // Load the editor chunk (fonts + slide surface) BEFORE flipping mode,
-    // so the edit chrome animates in with its content already present and
-    // the slide surface registered — no mid-animation pop-in / NOOP flash.
-    // Runs concurrently with teardown; the import is promise-cached so it's
-    // a no-op on subsequent toggles.
-    const editorLoad = preloadEditor();
+    editorLoadingRef.current = true;
+    setEditorLoading(true);
+    setEditorError(null);
     try {
-      await Promise.all([playbackRef.current?.teardown(), editorLoad]);
+      // Keep the current player usable while editor-only code and surfaces
+      // download. A failed import must not tear down the working lesson.
+      await preloadEditChrome();
+      await playbackRef.current?.teardown();
     } catch (err) {
-      // Teardown failed after the cross-tab lock was acquired but before we
+      // Loading or teardown failed after the lock was acquired but before we
       // flipped into edit mode. Release the lock we just took: otherwise it
       // stays HELD while mode stays 'playback', and the release effect (keyed
       // on `mode`) never re-fires, stranding the lock until tab close and
       // blocking this and every other tab from Pro mode. Stay in playback so
       // the failure surfaces rather than half-entering edit mode.
       editLock.release();
-      console.error('[Stage] Pro mode entry failed during teardown', err);
+      console.error('[Stage] Pro mode entry failed', err);
+      setEditorError('编辑器暂时加载失败，当前课堂仍可继续使用。');
       return;
+    } finally {
+      editorLoadingRef.current = false;
+      setEditorLoading(false);
     }
     setMode('edit');
   }, [editLock, mode, setMode]);
@@ -163,7 +170,7 @@ export function Stage({
             transition={{ duration: 0.28, ease: CHROME_EASE }}
             className="absolute inset-0 flex"
           >
-            <EditChromeRoot
+            <LazyEditChromeRoot
               scene={currentScene}
               isEditable={isEditable}
               onToggleEditMode={toggleHandler}
@@ -198,6 +205,12 @@ export function Stage({
           </motion.div>
         )}
       </AnimatePresence>
+      {(editorLoading || editorError) && mode !== 'edit' && (
+        <div className="absolute bottom-4 left-1/2 z-20 -translate-x-1/2 rounded-lg border bg-background px-4 py-3 text-sm shadow">
+          <p role={editorError ? 'alert' : 'status'}>{editorError ?? '正在加载课堂编辑器…'}</p>
+          {editorError && <button type="button" className="mt-2 underline" onClick={handleToggleEditMode}>重试</button>}
+        </div>
+      )}
       <MultiTabEditConflictPrompt
         open={editLock.conflictOpen}
         onDismiss={editLock.dismissConflict}

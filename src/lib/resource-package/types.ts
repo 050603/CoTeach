@@ -24,6 +24,7 @@ export type ResourcePackageHandoffMetadata = {
   documents: { knowledge: HandoffDocumentMetadata; lessonPlan: HandoffDocumentMetadata };
 };
 export type ResourcePackageEvaluationRubric = {
+  scoringMode?: "teacher-final" | "legacy-weighted";
   id: string; version: number; dimensions: { id: string; name: string; weight: number; description: string }[];
   sourceWeights: { teacher: number; ai: number }; confirmedAt?: string;
 };
@@ -115,7 +116,7 @@ export type CourseResourcePackage = {
 /** Teaching requirements safe to project into a student's classroom. */
 export type CourseStagePlan = {
   schemaVersion: 1 | 2;
-  source: "resource-package";
+  source: "resource-package" | "collaborative-preparation";
   drivingQuestion?: string;
   projectTask?: string;
   totalMinutes: number;
@@ -175,8 +176,8 @@ export function resourcePackageDraftIssues(draft: ResourcePackageDraft): Resourc
     const rubric = draft.evaluationRubric;
     if (rubric.dimensions.some((item) => !item.name.trim() || !Number.isFinite(item.weight) || item.weight <= 0)
       || Math.abs(rubric.dimensions.reduce((sum, item) => sum + item.weight, 0) - 100) > 0.01) add("evaluation-dimension-weights", "assessment", "评价维度权重之和必须为100%。");
-    if ([rubric.sourceWeights.teacher, rubric.sourceWeights.ai].some((weight) => !Number.isFinite(weight) || weight < 0)
-      || Math.abs(rubric.sourceWeights.teacher + rubric.sourceWeights.ai - 100) > 0.01) add("evaluation-source-weights", "assessment", "教师和AI评价来源权重之和必须为100%。");
+    if (rubric.scoringMode !== "teacher-final" && ([rubric.sourceWeights.teacher, rubric.sourceWeights.ai].some((weight) => !Number.isFinite(weight) || weight < 0)
+      || Math.abs(rubric.sourceWeights.teacher + rubric.sourceWeights.ai - 100) > 0.01)) add("evaluation-source-weights", "assessment", "教师和AI评价来源权重之和必须为100%。");
   }
   if (!Number.isInteger(draft.totalMinutes) || (draft.totalMinutes ?? 0) <= 0) add("total-minutes", "schedule", "请填写有效的课程总分钟数。");
   if (draft.stages.length !== 5 || RESOURCE_PACKAGE_STAGE_KEYS.some((key) => draft.stages.filter((stage) => stage.key === key).length !== 1)) {

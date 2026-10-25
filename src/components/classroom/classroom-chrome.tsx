@@ -90,7 +90,7 @@ export function StageGateDialog({ course, onOpenChange, onConfirm, open, targetI
               <div><p>{movingForward ? "即将进入" : "即将回到"}</p><h3>{target?.label ?? "目标阶段"}</h3></div>
             </div>
           </div>
-          {presentation ? <p className={gateStyles.view}>{targetView === "analytics" ? <BarChart3 aria-hidden="true" size={20} /> : <MonitorUp aria-hidden="true" size={20} />}<span>大屏将显示<strong>{targetView === "analytics" ? "班级学情" : "授课展示"}</strong></span></p> : null}
+          {presentation ? <p className={gateStyles.view}>{targetView === "analytics" ? <BarChart3 aria-hidden="true" size={20} /> : <MonitorUp aria-hidden="true" size={20} />}<span>接下来显示<strong>{targetView === "analytics" ? "班级学情" : "授课展示"}</strong></span></p> : null}
           {movingForward ? <div className={gateStyles.checks}>
             <h3 className={gateStyles.checksTitle}>本阶段检查</h3>
             {gate.completed.length ? <GateSection icon={<Check size={20} />} items={gate.completed} title="已就绪" tone="success" /> : null}

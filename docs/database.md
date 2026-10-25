@@ -68,6 +68,12 @@ TextbookRetrievalItem → TextbookEmbedding ← EmbeddingProfile
 | `ExperimentAssessmentSubmission` | 每个测量阶段的一次正式提交、题目和答案快照、客观分数及研究键。 |
 | `ExperimentAssessmentDraft` | 已分配测量的答案草稿、页码、开始时间及乐观锁版本。 |
 
+新场次以 `runtimeConfig.evaluationContractVersion=2` 分流，`posttestAccess` 保存独立后测的 `status`、`version` 及开放/关闭时间。历史场次未标记时保留原开放标记和配对数据。课堂实验后测读取、保存和提交统一要求场次 `FINISHED`，且学生本场 `ClassroomParticipation` 同时有入场时间与 `completedAt`，并已提交前测；上课期间的开放标记不能绕过此条件。
+
+### 项目评价
+
+`Evaluation.pblKey` 唯一定位每名学生的自评、教师评价、每份互评及发布快照。`result` 保存来源、量规、版本、草稿/提交/退回状态与修订历史；`PBL_PUBLICATION` 另存固定的教师评价、收到的互评和过程报告。`PeerReviewAssignment` 绑定同一场次的评价双方与 `ArtifactVersion`，已提交评价的任务不被重新分配覆盖。后台过程分析复用 `AiTask` 和 `AiSupportRecord`，不建立与实验分数的混合评分字段。
+
 ### 全班公开讨论（2）
 
 | 表 | 存储内容 |

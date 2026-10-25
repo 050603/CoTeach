@@ -22,7 +22,11 @@ export function preloadEditor(): Promise<void> {
       import('@/app/openmaic/editor-fonts'),
       import('@openmaic/components/edit/surfaces/slide'),
       import('@openmaic/components/edit/surfaces/quiz'),
-    ]).then(() => undefined);
+    ]).then(() => undefined).catch((error: unknown) => {
+      // A transient chunk failure must not poison every subsequent attempt.
+      editorReady = null;
+      throw error;
+    });
   }
   return editorReady;
 }

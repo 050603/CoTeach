@@ -12,6 +12,7 @@ import { getTransientCommentKey } from '@platejs/comment';
 import { BlockSelectionPlugin, useIsSelecting } from '@platejs/selection/react';
 import { getTransientSuggestionKey } from '@platejs/suggestion';
 import { Command as CommandPrimitive } from 'cmdk';
+import { Portal } from 'radix-ui';
 import {
   Album,
   BadgeHelp,
@@ -651,58 +652,60 @@ export function AILoadingBar() {
       (toolName === 'edit' && mode === 'chat'))
   ) {
     return (
-      <div
-        className={cn(
-          '-translate-x-1/2 absolute bottom-4 left-1/2 z-20 flex items-center gap-3 rounded-md border border-border bg-muted px-3 py-1.5 text-muted-foreground text-sm shadow-md transition-all duration-300'
-        )}
-      >
-        <span className="h-4 w-4 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
-        <span>{status === 'submitted' ? 'AI 组员正在思考…' : '正在生成建议…'}</span>
-        <Button
-          size="sm"
-          variant="ghost"
-          className="flex items-center gap-1 text-xs"
-          onClick={() => api.aiChat.stop()}
+      <Portal.Root className="pbl-document-editor">
+        <div
+          data-slot="ai-loading-bar"
+          className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-[90] flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-3 rounded-xl border border-border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-lg"
         >
-          <PauseIcon className="h-4 w-4" />
-          停止
-          <kbd className="ml-1 rounded bg-border px-1 font-mono text-[10px] text-muted-foreground shadow-sm">
-            Esc
-          </kbd>
-        </Button>
-      </div>
+          <span aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
+          <span role="status" className="min-w-0">{status === 'submitted' ? 'AI 组员正在思考…' : '正在生成建议…'}</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="min-h-11 gap-1 text-xs"
+            onClick={() => api.aiChat.stop()}
+          >
+            <PauseIcon className="h-4 w-4" />
+            停止
+            <kbd className="ml-1 rounded bg-border px-1 font-mono text-[10px] text-muted-foreground shadow-sm">
+              Esc
+            </kbd>
+          </Button>
+        </div>
+      </Portal.Root>
     );
   }
 
   if (toolName === 'comment' && status === 'ready') {
     return (
-      <div
-        className={cn(
-          '-translate-x-1/2 absolute bottom-4 left-1/2 z-50 flex flex-col items-center gap-0 rounded-xl border border-border/50 bg-popover p-1 text-muted-foreground text-sm shadow-xl backdrop-blur-sm',
-          'p-3'
-        )}
-      >
-        {/* Header with controls */}
-        <div className="flex w-full items-center justify-between gap-3">
-          <div className="flex items-center gap-5">
-            <Button
-              size="sm"
-              disabled={isLoading}
-              onClick={() => handleComments('accept')}
-            >
-              接受
-            </Button>
+      <Portal.Root className="pbl-document-editor">
+        <div
+          className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-[90] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col items-center rounded-xl border border-border/50 bg-popover p-3 text-sm text-muted-foreground shadow-xl"
+        >
+          {/* Header with controls */}
+          <div className="flex w-full items-center justify-between gap-3">
+            <div className="flex items-center gap-5">
+              <Button
+                size="sm"
+                className="min-h-11"
+                disabled={isLoading}
+                onClick={() => handleComments('accept')}
+              >
+                接受
+              </Button>
 
-            <Button
-              size="sm"
-              disabled={isLoading}
-              onClick={() => handleComments('reject')}
-            >
-              拒绝
-            </Button>
+              <Button
+                size="sm"
+                className="min-h-11"
+                disabled={isLoading}
+                onClick={() => handleComments('reject')}
+              >
+                拒绝
+              </Button>
+            </div>
           </div>
         </div>
-      </div>
+      </Portal.Root>
     );
   }
 

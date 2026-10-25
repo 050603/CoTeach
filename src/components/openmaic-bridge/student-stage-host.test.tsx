@@ -217,6 +217,7 @@ describe("StudentStageHost reporting modes", () => {
     telemetryMock.postLearningEvents.mockClear();
     settingsMock.setState.mockClear();
     renderedStage.props = null;
+    renderedStage.prepare = undefined;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/api/openmaic/classroom")) return classroomResponse();
@@ -234,6 +235,37 @@ describe("StudentStageHost reporting modes", () => {
     vi.unstubAllGlobals();
   });
 
+  it('opens and changes teacher preview deep links without reading or writing student progress', async () => {
+    const scenes = [
+      { id: 'runtime-1', outlineId: 'outline-1', title: '首页', actions: [] },
+      { id: 'runtime-2', outlineId: 'outline-2', title: '第二页', actions: [] },
+    ];
+    vi.mocked(fetch).mockResolvedValue(Response.json({ success: true, classroom: { stage: { id: 'classroom-1' }, scenes } }));
+    const onActiveSceneChange = vi.fn();
+    const view = render(<StudentStageHost backHref="/teacher" classroomId="classroom-1" courseId="course-1"
+      mode="teacher-preview" initialSceneId="outline-2" onActiveSceneChange={onActiveSceneChange} />);
+    await waitFor(() => expect(stageMock.state.currentSceneId).toBe('runtime-2'));
+    expect(onActiveSceneChange).toHaveBeenCalledWith(expect.objectContaining({ id: 'runtime-2' }));
+    view.rerender(<StudentStageHost backHref="/teacher" classroomId="classroom-1" courseId="course-1"
+      mode="teacher-preview" initialSceneId="runtime-1" onActiveSceneChange={onActiveSceneChange} />);
+    await waitFor(() => expect(stageMock.state.currentSceneId).toBe('runtime-1'));
+    view.rerender(<StudentStageHost backHref="/teacher" classroomId="classroom-1" courseId="course-1"
+      mode="teacher-preview" initialSceneId="foreign-scene" onActiveSceneChange={onActiveSceneChange} />);
+    expect(stageMock.state.currentSceneId).toBe('runtime-1');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(telemetryMock.postLearningEvents).not.toHaveBeenCalled();
+  });
+
+  it('ignores teacher preview deep links when restoring student progress', async () => {
+    vi.mocked(fetch).mockImplementation(async (input) => String(input).includes('/classroom?')
+      ? Response.json({ success: true, classroom: { stage: { id: 'classroom-1' }, scenes: [
+        { id: 'scene-1', title: '首页', actions: [] }, { id: 'scene-2', title: '第二页', actions: [] },
+      ] } })
+      : Response.json({ data: { progress: {} } }));
+    render(<StudentStageHost backHref="/student" classroomId="classroom-1" courseId="course-1" studentId="student-1" initialSceneId="scene-2" />);
+    await waitFor(() => expect(stageMock.state.currentSceneId).toBe('scene-1'));
+  });
+
   it("recovers a transient classroom failure without discarding saved progress", async () => {
     const fetchMock = vi.mocked(fetch);
     fetchMock.mockResolvedValueOnce(new Response('unavailable', { status: 502 }));
@@ -241,6 +273,40 @@ describe("StudentStageHost reporting modes", () => {
     await waitFor(() => expect(view.getByText('stage-ready')).toBeTruthy(), { timeout: 2_000 });
     expect(fetchMock.mock.calls.filter(([url]) => String(url).includes('/classroom?'))).toHaveLength(2);
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('/progress?'))).toBe(true);
+  });
+
+  it('loads progress alongside lesson bytes and waits for both before restoring the saved page', async () => {
+    let releaseLesson!: (response: Response) => void;
+    let releaseProgress!: (response: Response) => void;
+    vi.mocked(fetch).mockImplementation((input) => String(input).includes('/classroom?')
+      ? new Promise<Response>((resolve) => { releaseLesson = resolve; })
+      : new Promise<Response>((resolve) => { releaseProgress = resolve; }));
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await waitFor(() => expect(releaseLesson).toBeTypeOf('function'));
+    expect(releaseProgress).toBeTypeOf('function');
+    expect(vi.mocked(fetch).mock.calls.find(([url]) => String(url).includes('/classroom?'))?.[1]?.cache).toBe('no-cache');
+    await act(async () => { releaseLesson(Response.json({ success: true, classroom: { stage: { id: 'classroom-1' }, scenes: [
+      { id: 'scene-1', actions: [] }, { id: 'scene-2', actions: [] },
+    ] } })); });
+    expect(view.queryByText('stage-ready')).toBeNull();
+    await act(async () => { releaseProgress(Response.json({ data: { progress: { 'student-1': {
+      classroomId: 'classroom-1', currentSceneIndex: 1, completedScenes: ['scene-1'], completionModelVersion: 2,
+    } } } })); });
+    expect(stageMock.state.currentSceneId).toBe('scene-2');
+    expect(view.getByText('stage-ready')).toBeTruthy();
+  });
+
+  it('cancels the outstanding progress read when the lesson fails', async () => {
+    let progressSignal: AbortSignal | null | undefined;
+    vi.mocked(fetch).mockImplementation(async (input, init) => {
+      if (String(input).includes('/classroom?')) return new Response('missing', { status: 404 });
+      progressSignal = init?.signal;
+      return new Promise<Response>(() => undefined);
+    });
+    const view = render(<StudentStageHost backHref="#" classroomId="classroom-1" courseId="course-1" studentId="student-1" />);
+    await waitFor(() => expect(view.getByText('知识讲授课堂不存在或已被移除')).toBeTruthy());
+    expect(progressSignal?.aborted).toBe(true);
+    expect(view.queryByText('stage-ready')).toBeNull();
   });
 
   it("does not retry denied classroom reads", async () => {

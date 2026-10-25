@@ -25,7 +25,9 @@ import type {
   LessonOutlineSection,
   OpenMaicSceneOutlineSnapshot,
 } from "@/lib/session/types";
-import { getCourse } from "@/lib/session/server-store";
+import { getCourse, updateCourse } from "@/lib/session/server-store";
+import { PreparationError, resolveConfirmedPreparation } from '@/lib/collaborative-preparation/server';
+import { preparationTeachingPoints } from '@/lib/course-design/preparation-source';
 import { getOpenPblSystemMode } from "@/lib/system-mode";
 import {
   GenerationReferenceError,
@@ -94,6 +96,9 @@ function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.findUni
       resourcePackage: request.resourcePackage ?? null,
       resourcePackageId: request.resourcePackage?.id,
       resourcePackageRevision: request.resourcePackage?.revision,
+      confirmedPreparation: request.confirmedPreparation ?? null,
+      preparationSessionId: request.confirmedPreparation?.sessionId,
+      preparationRevision: request.confirmedPreparation?.revision,
       supplementalAnswers: request.supplementalAnswers ?? null,
       generationScope: request.generationScope === "test-lesson"
         ? "test-lesson"
@@ -160,7 +165,7 @@ async function structuredResponse(work: () => Promise<Response>): Promise<Respon
       || error instanceof SavedCourseDesignFirstDraftResumeError) {
       return Response.json({ error: error.code, detail: error.message }, { status: error.status });
     }
-    if (error instanceof CourseEvidenceError) {
+    if (error instanceof CourseEvidenceError || error instanceof PreparationError) {
       return Response.json({ error: error.code, detail: error.message }, { status: error.status });
     }
     const migrationMissing = error instanceof Prisma.PrismaClientKnownRequestError
@@ -218,6 +223,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       supplementalAnswers?: unknown;
       resourcePackageId?: unknown;
       resourcePackageRevision?: unknown;
+      preparationSessionId?: unknown;
+      preparationRevision?: unknown;
       generationScope?: unknown;
       generationMode?: unknown;
       assessmentMode?: unknown;
@@ -228,7 +235,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
     const answers = body?.supplementalAnswers && typeof body.supplementalAnswers === "object"
       ? body.supplementalAnswers as Record<string, unknown> : {};
     const supplementalBrief = typeof answers.brief === "string" ? answers.brief.trim().slice(0, 4_000) : "";
-    const teacherBrief = typeof body?.teacherBrief === "string" ? body.teacherBrief.trim().slice(0, 4_000) : supplementalBrief;
+    let teacherBrief = typeof body?.teacherBrief === "string" ? body.teacherBrief.trim().slice(0, 4_000) : supplementalBrief;
     if (body?.assessmentMode !== undefined
       && body.assessmentMode !== "adaptive"
       && body.assessmentMode !== "constructed-response") {
@@ -242,14 +249,39 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
     let job = await designGenerationJobs.findUnique({ where: { courseId } });
     const previousRequest = job?.request as unknown as QuickDesignRequest | undefined;
     const hasPackageIdentifier = body?.resourcePackageId !== undefined || body?.resourcePackageRevision !== undefined;
-    const hasStartedPackageImport = !hasPackageIdentifier && Boolean(await resourcePackageJobs.findUnique({ where: { courseId } }));
-    if (!hasPackageIdentifier && (!previousRequest || previousRequest.resourcePackage || course.content?.resourcePackage || hasStartedPackageImport)) {
+    const hasPreparationIdentifier = body?.preparationSessionId !== undefined || body?.preparationRevision !== undefined;
+    if (hasPackageIdentifier && hasPreparationIdentifier) {
+      return Response.json({ error: 'GENERATION_SOURCE_CONFLICT', detail: '请选择交接包或协同备课中的一种生成来源。' }, { status: 400 });
+    }
+    let confirmedPreparation: QuickDesignRequest['confirmedPreparation'];
+    if (hasPreparationIdentifier) {
+      if (typeof body?.preparationSessionId !== 'string' || !body.preparationSessionId.trim()
+        || typeof body?.preparationRevision !== 'number' || !Number.isInteger(body.preparationRevision) || body.preparationRevision < 1) {
+        return Response.json({ error: 'INVALID_PREPARATION', detail: '协同备课标识或版本无效，请重新确认。' }, { status: 400 });
+      }
+      confirmedPreparation = await resolveConfirmedPreparation(courseId, body.preparationSessionId, body.preparationRevision, requestedBy);
+      teacherBrief = confirmedPreparation.plan.teacherRequirements.join("\n");
+    }
+    const hasStartedPackageImport = !hasPackageIdentifier && !hasPreparationIdentifier && Boolean(await resourcePackageJobs.findUnique({ where: { courseId } }));
+    if (!hasPackageIdentifier && !hasPreparationIdentifier && (!previousRequest || previousRequest.resourcePackage || previousRequest.confirmedPreparation
+      || course.content?.resourcePackage || course.content?.preparationSource === 'collaborative-preparation' || hasStartedPackageImport)) {
       return Response.json({ error: "RESOURCE_PACKAGE_REQUIRED", detail: "请先上传资源包、补充关键问题并确认教案，再开始生成课堂。" }, { status: 400 });
     }
-    const referenceIds = Array.isArray(body?.referenceIds)
+    const suppliedReferenceIds = Array.isArray(body?.referenceIds)
       ? body.referenceIds.filter((id): id is string => typeof id === "string").slice(0, 4)
       : [];
-    const textbookSelections = parseTextbookSelections(body?.textbookSelections);
+    const suppliedTextbookSelections = parseTextbookSelections(body?.textbookSelections);
+    if (suppliedTextbookSelections instanceof Response) return suppliedTextbookSelections;
+    const selectionKey = (selections: CourseTextbookSelection[]) => JSON.stringify(selections.map((selection) => ({
+      revisionId: selection.revisionId, primary: selection.primary, sectionIds: [...selection.sectionIds].sort(),
+    })).sort((a, b) => a.revisionId.localeCompare(b.revisionId)));
+    if (confirmedPreparation && ((body?.referenceIds !== undefined
+      && JSON.stringify([...new Set(suppliedReferenceIds)].sort()) !== JSON.stringify([...confirmedPreparation.referenceIds].sort()))
+      || (body?.textbookSelections !== undefined && selectionKey(suppliedTextbookSelections) !== selectionKey(confirmedPreparation.textbookSelections)))) {
+      return Response.json({ error: 'PREPARATION_REFERENCES_CHANGED', detail: '参考资料或教材已改变，请在协同备课中重新确认后生成。' }, { status: 409 });
+    }
+    const referenceIds = confirmedPreparation?.referenceIds ?? suppliedReferenceIds;
+    const textbookSelections = parseTextbookSelections(confirmedPreparation?.textbookSelections ?? suppliedTextbookSelections);
     if (textbookSelections instanceof Response) return textbookSelections;
     let referenceMaterials: QuickDesignRequest["referenceMaterials"] = [];
     let resourcePackage: QuickDesignRequest["resourcePackage"];
@@ -282,6 +314,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       generationModelString: findServerDefaultModelString(),
       systemMode: getOpenPblSystemMode(),
       teacherBrief,
+      ...(confirmedPreparation ? { confirmedPreparation } : {}),
       ...(resourcePackage ? { resourcePackage, supplementalAnswers: { brief: supplementalBrief || teacherBrief } } : {}),
       referenceMaterials,
       textbookSelections,
@@ -289,7 +322,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
         textbookEvidence: await resolveCourseEvidenceSnapshot({
           courseId,
           selections: textbookSelections,
-          upstreamKnowledgePoints: resourcePackageTeachingPoints(resourcePackage),
+          upstreamKnowledgePoints: confirmedPreparation ? preparationTeachingPoints(confirmedPreparation) : resourcePackageTeachingPoints(resourcePackage),
           teacherBrief,
         }),
       } : {}),
@@ -299,7 +332,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       generationMode: body?.generationMode === "deep-interaction"
         ? "deep-interaction"
         : "standard",
-      ...(!previousRequest
+      ...(!previousRequest || confirmedPreparation
         ? { generationContractVersion: 3 as const }
         : previousRequest.generationContractVersion
           ? { generationContractVersion: previousRequest.generationContractVersion }
@@ -317,12 +350,12 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
         enableVideoGeneration: body?.options?.enableVideoGeneration === true,
       },
     };
-    if (!resourcePackage && !isSameCourseDesignRequest(previousRequest, quickRequest)) {
+    if (!resourcePackage && !confirmedPreparation && !isSameCourseDesignRequest(previousRequest, quickRequest)) {
       return Response.json({ error: "RESOURCE_PACKAGE_REQUIRED", detail: "历史无资源包任务仅支持按原参数恢复；新建或修改生成要求请先上传资源包。" }, { status: 400 });
     }
     if (job && ["queued", "running", "review_available", "paused", "cancelling"].includes(job.status)
       && !isSameCourseDesignRequest(job.request, quickRequest)) {
-      return Response.json({ error: "GENERATION_REQUEST_CONFLICT", detail: "当前生成仍在使用已提交的资源包，请先中断当前任务后再应用新包或新要求。" }, { status: 409 });
+      return Response.json({ error: "GENERATION_REQUEST_CONFLICT", detail: "当前生成仍在使用已确认的课程要求，请先中断当前任务后再应用新来源或新要求。" }, { status: 409 });
     }
     try {
       assertRequestedClassroomMediaProviders(quickRequest.options ?? {});
@@ -350,6 +383,9 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       }, { status: 409 });
     }
 
+    if (resourcePackage && course.content?.preparationSource === 'collaborative-preparation') {
+      await updateCourse(courseId, (current) => ({ ...current, content: { ...current.content, preparationSource: 'resource-package' } }));
+    }
     if (!job) {
       job = await designGenerationJobs.create({
         data: { courseId, requestedBy: requestedBy || null, request: requestJson, estimatedRemainingSeconds: estimate },

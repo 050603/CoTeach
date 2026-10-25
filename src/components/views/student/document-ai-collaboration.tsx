@@ -53,11 +53,15 @@ import { inferDocumentMemberIntent } from "@/lib/ai-collaboration/document-membe
 import { documentRequestFailureDetails } from "@/lib/ai-collaboration/document-request-failure";
 import { flushAiInteractionEvents, queueAiInteractionEvent } from "@/lib/browser/ai-event-outbox";
 import { documentVersionDigest } from "@/lib/ai-collaboration/document-version";
+import { createAiRevisionSource } from "@/lib/browser/ai-revision-source";
 import { SubmissionSaveConflictPanel } from "./submission-save-conflict";
 import { buildDocumentDraftExport, documentDraftKey, readDocumentDrafts, writeDocumentDraft, type PendingDocumentDraft } from "@/lib/browser/document-draft";
 import collaborationStyles from "./collaboration-responsive.module.css";
 import { useWorkspaceToolbarOffset } from "./use-workspace-toolbar-offset";
 import { DocumentWorkspaceLayout, useDocumentWorkspaceLayout } from "./document-workspace-layout";
+import { useDocumentContentMonitor } from "./use-document-content-monitor";
+import { DocumentContentReminder } from "./document-content-reminder";
+import { DocumentContentMonitorStatus, DocumentRevisionNote } from "./document-workspace-header-tools";
 
 type CollaborationMessage = AiMemberWorkspaceMessage;
 
@@ -113,6 +117,7 @@ type PendingSuggestion = {
   selection: PlateDocumentSelection | null;
   presentation: "inline" | "blocks";
   previewReady: boolean;
+  conversationId: string;
 };
 
 type PendingDelivery = {
@@ -121,6 +126,8 @@ type PendingDelivery = {
   contribution: AiContribution;
   deliverable: DelegatedWorkDeliverable;
   documentHtml: string;
+  conversationId: string;
+  previewReady: boolean;
   error?: string | null;
 };
 
@@ -266,6 +273,14 @@ export function DocumentAiCollaboration({
   const currentConversationRef = useRef("legacy");
   const [documentHtml, setDocumentHtml] = useState("");
   const [documentReady, setDocumentReady] = useState(false);
+  const pasteMonitoringEnabled = Boolean(supportedStage && !isExternalArtifact && documentReady
+    && course?.pblConfig?.documentPasteMonitoringEnabled);
+  const contentMonitor = useDocumentContentMonitor({
+    courseId: resolvedCourseId ?? courseId,
+    studentId,
+    enabled: pasteMonitoringEnabled,
+    documentHtml,
+  });
   const [selection, setSelection] = useState<PlateDocumentSelection | null>(null);
   const [saveStatus, setSaveStatus] = useState<"saved" | "unsaved" | "saving" | "error">("saved");
   const [intent, setIntent] = useState<DocumentCollaborationIntent>("discuss");
@@ -285,6 +300,8 @@ export function DocumentAiCollaboration({
   const [editNotice, setEditNotice] = useState<EditNotice | null>(null);
   const memberOpen = workspace.memberOpen;
   const [submitting, setSubmitting] = useState(false);
+  const [revisionNote, setRevisionNote] = useState("");
+  const aiRevisionSources = useRef(new Map<string, { before: string; contributionId: string; action: "adopted" | "undo" }>());
   const [submittedVersion, setSubmittedVersion] = useState<{
     sequence: number;
     submittedAt?: string;
@@ -355,6 +372,8 @@ export function DocumentAiCollaboration({
     const scopeKey = `${course.id}:${studentId}:${stageKey}:${workspaceKind}`;
     if (loadedScopeRef.current === scopeKey) return;
     loadedScopeRef.current = scopeKey;
+    aiRevisionSources.current.clear();
+    setRevisionNote("");
     setBusy(false);
     const localDrafts = readDocumentDrafts(scopeKey);
     const confirmedVersion = existingDocument?.version ?? 0;
@@ -553,12 +572,14 @@ export function DocumentAiCollaboration({
       confirmation.uncertain = true;
       setSaveStatus("saving");
       try {
+        const aiSource = aiRevisionSources.current.get(content);
+        const aiRevisionSource = aiSource ? await createAiRevisionSource(aiSource.before, content, aiSource) : undefined;
         const submission = await session.persistSubmission({
           id: submissionId, courseId: course.id, studentId,
           studentName: session.studentName ?? session.user.name,
           groupId: group?.id, stageKey,
           type: isExternalArtifact ? "artifact-brief" : "document",
-          title: documentTitle, content, expectedVersion,
+          title: documentTitle, content, expectedVersion, aiRevisionSource,
           draftKey: draftKeyRef.current, recoveredDraftKey: recoveredDraftKeyRef.current,
         });
         if (loadedScopeRef.current !== scope) return false;
@@ -571,6 +592,7 @@ export function DocumentAiCollaboration({
         submissionIdRef.current = submission.id;
         submissionVersionRef.current = submission.version ?? 1;
         savedContentRef.current = content;
+        aiRevisionSources.current.delete(content);
         // The provider can return either an own receipt or a full-business-field
         // equivalent server revision (including its canonical ID/same version).
         // Keep its receipt distinction intact; do not manufacture a version bump.
@@ -845,77 +867,51 @@ export function DocumentAiCollaboration({
         source: "agent",
         companionId: contribution.companionId,
       });
-      if (canReview && payload.result.suggestion && selectionSnapshot) {
-        workspace.revealDocument();
-        const preview = editorRef.current?.previewAiSuggestion({
+      const suggestion = payload.result.suggestion;
+      if (canReview && suggestion && (selectionSnapshot || suggestion.operation === "insert")) {
+        const preview = editorRef.current?.previewAiSuggestion(selectionSnapshot ? {
           operation: "replace",
           ...selectionSnapshot,
-          replacement: payload.result.suggestion.replacement,
+          replacement: suggestion.replacement,
+        } : {
+          operation: "insert",
+          replacement: suggestion.replacement,
         });
         const confirmation = session.upsertCompanionConfirmation({
           courseId: course.id,
           studentId,
           stageKey,
           action: "edit-workspace",
-          title: payload.result.suggestion.title,
-          summary: payload.result.suggestion.reason,
+          title: suggestion.title,
+          summary: suggestion.reason,
           payload: {
-            kind: "document-collaboration-edit",
+            kind: selectionSnapshot ? "document-collaboration-edit" : "document-collaboration-insert",
             documentTitle,
-            targetText: payload.result.suggestion.targetText,
-            replacement: payload.result.suggestion.replacement,
-            selectionAnchor: selectionSnapshot.anchor,
-            selectionFocus: selectionSnapshot.focus,
+            ...(selectionSnapshot ? {
+              targetText: suggestion.targetText,
+              selectionAnchor: selectionSnapshot.anchor,
+              selectionFocus: selectionSnapshot.focus,
+            } : {}),
+            replacement: suggestion.replacement,
             contributionId: contribution.id,
           },
           status: "pending",
         });
-        setPendingSuggestion({
+        const previewText = selectionSnapshot?.text ?? suggestion.replacement;
+        const candidate: PendingSuggestion = {
           id: nowId("suggestion"),
           confirmationId: confirmation.id,
           contribution,
-          suggestion: payload.result.suggestion,
+          suggestion,
           selection: selectionSnapshot,
           presentation: preview?.presentation
-            ?? (selectionSnapshot.text.length >= 220 || selectionSnapshot.text.includes("\n\n") ? "blocks" : "inline"),
+            ?? (previewText.length >= 220 || previewText.includes("\n\n") ? "blocks" : "inline"),
           previewReady: preview?.ok === true,
-        });
-        setSuggestionError(preview?.ok ? null : preview?.reason ?? "未能在正文中生成修改标记，请重新选择目标内容后再试。");
-      }
-      if (canReview && payload.result.suggestion && !selectionSnapshot && payload.result.suggestion.operation === "insert") {
-        workspace.revealDocument();
-        const preview = editorRef.current?.previewAiSuggestion({
-          operation: "insert",
-          replacement: payload.result.suggestion.replacement,
-        });
-        const confirmation = session.upsertCompanionConfirmation({
-          courseId: course.id,
-          studentId,
-          stageKey,
-          action: "edit-workspace",
-          title: payload.result.suggestion.title,
-          summary: payload.result.suggestion.reason,
-          payload: {
-            kind: "document-collaboration-insert",
-            documentTitle,
-            replacement: payload.result.suggestion.replacement,
-            contributionId: contribution.id,
-          },
-          status: "pending",
-        });
-        setPendingSuggestion({
-          id: nowId("suggestion"),
-          confirmationId: confirmation.id,
-          contribution,
-          suggestion: payload.result.suggestion,
-          selection: null,
-          presentation: preview?.presentation
-            ?? (payload.result.suggestion.replacement.length >= 220 || payload.result.suggestion.replacement.includes("\n\n") ? "blocks" : "inline"),
-          previewReady: preview?.ok === true,
-        });
-        setSuggestionError(preview?.ok ? null : preview?.reason ?? "未能在正文中生成新增标记，请把光标放到目标位置后再试。");
-      }
-      if (canReview && payload.result.deliverable) {
+          conversationId: currentConversationRef.current,
+        };
+        setPendingSuggestion(candidate);
+        setSuggestionError(preview?.ok ? null : `尚未修改${workspaceNoun}。${preview?.reason ?? "未能在正文中生成修改标记，请重新选择目标内容后再试。"}`);
+      } else if (canReview && payload.result.deliverable) {
         const deliverable = payload.result.deliverable;
         const confirmation = session.upsertCompanionConfirmation({
           courseId: course.id,
@@ -934,14 +930,23 @@ export function DocumentAiCollaboration({
           },
           status: "pending",
         });
-        setPendingDelivery({
+        const changesDocument = deliverable.documentActions.some((action) => action.operation !== "none");
+        const preview = changesDocument
+          ? editorRef.current?.previewDelegatedWorkPlan(deliverable.documentActions)
+          : null;
+        const candidate: PendingDelivery = {
           id: nowId("delivery"),
           confirmationId: confirmation.id,
           contribution,
           deliverable,
           documentHtml: snapshot.documentHtml,
-          error: null,
-        });
+          conversationId: currentConversationRef.current,
+          previewReady: preview?.ok === true,
+          error: changesDocument && !preview?.ok
+            ? `尚未修改${workspaceNoun}。${preview?.reason ?? "未能生成修改预览，请退回交付后重试。"}`
+            : null,
+        };
+        setPendingDelivery(candidate);
         setDeliveryRevision(null);
       }
       return assistantMessage;
@@ -1174,26 +1179,29 @@ export function DocumentAiCollaboration({
     return payload.url;
   }
 
-  function resolveSuggestion(decision: "adopted" | "rejected") {
-    if (!pendingSuggestion || !course) return;
+  function resolveSuggestion(
+    decision: "adopted" | "rejected",
+    candidate = pendingSuggestion,
+  ): boolean {
+    if (!candidate || !course) return false;
     workspace.revealDocument();
-    const decisionId = `document-ai-decision-${pendingSuggestion.contribution.id}`;
+    const decisionId = `document-ai-decision-${candidate.contribution.id}`;
     if (decision === "rejected") {
-      if (pendingSuggestion.previewReady) {
+      if (candidate.previewReady) {
         const previewResult = editorRef.current?.resolveAiSuggestion("rejected");
         if (!previewResult?.ok) {
           setSuggestionError(previewResult?.reason ?? "未能撤销正文中的修改标记，请稍后重试。");
-          return;
+          return false;
         }
       }
-      session.resolveCompanionConfirmation(course.id, pendingSuggestion.confirmationId, "rejected");
-      session.upsertAiContribution({ ...pendingSuggestion.contribution, status: "decided" });
+      session.resolveCompanionConfirmation(course.id, candidate.confirmationId, "rejected");
+      session.upsertAiContribution({ ...candidate.contribution, status: "decided" });
       session.recordStudentAiDecision({
         id: decisionId,
         courseId: course.id,
         studentId,
         stageKey,
-        contributionId: pendingSuggestion.contribution.id,
+        contributionId: candidate.contribution.id,
         decision: "rejected",
         reason: "学生查看正文中的红删绿增标记后选择保留自己的原文。",
         resultingEvidenceIds: [],
@@ -1203,45 +1211,46 @@ export function DocumentAiCollaboration({
         courseId: course.id,
         studentId,
         stageKey,
-        title: `拒绝 AI 修改“${pendingSuggestion.suggestion.title}”`,
+        title: `拒绝 AI 修改“${candidate.suggestion.title}”`,
         summary: `${workspaceNoun}没有发生变化，学生保留了原文。`,
         source: "student",
-        companionId: pendingSuggestion.contribution.companionId,
+        companionId: candidate.contribution.companionId,
       });
       recordAiInteraction({
-        conversationId: conversationId,
-        source: "selection",
+        conversationId: candidate.conversationId,
+        source: candidate.selection ? "selection" : "sidebar",
         eventType: "decision",
         content: "学生拒绝 AI 修改建议，保留原文。",
-        payload: { decision: "rejected", contributionId: pendingSuggestion.contribution.id },
+        payload: { decision: "rejected", contributionId: candidate.contribution.id },
       });
       setPendingSuggestion(null);
       setSuggestionError(null);
-      return;
+      return true;
     }
 
-    if (!pendingSuggestion.previewReady) {
+    if (!candidate.previewReady) {
       setSuggestionError("正文中没有可确认的修改标记，请保留原文后重新发起任务。");
-      return;
+      return false;
     }
     const result = editorRef.current?.resolveAiSuggestion("accepted");
-    if (!result?.ok || !result.beforeHtml || !result.afterHtml) {
-      setSuggestionError(result?.reason ?? "修改未能确认，请重新选择目标内容并生成建议。");
-      return;
+    if (!result?.ok || typeof result.beforeHtml !== "string" || typeof result.afterHtml !== "string") {
+      setPendingSuggestion({ ...candidate, previewReady: false });
+      setSuggestionError(`尚未修改${workspaceNoun}。${result?.reason ?? "修改未能确认，请重新选择目标内容并生成建议。"}`);
+      return false;
     }
-    session.resolveCompanionConfirmation(course.id, pendingSuggestion.confirmationId, "confirmed");
-    session.upsertAiContribution({ ...pendingSuggestion.contribution, status: "decided" });
+    session.resolveCompanionConfirmation(course.id, candidate.confirmationId, "confirmed");
+    session.upsertAiContribution({ ...candidate.contribution, status: "decided" });
     session.recordStudentAiDecision({
       id: decisionId,
       courseId: course.id,
       studentId,
       stageKey,
-      contributionId: pendingSuggestion.contribution.id,
+      contributionId: candidate.contribution.id,
       decision: "adopted",
-      reason: pendingSuggestion.presentation === "blocks"
+      reason: candidate.presentation === "blocks"
         ? "学生查看正文中的段落级修改标记后主动确认应用。"
         : "学生查看正文中的字词级修改标记后主动确认应用。",
-      appliedChangeSummary: pendingSuggestion.suggestion.title,
+      appliedChangeSummary: candidate.suggestion.title,
       resultingEvidenceIds: [],
       decidedAt: new Date().toISOString(),
     });
@@ -1249,42 +1258,55 @@ export function DocumentAiCollaboration({
       courseId: course.id,
       studentId,
       stageKey,
-      title: `确认 AI 修改“${pendingSuggestion.suggestion.title}”`,
-      summary: pendingSuggestion.suggestion.reason,
+      title: `确认 AI 修改“${candidate.suggestion.title}”`,
+      summary: candidate.suggestion.reason,
       source: "student",
-      companionId: pendingSuggestion.contribution.companionId,
+      companionId: candidate.contribution.companionId,
     });
     recordAiInteraction({
-      conversationId: conversationId,
-      source: "selection",
+      conversationId: candidate.conversationId,
+      source: candidate.selection ? "selection" : "sidebar",
       eventType: "decision",
-      content: `学生确认应用 AI 修改：${pendingSuggestion.suggestion.title}`,
-      payload: { decision: "adopted", contributionId: pendingSuggestion.contribution.id, confirmationId: pendingSuggestion.confirmationId },
+      content: `学生确认应用 AI 修改：${candidate.suggestion.title}`,
+      payload: { decision: "adopted", contributionId: candidate.contribution.id, confirmationId: candidate.confirmationId, authorization: "reviewed" },
     });
+    aiRevisionSources.current.set(result.afterHtml, { before: result.beforeHtml, contributionId: candidate.contribution.id, action: "adopted" });
+    handleDocumentChange(result.afterHtml);
     setUndoableEdit({
-      title: pendingSuggestion.suggestion.title,
+      title: candidate.suggestion.title,
       beforeHtml: result.beforeHtml,
       afterHtml: result.afterHtml,
-      confirmationId: pendingSuggestion.confirmationId,
-      contribution: pendingSuggestion.contribution,
+      confirmationId: candidate.confirmationId,
+      contribution: candidate.contribution,
       decisionId,
-      conversationId: conversationId,
-      source: "selection",
+      conversationId: candidate.conversationId,
+      source: candidate.selection ? "selection" : "sidebar",
     });
-    setEditNotice({ kind: "applied", title: pendingSuggestion.suggestion.title });
+    setEditNotice({ kind: "applied", title: candidate.suggestion.title });
     setPendingSuggestion(null);
     setSuggestionError(null);
     setSelection(null);
     void persistDocument(result.afterHtml, "ai");
+    return true;
   }
 
-  function resolveDelivery(decision: "adopted" | "rejected" | "revision") {
-    if (!pendingDelivery || !course) return;
-    const decisionId = `document-ai-decision-${pendingDelivery.contribution.id}`;
-    const { deliverable, contribution } = pendingDelivery;
+  function resolveDelivery(
+    decision: "adopted" | "rejected" | "revision",
+    candidate = pendingDelivery,
+  ): boolean {
+    if (!candidate || !course) return false;
+    const decisionId = `document-ai-decision-${candidate.contribution.id}`;
+    const { deliverable, contribution } = candidate;
 
     if (decision !== "adopted") {
-      session.resolveCompanionConfirmation(course.id, pendingDelivery.confirmationId, "rejected");
+      if (candidate.previewReady) {
+        const result = editorRef.current?.resolveAiSuggestion("rejected");
+        if (!result?.ok) {
+          setPendingDelivery({ ...candidate, error: result?.reason ?? "未能撤销正文中的修改标记，请稍后重试。" });
+          return false;
+        }
+      }
+      session.resolveCompanionConfirmation(course.id, candidate.confirmationId, "rejected");
       session.upsertAiContribution({ ...contribution, status: "decided" });
       session.recordStudentAiDecision({
         id: decisionId,
@@ -1313,6 +1335,7 @@ export function DocumentAiCollaboration({
         companionId: contribution.companionId,
       });
       recordAiInteraction({
+        conversationId: candidate.conversationId,
         source: "sidebar",
         eventType: "decision",
         content: decision === "revision" ? "学生退回 AI 组员交付要求修改。" : "学生暂不采用 AI 组员交付。",
@@ -1324,26 +1347,31 @@ export function DocumentAiCollaboration({
         setDraft(`请修改这份交付：${deliverable.title}\n\n需要调整的地方：`);
       }
       setPendingDelivery(null);
-      return;
+      return true;
     }
 
     const documentActions = deliverable.documentActions
       .filter((action) => action.operation !== "none");
-    if (documentActions.length && currentDocumentRef.current !== pendingDelivery.documentHtml) {
-      setPendingDelivery({ ...pendingDelivery, error: "文稿已更新，不能应用基于旧版本的交付。请退回修改，基于当前文稿重新安排。" });
-      return;
+    if (documentActions.length && currentDocumentRef.current !== candidate.documentHtml) {
+      setPendingDelivery({ ...candidate, error: "尚未修改文稿。文稿已更新，不能应用基于旧版本的交付。请退回修改，基于当前文稿重新安排。" });
+      return false;
+    }
+    if (documentActions.length && !candidate.previewReady) {
+      setPendingDelivery({ ...candidate, error: candidate.error ?? "正文中没有可确认的修改标记，请退回交付后重新规划。" });
+      return false;
     }
     const result = documentActions.length
-      ? editorRef.current?.applyDelegatedWorkPlan(documentActions)
+      ? editorRef.current?.resolveAiSuggestion("accepted")
       : null;
-    if (documentActions.length && (!result?.ok || !result.beforeHtml || !result.afterHtml)) {
-      setPendingDelivery((current) => current ? {
-        ...current,
-        error: result?.reason ?? `AI 规划的${workspaceNoun}位置已经失效，请退回交付后重新规划。`,
-      } : current);
-      return;
+    if (documentActions.length && (!result?.ok || typeof result.beforeHtml !== "string" || typeof result.afterHtml !== "string")) {
+      setPendingDelivery({
+        ...candidate,
+        previewReady: false,
+        error: `尚未修改${workspaceNoun}。${result?.reason ?? `AI 规划的${workspaceNoun}位置已经失效，请退回交付后重新规划。`}`,
+      });
+      return false;
     }
-    session.resolveCompanionConfirmation(course.id, pendingDelivery.confirmationId, "confirmed");
+    session.resolveCompanionConfirmation(course.id, candidate.confirmationId, "confirmed");
     session.upsertAiContribution({ ...contribution, status: "decided" });
     session.recordStudentAiDecision({
       id: decisionId,
@@ -1371,27 +1399,31 @@ export function DocumentAiCollaboration({
       companionId: contribution.companionId,
     });
     recordAiInteraction({
+      conversationId: candidate.conversationId,
       source: "sidebar",
       eventType: "decision",
       content: `学生确认审阅 AI 组员交付：${deliverable.title}`,
-      payload: { decision: "adopted", contributionId: contribution.id, confirmationId: pendingDelivery.confirmationId, appliedToDocument: documentActions.length > 0 },
+      payload: { decision: "adopted", contributionId: contribution.id, confirmationId: candidate.confirmationId, appliedToDocument: documentActions.length > 0, authorization: "reviewed" },
     });
-    if (result?.beforeHtml && result.afterHtml) {
+    if (result?.ok && typeof result.beforeHtml === "string" && typeof result.afterHtml === "string") {
+      aiRevisionSources.current.set(result.afterHtml, { before: result.beforeHtml, contributionId: contribution.id, action: "adopted" });
+      handleDocumentChange(result.afterHtml);
       setUndoableEdit({
         title: deliverable.title,
         beforeHtml: result.beforeHtml,
         afterHtml: result.afterHtml,
-        confirmationId: pendingDelivery.confirmationId,
+        confirmationId: candidate.confirmationId,
         contribution,
         decisionId,
-        conversationId,
+        conversationId: candidate.conversationId,
         source: "sidebar",
       });
       setEditNotice({ kind: "applied", title: deliverable.title });
     }
     setPendingDelivery(null);
     setSelection(null);
-    if (result?.afterHtml) void persistDocument(result.afterHtml, "ai");
+    if (result?.ok && typeof result.afterHtml === "string") void persistDocument(result.afterHtml, "ai");
+    return true;
   }
 
   function undoAiEdit() {
@@ -1403,6 +1435,7 @@ export function DocumentAiCollaboration({
     }
     // Controlled editor replacements do not emit onChange. Keep the document
     // ref, recoverable draft and save state aligned before saving the undo.
+    aiRevisionSources.current.set(undoableEdit.beforeHtml, { before: undoableEdit.afterHtml, contributionId: undoableEdit.contribution.id, action: "undo" });
     handleDocumentChange(undoableEdit.beforeHtml);
     setSelection(null);
     // The approval and adopted decision describe what actually happened. Undo
@@ -1479,6 +1512,7 @@ export function DocumentAiCollaboration({
           studentId,
           stageKey,
           expectedVersion: submissionVersionRef.current,
+          ...(revisionNote.trim() ? { revisionNote: revisionNote.trim() } : {}),
           requestId,
         }),
       }, 60_000);
@@ -1533,11 +1567,13 @@ export function DocumentAiCollaboration({
 
   return (
     <main className="flex min-h-dvh flex-col bg-[var(--pbl-bg)] pt-16 text-[var(--pbl-text)]">
+      {contentMonitor.event && <DocumentContentReminder key={contentMonitor.event.id} event={contentMonitor.event} onDismiss={contentMonitor.dismiss} onExplain={contentMonitor.explain} />}
       <DashboardTopBar
         currentCourse={{ id: course.id, name: course.name, status: course.status }}
         currentStage={{ index: course.currentStageIndex, total: course.stages.length, label: stage?.label ?? "项目实践" }}
         currentTask={stage?.description}
         headerSlot={stage ? <StudentClassroomHeaderStatus course={course} /> : undefined}
+        headerEndSlot={pasteMonitoringEnabled ? <DocumentContentMonitorStatus notice={contentMonitor.notice} /> : undefined}
         saveStatus={{
           state: session.saveState === "error" ? "error"
             : saveStatus === "saved" && session.saveState === "saving" ? "saving" : saveStatus,
@@ -1626,6 +1662,7 @@ export function DocumentAiCollaboration({
             >
               <Save size={14} />保存
             </PrimaryButton>
+            {canSubmitFinal && <DocumentRevisionNote value={revisionNote} onChange={setRevisionNote} />}
             {canSubmitFinal ? (
               <PrimaryButton
                 disabled={submitting || saveStatus === "saving" || session.saveState === "saving" || Boolean(pendingSuggestion) || Boolean(pendingDelivery)}
@@ -1646,6 +1683,7 @@ export function DocumentAiCollaboration({
           <div className="px-1 sm:px-2">
             {documentReady ? (
               <PlateDocumentEditor
+                key={requestScope}
                 appliedAiEdit={undoableEdit ? { title: undoableEdit.title, onUndo: undoAiEdit } : undefined}
                 aiContext={{
                   courseId,
@@ -1660,8 +1698,10 @@ export function DocumentAiCollaboration({
                 aiMemberControls={workspace.aiMemberControls}
                 workspaceLabel={isExternalArtifact ? "成果协作稿" : "文档"}
                 onChange={handleDocumentChange}
+                onDocumentPaste={pasteMonitoringEnabled ? contentMonitor.onPaste : undefined}
                 onAiSuggestionDecision={(decision) => {
-                  resolveSuggestion(decision === "accepted" ? "adopted" : "rejected");
+                  if (pendingDelivery) resolveDelivery(decision === "accepted" ? "adopted" : "rejected");
+                  else resolveSuggestion(decision === "accepted" ? "adopted" : "rejected");
                 }}
                 onImageUpload={uploadDocumentImage}
                 onOpenAiMember={() => { workspace.openMember(); setError(null); }}
@@ -1713,6 +1753,7 @@ export function DocumentAiCollaboration({
             } : null}
             pendingDelivery={pendingDelivery ? {
               ...pendingDelivery.deliverable,
+              previewReady: pendingDelivery.previewReady,
               error: pendingDelivery.error,
             } : null}
             projectTitle={projectTitle}

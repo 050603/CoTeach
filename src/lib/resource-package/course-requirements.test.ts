@@ -29,7 +29,7 @@ describe("resource-package classroom requirements", () => {
   it("feeds document and code shared context without raw package files or teacher private actions", () => {
     const context = buildAuthoritativeCourseContext(resourceCourse(), "student-1", "make");
     expect(context).toContain("计划时长：60 分钟");
-    expect(context).toContain("资源包驱动问题：如何设计课程？");
+    expect(context).toContain("课程驱动问题：如何设计课程？");
     expect(context).toContain("交付要求：个人教案和理由说明");
     expect(context).not.toContain("课程评价标准：用理论解释设计选择");
     expect(context).not.toContain("教师私有资料原文");

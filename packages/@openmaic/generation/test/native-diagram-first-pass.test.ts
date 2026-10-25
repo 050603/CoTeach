@@ -4,6 +4,7 @@ import { compileMeasuredDiagramComponent, DiagramAllocationError } from '../src/
 import type { SceneOutline } from '../src/outline-types.js';
 import type { TextMeasure } from '../src/text-layout-compiler.js';
 import type { AICallFn } from '../src/index.js';
+import { previousUnmeasuredDiagramPrompt, restoredComponentAuthoringContract } from '../src/restored-component-authoring-contract.js';
 
 const measure: TextMeasure = ({ text, fontSize, padding, lineHeight }) => ({
   naturalWidth: [...text].reduce((width, char) => width + fontSize * (/\s/u.test(char) ? 0.25 : /[\dA-Za-z?]/u.test(char) ? 0.5 : 1), 0),
@@ -22,6 +23,47 @@ const sequence = { topology: 'sequence' as const, nodes: stages.map((label, i) =
   edges: stages.slice(1).map((_, i) => ({ from: `step${i + 1}`, to: `step${i + 2}` })) };
 
 describe('native diagrams in the original single-response generation path', () => {
+  it('replays an authoritative explicit fork mislabeled sequence without adding a sibling transition', async () => {
+    const plan = { topology: 'sequence' as const,
+      nodes: [{ id: 'wet', label: '湿布或水迹' }, { id: 'dry', label: '水迹变小、湿布变干' }, { id: 'vapor', label: '看不见的水蒸气进入空气' }],
+      edges: [{ from: 'wet', to: 'dry', label: '可观察变化' }, { from: 'wet', to: 'vapor', label: '水没有消失' }] };
+    const outline = { ...page, visualIntent: { representation: 'native-diagram' as const,
+      observationGoal: '观察变化与水的去向分别由湿布证据支持', diagram: plan } };
+    const external = { id: 'explanation', type: 'text', left: 690, top: 258, width: 230, height: 103,
+      content: '<p style="font-size:18px">水没有消失，而是变成看不见的水蒸气进入空气，这个过程叫蒸发。</p>' };
+    const response = JSON.stringify({ elements: [external], components: [{ type: 'diagram', id: 'evidence',
+      left: 60, top: 190, width: 590, height: 250, ...plan }] });
+    const before = structuredClone(outline), ai = vi.fn<AICallFn>(async () => response), failure = vi.fn();
+    const result = await generateSceneContent(outline, ai, { componentAuthoring: true, preserveNativeComposition: true,
+      nativeDesignBaseline: '4615a98d', textMeasure: measure, onFailure: failure });
+    expect(failure).not.toHaveBeenCalled();
+    if (!result || !('elements' in result)) throw new Error('Expected the saved explicit branch to compile');
+    expect(result.elements.find((element) => element.id === external.id)).toMatchObject(external);
+    expect(result.elements.filter((element) => element.type === 'line')).toHaveLength(2);
+    const nodes = result.elements.filter((element) => element.type === 'shape' && element.id.includes('-node-'));
+    expect(nodes.map((node) => node.type === 'shape' ? node.text?.content.replace(/<[^>]+>/gu, '') : '')).toEqual(plan.nodes.map((node) => node.label));
+    for (const node of plan.nodes) expect(result.contentBindings).toContainEqual({
+      sourceContentId: `diagram-node:${node.id}`, elementId: `first-pass-component-0-node-${node.id}` });
+    expect(result.qualityDiagnostics).toContainEqual(expect.stringContaining('图示类型误标已归一'));
+    expect(outline).toEqual(before);
+    expect(ai).toHaveBeenCalledOnce();
+    await expect(ai.mock.results[0]!.value).resolves.toBe(response);
+    const currentPrompt = ai.mock.calls[0]![1];
+    const previousPrompt = previousUnmeasuredDiagramPrompt(outline, currentPrompt);
+    expect(previousPrompt).not.toBeNull();
+    expect(previousPrompt).toContain(restoredComponentAuthoringContract(outline).user);
+    expect(currentPrompt).not.toContain('before an optional selected annotation: []');
+    // The source, instructions and all surrounding page material remain byte-identical.
+    expect(previousPrompt).toBe(currentPrompt.replace(
+      /(?<=before an optional selected annotation: )\[[^\n]*?\](?=\. Choose one complete width\/height pair)/u, '[]'));
+    expect(previousUnmeasuredDiagramPrompt(outline, previousPrompt!)).toBeNull();
+    expect(previousUnmeasuredDiagramPrompt(outline, currentPrompt + currentPrompt)).toBeNull();
+    expect(previousUnmeasuredDiagramPrompt({ ...outline, visualIntent: { ...outline.visualIntent,
+      diagram: { ...plan, topology: 'branch' } } }, currentPrompt)).toBeNull();
+    expect(previousUnmeasuredDiagramPrompt({ ...outline, visualIntent: { ...outline.visualIntent,
+      diagram: { ...plan, edges: [...plan.edges, { from: 'dry', to: 'vapor', label: 'real sequence' }] } } }, currentPrompt)).toBeNull();
+  });
+
   it('keeps complete canonical branches while leaving a source explanation caption to restored page authoring', async () => {
     const plan = { ...branch, annotation: '完整解释的原文证据，不必重复成为图内大段文字。' };
     const outline = { ...page, visualIntent: { representation: 'native-diagram' as const,

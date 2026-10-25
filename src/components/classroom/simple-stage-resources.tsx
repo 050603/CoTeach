@@ -28,6 +28,7 @@ import {
 } from "lucide-react";
 import { Card, Pill, PrimaryButton, toast } from "@/components/ui";
 import { resourcesForStage } from "@/lib/classroom/stage-resources";
+import { CollaborativeLaunchSummary } from "./collaborative-launch-summary";
 import { CourseStageRequirements } from "@/components/classroom/course-stage-requirements";
 import type { TeacherPresentationMode } from "@/lib/classroom/presentation";
 import { TeacherPresentationActions } from "./teacher-presentation-actions";
@@ -48,6 +49,7 @@ import { crossedResourceProgressThresholds } from "@/lib/learning-analytics/tele
 import { createResourceLearningReporter } from "@/lib/browser/resource-learning-events";
 import { useAutoHidingControls } from "./use-auto-hiding-controls";
 import { StudentProjectionSurface } from "./student-projection-surface";
+import { TeacherOperationDrawer, teacherOperationStyles as operationStyles } from "./teacher-operation-details";
 
 const UPLOAD_ACCEPT = [
   ".pdf", ".mp4", ".mov", ".webm", ".docx", ".xlsx",
@@ -308,7 +310,7 @@ export function SimplifiedTeacherStageView({
   const [pendingPdf, setPendingPdf] = useState<File>();
   const [deletingId, setDeletingId] = useState<string>();
   const [updatingDisplayMode, setUpdatingDisplayMode] = useState(false);
-  const [resourceListOpen, setResourceListOpen] = useState(true);
+  const [resourceListOpen, setResourceListOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string>();
   const [dialogResource, setDialogResource] = useState<CourseResource>();
   if (teaching && dialogResource) setDialogResource(undefined);
@@ -509,7 +511,7 @@ export function SimplifiedTeacherStageView({
   }
 
   const uploadControl = (
-    <label className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-teacher)] px-4 text-sm font-semibold text-white transition hover:bg-[var(--pbl-teacher-hover)] has-[:disabled]:cursor-wait has-[:disabled]:opacity-60">
+    <label className="inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-teacher)] px-4 text-sm font-semibold text-white transition hover:bg-[var(--pbl-teacher-hover)] has-[:disabled]:cursor-wait has-[:disabled]:opacity-60">
       {uploading ? <LoaderCircle className="animate-spin" size={16} /> : <Upload size={16} />}
       {uploading ? (uploadProgress === undefined ? "上传中…" : `上传 ${uploadProgress}%`) : "上传资料"}
       <input
@@ -531,22 +533,8 @@ export function SimplifiedTeacherStageView({
   );
 
   const resourceList = (
-    <Card className="classroom-panel" compact>
-          <div className="flex items-center justify-between gap-3">
-            <h3 className="font-bold text-[var(--pbl-text-strong)]">学习资料</h3>
-            <div className="flex items-center gap-2">
-              <Pill tone="blue">{resources.length} 份</Pill>
-              <button
-                aria-label="收起学习资料侧栏"
-                className="grid size-8 place-items-center rounded-[var(--radius-xs)] text-[var(--pbl-text-muted)] transition hover:bg-[var(--pbl-surface-soft)] hover:text-[var(--pbl-text-strong)]"
-                onClick={() => setResourceListOpen(false)}
-                title="收起学习资料"
-                type="button"
-              >
-                <ChevronRight size={17} />
-              </button>
-            </div>
-          </div>
+    <div>
+          <p className="text-sm text-[var(--pbl-text-muted)]">共 {resources.length} 份资料</p>
           {resources.length ? (
             <div className="mt-3 max-h-[42rem] space-y-2 overflow-y-auto pr-1">
               {resources.map((resource) => {
@@ -562,7 +550,7 @@ export function SimplifiedTeacherStageView({
                     )}
                     key={resource.id}
                   >
-                    <button className="flex min-w-0 flex-1 items-start gap-3 p-3 text-left" onClick={() => setSelectedId(resource.id)} type="button">
+                    <button className="flex min-w-0 flex-1 items-start gap-3 p-3 text-left" onClick={() => { setSelectedId(resource.id); setResourceListOpen(false); }} type="button">
                       <span className="grid h-9 min-w-10 shrink-0 place-items-center whitespace-nowrap rounded-[var(--radius-xs)] bg-white px-1.5 text-center text-[10px] font-bold text-[var(--pbl-teacher)] ring-1 ring-[var(--pbl-border)]">{courseResourceTypeLabel(resource.type)}</span>
                       <span className="min-w-0 flex-1">
                         <strong className="block truncate text-sm text-[var(--pbl-text-strong)]">{resource.title}</strong>
@@ -584,7 +572,7 @@ export function SimplifiedTeacherStageView({
           ) : (
             <div className="mt-3 rounded-[var(--radius-sm)] border border-dashed border-[var(--pbl-border-strong)] py-12 text-center text-sm text-[var(--pbl-text-muted)]">尚未上传学习资料</div>
           )}
-    </Card>
+    </div>
   );
 
   const resourcePreview = (
@@ -662,17 +650,17 @@ export function SimplifiedTeacherStageView({
   );
 
   return (
-    <div className={cn("classroom-stage", teaching ? "teacher-stage-resources flex h-full min-h-0 flex-col gap-3" : "space-y-4")}>
+    <div className={cn("classroom-stage", teaching ? "teacher-stage-resources flex h-full min-h-0 flex-col gap-3" : cn("space-y-4", operationStyles.root))}>
       <TeacherPresentationActions>
         {needsTakeover && selected ? <button onClick={() => startProjection(selected)} type="button"><MonitorUp size={20} />接管并投屏</button> : null}
         {activeResource && controlsProjection ? <button data-tone="danger" onClick={stopProjection} type="button"><MonitorOff size={20} />结束投屏</button> : null}
       </TeacherPresentationActions>
       <div hidden={teaching}><StagePageHeader
-        action={uploadControl}
+        action={<div className="flex flex-wrap items-center gap-2"><button className={operationStyles.button} onClick={() => setResourceListOpen(true)} type="button"><BookOpen size={18} />选择与管理资料</button>{uploadControl}</div>}
         description="整理可讲授、可投屏的学习资料；视频支持 MP4、MOV、WebM（最大 500 MiB）并显示上传进度，PPT 请先导出为 PDF。"
         title="学习资料"
       /></div>
-      {!teaching ? <CourseStageRequirements course={course} stageKey={stageKey} teacher /> : null}
+      {!teaching ? <details className={operationStyles.requirements}><summary>本阶段教学要求</summary><CourseStageRequirements course={course} stageKey={stageKey} teacher /></details> : null}
 
       {stageKey === "launch" ? <div hidden={teaching} className="flex flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-white p-1" role="tablist" aria-label="启动阶段工作台"><button aria-selected={teacherTab === "resources"} className={cn("rounded-[var(--radius-xs)] px-3 py-2 text-xs font-bold transition", teacherTab === "resources" ? "bg-[var(--pbl-teacher)] text-white" : "text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)]")} onClick={() => setTeacherTab("resources")} role="tab" type="button">资料与投屏</button><button aria-selected={teacherTab === "follow-up"} className={cn("rounded-[var(--radius-xs)] px-3 py-2 text-xs font-bold transition", teacherTab === "follow-up" ? "bg-[var(--pbl-teacher)] text-white" : "text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)]")} onClick={() => setTeacherTab("follow-up")} role="tab" type="button">阅读跟进</button></div> : null}
       {teaching && selected ? <div className="teacher-resource-toolbar flex shrink-0 items-center gap-2">
@@ -682,31 +670,16 @@ export function SimplifiedTeacherStageView({
         {projectionIsActive(course, selected) ? <PrimaryButton className="shrink-0 whitespace-nowrap" onClick={stopProjection} size="sm" tone="red" variant="outline"><MonitorOff size={18} />停止同步</PrimaryButton> : <PrimaryButton className="shrink-0 whitespace-nowrap" onClick={() => startProjection(selected)} size="sm"><MonitorUp size={18} />同步到学生</PrimaryButton>}
       </div> : null}
       {stageKey === "launch" && teacherTab === "follow-up" && !teaching ? <LaunchReadingFollowUp course={course} focus={focus} /> : null}
+      {stageKey === "launch" && resources.length > 0 && !teaching && teacherTab === "resources" ? <CollaborativeLaunchSummary course={course} compact /> : null}
       {resources.length ? (
         <div hidden={!teaching && stageKey === "launch" && teacherTab === "follow-up"} className={cn(
-          teaching ? "min-h-0 flex-1" : "grid items-start gap-4",
-          !teaching && (resourceListOpen
-            ? "xl:grid-cols-[minmax(0,1fr)_18rem]"
-            : "xl:grid-cols-[minmax(0,1fr)_3.25rem]"),
+          teaching ? "min-h-0 flex-1" : "min-w-0",
         )}>
           <div aria-label={previewExpanded ? "学习资料预览" : undefined} aria-modal={previewExpanded ? true : undefined} role={previewExpanded ? "dialog" : undefined} className={cn("min-w-0", teaching && "h-full min-h-0", previewExpanded && "fixed inset-0 z-[140] bg-white p-2")}>{resourcePreview}</div>
-          <aside hidden={teaching} className="min-w-0 xl:sticky xl:top-20">
-            {resourceListOpen ? resourceList : (
-              <button
-                aria-label="展开学习资料侧栏"
-                aria-expanded="false"
-                className="flex h-12 w-full flex-row items-center justify-center gap-3 rounded-[var(--radius-md)] border border-[var(--pbl-border)] bg-white px-4 text-[var(--pbl-teacher)] shadow-[var(--shadow-soft)] transition hover:border-[var(--pbl-teacher-border)] hover:bg-[var(--pbl-teacher-soft)]/40 xl:h-auto xl:min-h-48 xl:flex-col xl:px-0 xl:py-4"
-                onClick={() => setResourceListOpen(true)}
-                title="展开学习资料"
-                type="button"
-              >
-                <ChevronLeft size={18} />
-                <span className="text-xs font-bold [writing-mode:horizontal-tb] xl:[writing-mode:vertical-rl]">学习资料</span>
-                <Pill size="sm" tone="blue">{resources.length}</Pill>
-              </button>
-            )}
-          </aside>
+
         </div>
+      ) : stageKey === "launch" && course.content?.stagePlan?.source === "collaborative-preparation" ? (
+        <CollaborativeLaunchSummary course={course} presentation={teaching} />
       ) : teaching ? (
         <div className="flex min-h-0 flex-1 flex-col justify-center overflow-auto rounded-[10px] border border-stone-200 bg-white p-[clamp(20px,4vw,64px)]">
           <h2 className="text-[clamp(28px,3vw,48px)] font-bold text-stone-900">{stage?.label || "本阶段任务"}</h2>
@@ -721,6 +694,8 @@ export function SimplifiedTeacherStageView({
           tone="teacher"
         />
       )}
+
+      <TeacherOperationDrawer open={!teaching && resourceListOpen} onOpenChange={setResourceListOpen} title="选择与管理资料" description="选择当前授课资料，或删除不再使用的资料。">{resourceList}</TeacherOperationDrawer>
 
       {pendingPdf ? (
         <PdfDisplayModeDialog
@@ -858,6 +833,7 @@ export function SimplifiedStudentStageView({
         title={stageKey === "launch" ? "了解项目任务，完成资料阅读" : "学习资料"}
         variant={stageKey === "launch" ? "student-card" : "plain"}
       />
+      {stageKey === "launch" ? <CollaborativeLaunchSummary course={course} compact={resources.length > 0} /> : null}
       {resources.length ? (
         <StageSplitLayout
           aside={(
@@ -921,7 +897,7 @@ export function SimplifiedStudentStageView({
             </Card>
           )}
         />
-      ) : (
+      ) : stageKey === "launch" && course.content?.stagePlan?.source === "collaborative-preparation" ? null : (
         <StageEmptyState
           description="教师发布资料后会自动出现在这里。当前阶段没有需要你额外操作的内容。"
           eyebrow="等待教师发布"

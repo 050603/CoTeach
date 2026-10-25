@@ -284,8 +284,50 @@ model ClassroomTemplate {
   versions          ClassroomTemplateVersion[]
   textbookBindings  CourseTextbookBinding[]
   evidenceSnapshots CourseEvidenceSnapshot[]
+  preparationSession CoursePreparationSession?
 
   @@index([ownerId, status])
+}
+
+// Teacher-private collaborative planning. Kept outside published course snapshots.
+model CoursePreparationSession {
+  id                String   @id @default(uuid())
+  templateId        String   @unique
+  ownerId           String
+  revision          Int      @default(0)
+  status            String   @default("DISCUSSING")
+  state             Json
+  confirmedSnapshot Json?
+  error             String?  @db.Text
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  template ClassroomTemplate       @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  turns    CoursePreparationTurn[]
+
+  @@index([ownerId, updatedAt])
+}
+
+model CoursePreparationTurn {
+  id             String    @id @default(uuid())
+  sessionId      String
+  requestId      String
+  revision       Int
+  action         String
+  status         String    @default("PENDING")
+  userMessage    String    @db.Text
+  request        Json
+  result         Json?
+  error          String?   @db.Text
+  executionId    String?
+  leaseExpiresAt DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  session CoursePreparationSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, requestId])
+  @@index([sessionId, revision])
 }
 
 model ClassroomTemplateVersion {
@@ -325,6 +367,7 @@ model ClassroomInstance {
   learningEvents        LearningEvent[]
   domainEvents          DomainEvent[]
   publicDiscussions     PublicDiscussionSession[]
+  peerReviewAssignments PeerReviewAssignment[]
 
   @@unique([activityId, runNo])
   @@index([status, startedAt])
@@ -468,6 +511,8 @@ model ClassroomParticipation {
   supportRecords      AiSupportRecord[]
   learningSignals     LearningSignal[]
   interventions       Intervention[]
+  peerReviewsGiven    PeerReviewAssignment[] @relation("PeerReviewer")
+  peerReviewsReceived PeerReviewAssignment[] @relation("PeerTarget")
   agentDirectives     TeacherAgentDirective[]
   learningEvents      LearningEvent[]
   aiInteractionEvents AiInteractionEvent[]
@@ -967,6 +1012,8 @@ model ArtifactVersion {
   fileAsset FileAsset?             @relation(fields: [fileAssetId], references: [id], onDelete: Restrict)
   showcases ShowcasePresentation[]
 
+  peerReviewAssignments PeerReviewAssignment[]
+
   @@unique([artifactId, sequence])
   @@index([fileAssetId])
 }
@@ -1011,6 +1058,7 @@ model Reflection {
 }
 
 model Evaluation {
+  pblKey          String?  @unique
   id              String   @id @default(uuid())
   participationId String
   studentId       String?
@@ -1600,4 +1648,25 @@ model KnowledgeExplanationWarmup {
   updatedAt  DateTime  @updatedAt
 
   @@index([status, retryAt, createdAt])
+}
+
+// Each assignment pins a formally submitted immutable version.
+model PeerReviewAssignment {
+  id                      String   @id @default(uuid())
+  instanceId              String
+  reviewerParticipationId String
+  targetParticipationId   String
+  artifactVersionId       String
+  status                  String   @default("ACTIVE")
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  instance ClassroomInstance @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  reviewer ClassroomParticipation @relation("PeerReviewer", fields: [reviewerParticipationId], references: [id], onDelete: Cascade)
+  target   ClassroomParticipation @relation("PeerTarget", fields: [targetParticipationId], references: [id], onDelete: Cascade)
+  artifactVersion ArtifactVersion @relation(fields: [artifactVersionId], references: [id], onDelete: Restrict)
+
+  @@unique([instanceId, reviewerParticipationId, targetParticipationId])
+  @@index([reviewerParticipationId, status])
+  @@index([targetParticipationId, status])
 }

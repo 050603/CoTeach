@@ -415,3 +415,23 @@ describe("normalizeKnowledgeGraphOutput", () => {
     })).toThrow("每条关系必须明确填写");
   });
 });
+
+describe("PBL teacher-final generation", () => {
+  it("defaults newly generated plans to teacher final with optional peer and separate AI feedback", () => {
+    const result = normalizeEvaluationPlanOutput({ dimensions: [{ id: "a", name: "应用", weight: 100, description: "证据", responsibleRole: "ai" }] });
+    expect(result.scoringMode).toBe("teacher-final");
+    expect(result.dimensions[0].responsibleRole).toBe("teacher");
+    expect(result.flows?.find(flow => flow.sourceRole === "ai")).toMatchObject({ weight: 0, scored: false });
+    expect(result.flows?.find(flow => flow.sourceRole === "peer")).toMatchObject({ enabled: false });
+  });
+  it("does not change a legacy edit's scoring contract", () => {
+    const old = { dimensions: [{ id: "a", name: "应用", weight: 100, description: "证据", responsibleRole: "ai" as const }], overallRubric: "历史量规" };
+    const result = normalizeEvaluationPlanOutput({ overallRubric: "更清晰" }, old);
+    expect(result.scoringMode).toBeUndefined(); expect(result.dimensions[0].responsibleRole).toBe("ai");
+  });
+  it("prompts evidence-based unknown results and includes self and peer evaluation", () => {
+    const prompt = buildEvaluationPlanPrompt(input).user;
+    expect(prompt).toContain('"scoringMode": "teacher-final"');
+    expect(prompt).toContain("不能记 0 分"); expect(prompt).toContain("可选同伴互评"); expect(prompt).not.toContain("系统不设置同伴互评");
+  });
+});

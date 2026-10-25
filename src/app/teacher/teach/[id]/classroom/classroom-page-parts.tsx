@@ -1,22 +1,12 @@
 "use client";
 
-import type { ReactNode } from "react";
-import { Clock3, Pause, Play, RotateCcw, X } from "lucide-react";
+import { Clock3, Pause, Play, RotateCcw } from "lucide-react";
 import { ProgressBar } from "@/components/ui";
 import type { ClassroomTimingSnapshot } from "@/lib/classroom/timing";
 import { formatClock } from "@/lib/classroom/format-clock";
 import type { Course } from "@/lib/session/types";
 import { userFacingStageLabel } from "@/lib/user-facing-labels";
 import { cn } from "@/lib/utils";
-
-export const DEFAULT_CLASSROOM_DATA_SIDEBAR_COLLAPSED = true;
-
-export function shouldShowClassroomDataSidebar(
-  _stageKey: string | undefined,
-  collapsed: boolean,
-): boolean {
-  return !collapsed;
-}
 
 export function deriveMakeStageLearningMetrics(course: Course) {
   const savedStudentIds = new Set([
@@ -100,25 +90,6 @@ export function deriveMakeStageLearningMetrics(course: Course) {
 
 export function formatAverageInteractionCount(value: number): string {
   return value.toFixed(1).replace(/\.0$/, "");
-}
-
-export function ClassroomToolPopover({
-  align = "left",
-  children,
-  onClose,
-}: {
-  align?: "left" | "right";
-  children: ReactNode;
-  onClose: () => void;
-}) {
-  return (
-    <div className={cn("pbl-glass absolute top-[calc(100%+12px)] z-50 max-h-[calc(100dvh-5rem)] w-[360px] overflow-y-auto rounded-[var(--radius-md)] p-4", align === "right" ? "right-0" : "left-0")}>
-      <button className="absolute right-3 top-3 grid h-7 w-7 place-items-center rounded-[var(--radius-xs)] text-stone-400 transition hover:bg-white hover:text-stone-700" onClick={onClose} type="button" aria-label="关闭">
-        <X size={15} />
-      </button>
-      {children}
-    </div>
-  );
 }
 
 export { formatClock };

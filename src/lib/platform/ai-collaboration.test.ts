@@ -59,6 +59,20 @@ describe("V2 AI collaboration", () => {
     await expect(readAiCollaboration({ sub: "teacher", role: "teacher" } as AuthClaims, "participation")).resolves.toHaveProperty("conversations");
     await expect(mutateAiCollaboration({ sub: "teacher", role: "teacher" } as AuthClaims, "participation", send)).rejects.toMatchObject({ code: "FORBIDDEN" });
   });
+  it("keeps unpublished and published raw process reports out of generic student support reads", async () => {
+    mocks.db.aiSupportRecord.findMany.mockResolvedValue([
+      { id: "private-report", type: "PBL_PROCESS_REPORT", status: "READY", structuredPayload: { evidence: "private evidence", summary: "unpublished" } },
+      { id: "published-report", type: "PBL_PROCESS_REPORT", status: "READY", structuredPayload: { publishedAt: "now", summary: "latest mutable report" } },
+      { id: "help", type: "HELP_REQUEST", summary: "请教师帮助" },
+    ]);
+    const result = await readAiCollaboration(claims, "participation");
+    expect(result.supportRecords.map(row => row.id)).toEqual(["help"]);
+    expect(JSON.stringify(result)).not.toContain("private evidence");
+    expect(mocks.db.aiSupportRecord.findMany.mock.calls[0][0].where).toEqual({ participationId: "participation", type: { not: "PBL_PROCESS_REPORT" } });
+    mocks.user.mockResolvedValue({ id: "teacher", role: "teacher" });
+    const teacher = await readAiCollaboration({ sub: "teacher", role: "teacher" } as AuthClaims, "participation");
+    expect(teacher.supportRecords.map(row => row.id)).toEqual(["private-report", "published-report", "help"]);
+  });
   it("keeps hidden and teacher-only legacy messages out of student reads", async () => {
     mocks.db.aiConversation.findMany.mockResolvedValue([{ ...conversation, messages: [
       { id: "private", metadata: { visibility: "teacher-only" } }, { id: "hidden", metadata: { hiddenFromStudentAt: new Date().toISOString() } }, { id: "visible", metadata: null },

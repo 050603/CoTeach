@@ -21,6 +21,11 @@ const course = {
 };
 
 describe("course summary presentation", () => {
+  it("displays unknown evidence as unknown instead of a zero score", () => {
+    const deck = buildCourseSummaryPresentation(course, { summary: "证据有限", dimensions: [{ name: "AI协作", score: null, evidenceIds: [], evidenceGaps: ["未使用AI"] }], highlights: [], improvements: [] });
+    expect(JSON.stringify(deck)).toContain("证据不足，无法判断");
+    expect(JSON.stringify(deck)).not.toContain("AI协作：0");
+  });
   it("creates an evidence-aware deck without inventing student conclusions", () => {
     const deck = buildCourseSummaryPresentation(course, {
       summary: "班级通过多轮测试改进方案。",

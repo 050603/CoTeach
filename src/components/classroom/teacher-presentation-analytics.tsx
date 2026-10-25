@@ -23,10 +23,11 @@ function compactSectionTitle(title: string, index: number): string {
   return trimmed || `第 ${index + 1} 节`;
 }
 
-function KnowledgePresentationOverview({ course, degraded, onDetails, onStudentDetails }: {
+function KnowledgePresentationOverview({ course, degraded, onDetails, onQuestionReview, onStudentDetails }: {
   course: Course;
   degraded: boolean;
   onDetails: () => void;
+  onQuestionReview?: () => void;
   onStudentDetails?: (studentId: string) => void;
 }) {
   const data = deriveKnowledgeDashboardMetrics(course);
@@ -44,7 +45,7 @@ function KnowledgePresentationOverview({ course, degraded, onDetails, onStudentD
     <section className={`${styles.root} ${styles.knowledgeRoot}`} aria-label="班级学情大屏">
       <header className={styles.header}>
         <div><h2>班级学情</h2><p>知识讲授 · 教学班 {course.classroomPopulation?.enrolledCount ?? "—"} 人 · 已进入本场 {course.students.length} 人</p></div>
-        <button type="button" className={styles.details} onClick={onDetails}>查看明细</button>
+        <div className={styles.headerActions}>{onQuestionReview ? <button type="button" className={styles.details} onClick={onQuestionReview}>错题讲解</button> : null}<button type="button" className={styles.details} onClick={onDetails}>查看明细</button></div>
       </header>
       {degraded ? <p role="status" className={styles.notice}>数据同步延迟，当前显示最近收到的课堂记录</p> : null}
       {!course.students.length ? <p className={styles.empty}>暂无学生加入课堂</p> : (
@@ -152,15 +153,16 @@ function stageSummary(course: Course, stageKey: string, showcaseData?: ShowcaseD
   };
 }
 
-export function TeacherPresentationAnalytics({ course, stageKey, showcaseData, degraded = false, onDetails, onStudentDetails }: {
+export function TeacherPresentationAnalytics({ course, stageKey, showcaseData, degraded = false, onDetails, onQuestionReview, onStudentDetails }: {
   course: Course;
   stageKey: string;
   showcaseData?: ShowcaseData;
   degraded?: boolean;
   onDetails: () => void;
+  onQuestionReview?: () => void;
   onStudentDetails?: (studentId: string) => void;
 }) {
-  if (stageKey === "ai-learning") return <KnowledgePresentationOverview course={course} degraded={degraded} onDetails={onDetails} onStudentDetails={onStudentDetails} />;
+  if (stageKey === "ai-learning") return <KnowledgePresentationOverview course={course} degraded={degraded} onDetails={onDetails} onQuestionReview={onQuestionReview} onStudentDetails={onStudentDetails} />;
   const pulse = deriveTeacherClassroomPulse(course, stageKey, showcaseData);
   const summary = pulse.metrics.length ? stageSummary(course, stageKey, showcaseData) : undefined;
   const metrics = summary?.headlines ?? pulse.metrics;

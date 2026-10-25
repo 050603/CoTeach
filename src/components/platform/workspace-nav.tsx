@@ -20,7 +20,11 @@ type WorkspaceNavProps = {
   active?: "classes" | "templates" | "textbooks" | "settings";
   backHref?: string;
   backLabel?: string;
+  brandHref?: string;
   compact?: boolean;
+  themeClassName?: string;
+  fallbackDisplayName?: string;
+  onNavigate?: (href: string) => void;
 };
 
 type TeacherIdentity = {
@@ -31,9 +35,11 @@ type TeacherIdentity = {
 export function WorkspaceAccountMenu({
   role,
   fallbackDisplayName,
+  themeClassName,
 }: {
   role: "teacher" | "student";
   fallbackDisplayName?: string;
+  themeClassName?: string;
 }) {
   const teacher = role === "teacher";
   const pathname = usePathname();
@@ -92,7 +98,7 @@ export function WorkspaceAccountMenu({
         <ChevronDown size={15}/>
       </button>
     </DropdownMenuTrigger>
-    <DropdownMenuContent align="end" sideOffset={8} data-role={role} className="pbl-platform-theme pbl-teacher-account-menu w-64">
+    <DropdownMenuContent align="end" sideOffset={8} data-role={role} className={`pbl-platform-theme pbl-teacher-account-menu w-64 ${themeClassName ?? ""}`}>
       <DropdownMenuLabel className="pbl-teacher-account-label">
         <span className="pbl-teacher-account-avatar" aria-hidden="true">{displayName.trim().charAt(0)}</span>
         <span><strong>{displayName}</strong><small>{identity?.username ? `账号：${identity.username}` : (teacher ? "当前登录的教师账号" : "当前登录的学生账号")}</small></span>
@@ -132,11 +138,18 @@ function defaultBackTarget(pathname: string, role: WorkspaceNavProps["role"]) {
   return { href: "/", label: "返回平台首页" };
 }
 
-export function WorkspaceNav({ role, active = "classes", backHref, backLabel, compact = false }: WorkspaceNavProps) {
+export function WorkspaceNav({ role, active = "classes", backHref, backLabel, brandHref, compact = false, themeClassName, fallbackDisplayName, onNavigate }: WorkspaceNavProps) {
   const pathname = usePathname();
   const teacher = role === "teacher";
   const defaultBack = defaultBackTarget(pathname, role);
   const back = { href: backHref ?? defaultBack.href, label: backLabel ?? defaultBack.label };
+  const brand = brandHref ?? (teacher ? "/teacher/classes" : "/student?all=1");
+  function navigation(href: string) {
+    return onNavigate ? (event: { preventDefault: () => void }) => {
+      event.preventDefault();
+      onNavigate(href);
+    } : undefined;
+  }
   const items = teacher ? [
     { href: "/teacher/classes", label: "教学班", icon: Layers3, id: "classes" },
     { href: "/teacher/templates", label: "课程库", icon: BookOpen, id: "templates" },
@@ -145,15 +158,15 @@ export function WorkspaceNav({ role, active = "classes", backHref, backLabel, co
   return <header className="pbl-platform-topbar" data-role={role} data-compact={compact || undefined}>
     <div className="pbl-platform-topbar-inner">
       <div className="pbl-platform-topbar-context">
-        <Link href={teacher ? "/teacher/classes" : "/student?all=1"} className="pbl-workspace-brand" aria-label="CoTeach"><CoTeachLogo variant="horizontalSolid" height={38} priority /></Link>
+        <Link href={brand} onNavigate={navigation(brand)} className="pbl-workspace-brand" aria-label="CoTeach"><CoTeachLogo variant="horizontalSolid" height={38} priority /></Link>
         <span className="pbl-platform-topbar-divider" aria-hidden="true" />
-        <Link href={back.href} className="pbl-workspace-back"><ArrowLeft size={17}/><span>{back.label}</span></Link>
+        <Link href={back.href} onNavigate={navigation(back.href)} className="pbl-workspace-back"><ArrowLeft size={17}/><span>{back.label}</span></Link>
       </div>
       <div className="pbl-platform-topbar-actions">
         <nav aria-label={teacher ? "教师导航" : "学生导航"}>
-          {items.map(({ href, label, icon: Icon, id }) => <Link key={href} href={href} aria-current={(teacher ? id === active : pathname !== "/student/profile") ? "page" : undefined} className="pbl-workspace-nav-link"><Icon size={16}/><span>{label}</span></Link>)}
+          {items.map(({ href, label, icon: Icon, id }) => <Link key={href} href={href} onNavigate={navigation(href)} aria-current={(teacher ? id === active : pathname !== "/student/profile") ? "page" : undefined} className="pbl-workspace-nav-link"><Icon size={16}/><span>{label}</span></Link>)}
         </nav>
-        <WorkspaceAccountMenu role={role} />
+        <WorkspaceAccountMenu role={role} fallbackDisplayName={fallbackDisplayName} themeClassName={themeClassName} />
       </div>
     </div>
   </header>;

@@ -6,6 +6,7 @@ import { StudentClassroomFinishedState } from "./student-classroom-finished-stat
 
 vi.mock("@/lib/session/store", () => ({ useSession: () => ({ studentId: "student" }) }));
 vi.mock("@/components/views/student/ai-learning", () => ({ AiLearningView: ({ course }: { course: Course }) => <div>复习课件：{course.aiLearningClassroomId}</div> }));
+vi.mock("@/components/evaluation/student-evaluation", () => ({ StudentPblEvaluation: ({ initialTab }: { initialTab?: string }) => <section aria-label="课后项目评价">{initialTab === "results" ? "已发布的评价反馈" : "评价填写"}</section> }));
 vi.mock("@/components/views/student/knowledge-lecture-board", () => ({ KnowledgeLectureBoard: ({ readOnly, attempt }: { readOnly?: boolean; attempt: KnowledgeLectureAttempt }) => <div role="dialog" aria-label="AI 讲题" data-readonly={readOnly}>{attempt.questions[0].answer}</div> }));
 
 const attempt: KnowledgeLectureAttempt = {
@@ -27,6 +28,13 @@ describe("student classroom finished state", () => {
     expect(screen.getByRole("heading", { name: "课堂已结束" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "返回课堂活动" })).toHaveAttribute("href", "/student/activities/activity-1");
     expect(screen.getByRole("region", { name: "AI 课程回看" })).toHaveTextContent("复习课件：lesson");
+    expect(screen.queryByRole("button", { name: "项目评价" })).toBeNull();
+  });
+
+  it("makes published PBL feedback reachable after a V2 classroom has finished", () => {
+    render(<StudentClassroomFinishedState course={{ ...course, evaluationContractVersion: 2 }} />);
+    fireEvent.click(screen.getByRole("button", { name: "项目评价" }));
+    expect(screen.getByRole("region", { name: "课后项目评价" })).toHaveTextContent("已发布的评价反馈");
   });
 
   it("keeps a standalone classroom's finished state without a platform activity link", () => {

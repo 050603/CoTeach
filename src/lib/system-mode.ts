@@ -30,9 +30,9 @@ const SYSTEM_STAGES: readonly Stage[] = [
   },
   {
     key: "reflection",
-    label: "后测",
-    view: "experiment-posttest",
-    description: "完成教师设置的课堂后测",
+    label: "项目评价",
+    view: "pbl-evaluation",
+    description: "结合学习过程完成自评、互评与教师评价",
   },
 ];
 
@@ -46,9 +46,11 @@ export function getOpenPblSystemMode(): OpenPblSystemMode {
   return "new";
 }
 
-export function getStagesForSystemMode(mode?: string): Stage[] {
+export function getStagesForSystemMode(mode?: string, evaluationContractVersion: 1 | 2 = 2): Stage[] {
   void mode;
-  return SYSTEM_STAGES.map((stage) => ({ ...stage }));
+  return SYSTEM_STAGES.map((stage) => stage.key === "reflection" && evaluationContractVersion !== 2
+    ? { ...stage, label: "后测", view: "experiment-posttest", description: "完成教师设置的课堂后测" }
+    : { ...stage });
 }
 
 export function generationTemplateForSystemMode(mode?: string): "new-ai-learning-only" {

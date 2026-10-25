@@ -3,6 +3,9 @@ import type { DocumentCollaborationIntent } from './document-policy';
 /** Questions about material are discussion, not permission to author material. */
 export function inferDocumentMemberIntent(request: string, selectedText?: string): DocumentCollaborationIntent {
   const value = request.replace(/\s+/g, '');
+  if (/(?:怎么|怎样|如何|教我).{0,16}(?:检查|看看|看下).{0,16}(?:并|然后|顺便)(?:直接)?(?:修改|修正|纠正|润色)/.test(value)) return 'discuss';
+  if (/(?:检查|看看|看下).{0,16}(?:并|然后|顺便)(?:直接)?(?:修改|修正|纠正|润色)/.test(value)
+    && !/(?:不要|不用|不必|别)(?:直接)?(?:修改|修正|纠正|润色)/.test(value)) return selectedText ? 'edit' : 'delegate';
   if (selectedText && /(?:修正|改|润色|校对|重写|精简|扩写|调整表达|格式|纠正|统一|排版)/.test(value)
     && !/(?:怎么|怎样|如何|为什么|什么意思|是否|能不能)/.test(value)) return 'edit';
   // A request for a reviewable delivery still delegates work. Inspect the
@@ -20,7 +23,7 @@ export function inferDocumentMemberIntent(request: string, selectedText?: string
   if (/(?:总结|梳理进展|概括|完成和未完成|已完成和待完成)/.test(value)) return 'summarize';
   if (/^(?:我|我们)(?:想|希望|打算|准备)(?:要)?(?:做|写|制作|生成)/.test(value)
     && !/(?:帮我|替我|帮我们|替我们|请|你来|交给你)/.test(value)) return 'discuss';
-  if (/(?:整理|归纳|查找|检索|补充|列出|制作|生成|写|做|统一|修正|修改|改为|改成|调整|补齐|校对|润色|重写|纠正|排成|分组|排版|选定|选择|评定|补成|补.{0,8}(?:份|数据|记录))/.test(value)
+  if (/(?:整理|归纳|查找|检索|补充|添加|插入|追加|列出|制作|生成|写|做|统一|修正|修改|改为|改成|改通顺|调整|补齐|校对|润色|精简|完善|重写|纠正|排成|分组|排版|选定|选择|评定|补成|补.{0,8}(?:份|数据|记录))/.test(value)
     || /(?:你来|交给你|辅助工作|帮我弄)/.test(value)) return 'delegate';
   return 'discuss';
 }

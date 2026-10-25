@@ -1,3 +1,5 @@
+import type { ConfirmedPreparation } from "@/lib/collaborative-preparation/types";
+import { activeCourseResourcePackage, activeConfirmedPreparation, assertCurrentPreparationSource, hasCurrentPreparationSource, preparationIdentity, preparationTeachingPoints, preparationTeachingContext } from "./preparation-source";
 import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import type { CourseDesignGenerationJob, GenerationCheckpointPolicy } from "@/lib/course-generation/job-storage";
@@ -206,6 +208,7 @@ export type QuickDesignRequest = {
   testSectionId?: string;
   teacherBrief: string;
   resourcePackage?: CourseResourcePackage;
+  confirmedPreparation?: ConfirmedPreparation;
   supplementalAnswers?: { brief: string };
   /** Teacher-uploaded source material, extracted and bounded at submission. */
   referenceMaterials?: GenerationReferenceMaterial[];
@@ -288,7 +291,10 @@ async function updateCourseForDesignExecution(
   update: Parameters<typeof updateCourse>[1],
 ): Promise<void> {
   await assertCourseDesignExecution(job);
-  await updateCourse(courseId, update);
+  await updateCourse(courseId, (current) => {
+    assertCurrentPreparationSource(current, preparationIdentity((job.request as unknown as QuickDesignRequest).confirmedPreparation));
+    return update(current);
+  });
 }
 
 class CourseDesignCancelledError extends Error {
@@ -363,9 +369,17 @@ function checkpointRecord(value: unknown): Record<string, unknown> | undefined {
 export function compatibleCourseDesignKnowledgeFingerprints(
   input: Parameters<typeof generateKnowledgeStructureOnce>[0], context: KnowledgeStructureGenerationContext,
 ): string[] {
-  return KNOWLEDGE_STRUCTURE_COMPATIBLE_POLICY_VERSIONS.map((policyVersion) => fingerprintGenerationValue({
+  const inputs = [input];
+  // This label correction changes no confirmed requirement. Retain the known
+  // earlier collaborative request identity and its already authored graph.
+  if (context.teachingCapacity?.durationSource === 'collaborative-preparation'
+    && input.summary?.includes('保留教师确认方案指定知识，不把同义表述拆成重复节点')) {
+    inputs.push({ ...input, summary: input.summary.replace('保留教师确认方案指定知识，不把同义表述拆成重复节点',
+      '保留资源包指定知识，不把同义表述拆成重复节点') });
+  }
+  return inputs.flatMap((input) => KNOWLEDGE_STRUCTURE_COMPATIBLE_POLICY_VERSIONS.map((policyVersion) => fingerprintGenerationValue({
     schemaVersion: 3, policyVersion, input, context,
-  }));
+  })));
 }
 
 /** Upgrade identity projections only for an exact known previous contract.
@@ -1190,8 +1204,9 @@ export async function resumeCourseDesignAfterOutlineReview(
 
   if (reviewKind === "knowledge" && (review?.knowledgePoints || review?.knowledgeGraph)) {
     await updateCourse(courseId, (course) => {
+      assertCurrentPreparationSource(course, preparationIdentity(request.confirmedPreparation));
       const knowledgePoints = review.knowledgePoints ?? course.content.knowledgePoints;
-      const requiredPackagePoints = resourcePackageTeachingPoints(course.content.resourcePackage);
+      const requiredPackagePoints = request.confirmedPreparation ? preparationTeachingPoints(request.confirmedPreparation) : resourcePackageTeachingPoints(activeCourseResourcePackage(course));
       const missingRequiredPoints = requiredPackagePoints.filter((required) => !knowledgePoints.some((point) => (
         point.id === required.id || point.sourceKnowledgePointIds?.includes(required.id)
       )));
@@ -1226,6 +1241,7 @@ export async function resumeCourseDesignAfterOutlineReview(
     const reviewedSequences = resolveCourseSourceSequenceContracts(reviewedEvidence, currentCourse?.content.knowledgePoints ?? []);
     assertRequiredTextbookFiguresAvailable(reviewedResources);
     await updateCourse(courseId, (course) => {
+      assertCurrentPreparationSource(course, preparationIdentity(request.confirmedPreparation));
       if (review.sceneOutlines && (course.content.teachingBlueprint?.schemaVersion ?? 0) >= 2) {
         if (review.sceneOutlines.some((outline) => !outline.id || !outline.title
           || (outline.type !== "slide" && outline.type !== "interactive" && outline.type !== "quiz" && outline.type !== "pbl"))) {
@@ -1331,7 +1347,7 @@ export async function requeueCourseDesignForSourceRepair(
   if (request.courseId !== courseId || classroomRequest.courseId !== courseId
     || request.systemMode !== "new" || classroomRequest.systemMode !== "new"
     || (request.generationContractVersion ?? 0) < 2) return null;
-  const resourcePackage = course.content.resourcePackage;
+  const resourcePackage = activeCourseResourcePackage(course);
   if (resourcePackage
     ? !resourcePackage.confirmedAt
       || request.resourcePackage?.id !== resourcePackage.id
@@ -1339,6 +1355,8 @@ export async function requeueCourseDesignForSourceRepair(
       || classroomRequest.resourcePackageIdentity?.id !== resourcePackage.id
       || classroomRequest.resourcePackageIdentity?.revision !== resourcePackage.revision
     : Boolean(request.resourcePackage || classroomRequest.resourcePackageIdentity)) return null;
+  if (!hasCurrentPreparationSource(course, preparationIdentity(request.confirmedPreparation))
+    || !hasCurrentPreparationSource(course, classroomRequest.preparationIdentity)) return null;
   if (fingerprintGenerationValue(course.content.textbookSelections ?? [])
       !== fingerprintGenerationValue(request.textbookSelections ?? [])
     || course.content.courseEvidence?.fingerprint !== request.textbookEvidence?.fingerprint) return null;
@@ -1644,7 +1662,7 @@ function teachingReferenceMaterials(
 }
 
 function teacherGenerationBrief(request: QuickDesignRequest): string {
-  return mergeTeacherRequirementBriefs([request.teacherBrief, request.supplementalAnswers?.brief]);
+  return mergeTeacherRequirementBriefs([request.teacherBrief, request.supplementalAnswers?.brief, preparationTeachingContext(request.confirmedPreparation)]);
 }
 
 function blueprintResourceCapabilityBrief(request: QuickDesignRequest): string {
@@ -1677,8 +1695,8 @@ export function applyResourcePackageGenerationInput(
 ): Course {
   const draft = resourcePackage.draft;
   const stagePlan = stagePlanFromResourcePackage(draft);
-  const samePackageRevision = course.content.resourcePackage?.id === resourcePackage.id
-    && course.content.resourcePackage.revision === resourcePackage.revision;
+  const samePackageRevision = activeCourseResourcePackage(course)?.id === resourcePackage.id
+    && activeCourseResourcePackage(course)!.revision === resourcePackage.revision;
   const leafPoints = resourcePackageTeachingPoints(resourcePackage);
   const packageNames = new Set(leafPoints.map((point) => point.name.trim()));
   const explicitlyRequiredKnowledge = (course.content.teacherRequiredKnowledgePoints ?? [])
@@ -1707,6 +1725,7 @@ export function applyResourcePackageGenerationInput(
     content: {
       ...course.content,
       resourcePackage,
+      preparationSource: "resource-package",
       stagePlan,
       teachingRequirements: buildCourseTeachingRequirements({ resourcePackage, teacherBrief }),
       knowledgeScopePlan: samePackageRevision ? course.content.knowledgeScopePlan : undefined,
@@ -1714,6 +1733,35 @@ export function applyResourcePackageGenerationInput(
       knowledgeGroups: draft.knowledgePoints.map((group) => ({ id: group.id || leafPoints.find((point) => point.groupName === group.name)?.groupId || leafPoints.find((point) => point.name === group.name)?.id || group.name,
         name: group.name, description: group.description, knowledgePointIds: leafPoints.filter((point) => point.groupName === group.name || point.name === group.name).map((point) => point.id) })),
       evaluationPlan: { ...course.content.evaluationPlan, overallRubric: stagePlan.evaluationCriteria || course.content.evaluationPlan.overallRubric },
+    },
+  };
+}
+
+export function applyConfirmedPreparationGenerationInput(
+  course: Course,
+  confirmedPreparation: ConfirmedPreparation,
+  teacherBrief = '',
+): Course {
+  const plan = confirmedPreparation.plan;
+  const stagePlan = plan.stagePlan;
+  const sameRevision = preparationIdentity(activeConfirmedPreparation(course))?.fingerprint === preparationIdentity(confirmedPreparation)?.fingerprint;
+  const expectedOutcome = stagePlan.finalDeliverables?.map((item) => `${item.name}：${item.requirements}`).join('\n')
+    || stagePlan.stages.find((stage) => stage.key === 'make')?.outputs || '';
+  return {
+    ...course, name: plan.courseName, subject: plan.subject, grade: plan.grade, hours: plan.totalMinutes / 60,
+    drivingQuestion: stagePlan.drivingQuestion || '', learningObjectives: [...plan.learningObjectives], expectedOutcome,
+    summary: [stagePlan.drivingQuestion, stagePlan.projectTask, expectedOutcome, plan.learningObjectives.join('；')].filter(Boolean).join('\n'),
+    learnerProfile: { ...course.learnerProfile, learningNeeds: plan.learnerContext },
+    pblConfig: normalizePblCourseConfig({ ...course.pblConfig, projectMode: 'personal',
+      inquiryQuestions: stagePlan.drivingQuestion ? [stagePlan.drivingQuestion] : [],
+      outcome: { artifact: expectedOutcome, presentation: stagePlan.stages.find((stage) => stage.key === 'showcase')?.requirements || '',
+        reflection: stagePlan.reflectionQuestions.join('；') } }),
+    content: { ...course.content, preparationSource: 'collaborative-preparation', confirmedPreparation, stagePlan,
+      teachingRequirements: buildCourseTeachingRequirements({ confirmedPreparation, teacherBrief }),
+      knowledgeScopePlan: sameRevision ? course.content.knowledgeScopePlan : undefined,
+      teacherRequiredKnowledgePoints: plan.knowledgePoints.map((point) => point.name),
+      knowledgeGroups: plan.knowledgePoints.map((point) => ({ id: point.id, name: point.name, description: point.depth, knowledgePointIds: [point.id] })),
+      evaluationPlan: { ...course.content.evaluationPlan, overallRubric: stagePlan.evaluationCriteria },
     },
   };
 }
@@ -1736,7 +1784,7 @@ export function buildKnowledgePlanningCapacity(input: {
     durationRangeMin: bounds.minMinutes,
     durationRangeMax: bounds.maxMinutes,
     planningDurationMin,
-    durationSource: bounds.source === "resource-package" ? "resource-package" : "course-range",
+    durationSource: bounds.source === "recommended" ? "course-range" : bounds.source,
     assessmentReserveMin,
     explanationAndActivityMin: Math.max(1, planningDurationMin - assessmentReserveMin),
   };
@@ -1771,7 +1819,7 @@ function stageSummaryInput(
         : "",
       referenceContext,
       includeReferenceMaterials ? textbookTeachingSourceContext(request) : "",
-      "按学习目标和先决依赖组织知识，区分主题分组与可教可测的知识点；保留资源包指定知识，不把同义表述拆成重复节点。先讲清概念与适用条件，用例证及必要操作巩固，再按知识小节检测理解。",
+      `按学习目标和先决依赖组织知识，区分主题分组与可教可测的知识点；保留${request.confirmedPreparation ? '教师确认方案' : '资源包'}指定知识，不把同义表述拆成重复节点。先讲清概念与适用条件，用例证及必要操作巩固，再按知识小节检测理解。`,
     ].filter(Boolean).join("\n"),
   });
 }
@@ -1786,6 +1834,12 @@ export async function inferCourseSeed(
     onIncompleteResponse?: (text: string) => Promise<void>;
   } = {},
 ): Promise<Pick<Course, "name" | "subject" | "grade" | "hours" | "learningObjectives" | "learnerProfile">> {
+  if (request.confirmedPreparation) {
+    const plan = request.confirmedPreparation.plan;
+    return { name: plan.courseName, subject: plan.subject, grade: plan.grade, hours: plan.totalMinutes / 60,
+      learningObjectives: [...plan.learningObjectives],
+      learnerProfile: { ...course.learnerProfile, learningNeeds: plan.learnerContext } };
+  }
   if (request.resourcePackage) {
     const draft = request.resourcePackage.draft;
     const stagePlan = stagePlanFromResourcePackage(draft);
@@ -2910,7 +2964,7 @@ async function generateNewSystemAiOutlines(
     (allocation) => allocation.stageKey === "ai-learning",
   ) ?? [];
   if (!isNewSystemAiTimingPlan(content.moduleTimingPlan, course.hours, content.stagePlan)) {
-    throw new Error("请先确认知识讲授时间预算，再生成课程内容；资源包课程必须采用教师确认的教案时长。");
+    throw new Error("请先确认知识讲授时间预算，再生成课程内容；已有确认方案的课程必须采用教师确认的教案时长。");
   }
   const aiDurationMin = aiAllocations.reduce(
     (sum, allocation) => sum + allocation.durationMin,
@@ -3119,7 +3173,7 @@ async function enqueueClassroomGeneration(
     ...(assessmentMode ? { assessmentMode } : {}),
     generationModelString: generationModelString ?? findServerDefaultModelString(),
     teachingSourceContext: [
-      buildCourseTeachingSourceContext(course.content.resourcePackage, teacherBrief, referenceMaterials),
+      buildCourseTeachingSourceContext(activeCourseResourcePackage(course), teacherBrief, referenceMaterials),
       formatCourseEvidenceContext(sourceEvidence),
       textbookFigureContext,
     ].filter(Boolean).join("\n\n"),
@@ -3131,7 +3185,7 @@ async function enqueueClassroomGeneration(
       formatTeachingConstraintsForChinesePrompt(buildCourseTeachingConstraints(course, course.content)),
       "只根据已确认 sceneOutlines 制作第二阶段知识讲授的学生课堂。",
       "不得新增其他阶段页面，不得生成教师课堂或教师资源。",
-      [buildCourseTeachingSourceContext(course.content.resourcePackage, teacherBrief, referenceMaterials), formatCourseEvidenceContext(sourceEvidence), textbookFigureContext].filter(Boolean).join("\n\n"),
+      [buildCourseTeachingSourceContext(activeCourseResourcePackage(course), teacherBrief, referenceMaterials), formatCourseEvidenceContext(sourceEvidence), textbookFigureContext].filter(Boolean).join("\n\n"),
       "页面内容须解释已确认知识点，提供具体且适龄的例证、必要推理和常见误解；练习与检测对齐页面已讲内容及学习目标，不可用空泛口号或重复概念填充预算。",
     ].join("\n"),
     generationMode,
@@ -3140,7 +3194,8 @@ async function enqueueClassroomGeneration(
       generationTemplate: "new-ai-learning-only",
     }),
     moduleTimingPlan: course.content.moduleTimingPlan,
-    ...(course.content.resourcePackage ? { resourcePackageIdentity: { id: course.content.resourcePackage.id, revision: course.content.resourcePackage.revision } } : {}),
+    ...(activeConfirmedPreparation(course) ? { preparationIdentity: preparationIdentity(activeConfirmedPreparation(course)) } : {}),
+    ...(activeCourseResourcePackage(course) ? { resourcePackageIdentity: { id: activeCourseResourcePackage(course)!.id, revision: activeCourseResourcePackage(course)!.revision } } : {}),
     pblTeachingActivities: [],
     pblActivityCatalog: buildPblActivityCatalog(course.content),
     knowledgePoints: course.content.knowledgePoints,
@@ -3315,11 +3370,13 @@ export async function promoteTestLessonToFullCourse(
   }
 
   const packageJob = await resourcePackageJobs.findUnique({ where: { courseId } });
-  if (!canResumeCourseDesignWithPackageState(designRequest, packageJob)
+  if (!hasCurrentPreparationSource(course, preparationIdentity(designRequest.confirmedPreparation))
+    || !hasCurrentPreparationSource(course, contentRequest.preparationIdentity)
+    || !canResumeCourseDesignWithPackageState(designRequest, packageJob)
     || (designRequest.resourcePackage
-      && (!course.content.resourcePackage?.confirmedAt
-        || course.content.resourcePackage.id !== designRequest.resourcePackage.id
-        || course.content.resourcePackage.revision !== designRequest.resourcePackage.revision))) {
+      && (!activeCourseResourcePackage(course)?.confirmedAt
+        || activeCourseResourcePackage(course)!.id !== designRequest.resourcePackage.id
+        || activeCourseResourcePackage(course)!.revision !== designRequest.resourcePackage.revision))) {
     throw new TestLessonPromotionError(
       "RESOURCE_PACKAGE_CHANGED",
       "课程资源包已经更新，请按最新确认的教学要求重新生成。",
@@ -3511,18 +3568,20 @@ async function runNewSystemCourseDesign(
     await assertSavedCourseDesignReplayInput(current, request);
   }
   await updateCourseForDesignExecution(job, request.courseId, (current) => {
-    if (!request.resourcePackage && current.content.resourcePackage) {
+    if (!request.resourcePackage && activeCourseResourcePackage(current)) {
       throw new Error("课程已接入资源包，请使用已确认资源包重新开始生成，不能继续旧的无包任务。");
     }
     if (request.resourcePackage
-      && (!current.content.resourcePackage?.confirmedAt
-        || current.content.resourcePackage.id !== request.resourcePackage.id
-        || current.content.resourcePackage.revision !== request.resourcePackage.revision)) {
+      && (!activeCourseResourcePackage(current)?.confirmedAt
+        || activeCourseResourcePackage(current)!.id !== request.resourcePackage.id
+        || activeCourseResourcePackage(current)!.revision !== request.resourcePackage.revision)) {
       throw new Error("资源包版本已变更，请按最新确认的教案重新开始生成，原任务不会覆盖新包。");
     }
     const prepared = request.resourcePackage
       ? applyResourcePackageGenerationInput(current, request.resourcePackage, teacherGenerationBrief(request))
-      : {
+      : request.confirmedPreparation
+        ? applyConfirmedPreparationGenerationInput(current, request.confirmedPreparation, request.teacherBrief)
+        : {
           ...current,
           content: {
             ...current.content,
@@ -3574,7 +3633,7 @@ async function runNewSystemCourseDesign(
     if (!resumeAtBase) {
       await beginStep(job, "base", 0, 5, "正在确定课程对象、课时与知识讲授目标");
       let seed: Awaited<ReturnType<typeof inferCourseSeed>>;
-      if (request.resourcePackage) {
+      if (request.resourcePackage || request.confirmedPreparation) {
         seed = await inferCourseSeed(initialCourse, request, controller.signal);
       } else {
         const saved = await loadGenerationCheckpoints(job.id);
@@ -3606,7 +3665,7 @@ async function runNewSystemCourseDesign(
         ...seed,
         // The new flow only extracts basic course metadata here. It does not run
         // the legacy PBL positioning, candidate generation, or AI audit chain.
-        summary: request.resourcePackage ? initialCourse.summary : request.teacherBrief,
+        summary: request.resourcePackage || request.confirmedPreparation ? initialCourse.summary : request.teacherBrief,
         stages: generationStages(course),
         currentStageIndex: 0,
         pblConfig: normalizePblCourseConfig({
@@ -3656,7 +3715,7 @@ async function runNewSystemCourseDesign(
       stagePlan: course.content.stagePlan,
       assessmentMode: request.assessmentMode ?? "adaptive",
     });
-    const packageKnowledgePoints = resourcePackageTeachingPoints(request.resourcePackage);
+    const packageKnowledgePoints = request.confirmedPreparation ? preparationTeachingPoints(request.confirmedPreparation) : resourcePackageTeachingPoints(request.resourcePackage);
     const packageKnowledgeNames = new Set(packageKnowledgePoints.map((point) => point.name.trim()));
     const knowledgeContext = {
       teacherRequiredKnowledgePoints: (course.content.teacherRequiredKnowledgePoints ?? [])
@@ -3811,7 +3870,9 @@ async function runNewSystemCourseDesign(
       status: "completed",
       checks: [
         `先按知识讲授预算完成范围规划：${content.knowledgeScopePlan?.explanationAndActivityMin ?? teachingCapacity.explanationAndActivityMin} 分钟用于解释与必要活动，${content.knowledgeScopePlan?.assessmentReserveMin ?? teachingCapacity.assessmentReserveMin} 分钟预留检测反馈`,
-        `已依据资源目录 ${content.knowledgeScopePlan?.sourcePointCount ?? packageKnowledgePoints.length} 项要求规划课程节点与分组；教材支持解释与案例，内容完成后交教师审阅`,
+        `已依据教师确认的 ${content.knowledgeScopePlan?.sourcePointCount ?? packageKnowledgePoints.length} 项教学要求规划课程节点与分组；${request.textbookEvidence?.items.length
+          ? '实际采用的教材支持后续解释与案例' : request.referenceMaterials?.length
+            ? '后续讲授使用已上传的参考资料' : '未提供教材或参考资料，后续讲授不标记为教材原文'}，内容完成后交教师审阅`,
         "已完成字段、引用和关系元数据的确定性整理，未调用第二个 AI 审校",
         "知识图谱已具备可查看、可编辑的完整结构",
         ...(request.referenceMaterials?.length ? [`已参考 ${request.referenceMaterials.length} 份教师知识资料`] : []),
@@ -4225,7 +4286,7 @@ async function runNewSystemCourseDesign(
         startedAt: (job.startedAt ?? job.createdAt).toISOString(),
         completedAt,
         entries: traceEvents(job.trace),
-        qualitySummary: `知识图谱与课程大纲均已提供教师确认窗口；${content.stagePlan ? "按资源包教案" : "AI 在整课 20%–40% 范围内"}将知识讲授规划为 ${content.moduleTimingPlan?.totalMinutes ?? 0} 分钟。`,
+        qualitySummary: `知识图谱与课程大纲均已提供教师确认窗口；${content.stagePlan ? "按教师确认方案" : "AI 在整课 20%–40% 范围内"}将知识讲授规划为 ${content.moduleTimingPlan?.totalMinutes ?? 0} 分钟。`,
       },
     },
   }));

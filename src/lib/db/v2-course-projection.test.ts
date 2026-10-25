@@ -3,7 +3,9 @@ import type { Prisma } from "@prisma/client";
 import type { Course, LearningSignal } from "@/lib/session/types";
 import { applySessionAction, initialSessionState, normalizeCourse } from "@/lib/session/actions";
 import { createPblTemplateCourse } from "@/lib/platform/pbl-template";
+const { cancelContentMonitorChecks } = vi.hoisted(() => ({ cancelContentMonitorChecks: vi.fn() }));
 vi.mock("@/lib/companion/server-store", () => ({ loadCompanionState: vi.fn(async () => ({})), persistCompanionState: vi.fn(async () => undefined) }));
+vi.mock("@/lib/project-practice/content-monitor-cancellation", () => ({ cancelContentMonitorChecks }));
 import { assertImmutableClassroomDesign, persistInstanceCourse, projectStoredCourseResource } from "./v2-course-projection";
 function fixture() {
   const course = createPblTemplateCourse("instance", { name: "Project" }); course.status = "teaching"; course.version = 1;
@@ -15,11 +17,24 @@ const teacher = { id: "teacher-2", role: "teacher" };
 let delegates: Record<string, { findUnique: ReturnType<typeof vi.fn>; findUniqueOrThrow: ReturnType<typeof vi.fn>; update: ReturnType<typeof vi.fn>; upsert: ReturnType<typeof vi.fn>; updateMany: ReturnType<typeof vi.fn>; deleteMany: ReturnType<typeof vi.fn> }>;
 let db: Prisma.TransactionClient;
 beforeEach(() => {
+  cancelContentMonitorChecks.mockReset().mockResolvedValue(0);
   delegates = Object.fromEntries(["classroomInstance", "classroomParticipation", "studentProjectWorkspace", "classroomSubmission", "reflection", "evaluation", "aiSupportRecord", "intervention", "projectGroup", "groupBoard", "groupMember", "announcement", "announcementReply", "todo", "todoCompletion", "resource", "workPlanItem", "domainEvent", "learningSignal", "teacherAgentDirective", "fileAsset"].map(name => [name, { findUnique: vi.fn(async () => null), findUniqueOrThrow: vi.fn(), update: vi.fn(), upsert: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() }]));
   delegates.classroomInstance.findUniqueOrThrow.mockResolvedValue({ id: "instance", activityId: "activity", status: "TEACHING", startedAt: new Date(), runtimeConfig: {}, activity: { chapter: { offeringId: "offering", offering: { status: "OPEN", teachers: [{ userId: "teacher-1" }, { userId: "teacher-2" }] } } }, participations: ["a", "b"].map(id => ({ id: `p-${id}`, enrollmentId: `e-${id}`, enrollment: { userId: id, offeringId: "offering", status: "ACTIVE" } })) });
   db = delegates as unknown as Prisma.TransactionClient;
 });
 describe("V2 classroom projection writes", () => {
+  it.each([undefined, 50])("preserves server-owned evaluation progress %s through generic classroom writes", async reflection => {
+    const instance = await db.classroomInstance.findUniqueOrThrow({ where: { id: "instance" }, include: { participations: { include: { enrollment: true } } } });
+    delegates.classroomInstance.findUniqueOrThrow.mockResolvedValue({ ...instance, runtimeConfig: { evaluationContractVersion: 2 }, participations: instance.participations.map(p => ({ ...p, stageProgress: { progress: reflection === undefined ? {} : { reflection } } })) });
+    const before = fixture();
+    const after = { ...before, students: before.students.map(student => student.id === "a" ? { ...student, stageProgress: { reflection: 100, "ai-learning": 70 } } : student) };
+    await persistInstanceCourse(db, before, after, teacher);
+    const progress = delegates.classroomParticipation.update.mock.calls[0][0].data.stageProgress.progress;
+    expect(progress["ai-learning"]).toBe(70);
+    if (reflection === undefined) expect(progress).not.toHaveProperty("reflection");
+    else expect(progress.reflection).toBe(reflection);
+    expect(after.students[0].stageProgress.reflection).toBe(100);
+  });
   it("stores reflection text once and evaluation views in their canonical result", async () => {
     const before = fixture();
     const reflection = { id: "reflection", courseId: "instance", studentId: "a", studentName: "Alex", content: "完整反思正文",
@@ -139,12 +154,75 @@ describe("V2 classroom projection writes", () => {
     await persistInstanceCourse(db, { ...before, currentStageIndex: 4 }, { ...before, currentStageIndex: 3 }, teacher);
     expect(delegates.classroomInstance.update.mock.calls[1][0].data.runtimeConfig.posttestOpenedAt).toBe(opened);
   });
+  it("does not open V2 experiment extensions when entering the evaluation stage", async () => {
+    const before = normalizeCourse(fixture());
+    const instance = await db.classroomInstance.findUniqueOrThrow({ where: { id: "instance" } });
+    delegates.classroomInstance.findUniqueOrThrow.mockResolvedValue({ ...instance, runtimeConfig: { evaluationContractVersion: 2, posttestAccess: { status: "closed", version: 0 } } });
+    await persistInstanceCourse(db, before, { ...before, currentStageIndex: 4 }, teacher);
+    const runtime = delegates.classroomInstance.update.mock.calls[0][0].data.runtimeConfig;
+    expect(runtime).toMatchObject({ evaluationContractVersion: 2, posttestAccess: { status: "closed", version: 0 } });
+    expect(runtime).not.toHaveProperty("posttestOpenedAt");
+  });
   it("persists project-practice settings as runtime overrides while keeping other design immutable", async () => {
     const before = normalizeCourse(fixture());
     const after = { ...before, pblConfig: { ...before.pblConfig!, makeArtifactMode: "python" as const, practiceWebSearchEnabled: false } };
     await persistInstanceCourse(db, before, after, teacher);
     expect(delegates.classroomInstance.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ runtimeConfig: expect.objectContaining({ makeArtifactMode: "python", practiceWebSearchEnabled: false }) }) }));
     expect(() => assertImmutableClassroomDesign(before, { ...after, name: "Changed" })).toThrow();
+  });
+  it("persists classroom monitoring separately from the frozen course default", async () => {
+    const before = normalizeCourse(fixture());
+    const after = { ...before, pblConfig: { ...before.pblConfig!, documentPasteMonitoringEnabled: true } };
+    await persistInstanceCourse(db, before, after, teacher);
+    expect(delegates.classroomInstance.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
+      runtimeConfig: expect.objectContaining({ documentPasteMonitoringEnabled: true }),
+    }) }));
+    expect(before.pblConfig?.documentPasteMonitoringEnabled).toBe(false);
+    expect(() => assertImmutableClassroomDesign(before, { ...after, name: "Changed" })).toThrow();
+  });
+  it("rejects monitoring changes after the classroom has ended", async () => {
+    const instance = await db.classroomInstance.findUniqueOrThrow({ where: { id: "instance" } });
+    delegates.classroomInstance.findUniqueOrThrow.mockResolvedValue({ ...instance, status: "FINISHED" });
+    const before = normalizeCourse(fixture());
+    await expect(persistInstanceCourse(db, before, { ...before, pblConfig: { ...before.pblConfig!, documentPasteMonitoringEnabled: true } }, teacher))
+      .rejects.toMatchObject({ code: "CLASSROOM_READ_ONLY" });
+    expect(delegates.classroomInstance.update).not.toHaveBeenCalled();
+  });
+  it("cancels pending checks in the configuration transaction before a rapid re-enable", async () => {
+    const before = normalizeCourse(fixture());
+    before.currentStageIndex = 2;
+    before.pblConfig!.documentPasteMonitoringEnabled = true;
+    const disabled = { ...before, pblConfig: { ...before.pblConfig!, documentPasteMonitoringEnabled: false } };
+    await persistInstanceCourse(db, before, disabled, teacher);
+    expect(cancelContentMonitorChecks).toHaveBeenCalledExactlyOnceWith(db, before.id);
+    expect(delegates.classroomInstance.update.mock.invocationCallOrder[0]).toBeLessThan(cancelContentMonitorChecks.mock.invocationCallOrder[0]);
+    await persistInstanceCourse(db, disabled, before, teacher);
+    expect(cancelContentMonitorChecks).toHaveBeenCalledTimes(1);
+    expect(delegates.classroomInstance.update.mock.calls[1][0].data.runtimeConfig.documentPasteMonitoringEnabled).toBe(true);
+  });
+  it.each(["stage", "classroom", "artifact"] as const)("cancels pending checks when the %s monitoring scope closes", async scope => {
+    const before = normalizeCourse(fixture());
+    before.currentStageIndex = 2;
+    before.pblConfig!.documentPasteMonitoringEnabled = true;
+    const after: Course = scope === "stage" ? { ...before, currentStageIndex: 3 }
+      : scope === "classroom" ? { ...before, status: "finished" }
+      : { ...before, pblConfig: { ...before.pblConfig!, makeArtifactMode: "python" } };
+    await persistInstanceCourse(db, before, after, teacher);
+    expect(cancelContentMonitorChecks).toHaveBeenCalledExactlyOnceWith(db, before.id);
+  });
+  it("keeps pending checks when an active document classroom saves unrelated runtime state", async () => {
+    const before = normalizeCourse(fixture());
+    before.currentStageIndex = 2;
+    before.pblConfig!.documentPasteMonitoringEnabled = true;
+    await persistInstanceCourse(db, before, { ...before, uiState: { ...before.uiState, projectionVersion: 2 } }, teacher);
+    expect(cancelContentMonitorChecks).not.toHaveBeenCalled();
+  });
+  it("propagates cancellation failure so the configuration transaction cannot commit alone", async () => {
+    const before = normalizeCourse(fixture());
+    before.pblConfig!.documentPasteMonitoringEnabled = true;
+    cancelContentMonitorChecks.mockRejectedValueOnce(new Error("cancellation failed"));
+    await expect(persistInstanceCourse(db, before, { ...before, pblConfig: { ...before.pblConfig!, documentPasteMonitoringEnabled: false } }, teacher))
+      .rejects.toThrow("cancellation failed");
   });
   it("rejects a queued student write when the classroom closes before its transaction", async () => {
     const instance = await db.classroomInstance.findUniqueOrThrow({ where: { id: "instance" } });

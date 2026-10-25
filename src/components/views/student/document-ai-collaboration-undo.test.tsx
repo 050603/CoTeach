@@ -51,7 +51,7 @@ vi.mock('@/components/plate-document-editor', async () => {
       resolveCommentSelection: () => null,
       replaceRange: () => { throw new Error('Unexpected direct document mutation'); },
       insertAtCursor: () => { throw new Error('Unexpected direct document mutation'); },
-      applyDelegatedWorkPlan: () => { throw new Error('Unexpected delegated document mutation'); },
+      previewDelegatedWorkPlan: vi.fn(), applyDelegatedWorkPlan: () => { throw new Error('Unexpected delegated document mutation'); },
       focus: vi.fn(),
       previewAiSuggestion: () => ({ ok: true, presentation: 'inline' }),
       resolveAiSuggestion: () => {
@@ -101,7 +101,7 @@ async function adopt() {
   render(<DocumentAiCollaboration courseId="course-1" />); await tick();
   fireEvent.click(screen.getByRole('button', { name: '打开组员' }));
   fireEvent.click(screen.getByRole('button', { name: '选择辅助词' }));
-  fireEvent.change(screen.getByRole('textbox', { name: '辅助编辑要求' }), { target: { value: '仅修改所选词，把周一改为星期一，保留其余正文。' } });
+  fireEvent.change(screen.getByRole('textbox', { name: '辅助编辑要求' }), { target: { value: '仅修改所选词，把周一改为星期一，先给我预览，不要直接应用。' } });
   fireEvent.click(screen.getByRole('button', { name: '发送辅助编辑' })); await tick();
   fireEvent.click(screen.getByRole('button', { name: '接受修改' })); await tick();
   expect(state.approval).toBe('confirmed');
@@ -154,7 +154,7 @@ it('offers a new local edit after Undo without requiring reload or another user 
   // restored. This matches the real Plate controlled-value contract.
   fireEvent.click(screen.getByRole('button', { name: '选择辅助词' }));
   fireEvent.change(screen.getByRole('textbox', { name: '辅助编辑要求' }), {
-    target: { value: '仅修改所选词，把周一改为星期一。这是撤销后的一次独立审阅。' },
+    target: { value: '仅修改所选词，把周一改为星期一。这是撤销后的一次独立审阅，先给我预览，不要直接应用。' },
   });
   fireEvent.click(screen.getByRole('button', { name: '发送辅助编辑' })); await tick();
   const request = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url) === '/api/ai-collaboration/document' && init?.method === 'POST').at(-1);

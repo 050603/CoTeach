@@ -1,3 +1,4 @@
+import classroomStyles from "@/components/platform/student-classroom-detail.module.css";
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -47,11 +48,33 @@ describe("classroom detail guidance", () => {
     expect(screen.getByRole("link", { name: "查看前测答案" })).toBeInTheDocument();
   });
 
-  it("prioritizes an open posttest without claiming the ongoing classroom has ended", () => {
+  it("keeps classroom entry primary while teaching even if a stale flag allows the posttest", () => {
     render(<StudentClassroomDetail initialActivity={{ ...base, instance: { ...base.instance!, pretestSubmitted: true, posttestAvailable: true, experiment } }} />);
-    expect(screen.getByRole("link", { name: "开始后测" })).toHaveAttribute("href", "/student/activities/activity/assessments/run-2/posttest");
-    expect(screen.getByRole("button", { name: "进入课堂" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "开始后测" })).toBeNull();
+    expect(screen.getByRole("button", { name: "进入课堂" })).toHaveClass(classroomStyles.primary);
+    expect(screen.getByRole("heading", { name: "课堂已开始，准备加入" })).toBeInTheDocument();
+    expect(screen.getByText("尚未开放")).toBeInTheDocument();
     expect(screen.queryByText(/课堂已结束/)).toBeNull();
+  });
+  it.each([undefined, 2] as const)("shows an authorized posttest after class for contract %s while keeping classroom review read-only", (evaluationContractVersion) => {
+    render(<StudentClassroomDetail initialActivity={{ ...base, instance: { ...base.instance!, status: "finished", canWrite: false, evaluationContractVersion, pretestSubmitted: true, posttestAvailable: true, experiment } }} />);
+    expect(screen.getByRole("link", { name: "开始后测" })).toHaveAttribute("href", "/student/activities/activity/assessments/run-2/posttest");
+    expect(screen.getByRole("button", { name: "查看课堂记录" })).toBeInTheDocument();
+    expect(screen.getByText("1 题 · 待完成")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "进入课堂" })).toBeNull();
+  });
+
+  it("switches the primary entry to posttest only after both classroom end and student eligibility refresh", async () => {
+    const instance = { ...base.instance!, pretestSubmitted: true, posttestAvailable: false, experiment };
+    render(<StudentClassroomDetail initialActivity={{ ...base, instance }} />);
+    expect(screen.getByRole("button", { name: "进入课堂" })).toHaveClass(classroomStyles.primary);
+    await refreshWith({ ...base, instance: { ...instance, status: "finished", canWrite: false } });
+    expect(screen.queryByRole("link", { name: "开始后测" })).toBeNull();
+    expect(screen.getByRole("button", { name: "查看课堂记录" })).toHaveClass(classroomStyles.primary);
+    await refreshWith({ ...base, instance: { ...instance, status: "finished", canWrite: false, posttestAvailable: true } });
+    expect(screen.getByRole("link", { name: "开始后测" })).toHaveClass(classroomStyles.primary);
+    expect(screen.getByRole("button", { name: "查看课堂记录" })).toHaveClass(classroomStyles.secondary);
+    expect(screen.queryByRole("button", { name: "进入课堂" })).toBeNull();
   });
 
   it("shows the finished current run once and preserves review access even if its pretest was not submitted", () => {
@@ -72,7 +95,7 @@ describe("classroom detail guidance", () => {
     expect(history.queryByRole("link", { name: "开始后测" })).toBeNull();
   });
 
-  it.each([undefined, true])("hides unsubmitted posttest actions in finished current and historical classrooms even with a stale open flag %s", (posttestAvailable) => {
+  it.each([undefined, false])("hides unsubmitted posttest actions in finished current and historical classrooms without student eligibility %s", (posttestAvailable) => {
     render(<StudentClassroomDetail initialActivity={{ ...base,
       instance: { ...base.instance!, status: "finished", pretestSubmitted: true, posttestAvailable, experiment },
       instances: [{ ...base.instances![0], pretestSubmitted: true, posttestAvailable, experiment }],

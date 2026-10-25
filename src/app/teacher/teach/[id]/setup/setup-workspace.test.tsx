@@ -9,7 +9,7 @@ let course: Course;
 let saveState = "saved";
 vi.mock("next/navigation", () => ({ useParams: () => ({ id: "run-1" }), useRouter: () => ({ push: mocks.push }) }));
 vi.mock("@/lib/session/store", () => ({ useHydrated: () => true, useCourse: () => course, useSession: () => ({ user: { name: "张老师" }, startTeaching: mocks.start, updateCourse: mocks.update, flushSaves: mocks.flush, retrySave: mocks.retry, saveState, lastSavedAt: undefined }) }));
-vi.mock("@/components/dashboard-shell", () => ({ DashboardShell: ({ children }: { children: React.ReactNode }) => children }));
+vi.mock("@/components/teacher/preparation-shell", () => ({ PreparationShell: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock("@/hooks/use-course-presence", () => ({ useCoursePresence: () => ({ onlineStudentIds: new Set() }) }));
 vi.mock("@/lib/classroom/new-system-course", () => ({ getNewSystemCourseReadiness: mocks.readiness }));
 vi.mock("@/components/teacher/make-artifact-mode-setting", () => ({ MakeArtifactModeSetting: () => null }));
@@ -31,8 +31,8 @@ describe("original classroom setup integration", () => {
     mocks.readiness.mockReturnValue([{ id: "timing", label: "讲授时长", ok: false, message: "实际时长与教案预算有偏差。" }]);
     render(<TeachSetupWorkspace {...props} />);
     expect(screen.getByText(/实际时长与教案预算有偏差/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "开始上课" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "开始上课" }));
+    expect(screen.getByRole("button", { name: "开始课堂" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "开始课堂" }));
     await waitFor(() => expect(mocks.start).toHaveBeenCalledOnce());
   });
 
@@ -40,16 +40,16 @@ describe("original classroom setup integration", () => {
     mocks.readiness.mockReturnValue([{ id: "ai-classroom", label: "知识讲授课堂", ok: false, message: "课堂页面尚未生成。" }]);
     render(<TeachSetupWorkspace {...props} />);
     expect(screen.getByText(/课堂页面尚未生成/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "开始上课" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "开始课堂" })).toBeDisabled();
     expect(mocks.start).not.toHaveBeenCalled();
-    expect(screen.getByRole("link", { name: "返回发布中心" })).toHaveAttribute("href", "/teacher/prepare/template/preview");
+    expect(screen.getByRole("link", { name: "返回课程详情" })).toHaveAttribute("href", "/teacher/prepare/template/preview");
   });
 
   it("opens the original template's review panel when teacher confirmation is missing", () => {
     mocks.readiness.mockReturnValue([{ id: "teacher-review", label: "教师终审", ok: false, message: "请在预览发布页面确认当前版本可以授课。" }]);
     render(<TeachSetupWorkspace {...props} />);
-    expect(screen.getByRole("button", { name: "开始上课" })).toBeDisabled();
-    expect(screen.getByRole("link", { name: "返回发布中心" })).toHaveAttribute("href", "/teacher/prepare/template/preview?view=checks");
+    expect(screen.getByRole("button", { name: "开始课堂" })).toBeDisabled();
+    expect(screen.getByRole("link", { name: "返回课程详情" })).toHaveAttribute("href", "/teacher/prepare/template/preview?view=checks");
     expect(screen.queryByRole("link", { name: "返回备课生成" })).toBeNull();
   });
 
@@ -67,8 +67,8 @@ describe("original classroom setup integration", () => {
     mocks.readiness.mockImplementation((current: Course) => getNewSystemCourseReadiness(current).filter((check) => check.id === "teacher-review"));
     render(<TeachSetupWorkspace {...props} />);
     expect(screen.queryByText(/开课前还需完成/)).toBeNull();
-    expect(screen.getByRole("button", { name: "开始上课" })).toBeEnabled();
-    fireEvent.click(screen.getByRole("button", { name: "开始上课" }));
+    expect(screen.getByRole("button", { name: "开始课堂" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "开始课堂" }));
     await waitFor(() => expect(mocks.push).toHaveBeenCalledWith("/teacher/teach/run-1/classroom"));
   });
 
@@ -84,7 +84,7 @@ describe("original classroom setup integration", () => {
     const configuration = deferred(); const started = deferred();
     mocks.flush.mockReturnValueOnce(configuration.promise).mockReturnValueOnce(started.promise);
     render(<TeachSetupWorkspace {...props} />);
-    fireEvent.click(screen.getByRole("button", { name: "开始上课" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始课堂" }));
     expect(mocks.start).not.toHaveBeenCalled(); expect(mocks.push).not.toHaveBeenCalled();
     await act(async () => configuration.resolve(true));
     expect(mocks.start).toHaveBeenCalledWith("run-1", config);
@@ -96,16 +96,16 @@ describe("original classroom setup integration", () => {
   it.each([false, true])("does not navigate when %s pending saves fail", async (configurationSaved) => {
     mocks.flush.mockResolvedValueOnce(configurationSaved).mockResolvedValueOnce(false);
     render(<TeachSetupWorkspace {...props} />);
-    fireEvent.click(screen.getByRole("button", { name: "开始上课" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始课堂" }));
     expect(await screen.findByText(configurationSaved ? "开始课堂未保存，请重试" : "配置尚未保存，请重试")).toBeVisible();
     expect(mocks.push).not.toHaveBeenCalled();
     expect(mocks.start).toHaveBeenCalledTimes(configurationSaved ? 1 : 0);
-    expect(screen.getByRole("button", { name: "开始上课" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "开始课堂" })).toBeEnabled();
   });
   it("retries a previously failed save before attempting the start", async () => {
     saveState = "error"; const retry = deferred(); mocks.retry.mockReturnValue(retry.promise);
     render(<TeachSetupWorkspace {...props} />);
-    fireEvent.click(screen.getByRole("button", { name: "开始上课" }));
+    fireEvent.click(screen.getByRole("button", { name: "开始课堂" }));
     expect(mocks.retry).toHaveBeenCalledOnce(); expect(mocks.flush).not.toHaveBeenCalled();
     await act(async () => retry.resolve(true));
     await waitFor(() => expect(mocks.push).toHaveBeenCalledWith("/teacher/teach/run-1/classroom"));

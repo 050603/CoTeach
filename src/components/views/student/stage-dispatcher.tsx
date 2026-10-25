@@ -3,6 +3,7 @@ import { AiLearningView } from "./ai-learning";
 import { ExperimentPosttestStudentView } from "./experiment-posttest";
 import { SimplifiedStudentStageView } from "@/components/classroom/simple-stage-resources";
 import { NewShowcaseStudentView } from "./showcase-reporting";
+import { StudentPblEvaluation } from "@/components/evaluation/student-evaluation";
 
 export function StudentStageView({
   view,
@@ -13,7 +14,9 @@ export function StudentStageView({
   embedded?: boolean;
 }) {
   const currentStage = course.stages[course.currentStageIndex];
-  const normalizedView = view === "simple-resource"
+  const normalizedView = course.evaluationContractVersion === 2 && currentStage?.key === "reflection"
+    ? "pbl-evaluation"
+    : view === "simple-resource"
     && currentStage?.key === "showcase"
     ? "showcase-reporting"
     : view === "simple-resource"
@@ -36,6 +39,8 @@ export function StudentStageView({
       return <NewShowcaseStudentView course={course} />;
     case "experiment-posttest":
       return <ExperimentPosttestStudentView course={course} />;
+    case "pbl-evaluation":
+      return course.evaluationContractVersion === 2 ? <StudentPblEvaluation course={course} /> : <ExperimentPosttestStudentView course={course} />;
     default:
       return (
         <SimplifiedStudentStageView

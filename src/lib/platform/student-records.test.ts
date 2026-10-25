@@ -62,7 +62,7 @@ describe("student learning summary", () => {
   });
 
   it("counts actual classroom runs separately and only flags submitted outcomes without a teacher evaluation", async () => {
-    const assemble = (evaluations: Array<{ evaluatorType: string }>) => ({
+    const assemble = (evaluations: Array<{ evaluatorType: string; type?: string; result?: unknown }>) => ({
       id: "offering", name: "课程", term: null, status: "OPEN", chapters: [],
       enrollments: [{
         id: "enrollment", status: "ACTIVE", joinedAt: at, user: { id: "student", username: "s", displayName: "学生" }, activityProgress: [], submissions: [],
@@ -75,8 +75,42 @@ describe("student learning summary", () => {
     const pending = await getOfferingStudentsSummary(claims, "offering", dbWithOffering(assemble([])) as never, at);
     expect(pending.students[0]).toMatchObject({ participated: true, classroomParticipationCount: 2 });
     expect(pending.students[0].attentionReasons).toContain("pending_teacher_evaluation");
+    for (const record of [
+      { evaluatorType: "TEACHER", type: "PBL_TEACHER", result: { status: "draft" } },
+      { evaluatorType: "TEACHER", type: "PBL_PUBLICATION", result: { processReport: { id: "report" }, teacherEvaluation: null } },
+    ]) {
+      const result = await getOfferingStudentsSummary(claims, "offering", dbWithOffering(assemble([record])) as never, at);
+      expect(result.students[0].attentionReasons).toContain("pending_teacher_evaluation");
+    }
+    const final = await getOfferingStudentsSummary(claims, "offering", dbWithOffering(assemble([{ evaluatorType: "TEACHER", type: "PBL_TEACHER", result: { status: "submitted" } }])) as never, at);
+    expect(final.students[0].attentionReasons).not.toContain("pending_teacher_evaluation");
     const evaluated = await getOfferingStudentsSummary(claims, "offering", dbWithOffering(assemble([{ evaluatorType: "TEACHER" }])) as never, at);
     expect(evaluated.students[0].attentionReasons).not.toContain("pending_teacher_evaluation");
+  });
+
+  it.each([
+    ["PBL_TEACHER", { status: "draft" }, true],
+    ["PBL_PUBLICATION", { teacherEvaluation: null, processReport: { id: "report" } }, true],
+    ["PBL_PUBLICATION", { teacherEvaluation: { status: "submitted" } }, true],
+    ["PBL_TEACHER", { status: "submitted" }, false],
+    ["PROJECT", null, false],
+  ])("keeps detailed pending status aligned with the summary for %s", async (type, result, expected) => {
+    const database = {
+      courseTeacher: { findFirst: vi.fn().mockResolvedValue({ id: "link" }) },
+      enrollment: { findFirst: vi.fn().mockResolvedValue({
+        id: "enrollment", status: "ACTIVE", joinedAt: at, user: { id: "student", username: "s", displayName: "学生" },
+        offering: { id: "offering", name: "课程", status: "OPEN", chapters: [] }, activityProgress: [],
+        participations: [{ id: "p", firstEnteredAt: at, lastEnteredAt: at, completedAt: null, stageProgress: {},
+          instance: { id: "run", status: "TEACHING", runNo: 1, startedAt: at, endedAt: null, activity: { id: "activity", title: "课堂" } },
+          submissions: [{ id: "submission", stageKey: "make", status: "SUBMITTED", submittedAt: at }], artifacts: [], reflections: [],
+          evaluations: [{ id: "evaluation", evaluatorType: "TEACHER", type, result, score: null, content: "feedback", createdAt: at }],
+        }],
+      }) },
+    };
+    const detail = await getOfferingStudentDetail(claims, "offering", "enrollment", database as never);
+    expect(detail.classrooms[0].pendingTeacherEvaluation).toBe(expected);
+    expect(detail.classrooms[0].evaluations[0]).not.toHaveProperty("result");
+    expect(database.enrollment.findFirst.mock.calls[0][0].select.participations.select.evaluations.select.result).toBe(true);
   });
 
   it("marks a classroom activity started only after entering one of its own runs", async () => {

@@ -12,7 +12,6 @@ import {
   LoaderCircle,
   MessageCircleQuestion,
   MessageSquarePlus,
-  Send,
   Sparkles,
   Trash2,
   X,
@@ -24,6 +23,7 @@ import type {
 import { cn } from "@/lib/utils";
 import type { ProjectMemoryEntry, ProjectSupportDetails } from "@/lib/ai-collaboration/project-support-types";
 import { ProjectMemoryPanel, ProjectReplyContent, ProjectSupportCard } from "./project-support-cards";
+import { AiMemberComposer } from "./ai-member-composer";
 import { AiMemberProcessingBubble } from "./ai-member-processing-bubble";
 
 export type CodeAiWorkspaceMessage = {
@@ -286,7 +286,7 @@ export function CodeAiMemberWorkspace({
         {showNewMessages ? <button className="sticky bottom-2 left-1/2 z-10 -translate-x-1/2 rounded-full bg-stone-900 px-3 py-1.5 text-xs font-medium text-white shadow-md" onClick={jumpToLatest} type="button">查看新消息</button> : null}
       </div>
 
-      <form className="shrink-0 border-t border-stone-200/80 bg-white p-2.5" onSubmit={(event) => { event.preventDefault(); onSubmit(); }}>
+      <div className="shrink-0 border-t border-stone-200/80 bg-white p-2.5">
         {error ? <div className="mb-2 flex items-start justify-between gap-3 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs leading-5 text-amber-800" role="alert"><span>{error}</span><button aria-label="关闭提示" onClick={onDismissError} type="button"><X size={13} /></button></div> : null}
 
         {selection ? (
@@ -302,18 +302,16 @@ export function CodeAiMemberWorkspace({
           </div>
         ) : null}
 
-        <div className="flex items-end gap-2 rounded-xl border border-stone-300 bg-white p-1.5 shadow-sm transition focus-within:border-stone-500 focus-within:ring-2 focus-within:ring-stone-100">
-          <textarea
-            className="max-h-28 min-h-12 flex-1 resize-none bg-transparent px-1.5 py-1 text-sm leading-5 text-stone-900 outline-none placeholder:text-stone-400"
-            disabled={busy || Boolean(changeSet)}
-            maxLength={1600}
-            onChange={(event) => onChangeDraft(event.target.value)}
-            placeholder={mode === "task" ? "安排一项边界清楚的辅助工作，例如补测试或整理重复逻辑…" : "讨论整体方案、运行错误，或先选中代码再从原生右键菜单发起…"}
-            value={draft}
-          />
-          <button aria-label="发送给 AI 组员" className="grid size-8 shrink-0 place-items-center rounded-lg bg-stone-950 text-white transition hover:bg-stone-800 disabled:opacity-40" disabled={busy || Boolean(changeSet) || !draft.trim()} title="发送" type="submit">{busy ? <LoaderCircle className="animate-spin" size={14} /> : <Send size={14} />}</button>
-        </div>
-      </form>
+        <AiMemberComposer
+          busy={busy}
+          disabled={busy || Boolean(changeSet)}
+          draft={draft}
+          maxLength={1600}
+          onChangeDraft={onChangeDraft}
+          onSubmit={onSubmit}
+          placeholder={mode === "task" ? "安排一项边界清楚的辅助工作，例如补测试或整理重复逻辑…" : "讨论整体方案、运行错误，或先选中代码再从原生右键菜单发起…"}
+        />
+      </div>
     </section>
   );
 }

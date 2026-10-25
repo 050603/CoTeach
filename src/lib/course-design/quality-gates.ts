@@ -1,4 +1,4 @@
-import { DEFAULT_EVALUATION_FLOWS, type Course, type EvaluationPlan } from "@/lib/session/types";
+import { DEFAULT_EVALUATION_FLOWS, TEACHER_FINAL_EVALUATION_FLOWS, type Course, type EvaluationPlan } from "@/lib/session/types";
 import type { PblActivityCatalogEntry, SceneOutline } from "@/lib/openmaic/types/generation";
 import { evaluatePblDrivingQuestion } from "@/lib/pbl-driving-question";
 
@@ -9,6 +9,10 @@ export type StageQualityResult = {
 };
 
 export function ensureEvaluationResponsibility(plan: EvaluationPlan): EvaluationPlan {
+  if (plan.scoringMode === "teacher-final") {
+    const flows = TEACHER_FINAL_EVALUATION_FLOWS.map(flow => ({ ...flow, evidenceRequirements: [...((plan.flows?.find(item => item.sourceRole === flow.sourceRole)?.evidenceRequirements) ?? flow.evidenceRequirements)] }));
+    return { ...plan, flows, dimensions: normalizeDimensionWeights(plan.dimensions.map(dimension => ({ ...dimension, responsibleRole: "teacher" })), flows) };
+  }
   let dimensions: EvaluationPlan["dimensions"] = plan.dimensions.map((dimension, index) => ({
     ...dimension,
     responsibleRole: dimension.responsibleRole ?? (index % 2 === 0 ? "ai" : "teacher"),
@@ -148,6 +152,16 @@ export function evaluateProjectDesign(course: Course): StageQualityResult {
 }
 
 export function evaluateEvaluationPlan(plan: EvaluationPlan): StageQualityResult {
+  if (plan.scoringMode === "teacher-final") {
+    const flows = plan.flows ?? [];
+    const issues = [
+      plan.dimensions.length >= 2 ? "" : "评价维度不足",
+      Math.abs(plan.dimensions.reduce((sum, dimension) => sum + dimension.weight, 0) - 100) < 0.0001 ? "" : "量规维度权重之和应为100%",
+      flows.some(flow => flow.sourceRole === "teacher" && flow.enabled && flow.scored && flow.weight === 100) ? "" : "缺少教师定评流程",
+      flows.some(flow => flow.sourceRole !== "teacher" && flow.enabled && (flow.scored || flow.weight !== 0)) ? "自评、互评和AI过程建议不自动计入最终成绩" : "",
+    ].filter(Boolean);
+    return { passed: issues.length === 0, issues, checks: [`${plan.dimensions.length} 个评价维度`, "教师依据量规定评", "自评、互评和AI过程评价分别呈现，缺少证据标记无法判断"] };
+  }
   const roles = new Set(plan.dimensions.map((item) => item.responsibleRole));
   const flows = plan.flows ?? [];
   const totalDimensionWeight = plan.dimensions.reduce((sum, item) => sum + (Number(item.weight) || 0), 0);

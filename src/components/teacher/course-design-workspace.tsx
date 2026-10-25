@@ -4,7 +4,7 @@ import { browserRandomUUID } from "@/lib/browser/random-uuid";
 /* eslint-disable react-hooks/set-state-in-effect */
 
 import Link from "next/link";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
@@ -28,10 +28,13 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import { DashboardShell } from "@/components/dashboard-shell";
+import { PreparationShell, preparationThemeClassName } from "@/components/teacher/preparation-shell";
+import { useUnsavedNavigation } from "@/hooks/use-unsaved-navigation";
+import { courseEditorHref, resolvePreparationReturnHref } from "@/lib/courses/preparation-navigation";
 import { CourseCoverSettings } from "@/components/teacher/course-cover-settings";
 import { LaunchPresentationReplacement } from "@/components/teacher/launch-presentation-replacement";
 import { toast } from "@/components/ui";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useSession } from "@/lib/session/store";
 import type {
   Course,
@@ -137,6 +140,20 @@ export function CourseDesignWorkspace() {
   const [error, setError] = useState<string>();
   const [pendingNavigation, setPendingNavigation] = useState<CourseDesignWorkspaceSectionKey | null>(null);
   const [pendingHref, setPendingHref] = useState<string | null>(null);
+  const pendingProceed = useRef<(() => void) | null>(null);
+  const editRevision = useRef(0);
+  const returnHref = resolvePreparationReturnHref(searchParams.get("returnTo"), params.id);
+  const allowNavigation = useUnsavedNavigation({
+    dirty,
+    navigate: (href) => router.push(href),
+    onRequest: ({ href, proceed }) => {
+      pendingProceed.current = proceed;
+      setPendingHref(href);
+    },
+  });
+  useEffect(() => {
+    if (!dirty) setActive(initialSection);
+  }, [dirty, initialSection]);
   const [selectedCandidateSections, setSelectedCandidateSections] = useState<string[]>(() => {
     const lectureSectionId = searchParams.get("lectureSectionId");
     return lectureSectionId ? [lectureSectionId] : [];
@@ -173,12 +190,6 @@ export function CourseDesignWorkspace() {
     return () => window.clearInterval(timer);
   }, [classroomJobActive, dirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
-  }, [dirty]);
 
   const statuses = useMemo(() => {
     if (!payload) return null;
@@ -189,6 +200,7 @@ export function CourseDesignWorkspace() {
   }, [payload]);
 
   function edit(mutator: (course: Course) => void) {
+    editRevision.current += 1;
     setDraft((current) => {
       if (!current) return current;
       const next = cloneCourse(current);
@@ -222,7 +234,7 @@ export function CourseDesignWorkspace() {
     return null;
   }
 
-  async function request(body: Record<string, unknown>): Promise<WorkspacePayload> {
+  async function request(body: Record<string, unknown>, adopt = true): Promise<WorkspacePayload> {
     const response = await fetch(`/api/courses/${encodeURIComponent(params.id)}/design-workspace`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -231,15 +243,23 @@ export function CourseDesignWorkspace() {
     const result = await response.json() as WorkspacePayload & { message?: string };
     if (!response.ok) throw new Error(result.message || "操作失败，请重试");
     setPayload(result);
-    setDraft(cloneCourse(result.course));
+    if (adopt) setDraft(cloneCourse(result.course));
     return result;
   }
 
   async function save(section = active): Promise<boolean> {
     if (!draft || section === "classroom") return true;
+    if (saving) return false;
+    const submittedRevision = editRevision.current;
     setSaving(true);
+    setError(undefined);
     try {
-      const result = await request({ action: "save", section, expectedVersion: payload?.course.version, data: dataForSection(draft, section) });
+      const result = await request({ action: "save", section, expectedVersion: payload?.course.version, data: dataForSection(draft, section) }, false);
+      if (submittedRevision !== editRevision.current) {
+        toast.success("已保存提交的修改", { description: "保存期间的新修改仍保留在当前页面，请继续保存。" });
+        return false;
+      }
+      setDraft(cloneCourse(result.course));
       setDirty(false);
       toast.success("课程设计已保存", { description: `${COURSE_DESIGN_WORKSPACE_SECTIONS.find((item) => item.key === section)?.label}已写入课程草稿。` });
       setPayload(result);
@@ -257,15 +277,17 @@ export function CourseDesignWorkspace() {
   function selectSection(key: CourseDesignWorkspaceSectionKey) {
     if (key === active) return;
     if (dirty) {
+      pendingProceed.current = null;
       setPendingNavigation(key);
       return;
     }
     setActive(key);
-    router.replace(`/teacher/prepare/${params.id}/verify/edit?section=${key}`, { scroll: false });
+    router.replace(courseEditorHref(params.id, "design", { section: key, returnTo: returnHref }), { scroll: false });
   }
 
   function navigateToHref(href: string) {
     if (dirty) {
+      pendingProceed.current = null;
       setPendingHref(href);
       return;
     }
@@ -280,8 +302,12 @@ export function CourseDesignWorkspace() {
     setPendingHref(null);
     if (target) {
       setActive(target);
-      router.replace(`/teacher/prepare/${params.id}/verify/edit?section=${target}`, { scroll: false });
-    } else if (href) router.push(href);
+      router.replace(courseEditorHref(params.id, "design", { section: target, returnTo: returnHref }), { scroll: false });
+    } else if (href) {
+      const proceed = pendingProceed.current;
+      pendingProceed.current = null;
+      allowNavigation(() => proceed ? proceed() : router.push(href));
+    }
   }
 
   function discardThenNavigate() {
@@ -294,8 +320,12 @@ export function CourseDesignWorkspace() {
     setPendingHref(null);
     if (target) {
       setActive(target);
-      router.replace(`/teacher/prepare/${params.id}/verify/edit?section=${target}`, { scroll: false });
-    } else if (href) router.push(href);
+      router.replace(courseEditorHref(params.id, "design", { section: target, returnTo: returnHref }), { scroll: false });
+    } else if (href) {
+      const proceed = pendingProceed.current;
+      pendingProceed.current = null;
+      allowNavigation(() => proceed ? proceed() : router.push(href));
+    }
   }
 
   async function confirmCurrent(target: CourseDesignWorkspaceSectionKey) {
@@ -335,14 +365,14 @@ export function CourseDesignWorkspace() {
     }
   }
 
-  if (loading) return <DashboardShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name} variant="bare"><div className="grid min-h-[60vh] place-items-center text-sm text-stone-500"><LoaderCircle className="mr-2 animate-spin" size={18} />正在打开课程设计工作台…</div></DashboardShell>;
-  if (!draft || !payload || !statuses) return <DashboardShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name} variant="bare"><div className="grid min-h-[60vh] place-items-center px-6 text-center text-sm text-red-700">{error || "课程设计无法打开"}</div></DashboardShell>;
+  if (loading) return <PreparationShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name} variant="bare"><div className="grid min-h-[60vh] place-items-center text-sm text-stone-500"><LoaderCircle className="mr-2 animate-spin" size={18} />正在打开课程设计工作台…</div></PreparationShell>;
+  if (!draft || !payload || !statuses) return <PreparationShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name} variant="bare"><div className="grid min-h-[60vh] place-items-center px-6 text-center text-sm text-red-700">{error || "课程设计无法打开"}</div></PreparationShell>;
 
   const current = COURSE_DESIGN_WORKSPACE_SECTIONS.find((item) => item.key === active)!;
   const currentPending = payload.pendingUpdates.filter((item) => item.target === active);
 
   return (
-    <DashboardShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name} variant="bare" currentCourse={{ id: draft.id, name: draft.name, status: draft.status }}>
+    <PreparationShell backHref={returnHref} backLabel="返回课程详情" onNavigate={navigateToHref} role="teacher" userName={user.name} variant="bare" currentCourse={{ id: draft.id, name: draft.name, status: draft.status }} saveStatus={{ state: saving ? "saving" : error && dirty ? "error" : dirty ? "unsaved" : "saved", onRetry: () => void save() }}>
       <main className="mx-auto w-full max-w-[1500px] pb-28">
         <header className="mb-5 flex flex-wrap items-start justify-between gap-4 border-b border-stone-200 pb-5">
           <div className="flex min-w-0 items-start gap-3">
@@ -363,8 +393,8 @@ export function CourseDesignWorkspace() {
                     ? `草稿 · ${payload.pendingUpdates.length} 项待更新`
                     : "未发布草稿"}
             </span>
-            <Link className="inline-flex min-h-11 items-center gap-2 rounded-[8px] border border-stone-300 bg-white px-4 text-sm font-bold text-stone-800 hover:border-[var(--pbl-teacher)]" href={`/teacher/prepare/${encodeURIComponent(draft.id)}/versions`}><History size={16} />版本记录</Link>
-            <button className="inline-flex min-h-11 items-center gap-2 rounded-[8px] border border-stone-300 bg-white px-4 text-sm font-bold text-stone-800 hover:border-[var(--pbl-teacher)]" onClick={() => navigateToHref(`/teacher/prepare/${draft.id}/preview`)} type="button"><ShieldCheck size={16} />课程发布中心</button>
+            <Link className="inline-flex min-h-11 items-center gap-2 rounded-[8px] border border-stone-300 bg-white px-4 text-sm font-bold text-stone-800 hover:border-[var(--pbl-teacher)]" href={courseEditorHref(draft.id, "versions", { returnTo: returnHref })}><History size={16} />版本记录</Link>
+            <button className="inline-flex min-h-11 items-center gap-2 rounded-[8px] border border-stone-300 bg-white px-4 text-sm font-bold text-stone-800 hover:border-[var(--pbl-teacher)]" onClick={() => navigateToHref(returnHref)} type="button"><ShieldCheck size={16} />返回课程详情</button>
           </div>
         </header>
 
@@ -405,6 +435,7 @@ export function CourseDesignWorkspace() {
           {active === "classroom" ? (
             <ClassroomEditorPanel
               course={draft}
+              returnHref={courseEditorHref(draft.id, "design", { section: active, returnTo: returnHref })}
               job={payload.jobs.classroom}
               onDecideCandidate={(id, adopt) => void decideCandidate(id, adopt)}
               onGenerate={() => void generateCandidate()}
@@ -418,28 +449,28 @@ export function CourseDesignWorkspace() {
 
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-stone-200 bg-white/95 px-4 py-3 shadow-[0_-10px_30px_rgba(28,25,23,0.08)] backdrop-blur">
         <div className="mx-auto flex max-w-[1500px] flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-stone-600">{dirty ? "有尚未保存的修改" : saving ? "正在保存" : "当前内容已与服务器同步"}</div>
+          <div className="text-xs text-stone-600">{saving ? "正在保存" : dirty ? "有尚未保存的修改" : "当前内容已与服务器同步"}</div>
           <div className="flex items-center gap-2">
             {active !== "classroom" ? <button className="inline-flex min-h-11 items-center gap-2 rounded-[8px] bg-[var(--pbl-teacher)] px-5 text-sm font-bold text-white disabled:opacity-50" disabled={!dirty || saving} onClick={() => void save()} type="button">{saving ? <LoaderCircle className="animate-spin" size={16} /> : <Save size={16} />}保存{current.shortLabel}</button> : null}
-            <Link className="inline-flex min-h-11 items-center gap-2 rounded-[8px] border border-stone-300 bg-white px-4 text-sm font-bold text-stone-800" href={`/teacher/prepare/${draft.id}/preview`}>前往发布中心<ArrowRight size={16} /></Link>
+            <Link className="inline-flex min-h-11 items-center gap-2 rounded-[8px] border border-stone-300 bg-white px-4 text-sm font-bold text-stone-800" href={returnHref}>返回课程详情<ArrowRight size={16} /></Link>
           </div>
         </div>
       </div>
 
-      {pendingNavigation || pendingHref ? (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-stone-950/35 p-4" role="presentation">
-          <div aria-labelledby="unsaved-title" aria-modal="true" className="w-full max-w-md rounded-[14px] bg-white p-6 shadow-2xl" role="dialog">
-            <h2 className="text-lg font-bold text-stone-950" id="unsaved-title">保存当前修改后再离开？</h2>
-            <p className="mt-2 text-sm leading-6 text-stone-600">当前环节有未保存内容。保存后会计算受影响范围；放弃则恢复服务器中的版本。</p>
-            <div className="mt-6 flex flex-wrap justify-end gap-2">
-              <button className="min-h-11 rounded-[8px] px-4 text-sm font-bold text-stone-600" onClick={() => { setPendingNavigation(null); setPendingHref(null); }} type="button">取消</button>
-              <button className="min-h-11 rounded-[8px] border border-stone-300 px-4 text-sm font-bold text-stone-800" onClick={discardThenNavigate} type="button">放弃修改</button>
+      <Dialog open={!!pendingNavigation || !!pendingHref} onOpenChange={(open) => {
+        if (!open && !saving) { pendingProceed.current = null; setPendingNavigation(null); setPendingHref(null); }
+      }}>
+          <DialogContent className={preparationThemeClassName}>
+            <DialogHeader><DialogTitle>保存当前修改后再离开？</DialogTitle>
+            <DialogDescription>当前环节有未保存内容。保存后会计算受影响范围；放弃则恢复服务器中的版本。</DialogDescription></DialogHeader>
+            <DialogFooter>
+              <button className="min-h-11 rounded-[8px] px-4 text-sm font-bold text-stone-600" onClick={() => { pendingProceed.current = null; setPendingNavigation(null); setPendingHref(null); }} type="button">取消</button>
+              <button className="min-h-11 rounded-[8px] border border-stone-300 px-4 text-sm font-bold text-stone-800" disabled={saving} onClick={discardThenNavigate} type="button">放弃修改</button>
               <button className="min-h-11 rounded-[8px] bg-[var(--pbl-teacher)] px-4 text-sm font-bold text-white" disabled={saving} onClick={() => void saveThenNavigate()} type="button">保存并继续</button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-    </DashboardShell>
+            </DialogFooter>
+          </DialogContent>
+      </Dialog>
+    </PreparationShell>
   );
 }
 
@@ -466,7 +497,7 @@ function ImpactNotice({ pending, onConfirm, onOpen, working }: { pending: Course
 }
 
 function MaterialsEditor({ course, edit, onCoverUpdated, onLaunchUpdated, replaceDisabled }: { course: Course; edit: (fn: (course: Course) => void) => void; onCoverUpdated: () => Promise<void>; onLaunchUpdated: () => Promise<void>; replaceDisabled: boolean }) {
-  const pack = course.content.resourcePackage;
+  const pack = course.content.preparationSource === "collaborative-preparation" ? undefined : course.content.resourcePackage;
   return (
     <div className="grid gap-7 p-5 sm:p-7 xl:grid-cols-[minmax(0,1.4fr)_minmax(300px,0.6fr)]">
       <div className="grid gap-5 sm:grid-cols-2">
@@ -549,17 +580,18 @@ function StageCard({ stage, index, update }: { stage: ResourcePackageStage; inde
 }
 
 function RequirementTracePanel({ course }: { course: Course }) {
+  const activePack = course.content.preparationSource === "collaborative-preparation" ? undefined : course.content.resourcePackage;
   const requirements = course.content.teachingRequirements;
   if (!requirements?.items.length && !requirements?.conflicts.length) return null;
   const blueprintSections = course.content.teachingBlueprint?.sections ?? [];
   const learningStage = course.content.stagePlan?.stages.find((stage) => stage.key === "ai-learning")
-    ?? course.content.resourcePackage?.draft.stages.find((stage) => stage.key === "ai-learning");
+    ?? activePack?.draft.stages.find((stage) => stage.key === "ai-learning");
   return (
     <div className="rounded-[10px] border border-violet-200 bg-violet-50 p-4">
       <div className="flex items-center gap-2 text-sm font-black text-violet-950"><ShieldCheck size={17} />教学要求落实位置</div>
       <div className="mt-3 space-y-3">
         {requirements.items.map((requirement) => {
-          const learnerActivity = teachingRequirementResponsibility(requirement, course.content.resourcePackage) === "learner-activity";
+          const learnerActivity = teachingRequirementResponsibility(requirement, activePack) === "learner-activity";
           const mappedPoints = course.content.knowledgePoints.filter((point) => {
             const sourceIds = new Set([point.id, ...(point.sourceKnowledgePointIds ?? [])]);
             return requirement.sourceKnowledgePointIds.some((id) => sourceIds.has(id));
@@ -794,7 +826,7 @@ function PageEditor({ page, spoken, canDelete, update, onDelete, units, knowledg
   </div> : <Field label="页面要点" hint="每行一项。"><textarea className={TEXTAREA} value={page.keyPoints.join("\n")} onChange={(event) => update((next) => { next.keyPoints = lines(event.target.value); })} /></Field>}</div></div>;
 }
 
-function ClassroomEditorPanel({ course, job, selectedSections, setSelectedSections, onGenerate, onDecideCandidate, working }: { course: Course; job: WorkspaceJob; selectedSections: string[]; setSelectedSections: (ids: string[]) => void; onGenerate: () => void; onDecideCandidate: (id: string, adopt: boolean) => void; working: boolean }) {
+function ClassroomEditorPanel({ course, returnHref, job, selectedSections, setSelectedSections, onGenerate, onDecideCandidate, working }: { course: Course; returnHref: string; job: WorkspaceJob; selectedSections: string[]; setSelectedSections: (ids: string[]) => void; onGenerate: () => void; onDecideCandidate: (id: string, adopt: boolean) => void; working: boolean }) {
   const outlines = course.content._openmaicSceneOutlines ?? [];
   const sections = course.content.knowledgeLectureSections ?? [];
   const candidates = course.content.designWorkspaceRevision?.candidateUpdates ?? [];
@@ -818,7 +850,7 @@ function ClassroomEditorPanel({ course, job, selectedSections, setSelectedSectio
         <div className="flex flex-wrap items-end justify-between gap-3"><div><h3 className="text-sm font-black text-stone-900">按知识小节更新课堂</h3><p className="mt-1 text-xs text-stone-500">只生成选中小节的候选；未选中的页面和教师手工修改保持原样。</p></div><button className="inline-flex min-h-11 items-center gap-2 rounded-[8px] bg-[var(--pbl-teacher)] px-4 text-sm font-bold text-white disabled:opacity-50" disabled={!selectedSections.length || Boolean(active) || working} onClick={onGenerate} type="button"><RefreshCw size={16} />生成局部候选</button></div>
         <div className="mt-4 grid gap-3 md:grid-cols-2">{sections.map((section) => { const checked = selectedSections.includes(section.id); return <label className={cn("flex cursor-pointer gap-3 rounded-[10px] border p-4", checked ? "border-[var(--pbl-teacher)] bg-[var(--pbl-teacher-soft)]" : "border-stone-200")} key={section.id}><input checked={checked} className="mt-1 size-4" onChange={() => setSelectedSections(checked ? selectedSections.filter((id) => id !== section.id) : [...selectedSections, section.id])} type="checkbox" /><span><b className="block text-sm text-stone-900">{section.title}</b><span className="mt-1 block text-xs text-stone-500">{section.sceneOutlineIds.length + 1} 个页面 · 约 {section.estimatedMinutes} 分钟</span></span></label>; })}</div>
       </div>
-      <div className="flex flex-wrap gap-2"><Link className="inline-flex min-h-11 items-center gap-2 rounded-[8px] border border-stone-300 bg-white px-4 text-sm font-bold text-stone-800" href={`/teacher/prepare/${course.id}/classroom-editor`}><Edit3 size={16} />打开课堂编辑器<ExternalLink size={14} /></Link><Link className="inline-flex min-h-11 items-center gap-2 rounded-[8px] border border-stone-300 bg-white px-4 text-sm font-bold text-stone-800" href={`/teacher/prepare/${course.id}/preview?view=student`}><BookOpenCheck size={16} />预览学生课堂</Link></div>
+      <div className="flex flex-wrap gap-2"><Link className="inline-flex min-h-11 items-center gap-2 rounded-[8px] border border-stone-300 bg-white px-4 text-sm font-bold text-stone-800" href={courseEditorHref(course.id, "classroom", { returnTo: returnHref })}><Edit3 size={16} />打开课堂编辑器<ExternalLink size={14} /></Link><Link className="inline-flex min-h-11 items-center gap-2 rounded-[8px] border border-stone-300 bg-white px-4 text-sm font-bold text-stone-800" href={`/teacher/prepare/${course.id}/preview?view=student`}><BookOpenCheck size={16} />预览学生课堂</Link></div>
     </div>
   );
 }

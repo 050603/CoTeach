@@ -16,6 +16,9 @@ import type { Scene, Stage as StageType } from '@openmaic/lib/types/stage';
 import { collectClassroomAudioUploads } from '@openmaic/lib/audio/classroom-edit-audio';
 import { classroomFingerprint, reconcileClassroomSave } from '@/lib/openmaic-bridge/classroom-editor-save';
 import { toast } from '@/components/ui';
+import { preparationThemeClassName } from '@/components/teacher/preparation-shell';
+import { useUnsavedNavigation } from '@/hooks/use-unsaved-navigation';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import styles from './teacher-classroom-editor.module.css';
 
 type PersistedClassroom = {
@@ -46,11 +49,21 @@ export function TeacherClassroomEditor({
   const [classroomId, setClassroomId] = useState<string>();
   const [revision, setRevision] = useState(0);
   const [dirty, setDirty] = useState(false);
+  const [pendingLeave, setPendingLeave] = useState<{ proceed: () => void } | null>(null);
+  const allowNavigation = useUnsavedNavigation({
+    dirty,
+    navigate: (href) => window.location.assign(href),
+    onRequest: ({ proceed }) => setPendingLeave({ proceed }),
+  });
   const savedFingerprintRef = useRef('');
+  const savedClassroomRef = useRef<{ stage: StageType; scenes: Scene[] } | null>(null);
   const hydratedRef = useRef(false);
   const loadRequestRef = useRef<AbortController | null>(null);
   const saveRequestRef = useRef<AbortController | null>(null);
   const lifecycleRef = useRef(0);
+  const requestedLocationRef = useRef({ initialSceneId, initialElementId });
+  const appliedLocationRef = useRef('');
+  useEffect(() => { requestedLocationRef.current = { initialSceneId, initialElementId }; }, [initialSceneId, initialElementId]);
 
   const hydrate = useCallback(async () => {
     const current = useStageStore.getState();
@@ -86,8 +99,9 @@ export function TeacherClassroomEditor({
       const classroom = payload.classroom;
       const scenes = classroom.scenes.map(migrateScene);
       if (!scenes.length) throw new Error('课堂中没有可编辑页面');
+      const { initialSceneId, initialElementId } = requestedLocationRef.current;
       const requestedScene = initialSceneId
-        ? scenes.find((scene) => scene.id === initialSceneId)
+        ? scenes.find((scene) => scene.id === initialSceneId || scene.outlineId === initialSceneId)
         : undefined;
       const currentSceneId = useStageStore.getState().currentSceneId;
       const nextSceneId = requestedScene?.id ?? (scenes.some((scene) => scene.id === currentSceneId)
@@ -113,6 +127,8 @@ export function TeacherClassroomEditor({
       setClassroomId(classroom.id);
       setRevision(classroom.revision ?? 0);
       savedFingerprintRef.current = classroomFingerprint(classroom.stage, scenes);
+      savedClassroomRef.current = { stage: classroom.stage, scenes };
+      appliedLocationRef.current = `${initialSceneId ?? ''}:${initialElementId ?? ''}`;
       setDirty(false);
       hydratedRef.current = true;
       setState('ready');
@@ -123,7 +139,7 @@ export function TeacherClassroomEditor({
     } finally {
       if (loadRequestRef.current === abort) loadRequestRef.current = null;
     }
-  }, [courseId, initialElementId, initialSceneId]);
+  }, [courseId]);
 
   useEffect(() => {
     // Opening a new course is the external synchronization boundary for this
@@ -142,6 +158,24 @@ export function TeacherClassroomEditor({
     };
   }, [hydrate]);
 
+  // A URL cursor change selects a page in the live draft. It must not run the
+  // course-load cleanup, which would discard edits during history restoration.
+  useEffect(() => {
+    const locationKey = `${initialSceneId ?? ''}:${initialElementId ?? ''}`;
+    if (state !== 'ready' || !hydratedRef.current || appliedLocationRef.current === locationKey) return;
+    appliedLocationRef.current = locationKey;
+    const current = useStageStore.getState();
+    const scene = current.scenes.find((entry) => entry.id === initialSceneId || entry.outlineId === initialSceneId);
+    if (!scene) return;
+    useStageStore.setState({ currentSceneId: scene.id });
+    const canvas = useCanvasStore.getState();
+    canvas.clearSelection();
+    if (scene.content.type === 'slide' && initialElementId
+      && scene.content.canvas.elements.some((element) => element.id === initialElementId)) {
+      canvas.setActiveElementIdList([initialElementId]);
+    }
+  }, [initialSceneId, initialElementId, state]);
+
   useEffect(() => useStageStore.subscribe((current) => {
     if (!hydratedRef.current) return;
     const nextDirty = classroomFingerprint(current.stage, current.scenes)
@@ -149,18 +183,9 @@ export function TeacherClassroomEditor({
     setDirty((previous) => previous === nextDirty ? previous : nextDirty);
   }), []);
 
-  useEffect(() => {
-    const onBeforeUnload = (event: BeforeUnloadEvent) => {
-      if (!dirty) return;
-      event.preventDefault();
-      event.returnValue = '';
-    };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [dirty]);
-
   const save = useCallback(async () => {
-    if (!dirty || saveRequestRef.current || !hydratedRef.current) return;
+    if (saveRequestRef.current || !hydratedRef.current) return false;
+    if (!dirty) return true;
     const snapshot = useStageStore.getState();
     if (!snapshot.stage || !snapshot.scenes.length) return;
     const lifecycle = lifecycleRef.current;
@@ -216,6 +241,7 @@ export function TeacherClassroomEditor({
       );
       const currentSceneId = live.currentSceneId;
       savedFingerprintRef.current = classroomFingerprint(classroom.stage, scenes);
+      savedClassroomRef.current = { stage: classroom.stage, scenes };
       useStageStore.setState({
         ...merged,
         currentSceneId: merged.scenes.some((scene) => scene.id === currentSceneId)
@@ -239,7 +265,8 @@ export function TeacherClassroomEditor({
       }
       setClassroomId(classroom.id);
       setRevision(classroom.revision ?? 0);
-      setDirty(classroomFingerprint(merged.stage, merged.scenes) !== savedFingerprintRef.current);
+      const stillDirty = classroomFingerprint(merged.stage, merged.scenes) !== savedFingerprintRef.current;
+      setDirty(stillDirty);
       setState('ready');
       if (payload.narrationChanged) {
         toast.warning('课堂修改已保存', {
@@ -248,6 +275,7 @@ export function TeacherClassroomEditor({
       } else {
         toast.success(payload.forkedDraft ? '已创建并保存新的课程草稿' : '课堂修改已保存');
       }
+      return !stillDirty;
     } catch (cause) {
       if (!isCurrent()) return;
       const message = cause instanceof Error ? cause.message : '课堂资源保存失败';
@@ -260,8 +288,30 @@ export function TeacherClassroomEditor({
   }, [courseId, dirty, revision]);
 
   function leaveEditor() {
-    if (dirty && !window.confirm('还有未保存的修改，确定返回吗？')) return;
-    window.location.assign(backHref);
+    const proceed = () => allowNavigation(() => window.location.assign(backHref));
+    if (dirty) setPendingLeave({ proceed });
+    else proceed();
+  }
+
+  async function saveAndLeave() {
+    if (!pendingLeave || !(await save())) return;
+    const { proceed } = pendingLeave;
+    setPendingLeave(null);
+    proceed();
+  }
+
+  function discardAndLeave() {
+    if (!pendingLeave) return;
+    const saved = savedClassroomRef.current;
+    if (saved) {
+      const currentSceneId = useStageStore.getState().currentSceneId;
+      useStageStore.setState({ ...saved, currentSceneId: saved.scenes.some((scene) => scene.id === currentSceneId)
+        ? currentSceneId : saved.scenes[0]?.id ?? null });
+    }
+    setDirty(false);
+    const { proceed } = pendingLeave;
+    setPendingLeave(null);
+    proceed();
   }
 
   return (
@@ -269,16 +319,16 @@ export function TeacherClassroomEditor({
       <I18nProvider locale="zh-CN">
         <ServerProvidersInit />
         <MediaStageProvider value={classroomId}>
-          <main className={`${styles.editor} flex h-dvh min-h-0 flex-col bg-[#F4F2ED] text-[#1F2933]`}>
-            <header className={`${styles.header} flex min-h-[76px] shrink-0 flex-wrap items-center gap-2 border-b border-[#D8D6D0] bg-[#FCFBF8] px-3 py-2 sm:flex-nowrap sm:gap-4 sm:px-6`}>
+          <main className={`${preparationThemeClassName} ${styles.editor} flex h-dvh min-h-0 flex-col bg-[var(--pbl-bg)] text-[var(--pbl-text)]`}>
+            <header className={`${styles.header} flex min-h-[76px] shrink-0 flex-wrap items-center gap-2 border-b border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 py-2 sm:flex-nowrap sm:gap-4 sm:px-6`}>
               <button
-                aria-label="返回预览发布"
+                aria-label="返回课程详情"
                 className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[8px] px-2 text-sm font-medium text-[#5F6B76] hover:bg-[#EFEEE8] hover:text-[#1F2933] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#344A6A]"
                 onClick={leaveEditor}
                 type="button"
               >
                 <ArrowLeft size={18} />
-                <span className="hidden lg:inline">预览与发布</span>
+                <span className="hidden lg:inline">课程详情</span>
               </button>
               <span className="hidden h-7 w-px bg-[#D8D6D0] sm:block" aria-hidden="true" />
               <div className="min-w-0 flex-1">
@@ -287,7 +337,7 @@ export function TeacherClassroomEditor({
               </div>
               <span className="order-3 inline-flex min-h-9 max-w-full items-center gap-2 rounded-[8px] bg-[#F0EEE8] px-3 text-xs font-medium text-[#5F6B76] sm:order-none">
                 <span className={`size-1.5 shrink-0 rounded-full ${state === 'loading' ? 'bg-[#9AA4AA]' : state === 'error' ? 'bg-[#A43B38]' : dirty ? 'bg-[#B17735]' : 'bg-[#2F6F65]'}`} aria-hidden="true" />
-                {state === 'loading' ? '正在读取课堂' : state === 'error' ? '课堂加载失败' : dirty ? '有修改尚未保存' : '所有修改已保存'}
+                {state === 'loading' ? '正在读取课堂' : state === 'error' ? '课堂加载失败' : state === 'saving' ? '正在保存课堂' : dirty ? '有修改尚未保存' : '所有修改已保存'}
               </span>
               {error && state !== 'error' ? (
                 <p className="order-4 max-w-full truncate text-xs font-medium text-[#8A6422] sm:order-none sm:max-w-48" title={error}>
@@ -304,7 +354,7 @@ export function TeacherClassroomEditor({
                 </button>
               ) : (
                 <button
-                  className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[8px] bg-[#344A6A] px-4 text-sm font-semibold text-white hover:bg-[#263B58] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#344A6A] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[8px] bg-[var(--pbl-teacher)] px-4 text-sm font-semibold text-white hover:bg-[var(--pbl-teacher-hover)] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#344A6A] disabled:cursor-not-allowed disabled:opacity-50"
                   disabled={!dirty || state === 'saving' || state === 'loading'}
                   onClick={() => void save()}
                   type="button"
@@ -317,11 +367,11 @@ export function TeacherClassroomEditor({
 
             <section className={`${styles.workspace} relative flex`}>
               {state === 'loading' ? (
-                <div className="grid h-full w-full place-items-center bg-[#FCFBF8] text-sm text-[#5F6B76]">
+                <div className="grid h-full w-full place-items-center bg-[var(--pbl-surface)] text-sm text-[#5F6B76]">
                   <span className="inline-flex items-center gap-2"><Loader2 className="animate-spin" size={18} />正在打开课堂编辑器…</span>
                 </div>
               ) : state === 'error' ? (
-                <div className="grid h-full w-full place-items-center bg-[#FCFBF8] p-6">
+                <div className="grid h-full w-full place-items-center bg-[var(--pbl-surface)] p-6">
                   <div className="max-w-md text-center">
                     <AlertTriangle className="mx-auto text-rose-600" size={30} />
                     <h2 className="mt-4 text-lg font-black">无法打开课堂编辑器</h2>
@@ -339,6 +389,16 @@ export function TeacherClassroomEditor({
                 <Stage experience="teacher-resource" editorCourseId={courseId} />
               )}
             </section>
+            <Dialog open={!!pendingLeave} onOpenChange={(open) => { if (!open && state !== 'saving') setPendingLeave(null); }}>
+              <DialogContent className={preparationThemeClassName}>
+                <DialogHeader><DialogTitle>保存当前修改后再离开？</DialogTitle><DialogDescription>保存成功后返回原来的课程位置；保存失败时保留当前修改。</DialogDescription></DialogHeader>
+                <DialogFooter>
+                  <button className="min-h-11 rounded-lg px-4 text-sm" disabled={state === 'saving'} onClick={() => setPendingLeave(null)} type="button">取消</button>
+                  <button className="min-h-11 rounded-lg border px-4 text-sm" disabled={state === 'saving'} onClick={discardAndLeave} type="button">放弃修改</button>
+                  <button className="min-h-11 rounded-lg bg-[var(--pbl-teacher)] px-4 text-sm text-white disabled:opacity-50" disabled={state === 'saving'} onClick={() => void saveAndLeave()} type="button">{state === 'saving' ? '保存中…' : '保存并继续'}</button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
           </main>
         </MediaStageProvider>
       </I18nProvider>

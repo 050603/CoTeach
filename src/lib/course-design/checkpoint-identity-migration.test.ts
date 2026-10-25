@@ -17,6 +17,26 @@ const modelFingerprint = "same-model-and-output-budget";
 const malformedRaw = '{"knowledgePoints":[';
 
 describe("course design checkpoint identity migration", () => {
+  it('preserves a collaborative graph and spent attempt after correcting the old source label', () => {
+    const input: GenerateInput = { name: '蒸发', subject: '科学', grade: '七年级', hours: 0.75,
+      summary: '保留教师确认方案指定知识，不把同义表述拆成重复节点', drivingQuestion: '湿布怎样变干？', stages: [] };
+    const context = { teachingCapacity: { durationSource: 'collaborative-preparation' as const,
+      durationRangeMin: 15, durationRangeMax: 15, planningDurationMin: 15, assessmentReserveMin: 3, explanationAndActivityMin: 12 } };
+    const oldInput = { ...input, summary: input.summary.replace('教师确认方案', '资源包') };
+    const oldIdentities = compatibleCourseDesignKnowledgeFingerprints(oldInput, context);
+    const identities = compatibleCourseDesignKnowledgeFingerprints(input, context);
+    const saved = { schemaVersion: 1, status: 'validated', inputFingerprint: oldIdentities[0], modelFingerprint,
+      rawResponse: '完整首稿', knowledgePoints: [{ id: 'confirmed-id' }], attemptsStarted: 1 };
+    expect(identities).toEqual(expect.arrayContaining(oldIdentities));
+    const migrated = migrateCourseDesignCheckpointIdentity(saved, identities[0], modelFingerprint, identities);
+    expect(migrated).toEqual({ ...saved, inputFingerprint: identities[0] });
+    expect(restoreCourseDesignAttemptCount(migrated, identities[0], modelFingerprint)).toBe(1);
+    expect(saved.inputFingerprint).toBe(oldIdentities[0]);
+    expect(compatibleCourseDesignKnowledgeFingerprints({ ...input, grade: '高中' }, context)).not.toContain(oldIdentities[0]);
+    expect(compatibleCourseDesignKnowledgeFingerprints(input, { teachingCapacity: { ...context.teachingCapacity,
+      durationSource: 'resource-package' } })).not.toContain(oldIdentities[0]);
+  });
+
   it.each(['textbook-evidence-mapping-v9-single-authoring', 'textbook-evidence-mapping-v8-complete-source-sequences'])(
     'replays a saved %s knowledge draft without spending another request', async (policyVersion) => {
       const input: GenerateInput = { name: '已保存知识课', subject: '信息科技', grade: '初中', hours: 1,

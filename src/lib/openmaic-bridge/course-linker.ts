@@ -24,11 +24,12 @@ export async function linkClassroomToCourse(
   courseId: string,
   classroomId: string,
   info: ClassroomLinkInfo,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; validateCourse?: (course: Course) => void } = {},
 ): Promise<void> {
   throwIfAborted(options.signal);
   await updateCourse(courseId, (course): Course => {
     throwIfAborted(options.signal);
+    options.validateCourse?.(course);
     const teacherResources = info.systemMode === "new"
       ? undefined
       : info.teacherResourceScenes

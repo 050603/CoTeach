@@ -7,6 +7,7 @@ import { lockProjectedCourse } from "@/lib/db/session-repository";
 import { PlatformError } from "@/lib/platform/repository";
 import { publishCourseEvent } from "@/lib/realtime/event-bus";
 import { encodeEventCursor } from "@/lib/realtime/event-cursor";
+import { notifyProcessEvaluation } from "@/lib/evaluation/process-notifications";
 import type { KnowledgeLectureAttempt, KnowledgeLectureQuestionReview, StudentAiProgress } from "@/lib/session/types";
 
 export class QuizAlreadySubmittedError extends Error {
@@ -114,6 +115,7 @@ export async function persistKnowledgeLectureAttempt(input: Input, grades?: Read
     admissionTimeoutError: () => new PlatformError("COURSE_BUSY", "课堂保存繁忙，请稍后重试", 503),
   });
   if (result.notification) {
+    notifyProcessEvaluation(input.courseId, input.studentId);
     try { await publishCourseEvent(input.courseId, { type: "course-updated", courseId: input.courseId, at: result.notification.at, payload: { actionType: "UPDATE_COURSE", scope: "student", studentId: input.studentId, courseVersion: result.notification.courseVersion, eventCursor: result.notification.eventCursor } }); }
     catch { console.error("[knowledge-quiz] live notification failed; durable cursor retained", { courseId: input.courseId }); }
   }

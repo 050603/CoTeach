@@ -62,6 +62,8 @@ export class AudioPlayer {
   private pendingDownload: AbortController | null = null;
   private stopMonitoring: (() => void) | null = null;
   private onErrorCallback: ((error: Error) => void) | null = null;
+  private prefetchedAudio: { url: string; audio: HTMLAudioElement } | null = null;
+  private stopPrefetchWatch: (() => void) | null = null;
 
   /**
    * Play audio (from URL or IndexedDB pre-generated cache)
@@ -78,12 +80,21 @@ export class AudioPlayer {
     this.playbackPaused = false;
     this.pendingPlaybackVersion = playbackVersion;
     try {
+      // Reuse the element itself, including its partially buffered response.
+      // Reassigning src or opening another Audio would discard that head start.
+      const prefetched = this.prefetchedAudio && this.prefetchedAudio.url === audioUrl
+        ? this.prefetchedAudio.audio : null;
+      if (prefetched) {
+        this.stopPrefetchWatch?.();
+        this.stopPrefetchWatch = null;
+        this.prefetchedAudio = null;
+      }
       this.clearCurrentAudio();
       // 1. Try audioUrl first (server-generated TTS)
       if (audioUrl) {
-        const audio = new Audio();
+        const audio = prefetched ?? new Audio();
         this.audio = audio;
-        audio.src = audioUrl;
+        if (!prefetched) audio.src = audioUrl;
         if (this.muted) audio.volume = 0;
         else audio.volume = this.volume;
         audio.defaultPlaybackRate = this.playbackRate;
@@ -194,6 +205,7 @@ export class AudioPlayer {
    */
   public pause(): void {
     this.playbackPaused = true;
+    this.cancelPrefetch();
     if (!this.audio) return;
     if (!this.audio.paused) this.audio.pause();
     // Keep the preroll pending until its rewind completes. Clearing it here
@@ -210,6 +222,7 @@ export class AudioPlayer {
   }
 
   private clearCurrentAudio(): void {
+    this.cancelPrefetch();
     this.cancelMediaStart?.();
     this.pendingDownload?.abort();
     this.pendingDownload = null;
@@ -287,6 +300,73 @@ export class AudioPlayer {
   /** Media can fail after play() has already resolved. */
   public onError(callback: (error: Error) => void): void {
     this.onErrorCallback = callback;
+  }
+
+  /**
+   * Prepare only the next narration after the current clip is fully buffered.
+   * This never blocks playback or fetches the rest of the course. The browser
+   * can stream the same element immediately even if its preload is incomplete.
+   */
+  public preloadNext(audioUrl?: string): void {
+    this.cancelPrefetch();
+    const current = this.audio;
+    const connection = (navigator as Navigator & {
+      connection?: { saveData?: boolean; effectiveType?: string };
+    }).connection;
+    if (!audioUrl || !current || this.playbackPaused || document.hidden
+      || connection?.saveData || /(^|-)2g$/.test(connection?.effectiveType ?? '')) return;
+
+    const cancel = () => this.cancelPrefetch();
+    const onVisibility = () => { if (document.hidden) cancel(); };
+    const onPause = () => { if (!current.ended) cancel(); };
+    const prepare = () => {
+      if (this.prefetchedAudio || this.audio !== current || current.paused || current.ended) return;
+      if (!Number.isFinite(current.duration) || current.duration <= 0) return;
+      // canplaythrough is only an estimate. Inspect the actual buffered ranges
+      // so a shared classroom connection serves the current narration first.
+      const ranges = current.buffered;
+      let complete = false;
+      for (let i = 0; i < ranges.length; i++) {
+        if (ranges.start(i) <= current.currentTime && ranges.end(i) >= current.duration - 0.05) {
+          complete = true;
+          break;
+        }
+      }
+      if (!complete) return;
+      const next = new Audio();
+      this.prefetchedAudio = { url: audioUrl, audio: next };
+      next.preload = 'auto';
+      next.addEventListener('error', cancel, { once: true });
+      next.src = audioUrl;
+      next.load();
+    };
+    current.addEventListener('progress', prepare);
+    current.addEventListener('canplaythrough', prepare);
+    current.addEventListener('waiting', cancel);
+    current.addEventListener('stalled', cancel);
+    current.addEventListener('pause', onPause);
+    document.addEventListener('visibilitychange', onVisibility);
+    this.stopPrefetchWatch = () => {
+      current.removeEventListener('progress', prepare);
+      current.removeEventListener('canplaythrough', prepare);
+      current.removeEventListener('waiting', cancel);
+      current.removeEventListener('stalled', cancel);
+      current.removeEventListener('pause', onPause);
+      document.removeEventListener('visibilitychange', onVisibility);
+      this.prefetchedAudio?.audio.removeEventListener('error', cancel);
+    };
+    prepare();
+  }
+
+  private cancelPrefetch(): void {
+    this.stopPrefetchWatch?.();
+    this.stopPrefetchWatch = null;
+    const next = this.prefetchedAudio?.audio;
+    this.prefetchedAudio = null;
+    if (!next) return;
+    next.pause();
+    next.removeAttribute('src');
+    next.load();
   }
 
   /**

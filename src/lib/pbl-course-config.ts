@@ -62,6 +62,8 @@ export type PblCourseConfig = {
   resourceInquiryMode: ResourceInquiryMode;
   /** Allows project-practice AI to use web search only after textbook retrieval is insufficient. */
   practiceWebSearchEnabled: boolean;
+  /** Published course default; each classroom copies and can override this value. */
+  documentPasteMonitoringEnabled: boolean;
   /** Students follow this setting and cannot switch the project-practice format. */
   makeArtifactMode: MakeArtifactMode;
   /** Teacher-authored open PBL questions students can choose as their project focus. */
@@ -138,6 +140,7 @@ export const DEFAULT_PBL_COURSE_CONFIG: PblCourseConfig = {
   companionIds: PBL_COMPANION_ORDER,
   resourceInquiryMode: "llm",
   practiceWebSearchEnabled: false,
+  documentPasteMonitoringEnabled: false,
   makeArtifactMode: "document",
   inquiryQuestions: [],
   evaluationModel: "tri-party",
@@ -220,6 +223,7 @@ export function normalizePblCourseConfig(
     companionIds,
     resourceInquiryMode: input?.resourceInquiryMode === "web-search" ? "web-search" : "llm",
     practiceWebSearchEnabled: input?.practiceWebSearchEnabled === true,
+    documentPasteMonitoringEnabled: input?.documentPasteMonitoringEnabled === true,
     makeArtifactMode:
       input?.makeArtifactMode === "other"
       || input?.makeArtifactMode === "python"
@@ -244,9 +248,11 @@ export function clonePblCourseConfig(config: PblCourseConfig): PblCourseConfig {
 
 export function formatPblCourseConfigForPrompt(config?: PblCourseConfig | null): string {
   const normalized = normalizePblCourseConfig(config);
+  const { documentPasteMonitoringEnabled: _monitoring, ...teachingConfig } = normalized;
+  void _monitoring;
   return JSON.stringify(
     {
-      ...normalized,
+      ...teachingConfig,
       companionProfiles: normalized.companionIds.map((id) => {
         const companion = getCompanion(id);
         return {

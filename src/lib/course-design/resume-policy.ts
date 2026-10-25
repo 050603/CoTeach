@@ -4,6 +4,7 @@ import type { PblActivityCatalogEntry, SceneOutline } from "@/lib/openmaic/types
 /** Once package import starts, an older free-form request must never resume alongside it. */
 export function canResumeCourseDesignWithPackageState(request: unknown, packageJob: { status: string } | null): boolean {
   if (!request || typeof request !== "object") return false;
+  if ((request as Record<string, unknown>).confirmedPreparation) return true;
   return (request as Record<string, unknown>).resourcePackage
     ? packageJob?.status === "ready"
     : packageJob === null;
@@ -80,6 +81,7 @@ function normalizedRequest(value: unknown): {
   textbookSelections: Array<{ revisionId: string; primary: boolean; sectionIds: string[] }>;
   textbookEvidenceFingerprint: string | null;
   resourcePackageSignature: string | null;
+  preparationSignature: string | null;
   supplementalBrief: string;
 } | null {
   if (!value || typeof value !== "object") return null;
@@ -111,7 +113,8 @@ function normalizedRequest(value: unknown): {
       : "adaptive",
     teacherBrief: request.teacherBrief.trim(),
     supplementalBrief: typeof answers.brief === "string" ? answers.brief.trim() : "",
-    resourcePackageSignature: resourcePackage ? JSON.stringify({
+    preparationSignature: request.confirmedPreparation ? stableContentSignature(request.confirmedPreparation) : null,
+    resourcePackageSignature: resourcePackage ? stableContentSignature({
       id: resourcePackage.id,
       revision: resourcePackage.revision,
       source: resourcePackage.source,
@@ -146,6 +149,18 @@ function normalizedRequest(value: unknown): {
       ? (request.textbookEvidence as Record<string, unknown>).fingerprint as string
       : null,
   };
+}
+
+/** JSONB and schema parsing can reorder object keys. Arrays retain teaching
+ * sequence and remain ordered; only object property order is irrelevant. */
+function stableContentSignature(value: unknown): string {
+  const canonical = (entry: unknown): unknown => {
+    if (Array.isArray(entry)) return entry.map(canonical);
+    if (!entry || typeof entry !== 'object') return entry;
+    return Object.fromEntries(Object.entries(entry).sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, nested]) => [key, canonical(nested)]));
+  };
+  return JSON.stringify(canonical(value));
 }
 
 export function isSameCourseDesignRequest(left: unknown, right: unknown): boolean {

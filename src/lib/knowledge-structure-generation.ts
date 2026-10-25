@@ -63,7 +63,7 @@ export type KnowledgeStructureGenerationContext = {
     durationRangeMin: number;
     durationRangeMax: number;
     planningDurationMin: number;
-    durationSource: "resource-package" | "course-range";
+    durationSource: "resource-package" | "collaborative-preparation" | "course-range";
     assessmentReserveMin: number;
     explanationAndActivityMin: number;
   };

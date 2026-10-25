@@ -144,7 +144,7 @@ type IdentityState = Pick<
 type SubmissionInput = Omit<
   ClassroomSubmission,
   "id" | "courseId" | "createdAt" | "updatedAt"
-> & { id?: string; courseId?: string; expectedVersion?: number; draftKey?: string; recoveredDraftKey?: string };
+> & { id?: string; courseId?: string; expectedVersion?: number; draftKey?: string; recoveredDraftKey?: string; aiRevisionSource?: import("./types").AiRevisionSource };
 
 type QueuedProjectionUpdate = {
   action: SessionAction;
@@ -2125,6 +2125,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
       courseId: string;
       submission: ClassroomSubmission;
       expectedSubmissionVersion?: number;
+      aiRevisionSource?: import("./types").AiRevisionSource;
     } | undefined => {
       const courseId = input.courseId ?? state.joinedCourseId;
       if (!courseId) return undefined;
@@ -2137,6 +2138,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
       return {
         courseId,
         ...(input.expectedVersion !== undefined ? { expectedSubmissionVersion: input.expectedVersion } : {}),
+        ...(input.aiRevisionSource ? { aiRevisionSource: input.aiRevisionSource } : {}),
         submission: {
           id: input.id ?? makeRecordId("sub"),
           courseId,
@@ -2195,6 +2197,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
           drivingQuestion: input.drivingQuestion ?? "",
           pblConfig: normalizePblCourseConfig(input.pblConfig),
           status: "draft",
+          evaluationContractVersion: 2,
           stages: input.stages ?? getStagesForSystemMode(),
           currentStageIndex: 0,
           content: input.content ?? {

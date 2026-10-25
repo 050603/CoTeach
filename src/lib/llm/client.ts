@@ -29,7 +29,7 @@ import type {
   LessonOutlineSection,
   TeachingOutlineSection,
 } from "../session/types";
-import { DEFAULT_EVALUATION_FLOWS } from "../session/types";
+import { DEFAULT_EVALUATION_FLOWS, TEACHER_FINAL_EVALUATION_FLOWS } from "../session/types";
 import { getActiveAiSettings } from "./settings";
 import { withClassroomAiCapacity, withClassroomAiStream } from "./classroom-capacity";
 import { startClassroomAiCall } from "@/lib/observability/classroom-ai";
@@ -1415,10 +1415,13 @@ export function normalizeEvaluationPlanOutput(raw: unknown, fallback?: Evaluatio
     ?? fallback?.overallRubric
     ?? "";
 
-  const parsedFlows = parseEvaluationFlows(plan.flows);
+  const scoringMode = plan.scoringMode === "teacher-final" || plan.scoringMode === "legacy-weighted"
+    ? plan.scoringMode : fallback ? fallback.scoringMode : "teacher-final";
+  const parsedFlows = parseEvaluationFlows(plan.flows, scoringMode);
 
   return {
-    dimensions: parsed,
+    ...(scoringMode ? { scoringMode } : {}),
+    dimensions: scoringMode === "teacher-final" ? parsed.map(dimension => ({ ...dimension, responsibleRole: "teacher" as const })) : parsed,
     overallRubric: localizeGeneratedNarrative(overallRubric),
     flows: parsedFlows ?? fallback?.flows,
   };
@@ -1440,7 +1443,8 @@ function unwrapEvaluationPlanRecord(raw: unknown): Record<string, unknown> {
   return current;
 }
 
-function parseEvaluationFlows(raw: unknown): EvaluationPlan["flows"] {
+function parseEvaluationFlows(raw: unknown, scoringMode?: EvaluationPlan["scoringMode"]): EvaluationPlan["flows"] {
+  if (scoringMode === "teacher-final") return TEACHER_FINAL_EVALUATION_FLOWS.map(flow => ({ ...flow, evidenceRequirements: [...flow.evidenceRequirements] }));
   if (!Array.isArray(raw)) return undefined;
   const defaults = new Map(DEFAULT_EVALUATION_FLOWS.map((flow) => [flow.sourceRole, flow]));
   const parsed = raw.flatMap((value, index) => {

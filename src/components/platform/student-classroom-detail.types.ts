@@ -12,6 +12,7 @@ export type StudentClassroomInstance = {
   pretestSubmitted?: boolean;
   posttestSubmitted?: boolean;
   posttestAvailable?: boolean;
+  evaluationContractVersion?: 1 | 2;
   experiment?: ClassroomExperiment | null;
 };
 export type StudentClassroomActivity = {

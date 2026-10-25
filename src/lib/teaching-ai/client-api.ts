@@ -56,7 +56,7 @@ export type ProcessEvaluationResult = {
   dimensions: Array<{
     dimensionId: string;
     name: string;
-    score: number;
+    score: number | null;
     rationale: string;
     evidenceIds: string[];
     evidenceGaps: string[];

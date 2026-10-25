@@ -59,11 +59,11 @@ export async function readAiCollaboration(claims: AuthClaims, participationId: s
       messages: { orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 100 },
       tasks: { orderBy: { createdAt: "desc" }, take: 50, include: { confirmation: true } },
     } }),
-    prisma.aiSupportRecord.findMany({ where: { participationId }, orderBy: { createdAt: "desc" }, take: 100 }),
+    prisma.aiSupportRecord.findMany({ where: { participationId, ...(context.user.role === "student" ? { type: { not: "PBL_PROCESS_REPORT" } } : {}) }, orderBy: { createdAt: "desc" }, take: 100 }),
   ]);
   // Keep the row check as a final boundary. The query excludes private threads
   // before applying its limit and retains SQL/JSON null and missing features.
-  return { conversations: conversations.filter(c => !isLectureConversation(c)).map(c => ({ ...c, messages: c.messages.reverse().filter(message => { const metadata = message.metadata as Record<string, unknown> | null; return context.user.role === "teacher" || (metadata?.visibility !== "teacher-only" && !metadata?.hiddenFromStudentAt); }) })), supportRecords, limits: { conversations: 50, messagesPerConversation: 100, tasksPerConversation: 50, supportRecords: 100 } };
+  return { conversations: conversations.filter(c => !isLectureConversation(c)).map(c => ({ ...c, messages: c.messages.reverse().filter(message => { const metadata = message.metadata as Record<string, unknown> | null; return context.user.role === "teacher" || (metadata?.visibility !== "teacher-only" && !metadata?.hiddenFromStudentAt); }) })), supportRecords: context.user.role === "teacher" ? supportRecords : supportRecords.filter(row => row.type !== "PBL_PROCESS_REPORT"), limits: { conversations: 50, messagesPerConversation: 100, tasksPerConversation: 50, supportRecords: 100 } };
 }
 
 function receiptKey(userId: string, participationId: string, requestKey: string) {

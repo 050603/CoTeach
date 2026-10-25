@@ -106,7 +106,7 @@ import { hasCompatibleOutlinePlan, resolveGenerationOutlineSelection,
 import { OPENMAIC_GENERATION_BASELINE } from '@openmaic/lib/generation/openmaic-baseline';
 import { slideVisualOperation } from '@openmaic/lib/generation/slide-visual-projection';
 import { usesRestoredSlideAuthoring } from '@openmaic/lib/generation/restored-slide-authoring';
-import { previousSlideVisualContentFingerprints, slideVisualContentFingerprint, slideVisualRequestFingerprint } from '@/lib/course-generation/slide-visual-checkpoints';
+import { previousSlideVisualContentFingerprints, previousSlideVisualRequestFingerprints, slideVisualContentFingerprint, slideVisualRequestFingerprint } from '@/lib/course-generation/slide-visual-checkpoints';
 import {
   resolveCourseLanguagePolicy,
 } from '@openmaic/lib/generation/course-language';
@@ -1595,6 +1595,9 @@ async function generateClassroomInternal(
             // Validation belongs to the saved response, not an unissued new prompt.
             restoredAuthoringFingerprints.set(authoringResponseKey(outline, pageStage, authoringFingerprint), savedFingerprint);
             restoredAuthoringOutlines.set(authoringResponseKey(outline, pageStage, savedFingerprint), savedOutline);
+            if (savedFingerprint !== authoringFingerprint && source.startsWith('slide-visual-')) {
+              recordQualityDiagnostic(`${outline.title}：复用与原请求指纹严格匹配的已保存首稿，使用当前图示编译器继续；未重新请求模型。`);
+            }
             return typeof stored === 'string' ? stored : stored.text;
           }
         }
@@ -2184,7 +2187,8 @@ async function generateClassroomInternal(
             const context = await pageCallContext(index, 'content', requestFingerprint);
             return recordStageAuthoringResponse(withCourseGenerationAiCallContext(contentCall.aiCall, context),
               safeOutline, 'content', requestFingerprint, `slide-visual-${slideVisualOperation(system)}`,
-              [], contentInputFingerprint)(system, user, images);
+              previousSlideVisualRequestFingerprints(safeOutline, contentInputFingerprint, system, user, images),
+              contentInputFingerprint)(system, user, images);
           } : recordStageAuthoringResponse(withCourseGenerationAiCallContext(
             contentCall.aiCall, contentContext,
           ), safeOutline, 'content', contentInputFingerprint, 'scene-content', compatiblePageFingerprints,

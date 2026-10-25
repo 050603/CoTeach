@@ -12,6 +12,7 @@ function restoreFocus(previous: HTMLElement | null) {
 /** Browser fullscreen is optional: the presentation layout also works without it. */
 export function useTeacherPresentation() {
   const [active, setActive] = useState(false);
+  const [notice, setNotice] = useState<string>();
   const ownsFullscreen = useRef(false);
   const generation = useRef(0);
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -34,8 +35,13 @@ export function useTeacherPresentation() {
   const enter = useCallback(async () => {
     const request = ++generation.current;
     returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setNotice(undefined);
+    if (document.fullscreenElement) return;
+    if (!document.documentElement.requestFullscreen) {
+      setNotice("浏览器不支持全屏，继续使用当前课堂窗口。");
+      return;
+    }
     setActive(true);
-    if (!document.documentElement.requestFullscreen || document.fullscreenElement) return;
     try {
       await document.documentElement.requestFullscreen();
       if (request !== generation.current) {
@@ -43,8 +49,12 @@ export function useTeacherPresentation() {
         return;
       }
       ownsFullscreen.current = true;
+      setActive(true);
     } catch {
-      // Unsupported/denied fullscreen keeps the viewport-filling layout usable.
+      if (request === generation.current) {
+        setActive(false);
+        setNotice("浏览器未允许全屏，继续使用当前课堂窗口。");
+      }
     }
   }, []);
 
@@ -83,5 +93,5 @@ export function useTeacherPresentation() {
     };
   }, [active, exit]);
 
-  return { active, enter, exit };
+  return { active, enter, exit, notice };
 }

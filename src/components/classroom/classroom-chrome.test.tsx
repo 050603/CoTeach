@@ -101,7 +101,7 @@ describe("StageGateDialog", () => {
     render(<StageGateDialog course={{ ...course, currentStageIndex: 1, aiLearningClassroomId: "classroom-1" }} onConfirm={vi.fn()} onOpenChange={vi.fn()} open targetIndex={2} />);
     expect(screen.getByText("知识讲授内容可用")).toBeTruthy();
     expect(screen.getByRole("heading", { name: "已就绪" })).toBeTruthy();
-    expect(screen.queryByText("大屏将显示")).toBeNull();
+    expect(screen.queryByText("接下来显示")).toBeNull();
     expect(screen.queryByRole("heading", { name: "待处理事项" })).toBeNull();
   });
 });

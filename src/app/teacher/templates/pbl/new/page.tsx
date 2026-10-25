@@ -2,7 +2,7 @@
 import { LearningArt } from "@/components/platform/learning-art";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { TeacherPlatformHeader, TeacherPlatformPage } from "@/components/platform/teacher-shell";
+import { PreparationShell } from "@/components/teacher/preparation-shell";
 import { teacherPlatformFetch } from "@/lib/platform/client";
 
 const field = "mt-2 min-h-11 w-full rounded-[6px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 py-2 text-sm";
@@ -20,12 +20,12 @@ export default function NewPblTemplatePage() {
       router.push(`/teacher/prepare/${data.templateId}/verify`);
     } catch (reason) { setError(reason instanceof Error ? reason.message : "创建失败，请重试"); setBusy(false); }
   }
-  return <TeacherPlatformPage><TeacherPlatformHeader active="templates" backHref="/teacher/templates" backLabel="返回课程库" /><div className="pbl-workspace-content"><div className="mx-auto max-w-4xl">
+  return <PreparationShell role="teacher"><div className="pbl-workspace-content"><div className="mx-auto max-w-4xl">
     <div className="pbl-page-heading"><LearningArt /><div><p className="text-xs tracking-widest text-[var(--pbl-teacher)]">课程库 / 新建课程</p><h1 className="mt-5 font-serif text-3xl font-semibold">创建 PBL 课程</h1></div></div>
     <form onSubmit={submit} className="pbl-create-form space-y-6"><fieldset disabled={busy} className="space-y-5">
       <label className="block text-sm font-medium">课程名称<input className={field} required maxLength={160} value={name} onChange={(e) => setName(e.target.value)} /></label>
       <div className="grid gap-5 sm:grid-cols-2"><label className="block text-sm font-medium">学科<input className={field} maxLength={100} value={subject} onChange={(e) => setSubject(e.target.value)} /></label><label className="block text-sm font-medium">年级<input className={field} maxLength={100} value={grade} onChange={(e) => setGrade(e.target.value)} /></label></div>
       <label className="block text-sm font-medium">课时<input className={field} type="number" required min={0.1} max={100} step={0.1} value={hours} onChange={(e) => setHours(Number(e.target.value))} /></label>
     </fieldset>{error && <p role="alert" className="text-sm text-[var(--pbl-danger)]">{error}</p>}<button disabled={busy} className="min-h-11 rounded-[6px] bg-[var(--pbl-teacher)] px-5 text-sm font-medium text-white disabled:opacity-50">{busy ? "创建中…" : "创建并进入备课"}</button></form>
-  </div></div></TeacherPlatformPage>;
+  </div></div></PreparationShell>;
 }

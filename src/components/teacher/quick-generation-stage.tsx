@@ -74,6 +74,7 @@ export function QuickGenerationStage({
   retrying = false,
   previewScenesCount = 0,
   onCancel,
+  onLeave,
   onOpenCourse,
   onPreviewGenerated,
   onRetry,
@@ -103,6 +104,7 @@ export function QuickGenerationStage({
   failureMessage?: string;
   retrying?: boolean;
   onCancel: () => void;
+  onLeave?: () => void;
   onOpenCourse: () => void;
   onPreviewGenerated?: () => void;
   previewScenesCount?: number;
@@ -225,12 +227,16 @@ export function QuickGenerationStage({
     <div className="fixed inset-0 z-[70] overflow-y-auto bg-[var(--pbl-bg)] text-[var(--pbl-text-strong)]">
       <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden">
         <div className="absolute inset-x-0 top-0 h-72 bg-[radial-gradient(circle_at_50%_-20%,rgba(29,78,216,.09),transparent_68%)]" />
-        <motion.div className="absolute -top-28 left-[12%] h-72 w-[520px] rounded-full bg-[linear-gradient(100deg,rgba(59,130,246,.10),rgba(139,92,246,.05),transparent)] blur-[72px]" animate={reducedMotion ? undefined : { x: [-80, 180, -80], y: [0, 46, 0], scale: [1, 1.12, 1] }} transition={{ duration: 14, repeat: Infinity, ease: "easeInOut" }} />
+        <motion.div className="absolute -top-28 left-[12%] h-72 w-[520px] rounded-full bg-[linear-gradient(100deg,rgba(59,130,246,.10),rgba(0,61,165,.05),transparent)] blur-[72px]" animate={reducedMotion ? undefined : { x: [-80, 180, -80], y: [0, 46, 0], scale: [1, 1.12, 1] }} transition={{ duration: 14, repeat: Infinity, ease: "easeInOut" }} />
         <motion.div className="absolute -bottom-20 right-[8%] h-64 w-[460px] rounded-full bg-[linear-gradient(100deg,transparent,rgba(249,115,22,.08),rgba(59,130,246,.07))] blur-[78px]" animate={reducedMotion ? undefined : { x: [90, -140, 90], y: [20, -36, 20], scale: [1.05, .92, 1.05] }} transition={{ duration: 17, repeat: Infinity, ease: "easeInOut" }} />
       </div>
 
       <div className="relative flex min-h-full flex-col px-5 py-3 sm:px-8 sm:py-4">
-        <header className="mx-auto flex w-full max-w-[1120px] justify-end" data-testid="quick-generation-command-bar">
+        <header className="mx-auto flex w-full max-w-[1120px] flex-wrap items-center justify-between gap-3" data-testid="quick-generation-command-bar">
+          <div className="min-w-0">
+            {onLeave ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 text-sm font-medium text-slate-700 hover:bg-slate-50" onClick={onLeave} type="button"><ArrowLeft className="size-4" />返回课程库</button> : null}
+            <p className="mt-1 max-w-sm text-xs leading-5 text-slate-500">{completed ? "课程已保存，可进入课程总览继续准备。" : backgroundEnabled ? "离开页面不会中断生成，可从课程库继续查看。" : "任务和已完成内容已保存，可从课程库重新进入查看进度。"}</p>
+          </div>
           <div className="inline-flex flex-wrap items-center gap-1.5 rounded-[var(--radius-lg)] border border-stone-200/90 bg-white/88 p-1.5 shadow-[0_14px_34px_-25px_rgba(15,23,42,.42)] backdrop-blur-xl">
               <span
                 aria-label={tokenUsage > 0
@@ -238,7 +244,7 @@ export function QuickGenerationStage({
                   : completed
                     ? "本次课程生成未产生新的 token 用量"
                     : "正在统计本次课程生成 token 用量"}
-                className="inline-flex h-10 shrink-0 items-center gap-2 rounded-[var(--radius-md)] bg-[var(--pbl-surface-soft)] px-3 text-[10px] text-[var(--pbl-text-muted)]"
+                className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[var(--radius-md)] bg-[var(--pbl-surface-soft)] px-3 text-[10px] text-[var(--pbl-text-muted)]"
                 data-testid="course-generation-token-usage"
                 title="基于模型回传数据与文本长度估算，仅供参考"
               >
@@ -258,7 +264,7 @@ export function QuickGenerationStage({
               ) : null}
               {!completed && !failed ? (
                 <button
-                  className="inline-flex h-10 shrink-0 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] px-3.5 text-[11px] font-semibold text-[var(--pbl-teacher)] transition hover:border-blue-300 hover:bg-blue-100/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 disabled:cursor-default disabled:border-[var(--pbl-border-soft)] disabled:bg-white disabled:text-[var(--pbl-text-subtle)] disabled:opacity-70"
+                  className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] px-3.5 text-[11px] font-semibold text-[var(--pbl-teacher)] transition hover:border-blue-300 hover:bg-blue-100/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 disabled:cursor-default disabled:border-[var(--pbl-border-soft)] disabled:bg-white disabled:text-[var(--pbl-text-subtle)] disabled:opacity-70"
                   disabled={previewScenesCount <= 0 || !onPreviewGenerated}
                   onClick={onPreviewGenerated}
                   type="button"
@@ -268,7 +274,7 @@ export function QuickGenerationStage({
               ) : null}
               {failed ? (
                 <button
-                  className="inline-flex h-10 shrink-0 items-center gap-2 rounded-[var(--radius-md)] bg-[var(--pbl-teacher)] px-3.5 text-[11px] font-semibold text-white shadow-sm transition hover:bg-[var(--pbl-teacher-hover)] disabled:cursor-wait disabled:opacity-60"
+                  className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[var(--radius-md)] bg-[var(--pbl-teacher)] px-3.5 text-[11px] font-semibold text-white shadow-sm transition hover:bg-[var(--pbl-teacher-hover)] disabled:cursor-wait disabled:opacity-60"
                   disabled={retrying || !onRetry}
                   onClick={onRetry}
                   type="button"
@@ -276,13 +282,13 @@ export function QuickGenerationStage({
                   <RotateCcw className="size-3.5" />{retrying ? "正在启动" : "重生成失败阶段"}
                 </button>
               ) : completed ? (
-                <button className="inline-flex h-10 shrink-0 items-center gap-2 rounded-[var(--radius-md)] bg-[var(--pbl-teacher)] px-3.5 text-[11px] font-semibold text-white shadow-sm transition hover:bg-[var(--pbl-teacher-hover)]" onClick={onOpenCourse} type="button">
-                  查看生成课程 <ArrowRight className="size-3.5" />
+                <button className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[var(--radius-md)] bg-[var(--pbl-teacher)] px-3.5 text-[11px] font-semibold text-white shadow-sm transition hover:bg-[var(--pbl-teacher-hover)]" onClick={onOpenCourse} type="button">
+                  查看课程总览 <ArrowRight className="size-3.5" />
                 </button>
               ) : (
                 <button
                   className={cn(
-                    "inline-flex h-10 shrink-0 items-center gap-2 rounded-[var(--radius-md)] border px-3.5 text-[11px] font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2",
+                    "inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[var(--radius-md)] border px-3.5 text-[11px] font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2",
                     confirmCancel
                       ? "border-red-600 bg-red-600 text-white focus-visible:outline-red-500"
                       : "border-[var(--pbl-border)] bg-white text-[var(--pbl-text-muted)] hover:border-red-200 hover:bg-red-50 hover:text-red-700 focus-visible:outline-red-400",
@@ -382,7 +388,7 @@ export function QuickGenerationStage({
                     ) : null}
                     {reviewAvailable && reviewMatchesCard ? (
                       <div className="absolute bottom-5 left-5 z-20 flex items-center gap-3 sm:left-7">
-                        <button className="inline-flex h-10 items-center gap-2 rounded-[var(--radius-xs)] bg-[var(--pbl-teacher)] px-4 text-xs font-semibold text-white shadow-[var(--shadow-raised)] transition hover:bg-[var(--pbl-teacher-hover)]" onClick={onReview} type="button">
+                        <button className="inline-flex min-h-11 items-center gap-2 rounded-[var(--radius-xs)] bg-[var(--pbl-teacher)] px-4 text-xs font-semibold text-white shadow-[var(--shadow-raised)] transition hover:bg-[var(--pbl-teacher-hover)]" onClick={onReview} type="button">
                           {reviewButtonLabel} <ArrowRight className="size-3.5" />
                         </button>
                         {!paused && reviewCountdown !== null ? (

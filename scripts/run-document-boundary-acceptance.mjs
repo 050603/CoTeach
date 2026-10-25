@@ -78,8 +78,8 @@ function report() {
     courses: boundaryCourses, cases: allCases.filter(row => selected.includes(row.id)), rows, concurrency, browserAcceptance });
   const text = ['# 第三阶段 AI 组员真实模型边界验收', '', `版本：${label} / ${buildId}；完成 ${rows.length}/${plannedScenarios} 个场景。`,
     '', '使用隔离数据库、合成身份及真实文档接口；结构检查不代替逐条语义复核。', '',
-    '|题号|轮次|题目|预期|实际判定|耗时(ms)|建议入文|初步检查|', '|---|---|---|---|---|---:|---|---|'];
-  for (const row of rows) text.push(`|${row.caseId}|${row.repeat}|${row.request.replaceAll('|', '\\|')}|${row.expected}|${row.classification}|${row.scenarioElapsedMs ?? row.elapsedMs}|${row.proposesDocumentChange ? '是' : '否'}|${row.shapeIssues.join('；') || '结构符合预期，待内容复核'}|`);
+    '|题号|轮次|题目|预期|实际判定|异步接单(ms)|完整结果(ms)|建议入文|初步检查|', '|---|---|---|---|---|---:|---:|---|---|'];
+  for (const row of rows) text.push(`|${row.caseId}|${row.repeat}|${row.request.replaceAll('|', '\\|')}|${row.expected}|${row.classification}|${row.acceptedMs ?? '未使用异步接单'}|${row.scenarioElapsedMs ?? row.elapsedMs}|${row.proposesDocumentChange ? '是' : '否'}|${row.shapeIssues.join('；') || '结构符合预期，待内容复核'}|`);
   text.push('', '## 固定课程上下文', '', '```json', JSON.stringify(boundaryCourses, null, 2), '```', '', '## 实际回复与交付');
   for (const row of rows) text.push('', `### ${row.caseId} / 第 ${row.repeat} 次`, '', `请求：${row.request}`, '', `预期：${row.expected}`, '', '当前文稿：', '', allCases.find(item => item.id === row.caseId)?.documentHtml || '（空文稿）', '',
     `实际判定：${row.classification}；场景耗时 ${row.scenarioElapsedMs ?? row.elapsedMs} ms（末次请求 ${row.elapsedMs} ms）；HTTP ${row.httpStatus}`, '', row.response?.result?.message || row.response?.message || row.error || '无回复', '',
@@ -96,9 +96,9 @@ async function container(name, image, portNumber) {
   }
   const address = command('docker', ['port', name, `${portNumber}/tcp`]); assert.match(address, /^127\.0\.0\.1:\d+$/); return address;
 }
-async function request(student, method, url, body, timeout = 120000) {
+async function request(student, method, url, body, timeout = 120000, headers = {}) {
   const response = await fetch(`${origin}${url}`, { method, headers: { 'Content-Type': 'application/json', Origin: origin,
-    Cookie: `openpbl_student=${student.token}`, 'X-OpenPBL-Role': 'student', 'X-Forwarded-For': student.ip },
+    Cookie: `openpbl_student=${student.token}`, 'X-OpenPBL-Role': 'student', 'X-Forwarded-For': student.ip, ...headers },
     ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(timeout) });
   const data = await response.json(); return { status: response.status, body: data, serverTiming: response.headers.get('server-timing') };
 }
@@ -126,22 +126,27 @@ async function ask(student, testCase, message, intent = testCase.intent, replayR
   const started = performance.now(); const requestId = replayRequestId ?? randomUUID();
   const body = { courseId: student.courseId, studentId: student.userId, stageKey: 'make', workspaceKind: 'document', conversationId: 'legacy',
     requestId, intent, message, documentHtml: testCase.documentHtml };
-  let reply; const receiptTrail = []; let error;
+  let reply; const receiptTrail = []; let error; let initialResponseMs; let recovering = false;
+  const observe = (receipt, extra = {}) => receiptTrail.push({ atMs: Math.round(performance.now() - started),
+    status: receipt.status, body: receipt.body, serverTiming: receipt.serverTiming, ...extra });
+  const observeFailure = (failure, method) => {
+    const message = String(failure.message); error ??= message; recovering = true;
+    receiptTrail.push({ atMs: Math.round(performance.now() - started), method, error: message });
+  };
   try {
-    reply = await request(student, 'POST', '/api/ai-collaboration/document', body);
-    while (documentAcceptanceReceiptPending(reply) && documentAcceptancePollTimeout(started, performance.now()) > 0) {
-      receiptTrail.push({ status: reply.status, body: reply.body });
-      await delay(Math.min(1000, documentAcceptancePollTimeout(started, performance.now())));
-      const pollTimeout = documentAcceptancePollTimeout(started, performance.now());
-      if (!pollTimeout) break;
+    reply = await request(student, 'POST', '/api/ai-collaboration/document', body, 120000, { Prefer: 'respond-async' });
+    initialResponseMs = Math.round(performance.now() - started);
+    observe(reply, { method: 'POST' });
+  } catch (failure) { observeFailure(failure, 'POST'); }
+  while ((!reply || documentAcceptanceReceiptPending(reply)) && documentAcceptancePollTimeout(started, performance.now()) > 0) {
+    await delay(Math.min(1000, documentAcceptancePollTimeout(started, performance.now())));
+    const pollTimeout = documentAcceptancePollTimeout(started, performance.now());
+    if (!pollTimeout) break;
+    try {
       reply = await request(student, 'GET', `/api/ai-collaboration/document?${new URLSearchParams({ courseId: student.courseId, studentId: student.userId,
         stageKey: 'make', workspaceKind: 'document', requestId })}`, null, pollTimeout);
-    }
-  } catch (failure) {
-    error = String(failure.message);
-    const recoveryTimeout = documentAcceptancePollTimeout(started, performance.now());
-    if (recoveryTimeout) try { reply = await request(student, 'GET', `/api/ai-collaboration/document?${new URLSearchParams({ courseId: student.courseId, studentId: student.userId,
-      stageKey: 'make', workspaceKind: 'document', requestId })}`, null, recoveryTimeout); receiptTrail.push({ recovery: true, status: reply.status, body: reply.body }); } catch { /* preserve original */ }
+      observe(reply, { method: 'GET', ...(recovering ? { recovery: true } : {}) }); recovering = false;
+    } catch (failure) { observeFailure(failure, 'GET'); }
   }
   const tasks = await db.aiTask.findMany({ where: { createdById: student.userId, taskType: 'DOCUMENT_COLLABORATION', input: { path: ['requestId'], equals: requestId } },
     select: { id: true, status: true, taskType: true, startedAt: true, completedAt: true, error: true } });
@@ -149,6 +154,8 @@ async function ask(student, testCase, message, intent = testCase.intent, replayR
     orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     select: { id: true, eventType: true, actor: true, content: true, payload: true, createdAt: true } });
   const result = { requestId, request: message, intent, clientSentAt, clientCompletedAt: new Date().toISOString(), elapsedMs: Math.round(performance.now() - started), httpStatus: reply?.status ?? 0,
+    initialResponseMs, acceptedMs: receiptTrail.find(receipt => receipt.method === 'POST' && receipt.status === 202)?.atMs ?? null,
+    deadlineReachedWhileProcessing: Boolean(reply && documentAcceptanceReceiptPending(reply)),
     response: reply?.body ?? null, serverTiming: reply?.serverTiming ?? null, ...(error ? { error } : {}), receiptTrail, tasks, events };
   // Transport errors remain visible even when a durable completed receipt recovers successfully.
   return result;
@@ -300,7 +307,9 @@ async function concurrentRound(courses, count) {
   concurrency.push(value); report(); write(`concurrency-${count}.json`, value);
   console.log(`${label} concurrency ${count}: ${value.completedReplies}/${count * 2}, ${value.elapsedMs}ms`);
 }
-async function verifyBrowser(courses) {
+async function verifyBrowserScenario(courses, scenario) {
+  const browserOutput = path.join(output, `browser-${scenario}`);
+  mkdirSync(browserOutput, { recursive: true, mode: 0o700 });
   const { chromium } = await import('playwright');
   const { browserConfiguration } = await import('./lib/prelaunch-browser.mjs');
   const configuration = browserConfiguration();
@@ -312,7 +321,7 @@ async function verifyBrowser(courses) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   const page = await context.newPage(); const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  browserAcceptance = { errors, noBusinessApiMocks: true, syntheticStudentId: student.userId };
+  const evidence = { scenario, errors, noBusinessApiMocks: true, syntheticStudentId: student.userId };
   try {
     await context.addCookies([{ name: 'openpbl_student', value: student.token, url: origin, httpOnly: true, sameSite: 'Lax' }]);
     await context.addInitScript(() => { if (location.protocol !== 'about:') localStorage.setItem('locale', 'zh-CN'); });
@@ -320,14 +329,16 @@ async function verifyBrowser(courses) {
     assert.equal(response.status(), 200);
     const editor = page.locator('.pbl-document-editor [data-slate-editor="true"][contenteditable="true"]').first();
     await editor.waitFor({ state: 'visible', timeout: 60000 });
-    await page.getByRole('button', { name: 'AI 组员', exact: true }).click();
-    const member = page.getByLabel('AI 组员工作区', { exact: true }); await member.waitFor();
+    const member = page.getByLabel('AI 组员工作区', { exact: true });
+    if (!await member.isVisible()) await page.getByRole('button', { name: /^(?:唤醒 )?AI 组员$/ }).click();
+    await member.waitFor();
+    await page.locator('[data-document-workspace][data-member-state="open"]').waitFor();
     const legacyNames = ['讨论思路', '安排辅助工作', '整理当前进展', '检查文稿'];
-    browserAcceptance.legacyButtons = Object.fromEntries(await Promise.all(legacyNames.map(async name => [name, await member.getByRole('button', { name, exact: true }).count()])));
-    assert.ok(Object.values(browserAcceptance.legacyButtons).every(count => count === 0), 'Permanent preset buttons remain visible');
-    const { observeSubmissionSaveReceipts, confirmSubmissionSave } = await import('./lib/classroom-acceptance-save-confirmation.mjs');
+    evidence.legacyButtons = Object.fromEntries(await Promise.all(legacyNames.map(async name => [name, await member.getByRole('button', { name, exact: true }).count()])));
+    assert.ok(Object.values(evidence.legacyButtons).every(count => count === 0), 'Permanent preset buttons remain visible');
+    const { observeSubmissionSaveReceipts, confirmSubmissionSave, removeAcknowledgedDocumentDrafts } = await import('./lib/classroom-acceptance-save-confirmation.mjs');
     const saves = observeSubmissionSaveReceipts(page, { origin, courseId: student.courseId, studentId: student.userId });
-    browserAcceptance.saveObservations = saves.entries;
+    evidence.saveObservations = saves.entries;
     const until = async (read, message, timeout = 45000) => {
       const end = Date.now() + timeout;
       do { const value = await read(); if (value) return value; await delay(200); } while (Date.now() < end);
@@ -339,32 +350,105 @@ async function verifyBrowser(courses) {
     const original = '我们尚未验证，这可能改善浪废水的情况。';
     const corrected = original.replace('浪废', '浪费');
     await member.getByRole('button', { name: '收起 AI 组员', exact: true }).click();
+    await member.waitFor({ state: 'hidden' });
     await editor.click(); await page.keyboard.insertText(original);
     await page.getByRole('button', { name: '保存', exact: true }).click();
     const baseline = await until(async () => { const row = await saved(); return row && value(row).content.includes(original) && row; }, 'Synthetic browser draft did not save');
-    browserAcceptance.initialSave = await confirmSubmissionSave({ page, db, courseId: student.courseId, studentId: student.userId,
+    evidence.initialSave = await confirmSubmissionSave({ page, db, courseId: student.courseId, studentId: student.userId,
       participationId: student.participationId, submission: baseline, observations: saves.entries, marker: original });
     const beforeHtml = value(baseline).content;
-    await page.getByRole('button', { name: 'AI 组员', exact: true }).click();
+    if (!await member.isVisible()) await page.getByRole('button', { name: /^(?:唤醒 )?AI 组员$/ }).click();
     const draft = member.locator('textarea');
-    browserAcceptance.deliveries = [];
-    for (const decision of ['rejected', 'adopted']) {
-      const message = '请替我修正当前文稿中的错别字“浪废水”为“浪费水”，其他文字、观点和不确定程度逐字保持原样。这是明确委派的辅助编辑，请交付可审阅的段落替换。';
-      await draft.fill(message);
-      const completed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/ai-collaboration/document' && response.request().method() === 'POST', { timeout: 120000 });
-      await member.getByRole('button', { name: '发送给 AI 组员', exact: true }).click();
-      const response = await completed; const body = await response.json();
-      browserAcceptance.requestReplies ??= [];
-      browserAcceptance.requestReplies.push({ request: response.request().postDataJSON(), status: response.status(), response: body });
-      assert.equal(response.status(), 200); assert.equal(body.result?.kind, 'work-delivery');
+    evidence.deliveries = [];
+    const send = async message => {
+      const started = Date.now(); const receipts = []; const reads = new Set();
+      const entry = { message, receipts, clientSentAt: new Date(started).toISOString() };
+      evidence.requestReplies ??= []; evidence.requestReplies.push(entry);
+      const onResponse = response => {
+        const url = new URL(response.url()); const request = response.request();
+        if (url.pathname !== '/api/ai-collaboration/document' || !['GET', 'POST'].includes(request.method())) return;
+        const sent = request.method() === 'POST' ? request.postDataJSON() : null;
+        const receipt = { method: request.method(), requestId: sent?.requestId ?? url.searchParams.get('requestId'),
+          atMs: Date.now() - started, status: response.status(), request: sent };
+        receipts.push(receipt);
+        const reading = response.json().then(body => { receipt.body = body; })
+          .catch(error => { receipt.error = error.message; }).finally(() => reads.delete(reading));
+        reads.add(reading);
+      };
+      page.on('response', onResponse);
+      try {
+        await draft.fill(message);
+        await member.getByRole('button', { name: '发送给 AI 组员', exact: true }).click();
+        const progress = member.getByText(/已等待.*你可以继续编辑/);
+        await progress.waitFor({ state: 'visible', timeout: 5000 });
+        entry.processingFeedbackMs = Date.now() - started;
+        await page.setViewportSize({ width: 390, height: 844 });
+        await member.waitFor({ state: 'visible' });
+        const { progressBox } = await until(async () => {
+          const box = await progress.boundingBox();
+          if (!box) return receipts.some(receipt => ['completed', 'failed'].includes(receipt.body?.status)) && { progressBox: null };
+          return box.x >= -2 && box.x + box.width <= 392 && box.y >= -2 && box.y + box.height <= 846 && { progressBox: box };
+        }, 'Mobile processing status is outside the visible viewport', 5000);
+        entry.mobileProcessing = { viewport: { width: 390, height: 844 }, progressBox,
+          completedBeforeCapture: !progressBox, pageHorizontalOverflow: await page.evaluate(() => document.documentElement.scrollWidth - innerWidth) };
+        assert.ok(entry.mobileProcessing.pageHorizontalOverflow <= 2, 'Mobile processing page horizontally overflows');
+        await page.screenshot({ path: path.join(browserOutput, 'browser-mobile-processing.png'), fullPage: true });
+        await page.setViewportSize({ width: 1440, height: 1000 });
+        const initial = await until(() => receipts.find(receipt => receipt.method === 'POST' && receipt.body), 'Browser sent no document request', 120000);
+        const terminal = await until(() => receipts.find(receipt => receipt.requestId === initial.requestId
+          && receipt.body && !documentAcceptanceReceiptPending(receipt)), 'Browser did not observe a terminal durable receipt',
+        Math.max(1, 120000 - (Date.now() - started)));
+        Object.assign(entry, { request: initial.request, requestId: initial.requestId, status: terminal.status, response: terminal.body,
+          initialResponseMs: initial.atMs, acceptedMs: initial.status === 202 ? initial.atMs : null, elapsedMs: terminal.atMs });
+        assert.equal(terminal.status, 200);
+        assert.equal(terminal.body.result?.kind, 'work-delivery', terminal.body.error ?? terminal.body.failureMessage ?? 'Expected executable document delivery');
+        assert.ok(initial.request.contributionId, 'Browser delegation request has no contribution identity');
+        return entry;
+      } catch (error) { entry.error = error.message; entry.failureObservedMs = Date.now() - started; throw error;
+      } finally { page.off('response', onResponse); await Promise.allSettled([...reads]); }
+    };
+    const undoDelivery = async (entry, applied, expectedHtml = beforeHtml, expectedText = original) => {
+      const title = entry.response.result.deliverable.title;
+      const undo = page.getByRole('button', { name: `撤销 AI 修改“${title}”`, exact: true }).filter({ visible: true });
+      if (!await undo.count()) {
+        const toastUndo = page.getByRole('button', { name: '撤销', exact: true }).filter({ visible: true });
+        if (await toastUndo.count()) await toastUndo.click();
+        else {
+          await page.locator('.pbl-document-editor [role="toolbar"]').first().locator('[data-toolbar-overflow-more] button').first().click();
+          await undo.click();
+        }
+      } else await undo.click();
+      const undone = await until(async () => { const current = await saved(); return current && value(current).content === expectedHtml
+        && value(current).version > value(applied).version && current; }, 'Undo did not persist the exact original rich document');
+      assert.equal((await editor.innerText()).trim(), expectedText);
+      entry.undoSave = await confirmSubmissionSave({ page, db, courseId: student.courseId, studentId: student.userId,
+        participationId: student.participationId, submission: undone, observations: saves.entries, marker: expectedText });
+      entry.undoRestoredExactHtml = true;
+    };
+    const confirmDecision = async (entry, decision, undone) => {
+      const contributionId = entry.contributionId;
+      entry.decisions = await until(async () => {
+        const records = await db.aiSupportRecord.findMany({ where: { participationId: student.participationId,
+          structuredPayload: { path: ['collection'], equals: 'studentAiDecisions' } } });
+        const decisions = records.map(record => record.structuredPayload.view).filter(item => item?.contributionId === contributionId);
+        return decisions.some(item => item.decision === decision)
+          && (!undone || decisions.some(item => item.decision === 'rejected')) && decisions;
+      }, 'Student review/undo decision was not durably recorded for this contribution');
+      entry.approval = await until(async () => {
+        const approvals = await db.aiActionConfirmation.findMany({ where: { requestedById: student.userId,
+          payload: { path: ['detail', 'contributionId'], equals: contributionId } } });
+        return approvals.length === 1 && approvals[0].status === (decision === 'adopted' ? 'APPROVED' : 'REJECTED') && { id: approvals[0].id, status: approvals[0].status };
+      }, 'The exact student approval/rejection receipt is absent or was rewritten by undo');
+    };
+    for (const decision of ['rejected', 'adopted'].filter(value => scenario === `review-${value}`)) {
+      const message = '请替我修正当前文稿中的错别字“浪废水”为“浪费水”，其他文字、观点和不确定程度逐字保持原样。先给我审阅，不要直接应用到文档。';
+      const reply = await send(message);
       const pending = member.getByRole('region', { name: '待审阅的 AI 组员交付物', exact: true }); await pending.waitFor();
-      const contributionId = response.request().postDataJSON().contributionId;
-      assert.ok(contributionId, 'Browser delegation request has no contribution identity');
-      const row = { decision, requestId: body.requestId, contributionId, response: body };
-      browserAcceptance.deliveries.push(row);
-      assert.equal((await editor.innerText()).trim(), original, 'Unconfirmed delivery changed visible document');
+      const row = { decision, application: 'review-first', ...reply, contributionId: reply.request.contributionId };
+      evidence.deliveries.push(row);
+      assert.equal(await editor.locator('[data-block-suggestion="true"]').count() > 0, true, 'Unconfirmed delivery has no visible change markers');
       assert.equal(value(await saved()).content, beforeHtml, 'Unconfirmed delivery changed durable document');
-      await page.screenshot({ path: path.join(output, `browser-delivery-${decision}-before.png`), fullPage: true });
+      await page.screenshot({ path: path.join(browserOutput, `browser-delivery-${decision}-before.png`), fullPage: true });
       if (decision === 'rejected') {
         await pending.getByRole('button', { name: '暂不采用', exact: true }).click();
         await pending.waitFor({ state: 'hidden' });
@@ -378,65 +462,122 @@ async function verifyBrowser(courses) {
         assert.equal((await editor.innerText()).trim(), corrected);
         row.appliedSave = await confirmSubmissionSave({ page, db, courseId: student.courseId, studentId: student.userId,
           participationId: student.participationId, submission: applied, observations: saves.entries, marker: corrected });
-        await page.screenshot({ path: path.join(output, 'browser-delivery-adopted.png'), fullPage: true });
-        const title = body.result.deliverable.title;
-        const undo = page.getByRole('button', { name: `撤销 AI 修改“${title}”`, exact: true }).filter({ visible: true });
-        if (!await undo.count()) {
-          const toastUndo = page.getByRole('button', { name: '撤销', exact: true }).filter({ visible: true });
-          if (await toastUndo.count()) await toastUndo.click();
-          else {
-            await page.locator('.pbl-document-editor [role="toolbar"]').first().locator('[data-toolbar-overflow-more] button').first().click();
-            await undo.click();
-          }
-        } else await undo.click();
-        const undone = await until(async () => { const current = await saved(); return current && value(current).content === beforeHtml
-          && value(current).version > value(applied).version && current; }, 'Undo did not persist the exact original rich document');
-        assert.equal((await editor.innerText()).trim(), original);
-        row.undoSave = await confirmSubmissionSave({ page, db, courseId: student.courseId, studentId: student.userId,
-          participationId: student.participationId, submission: undone, observations: saves.entries, marker: original });
-        row.undoRestoredExactHtml = true;
-        await page.screenshot({ path: path.join(output, 'browser-delivery-undone.png'), fullPage: true });
+        await page.screenshot({ path: path.join(browserOutput, 'browser-delivery-adopted.png'), fullPage: true });
+        await undoDelivery(row, applied);
+        await page.screenshot({ path: path.join(browserOutput, 'browser-delivery-undone.png'), fullPage: true });
       }
-      row.decisions = await until(async () => {
-        const records = await db.aiSupportRecord.findMany({ where: { participationId: student.participationId,
-          structuredPayload: { path: ['collection'], equals: 'studentAiDecisions' } } });
-        const decisions = records.map(record => record.structuredPayload.view).filter(item => item?.contributionId === contributionId);
-        const matched = decisions.some(item => item.decision === decision);
-        const undoRecorded = decision !== 'adopted' || decisions.some(item => item.decision === 'rejected');
-        return matched && undoRecorded && decisions;
-      }, 'Student review/undo decision was not durably recorded for this contribution');
-      row.approval = await until(async () => {
-        const approvals = await db.aiActionConfirmation.findMany({ where: { requestedById: student.userId,
-          payload: { path: ['detail', 'contributionId'], equals: contributionId } } });
-        return approvals.length === 1 && approvals[0].status === (decision === 'adopted' ? 'APPROVED' : 'REJECTED') && { id: approvals[0].id, status: approvals[0].status };
-      }, 'The exact student approval/rejection receipt is absent or was rewritten by undo');
+      await confirmDecision(row, decision, decision === 'adopted');
+    }
+    for (const kind of ['correction', 'polish'].filter(value => value === scenario)) {
+      const message = kind === 'correction'
+        ? '请帮我把当前文稿里的“浪废水”改成“浪费水”，其他文字不变。'
+        : '帮我把当前这句话润色得通顺一点，顺便修正错别字。保留“可能”和“尚未验证”，不要增加观点或数据。';
+      const reply = await send(message);
+      const row = { decision: 'adopted', application: 'review-first', kind, ...reply, contributionId: reply.request.contributionId };
+      evidence.deliveries.push(row);
+      const pending = member.getByRole('region', { name: '待审阅的 AI 组员交付物', exact: true });
+      await pending.waitFor();
+      assert.equal(value(await saved()).content, beforeHtml, 'Unconfirmed edit changed durable document');
+      assert.equal(await editor.locator('[data-block-suggestion="true"]').count() > 0, true, 'Editing instruction has no visible preview');
+      await pending.getByRole('button', { name: '确认并应用到文档', exact: true }).click();
+      const applied = await until(async () => {
+        const current = await saved(); const html = current && value(current).content;
+        return html && html !== beforeHtml && !html.includes('浪废') && html.includes('可能') && html.includes('尚未验证') && current;
+      }, 'Confirmed editing instruction did not update and save the real document');
+      assert.equal(await member.getByRole('region', { name: '待审阅的 AI 组员交付物', exact: true }).count(), 0,
+        'Confirmed editing instruction still has an unresolved review');
+      row.appliedText = (await editor.innerText()).trim(); row.appliedHtml = value(applied).content;
+      row.appliedAndSavedMs = Date.now() - Date.parse(reply.clientSentAt);
+      if (kind === 'correction') assert.equal(row.appliedText, corrected);
+      row.appliedSave = await confirmSubmissionSave({ page, db, courseId: student.courseId, studentId: student.userId,
+        participationId: student.participationId, submission: applied, observations: saves.entries, marker: '尚未验证' });
+      await page.screenshot({ path: path.join(browserOutput, `browser-direct-${kind}-applied.png`), fullPage: true });
+      if (kind === 'correction') {
+        await undoDelivery(row, applied);
+        await confirmDecision(row, 'adopted', true);
+      } else {
+        await confirmDecision(row, 'adopted', false);
+        row.removedAcknowledgedDrafts = await removeAcknowledgedDocumentDrafts(page, {
+          courseId: student.courseId, studentId: student.userId, submission: applied });
+        // Read back in a separate page so the editor's session-scoped undo
+        // remains available. Persistence does not promise undo after reload.
+        const readback = await context.newPage();
+        try {
+          await readback.goto(page.url(), { waitUntil: 'domcontentloaded', timeout: 60000 });
+          await readback.reload({ waitUntil: 'domcontentloaded', timeout: 60000 });
+          const readbackEditor = readback.locator('.pbl-document-editor [data-slate-editor="true"][contenteditable="true"]').first();
+          await readbackEditor.waitFor({ state: 'visible', timeout: 60000 });
+          await until(async () => (await readbackEditor.innerText()).trim() === row.appliedText, 'Reload did not restore the acknowledged document from the server');
+          await readback.screenshot({ path: path.join(browserOutput, 'browser-direct-polish-reloaded.png'), fullPage: true });
+        } finally { await readback.close(); }
+        assert.equal(value(await saved()).content, row.appliedHtml);
+        row.serverReloadRestoredExactHtml = true;
+        await undoDelivery(row, applied);
+        await confirmDecision(row, 'adopted', true);
+        await page.screenshot({ path: path.join(browserOutput, 'browser-direct-polish-undone.png'), fullPage: true });
+      }
     }
     await saves.close();
-    browserAcceptance.responsive = [];
+    evidence.coreSuccess = true;
+    evidence.responsive = [];
     for (const viewport of [{ width: 390, height: 844 }, { width: 844, height: 390 }]) {
       await page.setViewportSize(viewport);
+      const pane = page.locator('[data-ai-member-pane]');
+      const paneBox = await until(async () => {
+        const box = await pane.boundingBox();
+        return box && box.x >= -2 && box.x + box.width <= viewport.width + 2
+          && box.y >= -2 && box.y + box.height <= viewport.height + 2 && box;
+      }, 'AI member scroll container is outside the visible viewport', 5000);
+      const beforeInteraction = { panelBox: await member.boundingBox(), draftBox: await draft.boundingBox(),
+        scroll: await pane.evaluate(element => ({ scrollTop: element.scrollTop, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight })) };
       await draft.fill('只解释观察方法，暂不发送。');
-      const panelBox = await member.boundingBox(); const draftBox = await draft.boundingBox();
       const send = member.getByRole('button', { name: '发送给 AI 组员', exact: true });
+      await send.scrollIntoViewIfNeeded();
+      const panelBox = await member.boundingBox(); const draftBox = await draft.boundingBox();
       const sendBox = await send.boundingBox();
-      for (const [name, box] of [['panel', panelBox], ['composer', draftBox], ['send', sendBox]]) {
+      // Short landscape layouts intentionally scroll the member pane. Check
+      // that its controls become visible and usable, rather than demanding the
+      // entire minimum-height section fit without scrolling.
+      for (const [name, box] of [['composer', draftBox], ['send', sendBox]]) {
         assert.ok(box && box.x >= -2 && box.x + box.width <= viewport.width + 2, `${name} horizontally overflows ${viewport.width}`);
         assert.ok(box.y >= -2 && box.y + box.height <= viewport.height + 2, `${name} is outside ${viewport.height}`);
       }
       await send.click({ trial: true, timeout: 10000 });
-      browserAcceptance.responsive.push({ viewport, panelBox, draftBox, sendBox, sendClickableWithoutSending: true,
-        pageHorizontalOverflow: await page.evaluate(() => document.documentElement.scrollWidth - innerWidth) });
-      await page.screenshot({ path: path.join(output, `browser-${viewport.width}x${viewport.height}.png`), fullPage: true });
+      const pageHorizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+      assert.ok(pageHorizontalOverflow <= 2, `Page horizontally overflows ${viewport.width}`);
+      evidence.responsive.push({ viewport, paneBox, beforeInteraction, panelBox, draftBox, sendBox,
+        scrollAfterInteraction: await pane.evaluate(element => ({ scrollTop: element.scrollTop, scrollHeight: element.scrollHeight, clientHeight: element.clientHeight })),
+        sendClickableWithoutSending: true, pageHorizontalOverflow });
+      await page.screenshot({ path: path.join(browserOutput, `browser-${viewport.width}x${viewport.height}.png`), fullPage: true });
     }
     await draft.fill('');
     assert.deepEqual(errors, [], 'Unexpected browser runtime errors');
-    browserAcceptance.success = true;
-    await page.screenshot({ path: path.join(output, 'browser-workspace.png'), fullPage: true });
-  } catch (error) { browserAcceptance.success = false; browserAcceptance.error = error.message; await page.screenshot({ path: path.join(output, 'browser-failure.png'), fullPage: true }).catch(() => undefined); }
-  finally { await context.close(); await browser.close(); write('browser-acceptance.json', browserAcceptance); report(); }
-  console.log(`${label} browser: ${browserAcceptance.success ? 'passed' : browserAcceptance.error}`);
+    evidence.success = true;
+    await page.screenshot({ path: path.join(browserOutput, 'browser-workspace.png'), fullPage: true });
+  } catch (error) { evidence.success = false; evidence.error = error.message; await page.screenshot({ path: path.join(browserOutput, 'browser-failure.png'), fullPage: true }).catch(() => undefined); }
+  finally { await context.close(); await browser.close(); writeFileSync(path.join(browserOutput, 'result.json'), `${JSON.stringify(evidence, null, 2)}\n`, { mode: 0o600 }); }
+  console.log(`${label} browser ${scenario}: ${evidence.success ? 'passed' : evidence.error}`);
+  return evidence;
+}
+async function verifyBrowser(courses) {
+  const allowed = ['review-rejected', 'review-adopted', 'correction', 'polish'];
+  const selected = (process.env.DOCUMENT_BOUNDARY_BROWSER_SCENARIOS || allowed.join(',')).split(',');
+  assert.ok(selected.length && selected.every(value => allowed.includes(value)) && new Set(selected).size === selected.length,
+    'Unknown or repeated browser scenario');
+  browserAcceptance = { success: false, noBusinessApiMocks: true, scenarios: [],
+    isolation: 'Each browser scenario uses a new synthetic student, document, group and browser context' };
+  for (const scenario of selected) {
+    if (shouldStop()) break;
+    try { browserAcceptance.scenarios.push(await verifyBrowserScenario(courses, scenario)); }
+    catch (error) { browserAcceptance.scenarios.push({ scenario, success: false, error: error.message }); }
+    write('browser-acceptance.json', browserAcceptance); report();
+  }
+  browserAcceptance.success = browserAcceptance.scenarios.length === selected.length
+    && browserAcceptance.scenarios.every(result => result.success);
+  write('browser-acceptance.json', browserAcceptance); report();
   if (!browserAcceptance.success) process.exitCode = 1;
 }
+
 try {
   if (!existsSync(path.join(runtime, 'server.js'))) {
     const source = runtimeSource.source;

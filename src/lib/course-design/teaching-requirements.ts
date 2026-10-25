@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import { teachingRequirementResponsibility, type CourseTeachingRequirement, type CourseTeachingRequirements } from "@/lib/session/types";
 import type { CourseResourcePackage } from "@/lib/resource-package/types";
 import { resourcePackageTeachingPoints } from "./resource-package-knowledge";
+import type { ConfirmedPreparation } from '@/lib/collaborative-preparation/types';
+import { preparationTeachingPoints } from './preparation-source';
 
 function normalized(value: string): string {
   return value.normalize("NFC").replace(/\s+/gu, "").trim().toLocaleLowerCase("zh-CN");
@@ -72,25 +74,33 @@ function relatedPointIds(text: string, resourcePackage?: CourseResourcePackage):
 
 export function buildCourseTeachingRequirements(input: {
   resourcePackage?: CourseResourcePackage;
+  confirmedPreparation?: ConfirmedPreparation;
   teacherBrief?: string;
 }): CourseTeachingRequirements {
   const draft = input.resourcePackage?.draft;
-  const aiStage = draft?.stages.find((stage) => stage.key === "ai-learning");
+  const preparation = input.confirmedPreparation?.plan;
+  const aiStage = (preparation?.stagePlan.stages ?? draft?.stages)?.find((stage) => stage.key === "ai-learning");
   const teacherBrief = input.teacherBrief?.trim() ?? "";
   const teacherDirectives = teacherBrief.split(/\r?\n/u).map((text) => text.trim()).filter(Boolean);
   const records: Array<Pick<CourseTeachingRequirement, "kind" | "source" | "text" | "sourceEvidence" | "appliesTo" | "responsibility">> = [
     ...teacherDirectives.map((text) => ({ kind: "teacher-directive" as const, source: "teacher" as const, text, appliesTo: teacherDirectiveApplicability(text), responsibility: "instruction" as const })),
+    ...(preparation ? [preparation.teachingApproach, ...preparation.teacherRequirements,
+      ...preparation.knowledgePoints.map((point) => `${point.name}：教学深度：${point.depth}；讲授方式：${point.teachingApproach}`)]
+      .filter((text) => text.trim()).map((text) => ({ kind: "teacher-directive" as const, source: "teacher" as const,
+        text, appliesTo: teacherDirectiveApplicability(text), responsibility: "instruction" as const })) : []),
     ...(draft?.teachingHighlights ?? []).map((text) => ({ kind: "highlight" as const, source: "resource-package" as const, text, appliesTo: "ai-learning" as const, responsibility: "instruction" as const, sourceEvidence: draft?.sourceEvidence?.teachingHighlights })),
     ...(draft?.teachingDifficulties ?? []).map((text) => ({ kind: "difficulty" as const, source: "resource-package" as const, text, appliesTo: "ai-learning" as const, responsibility: "instruction" as const, sourceEvidence: draft?.sourceEvidence?.teachingDifficulties })),
-    ...(aiStage?.requirements?.trim() ? [{ kind: "stage-requirement" as const, source: "resource-package" as const, text: aiStage.requirements.trim(), appliesTo: "ai-learning" as const, responsibility: "learner-activity" as const }] : []),
-    ...(aiStage?.aiActions?.trim() ? [{ kind: "stage-requirement" as const, source: "resource-package" as const, text: aiStage.aiActions.trim(), appliesTo: "ai-learning" as const, responsibility: "instruction" as const }] : []),
+    ...(aiStage?.requirements?.trim() ? [{ kind: "stage-requirement" as const, source: preparation ? "teacher" as const : "resource-package" as const, text: aiStage.requirements.trim(), appliesTo: "ai-learning" as const, responsibility: "learner-activity" as const }] : []),
+    ...(aiStage?.aiActions?.trim() ? [{ kind: "stage-requirement" as const, source: preparation ? "teacher" as const : "resource-package" as const, text: aiStage.aiActions.trim(), appliesTo: "ai-learning" as const, responsibility: "instruction" as const }] : []),
   ];
   const items = [...new Map(records.map((item) => {
     const id = stableId(item.kind, item.text);
     return [id, {
       ...item,
       id,
-      sourceKnowledgePointIds: relatedPointIds(item.text, input.resourcePackage),
+      sourceKnowledgePointIds: preparation
+        ? preparationTeachingPoints(input.confirmedPreparation).filter((point) => normalized(item.text).includes(normalized(point.name))).map((point) => point.id)
+        : relatedPointIds(item.text, input.resourcePackage),
     } satisfies CourseTeachingRequirement];
   })).values()];
   return {

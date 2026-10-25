@@ -5,7 +5,7 @@ import type { Scene } from '@openmaic/lib/types/stage';
 import type { AudioPlayer } from '@openmaic/lib/utils/audio-player';
 import { PlaybackEngine } from './engine';
 
-function createPendingNarration() {
+function createPendingNarration(scenes?: Scene[]) {
   let resolvePlayback!: (started: boolean) => void;
   let rejectPlayback!: (error: Error) => void;
   const pendingPlayback = new Promise<boolean>((resolve, reject) => {
@@ -21,8 +21,10 @@ function createPendingNarration() {
     playing = true;
     return Promise.resolve(true);
   });
+  const preloadNext = vi.fn();
   const player = {
     play,
+    preloadNext,
     onEnded: vi.fn((callback: () => void) => { onEnded = callback; }),
     pause: vi.fn(() => { playing = false; }),
     resume: vi.fn(),
@@ -48,14 +50,14 @@ function createPendingNarration() {
   const onSpeechStart = vi.fn();
   const onSpeechProgress = vi.fn();
   const onComplete = vi.fn();
-  const engine = new PlaybackEngine([scene], actionEngine, player, {
+  const engine = new PlaybackEngine(scenes ?? [scene], actionEngine, player, {
     onSpeechStart,
     onSpeechProgress,
     onComplete,
     onError: vi.fn(),
   });
   return {
-    engine, play, onSpeechStart, onSpeechProgress, onComplete,
+    engine, play, preloadNext, onSpeechStart, onSpeechProgress, onComplete,
     fail(error: Error | null) {
       active = false;
       if (error) rejectPlayback(error);
@@ -145,6 +147,30 @@ describe('PlaybackEngine audio startup', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(play).toHaveBeenLastCalledWith('', '/second.wav', 0);
     expect(onSpeechStart.mock.calls.map(([text]) => text)).toEqual(['首页第一句', '下一句']);
+    engine.stop();
+  });
+
+  it.each([
+    ['same page', [{ id: 'next', type: 'speech', text: '下一句', audioUrl: '/next.mp3' }], [], '/next.mp3'],
+    ['adjacent lecture page', [], [{ id: 'next-page', type: 'slide', actions: [{ id: 'next', type: 'speech', text: '下一页', audioUrl: '/next.mp3' }] }], '/next.mp3'],
+    ['discussion', [{ id: 'discuss', type: 'discussion' }, { id: 'next', type: 'speech', text: '下一句', audioUrl: '/next.mp3' }], [], undefined],
+    ['quiz gate', [], [{ id: 'quiz', type: 'quiz', actions: [{ id: 'next', type: 'speech', text: '测验', audioUrl: '/quiz.mp3' }] }], undefined],
+    ['unprepared narration', [{ id: 'unprepared', type: 'speech', text: '尚未生成' }, { id: 'next', type: 'speech', text: '下一句', audioUrl: '/next.mp3' }], [], undefined],
+    ['more distant page', [], [{ id: 'empty', type: 'slide', actions: [] }, { id: 'distant', type: 'slide', actions: [{ id: 'next', type: 'speech', text: '后续页', audioUrl: '/distant.mp3' }] }], undefined],
+  ])('limits speculative audio to the next contiguous lecture segment: %s', async (_label, laterActions, laterScenes, expectedUrl) => {
+    const { engine, startAudio, preloadNext } = createPendingNarration([
+      { id: 'current', type: 'slide', actions: [
+        { id: 'first', type: 'speech', text: '当前讲解', audioUrl: '/current.mp3' },
+        ...laterActions,
+      ] },
+      ...laterScenes,
+    ] as Scene[]);
+    engine.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(preloadNext).not.toHaveBeenCalled();
+    startAudio();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(preloadNext).toHaveBeenCalledExactlyOnceWith(expectedUrl);
     engine.stop();
   });
 });

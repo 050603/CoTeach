@@ -164,7 +164,7 @@ function teachingClusterWeight(
 
 export function buildNewSystemAiDurationMessages(input: NewSystemAiDurationInput) {
   const { courseMinutes: availableMinutes, minMinutes, maxMinutes, source } = knowledgeLectureBudgetBounds(input.course.hours, input.stagePlan);
-  const fixed = source === "resource-package";
+  const fixed = source !== "recommended";
   const teachingClusters = deriveKnowledgeTeachingClusters(input.knowledgePoints, input.knowledgeGraph);
   return [
     {
@@ -172,7 +172,7 @@ export function buildNewSystemAiDurationMessages(input: NewSystemAiDurationInput
       content: `你是 PBL 课程第二阶段“知识讲授”的教学时长规划专家。authoringContract 必须为 duration-v1。你为已确认知识图谱分配名义参考时长，投入依据是让当前学段学生真正理解知识并完成必要练习与低负担小节检测。名义计划用于课程安排，不是实际讲授上限；清晰完整优先，必要解释可以超出参考时间。
 
 关键规则：
-1. ${fixed ? `教师确认的资源包教案名义计划为整课 ${availableMinutes} 分钟，第二阶段知识讲授 ${minMinutes} 分钟。保持这一参考分配，不另按比例缩放；实际讲清必要内容可以超过预计时长。` : `教师填写的 ${availableMinutes} 分钟是整节 PBL 课程参考时长。第二阶段名义分配仍按整课的 20%–40%，即 ${minMinutes}–${maxMinutes} 分钟安排，保留其他阶段的计划份额；这个区间不是实际讲授的质量边界或上限。`}
+1. ${fixed ? `教师确认的教案名义计划为整课 ${availableMinutes} 分钟，第二阶段知识讲授 ${minMinutes} 分钟。保持这一参考分配，不另按比例缩放；实际讲清必要内容可以超过预计时长。` : `教师填写的 ${availableMinutes} 分钟是整节 PBL 课程参考时长。第二阶段名义分配仍按整课的 20%–40%，即 ${minMinutes}–${maxMinutes} 分钟安排，保留其他阶段的计划份额；这个区间不是实际讲授的质量边界或上限。`}
 2. 上游知识要求已通过 sourceKnowledgePointIds 映射到教材化课程节点，并已按 groupId/groupName 形成可共同讲解的 teachingClusters；原始节点名称和解释不要求逐字保留。时间分配的最小单位是知识簇，不是单个知识点。${fixed ? "名义 durationMin 已锁定，只根据各知识簇的共同解释主线、抽象度、依赖深度与学生基础分配时间。" : "在上述范围内选择名义 durationMin，不在这个阶段删除或扩张知识点。"}确定总时长后再分配知识簇预算，最后才生成课程；不按页数反推名义总量，实际理解需要更多时间时在 rationale/evidence/assumptions 中如实记录。
 3. 多个紧密相关知识点共用一次概念引入、关系图、案例和判断过程，共享讲解只计一次。不得先给每个知识点设置最低分钟数再相加，不得输出逐知识点时间表，也不得用“知识点数量 × 单点分钟数”判断容量冲突。知识簇内每个知识点仍须获得可识别的解释责任，但不各自占用互斥时间。
 4. 普通模式只安排教学必要的互动；深度交互模式需给真实操作、观察反馈与修正留出时间，但不得用“点击下一步/查看详情”一类伪互动凑时长。
@@ -256,7 +256,7 @@ export function normalizeNewSystemAiDurationRecommendation(
     || (Array.isArray(raw.teachingClusterBudgets) && raw.teachingClusterBudgets.some((budget) =>
       Object.hasOwn(asRecord(budget), "relativeWeight")));
   const { courseMinutes: availableMinutes, minMinutes, maxMinutes, source } = knowledgeLectureBudgetBounds(input.course.hours, input.stagePlan);
-  const fixed = source === "resource-package";
+  const fixed = source !== "recommended";
   const requestedDuration = singleAuthoring && fixed ? minMinutes : finitePositive(raw.durationMin);
   if (!requestedDuration) {
     throw new Error("知识讲授时长判断失败：模型未返回有效的 durationMin。");

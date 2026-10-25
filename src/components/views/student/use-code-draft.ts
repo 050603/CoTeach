@@ -191,5 +191,34 @@ export function useCodeDraft(input: {
     chain.current = resolution;
     return resolution;
   };
-  return { status, error, save, download, resolveConflict };
+  const finalize = async (commit: (snapshot: { id: string; version: number; content: string }) => Promise<{ submissionVersion: number }>): Promise<boolean> => {
+    const content = latest.current.content;
+    if (!await save(content)) return false;
+    const baseline = state.current;
+    if (baseline) baseline.pending += 1;
+    const perform = async () => {
+      if (!baseline || state.current !== baseline || !latest.current.enabled || baseline.saved !== content || baseline.uncertain) return false;
+      setStatus("saving");
+      try {
+        const result = await commit({ id: baseline.id, version: baseline.version, content });
+        if (state.current !== baseline) return false;
+        if (result.submissionVersion !== baseline.version + 1) throw new Error("提交版本未确认，请重试提交或重新加载核对。");
+        baseline.version = result.submissionVersion;
+        if (latest.current.content !== content) {
+          retain(latest.current.content, baseline);
+          setRetry(value => value + 1);
+        }
+        setStatus(latest.current.content === content ? "saved" : "unsaved");
+        setError(null);
+        return true;
+      } catch (cause) {
+        if (state.current === baseline) { setStatus("error"); setError(cause instanceof Error ? cause.message : "正式提交尚未确认，请重试。"); }
+        return false;
+      }
+    };
+    const result = chain.current.then(perform, perform).finally(() => { if (baseline) baseline.pending -= 1; });
+    chain.current = result;
+    return result;
+  };
+  return { status, error, save, download, resolveConflict, finalize };
 }

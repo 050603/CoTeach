@@ -4,12 +4,13 @@ import { NextRequest } from "next/server";
 const mocks = vi.hoisted(() => ({
   after: vi.fn(), background: vi.fn(), find: vi.fn(), repair: vi.fn(),
   runDesign: vi.fn(), requeueContent: vi.fn(), runContent: vi.fn(),
+  loadCourse: vi.fn(),
 }));
 vi.mock("next/server", async (importOriginal) => ({
   ...await importOriginal<typeof import("next/server")>(), after: mocks.after,
 }));
 vi.mock("@/lib/platform/template-access", () => ({ authorizeTemplateRequest: async () => "teacher-1" }));
-vi.mock("@/lib/platform/pbl-template-repository", () => ({ loadPblTemplateCourse: vi.fn() }));
+vi.mock("@/lib/platform/pbl-template-repository", () => ({ loadPblTemplateCourse: mocks.loadCourse }));
 vi.mock("@/lib/course-generation/job-storage", () => ({ contentGenerationJobs: { findUnique: mocks.find } }));
 vi.mock("@/lib/course-generation/capability", () => ({ isBackgroundCourseGenerationEnabled: mocks.background }));
 vi.mock("@/lib/course-design/job-runner", () => ({
@@ -68,6 +69,16 @@ describe("first-pass recovery API", () => {
     mocks.requeueContent.mockResolvedValue(null);
     const response = await resume();
     expect(response.status).toBe(404);
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
+  it('does not resume an old content task after the teacher revises the preparation target', async () => {
+    mocks.loadCourse.mockResolvedValue({ id: 'course-1', content: { preparationSource: 'collaborative-preparation' } });
+    mocks.find.mockResolvedValue({ ...failed, request: { ...failed.request, preparationIdentity: { sessionId: 'preparation-1', revision: 3, fingerprint: 'old-confirmed-target' } } });
+    const response = await resume();
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'PREPARATION_SOURCE_CHANGED' });
+    expect(mocks.requeueContent).not.toHaveBeenCalled();
     expect(mocks.after).not.toHaveBeenCalled();
   });
 

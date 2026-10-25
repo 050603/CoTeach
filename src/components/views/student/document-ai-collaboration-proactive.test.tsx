@@ -40,7 +40,7 @@ vi.mock('@/components/plate-document-editor', async () => {
       resolveCommentSelection: () => null,
       replaceRange: () => { throw new Error('Unexpected document mutation'); },
       insertAtCursor: () => { throw new Error('Unexpected document mutation'); },
-      applyDelegatedWorkPlan: () => { throw new Error('Unexpected document mutation'); },
+      previewDelegatedWorkPlan: vi.fn(), applyDelegatedWorkPlan: () => { throw new Error('Unexpected document mutation'); },
       resolveAiSuggestion: () => { throw new Error('Unexpected document mutation'); },
       focus: vi.fn(),
     }));

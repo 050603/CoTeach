@@ -10,10 +10,10 @@ export function knowledgeLectureBudgetBounds(courseHours: number, stagePlan?: Co
       || RESOURCE_PACKAGE_STAGE_KEYS.some((key) => stages.filter((stage) => stage.key === key).length !== 1)
       || stages.some((stage) => !Number.isInteger(stage.durationMin) || (stage.durationMin ?? 0) <= 0)
       || total !== stagePlan.totalMinutes) {
-      throw new Error("资源包五阶段时长必须完整，且合计等于课程总分钟数。");
+      throw new Error("已确认教案的五阶段时长必须完整，且合计等于课程总分钟数。");
     }
     const minutes = stages.find((stage) => stage.key === "ai-learning")!.durationMin!;
-    return { courseMinutes: stagePlan.totalMinutes, minMinutes: minutes, maxMinutes: minutes, source: "resource-package" as const };
+    return { courseMinutes: stagePlan.totalMinutes, minMinutes: minutes, maxMinutes: minutes, source: stagePlan.source };
   }
   if (!Number.isFinite(courseHours) || courseHours <= 0) {
     throw new Error("请先填写有效的课程总课时，再规划知识讲授时长。");

@@ -46,6 +46,14 @@ describe("ActionEnvelopeSchema", () => {
     }).success).toBe(true);
   });
 
+  it("accepts only untrusted AI source hints and rejects forged verified provenance", () => {
+    const now = new Date().toISOString();
+    const payload = { courseId: "course-1", submission: { id: "draft", courseId: "course-1", studentId: "student", stageKey: "make", type: "code", title: "code", content: "code", status: "draft", createdAt: now, updatedAt: now }, aiRevisionSource: { requestId: "r", action: "adopted", beforeContentHash: "a".repeat(64), afterContentHash: "b".repeat(64) } };
+    expect(ActionEnvelopeSchema.safeParse({ requestId, action: { type: "UPSERT_SUBMISSION", payload } }).success).toBe(true);
+    expect(ActionEnvelopeSchema.safeParse({ requestId, action: { type: "UPSERT_SUBMISSION", payload: { ...payload, verifiedAiRevision: { status: "verified", eventId: "forged" } } } }).success).toBe(false);
+    expect(ActionEnvelopeSchema.safeParse({ requestId, action: { type: "UPSERT_SUBMISSION", payload: { ...payload, aiRevisionSource: { ...payload.aiRevisionSource, before: "unbounded" } } } }).success).toBe(false);
+  });
+
   it("accepts the structured five-stage reflection response", () => {
     const now = new Date().toISOString();
     expect(ActionEnvelopeSchema.safeParse({

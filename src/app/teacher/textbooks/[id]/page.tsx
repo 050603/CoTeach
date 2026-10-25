@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
-import { useParams } from "next/navigation";
+import { useParams, useSearchParams } from "next/navigation";
 import { BookOpen, ChevronLeft, List, LoaderCircle, Network, RefreshCw } from "lucide-react";
 import { Dialog } from "radix-ui";
 import Link from "next/link";
@@ -16,6 +16,7 @@ import { useTextbookBrowseState } from "@/components/teacher/textbook-browse-sta
 import { teacherPlatformFetch } from "@/lib/platform/client";
 import type { BrowseState } from "@/lib/textbook/browse-model";
 import type { TextbookDetailPayload } from "../textbook-view-types";
+import { resolveTeacherReturnHref } from "@/lib/navigation/teacher-return";
 import styles from "@/components/teacher/textbook-reader.module.css";
 
 const TextbookGraphExplorer = dynamic(() => import("@/components/teacher/textbook-graph-explorer").then(m => m.TextbookGraphExplorer), { ssr: false, loading: () => <PlatformLoading label="正在打开知识图谱…" /> });
@@ -23,6 +24,9 @@ type ResponsePayload = TextbookDetailPayload & { data?: TextbookDetailPayload; m
 
 export default function TeacherTextbookDetailPage() {
   const { id } = useParams<{ id: string }>();
+  const searchParams = useSearchParams();
+  const returnTo = resolveTeacherReturnHref(searchParams.get("returnTo"));
+  const libraryHref = returnTo ? `/teacher/textbooks?returnTo=${encodeURIComponent(returnTo)}` : "/teacher/textbooks";
   const [payload, setPayload] = useState<TextbookDetailPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -80,11 +84,11 @@ export default function TeacherTextbookDetailPage() {
   const detail = payload && selected ? <TextbookConceptDetail payload={payload} concept={selected} navigate={go} /> : undefined;
   const nav = payload ? <TextbookKnowledgeNavigator sections={payload.sections || []} concepts={payload.concepts || []} selectedSectionId={state.sectionId} onSelectSection={sectionId => go({ sectionId, conceptId: null, blockId: null })} /> : null;
   return <TeacherPlatformPage>
-    <TeacherPlatformHeader compact active="textbooks" backHref="/teacher/textbooks" backLabel="返回教材库" />
+    <TeacherPlatformHeader compact active="textbooks" backHref={returnTo || libraryHref} backLabel={returnTo ? "返回备课" : "返回教材库"} />
     <div className={styles.page}>
       {loading ? <PlatformLoading label="正在打开教材…" /> : !payload ? <PlatformError message={error || "教材不存在"} onRetry={() => void load()} /> : <>
         <header className={styles.bookHeader}>
-          <div className={styles.bookIdentity}><Link href="/teacher/textbooks" className={styles.backLink}><ChevronLeft size={14} />教材库</Link><h1>{payload.textbook.title}</h1><p>{payload.textbook.author || payload.textbook.authors || "作者信息待补充"}<span>版本 {payload.revision?.version || payload.textbook.currentRevision?.version || 1}</span><span>{payload.concepts?.length || 0} 个知识点</span>{payload.textbook.archivedAt && <span>已归档</span>}</p></div>
+          <div className={styles.bookIdentity}><Link href={libraryHref} className={styles.backLink}><ChevronLeft size={14} />教材库</Link><h1>{payload.textbook.title}</h1><p>{payload.textbook.author || payload.textbook.authors || "作者信息待补充"}<span>版本 {payload.revision?.version || payload.textbook.currentRevision?.version || 1}</span><span>{payload.concepts?.length || 0} 个知识点</span>{payload.textbook.archivedAt && <span>已归档</span>}</p></div>
           <TextbookSearch payload={payload} onSelect={selectSearch} />
         </header>
         <div className={styles.viewBar}>

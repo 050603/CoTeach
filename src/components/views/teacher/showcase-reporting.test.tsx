@@ -6,7 +6,8 @@ import type { ShowcaseRecommendations } from "@/lib/showcase/recommendation-type
 import { getStagesForSystemMode } from "@/lib/system-mode";
 
 type MockState = { loading: boolean; error?: string; data: ShowcaseData; needsTakeover?: boolean };
-const mocks = vi.hoisted(() => ({ state: undefined as MockState | undefined, runAction: vi.fn(), updateViewState: vi.fn(), reload: vi.fn(), takeControl: vi.fn(), fetch: vi.fn() }));
+const mocks = vi.hoisted(() => ({ state: undefined as MockState | undefined, runAction: vi.fn(), updateViewState: vi.fn(), reload: vi.fn(), takeControl: vi.fn(), fetch: vi.fn(), upsertRubricScore: vi.fn() }));
+vi.mock("@/lib/session/store", () => ({ useSession: () => ({ upsertRubricScore: mocks.upsertRubricScore }) }));
 vi.mock("@/hooks/use-showcase-presentation", () => ({ useShowcasePresentation: () => ({ ...mocks.state, runAction: mocks.runAction, updateViewState: mocks.updateViewState, reload: mocks.reload, takeControl: mocks.takeControl }) }));
 vi.mock("@/components/showcase/showcase-artifact-viewer", () => ({ ShowcaseArtifactViewer: ({ artifact, displayMode, mode, presentationLayout, initialViewState, onViewStateChange }: { artifact: { versionId: string }; displayMode?: string; mode: string; presentationLayout?: boolean; initialViewState?: { page?: number }; onViewStateChange?: (patch: { page: number }) => void }) => <div data-display-mode={displayMode} data-mode={mode} data-presentation-layout={presentationLayout} data-initial-page={initialViewState?.page} data-testid="artifact-viewer" data-version-id={artifact.versionId}><button onClick={() => onViewStateChange?.({ page: 2 })} type="button">模拟翻页</button></div> }));
 vi.mock("@/components/showcase/showcase-projection-status", () => ({ ShowcaseProjectionStatus: () => <span>投屏已启动 · 作品已打开 2/2</span> }));
@@ -35,11 +36,45 @@ function recommendations(overrides: Partial<ShowcaseRecommendations> = {}): Show
 beforeEach(() => { vi.clearAllMocks(); mocks.state = baseState(); mocks.runAction.mockResolvedValue(baseState().data); mocks.fetch.mockImplementation(async (url: string) => Response.json(url.endsWith("/presentation") ? mocks.state?.data : recommendations())); vi.stubGlobal("fetch", mocks.fetch); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); document.querySelectorAll('[data-testid="showcase-footer"]').forEach((element) => element.remove()); });
 
+function openStudentRoster() {
+  if (!screen.queryByRole("dialog", { name: "选择汇报学生" })) {
+    fireEvent.click(screen.getByRole("button", { name: "选择学生" }));
+  }
+}
+
 describe("showcase teacher selection and handoff", () => {
+  it.each([false, true])("keeps export and rubric assessment reachable with immersive=%s", async (immersive) => {
+    const assessedCourse: Course = {
+      ...course,
+      content: {
+        ...course.content,
+        stagePlan: {
+          schemaVersion: 1, source: "resource-package", totalMinutes: 90, lessonCount: 2, minutesPerLesson: 45,
+          stages: [], evaluationCriteria: "", reflectionQuestions: [],
+          evaluationRubric: {
+            id: "rubric-1", version: 1,
+            dimensions: [{ id: "evidence", name: "证据质量", weight: 100, description: "结论有证据支持" }],
+            sourceWeights: { teacher: 100, ai: 0 },
+          },
+        },
+      },
+    };
+    render(<NewShowcaseTeacherView course={assessedCourse} immersive={immersive} />);
+    await screen.findByText("结论与实验数据对应清晰", { selector: "summary" });
+    fireEvent.click(screen.getByRole("button", { name: "更多" }));
+    const dialog = screen.getByRole("dialog", { name: "更多操作" });
+    expect(within(dialog).getByRole("link", { name: "下载全班成果" })).toHaveAttribute("href", "/api/courses/course-1/showcase/artifacts/export");
+    fireEvent.change(within(dialog).getByRole("combobox", { name: "选择评分学生" }), { target: { value: "s1" } });
+    expect(within(dialog).getByRole("region", { name: "课程量规评分" })).toBeTruthy();
+    expect(within(dialog).getByRole("spinbutton", { name: "证据质量教师评分" })).toBeEnabled();
+    expect(mocks.runAction).not.toHaveBeenCalled();
+    expect(mocks.upsertRubricScore).not.toHaveBeenCalled();
+  });
+
   it("does not mistake an unsaved legacy class-wide queue for a teacher-selected roster", async () => {
     mocks.state = baseState({ queueConfig: undefined, queue: [first, second] });
     render(<NewShowcaseTeacherView course={course} />);
-    await screen.findByText("AI 协作请求 18 次", { selector: "small" });
+    await screen.findByText("结论与实验数据对应清晰", { selector: "summary" });
     expect(screen.getByText("已选 0 人")).toBeTruthy();
     expect(screen.getByRole("button", { name: "请先选择汇报学生" })).toBeDisabled();
     expect(mocks.runAction).not.toHaveBeenCalled();
@@ -48,7 +83,7 @@ describe("showcase teacher selection and handoff", () => {
   });
   it("starts the selected next student in one action, independent of the locally browsed recommendation", async () => {
     render(<NewShowcaseTeacherView course={course} />);
-    await screen.findByText("AI 协作请求 18 次", { selector: "small" });
+    await screen.findByText("结论与实验数据对应清晰", { selector: "summary" });
     expect(screen.getByTestId("artifact-viewer").dataset.versionId).toBe("pdf-1");
     fireEvent.click(screen.getByRole("button", { name: "开始汇报并投屏" }));
     await waitFor(() => expect(mocks.runAction).toHaveBeenCalledExactlyOnceWith({ action: "start", studentId: "s1", artifactKind: "document", artifactVersionId: "a1", displayMode: "continuous" }));
@@ -56,9 +91,12 @@ describe("showcase teacher selection and handoff", () => {
 
   it("shows evidence and browses all students without changing the presenter", async () => {
     render(<NewShowcaseTeacherView course={course} />);
+    expect(screen.queryByRole("region", { name: "汇报学生列表" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "全部学生" })).toBeNull();
     const evidence = await screen.findByText("结论与实验数据对应清晰", { selector: "summary" });
     fireEvent.click(evidence);
     expect(screen.getByText("第 2 页：每天节水 20 升")).toBeTruthy();
+    openStudentRoster();
     fireEvent.click(screen.getByRole("tab", { name: "全部学生" }));
     fireEvent.change(screen.getByRole("searchbox", { name: "搜索学生姓名" }), { target: { value: "小林" } });
     expect(screen.queryByRole("button", { name: "浏览小周作品" })).toBeNull();
@@ -69,6 +107,7 @@ describe("showcase teacher selection and handoff", () => {
 
   it("defaults a selected PDF to slides and starts the exact selected version", async () => {
     render(<NewShowcaseTeacherView course={course} />);
+    openStudentRoster();
     fireEvent.click(screen.getByRole("tab", { name: "全部学生" }));
     fireEvent.click(screen.getByRole("button", { name: "浏览小林作品" }));
     fireEvent.click(screen.getByRole("button", { name: "选择学生汇报材料" }));
@@ -81,7 +120,7 @@ describe("showcase teacher selection and handoff", () => {
   it("adds the inspected student and preserves a failed selection for retry", async () => {
     mocks.runAction.mockRejectedValueOnce(new Error("网络中断"));
     render(<NewShowcaseTeacherView course={course} />);
-    await screen.findByText("AI 协作请求 18 次", { selector: "small" });
+    await screen.findByText("结论与实验数据对应清晰", { selector: "summary" });
     fireEvent.click(screen.getByRole("button", { name: "加入汇报名单" }));
     await screen.findByText("网络中断");
     expect(screen.getByRole("button", { name: "已加入 · 移出名单" })).toBeTruthy();
@@ -92,7 +131,7 @@ describe("showcase teacher selection and handoff", () => {
 
   it("adopts recommendations by filling the target without replacing the teacher's order", async () => {
     render(<NewShowcaseTeacherView course={course} />);
-    await screen.findByText("AI 协作请求 18 次", { selector: "small" });
+    await screen.findByText("结论与实验数据对应清晰", { selector: "summary" });
     fireEvent.click(screen.getByRole("button", { name: "补充推荐学生" }));
     await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith(expect.objectContaining({ action: "save-queue", selectedStudentIds: ["s1", "s2"], orderedStudentIds: ["s1", "s2"] })));
     expect(mocks.fetch).toHaveBeenCalledWith(expect.stringContaining("/recommendations"), expect.objectContaining({ cache: "no-store" }));
@@ -100,7 +139,7 @@ describe("showcase teacher selection and handoff", () => {
 
   it("makes a browsed student next and saves immediately", async () => {
     render(<NewShowcaseTeacherView course={course} />);
-    await screen.findByText("AI 协作请求 18 次", { selector: "small" });
+    await screen.findByText("结论与实验数据对应清晰", { selector: "summary" });
     fireEvent.click(screen.getByRole("button", { name: "设为下一位" }));
     await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith(expect.objectContaining({ selectedStudentIds: ["s2", "s1"], orderedStudentIds: ["s2", "s1"] })));
   });
@@ -118,6 +157,7 @@ describe("showcase teacher selection and handoff", () => {
     state.data.students.push({ studentId: "s3", name: "小张", groupId: "g3", isAssigned: false, artifacts: [artifact] });
     mocks.state = state;
     render(<NewShowcaseTeacherView course={course} />);
+    openStudentRoster();
     fireEvent.click(screen.getByRole("tab", { name: "全部学生" }));
     fireEvent.click(screen.getByRole("button", { name: "浏览小张作品" }));
     fireEvent.click(screen.getByRole("button", { name: "设为下一位" }));
@@ -127,7 +167,7 @@ describe("showcase teacher selection and handoff", () => {
   it("requires reviewing recommendations when the recommended version is no longer current", async () => {
     mocks.fetch.mockImplementation(async (url: string) => Response.json(url.endsWith("/presentation") ? { ...baseState().data, students: [{ studentId: "s2", name: "小周", artifacts: [{ ...pdfArtifact, versionId: "pdf-2" }] }] } : recommendations()));
     render(<NewShowcaseTeacherView course={course} />);
-    await screen.findByText("AI 协作请求 18 次", { selector: "small" });
+    await screen.findByText("结论与实验数据对应清晰", { selector: "summary" });
     fireEvent.click(screen.getByRole("button", { name: "补充推荐学生" }));
     await screen.findByText(/作品已更新，已刷新推荐，请核对后采用/);
     expect(mocks.runAction).not.toHaveBeenCalled();
@@ -154,6 +194,7 @@ describe("showcase teacher selection and handoff", () => {
   it("locks completed and active students while allowing the remaining roster to reorder", async () => {
     mocks.state = baseState({ queue: [{ ...first, status: "completed" }, second] });
     render(<NewShowcaseTeacherView course={course} />);
+    openStudentRoster();
     fireEvent.click(screen.getByRole("tab", { name: /已选名单/ }));
     expect(screen.getByRole("button", { name: "移除小林汇报名单" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "小周上移" })).toBeDisabled();
@@ -164,6 +205,7 @@ describe("showcase teacher selection and handoff", () => {
     mocks.fetch.mockResolvedValue(Response.json({ message: "分析暂不可用" }, { status: 503 }));
     render(<NewShowcaseTeacherView course={course} />);
     await screen.findByText(/分析暂不可用/);
+    openStudentRoster();
     fireEvent.click(screen.getByRole("tab", { name: "全部学生" }));
     expect(screen.getByRole("button", { name: "浏览小周作品" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "开始汇报并投屏" })).toBeEnabled();
@@ -195,6 +237,7 @@ describe("optional recommendation failures", () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(10_001); });
       vi.useRealTimers();
     } else await act(async () => {});
+    openStudentRoster();
     expect(screen.getByRole('tab', { name: '全部学生' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByRole('button', { name: '采用推荐名单' })).toBeDisabled();
     expect(screen.getByRole('button', { name: '浏览小林作品' })).toBeEnabled();
@@ -202,6 +245,7 @@ describe("optional recommendation failures", () => {
     fireEvent.click(screen.getByRole('button', { name: '加入小林汇报名单' }));
     await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'save-queue', selectedStudentIds: ['s1'] })));
     view.rerender(<NewShowcaseTeacherView course={course} onNextStage={advance} />);
+    fireEvent.click(screen.getByRole('button', { name: '关闭选择汇报学生' }));
     fireEvent.click(screen.getByRole('button', { name: '开始汇报并投屏' }));
     await waitFor(() => expect(mocks.runAction).toHaveBeenCalledWith(expect.objectContaining({ action: 'start', studentId: 's1' })));
     view.rerender(<NewShowcaseTeacherView course={course} onNextStage={advance} />);
@@ -217,7 +261,8 @@ describe("showcase fullscreen projection", () => {
   it("opens a document locally without a reporting roster and restores the reading position on exit", async () => {
     mocks.state = baseState({ queue: [], queueConfig: undefined });
     render(<NewShowcaseTeacherView course={course} />);
-    await screen.findByText("AI 协作请求 18 次", { selector: "small" });
+    await screen.findByText("结论与实验数据对应清晰", { selector: "summary" });
+    openStudentRoster();
     fireEvent.click(screen.getByRole("button", { name: "浏览小林作品" }));
     fireEvent.click(screen.getByRole("button", { name: "本机全屏展示" }));
     const fullscreen = screen.getByRole("dialog", { name: `作品全屏展示：${artifact.title}` });
@@ -242,7 +287,7 @@ describe("showcase fullscreen projection", () => {
     const publicViewer = within(projection).getByTestId("artifact-viewer");
     fireEvent.click(screen.getByRole("button", { name: "浏览学生作品" }));
     const browser = screen.getByRole("dialog", { name: "浏览学生作品" });
-    await within(browser).findByText("AI 协作请求 18 次", { selector: "small" });
+    await within(browser).findByText("结论与实验数据对应清晰", { selector: "summary" });
     fireEvent.click(within(browser).getByRole("button", { name: "本机全屏展示" }));
     const fullscreen = screen.getByRole("dialog", { name: `作品全屏展示：${pdfArtifact.title}` });
     fireEvent.click(within(fullscreen).getByRole("button", { name: "切换本机阅读方式" }));
@@ -269,7 +314,7 @@ describe("showcase fullscreen projection", () => {
     mocks.updateViewState.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "浏览学生作品" }));
     const browser = screen.getByRole("dialog", { name: "浏览学生作品" });
-    await within(browser).findByText("AI 协作请求 18 次", { selector: "small" });
+    await within(browser).findByText("结论与实验数据对应清晰", { selector: "summary" });
     fireEvent.click(within(browser).getByRole("button", { name: "模拟翻页" }));
     expect(mocks.updateViewState).not.toHaveBeenCalled();
     fireEvent.click(within(browser).getByRole("button", { name: "返回当前汇报" }));

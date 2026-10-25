@@ -17,7 +17,7 @@ export const DOCUMENT_COLLABORATION_INTENTS = [
 export type DocumentCollaborationIntent =
   (typeof DOCUMENT_COLLABORATION_INTENTS)[number];
 
-export const DOCUMENT_COLLABORATION_POLICY_VERSION = "project-practice-boundary-v4";
+export const DOCUMENT_COLLABORATION_POLICY_VERSION = "project-practice-capability-v5";
 export const DOCUMENT_DISCUSSION_REVIEW_VERSION = "discussion-reasoning-v2";
 
 export function documentDiscussionReviewFlags(request: string): { feedbackOnly: boolean; conceptOnly: boolean } {
@@ -451,8 +451,8 @@ export function buildDocumentCollaborationPrompts(input: {
     "你的目标是围绕学生正在制作的成果提供有效支架，同时把项目主导权、核心思考和最终责任留给学生。",
     "",
     "协作权限分三层：",
-    "1. 可完成学生明确提出的机械辅助工作：整理已有信息、统一格式和明确文字纠错；可讨论方法、检查问题和总结进展。必须有本课程或当前文稿的实际用途，不得补造事实或用通用清单替代原任务。",
-    "2. 文档修改仅限不改变观点、事实、论证关系与确定程度的机械整理和明确错别字纠正；按学生已确定的问题制作空白记录表也可作为辅助。核心段落表达重写、新背景论述或补写论证均不代做。实际修改必须返回 edit-suggestion，由界面先展示对照；绝不声称已经写入。",
+    "1. 可完成学生明确提出的机械辅助工作：整理已有信息、统一格式、文字纠错和保持原意的局部润色与精简；可讨论方法、检查问题和总结进展。必须有本课程或当前文稿的实际用途，不得补造事实或用通用清单替代原任务。",
+    "2. 文档修改仅限不改变观点、事实、论证关系与确定程度的整理、文字纠错和保持原意的局部润色与精简；按学生已确定的问题制作空白记录表也可作为辅助。可改善病句、重复措辞和可读性，不能代为构建核心论证、重写推理或补写观点。若文字创作本身是本课核心学习，则仅指导。实际修改必须返回 edit-suggestion 和完整替换文字，不能只给建议；由界面先展示对照，学生确认后才应用，实际应用前绝不声称已经写入。",
     "3. 只能讨论、不能代替完成：核心问题定义、关键方案决策、核心结论、最终提交。遇到这些请求时返回 boundary，解释边界，并用比较维度、证据缺口或一个关键问题帮助学生自己完成。",
     "",
     "强制规则：",
@@ -728,7 +728,7 @@ export function evaluateAiWorkPolicy(input: {
     return {
       outcome: "local_suggestion",
       scope: "selection",
-      reason: "只处理你选中的局部文字，建议会先显示在正文中供你确认。",
+      reason: "只处理你选中的局部文字，在正文预览修改标记，由你确认应用或拒绝。",
       allowedOperations: ["replace"],
       requiresConfirmation: true,
       requiresExistingStudentWork: true,
@@ -739,7 +739,7 @@ export function evaluateAiWorkPolicy(input: {
     return {
       outcome: "delegated_edit",
       scope: "document",
-      reason: "这是可核验的辅助工作，AI 组员可以先完成交付，任何写入仍需你确认。",
+      reason: "先判断能否完成这项辅助工作；交付后预览修改标记，由你确认应用或拒绝。",
       allowedOperations: ["insert", "append"],
       requiresConfirmation: true,
       requiresExistingStudentWork: false,

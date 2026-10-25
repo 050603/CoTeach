@@ -128,7 +128,7 @@ export function prefetchAdaptiveClassroom(
   if (cached) return cached;
   const request = readClassroomResource(
     `/api/openmaic/classroom?id=${encodeURIComponent(preparedClassroomId)}`,
-    { cache: 'no-store' },
+    { cache: 'no-cache' },
   )
     .then(async (response) => {
       if (!response.ok) {
@@ -189,6 +189,8 @@ interface StudentStageHostProps {
   }) => void;
   /** Reports the currently visible runtime scene, including its stable outline id. */
   onActiveSceneChange?: (scene: Scene) => void;
+  /** Teacher-only deep link; student progress and prerequisites remain authoritative. */
+  initialSceneId?: string;
   /** Plays an independently generated branch or micro lesson without course progress writes. */
   standalone?: boolean;
   /** Prepared adaptive classrooms to splice into the already-mounted player. */
@@ -352,6 +354,7 @@ export function StudentStageHost({
   className,
   onSceneComplete,
   onActiveSceneChange,
+  initialSceneId: requestedInitialSceneId,
   standalone = false,
   adaptiveInsertions = [],
   prefetchClassroomIds = [],
@@ -386,6 +389,8 @@ export function StudentStageHost({
   const previewEpochRef = useRef(0);
   const lastPreviewRefreshKeyRef = useRef(previewRefreshKey);
   const teacherPreviewCursorRef = useRef<{ courseId: string; sceneId: string } | null>(null);
+  const requestedPreviewSceneRef = useRef(requestedInitialSceneId);
+  useEffect(() => { requestedPreviewSceneRef.current = requestedInitialSceneId; }, [requestedInitialSceneId]);
 
   // 已完成的场景 ID 集合（在内存中维护，避免重复上报）
   const completedRef = useRef<Set<string>>(new Set());
@@ -564,13 +569,26 @@ export function StudentStageHost({
     setErrorMsg(undefined);
     setLoadingMessage('正在加载知识讲授课堂...');
     try {
+      // These independent reads share cancellation, but progress must still be
+      // restored before mounting the player. Handle rejection immediately so a
+      // slow classroom body cannot leave an unhandled progress failure.
+      const firstClassroomRead = readClassroomResource(
+        `/api/openmaic/classroom?id=${encodeURIComponent(classroomId)}`,
+        { cache: 'no-cache', signal: loadController.signal },
+      );
+      const progressRead = !standalone && mode === 'student' && courseId && studentId
+        ? readClassroomResource(
+          `/api/openmaic/progress?courseId=${encodeURIComponent(courseId)}&studentId=${encodeURIComponent(studentId)}`,
+          { cache: 'no-store', signal: loadController.signal, headers: { 'X-OpenPBL-Role': 'student' } },
+        ).then((response) => ({ response }), (error: unknown) => ({ error }))
+        : undefined;
       // 1. 拉取课堂
       let classroom: ClassroomPayload | undefined;
       for (let attempt = 0; attempt < (requirePreparedAudio ? 100 : 1); attempt += 1) {
-        const res = await readClassroomResource(
+        const res = await (attempt === 0 ? firstClassroomRead : readClassroomResource(
           `/api/openmaic/classroom?id=${encodeURIComponent(classroomId)}`,
-          { cache: 'no-store', signal: loadController.signal },
-        );
+          { cache: 'no-cache', signal: loadController.signal },
+        ));
         if (!res.ok) {
           throw new Error(res.status === 404 ? '知识讲授课堂不存在或已被移除' : `加载失败（HTTP ${res.status}）`);
         }
@@ -614,16 +632,16 @@ export function StudentStageHost({
       if (mode === 'teacher-preview' && courseId && previewCursor?.courseId === courseId) {
         restoredIndex = Math.max(0, studentScenes.findIndex((scene) => scene.id === previewCursor.sceneId));
       }
+      if (mode === 'teacher-preview' && requestedPreviewSceneRef.current) {
+        const requestedIndex = studentScenes.findIndex((scene) => scene.id === requestedPreviewSceneRef.current
+          || scene.outlineId === requestedPreviewSceneRef.current);
+        if (requestedIndex >= 0) restoredIndex = requestedIndex;
+      }
       if (!standalone && mode === 'student' && courseId && studentId) {
         try {
-          const progRes = await readClassroomResource(
-            `/api/openmaic/progress?courseId=${encodeURIComponent(courseId)}&studentId=${encodeURIComponent(studentId)}`,
-            {
-              cache: 'no-store',
-              signal: loadController.signal,
-              headers: { 'X-OpenPBL-Role': 'student' },
-            },
-          );
+          const result = await progressRead!;
+          if ('error' in result) throw result.error;
+          const progRes = result.response;
           if (!progRes.ok) {
             throw new Error(`学习进度恢复失败（HTTP ${progRes.status}）`);
           }
@@ -752,6 +770,7 @@ export function StudentStageHost({
       setErrorMsg(err instanceof Error ? err.message : '网络异常，请稍后重试');
       setState('error');
     } finally {
+      loadController.abort();
       if (classroomLoadControllerRef.current === loadController) {
         classroomLoadControllerRef.current = null;
       }
@@ -763,7 +782,7 @@ export function StudentStageHost({
     let request = previewRefreshRef.current;
     if (!request) {
       request = (async () => {
-        const response = await boundedFetch(`/api/openmaic/classroom?id=${encodeURIComponent(classroomId)}`, { cache: 'no-store' });
+        const response = await boundedFetch(`/api/openmaic/classroom?id=${encodeURIComponent(classroomId)}`, { cache: 'no-cache' });
         if (!response.ok) throw new Error('课堂更新暂时无法同步，请稍后重试');
         const payload = await response.json() as { success: boolean; classroom?: ClassroomPayload };
         if (!payload.success || !payload.classroom) throw new Error('课堂更新暂时无法同步，请稍后重试');
@@ -1150,6 +1169,14 @@ export function StudentStageHost({
       }
     };
   }, [classroomId, flushPageTelemetry, onActiveSceneChange, queueTelemetry, readOnly, reportProgress, settleScene, state, reviewKey, reviewScope]);
+
+  useEffect(() => {
+    if (mode !== 'teacher-preview' || state !== 'ready' || !requestedInitialSceneId) return;
+    const current = useStageStore.getState();
+    const requested = current.scenes.find((scene) => scene.id === requestedInitialSceneId
+      || scene.outlineId === requestedInitialSceneId);
+    if (requested && current.currentSceneId !== requested.id) current.setCurrentSceneId(requested.id);
+  }, [mode, requestedInitialSceneId, state]);
 
   useEffect(() => {
     if (state !== 'ready' || !trackingEnabled) return;

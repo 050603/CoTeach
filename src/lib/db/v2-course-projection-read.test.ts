@@ -11,9 +11,27 @@ vi.mock("@/lib/showcase/state", () => ({ loadShowcaseState: vi.fn(async () => ({
 vi.mock("@/lib/project-practice/versions", () => ({ listProjectDocumentVersions: vi.fn(async () => []) }));
 
 import { loadInstanceCourse } from "./v2-course-projection";
+import { createPblTemplateCourse, encodePblTemplate } from "@/lib/platform/pbl-template";
 
 describe("V2 classroom AI evidence readback", () => {
-  it("includes the practice transcript and compact/legacy outcome views in the teacher projection", async () => {
+  it.each([undefined, false, true])("reads monitoring only from the run override %s", async (monitoring) => {
+    const template = createPblTemplateCourse("template");
+    template.pblConfig!.documentPasteMonitoringEnabled = true;
+    const now = new Date("2026-09-01T01:00:00Z");
+    const instance = {
+      id: "instance", createdAt: now, updatedAt: now, status: "TEACHING",
+      runtimeConfig: monitoring === undefined ? {} : { documentPasteMonitoringEnabled: monitoring },
+      templateVersionId: "version", templateVersion: { templateId: "template", snapshot: encodePblTemplate(template) },
+      activityId: "activity", activity: { title: "Project", config: {}, chapter: { offeringId: "offering", offering: { invitations: [] } } },
+      participations: [],
+    };
+    mocks.loadAiEvents.mockResolvedValue([]);
+    const empty = { findMany: vi.fn(async () => []), count: vi.fn(async () => 0) };
+    const db = new Proxy({}, { get: (_, name) => typeof name === "symbol" || name === "then" ? undefined
+      : name === "classroomInstance" ? { findUnique: vi.fn(async () => instance) } : empty }) as Prisma.TransactionClient;
+    expect((await loadInstanceCourse("instance", db))?.pblConfig?.documentPasteMonitoringEnabled).toBe(monitoring === true);
+  });
+  it.each([undefined, 2].flatMap(contractVersion => [undefined, "student"].map(studentId => ({ contractVersion, studentId }))))("keeps the general projection scoped for $contractVersion / $studentId", async ({ contractVersion, studentId }) => {
     const event: AiInteractionEvent = {
       id: "event-1", courseId: "instance", studentId: "student", stageKey: "make",
       conversationId: "conversation", source: "sidebar", eventType: "request",
@@ -22,7 +40,7 @@ describe("V2 classroom AI evidence readback", () => {
     mocks.loadAiEvents.mockResolvedValue([event]);
     const now = new Date("2026-09-01T01:00:00Z");
     const instance = {
-      id: "instance", createdAt: now, updatedAt: now, status: "TEACHING", runtimeConfig: {},
+      id: "instance", createdAt: now, updatedAt: now, status: "TEACHING", runtimeConfig: contractVersion ? { evaluationContractVersion: contractVersion, posttestAccess: { status: "closed", version: 0 } } : {},
       templateVersionId: "version", templateVersion: { templateId: "template", snapshot: {} },
       activityId: "activity", activity: {
         title: "Project", config: {}, chapter: { offeringId: "offering", offering: { invitations: [] } },
@@ -43,20 +61,26 @@ describe("V2 classroom AI evidence readback", () => {
       evaluation: { findMany: vi.fn(async () => [
         { metadata: { schemaVersion: 2, collection: "feedback" }, result: newFeedback },
         { metadata: { collection: "feedback", view: oldFeedback }, result: null },
+        { metadata: { contractVersion: 2 }, result: { id: "unpublished", source: "teacher", privateContent: "unpublished PBL grade" } },
       ]) },
     };
+    const supports = { findMany: vi.fn(async () => [{ type: "PBL_PROCESS_REPORT", structuredPayload: { summary: "unpublished PBL report", evidence: [{ content: "private report evidence" }] } }]) };
     const db = new Proxy({}, {
       get: (_, name) => typeof name === "symbol" || name === "then"
         ? undefined
         : name === "classroomInstance" ? { findUnique: vi.fn(async () => instance) }
-          : name === "reflection" || name === "evaluation" ? outcomes[name] : empty,
+          : name === "aiSupportRecord" ? supports : name === "reflection" || name === "evaluation" ? outcomes[name] : empty,
     }) as Prisma.TransactionClient;
 
-    const course = await loadInstanceCourse("instance", db);
+    const course = await loadInstanceCourse("instance", db, studentId ? { studentId } : undefined);
 
-    expect(mocks.loadAiEvents).toHaveBeenCalledWith("instance", db, undefined);
+    expect(mocks.loadAiEvents).toHaveBeenCalledWith("instance", db, studentId);
     expect(course?.aiInteractionEvents).toEqual([event]);
     expect(course?.reflections).toEqual([{ ...reflectionView, content: "新反思正文" }, oldReflection]);
     expect(course?.feedback).toEqual([newFeedback, oldFeedback]);
+    expect(JSON.stringify(course)).not.toContain("unpublished PBL");
+    expect(JSON.stringify(course)).not.toContain("private report evidence");
+    expect(course?.evaluationContractVersion).toBe(contractVersion);
+    expect(course?.stages[4].view).toBe(contractVersion === 2 ? "pbl-evaluation" : "experiment-posttest");
   });
 });

@@ -6,7 +6,7 @@ import { CourseStageRequirements } from "@/components/classroom/course-stage-req
 import { TeacherPresentationActions } from "@/components/classroom/teacher-presentation-actions";
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, ArrowUpDown, Bot, ChevronDown, Clock3, Download, FileCode2, FileText, FolderDown, MessageSquareText, Search, ShieldAlert, UserRound } from "lucide-react";
-import { Card, Pill } from "@/components/ui";
+import { Pill } from "@/components/ui";
 import { RichDocumentPreview } from "@/components/teacher/rich-document-preview";
 import { AiMemberMarkdown } from "@/components/views/student/ai-member-markdown";
 import { parseCodeArtifact } from "@/lib/ai-collaboration/code-artifact";
@@ -19,6 +19,9 @@ import { normalizePblCourseConfig } from "@/lib/pbl-course-config";
 import { inferStageCollectionMode } from "@/lib/system-mode";
 import type { TeacherStageFocus } from "@/lib/classroom/teacher-dashboard-metrics";
 import { StudentWorkPresentation } from "./student-work-presentation";
+import { TeacherOperationDrawer, teacherOperationStyles as operationStyles } from "@/components/classroom/teacher-operation-details";
+import { ProcessEvaluationEntry } from "@/components/evaluation/process-evaluation-panel";
+import { TeacherContentMonitor } from "./teacher-content-monitor";
 
 function payloadRecord(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -151,6 +154,7 @@ export function AiCollaborationTeacherMonitor({ course, focus, presentation = "w
     setSelectedStudentId(undefined);
   }
   const [query, setQuery] = useState("");
+  const [studentsOpen, setStudentsOpen] = useState(false);
   const [filter, setFilter] = useState<"all" | "unsubmitted" | "attention">("all");
   const [sort, setSort] = useState<"updated" | "completion">("updated");
   const [focusTarget, setFocusTarget] = useState<"artifact" | "conversation" | "signal" | null>(null);
@@ -192,13 +196,16 @@ export function AiCollaborationTeacherMonitor({ course, focus, presentation = "w
   }
 
   return (
-    <div className="classroom-stage space-y-4">
+    <div className={cn("classroom-stage space-y-4", operationStyles.root)}>
       <TeacherPresentationActions>
-        <button aria-pressed={filter === "unsubmitted"} data-tone="primary" onClick={() => setFilter((value) => value === "unsubmitted" ? "all" : "unsubmitted")} type="button"><FileText size={20} />{filter === "unsubmitted" ? "查看全部成果" : "查看未提交学生"}</button>
+        <button aria-pressed={filter === "unsubmitted"} data-tone="primary" onClick={() => { setFilter((value) => value === "unsubmitted" ? "all" : "unsubmitted"); setStudentsOpen(true); }} type="button"><FileText size={20} />{filter === "unsubmitted" ? "查看全部成果" : "查看未提交学生"}</button>
       </TeacherPresentationActions>
       <StagePageHeader
         action={(
           <div className="flex flex-wrap items-center justify-end gap-2">
+            <ProcessEvaluationEntry course={course} studentId={selected?.student.id} />
+            {artifactMode === "document" ? <TeacherContentMonitor key={course.id} course={course} /> : null}
+            <button className={operationStyles.button} onClick={() => setStudentsOpen(true)} type="button"><UserRound size={18} />选择学生</button>
             <MakeArtifactModeSetting course={course} />
             <a
               className="inline-flex h-9 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-white px-3 text-xs font-semibold text-[var(--pbl-text-muted)] transition hover:border-[var(--pbl-teacher-border)] hover:text-[var(--pbl-teacher)]"
@@ -212,13 +219,10 @@ export function AiCollaborationTeacherMonitor({ course, focus, presentation = "w
         description="查看学生成果与 AI 协作进度，优先处理尚未形成成果的学生。"
         title="项目实践进度"
       />
-      <CourseStageRequirements course={course} stageKey="make" teacher />
+      <details className={operationStyles.requirements}><summary>本阶段教学要求</summary><CourseStageRequirements course={course} stageKey="make" teacher /></details>
 
-      <Card className="classroom-panel p-0">
-        <div className="grid min-h-[34rem] lg:grid-cols-[19rem_minmax(0,1fr)]">
-          <aside className="min-w-0 rounded-t-[var(--radius-md)] border-b border-[var(--pbl-border)] bg-stone-50/95 lg:rounded-l-[var(--radius-md)] lg:rounded-tr-none lg:border-b-0 lg:border-r">
-            <div className="p-4 lg:sticky lg:top-20 lg:max-h-[calc(100dvh-6rem)]">
-            <div className="flex items-center justify-between gap-3"><h2 className="font-bold text-[var(--pbl-text-strong)]">学生列表</h2><Pill tone="gray">{rows.length} 人</Pill></div>
+      <TeacherOperationDrawer open={studentsOpen} onOpenChange={setStudentsOpen} title="学生列表" description="选择学生查看作品、提交记录与 AI 协作过程。">
+            <p className="text-sm text-[var(--pbl-text-muted)]">共 {rows.length} 人</p>
             <div className="mt-3 grid gap-2">
               <label className="relative block">
                 <Search className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-stone-400" size={14} />
@@ -229,12 +233,13 @@ export function AiCollaborationTeacherMonitor({ course, focus, presentation = "w
                 <label className="relative"><span className="sr-only">学生排序</span><ArrowUpDown className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 text-stone-400" size={12} /><select aria-label="学生排序" className="h-9 w-full appearance-none rounded-lg border border-stone-200 bg-white pl-7 pr-6 text-xs font-semibold text-stone-700" onChange={(event) => setSort(event.target.value as typeof sort)} value={sort}><option value="updated">最近更新</option><option value="completion">完成度</option></select><ChevronDown className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-stone-400" size={13} /></label>
               </div>
             </div>
-            <div className="mt-3 max-h-[calc(100dvh-15rem)] min-h-72 space-y-1.5 overflow-y-auto overscroll-contain pr-1">
+            <div className={cn("mt-3", operationStyles.studentList)}>
               {visibleRows.map((row) => (
                 <button
                   className={cn("w-full rounded-[var(--radius-sm)] border px-3 py-2.5 text-left transition", selected?.student.id === row.student.id ? "border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)]/70" : "border-[var(--pbl-border)] bg-white hover:border-[var(--pbl-teacher-border)]")}
                   key={row.student.id}
-                  onClick={() => setSelectedStudentId(row.student.id)}
+                  aria-pressed={selected?.student.id === row.student.id}
+                  onClick={() => { setSelectedStudentId(row.student.id); setStudentsOpen(false); }}
                   type="button"
                 >
                   <div className="flex items-center justify-between gap-2"><span className="truncate font-semibold text-stone-900">{row.student.name}</span><span className="text-[11px] font-black tabular-nums text-stone-500">{row.completion}%</span></div>
@@ -246,9 +251,8 @@ export function AiCollaborationTeacherMonitor({ course, focus, presentation = "w
               {!rows.length ? <StageEmptyState description="学生加入课堂后，成果会显示在这里。" title="暂无学生进入课堂" /> : null}
               {rows.length && !visibleRows.length ? <StageEmptyState description="可清除搜索词或切换筛选条件。" title="没有匹配的学生" /> : null}
             </div>
-            </div>
-          </aside>
-          <section className="min-w-0 p-4 md:p-5">
+      </TeacherOperationDrawer>
+          <section className="min-w-0">
             {selected ? (
               <ArtifactPreview
                 aiEvents={selected.aiEvents}
@@ -261,10 +265,8 @@ export function AiCollaborationTeacherMonitor({ course, focus, presentation = "w
                 studentName={selected.student.name}
                 signals={selected.signals}
               />
-            ) : <StageEmptyState description="从左侧学生列表选择一名学生查看成果。" title="暂无可查看的学习成果" />}
+            ) : <StageEmptyState description="通过“选择学生”查看已保存的学习成果。" title="暂无可查看的学习成果" />}
           </section>
-        </div>
-      </Card>
     </div>
   );
 }

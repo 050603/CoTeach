@@ -31,10 +31,11 @@ import { cn } from "@/lib/utils";
 import { deriveClassroomTimingSnapshot } from "@/lib/classroom/timing";
 import { isOpaqueInternalId, userFacingName } from "@/lib/user-facing-labels";
 import { ClassInterventionPanel } from "./class-intervention-panel";
-import { KnowledgeLectureAnalytics } from "./knowledge-lecture-analytics";
+import { teacherOperationStyles as operationStyles } from "@/components/classroom/teacher-operation-details";
 import { firstKnowledgeLectureAttempts, isCurrentAiLearningEntry } from "@/lib/knowledge-lecture";
 import { knowledgeReviewCommonIssues } from "@/lib/classroom/knowledge-review";
 import { StagePageHeader } from "@/components/classroom/classroom-ui";
+import { ProcessEvaluationEntry } from "@/components/evaluation/process-evaluation-panel";
 import type { TeacherStageFocus } from "@/lib/classroom/teacher-dashboard-metrics";
 
 export function computeAiLearningProgress(entry?: StudentAiProgress): number {
@@ -252,9 +253,10 @@ export function AiLearningTeacherView({
   }, [focusedStudentId, focusedTab, onSelectStudent, presentation]);
 
   return (
-    <div className="classroom-stage teacher-presentation-content space-y-5" hidden={presentation === "analytics"}>
+    <div className={cn("classroom-stage teacher-presentation-content space-y-5", presentation === "workspace" && operationStyles.root)} hidden={presentation === "analytics"}>
       {presentation === "workspace" ? <>
       <StagePageHeader
+        action={<ProcessEvaluationEntry course={course} />}
         description="查看全班进度、小测结果与需要介入的知识点。"
         status={<Pill tone={hasClassroom ? "green" : "amber"}>{hasClassroom ? "课堂运行中" : "待生成课堂"}</Pill>}
         title="知识讲授学情"
@@ -269,9 +271,8 @@ export function AiLearningTeacherView({
       {hasClassroom ? <AiLearningTeacherPreview active={active} course={course} presentation={presentation} workspacePreviewEnabled={!immersive} /> : presentation === "teaching" ? <StageTaskPresentation course={course} /> : null}
       {presentation === "workspace" ? <>
 
-      <KnowledgeLectureAnalytics course={course} showSectionSummaryChart={!immersive} title="全班知识讲授学情" />
 
-      <ClassInterventionPanel key={`${course.id}:${course.aiLearningClassroomId}`} commonIssues={commonIssues} course={course} />
+      <details className="border-b border-[var(--pbl-border)] pb-4"><summary className="flex min-h-11 cursor-pointer items-center text-base font-semibold text-[var(--pbl-teacher)]">补讲与课堂干预</summary><ClassInterventionPanel key={`${course.id}:${course.aiLearningClassroomId}`} commonIssues={commonIssues} course={course} /></details>
 
       <Card className="overflow-hidden p-0">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 px-4 py-3">
@@ -281,11 +282,11 @@ export function AiLearningTeacherView({
           </div>
           <div className="flex items-center gap-2">
             <label className="sr-only" htmlFor={`student-sort-${course.id}`}>学生排序指标</label>
-            <select className="h-9 rounded-[8px] border border-stone-200 bg-white px-2.5 text-xs font-bold text-stone-700 outline-none focus:border-[var(--pbl-teacher)]" id={`student-sort-${course.id}`} onChange={(event) => setSortMetric(event.target.value as "progress" | "accuracy")} value={sortMetric}>
+            <select className="min-h-11 rounded-[8px] border border-stone-200 bg-white px-2.5 text-xs font-bold text-stone-700 outline-none focus:border-[var(--pbl-teacher)]" id={`student-sort-${course.id}`} onChange={(event) => setSortMetric(event.target.value as "progress" | "accuracy")} value={sortMetric}>
               <option value="progress">按学习进度</option>
               <option value="accuracy">按答题准确率</option>
             </select>
-            <button aria-label={sortDirection === "asc" ? "当前正序，点击改为倒序" : "当前倒序，点击改为正序"} className="inline-flex h-9 items-center gap-1 rounded-[8px] border border-stone-200 bg-white px-2.5 text-xs font-bold text-stone-700 hover:border-[var(--pbl-teacher-border)]" onClick={() => setSortDirection((value) => value === "asc" ? "desc" : "asc")} type="button">
+            <button aria-label={sortDirection === "asc" ? "当前正序，点击改为倒序" : "当前倒序，点击改为正序"} className="inline-flex min-h-11 items-center gap-1 rounded-[8px] border border-stone-200 bg-white px-2.5 text-xs font-bold text-stone-700 hover:border-[var(--pbl-teacher-border)]" onClick={() => setSortDirection((value) => value === "asc" ? "desc" : "asc")} type="button">
               {sortDirection === "asc" ? <ArrowUp size={14} /> : <ArrowDown size={14} />}{sortDirection === "asc" ? "正序" : "倒序"}
             </button>
           </div>
@@ -297,18 +298,18 @@ export function AiLearningTeacherView({
                   <div className="flex items-center justify-between gap-2">
                     <button aria-label={`查看${summary.student.name}的学习轨迹`} className="flex min-w-0 items-center gap-2 rounded-[7px] text-left focus:outline-none focus:ring-2 focus:ring-[var(--pbl-teacher)]" onClick={() => openStudent(summary.student.id, "trajectory")} type="button">
                       <Avatar name={summary.student.name} size={32} />
-                      <span className="min-w-0"><span className="block truncate text-sm font-bold text-stone-900">{summary.student.name}</span><span className="block truncate text-[10px] text-stone-400">{currentScene(summary.events)}</span></span>
+                      <span className="min-w-0"><span className="block truncate text-sm font-bold text-stone-900">{summary.student.name}</span><span className="block truncate text-sm text-stone-400">{currentScene(summary.events)}</span></span>
                     </button>
                     <button aria-label={`查看${summary.student.name}的学习轨迹，当前进度${summary.progress}%`} className="shrink-0 rounded-md px-1.5 py-1 text-sm font-bold tabular-nums text-[var(--pbl-teacher)] hover:bg-[var(--pbl-teacher-soft)]" onClick={() => openStudent(summary.student.id, "trajectory")} type="button">{summary.progress}%</button>
                   </div>
 
                   <button aria-label={`查看${summary.student.name}的学习轨迹与进度`} className="mt-3 block w-full rounded-[8px] p-2 text-left transition hover:bg-[var(--pbl-teacher-soft)] focus:outline-none focus:ring-2 focus:ring-[var(--pbl-teacher)]" onClick={() => openStudent(summary.student.id, "trajectory")} type="button">
                     <ProgressBar className="h-1.5" tone={summary.progress >= 90 ? "green" : "teal"} value={summary.progress} />
-                    <span className="mt-2 flex items-center justify-between text-[10px]"><span className="text-stone-400">学习进度 <strong className="ml-1 text-xs text-stone-800">{summary.progress}%</strong></span><span className="text-stone-400">学习时长 <strong className="ml-1 text-xs text-stone-800">{summary.hasEvidence ? minutes(summary.effectiveDurationMs) : "—"}</strong></span></span>
+                    <span className="mt-2 flex items-center justify-between text-sm"><span className="text-stone-400">学习进度 <strong className="ml-1 text-xs text-stone-800">{summary.progress}%</strong></span><span className="text-stone-400">学习时长 <strong className="ml-1 text-xs text-stone-800">{summary.hasEvidence ? minutes(summary.effectiveDurationMs) : "—"}</strong></span></span>
                   </button>
                   <button aria-label={`查看${summary.student.name}的答题详情`} className="mt-2 flex w-full items-center justify-between rounded-[8px] bg-stone-50 px-3 py-2 text-left transition hover:bg-[var(--pbl-surface-soft)] focus:outline-none focus:ring-2 focus:ring-[var(--pbl-teacher)]" onClick={() => openStudent(summary.student.id, "answers")} type="button">
-                    <span><span className="block text-[9px] text-stone-400">答题准确率</span><strong className={cn("mt-0.5 block text-xs", summary.accuracy === undefined ? "text-stone-400" : summary.accuracy >= 80 ? "text-emerald-700" : summary.accuracy >= 60 ? "text-amber-700" : "text-rose-700")}>{summary.accuracy === undefined ? "—" : `${summary.accuracy}%`}</strong></span>
-                    <span className="text-right"><span className="block text-[9px] text-stone-400">答题数量</span><strong className="mt-0.5 block text-xs text-stone-700">{summary.answeredQuestions} 道</strong></span>
+                    <span><span className="block text-xs text-stone-400">答题准确率</span><strong className={cn("mt-0.5 block text-xs", summary.accuracy === undefined ? "text-stone-400" : summary.accuracy >= 80 ? "text-emerald-700" : summary.accuracy >= 60 ? "text-amber-700" : "text-rose-700")}>{summary.accuracy === undefined ? "—" : `${summary.accuracy}%`}</strong></span>
+                    <span className="text-right"><span className="block text-xs text-stone-400">答题数量</span><strong className="mt-0.5 block text-xs text-stone-700">{summary.answeredQuestions} 道</strong></span>
                   </button>
                 </li>
               ))}
@@ -465,7 +466,7 @@ function AdaptiveTriggerAuditDialog({
             </div>
             <p className="mt-1 text-sm text-stone-500">查看该生是否触发额外资源，以及触发或未触发的直接原因。</p>
           </div>
-          <button aria-label="关闭额外资源学习详情" className="grid h-9 w-9 shrink-0 place-items-center rounded-full text-stone-500 hover:bg-stone-100" onClick={onClose} type="button"><X size={18} /></button>
+          <button aria-label="关闭额外资源学习详情" className="grid min-h-11 w-9 shrink-0 place-items-center rounded-full text-stone-500 hover:bg-stone-100" onClick={onClose} type="button"><X size={18} /></button>
         </header>
 
         <div className="overflow-y-auto p-5">

@@ -1,3 +1,4 @@
+import { activeCourseResourcePackage, assertCurrentPreparationSource, hasCurrentPreparationSource, type PreparationIdentity } from "@/lib/course-design/preparation-source";
 import path from "node:path";
 import { bindTeachingManuscript, teachingManuscripts, type TeachingManuscript } from '@/lib/course-design/teaching-manuscript';
 import { randomUUID } from "node:crypto";
@@ -1084,6 +1085,7 @@ export type PersistedCourseGenerationRequest = GenerateClassroomInput & {
   courseTitle?: string;
   moduleTimingPlan?: unknown;
   resourcePackageIdentity?: { id: string; revision: number };
+  preparationIdentity?: PreparationIdentity;
   adaptiveBranchCount?: number;
   /** Internal checkpoint-recovery state; never supplied by the teacher UI. */
   managedRecoveryCount?: number;
@@ -1727,6 +1729,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).assessmentMode;
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).moduleTimingPlan;
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).resourcePackageIdentity;
+  delete (generationInput as Partial<PersistedCourseGenerationRequest>).preparationIdentity;
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).adaptiveBranchCount;
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).managedRecoveryCount;
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).updateTarget;
@@ -1802,7 +1805,9 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     const effectiveRequest = { ...request,
       sceneOutlines: generationInput.sceneOutlines,
       textbookImages: availableImages };
-    const currentPackage = course?.content.resourcePackage;
+    const currentPackage = course ? activeCourseResourcePackage(course) : undefined;
+    if (!course) throw new Error("课程不存在");
+    assertCurrentPreparationSource(course, request.preparationIdentity);
     if (request.resourcePackageIdentity
       ? !currentPackage?.confirmedAt || currentPackage.id !== request.resourcePackageIdentity.id || currentPackage.revision !== request.resourcePackageIdentity.revision
       : Boolean(currentPackage)) {
@@ -1894,8 +1899,8 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       preparedOutlines: checkpointState.preparedOutlines,
       validateReplannedOutlines: async (candidate) => {
         const latestCourse = await getCourse(courseId);
-        const latestPackage = latestCourse?.content.resourcePackage;
-        if (!latestCourse || (request.resourcePackageIdentity
+        const latestPackage = latestCourse ? activeCourseResourcePackage(latestCourse) : undefined;
+        if (!latestCourse || !hasCurrentPreparationSource(latestCourse, request.preparationIdentity) || (request.resourcePackageIdentity
           ? !latestPackage?.confirmedAt || latestPackage.id !== request.resourcePackageIdentity.id
             || latestPackage.revision !== request.resourcePackageIdentity.revision
           : Boolean(latestPackage))
@@ -2215,6 +2220,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       }, { executionId });
       const candidateId = `candidate-${job.id}-${Date.now()}`;
       await updateCourse(courseId, (current) => {
+      assertCurrentPreparationSource(current, request.preparationIdentity);
         const revision = current.content.designWorkspaceRevision;
         const currentClassroomId = current.aiLearningClassroomId || current.content._openmaicClassroomId;
         if ((revision?.revision ?? 0) !== request.updateTarget!.baseDesignRevision
@@ -2308,10 +2314,11 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       // the linker must not replace unrelated teacher-confirmed sections.
       sceneOutlines: versionedOutlines ? undefined : generated.assetContext.outlines,
       systemMode: "new",
-    }, { signal: controller.signal });
+    }, { signal: controller.signal, validateCourse: (current) => assertCurrentPreparationSource(current, request.preparationIdentity) });
     const generatedOutlineIds = generated.assetContext.outlines.map((outline) => outline.id);
     const generatedOutlineIdSet = new Set(generatedOutlineIds);
     await updateCourse(courseId, (current) => {
+      assertCurrentPreparationSource(current, request.preparationIdentity);
       const alreadyApplied = (current.aiLearningClassroomId || current.content._openmaicClassroomId)
         === split.studentClassroomId
         && current.content.classroomGenerationRun?.status === "completed"
@@ -2422,10 +2429,10 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     const [, teachingTimingAudit] = await Promise.all([adaptivePromise, assetPromise]);
     if (teachingTimingAudit) {
       await assertCourseGenerationExecution(job);
-      await updateCourse(courseId, (current) => ({
-        ...current,
-        content: { ...current.content, teachingTimingAudit },
-      }));
+      await updateCourse(courseId, (current) => {
+      assertCurrentPreparationSource(current, request.preparationIdentity);
+        return { ...current, content: { ...current.content, teachingTimingAudit } };
+      });
     }
     await saveGenerationCheckpoint(job.id, COURSE_FINALIZATION_STEP, {
       schemaVersion: 1,

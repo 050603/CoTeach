@@ -159,7 +159,7 @@ export function buildAuthoritativeCourseBasisPrompt(input: GenerateInput, option
     durationRangeMin: number;
     durationRangeMax: number;
     planningDurationMin: number;
-    durationSource: "resource-package" | "course-range";
+    durationSource: "resource-package" | "collaborative-preparation" | "course-range";
     assessmentReserveMin: number;
     explanationAndActivityMin: number;
   };
@@ -187,7 +187,7 @@ export function buildAuthoritativeCourseBasisPrompt(input: GenerateInput, option
       ? `知识讲授容量：规划按 ${capacity.planningDurationMin} 分钟执行，可用范围 ${capacity.durationRangeMin}-${capacity.durationRangeMax} 分钟；其中约 ${capacity.assessmentReserveMin} 分钟留给必要检测与反馈，约 ${capacity.explanationAndActivityMin} 分钟用于解释和必要活动。`
       : `${timeIsReference ? '课程参考时长' : '课程容量'}：${constraints.courseHours} 课时，共 ${constraints.totalMinutes} 分钟`,
     capacity
-      ? "知识目标数量：不预设固定个数。资源包明确列出的知识点构成本课必须覆盖的下限，全部保留为可追踪的本课知识节点；时间规划决定相关节点怎样组合讲授、解释深度和可选拓展，不得通过删除或延后资源包知识点来满足时长。"
+      ? "知识目标数量：不预设固定个数。教师确认方案明确列出的知识点构成本课必须覆盖的下限，全部保留为可追踪的本课知识节点；时间规划决定相关节点怎样组合讲授、解释深度和可选拓展，不得通过删除或延后已确认知识点来满足时长。"
       : `知识点数量范围：${constraints.recommendedKnowledgePointRange.min}-${constraints.recommendedKnowledgePointRange.max}`,
     `课程目标：${constraints.learningObjectives.length ? constraints.learningObjectives.join("；") : "未单独填写，需保守限定在课程名称与说明范围内"}`,
     `课程说明：${input.summary || "未填写"}`,
@@ -356,7 +356,7 @@ export function buildKnowledgeGraphPrompt(input: GenerateInput, context?: {
     durationRangeMin: number;
     durationRangeMax: number;
     planningDurationMin: number;
-    durationSource: "resource-package" | "course-range";
+    durationSource: "resource-package" | "collaborative-preparation" | "course-range";
     assessmentReserveMin: number;
     explanationAndActivityMin: number;
   };
@@ -412,11 +412,11 @@ export function buildKnowledgeGraphPrompt(input: GenerateInput, context?: {
     : "";
   const knowledgePlanningRule = "本次只规划教师将确认的知识范围、目标、顺序、课前先备和原文位置，不生成教学正文。description 说明本课讲什么及其范围，masteryBoundary 说明学生课后应能完成的可观察表现；二者是可编辑的教学要求，不是教材定义、事实结论或题目答案。不要返回本课 keyInfo、authoring、claims、derived、examples、sourceReadings、完整讲解、自编故事或参考答案。已有教材案例与应用保留在实际采用的 evidenceItemIds 原文中，不在此阶段重写或另建候选故事；后续正文创作直接阅读这些原文。课前先备节点仍保留准确的 description/keyInfo、priorKnowledgeEvidence 和 diagnosticBoundary，用于诊断规划，不能用本课目标代替课前能力。";
   const sourceScopeRule = textbookDriven
-    ? "资源包来源目录是教师确认的上游教学要求与组织指导。以教材概念体系重新形成本课 knowledgePoints，允许重命名，允许拆分、合并和多对多映射；每项上游要求必须且仅通过 knowledgePoints 的 sourceKnowledgePointIds 显式映射到一个或多个真实课程节点；系统据此派生反向 knowledgeScopePlan.decisions，不重复生成第二套映射，但不要求原始名称、说明或节点边界原样进入课程。不得因课时紧张静默丢失其教学责任；若教材证据与要求确实冲突，应明确报告。"
-    : "资源包来源目录是教师确认的本课必授范围，其每个条目都必须保留为一个可追踪的 lesson knowledgePoint，不能因课时紧张而删除、合并成不可见的少数目标或留给后续阶段。";
+    ? "教学职责目录是教师确认的上游教学要求与组织指导。以教材概念体系重新形成本课 knowledgePoints，允许重命名，允许拆分、合并和多对多映射；每项上游要求必须且仅通过 knowledgePoints 的 sourceKnowledgePointIds 显式映射到一个或多个真实课程节点；系统据此派生反向 knowledgeScopePlan.decisions，不重复生成第二套映射，但不要求原始名称、说明或节点边界原样进入课程。不得因课时紧张静默丢失其教学责任；若教材证据与要求确实冲突，应明确报告。"
+    : "教学职责目录是教师确认的本课必授范围，其每个条目都必须保留为一个可追踪的 lesson knowledgePoint，不能因课时紧张而删除、合并成不可见的少数目标或留给后续阶段。";
   const sourceCoverageCheck = textbookDriven
-    ? "资源包每个上游 ID 是否都通过 sourceKnowledgePointIds 显式映射到教材化课程节点，且映射后的教学责任得到覆盖；不得要求原始名称或解释逐字出现"
-    : "资源包每个精确 ID 是否都成为本课节点且没有被概括节点替代";
+    ? "教学职责目录每个上游 ID 是否都通过 sourceKnowledgePointIds 显式映射到教材化课程节点，且映射后的教学责任得到覆盖；不得要求原始名称或解释逐字出现"
+    : "教学职责目录每个精确 ID 是否都成为本课节点且没有被概括节点替代";
   const user = `请基于以下课程信息，生成 authoringContract=knowledge-plan-v1 的“课程体系先修 → 本课知识建构 → 应用迁移”知识规划。确认本课范围、顺序和目标，通过 evidenceItemIds 定位原文，并逆向分析学生进入本课前必须已经掌握什么；不得把本课目标与课前能力混为一谈。
 时间规则：课程时长、小节预算与容量估算仅供参考。优先把已确认内容、概念关系、必要条件、推理和案例讲清，超出参考时间也可以；不能为了时间份额删减应教内容、加快朗读或伪造完成。可以合并重复说明，但不能省去理解所需的事实或解释，也不增加无意义的重复。
 
@@ -435,7 +435,7 @@ teachingResponsibility 来自上游说明，只表示应解释的主题与责任
 事实依据与原文选择目录（事实身份逐项绑定来源，规划不在此升级）：
 教师上传的知识参考资料：${referenceMaterials.length > 0 ? JSON.stringify(referenceMaterials) : "（未上传；不要因此降低知识结构质量）"}
 ${sourceLists}
-${textbookEvidence || "未选择永久教材；继续采用兼容的资源包知识规划规则。"}
+${textbookEvidence || "未选择永久教材；依据教师确认的教学要求规划，不声称具有教材原文证据。"}
 ${textbookSequenceRule}
 ${originalConceptContextRule}
 ${knowledgePlanningRule}
@@ -444,11 +444,11 @@ ${knowledgePlanningRule}
 ${stageList}
 
 	要求：
-	1. 先核对教学责任和理解需求，再给参考容量估计和知识图。${sourceScopeRule} 以学习者基础、知识关系和理解难点决定解释深度、分组方式、哪些相关点共用一个讲授单元或页面，以及是否增加真正必要的桥接或拓展节点；时间仅供参考，不用于删减理解责任。当前 ${constraints.recommendedKnowledgePointRange.min}-${constraints.recommendedKnowledgePointRange.max} 仅供没有资源包目录时估计独立目标容量，不是资源包知识点的数量上限。不得按知识点数量机械平均分钟，也不得以“每点给一个定义和例子”冒充讲清；保留已确认范围，超时如实估计，不以压缩案例或解释换取名义达标。
-	2. ${textbookDriven ? "已选择永久教材：按教材概念体系组织本课 knowledgePoints，允许把一个上游知识责任拆成多个教材节点，也允许一个教材节点覆盖多个上游责任。每个课程节点通过 sourceKnowledgePointIds 保留全部对应的上游 ID，并通过 evidenceItemIds 只引用上面提供的合法教材证据 ID；全部上游责任必须至少被一个本课节点映射。无法获得教材支持的内容必须明确作为 AI 补充，不得伪造教材出处。每项填写 teachingDepth（detailed|brief|extension）。" : "knowledgePoints 至少逐项包含资源包来源目录和教师明确指定项。资源包条目必须保留精确 id、name；来源 groupId/groupName 只用于追溯原目录，本课 groupId/groupName 可按教材或教学逻辑重新划分；每个来源条目的 sourceKnowledgePointIds 只填写它自己的来源 ID。教师指定项必须以完全相同的 name 分别保留。"} 每项填写 description、masteryBoundary 和 objectiveIndexes。masteryBoundary 表示完成本课后应达到的表现，不表示学生课前已经具备，也不得据此在课程前段直接使用后续待授概念。
+	1. 先核对教学责任和理解需求，再给参考容量估计和知识图。${sourceScopeRule} 以学习者基础、知识关系和理解难点决定解释深度、分组方式、哪些相关点共用一个讲授单元或页面，以及是否增加真正必要的桥接或拓展节点；时间仅供参考，不用于删减理解责任。当前 ${constraints.recommendedKnowledgePointRange.min}-${constraints.recommendedKnowledgePointRange.max} 仅供没有结构化教学职责目录时估计独立目标容量，不是已确认知识点的数量上限。不得按知识点数量机械平均分钟，也不得以“每点给一个定义和例子”冒充讲清；保留已确认范围，超时如实估计，不以压缩案例或解释换取名义达标。
+	2. ${textbookDriven ? "已选择永久教材：按教材概念体系组织本课 knowledgePoints，允许把一个上游知识责任拆成多个教材节点，也允许一个教材节点覆盖多个上游责任。每个课程节点通过 sourceKnowledgePointIds 保留全部对应的上游 ID，并通过 evidenceItemIds 只引用上面提供的合法教材证据 ID；全部上游责任必须至少被一个本课节点映射。无法获得教材支持的内容必须明确作为 AI 补充，不得伪造教材出处。每项填写 teachingDepth（detailed|brief|extension）。" : "knowledgePoints 至少逐项包含教学职责目录和教师明确指定项。教学职责条目必须保留精确 id、name；来源 groupId/groupName 只用于追溯原目录，本课 groupId/groupName 可按教材或教学逻辑重新划分；每个来源条目的 sourceKnowledgePointIds 只填写它自己的来源 ID。教师指定项必须以完全相同的 name 分别保留。"} 每项填写 description、masteryBoundary 和 objectiveIndexes。masteryBoundary 表示完成本课后应达到的表现，不表示学生课前已经具备，也不得据此在课程前段直接使用后续待授概念。
 	2a. 知识结构先表达学科理解本身，再表达真实存在的应用迁移。驱动问题、最终成果和资料中的“任务关联”不自动成为每个节点的 masteryBoundary、groupName 或关系边；不能因为某知识将来可用于成果制作，就把它和最终任务强行合组或为它编造 application/transfer 边。只有当前知识目标本身要求任务应用，或存在可解释的真实迁移关系时才建立连接。
 3. 每个本课 knowledgePoint 必须填写 groupId 和 groupName，它们表示课堂小节的边界，组内知识点按可教学顺序连续排列。依据本课目标、学情与理解关系决定分组，教材章节层级可提供组织参考，多教材可以比较或综合，不要求复刻某本书的章节划分；教材末级标题仅列出原理、机制或步骤时，不机械地各立一节。教材只覆盖部分内容时，其余内容按教学逻辑分组，不虚构教材归属。围绕一个完整的概念、问题或技能，把定义、原理、机制、步骤和必要应用组织成连续的理解目标；只有后续内容具有可独立学习和检验的目标，才另开小节；一般关联或先修关系本身不足以合节。小节不设分钟、PPT 页数或知识点数量上限；完整教学可超出参考总课时，实际需要更多时间时如实估计。
-4. 返回 knowledgeScopePlan 的范围理由 rationale，说明课程目标、学情与真实先备怎样支持实际教学路径；无需填写偏离教材顺序的 teachingOrderAdjustments。由 knowledgePoints 数组顺序表达实际计划，真正必要的知识依赖在图中说明。反向来源列表与处置状态由系统从 sourceKnowledgePointIds 派生，不输出 decisions。资源包来源项不得标为 embedded 或 deferred。
+4. 返回 knowledgeScopePlan 的范围理由 rationale，说明课程目标、学情与真实先备怎样支持实际教学路径；无需填写偏离教材顺序的 teachingOrderAdjustments。由 knowledgePoints 数组顺序表达实际计划，真正必要的知识依赖在图中说明。反向来源列表与处置状态由系统从 sourceKnowledgePointIds 派生，不输出 decisions。已确认教学职责项不得标为 embedded 或 deferred。
 5. knowledgeGraph.nodes 只输出 instructionalRole=prerequisite 的真实课前先修节点；本课节点由系统从 knowledgePoints 派生，边仍可引用本课 ID。先修节点不进入 knowledgePoints，不占用本课知识点数量，也不成为课后达标测目标。数量与时间遵循当前课程动态入口策略：${formatCourseEntryPolicy(entryPolicy)}。
 6. 本平台主要服务小学、初中、高中学生，也覆盖大学学习者。“知识启蒙”不代表课程主题没有前序知识。先按学段定位，再反推缺失会直接阻断本课目标的具体先修能力；填写 priorKnowledgeEvidence 和 diagnosticBoundary。高中自然语言处理等较深主题需要按实际目标核对训练集、验证集、测试集等真实前序概念，但不得机械照抄示例。不得虚构具体文件条款。
 7. 不得把本课准备讲授的基础层内容标成课前先修。foundation 表示本课内部基础层，不等于 prerequisite；常识、激趣背景和仅有帮助的内容不进入前测。
@@ -729,56 +729,32 @@ ${buildAuthoritativeCourseBasisPrompt(input)}
 要求：
 1. 评价维度要能检查学生是否理解知识图谱中的核心节点及节点关系。
 2. 至少一个维度关注知识迁移与项目应用，而不仅是展示表达。
-3. 每个维度必须标记 responsibleRole：AI 负责学习过程、AI 协作健康度、证据迭代、专业知识准确性、方案逻辑与可行性；教师负责现场汇报、答辩回应、成果呈现、课堂规范与通用能力、项目价值理解。
-4. AI 不预测、不建议教师分数。AI 过程与专业评价、教师现场评价都必须占有正权重，二者合计 100%；具体比例要根据本课程可采集的过程证据、专业判断需求、现场展示与答辩需求自动判断，不得套用固定比例。学生反思不计分，系统不设置同伴互评。
-5. AI 协作健康度不能按 AI 使用次数高低评分，应观察问题是否具体、是否自行推进、是否核验修改、是否产生实际进展、是否比较求证、是否长期索要完整答案或代做；证据不足时该维度记 0 分并明确列出缺口。
-6. overallRubric 明确本课程为何采用当前 AI/教师权重、两部分独立评分、缺一时最终分待完成。
-7. 评价证据必须优先引用个人项目配置中的 evidenceRequirements；AI 过程评价关注方案选择、修订、测试和 AI 建议采纳/拒绝证据，教师评价关注 artifact 与 presentation，学生 reflection 只评价成长与迁移，不计入计分权重。
-8. 评价维度必须覆盖 foundation/core 理解、application/extension 迁移、项目实践证据、成果表达与反思成长，并标明评价发生在哪个课程模块。
-9. 权重规则：所有 dimensions 的 weight 合计必须为 100；AI 维度合计必须等于 AI flow 的 weight，教师维度合计必须等于 teacher flow 的 weight。weight 为纯数字（如 20，不要写 "20%"）。
+3. scoringMode 固定为 teacher-final；每个维度 responsibleRole 为 teacher。教师依据课程量规、成果和过程证据确定最终成绩，并可说明调整理由。
+4. 第五阶段包括个人自评、可选同伴互评和教师定评。自评、互评和 AI 过程性建议分别呈现，不自动按来源加权，不要求等待 AI 报告才能定评。
+5. AI 过程性评价贯穿课程，重点分析学习和实践，关注知识理解与应用、问题分析与求证、迭代改进、AI 协作与自主判断。不按在线时长、聊天次数或保存次数直接评分，不把未使用 AI 视为不足。证据不足时标记无法判断并列出缺口，不能记 0 分。
+6. overallRubric 说明教师定评、自评互评反馈与 AI 过程报告的用途；区分学生陈述、AI 输出和实际保存的版本变化，不把点击采纳视为实际落地，不将前后测混入过程评分。
+7. 评价证据优先引用个人项目配置中的 evidenceRequirements，并覆盖方案选择、修改、验证、建议采纳/拒绝和实际落地。未上台汇报不自动扣分；缺少现场记录明确标记。
+8. 评价维度必须覆盖核心知识理解、知识迁移、项目实践、成果论证与表达反思，并说明发生在哪个课程阶段。
+9. dimensions 的 weight 合计必须为 100，weight 为纯数字；flows 仅 teacher 为 scored:true、weight:100，self/peer/ai 都为 scored:false、weight:0，peer 默认 enabled:false。维度权重用于教师定评，不再按 AI 与教师职责拆分维度权重。
 
-仅返回 JSON，结构如下（字段名必须完全一致）：
+仅返回 JSON，结构如下（字段名必须完全一致，实际生成4—6个完整维度）：
 {
   "evaluationPlan": {
+    "scoringMode": "teacher-final",
     "flows": [
-      {
-        "id": "evaluation-ai",
-        "sourceRole": "ai",
-        "name": "AI 过程与专业评价",
-        "weight": 47,
-        "evidenceRequirements": ["本课程中由系统持续采集的过程与专业证据"],
-        "enabled": true,
-        "scored": true
-      },
-      {
-        "id": "evaluation-teacher",
-        "sourceRole": "teacher",
-        "name": "教师现场评价",
-        "weight": 53,
-        "evidenceRequirements": ["本课程中需要教师现场观察与判断的证据"],
-        "enabled": true,
-        "scored": true
-      }
+      {"id":"evaluation-self","sourceRole":"self","name":"个人自评","weight":0,"evidenceRequirements":["作品依据","主要收获","改进计划"],"enabled":true,"scored":false},
+      {"id":"evaluation-peer","sourceRole":"peer","name":"同伴互评","weight":0,"evidenceRequirements":["指定正式作品","具体优点和改进建议"],"enabled":false,"scored":false},
+      {"id":"evaluation-teacher","sourceRole":"teacher","name":"教师定评","weight":100,"evidenceRequirements":["作品与过程证据","现场观察"],"enabled":true,"scored":true},
+      {"id":"evaluation-ai","sourceRole":"ai","name":"AI过程性评价","weight":0,"evidenceRequirements":["学习过程","版本迭代","AI协作与自主判断"],"enabled":true,"scored":false}
     ],
     "dimensions": [
-      {
-        "id": "ev-1",
-        "name": "维度名称（必填，字符串）",
-        "weight": 20,
-        "description": "该维度的评价标准说明（字符串）",
-        "responsibleRole": "ai"
-      },
-      {
-        "id": "ev-2",
-        "name": "维度名称（必填，字符串）",
-        "weight": 30,
-        "description": "该维度的评价标准说明（字符串）",
-        "responsibleRole": "teacher"
-      }
+      {"id":"ev-1","name":"知识应用","weight":25,"description":"本课程具体标准","responsibleRole":"teacher"},
+      {"id":"ev-2","name":"问题解决与成果质量","weight":25,"description":"本课程具体标准","responsibleRole":"teacher"},
+      {"id":"ev-3","name":"证据论证","weight":25,"description":"本课程具体标准","responsibleRole":"teacher"},
+      {"id":"ev-4","name":"表达与反思","weight":25,"description":"本课程具体标准","responsibleRole":"teacher"}
     ],
-    "overallRubric": "整体评价说明字符串"
+    "overallRubric": "依据具体课程目标和可观察证据进行教师定评，自评互评与AI过程建议分别呈现"
   }
-}
-注意：上面的 47/53 仅用于展示合法 JSON 数字格式，严禁直接照抄。必须根据本课程证据结构重新判断比例。dimensions 数组必须包含 4-6 个对象；每个对象必须包含 name（字符串）、weight（数字）、responsibleRole（"ai" 或 "teacher"）；flows 必须同时包含 ai 与 teacher 且权重都大于 0；flows 与 dimensions 均须合计 100，且各角色维度小计必须与对应 flow 权重一致。`;
+}`;
   return { system: SYSTEM_PREAMBLE, user };
 }

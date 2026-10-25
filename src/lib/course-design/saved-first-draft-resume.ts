@@ -18,6 +18,7 @@ import { adaptTeachingBlueprintResourceCapabilities, generateTeachingBlueprint, 
   validateTeachingBlueprintBudget, type TeachingBlueprintInput } from "./teaching-blueprint";
 import { canResumeCourseDesignWithPackageState } from "./resume-policy";
 import type { QuickDesignRequest } from "./job-runner";
+import { activeCourseResourcePackage, hasCurrentPreparationSource, preparationIdentity } from './preparation-source';
 import { buildSpokenSectionRequest, compileSpokenSection,
   generateSpokenTeachingBlueprint, savedSpokenSectionPolicy } from "./teaching-section-authoring";
 
@@ -68,7 +69,10 @@ function assertConfirmedSources(course: Course, request: ReplayRequest): void {
     || (request.generationContractVersion ?? 0) < 2 || request.sourceContractRepair) {
     stopped("SAVED_FIRST_DRAFT_NOT_SUPPORTED", "该任务不是可复用首稿的新版课程设计。");
   }
-  const current = course.content.resourcePackage, saved = request.resourcePackage;
+  if (!hasCurrentPreparationSource(course, preparationIdentity(request.confirmedPreparation))) {
+    stopped('SAVED_FIRST_DRAFT_SOURCE_CHANGED', '协同备课目标已经变化，保留原首稿，不应用旧课程设计。');
+  }
+  const current = activeCourseResourcePackage(course), saved = request.resourcePackage;
   if (saved ? !saved.confirmedAt || !current?.confirmedAt || current.id !== saved.id || current.revision !== saved.revision
     || fingerprintGenerationValue({ source: current.source, documents: current.documents, draft: current.draft })
       !== fingerprintGenerationValue({ source: saved.source, documents: saved.documents, draft: saved.draft }) : Boolean(current)) {

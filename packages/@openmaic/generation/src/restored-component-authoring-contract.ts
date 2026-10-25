@@ -1,9 +1,9 @@
 import type { SceneOutline } from './outline-types.js';
-import type { DiagramAllocation } from './diagram-compiler.js';
+import { projectExplicitBranchDiagram, type DiagramAllocation } from './diagram-compiler.js';
 
 /** Native design contract restored from 4615a98d; current topology compilation remains authoritative. */
 /** Keep the native slide authoring vocabulary; compile only local components. */
-export function restoredComponentAuthoringContract(outline: SceneOutline, diagramAllocations: DiagramAllocation[] = []): { system: string; user: string } {
+export function restoredComponentAuthoringContract(outline: Pick<SceneOutline, 'visualIntent'>, diagramAllocations: DiagramAllocation[] = []): { system: string; user: string } {
   return {
     system: `## Optional first-draft measured components
 Keep the complete native slide design: editable elements, shapes, tables, charts, rich text emphasis, borders, accent bars, pictures and the authored page hierarchy. Return {"background":...,"elements":[...],"components":[...]}. Components are optional local helpers; do not replace the page with a flow layout or split it into continuation pages. Preserve a coherent teaching page, with concise visible evidence and deeper spoken reasoning in narration.
@@ -18,4 +18,27 @@ Components compile inside their allocated rectangles in this same first response
       ? `Return native editable elements with exactly one local diagram component for this authoritative relationship: ${JSON.stringify(outline.visualIntent.diagram)}\nMeasured feasible diagram rectangles for complete node and edge labels, before an optional selected annotation: ${JSON.stringify(diagramAllocations)}. Choose one complete width/height pair or a rectangle at least as wide AND as high as one pair. A smaller arbitrary rectangle will not fit. You choose its left/top and the rest of the native page layout. Keep left >= 50, top >= 50, left+width <= 950 and top+height <= 512.5; reserve the page title and keep unrelated foreground content outside the chosen rectangle. The diagram is one local region, not the whole-page layout.`
       : 'Return native editable elements, with optional local text or label components only where helpful. Preserve the page composition and rich text styles.',
   };
+}
+
+/** Reconstruct the exact pre-projection request, never a relaxed source key.
+ * A sequence mislabeled over an explicit branch previously had no measurable
+ * allocations. Its saved response still belongs to that complete old prompt.
+ * Only the derived rectangle advice is restored; callers must match the full
+ * saved request hash, model and outline before reusing any response. */
+export function previousUnmeasuredDiagramPrompt(outline: Pick<SceneOutline, 'visualIntent'>, prompt: string): string | null {
+  const diagram = outline.visualIntent?.diagram;
+  if (!diagram || projectExplicitBranchDiagram(diagram) === diagram) return null;
+  const prefix = `Return native editable elements with exactly one local diagram component for this authoritative relationship: ${JSON.stringify(diagram)}\nMeasured feasible diagram rectangles for complete node and edge labels, before an optional selected annotation: `;
+  const start = prompt.indexOf(prefix);
+  if (start < 0 || prompt.indexOf(prefix, start + prefix.length) >= 0) return null;
+  const end = prompt.indexOf('. Choose one complete width/height pair', start + prefix.length);
+  if (end < 0) return null;
+  let allocations: unknown;
+  try { allocations = JSON.parse(prompt.slice(start + prefix.length, end)); }
+  catch { return null; }
+  if (!Array.isArray(allocations) || !allocations.length) return null;
+  const current = restoredComponentAuthoringContract(outline, allocations).user;
+  if (prompt.slice(start, start + current.length) !== current) return null;
+  return prompt.slice(0, start) + restoredComponentAuthoringContract(outline).user
+    + prompt.slice(start + current.length);
 }

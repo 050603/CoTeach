@@ -102,6 +102,14 @@ async function initialize(): Promise<void> {
   startShowcaseRecommendationWorker();
   registerShutdownHook("showcase-recommendation-worker", stopShowcaseRecommendationWorker, { timeout: 7_000 });
 
+  const { startProcessEvaluationWorker, stopProcessEvaluationWorker } = await import("@/lib/evaluation/process-worker");
+  startProcessEvaluationWorker();
+  registerShutdownHook("process-evaluation-worker", stopProcessEvaluationWorker, { timeout: 7_000 });
+
+  const { startContentMonitorWorker, stopContentMonitorWorker } = await import("@/lib/project-practice/content-monitor-worker");
+  startContentMonitorWorker();
+  registerShutdownHook("content-monitor-worker", stopContentMonitorWorker, { timeout: 7_000 });
+
   // Register graceful-shutdown signal handlers (Stage 7).
   await installShutdownHandlers();
 }

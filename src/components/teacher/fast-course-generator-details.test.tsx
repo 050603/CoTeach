@@ -101,6 +101,7 @@ describe("saved course outline and blueprint details", () => {
     render(<FastCourseGenerator course={{ id: "course-1", content: { knowledgePoints: [] } } as unknown as Course} onOpenDetailed={vi.fn()} simplified />);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     fireEvent.change(screen.getByLabelText("补充课程生成要求（可选）"), { target: { value: "正在修改的新要求" } });
+    fireEvent.click(screen.getByText("生成设置", { exact: false, selector: "summary" }));
     fireEvent.click(screen.getByRole("button", { name: "开启深度交互模式" }));
     fireEvent.click(screen.getByRole("button", { name: /语音：/ }));
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "查看大纲与蓝图" })); });

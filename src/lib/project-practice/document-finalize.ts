@@ -32,6 +32,7 @@ export interface DocumentArchiveCommit {
   courseId: string; studentId: string; participationId: string; offeringId: string; sessionVersion: number;
   submissionId: string; submissionViewId: string; originalPayload: unknown;
   expectedVersion: number; receiptKey: string; fingerprint: string; requestId: string;
+  revisionNote?: string;
   title: string; uploadId: string; storageKey: string; size: number; sha256: string; sourceHtml: string;
 }
 
@@ -41,9 +42,9 @@ function prepareDocumentArchiveWrite(input: DocumentArchiveCommit, sequence?: nu
   const payload = { fingerprint: input.fingerprint, requestId: input.requestId, submissionId: input.submissionViewId,
     sourceVersion: input.expectedVersion, submissionVersion: input.expectedVersion + 1, title: input.title,
     versionId, sequence, docxUploadId: input.uploadId, sha256: input.sha256, size: input.size,
-    submittedAt: now.toISOString(), stageKey: "make" };
+    submittedAt: now.toISOString(), stageKey: "make", ...(input.revisionNote ? { revisionNote: input.revisionNote } : {}) };
   const original = object(input.originalPayload);
-  const draft = { ...object(original.view ?? original), version: input.expectedVersion + 1, status: "submitted", submittedAt: now.toISOString() };
+  const draft = { ...object(original.view ?? original), version: input.expectedVersion + 1, status: "submitted", submittedAt: now.toISOString(), revisionNote: input.revisionNote };
   const nextPayload = JSON.stringify(original.view ? { ...original, view: draft } : draft);
   return { now, versionId, payload, nextPayload };
 }

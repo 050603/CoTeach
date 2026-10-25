@@ -4,7 +4,7 @@ type SummaryEvaluation = {
   summary: string;
   dimensions: Array<{
     name: string;
-    score?: number;
+    score?: number | null;
     evidenceIds: string[];
     evidenceGaps: string[];
   }>;
@@ -27,7 +27,7 @@ export function buildCourseSummaryPresentation(
         `${dimension.name}：${
           typeof dimension.score === "number"
             ? `${dimension.score} 分`
-            : "0 分（证据不足）"
+            : "证据不足，无法判断"
         }`)
     : ["过程推进：待填充", "证据与迭代：待填充", "方案专业性：待填充"];
   const slides = [

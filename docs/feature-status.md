@@ -6,7 +6,8 @@
 
 | 能力 | 当前入口与行为 | 维护边界 |
 | --- | --- | --- |
-| 教材、课程设计与发布 | 教师教材库、课程库及备课页面；当前课程使用项目启动、知识讲授、项目实践、成果汇报、后测五阶段 | [系统阶段](../src/lib/system-mode.ts)固定为当前模式；旧参数仍用于兼容调用，不是可重新开启的旧版系统 |
+| 教材、课程设计与发布 | 教师教材库、课程库及备课页面；新场次使用项目启动、知识讲授、项目实践、成果汇报、项目评价五阶段 | [系统阶段](../src/lib/system-mode.ts)按场次评价合同版本分流；已有在授及结束场次保留原后测阶段，不批量重写历史 |
+| PBL 评价与 AI 过程报告 | 第五阶段的自评、可选互评、教师定评及发布；学习与实践阶段提供教师过程报告入口 | [评价服务](../src/lib/evaluation/pbl-service.ts)校验身份、分配与正式作品版本；[过程队列](../src/lib/evaluation/process-worker.ts)后台生成。未知维度不记零分，AI 不自动计入最终成绩，学生只读取固定发布版本 |
 | 课堂编辑与 AI 修改 | 备课发布中心进入[课堂编辑器](../src/app/teacher/prepare/[id]/classroom-editor/page.tsx)；携带课程身份的 AI 编辑经过模板授权 | 不能因通用 Pro 切换按钮隐藏而删除教师编辑器、编辑 Agent 或工作区包 |
 | 实验前后测、独立后测、问卷及结果 | 课堂实验配置、教学班章节活动、教师结果页与学生活动页 | 保留答题、草稿、提交、复看和导出；课程结束后的写入限制见[用户说明](user-guide.md)与服务端合同 |
 | 文档与代码 AI 协作 | 学生项目实践工作台；文档由学生主动发起讨论、检查或委派 | 保留异步请求回执、后台任务、代码审阅队列、恢复与审计；文档自动批注旧客户端不再承担入口职责 |
@@ -39,7 +40,7 @@
 
 | 已退役部分 | 保留的实际职责 | 回归边界 |
 | --- | --- | --- |
-| 师生旧 `reflection-survey` 独立 UI | [学生阶段分派](../src/components/views/student/stage-dispatcher.tsx)与[教师阶段分派](../src/components/views/teacher/stage-dispatcher.tsx)仍将旧 `reflection` / `reflection-survey` 标记映射至后测；[反思数据解释层](../src/lib/reflection-survey.ts)、汇总、展示和导出保留 | 旧记录仍能解释与汇总；当前后测入口、提交与复看不回退到旧表单 |
+| 师生旧 `reflection-survey` 独立 UI | [学生阶段分派](../src/components/views/student/stage-dispatcher.tsx)与[教师阶段分派](../src/components/views/teacher/stage-dispatcher.tsx)在旧合同场次将 `reflection` / `reflection-survey` 映射至后测，新合同第五阶段显示项目评价；[反思数据解释层](../src/lib/reflection-survey.ts)、汇总、展示和导出保留 | 旧记录仍能解释与汇总；实验后测和新项目评价均不回退到旧反思表单 |
 | 浏览器旧自动文档审阅队列、重试调度和发送器 | 当前文档主动协作使用 [document-collaboration-transport](../src/lib/browser/document-collaboration-transport.ts)；共享完成通知及服务端 review worker/queue 仍由代码协作、恢复和健康检查使用 | 旧浏览器记录不触发自动审阅、不阻塞保存；主动协作、代码后台回执和历史研究数据继续可用 |
 | 独立课程生成旧页面 | [旧 generate 地址](../src/app/teacher/prepare/[id]/generate/page.tsx)保留跳转到当前备课入口 | 老书签和已有链接仍有效，不因删除旧 UI 而移除兼容路由 |
 

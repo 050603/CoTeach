@@ -41,7 +41,7 @@ function packageFixture(): CourseResourcePackage {
   };
 }
 
-async function mockGeneration(page: Page, withConflicts = false) {
+async function mockGeneration(page: Page, withConflicts = false, startAtEntry = false) {
   const course = courseFixture();
   const unexpected: string[] = [];
   const pageErrors: string[] = [];
@@ -114,8 +114,24 @@ async function mockGeneration(page: Page, withConflicts = false) {
     unexpected.push(`${request.method()} ${path}`);
     return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "No fixture for this endpoint" }) });
   });
+  if (!startAtEntry) await page.addInitScript((id) => {
+    const seeded = `e2e:resource-package-mode-seeded:${id}`;
+    if (sessionStorage.getItem(seeded)) return;
+    localStorage.setItem(`openpbl:preparation-mode:v1:e2e-package-teacher:${encodeURIComponent(id)}`, 'resource-package');
+    sessionStorage.setItem(seeded, 'true');
+  }, courseId);
   await page.goto(`/teacher/prepare/${courseId}/verify`, { waitUntil: "domcontentloaded" });
-  await expect(page.getByRole("heading", { name: "解析并确认课程资源包" })).toBeVisible({ timeout: 30_000 }).catch(async (cause) => {
+  const modes = page.getByRole("group", { name: "备课模式", exact: true });
+  if (startAtEntry) {
+    await expect(page.getByRole("heading", { level: 1, name: "选择备课方式", exact: true })).toBeVisible();
+    await expect(modes).toHaveAttribute("data-expanded", "true");
+    await expect(page.getByLabel("上传课堂资源包")).toBeHidden();
+    return { writes, unexpected, pageErrors };
+  }
+  await expect(modes).toHaveAttribute("data-expanded", "false");
+  await expect(modes.getByRole("button", { name: "导入交接包", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect.poll(() => modes.evaluate((element) => element.getBoundingClientRect().height)).toBeLessThanOrEqual(52);
+  await expect(page.getByRole("heading", { name: "上传课程资源包" })).toBeVisible({ timeout: 30_000 }).catch(async (cause) => {
     throw new Error(`${String(cause)}\nBrowser errors: ${JSON.stringify(pageErrors)}\nAPI requests: ${JSON.stringify(observedRequests)}\nUnexpected API requests: ${JSON.stringify(unexpected)}\nPage: ${(await page.locator("body").innerText()).slice(0, 3000)}`);
   });
   return { writes, unexpected, pageErrors };
@@ -130,8 +146,45 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
   const path = info.outputPath(`${name}.png`);
   await page.evaluate(() => window.scrollTo({ left: 0, top: 0, behavior: "instant" }));
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
-  await page.screenshot({ path, fullPage: true });
+  await page.screenshot({ path, animations: "disabled" });
   await info.attach(name, { path, contentType: "image/png" });
+}
+
+for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
+  test(`the entry opens a ZIP chooser and keeps both choices until a file is selected at ${viewport.width}px`, async ({ page }, info) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize(viewport);
+    const fixture = await mockGeneration(page, false, true);
+    const modes = page.getByRole('group', { name: '备课模式', exact: true });
+    const entry = modes.getByRole('region', { name: '导入交接包', exact: true });
+    const choose = entry.getByRole('button', { name: '选择交接包', exact: true });
+    const idea = modes.getByRole('region', { name: 'AI 协同备课', exact: true }).getByRole('textbox', { name: '课程想法', exact: true });
+    await idea.fill('保留尚未提交的课程想法。');
+    await expect.poll(() => choose.evaluate((element) => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
+    const emptyChooser = page.waitForEvent('filechooser');
+    await choose.click();
+    await (await emptyChooser).setFiles([]);
+    await expect(modes).toHaveAttribute('data-expanded', 'true');
+    await expect(idea).toHaveValue('保留尚未提交的课程想法。');
+    expect(fixture.writes).toHaveLength(0);
+    await assertNoHorizontalOverflow(page);
+    await screenshot(page, info, 'direct-package-entry');
+
+    const zip = new JSZip();
+    zip.file('资料/知识点.md', 'browser entry fixture; parsing is mocked');
+    zip.file('资料/教案.md', 'browser entry fixture; parsing is mocked');
+    const selection = page.waitForEvent('filechooser');
+    await choose.click();
+    await (await selection).setFiles({ name: packageFixture().source.fileName, mimeType: 'application/zip', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
+    await expect(modes).toHaveAttribute('data-expanded', 'false');
+    await expect(modes.getByRole('button', { name: '导入交接包', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByLabel('授课对象（专业、年级或学段，必填）')).toHaveValue('本科一年级');
+    expect(fixture.writes.filter((write) => write.path === '/api/uploads')).toHaveLength(1);
+    expect(fixture.writes.filter((write) => write.path.endsWith('/resource-package'))).toHaveLength(1);
+    await assertNoHorizontalOverflow(page);
+    expect(fixture.unexpected).toEqual([]);
+    expect(fixture.pageErrors).toEqual([]);
+  });
 }
 
 for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 720 }, { width: 1920, height: 1080 }]) {
@@ -140,7 +193,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 720 
     await page.setViewportSize(viewport);
     const fixture = await mockGeneration(page);
     const generate = page.getByRole("button", { name: "开始生成课程", exact: true });
-    await expect(generate).toBeDisabled();
+    await expect(page.getByRole("button", { name: /补充要求与生成/ })).toBeDisabled();
     await expect(page.getByLabel("上传课堂资源包")).toBeEnabled();
     await assertNoHorizontalOverflow(page);
     await screenshot(page, info, "package-required");
@@ -154,25 +207,37 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 720 
     await expect(page.getByLabel("上传课堂资源包")).toBeDisabled();
     await expect(page.getByLabel("授课对象（专业、年级或学段，必填）")).toHaveValue("本科一年级");
     await expect(page.getByLabel("课程总分钟数（必填）")).toHaveValue("135");
-    await expect(page.getByText(/知识与证据 · 6 个主题/)).toBeVisible();
+    await expect(page.getByText(/6 个主题 · 12 个条目/)).toBeVisible();
     const confirm = page.getByRole("button", { name: "确认并保存教学要求", exact: true });
     await expect(confirm).toBeDisabled();
     await page.getByLabel("项目学习驱动问题（必填）").fill("如何为真实学习者设计一节有证据支持的人工智能课程？");
-    await page.locator("summary").filter({ hasText: "知识讲授" }).click();
+    await page.locator("#resource-package-stages > summary").click();
+    await page.locator("#resource-package-stages details > summary").filter({ hasText: "知识讲授" }).click();
     await page.getByLabel("知识讲授分钟数", { exact: true }).fill("40");
     await expect(page.getByText("五阶段时长之和必须等于课程总分钟数，请修正教案时间。", { exact: true })).toBeVisible();
     await expect(confirm).toBeDisabled();
     await page.getByLabel("知识讲授分钟数", { exact: true }).fill("30");
+    await page.locator("#resource-package-overview").evaluate((element: HTMLDetailsElement) => { element.open = true; });
     await page.getByLabel("学科 / 课程领域").fill("人工智能教育与教学设计");
+    // A server-side parsing task must restore compact mode even without a browser mode preference.
+    await page.evaluate((id) => {
+      const key = `openpbl:preparation-mode:v1:e2e-package-teacher:${encodeURIComponent(id)}`;
+      localStorage.removeItem(key);
+      sessionStorage.removeItem(key);
+    }, courseId);
     await page.reload();
+    await expect(page.getByRole("group", { name: "备课模式", exact: true })).toHaveAttribute("data-expanded", "false");
+    await expect(page.getByRole("heading", { level: 1, name: "选择备课方式", exact: true })).toHaveCount(0);
     await expect(page.getByLabel("学科 / 课程领域")).toHaveValue("人工智能教育与教学设计");
-    await expect(generate).toBeDisabled();
+    await expect(page.getByRole("button", { name: /补充要求与生成/ })).toBeDisabled();
     await confirm.click();
-    await expect(page.getByText("教学要求已确认，可开始生成课堂", { exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "已采用的课程资料" })).toBeVisible();
     await expect(generate).toBeEnabled();
+    await expect(generate).toHaveCSS('background-color', 'rgb(0, 61, 165)');
     await assertNoHorizontalOverflow(page);
     await screenshot(page, info, "package-confirmed");
     await page.getByLabel("补充课程生成要求（可选）").fill("多用真实教学案例，配图突出核心概念之间的关系。");
+    await page.locator("summary").filter({ hasText: "生成设置" }).click();
     await page.getByRole("button", { name: "开启深度交互模式", exact: true }).click();
     await generate.click();
     await expect.poll(() => fixture.writes.filter((entry) => entry.path.endsWith("/design-generation")).length).toBe(1);
@@ -194,14 +259,14 @@ test('core conflict pauses confirmation and requires an explicit version-bound a
   await expect(page.getByRole('region', { name: '资源包兼容性冲突' })).toBeVisible();
   await page.locator('summary').filter({ hasText: '教案要求真人分组' }).click();
   await expect(page.getByText('建议每组约5人', { exact: false })).toBeVisible();
-  await expect(page.getByRole('button', { name: '开始生成课程', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: /补充要求与生成/ })).toBeDisabled();
   const adapt = page.getByRole('button', { name: '按系统流程适配后继续', exact: true });
   await expect(adapt).toBeDisabled();
   await page.getByLabel('项目学习驱动问题（必填）').fill('如何用证据设计适合学习者的人工智能课程？');
   await expect(adapt).toBeEnabled();
   await adapt.click();
   await expect(page.getByText('已按教师授权统一适配 · 查看变更')).toBeVisible();
-  await expect(page.getByRole('button', { name: '开始生成课程', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: /补充要求与生成/ })).toBeDisabled();
   await page.getByRole('button', { name: '确认并保存教学要求', exact: true }).click();
   await expect(page.getByRole('button', { name: '开始生成课程', exact: true })).toBeEnabled();
   expect(fixture.writes.filter((entry) => (entry.body as { action?: string })?.action === 'adapt')).toHaveLength(1);

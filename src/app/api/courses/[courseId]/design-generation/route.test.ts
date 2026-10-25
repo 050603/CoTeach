@@ -13,7 +13,10 @@ const mocks = vi.hoisted(() => {
   class SavedCourseDesignFirstDraftResumeError extends Error {
     constructor(readonly code: string, message: string, readonly status = 409) { super(message); }
   }
-  return { find: vi.fn(), packageJob: vi.fn(), create: vi.fn(), update: vi.fn(), replace: vi.fn(), resolve: vi.fn(), references: vi.fn(), promote: vi.fn(), resume: vi.fn(), savedResume: vi.fn(), checkpoints: vi.fn(), authorize: vi.fn(), course: vi.fn(), recover: vi.fn(), TestLessonPromotionError, TestLessonSelectionError, SavedCourseDesignFirstDraftResumeError };
+  class PreparationError extends Error {
+    constructor(readonly code: string, message: string, readonly status = 409) { super(message); }
+  }
+  return { find: vi.fn(), packageJob: vi.fn(), create: vi.fn(), update: vi.fn(), replace: vi.fn(), resolve: vi.fn(), preparation: vi.fn(), references: vi.fn(), promote: vi.fn(), resume: vi.fn(), savedResume: vi.fn(), checkpoints: vi.fn(), authorize: vi.fn(), course: vi.fn(), recover: vi.fn(), TestLessonPromotionError, TestLessonSelectionError, SavedCourseDesignFirstDraftResumeError, PreparationError };
 });
 vi.mock("@/lib/platform/template-access", () => ({ authorizeTemplateRequest: mocks.authorize }));
 vi.mock("@/lib/platform/pbl-template-repository", () => ({ loadPblTemplateCourse: vi.fn().mockResolvedValue({ id: "course-1" }) }));
@@ -41,6 +44,7 @@ vi.mock("@/lib/course-design/saved-first-draft-resume", () => ({
 vi.mock("@/lib/session/server-store", () => ({ getCourse: mocks.course }));
 vi.mock("@/lib/course-design/generation-references", () => ({ GenerationReferenceError: class extends Error {}, resolveGenerationReferenceMaterials: mocks.references }));
 vi.mock("@/lib/resource-package/server", () => ({ ResourcePackageError: class extends Error {}, resolveConfirmedResourcePackage: mocks.resolve }));
+vi.mock('@/lib/collaborative-preparation/server', () => ({ PreparationError: mocks.PreparationError, resolveConfirmedPreparation: mocks.preparation }));
 vi.mock("@openmaic/lib/server/classroom-media-readiness", () => ({ assertRequestedClassroomMediaProviders: vi.fn(), classroomMediaConfigurationErrorResponse: vi.fn() }));
 vi.mock("@/lib/openmaic/server/provider-config", () => ({
   findServerDefaultModelString: () => "deepseek:deepseek-v4-flash",
@@ -262,6 +266,67 @@ describe("resource-package design generation admission", () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toMatchObject({ error: "INVALID_RESOURCE_PACKAGE" });
     expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it('starts from the confirmed collaborative snapshot and uses only its adopted sources', async () => {
+    const confirmedPreparation = { sessionId: 'preparation-1', revision: 4, confirmedAt: '2026-10-23T01:00:00Z', confirmedBy: 'teacher-1',
+      plan: { teacherRequirements: ['保留推理过程'], knowledgePoints: [] }, referenceIds: ['source-1'], textbookSelections: [] };
+    mocks.preparation.mockResolvedValue(confirmedPreparation);
+    mocks.create.mockImplementation(({ data }: { data: { request: unknown } }) => Promise.resolve(storedJob(data.request, 'queued')));
+    const response = await POST(request({ preparationSessionId: 'preparation-1', preparationRevision: 4, teacherBrief: '未确认的新要求' }), context);
+    expect(response.status).toBe(202);
+    expect(mocks.preparation).toHaveBeenCalledWith('course-1', 'preparation-1', 4, 'teacher-1');
+    expect(mocks.references).toHaveBeenCalledWith({ courseId: 'course-1', uploadIds: ['source-1'], uploadedById: 'teacher-1' });
+    expect(mocks.resolve).not.toHaveBeenCalled();
+    expect(mocks.create.mock.calls[0][0].data.request).toMatchObject({ confirmedPreparation, teacherBrief: '保留推理过程', generationContractVersion: 3 });
+    expect(mocks.create.mock.calls[0][0].data.request.resourcePackage).toBeUndefined();
+    expect(await response.json()).toMatchObject({ job: { requestPreview: { preparationSessionId: 'preparation-1', preparationRevision: 4, confirmedPreparation } } });
+  });
+
+  it('retains validated stages and token usage when a confirmed plan returns with different JSON object ordering', async () => {
+    const confirmedPreparation = { sessionId: 'preparation-1', revision: 3, confirmedAt: '2026-10-23T00:00:00Z', confirmedBy: 'teacher-1',
+      plan: { courseName: '蒸发', grade: '七年级', teacherRequirements: ['保留推理'], knowledgePoints: [{ id: 'kp', name: '蒸发', depth: '观察', teachingApproach: '对照' }] },
+      referenceIds: [], textbookSelections: [] };
+    const persisted = JSON.parse(JSON.stringify(confirmedPreparation));
+    persisted.plan = Object.fromEntries(Object.entries(persisted.plan).reverse());
+    persisted.plan.knowledgePoints[0] = Object.fromEntries(Object.entries(persisted.plan.knowledgePoints[0]).reverse());
+    const previous = { courseId: 'course-1', teacherBrief: '保留推理', confirmedPreparation: persisted,
+      generationModelString: 'deepseek:deepseek-v4-flash', generationContractVersion: 3,
+      options: { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false } };
+    const failed = { ...storedJob(previous, 'failed'), version: 180, tokenUsage: 12345, tokenUsageCalls: 3 };
+    mocks.find.mockResolvedValue(failed);
+    mocks.preparation.mockResolvedValue(confirmedPreparation);
+    mocks.checkpoints.mockResolvedValue({ knowledgeStructure: { status: 'validated' }, aiDuration: { status: 'validated' },
+      spokenSections: [{ step: 'design-authoring:spoken-section:1', state: { rawResponse: 'complete saved speech' } }] });
+    mocks.replace.mockImplementation(({ data }: { data: { request: unknown } }) => Promise.resolve({ ...failed, ...data, status: 'queued' }));
+
+    const result = await POST(request({ preparationSessionId: 'preparation-1', preparationRevision: 3 }), context);
+
+    expect(result.status).toBe(202);
+    expect(mocks.replace.mock.calls[0][0]).toMatchObject({
+      checkpointPolicy: { steps: ['design-authoring:spoken-section:1', 'course-design-attempt:spoken-section:1', 'course-design:spoken-section:1'] },
+      data: { tokenUsage: 12345, tokenUsageCalls: 3 },
+    });
+  });
+
+  it('rejects mixed sources and changed reference files before enqueuing a task', async () => {
+    const mixed = await POST(request({ resourcePackageId: 'package-1', resourcePackageRevision: 3, preparationSessionId: 'preparation-1', preparationRevision: 4 }), context);
+    expect(mixed.status).toBe(400);
+    expect(await mixed.json()).toMatchObject({ error: 'GENERATION_SOURCE_CONFLICT' });
+    mocks.preparation.mockResolvedValue({ sessionId: 'preparation-1', revision: 4, plan: { teacherRequirements: [] }, referenceIds: ['confirmed-source'], textbookSelections: [] });
+    const changed = await POST(request({ preparationSessionId: 'preparation-1', preparationRevision: 4, referenceIds: ['unconfirmed-source'] }), context);
+    expect(changed.status).toBe(409);
+    expect(await changed.json()).toMatchObject({ error: 'PREPARATION_REFERENCES_CHANGED' });
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
+
+  it('keeps a stale collaborative confirmation rejected without falling back to a package', async () => {
+    mocks.preparation.mockRejectedValue(new mocks.PreparationError('PREPARATION_REVISION_CONFLICT', '方案已更新'));
+    const response = await POST(request({ preparationSessionId: 'preparation-1', preparationRevision: 2 }), context);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'PREPARATION_REVISION_CONFLICT' });
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.resolve).not.toHaveBeenCalled();
   });
 
   it("persists the confirmed package and its sources even with no supplementary brief", async () => {

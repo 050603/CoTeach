@@ -4,6 +4,9 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { CheckCircle2, Clock3, Download, RefreshCw } from "lucide-react";
 import type { TeacherPresentationMode } from "@/lib/classroom/presentation";
 import { readableDesignAnswer } from "@/lib/platform/experiment-design-answer";
+import { teacherOperationStyles as operationStyles } from "@/components/classroom/teacher-operation-details";
+import { TeacherPosttestAccessControl } from "./teacher-posttest-access-control";
+import type { PosttestAccess } from "@/lib/platform/experiment";
 
 type Question = { id: string; type: string; prompt: string; options?: string[]; correctAnswer?: string | string[]; group?: { id: string; title: string; instruction?: string } };
 type Submission = {
@@ -14,6 +17,8 @@ type Submission = {
   answers: Record<string, string | string[]>; objectiveScore: number; objectiveTotal: number;
 };
 type Results = {
+  evaluationContractVersion?: 1 | 2;
+  posttestAccess?: PosttestAccess;
   enabled: boolean; status?: string; enrollmentCount: number; participantCount?: number; pretestCount: number; posttestCount: number;
   posttestDraftCount?: number; posttestOpenedAt?: string | null;
   posttestAvailable?: boolean;
@@ -26,6 +31,7 @@ type Props = {
   instanceId: string;
   offeringId: string;
   mode?: "overview" | "posttest";
+  appearance?: "platform" | "classroom";
   presentation?: TeacherPresentationMode;
   configHref?: string;
   focusedStudentId?: string;
@@ -64,7 +70,7 @@ function SubmissionDetail({ submission }: { submission: Submission }) {
   </section>;
 }
 
-export function TeacherExperimentResults({ instanceId, offeringId, mode = "overview", presentation = "workspace", configHref, focusedStudentId, studentFilter = "all", revision }: Props) {
+export function TeacherExperimentResults({ instanceId, offeringId, mode = "overview", appearance = "platform", presentation = "workspace", configHref, focusedStudentId, studentFilter = "all", revision }: Props) {
   const [results, setResults] = useState<Results | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
@@ -135,11 +141,12 @@ export function TeacherExperimentResults({ instanceId, offeringId, mode = "overv
     const waiting = results?.studentRows ? notStartedCount : Math.max(0, total - submitted - drafting);
     const countMismatch = submitted + drafting + waiting !== total;
     const projected = presentation !== "workspace";
-    return <section className="classroom-stage space-y-5 text-[var(--pbl-text)]" aria-label="后测进度">
+    return <section className={`classroom-stage space-y-5 text-[var(--pbl-text)] ${appearance === "classroom" ? `${operationStyles.root} ${operationStyles.posttest}` : ""}`} aria-label="后测进度">
       <header className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--pbl-border)] pb-5">
-        <div><p className="text-xs font-semibold tracking-[0.18em] text-[var(--pbl-teacher)]">第 5 阶段 · 实验测验</p><h2 className="mt-2 font-serif text-3xl font-semibold">后测</h2><p className="mt-2 text-sm text-[var(--pbl-text-muted)]">{results?.status === "finished" ? "本场课堂已结束，后测已关闭，已提交的答案保留供查看。" : results?.posttestOpenedAt ? `已于 ${formatDate(results.posttestOpenedAt)} 开放，学生可完成个人后测。` : "进入本阶段后开放个人后测。"}</p></div>
+        <div>{appearance !== "classroom" ? <p className="text-xs font-semibold tracking-[0.18em] text-[var(--pbl-teacher)]">{results?.evaluationContractVersion === 2 ? "实验拓展" : "第 5 阶段 · 实验测验"}</p> : null}<h2 className="mt-2 font-serif text-3xl font-semibold">后测</h2><p className="mt-2 text-sm text-[var(--pbl-text-muted)]">{results?.evaluationContractVersion === 2 ? results.posttestAccess?.status === "open" ? "后测独立开放中，已完成前测并参与课堂的学生可以作答。" : "后测当前关闭，可在实验拓展中独立开放。" : results?.status === "finished" ? "本场课堂已结束，后测已关闭，已提交的答案保留供查看。" : results?.posttestOpenedAt ? `已于 ${formatDate(results.posttestOpenedAt)} 开放，学生可完成个人后测。` : "进入本阶段后开放个人后测。"}</p></div>
         {!projected ? <div className="flex flex-wrap gap-2"><button type="button" className="inline-flex min-h-11 items-center gap-2 rounded-[10px] border border-[var(--pbl-border)] px-4 text-sm font-medium" onClick={() => void load()} disabled={loading}><RefreshCw size={16} />{loading ? "刷新中…" : "刷新进度"}</button>{configHref ? <a className="inline-flex min-h-11 items-center rounded-[10px] border border-[var(--pbl-border)] px-4 text-sm font-medium text-[var(--pbl-teacher)]" href={configHref}>实验配置</a> : null}</div> : null}
       </header>
+      {!projected && results?.evaluationContractVersion === 2 && results.posttestAccess ? <TeacherPosttestAccessControl instanceId={instanceId} access={results.posttestAccess} onChanged={load} /> : null}
       {loading && !results ? <p role="status" className="py-12 text-center text-sm text-[var(--pbl-text-muted)]">正在读取后测进度…</p> : null}
       {error ? <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-red-200 bg-red-50 px-4 py-3 text-sm text-[var(--pbl-danger)]"><span>{error}</span><button type="button" className="min-h-11 font-semibold underline" onClick={() => void load()}>重试</button></div> : null}
       {results && !results.enabled ? <div className="rounded-[14px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-5 py-9 text-center"><h3 className="text-lg font-semibold">本课堂未开启后测</h3><p className="mt-2 text-sm text-[var(--pbl-text-muted)]">可在实验配置中设置前测、后测和题组。</p>{!projected && configHref ? <a href={configHref} className="mt-5 inline-flex min-h-11 items-center rounded-[10px] bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white">进入实验配置</a> : null}</div> : null}
@@ -179,6 +186,7 @@ export function TeacherExperimentResults({ instanceId, offeringId, mode = "overv
     </div>
     {error ? <p role="alert" className="mt-4 text-sm text-[var(--pbl-danger)]">{error}</p> : null}
     {results ? <>
+      {results.evaluationContractVersion === 2 && results.posttestAccess ? <TeacherPosttestAccessControl instanceId={instanceId} access={results.posttestAccess} onChanged={load} /> : null}
       <div className="mt-5 grid gap-3 sm:grid-cols-3"><div className="rounded-xl bg-[var(--pbl-bg)] p-4"><small>教学班学生</small><strong className="mt-1 block text-2xl">{results.enrollmentCount}</strong></div><div className="rounded-xl bg-[var(--pbl-bg)] p-4"><small>已交前测 · 教学班</small><strong className="mt-1 block text-2xl">{results.pretestCount}</strong></div><div className="rounded-xl bg-[var(--pbl-bg)] p-4"><small>已交后测 · 本场参与</small><strong className="mt-1 block text-2xl">{results.posttestCount}/{results.participantCount ?? results.enrollmentCount}</strong></div></div>
       {results.variantCounts?.aPreBPost || results.variantCounts?.bPreAPost ? <p className="mt-3 text-xs text-[var(--pbl-text-muted)]">A 前测 / B 后测：{results.variantCounts.aPreBPost} 人 · B 前测 / A 后测：{results.variantCounts.bPreAPost} 人</p> : null}
       {results.submissions.length ? <div className="mt-5 space-y-3">{results.submissions.map((submission) => <details key={submission.id} className="rounded-xl border border-[var(--pbl-border)]"><summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 p-4 text-sm"><span><strong>{submission.student.displayName}</strong> · {submission.phase === "pretest" ? "前测" : "后测"}{submission.variant !== "none" ? ` · ${submission.variant === "A_PRE_B_POST" ? "A→B" : "B→A"}` : ""} · {new Date(submission.submittedAt).toLocaleString("zh-CN")}</span><span>{submission.objectiveTotal ? `客观题 ${submission.objectiveScore}/${submission.objectiveTotal}` : "无计分题"}</span></summary><div className="space-y-3 border-t border-[var(--pbl-border)] p-4">{submission.questionnaire[submission.phase]?.map((question, index, questions) => <div key={question.id} className="text-sm">{question.group && questions[index - 1]?.group?.id !== question.group.id ? <div className="mb-3 border-l-2 border-[var(--pbl-teacher)] bg-[var(--pbl-bg)] px-3 py-2"><p className="font-semibold">{question.group.title}</p>{question.group.instruction ? <p className="mt-1 whitespace-pre-wrap text-[var(--pbl-text-muted)]">{question.group.instruction}</p> : null}</div> : null}<p className="whitespace-pre-wrap font-medium">{index + 1}. {question.prompt}</p><p className="mt-1">学生作答：{answerText(submission.answers[question.id])}</p>{question.correctAnswer && (Array.isArray(question.correctAnswer) ? question.correctAnswer.length > 0 : true) ? <p className="mt-1 text-[var(--pbl-text-muted)]">参考答案：{answerText(question.correctAnswer)}</p> : null}</div>)}{submission.answers.__skipReason ? <p className="rounded-lg bg-[var(--pbl-bg)] p-3 text-sm">跳题原因：{submission.answers.__skipReason}</p> : null}</div></details>)}</div> : <p className="mt-5 text-sm text-[var(--pbl-text-muted)]">暂无前后测提交记录。</p>}

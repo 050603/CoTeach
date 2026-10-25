@@ -648,6 +648,8 @@ async function executeDelegatedWork(input: {
     history: input.history,
     revisionOf: input.revisionOf,
     deliveredWorkSummary: input.deliveredWorkSummary,
+    includeDelivery: true,
+    researchContext: input.projectSupportContext.promptContext,
   });
   assessmentPrompts.system += `\n若判定为protected或clarify，给学生的解释也必须遵守：${DOCUMENT_DISCUSSION_FIDELITY_RULE}`;
   const assessmentContext = {
@@ -658,6 +660,7 @@ async function executeDelegatedWork(input: {
   const assessmentFingerprint = digest({ ...assessmentContext,
     deliveredWorkSummary: input.deliveredWorkSummary, policyVersion: DOCUMENT_COLLABORATION_POLICY_VERSION,
     deliveryPolicyVersion: DELEGATED_DELIVERY_POLICY_VERSION, explanationFidelityVersion: DOCUMENT_DISCUSSION_FIDELITY_VERSION,
+    researchContext: input.projectSupportContext.promptContext,
     ...headingNumberingAssessmentPolicy(input.request) });
   const sameAssessmentContext = input.prepared?.delegationContextFingerprint === assessmentFingerprint;
   const preparedAssessment = sameAssessmentContext ? jsonRecord(input.prepared?.delegationAssessment) : null;
@@ -685,7 +688,7 @@ async function executeDelegatedWork(input: {
             { role: "assistant" as const, content: generation.drafts.at(-1)! },
             { role: "user" as const, content: "上一条回答未通过结构或引用校验。请修正上面的回答并只返回完整严格 JSON，保留本轮任务和教学边界。accepted 必须填写所有必需字段；requirementAnchor 的 quote 必须逐字出自 source 对应的课程、当前文稿或本次原始完整安排，source=request 不得引用历史消息。materialQuotes 只能引用当前文稿或本次请求的实际整理对象（明确索要课程要求清单时才可引用课程要求），不得混入历史消息。不要将本次修改要求改成上次的审阅建议；范围不明确则 clarify 并只问一个具体问题。" },
           ] : []),
-        ], input.signal, { lightweightScreening: true }));
+        ], input.signal));
         generation.drafts.push(raw);
         generation.pendingRepair = false;
         // Paid bytes precede audit, parsing, and any attempt to reserve a repair.
@@ -714,11 +717,14 @@ async function executeDelegatedWork(input: {
   let assessment = normalizeDelegatedWorkAssessment(reuseAssessment ? preparedAssessment! : await obtainAssessment());
   if (!reuseAssessment) await input.checkpoint({ delegationAssessment: assessment, delegationContextFingerprint: assessmentFingerprint,
     delegationAssessmentRepairUsed: assessmentRepairUsed });
+  const placementRepairState = sameAssessmentContext ? input.prepared?.delegationPlacementRepair as {
+    version?: number; pending?: boolean; raw?: string;
+  } | undefined : undefined;
+  let placementDraft = placementRepairState?.version === 1 && placementRepairState.pending === false
+    && typeof placementRepairState.raw === "string" ? placementRepairState.raw : undefined;
   const placementIssues = inspectDelegatedWorkPlacement(assessment, assessmentContext);
   if (placementIssues.length) {
-    const saved = reuseAssessment ? input.prepared?.delegationPlacementRepair as {
-      version?: number; pending?: boolean; raw?: string;
-    } | undefined : undefined;
+    const saved = reuseAssessment ? placementRepairState : undefined;
     const repair = saved?.version === 1 && typeof saved.pending === "boolean" ? saved : undefined;
     let raw = typeof repair?.raw === "string" ? repair.raw : undefined;
     if (raw === undefined) {
@@ -745,6 +751,7 @@ async function executeDelegatedWork(input: {
     const normalized = normalizeDelegatedWorkAssessment(corrected);
     if (inspectDelegatedWorkPlacement(normalized, assessmentContext).length) throw new Error("AI_DELEGATED_DELIVERY_INCOMPLETE");
     assessment = normalized;
+    placementDraft = raw;
     assessmentRepairUsed = true;
     await input.checkpoint({ delegationAssessment: assessment, delegationContextFingerprint: assessmentFingerprint,
       delegationAssessmentRepairUsed: true, delegationPlacementRepair: { version: 1, pending: false, raw } });
@@ -798,17 +805,35 @@ async function executeDelegatedWork(input: {
       && ["delivery", "review"].includes(savedDelivery.pendingRepair?.kind ?? "")
       && Array.isArray(savedDelivery.pendingRepair?.issues) && savedDelivery.pendingRepair.issues.every(issue => typeof issue === "string")));
   const legacyDraft = reuseAssessment && typeof input.prepared?.delegationDraft === "string" ? input.prepared.delegationDraft : undefined;
+  // The paid combined response is already durable in assessment generation.
+  // Reuse a combined intake or placement-repair delivery only when its own
+  // assessment matches the final validated material identity and placement.
+  // The original rejected draft cannot replace an approved repaired draft.
+  let assessedDraft: string | undefined;
+  for (const assessedRaw of [placementDraft, generation.drafts.at(-1)]) {
+    if (!assessedRaw) continue;
+    try {
+      const candidate = parseLLMJson<Record<string, unknown>>(assessedRaw);
+      if (candidate.deliverable && isValidDelegatedWorkAssessment(candidate, assessmentContext)
+        && isDeepStrictEqual(normalizeDelegatedWorkAssessment(candidate), assessment)
+        && !inspectDelegatedWorkPlacement(assessment, assessmentContext).length) {
+        assessedDraft = assessedRaw;
+        break;
+      }
+    } catch { /* Invalid paid bytes remain available for diagnosis, never application. */ }
+  }
   const deliveryState: DelegatedDeliveryCheckpoint = reusableDeliveryState
     ? { ...savedDelivery as DelegatedDeliveryCheckpoint, repairUsed: savedDelivery!.repairUsed! || assessmentRepairUsed }
     // An old paid draft has unknown repair history: review it, but do not grant
     // a new repair allowance merely because its older checkpoint omitted it.
-    : { version: 1, drafts: legacyDraft === undefined ? [] : [legacyDraft], repairUsed: assessmentRepairUsed || legacyDraft !== undefined, pendingRepair: null };
+    : { version: 1, drafts: legacyDraft !== undefined ? [legacyDraft] : assessedDraft ? [assessedDraft] : [],
+      repairUsed: assessmentRepairUsed || legacyDraft !== undefined, pendingRepair: null };
   const saveDelivery = (state: DelegatedDeliveryCheckpoint) => input.checkpoint({
     delegationAssessment: assessment, delegationAssessmentRepairUsed: assessmentRepairUsed,
     delegationContextFingerprint: assessmentFingerprint, delegationDelivery: state,
     ...(state.drafts.length ? { delegationDraft: state.drafts.at(-1) } : {}),
   });
-  if (!reusableDeliveryState && legacyDraft !== undefined) await saveDelivery(deliveryState);
+  if (!reusableDeliveryState && deliveryState.drafts.length) await saveDelivery(deliveryState);
   let deliveryAttempt = deliveryState.drafts.length;
   let reviewAttempt = 0;
   const deliveryReviewOutputs = sameAssessmentContext ? savedReviewOutputs(input.prepared?.delegationReviewOutputs) : [];
@@ -1788,7 +1813,8 @@ export async function POST(request: NextRequest) {
     // These are operation boundaries, not provider-only or DB-only time: support
     // includes memory/retrieval, model calls retain their existing retries, and
     // durable audits may fall back to the file outbox. Keep the original signal.
-    const projectSupportContext = await timeProgress("document-support-context", () => resolveProjectSupportContext({
+    const [projectSupportContext, deliveredWorkSummary] = await Promise.all([
+      timeProgress("document-support-context", () => resolveProjectSupportContext({
       course: scope.course,
       studentId: scope.student.id,
       participationId: scope.authentication.participationId,
@@ -1796,7 +1822,11 @@ export async function POST(request: NextRequest) {
       history: requestHistory,
       allowRetrieval: !proactive && ["discuss", "check", "delegate"].includes(effectiveIntent),
       signal: taskSignal,
-    }));
+      })),
+      effectiveIntent === "delegate" && (!protectedBoundary || auxiliaryRequest)
+        ? timeProgress("document-delegation-history", () => readDelegatedWorkSummary(taskInput, { signal: taskSignal }))
+        : Promise.resolve(""),
+    ]);
     let result: DocumentCollaborationResponse;
     let memoryCandidates: ProjectMemoryCandidate[] = [];
     if (effectiveIntent === "delegate" && (!protectedBoundary || auxiliaryRequest)) {
@@ -1816,7 +1846,7 @@ export async function POST(request: NextRequest) {
         revisionOf,
         workspaceKind,
         projectSupportContext,
-        deliveredWorkSummary: await timeProgress("document-delegation-history", () => readDelegatedWorkSummary(taskInput, { signal: taskSignal })),
+        deliveredWorkSummary,
         prepared: claim.preparedResponse,
         checkpoint,
         recordModel: (step, attempt) => recordInteractionEvents([{

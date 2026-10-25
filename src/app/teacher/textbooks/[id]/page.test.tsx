@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
 const routeParams = vi.hoisted(() => ({ id: "book-1" }));
-vi.mock("next/navigation", () => ({ useParams: () => routeParams }));
+vi.mock("next/navigation", () => ({ useParams: () => routeParams, useSearchParams: () => new URLSearchParams(window.location.search) }));
 vi.mock("@/components/platform/teacher-shell", () => ({ TeacherPlatformHeader: () => <div />, TeacherPlatformPage: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock("next/dynamic", () => ({ default: () => ({ concepts, onSelect, detail }: { concepts: Array<{ id: string; name: string }>; onSelect: (id: string) => void; detail: ReactNode }) => <div aria-label="教材知识图谱">{concepts.map(c => <button key={c.id} onClick={() => onSelect(c.id)}>{c.name}图谱节点</button>)}{detail}</div> }));
 import TeacherTextbookDetailPage from "./page";

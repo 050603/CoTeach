@@ -10,7 +10,8 @@ import { loadShowcaseState } from "@/lib/showcase/state";
 import { aggregateCommonIssues } from "@/lib/learning-analytics/analyzer";
 import { listProjectDocumentVersions } from "@/lib/project-practice/versions";
 import { loadCompanionState, persistCompanionState } from "@/lib/companion/server-store";
-import { experimentConfigFromActivity, posttestOpenedAt } from "@/lib/platform/experiment";
+import { evaluationContractVersion, experimentConfigFromActivity, posttestAccess, posttestOpenedAt } from "@/lib/platform/experiment";
+import { getStagesForSystemMode } from "@/lib/system-mode";
 import { loadAiLearningTiming } from "./ai-learning-timing";
 import { readStudentCourseCommon } from "./student-read-coalescing";
 import { loadStudentPrivateRows } from "./student-private-read-bundle";
@@ -28,8 +29,8 @@ export function assertImmutableClassroomDesign(before: Course, after: Course) {
     const { resources, pblConfig, ...design } = encodePblTemplate(course).design;
     void resources;
     if (!pblConfig) return design;
-    const { makeArtifactMode, practiceWebSearchEnabled, ...fixedConfig } = pblConfig;
-    void makeArtifactMode; void practiceWebSearchEnabled;
+    const { makeArtifactMode, practiceWebSearchEnabled, documentPasteMonitoringEnabled, ...fixedConfig } = pblConfig;
+    void makeArtifactMode; void practiceWebSearchEnabled; void documentPasteMonitoringEnabled;
     return { ...design, pblConfig: fixedConfig };
   };
   const original = comparableDesign(before);
@@ -166,6 +167,9 @@ async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, r
   });
   return {
     ...base, ...companions, ...showcase,
+    evaluationContractVersion: evaluationContractVersion(runtime) === 2 ? 2 : undefined,
+    posttestAccess: evaluationContractVersion(runtime) === 2 ? posttestAccess(runtime) : undefined,
+    stages: getStagesForSystemMode(undefined, evaluationContractVersion(runtime)),
     uploads,
     aiInteractionEvents,
     projectDocumentVersions: documentVersions,
@@ -188,6 +192,8 @@ async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, r
       ...base.pblConfig,
       ...(runtime.makeArtifactMode ? { makeArtifactMode: runtime.makeArtifactMode } : {}),
       ...(typeof runtime.practiceWebSearchEnabled === "boolean" ? { practiceWebSearchEnabled: runtime.practiceWebSearchEnabled } : {}),
+      // Historical runs stay off; never reapply a subsequently edited template default.
+      documentPasteMonitoringEnabled: runtime.documentPasteMonitoringEnabled === true,
     } as Course["pblConfig"],
     classConfig: runtime.classConfig as Course["classConfig"], uiState: runtime.uiState as Course["uiState"],
     presentingStudentId: runtime.presentingStudentId as string | undefined, presentingGroupId: runtime.presentingGroupId as string | undefined,
@@ -241,6 +247,7 @@ export async function persistInstanceCourse(db: Prisma.TransactionClient, before
     !isDeepStrictEqual(before.classConfig, after.classConfig)
     || before.pblConfig?.makeArtifactMode !== after.pblConfig?.makeArtifactMode
     || before.pblConfig?.practiceWebSearchEnabled !== after.pblConfig?.practiceWebSearchEnabled
+    || (before.pblConfig?.documentPasteMonitoringEnabled === true) !== (after.pblConfig?.documentPasteMonitoringEnabled === true)
   )) throw new ClassroomProjectionError("CLASSROOM_READ_ONLY", "已结束场次的运行配置不可修改");
   if (before.status !== after.status && after.status === "teaching" && instance.activity.chapter.offering.status.toUpperCase() !== "OPEN") throw new ClassroomProjectionError("CLASSROOM_READ_ONLY", "课程当前不可开始授课");
   assertImmutableClassroomDesign(before, after);
@@ -289,8 +296,21 @@ export async function persistInstanceCourse(db: Prisma.TransactionClient, before
         AND sp.status IN ('PENDING', 'ACTIVE', 'EVALUATING')`;
     }
   }
-  const opensPosttest = after.stages[after.currentStageIndex]?.key === "reflection" && after.status === "teaching";
-  await db.classroomInstance.update({ where: { id: instance.id }, data: { runtimeConfig: json({ ...current, ...(opensPosttest && !posttestOpenedAt(current) ? { posttestOpenedAt: transitionAt.toISOString() } : {}), version: (before.version ?? 1) + 1, stageVersion: nextClassroomStageVersion({ ...before, stageVersion: Number(current.stageVersion ?? 1) }, after), currentStageIndex: after.currentStageIndex, classConfig: after.classConfig, makeArtifactMode: after.pblConfig?.makeArtifactMode, practiceWebSearchEnabled: after.pblConfig?.practiceWebSearchEnabled, uiState: after.uiState, presentingStudentId: after.presentingStudentId, presentingGroupId: after.presentingGroupId, resolvedInterventionSignalIds: after.resolvedInterventionSignalIds, courseSummaryPresentation: after.content.courseSummaryPresentation }), status: after.status === "teaching" ? "TEACHING" : after.status === "finished" ? "FINISHED" : "SCHEDULED", ...(after.status === "teaching" && !instance.startedAt ? { startedAt: transitionAt } : {}), ...(after.status === "finished" && !instance.endedAt ? { endedAt: transitionAt } : {}) } });
+  const opensPosttest = evaluationContractVersion(current) !== 2 && after.stages[after.currentStageIndex]?.key === "reflection" && after.status === "teaching";
+  await db.classroomInstance.update({ where: { id: instance.id }, data: { runtimeConfig: json({ ...current, ...(opensPosttest && !posttestOpenedAt(current) ? { posttestOpenedAt: transitionAt.toISOString() } : {}), version: (before.version ?? 1) + 1, stageVersion: nextClassroomStageVersion({ ...before, stageVersion: Number(current.stageVersion ?? 1) }, after), currentStageIndex: after.currentStageIndex, classConfig: after.classConfig, makeArtifactMode: after.pblConfig?.makeArtifactMode, practiceWebSearchEnabled: after.pblConfig?.practiceWebSearchEnabled, documentPasteMonitoringEnabled: after.pblConfig?.documentPasteMonitoringEnabled === true, uiState: after.uiState, presentingStudentId: after.presentingStudentId, presentingGroupId: after.presentingGroupId, resolvedInterventionSignalIds: after.resolvedInterventionSignalIds, courseSummaryPresentation: after.content.courseSummaryPresentation }), status: after.status === "teaching" ? "TEACHING" : after.status === "finished" ? "FINISHED" : "SCHEDULED", ...(after.status === "teaching" && !instance.startedAt ? { startedAt: transitionAt } : {}), ...(after.status === "finished" && !instance.endedAt ? { endedAt: transitionAt } : {}) } });
+  const closesContentMonitoring = before.pblConfig?.documentPasteMonitoringEnabled === true && (
+    after.pblConfig?.documentPasteMonitoringEnabled !== true
+    || (before.status === "teaching" && after.status !== "teaching")
+    || (before.stages[before.currentStageIndex]?.key === "make" && after.stages[after.currentStageIndex]?.key !== "make")
+    || ((before.pblConfig?.makeArtifactMode ?? "document") === "document" && (after.pblConfig?.makeArtifactMode ?? "document") !== "document")
+  );
+  if (closesContentMonitoring) {
+    // Keep cancellation and transient text removal in this same transaction.
+    // Lock the classroom before its tasks, as the worker does when committing.
+    // Keep the isolated course reader free of authoring and authentication dependencies.
+    const { cancelContentMonitorChecks } = await import("@/lib/project-practice/content-monitor-cancellation");
+    await cancelContentMonitorChecks(db, instance.id);
+  }
   if (before.status !== after.status) {
     const action = after.status === "teaching" ? "start" : "finish";
     if (action === "finish") await db.classroomParticipation.updateMany({ where: { instanceId: instance.id, completedAt: null }, data: { completedAt: transitionAt } });
@@ -300,7 +320,15 @@ export async function persistInstanceCourse(db: Prisma.TransactionClient, before
     const participation = participationFor(student.id);
     if (!participation) continue;
     const previous = before.students.find(s => s.id === student.id);
-    if (JSON.stringify(previous) !== JSON.stringify(student)) await db.classroomParticipation.update({ where: { id: participation.id }, data: { stageProgress: json({ ...object(participation.stageProgress), progress: student.stageProgress }), ...(student.lastSeenAt ? { lastEnteredAt: new Date(student.lastSeenAt) } : {}) } });
+    const studentProgress = { ...student.stageProgress };
+    if (evaluationContractVersion(current) === 2) {
+      // Generic actions (including rejoining and teacher projection saves) must not
+      // overwrite the authoritative self/peer evaluation completion written by PBL.
+      const evaluationProgress = object(object(participation.stageProgress).progress).reflection;
+      if (typeof evaluationProgress === "number") studentProgress.reflection = evaluationProgress;
+      else delete studentProgress.reflection;
+    }
+    if (JSON.stringify(previous) !== JSON.stringify(student)) await db.classroomParticipation.update({ where: { id: participation.id }, data: { stageProgress: json({ ...object(participation.stageProgress), progress: studentProgress }), ...(student.lastSeenAt ? { lastEnteredAt: new Date(student.lastSeenAt) } : {}) } });
     const aiProgress = after.aiLearningProgress?.[student.id];
     if (aiProgress && JSON.stringify(aiProgress) !== JSON.stringify(before.aiLearningProgress?.[student.id])) {
       const workspace = await db.studentProjectWorkspace.findUnique({ where: { participationId: participation.id } });

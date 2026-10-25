@@ -12,6 +12,7 @@ import { EXPERIMENT_BULK_EXAMPLE, exportExperimentConfigJson, importExperimentCo
 import { EXPERIMENT_QUESTION_LIMIT, ExperimentConfigSchema, experimentQuestionBankLimit, groupExperimentQuestions, type ExperimentConfig, type ExperimentQuestion } from "@/lib/platform/experiment";
 import { COTEACH_ASSESSMENT_TEMPLATE, createCoTeachAssessmentTemplate } from "@/lib/platform/experiment-templates";
 import { clientUUID } from "@/lib/uuid";
+import { TeacherExperimentExtension } from "@/components/platform/teacher-experiment-extension";
 
 type ClassroomActivity = { id: string; title: string; type: string; version: number; config?: Record<string, unknown> & { experiment?: ExperimentConfig } };
 type Offering = { id: string; name: string; chapters: Array<{ id: string; title: string; activities: ClassroomActivity[] }> };
@@ -206,6 +207,7 @@ export default function TeacherClassroomExperimentPage() {
       {error ? <p role="alert" className="rounded-lg border border-[var(--pbl-danger)] bg-[var(--pbl-surface)] p-3 text-sm text-[var(--pbl-danger)]">{error}</p> : null}
       {notice ? <p role="status" className="rounded-lg border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-3 text-sm text-[var(--pbl-teacher)]">{notice}</p> : null}
       {!loading && target ? <>
+        <TeacherExperimentExtension activityId={activityId} offeringId={offeringId} />
         <div className="grid gap-3 sm:grid-cols-3">
           <div className="rounded-xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-4"><small className="text-[var(--pbl-text-muted)]">实验模式</small><strong className="mt-1 block text-lg">{draft.enabled ? "已开启" : "未开启"}</strong></div>
           <div className="rounded-xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-4"><small className="text-[var(--pbl-text-muted)]">前测题数</small><strong className="mt-1 block text-lg">{totalPre}</strong></div>

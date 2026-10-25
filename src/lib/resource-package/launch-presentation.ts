@@ -60,7 +60,7 @@ export function buildAdaptedLaunchPages(draft: ResourcePackageDraft, sourcePptx?
     { title: "项目实践与课次检查点", subtitle: `${stage("make").durationMin}分钟，把理论用于个人项目`, layout: "sequence", items: (stage("make").checkpoints?.length ? stage("make").checkpoints! : lines(stage("make").requirements)).map((text, index) => ({ heading: `检查点 ${index + 1}`, text })) },
     { title: "最终交付：提交完整的个人作品", layout: "outline", items: (draft.finalDeliverables ?? []).map((item) => ({ heading: item.name, text: item.requirements })) },
     { title: "成果展示：全员提交，教师选取现场汇报", subtitle: `汇报、讨论与衔接共${stage("showcase").durationMin}分钟，教师控制现场队列与节奏`, layout: "sequence", items: [{ heading: "所有学生", text: "提交个人作品与汇报材料，清楚说明关键决策及 AI 协作过程。" }, { heading: "入选学生", text: "阐述理论依据、活动亮点和作品证据，回答听众的问题。" }, { heading: "其他学生", text: "根据评价维度提出具体问题与改进意见。" }] },
-    { title: "评价：依据作品证据与过程记录", subtitle: `正式评分来源：教师${rubric?.sourceWeights.teacher ?? 60}% · AI${rubric?.sourceWeights.ai ?? 40}%`, layout: "rubric", items: rubric?.dimensions.map((item) => ({ heading: `${item.name} · ${item.weight}%`, text: item.description })) ?? [] },
+    { title: "评价：依据作品证据与过程记录", subtitle: rubric?.scoringMode === "teacher-final" ? "教师定评 · 自评、互评与AI过程建议分别呈现" : `正式评分来源：教师${rubric?.sourceWeights.teacher ?? 60}% · AI${rubric?.sourceWeights.ai ?? 40}%`, layout: "rubric", items: rubric?.dimensions.map((item) => ({ heading: `${item.name} · ${item.weight}%`, text: item.description })) ?? [] },
     { title: "反思：说明你的判断与下一次改进", subtitle: `${stage("reflection").durationMin}分钟，完成个人反思`, layout: "outline", items: (draft.reflectionQuestionSet?.questions ?? draft.reflectionQuestions.map((prompt) => ({ prompt }))).map((question, index) => ({ heading: `反思 ${index + 1}`, text: question.prompt })) },
   ];
   if (!sourcePptx) return defaults;

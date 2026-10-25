@@ -27,10 +27,12 @@ export function CourseTextbookSelector({
   value,
   onChange,
   disabled,
+  returnTo,
 }: {
   value: CourseTextbookSelection[];
   onChange: (value: CourseTextbookSelection[]) => void;
   disabled?: boolean;
+  returnTo?: string;
 }) {
   const [books, setBooks] = useState<TextbookOption[]>([]);
   const [sections, setSections] = useState<Record<string, SectionOption[]>>({});
@@ -104,7 +106,7 @@ export function CourseTextbookSelector({
         <h3 id="course-textbook-heading">课程教材</h3>
         <p>选用已解析教材，课程图谱将保留对应版本与原文依据。</p>
       </div>
-      <Link className={styles.manageLink} href="/teacher/textbooks">管理教材库</Link>
+      <Link className={styles.manageLink} href={returnTo ? `/teacher/textbooks?returnTo=${encodeURIComponent(returnTo)}` : "/teacher/textbooks"}>管理教材库</Link>
     </header>
     {books.length === 0 ? <div className={styles.empty}><p>暂无已就绪教材</p><span>先到教材库导入 DOCX，完成解析后即可在这里选用。</span></div> : <ul className={styles.bookList}>
       {books.map((book) => {

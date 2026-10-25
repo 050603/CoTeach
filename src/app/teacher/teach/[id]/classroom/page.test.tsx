@@ -2,11 +2,8 @@ import type { ReactNode } from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
-  ClassroomToolPopover,
-  DEFAULT_CLASSROOM_DATA_SIDEBAR_COLLAPSED,
   deriveMakeStageLearningMetrics,
   formatAverageInteractionCount,
-  shouldShowClassroomDataSidebar,
   TimerPanel,
 } from "./classroom-page-parts";
 import type { ClassroomTimingSnapshot } from "@/lib/classroom/timing";
@@ -65,7 +62,7 @@ describe("ending a classroom", () => {
   it("shows unsaved-data failures inside the confirmation and retries before ending", async () => {
     classroom.flushSaves.mockResolvedValueOnce(false);
     render(<TeachClassroomPage />);
-    fireEvent.click(screen.getAllByRole("button", { name: "结束授课" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "结束课堂" })[0]);
     const dialog = screen.getByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "结束课堂" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("课堂数据尚未保存，请重试");
@@ -79,7 +76,7 @@ describe("ending a classroom", () => {
   it("keeps a failed finish acknowledgement in the dialog until its saved retry succeeds", async () => {
     classroom.flushSaves.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     const view = render(<TeachClassroomPage />);
-    fireEvent.click(screen.getAllByRole("button", { name: "结束授课" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "结束课堂" })[0]);
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "结束课堂" }));
     expect(await within(screen.getByRole("alertdialog")).findByRole("alert")).toHaveTextContent("结束课堂未保存，请重试");
     expect(classroom.replace).not.toHaveBeenCalled();
@@ -96,7 +93,7 @@ describe("ending a classroom", () => {
     classroom.flushSaves.mockResolvedValueOnce(failure === "finish acknowledgement");
     if (failure === "finish acknowledgement") classroom.flushSaves.mockResolvedValueOnce(false);
     const view = render(<TeachClassroomPage />);
-    fireEvent.click(screen.getAllByRole("button", { name: "结束授课" })[0]);
+    fireEvent.click(screen.getAllByRole("button", { name: "结束课堂" })[0]);
     const dialog = screen.getByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "结束课堂" }));
     await within(dialog).findByRole("alert");
@@ -181,24 +178,7 @@ describe("TimerPanel", () => {
   });
 });
 
-describe("classroom data sidebar", () => {
-  it("stays collapsed by default in all five teaching stages", () => {
-    expect(DEFAULT_CLASSROOM_DATA_SIDEBAR_COLLAPSED).toBe(true);
-    for (const stageKey of ["launch", "ai-learning", "make", "showcase", "reflection"]) {
-      expect(shouldShowClassroomDataSidebar(stageKey, DEFAULT_CLASSROOM_DATA_SIDEBAR_COLLAPSED)).toBe(false);
-    }
-  });
-
-  it("can expand in every teaching stage except showcase", () => {
-    expect(shouldShowClassroomDataSidebar("showcase", false)).toBe(true);
-    expect(shouldShowClassroomDataSidebar("launch", false)).toBe(true);
-    expect(shouldShowClassroomDataSidebar("ai-learning", false)).toBe(true);
-    expect(shouldShowClassroomDataSidebar("proposal", false)).toBe(true);
-    expect(shouldShowClassroomDataSidebar("make", true)).toBe(false);
-    expect(shouldShowClassroomDataSidebar("make", false)).toBe(true);
-    expect(shouldShowClassroomDataSidebar("reflection", false)).toBe(true);
-  });
-
+describe("classroom learning metrics", () => {
   it("separates submission, learning alerts, and average AI interactions", () => {
     const course = {
       students: [{ id: "student-1" }, { id: "student-2" }],
@@ -237,15 +217,5 @@ describe("classroom data sidebar", () => {
     expect(metrics.suggestionDecisionEvents).toHaveLength(2);
     expect(metrics.adoptedSuggestionEvents).toHaveLength(1);
     expect(metrics.suggestionAcceptanceRate).toBe(50);
-  });
-});
-
-describe("classroom header tools", () => {
-  it("anchors desktop tool content to the triggering button wrapper", () => {
-    const { container } = render(<ClassroomToolPopover onClose={vi.fn()}><div>工具内容</div></ClassroomToolPopover>);
-    const popover = container.firstElementChild;
-    expect(popover?.className).toContain("absolute");
-    expect(popover?.className).toContain("top-[calc(100%+12px)]");
-    expect(screen.getByText("工具内容")).toBeTruthy();
   });
 });
