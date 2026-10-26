@@ -82,8 +82,9 @@ try {
   deploy();
   db = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
   const userData = (key) => ({ username: key, usernameKey: key, displayName: key, passwordHash: "test-only-unusable-hash" });
-  const first = await db.user.create({ data: userData("first") });
-  const second = await db.user.create({ data: userData("second") });
+  // This fixture precedes later User columns; select only the historical ID.
+  const first = await db.user.create({ data: userData("first"), select: { id: true } });
+  const second = await db.user.create({ data: userData("second"), select: { id: true } });
   const offering = await db.courseOffering.create({ data: { name: "Research verification" } });
   const enrollment = await db.enrollment.create({ data: { userId: first.id, offeringId: offering.id } });
   const chapter = await db.chapter.create({ data: { offeringId: offering.id, title: "Chapter", position: 0 } });
@@ -159,7 +160,9 @@ try {
     'server-only': [path.join(root, 'node_modules/next/dist/compiled/server-only/empty.js')],
   } } }));
   environment.NODE_OPTIONS = [environment.NODE_OPTIONS, "--conditions=import"].filter(Boolean).join(" ");
-  if (process.env.OPENPBL_VERIFY_PBL_EVALUATION_ONLY === "1") {
+  if (process.env.OPENPBL_VERIFY_RECOVERY_ONLY === "1") {
+    console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-student-password-recovery.ts"], { cwd: root, env: { ...environment, REDIS_URL: "", OPENPBL_VERIFICATION_MARKER: container }, timeout: 180_000 }));
+  } else if (process.env.OPENPBL_VERIFY_PBL_EVALUATION_ONLY === "1") {
     console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-pbl-evaluation.ts"], { cwd: root, env: { ...environment, REDIS_URL: "", OPENPBL_VERIFICATION_MARKER: container }, timeout: 180_000 }));
   } else if (process.env.OPENPBL_VERIFY_RESEARCH_EXPORT_ONLY === "1") {
     console.log(command("pnpm", ["exec", "tsx", "--tsconfig", verificationConfig, "scripts/verify-classroom-research-export.ts"], { cwd: root, env: { ...environment, OPENPBL_VERIFICATION_MARKER: container }, timeout: 180_000 }));

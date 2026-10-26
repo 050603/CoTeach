@@ -1,6 +1,6 @@
 # CoTeach 数据库设计
 
-系统使用 PostgreSQL 16、pgvector 与 Prisma 6，连接由 `DATABASE_URL` 配置。当前 [Prisma schema](../prisma/schema.prisma) 定义 **72 个业务与基础设施模型**，不含 Prisma 的迁移记录表；实际部署库以已应用的[迁移链](../prisma/migrations)为准。
+系统使用 PostgreSQL 16、pgvector 与 Prisma 6，连接由 `DATABASE_URL` 配置。当前 [Prisma schema](../prisma/schema.prisma) 定义 **76 个业务与基础设施模型**，不含 Prisma 的迁移记录表；实际部署库以已应用的[迁移链](../prisma/migrations)为准。
 
 数据库承载教学班、可复用备课、课堂运行、学生学习记录、教材证据与实验测量。应用中的 `Course` 等类型是读取视图，持久化以本文列出的实体为准。
 
@@ -26,12 +26,17 @@ TextbookRetrievalItem → TextbookEmbedding ← EmbeddingProfile
 
 ## 数据表清单
 
-### 用户与认证（2）
+### 用户与认证（3）
 
 | 表 | 存储内容 |
 | --- | --- |
 | `User` | 统一账号、学生/教师角色、密码哈希、状态、会话版本和最后登录时间。 |
 | `PasswordResetToken` | 令牌哈希、用户、有效期和一次性使用状态。 |
+| `StudentPasswordResetRequest` | 学生重置申请、浏览器凭据摘要、教师审批、有效期、取消和一次性使用状态。 |
+
+学生提交申请时，服务端生成随机浏览器凭据，通过 HttpOnly、SameSite=Strict Cookie 绑定申请；数据库仅保存带用途前缀的 SHA-256 摘要。每个账号同时只有一条有效申请，其他浏览器无法替换。教师必须有该学生的教学班权限，并针对具体申请允许或取消；等待 30 分钟，允许后 10 分钟内有效。消费时再次验证教师和选课权限，在同一事务内记录使用、更新密码、递增会话版本并作废历史重置凭据。旧链接和恢复码入口已停用，历史表及字段保留用于兼容迁移。
+
+数据库回归使用一次性 PostgreSQL 容器：`OPENPBL_VERIFY_RECOVERY_ONLY=1 node scripts/verify-research-database.mjs`，覆盖浏览器绑定、教师授权、并发单次重置、取消、过期和旧会话失效。
 
 ### 教学班与活动（8）
 

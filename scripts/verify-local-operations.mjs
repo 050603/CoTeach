@@ -58,7 +58,7 @@ await check('c-compile-stdin-and-run', () => request(3002, '/execute', {
 await check('sandbox-resource-limits', () => request(3002, '/execute', { artifact: artifact('python', `import resource,json,os
 print(json.dumps({key:list(resource.getrlimit(getattr(resource,key))) for key in ['RLIMIT_CPU','RLIMIT_AS','RLIMIT_NPROC','RLIMIT_NOFILE','RLIMIT_FSIZE']}))
 assert 'CODE_RUNNER_TOKEN' not in os.environ
-assert not os.path.exists('/home/lkj/OpenPBL/openPBL/deploy/secrets')
+assert not os.path.exists(${JSON.stringify(path.join(root, 'deploy/secrets'))})
 `) }), ({ body }) => {
   assert.equal(body.status, 'success');
   const limits = JSON.parse(body.stdout);

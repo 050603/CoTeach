@@ -272,13 +272,13 @@ export type WhiteboardNode = {
 };
 
 /**
- * A tldraw-based collaborative board snapshot stored per group.
- * The snapshot is opaque to the session layer (we never inspect its internals);
- * we only persist it and pass it back to tldraw for rendering.
+ * A legacy collaborative board snapshot stored per group.
+ * Keep the opaque data contract so saved sessions remain readable even though
+ * the unconnected tldraw synchronization prototype is no longer distributed.
  */
 export type GroupBoard = {
   groupId: string;
-  /** Serialized tldraw TLSnapshot (JSON-serializable). */
+  /** Historical serialized board snapshot (JSON-serializable). */
   snapshot: unknown;
   /** ISO timestamp of the last persisted update. Used for polling merge. */
   updatedAt: string;

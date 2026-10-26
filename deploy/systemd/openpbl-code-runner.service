@@ -6,9 +6,9 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-WorkingDirectory=/home/lkj/OpenPBL/openPBL
+WorkingDirectory=%h/OpenPBL/openPBL
 Environment=OPENPBL_CODE_RUNNER_PORT=3002
-ExecStart=/home/lkj/OpenPBL/openPBL/scripts/openpbl-production-service.sh run-code-runner
+ExecStart=%h/OpenPBL/openPBL/scripts/openpbl-production-service.sh run-code-runner
 Restart=always
 RestartSec=5s
 TimeoutStopSec=15s

@@ -22,10 +22,10 @@ services:
       dockerfile: Dockerfile
     image: coteach-app:latest
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
       # WebSocket server (Stage 4 realtime). Exposed for direct local testing;
       # in production Nginx proxies /ws to this port (see docker-compose.prod.yml).
-      - "3001:3001"
+      - "127.0.0.1:3001:3001"
     env_file:
       - .env.local
     environment:
@@ -70,10 +70,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     # Expose 5432 to host so the local Next.js dev server (running outside
     # Docker) can connect via DATABASE_URL=...@localhost:5432/openpbl.
-    # In production the app runs inside the compose network and talks to
-    # `postgres:5432` directly, but this port mapping is harmless there.
+    # Bind only to loopback; production uses docker-compose.prod.yml.
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -93,7 +92,7 @@ services:
     image: redis:7-alpine
     # Expose Redis for a local Next.js process running outside Compose.
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     # Disable Redis persistence — the cache is ephemeral by design and we
     # don't want to lose memory to AOF/RDB writes. Re-enable if you start
     # using Redis for durable state.

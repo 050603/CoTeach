@@ -1,5 +1,31 @@
 .root { display: flex; flex-direction: column; min-width: 0; min-height: 100%; color: #243447; background: #fcfbf8; padding: clamp(16px, 2vw, 36px); font-size: clamp(16px, 1.2vw, 23px); line-height: 1.6; overflow-wrap: anywhere; }
 .root[hidden] { display: none; }
+.root.embedded { min-height: 0; padding: 0; background: transparent; font-size: 15px; }
+.embedded .header { margin-bottom: 16px; }
+.embedded .toolbar { width: 100%; gap: 12px; }
+.embedded .tabs { flex: none; padding: 3px; }
+.root.embedded button { min-height: 36px; padding: 6px 10px; }
+.inlineSelector { display: flex; min-width: 0; flex: 1; align-items: center; gap: 8px; color: #617188; font-size: 14px; }
+.inlineSelector select { min-width: 0; width: 100%; flex: 1; min-height: 36px; border: 1px solid #cbd5df; border-radius: 8px; padding: 6px 10px; background: transparent; color: #344a6a; font: inherit; text-overflow: ellipsis; }
+.embedded .inlineSelector select { background: transparent; }
+.inlineSelector option { background: #f4f6f8; }
+.inlineSelector select:focus-visible { outline: 2px solid #344a6a; outline-offset: 3px; }
+.embedded .question h3 { font-size: clamp(20px, 1.6vw, 28px); margin-bottom: 16px; }
+.embedded .content { grid-template-columns: minmax(0, 1.7fr) minmax(210px, .8fr); gap: 20px; }
+.embedded .statistics { padding-left: 20px; }
+.embedded .metrics dd { font-size: 30px; }
+.embedded .options li { padding: 12px; background: transparent; }
+.embedded .matching li { background: transparent; }
+.embedded .options { gap: 10px; }
+.embedded .navigation { margin-top: 20px; }
+.root.simplified .content { display: block; }
+.simplified .header { margin-bottom: 12px; }
+.simplified .toolbar { gap: 8px; }
+.root.simplified .inlineSelector { flex: 1 1 160px; gap: 6px; white-space: nowrap; }
+.relatedCourseware { flex: none; white-space: nowrap; }
+.summary { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-bottom: 18px; color: #617188; font-size: 14px; }
+.summary > span { white-space: nowrap; }
+.root.simplified .answerToggle { width: auto; }
 .root button, .directory button { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: 8px; border: 1px solid #cbd5df; border-radius: 8px; padding: 8px 14px; background: white; color: #344a6a; cursor: pointer; font: inherit; }
 .root button:focus-visible, .directory button:focus-visible, .directory summary:focus-visible { outline: 2px solid #344a6a; outline-offset: 3px; }
 .root button:disabled { cursor: default; opacity: .4; }
@@ -30,6 +56,7 @@
 .track { flex: 1; height: 8px; overflow: hidden; border-radius: 4px; background: #e9edf2; }
 .track i { display: block; height: 100%; background: #6d86a6; }
 .knowledgePoints { color: #617188; font-size: .8em; margin-top: 20px; }
+.knowledgePoints button { margin: 2px 4px; font-size: 14px; }
 .statistics { border-left: 1px solid #d9e0e7; padding-left: clamp(20px, 2vw, 32px); }
 .statistics > h3 { font-weight: 650; font-size: 1.05em; margin: 0 0 20px; }
 .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 0 0 20px; }
@@ -85,6 +112,8 @@
 .questionList button > span { color: #617188; font-size: .8em; }
 .questionList button > strong { font-weight: 550; max-height: 8em; overflow-y: auto; }
 @media (max-width: 1050px) { .content { grid-template-columns: minmax(0, 1fr); } .statistics { border-left: 0; border-top: 1px solid #d9e0e7; padding: 24px 0 0; } .metrics { max-width: 500px; } }
+@media (max-width: 1100px) { .embedded .content { grid-template-columns: minmax(0, 1fr); } .embedded .statistics { border-left: 0; border-top: 1px solid #d9e0e7; padding: 20px 0 0; } }
+@media (max-width: 700px) { .embedded .tabs { width: auto; } .inlineSelector { flex-basis: 100%; } }
 @media (max-width: 700px) { .header { align-items: stretch; } .toolbar { width: 100%; justify-content: space-between; } .tabs { width: 100%; } .tabs button { flex: 1; } .directoryContent { grid-template-columns: minmax(0, 1fr); } .directoryFilters { border-bottom: 1px solid #d9e0e7; } .question h3 { font-size: 23px; } .options li { padding: 12px; } .navigation { gap: 12px; } .root button { padding: 8px 10px; } }
 @media (max-width: 400px) { .matching { grid-template-columns: minmax(0, 1fr); } .titleRow { gap: 8px; } .titleRow h2 { width: 100%; } .optionStats { gap: 10px; } .navigation button { gap: 3px; } }
 @media (max-height: 650px) { .root { padding: 16px; } .header { margin-bottom: 16px; } .directory { padding: 16px; } .directoryHeader { padding-bottom: 12px; } }

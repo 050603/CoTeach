@@ -1,6 +1,6 @@
 /** Independent real HTTP/WS contention probe. Creates only UUID-owned fixtures;
  * never restarts services or changes a non-fixture classroom. Short JWTs remain
- * in memory. Historical full run: CAPACITY_CONNECT_HOST=172.16.185.157 pnpm exec tsx scripts/verify-projection-http-contention.mjs
+ * in memory. Set CAPACITY_CONNECT_HOST explicitly for an authorized non-loopback target.
  * Disposable incremental run: set PROJECTION_CONTENTION_MODE=incremental,
  * CAPACITY_BASE_URL, CAPACITY_DATABASE_URL, JWT_SECRET, CLASSROOM_DATA_DIR,
  * PROJECTION_CONTENTION_OUTPUT_DIR and OPENPBL_VERIFICATION_MARKER explicitly.

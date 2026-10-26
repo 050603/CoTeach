@@ -41,3 +41,6 @@
 .studentList :global(.truncate) { white-space: normal; overflow-wrap: anywhere; }
 .posttest header h2 { margin-top: 0; color: #344a6a; font-family: inherit; font-size: clamp(24px, 2vw, 32px); }
 @media (max-width: 700px) { .root :global(.classroom-stage-header) { align-items: flex-start; } .drawerBody { padding: 12px; } }
+
+.wideDrawer { width: min(960px, 100vw); }
+@media (max-width: 700px) { .wideDrawer { width: 100vw; } }

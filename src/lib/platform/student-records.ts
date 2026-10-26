@@ -3,6 +3,7 @@ import type { AuthClaims } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/client";
 import { requireTeacherUser, type PlatformDb } from "./access";
 import { PlatformError } from "./repository";
+import { hasFinalClassroomOutput, isSubmittedTeacherEvaluation, teacherEvaluationSummary } from "./classroom-record-summary";
 
 const FINAL_STATUSES = new Set(["SUBMITTED", "COMPLETED", "PUBLISHED", "READY"]);
 const ACTIVE_ENROLLMENT_STATUSES = ["ACTIVE", "active", "COMPLETED", "completed"];
@@ -67,23 +68,6 @@ function iso(value: Date | null | undefined): string | null {
 function latest(values: Array<Date | null | undefined>): string | null {
   const dates = values.filter((value): value is Date => value instanceof Date);
   return dates.length ? new Date(Math.max(...dates.map((value) => value.getTime()))).toISOString() : null;
-}
-
-function hasFinalClassroomOutput(participation: {
-  submissions: Array<{ status: string; submittedAt: Date | null }>;
-  artifacts: Array<{ versions: Array<{ status: string; submittedAt: Date | null }> }>;
-}) {
-  return participation.submissions.some((item) => FINAL_STATUSES.has(item.status.toUpperCase()) && item.submittedAt)
-    || participation.artifacts.some((artifact) => artifact.versions.some((version) => FINAL_STATUSES.has(version.status.toUpperCase()) && version.submittedAt));
-}
-
-function isSubmittedTeacherEvaluation(evaluation: { evaluatorType: string; type?: string; result?: unknown }): boolean {
-  if (evaluation.evaluatorType.toUpperCase() !== "TEACHER") return false;
-  if (!evaluation.type?.startsWith("PBL_")) return true;
-  const result = evaluation.result && typeof evaluation.result === "object" && !Array.isArray(evaluation.result)
-    ? evaluation.result as Record<string, unknown> : {};
-  // Draft observations and publication receipts cannot stand in for a submitted teacher grade.
-  return evaluation.type === "PBL_TEACHER" && result.status === "submitted";
 }
 
 function hasClassroomLearningEvidence(participation: {
@@ -307,6 +291,7 @@ export async function getOfferingStudentDetail(claims: AuthClaims, offeringId: s
       artifacts: participation.artifacts.map((artifact) => ({ ...artifact, status: artifact.status.toLowerCase(), versions: artifact.versions.filter((version) => FINAL_STATUSES.has(version.status.toUpperCase())).map((version) => ({ ...version, status: version.status.toLowerCase(), submittedAt: iso(version.submittedAt), createdAt: version.createdAt.toISOString() })) })).filter((artifact) => artifact.versions.length),
       reflections: participation.reflections.map((item) => ({ ...item, createdAt: item.createdAt.toISOString() })),
       evaluations: participation.evaluations.map((item) => ({ id: item.id, evaluatorType: item.evaluatorType, type: item.type, content: item.content, score: item.score?.toString() ?? null, createdAt: item.createdAt.toISOString() })),
+      evaluationSummary: teacherEvaluationSummary(participation.evaluations, hasFinalClassroomOutput(participation)),
       pendingTeacherEvaluation: hasFinalClassroomOutput(participation) && !participation.evaluations.some(isSubmittedTeacherEvaluation),
     })),
     updatedAt: at.toISOString(),

@@ -132,7 +132,6 @@ async function checkFs(): Promise<CheckResult> {
   const directories = [
     process.env.UPLOAD_DIR || path.resolve(".openpbl-data/uploads"),
     process.env.CLASSROOM_DATA_DIR || path.resolve("data/classrooms"),
-    process.env.WHITEBOARD_DATA_DIR || path.resolve(".openpbl-data/whiteboards"),
   ];
   for (const directory of directories) {
     const probe = path.join(directory, `.health-${randomUUID()}`);

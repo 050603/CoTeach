@@ -40,7 +40,7 @@ test('incremental targets cannot use the deployed domain, LAN route or productio
     'http://127.0.0.1:3000', 'http://127.0.0.1:3002', 'https://127.0.0.1', 'http://127.0.0.1']) {
     await assert.rejects(configure(isolated({ CAPACITY_BASE_URL })), /loopback|production service ports/);
   }
-  await assert.rejects(configure(isolated({ CAPACITY_CONNECT_HOST: '172.16.185.157' })), /loopback/);
+  await assert.rejects(configure(isolated({ CAPACITY_CONNECT_HOST: '192.168.50.10' })), /loopback/);
   for (const suffix of ['/api', '/?token=credential', '/#fragment']) {
     await assert.rejects(configure(isolated({ CAPACITY_BASE_URL: `http://127.0.0.1:3198${suffix}` })), /must be an origin/);
   }

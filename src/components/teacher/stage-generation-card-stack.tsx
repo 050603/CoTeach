@@ -12,8 +12,8 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
-import { motion, useReducedMotion } from "motion/react";
-import { useEffect, useMemo, useState } from "react";
+import { GenerationCardDeck } from "./generation-card-deck";
+import { useMemo } from "react";
 import { cn } from "@/lib/utils";
 
 export type StageGenerationKind =
@@ -136,63 +136,15 @@ export function StageGenerationCardStack({
       items: item.items.filter(Boolean).slice(0, 3),
     }));
   }, [fallbackCards, liveCards]);
-  const [stack, setStack] = useState(() => cards.map((item) => item.id));
-  const reducedMotion = useReducedMotion();
-  const cardIds = cards.map((item) => item.id).join("|");
-
-  useEffect(() => {
-    const nextIds = cardIds ? cardIds.split("|") : [];
-    queueMicrotask(() => setStack(nextIds));
-  }, [cardIds]);
-
-  useEffect(() => {
-    if (!running || reducedMotion) return;
-    const timer = window.setInterval(() => {
-      setStack((current) => {
-        const next = [...current];
-        const top = next.pop();
-        return top ? [top, ...next] : current;
-      });
-    }, 5_600);
-    return () => window.clearInterval(timer);
-  }, [reducedMotion, running]);
-
-  const cardById = useMemo(() => new Map(cards.map((item) => [item.id, item])), [cards]);
 
   return (
     <div className={cn("relative mx-auto h-[300px] w-full max-w-[430px]", className)}>
       <div className="stage-card-glow absolute left-1/2 top-1/2 h-40 w-64 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[radial-gradient(ellipse,rgba(59,130,246,.20),rgba(249,115,22,.08)_52%,transparent_72%)] blur-2xl" />
       <div className="absolute left-1/2 top-1/2 h-[214px] w-[310px] -translate-x-1/2 -translate-y-1/2 [perspective:1000px]">
-        {stack.map((id, index) => {
-          const page = cardById.get(id);
-          if (!page) return null;
-          const depth = stack.length - index - 1;
-          const active = index === stack.length - 1;
-          return (
-            <motion.article
-              animate={{
-                opacity: 1 - depth * 0.12,
-                rotateZ: depth * -2.1,
-                rotateX: depth * 1.2,
-                scale: 1 - depth * 0.052,
-                x: depth * 9,
-                y: depth * -9,
-                z: depth * -30,
-              }}
-              className="absolute inset-0 overflow-hidden rounded-[14px] border border-stone-200 bg-white shadow-[0_20px_48px_rgba(41,37,36,.18)] [backface-visibility:hidden] [transform-style:preserve-3d]"
-              initial={false}
-              key={id}
-              transition={reducedMotion ? { duration: 0 } : { type: "spring", stiffness: 240, damping: 23, mass: 0.85 }}
-            >
-              <GenerationCard
-                actionLabel={active ? actionLabel : undefined}
-                active={active && running && !reducedMotion}
-                card={page}
-                onAction={active ? onAction : undefined}
-              />
-            </motion.article>
-          );
-        })}
+        <GenerationCardDeck items={cards} running={running} intervalMs={5_600}>
+          {(page, current, animating) => <GenerationCard card={page} active={current && animating}
+            actionLabel={current ? actionLabel : undefined} onAction={current ? onAction : undefined} />}
+        </GenerationCardDeck>
       </div>
       <style>{`
         .stage-card-scan {

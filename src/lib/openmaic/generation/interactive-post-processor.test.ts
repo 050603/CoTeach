@@ -44,4 +44,14 @@ describe('postProcessInteractiveHtml Python runtime repair', () => {
 
     expect(processed).not.toContain('pyodide.js');
   });
+
+  it('uses same-origin math assets without rewriting widget source', () => {
+    const source = '<p>$x^2$</p><script>window.label = "$x$";</script>';
+    const processed = postProcessInteractiveHtml(source);
+    expect(processed).toContain(source);
+    expect(processed).toContain('src="/api/openmaic/interactive-runtime/katex/katex.min.js"');
+    expect(processed).not.toContain('cdn.jsdelivr');
+    expect(postProcessInteractiveHtml(processed)).toBe(processed);
+  });
+
 });

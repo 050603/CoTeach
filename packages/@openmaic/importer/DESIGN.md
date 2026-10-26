@@ -135,7 +135,7 @@ src/
 
 ## 参考实现
 
-- [历史 JavaScript 实现](https://github.com/050603/CoTeach/tree/b13a257b/packages/@openmaic/importer/src1)：需要解释旧版格式时按对应 Git 版本查阅。
+- [当前适配协议](src/adapter/types.ts)和 [回归样本](test/)：公开源码快照以当前协议、实现和样本为准，不依赖私有维护仓库的旧实现或 Git 历史。
 
 ## 脚本
 

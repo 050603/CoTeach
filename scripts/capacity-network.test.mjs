@@ -21,14 +21,14 @@ test('browser environment disables inherited proxies without changing the parent
 
 test('first-party lookup preserves the domain while forcing a private destination', async () => {
   const prior = process.env.CAPACITY_CONNECT_HOST;
-  process.env.CAPACITY_CONNECT_HOST = '172.16.185.157';
+  process.env.CAPACITY_CONNECT_HOST = '192.168.50.10';
   let config;
   try {
     config = configureCapacityNetwork('https://coteach.cn');
     const addresses = await new Promise((resolve, reject) => config.lookup('coteach.cn', { all: true }, (error, value) => error ? reject(error) : resolve(value)));
-    assert.deepEqual(addresses, [{ address: '172.16.185.157', family: 4 }]);
+    assert.deepEqual(addresses, [{ address: '192.168.50.10', family: 4 }]);
     assert.ok(config.browserArgs.includes('--no-proxy-server'));
-    assert.ok(config.browserArgs.includes('--host-resolver-rules=MAP coteach.cn 172.16.185.157'));
+    assert.ok(config.browserArgs.includes('--host-resolver-rules=MAP coteach.cn 192.168.50.10'));
     process.env.CAPACITY_CONNECT_HOST = '8.8.8.8';
     assert.throws(() => configureCapacityNetwork('https://coteach.cn'), /internal/);
   } finally {

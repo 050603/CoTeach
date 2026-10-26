@@ -133,4 +133,26 @@ describe('StaticTable visual target anchors', () => {
     expect(html).toContain('font-size:16px');
     expect(html).toContain('不缩小字号的正文');
   });
+
+  it('applies row and column themes while explicit cell styles retain priority', () => {
+    const element = { id: 'themed', type: 'table', left: 0, top: 0, width: 200, height: 60, rotate: 0,
+      cellMinHeight: 30, colWidths: [0.5, 0.5],
+      theme: { color: '#336699', rowHeader: true, colHeader: true },
+      data: [[
+        { id: 'title', text: 'Header', colspan: 1, rowspan: 1 },
+        { id: 'custom', text: 'Custom', colspan: 1, rowspan: 1, style: { color: '#123456', backcolor: '#abcdef' } },
+      ], [
+        { id: 'column', text: 'Label', colspan: 1, rowspan: 1 },
+        { id: 'body', text: 'Body', colspan: 1, rowspan: 1 },
+      ]],
+    } as PPTTableElement;
+    const html = renderToStaticMarkup(createElement(StaticTable, { elementInfo: element }));
+    const style = (id: string) => new RegExp(`data-slide-cell-id="${id}"[^>]*style="([^"]+)"`).exec(html)![1];
+    expect(style('title')).toContain('background-color:#336699');
+    expect(style('title')).toContain('color:#fff');
+    expect(style('custom')).toContain('background-color:#abcdef');
+    expect(style('custom')).toContain('color:#123456');
+    expect(style('column')).not.toEqual(style('body'));
+  });
+
 });

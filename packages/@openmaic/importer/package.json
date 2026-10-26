@@ -50,7 +50,7 @@
     "dom-node-types": "1.0.1",
     "jpegxr": "^0.3.0",
     "jszip": "^3.10.1",
-    "katex": "^0.16.33",
+    "katex": "^0.18.2",
     "mathml-to-latex": "1.5.0",
     "nanoid": "^5.1.6",
     "omml2mathml": "workspace:*",

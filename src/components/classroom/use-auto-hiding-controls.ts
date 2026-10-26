@@ -4,8 +4,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 type ControlInteraction = "pointer" | "focus";
 
-export function useAutoHidingControls(enabled: boolean) {
-  const [visible, setVisible] = useState(true);
+export function useAutoHidingControls(enabled: boolean, initiallyVisible = true) {
+  const [visible, setVisible] = useState(initiallyVisible);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const interactions = useRef(new Set<ControlInteraction>());
 

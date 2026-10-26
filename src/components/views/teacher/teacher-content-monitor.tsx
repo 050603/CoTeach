@@ -1,11 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ClipboardCheck, RefreshCw } from "lucide-react";
-import { TeacherOperationDrawer, teacherOperationStyles } from "@/components/classroom/teacher-operation-details";
+import { RefreshCw } from "lucide-react";
+import { teacherOperationStyles } from "@/components/classroom/teacher-operation-details";
 import { DocumentContentMonitorSetting } from "@/components/teacher/document-content-monitor-setting";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
 import type { ContentMonitorEvent, ContentMonitorSource } from "@/lib/project-practice/content-monitor-contract";
+import type { ContentMonitorStudentCount } from "@/lib/project-practice/content-monitor-service";
 import type { Course } from "@/lib/session/types";
 
 const SOURCE_LABEL: Record<ContentMonitorSource, string> = {
@@ -14,128 +15,205 @@ const SOURCE_LABEL: Record<ContentMonitorSource, string> = {
 const STATUS_LABEL: Record<ContentMonitorEvent["status"], string> = { pending: "待核实", reviewed: "已核实", dismissed: "已排除" };
 const CONTENT_LABEL: Record<ContentMonitorEvent["contentState"], string> = { unknown: "尚未核对保存稿", unchanged: "内容仍保留", modified: "之后已修改", removed: "之后已移除" };
 
-export function TeacherContentMonitor({ course }: { course: Course }) {
-  const [open, setOpen] = useState(false);
-  const [snapshot, setSnapshot] = useState<{ courseId: string; events: ContentMonitorEvent[]; pendingCount: number; nextCursor?: string }>();
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [studentFilter, setStudentFilter] = useState("");
-  const [statusFilter, setStatusFilter] = useState<"all" | ContentMonitorEvent["status"]>("pending");
-  const request = useRef<{ controller?: AbortController; revision: number }>({ revision: 0 });
+type ContentMonitorSnapshot = {
+  courseId: string;
+  events?: ContentMonitorEvent[];
+  pendingCount?: number;
+  studentCounts?: ContentMonitorStudentCount[];
+  nextCursor?: string;
+  error: string;
+  loading: boolean;
+};
+
+export type TeacherContentMonitorState = Omit<ContentMonitorSnapshot, "courseId"> & {
+  refresh: () => Promise<void>;
+  loadMore: () => Promise<void>;
+};
+
+/** Shares reminder data between the class summary and its embedded review panel. */
+export function useTeacherContentMonitor(course: Course, active = true): TeacherContentMonitorState {
+  const [snapshot, setSnapshot] = useState<ContentMonitorSnapshot>();
+  const request = useRef<{ courseId: string; enabled: boolean; controller?: AbortController; revision: number }>({
+    courseId: course.id, enabled: active, revision: 0,
+  });
   const pages = useRef(1);
-  const lastVersion = useRef(course.version);
-  const events = snapshot && snapshot.courseId === course.id ? snapshot.events : undefined;
+  const lastVersion = useRef({ courseId: course.id, version: course.version });
   const refresh = useCallback(async () => {
-    if (!course.id) return;
-    request.current.controller?.abort();
+    const state = request.current;
+    if (!course.id || state.courseId !== course.id || !state.enabled || document.hidden) return;
+    state.controller?.abort();
     const controller = new AbortController();
-    request.current.controller = controller;
-    const revision = ++request.current.revision;
-    setLoading(true);
+    state.controller = controller;
+    const revision = ++state.revision;
+    setSnapshot(previous => ({
+      ...(previous?.courseId === course.id ? previous : { courseId: course.id, error: "" }), loading: true,
+    }));
     try {
       const loaded: ContentMonitorEvent[] = [];
       let nextCursor: string | undefined;
       let pendingCount = 0;
+      let studentCounts: ContentMonitorStudentCount[] | undefined;
       for (let page = 0; page < pages.current; page++) {
         const query = new URLSearchParams({ courseId: course.id, ...(nextCursor ? { cursor: nextCursor } : {}) });
         const response = await boundedFetch(`/api/project-practice/content-monitor/events?${query}`, {
           cache: "no-store", signal: controller.signal, headers: { "X-OpenPBL-Role": "teacher" },
         });
         const body = await response.json();
+        if (revision !== state.revision || controller.signal.aborted || state.courseId !== course.id) return;
         if (!response.ok) throw new Error(body?.message ?? body?.error?.message ?? "提醒记录读取失败，请重试。");
         if (!Array.isArray(body.events)) throw new Error("提醒记录响应不完整，请重试。");
         loaded.push(...body.events);
-        if (page === 0) pendingCount = typeof body.pendingCount === "number" ? body.pendingCount : body.events.filter((event: ContentMonitorEvent) => event.status === "pending").length;
+        if (page === 0) {
+          pendingCount = typeof body.pendingCount === "number" ? body.pendingCount : body.events.filter((event: ContentMonitorEvent) => event.status === "pending").length;
+          if (body.studentCounts !== undefined) {
+            if (!Array.isArray(body.studentCounts) || !body.studentCounts.every((entry: unknown) => {
+              if (!entry || typeof entry !== "object") return false;
+              const count = entry as ContentMonitorStudentCount;
+              return typeof count.studentId === "string" && !!count.studentId
+                && [count.pendingCount, count.reviewedCount, count.dismissedCount].every(value => Number.isSafeInteger(value) && value >= 0);
+            }) || new Set(body.studentCounts.map((entry: ContentMonitorStudentCount) => entry.studentId)).size !== body.studentCounts.length) {
+              throw new Error("学生提醒汇总响应不完整，请重试。");
+            }
+            studentCounts = body.studentCounts;
+          }
+        }
         nextCursor = typeof body.nextCursor === "string" && body.nextCursor ? body.nextCursor : undefined;
         if (!nextCursor) break;
       }
-      if (revision !== request.current.revision || controller.signal.aborted) return;
-      setSnapshot({ courseId: course.id, events: Array.from(new Map(loaded.map(event => [event.id, event])).values()), pendingCount, nextCursor }); setError("");
+      if (revision !== state.revision || controller.signal.aborted || state.courseId !== course.id) return;
+      setSnapshot({ courseId: course.id, events: Array.from(new Map(loaded.map(event => [event.id, event])).values()), pendingCount, studentCounts, nextCursor, error: "", loading: false });
     } catch (reason) {
-      if (revision === request.current.revision && !controller.signal.aborted) setError(reason instanceof Error ? reason.message : "提醒记录读取失败，请重试。");
-    } finally {
-      if (revision === request.current.revision) {
-        request.current.controller = undefined;
-        if (!controller.signal.aborted) setLoading(false);
+      if (revision === state.revision && !controller.signal.aborted && state.courseId === course.id) {
+        setSnapshot(previous => ({
+          ...(previous?.courseId === course.id ? previous : { courseId: course.id }),
+          error: reason instanceof Error ? reason.message : "提醒记录读取失败，请重试。", loading: false,
+        }));
       }
+    } finally {
+      if (revision === state.revision) state.controller = undefined;
     }
   }, [course.id]);
 
+  const loadMore = useCallback(async () => {
+    const state = request.current;
+    if (state.courseId !== course.id || !state.enabled || state.controller || document.hidden) return;
+    pages.current++;
+    await refresh();
+  }, [course.id, refresh]);
+
   useEffect(() => {
     const state = request.current;
-    const first = window.setTimeout(() => void refresh(), 0);
-    const timer = window.setInterval(() => { if (!document.hidden && !state.controller) void refresh(); }, 8_000);
-    const onVisible = () => { if (!document.hidden) void refresh(); };
+    if (state.courseId !== course.id) pages.current = 1;
+    state.courseId = course.id;
+    state.enabled = active;
+    const pause = () => { state.controller?.abort(); state.controller = undefined; state.revision++; };
+    const onVisible = () => {
+      if (!state.enabled) return;
+      if (document.hidden) pause();
+      else void refresh();
+    };
+    const first = active ? window.setTimeout(onVisible, 0) : undefined;
+    const timer = active ? window.setInterval(() => { if (!document.hidden && !state.controller) void refresh(); }, 8_000) : undefined;
     window.addEventListener("focus", onVisible);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
-      state.controller?.abort(); state.revision++;
+      state.enabled = false;
+      pause();
       window.clearTimeout(first); window.clearInterval(timer);
       window.removeEventListener("focus", onVisible); document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [refresh]);
+  }, [course.id, active, refresh]);
 
   // A committed classroom event refreshes Course; polling also recovers missed notifications.
   useEffect(() => {
-    if (lastVersion.current === course.version) return;
-    lastVersion.current = course.version;
+    const previous = lastVersion.current;
+    lastVersion.current = { courseId: course.id, version: course.version };
+    if (previous.courseId !== course.id || previous.version === course.version || !active) return;
     const timer = window.setTimeout(() => void refresh(), 500);
     return () => window.clearTimeout(timer);
-  }, [course.version, refresh]);
+  }, [course.id, course.version, active, refresh]);
 
-  const pending = snapshot && snapshot.courseId === course.id ? snapshot.pendingCount : undefined;
+  const current = snapshot?.courseId === course.id ? snapshot : undefined;
+  return {
+    events: current?.events, pendingCount: current?.pendingCount, studentCounts: current?.studentCounts, nextCursor: current?.nextCursor,
+    error: current?.error ?? "", loading: active && (current?.loading ?? false), refresh, loadMore,
+  };
+}
+
+export function TeacherContentMonitorPanel({ course, state, studentId, onStudentChange }: {
+  course: Course;
+  state: TeacherContentMonitorState;
+  studentId?: string;
+  onStudentChange?: (id: string) => void;
+}) {
+  const [selection, setSelection] = useState({ courseId: course.id, studentId: "" });
+  const [status, setStatus] = useState<{ courseId: string; value: "all" | ContentMonitorEvent["status"] }>({ courseId: course.id, value: "pending" });
+  const studentFilter = studentId ?? (selection.courseId === course.id ? selection.studentId : "");
+  const statusFilter = status.courseId === course.id ? status.value : "pending";
+  const { events, error, loading, refresh, loadMore, nextCursor } = state;
   const visible = events?.filter(event => (!studentFilter || event.studentId === studentFilter)
     && (statusFilter === "all" || event.status === statusFilter));
-  const students = Array.from(new Map((events ?? []).map(event => [event.studentId, event.studentName])).entries());
-  return <>
-    <button className={`${teacherOperationStyles.button} min-h-11`} type="button" onClick={() => { setOpen(true); void refresh(); }}>
-      <ClipboardCheck size={18} />外部内容提醒{pending ? `（${pending} 待核实）` : ""}{error ? " · 同步失败" : ""}
-    </button>
-    <TeacherOperationDrawer open={open} onOpenChange={setOpen} title="外部核心内容使用提醒"
-      description="记录供教师结合学生说明核实，不能据此认定 AI 来源，不自动扣分。">
-      <div className="space-y-5">
-        <DocumentContentMonitorSetting course={course} scope="classroom" />
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="min-w-36 flex-1 text-xs font-semibold">学生
-            <select className="mt-1 min-h-11 w-full rounded-lg border bg-white px-3 text-sm" value={studentFilter} onChange={event => setStudentFilter(event.target.value)}>
-              <option value="">全部学生</option>{students.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
-            </select>
-          </label>
-          <label className="min-w-32 flex-1 text-xs font-semibold">核实状态
-            <select className="mt-1 min-h-11 w-full rounded-lg border bg-white px-3 text-sm" value={statusFilter} onChange={event => setStatusFilter(event.target.value as typeof statusFilter)}>
-              <option value="pending">待核实</option><option value="all">全部记录</option><option value="reviewed">已核实</option><option value="dismissed">已排除</option>
-            </select>
-          </label>
-          <button className={`${teacherOperationStyles.button} min-h-11`} type="button" onClick={() => void refresh()}><RefreshCw size={16} />刷新记录</button>
-        </div>
-        {error ? <p role="alert" className="text-sm text-red-700">{error}{events ? " 已保留上次读取的记录。" : ""}</p> : null}
-        {!events && !error ? <p role="status" className="text-sm text-stone-500">正在读取提醒记录…</p> : null}
-        {visible?.length === 0 ? <p className="text-sm text-stone-500">当前筛选下暂无提醒记录。</p> : null}
-        {visible?.map(event => <ContentMonitorRecord key={`${course.id}:${event.id}`} event={event} courseId={course.id} refresh={refresh} />)}
-        {snapshot && snapshot.courseId === course.id && snapshot.nextCursor ? <button className={`${teacherOperationStyles.button} min-h-11`} type="button" disabled={loading}
-          onClick={() => { pages.current++; void refresh(); }}>{loading ? "正在读取…" : "加载更多记录"}</button> : null}
-      </div>
-    </TeacherOperationDrawer>
-  </>;
+  const students = new Map(course.students.map(student => [student.id, student.name]));
+  for (const event of events ?? []) if (!students.has(event.studentId)) students.set(event.studentId, event.studentName);
+  return <div className="space-y-5">
+    <DocumentContentMonitorSetting key={course.id} course={course} scope="classroom" />
+    <p className="text-sm text-stone-600">记录供教师结合学生说明核实，不能据此认定 AI 来源，不自动扣分。</p>
+    <div className="flex flex-wrap items-end gap-3">
+      <label className="min-w-36 flex-1 text-xs font-semibold">学生
+        <select className="mt-1 min-h-11 w-full rounded-lg border bg-white px-3 text-sm" value={studentFilter} onChange={event => {
+          setSelection({ courseId: course.id, studentId: event.target.value }); onStudentChange?.(event.target.value);
+        }}>
+          <option value="">全部学生</option>{Array.from(students, ([id, name]) => <option key={id} value={id}>{name}</option>)}
+        </select>
+      </label>
+      <label className="min-w-32 flex-1 text-xs font-semibold">核实状态
+        <select className="mt-1 min-h-11 w-full rounded-lg border bg-white px-3 text-sm" value={statusFilter} onChange={event => setStatus({ courseId: course.id, value: event.target.value as typeof statusFilter })}>
+          <option value="pending">待核实</option><option value="all">全部记录</option><option value="reviewed">已核实</option><option value="dismissed">已排除</option>
+        </select>
+      </label>
+      <button className={`${teacherOperationStyles.button} min-h-11`} type="button" onClick={() => void refresh()}><RefreshCw size={16} />刷新记录</button>
+    </div>
+    {error ? <p role="alert" className="text-sm text-red-700">{error}{events ? " 已保留上次读取的记录。" : ""}</p> : null}
+    {!events && !error ? <p role="status" className="text-sm text-stone-500">正在读取提醒记录…</p> : null}
+    {visible?.length === 0 ? <p className="text-sm text-stone-500">当前筛选下暂无提醒记录。</p> : null}
+    {visible?.map(event => <ContentMonitorRecord key={`${course.id}:${event.id}`} event={event} courseId={course.id} refresh={refresh} />)}
+    {nextCursor ? <button className={`${teacherOperationStyles.button} min-h-11`} type="button" disabled={loading}
+      onClick={() => void loadMore()}>{loading ? "正在读取…" : "加载更多记录"}</button> : null}
+  </div>;
 }
 
 function ContentMonitorRecord({ event, courseId, refresh }: { event: ContentMonitorEvent; courseId: string; refresh: () => Promise<void> }) {
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const request = useRef<AbortController | undefined>(undefined);
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; request.current?.abort(); };
+  }, []);
   async function review(status: "reviewed" | "dismissed") {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    const isCurrent = () => alive.current && !controller.signal.aborted && request.current === controller;
     setSaving(true); setError("");
     try {
       const response = await boundedFetch(`/api/project-practice/content-monitor/events/${encodeURIComponent(event.id)}`, {
-        method: "PATCH", headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "teacher" },
+        method: "PATCH", signal: controller.signal, headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "teacher" },
         body: JSON.stringify({ courseId, action: "review", status, note: note.trim() || undefined }),
       });
       const body = await response.json();
+      if (!isCurrent()) return;
       if (!response.ok) throw new Error(body?.message ?? body?.error?.message ?? "核实结果保存失败，请重试。");
       if (body?.event?.id !== event.id || body.event.status !== status) throw new Error("核实结果回执不完整，请刷新记录后重试。");
-      await refresh(); setNote("");
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "核实结果保存失败，请重试。"); }
-    finally { setSaving(false); }
+      await refresh();
+      if (isCurrent()) setNote("");
+    } catch (reason) {
+      if (isCurrent()) setError(reason instanceof Error ? reason.message : "核实结果保存失败，请重试。");
+    } finally {
+      if (isCurrent()) { request.current = undefined; setSaving(false); }
+    }
   }
   const history = event.history.filter(item => item.actor === "teacher" && item.note);
   return <article className="space-y-3 border-t border-stone-200 pt-4 text-sm">

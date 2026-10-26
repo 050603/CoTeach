@@ -17,7 +17,7 @@ import {
 
 describe("verified quiz percentages", () => {
   const attempt = (points: number, earned: number, gradingStatus = "graded") => ({
-    gradingSource: "server", questions: [{ questionId: "q1", points, earned, gradingStatus }],
+    gradingSource: "server", questions: [{ questionId: "q1", points, earned, correct: null, gradingStatus }],
   }) as KnowledgeLectureAttempt;
   it("keeps per-section and full-course scores on the same weighted scale", () => {
     const attempts = [attempt(35, 35), attempt(45, 0)];
@@ -31,6 +31,14 @@ describe("verified quiz percentages", () => {
     expect(verifiedKnowledgeLectureScoreRate(pending)).toBeUndefined();
     expect(verifiedKnowledgeLectureOverallScoreRate([pending, attempt(35, 35)])).toBeUndefined();
     expect(verifiedKnowledgeLectureScoreRate({ ...attempt(35, 35), gradingSource: undefined })).toBeUndefined();
+  });
+  it("keeps the first duplicate question grade and rejects contradictory grade types", () => {
+    const duplicate = attempt(10, 2);
+    duplicate.questions.push(attempt(10, 10).questions[0]);
+    expect(verifiedKnowledgeLectureScoreRate(duplicate)).toBe(20);
+    expect(verifiedKnowledgeLectureOverallScoreRate([duplicate, attempt(10, 10)])).toBe(60);
+    duplicate.questions[0].questionType = "single";
+    expect(verifiedKnowledgeLectureScoreRate(duplicate)).toBeUndefined();
   });
 });
 

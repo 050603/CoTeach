@@ -85,6 +85,13 @@ run_app() {
     exit 1
   fi
 
+  public_base_url="${OPENPBL_PUBLIC_BASE_URL:-${PUBLIC_BASE_URL:-}}"
+  if [ -z "$public_base_url" ]; then
+    echo "请为此部署显式配置 OPENPBL_PUBLIC_BASE_URL 或 PUBLIC_BASE_URL；systemd 可通过 ~/.config/openpbl/site.env 加载。" >&2
+    exit 1
+  fi
+  export PUBLIC_BASE_URL="$public_base_url"
+
   load_shared_environment
   wait_for_tcp "PostgreSQL" "127.0.0.1" "15432"
   wait_for_tcp "Redis" "127.0.0.1" "16379"
@@ -106,7 +113,6 @@ run_app() {
     "$PROJECT_ROOT/.openpbl-data/uploads" \
     "$PROJECT_ROOT/.openpbl-data/whiteboards"
 
-  export PUBLIC_BASE_URL="${OPENPBL_PUBLIC_BASE_URL:-https://coteach.cn}"
   export TRUST_PROXY_HEADERS="true"
   # Keep durable generation owned by the server lifecycle so navigation or a
   # completed route response cannot terminate the task that started it.

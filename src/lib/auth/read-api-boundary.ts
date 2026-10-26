@@ -28,7 +28,7 @@ export function withReadApiBoundary<Args extends [Request, ...unknown[]]>(
     let response: Response;
     if (raw && raw.length >= 32) {
       const secret = new TextEncoder().encode(raw);
-      // Next 16.2.12's internal parser is the one used by NextRequest/Proxy.
+      // Use the installed Next.js parser, shared with NextRequest/Proxy.
       // Duplicate/malformed-cookie regression tests protect this upgrade edge.
       const cookies = new RequestCookies(request.headers);
       const teacher = await verifyProxyCookie(cookies.get("openpbl_teacher")?.value, secret);

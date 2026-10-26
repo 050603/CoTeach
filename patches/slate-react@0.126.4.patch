@@ -1,8 +1,7 @@
 diff --git a/dist/index.es.js b/dist/index.es.js
-index 193ea6f4991a60c0fc996579d8d4a52e627725cf..975a01bbaa9a2fe70346452515b738da899d25ef 100644
 --- a/dist/index.es.js
 +++ b/dist/index.es.js
-@@ -2553,6 +2553,10 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -2684,6 +2684,10 @@
    // Keep track of some state for the event handler logic.
    var state = useMemo(() => ({
      isDraggingInternally: false,
@@ -13,7 +12,7 @@ index 193ea6f4991a60c0fc996579d8d4a52e627725cf..975a01bbaa9a2fe70346452515b738da
      isUpdatingSelection: false,
      latestElement: null,
      hasMarkPlaceholder: false
-@@ -2576,6 +2580,23 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -2707,6 +2711,23 @@
     * it needs to be initialized.
     */
    var androidInputManagerRef = useRef();
@@ -37,7 +36,7 @@ index 193ea6f4991a60c0fc996579d8d4a52e627725cf..975a01bbaa9a2fe70346452515b738da
    // Listen on the native `selectionchange` event to be able to update any time
    // the selection changes. This is required because React's `onSelect` is leaky
    // and non-standard so it doesn't fire until after a selection has been
-@@ -2586,6 +2607,7 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -2717,6 +2738,7 @@
        onDOMSelectionChange();
        return;
      }
@@ -45,7 +44,7 @@ index 193ea6f4991a60c0fc996579d8d4a52e627725cf..975a01bbaa9a2fe70346452515b738da
      var el = ReactEditor.toDOMNode(editor, editor);
      var root = el.getRootNode();
      if (!processing.current && IS_WEBKIT && root instanceof ShadowRoot) {
-@@ -2630,6 +2652,8 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -2761,6 +2783,8 @@
          if (range) {
            if (!ReactEditor.isComposing(editor) && !(androidInputManager !== null && androidInputManager !== void 0 && androidInputManager.hasPendingChanges()) && !(androidInputManager !== null && androidInputManager !== void 0 && androidInputManager.isFlushing())) {
              Transforms.select(editor, range);
@@ -54,22 +53,22 @@ index 193ea6f4991a60c0fc996579d8d4a52e627725cf..975a01bbaa9a2fe70346452515b738da
            } else {
              androidInputManager === null || androidInputManager === void 0 || androidInputManager.handleUserSelect(range);
            }
-@@ -2728,6 +2752,14 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -2857,6 +2881,14 @@
+           exactMatch: false,
+           suppressThrow: true
          });
-         return;
-       }
++        return;
++      }
 +      if (!forceChange && !readOnly && state.nativeSelection && state.nativeSelection.basedOn === selection) return;
 +      state.nativeSelection = null;
 +      var pending = state.pendingSelection;
 +      state.pendingSelection = null;
 +      if (pending && !forceChange && pending.basedOn === selection && !(selection && Range.equals(pending.range, selection))) {
 +        Transforms.select(editor, pending.range);
-+        return;
-+      }
+         return;
+       }
        // Otherwise the DOM selection is out of sync, so update it.
-       state.isUpdatingSelection = true;
-       var newDomRange = null;
-@@ -3089,6 +3121,14 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3222,6 +3254,14 @@
      // <textarea> elements are appended to the DOM, causing
      // `editor.selection` to be overwritten in some circumstances.
      // (2025/01/16) https://issues.chromium.org/issues/389368412
@@ -84,7 +83,7 @@ index 193ea6f4991a60c0fc996579d8d4a52e627725cf..975a01bbaa9a2fe70346452515b738da
      var onSelectionChange = _ref => {
        var {
          target
-@@ -3098,6 +3138,7 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3231,6 +3271,7 @@
        if (targetTagName === 'INPUT' || targetTagName === 'TEXTAREA') {
          return;
        }
@@ -92,7 +91,7 @@ index 193ea6f4991a60c0fc996579d8d4a52e627725cf..975a01bbaa9a2fe70346452515b738da
        scheduleOnDOMSelectionChange();
      };
      // Attach a native DOM event handler for `selectionchange`, because React's
-@@ -3106,6 +3147,15 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3239,6 +3280,15 @@
      // want to fire for any change to the selection inside the editor.
      // (2019/11/04) https://github.com/facebook/react/issues/5785
      window.document.addEventListener('selectionchange', onSelectionChange);
@@ -108,7 +107,7 @@ index 193ea6f4991a60c0fc996579d8d4a52e627725cf..975a01bbaa9a2fe70346452515b738da
      // Listen for dragend and drop globally. In Firefox, if a drop handler
      // initiates an operation that causes the originally dragged element to
      // unmount, that element will not emit a dragend event. (2024/06/21)
-@@ -3116,10 +3166,13 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3249,10 +3299,13 @@
      window.document.addEventListener('drop', stoppedDragging);
      return () => {
        window.document.removeEventListener('selectionchange', onSelectionChange);
@@ -123,7 +122,7 @@ index 193ea6f4991a60c0fc996579d8d4a52e627725cf..975a01bbaa9a2fe70346452515b738da
    var decorations = decorate([editor, []]);
    var decorateContext = useDecorateContext(decorate);
    var showPlaceholder = placeholder && editor.children.length === 1 && Array.from(Node.texts(editor)).length === 1 && Node.string(editor) === '' && !isComposing;
-@@ -3272,7 +3325,31 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3405,7 +3458,31 @@
          handleNativeHistoryEvents(editor, event.nativeEvent);
        }
      }, [attributes.onInput, editor]),
@@ -155,31 +154,29 @@ index 193ea6f4991a60c0fc996579d8d4a52e627725cf..975a01bbaa9a2fe70346452515b738da
        if (readOnly || state.isUpdatingSelection || !ReactEditor.hasSelectableTarget(editor, event.target) || isEventHandled(event, attributes.onBlur)) {
          return;
        }
-@@ -3539,9 +3616,13 @@ var Editable = /*#__PURE__*/forwardRef((props, forwardedRef) => {
+@@ -3672,8 +3749,12 @@
            IS_COMPOSING.set(editor, false);
            setIsComposing(false);
          }
 +        if (nativeEvent.key === 'Escape') state.nativeSelection = null;
          if (isEventHandled(event, attributes.onKeyDown) || ReactEditor.isComposing(editor)) {
            return;
-         }
++        }
 +        if (!IS_ANDROID && !nativeEvent.isComposing && nativeEvent.keyCode !== 229 && /^(ArrowLeft|ArrowRight|ArrowUp|ArrowDown|Home|End|PageUp|PageDown)$/.test(nativeEvent.key)) {
 +          state.nativeSelection = { kind: 'key', key: nativeEvent.key, basedOn: editor.selection };
-+        }
+         }
          var {
            selection
-         } = editor;
-@@ -4113,4 +4194,4 @@ var withReact = function withReact(editor) {
+@@ -4246,4 +4327,4 @@
  };
  
  export { DefaultElement, DefaultLeaf, DefaultPlaceholder, DefaultText, Editable, ReactEditor, Slate, defaultScrollSelectionIntoView, useComposing, useEditor, useElement, useElementIf, useFocused, useReadOnly, useSelected, useSlate, useSlateSelection, useSlateSelector, useSlateStatic, useSlateWithV, withReact };
 -//# sourceMappingURL=index.es.js.map
 +
 diff --git a/dist/index.js b/dist/index.js
-index aa31a1a118a786fb141a20607e14deec55b4feb6..9028aeac0ebdacdc44ff5b317efe2afb72d3b876 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -3014,6 +3014,10 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+@@ -3139,6 +3139,10 @@
    var state = React.useMemo(function () {
      return {
        isDraggingInternally: false,
@@ -190,7 +187,7 @@ index aa31a1a118a786fb141a20607e14deec55b4feb6..9028aeac0ebdacdc44ff5b317efe2afb
        isUpdatingSelection: false,
        latestElement: null,
        hasMarkPlaceholder: false
-@@ -3038,6 +3042,23 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+@@ -3163,6 +3167,23 @@
     * it needs to be initialized.
     */
    var androidInputManagerRef = React.useRef();
@@ -214,7 +211,7 @@ index aa31a1a118a786fb141a20607e14deec55b4feb6..9028aeac0ebdacdc44ff5b317efe2afb
    // Listen on the native `selectionchange` event to be able to update any time
    // the selection changes. This is required because React's `onSelect` is leaky
    // and non-standard so it doesn't fire until after a selection has been
-@@ -3049,6 +3070,7 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+@@ -3174,6 +3195,7 @@
          onDOMSelectionChange();
          return;
        }
@@ -222,7 +219,7 @@ index aa31a1a118a786fb141a20607e14deec55b4feb6..9028aeac0ebdacdc44ff5b317efe2afb
        var el = ReactEditor.toDOMNode(editor, editor);
        var root = el.getRootNode();
        if (!processing.current && slateDom.IS_WEBKIT && root instanceof ShadowRoot) {
-@@ -3089,7 +3111,9 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+@@ -3214,7 +3236,9 @@
            if (range) {
              if (!ReactEditor.isComposing(editor) && !(androidInputManager !== null && androidInputManager !== void 0 && androidInputManager.hasPendingChanges()) && !(androidInputManager !== null && androidInputManager !== void 0 && androidInputManager.isFlushing())) {
                slate.Transforms.select(editor, range);
@@ -233,22 +230,22 @@ index aa31a1a118a786fb141a20607e14deec55b4feb6..9028aeac0ebdacdc44ff5b317efe2afb
                androidInputManager === null || androidInputManager === void 0 || androidInputManager.handleUserSelect(range);
              }
            }
-@@ -3188,6 +3212,14 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+@@ -3311,6 +3335,14 @@
+           exactMatch: false,
+           suppressThrow: true
          });
-         return;
-       }
++        return;
++      }
 +      if (!forceChange && !readOnly && state.nativeSelection && state.nativeSelection.basedOn === selection) return;
 +      state.nativeSelection = null;
 +      var pending = state.pendingSelection;
 +      state.pendingSelection = null;
 +      if (pending && !forceChange && pending.basedOn === selection && !(selection && slate.Range.equals(pending.range, selection))) {
 +        slate.Transforms.select(editor, pending.range);
-+        return;
-+      }
+         return;
+       }
        // Otherwise the DOM selection is out of sync, so update it.
-       state.isUpdatingSelection = true;
-       var newDomRange = null;
-@@ -3552,6 +3584,14 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+@@ -3679,6 +3711,14 @@
      // <textarea> elements are appended to the DOM, causing
      // `editor.selection` to be overwritten in some circumstances.
      // (2025/01/16) https://issues.chromium.org/issues/389368412
@@ -263,7 +260,7 @@ index aa31a1a118a786fb141a20607e14deec55b4feb6..9028aeac0ebdacdc44ff5b317efe2afb
      var onSelectionChange = function onSelectionChange(_ref) {
        var target = _ref.target;
        var targetElement = target instanceof HTMLElement ? target : null;
-@@ -3559,6 +3599,7 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+@@ -3686,6 +3726,7 @@
        if (targetTagName === 'INPUT' || targetTagName === 'TEXTAREA') {
          return;
        }
@@ -271,7 +268,7 @@ index aa31a1a118a786fb141a20607e14deec55b4feb6..9028aeac0ebdacdc44ff5b317efe2afb
        scheduleOnDOMSelectionChange();
      };
      // Attach a native DOM event handler for `selectionchange`, because React's
-@@ -3567,6 +3608,15 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+@@ -3694,6 +3735,15 @@
      // want to fire for any change to the selection inside the editor.
      // (2019/11/04) https://github.com/facebook/react/issues/5785
      window.document.addEventListener('selectionchange', onSelectionChange);
@@ -287,7 +284,7 @@ index aa31a1a118a786fb141a20607e14deec55b4feb6..9028aeac0ebdacdc44ff5b317efe2afb
      // Listen for dragend and drop globally. In Firefox, if a drop handler
      // initiates an operation that causes the originally dragged element to
      // unmount, that element will not emit a dragend event. (2024/06/21)
-@@ -3577,10 +3627,13 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+@@ -3704,10 +3754,13 @@
      window.document.addEventListener('drop', stoppedDragging);
      return function () {
        window.document.removeEventListener('selectionchange', onSelectionChange);
@@ -302,7 +299,7 @@ index aa31a1a118a786fb141a20607e14deec55b4feb6..9028aeac0ebdacdc44ff5b317efe2afb
    var decorations = decorate([editor, []]);
    var decorateContext = useDecorateContext(decorate);
    var showPlaceholder = placeholder && editor.children.length === 1 && Array.from(slate.Node.texts(editor)).length === 1 && slate.Node.string(editor) === '' && !isComposing;
-@@ -3727,7 +3780,31 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+@@ -3854,7 +3907,31 @@
          handleNativeHistoryEvents(editor, event.nativeEvent);
        }
      }, [attributes.onInput, editor]),
@@ -334,21 +331,20 @@ index aa31a1a118a786fb141a20607e14deec55b4feb6..9028aeac0ebdacdc44ff5b317efe2afb
        if (readOnly || state.isUpdatingSelection || !ReactEditor.hasSelectableTarget(editor, event.target) || isEventHandled(event, attributes.onBlur)) {
          return;
        }
-@@ -3988,9 +4065,13 @@ var Editable = /*#__PURE__*/React.forwardRef(function (props, forwardedRef) {
+@@ -4115,8 +4192,12 @@
            slateDom.IS_COMPOSING.set(editor, false);
            setIsComposing(false);
          }
 +        if (nativeEvent.key === 'Escape') state.nativeSelection = null;
          if (isEventHandled(event, attributes.onKeyDown) || ReactEditor.isComposing(editor)) {
            return;
-         }
++        }
 +        if (!slateDom.IS_ANDROID && !nativeEvent.isComposing && nativeEvent.keyCode !== 229 && /^(ArrowLeft|ArrowRight|ArrowUp|ArrowDown|Home|End|PageUp|PageDown)$/.test(nativeEvent.key)) {
 +          state.nativeSelection = { kind: 'key', key: nativeEvent.key, basedOn: editor.selection };
-+        }
+         }
          var selection = editor.selection;
          var element = editor.children[selection !== null ? selection.focus.path[0] : 0];
-         var isRTL = getDirection(slate.Node.string(element)) === 'rtl';
-@@ -4599,4 +4680,4 @@ exports.useSlateSelector = useSlateSelector;
+@@ -4726,4 +4807,4 @@
  exports.useSlateStatic = useSlateStatic;
  exports.useSlateWithV = useSlateWithV;
  exports.withReact = withReact;

@@ -222,7 +222,7 @@ describe("native socket callback metadata", () => {
 
 
 describe("public fixed runtime timing without widening private access", () => {
-  it.each(["monaco/0.56.0/loader.js", "codemirror/5.65.16/lib/codemirror.js", "katex/0.16.33/katex.min.js", "pyodide/0.25.0/pyodide.js", "three/0.160.0/build/three.module.js"])("times public GET %s without identity or asset-path metric labels", async asset => {
+  it.each(["monaco/0.56.0/loader.js", "codemirror/5.65.16/lib/codemirror.js", "katex/0.18.2/katex.min.js", "pyodide/0.25.0/pyodide.js", "three/0.160.0/build/three.module.js"])("times public GET %s without identity or asset-path metric labels", async asset => {
     const pathname=`/api/openmaic/interactive-runtime/${asset}`;
     expect(isHttpEntryTimingRequest("GET", pathname)).toBe(true);expect(isHttpEntryTimingRequest("POST", pathname)).toBe(false);
     process.env.JWT_SECRET="public-runtime-timing-secret-with-at-least-32-characters";

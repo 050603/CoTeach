@@ -12,20 +12,23 @@ import {
   LoaderCircle,
   MessagesSquare,
   QrCode,
+  Square,
   Users,
 } from "lucide-react";
 import { DashboardShell, Avatar } from "@/components/dashboard-shell";
 import { StageGateDialog } from "@/components/classroom/classroom-chrome";
 import { TeacherStageView } from "@/components/views/teacher/stage-dispatcher";
 import { RealtimeTeachingActions } from "@/components/classroom/teacher-stage-dashboard";
-import { TeacherPresentationAnalytics } from "@/components/classroom/teacher-presentation-analytics";
-import { TeacherKnowledgeReview } from "@/components/classroom/teacher-knowledge-review";
+import { TeacherProjectAnalytics } from "@/components/classroom/teacher-project-analytics";
+import { TeacherKnowledgeAnalytics, TeacherPresentationAnalytics } from "@/components/classroom/teacher-presentation-analytics";
+import { TeacherClassroomReview, type ClassroomReviewFocus } from "@/components/classroom/teacher-knowledge-review";
 import { TeacherPresentationControls, TeacherPresentationHeader } from "@/components/classroom/teacher-presentation-chrome";
 import { TeacherPresentationActionsProvider } from "@/components/classroom/teacher-presentation-actions";
+import { LaunchReadingFollowUp } from "@/components/classroom/simple-stage-resources";
+import { TeacherOperationDrawer } from "@/components/classroom/teacher-operation-details";
 import { PublicDiscussionTeacherWorkspace } from "@/components/views/teacher/public-discussion-workspace";
 import presentationStyles from "@/components/classroom/teacher-presentation.module.css";
 import { useTeacherPresentation } from "@/hooks/use-teacher-presentation";
-import { TeacherQuestionReview } from "@/components/classroom/teacher-question-review";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle, Button, Dialog, DialogContent, DialogDescription, DialogTitle, SaveStatus } from "@/components/ui";
 import { buttonVariants } from "@/components/ui/button";
 import { useSession, useCourse, useHydrated } from "@/lib/session/store";
@@ -111,16 +114,22 @@ function ClassroomPage({ courseId }: { courseId: string }) {
   const presentationStage = course?.stages[course.currentStageIndex];
   const presentationStageScope = `${course?.id}:${course?.currentStageIndex}:${presentationStage?.key}`;
   const [appliedPresentationStage, setAppliedPresentationStage] = useState(presentationStageScope);
+  const [reviewFocus, setReviewFocus] = useState<ClassroomReviewFocus>();
+  const [practiceStudentId, setPracticeStudentId] = useState<string>();
   const [presentationView, setPresentationView] = useState<TeacherPresentationView>(() => defaultTeacherPresentationView(presentationStage));
   if (appliedPresentationStage !== presentationStageScope) {
     setAppliedPresentationStage(presentationStageScope);
     setPresentationView(defaultTeacherPresentationView(presentationStage));
-  } else if ((presentationView === "student-work" && presentationStage?.view !== "ai-collaboration") || ((presentationView === "knowledge-review" || presentationView === "question-review") && presentationStage?.key !== "ai-learning")) {
+    setReviewFocus(undefined);
+    setPracticeStudentId(undefined);
+  } else if ((presentationView === "student-work" && presentationStage?.view !== "ai-collaboration") || (presentationView === "classroom-review" && presentationStage?.key !== "ai-learning")) {
     setPresentationView(defaultTeacherPresentationView(presentationStage));
   }
   const [presentationDetails, setPresentationDetails] = useState(false);
   const [presentationDiscussion, setPresentationDiscussion] = useState(false);
   const [stageActionsTarget, setStageActionsTarget] = useState<HTMLDivElement | null>(null);
+  const [stageLeadingActionsTarget, setStageLeadingActionsTarget] = useState<HTMLDivElement | null>(null);
+  const [launchReadingOpen, setLaunchReadingOpen] = useState(false);
   const [presentationTool, setPresentationTool] = useState<"timer" | "advice" | "tools" | "invite" | "students" | null>(null);
   const displayScope = `${course?.id}:${course?.currentStageIndex}:${presentationView}`;
   const [appliedDisplayScope, setAppliedDisplayScope] = useState(displayScope);
@@ -129,6 +138,7 @@ function ClassroomPage({ courseId }: { courseId: string }) {
     setPresentationDetails(false);
     setPresentationDiscussion(false);
     setPresentationTool(null);
+    setLaunchReadingOpen(false);
   }
   const showcaseController = useShowcasePresentation(
     !stageTransition && course?.status === "teaching" && course.stages[course.currentStageIndex]?.key === "showcase" ? course.id : undefined,
@@ -341,13 +351,13 @@ function ClassroomPage({ courseId }: { courseId: string }) {
     await finishStageTransition(pending.scope, true);
   }
 
-  const isolatedView = presentationView === "analytics" || presentationView === "knowledge-review" || presentationView === "question-review";
+  const isolatedView = presentationView === "analytics" || presentationView === "classroom-review";
   const stageHidden = presentationDiscussion || (currentStage?.key !== "reflection" && isolatedView && !presentationDetails);
 
   return (
-    <TeacherPresentationActionsProvider target={!presentationDiscussion && !stageHidden ? stageActionsTarget : null}>
+    <TeacherPresentationActionsProvider target={!presentationDiscussion && !stageHidden ? stageActionsTarget : null} leadingTarget={!stageHidden && currentStage?.key === "launch" ? stageLeadingActionsTarget : null}>
     <DashboardShell role="teacher" userName={user.name} variant="bare" immersive hideAiSettings hideNotifications>
-      <div className={cn("teacher-presentation", presentationStyles.shell)}>
+      <div className={cn("teacher-presentation", presentationStyles.shell)} data-stage={currentStage?.key}>
       <TeacherPresentationHeader
         course={course} degraded={presence.degraded} onlineCount={onlineCount}
         fullscreen={presentation.active} onFullscreen={() => void (presentation.active ? presentation.exit() : presentation.enter())}
@@ -357,7 +367,7 @@ function ClassroomPage({ courseId }: { courseId: string }) {
       />
 
       {/* The same classroom surface is mounted in windowed and fullscreen views. */}
-      <div className={cn(presentationStyles.body, presentationView === "student-work" && !presentationDetails && presentationStyles.studentWorkBody)}>
+      <div className={cn(presentationStyles.body, presentationView === "student-work" && !presentationDetails && presentationStyles.studentWorkBody, currentStage?.key === "showcase" && presentationStyles.showcaseBody)}>
         {/* 中间：阶段控制 + 横幅 + 阶段视图 */}
         <div className={presentationStyles.content}>
           {stageTransition ? <section className="pbl-card grid min-h-56 place-items-center rounded-[var(--radius-lg)] p-4" aria-busy={stageTransition.saving}>
@@ -368,11 +378,21 @@ function ClassroomPage({ courseId }: { courseId: string }) {
             <PublicDiscussionTeacherWorkspace course={course} hidden={!presentationDiscussion} />
           ) : null}
 
-          {currentStage && currentStage.key !== "reflection" && !presentationDiscussion && presentationView === "analytics" && !presentationDetails ? <TeacherPresentationAnalytics course={course} stageKey={currentStage.key} showcaseData={showcaseController.data} degraded={presence.degraded} onQuestionReview={() => setPresentationView("question-review")} onDetails={() => setPresentationDetails(true)} onStudentDetails={(studentId) => { setDashboardFocus({ stageKey: "ai-learning", target: "student", studentId, tab: "trajectory" }); setPresentationDetails(true); }} /> : null}
+          {currentStage && currentStage.key !== "reflection" && currentStage.key !== "ai-learning" && currentStage.key !== "make" && !presentationDiscussion && presentationView === "analytics" && !presentationDetails ? <TeacherPresentationAnalytics course={course} stageKey={currentStage.key} showcaseData={showcaseController.data} degraded={presence.degraded} onDetails={() => {
+            if (currentStage.key === "launch") setLaunchReadingOpen(true);
+            else if (currentStage.key === "showcase") { setPresentationDetails(false); setPresentationView("teaching"); }
+            else setPresentationDetails(true);
+          }} onStudentDetails={(studentId) => { setDashboardFocus({ stageKey: "ai-learning", target: "student", studentId, tab: "trajectory" }); setPresentationDetails(true); }} /> : null}
 
-          {currentStage?.key === "ai-learning" ? <TeacherKnowledgeReview key={`knowledge:${course.id}:${course.aiLearningClassroomId}`} course={course} degraded={presence.degraded} active={!presentationDiscussion && !presentationDetails && presentationView === "knowledge-review"} /> : null}
+          {currentStage?.key === "make" ? <TeacherProjectAnalytics key={`project-analytics:${presentationStageScope}`} course={course} active={!presentationDiscussion && presentationView === "analytics"} degraded={presence.degraded}
+            onStudentWork={(studentId) => { setPracticeStudentId(studentId); setPresentationDetails(false); setPresentationView("student-work"); }} /> : null}
 
-          {currentStage?.key === "ai-learning" ? <TeacherQuestionReview key={`questions:${course.id}:${course.aiLearningClassroomId}`} course={course} active={!presentationDiscussion && !presentationDetails && presentationView === "question-review"} onBack={() => setPresentationView("analytics")} /> : null}
+          {currentStage?.key === "ai-learning" ? <>
+            <TeacherKnowledgeAnalytics key={`analytics:${presentationStageScope}`} course={course} degraded={presence.degraded} active={!presentationDiscussion && presentationView === "analytics"}
+              onQuestionReview={() => { setReviewFocus((previous) => ({ sequence: (previous?.sequence ?? 0) + 1 })); setPresentationView("classroom-review"); }}
+              onKnowledgeReview={(pointId) => { setReviewFocus((previous) => ({ sequence: (previous?.sequence ?? 0) + 1, pointId })); setPresentationView("classroom-review"); }} />
+            <TeacherClassroomReview key={`review:${presentationStageScope}:${course.aiLearningClassroomId}`} course={course} degraded={presence.degraded} active={!presentationDiscussion && presentationView === "classroom-review"} focus={reviewFocus} />
+          </> : null}
 
           {currentStage ? (
             <section
@@ -383,12 +403,14 @@ function ClassroomPage({ courseId }: { courseId: string }) {
             >
               <TeacherStageView
                 active={!stageHidden}
+                selectedPracticeStudentId={practiceStudentId}
+                onSelectStudent={setPracticeStudentId}
                 course={course}
                 focus={dashboardFocus}
                 showcaseController={showcaseController}
-                onNextStage={course.currentStageIndex + 1 < course.stages.length ? () => requestStage(course.currentStageIndex + 1) : undefined}
+                fullscreen={presentation}
                 view={currentStage.view}
-                presentation={presentationDetails ? "workspace" : presentationView === "student-work" ? "teaching" : isolatedView ? "analytics" : "teaching"}
+                presentation={presentationDetails && currentStage.key !== "make" && currentStage.key !== "showcase" ? "workspace" : presentationView === "student-work" ? "teaching" : isolatedView ? "analytics" : "teaching"}
                 showStudentWork={!presentationDetails && presentationView === "student-work"}
                 immersive
                 projectTimerControls={{ onTogglePause: toggleClassroomTimer, onAdjust: adjustActiveStage, onReset: resetActiveStageTimer }}
@@ -403,17 +425,22 @@ function ClassroomPage({ courseId }: { courseId: string }) {
       <TeacherPresentationControls
         stageTransitionPending={Boolean(stageTransition) || ending}
         stageActionsRef={setStageActionsTarget}
+        leadingActionsRef={setStageLeadingActionsTarget}
         course={course}
         view={presentationView}
         details={presentationDetails}
         discussion={presentationDiscussion}
         onView={(view) => { setPresentationDetails(false); setPresentationDiscussion(false); setDashboardFocus(undefined); setPresentationView(view); }}
-        onWorkspace={() => { setPresentationDiscussion(false); setPresentationDetails(true); }}
+        onWorkspace={() => { if (currentStage?.key === "make" || currentStage?.key === "showcase") return; setPresentationDiscussion(false); setPresentationDetails(true); }}
         onDetailsClose={() => { setPresentationDetails(false); setPresentationDiscussion(false); setDashboardFocus(undefined); }}
         onStage={requestStage}
         onTools={() => setPresentationTool("tools")}
         onEnd={() => setEndDialogOpen(true)}
       />
+
+      <TeacherOperationDrawer open={currentStage?.key === "launch" && launchReadingOpen} onOpenChange={setLaunchReadingOpen} title="资料阅读明细" description="查看本阶段学生的资料阅读状态。">
+        <LaunchReadingFollowUp course={course} />
+      </TeacherOperationDrawer>
 
       <Dialog open={presentationTool !== null} onOpenChange={(open) => { if (!open) setPresentationTool(null); }}>
         <DialogContent className={presentationStyles.dialog}>
@@ -427,6 +454,7 @@ function ClassroomPage({ courseId }: { courseId: string }) {
             <Link className={buttonVariants({ variant: "outline" })} href={`/teacher/prepare/${course.platformContext?.templateId ?? course.id}/preview`} target="_blank" rel="noopener noreferrer"><Eye size={18} />查看课程</Link>
             <Button onClick={() => setPresentationTool("advice")} variant="outline"><Lightbulb size={18} />教学建议</Button>
             {currentStage?.key === "ai-learning" ? <Button aria-pressed={presentationDiscussion} onClick={() => { setPresentationTool(null); setPresentationDetails(false); setPresentationDiscussion(true); setDashboardFocus(undefined); }} variant="outline"><MessagesSquare size={18} />AI 公开讨论</Button> : null}
+            {course.currentStageIndex < course.stages.length - 1 ? <Button disabled={Boolean(stageTransition) || ending} onClick={() => { setPresentationTool(null); setEndDialogOpen(true); }} variant="outline" className="text-red-800"><Square size={18} />结束课堂</Button> : null}
           </div> : null}
           {presentationTool === "invite" ? <InvitePanel code={course.inviteCode} onCopy={() => course.inviteCode ? copyTextToClipboard(normalizeInviteCode(course.inviteCode)).then(() => true, () => false) : Promise.resolve(false)} accessHref={`/teacher/classes/${course.platformContext?.offeringId ?? ""}/access`} /> : null}
           {presentationTool === "students" ? <StudentsPanel course={course} currentStageKey={currentStage?.key} onlineStudentIds={presence.onlineStudentIds} /> : null}

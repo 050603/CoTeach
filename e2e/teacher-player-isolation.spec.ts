@@ -181,7 +181,10 @@ for (const scenario of [
       await expect(page.getByRole('progressbar', { name: '教学阶段', exact: true })).toHaveAttribute('aria-valuenow', '3');
       if (scenario.fail) {
         await expect(page.getByRole('alert').filter({ hasText: '阶段切换尚未保存' })).toBeVisible();
-        await expect(page.getByRole('button', { name: '结束课堂', exact: true })).toBeDisabled();
+        await page.getByRole('button', { name: '工具', exact: true }).click();
+        const tools = page.getByRole('dialog', { name: '课堂工具', exact: true });
+        await expect(tools.getByRole('button', { name: '结束课堂', exact: true })).toBeDisabled();
+        await tools.getByRole('button', { name: '关闭', exact: true }).click();
         // The stage command can be acknowledged while an earlier independent
         // activity save is still pending; the guard waits for the whole flush.
         expect(audit.course().currentStageIndex).toBe(2);
@@ -189,12 +192,15 @@ for (const scenario of [
         await page.screenshot({ path: info.outputPath('stage-save-error.png') });
         audit.recoverActivity();
         await page.getByRole('button', { name: '重试阶段切换', exact: true }).click();
-        await expect(page.getByRole('button', { name: '结束课堂', exact: true })).toBeEnabled();
         expect(audit.course().currentStageIndex).toBe(2);
       }
     }
     if (scenario.fail && !scenario.transitionFirst) await expect(page.locator('[data-slot="save-status"]').filter({ visible: true })).toContainText('保存失败');
-    await page.getByRole('button', { name: '结束课堂', exact: true }).click();
+    await expect(page.locator('footer[aria-label="课堂操作栏"]').getByRole('button', { name: '结束课堂', exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: '工具', exact: true }).click();
+    const tools = page.getByRole('dialog', { name: '课堂工具', exact: true });
+    await expect(tools.getByRole('button', { name: '结束课堂', exact: true })).toBeEnabled();
+    await tools.getByRole('button', { name: '结束课堂', exact: true }).click();
     const dialog = page.getByRole('alertdialog');
     await expect(dialog).toBeInViewport({ ratio: 1 });
     if (scenario.fail && !scenario.transitionFirst) {

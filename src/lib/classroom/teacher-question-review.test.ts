@@ -4,7 +4,7 @@ import type { QuizQuestion, Scene } from "@openmaic/lib/types/stage";
 import type { Course, KnowledgeLectureQuestionReview } from "@/lib/session/types";
 import { authoredQuestionFingerprint, knowledgeTutorEvidence } from "@/lib/courses/knowledge-tutor-evidence";
 import { aggregateQuestionAnalytics } from "./knowledge-question-analytics";
-import { buildTeacherQuestionReview, reviewAnswerDistribution, reviewAnswerText, teacherQuestionSourceInput, verifyTeacherQuestionSource } from "./teacher-question-review";
+import { buildTeacherQuestionCatalog, buildTeacherQuestionReview, reviewAnswerDistribution, reviewAnswerText, teacherQuestionSourceInput, verifyTeacherQuestionSource } from "./teacher-question-review";
 
 const question: KnowledgeLectureQuestionReview = {
   questionId: "q1", prompt: "观察证据说明了什么？", questionType: "single", options: [{ value: "A", label: "变化" }, { value: "B", label: "不变" }],
@@ -96,6 +96,42 @@ describe("teacher question review evidence", () => {
     expect(buildTeacherQuestionReview(course).rows.find((row) => row.snapshot.prompt === question.prompt)).toMatchObject({ gradedCount: 0, incorrectCount: 0, unverifiedCount: 1 });
   });
 
+  it("shares strict grade validation and duplicate boundaries with knowledge-point evidence", () => {
+    const course = makeCourse();
+    const invalid: Partial<KnowledgeLectureQuestionReview>[] = [
+      { earned: Number.NaN }, { earned: Number.POSITIVE_INFINITY }, { earned: -1 }, { earned: 11 },
+      { points: 0 }, { points: Number.POSITIVE_INFINITY }, { correct: null }, { questionType: "short_answer", correct: false },
+    ];
+    course.aiLearningProgress!.s1.knowledgeLectureAttempts![0].questions = [
+      structuredClone(question), { ...question, earned: 10, correct: true },
+      ...invalid.map((overrides, index) => ({ ...question, questionId: `invalid-${index}`, ...overrides })),
+      { ...question, questionId: "pending", gradingStatus: "pending" }, { ...question, questionId: "failed", gradingStatus: "failed" },
+    ];
+    course.aiLearningProgress!.s2.knowledgeLectureAttempts = [];
+    const review = buildTeacherQuestionReview(course);
+    expect(review.rows[0]).toMatchObject({ submittedCount: 1, gradedCount: 1, incorrectCount: 1 });
+    expect(review.rows.filter((row) => row.snapshot.questionId.startsWith("invalid-"))).toHaveLength(invalid.length);
+    expect(review.rows.filter((row) => row.snapshot.questionId.startsWith("invalid-")).every((row) => row.unverifiedCount === 1 && row.gradedCount === 0)).toBe(true);
+    expect(review.mastery[0]).toMatchObject({ answeredStudents: 1, responseCount: 1, incorrectStudents: 1, earned: 0, maxScore: 10 });
+    expect(review.sections[0].averageScore).toBeUndefined();
+    expect(aggregateQuestionAnalytics(course, course.aiLearningProgress!)).toEqual([
+      expect.objectContaining({ answeredStudents: 1, correctStudents: 0, scoreRate: 0 }),
+    ]);
+  });
+
+  it("keeps multi-point student counts independent rather than adding them together", () => {
+    const course = makeCourse();
+    course.content.knowledgePoints.push({ id: "kp2", name: "判断依据", description: "" });
+    for (const entry of Object.values(course.aiLearningProgress!)) {
+      entry.knowledgeLectureAttempts![0].questions[0].knowledgePointIds = ["kp", "kp2", "kp"];
+      entry.knowledgeLectureAttempts![0].questions.push(structuredClone(entry.knowledgeLectureAttempts![0].questions[0]));
+    }
+    const review = buildTeacherQuestionReview(course);
+    expect(review.rows[0]).toMatchObject({ submittedCount: 2, knowledgePointIds: ["kp", "kp2"] });
+    expect(review.mastery).toHaveLength(2);
+    expect(review.mastery.every((point) => point.answeredStudents === 2 && point.responseCount === 2 && point.incorrectStudents === 1)).toBe(true);
+  });
+
   it("preserves the legacy aggregate export and score denominators", () => {
     const course = makeCourse();
     expect(aggregateQuestionAnalytics(course, course.aiLearningProgress!)).toEqual([{
@@ -142,5 +178,102 @@ describe("teacher question review evidence", () => {
     expect(reviewAnswerText(answer)).toBe("L1:R1");
     const row = buildTeacherQuestionReview(makeCourse()).rows[0];
     expect(reviewAnswerDistribution(row)).toEqual([{ label: "A. 变化", count: 1 }, { label: "B. 不变", count: 1 }]);
+  });
+});
+
+describe("teacher full question catalog", () => {
+  function adoptFingerprint(course: Course, original = source) {
+    const fingerprint = authoredQuestionFingerprint(original, knowledgeTutorEvidence(course.content, ["kp"]));
+    for (const entry of Object.values(course.aiLearningProgress!)) entry.knowledgeLectureAttempts![0].questions[0].authoredQuestionFingerprint = fingerprint;
+    return fingerprint;
+  }
+
+  it("joins exact source versions and adds all unanswered originals without changing learning evidence", async () => {
+    const course = makeCourse();
+    adoptFingerprint(course);
+    const current = structuredClone(scenes);
+    const second: QuizQuestion = { ...source, id: "q2", question: "尚未提交的原题", answer: ["A"] };
+    if (current[0].content.type === "quiz") current[0].content.questions.push(second);
+    const before = JSON.stringify(course);
+    const review = buildTeacherQuestionReview(course);
+    const catalog = await buildTeacherQuestionCatalog(course, current, subtle);
+    expect(catalog.rows).toHaveLength(2);
+    expect(catalog.rows[0]).toMatchObject({ id: review.rows[0].id, sourceStatus: "verified", authoredSource: source, submittedCount: 2, incorrectCount: 1 });
+    expect(catalog.rows[1]).toMatchObject({ sectionId: "section", questionNumber: 2, sourceStatus: "current", authoredSource: second,
+      submittedCount: 0, answers: [], gradedCount: 0, incorrectCount: 0 });
+    expect(catalog.rows[1].snapshot.gradingStatus).toBeUndefined();
+    expect(catalog.mastery).toEqual(review.mastery);
+    expect(catalog.sections).toEqual(review.sections);
+    expect(JSON.stringify(course)).toBe(before);
+    course.aiLearningProgress = {};
+    const unsubmitted = await buildTeacherQuestionCatalog(course, current, subtle);
+    expect(unsubmitted.rows.map((row) => row.id)).toEqual(catalog.rows.map((row) => row.id));
+    expect(unsubmitted.rows.every((row) => row.submittedCount === 0 && row.answers.length === 0)).toBe(true);
+  });
+
+  it("keeps changed versions, missing fingerprints and foreign runtime identities separate", async () => {
+    const course = makeCourse();
+    adoptFingerprint(course);
+    const first = course.aiLearningProgress!.s1.knowledgeLectureAttempts![0];
+    first.questions[0].authoredQuestionFingerprint = "old-version";
+    let catalog = await buildTeacherQuestionCatalog(course, scenes, subtle);
+    expect(catalog.rows).toHaveLength(2);
+    expect(catalog.rows.find((row) => row.sourceStatus === "mismatch")).toMatchObject({ submittedCount: 1 });
+    expect(catalog.rows.find((row) => row.sourceStatus === "mismatch")?.authoredSource).toBeUndefined();
+    expect(catalog.rows.find((row) => row.sourceStatus === "verified")).toMatchObject({ submittedCount: 1, authoredSource: source });
+    delete first.questions[0].authoredQuestionFingerprint;
+    catalog = await buildTeacherQuestionCatalog(course, scenes, subtle);
+    expect(catalog.rows.find((row) => row.sourceStatus === "missing-fingerprint")).toMatchObject({ submittedCount: 1 });
+    expect(catalog.rows.find((row) => row.sourceStatus === "missing-fingerprint")?.authoredSource).toBeUndefined();
+    adoptFingerprint(course);
+    first.runtimeSceneId = "previous-runtime-scene";
+    catalog = await buildTeacherQuestionCatalog(course, scenes, subtle);
+    expect(catalog.rows.find((row) => row.sourceStatus === "missing-source")).toMatchObject({ submittedCount: 1 });
+    expect(catalog.rows.find((row) => row.sourceStatus === "missing-source")?.authoredSource).toBeUndefined();
+    expect(catalog.rows.find((row) => row.sourceStatus === "verified")).toMatchObject({ submittedCount: 1 });
+  });
+
+  it("uses current authored order while keeping stable saved question identities", async () => {
+    const course = makeCourse();
+    adoptFingerprint(course);
+    const savedId = buildTeacherQuestionReview(course).rows[0].id;
+    const current = structuredClone(scenes);
+    if (current[0].content.type === "quiz") current[0].content.questions.unshift({ ...source, id: "new-first", question: "第一题" });
+    const catalog = await buildTeacherQuestionCatalog(course, current, subtle);
+    expect(catalog.rows.map((row) => [row.snapshot.questionId, row.questionNumber])).toEqual([["new-first", 1], ["q1", 2]]);
+    expect(catalog.rows[1].id).toBe(savedId);
+  });
+
+  it("does not merge a matching question body when the saved chapter conflicts with the source scene", async () => {
+    const course = makeCourse();
+    adoptFingerprint(course);
+    const current = structuredClone(scenes);
+    current[0].lectureSectionId = "different-section";
+    const catalog = await buildTeacherQuestionCatalog(course, current, subtle);
+    expect(catalog.rows).toHaveLength(2);
+    expect(catalog.rows.find((row) => row.sourceStatus === "missing-source")).toMatchObject({ sectionId: "section", submittedCount: 2 });
+    expect(catalog.rows.find((row) => row.sourceStatus === "current")).toMatchObject({ sectionId: "", sectionTitle: "未归属章节", submittedCount: 0 });
+  });
+
+  it("keeps unknown current quizzes unassigned and excludes other routed stages and teacher material", async () => {
+    const course = makeCourse();
+    course.aiLearningProgress = {};
+    const current = structuredClone(scenes);
+    current[0] = { ...current[0], stageKey: "ai-learning", audience: "student", generationPurpose: "knowledge-teaching", outlineId: "unbound-quiz", title: "第一节" };
+    current.push({ ...current[0], id: "teacher-quiz", audience: "teacher" }, { ...current[0], id: "other-stage", stageKey: "launch" });
+    const catalog = await buildTeacherQuestionCatalog(course, current, subtle);
+    expect(catalog.rows).toHaveLength(1);
+    expect(catalog.rows[0]).toMatchObject({ sectionId: "", sourceStatus: "current", sectionTitle: "未归属章节", answers: [] });
+  });
+
+  it("retains saved snapshots and readable originals when browser hashing is unavailable", async () => {
+    const course = makeCourse();
+    adoptFingerprint(course);
+    const failing = { digest: () => Promise.reject(new Error("unsupported")) } as unknown as SubtleCrypto;
+    const catalog = await buildTeacherQuestionCatalog(course, scenes, failing);
+    expect(catalog.rows).toHaveLength(2);
+    expect(catalog.rows.find((row) => row.sourceStatus === "unavailable")).toMatchObject({ submittedCount: 2 });
+    expect(catalog.rows.find((row) => row.sourceStatus === "unavailable")?.authoredSource).toBeUndefined();
+    expect(catalog.rows.find((row) => row.sourceStatus === "current")).toMatchObject({ submittedCount: 0, authoredSource: source });
   });
 });

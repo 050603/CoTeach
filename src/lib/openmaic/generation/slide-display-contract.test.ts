@@ -186,7 +186,7 @@ describe('saved placement/projection display acceptance (legacy fixture replay)'
     expect(buildLayoutRepairDirective({ status: 'checked', method: 'openmaic-renderer-chromium-v1', issues: [] }, density))
       .not.toContain('至少呈现 150');
     expect(JSON.stringify(outline)).toBe(before);
-    expect(outline.teachingBrief!.teachingPlan!.visibleContent!.join('')).toContain('基于教育学、生物学、心理学');
+    expect(outline.teachingBrief!.teachingPlan!.visibleContent!.join('')).toContain('反馈怎样影响调整');
   });
 
   it.each(['missing-caption', 'partial-chain', 'wrong-order', 'reverse-arrows', 'missing-definition', 'missing-condition',

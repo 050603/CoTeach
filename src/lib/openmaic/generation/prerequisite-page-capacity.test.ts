@@ -11,7 +11,7 @@ const explanationNodes = fixture.explanationNodes as TeachingExplanationNode[];
 afterAll(() => closeSpatialMeasurementBrowser());
 
 describe('directed prerequisites during measured pagination', () => {
-  it('teaches the complete real definition before the condition, preserving every point, process and example within 107 seconds', async () => {
+  it('teaches the complete synthetic definition before the condition, preserving every point, process and example within 107 seconds', async () => {
     const result = await replanMeasuredTeachingSection([original], { explanationNodes });
     expect(result.status, result.status === 'infeasible' ? JSON.stringify(result.assessments.map((a) => ({ groups: a.groups.map((g) => ({ text: g.visibleText, nodes: g.sourceNodeIds, links: g.indivisibleWith })), reason: a.reason }))) : '').toBe('replanned');
     if (result.status !== 'replanned') return;

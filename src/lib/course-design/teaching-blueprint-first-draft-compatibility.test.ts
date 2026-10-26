@@ -6,7 +6,7 @@ import { buildTeachingBlueprintPrompt, generateTeachingBlueprint, teachingBluepr
 function sample() {
   const section = structuredClone(fixture.section);
   const nodes = new Set(section.units.flatMap((unit) => unit.explanationNodes.map((node) => node.id)));
-  // Isolate this real final section without pretending earlier sections are
+  // Isolate this synthetic final section without pretending earlier sections are
   // present. Definitions, teaching ownership and the empty quiz stay verbatim.
   section.pages.forEach((page) => { page.referencesNodeIds = page.referencesNodeIds.filter((id) => nodes.has(id)); });
   section.units.forEach((unit) => { unit.requirementIds = []; unit.difficultyStrategies = []; });
@@ -20,7 +20,7 @@ function sample() {
   return { input, candidate: { authoringContract: 'blueprint-v1', sections: [section] } };
 }
 
-describe('first-draft blueprint compatibility from the real teaching-methods response', () => {
+describe('first-draft blueprint compatibility from the synthetic teaching-methods response', () => {
   it('replays distinct source-backed definitions and folds only the empty terminal placeholder into one formal quiz', async () => {
     const { input, candidate } = sample();
     const original = structuredClone(candidate);

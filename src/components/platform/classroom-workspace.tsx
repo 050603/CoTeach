@@ -5,12 +5,14 @@ import { ResilientImage } from "@/components/resilient-image";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { BookOpen, FolderOpen, MessagesSquare, Award } from "lucide-react";
 import { TeacherPlatformHeader, TeacherPlatformPage } from "./teacher-shell";
+import { teacherLibraryThemeClassName } from "@/components/teacher/library-heading";
 import { StudentShell } from "./student-shell";
 import { readTemplateContent } from "@/lib/platform/template-content";
 import { StudentClassroomReview } from "./student-classroom-review";
+import { TeacherClassroomReview } from "./teacher-classroom-review";
 
 type Classroom = {
-  participation: { id: string; completedAt: string | null };
+  participation: { id: string; completedAt: string | null; firstEnteredAt?: string | null; lastEnteredAt?: string | null };
   student: { id: string; displayName: string };
   instance: { id: string; status: string; activityId: string; offeringId: string; offeringName: string; title: string; runNo: number; templateVersion: number; snapshot: unknown; coverImageUrl?: string | null };
   workspace: { version: number; projectState: { document?: string; code?: string; stageKey?: string } | null };
@@ -35,15 +37,20 @@ function isStudentReview(classroom: Classroom, role: "teacher" | "student") {
   return role === "student" && classroom.instance.status === "finished" && snapshot && typeof snapshot === "object" && "kind" in snapshot && snapshot.kind === "pbl-course";
 }
 
-async function request<T>(url: string, role: "teacher" | "student", method = "GET", body?: unknown): Promise<T> {
-  const response = await fetch(url, { method, cache: "no-store", headers: { "X-OpenPBL-Role": role, ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+function isTeacherReview(classroom: Classroom, role: "teacher" | "student") {
+  const snapshot = classroom.instance.snapshot;
+  return role === "teacher" && classroom.isTeacher && snapshot && typeof snapshot === "object" && "kind" in snapshot && snapshot.kind === "pbl-course";
+}
+
+async function request<T>(url: string, role: "teacher" | "student", method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(url, { method, signal, cache: "no-store", headers: { "X-OpenPBL-Role": role, ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   const data = await response.json();
   if (!response.ok) throw new Error(data.message ?? "请求失败，请重试");
   return data as T;
 }
 
 function WorkspaceShell({ role, children, backHref, backLabel }: { role: "teacher" | "student"; children: ReactNode; backHref?: string; backLabel?: string }) {
-  return role === "teacher" ? <TeacherPlatformPage><TeacherPlatformHeader active="classes" backHref={backHref} backLabel={backLabel}/><div className="pbl-workspace-content">{children}</div></TeacherPlatformPage> : <StudentShell backHref={backHref} backLabel={backLabel}>{children}</StudentShell>;
+  return role === "teacher" ? <TeacherPlatformPage className={teacherLibraryThemeClassName}><TeacherPlatformHeader active="classes" themeClassName={teacherLibraryThemeClassName} backHref={backHref} backLabel={backLabel}/><div className="pbl-workspace-content">{children}</div></TeacherPlatformPage> : <StudentShell backHref={backHref} backLabel={backLabel}>{children}</StudentShell>;
 }
 
 export function ClassroomWorkspace({ participationId, role = "student", returnHref }: { participationId: string; role?: "teacher" | "student"; returnHref?: string }) {
@@ -67,14 +74,16 @@ export function ClassroomWorkspace({ participationId, role = "student", returnHr
   const [selectedConversation, setSelectedConversation] = useState("");
   // A failed transport can have committed; retain the key for an identical retry.
   const [pending, setPending] = useState<{ signature: string; key: string } | null>(null);
-  const load = useCallback(async () => {
-    const current = await request<Classroom>(base, role);
-    const [results, conversations] = isStudentReview(current, role) ? [null, null] : await Promise.all([request<Outcomes>(`${base}/outcomes`, role), request<AiState>(`${base}/ai`, role)]);
+  const load = useCallback(async (signal?: AbortSignal) => {
+    const current = await request<Classroom>(base, role, "GET", undefined, signal);
+    if (signal?.aborted) return;
+    const [results, conversations] = (isStudentReview(current, role) || isTeacherReview(current, role)) ? [null, null] : await Promise.all([request<Outcomes>(`${base}/outcomes`, role, "GET", undefined, signal), request<AiState>(`${base}/ai`, role, "GET", undefined, signal)]);
+    if (signal?.aborted) return;
     setError(""); setClassroom(current); setOutcomes(results); setAi(conversations);
     setDocument(current.workspace.projectState?.document ?? ""); setCode(current.workspace.projectState?.code ?? ""); setStage(current.workspace.projectState?.stageKey ?? "0");
     setDirty(false);
   }, [base, role]);
-  useEffect(() => { const controller = { cancelled: false }; queueMicrotask(() => { if (!controller.cancelled) void load().catch((reason: Error) => setError(reason.message)); }); return () => { controller.cancelled = true; }; }, [load]);
+  useEffect(() => { const controller = new AbortController(); queueMicrotask(() => { if (!controller.signal.aborted) void load(controller.signal).catch((reason: Error) => { if (!controller.signal.aborted) setError(reason.message); }); }); return () => controller.abort(); }, [load]);
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => { if (dirty) { event.preventDefault(); event.returnValue = ""; } };
     window.addEventListener("beforeunload", warn); return () => window.removeEventListener("beforeunload", warn);
@@ -95,8 +104,10 @@ export function ClassroomWorkspace({ participationId, role = "student", returnHr
     } catch (reason) { setError(reason instanceof Error ? reason.message : "保存失败，请重试"); }
     finally { setBusy(false); }
   }
-  if (!classroom) return <WorkspaceShell role={role}><div className="rounded-2xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-8"><p role={error ? "alert" : "status"}>{error || "正在加载课堂…"}</p>{error ? <button className={`${button} mt-4`} onClick={() => { setError(""); void load().catch((e: Error) => setError(e.message)); }}>重试</button> : <div className="mt-6 h-48 rounded-xl bg-[var(--pbl-bg)] motion-safe:animate-pulse"/>}</div></WorkspaceShell>;
+  const teacherBackLabel = returnHref?.startsWith("/teacher/classes/") ? "返回学生与学习记录" : "返回课堂学习记录";
+  if (!classroom || classroom.participation.id !== participationId) return <WorkspaceShell role={role} backHref={role === "teacher" ? returnHref : undefined} backLabel={role === "teacher" && returnHref ? teacherBackLabel : undefined}><div className="rounded-2xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-8"><p role={error ? "alert" : "status"}>{error || "正在加载课堂…"}</p>{error ? <button className={`${button} mt-4`} onClick={() => { setError(""); void load().catch((e: Error) => setError(e.message)); }}>重试</button> : <div className="mt-6 h-48 rounded-xl bg-[var(--pbl-bg)] motion-safe:animate-pulse"/>}</div></WorkspaceShell>;
   if (isStudentReview(classroom, role)) return <WorkspaceShell role="student" backHref={`/student/activities/${classroom.instance.activityId}`} backLabel="返回课堂活动"><StudentClassroomReview key={classroom.participation.id} record={classroom} /></WorkspaceShell>;
+  if (isTeacherReview(classroom, role)) return <WorkspaceShell role="teacher" backHref={returnHref ?? `/teacher/classrooms/${encodeURIComponent(classroom.instance.id)}`} backLabel={teacherBackLabel}><TeacherClassroomReview key={classroom.participation.id} record={classroom} /></WorkspaceShell>;
   const teacher = role === "teacher" && classroom.isTeacher;
   const teacherEvaluations = outcomes?.evaluations.filter((evaluation) => evaluation.evaluatorType === "TEACHER") ?? [];
   const content = readTemplateContent(classroom.instance.snapshot);
@@ -104,7 +115,7 @@ export function ClassroomWorkspace({ participationId, role = "student", returnHr
   const canWrite = classroom.canWrite && !busy;
   const sections = content?.outline ?? [];
   const back = teacher ? returnHref ?? `/teacher/classrooms/${classroom.instance.id}` : `/student/activities/${classroom.instance.activityId}`;
-  return <WorkspaceShell role={teacher ? "teacher" : "student"} backHref={back} backLabel={teacher && returnHref ? "返回学生学习档案" : teacher ? "返回课堂学习记录" : "返回课程活动"}>
+  return <WorkspaceShell role={teacher ? "teacher" : "student"} backHref={back} backLabel={teacher ? teacherBackLabel : "返回课程活动"}>
     <header className="overflow-hidden rounded-2xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] shadow-sm"><div className="flex items-stretch"><div className="min-w-0 flex-1 p-6 md:p-8"><div className="flex flex-wrap items-start justify-between gap-5"><div className="min-w-0"><p className="text-xs font-medium text-[var(--pbl-text-muted)]">{classroom.instance.offeringName} · 第 {classroom.instance.runNo} 次课堂</p><h1 className="mt-3 break-words font-serif text-3xl font-semibold">{teacher ? `${classroom.student.displayName}的学习档案` : classroom.instance.title}</h1><p className="mt-3 text-sm text-[var(--pbl-text-muted)]">{teacher ? classroom.instance.title : `${classroom.student.displayName} · 记录探索，积累成长`}</p></div><span className="rounded-full bg-[var(--pbl-bg)] px-4 py-2 text-xs font-medium">{classroom.instance.status === "teaching" ? "授课中" : "只读回顾"}</span></div><dl className="mt-6 grid grid-cols-3 gap-3 border-t border-[var(--pbl-border)] pt-5">{[["项目成果", outcomes?.artifacts.length ?? 0], ["学习反思", outcomes?.reflections.length ?? 0], ["成长评价", outcomes?.evaluations.length ?? 0]].map(([label, value]) => <div key={label}><dt className="text-xs text-[var(--pbl-text-muted)]">{label}</dt><dd className="mt-2 text-2xl font-semibold tabular-nums">{value}</dd></div>)}</dl></div>{classroom.instance.coverImageUrl ? <div className="relative w-[34%] max-w-[420px] shrink-0"><ResilientImage src={classroom.instance.coverImageUrl} alt={`${classroom.instance.title}课堂封面`} fill unoptimized className="object-cover" /></div> : null}</div></header>
     <nav aria-label="课堂工具" className="my-6 grid grid-cols-2 gap-2 rounded-2xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-2 md:grid-cols-4">{[{key: "lesson", label: "课堂任务", icon: BookOpen}, {key: "workspace", label: "项目工作区", icon: FolderOpen}, {key: "ai", label: "AI 协作", icon: MessagesSquare}, {key: "outcomes", label: "成果与评价", icon: Award}].map(({key, label, icon: Icon}) => <button key={key} className={`flex min-h-12 items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-medium transition-colors ${activeTab === key ? teacher ? "bg-[var(--pbl-teacher)] text-white shadow-sm" : "bg-[var(--pbl-student)] text-white shadow-sm" : "text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-bg)]"}`} aria-pressed={activeTab === key} onClick={() => setTab(key)}><Icon size={17}/>{label}</button>)}</nav>
     {error && <p role="alert" className="my-4 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-[var(--pbl-danger)]">{error}</p>}{notice && <p role="status" className="my-4 rounded-xl bg-[var(--pbl-student-soft)] p-4 text-sm">{notice}</p>}

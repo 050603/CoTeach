@@ -206,7 +206,7 @@ function DocumentArtifactViewer({
   }
 
   return (
-    <div className={`relative h-full min-h-0 overflow-hidden bg-stone-100 ${presentationLayout ? styles.presentationDocument : "rounded-lg"}`} style={{ "--showcase-font-size": `${(presentationLayout ? 24 : 14) * scale}px` } as React.CSSProperties}>
+    <div className={`relative h-full min-h-0 overflow-hidden bg-stone-100 ${presentationLayout ? styles.presentationDocument : "rounded-lg"}`} style={{ "--showcase-font-size": `${(presentationLayout ? 24 : 14) * scale}px`, "--showcase-compact-font-size": `${(presentationLayout ? 22 : 14) * scale}px` } as React.CSSProperties}>
       {imageError ? <div role="alert" className="absolute right-3 top-3 z-10 rounded-md border border-rose-200 bg-white px-3 text-xs text-rose-700">作品中的图片读取失败 <button type="button" className="min-h-11 font-semibold underline" onClick={onRetry}>重试打开作品</button></div> : null}
       <div
         aria-label={follow ? "跟随汇报学生的文档" : "最终文档预览"}

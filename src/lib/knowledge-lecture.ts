@@ -8,6 +8,7 @@ import type {
   Course,
   KnowledgeGraph,
   KnowledgeLectureAttempt,
+  KnowledgeLectureQuestionReview,
   KnowledgeLectureSection,
   KnowledgePoint,
   OpenMaicSceneOutlineSnapshot,
@@ -284,18 +285,38 @@ export function isCurrentAiLearningEntry(
   return !classroomId || entry.classroomId === classroomId;
 }
 
+/** Readers use the first saved question exactly as the first-attempt boundary does. */
+export function firstKnowledgeLectureQuestions(attempt: Pick<KnowledgeLectureAttempt, "questions">): KnowledgeLectureQuestionReview[] {
+  const seen = new Set<string>();
+  return attempt.questions.filter((question) => {
+    if (seen.has(question.questionId)) return false;
+    seen.add(question.questionId);
+    return true;
+  });
+}
+
+/** A malformed grade must never become evidence of either success or difficulty. */
+export function isValidKnowledgeLectureQuestionGrade(question: KnowledgeLectureQuestionReview): boolean {
+  if (question.questionType && !["single", "multiple", "matching", "short_answer"].includes(question.questionType)) return false;
+  const validCorrect = !question.questionType ? question.correct === null || typeof question.correct === "boolean"
+    : question.questionType === "short_answer" ? question.correct === null : typeof question.correct === "boolean";
+  return question.gradingStatus === "graded" && validCorrect
+    && Number.isFinite(question.points) && question.points > 0
+    && Number.isFinite(question.earned) && question.earned >= 0 && question.earned <= question.points;
+}
+
 /** A section's percentage becomes available only after all its grades are verified. */
 export function verifiedKnowledgeLectureScoreRate(attempt: KnowledgeLectureAttempt): number | undefined {
-  if (attempt.gradingSource !== "server") return undefined;
-  return calculateQuizScore(attempt.questions.map((question) => ({ id: question.questionId, points: question.points })),
-    attempt.questions.map((question) => ({ questionId: question.questionId, earned: question.earned,
-      status: question.gradingStatus === "graded" ? "graded" : "pending" }))).percentage;
+  const questions = firstKnowledgeLectureQuestions(attempt);
+  if (attempt.gradingSource !== "server" || questions.some((question) => !isValidKnowledgeLectureQuestionGrade(question))) return undefined;
+  return calculateQuizScore(questions.map((question) => ({ id: question.questionId, points: question.points })),
+    questions.map((question) => ({ questionId: question.questionId, earned: question.earned, status: "graded" }))).percentage;
 }
 
 /** Course quiz scores retain the relative weight of every authored question. */
 export function verifiedKnowledgeLectureOverallScoreRate(attempts: readonly KnowledgeLectureAttempt[]): number | undefined {
   if (!attempts.length || attempts.some((attempt) => verifiedKnowledgeLectureScoreRate(attempt) === undefined)) return undefined;
-  const questions = attempts.flatMap((attempt, index) => attempt.questions.map((question) => ({
+  const questions = attempts.flatMap((attempt, index) => firstKnowledgeLectureQuestions(attempt).map((question) => ({
     id: `${index}:${question.questionId}`, points: question.points, earned: question.earned,
   })));
   return calculateQuizScore(questions, questions.map((question) => ({
@@ -304,9 +325,10 @@ export function verifiedKnowledgeLectureOverallScoreRate(attempts: readonly Know
 }
 
 export function verifiedKnowledgeLectureScorePoints(attempt: KnowledgeLectureAttempt): number | undefined {
+  const questions = firstKnowledgeLectureQuestions(attempt);
   return verifiedKnowledgeLectureScoreRate(attempt) === undefined ? undefined
-    : calculateQuizScore(attempt.questions.map((question) => ({ id: question.questionId, points: question.points })),
-      attempt.questions.map((question) => ({ questionId: question.questionId, earned: question.earned, status: "graded" }))).earned;
+    : calculateQuizScore(questions.map((question) => ({ id: question.questionId, points: question.points })),
+      questions.map((question) => ({ questionId: question.questionId, earned: question.earned, status: "graded" }))).earned;
 }
 
 export function verifiedKnowledgeLectureOverallScorePoints(attempts: readonly KnowledgeLectureAttempt[]): number | undefined {
@@ -368,8 +390,8 @@ export function aggregateKnowledgePointMastery(
     if (!currentStudentIds.has(studentId) || !isCurrentAiLearningEntry(course, entry)) continue;
     for (const attempt of firstKnowledgeLectureAttempts(entry)) {
       if (attempt.gradingSource !== "server") continue;
-      for (const question of attempt.questions) {
-        if (question.gradingStatus !== "graded" || question.points <= 0) continue;
+      for (const question of firstKnowledgeLectureQuestions(attempt)) {
+        if (!isValidKnowledgeLectureQuestionGrade(question)) continue;
         const ids = question.knowledgePointIds.length
           ? question.knowledgePointIds
           : attempt.knowledgePointIds;
@@ -380,7 +402,7 @@ export function aggregateKnowledgePointMastery(
           accumulator.responseCount += 1;
           accumulator.earned += question.earned;
           accumulator.maxScore += question.points;
-          if (question.points <= 0 || question.earned / question.points < 0.8) {
+          if (question.earned / question.points < 0.8) {
             accumulator.incorrectStudentIds.add(studentId);
             const misconception = classifyMisconception(question.answer, question.feedback);
             const group = accumulator.misconceptionGroups.get(misconception.code) ?? {

@@ -1,6 +1,6 @@
 "use client";
 
-import type { CSSProperties } from "react";
+import { useId, useMemo, useState, type CSSProperties, type KeyboardEvent } from "react";
 import type { Course } from "@/lib/session/types";
 import type { ShowcaseData } from "@/lib/showcase/types";
 import {
@@ -13,6 +13,9 @@ import {
 import { latestReflectionByStudent, normalizeReflectionSurvey, reflectionSurveyDistribution } from "@/lib/reflection-survey";
 import { deriveTeacherClassroomPulse } from "./teacher-classroom-pulse";
 import { KnowledgeLearningMountain } from "./knowledge-learning-mountain";
+import { AiLearningStudentDetails } from "@/components/views/teacher/ai-learning";
+import { ProcessEvaluationEntry } from "@/components/evaluation/process-evaluation-panel";
+import { knowledgeReviewCommonIssues } from "@/lib/classroom/knowledge-review";
 import styles from "./teacher-presentation-analytics.module.css";
 
 type AggregateRow = { label: string; value: string; detail?: string; percent?: number };
@@ -23,12 +26,13 @@ function compactSectionTitle(title: string, index: number): string {
   return trimmed || `第 ${index + 1} 节`;
 }
 
-function KnowledgePresentationOverview({ course, degraded, onDetails, onQuestionReview, onStudentDetails }: {
+function KnowledgePresentationOverview({ course, degraded, onDetails, onQuestionReview, onStudentDetails, embedded = false }: {
   course: Course;
   degraded: boolean;
   onDetails: () => void;
   onQuestionReview?: () => void;
   onStudentDetails?: (studentId: string) => void;
+  embedded?: boolean;
 }) {
   const data = deriveKnowledgeDashboardMetrics(course);
   const validProgress = data.studentRows.flatMap((row) => row.preciseProgress === undefined ? [] : [row.preciseProgress]);
@@ -42,11 +46,11 @@ function KnowledgePresentationOverview({ course, degraded, onDetails, onQuestion
     : undefined;
   const averageScore = data.overallAverageScore;
   return (
-    <section className={`${styles.root} ${styles.knowledgeRoot}`} aria-label="班级学情大屏">
-      <header className={styles.header}>
+    <section className={`${styles.root} ${styles.knowledgeRoot} ${embedded ? styles.embeddedOverview : ""}`} aria-label={embedded ? "班级学情概览" : "班级学情大屏"}>
+      {!embedded ? <header className={styles.header}>
         <div><h2>班级学情</h2><p>知识讲授 · 教学班 {course.classroomPopulation?.enrolledCount ?? "—"} 人 · 已进入本场 {course.students.length} 人</p></div>
         <div className={styles.headerActions}>{onQuestionReview ? <button type="button" className={styles.details} onClick={onQuestionReview}>错题讲解</button> : null}<button type="button" className={styles.details} onClick={onDetails}>查看明细</button></div>
-      </header>
+      </header> : null}
       {degraded ? <p role="status" className={styles.notice}>数据同步延迟，当前显示最近收到的课堂记录</p> : null}
       {!course.students.length ? <p className={styles.empty}>暂无学生加入课堂</p> : (
         <div className={styles.knowledgeGrid}>
@@ -81,6 +85,79 @@ function KnowledgePresentationOverview({ course, degraded, onDetails, onQuestion
           <KnowledgeLearningMountain course={course} data={data} onDetails={onDetails} onStudentDetails={onStudentDetails} />
         </div>
       )}
+    </section>
+  );
+}
+
+/** Kept mounted by the classroom page so local drill-down survives view changes. */
+export function TeacherKnowledgeAnalytics({
+  course,
+  active = true,
+  degraded = false,
+  onQuestionReview,
+  onKnowledgeReview,
+}: {
+  course: Course;
+  active?: boolean;
+  degraded?: boolean;
+  onQuestionReview?: () => void;
+  onKnowledgeReview?: (knowledgePointId: string) => void;
+}) {
+  const [tab, setTab] = useState<"overview" | "students">("overview");
+  const [studentFocus, setStudentFocus] = useState<{ studentId: string; tab: "trajectory"; requestId: number }>();
+  const tabsId = useId();
+  const otherIssues = useMemo(() => knowledgeReviewCommonIssues(course), [course]);
+
+  function openStudentDetails(studentId: string) {
+    setStudentFocus((previous) => ({ studentId, tab: "trajectory", requestId: (previous?.requestId ?? 0) + 1 }));
+    setTab("students");
+  }
+
+  function handleTabKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')];
+    const index = buttons.findIndex((button) => button === event.target);
+    if (index < 0) return;
+    event.preventDefault();
+    const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+      : (index + (event.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length;
+    setTab(next === 0 ? "overview" : "students");
+    buttons[next]?.focus();
+  }
+
+  return (
+    <section aria-label="班级学情" className={`${styles.root} ${styles.integratedRoot}`} hidden={!active}>
+      <header className={`${styles.header} ${styles.integratedHeader}`}>
+        <div><h2>班级学情</h2><p>知识讲授 · 教学班 {course.classroomPopulation?.enrolledCount ?? "—"} 人 · 已进入本场 {course.students.length} 人</p></div>
+        <div className={styles.headerActions}>
+          <ProcessEvaluationEntry course={course} />
+          {onQuestionReview ? <button className={styles.details} onClick={onQuestionReview} type="button">课堂讲解</button> : null}
+          {tab === "overview" ? <button className={styles.details} onClick={() => setTab("students")} type="button">查看明细</button> : null}
+        </div>
+      </header>
+      <nav aria-label="班级学情内容" className={styles.analyticsTabs} onKeyDown={handleTabKeyDown} role="tablist">
+        <button aria-controls={`${tabsId}-overview`} aria-selected={tab === "overview"} id={`${tabsId}-overview-tab`} onClick={() => setTab("overview")} role="tab" tabIndex={tab === "overview" ? 0 : -1} type="button">概览</button>
+        <button aria-controls={`${tabsId}-students`} aria-selected={tab === "students"} id={`${tabsId}-students-tab`} onClick={() => setTab("students")} role="tab" tabIndex={tab === "students" ? 0 : -1} type="button">学生明细</button>
+      </nav>
+      {degraded ? <p className={styles.notice} role="status">数据同步延迟，当前显示最近收到的课堂记录</p> : null}
+      <div aria-labelledby={`${tabsId}-overview-tab`} hidden={tab !== "overview"} id={`${tabsId}-overview`} role="tabpanel">
+        <KnowledgePresentationOverview course={course} degraded={false} embedded onDetails={() => setTab("students")} onStudentDetails={openStudentDetails} />
+      </div>
+      <div aria-labelledby={`${tabsId}-students-tab`} hidden={tab !== "students"} id={`${tabsId}-students`} role="tabpanel">
+        <AiLearningStudentDetails active={active && tab === "students"} course={course} focus={studentFocus} showHeading={false} />
+      </div>
+      <details className={styles.learningSignals}>
+        <summary>其他共性学习信号{otherIssues.length ? ` · ${otherIssues.length} 条` : ""}</summary>
+        {otherIssues.length ? <ul>{otherIssues.map((issue) => (
+          <li key={issue.id}>
+            <div><strong>{issue.title}</strong><p>影响 {issue.studentIds.length} 人 · {issue.summary}</p></div>
+            {onKnowledgeReview ? issue.content?.knowledgePointIds?.map((knowledgePointId) => {
+              const point = course.content.knowledgePoints.find((item) => item.id === knowledgePointId);
+              return point ? <button key={point.id} onClick={() => onKnowledgeReview(point.id)} type="button">讲解{point.name}</button> : null;
+            }) : null}
+          </li>
+        ))}</ul> : <p>当前无其他共性学习信号</p>}
+      </details>
     </section>
   );
 }

@@ -5,7 +5,8 @@ import { parseTextbookDocx, splitTextbookHeading } from "./docx-parser";
 import { extractTextbookKnowledge } from "./extraction";
 import { buildRetrievalChunks, chineseSearchTokens } from "./text";
 
-const attachment = "/home/lkj/.codex/attachments/796afab8-6aea-49a9-bbcd-c8070b110445/人工智能学科教师素养提升-第三章.docx";
+// Optional, locally supplied reference material; never commit the textbook.
+const attachment = process.env.OPENPBL_TEST_TEXTBOOK_DOCX ?? "";
 
 async function fixtureDocx() {
   const zip = new JSZip();
@@ -44,7 +45,7 @@ describe("textbook DOCX parsing", () => {
     expect(chineseSearchTokens("具身认知 AI-101")).toEqual(expect.arrayContaining(["具身", "身认", "认知", "ai-101"]));
   });
 
-  const realIt = existsSync(attachment) ? it : it.skip;
+  const realIt = attachment && existsSync(attachment) ? it : it.skip;
   realIt("parses the supplied third chapter, its real hierarchy, examples and three figures", () => {
     const parsed = parseTextbookDocx(readFileSync(attachment));
     const knowledge = extractTextbookKnowledge(parsed);

@@ -117,7 +117,9 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1366, height: 768
     const fixture = await installClassroom(page);
     fixture.fault.finish = true;
     await page.goto(`/teacher/teach/${courseId}/classroom`);
-    await page.getByRole("button", { name: "结束授课", exact: true }).filter({ visible: true }).click();
+    await expect(page.locator('footer[aria-label="课堂操作栏"]').getByRole("button", { name: "结束课堂", exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "工具", exact: true }).click();
+    await page.getByRole("dialog", { name: "课堂工具", exact: true }).getByRole("button", { name: "结束课堂", exact: true }).click();
     const dialog = page.getByRole("alertdialog");
     await dialog.getByRole("button", { name: "结束课堂", exact: true }).click();
     const alert = dialog.getByRole("alert");

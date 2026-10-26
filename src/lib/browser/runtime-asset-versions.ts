@@ -12,6 +12,6 @@ export const MONACO_RUNTIME_BASE = process.env.NODE_ENV === "production"
 export const INTERACTIVE_RUNTIME_VERSIONS: Record<string, string> = {
   monaco: MONACO_RUNTIME_VERSION,
   codemirror: "5.65.16",
-  katex: "0.16.33",
+  katex: "0.18.2",
   pyodide: "0.25.0",
 };

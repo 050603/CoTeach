@@ -49,7 +49,7 @@ try {
   await send('Profiler.start');
   const log = [];
   child = spawn('pnpm', ['exec', 'tsx', 'scripts/verify-projection-http-contention.mjs'], {
-    env: { ...process.env, CAPACITY_CONNECT_HOST: '172.16.185.157', PROJECTION_CONTENTION_ROUNDS: '12', PROJECTION_CONTENTION_MODES: 'draft', PROJECTION_CONTENTION_INCLUDE_STATE: '1' },
+    env: { ...process.env, PROJECTION_CONTENTION_ROUNDS: '12', PROJECTION_CONTENTION_MODES: 'draft', PROJECTION_CONTENTION_INCLUDE_STATE: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.on('data', chunk => log.push(chunk.toString()));

@@ -25,12 +25,12 @@ describe('action parser', () => {
 });
 
 describe('interactive HTML post-processing', () => {
-  it('converts math, protects scripts, and injects KaTeX once', () => {
+  it('preserves authored math and scripts and injects KaTeX once', () => {
     const source =
       '<html><head></head><body>$x+1$<script>const price = "$5";</script></body></html>';
     const once = postProcessInteractiveHtml(source);
     const twice = postProcessInteractiveHtml(once);
-    expect(once).toContain('\\(x+1\\)');
+    expect(once).toContain('$x+1$');
     expect(once).toContain('const price = "$5";');
     expect(once).toContain('katex.min.css');
     expect(twice.match(/katex\.min\.css/g) ?? []).toHaveLength(1);

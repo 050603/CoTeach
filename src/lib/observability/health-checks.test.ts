@@ -1,17 +1,18 @@
 // @vitest-environment node
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ websocket: vi.fn(), review: vi.fn(() => ({ ok: true })), query: vi.fn().mockResolvedValue([]), providers: vi.fn(), baseUrl: vi.fn(), fetch: vi.fn() }));
+const mocks = vi.hoisted(() => ({ websocket: vi.fn(), review: vi.fn(() => ({ ok: true })), query: vi.fn().mockResolvedValue([]), providers: vi.fn(), baseUrl: vi.fn(), fetch: vi.fn(), storageOpen: vi.fn() }));
 vi.mock('@/lib/db/client', () => ({ prisma: { $queryRaw: mocks.query }, isDatabaseConfigured: () => true }));
 vi.mock('@/lib/redis/client', () => ({ getRedisClient: async () => ({ ping: async () => 'PONG' }) }));
 vi.mock('@/lib/project-practice/document-conversion-pool', () => ({ documentConversionHealth: () => ({ ok: true }) }));
 vi.mock('@/lib/ai-collaboration/document-review-worker', () => ({ documentReviewWorkerHealth: mocks.review }));
 vi.mock('@/lib/realtime/websocket-lifecycle', () => ({ webSocketReadiness: mocks.websocket }));
 vi.mock('@openmaic/lib/server/provider-config', () => ({ getServerProviders: mocks.providers, resolveBaseUrl: mocks.baseUrl }));
-vi.mock('node:fs/promises', () => ({ open: async () => ({ writeFile: async () => {}, sync: async () => {}, close: async () => {} }), unlink: async () => {} }));
+vi.mock('node:fs/promises', () => ({ open: mocks.storageOpen, unlink: async () => {} }));
 import { DEPENDENCY_TIMEOUT_MS, runReadinessChecks } from './health-checks';
 beforeEach(() => {
   vi.clearAllMocks(); mocks.review.mockReturnValue({ ok: true }); mocks.websocket.mockReturnValue({ ok: true });
   mocks.providers.mockReset().mockReturnValue({ test: {} }); mocks.baseUrl.mockReset().mockReturnValue(null); mocks.fetch.mockReset();
+  mocks.storageOpen.mockReset().mockResolvedValue({ writeFile: async () => {}, sync: async () => {}, close: async () => {} });
   vi.stubGlobal('fetch', mocks.fetch); vi.stubEnv('NODE_ENV', 'production'); vi.stubEnv('ENABLE_WEBSOCKET', 'true');
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
@@ -22,6 +23,32 @@ it('does not report ready while enabled websocket is still binding or failed', a
 it('requires actual websocket listening in addition to the other dependencies', async () => {
   mocks.websocket.mockReturnValue({ ok: true });
   expect(await runReadinessChecks()).toMatchObject({ ok: true, dependencies: { websocket: { ok: true } } });
+});
+
+it('does not require the retired board snapshot directory while checking current classroom storage', async () => {
+  vi.stubEnv('UPLOAD_DIR', '/fixture/uploads');
+  vi.stubEnv('CLASSROOM_DATA_DIR', '/fixture/classrooms');
+  vi.stubEnv('WHITEBOARD_DATA_DIR', '/fixture/retired-boards');
+  mocks.storageOpen.mockImplementation(async (file: string) => {
+    if (file.startsWith('/fixture/retired-boards/')) throw new Error('ENOENT');
+    return { writeFile: async () => {}, sync: async () => {}, close: async () => {} };
+  });
+  expect(await runReadinessChecks()).toMatchObject({ ok: true, dependencies: { fs: { ok: true } } });
+  expect(mocks.storageOpen).toHaveBeenCalledTimes(2);
+  expect(mocks.storageOpen.mock.calls.map(([file]) => file)).toEqual([
+    expect.stringMatching(/^\/fixture\/uploads\/\.health-/),
+    expect.stringMatching(/^\/fixture\/classrooms\/\.health-/),
+  ]);
+});
+
+it.each(['uploads', 'classrooms'])('still fails readiness when current %s storage is unwritable', async directory => {
+  vi.stubEnv('UPLOAD_DIR', '/fixture/uploads');
+  vi.stubEnv('CLASSROOM_DATA_DIR', '/fixture/classrooms');
+  mocks.storageOpen.mockImplementation(async (file: string) => {
+    if (file.startsWith(`/fixture/${directory}/`)) throw new Error('EACCES');
+    return { writeFile: async () => {}, sync: async () => {}, close: async () => {} };
+  });
+  expect(await runReadinessChecks()).toMatchObject({ ok: false, dependencies: { fs: { ok: false, error: 'persistent_storage_unwritable' } } });
 });
 it('does not require a websocket listener when the feature is disabled', async () => {
   vi.stubEnv('ENABLE_WEBSOCKET', 'false');

@@ -30,6 +30,17 @@ const course = {
 afterEach(() => { cleanup(); board.props = undefined; });
 
 describe("saved student course answers", () => {
+  it("lets a teacher inspect original answers without opening student AI endpoints", () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    render(<StudentCourseAnswerReview course={course} studentId="student" role="teacher" />);
+    expect(screen.getByRole("region", { name: "学生作答记录" })).toHaveTextContent("只改变一个变量");
+    expect(screen.getByText("保留其他条件一致")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /AI 讲题/ })).not.toBeInTheDocument();
+    expect(board.props).toBeUndefined();
+    expect(fetcher).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
   it("shows only the student's original first answers with authored analysis and feedback", () => {
     const repeated = { ...attempt, id: "repeat", submittedAt: "2026-10-02T08:00:00Z", questions: [{ ...attempt.questions[0], answer: "后来的答案" }] };
     render(<StudentCourseAnswerReview course={{ ...course, aiLearningProgress: { ...course.aiLearningProgress,

@@ -522,7 +522,7 @@ def install_timer(session):
     installed = Path.home() / '.config/systemd/user'
     installed.mkdir(parents=True, exist_ok=True)
     service = (PROJECT / 'deploy/systemd/openpbl-classroom-backup@.service').read_text()
-    service = service.replace('/home/lkj/OpenPBL/openPBL', str(PROJECT))
+    service = service.replace('%h/OpenPBL/openPBL', str(PROJECT))
     (installed / 'openpbl-classroom-backup@.service').write_text(service)
     zone = dt.timezone(dt.timedelta(hours=8))
     at = session['protectionStartEpoch']

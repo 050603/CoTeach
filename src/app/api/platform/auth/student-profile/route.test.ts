@@ -10,12 +10,18 @@ describe("student profile", () => {
     expect((await GET(new Request("http://localhost/api/platform/auth/student-profile"))).status).toBe(401);
     expect(mocks.find).not.toHaveBeenCalled();
   });
-  it("reads only the authenticated student's public account fields", async () => {
+  it("returns public account fields without password or legacy credential digests", async () => {
     mocks.auth.mockResolvedValue({ claims: { sub: "student-1" } });
-    mocks.find.mockResolvedValue({ displayName: "小林", username: "lin" });
+    mocks.find.mockResolvedValue({ displayName: "小林", username: "lin", recoveryCodeHash: "legacy-private-digest", passwordHash: "private-password-digest" });
     const response = await GET(new Request("http://localhost/api/platform/auth/student-profile"));
-    expect(mocks.find).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ id: "student-1" }), select: { displayName: true, username: true } }));
+    expect(mocks.auth).toHaveBeenCalledWith(expect.any(Request), "student");
+    expect(mocks.find).toHaveBeenCalledWith({ where: { id: "student-1", role: { in: ["STUDENT", "student"] }, status: { in: ["ACTIVE", "active"] } }, select: { displayName: true, username: true } });
     expect(await response.json()).toEqual({ user: { displayName: "小林", username: "lin", role: "student" } });
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+  });
+  it("rejects accounts no longer available after session authentication", async () => {
+    mocks.auth.mockResolvedValue({ claims: { sub: "student-1" } });
+    mocks.find.mockResolvedValue(null);
+    expect((await GET(new Request("http://localhost/api/platform/auth/student-profile"))).status).toBe(401);
   });
 });

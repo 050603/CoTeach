@@ -93,7 +93,7 @@ export default function StudentLoginPage() {
         </button>
       </form>
       <p className="pbl-auth-help">
-        忘记密码？请联系任课教师获取重置链接。
+        <Link href="/student/reset-password" className="inline-flex min-h-11 items-center underline">忘记密码？申请重置</Link>
       </p>
       <p className="pbl-auth-form-footer">
         首次使用？{" "}

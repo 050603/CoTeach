@@ -4,8 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClassroomWorkspace } from "./classroom-workspace";
 
 vi.mock("./student-shell", () => ({ StudentShell: ({ children }: { children: React.ReactNode }) => children }));
-vi.mock("./teacher-shell", () => ({ TeacherPlatformPage: ({ children }: { children: React.ReactNode }) => children, TeacherPlatformHeader: () => null }));
+vi.mock("./teacher-shell", () => ({ TeacherPlatformPage: ({ children }: { children: React.ReactNode }) => children, TeacherPlatformHeader: ({ backHref, backLabel }: { backHref?: string; backLabel?: string }) => backHref ? <a href={backHref}>{backLabel}</a> : null }));
 vi.mock("./student-classroom-review", () => ({ StudentClassroomReview: ({ record }: { record: { instance: { title: string } } }) => <section aria-label="课堂回顾"><h1>{record.instance.title}</h1></section> }));
+vi.mock("./teacher-classroom-review", () => ({ TeacherClassroomReview: ({ record }: { record: { student: { displayName: string } } }) => <section aria-label="教师课堂档案">{record.student.displayName}</section> }));
 const results = { submissions: [], artifacts: [{ id: "artifact", title: "水质调查成果", versions: [{ id: "v1", sequence: 1, sourceHtml: "我们的调查报告" }] }], reflections: [{ id: "reflection", content: "下次我们会扩大采样范围。" }], evaluations: [{ id: "evaluation", evaluatorType: "TEACHER", content: "论据充分，建议增加样本。", score: 90 }], showcases: [] };
 let fetcher: ReturnType<typeof vi.fn>;
 function mockClassroom(status = "finished", teacher = false, evaluations = results.evaluations, snapshotKind = "legacy") {
@@ -21,6 +22,24 @@ beforeEach(() => { fetcher = vi.fn(); vi.stubGlobal("fetch", fetcher); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("classroom learning records", () => {
+  it.each([
+    ["pbl-course", "/teacher/classrooms/i?query=one", "返回课堂学习记录"],
+    ["pbl-course", "/teacher/classes/o/students?student=one", "返回学生与学习记录"],
+    ["legacy", "/teacher/classrooms/i?query=one", "返回课堂学习记录"],
+    ["legacy", "/teacher/classes/o/students?student=one", "返回学生与学习记录"],
+  ])("preserves the contextual return through loading, failure and success: %s %s", async (kind, returnHref, label) => {
+    mockClassroom("finished", true, results.evaluations, kind);
+    fetcher.mockResolvedValueOnce(new Response(JSON.stringify({ message: "课堂暂时无法读取" }), { status: 503 }));
+    render(<ClassroomWorkspace participationId="p" role="teacher" returnHref={returnHref} />);
+    expect(screen.getByText("正在加载课堂…")).toBeVisible();
+    expect(screen.getByRole("link", { name: label })).toHaveAttribute("href", returnHref);
+    expect(await screen.findByRole("alert")).toHaveTextContent("课堂暂时无法读取");
+    expect(screen.getByRole("link", { name: label })).toHaveAttribute("href", returnHref);
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    if (kind === "pbl-course") await screen.findByRole("region", { name: "教师课堂档案" });
+    else await screen.findByRole("button", { name: "保存评价" });
+    expect(screen.getByRole("link", { name: label })).toHaveAttribute("href", returnHref);
+  });
   it("selects the student session when teacher and student sessions coexist", async () => {
     const teacherResponse = mockClassroom("finished", true);
     const studentResponse = mockClassroom("finished", false);
@@ -89,6 +108,31 @@ describe("classroom learning records", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher.mock.calls[0][0]).toBe("/api/platform/participations/p");
     expect(fetcher.mock.calls.every(([, options]) => options.method === "GET")).toBe(true);
+  });
+  it.each(["scheduled", "teaching", "finished"])("opens teacher PBL records through the real course review during %s", async status => {
+    mockClassroom(status, true, results.evaluations, "pbl-course");
+    render(<ClassroomWorkspace participationId="p" role="teacher" />);
+    expect(await screen.findByRole("region", { name: "教师课堂档案" })).toHaveTextContent("小林");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("navigation", { name: "课堂工具" })).not.toBeInTheDocument();
+    expect(fetcher.mock.calls[0][1].headers["X-OpenPBL-Role"]).toBe("teacher");
+  });
+  it("discards the previous student's slow response when the selected participation changes", async () => {
+    const respond = mockClassroom("finished", true, results.evaluations, "pbl-course");
+    let finishFirst: (value: Response) => void = () => undefined;
+    const first = new Promise<Response>(resolve => { finishFirst = resolve; });
+    fetcher.mockImplementation(async (url: string) => {
+      if (url.endsWith("/p")) return first;
+      const data = await (await respond(url)).json();
+      return new Response(JSON.stringify({ ...data, participation: { ...data.participation, id: "next" }, student: { id: "next-student", displayName: "小陈" } }));
+    });
+    const view = render(<ClassroomWorkspace participationId="p" role="teacher" />);
+    await vi.waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+    view.rerender(<ClassroomWorkspace participationId="next" role="teacher" />);
+    expect(await screen.findByRole("region", { name: "教师课堂档案" })).toHaveTextContent("小陈");
+    finishFirst(await respond("/api/platform/participations/p"));
+    await vi.waitFor(() => expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true));
+    expect(screen.getByRole("region", { name: "教师课堂档案" })).toHaveTextContent("小陈");
   });
   it("keeps a scheduled run read-only", async () => {
     mockClassroom("scheduled"); render(<ClassroomWorkspace participationId="p" />);

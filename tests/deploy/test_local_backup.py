@@ -468,10 +468,12 @@ class LocalBackupTest(unittest.TestCase):
             "installed-user-units/openpbl.service.d/40-runtime-build.conf": (b"[Service]\nEnvironment=BUILD_DIR=fixture\n", 0o640),
             "installed-user-units/openpbl.service.d/50-course-read.conf": (b"[Service]\nEnvironmentFile=%h/.config/openpbl/course-read.env\n", 0o600),
             "installed-user-config/course-read.env": (b"COURSE_READ_DATABASE_URL=isolated-fixture\n", 0o600),
+            "installed-user-config/site.env": (b"OPENPBL_PUBLIC_BASE_URL=https://teaching.example.invalid\n", 0o600),
         }
         for relative, (contents, mode) in expected.items():
             source = (units / relative.removeprefix("installed-user-units/")
-                      if relative.startswith("installed-user-units/") else self.root / ".config/openpbl/course-read.env")
+                      if relative.startswith("installed-user-units/")
+                      else self.root / ".config/openpbl" / relative.removeprefix("installed-user-config/"))
             source.parent.mkdir(parents=True, exist_ok=True)
             source.write_bytes(contents)
             source.chmod(mode)
@@ -649,6 +651,71 @@ class LocalBackupTest(unittest.TestCase):
         for relative in ("scripts/run-production-task.mjs", "scripts/lib/production-assets.mjs",
                          "scripts/lib/production-runtime-release.mjs", "src/lib/browser/pdf-runtime-version.json"):
             self.assertEqual((restored / "source" / relative).read_bytes(), (REPOSITORY / relative).read_bytes())
+
+    def prepare_distribution_source_fixture(self):
+        self.prepare_production_source_fixture()
+        files = {"Dockerfile", ".dockerignore", "THIRD_PARTY_NOTICES.md", "README.md", "CONTRIBUTING.md", "SECURITY.md",
+                 ".gitleaks.toml", "docs/open-source.md", "scripts/check-public-content.py", "tests/test_public_content.py"}
+        for directory in ("licenses", ".github"):
+            files.update(path.relative_to(REPOSITORY).as_posix()
+                         for path in (REPOSITORY / directory).rglob("*") if path.is_file())
+        files.update("packages/" + name + "/LICENSE" for name in (
+            "@openmaic/dsl", "@openmaic/generation", "@openmaic/importer", "@openmaic/renderer",
+            "mathml2omml", "omml2mathml", "pptxgenjs"))
+        for relative in files:
+            destination = self.root / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPOSITORY / relative, destination)
+        return files
+
+    def test_source_restore_preserves_actual_distribution_licenses_and_public_content_checks(self):
+        expected = self.prepare_distribution_source_fixture()
+        # The new authored directories do not permit runtime or audit outputs.
+        forbidden = ("docs/reports/private.md", ".github/secrets/token.txt", "licenses/.env.local")
+        for relative in forbidden:
+            destination = self.root / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_text("private fixture")
+        target = self.source_target()
+        metadata = backup.snapshot_source(target)
+        restored = self.root / "restored-distribution-source"
+        shutil.copytree(target, restored)
+        for directory in ("licenses", ".github", "scripts"):
+            shutil.rmtree(self.root / directory)
+        (self.root / "THIRD_PARTY_NOTICES.md").unlink()
+        self.assertTrue(backup.verify_source(restored, metadata)["verified"])
+        for relative in expected:
+            self.assertEqual((restored / "source" / relative).read_bytes(), (REPOSITORY / relative).read_bytes())
+        self.assertTrue(all(not (restored / "source" / relative).exists() for relative in forbidden))
+        result = subprocess.run([backup.sys.executable, str(restored / "source/tests/test_public_content.py")],
+                                cwd=restored / "source", text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_docker_distribution_snapshot_rejects_missing_copied_license_inputs(self):
+        self.prepare_distribution_source_fixture()
+        required = ["THIRD_PARTY_NOTICES.md", "licenses"] + ["packages/" + name + "/LICENSE" for name in (
+            "@openmaic/dsl", "@openmaic/generation", "@openmaic/importer", "@openmaic/renderer",
+            "mathml2omml", "omml2mathml", "pptxgenjs")]
+        for index, relative in enumerate(required):
+            with self.subTest(relative=relative):
+                path = self.root / relative
+                removed = self.root / "removed-license-input"
+                path.rename(removed)
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "missing Docker license inputs") as failure:
+                        backup.snapshot_source(self.source_target(f"missing-license-{index}"))
+                    self.assertIn(relative, str(failure.exception))
+                finally:
+                    removed.rename(path)
+
+    def test_legacy_dockerfile_without_distribution_copies_does_not_require_new_notices(self):
+        self.prepare_source_fixture()
+        (self.root / "Dockerfile").write_text("FROM node:22-alpine\nCOPY package.json ./\nCOPY . .\n")
+        target = self.source_target()
+        metadata = backup.snapshot_source(target)
+        self.assertTrue(backup.verify_source(target, metadata)["verified"])
+        self.assertFalse((target / "source/licenses").exists())
+        self.assertFalse((target / "source/THIRD_PARTY_NOTICES.md").exists())
 
     def test_production_task_snapshot_rejects_missing_new_build_dependencies(self):
         self.prepare_production_source_fixture()

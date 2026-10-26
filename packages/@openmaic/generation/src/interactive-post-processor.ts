@@ -1,157 +1,65 @@
-/**
- * Interactive HTML Post-Processor
- *
- * Ported from Python's PostProcessor class (learn-your-way/concept_to_html.py:287-385)
- *
- * Handles:
- * - LaTeX delimiter conversion ($$...$$ -> \[...\], $...$ -> \(...\))
- * - KaTeX CSS/JS injection with auto-render and MutationObserver
- * - Script tag protection during LaTeX conversion
- */
-
-/**
- * Main entry point: post-process generated interactive HTML
- * Converts LaTeX delimiters and injects KaTeX rendering resources.
- */
-export function postProcessInteractiveHtml(html: string): string {
-  // Convert LaTeX delimiters while protecting script tags
-  let processed = convertLatexDelimiters(html);
-
-  // Inject KaTeX resources if not already present
-  if (!processed.toLowerCase().includes('katex')) {
-    processed = injectKatex(processed);
-  }
-
-  return processed;
-}
-
-/**
- * Convert LaTeX delimiters while protecting <script> tags.
- *
- * - Protects script blocks from modification
- * - Converts $$...$$ to \[...\] (display math)
- * - Converts $...$ to \(...\) (inline math)
- * - Restores script blocks after conversion
- */
-function convertLatexDelimiters(html: string): string {
-  const scriptBlocks: string[] = [];
-
-  // Protect script tags by replacing them with placeholders
-  let processed = html.replace(/<script[^>]*>[\s\S]*?<\/script>/gi, (match) => {
-    scriptBlocks.push(match);
-    return `__SCRIPT_BLOCK_${scriptBlocks.length - 1}__`;
+/** Add a math runtime without rewriting authored HTML, attributes, or scripts.
+ * KaTeX's own delimiter parser handles both dollar and backslash notation. */
+export function postProcessInteractiveHtml(
+  html: string,
+  options: { katexBaseUrl?: string } = {},
+): string {
+  if (/<script\b[^>]*\bdata-coteach-math-runtime(?:\s|=|>)/i.test(html)) return html;
+  const base = (options.katexBaseUrl ?? 'https://cdn.jsdelivr.net/npm/katex@0.18.2/dist/').replace(/\/?$/, '/');
+  const tags = html.match(/<(?:script|link)\b[^>]*>/gi) ?? [];
+  const present = (name: string) => tags.some(tag => {
+    // Async script order is not guaranteed. Supply our own deferred runtime
+    // when the authored page only has an async copy.
+    if (/^<script\b/i.test(tag) && /\sasync(?:\s|=|>)/i.test(tag)) return false;
+    const url = /\b(?:href|src)\s*=\s*(["'])(.*?)\1/i.exec(tag)?.[2];
+    return url?.split(/[?#]/, 1)[0].replace(/\.min(?=\.)/, '').endsWith('/' + name.replace('.min', ''));
   });
-
-  // Convert display math: $$...$$ -> \[...\]
-  processed = processed.replace(/\$\$([^$]+)\$\$/g, '\\[$1\\]');
-
-  // Convert inline math: $...$ -> \(...\)
-  // Use non-greedy match and exclude newlines to avoid false positives
-  processed = processed.replace(/\$([^$\n]+?)\$/g, '\\($1\\)');
-
-  // Restore script blocks in a single pass. A replacer FUNCTION (not a string)
-  // is safe even when script content contains `$` — a function's return value
-  // is inserted literally, with no `$&`/`$1` substitution. The previous
-  // indexOf+substring loop rebuilt the entire string once per block, i.e.
-  // O(blocks × length), which balloons memory and blocks the event loop when
-  // the generated widget HTML contains many <script> tags.
-  processed = processed.replace(
-    /__SCRIPT_BLOCK_(\d+)__/g,
-    (whole, index) => scriptBlocks[Number(index)] ?? whole,
-  );
-
-  return processed;
+  const attribute = (value: string) => value.replace(/[&"<>]/g, character =>
+    ({ '&': '&amp;', '"': '&quot;', '<': '&lt;', '>': '&gt;' })[character]!);
+  const resources: string[] = [];
+  const hasCore = present('katex.min.js');
+  if (!present('katex.min.css')) resources.push(`<link rel="stylesheet" href="${attribute(base)}katex.min.css">`);
+  if (!hasCore) resources.push(`<script defer src="${attribute(base)}katex.min.js"></script>`);
+  if (!hasCore || !present('auto-render.min.js')) resources.push(`<script defer src="${attribute(base)}contrib/auto-render.min.js"></script>`);
+  resources.push(MATH_INITIALIZER);
+  const insertion = resources.join('\n');
+  // Append after existing loaders so both authored blocking/deferred scripts
+  // and the added deferred scripts have executed by DOMContentLoaded.
+  const offset = /<\/body\s*>/i.exec(html)?.index ?? /<\/html\s*>/i.exec(html)?.index ?? html.length;
+  return html.slice(0, offset) + '\n' + insertion + '\n' + html.slice(offset);
 }
 
-/**
- * Inject KaTeX CSS, JS, auto-render, and MutationObserver before </head>.
- * Falls back to appending at end if </head> is not found.
- */
-function injectKatex(html: string): string {
-  const katexInjection = `
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">
-<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/auto-render.min.js"></script>
-<script>
-document.addEventListener("DOMContentLoaded", function() {
-    const katexOptions = {
-        delimiters: [
-            {left: '\\\\[', right: '\\\\]', display: true},
-            {left: '\\\\(', right: '\\\\)', display: false},
-            {left: '$$', right: '$$', display: true},
-            {left: '$', right: '$', display: false}
-        ],
-        throwOnError: false,
-        strict: false,
-        trust: true
-    };
-
-    let renderTimeout;
-    function safeRender() {
-        if (renderTimeout) clearTimeout(renderTimeout);
-        renderTimeout = setTimeout(() => {
-            renderMathInElement(document.body, katexOptions);
-        }, 100);
-    }
-
-    renderMathInElement(document.body, katexOptions);
-
-    const observer = new MutationObserver((mutations) => {
-        let shouldRender = false;
-        mutations.forEach((mutation) => {
-            if (mutation.target &&
-                mutation.target.className &&
-                typeof mutation.target.className === 'string' &&
-                mutation.target.className.includes('katex')) {
-                return;
-            }
-            shouldRender = true;
+// Rendering disconnects observation temporarily, preventing the renderer's own
+// DOM writes from scheduling more work. Later widget updates are batched once.
+const MATH_INITIALIZER = String.raw`<script data-coteach-math-runtime>
+(() => {
+  const start = () => {
+    if (!document.body || typeof window.renderMathInElement !== 'function') return;
+    let scheduled = false;
+    const observe = () => observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    const render = () => {
+      scheduled = false;
+      observer.disconnect();
+      try {
+        window.renderMathInElement(document.body, {
+          delimiters: [
+            { left: '$$', right: '$$', display: true },
+            { left: '\\[', right: '\\]', display: true },
+            { left: '\\(', right: '\\)', display: false },
+            { left: '$', right: '$', display: false }
+          ],
+          throwOnError: false, strict: false, trust: true
         });
-
-        if (shouldRender) {
-            safeRender();
-        }
+      } finally { observe(); }
+    };
+    const observer = new MutationObserver(() => {
+      if (scheduled) return;
+      scheduled = true;
+      window.setTimeout(render, 80);
     });
-
-    observer.observe(document.body, {
-        childList: true,
-        subtree: true,
-        characterData: true
-    });
-
-    setInterval(() => {
-        const text = document.body.innerText;
-        if (text.includes('\\\\(') || text.includes('$$')) {
-            safeRender();
-        }
-    }, 2000);
-});
+    render();
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });
+  else start();
+})();
 </script>`;
-
-  // Use indexOf + substring instead of String.replace() because the
-  // katexInjection string contains '$' characters that .replace() would
-  // interpret as special substitution patterns ($$ → $, $' → post-match text).
-  const headCloseIdx = html.indexOf('</head>');
-  if (headCloseIdx !== -1) {
-    return (
-      html.substring(0, headCloseIdx) +
-      katexInjection +
-      '\n</head>' +
-      html.substring(headCloseIdx + 7)
-    );
-  }
-
-  // Fallback: inject before </body> if </head> is missing
-  const bodyCloseIdx = html.indexOf('</body>');
-  if (bodyCloseIdx !== -1) {
-    return (
-      html.substring(0, bodyCloseIdx) +
-      katexInjection +
-      '\n</body>' +
-      html.substring(bodyCloseIdx + 7)
-    );
-  }
-
-  // Last resort: append at end
-  return html + katexInjection;
-}

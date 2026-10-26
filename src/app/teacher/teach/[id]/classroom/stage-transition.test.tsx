@@ -1,5 +1,5 @@
 import { StrictMode, type ComponentProps, type ReactNode } from "react";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SaveStatus } from "@/components/ui";
 import type { Course } from "@/lib/session/types";
@@ -33,8 +33,8 @@ vi.mock("@/components/views/teacher/stage-dispatcher", () => ({
 }));
 vi.mock("@/components/classroom/teacher-classroom-pulse", () => ({ TeacherClassroomPulse: () => null }));
 vi.mock("@/components/classroom/teacher-stage-dashboard", () => ({ TeacherStageDashboard: () => null, RealtimeTeachingActions: () => null }));
-vi.mock("@/components/classroom/teacher-presentation-analytics", () => ({ TeacherPresentationAnalytics: () => null }));
-vi.mock("@/components/classroom/teacher-knowledge-review", () => ({ TeacherKnowledgeReview: () => null }));
+vi.mock("@/components/classroom/teacher-presentation-analytics", () => ({ TeacherPresentationAnalytics: () => null, TeacherKnowledgeAnalytics: () => null }));
+vi.mock("@/components/classroom/teacher-knowledge-review", () => ({ TeacherClassroomReview: () => null }));
 vi.mock("@/components/views/teacher/public-discussion-workspace", () => ({ PublicDiscussionTeacherWorkspace: () => null }));
 
 import TeachClassroomPage from "./page";
@@ -83,7 +83,11 @@ describe.each([false, true])("stage save barrier (fullscreen: %s)", fullscreen =
     expect(screen.queryByTestId("stage-content")).toBeNull();
     expect(fetch).not.toHaveBeenCalled();
     expect(screen.getByLabelText("当前教学阶段")).toBeDisabled();
-    expect(screen.getAllByRole("button", { name: "结束课堂" }).every(button => (button as HTMLButtonElement).disabled)).toBe(true);
+    expect(within(screen.getByRole("contentinfo", { name: "课堂操作栏" })).queryByRole("button", { name: "结束课堂" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "工具" }));
+    const tools = screen.getByRole("dialog", { name: "课堂工具" });
+    expect(within(tools).getByRole("button", { name: "结束课堂" })).toBeDisabled();
+    fireEvent.keyDown(tools, { key: "Escape" });
     await act(async () => { saved.resolve(true); });
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId("stage-content")).toHaveTextContent("正在读取汇报状态…");

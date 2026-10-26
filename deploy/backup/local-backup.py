@@ -35,12 +35,14 @@ RECOVERY_SETTINGS = ("max_connections", "max_worker_processes", "max_wal_senders
 # snapshots; Git's credential/config directory and generated dependencies never
 # enter the source tree, even if someone accidentally adds them to the index.
 SOURCE_DIRECTORIES = frozenset(("src", "packages", "scripts", "prisma", "public", "patches",
-                                "deploy", "config", "tools", "img", "tests"))
+                                "deploy", "config", "tools", "img", "tests", "licenses", ".github"))
 SOURCE_ROOT_FILES = frozenset(("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "next.config.ts",
     "tsconfig.json", "tsconfig.check.json", "postcss.config.mjs", "components.json", "eslint.config.mjs",
     "vitest.config.mts", "vitest.setup.ts", "playwright.config.ts", "Dockerfile", ".dockerignore",
     ".gitignore", ".env.example", "server-providers.example.yml", "docker-compose.yml",
-    "docker-compose.prod.yml", "docker-compose.ip.yml"))
+    "docker-compose.prod.yml", "docker-compose.ip.yml", "THIRD_PARTY_NOTICES.md", "LICENSE", "NOTICE",
+    "README.md", "CONTRIBUTING.md", "SECURITY.md", ".gitleaks.toml"))
+SOURCE_EXTRA_FILES = frozenset(("docs/open-source.md",))
 SOURCE_EXCLUDED_PARTS = frozenset(("node_modules", ".git", ".ssh", ".aws", ".openpbl-data", ".openpbl-runtime",
     "secrets", "credentials", "dist", "coverage", "__pycache__", ".cache", ".pnpm-store",
     "test-results", "playwright-report", "backups", "pgdata"))
@@ -354,7 +356,7 @@ def source_path_allowed(relative):
     parts = relative.split("/")
     if not relative or any(part in ("", ".", "..") for part in parts) or "\\" in relative:
         return False
-    if parts[0] not in SOURCE_DIRECTORIES and relative not in SOURCE_ROOT_FILES:
+    if parts[0] not in SOURCE_DIRECTORIES and relative not in SOURCE_ROOT_FILES and relative not in SOURCE_EXTRA_FILES:
         return False
     if any(part in SOURCE_EXCLUDED_PARTS or part.startswith(".next") for part in parts):
         return False
@@ -379,6 +381,36 @@ def source_candidates():
                 capture_output=True).stdout
     return sorted({path for path in value.split("\0") if source_path_allowed(path)
                    and (PROJECT / path).exists()})
+
+
+def check_docker_license_inputs(root, files):
+    # Read this snapshot's Dockerfile, not the current checkout: older recovery
+    # points that did not copy distribution notices must remain restorable.
+    if "Dockerfile" not in files:
+        return
+    dockerfile = re.sub(r"\\\r?\n", " ", (root / "Dockerfile").read_text())
+    missing = set()
+    for line in dockerfile.splitlines():
+        copy = re.match(r"^\s*COPY\s+(.+)$", line, re.IGNORECASE)
+        if not copy:
+            continue
+        arguments = re.sub(r"^(?:--\S+\s+)*", "", copy.group(1))
+        try:
+            parts = json.loads(arguments) if arguments.startswith("[") else shlex.split(arguments, comments=True)
+        except (ValueError, TypeError):
+            raise RuntimeError("Source snapshot has an invalid Docker COPY instruction") from None
+        if not isinstance(parts, list) or len(parts) < 2 or any(not isinstance(part, str) for part in parts):
+            raise RuntimeError("Source snapshot has an invalid Docker COPY instruction")
+        for source in parts[:-1]:
+            relative = source.removeprefix("/app/").removeprefix("./").rstrip("/")
+            if relative not in ("THIRD_PARTY_NOTICES.md", "licenses") \
+                    and not relative.startswith("licenses/") \
+                    and not re.fullmatch(r"packages/(?:@[^/]+/)?[^/]+/LICENSE", relative):
+                continue
+            if relative not in files and not any(name.startswith(relative + "/") for name in files):
+                missing.add(relative)
+    if missing:
+        raise RuntimeError("Source snapshot missing Docker license inputs: " + ", ".join(sorted(missing)))
 
 
 def check_source_inputs(root, files):
@@ -408,6 +440,7 @@ def check_source_inputs(root, files):
     for patch_file in package.get("pnpm", {}).get("patchedDependencies", {}).values():
         if not isinstance(patch_file, str) or patch_file not in files or not source_path_allowed(patch_file):
             raise RuntimeError("Source snapshot is missing a pinned dependency patch")
+    check_docker_license_inputs(root, files)
 
 
 def source_tree_digest(files):
@@ -547,13 +580,14 @@ def snapshot_files(target, previous):
                 destination = config / "installed-user-units" / source.relative_to(installed_units)
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, destination)
-    # This read-role configuration is required by the installed production
-    # drop-in. Keep the exact local allowlist; never scan other home configs.
-    course_read_config = Path.home() / ".config/openpbl/course-read.env"
-    if course_read_config.is_file():
-        destination = config / "installed-user-config/course-read.env"
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(course_read_config, destination)
+    # Preserve the installed service's site and read-role configuration.
+    # Keep the exact local allowlist; never scan other home configs.
+    for name in ("site.env", "course-read.env"):
+        user_config = Path.home() / ".config/openpbl" / name
+        if user_config.is_file():
+            destination = config / "installed-user-config" / name
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(user_config, destination)
     checksums = {str(path.relative_to(target)): {"sha256": sha256(path), "size": path.stat().st_size,
                                                 "mode": stat.S_IMODE(path.stat().st_mode)}
                  for path in sorted(target.rglob("*")) if path.is_file()}

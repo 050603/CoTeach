@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { subscribeCapacitySocket } from './capacity-websocket-connect.mjs';
-const socket = () => Object.assign(new EventEmitter(), { _socket: { remoteAddress: '172.16.185.157' }, terminate() { this.terminated = true; }, send() {} });
-const options = { courseId: 'course', address: '172.16.185.157', timeoutMs: 1000 };
+const socket = () => Object.assign(new EventEmitter(), { _socket: { remoteAddress: '192.168.50.10' }, terminate() { this.terminated = true; }, send() {} });
+const options = { courseId: 'course', address: '192.168.50.10', timeoutMs: 1000 };
 test('rejects and disposes a 502 upgrade as transient', async () => {
   const ws = socket(), task = subscribeCapacitySocket(ws, options); let drained = false;
   ws.emit('unexpected-response', {}, { statusCode: 502, resume() { drained = true; } });

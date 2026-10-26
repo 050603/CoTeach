@@ -111,3 +111,21 @@
 @media (max-height: 650px) { .root { padding: 16px; } .header { margin-bottom: 12px; } .metrics { padding-bottom: 16px; } .charts { margin-top: 16px; } }
 
 .headerActions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.integratedRoot { font-size: 16px; padding: clamp(16px, 1.5vw, 24px); }
+.integratedRoot[hidden] { display: none; }
+.integratedHeader { margin-bottom: 12px; gap: 12px; }
+.integratedHeader h2 { font-size: 24px; }
+.integratedHeader p { font-size: 13px; }
+.integratedHeader .details { min-height: 40px; padding: 6px 12px; font-size: 14px; }
+.analyticsTabs { display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid #d8dfe6; }
+.analyticsTabs button { min-height: 44px; border-bottom: 2px solid transparent; padding: 8px 16px; color: #66717d; font-size: 14px; font-weight: 600; }
+.analyticsTabs button[aria-selected="true"] { border-bottom-color: #344a6a; color: #344a6a; }
+.embeddedOverview { height: auto; min-height: 0; overflow: visible; padding: 0; font-size: 16px; }
+.learningSignals { margin-top: 20px; border-top: 1px solid #d8dfe6; padding-top: 8px; color: #52606d; font-size: 14px; }
+.learningSignals summary { min-height: 44px; padding: 10px 0; cursor: pointer; font-weight: 600; }
+.learningSignals ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.learningSignals li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border-radius: 8px; background: #f4f5f5; padding: 12px; }
+.learningSignals li > div { min-width: 0; flex: 1 1 220px; }
+.learningSignals li p, .learningSignals > p { margin: 4px 0; }
+.learningSignals button { min-height: 36px; border: 1px solid #c9d8df; border-radius: 8px; background: #fff; padding: 6px 10px; color: #344a6a; }

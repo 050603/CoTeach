@@ -2,8 +2,8 @@
 
 import Link from "next/link";
 import { useState, type ReactNode, type Ref } from "react";
-import { Popover } from "radix-ui";
-import { BarChart3, BookOpenCheck, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, ListChecks, Maximize2, Minimize2, MonitorUp, PanelTop, Pause, Play, RotateCcw, Users, Wrench, X } from "lucide-react";
+import { Popover, Tooltip } from "radix-ui";
+import { BarChart3, BookOpenCheck, ChevronDown, ChevronLeft, ChevronRight, Clock3, FileText, Maximize2, Minimize2, MonitorUp, PanelTop, Pause, Play, RotateCcw, Users, Wrench, X } from "lucide-react";
 import type { Course } from "@/lib/session/types";
 import type { TeacherPresentationView } from "@/lib/classroom/presentation";
 import type { ClassroomTimingSnapshot } from "@/lib/classroom/timing";
@@ -75,43 +75,62 @@ function PresentationTimer({ timing, onTogglePause, onReset }: {
   </Popover.Root>;
 }
 
-export function TeacherPresentationControls({ course, view, details, discussion, onView, onWorkspace, onDetailsClose, onStage, onTools, onEnd, stageActionsRef, stageTransitionPending = false }: {
+export function TeacherPresentationControls({ course, view, details, discussion, onView, onWorkspace, onDetailsClose, onStage, onTools, onEnd, stageActionsRef, leadingActionsRef, stageTransitionPending = false }: {
   course: Course; view: TeacherPresentationView; details: boolean; discussion: boolean;
   onView: (view: TeacherPresentationView) => void; onWorkspace: () => void; onDetailsClose: () => void;
   onStage: (index: number) => void; onTools: () => void; onEnd: () => void;
   stageActionsRef?: Ref<HTMLDivElement>;
+  leadingActionsRef?: Ref<HTMLDivElement>;
   stageTransitionPending?: boolean;
 }) {
   const isReflection = course.stages[course.currentStageIndex]?.key === "reflection";
   const stage = course.stages[course.currentStageIndex];
+  const previousStage = course.stages[course.currentStageIndex - 1];
+  const nextStage = course.stages[course.currentStageIndex + 1];
+  const isLastStage = course.currentStageIndex === course.stages.length - 1;
   return <footer aria-label="课堂操作栏" className={styles.controls} data-layout="responsive">
     <div className={styles.controlsLeft} role="group" aria-label="左侧展示操作">
       {!isReflection ? <div className={styles.views} aria-label="课堂视图">
         <button aria-pressed={!discussion && view === "teaching"} onClick={() => onView("teaching")} type="button"><MonitorUp size={20} />授课展示</button>
         <button aria-pressed={!discussion && view === "analytics"} onClick={() => onView("analytics")} type="button"><BarChart3 size={20} />班级学情</button>
-        {course.stages[course.currentStageIndex]?.key === "ai-learning" ? <button aria-pressed={!discussion && !details && view === "knowledge-review"} onClick={() => onView("knowledge-review")} type="button"><BookOpenCheck size={20} />知识点补讲</button> : null}
-        {stage?.key === "ai-learning" ? <button aria-pressed={!discussion && !details && view === "question-review"} onClick={() => onView("question-review")} type="button"><ListChecks size={20} />错题讲解</button> : null}
+        {course.stages[course.currentStageIndex]?.key === "ai-learning" ? <button aria-pressed={!discussion && !details && view === "classroom-review"} onClick={() => onView("classroom-review")} type="button"><BookOpenCheck size={20} />课堂讲解</button> : null}
         {course.stages[course.currentStageIndex]?.view === "ai-collaboration" ? <button aria-pressed={!discussion && view === "student-work"} onClick={() => onView("student-work")} type="button"><FileText size={20} />学生成果</button> : null}
       </div> : null}
-      {!isReflection ? <label className={styles.compactViews}><span className="sr-only">课堂视图</span><select aria-label="课堂视图" value={discussion ? "discussion" : view} onChange={(event) => onView(event.target.value as TeacherPresentationView)}>
-        {discussion ? <option disabled value="discussion">AI 公开讨论</option> : null}
-        <option value="teaching">授课展示</option><option value="analytics">班级学情</option>
-        {stage?.key === "ai-learning" ? <><option value="knowledge-review">知识点补讲</option><option value="question-review">错题讲解</option></> : null}
-        {stage?.view === "ai-collaboration" ? <option value="student-work">学生成果</option> : null}
-      </select></label> : null}
-      <div className={styles.stageActions} ref={stageActionsRef} role="group" aria-label="当前阶段常用操作" />
+      <div className={styles.stageActions} ref={leadingActionsRef} role="group" aria-label="当前阶段资料操作" />
     </div>
     <div className={styles.controlsRight} role="group" aria-label="右侧课堂操作">
-      {details ? <button onClick={onDetailsClose} type="button"><ChevronLeft size={18} />{view === "analytics" ? "返回汇总" : view === "student-work" ? "返回成果" : view === "knowledge-review" ? "返回补讲" : view === "question-review" ? "返回错题" : "返回展示"}</button> : <button onClick={onWorkspace} type="button"><PanelTop size={20} />课堂操作</button>}
-      <div className={styles.stageControls}>
-        <button aria-label="上一教学阶段" disabled={stageTransitionPending || course.currentStageIndex === 0} onClick={() => onStage(course.currentStageIndex - 1)} type="button"><ChevronLeft size={20} /></button>
+      <div className={styles.stageActions} ref={stageActionsRef} role="group" aria-label="当前阶段常用操作" />
+      {(stage?.key === "launch" || stage?.key === "ai-learning" || stage?.key === "make" || stage?.key === "showcase") ? null : details ? <button onClick={onDetailsClose} type="button"><ChevronLeft size={18} />{view === "analytics" ? "返回汇总" : view === "student-work" ? "返回成果" : "返回展示"}</button> : <button onClick={onWorkspace} type="button"><PanelTop size={20} />课堂操作</button>}
+      {isLastStage ? <button className={styles.end} disabled={stageTransitionPending} onClick={onEnd} type="button">结束课堂</button> : null}
+      <button onClick={onTools} type="button"><Wrench size={20} />工具</button>
+      <Tooltip.Provider delayDuration={250} disableHoverableContent>
+      <div className={styles.stageControls} role="group" aria-label="教学阶段切换">
+        <StageNavigationButton direction="previous" disabled={stageTransitionPending || !previousStage} hint={stageTransitionPending ? "正在切换教学阶段，请稍候" : previousStage ? `上一阶段：${previousStage.label}` : "已是第一个教学阶段"} onClick={() => onStage(course.currentStageIndex - 1)} />
         <select aria-label="当前教学阶段" disabled={stageTransitionPending} onChange={(event) => onStage(Number(event.target.value))} value={course.currentStageIndex}>
           {course.stages.map((stage, index) => <option key={stage.key} value={index}>{index + 1}. {stage.label}</option>)}
         </select>
-        <button aria-label="下一教学阶段" disabled={stageTransitionPending || course.currentStageIndex === course.stages.length - 1} onClick={() => onStage(course.currentStageIndex + 1)} type="button"><ChevronRight size={20} /></button>
+        <StageNavigationButton direction="next" disabled={stageTransitionPending || !nextStage} hint={stageTransitionPending ? "正在切换教学阶段，请稍候" : nextStage ? `下一阶段：${nextStage.label}` : "已是最后一个教学阶段"} onClick={() => onStage(course.currentStageIndex + 1)} />
       </div>
-      <button onClick={onTools} type="button"><Wrench size={20} />工具</button>
-      <button className={styles.end} disabled={stageTransitionPending} onClick={onEnd} type="button">结束课堂</button>
+      </Tooltip.Provider>
     </div>
   </footer>;
+}
+
+function StageNavigationButton({ direction, disabled, hint, onClick }: {
+  direction: "previous" | "next"; disabled: boolean; hint: string; onClick: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  return <Tooltip.Root open={open} onOpenChange={setOpen}>
+    <Tooltip.Trigger asChild>
+      <button aria-label={direction === "previous" ? "上一教学阶段" : "下一教学阶段"} disabled={disabled} onClick={onClick} type="button">
+        {direction === "previous" ? <ChevronLeft aria-hidden="true" size={20} /> : <ChevronRight aria-hidden="true" size={20} />}
+      </button>
+    </Tooltip.Trigger>
+    <Tooltip.Portal container={open && typeof document !== "undefined" ? document.fullscreenElement : undefined}>
+      <Tooltip.Content className={styles.stageHint} side="top" sideOffset={8} collisionPadding={12}>
+        {hint}
+        <Tooltip.Arrow />
+      </Tooltip.Content>
+    </Tooltip.Portal>
+  </Tooltip.Root>;
 }

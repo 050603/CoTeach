@@ -1,129 +1,50 @@
 'use client';
 
-import { useMemo } from 'react';
-import type { PPTTableElement } from '@openmaic/dsl';
+import type { CSSProperties } from 'react';
+import type { PPTTableElement, TableCell } from '@openmaic/dsl';
 import { getTableSubThemeColor } from '@openmaic/lib/utils/element';
 import { getTextStyle, formatText, tableCellLayout } from './tableUtils';
 
-interface StaticTableProps {
-  elementInfo: PPTTableElement;
-}
+/** Project the DSL grid into native HTML cells. Grid placement is shared with
+ * the editor so compact rows and legacy covered-cell placeholders agree. */
+export function StaticTable({ elementInfo: table }: { elementInfo: PPTTableElement }) {
+  const rows = tableCellLayout(table.data, table.colWidths.length);
+  const palette = table.theme ? getTableSubThemeColor(table.theme.color) : [];
+  const themedRows = new Set<number>();
+  const themedColumns = new Set<number>();
+  if (table.theme?.rowHeader) themedRows.add(0);
+  if (table.theme?.rowFooter) themedRows.add(rows.length - 1);
+  if (table.theme?.colHeader) themedColumns.add(0);
+  if (table.theme?.colFooter) themedColumns.add(table.colWidths.length - 1);
+  const border: CSSProperties = table.outline ? {
+    borderWidth: table.outline.width ?? 1,
+    borderColor: table.outline.color ?? '#000',
+    borderStyle: table.outline.style === 'dashed' ? 'dashed' : 'solid',
+  } : { border: 'none' };
 
-/**
- * Static table rendering component, ported from PPTist StaticTable.vue.
- * Renders table data with theme colors, outline borders, and merged cells.
- */
-export function StaticTable({ elementInfo }: StaticTableProps) {
-  const { width, data, colWidths, cellMinHeight, outline, theme } = elementInfo;
-
-  const cellRows = useMemo(() => tableCellLayout(data, colWidths.length), [data, colWidths.length]);
-
-  const [subThemeDark, subThemeLight] = useMemo(() => {
-    if (!theme) return ['', ''];
-    return getTableSubThemeColor(theme.color);
-  }, [theme]);
-
-  const borderStyle = useMemo(() => {
-    if (!outline) return 'none';
-    const w = outline.width ?? 1;
-    const c = outline.color ?? '#000';
-    const s = outline.style === 'dashed' ? 'dashed' : 'solid';
-    return `${w}px ${s} ${c}`;
-  }, [outline]);
-
-  /**
-   * Get background color for a cell based on theme and position
-   */
-  const getCellBg = (
-    rowIdx: number,
-    colIdx: number,
-    cellBackcolor?: string,
-  ): string | undefined => {
-    if (cellBackcolor) return cellBackcolor;
-    if (!theme) return undefined;
-
-    const rowCount = data.length;
-    const colCount = colWidths.length;
-
-    // Row header (first row) gets theme color
-    if (theme.rowHeader && rowIdx === 0) return theme.color;
-    // Row footer (last row) gets theme color
-    if (theme.rowFooter && rowIdx === rowCount - 1) return theme.color;
-    // Col header (first col) gets dark sub-theme
-    if (theme.colHeader && colIdx === 0) return subThemeDark;
-    // Col footer (last col) gets dark sub-theme
-    if (theme.colFooter && colIdx === colCount - 1) return subThemeDark;
-
-    // Alternating row colors (skip header row for counting)
-    const effectiveRow = theme.rowHeader ? rowIdx - 1 : rowIdx;
-    if (effectiveRow >= 0 && effectiveRow % 2 === 0) return subThemeLight;
-
-    return undefined;
+  const appearance = (cell: TableCell, row: number, column: number): CSSProperties => {
+    const stripe = (row - Number(Boolean(table.theme?.rowHeader))) % 2 === 0;
+    const rowAccent = themedRows.has(row);
+    const fill = rowAccent ? table.theme?.color
+      : themedColumns.has(column) ? palette[0] : stripe ? palette[1] : undefined;
+    return {
+      ...border, padding: '1px 5px', verticalAlign: 'middle', wordBreak: 'break-word',
+      backgroundColor: fill, color: rowAccent ? '#fff' : undefined,
+      ...getTextStyle(cell.style),
+    };
   };
 
-  /**
-   * Get text color for header/footer rows (white text on dark bg)
-   */
-  const getHeaderTextColor = (rowIdx: number): string | undefined => {
-    if (!theme) return undefined;
-    const rowCount = data.length;
-    if (theme.rowHeader && rowIdx === 0) return '#fff';
-    if (theme.rowFooter && rowIdx === rowCount - 1) return '#fff';
-    return undefined;
-  };
-
-  return (
-    <table
-      className="w-full h-full"
-      style={{
-        borderCollapse: 'collapse',
-        tableLayout: 'fixed',
-      }}
-    >
-      <colgroup>
-        {colWidths.map((w, i) => (
-          <col key={i} style={{ width: `${w * width}px` }} />
-        ))}
-      </colgroup>
-      <tbody>
-        {cellRows.map((row, rowIdx) => (
-          <tr key={rowIdx} data-slide-row-index={rowIdx} style={{ height: `${cellMinHeight}px` }}>
-            {row.map(({ cell, columnIndex }) => {
-              const bgColor = getCellBg(rowIdx, columnIndex, cell.style?.backcolor);
-              const headerColor = getHeaderTextColor(rowIdx);
-              const textStyle = getTextStyle(cell.style);
-
-              // Header text color should be overridden only if cell doesn't have its own color
-              if (headerColor && !cell.style?.color) {
-                textStyle.color = headerColor;
-              }
-
-              return (
-                <td
-                  key={cell.id}
-                  data-cell-id={cell.id}
-                  data-slide-cell-id={cell.id}
-                  colSpan={cell.colspan > 1 ? cell.colspan : undefined}
-                  rowSpan={cell.rowspan > 1 ? cell.rowspan : undefined}
-                  style={{
-                    border: borderStyle,
-                    backgroundColor: bgColor,
-                    // Keep a one-line 16px cell inside the DSL's 30px default
-                    // row height. A 5px vertical inset made the browser grow
-                    // every row to ~36px while the table element retained its
-                    // declared height, so five-row tables visibly overflowed.
-                    padding: '1px 5px',
-                    verticalAlign: 'middle',
-                    wordBreak: 'break-word',
-                    ...textStyle,
-                  }}
-                  dangerouslySetInnerHTML={{ __html: formatText(cell.text) }}
-                />
-              );
-            })}
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
+  return <table className="w-full h-full" style={{ tableLayout: 'fixed', borderCollapse: 'collapse' }}>
+    <colgroup>{table.colWidths.map((fraction, index) =>
+      <col key={index} style={{ width: `${fraction * table.width}px` }} />)}</colgroup>
+    <tbody>{rows.map((cells, row) =>
+      <tr key={row} data-slide-row-index={row} style={{ height: `${table.cellMinHeight}px` }}>
+        {cells.map(({ cell, columnIndex }) => <td key={cell.id}
+          data-cell-id={cell.id} data-slide-cell-id={cell.id}
+          rowSpan={cell.rowspan > 1 ? cell.rowspan : undefined}
+          colSpan={cell.colspan > 1 ? cell.colspan : undefined}
+          style={appearance(cell, row, columnIndex)}
+          dangerouslySetInnerHTML={{ __html: formatText(cell.text) }} />)}
+      </tr>)}</tbody>
+  </table>;
 }

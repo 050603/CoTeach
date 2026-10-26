@@ -84,6 +84,42 @@ describe("teacher presentation fullscreen lifecycle", () => {
     expect(document.body.style.overflow).toBe("");
   });
 
+  it("honors a new enter request while a previous native exit is pending", async () => {
+    const { result } = renderHook(useTeacherPresentation);
+    await act(() => result.current.enter());
+    let finishExit!: () => void;
+    exitFullscreen.mockImplementationOnce(() => new Promise<void>(resolve => {
+      finishExit = () => { fullscreenElement = null; document.dispatchEvent(new Event("fullscreenchange")); resolve(); };
+    }));
+    let leaving!: Promise<void>;
+    let entering!: Promise<void>;
+    act(() => { leaving = result.current.exit(); });
+    expect(result.current.exiting).toBe(true);
+    act(() => { entering = result.current.enter(); });
+    await act(async () => { finishExit(); await leaving; await entering; });
+    expect(requestFullscreen).toHaveBeenCalledTimes(2);
+    expect(result.current.active).toBe(true);
+    expect(result.current.exiting).toBe(false);
+    expect(fullscreenElement).toBe(document.documentElement);
+  });
+
+  it("restores focus to the replacement of an unmounted fullscreen trigger", async () => {
+    const original = document.createElement("button");
+    original.id = "work-fullscreen-trigger";
+    document.body.append(original);
+    original.focus();
+    const { result } = renderHook(useTeacherPresentation);
+    await act(() => result.current.enter());
+    original.remove();
+    const replacement = document.createElement("button");
+    replacement.id = original.id;
+    document.body.append(replacement);
+    await act(() => result.current.exit());
+    await new Promise(resolve => window.requestAnimationFrame(resolve));
+    expect(document.activeElement).toBe(replacement);
+    replacement.remove();
+  });
+
   it("keeps the exit control when the browser refuses to exit", async () => {
     const { result } = renderHook(useTeacherPresentation);
     await act(() => result.current.enter());

@@ -1,4 +1,4 @@
-import { firstKnowledgeLectureAttempts, isCurrentAiLearningEntry } from "@/lib/knowledge-lecture";
+import { firstKnowledgeLectureAttempts, firstKnowledgeLectureQuestions, isCurrentAiLearningEntry, isValidKnowledgeLectureQuestionGrade } from "@/lib/knowledge-lecture";
 import type { Course, StudentAiProgress } from "@/lib/session/types";
 
 /** Shared provenance and first-submission boundary for teacher question views. */
@@ -47,8 +47,8 @@ export function aggregateQuestionAnalytics(
 
   currentKnowledgeQuestionAttempts(course, progress).forEach(({ studentId, attempt }) => {
       if (attempt.gradingSource !== "server") return;
-      attempt.questions.forEach((question, questionIndex) => {
-        if (question.gradingStatus !== "graded") return;
+      firstKnowledgeLectureQuestions(attempt).forEach((question, questionIndex) => {
+        if (!isValidKnowledgeLectureQuestionGrade(question)) return;
         const id = `${attempt.quizOutlineId}:${question.questionId}`;
         const current = accumulators.get(id) ?? {
           sectionId: attempt.sectionId,

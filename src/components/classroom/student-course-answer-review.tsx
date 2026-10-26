@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
 import { BookOpenText, ChevronDown, MessageCircleQuestion } from "lucide-react";
 import { KnowledgeLectureBoard } from "@/components/views/student/knowledge-lecture-board";
 import { firstKnowledgeLectureAttempts } from "@/lib/knowledge-lecture";
@@ -24,7 +24,9 @@ function answerText(question: KnowledgeLectureQuestionReview): string {
   }).join("、");
 }
 
-export function StudentCourseAnswerReview({ course, studentId }: { course: Course; studentId: string }) {
+export function StudentCourseAnswerReview({ course, studentId, role = "student" }: { course: Course; studentId: string; role?: "student" | "teacher" }) {
+  const teacher = role === "teacher";
+  const reviewStyle = teacher ? { "--pbl-student": "var(--pbl-teacher)", "--pbl-student-soft": "var(--pbl-teacher-soft)", "--pbl-student-border": "var(--pbl-border)" } as CSSProperties : undefined;
   const classroomId = course.aiLearningClassroomId || course.content._openmaicClassroomId;
   const saved = course.aiLearningProgress?.[studentId];
   const progress = classroomId && saved?.classroomId === classroomId ? saved : undefined;
@@ -41,13 +43,13 @@ export function StudentCourseAnswerReview({ course, studentId }: { course: Cours
   const names = useMemo(() => new Map((course.content.knowledgePoints ?? []).map(point => [point.id, point.name])), [course.content.knowledgePoints]);
   const sectionTitle = (sectionId: string) => course.content.knowledgeLectureSections?.find(section => section.id === sectionId)?.title || "课堂小测";
 
-  if (!attempts.length) return <section aria-label="我的作答记录" className="border-t border-[var(--pbl-border)] py-12 text-center">
+  if (!attempts.length) return <section aria-label={teacher ? "学生作答记录" : "我的作答记录"} style={reviewStyle} className="border-t border-[var(--pbl-border)] py-12 text-center">
     <BookOpenText aria-hidden="true" className="mx-auto text-[var(--pbl-text-muted)]" size={28} />
     <h2 className="mt-4 text-lg font-semibold">还没有保存的作答记录</h2>
-    <p className="mx-auto mt-2 max-w-lg text-sm leading-7 text-[var(--pbl-text-muted)]">本次课堂没有保存小测作答记录。仍可在课程复习中浏览题目、解析与讲解。</p>
+    <p className="mx-auto mt-2 max-w-lg text-sm leading-7 text-[var(--pbl-text-muted)]">{teacher ? "本次课堂没有保存该学生的小测作答记录。" : "本次课堂没有保存小测作答记录。仍可在课程复习中浏览题目、解析与讲解。"}</p>
   </section>;
 
-  return <section aria-label="我的作答记录" className="grid min-w-0 gap-6 lg:grid-cols-[minmax(12rem,15rem)_minmax(0,1fr)] lg:gap-10">
+  return <section aria-label={teacher ? "学生作答记录" : "我的作答记录"} style={reviewStyle} className="grid min-w-0 gap-6 lg:grid-cols-[minmax(12rem,15rem)_minmax(0,1fr)] lg:gap-10">
     <aside className="min-w-0">
       <p className="text-xs font-semibold tracking-wide text-[var(--pbl-text-muted)]">按小节回顾</p>
       <nav aria-label="作答小节" className="mt-3 flex gap-2 overflow-x-auto pb-2 lg:flex-col lg:overflow-visible">
@@ -95,15 +97,15 @@ export function StudentCourseAnswerReview({ course, studentId }: { course: Cours
                   {question.feedback ? <div><dt className="mb-2 text-xs font-semibold text-[var(--pbl-text-muted)]">批阅反馈</dt><dd><ReviewText text={question.feedback} /></dd></div> : null}
                   {analysis ? <div><dt className="mb-2 text-xs font-semibold text-[var(--pbl-text-muted)]">题目解析</dt><dd><ReviewText text={analysis} /></dd></div> : null}
                 </dl> : null}
-                <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--pbl-student-border)] px-4 text-sm font-semibold text-[var(--pbl-student)] transition-colors hover:bg-[var(--pbl-student-soft)]"
-                  onClick={() => setReview({ scope, attemptId: active.id, questionId: question.questionId })} type="button"><MessageCircleQuestion aria-hidden="true" size={17} />AI 讲题 · 第 {index + 1} 题</button>
+                {!teacher ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--pbl-student-border)] px-4 text-sm font-semibold text-[var(--pbl-student)] transition-colors hover:bg-[var(--pbl-student-soft)]"
+                  onClick={() => setReview({ scope, attemptId: active.id, questionId: question.questionId })} type="button"><MessageCircleQuestion aria-hidden="true" size={17} />AI 讲题 · 第 {index + 1} 题</button> : null}
               </div>
             </details>
           </li>;
         })}
       </ol>
     </div>
-    {reviewedAttempt && review ? <KnowledgeLectureBoard attempt={reviewedAttempt} courseId={course.id} studentId={studentId}
+    {!teacher && reviewedAttempt && review ? <KnowledgeLectureBoard attempt={reviewedAttempt} courseId={course.id} studentId={studentId}
       initialQuestionId={review.questionId} initialThreads={progress?.knowledgeLectureTutorThreads ?? []}
       knowledgePointNames={names} key={`${scope}:${reviewedAttempt.id}:${review.questionId}`} readOnly onClose={() => setReview(undefined)} /> : null}
   </section>;

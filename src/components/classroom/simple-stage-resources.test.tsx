@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectionClientId } from "@/lib/realtime/projection-controller";
 import type { Course } from "@/lib/session/types";
@@ -29,25 +29,31 @@ const course = {
 } as unknown as Course;
 
 describe("simplified stage resources", () => {
-  it("only exposes the end-projection action in the footer after projection starts", () => {
-    const target = render(<div />).container.firstElementChild as HTMLElement;
-    const view = render(<TeacherPresentationActionsProvider target={target}>
+  it("keeps launch management and plain synchronization in separate footer groups without a resource title", () => {
+    render(<footer><div data-testid="resource-actions" /><div data-testid="sync-actions" /></footer>);
+    const target = screen.getByTestId("sync-actions");
+    const leadingTarget = screen.getByTestId("resource-actions");
+    const view = render(<TeacherPresentationActionsProvider target={target} leadingTarget={leadingTarget}>
       <SimplifiedTeacherStageView course={course} stageKey="launch" presentation="teaching" />
     </TeacherPresentationActionsProvider>);
     expect(session.setUiState).not.toHaveBeenCalled();
-    expect(within(target).queryByRole("button", { name: /同步到学生|结束投屏/ })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "同步到学生" }));
+    expect(within(leadingTarget).getByRole("button", { name: "资料管理" })).toBeVisible();
+    expect(within(target).getByRole("button", { name: "同步到学生" })).not.toHaveAttribute("data-tone", "primary");
+    expect(within(screen.getByRole("contentinfo")).queryByText("启动说明.pdf")).toBeNull();
+    fireEvent.click(within(target).getByRole("button", { name: "同步到学生" }));
     expect(session.setUiState).toHaveBeenCalledTimes(1);
     const patch = session.setUiState.mock.calls[0][1];
     expect(patch.resourceProjection).toMatchObject({ resourceId: "launch-file", stageKey: "launch" });
-    view.rerender(<TeacherPresentationActionsProvider target={target}>
+    view.rerender(<TeacherPresentationActionsProvider target={target} leadingTarget={leadingTarget}>
       <SimplifiedTeacherStageView course={{ ...course, uiState: { ...patch, projectionController: { teacherId: "teacher-1", clientId: projectionClientId() } } }} stageKey="launch" presentation="analytics" />
     </TeacherPresentationActionsProvider>);
     expect(session.setUiState).toHaveBeenCalledTimes(1);
-    fireEvent.click(within(target).getByRole("button", { name: "结束投屏" }));
+    expect(within(target).queryByRole("button", { name: "同步到学生" })).toBeNull();
+    fireEvent.click(within(target).getByRole("button", { name: "停止同步" }));
     expect(session.setUiState).toHaveBeenLastCalledWith("course-1", { resourceProjection: null });
     view.unmount();
     expect(target.childElementCount).toBe(0);
+    expect(leadingTarget.childElementCount).toBe(0);
   });
 
   beforeEach(() => {
@@ -208,7 +214,11 @@ describe("simplified stage resources", () => {
     view.rerender(<SimplifiedTeacherStageView course={videoCourse} stageKey="launch" presentation="teaching" />);
     expect(screen.queryByRole("button", { name: /删除学习资料/ })).toBeNull();
     expect(screen.queryByRole("tab", { name: "阅读跟进" })).toBeNull();
-    expect((screen.getByRole("combobox", { name: "选择授课资料" }) as HTMLSelectElement).value).toBe("video-2");
+    expect(screen.queryByRole("combobox", { name: "选择授课资料" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "资料管理" }));
+    const management = screen.getByRole("dialog", { name: "资料管理" });
+    expect(within(management).getByRole("button", { name: /^视频\s*演示二.mp4/ })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(within(management).getByRole("button", { name: "关闭抽屉" }));
     fireEvent.click(screen.getByRole("button", { name: "同步到学生" }));
     expect(session.setUiState).toHaveBeenCalledWith("course-1", { resourceProjection: expect.objectContaining({ resourceId: "video-2" }) });
   });
@@ -378,6 +388,70 @@ describe("simplified stage resources", () => {
     expect(patchCall?.[0]).toBe("/api/uploads/reflection-file");
     expect(JSON.parse(String(patchCall?.[1]?.body))).toEqual({ displayMode: "slides" });
     expect(session.refresh).toHaveBeenCalledWith("teacher");
+  });
+});
+
+describe("launch PDF controls", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    window.localStorage.clear();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }));
+    pdfRuntime.load.mockResolvedValue({ getDocument: () => ({ promise: Promise.resolve({ numPages: 2, getPage: async () => ({ getViewport: () => ({ width: 960, height: 540 }) }) }) }) });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  async function launch(displayMode: "slides" | "document" = "slides") {
+    await act(async () => {
+      render(<SimplifiedTeacherStageView course={{ ...course, resources: [{ ...course.resources![0]!, displayMode }] }} stageKey="launch" presentation="teaching" />);
+    });
+    const toolbar = screen.getByRole("toolbar", { name: "课件操作" });
+    return { toolbar, surface: toolbar.parentElement! };
+  }
+
+  it.each(["slides", "document"] as const)("hides idle %s controls and reveals them for movement, scrolling and touch without manual toggles", async displayMode => {
+    const { toolbar, surface } = await launch(displayMode);
+    expect(screen.queryByRole("button", { name: /收起课件操作|显示课件操作/ })).toBeNull();
+    for (const activity of [() => fireEvent.pointerMove(surface), () => fireEvent.wheel(surface), () => fireEvent.scroll(surface), () => fireEvent.pointerDown(surface, { pointerType: "touch" })]) {
+      act(() => vi.advanceTimersByTime(1_800));
+      expect(toolbar).not.toBeVisible();
+      expect(screen.getByRole("group", { name: "课件翻页" })).toBeVisible();
+      activity();
+      expect(toolbar).toBeVisible();
+      act(() => vi.advanceTimersByTime(1_799));
+      expect(toolbar).toBeVisible();
+    }
+  });
+
+  it("keeps page input usable and hides again when reading resumes", async () => {
+    const { toolbar, surface } = await launch();
+    act(() => within(toolbar).getByRole("spinbutton", { name: "跳转页码" }).focus());
+    act(() => vi.advanceTimersByTime(10_000));
+    expect(toolbar).toBeVisible();
+    fireEvent.wheel(surface);
+    act(() => vi.advanceTimersByTime(1_800));
+    expect(toolbar).not.toBeVisible();
+  });
+
+  it("keeps side arrows available while idle and enforces the first and last page", async () => {
+    const { toolbar } = await launch();
+    const navigation = within(screen.getByRole("group", { name: "课件翻页" }));
+    const previous = navigation.getByRole("button", { name: "上一页课件" });
+    const next = navigation.getByRole("button", { name: "下一页课件" });
+    expect(previous).toBeDisabled();
+    act(() => vi.advanceTimersByTime(1_800));
+    expect(toolbar).not.toBeVisible();
+    fireEvent.pointerDown(next);
+    fireEvent.click(next);
+    expect(within(toolbar).getByRole("spinbutton", { name: "跳转页码" })).toHaveValue(2);
+    expect(next).toBeDisabled();
+    expect(previous).toBeEnabled();
+    fireEvent.click(previous);
+    expect(within(toolbar).getByRole("spinbutton", { name: "跳转页码" })).toHaveValue(1);
+    expect(previous).toBeDisabled();
   });
 });
 

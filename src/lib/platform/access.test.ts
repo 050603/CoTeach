@@ -9,7 +9,7 @@ vi.mock('@/lib/auth/session', async original => ({ ...await original<typeof impo
 vi.mock('@/lib/course-generation/generation-preview', () => ({ findCourseGenerationPreviewCourseId: mocks.preview }));
 vi.mock('@/lib/db/client', () => ({ prisma: { $queryRaw: mocks.raw, classroomTemplateVersion: { findMany: mocks.versions } } }));
 
-import { authorizeLegacyClassroomRead, canAccessLegacyCourse, resolveLegacyCourseAccess } from './access';
+import { authorizeLegacyClassroomRead, canAccessLegacyCourse, getPlatformUser, resolveLegacyCourseAccess } from './access';
 
 const claims = { role: 'student', sub: 'student', sv: 7, studentName: 'Synthetic student' } as AuthClaims;
 const db = { $queryRaw: mocks.raw, user: { findUnique: mocks.user }, classroomTemplate: { findUnique: mocks.template },
@@ -29,6 +29,12 @@ beforeEach(() => {
 });
 
 describe('fresh student classroom access', () => {
+  it('projects public account fields without exposing password or recovery credential digests', async () => {
+    mocks.user.mockResolvedValue({ id: 'student', username: '20260001', displayName: '学生', role: 'STUDENT', status: 'ACTIVE', sessionVersion: 7,
+      passwordHash: 'private-password-digest', recoveryCodeHash: 'private-recovery-digest' });
+    expect(await getPlatformUser(claims, db)).toEqual({ id: 'student', username: '20260001', displayName: '学生', role: 'student', status: 'active', sessionVersion: 7 });
+  });
+
   it('uses one live joined permission read and never loads the legacy projection', async () => {
     expect(await canAccessLegacyCourse(claims, 'classroom', 'read', db)).toBe(true);
     expect(mocks.raw).toHaveBeenCalledTimes(1);

@@ -162,7 +162,7 @@ describe("saved complete blueprint local resume", () => {
     expect(state.raw).toEqual(originalRaw);
   });
 
-  it("checks the real saved draft and queues with the original identity and all receipts intact", async () => {
+  it("checks the synthetic saved draft and queues with the original identity and all receipts intact", async () => {
     const original = structuredClone(state.saved), originalRaw = structuredClone(state.raw);
     mocks.replace.mockReset().mockImplementation(async ({ data }) => ({ ...state.job, ...data }));
     const resumed = await resumeSavedCourseDesignFirstDraft("course-1", "teacher-1");
@@ -753,7 +753,7 @@ describe("worker input guard before applying a saved draft", () => {
   it("allows cases derived from the accepted same draft across review and restart without authoring", async () => {
     const example = structuredClone(exampleFixture.orphan.unit.explanationNodes.find((node) => node.kind === "example")!);
     const unit = state.candidate.sections[0].units[0];
-    // Reuse the complete anchoring-method example from a real first draft.
+    // Reuse the complete anchoring-method example from a synthetic first draft.
     // The new contract derives workedExample from this owned example node.
     unit.explanationNodes.push({ ...example, id: "u6-example", knowledgePointIds: [...unit.knowledgePointIds],
       prerequisiteNodeIds: ["u6-node4"] });

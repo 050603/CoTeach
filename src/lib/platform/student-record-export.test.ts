@@ -6,7 +6,7 @@ const mocks = vi.hoisted(() => ({ teacher: vi.fn() }));
 vi.mock("@/lib/db/client", () => ({ prisma: {} }));
 vi.mock("./access", () => ({ requireTeacherUser: mocks.teacher }));
 
-import { createStudentRecordsArchive } from "./student-record-export";
+import { createStudentRecordsArchive, createStudentRecordsCsv } from "./student-record-export";
 
 const claims = { sub: "teacher", role: "teacher" } as AuthClaims;
 const at = new Date("2026-09-10T08:00:00.000Z");
@@ -76,5 +76,59 @@ describe("student record export archive", () => {
     const payload = JSON.parse(await zip.file("data/classroom-experiment-assessments.json")!.async("string"));
     const { assignment, ...record } = assessment;
     expect(payload.records).toEqual([{ ...record, variant: assignment.variant, submittedAt: at.toISOString() }]);
+  });
+});
+
+describe("student record summary CSV", () => {
+  it("uses the same UTF-8 BOM and summary fields as the ZIP, with only the selected students once", async () => {
+    const secondStudent = {
+      ...offering.enrollments[0],
+      id: "second",
+      user: { id: "second-user", username: "student02", displayName: '小陈,"同学"\n第二行' },
+    };
+    const database = {
+      courseTeacher: { findFirst: vi.fn().mockResolvedValue({ id: "link" }) },
+      courseOffering: { findUnique: vi.fn().mockResolvedValue({ ...offering, enrollments: [...offering.enrollments, secondStudent] }) },
+    } as never;
+    const csv = await createStudentRecordsCsv(claims, "offering", ["second", "second"], database, at);
+    const archive = await createStudentRecordsArchive(claims, "offering", ["second", "second"], ["summary_csv"], database, at);
+    const zip = await JSZip.loadAsync(archive.bytes);
+    expect(csv.fileName).toBe("设计-思维-学生学习摘要.csv");
+    expect([...csv.bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
+    expect(csv.bytes.toString("utf8")).toBe(await zip.file("data/students-summary.csv")!.async("string"));
+    expect(csv.bytes.toString("utf8")).toContain('"小陈,""同学""\n第二行","student02"');
+    expect(csv.bytes.toString("utf8").match(/student02/g)).toHaveLength(1);
+    expect(csv.bytes.toString("utf8")).not.toContain("小林");
+    expect(archive.manifest).toMatchObject({ studentCount: 1, enrollmentIds: ["second"] });
+  });
+
+  it.each(["=SUM(1,2)", "+1", "-1", "@SUM(A1)"])("escapes spreadsheet formula %s", async (formula) => {
+    const database = {
+      courseTeacher: { findFirst: vi.fn().mockResolvedValue({ id: "link" }) },
+      courseOffering: { findUnique: vi.fn().mockResolvedValue({
+        ...offering,
+        enrollments: [{ ...offering.enrollments[0], user: { ...offering.enrollments[0].user, username: formula } }],
+      }) },
+    } as never;
+    const csv = await createStudentRecordsCsv(claims, "offering", ["enrollment"], database, at);
+    expect(csv.bytes.toString("utf8")).toContain(`"'${formula}"`);
+  });
+
+  it.each([{ selectedIds: [] }, { selectedIds: ["foreign"] }, { selectedIds: ["enrollment", "foreign"] }])("rejects empty or foreign selections $selectedIds", async ({ selectedIds }) => {
+    const database = {
+      courseTeacher: { findFirst: vi.fn().mockResolvedValue({ id: "link" }) },
+      courseOffering: { findUnique: vi.fn().mockResolvedValue(offering) },
+    } as never;
+    await expect(createStudentRecordsCsv(claims, "offering", selectedIds, database, at)).rejects.toMatchObject({ code: "INVALID_INPUT", status: 400 });
+  });
+
+  it("checks the teacher's class access before loading student data", async () => {
+    const loadOffering = vi.fn();
+    const database = {
+      courseTeacher: { findFirst: vi.fn().mockResolvedValue(null) },
+      courseOffering: { findUnique: loadOffering },
+    } as never;
+    await expect(createStudentRecordsCsv(claims, "offering", ["enrollment"], database, at)).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
+    expect(loadOffering).not.toHaveBeenCalled();
   });
 });

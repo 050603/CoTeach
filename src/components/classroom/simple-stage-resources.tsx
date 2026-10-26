@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type RefObject } from "react";
 import Image from "next/image";
 import { uploadMultipartWithReceipt } from '@/lib/browser/upload-request';
 import { loadPdfRuntime } from "@/lib/browser/pdf-runtime";
@@ -31,7 +31,7 @@ import { resourcesForStage } from "@/lib/classroom/stage-resources";
 import { CollaborativeLaunchSummary } from "./collaborative-launch-summary";
 import { CourseStageRequirements } from "@/components/classroom/course-stage-requirements";
 import type { TeacherPresentationMode } from "@/lib/classroom/presentation";
-import { TeacherPresentationActions } from "./teacher-presentation-actions";
+import { TeacherPresentationActions, TeacherPresentationLeadingActions } from "./teacher-presentation-actions";
 import type {
   ClassroomResourceProjection,
   ClassroomResourceViewState,
@@ -303,6 +303,7 @@ export function SimplifiedTeacherStageView({
 }) {
   const session = useSession();
   const teaching = presentation !== "workspace";
+  const launchPresentation = teaching && stageKey === "launch";
   const stage = course.stages?.find((item) => item.key === stageKey);
   const resources = resourcesForStage(course.resources, stageKey);
   const [uploading, setUploading] = useState(false);
@@ -515,6 +516,7 @@ export function SimplifiedTeacherStageView({
       {uploading ? <LoaderCircle className="animate-spin" size={16} /> : <Upload size={16} />}
       {uploading ? (uploadProgress === undefined ? "上传中…" : `上传 ${uploadProgress}%`) : "上传资料"}
       <input
+        aria-label="上传资料"
         accept={UPLOAD_ACCEPT}
         className="sr-only"
         disabled={uploading}
@@ -550,7 +552,7 @@ export function SimplifiedTeacherStageView({
                     )}
                     key={resource.id}
                   >
-                    <button className="flex min-w-0 flex-1 items-start gap-3 p-3 text-left" onClick={() => { setSelectedId(resource.id); setResourceListOpen(false); }} type="button">
+                    <button aria-pressed={isSelected} className="flex min-w-0 flex-1 items-start gap-3 p-3 text-left" onClick={() => { setSelectedId(resource.id); setResourceListOpen(false); }} type="button">
                       <span className="grid h-9 min-w-10 shrink-0 place-items-center whitespace-nowrap rounded-[var(--radius-xs)] bg-white px-1.5 text-center text-[10px] font-bold text-[var(--pbl-teacher)] ring-1 ring-[var(--pbl-border)]">{courseResourceTypeLabel(resource.type)}</span>
                       <span className="min-w-0 flex-1">
                         <strong className="block truncate text-sm text-[var(--pbl-text-strong)]">{resource.title}</strong>
@@ -631,6 +633,7 @@ export function SimplifiedTeacherStageView({
               </div>
               <div className={cn("min-h-0 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-[var(--pbl-surface-soft)]", resourceKind(selected) === "video" && "teacher-resource-video-container", !teaching && "mt-3", (teaching || previewExpanded) ? "flex-1" : "h-[32rem]")}>
                   <ResourceViewer
+                    floatingToolbar={launchPresentation}
                     fullscreen={teaching || previewExpanded}
                     initialReadingProgress={readingProgressByResource[selected.id]}
                     key={selected.id}
@@ -651,9 +654,13 @@ export function SimplifiedTeacherStageView({
 
   return (
     <div className={cn("classroom-stage", teaching ? "teacher-stage-resources flex h-full min-h-0 flex-col gap-3" : cn("space-y-4", operationStyles.root))}>
-      <TeacherPresentationActions>
-        {needsTakeover && selected ? <button onClick={() => startProjection(selected)} type="button"><MonitorUp size={20} />接管并投屏</button> : null}
-        {activeResource && controlsProjection ? <button data-tone="danger" onClick={stopProjection} type="button"><MonitorOff size={20} />结束投屏</button> : null}
+      {launchPresentation ? <TeacherPresentationLeadingActions inlineFallback>
+        <button className={operationStyles.button} onClick={() => setResourceListOpen(true)} type="button"><BookOpen size={18} />资料管理</button>
+      </TeacherPresentationLeadingActions> : null}
+      <TeacherPresentationActions inlineFallback={launchPresentation}>
+        {launchPresentation && selected && (!projectionIsActive(course, selected) || !controlsProjection) ? <button onClick={() => startProjection(selected)} type="button"><MonitorUp size={20} />{needsTakeover ? "接管并同步" : "同步到学生"}</button> : null}
+        {!launchPresentation && needsTakeover && selected ? <button onClick={() => startProjection(selected)} type="button"><MonitorUp size={20} />接管并投屏</button> : null}
+        {activeResource && controlsProjection ? <button data-tone="danger" onClick={stopProjection} type="button"><MonitorOff size={20} />{launchPresentation ? "停止同步" : "结束投屏"}</button> : null}
       </TeacherPresentationActions>
       <div hidden={teaching}><StagePageHeader
         action={<div className="flex flex-wrap items-center gap-2"><button className={operationStyles.button} onClick={() => setResourceListOpen(true)} type="button"><BookOpen size={18} />选择与管理资料</button>{uploadControl}</div>}
@@ -663,7 +670,7 @@ export function SimplifiedTeacherStageView({
       {!teaching ? <details className={operationStyles.requirements}><summary>本阶段教学要求</summary><CourseStageRequirements course={course} stageKey={stageKey} teacher /></details> : null}
 
       {stageKey === "launch" ? <div hidden={teaching} className="flex flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-white p-1" role="tablist" aria-label="启动阶段工作台"><button aria-selected={teacherTab === "resources"} className={cn("rounded-[var(--radius-xs)] px-3 py-2 text-xs font-bold transition", teacherTab === "resources" ? "bg-[var(--pbl-teacher)] text-white" : "text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)]")} onClick={() => setTeacherTab("resources")} role="tab" type="button">资料与投屏</button><button aria-selected={teacherTab === "follow-up"} className={cn("rounded-[var(--radius-xs)] px-3 py-2 text-xs font-bold transition", teacherTab === "follow-up" ? "bg-[var(--pbl-teacher)] text-white" : "text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)]")} onClick={() => setTeacherTab("follow-up")} role="tab" type="button">阅读跟进</button></div> : null}
-      {teaching && selected ? <div className="teacher-resource-toolbar flex shrink-0 items-center gap-2">
+      {teaching && !launchPresentation && selected ? <div className="teacher-resource-toolbar flex shrink-0 items-center gap-2">
         <button aria-label="上一份资料" className="grid size-11 place-items-center rounded-[6px] border border-stone-300 bg-white disabled:opacity-40" disabled={resources.indexOf(selected) <= 0} onClick={() => setSelectedId(resources[resources.indexOf(selected) - 1]?.id)} type="button"><ChevronLeft size={22} /></button>
         <select aria-label="选择授课资料" className="min-h-11 min-w-0 flex-1 rounded-[6px] border border-stone-300 bg-white px-3 text-lg font-semibold" onChange={(event) => setSelectedId(event.target.value)} value={selected.id}>{resources.map((resource, index) => <option key={resource.id} value={resource.id}>{index + 1}. {resource.title}</option>)}</select>
         <button aria-label="下一份资料" className="grid size-11 place-items-center rounded-[6px] border border-stone-300 bg-white disabled:opacity-40" disabled={resources.indexOf(selected) >= resources.length - 1} onClick={() => setSelectedId(resources[resources.indexOf(selected) + 1]?.id)} type="button"><ChevronRight size={22} /></button>
@@ -695,9 +702,18 @@ export function SimplifiedTeacherStageView({
         />
       )}
 
-      <TeacherOperationDrawer open={!teaching && resourceListOpen} onOpenChange={setResourceListOpen} title="选择与管理资料" description="选择当前授课资料，或删除不再使用的资料。">{resourceList}</TeacherOperationDrawer>
+      <TeacherOperationDrawer open={(!teaching || launchPresentation) && resourceListOpen} onOpenChange={setResourceListOpen} title={launchPresentation ? "资料管理" : "选择与管理资料"} description={launchPresentation ? "选择、上传或删除本阶段资料；切换预览不会自动同步给学生。PPT 请先导出为 PDF。" : "选择当前授课资料，或删除不再使用的资料。"}>
+        {launchPresentation ? <div className="mb-4">{uploadControl}</div> : null}
+        {resourceList}
+        {launchPresentation && selected?.type.toUpperCase() === "PDF" ? <fieldset className="mt-4 flex flex-wrap gap-2" aria-label="PDF 展示方式"><legend className="mb-2 text-sm font-semibold">当前资料展示方式</legend>
+          <button aria-pressed={selected.displayMode === "slides"} className={cn(operationStyles.button, selected.displayMode === "slides" && "ring-2 ring-[var(--pbl-teacher)]")} disabled={updatingDisplayMode} onClick={() => void updatePdfDisplayMode(selected, "slides")} type="button">逐页演示</button>
+          <button aria-pressed={selected.displayMode !== "slides"} className={cn(operationStyles.button, selected.displayMode !== "slides" && "ring-2 ring-[var(--pbl-teacher)]")} disabled={updatingDisplayMode} onClick={() => void updatePdfDisplayMode(selected, "document")} type="button">连续阅读</button>
+        </fieldset> : null}
+        {launchPresentation ? <details className={cn("mt-4", operationStyles.requirements)}><summary>本阶段教学要求</summary><CourseStageRequirements course={course} stageKey={stageKey} teacher /></details> : null}
+        {launchPresentation && pendingPdf ? <PdfDisplayModeDialog file={pendingPdf} onCancel={() => setPendingPdf(undefined)} onSelect={(displayMode) => { const file = pendingPdf; setPendingPdf(undefined); void uploadResource(file, displayMode); }} /> : null}
+      </TeacherOperationDrawer>
 
-      {pendingPdf ? (
+      {!launchPresentation && pendingPdf ? (
         <PdfDisplayModeDialog
           file={pendingPdf}
           onCancel={() => setPendingPdf(undefined)}
@@ -712,7 +728,7 @@ export function SimplifiedTeacherStageView({
   );
 }
 
-function LaunchReadingFollowUp({
+export function LaunchReadingFollowUp({
   course,
   focus,
 }: {
@@ -1070,6 +1086,7 @@ function ResourceViewer({
   initialReadingProgress,
   onReadingProgressChange,
   onResourceProgress,
+  floatingToolbar = false,
 }: {
   resource: CourseResource;
   mode: ViewerMode;
@@ -1080,6 +1097,7 @@ function ResourceViewer({
   initialReadingProgress?: PdfReadingProgress;
   onReadingProgressChange?: (progress: PdfReadingProgress) => void;
   onResourceProgress?: (progressPercent: number) => void;
+  floatingToolbar?: boolean;
 }) {
   const kind = useMemo(() => resourceKind(resource), [resource]);
   const previewUrl = resourcePreviewUrl(resource);
@@ -1094,7 +1112,7 @@ function ResourceViewer({
       />
     );
   }
-  if (kind === "pdf") return <PdfViewer fullscreen={fullscreen} initialReadingProgress={initialReadingProgress} mode={mode} onReadingProgressChange={onReadingProgressChange} onResourceProgress={onResourceProgress} onViewStateChange={onViewStateChange} progressKey={progressKey} projection={projection} resource={resource} />;
+  if (kind === "pdf") return <PdfViewer floatingToolbar={floatingToolbar} fullscreen={fullscreen} initialReadingProgress={initialReadingProgress} mode={mode} onReadingProgressChange={onReadingProgressChange} onResourceProgress={onResourceProgress} onViewStateChange={onViewStateChange} progressKey={progressKey} projection={projection} resource={resource} />;
   if (kind === "video") return <VideoViewer fullscreen={fullscreen} mode={mode} onResourceProgress={onResourceProgress} onViewStateChange={onViewStateChange} projection={projection} resource={resource} />;
   if (kind === "text") return <TextViewer resource={resource} />;
   if (kind === "image") return <div className="relative h-full min-h-72 overflow-hidden rounded-[var(--radius-sm)] bg-stone-950 p-3"><Image alt={resource.title} className="object-contain p-3" fill src={previewUrl} unoptimized /></div>;
@@ -1117,6 +1135,75 @@ export function StudentPdfResourceViewer({
   return <PdfViewer compact fullscreen={false} mode="self" onReady={onReady} progressKey={progressKey} resource={resource} />;
 }
 
+function PdfControls({ floating = false, controlsRef, children, className, ...props }: HTMLAttributes<HTMLDivElement> & { floating?: boolean; controlsRef?: RefObject<HTMLDivElement | null> }) {
+  const localRef = useRef<HTMLDivElement>(null);
+  const panelRef = controlsRef ?? localRef;
+  const { visible, reveal, hold, release } = useAutoHidingControls(floating);
+
+  useEffect(() => {
+    const panel = panelRef.current;
+    const surface = panel?.parentElement;
+    if (!floating || !panel || !surface) return;
+    let keyboardNavigation = false;
+    const isField = (target: EventTarget | null) => target instanceof Element && panel.contains(target) && Boolean(target.closest("input, select"));
+    const onPointerDown = (event: PointerEvent) => {
+      keyboardNavigation = false;
+      if (isField(event.target)) hold("focus");
+      else release("focus");
+      reveal();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      keyboardNavigation = true;
+      if (panel.contains(document.activeElement)) hold("focus");
+      if (event.key !== "Escape") reveal();
+    };
+    const onFocus = (event: FocusEvent) => {
+      if (panel.contains(event.target as Node) && (keyboardNavigation || isField(event.target))) hold("focus");
+      reveal();
+    };
+    const onBlur = (event: FocusEvent) => {
+      if (!panel.contains(event.relatedTarget as Node | null)) release("focus");
+    };
+    const onScroll = (event: Event) => {
+      if (!panel.contains(event.target as Node) && panel.contains(document.activeElement)) surface.focus({ preventScroll: true });
+      reveal();
+    };
+    const onChange = (event: Event) => {
+      if (!keyboardNavigation && event.target instanceof HTMLSelectElement) surface.focus({ preventScroll: true });
+      reveal();
+    };
+    surface.addEventListener("pointermove", reveal);
+    surface.addEventListener("pointerdown", onPointerDown);
+    surface.addEventListener("wheel", onScroll, { passive: true });
+    surface.addEventListener("scroll", onScroll, true);
+    surface.addEventListener("keydown", onKeyDown);
+    surface.addEventListener("focusin", onFocus);
+    surface.addEventListener("focusout", onBlur);
+    panel.addEventListener("change", onChange);
+    return () => {
+      surface.removeEventListener("pointermove", reveal);
+      surface.removeEventListener("pointerdown", onPointerDown);
+      surface.removeEventListener("wheel", onScroll);
+      surface.removeEventListener("scroll", onScroll, true);
+      surface.removeEventListener("keydown", onKeyDown);
+      surface.removeEventListener("focusin", onFocus);
+      surface.removeEventListener("focusout", onBlur);
+      panel.removeEventListener("change", onChange);
+    };
+  }, [floating, hold, panelRef, release, reveal]);
+
+  return <div {...props} {...(floating ? { "data-visible": visible, hidden: !visible } : {})} aria-label={floating ? "课件操作" : props["aria-label"]} className={cn(className, floating && "launch-pdf-floating-controls")} ref={panelRef} role={floating ? "toolbar" : props.role}>
+    {children}
+  </div>;
+}
+
+function PdfPageNavigation({ page, pageCount, onPageChange }: { page: number; pageCount: number; onPageChange: (page: number) => void }) {
+  return <div aria-label="课件翻页" className="launch-pdf-page-navigation" role="group">
+    <button aria-label="上一页课件" disabled={page <= 1} onClick={() => onPageChange(page - 1)} type="button"><ChevronLeft aria-hidden="true" size={22} /></button>
+    <button aria-label="下一页课件" disabled={page >= pageCount} onClick={() => onPageChange(page + 1)} type="button"><ChevronRight aria-hidden="true" size={22} /></button>
+  </div>;
+}
+
 function PdfViewer({
   resource,
   mode,
@@ -1129,6 +1216,7 @@ function PdfViewer({
   onResourceProgress,
   onReady,
   compact = false,
+  floatingToolbar = false,
 }: {
   resource: CourseResource;
   mode: ViewerMode;
@@ -1141,6 +1229,7 @@ function PdfViewer({
   onResourceProgress?: (progressPercent: number) => void;
   onReady?: () => void;
   compact?: boolean;
+  floatingToolbar?: boolean;
 }) {
   const storageKey = progressKey ? `openpbl:pdf-reading:${progressKey}` : undefined;
   const [pdf, setPdf] = useState<PdfDocument>();
@@ -1150,7 +1239,7 @@ function PdfViewer({
   const [zoom, setZoom] = useState(1);
   const [zoomMode, setZoomMode] = useState<PdfZoomMode>("scale");
   const [savedProgress, setSavedProgress] = useState<PdfReadingProgress | undefined>(() => initialReadingProgress ?? savedPdfReadingProgress(storageKey));
-  const { visible: controlsVisible, reveal: revealControls } = useAutoHidingControls(fullscreen);
+  const { visible: controlsVisible, reveal: revealControls } = useAutoHidingControls(fullscreen && !floatingToolbar);
   const floatingControls = useAutoHidingControls(compact);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -1402,6 +1491,7 @@ function PdfViewer({
   if (isPresentationPdf(resource)) {
     return (
       <PdfPresentationViewer
+        floatingToolbar={floatingToolbar}
         fullscreen={fullscreen}
         mode={mode}
         onReadingProgressChange={onReadingProgressChange}
@@ -1425,13 +1515,13 @@ function PdfViewer({
       } else if (event.key === "Tab") floatingControls.reveal();
     } : undefined} onPointerDown={compact ? floatingControls.reveal : undefined} onPointerLeave={compact ? (event) => {
       if (event.pointerType !== "touch") floatingControls.hide();
-    } : undefined} onPointerMove={compact ? floatingControls.reveal : fullscreen ? revealControls : undefined} ref={viewerRef}>
+    } : undefined} onPointerMove={compact ? floatingControls.reveal : fullscreen ? revealControls : undefined} ref={viewerRef} tabIndex={floatingToolbar ? 0 : undefined}>
       {fullscreen || compact ? <div aria-label={`阅读进度 ${Math.round(readingProgress * 100)}%`} aria-valuemax={100} aria-valuemin={0} aria-valuenow={Math.round(readingProgress * 100)} className={cn("absolute inset-x-0 top-0 z-40 h-1 bg-slate-200/70", compact && "h-[3px]")} role="progressbar"><div className="h-full bg-[var(--pbl-student)] transition-[width] duration-150" style={{ width: `${Math.round(readingProgress * 100)}%` }} /></div> : null}
-      <div aria-label={compact ? "PDF 阅读工具" : undefined} className={cn("shrink-0 border-b border-[var(--pbl-border)] bg-white px-3 py-2.5 shadow-sm sm:px-4", compact && "pbl-student-pdf-floating-tools", fullscreen && "resource-pdf-controls", fullscreen && "absolute bottom-5 left-1/2 z-20 w-fit max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-full border bg-white/[0.92] px-3 py-2 shadow-2xl backdrop-blur transition duration-200", fullscreen && !controlsVisible && "pointer-events-none translate-y-3 opacity-0")} data-visible={compact ? floatingControls.visible : undefined} onBlurCapture={compact ? (event) => {
+      <PdfControls floating={floatingToolbar} aria-label={compact ? "PDF 阅读工具" : undefined} className={cn("shrink-0 border-b border-[var(--pbl-border)] bg-white px-3 py-2.5 shadow-sm sm:px-4", compact && "pbl-student-pdf-floating-tools", fullscreen && "resource-pdf-controls", fullscreen && "absolute bottom-5 left-1/2 z-20 w-fit max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-full border bg-white/[0.92] px-3 py-2 shadow-2xl backdrop-blur transition duration-200", fullscreen && !controlsVisible && "pointer-events-none translate-y-3 opacity-0")} data-visible={compact ? floatingControls.visible : undefined} onBlurCapture={compact ? (event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) floatingControls.release("focus");
       } : undefined} onClick={compact ? (event) => {
         if (event.detail > 0 && event.target instanceof Element && event.target.closest("button")) scrollRef.current?.focus({ preventScroll: true });
-      } : undefined} onFocusCapture={compact ? () => floatingControls.hold("focus") : undefined} onPointerEnter={compact ? () => floatingControls.hold("pointer") : undefined} onPointerLeave={compact ? () => floatingControls.release("pointer") : undefined} ref={toolbarRef} role={compact ? "toolbar" : undefined}>
+      } : undefined} onFocusCapture={compact ? () => floatingControls.hold("focus") : undefined} onPointerEnter={compact ? () => floatingControls.hold("pointer") : undefined} onPointerLeave={compact ? () => floatingControls.release("pointer") : undefined} controlsRef={toolbarRef} role={compact ? "toolbar" : undefined}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           {!compact ? <div className={cn("flex items-center gap-2", fullscreen && "hidden")}>
             <span className="grid size-8 place-items-center rounded-[var(--radius-xs)] bg-[var(--pbl-student-soft)] text-[var(--pbl-student)]"><BookOpen size={16} /></span>
@@ -1457,7 +1547,7 @@ function PdfViewer({
                 </div>
                 {!compact ? <span className="mx-1 h-5 w-px bg-[var(--pbl-border)]" /> : null}
                 <div className="flex items-center gap-1">
-                  <button aria-label="缩小" className={cn("grid size-8 place-items-center rounded-[var(--radius-xs)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35", compact && "size-11")} disabled={zoom <= 0.25} onClick={() => changeZoom(zoom - 0.25)} type="button"><ZoomOut size={16} /></button>
+                  {!floatingToolbar ? <button aria-label="缩小" className={cn("grid size-8 place-items-center rounded-[var(--radius-xs)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35", compact && "size-11")} disabled={zoom <= 0.25} onClick={() => changeZoom(zoom - 0.25)} type="button"><ZoomOut size={16} /></button> : null}
                   <select aria-label="显示比例" className={cn("h-8 rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-white px-1.5 text-xs font-bold text-[var(--pbl-text-muted)] outline-none", compact && "h-11 border-transparent bg-transparent focus-visible:outline-2 focus-visible:outline-[var(--pbl-student)]")} onChange={(event) => { const value = event.target.value; if (value === "fit-page") void fitToPage(); else if (value === "fit-width") fitToWidth(); else changeZoom(Number(value)); }} value={zoomMode === "scale" ? String(zoom) : zoomMode}>
                     <optgroup label="页面适配">
                       <option value="fit-page">适应整页</option>
@@ -1468,7 +1558,7 @@ function PdfViewer({
                       {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75].map((value) => <option key={value} value={value}>{Math.round(value * 100)}%</option>)}
                     </optgroup>
                   </select>
-                  <button aria-label="放大" className={cn("grid size-8 place-items-center rounded-[var(--radius-xs)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35", compact && "size-11")} disabled={zoom >= 1.75} onClick={() => changeZoom(zoom + 0.25)} type="button"><ZoomIn size={16} /></button>
+                  {!floatingToolbar ? <button aria-label="放大" className={cn("grid size-8 place-items-center rounded-[var(--radius-xs)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35", compact && "size-11")} disabled={zoom >= 1.75} onClick={() => changeZoom(zoom + 0.25)} type="button"><ZoomIn size={16} /></button> : null}
                 </div>
               </>
             ) : <Pill tone="green">第 {currentPage} / {pdf.numPages} 页 · 跟随教师</Pill>}
@@ -1477,7 +1567,8 @@ function PdfViewer({
         {!compact ? <div aria-label={`阅读进度 ${Math.round(readingProgress * 100)}%`} className={cn("mt-2 h-1 overflow-hidden rounded-full bg-slate-100", fullscreen && "hidden")} role="progressbar" aria-valuemax={100} aria-valuemin={0} aria-valuenow={Math.round(readingProgress * 100)}>
           <div className="h-full rounded-full bg-[var(--pbl-student)] transition-[width] duration-150" style={{ width: `${Math.round(readingProgress * 100)}%` }} />
         </div> : null}
-      </div>
+      </PdfControls>
+      {floatingToolbar && mode !== "follower" ? <PdfPageNavigation page={currentPage} pageCount={pdf.numPages} onPageChange={scrollToPage} /> : null}
       <div aria-label={compact ? "PDF 页面" : undefined} className={cn("min-h-0 flex-1 overflow-auto overscroll-contain p-3 sm:p-5", compact && "p-2 pb-20 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[var(--pbl-student)] sm:p-3 sm:pb-20", fullscreen && "resource-pdf-viewport", fullscreen && "px-4 pb-20 pt-14 sm:px-8 sm:pb-24 sm:pt-16")} onFocus={compact ? floatingControls.reveal : undefined} onScroll={handleScroll} onWheel={compact ? () => {
         if (toolbarRef.current?.contains(document.activeElement)) scrollRef.current?.focus({ preventScroll: true });
         floatingControls.hide();
@@ -1491,6 +1582,7 @@ function PdfViewer({
 }
 
 function PdfPresentationViewer({
+  floatingToolbar = false,
   fullscreen,
   pdf,
   mode,
@@ -1511,6 +1603,7 @@ function PdfPresentationViewer({
   onReadingProgressChange?: (progress: PdfReadingProgress) => void;
   onResourceProgress?: (progressPercent: number) => void;
   restoreImmediately: boolean;
+  floatingToolbar?: boolean;
   savedProgress?: PdfReadingProgress;
   setSavedProgress: (value: PdfReadingProgress | undefined) => void;
   storageKey?: string;
@@ -1519,7 +1612,7 @@ function PdfPresentationViewer({
   const [zoom, setZoom] = useState(() => restoreImmediately ? savedProgress?.zoom ?? 1 : 1);
   const [zoomMode, setZoomMode] = useState<PdfZoomMode>(() => restoreImmediately ? savedProgress?.zoomMode ?? (savedProgress?.fitWidth ? "fit-width" : "scale") : "scale");
   const fitWidth = zoomMode === "fit-width";
-  const { visible: controlsVisible, reveal: revealControls } = useAutoHidingControls(fullscreen);
+  const { visible: controlsVisible, reveal: revealControls } = useAutoHidingControls(fullscreen && !floatingToolbar);
   const projectedPage = projection?.viewState?.page ?? 1;
   const page = mode === "self" ? localPage : projectedPage;
   const safePage = Math.min(pdf.numPages, Math.max(1, page));
@@ -1609,9 +1702,9 @@ function PdfPresentationViewer({
   }
 
   return (
-    <div className="relative flex h-full min-h-72 flex-col overflow-hidden rounded-[var(--radius-sm)] bg-slate-100" onPointerMove={fullscreen ? revealControls : undefined}>
+    <div className="relative flex h-full min-h-72 flex-col overflow-hidden rounded-[var(--radius-sm)] bg-slate-100" onPointerMove={fullscreen ? revealControls : undefined} tabIndex={floatingToolbar ? 0 : undefined}>
       {fullscreen ? <div aria-label={`阅读进度 ${progressPercent}%`} aria-valuemax={100} aria-valuemin={0} aria-valuenow={progressPercent} className="absolute inset-x-0 top-0 z-40 h-1 bg-slate-200/70" role="progressbar"><div className="h-full bg-[var(--pbl-student)] transition-[width] duration-150" style={{ width: `${progressPercent}%` }} /></div> : null}
-      <div className={cn("shrink-0 border-b border-[var(--pbl-border)] bg-white px-3 py-2.5 shadow-sm sm:px-4", fullscreen && "resource-pdf-controls", fullscreen && "absolute bottom-5 left-1/2 z-20 w-fit max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-full border bg-white/[0.92] px-3 py-2 shadow-2xl backdrop-blur transition duration-200", fullscreen && !controlsVisible && "pointer-events-none translate-y-3 opacity-0")}>
+      <PdfControls floating={floatingToolbar} className={cn("shrink-0 border-b border-[var(--pbl-border)] bg-white px-3 py-2.5 shadow-sm sm:px-4", fullscreen && "resource-pdf-controls", fullscreen && "absolute bottom-5 left-1/2 z-20 w-fit max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-full border bg-white/[0.92] px-3 py-2 shadow-2xl backdrop-blur transition duration-200", fullscreen && !controlsVisible && "pointer-events-none translate-y-3 opacity-0")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className={cn("flex items-center gap-2", fullscreen && "hidden")}>
             <span className="grid size-8 place-items-center rounded-[var(--radius-xs)] bg-[var(--pbl-student-soft)] text-[var(--pbl-student)]"><BookOpen size={16} /></span>
@@ -1634,7 +1727,7 @@ function PdfPresentationViewer({
                 </label>
                 <button aria-label="下一页" className="grid size-8 place-items-center rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-white text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35" disabled={safePage >= pdf.numPages} onClick={() => changePage(safePage + 1)} type="button"><ChevronRight size={16} /></button>
                 <span className="mx-1 h-5 w-px bg-[var(--pbl-border)]" />
-                <button aria-label="缩小" className="grid size-8 place-items-center rounded-[var(--radius-xs)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35" disabled={zoom <= 0.25} onClick={() => changeZoom(zoom - 0.25)} type="button"><ZoomOut size={16} /></button>
+                {!floatingToolbar ? <button aria-label="缩小" className="grid size-8 place-items-center rounded-[var(--radius-xs)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35" disabled={zoom <= 0.25} onClick={() => changeZoom(zoom - 0.25)} type="button"><ZoomOut size={16} /></button> : null}
                 <select aria-label="显示比例" className="h-8 rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-white px-1.5 text-xs font-bold text-[var(--pbl-text-muted)] outline-none" onChange={(event) => { const value = event.target.value; if (value === "fit-page") fitToPage(); else if (value === "fit-width") fitToWidth(); else changeZoom(Number(value)); }} value={zoomMode === "scale" ? String(zoom) : zoomMode}>
                   <optgroup label="页面适配">
                     <option value="fit-page">适应整页</option>
@@ -1644,7 +1737,7 @@ function PdfPresentationViewer({
                     {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75].map((value) => <option key={value} value={value}>{Math.round(value * 100)}%</option>)}
                   </optgroup>
                 </select>
-                <button aria-label="放大" className="grid size-8 place-items-center rounded-[var(--radius-xs)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35" disabled={zoom >= 1.75} onClick={() => changeZoom(zoom + 0.25)} type="button"><ZoomIn size={16} /></button>
+                {!floatingToolbar ? <button aria-label="放大" className="grid size-8 place-items-center rounded-[var(--radius-xs)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35" disabled={zoom >= 1.75} onClick={() => changeZoom(zoom + 0.25)} type="button"><ZoomIn size={16} /></button> : null}
               </>
             ) : <Pill tone="green">第 {safePage} / {pdf.numPages} 页 · 跟随教师</Pill>}
           </div>
@@ -1652,7 +1745,8 @@ function PdfPresentationViewer({
         <div aria-label={`阅读进度 ${progressPercent}%`} aria-valuemax={100} aria-valuemin={0} aria-valuenow={progressPercent} className={cn("mt-2 h-1 overflow-hidden rounded-full bg-slate-100", fullscreen && "hidden")} role="progressbar">
           <div className="h-full rounded-full bg-[var(--pbl-student)] transition-[width] duration-150" style={{ width: `${progressPercent}%` }} />
         </div>
-      </div>
+      </PdfControls>
+      {floatingToolbar && mode !== "follower" ? <PdfPageNavigation page={safePage} pageCount={pdf.numPages} onPageChange={changePage} /> : null}
       <div className={cn("flex min-h-0 flex-1 items-center justify-center overflow-auto p-3 sm:p-5", fullscreen && "resource-pdf-viewport", fullscreen && "px-4 pb-20 pt-14 sm:px-8 sm:pb-24 sm:pt-16")} onScroll={fullscreen ? revealControls : undefined}>
         <PdfSlideCanvas fitWidth={fitWidth} key={`${safePage}:${zoom}:${fitWidth}`} pageNumber={safePage} pdf={pdf} zoom={zoom} />
       </div>

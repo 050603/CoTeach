@@ -32,6 +32,14 @@ function course(patch: Partial<Course> = {}): Course {
 beforeEach(() => { vi.clearAllMocks(); });
 
 describe('student project review', () => {
+  it('lets teachers read saved drafts and browse submitted versions without controlling the classroom presentation', () => {
+    render(<StudentProjectReview course={course({ submissions: [submission()], projectDocumentVersions: [documentVersion()] })} studentId="student" role="teacher" />);
+    expect(screen.getByText('课堂草稿')).toBeVisible();
+    expect(screen.getByRole('heading', { name: '课堂原稿' })).toBeVisible();
+    expect(viewer.mock.lastCall?.[0]).toMatchObject({ mode: 'teacher', teacherFollowing: false, artifact: { versionId: 'document-v1' } });
+    expect(viewer.mock.lastCall?.[0]).not.toHaveProperty('onViewStateChange');
+    expect(screen.getByRole('link', { name: '下载 Word' })).toHaveAttribute('href', '/api/uploads/docx-upload?download=1');
+  });
   it('does not invent project records from legacy workspace-like fields or empty document markup', () => {
     const value = course({ submissions: [submission({ content: '<p><br /></p><p>&nbsp; &#160; \u200b</p>' })] });
     Object.assign(value, { workspace: { document: '旧工作区', code: '旧代码' } });

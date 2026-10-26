@@ -18,19 +18,22 @@ datasource db {
 // ---------------------------------------------------------------------------
 
 model User {
-  id             String    @id @default(uuid())
-  username       String
-  usernameKey    String    @unique
-  displayName    String
-  passwordHash   String
-  role           String    @default("STUDENT")
-  status         String    @default("ACTIVE")
-  sessionVersion Int       @default(1)
-  lastLoginAt    DateTime?
-  createdAt      DateTime  @default(now())
-  updatedAt      DateTime  @updatedAt
+  id               String    @id @default(uuid())
+  username         String
+  usernameKey      String    @unique
+  displayName      String
+  passwordHash     String
+  recoveryCodeHash String?
+  role             String    @default("STUDENT")
+  status           String    @default("ACTIVE")
+  sessionVersion   Int       @default(1)
+  lastLoginAt      DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
 
   passwordResetTokens           PasswordResetToken[]
+  passwordResetRequests         StudentPasswordResetRequest[] @relation("StudentResetRequester")
+  passwordResetsApproved        StudentPasswordResetRequest[] @relation("StudentResetApprover")
   courseTeachers                CourseTeacher[]
   invitationsCreated            CourseInvitation[]        @relation("InvitationCreator")
   enrollments                   Enrollment[]
@@ -80,6 +83,25 @@ model PasswordResetToken {
   @@index([userId, expiresAt])
 }
 
+model StudentPasswordResetRequest {
+  id           String    @id @default(uuid())
+  userId       String
+  requestHash  String    @unique
+  createdAt    DateTime  @default(now())
+  expiresAt    DateTime
+  approvedAt   DateTime?
+  approvedById String?
+  offeringId   String?
+  usedAt       DateTime?
+  cancelledAt  DateTime?
+
+  user       User            @relation("StudentResetRequester", fields: [userId], references: [id], onDelete: Cascade)
+  approvedBy User?           @relation("StudentResetApprover", fields: [approvedById], references: [id], onDelete: SetNull)
+  offering   CourseOffering? @relation(fields: [offeringId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+}
+
 // ---------------------------------------------------------------------------
 // Long-lived course structure
 // ---------------------------------------------------------------------------
@@ -101,6 +123,7 @@ model CourseOffering {
 
   teachers            CourseTeacher[]
   invitations         CourseInvitation[]
+  passwordResetRequests StudentPasswordResetRequest[]
   enrollments         Enrollment[]
   chapters            Chapter[]
   // ClassroomInstance resolves its offering through Activity -> Chapter.
@@ -280,10 +303,10 @@ model ClassroomTemplate {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  owner             User                       @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  versions          ClassroomTemplateVersion[]
-  textbookBindings  CourseTextbookBinding[]
-  evidenceSnapshots CourseEvidenceSnapshot[]
+  owner              User                       @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  versions           ClassroomTemplateVersion[]
+  textbookBindings   CourseTextbookBinding[]
+  evidenceSnapshots  CourseEvidenceSnapshot[]
   preparationSession CoursePreparationSession?
 
   @@index([ownerId, status])
@@ -511,8 +534,8 @@ model ClassroomParticipation {
   supportRecords      AiSupportRecord[]
   learningSignals     LearningSignal[]
   interventions       Intervention[]
-  peerReviewsGiven    PeerReviewAssignment[] @relation("PeerReviewer")
-  peerReviewsReceived PeerReviewAssignment[] @relation("PeerTarget")
+  peerReviewsGiven    PeerReviewAssignment[]   @relation("PeerReviewer")
+  peerReviewsReceived PeerReviewAssignment[]   @relation("PeerTarget")
   agentDirectives     TeacherAgentDirective[]
   learningEvents      LearningEvent[]
   aiInteractionEvents AiInteractionEvent[]
@@ -1661,10 +1684,10 @@ model PeerReviewAssignment {
   createdAt               DateTime @default(now())
   updatedAt               DateTime @updatedAt
 
-  instance ClassroomInstance @relation(fields: [instanceId], references: [id], onDelete: Cascade)
-  reviewer ClassroomParticipation @relation("PeerReviewer", fields: [reviewerParticipationId], references: [id], onDelete: Cascade)
-  target   ClassroomParticipation @relation("PeerTarget", fields: [targetParticipationId], references: [id], onDelete: Cascade)
-  artifactVersion ArtifactVersion @relation(fields: [artifactVersionId], references: [id], onDelete: Restrict)
+  instance        ClassroomInstance      @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+  reviewer        ClassroomParticipation @relation("PeerReviewer", fields: [reviewerParticipationId], references: [id], onDelete: Cascade)
+  target          ClassroomParticipation @relation("PeerTarget", fields: [targetParticipationId], references: [id], onDelete: Cascade)
+  artifactVersion ArtifactVersion        @relation(fields: [artifactVersionId], references: [id], onDelete: Restrict)
 
   @@unique([instanceId, reviewerParticipationId, targetParticipationId])
   @@index([reviewerParticipationId, status])

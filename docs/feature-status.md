@@ -31,7 +31,7 @@
 
 | 能力 | 已有实现与明确缺口 | 后续验收 |
 | --- | --- | --- |
-| tldraw 协作白板同步 | [服务端](../src/lib/realtime/tldraw-sync-server.ts)具有课堂授权、WebSocket 与 SQLite 持久化；[启动入口](../src/instrumentation-node.ts)由 `ENABLE_TLDRAW_SYNC=true` 控制。应用内尚未发现连接该同步服务的客户端入口 | 接入客户端后验证权限、多人同步、离线重连及恢复；通过 `TLDRAW_SYNC_PORT` 使用独立端口，避免与代码运行器默认的 3002 冲突 |
+| 已移除的 tldraw 同步原型 | 原型未接入应用客户端，且所用 sync-core 有独立生产许可限制；当前发行版已移除该服务及依赖。现行课堂实时同步仍使用既有 WebSocket，历史 board 快照字段继续保留 | 旧部署须移除 `ENABLE_TLDRAW_SYNC=true`，否则启动时明确拒绝；未迁移或删除历史白板数据。以后如重新接入，须先完成适用授权与端到端验收 |
 | 画布插入与链接 | [画布](../src/components/openmaic/slide-renderer/Editor/Canvas/index.tsx)保留已有元素编辑；双击插入文本、自定义形状和 LinkDialog 仍有空实现。[框选创建](../src/components/openmaic/slide-renderer/Editor/Canvas/hooks/useInsertFromCreateSelection.ts)已支持文本，但形状、线段创建仍待实现，拖放文本入口也需接通 | 分别验证文本插入、形状与线段创建、拖放、超链接保存及撤销，不能由已有拖动/缩放推断所有创建手势可用 |
 | 表格内容及音频元素编辑 | [表格](../src/components/openmaic/slide-renderer/components/element/TableElement/index.tsx)已有选中、拖动与缩放，单元格编辑未完成；[可编辑元素](../src/components/openmaic/slide-renderer/Editor/Canvas/EditableElement.tsx)与[屏幕元素](../src/components/openmaic/slide-renderer/Editor/ScreenElement.tsx)的音频映射仍未接入 | 表格展示继续保留；补齐后分别验证内容修改、保存回读、音频元素播放及编辑，不与现有讲课音轨混淆 |
 | MAIC Agent 配额源 | [配额 hook](../src/lib/openmaic/agent/runtime/quota.ts)存在；[Agent 构建](../src/lib/openmaic/agent/runtime/build-agent.ts)暂以 `Number.MAX_SAFE_INTEGER` 作为剩余额度，真实预算源未接入。已有工具白名单、模型与编辑链路保留 | 接入真实额度后验证耗尽、并发扣减和失败恢复；当前不能声称已实施配额限制 |

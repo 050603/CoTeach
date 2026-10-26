@@ -114,7 +114,7 @@ describe("teacher dashboard metric selectors", () => {
   it("keeps make decisions and boundaries separate from draft/submission counts", () => {
     const make = course({
       students: [student("s1"), student("s2")],
-      projectDocumentVersions: [{ id: "v1", courseId: "course-1", submissionId: "sub", studentId: "s1", stageKey: "make", sequence: 1, sourceVersion: 1, title: "草稿", sourceHtml: "", status: "processing", createdAt: "2026-01-01" }],
+      projectDocumentVersions: [{ id: "v1", courseId: "course-1", submissionId: "sub", studentId: "s1", stageKey: "make", sequence: 1, sourceVersion: 1, title: "草稿", sourceHtml: "<p>有实际正文</p>", status: "processing", createdAt: "2026-01-01" }],
       aiInteractionEvents: [
         { id: "d1", courseId: "course-1", studentId: "s1", stageKey: "make", source: "sidebar", eventType: "decision", actorRole: "student", requestId: "req", payload: { decision: "adopted" }, createdAt: "2026-01-01" },
         { id: "d2", courseId: "course-1", studentId: "s1", stageKey: "make", source: "sidebar", eventType: "decision", actorRole: "student", requestId: "req", payload: { decision: "adopted" }, createdAt: "2026-01-01" },
@@ -136,6 +136,74 @@ describe("teacher dashboard metric selectors", () => {
     }));
     expect(result.decisionCounts).toEqual({ adopted: 0, rejected: 1 });
     expect(result.collaborationStudentIds).toEqual(new Set(["s1"]));
+  });
+
+  it("shares current-classroom rows and excludes undo/revision/pending from adoption totals", () => {
+    const result = deriveMakeDashboardMetrics(course({
+      students: [student("s1"), student("s2")],
+      projectPdfVersions: [{ id: "file", courseId: "course-1", studentId: "s2", stageKey: "make", sequence: 1, title: "成果", uploadId: "upload", status: "submitted", submittedAt: "2026-01-01", createdAt: "2026-01-01" }],
+      studentAiDecisions: [
+        { id: "modified", courseId: "course-1", studentId: "s1", stageKey: "make", contributionId: "modified", decision: "modified", reason: "修改后使用", resultingEvidenceIds: [], decidedAt: "2026-01-01" },
+        { id: "undone", courseId: "course-1", studentId: "s1", stageKey: "make", contributionId: "undone", decision: "rejected", reason: "学生使用撤销", resultingEvidenceIds: [], decidedAt: "2026-01-01" },
+        { id: "returned", courseId: "course-1", studentId: "s1", stageKey: "make", contributionId: "returned", decision: "rejected", reason: "学生退回修改", resultingEvidenceIds: [], decidedAt: "2026-01-01" },
+        { id: "foreign", courseId: "foreign", studentId: "s1", stageKey: "make", contributionId: "foreign", decision: "adopted", reason: "其他课", resultingEvidenceIds: [], decidedAt: "2026-01-01" },
+      ],
+      aiInteractionEvents: [
+        { id: "pending", courseId: "course-1", studentId: "s1", stageKey: "make", source: "sidebar", actorRole: "ai", eventType: "proposal", payload: { contributionId: "pending", suggestion: { title: "待决定" } }, createdAt: "2026-01-01" },
+        { id: "unknown", courseId: "course-1", studentId: "unknown", stageKey: "make", source: "sidebar", actorRole: "student", eventType: "decision", payload: { decision: "adopted" }, createdAt: "2026-01-01" },
+        { id: "foreign-boundary", courseId: "foreign", studentId: "s1", stageKey: "make", source: "sidebar", actorRole: "ai", eventType: "response", payload: { kind: "boundary" }, createdAt: "2026-01-01" },
+      ],
+    }));
+    expect(result.draftStudentIds).toEqual(new Set(["s2"]));
+    expect(result.submittedStudentIds).toEqual(new Set(["s2"]));
+    expect(result.collaborationStudentIds).toEqual(new Set(["s1"]));
+    expect(result.decisionCounts).toEqual({ adopted: 1, rejected: 0 });
+    expect(result.boundaryTriggerCount).toBe(0);
+  });
+
+  it("does not count an unreviewed AI proposal as student participation", () => {
+    const result = deriveMakeDashboardMetrics(course({
+      students: [student("s1"), student("s2")],
+      aiInteractionEvents: [
+        { id: "pending", courseId: "course-1", studentId: "s1", stageKey: "make", source: "sidebar", actorRole: "ai", eventType: "proposal", payload: { contributionId: "pending", suggestion: { title: "待决定" } }, createdAt: "2026-01-01" },
+        { id: "request", courseId: "course-1", studentId: "s2", stageKey: "make", source: "sidebar", actorRole: "student", eventType: "request", content: "需要帮助", createdAt: "2026-01-01" },
+      ],
+    }));
+    expect(result.collaborationStudentIds).toEqual(new Set(["s2"]));
+  });
+
+  it("counts collaboration from saved classroom dialogues before audit recovery", () => {
+    const result = deriveMakeDashboardMetrics(course({
+      students: [student("s1")],
+      companionThreads: [{ id: "thread", courseId: "course-1", studentId: "s1", stageKey: "ai-collaboration:make", createdAt: "2026-01-01", updatedAt: "2026-01-01", messages: [
+        { id: "question", role: "student", content: "怎样改进？", createdAt: "2026-01-01", visibility: "student-and-teacher" },
+      ] }],
+    }));
+    expect(result.collaborationStudentIds).toEqual(new Set(["s1"]));
+    expect(result.decisionCounts).toEqual({ adopted: 0, rejected: 0 });
+    expect(result.draftStudentIds.size).toBe(0);
+  });
+
+  it("summarizes task state and joins open signals with actual AI boundary triggers", () => {
+    const result = deriveMakeDashboardMetrics(course({
+      students: [student("s1"), student("s2"), student("s3"), student("s4")],
+      submissions: [
+        { id: "writing", courseId: "course-1", studentId: "s1", stageKey: "make", type: "document", title: "正在写", content: "<p>实际内容</p>", createdAt: "2026-01-01", updatedAt: "2026-01-01" },
+        { id: "editing", courseId: "course-1", studentId: "s2", stageKey: "make", type: "document", status: "draft", title: "继续修改", content: "<p>迭代内容</p>", createdAt: "2026-01-01", updatedAt: "2026-01-01" },
+      ],
+      projectDocumentVersions: [{ id: "submitted", courseId: "course-1", studentId: "s2", stageKey: "make", submissionId: "editing", sourceVersion: 1, sequence: 1, title: "已提交", sourceHtml: "历史内容", status: "submitted", createdAt: "2026-01-01" }],
+      learningSignals: [{ id: "signal", courseId: "course-1", studentId: "s1", stageKey: "make", kind: "idle", severity: "warning", status: "open", title: "需要协助", summary: "", normalizedIssueKey: "idle", evidenceEventIds: [], aiInterventionAttempts: 0, firstDetectedAt: "2026-01-01", lastDetectedAt: "2026-01-01" }],
+      aiInteractionEvents: [
+        { id: "policy", courseId: "course-1", studentId: "s3", stageKey: "make", source: "sidebar", actorRole: "system", eventType: "policy", requestId: "boundary", payload: { protectedCapability: "核心决策" }, createdAt: "2026-01-01" },
+        { id: "response", courseId: "course-1", studentId: "s3", stageKey: "make", source: "sidebar", actorRole: "ai", eventType: "response", requestId: "boundary", payload: { kind: "boundary" }, createdAt: "2026-01-01" },
+        { id: "dialogue-only", courseId: "course-1", studentId: "s4", stageKey: "make", source: "sidebar", actorRole: "student", eventType: "request", content: "讨论中", createdAt: "2026-01-01" },
+      ],
+    }));
+    expect(result.headlines.map((item) => [item.label, item.value])).toEqual([["任务进行中", "1/4"], ["提交过成果", "1/4"], ["需关注学生", "2 人"]]);
+    expect(result.attentionRows.map((row) => row.student.id).sort()).toEqual(["s1", "s3"]);
+    expect(result.attentionRows.find((row) => row.student.id === "s3")?.reasons).toContain("AI 边界触发 1 次");
+    expect(result.highPriorityStudentIds.size).toBe(0);
+    expect(result.boundaryTriggerCount).toBe(1);
   });
 
   it("calculates showcase actual duration only from started and ended timestamps", () => {

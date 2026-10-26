@@ -86,9 +86,10 @@ VERSIONING.md
 README.md
 **/README.md
 **/CHANGELOG.md
-**/LICENSE
+# Third-party LICENSE files must remain available to distribution builds.
 SECURITY.md
 CONTRIBUTING.md
+!licenses/README.md
 
 # ---- Upstream reference repo (not part of this build) ----
 OpenMAIC-main

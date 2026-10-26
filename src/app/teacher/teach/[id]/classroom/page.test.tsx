@@ -29,10 +29,16 @@ vi.mock("@/components/dashboard-shell", () => ({ DashboardShell: ({ children, he
 vi.mock("@/components/views/teacher/stage-dispatcher", () => ({ TeacherStageView: () => null }));
 vi.mock("@/components/classroom/teacher-classroom-pulse", () => ({ TeacherClassroomPulse: () => null }));
 vi.mock("@/components/classroom/teacher-stage-dashboard", () => ({ TeacherStageDashboard: () => null, RealtimeTeachingActions: () => null }));
-vi.mock("@/components/classroom/teacher-presentation-analytics", () => ({ TeacherPresentationAnalytics: () => null }));
+vi.mock("@/components/classroom/teacher-presentation-analytics", () => ({ TeacherPresentationAnalytics: () => null, TeacherKnowledgeAnalytics: () => null }));
 vi.mock("@/components/views/teacher/public-discussion-workspace", () => ({ PublicDiscussionTeacherWorkspace: () => null }));
 
 import TeachClassroomPage from "./page";
+
+function openEndConfirmation() {
+  fireEvent.click(screen.getByRole("button", { name: "工具" }));
+  fireEvent.click(within(screen.getByRole("dialog", { name: "课堂工具" })).getByRole("button", { name: "结束课堂" }));
+  expect(screen.queryByRole("dialog", { name: "课堂工具" })).toBeNull();
+}
 
 describe("ending a classroom", () => {
   beforeEach(() => {
@@ -62,7 +68,7 @@ describe("ending a classroom", () => {
   it("shows unsaved-data failures inside the confirmation and retries before ending", async () => {
     classroom.flushSaves.mockResolvedValueOnce(false);
     render(<TeachClassroomPage />);
-    fireEvent.click(screen.getAllByRole("button", { name: "结束课堂" })[0]);
+    openEndConfirmation();
     const dialog = screen.getByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "结束课堂" }));
     expect(await within(dialog).findByRole("alert")).toHaveTextContent("课堂数据尚未保存，请重试");
@@ -76,7 +82,7 @@ describe("ending a classroom", () => {
   it("keeps a failed finish acknowledgement in the dialog until its saved retry succeeds", async () => {
     classroom.flushSaves.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
     const view = render(<TeachClassroomPage />);
-    fireEvent.click(screen.getAllByRole("button", { name: "结束课堂" })[0]);
+    openEndConfirmation();
     fireEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "结束课堂" }));
     expect(await within(screen.getByRole("alertdialog")).findByRole("alert")).toHaveTextContent("结束课堂未保存，请重试");
     expect(classroom.replace).not.toHaveBeenCalled();
@@ -93,7 +99,7 @@ describe("ending a classroom", () => {
     classroom.flushSaves.mockResolvedValueOnce(failure === "finish acknowledgement");
     if (failure === "finish acknowledgement") classroom.flushSaves.mockResolvedValueOnce(false);
     const view = render(<TeachClassroomPage />);
-    fireEvent.click(screen.getAllByRole("button", { name: "结束课堂" })[0]);
+    openEndConfirmation();
     const dialog = screen.getByRole("alertdialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "结束课堂" }));
     await within(dialog).findByRole("alert");

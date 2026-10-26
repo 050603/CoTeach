@@ -37,7 +37,7 @@ beforeEach(() => {
 describe("student registration route", () => {
   it("allows 40 students behind the same IP to register concurrently", async () => {
     mocks.registerStudent.mockImplementation(async (input) => ({
-      user: { id: input.username, username: input.username, displayName: input.displayName, sessionVersion: 1 },
+      user: { id: input.username, username: input.username, displayName: input.displayName, sessionVersion: 1, passwordHash: "private-password-digest", recoveryCodeHash: "private-recovery-digest" },
       enrollment: { id: `enrollment-${input.username}`, offeringId: "course-1" },
       offering: { id: "course-1" },
     }));
@@ -52,6 +52,15 @@ describe("student registration route", () => {
 
     expect(responses.map((response) => response.status)).toEqual(Array(40).fill(201));
     expect(mocks.registerStudent).toHaveBeenCalledTimes(40);
+    for (const [index, response] of responses.entries()) {
+      const username = `2026${String(index).padStart(4, "0")}`;
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(await response.json()).toEqual({
+        user: { id: username, username, displayName: `学生${index}`, role: "student" },
+        enrollment: { id: `enrollment-${username}`, offeringId: "course-1" },
+        offeringId: "course-1",
+      });
+    }
   });
 
   it("still limits repeated attempts for the same normalized student number", async () => {

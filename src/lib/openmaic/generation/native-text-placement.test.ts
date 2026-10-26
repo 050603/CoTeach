@@ -283,9 +283,9 @@ describe('legacy replay: first-response native text placement', () => {
   });
 });
 
-// Saved first response, not a repaired/re-authored slide. This fixture captures
-// the actual statement/text contract whose connector wording conflicted with
-// the first measured placement protocol.
+// Synthetic reproduction of the legacy statement/text conflict. Original
+// prose was replaced; placement references, extra connectors and the expected
+// failure are retained so this remains a negative regression.
 import conflict from './__fixtures__/native-text-placement-conflict.json';
 import { adoptedPageAuthoringContent } from './adopted-page-content';
 import { withTeachingSlideGuidance } from './teaching-narration';
@@ -369,7 +369,7 @@ describe('legacy replay: saved text-relationship first-input conflict', () => {
 
 import defaultPlacementFixture from './__fixtures__/native-text-default-placement.json';
 describe('legacy replay: host-selected default native placement', () => {
-  it('fixes the largest offered readable layout before authoring and losslessly expands the real bare-reference response', async () => {
+  it('fixes the largest offered readable layout before authoring and losslessly expands the synthetic bare-reference response', async () => {
     const page = defaultPlacementFixture.outline as unknown as SceneOutline;
     const adopted = adoptedPageAuthoringContent(page);
     const plan = await buildNativeTextPlacementPlan(page, adopted, { measure: measureAuthoredSlideText });

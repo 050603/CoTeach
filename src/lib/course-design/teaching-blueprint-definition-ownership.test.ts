@@ -44,7 +44,7 @@ function sample(kind: 'concept' | 'orphan') {
   });
   page.referencesNodeIds = page.referencesNodeIds.filter((id) => ids.has(id));
   page.caseObservation = { kind: 'none', subjects: [], observableDifference: '',
-    reason: '本测试仅隔离定义与节点归属，原课图片由完整重放核对。', composition: '', resourceIds: [] };
+    reason: '本测试仅隔离定义与节点归属，合成图形占位由独立容量回归核对。', composition: '', resourceIds: [] };
   const input: TeachingBlueprintInput = {
     courseTitle: '教学理论', subject: '教育学', grade: '大学', learningObjectives: [unit.learningOutcome],
     totalDurationSec: 1_200, projectContext: '', assessmentMode: 'adaptive', generationMode: 'standard',
@@ -790,7 +790,7 @@ describe('source-faithful definition and unique unit ownership from saved first 
 
   it('accepts the saved short model definition followed by its own full explanation', async () => {
     const { input, candidate } = combinedConceptSample();
-    const content = '教学理论是对教学过程中的基本原则、规律和概念的系统阐述。它基于教育学、生物学、心理学等学科的研究成果，为教师提供关于如何教学和学习的理论支持，回答的是教学应当依据什么原则和规律。教学模式是教学理论的具体化。它形成了一套相对固定的教学结构或流程，用来指导教师如何组织和实施教学，具有稳定性和可操作性，回答的是一节或一个单元的教学按什么结构推进。教学方法是教师在课堂上实际应用的具体技巧和手段。相较于教学模式，它更加灵活，可以根据学生的需要和教学情境进行调整，直接作用于师生互动，回答的是此刻在课堂上具体怎么做。';
+    const content = '教学理论是关于课堂活动怎样影响学习的原则体系。它帮助教师说明活动安排的依据，讨论经验、反馈和情境怎样影响理解，以及哪些条件限制解释的适用范围。教学模式是教学理论的具体化。它形成可重复使用的活动结构，例如围绕作品组织调查、制作和展示，教师据此安排课时与任务之间的联系。教学方法是落实一次课堂操作的具体办法。教师可以按现场困难选择提问、提示卡或同伴讨论，并在观察到新的需要时调整做法。三者分别回答依据、组织和操作问题，使用某一种方法并不能单独证明整节课属于哪一种模式。';
     input.knowledgePoints[0]!.name = '教学理论、教学模式与教学方法的概念层级';
     input.knowledgePoints[0]!.sourceKnowledgePointNames = ['教学理论', '教学模式', '教学方法'];
     input.knowledgePoints[0]!.description = content;
@@ -804,7 +804,7 @@ describe('source-faithful definition and unique unit ownership from saved first 
   });
 
   it('accepts the saved full source-declared theory name without requiring the shorter title to repeat', async () => {
-    const content = '具身认知理论是一种新兴的认知科学理论。它认为认知并非只发生在大脑中，而是根植于身体及其与环境的交互之中。身体的物理特性、基本结构、感知运动系统及其活动方式，对认知的形成有决定性影响；人与环境的动态互动则是认知生成的基石。这里的人指由身体和大脑组成的整体，认知是身体、大脑与环境相互作用的结果，环境不只是认知的对象，也是认知过程的一部分。';
+    const content = '具身认知理论是一种关注动作、感知与环境联系的认知理论。它认为理解与学习者能够进行的操作及所处情境有关。合成积木案例中，移动物体改变可看到的遮挡线索，学习者再依据这些线索检查距离判断。固定图片与可移动材料提供的检查机会不同，环境中的标记和工具还可以参与记忆与推理。这个解释要求动作与所学关系相关，并不意味着加入任意身体活动就能改善学习，也不能依据动作能力推断整体学习能力。';
     const { input, candidate } = teachingAspectSample('具身认知的核心观点与身体参与',
       ['具身认知理论', '具身认知的核心观点', '身体参与与环境交互'], content);
     const ai = vi.fn().mockResolvedValue(JSON.stringify(candidate));
@@ -819,13 +819,13 @@ describe('source-faithful definition and unique unit ownership from saved first 
   it.each([
     { id: 'kp-4', nodeId: 'n4-core', kind: 'concept', name: '具身认知的核心观点与身体参与', canonicalName: '具身认知',
       sourceNames: ['具身认知理论', '具身认知的核心观点', '身体参与与环境交互'],
-      content: '具身认知的核心观点是认知并非只发生在大脑中，而是根植于身体及其与环境的动态交互之中，身体参与是这一观点的直接体现。身体的物理特性、基本结构、感知运动系统及其活动方式对认知形成有决定性影响：我们通过触摸、品尝、嗅闻、视觉和听觉获得的经验不仅帮助我们获取知识，也塑造了认知模式。人对环境的动态互动是认知生成的基石，认知是身体、大脑与环境相互作用的结果；环境不只是认知的对象，也是认知过程的一部分。在环境中的具体身体操作，例如户外探索、书写数学公式、编程学习时的操作，同样是认知形成的重要环节。' },
+      content: '具身认知的核心观点是认知根植于身体与环境的交互，身体参与使学习者能够以动作检查感知线索。合成积木案例让学生移动木块、改变观察位置并比较遮挡关系，再说明判断改变的原因。动作范围、姿态与感觉条件影响可用信息，桌面标记和工具则帮助组织检查过程。环境既承载材料，也参与正在进行的推理。教学设计需要把动作与概念关系明确联系起来，并允许不同学习者采用适合自己的检查方式；不能把无关运动当成理解已经发生的证据，也不能用一次操作表现代表全部认知能力。' },
     { id: 'kp-7', nodeId: 'n7-definition', kind: 'term', name: '任务驱动式教学法的定义、要素与流程', canonicalName: '任务驱动式教学法',
       sourceNames: ['任务驱动式教学法', '任务驱动法的定义', '趣味情景的创设', '任务与知识的融合'],
-      content: '任务驱动式教学法的定义是：一种依托于趣味盎然、能唤起学生学习热情与探究欲望的教学情景，以紧贴课程内容的任务为核心，引导学习者在达成既定任务的过程中自然习得知识与技能的教学模式。在实施过程中，任务构成显性线索，学生知识与技能的培育与提高构成隐性脉络。所谓任务，就是把课程的知识与技能融入其中，通常源自课程设计的真实情境或实际项目；教师把学生需要学习的知识与技能组织成既符合教学内容与目标、又处在学生努力一下就能完成的难度范围内、并且充满趣味性的学习任务。它尤其适用于实验性、实践性和操作性较强的教学内容，因此在信息科技及人工智能等学科中应用频繁。' },
+      content: '任务驱动式教学法的定义是：一种围绕可执行且关联课程目标的任务组织学习的方法，学生在完成明确产物时实际运用所学知识。显性任务说明需要交付什么，隐性脉络说明完成它必须掌握的知识与技能。合成的缺水提示程序需要数据读取、条件判断与循环检查，这些操作与课程目标形成可以解释的联系。任务还要明确材料、时间与评价标准，难度应在适当支持后可达到的范围内。教师可以分解任务并提供有限帮助，但不能让学生绕开知识也交出相同结果。对实践性内容，完成作品和解释依据共同构成证据；作品外观精美本身不能证明学生理解了原理。' },
     { id: 'kp-8', nodeId: 'n8-core', kind: 'term', name: '支架式教学法的核心与实施过程', canonicalName: '支架式教学法',
       sourceNames: ['支架式与抛锚式教学法', '支架式教学法的核心'],
-      content: '支架式教学法是一种以学生为中心的教学模式，它的核心在于教师为学生提供适当的、小步调的线索或提示，这些支架随着学生能力的提高而逐渐减少，直至学生能够独立完成任务。它依据维果斯基的最近发展区理论：教学应领先于学生的现有发展水平，引领他们从能够独立解决问题的实际水平，向在教师指导下可能达到的潜在水平提升，为此需要为学生构建支持学习的概念框架。支架类型繁多，包括引导知识建构的认知支架、激发学习动力的情感支架、提供学习策略能力支持的能力支架等，它们在不同环节扮演不同角色。在人工智能课上，它常用于难度较高的编程或建模任务。' },
+      content: '支架式教学法是一种按学生具体困难提供暂时支持的教学方法。学生尚不能独立完成、但获得适当帮助后能够完成的任务，可以通过提示、范例或工具逐步掌握。最近发展区提醒教师关注独立表现与支持后表现之间的差异，帮助应带来适当挑战，不能直接替代思考。认知支架帮助组织概念，能力支架帮助操作与策略，情感支架支持表达和尝试。合成记录课中，学生能够自行读数后先撤去读数卡，能够解释异常后再撤去提问卡。每项支持单独判断进入与退出时机，不按统一课时突然全部收走；需要时可以短暂恢复帮助并观察变化。' },
   ])('preserves the complete saved $nodeId definition without copying its teaching heading', async ({ id, nodeId, kind,
     name, canonicalName, sourceNames, content }) => {
     const { input, candidate } = teachingAspectSample(name, sourceNames, content);
@@ -928,7 +928,7 @@ describe('source-faithful definition and unique unit ownership from saved first 
   it.each([
     { topic: 'the saved three-level teaching definition', name: '教学理论、教学模式与教学方法的概念层级',
       sourceNames: ['教学理论', '教学模式', '教学方法'],
-      definitions: '教学理论、教学模式与教学方法的概念层级。教学理论是对教学过程中的基本原则、规律和概念的系统阐述，它基于教育学、生物学、心理学等学科的研究成果，为教师提供关于如何教学和学习的理论支持，回答的是教学应当遵循什么这一层面的问题。教学模式是教学理论的具体化，它形成了一套相对固定的教学结构或流程，用来指导教师如何组织和实施教学，回答的是一节课按什么结构展开的问题，具有稳定性和可操作性。教学方法则是教师在课堂上实际应用的具体技巧和手段，相较于教学模式它更加灵活，可以根据学生的需要和教学情境进行调整，回答的是此刻用什么做法的问题。三层构成从原则到结构再到具体手段的层级，理论最抽象也最稳定，模式居中，方法最贴近现场也最灵活。' },
+      definitions: '教学理论、教学模式与教学方法的概念层级。教学理论是关于课堂活动怎样影响学习的原则体系，讨论活动安排为什么可能促进理解以及哪些条件影响结果，为教学设计提供依据。教学模式是教学理论的具体化，它把原则落实为可以反复使用的活动结构，例如用相互关联的调查、制作和交流组织作品形成的过程。教学方法则是实施课堂操作的具体办法，可以用提问、提示卡或同伴讨论支持某个环节，并随学生困难进行调整。理论指导模式，模式为方法提供组织位置，方法在现场落实目的；同一种方法能够用于不同模式，不能只凭一个活动名称判断整个概念层级。' },
     { topic: 'control structures used within one another', name: '顺序、选择与循环结构的含义与用途',
       sourceNames: ['顺序结构', '选择结构', '循环结构'],
       definitions: '顺序结构是选择结构和循环结构内部也会使用的基本执行方式，语句按照排列顺序依次执行。选择结构则是根据条件决定执行分支的结构，相较于顺序结构它允许程序沿不同路径运行。循环结构是对顺序结构中的一组操作进行重复执行的控制结构，直到循环条件不再满足。' },
@@ -1063,7 +1063,7 @@ describe('source-faithful definition and unique unit ownership from saved first 
     const { input, candidate } = sample('concept');
     const name = '建构主义的核心机制：同化与顺应';
     const content = '建构主义的核心机制是同化与顺应。建构主义认为知识不是被动接收的，而是学习者通过与环境互动主动建构的。皮亚杰用同化和顺应解释这一过程：同化是把新信息纳入原有认知结构，顺应是在新信息与原有结构冲突时调整认知结构。二者共同推动认知发展，所以教学中真正关键的不是把结论再讲一遍，而是让学生的原有结构与新信息发生接触，并在冲突出现时引导他们调整结构。';
-    const source = '在小鱼尝试理解“牛”这一概念的过程中,它实际上经历了“同化”与“顺应”这两个认知发展的基本阶段。“同化”是指将新的信息或经验与个体现有的认知结构相融合的过程。在这个阶段,孩子们会依赖他们已有的知识框架来解释和理解新的刺激,将新知识吸收进他们的认知体系。这一过程相对简单,因为它不要求对现存的认知结构进行根本性的改变。相反,“顺应”则是一个更为复杂和挑战性的过程,它要求儿童调整或重塑他们的认知结构以适应新的信息。当新的数据与既有的知识体系不兼容或发生冲突时,孩子们必须对他们的认知结构进行重组或扩展,以便容纳这些新的知识。';
+    const source = '合成案例中，学习者原先按直边与曲边分类卡片，新出现的三角形仍可放进直边组，这表示把新信息纳入已有结构，即同化。随后出现一张同时包含直边与曲边的卡片，原先互斥的两组无法表达它，学习者需要把分类规则改为分别记录两种边是否存在，这表示为适应冲突信息而调整结构，即顺应。两个过程都利用原有经验，但是否需要改变组织信息的规则不同。此例只为检验概念说明与教学归属，不记录任何真实儿童的表现。';
     input.knowledgePoints = [{ ...input.knowledgePoints[0]!, id: 'kp-2', name,
       description: '同化是把新信息纳入原有认知结构，顺应是在新信息与原有结构冲突时调整认知结构。',
       sourceKnowledgePointNames: ['建构主义学习理论', '同化与顺应的认知机制'] }];
@@ -1073,7 +1073,7 @@ describe('source-faithful definition and unique unit ownership from saved first 
     unit.id = 'unit-s2-kp2';
     unit.title = name;
     unit.knowledgePointIds = ['kp-2'];
-    unit.evidenceQuotes = ['“同化”是指将新的信息或经验与个体现有的认知结构相融合的过程。'];
+    unit.evidenceQuotes = ['同化把新信息纳入已有结构；顺应为适应冲突信息而调整原有结构。'];
     unit.explanationNodes[0] = { ...unit.explanationNodes[0]!, id: 's2-con-core', content,
       knowledgePointIds: ['kp-2'], prerequisiteNodeIds: [] };
     unit.explanationNodes[1] = { ...unit.explanationNodes[1]!, id: 's2-condition', kind: 'condition',

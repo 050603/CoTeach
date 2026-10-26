@@ -8,7 +8,12 @@ import { createServer } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
-import { PrismaClient } from '@prisma/client';
+
+if (process.env.OPENPBL_VERIFY_WHITEBOARD_ONLY === '1') {
+  throw new Error('OPENPBL_VERIFY_WHITEBOARD_ONLY is no longer supported: the unconnected tldraw prototype was removed. Historical board data is preserved; no verification fixtures or containers were created.');
+}
+
+const { PrismaClient } = await import('@prisma/client');
 
 const learningMode = process.env.OPENPBL_VERIFY_LEARNING_EVENTS_ONLY === '1';
 const draftMode = process.env.OPENPBL_VERIFY_GROUP_DRAFTS_ONLY === '1';
@@ -58,7 +63,7 @@ try {
     assert.match(value, /^127\.0\.0\.1:\d+$/);
     return value;
   };
-  const uploadMode = capacityMode || process.env.OPENPBL_VERIFY_UPLOADS_ONLY === '1' || process.env.OPENPBL_VERIFY_LOCAL_ARTIFACTS_ONLY === '1' || process.env.OPENPBL_VERIFY_WHITEBOARD_ONLY === '1';
+  const uploadMode = capacityMode || process.env.OPENPBL_VERIFY_UPLOADS_ONLY === '1' || process.env.OPENPBL_VERIFY_LOCAL_ARTIFACTS_ONLY === '1';
   const databaseUrl = `postgresql://postgres@${binding(postgres, 5432)}/postgres?schema=public&connect_timeout=2&connection_limit=${capacityMode ? 30 : uploadMode ? 12 : 4}&pool_timeout=${capacityMode ? 10 : uploadMode ? 20 : 2}`;
   const environment = { ...process.env, DATABASE_URL: databaseUrl, PROVIDER_CONFIG_DATABASE_URL: databaseUrl,
     REDIS_URL: `redis://${binding(redis, 6379)}`, AI_AUDIT_OUTBOX_DIR: path.join(temporary, 'audit-outbox'),
@@ -70,10 +75,10 @@ try {
     '--from-empty', '--to-schema-datamodel', path.join(root, 'prisma/schema.prisma'), '--script'], { env: environment });
   const models = new Set(['User', 'CourseOffering', 'Chapter', 'Activity', 'ClassroomInstance',
     'Enrollment', 'ClassroomParticipation', 'AiConversation', 'AiInteractionEvent']);
-  if (capacityMode || process.env.OPENPBL_VERIFY_UPLOADS_ONLY === '1' || process.env.OPENPBL_VERIFY_LOCAL_ARTIFACTS_ONLY === '1' || process.env.OPENPBL_VERIFY_WHITEBOARD_ONLY === '1') {
+  if (capacityMode || process.env.OPENPBL_VERIFY_UPLOADS_ONLY === '1' || process.env.OPENPBL_VERIFY_LOCAL_ARTIFACTS_ONLY === '1') {
     for (const model of ['ClassroomTemplate', 'CourseTeacher', 'FileAsset', 'Resource', 'DomainEvent']) models.add(model);
   }
-  if (capacityMode || process.env.OPENPBL_VERIFY_LOCAL_ARTIFACTS_ONLY === '1' || process.env.OPENPBL_VERIFY_WHITEBOARD_ONLY === '1') {
+  if (capacityMode || process.env.OPENPBL_VERIFY_LOCAL_ARTIFACTS_ONLY === '1') {
     for (const model of ['ClassroomTemplateVersion', 'ProjectGroup', 'GroupMember', 'Artifact', 'ArtifactVersion']) models.add(model);
   }
   if (learningMode) for (const model of ['LearningEvent', 'LearningSignal']) models.add(model);
@@ -92,7 +97,7 @@ try {
   const chapter = await db.chapter.create({ data: { offeringId: offering.id, title: marker, position: 0 } });
   const activity = await db.activity.create({ data: { chapterId: chapter.id, title: marker, type: 'CLASSROOM', position: 0 } });
   let templateVersionId = 'unused-in-audit-path';
-  if (capacityMode || process.env.OPENPBL_VERIFY_LOCAL_ARTIFACTS_ONLY === '1' || process.env.OPENPBL_VERIFY_WHITEBOARD_ONLY === '1') {
+  if (capacityMode || process.env.OPENPBL_VERIFY_LOCAL_ARTIFACTS_ONLY === '1') {
     const owner = await db.user.create({ data: { username: marker, usernameKey: marker, displayName: 'Fixture owner', passwordHash: 'unusable', role: 'TEACHER' } });
     const template = await db.classroomTemplate.create({ data: { title: marker, ownerId: owner.id } });
     const version = await db.classroomTemplateVersion.create({ data: { templateId: template.id, version: 1, status: 'PUBLISHED', snapshot: {} } });
@@ -112,8 +117,8 @@ try {
     ...Object.fromEntries(Object.entries(compilerOptions.paths).map(([key, values]) => [key, values.map(value => path.resolve(root, value))])),
     'server-only': [path.join(root, 'node_modules/next/dist/compiled/server-only/empty.js')],
   } } }));
-  if (capacityMode || process.env.OPENPBL_VERIFY_UPLOADS_ONLY === '1' || process.env.OPENPBL_VERIFY_LOCAL_ARTIFACTS_ONLY === '1' || process.env.OPENPBL_VERIFY_WHITEBOARD_ONLY === '1') {
-    const worker = draftMode ? 'scripts/verify-capacity-group-drafts-worker.ts' : learningMode ? 'scripts/verify-capacity-learning-events-worker.ts' : process.env.OPENPBL_VERIFY_WHITEBOARD_ONLY === '1' ? 'scripts/verify-capacity-whiteboard-worker.ts' : process.env.OPENPBL_VERIFY_LOCAL_ARTIFACTS_ONLY === '1' ? 'scripts/verify-capacity-local-artifact-worker.ts' : 'scripts/verify-capacity-upload-worker.ts';
+  if (capacityMode || process.env.OPENPBL_VERIFY_UPLOADS_ONLY === '1' || process.env.OPENPBL_VERIFY_LOCAL_ARTIFACTS_ONLY === '1') {
+    const worker = draftMode ? 'scripts/verify-capacity-group-drafts-worker.ts' : learningMode ? 'scripts/verify-capacity-learning-events-worker.ts' : process.env.OPENPBL_VERIFY_LOCAL_ARTIFACTS_ONLY === '1' ? 'scripts/verify-capacity-local-artifact-worker.ts' : 'scripts/verify-capacity-upload-worker.ts';
     console.log(command('pnpm', ['exec', 'tsx', '--tsconfig', config, worker], {
       cwd: root, env: { ...environment, UPLOAD_DIR: path.join(temporary, 'uploads'), WHITEBOARD_DATA_DIR: path.join(temporary, 'whiteboards') }, timeout: 120_000,
     }));

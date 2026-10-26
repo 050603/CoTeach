@@ -6,9 +6,8 @@ const mocks = vi.hoisted(() => {
     $queryRaw: vi.fn(),
     courseInvitation: { findUnique: vi.fn(), update: vi.fn() },
     enrollment: { findUnique: vi.fn(), create: vi.fn() },
-    user: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
+    user: { findUnique: vi.fn(), create: vi.fn() },
     activityProgress: { createMany: vi.fn() },
-    passwordResetToken: { findUnique: vi.fn(), updateMany: vi.fn() },
   };
   return { tx, transaction: vi.fn(), student: vi.fn(), instance: vi.fn(), participation: vi.fn() };
 });
@@ -20,7 +19,7 @@ vi.mock("@/lib/db/transaction-retry", () => ({ runMutationTransaction: mocks.tra
 vi.mock("./access", () => ({ requireStudentUser: mocks.student, normalizeUsername: (value: string) => value.toLowerCase(), requireTeacherUser: vi.fn() }));
 vi.mock("@/lib/auth/password", () => ({ hashPassword: vi.fn().mockResolvedValue("hash"), verifyPassword: vi.fn() }));
 
-import { enterClassroom, joinOffering, registerStudent, resetStudentPassword } from "./repository";
+import { enterClassroom, joinOffering, registerStudent } from "./repository";
 const claims = { sub: "student", role: "student" } as AuthClaims;
 const invitation = {
   id: "invite", offeringId: "offering", status: "ACTIVE", disabledAt: null, expiresAt: null,
@@ -37,8 +36,6 @@ beforeEach(() => {
   mocks.tx.enrollment.create.mockResolvedValue({ id: "enrollment", offeringId: "offering", status: "ACTIVE" });
   mocks.tx.user.findUnique.mockResolvedValue(null);
   mocks.tx.user.create.mockResolvedValue({ id: "student" });
-  mocks.tx.passwordResetToken.findUnique.mockResolvedValue({ id: "token", userId: "student", usedAt: null, expiresAt: new Date(Date.now() + 60_000) });
-  mocks.tx.passwordResetToken.updateMany.mockResolvedValue({ count: 1 });
 });
 
 describe("invitation mutations", () => {
@@ -72,26 +69,6 @@ describe("invitation mutations", () => {
   });
 });
 
-describe("password reset token consumption", () => {
-  it("claims the unused token before updating the password in the same transaction", async () => {
-    await expect(resetStudentPassword("raw-token", "password123")).resolves.toEqual({ ok: true });
-    expect(mocks.tx.passwordResetToken.updateMany).toHaveBeenCalledWith({ where: { id: "token", usedAt: null, expiresAt: { gt: expect.any(Date) } }, data: { usedAt: expect.any(Date) } });
-    expect(mocks.tx.user.update).toHaveBeenCalledWith({ where: { id: "student" }, data: { passwordHash: "hash", sessionVersion: { increment: 1 } } });
-  });
-
-  it("rejects a competing reset that consumed the token after it was read", async () => {
-    mocks.tx.passwordResetToken.updateMany.mockResolvedValue({ count: 0 });
-    await expect(resetStudentPassword("raw-token", "password123")).rejects.toMatchObject({ code: "RESET_TOKEN_INVALID" });
-    expect(mocks.tx.user.update).not.toHaveBeenCalled();
-  });
-
-  it("rejects expired tokens without updating the account", async () => {
-    mocks.tx.passwordResetToken.findUnique.mockResolvedValue({ id: "token", usedAt: null, expiresAt: new Date(0) });
-    await expect(resetStudentPassword("raw-token", "password123")).rejects.toMatchObject({ code: "RESET_TOKEN_INVALID" });
-    expect(mocks.tx.user.update).not.toHaveBeenCalled();
-  });
-});
-
 describe("classroom entry release rules", () => {
   it.each(["DRAFT", "draft"])("rejects an instance in a %s offering before creating participation", async (status) => {
     mocks.instance.mockResolvedValue({ status: "TEACHING", activity: { chapter: { offering: { status } } } });
@@ -108,10 +85,9 @@ describe("classroom entry release rules", () => {
 
 
 describe("shared new-password policy", () => {
-  it.each([9, 257])("rejects %i characters before registration or reset changes the database", async (length) => {
+  it.each([9, 257])("rejects %i characters before registration changes the database", async (length) => {
     const password = "p".repeat(length);
     await expect(registerStudent({ invitationCode: "ABCDEF", username: "student", displayName: "Student", password })).rejects.toMatchObject({ code: "INVALID_INPUT", status: 400 });
-    await expect(resetStudentPassword("raw-token", password)).rejects.toMatchObject({ code: "INVALID_INPUT", status: 400 });
     expect(mocks.transaction).not.toHaveBeenCalled();
   });
 });

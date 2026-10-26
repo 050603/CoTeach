@@ -391,7 +391,7 @@ async function main() {
   const db = new PrismaClient({ datasourceUrl: url });
   let result;
   const evidenceScope = { network: 'local-database-and-files-only', sourceRunNetwork: report.network ?? { scope: 'not-recorded' },
-    plannedAcceptanceNetwork: { scope: 'campus-intranet', origin: ORIGIN, fixedAddress: '172.16.185.157' },
+    plannedAcceptanceNetwork: { scope: 'operator-configured', origin: ORIGIN, fixedAddress: process.env.CAPACITY_CONNECT_HOST || null },
     fileVerification: 'local-read-only-sha256', httpDownloadsPerformed: false, databaseReadOnly: true };
   try {
     result = await db.$transaction(async (tx) => {

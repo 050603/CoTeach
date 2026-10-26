@@ -75,3 +75,20 @@ describe("student work presentation", () => {
     expect(screen.getByRole("link", { name: "下载文件" })).toHaveAttribute("href", "/api/uploads/upload-file?download=1");
   });
 });
+
+it("retains the artifact roster filter and each student's reading position across view switches", () => {
+  const rows = [row, { ...row, student: { ...row.student, id: "s2", name: "小林" } }];
+  const { rerender } = render(<StudentWorkPresentation rows={rows} selectedStudentId="s1" onSelectStudent={vi.fn()} />);
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索展示学生" }), { target: { value: "小明" } });
+  const content = screen.getByRole("region", { name: "小明的成果内容" });
+  content.scrollTop = 210;
+  fireEvent.scroll(content);
+  rerender(<StudentWorkPresentation active={false} rows={rows} selectedStudentId="s1" onSelectStudent={vi.fn()} />);
+  rerender(<StudentWorkPresentation rows={rows} selectedStudentId="s1" onSelectStudent={vi.fn()} />);
+  expect(screen.getByRole("textbox", { name: "搜索展示学生" })).toHaveValue("小明");
+  expect(screen.getByRole("region", { name: "小明的成果内容" }).scrollTop).toBe(210);
+  rerender(<StudentWorkPresentation rows={rows} selectedStudentId="s2" onSelectStudent={vi.fn()} />);
+  expect(screen.getByRole("region", { name: "小林的成果内容" }).scrollTop).toBe(0);
+  rerender(<StudentWorkPresentation rows={rows} selectedStudentId="s1" onSelectStudent={vi.fn()} />);
+  expect(screen.getByRole("region", { name: "小明的成果内容" }).scrollTop).toBe(210);
+});

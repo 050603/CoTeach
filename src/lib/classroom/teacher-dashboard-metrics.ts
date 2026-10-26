@@ -18,6 +18,7 @@ import {
 } from "@/lib/reflection-summary";
 import { buildShowcaseQueue } from "@/lib/showcase/queue";
 import type { ShowcaseData, ShowcaseQueueItem } from "@/lib/showcase/types";
+import { deriveProjectPracticeRows } from "@/lib/classroom/project-practice-analytics";
 
 export type TeacherDashboardTone = "neutral" | "info" | "success" | "warning" | "danger";
 
@@ -130,12 +131,6 @@ export type MakeDashboardMetrics = {
   decisionCounts: { adopted: number; rejected: number };
   boundaryTriggerCount: number;
   attentionRows: Array<{ student: Student; reasons: string[]; severity: "warning" | "high" }>;
-};
-
-type MakeDecisionRecord = {
-  key: string;
-  studentId: string;
-  decision: "adopted" | "rejected";
 };
 
 export type ShowcaseDashboardMetrics = {
@@ -325,100 +320,29 @@ export function deriveKnowledgeDashboardMetrics(course: Course): KnowledgeDashbo
   };
 }
 
-function makeArtifactIds(course: Course): Set<string> {
-  return new Set([
-    ...(course.submissions ?? []).flatMap((submission) => submission.stageKey === "make" && submission.status !== "failed" && submission.studentId && ["document", "artifact-brief", "code"].includes(submission.type) ? [submission.studentId] : []),
-    ...(course.projectDocumentVersions ?? []).filter((version) => version.stageKey === "make" && version.status !== "failed").map((version) => version.studentId),
-    ...(course.projectPdfVersions ?? []).filter((version) => version.stageKey === "make" && version.status !== "failed").map((version) => version.studentId),
-  ]);
-}
-
-function makeSubmittedIds(course: Course): Set<string> {
-  return new Set([
-    ...(course.projectDocumentVersions ?? []).filter((version) => version.stageKey === "make" && version.status === "submitted").map((version) => version.studentId),
-    ...(course.projectPdfVersions ?? []).filter((version) => version.stageKey === "make" && version.status === "submitted").map((version) => version.studentId),
-    ...(course.submissions ?? []).flatMap((submission) => submission.stageKey === "make" && submission.status !== "failed" && submission.studentId && submission.files?.length ? [submission.studentId] : []),
-  ]);
-}
-
-/**
- * StudentAiDecision is the durable source of truth. Older classroom snapshots
- * only persisted the interaction stream, so merge it as a compatibility
- * fallback while letting a durable decision win when both records exist.
- * `modified` is grouped with adopted because the suggestion changed the
- * student's artifact rather than being discarded.
- */
-function makeDecisionRecords(course: Course): MakeDecisionRecord[] {
-  const records = new Map<string, MakeDecisionRecord>();
-  const aliases = new Set<string>();
-  const addRecord = (record: MakeDecisionRecord, alternateKeys: string[]) => {
-    if (alternateKeys.some((key) => aliases.has(key))) return false;
-    records.set(record.key, record);
-    alternateKeys.forEach((key) => aliases.add(key));
-    return true;
-  };
-  for (const decision of (course.studentAiDecisions ?? []).filter((item) => item.stageKey === "make")) {
-    const key = `${decision.studentId}:${decision.contributionId || decision.id}`;
-    addRecord({
-      key,
-      studentId: decision.studentId,
-      decision: decision.decision === "rejected" ? "rejected" : "adopted",
-    }, [
-      `${decision.studentId}:id:${decision.id}`,
-      ...(decision.contributionId ? [`${decision.studentId}:contribution:${decision.contributionId}`] : []),
-    ]);
-  }
-  for (const event of (course.aiInteractionEvents ?? []).filter((item) => item.stageKey === "make" && item.actorRole === "student" && item.eventType === "decision")) {
-    const rawDecision = event.payload?.decision;
-    if (rawDecision !== "adopted" && rawDecision !== "modified" && rawDecision !== "rejected") continue;
-    const contributionId = typeof event.payload?.contributionId === "string" ? event.payload.contributionId : undefined;
-    const key = `${event.studentId}:${contributionId ?? event.requestId ?? event.id}`;
-    addRecord({
-      key,
-      studentId: event.studentId,
-      decision: rawDecision === "rejected" ? "rejected" : "adopted",
-    }, [
-      `${event.studentId}:id:${event.id}`,
-      ...(event.requestId ? [`${event.studentId}:contribution:${event.requestId}`] : []),
-      ...(contributionId ? [`${event.studentId}:contribution:${contributionId}`] : []),
-    ]);
-  }
-  return [...records.values()];
-}
-
 export function deriveMakeDashboardMetrics(course: Course): MakeDashboardMetrics {
-  const draftStudentIds = makeArtifactIds(course);
-  const submittedStudentIds = makeSubmittedIds(course);
-  const openSignals = (course.learningSignals ?? []).filter((signal) => signal.stageKey === "make" && signal.status === "open");
+  const rows = deriveProjectPracticeRows(course);
+  const draftStudentIds = new Set(rows.filter((row) => row.hasDraft).map((row) => row.student.id));
+  const submittedStudentIds = new Set(rows.filter((row) => row.submitted).map((row) => row.student.id));
+  const openSignals = rows.flatMap((row) => row.signals);
   const highPriorityStudentIds = new Set(openSignals.filter((signal) => signal.severity === "high").map((signal) => signal.studentId));
-  const collaborationEvents = (course.aiInteractionEvents ?? []).filter((event) => event.stageKey === "make");
-  const decisionRecords = makeDecisionRecords(course);
-  const collaborationStudentIds = new Set([
-    ...collaborationEvents.filter((event) => event.actorRole === "student" && ["request", "decision"].includes(event.eventType)).map((event) => event.studentId),
-    ...decisionRecords.map((record) => record.studentId),
-  ]);
+  const decisionRecords = rows.flatMap((row) => row.decisions);
+  const collaborationStudentIds = new Set(rows.filter((row) => row.participating).map((row) => row.student.id));
   const decisionCounts = {
-    adopted: decisionRecords.filter((record) => record.decision === "adopted").length,
+    adopted: decisionRecords.filter((record) => record.decision === "adopted" || record.decision === "modified").length,
     rejected: decisionRecords.filter((record) => record.decision === "rejected").length,
   };
-  const hasArtifactEvidence = draftStudentIds.size > 0 || submittedStudentIds.size > 0 || (course.submissions ?? []).some((submission) => submission.stageKey === "make") || (course.projectDocumentVersions ?? []).some((version) => version.stageKey === "make") || (course.projectPdfVersions ?? []).some((version) => version.stageKey === "make");
-  const hasSignalEvidence = (course.learningSignals ?? []).some((signal) => signal.stageKey === "make");
-  const boundaryTriggerCount = new Set(collaborationEvents.flatMap((event) => {
-    const payload = event.payload ?? {};
-    return (event.eventType === "response" && payload.kind === "boundary") || (event.eventType === "policy" && typeof payload.protectedCapability === "string")
-      ? [event.requestId ?? event.id]
-      : [];
-  })).size;
-  const attentionRows = course.students.flatMap((student) => {
-    const signals = openSignals.filter((signal) => signal.studentId === student.id);
-    if (!signals.length) return [];
-    return [{ student, reasons: signals.slice(0, 3).map((signal) => signal.title), severity: signals.some((signal) => signal.severity === "high") ? "high" as const : "warning" as const }];
+  const inProgressCount = rows.filter((row) => row.progressState === "in-progress").length;
+  const boundaryTriggerCount = rows.reduce((total, row) => total + row.boundaryTriggerCount, 0);
+  const attentionRows = rows.flatMap(({ student, signals, boundaryTriggerCount }) => {
+    if (!signals.length && !boundaryTriggerCount) return [];
+    return [{ student, reasons: [...signals.slice(0, 3).map((signal) => signal.title), ...(boundaryTriggerCount ? [`AI 边界触发 ${boundaryTriggerCount} 次`] : [])], severity: signals.some((signal) => signal.severity === "high") ? "high" as const : "warning" as const }];
   }).sort((left, right) => (left.severity === "high" ? -1 : 1) - (right.severity === "high" ? -1 : 1));
   return {
     headlines: [
-      { metricId: "make-drafts", label: "已形成成果草稿", value: observedRatio(draftStudentIds.size, course.students.length, hasArtifactEvidence), helper: hasArtifactEvidence ? "已有平台工作稿或上传版本" : "等待首份成果草稿" },
-      { metricId: "make-submitted", label: "已提交定稿", value: observedRatio(submittedStudentIds.size, course.students.length, hasArtifactEvidence), helper: hasArtifactEvidence ? "可进入成果汇报的提交版本" : "等待首份定稿提交" },
-      { metricId: "make-high-priority", label: "高优先级预警", value: hasSignalEvidence ? `${highPriorityStudentIds.size} 人` : "—", helper: hasSignalEvidence ? "来自真实协作或学习信号" : "尚无可排序的学习信号", tone: highPriorityStudentIds.size ? "warning" : "success" },
+      { metricId: "make-in-progress", label: "任务进行中", value: ratio(inProgressCount, course.students.length), helper: "已有正文、代码或有效上传，尚未正式提交" },
+      { metricId: "make-submitted", label: "提交过成果", value: ratio(submittedStudentIds.size, course.students.length), helper: "至少成功提交一次；继续修改与迭代仍计入" },
+      { metricId: "make-attention", label: "需关注学生", value: course.students.length ? `${attentionRows.length} 人` : "—", helper: "本阶段开放学习信号或 AI 边界触发；不含外部内容提醒", tone: attentionRows.length ? "warning" : "success" },
     ],
     draftStudentIds,
     submittedStudentIds,

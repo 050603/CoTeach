@@ -150,6 +150,7 @@ async function authProxy(req: NextRequest, diagnosticHeaders?: Headers) {
       pathname === "/api/platform/auth/teacher-login" ||
       pathname === "/api/platform/auth/teacher-register" ||
       pathname === "/api/platform/auth/reset-password" ||
+      pathname === "/api/platform/auth/password-reset-request" ||
       pathname === "/api/health/live" ||
       // Sandboxed srcdoc iframes have an opaque origin and cannot reliably
       // attach the teacher/student cookie to runtime subresource requests.

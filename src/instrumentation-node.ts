@@ -23,6 +23,9 @@ export function register(): Promise<void> {
 }
 
 async function initialize(): Promise<void> {
+  if (process.env.ENABLE_TLDRAW_SYNC === "true") {
+    throw new Error("ENABLE_TLDRAW_SYNC is no longer supported: the unconnected tldraw prototype was removed from this distribution. Remove this setting; existing board snapshots are preserved.");
+  }
   const { assertProductionEnvironment } = await import("@/lib/config/env");
   assertProductionEnvironment();
   const { registerShutdownHook } = await import("@/lib/runtime/lifecycle");
@@ -79,12 +82,6 @@ async function initialize(): Promise<void> {
     const wsPort = Number(process.env.WEBSOCKET_PORT ?? "3001");
     const wsHost = process.env.WEBSOCKET_HOST?.trim() || "127.0.0.1";
     await startWebSocketServer(wsPort, wsHost);
-  }
-  if (process.env.ENABLE_TLDRAW_SYNC === "true") {
-    const { startTldrawSyncServer } = await import(
-      "@/lib/realtime/tldraw-sync-server"
-    );
-    startTldrawSyncServer(Number(process.env.TLDRAW_SYNC_PORT ?? "3002"));
   }
 
   const { startAiAuditOutbox } = await import("@/lib/ai-collaboration/audit-outbox");
@@ -149,12 +146,6 @@ async function installShutdownHandlers(): Promise<void> {
           const { closeEventBus } = await import("@/lib/realtime/event-bus");
           await closeWebSocketServer();
           await closeEventBus();
-        }
-        if (process.env.ENABLE_TLDRAW_SYNC === "true") {
-          const { closeTldrawSyncServer } = await import(
-            "@/lib/realtime/tldraw-sync-server"
-          );
-          await closeTldrawSyncServer();
         }
 
         const { stopCourseGenerationWorker } = await import("@/lib/course-generation/job-runner");

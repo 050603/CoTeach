@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Download, FileText, Search } from "lucide-react";
 import type { ClassroomSubmission, Course, ProjectDocumentVersion, ProjectPdfVersion } from "@/lib/session/types";
 import { parseCodeArtifact } from "@/lib/ai-collaboration/code-artifact";
@@ -36,12 +36,18 @@ function workSummary(row: WorkRow) {
   return { count, size };
 }
 
-export function StudentWorkPresentation({ rows, selectedStudentId, onSelectStudent }: {
+export function StudentWorkPresentation({ rows, selectedStudentId, onSelectStudent, active = true }: {
+  active?: boolean;
   rows: WorkRow[];
   selectedStudentId?: string;
   onSelectStudent: (studentId: string) => void;
 }) {
   const [query, setQuery] = useState("");
+  const contentRef = useRef<HTMLDivElement>(null);
+  const scrollPositions = useRef(new Map<string, number>());
+  useLayoutEffect(() => {
+    if (active && selectedStudentId && contentRef.current) contentRef.current.scrollTop = scrollPositions.current.get(selectedStudentId) ?? 0;
+  }, [active, selectedStudentId]);
   const summaries = useMemo(() => new Map(rows.map((row) => [row.student.id, workSummary(row)])), [rows]);
   const visibleRows = rows.filter((row) => row.student.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const selected = rows.find((row) => row.student.id === selectedStudentId);
@@ -53,7 +59,7 @@ export function StudentWorkPresentation({ rows, selectedStudentId, onSelectStude
   const title = artifact?.title || documents[0]?.title || uploads[0]?.title || "尚未保存成果";
   const updatedAt = artifact?.updatedAt || documents[0]?.submittedAt || documents[0]?.createdAt || uploads[0]?.submittedAt;
 
-  return <section aria-label="学生成果展示" className={`teacher-presentation-content ${styles.root}`}>
+  return <section hidden={!active} aria-label="学生成果展示" className={`teacher-presentation-content ${styles.root}`}>
     <aside aria-label="学生成果列表" className={styles.sidebar}>
       <header className={styles.rosterHeading}><h2>学生成果</h2><span>{rows.length} 人</span></header>
       <label className={styles.search}><Search aria-hidden="true" size={16} /><input aria-label="搜索展示学生" onChange={(event) => setQuery(event.target.value)} placeholder="搜索学生" value={query} /></label>
@@ -74,7 +80,7 @@ export function StudentWorkPresentation({ rows, selectedStudentId, onSelectStude
           <div><h2 title={`${selected.student.name} · ${title}`}>{selected.student.name} · {title}</h2><p>{updatedAt ? `最近保存 ${new Date(updatedAt).toLocaleString("zh-CN")}` : "等待学生保存成果"}</p></div>
           <span>{artifact ? "实时成果" : documents.length || uploads.length ? "已提交成果" : "暂无成果"}</span>
         </header>
-        <div aria-label={`${selected.student.name}的成果内容`} className={styles.content} key={selected.student.id} role="region" tabIndex={0}>
+        <div ref={contentRef} onScroll={event => { if (active) scrollPositions.current.set(selected.student.id, event.currentTarget.scrollTop); }} aria-label={`${selected.student.name}的成果内容`} className={styles.content} key={selected.student.id} role="region" tabIndex={0}>
           {documentHtml !== undefined ? <RichDocumentPreview className={styles.document} html={documentHtml} minHeight={0} /> : code ? <div className={styles.code}>{code.files.map((file) => <section key={file.id}><h3>{file.path}</h3><pre><code>{file.content}</code></pre></section>)}</div> : !uploads.length && !artifact?.files?.length ? <p className={styles.empty}>该学生尚未保存可展示的成果。</p> : null}
           {documents.length || uploads.length || artifact?.files?.length ? <details className={styles.versions}>
             <summary>提交记录与文件 · {summaries.get(selected.student.id)?.count ?? 0} 次提交</summary>

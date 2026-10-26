@@ -117,6 +117,37 @@ test('project document and message inputs keep their own focus surfaces', async 
   expect(audit.unexpected).toEqual([]);
 });
 
+test('document typing follows the native pointer caret and keyboard selection after editor upgrades', async ({ page }) => {
+  const audit = await fixture(page, { documentHtml: '<p>ABCDE FGHIJ</p>' });
+  const editor = page.locator('[data-slate-editor="true"]').first();
+  const text = editor.locator('[data-slate-string="true"]').first();
+  await expect(text).toHaveText('ABCDE FGHIJ');
+  const point = await text.evaluate(element => {
+    const node = element.firstChild!;
+    const range = document.createRange();
+    range.setStart(node, 3);
+    range.collapse(true);
+    const rect = range.getBoundingClientRect();
+    return { x: rect.x, y: rect.y + rect.height / 2 };
+  });
+  await page.mouse.click(point.x, point.y);
+  await expect.poll(() => page.evaluate(() => window.getSelection()?.anchorOffset)).toBe(3);
+  await page.keyboard.type('x');
+  await expect(text).toHaveText('ABCxDE FGHIJ');
+
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('Shift+ArrowRight');
+  await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe('BC');
+  await page.keyboard.type('Y');
+  await expect(text).toHaveText('AYxDE FGHIJ');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(text).toHaveText('ABCxDE FGHIJ');
+  expect(audit.errors).toEqual([]);
+  expect(audit.unexpected).toEqual([]);
+});
+
 test('project code input avoids a frame around the internal typing target', async ({ page }) => {
   const audit = await fixture(page, { codeMode: true });
   const lines = page.locator('.monaco-editor .view-lines').first();

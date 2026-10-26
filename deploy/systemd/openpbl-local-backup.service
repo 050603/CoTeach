@@ -5,8 +5,8 @@ After=openpbl-local-wal.service
 
 [Service]
 Type=oneshot
-WorkingDirectory=/home/lkj/OpenPBL/openPBL
-ExecStart=/usr/bin/python3 /home/lkj/OpenPBL/openPBL/deploy/backup/local-backup.py backup
+WorkingDirectory=%h/OpenPBL/openPBL
+ExecStart=/usr/bin/python3 %h/OpenPBL/openPBL/deploy/backup/local-backup.py backup
 TimeoutStartSec=15min
 UMask=0077
 Nice=10

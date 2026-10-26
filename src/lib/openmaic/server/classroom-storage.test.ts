@@ -24,7 +24,7 @@ describe('resolveClassroomsDir', () => {
 describe('normalizeClassroomAssetUrls', () => {
   it('migrates legacy media origins without changing unrelated external URLs', () => {
     expect(normalizeClassroomAssetUrls({
-      audioUrl: 'http://172.16.185.157/api/openmaic/classroom-media/c1/audio/a.wav',
+      audioUrl: 'http://192.168.50.10/api/openmaic/classroom-media/c1/audio/a.wav',
       image: 'https://old.example/api/openmaic/classroom-media/c1/media/a.png?rev=1',
       external: 'https://cdn.example/reference.png',
     })).toEqual({

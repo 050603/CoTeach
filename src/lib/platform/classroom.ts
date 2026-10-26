@@ -10,6 +10,7 @@ import { requireTeacherUser } from "./access";
 import { PlatformError } from "./repository";
 import { requireParticipation, requireParticipationWrite } from "./participation";
 import { classroomCoverImageUrl } from "./classroom-cover";
+import { hasFinalClassroomOutput, isFinalClassroomSubmission, teacherEvaluationSummary } from "./classroom-record-summary";
 
 export const workspaceSchema = z.object({
   version: z.number().int().min(0),
@@ -77,8 +78,31 @@ export async function listClassroomParticipants(claims: AuthClaims, instanceId: 
   const instance = await prisma.classroomInstance.findUnique({ where: { id: instanceId }, include: { activity: { include: { chapter: true } }, templateVersion: true } });
   if (!instance) throw new PlatformError("NOT_FOUND", "课堂不存在", 404);
   if (!await prisma.courseTeacher.findFirst({ where: { userId: teacher.id, offeringId: instance.activity.chapter.offeringId } })) throw new PlatformError("FORBIDDEN", "无权查看该课堂", 403);
-  const participants = await prisma.classroomParticipation.findMany({ where: { instanceId }, orderBy: { firstEnteredAt: "asc" }, select: { id: true, firstEnteredAt: true, lastEnteredAt: true, completedAt: true, stageProgress: true, enrollment: { select: { user: { select: { displayName: true } } } }, workspace: { select: { updatedAt: true, version: true } }, _count: { select: { artifacts: true, reflections: true, evaluations: true } } } });
-  return { instance: { id: instance.id, status: instance.status.toLowerCase(), title: instance.activity.title, offeringId: instance.activity.chapter.offeringId, snapshot: instance.templateVersion.snapshot, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot) }, participants: participants.map(({ enrollment, ...row }) => ({ ...row, displayName: enrollment.user.displayName })) };
+  const participants = await prisma.classroomParticipation.findMany({
+    where: { instanceId }, orderBy: { firstEnteredAt: "asc" },
+    select: {
+      id: true, firstEnteredAt: true, lastEnteredAt: true, completedAt: true, stageProgress: true,
+      enrollment: { select: { user: { select: { displayName: true, username: true } } } },
+      workspace: { select: { updatedAt: true, version: true } },
+      submissions: { select: { status: true, submittedAt: true } },
+      artifacts: { select: { versions: { select: { status: true, submittedAt: true } } } },
+      evaluations: { select: { evaluatorType: true, type: true, result: true } },
+      _count: { select: { artifacts: true, reflections: true, evaluations: true } },
+    },
+  });
+  return {
+    instance: { id: instance.id, status: instance.status.toLowerCase(), title: instance.activity.title, offeringId: instance.activity.chapter.offeringId, snapshot: instance.templateVersion.snapshot, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot) },
+    participants: participants.map(({ enrollment, submissions, artifacts, evaluations, ...row }) => {
+      const hasFinalOutput = hasFinalClassroomOutput({ submissions, artifacts });
+      return {
+        ...row, displayName: enrollment.user.displayName, username: enrollment.user.username,
+        hasLearningEvidence: Boolean(row.firstEnteredAt || row.lastEnteredAt || row._count.reflections || hasFinalOutput),
+        submittedArtifactVersionCount: artifacts.reduce((count, artifact) => count + artifact.versions.filter(isFinalClassroomSubmission).length, 0),
+        hasFinalOutput,
+        evaluationSummary: teacherEvaluationSummary(evaluations, hasFinalOutput),
+      };
+    }),
+  };
 }
 
 export async function changeClassroomState(claims: AuthClaims, instanceId: string, action: "start" | "finish") {

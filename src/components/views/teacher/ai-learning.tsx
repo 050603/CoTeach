@@ -189,37 +189,27 @@ export function adaptiveResponseStatus(
   return { label: "监测触发点", tone: "ready" };
 }
 
-export function AiLearningTeacherView({
+export function AiLearningStudentDetails({
   active = true,
   course,
   onSelectStudent,
   focus,
-  presentation = "workspace",
-  immersive = false,
+  showHeading = true,
 }: {
   active?: boolean;
   course: Course;
-  presentation?: TeacherPresentationMode;
-  immersive?: boolean;
   onSelectStudent?: (id: string) => void;
-  focus?: Extract<TeacherStageFocus, { stageKey: "ai-learning" }>;
+  focus?: { studentId?: string; tab?: StudentLearningDetailTab; requestId?: number };
+  showHeading?: boolean;
 }) {
   const [selectedStudentId, setSelectedStudentId] = useState<string>();
-  const displayContext = `${course.id}:${course.currentStageIndex}:${presentation}`;
-  const [previousPresentation, setPreviousPresentation] = useState(displayContext);
-  if (previousPresentation !== displayContext) {
-    setPreviousPresentation(displayContext);
-    setSelectedStudentId(undefined);
-  }
   const [studentDetailTab, setStudentDetailTab] = useState<StudentLearningDetailTab>("trajectory");
   const [sortMetric, setSortMetric] = useState<"progress" | "accuracy">("progress");
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
-  const hasClassroom = Boolean(course.aiLearningClassroomId);
   const summaries = useMemo(
     () => course.students.map((student) => summarizeAiLearningStudent(course, student)),
     [course],
   );
-  const commonIssues = useMemo(() => knowledgeReviewCommonIssues(course), [course]);
   const sortedSummaries = useMemo(() => [...summaries].sort((left, right) => {
     const leftValue = sortMetric === "progress" ? left.progress : left.accuracy;
     const rightValue = sortMetric === "progress" ? right.progress : right.accuracy;
@@ -238,46 +228,25 @@ export function AiLearningTeacherView({
 
   const focusedStudentId = focus?.studentId;
   const focusedTab = focus?.tab;
-  const focusKey = JSON.stringify([focusedStudentId, focusedTab]);
+  const focusKey = JSON.stringify([focusedStudentId, focusedTab, focus?.requestId]);
   const [appliedFocusKey, setAppliedFocusKey] = useState("");
   // Reset local navigation only when the dashboard requests a different target.
   if (focusKey !== appliedFocusKey) {
     setAppliedFocusKey(focusKey);
-    if (presentation === "workspace" && focusedStudentId && focusedTab) {
+    if (focusedStudentId && focusedTab) {
       setStudentDetailTab(focusedTab);
       setSelectedStudentId(focusedStudentId);
     }
   }
   useEffect(() => {
-    if (presentation === "workspace" && focusedStudentId) onSelectStudent?.(focusedStudentId);
-  }, [focusedStudentId, focusedTab, onSelectStudent, presentation]);
+    if (active && focusedStudentId) onSelectStudent?.(focusedStudentId);
+  }, [active, focusedStudentId, focusedTab, onSelectStudent]);
 
-  return (
-    <div className={cn("classroom-stage teacher-presentation-content space-y-5", presentation === "workspace" && operationStyles.root)} hidden={presentation === "analytics"}>
-      {presentation === "workspace" ? <>
-      <StagePageHeader
-        action={<ProcessEvaluationEntry course={course} />}
-        description="查看全班进度、小测结果与需要介入的知识点。"
-        status={<Pill tone={hasClassroom ? "green" : "amber"}>{hasClassroom ? "课堂运行中" : "待生成课堂"}</Pill>}
-        title="知识讲授学情"
-      />
-      {!hasClassroom ? (
-        <Card className="border-[var(--pbl-warning-soft)] bg-[var(--pbl-warning-soft)]/70">
-          <div className="flex items-start gap-3"><AlertTriangle className="mt-0.5 text-[var(--pbl-warning)]" size={21} /><div><h3 className="font-bold text-[var(--pbl-warning)]">知识讲授课堂尚未生成</h3><p className="mt-1 text-sm text-[var(--pbl-warning)]">完成备课生成后，教师可以预览课程并查看真实学习数据。</p></div></div>
-        </Card>
-      ) : null}
-
-      </> : null}
-      {hasClassroom ? <AiLearningTeacherPreview active={active} course={course} presentation={presentation} workspacePreviewEnabled={!immersive} /> : presentation === "teaching" ? <StageTaskPresentation course={course} /> : null}
-      {presentation === "workspace" ? <>
-
-
-      <details className="border-b border-[var(--pbl-border)] pb-4"><summary className="flex min-h-11 cursor-pointer items-center text-base font-semibold text-[var(--pbl-teacher)]">补讲与课堂干预</summary><ClassInterventionPanel key={`${course.id}:${course.aiLearningClassroomId}`} commonIssues={commonIssues} course={course} /></details>
-
+  return <>
       <Card className="overflow-hidden p-0">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-stone-100 px-4 py-3">
           <div>
-            <h3 className="text-base font-bold">学生学习情况</h3>
+            {showHeading ? <h3 className="text-base font-bold">学生学习情况</h3> : null}
             <p className="mt-0.5 text-xs text-stone-500">点击头像或进度查看学习轨迹，点击答题数据查看逐题作答</p>
           </div>
           <div className="flex items-center gap-2">
@@ -317,7 +286,51 @@ export function AiLearningTeacherView({
         ) : <div className="py-12 text-center text-sm text-stone-500"><Eye className="mx-auto mb-2 text-stone-300" size={24} />暂无学生加入课堂</div>}
       </Card>
 
-      <StudentLearningDetail course={course} initialTab={studentDetailTab} key={`${selectedStudentId ?? "none"}:${studentDetailTab}`} onOpenChange={(open) => { if (!open) setSelectedStudentId(undefined); }} open={Boolean(selectedStudentId)} studentId={selectedStudentId} />
+      <StudentLearningDetail course={course} initialTab={studentDetailTab} key={`${selectedStudentId ?? "none"}:${studentDetailTab}`} onOpenChange={(open) => { if (!open) setSelectedStudentId(undefined); }} open={active && Boolean(selectedStudentId)} studentId={selectedStudentId} />
+    </>;
+}
+
+export function AiLearningTeacherView({
+  active = true,
+  course,
+  onSelectStudent,
+  focus,
+  presentation = "workspace",
+  immersive = false,
+}: {
+  active?: boolean;
+  course: Course;
+  presentation?: TeacherPresentationMode;
+  immersive?: boolean;
+  onSelectStudent?: (id: string) => void;
+  focus?: Extract<TeacherStageFocus, { stageKey: "ai-learning" }>;
+}) {
+  const hasClassroom = Boolean(course.aiLearningClassroomId);
+  const commonIssues = useMemo(() => knowledgeReviewCommonIssues(course), [course]);
+
+  return (
+    <div className={cn("classroom-stage teacher-presentation-content space-y-5", presentation === "workspace" && operationStyles.root)} hidden={presentation === "analytics"}>
+      {presentation === "workspace" ? <>
+      <StagePageHeader
+        action={<ProcessEvaluationEntry course={course} />}
+        description="查看全班进度、小测结果与需要介入的知识点。"
+        status={<Pill tone={hasClassroom ? "green" : "amber"}>{hasClassroom ? "课堂运行中" : "待生成课堂"}</Pill>}
+        title="知识讲授学情"
+      />
+      {!hasClassroom ? (
+        <Card className="border-[var(--pbl-warning-soft)] bg-[var(--pbl-warning-soft)]/70">
+          <div className="flex items-start gap-3"><AlertTriangle className="mt-0.5 text-[var(--pbl-warning)]" size={21} /><div><h3 className="font-bold text-[var(--pbl-warning)]">知识讲授课堂尚未生成</h3><p className="mt-1 text-sm text-[var(--pbl-warning)]">完成备课生成后，教师可以预览课程并查看真实学习数据。</p></div></div>
+        </Card>
+      ) : null}
+
+      </> : null}
+      {hasClassroom ? <AiLearningTeacherPreview active={active} course={course} presentation={presentation} workspacePreviewEnabled={!immersive} /> : presentation === "teaching" ? <StageTaskPresentation course={course} /> : null}
+      {presentation === "workspace" ? <>
+
+
+      <details className="border-b border-[var(--pbl-border)] pb-4"><summary className="flex min-h-11 cursor-pointer items-center text-base font-semibold text-[var(--pbl-teacher)]">补讲与课堂干预</summary><ClassInterventionPanel key={`${course.id}:${course.aiLearningClassroomId}`} commonIssues={commonIssues} course={course} /></details>
+
+      <AiLearningStudentDetails active={active} course={course} focus={focus} key={`${course.id}:${course.currentStageIndex}:${presentation}`} onSelectStudent={onSelectStudent} />
       </> : null}
     </div>
   );

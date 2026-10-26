@@ -45,6 +45,24 @@ node_modules/
 # misc
 .DS_Store
 *.pem
+*.key
+*.p12
+*.pfx
+id_rsa
+id_ed25519
+.netrc
+.git-credentials
+.aws/
+.ssh/
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.sql.gz
+# Browser authentication state can contain live sessions.
+/playwright/.auth/
+**/storageState*.json
+**/storage-state*.json
 
 # debug
 core.[0-9]*

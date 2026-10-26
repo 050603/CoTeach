@@ -29,6 +29,9 @@ WORKDIR /app
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY patches/ ./patches/
 COPY packages/ ./packages/
+# The migrator is also a distributed image and inherits this stage.
+COPY THIRD_PARTY_NOTICES.md ./THIRD_PARTY_NOTICES.md
+COPY licenses/ ./licenses/
 
 # `postinstall` builds the workspace packages (mathml2omml, pptxgenjs,
 # @openmaic/*) and runs `prisma generate`. The latter requires the schema, so
@@ -130,6 +133,18 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 # required for the app to serve static assets correctly.
 COPY --from=builder --chown=nextjs:nodejs /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+
+# Preserve the checked-in notices in binary distributions. Review additional
+# bundled dependency licenses/source obligations before publishing an image.
+COPY --from=builder --chown=nextjs:nodejs /app/THIRD_PARTY_NOTICES.md ./THIRD_PARTY_NOTICES.md
+COPY --from=builder --chown=nextjs:nodejs /app/licenses ./licenses
+COPY --from=builder --chown=nextjs:nodejs /app/packages/@openmaic/dsl/LICENSE ./licenses/workspace/openmaic-dsl-LICENSE
+COPY --from=builder --chown=nextjs:nodejs /app/packages/@openmaic/generation/LICENSE ./licenses/workspace/openmaic-generation-LICENSE
+COPY --from=builder --chown=nextjs:nodejs /app/packages/@openmaic/importer/LICENSE ./licenses/workspace/openmaic-importer-LICENSE
+COPY --from=builder --chown=nextjs:nodejs /app/packages/@openmaic/renderer/LICENSE ./licenses/workspace/openmaic-renderer-LICENSE
+COPY --from=builder --chown=nextjs:nodejs /app/packages/mathml2omml/LICENSE ./licenses/workspace/mathml2omml-LICENSE
+COPY --from=builder --chown=nextjs:nodejs /app/packages/omml2mathml/LICENSE ./licenses/workspace/omml2mathml-LICENSE
+COPY --from=builder --chown=nextjs:nodejs /app/packages/pptxgenjs/LICENSE ./licenses/workspace/pptxgenjs-LICENSE
 
 # Prisma migrations directory — `prisma migrate deploy` reads these at startup
 # (or via `pnpm db:migrate:prod`). The Prisma client itself is already in the

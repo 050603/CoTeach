@@ -66,8 +66,12 @@ async function assertTeacherPresentationControls(page: Page) {
     scrollWidth: document.documentElement.scrollWidth, height: innerHeight, scrollHeight: document.documentElement.scrollHeight }));
   expect(dimensions.scrollWidth).toBeLessThanOrEqual(dimensions.width + 1);
   expect(dimensions.scrollHeight).toBeLessThanOrEqual(dimensions.height + 1);
+  await expect(page.locator('footer[aria-label="课堂操作栏"]').getByRole('button', { name: '结束课堂', exact: true })).toHaveCount(0);
   for (const name of ['退出全屏', '授课展示', '班级学情', '课堂操作', '工具', '教学建议', '结束课堂']) {
-    const button = page.getByRole('button', { name, exact: true });
+    if (name === '结束课堂') await page.getByRole('button', { name: '工具', exact: true }).click();
+    const button = name === '结束课堂'
+      ? page.getByRole('dialog', { name: '课堂工具', exact: true }).getByRole('button', { name, exact: true })
+      : page.getByRole('button', { name, exact: true });
     // Native zoom quantizes scroll offsets. Centering avoids placing a control
     // fractionally outside the scrollport after nearest-edge alignment.
     await button.evaluate(node => node.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }));
@@ -86,6 +90,7 @@ async function assertTeacherPresentationControls(page: Page) {
       return hit === node || node.contains(hit);
     }), `${name} must remain unobstructed`).toBe(true);
   }
+  await page.getByRole('dialog', { name: '课堂工具', exact: true }).getByRole('button', { name: '关闭', exact: true }).click();
 }
 
 for (const physical of physicalSizes) {

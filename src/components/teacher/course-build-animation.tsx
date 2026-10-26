@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { motion, useReducedMotion } from "motion/react";
+import { useReducedMotion } from "motion/react";
+import { GenerationCardDeck } from "./generation-card-deck";
 import {
   Beaker,
   Check,
@@ -12,8 +12,6 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
-// Card-stack motion is adapted from React Bits' Stack component.
-// React Bits is licensed for use inside applications under MIT + Commons Clause.
 const COURSE_PAGES = [
   {
     id: "launch",
@@ -95,54 +93,17 @@ export function CourseBuildAnimation({
 }: {
   running: boolean;
 }) {
-  const [stack, setStack] = useState(() => COURSE_PAGES.map((page) => page.id));
   const prefersReducedMotion = useReducedMotion();
   const shouldAnimate = running && !prefersReducedMotion;
-
-  useEffect(() => {
-    if (!shouldAnimate) return;
-    const timer = window.setInterval(() => {
-      setStack((current) => {
-        const next = [...current];
-        const top = next.pop();
-        return top ? [top, ...next] : current;
-      });
-    }, 2_700);
-    return () => window.clearInterval(timer);
-  }, [shouldAnimate]);
 
   return (
     <div className="course-build-scene relative mx-auto h-[286px] w-full max-w-[410px]">
       <div aria-hidden className="course-build-glow" />
       <div aria-hidden className="course-build-stage-lines" />
       <div className="absolute left-1/2 top-1/2 h-[202px] w-[292px] -translate-x-1/2 -translate-y-1/2 [perspective:1000px]">
-        {stack.map((pageId, index) => {
-          const page = COURSE_PAGES.find((item) => item.id === pageId) ?? COURSE_PAGES[0];
-          const depth = stack.length - index - 1;
-          const isTop = index === stack.length - 1;
-          return (
-            <motion.div
-              animate={{
-                opacity: 1 - depth * 0.12,
-                rotateZ: depth * -2.2,
-                rotateX: depth * 1.4,
-                scale: 1 - depth * 0.055,
-                x: depth * 9,
-                y: depth * -9,
-                z: depth * -32,
-              }}
-              className={cn(
-                "absolute inset-0 overflow-hidden rounded-[13px] border bg-white shadow-[0_18px_45px_rgba(41,37,36,0.17)] [backface-visibility:hidden] [transform-style:preserve-3d]",
-                isTop ? "border-stone-200" : "border-stone-200/80",
-              )}
-              initial={false}
-              key={page.id}
-              transition={prefersReducedMotion ? { duration: 0 } : { type: "spring", stiffness: 240, damping: 23, mass: 0.85 }}
-            >
-              <CoursePage page={page} active={isTop && shouldAnimate} />
-            </motion.div>
-          );
-        })}
+        <GenerationCardDeck items={COURSE_PAGES} running={running} intervalMs={2_700}>
+          {(page, current, animating) => <CoursePage page={page} active={current && animating} />}
+        </GenerationCardDeck>
       </div>
 
       <div className="absolute bottom-0 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/90 bg-white/85 px-3 py-1.5 text-[10px] font-bold text-stone-600 shadow-[0_8px_24px_rgba(41,37,36,0.11)] backdrop-blur-sm">

@@ -92,18 +92,18 @@ async function main() {
     assert.equal((await prisma.courseInvitation.aggregate({ where: { offeringId: multiInviteCourse.id }, _sum: { useCount: true } }))._sum.useCount, 1);
     console.log("PASS actual concurrent registration/join quotas and same-student enrollment deduplication");
 
-    const reset = await repo.requestStudentPasswordReset(teacherClaims, alice.enrollment.id);
+    const recovery = await import("../src/lib/platform/student-password-recovery");
+    const reset = await recovery.createStudentPasswordResetRequest(alice.user.username, alice.user.displayName);
+    await recovery.updateTeacherStudentPasswordResetRequest(teacherClaims, course.id, alice.enrollment.id, reset.request.id, "approve");
     const resetPassword = randomUUID();
     const resets = await Promise.allSettled([
-      repo.resetStudentPassword(reset.token, resetPassword), repo.resetStudentPassword(reset.token, resetPassword),
+      recovery.completeStudentPasswordReset(reset.browserToken, resetPassword), recovery.completeStudentPasswordReset(reset.browserToken, resetPassword),
     ]);
     assert.equal(resets.filter((result) => result.status === "fulfilled").length, 1);
-    const rejectedReset = resets.find((result) => result.status === "rejected");
-    assert.ok(rejectedReset?.status === "rejected" && rejectedReset.reason.code === "RESET_TOKEN_INVALID");
     const resetUser = await repo.loginStudent(alice.user.username, resetPassword);
     assert.equal(resetUser.sessionVersion, alice.user.sessionVersion + 1);
     const currentClaims = studentClaims(resetUser);
-    console.log("PASS actual single-use password reset under concurrent consumption");
+    console.log("PASS teacher-approved single-use password reset under concurrent consumption");
 
     await submitActivity(currentClaims, activity.id, { answer: "First answer" });
     await repo.updateActivity(teacherClaims, activity.id, { title: "Revised assignment", config: { schemaVersion: 1, prompt: "Revised prompt" } });

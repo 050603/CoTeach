@@ -282,7 +282,7 @@ test('socket callback and actual listener metadata remain bounded, independent a
 
 test('public runtime clock diagnostics normalize every asset to the existing fixed wrapper route', () => {
   const canonical='/api/openmaic/interactive-runtime/:runtime/:path';
-  for (const asset of ['monaco/0.56.0/loader.js','codemirror/5.65.16/lib/codemirror.js','katex/0.16.33/katex.min.js','pyodide/0.25.0/pyodide.asm.wasm','three/0.160.0/build/three.module.js']) {
+  for (const asset of ['monaco/0.56.0/loader.js','codemirror/5.65.16/lib/codemirror.js','katex/0.18.2/katex.min.js','pyodide/0.25.0/pyodide.asm.wasm','three/0.160.0/build/three.module.js']) {
     assert.equal(diagnosticRoute('GET', `/api/openmaic/interactive-runtime/${asset}`),canonical);
     assert.equal(diagnosticRoute('POST', `/api/openmaic/interactive-runtime/${asset}`),null);
   }

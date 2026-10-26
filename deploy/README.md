@@ -16,16 +16,33 @@
 | PostgreSQL / Redis | 宿主网络覆盖配置使用 `15432` / `16379` | 数据库就绪 / Redis ping |
 | Nginx | `80/443`，内部检查 `127.0.0.1:18082` | 网关及受权依赖检查 |
 
-模板中的工作目录、域名和端口属于当前宿主配置，新环境先替换再安装。课堂 WebSocket 与可选 tldraw 同步是独立能力；启用 `ENABLE_TLDRAW_SYNC` 时必须另配空闲端口，不能占用代码运行器的 3002。
+systemd 用户服务模板使用 `%h/OpenPBL/openPBL`，其中 `%h` 由 systemd 展开为服务用户的家目录；其他仓库位置应在安装前替换为实际绝对路径。端口和网络出口按目标环境调整，站点地址必须显式配置。课堂实时同步使用现有 WebSocket 服务。尚未接入客户端的 tldraw 同步原型及其受生产许可限制的依赖已移除；旧配置应移除 `ENABLE_TLDRAW_SYNC=true`，历史白板快照数据继续保留。
 
 ## 首次部署
 
 1. 准备 Linux、Node.js 22、pnpm 10.4.1、Python 3.10+、Docker Compose、Git、curl、rsync 和 flock；将仓库放在固定目录，使用实际服务用户安装依赖。运行 `pnpm install --frozen-lockfile`，保留 postinstall 的工作区构建、解析器同步与 Prisma 生成。
 2. 按 [Secret 配置](secrets.example/README.md)准备 `deploy/secrets/` 和 `deploy/.deploy.env`，选择公开域名及 HTTPS 证书。区分宿主数据库端口与容器网络地址，先核对合并 Compose 配置，再按[基础设施](#基础设施)准备 PostgreSQL、Redis 和网关。
 3. 检查 [数据库迁移](../docs/database.md#迁移与验证)，确认目标是新库或已审查的增量升级。准备本地辅助模型和 Playwright Chromium，按下文对应章节选择服务与出站方式。
-4. 将 [systemd 模板](systemd/)中的仓库路径、域名、网络出口和端口改为目标环境配置，安装到该用户的 `~/.config/systemd/user/`。需要开机后持续运行时，核对用户 linger 和服务启用状态；不要只依赖当前 SSH 会话的环境变量。
+4. 按下节配置站点地址，将 [systemd 模板](systemd/)中的仓库路径、网络出口和端口调整到目标环境，再安装到该用户的 `~/.config/systemd/user/`。模板包含适用于 IPv6 出站宿主的 NAT64 代理，原生 IPv4/双栈环境按[模型出站](#ipv6-主机的模型出站)调整。需要开机后持续运行时，核对用户 linger 和服务启用状态；不要只依赖当前 SSH 会话的环境变量。
 5. 按[更新流程](#更新流程)构建、启动并检查实际运行版本。数据库无教师时，按根 README 的首教师初始化步骤创建账号；完成登录、加入教学班和关键功能冒烟。
 6. 按[备份说明](backup/README.md)启用所需保护并完成隔离恢复或云端回读。应用健康、备份成功和恢复验证分别记录，不以安装成功替代恢复证据。
+
+### 站点地址与现有配置
+
+`openpbl.service` 可读取服务用户的 `~/.config/openpbl/site.env`。创建目录后，将实际入口写入该文件；已有文件应合并设置，保留其他配置：
+
+```bash
+install -d -m 0700 "$HOME/.config/openpbl"
+```
+
+```dotenv
+# ~/.config/openpbl/site.env；替换为自己的公开入口
+OPENPBL_PUBLIC_BASE_URL=https://coteach.example.com
+```
+
+文件权限设为 `0600`。也可通过现有服务环境显式设置 `PUBLIC_BASE_URL`；两者同时存在时，`OPENPBL_PUBLIC_BASE_URL` 优先。模板将环境文件标为可选，以兼容已有服务配置，但应用不再提供默认站点域名：两项都为空时，在读取凭据、连接数据库和执行迁移之前退出。环境文件由 systemd 读取，直接在终端运行启动脚本时需另外传入相应变量。
+
+更新已安装服务前，先核对实际站点地址、`systemctl --user cat openpbl.service` 及现有 drop-in；保留数据库、只读线程、代理、日志和 `OPENPBL_RUNTIME_BUILD_ID` 等环境设置。单纯替换模板不会迁移旧模板内的站点地址，须先保存到 `site.env` 或既有配置中，再按更新流程重新加载服务。该文件随本机完整备份保存，恢复说明见[备份与恢复](backup/README.md)。
 
 ## 更新流程
 
@@ -114,8 +131,8 @@ AI 课堂右侧编辑接口 `/api/openmaic/agent/edit` 使用 SSE。所有 Nginx
 
 ```bash
 node scripts/provision-course-read-role.mjs \
-  --database-url-file /home/lkj/OpenPBL/openPBL/deploy/secrets/database_url.txt \
-  --environment-file /home/lkj/.config/openpbl/course-read.env \
+  --database-url-file "$PWD/deploy/secrets/database_url.txt" \
+  --environment-file "$HOME/.config/openpbl/course-read.env" \
   --workers 2 --connection-budget 57 --per-worker-connections 16
 ```
 
@@ -126,9 +143,9 @@ node scripts/provision-course-read-role.mjs \
 验证成功后，按本机的发布流程准备构建，再创建独立的 systemd drop-in：
 
 ```ini
-# /home/lkj/.config/systemd/user/openpbl.service.d/50-course-read.conf
+# ~/.config/systemd/user/openpbl.service.d/50-course-read.conf
 [Service]
-EnvironmentFile=/home/lkj/.config/openpbl/course-read.env
+EnvironmentFile=%h/.config/openpbl/course-read.env
 ```
 
 随后按原更新流程 daemon-reload、重启并核对构建、readiness及实际只读线程状态，再验收保存与读取。关闭时只移除本次的 `50-course-read.conf`，保留其他 drop-in，重新 daemon-reload和重启；若另有配置仍设置该组变量须一并核对。保留私有文件和专用角色可供回退后复用，不直接删除数据库角色。
@@ -137,7 +154,9 @@ EnvironmentFile=/home/lkj/.config/openpbl/course-read.env
 
 ## IPv6 主机的模型出站
 
-服务模板针对 IPv6 出站宿主配置 NAT64 出口。`openpbl-outbound-proxy.service` 是仅监听 `127.0.0.1:19999` 的 HTTPS CONNECT 代理：它通过多组 DNS64 节点解析并并行选择可用 NAT64 路径，连接内容仍由目标站点 TLS 端到端加密。应用服务显式依赖该代理，并在启动、部署和运行健康检查中验证到 `api.deepseek.com:443` 的 TLS 链路；出口由服务配置管理，不依赖 SSH 或桌面会话的临时端口。
+服务模板针对 IPv6 出站宿主配置 NAT64 出口，这是可选部署方式。`openpbl-outbound-proxy.service` 是仅监听 `127.0.0.1:19999` 的 HTTPS CONNECT 代理：它通过多组 DNS64 节点解析并并行选择可用 NAT64 路径，连接内容仍由目标站点 TLS 端到端加密。采用此模板时，应用服务显式依赖该代理，并在启动、部署和运行健康检查中验证到 `api.deepseek.com:443` 的 TLS 链路；出口由服务配置管理，不依赖 SSH 或桌面会话的临时端口。
+
+能够原生访问模型服务的 IPv4/双栈宿主不必部署 NAT64。安装前从应用 unit 的 `Wants`、`After` 中移除代理服务项，移除对应的 `ExecStartPre` 探测及 `OPENPBL_OUTBOUND_PROXY`、`OPENPBL_DEEPSEEK_PROXY`、`OPENPBL_NAT64_PREFIXES` 配置，并核对已安装 drop-in、Provider 配置和部署检查是否仍引用旧代理。其余辅助服务依赖保留；切换后按真实模型、媒体和向量入口验证直连。当前 `deploy/deploy-systemd.sh` 的服务清单和健康检查也包含此代理，使用该自动部署入口前须同步适配服务清单，不能直接套用默认流程。已有 IPv6 部署继续保留原代理及前缀，不应随模板更新自动移除。
 
 默认 DNS64 节点可用 `OPENPBL_NAT64_DNS_SERVERS`（逗号分隔 IPv6 地址）替换为运营方自建节点；允许的 HTTPS 目标可用 `OPENPBL_NAT64_ALLOWED_HOSTS` 收窄为逗号分隔的域名或域名后缀。生产环境优先使用有可用性承诺的自建或运营商 NAT64，切换时无需修改应用代码。
 
@@ -240,7 +259,7 @@ docker compose --env-file deploy/.deploy.env \
 
 1. 用宿主应用实际主组ID设置 `OPENPBL_EDGE_LOG_GID`；预先创建专用 `.openpbl-data/nginx-edge` 目录。覆盖启动时以容器master用户把**此目录**设为 `nginx:<应用组>`、2750，current文件0640。nginx worker能写、宿主应用通过组只读；不要让应用读取 Docker socket，也不要用0777解决权限。验证实际 UID/GID/文件新建方式，不假定已有named volume宿主可读。
 2. 在现有 prod、ip、monitoring host Compose文件之后追加 `-f deploy/monitoring/docker-compose.nginx-edge.yml`；先检查合成配置和 `nginx -t`，再按现发布流程更新这一 Nginx 实例。专用http-context include仅在启用此覆盖时挂载；服务器/端点未改变。actions location另挂一个仅含edge access_log的include，保留原专用日志并避免丢继承或重复edge计数；未启用时glob为空，原行为保留。
-3. 宿主 `openpbl.service` 的环境明确设置 `OPENPBL_NGINX_EDGE_LOG=/home/lkj/OpenPBL/openPBL/.openpbl-data/nginx-edge/current.ndjson`（路径随实际仓库调整），使用已有systemd用户服务drop-in，再按完整构建/同步流程daemon-reload及重启。应用启动前读取现EOF作为这次计数生命周期起点，不能临时只在终端export后声称服务已配置。可选文件初始化和每次metrics刷新最多等待500毫秒，超时标未知且保留同一个实际I/O；迟到打开的FD在关闭后释放，不重复并发打开。这个计时器也会受到JS调度影响，不是硬实时保证。
+3. 在 `openpbl.service` 的 systemd 用户服务 drop-in 中设置 `Environment=OPENPBL_NGINX_EDGE_LOG=%h/OpenPBL/openPBL/.openpbl-data/nginx-edge/current.ndjson`（路径随实际仓库调整），再按完整构建/同步流程daemon-reload及重启。`%h` 适用于此 unit 配置；若通过普通环境文件或 shell 设置，使用展开后的实际绝对路径。应用启动前读取现EOF作为这次计数生命周期起点，不能临时只在终端export后声称服务已配置。可选文件初始化和每次metrics刷新最多等待500毫秒，超时标未知且保留同一个实际I/O；迟到打开的FD在关闭后释放，不重复并发打开。这个计时器也会受到JS调度影响，不是硬实时保证。
 4. 维护循环每30秒检查当前文件，达到50MiB后rename/reopen，保留5份旧文件并回收最老文件，同时保留原每6小时nginx reload。文件在检查间隔内可能超过50MiB，这不是文件系统硬配额；`maintenance.json` 超过90秒、reopen失败、采集积压或权限失效另报未知。可通过同一Compose组合 `exec -T nginx /bin/sh /usr/local/bin/openpbl-nginx-edge-maintenance once` 执行一次检查，不手动copytruncate。磁盘容量仍需正常监控。
 5. collector每次最多读取256KiB/单行4KiB，重叠采集合并。轮转先读出已知旧文件字节，再从新文件头接续；没有Nginx写者关闭确认协议，因此**轮转后5分钟保守标不完整**，不宣称无损。损坏/丢代、截断、读失败也如此；已读到的慢样本仍保留并能告警，未知不会压掉已知故障。维护/collector健康且没有流量只表示日志可读，延迟仍无样本/未知。计数随应用重启，旧日志不重放为新流量。固定成功SLO路由在首次创建直方图时初始化空计数，不伪造0秒样本；通常以一分钟内至少20个真实计数增量、无重置及两次抓取判定。采集生命周期开始不足60秒时，可按本生命周期的真实绝对bucket/计数识别第一次抓取前已完成的突发；scope缺失、未知、过期及不足20个样本均不启用这条补线。
 
@@ -254,7 +273,7 @@ docker compose --env-file deploy/.deploy.env \
 
 每个 GitHub environment 配置 `DEPLOY_HOST`、`DEPLOY_USER`、`DEPLOY_SSH_KEY`、`DEPLOY_HOST_KEY` secrets，以及绝对路径变量 `DEPLOY_PATH`。服务器需具备 Node.js、pnpm、Python 3.10+、Git、flock、curl，能够从 origin 拉取提交，并已安装指向该路径的用户服务及所需 secrets。不同环境使用独立用户或主机，不能共用同一组生产服务。
 
-首次安装服务时，将 `deploy/systemd/` 模板中的路径、域名与端口改成目标环境配置，再安装到用户 systemd 目录。CI 更新不覆盖这些环境配置。默认健康检查访问 3000 端口；非默认端口通过 GitHub environment 变量 `DEPLOY_PORT` 设置，并与服务配置一致。
+首次安装服务时，核对 `deploy/systemd/` 模板中的路径与端口，按[站点地址](#站点地址与现有配置)显式配置本部署入口，再安装到用户 systemd 目录。CI 更新不覆盖这些环境配置。默认健康检查访问 3000 端口；非默认端口通过 GitHub environment 变量 `DEPLOY_PORT` 设置，并与服务配置一致。
 
 部署 checkout 必须干净（凭据和运行数据应保持忽略），并允许切换到 detached HEAD。执行前完成上文要求的备份。脚本以 Git 锁防止同一 checkout 同时更新；构建失败不会重启当前服务。应用服务启动时执行已提交迁移，健康检查失败会明确退出；数据库迁移后不自动回滚旧代码，需根据迁移兼容性恢复。实际入口为 `bash deploy/deploy-systemd.sh <完整提交SHA> <项目绝对路径> [应用端口]`。
 

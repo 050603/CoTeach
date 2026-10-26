@@ -395,7 +395,7 @@ class ClassroomResearchBackupTest(unittest.TestCase):
                                   start="2026-10-20T13:30:00+08:00", end="2026-10-20T17:00:00+08:00", install_timer=True)
         source = backup.PROJECT / "deploy/systemd/openpbl-classroom-backup@.service"
         source.parent.mkdir(parents=True)
-        source.write_text("ExecStart=/home/lkj/OpenPBL/openPBL/deploy/backup/classroom-research-backup.py tick --session %i\n")
+        shutil.copyfile(REPOSITORY / "deploy/systemd/openpbl-classroom-backup@.service", source)
         with patch.object(Path, "home", return_value=self.root / "home"), \
                 patch.object(backup.subprocess, "run") as systemctl:
             backup.arm_session(args)
@@ -408,7 +408,10 @@ class ClassroomResearchBackupTest(unittest.TestCase):
         self.assertTrue(all("2026-10-20" in entry and "*" not in entry for entry in entries))
         self.assertIn("Unit=openpbl-classroom-backup@" + args.session + ".service", timer)
         self.assertEqual(systemctl.call_count, 2)
-        self.assertIn(str(backup.PROJECT), (directory / "openpbl-classroom-backup@.service").read_text())
+        installed_service = (directory / "openpbl-classroom-backup@.service").read_text()
+        self.assertIn("WorkingDirectory=" + str(backup.PROJECT), installed_service)
+        self.assertIn(str(backup.PROJECT) + "/deploy/backup/classroom-research-backup.py tick --session %i", installed_service)
+        self.assertNotIn("%h/OpenPBL/openPBL", installed_service)
 
     def test_lock_conflict_prevents_overlapping_cloud_or_session_writes(self):
         with backup.locked():

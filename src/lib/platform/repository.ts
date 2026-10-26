@@ -1,7 +1,7 @@
 import { enqueueKnowledgeExplanationSnapshot } from "@/lib/courses/knowledge-explanation-enqueue";
 import { publicResourcePackageSnapshot } from "@/lib/resource-package/privacy";
 import { isValidNewPasswordLength, PASSWORD_LENGTH_HINT } from "@/lib/auth/password-policy";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import type { AuthClaims } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/client";
@@ -81,10 +81,6 @@ function dateOrNull(value?: string | Date | null): Date | null | undefined {
   if (!value) return undefined;
   const date = value instanceof Date ? value : new Date(value);
   return Number.isFinite(date.getTime()) ? date : undefined;
-}
-
-function newToken(): string {
-  return randomBytes(32).toString("hex");
 }
 
 function parsedActivityConfig(type: string, input: unknown): Record<string, unknown> {
@@ -767,34 +763,6 @@ export async function resetOfferingInvitation(claims: AuthClaims, offeringId: st
     const code = generateInviteCode(6);
     return tx.courseInvitation.create({ data: { offeringId, code: normalizeInviteCode(code), status: input.disabled ? "DISABLED" : "ACTIVE", expiresAt: dateOrNull(input.expiresAt), disabledAt: input.disabled ? new Date() : null, createdById: teacher.id } });
   });
-}
-
-export async function requestStudentPasswordReset(claims: AuthClaims, enrollmentId: string) {
-  const teacher = await requireTeacherUser(claims);
-  const enrollment = await prisma.enrollment.findUnique({ where: { id: enrollmentId }, include: { offering: { include: { teachers: true } } } });
-  if (!enrollment || !enrollment.offering.teachers.some((link) => link.userId === teacher.id)) throw new PlatformError("NOT_FOUND", "学生关系不存在", 404);
-  const rawToken = newToken();
-  const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
-  await prisma.passwordResetToken.create({ data: { id: randomUUID(), userId: enrollment.userId, tokenHash: createHash("sha256").update(rawToken).digest("hex"), expiresAt } });
-  return { token: rawToken, expiresAt };
-}
-
-export async function resetStudentPassword(rawToken: string, password: string) {
-  if (!isValidNewPasswordLength(password)) throw new PlatformError("INVALID_INPUT", PASSWORD_LENGTH_HINT, 400);
-  const tokenHash = createHash("sha256").update(rawToken).digest("hex");
-  const passwordHash = await hashPassword(password);
-  await runMutationTransaction(async (tx) => {
-    const token = await tx.passwordResetToken.findUnique({ where: { tokenHash } });
-    const now = new Date();
-    if (!token || token.usedAt || token.expiresAt <= now) throw new PlatformError("RESET_TOKEN_INVALID", "重置链接无效或已过期", 400);
-    const consumed = await tx.passwordResetToken.updateMany({
-      where: { id: token.id, usedAt: null, expiresAt: { gt: now } },
-      data: { usedAt: now },
-    });
-    if (consumed.count !== 1) throw new PlatformError("RESET_TOKEN_INVALID", "重置链接无效或已过期", 400);
-    await tx.user.update({ where: { id: token.userId }, data: { passwordHash, sessionVersion: { increment: 1 } } });
-  });
-  return { ok: true };
 }
 
 /** Removed compatibility write path. */

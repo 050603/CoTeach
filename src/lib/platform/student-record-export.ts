@@ -2,7 +2,7 @@ import JSZip from "jszip";
 import type { AuthClaims } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/client";
 import type { PlatformDb } from "./access";
-import { getOfferingStudentsSummary } from "./student-records";
+import { getOfferingStudentsSummary, type OfferingStudentSummary } from "./student-records";
 import { PlatformError } from "./repository";
 
 export const STUDENT_RECORD_EXPORT_SECTIONS = [
@@ -34,6 +34,51 @@ function csvCell(value: string | number): string {
   return `"${content.replaceAll('"', '""')}"`;
 }
 
+function summaryCsv(students: OfferingStudentSummary[]): string {
+  const header = ["姓名", "账号", "已完成当前开放非课堂活动", "当前开放非课堂活动总数", "课堂参与次数", "最近学习时间", "关注原因"];
+  const rows = students.map((student) => [
+    student.displayName,
+    student.username,
+    student.completedOpenActivities,
+    student.openActivityCount,
+    student.classroomParticipationCount,
+    student.lastLearningAt ?? "",
+    student.attentionReasons.join(";"),
+  ]);
+  return `\uFEFF${[header, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
+}
+
+async function selectedStudentRecords(
+  claims: AuthClaims,
+  offeringId: string,
+  enrollmentIds: string[],
+  db: PlatformDb,
+  generatedAt: Date,
+) {
+  const selectedIds = Array.from(new Set(enrollmentIds));
+  if (!selectedIds.length) throw new PlatformError("INVALID_INPUT", "请选择学生和需要导出的数据", 400);
+  const summary = await getOfferingStudentsSummary(claims, offeringId, db, generatedAt);
+  const studentByEnrollment = new Map(summary.students.map((student) => [student.enrollmentId, student]));
+  const missingIds = selectedIds.filter((id) => !studentByEnrollment.has(id));
+  if (missingIds.length) throw new PlatformError("INVALID_INPUT", "导出名单包含不属于当前教学班的学生", 400);
+  const students = selectedIds.map((id) => studentByEnrollment.get(id)!);
+  return { summary, selectedIds, students };
+}
+
+export async function createStudentRecordsCsv(
+  claims: AuthClaims,
+  offeringId: string,
+  enrollmentIds: string[],
+  db: PlatformDb = prisma,
+  generatedAt = new Date(),
+) {
+  const { summary, students } = await selectedStudentRecords(claims, offeringId, enrollmentIds, db, generatedAt);
+  return {
+    bytes: Buffer.from(summaryCsv(students), "utf8"),
+    fileName: `${safeFilePart(summary.offering.name)}-学生学习摘要.csv`,
+  };
+}
+
 export async function createStudentRecordsArchive(
   claims: AuthClaims,
   offeringId: string,
@@ -43,14 +88,8 @@ export async function createStudentRecordsArchive(
   generatedAt = new Date(),
 ) {
   const sections = Array.from(new Set(requestedSections));
-  const selectedIds = Array.from(new Set(enrollmentIds));
-  if (!sections.length || !selectedIds.length) throw new PlatformError("INVALID_INPUT", "请选择学生和需要导出的数据", 400);
-
-  const summary = await getOfferingStudentsSummary(claims, offeringId, db, generatedAt);
-  const studentByEnrollment = new Map(summary.students.map((student) => [student.enrollmentId, student]));
-  const missingIds = selectedIds.filter((id) => !studentByEnrollment.has(id));
-  if (missingIds.length) throw new PlatformError("INVALID_INPUT", "导出名单包含不属于当前教学班的学生", 400);
-  const students = selectedIds.map((id) => studentByEnrollment.get(id)!);
+  if (!sections.length) throw new PlatformError("INVALID_INPUT", "请选择学生和需要导出的数据", 400);
+  const { summary, selectedIds, students } = await selectedStudentRecords(claims, offeringId, enrollmentIds, db, generatedAt);
   const exportedAt = generatedAt.toISOString();
   const zip = new JSZip();
   const files: Array<{ path: string; description: string; recordCount?: number }> = [];
@@ -165,19 +204,8 @@ export async function createStudentRecordsArchive(
     addJson("data/evaluations.json", "教师评价、学生自评与其他评价记录；可用 evaluatorType 区分来源", records);
   }
   if (sections.includes("summary_csv")) {
-    const header = ["姓名", "账号", "已完成当前开放非课堂活动", "当前开放非课堂活动总数", "课堂参与次数", "最近学习时间", "关注原因"];
-    const rows = students.map((student) => [
-      student.displayName,
-      student.username,
-      student.completedOpenActivities,
-      student.openActivityCount,
-      student.classroomParticipationCount,
-      student.lastLearningAt ?? "",
-      student.attentionReasons.join(";"),
-    ]);
-    const csv = `\uFEFF${[header, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n")}`;
-    zip.file("data/students-summary.csv", csv);
-    files.push({ path: "data/students-summary.csv", description: "便于电子表格查看的学生摘要（UTF-8 BOM，已防止公式注入）", recordCount: rows.length });
+    zip.file("data/students-summary.csv", summaryCsv(students));
+    files.push({ path: "data/students-summary.csv", description: "便于电子表格查看的学生摘要（UTF-8 BOM，已防止公式注入）", recordCount: students.length });
   }
 
   const manifest = {

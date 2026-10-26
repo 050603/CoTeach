@@ -7,6 +7,7 @@ vi.mock('@/lib/network/environment-http-proxy', () => ({ installEnvironmentHttpP
 vi.mock('@/lib/openmaic/server/provider-config', () => ({ initializeServerProviderConfig: async () => {} }));
 vi.mock('@/lib/project-practice/document-archive', () => ({ initializeProjectDocumentArchive: mocks.archive }));
 vi.mock('@/lib/project-practice/document-conversion-pool', () => ({ stopDocumentConversionPool: async () => {} }));
+vi.mock('@/lib/courses/course-read-worker-pool', () => ({ initializeCourseReadWorkers: async () => {}, stopCourseReadWorkers: async () => {} }));
 vi.mock('@/lib/runtime/lifecycle', () => ({ registerShutdownHook: mocks.shutdown, SHUTDOWN_TIMEOUT_MS: 10000, beginShutdown: async () => {} }));
 vi.mock('@/lib/observability/metrics', () => ({}));
 vi.mock('@/lib/observability/nginx-edge-metrics', () => ({ initializeNginxEdgeMetrics: mocks.edgeInitialize, closeNginxEdgeMetrics: mocks.edgeClose }));
@@ -17,6 +18,8 @@ vi.mock('@/lib/realtime/websocket-server', () => ({ startWebSocketServer: mocks.
 vi.mock('@/lib/courses/knowledge-explanation-warmup', () => ({ startKnowledgeExplanationWorker: mocks.warmup, stopKnowledgeExplanationWorker: vi.fn() }));
 vi.mock('@/lib/ai-collaboration/document-review-worker', () => ({ startDocumentReviewWorker: mocks.review, stopDocumentReviewWorker: vi.fn() }));
 vi.mock('@/lib/showcase/recommendation-worker', () => ({ startShowcaseRecommendationWorker: mocks.recommendations, stopShowcaseRecommendationWorker: mocks.stopRecommendations }));
+vi.mock('@/lib/evaluation/process-worker', () => ({ startProcessEvaluationWorker: vi.fn(), stopProcessEvaluationWorker: vi.fn() }));
+vi.mock('@/lib/project-practice/content-monitor-worker', () => ({ startContentMonitorWorker: vi.fn(), stopContentMonitorWorker: vi.fn() }));
 vi.mock('@/lib/ai-collaboration/audit-outbox', () => ({ startAiAuditOutbox: mocks.audit }));
 vi.mock('@/lib/observability/logger', () => ({ logger: { error: vi.fn(), warn: vi.fn() } }));
 beforeEach(() => {
@@ -48,6 +51,15 @@ it('does not start a websocket listener when disabled', async () => {
   vi.stubEnv('ENABLE_WEBSOCKET', 'false');
   const { register } = await import('./instrumentation-node'); await register();
   expect(mocks.ws).not.toHaveBeenCalled(); expect(mocks.audit).toHaveBeenCalledOnce();
+});
+
+it('rejects the retired whiteboard prototype setting before starting services', async () => {
+  vi.stubEnv('ENABLE_TLDRAW_SYNC', 'true');
+  const { register } = await import('./instrumentation-node');
+  await expect(register()).rejects.toThrow('ENABLE_TLDRAW_SYNC is no longer supported');
+  expect(mocks.ws).not.toHaveBeenCalled();
+  expect(mocks.ingressStart).not.toHaveBeenCalled();
+  expect(mocks.audit).not.toHaveBeenCalled();
 });
 
 it('starts and stops durable showcase recommendations through the existing worker lifecycle', async () => {

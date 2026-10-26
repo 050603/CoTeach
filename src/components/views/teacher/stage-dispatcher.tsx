@@ -2,6 +2,7 @@ import type { TeacherPresentationMode } from "@/lib/classroom/presentation";
 import type { Course, StageViewKey } from "@/lib/session/types";
 import type { TeacherStageFocus } from "@/lib/classroom/teacher-dashboard-metrics";
 import type { ShowcasePresentationController } from "@/hooks/use-showcase-presentation";
+import type { TeacherFullscreenController } from "@/hooks/use-teacher-presentation";
 import { AiLearningTeacherView } from "./ai-learning";
 import { NewExperimentPosttestTeacherView } from "./experiment-posttest";
 import { SimplifiedTeacherStageView } from "@/components/classroom/simple-stage-resources";
@@ -25,11 +26,12 @@ export function TeacherStageView({
   onSelectStudent,
   focus,
   showcaseController,
+  fullscreen,
   presentation = "workspace",
   immersive = false,
   projectTimerControls,
   showStudentWork = false,
-  onNextStage,
+  selectedPracticeStudentId,
 }: {
   active?: boolean;
   presentation?: TeacherPresentationMode;
@@ -39,9 +41,10 @@ export function TeacherStageView({
   onSelectStudent?: (studentId: string) => void;
   focus?: TeacherStageFocus;
   showcaseController?: ShowcasePresentationController;
+  fullscreen?: TeacherFullscreenController;
   projectTimerControls?: ProjectTimerControls;
   showStudentWork?: boolean;
-  onNextStage?: () => void;
+  selectedPracticeStudentId?: string;
 }) {
   const currentStage = course.stages[course.currentStageIndex];
   const normalizedView = course.evaluationContractVersion === 2 && currentStage?.key === "reflection"
@@ -77,9 +80,9 @@ export function TeacherStageView({
         />
       );
     case "ai-collaboration":
-      return <AiCollaborationTeacherMonitor course={course} presentation={presentation} showStudentWork={showStudentWork} focus={focus?.stageKey === "make" ? focus : undefined} projectTimerControls={projectTimerControls} />;
+      return <AiCollaborationTeacherMonitor course={course} presentation={presentation} showStudentWork={showStudentWork} selectedStudentId={selectedPracticeStudentId} onSelectStudent={onSelectStudent} projectTimerControls={projectTimerControls} />;
     case "showcase-reporting":
-      return <NewShowcaseTeacherView immersive={immersive} course={course} presentation={presentation} focus={focus?.stageKey === "showcase" ? focus : undefined} controller={showcaseController} onNextStage={onNextStage} />;
+      return <NewShowcaseTeacherView immersive={immersive} course={course} presentation={presentation} focus={focus?.stageKey === "showcase" ? focus : undefined} controller={showcaseController} fullscreen={fullscreen} />;
     case "experiment-posttest":
       return <NewExperimentPosttestTeacherView course={course} presentation={presentation} focus={focus?.stageKey === "reflection" ? focus : undefined} />;
     case "pbl-evaluation":

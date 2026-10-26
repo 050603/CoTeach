@@ -159,10 +159,69 @@ describe("source verification and isolated records", () => {
     }
   });
   it("queries only personal event records for a student", async () => {
-    mocks.db.domainEvent.findMany.mockResolvedValueOnce([eventRow]).mockResolvedValueOnce([]); mocks.db.$queryRaw.mockResolvedValue([{ count: 1 }]);
+    mocks.db.domainEvent.findMany.mockResolvedValueOnce([eventRow]).mockResolvedValueOnce([]); mocks.db.$queryRaw.mockResolvedValue([{ studentId: "student", pendingCount: 1, reviewedCount: 0, dismissedCount: 0 }]);
     const result = await listContentMonitorEvents(claims, { courseId: "course" });
     expect(result.events).toHaveLength(1);
+    expect(result.studentCounts).toEqual([{ studentId: "student", pendingCount: 1, reviewedCount: 0, dismissedCount: 0 }]);
+    const [sql, ...values] = mocks.db.$queryRaw.mock.calls[0];
+    expect(sql.join("?")).toContain('e."classroomInstanceId"=?');
+    expect(sql.join("?")).toContain('e."actorId"=?');
+    expect(values).toEqual(["document_content_reminder_history", "course", "document_content_reminder", "student", "student"]);
     expect(mocks.db.domainEvent.findMany.mock.calls[0][0].where).toEqual({ classroomInstanceId: "course", eventType: "document_content_reminder", actorId: "student" });
+  });
+  it("returns whole-class student totals even for reminders beyond the first 100 records", async () => {
+    mocks.authorize.mockResolvedValue({ user: { id: "teacher", role: "teacher" } });
+    mocks.db.domainEvent.findMany.mockResolvedValueOnce(Array.from({ length: 101 }, (_, index) => ({ ...eventRow, id: `event-${index}` }))).mockResolvedValueOnce([]);
+    const studentCounts = [
+      { studentId: "student", pendingCount: 99, reviewedCount: 1, dismissedCount: 0 },
+      { studentId: "outside-first-page", pendingCount: 5, reviewedCount: 2, dismissedCount: 3 },
+    ];
+    mocks.db.$queryRaw.mockResolvedValue(studentCounts);
+    const result = await listContentMonitorEvents({ ...claims, role: "teacher", username: "teacher", displayName: "老师" }, { courseId: "course" });
+    expect(result.events).toHaveLength(100);
+    expect(result.nextCursor).toBe("event-99");
+    expect(result.pendingCount).toBe(104);
+    expect(result.studentCounts).toEqual(studentCounts);
+    const [sql, ...values] = mocks.db.$queryRaw.mock.calls[0];
+    const query = sql.join("?");
+    expect(query).toContain("LEFT JOIN LATERAL");
+    expect(query).toContain('h."classroomInstanceId"=e."classroomInstanceId"');
+    expect(query).toContain("h.payload->>'eventId'=e.id");
+    expect(query).toContain('ORDER BY h."createdAt" DESC, h.id DESC LIMIT 1');
+    expect(query).toContain('GROUP BY e."actorId"');
+    expect(query).not.toContain("LIMIT 100");
+    expect(values).toEqual(["document_content_reminder_history", "course", "document_content_reminder", null, null]);
+  });
+  it("uses the authorized student scope for teacher-filtered totals and rejects cross-student access", async () => {
+    mocks.authorize.mockResolvedValue({ user: { id: "teacher", role: "teacher" }, studentId: "selected-student" });
+    mocks.db.$queryRaw.mockResolvedValue([{ studentId: "selected-student", pendingCount: 2, reviewedCount: 1, dismissedCount: 0 }]);
+    const teacher = { ...claims, role: "teacher" as const, username: "teacher", displayName: "老师" };
+    const result = await listContentMonitorEvents(teacher, { courseId: "other-course", studentId: "selected-student", cursor: "page-cursor" });
+    expect(result.studentCounts).toEqual([{ studentId: "selected-student", pendingCount: 2, reviewedCount: 1, dismissedCount: 0 }]);
+    expect(mocks.authorize).toHaveBeenCalledWith(teacher, "other-course", "selected-student");
+    expect(mocks.db.$queryRaw.mock.calls[0].slice(1)).toEqual(["document_content_reminder_history", "other-course", "document_content_reminder", "selected-student", "selected-student"]);
+    expect(mocks.db.domainEvent.findMany.mock.calls[0][0]).toMatchObject({ where: { classroomInstanceId: "other-course", actorId: "selected-student" }, cursor: { id: "page-cursor" } });
+    mocks.db.$queryRaw.mockClear(); mocks.db.domainEvent.findMany.mockClear();
+    mocks.authorize.mockRejectedValue(Object.assign(new Error("forbidden"), { code: "STUDENT_SCOPE_MISMATCH" }));
+    await expect(listContentMonitorEvents(claims, { courseId: "other-course", studentId: "selected-student" })).rejects.toMatchObject({ code: "STUDENT_SCOPE_MISMATCH" });
+    expect(mocks.db.$queryRaw).not.toHaveBeenCalled();
+    expect(mocks.db.domainEvent.findMany).not.toHaveBeenCalled();
+  });
+  it("returns the latest reviewed status after review and subsequent readback without counting duplicate history", async () => {
+    const teacher = { ...claims, role: "teacher" as const, username: "teacher", displayName: "老师" };
+    mocks.authorize.mockResolvedValue({ user: { id: "teacher", role: "teacher" } });
+    const earlier = { payload: { eventId: "event", actor: "teacher", action: "dismissed" }, createdAt: new Date("2026-10-25T08:02:00.000Z") };
+    const reviewed = { payload: { eventId: "event", actor: "teacher", action: "reviewed" }, createdAt: new Date("2026-10-25T08:03:00.000Z") };
+    mocks.db.domainEvent.findMany.mockResolvedValueOnce([earlier]);
+    mocks.db.domainEvent.create.mockResolvedValue({ ...reviewed });
+    await expect(updateContentMonitorEvent(teacher, "event", { courseId: "course", action: "review", status: "reviewed" })).resolves.toMatchObject({ status: "reviewed" });
+    mocks.db.domainEvent.findMany.mockResolvedValueOnce([eventRow]).mockResolvedValueOnce([earlier, reviewed, reviewed]);
+    mocks.db.$queryRaw.mockResolvedValue([{ studentId: "student", pendingCount: 0, reviewedCount: 1, dismissedCount: 0 }]);
+    const result = await listContentMonitorEvents(teacher, { courseId: "course" });
+    expect(result.events[0].status).toBe("reviewed");
+    expect(result.studentCounts).toEqual([{ studentId: "student", pendingCount: 0, reviewedCount: 1, dismissedCount: 0 }]);
+    expect(result.pendingCount).toBe(0);
+    expect(mocks.db.domainEvent.update).not.toHaveBeenCalled();
   });
   it("does not allow students to mark reviews, or teachers to submit student explanations", async () => {
     await expect(updateContentMonitorEvent(claims, "event", { courseId: "course", action: "review", status: "dismissed" })).rejects.toMatchObject({ code: "FORBIDDEN" });
@@ -181,10 +240,11 @@ describe("source verification and isolated records", () => {
       { payload: { eventId: "event", actor: "student", action: "explain", source: "quotation", note: "已补充引用来源" }, createdAt: new Date("2026-10-25T08:02:00.000Z") },
       { payload: { eventId: "event", actor: "teacher", action: "dismissed", note: "已核对引用" }, createdAt: new Date("2026-10-25T08:03:00.000Z") },
     ]);
-    mocks.db.$queryRaw.mockResolvedValue([{ count: 0 }]);
+    mocks.db.$queryRaw.mockResolvedValue([{ studentId: "student", pendingCount: 0, reviewedCount: 0, dismissedCount: 1 }]);
     const result = await listContentMonitorEvents(claims, { courseId: "course" });
     expect(result.events[0]).toMatchObject({ status: "dismissed", studentSource: "quotation", studentExplanation: "已补充引用来源", acknowledgedAt: "2026-10-25T08:02:00.000Z" });
     expect(result.pendingCount).toBe(0);
+    expect(result.studentCounts).toEqual([{ studentId: "student", pendingCount: 0, reviewedCount: 0, dismissedCount: 1 }]);
     expect(eventRow.payload.event.status).toBe("pending");
   });
   it("omits all excerpt-bearing fields by default in research export", () => {

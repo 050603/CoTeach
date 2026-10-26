@@ -89,12 +89,14 @@ describe("student learning summary", () => {
   });
 
   it.each([
-    ["PBL_TEACHER", { status: "draft" }, true],
-    ["PBL_PUBLICATION", { teacherEvaluation: null, processReport: { id: "report" } }, true],
-    ["PBL_PUBLICATION", { teacherEvaluation: { status: "submitted" } }, true],
-    ["PBL_TEACHER", { status: "submitted" }, false],
-    ["PROJECT", null, false],
-  ])("keeps detailed pending status aligned with the summary for %s", async (type, result, expected) => {
+    ["PBL_TEACHER", { status: "draft" }, true, "draft", false, false],
+    ["PBL_PUBLICATION", { teacherEvaluation: null, processReport: { id: "report" } }, true, "none", false, false],
+    ["PBL_PUBLICATION", { teacherEvaluation: { status: "submitted" } }, true, "none", false, false],
+    ["PBL_PUBLICATION", { at: "2026-10-26", teacherEvaluation: null, processReport: { id: "report" } }, true, "none", true, false],
+    ["PBL_PUBLICATION", { at: "2026-10-26", teacherEvaluation: { status: "submitted" } }, true, "none", true, true],
+    ["PBL_TEACHER", { status: "submitted" }, false, "submitted", false, false],
+    ["PROJECT", null, false, "submitted", false, false],
+  ])("keeps detailed pending status aligned with the summary for %s", async (type, result, expected, teacherStatus, published, publishedTeacher) => {
     const database = {
       courseTeacher: { findFirst: vi.fn().mockResolvedValue({ id: "link" }) },
       enrollment: { findFirst: vi.fn().mockResolvedValue({
@@ -109,6 +111,7 @@ describe("student learning summary", () => {
     };
     const detail = await getOfferingStudentDetail(claims, "offering", "enrollment", database as never);
     expect(detail.classrooms[0].pendingTeacherEvaluation).toBe(expected);
+    expect(detail.classrooms[0].evaluationSummary).toEqual({ teacherStatus, published, publishedTeacher, pending: expected });
     expect(detail.classrooms[0].evaluations[0]).not.toHaveProperty("result");
     expect(database.enrollment.findFirst.mock.calls[0][0].select.participations.select.evaluations.select.result).toBe(true);
   });

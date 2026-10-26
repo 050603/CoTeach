@@ -15,6 +15,8 @@ import {
 import styles from "./teacher-question-review.module.css";
 
 type Filter = { range: "wrong" | "all"; sectionId: string; pointId: string };
+type QuestionSelection = { id: string; revealed: boolean; answersOpen: boolean };
+const EMPTY_SELECTION: QuestionSelection = { id: "", revealed: false, answersOpen: false };
 const INITIAL_FILTER: Filter = { range: "wrong", sectionId: "", pointId: "" };
 const SOURCE_NOTICES: Record<Exclude<QuestionSourceResolution["status"], "verified">, string> = {
   "missing-fingerprint": "历史作答未保存原题版本，无法核验标准答案。以下仅显示当时保存的参考说明与解析。",
@@ -39,88 +41,165 @@ function matches(row: TeacherQuestionReviewRow, filter: Filter) {
     && (!filter.pointId || row.knowledgePointIds.includes(filter.pointId));
 }
 
-export function TeacherQuestionReview(props: { course: Course; active: boolean; onBack: () => void }) {
-  return <QuestionReviewContent key={`${props.course.id}:${props.course.aiLearningClassroomId ?? props.course.content._openmaicClassroomId}`} {...props} />;
+function questionSelectorLabel(row: TeacherQuestionReviewRow) {
+  const characters = Array.from(row.snapshot.prompt.replace(/\s+/g, " ").trim());
+  const excerpt = characters.slice(0, 12).join("") + (characters.length > 12 ? "…" : "");
+  const historical = row.sourceStatus && row.sourceStatus !== "current" && row.sourceStatus !== "verified";
+  return `第 ${row.questionNumber} 题 · ${excerpt}${historical ? "（历史版本）" : ""}`;
 }
 
-function QuestionReviewContent({ course, active, onBack }: { course: Course; active: boolean; onBack: () => void }) {
+export function TeacherQuestionReview(props: { course: Course; active: boolean; onBack: () => void }) {
+  return <StandaloneQuestionReview key={`${props.course.id}:${props.course.aiLearningClassroomId ?? props.course.content._openmaicClassroomId}`} {...props} />;
+}
+
+type QuestionReviewResources = ReturnType<typeof useKnowledgeReviewResources>;
+export type TeacherQuestionReviewScope = { pointId?: string; sectionId?: string };
+type TeacherQuestionReviewContentProps = {
+  course: Course;
+  active: boolean;
+  resources: QuestionReviewResources;
+  rows?: TeacherQuestionReviewRow[];
+  scope?: TeacherQuestionReviewScope;
+  focus?: { sequence: number; questionId: string };
+  onKnowledgePoint?: (pointId: string) => void;
+  onCourseware?: (knowledgePointIds: string[]) => void;
+  onQuestionChange?: (questionId: string) => void;
+  simplified?: boolean;
+};
+
+/** Embedded question content shares the classroom resource request with the review container. */
+export function TeacherQuestionReviewContent(props: TeacherQuestionReviewContentProps) {
+  return <QuestionReviewContent {...props} embedded />;
+}
+
+function StandaloneQuestionReview(props: { course: Course; active: boolean; onBack: () => void }) {
+  const [visited, setVisited] = useState(props.active);
+  if (props.active && !visited) setVisited(true);
+  const classroomId = props.course.aiLearningClassroomId || props.course.content._openmaicClassroomId;
+  const resources = useKnowledgeReviewResources(classroomId, visited);
+  return <QuestionReviewContent {...props} resources={resources} />;
+}
+
+function QuestionReviewContent({ course, active, resources, rows, scope, focus, onKnowledgePoint, onCourseware, onQuestionChange, onBack, embedded = false, simplified = false }: TeacherQuestionReviewContentProps & { onBack?: () => void; embedded?: boolean }) {
   const [visited, setVisited] = useState(active);
   if (active && !visited) setVisited(true);
   const data = useMemo(() => buildTeacherQuestionReview(course), [course]);
-  const [filter, setFilter] = useState<Filter>(INITIAL_FILTER);
-  const [selection, setSelection] = useState({ id: "", revealed: false, answersOpen: false });
+  const reviewRows = rows ?? data.rows;
+  const [localFilter, setFilter] = useState<Filter>(INITIAL_FILTER);
+  const filter = embedded ? { ...localFilter, sectionId: scope?.sectionId ?? "", pointId: scope?.pointId ?? "" } : localFilter;
+  const scopeKey = embedded ? JSON.stringify([filter.sectionId, filter.pointId]) : "standalone";
+  const [selections, setSelections] = useState<Record<string, QuestionSelection>>({});
+  const selection = selections[scopeKey] ?? EMPTY_SELECTION;
+  function setSelection(value: QuestionSelection | ((current: QuestionSelection) => QuestionSelection)) {
+    setSelections((current) => ({ ...current, [scopeKey]: typeof value === "function" ? value(current[scopeKey] ?? EMPTY_SELECTION) : value }));
+  }
+  const [appliedFocus, setAppliedFocus] = useState<string>();
+  const focusKey = focus ? JSON.stringify([focus.sequence, focus.questionId]) : undefined;
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const directoryButton = useRef<HTMLButtonElement>(null);
+  const reviewRoot = useRef<HTMLElement>(null);
   const questionContext = useRef<HTMLDivElement>(null);
-  const filteredRows = data.rows.filter((row) => matches(row, filter));
+  const filteredRows = reviewRows.filter((row) => matches(row, filter));
+  const scopedRows = reviewRows.filter((row) => matches(row, { ...filter, range: "all" }));
+  const wrongRows = scopedRows.filter((row) => row.incorrectCount > 0);
+  const preferredRows = simplified ? wrongRows.length ? wrongRows : scopedRows : filteredRows;
+  const focusedRow = focus && focusKey !== appliedFocus ? scopedRows.find((row) => row.id === focus.questionId) : undefined;
   // Once selected, live grading cannot silently replace the question being explained.
-  const selected = data.rows.find((row) => row.id === selection.id) ?? filteredRows[0];
+  const selected = simplified && !visited && !active ? undefined : focusedRow ?? scopedRows.find((row) => row.id === selection.id) ?? preferredRows[0];
+  if (focusedRow && selected) setAppliedFocus(focusKey);
   if (selected && selected.id !== selection.id) setSelection({ id: selected.id, revealed: false, answersOpen: false });
-  const navigationRows = data.rows.filter((row) => matches(row, filter) || row.id === selected?.id);
-  const index = navigationRows.findIndex((row) => row.id === selected?.id);
+  const notifiedSelection = useRef<{ active: boolean; id?: string }>({ active: false });
+  useEffect(() => {
+    const previous = notifiedSelection.current;
+    notifiedSelection.current = { active, id: selected?.id };
+    if (active && selected?.id && (!previous.active || previous.id !== selected.id)) onQuestionChange?.(selected.id);
+  }, [active, selected?.id, onQuestionChange]);
+  const navigationRows = simplified ? scopedRows : reviewRows.filter((row) => matches(row, filter) || row.id === selected?.id);
+  const selectorRows = simplified ? scopedRows : navigationRows;
+  const positionRows = simplified ? scopedRows : navigationRows;
+  const index = positionRows.findIndex((row) => row.id === selected?.id);
+  const previous = navigationRows.filter((row) => positionRows.indexOf(row) < index).at(-1);
+  const next = navigationRows.find((row) => positionRows.indexOf(row) > index);
   const classroomId = course.aiLearningClassroomId || course.content._openmaicClassroomId;
-  const resources = useKnowledgeReviewResources(classroomId, visited);
   const resourcesReady = resources.ready || !classroomId;
   const sourceInput = selected ? teacherQuestionSourceInput(selected, course.content, resources.scenes) : undefined;
   const fingerprint = selected?.snapshot.authoredQuestionFingerprint;
   const verificationScope = JSON.stringify([selected?.id, sourceInput, fingerprint]);
   const [verification, setVerification] = useState<{ scope: string; value: QuestionSourceResolution }>();
   useEffect(() => {
-    if (!visited || !resourcesReady) return;
+    if (!visited || !resourcesReady || selected?.sourceStatus) return;
     let current = true;
     void verifyTeacherQuestionSource(sourceInput, fingerprint).then((value) => {
       if (current) setVerification({ scope: verificationScope, value });
     });
     return () => { current = false; };
-  }, [visited, resourcesReady, sourceInput, fingerprint, verificationScope]);
-  const resolution = verification?.scope === verificationScope ? verification.value : undefined;
-  const source = resolution?.status === "verified" ? resolution.question : undefined;
+  }, [visited, resourcesReady, sourceInput, fingerprint, verificationScope, selected?.sourceStatus]);
+  const resolution = selected?.sourceStatus && selected.sourceStatus !== "current" && selected.sourceStatus !== "verified"
+    ? { status: selected.sourceStatus } : verification?.scope === verificationScope ? verification.value : undefined;
+  const source = selected?.authoredSource ?? (resolution?.status === "verified" ? resolution.question : undefined);
+  const historical = Boolean(selected?.sourceStatus && selected.sourceStatus !== "current" && selected.sourceStatus !== "verified");
   const revealed = selection.id === selected?.id && selection.revealed;
 
   function choose(row: TeacherQuestionReviewRow | undefined) {
     setSelection({ id: row?.id ?? "", revealed: false, answersOpen: false });
     setDirectoryOpen(false);
     if (row) window.requestAnimationFrame(() => {
-      const context = questionContext.current;
+      const context = simplified ? reviewRoot.current : questionContext.current;
       if (context && !context.closest("[hidden]")) context.scrollIntoView?.({ block: "start" });
     });
   }
   function changeFilter(next: Filter, close = false) {
     setFilter(next);
-    const first = data.rows.find((row) => matches(row, next));
+    const first = reviewRows.find((row) => matches(row, next));
     setSelection({ id: first?.id ?? "", revealed: false, answersOpen: false });
     if (close) setDirectoryOpen(false);
   }
 
-  return <section className={styles.root} aria-label="题目讲解" hidden={!active}>
-    <header className={styles.header}>
-      <div className={styles.titleRow}><button className={styles.back} type="button" onClick={onBack}><ChevronLeft size={20} />返回班级学情</button><h2>题目讲解</h2></div>
+  return <section ref={reviewRoot} className={`${styles.root}${embedded ? ` ${styles.embedded}` : ""}${simplified ? ` ${styles.simplified}` : ""}`} aria-label="题目讲解" hidden={!active}>
+    {!simplified || selectorRows.length > 1 || Boolean(selected && onCourseware) ? <header className={styles.header}>
+      {!embedded ? <div className={styles.titleRow}><button className={styles.back} type="button" onClick={onBack}><ChevronLeft size={20} />返回班级学情</button><h2>题目讲解</h2></div> : null}
       <div className={styles.toolbar}>
-        <div className={styles.tabs} role="group" aria-label="讲解题目范围">
-          <button type="button" aria-pressed={filter.range === "wrong"} onClick={() => changeFilter({ ...filter, range: "wrong" })}>错题 <span>{data.rows.filter((row) => row.incorrectCount > 0).length}</span></button>
-          <button type="button" aria-pressed={filter.range === "all"} onClick={() => changeFilter({ ...filter, range: "all" })}>全部题目 <span>{data.rows.length}</span></button>
-        </div>
-        <button ref={directoryButton} type="button" onClick={() => setDirectoryOpen(true)}><List size={20} />选择题目</button>
+        {!simplified ? <div className={styles.tabs} role="group" aria-label="讲解题目范围">
+          <button type="button" aria-pressed={filter.range === "wrong"} onClick={() => changeFilter({ ...filter, range: "wrong" })}>错题 <span>{scopedRows.filter((row) => row.incorrectCount > 0).length}</span></button>
+          <button type="button" aria-pressed={filter.range === "all"} onClick={() => changeFilter({ ...filter, range: "all" })}>全部题目 <span>{scopedRows.length}</span></button>
+        </div> : null}
+        {embedded && (!simplified || selectorRows.length > 1) ? <label className={styles.inlineSelector}>选择题目
+          <select aria-label="选择讲解题目" value={selected?.id ?? ""} disabled={!selectorRows.length} onChange={(event) => choose(selectorRows.find((row) => row.id === event.target.value))}>
+            {!selectorRows.length ? <option value="">暂无题目</option> : selectorRows.map((row) => <option key={row.id} value={row.id}>{simplified ? "" : `${row.sectionTitle} · `}{questionSelectorLabel(row)}</option>)}
+          </select>
+        </label> : !embedded ? <button ref={directoryButton} type="button" onClick={() => setDirectoryOpen(true)}><List size={20} />选择题目</button> : null}
+        {simplified && selected && onCourseware ? <button className={styles.relatedCourseware} type="button" onClick={() => onCourseware([...selected.knowledgePointIds])}>查看相关课件</button> : null}
       </div>
-    </header>
-    {filter.sectionId || filter.pointId ? <div className={styles.filterNotice}>
+    </header> : null}
+    {!embedded && (filter.sectionId || filter.pointId) ? <div className={styles.filterNotice}>
       <span>当前范围：{data.sections.find((section) => section.id === filter.sectionId)?.title}{filter.sectionId && filter.pointId ? " · " : ""}{data.mastery.find((point) => point.knowledgePointId === filter.pointId)?.name}</span>
       <button type="button" onClick={() => changeFilter({ ...filter, sectionId: "", pointId: "" })}>清除筛选</button>
     </div> : null}
     {selected ? <>
-      <div ref={questionContext} className={styles.questionContext}><span>{selected.sectionTitle} · 第 {selected.questionNumber} 题</span><span>{TYPE_LABELS[selected.snapshot.questionFormat ?? selected.snapshot.questionType ?? ""] ?? "课堂小测"}</span></div>
+      {!simplified ? <div ref={questionContext} className={styles.questionContext}><span>{selected.sectionTitle} · 第 {selected.questionNumber} 题</span><span>{TYPE_LABELS[selected.snapshot.questionFormat ?? selected.snapshot.questionType ?? ""] ?? "课堂小测"}</span></div> : null}
+      {simplified ? <div className={styles.summary} aria-label="本题作答情况">
+        <span>第 {selected.questionNumber} 题 · {TYPE_LABELS[selected.snapshot.questionFormat ?? selected.snapshot.questionType ?? ""] ?? "课堂小测"}</span>
+        {!selected.submittedCount ? <span>未作答</span> : null}
+        {historical ? <span>历史作答版本</span> : null}
+        <span>已提交 {selected.submittedCount} 人</span>
+        {selected.gradedCount ? <><span>{selected.objective ? "答错" : "未达标"} {selected.incorrectCount}/{selected.gradedCount} 人</span><span>{selected.objective ? "正确率" : "平均得分率"} {(selected.objective ? selected.accuracy : selected.scoreRate) === undefined ? "—" : `${selected.objective ? selected.accuracy : selected.scoreRate}%`}</span></> : <span>暂无有效评分</span>}
+        {selected.pendingCount ? <span>待评 {selected.pendingCount} 人</span> : null}{selected.failedCount ? <span>评分失败 {selected.failedCount} 人</span> : null}{selected.unverifiedCount ? <span>待核验 {selected.unverifiedCount} 人</span> : null}
+      </div> : null}
+      {historical && resolution ? <p role="status" className={styles.notice}>{SOURCE_NOTICES[resolution.status as Exclude<QuestionSourceResolution["status"], "verified">]}</p> : null}
       <div className={styles.content}>
         <div className={styles.question}>
           <h3><QuestionText text={selected.snapshot.prompt} /></h3>
           {selected.snapshot.options?.length ? <OptionDistribution row={selected} source={source} revealed={revealed} /> : selected.snapshot.matchingOptions ? <MatchingQuestion row={selected} source={source} /> : null}
-          {selected.knowledgePointNames.length ? <p className={styles.knowledgePoints}>知识点：{selected.knowledgePointNames.join(" · ")}</p> : null}
+          {selected.knowledgePointNames.length ? <div className={styles.knowledgePoints}>知识点：{selected.knowledgePointIds.map((pointId, pointIndex) => onKnowledgePoint
+            ? <button type="button" key={pointId} onClick={() => onKnowledgePoint(pointId)} aria-label={`${simplified ? "补讲知识点" : "查看知识点课件"}：${selected.knowledgePointNames[pointIndex]}`}>{selected.knowledgePointNames[pointIndex]}</button>
+            : <span key={pointId}>{pointIndex ? " · " : ""}{selected.knowledgePointNames[pointIndex]}</span>)}</div> : null}
           <section className={styles.explanation} aria-label="答案与解析">
             <button className={styles.reveal} aria-expanded={revealed} type="button" onClick={() => setSelection((value) => ({ ...value, revealed: !value.revealed }))}>
               {revealed ? <EyeOff size={21} /> : <Eye size={21} />}{revealed ? "隐藏答案与解析" : "显示答案与解析"}
             </button>
             {revealed ? <div className={styles.explanationBody}>
               {source ? <VerifiedExplanation question={source} /> : <>
-                <p role="status" className={styles.notice}>{resources.error ? "原题加载失败，暂时无法核验标准答案。以下保留当时保存的参考说明与解析。" : resolution ? SOURCE_NOTICES[resolution.status as Exclude<QuestionSourceResolution["status"], "verified">] : !fingerprint ? SOURCE_NOTICES["missing-fingerprint"] : "正在核验原题版本；当时保存的参考说明与解析仍可查看。"}</p>
+                {!historical ? <p role="status" className={styles.notice}>{resources.error ? "原题加载失败，暂时无法核验标准答案。以下保留当时保存的参考说明与解析。" : resolution ? SOURCE_NOTICES[resolution.status as Exclude<QuestionSourceResolution["status"], "verified">] : !fingerprint ? SOURCE_NOTICES["missing-fingerprint"] : "正在核验原题版本；当时保存的参考说明与解析仍可查看。"}</p> : null}
                 {resources.error ? <button type="button" onClick={resources.retry}>重试加载原题</button> : null}
                 {selected.snapshot.referenceAnswer ? <div><h4>原记录参考说明</h4><QuestionText text={selected.snapshot.referenceAnswer} /></div> : null}
                 {selected.snapshot.authoredAnalysis && selected.snapshot.authoredAnalysis !== selected.snapshot.referenceAnswer ? <div><h4>原题解析</h4><QuestionText text={selected.snapshot.authoredAnalysis} /></div> : null}
@@ -128,8 +207,11 @@ function QuestionReviewContent({ course, active, onBack }: { course: Course; act
               </>}
             </div> : null}
           </section>
+          {simplified ? <>{selected.gradedCount > 0 && !selected.snapshot.options?.length ? <AnswerDistribution row={selected} source={source} compact /> : null}
+            <SubmittedAnswers row={selected} source={source} revealed={revealed} open={selection.answersOpen} onToggle={() => setSelection((value) => ({ ...value, answersOpen: !value.answersOpen }))} />
+          </> : null}
         </div>
-        <aside className={styles.statistics} aria-label="本题作答情况">
+        {!simplified ? <aside className={styles.statistics} aria-label="本题作答情况">
           <h3>本题作答情况</h3>
           <dl className={styles.metrics}>
             <div><dt>{selected.objective ? "答错人数" : "未达标人数"}</dt><dd className={styles.attention}>{selected.incorrectCount}<small> / {selected.gradedCount}</small></dd></div>
@@ -141,27 +223,21 @@ function QuestionReviewContent({ course, active, onBack }: { course: Course; act
             selected.pendingCount ? `待评 ${selected.pendingCount} 人` : "", selected.failedCount ? `评分失败 ${selected.failedCount} 人` : "", selected.unverifiedCount ? `待核验 ${selected.unverifiedCount} 人` : "",
           ].filter(Boolean).join(" · ")}，不计入错误人数。</p> : null}
           {!selected.gradedCount ? <p className={styles.empty}>本题暂无有效评分。</p> : selected.snapshot.options?.length ? <p className={styles.caption}>选项旁显示已评分作答的选择人数。{selected.snapshot.questionType === "multiple" ? "多选题可同时选择多项，各项占比之和可能超过 100%。" : ""}</p> : <AnswerDistribution row={selected} source={source} />}
-          <button className={styles.answerToggle} type="button" aria-expanded={selection.answersOpen} onClick={() => setSelection((value) => ({ ...value, answersOpen: !value.answersOpen }))}>{selection.answersOpen ? "收起原始作答" : "查看原始作答"}</button>
-          {selection.answersOpen ? <div className={styles.answers} aria-label="本题原始作答">{selected.answers.map((answer, answerIndex) => <article key={answer.studentId}>
-            <div><strong>作答 {answerIndex + 1}</strong><span>{answer.status === "graded" ? `${answer.question.earned}/${answer.question.points} 分` : answer.status === "pending" ? "待评" : answer.status === "failed" ? "评分失败" : "待核验"}</span></div>
-            <p><QuestionText text={reviewAnswerText(answer.question, source)} /></p>
-            {revealed && answer.question.feedback ? <p className={styles.feedback}><strong>评阅反馈：</strong><QuestionText text={answer.question.feedback} /></p> : null}
-            {answer.status === "graded" && questionAnswerNeedsReview(answer.question) ? <small>{selected.objective ? "回答错误" : "未达 80%"}</small> : null}
-          </article>)}</div> : null}
-        </aside>
+          <SubmittedAnswers row={selected} source={source} revealed={revealed} open={selection.answersOpen} onToggle={() => setSelection((value) => ({ ...value, answersOpen: !value.answersOpen }))} />
+        </aside> : null}
       </div>
       <nav className={styles.navigation} aria-label="讲解题目翻页">
-        <button type="button" disabled={index <= 0} onClick={() => choose(navigationRows[index - 1])}><ChevronLeft size={20} />上一题</button>
-        <span role="status" aria-live="polite" aria-atomic="true" aria-label={`第 ${index + 1} 题，共 ${navigationRows.length} 题`}>{index + 1} / {navigationRows.length}</span>
-        <button type="button" disabled={index < 0 || index >= navigationRows.length - 1} onClick={() => choose(navigationRows[index + 1])}>下一题<ChevronRight size={20} /></button>
+        <button type="button" disabled={!previous} onClick={() => choose(previous)}><ChevronLeft size={20} />上一题</button>
+        <span role="status" aria-live="polite" aria-atomic="true" aria-label={`第 ${index + 1} 题，共 ${positionRows.length} 题`}>{index + 1} / {positionRows.length}</span>
+        <button type="button" disabled={!next} onClick={() => choose(next)}>下一题<ChevronRight size={20} /></button>
       </nav>
     </> : <div className={styles.empty}>
-      <h3>{data.rows.length ? filter.range === "wrong" ? "当前范围暂无错题" : "当前范围暂无作答题目" : "暂无作答题目"}</h3>
-      <p>{data.rows.length ? filter.range === "wrong" ? "错题包含客观题答错，以及主观题未达 80% 的有效评分。待评、评分失败与未核验作答不算错题。" : "可以清除筛选，查看其他小节或知识点的作答题目。" : "学生提交小测后，可在这里逐题查看首次作答与原题讲解。"}</p>
-      {data.rows.length ? <button type="button" onClick={() => changeFilter({ range: "all", sectionId: "", pointId: "" })}>查看全部作答题目</button> : null}
+      <h3>{simplified ? rows ? "当前章节暂无题目" : "当前章节暂无作答题目" : reviewRows.length ? filter.range === "wrong" ? "当前范围暂无错题" : "当前范围暂无作答题目" : "暂无作答题目"}</h3>
+      <p>{simplified ? rows ? "当前范围没有可查看的原题或作答记录，可以在目录中选择其他章节。" : "学生提交本章小测后，可在这里查看题目与作答。" : reviewRows.length ? filter.range === "wrong" ? "错题包含客观题答错，以及主观题未达 80% 的有效评分。待评、评分失败与未核验作答不算错题。" : embedded ? "当前章节或知识点尚无已提交题目，可以在左侧选择其他范围。" : "可以清除筛选，查看其他小节或知识点的作答题目。" : "学生提交小测后，可在这里逐题查看首次作答与原题讲解。"}</p>
+      {!simplified && (embedded ? scopedRows.length && filter.range === "wrong" : data.rows.length) ? <button type="button" onClick={() => changeFilter(embedded ? { ...filter, range: "all" } : { range: "all", sectionId: "", pointId: "" })}>查看全部作答题目</button> : null}
     </div>}
 
-    <Dialog.Root open={active && directoryOpen} onOpenChange={setDirectoryOpen}>
+    {!embedded ? <Dialog.Root open={active && directoryOpen} onOpenChange={setDirectoryOpen}>
       <Dialog.Portal container={typeof document !== "undefined" ? document.fullscreenElement : undefined}>
         <Dialog.Overlay className={styles.overlay} />
         <Dialog.Content className={styles.directory} onCloseAutoFocus={(event) => { event.preventDefault(); directoryButton.current?.focus({ preventScroll: true }); }}>
@@ -193,8 +269,21 @@ function QuestionReviewContent({ course, active, onBack }: { course: Course; act
           </div>
         </Dialog.Content>
       </Dialog.Portal>
-    </Dialog.Root>
+    </Dialog.Root> : null}
   </section>;
+}
+
+function SubmittedAnswers({ row, source, revealed, open, onToggle }: { row: TeacherQuestionReviewRow; source?: QuizQuestion; revealed: boolean; open: boolean; onToggle: () => void }) {
+  if (!row.answers.length) return null;
+  return <>
+    <button className={styles.answerToggle} type="button" aria-expanded={open} onClick={onToggle}>{open ? "收起原始作答" : "查看原始作答"}</button>
+    {open ? <div className={styles.answers} aria-label="本题原始作答">{row.answers.map((answer, answerIndex) => <article key={answer.studentId}>
+      <div><strong>作答 {answerIndex + 1}</strong><span>{answer.status === "graded" ? `${answer.question.earned}/${answer.question.points} 分` : answer.status === "pending" ? "待评" : answer.status === "failed" ? "评分失败" : "待核验"}</span></div>
+      <p><QuestionText text={reviewAnswerText(answer.question, source)} /></p>
+      {revealed && answer.question.feedback ? <p className={styles.feedback}><strong>评阅反馈：</strong><QuestionText text={answer.question.feedback} /></p> : null}
+      {answer.status === "graded" && questionAnswerNeedsReview(answer.question) ? <small>{row.objective ? "回答错误" : "未达 80%"}</small> : null}
+    </article>)}</div> : null}
+  </>;
 }
 
 function OptionDistribution({ row, source, revealed }: { row: TeacherQuestionReviewRow; source?: QuizQuestion; revealed: boolean }) {
@@ -224,12 +313,12 @@ function MatchingQuestion({ row, source }: { row: TeacherQuestionReviewRow; sour
   return <div className={styles.matching} aria-label="原题匹配项"><div><h4>左侧项目</h4><ul>{left.map((text, index) => <li key={index}><QuestionText text={text} /></li>)}</ul></div><div><h4>右侧候选</h4><ul>{right.map((text, index) => <li key={index}><QuestionText text={text} /></li>)}</ul></div></div>;
 }
 
-function AnswerDistribution({ row, source }: { row: TeacherQuestionReviewRow; source?: QuizQuestion }) {
+function AnswerDistribution({ row, source, compact = false }: { row: TeacherQuestionReviewRow; source?: QuizQuestion; compact?: boolean }) {
   const distribution = reviewAnswerDistribution(row, source);
   return <section className={styles.distribution} aria-label="已评分作答分布"><h4>{row.snapshot.questionType === "matching" ? "匹配作答分布" : "原回答分布"}</h4>
     {row.snapshot.questionType === "matching" && !source ? <p className={styles.caption}>原记录未保存匹配项标识；核验原题后可显示关系文字，当前保留原提交值。</p> : null}
     <ol>{distribution.slice(0, 5).map((item) => <li key={item.label}><p><QuestionText text={item.label} /></p><strong>{item.count} 人</strong></li>)}</ol>
-    <p className={styles.caption}>按完全相同的已评分回答计数{distribution.length > 5 ? `，显示前 5 项，共 ${distribution.length} 项` : ""}。可查看全部原始作答。</p>
+    {!compact ? <p className={styles.caption}>按完全相同的已评分回答计数{distribution.length > 5 ? `，显示前 5 项，共 ${distribution.length} 项` : ""}。可查看全部原始作答。</p> : null}
   </section>;
 }
 

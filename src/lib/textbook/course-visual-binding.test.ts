@@ -13,7 +13,7 @@ import {
 } from './course-visual-binding';
 import type { TeachingBlueprint } from '@/lib/session/types';
 import { applyReviewedOutlinesToTeachingBlueprint, teachingBlueprintToOutlines } from '@/lib/course-design/teaching-blueprint';
-import realFirstDraft from './__fixtures__/teaching-methods-first-draft.json';
+import syntheticFirstDraft from './__fixtures__/teaching-methods-first-draft.json';
 import { compactSourceSequenceText, findSourceSequenceLabelPosition, hasSourceSequenceLabel } from './source-sequence-label';
 import { PPT_PAGE_PLANNING_VERSION } from '@/lib/course-design/ppt-page-planning-contract';
 
@@ -287,13 +287,13 @@ describe('required textbook figure binding', () => {
       .toContain(`遗漏教材条目：${labels[4]}`);
   });
 
-  it('accepts the real first draft with an equivalent quoted action and two independent lists sharing an ending', () => {
-    const evidence = realFirstDraft.evidence as CourseEvidenceSnapshot;
-    expect(findKnowledgeSourceSequenceIssues([realFirstDraft.point], evidence)).toEqual([]);
-    const missing = { ...realFirstDraft.point, keyInfo: realFirstDraft.point.keyInfo.replace('→抛锚', '') };
+  it('accepts the synthetic first draft with an equivalent quoted action and two independent lists sharing an ending', () => {
+    const evidence = syntheticFirstDraft.evidence as CourseEvidenceSnapshot;
+    expect(findKnowledgeSourceSequenceIssues([syntheticFirstDraft.point], evidence)).toEqual([]);
+    const missing = { ...syntheticFirstDraft.point, keyInfo: syntheticFirstDraft.point.keyInfo.replace('→抛锚', '') };
     expect(findKnowledgeSourceSequenceIssues([missing], evidence).join('；')).toContain('遗漏教材步骤：进行“抛锚”');
-    const reversed = { ...realFirstDraft.point,
-      keyInfo: realFirstDraft.point.keyInfo.replace('创设情境→抛锚→自主探索', '抛锚→创设情境→自主探索') };
+    const reversed = { ...syntheticFirstDraft.point,
+      keyInfo: syntheticFirstDraft.point.keyInfo.replace('创设情境→抛锚→自主探索', '抛锚→创设情境→自主探索') };
     expect(findKnowledgeSourceSequenceIssues([reversed], evidence).join('；')).toContain('6 个步骤顺序');
   });
 

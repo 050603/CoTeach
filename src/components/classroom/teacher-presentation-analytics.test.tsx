@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Course } from "@/lib/session/types";
-import { TeacherPresentationAnalytics } from "./teacher-presentation-analytics";
+import { knowledgeRecommendations, knowledgeReviewCommonIssues } from "@/lib/classroom/knowledge-review";
+import { TeacherKnowledgeAnalytics, TeacherPresentationAnalytics } from "./teacher-presentation-analytics";
 import { knowledgeMountainCurve } from "./knowledge-learning-mountain";
 import { deriveTeacherClassroomPulse } from "./teacher-classroom-pulse";
 
@@ -184,5 +185,123 @@ describe("TeacherPresentationAnalytics", () => {
     expect(within(distribution).getAllByText("1 分：0 2 分：0 3 分：0 4 分：0 5 分：1")).toHaveLength(3);
     expect(container.textContent).not.toContain("不可投影");
     expect(container.textContent).not.toContain("隐藏姓名");
+  });
+});
+
+
+describe("TeacherKnowledgeAnalytics", () => {
+  it("navigates analytics tabs with arrows, Home and End while retaining student sorting", () => {
+    render(<TeacherKnowledgeAnalytics course={makeCourse()} />);
+    const overview = screen.getByRole("tab", { name: "概览" });
+    const students = screen.getByRole("tab", { name: "学生明细" });
+    expect(overview.tabIndex).toBe(0);
+    expect(students.tabIndex).toBe(-1);
+    overview.focus();
+    fireEvent.keyDown(overview, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(students);
+    expect(students.getAttribute("aria-selected")).toBe("true");
+    expect(students.tabIndex).toBe(0);
+    expect(overview.tabIndex).toBe(-1);
+    fireEvent.change(screen.getByLabelText("学生排序指标"), { target: { value: "accuracy" } });
+    fireEvent.keyDown(students, { key: "ArrowRight" });
+    expect(document.activeElement).toBe(overview);
+    fireEvent.keyDown(overview, { key: "ArrowLeft" });
+    expect(document.activeElement).toBe(students);
+    fireEvent.keyDown(students, { key: "Home" });
+    expect(document.activeElement).toBe(overview);
+    fireEvent.keyDown(overview, { key: "End" });
+    expect(document.activeElement).toBe(students);
+    expect(screen.getByDisplayValue("按答题准确率")).toBeTruthy();
+    expect(screen.getByRole("tabpanel", { name: "学生明细" })).toBeTruthy();
+  });
+
+  it("defaults to overview and preserves student navigation and sorting across hidden views", () => {
+    const course = makeCourse({ evaluationContractVersion: 2 });
+    const onQuestionReview = vi.fn();
+    const view = render(<TeacherKnowledgeAnalytics course={course} onQuestionReview={onQuestionReview} />);
+    expect(screen.getByRole("tab", { name: "概览" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("list", { name: "学生状态总览" })).toBeNull();
+    expect(screen.getByRole("button", { name: "AI 过程评价" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "课堂讲解" }));
+    expect(onQuestionReview).toHaveBeenCalledOnce();
+    fireEvent.click(screen.getByRole("button", { name: "查看明细" }));
+    expect(screen.getByText("学生明细").getAttribute("aria-selected")).toBe("true");
+    expect(screen.queryByRole("heading", { name: "学生学习情况" })).toBeNull();
+    expect(screen.queryByText("预览学生 AI 课程")).toBeNull();
+    expect(screen.queryByText("补讲与课堂干预")).toBeNull();
+    expect(screen.queryByLabelText("自主选择知识讲授PPT页面")).toBeNull();
+    fireEvent.change(screen.getByLabelText("学生排序指标"), { target: { value: "accuracy" } });
+    fireEvent.click(screen.getByRole("button", { name: "当前倒序，点击改为正序" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看隐藏姓名小明的答题详情" }));
+    expect(screen.getByRole("tab", { name: "答题详情" }).getAttribute("aria-selected")).toBe("true");
+
+    view.rerender(<TeacherKnowledgeAnalytics active={false} course={course} onQuestionReview={onQuestionReview} />);
+    expect(screen.queryByRole("tab", { name: "答题详情" })).toBeNull();
+    view.rerender(<TeacherKnowledgeAnalytics course={{ ...course }} onQuestionReview={onQuestionReview} />);
+    expect(screen.getByRole("tab", { name: "答题详情" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByText("学生明细").getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByDisplayValue("按答题准确率")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "关闭抽屉" }));
+    expect(screen.getByRole("button", { name: "当前正序，点击改为倒序" })).toBeTruthy();
+  });
+
+  it("opens a chart-selected student directly in the trajectory without leaving analytics", () => {
+    const course = makeCourse();
+    course.aiLearningProgress = Object.fromEntries(course.students.map((student) => [student.id, {
+      classroomId: "classroom-1", studentId: student.id, currentSceneIndex: 1, totalScenes: 2,
+      completedScenes: ["scene-1"], completionModelVersion: 2, masteryLevel: "in-progress", lastActiveAt: "2026-09-16T09:00:00.000Z",
+    }]));
+    render(<TeacherKnowledgeAnalytics course={course} />);
+    fireEvent.click(screen.getByRole("button", { name: "50–59%，2人，查看名单" }));
+    const students = screen.getByRole("region", { name: "50–59%学生名单" });
+    fireEvent.click(within(students).getAllByRole("button", { name: "查看明细" })[1]!);
+    expect(screen.getByText("学生明细").getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("tab", { name: "学习轨迹" }).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("dialog").textContent).toContain("隐藏姓名小华");
+  });
+
+  it("retains common signals already mapped to a recommended knowledge point in the analytics fold", () => {
+    const course = makeCourse();
+    course.content.knowledgePoints = [{ id: "kp-1", name: "变量关系", description: "" }];
+    course.aiLearningProgress = Object.fromEntries(course.students.map((student) => [student.id, {
+      classroomId: "classroom-1", studentId: student.id, currentSceneIndex: 0, totalScenes: 1, completedScenes: [],
+      masteryLevel: "in-progress", lastActiveAt: "2026-09-16T09:00:00.000Z",
+      knowledgeLectureAttempts: [{ id: `attempt-${student.id}`, sectionId: "section", quizOutlineId: "quiz", runtimeSceneId: "quiz-scene",
+        submittedAt: "2026-09-16T09:00:00.000Z", gradingSource: "server", score: 0, maxScore: 10, knowledgePointIds: ["kp-1"],
+        questions: [{ questionId: "q", prompt: "说明变量关系", answer: "回答", points: 10, earned: 0, gradingStatus: "graded", correct: false,
+          feedback: "需澄清变量关系", knowledgePointIds: ["kp-1"] }] }],
+    }]));
+    course.learningSignals = course.students.map((student) => ({
+      id: `signal-${student.id}`, courseId: course.id, studentId: student.id, stageKey: "ai-learning", sceneId: "scene-1",
+      kind: "goal-stalled", severity: "warning", status: "open", title: "学习停滞", summary: "需要协助",
+      content: { knowledgePointIds: ["kp-1"] }, normalizedIssueKey: "help", evidenceEventIds: [], aiInterventionAttempts: 0,
+      firstDetectedAt: "2026-09-16T09:00:00.000Z", lastDetectedAt: "2026-09-16T09:00:00.000Z",
+    }));
+    const issues = knowledgeReviewCommonIssues(course);
+    expect(knowledgeRecommendations(course, issues)[0].issues).toEqual(issues);
+    render(<TeacherKnowledgeAnalytics course={course} />);
+    const summary = screen.getByText("其他共性学习信号 · 1 条");
+    expect(summary.closest("details")?.open).toBe(false);
+    fireEvent.click(summary);
+    expect(within(summary.closest("details")!).getByText("多名学生未能继续推进学习任务")).toBeTruthy();
+    expect(within(summary.closest("details")!).getByText(/影响 2 人/)).toBeTruthy();
+  });
+
+  it("folds common learning signals and routes explicit knowledge links to classroom review", () => {
+    const course = makeCourse();
+    course.content.knowledgePoints = [{ id: "kp-1", name: "变量关系", description: "" }];
+    course.learningSignals = course.students.map((student) => ({
+      id: `signal-${student.id}`, courseId: course.id, studentId: student.id, stageKey: "ai-learning", sceneId: "scene-1",
+      kind: "goal-stalled", severity: "warning", status: "open", title: "学习停滞", summary: "需要协助",
+      content: { knowledgePointIds: ["kp-1"] }, normalizedIssueKey: "help", evidenceEventIds: [], aiInterventionAttempts: 0,
+      firstDetectedAt: "2026-09-16T09:00:00.000Z", lastDetectedAt: "2026-09-16T09:00:00.000Z",
+    }));
+    const onKnowledgeReview = vi.fn();
+    render(<TeacherKnowledgeAnalytics course={course} onKnowledgeReview={onKnowledgeReview} degraded />);
+    expect(screen.getAllByRole("status")).toHaveLength(1);
+    expect(screen.getByText("其他共性学习信号 · 1 条").closest("details")?.open).toBe(false);
+    fireEvent.click(screen.getByText("其他共性学习信号 · 1 条"));
+    fireEvent.click(screen.getByRole("button", { name: "讲解变量关系" }));
+    expect(onKnowledgeReview).toHaveBeenCalledWith("kp-1");
   });
 });

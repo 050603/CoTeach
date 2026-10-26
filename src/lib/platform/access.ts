@@ -40,7 +40,7 @@ function toPlatformUser(user: {
 }): PlatformUser | null {
   const role = user.role.toLowerCase();
   if (role !== "student" && role !== "teacher") return null;
-  return { ...user, role, status: user.status.toLowerCase() };
+  return { id: user.id, username: user.username, displayName: user.displayName, role, status: user.status.toLowerCase(), sessionVersion: user.sessionVersion };
 }
 
 export async function getPlatformUser(claims: AuthClaims, db?: PlatformDb): Promise<PlatformUser | null> {

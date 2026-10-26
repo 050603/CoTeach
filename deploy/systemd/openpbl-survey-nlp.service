@@ -6,8 +6,8 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-WorkingDirectory=/home/lkj/OpenPBL/openPBL
-ExecStart=/home/lkj/OpenPBL/openPBL/scripts/openpbl-production-service.sh run-survey-nlp
+WorkingDirectory=%h/OpenPBL/openPBL
+ExecStart=%h/OpenPBL/openPBL/scripts/openpbl-production-service.sh run-survey-nlp
 ExecStartPost=/usr/bin/curl --fail --silent --show-error --retry 30 --retry-connrefused --retry-delay 1 --max-time 2 http://127.0.0.1:3003/health/live
 Restart=always
 RestartSec=5s

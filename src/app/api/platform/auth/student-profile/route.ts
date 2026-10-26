@@ -12,5 +12,5 @@ export async function GET(request: Request) {
     select: { displayName: true, username: true },
   });
   if (!user) return Response.json({ message: "学生账号不存在或已停用" }, { status: 401 });
-  return Response.json({ user: { ...user, role: "student" } }, { headers: { "Cache-Control": "private, no-store" } });
+  return Response.json({ user: { displayName: user.displayName, username: user.username, role: "student" } }, { headers: { "Cache-Control": "private, no-store" } });
 }

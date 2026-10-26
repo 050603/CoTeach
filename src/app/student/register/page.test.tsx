@@ -100,6 +100,7 @@ describe("student registration", () => {
         }),
       }),
     );
+    expect(navigation.push).toHaveBeenCalledWith("/student/courses/course");
   });
 
   it("requires revalidation when a verified invitation is changed", async () => {

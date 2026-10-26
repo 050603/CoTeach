@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import { Download, FileText } from 'lucide-react';
 import { RichDocumentPreview } from '@/components/teacher/rich-document-preview';
 import { ShowcaseArtifactViewer } from '@/components/showcase/showcase-artifact-viewer';
@@ -73,20 +73,20 @@ function archiveLabel(archive: ArchiveRecord) {
   return archive.kind === 'document' ? '项目文档' : archive.kind === 'pdf' ? 'PDF 成果' : '课堂附件';
 }
 
-export function StudentProjectReview({ course, studentId }: { course: Course; studentId: string }) {
+export function StudentProjectReview({ course, studentId, role = 'student' }: { course: Course; studentId: string; role?: 'student' | 'teacher' }) {
   const records = recordsFor(course, studentId);
   const archives = archivesFor(course, studentId);
-  return <ProjectReviewContent archives={archives} courseId={course.id} key={`${course.id}:${studentId}`} records={records} />;
+  return <ProjectReviewContent archives={archives} courseId={course.id} key={`${course.id}:${studentId}`} records={records} role={role} />;
 }
 
-function ProjectReviewContent({ records, archives, courseId }: { records: ProjectRecord[]; archives: ArchiveRecord[]; courseId: string }) {
+function ProjectReviewContent({ records, archives, courseId, role }: { records: ProjectRecord[]; archives: ArchiveRecord[]; courseId: string; role: 'student' | 'teacher' }) {
   const [recordId, setRecordId] = useState<string>();
   const [archiveId, setArchiveId] = useState<string>();
   const record = records.find(item => item.submission.id === recordId) ?? records[0];
   const archive = archives.find(item => item.selectionId === archiveId) ?? archives[0];
   if (!record && !archive) return <p className="py-6 text-sm text-[var(--pbl-text-muted)]">本次课堂没有保存项目记录。</p>;
 
-  return <div className="min-w-0 space-y-8" aria-label="项目回顾">
+  return <div className="min-w-0 space-y-8" aria-label="项目回顾" style={role === 'teacher' ? { '--pbl-student': 'var(--pbl-teacher)', '--pbl-student-soft': 'var(--pbl-teacher-soft)', '--pbl-student-border': 'var(--pbl-border)' } as CSSProperties : undefined}>
     {record ? <section aria-label="课堂项目记录" className="min-w-0 space-y-4">
       <header className="flex min-w-0 flex-wrap items-end justify-between gap-3">
         <div><h2 className="text-lg font-bold text-[var(--pbl-text)]">课堂文档</h2><p className="mt-1 text-sm leading-6 text-[var(--pbl-text-muted)]">回顾课堂中保存的方案、文档与代码。</p></div>
@@ -130,7 +130,7 @@ function ProjectReviewContent({ records, archives, courseId }: { records: Projec
           {archive.downloadUrl ? <a className={download} download href={archive.downloadUrl}><Download aria-hidden size={15} />{archive.kind === 'document' ? '下载 Word' : archive.kind === 'pdf' ? '下载 PDF' : '下载附件'}</a> : null}
         </header>
         {archive.kind === 'file' ? <div className="flex items-start gap-3 p-5 sm:p-6"><FileText aria-hidden className="shrink-0 text-[var(--pbl-student)]" size={22} /><p className="min-w-0 break-words text-sm leading-7 text-[var(--pbl-text-muted)]">{archive.title || '课堂附件'}已提交，可下载查看原文件。</p></div>
-          : <div className="h-[min(65dvh,48rem)] min-h-72"><ShowcaseArtifactViewer artifact={archive} courseId={courseId} displayMode="continuous" key={archive.selectionId} mode="self" /></div>}
+          : <div className="h-[min(65dvh,48rem)] min-h-72"><ShowcaseArtifactViewer artifact={archive} courseId={courseId} displayMode="continuous" key={archive.selectionId} mode={role === 'teacher' ? 'teacher' : 'self'} teacherFollowing={false} /></div>}
       </div>
     </section> : null}
   </div>;

@@ -53,6 +53,7 @@ esac
           && process.env.PROVIDER_ENCRYPTION_KEY === 'fixture-provider_encryption_key'
           && process.env.INTERNAL_MONITOR_TOKEN === 'fixture-monitor_token',
         port: process.env.PORT, host: process.env.HOSTNAME,
+        publicBaseUrl: process.env.PUBLIC_BASE_URL,
         keepAlive: process.env.KEEP_ALIVE_TIMEOUT,
         generationBackground: process.env.COURSE_GENERATION_BACKGROUND_ENABLED,
         publicDiscussion: process.env.ENABLE_PUBLIC_DISCUSSION,
@@ -91,6 +92,7 @@ esac
       env: { PATH: '/usr/bin:/bin', OPENPBL_SECRET_DIR: secrets,
         FIXTURE_NODE_EXECUTABLE: process.execPath, FIXTURE_PROOF_FILE: proofFile, FIXTURE_CALL_FILE: callFile,
         OPENPBL_HOSTNAME: '127.0.0.1', OPENPBL_OUTBOUND_PROXY: 'http://fixture.invalid:19999',
+        OPENPBL_PUBLIC_BASE_URL: 'https://teaching.example.invalid',
         OPENPBL_NGINX_EDGE_LOG: path.join(root, 'edge/current.ndjson'), ...extra },
     });
     const read = async file => readFile(file, 'utf8').catch(error => { if (error.code === 'ENOENT') return null; throw error; });
@@ -98,6 +100,36 @@ esac
   }
   return { root, release, stage, run };
 }
+
+test('the launcher requires an explicit site URL before reading secrets or migrating', async t => {
+  const f = await fixture(t);
+  await f.release('configured-build');
+  const result = await f.run({ OPENPBL_PUBLIC_BASE_URL: '', PUBLIC_BASE_URL: '',
+    OPENPBL_SECRET_DIR: path.join(f.root, 'missing-secrets') });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /OPENPBL_PUBLIC_BASE_URL.*PUBLIC_BASE_URL/);
+  assert.doesNotMatch(result.stderr, /配置文件不可读/);
+  assert.equal(result.calls, '');
+  assert.equal(result.proof, null);
+});
+
+test('the launcher accepts the standard site URL and gives the explicit service override priority', async t => {
+  const f = await fixture(t);
+  await f.release('configured-build');
+  for (const [serviceUrl, expected] of [
+    ['', 'https://public.example.invalid'],
+    ['https://service.example.invalid', 'https://service.example.invalid'],
+  ]) {
+    const result = await f.run({ OPENPBL_RUNTIME_BUILD_ID: 'configured-build',
+      PUBLIC_BASE_URL: 'https://public.example.invalid', OPENPBL_PUBLIC_BASE_URL: serviceUrl });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.proof.publicBaseUrl, expected);
+    assert.equal(result.proof.selected, 'configured-build');
+    assert.equal(result.proof.pin, 'configured-build');
+    assert.equal(result.proof.sharedConfigurationLoaded, true);
+    assert.match(result.calls, /migration:migrate:deploy/);
+  }
+});
 
 test('a prepared legacy release needs its own matching identity, not a newer Monaco manifest', async t => {
   const f = await fixture(t);

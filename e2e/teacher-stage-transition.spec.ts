@@ -126,7 +126,11 @@ for (const fullscreen of [false, true]) {
     await expect(page.getByRole("status")).toHaveText("正在切换到成果汇报…");
     await expect.poll(() => fixture.actions.length).toBe(1);
     await expect(page.getByLabel(fullscreen ? "全屏教学阶段" : "当前教学阶段")).toBeDisabled();
-    await expect(page.getByRole("button", { name: fullscreen ? "结束课堂" : "结束授课", exact: true }).filter({ visible: true })).toBeDisabled();
+    await expect(page.locator('footer[aria-label="课堂操作栏"]').getByRole("button", { name: "结束课堂", exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "工具", exact: true }).click();
+    const tools = page.getByRole("dialog", { name: "课堂工具", exact: true });
+    await expect(tools.getByRole("button", { name: "结束课堂", exact: true })).toBeDisabled();
+    await tools.getByRole("button", { name: "关闭", exact: true }).click();
     // Hold longer than the previous ordinary polling interval.
     await page.waitForTimeout(3_300);
     expect(fixture.showcaseReads).toEqual([]);

@@ -5,8 +5,8 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-WorkingDirectory=/home/lkj/OpenPBL/openPBL
-ExecStart=/usr/bin/python3 /home/lkj/OpenPBL/openPBL/deploy/backup/local-backup.py wal
+WorkingDirectory=%h/OpenPBL/openPBL
+ExecStart=/usr/bin/python3 %h/OpenPBL/openPBL/deploy/backup/local-backup.py wal
 ExecStop=-/usr/bin/docker stop --time 15 openpbl-local-wal
 Restart=always
 RestartSec=10s

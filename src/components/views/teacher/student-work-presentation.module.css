@@ -40,3 +40,5 @@
 .versions a { display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 44px; color: #365fca; }
 @media (max-width: 600px) { .root { grid-template-columns: 160px minmax(0, 1fr); gap: 8px; } .previewHeading { flex-wrap: wrap; padding: 10px 12px; } .content { padding: 12px; } .empty { padding: 16px; } }
 @media (max-height: 500px) { .rosterHeading { padding-top: 8px; } .previewHeading { padding-block: 8px; } }
+
+.root[hidden] { display: none; }
