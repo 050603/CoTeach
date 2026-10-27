@@ -41,7 +41,7 @@ SOURCE_ROOT_FILES = frozenset(("package.json", "pnpm-lock.yaml", "pnpm-workspace
     "vitest.config.mts", "vitest.setup.ts", "playwright.config.ts", "Dockerfile", ".dockerignore",
     ".gitignore", ".env.example", "server-providers.example.yml", "docker-compose.yml",
     "docker-compose.prod.yml", "docker-compose.ip.yml", "THIRD_PARTY_NOTICES.md", "LICENSE", "NOTICE",
-    "README.md", "CONTRIBUTING.md", "SECURITY.md", ".gitleaks.toml"))
+    "README.md", "CONTRIBUTING.md", "SECURITY.md", "CITATION.cff", ".gitleaks.toml"))
 SOURCE_EXTRA_FILES = frozenset(("docs/open-source.md",))
 SOURCE_EXCLUDED_PARTS = frozenset(("node_modules", ".git", ".ssh", ".aws", ".openpbl-data", ".openpbl-runtime",
     "secrets", "credentials", "dist", "coverage", "__pycache__", ".cache", ".pnpm-store",
@@ -403,7 +403,7 @@ def check_docker_license_inputs(root, files):
             raise RuntimeError("Source snapshot has an invalid Docker COPY instruction")
         for source in parts[:-1]:
             relative = source.removeprefix("/app/").removeprefix("./").rstrip("/")
-            if relative not in ("THIRD_PARTY_NOTICES.md", "licenses") \
+            if relative not in ("LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "licenses") \
                     and not relative.startswith("licenses/") \
                     and not re.fullmatch(r"packages/(?:@[^/]+/)?[^/]+/LICENSE", relative):
                 continue

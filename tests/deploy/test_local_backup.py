@@ -654,7 +654,7 @@ class LocalBackupTest(unittest.TestCase):
 
     def prepare_distribution_source_fixture(self):
         self.prepare_production_source_fixture()
-        files = {"Dockerfile", ".dockerignore", "THIRD_PARTY_NOTICES.md", "README.md", "CONTRIBUTING.md", "SECURITY.md",
+        files = {"Dockerfile", ".dockerignore", "LICENSE", "NOTICE", "CITATION.cff", "THIRD_PARTY_NOTICES.md", "README.md", "CONTRIBUTING.md", "SECURITY.md",
                  ".gitleaks.toml", "docs/open-source.md", "scripts/check-public-content.py", "tests/test_public_content.py"}
         for directory in ("licenses", ".github"):
             files.update(path.relative_to(REPOSITORY).as_posix()
@@ -693,7 +693,7 @@ class LocalBackupTest(unittest.TestCase):
 
     def test_docker_distribution_snapshot_rejects_missing_copied_license_inputs(self):
         self.prepare_distribution_source_fixture()
-        required = ["THIRD_PARTY_NOTICES.md", "licenses"] + ["packages/" + name + "/LICENSE" for name in (
+        required = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "licenses"] + ["packages/" + name + "/LICENSE" for name in (
             "@openmaic/dsl", "@openmaic/generation", "@openmaic/importer", "@openmaic/renderer",
             "mathml2omml", "omml2mathml", "pptxgenjs")]
         for index, relative in enumerate(required):

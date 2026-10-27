@@ -31,6 +31,7 @@ COPY patches/ ./patches/
 COPY packages/ ./packages/
 # The migrator is also a distributed image and inherits this stage.
 COPY THIRD_PARTY_NOTICES.md ./THIRD_PARTY_NOTICES.md
+COPY LICENSE NOTICE ./
 COPY licenses/ ./licenses/
 
 # `postinstall` builds the workspace packages (mathml2omml, pptxgenjs,
@@ -96,7 +97,8 @@ ARG OPENPBL_DEPLOYMENT_ID
 
 LABEL org.opencontainers.image.title="coteach-app" \
       org.opencontainers.image.description="CoTeach — AI-powered collaborative teaching platform for project-based learning" \
-      org.opencontainers.image.source="https://github.com/050603/CoTeach" \
+      org.opencontainers.image.source="https://github.com/050603/CoTeach-OpenSource" \
+      org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="0.1.0"
 
 # Runtime dependencies:
@@ -137,6 +139,7 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 # Preserve the checked-in notices in binary distributions. Review additional
 # bundled dependency licenses/source obligations before publishing an image.
 COPY --from=builder --chown=nextjs:nodejs /app/THIRD_PARTY_NOTICES.md ./THIRD_PARTY_NOTICES.md
+COPY --from=builder --chown=nextjs:nodejs /app/LICENSE /app/NOTICE ./
 COPY --from=builder --chown=nextjs:nodejs /app/licenses ./licenses
 COPY --from=builder --chown=nextjs:nodejs /app/packages/@openmaic/dsl/LICENSE ./licenses/workspace/openmaic-dsl-LICENSE
 COPY --from=builder --chown=nextjs:nodejs /app/packages/@openmaic/generation/LICENSE ./licenses/workspace/openmaic-generation-LICENSE

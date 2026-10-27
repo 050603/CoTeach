@@ -1,8 +1,8 @@
 # 第三方来源与许可
 
-本文件记录 CoTeach 中已经引入的第三方代码、字体和资源，不为 CoTeach 原创部分选择许可证。项目总许可证尚未确定；公开源码、允许使用和允许再分发是不同事项。各第三方文件保留自己的许可，项目将来采用的总许可证不能覆盖或取消这些条款。
+CoTeach 自有代码及文档采用 [Apache License 2.0](LICENSE)，Copyright 2026 李科骏；作者单位为北京师范大学，项目署名见 [NOTICE](NOTICE)。本文件记录引入的第三方代码、字体和资源。各第三方文件保留自己的许可，项目的 Apache-2.0 许可不覆盖或取消这些条款。
 
-工作区包版本以各自 `package.json` 为准，安装依赖以 [pnpm-lock.yaml](pnpm-lock.yaml) 为准。[licenses/README.md](licenses/README.md) 记录随仓库保存的许可原文及来源。下列待确认项关闭前，不应声明“全部内容均为 MIT”或“全部依赖都可无限制商用”。
+工作区包版本以各自 `package.json` 为准，安装依赖以 [pnpm-lock.yaml](pnpm-lock.yaml) 为准。[licenses/README.md](licenses/README.md) 记录随仓库保存的许可原文及来源。不同组件有各自的署名、源码提供或其他条件，不能将所有内容统一声明为 Apache-2.0 或 MIT。
 
 ## 工作区代码
 

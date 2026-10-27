@@ -35,38 +35,38 @@ model User {
   passwordResetRequests         StudentPasswordResetRequest[] @relation("StudentResetRequester")
   passwordResetsApproved        StudentPasswordResetRequest[] @relation("StudentResetApprover")
   courseTeachers                CourseTeacher[]
-  invitationsCreated            CourseInvitation[]        @relation("InvitationCreator")
+  invitationsCreated            CourseInvitation[]            @relation("InvitationCreator")
   enrollments                   Enrollment[]
   templateOwners                ClassroomTemplate[]
   groupMemberships              GroupMember[]
   workPlanItems                 WorkPlanItem[]
   announcementReplies           AnnouncementReply[]
   todoCompletions               TodoCompletion[]
-  uploadedFiles                 FileAsset[]               @relation("FileUploader")
+  uploadedFiles                 FileAsset[]                   @relation("FileUploader")
   aiConversations               AiConversation[]
   aiMessages                    AiMessage[]
   aiTasks                       AiTask[]
-  confirmationsRequested        AiActionConfirmation[]    @relation("ConfirmationRequester")
-  confirmationsDecided          AiActionConfirmation[]    @relation("ConfirmationDecider")
-  supportRecords                AiSupportRecord[]         @relation("SupportCreator")
+  confirmationsRequested        AiActionConfirmation[]        @relation("ConfirmationRequester")
+  confirmationsDecided          AiActionConfirmation[]        @relation("ConfirmationDecider")
+  supportRecords                AiSupportRecord[]             @relation("SupportCreator")
   learningSignals               LearningSignal[]
-  interventions                 Intervention[]            @relation("InterventionCreator")
-  agentDirectives               TeacherAgentDirective[]   @relation("DirectiveCreator")
+  interventions                 Intervention[]                @relation("InterventionCreator")
+  agentDirectives               TeacherAgentDirective[]       @relation("DirectiveCreator")
   learningEvents                LearningEvent[]
   aiInteractionEvents           AiInteractionEvent[]
-  domainEvents                  DomainEvent[]             @relation("DomainEventActor")
-  announcementsCreated          Announcement[]            @relation("AnnouncementCreator")
-  evaluationTargets             Evaluation[]              @relation("EvaluationStudent")
-  evaluationsGiven              Evaluation[]              @relation("EvaluationEvaluator")
-  resourcesCreated              Resource[]                @relation("ResourceCreator")
-  todosCreated                  Todo[]                    @relation("TodoCreator")
-  reflections                   Reflection[]              @relation("ReflectionAuthor")
-  providerCredentials           ProviderCredential[]      @relation("CredentialOwner")
-  loadTestRuns                  LoadTestRun[]             @relation("LoadTestInitiator")
-  maintainedTextbooks           Textbook[]                @relation("TextbookMaintainer")
-  publicDiscussionsCreated      PublicDiscussionSession[] @relation("PublicDiscussionCreator")
-  publicDiscussionsAssigned     PublicDiscussionSession[] @relation("PublicDiscussionStudent")
-  publicDiscussionSoundSessions PublicDiscussionSession[] @relation("PublicDiscussionSoundOwner")
+  domainEvents                  DomainEvent[]                 @relation("DomainEventActor")
+  announcementsCreated          Announcement[]                @relation("AnnouncementCreator")
+  evaluationTargets             Evaluation[]                  @relation("EvaluationStudent")
+  evaluationsGiven              Evaluation[]                  @relation("EvaluationEvaluator")
+  resourcesCreated              Resource[]                    @relation("ResourceCreator")
+  todosCreated                  Todo[]                        @relation("TodoCreator")
+  reflections                   Reflection[]                  @relation("ReflectionAuthor")
+  providerCredentials           ProviderCredential[]          @relation("CredentialOwner")
+  loadTestRuns                  LoadTestRun[]                 @relation("LoadTestInitiator")
+  maintainedTextbooks           Textbook[]                    @relation("TextbookMaintainer")
+  publicDiscussionsCreated      PublicDiscussionSession[]     @relation("PublicDiscussionCreator")
+  publicDiscussionsAssigned     PublicDiscussionSession[]     @relation("PublicDiscussionStudent")
+  publicDiscussionSoundSessions PublicDiscussionSession[]     @relation("PublicDiscussionSoundOwner")
   publicDiscussionTurns         PublicDiscussionTurn[]
 }
 
@@ -121,27 +121,27 @@ model CourseOffering {
   updatedAt     DateTime  @updatedAt
   archivedAt    DateTime?
 
-  teachers            CourseTeacher[]
-  invitations         CourseInvitation[]
+  teachers              CourseTeacher[]
+  invitations           CourseInvitation[]
   passwordResetRequests StudentPasswordResetRequest[]
-  enrollments         Enrollment[]
-  chapters            Chapter[]
+  enrollments           Enrollment[]
+  chapters              Chapter[]
   // ClassroomInstance resolves its offering through Activity -> Chapter.
-  groups              ProjectGroup[]
-  announcements       Announcement[]
-  resources           Resource[]
-  todos               Todo[]
-  conversations       AiConversation[]
-  aiTasks             AiTask[]
-  confirmations       AiActionConfirmation[]
-  supportRecords      AiSupportRecord[]
-  learningSignals     LearningSignal[]
-  interventions       Intervention[]
-  agentDirectives     TeacherAgentDirective[]
-  learningEvents      LearningEvent[]
-  aiInteractionEvents AiInteractionEvent[]
-  domainEvents        DomainEvent[]
-  fileAssets          FileAsset[]
+  groups                ProjectGroup[]
+  announcements         Announcement[]
+  resources             Resource[]
+  todos                 Todo[]
+  conversations         AiConversation[]
+  aiTasks               AiTask[]
+  confirmations         AiActionConfirmation[]
+  supportRecords        AiSupportRecord[]
+  learningSignals       LearningSignal[]
+  interventions         Intervention[]
+  agentDirectives       TeacherAgentDirective[]
+  learningEvents        LearningEvent[]
+  aiInteractionEvents   AiInteractionEvent[]
+  domainEvents          DomainEvent[]
+  fileAssets            FileAsset[]
 
   @@index([status, startsAt])
 }

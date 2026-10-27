@@ -4,7 +4,7 @@
 
 请勿在公开 issue、PR、讨论或 Actions 日志中披露漏洞利用细节、访问令牌、数据库连接、真实账号或课堂数据。
 
-优先查看当前发布仓库的 **Security** 页面：如果显示 **Report a vulnerability**，使用该私密入口。该功能取决于仓库设置，本文件不表示它已经启用。若入口不可用，请先通过已建立的私密联系渠道联系维护者；没有私密渠道时，仅在 issue 中请求安全联系方式，不描述漏洞细节或附带数据。维护者须在正式公开前建立并验证可用的私密报告渠道。
+请通过公开源码仓库的 [Report a vulnerability](https://github.com/050603/CoTeach-OpenSource/security/advisories/new) 向维护者私密报告漏洞，也可从 [Security 页面](https://github.com/050603/CoTeach-OpenSource/security) 进入。报告提交后仅维护者和获邀协作者可见。若入口暂时不可用，仅在 issue 中请求恢复私密报告渠道，不描述漏洞细节或附带真实数据。
 
 报告可包含受影响版本、运行方式、影响范围及基于合成数据的最小复现。不要主动测试他人的部署、读取他人的课堂记录或验证泄露凭据是否仍有效。
 
