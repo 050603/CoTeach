@@ -28,6 +28,17 @@ it('advances across filtered peer events while delivering only scoped invalidati
   expect(JSON.stringify(body)).not.toContain('"private"'); expect(body.nextCursor).toBe(`${timestamp}~${id.replace(/^1/, '2')}`);
 });
 
+it('delivers practice routing and exact mutation versions without draft or receipt content', async () => {
+  mocks.authenticate.mockResolvedValue({ claims: { role: 'teacher', sub: 'teacher', sv: 7 } });
+  mocks.query.mockResolvedValue([{ id, createdAt: new Date(timestamp), eventType: 'COURSE_ACTION', actorId: 'student',
+    participation: { enrollment: { userId: 'student' } }, payload: { scope: 'student', studentId: 'student',
+      actionType: 'UPSERT_SUBMISSION', stageKey: 'make', submissionStatus: 'draft', mutationVersion: 2,
+      action: { payload: { submission: { content: 'private-body' } } }, ack: { requestId: 'private-receipt' } } }]);
+  const body = await (await GET(new Request('http://localhost/api/courses/instance/events'), context)).json();
+  expect(body.events[0].payload.projectPractice).toEqual({ studentId: 'student', immediate: false, mutationVersion: 2 });
+  expect(JSON.stringify(body)).not.toContain('private-body'); expect(JSON.stringify(body)).not.toContain('private-receipt');
+});
+
 it('explains only exact hidden personal versions without covering shared drafts, unknown changes or version holes', async () => {
   const event = (number: number, eventType: string, courseVersion: unknown, source?: string, owner = 'student-1') => ({
     id: `11111111-1111-4111-8111-${number.toString().padStart(12, '0')}`, createdAt: new Date(timestamp),

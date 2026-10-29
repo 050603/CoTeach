@@ -16,20 +16,26 @@ const input = (originalPayload: unknown = { view: { content: "<p>文稿</p>", ve
 beforeEach(() => {
   vi.resetAllMocks(); vi.useFakeTimers(); vi.setSystemTime(new Date("2026-09-27T10:11:12.345Z"));
   mocks.admitted.mockReturnValue(true);
-  mocks.query.mockImplementation(async (_sql, ...values) => [{ payload: { ...JSON.parse(values.at(-1)), sequence: 17 }, reused: false, error_code: null }]);
+  mocks.query.mockImplementation(async (sql, ...values) => sql.join("?").includes('UPDATE "DomainEvent" d SET payload')
+    ? [{ mutationVersion: 19 }]
+    : [{ payload: { ...JSON.parse(values.at(-1)), sequence: 17 }, reused: false, error_code: null }]);
 });
 afterEach(() => vi.useRealTimers());
-describe("admitted archive single-call commit", () => {
-  it("passes original CAS, JS-prepared draft and identical receipt fields in one DB call", async () => {
+describe("atomic archive commit and delivery metadata", () => {
+  it("passes original CAS and JS-prepared draft to the atomic helper, then records its exact locked version", async () => {
     const mark = vi.fn(); const original = input(); const result = await commitDocumentArchive(tx, original, mark);
-    expect(mocks.query).toHaveBeenCalledTimes(1);
+    expect(mocks.query).toHaveBeenCalledTimes(2);
     const [sql, contextJson, originalJson, draftJson, receiptJson] = mocks.query.mock.calls[0];
     expect(sql.join("?")).toContain("openpbl_document_archive_commit_v1");
     expect(JSON.parse(originalJson)).toEqual(original.originalPayload);
     expect(JSON.parse(draftJson)).toEqual({ view: { content: "<p>文稿</p>", version: 4, status: "submitted", submittedAt: "2026-09-27T10:11:12.345Z" }, extra: { retained: true } });
     expect(JSON.parse(contextJson)).toMatchObject({ sessionVersion: 7, filename: "a_b_文稿.docx", sourceHtml: "<p>文稿</p>", submittedAt: "2026-09-27T10:11:12.345Z" });
-    expect(result.payload).toEqual({ ...JSON.parse(receiptJson), sequence: 17 });
+    expect(result.payload).toEqual({ ...JSON.parse(receiptJson), sequence: 17, mutationVersion: 19 });
     expect(result.payload).toMatchObject({ sourceVersion: 3, submissionVersion: 4, stageKey: "make", submissionId: "view-id", size: 123 });
+    const [metadataSql, ...metadataValues] = mocks.query.mock.calls[1];
+    expect(metadataSql.join("?")).toContain('ci."runtimeConfig" -> \'version\'');
+    expect(metadataSql.join("?")).toContain('RETURNING d.payload -> \'mutationVersion\' AS "mutationVersion"');
+    expect(metadataValues).toEqual(["course", "receipt", "student", "person"]);
     expect(mark.mock.calls).toEqual([["lock_scope_write"]]);
   });
   it("freezes the optional revision note in the draft and immutable receipt", async () => {
@@ -49,10 +55,36 @@ describe("admitted archive single-call commit", () => {
     await expect(commitDocumentArchive(tx, input())).rejects.toMatchObject({ code, status });
     expect(mocks.query).toHaveBeenCalledTimes(1);
   });
-  it("returns a replay receipt unchanged, without regenerating its metadata", async () => {
-    const receipt = { versionId: "original-version", sequence: 8, submittedAt: "old", fingerprint: "original" };
+  it.each([undefined, 6])("returns a replay receipt with mutationVersion %j unchanged instead of assigning the current version", async mutationVersion => {
+    const receipt = { versionId: "original-version", sequence: 8, submittedAt: "old", fingerprint: "original", ...(mutationVersion === undefined ? {} : { mutationVersion }) };
     mocks.query.mockResolvedValue([{ payload: receipt, reused: true, error_code: null }]);
     expect(await commitDocumentArchive(tx, input())).toEqual({ payload: receipt, reused: true });
+    expect(mocks.query).toHaveBeenCalledTimes(1);
+  });
+  it("records the exact post-write version on the separate-query fallback", async () => {
+    mocks.admitted.mockReturnValue(false);
+    mocks.query.mockResolvedValueOnce([{ userStatus: "ACTIVE", userRole: "STUDENT", sessionVersion: 7,
+      researchKey: "research", instanceStatus: "TEACHING", offeringStatus: "OPEN", enrollmentStatus: "ACTIVE",
+      archivedAt: null, unchanged: true, receipt: null, sequence: 17 }]);
+    mocks.query.mockResolvedValueOnce([{ id: "version" }]);
+    const result = await commitDocumentArchive(tx, input());
+    expect(result.payload).toMatchObject({ sequence: 17, mutationVersion: 19 });
+    expect(mocks.query).toHaveBeenCalledTimes(3);
+    expect(mocks.query.mock.calls[2][0].join("?")).toContain('UPDATE "DomainEvent" d SET payload');
+  });
+  it.each([undefined, 6])("does not reassign version %j when a fallback receipt wins during rendering", async mutationVersion => {
+    mocks.admitted.mockReturnValue(false);
+    const receipt = { fingerprint: "fingerprint", versionId: "original-version", ...(mutationVersion === undefined ? {} : { mutationVersion }) };
+    mocks.query.mockResolvedValueOnce([{ userStatus: "ACTIVE", userRole: "STUDENT", sessionVersion: 7,
+      enrollmentStatus: "ACTIVE", receipt }]);
+    expect(await commitDocumentArchive(tx, input())).toEqual({ payload: receipt, reused: true });
+    expect(mocks.query).toHaveBeenCalledTimes(1);
+  });
+  it("propagates metadata failure so the enclosing transaction rolls back the entire archive", async () => {
+    const error = new Error("metadata write failed");
+    const implementation = mocks.query.getMockImplementation()!;
+    mocks.query.mockImplementationOnce(implementation).mockRejectedValueOnce(error);
+    await expect(commitDocumentArchive(tx, input())).rejects.toBe(error);
   });
   it("propagates database rejection verbatim instead of hiding rollback/timeout failures", async () => {
     const error = new Error("injected audit failure"); mocks.query.mockRejectedValue(error);

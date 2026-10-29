@@ -172,6 +172,50 @@ async function mountLecture(page: Page, stream = false) {
   };
 }
 
+test('maximizes the second-stage lesson without clipping slides or playback controls', async ({ page }, info) => {
+  test.setTimeout(60_000);
+  const viewports = [{ width: 1920, height: 1080 }, { width: 1366, height: 768 }, { width: 1280, height: 480 },
+    { width: 768, height: 1024 }, { width: 390, height: 844 }, { width: 844, height: 390 }];
+  await page.setViewportSize(viewports[0]);
+  const fixture = await mountLecture(page);
+  const slide = page.locator('[class~="group/canvas"] .select-none > .absolute').first();
+  const measure = () => slide.evaluate(node => {
+    const bounds = node.getBoundingClientRect();
+    const frame = node.parentElement!.getBoundingClientRect();
+    const host = node.closest('[data-stage-host-mode]')!.getBoundingClientRect();
+    return { slide: bounds.toJSON(), frame: frame.toJSON(), host: host.toJSON(),
+      fill: bounds.width / Math.min(frame.width, frame.height * 16 / 9),
+      overflow: document.documentElement.scrollWidth - innerWidth };
+  });
+  for (const viewport of viewports) {
+    await page.setViewportSize(viewport);
+    await expect(slide).toBeVisible();
+    await expect.poll(async () => (await measure()).host.right).toBeGreaterThan(viewport.width / 2);
+    await expect.poll(async () => (await measure()).fill).toBeGreaterThan(0.99);
+    const geometry = await measure();
+    await info.attach(`lesson-${viewport.width}x${viewport.height}`, {
+      body: JSON.stringify(geometry), contentType: 'application/json',
+    });
+    await page.screenshot({ path: info.outputPath(`lesson-${viewport.width}x${viewport.height}.png`) });
+    expect(geometry.host.x).toBeLessThanOrEqual(9);
+    expect(viewport.width - geometry.host.right).toBeLessThanOrEqual(9);
+    expect(geometry.slide.width / geometry.slide.height).toBeCloseTo(16 / 9, 2);
+    expect(geometry.slide.x).toBeGreaterThanOrEqual(geometry.frame.x - 1);
+    expect(geometry.slide.right).toBeLessThanOrEqual(geometry.frame.right + 1);
+    expect(geometry.slide.y).toBeGreaterThanOrEqual(geometry.frame.y - 1);
+    expect(geometry.slide.bottom).toBeLessThanOrEqual(geometry.frame.bottom + 1);
+    expect(geometry.overflow).toBeLessThanOrEqual(1);
+    await expect(page.getByPlaceholder('这里没听懂？问一下')).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole('button', { name: /下一页/ })).toBeInViewport({ ratio: 1 });
+    await page.getByRole('button', { name: /下一页/ }).click({ trial: true });
+  }
+  await page.getByRole('button', { name: /下一页/ }).click();
+  await expect(slide.locator('[data-slide-element-id="title"]')).toHaveText('科学观察第2页');
+  await page.getByRole('button', { name: /上一页/ }).click();
+  await expect(slide.locator('[data-slide-element-id="title"]')).toHaveText('科学观察第1页');
+  expect(fixture.errors).toEqual([]);
+});
+
 for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024 }, { width: 1024, height: 768 },
   { width: 390, height: 844 }, { width: 390, height: 480 }, { width: 320, height: 568 }, { width: 844, height: 390 }, { width: 568, height: 320 }]) {
   test.describe(`随课提问 ${viewport.width}x${viewport.height}`, () => {
@@ -240,7 +284,7 @@ test('shows supplementary knowledge without invented textbook sources and still 
   const release = fixture.holdSupplementaryAnswer();
   await page.getByPlaceholder('这里没听懂？问一下').fill('什么是劣构问题？');
   await page.getByRole('button', { name: '发送问题', exact: true }).click();
-  try { await expect(page.getByPlaceholder('正在组织回答…')).toBeVisible(); }
+  try { await expect(page.getByRole('log').getByRole('status').locator('[data-ai-thinking-text]')).toHaveText('正在组织回答'); }
   finally { release(); }
   await expect(page.getByText(/劣构问题的目标、条件或评价标准不完全明确/)).toBeVisible();
   await expect(page.getByRole('log').getByRole('group', { name: '教材出处', exact: true })).toHaveCount(0);

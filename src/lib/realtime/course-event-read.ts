@@ -33,7 +33,13 @@ export async function readCourseEvents(
         'scope', CASE WHEN d.payload -> 'scope' = '"student"'::jsonb THEN d.payload -> 'scope' END,
         'studentId', CASE WHEN jsonb_typeof(d.payload -> 'studentId') = 'string' THEN d.payload -> 'studentId' END,
         'courseVersion', CASE WHEN jsonb_typeof(d.payload -> 'courseVersion') = 'number' THEN d.payload -> 'courseVersion' END,
-        'source', CASE WHEN d.payload -> 'source' = '"learning-events"'::jsonb THEN d.payload -> 'source' END,
+        'source', CASE WHEN jsonb_typeof(d.payload -> 'source') = 'string' THEN d.payload -> 'source' END,
+        'actionType', CASE WHEN d."eventType" = 'COURSE_ACTION' THEN d.payload #> '{action,type}' END,
+        'stageKey', CASE WHEN d."eventType" = 'COURSE_ACTION' THEN d.payload #> '{action,payload,submission,stageKey}'
+          ELSE d.payload -> 'stageKey' END,
+        'submissionStatus', CASE WHEN d."eventType" = 'COURSE_ACTION' THEN d.payload #> '{action,payload,submission,status}' END,
+        'mutationVersion', CASE WHEN d."eventType" = 'COURSE_ACTION' THEN d.payload #> '{ack,courseVersion}'
+          WHEN d."eventType" IN ('document_version_submitted', 'code_version_submitted') THEN d.payload -> 'mutationVersion' END,
         'projection', CASE WHEN d."eventType" = 'projection-changed'
           AND jsonb_typeof(d.payload -> 'projection') = 'object' THEN d.payload -> 'projection' END
       ) AS payload,

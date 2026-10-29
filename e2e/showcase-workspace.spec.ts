@@ -108,6 +108,7 @@ for (const profile of desktopAcceptanceProfiles([{ width: 1024, height: 576 }, {
     expect(geometry.right).toBeLessThanOrEqual(geometry.viewportWidth + 1);
     expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.viewportWidth + 1);
     if (contentWidth > 767) {
+      expect(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight)).toBeLessThanOrEqual(1);
       expect(sidebarBox!.x + sidebarBox!.width).toBeLessThan(geometry.left);
       expect(Math.abs(sidebarBox!.y - geometry.top)).toBeLessThanOrEqual(1);
       if (geometry.viewportHeight >= 500) {
@@ -130,6 +131,14 @@ for (const profile of desktopAcceptanceProfiles([{ width: 1024, height: 576 }, {
     await page.getByRole("option", { name: /校园节能成果报告/ }).click();
     const documentPreview = page.locator('[aria-label="最终文档预览"]');
     await expect(documentPreview.getByText("项目成果页眉")).toBeVisible();
+    const readingArea = await documentPreview.evaluate(element => {
+      const paper = element.firstElementChild as HTMLElement;
+      const css = getComputedStyle(paper);
+      return { width: paper.clientWidth, available: element.clientWidth,
+        contentWidth: paper.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) };
+    });
+    expect(readingArea.width).toBeGreaterThanOrEqual(Math.min(1120, readingArea.available - 24) - 1);
+    expect(readingArea.contentWidth).toBeGreaterThanOrEqual(readingArea.width - 41);
     await expect(documentPreview.getByRole("table")).toBeVisible();
     await documentPreview.scrollIntoViewIfNeeded();
     const documentBox = await preview.boundingBox();

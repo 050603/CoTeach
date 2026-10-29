@@ -57,6 +57,25 @@ const commitErrors: Record<string, { message: string; status: number }> = {
   COURSE_LOCKED: { message: "课堂已结束，无法提交", status: 409 },
 };
 
+/** Only a newly committed archive may take the current locked course version.
+ * Replayed receipts retain their original metadata, including older receipts
+ * without a version. Return the routing scalar without rereading audit bodies.
+ */
+async function recordDocumentMutationVersion(tx: Prisma.TransactionClient, input: DocumentArchiveCommit): Promise<number> {
+  const [receipt] = await tx.$queryRaw<Array<{ mutationVersion: unknown }>>`
+    UPDATE "DomainEvent" d SET payload = jsonb_set(d.payload, '{mutationVersion}', ci."runtimeConfig" -> 'version', true)
+    FROM "ClassroomInstance" ci
+    WHERE ci.id = ${input.courseId} AND d."classroomInstanceId" = ci.id
+      AND d."idempotencyKey" = ${input.receiptKey} AND d."eventType" = 'document_version_submitted'
+      AND d."actorId" = ${input.studentId} AND d."participationId" = ${input.participationId}
+      AND jsonb_typeof(ci."runtimeConfig" -> 'version') = 'number'
+    RETURNING d.payload -> 'mutationVersion' AS "mutationVersion"`;
+  if (!Number.isSafeInteger(receipt?.mutationVersion) || Number(receipt?.mutationVersion) <= 0) {
+    throw new Error("Document archive commit returned an invalid mutation version");
+  }
+  return Number(receipt.mutationVersion);
+}
+
 /** Render/write the file before entering this short transaction. All durable facts commit together. */
 export async function commitDocumentArchive(tx: Prisma.TransactionClient, input: DocumentArchiveCommit, mark?: (phase: "lock" | "scope" | "lock_scope" | "lock_scope_write" | "write") => void) {
   const artifactId = `document:${input.submissionId}`;
@@ -82,7 +101,6 @@ export async function commitDocumentArchive(tx: Prisma.TransactionClient, input:
       SELECT * FROM public.openpbl_document_archive_commit_v1(
         ${JSON.stringify(context)}::jsonb, ${JSON.stringify(input.originalPayload)}::jsonb,
         ${prepared.nextPayload}::jsonb, ${JSON.stringify(prepared.payload)}::jsonb)`;
-    mark?.("lock_scope_write");
     if (!result) throw new Error("Document archive commit returned no result");
     if (result.error_code !== null) {
       const mapped = Object.hasOwn(commitErrors, result.error_code) ? commitErrors[result.error_code] : undefined;
@@ -92,7 +110,11 @@ export async function commitDocumentArchive(tx: Prisma.TransactionClient, input:
     if (!result.payload || typeof result.payload !== "object" || Array.isArray(result.payload) || typeof result.reused !== "boolean") {
       throw new Error("Document archive commit returned an invalid receipt");
     }
-    return { payload: result.payload as Record<string, unknown>, reused: result.reused };
+    const payload = result.reused ? result.payload as Record<string, unknown> : {
+      ...result.payload, mutationVersion: await recordDocumentMutationVersion(tx, input),
+    };
+    mark?.("lock_scope_write");
+    return { payload, reused: result.reused };
   } else {
     // Internal callers without admission retain advisory -> row -> fresh read.
     await lockProjectedCourse(tx, input.courseId);
@@ -165,6 +187,7 @@ export async function commitDocumentArchive(tx: Prisma.TransactionClient, input:
         to_jsonb(COALESCE(("runtimeConfig"->>'version')::numeric, 1) + 1)), "updatedAt" = ${now}
       WHERE id = ${input.courseId} RETURNING id
     ) SELECT version.id FROM version CROSS JOIN submission CROSS JOIN receipt CROSS JOIN audit CROSS JOIN course`;
+  const mutationVersion = await recordDocumentMutationVersion(tx, input);
   mark?.("write");
-  return { payload, reused: false };
+  return { payload: { ...payload, mutationVersion }, reused: false };
 }

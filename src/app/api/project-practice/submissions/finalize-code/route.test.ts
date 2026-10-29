@@ -9,10 +9,11 @@ vi.mock("@/lib/ai-collaboration/legacy-scope", () => ({ legacyAiError: (error: {
 import { POST } from "./route";
 const body = { courseId: "course", submissionId: "submission", stageKey: "make", expectedVersion: 2, requestId: "request", revisionNote: " 添加边界测试 " };
 const request = (value = body) => new Request("http://localhost/api/project-practice/submissions/finalize-code", { method: "POST", body: JSON.stringify(value) });
-beforeEach(() => { vi.resetAllMocks(); mocks.auth.mockResolvedValue({ claims: { role: "student", sub: "student", sv: 1 } }); mocks.commit.mockResolvedValue({ versionId: "version", sequence: 1, submittedAt: "now", submissionVersion: 3 }); });
+beforeEach(() => { vi.resetAllMocks(); mocks.auth.mockResolvedValue({ claims: { role: "student", sub: "student", sv: 1 } }); mocks.commit.mockResolvedValue({ versionId: "version", sequence: 1, submittedAt: "now", submissionVersion: 3, mutationVersion: 12 }); });
 it("accepts a bounded note, returns the frozen version and wakes process evaluation only after success", async () => {
   const response = await POST(request()); expect(response.status).toBe(200); expect(await response.json()).toMatchObject({ versionId: "version", submissionVersion: 3 });
   expect(mocks.commit.mock.calls[0][2]).toMatchObject({ revisionNote: "添加边界测试" }); expect(mocks.notify).toHaveBeenCalledWith("course", "student", true);
+  expect(mocks.publish.mock.calls[0][1].payload).toMatchObject({ source: "code-finalized", scope: "student", studentId: "student", mutationVersion: 12 });
 });
 it.each([{ ...body, sourceHtml: "forged" }, { ...body, expectedVersion: 0 }, { ...body, revisionNote: "x".repeat(2001) }])("rejects unsupported client data before any mutation", async value => {
   expect((await POST(request(value))).status).toBe(400); expect(mocks.commit).not.toHaveBeenCalled();

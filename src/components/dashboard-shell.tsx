@@ -329,6 +329,7 @@ export function DashboardShell({
   backLabel,
 }: DashboardShellProps) {
   const isTeacher = role === "teacher";
+  const isStudentClassroom = !isTeacher && Boolean(studentClassroomCourse);
   return (
     <div
       className={cn(
@@ -357,19 +358,14 @@ export function DashboardShell({
               ? cn(
                   "mx-auto h-full min-h-0 w-full overflow-hidden px-4 md:px-5",
                   wide ? "pbl-wide-container" : "pbl-dashboard-container",
-                  wide && styles.learningViewport,
+                  (wide || isStudentClassroom) && styles.classroomContent,
                 )
               : cn(
-                  "mx-auto w-full px-4 pb-10 md:px-5",
+                  "mx-auto w-full px-4 md:px-5",
+                  isStudentClassroom ? styles.classroomFlow : "pb-10",
                   wide ? "pbl-wide-container" : "pbl-dashboard-container",
+                  isStudentClassroom && styles.classroomContent,
                 )}
-          style={viewportLocked && wide
-            ? {
-                // Keep the actual learning surface at no more than 16:9. The
-                // rem offsets track the scaled classroom header and padding.
-                maxWidth: "calc(177.7778dvh - 8rem + 2.5rem)",
-              }
-            : undefined}
         >
           {subtitle ? <p className="mb-2 text-sm font-medium text-[var(--pbl-text-muted)]">{subtitle}</p> : null}
           {children}

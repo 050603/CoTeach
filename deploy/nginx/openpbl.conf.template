@@ -161,7 +161,7 @@ server {
     }
 
     location /ws {
-        limit_conn per_ip_websocket 150;
+        limit_conn per_ip_websocket ${OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP};
         proxy_pass http://openpbl_ws;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;

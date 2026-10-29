@@ -14,6 +14,11 @@ case "$template" in
   *) echo 'Unknown OPENPBL_NGINX_TEMPLATE' >&2; exit 1 ;;
 esac
 : "${PUBLIC_HOST:?Set PUBLIC_HOST}"
+OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP=${OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP:-1000}
+case "$OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP" in
+  *[!0-9]*|0|0*) echo 'OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP must be a positive integer' >&2; exit 1 ;;
+esac
+export OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP
 source_dir=$(CDPATH= cd "$(dirname "$0")" && pwd)
 [ -s "$source_dir/$template" ] || { echo "Missing Nginx template: $template" >&2; exit 1; }
 

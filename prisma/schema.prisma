@@ -1628,6 +1628,7 @@ model DomainEvent {
   participation     ClassroomParticipation? @relation(fields: [participationId], references: [id], onDelete: Restrict)
 
   @@index([researchKey, createdAt])
+  @@index([classroomInstanceId, createdAt, id])
   @@index([offeringId, createdAt, id])
   @@index([offeringId, createdAt])
   @@index([eventType, createdAt])

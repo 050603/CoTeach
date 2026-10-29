@@ -2,7 +2,8 @@
   display: grid;
   grid-template-columns: minmax(17rem, 20rem) minmax(0, 1fr);
   gap: .75rem;
-  height: max(24rem, calc(100dvh - 5.25rem));
+  height: var(--classroom-workspace-height, calc(100dvh - 5.25rem));
+  min-height: 0;
   min-width: 0;
 }
 

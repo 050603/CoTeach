@@ -153,7 +153,7 @@ describe("teacher content monitoring", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(16_000); });
     expect(fetch).toHaveBeenCalledTimes(1);
     hidden.mockReturnValue(false);
-    await act(async () => { fireEvent(document, new Event("visibilitychange")); });
+    await act(async () => { fireEvent(document, new Event("visibilitychange")); await vi.advanceTimersByTimeAsync(0); });
     expect(fetch).toHaveBeenCalledTimes(2);
     view.rerender(<EmbeddedMonitor active={false} />);
     await act(async () => { await vi.advanceTimersByTimeAsync(16_000); });
@@ -259,6 +259,19 @@ describe("teacher content monitoring", () => {
     expect(result.current.studentCounts).toEqual(counts);
   });
 
+  it("clears saved reminder evidence when access is revoked, including a non-JSON response", async () => {
+    const { result } = renderHook(() => useTeacherContentMonitor(course));
+    await waitFor(() => expect(result.current.events).toHaveLength(1));
+    fetch.mockResolvedValueOnce(new Response("Forbidden", { status: 403 }));
+    await act(async () => { await result.current.refresh(); });
+    expect(result.current.events).toBeUndefined();
+    expect(result.current.studentCounts).toBeUndefined();
+    expect(result.current.error).toContain("不可访问");
+    const requests = fetch.mock.calls.length;
+    await act(async () => { await result.current.refresh(); });
+    expect(fetch).toHaveBeenCalledTimes(requests);
+  });
+
   it("refreshes complete student totals after teacher review readback", async () => {
     let reviewed = false;
     fetch.mockImplementation(async (_url: string, options: RequestInit) => {
@@ -301,7 +314,7 @@ describe("teacher content monitoring", () => {
     expect(fetch).toHaveBeenCalledTimes(previousRequests);
     expect(result.current.studentCounts).toEqual(counts);
     hidden.mockReturnValue(false);
-    await act(async () => { fireEvent(document, new Event("visibilitychange")); });
+    await act(async () => { fireEvent(document, new Event("visibilitychange")); await vi.advanceTimersByTimeAsync(0); });
     expect(fetch).toHaveBeenCalledTimes(previousRequests + 1);
   });
 

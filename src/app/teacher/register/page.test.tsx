@@ -79,9 +79,9 @@ describe("registration panels", () => {
     expect(initialPanel).toHaveAttribute("aria-labelledby", registerTab.id);
     fireEvent.change(await screen.findByLabelText("登录账号"), { target: { value: "teacher.one" } });
     fireEvent.change(screen.getByLabelText("登录密码"), { target: { value: "teacher-password" } });
-    fireEvent.click(registerTab);
+    fireEvent.mouseDown(registerTab, { button: 0, ctrlKey: false });
     expect(screen.getByLabelText("登录密码")).toHaveValue("teacher-password");
-    fireEvent.click(statusTab);
+    fireEvent.mouseDown(statusTab, { button: 0, ctrlKey: false });
     const statusPanel = screen.getByRole("tabpanel", { name: "查看审核状态" });
     expect(statusTab).toHaveAttribute("aria-selected", "true");
     expect(registerTab).toHaveAttribute("aria-selected", "false");

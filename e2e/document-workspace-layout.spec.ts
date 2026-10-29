@@ -530,13 +530,27 @@ test('code teammate full-screen input preserves the draft and sends once', async
 });
 
 for (const viewport of [
-  { width: 1440, height: 900 }, { width: 1280, height: 720 }, { width: 1024, height: 768 },
+  { width: 1920, height: 1080 }, { width: 1440, height: 900 }, { width: 1280, height: 720 }, { width: 1024, height: 768 },
   { width: 768, height: 1024 }, { width: 754, height: 720 }, { width: 752, height: 720 },
   { width: 390, height: 844 }, { width: 844, height: 390 },
 ]) {
   test(`document and teammate share available space at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
     const audit = await fixture(page);
+    const writingArea = await audit.workspace.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      const editor = element.querySelector<HTMLElement>('[data-slate-editor="true"]')!;
+      const css = getComputedStyle(editor);
+      return { left: bounds.left, right: bounds.right, width: bounds.width,
+        writingWidth: editor.clientWidth - parseFloat(css.paddingLeft) - parseFloat(css.paddingRight) };
+    });
+    expect(writingArea.left).toBeLessThanOrEqual(9);
+    expect(viewport.width - writingArea.right).toBeLessThanOrEqual(9);
+    if (viewport.width >= 1280) {
+      expect(writingArea.writingWidth).toBeGreaterThanOrEqual(1000);
+      expect(writingArea.writingWidth).toBeLessThanOrEqual(1121);
+      await page.screenshot({ path: info.outputPath('wide-document.png') });
+    }
     const entry = page.getByRole('button', { name: '唤醒 AI 组员', exact: true });
     await expect(entry).toHaveText('点击唤醒组员');
     expect((await entry.boundingBox())!.height).toBeGreaterThanOrEqual(44);

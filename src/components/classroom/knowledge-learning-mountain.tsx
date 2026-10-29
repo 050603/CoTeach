@@ -25,18 +25,22 @@ export function knowledgeMountainBins(rows: StudentRow[]) {
   return { bins, unknown };
 }
 
-/** Horizontal control handles keep every segment between its two observed counts. */
+/** Baseline tails close the silhouette; horizontal handles prevent overshooting observed counts. */
 export function knowledgeMountainCurve(counts: number[]) {
   const baseline = 134;
   const max = Math.max(1, ...counts);
-  const points = counts.map((count, index) => ({ x: 36 + index * 72, y: baseline - count / max * 112 }));
+  const points = [
+    { x: 0, y: baseline },
+    ...counts.map((count, index) => ({ x: 36 + index * 72, y: baseline - count / max * 112 })),
+    { x: 720, y: baseline },
+  ];
   const curve = points.reduce((path, point, index) => {
     if (index === 0) return `M ${point.x} ${point.y}`;
     const before = points[index - 1]!;
     const handle = (point.x - before.x) / 3;
     return `${path} C ${before.x + handle} ${before.y}, ${point.x - handle} ${point.y}, ${point.x} ${point.y}`;
   }, "");
-  return { curve, area: `${curve} L 720 ${baseline} L 0 ${baseline} Z` };
+  return { curve, area: `${curve} Z` };
 }
 
 function currentSection(course: Course, row: StudentRow): string {

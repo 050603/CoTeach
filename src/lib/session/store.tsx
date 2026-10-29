@@ -89,6 +89,8 @@ import {
   type RealtimeTransportMode,
 } from "@/lib/realtime/sync-policy";
 import { createCourseRefreshScheduler } from "@/lib/realtime/course-refresh-scheduler";
+import { coverPracticeVersions, projectPracticeEventHint } from "@/lib/realtime/project-practice-events";
+import { notifyProjectPracticeInvalidated, PROJECT_PRACTICE_SCOPE_STALE_EVENT } from "@/lib/browser/project-practice-invalidation";
 import { decodeEventCursor } from "@/lib/realtime/event-cursor";
 import { advanceCourseVersionCoverage, PRIVATE_VERSION_COVERAGE_PROTOCOL } from "@/lib/realtime/course-version-coverage";
 import { createCourseCatchUpCoordinator } from "@/lib/realtime/course-catchup-coordinator";
@@ -515,6 +517,8 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
   const wsCourseIdRef = useRef<string | undefined>(undefined);
   const wsModeRef = useRef<"websocket" | "polling">("polling");
   const eventCursorRef = useRef<Record<string, string>>({});
+  const teacherFullSnapshotVersionRef = useRef<Record<string, number>>({});
+  const teacherPracticeVersionRef = useRef<Record<string, number>>({});
   // A projection receipt can raise Course.version without reading the rest of
   // its state. Keep personal-event coverage separate from that UI version and
   // anchor it only to a full, accepted snapshot for this authenticated owner.
@@ -743,12 +747,14 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
       // Initial session hydration can arrive after a newer per-course snapshot.
       let acceptedBootstrapCourse = false;
       let acceptedStudentSnapshot: Course | undefined;
+      let acceptedTeacherSnapshot: Course | undefined;
       next.courses = next.courses.map((incoming) => {
         const current = sameReadIdentity && retainTeacherProjection
           ? previousState.courses.find((course) => course.id === incoming.id) : undefined;
         if (current && (current.version ?? 0) > (incoming.version ?? 0)) return current;
         if (incoming.id === bootstrap?.courseId && Number.isSafeInteger(incoming.version)) acceptedBootstrapCourse = true;
         if (incoming.id === requestedStudentClassroom && fetched.user.role === "student") acceptedStudentSnapshot = incoming;
+        if (incoming.id === teacherClassroom && fetched.user.role === "teacher") acceptedTeacherSnapshot = incoming;
         if (!current) return incoming;
         return { ...incoming, uiState: mergeCourseUiStateWithProjectionGuard(current.uiState, incoming.uiState, hasProjectionWork(incoming.id)) };
       });
@@ -782,6 +788,9 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
         ? { scopeEpoch: flight.scopeEpoch, path: requestPath, courseId: authenticatedTeacherClassroom, actorName: fetched.user.name }
         : undefined;
       if (acceptedStudentSnapshot && (currentCourseScope || changedReadIdentity)) rememberStudentSnapshotVersion(acceptedStudentSnapshot);
+      if (acceptedTeacherSnapshot && currentCourseScope) {
+        teacherFullSnapshotVersionRef.current[acceptedTeacherSnapshot.id] = acceptedTeacherSnapshot.version ?? 0;
+      }
       // Only this accepted, authenticated snapshot can seed the initial cursor.
       // Retained newer courses, optimistic-save guards and early no-op returns
       // must not acknowledge metadata from a discarded response.
@@ -1254,6 +1263,8 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
   // a lower-frequency durable cursor check for cross-instance correctness.
   function teardownWebSocket() {
     courseRequestEpochRef.current += 1;
+    teacherPracticeVersionRef.current = {};
+    teacherFullSnapshotVersionRef.current = {};
     courseEtagsRef.current.clear();
     courseReadControllerRef.current.abort();
     courseReadControllerRef.current = new AbortController();
@@ -1594,6 +1605,8 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
     );
     stateRef.current = next;
     rememberStudentSnapshotVersion(body.course);
+    teacherPracticeVersionRef.current[courseId] = body.course.version ?? 0;
+    teacherFullSnapshotVersionRef.current[courseId] = body.course.version ?? 0;
     const etag = response.headers.get("ETag");
     if (etag) courseEtagsRef.current.set(courseId, { etag, version: body.course.version ?? 0 });
     else courseEtagsRef.current.delete(courseId);
@@ -1640,9 +1653,13 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
     const localVersion = stateRef.current.courses.find(
       (course) => course.id === courseId,
     )?.version ?? 0;
+    const practiceHints = body.events.map(event => routeTeacherPracticeEvent(courseId, event.type, event.payload));
+    const teacherCoverage = getClientRole() === "teacher"
+      ? Math.max(teacherFullSnapshotVersionRef.current[courseId] ?? 0, teacherPracticeVersionRef.current[courseId] ?? 0)
+      : localVersion;
     let versionGap = body.requiresReconciliation === true
       && typeof body.courseVersion === "number"
-      && body.courseVersion > localVersion;
+      && body.courseVersion > teacherCoverage;
     const reconciled = reconciledStudentVersionRef.current;
     const identity = authenticatedStudentIdentityRef.current;
     const coverage = body.privateVersionCoverage;
@@ -1662,20 +1679,31 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
         versionGap = body.requiresReconciliation === true && serverVersion > coveredPrivateVersion;
       }
     }
-    const projectionsApplied = body.events.length > 0
-      && body.events.every((event) => applyProjectionEvent(courseId, {
+    const eventsApplied = body.events.length > 0
+      && body.events.every((event, index) => practiceHints[index] || applyProjectionEvent(courseId, {
         type: event.type,
         courseVersion: event.courseVersion,
         cursor: event.cursor,
         payload: event.payload ?? undefined,
       }));
+    const practiceVersion = eventsApplied ? coverPracticeVersions(teacherCoverage,
+      body.events.map((event, index) => practiceHints[index]?.mutationVersion
+        ?? (event.type === "projection-changed" ? event.courseVersion : undefined))) : teacherCoverage;
+    if (getClientRole() === "teacher" && typeof body.courseVersion === "number") {
+      versionGap = body.requiresReconciliation === true && body.courseVersion > practiceVersion;
+    }
+    // The canonical version can be ahead of a bounded event page. Read the
+    // remaining classified pages before deciding that a version is missing.
+    const pendingPracticePage = getClientRole() === "teacher" && body.hasMore
+      && eventsApplied;
     if (
-      (body.events.length > 0 && !projectionsApplied)
-      || (versionGap && !projectionsApplied)
+      (body.events.length > 0 && !eventsApplied)
+      || (versionGap && !pendingPracticePage && (!eventsApplied || getClientRole() === "teacher"))
     ) {
       const refreshed = await refreshCourse(courseId, body.nextCursor);
       if (!refreshed) return;
     } else {
+      if (getClientRole() === "teacher") teacherPracticeVersionRef.current[courseId] = practiceVersion;
       eventCursorRef.current[courseId] = latestEventCursor(
         eventCursorRef.current[courseId],
         body.nextCursor,
@@ -1685,6 +1713,16 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
       }
     }
     if (body.hasMore) await catchUpCourseEvents(courseId);
+  }
+
+  function routeTeacherPracticeEvent(courseId: string, type: string | undefined, payload?: Record<string, unknown> | null) {
+    const course = stateRef.current.courses.find(item => item.id === courseId);
+    if (getClientRole() !== "teacher" || course?.stages[course.currentStageIndex]?.key !== "make"
+      || !/^\/teacher\/teach\//.test(window.location.pathname)) return;
+    const hint = projectPracticeEventHint(type, payload);
+    if (!hint) return;
+    notifyProjectPracticeInvalidated({ courseId, studentId: hint.studentId, immediate: hint.immediate });
+    return hint;
   }
 
   async function seedCourseRealtime(courseId: string, epoch: number): Promise<boolean> {
@@ -1710,6 +1748,8 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
   async function syncCourseRealtime(courseId: string, requireFreshCatchUp = true) {
     const epoch = courseRequestEpochRef.current;
     if (!isCurrentCourseRead(courseId, epoch)) return;
+    // A transport recovery cannot rely on the prior delivery watermark.
+    if (requireFreshCatchUp) delete teacherPracticeVersionRef.current[courseId];
     if (!courseCatchUpCoordinatorRef.current) {
       courseCatchUpCoordinatorRef.current = createCourseCatchUpCoordinator({
         isCurrent: () => isCurrentCourseRead(courseId, epoch),
@@ -1913,6 +1953,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
               );
               return;
             }
+            if (routeTeacherPracticeEvent(courseId, parsed.event?.type, parsed.event?.payload)) return;
             if (applyProjectionEvent(courseId, {
               type: parsed.event?.type,
               courseVersion: typeof parsed.event?.payload?.courseVersion === "number"
@@ -2059,7 +2100,14 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
   // Tear down both transports on unmount.
   useEffect(() => {
     const projectionQueues = projectionQueuesRef.current;
+    const recoverPracticeScope = (event: Event) => {
+      const courseId = (event as CustomEvent<{ courseId?: string }>).detail?.courseId;
+      if (!courseId || courseId !== wsCourseIdRef.current || getClientRole() !== "teacher" || document.hidden) return;
+      void refreshCourse(courseId, undefined, "classroom-control").catch(recordCourseSyncFailure);
+    };
+    window.addEventListener(PROJECT_PRACTICE_SCOPE_STALE_EVENT, recoverPracticeScope);
     return () => {
+      window.removeEventListener(PROJECT_PRACTICE_SCOPE_STALE_EVENT, recoverPracticeScope);
       teardownWebSocket();
       for (const queue of projectionQueues.values()) queue.dispose();
       projectionQueues.clear();

@@ -76,7 +76,7 @@ function locationFor(source: AiInteractionEvent["source"]): InteractionLocation 
   return "sidebar";
 }
 
-const PRACTICE_THREAD_KEYS = new Set([
+export const PRACTICE_THREAD_KEYS = new Set([
   "ai-collaboration:make",
   "ai-collaboration-comments:make",
   "ai-collaboration:external-artifact:make",

@@ -18,6 +18,7 @@ import { readStudentCourseCommon } from "./student-read-coalescing";
 import { loadStudentPrivateRows } from "./student-private-read-bundle";
 import { loadCourseAiInteractionEvents } from "@/lib/ai-collaboration/audit-read";
 import { readClassroomDesign } from "./classroom-design-cache";
+import { projectStoredClassroomSubmissions } from "./course-practice-projection";
 
 export class ClassroomProjectionError extends Error {
   constructor(readonly code: string, message: string, readonly status = 409) { super(message); this.name = "ClassroomProjectionError"; }
@@ -202,7 +203,7 @@ async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, r
     content: { ...base.content, ...(runtime.courseSummaryPresentation ? { courseSummaryPresentation: runtime.courseSummaryPresentation as Course["content"]["courseSummaryPresentation"] } : {}) },
     students: instance.participations.map(p => ({ id: p.enrollment.userId, name: p.enrollment.user.displayName, joinedAt: (p.firstEnteredAt ?? p.enrollment.joinedAt).toISOString(), stageProgress: object(p.stageProgress).progress as Record<string, number> ?? {}, lastSeenAt: p.lastEnteredAt?.toISOString() })),
     aiLearningProgress: Object.fromEntries(workspaces.flatMap(w => { const user = findUser(w.participationId); const progress = object(w.projectState).aiLearningProgress as StudentAiProgress | undefined; return user && progress ? [[user.id, progress]] : []; })),
-    submissions: Array.from(new Map(submissions.filter(s => !s.stageKey.startsWith("evidence:")).map(s => { const value: NonNullable<Course["submissions"]>[number] = view<Course["submissions"] extends Array<infer T> | undefined ? T : never>(s.payload) ?? { id: s.id, courseId: id, studentId: findUser(s.participationId)?.id, stageKey: s.stageKey, type: "document", title: s.stageKey, content: JSON.stringify(s.payload), createdAt: s.createdAt.toISOString(), updatedAt: s.updatedAt.toISOString() }; return [value.id, value]; })).values()),
+    submissions: projectStoredClassroomSubmissions(submissions, id, participationId => findUser(participationId)?.id),
     reflections: reflections.map(r => ({ id: r.id, courseId: id, studentId: findUser(r.participationId)?.id ?? "", studentName: findUser(r.participationId)?.displayName ?? "", createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(),
       ...view<Partial<NonNullable<Course["reflections"]>[number]>>(r.metadata), content: r.content })),
     evaluations: collection(evaluations, "evaluations"), feedback: collection(evaluations, "feedback"), rubricScores: collection(evaluations, "rubricScores"), learningEvidence: collection(submissions.map(s => ({ metadata: s.payload })), "learningEvidence"), artifactSnapshots: collection(submissions.map(s => ({ metadata: s.payload })), "artifactSnapshots"), aiAssessmentSuggestions: supports.filter(s => object(s.structuredPayload).collection === "aiAssessmentSuggestions").map(s => view(s.structuredPayload)),

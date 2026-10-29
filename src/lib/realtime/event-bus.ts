@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createClient } from "redis";
 import type { SessionAction } from "@/lib/session/actions";
+import { invalidateProjectPracticeSummary } from "@/lib/project-practice/practice-summary-cache";
 
 export type RealtimeEventType =
   | "course-updated"
@@ -54,6 +55,11 @@ type RedisEnvelope = {
 };
 
 function dispatchLocal(event: RealtimeEvent): void {
+  if (event.payload?.source === "document-finalized" || event.payload?.source === "code-finalized"
+    || (event.payload?.actionType === "UPSERT_SUBMISSION" && event.payload.stageKey === "make"
+      && event.payload.submissionStatus === "submitted")) {
+    invalidateProjectPracticeSummary(event.courseId);
+  }
   const handlers = subscribersByCourse.get(event.courseId);
   if (!handlers) return;
   for (const handler of [...handlers]) {

@@ -113,13 +113,13 @@ describe("DashboardShell immersive mode", () => {
     expect(container.querySelector("main")?.firstElementChild?.className).not.toContain("pb-10");
   });
 
-  it("lets a wide AI learning surface grow with the viewport up to a 16:9 frame", () => {
+  it("lets a wide AI learning surface use the viewport independently of its height", () => {
     const { container } = render(
       <DashboardShell role="student" viewportLocked wide><div>宽屏 AI 授知</div></DashboardShell>,
     );
 
     const learningViewport = container.querySelector("main")?.firstElementChild as HTMLElement;
-    expect(learningViewport.style.maxWidth).toContain("177.7778dvh");
+    expect(learningViewport.style.maxWidth).toBe("");
     expect(learningViewport.className).not.toContain("max-w-[1600px]");
     expect(learningViewport.className).toContain("pbl-wide-container");
   });

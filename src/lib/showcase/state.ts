@@ -89,12 +89,19 @@ export async function loadShowcaseState(instanceId: string, db?: Prisma.Transact
   const source = db ? createShowcaseStore(db) : store;
   const [presentations, files] = await Promise.all([
     source.listPresentations({ where: { courseId: instanceId }, orderBy: { updatedAt: 'desc' } }),
-    source.listFiles({ where: { courseId: instanceId, ...(studentId ? { studentId } : {}) }, orderBy: { sequence: 'desc' } }),
+    loadProjectFileVersions(instanceId, db, studentId),
   ]);
   return {
     showcasePresentations: presentations.map((row) => rowToSnapshot(row)),
-    projectPdfVersions: files.map((row) => ({ ...row, groupId: row.groupId ?? undefined, kind: row.kind === 'pdf' ? 'pdf' : 'file',
-      status: row.status as ProjectPdfVersion['status'], sha256: row.sha256 ?? undefined, size: row.size ?? undefined,
-      submittedAt: row.submittedAt.toISOString(), createdAt: row.createdAt.toISOString() })),
+    projectPdfVersions: files,
   };
+}
+
+/** Practice reads need file versions without also reading showcase presentations. */
+export async function loadProjectFileVersions(instanceId: string, db?: Prisma.TransactionClient, studentId?: string): Promise<ProjectPdfVersion[]> {
+  const source = db ? createShowcaseStore(db) : store;
+  const files = await source.listFiles({ where: { courseId: instanceId, ...(studentId ? { studentId } : {}) }, orderBy: { sequence: 'desc' } });
+  return files.map((row) => ({ ...row, groupId: row.groupId ?? undefined, kind: row.kind === 'pdf' ? 'pdf' : 'file',
+    status: row.status as ProjectPdfVersion['status'], sha256: row.sha256 ?? undefined, size: row.size ?? undefined,
+    submittedAt: row.submittedAt.toISOString(), createdAt: row.createdAt.toISOString() }));
 }

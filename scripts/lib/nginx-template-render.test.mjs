@@ -38,6 +38,7 @@ test('Compose gateways inherit one directory bind and one selected-template rend
     assert.equal(gateway.network_mode, 'host');
     assert.equal(gateway.environment.OPENPBL_UPSTREAM_HOST, '127.0.0.1');
     assert.equal(gateway.environment.NGINX_INTERNAL_LISTEN, '127.0.0.1:18082');
+    assert.equal(gateway.environment.OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP, '1000');
     for (const service of [gateway, services['nginx-bootstrap']]) {
       const mount = service.volumes.filter(volume => volume.target === '/etc/nginx/openpbl-templates');
       assert.equal(mount.length, 1);
@@ -83,7 +84,8 @@ test('directory-mounted template replacements are rendered once without changing
   const fixtureDocker = args => docker(args, { signal: t.signal });
   await writeFile(path.join(directory, 'render-config.sh'), await readFile(path.join(root, 'deploy/nginx/render-config.sh')));
   const template = marker => `# ${marker}
-server { listen 8080; server_name \${PUBLIC_HOST}; location / { return 200 "$uri"; } }\n`;
+limit_conn_zone $binary_remote_addr zone=websocket:1m;
+server { listen 8080; server_name \${PUBLIC_HOST}; limit_conn websocket \${OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP}; location / { return 200 "$uri"; } }\n`;
   for (const name of ['openpbl.conf.template', 'openpbl-http.conf.template', 'bootstrap.conf.template']) {
     await writeFile(path.join(directory, name), template(name));
   }
@@ -95,12 +97,21 @@ server { listen 8080; server_name \${PUBLIC_HOST}; location / { return 200 "$uri
     '--entrypoint', '/bin/sh', image, '-c', 'exec sleep 600'], { timeout: DOCKER_START_TIMEOUT_MS, signal: t.signal });
   await docker(['start', name], { timeout: DOCKER_START_TIMEOUT_MS, signal: t.signal });
   await fixtureDocker(['exec', name, 'sh', '-c', 'printf \'%s\\n\' \'server { listen 8090; server_name independent.invalid; }\' > /etc/nginx/conf.d/independent.conf']);
-  const render = (selected = 'openpbl.conf.template') => fixtureDocker(['exec', '--env', `OPENPBL_NGINX_TEMPLATE=${selected}`, name, '/bin/sh', renderer]);
+  const render = (selected = 'openpbl.conf.template', ceiling) => fixtureDocker(['exec', '--env', `OPENPBL_NGINX_TEMPLATE=${selected}`,
+    ...(ceiling === undefined ? [] : ['--env', `OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP=${ceiling}`]), name, '/bin/sh', renderer]);
   const configuration = () => fixtureDocker(['exec', name, 'cat', '/etc/nginx/conf.d/default.conf']).then(result => result.stdout);
   await render();
   assert.match(await configuration(), /# openpbl\.conf\.template/);
   assert.match(await configuration(), /server_name gateway\.invalid;/);
   assert.match(await configuration(), /return 200 "\$uri"/);
+  assert.match(await configuration(), /limit_conn websocket 1000;/);
+  await render('openpbl.conf.template', '1200');
+  assert.match(await configuration(), /limit_conn websocket 1200;/);
+  const customCeiling = await configuration();
+  for (const invalid of ['0', '-1', '1.5', 'invalid']) {
+    await assert.rejects(render('openpbl.conf.template', invalid), /must be a positive integer/);
+    assert.equal(await configuration(), customCeiling);
+  }
   await fixtureDocker(['exec', name, 'nginx', '-t']);
 
   const replacement = template('atomic replacement');

@@ -16,7 +16,7 @@ export async function POST(request: Request) {
   try {
     const receipt = await runMutationTransaction(tx => finalizeCodeArtifact(tx, auth.claims, body.data), { lowPriorityCourseId: body.data.courseId });
     notifyProcessEvaluation(body.data.courseId, auth.claims.sub, true);
-    try { await publishCourseEvent(body.data.courseId, { type: "course-updated", courseId: body.data.courseId, at: new Date().toISOString(), payload: { source: "code-finalized", scope: "student", studentId: auth.claims.sub } }); }
+    try { await publishCourseEvent(body.data.courseId, { type: "course-updated", courseId: body.data.courseId, at: new Date().toISOString(), payload: { source: "code-finalized", scope: "student", studentId: auth.claims.sub, mutationVersion: receipt.mutationVersion } }); }
     catch (error) { console.error("[code-finalize] realtime notification failed", error); }
     return Response.json({ ok: true, versionId: receipt.versionId, sequence: receipt.sequence, submittedAt: receipt.submittedAt, submissionVersion: receipt.submissionVersion });
   } catch (error) { return legacyAiError(error); }

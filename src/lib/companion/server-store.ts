@@ -79,7 +79,7 @@ async function assertCurrentThreadParticipation(courseId: string, studentId: str
 }
 
 type ThreadWithMessages = Prisma.AiConversationGetPayload<{ include: { messages: true } }>;
-function projectThread(row: ThreadWithMessages, courseId: string, studentId: string, stageKey: string): CompanionThread {
+export function projectCompanionThread(row: ThreadWithMessages, courseId: string, studentId: string, stageKey: string): CompanionThread {
   const metadata = object(row.metadata);
   return { id: row.id, courseId, studentId, stageKey, messages: row.messages.map(projectMessage), openingSentAt: typeof metadata.openingSentAt === "string" ? metadata.openingSentAt : undefined, createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString() };
 }
@@ -87,7 +87,7 @@ function projectThread(row: ThreadWithMessages, courseId: string, studentId: str
 export async function getCompanionThread(courseId: string, studentId: string, stageKey: string): Promise<CompanionThread | undefined> {
   await assertCurrentThreadParticipation(courseId, studentId);
   const row = await prisma.aiConversation.findUnique({ where: { id: threadId(courseId, studentId, stageKey) }, include: { messages: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] } } });
-  return row ? projectThread(row, courseId, studentId, stageKey) : undefined;
+  return row ? projectCompanionThread(row, courseId, studentId, stageKey) : undefined;
 }
 
 /** Request-local history pair: callers supply two server-derived stage keys
@@ -102,7 +102,7 @@ export async function getCompanionThreadPair(courseId: string, studentId: string
   const byId = new Map(rows.map(row => [row.id, row]));
   const read = (index: 0 | 1) => {
     const row = byId.get(ids[index]);
-    return row ? projectThread(row, courseId, studentId, stageKeys[index]) : undefined;
+    return row ? projectCompanionThread(row, courseId, studentId, stageKeys[index]) : undefined;
   };
   return [read(0), read(1)];
 }

@@ -3,6 +3,8 @@
   min-width: 0;
   min-height: 0;
   margin: 12px 8px;
+  margin-left: max(8px, env(safe-area-inset-left));
+  margin-right: max(8px, env(safe-area-inset-right));
   overflow: hidden;
   border: 1px solid var(--pbl-border);
   background: white;
@@ -86,18 +88,8 @@
   overflow-x: auto;
 }
 
-@container document-pane (max-width: 700px) {
-  .documentPane :global([data-slate-editor="true"]) {
-    padding-inline: clamp(16px, 5cqi, 32px);
-  }
-}
-
-@media (min-width: 640px) {
-  .frame { margin-inline: 12px; }
-}
-
-@media (min-width: 1024px) {
-  .frame { margin-inline: 16px; }
+.documentPane :global([data-slate-editor="true"]) {
+  padding-inline: max(clamp(16px, 3cqi, 32px), calc((100cqi - 1120px) / 2));
 }
 
 @media (pointer: coarse) {

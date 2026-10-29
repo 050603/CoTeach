@@ -1177,7 +1177,7 @@ export function CodeAiCollaboration({
         </div>
       </header>
 
-      <div className="flex min-h-[calc(100dvh-8rem)] flex-1 flex-col px-2 py-3 sm:px-3 lg:px-4">
+      <div className={cn(collaborationStyles.workspaceContent, "flex min-h-[calc(100dvh-8rem)] flex-1 flex-col py-3")}>
         <section className="flex min-h-[calc(100dvh-9.5rem)] min-w-0 flex-1 flex-col overflow-hidden border border-stone-200 bg-white shadow-sm md:flex-row">
           <aside aria-label="项目文件" className={cn("flex w-full shrink-0 flex-col border-b border-stone-200 bg-stone-50/70 transition-[width] duration-200 md:border-b-0 md:border-r", filesPanelOpen ? "md:w-56" : "md:w-11")}>
             {filesPanelOpen ? (

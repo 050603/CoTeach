@@ -18,6 +18,10 @@
 
 systemd 用户服务模板使用 `%h/OpenPBL/openPBL`，其中 `%h` 由 systemd 展开为服务用户的家目录；其他仓库位置应在安装前替换为实际绝对路径。端口和网络出口按目标环境调整，站点地址必须显式配置。课堂实时同步使用现有 WebSocket 服务。尚未接入客户端的 tldraw 同步原型及其受生产许可限制的依赖已移除；旧配置应移除 `ENABLE_TLDRAW_SYNC=true`，历史白板快照数据继续保留。
 
+校园网络的师生可能共用一个出口 IP。应用与 Nginx 的单 IP WebSocket 连接上限统一使用 `OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP`，默认及模板配置均为 `1000`；应用每身份最多 3 个连接、每 IP 与身份每分钟最多 20 次建连的限制继续保留。自定义时须同时更新应用的 `site.env` 和 Compose 的 `deploy/.deploy.env`，重启应用并重新创建 Nginx 容器以加载新环境，不能只修改其中一层。上限是连接保护配置，不代表已经验证可承载同等人数。
+
+单连接待发送字节超过 1 MiB 时，服务停止订阅并以 `1013 SLOW_CONSUMER` 关闭；无法完成关闭握手的连接在 5 秒后终止。浏览器按原逻辑重连并从持久事件游标补读，不缓存无限增长的发送队列。课堂事件游标读取使用 `(classroomInstanceId, createdAt, id)` 索引；增量迁移会复用已存在的有效等价完整索引。
+
 ## 首次部署
 
 1. 准备 Linux、Node.js 22、pnpm 10.4.1、Python 3.10+、Docker Compose、Git、curl、rsync 和 flock；将仓库放在固定目录，使用实际服务用户安装依赖。运行 `pnpm install --frozen-lockfile`，保留 postinstall 的工作区构建、解析器同步与 Prisma 生成。

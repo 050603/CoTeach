@@ -116,7 +116,7 @@ function ClassroomPage({ courseId }: { courseId: string }) {
   const [dashboardFocus, setDashboardFocus] = useState<TeacherStageFocus>();
   const presentation = useTeacherPresentation();
   const presentationStage = course?.stages[course.currentStageIndex];
-  const presentationStageScope = `${course?.id}:${course?.currentStageIndex}:${presentationStage?.key}:${course?.evaluationContractVersion}`;
+  const presentationStageScope = `${course?.id}:${course?.currentStageIndex}:${course?.stageVersion ?? 1}:${presentationStage?.key}:${course?.evaluationContractVersion}`;
   const currentStageScope = useRef(presentationStageScope);
   useLayoutEffect(() => {
     currentStageScope.current = presentationStageScope;

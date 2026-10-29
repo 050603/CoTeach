@@ -92,6 +92,7 @@ services:
       OPENPBL_UPSTREAM_HOST: ${OPENPBL_UPSTREAM_HOST:-host.docker.internal}
       NGINX_INTERNAL_LISTEN: ${NGINX_INTERNAL_LISTEN:-8080}
       OPENPBL_NGINX_TEMPLATE: ${OPENPBL_NGINX_TEMPLATE:-openpbl.conf.template}
+      OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP: ${OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP:-1000}
     volumes:
       - ./deploy/nginx:/etc/nginx/openpbl-templates:ro
       - ./.openpbl-data/uploads:/srv/openpbl/uploads:ro

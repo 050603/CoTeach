@@ -12,6 +12,7 @@ import { resolveCourseEventScope } from '@/lib/realtime/course-event-scope';
 import { readCourseEvents } from '@/lib/realtime/course-event-read';
 import { courseVersionRanges, isPersonalVersionEvent, PRIVATE_VERSION_COVERAGE_PROTOCOL } from '@/lib/realtime/course-version-coverage';
 import { timeProgress } from '@/lib/observability/progress-request-timing';
+import { projectPracticeEventHint } from '@/lib/realtime/project-practice-events';
 
 export async function getProjectionState(
   request: Request,
@@ -112,6 +113,19 @@ export async function getCourseEvents(request: Request, context: { params: Promi
   return Response.json({
     events: visible.map((event) => {
       const info = eventInfo(event);
+      const practice = projectPracticeEventHint(event.eventType, {
+        ...info.payload, scope: info.scope, studentId: info.studentId,
+        // The legacy ORM path retains the original envelope; select only its
+        // routing fields, never send the persisted action/body to the browser.
+        ...(event.eventType === 'COURSE_ACTION' ? (() => {
+          const action = asRecord(info.payload.action);
+          const submission = asRecord(asRecord(action.payload).submission);
+          return { actionType: info.payload.actionType ?? action.type,
+            stageKey: info.payload.stageKey ?? submission.stageKey,
+            submissionStatus: info.payload.submissionStatus ?? submission.status,
+            mutationVersion: info.payload.mutationVersion ?? asRecord(info.payload.ack).courseVersion };
+        })() : {}),
+      });
       const projection = event.eventType === 'projection-changed'
         && info.payload.projection
         && typeof info.payload.projection === 'object'
@@ -123,7 +137,8 @@ export async function getCourseEvents(request: Request, context: { params: Promi
         // events remain invalidations whose canonical role-scoped state is read separately.
         payload: projection
           ? { ...projection, scope: info.scope, source: 'v2-domain-event' }
-          : { scope: info.scope, ...(info.studentId ? { studentId: info.studentId } : {}), source: 'v2-domain-event' },
+          : { scope: info.scope, ...(info.studentId ? { studentId: info.studentId } : {}), source: 'v2-domain-event',
+            ...(practice ? { projectPractice: practice } : {}) },
         createdAt: event.createdAt.toISOString() };
     }),
     nextCursor: events.length ? encodeEventCursor(events[events.length - 1]) : parsed.data.after,

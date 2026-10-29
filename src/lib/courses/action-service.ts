@@ -494,6 +494,11 @@ function realtimeEventForAction(
       eventCursor: ack.eventCursor,
       scope: claims.role === "student" ? "student" : "course",
       ...(claims.role === "student" && claims.sub ? { studentId: claims.sub } : {}),
+      ...(envelope.action.type === "UPSERT_SUBMISSION" ? {
+        stageKey: envelope.action.payload.submission.stageKey,
+        submissionStatus: envelope.action.payload.submission.status,
+        mutationVersion: ack.courseVersion,
+      } : {}),
     },
   };
 }

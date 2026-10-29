@@ -210,11 +210,11 @@ function DocumentArtifactViewer({
       {imageError ? <div role="alert" className="absolute right-3 top-3 z-10 rounded-md border border-rose-200 bg-white px-3 text-xs text-rose-700">作品中的图片读取失败 <button type="button" className="min-h-11 font-semibold underline" onClick={onRetry}>重试打开作品</button></div> : null}
       <div
         aria-label={follow ? "跟随汇报学生的文档" : "最终文档预览"}
-        className={`h-full overflow-y-auto ${presentationLayout ? "p-2 sm:p-3" : "p-4 sm:p-7"} ${canScroll ? "" : "pointer-events-none overscroll-none"}`}
+        className={`h-full overflow-y-auto ${presentationLayout ? "p-2 sm:p-3" : mode === "self" ? "px-2 py-4 sm:px-3 sm:py-7" : "p-4 sm:p-7"} ${canScroll ? "" : "pointer-events-none overscroll-none"}`}
         onScroll={queueSync}
         ref={scrollRef}
       >
-        <div className={`mx-auto min-h-full bg-white ${presentationLayout ? "w-full px-4 py-4 sm:px-10" : "max-w-4xl rounded-lg p-5 shadow-sm sm:p-8"}`}>
+        <div className={`mx-auto min-h-full bg-white ${presentationLayout ? "w-full px-4 py-4 sm:px-10" : mode === "self" ? "max-w-[70rem] rounded-lg px-3 py-5 shadow-sm sm:px-5 sm:py-8" : "max-w-4xl rounded-lg p-5 shadow-sm sm:p-8"}`}>
           <RichDocumentPreview html={html} minHeight={280} />
         </div>
       </div>
@@ -391,7 +391,7 @@ function PdfContinuousViewer({
   }
   return (
     <div className="relative h-full min-h-0 overflow-hidden bg-stone-200">
-      <div className={`h-full overflow-y-auto p-3 sm:p-5 ${canScroll ? "" : "pointer-events-none overscroll-none"}`} onScroll={queueSync} ref={scrollRef}>
+      <div className={`h-full overflow-y-auto ${mode === "self" ? "p-2" : "p-3 sm:p-5"} ${canScroll ? "" : "pointer-events-none overscroll-none"}`} onScroll={queueSync} ref={scrollRef}>
         <div className="mx-auto space-y-4" style={{ width: `${scale * 100}%` }}>
           {Array.from({ length: pdf.numPages }, (_, index) => <div data-showcase-page={index + 1} key={index + 1}><PdfPageCanvas pageNumber={index + 1} pdf={pdf} onLoadStateChange={onLoadStateChange} onRetry={onRetry} /></div>)}
         </div>

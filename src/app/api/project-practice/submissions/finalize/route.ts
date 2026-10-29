@@ -102,7 +102,7 @@ async function finalizeSubmission(request: Request) {
     committed = !result.reused;
     notifyProcessEvaluation(body.courseId, scope.user.id, true);
     if (result.reused) await unlink(writtenPath).catch(() => undefined);
-    try { await publishCourseEvent(body.courseId, { type: "course-updated", courseId: body.courseId, at: new Date().toISOString(), payload: { source: "document-finalized", scope: "student", studentId: scope.user.id } }); }
+    try { await publishCourseEvent(body.courseId, { type: "course-updated", courseId: body.courseId, at: new Date().toISOString(), payload: { source: "document-finalized", scope: "student", studentId: scope.user.id, mutationVersion: result.payload.mutationVersion } }); }
     catch (error) { console.error("[document-finalize] realtime notification failed", error); }
     after(async () => {
       try {

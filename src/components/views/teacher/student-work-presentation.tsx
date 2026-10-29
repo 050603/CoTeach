@@ -4,6 +4,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Download, FileText, Search } from "lucide-react";
 import type { ClassroomSubmission, Course, ProjectDocumentVersion, ProjectPdfVersion } from "@/lib/session/types";
 import { parseCodeArtifact } from "@/lib/ai-collaboration/code-artifact";
+import { projectPracticeWorkSubmissionCount } from "@/lib/project-practice/practice-read-contract";
 import { RichDocumentPreview } from "@/components/teacher/rich-document-preview";
 import styles from "./student-work-presentation.module.css";
 
@@ -12,6 +13,7 @@ type WorkRow = {
   artifact?: ClassroomSubmission;
   documentVersions: ProjectDocumentVersion[];
   externalVersions: ProjectPdfVersion[];
+  workSummary?: { count: number; size: string };
 };
 
 function documentLength(html: string): number {
@@ -23,11 +25,10 @@ function documentLength(html: string): number {
 }
 
 function workSummary(row: WorkRow) {
+  if (row.workSummary) return row.workSummary;
   const documents = row.documentVersions.filter((version) => version.status === "submitted");
   const uploads = row.externalVersions.filter((version) => version.status === "submitted");
-  const count = new Set(documents.map((version) => version.id)).size
-    + new Set(uploads.map((version) => version.id)).size
-    + (row.artifact?.status === "submitted" && !documents.some((version) => version.submissionId === row.artifact?.id) ? 1 : 0);
+  const count = projectPracticeWorkSubmissionCount(row);
   const code = row.artifact?.type === "code" ? parseCodeArtifact(row.artifact.content) : null;
   const html = row.artifact?.content ?? [...documents].sort((a, b) => b.sequence - a.sequence)[0]?.sourceHtml;
   const size = code
@@ -36,10 +37,13 @@ function workSummary(row: WorkRow) {
   return { count, size };
 }
 
-export function StudentWorkPresentation({ rows, selectedStudentId, onSelectStudent, active = true }: {
+export function StudentWorkPresentation({ rows, selectedStudentId, selectedWork, loading = false, error = "", onSelectStudent, active = true }: {
   active?: boolean;
   rows: WorkRow[];
   selectedStudentId?: string;
+  selectedWork?: WorkRow;
+  loading?: boolean;
+  error?: string;
   onSelectStudent: (studentId: string) => void;
 }) {
   const [query, setQuery] = useState("");
@@ -50,7 +54,8 @@ export function StudentWorkPresentation({ rows, selectedStudentId, onSelectStude
   }, [active, selectedStudentId]);
   const summaries = useMemo(() => new Map(rows.map((row) => [row.student.id, workSummary(row)])), [rows]);
   const visibleRows = rows.filter((row) => row.student.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
-  const selected = rows.find((row) => row.student.id === selectedStudentId);
+  const rosterSelection = rows.find((row) => row.student.id === selectedStudentId);
+  const selected = selectedWork?.student.id === selectedStudentId ? selectedWork : rosterSelection;
   const artifact = selected?.artifact;
   const code = artifact?.type === "code" ? parseCodeArtifact(artifact.content) : null;
   const documents = [...(selected?.documentVersions ?? [])].filter((version) => version.status === "submitted").sort((a, b) => b.sequence - a.sequence);
@@ -81,7 +86,7 @@ export function StudentWorkPresentation({ rows, selectedStudentId, onSelectStude
           <span>{artifact ? "实时成果" : documents.length || uploads.length ? "已提交成果" : "暂无成果"}</span>
         </header>
         <div ref={contentRef} onScroll={event => { if (active) scrollPositions.current.set(selected.student.id, event.currentTarget.scrollTop); }} aria-label={`${selected.student.name}的成果内容`} className={styles.content} key={selected.student.id} role="region" tabIndex={0}>
-          {documentHtml !== undefined ? <RichDocumentPreview className={styles.document} html={documentHtml} minHeight={0} /> : code ? <div className={styles.code}>{code.files.map((file) => <section key={file.id}><h3>{file.path}</h3><pre><code>{file.content}</code></pre></section>)}</div> : !uploads.length && !artifact?.files?.length ? <p className={styles.empty}>该学生尚未保存可展示的成果。</p> : null}
+          {error ? <p role="status" className={styles.empty}>{error}</p> : loading ? <p role="status" className={styles.empty}>正在读取学生成果…</p> : documentHtml !== undefined ? <RichDocumentPreview className={styles.document} html={documentHtml} minHeight={0} /> : code ? <div className={styles.code}>{code.files.map((file) => <section key={file.id}><h3>{file.path}</h3><pre><code>{file.content}</code></pre></section>)}</div> : !uploads.length && !artifact?.files?.length ? <p className={styles.empty}>该学生尚未保存可展示的成果。</p> : null}
           {documents.length || uploads.length || artifact?.files?.length ? <details className={styles.versions}>
             <summary>提交记录与文件 · {summaries.get(selected.student.id)?.count ?? 0} 次提交</summary>
             <ul>

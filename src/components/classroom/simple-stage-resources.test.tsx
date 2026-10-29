@@ -66,13 +66,13 @@ describe("simplified stage resources", () => {
     vi.restoreAllMocks();
   });
 
-  it("uses the student title card in the first stage", () => {
+  it("keeps generic reading prompts and teacher requirements out of the first stage", () => {
     const emptyCourse = { ...course, resources: [], content: { stagePlan: { stages: [{ key: "launch", title: "教师教案", durationMin: 10, requirements: "仅供教师查看的要求" }] } } } as unknown as Course;
     render(<SimplifiedStudentStageView course={emptyCourse} stageKey="launch" />);
 
-    expect(screen.getByRole("heading", { name: "了解项目任务，完成资料阅读" }).closest("header")?.className)
-      .toContain("classroom-stage-header--student-card");
-    expect(screen.getByText(/明确要解决的问题、阶段目标与协作分工/)).toBeTruthy();
+    expect(screen.queryByText("当前学习任务")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "了解项目任务，完成资料阅读" })).toBeNull();
+    expect(screen.queryByText(/先阅读项目说明和学习资料/)).toBeNull();
     expect(screen.queryByText(/教案要求|仅供教师查看的要求/)).toBeNull();
   });
 
@@ -104,16 +104,45 @@ describe("simplified stage resources", () => {
     } as Course;
     render(<SimplifiedStudentStageView course={readingCourse} stageKey="launch" />);
 
+    expect(screen.getByRole("complementary", { name: "学习资料目录" })).toBeVisible();
+    const viewer = screen.getByRole("region", { name: "资料阅读区" }).lastElementChild;
+    expect(screen.getByRole("button", { name: "收起资料目录" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("complementary", { name: "学习资料目录" })).toBeVisible();
     expect(screen.getByText(/1 MB · 查看中/)).toBeTruthy();
-    expect(screen.getByText("查看中")).toBeTruthy();
     expect(screen.getByText(/2 MB · 已打开/)).toBeTruthy();
     expect(screen.getByText(/3 MB · 未打开/)).toBeTruthy();
     expect(screen.queryByText("已阅读")).toBeNull();
-    expect(screen.getByRole("combobox", { name: "选择学习资料" })).toHaveValue("launch-file");
+    expect(screen.queryByRole("combobox", { name: "选择学习资料" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "切换资料" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "启动说明.pdf" })).toBeTruthy();
     expect(session.markResourceDownloaded).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByRole("combobox", { name: "选择学习资料" }), { target: { value: "launch-unread" } });
-    expect(session.markResourceDownloaded).toHaveBeenCalledWith("course-1", "launch-unread");
-    expect(screen.getByRole("combobox", { name: "选择学习资料" })).toHaveValue("launch-unread");
+    fireEvent.click(screen.getByRole("button", { name: "收起资料目录" }));
+    expect(screen.queryByRole("complementary", { name: "学习资料目录" })).toBeNull();
+    expect(screen.getByRole("region", { name: "资料阅读区" }).lastElementChild).toBe(viewer);
+    expect(session.markResourceDownloaded).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "展开资料目录" }));
+    fireEvent.click(screen.getByRole("button", { name: /分工提示.pdf/ }));
+    expect(screen.getByRole("heading", { name: "分工提示.pdf" })).toBeTruthy();
+    expect(session.markResourceDownloaded).toHaveBeenLastCalledWith("course-1", "launch-read");
+    fireEvent.click(screen.getByRole("button", { name: /评价说明.pdf/ }));
+    expect(session.markResourceDownloaded).toHaveBeenLastCalledWith("course-1", "launch-unread");
+    expect(screen.getByRole("heading", { name: "评价说明.pdf" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /评价说明.pdf/ })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("keeps the selected video and its playback position when collapsing or expanding the directory", () => {
+    const videoCourse = { ...course, resources: [{ id: "launch-video", title: "观察示范.mp4", type: "MP4", size: "2 MB", stageKey: "launch", url: "/video", downloadedBy: [] }] } as Course;
+    const view = render(<SimplifiedStudentStageView course={videoCourse} stageKey="launch" />);
+    const video = view.container.querySelector("video")!;
+    video.currentTime = 18;
+    fireEvent.click(screen.getByRole("button", { name: "收起资料目录" }));
+    expect(view.container.querySelector("video")).toBe(video);
+    expect(video.currentTime).toBe(18);
+    fireEvent.click(screen.getByRole("button", { name: "展开资料目录" }));
+    expect(view.container.querySelector("video")).toBe(video);
+    expect(video.currentTime).toBe(18);
+    expect(session.markResourceDownloaded).not.toHaveBeenCalled();
+    expect(session.setUiState).not.toHaveBeenCalled();
   });
 
   it("confirms the named resource before deleting and restores focus after cancellation", async () => {
@@ -445,6 +474,23 @@ describe("launch PDF controls", () => {
     const toolbar = screen.getByRole("toolbar", { name: "课件操作" });
     return { toolbar, surface: toolbar.parentElement! };
   }
+
+  it.each(["slides", "document"] as const)("groups student fullscreen, paging and zoom in one %s toolbar", async displayMode => {
+    await act(async () => {
+      render(<SimplifiedStudentStageView course={{ ...course, resources: [{ ...course.resources![0]!, displayMode }] }} stageKey="launch" />);
+    });
+    const toolbar = screen.getByRole("toolbar", { name: "PDF 阅读工具" });
+    expect(screen.getAllByRole("toolbar")).toHaveLength(1);
+    expect(within(toolbar).getByRole("combobox", { name: "显示比例" })).toBeInTheDocument();
+    if (displayMode === "document") Object.defineProperty(screen.getByRole("region", { name: "PDF 页面" }), "scrollTo", { value: vi.fn(), configurable: true });
+    fireEvent.click(within(toolbar).getByRole("button", { name: "下一页" }));
+    if (displayMode === "slides") expect(within(toolbar).getByRole("spinbutton", { name: "跳转页码" })).toHaveValue(2);
+    fireEvent.click(within(toolbar).getByRole("button", { name: "全屏阅读" }));
+    expect(screen.getByRole("dialog", { name: "全屏阅读" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "退出全屏阅读" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "全屏阅读" })).toHaveLength(1);
+  });
 
   it.each(["slides", "document"] as const)("hides idle %s controls and reveals them for movement, scrolling and touch without manual toggles", async displayMode => {
     const { toolbar, surface } = await launch(displayMode);

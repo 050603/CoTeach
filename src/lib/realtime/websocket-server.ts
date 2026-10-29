@@ -25,8 +25,10 @@ import { canAccessLegacyCourse } from "@/lib/platform/access";
 const PING_INTERVAL_MS = 30_000;
 const CONNECTION_TIMEOUT_MS = 90_000;
 const MAX_MESSAGE_BYTES = 64 * 1024;
-const MAX_CONNECTIONS_PER_IP = 150;
+const DEFAULT_MAX_CONNECTIONS_PER_IP = 1_000;
 const MAX_CONNECTIONS_PER_IDENTITY = 3;
+const MAX_BUFFERED_BYTES = 1024 * 1024;
+const SLOW_CONNECTION_CLOSE_TIMEOUT_MS = 5_000;
 import { webSocketLifecycle as lifecycle } from "./websocket-lifecycle";
 const upgradeClaims = new WeakMap<IncomingMessage, AuthClaims>();
 const connectionCounts = new Map<string, number>();
@@ -37,6 +39,18 @@ interface ClientState {
   courseId?: string;
   handler?: RealtimeEventHandler;
   lastPongAt: number;
+}
+
+function maxConnectionsPerIp(): number {
+  const configured = Number(process.env.OPENPBL_WEBSOCKET_MAX_CONNECTIONS_PER_IP);
+  return Number.isSafeInteger(configured) && configured > 0
+    ? configured
+    : DEFAULT_MAX_CONNECTIONS_PER_IP;
+}
+
+function hasConnectionCapacity(claims: AuthClaims, ip: string): boolean {
+  return (connectionCounts.get(ip) ?? 0) < maxConnectionsPerIp()
+    && (identityConnectionCounts.get(claims.sub!) ?? 0) < MAX_CONNECTIONS_PER_IDENTITY;
 }
 
 function readCookie(headerValue: string | undefined, name: string): string | null {
@@ -70,10 +84,7 @@ async function authorizeUpgrade(req: IncomingMessage): Promise<AuthClaims | null
   const claims = await authenticate(req);
   if (!claims) return null;
   const ip = clientIp(req);
-  if ((connectionCounts.get(ip) ?? 0) >= MAX_CONNECTIONS_PER_IP) return null;
-  if ((identityConnectionCounts.get(claims.sub!) ?? 0) >= MAX_CONNECTIONS_PER_IDENTITY) {
-    return null;
-  }
+  if (!hasConnectionCapacity(claims, ip)) return null;
   const limit = await checkDistributedRateLimit({
     namespace: "websocket-connect",
     key: `${ip}:${claims.sub}`,
@@ -81,10 +92,6 @@ async function authorizeUpgrade(req: IncomingMessage): Promise<AuthClaims | null
     windowSeconds: 60,
   });
   return limit.allowed ? claims : null;
-}
-
-function sendJson(ws: WebSocket, message: unknown): void {
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
 }
 
 function parseCourseId(raw: WebSocket.RawData): string | null {
@@ -120,6 +127,22 @@ function unsubscribe(state: ClientState): void {
 
 function attachClient(ws: WebSocket, claims: AuthClaims, ip: string): void {
   const state: ClientState = { claims, lastPongAt: Date.now() };
+  let slowConnectionCloseTimer: ReturnType<typeof setTimeout> | undefined;
+  const disconnectSlowClient = (): boolean => {
+    if (ws.bufferedAmount <= MAX_BUFFERED_BYTES) return false;
+    // Stop adding invalidations immediately, even if the close frame itself
+    // cannot drain. The client reconnects and recovers with its event cursor.
+    unsubscribe(state);
+    slowConnectionCloseTimer ??= setTimeout(() => ws.terminate(), SLOW_CONNECTION_CLOSE_TIMEOUT_MS);
+    slowConnectionCloseTimer.unref?.();
+    ws.close(1013, "SLOW_CONSUMER");
+    return true;
+  };
+  const sendJson = (message: unknown): void => {
+    if (ws.readyState !== WebSocket.OPEN || disconnectSlowClient()) return;
+    ws.send(JSON.stringify(message));
+    disconnectSlowClient();
+  };
   connectionCounts.set(ip, (connectionCounts.get(ip) ?? 0) + 1);
   websocketConnectionsActive.inc();
   identityConnectionCounts.set(
@@ -130,19 +153,19 @@ function attachClient(ws: WebSocket, claims: AuthClaims, ip: string): void {
   ws.on("message", async (raw) => {
     const courseId = parseCourseId(raw);
     if (!courseId) {
-      sendJson(ws, { type: "error", code: "INVALID_MESSAGE" });
+      sendJson({ type: "error", code: "INVALID_MESSAGE" });
       return;
     }
     let allowed: boolean;
     try { allowed = await canSubscribe(state.claims, courseId); }
     catch {
-      sendJson(ws, { type: "error", code: "SERVICE_UNAVAILABLE" });
+      sendJson({ type: "error", code: "SERVICE_UNAVAILABLE" });
       ws.close(1011, "SERVICE_UNAVAILABLE");
       return;
     }
     if (ws.readyState !== WebSocket.OPEN) return;
     if (!allowed) {
-      sendJson(ws, { type: "error", code: "COURSE_FORBIDDEN" });
+      sendJson({ type: "error", code: "COURSE_FORBIDDEN" });
       ws.close(4003, "COURSE_FORBIDDEN");
       return;
     }
@@ -162,20 +185,21 @@ function attachClient(ws: WebSocket, claims: AuthClaims, ip: string): void {
       ) {
         return;
       }
-      sendJson(ws, {
+      sendJson({
         type: "course-event",
         courseId,
         event,
       });
     };
     subscribeCourseEvents(courseId, state.handler);
-    sendJson(ws, { type: "subscribed", courseId });
+    sendJson({ type: "subscribed", courseId });
   });
 
   ws.on("pong", () => {
     state.lastPongAt = Date.now();
   });
   ws.on("close", () => {
+    if (slowConnectionCloseTimer) clearTimeout(slowConnectionCloseTimer);
     websocketConnectionsActive.dec();
     unsubscribe(state);
     const remaining = Math.max(0, (connectionCounts.get(ip) ?? 1) - 1);
@@ -192,6 +216,7 @@ function attachClient(ws: WebSocket, claims: AuthClaims, ip: string): void {
 
   const pingTimer = setInterval(() => {
     if (ws.readyState !== WebSocket.OPEN) return;
+    if (disconnectSlowClient()) return;
     void Promise.all([
       hasCurrentSessionVersion(state.claims),
       state.courseId ? canSubscribe(state.claims, state.courseId) : Promise.resolve(true),
@@ -248,7 +273,14 @@ export function startWebSocketServer(
       ws.close(4001, "UNAUTHORIZED");
       return;
     }
-    attachClient(ws, claims, clientIp(req));
+    const ip = clientIp(req);
+    // Upgrades await a shared rate limiter. Recheck synchronously before
+    // counting a connection so simultaneous upgrades cannot exceed the cap.
+    if (!hasConnectionCapacity(claims, ip)) {
+      ws.close(1013, "CONNECTION_LIMIT");
+      return;
+    }
+    attachClient(ws, claims, ip);
   });
   lifecycle.server = server;
   lifecycle.listening = false;

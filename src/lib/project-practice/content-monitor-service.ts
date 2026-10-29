@@ -1,3 +1,5 @@
+import { readContentMonitorCounts, type ContentMonitorStudentCount } from "./content-monitor-counts";
+export type { ContentMonitorStudentCount } from "./content-monitor-counts";
 import { isTeacherRole } from "@/lib/auth/roles";
 import { createHash, randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
@@ -218,14 +220,6 @@ async function projectMonitorEvent(row: EventRow, saved?: { text: string; update
   const event = applyMonitorHistory(monitorObject(payload.event) as unknown as ContentMonitorEvent, rows);
   return { ...event, id: row.id, contentState: monitorEventContentState(event.excerpt, saved ?? undefined, new Date(String(payload.submittedAt ?? row.createdAt.toISOString()))) };
 }
-
-export type ContentMonitorStudentCount = {
-  studentId: string;
-  pendingCount: number;
-  reviewedCount: number;
-  dismissedCount: number;
-};
-
 export async function listContentMonitorEvents(claims: AuthClaims, input: { courseId: string; studentId?: string; cursor?: string }) {
   const scope = await authorizeLegacyAiScope(claims, input.courseId, input.studentId);
   const where: Prisma.DomainEventWhereInput = { classroomInstanceId: input.courseId, eventType: CONTENT_MONITOR_EVENT_TYPE,
@@ -233,23 +227,7 @@ export async function listContentMonitorEvents(claims: AuthClaims, input: { cour
   const [rows, counts] = await Promise.all([
     prisma.domainEvent.findMany({ where, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 101,
       ...(input.cursor ? { cursor: { id: input.cursor }, skip: 1 } : {}) }),
-    // One latest teacher decision per observation; pagination never limits these totals.
-    prisma.$queryRaw<Array<Omit<ContentMonitorStudentCount, "studentId"> & { studentId: string | null }>>`
-      SELECT e."actorId" AS "studentId",
-        count(*) FILTER (WHERE latest.action IS NULL)::int AS "pendingCount",
-        count(*) FILTER (WHERE latest.action='reviewed')::int AS "reviewedCount",
-        count(*) FILTER (WHERE latest.action='dismissed')::int AS "dismissedCount"
-      FROM "DomainEvent" e
-      LEFT JOIN LATERAL (
-        SELECT h.payload->>'action' AS action FROM "DomainEvent" h
-        WHERE h."eventType"=${`${CONTENT_MONITOR_EVENT_TYPE}_history`}
-          AND h."classroomInstanceId"=e."classroomInstanceId" AND h.payload->>'eventId'=e.id
-          AND h.payload->>'actor'='teacher' AND h.payload->>'action' IN ('reviewed','dismissed')
-        ORDER BY h."createdAt" DESC, h.id DESC LIMIT 1
-      ) latest ON true
-      WHERE e."classroomInstanceId"=${input.courseId} AND e."eventType"=${CONTENT_MONITOR_EVENT_TYPE}
-        AND (${scope.studentId ?? null}::text IS NULL OR e."actorId"=${scope.studentId ?? null})
-      GROUP BY e."actorId" ORDER BY e."actorId" ASC`,
+    readContentMonitorCounts(input.courseId, scope.studentId),
   ]);
   const page = rows.slice(0, 100);
   const participationIds = [...new Set(page.flatMap(row => row.participationId ? [row.participationId] : []))];

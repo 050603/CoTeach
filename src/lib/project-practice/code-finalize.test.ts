@@ -20,7 +20,7 @@ describe("formal code submission", () => {
   it("creates an immutable escaped version from the saved draft and persists a revision note and receipt atomically", async () => {
     const result = await finalizeCodeArtifact(tx, claims, input);
     expect(lock).toHaveBeenCalledWith(tx, "course");
-    expect(result).toMatchObject({ sequence: 3, sourceVersion: 3, submissionVersion: 4, revisionNote: input.revisionNote });
+    expect(result).toMatchObject({ sequence: 3, sourceVersion: 3, submissionVersion: 4, revisionNote: input.revisionNote, mutationVersion: 10 });
     expect(db.artifact.upsert.mock.calls[0][0].create).toMatchObject({ type: "CODE_ARCHIVE", status: "SUBMITTED", participationId: "p" });
     const version = db.artifactVersion.create.mock.calls[0][0].data;
     expect(version).toMatchObject({ mimeType: "text/html", status: "SUBMITTED", sequence: 3 });
@@ -32,9 +32,19 @@ describe("formal code submission", () => {
   it("replays the same request after finalization without creating another version", async () => {
     const receipt = await finalizeCodeArtifact(tx, claims, input);
     db.artifactVersion.create.mockClear(); db.domainEvent.findUnique.mockResolvedValue({ payload: receipt });
-    const changed = scope(); changed.instance.status = "FINISHED"; db.classroomParticipation.findFirst.mockResolvedValue(changed);
+    const changed = scope(); changed.instance.status = "FINISHED"; changed.instance.runtimeConfig.version = 99; db.classroomParticipation.findFirst.mockResolvedValue(changed);
     expect(await finalizeCodeArtifact(tx, claims, input)).toEqual(receipt); expect(db.artifactVersion.create).not.toHaveBeenCalled();
+    expect(receipt.mutationVersion).toBe(10);
     await expect(finalizeCodeArtifact(tx, claims, { ...input, revisionNote: "other" })).rejects.toMatchObject({ code: "IDEMPOTENCY_CONFLICT" });
+  });
+  it("does not backfill current classroom versions onto a legacy replay receipt", async () => {
+    const receipt = await finalizeCodeArtifact(tx, claims, input);
+    const legacy = { ...receipt }; delete legacy.mutationVersion;
+    db.domainEvent.findUnique.mockResolvedValue({ payload: legacy });
+    const changed = scope(); changed.instance.runtimeConfig.version = 99; db.classroomParticipation.findFirst.mockResolvedValue(changed);
+    db.classroomInstance.update.mockClear();
+    expect(await finalizeCodeArtifact(tx, claims, input)).toEqual(legacy);
+    expect(db.classroomInstance.update).not.toHaveBeenCalled();
   });
   it("rejects stale versions and foreign drafts before creating a formal version", async () => {
     await expect(finalizeCodeArtifact(tx, claims, { ...input, expectedVersion: 2 })).rejects.toMatchObject({ code: "DRAFT_VERSION_CONFLICT" });

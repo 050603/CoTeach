@@ -1,10 +1,30 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { TeacherPresentationActionsProvider } from "@/components/classroom/teacher-presentation-actions";
 import type { Course } from "@/lib/session/types";
+import { deriveProjectPracticeRows } from "@/lib/classroom/project-practice-analytics";
+import { projectPracticeSummaryRow } from "@/lib/project-practice/practice-read-contract";
 import { AiCollaborationTeacherMonitor } from "./ai-collaboration-monitor";
+vi.mock("./use-project-practice-read", () => ({
+  useProjectPracticeSummary: (course: Course) => ({ data: { rows: deriveProjectPracticeRows(course).map(row => projectPracticeSummaryRow(row)) }, error: "", loading: false }),
+  useProjectPracticeStudentDetail: (course: Course, studentId: string) => ({ data: { row: deriveProjectPracticeRows(course).find(row => row.student.id === studentId) }, error: "", loading: false }),
+}));
 const course = { id: "course-1", students: [{ id: "student-1", name: "小明" }], groups: [], submissions: [], aiContributions: [] } as unknown as Course;
 describe("practice projection", () => {
+  it("preserves the artifact list's version count when analytics deduplicates a shared submit timestamp", () => {
+    const current = {
+      ...course, currentStageIndex: 2, pblConfig: { makeArtifactMode: "document" },
+      submissions: [{ id: "work", courseId: course.id, studentId: "student-1", stageKey: "make", type: "document", status: "draft", title: "方案", content: "<p>继续修改的方案</p>", createdAt: "2026-10-01", updatedAt: "2026-10-01" }],
+      projectDocumentVersions: [1, 2].map(sequence => ({ id: `version-${sequence}`, courseId: course.id, studentId: "student-1", submissionId: "work", stageKey: "make", sequence, sourceVersion: sequence, title: "已提交方案", sourceHtml: "<p>已提交的方案</p>", status: "submitted", createdAt: "2026-10-01T00:00:00Z", submittedAt: "2026-10-01T00:00:00Z" })),
+    } as Course;
+    expect(deriveProjectPracticeRows(current)[0].submissionCount).toBe(1);
+    render(<AiCollaborationTeacherMonitor course={current} showStudentWork />);
+    expect(screen.getByRole("button", { name: /小明/ })).toHaveTextContent("已提交 2 次");
+    fireEvent.click(screen.getByRole("button", { name: /小明/ }));
+    expect(screen.getByText("继续修改的方案")).toBeInTheDocument();
+    expect(screen.getByText("提交记录与文件 · 2 次提交")).toBeInTheDocument();
+  });
+
   it("requires explicit artifact selection and never includes AI conversations in the projected artifact", () => {
     const projectedCourse = {
       ...course,

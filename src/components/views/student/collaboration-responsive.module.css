@@ -4,6 +4,11 @@
   overscroll-behavior: contain;
 }
 
+.workspaceContent {
+  padding-left: max(8px, env(safe-area-inset-left));
+  padding-right: max(8px, env(safe-area-inset-right));
+}
+
 .headerActions {
   min-width: 0;
   max-width: 100%;

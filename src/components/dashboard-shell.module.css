@@ -62,11 +62,17 @@
   white-space: nowrap;
 }
 
-@media (max-width: 1023px) {
-  .learningViewport {
-    /* Landscape lessons need the full width for canvas and playback controls. */
-    max-width: 100% !important;
-  }
+.classroomContent {
+  /* Keep the classroom workspace wide; each reader fits its own content. */
+  max-width: none;
+  padding-left: max(.5rem, env(safe-area-inset-left));
+  padding-right: max(.5rem, env(safe-area-inset-right));
+}
+
+.classroomFlow {
+  --classroom-bottom-gap: .75rem;
+  --classroom-workspace-height: calc(100dvh - 4.5rem - var(--classroom-bottom-gap));
+  padding-bottom: var(--classroom-bottom-gap);
 }
 
 @media (max-width: 767px) {

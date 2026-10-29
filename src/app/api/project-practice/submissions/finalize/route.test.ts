@@ -52,6 +52,7 @@ beforeEach(() => {
   mocks.db.classroomInstance.findUniqueOrThrow.mockResolvedValue({ status: "TEACHING", runtimeConfig: { version: 5 }, activity: { chapter: { offering: { status: "OPEN" } } } });
   mocks.db.enrollment.findUniqueOrThrow.mockResolvedValue({ status: "ACTIVE", researchKey: "research" });
   mocks.db.$queryRaw.mockImplementation((sql: TemplateStringsArray, ...values: unknown[]) => {
+    if (sql.join("?").includes('UPDATE "DomainEvent" d SET payload')) return [{ mutationVersion: 6 }];
     if (sql.join("?").includes('openpbl_document_archive_commit_v1')) return [{ payload: { ...JSON.parse(String(values.at(-1))), sequence: 1 }, reused: false, error_code: null }];
     return sql.join("?").includes('FOR UPDATE OF p') ? [{ userStatus: "ACTIVE", userRole: "STUDENT", sessionVersion: 1, researchKey: "research", instanceStatus: "TEACHING", offeringStatus: "OPEN", enrollmentStatus: "ACTIVE", archivedAt: null, unchanged: true, receipt: null, sequence: 1 }] : [];
   });
@@ -59,12 +60,12 @@ beforeEach(() => {
   mocks.unlink.mockResolvedValue(undefined);
 });
 describe("V2 document finalize", () => {
-  it("uses one atomic archive function only after course admission, with combined timing", async () => {
+  it("uses the atomic archive function after admission and adds routing metadata under the same lock", async () => {
     mocks.admission.mockReturnValue(true);
     const result = await POST(request());
     expect(result.status).toBe(200);
     expect(mocks.admission).toHaveBeenCalledWith(mocks.db, "instance");
-    expect(mocks.db.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(mocks.db.$queryRaw).toHaveBeenCalledTimes(2);
     expect(mocks.db.$queryRaw.mock.calls[0][0].join("?")).toContain("public.openpbl_document_archive_commit_v1");
     const timing = result.headers.get("server-timing")!;
     expect(timing).toMatch(/archive_lock_scope_write;dur=[0-9.]+/);
@@ -78,7 +79,7 @@ describe("V2 document finalize", () => {
     expect(result.headers.get("server-timing")).toMatch(/docx;dur=[0-9.]+, file;dur=[0-9.]+, commit;dur=[0-9.]+/);
     expect(result.status).toBe(200); const receipt = await result.json();
     expect(receipt).toMatchObject({ ok: true, versionId: expect.any(String), sequence: 1, submissionVersion: 3, sha256: "hash" });
-    expect(mocks.db.$queryRaw).toHaveBeenCalledTimes(4);
+    expect(mocks.db.$queryRaw).toHaveBeenCalledTimes(5);
     const statements = mocks.db.$queryRaw.mock.calls.map(call => call[0].join("?"));
     expect(statements[0]).toContain("pg_advisory_xact_lock");
     expect(statements[1]).toContain('"ClassroomInstance"');
@@ -86,6 +87,7 @@ describe("V2 document finalize", () => {
     expect(statements[3]).toContain('INSERT INTO "ArtifactVersion"');
     expect(statements[3]).toContain('INSERT INTO "DomainEvent"');
     expect(statements[3]).toContain('INSERT INTO "AiInteractionEvent"');
+    expect(statements[4]).toContain('UPDATE "DomainEvent" d SET payload');
     const values = mocks.db.$queryRaw.mock.calls[3].slice(1);
     expect(values).toContain("research");
     expect(values).toContain("participation");
@@ -98,7 +100,7 @@ describe("V2 document finalize", () => {
   it("invalidates the author's state and the teacher without making every peer reload a private archive", async () => {
     const result = await POST(request()); expect(result.status).toBe(200);
     const event = vi.mocked(publishCourseEvent).mock.calls.at(-1)?.[1];
-    expect(event?.payload).toMatchObject({ source: "document-finalized", scope: "student", studentId: "student" });
+    expect(event?.payload).toMatchObject({ source: "document-finalized", scope: "student", studentId: "student", mutationVersion: 6 });
     const payload = event!.payload!;
     const scope = { scope: payload.scope as "student", targetStudentId: String(payload.studentId) };
     expect(shouldDeliverMutationToStudent(scope, "student")).toBe(true);
@@ -181,7 +183,7 @@ describe("V2 document finalize", () => {
       const result = await POST(request());
       expect(result.status).toBe(200);
       const timing = result.headers.get("server-timing")!;
-      for (const entry of ["commit;dur=26.00", "archive_lock;dur=4.00", "archive_scope;dur=2.00", "archive_write;dur=2.00", "archive_callback;dur=8.00", "archive_before_callback;dur=7.00", "archive_after_callback;dur=11.00", "archive_remaining;dur=18.00"]) expect(timing).toContain(entry);
+      for (const entry of ["commit;dur=28.00", "archive_lock;dur=4.00", "archive_scope;dur=2.00", "archive_write;dur=4.00", "archive_callback;dur=10.00", "archive_before_callback;dur=7.00", "archive_after_callback;dur=11.00", "archive_remaining;dur=18.00"]) expect(timing).toContain(entry);
     } finally { now.mockRestore(); }
   });
   it.each([

@@ -54,10 +54,11 @@ export async function finalizeCodeArtifact(tx: Prisma.TransactionClient, claims:
   // A new formal version without a note must not inherit the previous version's note.
   if (!input.revisionNote) delete nextDraft.revisionNote;
   await tx.classroomSubmission.update({ where: { id: submission.id }, data: { status: "SUBMITTED", submittedAt: now, payload: (original.view ? { ...original, view: nextDraft } : nextDraft) as Prisma.InputJsonValue } });
-  const receipt = { fingerprint, requestId: input.requestId, submissionId: input.submissionId, sourceVersion: input.expectedVersion, submissionVersion: input.expectedVersion + 1, versionId: version.id, sequence: version.sequence, submittedAt: now.toISOString(), stageKey: "make", title, ...(input.revisionNote ? { revisionNote: input.revisionNote } : {}) };
+  const runtime = object(instance.runtimeConfig);
+  const mutationVersion = Number(runtime.version ?? 1) + 1;
+  const receipt = { fingerprint, requestId: input.requestId, submissionId: input.submissionId, sourceVersion: input.expectedVersion, submissionVersion: input.expectedVersion + 1, versionId: version.id, sequence: version.sequence, submittedAt: now.toISOString(), stageKey: "make", mutationVersion, title, ...(input.revisionNote ? { revisionNote: input.revisionNote } : {}) };
   await tx.domainEvent.create({ data: { idempotencyKey: receiptKey, actorId: claims.sub, offeringId: enrollment.offeringId, classroomInstanceId: input.courseId, participationId: participation.id, researchKey: enrollment.researchKey, eventType: "code_version_submitted", payload: receipt } });
   await tx.aiInteractionEvent.create({ data: { idempotencyKey: `ai:${receiptKey}`, userId: claims.sub, offeringId: enrollment.offeringId, participationId: participation.id, researchKey: enrollment.researchKey, eventType: "submit", actor: "student", requestId: input.requestId, content: `提交项目代码第 ${version.sequence} 版`, payload: { schemaVersion: 1, legacy: { stageKey: "make", source: "submission", actorId: claims.sub }, detail: receipt } } });
-  const runtime = object(instance.runtimeConfig);
-  await tx.classroomInstance.update({ where: { id: input.courseId }, data: { runtimeConfig: { ...runtime, version: Number(runtime.version ?? 1) + 1 } as Prisma.InputJsonValue } });
+  await tx.classroomInstance.update({ where: { id: input.courseId }, data: { runtimeConfig: { ...runtime, version: mutationVersion } as Prisma.InputJsonValue } });
   return receipt;
 }

@@ -142,6 +142,27 @@ function classroomHeader(page: Page) {
   return page.locator("header").filter({ has: page.getByRole("progressbar", { name: "课堂学习进度" }) });
 }
 
+test("student launch, showcase and evaluation use the classroom width", async ({ page }, info) => {
+  test.setTimeout(60_000);
+  const state = await fixture(page, "classroom");
+  for (const stageIndex of [0, 3, 4]) {
+    state.course.currentStageIndex = stageIndex;
+    state.course.version = (state.course.version ?? 0) + 1;
+    await page.goto(state.path);
+    await assertHeader(page, stageIndex);
+    for (const viewport of [{ width: 1920, height: 1080 }, { width: 1366, height: 512 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport);
+      const bounds = await page.locator("main > div").first().evaluate(node => node.getBoundingClientRect().toJSON());
+      expect(bounds.x).toBeLessThanOrEqual(8);
+      expect(viewport.width - bounds.right).toBeLessThanOrEqual(8);
+      await assertHeader(page, stageIndex);
+      await page.screenshot({ path: info.outputPath(`stage-${stageIndex + 1}-${viewport.width}.png`) });
+    }
+  }
+  expect(state.errors).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
 for (const mode of ["classroom", "document", "python"] as const) {
   test(`leaving ${mode} returns to its course directory and allows re-entry without login`, async ({ page }) => {
     test.setTimeout(60_000);

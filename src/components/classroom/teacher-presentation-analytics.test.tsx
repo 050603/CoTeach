@@ -96,11 +96,40 @@ describe("TeacherPresentationAnalytics", () => {
 
   it("draws a smooth curve through real counts without exceeding adjacent heights", () => {
     const { curve, area } = knowledgeMountainCurve([0, 0, 40, 0, 0, 0, 0, 0, 0, 0]);
-    expect(curve).toContain("M 36 134");
+    expect(curve).toContain("M 0 134");
     expect(curve).toContain("180 22");
     expect(curve).toContain("252 134");
-    expect(area.endsWith("L 720 134 L 0 134 Z")).toBe(true);
+    expect(curve.endsWith("720 134")).toBe(true);
+    expect(area).toBe(`${curve} Z`);
     expect(curve).not.toMatch(/-[0-9]/);
+  });
+
+  it.each([
+    ["not started", [40, 0, 0, 0, 0, 0, 0, 0, 0, 0]],
+    ["completed", [0, 0, 0, 0, 0, 0, 0, 0, 0, 40]],
+    ["both ends occupied", [40, 0, 0, 0, 0, 0, 0, 0, 0, 40]],
+    ["uniform", Array<number>(10).fill(40)],
+    ["empty", Array<number>(10).fill(0)],
+  ])("smoothly closes both mountain edges with %s students", (_, counts) => {
+    const { curve, area } = knowledgeMountainCurve(counts);
+    const segments = [...curve.matchAll(/C ([\d.]+) ([\d.]+), ([\d.]+) ([\d.]+), ([\d.]+) ([\d.]+)/g)]
+      .map((match) => match.slice(1).map(Number));
+    expect(curve.startsWith("M 0 134 C ")).toBe(true);
+    expect(segments).toHaveLength(11);
+    let previous = { x: 0, y: 134 };
+    for (const [x1, y1, x2, y2, x, y] of segments) {
+      // Both joins are horizontal and each cubic stays inside the endpoint heights.
+      expect(y1).toBe(previous.y);
+      expect(y2).toBe(y);
+      expect(x1).toBeGreaterThan(previous.x);
+      expect(x2).toBeLessThan(x);
+      expect(y).toBeGreaterThanOrEqual(22);
+      expect(y).toBeLessThanOrEqual(134);
+      previous = { x, y };
+    }
+    expect(previous).toEqual({ x: 720, y: 134 });
+    // The fill follows the same full-width contour, without diagonal closing edges.
+    expect(area).toBe(`${curve} Z`);
   });
 
   it("shows every tied leader and full names when the whole class finishes", () => {

@@ -2,9 +2,15 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPblTemplateCourse } from "@/lib/platform/pbl-template";
 import type { Course } from "@/lib/session/types";
+import { deriveProjectPracticeRows } from "@/lib/classroom/project-practice-analytics";
+import { projectPracticeSummaryRow } from "@/lib/project-practice/practice-read-contract";
 import { TeacherProjectAnalytics } from "./teacher-project-analytics";
 
 const monitor = vi.hoisted(() => ({ active: vi.fn(), studentCounts: undefined as Array<{ studentId: string; pendingCount: number; reviewedCount: number; dismissedCount: number }> | undefined, nextCursor: undefined as string | undefined }));
+vi.mock("@/components/views/teacher/use-project-practice-read", () => ({
+  useProjectPracticeSummary: (course: Course) => ({ data: { rows: deriveProjectPracticeRows(course).map(row => projectPracticeSummaryRow(row, monitor.studentCounts?.find(item => item.studentId === row.student.id))) }, loading: false, error: "" }),
+  useProjectPracticeStudentDetail: (course: Course, studentId: string) => ({ data: { row: deriveProjectPracticeRows(course).find(row => row.student.id === studentId) }, loading: false, error: "" }),
+}));
 vi.mock("@/components/views/teacher/teacher-content-monitor", () => ({
   useTeacherContentMonitor: (_course: Course, active: boolean) => { monitor.active(active); return { pendingCount: 2, error: "", events: [], studentCounts: monitor.studentCounts, nextCursor: monitor.nextCursor }; },
   TeacherContentMonitorPanel: ({ studentId, onStudentChange }: { studentId: string; onStudentChange: (id: string) => void }) => <div><label>提醒学生<select value={studentId} onChange={event => onStudentChange(event.target.value)}><option value="">全部学生</option><option value="s1">小明</option><option value="s2">小红</option></select></label><p>核实记录与本场开关</p></div>,
@@ -144,18 +150,18 @@ it("separates AI boundary tags from pending external reminders and drills into t
   expect(screen.getByRole("list", { name: "学生进度列表" }).children).toHaveLength(2);
 });
 
-it("keeps external counts unknown when the server omits full counts and a later page remains", () => {
-  monitor.studentCounts = undefined; monitor.nextCursor = "more";
+it("uses summary reminder counts while full reminder records stay paused until the drawer opens", () => {
+  monitor.active.mockClear();
   render(<TeacherProjectAnalytics course={fixture()} onStudentWork={vi.fn()} />);
+  expect(monitor.active).toHaveBeenLastCalledWith(false);
   fireEvent.click(screen.getByRole("tab", { name: "AI 协作" }));
-  const row = screen.getByRole("button", { name: "查看小红的 AI 协作" }).closest("li")!;
-  expect(within(row).getByRole("button", { name: "外部待核实 —" })).toBeInTheDocument();
-  expect(within(row).queryByRole("button", { name: "外部待核实 0" })).toBeNull();
-  expect(screen.getByRole("option", { name: "外部待核实（待同步）" })).toBeDisabled();
-  fireEvent.click(screen.getByRole("tab", { name: "学生进度" }));
-  fireEvent.change(screen.getByRole("combobox", { name: "进度筛选" }), { target: { value: "attention" } });
-  expect(within(screen.getByRole("tabpanel", { name: "学生进度" })).getByText("正在同步完整关注名单…")).toBeInTheDocument();
-  expect(screen.queryByText("没有匹配的学生，可调整搜索或筛选条件。")).toBeNull();
+  const row = screen.getByRole("button", { name: "查看小明的 AI 协作" }).closest("li")!;
+  expect(within(row).getByRole("button", { name: "外部待核实 2" })).toBeInTheDocument();
+  expect(monitor.active).toHaveBeenLastCalledWith(false);
+  fireEvent.click(within(row).getByRole("button", { name: "外部待核实 2" }));
+  expect(monitor.active).toHaveBeenLastCalledWith(true);
+  fireEvent.click(screen.getByRole("button", { name: "关闭抽屉" }));
+  expect(monitor.active).toHaveBeenLastCalledWith(false);
 });
 
 it("does not label an archived-only outcome as zero written characters", () => {

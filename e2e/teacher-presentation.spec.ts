@@ -9,6 +9,8 @@ import { createBrowserActionReceipts } from "../scripts/lib/classroom-acceptance
 import { ActionEnvelopeSchema, actionCourseId, type ActionAck, type ActionEnvelope } from "../src/lib/courses/contracts";
 import { emptyResourcePackageDraft } from "../src/lib/resource-package/types";
 import { DEFAULT_STAGES, type Course } from "../src/lib/session/types";
+import { deriveProjectPracticeRows } from "../src/lib/classroom/project-practice-analytics";
+import { projectPracticeSummaryRow } from "../src/lib/project-practice/practice-read-contract";
 import { captureDesktopScreenshot, desktopAcceptanceProfiles, withDesktopProfile } from "./fixtures/desktop-coverage";
 
 // All API traffic and sockets are intercepted. This suite never creates users,
@@ -178,6 +180,7 @@ async function mockClassroom(page: Page, options: { rejectFullscreen?: boolean; 
     { id: `post-${student.id}`, phase: "posttest", variant: "none", student: { id: student.id, displayName: student.name, username: student.id }, submittedAt: fixedTime, questionnaire, answers: { comparison: "统一观察时长并记录数量", explanation: `后测原文${index + 1}：对比同一时段的用电数据，核验节能方案。` }, objectiveScore: 1, objectiveTotal: 1 },
   ])) : [];
   const resultReads: string[] = [];
+  const practiceReads = { summaries: [] as string[], details: [] as string[], reminders: [] as string[] };
   const exportCursors: Array<string | null> = [];
   let assignedStudentId: string | undefined;
   let startedShowcase: Record<string, unknown> | null = null;
@@ -250,7 +253,22 @@ async function mockClassroom(page: Page, options: { rejectFullscreen?: boolean; 
     if (path === "/api/courses") return json({ courses: [course], user: { role: "teacher", name: "大屏验收教师" }, hydrated: true, updatedAt: course.updatedAt });
     if (path === `/api/courses/${courseId}/state`) return json({ course, eventCursor: "0" });
     if (path === `/api/courses/${courseId}/events`) return json({ events: [], nextCursor: "0", hasMore: false, courseVersion: course.version, requiresReconciliation: Boolean(options.studentWorks) });
-    if (path === "/api/project-practice/content-monitor/events" && request.method() === "GET") return json({ events: options.practiceAnalytics ? [practiceReminder] : [], pendingCount: options.practiceAnalytics && practiceReminder.status === "pending" ? 1 : 0, studentCounts: options.practiceAnalytics ? [{ studentId: "student-0", pendingCount: practiceReminder.status === "pending" ? 1 : 0, reviewedCount: practiceReminder.status === "reviewed" ? 1 : 0, dismissedCount: practiceReminder.status === "dismissed" ? 1 : 0 }] : [], nextCursor: null });
+    if (path.startsWith(`/api/courses/${courseId}/project-practice/`)) {
+      const scope = { courseId, stageIndex: course.currentStageIndex, stageVersion: course.stageVersion ?? 1, generatedAt: new Date().toISOString() };
+      const rows = deriveProjectPracticeRows(course);
+      if (path.endsWith("/summary")) {
+        practiceReads.summaries.push(path);
+        return json({ ...scope, rows: rows.map(row => projectPracticeSummaryRow(row, options.practiceAnalytics && row.student.id === "student-0" ? { pendingCount: practiceReminder.status === "pending" ? 1 : 0, reviewedCount: practiceReminder.status === "reviewed" ? 1 : 0, dismissedCount: practiceReminder.status === "dismissed" ? 1 : 0 } : undefined)) });
+      }
+      const studentId = decodeURIComponent(path.split("/").at(-1)!);
+      practiceReads.details.push(studentId);
+      const row = rows.find(item => item.student.id === studentId);
+      return row ? json({ ...scope, row }) : json({ message: "Student not found" }, 404);
+    }
+    if (path === "/api/project-practice/content-monitor/events" && request.method() === "GET") {
+      practiceReads.reminders.push(path);
+      return json({ events: options.practiceAnalytics ? [practiceReminder] : [], pendingCount: options.practiceAnalytics && practiceReminder.status === "pending" ? 1 : 0, studentCounts: options.practiceAnalytics ? [{ studentId: "student-0", pendingCount: practiceReminder.status === "pending" ? 1 : 0, reviewedCount: practiceReminder.status === "reviewed" ? 1 : 0, dismissedCount: practiceReminder.status === "dismissed" ? 1 : 0 }] : [], nextCursor: null });
+    }
     if (path === "/api/project-practice/content-monitor/events/practice-reminder" && options.practiceAnalytics && request.method() === "PATCH") {
       practiceReminder = { ...practiceReminder, status: String(body.status), history: [...practiceReminder.history, { actor: "teacher", at: fixedTime, note: String(body.note ?? "") }] };
       return json({ event: practiceReminder });
@@ -395,7 +413,7 @@ async function mockClassroom(page: Page, options: { rejectFullscreen?: boolean; 
   await expect(page.getByRole("button", { name: "全屏授课", exact: true }).filter({ visible: true })).toBeVisible().catch((cause) => {
     throw new Error(`Classroom fixture did not hydrate: ${JSON.stringify({ errors, unexpected })}`, { cause });
   });
-  return { writes, unexpected, errors, resultReads, exportCursors, submissions, course: () => course,
+  return { writes, unexpected, errors, resultReads, practiceReads, exportCursors, submissions, course: () => course,
     updateStudentWork: (html: string) => {
       course = { ...course, version: (course.version ?? 0) + 1, updatedAt: new Date().toISOString(), submissions: course.submissions?.map((work, index) => index ? work : { ...work, content: html, updatedAt: new Date().toISOString() }) };
     },
@@ -2657,6 +2675,9 @@ for (const scenario of [
     await selectClassroomView(page, "班级学情");
     await expect(page.getByRole("tab", { name: "概览", exact: true })).toHaveAttribute("aria-selected", "true");
     await expect(page.getByRole("img", { name: "未开始 34 人，任务进行中 1 人，提交过成果 1 人", exact: true })).toBeVisible();
+    expect(fixture.practiceReads.summaries.length).toBeGreaterThan(0);
+    expect(fixture.practiceReads.details).toEqual([]);
+    expect(fixture.practiceReads.reminders).toEqual([]);
     await screenshot(page, info, `project-analytics-overview-${scenario.name}`);
     const headlines = page.getByRole("group", { name: "项目实践关键统计", exact: true });
     const totalInteractions = headlines.getByRole("button", { name: /累计 AI 交互/ });
@@ -2708,6 +2729,8 @@ for (const scenario of [
     const dialog = page.getByRole("dialog", { name: "私密学生1 · AI 协作", exact: true });
     await expect(dialog).toBeInViewport({ ratio: 1 });
     await expect(dialog.getByText("请帮我核对方案中的证据。", { exact: true })).toBeVisible();
+    expect(new Set(fixture.practiceReads.details)).toEqual(new Set(["student-0"]));
+    expect(fixture.practiceReads.reminders).toEqual([]);
     await dialog.getByText(/协作长对话末尾/).scrollIntoViewIfNeeded();
     await expect(dialog.getByText(/协作长对话末尾/)).toBeVisible();
     await dialog.getByRole("tab", { name: "建议处理", exact: true }).click();

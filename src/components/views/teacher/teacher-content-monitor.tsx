@@ -5,6 +5,8 @@ import { RefreshCw } from "lucide-react";
 import { teacherOperationStyles } from "@/components/classroom/teacher-operation-details";
 import { DocumentContentMonitorSetting } from "@/components/teacher/document-content-monitor-setting";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
+import { PROJECT_PRACTICE_INVALIDATION_EVENT, type ProjectPracticeInvalidation } from "@/lib/browser/project-practice-invalidation";
+import { createProjectPracticeReadLane } from "@/lib/browser/project-practice-read-lane";
 import type { ContentMonitorEvent, ContentMonitorSource } from "@/lib/project-practice/content-monitor-contract";
 import type { ContentMonitorStudentCount } from "@/lib/project-practice/content-monitor-service";
 import type { Course } from "@/lib/session/types";
@@ -37,7 +39,6 @@ export function useTeacherContentMonitor(course: Course, active = true): Teacher
     courseId: course.id, enabled: active, revision: 0,
   });
   const pages = useRef(1);
-  const lastVersion = useRef({ courseId: course.id, version: course.version });
   const refresh = useCallback(async () => {
     const state = request.current;
     if (!course.id || state.courseId !== course.id || !state.enabled || document.hidden) return;
@@ -58,9 +59,17 @@ export function useTeacherContentMonitor(course: Course, active = true): Teacher
         const response = await boundedFetch(`/api/project-practice/content-monitor/events?${query}`, {
           cache: "no-store", signal: controller.signal, headers: { "X-OpenPBL-Role": "teacher" },
         });
+        if (revision !== state.revision || controller.signal.aborted || state.courseId !== course.id) return;
+        if ([401, 403, 404].includes(response.status)) {
+          state.enabled = false;
+          setSnapshot({ courseId: course.id, loading: false, error: "当前课堂提醒记录已不可访问。" });
+          return;
+        }
         const body = await response.json();
         if (revision !== state.revision || controller.signal.aborted || state.courseId !== course.id) return;
-        if (!response.ok) throw new Error(body?.message ?? body?.error?.message ?? "提醒记录读取失败，请重试。");
+        if (!response.ok) {
+          throw new Error(body?.message ?? body?.error?.message ?? "提醒记录读取失败，请重试。");
+        }
         if (!Array.isArray(body.events)) throw new Error("提醒记录响应不完整，请重试。");
         loaded.push(...body.events);
         if (page === 0) {
@@ -106,32 +115,33 @@ export function useTeacherContentMonitor(course: Course, active = true): Teacher
     if (state.courseId !== course.id) pages.current = 1;
     state.courseId = course.id;
     state.enabled = active;
+    let lane = createProjectPracticeReadLane(async () => refresh(), 2_000);
     const pause = () => { state.controller?.abort(); state.controller = undefined; state.revision++; };
     const onVisible = () => {
       if (!state.enabled) return;
+      lane.dispose();
+      lane = createProjectPracticeReadLane(async () => refresh(), 2_000);
       if (document.hidden) pause();
-      else void refresh();
+      else lane.request(true);
+    };
+    const onInvalidation = (event: Event) => {
+      const detail = (event as CustomEvent<ProjectPracticeInvalidation>).detail;
+      if (state.enabled && !document.hidden && detail?.courseId === course.id) lane.request(detail.immediate);
     };
     const first = active ? window.setTimeout(onVisible, 0) : undefined;
-    const timer = active ? window.setInterval(() => { if (!document.hidden && !state.controller) void refresh(); }, 8_000) : undefined;
+    const timer = active ? window.setInterval(() => { if (!document.hidden) lane.request(); }, 2_000) : undefined;
     window.addEventListener("focus", onVisible);
+    window.addEventListener(PROJECT_PRACTICE_INVALIDATION_EVENT, onInvalidation);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       state.enabled = false;
+      lane.dispose();
       pause();
       window.clearTimeout(first); window.clearInterval(timer);
       window.removeEventListener("focus", onVisible); document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener(PROJECT_PRACTICE_INVALIDATION_EVENT, onInvalidation);
     };
   }, [course.id, active, refresh]);
-
-  // A committed classroom event refreshes Course; polling also recovers missed notifications.
-  useEffect(() => {
-    const previous = lastVersion.current;
-    lastVersion.current = { courseId: course.id, version: course.version };
-    if (previous.courseId !== course.id || previous.version === course.version || !active) return;
-    const timer = window.setTimeout(() => void refresh(), 500);
-    return () => window.clearTimeout(timer);
-  }, [course.id, course.version, active, refresh]);
 
   const current = snapshot?.courseId === course.id ? snapshot : undefined;
   return {
@@ -140,11 +150,12 @@ export function useTeacherContentMonitor(course: Course, active = true): Teacher
   };
 }
 
-export function TeacherContentMonitorPanel({ course, state, studentId, onStudentChange }: {
+export function TeacherContentMonitorPanel({ course, state, studentId, onStudentChange, onUpdated }: {
   course: Course;
   state: TeacherContentMonitorState;
   studentId?: string;
   onStudentChange?: (id: string) => void;
+  onUpdated?: () => void;
 }) {
   const [selection, setSelection] = useState({ courseId: course.id, studentId: "" });
   const [status, setStatus] = useState<{ courseId: string; value: "all" | ContentMonitorEvent["status"] }>({ courseId: course.id, value: "pending" });
@@ -176,13 +187,13 @@ export function TeacherContentMonitorPanel({ course, state, studentId, onStudent
     {error ? <p role="alert" className="text-sm text-red-700">{error}{events ? " 已保留上次读取的记录。" : ""}</p> : null}
     {!events && !error ? <p role="status" className="text-sm text-stone-500">正在读取提醒记录…</p> : null}
     {visible?.length === 0 ? <p className="text-sm text-stone-500">当前筛选下暂无提醒记录。</p> : null}
-    {visible?.map(event => <ContentMonitorRecord key={`${course.id}:${event.id}`} event={event} courseId={course.id} refresh={refresh} />)}
+    {visible?.map(event => <ContentMonitorRecord key={`${course.id}:${event.id}`} event={event} courseId={course.id} refresh={refresh} onUpdated={onUpdated} />)}
     {nextCursor ? <button className={`${teacherOperationStyles.button} min-h-11`} type="button" disabled={loading}
       onClick={() => void loadMore()}>{loading ? "正在读取…" : "加载更多记录"}</button> : null}
   </div>;
 }
 
-function ContentMonitorRecord({ event, courseId, refresh }: { event: ContentMonitorEvent; courseId: string; refresh: () => Promise<void> }) {
+function ContentMonitorRecord({ event, courseId, refresh, onUpdated }: { event: ContentMonitorEvent; courseId: string; refresh: () => Promise<void>; onUpdated?: () => void }) {
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -208,7 +219,7 @@ function ContentMonitorRecord({ event, courseId, refresh }: { event: ContentMoni
       if (!response.ok) throw new Error(body?.message ?? body?.error?.message ?? "核实结果保存失败，请重试。");
       if (body?.event?.id !== event.id || body.event.status !== status) throw new Error("核实结果回执不完整，请刷新记录后重试。");
       await refresh();
-      if (isCurrent()) setNote("");
+      if (isCurrent()) { setNote(""); onUpdated?.(); }
     } catch (reason) {
       if (isCurrent()) setError(reason instanceof Error ? reason.message : "核实结果保存失败，请重试。");
     } finally {

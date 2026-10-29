@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState, type HTMLAttributes, type ReactNode, type RefObject } from "react";
 import Image from "next/image";
 import { uploadMultipartWithReceipt } from '@/lib/browser/upload-request';
 import { loadPdfRuntime } from "@/lib/browser/pdf-runtime";
@@ -11,12 +11,13 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
-  Eye,
   FileText,
   LoaderCircle,
   Maximize2,
   MonitorOff,
   MonitorUp,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pause,
   Play,
   Search,
@@ -43,7 +44,7 @@ import { ownsProjection } from "@/lib/realtime/projection-controller";
 import { useSession } from "@/lib/session/store";
 import { courseResourceTypeLabel } from "@/lib/user-facing-labels";
 import { cn } from "@/lib/utils";
-import { StageEmptyState, StagePageHeader, StageSplitLayout } from "@/components/classroom/classroom-ui";
+import { StageEmptyState, StagePageHeader } from "@/components/classroom/classroom-ui";
 import type { LaunchResourceStatus, TeacherStageFocus } from "@/lib/classroom/teacher-dashboard-metrics";
 import { deriveLaunchDashboardMetrics } from "@/lib/classroom/teacher-dashboard-metrics";
 import { crossedResourceProgressThresholds } from "@/lib/learning-analytics/telemetry";
@@ -121,6 +122,7 @@ type ResourceKind = "image" | "video" | "audio" | "text" | "pdf" | "download";
 type ViewStatePatch = Partial<Omit<ClassroomResourceViewState, "updatedAt" | "revision">>;
 type PdfZoomMode = "scale" | "fit-page" | "fit-width";
 type PdfReadingProgress = { page: number; scrollRatio: number; progressRatio?: number; zoom: number; fitWidth?: boolean; zoomMode?: PdfZoomMode; updatedAt: string };
+type ResourceReadingHandle = { captureProgress: () => PdfReadingProgress | undefined };
 
 function savedPdfReadingProgress(storageKey?: string): PdfReadingProgress | undefined {
   if (!storageKey || typeof window === "undefined") return undefined;
@@ -807,6 +809,10 @@ export function SimplifiedStudentStageView({
 }) {
   const session = useSession();
   const resources = resourcesForStage(course.resources, stageKey);
+  const [directoryOpen, setDirectoryOpen] = useState(true);
+  const [readingLayout, setReadingLayout] = useState<{ resourceId: string; progress: PdfReadingProgress }>();
+  const directoryId = useId();
+  const readingHandle = useRef<ResourceReadingHandle>(null);
   const [selectedId, setSelectedId] = useState<string>();
   const [dialogResource, setDialogResource] = useState<CourseResource>();
   const [viewerRevision, setViewerRevision] = useState(0);
@@ -861,38 +867,44 @@ export function SimplifiedStudentStageView({
     sendResourceEvent(resource, "open");
     session.markResourceDownloaded(course.id, resource.id);
     setSelectedId(resource.id);
+    setReadingLayout(undefined);
+  }
+
+  function toggleDirectory() {
+    const progress = readingHandle.current?.captureProgress();
+    if (progress) setReadingLayout({ resourceId: selected.id, progress: { ...progress } });
+    setDirectoryOpen((open) => !open);
   }
 
   return (
-    <div className="classroom-stage space-y-4">
-      <StagePageHeader
-        description={stageKey === "launch"
-          ? "先阅读项目说明和学习资料，明确要解决的问题、阶段目标与协作分工，为下一阶段做好准备。"
-          : "按自己的节奏阅读教师发布的学习资料，完成本阶段任务。"}
-        title={stageKey === "launch" ? "了解项目任务，完成资料阅读" : "学习资料"}
-        variant={stageKey === "launch" ? "student-card" : "plain"}
-      />
-      {stageKey === "launch" ? <CollaborativeLaunchSummary course={course} compact={resources.length > 0} /> : null}
-      {resources.length ? (
-        <StageSplitLayout
-          className={resourceStyles.studentLayout}
-          asideClassName={resourceStyles.studentDirectory}
-          aside={(
-            <Card className="classroom-panel" compact>
-              <div className="flex items-center justify-between gap-3">
-                <h2 className="font-bold text-[var(--pbl-text-strong)]">学习资料</h2>
-                <Pill tone="teal">{resources.length} 份</Pill>
-              </div>
-              <div className="mt-3 space-y-2">
+    <div className="classroom-stage space-y-3">
+      {selected ? (
+        <section aria-label="学习资料" className={resourceStyles.studentWorkspace}>
+          <h1 className="sr-only">{selected.title}</h1>
+          <button
+            aria-controls={directoryId}
+            aria-expanded={directoryOpen}
+            aria-label={directoryOpen ? "收起资料目录" : "展开资料目录"}
+            className={resourceStyles.directoryToggle}
+            onClick={toggleDirectory}
+            title={directoryOpen ? "收起资料目录" : "展开资料目录"}
+            type="button"
+          >
+            {directoryOpen ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
+          </button>
+          <div className={resourceStyles.readingBody} data-directory-open={directoryOpen}>
+            <aside aria-label="学习资料目录" className={resourceStyles.studentDirectory} hidden={!directoryOpen} id={directoryId}>
+              <h2 className="mb-3 flex min-h-11 items-center pr-11 text-sm font-semibold text-[var(--pbl-text-strong)]">学习资料</h2>
+              <div className="space-y-2">
                 {resources.map((resource) => {
                   const viewed = Boolean(session.studentId && resource.downloadedBy.includes(session.studentId));
-                  const active = selected?.id === resource.id;
+                  const active = selected.id === resource.id;
                   const readingStatus = active ? "查看中" : viewed ? "已打开" : "未打开";
                   return (
                     <button
                       aria-pressed={active}
                       className={cn(
-                        "flex w-full items-start gap-3 rounded-[var(--radius-sm)] border p-3 text-left transition",
+                        "flex min-h-11 w-full items-start gap-3 rounded-[var(--radius-sm)] border p-3 text-left transition",
                         active
                           ? "border-[var(--pbl-student-border)] bg-[var(--pbl-student-soft)]/70"
                           : "border-[var(--pbl-border)] bg-white hover:border-[var(--pbl-student-border)]",
@@ -902,56 +914,45 @@ export function SimplifiedStudentStageView({
                       type="button"
                     >
                       <span className="grid h-8 min-w-9 shrink-0 place-items-center rounded-[var(--radius-xs)] bg-[var(--pbl-student-soft)] px-1 text-center text-[10px] font-bold text-[var(--pbl-student)]">{courseResourceTypeLabel(resource.type)}</span>
-                      <span className="min-w-0 flex-1"><strong className="block truncate text-sm text-[var(--pbl-text-strong)]">{resource.title}</strong><span className="mt-1 block text-xs text-[var(--pbl-text-muted)]">{resource.size} · {readingStatus}</span></span>
-                      <Eye className={cn("shrink-0", active ? "text-[var(--pbl-student)]" : "text-[var(--pbl-text-subtle)]")} size={16} />
+                      <span className="min-w-0 flex-1"><strong className="block break-words text-sm text-[var(--pbl-text-strong)]">{resource.title}</strong><span className="mt-1 block text-xs text-[var(--pbl-text-muted)]">{resource.size} · {readingStatus}</span></span>
                     </button>
                   );
                 })}
               </div>
-            </Card>
+              {stageKey === "launch" ? <div className={resourceStyles.taskDetails}><CollaborativeLaunchSummary course={course} compact /></div> : null}
+            </aside>
+            <div aria-label="资料阅读区" className={resourceStyles.studentReadingPane} role="region">
+              <div className={resourceStyles.studentViewer}>
+                <ResourceViewer
+                  compact
+                  initialReadingProgress={readingProgressByResource[selected.id]}
+                  layoutReadingProgress={readingLayout?.resourceId === selected.id ? readingLayout.progress : undefined}
+                  key={`${selected.id}:${viewerRevision}`}
+                  mode="self"
+                  onReadingProgressChange={(progress) => { setReadingProgressByResource((current) => ({ ...current, [selected.id]: progress })); recordResourceProgress(selected, (progress.progressRatio ?? progress.scrollRatio) * 100); }}
+                  onResourceProgress={(progress) => recordResourceProgress(selected, progress)}
+                  progressKey={`student:${session.studentId ?? "guest"}:${course.id}:${selected.id}`}
+                  readingHandle={readingHandle}
+                  resource={selected}
+                  toolbarAction={<button aria-label="全屏阅读" className="grid size-11 shrink-0 place-items-center rounded-[var(--radius-xs)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)]" onClick={() => setDialogResource(selected)} title="全屏阅读" type="button"><Maximize2 size={18} /></button>}
+                />
+              </div>
+              {["image", "text", "download"].includes(resourceKind(selected)) ? <button className="m-3 inline-flex min-h-11 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--pbl-student-border)] bg-[var(--pbl-student-soft)] px-3 text-xs font-bold text-[var(--pbl-student)] transition hover:brightness-95" onClick={() => recordResourceProgress(selected, 100)} type="button">完成浏览</button> : null}
+            </div>
+          </div>
+        </section>
+      ) : (
+        <>
+          {stageKey === "launch" && course.content?.stagePlan?.source === "collaborative-preparation" ? <CollaborativeLaunchSummary course={course} /> : (
+            <StageEmptyState
+              description="教师发布资料后会自动出现在这里。当前阶段没有需要你额外操作的内容。"
+              eyebrow="等待教师发布"
+              icon={FileText}
+              title="本阶段暂未发布学习资料"
+              tone="student"
+            />
           )}
-          main={(
-            <Card className="classroom-panel overflow-hidden" compact>
-              {selected ? (
-                <>
-                  <label className={resourceStyles.mobileDirectory}>
-                    <span className="text-sm font-semibold text-[var(--pbl-text-strong)]">学习资料 · {resources.length} 份</span>
-                    <select aria-label="选择学习资料" className="min-h-11 w-full min-w-0 rounded-md border border-[var(--pbl-border)] bg-white px-3 text-sm" onChange={(event) => { const resource = resources.find((item) => item.id === event.target.value); if (resource) openResource(resource); }} value={selected.id}>
-                      {resources.map((resource, index) => <option key={resource.id} value={resource.id}>{index + 1}. {resource.title} · {resource.id === selected.id ? "查看中" : session.studentId && resource.downloadedBy.includes(session.studentId) ? "已打开" : "未打开"}</option>)}
-                    </select>
-                  </label>
-                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--pbl-border)] pb-3">
-                    <div className="min-w-0 flex-1"><h2 className="break-words text-lg font-semibold text-[var(--pbl-text-strong)]">{selected.title}</h2><p className="mt-1 text-xs text-[var(--pbl-text-muted)]">{courseResourceTypeLabel(selected.type)} · {selected.size}</p></div>
-                    <div className="flex items-center gap-2">
-                      <Pill tone="teal">查看中</Pill>
-                      <PrimaryButton onClick={() => setDialogResource(selected)} size="sm" tone="slate" variant="outline"><Maximize2 size={14} />全屏阅读</PrimaryButton>
-                    </div>
-                  </div>
-                  <div className={cn("mt-3 min-h-0 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-[var(--pbl-surface-soft)]", resourceStyles.studentViewer)}>
-                    <ResourceViewer
-                      initialReadingProgress={readingProgressByResource[selected.id]}
-                      key={`${selected.id}:${viewerRevision}`}
-                      mode="self"
-                      onReadingProgressChange={(progress) => { setReadingProgressByResource((current) => ({ ...current, [selected.id]: progress })); recordResourceProgress(selected, (progress.progressRatio ?? progress.scrollRatio) * 100); }}
-                      onResourceProgress={(progress) => recordResourceProgress(selected, progress)}
-                      progressKey={`student:${session.studentId ?? "guest"}:${course.id}:${selected.id}`}
-                      resource={selected}
-                    />
-                  </div>
-                  {selected && ["image", "text", "download"].includes(resourceKind(selected)) ? <button className="mt-3 inline-flex min-h-10 items-center gap-2 rounded-[var(--radius-sm)] border border-[var(--pbl-student-border)] bg-[var(--pbl-student-soft)] px-3 text-xs font-bold text-[var(--pbl-student)] transition hover:brightness-95" onClick={() => recordResourceProgress(selected, 100)} type="button">完成浏览</button> : null}
-                </>
-              ) : <StageEmptyState description="从学习资料列表选择一份资料开始阅读。" icon={FileText} title="选择一份学习资料" tone="student" />}
-            </Card>
-          )}
-        />
-      ) : stageKey === "launch" && course.content?.stagePlan?.source === "collaborative-preparation" ? null : (
-        <StageEmptyState
-          description="教师发布资料后会自动出现在这里。当前阶段没有需要你额外操作的内容。"
-          eyebrow="等待教师发布"
-          icon={FileText}
-          title="本阶段暂未发布学习资料"
-          tone="student"
-        />
+        </>
       )}
       {dialogResource ? (
         <ResourceDialog
@@ -959,6 +960,7 @@ export function SimplifiedStudentStageView({
           mode="self"
           onClose={() => {
             setDialogResource(undefined);
+            setReadingLayout(undefined);
             setViewerRevision((value) => value + 1);
           }}
           onReadingProgressChange={(progress) => { setReadingProgressByResource((current) => ({ ...current, [dialogResource.id]: progress })); recordResourceProgress(dialogResource, (progress.progressRatio ?? progress.scrollRatio) * 100); }}
@@ -1115,9 +1117,13 @@ function ResourceViewer({
   progressKey,
   fullscreen = false,
   initialReadingProgress,
+  layoutReadingProgress,
+  readingHandle,
   onReadingProgressChange,
   onResourceProgress,
   floatingToolbar = false,
+  compact = false,
+  toolbarAction,
 }: {
   resource: CourseResource;
   mode: ViewerMode;
@@ -1126,29 +1132,42 @@ function ResourceViewer({
   progressKey?: string;
   fullscreen?: boolean;
   initialReadingProgress?: PdfReadingProgress;
+  layoutReadingProgress?: PdfReadingProgress;
+  readingHandle?: RefObject<ResourceReadingHandle | null>;
   onReadingProgressChange?: (progress: PdfReadingProgress) => void;
   onResourceProgress?: (progressPercent: number) => void;
   floatingToolbar?: boolean;
+  compact?: boolean;
+  toolbarAction?: ReactNode;
 }) {
   const kind = useMemo(() => resourceKind(resource), [resource]);
   const previewUrl = resourcePreviewUrl(resource);
+  const withTools = (content: ReactNode) => <ResourcePreview toolbarAction={toolbarAction}>{content}</ResourcePreview>;
   if (!previewUrl || kind === "download") {
     const isUnconvertedPpt = resource.type.toUpperCase() === "PPTX" && !resource.previewUrl;
     return (
-      <DownloadFallback
+      withTools(<DownloadFallback
         message={isUnconvertedPpt
           ? "这份 PPT 尚未生成 PDF 课堂版。为避免版式错位，请教师重新上传或改传 PDF。"
           : undefined}
         resource={resource}
-      />
+      />)
     );
   }
-  if (kind === "pdf") return <PdfViewer floatingToolbar={floatingToolbar} fullscreen={fullscreen} initialReadingProgress={initialReadingProgress} mode={mode} onReadingProgressChange={onReadingProgressChange} onResourceProgress={onResourceProgress} onViewStateChange={onViewStateChange} progressKey={progressKey} projection={projection} resource={resource} />;
-  if (kind === "video") return <VideoViewer fullscreen={fullscreen} mode={mode} onResourceProgress={onResourceProgress} onViewStateChange={onViewStateChange} projection={projection} resource={resource} />;
-  if (kind === "text") return <TextViewer resource={resource} />;
-  if (kind === "image") return <div className="relative h-full min-h-72 overflow-hidden rounded-[var(--radius-sm)] bg-stone-950 p-3"><Image alt={resource.title} className="object-contain p-3" fill src={previewUrl} unoptimized /></div>;
-  if (kind === "audio") return <div className="grid h-full min-h-72 place-items-center rounded-[var(--radius-sm)] bg-white"><audio className="w-[min(640px,90%)]" controls onEnded={() => onResourceProgress?.(100)} onTimeUpdate={(event) => { const audio = event.currentTarget; if (audio.duration > 0) onResourceProgress?.(audio.currentTime / audio.duration * 100); }} src={previewUrl} /></div>;
-  return <DownloadFallback resource={resource} />;
+  if (kind === "pdf") return <PdfViewer compact={compact} floatingToolbar={floatingToolbar} fullscreen={fullscreen} initialReadingProgress={initialReadingProgress} layoutReadingProgress={layoutReadingProgress} mode={mode} onReadingProgressChange={onReadingProgressChange} onResourceProgress={onResourceProgress} onViewStateChange={onViewStateChange} progressKey={progressKey} projection={projection} readingHandle={readingHandle} resource={resource} toolbarAction={toolbarAction} />;
+  if (kind === "video") return withTools(<VideoViewer fullscreen={fullscreen} mode={mode} onResourceProgress={onResourceProgress} onViewStateChange={onViewStateChange} projection={projection} resource={resource} />);
+  if (kind === "text") return withTools(<TextViewer resource={resource} />);
+  if (kind === "image") return withTools(<div className="relative h-full min-h-72 overflow-hidden rounded-[var(--radius-sm)] bg-stone-950 p-3"><Image alt={resource.title} className="object-contain p-3" fill src={previewUrl} unoptimized /></div>);
+  if (kind === "audio") return withTools(<div className="grid h-full min-h-72 place-items-center rounded-[var(--radius-sm)] bg-white"><audio className="w-[min(640px,90%)]" controls onEnded={() => onResourceProgress?.(100)} onTimeUpdate={(event) => { const audio = event.currentTarget; if (audio.duration > 0) onResourceProgress?.(audio.currentTime / audio.duration * 100); }} src={previewUrl} /></div>);
+  return withTools(<DownloadFallback resource={resource} />);
+}
+
+function ResourcePreview({ toolbarAction, children }: { toolbarAction?: ReactNode; children: ReactNode }) {
+  if (!toolbarAction) return children;
+  return <div className={resourceStyles.previewWithTools}>
+    <div aria-label="资料阅读工具" className={resourceStyles.previewTools} role="toolbar">{toolbarAction}</div>
+    <div className={resourceStyles.previewContent}>{children}</div>
+  </div>;
 }
 
 export function StudentPdfResourceViewer({
@@ -1223,7 +1242,7 @@ function PdfControls({ floating = false, controlsRef, children, className, ...pr
     };
   }, [floating, hold, panelRef, release, reveal]);
 
-  return <div {...props} {...(floating ? { "data-visible": visible, hidden: !visible } : {})} aria-label={floating ? "课件操作" : props["aria-label"]} className={cn(className, floating && "launch-pdf-floating-controls")} ref={panelRef} role={floating ? "toolbar" : props.role}>
+  return <div {...props} {...(floating ? { "data-visible": visible, hidden: !visible } : {})} aria-label={props["aria-label"] ?? (floating ? "课件操作" : undefined)} className={cn(className, floating && "launch-pdf-floating-controls")} ref={panelRef} role={floating ? "toolbar" : props.role}>
     {children}
   </div>;
 }
@@ -1243,11 +1262,14 @@ function PdfViewer({
   progressKey,
   fullscreen,
   initialReadingProgress,
+  layoutReadingProgress,
+  readingHandle,
   onReadingProgressChange,
   onResourceProgress,
   onReady,
   compact = false,
   floatingToolbar = false,
+  toolbarAction,
 }: {
   resource: CourseResource;
   mode: ViewerMode;
@@ -1256,11 +1278,14 @@ function PdfViewer({
   progressKey?: string;
   fullscreen: boolean;
   initialReadingProgress?: PdfReadingProgress;
+  layoutReadingProgress?: PdfReadingProgress;
+  readingHandle?: RefObject<ResourceReadingHandle | null>;
   onReadingProgressChange?: (progress: PdfReadingProgress) => void;
   onResourceProgress?: (progressPercent: number) => void;
   onReady?: () => void;
   compact?: boolean;
   floatingToolbar?: boolean;
+  toolbarAction?: ReactNode;
 }) {
   const storageKey = progressKey ? `openpbl:pdf-reading:${progressKey}` : undefined;
   const [pdf, setPdf] = useState<PdfDocument>();
@@ -1360,6 +1385,39 @@ function PdfViewer({
   }, [pdf]);
 
   useEffect(() => {
+    if (!layoutReadingProgress || !pdf || mode === "follower") return;
+    const container = scrollRef.current;
+    const viewer = viewerRef.current;
+    if (!container || !viewer) return;
+    // PDF canvases resize asynchronously after the directory changes width.
+    // Restore across those reflows, stopping immediately on student input.
+    let frame: number | undefined;
+    let stopped = false;
+    const scheduleRestore = () => {
+      if (stopped || frame !== undefined) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = undefined;
+        if (!stopped) scrollToPage(layoutReadingProgress.page, layoutReadingProgress.scrollRatio, "auto");
+      });
+    };
+    const observer = new ResizeObserver(scheduleRestore);
+    const events = ["wheel", "pointerdown", "keydown"] as const;
+    const stop = () => {
+      stopped = true;
+      observer.disconnect();
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
+      window.clearTimeout(deadline);
+      for (const event of events) viewer.removeEventListener(event, stop, true);
+    };
+    const deadline = window.setTimeout(stop, 1500);
+    observer.observe(container);
+    if (container.firstElementChild) observer.observe(container.firstElementChild);
+    for (const event of events) viewer.addEventListener(event, stop, { capture: true, passive: true });
+    scheduleRestore();
+    return stop;
+  }, [layoutReadingProgress, mode, pdf, scrollToPage]);
+
+  useEffect(() => {
     if ((!fullscreen && !initialReadingProgress) || !pdf || !savedProgress || mode === "follower") return;
     const target = savedProgress;
     const frame = window.requestAnimationFrame(() => {
@@ -1394,6 +1452,17 @@ function PdfViewer({
     const page = Math.min(pdf.numPages, Math.max(1, Math.round(ratio * Math.max(0, pdf.numPages - 1)) + 1));
     return { ratio, progressRatio, page };
   }
+
+  useImperativeHandle(readingHandle, () => ({
+    captureProgress() {
+      if (!pdf || !scrollRef.current) return undefined;
+      const position = readingPosition();
+      return {
+        page: position.page, scrollRatio: position.ratio, progressRatio: position.progressRatio,
+        zoom, zoomMode, fitWidth: zoomMode === "fit-width", updatedAt: new Date().toISOString(),
+      };
+    },
+  }));
 
   function handleScroll() {
     const position = readingPosition();
@@ -1517,11 +1586,12 @@ function PdfViewer({
     window.requestAnimationFrame(() => scrollToPage(currentPage, position.ratio));
   }
 
-  if (error) return <DownloadFallback message={error} resource={resource} />;
-  if (!pdf) return <LoadingPreview label="正在解析 PDF…" />;
+  if (error) return <ResourcePreview toolbarAction={toolbarAction}><DownloadFallback message={error} resource={resource} /></ResourcePreview>;
+  if (!pdf) return <ResourcePreview toolbarAction={toolbarAction}><LoadingPreview label="正在解析 PDF…" /></ResourcePreview>;
   if (isPresentationPdf(resource)) {
     return (
       <PdfPresentationViewer
+        compact={compact}
         floatingToolbar={floatingToolbar}
         fullscreen={fullscreen}
         mode={mode}
@@ -1534,6 +1604,7 @@ function PdfViewer({
         savedProgress={savedProgress}
         setSavedProgress={setSavedProgress}
         storageKey={storageKey}
+        toolbarAction={toolbarAction}
       />
     );
   }
@@ -1548,7 +1619,7 @@ function PdfViewer({
       if (event.pointerType !== "touch") floatingControls.hide();
     } : undefined} onPointerMove={compact ? floatingControls.reveal : fullscreen ? revealControls : undefined} ref={viewerRef} tabIndex={floatingToolbar ? 0 : undefined}>
       {fullscreen || compact ? <div aria-label={`阅读进度 ${Math.round(readingProgress * 100)}%`} aria-valuemax={100} aria-valuemin={0} aria-valuenow={Math.round(readingProgress * 100)} className={cn("absolute inset-x-0 top-0 z-40 h-1 bg-slate-200/70", compact && "h-[3px]")} role="progressbar"><div className="h-full bg-[var(--pbl-student)] transition-[width] duration-150" style={{ width: `${Math.round(readingProgress * 100)}%` }} /></div> : null}
-      <PdfControls floating={floatingToolbar} aria-label={compact ? "PDF 阅读工具" : undefined} className={cn("shrink-0 border-b border-[var(--pbl-border)] bg-white px-3 py-2.5 shadow-sm sm:px-4", compact && "pbl-student-pdf-floating-tools", fullscreen && "resource-pdf-controls", fullscreen && "absolute bottom-5 left-1/2 z-20 w-fit max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-full border bg-white/[0.92] px-3 py-2 shadow-2xl backdrop-blur transition duration-200", fullscreen && !controlsVisible && "pointer-events-none translate-y-3 opacity-0")} data-visible={compact ? floatingControls.visible : undefined} onBlurCapture={compact ? (event) => {
+      <PdfControls floating={floatingToolbar} aria-label={compact ? "PDF 阅读工具" : undefined} className={cn("shrink-0 border-b border-[var(--pbl-border)] bg-white px-3 py-2.5 shadow-sm sm:px-4", compact && cn("pbl-student-pdf-floating-tools", resourceStyles.compactPdfControls), fullscreen && "resource-pdf-controls", fullscreen && "absolute bottom-5 left-1/2 z-20 w-fit max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-full border bg-white/[0.92] px-3 py-2 shadow-2xl backdrop-blur transition duration-200", fullscreen && !controlsVisible && "pointer-events-none translate-y-3 opacity-0")} data-visible={compact ? floatingControls.visible : undefined} onBlurCapture={compact ? (event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) floatingControls.release("focus");
       } : undefined} onClick={compact ? (event) => {
         if (event.detail > 0 && event.target instanceof Element && event.target.closest("button")) scrollRef.current?.focus({ preventScroll: true });
@@ -1593,6 +1664,7 @@ function PdfViewer({
                 </div>
               </>
             ) : <Pill tone="green">第 {currentPage} / {pdf.numPages} 页 · 跟随教师</Pill>}
+            {toolbarAction}
           </div>
         </div>
         {!compact ? <div aria-label={`阅读进度 ${Math.round(readingProgress * 100)}%`} className={cn("mt-2 h-1 overflow-hidden rounded-full bg-slate-100", fullscreen && "hidden")} role="progressbar" aria-valuemax={100} aria-valuemin={0} aria-valuenow={Math.round(readingProgress * 100)}>
@@ -1613,6 +1685,7 @@ function PdfViewer({
 }
 
 function PdfPresentationViewer({
+  compact = false,
   floatingToolbar = false,
   fullscreen,
   pdf,
@@ -1625,8 +1698,10 @@ function PdfPresentationViewer({
   savedProgress,
   setSavedProgress,
   storageKey,
+  toolbarAction,
 }: {
   fullscreen: boolean;
+  compact?: boolean;
   pdf: PdfDocument;
   mode: ViewerMode;
   projection?: ClassroomResourceProjection;
@@ -1638,6 +1713,7 @@ function PdfPresentationViewer({
   savedProgress?: PdfReadingProgress;
   setSavedProgress: (value: PdfReadingProgress | undefined) => void;
   storageKey?: string;
+  toolbarAction?: ReactNode;
 }) {
   const [localPage, setLocalPage] = useState(() => restoreImmediately ? savedProgress?.page ?? 1 : 1);
   const [zoom, setZoom] = useState(() => restoreImmediately ? savedProgress?.zoom ?? 1 : 1);
@@ -1733,11 +1809,11 @@ function PdfPresentationViewer({
   }
 
   return (
-    <div className="relative flex h-full min-h-72 flex-col overflow-hidden rounded-[var(--radius-sm)] bg-slate-100" onPointerMove={fullscreen ? revealControls : undefined} tabIndex={floatingToolbar ? 0 : undefined}>
+    <div className={cn("relative flex h-full min-h-72 flex-col overflow-hidden rounded-[var(--radius-sm)] bg-slate-100", compact && "min-h-0")} onPointerMove={fullscreen ? revealControls : undefined} tabIndex={floatingToolbar || compact ? 0 : undefined}>
       {fullscreen ? <div aria-label={`阅读进度 ${progressPercent}%`} aria-valuemax={100} aria-valuemin={0} aria-valuenow={progressPercent} className="absolute inset-x-0 top-0 z-40 h-1 bg-slate-200/70" role="progressbar"><div className="h-full bg-[var(--pbl-student)] transition-[width] duration-150" style={{ width: `${progressPercent}%` }} /></div> : null}
-      <PdfControls floating={floatingToolbar} className={cn("shrink-0 border-b border-[var(--pbl-border)] bg-white px-3 py-2.5 shadow-sm sm:px-4", fullscreen && "resource-pdf-controls", fullscreen && "absolute bottom-5 left-1/2 z-20 w-fit max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-full border bg-white/[0.92] px-3 py-2 shadow-2xl backdrop-blur transition duration-200", fullscreen && !controlsVisible && "pointer-events-none translate-y-3 opacity-0")}>
+      <PdfControls floating={floatingToolbar || compact} aria-label={compact ? "PDF 阅读工具" : undefined} className={cn("shrink-0 border-b border-[var(--pbl-border)] bg-white px-3 py-2.5 shadow-sm sm:px-4", compact && resourceStyles.compactPdfControls, fullscreen && "resource-pdf-controls", fullscreen && "absolute bottom-5 left-1/2 z-20 w-fit max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-full border bg-white/[0.92] px-3 py-2 shadow-2xl backdrop-blur transition duration-200", fullscreen && !controlsVisible && "pointer-events-none translate-y-3 opacity-0")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className={cn("flex items-center gap-2", fullscreen && "hidden")}>
+          <div className={cn("flex items-center gap-2", (fullscreen || compact) && "hidden")}>
             <span className="grid size-8 place-items-center rounded-[var(--radius-xs)] bg-[var(--pbl-student-soft)] text-[var(--pbl-student)]"><BookOpen size={16} /></span>
             <div>
               <p className="text-xs font-bold text-[var(--pbl-text-strong)]">逐页研读</p>
@@ -1771,9 +1847,10 @@ function PdfPresentationViewer({
                 {!floatingToolbar ? <button aria-label="放大" className="grid size-8 place-items-center rounded-[var(--radius-xs)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35" disabled={zoom >= 1.75} onClick={() => changeZoom(zoom + 0.25)} type="button"><ZoomIn size={16} /></button> : null}
               </>
             ) : <Pill tone="green">第 {safePage} / {pdf.numPages} 页 · 跟随教师</Pill>}
+            {toolbarAction}
           </div>
         </div>
-        <div aria-label={`阅读进度 ${progressPercent}%`} aria-valuemax={100} aria-valuemin={0} aria-valuenow={progressPercent} className={cn("mt-2 h-1 overflow-hidden rounded-full bg-slate-100", fullscreen && "hidden")} role="progressbar">
+        <div aria-label={`阅读进度 ${progressPercent}%`} aria-valuemax={100} aria-valuemin={0} aria-valuenow={progressPercent} className={cn("mt-2 h-1 overflow-hidden rounded-full bg-slate-100", (fullscreen || compact) && "hidden")} role="progressbar">
           <div className="h-full rounded-full bg-[var(--pbl-student)] transition-[width] duration-150" style={{ width: `${progressPercent}%` }} />
         </div>
       </PdfControls>

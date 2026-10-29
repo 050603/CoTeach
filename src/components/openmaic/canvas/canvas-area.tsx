@@ -165,7 +165,7 @@ export function CanvasArea({
           {currentScene && !whiteboardVisible && (
             <div className="absolute inset-0">
               <SceneProvider>
-                <SceneRenderer scene={currentScene} mode={mode} fitToContainer={readOnly} />
+                <SceneRenderer scene={currentScene} mode={mode} fitToContainer={readOnly || integrated} />
               </SceneProvider>
             </div>
           )}
