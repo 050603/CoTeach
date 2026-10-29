@@ -17,14 +17,15 @@ function rect(left: number, top: number, width: number, height: number): DOMRect
   } as DOMRect;
 }
 
-function Harness({ canvasScale = 1 }: { canvasScale?: number }) {
+function Harness({ canvasScale = 1, targetElementIds }: { canvasScale?: number; targetElementIds?: string[] }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const geometry = useVisualTargetGeometry({
     containerRef,
     rootRef,
     elementId: 'copy',
-    selector: { cellId: 'detail' },
+    targetElementIds,
+    selector: targetElementIds ? undefined : { cellId: 'detail' },
     canvasScale,
     contentRevision: 'revision',
   });
@@ -33,10 +34,11 @@ function Harness({ canvasScale = 1 }: { canvasScale?: number }) {
     <div data-box="outer">
       <div ref={rootRef} data-box="root">
         <div data-slide-element-id="copy">
-          <div className="element-content">
+          <div className="element-content" data-box="target">
             <div data-slide-cell-id="detail" data-box="target" />
           </div>
         </div>
+        <div data-slide-element-id="related"><div className="element-content" data-box="related" /></div>
       </div>
       <div ref={containerRef} data-box="container" />
       <output data-testid="geometry">{geometry ? JSON.stringify(geometry) : 'null'}</output>
@@ -46,14 +48,19 @@ function Harness({ canvasScale = 1 }: { canvasScale?: number }) {
 
 describe('useVisualTargetGeometry layout refresh', () => {
   let targetRect: DOMRect;
+  let relatedRect: DOMRect;
+  let observed: Element[];
   let resize: () => void;
   let frames: Map<number, FrameRequestCallback>;
   let fonts: EventTarget & { ready: Promise<void> };
 
   beforeEach(() => {
     targetRect = rect(100, 50, 200, 100);
+    relatedRect = rect(400, 80, 100, 80);
+    observed = [];
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       if (this.dataset.box === 'target') return targetRect;
+      if (this.dataset.box === 'related') return relatedRect;
       if (this.dataset.box === 'outer') return rect(0, 0, 2000, 1000);
       if (this.dataset.box === 'container') return rect(0, 0, 1000, 500);
       if (this.dataset.box === 'root') return rect(40, 20, 800, 400);
@@ -65,7 +72,7 @@ describe('useVisualTargetGeometry layout refresh', () => {
         constructor(callback: () => void) {
           resize = callback;
         }
-        observe() {}
+        observe(element: Element) { observed.push(element); }
         disconnect() {}
       },
     );
@@ -116,4 +123,20 @@ describe('useVisualTargetGeometry layout refresh', () => {
       JSON.stringify({ x: 30, y: 30, w: 20, h: 20, centerX: 40, centerY: 40 }),
     );
   });
+  it('observes and remeasures every explicit member, and clears the group when one is removed', () => {
+    const { rerender } = render(<Harness targetElementIds={['copy', 'related']} />);
+    expect(screen.getByTestId('geometry')).toHaveTextContent(
+      JSON.stringify({ x: 10, y: 10, w: 40, h: 22, centerX: 30, centerY: 21 }),
+    );
+    expect(observed.some((element) => (element as HTMLElement).dataset.box === 'related')).toBe(true);
+    relatedRect = rect(500, 100, 200, 100);
+    act(() => resize());
+    flushFrames();
+    expect(screen.getByTestId('geometry')).toHaveTextContent(
+      JSON.stringify({ x: 10, y: 10, w: 60, h: 30, centerX: 40, centerY: 25 }),
+    );
+    rerender(<Harness targetElementIds={['copy', 'missing']} />);
+    expect(screen.getByTestId('geometry')).toHaveTextContent('null');
+  });
+
 });

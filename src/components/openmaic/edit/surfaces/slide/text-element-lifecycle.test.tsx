@@ -106,6 +106,46 @@ afterEach(() => {
 });
 
 describe('text element authoring lifecycle', () => {
+  it.each(['middle', 'bottom'] as const)('retains the %s card height on focus and short edits, grows on overflow and restores geometry through undo', (vAlign) => {
+    const first = slide('first');
+    const note = (first.content as SlideContent).canvas.elements.find((element) => element.id === 'note') as PPTTextElement;
+    Object.assign(note, { vAlign, height: 180, fill: '#eef2f6' });
+    useStageStore.setState({ scenes: [first, slide('second')] });
+    const initial = fingerprint();
+    render(<Harness />);
+    const node = screen.getByTestId('note').querySelector('.element-content')!;
+    let naturalHeight = 60;
+    Object.defineProperty(node, 'offsetHeight', { configurable: true, get: () => naturalHeight });
+    fireEvent.mouseDown(view().dom.closest('.prosemirror-editor')!);
+    fireEvent.focus(view().dom);
+    resizeAndLoadFont();
+    expect(fingerprint()).toBe(initial);
+    expect(useSlideEditSession.getState().history!.past).toHaveLength(0);
+
+    edit('简短修改');
+    expect(saved()).toMatchObject({ height: 180, vAlign });
+    const shortEdit = fingerprint();
+    naturalHeight = 240;
+    edit('完整内容增多后允许卡片按需增高');
+    expect(saved()).toMatchObject({ height: 240, vAlign });
+    act(() => useSlideEditSession.getState().undo());
+    expect(fingerprint()).toBe(shortEdit);
+    act(() => useSlideEditSession.getState().undo());
+    expect(fingerprint()).toBe(initial);
+    act(() => useSlideEditSession.getState().redo());
+    expect(fingerprint()).toBe(shortEdit);
+    act(() => useSlideEditSession.getState().redo());
+    expect(saved()).toMatchObject({ height: 240, vAlign });
+  });
+
+  it('continues fitting top-aligned text to its natural height after an edit', () => {
+    render(<Harness />);
+    const node = screen.getByTestId('note').querySelector('.element-content')!;
+    Object.defineProperty(node, 'offsetHeight', { value: 50 });
+    edit('缩短后的正文');
+    expect(saved()?.height).toBe(50);
+  });
+
   it('preserves the full document while opening, selecting, loading fonts, resizing and visiting every page', () => {
     const initial = fingerprint();
     render(<Harness />);

@@ -11,7 +11,8 @@ import { isValidClassroomId, readClassroom } from '@openmaic/lib/server/classroo
 import { selectStudentLearningScenes } from '@openmaic/lib/pbl/scene-routing';
 import type { Scene } from '@openmaic/lib/types/stage';
 import { knowledgeTutorEvidence } from './knowledge-tutor-evidence';
-import type { LectureChatCitation, LectureChatPage, LectureChatPosition } from './lecture-chat-types';
+import type { LectureChatCitation, LectureChatPage, LectureChatPosition, LectureChatReference } from './lecture-chat-types';
+import { lectureReferenceElement, MAX_LECTURE_REFERENCES } from './lecture-chat-references';
 
 export type LectureChatContext = {
   courseId: string;
@@ -34,7 +35,26 @@ export type LectureChatContext = {
   narration: string;
   currentSpeech: string;
   content: Partial<CourseContent>;
+  /** Authorized authored scene. Internal only; never serialize this to the student. */
+  slideScene?: Scene;
 };
+
+export function resolveLectureChatReferences(context: LectureChatContext, ids: string[], fingerprint: string): LectureChatReference[] {
+  if (fingerprint !== context.sceneFingerprint) {
+    throw new PlatformError('LECTURE_CHAT_REFERENCE_CHANGED', '页面内容已更新，请重新选择引用；已输入的问题仍会保留。', 409);
+  }
+  const scene = context.slideScene;
+  if (!ids.length || ids.length > MAX_LECTURE_REFERENCES || new Set(ids).size !== ids.length || scene?.content.type !== 'slide') {
+    throw new PlatformError('INVALID_LECTURE_CHAT_REFERENCE', '请选择当前 PPT 页面中的有效内容。', 400);
+  }
+  return ids.map(id => {
+    const matches = scene.content.type === 'slide' ? scene.content.canvas.elements.filter(item => item.id === id) : [];
+    const element = matches.length === 1 ? matches[0] : undefined;
+    const reference = element && lectureReferenceElement(element);
+    if (!reference) throw new PlatformError('INVALID_LECTURE_CHAT_REFERENCE', '引用元素已变化，请重新选择页面内容。', 400);
+    return { ...reference, pageFingerprint: context.sceneFingerprint };
+  });
+}
 
 type ContextDb = Pick<Prisma.TransactionClient, '$queryRaw'>;
 type ContextRow = {
@@ -164,7 +184,7 @@ export async function loadLectureChatContext(
     blockedByQuiz, knowledgePointIds, teachingUnitIds,
     knowledgePointNames: (content.knowledgePoints ?? []).filter(point => knowledgePointIds.includes(point.id)).map(point => point.name),
     pageText: pageText(scene), narration: speeches.map(item => item.text).join('\n'),
-    currentSpeech: currentSpeech?.text ?? '', content,
+    currentSpeech: currentSpeech?.text ?? '', content, slideScene: scene,
   };
 }
 

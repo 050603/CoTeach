@@ -329,6 +329,7 @@ export class ActionEngine {
       useCanvasStore.getState().setSpotlight(action.elementId, {
         dimness: action.dimOpacity ?? 0.5,
         selector: action.selector,
+        targetElementIds: action.targetElementIds,
       });
       return;
     }

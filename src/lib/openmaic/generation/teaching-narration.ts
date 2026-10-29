@@ -26,12 +26,12 @@ import { sourceSequenceTeachingResponsibilities } from '@/lib/course-generation/
 import { authoringCaseUsesFacts, buildFirstPassTeachingInput, firstPassPagePlan, firstPassUnderstandingGoals, hasSourceBoundTeachingAuthoring,
   type TeachingAuthoringKnowledgePoint } from './first-pass-authoring';
 import { buildTeachingSpeechBudget } from '@/lib/course-design/teaching-speech-budget';
-import { extractVisibleElementText, isValidSlideVisualTarget } from './semantic-visual-cues';
+import { extractVisibleElementText, isValidSlideVisualTarget, isValidSpotlightTargetElementIds, type SlideVisualTarget } from './semantic-visual-cues';
 
 /** Shared guidance for narration authoring and actions on an immutable manuscript. */
 export const TEACHING_VISUAL_CUE_RULES = [
   'Finish each natural segment text before authoring anchors; do not alter the speech to make an anchor easier. Every anchor semanticId must also appear in that segment’s semanticIds. The speech quote and visual target are independent: copy each anchor quote as one contiguous substring from that exact finalized segment text, while taking elementId and selector only from the real actualSlide. The teacher need not repeat a slide label for the action to target its element. Never paraphrase a quote, copy it from the slide, or include absent nearby words. Omit the anchor when no reliable substring exists. Place it where the teacher begins explaining or explicitly invites inspection of that target, not at the first incidental mention of its name or at the paragraph start by default. If the same phrase recurs, use enough spoken context to distinguish the intended explanation or set the exact zero-based occurrence. Add a visualCue only when pointing helps learners locate, compare, trace, or hold attention on a visible object. A natural paragraph may switch targets more than once; anchor each meaningful switch, and cue the same object again if a later explanation returns to it. A segment may have no cue.',
-  'For every visualCue authored from an actual slide, copy target.elementId exactly from that page’s actualSlide.elements. A table in actualSlide gives addressable rows with zero-based rowIndex, including the header at 0, and cell texts with columnIndex. Use target.selector when a text phrase, complete table row, or table cell is more precise than the whole element. Choose spotlight for sustained explanation of text, a concept block, or one complete table row. When the teacher compares cases that occupy different table rows, add a separate anchor to each case sentence with the same table elementId and the matching selector.rowIndex; do not use one whole-table spotlight for the comparison. If the teacher later corrects misconceptions shown in those rows, repeat the row-specific cues at each correction sentence, even though the table element and semanticId are the same as before. Multiple anchors may share one semanticId within one segment. The introductory sentence about the table does not substitute for the row cues. Speech may use different words from the row label. Choose a stationary laser mainly for an image, diagram region, arrow, or isolated visual detail. Choose a multi-target laser only to trace an explicit order, process, route, or derivation across at least three distinct rendered nodes; set the first node as target and each later node as a waypoint with its own speechAnchor at that node’s actual spoken explanation. A comparison of prose blocks or table rows is not a laser path. Set endSpeechAnchor to the exact final spoken phrase for a spotlight that continues across sentences; omit it to end at the containing sentence. Do not use a laser for sustained ordinary text explanation because the dot obscures glyphs. Do not add cues to transitions or reasoning that does not depend on the screen. Mark a cue essential only when the explanation is genuinely hard to follow without pointing; an invalid optional cue is omitted without changing the speech.',
+  'For every visualCue authored from an actual slide, copy target.elementId exactly from that page’s actualSlide.elements. A table in actualSlide gives addressable rows with zero-based rowIndex, including the header at 0, and cell texts with columnIndex. Choose the visual scope from what the teacher is explaining: frame the complete statement or content block when explaining its whole meaning; use selector.quote only when that exact word or phrase is itself the teaching target. A short repeated heading does not replace the facts beneath it. For a relationship drawn across separate elements, use one spotlight target.targetElementIds containing all involved nodes and the relation elements needed to show that relationship. Copy at least two distinct exact IDs from this page, set target.elementId to the first ID, and do not combine targetElementIds with any selector. This explicit set is spotlight-only; laser targets remain single elements. Use target.selector.rowIndex for a complete table row or selector.cellId for one table cell. Choose spotlight for sustained explanation of text, a concept block, a complete related set, or one complete table row. When the teacher compares cases that occupy different table rows, add a separate anchor to each case sentence with the same table elementId and the matching selector.rowIndex; do not use one whole-table spotlight for the comparison. If the teacher later corrects misconceptions shown in those rows, repeat the row-specific cues at each correction sentence, even though the table element and semanticId are the same as before. Multiple anchors may share one semanticId within one segment. The introductory sentence about the table does not substitute for the row cues. Speech may use different words from the row label. Choose a stationary laser mainly for an image, diagram region, arrow, or isolated visual detail. Choose a multi-target laser only to trace an explicit order, process, route, or derivation across at least three distinct rendered nodes; set the first node as target and each later node as a waypoint with its own speechAnchor at that node’s actual spoken explanation. A comparison of prose blocks or table rows is not a laser path. Set endSpeechAnchor to the exact final spoken phrase for a spotlight that continues across sentences; omit it to end at the containing sentence. Do not use a laser for sustained ordinary text explanation because the dot obscures glyphs. Do not add cues to transitions or reasoning that does not depend on the screen. Mark a cue essential only when the explanation is genuinely hard to follow without pointing; an invalid optional cue is omitted without changing the speech.',
 ] as const;
 
 export const TEACHING_NARRATION_VERSION = 'section-continuous-narration-v39-bound-contributions-and-source-relations';
@@ -561,9 +561,14 @@ function normalizeVisualTargetSelector(value: unknown): VisualTargetSelector | u
   return undefined;
 }
 
-function normalizeVisualTarget(value: unknown): { elementId: string; selector?: VisualTargetSelector } | undefined {
+function normalizeVisualTarget(value: unknown, allowMultiple = false): SlideVisualTarget | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
+  if (record.targetElementIds !== undefined) {
+    if (!allowMultiple || !isValidSpotlightTargetElementIds(record.targetElementIds)
+      || record.selector !== undefined) return undefined;
+    return { elementId: record.targetElementIds[0], targetElementIds: [...record.targetElementIds] };
+  }
   const elementId = typeof record.elementId === 'string' ? record.elementId.trim() : '';
   if (!elementId) return undefined;
   const selector = normalizeVisualTargetSelector(record.selector);
@@ -656,7 +661,8 @@ export function normalizeTeachingNarration(value: unknown, outline: SceneOutline
           ? anchor.visualCue as Record<string, unknown> : undefined;
         const cueType: 'laser' | 'spotlight' | undefined = rawCue?.type === 'laser' || rawCue?.type === 'spotlight'
           ? rawCue.type : undefined;
-        const target = normalizeVisualTarget(rawCue?.target);
+        const target = normalizeVisualTarget(rawCue?.target, cueType === 'spotlight');
+        const invalidTarget = rawCue?.target !== undefined && !target;
         const waypoints = cueType === 'laser' ? normalizeLaserWaypoints(rawCue?.waypoints, text) : undefined;
         const endSpeechAnchor = normalizeSpeechAnchor(rawCue?.endSpeechAnchor, text);
         const invalidEndSpeechAnchor = rawCue?.endSpeechAnchor != null && !endSpeechAnchor;
@@ -668,7 +674,7 @@ export function normalizeTeachingNarration(value: unknown, outline: SceneOutline
           semanticId,
           quote: resolvedAnchor.quote,
           occurrence: resolvedAnchor.occurrence,
-          ...(cueType && !invalidEndSpeechAnchor ? { visualCue: {
+          ...(cueType && !invalidEndSpeechAnchor && !invalidTarget ? { visualCue: {
             type: cueType,
             necessity: rawCue?.necessity === 'essential' ? 'essential' as const : 'helpful' as const,
             ...(target ? { target } : {}),
@@ -985,6 +991,11 @@ export async function generateTeachingSectionNarration(input: {
         necessity: 'helpful',
         target: { elementId: 'copy the semantically correct exact ID from this page actualSlide.elements' },
       },
+      wholeRelationship: {
+        type: 'spotlight',
+        target: { elementId: 'exact first node ID', targetElementIds: ['exact first node ID', 'exact relation element ID', 'exact second node ID'] },
+        speechAnchor: { quote: 'exact spoken phrase explaining the whole relationship', occurrence: 0 },
+      },
       tableRowReturn: {
         explanation: 'For a comparison followed later by corrections in the same rendered table, place a distinct anchor on each spoken case and each spoken correction; the quote comes from speech, while rowIndex comes from actualSlide.table.rows.',
         anchors: [
@@ -1271,6 +1282,7 @@ export function compileTeachingNarrationActions(input: {
       necessity: anchor.visualCue.necessity,
       ...(anchor.visualCue.target ? {
         elementId: anchor.visualCue.target.elementId,
+        ...(anchor.visualCue.target.targetElementIds ? { targetElementIds: anchor.visualCue.target.targetElementIds } : {}),
         ...(anchor.visualCue.target.selector ? { selector: anchor.visualCue.target.selector } : {}),
       } : {}),
       ...(anchor.visualCue.type === 'laser' && anchor.visualCue.waypoints?.length

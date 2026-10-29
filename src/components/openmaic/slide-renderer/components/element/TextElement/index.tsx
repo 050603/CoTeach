@@ -1,6 +1,6 @@
 'use client';
 
-import { useRef, useEffect, useCallback } from 'react';
+import { useRef, useEffect, useCallback, type CSSProperties } from 'react';
 import { useHistorySnapshot } from '@openmaic/lib/hooks/use-history-snapshot';
 import { measureTextElement } from '@openmaic/lib/edit/text-element-layout';
 import type { PPTTextElement } from '@openmaic/dsl';
@@ -8,6 +8,7 @@ import { useElementShadow } from '../hooks/useElementShadow';
 import { ElementOutline } from '../ElementOutline';
 import { ProsemirrorEditor } from '../ProsemirrorEditor';
 import { useCanvasOperations } from '@openmaic/lib/hooks/use-canvas-operations';
+import styles from './text-element.module.css';
 
 export interface TextElementProps {
   elementInfo: PPTTextElement;
@@ -32,6 +33,7 @@ export function TextElement({ elementInfo, selectElement }: TextElementProps) {
   const { addHistorySnapshot } = useHistorySnapshot();
 
   const { shadowStyle } = useElementShadow(elementInfo.shadow);
+  const vAlign = elementInfo.vAlign ?? 'top';
 
   const elementRef = useRef<HTMLDivElement>(null);
   const currentElementRef = useRef(elementInfo);
@@ -61,14 +63,22 @@ export function TextElement({ elementInfo, selectElement }: TextElementProps) {
     (content: string, ignore = false) => {
       cancelEmptyCleanup();
       clearedByUserRef.current = isEmptyText(content);
+      const current = currentElementRef.current;
+      const geometry = measureTextElement(elementRef.current, current.vertical);
+      // Middle/bottom alignment uses an authored-height box. Shorter edits
+      // must retain that room; longer edits can still grow to fit the text.
+      if (!current.vertical && current.vAlign && current.vAlign !== 'top'
+        && geometry.height !== undefined) {
+        geometry.height = Math.max(current.height, geometry.height);
+      }
       updateElement({
         id: elementInfo.id,
-        props: { content, ...measureTextElement(elementRef.current, elementInfo.vertical) },
+        props: { content, ...geometry },
       });
 
       if (!ignore) addHistorySnapshot();
     },
-    [elementInfo.id, elementInfo.vertical, updateElement, addHistorySnapshot, cancelEmptyCleanup],
+    [elementInfo.id, updateElement, addHistorySnapshot, cancelEmptyCleanup],
   );
 
   const cleanupEmptyText = useCallback(() => {
@@ -86,42 +96,55 @@ export function TextElement({ elementInfo, selectElement }: TextElementProps) {
     <div
       className={`editable-element-text absolute ${elementInfo.lock ? 'lock' : ''}`}
       style={{
+        position: 'absolute',
         top: `${elementInfo.top}px`,
         left: `${elementInfo.left}px`,
         width: `${elementInfo.width}px`,
         height: `${elementInfo.height}px`,
+        opacity: elementInfo.opacity,
       }}
     >
       <div
         className="rotate-wrapper w-full h-full"
-        style={{ transform: `rotate(${elementInfo.rotate}deg)` }}
+        style={{
+          position: 'relative',
+          width: '100%',
+          height: '100%',
+          transform: `rotate(${elementInfo.rotate}deg)`,
+          backgroundColor: elementInfo.fill,
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+        onMouseDown={(e) => handleSelectElement(e)}
+        onTouchStart={(e) => handleSelectElement(e)}
       >
+        <ElementOutline
+          width={elementInfo.width}
+          height={elementInfo.height}
+          outline={elementInfo.outline}
+        />
         <div
           ref={elementRef}
-          className={`element-content relative p-[10px] leading-[1.5] break-words ${elementInfo.lock ? 'cursor-default' : 'cursor-move'}`}
+          className={`element-content relative p-[10px] leading-[1.5] break-words ${styles.paragraphSpacing} ${elementInfo.lock ? 'cursor-default' : 'cursor-move'}`}
           style={{
-            width: elementInfo.vertical ? 'auto' : `${elementInfo.width}px`,
-            height: elementInfo.vertical ? `${elementInfo.height}px` : 'auto',
-            backgroundColor: elementInfo.fill,
-            opacity: elementInfo.opacity,
+            position: 'relative',
+            boxSizing: 'border-box',
+            padding: '10px',
+            overflowWrap: 'break-word',
+            width: elementInfo.vertical ? 'auto' : '100%',
+            height: elementInfo.vertical ? '100%' : 'auto',
+            flexShrink: 0,
+            marginTop: vAlign === 'top' ? 0 : 'auto',
+            marginBottom: vAlign === 'middle' ? 'auto' : 0,
             textShadow: shadowStyle,
-            lineHeight: elementInfo.lineHeight,
+            lineHeight: elementInfo.lineHeight ?? 1.5,
             letterSpacing: `${elementInfo.wordSpace || 0}px`,
             color: elementInfo.defaultColor,
             fontFamily: elementInfo.defaultFontName,
             writingMode: elementInfo.vertical ? 'vertical-rl' : 'horizontal-tb',
-            // @ts-expect-error - CSS custom property
-            '--paragraphSpace': `${elementInfo.paragraphSpace === undefined ? 5 : elementInfo.paragraphSpace}px`,
+            ...({ '--paragraphSpace': `${elementInfo.paragraphSpace ?? 5}px` } as CSSProperties),
           }}
-          onMouseDown={(e) => handleSelectElement(e)}
-          onTouchStart={(e) => handleSelectElement(e)}
         >
-          <ElementOutline
-            width={elementInfo.width}
-            height={elementInfo.height}
-            outline={elementInfo.outline}
-          />
-
           <div className="text relative">
             <ProsemirrorEditor
               elementId={elementInfo.id}

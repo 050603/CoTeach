@@ -361,6 +361,18 @@ function checkAction(doc: unknown, path: string, errors: ValidationIssue[]): voi
     }
   }
   if (doc.type === 'spotlight' || doc.type === 'laser') {
+    if (doc.targetElementIds !== undefined) {
+      const ids = doc.targetElementIds;
+      if (doc.type !== 'spotlight' || !Array.isArray(ids) || ids.length < 2
+        || ids.some((id) => typeof id !== 'string' || !id.trim())
+        || new Set(ids).size !== ids.length || ids[0] !== doc.elementId
+        || doc.selector !== undefined) {
+        errors.push({
+          path: `${path}/targetElementIds`,
+          message: 'targetElementIds requires spotlight, at least two unique non-empty IDs, elementId equal to the first ID, and no selector',
+        });
+      }
+    }
     if (doc.endSpeechAnchor !== undefined) {
       checkSpeechAnchor(doc.endSpeechAnchor, `${path}/endSpeechAnchor`, errors);
     }

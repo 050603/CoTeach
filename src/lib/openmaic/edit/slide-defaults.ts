@@ -133,15 +133,25 @@ export function duplicateSlideScene(source: Scene, copySuffix: string, order: nu
 function duplicateActions(actions: Action[] | undefined, canvasIds: Record<string, string> = {}): Action[] | undefined {
   const boardIds = new Map<string, string>();
   const groups = new Map<string, string>();
+  const actionIds = new Map(actions?.map((action) => [action.id, nanoid()]));
   for (const action of actions ?? []) {
     if (action.type.startsWith('wb_draw_') && 'elementId' in action && action.elementId && !boardIds.has(action.elementId)) boardIds.set(action.elementId, nanoid());
     if (action.groupId && !groups.has(action.groupId)) groups.set(action.groupId, nanoid());
   }
   return actions?.map((action) => {
-    const next: Action = { ...structuredClone(action), id: nanoid() };
+    const next: Action = { ...structuredClone(action), id: actionIds.get(action.id)! };
     if (next.groupId) next.groupId = groups.get(next.groupId);
     if ('elementId' in next && next.elementId) {
       next.elementId = next.type.startsWith('wb_') ? boardIds.get(next.elementId) ?? next.elementId : canvasIds[next.elementId] ?? next.elementId;
+    }
+    if (next.type === 'spotlight' && next.targetElementIds) {
+      next.targetElementIds = next.targetElementIds.map((id) => canvasIds[id] ?? id);
+    }
+    if ((next.type === 'spotlight' || next.type === 'laser') && next.speechId) {
+      next.speechId = actionIds.get(next.speechId) ?? next.speechId;
+    }
+    if (next.type === 'spotlight' && next.endSpeechId) {
+      next.endSpeechId = actionIds.get(next.endSpeechId) ?? next.endSpeechId;
     }
     if (next.type === 'wb_draw_line') {
       for (const anchor of [next.startAnchor, next.endAnchor]) {

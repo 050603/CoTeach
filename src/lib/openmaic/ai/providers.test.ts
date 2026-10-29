@@ -8,6 +8,12 @@ import {
 } from './providers';
 
 describe('OpenMAIC provider catalog synchronization', () => {
+  it('recognizes the deployed dated vision model without replacing its configured API ID', () => {
+    const { model, modelInfo } = getModel({ providerId: 'deepseek', modelId: 'deepseek-v4.1-flash-1017',
+      apiKey: 'test-key', baseUrl: 'https://deployment.cn-beijing.maas.aliyuncs.com/compatible-mode/v1' });
+    expect(modelInfo).toMatchObject({ id: 'deepseek-v4.1-flash-1017', capabilities: { streaming: true, vision: true } });
+    expect((model as { modelId: string }).modelId).toBe('deepseek-v4.1-flash-1017');
+  });
   it('keeps the current DeepSeek catalog and compatible endpoint support', () => {
     const provider = getProvider('deepseek');
     expect(provider).toMatchObject({

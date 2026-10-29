@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Scene } from '@openmaic/lib/types/stage';
 import type { PlaybackModalBlockDetail } from '@openmaic/lib/playback/activity-events';
 import type { LectureChatHistory, LectureChatInput, LectureChatStreamEvent, LectureChatThread } from '@/lib/courses/lecture-chat-types';
-import { LectureChatProvider } from './lecture-chat-context';
+import { LectureChatProvider, useLectureChatSelection } from './lecture-chat-context';
 import { LectureChat } from './lecture-chat';
 
 const stage = vi.hoisted(() => ({ scene: undefined as Scene | undefined }));
@@ -23,13 +23,15 @@ function slide(id = 'page-one'): Scene {
 }
 
 function history(thread = emptyThread, requests: LectureChatHistory['requests'] = []): Response {
-  return Response.json({ thread, requests, writable: true } satisfies LectureChatHistory);
+  return Response.json({ thread, requests, writable: true, pageFingerprint: 'page-v1' } satisfies LectureChatHistory);
 }
 
 function completedThread(input: LectureChatInput, content = '可以先观察共同特征，再按特征分类。'): LectureChatThread {
   return { ...emptyThread, messages: [
     { id: 'question', role: 'student', content: input.message, requestId: input.requestId,
-      createdAt: '2026-10-15T08:00:00.000Z', position: { actionIndex: input.actionIndex, mediaTimeMs: input.mediaTimeMs } },
+      createdAt: '2026-10-15T08:00:00.000Z', position: { actionIndex: input.actionIndex, mediaTimeMs: input.mediaTimeMs },
+      ...(input.referenceElementIds?.length ? { references: input.referenceElementIds.map((elementId) => ({ elementId, type: 'text',
+        text: elementId === 'concept-one' ? '分类依据是共同特征' : '聚类保留差异', pageFingerprint: input.referencePageFingerprint! })) } : {}) },
     { id: 'answer', role: 'assistant', content, requestId: input.requestId,
       createdAt: '2026-10-15T08:00:01.000Z', position: { actionIndex: input.actionIndex }, citations: [citation] },
   ] };
@@ -61,6 +63,7 @@ function controlledStream() {
 
 function view(onPlayPause = vi.fn(), props: Partial<React.ComponentProps<typeof LectureChat>> = {}, enabled = true, studentId = 'student-one') {
   return <LectureChatProvider scope={enabled ? { courseId: 'course', classroomId: 'room', studentId } : null}>
+    <ReferenceSelectionHarness />
     <LectureChat activeActionIndex={2} mediaTimeMs={1400} engineMode="paused" onPlayPause={onPlayPause} {...props}>
       {(slots) => <div>
         {slots.expanded ? slots.transcript : <p>当前讲解字幕</p>}
@@ -71,8 +74,29 @@ function view(onPlayPause = vi.fn(), props: Partial<React.ComponentProps<typeof 
   </LectureChatProvider>;
 }
 
+function referenceSlide(id = 'page-one'): Scene {
+  const scene = slide(id);
+  if (scene.content.type === 'slide') scene.content.canvas.elements = [
+    { id: 'concept-one', type: 'text', left: 20, top: 20, width: 300, height: 80, rotate: 0,
+      content: '<p>分类依据是<strong>共同特征</strong></p>', defaultFontName: 'Arial', defaultColor: '#000000' },
+    { id: 'concept-two', type: 'text', left: 20, top: 120, width: 300, height: 80, rotate: 0,
+      content: '<p>聚类保留差异</p>', defaultFontName: 'Arial', defaultColor: '#000000' },
+  ];
+  return scene;
+}
+
+/** Exercises the same provider changes made by ScreenElement, without replacing its selection state. */
+function ReferenceSelectionHarness() {
+  const selection = useLectureChatSelection();
+  if (!selection) return null;
+  return <div data-testid="canvas-selection" data-selecting={selection.selecting ? 'true' : 'false'}>
+    <button type="button" onClick={() => selection.toggleReference('concept-one')}>选择概念一</button>
+    <button type="button" onClick={() => selection.toggleReference('concept-two')}>选择概念二</button>
+  </div>;
+}
+
 function submit(message = '为什么这样分类？') {
-  fireEvent.change(screen.getByRole('textbox', { name: '随课提问' }), { target: { value: message } });
+  fireEvent.change(screen.getByRole('textbox', { name: '向这页 PPT 提问' }), { target: { value: message } });
   fireEvent.click(screen.getByRole('button', { name: '发送问题' }));
 }
 
@@ -83,6 +107,172 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('lecture questions in the teaching rail', () => {
+  it('pauses on reference mode, selects multiple elements, and retains immutable references in the sent question', async () => {
+    stage.scene = referenceSlide();
+    const inputs: LectureChatInput[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return history();
+      inputs.push(JSON.parse(init.body as string) as LectureChatInput);
+      return stream([{ type: 'done', thread: completedThread(inputs.at(-1)!) }]);
+    }));
+    const events: PlaybackModalBlockDetail[] = [];
+    const listen = (event: Event) => events.push((event as CustomEvent<PlaybackModalBlockDetail>).detail);
+    window.addEventListener('openmaic:playback-modal-block', listen);
+    const onPlayPause = vi.fn();
+    try {
+      const result = render(view(onPlayPause));
+      await waitFor(() => expect(screen.getByRole('button', { name: '引用页面内容' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: '引用页面内容' }));
+      expect(screen.getByRole('log')).toBeInTheDocument();
+      expect(events).toEqual([{ blocked: true, source: 'lecture-chat', restorePlayback: false }]);
+      fireEvent.click(screen.getByRole('button', { name: '选择概念一' }));
+      fireEvent.click(screen.getByRole('button', { name: '选择概念二' }));
+      const references = screen.getByRole('list', { name: '已选引用' });
+      expect(within(references).getAllByRole('listitem')).toHaveLength(2);
+      expect(within(references).getByText('分类依据是共同特征')).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: '移除引用 1' }));
+      expect(within(references).getAllByRole('listitem')).toHaveLength(1);
+      fireEvent.click(screen.getByRole('button', { name: '选择概念一' }));
+      fireEvent.click(screen.getByRole('button', { name: '完成选择' }));
+      expect(screen.getByTestId('canvas-selection')).toHaveAttribute('data-selecting', 'false');
+      expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toHaveFocus();
+      expect(inputs).toHaveLength(0);
+      result.rerender(view(onPlayPause, { activeActionIndex: 6, mediaTimeMs: 9400 }));
+      submit('这两者有什么区别？');
+      await screen.findByText('可以先观察共同特征，再按特征分类。');
+      expect(inputs[0]).toMatchObject({ referenceElementIds: ['concept-two', 'concept-one'], referencePageFingerprint: 'page-v1',
+        actionIndex: 2, mediaTimeMs: 1400 });
+      expect(inputs[0]).not.toHaveProperty('references');
+      expect(screen.queryByRole('list', { name: '已选引用' })).toBeNull();
+      expect(within(screen.getByRole('log')).getByRole('list', { name: '问题引用' })).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: '引用页面内容' }));
+      fireEvent.click(screen.getByRole('button', { name: '选择概念二' }));
+      fireEvent.click(screen.getByRole('button', { name: '收起答疑' }));
+      expect(screen.getByTestId('canvas-selection')).toHaveAttribute('data-selecting', 'false');
+      expect(events).toHaveLength(1);
+      expect(onPlayPause).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: '播放器继续' }));
+      expect(onPlayPause).toHaveBeenCalledOnce();
+      expect(events.at(-1)).toEqual({ blocked: false, source: 'lecture-chat', restorePlayback: false });
+    } finally { window.removeEventListener('openmaic:playback-modal-block', listen); }
+  });
+
+  it('persists reference-only drafts, clears and restores them per page and student, without reopening selection', async () => {
+    stage.scene = referenceSlide();
+    const inputs: LectureChatInput[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return history();
+      inputs.push(JSON.parse(init.body as string) as LectureChatInput);
+      return stream([{ type: 'done', thread: completedThread(inputs.at(-1)!) }]);
+    }));
+    const result = render(view());
+    await waitFor(() => expect(screen.getByRole('button', { name: '引用页面内容' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: '引用页面内容' }));
+    fireEvent.click(screen.getByRole('button', { name: '选择概念一' }));
+    const key = 'openpbl:lecture-chat:student-one:course:room:page-one';
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem(key)!)).toMatchObject({
+      draft: '', referenceElementIds: ['concept-one'], referencePageFingerprint: 'page-v1',
+    }));
+    stage.scene = referenceSlide('page-two');
+    result.rerender(view());
+    expect(screen.queryByRole('list', { name: '已选引用' })).toBeNull();
+    expect(screen.getByTestId('canvas-selection')).toHaveAttribute('data-selecting', 'false');
+    stage.scene = referenceSlide();
+    result.rerender(view());
+    expect(await screen.findByRole('list', { name: '已选引用' })).toHaveTextContent('分类依据是共同特征');
+    expect(screen.getByTestId('canvas-selection')).toHaveAttribute('data-selecting', 'false');
+    result.rerender(view(undefined, {}, true, 'student-two'));
+    expect(screen.queryByRole('list', { name: '已选引用' })).toBeNull();
+    result.rerender(view());
+    expect(await screen.findByRole('list', { name: '已选引用' })).toHaveTextContent('分类依据是共同特征');
+    fireEvent.click(screen.getByRole('button', { name: '清空引用' }));
+    expect(screen.queryByRole('list', { name: '已选引用' })).toBeNull();
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem(key)!)).toMatchObject({ draft: '', referenceElementIds: [] }));
+    result.unmount();
+    render(view());
+    await waitFor(() => expect(screen.getByRole('button', { name: '引用页面内容' })).toBeEnabled());
+    submit('换一个没有引用的问题');
+    await screen.findByText('可以先观察共同特征，再按特征分类。');
+    expect(inputs[0].referenceElementIds).toEqual([]);
+  });
+
+  it('restores pending reference snapshots after refresh and retries exactly the original selection', async () => {
+    stage.scene = referenceSlide();
+    const input: LectureChatInput = { ...page, message: '这个概念能举个例子吗？', actionIndex: 2,
+      requestId: 'reference-request', referenceElementIds: ['concept-one'], referencePageFingerprint: 'page-v1' };
+    const references = completedThread(input).messages[0].references;
+    sessionStorage.setItem('openpbl:lecture-chat:student-one:course:room:page-one', JSON.stringify({
+      draft: '', pending: { input, terminal: false, references },
+    }));
+    const inputs: LectureChatInput[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return history();
+      inputs.push(JSON.parse(init.body as string) as LectureChatInput);
+      return stream([{ type: 'done', thread: completedThread(inputs.at(-1)!) }]);
+    }));
+    render(view());
+    await screen.findByText('这次提问尚未确认，点击重试恢复提问。');
+    fireEvent.click(screen.getByRole('button', { name: '查看本页问答记录' }));
+    expect(within(screen.getByRole('log')).getByRole('list', { name: '问题引用' })).toHaveTextContent('分类依据是共同特征');
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await screen.findByText('可以先观察共同特征，再按特征分类。');
+    expect(inputs).toEqual([input]);
+  });
+
+  it('recovers canonical references from running history when no local request receipt exists', async () => {
+    stage.scene = referenceSlide();
+    const input: LectureChatInput = { ...page, message: '举个例子', actionIndex: 2, requestId: 'remote-reference',
+      referenceElementIds: ['concept-one'], referencePageFingerprint: 'page-v1' };
+    let reads = 0;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      reads += 1;
+      return reads === 1
+        ? history({ ...emptyThread, messages: completedThread(input).messages.slice(0, 1) }, [{ requestId: input.requestId, status: 'RUNNING' }])
+        : history(completedThread(input), [{ requestId: input.requestId, status: 'COMPLETED' }]);
+    }));
+    render(view());
+    fireEvent.click(await screen.findByRole('button', { name: '查看本页问答记录' }));
+    expect(await screen.findByRole('list', { name: '问题引用' })).toHaveTextContent('分类依据是共同特征');
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  });
+
+  it('keeps an outdated reference version on retry and lets reselection restore the failed question', async () => {
+    stage.scene = referenceSlide();
+    const inputs: LectureChatInput[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return history();
+      inputs.push(JSON.parse(init.body as string) as LectureChatInput);
+      return Response.json({ code: 'LECTURE_CHAT_REFERENCE_CHANGED', message: '页面内容已更新，请重新选择引用内容后再提问。' }, { status: 409 });
+    }));
+    render(view());
+    await waitFor(() => expect(screen.getByRole('button', { name: '引用页面内容' })).toBeEnabled());
+    fireEvent.click(screen.getByRole('button', { name: '引用页面内容' }));
+    fireEvent.click(screen.getByRole('button', { name: '选择概念一' }));
+    submit('这个概念是什么意思？');
+    await screen.findByText('页面内容已更新，请重新选择引用内容后再提问。');
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    await waitFor(() => expect(inputs).toHaveLength(2));
+    expect(inputs[1]).toMatchObject({ referenceElementIds: ['concept-one'], referencePageFingerprint: 'page-v1' });
+    expect(inputs[1].requestId).not.toBe(inputs[0].requestId);
+    await screen.findByText('页面内容已更新，请重新选择引用内容后再提问。');
+    fireEvent.click(screen.getByRole('button', { name: '引用页面内容' }));
+    expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toHaveValue('这个概念是什么意思？');
+  });
+
+  it('keeps reference selection unavailable in read-only review and non-slide pages', async () => {
+    stage.scene = referenceSlide();
+    vi.stubGlobal('fetch', vi.fn(async () => history()));
+    const result = render(<LectureChatProvider scope={{ courseId: 'course', classroomId: 'room', studentId: 'student-one', readOnly: true }}>
+      <LectureChat activeActionIndex={2} engineMode="paused">{(slots) => <>{slots.entry}{slots.transcript}</>}</LectureChat>
+    </LectureChatProvider>);
+    await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+    expect(screen.queryByRole('button', { name: '引用页面内容' })).toBeNull();
+    stage.scene = { ...slide(), type: 'interactive', content: { type: 'interactive', url: 'https://example.invalid/' } };
+    result.rerender(view());
+    await waitFor(() => expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toBeInTheDocument());
+    expect(screen.queryByRole('button', { name: '引用页面内容' })).toBeNull();
+  });
+
   it('shows one waiting cue until answer text arrives and keeps it hidden through later status events', async () => {
     const controlled = controlledStream();
     let input: LectureChatInput | undefined;
@@ -97,7 +287,7 @@ describe('lecture questions in the teaching rail', () => {
     await waitFor(() => expect(input).toBeDefined());
     const log = screen.getByRole('log');
     expect(within(log).getAllByRole('status')).toHaveLength(1);
-    expect(screen.getByRole('textbox', { name: '随课提问' })).toHaveAttribute('placeholder', '这里没听懂？问一下');
+    expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toHaveAttribute('placeholder', '这页没听懂？随手问问');
     await act(async () => controlled.push({ type: 'status', message: '正在查阅教材…' }));
     expect(within(log).getAllByRole('status')).toHaveLength(1);
     await act(async () => controlled.push({ type: 'delta', text: ' \n ' }));
@@ -127,9 +317,9 @@ describe('lecture questions in the teaching rail', () => {
         {(slots) => <>{slots.entry}{slots.transcript}</>}
       </LectureChat>
     </LectureChatProvider>);
-    fireEvent.click(await screen.findByRole('button', { name: '本页问答 · 1' }));
+    fireEvent.click(await screen.findByRole('button', { name: '查看本页问答记录' }));
     expect(await screen.findByText('原来保存的答复')).toBeTruthy();
-    expect(screen.queryByRole('textbox', { name: '随课提问' })).toBeNull();
+    expect(screen.queryByRole('textbox', { name: '向这页 PPT 提问' })).toBeNull();
     expect(screen.queryByRole('button', { name: '发送问题' })).toBeNull();
     expect(screen.queryByText('未发送草稿')).toBeNull();
     view.unmount();
@@ -179,8 +369,8 @@ describe('lecture questions in the teaching rail', () => {
     try {
       const result = render(view(onPlayPause));
       await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
-      const textbox = screen.getByRole('textbox', { name: '随课提问' });
-      expect(textbox).toHaveAttribute('placeholder', '这里没听懂？问一下');
+      const textbox = screen.getByRole('textbox', { name: '向这页 PPT 提问' });
+      expect(textbox).toHaveAttribute('placeholder', '这页没听懂？随手问问');
       expect(textbox).toHaveAttribute('maxlength', '1000');
       expect(screen.queryByRole('log')).toBeNull();
       expect(screen.queryByText(/关于：/)).toBeNull();
@@ -188,11 +378,17 @@ describe('lecture questions in the teaching rail', () => {
       expect(events).toEqual([]);
       fireEvent.change(textbox, { target: { value: '为什么这样分类？' } });
       expect(events).toEqual([{ blocked: true, source: 'lecture-chat', restorePlayback: false }]);
-      expect(screen.getByText('关于：教材中的分类方法')).toBeInTheDocument();
+      expect(screen.queryByText(/关于：/)).toBeNull();
+      expect(screen.queryByRole('button', { name: '继续学习' })).toBeNull();
       expect(screen.queryByRole('log')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: '播放器继续' }));
+      expect(onPlayPause).toHaveBeenCalledOnce();
+      expect(textbox).toHaveValue('为什么这样分类？');
+      expect(events.at(-1)).toEqual({ blocked: false, source: 'lecture-chat', restorePlayback: false });
       result.rerender(view(onPlayPause, { activeActionIndex: 5, mediaTimeMs: 8100 }));
       fireEvent.click(screen.getByRole('button', { name: '发送问题' }));
       await screen.findByText('可以先观察共同特征，再按特征分类。');
+      expect(screen.getByText('关于：教材中的分类方法')).toBeInTheDocument();
       expect(input).toMatchObject({ ...page, actionIndex: 2, mediaTimeMs: 1400, message: '为什么这样分类？' });
       expect(Object.keys(input!)).toEqual(expect.arrayContaining(['requestId']));
       expect(input).not.toHaveProperty('textbookText');
@@ -210,10 +406,10 @@ describe('lecture questions in the teaching rail', () => {
       expect(within(sources).getByText(citation.quote)).toBeVisible();
       fireEvent.click(within(sources).getByRole('button', { name: '关闭教材来源' }));
       fireEvent.click(screen.getByRole('button', { name: '继续学习' }));
-      expect(onPlayPause).toHaveBeenCalledOnce();
+      expect(onPlayPause).toHaveBeenCalledTimes(2);
       expect(events.at(-1)).toEqual({ blocked: false, source: 'lecture-chat', restorePlayback: false });
       expect(screen.queryByRole('log')).toBeNull();
-      expect(screen.getByRole('button', { name: '本页问答 · 1' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '查看本页问答记录' })).toBeInTheDocument();
     } finally { window.removeEventListener('openmaic:playback-modal-block', listen); }
   });
 
@@ -222,14 +418,17 @@ describe('lecture questions in the teaching rail', () => {
     vi.stubGlobal('fetch', vi.fn(async () => history(completedThread(input))));
     const onPlayPause = vi.fn();
     render(view(onPlayPause, { engineMode: 'idle' }));
-    await screen.findByRole('button', { name: '本页问答 · 1' });
+    expect((await screen.findByRole('button', { name: '查看本页问答记录' })).textContent).toBe('');
+    expect(screen.getByRole('button', { name: '发送问题' })).toBeDisabled();
     expect(screen.queryByRole('log')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '本页问答 · 1' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看本页问答记录' }));
     expect(screen.getByRole('log')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '收起答疑' }));
     expect(screen.queryByRole('log')).toBeNull();
+    expect(screen.queryByText(/关于：/)).toBeNull();
+    expect(screen.queryByRole('button', { name: '继续学习' })).toBeNull();
     expect(onPlayPause).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '本页问答 · 1' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看本页问答记录' }));
     expect(screen.getByRole('log')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '播放器继续' }));
     expect(onPlayPause).toHaveBeenCalledOnce();
@@ -246,7 +445,7 @@ describe('lecture questions in the teaching rail', () => {
     ];
     vi.stubGlobal('fetch', vi.fn(async () => history(groupedThread)));
     render(view());
-    fireEvent.click(await screen.findByRole('button', { name: '本页问答 · 1' }));
+    fireEvent.click(await screen.findByRole('button', { name: '查看本页问答记录' }));
     const log = screen.getByRole('log');
     const sourceButtons = within(log).getAllByRole('button', { name: /^查看教材来源：/ });
     expect(sourceButtons).toHaveLength(3);
@@ -278,7 +477,7 @@ describe('lecture questions in the teaching rail', () => {
     window.addEventListener('keydown', shortcut);
     try {
       render(view());
-      fireEvent.click(await screen.findByRole('button', { name: '本页问答 · 1' }));
+      fireEvent.click(await screen.findByRole('button', { name: '查看本页问答记录' }));
       const source = screen.getByRole('button', { name: '查看教材来源：教学方法' });
       expect(source.tagName).toBe('BUTTON');
       source.focus();
@@ -300,7 +499,7 @@ describe('lecture questions in the teaching rail', () => {
     const input = { ...page, message: '如何分类？', actionIndex: 0, requestId: 'touch-request' };
     vi.stubGlobal('fetch', vi.fn(async () => history(completedThread(input))));
     render(view());
-    fireEvent.click(await screen.findByRole('button', { name: '本页问答 · 1' }));
+    fireEvent.click(await screen.findByRole('button', { name: '查看本页问答记录' }));
     const source = screen.getByRole('button', { name: '查看教材来源：教学方法' });
     fireEvent.pointerDown(source, { pointerType: 'touch' });
     fireEvent.pointerUp(source, { pointerType: 'touch' });
@@ -400,7 +599,7 @@ describe('lecture questions in the teaching rail', () => {
     window.addEventListener('keyup', shortcut);
     try {
       render(view());
-      const textbox = screen.getByRole('textbox', { name: '随课提问' });
+      const textbox = screen.getByRole('textbox', { name: '向这页 PPT 提问' });
       fireEvent.change(textbox, { target: { value: '这里是什么意思' } });
       fireEvent.compositionStart(textbox);
       fireEvent.keyDown(textbox, { key: 'Enter', isComposing: true });
@@ -474,7 +673,7 @@ describe('lecture questions in the teaching rail', () => {
     }));
     render(view());
     await screen.findByText('答复保存失败，请重试以恢复已经生成的回答。');
-    expect(screen.getByRole('textbox', { name: '随课提问' })).toBeDisabled();
+    expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toBeDisabled();
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     await screen.findByText('可以先观察共同特征，再按特征分类。');
     expect(inputs).toEqual([input]);
@@ -574,8 +773,8 @@ describe('lecture questions in the teaching rail', () => {
     expect(screen.getByRole('button', { name: '重试' })).toBeEnabled();
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     await screen.findByText('当前课堂暂不可提问，已有问答仍可回看。');
-    expect(screen.getByRole('textbox', { name: '随课提问' })).toBeDisabled();
-    fireEvent.click(screen.getByRole('button', { name: '本页问答 · 1' }));
+    expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: '查看本页问答记录' }));
     expect(screen.getByText('可以先观察共同特征，再按特征分类。')).toBeInTheDocument();
   });
 
@@ -610,11 +809,11 @@ describe('lecture questions in the teaching rail', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     render(view());
-    await screen.findByRole('button', { name: '本页问答 · 1' });
+    await screen.findByRole('button', { name: '查看本页问答记录' });
     await waitFor(() => expect(sessionStorage.getItem('openpbl:lecture-chat:student-one:course:room:page-one')).toBeNull());
     expect(screen.queryByRole('log')).toBeNull();
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    fireEvent.click(screen.getByRole('button', { name: '本页问答 · 1' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看本页问答记录' }));
     expect(screen.getByText('可以先观察共同特征，再按特征分类。')).toBeInTheDocument();
   });
 
@@ -628,13 +827,13 @@ describe('lecture questions in the teaching rail', () => {
       return new Response(new ReadableStream({ start(value) { controller = value; } }));
     }));
     const result = render(view());
-    fireEvent.change(screen.getByRole('textbox', { name: '随课提问' }), { target: { value: '第一页草稿' } });
+    fireEvent.change(screen.getByRole('textbox', { name: '向这页 PPT 提问' }), { target: { value: '第一页草稿' } });
     stage.scene = slide('page-two');
     result.rerender(view());
-    expect(screen.getByRole('textbox', { name: '随课提问' })).toHaveValue('');
+    expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toHaveValue('');
     stage.scene = slide();
     result.rerender(view());
-    expect(screen.getByRole('textbox', { name: '随课提问' })).toHaveValue('第一页草稿');
+    expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toHaveValue('第一页草稿');
     fireEvent.click(screen.getByRole('button', { name: '发送问题' }));
     await waitFor(() => expect(controller).toBeDefined());
     stage.scene = slide('page-two');
@@ -645,7 +844,7 @@ describe('lecture questions in the teaching rail', () => {
     });
     expect(screen.queryByText('第一页的晚到回答')).toBeNull();
     expect(screen.queryByRole('log')).toBeNull();
-    expect(screen.getByRole('textbox', { name: '随课提问' })).toHaveValue('');
+    expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toHaveValue('');
   });
 
   it('keeps private drafts and pending requests separate when the student identity changes', async () => {
@@ -655,13 +854,13 @@ describe('lecture questions in the teaching rail', () => {
     // Keys predating identity isolation are deliberately never migrated into a student's scope.
     sessionStorage.setItem('openpbl:lecture-chat:course:room:page-one', JSON.stringify({ draft: '未隔离的旧草稿' }));
     const result = render(view());
-    expect(screen.getByRole('textbox', { name: '随课提问' })).toHaveValue('');
-    fireEvent.change(screen.getByRole('textbox', { name: '随课提问' }), { target: { value: '学生一私有草稿' } });
+    expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toHaveValue('');
+    fireEvent.change(screen.getByRole('textbox', { name: '向这页 PPT 提问' }), { target: { value: '学生一私有草稿' } });
     result.rerender(view(undefined, {}, true, 'student-two'));
-    expect(screen.getByRole('textbox', { name: '随课提问' })).toHaveValue('');
+    expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toHaveValue('');
     expect(screen.queryByRole('button', { name: /本页问答/ })).toBeNull();
     result.rerender(view());
-    expect(screen.getByRole('textbox', { name: '随课提问' })).toHaveValue('学生一私有草稿');
+    expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toHaveValue('学生一私有草稿');
     fireEvent.click(screen.getByRole('button', { name: '发送问题' }));
     await screen.findByText('答复连接已中断，点击重试查看或恢复这次提问。');
     expect(sessionStorage.getItem('openpbl:lecture-chat:student-one:course:room:page-one')).toContain('requestId');
@@ -670,7 +869,7 @@ describe('lecture questions in the teaching rail', () => {
     expect(screen.queryByText('学生一私有草稿')).toBeNull();
     expect(screen.queryByText('学生一尚未完成的回答')).toBeNull();
     expect(screen.queryByRole('button', { name: /本页问答/ })).toBeNull();
-    expect(screen.getByRole('textbox', { name: '随课提问' })).toHaveValue('');
+    expect(screen.getByRole('textbox', { name: '向这页 PPT 提问' })).toHaveValue('');
     expect(fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
   });
 

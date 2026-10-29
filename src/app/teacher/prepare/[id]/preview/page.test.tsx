@@ -330,6 +330,8 @@ describe('course detail navigation and previews', () => {
     expect(screen.getByRole('tab', { name: '教学内容' })).toHaveAttribute('aria-selected', 'true');
     expect(screen.getByTestId('classroom-preview')).toHaveAttribute('data-scene', 'page-two');
     expect(screen.getByTestId('classroom-preview')).toHaveAttribute('data-mode', 'teacher-preview');
+    expect(screen.queryByRole('complementary', { name: '小节与页面' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /课程目录/ })).not.toBeInTheDocument();
     const edit = new URL(screen.getByRole('link', { name: '编辑当前页' }).getAttribute('href')!, 'http://localhost');
     expect(edit.searchParams.get('sceneId')).toBe('page-two');
     expect(edit.searchParams.get('returnTo')).toBe(`/teacher/prepare/course/preview?${mocks.search}`);
@@ -339,13 +341,14 @@ describe('course detail navigation and previews', () => {
   it('restores the URL page and keeps the current stage and section when switching tabs', () => {
     mocks.search = 'view=content&stage=ai-learning&section=lesson-two&sceneId=page-two';
     const view = render(<PreviewCoursePage />);
-    expect(screen.getByRole('button', { name: '2教学案例' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByTestId('classroom-preview')).toHaveAttribute('data-scene', 'page-two');
+    expect(screen.getByRole('heading', { name: '教学案例' })).toBeVisible();
     fireEvent.click(screen.getByRole('tab', { name: '课程资料' }));
     expect(mocks.router.push).toHaveBeenLastCalledWith('/teacher/prepare/course/preview?view=materials&stage=ai-learning&section=lesson-two&sceneId=page-two', { scroll: false });
     mocks.search = 'view=content&stage=ai-learning&section=lesson-one&sceneId=page-one';
     view.rerender(<PreviewCoursePage />);
     expect(screen.getByTestId('classroom-preview')).toHaveAttribute('data-scene', 'page-one');
-    expect(screen.getByRole('button', { name: '1教学概念' })).toHaveAttribute('aria-current', 'page');
+    expect(screen.getByRole('heading', { name: '教学概念' })).toBeVisible();
   });
 
   it('opens a review issue directly on its lesson page and returns to the same checks context', async () => {
@@ -412,19 +415,6 @@ describe('course detail navigation and previews', () => {
     expect(await screen.findByText('当前资源包与最近生成任务不一致，历史补充资料不作为本课程依据。')).toBeVisible();
     expect(screen.queryByText('旧任务的要求')).toBeNull();
     expect(screen.queryByRole('link', { name: '下载补充资料' })).toBeNull();
-  });
-
-  it.each([true, false])('restores directory focus only when the collapsed toggle is visible (visible=%s)', (visible) => {
-    mocks.search = 'view=content&stage=ai-learning';
-    render(<PreviewCoursePage />);
-    const toggle = screen.getByRole('button', { name: /展开课程目录/ });
-    vi.spyOn(toggle, 'getClientRects').mockReturnValue((visible ? [{ width: 390 }] : []) as unknown as DOMRectList);
-    fireEvent.click(toggle);
-    const page = screen.getByRole('button', { name: '2教学案例' });
-    page.focus();
-    fireEvent.click(page);
-    expect(visible ? toggle : page).toHaveFocus();
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('offers teaching-class arrangement after publication without starting a classroom', async () => {

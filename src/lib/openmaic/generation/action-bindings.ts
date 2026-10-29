@@ -23,6 +23,7 @@ export interface VisualActionCue {
   necessity: Exclude<ActionSupport, "none">;
   omissionRisk?: string;
   elementId?: string;
+  targetElementIds?: string[];
   waypoints?: LaserWaypoint[];
   durationMs?: number;
 }
@@ -85,10 +86,10 @@ function resolveCue(
   const binding = slide.bindings.find((candidate) => candidate.semanticId === cue.semanticId);
   const boundTarget = binding?.elementTargets?.find((target) => isValidSlideVisualTarget(slide.content.elements, target))
     ?? binding?.elementTargets?.[0];
-  const elementId = cue.elementId ?? boundTarget?.elementId ?? binding?.elementIds[0];
+  const elementId = cue.targetElementIds?.[0] ?? cue.elementId ?? boundTarget?.elementId ?? binding?.elementIds[0];
   // A direct authored target owns its selector. A host binding is used only
   // when narration relies on its semantic reference rather than a direct id.
-  const selector = cue.selector ?? (cue.elementId ? undefined : boundTarget?.selector);
+  const selector = cue.selector ?? (cue.elementId || cue.targetElementIds ? undefined : boundTarget?.selector);
   if (!elementId) {
     issues.push(issue(
       "missing-element-binding",
@@ -103,8 +104,9 @@ function resolveCue(
     ));
   } else if (!isValidSlideVisualTarget(slide.content.elements, {
     elementId,
+    ...(cue.targetElementIds !== undefined ? { targetElementIds: cue.targetElementIds } : {}),
     ...(selector ? { selector } : {}),
-  })) {
+  }) || cue.type === 'laser' && cue.targetElementIds !== undefined) {
     issues.push(issue(
       "selector-quote-missing",
       `Cue ${cue.id} selector no longer matches element ${elementId}`,
@@ -194,7 +196,7 @@ function resolveCue(
       ...(cue.waypoints?.length ? { waypoints: cue.waypoints } : {}),
       ...(cue.durationMs ? { duration: cue.durationMs } : {}),
     }
-    : { ...base, type: "spotlight" };
+    : { ...base, type: "spotlight", ...(cue.targetElementIds ? { targetElementIds: cue.targetElementIds } : {}) };
   return { action, issues };
 }
 
@@ -276,6 +278,7 @@ export function validateActionReferences(input: {
       ));
     } else if (!isValidSlideVisualTarget(input.slide.content.elements, {
       elementId: action.elementId,
+      ...(action.type === 'spotlight' && action.targetElementIds !== undefined ? { targetElementIds: action.targetElementIds } : {}),
       ...(action.selector ? { selector: action.selector } : {}),
     })) {
       issues.push(issue(

@@ -17,6 +17,7 @@ export interface SpotlightOptions {
   dimness?: number; // Background dimming level (0-1)
   transition?: number; // Transition animation duration (milliseconds)
   selector?: VisualTargetSelector; // Optional table-cell or exact-text target
+  targetElementIds?: string[]; // Complete set of elements explained together
 }
 
 /**

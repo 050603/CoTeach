@@ -49,6 +49,12 @@ export function generateSchema(typeName) {
   for (const name of OPEN_PBL_DEFINITIONS) {
     if (schema.definitions?.[name]) schema.definitions[name].additionalProperties = true;
   }
+  // A multi-element frame owns the whole explicit set, never a partial selector.
+  const spotlight = schema.definitions?.SpotlightAction;
+  if (spotlight) {
+    spotlight.allOf = [{ not: { required: ['targetElementIds', 'selector'] } }];
+    spotlight.properties.targetElementIds.items.pattern = '\\S';
+  }
   return schema;
 }
 

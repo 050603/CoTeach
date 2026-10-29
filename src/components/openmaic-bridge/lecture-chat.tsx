@@ -1,7 +1,7 @@
 'use client';
 
-import { Children, isValidElement, useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
-import { ArrowUp, BookOpen, ChevronDown, Play, X } from 'lucide-react';
+import { Children, isValidElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { ArrowUp, BookOpen, ChevronDown, History, MousePointer2, Play, X } from 'lucide-react';
 import { Popover } from 'radix-ui';
 import { InkStreamMarkdown } from '@/components/ai/ink-stream';
 import { AiThinkingStatus } from '@/components/ai/ai-thinking-status';
@@ -18,10 +18,13 @@ import type {
   LectureChatMessage,
   LectureChatPage,
   LectureChatPosition,
+  LectureChatReference,
   LectureChatStreamEvent,
   LectureChatThread,
 } from '@/lib/courses/lecture-chat-types';
-import { resolveLectureChatPage, useLectureChatScope } from './lecture-chat-context';
+import { resolveLectureChatPage, useLectureChatScope, useLectureChatSelection } from './lecture-chat-context';
+import { lectureReferenceElement, MAX_LECTURE_REFERENCES } from '@/lib/courses/lecture-chat-references';
+import referenceStyles from './lecture-chat-references.module.css';
 import { browserRandomUUID } from '@/lib/browser/random-uuid';
 import styles from '@/components/openmaic/roundtable/lecture-subtitle-dock.module.css';
 
@@ -43,8 +46,16 @@ type LectureChatProps = {
   children: (slots: LectureChatSlots) => ReactNode;
 };
 
-type PendingQuestion = { input: LectureChatInput; terminal: boolean };
-type SavedQuestion = { draft: string; position?: LectureChatPosition; pending?: PendingQuestion };
+type PendingQuestion = { input: LectureChatInput; terminal: boolean; references?: LectureChatReference[] };
+type SavedQuestion = {
+  draft: string;
+  position?: LectureChatPosition;
+  pending?: PendingQuestion;
+  referenceElementIds?: string[];
+  referencePageFingerprint?: string;
+  references?: LectureChatReference[];
+};
+type PageReferenceElement = Omit<LectureChatReference, 'pageFingerprint'>;
 
 const MAX_QUESTION_LENGTH = 1000;
 const RECOVERY_TIMEOUT_MS = 180_000;
@@ -52,10 +63,13 @@ const SAVE_FAILED = 'LECTURE_CHAT_SAVE_FAILED';
 const TERMINAL_REQUEST_ERRORS = new Set([
   'REQUEST_INTERRUPTED', 'IDEMPOTENCY_CONFLICT', 'INVALID_POSITION', 'INVALID_LECTURE_CHAT_INPUT',
   'LECTURE_CHAT_CONTEXT_CHANGED', 'LECTURE_CHAT_REQUEST_EXPIRED', 'LECTURE_CHAT_REQUEST_FAILED',
+  'LECTURE_CHAT_REFERENCE_CHANGED', 'INVALID_LECTURE_CHAT_REFERENCE',
   'LECTURE_CHAT_TIMEOUT', 'LECTURE_CHAT_GENERATION_FAILED', 'LECTURE_CHAT_INCOMPLETE_OUTPUT', 'LECTURE_CHAT_EMPTY_OUTPUT',
 ]);
 
 function requestFailureMessage(code?: string): string {
+  if (code === 'LECTURE_CHAT_REFERENCE_CHANGED') return '页面内容已更新，请重新选择引用内容后再提问。';
+  if (code === 'INVALID_LECTURE_CHAT_REFERENCE') return '引用内容已不可用，请重新选择页面内容。';
   if (code === SAVE_FAILED) return '答复保存失败，请重试以恢复已经生成的回答。';
   return code && !/^[A-Z_]+$/.test(code) ? code : '这次答复未完成，可以重新提问。';
 }
@@ -72,6 +86,10 @@ function readSavedQuestion(key: string): SavedQuestion {
     return {
       draft: typeof value.draft === 'string' ? value.draft.slice(0, MAX_QUESTION_LENGTH) : '',
       position: value.position,
+      referenceElementIds: Array.isArray(value.referenceElementIds)
+        ? [...new Set(value.referenceElementIds.filter((id) => typeof id === 'string'))].slice(0, MAX_LECTURE_REFERENCES) : undefined,
+      referencePageFingerprint: typeof value.referencePageFingerprint === 'string' ? value.referencePageFingerprint : undefined,
+      references: Array.isArray(value.references) ? value.references.slice(0, MAX_LECTURE_REFERENCES) : undefined,
       pending: value.pending?.input?.requestId ? value.pending : undefined,
     };
   } catch {
@@ -81,7 +99,7 @@ function readSavedQuestion(key: string): SavedQuestion {
 
 function saveQuestion(key: string, question: SavedQuestion): void {
   try {
-    if (!question.draft && !question.pending) sessionStorage.removeItem(key);
+    if (!question.draft && !question.pending && !question.referenceElementIds) sessionStorage.removeItem(key);
     else sessionStorage.setItem(key, JSON.stringify(question));
   } catch {
     // Private browsing/storage limits must not prevent a question from being sent.
@@ -126,18 +144,28 @@ export function LectureChat(props: LectureChatProps) {
   const scope = useLectureChatScope();
   const scene = useStageStore((state) => state.getCurrentScene());
   const page = scope ? resolveLectureChatPage(scene, scope.classroomId) : null;
+  const referenceElements = useMemo(() => scene?.type === 'slide' && scene.content.type === 'slide'
+    ? scene.content.canvas.elements.map(lectureReferenceElement).filter((element): element is NonNullable<typeof element> => element !== null)
+    : [], [scene]);
   if (!scope || !page) {
     return props.children({ entry: null, transcript: null, expanded: false, active: false, hasContext: false, onPlayPause: props.onPlayPause });
   }
   return <PageLectureChat {...props} courseId={scope.courseId} studentId={scope.studentId} page={page} readOnly={scope.readOnly}
-    key={`${storageKey(scope.studentId, scope.courseId, page)}:${scope.readOnly ? 'review' : 'learning'}`} pageTitle={scene?.title || '当前讲解'} />;
+    key={`${storageKey(scope.studentId, scope.courseId, page)}:${scope.readOnly ? 'review' : 'learning'}`} pageTitle={scene?.title || '当前讲解'} referenceElements={referenceElements} />;
 }
 
 function PageLectureChat({
-  courseId, studentId, page, pageTitle, readOnly = false, activeActionIndex, mediaTimeMs, knowledgeLabel, engineMode, onPlayPause, children,
-}: LectureChatProps & { courseId: string; studentId: string; page: LectureChatPage; pageTitle: string; readOnly?: boolean }) {
+  courseId, studentId, page, pageTitle, referenceElements, readOnly = false, activeActionIndex, mediaTimeMs, knowledgeLabel, engineMode, onPlayPause, children,
+}: LectureChatProps & { courseId: string; studentId: string; page: LectureChatPage; pageTitle: string; referenceElements: PageReferenceElement[]; readOnly?: boolean }) {
   const key = storageKey(studentId, courseId, page);
+  const pageKey = JSON.stringify([page.classroomId, page.sceneId]);
+  const selection = useLectureChatSelection();
+  const setSelectionPage = selection?.setSelectionPage;
+  const finishSelection = selection?.finishSelection;
   const [saved, setSaved] = useState<SavedQuestion>(() => readOnly ? { draft: '' } : readSavedQuestion(key));
+  const initialReferenceIds = useRef(saved.referenceElementIds ?? []);
+  const [selectionReady, setSelectionReady] = useState(false);
+  const [pageFingerprint, setPageFingerprint] = useState<string>();
   const [thread, setThread] = useState<LectureChatThread | null>(null);
   const [expanded, setExpanded] = useState(false);
   const [interrupted, setInterrupted] = useState(false);
@@ -153,6 +181,53 @@ function PageLectureChat({
     contentKey: streamText || thread, enabled: expanded, resetKey: expanded,
   });
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const resizeInput = useCallback(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    const scrollTop = input.scrollTop;
+    input.style.height = 'auto';
+    input.style.height = `${input.scrollHeight}px`;
+    input.scrollTop = scrollTop;
+  }, []);
+
+  useLayoutEffect(() => { resizeInput(); }, [resizeInput, saved.draft]);
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input || typeof ResizeObserver === 'undefined') return;
+    let width = input.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (input.clientWidth === width) return;
+      width = input.clientWidth;
+      resizeInput();
+    });
+    observer.observe(input);
+    return () => observer.disconnect();
+  }, [resizeInput]);
+  useEffect(() => {
+    setSelectionPage?.(pageKey, initialReferenceIds.current);
+    // Hydrate the shared canvas selection before accepting its change events.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSelectionReady(true);
+    return () => finishSelection?.();
+  }, [finishSelection, pageKey, setSelectionPage]);
+
+  const selectedIds = selection?.pageKey === pageKey ? selection.referenceElementIds : null;
+  useEffect(() => {
+    if (!selectionReady || !selectedIds || readOnly) return;
+    // Canvas clicks update the shared provider; persist those external selection changes with the draft.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setSaved((previous) => {
+      if (JSON.stringify(previous.referenceElementIds ?? []) === JSON.stringify(selectedIds)) return previous;
+      const fingerprint = previous.referencePageFingerprint || pageFingerprint;
+      const references = selectedIds.flatMap((id) => {
+        const element = referenceElements.find((item) => item.elementId === id);
+        return element && fingerprint ? [{ ...element, pageFingerprint: fingerprint }] : [];
+      });
+      return { ...previous, referenceElementIds: selectedIds, referencePageFingerprint: fingerprint, references,
+        position: previous.position ?? getPosition(activeActionIndex, mediaTimeMs) };
+    });
+  }, [activeActionIndex, mediaTimeMs, pageFingerprint, readOnly, referenceElements, selectedIds, selectionReady]);
+
   const endpoint = `/api/courses/${encodeURIComponent(courseId)}/lecture-chat`;
   const historyUrl = `${endpoint}?${new URLSearchParams(page).toString()}`;
 
@@ -163,6 +238,12 @@ function PageLectureChat({
     }
     setInterrupted(true);
   }, []);
+
+  useEffect(() => {
+    if (!readOnly && initialReferenceIds.current.length) blockPlayback();
+  }, [blockPlayback, readOnly]);
+
+  useEffect(() => { if (!writable) finishSelection?.(); }, [finishSelection, writable]);
 
   const releasePlayback = useCallback(() => {
     if (blockedRef.current) {
@@ -177,6 +258,7 @@ function PageLectureChat({
     const history = await response.json() as LectureChatHistory;
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
     setThread(history.thread);
+    setPageFingerprint(history.pageFingerprint);
     setWritable(!readOnly && history.writable);
     return history;
   }, [historyUrl, readOnly]);
@@ -227,11 +309,15 @@ function PageLectureChat({
       const history = await readHistory(controller.signal);
       if (readOnly) return;
       const running = history.requests.find((request) => request.status === 'RUNNING');
-      const student = running && history.thread.messages.find((message) => message.role === 'student'
-        && message.requestId === running.requestId);
-      const pending = stored.pending ?? (student ? {
+      const requestId = stored.pending?.input.requestId ?? running?.requestId;
+      const student = requestId ? history.thread.messages.find((message) => message.role === 'student'
+        && message.requestId === requestId) : undefined;
+      const pending = stored.pending ? { ...stored.pending, references: stored.pending.references ?? student?.references } : (student ? {
         input: { classroomId: page.classroomId, sceneId: page.sceneId, ...student.position,
-          message: student.content, requestId: student.requestId },
+          message: student.content, requestId: student.requestId,
+          ...(student.references?.length ? { referenceElementIds: student.references.map((reference) => reference.elementId),
+            referencePageFingerprint: student.references[0].pageFingerprint } : {}) },
+        references: student.references,
         terminal: false,
       } : undefined);
       if (!pending) return;
@@ -253,6 +339,7 @@ function PageLectureChat({
   }, [key, page.classroomId, page.sceneId, readHistory, readOnly, reconcile, recover, releasePlayback]);
 
   const continueLearning = () => {
+    finishSelection?.();
     setExpanded(false);
     setInterrupted(false);
     releasePlayback();
@@ -261,8 +348,31 @@ function PageLectureChat({
   };
 
   const closeChat = () => {
+    finishSelection?.();
     setExpanded(false);
-    releasePlayback();
+  };
+
+  const beginReferences = () => {
+    if (!selection || !writable || !pageFingerprint || busy) return;
+    const ids = saved.referencePageFingerprint === pageFingerprint ? saved.referenceElementIds ?? [] : [];
+    blockPlayback();
+    setExpanded(true);
+    setSaved((previous) => ({ ...previous, referenceElementIds: ids, referencePageFingerprint: pageFingerprint,
+      references: ids.length ? previous.references : [],
+      draft: previous.draft || (previous.pending?.terminal && previous.pending.input.referenceElementIds?.length ? previous.pending.input.message : ''),
+      position: previous.draft || previous.referenceElementIds?.length
+        ? previous.position ?? getPosition(activeActionIndex, mediaTimeMs) : getPosition(activeActionIndex, mediaTimeMs) }));
+    selection.beginSelection(pageKey, ids);
+  };
+
+  const finishReferences = () => {
+    finishSelection?.();
+    inputRef.current?.focus();
+  };
+
+  const clearReferences = () => {
+    setSelectionPage?.(pageKey, []);
+    setSaved((previous) => ({ ...previous, referenceElementIds: [], references: [], referencePageFingerprint: undefined }));
   };
 
   const submitQuestion = async (question: PendingQuestion) => {
@@ -275,6 +385,8 @@ function PageLectureChat({
     setStreamText('');
     setBusy(true);
     setStatus('正在组织回答');
+    finishSelection?.();
+    selection?.clearSelection();
     const pending = { ...question, terminal: false };
     const nextSaved = { draft: '', position: getPosition(question.input.actionIndex, question.input.mediaTimeMs), pending };
     setSaved(nextSaved);
@@ -368,9 +480,16 @@ function PageLectureChat({
   const sendDraft = () => {
     const message = saved.draft.trim();
     if (!message || busy || (saved.pending && !saved.pending.terminal) || !writable) return;
+    if (saved.referenceElementIds?.length && (!pageFingerprint || saved.referencePageFingerprint !== pageFingerprint)) {
+      setError(requestFailureMessage('LECTURE_CHAT_REFERENCE_CHANGED'));
+      return;
+    }
     void submitQuestion({
       input: { ...page, ...(saved.position ?? getPosition(activeActionIndex, mediaTimeMs)),
-        message, requestId: browserRandomUUID() },
+        message, requestId: browserRandomUUID(),
+        ...(saved.referenceElementIds ? { referenceElementIds: [...saved.referenceElementIds],
+          ...(saved.referenceElementIds.length ? { referencePageFingerprint: saved.referencePageFingerprint } : {}) } : {}) },
+      references: saved.references,
       terminal: false,
     });
   };
@@ -379,9 +498,10 @@ function PageLectureChat({
     if (busy) return;
     if (!readOnly && saved.pending && (writable || !saved.pending.terminal)) {
       const input = saved.pending.terminal
-        ? { ...saved.pending.input, ...getPosition(activeActionIndex, mediaTimeMs), requestId: browserRandomUUID() }
+        ? { ...saved.pending.input, ...(!saved.pending.input.referenceElementIds?.length ? getPosition(activeActionIndex, mediaTimeMs) : {}),
+          requestId: browserRandomUUID() }
         : saved.pending.input;
-      void submitQuestion({ input, terminal: false });
+      void submitQuestion({ input, terminal: false, references: saved.pending.references });
     } else {
       setError('');
       const controller = new AbortController();
@@ -400,13 +520,20 @@ function PageLectureChat({
   const visibleMessages: LectureChatMessage[] = pendingInput
     && !messages.some((message) => message.role === 'student' && message.requestId === pendingInput.requestId)
     ? [...messages, { id: `pending:${pendingInput.requestId}`, role: 'student', content: pendingInput.message,
-      requestId: pendingInput.requestId, position: pendingInput, createdAt: '' }]
+      requestId: pendingInput.requestId, position: pendingInput, createdAt: '', references: saved.pending?.references }]
     : messages;
   const hasSavedAnswer = pendingInput && messages.some((message) => message.role === 'assistant'
     && message.requestId === pendingInput.requestId);
-  const questionCount = visibleMessages.filter((message) => message.role === 'student').length;
+  const hasQuestions = visibleMessages.some((message) => message.role === 'student');
   const label = knowledgeLabel || thread?.pageTitle || pageTitle;
-  const hasContext = Boolean(saved.draft || interrupted || expanded);
+  const hasContext = Boolean(saved.draft || saved.referenceElementIds?.length || interrupted || expanded);
+  const canReference = !readOnly && writable && referenceElements.length > 0;
+  const historyEntry = hasQuestions && !expanded ? <button type="button" className={`${styles.chatAction} ${styles.chatHistory}`}
+    aria-label="查看本页问答记录" title="查看本页问答记录" onClick={() => {
+      blockPlayback(); setExpanded(true);
+    }}>
+    <History size={16} strokeWidth={1.6} aria-hidden="true" />
+  </button> : null;
   const transcript = expanded ? <section aria-label="本页随课问答" className={styles.chatPanel}
     onKeyDown={(event) => event.stopPropagation()} onKeyUp={(event) => event.stopPropagation()}>
     <div className="flex shrink-0 items-center justify-between gap-2 pb-2">
@@ -426,6 +553,7 @@ function PageLectureChat({
         data-request-id={message.requestId} data-answer-complete={message.role === 'assistant' ? 'true' : undefined}
         className={message.role === 'student' ? styles.chatQuestion : styles.chatAnswer}>
         <p className="mb-1 text-[10px] font-medium text-slate-400">{message.role === 'student' ? '我的问题' : '随课答疑'}</p>
+        {message.references?.length ? <ReferenceList references={message.references} /> : null}
         {message.role === 'student' ? <p className="whitespace-pre-wrap text-[13px] leading-5 [overflow-wrap:anywhere]">{message.content}</p>
           : <LectureChatMarkdown content={message.content} />}
         {message.citations?.length ? <CitationList citations={message.citations} /> : null}
@@ -441,20 +569,12 @@ function PageLectureChat({
     </div>
     <AiChatScrollButton scrollRef={scrollRef} show={showJump} onClick={jumpToLatest} />
   </section> : null;
-  const entry = <div className={styles.chatEntry} data-lecture-chat-entry
+  const entry = <div className={styles.chatEntry} data-lecture-chat-entry data-lecture-chat-entry-context={expanded ? 'true' : undefined}
     onKeyDown={(event) => event.stopPropagation()} onKeyUp={(event) => event.stopPropagation()}>
-    {hasContext || questionCount > 0 ? <div className="mb-1 flex min-h-11 min-w-0 items-center justify-between gap-2">
-      <div className="flex min-w-0 items-center gap-2">
-      {hasContext ? <p className="min-w-0 truncate text-[11px] text-slate-400" title={`关于：${label}`}>关于：{label}</p> : null}
-      {questionCount > 0 && !expanded ? <button type="button" className="min-h-11 shrink-0 text-left text-[11px] text-slate-400 hover:text-teal-700 dark:hover:text-teal-300"
-          onClick={() => {
-            blockPlayback(); setExpanded(true);
-          }}>
-          本页问答 · {questionCount}
-        </button> : null}
-      </div>
-      {interrupted || expanded ? <button type="button" className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-1 text-[11px] font-medium text-teal-700 hover:text-teal-900 dark:text-teal-300"
-        onClick={continueLearning}><Play size={11} fill="currentColor" aria-hidden="true" />继续学习</button> : null}
+    {expanded ? <div className={styles.chatContext}>
+      <p className="min-w-0 truncate text-[11px] text-slate-400" title={`关于：${label}`}>关于：{label}</p>
+      <button type="button" className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-md px-1 text-[11px] font-medium text-teal-700 hover:text-teal-900 dark:text-teal-300"
+        onClick={continueLearning}><Play size={11} fill="currentColor" aria-hidden="true" />继续学习</button>
     </div> : null}
     {error ? <div className="mb-1 flex items-start gap-2 text-[11px] leading-4 text-amber-700 dark:text-amber-300" role="alert">
       <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">{error}</p>
@@ -462,6 +582,23 @@ function PageLectureChat({
         onClick={retry} type="button">重试</button>
     </div> : null}
     {!writable ? <p className="mb-1 text-[11px] text-slate-400">当前课堂暂不可提问，已有问答仍可回看。</p> : null}
+    {canReference || historyEntry ? <div className={styles.chatToolbar} data-lecture-chat-toolbar>
+      {canReference ? <div className={styles.chatReferenceActions}>
+      <button type="button" className={styles.chatAction} onClick={beginReferences}
+        disabled={busy || !pageFingerprint} aria-pressed={Boolean(selection?.selecting && selection.pageKey === pageKey)}>
+        <MousePointer2 size={16} strokeWidth={1.6} aria-hidden="true" />{saved.referenceElementIds?.length ? '继续选择' : '引用页面内容'}
+      </button>
+      {selection?.selecting && selection.pageKey === pageKey ? <>
+        <span className={referenceStyles.count} aria-live="polite">{saved.referenceElementIds?.length ?? 0}/{MAX_LECTURE_REFERENCES}</span>
+        <button type="button" className={styles.chatAction} onClick={finishReferences}>完成选择</button>
+      </> : null}
+      {saved.referenceElementIds?.length ? <button type="button" className={styles.chatAction}
+        onClick={clearReferences} disabled={busy}>清空引用</button> : null}
+      </div> : null}
+      {historyEntry}
+    </div> : null}
+    {!readOnly && saved.references?.length ? <ReferenceList references={saved.references}
+      onRemove={busy ? undefined : (id) => selection?.removeReference(id)} /> : null}
     {!readOnly && <form className={styles.chatComposer} data-pbl-focus-surface onSubmit={(event) => { event.preventDefault(); sendDraft(); }}
       onKeyDown={(event) => {
         event.stopPropagation();
@@ -471,30 +608,42 @@ function PageLectureChat({
           sendDraft();
         }
       }} onKeyUp={(event) => event.stopPropagation()}>
-      <label className="sr-only" htmlFor={`lecture-question-${encodeURIComponent(key)}`}>随课提问</label>
+      <label className="sr-only" htmlFor={`lecture-question-${encodeURIComponent(key)}`}>向这页 PPT 提问</label>
       <textarea className={styles.chatInput} id={`lecture-question-${encodeURIComponent(key)}`} rows={1}
-        maxLength={MAX_QUESTION_LENGTH} placeholder="这里没听懂？问一下"
+        maxLength={MAX_QUESTION_LENGTH} placeholder="这页没听懂？随手问问"
         ref={inputRef} value={saved.draft} disabled={busy || !writable}
         onCompositionStart={() => { composingRef.current = true; }}
         onCompositionEnd={() => { composingRef.current = false; }}
         onChange={(event) => {
           const draft = event.currentTarget.value;
-          const position = saved.draft ? saved.position ?? getPosition(activeActionIndex, mediaTimeMs)
+          const position = saved.draft || saved.referenceElementIds?.length ? saved.position ?? getPosition(activeActionIndex, mediaTimeMs)
             : getPosition(activeActionIndex, mediaTimeMs);
           setSaved((previous) => ({ ...previous, draft, position }));
           if (draft.trim()) blockPlayback();
-          else if (!expanded) releasePlayback();
+          else if (!expanded && !saved.referenceElementIds?.length) releasePlayback();
         }} />
       <button type="submit" aria-label="发送问题" disabled={!saved.draft.trim() || busy || Boolean(saved.pending && !saved.pending.terminal) || !writable}
         className={styles.chatSend}>
-        <ArrowUp aria-hidden="true" size={17} strokeWidth={1.8} />
+        <ArrowUp aria-hidden="true" size={16} strokeWidth={1.8} />
       </button>
     </form>}
   </div>;
   // Slots contain DOM refs and callbacks, but the render function only places the slots in the dock.
   // eslint-disable-next-line react-hooks/refs
-  return children({ entry, transcript, expanded, active: Boolean(expanded || (interrupted && saved.draft)), hasContext,
+  return children({ entry, transcript, expanded, active: expanded, hasContext,
     onPlayPause: engineMode === 'playing' ? onPlayPause : continueLearning });
+}
+
+function ReferenceList({ references, onRemove }: { references: LectureChatReference[]; onRemove?: (elementId: string) => void }) {
+  return <ol className={referenceStyles.references} aria-label={onRemove ? '已选引用' : '问题引用'}>
+    {references.map((reference, index) => <li className={referenceStyles.reference} key={reference.elementId}
+      data-reference-element-id={reference.elementId}>
+      <span className={referenceStyles.number} aria-hidden="true">{index + 1}</span>
+      <p className={referenceStyles.text} title={reference.text}>{reference.text}</p>
+      {onRemove ? <button type="button" className={referenceStyles.remove} aria-label={`移除引用 ${index + 1}`}
+        onClick={() => onRemove(reference.elementId)}><X size={13} aria-hidden="true" /></button> : null}
+    </li>)}
+  </ol>;
 }
 
 function MathChildren({ children }: { children?: ReactNode }) {

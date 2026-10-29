@@ -27,6 +27,7 @@ export interface NarrationAnchor {
     /** Exact rendered target when narration is authored from the actual slide. */
     target?: {
       elementId: string;
+      targetElementIds?: string[];
       selector?: VisualTargetSelector;
     };
     /** Ordered rendered targets visited by one continuous laser sweep. */

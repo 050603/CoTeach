@@ -68,7 +68,7 @@ const SPOTLIGHT_EXAMPLES = `[{"type":"action","name":"spotlight","params":{"elem
 
 `;
 
-const SLIDE_ACTION_GUIDELINES = `- spotlight: Frame ONE text block, concept block, complete table row, or cell while it is being explained. Use selector.rowIndex for a whole row and switch at the next row's spoken concept.
+const SLIDE_ACTION_GUIDELINES = `- spotlight: Frame the complete statement or content block when explaining its whole meaning. Use selector.quote only when the specific word or phrase is itself the teaching target. For a relationship spanning elements, use targetElementIds with all involved nodes and relation elements: at least two distinct exact IDs from the current slide, elementId equal to the first ID, and no selector. Do not replace the explained facts with a repeated heading. Use selector.rowIndex for a whole table row and switch at the next row's spoken concept.
 - laser: Point mainly to an image, diagram region, arrow, or isolated visual detail. Do not leave a laser dot over ordinary text.
 - For an explicit order, process, route, or derivation across at least three distinct nodes, use one timed laser path with an independently anchored target and waypoints. Comparisons and table rows use separate spotlights instead.
 - Every visual action must include speechAnchor copied from its finalized narration. Every waypoint needs an independent speechAnchor; omit the cue when no exact phrase exists.

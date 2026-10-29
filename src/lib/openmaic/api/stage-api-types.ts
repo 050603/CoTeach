@@ -68,6 +68,7 @@ export interface SpotlightOptions {
   duration?: number;
   radius?: number;
   dimness?: number; // 0-1, background dimming level
+  targetElementIds?: string[];
 }
 
 // ==================== Store Interface ====================

@@ -612,6 +612,7 @@ function fixElementDefaults(
   elements: GeneratedSlideData['elements'],
   assignedImages?: PdfImage[],
   log: GenerationLogger = noopGenerationLogger,
+  defaultTextVAlign?: 'middle',
 ): GeneratedSlideData['elements'] {
   // Index assigned images by id once (O(m)) so the per-image-element lookup
   // below is O(1) instead of a `.find` nested inside this map (which made the
@@ -641,6 +642,13 @@ function fixElementDefaults(
           `Dropping malformed generated element: ${err instanceof Error ? err.message : String(err)}`,
         );
         return null;
+      }
+
+      // The restored first-response design contract centers text in its authored
+      // slot unless the author explicitly chooses another alignment. Keep this
+      // producer default out of the shared DSL and saved-slide rendering.
+      if (normalized.type === 'text' && normalized.vAlign === undefined && defaultTextVAlign) {
+        normalized = { ...normalized, vAlign: defaultTextVAlign };
       }
 
       // Fit the image box to the assigned PDF image's real aspect ratio (`src` is
@@ -1298,7 +1306,9 @@ async function generateSlideContent(
   const preserveAuthoredIds = useComponents || preserveNativeComposition;
   const authoredElements = preserveAuthoredIds ? generatedData.elements.map((element, index) => element && typeof element === 'object'
     ? { ...element, id: typeof element.id === 'string' && element.id ? element.id : `${outline.id}-element-${index}` } : element) : generatedData.elements;
-  let fixedElements = fixElementDefaults(authoredElements, assignedImages, log);
+  const defaultTextVAlign = nativeDesignBaseline === '4615a98d' && preserveNativeComposition && !baselineContent
+    ? 'middle' : undefined;
+  let fixedElements = fixElementDefaults(authoredElements, assignedImages, log, defaultTextVAlign);
   if (fixedElements.length === 0) {
     log.error(`Generated slide has no renderable elements for: ${outline.title}`);
     onFailure?.({ code: 'invalid-model-output' });

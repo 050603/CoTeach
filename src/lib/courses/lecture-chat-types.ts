@@ -18,6 +18,14 @@ export type LectureChatCitation = {
   sourceBlockId?: string;
 };
 
+/** A server-resolved snapshot of a selected element, distinct from textbook citations. */
+export type LectureChatReference = {
+  elementId: string;
+  type: string;
+  text: string;
+  pageFingerprint: string;
+};
+
 export type LectureChatMessage = {
   id: string;
   role: 'student' | 'assistant';
@@ -26,6 +34,7 @@ export type LectureChatMessage = {
   requestId: string;
   position: LectureChatPosition;
   citations?: LectureChatCitation[];
+  references?: LectureChatReference[];
 };
 
 export type LectureChatThread = {
@@ -45,11 +54,15 @@ export type LectureChatHistory = {
   thread: LectureChatThread;
   requests: LectureChatRequestState[];
   writable: boolean;
+  pageFingerprint?: string;
 };
 
 export type LectureChatInput = LectureChatPage & LectureChatPosition & {
   message: string;
   requestId: string;
+  /** Omit to allow a follow-up to inherit references; [] explicitly clears them. */
+  referenceElementIds?: string[];
+  referencePageFingerprint?: string;
 };
 
 export type LectureChatStreamEvent =

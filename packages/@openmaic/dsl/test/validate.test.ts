@@ -135,6 +135,24 @@ describe('standalone promoted-content validators', () => {
 });
 
 describe('validateAction', () => {
+  it('accepts a whole relationship and keeps the first element compatible', () => {
+    expect(validateAction({ id: 'fact', type: 'spotlight', elementId: 'china',
+      targetElementIds: ['china', 'capital-link', 'beijing'] })).toEqual({ valid: true });
+  });
+
+  it.each([
+    { targetElementIds: ['china'] },
+    { targetElementIds: ['china', 'china'] },
+    { targetElementIds: ['china', ' '] },
+    { targetElementIds: ['china', 12] },
+    { elementId: 'heading' },
+    { selector: { quote: '中国' } },
+    { type: 'laser' },
+  ])('rejects a malformed or partial relationship frame: %j', (invalid) => {
+    expect(errors(validateAction({ id: 'fact', type: 'spotlight', elementId: 'china',
+      targetElementIds: ['china', 'beijing'], ...invalid }))).toContain('/targetElementIds');
+  });
+
   it('accepts a whiteboard image and requires its source and geometry', () => {
     const image = { id: 'a', type: 'wb_draw_image', src: '/image.png', x: 20, y: 40, width: 400, height: 240 };
     expect(validateAction(image)).toEqual({ valid: true });

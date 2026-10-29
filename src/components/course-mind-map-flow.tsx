@@ -110,6 +110,7 @@ type CourseMindMapFlowProps = {
   map: CourseMindMap;
   activeNodeId?: string | null;
   compact?: boolean;
+  showPreviewHeader?: boolean;
   fillAvailableHeight?: boolean;
   height?: number;
   focusActiveNode?: boolean;
@@ -123,35 +124,84 @@ export function CourseMindMapFlow(props: CourseMindMapFlowProps) {
 }
 
 /** Keep the current concept and its immediate context readable in the listening rail. */
-function CourseMindMapPreview({ map, activeNodeId, height = 360, fillAvailableHeight = false }: CourseMindMapFlowProps) {
+function CourseMindMapPreview({ map, activeNodeId, height = 360, fillAvailableHeight = false, showPreviewHeader = true }: CourseMindMapFlowProps) {
+  const previewRef = useRef<HTMLDivElement>(null);
+  const [availableHeight, setAvailableHeight] = useState(height);
+  useEffect(() => {
+    const element = previewRef.current;
+    if (!element) return;
+    const measure = () => {
+      const measured = element.getBoundingClientRect().height;
+      if (measured > 0) setAvailableHeight(measured);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    measure();
+    return () => observer.disconnect();
+  }, []);
   const nodeById = new Map(map.nodes.map(node => [node.id, node]));
   const current = nodeById.get(activeNodeId ?? '') ?? nodeById.get(map.rootId) ?? map.nodes[0];
   if (!current) return null;
   const path = courseMindMapAncestors(map, current.id);
   const parent = nodeById.get(current.parentId ?? '');
   const descendants = map.nodes.filter(node => node.parentId === current.id).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  const siblings = parent ? map.nodes.filter(node => node.parentId === parent.id).sort((a, b) => (a.order ?? 0) - (b.order ?? 0)) : [];
-  const currentIndex = siblings.findIndex(node => node.id === current.id);
-  const nearby = descendants.length ? descendants.slice(0, 2)
-    : [siblings[currentIndex - 1], siblings[currentIndex + 1]].filter((node): node is CourseMindMap['nodes'][number] => Boolean(node));
-  const total = descendants.length || Math.max(0, siblings.length - 1);
+  // A leaf stays alongside its siblings, all connected to their real parent.
+  // A branch becomes the heading with its own children below it.
+  const anchor = descendants.length ? current : parent ?? current;
+  const children = descendants.length ? descendants
+    : map.nodes.filter(node => node.parentId === anchor.id).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+  const anchorActive = anchor.id === current.id;
+  const currentIndex = children.findIndex(node => node.id === current.id);
+  const remainingChildren = children.slice(Math.max(0, currentIndex));
+  const contentHeight = Math.max(0, availableHeight - (showPreviewHeader ? 44 : 0) - 4);
+  // Give a real following concept priority over optional parent context.
+  const minimumPeerHeight = 44 + (remainingChildren.length > 1 ? 36 : 0)
+    + (remainingChildren.length > 2 ? 20 : 0);
+  const showAnchor = anchorActive || contentHeight >= 28 + 4 + minimumPeerHeight;
+  const branchHeight = contentHeight - (showAnchor ? (anchorActive ? 44 : 28) + 4 : 0);
+  // Match the rendered rows: the highlighted concept needs 44px, plain context
+  // needs 36px, and a continuation needs 20px. Use every row that actually fits.
+  let visibleCount = 0;
+  let usedHeight = 0;
+  for (const node of remainingChildren) {
+    const rowHeight = node.id === current.id ? 44 : 36;
+    const continuationHeight = visibleCount + 1 < remainingChildren.length ? 20 : 0;
+    if (usedHeight + rowHeight + continuationHeight > branchHeight) break;
+    usedHeight += rowHeight;
+    visibleCount += 1;
+  }
+  if (!anchorActive && remainingChildren.length) visibleCount = Math.max(1, visibleCount);
+  const visibleChildren = remainingChildren.slice(0, visibleCount);
+  const visibleHeight = visibleChildren.reduce((total, node) => total + (node.id === current.id ? 44 : 36), 0);
+  const showContinuation = remainingChildren.length > visibleCount && branchHeight - visibleHeight >= 20;
   const branches = map.nodes.filter(node => node.parentId === map.rootId).sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
   const branchIndex = branches.findIndex(node => node.id === path[1]);
   const color = branchIndex < 0 ? '#168575' : BRANCH_COLORS[branchIndex % BRANCH_COLORS.length];
-  const breadcrumb = path.slice(1).map(id => nodeById.get(id)?.label).join(' › ') || current.label;
-  return <div className={styles.liveMap} aria-label="当前讲授思维导图" data-mind-map-camera={current.id}
+  const breadcrumb = path.map(id => nodeById.get(id)?.label).join(' › ');
+  const isPlaybackFocus = Boolean(activeNodeId && nodeById.has(activeNodeId));
+  return <div ref={previewRef} className={styles.liveMap} aria-label="当前讲授思维导图" data-mind-map-camera={current.id}
     style={{ '--concept-color': color, ...(fillAvailableHeight ? {} : { height }) } as React.CSSProperties}>
-    <div className={styles.liveHeader}><span />{activeNodeId && nodeById.has(activeNodeId) ? '当前讲授' : '课程概览'}</div>
-    <div className={styles.livePath} aria-label="当前概念路径" title={breadcrumb}>{breadcrumb}</div>
+    {showPreviewHeader ? <div className={styles.liveHeader}><GitBranch size={13} aria-hidden="true" /><span>思维导图</span></div> : null}
+    <span className="sr-only" aria-label="当前概念路径">{breadcrumb}</span>
     <div className={styles.liveTree}>
-      {parent ? <><div className={styles.liveParent} title={parent.label}>{parent.label}</div><div className={styles.liveStem} /></> : null}
-      <div className={styles.liveCurrent} data-active-concept="true" data-concept-id={current.id} title={current.label}>
-        <span className={styles.conceptDot} /><strong>{current.label}</strong>
-      </div>
-      {nearby.length ? <div className={cn(styles.liveRelated, descendants.length > 0 && styles.liveChildren)}>
-        <div className={styles.liveRelationLabel}>{descendants.length ? '下级概念' : '同级概念'}{total > nearby.length ? ` · 另有 ${total - nearby.length} 个` : ''}</div>
-        <div className={styles.liveRelatedNodes}>{nearby.map(node => <div key={node.id} title={node.label} data-context-concept={node.id}>{node.label}</div>)}</div>
+      {showAnchor ? <div className={cn(styles.liveAnchor, anchorActive && styles.liveCurrent)}
+        data-active-concept={anchorActive || undefined} data-concept-id={anchor.id} title={breadcrumb}>
+        <strong>{anchor.label}</strong>
+        {anchorActive ? <span className={styles.liveBadge}>{isPlaybackFocus ? '当前讲授' : '课程概览'}</span> : null}
       </div> : null}
+      {visibleChildren.length || showContinuation ? <ul className={cn(styles.liveBranches, !showAnchor && styles.liveBranchesWithoutParent)} aria-label={`${anchor.label}的下级概念`}>
+        {visibleChildren.map(node => <li key={node.id} className={cn(styles.liveBranch, node.id === current.id && styles.liveActiveBranch)}>
+          <div className={cn(styles.liveNode, node.id === current.id && styles.liveCurrent)} title={node.label}
+            data-active-concept={node.id === current.id || undefined} data-concept-id={node.id}
+            data-context-concept={node.id !== current.id ? node.id : undefined}>
+            <span className={styles.liveNodeLabel}>{node.label}</span>
+            {node.id === current.id ? <span className={styles.liveBadge}>当前讲授</span> : null}
+          </div>
+        </li>)}
+        {showContinuation ? <li className={cn(styles.liveBranch, styles.liveContinuationBranch)} aria-label="还有后续概念" data-map-continuation="true">
+          <div className={cn(styles.liveNode, styles.liveContinuation)}><span aria-hidden="true">⋯</span></div>
+        </li> : null}
+      </ul> : null}
     </div>
   </div>;
 }

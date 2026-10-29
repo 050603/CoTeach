@@ -26,7 +26,8 @@ export function PreparationShell({
   viewportLocked,
   onNavigate,
   active = "templates",
-}: DashboardShellProps & { onNavigate?: (href: string) => void; active?: "classes" | "templates" | "textbooks" }) {
+  contentClassName,
+}: DashboardShellProps & { onNavigate?: (href: string) => void; active?: "classes" | "templates" | "textbooks"; contentClassName?: string }) {
   const hasContext = Boolean(currentCourse || headerSlot || headerEndSlot || saveStatus);
   return <PreparationSurface>
     <div className={styles.shell} data-viewport-locked={viewportLocked || undefined}>
@@ -37,7 +38,7 @@ export function PreparationShell({
         {headerSlot}
         <div className={styles.contextEnd}>{saveStatus ? <SaveStatus {...saveStatus}/> : null}{headerEndSlot}</div>
       </div> : null}
-      <div className={styles.content} data-wide={wide || undefined}>{children}</div>
+      <div className={[styles.content, contentClassName].filter(Boolean).join(" ")} data-wide={wide || undefined}>{children}</div>
     </div>
   </PreparationSurface>;
 }

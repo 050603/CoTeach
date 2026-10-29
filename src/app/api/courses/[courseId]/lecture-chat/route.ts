@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client';
+import type { UserModelMessage } from 'ai';
 import { authenticateRequest, requireSameOrigin } from '@/lib/auth/request-guards';
 import { PlatformError } from '@/lib/platform/repository';
 import { withHttpMetrics } from '@/lib/observability/http';
@@ -8,12 +9,15 @@ import { withClassroomAiCapacity } from '@/lib/llm/classroom-capacity';
 import { streamLLM } from '@openmaic/lib/ai/llm';
 import { resolveKnowledgeTutorModel } from '@/lib/courses/knowledge-explanations';
 import { TUTOR_EXECUTION_MS } from '@/lib/courses/knowledge-tutor-payload';
-import { loadLectureChatContext, resolveLectureChatEvidence } from '@/lib/courses/lecture-chat-context';
+import { loadLectureChatContext, resolveLectureChatEvidence, resolveLectureChatReferences } from '@/lib/courses/lecture-chat-context';
 import type { LectureChatContext } from '@/lib/courses/lecture-chat-context';
 import { claimLectureChatRequest, failLectureChatRequest, finishLectureChatRequest, readLectureChatHistory, retainLectureChatAnswer } from '@/lib/courses/lecture-chat-store';
 import type { LectureChatRequest, RetainedLectureChatAnswer } from '@/lib/courses/lecture-chat-store';
-import { createLectureChatTextFilter, lectureChatAnswer, lectureChatSystemPrompt } from '@/lib/courses/lecture-chat-answer';
+import { createLectureChatTextFilter, lectureChatAnswer, lectureChatQuestionText, lectureChatSystemPrompt } from '@/lib/courses/lecture-chat-answer';
 import type { LectureChatInput, LectureChatStreamEvent } from '@/lib/courses/lecture-chat-types';
+import { MAX_LECTURE_REFERENCES } from '@/lib/courses/lecture-chat-references';
+import { resolveLectureChatReferenceImages } from '@/lib/courses/lecture-chat-reference-images';
+import { authorizeClassroomMediaRead } from '@/lib/platform/classroom-media-access';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -43,8 +47,15 @@ function parseInput(value: unknown): LectureChatInput {
     throw new PlatformError('INVALID_LECTURE_CHAT_INPUT', '请输入问题，并提供有效的讲解位置（问题最多 1000 字）。', 400);
   }
   // Explicitly pick the contract: no client-supplied identity, source, answers or system prompt.
+  if (body.referenceElementIds !== undefined && (!Array.isArray(body.referenceElementIds)
+    || body.referenceElementIds.length > MAX_LECTURE_REFERENCES
+    || new Set(body.referenceElementIds).size !== body.referenceElementIds.length)) {
+    throw new PlatformError('INVALID_LECTURE_CHAT_REFERENCE', '最多引用 8 个不同的页面元素。', 400);
+  }
+  const ids = (body.referenceElementIds as unknown[] | undefined)?.map(requiredId);
   return { classroomId: requiredId(body.classroomId), sceneId: requiredId(body.sceneId), requestId: requiredId(body.requestId),
     message: body.message.trim(), actionIndex: Number(body.actionIndex),
+    ...(ids ? { referenceElementIds: ids, ...(ids.length ? { referencePageFingerprint: requiredId(body.referencePageFingerprint) } : {}) } : {}),
     ...(body.mediaTimeMs === undefined ? {} : { mediaTimeMs: Number(body.mediaTimeMs) }) };
 }
 function assertWritable(context: LectureChatContext): void {
@@ -69,7 +80,7 @@ async function getHistory(request: Request, route: RouteContext): Promise<Respon
     const context = await loadLectureChatContext(courseId, auth.claims.sub,
       { classroomId: requiredId(query.get('classroomId')), sceneId: requiredId(query.get('sceneId')) }, { actionIndex: 0 });
     if (context.sessionVersion !== auth.claims.sv) throw new PlatformError('UNAUTHORIZED', '登录状态已变化，请重新登录。', 401);
-    return Response.json(await readLectureChatHistory(context, context.writable), { headers: privateHeaders });
+    return Response.json({ ...await readLectureChatHistory(context, context.writable), pageFingerprint: context.sceneFingerprint }, { headers: privateHeaders });
   } catch (error) { return errorResponse(error); }
 }
 
@@ -88,10 +99,20 @@ async function postQuestion(request: Request, route: RouteContext): Promise<Resp
     const context = await loadLectureChatContext(courseId, auth.claims.sub, input,
       { actionIndex: input.actionIndex, ...(input.mediaTimeMs === undefined ? {} : { mediaTimeMs: input.mediaTimeMs }) });
     if (context.sessionVersion !== auth.claims.sv) throw new PlatformError('UNAUTHORIZED', '登录状态已变化，请重新登录。', 401);
+    let references = input.referenceElementIds
+      ? input.referenceElementIds.length ? resolveLectureChatReferences(context, input.referenceElementIds, input.referencePageFingerprint!) : [] : undefined;
+    if (!references) {
+      const history = await readLectureChatHistory(context, context.writable);
+      const existing = history.thread.messages.find(message => message.role === 'student' && message.requestId === input.requestId);
+      const inherited = existing ? existing.references
+        : [...history.thread.messages].reverse().find(message => message.role === 'student')?.references;
+      references = inherited?.filter(reference => reference.pageFingerprint === context.sceneFingerprint);
+    }
     const stored: LectureChatRequest = { courseId, studentId: context.studentId, participationId: context.participationId,
       offeringId: context.offeringId, templateVersionId: context.templateVersionId, classroomId: context.classroomId,
       sceneId: context.sceneId, sceneFingerprint: context.sceneFingerprint, pageTitle: context.pageTitle,
-      sessionVersion: context.sessionVersion, position: context.position, message: input.message, requestId: input.requestId };
+      sessionVersion: context.sessionVersion, position: context.position, message: input.message, requestId: input.requestId,
+      ...(references?.length ? { references } : {}) };
     const guard = (newQuestion: boolean) => async (tx: Prisma.TransactionClient) => {
       const fresh = await loadLectureChatContext(courseId, stored.studentId, input, stored.position, tx);
       assertCurrent(fresh, context);
@@ -133,18 +154,58 @@ async function postQuestion(request: Request, route: RouteContext): Promise<Resp
             const completeRequests = new Set(history.thread.messages.filter(message => message.role === 'assistant').map(message => message.requestId));
             const priorQuestion = history.thread.messages.filter(message => message.role === 'student'
               && completeRequests.has(message.requestId) && message.requestId !== input.requestId).at(-1);
-            const evidenceQuery = priorQuestion ? `当前问题：${input.message}\n本页上一问题：${priorQuestion.content}` : input.message;
+            const activeReferences = stored.references ?? [];
+            const currentQuestion = lectureChatQuestionText(input.message, activeReferences);
+            const evidenceQuery = priorQuestion ? `当前问题：${currentQuestion}\n本页上一问题：${lectureChatQuestionText(priorQuestion.content, priorQuestion.references)}` : currentQuestion;
             const evidence = await resolveLectureChatEvidence(context, evidenceQuery, signal);
             signal.throwIfAborted();
             const messages = history.thread.messages.filter(message => completeRequests.has(message.requestId) && message.requestId !== input.requestId)
-              .slice(-80).map(message => ({ role: message.role === 'student' ? 'user' as const : 'assistant' as const, content: message.content }));
+              .slice(-80).map(message => ({ role: message.role === 'student' ? 'user' as const : 'assistant' as const,
+                content: message.role === 'student' ? lectureChatQuestionText(message.content, message.references) : message.content }));
             const model = await resolveKnowledgeTutorModel();
+            const visualReferences = activeReferences.some(reference => reference.type === 'image' || reference.type === 'chart');
+            const currentContent: UserModelMessage['content'] = [{ type: 'text', text: currentQuestion }];
+            if (visualReferences) {
+              if (!model.modelInfo?.capabilities?.vision) {
+                throw new PlatformError('LECTURE_CHAT_VISION_UNAVAILABLE', '当前答疑模型暂不支持读取图片，请保留引用并稍后重试。', 503);
+              }
+              if (!context.slideScene) throw new PlatformError('LECTURE_CHAT_REFERENCE_CHANGED', '页面内容已更新，请重新选择引用。', 409);
+              let images: Awaited<ReturnType<typeof resolveLectureChatReferenceImages>>;
+              try {
+                const mediaHeaders = new Headers({ 'x-openpbl-role': 'student' });
+                const cookie = request.headers.get('cookie');
+                if (cookie) mediaHeaders.set('cookie', cookie);
+                images = await resolveLectureChatReferenceImages(context.slideScene, context.sceneFingerprint,
+                  activeReferences.map(reference => reference.elementId), signal, {
+                    authorizeMediaPath: async mediaPath => {
+                      const prefix = '/api/openmaic/classroom-media/';
+                      if (!mediaPath.startsWith(prefix)) return false;
+                      const [classroomId, ...parts] = mediaPath.slice(prefix.length).split('/').map(decodeURIComponent);
+                      return !(await authorizeClassroomMediaRead(new Request(request.url, { headers: mediaHeaders, signal }), classroomId, parts));
+                    },
+                    readUploadAsset: async (pathname, assetSignal) => {
+                      const match = /^\/api\/uploads\/([a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12})$/i.exec(pathname);
+                      if (!match) return new Response(null, { status: 404 });
+                      // Reuse the exact download authorization and streaming path,
+                      // without HTTP, admin identity, range or accel-redirect headers.
+                      const { GET: readUpload } = await import('@/app/api/uploads/[id]/route');
+                      return readUpload(new Request(new URL(pathname, request.url), { headers: mediaHeaders, signal: assetSignal }),
+                        { params: Promise.resolve({ id: match[1] }) });
+                    },
+                  });
+              } catch (error) {
+                if (signal.aborted) throw error;
+                throw new PlatformError('LECTURE_CHAT_REFERENCE_CAPTURE_FAILED', '引用图片暂时无法读取，问题和引用已保留，请稍后重试。', 503);
+              }
+              for (const picture of images) currentContent.push({ type: 'text', text: picture.label },
+                { type: 'file', data: picture.image, mediaType: 'image/png' });
+            }
             const filter = createLectureChatTextFilter();
             await withClassroomAiUsage({ feature: 'lecture-chat', courseId, studentId: stored.studentId, requestId: input.requestId },
               () => withClassroomAiCapacity(async () => {
                 const result = streamLLM({ model: model.model,
-                  system: lectureChatSystemPrompt(context, evidence),
-                  messages: [...messages, { role: 'user', content: input.message }], abortSignal: signal, maxRetries: 0 }, 'lecture-chat', model.thinkingConfig);
+                  system: lectureChatSystemPrompt(context, evidence, activeReferences),
+                  messages: [...messages, { role: 'user', content: visualReferences ? currentContent : currentQuestion }], abortSignal: signal, maxRetries: 0 }, 'lecture-chat', model.thinkingConfig);
                 let finished = false;
                 for await (const part of result.fullStream) {
                   signal.throwIfAborted();

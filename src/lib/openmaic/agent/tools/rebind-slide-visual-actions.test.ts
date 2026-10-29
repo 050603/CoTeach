@@ -13,6 +13,39 @@ const focus: Action = { id: 'focus', type: 'spotlight', elementId: 'old', speech
   speechAnchor: { quote: '根据真实条件判断' }, speechOffsetMs: 1100, endSpeechOffsetMs: 8000, dimOpacity: 0.35, necessity: 'helpful' };
 
 describe('PPT-only visual action rebinding', () => {
+  it('rebinds every relationship member independently and preserves timing and speech', () => {
+    const before = { elements: [text('old-china', '中国'), text('old-capital', '首都'), text('old-beijing', '北京')] };
+    const after = { elements: [text('new-beijing', '北京'), text('new-capital', '首都'), text('new-china', '中国')] };
+    const group: Action = { ...focus, elementId: 'old-china', targetElementIds: ['old-china', 'old-capital', 'old-beijing'] };
+    const original = structuredClone(group);
+    const result = rebindSlideVisualActions({ outline, before, after, actions: [speech, group] });
+    expect(result.actions).toEqual([speech, { ...group, elementId: 'new-china',
+      targetElementIds: ['new-china', 'new-capital', 'new-beijing'], selector: undefined }]);
+    expect(result.diagnostics).toEqual([]);
+    expect(group).toEqual(original);
+  });
+
+  it.each(['missing', 'ambiguous', 'collapsed', 'selected-cell'])('omits the complete group when a member is %s', (failure) => {
+    const before: GeneratedSlideContent = { elements: [text('old-china', '中国的必要条件'), text('old-beijing', '北京的完整事实')] };
+    let after: GeneratedSlideContent = { elements: [text('new-china', '中国的必要条件')] };
+    if (failure === 'ambiguous') after.elements.push(text('a', '北京的完整事实'), text('b', '北京的完整事实'));
+    if (failure === 'collapsed') after = { elements: [text('combined', '中国的必要条件；北京的完整事实')] };
+    if (failure === 'selected-cell') {
+      before.contentBindings = [{ sourceContentId: 'fact', elementId: 'old-beijing' }];
+      after = { elements: [text('new-china', '中国的必要条件'), { id: 'table', type: 'table', left: 30, top: 90,
+        width: 500, height: 100, rotate: 0, colWidths: [1], cellMinHeight: 30, outline: {},
+        data: [[{ id: 'fact-cell', text: '北京的完整事实', colspan: 1, rowspan: 1 }]] }],
+      contentBindings: [{ sourceContentId: 'fact', elementId: 'table', selector: { cellId: 'fact-cell' } }] };
+    }
+    const group: Action = { ...focus, elementId: 'old-china', targetElementIds: ['old-china', 'old-beijing'] };
+    const result = rebindSlideVisualActions({ outline, before, after, actions: [speech, group] });
+    expect(result.actions).toEqual([speech]);
+    expect(result.diagnostics).toHaveLength(1);
+    expect(result.essentialUnresolved).toBe(false);
+    expect(rebindSlideVisualActions({ outline, before, after,
+      actions: [speech, { ...group, necessity: 'essential' }] }).essentialUnresolved).toBe(true);
+  });
+
   it('binds actual free native text without displayItems and preserves speech/audio/all non-address fields', () => {
     const before = { elements: [text('old', '根据真实条件判断')] };
     const after = { elements: [text('new', '根据真实条件判断')] };

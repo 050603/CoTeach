@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   resolveVisualTarget,
   resolveVisualTargetGeometry,
+  padSpotlightGeometry,
+  visualTargetKey,
 } from '../src/utils/visualTarget';
 
 function rect(left: number, top: number, width: number, height: number): DOMRect {
@@ -24,9 +26,18 @@ function setRect(element: Element, value: DOMRect): void {
   vi.spyOn(element, 'getBoundingClientRect').mockReturnValue(value);
 }
 
+const originalRangeRect = Object.getOwnPropertyDescriptor(Range.prototype, 'getBoundingClientRect');
+const originalRangeRects = Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects');
+
 afterEach(() => {
   document.body.replaceChildren();
   vi.restoreAllMocks();
+  for (const [key, descriptor] of [
+    ['getBoundingClientRect', originalRangeRect], ['getClientRects', originalRangeRects],
+  ] as const) {
+    if (descriptor) Object.defineProperty(Range.prototype, key, descriptor);
+    else Reflect.deleteProperty(Range.prototype, key);
+  }
 });
 
 describe('resolveVisualTargetGeometry', () => {
@@ -217,4 +228,126 @@ describe('resolveVisualTargetGeometry', () => {
       centerY: 23,
     });
   });
+  it('measures a tight title from glyphs without covering the neighboring China/Beijing nodes', () => {
+    document.body.innerHTML = `
+      <div id="canvas">
+        <div data-slide-element-id="fact"><div class="base-element-text"><div class="element-content">
+          <div class="text"><p>事实①：<strong>中国首都北京</strong></p></div>
+        </div></div></div>
+        <div data-slide-element-id="nodes"><div class="element-content">中国 → 北京</div></div>
+      </div>
+    `;
+    const root = document.querySelector<HTMLElement>('#canvas')!;
+    const title = root.querySelector<HTMLElement>('.element-content')!;
+    setRect(root, rect(0, 0, 1000, 562.5));
+    setRect(title, rect(80, 100, 400, 65));
+    Object.defineProperty(Range.prototype, 'getClientRects', {
+      configurable: true,
+      value(this: Range) {
+        return this.toString() === '事实①：' ? [rect(90, 110, 70, 24)] : [rect(160, 110, 180, 24)];
+      },
+    });
+    const geometry = resolveVisualTargetGeometry(root, { elementId: 'fact' })!;
+    const outline = padSpotlightGeometry(geometry);
+    expect(geometry).toMatchObject({ x: 9, w: 25 });
+    expect(outline.y * 562.5 / 100).toBe(106);
+    expect((outline.y + outline.h) * 562.5 / 100).toBeCloseTo(138);
+    expect((outline.y + outline.h) * 562.5 / 100).toBeLessThan(160);
+  });
+
+  it('keeps the final rendered line when text exceeds its saved height', () => {
+    document.body.innerHTML = `<div id="canvas"><div data-slide-element-id="body">
+      <div class="base-element-text"><div class="element-content"><div class="text">
+        <p>第一行</p><p>完整末行</p>
+      </div></div></div></div></div>`;
+    const root = document.querySelector<HTMLElement>('#canvas')!;
+    const body = root.querySelector<HTMLElement>('.element-content')!;
+    setRect(body, rect(40, 350, 500, 50));
+    Object.defineProperty(Range.prototype, 'getClientRects', {
+      configurable: true,
+      value(this: Range) {
+        return this.toString() === '第一行' ? [rect(50, 360, 200, 28)] : [rect(50, 422, 300, 28)];
+      },
+    });
+    expect(resolveVisualTarget(root, { elementId: 'body' })?.rect).toMatchObject({
+      left: 50, top: 360, right: 350, bottom: 450,
+    });
+  });
+
+  it('merges rich-text quote fragments on one line while retaining real line breaks', () => {
+    document.body.innerHTML = `<div id="canvas"><div data-slide-element-id="quote">
+      <div class="element-content">中国<strong>首都</strong>北京，继续换行</div>
+    </div></div>`;
+    const root = document.querySelector<HTMLElement>('#canvas')!;
+    Object.defineProperties(Range.prototype, {
+      getBoundingClientRect: { configurable: true, value: () => rect(100, 100, 200, 64) },
+      getClientRects: { configurable: true, value: () => [
+        rect(100, 100, 60, 24), rect(160, 102, 80, 20), rect(160, 102, 80, 20),
+        rect(240, 100, 60, 24), rect(100, 140, 160, 24),
+      ] },
+    });
+    expect(resolveVisualTarget(root, {
+      elementId: 'quote', selector: { quote: '中国首都北京，继续换行' },
+    })?.textRects).toMatchObject([
+      { left: 100, top: 100, width: 200, height: 24 },
+      { left: 100, top: 140, width: 160, height: 24 },
+    ]);
+  });
+
+  it('unions explicit relation members, observes each, and rejects partial or ambiguous groups', () => {
+    document.body.innerHTML = `<div id="canvas">
+      <div data-slide-element-id="china"><div class="element-content"></div></div>
+      <div data-slide-element-id="relation"><div class="element-content"></div></div>
+      <div data-slide-element-id="beijing"><div class="element-content"></div></div>
+    </div>`;
+    const root = document.querySelector<HTMLElement>('#canvas')!;
+    const members = Array.from(root.querySelectorAll<HTMLElement>('.element-content'));
+    setRect(root, rect(0, 0, 1000, 562.5));
+    setRect(members[0]!, rect(100, 200, 160, 70));
+    setRect(members[1]!, rect(270, 220, 80, 24));
+    setRect(members[2]!, rect(360, 200, 160, 70));
+    const target = { elementId: 'china', targetElementIds: ['china', 'relation', 'beijing'] };
+    expect(resolveVisualTarget(root, target)).toMatchObject({
+      rect: { left: 100, top: 200, width: 420, height: 70 }, observeElements: members,
+    });
+    expect(visualTargetKey(target)).not.toBe(visualTargetKey({ ...target, targetElementIds: ['china', 'beijing'] }));
+    for (const invalid of [
+      { ...target, targetElementIds: ['china', 'missing'] },
+      { ...target, targetElementIds: ['china'] },
+      { ...target, targetElementIds: ['china', 'china'] },
+      { ...target, targetElementIds: ['beijing', 'china'] },
+      { ...target, selector: { quote: '中国' } },
+    ]) expect(resolveVisualTarget(root, invalid)).toBeNull();
+    setRect(members[2]!, rect(360, 200, 0, 0));
+    expect(resolveVisualTarget(root, target)).toBeNull();
+    members[2]!.parentElement!.remove();
+    expect(resolveVisualTarget(root, target)).toBeNull();
+  });
+
+  it('measures a horizontal relation path including its scaled stroke when its wrapper is empty', () => {
+    document.body.innerHTML = `<div id="canvas"><div data-slide-element-id="relation">
+      <div class="base-element-line"><svg><path d="M0 0L120 0" stroke-width="4" /></svg></div>
+    </div></div>`;
+    const root = document.querySelector<HTMLElement>('#canvas')!;
+    const path = root.querySelector<SVGPathElement>('path')!;
+    setRect(root, rect(0, 0, 500, 281.25));
+    setRect(path, rect(100, 70, 120, 0));
+    Object.defineProperty(path, 'getScreenCTM', { value: () => ({ a: 0.5, b: 0, c: 0, d: 0.5 }) });
+    expect(resolveVisualTarget(root, { elementId: 'relation' })?.rect).toMatchObject({
+      left: 99, top: 69, width: 122, height: 2,
+    });
+    expect(resolveVisualTargetGeometry(root, { elementId: 'relation' })).not.toBeNull();
+    setRect(path, rect(0, 0, 0, 0));
+    expect(resolveVisualTarget(root, { elementId: 'relation' })).toBeNull();
+  });
+
+  it.each([0.5, 1, 1.5])('preserves four native pixels of padding at display scale %s', (scale) => {
+    const geometry = { x: 20, y: 30, w: 40, h: 10, centerX: 40, centerY: 35 };
+    const padded = padSpotlightGeometry(geometry, 1280, 720);
+    expect((geometry.x - padded.x) * 1280 * scale / 100).toBeCloseTo(4 * scale);
+    expect((geometry.y - padded.y) * 720 * scale / 100).toBeCloseTo(4 * scale);
+    expect(padded.centerX).toBe(geometry.centerX);
+    expect(padded.centerY).toBe(geometry.centerY);
+  });
+
 });

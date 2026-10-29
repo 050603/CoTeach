@@ -3,6 +3,8 @@ import type { PercentageGeometry } from './geometry';
 
 export interface VisualTarget {
   elementId: string;
+  /** One spotlight spanning these explicit page elements; first id is elementId. */
+  targetElementIds?: string[];
   selector?: VisualTargetSelector;
 }
 
@@ -14,6 +16,8 @@ export interface ResolvedVisualTarget {
   textRects?: DOMRect[];
   /** Element whose layout changes can invalidate `rect`. */
   observeElement: HTMLElement;
+  /** Every member must be observed for a composite target. */
+  observeElements: HTMLElement[];
 }
 
 export interface ResolveVisualTargetGeometryOptions {
@@ -71,6 +75,70 @@ function findQuoteRange(scope: HTMLElement, quote: string, occurrence: number): 
   return range;
 }
 
+function unionRects(rects: DOMRect[]): DOMRect | null {
+  if (!rects.length) return null;
+  const left = Math.min(...rects.map((rect) => rect.left));
+  const top = Math.min(...rects.map((rect) => rect.top));
+  const right = Math.max(...rects.map((rect) => rect.right));
+  const bottom = Math.max(...rects.map((rect) => rect.bottom));
+  return new DOMRect(left, top, right - left, bottom - top);
+}
+
+/** Inline markup can split one visual line into several overlapping Range rects. */
+function mergeLineRects(rects: DOMRect[], vertical: boolean): DOMRect[] {
+  const lines: DOMRect[] = [];
+  for (const rect of rects) {
+    const index = lines.findIndex((line) => {
+      const overlap = vertical
+        ? Math.min(line.right, rect.right) - Math.max(line.left, rect.left)
+        : Math.min(line.bottom, rect.bottom) - Math.max(line.top, rect.top);
+      const extent = vertical ? Math.min(line.width, rect.width) : Math.min(line.height, rect.height);
+      return overlap >= extent * 0.5;
+    });
+    if (index === -1) lines.push(rect);
+    else lines[index] = unionRects([lines[index]!, rect])!;
+  }
+  return lines;
+}
+
+function getRangeRects(range: Range): DOMRect[] {
+  return typeof range.getClientRects === 'function'
+    ? Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0)
+    : [];
+}
+
+/** Select text nodes individually so full-width paragraph boxes and padding are excluded. */
+function getWholeTextRect(scope: HTMLElement): DOMRect | null {
+  const document = scope.ownerDocument;
+  const walker = document.createTreeWalker(scope, 4 /* NodeFilter.SHOW_TEXT */);
+  const rects: DOMRect[] = [];
+  let current: Node | null;
+  while ((current = walker.nextNode())) {
+    if (!current.textContent?.trim()) continue;
+    const range = document.createRange();
+    range.selectNodeContents(current);
+    rects.push(...getRangeRects(range));
+  }
+  return unionRects(rects);
+}
+
+/** Four native canvas pixels on every side, independent of the displayed slide scale. */
+export function padSpotlightGeometry(
+  geometry: PercentageGeometry,
+  canvasWidth = 1000,
+  canvasHeight = 562.5,
+): PercentageGeometry {
+  const padX = (4 / canvasWidth) * 100;
+  const padY = (4 / canvasHeight) * 100;
+  return {
+    ...geometry,
+    x: geometry.x - padX,
+    y: geometry.y - padY,
+    w: geometry.w + padX * 2,
+    h: geometry.h + padY * 2,
+  };
+}
+
 export function visualTargetRectToPercentageGeometry(
   rootRect: DOMRect,
   targetRect: DOMRect,
@@ -103,6 +171,24 @@ export function resolveVisualTarget(
   root: HTMLElement,
   target: VisualTarget,
 ): ResolvedVisualTarget | null {
+  if (target.targetElementIds !== undefined) {
+    const ids = target.targetElementIds;
+    if (
+      target.selector || ids.length < 2 || ids[0] !== target.elementId
+      || ids.some((id) => !id) || new Set(ids).size !== ids.length
+    ) return null;
+    const members = ids.map((elementId) => resolveVisualTarget(root, { elementId }));
+    if (members.some((member) => !member || member.rect.width <= 0 || member.rect.height <= 0)) return null;
+    const resolved = members as ResolvedVisualTarget[];
+    const rect = unionRects(resolved.map((member) => member.rect));
+    if (!rect) return null;
+    return {
+      rect,
+      observeElement: resolved[0]!.observeElement,
+      observeElements: resolved.flatMap((member) => member.observeElements),
+    };
+  }
+
   const element = findByDataAttribute(root, ELEMENT_ID_ATTRIBUTE, target.elementId);
   if (!element) return null;
 
@@ -131,17 +217,44 @@ export function resolveVisualTarget(
       target.selector.occurrence ?? 0,
     );
     if (!range) return null;
-    const textRects = typeof range.getClientRects === 'function'
-      ? Array.from(range.getClientRects()).filter((rect) => rect.width > 0 && rect.height > 0)
-      : [];
+    const vertical = getComputedStyle(quoteScope).writingMode.startsWith('vertical');
+    const textRects = mergeLineRects(getRangeRects(range), vertical);
     return {
       rect: range.getBoundingClientRect(),
       textRects,
       observeElement: quoteScope,
+      observeElements: [quoteScope],
     };
   }
 
-  return { rect: targetElement.getBoundingClientRect(), observeElement: targetElement };
+  // Lines may have a zero-height wrapper (horizontal paths). Measure their
+  // rendered path and stroke rather than falling back to a full-slide wrapper.
+  const line = !target.selector
+    ? element.querySelector<SVGPathElement>('.base-element-line svg > path') : null;
+  if (line) {
+    const bounds = line.getBoundingClientRect();
+    if (bounds.width <= 0 && bounds.height <= 0) return null;
+    const matrix = line.getScreenCTM?.();
+    const stroke = Number.parseFloat(line.getAttribute('stroke-width') ?? '1') || 1;
+    const hasMarker = [line.getAttribute('marker-start'), line.getAttribute('marker-end')]
+      .some((value) => value && value !== 'none');
+    const extent = hasMarker ? Math.max(2, stroke) * 2.2 : stroke / 2;
+    const padX = extent * (matrix ? Math.abs(matrix.a) + Math.abs(matrix.c) : 1);
+    const padY = extent * (matrix ? Math.abs(matrix.b) + Math.abs(matrix.d) : 1);
+    return {
+      rect: new DOMRect(bounds.left - padX, bounds.top - padY, bounds.width + padX * 2, bounds.height + padY * 2),
+      observeElement: targetElement,
+      observeElements: [targetElement],
+    };
+  }
+
+  // Shapes retain their complete visual bounds. Standalone text uses only its
+  // actual glyph ranges, even when its declared height is smaller than its text.
+  const textScope = !target.selector && targetElement.closest('.base-element-text, .editable-element-text')
+    ? targetElement.querySelector<HTMLElement>('.text')
+    : null;
+  const rect = textScope ? getWholeTextRect(textScope) : targetElement.getBoundingClientRect();
+  return rect ? { rect, observeElement: targetElement, observeElements: [targetElement] } : null;
 }
 
 /** Convert a resolved DOM target to the renderer's percentage coordinate system. */
@@ -159,6 +272,9 @@ export function resolveVisualTargetGeometry(
 }
 
 export function visualTargetKey(target: VisualTarget): string {
+  if (target.targetElementIds !== undefined) {
+    return `${target.elementId}:elements:${JSON.stringify(target.targetElementIds)}`;
+  }
   const selector = target.selector;
   if (!selector) return target.elementId;
   if ('cellId' in selector) {

@@ -581,7 +581,7 @@ export default function PreviewCoursePage() {
 
   return (
     <PreparationShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name}
-      variant="bare" currentCourse={{ id: course.id, name: course.name, status: course.status }} wide>
+      variant="bare" contentClassName={styles.detailContent} wide>
       <main className={styles.detail}>
         <header className={styles.detailHeading}>
           <div className={styles.courseIdentity}>
@@ -628,8 +628,8 @@ export default function PreviewCoursePage() {
         <div className={styles.workspace}>
           {view === "overview" ? <div aria-labelledby="publish-tab-overview" id="publish-panel-overview" role="tabpanel"><CourseDetailOverview course={course} returnTo={currentDetailHref} onSelectStage={selectStage} onToggleStage={(key, enabled) => void toggleStage(key, enabled)} savingStageKey={savingStageKey} stageSettingsError={stageSettingsError}/></div> : null}
           {view === "content" ? <div aria-labelledby="publish-tab-content" id="publish-panel-content" role="tabpanel">
-            <CourseDetailContent course={course} stageKey={stageKey} sectionId={sectionId} selectedOutline={selectedOutline} returnTo={currentDetailHref}
-              onSelectStage={selectStage} onSelectPage={selectPage} preview={activePreviewBranch ? <p className={styles.empty}>正在预览个性化学习资源。</p> : <StudentClassroomExperience
+            <CourseDetailContent course={course} stageKey={stageKey} selectedOutline={selectedOutline} returnTo={currentDetailHref}
+              onSelectStage={selectStage} preview={activePreviewBranch ? <p className={styles.empty}>正在预览个性化学习资源。</p> : <StudentClassroomExperience
                 classroomId={livePreviewClassroomId || classroomId} course={course} initialSceneId={requestedSceneId || selectedOutline?.id}
                 previewRefreshKey={previewRefreshKey} onActiveSceneChange={onPreviewSceneChange}
                 onSidebarCollapsedChange={setStudentSidebarCollapsed} sidebarCollapsed={studentSidebarCollapsed}/>}/>

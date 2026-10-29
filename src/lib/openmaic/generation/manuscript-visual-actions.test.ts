@@ -31,6 +31,47 @@ const focus = (quote: string, rowIndex: number, extra = {}) => ({ speechId: 'sav
   target: { elementId: 'cases', selector: { rowIndex } }, speechAnchor: { quote, occurrence: 0 }, ...extra });
 
 describe('visual orchestration on an immutable manuscript', () => {
+  it('frames the complete China–capital–Beijing relationship instead of its repeated heading', () => {
+    const text = '中国的首都是北京，我们把这条事实看成两个实体和一条关系。';
+    const targets: GeneratedSlideContent = { elements: [
+      ...['事实①：中国首都北京', '中国', '北京'].map((value, index) => ({
+        ...content.elements[0], id: ['fact-heading', 'china', 'beijing'][index],
+        content: `<p>${value}</p>`,
+      })),
+      { id: 'capital-link', type: 'line', left: 320, top: 200, width: 200,
+        start: [0, 0], end: [200, 0], style: 'solid', color: '#111111', points: ['', 'arrow'] },
+    ] as PPTElement[] };
+    const result = compileManuscriptVisualActions({ outline, content: targets, narration: narration(text),
+      output: { pageId: outline.id, cues: [{ speechId: 'saved-id', type: 'spotlight',
+        target: { elementId: 'fact-heading', targetElementIds: ['china', 'capital-link', 'beijing'] },
+        speechAnchor: { quote: '中国的首都是北京' } }] } });
+    expect(result.issues).toEqual([]);
+    expect(result.actions[0]).toMatchObject({ type: 'spotlight', elementId: 'china',
+      targetElementIds: ['china', 'capital-link', 'beijing'], speechAnchor: { quote: '中国的首都是北京', occurrence: 0 } });
+    const calibrated = calibrateGeneratedVisualCues({ outline, elements: targets.elements, actions: result.actions });
+    expect(calibrated.find((action) => action.type === 'spotlight')).toMatchObject({
+      elementId: 'china', targetElementIds: ['china', 'capital-link', 'beijing'],
+    });
+    const missing = calibrateGeneratedVisualCues({ outline,
+      elements: targets.elements.filter((element) => element.id !== 'capital-link'), actions: result.actions });
+    expect(missing.filter((action) => action.type === 'spotlight')).toEqual([]);
+    expect(missing.find((action) => action.type === 'speech')).toEqual({ id: 'saved-id', type: 'speech', text });
+  });
+
+  it.each([
+    { target: { targetElementIds: ['node-0'] } },
+    { target: { targetElementIds: ['node-0', 'node-0'] } },
+    { target: { targetElementIds: ['node-0', 'missing'] } },
+    { target: { targetElementIds: ['node-0', 'node-1'], selector: { quote: '采集' } } },
+    { type: 'laser', target: { targetElementIds: ['node-0', 'node-1'] } },
+  ])('omits an invalid whole-block cue without reducing it to one element: %j', (invalid) => {
+    const text = '先理解这个整体。';
+    const result = compile(text, [{ speechId: 'saved-id', type: 'spotlight',
+      speechAnchor: { quote: '理解这个整体' }, ...invalid }]);
+    expect(result.actions).toEqual([{ id: 'saved-id', type: 'speech', text }]);
+    expect(result.issues).toHaveLength(1);
+  });
+
   it('points to differently worded visible evidence while preserving every speech character and ID', () => {
     const text = '两篇文章来自同一份材料，所以还需要进一步核对。保留  空格和“引号”。';
     const result = compile(text, [focus('来自同一份材料', 1)]);
@@ -114,6 +155,10 @@ describe('visual orchestration on an immutable manuscript', () => {
     });
     const result = await generateManuscriptVisualActions({ outline, content, narration: narration('这还需要核对。'), aiCall });
     expect(aiCall).toHaveBeenCalledOnce();
+    expect(aiCall.mock.calls[0][0]).toContain('frame the complete statement or content block');
+    expect(aiCall.mock.calls[0][0]).toContain('use selector.quote only when that exact word or phrase is itself the teaching target');
+    expect(aiCall.mock.calls[0][0]).toContain('all involved nodes and the relation elements');
+    expect(aiCall.mock.calls[0][0]).toContain('A short repeated heading does not replace the facts beneath it');
     expect(result.actions.at(-1)).toEqual({ id: 'saved-id', type: 'speech', text: '这还需要核对。' });
   });
 

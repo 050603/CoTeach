@@ -110,7 +110,7 @@ function resource(): ClassroomResource {
   };
 }
 
-async function mockEditor(page: Page, baseURL = 'http://localhost:3000', initialResource = resource(), agentOutcome: 'complete' | 'disconnect' = 'complete'): Promise<Fixture> {
+async function mockEditor(page: Page, baseURL = 'http://localhost:3000', initialResource = resource(), agentOutcome: 'complete' | 'disconnect' = 'complete', initialView: 'editor' | 'preview' = 'editor'): Promise<Fixture> {
   let saved = initialResource;
   const fixture: Fixture = {
     resource: () => saved,
@@ -228,6 +228,11 @@ async function mockEditor(page: Page, baseURL = 'http://localhost:3000', initial
     return route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'No fixture for this API request' }) });
   });
 
+  if (initialView === 'preview') {
+    await page.goto(`/teacher/prepare/${courseId}/preview?view=student`);
+    await expect(page.getByRole('tabpanel', { name: '教学内容' })).toBeVisible({ timeout: 20_000 });
+    return fixture;
+  }
   await page.goto(`/teacher/prepare/${courseId}/classroom-editor`);
   await expect(page.getByRole('button', { name: '保存课堂', exact: true })).toBeVisible({ timeout: 20_000 });
   await expect(page.locator('.canvas').filter({ visible: true })).toBeVisible({ timeout: 20_000 });
@@ -1206,3 +1211,70 @@ test('browser Back and Forward wait for the unsaved editor decision before chang
   expect(fixture.unexpected).toEqual([]);
   expect(fixture.errors).toEqual([]);
 });
+
+
+// Minimal regression for a short authored title above separately rendered nodes.
+// The text container grows to 44px despite its authored 30px height.
+for (const scope of ['statement', 'relation', 'phrase'] as const) {
+  test(`spotlight follows actual ${scope} text bounds through canvas scaling`, async ({ page, baseURL }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const classroom = resource();
+    const scene = classroom.scenes[0];
+    if (scene.content.type !== 'slide') throw new Error('Expected slide');
+    const element = (id: string, content: string, left: number, top: number, width: number) => ({
+      id, type: 'text' as const, left, top, width, height: 30, rotate: 0,
+      content, defaultFontName: 'Noto Sans SC', defaultColor: '#334155',
+    });
+    scene.content.canvas.elements = [
+      element('fact', '<p style="font-size:16px">事实① 中国—首都—北京</p>', 76, 356, 420),
+      element('country', '<p style="font-size:18px">中国</p>', 90, 390, 90),
+      element('relation', '<p style="font-size:16px">首都</p>', 210, 390, 90),
+      element('city', '<p style="font-size:18px">北京</p>', 340, 390, 90),
+      element('phrase', '<p style="font-size:18px">认识<span>实体</span><strong>之间</strong>的关系</p>', 76, 200, 420),
+    ];
+    const focus: Action = {
+      id: 'focus', type: 'spotlight', elementId: scope === 'statement' ? 'fact' : scope === 'phrase' ? 'phrase' : 'country',
+      ...(scope === 'relation' ? { targetElementIds: ['country', 'relation', 'city'] } : {}),
+      ...(scope === 'phrase' ? { selector: { quote: '实体之间' } } : {}),
+      speechId: 'explanation',
+    };
+    scene.actions = [focus, { id: 'explanation', type: 'speech', text: '观察实体及其关系。', audioUrl: '/spotlight-regression.wav' }];
+    const samples = 8_000 * 40;
+    const wav = Buffer.alloc(44 + samples * 2);
+    wav.write('RIFF', 0); wav.writeUInt32LE(wav.length - 8, 4); wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(8_000, 24); wav.writeUInt32LE(16_000, 28); wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(samples * 2, 40);
+    await page.route('**/spotlight-regression.wav', route => route.fulfill({ contentType: 'audio/wav', body: wav }));
+    const fixture = await mockEditor(page, baseURL, classroom, 'complete', 'preview');
+    await expect(page.getByRole('tabpanel', { name: '教学内容' })).toBeVisible();
+    await page.getByRole('button', { name: '继续讲解' }).click();
+    const overlay = page.locator('[data-visual-cue="spotlight"]');
+    await expect(overlay).toBeVisible();
+    for (const viewport of [{ width: 1280, height: 720 }, { width: 768, height: 576 }]) {
+      await page.setViewportSize(viewport);
+      await expect.poll(async () => overlay.evaluate((node, mode) => {
+        const border = node.querySelector('rect[stroke]')?.getBoundingClientRect();
+        if (!border) return false;
+        const getText = (id: string) => {
+          const target = document.querySelector(`#screen-element-${id} .text`)!;
+          const range = document.createRange(); range.selectNodeContents(target.querySelector('p')!.firstChild!);
+          return range.getBoundingClientRect();
+        };
+        if (mode === 'statement') {
+          const title = getText('fact'), below = getText('country');
+          return border.top < title.top && border.bottom > title.bottom && border.bottom < below.top;
+        }
+        if (mode === 'relation') {
+          const country = getText('country'), city = getText('city'), title = getText('fact');
+          return border.left < country.left && border.right > city.right
+            && border.top < country.top && border.bottom > city.bottom && border.top > title.bottom;
+        }
+        return node.querySelectorAll('rect[stroke]').length === 1;
+      }, scope)).toBe(true);
+    }
+    expect(fixture.errors).toEqual([]);
+    expect(fixture.unexpected).toEqual([]);
+  });
+}

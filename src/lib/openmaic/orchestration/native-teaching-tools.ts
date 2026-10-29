@@ -41,9 +41,13 @@ const coordinates = {
 const TOOL_INPUT_SCHEMAS: Record<string, z.ZodType> = {
   spotlight: z.object({
     elementId,
+    targetElementIds: z.array(z.string().min(1).regex(/\S/u)).min(2).optional(),
     selector: visualSelector.optional(),
     dimOpacity: z.number().min(0).max(1).optional(),
-  }),
+  }).refine((input) => input.targetElementIds === undefined || (
+    input.selector === undefined && input.elementId === input.targetElementIds[0]
+    && new Set(input.targetElementIds).size === input.targetElementIds.length
+  ), 'targetElementIds requires distinct IDs, elementId equal to the first ID, and no selector'),
   laser: z.object({
     elementId,
     selector: visualSelector.optional(),

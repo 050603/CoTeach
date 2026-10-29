@@ -72,6 +72,25 @@ beforeEach(() => {
   guard.mockResolvedValue(undefined);
 });
 
+describe('durable lecture reference receipts', () => {
+  it('persists the canonical reference snapshot through request recovery and history, without duplicating a replay', async () => {
+    const references = [{ elementId: 'concept', type: 'text', text: '监督学习', pageFingerprint: 'fingerprint' }];
+    const input = { ...request, references };
+    const claim = await claimLectureChatRequest(input, guard);
+    expect(claim.run).toBe(true);
+    expect([...mocks.tasks.values()][0].input.references).toEqual(references);
+    expect(mocks.messages[0].metadata).toMatchObject({ references });
+    if (!claim.run) throw new Error('Expected task owner');
+    await finishLectureChatRequest(input, claim.token, '分类是一个例子。', [], '分类是一个例子。', guard);
+    expect((await readLectureChatHistory(input, true)).thread.messages.find(message => message.role === 'student')?.references).toEqual(references);
+    const replay = await claimLectureChatRequest(input, guard);
+    expect(replay).toMatchObject({ run: false, status: 'COMPLETED' });
+    expect(mocks.messages.filter(message => message.role === 'user')).toHaveLength(1);
+    await expect(claimLectureChatRequest({ ...input, references: [{ ...references[0], elementId: 'other' }] }, guard))
+      .rejects.toMatchObject({ code: 'IDEMPOTENCY_CONFLICT' });
+  });
+});
+
 describe('durable private lecture questions', () => {
   it('coalesces concurrent duplicate requests before recording messages or calling the model', async () => {
     const claims = await Promise.all([claimLectureChatRequest(request, guard), claimLectureChatRequest(request, guard)]);

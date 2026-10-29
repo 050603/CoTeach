@@ -43,6 +43,7 @@ export {
   resolveVisualTargetGeometry,
   visualTargetRectToPercentageGeometry,
   visualTargetKey,
+  padSpotlightGeometry,
   type ResolveVisualTargetGeometryOptions,
   type ResolvedVisualTarget,
   type VisualTarget,

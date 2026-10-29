@@ -41,6 +41,57 @@ describe('scene generation primitives', () => {
     expect(aiCall).toHaveBeenCalledTimes(1);
   });
 
+  it('defaults restored first-response text slots to middle without changing authored content or geometry', async () => {
+    const text = {
+      id: 'explanation', type: 'text', left: 80, top: 180, width: 400, height: 140,
+      content: '<p style="font-size:18px">保留完整的定义与条件。</p>',
+    };
+    const elements = [
+      text,
+      { ...text, id: 'null-alignment', top: 330, vAlign: null },
+      ...(['top', 'middle', 'bottom'] as const).map((vAlign, index) => ({
+        ...text, id: `explicit-${vAlign}`, left: 520, top: 180 + index * 70, height: 60, vAlign,
+      })),
+      { id: 'diagram-node', type: 'shape', left: 80, top: 80, width: 400, height: 60,
+        text: { content: '<p>节点标题</p>', align: 'top' } },
+    ];
+    const before = structuredClone(elements);
+    const aiCall: AICallFn = vi.fn(async () => JSON.stringify({ elements }));
+
+    const content = await generateSceneContent(slideOutline(), aiCall, {
+      nativeDesignBaseline: '4615a98d', preserveNativeComposition: true,
+    });
+
+    if (!content || !('elements' in content)) throw new Error('Expected restored native slide');
+    expect(content.elements).toHaveLength(elements.length);
+    expect(content.elements[0]).toMatchObject({ ...text, vAlign: 'middle' });
+    expect(content.elements[1]).toMatchObject({ ...text, id: 'null-alignment', top: 330, vAlign: 'middle' });
+    for (const [index, vAlign] of (['top', 'middle', 'bottom'] as const).entries()) {
+      expect(content.elements[index + 2]).toMatchObject(elements[index + 2]);
+      expect(content.elements[index + 2]).toHaveProperty('vAlign', vAlign);
+    }
+    expect(content.elements[5]).toMatchObject(elements[5]);
+    expect(content.elements[5]).not.toHaveProperty('vAlign');
+    expect(elements).toEqual(before);
+    expect(aiCall).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    {},
+    { nativeDesignBaseline: '4615a98d' },
+    { preserveNativeComposition: true },
+  ] as const)('keeps the existing text default outside the restored composition contract (%j)', async (options) => {
+    const text = { id: 'text', type: 'text', left: 80, top: 180, width: 400, height: 140, content: '<p>正文</p>' };
+    const aiCall: AICallFn = vi.fn(async () => JSON.stringify({ elements: [text] }));
+
+    const content = await generateSceneContent(slideOutline(), aiCall, options);
+
+    if (!content || !('elements' in content)) throw new Error('Expected native slide');
+    expect(content.elements[0]).toMatchObject({ ...text, id: expect.any(String) });
+    expect(content.elements[0]).not.toHaveProperty('vAlign');
+    expect(aiCall).toHaveBeenCalledTimes(1);
+  });
+
   it('generates quiz content through the json-output-rules prompt path', async () => {
     let system = '';
     const aiCall: AICallFn = async (systemPrompt) => {

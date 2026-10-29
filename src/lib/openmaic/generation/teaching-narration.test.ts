@@ -1513,6 +1513,35 @@ describe('independent first-pass teaching narration', () => {
     ]);
   });
 
+  it('preserves an explicitly authored whole-block frame through normalization and compilation', () => {
+    const slide = content('中国');
+    slide.elements[0].id = 'china';
+    slide.elements.push({ ...content('北京').elements[0], id: 'beijing', left: 400 });
+    const narration = normalizeTeachingNarration({ segments: [{ text: '中国的首都是北京。',
+      semanticIds: ['page-a:teaching'], anchors: [{ semanticId: 'page-a:teaching', quote: '中国的首都是北京',
+        visualCue: { type: 'spotlight', target: { elementId: 'obsolete-heading', targetElementIds: ['china', 'beijing'] } } }],
+    }] }, outline());
+    expect(narration.segments[0].anchors?.[0].visualCue?.target).toEqual({ elementId: 'china', targetElementIds: ['china', 'beijing'] });
+    const result = compileTeachingNarrationActions({ outline: outline(), content: slide, narration });
+    expect(result.issues).toEqual([]);
+    expect(result.actions[0]).toMatchObject({ type: 'spotlight', elementId: 'china', targetElementIds: ['china', 'beijing'] });
+    const missing = compileTeachingNarrationActions({ outline: outline(),
+      content: { ...slide, elements: slide.elements.slice(0, 1) }, narration });
+    expect(missing.actions).toEqual([{ id: 'page-a:speech-1', type: 'speech', text: '中国的首都是北京。' }]);
+  });
+
+  it.each([
+    { targetElementIds: ['rendered-text'] }, { targetElementIds: ['rendered-text', 'rendered-text'] },
+    { targetElementIds: ['rendered-text', 'other'], selector: { quote: '语气很肯定' } },
+  ])('does not fall back to the semantic binding for an invalid explicit set: %j', (target) => {
+    const narration = normalizeTeachingNarration({ segments: [{ text: '语气很肯定，就一定正确吗？',
+      semanticIds: ['page-a:visible-1'], anchors: [{ semanticId: 'page-a:visible-1', quote: '语气很肯定',
+        visualCue: { type: 'spotlight', target: { elementId: 'rendered-text', ...target } } }],
+    }] }, outline());
+    const result = compileTeachingNarrationActions({ outline: outline(), content: content(), narration });
+    expect(result.actions).toEqual([{ id: 'page-a:speech-1', type: 'speech', text: '语气很肯定，就一定正确吗？' }]);
+  });
+
   it('binds narration directly to actual slide elements and compiles an ordered laser sweep', () => {
     const slide = content('理论');
     slide.elements[0].id = 'theory-node';

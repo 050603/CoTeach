@@ -1,4 +1,4 @@
-export const RESTORED_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v1';
+export const RESTORED_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v3-balanced-content-panels';
 
 const SOURCES_HEADING = '## Current adopted teaching sources and page responsibilities\n';
 const SOURCES_SUFFIX = '\nSource passages and course metadata';
@@ -7,7 +7,9 @@ const VISUAL_INTENT_HEADING = '- **Visual Intent**:';
 
 const MEASURED_LAYOUT_GUIDANCE = `## Native layout and playback measurement
 Author one complete editable native page with readable typography and clear visual hierarchy. Body text, labels and table cells must be at least 16px; retain the supplied title hierarchy and 50px canvas margins. Preserve complete essential meanings, conditions, quantities, evidence and actual diagram topology, including every branch and independent sequence.
-Native coordinates and text heights are authored estimates, not proof of fit. Allow natural line wrapping and use separate <p> tags for semantic paragraphs rather than every wrapped line. Allocate clear space for the complete text and keep unrelated foreground regions separate. The host measures the actual playback font and checks real fit after this response; do not claim that an unmeasured layout passed. No repeated manual arithmetic or proof of geometric compliance is requested. Return one complete JSON response using the existing native element and optional local component contracts.
+Native text has 10px padding on every side, a default line-height of 1.5 times the font size, and 5px spacing between paragraphs (no trailing paragraph space). Reserve the complete text region, including this padding, paragraph spacing and every naturally wrapped line; font size alone or an undersized authored height does not locate the last line. Allow natural line wrapping and use separate <p> tags for semantic paragraphs rather than every wrapped line. Related continuous text may share one rich-text element so each fragment does not add its own padding. Leave at least 8px between the complete text region and unrelated foreground content or an adjacent emphasis box. A background container may enclose its own text and visuals.
+In this first-draft native design contract, TextElement vAlign defaults to "middle" within its own authored text box. Explicitly set vAlign to "top" for text anchored to the top of its slot, or "bottom" when needed; existing baseline edits retain their saved alignment defaults. Fit backgrounds for short labels, definitions and notes closely around their complete content with balanced top and bottom space; count the native text padding once. In a text-only colored or highlighted card, keep a related heading/body stack in one rich-text element where possible, size and position its text box symmetrically inside the background, and use vAlign "middle" so spare height is shared above and below the complete text block. Retain extra card height only when it serves alignment with neighboring cards or visuals. Keep the intended horizontal alignment and heading/body hierarchy. For a panel containing separate headings, diagrams or nodes, arrange the complete group with balanced outer space; keep headings attached to their content rather than centering each element independently. Preserve all required content and readable type when choosing between a compact background and a taller balanced card.
+Place all elements correctly in this first response; do not rely on later host movement or repair. No repeated manual arithmetic or proof of geometric compliance is requested. Return one complete JSON response using the existing native element and optional local component contracts.
 
 `;
 
@@ -66,7 +68,7 @@ export function prepareRestoredSlidePrompt(system: string, prompt: string): { sy
   let preparedSystem = system.replace(
     /^## Text Height Lookup Table\r?\n[\s\S]*?(?=^## Output Format\r?$)/mu,
     MEASURED_LAYOUT_GUIDANCE,
-  ).replace('**Must use value from Height Lookup Table**', 'Authored estimate; actual playback text is measured by the host')
+  ).replace('**Must use value from Height Lookup Table**', 'Reserve the complete text region including padding, line-height, paragraphs and wrapping')
     .replace('- For multiple lines, use separate `<p>` tags (one per line)',
       '- Use separate `<p>` tags for semantic paragraphs; natural wrapped lines remain in the same paragraph')
     .replace('Required pre-output structure check for an ordinary lecture page:', 'For an ordinary lecture page:')

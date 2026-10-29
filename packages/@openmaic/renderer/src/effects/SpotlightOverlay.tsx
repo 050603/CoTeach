@@ -5,10 +5,12 @@ import { motion, AnimatePresence } from 'motion/react';
 import type { SpotlightEffectOptions } from '../types/effects';
 import type { PercentageGeometry } from '../utils/geometry';
 import { useVisualTargetGeometry } from '../hooks/useVisualTargetGeometry';
-import { visualTargetKey } from '../utils/visualTarget';
+import { padSpotlightGeometry, visualTargetKey } from '../utils/visualTarget';
 
 export interface SpotlightOverlayProps {
   options?: SpotlightEffectOptions;
+  /** Native canvas dimensions used for scale-independent 4px frame spacing. */
+  canvasSize?: { width: number; height: number };
   /** Pre-resolved geometry. When omitted, the target is measured within `rootRef`. */
   geometry?: PercentageGeometry | null;
   /** Per-line quote rectangles. Falls back to `geometry` for whole elements. */
@@ -24,13 +26,15 @@ export function SpotlightOverlay({
   geometry,
   geometries,
   rootRef,
+  canvasSize,
 }: SpotlightOverlayProps) {
   const measuredGeometry = useVisualTargetGeometry(
     rootRef,
     geometry === undefined ? options : undefined,
   );
   const rect = geometry === undefined ? measuredGeometry : geometry;
-  const rects = geometries?.length ? geometries : rect ? [rect] : [];
+  const rects = (geometries?.length ? geometries : rect ? [rect] : [])
+    .map((fragment) => padSpotlightGeometry(fragment, canvasSize?.width, canvasSize?.height));
   const active = !!options?.elementId && !!rect;
   const targetKey = options ? visualTargetKey(options) : 'inactive';
   const maskId = `spotlight-mask-${useId().replace(/:/g, '')}`;
@@ -45,13 +49,16 @@ export function SpotlightOverlay({
         overflow: 'hidden',
       }}
     >
-      <AnimatePresence mode="wait">
+      <AnimatePresence mode="sync">
         {active && rect && (
           <motion.div
             key={`spotlight-${targetKey}`}
-            initial={{ opacity: 0 }}
+            data-visual-cue="spotlight"
+            data-visual-target-id={options?.elementId}
+            data-visual-target-ids={options?.targetElementIds?.join(' ')}
+            initial={{ opacity: 1 }}
             animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
+            exit={{ opacity: 0, transition: { duration: 0.08 } }}
             style={{ position: 'absolute', inset: 0 }}
           >
             <svg
@@ -65,12 +72,14 @@ export function SpotlightOverlay({
                 <mask id={maskId}>
                   <rect x="0" y="0" width="100" height="100" fill="white" />
                   {rects.map((fragment, index) => (
-                    <motion.rect
+                    <rect
                       key={index}
                       fill="black"
-                      initial={{ x: fragment.x - 2, y: fragment.y - 2, width: fragment.w + 4, height: fragment.h + 4, rx: 2 }}
-                      animate={{ x: fragment.x - 0.4, y: fragment.y - 0.6, width: fragment.w + 0.8, height: fragment.h + 1.2, rx: 1 }}
-                      transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+                      x={fragment.x}
+                      y={fragment.y}
+                      width={fragment.w}
+                      height={fragment.h}
+                      rx={0.4}
                     />
                   ))}
                 </mask>
@@ -86,13 +95,18 @@ export function SpotlightOverlay({
               {rects.map((fragment, index) => (
                 <motion.rect
                   key={index}
-                  initial={{ x: fragment.x - 2, y: fragment.y - 2, width: fragment.w + 4, height: fragment.h + 4, opacity: 0, rx: 2 }}
-                  animate={{ x: fragment.x - 0.4, y: fragment.y - 0.6, width: fragment.w + 0.8, height: fragment.h + 1.2, opacity: 1, rx: 1 }}
+                  x={fragment.x}
+                  y={fragment.y}
+                  width={fragment.w}
+                  height={fragment.h}
+                  rx={0.4}
+                  initial={{ opacity: 1 }}
+                  animate={{ opacity: 1 }}
                   fill="none"
                   stroke="rgba(255,255,255,0.7)"
                   strokeWidth="1.2"
                   style={{ vectorEffect: 'non-scaling-stroke' } as React.CSSProperties}
-                  transition={{ duration: 0.35, delay: 0.03, ease: [0.16, 1, 0.3, 1] }}
+                  transition={{ duration: 0.08 }}
                 />
               ))}
             </svg>

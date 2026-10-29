@@ -8,6 +8,7 @@ export {
   resolveVisualTargetGeometry,
   visualTargetRectToPercentageGeometry,
   visualTargetKey,
+  padSpotlightGeometry,
   type VisualTarget,
 } from '@openmaic/renderer';
 

@@ -159,6 +159,18 @@ describe('whiteboard narration anchor calibration', () => {
 });
 
 describe('OpenMAIC interleaved visual cue calibration', () => {
+  it('retains the authored whole-block scope through timing and avoids synthetic replacement', () => {
+    const text = '先看小学的内容，再比较项目式学习 PBL 的要求。';
+    const actions = [cue('whole', 's1', 'stage-table', {
+      targetElementIds: ['stage-table', 'pbl-title'], speechAnchor: { quote: '先看小学的内容' },
+    }), speech('s1', text)];
+    const refined = refineVisualCueDesign({ elements, actions });
+    expect(visualActions(refined)).toEqual([actions[0]]);
+    expect(visualActions(calibrate(refined))).toEqual([expect.objectContaining({ id: 'whole',
+      elementId: 'stage-table', targetElementIds: ['stage-table', 'pbl-title'] })]);
+    expect(visualActions(calibrate(actions, elements.filter((element) => element.id !== 'pbl-title')))).toEqual([]);
+  });
+
   it('binds a cue to the next narration and drops an invalid target without fallback', () => {
     const narration = speech('s1', '小学采用低代码工具。');
     const result = calibrate([

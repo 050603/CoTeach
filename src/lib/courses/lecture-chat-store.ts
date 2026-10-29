@@ -8,7 +8,7 @@ import { PlatformError } from '@/lib/platform/repository';
 import { TUTOR_LEASE_MS } from './knowledge-tutor-payload';
 import type {
   LectureChatCitation, LectureChatHistory, LectureChatMessage,
-  LectureChatPosition, LectureChatRequestState, LectureChatThread,
+  LectureChatPosition, LectureChatReference, LectureChatRequestState, LectureChatThread,
 } from './lecture-chat-types';
 
 export type LectureChatStoreScope = {
@@ -27,6 +27,7 @@ export type LectureChatRequest = LectureChatStoreScope & {
   message: string;
   position: LectureChatPosition;
   sessionVersion: number;
+  references?: LectureChatReference[];
 };
 /** Fresh authorization runs under the course lock in the same write transaction. */
 export type LectureChatWriteGuard = (tx: Prisma.TransactionClient) => Promise<void>;
@@ -52,13 +53,15 @@ function taskId(input: LectureChatRequest): string {
 }
 function requestFingerprint(input: LectureChatRequest): string {
   return hash({ conversationId: lectureChatConversationId(input), studentId: input.studentId,
-    message: input.message, position: input.position, sessionVersion: input.sessionVersion });
+    message: input.message, position: input.position, sessionVersion: input.sessionVersion,
+    ...(input.references?.length ? { references: input.references } : {}) });
 }
 function savedRequest(input: LectureChatRequest) {
   return { courseId: input.courseId, studentId: input.studentId, participationId: input.participationId,
     offeringId: input.offeringId, templateVersionId: input.templateVersionId, classroomId: input.classroomId,
     sceneId: input.sceneId, sceneFingerprint: input.sceneFingerprint, pageTitle: input.pageTitle,
-    sessionVersion: input.sessionVersion, requestId: input.requestId, message: input.message, position: input.position };
+    sessionVersion: input.sessionVersion, requestId: input.requestId, message: input.message, position: input.position,
+    ...(input.references?.length ? { references: input.references } : {}) };
 }
 function retainedAnswer(output: unknown): RetainedLectureChatAnswer | undefined {
   const draft = object(object(output).draft);
@@ -81,6 +84,7 @@ function publicMessage(row: AiMessage): LectureChatMessage {
   return { id: row.id, role: row.role === 'assistant' ? 'assistant' : 'student', content: row.content,
     createdAt: row.createdAt.toISOString(), requestId: String(metadata.requestId ?? ''),
     position: position(metadata.position),
+    ...(Array.isArray(metadata.references) ? { references: metadata.references as LectureChatReference[] } : {}),
     ...(Array.isArray(metadata.citations) ? { citations: metadata.citations as LectureChatCitation[] } : {}) };
 }
 function emptyThread(scope: LectureChatStoreScope): LectureChatThread {
@@ -179,7 +183,8 @@ export async function claimLectureChatRequest(input: LectureChatRequest, guard: 
       createdById: input.studentId, taskType: 'LECTURE_CHAT', status: 'RUNNING', startedAt,
       input: json({ ...savedRequest(input), feature, fingerprint, token, leaseUntil: new Date(startedAt.getTime() + TUTOR_LEASE_MS).toISOString() }) } });
     await tx.aiMessage.create({ data: { id: `${id}:student`, conversationId, userId: input.studentId,
-      role: 'user', content: input.message, metadata: json({ feature, requestId: input.requestId, position: input.position }) } });
+      role: 'user', content: input.message, metadata: json({ feature, requestId: input.requestId, position: input.position,
+        ...(input.references?.length ? { references: input.references } : {}) }) } });
     return { run: true, token };
   }, { lowPriorityCourseId: input.courseId });
 }

@@ -1,0 +1,72 @@
+.count { color: #64748b; font-size: 11px; }
+
+.references {
+  display: flex;
+  max-height: min(144px, 20dvh);
+  min-width: 0;
+  margin: 0 0 8px;
+  padding: 0;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.reference {
+  display: flex;
+  min-width: 0;
+  flex-shrink: 0;
+  align-items: flex-start;
+  gap: 6px;
+  border: 1px solid #cce4de;
+  border-radius: 6px;
+  padding: 6px;
+  background: #f0f9f6;
+  color: #334155;
+}
+
+.number {
+  display: grid;
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  place-items: center;
+  border-radius: 4px;
+  background: #0f766e;
+  color: white;
+  font-size: 10px;
+}
+
+.text {
+  display: -webkit-box;
+  min-width: 0;
+  margin: 0;
+  flex: 1;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 11px;
+  line-height: 17px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.remove {
+  display: grid;
+  width: 24px;
+  min-height: 24px;
+  flex-shrink: 0;
+  place-items: center;
+  color: #64748b;
+}
+
+.remove:hover { color: #b45309; }
+
+:global(.dark) .count { color: #94a3b8; }
+:global(.dark) .reference { border-color: #28524b; background: #142b28; color: #e2e8f0; }
+
+@media (pointer: coarse) {
+  .remove { min-height: 44px; }
+  .remove { width: 32px; }
+}

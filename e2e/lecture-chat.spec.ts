@@ -3,6 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
 import { SignJWT } from 'jose';
 import type { LectureChatInput, LectureChatMessage, LectureChatThread } from '../src/lib/courses/lecture-chat-types';
+import type { CourseMindMap } from '../src/lib/course-mind-map/types';
 
 const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || 'http://127.0.0.1:3000';
 const courseId = 'lecture-chat-fixture';
@@ -47,7 +48,7 @@ async function installReaderStream(page: Page) {
   }, { courseId, classroomId, now });
 }
 
-async function mountLecture(page: Page, stream = false) {
+async function mountLecture(page: Page, stream = false, courseMindMap?: CourseMindMap) {
   const errors: string[] = [];
   const cancelledReads = new Set<string>();
   const failedReads: string[] = [];
@@ -78,7 +79,7 @@ async function mountLecture(page: Page, stream = false) {
     createdAt: now, updatedAt: now, currentStageIndex: 1, aiLearningClassroomId: classroomId,
     stages: [{ key: 'launch', label: '项目启动', view: 'simple-resource' }, { key: 'ai-learning', label: '知识讲授', view: 'ai-learning' }],
     students: [{ id: 'lecture-chat-student', name: '答疑验收', joinedAt: now, stageProgress: {} }],
-    content: { knowledgePoints: [{ id: 'observe', name: '科学观察' }], lessonOutline: [], pblOutline: '',
+    content: { courseMindMap, knowledgePoints: [{ id: 'observe', name: '科学观察' }], lessonOutline: [], pblOutline: '',
       evaluationPlan: { dimensions: [], overallRubric: '' } },
     resources: [], groups: [], submissions: [], activityLog: [], uiState: {},
   };
@@ -109,7 +110,7 @@ async function mountLecture(page: Page, stream = false) {
         const id = url.searchParams.get('sceneId')!;
         const thread = threads.get(id) ?? { id, page: { classroomId, sceneId: id }, pageTitle: '科学观察', messages: [] };
         return json({ thread, requests: [...new Set(thread.messages.map(message => message.requestId))]
-          .map(requestId => ({ requestId, status: 'COMPLETED' })), writable: true });
+          .map(requestId => ({ requestId, status: 'COMPLETED' })), writable: true, pageFingerprint: `fixture:${id}` });
       }
       const body = request.postDataJSON() as LectureChatInput;
       posts.push(body);
@@ -119,7 +120,11 @@ async function mountLecture(page: Page, stream = false) {
       const thread = threads.get(body.sceneId) ?? { id: body.sceneId, page: { classroomId, sceneId: body.sceneId }, pageTitle: '科学观察', messages: [] };
       if (!thread.messages.some(message => message.requestId === body.requestId)) {
         const common = { requestId: body.requestId, createdAt: now, position: { actionIndex: body.actionIndex } };
-        thread.messages.push({ ...common, id: `${body.requestId}-student`, role: 'student', content: body.message },
+        const references = body.referenceElementIds?.map(elementId => ({ elementId, type: 'text',
+          text: elementId === 'title' ? `科学观察第${body.sceneId === 'page-1' ? 1 : 2}页` : '记录日期、地点与数量；保持相同观察时长，才能合理比较。',
+          pageFingerprint: body.referencePageFingerprint! }));
+        thread.messages.push({ ...common, id: `${body.requestId}-student`, role: 'student', content: body.message,
+          ...(references?.length ? { references } : {}) },
           { ...common, id: `${body.requestId}-assistant`, role: 'assistant',
             content: supplementary ? '劣构问题的目标、条件或评价标准不完全明确，通常存在多种合理的解决方案。例如如何设计一次校园环保活动，需要权衡预算、参与度和实际效果。'
               : '应保持相同观察时长。例如比较两个地点，各观察十分钟，再记录数量。\n\n平均数可写为 $\\bar{x}=\\frac{1}{n}\\sum x_i$。',
@@ -156,7 +161,7 @@ async function mountLecture(page: Page, stream = false) {
   });
   if (stream) await installReaderStream(page);
   await page.goto(`${baseURL}/student/classroom/${courseId}`);
-  await expect(page.getByPlaceholder('这里没听懂？问一下')).toBeVisible();
+  await expect(page.getByPlaceholder('这页没听懂？随手问问')).toBeVisible();
   return {
     // WebKit reports intentionally aborted background polling during reload as
     // an access-control error. Ignore only a matching, confirmed cancellation;
@@ -171,6 +176,161 @@ async function mountLecture(page: Page, stream = false) {
     },
   };
 }
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 480 }, { width: 390, height: 640 }]) {
+  test.describe(`PPT references ${viewport.width}x${viewport.height}`, () => {
+    test.use({ viewport });
+    test('selects real elements, restores references and sends a durable multi-reference question', async ({ page }, info) => {
+      test.setTimeout(60_000);
+      const fixture = await mountLecture(page);
+      const input = page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true });
+      await page.getByRole('button', { name: '引用页面内容', exact: true }).click();
+      await expect(page.locator('[data-canvas-play-hint]')).toHaveCount(0);
+      const title = page.locator('[data-lecture-reference-element="title"]');
+      const body = page.locator('[data-lecture-reference-element="body"]');
+      await expect(title).toBeVisible();
+      await title.click();
+      await body.click();
+      await expect(title).toHaveAttribute('aria-pressed', 'true');
+      await expect(body).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByRole('list', { name: '已选引用', exact: true }).locator('li')).toHaveCount(2);
+      await page.screenshot({ path: info.outputPath('ppt-reference-selection.png') });
+      await page.getByRole('button', { name: '完成选择', exact: true }).click();
+      await expect(input).toBeFocused();
+      await page.getByRole('button', { name: '收起答疑', exact: true }).click();
+      await expect(page.getByRole('list', { name: '已选引用', exact: true }).locator('li')).toHaveCount(2);
+      await page.reload();
+      await expect(page.getByRole('list', { name: '已选引用', exact: true }).locator('li')).toHaveCount(2);
+      await page.getByRole('button', { name: '继续选择', exact: true }).click();
+      await page.locator('[data-lecture-reference-element="title"]').focus();
+      await page.keyboard.press('Space');
+      await expect(page.getByRole('list', { name: '已选引用', exact: true }).locator('li')).toHaveCount(1);
+      await page.keyboard.press('Space');
+      await page.keyboard.press('Escape');
+      await expect(page.getByRole('button', { name: '完成选择', exact: true })).toHaveCount(0);
+      await input.fill('这两个内容能举个例子吗？');
+      await page.getByRole('button', { name: '发送问题', exact: true }).click();
+      await expect.poll(() => fixture.posts.length).toBe(1);
+      expect(fixture.posts[0].referenceElementIds).toEqual(['body', 'title']);
+      expect(fixture.posts[0].referencePageFingerprint).toBe('fixture:page-1');
+      await expect(page.getByRole('list', { name: '问题引用', exact: true }).locator('li')).toHaveCount(2);
+      await expect(page.getByRole('list', { name: '已选引用', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: '继续学习', exact: true })).toBeVisible();
+      const entry = await page.locator('[data-lecture-chat-entry]').boundingBox();
+      expect(entry!.x).toBeGreaterThanOrEqual(0);
+      expect(entry!.y + entry!.height).toBeLessThanOrEqual(viewport.height + 1);
+      await page.screenshot({ path: info.outputPath('ppt-reference-question.png') });
+      expect(fixture.errors).toEqual([]);
+    });
+  });
+}
+
+test('keeps the mind map separate from its toolbar while a multiline question grows', async ({ page }, info) => {
+  test.setTimeout(120_000);
+  const map: CourseMindMap = {
+    schemaVersion: 1, sourceFingerprint: 'preview-layout', bindingFingerprint: 'preview-layout', rootId: 'root',
+    nodes: [
+      { id: 'root', label: '科学观察', knowledgePointIds: [] },
+      { id: 'observe', label: '观察记录', parentId: 'root', knowledgePointIds: ['observe'] },
+      ...Array.from({ length: 8 }, (_, order) => ({
+        id: `concept-${order}`, order, parentId: 'observe', knowledgePointIds: ['observe'],
+        label: order === 0 ? '统一观察条件并完整记录日期、地点与数量' : `观察要点${order}`,
+      })),
+    ],
+    bindings: [{ sceneId: 'page-1', defaultNodeId: 'concept-0', cues: [] },
+      { sceneId: 'page-2', defaultNodeId: 'observe', cues: [] }], relations: [], diagnostics: [],
+  };
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const fixture = await mountLecture(page, false, map);
+  const input = page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true });
+  const preview = page.getByLabel('课程思维导图缩略图', { exact: true });
+  const toolbar = preview.locator('[data-mind-map-toolbar]');
+  const trigger = preview.getByRole('button', { name: '完整浏览课程思维导图' });
+  const check = async (width: number) => {
+    const bar = (await toolbar.boundingBox())!;
+    const frame = (await preview.boundingBox())!;
+    expect(bar.height).toBeGreaterThanOrEqual(44);
+    expect((await input.boundingBox())!.y).toBeGreaterThanOrEqual(frame.y + frame.height - 1);
+    const contentHeight = await page.locator('[data-teaching-rail-content]').evaluate(element => element.getBoundingClientRect().height);
+    const current = preview.locator('[data-active-concept]');
+    if (width >= 1280 && contentHeight >= 188) {
+      await expect(current).toBeVisible();
+      for (const row of await preview.locator('[data-active-concept], [data-context-concept], [data-map-continuation]').all()) {
+        const bounds = (await row.boundingBox())!;
+        expect(bounds.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+        expect(bounds.y + bounds.height).toBeLessThanOrEqual(frame.y + frame.height + 1);
+      }
+      await expect(preview.getByRole('listitem', { name: '还有后续概念' })).toBeVisible();
+      const continuation = preview.locator('[data-map-continuation]');
+      const continuationBounds = (await continuation.boundingBox())!;
+      expect(continuationBounds.height).toBeCloseTo(20, 1);
+      expect(frame.y + frame.height - continuationBounds.y - continuationBounds.height, JSON.stringify(await preview.evaluate(element => ({
+        viewport: [innerWidth, innerHeight],
+        frame: element.getBoundingClientRect().toJSON(),
+        inner: element.querySelector('[aria-label="当前讲授思维导图"]')?.getBoundingClientRect().toJSON(),
+        rows: [...element.querySelectorAll('[data-concept-id], [data-map-continuation]')].map(row => ({ text: row.textContent, box: row.getBoundingClientRect().toJSON() })),
+      })))).toBeLessThan(40.5);
+      await expect(continuation.locator('svg')).toHaveCount(0);
+      const continuationStyle = await continuation.locator('div').evaluate(element => {
+        const style = getComputedStyle(element);
+        return { border: style.borderTopWidth, background: style.backgroundColor };
+      });
+      expect(continuationStyle).toEqual({ border: '0px', background: 'rgba(0, 0, 0, 0)' });
+      await expect(preview).not.toContainText(/另有|展开查看/);
+      const background = await current.evaluate(element => getComputedStyle(element.closest('[aria-label="当前讲授思维导图"]')!).backgroundColor);
+      expect(background).toBe('rgba(0, 0, 0, 0)');
+    } else await expect(current).not.toBeVisible();
+    if (width >= 1280) {
+      const gradient = await preview.evaluate(element => getComputedStyle(element.closest('aside')!).backgroundImage);
+      expect(gradient).toContain('linear-gradient');
+      expect(gradient).toContain('radial-gradient');
+      expect(await preview.evaluate(element => getComputedStyle(element).backgroundImage)).toBe('none');
+    }
+    expect(await trigger.evaluate(button => {
+      const bounds = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+      return hit !== null && button.contains(hit);
+    })).toBe(true);
+  };
+  for (const viewport of [{ width: 1920, height: 1080 }, { width: 1440, height: 900 }, { width: 1366, height: 768 },
+    { width: 1280, height: 720 }, { width: 1280, height: 640 }, { width: 1280, height: 480 }, { width: 390, height: 844 }]) {
+    await input.fill('');
+    await page.setViewportSize(viewport);
+    await expect.poll(() => input.evaluate(element => element.getBoundingClientRect().height)).toBe(44);
+    await expect(async () => { await check(viewport.width); }).toPass({ timeout: 5000 });
+    await input.fill(Array.from({ length: 9 }, () => '请解释为什么需要保持相同观察条件，并给出一个具体例子。').join('\n'));
+    await expect.poll(() => input.evaluate(element => element.getBoundingClientRect().height)).toBeGreaterThan(44);
+    await expect(async () => { await check(viewport.width); }).toPass({ timeout: 5000 });
+    if (viewport.width === 1440 && viewport.height === 900) {
+      // A full question draft still leaves room for a real following concept.
+      // Keep that row visible rather than leaving a blank below an early ellipsis.
+      await expect(preview.locator('[data-context-concept]')).toHaveCount(1);
+      const continuation = (await preview.locator('[data-map-continuation]').boundingBox())!;
+      const frame = (await preview.boundingBox())!;
+      expect(frame.y + frame.height - continuation.y - continuation.height).toBeLessThan(20);
+    }
+    await info.attach(`mind-map-draft-${viewport.width}x${viewport.height}`, {
+      body: await page.screenshot({ path: info.outputPath(`mind-map-draft-${viewport.width}x${viewport.height}.png`) }), contentType: 'image/png',
+    });
+    await trigger.click();
+    await expect(page.getByRole('dialog', { name: '课程思维导图' })).toBeVisible();
+    await page.getByRole('button', { name: '关闭对话框', exact: true }).click();
+    await expect(input).not.toHaveValue('');
+  }
+  // A short branch preview must use the space for a named child before its dots.
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await input.fill('');
+  await page.getByRole('button', { name: '下一页', exact: true }).click();
+  await expect(preview.locator('[data-active-concept]')).toHaveAttribute('data-concept-id', 'observe');
+  await expect(async () => {
+    await check(1440);
+    await expect(preview.locator('[data-context-concept]')).toHaveCount(1);
+    await expect(preview.locator('[data-context-concept="concept-0"]')).toBeVisible();
+  }).toPass({ timeout: 5000 });
+  await page.screenshot({ path: info.outputPath('mind-map-child-and-ellipsis.png') });
+  expect(fixture.posts).toEqual([]);
+  expect(fixture.errors).toEqual([]);
+});
 
 test('maximizes the second-stage lesson without clipping slides or playback controls', async ({ page }, info) => {
   test.setTimeout(60_000);
@@ -205,7 +365,7 @@ test('maximizes the second-stage lesson without clipping slides or playback cont
     expect(geometry.slide.y).toBeGreaterThanOrEqual(geometry.frame.y - 1);
     expect(geometry.slide.bottom).toBeLessThanOrEqual(geometry.frame.bottom + 1);
     expect(geometry.overflow).toBeLessThanOrEqual(1);
-    await expect(page.getByPlaceholder('这里没听懂？问一下')).toBeInViewport({ ratio: 1 });
+    await expect(page.getByPlaceholder('这页没听懂？随手问问')).toBeInViewport({ ratio: 1 });
     await expect(page.getByRole('button', { name: /下一页/ })).toBeInViewport({ ratio: 1 });
     await page.getByRole('button', { name: /下一页/ }).click({ trial: true });
   }
@@ -216,7 +376,7 @@ test('maximizes the second-stage lesson without clipping slides or playback cont
   expect(fixture.errors).toEqual([]);
 });
 
-for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024 }, { width: 1024, height: 768 },
+for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 480 }, { width: 768, height: 1024 }, { width: 1024, height: 768 },
   { width: 390, height: 844 }, { width: 390, height: 480 }, { width: 320, height: 568 }, { width: 844, height: 390 }, { width: 568, height: 320 }]) {
   test.describe(`随课提问 ${viewport.width}x${viewport.height}`, () => {
     test.use({ viewport, ...(viewport.width <= 1024 ? { hasTouch: true,
@@ -224,9 +384,15 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
     test('quiet input, IME, evidence, recovery and page isolation in the actual player', async ({ page }, info) => {
       test.setTimeout(60_000);
       const fixture = await mountLecture(page);
-      const input = page.getByPlaceholder('这里没听懂？问一下');
+      const input = page.getByPlaceholder('这页没听懂？随手问问');
+      const entry = page.locator('[data-lecture-chat-entry]');
+      const initialEntryHeight = (await entry.boundingBox())!.height;
       await expect(page.getByText('应保持相同观察时长。', { exact: true })).toHaveCount(0);
       await input.fill('这里为什么要保持一致？');
+      await expect(page.getByText(/^关于：/)).toHaveCount(0);
+      await expect(page.getByRole('button', { name: '继续学习', exact: true })).toHaveCount(0);
+      await expect(page.getByRole('button', { name: '继续讲解', exact: true })).toBeVisible();
+      await page.getByRole('button', { name: '继续讲解', exact: true }).click({ trial: true });
       await input.dispatchEvent('compositionstart');
       await input.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true });
       await expect.poll(() => fixture.posts.length).toBe(0);
@@ -242,21 +408,102 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
       await expect(source.locator('details[open]')).toHaveCount(0);
       await source.getByText('查看原文', { exact: true }).first().click();
       await expect(source.getByText('比较观察结果时，应保持相同观察时长。'.repeat(30), { exact: true })).toBeVisible();
-      const sourceBounds = (await source.boundingBox())!;
-      expect(sourceBounds.x).toBeGreaterThanOrEqual(0);
-      expect(sourceBounds.y).toBeGreaterThanOrEqual(0);
-      expect(sourceBounds.x + sourceBounds.width).toBeLessThanOrEqual(viewport.width + 1);
-      expect(sourceBounds.y + sourceBounds.height).toBeLessThanOrEqual(viewport.height + 1);
+      // Opening the quote changes its height before the popover repositions.
+      await expect(async () => {
+        const sourceBounds = (await source.boundingBox())!;
+        expect(sourceBounds.x).toBeGreaterThanOrEqual(0);
+        expect(sourceBounds.y).toBeGreaterThanOrEqual(0);
+        expect(sourceBounds.x + sourceBounds.width).toBeLessThanOrEqual(viewport.width + 1);
+        expect(sourceBounds.y + sourceBounds.height).toBeLessThanOrEqual(viewport.height + 1);
+      }).toPass({ timeout: 5000 });
       await source.getByRole('button', { name: '关闭教材来源', exact: true }).click();
       await expect(page.locator('.katex').first()).toBeVisible();
+      const dock = page.getByRole('complementary', { name: 'AI 授课字幕与播放控制' });
+      await expect(dock.locator('[data-rail-header]')).toBeHidden();
+      await expect(dock.locator('[data-subtitle-controls]')).toBeHidden();
+      const expanded = await entry.evaluate(element => {
+        const dock = element.closest('aside')!;
+        const panel = dock.querySelector('[aria-label="本页随课问答"]')!.getBoundingClientRect();
+        const resume = element.querySelector('button')!.getBoundingClientRect();
+        return { topGap: panel.y - dock.getBoundingClientRect().y,
+          resumeGap: resume.y - element.getBoundingClientRect().y };
+      });
+      expect(expanded.topGap).toBeGreaterThanOrEqual(0);
+      expect(expanded.topGap).toBeLessThanOrEqual(16);
+      expect(expanded.resumeGap).toBeLessThanOrEqual(2);
       const geometry = await page.evaluate(() => ({ overflow: document.documentElement.scrollWidth - innerWidth,
-        input: document.querySelector('textarea[placeholder="这里没听懂？问一下"],input[placeholder="这里没听懂？问一下"]')!.getBoundingClientRect().toJSON(), height: innerHeight }));
+        input: document.querySelector('textarea[placeholder="这页没听懂？随手问问"],input[placeholder="这页没听懂？随手问问"]')!.getBoundingClientRect().toJSON(), height: innerHeight }));
       expect(geometry.overflow).toBeLessThanOrEqual(2);
       expect(geometry.input.bottom).toBeLessThanOrEqual(geometry.height);
       const canvas = page.locator('[class~="group/canvas"]').filter({ visible: true }).first();
       await expect(canvas.locator('[data-slide-element-id="title"]').getByText('科学观察第1页', { exact: true })).toBeVisible();
       expect((await canvas.boundingBox())!.height).toBeGreaterThan(80);
       await info.attach('答疑展开', { body: await page.screenshot({ path: info.outputPath('answer.png') }), contentType: 'image/png' });
+      await page.getByRole('button', { name: '收起答疑', exact: true }).click();
+      await expect(page.getByText(/^关于：/)).toHaveCount(0);
+      await expect(page.getByRole('button', { name: '继续学习', exact: true })).toHaveCount(0);
+      await page.getByRole('button', { name: '继续讲解', exact: true }).click();
+      const history = page.getByRole('button', { name: '查看本页问答记录', exact: true });
+      await expect(history).toHaveText('');
+      await expect(history.locator('svg')).toBeVisible();
+      await expect(history).toBeInViewport({ ratio: 1 });
+      await history.click({ trial: true });
+      const collapsed = await entry.evaluate(element => {
+        const input = element.querySelector('textarea')!.getBoundingClientRect();
+        const historyButton = element.querySelector<HTMLButtonElement>('button[aria-label="查看本页问答记录"]')!;
+        const history = historyButton.getBoundingClientRect();
+        const referenceButton = element.querySelector<HTMLButtonElement>('[data-lecture-chat-toolbar] button')!;
+        const reference = referenceButton.getBoundingClientRect();
+        const composer = element.querySelector('form')!.getBoundingClientRect();
+        const entryStyle = getComputedStyle(element);
+        const map = document.querySelector('[aria-label="课程思维导图缩略图"]')!.getBoundingClientRect();
+        const controls = element.closest('aside')!.querySelector('[data-subtitle-controls]')!;
+        const bounds = element.getBoundingClientRect();
+        return { height: bounds.height, referenceCenter: reference.y + reference.height / 2,
+          historyCenter: history.y + history.height / 2, historyHeight: history.height, historyWidth: history.width,
+          historyBottom: history.bottom, inputTop: input.top, historyRight: history.right, composerRight: composer.right,
+          composerWidth: composer.width, availableWidth: bounds.width - parseFloat(entryStyle.paddingLeft) - parseFloat(entryStyle.paddingRight),
+          commonStyle: ['border-radius', 'font-size', 'font-weight', 'height'].every(property =>
+            getComputedStyle(referenceButton).getPropertyValue(property) === getComputedStyle(historyButton).getPropertyValue(property)),
+          separated: bounds.y >= map.bottom, border: entryStyle.borderTopWidth, borderColor: entryStyle.borderTopColor,
+          icons: element.querySelectorAll('form svg, button[aria-label="查看本页问答记录"] svg').length,
+          playbackGap: controls.getBoundingClientRect().y - bounds.bottom,
+          entrySurface: entryStyle.backgroundColor, controlsSurface: getComputedStyle(controls).backgroundColor,
+          controlsBorder: getComputedStyle(controls).borderTopColor,
+          sidebarGradient: getComputedStyle(element.closest('aside')!).backgroundImage };
+      });
+      expect(collapsed.height).toBeCloseTo(initialEntryHeight, 0);
+      expect(Math.abs(collapsed.referenceCenter - collapsed.historyCenter)).toBeLessThanOrEqual(1);
+      expect(collapsed.historyBottom).toBeLessThanOrEqual(collapsed.inputTop);
+      expect(Math.abs(collapsed.historyRight - collapsed.composerRight)).toBeLessThanOrEqual(1);
+      expect(Math.abs(collapsed.composerWidth - collapsed.availableWidth)).toBeLessThanOrEqual(1);
+      expect(collapsed.commonStyle).toBe(true);
+      expect(collapsed.historyHeight).toBeGreaterThanOrEqual(44);
+      expect(collapsed.historyWidth).toBeLessThanOrEqual(44);
+      expect(collapsed.separated).toBe(true);
+      expect(collapsed.border).toBe('1px');
+      expect(collapsed.borderColor).toBe('rgba(0, 0, 0, 0)');
+      expect(collapsed.icons).toBe(2);
+      expect(Math.abs(collapsed.playbackGap)).toBeLessThanOrEqual(1);
+      expect(collapsed.entrySurface).toBe('rgba(0, 0, 0, 0)');
+      expect(collapsed.controlsSurface).toBe('rgb(255, 255, 255)');
+      expect(collapsed.controlsBorder).not.toBe('rgba(0, 0, 0, 0)');
+      expect(collapsed.sidebarGradient).toContain('linear-gradient');
+      await info.attach('问答记录收起', { body: await page.screenshot({ path: info.outputPath('collapsed.png') }), contentType: 'image/png' });
+      if (viewport.width === 1440 && viewport.height === 900) {
+        await page.evaluate(() => document.documentElement.classList.add('dark'));
+        try {
+          await expect(entry).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+          await expect(entry).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
+          await expect(dock.locator('[data-subtitle-controls]')).toHaveCSS('background-color', 'rgb(2, 6, 23)');
+          const darkGradient = await dock.evaluate(element => getComputedStyle(element).backgroundImage);
+          expect(darkGradient).toContain('linear-gradient');
+          expect(darkGradient).not.toBe(collapsed.sidebarGradient);
+          await page.screenshot({ path: info.outputPath('sidebar-dark.png') });
+        } finally { await page.evaluate(() => document.documentElement.classList.remove('dark')); }
+      }
+      await history.click();
+      await expect(page.getByRole('log')).toBeVisible();
       await page.getByRole('button', { name: '收起答疑', exact: true }).click();
       await page.getByRole('button', { name: /下一页/ }).click();
       await expect(input).toHaveValue('');
@@ -279,17 +526,85 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 768, height: 1024
   });
 }
 
+for (const viewport of [{ width: 1440, height: 900 }, { width: 1280, height: 480 },
+  { width: 390, height: 844 }, { width: 568, height: 320 }]) {
+  test.describe(`随课长输入 ${viewport.width}x${viewport.height}`, () => {
+    test.use({ viewport, ...(viewport.width <= 1024 ? { hasTouch: true,
+      ...(process.env.PRELAUNCH_E2E_BROWSER === 'firefox' ? {} : { isMobile: true }) } : {}) });
+    test('grows, stays bounded and scrollable, restores drafts and shrinks after sending', async ({ page }, info) => {
+      test.setTimeout(60_000);
+      const fixture = await mountLecture(page);
+      const input = page.getByRole('textbox', { name: '向这页 PPT 提问', exact: true });
+      const send = page.getByRole('button', { name: '发送问题', exact: true });
+      const measure = () => input.evaluate(element => ({ height: element.getBoundingClientRect().height,
+        scrollHeight: element.scrollHeight, clientHeight: element.clientHeight, scrollTop: element.scrollTop,
+        scrollbar: getComputedStyle(element).scrollbarWidth, maxHeight: Number.parseFloat(getComputedStyle(element).maxHeight) }));
+      await expect.poll(async () => (await measure()).height).toBe(44);
+      await input.fill('这里的概念');
+      await input.press('Shift+Enter');
+      await page.keyboard.insertText('请再解释一下');
+      const question = '这里的概念\n请再解释一下';
+      await expect(input).toHaveValue(question);
+      expect(fixture.posts).toHaveLength(0);
+      await expect.poll(async () => (await measure()).height).toBeGreaterThan(44);
+      const twoLines = await measure();
+      expect(twoLines.scrollHeight).toBeLessThanOrEqual(twoLines.clientHeight + 1);
+      await info.attach('多行输入', { body: await input.locator('..').screenshot({ path: info.outputPath('multiline-composer.png') }), contentType: 'image/png' });
+
+      const longDraft = '我想进一步理解这页的概念，以及它在实际情境中应该怎样应用。\n'.repeat(15);
+      await input.fill(longDraft);
+      await expect.poll(async () => (await measure()).height).toBe((await measure()).maxHeight);
+      const capped = await measure();
+      expect(capped.scrollHeight).toBeGreaterThan(capped.clientHeight);
+      expect(capped.scrollbar).toBe('none');
+      await input.evaluate(element => { element.scrollTop = 0; });
+      await input.hover();
+      await page.mouse.wheel(0, 300);
+      await expect.poll(async () => (await measure()).scrollTop).toBeGreaterThan(0);
+      const inputBounds = (await input.boundingBox())!;
+      const sendBounds = (await send.boundingBox())!;
+      expect(Math.abs(inputBounds.y + inputBounds.height - sendBounds.y - sendBounds.height)).toBeLessThanOrEqual(1);
+      expect(sendBounds.y + sendBounds.height).toBeLessThanOrEqual(viewport.height + 1);
+      await send.click({ trial: true });
+
+      await page.reload();
+      await expect(input).toHaveValue(longDraft);
+      await expect.poll(async () => (await measure()).height).toBe(capped.height);
+      if (viewport.width === 390) {
+        const wrappedDraft = '如何把这页讲到的概念应用到实际情境中？'.repeat(7);
+        await input.fill(wrappedDraft);
+        const narrowHeight = (await measure()).height;
+        await page.setViewportSize({ width: 1024, height: viewport.height });
+        await expect.poll(async () => (await measure()).height).toBeLessThan(narrowHeight);
+        await expect(input).toHaveValue(wrappedDraft);
+        await page.setViewportSize(viewport);
+        await expect.poll(async () => (await measure()).height).toBe(narrowHeight);
+      }
+      await input.fill('');
+      await expect.poll(async () => (await measure()).height).toBe(44);
+      await expect(send).toBeDisabled();
+      await input.fill(question);
+      await send.click();
+      await expect.poll(() => fixture.posts.length).toBe(1);
+      expect(fixture.posts[0].message).toBe(question);
+      await expect(input).toHaveValue('');
+      await expect.poll(async () => (await measure()).height).toBe(44);
+      await expect.poll(() => fixture.errors, { message: fixture.failedReads.join('\n') }).toEqual([]);
+    });
+  });
+}
+
 test('shows supplementary knowledge without invented textbook sources and still renders a later textbook answer', async ({ page }) => {
   const fixture = await mountLecture(page);
   const release = fixture.holdSupplementaryAnswer();
-  await page.getByPlaceholder('这里没听懂？问一下').fill('什么是劣构问题？');
+  await page.getByPlaceholder('这页没听懂？随手问问').fill('什么是劣构问题？');
   await page.getByRole('button', { name: '发送问题', exact: true }).click();
   try { await expect(page.getByRole('log').getByRole('status').locator('[data-ai-thinking-text]')).toHaveText('正在组织回答'); }
   finally { release(); }
   await expect(page.getByText(/劣构问题的目标、条件或评价标准不完全明确/)).toBeVisible();
   await expect(page.getByRole('log').getByRole('group', { name: '教材出处', exact: true })).toHaveCount(0);
   await expect(page.getByRole('log').getByText('随课答疑', { exact: true })).toBeVisible();
-  await page.getByPlaceholder('这里没听懂？问一下').fill('比较观察结果时为什么要保持一致？');
+  await page.getByPlaceholder('这页没听懂？随手问问').fill('比较观察结果时为什么要保持一致？');
   await page.getByRole('button', { name: '发送问题', exact: true }).click();
   await page.getByRole('button', { name: '查看教材来源：科学观察教材', exact: true }).click();
   const source = page.getByRole('dialog', { name: '教材来源', exact: true });
@@ -305,7 +620,7 @@ test('shows supplementary knowledge without invented textbook sources and still 
 
 test('textbook icons preview on hover, pin for reading and close with Escape in the actual player', async ({ page }) => {
   const fixture = await mountLecture(page);
-  await page.getByPlaceholder('这里没听懂？问一下').fill('为什么要记录观察时长？');
+  await page.getByPlaceholder('这页没听懂？随手问问').fill('为什么要记录观察时长？');
   await page.getByRole('button', { name: '发送问题', exact: true }).click();
   const trigger = page.getByRole('button', { name: '查看教材来源：科学观察教材', exact: true });
   const source = page.getByRole('dialog', { name: '教材来源', exact: true });
@@ -335,7 +650,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     test.use({ viewport });
     test('follows streamed text until the student scrolls up and resumes from the jump control', async ({ page }) => {
       const fixture = await mountLecture(page, true);
-      const input = page.getByPlaceholder('这里没听懂？问一下');
+      const input = page.getByPlaceholder('这页没听懂？随手问问');
       const reader = page.getByRole('log');
       const jump = page.getByRole('button', { name: '回到最新消息', exact: true });
       const stream = (operation: 'push' | 'finish', text = '') => page.evaluate(({ operation, text }) => {
@@ -354,7 +669,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await expect.poll(() => page.evaluate(() => (window as typeof window & { __lectureReader: ReaderStream }).__lectureReader.ready())).toBe(true);
       await expect(reader.getByRole('status')).toHaveCount(1);
       await expect(reader.getByRole('status').locator('[data-ai-thinking-text]')).toHaveText('正在组织回答');
-      await expect(input).toHaveAttribute('placeholder', '这里没听懂？问一下');
+      await expect(input).toHaveAttribute('placeholder', '这页没听懂？随手问问');
       await expect(input).toBeDisabled();
       await stream('push', ' \n ');
       await expect(reader.getByRole('status')).toHaveCount(1);
@@ -433,12 +748,14 @@ test('typing cancels an already queued auto advance until explicit continue; qui
   const fixture = await mountLecture(page);
   await page.getByRole('button', { name: '继续讲解', exact: true }).click();
   await expect(page.getByText('即将播放下一页')).toBeVisible();
-  await page.getByPlaceholder('这里没听懂？问一下').fill('等一下');
+  await page.getByPlaceholder('这页没听懂？随手问问').fill('等一下');
   await page.waitForTimeout(2300); // The original 2s advance deadline must expire without switching.
   await expect(page.locator('[data-stage-host-mode="student"]')).toHaveAttribute('data-active-scene-id', 'page-1');
-  await page.getByRole('button', { name: '继续学习', exact: true }).click();
+  await expect(page.getByText(/^关于：/)).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '继续学习', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '继续讲解', exact: true }).click();
   await expect(page.locator('[data-stage-host-mode="student"]')).toHaveAttribute('data-active-scene-id', 'page-2');
   await page.getByRole('button', { name: /下一页/ }).click();
-  await expect(page.getByPlaceholder('这里没听懂？问一下')).toHaveCount(0);
+  await expect(page.getByPlaceholder('这页没听懂？随手问问')).toHaveCount(0);
   await expect.poll(() => fixture.errors, { message: fixture.failedReads.join('\n') }).toEqual([]);
 });

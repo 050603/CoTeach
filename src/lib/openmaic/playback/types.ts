@@ -12,6 +12,7 @@ export type Effect =
   | {
       kind: 'spotlight';
       targetId: string;
+      targetElementIds?: string[];
       selector?: VisualTargetSelector;
       speechId?: string;
       endSpeechId?: string;

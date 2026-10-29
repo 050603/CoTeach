@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ArrowRight, BookOpen, Download, Edit3, FileText, PlayCircle } from "lucide-react";
 import { OpenMaicResourcePlayer } from "@/components/openmaic-bridge/openmaic-resource-player";
 import { StudentPdfResourceViewer } from "@/components/classroom/simple-stage-resources";
@@ -98,24 +98,14 @@ export function CourseDetailOverview({ course, returnTo, onSelectStage, onToggle
   </div>;
 }
 
-export function CourseDetailContent({ course, stageKey, selectedOutline, sectionId, returnTo, onSelectStage, onSelectPage, preview }: {
-  course: Course; stageKey: string; selectedOutline?: OpenMaicSceneOutlineSnapshot; sectionId?: string; returnTo: string;
-  onSelectStage: (key: string) => void; onSelectPage: (outline: OpenMaicSceneOutlineSnapshot) => void; preview: ReactNode;
+export function CourseDetailContent({ course, stageKey, selectedOutline, returnTo, onSelectStage, preview }: {
+  course: Course; stageKey: string; selectedOutline?: OpenMaicSceneOutlineSnapshot; returnTo: string;
+  onSelectStage: (key: string) => void; preview: ReactNode;
 }) {
-  const [directoryOpen, setDirectoryOpen] = useState(false);
-  const directoryToggle = useRef<HTMLButtonElement>(null);
   const stages = courseDetailStages(course);
   const activeStages = courseDetailActiveStages(course);
   const stage = stages.find((item) => item.key === stageKey);
   const isLecture = stageKey === "ai-learning";
-  const outlines = (course.content._openmaicSceneOutlines ?? []).filter((item) => item.audience !== "teacher"
-    && (item.stageKey ? item.stageKey === stageKey : isLecture));
-  const sections = course.content.knowledgeLectureSections ?? [];
-  const grouped = sections.map((section) => ({ id: section.id, title: section.title,
-    pages: outlines.filter((outline) => outline.lectureSectionId === section.id || section.sceneOutlineIds.includes(outline.id)) })).filter((section) => section.pages.length);
-  const knownIds = new Set(grouped.flatMap((section) => section.pages.map((page) => page.id)));
-  const remainder = outlines.filter((outline) => !knownIds.has(outline.id));
-  if (remainder.length) grouped.push({ id: "remaining", title: grouped.length ? "其他学习页面" : "知识讲授", pages: remainder });
   const teacherResources = getTeacherResourcesForStage(course, stageKey);
   const teacherClassroomId = course.teacherClassroomId ?? course.content.teacherClassroomId;
   const resources = resourcesForStage(course.resources, stageKey);
@@ -139,19 +129,6 @@ export function CourseDetailContent({ course, stageKey, selectedOutline, section
       {responsibilities}
     </Panel>}
     {isLecture ? <section className={styles.lessonWorkspace} aria-label="知识讲授课前预览">
-      <button ref={directoryToggle} className={styles.lessonToggle} type="button" aria-expanded={directoryOpen} aria-controls="course-page-directory" onClick={() => setDirectoryOpen(!directoryOpen)}><BookOpen size={16}/>{directoryOpen ? "收起课程目录" : "展开课程目录"}<span>{outlines.length} 页</span></button>
-      <aside id="course-page-directory" className={styles.lessonRail} data-expanded={directoryOpen} aria-label="小节与页面">
-        <div className={styles.lessonRailHeading}><h2>小节与页面</h2><span>{outlines.length} 页</span></div>
-        {grouped.length ? grouped.map((group) => <details key={`${group.id}-${sectionId ?? ""}`} open={group.id === sectionId || group.pages.some((page) => page.id === selectedOutline?.id) || grouped.length === 1}>
-          <summary>{group.title}<span>{group.pages.length} 页</span></summary>
-          <ol>{group.pages.map((outline) => <li key={outline.id}><button aria-current={selectedOutline?.id === outline.id ? "page" : undefined}
-            onClick={() => {
-              setDirectoryOpen(false);
-              onSelectPage(outline);
-              if (directoryToggle.current?.getClientRects().length) directoryToggle.current.focus({ preventScroll: true });
-            }} type="button"><span>{outlines.indexOf(outline) + 1}</span><span>{outline.title}</span></button></li>)}</ol>
-        </details>) : <p className={styles.empty}>学习页面尚未生成。</p>}
-      </aside>
       <div className={styles.lessonMain}>
         {selectedOutline ? <div className={styles.previewHeading}><div><span>课前预览</span><h3>{selectedOutline.title}</h3></div><Link className={styles.textAction}
           href={courseEditorHref(course.id, "classroom", { sceneId: selectedOutline.id, returnTo })}><Edit3 size={15}/>编辑当前页</Link></div> : null}

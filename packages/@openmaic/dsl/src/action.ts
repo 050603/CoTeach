@@ -102,10 +102,15 @@ export interface SpeechAlignment {
 
 export type VisualCueNecessity = 'essential' | 'helpful';
 
-/** Spotlight — focus on a single element, dim everything else */
+/** Spotlight — frame one element or an explicit set of related elements. */
 export interface SpotlightAction extends ActionBase {
   type: 'spotlight';
   elementId: string;
+  /** Complete related elements; `elementId` equals the first entry. Cannot be combined with selector.
+   * @minItems 2
+   * @uniqueItems true
+   */
+  targetElementIds?: string[];
   selector?: VisualTargetSelector;
   /** Narration segment whose lifetime owns this visual cue. */
   speechId?: string;

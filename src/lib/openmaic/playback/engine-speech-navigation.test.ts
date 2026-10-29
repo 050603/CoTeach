@@ -154,7 +154,7 @@ describe('PlaybackEngine speech navigation', () => {
     expect(clearEffects).toHaveBeenCalled();
   });
 
-  it('restores a ranged spotlight when seeking to a speech inside the interval', async () => {
+  it('restores every spotlight member when seeking to a speech inside its interval', async () => {
     const actionEngine = {
       clearEffects: vi.fn(),
       execute: vi.fn().mockResolvedValue(undefined),
@@ -168,6 +168,7 @@ describe('PlaybackEngine speech navigation', () => {
     } as unknown as AudioPlayer;
     const focus = {
       id: 'focus', type: 'spotlight', elementId: 'table',
+      targetElementIds: ['table', 'explanation'],
       speechId: 'speech-1', endSpeechId: 'speech-2',
     } as Action;
     const scene = {
@@ -179,11 +180,16 @@ describe('PlaybackEngine speech navigation', () => {
         { id: 'speech-2', type: 'speech', text: '第二段', audioUrl: '/second.mp3' },
       ] as Action[],
     } as unknown as Scene;
-    const engine = new PlaybackEngine([scene], actionEngine, audioPlayer);
+    const onEffectFire = vi.fn();
+    const engine = new PlaybackEngine([scene], actionEngine, audioPlayer, { onEffectFire });
 
     expect(engine.playSpeechAt(2)).toBe(true);
     await vi.waitFor(() => expect(audioPlayer.play).toHaveBeenCalledWith('', '/second.mp3', 0));
     expect(actionEngine.execute).toHaveBeenCalledWith(focus);
+    expect(onEffectFire).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'spotlight', targetId: 'table', targetElementIds: ['table', 'explanation'],
+      speechId: 'speech-1', endSpeechId: 'speech-2',
+    }));
   });
 
   it('plays multiple offset cues inside one unsplit speech and pauses their schedule', async () => {

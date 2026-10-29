@@ -23,6 +23,19 @@ const log = createLogger('SemanticVisualCues');
 
 export type VisualTargetSelector = DslVisualTargetSelector;
 
+export interface SlideVisualTarget {
+  elementId: string;
+  targetElementIds?: string[];
+  selector?: VisualTargetSelector;
+}
+
+/** An explicit whole-block frame cannot silently collapse to a partial target. */
+export function isValidSpotlightTargetElementIds(value: unknown): value is string[] {
+  return Array.isArray(value) && value.length >= 2
+    && value.every((id) => typeof id === 'string' && Boolean(id.trim()))
+    && new Set(value).size === value.length;
+}
+
 export interface SlideTargetInventoryItem {
   elementId: string;
   type: PPTElement['type'];
@@ -77,7 +90,7 @@ interface ValidFocusCue {
   action: 'spotlight' | 'laser' | 'none';
   necessity: CueNecessity;
   omissionRisk: string;
-  target?: { elementId: string; selector?: VisualTargetSelector };
+  target?: SlideVisualTarget;
   startIndex: number;
   endIndex: number;
   startOffsetMs: number;
@@ -349,6 +362,12 @@ function validateTarget(
 ): boolean {
   if (action === 'none') return targetValue === undefined;
   if (!targetValue) return false;
+  if (targetValue.targetElementIds !== undefined) {
+    const ids = targetValue.targetElementIds;
+    return action === 'spotlight' && isValidSpotlightTargetElementIds(ids)
+      && targetValue.selector === undefined && targetValue.elementId === ids[0]
+      && ids.every((id) => inventoryById.has(id));
+  }
   const inventoryTarget = inventoryById.get(targetValue.elementId);
   if (!inventoryTarget) return false;
   if (!targetValue.selector) return true;
@@ -379,7 +398,7 @@ function validateTarget(
 /** Shared exact-target check for authored cues and post-TTS calibration. */
 export function isValidSlideVisualTarget(
   elements: readonly PPTElement[],
-  target: { elementId: string; selector?: VisualTargetSelector },
+  target: SlideVisualTarget,
 ): boolean {
   const inventory = buildSlideTargetInventory(elements);
   return validateTarget(
@@ -391,6 +410,7 @@ export function isValidSlideVisualTarget(
 
 function targetKey(cue: ValidFocusCue): string {
   if (!cue.target) return 'none';
+  if (cue.target.targetElementIds) return `elements:${JSON.stringify([...cue.target.targetElementIds].sort())}`;
   const selector = cue.target.selector;
   const primary = !selector
     ? `${cue.target.elementId}:whole`
@@ -443,7 +463,7 @@ function intervalsOverlap(left: ValidFocusCue, right: ValidFocusCue): boolean {
 
 function preferPreciseTargets(cues: readonly ValidFocusCue[]): ValidFocusCue[] {
   return cues.filter((cue) => !cues.some((candidate) => {
-    if (candidate === cue || !candidate.target?.selector || cue.target?.selector) return false;
+    if (candidate === cue || !candidate.target?.selector || cue.target?.selector || cue.target?.targetElementIds) return false;
     if (candidate.target.elementId !== cue.target?.elementId || !intervalsOverlap(candidate, cue)) return false;
     return comparePriority(candidate, cue) >= 0;
   }));
@@ -545,6 +565,7 @@ function cueAction(cue: ValidFocusCue): Action | undefined {
     id: cue.sourceAction?.id ?? `action_${nanoid(8)}`,
     type: cue.action,
     elementId: cue.target.elementId,
+    ...(cue.target.targetElementIds ? { targetElementIds: cue.target.targetElementIds } : {}),
     ...(cue.target.selector ? { selector: cue.target.selector } : {}),
     speechId: cue.startSpeechId,
     ...(cue.startOffsetMs > 0 ? { speechOffsetMs: Math.round(cue.startOffsetMs) } : {}),
@@ -777,6 +798,7 @@ export function refineVisualCueDesign(input: {
   const synthesizedRows: Extract<Action, { type: 'spotlight' }>[] = [];
   for (const item of inventory) {
     if (item.type !== 'table' || !item.table || item.table.rows.length < 3 || !hasHeaderRow(item.table)) continue;
+    if (actions.some((action) => action.type === 'spotlight' && action.targetElementIds?.includes(item.elementId))) continue;
     const existingRows = new Set(actions.flatMap((action) => {
       if (action.type !== 'spotlight' || action.elementId !== item.elementId || !action.selector) return [];
       if ('rowIndex' in action.selector) return [action.selector.rowIndex];
@@ -831,7 +853,8 @@ export function refineVisualCueDesign(input: {
       && action.speechId === speech.id
       && (action.waypoints?.length ?? 0) >= 2
     ));
-    if (existingPath) continue;
+    if (existingPath || actions.some((action) => action.type === 'spotlight'
+      && action.targetElementIds && action.speechId === speech.id)) continue;
     const path = synthesizeOrderedLaser(speech, inventory);
     if (!path) continue;
     const pathStart = anchorIndex(speech.text, path.speechAnchor);
@@ -929,7 +952,9 @@ export function calibrateGeneratedVisualCues(input: {
       log.warn(`Dropped generated visual cue ${action.id} with an invalid speech range`);
       return;
     }
-    const target = { elementId: action.elementId, ...(action.selector ? { selector: action.selector } : {}) };
+    const target = { elementId: action.elementId,
+      ...(action.type === 'spotlight' && action.targetElementIds !== undefined ? { targetElementIds: action.targetElementIds } : {}),
+      ...(action.selector ? { selector: action.selector } : {}) };
     const waypointsValid = action.type !== 'laser' || (action.waypoints ?? []).every((waypoint) => (
       validateTarget(
         'laser',
@@ -1171,8 +1196,10 @@ function recoverExactQuote(narration: string, targetText: string): string | unde
 
 function targetEvidenceText(
   inventory: ReadonlyMap<string, SlideTargetInventoryItem>,
-  target: { elementId: string; selector?: VisualTargetSelector },
+  target: SlideVisualTarget,
 ): string | undefined {
+  if (target.targetElementIds) return target.targetElementIds
+    .map((elementId) => targetEvidenceText(inventory, { elementId })).filter(Boolean).join('\n');
   const item = inventory.get(target.elementId);
   if (!item) return undefined;
   if (target.selector && 'cellId' in target.selector) {
@@ -1226,7 +1253,7 @@ export function recoverLegacyVisualCueAnchors(input: {
   };
   const anchorFor = (
     speechId: string,
-    target: { elementId: string; selector?: VisualTargetSelector },
+    target: SlideVisualTarget,
     existing?: { quote: string; occurrence?: number },
   ) => {
     const speech = speechById.get(speechId);
@@ -1253,7 +1280,9 @@ export function recoverLegacyVisualCueAnchors(input: {
   const actions = input.actions.flatMap((action, actionIndex): Action[] => {
     if (action.type !== 'spotlight' && action.type !== 'laser') return [action];
     const speechId = action.speechId ?? nextSpeechId(actionIndex);
-    const target = { elementId: action.elementId, ...(action.selector ? { selector: action.selector } : {}) };
+    const target = { elementId: action.elementId,
+      ...(action.type === 'spotlight' && action.targetElementIds !== undefined ? { targetElementIds: action.targetElementIds } : {}),
+      ...(action.selector ? { selector: action.selector } : {}) };
     if (!speechId || !isValidSlideVisualTarget(input.elements, target)) {
       issues.push({ actionId: action.id, speechId, reason: '指示目标已失效，自动指示已停用' });
       return [];

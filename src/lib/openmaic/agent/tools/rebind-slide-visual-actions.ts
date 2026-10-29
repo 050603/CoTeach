@@ -122,7 +122,23 @@ export function rebindSlideVisualActions(input: {
   };
   const actions = input.actions.flatMap((original): Action[] => {
     if (original.type !== 'spotlight' && original.type !== 'laser') return [structuredClone(original)];
-    const primary = target(original, original.speechAnchor);
+    let primary: Target | undefined;
+    let targetElementIds: string[] | undefined;
+    if (original.type === 'spotlight' && original.targetElementIds !== undefined) {
+      // Every whole-element member needs its own unique address. The common
+      // spoken anchor cannot stand in for a missing node or relation, and a
+      // group cannot be narrowed to a cell/quote or collapsed into one object.
+      if (isValidSlideVisualTarget(before.elements, original)) {
+        const members = original.targetElementIds.map((elementId) => target({ elementId }));
+        if (members.every((member) => member && member.selector === undefined)) {
+          const ids = members.map((member) => member!.elementId);
+          if (new Set(ids).size === ids.length) {
+            targetElementIds = ids;
+            primary = { elementId: ids[0] };
+          }
+        }
+      }
+    } else primary = target(original, original.speechAnchor);
     const waypoints = original.type === 'laser' ? original.waypoints?.map((point) => {
       const mapped = target(point, point.speechAnchor);
       return mapped ? { ...structuredClone(point), ...mapped, selector: mapped.selector } : undefined;
@@ -135,6 +151,7 @@ export function rebindSlideVisualActions(input: {
       return [];
     }
     return [{ ...structuredClone(original), ...primary, selector: primary.selector,
+      ...(targetElementIds ? { targetElementIds } : {}),
       ...(waypoints ? { waypoints } : {}) } as Action];
   });
   return { actions, diagnostics, essentialUnresolved };

@@ -21,6 +21,7 @@ interface UseVisualTargetGeometryOptions {
   /** Explicit playback slide root. */
   rootRef: RefObject<HTMLElement | null>;
   elementId: string;
+  targetElementIds?: string[];
   selector?: VisualTargetSelector;
   /** Re-measure transforms driven by the editor/playback canvas scale. */
   canvasScale: number;
@@ -48,10 +49,12 @@ export function useVisualTargetGeometry({
   containerRef,
   rootRef,
   elementId,
+  targetElementIds,
   selector,
   canvasScale,
   contentRevision,
 }: UseVisualTargetGeometryOptions): VisualTargetGeometry | null {
+  const targetIds = JSON.stringify(targetElementIds);
   const [geometry, setGeometry] = useState<VisualTargetGeometry | null>(null);
 
   const measure = useCallback(() => {
@@ -62,7 +65,10 @@ export function useVisualTargetGeometry({
       return null;
     }
 
-    const resolved = resolveVisualTarget(canvasRoot, { elementId, selector });
+    const resolved = resolveVisualTarget(canvasRoot, {
+      elementId, selector,
+      targetElementIds: targetIds === undefined ? undefined : JSON.parse(targetIds) as string[],
+    });
     const next = resolved
       ? visualTargetRectToPercentageGeometry(
           container.getBoundingClientRect(),
@@ -75,8 +81,8 @@ export function useVisualTargetGeometry({
     }
 
     setGeometry((previous) => (sameGeometry(previous, next) ? previous : next));
-    return resolved.observeElement;
-  }, [containerRef, elementId, rootRef, selector]);
+    return resolved.observeElements;
+  }, [containerRef, elementId, rootRef, selector, targetIds]);
 
   useLayoutEffect(() => {
     let disposed = false;
@@ -97,7 +103,9 @@ export function useVisualTargetGeometry({
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
     if (resizeObserver && canvasRoot) resizeObserver.observe(canvasRoot);
     if (resizeObserver && container) resizeObserver.observe(container);
-    if (resizeObserver && observedTarget) resizeObserver.observe(observedTarget);
+    if (resizeObserver && observedTarget) {
+      for (const member of observedTarget) resizeObserver.observe(member);
+    }
     if (resizeObserver && canvasRoot) {
       for (const target of canvasRoot.querySelectorAll<HTMLElement>(
         '[data-slide-element-id], [data-slide-cell-id], .element-content',
@@ -128,10 +136,12 @@ export function useVisualTargetFragmentGeometries({
   containerRef,
   rootRef,
   elementId,
+  targetElementIds,
   selector,
   canvasScale,
   contentRevision,
 }: UseVisualTargetGeometryOptions): VisualTargetGeometry[] {
+  const targetIds = JSON.stringify(targetElementIds);
   const [geometries, setGeometries] = useState<VisualTargetGeometry[]>([]);
   const measure = useCallback(() => {
     const container = containerRef.current;
@@ -140,7 +150,10 @@ export function useVisualTargetFragmentGeometries({
       setGeometries((previous) => previous.length ? [] : previous);
       return null;
     }
-    const resolved = resolveVisualTarget(canvasRoot, { elementId, selector });
+    const resolved = resolveVisualTarget(canvasRoot, {
+      elementId, selector,
+      targetElementIds: targetIds === undefined ? undefined : JSON.parse(targetIds) as string[],
+    });
     const containerRect = container.getBoundingClientRect();
     const rects = resolved?.textRects?.length ? resolved.textRects : resolved ? [resolved.rect] : [];
     const next = rects
@@ -151,8 +164,8 @@ export function useVisualTargetFragmentGeometries({
         ? previous
         : next
     ));
-    return resolved?.observeElement ?? null;
-  }, [containerRef, elementId, rootRef, selector]);
+    return resolved?.observeElements ?? null;
+  }, [containerRef, elementId, rootRef, selector, targetIds]);
 
   useLayoutEffect(() => {
     let disposed = false;
@@ -171,7 +184,9 @@ export function useVisualTargetFragmentGeometries({
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
     if (observer && canvasRoot) observer.observe(canvasRoot);
     if (observer && container) observer.observe(container);
-    if (observer && observedTarget) observer.observe(observedTarget);
+    if (observer && observedTarget) {
+      for (const member of observedTarget) observer.observe(member);
+    }
     window.addEventListener('resize', schedule);
     const fonts = document.fonts;
     fonts?.addEventListener?.('loadingdone', schedule);

@@ -3,6 +3,18 @@ import type { z } from 'zod';
 import { createNativeTeachingTools, getNativeTeachingToolNames } from './native-teaching-tools';
 
 describe('native classroom teaching tools', () => {
+  it('accepts a complete spotlight set and rejects ambiguous partial selectors', () => {
+    const schema = createNativeTeachingTools(['spotlight']).spotlight.inputSchema as z.ZodType;
+    const frame = { elementId: 'china', targetElementIds: ['china', 'capital-link', 'beijing'] };
+    expect(schema.parse(frame)).toEqual(frame);
+    expect(schema.parse({ elementId: 'china', selector: { quote: '中国' } })).toEqual({ elementId: 'china', selector: { quote: '中国' } });
+    for (const invalid of [
+      { targetElementIds: ['china'] }, { targetElementIds: ['china', 'china'] },
+      { targetElementIds: ['china', ' '] }, { elementId: 'heading' },
+      { selector: { quote: '中国' } }, { selector: { cellId: 'country' } },
+    ]) expect(schema.safeParse({ ...frame, ...invalid }).success).toBe(false);
+  });
+
   it('retains group and connector identity and rejects incompatible chart data', () => {
     const tools = createNativeTeachingTools(['wb_draw_shape', 'wb_draw_line', 'wb_draw_chart']);
     const line = { startX: 240, startY: 140, endX: 440, endY: 140, groupId: 'process', startAnchor: { elementId: 'node', side: 'right' } };

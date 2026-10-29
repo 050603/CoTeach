@@ -20,6 +20,7 @@ export interface LaserEffectOptions {
 
 export interface SpotlightEffectOptions {
   elementId: string;
+  targetElementIds?: string[];
   selector?: VisualTargetSelector;
   speechId?: string;
   endSpeechId?: string;

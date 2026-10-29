@@ -57,14 +57,15 @@ const BASELINE: GeneratedSlideContent = {
 };
 
 describe('slide content edit-mode directive', () => {
-  it('preserves authored native IDs during restored editing so source and visual targets remain addressable', async () => {
+  it.each([undefined, INSTRUCTION])('preserves authored IDs and the old text default during restored baseline editing (%s)', async (editDirective) => {
     const { aiCall } = makeCapturingAiCall(JSON.stringify(BASELINE));
     const content = await generateSceneContent(slideOutline(), aiCall, {
-      componentAuthoring: true, baselineContent: BASELINE, editDirective: INSTRUCTION,
+      componentAuthoring: true, baselineContent: BASELINE, editDirective,
       nativeDesignBaseline: '4615a98d', preserveNativeComposition: true,
     });
-    expect(content && 'elements' in content ? content.elements.map((element) => element.id) : [])
-      .toEqual(['text_baseline']);
+    if (!content || !('elements' in content)) throw new Error('Expected restored native slide');
+    expect(content.elements).toEqual([{ ...BASELINE.elements[0], defaultFontName: expect.any(String) }]);
+    expect(content.elements[0]).not.toHaveProperty('vAlign');
   });
 
   it.each([undefined, INSTRUCTION])('keeps native baseline editing compatible when new generation requires flow (%s)', async (editDirective) => {

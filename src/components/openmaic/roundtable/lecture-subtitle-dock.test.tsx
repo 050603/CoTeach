@@ -351,11 +351,8 @@ describe('teaching rail layout', () => {
     );
 
     const content = document.querySelector('[data-teaching-rail-content]') as HTMLElement;
-    expect(content.className).toContain(
-      'xl:grid-rows-[minmax(0,3fr)_minmax(0,2fr)]',
-    );
-    expect(screen.getByLabelText('课程思维导图缩略图').className).toContain('h-full');
-    expect(screen.getByLabelText('课程思维导图缩略图').className).not.toContain('h-[176px]');
+    expect(content.className).toContain('railWithMindMap');
+    expect(content.querySelector('[data-mind-map-toolbar]')).toContainElement(screen.getByRole('button', { name: '完整浏览课程思维导图' }));
     const viewportFrame = document.querySelector('[data-subtitle-viewport-frame]') as HTMLElement;
     expect(viewportFrame.className).toContain('overflow-hidden');
     const subtitleViewport = screen.getByLabelText('讲解字幕，可滚动浏览或拖动查看');

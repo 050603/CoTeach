@@ -147,27 +147,32 @@
 }
 @media (prefers-reduced-motion: reduce) { .concept { transition: none; } }
 
-/* The listening rail shares the explorer palette and keeps a fixed local hierarchy. */
-.liveMap { container-type: size; display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; padding: 8px 12px; overflow: hidden; color: #425961; background: #f7faf8; text-align: left; }
-.liveHeader { display: flex; align-items: center; gap: 6px; min-height: 18px; padding-right: 44px; color: #607b72; font-size: 10px; font-weight: 500; }
-.liveHeader > span { width: 5px; height: 5px; border-radius: 50%; background: var(--concept-color); }
-.livePath { display: -webkit-box; min-height: 16px; padding-right: 38px; overflow: hidden; -webkit-line-clamp: 1; -webkit-box-orient: vertical; color: #8a9a94; font-size: 10px; line-height: 16px; overflow-wrap: anywhere; }
-.liveTree { display: flex; flex: 1; min-height: 0; flex-direction: column; align-items: center; justify-content: center; padding-top: 5px; }
-.liveParent { max-width: 92%; overflow: hidden; color: #6d837b; font-size: 11px; line-height: 18px; text-align: center; text-overflow: ellipsis; white-space: nowrap; }
-.liveStem { width: 1px; height: 10px; flex-shrink: 0; background: #c8dbd1; }
-.liveCurrent { display: flex; align-items: center; gap: 9px; width: min(210px, 94%); min-height: 44px; flex-shrink: 0; padding: 8px 12px; border: 1px solid color-mix(in srgb, var(--concept-color) 55%, white); border-radius: 9px; background: #fff; box-shadow: 0 3px 12px #244f3a08; }
-.liveCurrent strong { display: -webkit-box; flex: 1; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; color: #294e50; font-size: 13px; font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }
-.liveRelated { position: relative; width: 100%; margin-top: 9px; }
-.liveChildren::before { position: absolute; top: -9px; left: 50%; width: 1px; height: 8px; background: #c8dbd1; content: ''; }
-.liveRelationLabel { margin-bottom: 4px; color: #8a9a94; font-size: 9px; line-height: 13px; text-align: center; }
-.liveRelatedNodes { display: flex; justify-content: center; gap: 7px; }
-.liveRelatedNodes > div { display: -webkit-box; flex: 1; min-width: 0; max-width: 160px; min-height: 36px; padding: 3px 7px; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; border: 1px solid #e3ebe6; border-radius: 6px; background: #ffffffb3; color: #6d837b; font-size: 11px; line-height: 16px; text-align: center; overflow-wrap: anywhere; }
-@container (max-height: 195px) {
-  .liveParent, .liveStem { display: none; }
-  .liveTree { padding-top: 2px; }
-  .liveRelated { margin-top: 5px; }
-  .liveChildren::before { display: none; }
-}
-@container (max-height: 140px) {
-  .liveRelated { display: none; }
-}
+/* Keep siblings on the same level and connect only authentic parent-child links. */
+.liveMap { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; padding: 0 16px 2px; overflow: hidden; color: #425961; background: transparent; text-align: left; }
+.liveHeader { display: flex; flex: 0 0 44px; align-items: center; gap: 6px; padding-right: 40px; color: #6b8179; font-size: 11px; }
+.liveHeader svg { color: var(--concept-color); }
+.liveTree { display: flex; flex: 1; min-height: 0; flex-direction: column; justify-content: flex-start; overflow: hidden; padding-top: 2px; }
+.liveAnchor { display: flex; flex-shrink: 0; align-items: center; gap: 8px; min-height: 28px; padding: 3px 8px; border: 1px solid transparent; border-radius: 8px; }
+.liveAnchor strong { flex: 1; min-width: 0; overflow: hidden; color: #445c54; font-size: 13px; font-weight: 600; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.liveBranches { flex-shrink: 0; margin: 0 0 0 15px; padding: 4px 0 0 15px; list-style: none; }
+.liveBranch { position: relative; height: 36px; padding-block: 2px; }
+.liveActiveBranch { height: 44px; }
+.liveBranch::before { position: absolute; top: -2px; bottom: -2px; left: -15px; width: 1px; background: #c6d8cf; content: ''; }
+.liveBranch:last-child::before { bottom: 50%; }
+.liveBranch::after { position: absolute; top: 50%; left: -15px; width: 15px; height: 1px; background: #c6d8cf; content: ''; }
+.liveNode { position: relative; display: flex; align-items: center; gap: 8px; height: 32px; min-width: 0; padding: 0 10px; border: 0; border-radius: 7px; color: #526c5e; }
+.liveNodeLabel { display: -webkit-box; flex: 1; min-width: 0; overflow: hidden; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 13px; line-height: 16px; overflow-wrap: anywhere; }
+.liveCurrent { border-color: color-mix(in srgb, var(--concept-color) 30%, white); background: #fff; box-shadow: 0 2px 7px #244f3a07; }
+.liveNode.liveCurrent { height: 40px; padding: 2px 9px; border-width: 1px; border-style: solid; }
+.liveCurrent .liveNodeLabel { line-height: 18px; }
+.liveCurrent::after { position: absolute; inset: 9px auto 9px -2px; width: 3px; border-radius: 3px; background: var(--concept-color); content: ''; }
+.liveAnchor.liveCurrent { position: relative; height: 44px; min-height: 44px; }
+.liveAnchor.liveCurrent strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 18px; white-space: normal; overflow-wrap: anywhere; }
+.liveCurrent .liveNodeLabel, .liveCurrent strong { color: #244f43; font-weight: 650; }
+.liveBadge { flex-shrink: 0; color: var(--concept-color); font-size: 10px; line-height: 18px; white-space: nowrap; }
+.liveBranchesWithoutParent { padding-top: 0; }
+.liveContinuationBranch { height: 20px; }
+.liveContinuation { height: 16px; padding-inline: 10px; border: 0; background: transparent; font-size: 13px; line-height: 16px; }
+:global(.dark) .liveHeader, :global(.dark) .liveAnchor:not(.liveCurrent) strong { color: #bdd8c9; }
+:global(.dark) .liveNode:not(.liveCurrent) { color: #abcbbb; }
+:global(.dark) .liveBranch::before, :global(.dark) .liveBranch::after { background: #4a7161; }

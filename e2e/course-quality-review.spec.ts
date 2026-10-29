@@ -25,6 +25,10 @@ for (const manualCheck of [false, true]) test(`teacher publishes ${manualCheck ?
     { id: 'body', type: 'text', left: 100, top: 150, width: 800, height: 350, rotate: 0, content: '<p style="font-size:28px">用学生实际表现支持你的教学判断。</p>', defaultFontName: 'Noto Sans SC', defaultColor: '#163B3C' },
   ] } } };
   const classroom = { id: classroomId, revision: 1, stage: { id: 'stage', name: '学习证据' }, scenes: [scene], createdAt: new Date().toISOString() };
+  if (!manualCheck) {
+    course.content._openmaicSceneOutlines.push({ ...course.content._openmaicSceneOutlines[0], id: 'outline-two', title: '证据与判断' });
+    classroom.scenes.push({ ...scene, id: 'slide-two', outlineId: 'outline-two', title: '证据与判断', order: 1 });
+  }
   const quality = null;
   let renderReview: unknown = null;
   let resourceRepairStarted = false, resourcePolls = 0;
@@ -84,6 +88,7 @@ for (const manualCheck of [false, true]) test(`teacher publishes ${manualCheck ?
   await expect(page.getByRole('button', { name: '确认并发布', exact: true })).toHaveCSS('background-color', 'rgb(0, 61, 165)');
   await expect(page.getByRole('tab', { name: '课程总览' })).toHaveCSS('color', 'rgb(0, 61, 165)');
   await expect(page.getByRole('tab')).toHaveCount(5);
+  await expect(page.getByText(course.name, { exact: true })).toHaveCount(1);
   await expect(page.getByRole('complementary', { name: '课程发布状态' })).toHaveCount(0);
   for (const viewport of [{ width: 820, height: 1180 }, { width: 390, height: 844 }, { width: 1280, height: 540 }]) {
     await page.setViewportSize(viewport);
@@ -127,16 +132,24 @@ for (const manualCheck of [false, true]) test(`teacher publishes ${manualCheck ?
   await page.reload();
   await expect(lesson.getByText('用学生实际表现支持你的教学判断。')).toBeVisible({ timeout: 60_000 });
   await expect(page).toHaveURL(/stage=ai-learning/);
-  for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 540 }]) {
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 1280, height: 540 }]) {
     await page.setViewportSize(viewport);
-    await expect(lesson.getByRole('button', { name: /展开课程目录/ })).toBeVisible();
-    await expect(lesson.getByRole('complementary', { name: '小节与页面' })).toBeHidden();
-    await lesson.getByRole('button', { name: /展开课程目录/ }).click();
-    await expect(lesson.getByRole('complementary', { name: '小节与页面' })).toBeVisible();
-    await lesson.getByRole('complementary', { name: '小节与页面' }).getByRole('button', { name: /学习证据/ }).click();
-    await expect(lesson.getByRole('button', { name: /展开课程目录/ })).toBeFocused();
-    await expect(lesson.getByRole('complementary', { name: '小节与页面' })).toBeHidden();
+    await expect(lesson.getByRole('complementary', { name: '小节与页面' })).toHaveCount(0);
+    await lesson.getByRole('button', { name: '展开页面目录', exact: true }).click();
+    const directory = lesson.locator('[data-course-directory]');
+    await expect(directory).toHaveAttribute('aria-hidden', 'false');
+    await expect(directory.getByRole('button', { name: '第 1 页：学习证据', exact: true })).toBeVisible();
+    if (!manualCheck) {
+      await directory.getByRole('button', { name: '第 2 页：证据与判断', exact: true }).click();
+      await expect(page).toHaveURL(/sceneId=outline-two/);
+      await expect(lesson.getByRole('link', { name: '编辑当前页' })).toHaveAttribute('href', /sceneId=outline-two.*returnTo=/);
+      if (viewport.width < 1024) await lesson.getByRole('button', { name: '展开页面目录', exact: true }).click();
+      await directory.getByRole('button', { name: '第 1 页：学习证据', exact: true }).click();
+      await expect(page).toHaveURL(/sceneId=outline(?:&|$)/);
+    }
+    if (await directory.getAttribute('aria-hidden') === 'false') await directory.getByRole('button', { name: '收起页面目录', exact: true }).click();
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    await page.screenshot({ path: info.outputPath(`course-preview-${viewport.width}x${viewport.height}.png`), fullPage: true });
   }
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.getByRole('tab', { name: '课程总览' }).click();
@@ -146,6 +159,22 @@ for (const manualCheck of [false, true]) test(`teacher publishes ${manualCheck ?
   await expect(page.getByRole('tab', { name: '教学内容' })).toHaveAttribute('aria-selected', 'true');
   await expect(page).toHaveURL(/sceneId=outline/);
   expect(learningWrites).toEqual([]);
+  for (const viewport of [{ width: 1280, height: 540 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    for (const name of ['课程总览', '教学内容', '课程资料', '课程设置', '检查与发布']) {
+      await page.getByRole('tab', { name, exact: true }).click();
+      const panel = page.getByRole('tabpanel', { name, exact: true });
+      await expect(panel).toBeVisible();
+      await expect.poll(() => panel.evaluate((panel) => {
+        window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' });
+        const bar = document.querySelector('.pbl-safe-bottom')!;
+        const gap = bar.getBoundingClientRect().top - panel.getBoundingClientRect().bottom;
+        const overflowing = document.documentElement.scrollHeight > window.innerHeight;
+        return { gap, clear: gap >= 12, compact: !overflowing || gap <= 48 };
+      }), { message: `${name} bottom spacing at ${viewport.width}×${viewport.height}` }).toMatchObject({ clear: true, compact: true });
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
   await page.getByRole('tab', { name: '检查与发布' }).click();
   const review = page.getByRole('tabpanel', { name: '检查与发布' });
   await expect(review).toBeVisible({ timeout: 60_000 });

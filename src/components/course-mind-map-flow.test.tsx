@@ -182,7 +182,8 @@ describe('CourseMindMapFlow', () => {
     render(<CourseMindMapFlow map={map} activeNodeId="steps" compact fillAvailableHeight />);
     const preview = screen.getByLabelText('当前讲授思维导图');
     expect(screen.getByLabelText('当前概念路径')).toHaveTextContent('抛锚式教学法 › 实施流程');
-    expect(preview).toHaveTextContent('下级概念');
+    const children = screen.getByRole('list', { name: '实施流程的下级概念' });
+    expect(within(children).getAllByRole('listitem')).toHaveLength(2);
     expect(preview).toHaveTextContent('创设情境');
     expect(preview).toHaveTextContent('确定问题');
     expect(screen.queryByRole('application')).toBeNull();
@@ -195,22 +196,106 @@ describe('CourseMindMapFlow', () => {
   it('keeps siblings distinct from children and follows playback immediately', () => {
     const { rerender } = render(<CourseMindMapFlow map={map} activeNodeId="context" compact />);
     const preview = screen.getByLabelText('当前讲授思维导图');
-    expect(preview).toHaveTextContent('同级概念');
+    const siblings = screen.getByRole('list', { name: '实施流程的下级概念' });
+    expect(within(siblings).getAllByRole('listitem')).toHaveLength(2);
     expect(preview.querySelector('[data-active-concept]')).toHaveTextContent('创设情境');
     expect(preview.querySelector('[data-context-concept="problem"]')).toBeInTheDocument();
     rerender(<CourseMindMapFlow map={map} activeNodeId="problem" compact />);
     expect(preview.querySelector('[data-active-concept]')).toHaveTextContent('确定问题');
-    expect(preview.querySelector('[data-context-concept="context"]')).toBeInTheDocument();
+    expect(preview.querySelector('[data-context-concept="context"]')).toBeNull();
+    expect(preview.querySelector('[data-map-continuation]')).toBeNull();
     expect(screen.getByLabelText('当前概念路径')).toHaveTextContent('抛锚式教学法 › 实施流程 › 确定问题');
     expect(flow.setViewport).not.toHaveBeenCalled();
   });
 
-  it('uses the course overview when a playback concept is unavailable and reports hidden children', () => {
+  it('uses a connected ellipsis for omitted concepts instead of a text count', () => {
     const additional = Array.from({ length: 6 }, (_, index) => ({ id: `extra-${index}`, label: `概念${index}`, parentId: 'course', knowledgePointIds: [] }));
     render(<CourseMindMapFlow map={{ ...map, nodes: [...map.nodes, ...additional] }} activeNodeId="missing" compact />);
     const preview = screen.getByLabelText('当前讲授思维导图');
     expect(preview.querySelector('[data-active-concept]')).toHaveTextContent('教学理论与方法');
-    expect(preview.querySelectorAll('[data-context-concept]')).toHaveLength(2);
-    expect(preview).toHaveTextContent('另有 6 个');
+    expect(preview.querySelectorAll('[data-context-concept]')).toHaveLength(6);
+    expect(screen.getByRole('listitem', { name: '还有后续概念' })).toHaveTextContent('⋯');
+    expect(preview).not.toHaveTextContent(/另有|展开查看/);
+  });
+
+  it('keeps a late active sibling visible in teaching order and never nests its peers under it', () => {
+    const nodes = Array.from({ length: 9 }, (_, order) => ({
+      id: `step-${order}`, label: `概念${order}`, parentId: 'steps', order, knowledgePointIds: [],
+    }));
+    const { rerender } = render(<CourseMindMapFlow map={{ ...map, nodes: [...map.nodes.slice(0, 5), ...nodes] }}
+      activeNodeId="step-8" height={220} compact />);
+    const siblings = screen.getByRole('list', { name: '实施流程的下级概念' });
+    expect(within(siblings).getAllByRole('listitem').map(item => item.textContent)).toEqual(['概念8当前讲授']);
+    expect(siblings.querySelector('[data-active-concept]')).toHaveAttribute('data-concept-id', 'step-8');
+    expect(siblings.querySelector('ul')).toBeNull();
+    expect(screen.queryByRole('listitem', { name: '还有后续概念' })).toBeNull();
+    rerender(<CourseMindMapFlow map={{ ...map, nodes: [...map.nodes.slice(0, 5), ...nodes] }}
+      activeNodeId="step-0" height={220} compact />);
+    expect(within(siblings).getAllByRole('listitem').map(item => item.textContent)).toEqual(['概念0当前讲授', '概念1', '概念2', '⋯']);
+  });
+
+  it('reduces surrounding branches when the actual preview gets shorter without hiding the active concept', () => {
+    let notifyResize: (() => void) | undefined;
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { notifyResize = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect');
+    bounds.mockReturnValue({ height: 360 } as DOMRect);
+    const extra = Array.from({ length: 3 }, (_, index) => ({
+      id: `later-${index}`, label: `后续概念${index}`, parentId: 'steps', knowledgePointIds: [],
+    }));
+    render(<CourseMindMapFlow map={{ ...map, nodes: [...map.nodes, ...extra] }} activeNodeId="context" compact fillAvailableHeight />);
+    expect(screen.getAllByRole('listitem')).toHaveLength(5);
+    bounds.mockReturnValue({ height: 136 } as DOMRect);
+    act(() => notifyResize?.());
+    expect(screen.getAllByRole('listitem')).toHaveLength(2);
+    expect(screen.getByLabelText('当前讲授思维导图').querySelector('[data-active-concept]')).toHaveTextContent('创设情境');
+    expect(screen.getByRole('listitem', { name: '还有后续概念' })).toHaveTextContent('⋯');
+  });
+
+  it('keeps the current concept and a real following peer in a short embedded viewport', () => {
+    const { rerender } = render(<CourseMindMapFlow map={map} activeNodeId="context" compact height={88} showPreviewHeader={false} />);
+    const preview = screen.getByLabelText('当前讲授思维导图');
+    expect(preview.querySelector('[data-active-concept]')).toHaveTextContent('创设情境');
+    expect(preview.querySelector('[data-context-concept="problem"]')).toHaveTextContent('确定问题');
+    expect(screen.queryByRole('listitem', { name: '还有后续概念' })).toBeNull();
+    expect(screen.queryByText('思维导图', { exact: true })).toBeNull();
+    rerender(<CourseMindMapFlow map={map} activeNodeId="problem" compact height={88} showPreviewHeader={false} />);
+    expect(preview.querySelector('[data-active-concept]')).toHaveTextContent('确定问题');
+    expect(screen.queryByRole('listitem', { name: '还有后续概念' })).toBeNull();
+  });
+
+  it('uses the space above the question entry for another concept before the continuation', () => {
+    const extra = Array.from({ length: 8 }, (_, order) => ({
+      id: `later-${order}`, label: `后续概念${order}`, parentId: 'steps', knowledgePointIds: [],
+    }));
+    render(<CourseMindMapFlow map={{ ...map, nodes: [...map.nodes, ...extra] }}
+      activeNodeId="context" compact height={115} showPreviewHeader={false} />);
+    expect(screen.getAllByRole('listitem').map(item => item.textContent)).toEqual(['创设情境当前讲授', '确定问题', '⋯']);
+  });
+
+  it('fills a taller preview with available concepts instead of stopping at five', () => {
+    const extra = Array.from({ length: 18 }, (_, order) => ({
+      id: `later-${order}`, label: `后续概念${order}`, parentId: 'steps', knowledgePointIds: [],
+    }));
+    render(<CourseMindMapFlow map={{ ...map, nodes: [...map.nodes, ...extra] }}
+      activeNodeId="context" compact height={500} showPreviewHeader={false} />);
+    const preview = screen.getByLabelText('当前讲授思维导图');
+    expect(preview.querySelectorAll('[data-context-concept]')).toHaveLength(11);
+    expect(screen.getByRole('listitem', { name: '还有后续概念' })).toHaveTextContent('⋯');
+  });
+
+  it.each([108, 110, 112, 114, 116])('shows a real child before the ellipsis in a %dpx embedded branch preview', height => {
+    const extra = Array.from({ length: 6 }, (_, order) => ({
+      id: `later-${order}`, label: `后续概念${order}`, parentId: 'steps', knowledgePointIds: [],
+    }));
+    render(<CourseMindMapFlow map={{ ...map, nodes: [...map.nodes, ...extra] }}
+      activeNodeId="steps" compact height={height} showPreviewHeader={false} />);
+    const preview = screen.getByLabelText('当前讲授思维导图');
+    expect(preview.querySelector('[data-active-concept]')).toHaveTextContent('实施流程');
+    expect(preview.querySelector('[data-context-concept="context"]')).toHaveTextContent('创设情境');
+    expect(screen.getAllByRole('listitem').map(item => item.textContent)).toEqual(['创设情境', '⋯']);
   });
 });

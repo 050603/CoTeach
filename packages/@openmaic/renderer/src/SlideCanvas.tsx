@@ -195,6 +195,7 @@ export function SlideCanvas(props: SlideCanvasProps) {
 
         <SpotlightOverlay
           options={effects?.spotlight}
+          canvasSize={{ width: viewportStyles.width, height: viewportStyles.height }}
           geometry={spotlightGeometry}
           geometries={spotlightGeometries}
         />

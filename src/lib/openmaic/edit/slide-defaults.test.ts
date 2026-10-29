@@ -69,4 +69,24 @@ describe('scene creation and duplication', () => {
     if (copiedImage.type !== 'image' || originalImage.type !== 'image') throw new Error('Expected image');
     expect(copiedImage.shadow).not.toBe(originalImage.shadow);
   });
+
+  it('remaps every member of a copied multi-element spotlight', () => {
+    const source = createBlankSlideScene('c1', '关系', 0);
+    if (source.type !== 'slide') throw new Error('Expected slide');
+    source.content.canvas.elements = ['country', 'capital', 'city'].map((id, index) => ({
+      id, type: 'text', left: index * 100, top: 100, width: 90, height: 44, rotate: 0,
+      content: `<p>${id}</p>`, defaultFontName: 'Noto Sans SC', defaultColor: '#000000',
+    }));
+    source.actions = [{
+      id: 'focus', type: 'spotlight', elementId: 'country', targetElementIds: ['country', 'capital', 'city'],
+      speechId: 'speech', endSpeechId: 'speech',
+    }, { id: 'speech', type: 'speech', text: '观察这条关系。' }];
+    const copy = duplicateSlideScene(source, '副本', 1);
+    if (copy.type !== 'slide') throw new Error('Expected slide');
+    const ids = copy.content.canvas.elements.map((element) => element.id);
+    expect(copy.actions?.[0]).toMatchObject({ elementId: ids[0], targetElementIds: ids });
+    expect(copy.actions?.[0]).toMatchObject({ speechId: copy.actions?.[1].id, endSpeechId: copy.actions?.[1].id });
+    expect(ids.every((id) => !['country', 'capital', 'city'].includes(id))).toBe(true);
+    expect(source.actions[0]).toHaveProperty('targetElementIds', ['country', 'capital', 'city']);
+  });
 });

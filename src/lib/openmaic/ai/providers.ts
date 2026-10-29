@@ -764,6 +764,12 @@ export const PROVIDERS: Record<ProviderId, ProviderConfig> = {
     icon: '/logos/deepseek.svg',
     models: [
       {
+        id: 'deepseek-v4.1-flash-1017',
+        name: 'DeepSeek V4.1 Flash 1017',
+        source: 'probed',
+        capabilities: { streaming: true, vision: true },
+      },
+      {
         id: 'deepseek-v4.1-flash',
         name: 'DeepSeek V4.1 Flash',
         contextWindow: 1048576,

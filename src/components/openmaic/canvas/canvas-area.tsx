@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { Maximize2, Play } from 'lucide-react';
 import { cn } from '@openmaic/lib/utils';
@@ -13,6 +13,8 @@ import type { Scene, StageMode } from '@openmaic/lib/types/stage';
 import { useI18n } from '@openmaic/lib/hooks/use-i18n';
 import { ClassroomCompletePageConnected } from '@openmaic/components/scene-renderers/classroom-complete';
 import { useWhiteboardPagesStore } from '@openmaic/lib/store/whiteboard-pages';
+import { resolveLectureChatPage, useLectureChatScope, useLectureChatSelection } from '@/components/openmaic-bridge/lecture-chat-context';
+import { PLAYBACK_MODAL_BLOCK_EVENT, type PlaybackModalBlockDetail } from '@openmaic/lib/playback/activity-events';
 
 interface CanvasAreaProps extends CanvasToolbarProps {
   readonly currentScene: Scene | null;
@@ -70,6 +72,24 @@ export function CanvasArea({
   const reviewStageId = useWhiteboardPagesStore((state) => state.reviewStageId);
   const stageId = currentScene?.stageId;
   const pageScope = currentScene ? JSON.stringify([stageId, currentScene.id]) : null;
+  const lectureScope = useLectureChatScope();
+  const selection = useLectureChatSelection();
+  const referencePage = lectureScope ? resolveLectureChatPage(currentScene, lectureScope.classroomId) : null;
+  const referencePageKey = referencePage ? JSON.stringify([referencePage.classroomId, referencePage.sceneId]) : null;
+  const [lectureBlock, setLectureBlock] = useState<{ pageScope: string | null; blocked: boolean } | null>(null);
+  const lectureEnabled = !!lectureScope && !lectureScope.readOnly;
+  const lectureInteractionBlocked = lectureEnabled && ((selection?.selecting && selection.pageKey === referencePageKey)
+    || (lectureBlock?.pageScope === pageScope && lectureBlock.blocked));
+  useEffect(() => {
+    if (!lectureEnabled) return;
+    const handleBlock = (event: Event) => {
+      const detail = (event as CustomEvent<PlaybackModalBlockDetail>).detail;
+      if (detail?.source !== 'lecture-chat') return;
+      setLectureBlock({ pageScope, blocked: detail.blocked });
+    };
+    window.addEventListener(PLAYBACK_MODAL_BLOCK_EVENT, handleBlock);
+    return () => window.removeEventListener(PLAYBACK_MODAL_BLOCK_EVENT, handleBlock);
+  }, [lectureEnabled, pageScope]);
   const retainedPages = savedPages.filter((page) => page.stageId === stageId && page.sceneId === currentScene?.id);
   const reviewingPage = reviewStageId === stageId && retainedPages.some((page) => page.id === reviewPageId);
   const whiteboardVisible = whiteboardOpen || reviewingPage;
@@ -91,7 +111,7 @@ export function CanvasArea({
 
   const handleSlideClick = useCallback(
     (e: React.MouseEvent) => {
-      if (!showControls || isLiveSession || autoAdvancePending || currentScene?.type !== 'slide') return;
+      if (!showControls || isLiveSession || autoAdvancePending || lectureInteractionBlocked || currentScene?.type !== 'slide') return;
       // Don't trigger page play/pause when clicking inside a video element's visual area.
       // Video elements may be visually covered by other slide elements (e.g. text),
       // so we check click coordinates against all video element bounding rects.
@@ -110,7 +130,7 @@ export function CanvasArea({
       }
       onPlayPause();
     },
-    [showControls, isLiveSession, autoAdvancePending, onPlayPause, currentScene?.type],
+    [showControls, isLiveSession, autoAdvancePending, lectureInteractionBlocked, onPlayPause, currentScene?.type],
   );
 
   const handleWhiteboardToggle = () => {
@@ -144,7 +164,7 @@ export function CanvasArea({
             'relative h-full max-h-full max-w-full overflow-hidden transition-all duration-700',
             readOnly ? 'w-full bg-transparent' : 'aspect-[16/9] bg-white dark:bg-gray-800',
             integrated || readOnly ? 'rounded-none shadow-none ring-0' : 'rounded-lg shadow-2xl',
-            showControls && !isLiveSession && !autoAdvancePending && currentScene?.type === 'slide' && 'cursor-pointer',
+            showControls && !isLiveSession && !autoAdvancePending && !lectureInteractionBlocked && currentScene?.type === 'slide' && 'cursor-pointer',
             readOnly && 'pointer-events-none select-none',
             !readOnly && (currentScene?.type === 'interactive'
               ? !integrated && 'shadow-blue-200/50 dark:shadow-blue-900/50 ring-1 ring-blue-900/5 dark:ring-blue-500/10'
@@ -272,7 +292,7 @@ export function CanvasArea({
           )}
 
           {/* Play hint — breathing button when idle or paused (slides only) */}
-          <AnimatePresence>
+          {!lectureInteractionBlocked && <AnimatePresence>
             {showPlayHint && (
               <motion.div
                 data-canvas-play-hint
@@ -311,7 +331,7 @@ export function CanvasArea({
                 </motion.div>
               </motion.div>
             )}
-          </AnimatePresence>
+          </AnimatePresence>}
         </div>
       </div>
 

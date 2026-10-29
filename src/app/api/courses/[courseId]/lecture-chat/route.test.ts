@@ -5,11 +5,16 @@ import type { LectureChatContext } from '@/lib/courses/lecture-chat-context';
 import type { LectureChatInput, LectureChatStreamEvent, LectureChatThread } from '@/lib/courses/lecture-chat-types';
 import type { LectureChatRequest } from '@/lib/courses/lecture-chat-store';
 import { createLectureChatTextFilter, lectureChatAnswer } from '@/lib/courses/lecture-chat-answer';
+import type { Scene } from '@openmaic/lib/types/stage';
 
 const mocks = vi.hoisted(() => ({ auth: vi.fn(), origin: vi.fn(), context: vi.fn(), evidence: vi.fn(),
-  claim: vi.fn(), history: vi.fn(), retain: vi.fn(), finish: vi.fn(), fail: vi.fn(), model: vi.fn(), stream: vi.fn(), capacity: vi.fn() }));
+  claim: vi.fn(), history: vi.fn(), retain: vi.fn(), finish: vi.fn(), fail: vi.fn(), model: vi.fn(), stream: vi.fn(), capacity: vi.fn(), images: vi.fn(), mediaAccess: vi.fn(), upload: vi.fn() }));
 vi.mock('@/lib/auth/request-guards', () => ({ authenticateRequest: mocks.auth, requireSameOrigin: mocks.origin }));
-vi.mock('@/lib/courses/lecture-chat-context', () => ({ loadLectureChatContext: mocks.context, resolveLectureChatEvidence: mocks.evidence }));
+vi.mock('@/lib/courses/lecture-chat-context', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/courses/lecture-chat-context')>(),
+  loadLectureChatContext: mocks.context, resolveLectureChatEvidence: mocks.evidence }));
+vi.mock('@/lib/courses/lecture-chat-reference-images', () => ({ resolveLectureChatReferenceImages: mocks.images }));
+vi.mock('@/lib/platform/classroom-media-access', () => ({ authorizeClassroomMediaRead: mocks.mediaAccess }));
+vi.mock('@/app/api/uploads/[id]/route', () => ({ GET: mocks.upload }));
 vi.mock('@/lib/courses/lecture-chat-store', () => ({ claimLectureChatRequest: mocks.claim, readLectureChatHistory: mocks.history,
   retainLectureChatAnswer: mocks.retain, finishLectureChatRequest: mocks.finish, failLectureChatRequest: mocks.fail }));
 vi.mock('@/lib/courses/knowledge-explanations', () => ({ resolveKnowledgeTutorModel: mocks.model }));
@@ -69,6 +74,151 @@ beforeEach(() => {
   mocks.model.mockResolvedValue({ model: 'configured-tutor-model', thinkingConfig: { enabled: false } });
   mocks.stream.mockImplementation(() => answerStream());
   mocks.capacity.mockImplementation((operation: () => Promise<unknown>) => operation());
+  mocks.images.mockResolvedValue([{ label: '页面概览', image: Buffer.from('real-image') }]);
+  mocks.mediaAccess.mockResolvedValue(null);
+});
+
+function referenceContext(): LectureChatContext {
+  return { ...context, slideScene: { id: 'scene', type: 'slide', content: { type: 'slide', canvas: { elements: [
+    { id: 'concept', type: 'text', content: '<p>监督学习</p>' },
+    { id: 'concept-two', type: 'text', content: '<p>无监督学习</p>' },
+    { id: 'diagram', type: 'image', src: 'server-image.png' },
+    { id: 'decoration', type: 'line' },
+  ] } } } as unknown as Scene };
+}
+
+describe('lecture reference requests', () => {
+  const referenceInput = { ...input, referenceElementIds: ['concept'], referencePageFingerprint: 'page-fingerprint' };
+  it('returns a version fingerprint without exposing the authored scene', async () => {
+    mocks.context.mockResolvedValue(referenceContext());
+    const result = await GET(new Request('https://app.test/api/courses/course/lecture-chat?classroomId=lecture&sceneId=scene'), route);
+    const history = await result.json();
+    expect(history.pageFingerprint).toBe('page-fingerprint');
+    expect(history).not.toHaveProperty('slideScene');
+  });
+  it('rejects malformed, duplicate, excessive, foreign, unsupported and outdated references before claiming', async () => {
+    mocks.context.mockResolvedValue(referenceContext());
+    for (const extra of [
+      { referenceElementIds: 'concept' }, { referenceElementIds: ['concept', 'concept'] },
+      { referenceElementIds: Array.from({ length: 9 }, (_, i) => String(i)) },
+      { referenceElementIds: ['foreign'] }, { referenceElementIds: ['decoration'] },
+      { referenceElementIds: [0] }, { referencePageFingerprint: undefined },
+    ]) expect((await POST(request({ ...referenceInput, ...extra }), route)).status).toBe(400);
+    const stale = await POST(request({ ...referenceInput, referencePageFingerprint: 'old-page' }), route);
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ error: 'LECTURE_CHAT_REFERENCE_CHANGED' });
+    expect(mocks.claim).not.toHaveBeenCalled();
+  });
+  it('resolves canonical references for the task, retrieval and model, ignoring submitted snapshots', async () => {
+    mocks.context.mockResolvedValue(referenceContext());
+    await events(await POST(request({ ...referenceInput, references: [{ text: 'fake definition' }] }), route));
+    expect(mocks.claim.mock.calls[0][0].references).toEqual([{ elementId: 'concept', type: 'text', text: '监督学习', pageFingerprint: 'page-fingerprint' }]);
+    expect(mocks.evidence.mock.calls[0][1]).toContain('监督学习');
+    expect(mocks.stream.mock.calls[0][0].system).toContain('监督学习');
+    expect(JSON.stringify(mocks.stream.mock.calls[0][0])).not.toContain('fake definition');
+    expect(mocks.images).not.toHaveBeenCalled();
+  });
+  it('sends actual images and numbering to the configured vision model', async () => {
+    mocks.context.mockResolvedValue(referenceContext());
+    mocks.model.mockResolvedValue({ model: 'configured-vision', modelInfo: { capabilities: { vision: true } } });
+    const result = await events(await POST(request({ ...referenceInput, referenceElementIds: ['concept', 'diagram'] }), route));
+    expect(result.some(event => event.type === 'done')).toBe(true);
+    expect(mocks.images).toHaveBeenCalledWith(expect.objectContaining({ id: 'scene' }), 'page-fingerprint', ['concept', 'diagram'],
+      expect.any(AbortSignal), expect.objectContaining({ authorizeMediaPath: expect.any(Function) }));
+    const content = mocks.stream.mock.calls[0][0].messages.at(-1).content;
+    expect(content).toContainEqual({ type: 'file', data: Buffer.from('real-image'), mediaType: 'image/png' });
+    expect(mocks.stream.mock.calls[0][0].model).toBe('configured-vision');
+    const authorize = mocks.images.mock.calls[0][4].authorizeMediaPath;
+    expect(await authorize('/api/openmaic/classroom-media/lecture/media/pic.png')).toBe(true);
+    expect(mocks.mediaAccess).toHaveBeenCalledWith(expect.any(Request), 'lecture', ['media', 'pic.png']);
+    expect(await authorize('/api/private/other')).toBe(false);
+  });
+  it('fails recoverably without a vision model or screenshot, never dropping images', async () => {
+    mocks.context.mockResolvedValue(referenceContext());
+    const visual = { ...referenceInput, referenceElementIds: ['diagram'] };
+    const unsupported = await events(await POST(request(visual), route));
+    expect(unsupported.find(event => event.type === 'error')).toMatchObject({ error: 'LECTURE_CHAT_VISION_UNAVAILABLE' });
+    expect(mocks.stream).not.toHaveBeenCalled();
+    mocks.model.mockResolvedValue({ model: 'configured-vision', modelInfo: { capabilities: { vision: true } } });
+    mocks.images.mockRejectedValue(new Error('capture failed'));
+    const failed = await events(await POST(request(visual), route));
+    expect(failed.find(event => event.type === 'error')).toMatchObject({ error: 'LECTURE_CHAT_REFERENCE_CAPTURE_FAILED' });
+    expect(mocks.stream).not.toHaveBeenCalled();
+  });
+  it('reads protected upload images through the existing student download authorization without privileged headers', async () => {
+    mocks.context.mockResolvedValue(referenceContext());
+    mocks.model.mockResolvedValue({ model: 'configured-vision', modelInfo: { capabilities: { vision: true } } });
+    await events(await POST(request({ ...referenceInput, referenceElementIds: ['diagram'] }, { headers: {
+      'Content-Type': 'application/json', origin: 'https://app.test', cookie: 'openpbl_student=student-cookie; openpbl_teacher=teacher-cookie',
+      'x-openpbl-role': 'teacher', range: 'bytes=1-2', 'x-openpbl-accel-redirect': '1',
+    } }), route));
+    const reader = mocks.images.mock.calls[0][4].readUploadAsset;
+    mocks.upload.mockResolvedValue(new Response(new Uint8Array([1, 2, 3]), { headers: { 'Content-Type': 'image/png' } }));
+    const pathname = '/api/uploads/00000000-0000-4000-8000-000000000001';
+    expect((await reader(pathname, new AbortController().signal)).status).toBe(200);
+    const forwarded = mocks.upload.mock.calls[0][0] as Request;
+    expect(forwarded.url).toBe(`https://app.test${pathname}`);
+    expect(forwarded.headers.get('cookie')).toContain('openpbl_student=student-cookie');
+    expect(forwarded.headers.get('x-openpbl-role')).toBe('student');
+    expect(forwarded.headers.has('range')).toBe(false);
+    expect(forwarded.headers.has('x-openpbl-accel-redirect')).toBe(false);
+    expect((await reader('/api/uploads/../private', new AbortController().signal)).status).toBe(404);
+    expect(mocks.upload).toHaveBeenCalledOnce();
+  });
+  it('retains the previous referenced concept for a follow-up and gives a new selection priority', async () => {
+    mocks.context.mockResolvedValue(referenceContext());
+    mocks.history.mockResolvedValue({ thread: { ...thread, messages: [
+      { id: 'q', role: 'student', content: '举个例子', requestId: 'previous', position: context.position, createdAt: '',
+        references: [{ elementId: 'concept', type: 'text', text: '监督学习', pageFingerprint: 'page-fingerprint' }] },
+      { id: 'a', role: 'assistant', content: '例如分类。', requestId: 'previous', position: context.position, createdAt: '' },
+    ] }, requests: [], writable: true });
+    await events(await POST(request({ ...input, message: '再举一个例子' }), route));
+    expect(mocks.claim.mock.calls[0][0].references).toMatchObject([{ elementId: 'concept', text: '监督学习' }]);
+    expect(mocks.stream.mock.calls[0][0].system).toContain('引用 1（text）：监督学习');
+    expect(mocks.stream.mock.calls[0][0].messages[0].content).toContain('监督学习');
+    await events(await POST(request({ ...referenceInput, referenceElementIds: ['concept-two'] }), route));
+    const system = mocks.stream.mock.calls.at(-1)![0].system;
+    expect(system).toContain('引用 1（text）：无监督学习');
+    expect(system).not.toContain('引用 1（text）：监督学习');
+  });
+  it('freezes inherited references for retry even after a later turn selects a different concept', async () => {
+    mocks.context.mockResolvedValue(referenceContext());
+    const reference = { elementId: 'concept', type: 'text', text: '监督学习', pageFingerprint: 'page-fingerprint' };
+    mocks.history.mockResolvedValue({ thread: { ...thread, messages: [
+      { id: 'failed', role: 'student', content: input.message, requestId: input.requestId, position: context.position, createdAt: '', references: [reference] },
+      { id: 'new', role: 'student', content: '另一个概念', requestId: 'later', position: context.position, createdAt: '',
+        references: [{ ...reference, elementId: 'concept-two', text: '无监督学习' }] },
+      { id: 'new-answer', role: 'assistant', content: '另一个解释', requestId: 'later', position: context.position, createdAt: '' },
+    ] }, requests: [], writable: true });
+    await events(await POST(request(), route));
+    expect(mocks.claim.mock.calls[0][0].references).toEqual([reference]);
+    expect(mocks.stream.mock.calls[0][0].system).toContain('引用 1（text）：监督学习');
+    expect(mocks.stream.mock.calls[0][0].system).not.toContain('引用 1（text）：无监督学习');
+  });
+  it('honors an explicit clear instead of reattaching an earlier reference to a new question', async () => {
+    mocks.context.mockResolvedValue(referenceContext());
+    mocks.history.mockResolvedValue({ thread: { ...thread, messages: [
+      { id: 'q', role: 'student', content: '举例', requestId: 'previous', position: context.position, createdAt: '',
+        references: [{ elementId: 'concept', type: 'text', text: '监督学习', pageFingerprint: 'page-fingerprint' }] },
+      { id: 'a', role: 'assistant', content: '分类。', requestId: 'previous', position: context.position, createdAt: '' },
+    ] }, requests: [], writable: true });
+    await events(await POST(request({ ...input, referenceElementIds: [] }), route));
+    expect(mocks.claim.mock.calls[0][0].references).toBeUndefined();
+    expect(mocks.stream.mock.calls[0][0].system).not.toContain('学生本轮所指页面内容');
+    expect(mocks.stream.mock.calls[0][0].messages[0].content).toContain('监督学习');
+    expect(mocks.images).not.toHaveBeenCalled();
+    const previous = await mocks.history();
+    previous.thread.messages.push(
+      { id: 'cleared-q', role: 'student', content: '新问题', requestId: 'cleared', position: context.position, createdAt: '' },
+      { id: 'cleared-a', role: 'assistant', content: '新回答', requestId: 'cleared', position: context.position, createdAt: '' },
+    );
+    await events(await POST(request({ ...input, requestId: 'after-clear' }), route));
+    expect(mocks.claim.mock.calls.at(-1)![0].references).toBeUndefined();
+    expect(mocks.stream.mock.calls.at(-1)![0].system).not.toContain('学生本轮所指页面内容');
+    previous.thread.messages = previous.thread.messages.filter((message: { id: string }) => message.id !== 'cleared-a');
+    await events(await POST(request({ ...input, requestId: 'after-failed-clear' }), route));
+    expect(mocks.claim.mock.calls.at(-1)![0].references).toBeUndefined();
+  });
 });
 
 describe('private page-scoped lecture chat route', () => {

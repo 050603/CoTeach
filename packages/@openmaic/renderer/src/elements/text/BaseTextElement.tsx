@@ -14,8 +14,6 @@ export function BaseTextElement({ elementInfo, target }: BaseTextElementProps) {
   const { shadowStyle } = useElementShadow(elementInfo.shadow);
 
   const vAlign = elementInfo.vAlign ?? 'top';
-  const justifyContent =
-    vAlign === 'middle' ? 'center' : vAlign === 'bottom' ? 'flex-end' : 'flex-start';
 
   return (
     <div
@@ -26,29 +24,28 @@ export function BaseTextElement({ elementInfo, target }: BaseTextElementProps) {
         left: `${elementInfo.left}px`,
         width: `${elementInfo.width}px`,
         height: `${elementInfo.height}px`,
-        // PowerPoint fills the entire shape rectangle with its solid/gradient
-        // fill, regardless of how much vertical room the text actually
-        // occupies. The inner .element-content div has height: auto so flex
-        // alignment can park the text at top/middle/bottom — but if the
-        // background lived there, a tall shape with short text (e.g. the 22
-        // empty paragraphs that author full-bleed black slide backgrounds in
-        // some decks) would only fill the content height and the slide's own
-        // background would bleed through below.
-        backgroundColor: elementInfo.fill,
         opacity: elementInfo.opacity,
       }}
     >
       <div
         className="rotate-wrapper"
         style={{
+          position: 'relative',
           width: '100%',
           height: '100%',
           transform: `rotate(${elementInfo.rotate}deg)`,
+          // Fill and outline belong to the whole rotated text box, even when
+          // the text only occupies a small part of its authored height.
+          backgroundColor: elementInfo.fill,
           display: 'flex',
           flexDirection: 'column',
-          justifyContent,
         }}
       >
+        <ElementOutline
+          width={elementInfo.width}
+          height={elementInfo.height}
+          outline={elementInfo.outline}
+        />
         <div
           className="element-content slide-renderer-prose"
           style={{
@@ -60,6 +57,11 @@ export function BaseTextElement({ elementInfo, target }: BaseTextElementProps) {
             overflowWrap: 'break-word',
             width: elementInfo.vertical ? 'auto' : '100%',
             height: elementInfo.vertical ? '100%' : 'auto',
+            flexShrink: 0,
+            // Unlike center/end justification, auto margins become zero when
+            // content exceeds the box, keeping its first line accessible.
+            marginTop: vAlign === 'top' ? 0 : 'auto',
+            marginBottom: vAlign === 'middle' ? 'auto' : 0,
             textShadow: shadowStyle,
             // Keep read-only playback on the same metrics used by the editor,
             // generation prompt and deterministic layout audit. Browser
@@ -74,11 +76,6 @@ export function BaseTextElement({ elementInfo, target }: BaseTextElementProps) {
             ...({ '--paragraphSpace': `${elementInfo.paragraphSpace ?? 5}px` } as CSSProperties),
           }}
         >
-          <ElementOutline
-            width={elementInfo.width}
-            height={elementInfo.height}
-            outline={elementInfo.outline}
-          />
           <div
             className="text ProseMirror-static"
             style={{

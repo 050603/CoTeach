@@ -86,6 +86,15 @@ describe('generated JSON Schema — Stage', () => {
 
 describe('generated JSON Schema — Action', () => {
   const v = validator('Action');
+  it('accepts an explicit spotlight set and rejects partial or mixed selectors', () => {
+    const frame = { id: 'fact', type: 'spotlight', elementId: 'china', targetElementIds: ['china', 'capital-link', 'beijing'] };
+    expect(v(frame)).toBe(true);
+    for (const invalid of [
+      { targetElementIds: ['china'] }, { targetElementIds: ['china', 'china'] },
+      { targetElementIds: ['china', ' '] }, { targetElementIds: ['china', 12] },
+      { selector: { quote: '中国' } }, { selector: { cellId: 'country' } }, { type: 'laser' },
+    ]) expect(v({ ...frame, ...invalid })).toBe(false);
+  });
   it('accepts a spotlight action', () => {
     expect(v({ id: 'a', type: 'spotlight', elementId: 'e' })).toBe(true);
     expect(v({

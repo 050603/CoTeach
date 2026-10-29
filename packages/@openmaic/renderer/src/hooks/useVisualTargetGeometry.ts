@@ -4,7 +4,7 @@ import { useCallback, useLayoutEffect, useState, type RefObject } from 'react';
 import type { PercentageGeometry } from '../utils/geometry';
 import {
   resolveVisualTarget,
-  resolveVisualTargetGeometry,
+  visualTargetRectToPercentageGeometry,
   type ResolveVisualTargetGeometryOptions,
   type VisualTarget,
 } from '../utils/visualTarget';
@@ -19,83 +19,92 @@ function sameGeometries(a: PercentageGeometry[], b: PercentageGeometry[]): boole
   return a.length === b.length && a.every((geometry, index) => sameGeometry(geometry, b[index] ?? null));
 }
 
+function useVisualTargetMeasurements(
+  rootRef: RefObject<HTMLElement | null> | undefined,
+  target: VisualTarget | undefined,
+) {
+  const [measurement, setMeasurement] = useState<{
+    geometry: PercentageGeometry | null;
+    fragments: PercentageGeometry[];
+  }>({ geometry: null, fragments: [] });
+  const elementId = target?.elementId;
+  const targetIds = JSON.stringify(target?.targetElementIds);
+  const cellId = target?.selector && 'cellId' in target.selector ? target.selector.cellId : undefined;
+  const rowIndex = target?.selector && 'rowIndex' in target.selector ? target.selector.rowIndex : undefined;
+  const quote = target?.selector?.quote;
+  const occurrence = target?.selector?.occurrence;
+
+  const measure = useCallback(() => {
+    const root = rootRef?.current;
+    const selector = cellId !== undefined
+      ? { cellId, quote, occurrence }
+      : rowIndex !== undefined ? { rowIndex, quote, occurrence }
+        : quote !== undefined ? { quote, occurrence } : undefined;
+    const resolved = root && elementId ? resolveVisualTarget(root, {
+      elementId,
+      targetElementIds: targetIds === undefined ? undefined : JSON.parse(targetIds) as string[],
+      selector,
+    }) : null;
+    const rootRect = root?.getBoundingClientRect();
+    const geometry = resolved && rootRect
+      ? visualTargetRectToPercentageGeometry(rootRect, resolved.rect) : null;
+    const rects = resolved?.textRects?.length ? resolved.textRects : resolved ? [resolved.rect] : [];
+    const fragments = rootRect ? rects
+      .map((rect) => visualTargetRectToPercentageGeometry(rootRect, rect))
+      .filter((rect): rect is PercentageGeometry => rect !== null) : [];
+    setMeasurement((previous) => (
+      sameGeometry(previous.geometry, geometry) && sameGeometries(previous.fragments, fragments)
+        ? previous : { geometry, fragments }
+    ));
+    return resolved?.observeElements ?? [];
+  }, [cellId, elementId, occurrence, quote, rootRef, rowIndex, targetIds]);
+
+  useLayoutEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- measure before paint so cues never flash at their previous target
+    const members = measure();
+    const root = rootRef?.current;
+    if (!root || !elementId) return;
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => { measure(); });
+    observer?.observe(root);
+    for (const member of members) observer?.observe(member);
+    // Target replacement and text/scale changes can leave the canvas size intact.
+    const mutations = typeof MutationObserver === 'undefined' ? undefined : new MutationObserver((records) => {
+      if (!records.some((record) => record.type !== 'attributes'
+        || (record.target instanceof Element && (
+          record.target === root || record.target.closest('[data-slide-element-id]')
+          || record.target.querySelector('[data-slide-element-id]')
+        )))) return;
+      for (const member of measure()) observer?.observe(member);
+    });
+    mutations?.observe(root, {
+      subtree: true, childList: true, characterData: true, attributes: true,
+      attributeFilter: ['style', 'class', 'data-slide-element-id', 'data-slide-cell-id', 'data-slide-row-index'],
+    });
+    const remeasure = () => { measure(); };
+    window.addEventListener('resize', remeasure);
+    const fonts = root.ownerDocument.fonts;
+    let cancelled = false;
+    void fonts?.ready.then(() => { if (!cancelled) measure(); });
+    fonts?.addEventListener?.('loadingdone', remeasure);
+    return () => {
+      cancelled = true;
+      observer?.disconnect();
+      mutations?.disconnect();
+      window.removeEventListener('resize', remeasure);
+      fonts?.removeEventListener?.('loadingdone', remeasure);
+    };
+  }, [elementId, measure, rootRef]);
+  return measurement;
+}
+
 export function useVisualTargetGeometry(
   rootRef: RefObject<HTMLElement | null> | undefined,
   target: VisualTarget | undefined,
   options: ResolveVisualTargetGeometryOptions = {},
 ): PercentageGeometry | null {
-  const [geometry, setGeometry] = useState<PercentageGeometry | null>(null);
-  const elementId = target?.elementId;
-  const cellId = target?.selector && 'cellId' in target.selector
-    ? target.selector.cellId
-    : undefined;
-  const rowIndex = target?.selector && 'rowIndex' in target.selector
-    ? target.selector.rowIndex
-    : undefined;
-  const quote = target?.selector?.quote;
-  const occurrence = target?.selector?.occurrence;
-  const quoteRect = options.quoteRect;
-
-  const getRoot = useCallback(() => rootRef?.current ?? null, [rootRef]);
-
-  const measure = useCallback(() => {
-    const root = getRoot();
-    if (!root || !elementId) {
-      setGeometry((previous) => (previous === null ? previous : null));
-      return;
-    }
-    const selector = cellId !== undefined
-      ? { cellId, quote, occurrence }
-      : rowIndex !== undefined
-        ? { rowIndex, quote, occurrence }
-      : quote !== undefined
-        ? { quote, occurrence }
-        : undefined;
-    const next = resolveVisualTargetGeometry(
-      root,
-      { elementId, selector },
-      { quoteRect },
-    );
-    setGeometry((previous) => (sameGeometry(previous, next) ? previous : next));
-  }, [cellId, elementId, getRoot, occurrence, quote, quoteRect, rowIndex]);
-
-  useLayoutEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- measure before paint so a newly selected cue never flashes at the previous target
-    measure();
-    const root = getRoot();
-    if (!root || !elementId) return;
-
-    const observer = typeof ResizeObserver === 'undefined'
-      ? undefined
-      : new ResizeObserver(measure);
-    observer?.observe(root);
-    const selector = cellId !== undefined
-      ? { cellId, quote, occurrence }
-      : rowIndex !== undefined
-        ? { rowIndex, quote, occurrence }
-      : quote !== undefined
-        ? { quote, occurrence }
-        : undefined;
-    const resolved = resolveVisualTarget(root, { elementId, selector });
-    if (resolved && resolved.observeElement !== root) observer?.observe(resolved.observeElement);
-
-    window.addEventListener('resize', measure);
-    const fonts = root.ownerDocument.fonts;
-    let cancelled = false;
-    void fonts?.ready.then(() => {
-      if (!cancelled) measure();
-    });
-    fonts?.addEventListener?.('loadingdone', measure);
-
-    return () => {
-      cancelled = true;
-      observer?.disconnect();
-      window.removeEventListener('resize', measure);
-      fonts?.removeEventListener?.('loadingdone', measure);
-    };
-  }, [cellId, elementId, getRoot, measure, occurrence, quote, quoteRect, rowIndex]);
-
-  return geometry;
+  const { geometry, fragments } = useVisualTargetMeasurements(rootRef, target);
+  return options.quoteRect === 'first-fragment' && target?.selector?.quote !== undefined
+    ? fragments[0] ?? geometry : geometry;
 }
 
 /** Resolve up to four ordered laser waypoints without creating variable hook counts. */
@@ -109,77 +118,13 @@ export function useVisualTargetPathGeometry(
   const fourth = useVisualTargetGeometry(rootRef, targets?.[3]);
   if (!targets || targets.length === 0) return [];
   const resolved = [first, second, third, fourth].slice(0, targets.length);
-  return resolved.every((geometry): geometry is PercentageGeometry => geometry !== null)
-    ? resolved
-    : null;
+  return resolved.every((geometry): geometry is PercentageGeometry => geometry !== null) ? resolved : null;
 }
 
-/** Resolve every rendered line fragment for a quote, or one box for a whole target. */
+/** One box per rendered quote line, or a single box for a complete/composite target. */
 export function useVisualTargetFragmentGeometries(
   rootRef: RefObject<HTMLElement | null> | undefined,
   target: VisualTarget | undefined,
 ): PercentageGeometry[] {
-  const [geometries, setGeometries] = useState<PercentageGeometry[]>([]);
-  const elementId = target?.elementId;
-  const cellId = target?.selector && 'cellId' in target.selector
-    ? target.selector.cellId
-    : undefined;
-  const rowIndex = target?.selector && 'rowIndex' in target.selector
-    ? target.selector.rowIndex
-    : undefined;
-  const quote = target?.selector?.quote;
-  const occurrence = target?.selector?.occurrence;
-  const getRoot = useCallback(() => rootRef?.current ?? null, [rootRef]);
-  const measure = useCallback(() => {
-    const root = getRoot();
-    if (!root || !elementId) {
-      setGeometries((previous) => previous.length ? [] : previous);
-      return;
-    }
-    const selector = cellId !== undefined
-      ? { cellId, quote, occurrence }
-      : rowIndex !== undefined
-        ? { rowIndex, quote, occurrence }
-      : quote !== undefined ? { quote, occurrence } : undefined;
-    const resolved = resolveVisualTarget(root, { elementId, selector });
-    const rootRect = root.getBoundingClientRect();
-    const rects = resolved?.textRects?.length ? resolved.textRects : resolved ? [resolved.rect] : [];
-    const next = rects.map((rect) => ({
-      x: ((rect.left - rootRect.left) / rootRect.width) * 100,
-      y: ((rect.top - rootRect.top) / rootRect.height) * 100,
-      w: (rect.width / rootRect.width) * 100,
-      h: (rect.height / rootRect.height) * 100,
-      centerX: ((rect.left + rect.width / 2 - rootRect.left) / rootRect.width) * 100,
-      centerY: ((rect.top + rect.height / 2 - rootRect.top) / rootRect.height) * 100,
-    }));
-    setGeometries((previous) => sameGeometries(previous, next) ? previous : next);
-  }, [cellId, elementId, getRoot, occurrence, quote, rowIndex]);
-
-  useLayoutEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- quote fragments require DOM measurement before paint
-    measure();
-    const root = getRoot();
-    if (!root || !elementId) return;
-    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
-    observer?.observe(root);
-    const selector = cellId !== undefined
-      ? { cellId, quote, occurrence }
-      : rowIndex !== undefined
-        ? { rowIndex, quote, occurrence }
-      : quote !== undefined ? { quote, occurrence } : undefined;
-    const resolved = resolveVisualTarget(root, { elementId, selector });
-    if (resolved && resolved.observeElement !== root) observer?.observe(resolved.observeElement);
-    window.addEventListener('resize', measure);
-    const fonts = root.ownerDocument.fonts;
-    let cancelled = false;
-    void fonts?.ready.then(() => { if (!cancelled) measure(); });
-    fonts?.addEventListener?.('loadingdone', measure);
-    return () => {
-      cancelled = true;
-      observer?.disconnect();
-      window.removeEventListener('resize', measure);
-      fonts?.removeEventListener?.('loadingdone', measure);
-    };
-  }, [cellId, elementId, getRoot, measure, occurrence, quote, rowIndex]);
-  return geometries;
+  return useVisualTargetMeasurements(rootRef, target).fragments;
 }

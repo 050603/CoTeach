@@ -65,6 +65,33 @@ beforeEach(() => {
 });
 
 describe('active native PPT-only regeneration', () => {
+  it('returns a consistently rebound whole-block spotlight while preserving saved narration', async () => {
+    const { ctx, tool } = setup([nativeText('new-body', originalText), nativeText('new-condition', '继续任务时保留必要条件')]);
+    if (ctx.content.type !== 'slide') throw new Error('fixture');
+    ctx.content.canvas.elements.push(nativeText('old-condition', '继续任务时保留必要条件'));
+    ctx.actions![1] = { ...ctx.actions![1], type: 'spotlight', elementId: 'old-body',
+      targetElementIds: ['old-body', 'old-condition'] };
+    const before = structuredClone(ctx);
+    const result = await tool.execute('redraw', { sceneId: 'scene' });
+    expect(result.details.actions[1]).toEqual({ ...ctx.actions![1], elementId: 'new-body',
+      targetElementIds: ['new-body', 'new-condition'], selector: undefined });
+    expect(result.details.actions.filter((action) => action.type !== 'spotlight'))
+      .toEqual(before.actions!.filter((action) => action.type !== 'spotlight'));
+    expect(ctx).toEqual(before);
+  });
+
+  it('omits an optional whole-block spotlight if a redraw cannot bind every saved member', async () => {
+    const { ctx, tool } = setup();
+    if (ctx.content.type !== 'slide') throw new Error('fixture');
+    ctx.content.canvas.elements.push(nativeText('old-condition', '继续任务时保留必要条件'));
+    ctx.actions![1] = { ...ctx.actions![1], type: 'spotlight', elementId: 'old-body',
+      targetElementIds: ['old-body', 'old-condition'] };
+    const result = await tool.execute('redraw', { sceneId: 'scene' });
+    expect(result.details.content?.elements[0]?.id).toBe('new-body');
+    expect(result.details.actions).toEqual(ctx.actions!.filter((action) => action.type !== 'spotlight'));
+    expect(result.details.content?.qualityDiagnostics).toContainEqual(expect.stringContaining('omitted this optional cue'));
+  });
+
   it('uses one restored-native request with original sources and saved manuscript; preserves all speech/audio/quiz/board fields', async () => {
     const { ctx, aiCall, tool } = setup();
     const before = structuredClone(ctx);

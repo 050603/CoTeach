@@ -6,7 +6,7 @@ import { useSceneSelector } from '@openmaic/lib/contexts/scene-context';
 import { useCanvasStore } from '@openmaic/lib/store/canvas';
 import type { SlideContent } from '@openmaic/lib/types/stage';
 import type { PPTElement } from '@openmaic/dsl';
-import { visualTargetKey } from '@openmaic/lib/utils/visual-target';
+import { padSpotlightGeometry, visualTargetKey } from '@openmaic/lib/utils/visual-target';
 import {
   useVisualTargetFragmentGeometries,
   useVisualTargetGeometry,
@@ -32,6 +32,8 @@ export function SpotlightOverlay({ rootRef }: SpotlightOverlayProps) {
   const spotlightElementId = useCanvasStore.use.spotlightElementId();
   const spotlightOptions = useCanvasStore.use.spotlightOptions();
   const canvasScale = useCanvasStore.use.canvasScale();
+  const viewportSize = useCanvasStore.use.viewportSize();
+  const viewportRatio = useCanvasStore.use.viewportRatio();
   const containerRef = useRef<HTMLDivElement>(null);
   const maskId = `spotlight-mask-${useId().replace(/:/g, '')}`;
 
@@ -40,13 +42,15 @@ export function SpotlightOverlay({ rootRef }: SpotlightOverlayProps) {
   );
 
   const selector = spotlightOptions?.selector;
+  const targetElementIds = spotlightOptions?.targetElementIds;
   const targetKey = spotlightElementId
-    ? visualTargetKey({ elementId: spotlightElementId, selector })
+    ? visualTargetKey({ elementId: spotlightElementId, targetElementIds, selector })
     : 'inactive';
   const rect = useVisualTargetGeometry({
     containerRef,
     rootRef,
     elementId: spotlightElementId,
+    targetElementIds,
     selector,
     canvasScale,
     contentRevision: elements,
@@ -55,11 +59,13 @@ export function SpotlightOverlay({ rootRef }: SpotlightOverlayProps) {
     containerRef,
     rootRef,
     elementId: spotlightElementId,
+    targetElementIds,
     selector,
     canvasScale,
     contentRevision: elements,
   });
-  const rects = fragments.length ? fragments : rect ? [rect] : [];
+  const rects = (fragments.length ? fragments : rect ? [rect] : [])
+    .map((fragment) => padSpotlightGeometry(fragment, viewportSize, viewportSize * viewportRatio));
 
   const active = !!spotlightElementId && !!spotlightOptions && !!rect;
   const dimness = spotlightOptions?.dimness ?? 0.7;
@@ -75,6 +81,7 @@ export function SpotlightOverlay({ rootRef }: SpotlightOverlayProps) {
             key={`spotlight-${targetKey}`}
             data-visual-cue="spotlight"
             data-visual-target-id={spotlightElementId}
+            data-visual-target-ids={targetElementIds?.join(' ')}
             // Phrase-timed emphasis must be visible at its audio cue; waiting
             // for the previous target's exit and a fade-in delays the lesson.
             initial={{ opacity: 1 }}
@@ -95,12 +102,14 @@ export function SpotlightOverlay({ rootRef }: SpotlightOverlayProps) {
                   <rect x="0" y="0" width="100" height="100" fill="white" />
                   {/* Black rectangle = hide mask layer (highlighted area / cutout) */}
                   {rects.map((fragment, index) => (
-                    <motion.rect
+                    <rect
                       key={index}
                       fill="black"
-                      initial={{ x: fragment.x - 2, y: fragment.y - 2, width: fragment.w + 4, height: fragment.h + 4, rx: 2 }}
-                      animate={{ x: fragment.x - 0.4, y: fragment.y - 0.6, width: fragment.w + 0.8, height: fragment.h + 1.2, rx: 1 }}
-                      transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+                      x={fragment.x}
+                      y={fragment.y}
+                      width={fragment.w}
+                      height={fragment.h}
+                      rx={0.4}
                     />
                   ))}
                 </mask>
@@ -123,13 +132,18 @@ export function SpotlightOverlay({ rootRef }: SpotlightOverlayProps) {
               {rects.map((fragment, index) => (
                 <motion.rect
                   key={index}
-                  initial={{ x: fragment.x - 2, y: fragment.y - 2, width: fragment.w + 4, height: fragment.h + 4, opacity: 0, rx: 2 }}
-                  animate={{ x: fragment.x - 0.4, y: fragment.y - 0.6, width: fragment.w + 0.8, height: fragment.h + 1.2, opacity: 1, rx: 1 }}
+                  x={fragment.x}
+                  y={fragment.y}
+                  width={fragment.w}
+                  height={fragment.h}
+                  rx={0.4}
+                  initial={{ opacity: 1 }}
+                  animate={{ opacity: 1 }}
                   fill="none"
                   stroke="rgba(255,255,255,0.7)"
                   strokeWidth="1.2"
                   style={{ vectorEffect: 'non-scaling-stroke' } as React.CSSProperties}
-                  transition={{ duration: 0.35, delay: 0.03, ease: [0.16, 1, 0.3, 1] }}
+                  transition={{ duration: 0.08 }}
                 />
               ))}
             </svg>

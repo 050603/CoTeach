@@ -19,7 +19,7 @@ vi.mock('@/lib/platform/repository', () => ({ PlatformError: class extends Error
   constructor(public code: string, message: string, public status: number) { super(message); }
 } }));
 
-import { loadLectureChatContext, resolveLectureChatEvidence, type LectureChatContext } from './lecture-chat-context';
+import { loadLectureChatContext, resolveLectureChatEvidence, resolveLectureChatReferences, type LectureChatContext } from './lecture-chat-context';
 import { lectureChatSystemPrompt } from './lecture-chat-answer';
 
 const source = (overrides: Partial<CourseEvidenceSource> = {}): CourseEvidenceSource => ({
@@ -75,6 +75,22 @@ beforeEach(() => {
 });
 
 describe('lecture chat authored context and access', () => {
+  it('resolves complete authored text only from the authorized page and its exact version', async () => {
+    mainScenes[0] = lectureScene({ content: { type: 'slide', canvas: { elements: [
+      { id: 'concept', type: 'text', content: '<p>关键定义 &amp; 条件</p><p>完整的第二段。</p>' },
+      { id: 'math', type: 'latex', latex: 'E=mc^2' }, { id: 'line', type: 'line' },
+    ] } } });
+    const context = await loadLectureChatContext('course', 'student', page, position);
+    const refs = resolveLectureChatReferences(context, ['math', 'concept'], context.sceneFingerprint);
+    expect(refs.map(ref => ref.elementId)).toEqual(['math', 'concept']);
+    expect(refs[0].text).toContain('E=mc^2');
+    expect(refs[1].text).toContain('关键定义 & 条件');
+    expect(refs[1].text).toContain('完整的第二段。');
+    expect(() => resolveLectureChatReferences(context, ['concept'], 'stale')).toThrow(expect.objectContaining({ code: 'LECTURE_CHAT_REFERENCE_CHANGED' }));
+    for (const ids of [['foreign'], ['line'], ['concept', 'concept'], []]) {
+      expect(() => resolveLectureChatReferences(context, ids, context.sceneFingerprint)).toThrow(expect.objectContaining({ code: 'INVALID_LECTURE_CHAT_REFERENCE' }));
+    }
+  });
   it('loads the enrolled student only, and derives the current lecture from saved authored actions', async () => {
     const context = await loadLectureChatContext('course', 'student', page, position);
     expect(context).toMatchObject({ courseId: 'course', studentId: 'student', participationId: 'participation', templateVersionId: 'version',

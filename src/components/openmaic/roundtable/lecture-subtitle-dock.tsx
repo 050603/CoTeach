@@ -7,6 +7,7 @@ import type { PointerEvent as ReactPointerEvent } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  GitBranch,
   Pause,
   Play,
   MousePointer2,
@@ -328,6 +329,8 @@ export function LectureSubtitleDock({
   onToggleAutoPlay,
 }: LectureSubtitleDockProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const railContentRef = useRef<HTMLDivElement>(null);
+  const [condensedMindMap, setCondensedMindMap] = useState(false);
   const browsingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragRef = useRef<{ pointerId: number; startY: number; scrollTop: number } | null>(null);
   const didDragRef = useRef(false);
@@ -361,6 +364,19 @@ export function LectureSubtitleDock({
     return graph?.nodes.find((node) => node.relatedLessonIds?.includes(currentScene?.id ?? ''))?.id ?? null;
   }, [currentScene?.id, currentScene?.knowledgePointIds, graph?.nodes, points]);
   const hasKnowledgeGraph = Boolean(mindMap?.nodes.length || graph?.nodes.length || points.length);
+
+  useEffect(() => {
+    const content = railContentRef.current;
+    if (!content) return;
+    const measure = () => {
+      const height = content.getBoundingClientRect().height;
+      if (height > 0) setCondensedMindMap(height < 188);
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(content);
+    measure();
+    return () => observer.disconnect();
+  }, []);
 
   const revealSubtitleHistory = useCallback(() => {
     setIsBrowsingSubtitles(true);
@@ -435,7 +451,7 @@ export function LectureSubtitleDock({
   return (
     <aside
       aria-label="AI 授课字幕与播放控制"
-      className={cn(responsiveStyles.dock, "relative z-10 flex min-h-0 w-full shrink-0 overflow-hidden border-t border-slate-200/80 bg-white/96 dark:border-white/10 dark:bg-slate-950/96 xl:h-full xl:w-[19rem] xl:border-l xl:border-t-0 xl:bg-[linear-gradient(180deg,rgba(255,255,255,0.98)_0%,rgba(252,254,253,0.97)_48%,rgba(241,249,246,0.94)_76%,rgba(255,255,255,0.98)_100%)] xl:dark:bg-[linear-gradient(180deg,rgba(2,6,23,0.98)_0%,rgba(8,20,31,0.97)_52%,rgba(10,36,34,0.82)_76%,rgba(2,6,23,0.98)_100%)]")}
+      className={cn(responsiveStyles.dock, "relative z-10 flex min-h-0 w-full shrink-0 overflow-hidden border-t border-slate-200/80 bg-white dark:border-white/10 dark:bg-slate-950 xl:h-full xl:w-[19rem] xl:border-l xl:border-t-0")}
     >
       <LectureChat activeActionIndex={activeActionIndex} mediaTimeMs={mediaTimeMs} engineMode={engineMode}
         knowledgeLabel={points.find((point) => point.id === activeKnowledgePointId)?.name
@@ -484,9 +500,11 @@ export function LectureSubtitleDock({
         <div
           className={cn(
             'relative min-h-0 min-w-0 overflow-hidden px-4 xl:px-5',
-            !lectureChat.expanded && hasKnowledgeGraph && 'grid grid-rows-[minmax(0,1fr)_auto] xl:grid-rows-[minmax(0,3fr)_minmax(0,2fr)]',
+            !lectureChat.expanded && hasKnowledgeGraph && responsiveStyles.railWithMindMap,
           )}
           data-teaching-rail-content
+          data-mind-map-condensed={condensedMindMap || undefined}
+          ref={railContentRef}
         >
           {lectureChat.expanded ? lectureChat.transcript : <>
           <div className="relative h-[112px] min-h-0 min-w-0 overflow-hidden xl:h-full" data-subtitle-viewport-frame>
@@ -548,10 +566,13 @@ export function LectureSubtitleDock({
             <div className="min-h-0 xl:-mx-5 xl:overflow-hidden">
               <div
                 aria-label="课程思维导图缩略图"
-                className={cn('relative flex h-11 min-h-0 w-full items-center overflow-hidden xl:block xl:h-full', responsiveStyles.mindMapPreview)}
+                className={responsiveStyles.mindMapPreview}
               >
-                <span className="pl-2 text-xs font-medium text-slate-500 dark:text-slate-300 xl:hidden">课程思维导图</span>
-                <div className={cn('pointer-events-none absolute inset-0 hidden xl:block', responsiveStyles.mindMapCanvas)}>
+                <div className={responsiveStyles.mindMapToolbar} data-mind-map-toolbar>
+                  <span><GitBranch size={13} aria-hidden="true" />思维导图</span>
+                  <CourseKnowledgeGraphButton activeActionIndex={activeActionIndex} mediaTimeMs={mediaTimeMs} quizWaiting={quizWaiting} />
+                </div>
+                <div className={cn('pointer-events-none', responsiveStyles.mindMapCanvas)}>
                   {mindMap?.nodes.length ? <CourseMindMapFlow
                     activeNodeId={activeConceptId}
                     compact
@@ -560,6 +581,7 @@ export function LectureSubtitleDock({
                     map={mindMap}
                     showControls={false}
                     showMiniMap={false}
+                    showPreviewHeader={false}
                   /> : <KnowledgeGraphFlow
                     activeNodeId={activeKnowledgePointId}
                     activeZoom={0.76}
@@ -572,9 +594,6 @@ export function LectureSubtitleDock({
                     showControls={false}
                     showMiniMap={false}
                   />}
-                </div>
-                <div className="absolute right-0 top-0 z-10 xl:right-2 xl:top-2">
-                  <CourseKnowledgeGraphButton activeActionIndex={activeActionIndex} mediaTimeMs={mediaTimeMs} quizWaiting={quizWaiting} />
                 </div>
               </div>
             </div>
@@ -611,7 +630,7 @@ export function LectureSubtitleDock({
         {lectureChat.entry}
 
         <div
-          className="relative z-20 mt-3 flex shrink-0 items-center justify-between border-t border-slate-100 bg-white/98 px-4 pb-3 pt-3 dark:border-white/8 dark:bg-slate-950/98 xl:mt-4 xl:flex-col xl:items-stretch xl:gap-4 xl:px-5 xl:pb-4 xl:pt-4"
+          className="relative z-20 flex shrink-0 items-center justify-between border-t border-slate-100 bg-white px-4 pb-3 pt-3 dark:border-white/8 dark:bg-slate-950 xl:flex-col xl:items-stretch xl:gap-4 xl:px-5 xl:pb-4 xl:pt-4"
           data-subtitle-controls
         >
           <div className="flex items-center justify-center gap-1 xl:justify-between">

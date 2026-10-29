@@ -75,7 +75,12 @@ describe('versioned restored native prompt preparation', () => {
     }
     expect(output.system).toContain(nativeHelper);
     for (const rule of ['at least 16px', '50px canvas margins', 'natural line wrapping', 'semantic paragraphs',
-      'do not claim that an unmeasured layout passed', 'Return one complete JSON response']) expect(output.system).toContain(rule);
+      '10px padding on every side', 'line-height of 1.5', '5px spacing between paragraphs',
+      'no trailing paragraph space', 'paragraph spacing', 'at least 8px',
+      'Related continuous text may share one rich-text element', 'background container may enclose',
+      'Return one complete JSON response']) expect(output.system).toContain(rule);
+    for (const obsolete of ['The host measures the actual playback font', 'actual playback text is measured by the host',
+      'For multiple lines, use separate `<p>` tags (one per line)', 'Must use value from Height Lookup Table']) expect(output.system).not.toContain(obsolete);
     expect(output.system).toContain('displayResponsibilities establish the visible meaning');
   });
 
@@ -95,6 +100,26 @@ describe('versioned restored native prompt preparation', () => {
     expect(output.prompt).toContain('## Language Directive\n使用简体中文。');
     expect(output.prompt).toContain('Required Resource Placements');
     expect(prepareRestoredSlidePrompt(output.system, output.prompt)).toEqual(output);
+  });
+
+  it('offers compact backgrounds or whole-block vertical alignment without flattening panel hierarchy', () => {
+    const input = fixture();
+    const output = prepareRestoredSlidePrompt(input.system, input.prompt);
+    for (const rule of ['Fit backgrounds for short labels, definitions and notes closely',
+      'balanced top and bottom space', 'count the native text padding once',
+      'In a text-only colored or highlighted card',
+      'keep a related heading/body stack in one rich-text element', 'vAlign defaults to "middle" within its own authored text box',
+      'spare height is shared above and below the complete text block',
+      'Retain extra card height only when it serves alignment', 'Explicitly set vAlign to "top"',
+      'existing baseline edits retain their saved alignment defaults',
+      'Keep the intended horizontal alignment and heading/body hierarchy',
+      'keep headings attached to their content rather than centering each element independently',
+      'Preserve all required content and readable type']) expect(output.system).toContain(rule);
+    expect(output.system.match(/Fit backgrounds for short labels/gu)).toHaveLength(1);
+    expect(prepareRestoredSlidePrompt(output.system, output.prompt)).toEqual(output);
+    expect(payload(output.prompt).originalTeachingSources).toEqual(context.originalTeachingSources);
+    expect(payload(output.prompt).displayResponsibilities).toEqual(context.displayResponsibilities);
+    expect(output.prompt.endsWith(suffix)).toBe(true);
   });
 
   it.each(['different-point', 'different-order', 'optional-point', 'duplicate-id', 'missing-id', 'non-string-point', 'invalid-json', 'different-prelude']) (

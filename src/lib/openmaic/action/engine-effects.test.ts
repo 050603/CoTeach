@@ -75,6 +75,23 @@ describe('ActionEngine visual cue lifecycle', () => {
     engine.dispose();
   });
 
+  it('preserves every member of a spotlight when pausing and resuming narration', async () => {
+    const engine = new ActionEngine(createStore());
+    await engine.execute({
+      id: 'relation', type: 'spotlight', elementId: 'country',
+      targetElementIds: ['country', 'capital', 'city'], speechId: 'explanation',
+    });
+    expect(useCanvasStore.getState().spotlightOptions?.targetElementIds).toEqual(['country', 'capital', 'city']);
+    engine.pauseEffects();
+    expect(useCanvasStore.getState().spotlightElementId).toBe('');
+    engine.resumeEffects();
+    expect(useCanvasStore.getState()).toMatchObject({
+      spotlightElementId: 'country',
+      spotlightOptions: { targetElementIds: ['country', 'capital', 'city'] },
+    });
+    engine.dispose();
+  });
+
   it('places the first laser immediately and moves between narration targets in 150ms', async () => {
     const engine = new ActionEngine(createStore());
     await engine.execute({

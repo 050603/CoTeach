@@ -1608,7 +1608,7 @@ export class PlaybackEngine {
       targetId: action.elementId,
       selector: action.selector,
       speechId: action.speechId,
-      ...(action.type === 'spotlight' ? { endSpeechId: action.endSpeechId } : {}),
+      ...(action.type === 'spotlight' ? { endSpeechId: action.endSpeechId, targetElementIds: action.targetElementIds } : {}),
       ...(action.type === 'spotlight'
         ? { dimOpacity: action.dimOpacity }
         : { color: action.color, duration: action.duration, waypoints: action.waypoints }),

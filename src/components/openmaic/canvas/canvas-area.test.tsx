@@ -1,7 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PPTElement } from '@openmaic/dsl';
 import { useWhiteboardPagesStore } from '@openmaic/lib/store/whiteboard-pages';
+import { LectureChatProvider, useLectureChatSelection, type LectureChatSelection } from '@/components/openmaic-bridge/lecture-chat-context';
+import { dispatchPlaybackModalBlock } from '@openmaic/lib/playback/activity-events';
 
 vi.mock('@openmaic/components/stage/scene-renderer', () => ({
   SceneRenderer: ({ fitToContainer }: { fitToContainer?: boolean }) => <div data-fit-to-container={fitToContainer}>scene</div>,
@@ -198,5 +200,44 @@ describe('CanvasArea automatic page advance', () => {
       />,
     );
     expect(container.querySelector('[data-canvas-play-hint]')).not.toBeNull();
+  });
+});
+
+describe('CanvasArea lecture reference selection', () => {
+  it('removes the center play target immediately and keeps canvas clicks paused until lecture chat releases playback', () => {
+    const onPlayPause = vi.fn();
+    let selection: LectureChatSelection | null = null;
+    function Player() {
+      selection = useLectureChatSelection();
+      return <CanvasArea {...baseProps} whiteboardOpen={false} engineState="paused" onPlayPause={onPlayPause} />;
+    }
+    const { container } = render(<LectureChatProvider scope={{ courseId: 'course', classroomId: 'room', studentId: 'student' }}>
+      <Player />
+    </LectureChatProvider>);
+    expect(container.querySelector('[data-canvas-play-hint]')).not.toBeNull();
+    act(() => selection!.beginSelection(JSON.stringify(['room', 'scene-1'])));
+    // Removing AnimatePresence as well prevents its exiting play button from
+    // intercepting reference clicks during the fade-out animation.
+    expect(container.querySelector('[data-canvas-play-hint]')).toBeNull();
+    fireEvent.click(screen.getByText('scene'));
+    expect(onPlayPause).not.toHaveBeenCalled();
+    act(() => dispatchPlaybackModalBlock({ blocked: true, source: 'lecture-chat', restorePlayback: false }));
+    act(() => selection!.finishSelection());
+    expect(container.querySelector('[data-canvas-play-hint]')).toBeNull();
+    fireEvent.click(screen.getByText('scene'));
+    expect(onPlayPause).not.toHaveBeenCalled();
+    act(() => dispatchPlaybackModalBlock({ blocked: false, source: 'lecture-chat', restorePlayback: false }));
+    expect(container.querySelector('[data-canvas-play-hint]')).not.toBeNull();
+    fireEvent.click(screen.getByText('scene'));
+    expect(onPlayPause).toHaveBeenCalledOnce();
+  });
+
+  it('keeps ordinary playback available without a student lecture chat scope', () => {
+    const onPlayPause = vi.fn();
+    const { container } = render(<CanvasArea {...baseProps} whiteboardOpen={false} engineState="paused" onPlayPause={onPlayPause} />);
+    act(() => dispatchPlaybackModalBlock({ blocked: true, source: 'lecture-chat', restorePlayback: false }));
+    expect(container.querySelector('[data-canvas-play-hint]')).not.toBeNull();
+    fireEvent.click(screen.getByText('scene'));
+    expect(onPlayPause).toHaveBeenCalledOnce();
   });
 });
