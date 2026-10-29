@@ -81,12 +81,14 @@ test('smoke parameters are explicit; selecting only unit requires no browsers or
     'src/lib/browser/code-ai-request.test.ts', 'src/lib/browser/code-background-request.test.ts',
     'src/components/views/student/use-project-memory.test.tsx',
     'src/components/views/student/collaboration-memory-history.test.tsx',
-    'src/lib/public-discussion/service.test.ts',
     'src/lib/auth/hmac-verification-key.test.ts', 'src/lib/courses', 'src/lib/platform/experiment-service.test.ts',
     'src/lib/platform/research-export.test.ts', 'src/lib/platform/course-mind-map-publication.test.ts',
     'src/lib/platform/course-audio-publication.test.ts', 'src/components/openmaic-bridge/lecture-chat',
     'src/components/openmaic-bridge/student-stage-host.test.tsx', 'src/app/api/courses/[courseId]/lecture-chat/route.test.ts',
-    'src/app/api/knowledge-lecture/route.test.ts']) assert.ok(unit.args.includes(entry), entry);
+    'src/app/api/knowledge-lecture/route.test.ts',
+    'src/app/api/courses/[courseId]/public-discussion/route.test.ts']) assert.ok(unit.args.includes(entry), entry);
+  assert.ok(!unit.args.includes('src/lib/public-discussion/service.test.ts'));
+  assert.ok(!unit.args.includes('src/components/views/student/public-discussion-overlay.test.tsx'));
 });
 
 test('an explicitly missing branded executable is never silently substituted', () => {

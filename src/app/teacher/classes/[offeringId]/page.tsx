@@ -5,7 +5,8 @@ import { ResilientImage } from "@/components/resilient-image";
 import { TeacherPlatformPage, TeacherPlatformHeader } from "@/components/platform/teacher-shell";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, BarChart3, BookOpen, Check, ChevronDown, ClipboardList, Copy, Download, FileText, Link2, LockKeyhole, MoreHorizontal, ArrowUpRight, PencilLine, Play, Plus, Settings2, Sparkles, Trash2, UnlockKeyhole, Upload, Users, X } from "lucide-react";
+import { ArrowRight, BarChart3, BookOpen, Check, ChevronDown, ClipboardList, Copy, Download, FileText, Link2, LockKeyhole, MoreHorizontal, ArrowUpRight, PencilLine, Plus, Settings2, Sparkles, Trash2, UnlockKeyhole, Upload, Users, X } from "lucide-react";
+import { ActivityTypeIcon } from "@/components/platform/activity-type-icon";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle } from "@/components/ui/overlays";
 import { teacherActivityResultsHref } from "@/lib/platform/activity";
@@ -109,10 +110,6 @@ const field = "min-h-11 w-full rounded-[6px] border border-[var(--pbl-border)] b
 const button = "pbl-teacher-button inline-flex min-h-10 items-center justify-center gap-2 rounded-[8px] border border-[var(--pbl-border)] px-3 text-sm font-medium disabled:opacity-50";
 const rowAction = `${button} pbl-row-secondary-action`;
 const readyVersion = (template?: Template) => publishedClassroomVersion(template?.versions);
-function TeacherActivityIcon({ type }: { type: string }) {
-    const Icon = type === "Classroom" ? Play : type === "Resource" ? FileText : ClipboardList;
-    return <Icon aria-hidden="true" size={17}/>;
-}
 function AccessToggle({
     disabled,
     isOpen,
@@ -537,7 +534,7 @@ export default function TeacherClassEditorPage() {
                           <span className="pbl-teacher-activity-visual">
                             {item.type === "Classroom" && instance?.coverImageUrl ? (
                               <ResilientImage width={96} height={54} unoptimized src={instance.coverImageUrl} alt="" className="pbl-teacher-activity-cover" />
-                            ) : <TeacherActivityIcon type={item.type}/>}
+                            ) : <ActivityTypeIcon type={item.type}/>}
                           </span>
                           <span className="pbl-teacher-activity-copy">
                             <span className="pbl-teacher-activity-meta">

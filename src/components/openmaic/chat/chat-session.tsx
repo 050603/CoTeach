@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useCallback, memo } from 'react';
+import { memo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import type { ChatSession, ChatMessageMetadata } from '@openmaic/lib/types/chat';
 import type { UIMessage } from 'ai';
@@ -11,6 +11,8 @@ import { CircleStop } from 'lucide-react';
 import { InlineActionTag } from './inline-action-tag';
 import { useUserProfileStore } from '@openmaic/lib/store/user-profile';
 import { DEFAULT_TEACHER_AVATAR } from '@openmaic/components/roundtable/constants';
+import { InkStreamMarkdown } from '@/components/ai/ink-stream';
+import { AiThinkingStatus } from '@/components/ai/ai-thinking-status';
 
 /** Extended message part type covering standard + custom action parts */
 interface MessagePart {
@@ -38,7 +40,7 @@ const AVATARS = {
  * MessageBubble — renders one message as a single chat bubble.
  *
  * Text is already paced by the StreamBuffer (30ms / 1 char) before it reaches
- * React state. No UI-layer animation is needed — we render parts directly.
+ * React state. The renderer adds a short ink entrance only to live additions.
  * Action badges only appear once the buffer's tick loop reaches them (after
  * all preceding text is fully revealed).
  */
@@ -62,40 +64,14 @@ const MessageBubble = memo(function MessageBubble({
 
   // ── Determine renderable content ──
   const hasContent = parts.some(
-    (p: MessagePart) => (p.type === 'text' && p.text) || p.type?.startsWith('action-'),
+    (p: MessagePart) => (p.type === 'text' && p.text?.trim()) || p.type?.startsWith('action-'),
   );
 
   // Loading dots (between agent_start and first text_delta)
-  if (!hasContent && isActive && message.role === 'assistant') {
+  if (!hasContent && isActive && isLive && message.role === 'assistant') {
     return (
-      <div className="flex gap-1.5 items-center py-1.5 px-1">
-        <span
-          className={cn(
-            'w-1.5 h-1.5 rounded-full animate-pulse',
-            isTeacher
-              ? 'bg-purple-400/70 dark:bg-purple-500/70'
-              : 'bg-indigo-400/70 dark:bg-indigo-500/70',
-          )}
-        />
-        <span
-          className={cn(
-            'w-1.5 h-1.5 rounded-full animate-pulse',
-            isTeacher
-              ? 'bg-purple-400/70 dark:bg-purple-500/70'
-              : 'bg-indigo-400/70 dark:bg-indigo-500/70',
-          )}
-          style={{ animationDelay: '200ms' }}
-        />
-        <span
-          className={cn(
-            'w-1.5 h-1.5 rounded-full animate-pulse',
-            isTeacher
-              ? 'bg-purple-400/70 dark:bg-purple-500/70'
-              : 'bg-indigo-400/70 dark:bg-indigo-500/70',
-          )}
-          style={{ animationDelay: '400ms' }}
-        />
-      </div>
+      <AiThinkingStatus className={cn('py-1.5 px-1 text-xs',
+        isTeacher ? 'text-purple-500 dark:text-purple-400' : 'text-indigo-500 dark:text-indigo-400')} />
     );
   }
 
@@ -117,7 +93,7 @@ const MessageBubble = memo(function MessageBubble({
             : 'bg-[var(--pbl-teacher-soft)] dark:bg-indigo-900/20 text-[var(--pbl-teacher)] dark:text-indigo-200 border border-indigo-100/50 dark:border-indigo-800/50 rounded-tl-sm',
       )}
     >
-      <span className="break-words">
+      <div className="break-words">
         {parts.map((part: MessagePart, i: number) => {
           if (part.type === 'text' || part.type === 'step-start') {
             const text = part.type === 'text' ? part.text : '';
@@ -126,15 +102,13 @@ const MessageBubble = memo(function MessageBubble({
             const isLast = i === lastTextIdx;
 
             return (
-              <span key={`${message.id}-${i}`}>
-                {text}
-                {isLive && isLast && (
-                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-current opacity-50 animate-pulse ml-1 align-middle" />
-                )}
+              <div key={`${message.id}-${i}`}>
+                {isUser ? text : <InkStreamMarkdown active={isLive && isLast}
+                  className="space-y-1 [&_p]:my-0 [&_pre]:my-1 [&_pre]:overflow-x-auto">{text}</InkStreamMarkdown>}
                 {message.metadata?.interrupted && isLast && !isLive && (
                   <span className="inline-block w-1.5 h-1.5 rounded-full bg-red-500 ml-1 align-middle" />
                 )}
-              </span>
+              </div>
             );
           }
 
@@ -150,7 +124,7 @@ const MessageBubble = memo(function MessageBubble({
 
           return null;
         })}
-      </span>
+      </div>
     </div>
   );
 });
@@ -164,53 +138,10 @@ export function ChatSessionComponent({
 }: ChatSessionProps) {
   const { t } = useI18n();
   const userProfileAvatar = useUserProfileStore((s) => s.avatar);
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
-  const activeBubbleRef = useRef<HTMLDivElement>(null);
   const isDiscussion = session.type === 'discussion';
   const isQA = session.type === 'qa';
   const canEnd = (isDiscussion || isQA) && session.status === 'active';
   const isEnded = session.status === 'completed' && (isDiscussion || isQA);
-
-  // Track whether user is at the bottom of the scroll container.
-  // When user scrolls up to read history, auto-scroll is suppressed.
-  const isAtBottomRef = useRef(true);
-  const handleScroll = useCallback(() => {
-    const el = scrollContainerRef.current;
-    if (!el) return;
-    isAtBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
-  }, []);
-
-  // Auto-scroll: smooth scroll when a NEW message arrives — always (new agent bubble should be visible)
-  const msgCount = session.messages.length;
-  useEffect(() => {
-    if (bottomRef.current) {
-      bottomRef.current.scrollIntoView({ behavior: 'smooth', block: 'end' });
-      isAtBottomRef.current = true;
-    }
-  }, [msgCount]);
-
-  // Auto-scroll: rAF-throttled instant scroll as text grows — only when user is at bottom
-  const scrollRaf = useRef(0);
-  useEffect(() => {
-    if (!isAtBottomRef.current) return;
-    cancelAnimationFrame(scrollRaf.current);
-    scrollRaf.current = requestAnimationFrame(() => {
-      const el = scrollContainerRef.current;
-      if (el) el.scrollTop = el.scrollHeight;
-    });
-  }, [session.messages]);
-
-  // Scroll to active bubble when it changes
-  useEffect(() => {
-    if (activeBubbleId && activeBubbleRef.current) {
-      activeBubbleRef.current.scrollIntoView({
-        behavior: 'smooth',
-        block: 'nearest',
-      });
-      isAtBottomRef.current = true;
-    }
-  }, [activeBubbleId]);
 
   if (session.messages.length === 0 && !isActive) {
     return (
@@ -226,11 +157,7 @@ export function ChatSessionComponent({
   return (
     <div className="flex flex-col">
       {/* Messages */}
-      <div
-        ref={scrollContainerRef}
-        onScroll={handleScroll}
-        className="space-y-1 overflow-y-auto scrollbar-hide"
-      >
+      <div className="space-y-1">
         {session.messages.map((message, msgIdx) => {
           const isUser = message.metadata?.originalRole === 'user';
           const isTeacher = message.metadata?.originalRole === 'teacher';
@@ -243,7 +170,6 @@ export function ChatSessionComponent({
           return (
             <motion.div
               key={message.id}
-              ref={isActiveBubble ? activeBubbleRef : undefined}
               initial={{ opacity: 0, y: 4 }}
               animate={
                 isActiveBubble
@@ -341,7 +267,6 @@ export function ChatSessionComponent({
           )}
         </AnimatePresence>
 
-        <div ref={bottomRef} />
       </div>
 
       {/* End Session Button (for Q&A and Discussion) */}

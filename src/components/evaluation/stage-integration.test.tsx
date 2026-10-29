@@ -1,11 +1,17 @@
 import { render, screen } from "@testing-library/react";
+import { createRef, useImperativeHandle, type Ref } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { Course } from "@/lib/session/types";
 import { StudentStageView } from "@/components/views/student/stage-dispatcher";
 import { TeacherStageView } from "@/components/views/teacher/stage-dispatcher";
+import type { EvaluationFormNavigation } from "./evaluation-form";
 
+const mocks = vi.hoisted(() => ({ saveBeforeLeave: vi.fn() }));
 vi.mock("./student-evaluation", () => ({ StudentPblEvaluation: () => <div>学生项目评价</div> }));
-vi.mock("./teacher-evaluation", () => ({ TeacherPblEvaluation: () => <div>教师项目评价</div> }));
+vi.mock("./teacher-evaluation", () => ({ TeacherPblEvaluation: ({ navigationRef }: { navigationRef?: Ref<EvaluationFormNavigation> }) => {
+  useImperativeHandle(navigationRef, () => ({ saveBeforeLeave: mocks.saveBeforeLeave }), []);
+  return <div>教师项目评价</div>;
+} }));
 vi.mock("@/components/views/student/experiment-posttest", () => ({ ExperimentPosttestStudentView: () => <div>学生旧版后测</div> }));
 vi.mock("@/components/views/teacher/experiment-posttest", () => ({ NewExperimentPosttestTeacherView: () => <div>教师旧版后测</div> }));
 vi.mock("@/components/views/student/ai-learning", () => ({ AiLearningView: () => null }));
@@ -27,5 +33,12 @@ describe("PBL stage contract routing", () => {
     render(<><StudentStageView course={course} view="reflection-survey" /><TeacherStageView course={course} view="reflection-survey" /></>);
     expect(screen.getByText("学生旧版后测")).toBeTruthy();
     expect(screen.getByText("教师旧版后测")).toBeTruthy();
+  });
+  it("connects classroom navigation to the V2 evaluation guard for historical reflection view keys", async () => {
+    const navigation = createRef<EvaluationFormNavigation>();
+    mocks.saveBeforeLeave.mockResolvedValue(false);
+    render(<TeacherStageView course={{ ...course, evaluationContractVersion: 2 }} view="experiment-posttest" evaluationNavigationRef={navigation} />);
+    await expect(navigation.current!.saveBeforeLeave()).resolves.toBe(false);
+    expect(mocks.saveBeforeLeave).toHaveBeenCalledTimes(1);
   });
 });

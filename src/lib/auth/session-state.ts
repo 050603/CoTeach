@@ -6,7 +6,7 @@ export function scopeSessionStateForAuth(
   state: SessionState,
   claims: AuthClaims,
 ): SessionState {
-  if (claims.role === "teacher") {
+  if (claims.role !== "student") {
     return {
       ...state,
       user: {

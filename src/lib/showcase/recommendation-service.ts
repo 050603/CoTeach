@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import "server-only";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/client";
@@ -129,7 +130,7 @@ export async function prepareShowcaseRecommendation(job: ShowcaseRecommendationJ
 export async function getShowcaseRecommendations(courseId: string, claims: AuthClaims, _ensureAnalysis = false): Promise<ShowcaseRecommendations> {
   // Compatibility POST is read-only; background repair owns all scheduling.
   void _ensureAnalysis;
-  if (claims.role !== "teacher") throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以查看汇报推荐。", 403);
+  if (!isTeacherRole(claims.role)) throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以查看汇报推荐。", 403);
   const showcase = await getShowcaseData(courseId, claims);
   const course = await showcaseStore.loadCourse({ where: { id: courseId }, select: { content: true, uiState: true } });
   if (!course) throw new ShowcasePresentationError("COURSE_NOT_FOUND", "课程不存在。", 404);

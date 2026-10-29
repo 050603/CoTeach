@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import { isAuthConfigured, readAuthFromRequest } from "@/lib/auth/session";
 import {
   derivePretestKnowledgeEvidence,
@@ -78,7 +79,7 @@ async function authorize(request: Request, courseId: string, studentId: string) 
   if (!isAuthConfigured()) return true;
   const claims = await readAuthFromRequest(request, "student");
   if (!claims) return false;
-  if (claims.role === "teacher") return canAccessLegacyCourse(claims, courseId, "read");
+  if (isTeacherRole(claims.role)) return canAccessLegacyCourse(claims, courseId, "read");
   return claims.sub === studentId
     && canAccessLegacyCourse(claims, courseId, "write");
 }

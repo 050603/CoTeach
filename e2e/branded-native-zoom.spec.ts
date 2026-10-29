@@ -269,7 +269,7 @@ for (const physical of physicalSizes) {
 
         learning.setMode('document');
         await page.goto(`${baseURL}/student/ai-collaboration/${learning.id}`);
-        await expect(page.getByRole('button', { name: '提交最终版', exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: '提交作品', exact: true })).toBeVisible();
         const editor = page.locator('[contenteditable="true"]').first();
         await editor.fill('原生缩放下保留科学观察记录。');
         await page.getByRole('button', { name: '保存', exact: true }).click();

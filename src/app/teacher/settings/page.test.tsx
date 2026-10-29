@@ -8,16 +8,16 @@ describe("TeacherProfilePanel", () => {
     vi.restoreAllMocks();
   });
 
-  it("submits a changed display name and keeps the saved value", async () => {
+  it.each(["teacher", "admin"])("submits a changed display name and keeps the saved value for %s", async (role) => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       if (input === "/api/auth/me") {
         return Response.json({
-          user: { role: "teacher", username: "teacher.li", displayName: "李老师" },
+          user: { role, username: "teacher.li", displayName: "李老师" },
         });
       }
       if (input === "/api/platform/auth/teacher-profile" && init?.method === "PATCH") {
         return Response.json({
-          user: { role: "teacher", username: "teacher.li", displayName: "李明老师" },
+          user: { role, username: "teacher.li", displayName: "李明老师" },
         });
       }
       throw new Error(`Unexpected request: ${String(input)}`);

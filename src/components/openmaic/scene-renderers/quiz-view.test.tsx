@@ -10,6 +10,26 @@ import { gradeShortAnswerQuestion } from "./quiz-grade-client";
 vi.mock("./quiz-grade-client", () => ({ gradeShortAnswerQuestion: vi.fn() }));
 
 describe("QuizView single-attempt review", () => {
+  it("locates the next unanswered question and explains the submission boundary", async () => {
+    const sceneId = "locate-unanswered";
+    const scroll = vi.fn();
+    const original = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scroll;
+    try {
+      const questions: QuizQuestion[] = [
+        { id: "first", type: "short_answer", question: "第一个依据？", points: 1 },
+        { id: "second", type: "short_answer", question: "第二个依据？", points: 1 },
+      ];
+      render(<I18nProvider><KnowledgeLectureQuizLockProvider attemptsBySceneId={new Map()}><QuizView questions={questions} sceneId={sceneId} stagedPlayback /></KnowledgeLectureQuizLockProvider></I18nProvider>);
+      fireEvent.click(screen.getByRole("button", { name: /开始答题|Start Quiz/ }));
+      const inputs = await screen.findAllByRole("textbox");
+      fireEvent.change(inputs[0], { target: { value: "第一项观察记录" } });
+      expect(screen.getByText("提交后将保留首次答案，不能再次作答。")).toBeVisible();
+      fireEvent.click(screen.getByRole("button", { name: "继续未答题" }));
+      expect(document.activeElement).toHaveAttribute("data-quiz-question-id", "second");
+      expect(scroll).toHaveBeenCalled();
+    } finally { HTMLElement.prototype.scrollIntoView = original; localStorage.removeItem(`quizDraft:${sceneId}`); }
+  });
   it("browses unanswered quiz questions and explanations without trusting or changing local answers", async () => {
     const sceneId = 'review-unanswered';
     const questions: QuizQuestion[] = [

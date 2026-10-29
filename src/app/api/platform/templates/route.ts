@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   const auth = await authenticateRequest(request, "teacher"); if ("response" in auth) return auth.response;
-  return Response.json({ templates: await listPrivateTemplates(auth.claims) }, { headers: { "Cache-Control": "private, no-store" } });
+  return Response.json({ templates: await listPrivateTemplates(auth.claims, new URL(request.url).searchParams.get("scope") === "mine" ? "mine" : undefined) }, { headers: { "Cache-Control": "private, no-store" } });
 }
 
 const schema = z.object({ title: z.string().trim().min(1).max(160), description: z.string().max(20_000).optional(), snapshot: z.unknown(), mediaRefs: z.unknown().optional() });

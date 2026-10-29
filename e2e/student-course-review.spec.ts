@@ -226,7 +226,6 @@ async function installReviewFixture(page: Page, baseURL: string, { projectRecord
     if (path.endsWith('/events')) return json({ events: [], nextCursor: '0', hasMore: false, courseVersion: course.version });
     if (path.endsWith('/presence')) return json({ members: [] });
     if (path.endsWith('/projection')) return json({ courseId, courseVersion: course.version, projectionVersion: 0, resourceProjection: null, teacherResourceProjection: null });
-    if (path.endsWith('/public-discussion')) return json({ enabled: false, session: null });
     if (path.endsWith('/lecture-chat')) return json({ thread: { id: 'saved-page-chat', messages: [] }, requests: [], writable: false });
     if (path === '/api/openmaic/classroom' && url.searchParams.get('id') === classroomId) return json({ success: true, classroom: {
       stage: { id: classroomId, name: course.name, createdAt: 1, updatedAt: 1 }, scenes } });
@@ -252,9 +251,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       const recordTabs = page.getByRole('navigation', { name: '课堂回顾导航', exact: true });
       await expect(page.getByRole('heading', { name: courseName, exact: true })).toHaveCount(1);
       await expect(recordTabs).toBeVisible();
-      await expect(recordTabs.getByRole('button')).toHaveCount(2);
+      await expect(recordTabs.getByRole('button')).toHaveCount(4);
       await expect(recordTabs.getByRole('button', { name: '课程复习', exact: true })).toHaveAttribute('aria-pressed', 'true');
-      await expect(recordTabs.getByRole('button', { name: '项目回顾', exact: true })).toHaveCount(0);
+      await expect(recordTabs.getByRole('button', { name: '项目成果', exact: true })).toBeVisible();
       await expect(page.getByRole('navigation', { name: '课堂工具', exact: true })).toHaveCount(0);
       for (const absent of ['项目成果', '学习反思', '成长评价', '教师反馈']) {
         await expect(page.getByRole('heading', { name: absent, exact: true })).toHaveCount(0);
@@ -302,7 +301,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       const tabs = page.getByRole('navigation', { name: '课堂回看', exact: true });
       const player = page.getByRole('region', { name: 'AI 课程回看', exact: true });
       await expect(tabs).toBeVisible();
-      await expect(tabs.getByRole('button', { name: '回看 AI 课程', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(tabs.getByRole('button', { name: '课程复习', exact: true })).toHaveAttribute('aria-pressed', 'true');
       await expect(directory(page)).toBeVisible();
       for (const title of ['第 1 页：观察与记录', '第 2 页：尚未提交的课堂检测', '第 3 页：后续证据整理', '第 4 页：当时的作答检测']) {
         await expect(directory(page).getByRole('button', { name: title, exact: true })).toBeEnabled();
@@ -368,7 +367,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await reachable(board.getByRole('button', { name: '关闭讲解', exact: true }));
       await board.getByRole('button', { name: '关闭讲解', exact: true }).click();
       await noHorizontalOverflow(page, answers);
-      await tabs.getByRole('button', { name: '回看 AI 课程', exact: true }).click();
+      await tabs.getByRole('button', { name: '课程复习', exact: true }).click();
       await expect(directory(page)).toBeVisible();
       await selectPage(page, '第 1 页：观察与记录');
       await reachable(player.getByRole('button', { name: '下一页', exact: true }));
@@ -429,11 +428,12 @@ test.describe('结束课堂的真实项目记录', () => {
     const originalQuizCache = await quizCacheSnapshot(page);
     const tabs = page.getByRole('navigation', { name: '课堂回顾导航', exact: true });
     await expect(page.getByRole('heading', { name: courseName, exact: true })).toHaveCount(1);
-    await expect(tabs.getByRole('button', { name: '项目回顾', exact: true })).toBeVisible();
-    await expect(page.getByRole('heading', { name: '教师反馈', exact: true })).toBeVisible();
+    await expect(tabs.getByRole('button', { name: '项目成果', exact: true })).toBeVisible();
+    await tabs.getByRole('button', { name: '评价反馈', exact: true }).click();
+    await expect(page.getByRole('heading', { name: '课堂教师反馈', exact: true })).toBeVisible();
     await expect(page.getByText(teacherFeedback, { exact: true })).toBeVisible();
     await expect(page.getByText(aiFeedback, { exact: true })).toHaveCount(0);
-    await tabs.getByRole('button', { name: '项目回顾', exact: true }).click();
+    await tabs.getByRole('button', { name: '项目成果', exact: true }).click();
 
     const documentRecord = page.getByRole('region', { name: '课堂项目记录', exact: true });
     await expect(documentRecord.getByRole('heading', { name: '课堂文档', exact: true })).toBeVisible();
@@ -455,11 +455,11 @@ test.describe('结束课堂的真实项目记录', () => {
 
     await tabs.getByRole('button', { name: '我的作答', exact: true }).click();
     await expect(page.getByRole('region', { name: '我的作答记录', exact: true }).getByText(savedAnswer, { exact: true })).toBeVisible();
-    await tabs.getByRole('button', { name: '项目回顾', exact: true }).click();
+    await tabs.getByRole('button', { name: '项目成果', exact: true }).click();
     await expect(page.getByRole('heading', { name: '当时保存的观察文档', exact: true })).toBeVisible();
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(tabs).toBeVisible();
-    await tabs.getByRole('button', { name: '项目回顾', exact: true }).click();
+    await tabs.getByRole('button', { name: '项目成果', exact: true }).click();
     await expect(page.getByRole('heading', { name: '已提交的科学观察报告', exact: true })).toBeVisible();
     expect(await quizCacheSnapshot(page)).toEqual(originalQuizCache);
     fixture.unchanged();

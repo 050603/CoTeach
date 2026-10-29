@@ -1,3 +1,4 @@
+import { isAdminRole, isTeacherRole } from "@/lib/auth/roles";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { Prisma } from "@prisma/client";
@@ -36,7 +37,7 @@ export async function requireAiParticipation(claims: AuthClaims, participationId
   if (!participation) throw new PlatformError("NOT_FOUND", "课堂参与记录不存在", 404);
   const { enrollment, instance } = participation;
   const offering = instance.activity.chapter.offering;
-  if (enrollment.offeringId !== offering.id || (user.role === "student" ? (enrollment.userId !== user.id || !["ACTIVE", "COMPLETED"].includes(enrollment.status.toUpperCase())) : !offering.teachers.some(t => t.userId === user.id))) {
+  if (enrollment.offeringId !== offering.id || (user.role === "student" ? (enrollment.userId !== user.id || !["ACTIVE", "COMPLETED"].includes(enrollment.status.toUpperCase())) : !isAdminRole(user.role) && !offering.teachers.some(t => t.userId === user.id))) {
     throw new PlatformError("FORBIDDEN", "无权访问此课堂协作", 403);
   }
   if (write && (offering.status.toUpperCase() !== "OPEN" || enrollment.status.toUpperCase() !== "ACTIVE" || instance.activity.archivedAt || instance.status.toUpperCase() !== "TEACHING")) {
@@ -63,7 +64,7 @@ export async function readAiCollaboration(claims: AuthClaims, participationId: s
   ]);
   // Keep the row check as a final boundary. The query excludes private threads
   // before applying its limit and retains SQL/JSON null and missing features.
-  return { conversations: conversations.filter(c => !isLectureConversation(c)).map(c => ({ ...c, messages: c.messages.reverse().filter(message => { const metadata = message.metadata as Record<string, unknown> | null; return context.user.role === "teacher" || (metadata?.visibility !== "teacher-only" && !metadata?.hiddenFromStudentAt); }) })), supportRecords: context.user.role === "teacher" ? supportRecords : supportRecords.filter(row => row.type !== "PBL_PROCESS_REPORT"), limits: { conversations: 50, messagesPerConversation: 100, tasksPerConversation: 50, supportRecords: 100 } };
+  return { conversations: conversations.filter(c => !isLectureConversation(c)).map(c => ({ ...c, messages: c.messages.reverse().filter(message => { const metadata = message.metadata as Record<string, unknown> | null; return isTeacherRole(context.user.role) || (metadata?.visibility !== "teacher-only" && !metadata?.hiddenFromStudentAt); }) })), supportRecords: isTeacherRole(context.user.role) ? supportRecords : supportRecords.filter(row => row.type !== "PBL_PROCESS_REPORT"), limits: { conversations: 50, messagesPerConversation: 100, tasksPerConversation: 50, supportRecords: 100 } };
 }
 
 function receiptKey(userId: string, participationId: string, requestKey: string) {
@@ -75,8 +76,8 @@ export async function mutateAiCollaboration(claims: AuthClaims, participationId:
     await tx.$queryRaw`SELECT id FROM "ClassroomParticipation" WHERE id = ${participationId} FOR UPDATE`;
     const context = await requireAiParticipation(claims, participationId, tx, true);
     const { user, participation, offering } = context;
-    if (user.role === "teacher" && !["create_support", "resolve_support"].includes(input.op)) throw new PlatformError("FORBIDDEN", "教师不能代替学生进行 AI 对话或确认", 403);
-    if (input.op === "resolve_support" && user.role !== "teacher") throw new PlatformError("FORBIDDEN", "仅任课教师可处理求助", 403);
+    if (isTeacherRole(user.role) && !["create_support", "resolve_support"].includes(input.op)) throw new PlatformError("FORBIDDEN", "教师不能代替学生进行 AI 对话或确认", 403);
+    if (input.op === "resolve_support" && !isTeacherRole(user.role)) throw new PlatformError("FORBIDDEN", "仅任课教师可处理求助", 403);
     const idempotencyKey = receiptKey(user.id, participationId, input.idempotencyKey);
     const fingerprint = createHash("sha256").update(JSON.stringify(input)).digest("hex");
     let conversation: Awaited<ReturnType<typeof tx.aiConversation.findUnique>> = null;

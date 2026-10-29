@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Course } from "@/lib/session/types";
 import { getStagesForSystemMode } from "@/lib/system-mode";
+import { emptyResourcePackageDraft, getEnabledResourcePackageStages, RESOURCE_PACKAGE_STAGE_LABELS, type ResourcePackageStageKey } from "@/lib/resource-package/types";
 import {
   buildNewSystemAiTimingPlan,
   buildNewSystemAiTeachingOutline,
@@ -9,10 +10,13 @@ import {
   isNewSystemCourseReady,
   isNewSystemAiTimingPlan,
   hasExactKnowledgeLecturePageBudget,
+  hasCompatibleKnowledgeLecturePageBudget,
 } from "./new-system-course";
 
 function readyCourse(): Course {
   const timingPlan = buildNewSystemTimingPlan(27, "2026-08-30T00:00:00.000Z");
+  // This fixture represents a published course from before the content reserve policy.
+  delete timingPlan.knowledgeLectureContentBudget;
   return {
     id: "course-new-ready",
     name: "校园节能",
@@ -47,6 +51,95 @@ function readyCourse(): Course {
 }
 
 describe("new-system course contract", () => {
+  it("always checks AI assets for configurable plans while ignoring disabled optional stages", () => {
+    const course = readyCourse();
+    course.hours = 135 / 60;
+    course.content.stagePlan = { schemaVersion: 1, source: "resource-package", stageMode: "configurable", totalMinutes: 135,
+      lessonCount: 3, minutesPerLesson: 45, evaluationCriteria: "", reflectionQuestions: [],
+      stages: emptyResourcePackageDraft().stages.map((stage) => ({ ...stage, enabled: stage.key === "ai-learning" })) };
+    course.stages = getStagesForSystemMode().filter((stage) => getEnabledResourcePackageStages(course.content.stagePlan!).some(({ key }) => key === stage.key));
+    course.resources = [];
+    const checks = getNewSystemCourseReadiness(course);
+    expect(checks.some((check) => check.id === "launch-resources")).toBe(false);
+    expect(checks.find((check) => check.id === "timing")).toMatchObject({ ok: true, label: "知识讲授时长（整课 20%–40%）" });
+    expect(isNewSystemCourseReady(course)).toBe(true);
+    course.aiLearningClassroomId = undefined;
+    course.content._openmaicClassroomId = undefined;
+    expect(getNewSystemCourseReadiness(course).find((check) => check.id === "ai-classroom")?.ok).toBe(false);
+  });
+
+  it("keeps the explicit knowledge budget for configurable stages without requiring a five-stage time sum", () => {
+    const course = readyCourse();
+    course.hours = 135 / 60;
+    course.content.stagePlan = { schemaVersion: 1, source: "resource-package", stageMode: "configurable", totalMinutes: 135,
+      lessonCount: 3, minutesPerLesson: 45, evaluationCriteria: "", reflectionQuestions: [],
+      stages: emptyResourcePackageDraft().stages.map((stage) => ({ ...stage, enabled: stage.key === "ai-learning", durationMin: stage.key === "ai-learning" ? 60 : null })) };
+    course.stages = getStagesForSystemMode().filter((stage) => stage.key === "ai-learning");
+    course.content.moduleTimingPlan = buildNewSystemTimingPlan(60);
+    expect(isNewSystemCourseReady(course)).toBe(true);
+    course.content.stagePlan.stages[1].enabled = false;
+    expect(getNewSystemCourseReadiness(course).find((check) => check.id === "stages")?.ok).toBe(false);
+  });
+  function explicitCourse(keys: ResourcePackageStageKey[]): Course {
+    const course = readyCourse();
+    const stages = keys.map((key) => ({ key, title: RESOURCE_PACKAGE_STAGE_LABELS[key], durationMin: key === "ai-learning" ? 27 : 15,
+      requirements: `${RESOURCE_PACKAGE_STAGE_LABELS[key]}的实际教学活动`, outputs: "", teacherActions: "", aiActions: "" }));
+    course.content.stagePlan = { schemaVersion: 1, source: "resource-package", stageMode: "explicit", stages,
+      totalMinutes: stages.reduce((total, stage) => total + stage.durationMin, 0), lessonCount: null, minutesPerLesson: null,
+      evaluationCriteria: "", reflectionQuestions: [] };
+    course.hours = course.content.stagePlan.totalMinutes / 60;
+    course.stages = keys.map((key) => getStagesForSystemMode().find((stage) => stage.key === key)!);
+    course.resources = [{ id: "launch", title: "启动资料", type: "PDF", size: "1 MB", url: "/api/uploads/launch", stageKey: "launch", downloadedBy: [] }];
+    if (!keys.includes("ai-learning")) {
+      course.aiLearningClassroomId = undefined;
+      course.content._openmaicClassroomId = undefined;
+      course.content._openmaicSceneOutlines = undefined;
+      course.content.moduleTimingPlan = undefined;
+      course.content.knowledgePoints = [];
+    }
+    return course;
+  }
+
+  it("accepts only the confirmed teaching-stage subset while retaining AI asset checks when selected", () => {
+    const course = explicitCourse(["make", "ai-learning"]);
+    expect(isNewSystemCourseReady(course)).toBe(true);
+    course.stages.reverse();
+    expect(getNewSystemCourseReadiness(course).find((check) => check.id === "stages")?.ok).toBe(false);
+    course.stages.reverse();
+    course.content._openmaicSceneOutlines = [];
+    expect(getNewSystemCourseReadiness(course).find((check) => check.id === "ai-outline")?.ok).toBe(false);
+  });
+
+  it.each([
+    ["launch", "make", "showcase", "reflection"], ["make"], ["reflection"],
+  ] as ResourcePackageStageKey[][])("accepts a non-AI plan without inventing media for %s", (...keys) => {
+    const course = explicitCourse(keys);
+    course.content.stagePlan!.schemaVersion = 2;
+    course.content.qualityReviewRequired = true;
+    const checks = getNewSystemCourseReadiness(course);
+    expect(checks.some((check) => ["timing", "ai-outline", "ai-classroom", "teacher-review"].includes(check.id))).toBe(false);
+    expect(isNewSystemCourseReady(course)).toBe(true);
+    expect(course.aiLearningClassroomId).toBeUndefined();
+  });
+
+  it("requires actual launch resources and stage instructions only when those stages are selected", () => {
+    const course = explicitCourse(["launch", "make"]);
+    course.resources = [];
+    expect(getNewSystemCourseReadiness(course).find((check) => check.id === "launch-resources")?.ok).toBe(false);
+    course.content.stagePlan!.stages[1].requirements = "";
+    expect(getNewSystemCourseReadiness(course).find((check) => check.id === "stage-content")?.ok).toBe(false);
+    expect(isNewSystemCourseReady(explicitCourse(["make"]))).toBe(true);
+  });
+
+  it("rejects empty, duplicate or mismatched non-AI plans", () => {
+    const course = explicitCourse(["make"]);
+    course.content.stagePlan!.totalMinutes += 1;
+    expect(isNewSystemCourseReady(course)).toBe(false);
+    const duplicate = explicitCourse(["make", "make"]);
+    expect(isNewSystemCourseReady(duplicate)).toBe(false);
+    expect(isNewSystemCourseReady(explicitCourse([]))).toBe(false);
+  });
+
   it("blocks publishing while a downstream design artifact is stale", () => {
     const course = readyCourse();
     course.content.designWorkspaceRevision = {
@@ -195,6 +288,10 @@ describe("new-system course contract", () => {
     }, points, "2026-08-30T00:00:00.000Z");
 
     expect(plan.totalMinutes).toBe(42);
+    expect(plan.knowledgeLectureContentBudget).toEqual({
+      totalDurationSec: 2520, contentDurationSec: 1890, studentReserveDurationSec: 630,
+      contentRatio: 0.75, policyVersion: "ai-lecture-content-75-percent-v1",
+    });
     expect(plan.allocations.map((item) => item.durationMin)).toEqual([12, 30]);
     expect(plan.allocations.every((item) => item.stageKey === "ai-learning")).toBe(true);
     expect(plan.recommendedStageTotals.knowledge).toBe(42);
@@ -316,6 +413,52 @@ describe("new-system course contract", () => {
     expect(hasExactKnowledgeLecturePageBudget([{ targetDurationSec: 1440 }, { targetDurationSec: 180 }], 24)).toBe(false);
     expect(hasExactKnowledgeLecturePageBudget([{ targetDurationSec: NaN }], 24)).toBe(false);
     expect(hasExactKnowledgeLecturePageBudget([], 24)).toBe(false);
+  });
+
+  it("uses a 45-minute page budget for a new 60-minute AI stage without reducing the stage time", () => {
+    const timing = buildNewSystemTimingPlan(60);
+    expect(hasCompatibleKnowledgeLecturePageBudget([{ targetDurationSec: 2400 }, { targetDurationSec: 300 }], timing)).toBe(true);
+    expect(hasCompatibleKnowledgeLecturePageBudget([{ targetDurationSec: 2100 }, { targetDurationSec: 300 }], timing)).toBe(false);
+    expect(hasCompatibleKnowledgeLecturePageBudget([{ targetDurationSec: 3300 }, { targetDurationSec: 300 }], timing)).toBe(false);
+    expect(timing.totalMinutes).toBe(60);
+    expect(timing.allocations.reduce((sum, allocation) => sum + allocation.durationMin, 0)).toBe(60);
+  });
+
+  it("keeps saved full-stage pages usable only when their timing plan has no content policy marker", () => {
+    const timing = buildNewSystemTimingPlan(60);
+    delete timing.knowledgeLectureContentBudget;
+    expect(hasCompatibleKnowledgeLecturePageBudget([{ targetDurationSec: 3600 }], timing)).toBe(true);
+    expect(hasCompatibleKnowledgeLecturePageBudget([{ targetDurationSec: 2700 }], timing)).toBe(true);
+    expect(hasCompatibleKnowledgeLecturePageBudget([{ targetDurationSec: 2400 }], timing)).toBe(false);
+  });
+
+  it.each([
+    { totalDurationSec: 3601 }, { contentDurationSec: 3600 }, { studentReserveDurationSec: 0 },
+    { contentRatio: 1 }, { policyVersion: "unknown" },
+  ])("rejects a content policy that does not match the nominal budget: %j", (patch) => {
+    const timing = buildNewSystemTimingPlan(60);
+    Object.assign(timing.knowledgeLectureContentBudget!, patch);
+    expect(hasCompatibleKnowledgeLecturePageBudget([{ targetDurationSec: 2700 }], timing)).toBe(false);
+  });
+
+  it("checks the content budget during publishing and preserves exact old courses", () => {
+    const course = readyCourse();
+    course.hours = 2.5;
+    course.content.moduleTimingPlan = buildNewSystemTimingPlan(60);
+    course.content.knowledgeLectureSections = [{ id: "section", title: "节能", order: 0,
+      knowledgePointIds: ["kp-1"], sceneOutlineIds: ["scene-ai"], quizOutlineId: "quiz", estimatedMinutes: 45 }];
+    course.content._openmaicSceneOutlines = [
+      { id: "scene-ai", title: "讲解", type: "slide", stageKey: "ai-learning", audience: "student", targetDurationSec: 2400 },
+      { id: "quiz", title: "检测", type: "quiz", stageKey: "ai-learning", audience: "student", targetDurationSec: 300 },
+    ];
+    const timingReady = () => getNewSystemCourseReadiness(course).find((check) => check.id === "timing")?.ok;
+    expect(timingReady()).toBe(true);
+    course.content._openmaicSceneOutlines[0]!.targetDurationSec = 2100;
+    expect(timingReady()).toBe(false);
+    course.content._openmaicSceneOutlines[0]!.targetDurationSec = 3300;
+    expect(timingReady()).toBe(false);
+    delete course.content.moduleTimingPlan.knowledgeLectureContentBudget;
+    expect(timingReady()).toBe(true);
   });
 
   it("requires light questions in normal mode and one short answer in deep-response mode", () => {

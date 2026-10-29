@@ -465,3 +465,48 @@ describe("teacher offering classroom covers", () => {
     }));
   });
 });
+
+describe('administrator library and content management', () => {
+  const adminClaims = { role: 'admin', sub: 'admin', sv: 0, username: 'admin', displayName: '管理员' } as AuthClaims;
+  beforeEach(() => { mocks.teacher.mockResolvedValue({ id: 'admin', role: 'admin' }); });
+
+  it('lists all offerings by default, allows mine scope, and keeps ordinary teacher lists restricted', async () => {
+    mocks.offerings.mockResolvedValue([]);
+    await listTeacherOfferings(adminClaims);
+    expect(mocks.offerings).toHaveBeenLastCalledWith(expect.objectContaining({ where: {} }));
+    await listTeacherOfferings(adminClaims, 'mine');
+    expect(mocks.offerings).toHaveBeenLastCalledWith(expect.objectContaining({ where: { teachers: { some: { userId: 'admin' } } } }));
+    mocks.teacher.mockResolvedValue({ id: 'teacher', role: 'teacher' });
+    await listTeacherOfferings(teacherClaims);
+    expect(mocks.offerings).toHaveBeenLastCalledWith(expect.objectContaining({ where: { teachers: { some: { userId: 'teacher' } } } }));
+  });
+
+  it('lists all templates with owner labels and filters mine on request', async () => {
+    mocks.tx.classroomTemplate.findMany.mockResolvedValue([]);
+    await listPrivateTemplates(adminClaims);
+    expect(mocks.tx.classroomTemplate.findMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { status: { notIn: ['DELETED', 'deleted'] } },
+      include: expect.objectContaining({ owner: { select: { id: true, username: true, displayName: true } } }),
+    }));
+    await listPrivateTemplates(adminClaims, 'mine');
+    expect(mocks.tx.classroomTemplate.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { ownerId: 'admin', status: { notIn: ['DELETED', 'deleted'] } } }));
+  });
+
+  it('edits a foreign offering with the current version while preserving conflict checks', async () => {
+    mocks.tx.courseTeacher.findFirst.mockResolvedValue(null);
+    mocks.tx.courseOffering.findUnique.mockResolvedValue({ id: 'offering', version: 4, settings: {} });
+    await expect(updateOffering(adminClaims, 'offering', { name: 'Updated', version: 3 })).rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
+    expect(mocks.tx.courseOffering.update).not.toHaveBeenCalled();
+    await updateOffering(adminClaims, 'offering', { name: 'Updated', version: 4 });
+    expect(mocks.tx.courseOffering.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ name: 'Updated', version: { increment: 1 } }) }));
+    expect(mocks.tx.courseOffering.update.mock.calls[0][0].data).not.toHaveProperty('teachers');
+  });
+
+  it('keeps the archive requirement when an administrator deletes another teacher’s course', async () => {
+    mocks.tx.classroomTemplate.findFirst.mockResolvedValue({ id: 'foreign-template', ownerId: 'teacher', status: 'ACTIVE' });
+    await expect(deleteArchivedPrivateTemplate(adminClaims, 'foreign-template')).rejects.toMatchObject({ code: 'TEMPLATE_NOT_ARCHIVED' });
+    mocks.tx.classroomTemplate.findFirst.mockResolvedValue({ id: 'foreign-template', ownerId: 'teacher', status: 'ARCHIVED' });
+    await deleteArchivedPrivateTemplate(adminClaims, 'foreign-template');
+    expect(mocks.tx.classroomTemplate.update).toHaveBeenCalledWith({ where: { id: 'foreign-template' }, data: { status: 'DELETED' } });
+  });
+});

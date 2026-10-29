@@ -30,7 +30,6 @@ vi.mock("@/components/views/teacher/stage-dispatcher", () => ({ TeacherStageView
 vi.mock("@/components/classroom/teacher-classroom-pulse", () => ({ TeacherClassroomPulse: () => null }));
 vi.mock("@/components/classroom/teacher-stage-dashboard", () => ({ TeacherStageDashboard: () => null, RealtimeTeachingActions: () => null }));
 vi.mock("@/components/classroom/teacher-presentation-analytics", () => ({ TeacherPresentationAnalytics: () => null, TeacherKnowledgeAnalytics: () => null }));
-vi.mock("@/components/views/teacher/public-discussion-workspace", () => ({ PublicDiscussionTeacherWorkspace: () => null }));
 
 import TeachClassroomPage from "./page";
 

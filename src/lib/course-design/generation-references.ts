@@ -4,6 +4,7 @@ import JSZip from "jszip";
 import { extractText, getDocumentProxy } from "unpdf";
 import { resolveUploadScope } from "@/lib/uploads/scope";
 import { prisma } from "@/lib/db/client";
+import { isActiveAdministrator } from "@/lib/platform/access";
 import {
   GENERATION_REFERENCE_ACCEPT,
   MAX_GENERATION_REFERENCE_FILES,
@@ -53,11 +54,18 @@ export async function resolveGenerationReferenceMaterials(input: {
   }
 
   const scope = await resolveUploadScope(input.courseId);
-  if (!scope || !input.uploadedById || (scope.templateOwnerId && scope.templateOwnerId !== input.uploadedById)) {
+  const administrator = Boolean(input.uploadedById && await isActiveAdministrator(input.uploadedById));
+  if (!scope || !input.uploadedById || (scope.templateOwnerId && scope.templateOwnerId !== input.uploadedById && !administrator)) {
     throw new GenerationReferenceError('无权读取这些备课资料。', 'GENERATION_REFERENCE_NOT_FOUND', 404);
   }
+  const sourceAccess = administrator ? {} : scope.templateOwnerId === input.uploadedById
+    ? { OR: [{ uploadedById: input.uploadedById }, { AND: [
+      { regenerationRecipe: { path: ["operation"], equals: "course-generation-reference" } },
+      { regenerationRecipe: { path: ["courseId"], equals: input.courseId } },
+    ] }] }
+    : { uploadedById: input.uploadedById };
   const records = await prisma.fileAsset.findMany({ where: { id: { in: uploadIds }, offeringId: scope.offeringId,
-    uploadedById: input.uploadedById, deletedAt: null }, select: { id: true, originalName: true, storageKey: true, mimeType: true } });
+    ...sourceAccess, deletedAt: null }, select: { id: true, originalName: true, storageKey: true, mimeType: true } });
   const recordById = new Map(records.map((record) => [record.id, record]));
   const orderedRecords = uploadIds.flatMap((id) => { const record = recordById.get(id); return record ? [record] : []; });
   if (orderedRecords.length !== uploadIds.length) {

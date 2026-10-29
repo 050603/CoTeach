@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 // 课堂生成端点（SSE 流式响应）
 // 调用 OpenMAIC 原生 generateClassroom()，通过 SSE 把生成进度推送给客户端
 // 参数验证失败仍返回 JSON 错误（保持兼容），验证通过后返回 text/event-stream
@@ -89,7 +90,7 @@ export async function POST(request: NextRequest) {
   if (isAuthConfigured()) {
     const claims = await readAuthFromRequest(request);
     const ip = getClientIp(request);
-    const userKey = claims?.role === "teacher" ? claims.sub : ip;
+    const userKey = isTeacherRole(claims?.role) ? claims.sub : ip;
     const rl = generateLimiter.check(rateLimitKey(request, userKey));
     if (!rl.allowed) return rateLimitedResponse(rl.retryAfterMs);
   }

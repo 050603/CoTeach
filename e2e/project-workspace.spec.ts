@@ -100,7 +100,6 @@ for (const { mode, viewport } of cases) {
       if (path === `/api/courses/${courseId}/events`) return json({ events: [], nextCursor: "0", hasMore: false, courseVersion: course.version });
       if (path === `/api/courses/${courseId}/presence`) return json({ members: [] });
       if (path === `/api/courses/${courseId}/projection`) return json({ courseVersion: course.version, resourceProjection: null, teacherResourceProjection: null });
-      if (path === `/api/courses/${courseId}/public-discussion`) return json({ enabled: false, session: null });
       if (path === `/api/courses/${courseId}/actions`) {
         const body = route.request().postDataJSON();
         const previous = actionReceipts.lookup(body);
@@ -141,9 +140,10 @@ for (const { mode, viewport } of cases) {
     await expect(saveStatus).toHaveCount(1);
     await expect(saveStatus).toBeVisible();
     expect(await saveStatus.evaluate((element) => element.closest("header")!.classList.contains("fixed"))).toBe(true);
-    const leaveBounds = await page.getByRole("button", { name: "离开", exact: true }).boundingBox();
+    const leaveBounds = await page.getByRole("button", { name: "离开课堂", exact: true }).boundingBox();
     const saveBounds = await saveStatus.boundingBox();
-    expect(leaveBounds!.x + leaveBounds!.width).toBeLessThanOrEqual(saveBounds!.x + 1);
+    expect(leaveBounds!.x + leaveBounds!.width <= saveBounds!.x + 1
+      || saveBounds!.x + saveBounds!.width <= leaveBounds!.x + 1).toBe(true);
     await expect(page.getByText("服务器已保存", { exact: true })).toHaveCount(0);
     await expect(page.getByText("已就绪", { exact: true })).toHaveCount(0);
     await expect(page.getByRole("dialog")).toHaveCount(0);
@@ -208,8 +208,8 @@ for (const { mode, viewport } of cases) {
       // Layout bounds alone can miss a later-painted toolbar covering the action buttons.
       await uploadTrigger.click({ trial: true });
       await page.getByRole("button", { name: "保存", exact: true }).click({ trial: true });
-      if (mode === "document") await page.getByRole("button", { name: "提交最终版", exact: true }).click({ trial: true });
-      await toolbar.getByRole("button", { name: "AI 组员", exact: true }).click({ trial: true });
+      if (mode === "document") await page.getByRole("button", { name: "提交作品", exact: true }).click({ trial: true });
+      await toolbar.getByRole("button", { name: "唤醒 AI 组员", exact: true }).click({ trial: true });
       await page.evaluate(() => window.scrollTo(0, 0));
 
       if (mode === "document" && viewport.width === 1366) {
@@ -469,9 +469,10 @@ for (const { mode, viewport } of cases) {
         await editor.fill("保存失败后，也要保留最新文档并允许重试。");
         await page.getByRole("button", { name: "保存", exact: true }).click();
         await expect(saveStatus).toContainText("保存失败", { timeout: 20_000 });
-        const leaveErrorBounds = await page.getByRole("button", { name: "离开", exact: true }).boundingBox();
+        const leaveErrorBounds = await page.getByRole("button", { name: "离开课堂", exact: true }).boundingBox();
         const saveErrorBounds = await saveStatus.boundingBox();
-        expect(leaveErrorBounds!.x + leaveErrorBounds!.width).toBeLessThanOrEqual(saveErrorBounds!.x + 1);
+        expect(leaveErrorBounds!.x + leaveErrorBounds!.width <= saveErrorBounds!.x + 1
+          || saveErrorBounds!.x + saveErrorBounds!.width <= leaveErrorBounds!.x + 1).toBe(true);
         await page.screenshot({ path: testInfo.outputPath("save-error.png") });
         saveBehavior = "normal";
         const retryButton = viewport.width < 640

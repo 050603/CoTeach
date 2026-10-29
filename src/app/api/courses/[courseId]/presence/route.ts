@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import { withReadApiBoundary, readApiOptionsFor, readApiMethodNotAllowed } from "@/lib/auth/read-api-boundary";
 import { withHttpMetrics } from "@/lib/observability/http";
 import { z } from "zod";
@@ -145,7 +146,7 @@ async function getMeasured(
     const members: PresenceMember[] = participations.map((row) => ({ id: row.enrollment.user.id, role: 'student', name: row.enrollment.user.displayName }));
     const snapshot: PresenceSnapshot = {
       members,
-      ...(auth.claims.role === "teacher" ? { showcaseReceipts: await readShowcaseReceipts(parsed.data.courseId, null) } : {}),
+      ...(isTeacherRole(auth.claims.role) ? { showcaseReceipts: await readShowcaseReceipts(parsed.data.courseId, null) } : {}),
       degraded: true,
       source: "database",
     };
@@ -159,7 +160,7 @@ async function getMeasured(
     ? await redis.hmGet(detailsKey(parsed.data.courseId), members)
     : [];
   const snapshot: PresenceSnapshot = {
-    ...(auth.claims.role === "teacher" ? { showcaseReceipts: await readShowcaseReceipts(parsed.data.courseId, redis) } : {}),
+    ...(isTeacherRole(auth.claims.role) ? { showcaseReceipts: await readShowcaseReceipts(parsed.data.courseId, redis) } : {}),
     members: details.flatMap((value) => {
       if (!value) return [];
       try {
@@ -174,8 +175,8 @@ async function getMeasured(
 }
 
 function publicPresence(claims: AuthClaims) {
-  return claims.role === "teacher"
-    ? { id: claims.sub, role: claims.role, name: claims.displayName }
+  return isTeacherRole(claims.role)
+    ? { id: claims.sub, role: "teacher" as const, name: claims.displayName }
     : { id: claims.sub, role: claims.role, name: claims.studentName };
 }
 

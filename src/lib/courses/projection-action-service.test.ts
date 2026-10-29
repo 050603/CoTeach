@@ -123,6 +123,27 @@ describe("projection course action", () => {
       .toBeLessThan(mocks.publishCourseEvent.mock.invocationCallOrder[0]);
   });
 
+  it("allows a live administrator to control a foreign classroom and records the administrator as controller", async () => {
+    const [scope] = await mocks.tx.$queryRaw();
+    scope.userRole = "ADMIN";
+    scope.isTeacher = false;
+    const admin = { ...claims, role: "admin", sub: "administrator" } as AuthClaims;
+    await executeCourseAction("course-1", projectionEnvelope(), admin);
+    expect(writtenRuntime()).toMatchObject({ uiState: { projectionController: { teacherId: "administrator", clientId: "tab-1" } } });
+    expect(mocks.tx.$executeRaw.mock.calls[0]).toContain("administrator");
+  });
+
+  it("does not accept a forged admin role or a revoked admin session in the locked projection scope", async () => {
+    const admin = { ...claims, role: "admin", sub: "administrator" } as AuthClaims;
+    await expect(executeCourseAction("course-1", projectionEnvelope(), admin)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    const [scope] = await mocks.tx.$queryRaw();
+    scope.userRole = "ADMIN";
+    scope.isTeacher = false;
+    scope.sessionVersion = 2;
+    await expect(executeCourseAction("course-1", projectionEnvelope(), admin)).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(mocks.tx.$executeRaw).not.toHaveBeenCalled();
+  });
+
   it("returns an idempotent receipt without writing the projection twice", async () => {
     const first = await executeCourseAction("course-1", projectionEnvelope(), claims);
     const storedPayload = writtenReceipt();

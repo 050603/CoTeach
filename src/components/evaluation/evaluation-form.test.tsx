@@ -1,7 +1,8 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PBL_RUBRIC, emptyPblAnswers, type PblEvaluationRecord, type PblEvaluationSnapshot } from "@/lib/evaluation/pbl-contract";
-import { EvaluationForm } from "./evaluation-form";
+import { EvaluationForm, type EvaluationFormNavigation } from "./evaluation-form";
 import { EvaluationRequestError } from "./use-evaluation";
 
 vi.mock("@/components/teacher/rich-document-preview", () => ({ RichDocumentPreview: () => <div>作品正文</div> }));
@@ -38,6 +39,11 @@ describe("PBL evaluation draft lifecycle", () => {
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("本页输入已保留"));
     expect((screen.getByLabelText("我学会了什么") as HTMLTextAreaElement).value).toBe("本页尚未保存的想法");
     expect((screen.getByRole("button", { name: "提交自评" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "读取最新内容进行比较" }));
+    const comparison = screen.getByRole("region", { name: "评价内容差异" });
+    await waitFor(() => expect(within(comparison).getByText("服务器中的收获")).toBeTruthy());
+    expect(within(comparison).getByText("本页尚未保存的想法")).toBeTruthy();
+    expect(screen.getByText("技术详情").parentElement?.hasAttribute("open")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "放弃本页改动并载入最新版本" }));
     await waitFor(() => expect((screen.getByLabelText("我学会了什么") as HTMLTextAreaElement).value).toBe("服务器中的收获"));
   });
@@ -47,5 +53,24 @@ describe("PBL evaluation draft lifecycle", () => {
     expect(screen.queryByRole("button", { name: "提交自评" })).toBeNull();
     expect(screen.getAllByText("无法判断")).toHaveLength(rubric.length);
     expect(screen.getByText("量规参考分：暂不计分")).toBeTruthy();
+  });
+
+  it("waits for the current server write before allowing navigation and retains failed input", async () => {
+    const navigation = createRef<EvaluationFormNavigation>();
+    let acknowledge: (value: PblEvaluationSnapshot) => void = () => undefined;
+    const command = vi.fn().mockRejectedValueOnce(new Error("网络暂不可用")).mockImplementationOnce(() => new Promise<PblEvaluationSnapshot>(resolve => { acknowledge = resolve; }));
+    render(<EvaluationForm navigationRef={navigation} instanceId="class" participationId="p1" source="self" record={null} rubric={rubric} canWrite command={command} refresh={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("我学会了什么"), { target: { value: "切换前需要保存的收获" } });
+    let result = true;
+    await act(async () => { result = await navigation.current!.saveBeforeLeave(); });
+    expect(result).toBe(false);
+    expect((screen.getByLabelText("我学会了什么") as HTMLTextAreaElement).value).toBe("切换前需要保存的收获");
+    let completed = false;
+    let leaving: Promise<boolean>;
+    act(() => { leaving = navigation.current!.saveBeforeLeave().then(saved => { completed = true; return saved; }); });
+    expect(completed).toBe(false);
+    await act(async () => { acknowledge(snapshot({ ...record(), answers: { ...emptyPblAnswers(rubric), learning: "切换前需要保存的收获" } })); result = await leaving; });
+    expect(result).toBe(true);
+    expect(command.mock.calls[1][0]).toMatchObject({ action: "save", answers: { learning: "切换前需要保存的收获" } });
   });
 });

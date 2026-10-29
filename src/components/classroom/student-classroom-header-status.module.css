@@ -1,0 +1,115 @@
+.status {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: .75rem;
+  min-width: 0;
+}
+
+.progress {
+  position: relative;
+  flex: 0 1 11.25rem;
+  width: 11.25rem;
+  min-width: 0;
+  height: 2.5rem;
+}
+
+.currentLabel {
+  position: absolute;
+  top: 0;
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--pbl-student);
+  font-size: 1.125rem;
+  font-weight: 700;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.steps {
+  position: absolute;
+  inset: auto 0 .1875rem;
+  display: flex;
+  align-items: center;
+  gap: .25rem;
+  height: .375rem;
+}
+
+.step {
+  flex: 1;
+  min-width: 0;
+}
+
+.segment {
+  display: block;
+  height: .25rem;
+  border-radius: .375rem;
+  background: var(--pbl-border);
+}
+
+.step[data-state="past"] .segment {
+  background: color-mix(in srgb, var(--pbl-student) 60%, white);
+}
+
+.step[data-state="current"] .segment {
+  height: .375rem;
+  background: var(--pbl-student);
+}
+
+.countdown {
+  flex-shrink: 0;
+}
+
+@media (max-width: 767px) {
+  .status {
+    gap: .5rem;
+  }
+
+  .countdown > div {
+    gap: 0;
+    border: 0;
+    padding: 0;
+    background: none;
+  }
+
+  .countdown svg {
+    display: none;
+  }
+
+  .countdown [role="timer"] {
+    font-size: .6875rem;
+  }
+}
+
+@media (max-width: 639px) {
+  .status {
+    flex-direction: column;
+    align-items: stretch;
+    gap: .125rem;
+  }
+
+  .progress {
+    flex: none;
+    max-width: 100%;
+    height: 1.875rem;
+  }
+
+  .currentLabel {
+    font-size: .9375rem;
+    line-height: 1.4;
+  }
+
+  .steps {
+    bottom: 0;
+  }
+
+  .countdown {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .countdown > div {
+    height: .875rem;
+  }
+}

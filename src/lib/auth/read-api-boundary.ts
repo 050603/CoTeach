@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import { RequestCookies } from "next/dist/compiled/@edge-runtime/cookies";
 import { verifyProxyCookie } from "./proxy-claims";
 
@@ -33,7 +34,7 @@ export function withReadApiBoundary<Args extends [Request, ...unknown[]]>(
       const cookies = new RequestCookies(request.headers);
       const teacher = await verifyProxyCookie(cookies.get("openpbl_teacher")?.value, secret);
       const student = await verifyProxyCookie(cookies.get("openpbl_student")?.value, secret);
-      response = teacher?.role === "teacher" || student?.role === "student"
+      response = isTeacherRole(teacher?.role) || student?.role === "student"
         ? await handler(...args)
         : Response.json({ code: "UNAUTHORIZED", message: "Authentication required." }, { status: 401 });
     } else {

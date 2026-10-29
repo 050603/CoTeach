@@ -83,6 +83,39 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('lecture questions in the teaching rail', () => {
+  it('shows one waiting cue until answer text arrives and keeps it hidden through later status events', async () => {
+    const controlled = controlledStream();
+    let input: LectureChatInput | undefined;
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return history();
+      input = JSON.parse(init.body as string) as LectureChatInput;
+      return controlled.response;
+    }));
+    render(view());
+    await waitFor(() => expect(fetch).toHaveBeenCalled());
+    submit();
+    await waitFor(() => expect(input).toBeDefined());
+    const log = screen.getByRole('log');
+    expect(within(log).getAllByRole('status')).toHaveLength(1);
+    expect(screen.getByRole('textbox', { name: '随课提问' })).toHaveAttribute('placeholder', '这里没听懂？问一下');
+    await act(async () => controlled.push({ type: 'status', message: '正在查阅教材…' }));
+    expect(within(log).getAllByRole('status')).toHaveLength(1);
+    await act(async () => controlled.push({ type: 'delta', text: ' \n ' }));
+    expect(within(log).getAllByRole('status')).toHaveLength(1);
+    expect(log.querySelector('[data-incomplete-answer]')).toBeNull();
+
+    await act(async () => controlled.push({ type: 'delta', text: '先观察共同特征。' }));
+    expect(within(log).queryByRole('status')).toBeNull();
+    await act(async () => controlled.push({ type: 'status', message: '正在组织回答…' }));
+    expect(within(log).queryByRole('status')).toBeNull();
+    await act(async () => {
+      controlled.push({ type: 'done', thread: completedThread(input!) });
+      controlled.close();
+    });
+    expect(within(log).queryByRole('status')).toBeNull();
+    expect(log.querySelectorAll('[data-lecture-chat-answer="true"]')).toHaveLength(1);
+  });
+
   it('reads ended-course question history without reopening drafts, retrying requests, or changing storage', async () => {
     const input: LectureChatInput = { ...page, actionIndex: 2, message: '过去的问题', requestId: 'previous-question' };
     sessionStorage.setItem('openpbl:lecture-chat:student-one:course:room:page-one', JSON.stringify({ draft: '未发送草稿', pending: { input, terminal: false } }));
@@ -284,7 +317,7 @@ describe('lecture questions in the teaching rail', () => {
     expect(screen.queryByRole('dialog', { name: '教材来源' })).toBeNull();
   });
 
-  it('keeps a growing answer at its beginning and retains the request marker when it completes', async () => {
+  it('follows a growing answer through completion and retains its request marker', async () => {
     const controlled = controlledStream();
     let input: LectureChatInput | undefined;
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
@@ -300,25 +333,30 @@ describe('lecture questions in the teaching rail', () => {
     const current = log.querySelector('[data-lecture-chat-answer="true"]')!;
     expect(current).toHaveAttribute('data-request-id', input!.requestId);
     expect(current).toHaveAttribute('data-answer-complete', 'false');
+    let height = 1000;
+    let top = 0;
     Object.defineProperties(log, {
       clientHeight: { configurable: true, value: 300 },
-      scrollHeight: { configurable: true, value: 1000 },
+      scrollHeight: { configurable: true, get: () => height },
+      scrollTop: { configurable: true, get: () => top, set: (value: number) => { top = Math.max(0, Math.min(value, height - 300)); } },
     });
-    log.scrollTop = 0;
     await act(async () => controlled.push({ type: 'delta', text: '然后选择一致的分类标准。' }));
-    expect(log.scrollTop).toBe(0);
+    await waitFor(() => expect(log.scrollTop).toBe(700));
+    height = 1200;
+    await act(async () => controlled.push({ type: 'delta', text: '最后检查每一类。' }));
+    await waitFor(() => expect(log.scrollTop).toBe(900));
     await act(async () => {
-      controlled.push({ type: 'done', thread: completedThread(input!, '先观察共同特征。然后选择一致的分类标准。') });
+      controlled.push({ type: 'done', thread: completedThread(input!, '先观察共同特征。然后选择一致的分类标准。最后检查每一类。') });
       controlled.close();
     });
-    expect(log.scrollTop).toBe(0);
+    expect(log.scrollTop).toBe(900);
     const complete = log.querySelector('[data-lecture-chat-answer="true"]')!;
     expect(complete).toHaveAttribute('data-request-id', input!.requestId);
     expect(complete).toHaveAttribute('data-answer-complete', 'true');
     expect(log.querySelectorAll('[data-lecture-chat-answer="true"]')).toHaveLength(1);
   });
 
-  it.each(['scroll', 'wheel', 'touch'] as const)('preserves the reading position after a manual %s during streaming and completion', async (gesture) => {
+  it.each(['scroll', 'wheel', 'touch'] as const)('preserves an earlier reading position after a manual %s during streaming and completion', async (gesture) => {
     const controlled = controlledStream();
     let input: LectureChatInput | undefined;
     vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
@@ -329,29 +367,27 @@ describe('lecture questions in the teaching rail', () => {
     render(view());
     submit();
     await waitFor(() => expect(input).toBeDefined());
-    await act(async () => controlled.push({ type: 'delta', text: '开始解释分类依据。' }));
     const log = screen.getByRole('log');
     Object.defineProperties(log, {
       clientHeight: { configurable: true, value: 300 },
       scrollHeight: { configurable: true, value: 1000 },
-      // Replacement answers use jsdom's top=0, so an unwanted completion
-      // re-anchor would change scrollTop by -120 instead of silently adding 0.
       getBoundingClientRect: { configurable: true, value: () => new DOMRect(20, 120, 260, 300) },
     });
-    log.scrollTop = 680;
-    if (gesture === 'scroll') fireEvent.scroll(log);
-    else if (gesture === 'wheel') fireEvent.wheel(log, { deltaY: 40 });
-    else {
-      fireEvent.pointerDown(log, { pointerType: 'touch', pointerId: 1, clientY: 140 });
-      fireEvent.pointerUp(log, { pointerType: 'touch', pointerId: 1, clientY: 100 });
-    }
+    await act(async () => controlled.push({ type: 'delta', text: '开始解释分类依据。' }));
+    // Gestures alone do not leave the latest text: the actual scroll position
+    // must move more than three to four lines away from the bottom.
+    if (gesture === 'wheel') fireEvent.wheel(log, { deltaY: -300 });
+    else if (gesture === 'touch') fireEvent.pointerDown(log, { pointerType: 'touch', pointerId: 1, clientY: 140 });
+    log.scrollTop = 400;
+    fireEvent.scroll(log);
+    if (gesture === 'touch') fireEvent.pointerUp(log, { pointerType: 'touch', pointerId: 1, clientY: 400 });
     await act(async () => controlled.push({ type: 'delta', text: '新内容继续到达。' }));
-    expect(log.scrollTop).toBe(680);
+    expect(log.scrollTop).toBe(400);
     await act(async () => {
       controlled.push({ type: 'done', thread: completedThread(input!, '开始解释分类依据。新内容继续到达。') });
       controlled.close();
     });
-    expect(log.scrollTop).toBe(680);
+    expect(log.scrollTop).toBe(400);
     expect(log.querySelector('[data-lecture-chat-answer="true"]')).toHaveAttribute('data-answer-complete', 'true');
   });
 

@@ -150,20 +150,26 @@ test.afterEach(async ({ page }) => {
   expect(states.get(page)?.errors).toEqual([]);
 });
 
-test("fixture: pagination selects a visible student and empty search clears the profile", async ({ page }) => {
+test("fixture: the full roster scrolls without pagination and empty search clears the profile", async ({ page }) => {
   await page.goto(pagePath);
   await expect(page.getByRole("heading", { name: "学生与学习记录", exact: true })).toBeVisible();
-  await expect(page.locator("[data-enrollment-id]")).toHaveCount(20);
+  await expect(page.locator("[data-enrollment-id]")).toHaveCount(25);
+  await expect(page.getByRole("navigation", { name: "学生名单分页" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "验收学生01", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "下一页", exact: true }).click();
-  await expect(page.locator("[data-enrollment-id]")).toHaveCount(5);
+  const last = page.locator('[data-enrollment-id="enrollment-25"]');
+  await expectReachableControl(last);
+  expect(await page.locator(".pbl-student-pane-scroll").evaluate(node => node.scrollTop)).toBeGreaterThan(0);
+  await last.click();
+  await expect(page.getByRole("heading", { name: "验收学生25", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "下一位学生", exact: true })).toBeDisabled();
+  await page.locator('[data-enrollment-id="enrollment-21"]').click();
   await expect(page.locator('[data-enrollment-id="enrollment-21"]')).toHaveAttribute("aria-current", "true");
   await expect(page.getByRole("heading", { name: "验收学生21", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "下一位学生", exact: true }).click();
   await expect(page.getByRole("heading", { name: "验收学生22", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "上一位学生", exact: true }).click();
   await expect(page.getByRole("heading", { name: "验收学生21", exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "上一页", exact: true }).click();
+  await page.locator('[data-enrollment-id="enrollment-1"]').click();
   await expect(page.getByRole("heading", { name: "验收学生01", exact: true })).toBeVisible();
   await page.getByRole("textbox", { name: "搜索学生" }).fill("不存在的学生");
   await expect(page.getByText("没有符合条件的学生", { exact: true })).toBeVisible();
@@ -172,11 +178,11 @@ test("fixture: pagination selects a visible student and empty search clears the 
   await expect.poll(() => new URL(page.url()).searchParams.get("student")).toBeNull();
   await expect(page.getByRole("button", { name: "导出当前结果", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "清除全部", exact: true }).click();
-  await expect(page.locator("[data-enrollment-id]")).toHaveCount(20);
+  await expect(page.locator("[data-enrollment-id]")).toHaveCount(25);
   await expect(page.getByRole("heading", { name: "验收学生01", exact: true })).toBeVisible();
 });
 
-test("fixture: deep links, reload and cross-page browser return preserve filters and selection", async ({ page }) => {
+test("fixture: legacy deep links, reload and browser return preserve filters and selection without pagination", async ({ page }) => {
   const params = new URLSearchParams({ q: "fixture", activity: "form", status: "completed", sort: "name", page: "2", student: "enrollment-23", tab: "classrooms" });
   await page.goto(`${pagePath}?${params}`);
   const assertRestored = async () => {
@@ -186,11 +192,13 @@ test("fixture: deep links, reload and cross-page browser return preserve filters
     await expect(page.locator('[data-enrollment-id="enrollment-23"]')).toHaveAttribute("aria-current", "true");
     await expect(page.getByRole("heading", { name: "验收学生23", exact: true })).toBeVisible();
     await expect(page.getByRole("tab", { name: "课堂与评价", exact: true })).toHaveAttribute("aria-selected", "true");
-    await expect.poll(() => new URL(page.url()).searchParams.get("page")).toBe("2");
+    await expect(page.locator("[data-enrollment-id]")).toHaveCount(25);
+    await expect.poll(() => new URL(page.url()).searchParams.get("page")).toBeNull();
   };
   await assertRestored();
   await page.reload();
   await assertRestored();
+  params.delete("page");
   const href = await page.getByRole("link", { name: "进入成果与评价" }).getAttribute("href");
   expect(href).toBeTruthy();
   const target = new URL(href!, baseURL);
@@ -213,7 +221,7 @@ test("fixture: advanced filters clear together and submitted answers use the sav
   await expect(page.locator("[data-enrollment-id]")).toHaveCount(12);
   await expect(page.getByRole("heading", { name: "验收学生02", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "清除全部", exact: true }).click();
-  await expect(page.locator("[data-enrollment-id]")).toHaveCount(20);
+  await expect(page.locator("[data-enrollment-id]")).toHaveCount(25);
   await page.getByRole("tab", { name: "提交记录", exact: true }).click();
   await expect(page.getByText("提交时的调查题目", { exact: true })).toBeVisible();
   await expect(page.getByText("步行观察校园环境", { exact: true })).toBeVisible();
@@ -268,11 +276,16 @@ for (const viewport of [
     await page.screenshot({ path: info.outputPath("student-list.png"), fullPage: true, animations: "disabled" });
     const first = page.locator('[data-enrollment-id="enrollment-1"]');
     await expectReachableControl(first);
-    await first.click();
+    await expect(page.locator("[data-enrollment-id]")).toHaveCount(25);
+    await expect(page.getByRole("navigation", { name: "学生名单分页" })).toHaveCount(0);
+    const last = page.locator('[data-enrollment-id="enrollment-25"]');
+    await expectReachableControl(last);
+    await last.click();
     const profile = viewport.width < 1280 ? page.getByRole("dialog", { name: "学生学习档案", exact: true }) : page.locator("aside");
     await expect(profile).toBeVisible();
-    await expect(profile.getByRole("heading", { name: "验收学生01", exact: true })).toBeVisible();
-    await expectReachableControl(profile.getByRole("button", { name: "下一位学生", exact: true }));
+    await expect(profile.getByRole("heading", { name: "验收学生25", exact: true })).toBeVisible();
+    await expectReachableControl(profile.getByRole("button", { name: "上一位学生", exact: true }));
+    await expect(profile.getByRole("button", { name: "下一位学生", exact: true })).toBeDisabled();
     await profile.getByRole("tab", { name: "账号管理", exact: true }).click();
     await expectReachableControl(profile.getByRole("button", { name: "刷新申请", exact: true }));
     await page.screenshot({ path: info.outputPath("student-profile.png"), animations: "disabled" });

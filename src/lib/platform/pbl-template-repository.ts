@@ -1,3 +1,5 @@
+import { templateAssetOwnershipFilter } from "@/lib/uploads/scope";
+import { isActiveAdministrator } from "./access";
 import { isDeepStrictEqual } from "node:util";
 import type { Prisma } from "@prisma/client";
 import type { Course } from "@/lib/session/types";
@@ -106,7 +108,8 @@ export async function restorePblTemplateVersion(id: string, ownerId: string, sou
       where: { id }, include: { versions: { orderBy: { version: "desc" }, take: 1 } },
     });
     if (!template || template.status.toUpperCase() === "DELETED") throw new PlatformError("NOT_FOUND", "课程不存在", 404);
-    if (template.ownerId !== ownerId) throw new PlatformError("FORBIDDEN", "无权修改此课程", 403);
+    const administrator = template.ownerId !== ownerId && await isActiveAdministrator(ownerId, tx);
+    if (template.ownerId !== ownerId && !administrator) throw new PlatformError("FORBIDDEN", "无权修改此课程", 403);
     if (template.status.toUpperCase() === "ARCHIVED") throw new PlatformError("TEMPLATE_ARCHIVED", "归档模板不可修改", 409);
     if (template.updatedAt.getTime() !== expectedCourseVersion) throw new PlatformError("VERSION_CONFLICT", "课程已更新，请刷新版本记录后重试", 409);
     const latest = template.versions[0];
@@ -117,7 +120,7 @@ export async function restorePblTemplateVersion(id: string, ownerId: string, sou
     if (!design) throw new PlatformError("INVALID_VERSION", "旧版课程格式无法恢复", 409);
     const resourceIds = [...new Set((design.resources ?? []).map((resource) => resource.id))];
     if (resourceIds.length) {
-      const assets = await tx.fileAsset.findMany({ where: { id: { in: resourceIds }, uploadedById: ownerId, deletedAt: null }, select: { id: true } });
+      const assets = await tx.fileAsset.findMany({ where: { id: { in: resourceIds }, ...(administrator ? {} : templateAssetOwnershipFilter(id, ownerId)), deletedAt: null }, select: { id: true } });
       if (assets.length !== resourceIds.length) throw new PlatformError("MISSING_VERSION_RESOURCE", "历史版本引用的上传资源已不可用，无法完整恢复", 409);
     }
     const classroomId = design.aiLearningClassroomId || design.content._openmaicClassroomId;
@@ -175,11 +178,12 @@ export async function savePblTemplateCourse(course: Course, ownerId?: string, db
     if (!template && !ownerId) throw new PlatformError("NOT_FOUND", "备课模板不存在", 404);
     if (template?.status.toUpperCase() === "ARCHIVED") throw new PlatformError("TEMPLATE_ARCHIVED", "归档模板不可修改", 409);
     if (template?.status.toUpperCase() === "DELETED") throw new PlatformError("NOT_FOUND", "备课模板不存在", 404);
-    if (template && ownerId && template.ownerId !== ownerId) throw new PlatformError("FORBIDDEN", "无权修改此备课模板", 403);
+    const administrator = !!template && !!ownerId && template.ownerId !== ownerId && await isActiveAdministrator(ownerId, tx);
+    if (template && ownerId && template.ownerId !== ownerId && !administrator) throw new PlatformError("FORBIDDEN", "无权修改此备课模板", 403);
     if (template && course.version !== undefined && course.version !== template.updatedAt.getTime()) throw new PlatformError("VERSION_CONFLICT", "备课内容已更新，请刷新后重试", 409);
     const resourceIds = [...new Set((course.resources ?? []).map((resource) => resource.id))];
     if (resourceIds.length) {
-      const assets = await tx.fileAsset.findMany({ where: { id: { in: resourceIds }, uploadedById: template?.ownerId ?? ownerId, deletedAt: null }, select: { id: true } });
+      const assets = await tx.fileAsset.findMany({ where: { id: { in: resourceIds }, ...(administrator ? {} : templateAssetOwnershipFilter(course.id, template?.ownerId ?? ownerId)), deletedAt: null }, select: { id: true } });
       if (assets.length !== resourceIds.length) throw new PlatformError("INVALID_TEMPLATE_RESOURCE", "备课资源不存在或不属于当前教师", 400);
     }
     const snapshot = JSON.parse(JSON.stringify(encodePblTemplate(course))) as Prisma.InputJsonValue;
@@ -187,7 +191,7 @@ export async function savePblTemplateCourse(course: Course, ownerId?: string, db
     const latest = template?.versions[0];
     if (published && (!latest || latest.status === "DRAFT")) {
       const { assertCourseTeacherReview, CourseReviewError } = await import("@/lib/course-quality-review/review-service");
-      try { await assertCourseTeacherReview(course, template?.ownerId ?? ownerId); }
+      try { await assertCourseTeacherReview(course, administrator ? undefined : template?.ownerId ?? ownerId); }
       catch (error) { if (error instanceof CourseReviewError) throw new PlatformError(error.code, error.message, error.status); throw error; }
     }
     if (!template) {

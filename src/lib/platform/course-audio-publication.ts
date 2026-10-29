@@ -20,6 +20,7 @@ import { resolveCourseMindMapBindings } from '@/lib/course-mind-map/bindings';
 import { validateCourseMindMap } from '@/lib/course-mind-map/generation';
 import { createPblTemplateCourse, decodePblTemplate, type PblTemplateSnapshot } from './pbl-template';
 import { PlatformError } from './repository';
+import { isActiveAdministrator } from './access';
 
 export { hashJson } from '@/lib/course-quality-review/audio-publication';
 
@@ -268,9 +269,9 @@ export async function publishCourseAudioVersion(
     const originalCourse = createPblTemplateCourse(input.courseId, sourceDesign);
     const review = originalCourse.content.teacherReview;
     if ((review || requiresCourseTeacherReview(originalCourse)) && (!review || !isAuthenticTeacherReview(review)
-      || review.teacherId !== template.ownerId
+      || (review.teacherId !== template.ownerId && !await isActiveAdministrator(review.teacherId, tx))
       || (computeCourseQualitySignature({ ...originalCourse, id: review.courseId }, sourceClassroom) !== review.signature
-        && !hasAuthenticCourseAudioPublication(originalCourse, sourceClassroom, template.ownerId)))) {
+        && !hasAuthenticCourseAudioPublication(originalCourse, sourceClassroom, review.teacherId)))) {
       throw new PlatformError('TEACHER_REVIEW_REQUIRED', '来源版本缺少与当前内容对应的真实教师审核证据。', 409);
     }
     const snapshot = JSON.parse(JSON.stringify(input.snapshot)) as PblTemplateSnapshot;
@@ -289,7 +290,7 @@ export async function publishCourseAudioVersion(
         throw new PlatformError('INVALID_AUDIO_CANDIDATE', '新版本必须记录已完成的音频修订，不能保留失效依赖。', 409);
       }
       revision.audioPublication = signCourseAudioPublication({
-        schemaVersion: 1, kind: 'course-audio-publication', courseId: input.courseId, teacherId: template.ownerId,
+        schemaVersion: 1, kind: 'course-audio-publication', courseId: input.courseId, teacherId: review.teacherId,
         sourceVersionId: source.id, sourceClassroomId: sourceClassroom.id,
         sourceSnapshotFingerprint: input.sourceSnapshotFingerprint, sourceClassroomFingerprint: hashJson(sourceClassroom),
         teacherReviewSeal: review.seal, classroomId: candidate.id, classroomFingerprint: hashJson(candidate),

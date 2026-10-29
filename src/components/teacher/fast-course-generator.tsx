@@ -1108,7 +1108,7 @@ export function FastCourseGenerator({
             <section aria-label="导入交接包" className={styles.entryCard}>
               <div className={styles.entryHeading}><span><FileText aria-hidden="true" /></span><div><h2>导入交接包</h2><p>已有课程资料，从这里开始</p></div></div>
               <p className={styles.entryDescription}>把整理好的教案与知识资料交给系统，核对解析结果后即可生成课程。</p>
-              <div className={styles.packageContents}><h3>一个 ZIP，带上课程资料</h3><ul><li><Check aria-hidden="true" />知识点文档</li><li><Check aria-hidden="true" />完整教案</li><li><Check aria-hidden="true" />项目启动课件</li></ul><p>支持 ZIP 格式，最大 50 MiB。</p></div>
+              <div className={styles.packageContents}><h3>一个 ZIP，带上课程资料</h3><ul><li><Check aria-hidden="true" />SKILL.md 教案</li><li><Check aria-hidden="true" />references/知识点.md</li><li><Check aria-hidden="true" />assets/教师PPT.pdf</li></ul><p>支持 ZIP 格式，最大 50 MiB。</p></div>
               <div className={styles.entryAction}><button type="button" className={styles.entryPrimary} disabled={!packageUploadReady || submitting} onClick={() => uploadInput.current?.click()}><Paperclip aria-hidden="true" />选择交接包<ArrowRight aria-hidden="true" /></button><div className={styles.entryFoot}><p>选择文件后自动上传并解析。</p><button type="button" onClick={() => changePreparationMode("resource-package")}>查看导入说明</button></div></div>
             </section>
             <section aria-label="AI 协同备课" className={styles.entryCard}>
@@ -1271,7 +1271,7 @@ function GenerationChoiceGroup<T extends string>({ label, value, choices, onChan
 }) {
   const name = useId();
   return <fieldset role="radiogroup" aria-labelledby={`${name}-label`} className={styles.settingGroup} disabled={disabled}><legend id={`${name}-label`}>{label}</legend>{choices.map((choice) =>
-    <label key={choice.value} className={styles.settingChoice} data-selected={choice.value === value}>
+    <label key={choice.value} className={styles.settingChoice} data-pbl-focus-surface data-selected={choice.value === value}>
       <input type="radio" name={name} aria-label={choice.label} value={choice.value} checked={choice.value === value} onChange={() => onChange(choice.value)} />
       <span><strong>{choice.label}</strong><small>{choice.description}</small></span>
     </label>

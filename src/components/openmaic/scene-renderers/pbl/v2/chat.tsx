@@ -21,7 +21,6 @@ import {
   ChevronRight,
   Drama,
   Lightbulb,
-  Loader2,
   MessageSquare,
 } from 'lucide-react';
 import { AvatarDisplay } from '@openmaic/components/ui/avatar-display';
@@ -41,6 +40,9 @@ import { useInstructorStream, type StreamDisplayState } from './use-instructor-s
 import { instructorIntroText } from './instructor-intro';
 import { useI18n } from '@openmaic/lib/hooks/use-i18n';
 import { MarkdownText } from './markdown-text';
+import { AiThinkingStatus, normalizeAiThinkingLabel } from '@/components/ai/ai-thinking-status';
+import { useAiChatScroll } from '@/components/ai/use-ai-chat-scroll';
+import { AiChatScrollButton } from '@/components/ai/ai-chat-scroll-button';
 import { TaskEvaluationCard } from './eval-cards/task-evaluation-card';
 import { MilestoneCard } from './eval-cards/milestone-card';
 import { CompletionCtaCard } from './eval-cards/completion-cta-card';
@@ -116,7 +118,6 @@ export function PBLV2Chat({
 }: Props) {
   const [input, setInput] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const scrollEndRef = useRef<HTMLDivElement>(null);
   const autoGreetingRef = useRef<string | null>(null);
   const scenarioStageOpenerRef = useRef<string | null>(null);
   const seenMessageAgentIdRef = useRef<string | undefined>(undefined);
@@ -456,10 +457,10 @@ export function PBLV2Chat({
     el.style.height = `${Math.min(el.scrollHeight, MAX_INPUT_HEIGHT_PX)}px`;
   }, [input]);
 
-  // Auto-scroll to bottom on new tokens / new messages.
-  useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, draftAssistant, submissionEvaluationStatus]);
+  const { scrollRef, contentRef, showJump, jumpToLatest, onScroll } = useAiChatScroll({
+    contentKey: [messages, visibleDraftAssistant, submissionEvaluationStatus],
+    resetKey: `${project.createdAt}:${activeAgentId}`,
+  });
 
   const handleSend = () => {
     const text = input.trim();
@@ -507,134 +508,138 @@ export function PBLV2Chat({
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      <main className="pbl-v2-scroll-fade flex-1 space-y-3 overflow-y-auto px-6 py-5">
-        {messages.length === 0 && !draftAssistant && !streamActive && (
-          <EmptyChatPlaceholder agentName={displayName} />
-        )}
+      <main className="relative min-h-0 flex-1">
+        <div ref={scrollRef} onScroll={onScroll} className="pbl-v2-scroll-fade h-full overflow-y-auto px-6 py-5">
+          <div ref={contentRef} className="space-y-3">
+            {messages.length === 0 && !draftAssistant && !streamActive && (
+              <EmptyChatPlaceholder agentName={displayName} />
+            )}
 
-        {timeline.map((item) => {
-          if (item.kind === 'message') {
-            return (
-              <MessageBubble
-                key={item.message.id}
-                message={item.message}
-                agentName={displayName}
-                characters={scenarioCharacters}
-                agentIntro={agentIntro}
-                typewriter={taskReadyTypewriterIds.has(item.message.id)}
-                onTypewriterComplete={handleTaskReadyTypewriterComplete}
-              />
-            );
-          }
-          if (item.kind === 'roleplay-history') {
-            return (
-              <RoleplayHistoryBlock
-                key="roleplay-history"
-                messages={item.messages}
-                characters={scenarioCharacters}
-                open={roleplayHistoryOpen}
-                onToggle={() => setRoleplayHistoryOpen((v) => !v)}
-                title={t('pbl.v2.chat.roleplayHistoryTitle')}
-              />
-            );
-          }
-          // item.kind === 'evaluation'
-          const ev = item.evaluation;
-          if (ev.kind === 'task') {
-            // Task eval is a distinct review moment, not a normal
-            // chat reply. It stays in the same timeline but uses a
-            // subtle accent treatment so learners can scan it apart
-            // from instructor guidance.
-            const feedback = stripTailForDisplay(ev.feedback).trim();
-            return (
-              <div key={ev.id} className="flex justify-start">
-                <div className="pbl-v2-task-review-shell max-w-[90%] rounded-[22px] px-4 py-3 text-sm text-stone-800">
-                  <div className="mb-1 text-[10px] uppercase tracking-wider text-violet-700">
-                    {displayName} · {t('pbl.v2.taskEvalCard.title')}
+            {timeline.map((item) => {
+              if (item.kind === 'message') {
+                return (
+                  <MessageBubble
+                    key={item.message.id}
+                    message={item.message}
+                    agentName={displayName}
+                    characters={scenarioCharacters}
+                    agentIntro={agentIntro}
+                    typewriter={taskReadyTypewriterIds.has(item.message.id)}
+                    onTypewriterComplete={handleTaskReadyTypewriterComplete}
+                  />
+                );
+              }
+              if (item.kind === 'roleplay-history') {
+                return (
+                  <RoleplayHistoryBlock
+                    key="roleplay-history"
+                    messages={item.messages}
+                    characters={scenarioCharacters}
+                    open={roleplayHistoryOpen}
+                    onToggle={() => setRoleplayHistoryOpen((v) => !v)}
+                    title={t('pbl.v2.chat.roleplayHistoryTitle')}
+                  />
+                );
+              }
+              // item.kind === 'evaluation'
+              const ev = item.evaluation;
+              if (ev.kind === 'task') {
+                // Task eval is a distinct review moment, not a normal
+                // chat reply. It stays in the same timeline but uses a
+                // subtle accent treatment so learners can scan it apart
+                // from instructor guidance.
+                const feedback = stripTailForDisplay(ev.feedback).trim();
+                return (
+                  <div key={ev.id} className="flex justify-start">
+                    <div className="pbl-v2-task-review-shell max-w-[90%] rounded-[22px] px-4 py-3 text-sm text-stone-800">
+                      <div className="mb-1 text-[10px] uppercase tracking-wider text-violet-700">
+                        {displayName} · {t('pbl.v2.taskEvalCard.title')}
+                      </div>
+                      {feedback && (
+                        <MarkdownText
+                          content={feedback}
+                          className="pbl-v2-light-card-markdown pbl-v2-task-review-markdown text-stone-700 prose-p:text-stone-700 prose-strong:text-stone-900"
+                        />
+                      )}
+                      <TaskEvaluationCard evaluation={ev} className="mt-3" />
+                    </div>
                   </div>
-                  {feedback && (
-                    <MarkdownText
-                      content={feedback}
-                      className="pbl-v2-light-card-markdown pbl-v2-task-review-markdown text-stone-700 prose-p:text-stone-700 prose-strong:text-stone-900"
+                );
+              }
+              if (ev.kind === 'milestone') {
+                // Milestone card is full-width; pull it out of the
+                // narrow chat-bubble cell so the reflection feels like
+                // a distinct moment, not another message.
+                return (
+                  <MilestoneCard
+                    key={ev.id}
+                    evaluation={ev}
+                    handover={handoverForMilestoneEvaluation(ev, project.pendingHandover)}
+                    onContinue={handleContinueHandover}
+                    className="my-1"
+                  />
+                );
+              }
+              if (ev.kind === 'final') {
+                // Final eval feeds the dedicated completion report. In chat, keep
+                // only the entry-point card so the same summary is not repeated
+                // once here and again on the report page.
+                return (
+                  <div key={ev.id} className="space-y-3">
+                    <CompletionCtaCard
+                      onView={() => onProjectChange({ ...project, uiPhase: 'completed' })}
                     />
-                  )}
-                  <TaskEvaluationCard evaluation={ev} className="mt-3" />
-                </div>
-              </div>
-            );
-          }
-          if (ev.kind === 'milestone') {
-            // Milestone card is full-width; pull it out of the
-            // narrow chat-bubble cell so the reflection feels like
-            // a distinct moment, not another message.
-            return (
-              <MilestoneCard
-                key={ev.id}
-                evaluation={ev}
-                handover={handoverForMilestoneEvaluation(ev, project.pendingHandover)}
-                onContinue={handleContinueHandover}
-                className="my-1"
+                  </div>
+                );
+              }
+              return null;
+            })}
+
+            {submissionEvaluationStatus && (
+              <SubmissionEvaluationBubble
+                status={submissionEvaluationStatus}
+                agentName={displayName}
+                agentIntro={agentIntro}
               />
-            );
-          }
-          if (ev.kind === 'final') {
-            // Final eval feeds the dedicated completion report. In chat, keep
-            // only the entry-point card so the same summary is not repeated
-            // once here and again on the report page.
-            return (
-              <div key={ev.id} className="space-y-3">
-                <CompletionCtaCard
-                  onView={() => onProjectChange({ ...project, uiPhase: 'completed' })}
-                />
+            )}
+
+            {showStreamingDraft && (
+              // When the stream belongs to THIS instance, show its live status +
+              // tokens. When it's only a background stream resumed across a remount
+              // (own `streaming` false), the live tokens live in the unmounted
+              // instance and can't be recovered — fall back to a generic
+              // Instructor "thinking…" bubble so the learner still knows to wait;
+              // the finished message lands via the store when the stream settles.
+              // Suppressed while a submission evaluation is showing its own richer
+              // bubble (below) so the two don't stack.
+              <StreamingDraft
+                status={visibleStreamStatus}
+                // Evaluator output is JSON-only and lands as cards/report data.
+                // Keep the stream bubble as a neutral waiting state.
+                draft={visibleStreamStatus.startsWith('eval-') ? '' : visibleDraftAssistant}
+                agentName={displayName}
+                agentIntro={agentIntro}
+                handover={project.pendingHandover}
+                character={isRoleplay ? roleplayCharacter : undefined}
+                simPhase={simPhase}
+              />
+            )}
+
+            {error && (
+              <div className="flex items-start justify-between gap-2 rounded-xl border border-destructive/40 bg-destructive/15 px-3 py-2 text-xs text-red-200">
+                <span>{error}</span>
+                <button
+                  onClick={clearError}
+                  className="shrink-0 underline underline-offset-2 hover:opacity-80"
+                >
+                  {t('pbl.v2.hero.close')}
+                </button>
               </div>
-            );
-          }
-          return null;
-        })}
+            )}
 
-        {submissionEvaluationStatus && (
-          <SubmissionEvaluationBubble
-            status={submissionEvaluationStatus}
-            agentName={displayName}
-            agentIntro={agentIntro}
-          />
-        )}
-
-        {showStreamingDraft && (
-          // When the stream belongs to THIS instance, show its live status +
-          // tokens. When it's only a background stream resumed across a remount
-          // (own `streaming` false), the live tokens live in the unmounted
-          // instance and can't be recovered — fall back to a generic
-          // Instructor "thinking…" bubble so the learner still knows to wait;
-          // the finished message lands via the store when the stream settles.
-          // Suppressed while a submission evaluation is showing its own richer
-          // bubble (below) so the two don't stack.
-          <StreamingDraft
-            status={visibleStreamStatus}
-            // Evaluator output is JSON-only and lands as cards/report data.
-            // Keep the stream bubble as a neutral waiting state.
-            draft={visibleStreamStatus.startsWith('eval-') ? '' : visibleDraftAssistant}
-            agentName={displayName}
-            agentIntro={agentIntro}
-            handover={project.pendingHandover}
-            character={isRoleplay ? roleplayCharacter : undefined}
-            simPhase={simPhase}
-          />
-        )}
-
-        {error && (
-          <div className="flex items-start justify-between gap-2 rounded-xl border border-destructive/40 bg-destructive/15 px-3 py-2 text-xs text-red-200">
-            <span>{error}</span>
-            <button
-              onClick={clearError}
-              className="shrink-0 underline underline-offset-2 hover:opacity-80"
-            >
-              {t('pbl.v2.hero.close')}
-            </button>
           </div>
-        )}
-
-        <div ref={scrollEndRef} />
+        </div>
+        <AiChatScrollButton scrollRef={scrollRef} show={showJump} onClick={jumpToLatest} />
       </main>
 
       <footer
@@ -754,10 +759,8 @@ function SubmissionEvaluationBubble({
       <div className="flex items-start gap-2">
         <InstructorAvatar agentName={agentName} agentIntro={agentIntro} />
         <div className="pbl-v2-instructor-bubble max-w-[90%] rounded-2xl px-4 py-3 text-sm">
-          <div className="pbl-v2-instructor-label mb-2 text-[10px] uppercase">
-            {t('pbl.v2.chat.thinking', { name: agentName })}
-          </div>
-          <ThinkingDots />
+          <AiThinkingStatus className="pbl-v2-instructor-label text-xs"
+            label={t('pbl.v2.chat.thinking', { name: agentName })} />
         </div>
       </div>
     );
@@ -770,9 +773,8 @@ function SubmissionEvaluationBubble({
           {t('pbl.v2.chat.submitted')}
         </div>
         <div className="flex items-start gap-2 text-foreground">
-          <Loader2 className="w-4 h-4 mt-0.5 shrink-0 animate-spin text-primary" />
           <div className="leading-relaxed">
-            <div className="font-medium">{t('pbl.v2.chat.evaluatingSubmission')}</div>
+            <AiThinkingStatus className="font-medium" label={t('pbl.v2.chat.evaluatingSubmission')} />
             <div className="text-xs text-muted-foreground mt-1">
               {t('pbl.v2.chat.evaluatingSubmissionDetail', { title: status.microtaskTitle })}
             </div>
@@ -808,9 +810,11 @@ function StreamingDraft({
 }) {
   const { t } = useI18n();
   const displayDraft = usePacedText(draft, { active: status !== 'idle' });
-  const hasTokens = displayDraft.trim().length > 0;
+  const displayContent = status.startsWith('eval-')
+    ? streamingEvaluationPreview(displayDraft) : streamingMessagePreview(displayDraft);
+  const hasTokens = displayContent.trim().length > 0;
   const isCaughtUpToLatestChunk = hasTokens && displayDraft.length >= draft.length;
-  const label = streamStatusLabel(status, agentName, t, hasTokens);
+  const label = normalizeAiThinkingLabel(streamStatusLabel(status, agentName, t, hasTokens));
 
   // SCENARIO ONLY: the SYSTEM narrator is composing scene narration —
   // show a neutral, centred "narrating…" indicator (no character avatar),
@@ -821,8 +825,7 @@ function StreamingDraft({
     return (
       <div className="flex justify-center py-1.5">
         <div className="flex items-center gap-2 rounded-xl border border-cyan-100/[0.10] bg-stone-100/[0.05] px-4 py-2 text-[13px] italic text-muted-foreground">
-          <span>{t('pbl.v2.chat.narrating')}</span>
-          <ThinkingDots />
+          <AiThinkingStatus label={t('pbl.v2.chat.narrating')} />
         </div>
       </div>
     );
@@ -831,22 +834,19 @@ function StreamingDraft({
     return (
       <div className="flex justify-start">
         <div className="pbl-v2-task-review-shell max-w-[90%] animate-in fade-in-0 rounded-[22px] px-4 py-3 text-sm text-stone-800 duration-300">
-          <div className="mb-1 text-[10px] uppercase tracking-wider text-violet-700">{label}</div>
+          {hasTokens ? <div className="mb-1 text-[10px] uppercase tracking-wider text-violet-700">{label}</div>
+            : <AiThinkingStatus className="mb-1 text-xs text-violet-700" label={label} />}
           {hasTokens ? (
             <MarkdownText
-              content={streamingEvaluationPreview(displayDraft)}
+              active
+              content={displayContent}
               className="pbl-v2-light-card-markdown pbl-v2-task-review-markdown text-stone-700 prose-p:text-stone-700 prose-strong:text-stone-900"
             />
-          ) : (
-            <div className="flex items-start gap-2 text-stone-600">
-              <ThinkingDots tone="violet" />
-              <div className="pt-0.5 text-xs leading-relaxed text-stone-500">
-                {submissionMicrotaskTitle
-                  ? t('pbl.v2.chat.readingSubmissionWithTitle', { title: submissionMicrotaskTitle })
-                  : t('pbl.v2.chat.readingSubmission')}
-              </div>
+          ) : submissionMicrotaskTitle ? (
+            <div className="text-xs leading-relaxed text-stone-500">
+              {t('pbl.v2.chat.evaluatingSubmissionDetail', { title: submissionMicrotaskTitle })}
             </div>
-          )}
+          ) : null}
           {isCaughtUpToLatestChunk && <ContinuingDots tone="violet" />}
         </div>
       </div>
@@ -857,17 +857,15 @@ function StreamingDraft({
     return (
       <div className="relative animate-in fade-in-0 overflow-hidden rounded-2xl border border-violet-200/85 bg-[linear-gradient(145deg,rgba(252,250,255,0.98)_0%,rgba(238,242,255,0.94)_48%,rgba(232,250,255,0.96)_100%)] p-5 text-stone-800 shadow-[inset_0_1px_0_rgba(255,255,255,0.92),0_22px_58px_rgba(8,18,38,0.30),0_0_0_1px_rgba(139,92,246,0.10),0_0_42px_rgba(34,211,238,0.10)] ring-1 ring-violet-300/20 duration-300">
         <div className="pointer-events-none absolute inset-x-0 top-0 h-1 bg-gradient-to-r from-violet-500 via-indigo-500 to-cyan-400" />
-        <div className="relative mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-violet-700">
-          {label}
-        </div>
+        {hasTokens ? <div className="relative mb-3 text-xs font-semibold uppercase tracking-wider text-violet-700">{label}</div>
+          : <AiThinkingStatus className="relative text-xs font-semibold text-violet-700" label={label} />}
         {hasTokens ? (
           <MarkdownText
-            content={streamingEvaluationPreview(displayDraft)}
+            active
+            content={displayContent}
             className="pbl-v2-light-card-markdown text-stone-700 prose-p:text-stone-700 prose-strong:text-stone-900 prose-li:marker:text-violet-500"
           />
-        ) : (
-          <ThinkingDots tone="violet" />
-        )}
+        ) : null}
         {handover && (
           <div className="relative mt-3 border-t border-violet-200/80 pt-2 text-xs text-stone-500">
             {t('pbl.v2.chat.milestoneFeedbackPending')}
@@ -882,19 +880,17 @@ function StreamingDraft({
     return (
       <div className="space-y-3">
         <div className="animate-in fade-in-0 rounded-xl border border-cyan-100/[0.12] bg-stone-800/[0.48] px-4 py-3 text-sm shadow-[0_12px_30px_rgba(6,16,34,0.22)] duration-300">
-          <div className="mb-1 text-[10px] uppercase text-muted-foreground">{label}</div>
+          {hasTokens ? <div className="mb-1 text-[10px] uppercase text-muted-foreground">{label}</div>
+            : <AiThinkingStatus className="text-xs text-muted-foreground" label={label} />}
           {hasTokens ? (
-            <MarkdownText content={streamingEvaluationPreview(displayDraft)} />
-          ) : (
-            <ThinkingDots />
-          )}
+            <MarkdownText active content={displayContent} />
+          ) : null}
           {isCaughtUpToLatestChunk && <ContinuingDots />}
         </div>
       </div>
     );
   }
 
-  const displayContent = streamingMessagePreview(displayDraft);
   return (
     <div className="flex items-start gap-2">
       {character ? (
@@ -903,8 +899,11 @@ function StreamingDraft({
         <InstructorAvatar agentName={agentName} agentIntro={agentIntro} />
       )}
       <div className="pbl-v2-instructor-bubble max-w-[90%] rounded-2xl px-4 py-3 text-sm">
-        <div className="pbl-v2-instructor-label mb-2 text-[10px] uppercase">{label}</div>
-        {displayContent.trim() ? <MarkdownText content={displayContent} /> : <ThinkingDots />}
+        {displayContent.trim() ? <>
+          <div className="pbl-v2-instructor-label mb-2 text-[10px] uppercase">{agentName}</div>
+          <MarkdownText active content={displayContent} />
+        </> : <AiThinkingStatus className="pbl-v2-instructor-label text-xs"
+          label={streamStatusLabel(status, agentName, t)} />}
         {isCaughtUpToLatestChunk && <ContinuingDots />}
       </div>
     </div>
@@ -1439,54 +1438,6 @@ function streamStatusLabel(
         ? t('pbl.v2.chat.typing', { name: agentName })
         : t('pbl.v2.chat.thinking', { name: agentName });
   }
-}
-
-/** Three-dot typing indicator. Used while we know the LLM is
- *  processing but haven't received any tokens yet.
- *
- *  Uses a custom opacity animation (1 → 0.15 → 1) instead of
- *  `animate-bounce` to avoid vertical overlap with the label above.
- *  The swing is intentionally wide so the wave is clearly visible
- *  even on small dots against dark backgrounds. */
-function ThinkingDots({ tone = 'muted' }: { readonly tone?: 'muted' | 'violet' } = {}) {
-  const dotClass =
-    tone === 'violet'
-      ? 'bg-violet-500/70 shadow-[0_0_10px_rgba(139,92,246,0.28)]'
-      : 'bg-muted-foreground';
-  return (
-    <div className="flex items-center gap-1 py-1">
-      <span
-        className={cn('w-1.5 h-1.5 rounded-full', dotClass)}
-        style={{
-          animationName: 'think-dot-pulse',
-          animationDuration: '1.4s',
-          animationTimingFunction: 'ease-in-out',
-          animationIterationCount: 'infinite',
-          animationDelay: '-0.3s',
-        }}
-      />
-      <span
-        className={cn('w-1.5 h-1.5 rounded-full', dotClass)}
-        style={{
-          animationName: 'think-dot-pulse',
-          animationDuration: '1.4s',
-          animationTimingFunction: 'ease-in-out',
-          animationIterationCount: 'infinite',
-          animationDelay: '-0.15s',
-        }}
-      />
-      <span
-        className={cn('w-1.5 h-1.5 rounded-full', dotClass)}
-        style={{
-          animationName: 'think-dot-pulse',
-          animationDuration: '1.4s',
-          animationTimingFunction: 'ease-in-out',
-          animationIterationCount: 'infinite',
-          animationDelay: '0s',
-        }}
-      />
-    </div>
-  );
 }
 
 function ContinuingDots({ tone = 'muted' }: { readonly tone?: 'muted' | 'violet' } = {}) {

@@ -12,6 +12,34 @@ vi.mock("@/lib/llm/client", () => ({
 }));
 
 describe("quick positioning generation", () => {
+  it("uses the protected 45 minute design budget at both authoring entries and preserves legacy timing", async () => {
+    const { buildTeachingBlueprintInput, buildOpenMaicKnowledgeLectureRequirement } = await import("./job-runner");
+    const { createPblTemplateCourse } = await import("@/lib/platform/pbl-template");
+    const { buildNewSystemAiTimingPlan } = await import("@/lib/classroom/new-system-course");
+    const course = createPblTemplateCourse("student-reserve", { hours: 2 });
+    const knowledgePoints = [{ id: "k1", name: "训练与测试", description: "", groupId: "g1", level: "core" as const }];
+    const timing = buildNewSystemAiTimingPlan({ durationMin: 60, rationale: "确认时长", confidence: "high",
+      teachingClusterBudgets: [{ clusterId: "c1", title: "训练与测试", knowledgePointIds: ["k1"], durationMin: 60, rationale: "共同讲解" }], evidence: [], assumptions: [] }, knowledgePoints);
+    const content = { ...course.content, knowledgePoints, moduleTimingPlan: timing };
+    const request = { courseId: course.id, teacherBrief: "", generationModelString: "test-model" };
+    const blueprintInput = buildTeachingBlueprintInput(course, content, request, 60);
+    expect(blueprintInput.totalDurationSec).toBe(2700);
+    expect(blueprintInput.classroomTimeBudget).toMatchObject({ totalDurationSec: 3600, studentReserveDurationSec: 900 });
+    expect(blueprintInput.sectionPlans!.reduce((sum, section) => sum + section.teachingBudgetSec!, 0)).toBeLessThan(2700);
+    const classic = buildOpenMaicKnowledgeLectureRequirement(course, content, request, 60);
+    expect(classic).toContain("内容设计预算为 45 分钟");
+    expect(classic).toContain("另留 15 分钟");
+    expect(classic).toContain("PPT 讲授与必要互动约 40 分钟");
+    expect(timing.totalMinutes).toBe(60);
+
+    const legacyTiming = { ...timing, knowledgeLectureContentBudget: undefined };
+    const legacyContent = { ...content, moduleTimingPlan: legacyTiming };
+    const legacyInput = buildTeachingBlueprintInput(course, legacyContent, request, 60);
+    expect(legacyInput.totalDurationSec).toBe(3600);
+    expect(legacyInput.classroomTimeBudget).toBeUndefined();
+    expect(buildOpenMaicKnowledgeLectureRequirement(course, legacyContent, request, 60)).not.toContain("内容设计预算");
+  }, 15_000);
+
   beforeEach(() => {
     generateProjectSkeleton.mockReset();
     callLLM.mockReset();
@@ -373,12 +401,12 @@ describe("quick positioning generation", () => {
     });
 
     expect(capacity).toEqual({
-      durationRangeMin: 30,
-      durationRangeMax: 30,
-      planningDurationMin: 30,
+      durationRangeMin: 22.5,
+      durationRangeMax: 22.5,
+      planningDurationMin: 22.5,
       durationSource: "resource-package",
-      assessmentReserveMin: 4,
-      explanationAndActivityMin: 26,
+      assessmentReserveMin: 3,
+      explanationAndActivityMin: 19.5,
     });
   }, 15_000);
 

@@ -106,7 +106,6 @@ async function fixture(page: Page, options: { noKnowledgePoints?: boolean } = {}
     if (path === `/api/courses/${courseId}/projection`) return json({ courseId, courseVersion: course.version, projectionVersion: course.uiState?.projectionVersion ?? 0,
       projectionUpdatedAt: at, serverTime: at, resourceProjection: null, teacherResourceProjection: course.uiState?.teacherResourceProjection ?? null,
       projectionController: course.uiState?.projectionController });
-    if (path === `/api/courses/${courseId}/public-discussion` || path === `/api/courses/${courseId}/public-discussion/settings`) return json({ enabled: false, session: null });
     if (path === `/api/platform/classroom-instances/${courseId}/participants`) return json({ instance: { id: courseId, title: course.name, offeringId: "review-offering", status: "FINISHED", snapshot: {} }, participants: [] });
     if (path === `/api/platform/classroom-instances/${courseId}/experiment/results`) return json({ enabled: false });
     if (path === `/api/courses/${courseId}/actions`) {

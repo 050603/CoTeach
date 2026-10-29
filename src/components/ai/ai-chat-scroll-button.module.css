@@ -1,0 +1,17 @@
+.jump {
+  position: fixed;
+  z-index: 110;
+  display: grid;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  transform: translate(-50%, -100%);
+  border: 1px solid #d6d3d1;
+  border-radius: 9999px;
+  background: rgb(255 255 255 / 96%);
+  color: #292524;
+  box-shadow: 0 3px 14px rgb(28 25 23 / 14%);
+  cursor: pointer;
+}
+
+.jump:hover { background: #f5f5f4; }

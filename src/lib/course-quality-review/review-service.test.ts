@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Course } from '@/lib/session/types';
 import type { PersistedClassroomData } from '@/lib/openmaic/server/classroom-storage';
-const mocks = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn(), read: vi.fn(), audit: vi.fn(), readiness: vi.fn() }));
+const mocks = vi.hoisted(() => ({ get: vi.fn(), save: vi.fn(), read: vi.fn(), audit: vi.fn(), readiness: vi.fn(), admin: vi.fn() }));
+vi.mock('@/lib/platform/access', () => ({ isActiveAdministrator: mocks.admin }));
 vi.mock('@/lib/session/server-store', () => ({ getCourse: mocks.get, updateCourse: mocks.save }));
 vi.mock('@/lib/openmaic/server/classroom-storage', () => ({ readClassroom: mocks.read, isValidClassroomId: (id: string) => /^[\w-]+$/.test(id) }));
 vi.mock('@/lib/classroom/new-system-course', () => ({ getNewSystemCourseReadiness: mocks.readiness }));
 vi.mock('@/lib/course-generation/resource-audit-server', () => ({ auditCourseGeneratedResources: mocks.audit }));
-import { assertCourseTeacherReview, confirmCourseTeacherReview, freshQualityReport, freshRenderReview, saveCourseRenderPage, startCourseRenderReview } from './review-service';
+import { assertCourseTeacherReview, confirmCourseTeacherReview, freshQualityReport, freshRenderReview, requiresCourseTeacherReview, saveCourseRenderPage, startCourseRenderReview } from './review-service';
 import { computeCourseQualitySignature } from './signature';
 import { audioPublicationSnapshotFingerprint, hashJson, signCourseAudioPublication } from './audio-publication';
 import { COURSE_QUALITY_REVIEW_POLICY_VERSION } from './types';
+import { emptyResourcePackageDraft } from '@/lib/resource-package/types';
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -36,6 +38,7 @@ async function publishAudioReceiptForTest() {
   return previousReview;
 }
 beforeEach(() => {
+  mocks.admin.mockImplementation(async (id: string) => id === "admin");
   mocks.audit.mockReset();
   mocks.audit.mockResolvedValue({ issues: [] });
   mocks.readiness.mockReturnValue([]);
@@ -53,6 +56,36 @@ beforeEach(() => {
   mocks.save.mockImplementation(async (_id: string, updater: (current: Course) => Course) => { course = updater(course); return course; });
 });
 describe('teacher confirmation of an exact teaching draft', () => {
+  it('preserves administrator reviewer identity and allows the owning teacher to use that valid review', async () => {
+    await confirmCourseTeacherReview('course', 'admin', computeCourseQualitySignature(course, classroom), []);
+    expect(course.content.teacherReview?.teacherId).toBe('admin');
+    await expect(assertCourseTeacherReview(course, 'teacher')).resolves.toBeUndefined();
+    await expect(assertCourseTeacherReview(course, 'admin')).resolves.toBeUndefined();
+    mocks.admin.mockResolvedValue(false);
+    await expect(assertCourseTeacherReview(course, 'teacher')).rejects.toMatchObject({ code: 'TEACHER_REVIEW_REQUIRED' });
+  });
+  it('requires generated-knowledge review for configurable plans even when every optional stage is off', async () => {
+    course.content.stagePlan = { schemaVersion: 2, source: 'resource-package', stageMode: 'configurable', totalMinutes: 135,
+      lessonCount: 3, minutesPerLesson: 45, evaluationCriteria: '', reflectionQuestions: [],
+      stages: emptyResourcePackageDraft().stages.map((stage) => ({ ...stage, enabled: stage.key === 'ai-learning' })) };
+    expect(requiresCourseTeacherReview(course)).toBe(true);
+    await expect(assertCourseTeacherReview(course, 'teacher')).rejects.toThrow('教师终审');
+  });
+  it('checks a non-AI teaching arrangement without requiring or fabricating a generated classroom review', async () => {
+    course.aiLearningClassroomId = undefined;
+    course.content.stagePlan = { schemaVersion: 2, source: 'resource-package', stageMode: 'explicit', totalMinutes: 45,
+      lessonCount: null, minutesPerLesson: null, evaluationCriteria: '', reflectionQuestions: [],
+      stages: [{ key: 'make', title: '项目实践', durationMin: 45, requirements: '比较并检验方案', outputs: '', teacherActions: '', aiActions: '' }] };
+    mocks.read.mockClear();
+    mocks.audit.mockClear();
+    expect(requiresCourseTeacherReview(course)).toBe(false);
+    await expect(assertCourseTeacherReview(course, 'teacher')).resolves.toBeUndefined();
+    expect(mocks.read).not.toHaveBeenCalled();
+    expect(mocks.audit).not.toHaveBeenCalled();
+    expect(course.content.teacherReview).toBeUndefined();
+    mocks.readiness.mockReturnValue([{ id: 'stage-content', ok: false, message: '请补充教学活动。' }]);
+    await expect(assertCourseTeacherReview(course, 'teacher')).rejects.toMatchObject({ code: 'COURSE_NOT_READY' });
+  });
   it('requires review for new courses and retains old-course compatibility', async () => {
     await expect(assertCourseTeacherReview(course, 'teacher')).rejects.toThrow('教师终审');
     await expect(assertCourseTeacherReview({ ...course, content: { ...course.content, qualityReviewRequired: false } })).resolves.toBeUndefined();

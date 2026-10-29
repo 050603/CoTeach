@@ -82,7 +82,7 @@ function readAcceptanceWordTables(xml) {
 }
 
 export async function runClassroomAcceptance({ root, origin, env, output, teacher: teacherContext, browser, db, password,
-  request, record: parentRecord, checkpoint, disconnectSockets, restart, backupRestore, bootRestored, runPublicDiscussion,
+  request, record: parentRecord, checkpoint, disconnectSockets, restart, backupRestore, bootRestored,
   sequence = 1, sustainedOnly = false, afterSustainedClass, applicationPid, applicationProcessTreeMemory }) {
   const studentCount = Number(process.env.CLASSROOM_ACCEPTANCE_STUDENTS || 30);
   const minutes = Number(process.env.CLASSROOM_ACCEPTANCE_MINUTES || 90);
@@ -94,10 +94,10 @@ export async function runClassroomAcceptance({ root, origin, env, output, teache
     performanceScopes: { 'artifact-modes': { modes: ['python', 'c', 'other'], includedInClassroomDuration: false,
       aggregation: 'Combined supplementary phase; P95 remains separate for each method, path and operation, with the same 1000 ms read / 2000 ms write limits.',
       traffic: 'Real browser read/write requests without injected faults; AI and code execution retain their independent categories.' } } };
-  const configured = Object.entries(env).filter(([key]) => /MODEL|PROVIDER|TTS|SPEECH|AI_|KNOWLEDGE_|DOCUMENT_|PROACTIVE_REVIEW_|WEBSOCKET|CODE_RUNNER|PUBLIC_DISCUSSION|COURSE_MUTATION|OPENPBL_COURSE_READ_|NEXT_PUBLIC_OPENPBL_SYSTEM_MODE/.test(key)).sort(([a], [b]) => a.localeCompare(b));
+  const configured = Object.entries(env).filter(([key]) => /MODEL|PROVIDER|TTS|SPEECH|AI_|KNOWLEDGE_|DOCUMENT_|PROACTIVE_REVIEW_|WEBSOCKET|CODE_RUNNER|COURSE_MUTATION|OPENPBL_COURSE_READ_|NEXT_PUBLIC_OPENPBL_SYSTEM_MODE/.test(key)).sort(([a], [b]) => a.localeCompare(b));
   report.runtimeConfiguration = { sha256: sha(json(configured)), keys: configured.map(([key]) => key),
     explanationWarmup: env.KNOWLEDGE_EXPLANATION_WARMUP_ENABLED,
-    proactiveDocumentReview: env.DOCUMENT_AI_PROACTIVE_REVIEW_ENABLED, publicDiscussion: env.ENABLE_PUBLIC_DISCUSSION,
+    proactiveDocumentReview: env.DOCUMENT_AI_PROACTIVE_REVIEW_ENABLED,
     realProviders: process.env.PRELAUNCH_REAL_PROVIDERS === '1', transport: 'websocket-with-http-recovery',
     courseReadWorkers: Number(env.OPENPBL_COURSE_READ_WORKERS || '0') };
   const record = (name, status, detail = '', evidence = 'browser-real-backend') => {
@@ -363,7 +363,7 @@ export async function runClassroomAcceptance({ root, origin, env, output, teache
   }, `Student ${student.index} document was not saved`);
   try {
     assert.equal(process.env.PRELAUNCH_REAL_PROVIDERS, '1', 'Real provider configuration is required for the whole-class profile');
-    for (const key of ['KNOWLEDGE_EXPLANATION_WARMUP_ENABLED', 'DOCUMENT_AI_PROACTIVE_REVIEW_ENABLED', 'ENABLE_PUBLIC_DISCUSSION']) assert.equal(env[key], 'true', `${key} must be enabled for formal classroom behavior`);
+    for (const key of ['KNOWLEDGE_EXPLANATION_WARMUP_ENABLED', 'DOCUMENT_AI_PROACTIVE_REVIEW_ENABLED']) assert.equal(env[key], 'true', `${key} must be enabled for formal classroom behavior`);
     if (sequence === 1) await request(teacherContext, 'POST', '/api/platform/auth/teacher-register', { username: 'acceptance-teacher', displayName: '课堂验收教师', password, confirmPassword: password }, 201);
     else await request(teacherContext, 'POST', '/api/platform/auth/teacher-login', { username: 'acceptance-teacher', password });
     providerConfigurationSha256 = await providerConfiguration();
@@ -533,16 +533,6 @@ export async function runClassroomAcceptance({ root, origin, env, output, teache
     });
     await phase(1, async end => {
       learningEvidence = await runLearningAcceptance({ teacher, students, instance, classroomId, origin, db, request, record, output, realAi: true, fixture, observeAiAdmission });
-      await check('real-public-discussion', async () => {
-        const first = report.checks.length;
-        await runPublicDiscussion({ teacher, students, instance, fixture, record });
-        const observations = report.checks.slice(first);
-        for (const name of ['real-ai-public-discussion-answer-idempotent-replay', 'real-ai-public-discussion-invited-display-observer-snapshot', 'real-ai-public-discussion-finish-summary']) {
-          assert.ok(observations.some(item => item.name === name && item.status === '通过'), `Missing real discussion evidence: ${name}`);
-        }
-        assert.ok(observations.every(item => item.status === '通过'));
-        return { realModelAnswer: true, durableSummary: true, invitedAndObserverBrowsers: true, control: 'Existing public discussion APIs; invited and observer UI verified' };
-      }, 'real-provider-api');
       await hold(end, async () => { const state = await teacherState(); assert.equal(state.students.length, studentCount); });
     });
     await phase(2, async end => {

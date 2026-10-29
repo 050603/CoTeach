@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 // Action permission matrix — defines which SessionAction types each role can dispatch.
 // Used by API routes to reject unauthorized actions before processing.
 
@@ -82,11 +83,11 @@ const SYSTEM_ACTIONS: ReadonlySet<ActionType> = new Set<ActionType>([
   "SET_USER",
 ]);
 
-export type AuthRole = "teacher" | "student" | "system";
+export type AuthRole = "teacher" | "admin" | "student" | "system";
 
 export function isActionAllowed(role: AuthRole, actionType: ActionType): boolean {
   if (SYSTEM_ACTIONS.has(actionType)) return role === "system";
-  if (role === "teacher") return TEACHER_ACTIONS.has(actionType);
+  if (isTeacherRole(role)) return TEACHER_ACTIONS.has(actionType);
   if (role === "student") return STUDENT_ACTIONS.has(actionType);
   return false;
 }

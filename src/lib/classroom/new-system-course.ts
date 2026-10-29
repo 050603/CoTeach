@@ -3,10 +3,11 @@ import type {
   PblTimingRecommendationConfidence,
 } from "@/lib/pbl-time-model";
 import type { Course, KnowledgePoint, OpenMaicSceneOutlineSnapshot, TeachingOutlineSection } from "@/lib/session/types";
-import { allocateLectureBudget, isKnowledgeLectureBudgetInRange } from "./knowledge-lecture-budget";
-import type { CourseStagePlan } from "@/lib/resource-package/types";
+import { allocateLectureBudget, isKnowledgeLectureBudgetInRange, knowledgeLectureContentBudget } from "./knowledge-lecture-budget";
+import { getEnabledResourcePackageStages, isConfigurableResourcePackageStagePlan, resourcePackageStageTimingIssues, type CourseStagePlan } from "@/lib/resource-package/types";
 import { hasPendingCourseDesignUpdates } from "@/lib/course-design/workspace";
 import { hasCourseAudioPublicationIdentity } from "@/lib/course-quality-review/teacher-review";
+import { resourcesForStage } from "./stage-resources";
 
 export const NEW_SYSTEM_AI_TIMING_POLICY_VERSION = "shared-knowledge-cluster-budget-v3-learning-boundary";
 
@@ -83,6 +84,7 @@ export function buildNewSystemAiTimingPlan(
   return {
     schemaVersion: 1,
     totalMinutes,
+    knowledgeLectureContentBudget: knowledgeLectureContentBudget(totalMinutes * 60),
     status: "confirmed",
     allocations: clusterBudgets.map((budget, index) => ({
       id: `new-system-ai-learning-${budget.clusterId}`,
@@ -210,14 +212,48 @@ export function hasExactKnowledgeLecturePageBudget(
     && Math.abs(durations.reduce<number>((sum, seconds) => sum + (seconds ?? 0), 0) - minutes * 60) < 0.001;
 }
 
-function sameStageKeys(keys: readonly string[]): boolean {
-  return keys.length === NEW_SYSTEM_STAGE_KEYS.length
-    && keys.every((key, index) => key === NEW_SYSTEM_STAGE_KEYS[index]);
+/** New content plans reserve a quarter of the nominal stage; saved plans remain usable. */
+export function hasCompatibleKnowledgeLecturePageBudget(
+  outlines: ReadonlyArray<Pick<OpenMaicSceneOutlineSnapshot, "targetDurationSec" | "estimatedDuration">>,
+  timing: PblModuleTimingPlan,
+): boolean {
+  if (!Number.isFinite(timing.totalMinutes) || timing.totalMinutes <= 0) return false;
+  const expected = knowledgeLectureContentBudget(timing.totalMinutes * 60);
+  const budget = timing.knowledgeLectureContentBudget;
+  if (budget !== undefined) {
+    if (!budget || budget.policyVersion !== expected.policyVersion
+      || budget.totalDurationSec !== expected.totalDurationSec
+      || budget.contentDurationSec !== expected.contentDurationSec
+      || budget.studentReserveDurationSec !== expected.studentReserveDurationSec
+      || budget.contentRatio !== expected.contentRatio) return false;
+    return hasExactKnowledgeLecturePageBudget(outlines, expected.contentDurationSec / 60);
+  }
+  // Only plans without the new policy marker may retain the old full-stage
+  // allocation. Never stretch or rewrite their completed pages to retrofit it.
+  return hasExactKnowledgeLecturePageBudget(outlines, expected.contentDurationSec / 60)
+    || hasExactKnowledgeLecturePageBudget(outlines, timing.totalMinutes);
+}
+
+function sameStageKeys(keys: readonly string[], expected: readonly string[] = NEW_SYSTEM_STAGE_KEYS): boolean {
+  return keys.length === expected.length
+    && keys.every((key, index) => key === expected[index]);
 }
 
 export function getNewSystemCourseReadiness(
   course: Course,
 ): NewSystemReadinessCheck[] {
+  const stagePlan = course.content.stagePlan;
+  const explicit = stagePlan?.stageMode === "explicit";
+  const configurable = isConfigurableResourcePackageStagePlan(stagePlan);
+  const expectedStageKeys = stagePlan && (explicit || configurable) ? getEnabledResourcePackageStages(stagePlan).map((stage) => stage.key) : NEW_SYSTEM_STAGE_KEYS;
+  const hasAiTeaching = expectedStageKeys.includes("ai-learning");
+  const usesTeacherLectureBudget = Boolean(stagePlan && (!configurable
+    || (stagePlan.stages.find((stage) => stage.key === "ai-learning")?.durationMin ?? 0) > 0));
+  const stageTimingValid = !stagePlan || (Number.isInteger(stagePlan.totalMinutes)
+    && stagePlan.totalMinutes > 0
+    && resourcePackageStageTimingIssues(stagePlan).length === 0
+    && Math.abs(course.hours * 60 - stagePlan.totalMinutes) < 0.000001);
+  const selectedStagesValid = sameStageKeys(course.stages.map((stage) => stage.key), expectedStageKeys) && stageTimingValid;
   const timing = course.content.moduleTimingPlan;
   const outlines = course.content._openmaicSceneOutlines ?? [];
   const aiOnlyOutlines = outlines.length > 0 && outlines.every(
@@ -243,15 +279,15 @@ export function getNewSystemCourseReadiness(
   );
   const timingPlanValid = isNewSystemAiTimingPlan(timing, course.hours, course.content.stagePlan);
   const pageBudgetValid = Boolean(timing && (!lectureSections.length
-    || hasExactKnowledgeLecturePageBudget(outlines, timing.totalMinutes)));
+    || hasCompatibleKnowledgeLecturePageBudget(outlines, timing)));
   const timingCheckMessage = timingPlanValid && pageBudgetValid && blueprintTimingAuditValid
     ? "知识讲授计划和音频时长已核查。"
     : !timingPlanValid
-    ? course.content.stagePlan
+    ? usesTeacherLectureBudget
       ? "知识讲授计划须采用教师确认的教案预算，请在课程设计工作台核对。"
       : `知识讲授计划须占整课的 20%–40%（${Math.ceil(course.hours * 60 * 0.2)}–${Math.floor(course.hours * 60 * 0.4)} 分钟），请核对计划。`
     : !pageBudgetValid
-      ? `页面计划时长合计与知识讲授预算 ${timing!.totalMinutes} 分钟不一致，请在课程设计工作台核对页面时长。`
+      ? "页面计划时长合计与已确认的知识讲授内容预算不一致，请在课程设计工作台核对页面时长。"
       : !timingAudit
         ? "课堂编辑后需要重新核查全部音频时长，请在发布中心点击“重新核查全部音频”。"
         : !timingAudit.complete || timingAudit.measuredSegmentCount !== timingAudit.narrationSegmentCount
@@ -314,7 +350,7 @@ export function getNewSystemCourseReadiness(
         ? "当前是正式链路生成的单节测试样本；确认效果后，请返回生成完整课程再发布。"
         : "完整课程仍在生成，请等待全部课堂页面保存完成。",
     }] : []),
-    ...((course.content.qualityReviewRequired || Number(course.content.resourcePackage?.schemaVersion ?? 0) >= 2 || Number(course.content.stagePlan?.schemaVersion ?? 0) >= 2) ? [{
+    ...((hasAiTeaching && (course.content.qualityReviewRequired || Number(course.content.resourcePackage?.schemaVersion ?? 0) >= 2 || Number(course.content.stagePlan?.schemaVersion ?? 0) >= 2)) ? [{
       id: "teacher-review",
       label: "教师终审",
       ok: Boolean(course.content.teacherReview?.signature
@@ -332,13 +368,30 @@ export function getNewSystemCourseReadiness(
     },
     {
       id: "stages",
-      label: "五阶段课堂流程",
-      ok: sameStageKeys(course.stages.map((stage) => stage.key)),
-      message: "新版课堂必须依次包含项目启动、知识讲授、项目实践、成果汇报、后测。",
+      label: "课堂阶段安排",
+      ok: selectedStagesValid,
+      message: configurable
+        ? "课堂阶段须与当前开启的教学配置一致；知识讲授必须开启。"
+        : explicit
+        ? "课堂阶段、顺序及总时长须与已确认教案一致，各阶段不得重复。"
+        : "课堂须依次包含项目启动、知识讲授、项目实践、成果展示和反思评价。",
     },
-    {
+    ...((explicit || configurable) && expectedStageKeys.includes("launch") ? [{
+      id: "launch-resources",
+      label: "项目启动资料",
+      ok: resourcesForStage(course.resources, "launch").some((resource) => Boolean(resource.url?.trim() || resource.previewUrl?.trim())),
+      message: "已安排项目启动，请先上传可访问的启动资料。",
+    }] : []),
+    ...(!hasAiTeaching ? [{
+      id: "stage-content",
+      label: "教学阶段内容",
+      ok: Boolean(stagePlan?.stages.every((stage) => stage.key === "launch"
+        || [stage.requirements, stage.outputs, stage.teacherActions, stage.aiActions].some((text) => text.trim()))),
+      message: "请补充已安排阶段的任务或教学活动。",
+    }] : []),
+    ...(hasAiTeaching ? [{
       id: "timing",
-      label: course.content.stagePlan ? "知识讲授时长（教案预算）" : "知识讲授时长（整课 20%–40%）",
+      label: usesTeacherLectureBudget ? "知识讲授时长（教案预算）" : "知识讲授时长（整课 20%–40%）",
       ok: timingPlanValid && pageBudgetValid && blueprintTimingAuditValid,
       message: timingCheckMessage,
     },
@@ -356,7 +409,7 @@ export function getNewSystemCourseReadiness(
       label: "知识讲授课堂",
       ok: Boolean(course.aiLearningClassroomId ?? course.content._openmaicClassroomId),
       message: "知识讲授课堂尚未生成完成。",
-    },
+    }] : []),
   ];
 }
 

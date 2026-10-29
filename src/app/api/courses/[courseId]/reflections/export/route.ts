@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import { canAccessLegacyCourse } from "@/lib/platform/access";
 import { authenticateRequest } from "@/lib/auth/request-guards";
 import { getCourse } from "@/lib/session/server-store";
@@ -39,7 +40,7 @@ export async function GET(
 ) {
   const auth = await authenticateRequest(request, "teacher");
   if ("response" in auth) return auth.response;
-  if (auth.claims.role !== "teacher") return Response.json({ error: "FORBIDDEN" }, { status: 403 });
+  if (!isTeacherRole(auth.claims.role)) return Response.json({ error: "FORBIDDEN" }, { status: 403 });
 
   const { courseId } = await context.params;
   if (!await canAccessLegacyCourse(auth.claims, courseId, "read")) return Response.json({ code: "FORBIDDEN", message: "无权访问该课堂的反思数据" }, { status: 403 });

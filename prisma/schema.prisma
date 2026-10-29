@@ -31,6 +31,8 @@ model User {
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
+  teacherApplication            TeacherApplication?
+  teacherApplicationReviews     TeacherApplicationReview[] @relation("TeacherApplicationReviewer")
   passwordResetTokens           PasswordResetToken[]
   passwordResetRequests         StudentPasswordResetRequest[] @relation("StudentResetRequester")
   passwordResetsApproved        StudentPasswordResetRequest[] @relation("StudentResetApprover")
@@ -68,6 +70,42 @@ model User {
   publicDiscussionsAssigned     PublicDiscussionSession[]     @relation("PublicDiscussionStudent")
   publicDiscussionSoundSessions PublicDiscussionSession[]     @relation("PublicDiscussionSoundOwner")
   publicDiscussionTurns         PublicDiscussionTurn[]
+}
+
+model TeacherApplication {
+  id          String   @id @default(uuid())
+  userId      String   @unique
+  displayName String
+  school      String
+  contact     String
+  version     Int      @default(1)
+  status      String   @default("PENDING")
+  reason      String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user    User                       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  history TeacherApplicationReview[]
+
+  @@index([status, updatedAt])
+}
+
+model TeacherApplicationReview {
+  id            String   @id @default(uuid())
+  applicationId String
+  version       Int
+  status        String
+  reason        String?
+  displayName   String
+  school        String
+  contact       String
+  reviewedById  String
+  reviewedAt    DateTime @default(now())
+
+  application TeacherApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  reviewer    User               @relation("TeacherApplicationReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+
+  @@unique([applicationId, version])
 }
 
 model PasswordResetToken {

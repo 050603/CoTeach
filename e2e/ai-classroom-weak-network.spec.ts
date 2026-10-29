@@ -135,7 +135,6 @@ async function startFixture(upstreamUrl: string, initialMode: 'slow' | 'stalled'
       if (pathname.endsWith('/events')) return json(response, { events: [], nextCursor: '0', hasMore: false });
       if (pathname.endsWith('/presence')) return json(response, { members: [] });
       if (pathname.endsWith('/projection')) return json(response, { courseId, courseVersion: 1, projectionVersion: 0, resourceProjection: null, teacherResourceProjection: null });
-      if (pathname.endsWith('/public-discussion')) return json(response, { enabled: false, session: null });
       if (pathname === '/api/openmaic/classroom') return json(response, { success: true, classroom: { stage: { id: classroomId, name: course.name, createdAt: 1, updatedAt: 1 }, scenes } });
       if (pathname === '/api/openmaic/progress') return json(response, { data: { progress: {} } });
       if (pathname === '/api/knowledge-lecture/settings') return json(response, { settings: {} });

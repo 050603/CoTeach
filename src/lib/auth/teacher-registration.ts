@@ -19,6 +19,8 @@ export const TeacherRegistrationSchema = z
       .min(1, "请输入教师姓名")
       .max(80, "教师姓名不能超过 80 个字符")
       .transform((value) => value.normalize("NFC")),
+    school: z.string().trim().min(1, "请输入学校或单位").max(160),
+    contact: z.string().trim().min(1, "请输入联系方式").max(160),
     password: z
       .string()
       .min(10, "密码至少需要 10 个字符")

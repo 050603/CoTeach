@@ -38,7 +38,6 @@ import { useCourse, useHydrated, useSession } from "@/lib/session/store";
 import { cn } from "@/lib/utils";
 import { collaborationBackHref, inferStageCollectionMode } from "@/lib/system-mode";
 import { DashboardTopBar } from "@/components/dashboard-shell";
-import { StudentClassroomHeaderStatus } from "@/components/classroom/student-classroom-header-status";
 import { useCoursePresence } from "@/hooks/use-course-presence";
 import {
   EXTERNAL_ARTIFACT_COLLABORATION_TEMPLATE,
@@ -61,7 +60,8 @@ import { useWorkspaceToolbarOffset } from "./use-workspace-toolbar-offset";
 import { DocumentWorkspaceLayout, useDocumentWorkspaceLayout } from "./document-workspace-layout";
 import { useDocumentContentMonitor } from "./use-document-content-monitor";
 import { DocumentContentReminder } from "./document-content-reminder";
-import { DocumentContentMonitorStatus, DocumentRevisionNote } from "./document-workspace-header-tools";
+import { DocumentContentMonitorStatus } from "./document-workspace-header-tools";
+import { buildDocumentChangeRecord, type DocumentChangeRecord } from '@/lib/ai-collaboration/document-change-history';
 
 type CollaborationMessage = AiMemberWorkspaceMessage;
 
@@ -286,9 +286,18 @@ export function DocumentAiCollaboration({
   const [intent, setIntent] = useState<DocumentCollaborationIntent>("discuss");
   const [draft, setDraft] = useState("");
   const [messages, setMessages] = useState<CollaborationMessage[]>([]);
+  useEffect(() => {
+    if (!messages.some(message => message.animate)) return;
+    const timer = window.setTimeout(() => setMessages(current => current.map(message => message.animate
+      ? { ...message, animate: false } : message)), 300);
+    return () => window.clearTimeout(timer);
+  }, [messages]);
   const [conversationId, setConversationId] = useState("legacy");
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
+  const streamWasVisibleRef = useRef(false);
+  useEffect(() => { if (streamingText) streamWasVisibleRef.current = true; }, [streamingText]);
   const [error, setError] = useState<string | null>(null);
   const [pendingSuggestion, setPendingSuggestion] = useState<PendingSuggestion | null>(null);
   const [pendingDelivery, setPendingDelivery] = useState<PendingDelivery | null>(null);
@@ -300,10 +309,13 @@ export function DocumentAiCollaboration({
   const [editNotice, setEditNotice] = useState<EditNotice | null>(null);
   const memberOpen = workspace.memberOpen;
   const [submitting, setSubmitting] = useState(false);
-  const [revisionNote, setRevisionNote] = useState("");
+  const [submissionError, setSubmissionError] = useState<string | null>(null);
   const aiRevisionSources = useRef(new Map<string, { before: string; contributionId: string; action: "adopted" | "undo" }>());
   const [submittedVersion, setSubmittedVersion] = useState<{
+    submissionId: string;
     sequence: number;
+    sourceVersion: number;
+    content?: string;
     submittedAt?: string;
     downloadUrl: string;
   } | null>(null);
@@ -335,6 +347,11 @@ export function DocumentAiCollaboration({
     || course?.name
     || documentTitle;
   const canSubmitFinal = stageKey === "make" && !isExternalArtifact;
+  const hasUnsubmittedChanges = Boolean(submittedVersion && (submittedVersion.content !== undefined
+    ? documentHtml !== submittedVersion.content
+    : submissionVersionRef.current > submittedVersion.sourceVersion + 1 || documentHtml !== savedContentRef.current));
+  const submissionBlocked = submitting || saveStatus === "saving" || session.saveState === "saving"
+    || Boolean(pendingSuggestion) || Boolean(pendingDelivery) || Boolean(saveConflict);
 
   useEffect(() => {
     if (!editNotice) return;
@@ -373,8 +390,10 @@ export function DocumentAiCollaboration({
     if (loadedScopeRef.current === scopeKey) return;
     loadedScopeRef.current = scopeKey;
     aiRevisionSources.current.clear();
-    setRevisionNote("");
+    setSubmittedVersion(null);
+    setSubmissionError(null);
     setBusy(false);
+    setStreamingText('');
     const localDrafts = readDocumentDrafts(scopeKey);
     const confirmedVersion = existingDocument?.version ?? 0;
     for (const draft of localDrafts) {
@@ -420,13 +439,20 @@ export function DocumentAiCollaboration({
       .filter((version) => version.submissionId === submissionIdRef.current && version.status === "submitted")
       .sort((left, right) => right.sequence - left.sequence)[0];
     if (latest?.docxUploadId) {
-      setSubmittedVersion({
+      setSubmittedVersion(previous => previous?.submissionId === latest.submissionId
+        && (previous.sequence > latest.sequence || previous.sequence === latest.sequence && previous.content !== undefined) ? previous : {
+        submissionId: latest.submissionId,
         sequence: latest.sequence,
+        sourceVersion: latest.sourceVersion,
+        // The archive HTML may normalize formatting and embed images. Only a
+        // matching submitted draft gives us its original editing content.
+        content: existingDocument?.status === "submitted" && existingDocument.version === latest.sourceVersion + 1
+          ? existingDocument.content : undefined,
         submittedAt: latest.submittedAt,
         downloadUrl: `/api/uploads/${latest.docxUploadId}?download=1`,
       });
     }
-  }, [course?.projectDocumentVersions, existingDocument?.id]);
+  }, [course?.projectDocumentVersions, existingDocument?.id, existingDocument?.status, existingDocument?.version, existingDocument?.content]);
 
   useEffect(() => {
     if (!resolvedCourseId || !studentId || !supportedStage) return;
@@ -447,6 +473,7 @@ export function DocumentAiCollaboration({
           content: string;
           createdAt: string;
           projectSupport?: ProjectSupportDetails;
+          change?: DocumentChangeRecord;
         }>;
         requests?: Array<{
           requestId: string;
@@ -470,6 +497,7 @@ export function DocumentAiCollaboration({
         content: message.content,
         createdAt: message.createdAt,
         support: message.projectSupport,
+        change: message.change,
       }));
       const snapshots = readPendingRequestSnapshots(`${resolvedCourseId}:${studentId}:${stageKey}:${workspaceKind}`);
       requestSnapshotsRef.current = new Map(snapshots.map((snapshot) => [snapshot.requestId, snapshot]));
@@ -758,6 +786,8 @@ export function DocumentAiCollaboration({
     if (!retrySnapshot) setDraft("");
     setIntent(requestedIntent);
     setBusy(true);
+    setStreamingText('');
+    streamWasVisibleRef.current = false;
     setError(null);
     setSuggestionError(null);
     const controller = new AbortController();
@@ -768,6 +798,10 @@ export function DocumentAiCollaboration({
       const current = await sendOrRecoverDocumentRequest<DocumentRequestPayload>({
         statusUrl: `/api/ai-collaboration/document?${query}`,
         signal: controller.signal,
+        onText: (text) => {
+          if (activeRequestRef.current?.id === requestId && !controller.signal.aborted
+            && snapshot.conversationId === currentConversationRef.current) setStreamingText(text);
+        },
         retry: Boolean(retrySnapshot),
         submit: statusOnly ? undefined : {
           method: "POST",
@@ -810,6 +844,7 @@ export function DocumentAiCollaboration({
         id: payload.messages?.find((message) => message.role === "agent")?.id
           ?? nowId("ai-message"),
         role: "assistant",
+        animate: !retrySnapshot && !streamWasVisibleRef.current,
         content: canReview || (!payload.result.suggestion && !payload.result.deliverable)
           ? payload.result.message
           : readOnlyResultMessage(payload.result, matchesCurrentWorkspace
@@ -818,6 +853,12 @@ export function DocumentAiCollaboration({
         createdAt: new Date().toISOString(),
         kind: payload.result.kind,
         support: payload.result.support,
+        change: buildDocumentChangeRecord({
+          ...payload.result,
+          suggestion: payload.result.suggestion && selectionSnapshot
+            ? { ...payload.result.suggestion, operation: 'replace', targetText: selectionSnapshot.text }
+            : payload.result.suggestion,
+        }, contributionId, canReview ? 'pending' : 'reference'),
       };
       const persistedStudentId = payload.messages?.find((message) => message.role === "student")?.id;
       setMessages((current) => [
@@ -971,6 +1012,7 @@ export function DocumentAiCollaboration({
       if (activeRequestRef.current?.id === requestId) {
         activeRequestRef.current = null;
         setBusy(false);
+        setStreamingText('');
       }
     }
   }
@@ -1016,6 +1058,7 @@ export function DocumentAiCollaboration({
                 ? readOnlyResultMessage(payload.result!, "这次结果已恢复。如需应用修改，请基于当前文稿重新提出请求。")
                 : payload.result!.message,
               createdAt: new Date().toISOString(), kind: payload.result!.kind, support: payload.result!.support,
+              change: buildDocumentChangeRecord(payload.result!, `document-reference-${requestId}`, 'reference'),
             },
           ]);
         } else {
@@ -1179,6 +1222,12 @@ export function DocumentAiCollaboration({
     return payload.url;
   }
 
+  function updateChangeStatus(contributionId: string, status: DocumentChangeRecord['status']) {
+    setMessages(current => current.map(message => message.change?.contributionId === contributionId
+      ? { ...message, change: { ...message.change, status } }
+      : message));
+  }
+
   function resolveSuggestion(
     decision: "adopted" | "rejected",
     candidate = pendingSuggestion,
@@ -1223,6 +1272,7 @@ export function DocumentAiCollaboration({
         content: "学生拒绝 AI 修改建议，保留原文。",
         payload: { decision: "rejected", contributionId: candidate.contribution.id },
       });
+      updateChangeStatus(candidate.contribution.id, 'rejected');
       setPendingSuggestion(null);
       setSuggestionError(null);
       return true;
@@ -1283,6 +1333,7 @@ export function DocumentAiCollaboration({
       source: candidate.selection ? "selection" : "sidebar",
     });
     setEditNotice({ kind: "applied", title: candidate.suggestion.title });
+    updateChangeStatus(candidate.contribution.id, 'adopted');
     setPendingSuggestion(null);
     setSuggestionError(null);
     setSelection(null);
@@ -1346,6 +1397,7 @@ export function DocumentAiCollaboration({
         setIntent("delegate");
         setDraft(`请修改这份交付：${deliverable.title}\n\n需要调整的地方：`);
       }
+      updateChangeStatus(contribution.id, decision);
       setPendingDelivery(null);
       return true;
     }
@@ -1420,6 +1472,7 @@ export function DocumentAiCollaboration({
       });
       setEditNotice({ kind: "applied", title: deliverable.title });
     }
+    updateChangeStatus(contribution.id, 'adopted');
     setPendingDelivery(null);
     setSelection(null);
     if (result?.ok && typeof result.afterHtml === "string") void persistDocument(result.afterHtml, "ai");
@@ -1471,34 +1524,38 @@ export function DocumentAiCollaboration({
     });
     void persistDocument(undoableEdit.beforeHtml, "undo");
     setEditNotice({ kind: "undone", title: undoableEdit.title });
+    updateChangeStatus(undoableEdit.contribution.id, 'undone');
     setUndoableEdit(null);
   }
 
   async function submitFinalDocument() {
     if (!course || !studentId || !supportedStage || !canSubmitFinal || submitting || finalizeInFlightRef.current) return;
     if (pendingSuggestion || pendingDelivery) {
-      setError("请先接受或拒绝当前待确认的 AI 修改或组员交付，再提交最终版。");
+      setSubmissionError("请先接受或拒绝当前待确认的 AI 修改或组员交付，再提交作品。");
       return;
     }
     if (plainTextLength(documentHtml) < 2) {
-      setError("文档还没有可提交的内容，请先完成自己的方案编写。");
+      setSubmissionError("文档还没有可提交的内容，请先完成自己的方案编写。");
       return;
     }
     if ((documentHtml !== savedContentRef.current || saveConfirmationRef.current.uncertain
       || pendingDraftRef.current?.requiresConfirmation) && !await persistDocument(documentHtml, "manual")) {
-      setError("文档尚未保存成功，请先处理保存错误后再提交。");
+      setSubmissionError("文档尚未保存成功，请先处理保存错误后再提交。");
       return;
     }
     const finalizeScope = loadedScopeRef.current;
     finalizeInFlightRef.current = true;
     setSubmitting(true);
-    setError(null);
+    setSubmissionError(null);
     try {
       const flushed = await session.flushSaves();
       if (!flushed || !submissionIdRef.current) {
         throw new Error("文档尚未保存成功，请稍后重试。");
       }
-      const requestId = `finalize:${submissionIdRef.current}:${submissionVersionRef.current}`;
+      const submissionId = submissionIdRef.current;
+      const sourceVersion = submissionVersionRef.current;
+      const submittedContent = savedContentRef.current;
+      const requestId = `finalize:${submissionId}:${sourceVersion}`;
       const response = await boundedFetch("/api/project-practice/submissions/finalize", {
         method: "POST",
         headers: {
@@ -1508,11 +1565,10 @@ export function DocumentAiCollaboration({
         },
         body: JSON.stringify({
           courseId: course.id,
-          submissionId: submissionIdRef.current,
+          submissionId,
           studentId,
           stageKey,
-          expectedVersion: submissionVersionRef.current,
-          ...(revisionNote.trim() ? { revisionNote: revisionNote.trim() } : {}),
+          expectedVersion: sourceVersion,
           requestId,
         }),
       }, 60_000);
@@ -1529,12 +1585,15 @@ export function DocumentAiCollaboration({
       if (payload.submissionVersion) submissionVersionRef.current = payload.submissionVersion;
       if (currentDocumentRef.current !== savedContentRef.current) keepLocalDraft(currentDocumentRef.current);
       setSubmittedVersion({
+        submissionId,
         sequence: payload.sequence,
+        sourceVersion,
+        content: submittedContent,
         submittedAt: payload.submittedAt,
         downloadUrl: payload.downloadUrl,
       });
     } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : "最终 Word 文档生成失败，请稍后重试。");
+      if (loadedScopeRef.current === finalizeScope) setSubmissionError(submitError instanceof Error ? submitError.message : "作品尚未提交成功，请稍后重试。");
     } finally {
       finalizeInFlightRef.current = false;
       setSubmitting(false);
@@ -1572,9 +1631,10 @@ export function DocumentAiCollaboration({
         currentCourse={{ id: course.id, name: course.name, status: course.status }}
         currentStage={{ index: course.currentStageIndex, total: course.stages.length, label: stage?.label ?? "项目实践" }}
         currentTask={stage?.description}
-        headerSlot={stage ? <StudentClassroomHeaderStatus course={course} /> : undefined}
+        studentClassroomCourse={stage ? course : undefined}
         headerEndSlot={pasteMonitoringEnabled ? <DocumentContentMonitorStatus notice={contentMonitor.notice} /> : undefined}
         saveStatus={{
+          detail: canSubmitFinal && hasUnsubmittedChanges ? "有未提交修改" : undefined,
           state: session.saveState === "error" ? "error"
             : saveStatus === "saved" && session.saveState === "saving" ? "saving" : saveStatus,
           onRetry: () => {
@@ -1662,20 +1722,26 @@ export function DocumentAiCollaboration({
             >
               <Save size={14} />保存
             </PrimaryButton>
-            {canSubmitFinal && <DocumentRevisionNote value={revisionNote} onChange={setRevisionNote} />}
             {canSubmitFinal ? (
               <PrimaryButton
-                disabled={submitting || saveStatus === "saving" || session.saveState === "saving" || Boolean(pendingSuggestion) || Boolean(pendingDelivery)}
+                disabled={submissionBlocked}
                 onClick={() => { void submitFinalDocument(); }}
                 size="sm"
-                tone="blue"
+                tone="teal"
               >
                 {submitting ? <LoaderCircle className="animate-spin" size={14} /> : <Send size={14} />}
-                {submitting ? "生成 Word…" : submittedVersion ? `提交第 ${submittedVersion.sequence + (saveStatus === "unsaved" || saveStatus === "error" ? 1 : 0)} 版` : "提交最终版"}
+                <span className="flex flex-col items-center gap-0.5 leading-tight">
+                  {submittedVersion ? <span className="text-[10px] font-normal">已提交第 {submittedVersion.sequence} 版</span> : null}
+                  <span>{submitting ? "正在提交…" : submittedVersion ? "提交更新" : "提交作品"}</span>
+                </span>
               </PrimaryButton>
             ) : null}
           </div>
         </div>
+        {submissionError ? <div className="flex flex-wrap items-center justify-between gap-x-3 border-t border-rose-100 bg-rose-50 px-3 py-1 text-sm text-rose-800" role="alert">
+          <span>{submissionError}</span>
+          <button className="inline-flex min-h-11 shrink-0 items-center gap-1 font-semibold underline underline-offset-4 disabled:opacity-50" disabled={submissionBlocked} onClick={() => { void submitFinalDocument(); }} type="button"><RefreshCcw size={14} />重试提交</button>
+        </div> : null}
       </header>
 
       <DocumentWorkspaceLayout controller={workspace} editor={
@@ -1719,6 +1785,7 @@ export function DocumentAiCollaboration({
       } member={
           <AiMemberWorkspace
             busy={busy}
+            streamingText={streamingText}
             draft={draft}
             error={error}
             historyLoaded={historyLoaded}

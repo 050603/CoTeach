@@ -96,7 +96,6 @@ async function createClassroomFixture(artifact: FinalArtifactSummary, withImage 
       if (path === `/api/courses/${courseId}/events`) return json({ events: [], nextCursor: "0", hasMore: false, courseVersion: 1 });
       if (path === `/api/courses/${courseId}/projection`) return json({ courseVersion: 1, resourceProjection: null, teacherResourceProjection: null });
       if (path === `/api/courses/${courseId}/presence`) return json({ members: [], degraded: false });
-      if (path === `/api/courses/${courseId}/public-discussion` || path === `/api/courses/${courseId}/public-discussion/settings`) return json({ enabled: false }, 404);
       if (path === `/api/courses/${courseId}/showcase/recommendations`) return json({ courseId, targetCount: 1, targetSource: "default", recommendedStudentIds: [], candidates: [], pendingCount: 0, revision: "fixture", updatedAt: fixedTime });
       if (path === "/api/uploads/e2e-showcase-delayed-image.svg") {
         if (role === "student") await imageReady;

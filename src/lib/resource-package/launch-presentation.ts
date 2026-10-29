@@ -1,6 +1,6 @@
 import pptxgen from "pptxgenjs";
 import type { ResourcePackageDraft } from "./types";
-import { RESOURCE_PACKAGE_STAGE_LABELS } from "./types";
+import { getEnabledResourcePackageStages, RESOURCE_PACKAGE_STAGE_LABELS } from "./types";
 import path from 'node:path';
 import sharp from 'sharp';
 import { readBoundedZip } from './archive';
@@ -49,6 +49,25 @@ export async function writeClassroomPresentation(pages: ClassroomPresentationPag
 }
 
 export function buildAdaptedLaunchPages(draft: ResourcePackageDraft, sourcePptx?: Buffer): ClassroomPresentationPage[] {
+  if (draft.stageMode === "explicit" || draft.stageMode === "configurable") {
+    const activeStages = getEnabledResourcePackageStages(draft);
+    const overview: ClassroomPresentationPage[] = [
+      { title: draft.courseName, subtitle: `${draft.grade} · ${draft.totalMinutes}分钟`, layout: "focus", items: [
+        ...(draft.drivingQuestion ? [{ heading: "驱动问题", text: draft.drivingQuestion }] : []),
+        ...(draft.expectedOutcome ? [{ heading: "学习成果", text: draft.expectedOutcome }] : []),
+      ] },
+      { title: "学习目标", layout: "outline", items: draft.learningObjectives.map((text, index) => ({ heading: `目标 ${index + 1}`, text })) },
+      { title: "教学活动安排", subtitle: `课程总时长${draft.totalMinutes}分钟`, layout: "sequence", items: activeStages.map((stage) => ({ heading: `${stage.title || RESOURCE_PACKAGE_STAGE_LABELS[stage.key]}${stage.durationMin ? ` · ${stage.durationMin}分钟` : ""}`, text: stage.requirements || stage.outputs })) },
+    ];
+    return [...overview, ...activeStages.map((stage): ClassroomPresentationPage => ({
+      title: stage.title || RESOURCE_PACKAGE_STAGE_LABELS[stage.key], ...(stage.durationMin ? { subtitle: `${stage.durationMin}分钟` } : {}), layout: "outline", items: [
+        ...(stage.requirements ? [{ heading: "教学活动", text: stage.requirements }] : []),
+        ...(stage.outputs ? [{ heading: "阶段成果", text: stage.outputs }] : []),
+        ...(stage.teacherActions ? [{ heading: "教师行动", text: stage.teacherActions }] : []),
+        ...(stage.aiActions ? [{ heading: "AI支持", text: stage.aiActions }] : []),
+      ],
+    }))];
+  }
   const rubric = draft.evaluationRubric;
   const stage = (key: string) => draft.stages.find((item) => item.key === key)!;
   const defaults: ClassroomPresentationPage[] = [

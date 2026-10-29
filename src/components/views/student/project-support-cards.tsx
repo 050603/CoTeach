@@ -68,14 +68,15 @@ function revealProjectSource(event: MouseEvent<HTMLElement>, scope: string, sour
   }
 }
 
-export function ProjectCitedMarkdown({ content, sources = [], citationScope }: {
+export function ProjectCitedMarkdown({ content, sources = [], citationScope, active = false }: {
   content: string;
   sources?: CitableSource[];
   citationScope: string;
+  active?: boolean;
 }) {
   return (
     <div className={styles.markdown} onClickCapture={(event) => revealProjectSource(event, citationScope, sources)}>
-      <AiMemberMarkdown content={linkedProjectSourceIds(content, sources, citationScope)} />
+      <AiMemberMarkdown active={active} content={linkedProjectSourceIds(content, sources, citationScope)} />
     </div>
   );
 }
@@ -146,18 +147,19 @@ export function projectReplyBlocksForDisplay(content: string, support?: ProjectS
   return blocks.length ? blocks : undefined;
 }
 
-export function ProjectReplyContent({ content, support, citationScope = "reply", formatDocumentReply = false }: {
+export function ProjectReplyContent({ content, support, citationScope = "reply", formatDocumentReply = false, active = false }: {
   content: string;
   support?: ProjectSupportDetails;
   citationScope?: string;
   formatDocumentReply?: boolean;
+  active?: boolean;
 }) {
   const display = formatDocumentReply ? formatDocumentReplyForDisplay : (value: string) => value;
   const displayContent = display(content);
   const blocks = projectReplyBlocksForDisplay(displayContent, support);
   const sources = support?.sources ?? [];
   if (!blocks?.length) return <>
-    <ProjectCitedMarkdown citationScope={citationScope} content={displayContent} sources={sources} />
+    <ProjectCitedMarkdown active={active} citationScope={citationScope} content={displayContent} sources={sources} />
     <SourceCitationLinks content={displayContent} scope={citationScope} sourceIds={sources.map((source) => source.id)} sources={sources} />
   </>;
   const blockSourceIds = new Set(blocks.flatMap((block) => block.sourceIds));
@@ -166,7 +168,7 @@ export function ProjectReplyContent({ content, support, citationScope = "reply",
       {blocks.map((block, index) => (
         <section className={index ? "border-t border-stone-100 pt-2.5" : ""} key={`${block.type}-${index}`}>
           {BLOCK_LABEL[block.type] ? <h4 className="mb-1 text-[11px] font-semibold text-slate-600">{BLOCK_LABEL[block.type]}</h4> : null}
-          <ProjectCitedMarkdown citationScope={citationScope} content={display(block.content)} sources={sources} />
+          <ProjectCitedMarkdown active={active} citationScope={citationScope} content={display(block.content)} sources={sources} />
           <SourceCitationLinks content={display(block.content)} scope={citationScope} sourceIds={block.sourceIds} sources={sources} />
         </section>
       ))}

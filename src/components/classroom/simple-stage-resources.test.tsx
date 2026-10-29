@@ -93,7 +93,7 @@ describe("simplified stage resources", () => {
     expect(screen.queryByText("教师备课笔记")).toBeNull();
   });
 
-  it("uses one consistent three-state reading vocabulary", () => {
+  it("labels opening a resource separately from completing reading and offers a compact directory", () => {
     const readingCourse = {
       ...course,
       resources: [
@@ -104,15 +104,49 @@ describe("simplified stage resources", () => {
     } as Course;
     render(<SimplifiedStudentStageView course={readingCourse} stageKey="launch" />);
 
-    expect(screen.getByText(/1 MB · 阅读中/)).toBeTruthy();
-    expect(screen.getByText("阅读中")).toBeTruthy();
-    expect(screen.getByText(/2 MB · 已阅读/)).toBeTruthy();
-    expect(screen.getByText(/3 MB · 未阅读/)).toBeTruthy();
-    expect(screen.queryByText("已打开")).toBeNull();
-    expect(screen.queryByText("未查看")).toBeNull();
+    expect(screen.getByText(/1 MB · 查看中/)).toBeTruthy();
+    expect(screen.getByText("查看中")).toBeTruthy();
+    expect(screen.getByText(/2 MB · 已打开/)).toBeTruthy();
+    expect(screen.getByText(/3 MB · 未打开/)).toBeTruthy();
+    expect(screen.queryByText("已阅读")).toBeNull();
+    expect(screen.getByRole("combobox", { name: "选择学习资料" })).toHaveValue("launch-file");
     expect(session.markResourceDownloaded).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: /评价说明\.pdf/ }));
+    fireEvent.change(screen.getByRole("combobox", { name: "选择学习资料" }), { target: { value: "launch-unread" } });
     expect(session.markResourceDownloaded).toHaveBeenCalledWith("course-1", "launch-unread");
+    expect(screen.getByRole("combobox", { name: "选择学习资料" })).toHaveValue("launch-unread");
+  });
+
+  it("confirms the named resource before deleting and restores focus after cancellation", async () => {
+    const fetcher = vi.fn();
+    vi.stubGlobal("fetch", fetcher);
+    render(<SimplifiedTeacherStageView course={{ ...course, resources: course.resources!.map((resource) => ({ ...resource, url: undefined })) }} stageKey="reflection" />);
+    fireEvent.click(screen.getByRole("button", { name: "选择与管理资料" }));
+    const trigger = screen.getByRole("button", { name: "删除学习资料 反思提示.pdf" });
+    fireEvent.click(trigger);
+    const confirmation = screen.getByRole("dialog", { name: "删除学习资料？" });
+    expect(within(confirmation).getByText(/将从本阶段移除“反思提示.pdf”/)).toBeVisible();
+    expect(fetcher).not.toHaveBeenCalled();
+    fireEvent.click(within(confirmation).getByRole("button", { name: "取消" }));
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("keeps deletion errors in the confirmation and retries without dropping the selected resource", async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json({ message: "网络繁忙，请重试" }, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ ok: true }));
+    vi.stubGlobal("fetch", fetcher);
+    render(<SimplifiedTeacherStageView course={{ ...course, resources: course.resources!.map((resource) => ({ ...resource, url: undefined })) }} stageKey="reflection" />);
+    fireEvent.click(screen.getByRole("button", { name: "选择与管理资料" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除学习资料 反思提示.pdf" }));
+    fireEvent.click(screen.getByRole("button", { name: "删除资料" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("网络繁忙，请重试");
+    expect(screen.getByRole("dialog", { name: "删除学习资料？" })).toBeVisible();
+    expect(session.refresh).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "重试删除" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "删除学习资料？" })).toBeNull());
+    expect(fetcher).toHaveBeenNthCalledWith(2, "/api/uploads/reflection-file", { method: "DELETE" });
+    expect(session.refresh).toHaveBeenCalledWith("teacher");
   });
 
   it("warms only bounded video ranges and staggers the request", async () => {

@@ -96,7 +96,6 @@ async function openReview(page: Page, baseURL: string, mode: 'graded' | 'pending
     if (pathname.endsWith('/events')) return json({ events: [], nextCursor: '0', hasMore: false });
     if (pathname.endsWith('/presence')) return json({ members: [] });
     if (pathname.endsWith('/projection')) return json({ courseId, courseVersion: 1, projectionVersion: 0, resourceProjection: null, teacherResourceProjection: null });
-    if (pathname.endsWith('/public-discussion')) return json({ enabled: false, session: null });
     if (pathname === '/api/openmaic/classroom') return json({ success: true, classroom: { stage: { id: classroomId, name: course.name, createdAt: 1, updatedAt: 1 }, scenes } });
     if (pathname === '/api/openmaic/progress') return json({ data: { progress: {} } });
     if (pathname === '/api/knowledge-lecture/settings') return json({ settings: {} });

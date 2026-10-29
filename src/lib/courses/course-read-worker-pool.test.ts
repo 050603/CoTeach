@@ -60,7 +60,7 @@ describe("bounded read thread execution", () => {
       ["state", new Request(`http://localhost/api/courses/${longId}/state`), longId, 400],
       ["state", new Request("http://localhost/api/courses/one/state"), "other", 400],
       ["courses", new Request(`http://localhost/api/courses?x=${'a'.repeat(16_384)}`), undefined, 414],
-      ["courses", new Request("http://localhost/api/courses", { headers: Array.from({ length: 129 }, (_, i) => [`x-${i}`, 'private']) }), undefined, 431],
+      ["courses", new Request("http://localhost/api/courses", { headers: Array.from({ length: 129 }, (_, i): [string, string] => [`x-${i}`, 'private']) }), undefined, 431],
       ["courses", new Request("http://localhost/api/courses", { headers: [['a', 'é'.repeat(32_766)], ['b', 'a'.repeat(65_531)]] }), undefined, 431],
     ];
     for (const [operation, input, courseId, status] of cases) {

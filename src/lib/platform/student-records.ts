@@ -1,3 +1,4 @@
+import { isAdminRole } from "@/lib/auth/roles";
 import type { Prisma } from "@prisma/client";
 import type { AuthClaims } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/client";
@@ -82,7 +83,7 @@ function hasClassroomLearningEvidence(participation: {
 
 async function requireOfferingTeacher(claims: AuthClaims, offeringId: string, db: PlatformDb) {
   const teacher = await requireTeacherUser(claims, db);
-  if (!await db.courseTeacher.findFirst({ where: { userId: teacher.id, offeringId }, select: { id: true } })) {
+  if (!isAdminRole(teacher.role) && !await db.courseTeacher.findFirst({ where: { userId: teacher.id, offeringId }, select: { id: true } })) {
     throw new PlatformError("FORBIDDEN", "无权查看该教学班", 403);
   }
   return teacher;

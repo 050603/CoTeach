@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildNewSystemTimingPlan } from "./new-system-course";
+import { emptyResourcePackageDraft, getEnabledResourcePackageStages, type CourseStagePlan } from "@/lib/resource-package/types";
 import {
   adjustClassroomStageTiming,
   completeClassroomTiming,
@@ -35,6 +36,36 @@ const projectMainline = {
 };
 
 describe("classroom timing state machine", () => {
+  function configurablePlan(aiMinutes: number | null): CourseStagePlan {
+    return { schemaVersion: 2, source: "resource-package", stageMode: "configurable", totalMinutes: 135,
+      lessonCount: 3, minutesPerLesson: 45, evaluationCriteria: "", reflectionQuestions: [],
+      stages: emptyResourcePackageDraft().stages.map((stage) => ({ ...stage,
+        enabled: ["launch", "ai-learning", "make"].includes(stage.key),
+        durationMin: stage.key === "ai-learning" ? aiMinutes : stage.key === "launch" ? 15 : stage.key === "make" ? 45 : null })) };
+  }
+
+  it("uses enabled configurable stages without stretching known budgets to fill unassigned class time", () => {
+    const plan = configurablePlan(60);
+    const state = createClassroomTimingState({ stagePlan: plan, totalMinutes: 135,
+      stages: getEnabledResourcePackageStages(plan).map((stage) => ({ key: stage.key, label: stage.title })) });
+    expect(state.stages.map(({ stageKey, basePlannedSec }) => [stageKey, basePlannedSec])).toEqual([["launch", 900], ["ai-learning", 3600], ["make", 2700]]);
+    expect(deriveClassroomTimingSnapshot(state).coursePlannedSec).toBe(120 * 60);
+    expect(() => createClassroomTimingState({ stagePlan: plan, totalMinutes: 135, stages: stages.filter((stage) => stage.key !== "proposal") })).toThrow("开启");
+  });
+
+  it("uses the generated AI recommendation while leaving optional unknown budgets unassigned", () => {
+    const plan = configurablePlan(null);
+    plan.stages[0].enabled = false;
+    plan.stages[2].durationMin = null;
+    const runtimeStages = getEnabledResourcePackageStages(plan).map((stage) => ({ key: stage.key, label: stage.title }));
+    const state = createClassroomTimingState({ stagePlan: plan, totalMinutes: 135, stages: runtimeStages, moduleTimingPlan: buildNewSystemTimingPlan(40), activeStageKey: "make", now: "2026-10-28T01:00:00Z" });
+    const snapshot = deriveClassroomTimingSnapshot(state, "2026-10-28T01:01:00Z");
+    expect(state.stages.map(({ basePlannedSec }) => basePlannedSec)).toEqual([2400, 0]);
+    expect(snapshot.activeStage).toMatchObject({ plannedSec: 0, overrunSec: 0, progressPercent: 0 });
+    const changed = { ...plan, stages: plan.stages.map((stage) => stage.key === "make" ? { ...stage, durationMin: 20 } : stage) };
+    const reconciled = reconcileClassroomTimingState({ state, stagePlan: changed, totalMinutes: 135, stages: runtimeStages, moduleTimingPlan: buildNewSystemTimingPlan(40) });
+    expect(reconciled.stages[1].basePlannedSec).toBe(1200);
+  });
   it.each([24, 36, 48])("does not expand a %i minute lecture-only plan to fill the 120 minute course", (minutes) => {
     const state = createClassroomTimingState({
       stages: stages.filter((stage) => stage.key !== "proposal"),

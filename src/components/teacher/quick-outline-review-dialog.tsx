@@ -147,7 +147,7 @@ export function QuickOutlineReviewDialog({
                 : "这里确认的是核心解释、推理与理解标准；下面再展开页面分工。"}</p>
             </div>
             {sectionSummaries.map((section) => (
-              <article className={`rounded-xl border bg-white p-4 shadow-sm ${!readOnly && testMode && selectedSectionId === section.id ? "border-blue-500 ring-2 ring-blue-100" : "border-stone-200"}`} key={section.id}>
+              <article className={`rounded-xl border bg-white p-4 shadow-sm ${!readOnly && testMode && selectedSectionId === section.id ? "border-stone-300 pbl-selected-surface" : "border-stone-200"}`} key={section.id}>
                 <div className="flex items-center justify-between gap-3">
                   {testMode && !readOnly ? (
                     <label className="flex cursor-pointer items-center gap-3 font-semibold text-stone-900">

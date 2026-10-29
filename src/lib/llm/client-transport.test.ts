@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ transport: vi.fn(), settings: { endpoint: "https://api.deepseek.com/v1", apiKey: "test-key", model: "deepseek-chat", proxy: "http://managed-proxy.internal:8080" } }));
+const mocks = vi.hoisted(() => ({ transport: vi.fn(), usage: vi.fn(), settings: { endpoint: "https://api.deepseek.com/v1", apiKey: "test-key", model: "deepseek-chat", proxy: "http://managed-proxy.internal:8080" } }));
 vi.mock("@openmaic/lib/server/proxy-fetch", () => ({ proxyFetch: mocks.transport }));
 vi.mock("./settings", () => ({
   getActiveAiSettings: async () => mocks.settings,
@@ -10,7 +10,7 @@ vi.mock("@/lib/course-generation/llm-concurrency", () => ({
   isCourseGenerationLlmContext: () => false,
   runWithCourseGenerationLlmCallContext: (run: () => unknown) => run(),
   withCourseGenerationLlmSlot: (run: () => unknown) => run(),
-  reportCourseGenerationTokenUsage: vi.fn(),
+  reportCourseGenerationTokenUsage: mocks.usage,
 }));
 
 import { callLLM, callLLMStream } from "./client";
@@ -18,11 +18,86 @@ import { callLLM, callLLMStream } from "./client";
 describe("teacher and student LLM network transport", () => {
   beforeEach(() => {
     mocks.transport.mockReset();
+    mocks.usage.mockReset();
     mocks.settings.endpoint = "https://api.deepseek.com/v1"; mocks.settings.model = "deepseek-chat";
     // A direct fetch must never bypass the deployment's managed transport.
     vi.stubGlobal("fetch", vi.fn(() => { throw new Error("unexpected direct network request"); }));
   });
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  it("opts a normal completion into SSE without losing JSON mode, budget, proxy, or usage", async () => {
+    const encoded = new TextEncoder().encode([
+      'data: {"choices":[{"delta":{"reasoning_content":"private reasoning","content":"中"}}]}',
+      'data: {"choices":[{"delta":{"content":"文"},"finish_reason":"stop"}]}',
+      'data: {"choices":[],"usage":{"prompt_tokens":20,"completion_tokens":30,"total_tokens":50,"prompt_tokens_details":{"cached_tokens":5},"completion_tokens_details":{"reasoning_tokens":9}}}',
+      "data: [DONE]",
+    ].join("\r\n\r\n"));
+    const body = new ReadableStream<Uint8Array>({ start(controller) {
+      for (let offset = 0; offset < encoded.length; offset += 5) controller.enqueue(encoded.slice(offset, offset + 5));
+      controller.close();
+    } });
+    mocks.transport.mockResolvedValue(new Response(body));
+    const onTextDelta = vi.fn();
+    const beforeRequest = vi.fn();
+    await expect(callLLM([{ role: "user", content: "问题" }], {
+      jsonMode: true, maxOutputTokens: 4_096, onTextDelta, beforeRequest,
+    })).resolves.toBe("中文");
+    expect(onTextDelta.mock.calls).toEqual([["中"], ["文"]]);
+    expect(beforeRequest).toHaveBeenCalledOnce();
+    expect(JSON.parse(mocks.transport.mock.calls[0][1].body)).toMatchObject({
+      stream: true, stream_options: { include_usage: true }, max_tokens: 4_096, response_format: { type: "json_object" },
+    });
+    expect(mocks.transport.mock.calls[0][2]).toBe("http://managed-proxy.internal:8080");
+    expect(mocks.usage).toHaveBeenCalledExactlyOnceWith(50, expect.any(Number), expect.objectContaining({
+      inputTokens: 20, outputTokens: 30, cacheReadTokens: 5, reasoningTokens: 9,
+      reasoningCharacters: "private reasoning".length, outputCharacters: 2, outcome: "response",
+    }));
+  });
+
+  it("delivers normal-completion deltas before the provider finishes", async () => {
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    mocks.transport.mockResolvedValue(new Response(new ReadableStream({ start(controller) { stream = controller; } })));
+    const onTextDelta = vi.fn();
+    const result = callLLM([{ role: "user", content: "问题" }], { onTextDelta });
+    stream.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"开头"}}]}\n\n'));
+    await vi.waitFor(() => expect(onTextDelta).toHaveBeenCalledExactlyOnceWith("开头"));
+    stream.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"结尾"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+    stream.close();
+    await expect(result).resolves.toBe("开头结尾");
+  });
+
+  it("resets an emitted draft before a retry and retains the final completion only", async () => {
+    vi.useFakeTimers();
+    let delivered = false;
+    const broken = new ReadableStream<Uint8Array>({ pull(controller) {
+      if (!delivered) {
+        delivered = true;
+        controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"失败草稿"}}]}\n\n'));
+      } else controller.error(new TypeError("fetch failed"));
+    } });
+    mocks.transport.mockResolvedValueOnce(new Response(broken)).mockResolvedValueOnce(new Response(
+      'data: {"choices":[{"delta":{"content":"最终回答"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+    ));
+    const observed: string[] = [];
+    const pending = expect(callLLM([{ role: "user", content: "问题" }], {
+      onTextDelta: (delta) => { observed.push(delta); }, onTextReset: () => { observed.push("reset"); }, maxTransientRetries: 1,
+    })).resolves.toBe("最终回答");
+    await vi.runAllTimersAsync();
+    await pending;
+    expect(observed).toEqual(["失败草稿", "reset", "最终回答"]);
+    expect(mocks.transport).toHaveBeenCalledTimes(2);
+    expect(mocks.usage).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['data: {"choices":[{"delta":{"content":"部分"}}]}\n\ndata: [DONE]\n', "提前结束"],
+    ['data: {"choices":[{"delta":{"content":"部分"},"finish_reason":"length"}]}\n\ndata: [DONE]\n', "未完成（length）"],
+    ['data: {broken-json}\n', "流式响应损坏"],
+  ])("rejects an incomplete or corrupt normal-completion stream", async (wire, message) => {
+    mocks.transport.mockResolvedValue(new Response(wire));
+    await expect(callLLM([{ role: "user", content: "问题" }], { onTextDelta: vi.fn() })).rejects.toThrow(message);
+    expect(mocks.usage).toHaveBeenCalledExactlyOnceWith(undefined, expect.any(Number), expect.objectContaining({ outcome: "failed" }));
+  });
 
   it("uses the managed transport for a complete non-streaming answer on the first attempt", async () => {
     mocks.transport.mockResolvedValue(Response.json({ choices: [{ message: { content: "回答" } }] }));

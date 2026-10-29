@@ -1,18 +1,18 @@
 .shell { height: 100%; min-height: 0; display: flex; flex-direction: column; background: #f4f6f8; color: #1f2933; --presentation-font: clamp(20px, 1.35vw, 28px); }
-.heading { display: flex; align-items: center; gap: clamp(12px, 1.5vw, 28px); flex: none; padding: 8px clamp(16px, 2.5vw, 48px); background: #fcfbf8; border-bottom: 1px solid #d8d6d0; }
-.identity { flex: 1; min-width: 0; display: flex; align-items: center; gap: clamp(16px, 1.5vw, 28px); }
-.identity h1 { flex: 0 1 auto; max-width: min(32vw, 520px); min-width: 0; margin: 0; color: #344a6a; font-size: clamp(16px, 1vw, 20px); line-height: 1.4; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.stageProgress { position: relative; flex: 1; min-width: 180px; max-width: 420px; height: 44px; }
+.heading { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; flex: none; padding: 4px clamp(12px, 1.5vw, 24px); background: #fcfbf8; border-bottom: 1px solid #d8d6d0; }
+.identity { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; }
+.identity h1 { flex: 0 1 auto; max-width: min(26vw, 360px); min-width: 0; margin: 0; color: #344a6a; font-size: clamp(16px, 1vw, 20px); line-height: 1.4; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stageProgress { position: relative; flex: 1; min-width: 96px; max-width: 180px; height: 36px; }
 .stageName { position: absolute; top: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(14px, .9vw, 18px); font-weight: 600; line-height: 1.5; transition: left 240ms ease, transform 240ms ease; }
 .progress { position: absolute; inset: auto 0 4px; display: flex; align-items: center; gap: 4px; height: 6px; }
 .progress i { height: 4px; border-radius: 6px; background: #d8d6d0; flex: 1; transition: background-color 240ms ease, height 240ms ease; }
 .progress i[data-state="complete"] { background: #2f6f65; }
 .progress i[data-state="current"] { background: #344a6a; height: 6px; }
-.timing { flex: none; padding-left: clamp(12px, 1.5vw, 24px); border-left: 1px solid #d8d6d0; color: #5f6b76; }
-.timingTrigger { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 6px; border: 0; border-radius: 6px; color: inherit; background: transparent; text-align: left; cursor: pointer; }
+.timing { flex: none; padding-left: 12px; border-left: 1px solid #d8d6d0; color: #5f6b76; }
+.timingTrigger { display: flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 4px; border: 0; border-radius: 6px; color: inherit; background: transparent; text-align: left; cursor: pointer; }
 .timingTrigger:hover, .timingTrigger[data-state="open"] { background: #e8edf3; }
 .timingTrigger > svg { flex: none; }
-.timingValues { display: flex; gap: clamp(12px, 1.25vw, 24px); }
+.timingValues { display: flex; gap: 12px; }
 .timingValues > span { display: flex; flex-direction: column; }
 .timingValues > span > span { font-size: 12px; line-height: 1.5; white-space: nowrap; }
 .timingValues strong { color: #344a6a; font-size: clamp(16px, 1vw, 20px); font-weight: 600; line-height: 1.3; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -29,14 +29,14 @@
 .timerPopover p { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 8px 0; color: #5f6b76; font-size: 13px; }
 .timerPopover p strong { color: #344a6a; font-variant-numeric: tabular-nums; }
 .timerActions { display: grid; grid-template-columns: 1fr 1.3fr; gap: 8px; margin-top: 12px; }
-.status { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.status { flex: none; display: flex; align-items: center; gap: 8px; }
 .status p { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; color: #5f6b76; font-size: 16px; margin: 0; }
 .status em { color: #8a6422; font-style: normal; }
 .exit, .controls button, .controls select { min-height: 44px; min-width: 44px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; padding: 8px 12px; border: 1px solid #c7cfd8; border-radius: 6px; background: #fcfbf8; color: #344a6a; font-size: clamp(16px, 1vw, 22px); font-weight: 600; cursor: pointer; }
 .exit:hover, .controls button:hover { background: #e8edf3; }
 .shell :is(button,select,a):focus-visible { outline: 2px solid #344a6a; outline-offset: -2px; }
 .controls button:disabled { opacity: .4; cursor: default; }
-.body { flex: 1; min-height: 0; overflow: auto; padding: clamp(12px, 1.5vw, 32px) clamp(16px, 2.5vw, 64px); }
+.body { flex: 1; min-height: 0; overflow: auto; padding: 8px clamp(16px, 2.5vw, 64px); }
 .studentWorkBody { padding: 12px 16px; }
 .showcaseBody { padding: 8px 12px; }
 .content { height: 100%; min-height: 0; min-width: 0; }
@@ -100,6 +100,8 @@
 :global([data-radix-popper-content-wrapper]):has(> .stageHint) { pointer-events: none; }
 .stageControls select { max-width: min(240px, 35vw); }
 .save { min-height: 20px; font-size: 12px; }
+.save :global([data-slot="save-status"]) { min-height: 36px; gap: 6px; font-size: 12px; line-height: 20px; }
+.save button { min-height: 44px; min-width: 44px; gap: 4px; font-size: 13px; }
 .controls .end { color: #8a3e3e; }
 .dialog { width: min(860px, calc(100vw - 32px)); max-width: none; max-height: 85dvh; overflow: auto; }
 .tools > :is(button, a) { min-height: 44px; font: inherit; }
@@ -107,9 +109,9 @@
 .advice :is(p, strong, h3, button) { font-size: inherit; line-height: 1.6; }
 .advice button { min-height: 44px; min-width: 44px; }
 @media (max-width: 1200px) { .status p { font-size: 13px; gap: 4px; } }
-@media (max-width: 900px) { .heading { flex-wrap: wrap; gap: 8px 12px; padding: 8px 16px; } .identity { flex-basis: calc(100% - 140px); } .identity h1 { max-width: 40%; } .headerActions { order: 1; margin-left: auto; } .timing { order: 2; padding-left: 0; border-left: 0; } .status { order: 3; margin-left: auto; } }
+@media (max-width: 900px) { .heading { gap: 4px 12px; padding: 4px 12px; } .identity { flex-basis: calc(100% - 176px); } .identity h1 { max-width: 40%; } .headerActions { order: 1; margin-left: auto; } .timing { order: 2; padding-left: 0; border-left: 0; } .status { order: 3; margin-left: auto; } .screenRow { order: 4; } }
 @media (max-width: 700px) { .identity { flex-direction: column; align-items: stretch; gap: 4px; } .identity h1 { max-width: none; flex: none; } .stageProgress { flex: none; min-width: 0; width: 100%; height: 36px; } .status { flex-direction: row; flex-wrap: wrap; gap: 4px 16px; align-items: center; justify-content: space-between; width: 100%; margin-left: 0; } .controls { padding: 8px; } .controls button, .controls select { font-size: 14px; padding: 6px 8px; } }
-@media (max-height: 650px) { .heading { padding-top: 6px; padding-bottom: 6px; } .controls { padding-top: 6px; padding-bottom: 6px; } .body { padding-top: 10px; padding-bottom: 10px; } }
+@media (max-height: 650px) { .controls { padding-top: 6px; padding-bottom: 6px; } .body { padding-top: 6px; padding-bottom: 6px; } }
 /* Native desktop zoom can leave only about 340 CSS pixels in height. Keep all
    classroom status in two rows and reserve content space before flex children
    can collapse the PDF controls inside an overflow-hidden preview. */
@@ -120,7 +122,8 @@
   .stageProgress { flex: 1; width: auto; min-width: 0; height: 36px; }
   .headerActions { grid-column: 2; grid-row: 1; margin-left: 0; }
   .timing { grid-column: 1; grid-row: 2; padding-left: 0; border-left: 0; }
-  .status { grid-column: 2; grid-row: 2; width: auto; max-width: 280px; margin-left: 0; flex-direction: column; align-items: flex-end; gap: 0; }
+  .status { grid-column: 2; grid-row: 2; width: auto; max-width: min(400px, 48vw); margin-left: 0; flex-wrap: wrap; justify-content: flex-end; gap: 0 8px; }
+  .screenRow { grid-column: 1 / -1; }
   .status p { font-size: 12px; gap: 4px; }
   .body { padding: 4px 8px; }
   .stage:not([data-details="true"]) :global(.teacher-stage-resources) { min-height: 160px; gap: 4px; }
@@ -144,6 +147,7 @@
 .headerActions { display: flex; flex: none; align-items: center; gap: 6px; }
 .headerActions a { text-decoration: none; }
 .headerActions button { white-space: nowrap; }
+.headerActions .exit { padding: 6px 8px; font-size: 14px; }
 .status small { max-width: 280px; color: #5f6b76; font-size: 12px; }
 .dialog { background: #fcfbf8; color: #1f2933; }
 .dialog :is(button,a,input,select) { min-height: 44px; }
@@ -157,14 +161,13 @@
 }
 @media (max-width: 500px) {
   .shell { --presentation-font: 18px; }
-  .heading { padding: 8px; }
+  .heading { padding: 4px 8px; }
   .body { padding: 10px; }
   .body.showcaseBody { padding: 4px 8px; }
   .controls { padding: 6px; gap: 4px; }
   .controlsRight, .controlsLeft { gap: 4px; }
   .headerActions { gap: 4px; }
-  .headerActions .exit { padding: 8px; font-size: 14px; }
-  .identity { flex-basis: calc(100% - 166px); }
+  .identity { flex-basis: calc(100% - 176px); }
   .status { gap: 4px; }
 }
 @media (max-height: 420px) {
@@ -173,7 +176,7 @@
 /* Reserve reading space in short showcase windows; auxiliary classroom
    controls remain reachable in one horizontally scrollable row. */
 @media (max-height: 500px) and (min-width: 700px) {
-  .shell[data-stage="showcase"] .heading { display: flex; flex-wrap: nowrap; gap: 12px; padding: 4px 8px; }
+  .shell[data-stage="showcase"] .heading { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 4px 8px; }
   .shell[data-stage="showcase"] .identity { flex: 1; flex-basis: auto; }
   .shell[data-stage="showcase"] .identity h1 { display: none; }
   .shell[data-stage="showcase"] .stageProgress { min-width: 72px; max-width: 140px; height: 36px; }
@@ -189,7 +192,7 @@
 }
 
 /* Launch teaching keeps the document as the only content row. */
-.shell[data-stage="launch"] .heading { gap: 10px; padding: 6px 12px; }
+.shell[data-stage="launch"] .heading { gap: 4px 12px; padding: 4px 12px; }
 .shell[data-stage="launch"] .identity { gap: 12px; }
 .shell[data-stage="launch"] .stageProgress { min-width: 96px; }
 .shell[data-stage="launch"] .body { padding: 4px; }
@@ -208,3 +211,17 @@
   .shell[data-stage="launch"] .identity h1 { grid-column: 1 / -1; }
   .shell[data-stage="launch"] .stageProgress { min-width: 0; }
 }
+
+/* Shared classroom state stays visible across private teacher views. */
+.population { display: inline-flex; min-height: 44px; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 4px; padding: 2px 4px; border: 0; border-radius: 8px; background: transparent; color: #5f6b76; font: inherit; font-size: 13px; cursor: pointer; }
+.population:hover { background: #e8edf3; }
+.populationGroup { display: inline-flex; align-items: baseline; gap: 4px; white-space: nowrap; }
+.population strong { color: #344a6a; font-weight: 600; }
+.population strong, .populationCount { font-variant-numeric: tabular-nums; }
+.screenRow { flex: 1 0 100%; min-width: 0; }
+.studentScreen { display: flex; min-width: 0; align-items: center; flex-wrap: wrap; gap: 4px 12px; color: #52657c; font-size: 13px; }
+.screenLabel { display: inline-flex; min-width: 0; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.studentScreen button { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: 5px; padding: 4px 10px; border: 1px solid #cad5e3; border-radius: 8px; background: #fff; color: #344a6a; font: inherit; font-weight: 600; cursor: pointer; }
+.studentScreen button:disabled { opacity: .55; cursor: not-allowed; }
+.studentScreen [role=alert] { color: #a33742; }
+@media (max-height: 650px) { .studentScreen { gap: 4px 8px; } }

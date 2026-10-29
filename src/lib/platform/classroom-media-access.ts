@@ -1,3 +1,4 @@
+import { isAdminRole, isTeacherRole } from "@/lib/auth/roles";
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { AuthClaims } from '@/lib/auth/session';
@@ -120,19 +121,19 @@ export async function canReadReferencedClassroomMedia(
   const sourceOwners = await generatedMediaOwners(sourceClassroomId, database);
   if (!sourceOwners.size) return false;
   const [templates, instances] = await Promise.all([
-    user.role === 'teacher' ? database.classroomTemplate.findMany({
-      where: { ownerId: user.id, status: { in: ['ACTIVE', 'active'] } },
+    isTeacherRole(user.role) ? database.classroomTemplate.findMany({
+      where: { ...(isAdminRole(user.role) ? {} : { ownerId: user.id }), status: { in: ['ACTIVE', 'active'] } },
       select: { versions: { orderBy: { version: 'desc' }, take: 1, select: { snapshot: true } } },
     }) : Promise.resolve([]),
     database.classroomInstance.findMany({
-      where: user.role === 'teacher'
-        ? { activity: { chapter: { offering: { teachers: { some: { userId: user.id } } } } } }
+      where: isTeacherRole(user.role)
+        ? isAdminRole(user.role) ? {} : { activity: { chapter: { offering: { teachers: { some: { userId: user.id } } } } } }
         : { participations: { some: { enrollment: { userId: user.id, status: { in: ['ACTIVE', 'active', 'COMPLETED', 'completed'] } } } } },
       select: { id: true, templateVersion: { select: { snapshot: true, template: { select: { ownerId: true } } } } },
     }),
   ]);
   // Knowing a foreign URL and inserting it into one's own classroom must never grant access.
-  const classroomIds = new Set(sourceOwners.has(user.id)
+  const classroomIds = new Set(isAdminRole(user.role) || sourceOwners.has(user.id)
     ? templates.flatMap((template) => template.versions.flatMap((version) => boundClassroomIds(version.snapshot)))
     : []);
   for (const instance of instances) {

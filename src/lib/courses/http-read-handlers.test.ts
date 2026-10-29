@@ -43,6 +43,15 @@ describe('shared HTTP read cores', () => {
     mocks.access.mockResolvedValue(false); expect((await getCourses(new Request('http://localhost/api/courses?courseId=course'))).status).toBe(403);
     expect(mocks.load).not.toHaveBeenCalled();
   });
+  it('returns the full administrator teaching view by default and restricts mine when requested', async () => {
+    mocks.auth.mockResolvedValue({ claims: { role: 'admin', sub: 'admin', displayName: '管理员' } });
+    const all = await getCourses(new Request('http://localhost/api/courses'));
+    expect(await all.json()).toMatchObject({ user: { role: 'teacher', name: '管理员' } });
+    expect(mocks.all).toHaveBeenLastCalledWith(undefined);
+    await getCourses(new Request('http://localhost/api/courses?scope=mine'));
+    expect(mocks.all).toHaveBeenLastCalledWith('admin');
+    expect(mocks.participants).not.toHaveBeenCalled();
+  });
   it('only considers ETag after fresh authentication, scope, cursor and full representation', async () => {
     const first = await state(); const etag = first.headers.get('etag')!;
     expect((await state(etag)).status).toBe(304); expect(mocks.auth).toHaveBeenCalledTimes(2);

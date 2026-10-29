@@ -86,6 +86,27 @@ describe("teacher login", () => {
     expect(screen.getByRole("button", { name: "登录" })).toBeEnabled();
   });
 
+  it("accepts an administrator session from the teacher login entrance", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => json({ user: { role: "admin" } })));
+    render(<TeacherLoginPage />);
+    fireEvent.change(screen.getByPlaceholderText("教师账号"), { target: { value: "admin" } });
+    fireEvent.change(screen.getByPlaceholderText("密码"), { target: { value: "initial-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "登录" }));
+    await waitFor(() => expect(mocks.replace).toHaveBeenCalledWith("/teacher/classes"));
+  });
+
+  it.each(["TEACHER_PENDING", "TEACHER_REJECTED"])("provides an application-status link for %s without entering the teaching system", async (code) => {
+    const fetcher = vi.fn(async () => json({ code, message: "教师申请尚未通过" }, 403));
+    vi.stubGlobal("fetch", fetcher);
+    render(<TeacherLoginPage />);
+    fireEvent.change(screen.getByPlaceholderText("教师账号"), { target: { value: "new-teacher" } });
+    fireEvent.change(screen.getByPlaceholderText("密码"), { target: { value: "teacher-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "登录" }));
+    expect(await screen.findByRole("link", { name: "查看审核状态或修改申请资料" })).toHaveAttribute("href", "/teacher/register?mode=status");
+    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps post-login navigation on a same-origin path", () => {
     expect(normalizeTeacherRedirect("/teacher/classes?tab=open")).toBe("/teacher/classes?tab=open");
     expect(normalizeTeacherRedirect("https://example.com/phishing")).toBe("/teacher");

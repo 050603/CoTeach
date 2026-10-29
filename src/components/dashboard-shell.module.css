@@ -2,6 +2,49 @@
   min-width: 0;
 }
 
+.studentTopBar {
+  column-gap: 1rem;
+  max-width: none;
+}
+
+.classroomLeave {
+  min-height: 2.75rem;
+  margin-left: .5rem;
+  border-color: var(--pbl-border);
+  border-radius: var(--radius-sm);
+  color: var(--pbl-text-muted);
+  white-space: nowrap;
+}
+
+.classroomLeave:hover {
+  border-color: var(--pbl-danger-border);
+  background: var(--pbl-danger-soft);
+  color: var(--pbl-danger);
+}
+
+@media (max-width: 1279px) {
+  .studentTopBar {
+    column-gap: .5rem;
+  }
+}
+
+@media (max-width: 639px) {
+  .studentTopBar {
+    column-gap: .25rem;
+  }
+
+  .classroomLeave {
+    justify-content: center;
+    width: 2.75rem;
+    margin-left: 0;
+    padding: 0;
+  }
+
+  .classroomLeave > span {
+    display: none;
+  }
+}
+
 .popover {
   max-height: calc(100dvh - 5.5rem);
   overflow-y: auto;

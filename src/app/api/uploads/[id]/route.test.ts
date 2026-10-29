@@ -92,6 +92,17 @@ describe('V2 FileAsset routes', () => {
     mocks.file.mockResolvedValue({ ...file, offeringId: null, uploadedById: 'other', resource: null });
     expect((await DELETE(new Request(`http://localhost/api/uploads/${id}`, { method: 'DELETE' }), context)).status).toBe(404);
   });
+  it('allows an administrator to read and delete a foreign private asset while honoring snapshot references', async () => {
+    mocks.claims = { sub: 'admin', role: 'admin' };
+    mocks.file.mockResolvedValue({ ...file, offeringId: null, uploadedById: 'other', resource: null });
+    await mkdir(path.dirname(target), { recursive: true }); await writeFile(target, '%PDF foreign');
+    expect((await GET(new Request(`http://localhost/api/uploads/${id}`), context)).status).toBe(200);
+    mocks.query.mockResolvedValue([{ referenced: true }]);
+    expect((await DELETE(new Request(`http://localhost/api/uploads/${id}`, { method: 'DELETE' }), context)).status).toBe(409);
+    expect(mocks.update).not.toHaveBeenCalled();
+    mocks.query.mockResolvedValue([{ referenced: false }]);
+    expect((await DELETE(new Request(`http://localhost/api/uploads/${id}`, { method: 'DELETE' }), context)).status).toBe(204);
+  });
   it('resolves a classroom preview through the V2 Resource metadata and FileAsset', async () => {
     await mkdir(path.dirname(target), { recursive: true }); await writeFile(target, '%PDF preview');
     mocks.file.mockResolvedValueOnce({ ...file, originalName: 'lesson.pptx', resource: { ...resource, metadata: { previewAssetId: 'preview-asset' } } });

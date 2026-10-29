@@ -50,6 +50,48 @@
 .check input { width: 18px; height: 18px; }
 .reportDimension { padding: 14px 0; border-bottom: 1px solid #e7e5e4; }
 .reportDimension strong { display: block; }
+.evaluationWorkspace { container: evaluation-workspace / inline-size; margin-top: 24px; min-width: 0; }
+.queueControls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-bottom: 16px; }
+.queueControls > label { flex: 1 1 180px; }
+.workbench, .dossier, .evidenceAndScore, .evidencePane, .scorePane { min-width: 0; }
+.studentQueue { display: none; }
+.dossierHeader { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--pbl-border); }
+.dossierHeader > strong { font-size: 18px; }
+.paneTabs { display: flex; gap: 8px; margin: 16px 0; }
+.paneTabs button[aria-pressed="true"] { background: var(--pbl-teacher-soft, #eff6ff); border-color: var(--pbl-teacher); }
+.evidencePane, .scorePane { padding: 18px 0; }
+.evidencePane[data-active="false"], .scorePane[data-active="false"] { display: none; }
+.formActions { position: sticky; bottom: 0; z-index: 2; padding: 12px 0; border-top: 1px solid var(--pbl-border); background: var(--pbl-surface, white); }
+.formActions > [role="status"] { margin-right: auto; }
+.taskSummary { margin: 12px 0; color: var(--pbl-text-muted); }
+.comparison { margin: 16px 0; color: var(--pbl-text); }
+.comparison h4 { font-weight: 650; }
+.comparisonRow { display: grid; gap: 8px 14px; padding: 14px 0; border-bottom: 1px solid var(--pbl-border); }
+.comparisonRow > strong { grid-column: 1 / -1; }
+.comparisonRow span { color: var(--pbl-text-muted); font-size: 12px; }
+.comparisonRow p { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 4px; }
+.technicalDetails { margin-top: 16px; }
+.technicalDetails summary { min-height: 44px; padding-block: 10px; cursor: pointer; }
+.technicalDetails pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+@container evaluation-workspace (min-width: 780px) {
+  .workbench { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 24px; align-items: start; }
+  .workbench[data-scoped="true"] { grid-template-columns: minmax(0, 1fr); }
+  .studentQueue { display: grid; align-content: start; gap: 4px; max-height: min(680px, 70dvh); overflow: auto; position: sticky; top: 0; }
+  .studentQueue button { display: grid; gap: 3px; min-height: 64px; padding: 12px; border: 1px solid transparent; border-radius: 8px; background: transparent; text-align: left; cursor: pointer; }
+  .studentQueue button[aria-pressed="true"] { border-color: var(--pbl-teacher-border, #bfdbfe); background: var(--pbl-teacher-soft, #eff6ff); color: var(--pbl-teacher); }
+  .studentQueue button span { font-size: 12px; color: var(--pbl-text-muted); }
+  .studentQueue button:disabled { opacity: .6; cursor: wait; }
+  .studentQueue button:focus-visible { outline: 2px solid var(--pbl-teacher); outline-offset: -2px; }
+  .queueControls > .mobileSelector { display: none; }
+}
+@container evaluation-workspace (min-width: 1100px) {
+  .evidenceAndScore { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 24px; }
+  .evidencePane[data-active], .scorePane[data-active] { display: block; }
+  .evidencePane { padding-right: 20px; border-right: 1px solid var(--pbl-border); }
+  .paneTabs { display: none; }
+  .scorePane .dimension { grid-template-columns: minmax(0, 1fr) 110px; }
+}
+@media (min-width: 620px) { .comparisonRow { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 620px) {
   .dimension { grid-template-columns: 1fr; }
   .header h2 { font-size: 19px; }

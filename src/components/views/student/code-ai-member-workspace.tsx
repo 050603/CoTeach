@@ -2,7 +2,7 @@
 
 import responsiveStyles from "./collaboration-responsive.module.css";
 
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import {
   Bot,
   BriefcaseBusiness,
@@ -25,6 +25,9 @@ import type { ProjectMemoryEntry, ProjectSupportDetails } from "@/lib/ai-collabo
 import { ProjectMemoryPanel, ProjectReplyContent, ProjectSupportCard } from "./project-support-cards";
 import { AiMemberComposer } from "./ai-member-composer";
 import { AiMemberProcessingBubble } from "./ai-member-processing-bubble";
+import { AiMemberStreamingAnswer } from './ai-member-streaming-answer';
+import { useAiChatScroll } from '@/components/ai/use-ai-chat-scroll';
+import { AiChatScrollButton } from '@/components/ai/ai-chat-scroll-button';
 
 export type CodeAiWorkspaceMessage = {
   id: string;
@@ -33,10 +36,12 @@ export type CodeAiWorkspaceMessage = {
   createdAt: string;
   kind?: "discussion" | "review" | "change-proposal" | "boundary";
   support?: ProjectSupportDetails;
+  animate?: boolean;
 };
 
 type Props = {
   busy: boolean;
+  streamingText?: string;
   changeSet: CodeAiChangeSet | null;
   draft: string;
   error: string | null;
@@ -73,6 +78,7 @@ function timeLabel(value: string): string {
 
 export function CodeAiMemberWorkspace({
   busy,
+  streamingText = '',
   changeSet,
   draft,
   error,
@@ -100,38 +106,12 @@ export function CodeAiMemberWorkspace({
   onDeleteMemory,
   onClearMemories,
 }: Props) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const wasNearBottomRef = useRef(true);
-  const previousMessageCountRef = useRef(0);
+  const { scrollRef, contentRef, showJump, jumpToLatest, onScroll } = useAiChatScroll({
+    enabled: historyLoaded,
+    contentKey: [messages, streamingText, busy, changeSet],
+  });
   const [confirmReset, setConfirmReset] = useState(false);
-  const [showNewMessages, setShowNewMessages] = useState(false);
-
-  useEffect(() => {
-    const container = scrollRef.current;
-    if (!container || !historyLoaded) return;
-    if (wasNearBottomRef.current) {
-      container.scrollTop = container.scrollHeight;
-      setShowNewMessages(false);
-    } else if (messages.length > previousMessageCountRef.current || busy || changeSet) {
-      setShowNewMessages(true);
-    }
-    previousMessageCountRef.current = messages.length;
-  }, [busy, changeSet, historyLoaded, messages.length]);
-
-  function handleScroll() {
-    const container = scrollRef.current;
-    if (!container) return;
-    wasNearBottomRef.current = container.scrollHeight - container.scrollTop - container.clientHeight < 72;
-    if (wasNearBottomRef.current) setShowNewMessages(false);
-  }
-
-  function jumpToLatest() {
-    const container = scrollRef.current;
-    if (!container) return;
-    container.scrollTop = container.scrollHeight;
-    wasNearBottomRef.current = true;
-    setShowNewMessages(false);
-  }
+  const hasStreamingAnswer = Boolean(streamingText.trim());
 
   return (
     <section
@@ -207,7 +187,8 @@ export function CodeAiMemberWorkspace({
         </div>
       </header>
 
-      <div aria-label="代码协作消息" className="relative min-h-0 flex-1 overflow-y-auto bg-stone-50/60 px-3 py-3" onScroll={handleScroll} ref={scrollRef} role="log" aria-live="polite">
+      <div aria-label="代码协作消息" className="relative min-h-0 flex-1 overflow-y-auto bg-stone-50/60 px-3 py-3 text-[13px] leading-5" onScroll={onScroll} ref={scrollRef} role="log" aria-live="polite">
+        <div ref={contentRef}>
         {!historyLoaded ? (
           <div className="grid min-h-32 place-items-center text-xs text-stone-500"><span className="inline-flex items-center gap-2"><LoaderCircle className="animate-spin" size={14} />加载协作记录…</span></div>
         ) : null}
@@ -225,7 +206,7 @@ export function CodeAiMemberWorkspace({
         ) : null}
 
         <div className="space-y-2.5">
-          {messages.slice(-30).map((message) => (
+          {messages.map((message) => (
             <article
               className={cn(
                 "group max-w-[94%] rounded-xl border px-3 py-2.5 text-[13px] leading-5",
@@ -243,14 +224,14 @@ export function CodeAiMemberWorkspace({
                 <span className="flex items-center gap-1.5"><time>{timeLabel(message.createdAt)}</time><button aria-label="从当前对话移除" className={cn("grid size-5 place-items-center rounded opacity-60 transition hover:opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100", message.role === "user" ? "hover:bg-white/15 hover:text-white" : "hover:bg-stone-100 hover:text-stone-900")} onClick={() => onDeleteMessage(message.id)} title="移除后不再发送给 AI，后台仍保留" type="button"><Trash2 size={11} /></button></span>
               </div>
               {message.role === "assistant" ? (
-                <><ProjectReplyContent citationScope={`code-${message.id}`} content={message.content} support={message.support} /><ProjectSupportCard citationScope={`code-${message.id}`} replyContent={message.content} support={message.support} /></>
+                <><ProjectReplyContent active={message.animate} citationScope={`code-${message.id}`} content={message.content} support={message.support} /><ProjectSupportCard citationScope={`code-${message.id}`} replyContent={message.content} support={message.support} /></>
               ) : (
                 <p className="whitespace-pre-wrap">{message.content}</p>
               )}
             </article>
           ))}
 
-          {busy ? <AiMemberProcessingBubble /> : null}
+          {busy && hasStreamingAnswer ? <AiMemberStreamingAnswer text={streamingText} /> : busy ? <AiMemberProcessingBubble /> : null}
 
           {changeSet ? (
             <section className="overflow-hidden rounded-xl border border-sky-200 bg-white" aria-label="待确认的代码修改">
@@ -283,8 +264,9 @@ export function CodeAiMemberWorkspace({
             </section>
           ) : null}
         </div>
-        {showNewMessages ? <button className="sticky bottom-2 left-1/2 z-10 -translate-x-1/2 rounded-full bg-stone-900 px-3 py-1.5 text-xs font-medium text-white shadow-md" onClick={jumpToLatest} type="button">查看新消息</button> : null}
+        </div>
       </div>
+      <AiChatScrollButton onClick={jumpToLatest} scrollRef={scrollRef} show={showJump} />
 
       <div className="shrink-0 border-t border-stone-200/80 bg-white p-2.5">
         {error ? <div className="mb-2 flex items-start justify-between gap-3 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs leading-5 text-amber-800" role="alert"><span>{error}</span><button aria-label="关闭提示" onClick={onDismissError} type="button"><X size={13} /></button></div> : null}

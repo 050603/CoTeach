@@ -9,8 +9,43 @@ import {
   createCourseGenerationAiCall,
   withCourseGenerationAiCallContext,
 } from './course-generation-ai-call';
+import { prepareRestoredSlidePrompt, RESTORED_SLIDE_PROMPT_VERSION } from '../generation/restored-slide-prompt';
 
 describe('course generation model input', () => {
+  it.each([true, false])('sends and records the prepared prompt while preserving the original budget for streaming=%s', async (streamResponse) => {
+    mocks.call.mockReset().mockResolvedValue({ text: '{"elements":[]}' });
+    mocks.stream.mockReset().mockResolvedValue('{"elements":[]}');
+    const system = `native element schema\n## Text Height Lookup Table\nAll text heights must come from this table.\n## Pre-Output Checklist\nP0 must pass 100%\n## Output Format\nReturn JSON.\n## PPT_RESTORED_NATIVE_4615\n## ${RESTORED_SLIDE_PROMPT_VERSION}`;
+    const prompt = 'One complete teaching page, including its necessary conditions.';
+    const prepared = prepareRestoredSlidePrompt(system, prompt);
+    const outputBudget = vi.fn().mockReturnValue(108_544);
+    const preparePrompt = vi.fn(prepareRestoredSlidePrompt);
+    const onStarted = vi.fn();
+    const onResponse = vi.fn();
+    const thinking = { enabled: true, effort: 'high' as const };
+    const call = withCourseGenerationAiCallContext(createCourseGenerationAiCall({
+      model: {} as LanguageModel, vision: false, source: 'scene-content',
+      streamResponse, outputBudget, preparePrompt, thinking, timeoutMs: 600_000,
+      executionBudget: { minTokensPerSecond: 20, startupAllowanceMs: 120_000, maxDurationMs: 7_200_000 },
+    }), { onStarted, onResponse });
+
+    await expect(call(system, prompt)).resolves.toBe('{"elements":[]}');
+    expect(preparePrompt).toHaveBeenCalledExactlyOnceWith(system, prompt);
+    expect(outputBudget).toHaveBeenCalledExactlyOnceWith(system, prompt);
+    expect(outputBudget.mock.invocationCallOrder[0]).toBeLessThan(preparePrompt.mock.invocationCallOrder[0]!);
+    const transport = streamResponse ? mocks.stream : mocks.call;
+    expect(transport).toHaveBeenCalledOnce();
+    expect(transport.mock.calls[0][0]).toMatchObject({ system: prepared.system,
+      messages: [{ role: 'user', content: prepared.prompt }], maxOutputTokens: 108_544 });
+    expect(transport.mock.calls[0][2 + Number(!streamResponse)]).toEqual(thinking);
+    expect(onStarted).toHaveBeenCalledWith(expect.objectContaining({ requestPolicy: expect.objectContaining({
+      maxOutputTokens: 108_544, thinking, idleTimeoutMs: 600_000, maxDurationMs: 5_547_200,
+    }) }));
+    expect(onResponse).toHaveBeenCalledExactlyOnceWith({ source: 'scene-content',
+      system: prepared.system, prompt: prepared.prompt, text: '{"elements":[]}', complete: true });
+    expect(prepared.system).not.toContain('P0 must pass');
+  });
+
   it.each([true, false])('records exact completed text before the caller can parse it for streaming=%s', async (streamResponse) => {
     const text = '  {"invalid-first-draft": unclosed}\n';
     mocks.call.mockReset().mockResolvedValue({ text });

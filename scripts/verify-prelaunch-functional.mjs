@@ -37,8 +37,6 @@ const browserConfig = browserConfiguration();
 const output = path.resolve(process.env.PRELAUNCH_OUTPUT_DIR || path.join(root, 'test-results/prelaunch/functional'));
 mkdirSync(output, { recursive: true });
 const resumeSource = process.env.PRELAUNCH_RESUME_AI_DIR ? path.resolve(process.env.PRELAUNCH_RESUME_AI_DIR) : null;
-const resumePublicDiscussion = process.env.PRELAUNCH_RESUME_PUBLIC_DISCUSSION === '1';
-assert.ok(!resumePublicDiscussion || resumeSource, 'Public discussion recovery requires a previous isolated report directory');
 const container = `openpbl-prelaunch-${randomUUID()}`;
 const redisContainer = `${container}-redis`;
 const temporary = path.join(tmpdir(), container);
@@ -89,7 +87,6 @@ const env = {
   ENABLE_TLDRAW_SYNC: 'false',
   COURSE_GENERATION_BACKGROUND_ENABLED: 'false',
   KNOWLEDGE_EXPLANATION_WARMUP_ENABLED: String(classroomAcceptance),
-  ENABLE_PUBLIC_DISCUSSION: process.env.PRELAUNCH_CLASSROOM_AI === '1' ? 'true' : 'false',
   DOCUMENT_AI_PROACTIVE_REVIEW_ENABLED: practiceOnly ? 'false' : 'true',
   UPLOAD_DIR: path.join(temporary, 'uploads'),
   TTS_CACHE_DIR: path.join(temporary, 'tts-cache'),
@@ -468,76 +465,6 @@ async function checkPracticeAi(student, instance, learner, aiRequest) {
     aiSamples.push({ feature: 'code-discussion', prompt: codeRequest.message, artifact: codeRequest.artifact, response: codeReply.result });
     record('real-ai-code-discussion-and-request-replay', '通过');
     } catch (error) { record('real-ai-code-discussion-and-request-replay', '失败', String(error.message).slice(0, 350)); }
-}
-
-async function checkPublicDiscussionAi(teacher, student, observer, instance, learner, aiRequest,
-  { knowledgePointId = 'observation-kp', recordResult = record } = {}) {
-  const route = `/api/courses/${instance.id}/public-discussion`;
-  const clientId = `prelaunch-sound-${randomUUID()}`;
-  try {
-    let snapshot = await aiRequest(teacher, route, { action: 'start', requestId: randomUUID(),
-      knowledgePointId, topic: '科学观察证据', mode: 'inquiry',
-      openingPrompt: '比较两个地点鸟类数量时，为什么需要保持观察时长一致？', studentId: learner.id });
-    assert.equal(snapshot.session.status, 'inviting');
-    snapshot = await aiRequest(student, route, { action: 'accept', requestId: randomUUID(), expectedVersion: snapshot.session.version });
-    await aiRequest(teacher, route, { action: 'acquire-sound', clientId });
-    snapshot = await aiRequest(teacher, route, { action: 'complete-playback', requestId: randomUUID(), expectedVersion: snapshot.session.version, clientId });
-    const replyRequest = { action: 'submit-answer', requestId: randomUUID(), expectedVersion: snapshot.session.version,
-      content: '观察更久通常会记录到更多鸟类，因此要保持时长一致，并记录日期与地点才能比较。', source: 'text' };
-    snapshot = await aiRequest(student, route, replyRequest);
-    for (let attempt = 0; attempt < 90 && snapshot.session.status === 'ai-generating'; attempt++) {
-      await delay(1000);
-      snapshot = await checkedRequest(student, 'GET', route);
-    }
-    assert.ok(['ai-ready', 'ai-completion-ready'].includes(snapshot.session.status), `公开讨论生成未成功：${snapshot.session.status}`);
-    const assistantTurns = snapshot.session.turns.filter(turn => turn.role === 'assistant');
-    assert.ok(assistantTurns.length >= 2, '公开讨论只有预写开场白，没有生成模型回应');
-    const generatedTurn = assistantTurns.at(-1);
-    assert.ok(generatedTurn?.content, '公开讨论未保存真实模型回应');
-    const replay = await aiRequest(student, route, replyRequest);
-    assert.equal(replay.session.turns.filter(turn => turn.role === 'student').length, 1, '重复提交不得重复学生回答');
-    recordResult('real-ai-public-discussion-answer-idempotent-replay', '通过', '', 'real-provider-api');
-    aiSamples.push({ feature: 'public-discussion', input: replyRequest.content, response: generatedTurn.content });
-    await checkSavedPublicDiscussion(teacher, student, observer, instance, aiRequest, recordResult);
-  } catch (error) {
-    recordResult('real-ai-public-discussion', '失败', String(error.message).slice(0, 500), 'real-provider-api');
-  }
-}
-
-async function checkSavedPublicDiscussion(teacher, student, observer, instance, aiRequest, recordResult = record) {
-  const route = `/api/courses/${instance.id}/public-discussion`;
-  const pages = [];
-  try {
-    let snapshot = await checkedRequest(teacher, 'GET', route);
-    const generatedTurn = snapshot.session.turns.filter(turn => turn.role === 'assistant').at(-1);
-    assert.ok(generatedTurn?.content, '公开讨论未保存真实模型回应');
-    const invitedPage = await student.newPage();
-    const observerPage = await observer.newPage();
-    pages.push(invitedPage, observerPage);
-    await invitedPage.goto(`${origin}/student/classroom/${instance.id}`, { waitUntil: 'domcontentloaded' });
-    await invitedPage.getByRole('dialog', { name: '回答课堂提问' }).getByText(generatedTurn.content, { exact: true }).waitFor({ timeout: 30_000 });
-    await observerPage.goto(`${origin}/student/classroom/${instance.id}`, { waitUntil: 'domcontentloaded' });
-    await observerPage.locator('[data-course-projection-version]').waitFor({ state: 'attached', timeout: 30_000 });
-    assert.equal(await observerPage.getByRole('dialog', { name: '回答课堂提问' }).count(), 0, '旁听学生不应收到点名回答弹窗');
-    const otherSnapshot = await checkedRequest(observer, 'GET', route);
-    assert.equal(otherSnapshot.session.isCurrentStudent, false);
-    assert.equal(otherSnapshot.session.turns.at(-1).content, generatedTurn.content);
-    aiSamples.push({ feature: 'saved-public-discussion', response: generatedTurn.content });
-    recordResult('real-ai-public-discussion-invited-display-observer-snapshot', '通过', '点名学生显示真实模型回应；旁听学生无回答弹窗且持久化快照一致；播放完成状态由测试 API 驱动，语音另行验收', 'browser-real-backend');
-    snapshot = await aiRequest(teacher, route, { action: 'finish', requestId: randomUUID(), expectedVersion: snapshot.session.version });
-    for (let attempt = 0; attempt < 90 && snapshot.session.status === 'summarizing'; attempt++) {
-      await delay(1000);
-      snapshot = await checkedRequest(teacher, 'GET', route);
-    }
-    assert.equal(snapshot.session.status, 'ended', '讨论结束后应持久化收尾状态');
-    assert.ok(snapshot.session.summary?.keyConclusion, '讨论结束应保存总结');
-    // A fallback summary is a valid durable ending. Its presence alone cannot
-    // prove the summary model succeeded; the generated answer is checked above.
-    recordResult('real-ai-public-discussion-finish-summary', '通过', '讨论结束及总结持久化；总结可能采用服务端回退内容，不作为总结模型成功证据', 'isolated-backend');
-  } catch (error) {
-    for (const [index, page] of pages.entries()) await page.screenshot({ path: path.join(output, `public-discussion-${index}-failure.png`) }).catch(() => undefined);
-    recordResult('real-ai-public-discussion-saved-display-and-finish', '失败', String(error.message).slice(0, 500), 'browser-real-backend');
-  } finally { await Promise.all(pages.map(page => page.close())); }
 }
 
 async function checkLinkedClassroomBrowsers(teacher, student, instance, activity, invitation, question) {
@@ -1133,7 +1060,6 @@ async function checkFiveStageClassroom(teacher, student, offering, chapter, invi
         await tutorDialog.getByRole('button', { name: '关闭讲解', exact: true }).click();
         record('real-ai-saved-explanation-followup-browser-render', '通过', '浏览器打开已保存的真实模型讲解和追问，不新增模型请求', 'browser-real-backend');
       } finally { await tutorPage.close(); }
-      await checkPublicDiscussionAi(teacher, student, other, instance, learner, aiRequest);
     } finally { await other.close(); }
     await setStage(2);
     await checkPracticeAi(student, instance, learner, aiRequest);
@@ -1358,14 +1284,6 @@ try {
       afterSustainedClass: soakClasses > 1 ? () => observeQuietClassroom({ origin, token: env.INTERNAL_MONITOR_TOKEN,
         pid: server.pid, applicationProcessTreeMemory, output: classOutput, smoke: process.env.CLASSROOM_ACCEPTANCE_SMOKE === '1' }) : undefined,
       request: checkedRequest, record: finalClass ? record : (name, status, detail, evidence) => record(`soak-${sequence}-${name}`, status, detail, evidence),
-      runPublicDiscussion: async ({ teacher: actor, students: participants, instance: active, fixture: lesson, record: publish }) => {
-        const send = async (context, route, data) => {
-          const response = await context.request.post(`${origin}${route}`, { data, headers: { Origin: origin }, timeout: 180000 });
-          const result = await response.json(); assert.equal(response.status(), 200, JSON.stringify(result).slice(0, 300)); return result;
-        };
-        await checkPublicDiscussionAi(actor.context, participants[0].context, participants[1].context, active, participants[0].user, send,
-          { knowledgePointId: lesson.designContent.knowledgePoints[0].id, recordResult: publish });
-      },
       checkpoint: value => {
         if (finalClass) classroomAcceptanceReport = value;
         else writeFileSync(path.join(classOutput, 'classroom.json'), JSON.stringify(value, null, 2), { mode: 0o600 });
@@ -1499,16 +1417,7 @@ try {
     await db.user.update({ where: { id: learner.id }, data: { passwordHash: await hash(password) } });
     await db.enrollment.updateMany({ where: { userId: learner.id }, data: { status: 'ACTIVE', withdrawnAt: null } });
     await db.courseOffering.updateMany({ data: { status: 'OPEN', archivedAt: null } });
-    let instance;
-    if (resumePublicDiscussion) {
-      const savedCourse = JSON.parse(readFileSync(path.join(resumeSource, 'five-stage-before-2.json'), 'utf8')).course;
-      instance = await db.classroomInstance.findUniqueOrThrow({ where: { id: savedCourse.id } });
-      // Restore only the synthetic classroom's access and stage. Its model
-      // replies, attempts and discussion records remain unchanged.
-      instance = await db.classroomInstance.update({ where: { id: instance.id }, data: {
-        status: 'TEACHING', endedAt: null, runtimeConfig: { ...instance.runtimeConfig, currentStageIndex: 1 },
-      } });
-    } else instance = await db.classroomInstance.findFirstOrThrow({ where: { status: 'TEACHING' } });
+    const instance = await db.classroomInstance.findFirstOrThrow({ where: { status: 'TEACHING' } });
     await checkedRequest(student, 'POST', '/api/platform/auth/login', { username: 'prelaunch-student', password });
     const aiRequest = async (context, route, data) => {
       const response = await context.request.post(`${origin}${route}`, { data, headers: { Origin: origin }, timeout: 180_000 });
@@ -1516,18 +1425,7 @@ try {
       assert.equal(response.status(), 200, `${route}: ${response.status()} ${JSON.stringify(result).slice(0, 250)}`);
       return result;
     };
-    if (resumePublicDiscussion) {
-      const observer = await browser.newContext({ viewport: { width: 1366, height: 768 } });
-      try {
-        for (const [context, username, route] of [[teacher, 'prelaunch-teacher', 'teacher-login'], [observer, 'prelaunch-second-student', 'login']]) {
-          const account = await db.user.findFirstOrThrow({ where: { username } });
-          await db.user.update({ where: { id: account.id }, data: { passwordHash: await hash(password) } });
-          await db.enrollment.updateMany({ where: { userId: account.id }, data: { status: 'ACTIVE', withdrawnAt: null } });
-          await checkedRequest(context, 'POST', `/api/platform/auth/${route}`, { username, password });
-        }
-        await checkSavedPublicDiscussion(teacher, student, observer, instance, aiRequest);
-      } finally { await observer.close(); }
-    } else await checkPracticeAi(student, instance, learner, aiRequest);
+    await checkPracticeAi(student, instance, learner, aiRequest);
     await teacher.close();
     await student.close();
   } else {
@@ -1947,9 +1845,8 @@ try {
   const participationId = entered.participation?.id;
   assert.ok(participationId);
   await pageCheck(teacher, 'teacher/legacy-template-setup', `/teacher/teach/${template.id}/setup`, '上线验收课堂模板');
-  const disabledDiscussion = [/^404 \/api\/courses\/[^/]+\/public-discussion(?:\/settings)?$/];
-  await pageCheck(teacher, 'teacher/live-classroom', `/teacher/teach/${instance.id}/classroom`, '课堂数据速览', disabledDiscussion);
-  await pageCheck(student, 'student/live-classroom', `/student/classroom/${instance.id}`, '当前学习任务', disabledDiscussion);
+  await pageCheck(teacher, 'teacher/live-classroom', `/teacher/teach/${instance.id}/classroom`, '课堂数据速览');
+  await pageCheck(student, 'student/live-classroom', `/student/classroom/${instance.id}`, '当前学习任务');
   await checkedRequest(student, 'PATCH', `/api/platform/participations/${participationId}`, {
     version: 0, idempotencyKey: randomUUID(), document: '城市生态调查报告', code: 'print("你好，CoTeach")', stageKey: 'make',
   });

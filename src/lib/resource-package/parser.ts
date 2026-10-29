@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { load as loadYaml, JSON_SCHEMA } from "js-yaml";
 import { readBoundedZip, ResourcePackageError, type ArchiveEntry } from "./archive";
 import { emptyResourcePackageDraft, inferResourcePackageShowcasePlan, RESOURCE_PACKAGE_STAGE_KEYS, type HandoffDocumentMetadata, type ResourcePackageDraft, type ResourcePackageHandoffMetadata, type ResourcePackagePlanningIssue, type ResourcePackageRole, type ResourcePackageSource } from "./types";
 
@@ -7,15 +8,17 @@ export const RESOURCE_PACKAGE_ROLES: ResourcePackageRole[] = ["knowledge", "less
 export const resourcePackageSelectionsSchema = z.object({ knowledge: z.string().max(1024).optional(), lessonPlan: z.string().max(1024).optional(), launchPresentation: z.string().max(1024).optional() }).strict();
 export type ResourcePackageSelections = z.infer<typeof resourcePackageSelectionsSchema>;
 const sourceSchema = z.object({ documentRole: z.enum(["knowledge", "lessonPlan", "launchPresentation"]), locator: z.string().max(500), quote: z.string().max(16000), archivePath: z.string().max(1024).optional() });
-const stageSchema = z.object({ key: z.enum(RESOURCE_PACKAGE_STAGE_KEYS), title: z.string().max(200), durationMin: z.number().int().positive().max(10000).nullable(), requirements: z.string().max(16000), outputs: z.string().max(8000), teacherActions: z.string().max(16000), aiActions: z.string().max(16000), checkpoints: z.array(z.string().max(4000)).max(100).optional(), observationPoints: z.array(z.string().max(4000)).max(100).optional() });
+const stageSchema = z.object({ key: z.enum(RESOURCE_PACKAGE_STAGE_KEYS), title: z.string().max(200), enabled: z.boolean().optional(), durationMin: z.number().int().min(0).max(10000).nullable(), requirements: z.string().max(16000), outputs: z.string().max(8000), teacherActions: z.string().max(16000), aiActions: z.string().max(16000), checkpoints: z.array(z.string().max(4000)).max(100).optional(), observationPoints: z.array(z.string().max(4000)).max(100).optional() });
 export const resourcePackageDraftSchema = z.object({
   courseName: z.string().max(300), subject: z.string().max(200), grade: z.string().max(300), drivingQuestion: z.string().max(4000), projectTask: z.string().max(8000).optional(),
   learningObjectives: z.array(z.string().max(4000)).max(100), expectedOutcome: z.string().max(8000), learnerContext: z.string().max(8000),
+  teachingScope: z.string().max(16000).optional(), textbookReference: z.string().max(4000).optional(), teachingContent: z.string().max(16000).optional(),
+  teachingSchedule: z.array(z.object({ stageKey: z.enum(RESOURCE_PACKAGE_STAGE_KEYS).optional(), title: z.string().max(400), startMinute: z.number().int().min(0).max(50000).nullable(), endMinute: z.number().int().min(0).max(50000).nullable(), teacherActions: z.string().max(16000), studentActions: z.string().max(16000), aiActions: z.string().max(16000), resources: z.string().max(16000), designIntent: z.string().max(16000), source: sourceSchema.optional() })).max(100).optional(),
   lessonCount: z.number().int().positive().max(1000).nullable(), minutesPerLesson: z.number().int().positive().max(10000).nullable(), totalMinutes: z.number().int().positive().max(50000).nullable(),
   knowledgePoints: z.array(z.object({ id: z.string().max(200).optional(), name: z.string().max(400), description: z.string().max(8000), subPoints: z.array(z.string().max(8000)).max(100), source: sourceSchema.optional(),
     evidenceStatus: z.enum(["SUPPORTED", "PARTIAL", "UNSUPPORTED"]).optional(), evidenceGap: z.string().max(8000).optional(), taskAssociation: z.string().max(8000).optional(), sources: z.array(z.string().max(1000)).max(100).optional(),
     children: z.array(z.object({ id: z.string().max(200), name: z.string().max(400), description: z.string().max(8000), taskAssociation: z.string().max(8000).optional(), sources: z.array(z.string().max(1000)).max(100).optional(), source: sourceSchema.optional() })).max(100).optional() })).max(200),
-  stages: z.array(stageSchema).length(5), evaluationCriteria: z.string().max(16000), reflectionQuestions: z.array(z.string().max(4000)).max(100),
+  stageMode: z.enum(["configurable", "explicit", "default"]).optional(), stages: z.array(stageSchema).min(1).max(5), evaluationCriteria: z.string().max(16000), reflectionQuestions: z.array(z.string().max(4000)).max(100),
   parsingVersion: z.literal(2).optional(), originalEvaluationSources: z.string().max(8000).optional(), sourceEvidence: z.record(z.string(), z.array(sourceSchema)).optional(),
   finalDeliverables: z.array(z.object({ id: z.string().max(200), name: z.string().max(400), format: z.string().max(100), requirements: z.string().max(8000), required: z.boolean() })).max(50).optional(),
   evaluationRubric: z.object({ scoringMode: z.enum(["teacher-final", "legacy-weighted"]).optional(), id: z.string().max(200), version: z.number().int().positive(), dimensions: z.array(z.object({ id: z.string().max(200), name: z.string().max(400), weight: z.number().min(0).max(100), description: z.string().max(8000) })).max(50), sourceWeights: z.object({ teacher: z.number().min(0).max(100), ai: z.number().min(0).max(100) }), confirmedAt: z.string().optional() }).optional(),
@@ -27,37 +30,37 @@ export const resourcePackageDraftSchema = z.object({
 }).strict();
 
 export function identifyResourcePackage(entries: ArchiveEntry[], selections: ResourcePackageSelections = {}) {
-  const usable = entries.filter((entry) => !entry.name.startsWith("__MACOSX/") && !entry.name.split("/").pop()?.startsWith("~$"));
+  const usable = entries.filter((entry) => !entry.name.split("/").some((part) => part === "__MACOSX" || part.startsWith(".")));
+  const lessons = usable.filter((entry) => /(?:^|\/)SKILL\.md$/i.test(entry.name));
+  if (!lessons.length) throw new ResourcePackageError("交接包格式已更新：请上传包含 SKILL.md、references/知识点.md 和 assets/教师PPT.pdf 的 ZIP；旧版教案和 PPTX 交接包已停用。", "RESOURCE_PACKAGE_LEGACY_FORMAT", 422);
+  const root = (name: string) => name.slice(0, name.lastIndexOf("/") + 1);
   const candidates: Partial<Record<ResourcePackageRole, string[]>> = {};
   const selected: Partial<Record<ResourcePackageRole, ArchiveEntry>> = {};
-  const markdown = usable.filter((entry) => /\.md$/i.test(entry.name)).map((entry) => ({ entry, document: readMarkdown(entry.read(), entry.name) }));
-  if (!markdown.length && usable.some((entry) => /\.docx$/i.test(entry.name))) {
-    throw new ResourcePackageError("上游交接格式已更新：请上传包含知识点 Markdown、教案 Markdown 和项目启动 PPTX 的 ZIP；不再接受新的 DOCX 交接包。", "RESOURCE_PACKAGE_LEGACY_FORMAT", 422);
-  }
   const pools: Record<ResourcePackageRole, ArchiveEntry[]> = {
-    knowledge: markdown.filter(({ document }) => document.metadata.resourceType === "KNOWLEDGE").map(({ entry }) => entry),
-    lessonPlan: markdown.filter(({ document }) => document.metadata.resourceType === "LESSON_PLAN").map(({ entry }) => entry),
-    launchPresentation: usable.filter((entry) => /\.pptx$/i.test(entry.name)),
-  };
-  const preferred: Record<ResourcePackageRole, RegExp> = {
-    knowledge: /知识点|知识文档|知识清单|knowledge/i,
-    lessonPlan: /完整教案|教案|教学设计|lesson.?plan/i,
-    launchPresentation: /项目启动|项目导入|启动|launch|kick.?off/i,
+    lessonPlan: lessons,
+    knowledge: usable.filter((entry) => lessons.some((lesson) => entry.name === `${root(lesson.name)}references/知识点.md`)),
+    launchPresentation: usable.filter((entry) => lessons.some((lesson) => entry.name === `${root(lesson.name)}assets/教师PPT.pdf`)),
   };
   for (const role of RESOURCE_PACKAGE_ROLES) {
-    const pool = pools[role];
-    const matches = pool.filter((entry) => preferred[role].test(entry.name.split("/").pop()!));
-    const list = pool;
-    candidates[role] = [...matches, ...pool.filter((entry) => !matches.includes(entry))].map((entry) => entry.name);
-    if (!list.length) throw new ResourcePackageError(`资源包缺少${{ knowledge: "resourceType 为 KNOWLEDGE 的知识点 Markdown", lessonPlan: "resourceType 为 LESSON_PLAN 的教案 Markdown", launchPresentation: "项目启动 PPTX" }[role]}文件。`, "RESOURCE_PACKAGE_MISSING_FILE", 422);
+    candidates[role] = pools[role].map((entry) => entry.name);
+    if (!pools[role].length) throw new ResourcePackageError(`交接包缺少${{ knowledge: "references/知识点.md", lessonPlan: "SKILL.md", launchPresentation: "assets/教师PPT.pdf" }[role]}文件。`, "RESOURCE_PACKAGE_MISSING_FILE", 422);
     if (selections[role]) {
-      const match = list.find((entry) => entry.name === selections[role]);
+      const match = pools[role].find((entry) => entry.name === selections[role]);
       if (!match) throw new ResourcePackageError("选择的资源文件不在当前候选列表中。");
       selected[role] = match;
-    } else if (matches.length === 1) selected[role] = matches[0];
-    else if (list.length === 1) selected[role] = list[0];
+    }
   }
-  if (selected.knowledge?.name === selected.lessonPlan?.name) throw new ResourcePackageError("知识点文档和教案应为两个不同的 Markdown 文件。", "RESOURCE_PACKAGE_MISSING_FILE", 422);
+  // A folder is one package. Never silently join materials from separate exports.
+  const chosenLesson = selected.lessonPlan ?? (lessons.length === 1 ? lessons[0] : undefined);
+  if (chosenLesson) {
+    selected.lessonPlan = chosenLesson;
+    for (const role of ["knowledge", "launchPresentation"] as const) {
+      const match = pools[role].find((entry) => entry.name === `${root(chosenLesson.name)}${role === "knowledge" ? "references/知识点.md" : "assets/教师PPT.pdf"}`);
+      if (!match) throw new ResourcePackageError("所选教案目录缺少配套知识点或教师 PDF，请保持交接包目录完整。", "RESOURCE_PACKAGE_MISSING_FILE", 422);
+      if (selected[role] && selected[role] !== match) throw new ResourcePackageError("知识点、教案与教师 PDF 必须来自同一交接包目录。", "HANDOFF_METADATA_MISMATCH", 422);
+      selected[role] = match;
+    }
+  }
   return { candidates, selected, needsSelection: RESOURCE_PACKAGE_ROLES.some((role) => !selected[role]) };
 }
 
@@ -81,7 +84,17 @@ export function readMarkdown(bytes: Buffer, archivePath?: string): MarkdownResou
   catch { throw new ResourcePackageError("Markdown 文档必须使用 UTF-8 编码。", "INVALID_MARKDOWN", 422); }
   if (text.includes("\0")) throw new ResourcePackageError("Markdown 文档包含无效字符。", "INVALID_MARKDOWN", 422);
   const frontmatter = text.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
-  if (!frontmatter) throw new ResourcePackageError("Markdown 文档缺少交接元数据 frontmatter。", "HANDOFF_METADATA_MISSING", 422);
+  if (!frontmatter || !/^handoffFormatVersion\s*:/m.test(frontmatter[1])) {
+    let value: unknown = {};
+    try { if (frontmatter) value = loadYaml(frontmatter[1], { schema: JSON_SCHEMA }); }
+    catch { throw new ResourcePackageError("SKILL.md 的 YAML 信息格式无效。", "HANDOFF_METADATA_INVALID", 422); }
+    const parsed = z.object({ name: z.string().min(1).max(200).optional(), description: z.string().max(4000).optional() }).passthrough().safeParse(value);
+    if (!parsed.success) throw new ResourcePackageError("SKILL.md 的 name 和 description 必须为文本。", "HANDOFF_METADATA_INVALID", 422);
+    const body = frontmatter ? text.slice(frontmatter[0].length) : text;
+    const lines = body.split("\n");
+    return { text, body, lines, blocks: lines.filter((line) => line.trim()).map((line) => [line.trim()]), archivePath,
+      metadata: { handoffFormatVersion: 2, resourceType: /(?:^|\/)SKILL\.md$/i.test(archivePath ?? "") ? "LESSON_PLAN" : "KNOWLEDGE", name: parsed.data.name, description: parsed.data.description } };
+  }
   const raw: Record<string, string | number> = {};
   for (const line of frontmatter[1].split("\n")) {
     const match = line.match(/^([A-Za-z][A-Za-z0-9]*)\s*:\s*(.*?)\s*$/);

@@ -1,7 +1,8 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 import { SignJWT } from 'jose';
 import type { Course } from '../src/lib/session/types';
+import type { DocumentChangeRecord } from '../src/lib/ai-collaboration/document-change-history';
 import { nativeLearningFixture } from './fixtures/native-learning';
 
 const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || 'http://127.0.0.1:3000';
@@ -12,7 +13,7 @@ test.use({ baseURL, serviceWorkers: 'block', reducedMotion: 'reduce' });
 test.setTimeout(60_000);
 
 /** Exercise shipped UI while keeping every business request in this fixture. */
-async function fixture(page: Page, { startInClassroom = false, recoverClassroomRead = false, codeMode = false, documentHtml = '<p>我的观察记录：保持相同观察时长并核验原始计数。</p>'.repeat(55) } = {}) {
+async function fixture(page: Page, { startInClassroom = false, recoverClassroomRead = false, codeMode = false, documentHtml = '<p>我的观察记录：保持相同观察时长并核验原始计数。</p>'.repeat(55), finalizationFailures = 0 } = {}) {
   const baseline = nativeLearningFixture();
   baseline.setMode(startInClassroom ? 'quiz' : codeMode ? 'python' : 'document');
   baseline.recoverSave();
@@ -27,6 +28,9 @@ async function fixture(page: Page, { startInClassroom = false, recoverClassroomR
     .setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
   await page.context().addCookies([{ name: 'openpbl_student', value: token, url: baseURL }]);
   const errors: string[] = [], unexpected: string[] = [], requests: string[] = [];
+  const finalizations: Array<{ requestId: string; expectedVersion: number; content: string }> = [];
+  const submissionWrites: Array<{ expectedVersion: number; content: string }> = [];
+  const finalizationReceipts = new Map<string, { sequence: number; submissionVersion: number; submittedAt: string; downloadUrl: string }>();
   let classroomReads = 0;
   let sendCourseUpdate: ((payload: unknown) => void) | undefined;
   page.on('pageerror', error => errors.push(error.message));
@@ -45,7 +49,31 @@ async function fixture(page: Page, { startInClassroom = false, recoverClassroomR
     if (path.startsWith('/api/openmaic/interactive-runtime/') && request.method() === 'GET') return route.continue();
     requests.push(`${request.method()} ${path}`);
     if (path === '/api/auth/me') return route.fulfill({ json: { user: { id: studentId, role: 'student', name: '组员工作台验收' } } });
-    const result = baseline.response(path, request.method(), request.postData() ? request.postDataJSON() : {});
+    const body = request.postData() ? request.postDataJSON() : {};
+    if (path === '/api/project-practice/submissions/finalize' && request.method() === 'POST') {
+      const draft = course.submissions?.find(item => item.id === body.submissionId);
+      finalizations.push({ requestId: body.requestId, expectedVersion: body.expectedVersion, content: draft?.content ?? '' });
+      if (finalizations.length <= finalizationFailures) return route.fulfill({ status: 503, json: { message: '作品提交暂时不可用，请重试。' } });
+      const receipt = finalizationReceipts.get(body.requestId);
+      if (receipt) return route.fulfill({ json: receipt });
+      if (!draft || body.courseId !== course.id || body.studentId !== studentId || draft.version !== body.expectedVersion) {
+        return route.fulfill({ status: 409, json: { message: '文档版本已变化，请保存后重试。' } });
+      }
+      const sequence = finalizationReceipts.size + 1;
+      const submittedAt = new Date().toISOString();
+      const confirmed = { sequence, submissionVersion: body.expectedVersion + 1, submittedAt, downloadUrl: `/api/uploads/layout-archive-${sequence}?download=1` };
+      finalizationReceipts.set(body.requestId, confirmed);
+      course.submissions = course.submissions!.map(item => item.id === draft.id ? { ...item, status: 'submitted', version: confirmed.submissionVersion, submittedAt } : item);
+      course.projectDocumentVersions = [...(course.projectDocumentVersions ?? []), { id: `layout-version-${sequence}`, courseId: course.id,
+        submissionId: draft.id, studentId, stageKey: 'make', sequence, sourceVersion: body.expectedVersion, title: draft.title,
+        sourceHtml: draft.content, docxUploadId: `layout-archive-${sequence}`, status: 'submitted', submittedAt, createdAt: submittedAt }];
+      course.version = (course.version ?? 0) + 1;
+      return route.fulfill({ json: confirmed });
+    }
+    if (path === `/api/courses/${course.id}/actions` && body.action?.type === 'UPSERT_SUBMISSION') {
+      submissionWrites.push({ expectedVersion: body.action.payload.expectedSubmissionVersion, content: body.action.payload.submission.content });
+    }
+    const result = baseline.response(path, request.method(), body);
     if (path === '/api/openmaic/classroom' && request.method() === 'GET') {
       classroomReads += 1;
       if (recoverClassroomRead && classroomReads === 1) {
@@ -75,7 +103,7 @@ async function fixture(page: Page, { startInClassroom = false, recoverClassroomR
     throw new Error(`Workspace bootstrap failed: ${JSON.stringify({ errors, unexpected, requests })}`, { cause: error });
   }
   if (!startInClassroom && !codeMode) await expect(page.getByRole('button', { name: '唤醒 AI 组员', exact: true })).toBeVisible();
-  return { workspace, course, studentId, errors, unexpected, get classroomReads() { return classroomReads; }, async advanceToProject() {
+  return { workspace, course, studentId, errors, unexpected, finalizations, submissionWrites, get classroomReads() { return classroomReads; }, async advanceToProject() {
     await expect.poll(() => Boolean(sendCourseUpdate)).toBe(true);
     baseline.setMode('document');
     baseline.recoverSave();
@@ -84,6 +112,83 @@ async function fixture(page: Page, { startInClassroom = false, recoverClassroomR
       type: 'course-updated', payload: { actionType: 'ADVANCE_STAGE', courseVersion: course.version },
     } });
   } };
+}
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 720 }]) {
+  test(`document submission shows empty-work errors with the AI member closed at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    const audit = await fixture(page, { documentHtml: '<p></p>' });
+    await page.getByRole('button', { name: '提交作品', exact: true }).click();
+    const error = page.getByRole('alert').filter({ hasText: '文档还没有可提交的内容' });
+    await expect(error).toBeVisible();
+    await expect(error).toBeInViewport({ ratio: 1 });
+    await expect(error.getByRole('button', { name: '重试提交' })).toBeInViewport({ ratio: 1 });
+    await expect(audit.workspace).toHaveAttribute('data-member-state', 'closed');
+    await expect(page.locator('[data-ai-member-pane]')).toBeHidden();
+    await expect(page.getByRole('status', { name: '作品提交状态' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '提交作品', exact: true })).toBeVisible();
+    expect(audit.finalizations).toEqual([]);
+    expect(audit.errors).toEqual([]);
+    expect(audit.unexpected).toEqual([]);
+    await page.screenshot({ path: info.outputPath(`empty-document-submission-${viewport.width}.png`) });
+  });
+
+  test(`document submission retries visible failures and distinguishes autosaved changes at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    const audit = await fixture(page, { documentHtml: '<p>第一版观察记录：使用相同观察时长。</p>', finalizationFailures: 1 });
+    const details = page.getByRole('button', { name: '查看完整选题方向与要求' });
+    const alignment = await details.evaluate(element => {
+      const title = element.children[1]!.getBoundingClientRect();
+      const requirements = element.children[2]!.getBoundingClientRect();
+      return Math.abs((title.top + title.bottom) / 2 - (requirements.top + requirements.bottom) / 2);
+    });
+    expect(alignment).toBeLessThanOrEqual(1);
+    await expect(details.locator('.lucide-chevron-down')).toBeVisible();
+    await expect(page.getByRole('button', { name: '修改说明' })).toHaveCount(0);
+    await expect(page.getByLabel('提交修改说明', { exact: true })).toHaveCount(0);
+    if (viewport.width >= 1280) {
+      const height = await details.evaluate(element => element.closest('header')!.getBoundingClientRect().height);
+      expect(height).toBeLessThanOrEqual(66);
+    }
+    await page.getByRole('button', { name: '提交作品', exact: true }).click();
+    const error = page.getByRole('alert').filter({ hasText: '作品提交暂时不可用' });
+    await expect(error).toBeVisible();
+    await expect(error).toBeInViewport({ ratio: 1 });
+    await expect(audit.workspace).toHaveAttribute('data-member-state', 'closed');
+    await expect(page.locator('[data-ai-member-pane]')).toBeHidden();
+    const saveStatus = page.locator('[data-slot="save-status"]');
+    await expect(page.getByRole('status', { name: '作品提交状态' })).toHaveCount(0);
+    await page.screenshot({ path: info.outputPath(`failed-document-submission-${viewport.width}.png`) });
+
+    await error.getByRole('button', { name: '重试提交' }).click();
+    await expect(error).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /已提交第.*下载/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '已提交第 1 版 提交更新', exact: true })).toBeVisible();
+    expect(audit.finalizations).toHaveLength(2);
+    expect(audit.finalizations[1]).toEqual(audit.finalizations[0]);
+    const submittedDraftVersion = audit.finalizations[1].expectedVersion + 1;
+    const editor = page.locator('[data-slate-editor="true"]').first();
+    await editor.fill('第二版观察记录：补充日期、地点与原始计数。');
+    await expect(saveStatus).toContainText('有未提交修改');
+    await expect.poll(() => audit.submissionWrites.some(write => write.content.includes('第二版观察记录'))).toBe(true);
+    await expect(saveStatus).toHaveAttribute('data-state', 'saved');
+    await expect(saveStatus).toContainText('有未提交修改');
+    await expect(saveStatus.getByText('有未提交修改')).toBeInViewport({ ratio: 1 });
+    expect(await saveStatus.evaluate(element => element.closest('header')!.classList.contains('fixed'))).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await expect(page.getByRole('button', { name: '已提交第 1 版 提交更新', exact: true })).toBeVisible();
+    expect(audit.submissionWrites.find(write => write.content.includes('第二版观察记录'))?.expectedVersion).toBe(submittedDraftVersion);
+    await expect(audit.workspace).toHaveAttribute('data-member-state', 'closed');
+    await page.screenshot({ path: info.outputPath(`autosaved-unsubmitted-document-${viewport.width}.png`) });
+
+    await page.getByRole('button', { name: /提交更新/ }).click();
+    await expect(page.getByRole('button', { name: '已提交第 2 版 提交更新', exact: true })).toBeVisible();
+    await expect(saveStatus).not.toContainText('有未提交修改');
+    expect(audit.finalizations).toHaveLength(3);
+    expect(audit.finalizations[2].content).toContain('第二版观察记录');
+    expect(audit.errors).toEqual([]);
+    expect(audit.unexpected).toEqual([]);
+  });
 }
 
 test('project document and message inputs keep their own focus surfaces', async ({ page }) => {
@@ -100,22 +205,74 @@ test('project document and message inputs keep their own focus surfaces', async 
   await input.click();
   await expect(input).toBeFocused();
   await expect(input).toHaveCSS('outline-style', 'none');
-  await expect(input.locator('..')).toHaveCSS('border-color', 'rgb(120, 113, 108)');
+  await expect(input).toHaveCSS('box-shadow', 'none');
+  await expect(input.locator('..')).toHaveCSS('box-shadow', /0px 5px 14px.*inset/);
   await page.screenshot({ path: test.info().outputPath('document-input-focus.png') });
 
   await input.press('Tab');
   await expect(expand).toBeFocused();
   await expect(expand).toHaveCSS('border-radius', radius);
-  await expect(expand).toHaveCSS('outline-style', 'solid');
-  await expect(expand).toHaveCSS('outline-color', 'rgb(120, 113, 108)');
+  await expect(expand).toHaveCSS('outline-style', 'none');
+  await expect(expand).toHaveCSS('box-shadow', /0px 5px 14px.*inset/);
   await expand.press('Enter');
   const dialogInput = page.getByRole('dialog', { name: '给 AI 组员发消息' }).getByRole('textbox');
   await expect(dialogInput).toBeFocused();
   await expect(dialogInput).toHaveCSS('outline-style', 'none');
-  await expect(dialogInput).toHaveCSS('border-color', 'rgb(120, 113, 108)');
+  await expect(dialogInput).toHaveCSS('box-shadow', 'none');
+  await expect(dialogInput.locator('..')).toHaveCSS('box-shadow', /0px 5px 14px.*inset/);
   expect(audit.errors).toEqual([]);
   expect(audit.unexpected).toEqual([]);
 });
+
+for (const codeMode of [false, true]) {
+  for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
+    test(`AI member input and actions share one border: ${codeMode ? 'code' : 'document'} ${viewport.width}px`, async ({ page }, info) => {
+      await page.setViewportSize(viewport);
+      const audit = await fixture(page, { codeMode });
+      let panel: Locator;
+      if (codeMode) {
+        await page.getByRole('button', { name: 'AI 组员', exact: true }).click();
+        panel = page.getByRole('region', { name: 'AI 代码组员工作区' });
+      } else {
+        panel = await openMember(page);
+      }
+      const input = panel.getByRole('textbox', { name: '发给 AI 组员的消息' });
+      await input.fill('同一个输入框中的草稿');
+
+      async function expectSingleFrame(field: Locator) {
+        const frame = field.locator('..');
+        await expect(field).toBeFocused();
+        await expect(field).toHaveCSS('border-width', '0px');
+        await expect(field).toHaveCSS('border-radius', '0px');
+        await expect(field).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+        await expect(field).toHaveCSS('box-shadow', 'none');
+        await expect(frame).toHaveCSS('border-width', '1px');
+        await expect(frame).toHaveCSS('box-shadow', /0px (5px 14px|6px 18px).*inset/);
+        const frameBox = await frame.boundingBox();
+        const fieldBox = await field.boundingBox();
+        const sendBox = await frame.getByRole('button', { name: '发送给 AI 组员' }).boundingBox();
+        expect(fieldBox!.y).toBeGreaterThan(frameBox!.y);
+        expect(sendBox!.y).toBeGreaterThanOrEqual(fieldBox!.y + fieldBox!.height);
+        expect(sendBox!.y + sendBox!.height).toBeLessThan(frameBox!.y + frameBox!.height);
+        expect(Math.abs(fieldBox!.width - (frameBox!.width - 2))).toBeLessThan(1);
+        return frame;
+      }
+
+      const frame = await expectSingleFrame(input);
+      await frame.locator('..').screenshot({ path: info.outputPath('unified-composer.png') });
+      await panel.getByRole('button', { name: '全屏输入' }).click();
+      const dialog = page.getByRole('dialog', { name: '给 AI 组员发消息' });
+      const expandedInput = dialog.getByRole('textbox');
+      await expect(expandedInput).toHaveValue('同一个输入框中的草稿');
+      const expandedFrame = await expectSingleFrame(expandedInput);
+      await expandedFrame.locator('..').screenshot({ path: info.outputPath('unified-composer-fullscreen.png') });
+      await dialog.getByRole('button', { name: '收起' }).click();
+      await expect(input).toHaveValue('同一个输入框中的草稿');
+      expect(audit.errors).toEqual([]);
+      expect(audit.unexpected).toEqual([]);
+    });
+  }
+}
 
 test('document typing follows the native pointer caret and keyboard selection after editor upgrades', async ({ page }) => {
   const audit = await fixture(page, { documentHtml: '<p>ABCDE FGHIJ</p>' });
@@ -222,7 +379,9 @@ test('selection AI progress stays at the viewport bottom while a long document s
     await page.getByRole('option', { name: '改善表达', exact: true }).click();
     await expect.poll(() => requests.length).toBe(1);
     const bar = page.locator('[data-slot="ai-loading-bar"]');
-    await expect(bar.getByRole('status')).toHaveText('AI 组员正在思考…');
+    await expect(bar.getByRole('status').locator('[data-ai-thinking-text]')).toHaveText('AI 组员正在思考');
+    await expect(page.locator('[data-ai-thinking-status]')).toHaveCount(1);
+    await expect(bar.locator('[data-ai-thinking-dots]')).toHaveCount(1);
     const pane = page.locator('[data-document-pane]');
     for (const viewport of [
       { width: 1440, height: 900 }, { width: 1024, height: 768 },
@@ -578,15 +737,18 @@ for (const width of [1440, 390]) {
     const original = '<h2>观察记录</h2><p>周一记录 3.5 升。</p><p>保留学生原有结论。</p>';
     const audit = await fixture(page, { documentHtml: original });
     const saves: string[] = [];
+    const messages: Array<{ id: string; role: string; content: string; createdAt: string; change?: DocumentChangeRecord }> = [];
+    let turn = 0;
     page.on('request', request => {
       if (!request.url().includes('/actions') || request.method() !== 'POST') return;
       const action = request.postDataJSON()?.action;
       if (action?.type === 'UPSERT_SUBMISSION') saves.push(action.payload.submission.content);
     });
-    await page.route('**/api/ai-collaboration/document', async route => {
+    await page.route(/\/api\/ai-collaboration\/document(?:\?.*)?$/, async route => {
+      if (route.request().method() === 'GET') return route.fulfill({ json: { conversationId: 'legacy', messages, requests: [] } });
       if (route.request().method() !== 'POST') return route.fallback();
       const body = route.request().postDataJSON();
-      return route.fulfill({ json: { requestId: body.requestId, status: 'completed', conversationId: 'legacy', result: {
+      const result = {
         kind: 'work-delivery', message: '已准备好修改，请审阅。', deliverable: {
           title: '整理观察记录', summary: '保留原始数据', content: '周一：3.5 升。补充记录日期。',
           documentActions: [
@@ -594,7 +756,21 @@ for (const width of [1440, 390]) {
             { operation: 'append', targetText: '', content: '补充记录日期。', description: '新增记录提醒' },
           ], sources: [], researchMode: 'model',
         },
-      } } });
+      };
+      turn += 1;
+      const studentMessage = { id: `change-student-${turn}`, role: 'student', content: body.message, createdAt: new Date().toISOString() };
+      const agentMessage = { id: `change-agent-${turn}`, role: 'agent', content: result.message, createdAt: new Date().toISOString(),
+        change: { contributionId: body.contributionId, title: result.deliverable.title, status: 'pending' as const,
+          actions: result.deliverable.documentActions as DocumentChangeRecord['actions'] } };
+      messages.push(studentMessage, agentMessage);
+      return route.fulfill({ json: { requestId: body.requestId, status: 'completed', conversationId: 'legacy', result, messages: [studentMessage, agentMessage] } });
+    });
+    await page.route('**/api/ai-collaboration/events', async route => {
+      const body = route.request().postDataJSON();
+      const change = messages.find(message => message.change?.contributionId === body.payload?.contributionId)?.change;
+      if (change && body.eventType === 'decision') change.status = body.payload.reason === 'revision' ? 'revision' : body.payload.decision;
+      if (change && body.eventType === 'undo') change.status = 'undone';
+      return route.fulfill({ json: { success: true } });
     });
     const editor = page.locator('[data-slate-editor="true"]').first();
     const member = page.getByRole('region', { name: 'AI 组员工作区', exact: true });
@@ -620,23 +796,203 @@ for (const width of [1440, 390]) {
     if (width < 600) await page.getByRole('button', { name: '唤醒 AI 组员', exact: true }).click();
     await pending.getByRole('button', { name: '暂不采用', exact: true }).click();
     await expect(pending).toHaveCount(0);
+    const changes = member.getByRole('region', { name: 'AI 修改记录', exact: true });
+    await expect(changes).toHaveCount(1);
+    await expect(changes.first()).toHaveAttribute('data-change-status', 'rejected');
+    await expect(changes.first()).toContainText('已拒绝');
+    await expect(changes.first()).toContainText('周一记录 3.5 升。');
+    await expect(changes.first()).toContainText('补充记录日期。');
     await expect(editor.locator('[data-block-suggestion="true"]')).toHaveCount(0);
     expect(audit.course.submissions![0].content).toBe(original);
     expect(saves).toEqual([]);
     await send();
     await pending.getByRole('button', { name: '确认并应用到文档', exact: true }).click();
     await expect(pending).toHaveCount(0);
+    await expect(changes).toHaveCount(2);
+    await expect(changes.nth(1)).toHaveAttribute('data-change-status', 'adopted');
+    await expect(changes.nth(1)).toContainText('已应用');
+    await expect(changes.nth(1)).toContainText('在文档末尾追加');
+    await expect(changes.first()).toHaveAttribute('data-change-status', 'rejected');
     await expect.poll(() => audit.course.submissions![0].content).toMatch(/<table(?:\s|>)/);
     expect(saves.length).toBeGreaterThan(0);
     expect(saves.every(html => !html.includes('suggestionTransient') && !html.includes('周一记录 3.5 升。'))).toBe(true);
     await expect(editor).toContainText('保留学生原有结论。');
     await expect(editor.locator('[data-block-suggestion="true"]')).toHaveCount(0);
     const savedHtml = audit.course.submissions![0].content;
+    await expect.poll(() => messages.filter(message => message.change?.status === 'adopted').length).toBe(1);
     await page.reload();
     await expect(editor).toContainText('补充记录日期。');
     expect(audit.course.submissions![0].content).toBe(savedHtml);
     await expect(editor.locator('table')).toHaveCount(1);
+    await page.getByRole('button', { name: '唤醒 AI 组员', exact: true }).click();
+    await expect(changes).toHaveCount(2);
+    await expect(changes.first()).toHaveAttribute('data-change-status', 'rejected');
+    await expect(changes.nth(1)).toHaveAttribute('data-change-status', 'adopted');
+    await expect(changes.nth(1)).toContainText('补充记录日期。');
+    await expect(audit.workspace).toHaveAttribute('data-member-state', 'open');
+    await expect.poll(() => page.locator('[data-ai-member-pane]').evaluate(element => {
+      const clip = getComputedStyle(element).clipPath;
+      return clip === 'none' || [...clip.matchAll(/-?\d*\.?\d+/g)].every(value => Number(value[0]) === 0);
+    })).toBe(true);
+    await page.screenshot({ path: info.outputPath(`ai-change-history-${width}.png`), fullPage: true });
     expect(audit.errors).toEqual([]);
     expect(audit.unexpected).toEqual([]);
   });
+}
+
+/** Isolated network chunks exercise the shipped reader and markdown renderer. */
+async function installInkAnswerStream(page: Page, codeMode: boolean) {
+  await page.addInitScript(({ codeMode }) => {
+    const original = window.fetch.bind(window);
+    const path = `/api/ai-collaboration/${codeMode ? 'code' : 'document'}`;
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+    let input: { requestId: string };
+    let content = '';
+    const emit = (event: unknown) => controller!.enqueue(new TextEncoder().encode(`${JSON.stringify(event)}\n`));
+    (window as typeof window & { __aiInk: { ready(): boolean; push(text: string): void; finish(): void } }).__aiInk = {
+      ready: () => Boolean(controller),
+      push(text) { content = text; emit({ type: 'text', text }); },
+      finish() {
+        emit({ type: 'done', status: 200, body: { status: 'completed', requestId: input.requestId,
+          conversationId: 'legacy', result: { kind: 'discussion', message: content, findings: [] } } });
+        controller!.close();
+        controller = undefined;
+      },
+    };
+    window.fetch = async (resource, init) => {
+      const url = new URL(typeof resource === 'string' ? resource : resource instanceof URL ? resource.href : resource.url, location.href);
+      if (url.pathname !== path) return original(resource, init);
+      const requestId = url.searchParams.get('requestId');
+      if (codeMode && requestId && init?.method !== 'POST') {
+        return Response.json({ requestId, status: 'failed', retryable: true }, { status: 503 });
+      }
+      if (init?.method !== 'POST') return original(resource, init);
+      input = JSON.parse(String(init.body));
+      return new Response(new ReadableStream<Uint8Array>({ start(value) { controller = value; } }),
+        { headers: { 'Content-Type': 'application/x-ndjson' } });
+    };
+  }, { codeMode });
+}
+
+for (const codeMode of [false, true]) {
+  for (const reduced of [false, true]) {
+    test(`AI ink stream ${codeMode ? 'code' : 'document'} with ${reduced ? 'reduced' : 'normal'} motion`, async ({ page }, info) => {
+      await page.emulateMedia({ reducedMotion: reduced ? 'reduce' : 'no-preference' });
+      await installInkAnswerStream(page, codeMode);
+      const audit = await fixture(page, { codeMode, documentHtml: '<p>已有学生记录，未经确认保持原样。</p>' });
+      if (codeMode) await page.getByRole('button', { name: 'AI 组员', exact: true }).click();
+      else await openMember(page);
+      const panel = page.getByRole('region', { name: codeMode ? 'AI 代码组员工作区' : 'AI 组员工作区', exact: true });
+      await panel.getByRole('textbox').fill('请帮我检查记录需要注意哪些条件。');
+      await panel.getByRole('button', { name: '发送给 AI 组员', exact: true }).click();
+      await expect.poll(() => page.evaluate(() => (window as typeof window & { __aiInk: { ready(): boolean } }).__aiInk.ready())).toBe(true);
+      const waiting = panel.getByRole('status', { name: 'AI 组员正在处理', exact: true });
+      await expect(waiting).toBeVisible();
+      await expect(panel.locator('[data-ai-thinking-status]')).toHaveCount(1);
+      await expect(waiting.locator('[data-ai-thinking-dots]')).toHaveCount(1);
+      await expect(waiting.locator('[data-ai-thinking-text]')).not.toContainText(/[.…⋯]/);
+      const dots = waiting.locator('[data-ai-thinking-dots] i');
+      await expect(dots).toHaveCount(3);
+      if (reduced) await expect(dots.first()).toHaveCSS('animation-name', 'none');
+      else await expect(dots.first()).toHaveCSS('animation-play-state', 'running');
+      const push = (text: string) => page.evaluate(value => (window as typeof window & { __aiInk: { push(text: string): void } }).__aiInk.push(value), text);
+      await push('  \n');
+      await expect(waiting).toHaveCount(1);
+      await expect(panel.getByRole('article', { name: 'AI 组员正在回答', exact: true })).toHaveCount(0);
+      await push('先核对**观察时长**。');
+      const answer = panel.getByRole('article', { name: 'AI 组员正在回答', exact: true });
+      await expect(answer).toContainText('先核对观察时长。');
+      await expect(waiting).toHaveCount(0);
+      await expect(panel.locator('[data-ai-thinking-status]')).toHaveCount(0);
+      if (reduced) await expect(answer.locator('[data-sd-animate]')).toHaveCount(0);
+      else {
+        await expect(answer.locator('[data-sd-animate]').first()).toBeAttached();
+        const animation = await answer.locator('[data-sd-animate]').first().evaluate(element => ({
+          name: getComputedStyle(element).animationName, duration: getComputedStyle(element).animationDuration,
+        }));
+        expect(animation.name).toContain('blurIn');
+        expect(animation.duration).toBe('0.2s');
+      }
+      await push('先核对**观察时长**。\n\n再检查原始数量。');
+      await expect(answer).toContainText('再检查原始数量。');
+      await page.screenshot({ path: info.outputPath('ink-answer.png') });
+      await page.evaluate(() => (window as typeof window & { __aiInk: { finish(): void } }).__aiInk.finish());
+      await expect(answer).toHaveCount(0);
+      await expect(panel.getByRole('log')).toContainText('再检查原始数量。');
+      await expect(panel.getByRole('textbox')).toBeEnabled();
+      await expect(panel.locator('[data-sd-animate]')).toHaveCount(0);
+      await panel.getByRole('button', { name: '收起 AI 组员', exact: true }).click();
+      if (codeMode) await page.getByRole('button', { name: 'AI 组员', exact: true }).click();
+      else await openMember(page);
+      await expect(panel.getByRole('log')).toContainText('再检查原始数量。');
+      await expect(panel.locator('[data-sd-animate]')).toHaveCount(0);
+      expect(audit.errors).toEqual([]);
+      expect(audit.unexpected).toEqual([]);
+      expect(audit.course.submissions?.[0]?.content).toBe('<p>已有学生记录，未经确认保持原样。</p>');
+    });
+  }
+}
+
+for (const codeMode of [false, true]) {
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 576 }]) {
+    test(`AI stream preserves manual reading in ${codeMode ? 'code' : 'document'} at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+      await page.setViewportSize(viewport);
+      await installInkAnswerStream(page, codeMode);
+      const audit = await fixture(page, { codeMode, documentHtml: '<p>学生原始记录。</p>' });
+      if (codeMode) await page.getByRole('button', { name: 'AI 组员', exact: true }).click();
+      else await openMember(page);
+      const panel = page.getByRole('region', { name: codeMode ? 'AI 代码组员工作区' : 'AI 组员工作区', exact: true });
+      const log = panel.getByRole('log');
+      await panel.getByRole('textbox').fill('请解释如何核对观察记录，保留我的原始内容。');
+      await panel.getByRole('button', { name: '发送给 AI 组员', exact: true }).click();
+      await expect.poll(() => page.evaluate(() => (window as typeof window & { __aiInk: { ready(): boolean } }).__aiInk.ready())).toBe(true);
+      const paragraph = '请核对观察日期、地点、数量与观察时长，保留学生自己的原始记录与判断。\n\n';
+      let answer = paragraph.repeat(30);
+      const push = () => page.evaluate(text => (window as typeof window & { __aiInk: { push(text: string): void } }).__aiInk.push(text), answer);
+      const gap = () => log.evaluate(element => element.scrollHeight - element.clientHeight - element.scrollTop);
+      await push();
+      await expect.poll(gap).toBeLessThanOrEqual(2);
+      await log.evaluate(element => { element.scrollTop -= 30; });
+      answer += paragraph.repeat(5); await push();
+      await expect.poll(gap).toBeLessThanOrEqual(2);
+
+      await log.evaluate(element => { element.scrollTop -= 200; });
+      const paused = await log.evaluate(element => element.scrollTop);
+      const pageTop = await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0);
+      const arrow = page.getByRole('button', { name: '回到最新消息', exact: true });
+      await expect(arrow).toBeVisible();
+      for (let chunk = 0; chunk < 3; chunk++) {
+        answer += paragraph.repeat(3); await push();
+        await expect(log).toContainText('保留学生自己的原始记录与判断。');
+        await expect.poll(() => log.evaluate(element => element.scrollTop)).toBeCloseTo(paused, 0);
+      }
+      const placement = await arrow.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, bottom: rect.bottom };
+      });
+      const visibleLog = await log.evaluate(element => {
+        const rect = element.getBoundingClientRect();
+        return { left: Math.max(0, rect.left), right: Math.min(innerWidth, rect.right), bottom: Math.min(innerHeight, rect.bottom) };
+      });
+      expect(Math.abs((placement.left + placement.right) / 2 - (visibleLog.left + visibleLog.right) / 2)).toBeLessThan(3);
+      expect(placement.bottom).toBeLessThanOrEqual(visibleLog.bottom);
+      expect(placement.bottom).toBeGreaterThan(visibleLog.bottom - 64);
+      expect(await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0)).toBe(pageTop);
+      await page.screenshot({ path: info.outputPath('paused-reading.png') });
+
+      await arrow.click();
+      await expect.poll(gap).toBeLessThanOrEqual(2);
+      await expect(arrow).toHaveCount(0);
+      answer += paragraph.repeat(3); await push();
+      await expect.poll(gap).toBeLessThanOrEqual(2);
+      await log.evaluate(element => { element.scrollTop -= 200; });
+      const beforeComplete = await log.evaluate(element => element.scrollTop);
+      await page.evaluate(() => (window as typeof window & { __aiInk: { finish(): void } }).__aiInk.finish());
+      await expect(panel.getByRole('article', { name: 'AI 组员正在回答', exact: true })).toHaveCount(0);
+      await expect.poll(() => log.evaluate(element => element.scrollTop)).toBeCloseTo(beforeComplete, 0);
+      await expect(arrow).toBeVisible();
+      expect(audit.errors).toEqual([]);
+      expect(audit.unexpected).toEqual([]);
+    });
+  }
 }

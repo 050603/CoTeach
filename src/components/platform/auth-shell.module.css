@@ -1,0 +1,527 @@
+/* Keep account styling local and above the legacy desktop/mobile selectors. */
+.shell:global(.pbl-auth-scene)[data-role] {
+  --pbl-auth-accent: #285ac5;
+  --pbl-auth-accent-rgb: 40, 90, 197;
+  --auth-end: #3677dc;
+  position: relative;
+  isolation: isolate;
+  min-height: 100dvh;
+  overflow-x: clip;
+  background: #f6f9fc;
+  color: #17314d;
+}
+
+.shell:global(.pbl-auth-scene)[data-role="student"] {
+  --pbl-auth-accent: #087c79;
+  --pbl-auth-accent-rgb: 8, 124, 121;
+  --auth-end: #13998e;
+}
+
+.shell:global(.pbl-auth-scene)[data-role]::after {
+  content: none;
+}
+
+.atmosphere {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 12% 24%, #cdeaf58c, transparent 43%),
+    radial-gradient(ellipse at 45% 72%, #d7f3ee91, transparent 40%),
+    radial-gradient(ellipse at 95% 0, #e0e9ff96, transparent 35%);
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-header) {
+  position: relative;
+  top: auto;
+  width: min(100%, 1440px);
+  min-height: 96px;
+  gap: 20px;
+  padding: 24px 48px;
+  background: transparent;
+  backdrop-filter: none;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-brand) {
+  flex-shrink: 0;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-header-actions) {
+  gap: 24px;
+  font-size: 13px;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-counterpart) {
+  gap: 7px;
+  padding-inline: 16px;
+  border: 1px solid #ffffff;
+  border-radius: 999px;
+  background: #ffffff9c;
+  box-shadow: 0 3px 12px #203a6610;
+  transition: background 180ms ease, box-shadow 180ms ease;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-counterpart):hover {
+  background: #fff;
+  box-shadow: 0 5px 18px #203a661a;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-stage) {
+  display: grid;
+  width: min(100%, 1360px);
+  min-height: calc(100dvh - 96px);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 480px);
+  align-items: center;
+  gap: clamp(32px, 5vw, 80px);
+  padding: 20px 48px 64px;
+}
+
+.shell:global(.pbl-auth-scene)[data-role][data-mode="register"] :global(.pbl-auth-stage) {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 640px);
+  gap: clamp(24px, 3vw, 48px);
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-visual) {
+  position: relative;
+  top: auto;
+  display: flex;
+  height: auto;
+  min-height: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  animation: none;
+}
+
+.brandScene {
+  width: 100%;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-brand-caption) {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+  text-align: center;
+}
+
+.positioning {
+  margin: 0 0 14px;
+  color: #648094;
+  font-size: 12px;
+  font-weight: 550;
+  letter-spacing: .16em;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-brand-motto) {
+  margin: 0;
+  color: #1b425e;
+  font-size: clamp(16px, 1.5vw, 21px);
+  font-weight: 550;
+  letter-spacing: .09em;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-content) {
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  max-width: 480px;
+  padding: 36px;
+  border: 1px solid #fff;
+  border-radius: 28px;
+  background: #ffffffed;
+  box-shadow: 0 24px 80px -24px #254e6629, 0 2px 8px #254e6605;
+  animation: none;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-content-register) {
+  max-width: 640px;
+  padding: 32px;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-content)::before {
+  content: none;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-mode-switch) {
+  display: flex;
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid rgba(var(--pbl-auth-accent-rgb), .07);
+  border-radius: 14px;
+  background: rgba(var(--pbl-auth-accent-rgb), .055);
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-mode-switch) a {
+  flex: 1;
+  min-height: 44px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  font-size: 14px;
+  transition: background 180ms ease, color 180ms ease, box-shadow 180ms ease;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-mode-switch) a[aria-current="page"] {
+  background: #fff;
+  color: var(--pbl-auth-accent);
+  box-shadow: 0 2px 7px #2949620c;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-mode-switch) a::after {
+  content: none;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-title) {
+  margin-top: 28px;
+}
+
+.shell:global(.pbl-auth-scene)[data-role][data-mode="reset"] :global(.pbl-auth-title) {
+  margin-top: 0;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-title) h1 {
+  margin: 0;
+  color: #16334e;
+  font-size: clamp(26px, 2.2vw, 32px);
+  font-weight: 650;
+  letter-spacing: -.035em;
+  line-height: 1.3;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-title) > div {
+  margin-top: 10px;
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-body) {
+  margin-top: 26px;
+  overflow-wrap: anywhere;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-fields) {
+  gap: 20px;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-content-register) :global(.pbl-auth-fields) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px 16px;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-content-register) :global(.pbl-auth-fields) > :not(label) {
+  grid-column: 1 / -1;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-field) {
+  min-width: 0;
+  gap: 8px;
+  color: #35516a;
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-input) {
+  min-width: 0;
+  height: 52px;
+  padding: 0 16px 0 46px;
+  border: 1px solid #dce6ee;
+  border-radius: 12px;
+  background: #f8fafc;
+  color: #17314d;
+  font-size: 16px;
+  box-shadow: none;
+  backdrop-filter: none;
+  transition: border-color 180ms ease, background 180ms ease, box-shadow 180ms ease;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-input)::placeholder {
+  color: #6b8092;
+  opacity: 1;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-input):focus {
+  outline: none;
+  border-color: var(--pbl-auth-accent);
+  background: #fff;
+  box-shadow: inset 0 0 0 1px var(--pbl-auth-accent);
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-input-wrap):has(:global(.pbl-student-password-toggle)) input {
+  padding-right: 50px;
+}
+
+/* Edge adds its own reveal button after typing; keep the existing toggle. */
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-input-wrap):has(:global(.pbl-student-password-toggle)) input::-ms-reveal {
+  display: none;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-student-password-toggle) {
+  top: 4px;
+  right: 4px;
+  width: 44px;
+  height: 44px;
+  border-radius: 9px;
+}
+
+/* The existing account step also sets sizes in short desktop viewports. */
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-student-register)[data-step="account"] :global(.pbl-auth-input) {
+  height: 52px;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-student-register)[data-step="account"] :global(.pbl-student-password-toggle) {
+  top: 4px;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-content-register):has(:global(.pbl-student-register)[data-step="account"]) :global(.pbl-auth-mode-switch) a {
+  min-height: 44px;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-primary) {
+  min-height: 52px;
+  height: auto;
+  gap: 12px;
+  padding: 14px 20px;
+  border-radius: 12px;
+  background: linear-gradient(115deg, var(--pbl-auth-accent), var(--auth-end));
+  font-size: 15px;
+  line-height: 1.5;
+  box-shadow: 0 8px 20px rgba(var(--pbl-auth-accent-rgb), .18);
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-primary):hover:not(:disabled) {
+  box-shadow: 0 12px 26px rgba(var(--pbl-auth-accent-rgb), .24);
+  transform: translateY(-2px);
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-primary):active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-secondary) {
+  min-height: 48px;
+  height: auto;
+  border-radius: 12px;
+  padding: 10px 16px;
+  font-size: 14px;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] button:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :is(a, button):focus-visible {
+  outline: 2px solid var(--pbl-auth-accent);
+  outline-offset: -2px;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :is(:global(.pbl-auth-error), :global(.pbl-auth-success), :global(.pbl-auth-notice)) {
+  padding: 12px 14px;
+  border: 1px solid rgba(var(--pbl-auth-accent-rgb), .12);
+  border-radius: 12px;
+  background: rgba(var(--pbl-auth-accent-rgb), .045);
+  font-size: 13px;
+  line-height: 1.75;
+  animation: none;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-error) {
+  border-color: #f0d3ce;
+  background: #fff5f3;
+  color: #a0352a;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-success) {
+  border-color: #cce6dc;
+  background: #f0faf5;
+  color: #206b49;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-notice-warning) {
+  border-color: #eedfbc;
+  background: #fffaf0;
+  color: #875915;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-invitation) {
+  border: 1px solid rgba(var(--pbl-auth-accent-rgb), .14);
+  border-radius: 12px;
+  background: rgba(var(--pbl-auth-accent-rgb), .045);
+  padding: 12px;
+  animation: none;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-form-footer) {
+  margin-top: 24px;
+  padding-top: 18px;
+  border-color: #e7edf2;
+  font-size: 13px;
+  line-height: 1.8;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-form-footer) a {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :is(:global(.pbl-auth-help), :global(.pbl-auth-back-link)) {
+  font-size: 13px;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-student-code-group) {
+  gap: 8px;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-student-code-cell) {
+  border-radius: 12px;
+  background: #f8fafc;
+}
+
+.shell:global(.pbl-auth-scene)[data-role] :global(.pbl-student-code-group):focus-within :global(.pbl-student-code-cell)[data-active="true"] {
+  box-shadow: inset 0 0 0 1px var(--pbl-auth-accent);
+  transform: none;
+}
+
+@media (max-width: 1100px) {
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-header) {
+    padding-inline: 28px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-stage) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 460px);
+    padding-inline: 28px;
+    gap: 24px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role][data-mode="register"] :global(.pbl-auth-stage) {
+    grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr);
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-content) {
+    padding: 28px;
+  }
+}
+
+@media (max-width: 900px) {
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-header) {
+    min-height: 80px;
+    padding: 16px 24px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-header-actions) {
+    gap: 16px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-stage) {
+    display: flex;
+    width: min(100%, 688px);
+    min-height: 0;
+    flex-direction: column;
+    padding: 0 24px 40px;
+    gap: 14px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-visual) {
+    display: flex;
+    width: min(100%, 260px);
+    margin: 0 auto;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-brand-caption) {
+    display: none;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-content) {
+    padding: 28px;
+    border-radius: 24px;
+  }
+}
+
+@media (max-width: 560px) {
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-header) {
+    min-height: 72px;
+    flex-wrap: wrap;
+    gap: 2px 12px;
+    padding: 10px 18px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-brand) img {
+    width: 116px;
+    max-width: 116px;
+    height: auto;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-header-actions) {
+    gap: 8px;
+    font-size: 12px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-home) {
+    display: none;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-counterpart) {
+    padding-inline: 12px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-stage) {
+    gap: 8px;
+    padding: 0 16px 28px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-visual) {
+    width: 210px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-content) {
+    padding: 22px;
+    border-radius: 22px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-title) {
+    margin-top: 24px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-body) {
+    margin-top: 22px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-content-register) :is(:global(.pbl-auth-register-fields), :global(.pbl-auth-fields)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-student-code-group) {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) 4px repeat(3, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-student-code-cell) {
+    height: 48px;
+    border-radius: 9px;
+    font-size: 18px;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-student-invite-heading) {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+  }
+}
+
+@media (max-height: 560px) and (max-width: 900px) {
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-visual) {
+    width: 160px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shell:global(.pbl-auth-scene)[data-role] :is(a, button, input, svg) {
+    transition: none;
+  }
+
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-primary):hover:not(:disabled),
+  .shell:global(.pbl-auth-scene)[data-role] :global(.pbl-auth-primary):hover:not(:disabled) svg {
+    transform: none;
+  }
+}

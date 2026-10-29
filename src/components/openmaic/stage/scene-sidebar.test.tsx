@@ -44,6 +44,12 @@ vi.mock('@/components/brand/coteach-logo', () => ({ CoTeachLogoMark: () => null 
 let narrow = false;
 const mediaListeners = new Set<() => void>();
 
+it('returns to the hosting course instead of the public homepage', () => {
+  render(<div data-back-href="/student/courses/my-course?chapter=one"><SceneSidebar collapsed={false} onCollapseChange={vi.fn()} /></div>);
+  fireEvent.click(screen.getByRole('button', { name: '返回课程' }));
+  expect(mocks.push).toHaveBeenCalledWith('/student/courses/my-course?chapter=one');
+});
+
 function Harness({ initiallyCollapsed = true, onSceneSelect, onCollapseChange, isCourseComplete = false, conditionalOpener = false }: {
   initiallyCollapsed?: boolean;
   onSceneSelect?: (sceneId: string) => void;

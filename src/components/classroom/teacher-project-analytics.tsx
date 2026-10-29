@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type UIEvent } from "react";
-import { ChevronRight, Search } from "lucide-react";
+import { ChevronRight, RefreshCw, Search } from "lucide-react";
 import type { Course } from "@/lib/session/types";
 import { normalizePblCourseConfig } from "@/lib/pbl-course-config";
 import { deriveProjectPracticeRows, type PracticeDecisionRecord } from "@/lib/classroom/project-practice-analytics";
@@ -51,6 +51,11 @@ function ProjectAnalytics({ course, active, degraded, onStudentWork }: { course:
   const [filter, setFilter] = useState<ProgressFilter>("all");
   const [collaborationFilter, setCollaborationFilter] = useState<CollaborationFilter>("all");
   const [sort, setSort] = useState<"updated" | "name">("updated");
+  const rankRows = (mode: "updated" | "name") => [...rows].sort((left, right) => mode === "name" ? left.student.name.localeCompare(right.student.name, "zh-CN") : right.updatedAt.localeCompare(left.updatedAt) || left.student.name.localeCompare(right.student.name, "zh-CN")).map(row => row.student.id);
+  const [order, setOrder] = useState(() => rankRows("updated"));
+  const stableOrder = [...order.filter(studentId => rows.some(row => row.student.id === studentId)), ...rows.filter(row => !order.includes(row.student.id)).map(row => row.student.id)];
+  const rank = new Map(stableOrder.map((studentId, index) => [studentId, index]));
+  const orderChanged = rankRows(sort).some((studentId, index) => stableOrder[index] !== studentId);
   const [detail, setDetail] = useState<{ studentId: string; tab: DetailTab; open: boolean }>({ studentId: "", tab: "conversation", open: false });
   const panels = useRef<Partial<Record<ProjectTab, HTMLElement | null>>>({});
   const scroll = useRef<Record<ProjectTab, number>>({ overview: 0, progress: 0, collaboration: 0 });
@@ -90,7 +95,7 @@ function ProjectAnalytics({ course, active, degraded, onStudentWork }: { course:
     .filter(row => tab === "collaboration"
       ? collaborationFilter === "participating" ? row.participating : collaborationFilter === "adopted" ? row.decisions.some(adopted) : collaborationFilter === "rejected" ? row.decisions.some(record => record.decision === "rejected") : collaborationFilter === "boundary" ? row.boundaryTriggerCount > 0 : collaborationFilter === "external" ? !reminderCounts || (pendingFor(row.student.id) ?? 0) > 0 : true
       : filter === "unsubmitted" ? !row.submitted : filter === "attention" ? needsAttention(row) : filter === "all" ? true : row.progressState === filter)
-    .sort((left, right) => sort === "name" ? left.student.name.localeCompare(right.student.name, "zh-CN") : right.updatedAt.localeCompare(left.updatedAt) || left.student.name.localeCompare(right.student.name, "zh-CN"));
+    .sort((left, right) => (rank.get(left.student.id) ?? 0) - (rank.get(right.student.id) ?? 0));
   const incompleteAttention = tab === "progress" && filter === "attention" && !reminderCounts;
   const incompleteExternalFilter = tab === "collaboration" && collaborationFilter === "external" && !reminderCounts;
   const selected = rows.find(row => row.student.id === detail.studentId);
@@ -153,7 +158,9 @@ function ProjectAnalytics({ course, active, degraded, onStudentWork }: { course:
         <label className={styles.search}><Search size={16} aria-hidden="true" /><input aria-label={value === "progress" ? "搜索进度学生" : "搜索协作学生"} placeholder="搜索学生姓名" value={value === "progress" ? query : collaborationQuery} onChange={event => value === "progress" ? setQuery(event.target.value) : setCollaborationQuery(event.target.value)} /></label>
         {value === "progress" ? <label className={styles.selectLabel}><span className="sr-only">进度筛选</span><select value={filter} onChange={event => setFilter(event.target.value as ProgressFilter)}><option value="all">全部学生</option><option value="not-started">未开始</option><option value="in-progress">任务进行中</option><option value="submitted">提交过成果</option><option value="unsubmitted">尚未提交</option><option value="attention">需关注</option></select></label>
           : <label className={styles.selectLabel}><span className="sr-only">协作筛选</span><select value={collaborationFilter} onChange={event => setCollaborationFilter(event.target.value as CollaborationFilter)}><option value="all">全部学生</option><option value="participating">参与 AI 协作</option><option value="adopted">采纳或修改建议</option><option value="rejected">未采纳建议</option><option value="boundary">AI 边界触发</option>{documentMode ? <option value="external" disabled={!reminderCounts}>外部待核实{!reminderCounts ? "（待同步）" : ""}</option> : null}</select></label>}
-        <label className={styles.selectLabel}><span className="sr-only">排序</span><select value={sort} onChange={event => setSort(event.target.value as typeof sort)}><option value="updated">最近更新</option><option value="name">学生姓名</option></select></label><span className={styles.listCount}>{incompleteAttention ? visibleRows.length ? `已知 ${visibleRows.length} 人` : "待同步" : `${visibleRows.length} 人`}</span>
+        <label className={styles.selectLabel}><span className="sr-only">排序</span><select value={sort} onChange={event => { const mode = event.target.value as typeof sort; setSort(mode); setOrder(rankRows(mode)); }}><option value="updated">最近更新</option><option value="name">学生姓名</option></select></label>
+        <button type="button" disabled={!orderChanged} onClick={() => setOrder(rankRows(sort))}><RefreshCw aria-hidden="true" size={14} />更新排序{orderChanged ? " · 有变化" : ""}</button>
+        <span className={styles.listCount}>{incompleteAttention ? visibleRows.length ? `已知 ${visibleRows.length} 人` : "待同步" : `${visibleRows.length} 人`}</span>
       </div>
       {value === "progress" && incompleteAttention ? <p role="status" className={styles.caption}>外部提醒尚未同步，当前仅显示已知的学习提醒与 AI 边界。</p> : null}
       {value === "collaboration" && incompleteExternalFilter ? <p role="status" className={styles.caption}>完整外部提醒统计待同步，暂时显示全部学生。</p> : null}

@@ -40,6 +40,8 @@ CoTeach 自有代码及文档采用 [Apache License 2.0](LICENSE)，Copyright 20
 
 ## 图像、品牌与教学样例
 
+首页介绍短片及配乐、音效来源见 [CoTeach 视频素材说明](public/media/coteach/README.md)。第三方音乐和音效仅混入成片，不单独分发，适用其各自素材许可。
+
 `public/openmaic/` 中 44 个已跟踪图像的 Git blob 与 [OpenMAIC `e693e11a81644f84c258df73dbda378643520a62` 的 public 目录](https://github.com/THU-MAIC/OpenMAIC/tree/e693e11a81644f84c258df73dbda378643520a62/public) 完全一致：14 个 PNG 头像、28 个供应商图标，以及 `logo-horizontal.png`、`openmaic-mark.png`。本地目录比上游增加了 `openmaic/` 前缀。这一比对确认复制来源，不构成对各品牌商标的额外授权。
 
 - 供应商名称和 `public/openmaic/logos/` 图标用于识别对应服务，不表示提供方为 CoTeach 背书；第三方商标权仍属于各权利人。`bedrock.svg` 是上述 OpenMAIC [同名图标](https://github.com/THU-MAIC/OpenMAIC/blob/e693e11a81644f84c258df73dbda378643520a62/public/logos/bedrock.svg)（上游 Git blob `1ac0eb30aba78cdb20065e8c0becdf063077e7d6`）图形的简化变体：保留 80×80 画布、绿色背景、白色图形和 `(12, 12)` 平移，删除分组标识并简化路径坐标；不属于前述 44 个字节完全一致的文件。AWS 服务图标的官方来源见 [AWS Architecture Icons](https://aws.amazon.com/architecture/icons/)，不将其视为 CoTeach 自有品牌或无限制的商标授权。

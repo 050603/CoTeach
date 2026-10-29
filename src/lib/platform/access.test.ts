@@ -165,3 +165,43 @@ describe('fresh course access result reuse', () => {
     expect(mocks.enrollment).toHaveBeenCalledOnce();
   });
 });
+
+describe('administrator resource access', () => {
+  const admin = { role: 'admin', sub: 'admin', sv: 7, username: 'admin', displayName: '管理员' } as AuthClaims;
+
+  beforeEach(() => {
+    mocks.user.mockResolvedValue({ id: 'admin', username: 'admin', displayName: '管理员', role: 'ADMIN', status: 'ACTIVE', sessionVersion: 7 });
+    mocks.teacher.mockResolvedValue(null);
+  });
+
+  it('uses the administrator identity to read and edit another teacher’s active template', async () => {
+    mocks.template.mockResolvedValue({ ownerId: 'other-teacher', status: 'ACTIVE' });
+    expect(await getPlatformUser(admin, db)).toMatchObject({ id: 'admin', role: 'admin' });
+    expect(await canAccessLegacyCourse(admin, 'foreign-template', 'write', db)).toBe(true);
+    expect(mocks.teacher).not.toHaveBeenCalled();
+  });
+
+  it.each(['ARCHIVED', 'DELETED'])('preserves %s template access restrictions', async status => {
+    mocks.template.mockResolvedValue({ ownerId: 'other-teacher', status });
+    expect(await canAccessLegacyCourse(admin, 'foreign-template', 'write', db)).toBe(false);
+  });
+
+  it('allows a real administrator into a foreign offering without changing its teachers', async () => {
+    expect(await canAccessLegacyCourse(admin, 'foreign-offering', 'write', db)).toBe(true);
+    expect(mocks.teacher).not.toHaveBeenCalled();
+    expect(mocks.enrollment).not.toHaveBeenCalled();
+  });
+
+  it('rejects an administrator claim when the live account is an ordinary teacher or disabled', async () => {
+    mocks.user.mockResolvedValue({ id: 'admin', role: 'TEACHER', status: 'ACTIVE' });
+    expect(await canAccessLegacyCourse(admin, 'foreign-offering', 'write', db)).toBe(false);
+    mocks.user.mockResolvedValue({ id: 'admin', role: 'ADMIN', status: 'DISABLED' });
+    expect(await canAccessLegacyCourse(admin, 'foreign-offering', 'write', db)).toBe(false);
+  });
+
+  it('continues to deny a teacher with no course assignment', async () => {
+    mocks.user.mockResolvedValue({ id: 'teacher', role: 'TEACHER', status: 'ACTIVE' });
+    expect(await canAccessLegacyCourse({ ...admin, role: 'teacher', sub: 'teacher' } as AuthClaims, 'foreign-offering', 'write', db)).toBe(false);
+    expect(mocks.teacher).toHaveBeenCalledWith({ where: { offeringId: 'offering', userId: 'teacher' } });
+  });
+});

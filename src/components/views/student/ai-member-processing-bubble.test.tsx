@@ -22,7 +22,7 @@ describe("AI member processing bubble", () => {
 
   it("keeps decorative loading dots through a long wait and recovery without repeated live announcements", () => {
     vi.useFakeTimers();
-    const { rerender } = render(<AiMemberProcessingBubble phase="running" />);
+    const { rerender, unmount } = render(<AiMemberProcessingBubble phase="running" />);
     const status = screen.getByRole("status");
     expect(status).toHaveAttribute("aria-live", "polite");
     expect(status).toHaveAttribute("aria-atomic", "true");
@@ -34,17 +34,19 @@ describe("AI member processing bubble", () => {
     expect(status).toHaveTextContent("正在查询已保存的回答");
     expect(status.querySelectorAll('[aria-hidden="true"] i')).toHaveLength(3);
     expect(vi.getTimerCount()).toBe(0);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("pauses loading motion in a background tab and resumes when visible", () => {
-    const visibility = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue('visible');
     render(<AiMemberProcessingBubble />);
-    const dots = screen.getByRole("status").querySelector('[aria-hidden="true"]');
+    const dots = screen.getByRole("status").querySelector('[data-paused]');
     expect(dots).toHaveAttribute("data-paused", "false");
-    visibility.mockReturnValue(true);
+    visibility.mockReturnValue('hidden');
     act(() => document.dispatchEvent(new Event("visibilitychange")));
     expect(dots).toHaveAttribute("data-paused", "true");
-    visibility.mockReturnValue(false);
+    visibility.mockReturnValue('visible');
     act(() => document.dispatchEvent(new Event("visibilitychange")));
     expect(dots).toHaveAttribute("data-paused", "false");
   });
@@ -53,11 +55,13 @@ describe("AI member processing bubble", () => {
     vi.useFakeTimers();
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
     const { rerender } = render(<AiMemberProcessingBubble />);
-    expect(screen.getByRole("status")).toHaveTextContent("正在等待 AI 回答…");
+    expect(screen.getByRole("status")).toHaveTextContent("正在等待 AI 回答");
+    expect(screen.getByRole("status").querySelector('[data-ai-thinking-text]')?.textContent).toBe('正在等待 AI 回答');
     rerender(<AiMemberProcessingBubble recovering />);
     act(() => vi.advanceTimersByTime(6_000));
-    expect(screen.getByRole("status")).toHaveTextContent("正在查询已保存的回答…");
-    expect(screen.getByRole("status").querySelectorAll("i")).toHaveLength(0);
+    expect(screen.getByRole("status")).toHaveTextContent("正在查询已保存的回答");
+    expect(screen.getByRole("status").querySelector('[data-ai-thinking-dots]')).toHaveAttribute('data-paused', 'true');
+    expect(screen.getByRole("status").querySelectorAll('[data-ai-thinking-dots]')).toHaveLength(1);
     expect(vi.getTimerCount()).toBe(0);
   });
 });

@@ -58,7 +58,7 @@ export const OPENMAIC_GENERATION_BASELINE = {
   planningMethod: 'classic-one-click',
   referenceProfileVersion: 'openmaic-v1.0.2-export-blue-editorial-v3-semantic-fit',
   promptHashes: {
-    requirementsSystem: '344c33e57f72ee86056c12d072c337f609838eab209517a05cc9b57a90b02e32',
+    requirementsSystem: 'c04cb04811163328bcf30a03c9225982bae08c0f9d80b8bb2027a535e12a84d9',
     requirementsUser: 'f04381208fe2837b806a910579b43f0433e8e2d6bee5654b03ac5ded0530e16e',
     slideContentSystem: 'd55f5967f839d1b072eadd674814d09565f57cac1e3bc2453738aa66042a5a6f',
     slideContentUser: '6e4fd25ae1428a8d6f45000caa73f6b661044a5f12a6dbdd55fede10802ff77d',

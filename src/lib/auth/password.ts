@@ -20,6 +20,12 @@ export async function hashPassword(password: string): Promise<string> {
   return hash(password, ARGON2_OPTIONS);
 }
 
+/** Only the administrator provisioning command permits an eight-character initial password. */
+export async function hashInitialAdministratorPassword(password: string): Promise<string> {
+  if (password.length < 8 || password.length > PASSWORD_MAX_LENGTH) throw new Error("Initial administrator password must contain between 8 and 256 characters.");
+  return hash(password, ARGON2_OPTIONS);
+}
+
 export async function verifyPassword(password: string, stored: string): Promise<boolean> {
   try {
     if (stored.startsWith("$argon2id$")) {

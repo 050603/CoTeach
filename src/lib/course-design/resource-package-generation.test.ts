@@ -25,6 +25,32 @@ function confirmedPackage(): CourseResourcePackage {
 }
 
 describe("confirmed resource package generation", () => {
+  it("adds new teacher-input defaults after course time is known without changing historical courses", async () => {
+    const { applyDefaultCourseGenerationStagePlan, buildKnowledgePlanningCapacity } = await import("./job-runner");
+    const original = createPblTemplateCourse("teacher-input", { hours: 2.25 });
+    const course = applyDefaultCourseGenerationStagePlan(original);
+    expect(course.content.stagePlan).toMatchObject({ source: "teacher-input", stageMode: "configurable", totalMinutes: 135 });
+    expect(course.content.stagePlan?.stages.map((stage) => [stage.key, stage.enabled, stage.durationMin])).toEqual([
+      ["launch", false, null], ["ai-learning", true, null], ["make", false, null], ["showcase", false, null], ["reflection", false, null],
+    ]);
+    expect(course.stages.map((stage) => stage.key)).toEqual(["ai-learning"]);
+    expect(buildKnowledgePlanningCapacity({ courseHours: course.hours, stagePlan: course.content.stagePlan })).toMatchObject({
+      durationRangeMin: 20.25, durationRangeMax: 40.5, durationSource: "course-range",
+    });
+    expect(original.content.stagePlan).toBeUndefined();
+    expect(original.stages).toHaveLength(5);
+    expect(modelCall).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it.each(["default", "explicit"] as const)("preserves an existing %s plan when preparing generation defaults", async (stageMode) => {
+    const { applyDefaultCourseGenerationStagePlan } = await import("./job-runner");
+    const course = createPblTemplateCourse("historical");
+    course.content.stagePlan = { ...stagePlanFromResourcePackage(confirmedPackage().draft), stageMode };
+    expect(applyDefaultCourseGenerationStagePlan(course)).toBe(course);
+    expect(course.content.stagePlan.stageMode).toBe(stageMode);
+    expect(modelCall).not.toHaveBeenCalled();
+  });
+
   it("keeps textbook split mappings when the teacher confirms the knowledge structure", async () => {
     const { reconcileReviewedKnowledgeScopePlan } = await import("./job-runner");
     const plan = {
@@ -233,13 +259,69 @@ describe("confirmed resource package generation", () => {
     ]));
   }, 15_000);
 
+  it("keeps five configurable slots and uses only the explicit AI teaching budget", async () => {
+    const { applyResourcePackageGenerationInput, buildKnowledgePlanningCapacity, inferCourseSeed } = await import("./job-runner");
+    const resourcePackage = confirmedPackage();
+    resourcePackage.draft.stageMode = "configurable";
+    resourcePackage.draft.totalMinutes = 135;
+    resourcePackage.draft.stages = resourcePackage.draft.stages.map((stage, index) => ({
+      ...stage, enabled: index < 3, durationMin: [15, 60, 45, null, null][index]!,
+    }));
+    const course = applyResourcePackageGenerationInput(createPblTemplateCourse("configured"), resourcePackage);
+    const seed = await inferCourseSeed(course, { courseId: course.id, teacherBrief: "", resourcePackage }, new AbortController().signal);
+    expect(seed.hours).toBe(2.25);
+    expect(course.stages.map((stage) => stage.key)).toEqual(["launch", "ai-learning", "make"]);
+    expect(course.content.stagePlan?.stages.map((stage) => stage.durationMin)).toEqual([15, 60, 45, null, null]);
+    expect(buildKnowledgePlanningCapacity({ courseHours: course.hours, stagePlan: course.content.stagePlan })).toMatchObject({
+      durationRangeMin: 45, durationRangeMax: 45, planningDurationMin: 45, durationSource: "resource-package",
+    });
+    expect(modelCall).not.toHaveBeenCalled();
+  });
+
+  it("retains teacher-adjusted switches for the same package and resets defaults for a replacement", async () => {
+    const { applyResourcePackageGenerationInput } = await import("./job-runner");
+    const resourcePackage = confirmedPackage();
+    resourcePackage.draft.stageMode = "configurable";
+    resourcePackage.draft.stages = resourcePackage.draft.stages.map((stage) => ({ ...stage,
+      enabled: stage.key === "launch" || stage.key === "ai-learning", durationMin: stage.key === "ai-learning" ? 60 : null,
+    }));
+    const course = applyResourcePackageGenerationInput(createPblTemplateCourse("configured"), resourcePackage);
+    course.content.stagePlan!.stages[0]!.enabled = false;
+    course.content.stagePlan!.stages[1]!.enabled = false;
+    course.content.stagePlan!.stages[4]!.enabled = true;
+    const reused = applyResourcePackageGenerationInput(course, resourcePackage);
+    expect(reused.content.stagePlan?.stages.map((stage) => stage.enabled)).toEqual([false, true, false, false, true]);
+    expect(reused.stages.map((stage) => stage.key)).toEqual(["ai-learning", "reflection"]);
+    const replaced = applyResourcePackageGenerationInput(course, { ...resourcePackage, revision: resourcePackage.revision + 1 });
+    expect(replaced.content.stagePlan?.stages.map((stage) => stage.enabled)).toEqual([true, true, false, false, false]);
+    expect(modelCall).not.toHaveBeenCalled();
+  });
+
+  it("uses normal positive lecture planning when a configurable source does not specify AI minutes", async () => {
+    const { applyResourcePackageGenerationInput, buildKnowledgePlanningCapacity } = await import("./job-runner");
+    const resourcePackage = confirmedPackage();
+    resourcePackage.draft.stageMode = "configurable";
+    resourcePackage.draft.totalMinutes = 135;
+    resourcePackage.draft.stages = resourcePackage.draft.stages.map((stage) => ({ ...stage,
+      enabled: stage.key === "ai-learning", durationMin: null,
+    }));
+    const course = applyResourcePackageGenerationInput(createPblTemplateCourse("only-lecture"), resourcePackage);
+    expect(course.stages.map((stage) => stage.key)).toEqual(["ai-learning"]);
+    expect(course.content.stagePlan?.stages).toHaveLength(5);
+    expect(buildKnowledgePlanningCapacity({ courseHours: course.hours, stagePlan: course.content.stagePlan })).toMatchObject({
+      durationRangeMin: 20.25, durationRangeMax: 40.5, planningDurationMin: 20.25, durationSource: "course-range",
+    });
+    expect(modelCall).not.toHaveBeenCalled();
+  });
+
   it("keeps the approved nominal minutes while allowing necessary teaching to overrun", () => {
     const stagePlan = stagePlanFromResourcePackage(confirmedPackage().draft);
     expect(knowledgeLectureBudgetBounds(2, stagePlan)).toMatchObject({ courseMinutes: 140, minMinutes: 80, maxMinutes: 80 });
     const input = { course: { name: "AI", subject: "科技", grade: "七年级", hours: 140 / 60, summary: "" }, stagePlan, knowledgePoints: [{ id: "kp-1", name: "训练样本", description: "作用" }, { id: "kp-2", name: "测试样本", description: "检验" }], teacherBrief: "", generationMode: "standard" as const };
     const messages = buildNewSystemAiDurationMessages(input);
     expect(messages[0].content).toContain("第二阶段知识讲授 80 分钟");
-    expect(messages[0].content).toContain("实际讲清必要内容可以超过预计时长");
+    expect(messages[0].content).toContain("75%（60 分钟）");
+    expect(messages[0].content).toContain("另留 20 分钟给学生");
     expect(messages[0].content).not.toContain("20%–40%");
     const recommendation = normalizeNewSystemAiDurationRecommendation({ durationMin: 20, rationale: "按教案分配", teachingClusterBudgets: [{ clusterId: "teaching-cluster-1", knowledgePointIds: ["kp-1"], durationMin: 1 }, { clusterId: "teaching-cluster-2", knowledgePointIds: ["kp-2"], durationMin: 3 }] }, input);
     expect(recommendation.durationMin).toBe(80);

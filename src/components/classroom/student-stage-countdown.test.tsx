@@ -5,10 +5,6 @@ import type { Course } from "@/lib/session/types";
 import { StudentClassroomHeaderStatus } from "./student-classroom-header-status";
 import { StudentStageCountdown } from "./student-stage-countdown";
 
-vi.mock("@/components/student-leave-button", () => ({
-  StudentLeaveButton: ({ label }: { label: string }) => <button type="button">{label}</button>,
-}));
-
 const startedAt = "2026-09-25T02:00:00.000Z";
 const stages = [
   { key: "launch", label: "项目启动", view: "simple-resource", description: "了解任务" },
@@ -102,7 +98,7 @@ describe("StudentStageCountdown", () => {
       ],
     }} />);
     expect(screen.getByRole("timer").textContent).toBe("03:00");
-    expect(screen.getByRole("button", { name: "离开" })).toBeTruthy();
+    expect(screen.getByRole("progressbar", { name: "课堂学习进度" })).toHaveAttribute("aria-valuetext", "第 3/3 阶段：项目实践");
     expect(screen.queryByText(/在线人数|在线 \d+/)).toBeNull();
   });
 });

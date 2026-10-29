@@ -5,7 +5,8 @@ import type { PreparationModelResult } from "./types";
 import { preparationPlanFixture } from "./fixtures.test-support";
 import { preparationMutationSchema } from "./schema";
 
-const mocks = vi.hoisted(() => ({ sessionFind: vi.fn(), sessionCreate: vi.fn(), sessionUpdate: vi.fn(), sessionUpdateMany: vi.fn(), turnCreate: vi.fn(), turnFind: vi.fn(), turnUpdateMany: vi.fn(), owner: vi.fn(), running: vi.fn(), load: vi.fn(), save: vi.fn(), model: vi.fn(), refs: vi.fn(), evidence: vi.fn(), revisions: vi.fn() }));
+const mocks = vi.hoisted(() => ({ sessionFind: vi.fn(), sessionCreate: vi.fn(), sessionUpdate: vi.fn(), sessionUpdateMany: vi.fn(), turnCreate: vi.fn(), turnFind: vi.fn(), turnUpdateMany: vi.fn(), owner: vi.fn(), admin: vi.fn(), running: vi.fn(), load: vi.fn(), save: vi.fn(), model: vi.fn(), refs: vi.fn(), evidence: vi.fn(), revisions: vi.fn() }));
+vi.mock("@/lib/platform/access", () => ({ isActiveAdministrator: mocks.admin }));
 vi.mock("@/lib/db/client", () => ({ prisma: {
   coursePreparationSession: { findUnique: mocks.sessionFind, create: mocks.sessionCreate, update: mocks.sessionUpdate, updateMany: mocks.sessionUpdateMany },
   coursePreparationTurn: { findUnique: mocks.turnFind, create: mocks.turnCreate, updateMany: mocks.turnUpdateMany },
@@ -29,6 +30,7 @@ const matches = (record: object, where: Record<string, unknown>) => Object.entri
 const read = () => row ? structuredClone({ ...row, turns }) : null;
 beforeEach(() => {
   vi.resetAllMocks(); row = null; turns = [];
+  mocks.admin.mockImplementation(async (id: string) => id === "admin");
   course = { id: "course", status: "draft", content: { resourcePackage: { id: "existing-package", revision: 1 } } } as Course;
   mocks.owner.mockResolvedValue({ ownerId: "teacher", status: "ACTIVE" }); mocks.running.mockResolvedValue(null);
   mocks.load.mockImplementation(async () => course);
@@ -56,6 +58,24 @@ async function firstTurn() {
 }
 
 describe("durable collaborative preparation", () => {
+  it("lets administrators prepare and confirm another teacher course under their own identity", async () => {
+    const submitted = await submitPreparationMutation("course", "admin", { revision: 0, requestId: "admin-answer", message: "继续教师的原课程" });
+    expect(row?.ownerId).toBe("teacher");
+    expect(turns[0].request).toMatchObject({ actorId: "admin" });
+    await runPreparationTurn(submitted.turnId!);
+    expect(mocks.refs).toHaveBeenCalledWith(expect.objectContaining({ courseId: "course", uploadedById: "admin" }));
+    expect(await loadPreparationSession("course", "stranger")).toBeNull();
+    expect(await loadPreparationSession("course", "admin")).toMatchObject({ status: "ready" });
+    const confirmed = await submitPreparationMutation("course", "admin", { revision: 1, requestId: "admin-confirm", action: "confirm" });
+    expect(confirmed.session.confirmed).toMatchObject({ confirmedBy: "admin" });
+    expect(mocks.save).toHaveBeenLastCalledWith(expect.anything(), "admin", expect.anything());
+    await expect(resolveConfirmedPreparation("course", "session", 2, "admin")).resolves.toMatchObject({ confirmedBy: "admin" });
+  });
+  it("rejects request identifier replay from a different authorized actor", async () => {
+    await firstTurn();
+    await expect(submitPreparationMutation("course", "admin", { revision: 0, requestId: "first", message: "四年级，45分钟，讲授蒸发" }))
+      .rejects.toMatchObject({ code: "PREPARATION_REQUEST_CONFLICT" });
+  });
   it("persists the original answer before model work and restores it after leaving", async () => {
     const submitted = await firstTurn();
     expect(submitted.session).toMatchObject({ revision: 1, status: "processing", turns: [{ role: "user", content: "四年级，45分钟，讲授蒸发" }] });

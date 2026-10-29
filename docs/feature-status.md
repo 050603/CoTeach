@@ -11,7 +11,6 @@
 | 课堂编辑与 AI 修改 | 备课发布中心进入[课堂编辑器](../src/app/teacher/prepare/[id]/classroom-editor/page.tsx)；携带课程身份的 AI 编辑经过模板授权 | 不能因通用 Pro 切换按钮隐藏而删除教师编辑器、编辑 Agent 或工作区包 |
 | 实验前后测、独立后测、问卷及结果 | 课堂实验配置、教学班章节活动、教师结果页与学生活动页 | 保留答题、草稿、提交、复看和导出；课程结束后的写入限制见[用户说明](user-guide.md)与服务端合同 |
 | 文档与代码 AI 协作 | 学生项目实践工作台；文档由学生主动发起讨论、检查或委派 | 保留异步请求回执、后台任务、代码审阅队列、恢复与审计；文档自动批注旧客户端不再承担入口职责 |
-| 公开追问与辩论 | [公开讨论服务](../src/lib/public-discussion/service.ts)要求 `ENABLE_PUBLIC_DISCUSSION=true`；教师从知识讲授阶段的课堂工具进入，学生在课堂中接收点名 | 保留师生入口和讨论记录；缺省关闭。启用后需验证师生同步、权限、语音或文字回应与总结 |
 | 已结束课堂复看与研究留存 | 学生学习记录、教师课堂记录及研究导出 | 内容、答案、解释、AI 过程与版本应继续可读；清理自动测试数据不能删除真实记录或人工测试课程 |
 
 ## 开关与可选入口
@@ -40,6 +39,7 @@
 
 | 已退役部分 | 保留的实际职责 | 回归边界 |
 | --- | --- | --- |
+| 第二阶段公开讨论、点名回应与辩论 | 师生入口、后台模型回应、语音与专用恢复链路已移除；旧公开讨论、设置及转写端点统一返回 `410 Gone` | 不再由环境变量启用，也不纳入课堂功能验收或真实模型门槛。历史讨论表、研究导出与备份保留，已有验收结果不改写为本次通过 |
 | 师生旧 `reflection-survey` 独立 UI | [学生阶段分派](../src/components/views/student/stage-dispatcher.tsx)与[教师阶段分派](../src/components/views/teacher/stage-dispatcher.tsx)在旧合同场次将 `reflection` / `reflection-survey` 映射至后测，新合同第五阶段显示项目评价；[反思数据解释层](../src/lib/reflection-survey.ts)、汇总、展示和导出保留 | 旧记录仍能解释与汇总；实验后测和新项目评价均不回退到旧反思表单 |
 | 浏览器旧自动文档审阅队列、重试调度和发送器 | 当前文档主动协作使用 [document-collaboration-transport](../src/lib/browser/document-collaboration-transport.ts)；共享完成通知及服务端 review worker/queue 仍由代码协作、恢复和健康检查使用 | 旧浏览器记录不触发自动审阅、不阻塞保存；主动协作、代码后台回执和历史研究数据继续可用 |
 | 独立课程生成旧页面 | [旧 generate 地址](../src/app/teacher/prepare/[id]/generate/page.tsx)保留跳转到当前备课入口 | 老书签和已有链接仍有效，不因删除旧 UI 而移除兼容路由 |

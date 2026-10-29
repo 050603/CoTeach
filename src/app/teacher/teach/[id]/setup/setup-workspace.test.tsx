@@ -27,6 +27,14 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("original classroom setup integration", () => {
+  it("places the classroom entry before configuration and invitation details", () => {
+    render(<TeachSetupWorkspace {...props} />);
+    const entry = screen.getByRole("region", { name: "课堂入口" });
+    expect(entry).toContainElement(screen.getByRole("button", { name: "开始课堂" }));
+    expect(entry.compareDocumentPosition(screen.getByRole("heading", { name: "人数与配置" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(entry.compareDocumentPosition(screen.getByRole("button", { name: "复制邀请码" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("keeps timing diagnostics visible and allows starting a reviewed classroom", async () => {
     mocks.readiness.mockReturnValue([{ id: "timing", label: "讲授时长", ok: false, message: "实际时长与教案预算有偏差。" }]);
     render(<TeachSetupWorkspace {...props} />);

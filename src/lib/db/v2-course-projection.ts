@@ -1,3 +1,4 @@
+import { isActiveAdministrator } from "@/lib/platform/access";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma } from "@prisma/client";
 import type { Course, StudentAiProgress, LearningSignal, TeacherAgentDirective } from "@/lib/session/types";
@@ -11,7 +12,7 @@ import { aggregateCommonIssues } from "@/lib/learning-analytics/analyzer";
 import { listProjectDocumentVersions } from "@/lib/project-practice/versions";
 import { loadCompanionState, persistCompanionState } from "@/lib/companion/server-store";
 import { evaluationContractVersion, experimentConfigFromActivity, posttestAccess, posttestOpenedAt } from "@/lib/platform/experiment";
-import { getStagesForSystemMode } from "@/lib/system-mode";
+import { getStagesForCourseStagePlan } from "@/lib/system-mode";
 import { loadAiLearningTiming } from "./ai-learning-timing";
 import { readStudentCourseCommon } from "./student-read-coalescing";
 import { loadStudentPrivateRows } from "./student-private-read-bundle";
@@ -169,7 +170,7 @@ async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, r
     ...base, ...companions, ...showcase,
     evaluationContractVersion: evaluationContractVersion(runtime) === 2 ? 2 : undefined,
     posttestAccess: evaluationContractVersion(runtime) === 2 ? posttestAccess(runtime) : undefined,
-    stages: getStagesForSystemMode(undefined, evaluationContractVersion(runtime)),
+    stages: getStagesForCourseStagePlan(base.content.stagePlan, evaluationContractVersion(runtime)),
     uploads,
     aiInteractionEvents,
     projectDocumentVersions: documentVersions,
@@ -230,12 +231,14 @@ async function projectInstanceCourse(id: string, db: Prisma.TransactionClient, r
 }
 
 /** Persist changed domain entities in their V2 tables; never replace unrelated participants. */
-export async function persistInstanceCourse(db: Prisma.TransactionClient, before: Course, after: Course, actor?: { id: string; role: string }) {
+export async function persistInstanceCourse(db: Prisma.TransactionClient, before: Course, after: Course, requestedActor?: { id: string; role: string }) {
   if (before.currentStageIndex !== after.currentStageIndex || before.status !== after.status) {
     after = { ...after, uiState: { ...after.uiState, resourceProjection: null, teacherResourceProjection: null, projectionController: null } };
   }
   const instance = await db.classroomInstance.findUniqueOrThrow({ where: { id: before.id }, include: selectInstance });
   const offeringId = instance.activity.chapter.offeringId;
+  const actor = requestedActor?.role === "teacher" && await isActiveAdministrator(requestedActor.id, db)
+    ? { ...requestedActor, role: "admin" } : requestedActor;
   // Recheck after the transaction lock: a student request may have waited behind classroom closure.
   if (actor?.role === "student") {
     const enrollment = instance.participations.find(participant => participant.enrollment.userId === actor.id)?.enrollment;

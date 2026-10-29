@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowLeft, BookMarked, BookOpen, ChevronDown, Layers3, LogOut, Settings2, UserPlus } from "lucide-react";
+import { ArrowLeft, BookMarked, BookOpen, ChevronDown, Layers3, LogOut, Settings2, ShieldCheck } from "lucide-react";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { CoTeachLogo } from "@/components/brand/coteach-logo";
@@ -17,7 +17,7 @@ import {
 
 type WorkspaceNavProps = {
   role: "teacher" | "student";
-  active?: "classes" | "templates" | "textbooks" | "settings";
+  active?: "classes" | "templates" | "textbooks" | "settings" | "reviews";
   backHref?: string;
   backLabel?: string;
   brandHref?: string;
@@ -30,6 +30,7 @@ type WorkspaceNavProps = {
 type TeacherIdentity = {
   displayName: string;
   username: string;
+  role?: string;
 };
 
 export function WorkspaceAccountMenu({
@@ -56,13 +57,13 @@ export function WorkspaceAccountMenu({
     }).then(async (response) => {
       if (!response.ok) return;
       const data = await response.json() as { user?: { role?: string; displayName?: string; username?: string } | null };
-      if (data.user?.role === role) {
-        setIdentity({ displayName: data.user.displayName || (teacher ? "教师" : "学生"), username: data.user.username || "" });
+      if (data.user?.role === role || (teacher && data.user?.role === "admin")) {
+        setIdentity({ displayName: data.user.displayName || (teacher ? "教师" : "学生"), username: data.user.username || "", role: data.user.role });
       }
     }).catch(() => undefined);
     const updateIdentity = (event: Event) => {
       const detail = (event as CustomEvent<TeacherIdentity>).detail;
-      if (detail?.displayName) setIdentity(detail);
+      if (detail?.displayName) setIdentity((current) => ({ ...current, ...detail }));
     };
     if (teacher) window.addEventListener("teacher-profile-updated", updateIdentity);
     return () => {
@@ -105,7 +106,7 @@ export function WorkspaceAccountMenu({
       </DropdownMenuLabel>
       <DropdownMenuSeparator/>
       <DropdownMenuItem asChild><Link href={teacher ? teacherSettingsHref(pathname) : "/student/profile"}><Settings2/>个人中心</Link></DropdownMenuItem>
-      {teacher && <DropdownMenuItem asChild><Link href="/teacher/register"><UserPlus/>创建教师账号</Link></DropdownMenuItem>}
+      {teacher && identity?.role === "admin" && <DropdownMenuItem asChild><Link href="/teacher/reviews" aria-current={pathname === "/teacher/reviews" ? "page" : undefined}><ShieldCheck/>教师审核</Link></DropdownMenuItem>}
       <DropdownMenuSeparator/>
       {accountError ? <p role="alert" className="px-2 py-1.5 text-xs text-[var(--pbl-danger)]">{accountError}</p> : null}
       <DropdownMenuItem variant="destructive" disabled={loggingOut} onSelect={(event) => { event.preventDefault(); void logout(); }}><LogOut/>{loggingOut ? "正在退出…" : "退出登录"}</DropdownMenuItem>

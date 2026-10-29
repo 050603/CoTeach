@@ -7,6 +7,7 @@ import { fingerprintStageAuthoringInput, restoreAuthoringResponse } from './auth
 import { legacySlideVisualContentFingerprint, previousSlideVisualContentFingerprints, previousSlideVisualRequestFingerprints, slideVisualContentFingerprint, slideVisualRequestFingerprint, SLIDE_VISUAL_STRATEGY_VERSION } from './slide-visual-checkpoints';
 import { restoredComponentAuthoringContract } from '../../../packages/@openmaic/generation/src/restored-component-authoring-contract';
 import { RESTORED_SLIDE_OPERATION } from '@/lib/openmaic/generation/restored-slide-authoring';
+import { RESTORED_SLIDE_PROMPT_VERSION } from '@/lib/openmaic/generation/restored-slide-prompt';
 
 const page: SceneOutline = { id: 'page', type: 'slide', title: '支架撤除', description: '', keyPoints: [], order: 0,
   audience: 'student', generationPurpose: 'knowledge-teaching', teachingBrief: {
@@ -16,6 +17,14 @@ const page: SceneOutline = { id: 'page', type: 'slide', title: '支架撤除', d
   } };
 
 describe('PPT-only visual checkpoint identities', () => {
+  it('isolates optimized unfinished requests while keeping accepted content identity stable', () => {
+    const contentInput = slideVisualContentFingerprint(page, 'unchanged-source');
+    const legacy = `native instructions\n## ${RESTORED_SLIDE_OPERATION}`;
+    const optimized = `${legacy}\n## ${RESTORED_SLIDE_PROMPT_VERSION}`;
+    expect(slideVisualRequestFingerprint(contentInput, optimized, 'same-source-and-narration'))
+      .not.toBe(slideVisualRequestFingerprint(contentInput, legacy, 'same-source-and-narration'));
+    expect(slideVisualContentFingerprint(page, 'unchanged-source')).toBe(contentInput);
+  });
   it('replays only the exact old unmeasurable branch request while retaining every source and model guard', () => {
     const outline: SceneOutline = { ...page, visualIntent: { representation: 'native-diagram', observationGoal: '两条真实关系',
       diagram: { topology: 'sequence', nodes: [{ id: 'wet', label: '湿布' }, { id: 'dry', label: '变干' }, { id: 'vapor', label: '水蒸气' }],

@@ -294,7 +294,7 @@ test('public runtime clock diagnostics normalize every asset to the existing fix
 });
 
 
-test('hot discussion reads, presence writes and private media normalize without leaking resource identity or content', () => {
+test('historical discussion reads, presence writes and private media normalize without leaking resource identity or content', () => {
   const entries = [
     ['GET', '/api/courses/private-course/public-discussion', '/api/courses/:courseId/public-discussion'],
     ['PUT', '/api/courses/private-course/presence', '/api/courses/:courseId/presence'],

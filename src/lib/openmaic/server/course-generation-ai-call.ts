@@ -143,6 +143,9 @@ export function createCourseGenerationAiCall(options: {
   maxOutputTokens?: number; timeoutMs?: number; thinking?: ThinkingConfig;
   /** Per-artifact budget, resolved once before transport retries. */
   outputBudget?: (system: string, prompt: string) => number;
+  /** Simplify instructions after allocating the original output/time budget.
+   * Callers must version this policy in their fingerprinted authoring input. */
+  preparePrompt?: (system: string, prompt: string) => { system: string; prompt: string };
   temperature?: number;
   /** Transport retries only. Completed or invalid model output is never
    * regenerated. Large HTML widgets use one longer attempt instead. */
@@ -174,6 +177,11 @@ export function createCourseGenerationAiCall(options: {
     const maxDurationMs = options.streamMaxDurationMs ?? (options.executionBudget
       ? calculateCourseExecutionDurationMs(maxOutputTokens, options.timeoutMs ?? 0, options.executionBudget)
       : options.timeoutMs);
+    const prepared = options.preparePrompt?.(system, prompt);
+    if (prepared) {
+      system = prepared.system;
+      prompt = prepared.prompt;
+    }
     const configuredMaxRetries = Math.max(0, Math.min(MAX_FIRST_PASS_TRANSPORT_RETRIES,
       Math.floor(options.maxRetries ?? MAX_FIRST_PASS_TRANSPORT_RETRIES)));
     const attemptsStarted = Math.max(0, Math.floor(context.attemptsStarted ?? 0));

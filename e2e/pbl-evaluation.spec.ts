@@ -8,10 +8,11 @@ import { DEFAULT_PBL_RUBRIC, emptyPblAnswers, pblWeightedScore, type PblEvaluati
 // These fixtures never write users, classrooms, grades or reports to a database.
 const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || "http://localhost:3000";
 if (!["localhost", "127.0.0.1", "[::1]"].includes(new URL(baseURL).hostname)) throw new Error("PBL evaluation fixtures require a local service");
+const secretFile = process.env.OPENPBL_E2E_JWT_SECRET_FILE;
 const mockSecret = process.env.OPENPBL_PBL_E2E_JWT_SECRET || "pbl-evaluation-isolated-browser-mock-secret-only";
 test.use({ baseURL, serviceWorkers: "block", reducedMotion: "reduce" });
 test.beforeAll(() => {
-  if (!process.env.OPENPBL_RESOURCE_E2E_BASE_URL || new URL(baseURL).port === "3000") throw new Error("Run PBL mock acceptance against an isolated non-production port with JWT_SECRET matching OPENPBL_PBL_E2E_JWT_SECRET (or the fixture default).");
+  if ((!process.env.OPENPBL_RESOURCE_E2E_BASE_URL || new URL(baseURL).port === "3000") && !secretFile) throw new Error("Run PBL acceptance on an isolated port, or explicitly set OPENPBL_E2E_JWT_SECRET_FILE for the loopback service. All API and classroom socket traffic remains intercepted.");
 });
 const instanceId = "e2e-pbl-evaluation";
 const studentId = "e2e-pbl-student";
@@ -30,8 +31,10 @@ function snapshot(role: "teacher" | "student"): PblEvaluationSnapshot {
 }
 
 async function fixture(page: Page, role: "teacher" | "student", legacy = false) {
+  const signingSecret = secretFile ? (await readFile(secretFile, "utf8")).trim() : mockSecret;
+  if (!signingSecret) throw new Error("The evaluation test signing secret is empty.");
   const name = role === "teacher" ? "评价验收教师" : "林同学";
-  const token = await new SignJWT({ role, sv: 1, username: "evaluation-fixture", displayName: name, ...(role === "student" ? { userId: studentId, studentName: name } : {}) }).setProtectedHeader({ alg: "HS256" }).setSubject(role === "student" ? studentId : "evaluation-teacher").setIssuer("openpbl").setAudience("openpbl-app").setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(mockSecret));
+  const token = await new SignJWT({ role, sv: 1, username: "evaluation-fixture", displayName: name, ...(role === "student" ? { userId: studentId, studentName: name } : {}) }).setProtectedHeader({ alg: "HS256" }).setSubject(role === "student" ? studentId : "evaluation-teacher").setIssuer("openpbl").setAudience("openpbl-app").setIssuedAt().setExpirationTime("1h").sign(new TextEncoder().encode(signingSecret));
   await page.context().addCookies([{ name: `openpbl_${role}`, value: token, url: baseURL }]);
   const stages = DEFAULT_STAGES.map(stage => stage.key === "reflection" && legacy ? { ...stage, label: "后测", view: "experiment-posttest" as const } : { ...stage });
   let course: Course = { id: instanceId, version: 1, ...(legacy ? {} : { evaluationContractVersion: 2 as const }), name: "校园观察与节能实践", subject: "科学", grade: "七年级", hours: 1, summary: "", drivingQuestion: "怎样根据证据改进校园能源使用？", status: "teaching", stages, currentStageIndex: 4,
@@ -41,6 +44,7 @@ async function fixture(page: Page, role: "teacher" | "student", legacy = false) 
   const state = snapshot(role);
   const writes: PblEvaluationCommand[] = [];
   const errors: string[] = [];
+  let failSave = false;
   page.on("pageerror", error => errors.push(error.message));
   await page.routeWebSocket(/.*/, socket => { if (new URL(socket.url()).pathname.startsWith("/_next/")) { socket.connectToServer(); return; } socket.onMessage(message => { const input = JSON.parse(String(message)); if (input.type === "subscribe") socket.send(JSON.stringify({ type: "subscribed", courseId: input.courseId })); }); });
   await page.route("**/api/**", async route => {
@@ -62,6 +66,7 @@ async function fixture(page: Page, role: "teacher" | "student", legacy = false) 
       if (request.method() === "GET") return json(state);
       const input = request.postDataJSON() as PblEvaluationCommand;
       writes.push(input);
+      if (input.action === "save" && failSave) { failSave = false; return json({ message: "模拟网络保存失败" }, 503); }
       if (input.action === "save" || input.action === "submit") {
         const participant = state.participants.find(item => item.participationId === input.participationId);
         const assignment = state.assignments.find(item => item.id === input.assignmentId);
@@ -85,7 +90,7 @@ async function fixture(page: Page, role: "teacher" | "student", legacy = false) 
     // Fail closed: unknown API traffic never falls through to the local database.
     return json({ message: `No isolated fixture for ${path}` }, 404);
   });
-  return { writes, errors, state };
+  return { writes, errors, state, failNextSave: () => { failSave = true; } };
 }
 async function noHorizontalOverflow(page: Page) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(2);
@@ -104,7 +109,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 820, height: 1180
     await page.setViewportSize(viewport);
     const data = await fixture(page, "teacher");
     await page.goto(`/teacher/teach/${instanceId}/classroom`);
-    await page.getByRole("button", { name: "课堂操作", exact: true }).click();
+    await expect(page.getByRole("button", { name: "评价概览", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByRole("heading", { name: "个人评价档案", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "评价设置与互评分配", exact: true }).click();
     const dialog = page.getByRole("dialog");
@@ -115,6 +120,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 820, height: 1180
     await expect(dialog.getByText("互评任务已分配，已提交的评价继续保留。", { exact: true })).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
+    const evidenceTab = page.getByRole("button", { name: "查看证据", exact: true });
+    if (await evidenceTab.isVisible()) await evidenceTab.click();
     await page.getByRole("button", { name: "AI 过程评价", exact: true }).click();
     await expect(dialog.getByRole("region", { name: "班级关注点" })).toBeVisible();
     await dialog.getByRole("button", { name: "查看 林同学 的过程报告", exact: true }).click();
@@ -125,6 +132,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 820, height: 1180
     await expect(dialog).toHaveCount(0);
     await page.getByText("AI 过程报告 · 已生成", { exact: true }).click();
     await expect(page.getByText("本项暂不计分", { exact: true })).toBeVisible();
+    const scoreTab = page.getByRole("button", { name: "填写评价", exact: true });
+    if (await scoreTab.isVisible()) await scoreTab.click();
     await page.getByLabel("教师综合评语").fill("能用两次测试说明调整方案的依据，后续请记录控制条件。");
     await expect(page.getByText("草稿已保存", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "提交教师评价", exact: true }).click();
@@ -178,4 +187,30 @@ test("mock legacy fifth stage keeps the historical posttest entry", async ({ pag
   await page.getByRole("button", { name: "课堂操作", exact: true }).click();
   await expect(page.getByRole("button", { name: "评价设置与互评分配", exact: true })).toHaveCount(0);
   await expect(page.getByText(/本课堂未开启后测|未启用实验模式|未配置后测/).first()).toBeVisible();
+});
+
+test("teacher evaluation keeps drafts and student identity across failed saves and local view changes", async ({ page }) => {
+  const data = await fixture(page, "teacher");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`/teacher/teach/${instanceId}/classroom`);
+  await expect(page.getByRole("button", { name: "评价概览", exact: true })).toHaveAttribute("aria-pressed", "true");
+  const comment = page.getByLabel("教师综合评语");
+  data.failNextSave();
+  await comment.fill("切换前保存的评价证据");
+  await page.getByRole("button", { name: "下一位", exact: true }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "当前评价尚未保存" })).toBeVisible();
+  await expect(comment).toHaveValue("切换前保存的评价证据");
+  await page.getByRole("button", { name: "下一位", exact: true }).click();
+  await expect(comment).toHaveValue("");
+  expect(data.state.participants[0].teacherEvaluation?.answers.comment).toBe("切换前保存的评价证据");
+  await comment.fill("另一位学生的独立评价");
+  await page.getByRole("button", { name: "评价说明", exact: true }).click();
+  await expect(comment).toBeHidden();
+  await page.getByRole("button", { name: "评价概览", exact: true }).click();
+  await expect(comment).toHaveValue("另一位学生的独立评价");
+  await page.getByRole("button", { name: "上一位", exact: true }).click();
+  await expect(comment).toHaveValue("切换前保存的评价证据");
+  expect(data.state.participants[1].teacherEvaluation?.answers.comment).toBe("另一位学生的独立评价");
+  expect(data.errors).toEqual([]);
+  await noHorizontalOverflow(page);
 });

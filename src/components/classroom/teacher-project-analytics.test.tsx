@@ -19,6 +19,17 @@ function fixture(mode: "document" | "other" | "python" | "c" = "document"): Cour
   } as Course;
 }
 describe("project practice analytics", () => {
+  it("updates facts without moving the student list until the teacher refreshes its order", () => {
+    const course = fixture();
+    const view = render(<TeacherProjectAnalytics course={course} onStudentWork={vi.fn()} />);
+    fireEvent.click(screen.getByRole("tab", { name: "学生进度" }));
+    const ids = () => [...screen.getByRole("list", { name: "学生进度列表" }).children].map(item => item.getAttribute("data-student-id"));
+    const original = ids();
+    view.rerender(<TeacherProjectAnalytics course={{ ...course, aiInteractionEvents: [...course.aiInteractionEvents!, { ...course.aiInteractionEvents![0], id: "new", studentId: "s2", createdAt: "2026-10-02T00:00:00Z" }] }} onStudentWork={vi.fn()} />);
+    expect(ids()).toEqual(original);
+    fireEvent.click(screen.getByRole("button", { name: "更新排序 · 有变化" }));
+    expect(ids()[0]).toBe("s2");
+  });
   beforeEach(() => {
     monitor.active.mockClear(); monitor.nextCursor = undefined;
     monitor.studentCounts = [{ studentId: "s1", pendingCount: 2, reviewedCount: 0, dismissedCount: 0 }];

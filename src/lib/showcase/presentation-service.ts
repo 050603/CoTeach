@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import "server-only";
 
 import { createHash, randomUUID } from "node:crypto";
@@ -405,13 +406,13 @@ export async function getShowcaseData(
   const allPresentationRows = await common("presentations", presentationQuery, () => store.listPresentations(presentationQuery));
   const names = new Map(students.map((student) => [student.id, student.name]));
   const allPresentations = allPresentationRows.map((row) => rowToSnapshot(row, names.get(row.studentId)));
-  const presentations = claims.role === "teacher"
+  const presentations = isTeacherRole(claims.role)
     ? allPresentations
     : allPresentations
       .filter((presentation) => presentation.studentId === claims.sub!)
       .map(publicShowcaseSnapshot);
   const active = allPresentations.find((presentation) => presentation.status === "active");
-  const activePresentation = active && (claims.role === "teacher" ? active : publicShowcaseSnapshot(active));
+  const activePresentation = active && (isTeacherRole(claims.role) ? active : publicShowcaseSnapshot(active));
   const ownArtifacts = claims.role === "student"
     ? artifactsByStudent.get(claims.sub!) ?? []
     : [];
@@ -430,13 +431,13 @@ export async function getShowcaseData(
       });
   const queueResult = buildShowcaseQueue(
     queueStudents,
-    allPresentations.map((presentation) => claims.role === "teacher"
+    allPresentations.map((presentation) => isTeacherRole(claims.role)
       ? presentation
       : { ...presentation, evaluationNote: undefined, evaluatedBy: undefined }),
     effectivePresentingStudentId,
     parseShowcaseQueueConfig(course.uiState, course.content),
   );
-  const queue = claims.role === "teacher"
+  const queue = isTeacherRole(claims.role)
     ? queueResult.items
     : queueResult.items.map((item) => {
         if (item.studentId === claims.sub!) return { ...item, evaluationNote: undefined };
@@ -457,7 +458,7 @@ export async function getShowcaseData(
     presentingGroupId: course.presentingGroupId ?? undefined,
     presentingStudentId: effectivePresentingStudentId,
     presentingStudentName: presentingStudent?.name,
-    students: claims.role === "teacher" ? studentSummaries : [],
+    students: isTeacherRole(claims.role) ? studentSummaries : [],
     ownArtifacts,
     activePresentation: activePresentation ?? null,
     projectionVersion: projectionVersionOf(course.uiState),
@@ -472,7 +473,7 @@ export async function getShowcaseData(
 }
 
 async function assignPresenter(courseId: string, groupId: string | null, requestedStudentId: string | null | undefined, claims: AuthClaims) {
-  if (claims.role !== "teacher") throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以设置汇报学生。", 403);
+  if (!isTeacherRole(claims.role)) throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以设置汇报学生。", 403);
   if (!groupId && requestedStudentId) {
     throw new ShowcasePresentationError("INVALID_ASSIGNMENT", "取消汇报学生设置时不能同时指定学生。", 400);
   }
@@ -564,7 +565,7 @@ async function saveShowcaseQueue(
   action: Extract<ShowcaseAction, { action: "save-queue" }>,
   claims: AuthClaims,
 ) {
-  if (claims.role !== "teacher") throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以调整汇报顺序。", 403);
+  if (!isTeacherRole(claims.role)) throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以调整汇报顺序。", 403);
   const course = await loadCourseGate(courseId);
   assertCourseExists(course);
   assertShowcaseStage(course);
@@ -663,7 +664,7 @@ async function saveShowcaseQueue(
 }
 
 async function startPresentation(courseId: string, action: Extract<ShowcaseAction, { action: "start" }>, claims: AuthClaims) {
-  if (claims.role !== "teacher") throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以发起汇报投屏。", 403);
+  if (!isTeacherRole(claims.role)) throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以发起汇报投屏。", 403);
   const course = await loadCourseGate(courseId);
   assertCourseExists(course);
   assertShowcaseStage(course);
@@ -783,7 +784,7 @@ async function finishEvaluation(
 }
 
 async function completePresentation(courseId: string, presentationId: string, claims: AuthClaims, note?: string | null) {
-  if (claims.role !== "teacher") throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以结束汇报。", 403);
+  if (!isTeacherRole(claims.role)) throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以结束汇报。", 403);
   const course = await loadCourseGate(courseId);
   assertCourseExists(course);
   assertShowcaseStage(course);
@@ -914,7 +915,7 @@ async function completePresentation(courseId: string, presentationId: string, cl
 }
 
 async function takeShowcaseControl(courseId: string, action: Extract<ShowcaseAction, { action: "take-control" }>, claims: AuthClaims) {
-  if (claims.role !== "teacher") throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以接管汇报投屏。", 403);
+  if (!isTeacherRole(claims.role)) throw new ShowcasePresentationError("FORBIDDEN", "只有教师可以接管汇报投屏。", 403);
   let snapshot!: ShowcasePresentationSnapshot;
   await store.transaction(async (tx) => {
     await tx.lock(courseId);
@@ -941,7 +942,7 @@ async function takeShowcaseControl(courseId: string, action: Extract<ShowcaseAct
 }
 
 export async function updateShowcaseViewport(courseId: string, update: ShowcaseViewportUpdate, claims: AuthClaims) {
-  if (claims.role !== "teacher" || !(await canAccessLegacyCourse(claims, courseId, "write"))) {
+  if (!isTeacherRole(claims.role) || !(await canAccessLegacyCourse(claims, courseId, "write"))) {
     throw new ShowcasePresentationError("FORBIDDEN", "只有本课堂教师可以控制汇报。", 403);
   }
   let snapshot!: ShowcasePresentationSnapshot;

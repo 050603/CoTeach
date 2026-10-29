@@ -19,9 +19,9 @@ test('the same native failed request releases a stuck response.finished waiter',
 
 test('an unrelated cancellation does not hide a genuinely pending response', async () => {
   const { tracker } = fixture();
-  tracker.response({ request: () => ({}), finished: () => new Promise(() => {}) }, { client: 'student-2', path: '/api/public-discussion' });
+  tracker.response({ request: () => ({}), finished: () => new Promise(() => {}) }, { client: 'student-2', path: '/api/courses/course/events' });
   tracker.requestFailed({});
-  await assert.rejects(tracker.drain(10), /student-2.*public-discussion/);
+  await assert.rejects(tracker.drain(10), /student-2.*courses\/course\/events/);
   assert.equal(tracker.pending.size, 1);
 });
 

@@ -39,6 +39,7 @@ import {
 
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
+import { AiThinkingStatus } from '@/components/ai/ai-thinking-status';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -599,10 +600,7 @@ export function CommentCreateForm({
         </Avatar>
       </div>
 
-      <div className={cn(
-        'relative flex grow gap-2',
-        (submitting || replyError) && 'pb-5'
-      )}>
+      <div className="relative flex min-w-0 grow flex-col gap-1">
         <Plate
           onChange={({ value }) => {
             setCommentValue(value);
@@ -642,9 +640,9 @@ export function CommentCreateForm({
           </EditorContainer>
         </Plate>
         {submitting ? (
-          <p className="absolute top-full left-1 text-[11px] text-muted-foreground">AI 组员正在围绕这段内容思考…</p>
+          <AiThinkingStatus className="pl-1 text-[11px] text-muted-foreground" label="AI 组员正在围绕这段内容思考" />
         ) : replyError ? (
-          <p className="absolute top-full left-1 text-[11px] text-destructive">{replyError}</p>
+          <p className="pl-1 text-[11px] text-destructive">{replyError}</p>
         ) : null}
       </div>
     </div>

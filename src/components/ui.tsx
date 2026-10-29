@@ -301,7 +301,7 @@ export function StageTimeline({
                 className={cn(
                   "relative z-10 mx-auto grid h-9 w-9 place-items-center rounded-full text-sm font-bold",
                   done && "bg-[var(--pbl-teacher)] text-white",
-                  active && "bg-[var(--pbl-teacher)] text-white ring-4 ring-[var(--pbl-teacher-soft)]",
+                  active && "bg-[var(--pbl-teacher)] text-white pbl-selected-surface",
                   !done && !active && "bg-[var(--pbl-border-strong)] text-white",
                 )}
               >

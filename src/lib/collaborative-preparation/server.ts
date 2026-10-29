@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/client";
+import { isActiveAdministrator } from "@/lib/platform/access";
 import { runMutationTransaction } from "@/lib/db/transaction-retry";
 import { loadPblTemplateCourse, savePblTemplateCourse } from "@/lib/platform/pbl-template-repository";
 import { GenerationReferenceError, resolveGenerationReferenceMaterials, formatGenerationReferenceContext } from "@/lib/course-design/generation-references";
@@ -38,8 +39,9 @@ export function preparationSnapshot(row: SessionRow): PreparationSessionSnapshot
 
 async function assertOwner(db: Prisma.TransactionClient, courseId: string, ownerId: string) {
   const template = await db.classroomTemplate.findUnique({ where: { id: courseId }, select: { ownerId: true, status: true } });
-  if (!template || template.ownerId !== ownerId || template.status === "DELETED") throw new PreparationError("课程不存在或无权访问。", "PREPARATION_NOT_FOUND", 404);
+  if (!template || template.status === "DELETED" || (template.ownerId !== ownerId && !await isActiveAdministrator(ownerId, db))) throw new PreparationError("课程不存在或无权访问。", "PREPARATION_NOT_FOUND", 404);
   if (template.status === "ARCHIVED") throw new PreparationError("已归档课程不可修改。", "PREPARATION_ARCHIVED", 409);
+  return template;
 }
 async function assertNoRunningGeneration(db: Prisma.TransactionClient, courseId: string) {
   const running = await db.generationJob.findFirst({ where: { targetType: "CLASSROOM_TEMPLATE", targetId: courseId, jobType: { in: ["COURSE_DESIGN", "COURSE_CONTENT", "COURSE_RESOURCE_PACKAGE"] }, status: { in: activeStatuses } }, select: { id: true } });
@@ -73,7 +75,7 @@ async function validateConfirmationSources(courseId: string, ownerId: string, st
 /** GET is allowed to mark abandoned model work retryable, never to run another model call. */
 export async function loadPreparationSession(courseId: string, ownerId: string): Promise<PreparationSessionSnapshot | null> {
   let row = await prisma.coursePreparationSession.findUnique({ where: { templateId: courseId }, include: { turns: { orderBy: { revision: "asc" } } } });
-  if (!row || row.ownerId !== ownerId) return null;
+  if (!row || (row.ownerId !== ownerId && !await isActiveAdministrator(ownerId))) return null;
   const currentRevision = row.revision;
   const pending = row.turns.find((turn) => turn.revision === currentRevision && ["PENDING", "RUNNING"].includes(turn.status));
   if (row.status === "PROCESSING" && pending && (pending.leaseExpiresAt ?? new Date(pending.createdAt.getTime() + 60_000)).getTime() < Date.now()) {
@@ -105,12 +107,13 @@ export async function submitPreparationMutation(courseId: string, ownerId: strin
   }
   return runMutationTransaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`pbl-template:${courseId}`}, 0))`;
-    await assertOwner(tx, courseId, ownerId);
+    const template = await assertOwner(tx, courseId, ownerId);
     let row = await tx.coursePreparationSession.findUnique({ where: { templateId: courseId }, include: { turns: { orderBy: { revision: "asc" } } } });
-    if (row && row.ownerId !== ownerId) throw new PreparationError("无权访问此备课会话。", "PREPARATION_NOT_FOUND", 404);
+    if (row && row.ownerId !== template.ownerId) throw new PreparationError("无权访问此备课会话。", "PREPARATION_NOT_FOUND", 404);
     const prior = row?.turns.find((turn) => turn.requestId === input.requestId);
     if (prior) {
-      if (!isDeepStrictEqual(prior.request, json(input))) throw new PreparationError("同一请求标识不能用于不同回答，请重新提交。", "PREPARATION_REQUEST_CONFLICT", 409);
+      const { actorId: priorActorId, ...priorInput } = prior.request as Record<string, unknown>;
+      if ((priorActorId && priorActorId !== ownerId) || !isDeepStrictEqual(priorInput, json(input))) throw new PreparationError("同一请求标识不能用于不同回答，请重新提交。", "PREPARATION_REQUEST_CONFLICT", 409);
       return { session: preparationSnapshot(row!), turnId: prior.status === "PENDING" ? prior.id : null };
     }
     if ((row?.revision ?? 0) !== input.revision) throw new PreparationError("备课内容已更新，请刷新后重试；你的输入仍然保留。", "PREPARATION_REVISION_CONFLICT", 409);
@@ -118,7 +121,7 @@ export async function submitPreparationMutation(courseId: string, ownerId: strin
     await assertNoRunningGeneration(tx, courseId);
     if (!row) {
       if (input.action) throw new PreparationError("请先描述课程需求。", "PREPARATION_NOT_STARTED", 400);
-      row = await tx.coursePreparationSession.create({ data: { templateId: courseId, ownerId, state: json(emptyState()) }, include: { turns: true } });
+      row = await tx.coursePreparationSession.create({ data: { templateId: courseId, ownerId: template.ownerId, state: json(emptyState()) }, include: { turns: true } });
     }
     const previous = stateOf(row);
     const revision = row.revision + 1;
@@ -128,7 +131,7 @@ export async function submitPreparationMutation(courseId: string, ownerId: strin
       const confirmed: ConfirmedPreparation = { sessionId: row.id, revision, confirmedAt: new Date().toISOString(), confirmedBy: ownerId, plan: plan.data,
         referenceIds: previous.referenceIds, textbookSelections: previous.textbookSelections };
       await setCourseConfirmation(tx, courseId, ownerId, confirmed);
-      await tx.coursePreparationTurn.create({ data: { sessionId: row.id, requestId: input.requestId, revision, action: "confirm", status: "COMPLETED", userMessage: "已确认课程方案。", request: json(input) } });
+      await tx.coursePreparationTurn.create({ data: { sessionId: row.id, requestId: input.requestId, revision, action: "confirm", status: "COMPLETED", userMessage: "已确认课程方案。", request: json({ ...input, actorId: ownerId }) } });
       row = await tx.coursePreparationSession.update({ where: { id: row.id }, data: { revision, status: "CONFIRMED", confirmedSnapshot: json(confirmed), error: null }, include: { turns: { orderBy: { revision: "asc" } } } });
       return { session: preparationSnapshot(row), turnId: null };
     }
@@ -142,7 +145,7 @@ export async function submitPreparationMutation(courseId: string, ownerId: strin
     if (sourceChanged) state.referenceMaterials = [];
     await setCourseConfirmation(tx, courseId, ownerId, null);
     const turn = await tx.coursePreparationTurn.create({ data: { sessionId: row.id, requestId: input.requestId, revision, action: input.action ?? "answer", userMessage,
-      request: json(input), leaseExpiresAt: new Date(Date.now() + 60_000) } });
+      request: json({ ...input, actorId: ownerId }), leaseExpiresAt: new Date(Date.now() + 60_000) } });
     row = await tx.coursePreparationSession.update({ where: { id: row.id }, data: { revision, status: "PROCESSING", state: json(state), confirmedSnapshot: Prisma.DbNull, error: null }, include: { turns: { orderBy: { revision: "asc" } } } });
     return { session: preparationSnapshot(row), turnId: turn.id };
   });
@@ -162,7 +165,8 @@ export async function runPreparationTurn(turnId: string): Promise<void> {
   let rawResponse: string | undefined;
   try {
     const snapshot = preparationSnapshot(turn.session);
-    const sources = await resolveSources(turn.session.templateId, turn.session.ownerId, stateOf(turn.session), snapshot.turns.filter((t) => t.role === "user").map((t) => t.content).join("\n"));
+    const requestActor = (turn.request as Record<string, unknown>)?.actorId;
+    const sources = await resolveSources(turn.session.templateId, typeof requestActor === "string" ? requestActor : turn.session.ownerId, stateOf(turn.session), snapshot.turns.filter((t) => t.role === "user").map((t) => t.content).join("\n"));
     const result = await generatePreparationTurn({ snapshot, sourceContext: sources.context, onResponse: async (response) => {
       rawResponse = response;
       const stored = await prisma.coursePreparationTurn.updateMany({ where: { id: turnId, status: "RUNNING", executionId }, data: { result: json({ rawResponse: response }) } });
@@ -190,7 +194,7 @@ export async function runPreparationTurn(turnId: string): Promise<void> {
 export async function resolveConfirmedPreparation(courseId: string, sessionId: string, revision: number, ownerId: string): Promise<ConfirmedPreparation> {
   await assertOwner(prisma, courseId, ownerId);
   const row = await prisma.coursePreparationSession.findUnique({ where: { templateId: courseId } });
-  if (!row || row.id !== sessionId || row.ownerId !== ownerId) throw new PreparationError("备课会话不存在或无权访问。", "PREPARATION_NOT_FOUND", 404);
+  if (!row || row.id !== sessionId || (row.ownerId !== ownerId && !await isActiveAdministrator(ownerId))) throw new PreparationError("备课会话不存在或无权访问。", "PREPARATION_NOT_FOUND", 404);
   const confirmed = row.confirmedSnapshot as unknown as ConfirmedPreparation | null;
   if (row.status !== "CONFIRMED" || !confirmed) throw new PreparationError("请先确认当前备课方案。", "PREPARATION_CONFIRMATION_REQUIRED", 409);
   if (row.revision !== revision || confirmed.revision !== revision) throw new PreparationError("备课方案已更新，请重新确认当前版本。", "PREPARATION_REVISION_CONFLICT", 409);

@@ -15,10 +15,10 @@ const AUDIENCE = "openpbl-app";
 const ALGORITHM = "HS256";
 const SESSION_VERSION_CLAIM = "sv";
 
-export type AuthRole = "teacher" | "student";
+export type AuthRole = "teacher" | "student" | "admin";
 
 export interface TeacherClaims extends JWTPayload {
-  role: "teacher";
+  role: "teacher" | "admin";
   username: string;
   displayName: string;
   sv: number;
@@ -54,13 +54,14 @@ export function isAuthConfigured(): boolean {
 }
 
 export async function signTeacherToken(payload: {
+  role?: "teacher" | "admin";
   teacherId: string;
   username: string;
   displayName: string;
   sessionVersion: number;
 }): Promise<{ token: string; cookieName: string; maxAge: number }> {
   const token = await new SignJWT({
-    role: "teacher",
+    role: payload.role ?? "teacher",
     username: payload.username,
     displayName: payload.displayName,
     [SESSION_VERSION_CLAIM]: payload.sessionVersion,
@@ -110,7 +111,7 @@ export async function verifyToken(token: string): Promise<AuthClaims | null> {
       audience: AUDIENCE,
       clockTolerance: 5,
     });
-    if (payload.role !== "teacher" && payload.role !== "student") return null;
+    if (payload.role !== "teacher" && payload.role !== "admin" && payload.role !== "student") return null;
     if (
       typeof payload.sub !== "string" ||
       !Number.isSafeInteger(payload[SESSION_VERSION_CLAIM]) ||
@@ -119,7 +120,7 @@ export async function verifyToken(token: string): Promise<AuthClaims | null> {
       return null;
     }
     if (
-      payload.role === "teacher" &&
+      (payload.role === "teacher" || payload.role === "admin") &&
       (typeof payload.username !== "string" || typeof payload.displayName !== "string")
     ) {
       return null;
@@ -138,7 +139,7 @@ export const STUDENT_COOKIE_NAME = STUDENT_COOKIE;
 
 export function clearAuthCookies(role?: AuthRole): Array<{ name: string; value: string; maxAge: number; path: string; httpOnly: boolean; sameSite: "lax" | "strict" | "none"; secure: boolean }> {
   const cookieNames = role
-    ? [role === "teacher" ? TEACHER_COOKIE : STUDENT_COOKIE]
+    ? [role !== "student" ? TEACHER_COOKIE : STUDENT_COOKIE]
     : [TEACHER_COOKIE, STUDENT_COOKIE];
   return cookieNames.map((name) => ({
     name,
@@ -195,18 +196,18 @@ export async function readAuthFromRequest(
     : ["teacher", "student"];
 
   for (const role of roles) {
-    const cookieName = role === "teacher" ? TEACHER_COOKIE : STUDENT_COOKIE;
+    const cookieName = role !== "student" ? TEACHER_COOKIE : STUDENT_COOKIE;
     const token = readCookie(cookieHeader, cookieName);
     if (!token) continue;
     const claims = await verifyToken(token);
-    if (claims?.role === role) return claims;
+    if (claims && (claims.role === role || (role === "teacher" && claims.role === "admin"))) return claims;
   }
   return null;
 }
 
 export function getRequestedAuthRole(req: Request): AuthRole | undefined {
   const requested = req.headers.get("x-openpbl-role");
-  return requested === "teacher" || requested === "student"
+  return requested === "teacher" || requested === "student" || requested === "admin"
     ? requested
     : undefined;
 }

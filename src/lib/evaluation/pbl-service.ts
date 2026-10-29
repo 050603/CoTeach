@@ -1,3 +1,4 @@
+import { isAdminRole, isTeacherRole } from "@/lib/auth/roles";
 import { createHash, randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type { AuthClaims } from "@/lib/auth/session";
@@ -24,18 +25,18 @@ export async function pblContext(db: PlatformDb, claims: AuthClaims, instanceId:
   const offeringId = instance.activity.chapter.offeringId;
   const participants = instance.participations.filter(p => p.enrollment.offeringId === offeringId);
   const own = participants.find(p => p.enrollment.userId === user.id);
-  if (user.role === "teacher") {
-    if (!await db.courseTeacher.findFirst({ where: { userId: user.id, offeringId } })) throw new PlatformError("FORBIDDEN", "无权访问该课堂", 403);
+  if (isTeacherRole(user.role)) {
+    if (!isAdminRole(user.role) && !await db.courseTeacher.findFirst({ where: { userId: user.id, offeringId } })) throw new PlatformError("FORBIDDEN", "无权访问该课堂", 403);
   } else if (!own) throw new PlatformError("FORBIDDEN", "无权访问该课堂", 403);
   const runtime = pblObject(instance.runtimeConfig);
   if (runtime.evaluationContractVersion !== 2) throw new PlatformError("LEGACY_EVALUATION", "此场次保留原评价流程", 409);
   const stageIndex = Number(runtime.currentStageIndex ?? 0);
   const status = instance.status.toUpperCase(), offeringStatus = instance.activity.chapter.offering.status.toUpperCase();
-  const canWrite = user.role === "teacher" ? ["OPEN", "FINISHED"].includes(offeringStatus) && ["SCHEDULED", "TEACHING", "FINISHED"].includes(status)
+  const canWrite = isTeacherRole(user.role) ? ["OPEN", "FINISHED"].includes(offeringStatus) && ["SCHEDULED", "TEACHING", "FINISHED"].includes(status)
     : offeringStatus === "OPEN" && status === "TEACHING" && stageIndex >= 4 && own?.enrollment.status.toUpperCase() === "ACTIVE" && !own.completedAt && isActivityOpen(instance.activity.chapter, instance.activity);
   return { user, instance, offeringId, participants, own, runtime, stageIndex, status, canWrite,
-    canPublish: user.role === "teacher" && (stageIndex >= 4 || status === "FINISHED") && canWrite,
-    canConfigureRubric: user.role === "teacher" && status === "SCHEDULED" && !instance.startedAt && canWrite,
+    canPublish: isTeacherRole(user.role) && (stageIndex >= 4 || status === "FINISHED") && canWrite,
+    canConfigureRubric: isTeacherRole(user.role) && status === "SCHEDULED" && !instance.startedAt && canWrite,
     config: pblConfig(runtime, instance.templateVersion.snapshot) };
 }
 type Context = Awaited<ReturnType<typeof pblContext>>;
@@ -63,7 +64,7 @@ export async function getPblEvaluation(claims: AuthClaims, instanceId: string, d
 }
 async function snapshot(db: PlatformDb, ctx: Context): Promise<PblEvaluationSnapshot> {
   const { user, instance, config } = ctx;
-  const teacher = user.role === "teacher", ownId = ctx.own?.id;
+  const teacher = isTeacherRole(user.role), ownId = ctx.own?.id;
   const participantIds = teacher ? ctx.participants.map(p => p.id) : [ownId!];
   const [rows, assignments, artifacts, reports] = await Promise.all([
     db.evaluation.findMany({ where: { participation: { instanceId: instance.id }, type: { in: [...humanTypes, "PBL_PUBLICATION"] }, ...(teacher ? {} : { OR: [{ participationId: ownId }, { evaluatorId: user.id, type: "PBL_PEER" }] }) }, orderBy: { createdAt: "desc" } }),
@@ -87,14 +88,14 @@ async function snapshot(db: PlatformDb, ctx: Context): Promise<PblEvaluationSnap
   const name = (id: string) => ctx.participants.find(p => p.id === id)?.enrollment.user.displayName ?? "学生";
   const ownAssignments = assignments.map(a => ({ id: a.id, reviewerParticipationId: a.reviewerParticipationId, targetParticipationId: a.targetParticipationId,
     targetName: name(a.targetParticipationId), ...(teacher ? { reviewerName: name(a.reviewerParticipationId) } : {}), artifact: artifactView(a.artifactVersion, instance.id), evaluation: human.find(r => r.assignmentId === a.id) ?? null }));
-  return { contractVersion: 2, role: user.role, instanceId: instance.id,
+  return { contractVersion: 2, role: teacher ? "teacher" : "student", instanceId: instance.id,
     stage: ["launch", "ai-learning", "make", "showcase", "reflection"][ctx.stageIndex] ?? "reflection", canWrite: ctx.canWrite, canConfigureRubric: ctx.canConfigureRubric, canPublish: ctx.canPublish,
     config, participants, assignments: ownAssignments,
     completion: { total: participants.length, selfSubmitted: participants.filter(p => p.selfEvaluation?.status === "submitted").length,
       peerAssigned: ownAssignments.length, peerSubmitted: ownAssignments.filter(a => a.evaluation?.status === "submitted").length,
       teacherSubmitted: participants.filter(p => p.teacherEvaluation?.status === "submitted").length, published: participants.filter(p => p.published).length } };
 }
-function requireTeacher(ctx: Context) { if (ctx.user.role !== "teacher") throw new PlatformError("FORBIDDEN", "此操作仅限授课教师", 403); }
+function requireTeacher(ctx: Context) { if (!isTeacherRole(ctx.user.role)) throw new PlatformError("FORBIDDEN", "此操作仅限授课教师", 403); }
 function assertVersion(actual: number, expected: number) { if (actual !== expected) throw new PlatformError("DRAFT_VERSION_CONFLICT", "评价已更新，请重新载入后再修改", 409); }
 function targetParticipant(ctx: Context, id: string) {
   const p = ctx.participants.find(p => p.id === id);

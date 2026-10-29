@@ -23,7 +23,6 @@ import {
   ListEnd,
   ListMinus,
   ListPlus,
-  Loader2Icon,
   PauseIcon,
   PenLine,
   SmileIcon,
@@ -62,6 +61,7 @@ import { cn } from '@/lib/utils';
 import { commentPlugin } from '@/components/editor/plugins/comment-kit';
 
 import { AIChatEditor } from './ai-chat-editor';
+import { AiThinkingStatus } from '@/components/ai/ai-thinking-status';
 
 export function AIMenu() {
   const { api, editor } = useEditorPlugin(AIChatPlugin);
@@ -78,7 +78,7 @@ export function AIMenu() {
 
   const chat = usePluginOption(AIChatPlugin, 'chat');
 
-  const { messages, status } = chat;
+  const { status } = chat;
   const [anchorElement, setAnchorElement] = React.useState<HTMLElement | null>(
     null
   );
@@ -199,12 +199,12 @@ export function AIMenu() {
           {mode === 'chat' &&
             isSelecting &&
             content &&
-            toolName === 'generate' && <AIChatEditor content={content} />}
+            toolName === 'generate' && <AIChatEditor content={content} active={status === 'streaming'} />}
 
           {isLoading ? (
             <div className="flex grow select-none items-center gap-2 p-2 text-muted-foreground text-sm">
-              <Loader2Icon className="size-4 animate-spin" />
-              {messages.length > 1 ? '正在整理修改…' : 'AI 组员正在思考…'}
+              <AiThinkingStatus phase={status === 'streaming' ? 'generating' : 'thinking'}
+                label={status === 'submitted' ? 'AI 组员正在思考' : '正在生成内容'} />
             </div>
           ) : (
             <CommandPrimitive.Input
@@ -657,8 +657,8 @@ export function AILoadingBar() {
           data-slot="ai-loading-bar"
           className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] left-1/2 z-[90] flex w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 items-center gap-3 rounded-xl border border-border bg-popover px-3 py-2 text-sm text-popover-foreground shadow-lg"
         >
-          <span aria-hidden="true" className="h-4 w-4 shrink-0 animate-spin rounded-full border-2 border-muted-foreground border-t-transparent" />
-          <span role="status" className="min-w-0">{status === 'submitted' ? 'AI 组员正在思考…' : '正在生成建议…'}</span>
+          <AiThinkingStatus className="min-w-0" phase={status === 'submitted' ? 'thinking' : 'generating'}
+            label={status === 'submitted' ? 'AI 组员正在思考…' : '正在生成建议…'} />
           <Button
             size="sm"
             variant="ghost"

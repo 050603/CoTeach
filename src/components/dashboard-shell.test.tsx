@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("next/navigation", () => ({ usePathname: () => "/teacher/prepare/course-1/verify" }));
+vi.mock("next/navigation", () => ({ usePathname: () => "/teacher/prepare/course-1/verify", useRouter: () => ({ replace: vi.fn() }) }));
 
 const sessionMocks = vi.hoisted(() => ({
   courses: [] as Array<Record<string, unknown>>,
@@ -23,8 +23,16 @@ vi.mock("@/lib/session/store", () => ({
 }));
 
 import { DashboardShell } from "./dashboard-shell";
+import { DEFAULT_STAGES, type Course } from "@/lib/session/types";
 
 describe("DashboardShell immersive mode", () => {
+  it("returns to the current course and sends personal-center navigation to the profile", () => {
+    sessionMocks.courses = [{ id: "classroom", platformContext: { offeringId: "offering" } }];
+    render(<DashboardShell role="student" currentCourse={{ id: "classroom", name: "课程", status: "teaching" }}>学习</DashboardShell>);
+    expect(screen.getByRole("link", { name: "返回课程" })).toHaveAttribute("href", "/student/courses/offering");
+    fireEvent.click(screen.getByRole("button", { name: "个人信息" }));
+    expect(screen.getByRole("link", { name: "个人中心" })).toHaveAttribute("href", "/student/profile");
+  });
   beforeEach(() => {
     sessionMocks.courses = [];
     sessionMocks.studentId = "student-1";
@@ -46,6 +54,33 @@ describe("DashboardShell immersive mode", () => {
     expect(screen.getByRole("banner")).toBeTruthy();
     expect(screen.getByText("任务页面")).toBeTruthy();
     expect(screen.getByText("已保存")).toBeInTheDocument();
+  });
+
+  it("follows classroom stages with a read-only progress bar and a trailing exit", () => {
+    const course = { stages: DEFAULT_STAGES, currentStageIndex: 0, content: {}, uiState: {} } as Course;
+    const view = render(<DashboardShell role="student" hideCourseSwitcher studentClassroomCourse={course}>学习</DashboardShell>);
+    const progress = screen.getByRole("progressbar", { name: "课堂学习进度" });
+    expect(progress).toHaveAttribute("aria-valuenow", "1");
+    expect(progress).toHaveAttribute("aria-valuemax", String(DEFAULT_STAGES.length));
+    expect(progress).toHaveAttribute("aria-valuetext", "第 1/5 阶段：项目启动");
+
+    const buttons = within(screen.getByRole("banner")).getAllByRole("button");
+    expect(buttons.at(-1)).toHaveAccessibleName("离开课堂");
+    expect(within(progress).queryByRole("button")).not.toBeInTheDocument();
+    fireEvent.click(buttons.at(-1)!);
+    expect(screen.getByRole("alertdialog")).toHaveAccessibleName("离开当前课堂？");
+    fireEvent.click(screen.getByRole("button", { name: "继续学习" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+
+    view.rerender(<DashboardShell role="student" hideCourseSwitcher studentClassroomCourse={{ ...course, currentStageIndex: 2 }}>学习</DashboardShell>);
+    expect(progress).toHaveAttribute("aria-valuenow", "3");
+    expect(progress).toHaveAttribute("aria-valuetext", "第 3/5 阶段：项目实践");
+    expect(screen.getByRole("timer")).toBeInTheDocument();
+
+    view.rerender(<DashboardShell role="student" hideCourseSwitcher studentClassroomCourse={{ ...course, currentStageIndex: 4 }}>学习</DashboardShell>);
+    expect(progress).toHaveAttribute("aria-valuenow", "5");
+    expect(progress).toHaveAttribute("aria-valuetext", "第 5/5 阶段：项目评价");
+    expect(screen.queryByRole("timer")).not.toBeInTheDocument();
   });
 
   it("uses the workspace save state and retry instead of the classroom's saved state", () => {

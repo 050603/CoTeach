@@ -9,15 +9,16 @@
  * typography and code formatting.
  */
 
-import { Streamdown } from 'streamdown';
+import { InkStreamMarkdown } from '@/components/ai/ink-stream';
 import { cn } from '@openmaic/lib/utils/cn';
 
 interface Props {
   readonly content: string;
   readonly className?: string;
+  readonly active?: boolean;
 }
 
-export function MarkdownText({ content, className }: Props) {
+export function MarkdownText({ content, className, active = false }: Props) {
   return (
     <div
       className={cn(
@@ -52,7 +53,7 @@ export function MarkdownText({ content, className }: Props) {
         className,
       )}
     >
-      <Streamdown>{content}</Streamdown>
+      <InkStreamMarkdown active={active}>{content}</InkStreamMarkdown>
     </div>
   );
 }

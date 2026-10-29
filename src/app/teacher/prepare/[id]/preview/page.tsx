@@ -47,7 +47,7 @@ import {
 } from "@/components/teacher/course-quality-review";
 import { downloadCoursePptx, downloadCourseResources } from "@/lib/course-resources/download-course-resources";
 import type { PptxExportProgress } from "@openmaic/lib/export/image-pptx";
-import { CourseDetailContent, CourseDetailMaterials, CourseDetailOverview, CourseDetailSettings, courseDetailStages } from "./course-detail-panels";
+import { CourseDetailContent, CourseDetailMaterials, CourseDetailOverview, CourseDetailSettings, courseDetailStages, courseDetailActiveStages } from "./course-detail-panels";
 import type { CourseGenerationInputSummary } from "@/lib/course-design/generation-input-summary";
 import styles from "./page.module.css";
 
@@ -124,6 +124,8 @@ export default function PreviewCoursePage() {
     refreshCourse: () => session.refresh("teacher"),
   });
   const [publishing, setPublishing] = useState(false);
+  const [savingStageKey, setSavingStageKey] = useState<string>();
+  const [stageSettingsError, setStageSettingsError] = useState("");
   const view = parsePreviewView(searchParams.get("view"));
   const [studentSidebarCollapsed, setStudentSidebarCollapsed] = useState(true);
   const [resourceIssues, setResourceIssues] = useState<ResourceRepairIssue[]>([]);
@@ -312,9 +314,10 @@ export default function PreviewCoursePage() {
   const testLessonTitle = classroomGenerationRun?.testLesson?.sectionTitle ?? "一个完整知识小节";
   const studentOutlines = outlines.filter((outline) => outline.audience !== "teacher");
   const detailStages = courseDetailStages(course);
+  const activeDetailStages = courseDetailActiveStages(course);
   const legacyLectureView = ["pages", "student"].includes(searchParams.get("view") ?? "");
   const stageKey = legacyLectureView ? "ai-learning" : detailStages.find((stage) => stage.key === searchParams.get("stage"))?.key
-    ?? (searchParams.has("sceneId") || searchParams.has("section") ? "ai-learning" : detailStages[0]?.key) ?? "ai-learning";
+    ?? (searchParams.has("sceneId") || searchParams.has("section") ? "ai-learning" : activeDetailStages[0]?.key) ?? "ai-learning";
   const sectionId = searchParams.get("section") || undefined;
   const requestedSceneId = searchParams.get("sceneId") || undefined;
   const selectedOutline = studentOutlines.find((outline) => outline.id === requestedSceneId)
@@ -340,13 +343,14 @@ export default function PreviewCoursePage() {
   const requiredChecks = prerequisiteChecks.filter((check) => !isAdvisoryCourseReadinessCheck(check.id));
   const readyCount = requiredChecks.filter((item) => item.ok).length;
   const requiredResourceIssues = resourceIssues.filter(isTechnicalCourseResourceIssue);
-  const readyToPublish = resourceAuditLoaded
+  const readyToPublish = !savingStageKey && resourceAuditLoaded
     && !resourceAuditError
     && !isTestLesson
     && readyCount === requiredChecks.length
     && requiredResourceIssues.length === 0
     && (!reviewRequired || reviewDecision.canConfirm);
   const pendingPublishCount = requiredChecks.length - readyCount
+    + (savingStageKey ? 1 : 0)
     + requiredResourceIssues.length
     + (resourceAuditError ? 1 : 0)
     + (reviewRequired && !reviewDecision.canConfirm ? 1 : 0);
@@ -358,7 +362,7 @@ export default function PreviewCoursePage() {
   const missingResourceIssues = resourceIssues.filter((issue) => issue.type !== "speech-sync");
   const speechSyncIssues = resourceIssues.filter((issue) => issue.type === "speech-sync");
   const courseId = course.id;
-  const publishBlockReason = !resourceAuditLoaded
+  const publishBlockReason = savingStageKey ? "正在保存阶段设置" : !resourceAuditLoaded
     ? "正在核对课程资源"
     : resourceAuditError
       ? "资源状态读取失败，请重试"
@@ -369,6 +373,20 @@ export default function PreviewCoursePage() {
           : reviewRequired && !reviewDecision.canConfirm
             ? reviewSummary?.status === "blocked" ? "终审存在必须处理的问题" : "等待教师确认当前版本"
             : undefined;
+
+  async function toggleStage(stageKey: string, enabled: boolean) {
+    if (savingStageKey || stageKey === "ai-learning") return;
+    setSavingStageKey(stageKey);
+    setStageSettingsError("");
+    try {
+      const response = await fetch(`/api/courses/${courseId}/stage-settings`, { method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stageKey, enabled, expectedVersion: course?.version }) });
+      const payload = await response.json() as { code?: string; error?: string; message?: string; detail?: string };
+      if (!response.ok) throw new Error(response.status === 409 && (!payload.code || payload.code === "VERSION_CONFLICT") ? "课程已更新，请刷新页面后重试。" : payload.detail || payload.message || payload.error || "阶段设置保存失败，请重试。");
+      await session.refresh("teacher");
+    } catch (cause) { setStageSettingsError(cause instanceof Error ? cause.message : "阶段设置保存失败，请重试。"); }
+    finally { setSavingStageKey(undefined); }
+  }
 
   async function publish() {
     if (isTestLesson) {
@@ -608,7 +626,7 @@ export default function PreviewCoursePage() {
         </div>
 
         <div className={styles.workspace}>
-          {view === "overview" ? <div aria-labelledby="publish-tab-overview" id="publish-panel-overview" role="tabpanel"><CourseDetailOverview course={course} returnTo={currentDetailHref} onSelectStage={selectStage}/></div> : null}
+          {view === "overview" ? <div aria-labelledby="publish-tab-overview" id="publish-panel-overview" role="tabpanel"><CourseDetailOverview course={course} returnTo={currentDetailHref} onSelectStage={selectStage} onToggleStage={(key, enabled) => void toggleStage(key, enabled)} savingStageKey={savingStageKey} stageSettingsError={stageSettingsError}/></div> : null}
           {view === "content" ? <div aria-labelledby="publish-tab-content" id="publish-panel-content" role="tabpanel">
             <CourseDetailContent course={course} stageKey={stageKey} sectionId={sectionId} selectedOutline={selectedOutline} returnTo={currentDetailHref}
               onSelectStage={selectStage} onSelectPage={selectPage} preview={activePreviewBranch ? <p className={styles.empty}>正在预览个性化学习资源。</p> : <StudentClassroomExperience

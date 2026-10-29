@@ -13,6 +13,17 @@ const classroom = {
 } as unknown as PersistedClassroomData;
 
 describe("course quality signature", () => {
+  it("keeps the lecture review when only optional phase switches change", () => {
+    const course = createPblTemplateCourse("course");
+    course.content.stagePlan = { schemaVersion: 2, source: "resource-package", stageMode: "configurable", totalMinutes: 60,
+      lessonCount: null, minutesPerLesson: null, evaluationCriteria: "", reflectionQuestions: [],
+      stages: emptyResourcePackageDraft().stages.map((stage) => ({ ...stage, enabled: stage.key === "ai-learning", durationMin: stage.key === "ai-learning" ? 30 : null })) };
+    const baseline = computeCourseQualitySignature(course, classroom);
+    course.content.stagePlan.stages.find((stage) => stage.key === "make")!.enabled = true;
+    expect(computeCourseQualitySignature(course, classroom)).toBe(baseline);
+    course.content.stagePlan.stages.find((stage) => stage.key === "ai-learning")!.durationMin = 31;
+    expect(computeCourseQualitySignature(course, classroom)).not.toBe(baseline);
+  });
   it("preserves teaching review when content monitoring defaults change, including older snapshots", () => {
     const course = createPblTemplateCourse("course");
     const { documentPasteMonitoringEnabled: _monitoring, ...olderConfig } = course.pblConfig!;

@@ -64,6 +64,7 @@ export function NewShowcaseTeacherView({ course, focus, controller, fullscreen, 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [minimizedId, setMinimizedId] = useState<string>();
+  const [appliedReveal, setAppliedReveal] = useState(focus?.revealProjection);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [requirementsOpen, setRequirementsOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -72,6 +73,9 @@ export function NewShowcaseTeacherView({ course, focus, controller, fullscreen, 
   const [assessmentStudentId, setAssessmentStudentId] = useState("");
   const [readingPositions, setReadingPositions] = useState<Record<string, ShowcaseViewStatePatch>>({});
   const [localFullscreen, setLocalFullscreen] = useState<{ artifact: FinalArtifactSummary; studentName: string; displayMode: "continuous" | "slides" }>();
+  if (focus?.revealProjection !== undefined && appliedReveal !== focus.revealProjection) {
+    setAppliedReveal(focus.revealProjection); setMinimizedId(undefined); setBrowsePresentationId(undefined); setLocalFullscreen(undefined);
+  }
   const localFullscreenTrigger = useRef<HTMLButtonElement>(null);
   const localFullscreenTriggerId = useId();
   const [recommendations, setRecommendations] = useState<ShowcaseRecommendations>();
@@ -323,7 +327,7 @@ export function NewShowcaseTeacherView({ course, focus, controller, fullscreen, 
   const rosterStatus = busy ? <p className={styles.rosterProgress} role="status">正在保存…</p> : null;
   const studentList = <section aria-label="汇报学生列表" className={styles.studentList}>
     <div className={styles.selectionTabs} role="tablist" aria-label="学生范围">{([["all", "全部学生", students.length], ["recommended", "推荐人选", recommendedIds.length], ["selected", "汇报名单", selectedIds.length]] as const).map(([tab, label, count]) => <button aria-label={tab === "selected" ? `${label} ${count}` : label} aria-selected={listTab === tab} key={tab} onClick={() => { setListTab(tab); setQuery(""); }} role="tab" type="button">{label}<span aria-hidden="true">{count}</span></button>)}</div>
-    <div className={styles.studentSearchField}><Search aria-hidden="true" size={16} /><input aria-label="搜索学生姓名" type="search" placeholder="搜索姓名" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
+    <div className={styles.studentSearchField} data-pbl-focus-surface><Search aria-hidden="true" size={16} /><input aria-label="搜索学生姓名" type="search" placeholder="搜索姓名" value={query} onChange={(event) => setQuery(event.target.value)} /></div>
     {rosterStatus}
     {errorNotice}
     {listTab === "recommended" && Boolean(visibleStudents.length) && recommendations?.pendingCount ? <div className={styles.rosterProgress} role="status"><LoaderCircle size={14} className="animate-spin motion-reduce:animate-none" />还有 {recommendations.pendingCount} 份作品分析中</div> : null}

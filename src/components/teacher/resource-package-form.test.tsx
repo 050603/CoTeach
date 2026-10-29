@@ -80,6 +80,101 @@ describe("ResourcePackageForm", () => {
     await waitFor(() => expect(onConfirmed).toHaveBeenLastCalledWith(expect.objectContaining({ id: "package-1", revision: 2, confirmedAt: expect.any(String) })));
   });
 
+  it("shows the lesson-plan package metadata without requiring retired version fields", async () => {
+    const pack = makePackage();
+    pack.handoff = { handoffFormatVersion: 2, name: "classroom-lesson-plan", description: "人工智能的理解——从数据到语义", rootPath: "lesson-plan-skill",
+      documents: { knowledge: { handoffFormatVersion: 2, resourceType: "KNOWLEDGE" }, lessonPlan: { handoffFormatVersion: 2, resourceType: "LESSON_PLAN" } } };
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ job: ready(pack) })));
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
+    expect(await screen.findByText("教案交接包 · classroom-lesson-plan")).toBeTruthy();
+    expect(screen.getByText("人工智能的理解——从数据到语义")).toBeTruthy();
+    expect(screen.getByText("目录：lesson-plan-skill")).toBeTruthy();
+    expect(screen.queryByText(/未提供或不一致|版本未提供/)).toBeNull();
+    expect((screen.getByRole("button", { name: "确认并保存教学要求" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("keeps teacher review in the original timetable without inserting an unsupported stage", async () => {
+    const pack = makePackage();
+    pack.draft.drivingQuestion = "";
+    pack.draft.expectedOutcome = "";
+    pack.draft.stageMode = "explicit";
+    pack.draft.teachingSchedule = [
+      { title: "整体知识框架梳理", stageKey: "launch", startMinute: 0, endMinute: 15, teacherActions: "梳理学习内容与整体安排", studentActions: "明确学习路径", aiActions: "本阶段AI不参与", resources: "教师PPT", designIntent: "建立整体认知框架" },
+      { title: "跟随AI讲师学习本课知识", stageKey: "ai-learning", startMinute: 15, endMinute: 75, teacherActions: "观察学习进度", studentActions: "完成即时练习", aiActions: "承担全部知识讲授", resources: "知识点资料", designIntent: "帮助理解知识" },
+      { title: "教师总结与重难点讲解", startMinute: 75, endMinute: 90, teacherActions: "基于共性问题组织重难点讲解", studentActions: "查漏补缺", aiActions: "", resources: "", designIntent: "巩固学习效果" },
+      { title: "学生课堂实践", stageKey: "make", startMinute: 90, endMinute: 135, teacherActions: "巡视与引导", studentActions: "完成实践", aiActions: "", resources: "", designIntent: "应用所学知识" },
+    ];
+    pack.draft.stages = pack.draft.stages.filter((stage) => ["launch", "ai-learning", "make"].includes(stage.key))
+      .map((stage) => ({ ...stage, durationMin: stage.key === "launch" ? 15 : stage.key === "ai-learning" ? 60 : 45 }));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ job: ready(pack) })));
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
+    expect(await screen.findByText(/原教案时段：0–15 · 15–75 · 75–90 · 90–135 分钟/)).toBeTruthy();
+    expect(screen.getByText("0–15 分钟 · 整体知识框架梳理")).toBeTruthy();
+    expect(screen.getByText("15–75 分钟 · 跟随AI讲师学习本课知识")).toBeTruthy();
+    expect(screen.getByText("75–90 分钟 · 教师总结与重难点讲解")).toBeTruthy();
+    expect(screen.getByText("90–135 分钟 · 学生课堂实践")).toBeTruthy();
+    expect(screen.getByText("基于共性问题组织重难点讲解")).toBeTruthy();
+    expect(screen.getByText("查漏补缺")).toBeTruthy();
+    expect(screen.getByText("承担全部知识讲授")).toBeTruthy();
+    expect(screen.getByText("教师PPT")).toBeTruthy();
+    expect(screen.getByText("巩固学习效果")).toBeTruthy();
+    expect(screen.getByLabelText("驱动问题（可选）")).toHaveProperty("value", "");
+    expect(screen.getByLabelText("驱动问题（可选）").getAttribute("aria-invalid")).toBeNull();
+    expect(screen.getByLabelText("预期成果（可选）")).toHaveProperty("value", "");
+    expect(screen.getByText(/教案环节“教师总结与重难点讲解”无法匹配现有教学阶段/)).toBeTruthy();
+    expect(screen.queryByLabelText("教师总结分钟数")).toBeNull();
+    expect(screen.queryByRole("button", { name: "采用阶段合计" })).toBeNull();
+    expect(screen.queryByLabelText("成果展示分钟数")).toBeNull();
+    expect(screen.queryByLabelText("反思评价分钟数")).toBeNull();
+    expect(screen.queryByText(/五阶段|五个阶段|按一个学生与 AI 虚拟伙伴/)).toBeNull();
+    expect(screen.getByRole("button", { name: "确认并保存教学要求" })).toHaveProperty("disabled", true);
+  });
+
+  it("accepts a valid explicit subset without requiring omitted stages or project-only fields", async () => {
+    const pack = makePackage();
+    pack.draft.stageMode = "explicit";
+    pack.draft.drivingQuestion = "";
+    pack.draft.expectedOutcome = "";
+    pack.draft.stages = pack.draft.stages.filter((stage) => ["launch", "ai-learning", "make"].includes(stage.key))
+      .map((stage) => ({ ...stage, durationMin: stage.key === "launch" ? 15 : 60 }));
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ job: ready(pack) })));
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
+    const confirm = await screen.findByRole("button", { name: "确认并保存教学要求" });
+    expect(confirm).toHaveProperty("disabled", false);
+    expect(screen.getByLabelText("驱动问题（可选）")).toHaveProperty("value", "");
+    expect(screen.getByLabelText("预期成果（可选）")).toHaveProperty("value", "");
+    expect(screen.queryByLabelText("成果展示分钟数")).toBeNull();
+    expect(screen.queryByLabelText("反思评价分钟数")).toBeNull();
+    expect(screen.queryByText(/五阶段|五个阶段|按一个学生与 AI 虚拟伙伴/)).toBeNull();
+    fireEvent.change(screen.getByLabelText("知识讲授分钟数"), { target: { value: "65" } });
+    expect(confirm).toHaveProperty("disabled", true);
+    fireEvent.change(screen.getByLabelText("知识讲授分钟数"), { target: { value: "60" } });
+    expect(confirm).toHaveProperty("disabled", false);
+  });
+
+  it("imports configurable stage defaults without requiring the source timetable to fill five phases", async () => {
+    const pack = makePackage();
+    pack.draft.stageMode = "configurable";
+    pack.draft.drivingQuestion = "";
+    pack.draft.expectedOutcome = "";
+    pack.draft.stages = pack.draft.stages.map((stage, index) => ({ ...stage, enabled: index < 3, durationMin: [15, 60, 45, null, null][index] }));
+    pack.draft.teachingSchedule = [{ title: "教师总结与重难点讲解", startMinute: 75, endMinute: 90, teacherActions: "保留教师总结活动", studentActions: "回顾知识", aiActions: "", resources: "", designIntent: "巩固学习效果" }];
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ job: ready(pack) })));
+    render(<ResourcePackageForm teacherId="teacher-1" courseId="course-1" disabled={false} onConfirmed={vi.fn()} />);
+    const confirm = await screen.findByRole("button", { name: "确认并保存教学要求" });
+    expect(confirm).toHaveProperty("disabled", false);
+    expect(screen.getByText("75–90 分钟 · 教师总结与重难点讲解")).toBeTruthy();
+    expect(screen.getByText("先生成知识讲授，其余阶段可在课程详情中开关和补充资料。")).toBeTruthy();
+    expect(screen.getByLabelText("成果展示分钟数")).toHaveProperty("value", "");
+    expect(screen.getByLabelText("成果展示分钟数").getAttribute("aria-invalid")).toBeNull();
+    expect(screen.getByLabelText("驱动问题（可选）")).toHaveProperty("value", "");
+    expect(screen.queryByText(/五阶段时长之和|无法匹配现有教学阶段/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "采用阶段合计" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("知识讲授分钟数"), { target: { value: "" } });
+    expect(screen.getByLabelText("知识讲授分钟数").getAttribute("aria-invalid")).toBeNull();
+    expect(confirm).toHaveProperty("disabled", false);
+  });
+
   it("shows handoff evidence and sends a revision-bound planning acknowledgement", async () => {
     const pack = makePackage();
     pack.handoff = { handoffFormatVersion: 1, projectId: "project-1", packageId: "handoff-1", presentationVersion: 1,

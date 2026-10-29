@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import { canAccessLegacyCourse } from "@/lib/platform/access";
 import { randomUUID } from "node:crypto";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
@@ -37,7 +38,7 @@ export async function POST(
   if (csrfError) return csrfError;
   const auth = await authenticateRequest(request, "teacher");
   if ("response" in auth) return auth.response;
-  if (auth.claims.role !== "teacher") return Response.json({ code: "FORBIDDEN" }, { status: 403 });
+  if (!isTeacherRole(auth.claims.role)) return Response.json({ code: "FORBIDDEN" }, { status: 403 });
 
   const { courseId } = await context.params;
   if (!await canAccessLegacyCourse(auth.claims, courseId, "read")) return Response.json({ code: "FORBIDDEN", message: "无权访问该课堂的反思数据" }, { status: 403 });

@@ -58,7 +58,6 @@ import { useCourse, useHydrated, useSession } from "@/lib/session/store";
 import { cn } from "@/lib/utils";
 import { collaborationBackHref } from "@/lib/system-mode";
 import { DashboardTopBar } from "@/components/dashboard-shell";
-import { StudentClassroomHeaderStatus } from "@/components/classroom/student-classroom-header-status";
 import { useCoursePresence } from "@/hooks/use-course-presence";
 import type { ProjectMemoryEntry, ProjectSupportDetails } from "@/lib/ai-collaboration/project-support-types";
 import { useProjectMemory } from "@/components/views/student/use-project-memory";
@@ -239,6 +238,9 @@ export function CodeAiCollaboration({
   const [memberOpen, setMemberOpen] = useState(false);
   const [memberMode, setMemberMode] = useState<"discuss" | "task">("discuss");
   const [aiBusy, setAiBusy] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
+  const streamWasVisibleRef = useRef(false);
+  useEffect(() => { if (streamingText) streamWasVisibleRef.current = true; }, [streamingText]);
   const aiRequestScope = `${courseId}:${studentId}:${stageKey}:${language}`;
   const [pendingAiRecovery, setPendingAiRecovery] = useState<PendingCodeAiRequest | null>(null);
   const [pendingCommentRecovery, setPendingCommentRecovery] = useState<PendingCodeAiRequest | null>(null);
@@ -259,12 +261,19 @@ export function CodeAiCollaboration({
   const historyLoaded = loadedHistory === historyIdentity;
   const [conversationId, setConversationId] = useState("legacy");
   const [messages, setMessages] = useState<CodeAiWorkspaceMessage[]>([]);
+  useEffect(() => {
+    if (!messages.some(message => message.animate)) return;
+    const timer = window.setTimeout(() => setMessages(current => current.map(message => message.animate
+      ? { ...message, animate: false } : message)), 300);
+    return () => window.clearTimeout(timer);
+  }, [messages]);
   const [selection, setSelection] = useState<CodeSelection | undefined>(undefined);
   const [commentThreads, setCommentThreads] = useState<CodeAiCommentThread[]>([]);
   const [activeCommentThreadId, setActiveCommentThreadId] = useState<string | null>(null);
   const [commentPanelTop, setCommentPanelTop] = useState(12);
   const [commentDraft, setCommentDraft] = useState("");
-  const [commentBusy, setCommentBusy] = useState(false);
+  const [commentProcessing, setCommentProcessing] = useState<{ scope: string; threadId: string } | null>(null);
+  const commentBusy = commentProcessing !== null;
   const [commentError, setCommentError] = useState<string | null>(null);
   const [pendingChangeSet, setPendingChangeSet] = useState<CodeAiChangeSet | null>(null);
   const [pendingChangeSourceThreadId, setPendingChangeSourceThreadId] = useState<string | null>(null);
@@ -455,6 +464,7 @@ export function CodeAiCollaboration({
     const scopeKey = `${course.id}:${studentId}:${stageKey}:${language}`;
     if (loadedScopeRef.current === scopeKey) return;
     loadedScopeRef.current = scopeKey;
+    setStreamingText('');
     aiRevisionSources.current.clear();
     pendingChangeRequestId.current = undefined;
     setRevisionNote("");
@@ -856,6 +866,8 @@ export function CodeAiCollaboration({
     const intent = override?.intent ?? (memberMode === "task" ? "delegate" : selection ? "review" : "discuss");
     const requestSelection = override?.selection ?? selection;
     setAiBusy(true);
+    setStreamingText('');
+    streamWasVisibleRef.current = false;
     setAiError(null);
     const optimisticId = nowId("student-message");
     const optimistic: CodeAiWorkspaceMessage = {
@@ -870,7 +882,9 @@ export function CodeAiCollaboration({
       const { response, pending } = await requestCodeAi(aiRequestScope, "sidebar", {
         courseId, studentId, stageKey, language, intent, message: requestMessage,
         artifact, selection: requestSelection, run: runContext, conversationId,
-      });
+      }, { onText: (text) => {
+        if (loadedScopeRef.current === aiRequestScope) setStreamingText(text);
+      } });
       if (loadedScopeRef.current !== aiRequestScope) return;
       const payload = await response.json() as {
         result?: CodeCollaborationResponse;
@@ -892,6 +906,7 @@ export function CodeAiCollaboration({
           id: serverAgent?.id ?? nowId("ai-message"),
           role: "assistant",
           content: payload.result!.message,
+          animate: !streamWasVisibleRef.current,
           createdAt: serverAgent?.createdAt ?? new Date().toISOString(),
           kind: payload.result!.kind,
           support: payload.result!.support,
@@ -915,6 +930,7 @@ export function CodeAiCollaboration({
       setAiError(error instanceof Error ? error.message : "AI 组员暂时无法回应。");
     } finally {
       setAiBusy(false);
+      setStreamingText('');
     }
   }
 
@@ -959,7 +975,7 @@ export function CodeAiCollaboration({
     const thread = recovery ? commentThreads.find(item => item.id === recovery.body.commentThreadId) : activeCommentThread;
     const requestMessage = (override ?? (recovery ? String(recovery.body.message) : commentDraft)).trim();
     if (!thread || !requestMessage || commentBusy || pendingChangeSet) return;
-    setCommentBusy(true);
+    setCommentProcessing({ scope: aiRequestScope, threadId: thread.id });
     setCommentError(null);
     setCommentDraft("");
     try {
@@ -991,7 +1007,7 @@ export function CodeAiCollaboration({
       setCommentDraft(requestMessage);
       setCommentError(error instanceof Error ? error.message : "AI 组员暂时无法回应这条批注。");
     } finally {
-      setCommentBusy(false);
+      setCommentProcessing(current => current?.scope === aiRequestScope && current.threadId === thread.id ? null : current);
     }
   }
 
@@ -1121,7 +1137,7 @@ export function CodeAiCollaboration({
         currentCourse={{ id: course.id, name: course.name, status: course.status }}
         currentStage={{ index: course.currentStageIndex, total: course.stages.length, label: stage?.label ?? "项目实践" }}
         currentTask={stage?.description}
-        headerSlot={stage ? <StudentClassroomHeaderStatus course={course} /> : undefined}
+        studentClassroomCourse={stage ? course : undefined}
         saveStatus={{
           state: session.saveState === "error" ? "error"
             : saveStatus === "saved" && session.saveState === "saving" ? "saving" : saveStatus,
@@ -1327,6 +1343,7 @@ export function CodeAiCollaboration({
               {activeCommentThread ? (
                 <CodeAiCommentThreadPanel
                   busy={commentBusy}
+                  processingThreadId={commentProcessing?.scope === aiRequestScope ? commentProcessing.threadId : null}
                   changeSet={pendingChangeSourceThreadId === activeCommentThread.id ? pendingChangeSet : null}
                   draft={commentDraft}
                   error={commentError}
@@ -1424,6 +1441,7 @@ export function CodeAiCollaboration({
       {memberOpen ? (
         <CodeAiMemberWorkspace
           busy={aiBusy}
+          streamingText={streamingText}
           changeSet={pendingChangeSet}
           draft={aiDraft}
           error={aiError}

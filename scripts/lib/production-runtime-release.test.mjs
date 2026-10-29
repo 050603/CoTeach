@@ -202,7 +202,7 @@ test('the actual launcher pins the older release while retaining shared configur
   assert.equal(result.calls, 'tcp-ready:15432\ntcp-ready:16379\nmigration:migrate:deploy\n');
   assert.equal(result.proof.port, '3000'); assert.equal(result.proof.host, '127.0.0.1');
   assert.equal(result.proof.keepAlive, '65000'); assert.equal(result.proof.generationBackground, 'true');
-  assert.equal(result.proof.publicDiscussion, 'true'); assert.equal(result.proof.websocket, 'true');
+  assert.equal(result.proof.publicDiscussion, undefined); assert.equal(result.proof.websocket, 'true');
   assert.equal(result.proof.websocketPort, '3001'); assert.equal(result.proof.trustedProxy, 'true');
   assert.equal(result.proof.uploadDirectory, path.join(f.root, '.openpbl-data/uploads'));
   assert.equal(result.proof.classroomDirectory, path.join(f.root, '.openpbl-data/classrooms'));
@@ -210,10 +210,10 @@ test('the actual launcher pins the older release while retaining shared configur
   assert.equal(result.proof.deepseekProxy, result.proof.outboundProxy);
   assert.equal(result.proof.edgeLog, path.join(f.root, 'edge/current.ndjson'));
   const overridden = await f.run({ OPENPBL_RUNTIME_BUILD_ID: legacyBuild, KEEP_ALIVE_TIMEOUT: '71000',
-    OPENPBL_PORT: '3197', OPENPBL_WEBSOCKET_PORT: '3199', OPENPBL_ENABLE_PUBLIC_DISCUSSION: 'false', NEXT_DIST_DIR: '.different-staging' });
+    OPENPBL_PORT: '3197', OPENPBL_WEBSOCKET_PORT: '3199', OPENPBL_ENABLE_PUBLIC_DISCUSSION: 'true', NEXT_DIST_DIR: '.different-staging' });
   assert.equal(overridden.status, 0, overridden.stderr);
   assert.equal(overridden.proof.keepAlive, '71000'); assert.equal(overridden.proof.port, '3197');
-  assert.equal(overridden.proof.websocketPort, '3199'); assert.equal(overridden.proof.publicDiscussion, 'false');
+  assert.equal(overridden.proof.websocketPort, '3199'); assert.equal(overridden.proof.publicDiscussion, undefined, 'Retired feature flags are not exported into the application');
   assert.equal(overridden.proof.distDirectory, '.next-build', 'Pinned host releases use their embedded dist directory');
 });
 

@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import { z } from "zod";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import { checkDistributedRateLimit } from "@/lib/auth/distributed-rate-limit";
@@ -130,7 +131,7 @@ async function patchViewport(request: Request, context: { params: Promise<{ cour
   if (csrfError) return csrfError;
   const auth = await authenticateRequest(request);
   if ("response" in auth) return auth.response;
-  if (auth.claims.role !== "teacher") return Response.json({ code: "FORBIDDEN", message: "只有教师可以控制汇报。" }, { status: 403 });
+  if (!isTeacherRole(auth.claims.role)) return Response.json({ code: "FORBIDDEN", message: "只有教师可以控制汇报。" }, { status: 403 });
   if (!isDatabaseConfigured()) return Response.json({ code: "DATABASE_REQUIRED", message: "成果汇报需要连接数据库。" }, { status: 503 });
   const { courseId } = await context.params;
   const parsed = ViewportSchema.safeParse(await request.json().catch(() => null));

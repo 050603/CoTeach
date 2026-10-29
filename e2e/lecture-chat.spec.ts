@@ -87,11 +87,11 @@ async function mountLecture(page: Page, stream = false) {
     .setProtectedHeader({ alg: 'HS256' }).setSubject('lecture-chat-student').setIssuer('openpbl').setAudience('openpbl-app')
     .setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
   await page.context().addCookies([{ name: 'openpbl_student', value: token, url: baseURL }]);
-  await page.routeWebSocket('**/*', socket => socket.close());
+  await page.routeWebSocket(url => !url.pathname.startsWith('/_next/'), socket => socket.close());
   page.on('pageerror', error => errors.push(error.message));
   page.on('requestfailed', request => {
     const url = new URL(request.url());
-    if (request.method() === 'GET' && ['events', 'projection', 'presence', 'public-discussion']
+    if (request.method() === 'GET' && ['events', 'projection', 'presence']
       .some(endpoint => url.pathname === `/api/courses/${courseId}/${endpoint}`)) {
       const failure = request.failure()?.errorText ?? 'unknown';
       failedReads.push(`${url.pathname}: ${failure}`);
@@ -142,7 +142,6 @@ async function mountLecture(page: Page, stream = false) {
     if (pathname.endsWith('/events')) return json({ events: [], nextCursor: '0', hasMore: false });
     if (pathname.endsWith('/presence')) return json({ members: [] });
     if (pathname.endsWith('/projection')) return json({ courseId, courseVersion: 1, projectionVersion: 0, resourceProjection: null, teacherResourceProjection: null });
-    if (pathname.endsWith('/public-discussion')) return json({ enabled: false, session: null });
     if (pathname === '/api/openmaic/classroom') return json({ success: true, classroom: { stage: { id: classroomId, name: course.name, createdAt: 1, updatedAt: 1 }, scenes } });
     if (pathname === '/api/openmaic/progress') return json({ data: { progress: {} } });
     if (pathname === '/api/learning-events' && request.method() === 'POST') {
@@ -290,62 +289,95 @@ test('textbook icons preview on hover, pin for reading and close with Escape in 
 for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 568, height: 320 }]) {
   test.describe(`回答阅读位置 ${viewport.width}x${viewport.height}`, () => {
     test.use({ viewport });
-    test('anchors the answer start without following chunks, preserves manual reading and reopens at the latest answer', async ({ page }) => {
+    test('follows streamed text until the student scrolls up and resumes from the jump control', async ({ page }) => {
       const fixture = await mountLecture(page, true);
       const input = page.getByPlaceholder('这里没听懂？问一下');
       const reader = page.getByRole('log');
+      const jump = page.getByRole('button', { name: '回到最新消息', exact: true });
       const stream = (operation: 'push' | 'finish', text = '') => page.evaluate(({ operation, text }) => {
         const controller = (window as typeof window & { __lectureReader: ReaderStream }).__lectureReader;
         if (operation === 'push') controller.push(text);
         else controller.finish();
       }, { operation, text });
-      const position = () => reader.evaluate(element => {
-        const answer = element.querySelector<HTMLElement>('[data-lecture-chat-answer]:last-of-type')!;
-        return { scrollTop: element.scrollTop, top: answer.getBoundingClientRect().top - element.getBoundingClientRect().top,
-          height: element.clientHeight, scrollHeight: element.scrollHeight };
-      });
-      const start = async (question: string) => {
-        await input.fill(question);
-        await page.getByRole('button', { name: '发送问题', exact: true }).click();
-        await expect.poll(() => page.evaluate(() => (window as typeof window & { __lectureReader: ReaderStream }).__lectureReader.ready())).toBe(true);
-        await stream('push', '先从问题的核心解释：比较观察结果时，需要让观察时长保持一致。\n\n');
-        await expect(reader.locator('[data-answer-complete="false"]')).toBeVisible();
-        await expect.poll(async () => Math.abs((await position()).top)).toBeLessThan(2);
-      };
+      const position = () => reader.evaluate(element => ({
+        scrollTop: element.scrollTop, height: element.clientHeight, scrollHeight: element.scrollHeight,
+        gap: Math.max(0, element.scrollHeight - element.clientHeight - element.scrollTop),
+      }));
+      const atLatest = () => expect.poll(async () => (await position()).gap).toBeLessThan(2);
       const paragraph = '例如比较校园里两个地点的鸟类数量，每个地点都观察十分钟，记录日期、地点和数量，再比较所得结果。'.repeat(3) + '\n\n';
-      await start('请详细解释为什么观察时长要一致');
+      await input.fill('请详细解释为什么观察时长要一致');
+      await page.getByRole('button', { name: '发送问题', exact: true }).click();
+      await expect.poll(() => page.evaluate(() => (window as typeof window & { __lectureReader: ReaderStream }).__lectureReader.ready())).toBe(true);
+      await expect(reader.getByRole('status')).toHaveCount(1);
+      await expect(reader.getByRole('status').locator('[data-ai-thinking-text]')).toHaveText('正在组织回答');
+      await expect(input).toHaveAttribute('placeholder', '这里没听懂？问一下');
+      await expect(input).toBeDisabled();
+      await stream('push', ' \n ');
+      await expect(reader.getByRole('status')).toHaveCount(1);
+      await expect(reader.locator('[data-answer-complete="false"]')).toHaveCount(0);
+      await stream('push', '先从问题的核心解释：比较观察结果时，需要让观察时长保持一致。\n\n' + paragraph.repeat(3));
+      await expect(reader.locator('[data-answer-complete="false"]')).toBeVisible();
+      await expect(reader.getByRole('status')).toHaveCount(0);
+      await atLatest();
       const initial = await position();
       expect(initial.scrollTop).toBeGreaterThan(0);
-      for (let index = 0; index < 3; index++) {
+      for (let index = 0; index < 2; index++) {
         await stream('push', paragraph);
-        await expect(reader.locator('[data-answer-complete="false"] p')).toHaveCount(index + 3);
-        expect(Math.abs((await position()).scrollTop - initial.scrollTop)).toBeLessThan(2);
-        expect(Math.abs((await position()).top)).toBeLessThan(2);
+        await expect(reader.locator('[data-answer-complete="false"] p')).toHaveCount(index + 6);
+        await atLatest();
       }
       expect((await position()).scrollHeight).toBeGreaterThan(initial.scrollHeight);
-      await stream('finish');
-      await expect(reader.locator('[data-answer-complete="true"]')).toHaveCount(1);
-      await expect.poll(async () => Math.abs((await position()).top)).toBeLessThan(2);
-      await expect(input).toBeEnabled();
 
-      await start('再详细解释第二个问题');
-      await stream('push', paragraph.repeat(2));
-      await expect(reader.locator('[data-answer-complete="false"]')).toContainText('校园');
-      const beforeWheel = await position();
+      // A small adjustment within three to four lines keeps following.
       await reader.hover();
-      await page.mouse.wheel(0, 80);
-      await expect.poll(async () => (await position()).scrollTop).toBeGreaterThan(beforeWheel.scrollTop + 10);
-      // Let the native wheel settle before checking that later chunks leave it alone.
+      await page.mouse.wheel(0, -30);
+      await page.waitForTimeout(150);
+      await stream('push', paragraph);
+      await atLatest();
+      await expect(jump).toHaveCount(0);
+
+      const beforeWheel = await position();
+      await page.mouse.wheel(0, -240);
+      await expect.poll(async () => (await position()).scrollTop).toBeLessThan(beforeWheel.scrollTop - 100);
       await page.waitForTimeout(150);
       const manual = await position();
+      await expect(jump).toBeVisible();
+      const readerBounds = (await reader.boundingBox())!;
+      const jumpBounds = (await jump.boundingBox())!;
+      expect(Math.abs(jumpBounds.x + jumpBounds.width / 2 - (readerBounds.x + readerBounds.width / 2))).toBeLessThan(3);
+      expect(jumpBounds.y + jumpBounds.height).toBeLessThanOrEqual(Math.min(readerBounds.y + readerBounds.height, viewport.height) + 1);
       await stream('push', paragraph);
-      await stream('finish');
-      await expect(reader.locator('[data-answer-complete="true"]')).toHaveCount(2);
+      await expect(reader.locator('[data-answer-complete="false"] p')).toHaveCount(9);
       expect(Math.abs((await position()).scrollTop - manual.scrollTop)).toBeLessThan(2);
-      expect((await position()).top).toBeLessThan(-10);
+      await stream('push', paragraph);
+      await expect(reader.locator('[data-answer-complete="false"] p')).toHaveCount(10);
+      expect(Math.abs((await position()).scrollTop - manual.scrollTop)).toBeLessThan(2);
+
+      await jump.click();
+      await atLatest();
+      await expect(jump).toHaveCount(0);
+      await stream('push', paragraph);
+      await expect(reader.locator('[data-answer-complete="false"] p')).toHaveCount(11);
+      await atLatest();
+
+      // Replacing the streamed draft with the saved answer also leaves an
+      // earlier reading position alone, then reopening returns to the latest.
+      await reader.hover();
+      await page.mouse.wheel(0, -240);
+      await expect(jump).toBeVisible();
+      await page.waitForTimeout(150);
+      const beforeCompletion = await position();
+      await stream('finish');
+      await expect(reader.locator('[data-answer-complete="true"]')).toHaveCount(1);
+      await expect(reader.getByRole('status')).toHaveCount(0);
+      await expect(input).toBeEnabled();
+      expect(Math.abs((await position()).scrollTop - beforeCompletion.scrollTop)).toBeLessThan(2);
+      await expect(jump).toBeVisible();
+      await jump.click();
+      await atLatest();
       await page.getByRole('button', { name: '收起答疑', exact: true }).click();
       await page.getByRole('button', { name: /本页问答/ }).click();
-      await expect.poll(async () => Math.abs((await position()).top)).toBeLessThan(2);
+      await atLatest();
       const inputBounds = (await input.boundingBox())!;
       expect(inputBounds.y + inputBounds.height).toBeLessThanOrEqual(viewport.height + 1);
       await expect.poll(() => fixture.errors, { message: fixture.failedReads.join('\n') }).toEqual([]);

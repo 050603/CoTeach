@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import { prisma } from "@/lib/db/client";
 import type { Prisma } from "@prisma/client";
 import type { AuthClaims } from "@/lib/auth/session";
@@ -12,7 +13,7 @@ export const PROCESS_INTERVAL_MS = 5 * 60_000;
 export const processJson = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 
 export async function requireProcessTeacher(claims: AuthClaims, instanceId: string) {
-  if (claims.role !== "teacher" || !claims.sub || !await canAccessLegacyCourse(claims, instanceId)) throw new PlatformError("FORBIDDEN", "只有本课堂教师可以读取过程评价", 403);
+  if (!isTeacherRole(claims.role) || !claims.sub || !await canAccessLegacyCourse(claims, instanceId)) throw new PlatformError("FORBIDDEN", "只有本课堂教师可以读取过程评价", 403);
   const user = await getPlatformUser(claims);
   if (!user || (claims.sv !== undefined && user.sessionVersion !== claims.sv)) throw new PlatformError("FORBIDDEN", "登录状态已变化", 403);
   const instance = await prisma.classroomInstance.findUnique({ where: { id: instanceId }, select: { runtimeConfig: true, status: true } });

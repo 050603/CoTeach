@@ -1,3 +1,4 @@
+import { isAdminRole, isTeacherRole } from "@/lib/auth/roles";
 // Shared GET cores: standard Request/Response only; authentication remains request-local.
 import { encodeEventCursor } from "@/lib/realtime/event-cursor";
 import { resolveCourseEventScope } from "@/lib/realtime/course-event-scope";
@@ -16,14 +17,14 @@ export async function getCourses(request: Request) {
   try {
     const claims = auth.claims;
     const requested = new URL(request.url).searchParams.get("courseId");
-    if (claims.role === "teacher") {
+    if (isTeacherRole(claims.role)) {
       if (requested) {
         if (!await timeProgress("courses-scope", () => canAccessLegacyCourse(claims, requested))) return Response.json({ code: "FORBIDDEN" }, { status: 403 });
         const bootstrap = await captureBootstrap(requested);
         const course = await timeProgress("courses-read", () => loadCourse(requested));
         return noStore({ ...stateFor(course ? [course] : []), ...(course && bootstrap ? { bootstrap } : {}), user: { role: "teacher", name: claims.displayName } });
       }
-      return noStore({ ...await timeProgress("courses-read", () => loadSessionState(claims.sub)), user: { role: "teacher", name: claims.displayName } });
+      return noStore({ ...await timeProgress("courses-read", () => loadSessionState(isAdminRole(claims.role) && new URL(request.url).searchParams.get("scope") !== "mine" ? undefined : claims.sub)), user: { role: "teacher", name: claims.displayName } });
     }
     const participations = await timeProgress("courses-scope", () => prisma.classroomParticipation.findMany({ where: { ...(requested ? { instanceId: requested } : {}), enrollment: { userId: claims.sub, status: { in: ["ACTIVE", "active", "COMPLETED", "completed"] } } }, orderBy: { lastEnteredAt: "desc" }, select: { instanceId: true } }));
     const bootstrap = requested && participations.some(p => p.instanceId === requested)

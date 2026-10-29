@@ -104,7 +104,6 @@ async function fixture(page: Page, options: { projection?: boolean; activityErro
     if (path === `/api/courses/${courseId}/events`) return json({ events: [], nextCursor: '0', hasMore: false, courseVersion: course.version });
     if (path === `/api/courses/${courseId}/presence`) return json({ members: [], degraded: false });
     if (path === `/api/courses/${courseId}/projection`) return json({ courseId, courseVersion: course.version, projectionVersion: course.uiState?.projectionVersion ?? 0, projectionUpdatedAt: at, serverTime: at, resourceProjection: null, teacherResourceProjection: course.uiState?.teacherResourceProjection ?? null, projectionController: course.uiState?.projectionController });
-    if (path === `/api/courses/${courseId}/public-discussion` || path === `/api/courses/${courseId}/public-discussion/settings`) return json({ enabled: false, session: null });
     if (options.projection && path === `/api/platform/classroom-instances/${courseId}/participants`) return json({
       instance: { id: courseId, title: course.name, offeringId: 'projection-offering', status: 'FINISHED', snapshot: {} }, participants: [],
     });
@@ -264,8 +263,9 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1366, height: 768
     await page.setViewportSize(viewport);
     const audit = await fixture(page);
     await page.goto(`/teacher/teach/${courseId}/classroom`);
-    const toggle = page.getByRole('button', { name: /学生知识讲授课程预览/ });
-    await toggle.click();
+    const footer = page.locator('footer[aria-label="课堂操作栏"]');
+    await expect(footer.getByRole('button', { name: '班级学情', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await footer.getByRole('button', { name: '授课展示', exact: true }).click();
     const preview = page.locator('[data-stage-host-mode="teacher-preview"]');
     await expect(preview).toHaveCount(1);
     const openDirectory = preview.getByRole('button', { name: '展开页面目录', exact: true });
@@ -274,64 +274,82 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1366, height: 768
     await preview.getByTestId('scene-item').filter({ hasText: titles[1] }).click();
     await retainedMainLesson(preview);
     const playerIdentity = await preview.elementHandle();
+    const studentProgress = structuredClone(audit.course().aiLearningProgress);
 
-    await page.getByRole('combobox', { name: '自主选择知识讲授PPT页面' }).selectOption('outline-3');
-    const supplement = page.frameLocator('iframe[title="授课资源播放器"]');
+    await footer.getByRole('button', { name: '课堂讲解', exact: true }).click();
+    const workspace = page.locator('section[aria-label="课堂讲解"]');
+    await expect(preview).toBeHidden();
+    await workspace.getByRole('button', { name: '浏览全部课件', exact: true }).click();
+    const courseware = page.getByRole('dialog', { name: '选择讲解课件', exact: true });
+    await expect(courseware.getByRole('button', { name: /^预览第/ })).toHaveCount(3);
+    for (const [index, title] of titles.entries()) {
+      await expect(courseware.getByRole('button', { name: `预览第 ${index + 1} 页：${title}`, exact: true })).toBeVisible();
+    }
+    await courseware.getByRole('button', { name: '预览第 3 页：验证与改进', exact: true }).click();
+    const supplement = workspace.getByRole('region', { name: '课件预览', exact: true }).frameLocator('iframe[title="授课资源播放器"]');
     await expect(supplement.getByText('原生第 3 页：验证与改进', { exact: true })).toBeVisible();
+    await expect(workspace.getByRole('group', { name: '课件预览翻页' })).toContainText('3/3');
     await expect.poll(() => audit.frameHeaders()?.['x-frame-options']).toBe('SAMEORIGIN');
     expect(audit.frameHeaders()?.['content-security-policy']).toContain("frame-ancestors 'self'");
     await retainedMainLesson(preview);
+    await pressSpaceOutsidePlayer(page);
+    await expect(preview.locator('button[aria-label="暂停讲解"]')).toHaveCount(0);
+    await workspace.getByRole('button', { name: '上一页课件', exact: true }).click();
+    await expect(supplement.getByText('原生第 2 页：比较与分析', { exact: true })).toBeVisible();
+    await workspace.getByRole('button', { name: '下一页课件', exact: true }).click();
+    await expect(supplement.getByText('原生第 3 页：验证与改进', { exact: true })).toBeVisible();
+    await retainedMainLesson(preview);
+    expect(audit.actions).toEqual([]);
+    expect(audit.course().uiState?.teacherResourceProjection).toBeUndefined();
     const screenshot = info.outputPath('supplementary-native-slide.png');
     await page.screenshot({ path: screenshot, fullPage: true });
     await info.attach('supplementary-native-slide', { path: screenshot, contentType: 'image/png' });
 
-    await toggle.click();
+    await footer.getByRole('button', { name: '授课展示', exact: true }).click();
+    await expect(preview).toBeVisible();
+    await retainedMainLesson(preview);
+    expect(await preview.evaluate((element, original) => element === original, playerIdentity)).toBe(true);
+    await footer.getByRole('button', { name: '班级学情', exact: true }).click();
     await expect(preview).toBeHidden();
     await pressSpaceOutsidePlayer(page);
     await retainedMainLesson(preview);
     await expect(preview.locator('button[aria-label="暂停讲解"]')).toHaveCount(0);
-    await toggle.click();
+    await footer.getByRole('button', { name: '授课展示', exact: true }).click();
     await expect(preview).toBeVisible();
     await retainedMainLesson(preview);
 
     await page.getByRole('button', { name: '全屏授课', exact: true }).filter({ visible: true }).click();
     await expect(page.getByRole('button', { name: '退出全屏', exact: true })).toBeVisible();
-    await page.getByRole('button', { name: '授课展示', exact: true }).click();
-    await expect(preview).toBeVisible();
     await retainedMainLesson(preview);
-    const footer = page.getByRole('contentinfo', { name: '全屏课堂操作栏' });
     for (const name of ['AI 公开讨论', '教学建议', '课程目录', '收起课程目录']) {
       await expect(footer.getByRole('button', { name, exact: true })).toHaveCount(0);
     }
     await expect(page.getByRole('button', { name: /^(收起)?课程目录$/ })).toHaveCount(0);
-    await preview.getByRole('button', { name: '展开页面目录', exact: true }).click();
-    await expect(preview.getByTestId('scene-list')).toBeVisible();
-    await retainedMainLesson(preview);
-
-    await page.getByRole('button', { name: '班级学情', exact: true }).click();
+    await footer.getByRole('button', { name: '课堂讲解', exact: true }).click();
     await expect(preview).toBeHidden();
+    await expect(supplement.getByText('原生第 3 页：验证与改进', { exact: true })).toBeVisible();
     await pressSpaceOutsidePlayer(page);
     await retainedMainLesson(preview);
     await expect(preview.locator('button[aria-label="暂停讲解"]')).toHaveCount(0);
-    await page.getByRole('button', { name: '授课展示', exact: true }).click();
+    await footer.getByRole('button', { name: '授课展示', exact: true }).click();
     await expect(preview).toBeVisible();
     await retainedMainLesson(preview);
-    await page.getByRole('button', { name: '工具', exact: true }).click();
+    expect(await preview.evaluate((element, original) => element === original, playerIdentity)).toBe(true);
+    await footer.getByRole('button', { name: '工具', exact: true }).click();
     const tools = page.getByRole('dialog', { name: '课堂工具', exact: true });
     await expect(tools.getByRole('button', { name: '教学建议', exact: true })).toBeVisible();
     await page.screenshot({ path: info.outputPath('knowledge-teaching-tools.png') });
-    await tools.getByRole('button', { name: 'AI 公开讨论', exact: true }).click();
-    await expect(tools).toHaveCount(0);
-    await expect(page.getByRole('region', { name: 'AI 公开讨论工作台', exact: true })).toBeVisible();
-    await expect(preview).toBeHidden();
-    await pressSpaceOutsidePlayer(page);
+    await expect(tools.getByRole('button', { name: /公开讨论/ })).toHaveCount(0);
+    await expect(page.locator('[aria-label="AI 公开讨论工作台"]')).toHaveCount(0);
+    await tools.getByRole('button', { name: '教学建议', exact: true }).click();
+    await expect(page.getByRole('dialog', { name: '教学建议', exact: true })).toBeVisible();
     await retainedMainLesson(preview);
-    await expect(preview.locator('button[aria-label="暂停讲解"]')).toHaveCount(0);
-    await page.getByRole('button', { name: '授课展示', exact: true }).click();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(preview).toBeVisible();
     await retainedMainLesson(preview);
     await page.getByRole('button', { name: '退出全屏', exact: true }).click();
-    await expect(toggle).toBeVisible();
+    await expect(footer.getByRole('button', { name: '授课展示', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await retainedMainLesson(preview);
     for (const size of [{ width: 1366, height: 768 }, { width: 768, height: 576 }, { width: 1024, height: 576 }, { width: 1920, height: 1080 }, viewport]) {
       await page.setViewportSize(size);
@@ -367,6 +385,9 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1366, height: 768
     expect(audit.unexpected).toEqual([]);
     expect(audit.pageErrors).toEqual([]);
     expect(audit.consoleErrors).toEqual([]);
+    expect(audit.actions).toEqual([]);
+    expect(audit.course().uiState?.teacherResourceProjection).toBeUndefined();
+    expect(audit.course().aiLearningProgress).toEqual(studentProgress);
     expect(audit.writes.some(write => write.includes('/api/openmaic/progress') || write.includes('/api/learning-events'))).toBe(false);
   });
 }

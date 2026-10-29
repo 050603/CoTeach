@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   CheckCircle2,
   Clock3,
@@ -10,7 +10,6 @@ import {
   Eye,
   Lightbulb,
   LoaderCircle,
-  MessagesSquare,
   QrCode,
   Square,
   Users,
@@ -23,10 +22,11 @@ import { TeacherProjectAnalytics } from "@/components/classroom/teacher-project-
 import { TeacherKnowledgeAnalytics, TeacherPresentationAnalytics } from "@/components/classroom/teacher-presentation-analytics";
 import { TeacherClassroomReview, type ClassroomReviewFocus } from "@/components/classroom/teacher-knowledge-review";
 import { TeacherPresentationControls, TeacherPresentationHeader } from "@/components/classroom/teacher-presentation-chrome";
+import type { EvaluationFormNavigation } from "@/components/evaluation/evaluation-form";
+import { TeacherStudentScreenStatus } from "@/components/classroom/teacher-student-screen-status";
 import { TeacherPresentationActionsProvider } from "@/components/classroom/teacher-presentation-actions";
 import { LaunchReadingFollowUp } from "@/components/classroom/simple-stage-resources";
 import { TeacherOperationDrawer } from "@/components/classroom/teacher-operation-details";
-import { PublicDiscussionTeacherWorkspace } from "@/components/views/teacher/public-discussion-workspace";
 import presentationStyles from "@/components/classroom/teacher-presentation.module.css";
 import { useTeacherPresentation } from "@/hooks/use-teacher-presentation";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogTitle, Button, Dialog, DialogContent, DialogDescription, DialogTitle, SaveStatus } from "@/components/ui";
@@ -108,25 +108,33 @@ function ClassroomPage({ courseId }: { courseId: string }) {
   const transitionRef = useRef<{ scope: StageTransitionScope; running: boolean } | null>(stageTransition ? { scope: stageTransition.scope, running: false } : null);
   const [ending, setEnding] = useState(false);
   const [endError, setEndError] = useState<string>();
+  const evaluationNavigation = useRef<EvaluationFormNavigation>(null);
+  const [evaluationLeaving, setEvaluationLeaving] = useState(false);
+  const [evaluationLeaveError, setEvaluationLeaveError] = useState<string>();
+  const evaluationLeavingRef = useRef(false);
   const [endDialogOpen, setEndDialogOpen] = useState(false);
   const [dashboardFocus, setDashboardFocus] = useState<TeacherStageFocus>();
   const presentation = useTeacherPresentation();
   const presentationStage = course?.stages[course.currentStageIndex];
-  const presentationStageScope = `${course?.id}:${course?.currentStageIndex}:${presentationStage?.key}`;
+  const presentationStageScope = `${course?.id}:${course?.currentStageIndex}:${presentationStage?.key}:${course?.evaluationContractVersion}`;
+  const currentStageScope = useRef(presentationStageScope);
+  useLayoutEffect(() => {
+    currentStageScope.current = presentationStageScope;
+    return () => { currentStageScope.current = ""; };
+  }, [presentationStageScope]);
   const [appliedPresentationStage, setAppliedPresentationStage] = useState(presentationStageScope);
   const [reviewFocus, setReviewFocus] = useState<ClassroomReviewFocus>();
   const [practiceStudentId, setPracticeStudentId] = useState<string>();
-  const [presentationView, setPresentationView] = useState<TeacherPresentationView>(() => defaultTeacherPresentationView(presentationStage));
+  const [presentationView, setPresentationView] = useState<TeacherPresentationView>(() => defaultTeacherPresentationView(presentationStage, course?.evaluationContractVersion));
   if (appliedPresentationStage !== presentationStageScope) {
     setAppliedPresentationStage(presentationStageScope);
-    setPresentationView(defaultTeacherPresentationView(presentationStage));
+    setPresentationView(defaultTeacherPresentationView(presentationStage, course?.evaluationContractVersion));
     setReviewFocus(undefined);
     setPracticeStudentId(undefined);
   } else if ((presentationView === "student-work" && presentationStage?.view !== "ai-collaboration") || (presentationView === "classroom-review" && presentationStage?.key !== "ai-learning")) {
-    setPresentationView(defaultTeacherPresentationView(presentationStage));
+    setPresentationView(defaultTeacherPresentationView(presentationStage, course?.evaluationContractVersion));
   }
   const [presentationDetails, setPresentationDetails] = useState(false);
-  const [presentationDiscussion, setPresentationDiscussion] = useState(false);
   const [stageActionsTarget, setStageActionsTarget] = useState<HTMLDivElement | null>(null);
   const [stageLeadingActionsTarget, setStageLeadingActionsTarget] = useState<HTMLDivElement | null>(null);
   const [launchReadingOpen, setLaunchReadingOpen] = useState(false);
@@ -136,7 +144,6 @@ function ClassroomPage({ courseId }: { courseId: string }) {
   if (appliedDisplayScope !== displayScope) {
     setAppliedDisplayScope(displayScope);
     setPresentationDetails(false);
-    setPresentationDiscussion(false);
     setPresentationTool(null);
     setLaunchReadingOpen(false);
   }
@@ -244,6 +251,7 @@ function ClassroomPage({ courseId }: { courseId: string }) {
     setEnding(true);
     setEndError(undefined);
     try {
+      if (evaluationNavigation.current && !await evaluationNavigation.current.saveBeforeLeave()) throw new Error("当前评价尚未保存，请处理保存错误后再结束课堂。");
       if (saveState === "error") await retrySave();
       if (!await flushSaves()) throw new Error("课堂数据尚未保存，请重试");
       if (course.status !== "finished") endTeaching(course.id);
@@ -293,52 +301,59 @@ function ClassroomPage({ courseId }: { courseId: string }) {
     setTargetStageIndex(index);
   }
 
-  function confirmStage() {
-    if (!course || targetStageIndex === null || ending || transitionRef.current) return;
-    const gate = evaluateStageGate(course);
-    const gateOverridden = targetStageIndex > course.currentStageIndex && !gate.canAdvance;
-    const from = course.stages[course.currentStageIndex];
-    const to = course.stages[targetStageIndex];
-    const scope: StageTransitionScope = {
-      id: makeRecordId("transition"), owner: JSON.stringify([user.name, course.id]), courseId: course.id,
-      targetIndex: targetStageIndex, stageKey: to.key, label: to.key === "showcase" ? "成果汇报" : to.label,
-    };
-    const transitionAt = new Date().toISOString();
-    const classroomTiming = course.uiState?.classroomTiming
-      ? transitionClassroomStageTiming(
-          course.uiState.classroomTiming,
-          to.key,
-          transitionAt,
-        )
-      : undefined;
-    // Establish the barrier before the optimistic course update mounts its view.
-    transitionRef.current = { scope, running: true };
-    pendingStageTransitions.set(scope.owner, { scope, saving: true });
-    setStageTransition({ scope, saving: true });
-    updateCourse(course.id, {
-      currentStageIndex: targetStageIndex,
-      stageTransitions: [...(course.stageTransitions ?? []), {
-        id: scope.id,
-        baseStageVersion: course.stageVersion,
-        fromStageKey: from.key,
-        toStageKey: to.key,
-        gateStatus: gateOverridden ? "overridden" : "passed",
-        blockers: gate.blockers.map((item) => item.message),
-        warnings: gate.warnings.map((item) => item.message),
-        actor: user.name,
-        createdAt: transitionAt,
-      }],
-      uiState: {
-        ...(course.uiState ?? {}),
-        teacherResourceProjection: null,
-        resourceProjection: null,
-        ...(classroomTiming ? { classroomTiming } : {}),
-      },
-    });
-    setTargetStageIndex(null);
-    setDashboardFocus(undefined);
-    setPresentationTool(null);
-    void finishStageTransition(scope, false);
+  async function confirmStage() {
+    if (!course || targetStageIndex === null || ending || transitionRef.current || evaluationLeavingRef.current) return;
+    const sourceScope = presentationStageScope;
+    evaluationLeavingRef.current = true; setEvaluationLeaving(true); setEvaluationLeaveError(undefined);
+    try {
+      if (evaluationNavigation.current && !await evaluationNavigation.current.saveBeforeLeave()) throw new Error("当前评价尚未保存，请处理保存错误后再切换阶段。");
+      if (currentStageScope.current !== sourceScope) return;
+      const gate = evaluateStageGate(course);
+      const gateOverridden = targetStageIndex > course.currentStageIndex && !gate.canAdvance;
+      const from = course.stages[course.currentStageIndex];
+      const to = course.stages[targetStageIndex];
+      const scope: StageTransitionScope = {
+        id: makeRecordId("transition"), owner: JSON.stringify([user.name, course.id]), courseId: course.id,
+        targetIndex: targetStageIndex, stageKey: to.key, label: to.key === "showcase" ? "成果汇报" : to.label,
+      };
+      const transitionAt = new Date().toISOString();
+      const classroomTiming = course.uiState?.classroomTiming
+        ? transitionClassroomStageTiming(
+            course.uiState.classroomTiming,
+            to.key,
+            transitionAt,
+          )
+        : undefined;
+      // Establish the barrier before the optimistic course update mounts its view.
+      transitionRef.current = { scope, running: true };
+      pendingStageTransitions.set(scope.owner, { scope, saving: true });
+      setStageTransition({ scope, saving: true });
+      updateCourse(course.id, {
+        currentStageIndex: targetStageIndex,
+        stageTransitions: [...(course.stageTransitions ?? []), {
+          id: scope.id,
+          baseStageVersion: course.stageVersion,
+          fromStageKey: from.key,
+          toStageKey: to.key,
+          gateStatus: gateOverridden ? "overridden" : "passed",
+          blockers: gate.blockers.map((item) => item.message),
+          warnings: gate.warnings.map((item) => item.message),
+          actor: user.name,
+          createdAt: transitionAt,
+        }],
+        uiState: {
+          ...(course.uiState ?? {}),
+          teacherResourceProjection: null,
+          resourceProjection: null,
+          ...(classroomTiming ? { classroomTiming } : {}),
+        },
+      });
+      setTargetStageIndex(null);
+      setDashboardFocus(undefined);
+      setPresentationTool(null);
+      void finishStageTransition(scope, false);
+    } catch (cause) { setEvaluationLeaveError(cause instanceof Error ? cause.message : "评价尚未保存，请重试。"); }
+    finally { evaluationLeavingRef.current = false; setEvaluationLeaving(false); }
   }
 
   async function retryClassroomSave() {
@@ -352,14 +367,22 @@ function ClassroomPage({ courseId }: { courseId: string }) {
   }
 
   const isolatedView = presentationView === "analytics" || presentationView === "classroom-review";
-  const stageHidden = presentationDiscussion || (currentStage?.key !== "reflection" && isolatedView && !presentationDetails);
+  const stageHidden = currentStage?.key !== "reflection" && isolatedView && !presentationDetails;
 
   return (
-    <TeacherPresentationActionsProvider target={!presentationDiscussion && !stageHidden ? stageActionsTarget : null} leadingTarget={!stageHidden && currentStage?.key === "launch" ? stageLeadingActionsTarget : null}>
+    <TeacherPresentationActionsProvider target={!stageHidden ? stageActionsTarget : null} leadingTarget={!stageHidden && currentStage?.key === "launch" ? stageLeadingActionsTarget : null}>
     <DashboardShell role="teacher" userName={user.name} variant="bare" immersive hideAiSettings hideNotifications>
       <div className={cn("teacher-presentation", presentationStyles.shell)} data-stage={currentStage?.key}>
       <TeacherPresentationHeader
         course={course} degraded={presence.degraded} onlineCount={onlineCount}
+        onStudents={() => setPresentationTool("students")}
+        studentScreen={<TeacherStudentScreenStatus key={presentationStageScope} course={course} showcase={showcaseController} onReveal={(kind) => {
+          setPresentationDetails(false);
+          if (kind === "courseware") setReviewFocus(previous => ({ sequence: (previous?.sequence ?? 0) + 1, projection: true }));
+          if (kind === "resource" && course.uiState?.resourceProjection) setDashboardFocus({ stageKey: "launch", target: "reading", resourceId: course.uiState.resourceProjection.resourceId, revealProjection: Date.now() });
+          if (kind === "showcase" && showcaseController.data?.activePresentation) setDashboardFocus({ stageKey: "showcase", target: "student", studentId: showcaseController.data.activePresentation.studentId, revealProjection: Date.now() });
+          setPresentationView(kind === "courseware" ? "classroom-review" : "teaching");
+        }} />}
         fullscreen={presentation.active} onFullscreen={() => void (presentation.active ? presentation.exit() : presentation.enter())}
         fullscreenNotice={presentation.notice}
         timing={timingSnapshot} onTogglePause={toggleClassroomTimer} onResetTimer={resetActiveStageTimer}
@@ -374,24 +397,20 @@ function ClassroomPage({ courseId }: { courseId: string }) {
             {stageTransition.saving ? <p role="status" className="inline-flex items-center gap-2 text-sm text-[var(--pbl-text-muted)]"><LoaderCircle aria-hidden="true" className="animate-spin motion-reduce:animate-none" size={18} />正在切换到{stageTransition.scope.label}…</p>
               : <div role="alert" className="space-y-3 text-center text-sm"><p className="text-[var(--pbl-danger)]">{saveError ?? stageTransition.error}</p><Button onClick={() => void retryClassroomSave()}>重试阶段切换</Button></div>}
           </section> : <>
-          {currentStage?.key === "ai-learning" ? (
-            <PublicDiscussionTeacherWorkspace course={course} hidden={!presentationDiscussion} />
-          ) : null}
-
-          {currentStage && currentStage.key !== "reflection" && currentStage.key !== "ai-learning" && currentStage.key !== "make" && !presentationDiscussion && presentationView === "analytics" && !presentationDetails ? <TeacherPresentationAnalytics course={course} stageKey={currentStage.key} showcaseData={showcaseController.data} degraded={presence.degraded} onDetails={() => {
+          {currentStage && currentStage.key !== "reflection" && currentStage.key !== "ai-learning" && currentStage.key !== "make" && presentationView === "analytics" && !presentationDetails ? <TeacherPresentationAnalytics course={course} stageKey={currentStage.key} showcaseData={showcaseController.data} degraded={presence.degraded} onDetails={() => {
             if (currentStage.key === "launch") setLaunchReadingOpen(true);
             else if (currentStage.key === "showcase") { setPresentationDetails(false); setPresentationView("teaching"); }
             else setPresentationDetails(true);
           }} onStudentDetails={(studentId) => { setDashboardFocus({ stageKey: "ai-learning", target: "student", studentId, tab: "trajectory" }); setPresentationDetails(true); }} /> : null}
 
-          {currentStage?.key === "make" ? <TeacherProjectAnalytics key={`project-analytics:${presentationStageScope}`} course={course} active={!presentationDiscussion && presentationView === "analytics"} degraded={presence.degraded}
+          {currentStage?.key === "make" ? <TeacherProjectAnalytics key={`project-analytics:${presentationStageScope}`} course={course} active={presentationView === "analytics"} degraded={presence.degraded}
             onStudentWork={(studentId) => { setPracticeStudentId(studentId); setPresentationDetails(false); setPresentationView("student-work"); }} /> : null}
 
           {currentStage?.key === "ai-learning" ? <>
-            <TeacherKnowledgeAnalytics key={`analytics:${presentationStageScope}`} course={course} degraded={presence.degraded} active={!presentationDiscussion && presentationView === "analytics"}
+            <TeacherKnowledgeAnalytics key={`analytics:${presentationStageScope}`} course={course} degraded={presence.degraded} active={presentationView === "analytics"}
               onQuestionReview={() => { setReviewFocus((previous) => ({ sequence: (previous?.sequence ?? 0) + 1 })); setPresentationView("classroom-review"); }}
               onKnowledgeReview={(pointId) => { setReviewFocus((previous) => ({ sequence: (previous?.sequence ?? 0) + 1, pointId })); setPresentationView("classroom-review"); }} />
-            <TeacherClassroomReview key={`review:${presentationStageScope}:${course.aiLearningClassroomId}`} course={course} degraded={presence.degraded} active={!presentationDiscussion && presentationView === "classroom-review"} focus={reviewFocus} />
+            <TeacherClassroomReview key={`review:${presentationStageScope}:${course.aiLearningClassroomId}`} course={course} degraded={presence.degraded} active={presentationView === "classroom-review"} focus={reviewFocus} />
           </> : null}
 
           {currentStage ? (
@@ -402,6 +421,7 @@ function ClassroomPage({ courseId }: { courseId: string }) {
               key={currentStage.key}
             >
               <TeacherStageView
+                evaluationNavigationRef={evaluationNavigation}
                 active={!stageHidden}
                 selectedPracticeStudentId={practiceStudentId}
                 onSelectStudent={setPracticeStudentId}
@@ -410,7 +430,7 @@ function ClassroomPage({ courseId }: { courseId: string }) {
                 showcaseController={showcaseController}
                 fullscreen={presentation}
                 view={currentStage.view}
-                presentation={presentationDetails && currentStage.key !== "make" && currentStage.key !== "showcase" ? "workspace" : presentationView === "student-work" ? "teaching" : isolatedView ? "analytics" : "teaching"}
+                presentation={presentationView === "evaluation" ? "workspace" : presentationDetails && currentStage.key !== "make" && currentStage.key !== "showcase" ? "workspace" : presentationView === "student-work" ? "teaching" : isolatedView ? "analytics" : "teaching"}
                 showStudentWork={!presentationDetails && presentationView === "student-work"}
                 immersive
                 projectTimerControls={{ onTogglePause: toggleClassroomTimer, onAdjust: adjustActiveStage, onReset: resetActiveStageTimer }}
@@ -423,16 +443,15 @@ function ClassroomPage({ courseId }: { courseId: string }) {
       </div>
 
       <TeacherPresentationControls
-        stageTransitionPending={Boolean(stageTransition) || ending}
+        stageTransitionPending={Boolean(stageTransition) || ending || evaluationLeaving}
         stageActionsRef={setStageActionsTarget}
         leadingActionsRef={setStageLeadingActionsTarget}
         course={course}
         view={presentationView}
         details={presentationDetails}
-        discussion={presentationDiscussion}
-        onView={(view) => { setPresentationDetails(false); setPresentationDiscussion(false); setDashboardFocus(undefined); setPresentationView(view); }}
-        onWorkspace={() => { if (currentStage?.key === "make" || currentStage?.key === "showcase") return; setPresentationDiscussion(false); setPresentationDetails(true); }}
-        onDetailsClose={() => { setPresentationDetails(false); setPresentationDiscussion(false); setDashboardFocus(undefined); }}
+        onView={(view) => { setPresentationDetails(false); setDashboardFocus(undefined); setPresentationView(view); }}
+        onWorkspace={() => { if (currentStage?.key === "make" || currentStage?.key === "showcase") return; setPresentationDetails(true); }}
+        onDetailsClose={() => { setPresentationDetails(false); setDashboardFocus(undefined); }}
         onStage={requestStage}
         onTools={() => setPresentationTool("tools")}
         onEnd={() => setEndDialogOpen(true)}
@@ -453,7 +472,6 @@ function ClassroomPage({ courseId }: { courseId: string }) {
             <Button onClick={() => setPresentationTool("students")} variant="outline"><Users size={18} />在线学生</Button>
             <Link className={buttonVariants({ variant: "outline" })} href={`/teacher/prepare/${course.platformContext?.templateId ?? course.id}/preview`} target="_blank" rel="noopener noreferrer"><Eye size={18} />查看课程</Link>
             <Button onClick={() => setPresentationTool("advice")} variant="outline"><Lightbulb size={18} />教学建议</Button>
-            {currentStage?.key === "ai-learning" ? <Button aria-pressed={presentationDiscussion} onClick={() => { setPresentationTool(null); setPresentationDetails(false); setPresentationDiscussion(true); setDashboardFocus(undefined); }} variant="outline"><MessagesSquare size={18} />AI 公开讨论</Button> : null}
             {course.currentStageIndex < course.stages.length - 1 ? <Button disabled={Boolean(stageTransition) || ending} onClick={() => { setPresentationTool(null); setEndDialogOpen(true); }} variant="outline" className="text-red-800"><Square size={18} />结束课堂</Button> : null}
           </div> : null}
           {presentationTool === "invite" ? <InvitePanel code={course.inviteCode} onCopy={() => course.inviteCode ? copyTextToClipboard(normalizeInviteCode(course.inviteCode)).then(() => true, () => false) : Promise.resolve(false)} accessHref={`/teacher/classes/${course.platformContext?.offeringId ?? ""}/access`} /> : null}
@@ -461,7 +479,7 @@ function ClassroomPage({ courseId }: { courseId: string }) {
         </DialogContent>
       </Dialog>
 
-      {targetStageIndex !== null ? <StageGateDialog course={course} onConfirm={confirmStage} onOpenChange={(open) => { if (!open) setTargetStageIndex(null); }} open targetIndex={targetStageIndex} presentation /> : null}
+      {targetStageIndex !== null ? <StageGateDialog course={course} onConfirm={() => void confirmStage()} pending={evaluationLeaving} error={evaluationLeaveError} onOpenChange={(open) => { if (!open && !evaluationLeaving) { setTargetStageIndex(null); setEvaluationLeaveError(undefined); } }} open targetIndex={targetStageIndex} presentation /> : null}
 
       <AlertDialog onOpenChange={setEndDialogOpen} open={endDialogOpen}>
         <AlertDialogContent className={presentationStyles.dialog}>

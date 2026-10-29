@@ -1,3 +1,4 @@
+import { isActiveAdministrator } from "@/lib/platform/access";
 import { createHash, randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -23,6 +24,7 @@ type UploadedTextbookInput = {
 };
 
 const detailInclude = {
+  maintainer: { select: { id: true, displayName: true, username: true } },
   currentRevision: true,
   revisions: { orderBy: { revision: "desc" as const } },
 } satisfies Prisma.TextbookInclude;
@@ -74,6 +76,7 @@ function textbookSummary(textbook: Prisma.TextbookGetPayload<{ include: typeof d
     description: textbook.description,
     maintainerId: textbook.maintainerId,
     ownerId: textbook.maintainerId,
+    owner: textbook.maintainer,
     status: textbook.status,
     archivedAt: textbook.archivedAt?.toISOString() ?? null,
     currentRevision: current ? revisionSummary(current) : null,
@@ -82,10 +85,11 @@ function textbookSummary(textbook: Prisma.TextbookGetPayload<{ include: typeof d
   };
 }
 
-export async function listTextbooks(input: { query?: string; includeArchived?: boolean; revisionStatus?: string } = {}) {
+export async function listTextbooks(input: { query?: string; includeArchived?: boolean; revisionStatus?: string; maintainerId?: string } = {}) {
   const query = input.query?.normalize("NFC").trim().slice(0, 200);
   const textbooks = await prisma.textbook.findMany({
     where: {
+      ...(input.maintainerId ? { maintainerId: input.maintainerId } : {}),
       ...(input.includeArchived ? {} : { status: { not: "ARCHIVED" } }),
       ...(input.revisionStatus ? { currentRevision: { is: { status: input.revisionStatus } } } : {}),
       ...(query ? { OR: [{ title: { contains: query, mode: "insensitive" } }, { author: { contains: query, mode: "insensitive" } }] } : {}),
@@ -239,7 +243,7 @@ export async function getTextbookDetails(id: string) {
 export async function updateTextbook(id: string, maintainerId: string, patch: { title?: string; author?: string | null; archived?: boolean }) {
   const textbook = await prisma.textbook.findUnique({ where: { id }, select: { maintainerId: true } });
   if (!textbook) throw new TextbookError("TEXTBOOK_NOT_FOUND", "教材不存在。", 404);
-  if (textbook.maintainerId !== maintainerId) throw new TextbookError("TEXTBOOK_FORBIDDEN", "只有上传者可以维护这本教材。", 403);
+  if (textbook.maintainerId !== maintainerId && !await isActiveAdministrator(maintainerId)) throw new TextbookError("TEXTBOOK_FORBIDDEN", "只有上传者可以维护这本教材。", 403);
   const updated = await prisma.textbook.update({
     where: { id },
     data: {
@@ -262,7 +266,7 @@ export async function getTextbookJob(id: string) {
 export async function retryTextbookIngest(id: string, maintainerId: string) {
   const textbook = await prisma.textbook.findUnique({ where: { id }, include: detailInclude });
   if (!textbook) throw new TextbookError("TEXTBOOK_NOT_FOUND", "教材不存在。", 404);
-  if (textbook.maintainerId !== maintainerId) throw new TextbookError("TEXTBOOK_FORBIDDEN", "只有上传者可以重试教材解析。", 403);
+  if (textbook.maintainerId !== maintainerId && !await isActiveAdministrator(maintainerId)) throw new TextbookError("TEXTBOOK_FORBIDDEN", "只有上传者可以重试教材解析。", 403);
   const revision = textbook.currentRevision ?? textbook.revisions[0];
   if (!revision) throw new TextbookError("TEXTBOOK_REVISION_NOT_FOUND", "教材没有可重试的版本。", 404);
   const current = await latestJob(revision.id);

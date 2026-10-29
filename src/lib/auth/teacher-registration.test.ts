@@ -4,6 +4,8 @@ import { TeacherRegistrationSchema } from "./teacher-registration";
 describe("TeacherRegistrationSchema", () => {
   it("normalizes a valid username and teacher name", () => {
     const parsed = TeacherRegistrationSchema.parse({
+      school: "示例学校",
+      contact: "teacher@example.test",
       username: " Teacher.Admin ",
       displayName: " 王老师 ",
       password: "correct-horse-battery-staple",
@@ -17,7 +19,9 @@ describe("TeacherRegistrationSchema", () => {
   it("rejects weak passwords and unsupported usernames", () => {
     expect(
       TeacherRegistrationSchema.safeParse({
-        username: "教师账号",
+        school: "示例学校",
+      contact: "teacher@example.test",
+      username: "教师账号",
         displayName: "王老师",
         password: "short",
         confirmPassword: "short",
@@ -27,6 +31,8 @@ describe("TeacherRegistrationSchema", () => {
 
   it("accepts a ten-character password", () => {
     const parsed = TeacherRegistrationSchema.safeParse({
+      school: "示例学校",
+      contact: "teacher@example.test",
       username: "teacher",
       displayName: "李老师",
       password: "openpbl123",
@@ -38,6 +44,8 @@ describe("TeacherRegistrationSchema", () => {
 
   it("rejects a password shorter than ten characters", () => {
     const parsed = TeacherRegistrationSchema.safeParse({
+      school: "示例学校",
+      contact: "teacher@example.test",
       username: "teacher",
       displayName: "李老师",
       password: "openpbl12",
@@ -49,6 +57,8 @@ describe("TeacherRegistrationSchema", () => {
 
   it("rejects mismatched password confirmation", () => {
     const parsed = TeacherRegistrationSchema.safeParse({
+      school: "示例学校",
+      contact: "teacher@example.test",
       username: "teacher",
       displayName: "王老师",
       password: "correct-horse-battery-staple",

@@ -2,7 +2,7 @@ import { jwtVerify, type JWTPayload } from "jose";
 import { getHs256VerificationKey } from "./hmac-verification-key";
 
 type ProxyAuthClaims = JWTPayload & {
-  role: "teacher" | "student";
+  role: "teacher" | "student" | "admin";
   sv: number;
 };
 
@@ -16,14 +16,14 @@ export function hasValidProxyAuthClaims(
   payload: JWTPayload,
 ): payload is ProxyAuthClaims {
   if (
-    (payload.role !== "teacher" && payload.role !== "student") ||
+    (payload.role !== "teacher" && payload.role !== "admin" && payload.role !== "student") ||
     typeof payload.sub !== "string" ||
     !Number.isSafeInteger(payload.sv) ||
     Number(payload.sv) < 1
   ) {
     return false;
   }
-  if (payload.role === "teacher") {
+  if (payload.role !== "student") {
     return (
       typeof payload.username === "string" &&
       typeof payload.displayName === "string"

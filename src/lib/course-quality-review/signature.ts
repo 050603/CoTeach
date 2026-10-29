@@ -12,6 +12,15 @@ function canonical(value: unknown): unknown {
 /** Review stamps cover teaching facts and the exact draft; diagnostics cannot invalidate themselves. */
 export function computeCourseQualitySignature(course: Course, classroom: PersistedClassroomData): string {
   const content = course.content;
+  const reviewedStagePlan = content.stagePlan?.stageMode === "configurable" ? {
+    ...content.stagePlan,
+    stages: content.stagePlan.stages.map((stage) => {
+      if (stage.key === "ai-learning") return stage;
+      const { enabled: _enabled, ...teachingFacts } = stage;
+      void _enabled;
+      return teachingFacts;
+    }),
+  } : content.stagePlan;
   // Classroom conduct settings do not change the reviewed teaching material.
   const { documentPasteMonitoringEnabled: _monitoring, ...teachingConfig } = course.pblConfig ?? {};
   void _monitoring;
@@ -21,7 +30,7 @@ export function computeCourseQualitySignature(course: Course, classroom: Persist
       drivingQuestion: course.drivingQuestion, learningObjectives: course.learningObjectives,
       expectedOutcome: course.expectedOutcome, hours: course.hours, pblConfig: course.pblConfig ? teachingConfig : undefined,
       resources: course.resources?.map(({ downloadedBy: _downloadedBy, ...resource }) => { void _downloadedBy; return resource; }),
-      resourcePackage: activeCourseResourcePackage(course), stagePlan: content.stagePlan,
+      resourcePackage: activeCourseResourcePackage(course), stagePlan: reviewedStagePlan,
       ...(content.preparationSource === 'collaborative-preparation' ? {
         preparationSource: content.preparationSource, confirmedPreparation: activeConfirmedPreparation(course),
       } : {}),

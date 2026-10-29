@@ -151,7 +151,6 @@ async function mountPreparedLecture(page: Page, audioMode: 'stored' | 'missing' 
     if (pathname === `/api/courses/${courseId}/events`) return json({ events: [], nextCursor: '0', hasMore: false, courseVersion: 1 });
     if (pathname === `/api/courses/${courseId}/presence`) return json({ members: [] });
     if (pathname === `/api/courses/${courseId}/projection`) return json({ courseId, courseVersion: 1, projectionVersion: 0, resourceProjection: null, teacherResourceProjection: null });
-    if (pathname === `/api/courses/${courseId}/public-discussion`) return json({ enabled: false, session: null });
     if (pathname === `/api/courses/${courseId}/actions`) return json({ success: true, courseVersion: 1 });
     if (pathname === '/api/openmaic/classroom') return json({ success: true, classroom: {
       stage: { id: classroomId, name: course.name, createdAt: now, updatedAt: now },

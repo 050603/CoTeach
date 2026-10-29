@@ -10,7 +10,7 @@ const courseId = "e2e-showcase-layout";
 const studentId = "e2e-showcase-student";
 const fixedTime = "2026-09-25T00:00:00.000Z";
 
-for (const profile of desktopAcceptanceProfiles([{ width: 1024, height: 576 }, { width: 1366, height: 768 }, { width: 390, height: 844 }])) {
+for (const profile of desktopAcceptanceProfiles([{ width: 1024, height: 576 }, { width: 1366, height: 768 }, { width: 1920, height: 1080 }, { width: 768, height: 576 }, { width: 390, height: 844 }])) {
   const { viewport } = profile;
   test(`student material workspace fits ${viewport.width}x${viewport.height} ${profile.name}`, async ({ browser }, testInfo) => {
     test.setTimeout(60_000);
@@ -63,7 +63,7 @@ for (const profile of desktopAcceptanceProfiles([{ width: 1024, height: 576 }, {
       const path = new URL(route.request().url()).pathname;
       const json = (value: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(value) });
       if (path === `/api/courses/${courseId}/showcase/artifacts/showcase-pdf`) return route.fulfill({ status: 200, contentType: "application/pdf", body: pdfBytes });
-      if (path === `/api/courses/${courseId}/showcase/artifacts/showcase-document`) return json({ html: "<h1>项目成果页眉</h1><p>校园用能记录</p><table><tbody><tr><th>区域</th><th>节能量</th></tr><tr><td>教室</td><td>20%</td></tr></tbody></table>" });
+      if (path === `/api/courses/${courseId}/showcase/artifacts/showcase-document`) return json({ html: `<h1>项目成果页眉</h1><p>校园用能记录</p><table><tbody><tr><th>区域</th><th>节能量</th></tr><tr><td>教室</td><td>20%</td></tr></tbody></table>${Array.from({ length: 24 }, (_, index) => `<h2>第 ${index + 1} 次观察</h2><p>记录教室照明、设备运行时间与校园用能变化，根据真实观察提出改进建议，并说明方案的适用条件。</p>`).join("")}<p>文档末尾：节能方案与实施建议</p>` });
       if (path === "/api/auth/me") return json({ user: { id: studentId, role: "student", name: "测试学生", displayName: "测试学生" } });
       if (path === "/api/courses") return json({ courses: [course], user: { role: "student", name: "测试学生" }, studentId, studentName: "测试学生", joinedCourseId: courseId, hydrated: true, updatedAt: fixedTime });
       if (path === `/api/courses/${courseId}/state`) return json({ course, eventCursor: "0" });
@@ -86,6 +86,20 @@ for (const profile of desktopAcceptanceProfiles([{ width: 1024, height: 576 }, {
     const pdfShot = testInfo.outputPath(`student-showcase-pdf-${viewport.width}x${viewport.height}.png`);
     await captureDesktopScreenshot(page, pdfShot, true);
     await testInfo.attach("student-showcase-pdf", { path: pdfShot, contentType: "image/png" });
+    const sidebar = page.getByRole("complementary", { name: "汇报操作" });
+    const sidebarBox = await sidebar.boundingBox();
+    expect(sidebarBox).not.toBeNull();
+    const help = sidebar.getByRole("button", { name: "查看汇报帮助" });
+    await expect(help).toHaveText("");
+    const helpBox = (await help.boundingBox())!;
+    const titleBox = (await sidebar.getByRole("heading", { name: "成果汇报", exact: true }).boundingBox())!;
+    expect(Math.abs(helpBox.y + helpBox.height / 2 - titleBox.y - titleBox.height / 2)).toBeLessThanOrEqual(1);
+    expect(sidebarBox!.x + sidebarBox!.width - helpBox.x - helpBox.width).toBeLessThanOrEqual(20);
+    const uploadBox = (await sidebar.locator("label").filter({ has: page.locator('input[type="file"]') }).boundingBox())!;
+    const queueButton = sidebar.getByRole("button", { name: "汇报顺序 · 1 人" });
+    const queueButtonBox = (await queueButton.boundingBox())!;
+    expect(Math.abs(uploadBox.y - queueButtonBox.y)).toBeLessThanOrEqual(1);
+    const contentWidth = await sidebar.evaluate((element) => element.parentElement!.clientWidth);
     const geometry = await preview.evaluate((element) => {
       const rect = element.getBoundingClientRect();
       return { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, height: rect.height, viewportWidth: window.innerWidth, viewportHeight: window.innerHeight, scrollWidth: document.documentElement.scrollWidth };
@@ -93,13 +107,16 @@ for (const profile of desktopAcceptanceProfiles([{ width: 1024, height: 576 }, {
     expect(geometry.left).toBeGreaterThanOrEqual(0);
     expect(geometry.right).toBeLessThanOrEqual(geometry.viewportWidth + 1);
     expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.viewportWidth + 1);
-    if (geometry.viewportWidth > 700) {
-      // Native zoom can round a CSS minimum to a whole layout pixel.
-      expect(geometry.height + 1).toBeGreaterThanOrEqual((geometry.viewportHeight - geometry.top + 45) * .7);
+    if (contentWidth > 767) {
+      expect(sidebarBox!.x + sidebarBox!.width).toBeLessThan(geometry.left);
+      expect(Math.abs(sidebarBox!.y - geometry.top)).toBeLessThanOrEqual(1);
+      if (geometry.viewportHeight >= 500) {
+        expect(geometry.height).toBeGreaterThanOrEqual((geometry.viewportHeight - geometry.top) * .9);
+        expect(geometry.bottom).toBeLessThanOrEqual(geometry.viewportHeight);
+      }
+    } else {
+      expect(sidebarBox!.y + sidebarBox!.height).toBeLessThan(geometry.top);
     }
-    // A short landscape viewport scrolls between the complete canvas and the
-    // toolbar. Verify both are reachable instead of requiring the whole panel
-    // (including its controls) to fit above the fold at the same time.
     const next = page.getByRole("button", { name: "下一页" });
     await next.scrollIntoViewIfNeeded();
     await expect.poll(() => visibleLayoutClipping(next)).toBeLessThanOrEqual(1);
@@ -114,6 +131,16 @@ for (const profile of desktopAcceptanceProfiles([{ width: 1024, height: 576 }, {
     const documentPreview = page.locator('[aria-label="最终文档预览"]');
     await expect(documentPreview.getByText("项目成果页眉")).toBeVisible();
     await expect(documentPreview.getByRole("table")).toBeVisible();
+    await documentPreview.scrollIntoViewIfNeeded();
+    const documentBox = await preview.boundingBox();
+    const pageScroll = await page.evaluate(() => window.scrollY);
+    await documentPreview.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await expect(documentPreview.getByText("文档末尾：节能方案与实施建议")).toBeInViewport({ ratio: 1 });
+    expect(await preview.boundingBox()).toEqual(documentBox);
+    expect(await page.evaluate(() => window.scrollY)).toBe(pageScroll);
+    const documentShot = testInfo.outputPath(`student-showcase-document-${viewport.width}x${viewport.height}.png`);
+    await captureDesktopScreenshot(page, documentShot, true);
+    await testInfo.attach("student-showcase-document", { path: documentShot, contentType: "image/png" });
     await page.getByRole("button", { name: "选择主汇报资料" }).click();
     await page.getByRole("searchbox", { name: "搜索材料" }).fill("代码");
     await page.getByRole("option", { name: /数据分析代码/ }).click();
@@ -122,18 +149,31 @@ for (const profile of desktopAcceptanceProfiles([{ width: 1024, height: 576 }, {
     await page.getByRole("option", { name: /校园能源观察成果/ }).click();
     await page.getByRole("button", { name: "逐页演示" }).click();
     await expect(page.getByText("2 / 2", { exact: true })).toBeVisible();
-    const sidebar = page.getByTestId("student-showcase-sidebar");
-    await expect(sidebar.getByRole("heading", { name: "汇报顺序 · 1 人" })).toBeVisible();
-    await expect(sidebar.getByText("测试学生 · 我")).toBeVisible();
-    await expect(page.getByRole("dialog", { name: "汇报队列与流程" })).toHaveCount(0);
-    const queueLayout = await sidebar.evaluate((node) => {
-      const rail = node.getBoundingClientRect();
-      const preview = document.querySelector('[data-testid="large-artifact-preview"]')?.getBoundingClientRect();
-      const workspace = node.parentElement?.getBoundingClientRect();
-      return { railLeft: rail.left, railTop: rail.top, previewRight: preview?.right ?? 0, previewBottom: preview?.bottom ?? 0, workspaceWidth: workspace?.width ?? 0 };
-    });
-    if (queueLayout.workspaceWidth >= 1100) expect(queueLayout.railLeft).toBeGreaterThan(queueLayout.previewRight);
-    else expect(queueLayout.railTop).toBeGreaterThanOrEqual(queueLayout.previewBottom);
+    const status = page.getByRole("region", { name: "当前汇报状态" });
+    await expect(status).toContainText("轮到你汇报，请到讲台准备");
+    await expect(status).toContainText("当前：测试学生");
+    await status.scrollIntoViewIfNeeded();
+    await expect(status).toBeInViewport({ ratio: 1 });
+    await help.click();
+    await expect(page.getByRole("dialog", { name: "汇报材料帮助" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(help).toBeFocused();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(queueButton).toHaveAttribute("aria-expanded", "false");
+    const previewBeforeQueue = await preview.boundingBox();
+    await queueButton.click();
+    const queue = sidebar.getByRole("region", { name: "汇报顺序" });
+    await expect(queue.getByText("测试学生 · 我")).toBeVisible();
+    await expect(queueButton).toHaveAttribute("aria-expanded", "true");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    if (contentWidth > 767) expect(await preview.boundingBox()).toEqual(previewBeforeQueue);
+    await queue.scrollIntoViewIfNeeded();
+    const queueShot = testInfo.outputPath(`student-showcase-queue-${viewport.width}x${viewport.height}.png`);
+    await captureDesktopScreenshot(page, queueShot, true);
+    await testInfo.attach("student-showcase-queue", { path: queueShot, contentType: "image/png" });
+    await queueButton.click();
+    await expect(queue).toBeHidden();
+    await expect(queueButton).toBeFocused();
     const shot = testInfo.outputPath(`student-showcase-${viewport.width}x${viewport.height}.png`);
     await captureDesktopScreenshot(page, shot, true);
     await testInfo.attach("student-showcase", { path: shot, contentType: "image/png" });

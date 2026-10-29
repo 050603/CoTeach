@@ -315,11 +315,10 @@ describe('compileDiagramComponent', () => {
     expect(nativeSlideCollisions(elements)).toEqual([]);
   });
 
-  it('still rejects cross-group edges, forward skips and multiple feedback edges in one group', () => {
+  it('still rejects cross-group edges and forward skips', () => {
     for (const [edge, error] of [
       [{ from: 'stage4', to: 'imp1' }, /cross-group/],
       [{ from: 'imp1', to: 'imp4' }, /point backward/],
-      [{ from: 'imp4', to: 'imp2' }, /at most one feedback/],
     ] as const) expect(() => compileDiagramComponent({ ...frameworkAndImplementation,
       edges: [...frameworkAndImplementation.edges!, edge] })).toThrow(error);
   });
@@ -1219,6 +1218,71 @@ describe('compileDiagramComponent', () => {
     expect(lines[3]).toMatchObject({ style: 'dashed', points: ['', 'arrow'] });
     expect(lines[3]!.cubic).toHaveLength(2);
     expect(elements.filter((element) => element.type === 'text')).toHaveLength(2);
+  });
+
+  it.each(['horizontal', 'vertical'] as const)('routes every %s feedback edge in a separate measured lane', async (orientation) => {
+    const diagram: DiagramComponent = { type: 'diagram', id: 'returns', topology: 'sequence',
+      left: 50, top: 100, width: 900, height: 400, orientation,
+      nodes: ['范围', '抽取', '对齐', '校验', '存储'].map((label, i) => ({ id: `n${i}`, label })),
+      edges: [{ from: 'n3', to: 'n1', label: '修正抽取' }, { from: 'n3', to: 'n0', label: '修改模式' },
+        { from: 'n4', to: 'n0', label: '持续更新' }] };
+    const before = structuredClone(diagram);
+    const elements = await compileMeasuredDiagramComponent(diagram, fontMeasure, { nodeFontSize: 18, preserveNativeComposition: true });
+    const nodes = elements.filter((element): element is PPTShapeElement => element.type === 'shape');
+    const lines = elements.filter((element): element is PPTLineElement => element.type === 'line');
+    expect(lines).toHaveLength(7);
+    expect(lines.slice(0, 4).every((line) => line.style === 'solid')).toBe(true);
+    const returns = lines.slice(4);
+    expect(returns.every((line) => line.style === 'dashed' && line.cubic?.length === 2 && line.points[1] === 'arrow')).toBe(true);
+    expect(new Set(returns.map((line) => line.cubic![0]![orientation === 'vertical' ? 0 : 1]
+      + (orientation === 'vertical' ? line.left : line.top))).size).toBe(3);
+    for (const [index, edge] of diagram.edges!.entries()) {
+      const line = returns[index]!;
+      expect(onBoundary(absoluteStart(line), nodes.find((node) => node.id === `returns-node-${edge.from}`)!)).toBe(true);
+      expect(onBoundary(absoluteEnd(line), nodes.find((node) => node.id === `returns-node-${edge.to}`)!)).toBe(true);
+      expect(elements).toContainEqual(expect.objectContaining({ type: 'text', content: expect.stringContaining(edge.label!) }));
+    }
+    expect(nativeSlideCollisions(elements)).toEqual([]);
+    expect(diagram).toEqual(before);
+  });
+
+  it('keeps multiple returns within their independent ordered group', async () => {
+    const diagram: DiagramComponent = { type: 'diagram', id: 'grouped-returns', topology: 'sequence',
+      left: 50, top: 100, width: 900, height: 400,
+      nodes: ['目标', '抽取', '校验', '存储', '输入', '输出'].map((label, i) => ({ id: `n${i}`, label })),
+      sequenceGroups: [{ id: 'build', nodeIds: ['n0', 'n1', 'n2', 'n3'] }, { id: 'use', nodeIds: ['n4', 'n5'] }],
+      edges: [{ from: 'n0', to: 'n1' }, { from: 'n1', to: 'n2' }, { from: 'n2', to: 'n3' },
+        { from: 'n4', to: 'n5' }, { from: 'n2', to: 'n1', label: '修正' }, { from: 'n2', to: 'n0', label: '改模式' }] };
+    const elements = await compileMeasuredDiagramComponent(diagram, fontMeasure, { nodeFontSize: 18, preserveNativeComposition: true });
+    const lines = elements.filter((element): element is PPTLineElement => element.type === 'line');
+    expect(lines).toHaveLength(6);
+    expect(lines.filter((line) => line.style === 'dashed')).toHaveLength(2);
+    expect(nativeSlideCollisions(elements)).toEqual([]);
+    await expect(compileMeasuredDiagramComponent({ ...diagram, edges: [...diagram.edges!, { from: 'n3', to: 'n4' }] },
+      fontMeasure, { preserveNativeComposition: true, retainDraftOnAllocationFailure: true, onDiagnostic: () => {} }))
+      .rejects.toThrow(/cross-group/);
+  });
+
+  it('retains inferred adjacent steps and all returns only with an explicit allocation diagnosis', async () => {
+    const diagram: DiagramComponent = { type: 'diagram', id: 'review-returns', topology: 'sequence',
+      left: 60, top: 180, width: 400, height: 100,
+      nodes: ['确定领域与模式', '采集并抽取实体与关系', '实体对齐与融合', '质量校验', '存储并持续更新']
+        .map((label, i) => ({ id: `n${i}`, label })),
+      edges: [{ from: 'n3', to: 'n1', label: '发现问题时返回修正' }, { from: 'n3', to: 'n0', label: '必要时修改模式' }] };
+    await expect(compileMeasuredDiagramComponent(diagram, fontMeasure, { preserveNativeComposition: true }))
+      .rejects.toBeInstanceOf(DiagramAllocationError);
+    const diagnostics: string[] = [];
+    const elements = await compileMeasuredDiagramComponent(diagram, fontMeasure, {
+      preserveNativeComposition: true, retainDraftOnAllocationFailure: true, onDiagnostic: (message) => diagnostics.push(message) });
+    expect(elements.filter((element) => element.type === 'shape')).toHaveLength(5);
+    expect(elements.filter((element) => element.type === 'line')).toHaveLength(6);
+    expect(elements.filter((element) => element.type === 'line' && element.style === 'dashed')).toHaveLength(2);
+    expect(diagnostics).toEqual([expect.stringContaining('retaining the complete graph')]);
+    for (const invalid of [
+      [...diagram.edges!, diagram.edges![0]!], [...diagram.edges!, { from: 'n0', to: 'n3' }],
+      [...diagram.edges!, { from: 'n3', to: 'missing' }],
+    ]) await expect(compileMeasuredDiagramComponent({ ...diagram, edges: invalid }, fontMeasure, {
+      preserveNativeComposition: true, retainDraftOnAllocationFailure: true, onDiagnostic: () => {} })).rejects.toThrow(/duplicate|point backward|unknown/);
   });
 
   it('folds seven four-character steps into readable rows with all directed edges and labels', async () => {

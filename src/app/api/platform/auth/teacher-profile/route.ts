@@ -21,7 +21,7 @@ export async function PATCH(request: Request) {
   if (csrf) return csrf;
   const auth = await authenticateRequest(request, "teacher");
   if ("response" in auth) return auth.response;
-  if (auth.claims.role !== "teacher" || !auth.claims.sub) return jsonError(request, "UNAUTHORIZED", "登录状态已失效", 401);
+  if (auth.claims.role === "student" || !auth.claims.sub) return jsonError(request, "UNAUTHORIZED", "登录状态已失效", 401);
 
   const parsed = schema.safeParse(await request.json().catch(() => null));
   if (!parsed.success || (!parsed.data.displayName && !parsed.data.newPassword)) return jsonError(request, "INVALID_INPUT", "请填写要更新的个人信息", 400);
@@ -30,7 +30,7 @@ export async function PATCH(request: Request) {
     return jsonError(request, "INVALID_PASSWORD", `请确认当前密码和新密码；${PASSWORD_LENGTH_HINT}`, 400);
   }
 
-  const user = await prisma.user.findFirst({ where: { id: auth.claims.sub, role: { in: ["TEACHER", "teacher"] }, status: { in: ["ACTIVE", "active"] } } });
+  const user = await prisma.user.findFirst({ where: { id: auth.claims.sub, role: { in: ["TEACHER", "teacher", "ADMIN", "admin"] }, status: { in: ["ACTIVE", "active"] } } });
   if (!user) return jsonError(request, "UNAUTHORIZED", "教师账号不存在或已停用", 401);
   if (newPassword && !(await verifyPassword(currentPassword!, user.passwordHash))) return jsonError(request, "CURRENT_PASSWORD_INVALID", "当前密码不正确", 400);
 
@@ -41,8 +41,8 @@ export async function PATCH(request: Request) {
       ...(newPassword ? { passwordHash: await hashPassword(newPassword), sessionVersion: { increment: 1 } } : {}),
     },
   });
-  const signed = await signTeacherToken({ teacherId: updated.id, username: updated.username, displayName: updated.displayName, sessionVersion: updated.sessionVersion });
+  const signed = await signTeacherToken({ role: auth.claims.role, teacherId: updated.id, username: updated.username, displayName: updated.displayName, sessionVersion: updated.sessionVersion });
   const cookie = getAuthCookieOptions(signed.maxAge);
   const cookieValue = `${TEACHER_COOKIE_NAME}=${encodeURIComponent(signed.token)}; Path=${cookie.path}; Max-Age=${cookie.maxAge}; HttpOnly; SameSite=${cookie.sameSite}${cookie.secure ? "; Secure" : ""}`;
-  return Response.json({ user: { username: updated.username, displayName: updated.displayName, role: "teacher" } }, { headers: { "Set-Cookie": cookieValue, "Cache-Control": "no-store" } });
+  return Response.json({ user: { username: updated.username, displayName: updated.displayName, role: auth.claims.role } }, { headers: { "Set-Cookie": cookieValue, "Cache-Control": "no-store" } });
 }

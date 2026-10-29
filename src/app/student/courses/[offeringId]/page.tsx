@@ -11,14 +11,13 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
-  ClipboardList,
   FileText,
   LockKeyhole,
   LoaderCircle,
-  Play,
   Sparkles,
 } from "lucide-react";
 import { CoTeachLogo } from "@/components/brand/coteach-logo";
+import { ActivityTypeIcon } from "@/components/platform/activity-type-icon";
 import {
   CourseCover,
   courseDate,
@@ -145,17 +144,6 @@ function loadReadReminders(storageKey: string): string[] {
   return Array.isArray(stored)
     ? stored.filter((item): item is string => typeof item === "string")
     : [];
-}
-
-function ActivityIcon({ type }: { type: string }) {
-  const value = normalized(type);
-  const Icon =
-    value === "classroom"
-      ? Play
-      : ["form", "quiz", "assignment"].includes(value)
-        ? ClipboardList
-        : FileText;
-  return <Icon aria-hidden="true" size={16} />;
 }
 
 function CourseTopbar({
@@ -586,9 +574,7 @@ export default function StudentCoursePage() {
                                       role="listitem"
                                       className={`pbl-student-task-row${current ? " is-current" : ""}${!isOpen ? " is-locked" : ""}`}
                                     >
-                                      <span className="pbl-student-task-icon">
-                                        <ActivityIcon type={activity.type} />
-                                      </span>
+                                      <ActivityTypeIcon type={activity.type} className="pbl-student-task-icon" />
                                       <span className="pbl-student-task-copy">
                                         <span>
                                           {chapterIndex + 1}.{taskIndex + 1} · {activityTypeLabel(activity.type)}
@@ -679,7 +665,7 @@ export default function StudentCoursePage() {
                   {course.courseReferences?.map((reference) => (
                     <a key={reference.id} href={reference.url} target="_blank" rel="noreferrer">
                       <div className="pbl-student-resource-row">
-                        <span className="pbl-student-task-icon"><FileText size={16} /></span>
+                        <ActivityTypeIcon type={reference.kind === "link" ? "link" : "Resource"} className="pbl-student-task-icon" />
                         <div className="min-w-0 flex-1">
                           <strong title={reference.title}>{reference.title}</strong>
                           <p>{reference.kind === "file" ? `${reference.fileName || "PDF 文档"}${reference.fileSize ? ` · ${reference.fileSize}` : ""}` : "课程参考链接"}</p>

@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
   llm: vi.fn(), background: vi.fn(), append: vi.fn(), claim: vi.fn(), complete: vi.fn(), prepare: vi.fn(), receipt: vi.fn(),
   tasks: new Map<string, Record<string, unknown>>(), auth: vi.fn(), context: vi.fn(), course: vi.fn(), thread: vi.fn(), pair: vi.fn(), memories: vi.fn(),
   enqueue: vi.fn(), alias: vi.fn(), assertScope: vi.fn(), findAlias: vi.fn(), resume: vi.fn(),
+  boundary: vi.fn(), support: vi.fn(),
 }));
 vi.mock('@/lib/ai-collaboration/document-review-queue', async original => ({
   ...await original<typeof import('@/lib/ai-collaboration/document-review-queue')>(),
@@ -21,7 +22,7 @@ vi.mock("@/lib/companion/server-store", () => ({ getCompanionThread: mocks.threa
 vi.mock("@/lib/ai-collaboration/code-policy", () => ({
   buildCodeCollaborationPrompts: (input: { artifact: unknown }) => ({ system: "same policy", user: JSON.stringify(input.artifact) }),
   buildCodeTaskStarterPrompts: (input: { artifact: unknown }) => ({ system: "starter policy", user: JSON.stringify(input.artifact) }),
-  detectProtectedCodeWorkRequest: () => undefined, isCodeCollaborationIntent: () => true,
+  detectProtectedCodeWorkRequest: mocks.boundary, isCodeCollaborationIntent: () => true,
   normalizeCodeCollaborationResponse: ({ raw }: { raw: unknown }) => raw,
   normalizeCodeTaskStarters: (raw: { starters: string[] }) => raw.starters,
 }));
@@ -32,7 +33,7 @@ vi.mock("@/lib/ai-collaboration/proactive-review-capacity", async original => ({
   ...await original<typeof import("@/lib/ai-collaboration/proactive-review-capacity")>(),
   withProactiveReviewCapacity: mocks.background,
 }));
-vi.mock("@/lib/ai-collaboration/project-support-types", () => ({ normalizeProjectSupportOutput: () => ({ details: {}, memoryCandidates: [] }) }));
+vi.mock("@/lib/ai-collaboration/project-support-types", () => ({ normalizeProjectSupportOutput: mocks.support }));
 vi.mock("@/lib/ai-collaboration/project-support-server", () => ({
   resolveProjectSupportContext: async () => ({ promptContext: "support", sources: [], knowledgePointLabels: [] }),
   listProjectMemories: mocks.memories, projectMemoryContinuation: () => null, dismissProjectMemories: vi.fn(), saveProjectMemoryCandidates: vi.fn(),
@@ -66,6 +67,8 @@ describe("code AI route receipts", () => {
     mocks.context.mockResolvedValue({ student: { id: "student" }, currentStageKey: "make" });
     mocks.course.mockResolvedValue({ id: "course", name: "project", students: [{ id: "student", name: "Student" }], stages: [{ key: "make" }], currentStageIndex: 0, content: {} });
     mocks.thread.mockResolvedValue({ messages: [] }); mocks.memories.mockResolvedValue([]);
+    mocks.boundary.mockReturnValue(undefined);
+    mocks.support.mockReturnValue({ details: {}, memoryCandidates: [] });
     mocks.pair.mockResolvedValue([undefined, undefined]);
     mocks.llm.mockResolvedValue(JSON.stringify({ kind: "discussion", message: "answer", findings: [], starters: ["check"] }));
     mocks.background.mockImplementation((operation: () => unknown) => operation());
@@ -74,6 +77,86 @@ describe("code AI route receipts", () => {
     mocks.prepare.mockResolvedValue(true);
     mocks.complete.mockImplementation(async (task: { requestId: string; response: Record<string, unknown> }) => { mocks.tasks.set(task.requestId, task.response); return true; });
     mocks.receipt.mockImplementation(async (task: { requestId: string }) => ({ status: 200, body: mocks.tasks.get(task.requestId) }));
+  });
+  it.each([
+    { intent: "discuss" },
+    { intent: "delegate", mode: "task" },
+    { intent: "review", selection: { filePath: "main.py", text: "print(1)", startLine: 1, endLine: 1, startColumn: 1, endColumn: 9 } },
+  ])("streams only reply prose for sidebar $intent before retaining the original atomic receipt", async (operation) => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const raw = JSON.stringify({ kind: "discussion", message: "summary", findings: [],
+      changeSet: { changes: [{ proposedContent: "private-code" }] },
+      support: { replyBlocks: [{ type: "answer", content: "学生正文" }], memoryUpdates: [{ content: "private-memory" }] } });
+    mocks.support.mockReturnValue({ details: { replyBlocks: [{ type: "answer", content: "学生正文" }] }, memoryCandidates: [] });
+    mocks.llm.mockImplementation(async (_messages, options) => {
+      options.onTextDelta(raw.slice(0, raw.indexOf("正文")));
+      await gate;
+      options.onTextDelta(raw.slice(raw.indexOf("正文")));
+      return raw;
+    });
+    const response = await POST(new NextRequest("http://localhost/api/ai-collaboration/code", {
+      method: "POST", headers: { accept: "application/x-ndjson" }, body: JSON.stringify({ ...input, ...operation }),
+    }));
+    const reader = response.body!.getReader();
+    expect(JSON.parse(new TextDecoder().decode((await reader.read()).value))).toEqual({ type: "status", status: "processing" });
+    const first = new TextDecoder().decode((await reader.read()).value);
+    expect(JSON.parse(first)).toEqual({ type: "text", text: "学生" });
+    expect(mocks.complete).not.toHaveBeenCalled();
+    release();
+    let remaining = "";
+    while (true) { const part = await reader.read(); if (part.done) break; remaining += new TextDecoder().decode(part.value); }
+    const events = remaining.trim().split("\n").map((line) => JSON.parse(line));
+    expect(events.filter((event) => event.type === "text")).toEqual([{ type: "text", text: "学生正文" }]);
+    expect(events.at(-1)).toMatchObject({ type: "done", status: 200, body: { status: "completed", requestId: input.requestId, result: { message: "学生正文" } } });
+    expect(JSON.stringify(events.filter((event) => event.type === "text"))).not.toMatch(/private-|changeSet|memoryUpdates|summary/);
+    expect(mocks.complete).toHaveBeenCalledOnce();
+    expect(mocks.complete.mock.calls[0][0].messages).toHaveLength(2);
+    // changeSet is sent only in the normal completed receipt, for the existing confirmation UI.
+    expect(events.at(-1).body.result.changeSet.changes[0].proposedContent).toBe("private-code");
+  });
+  it("preserves forced protected-boundary normalization before emitting any answer", async () => {
+    mocks.boundary.mockReturnValue("core-work");
+    mocks.llm.mockImplementation(async (_messages, options) => {
+      expect(options.onTextDelta).toBeUndefined();
+      return JSON.stringify({ kind: "boundary", message: "我可以帮助你梳理思路。", findings: [] });
+    });
+    const response = await POST(new NextRequest("http://localhost/api/ai-collaboration/code", {
+      method: "POST", headers: { accept: "application/x-ndjson" }, body: JSON.stringify(input),
+    }));
+    const events = (await response.text()).trim().split("\n").map((line) => JSON.parse(line)).filter((event) => event.type !== "status");
+    expect(events[0]).toEqual({ type: "text", text: "我可以帮助你梳理思路。" });
+    expect(events[1]).toMatchObject({ type: "done", status: 200, body: { result: { kind: "boundary" } } });
+    expect(mocks.complete).toHaveBeenCalledOnce();
+  });
+  it("finishes the same request after the streaming caller disconnects", async () => {
+    const caller = new AbortController();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    mocks.llm.mockImplementation(async (_messages, options) => {
+      options.onTextDelta('{"support":{"replyBlocks":[{"type":"answer","content":"开始');
+      await gate;
+      expect(options.abortSignal.aborted).toBe(false);
+      return JSON.stringify({ kind: "discussion", message: "answer", findings: [] });
+    });
+    const response = await POST(new NextRequest("http://localhost/api/ai-collaboration/code", {
+      method: "POST", headers: { accept: "application/x-ndjson" }, signal: caller.signal, body: JSON.stringify(input),
+    }));
+    const reader = response.body!.getReader();
+    await reader.read();
+    caller.abort();
+    await reader.cancel();
+    release();
+    await vi.waitFor(() => expect(mocks.complete).toHaveBeenCalledOnce());
+    expect(mocks.tasks.get(input.requestId)).toMatchObject({ status: "completed", result: { message: "answer" } });
+  });
+  it("keeps validation failures as final JSON status receipts inside NDJSON", async () => {
+    const response = await POST(new NextRequest("http://localhost/api/ai-collaboration/code", {
+      method: "POST", headers: { accept: "application/x-ndjson" }, body: "{}",
+    }));
+    const events = (await response.text()).trim().split("\n").map((line) => JSON.parse(line)).filter((event) => event.type !== "status");
+    expect(events).toEqual([{ type: "done", status: 400, body: { error: "INVALID_REQUEST" } }]);
+    expect(mocks.llm).not.toHaveBeenCalled();
   });
   it.each(['reset-conversation', 'read-code-comment', 'resolve-code-comment', 'interactive'])('rejects a bound alias changed into %s before any side effect', async action => {
     mocks.alias.mockResolvedValue(Response.json({ error: 'REQUEST_ID_CONFLICT' }, { status: 409 }));
@@ -166,6 +249,7 @@ describe("code AI route receipts", () => {
     expect(replay).toEqual(first);
     expect(first).toMatchObject({ status: "completed", requestId: "request", result: { message: "answer" } });
     expect(mocks.llm).toHaveBeenCalledOnce();
+    expect(mocks.llm.mock.calls[0][1].onTextDelta).toBeUndefined();
     expect(mocks.complete).toHaveBeenCalledOnce();
     expect(mocks.complete.mock.calls[0][0].messages).toHaveLength(2);
     expect(mocks.append).not.toHaveBeenCalled();

@@ -16,7 +16,8 @@ import { resolveCourseMindMapBindings } from '@/lib/course-mind-map/bindings';
 import { validateCourseMindMap } from '@/lib/course-mind-map/generation';
 
 const mocks = vi.hoisted(() => ({ root: '', read: vi.fn(), transaction: vi.fn(), lock: vi.fn(), rowLock: vi.fn(),
-  template: vi.fn(), createVersion: vi.fn(), updateVersion: vi.fn(), updateTemplate: vi.fn(), updateInstance: vi.fn() }));
+  template: vi.fn(), admin: vi.fn(), createVersion: vi.fn(), updateVersion: vi.fn(), updateTemplate: vi.fn(), updateInstance: vi.fn() }));
+vi.mock('./access', () => ({ isActiveAdministrator: mocks.admin }));
 vi.mock('@/lib/db/client', () => ({ prisma: { $transaction: mocks.transaction } }));
 vi.mock('@/lib/openmaic/server/classroom-storage', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/openmaic/server/classroom-storage')>(),
@@ -78,6 +79,7 @@ function installSourceMap(): CourseMindMap {
 
 beforeEach(async () => {
   vi.resetAllMocks();
+  mocks.admin.mockImplementation(async (id: string) => id === "admin");
   vi.stubEnv('JWT_SECRET', secret);
   mocks.root = await mkdtemp(path.join(os.tmpdir(), 'coteach-course-audio-'));
   source = { id: 'source-classroom', revision: 5, createdAt: now.toISOString(), updatedAt: now.toISOString(),
@@ -143,6 +145,23 @@ beforeEach(async () => {
 afterEach(async () => { await rm(mocks.root, { recursive: true, force: true }); vi.unstubAllEnvs(); });
 
 describe('authorized course audio publication', () => {
+  it('accepts a signed administrator review on another teacher course and preserves that reviewer', async () => {
+    const review = snapshot.design.content.teacherReview!;
+    review.teacherId = 'admin';
+    review.seal = createHmac('sha256', secret).update(JSON.stringify([
+      'course-teacher-review-v1', review.courseId, review.classroomId, review.signature, review.teacherId, review.confirmedAt,
+      [...review.acceptedIssueIds].sort(), Boolean(review.manualContentReview),
+    ])).digest('hex');
+    input.snapshot.design.content.teacherReview = structuredClone(review);
+    input.sourceSnapshotFingerprint = hashJson(snapshot);
+    await publishCourseAudioVersion(input);
+    const saved = mocks.createVersion.mock.calls[0][0].data.snapshot as PblTemplateSnapshot;
+    expect(saved.design.content.teacherReview?.teacherId).toBe('admin');
+    expect(saved.design.content.teachingRevisionState?.audioPublication?.teacherId).toBe('admin');
+    expect(hasAuthenticCourseAudioPublication(createPblTemplateCourse('course', saved.design), candidate, 'admin')).toBe(true);
+    mocks.admin.mockResolvedValue(false);
+    await expect(publishCourseAudioVersion(input)).rejects.toMatchObject({ code: 'TEACHER_REVIEW_REQUIRED' });
+  });
   it('creates an immutable published version, preserves old review evidence and existing classroom instances', async () => {
     const beforeInput = structuredClone(input);
     const result = await publishCourseAudioVersion(input);

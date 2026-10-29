@@ -1,3 +1,4 @@
+import { isAdminRole } from "@/lib/auth/roles";
 import { randomUUID } from "node:crypto";
 import type { AuthClaims } from "@/lib/auth/session";
 import {
@@ -20,7 +21,7 @@ async function ownedOffering(claims: AuthClaims, offeringId: string) {
     where: { offeringId, userId: teacher.id },
     select: { id: true },
   });
-  if (!owns) throw new PlatformError("FORBIDDEN", "无权操作该教学班", 403);
+  if (!isAdminRole(teacher.role) && !owns) throw new PlatformError("FORBIDDEN", "无权操作该教学班", 403);
   return offering;
 }
 

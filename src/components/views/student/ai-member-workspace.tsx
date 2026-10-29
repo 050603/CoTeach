@@ -2,7 +2,7 @@
 
 import responsiveStyles from "./collaboration-responsive.module.css";
 
-import { Fragment, useEffect, useRef, useState, type Ref } from "react";
+import { Fragment, useEffect, useState, type Ref } from "react";
 import Image from "next/image";
 import {
   CheckCircle2,
@@ -26,6 +26,11 @@ import type { ProjectMemoryEntry, ProjectSupportDetails } from "@/lib/ai-collabo
 import { ProjectCitedMarkdown, ProjectMemoryPanel, ProjectReplyContent, ProjectSourceNumber, ProjectSupportCard, projectSourceAnchorId } from "./project-support-cards";
 import { AiMemberComposer } from "./ai-member-composer";
 import { AiMemberProcessingBubble } from "./ai-member-processing-bubble";
+import { AiMemberStreamingAnswer } from './ai-member-streaming-answer';
+import { useAiChatScroll } from '@/components/ai/use-ai-chat-scroll';
+import { AiChatScrollButton } from '@/components/ai/ai-chat-scroll-button';
+import type { DocumentChangeRecord } from '@/lib/ai-collaboration/document-change-history';
+import { DocumentChangeSummary } from './document-change-summary';
 
 export type AiMemberWorkspaceMessage = {
   id: string;
@@ -39,6 +44,8 @@ export type AiMemberWorkspaceMessage = {
   requestPhase?: "queued" | "running";
   requestError?: string;
   retryable?: boolean;
+  animate?: boolean;
+  change?: DocumentChangeRecord;
 };
 
 export type AiMemberPendingChange = {
@@ -62,6 +69,7 @@ export type AiMemberPendingDelivery = {
 
 type AiMemberWorkspaceProps = {
   busy: boolean;
+  streamingText?: string;
   draft: string;
   error: string | null;
   historyLoaded: boolean;
@@ -146,6 +154,7 @@ function AiMemberRequestProgress({ message, workspaceLabel }: {
 
 export function AiMemberWorkspace({
   busy,
+  streamingText = '',
   draft,
   error,
   historyLoaded,
@@ -179,41 +188,14 @@ export function AiMemberWorkspace({
   avatarHidden = false,
   onViewDocument,
 }: AiMemberWorkspaceProps) {
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const wasNearBottomRef = useRef(true);
-  const previousMessageCountRef = useRef(0);
+  const { scrollRef, contentRef, showJump, jumpToLatest, onScroll } = useAiChatScroll({
+    enabled: historyLoaded,
+    contentKey: [messages, streamingText, pendingChange, pendingDelivery],
+  });
   const [confirmNewConversation, setConfirmNewConversation] = useState(false);
-  const [showNewMessages, setShowNewMessages] = useState(false);
+  const hasStreamingAnswer = Boolean(streamingText.trim());
   const deliveryChangesDocument = pendingDelivery?.documentActions
     .some((action) => action.operation !== "none") ?? false;
-
-  useEffect(() => {
-    const container = scrollRef.current;
-    if (!container) return;
-    if (!historyLoaded) return;
-    if (wasNearBottomRef.current) {
-      container.scrollTop = container.scrollHeight;
-      setShowNewMessages(false);
-    } else if (messages.length > previousMessageCountRef.current) {
-      setShowNewMessages(true);
-    }
-    previousMessageCountRef.current = messages.length;
-  }, [historyLoaded, messages.length, pendingChange, pendingDelivery]);
-
-  function handleScroll() {
-    const container = scrollRef.current;
-    if (!container) return;
-    wasNearBottomRef.current = container.scrollHeight - container.scrollTop - container.clientHeight < 72;
-    if (wasNearBottomRef.current) setShowNewMessages(false);
-  }
-
-  function jumpToLatest() {
-    const container = scrollRef.current;
-    if (!container) return;
-    container.scrollTop = container.scrollHeight;
-    wasNearBottomRef.current = true;
-    setShowNewMessages(false);
-  }
 
   return (
     <section
@@ -278,7 +260,8 @@ export function AiMemberWorkspace({
 
       </header>
 
-      <div aria-label="协作消息" className="relative min-h-0 flex-1 overflow-y-auto bg-stone-50/60 px-3 py-3" onScroll={handleScroll} ref={scrollRef} role="log" aria-live="polite">
+      <div aria-label="协作消息" className="relative min-h-0 flex-1 overflow-y-auto bg-stone-50/60 px-3 py-3 text-[13px] leading-5" onScroll={onScroll} ref={scrollRef} role="log" aria-live="polite">
+        <div ref={contentRef}>
         {!historyLoaded ? (
           <div className="grid min-h-32 place-items-center text-xs text-stone-500">
             <span className="inline-flex items-center gap-2"><LoaderCircle className="animate-spin" size={14} />加载协作记录…</span>
@@ -299,7 +282,7 @@ export function AiMemberWorkspace({
         ) : null}
 
         <div className="space-y-2.5">
-          {messages.slice(-30).map((message) => (
+          {messages.map((message) => (
             <Fragment key={message.id}>
             <article
               className={cn(
@@ -334,7 +317,7 @@ export function AiMemberWorkspace({
                 </span>
               </div>
               {message.role === "assistant" ? (
-                <><ProjectReplyContent citationScope={`document-${message.id}`} content={message.content} formatDocumentReply support={message.support} /><ProjectSupportCard citationScope={`document-${message.id}`} replyContent={message.content} support={message.support} /></>
+                <><ProjectReplyContent active={message.animate} citationScope={`document-${message.id}`} content={message.content} formatDocumentReply support={message.support} /><ProjectSupportCard citationScope={`document-${message.id}`} replyContent={message.content} support={message.support} />{message.change ? <DocumentChangeSummary change={message.change} /> : null}</>
               ) : (
                 <>
                   <p className="whitespace-pre-wrap">{message.content}</p>
@@ -360,11 +343,13 @@ export function AiMemberWorkspace({
               )}
             </article>
             {message.role === "user" && (message.requestStatus === "sending" || message.requestStatus === "processing" || message.requestStatus === "recovering") ? <div>
-              <AiMemberRequestProgress message={message} workspaceLabel={workspaceLabel} />
+              {!hasStreamingAnswer ? <AiMemberRequestProgress message={message} workspaceLabel={workspaceLabel} /> : null}
               {message.requestId ? <button className="mt-1 min-h-8 rounded-md px-2 text-[11px] font-medium text-stone-500 hover:bg-stone-100 hover:text-stone-800" onClick={() => onCancelMessage(message.requestId!)} type="button">取消这次请求</button> : null}
             </div> : null}
             </Fragment>
           ))}
+
+          {busy && hasStreamingAnswer ? <AiMemberStreamingAnswer text={streamingText} /> : null}
 
           {pendingChange ? (
             <section className="rounded-xl border border-stone-200 bg-white p-3" aria-label="待确认的 AI 修改">
@@ -476,8 +461,9 @@ export function AiMemberWorkspace({
             </section>
           ) : null}
         </div>
-        {showNewMessages ? <button className="sticky bottom-2 left-1/2 z-10 -translate-x-1/2 rounded-full bg-stone-900 px-3 py-1.5 text-xs font-medium text-white shadow-md" onClick={jumpToLatest} type="button">查看新消息</button> : null}
+        </div>
       </div>
+      <AiChatScrollButton onClick={jumpToLatest} scrollRef={scrollRef} show={showJump} />
 
       <div className="shrink-0 border-t border-stone-200/80 bg-white p-2.5">
         {error ? (

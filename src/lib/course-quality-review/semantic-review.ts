@@ -9,7 +9,7 @@ import { parseJsonResponse } from "@/lib/openmaic/generation/json-repair";
 import { auditGeneratedSlide } from "@/lib/openmaic/generation/slide-quality";
 import { assessKnowledgeGraphQuality } from "@/lib/knowledge-graph-quality";
 import { packageDraftSignature } from "@/lib/resource-package/compatibility";
-import { RESOURCE_PACKAGE_STAGE_KEYS, RESOURCE_PACKAGE_STAGE_LABELS } from "@/lib/resource-package/types";
+import { RESOURCE_PACKAGE_STAGE_KEYS, RESOURCE_PACKAGE_STAGE_LABELS, isConfigurableResourcePackageStagePlan, resourcePackageStageTimingIssues } from "@/lib/resource-package/types";
 import type { CourseQualityIssue } from "./types";
 import { selectReviewSource } from "./source-selection";
 
@@ -120,6 +120,7 @@ export function collectCourseStructureIssues(course: Course, scenes: readonly Sc
   }
   const confirmedPlan = preparation ? {
     grade: preparation.plan.grade, drivingQuestion: preparation.plan.stagePlan.drivingQuestion ?? '',
+    stageMode: preparation.plan.stagePlan.stageMode,
     totalMinutes: preparation.plan.totalMinutes, stages: preparation.plan.stagePlan.stages,
   } : pack?.schemaVersion === 2 ? pack.draft : undefined;
   if (course.content.preparationSource === 'collaborative-preparation'
@@ -128,26 +129,42 @@ export function collectCourseStructureIssues(course: Course, scenes: readonly Sc
   }
   if (confirmedPlan) {
     const draft = confirmedPlan;
+    const configurable = isConfigurableResourcePackageStagePlan(draft);
     const conflict = (title: string, evidence: string) => add({ origin: 'structure', severity: 'error', title, evidence,
       suggestion: preparation ? '核对协同备课确认方案与当前课程设计。' : '回到资源包信息确认页修正后重新生成课堂。' });
     for (const [label, confirmed, actual] of [["教学对象", draft.grade, course.grade], ["驱动问题", draft.drivingQuestion, course.drivingQuestion]] as const) {
+      if (label === "驱动问题" && (draft.stageMode === "explicit" || configurable) && !confirmed.trim() && !actual?.trim()) continue;
       if (!confirmed.trim() || confirmed.trim() !== actual?.trim()) conflict(`${label}与教师确认内容不一致`, `已确认：${confirmed || "未填写"}；当前课程：${actual || "未填写"}`);
     }
     const plan = course.content.stagePlan;
     if (!Number.isInteger(draft.totalMinutes) || (draft.totalMinutes ?? 0) <= 0 || !Number.isFinite(course.hours)
       || Math.abs(course.hours * 60 - (draft.totalMinutes ?? 0)) > 0.000001 || plan?.totalMinutes !== draft.totalMinutes) {
-      conflict("整课时长与教师确认分钟数不一致", `已确认：${draft.totalMinutes ?? "未填写"}分钟；课程：${course.hours * 60}分钟；五阶段计划：${plan?.totalMinutes ?? "缺失"}分钟`);
+      conflict("整课时长与教师确认分钟数不一致", `已确认：${draft.totalMinutes ?? "未填写"}分钟；课程：${course.hours * 60}分钟；教学计划：${plan?.totalMinutes ?? "缺失"}分钟`);
     }
-    if (draft.stages.length !== 5 || plan?.stages.length !== 5) conflict("教师确认的五阶段计划不完整", "已确认方案与运行计划必须各包含且只包含五个阶段。");
-    for (const key of RESOURCE_PACKAGE_STAGE_KEYS) {
+    const explicit = draft.stageMode === "explicit";
+    if (resourcePackageStageTimingIssues(draft).some((issue) => issue.id === "stage-structure")
+      || !plan || (plan.stageMode ?? "default") !== (draft.stageMode ?? "default")
+      || resourcePackageStageTimingIssues(plan).some((issue) => issue.id === "stage-structure")) {
+      conflict(explicit || configurable ? "教师确认的教学阶段不完整" : "教师确认的五阶段计划不完整", explicit || configurable
+        ? "已确认方案与运行计划须使用相同的现有教学阶段，各阶段不得重复。"
+        : "已确认方案与运行计划必须各包含且只包含五个阶段。");
+    }
+    if (explicit && (draft.stages.length !== plan?.stages.length
+      || draft.stages.some((stage, index) => plan?.stages[index]?.key !== stage.key))) {
+      conflict("课堂阶段顺序与教师确认计划不一致", "运行计划须保留教案明确安排的阶段及其顺序。");
+    }
+    const expectedKeys = configurable ? ["ai-learning"] as const
+      : explicit ? [...new Set(draft.stages.map((stage) => stage.key))] : RESOURCE_PACKAGE_STAGE_KEYS;
+    for (const key of expectedKeys) {
       const sourceStages = draft.stages.filter((stage) => stage.key === key);
       const actualStages = plan?.stages.filter((stage) => stage.key === key) ?? [];
       const duration = sourceStages[0]?.durationMin;
+      if (configurable && sourceStages.length === 1 && actualStages.length === 1 && (duration === null || duration === 0)) continue;
       if (sourceStages.length !== 1 || actualStages.length !== 1 || !Number.isInteger(duration) || (duration ?? 0) <= 0 || actualStages[0]?.durationMin !== duration) {
         conflict(`${RESOURCE_PACKAGE_STAGE_LABELS[key]}时间与教师确认计划不一致`, `已确认：${duration ?? "缺失"}分钟；运行计划：${actualStages[0]?.durationMin ?? "缺失"}分钟`);
       }
     }
-    if (draft.stages.reduce((sum, stage) => sum + (stage.durationMin ?? 0), 0) !== draft.totalMinutes) conflict("五阶段分钟数之和不等于整课时长", "教师确认的阶段时间必须与整课总分钟数一致，不能自动缩放。");
+    if (!configurable && draft.stages.reduce((sum, stage) => sum + (stage.durationMin ?? 0), 0) !== draft.totalMinutes) conflict(explicit ? "教学阶段分钟数之和不等于整课时长" : "五阶段分钟数之和不等于整课时长", "教师确认的阶段时间必须与整课总分钟数一致，不能自动缩放。");
   }
   // The current knowledgePoints are the lesson-owned, textbook-shaped course
   // system. Upstream teacher graph nodes may be renamed, split, or merged into
@@ -177,7 +194,9 @@ export function collectCourseStructureIssues(course: Course, scenes: readonly Sc
       });
     }
   }
-  for (const point of course.content.knowledgePoints) if ((!testLesson || reviewedPointIds.has(point.id)) && !taught.has(point.id)) add({
+  const hasAiTeaching = course.content.stagePlan?.stageMode !== "explicit"
+    || course.content.stagePlan.stages.some((stage) => stage.key === "ai-learning");
+  for (const point of course.content.knowledgePoints) if (hasAiTeaching && (!testLesson || reviewedPointIds.has(point.id)) && !taught.has(point.id)) add({
     origin: "structure",
     severity: "error",
     title: "课程体系知识节点缺少讲授页面",

@@ -4,8 +4,10 @@ import { documentRequestFailureDetails } from "./document-request-failure";
 import { cancelRetiredDocumentReviews, isDocumentReviewScopeChanged, type QueuedDocumentReview } from "./document-review-queue";
 import { DOCUMENT_COMMENT_ANCHOR_VERSION } from "@/lib/ai-collaboration/document-comment-anchor";
 import { restoreDocumentCommentReplyOrder } from "@/lib/ai-collaboration/document-comment-history";
+import { restoreDocumentChangeHistory } from "@/lib/ai-collaboration/document-change-history-server";
 import { COLLABORATION_EXECUTION_TIMEOUT_MS, DOCUMENT_COLLABORATION_EXECUTION_TIMEOUT_MS } from "@/lib/ai-collaboration/request-budget";
 import { after } from "next/server";
+import { publishCollaborationText, streamCollaborationResponse, wantsCollaborationStream } from './response-stream';
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { NextRequest } from "next/server";
@@ -1210,8 +1212,10 @@ export async function GET(request: NextRequest) {
     [collaborationThreadKey(stageKey, workspaceKind), documentCommentThreadKey(stageKey, workspaceKind)],
   ));
   const conversationId = activeConversationId(thread?.messages ?? []);
-  const messages = visibleConversationMessages(thread?.messages ?? [], conversationId)
-    .slice(-40);
+  const messages = await timeProgress("document-history-changes", () => restoreDocumentChangeHistory({
+    courseId, studentId: scope.student.id, participationId: scope.authentication.participationId,
+    stageKey, workspaceKind, threadStageKey: collaborationThreadKey(stageKey, workspaceKind), conversationId,
+  }, visibleConversationMessages(thread?.messages ?? [], conversationId).slice(-40)));
   let memoriesAvailable = true;
   const memories = await timeProgress("document-memory-read", () => listProjectMemories(scope.authentication.participationId)).catch((error) => {
     memoriesAvailable = false;
@@ -2055,6 +2059,9 @@ export async function POST(request: NextRequest) {
     if (!committed) {
       return persistedDocumentRequestResponse(taskInput);
     }
+    // Discussion/delegation drafts can fail fidelity and teaching-boundary
+    // checks. Publish only the reviewed, committed answer, never those drafts.
+    if (!proactive) publishCollaborationText(result.message);
     if (!proactive && memoryCandidates.length) {
       void saveProjectMemoryCandidates({
         participationId: scope.authentication.participationId,
@@ -2125,6 +2132,7 @@ export async function POST(request: NextRequest) {
     if (activeDocumentRequests.get(activeKey) === controller) activeDocumentRequests.delete(activeKey);
   }
   };
+  if (wantsCollaborationStream(request)) return streamCollaborationResponse(execute);
   if (respondAsync) {
     // Register with Next's response lifecycle. A short acknowledgement must not
     // cancel model work; explicit cancellation still uses the same controller.

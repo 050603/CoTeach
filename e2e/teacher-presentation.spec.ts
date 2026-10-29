@@ -57,8 +57,9 @@ async function samplePdf() {
   return Buffer.from(await document.save());
 }
 
-async function mockClassroom(page: Page, options: { rejectFullscreen?: boolean; empty?: boolean; pdfResource?: boolean; pdfDisplayMode?: "slides" | "document"; activeShowcase?: boolean; waitingShowcase?: boolean; showcaseDocument?: boolean; showcaseRecommendations?: "empty" | "failed" | "pending"; posttestResponses?: boolean; mountain?: boolean; project?: boolean; studentWorks?: boolean; practiceAnalytics?: boolean; questionReview?: boolean; reviewEmptyDirectory?: boolean; reviewEarlierCorrectChapter?: boolean } = {}) {
+async function mockClassroom(page: Page, options: { rejectFullscreen?: boolean; empty?: boolean; enrolledCount?: number; pdfResource?: boolean; pdfDisplayMode?: "slides" | "document"; activeShowcase?: boolean; waitingShowcase?: boolean; showcaseDocument?: boolean; showcaseRecommendations?: "empty" | "failed" | "pending"; posttestResponses?: boolean; mountain?: boolean; project?: boolean; studentWorks?: boolean; practiceAnalytics?: boolean; questionReview?: boolean; reviewEmptyDirectory?: boolean; reviewEarlierCorrectChapter?: boolean } = {}) {
   let course = classroom();
+  if (options.enrolledCount != null) course.classroomPopulation = { enrolledCount: options.enrolledCount, enteredCount: course.students.length };
   let showcaseSelectedIds: string[] = [];
   if (options.showcaseDocument) {
     course.currentStageIndex = 3;
@@ -278,9 +279,6 @@ async function mockClassroom(page: Page, options: { rejectFullscreen?: boolean; 
       courseId, targetCount: 3, targetSource: "default", recommendedStudentIds: [], candidates: [], pendingCount: 0,
       revision: "presentation-layout-fixture", updatedAt: fixedTime,
     });
-    if (path === `/api/courses/${courseId}/public-discussion` || path === `/api/courses/${courseId}/public-discussion/settings`) {
-      return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ enabled: false }) });
-    }
     if (path === `/api/courses/${courseId}/actions`) {
       const parsed = ActionEnvelopeSchema.safeParse(body);
       if (!parsed.success) {
@@ -437,6 +435,13 @@ for (const viewport of [
         await selectClassroomView(page, label);
       }
       await selectClassroomView(page, "班级学情");
+      await expect(footer.getByRole("button", { name: /公开讨论/ })).toHaveCount(0);
+      await footer.getByRole("button", { name: "工具", exact: true }).click();
+      const tools = page.getByRole("dialog", { name: "课堂工具", exact: true });
+      await expect(tools.getByRole("button", { name: /公开讨论/ })).toHaveCount(0);
+      await expect(page.locator('[aria-label="AI 公开讨论工作台"]')).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      await expectClassroomView(page, "班级学情");
       await assertNoPageOverflow(page);
       const geometry = await footer.evaluate((node) => {
         const bounds = node.getBoundingClientRect();
@@ -618,8 +623,10 @@ test("launch resource management uploads and removes a PDF without starting stud
   await assertCanvasFits(page, "PPT 第 1 页");
   await page.getByRole("button", { name: "资料管理", exact: true }).click();
   await expect(drawer.getByRole("button", { name: /^PDF.*新启动课件/ })).toHaveAttribute("aria-pressed", "true");
-  page.once("dialog", (dialog) => dialog.accept());
   await drawer.getByRole("button", { name: "删除学习资料 新启动课件.pdf", exact: true }).click();
+  const confirmation = page.getByRole("dialog", { name: "删除学习资料？", exact: true });
+  await expect(confirmation).toContainText("新启动课件.pdf");
+  await confirmation.getByRole("button", { name: "删除资料", exact: true }).click();
   await expect(drawer.getByRole("button", { name: /^PDF.*新启动课件/ })).toHaveCount(0);
   expect(removed).toEqual(["launch-uploaded"]);
   expect(fixture.course().resources).toHaveLength(1);
@@ -697,7 +704,7 @@ for (const viewport of [
 ]) {
   test(`persistent classroom time fits the presentation header ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
-    const fixture = await mockClassroom(page);
+    const fixture = await mockClassroom(page, { enrolledCount: viewport.width > 320 ? 48 : undefined });
     await enterFullscreen(page);
     const time = page.getByRole("group", { name: "课堂时间", exact: true });
     await expect(time).toContainText("阶段剩余10:00");
@@ -705,6 +712,9 @@ for (const viewport of [
     await expect(time).toContainText("已暂停");
     await expect(time).toBeInViewport({ ratio: 1 });
     const header = page.locator("header").filter({ has: time });
+    const headerHeight = await header.evaluate(node => node.getBoundingClientRect().height);
+    await info.attach("classroom-header-size", { body: JSON.stringify({ viewport, height: headerHeight }), contentType: "application/json" });
+    if (viewport.width >= 1024) expect(headerHeight, "Desktop header stays in one compact row").toBeLessThanOrEqual(56);
     await expect(header.getByRole("heading", { name: fixture.course().name, exact: true })).toBeVisible();
     await expect(header.getByText("全屏授课", { exact: true })).toHaveCount(0);
     const progress = header.getByRole("progressbar", { name: "教学阶段", exact: true });
@@ -720,6 +730,17 @@ for (const viewport of [
       };
     });
     expect(geometry).toEqual({ overflow: 0, overlaps: false });
+    const population = header.getByRole("button", { name: "在线学生", exact: true });
+    await expect(population).toBeInViewport({ ratio: 1 });
+    await expect(population).toContainText(viewport.width > 320 ? "已进入 36/48 人" : "已进入 36 人");
+    await expect(population).toHaveAccessibleDescription(viewport.width > 320 ? /教学班共 48 人/ : /教学班总人数暂不可用/);
+    if (viewport.width === 1366) {
+      await population.click();
+      const students = page.getByRole("dialog", { name: "在线学生", exact: true });
+      await expect(students.getByText("私密学生1", { exact: true })).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(students).toHaveCount(0);
+    }
     await time.getByRole("button", { name: "课堂计时控制", exact: true }).click();
     const timer = page.getByRole("dialog", { name: "课堂计时控制", exact: true });
     await expect(timer).toBeInViewport({ ratio: 1 });
@@ -868,8 +889,13 @@ async function assertNoPageOverflow(page: Page, mode: "classroom" | "posttest" =
     const control = page.getByRole("button", { name, exact: true });
     await control.scrollIntoViewIfNeeded();
     await expect(control).toBeInViewport();
-    const box = await control.boundingBox();
-    expect(box?.height, `${name} click target`).toBeGreaterThanOrEqual(44);
+    const size = await control.evaluate(node => ({
+      actual: node.getBoundingClientRect().height,
+      computed: Number.parseFloat(getComputedStyle(node).height),
+    }));
+    expect(size.computed, `${name} CSS click target`).toBeGreaterThanOrEqual(44);
+    // Native 125% zoom can report a 44px box as 43.999969482421875px.
+    expect(size.actual + 0.01, `${name} click target`).toBeGreaterThanOrEqual(44);
   }
 }
 
@@ -907,6 +933,8 @@ async function inspectClassroomTools(page: Page) {
     await page.getByRole("button", { name: "工具", exact: true }).click();
     const tools = page.getByRole("dialog", { name: "课堂工具", exact: true });
     await expect(tools).toBeVisible();
+    await expect(tools.getByRole("button", { name: /公开讨论/ })).toHaveCount(0);
+    await expect(page.locator('[aria-label="AI 公开讨论工作台"]')).toHaveCount(0);
     await expect(tools.getByRole("link", { name: "查看课程" })).toHaveAttribute("target", "_blank");
     const appearance = (element: Element) => {
       const style = getComputedStyle(element);
@@ -1656,6 +1684,10 @@ test(`all five classroom workspaces stay unframed and clear of the footer ${prof
       await page.getByRole("combobox", { name: "当前教学阶段" }).selectOption(String(index));
       await page.getByRole("dialog").getByRole("button", { name: /进入“/ }).click();
     }
+    if (await page.evaluate(() => innerWidth) >= 1024) {
+      const height = await page.getByRole("progressbar", { name: "教学阶段", exact: true }).evaluate(node => node.closest("header")!.getBoundingClientRect().height);
+      expect(height, `${DEFAULT_STAGES[index].label} keeps a compact header`).toBeLessThanOrEqual(56);
+    }
     if (index === 0) {
       await expect(page.getByRole("button", { name: "课堂操作", exact: true })).toHaveCount(0);
       await page.getByRole("button", { name: "资料管理", exact: true }).click();
@@ -1778,8 +1810,7 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1920, height: 108
     await projection.getByRole("button", { name: "返回作品浏览", exact: true }).click();
     await selectClassroomView(page, "班级学情");
     await expect(page.getByRole("region", { name: "班级学情大屏" })).not.toContainText("私密学生");
-    await selectClassroomView(page, "授课展示");
-    await page.getByRole("button", { name: "返回当前汇报", exact: true }).click();
+    await page.getByRole("button", { name: "查看画面", exact: true }).click();
     await assertCanvasFits(page, "PDF 第 2 页");
     await projection.getByRole("button", { name: "返回作品浏览", exact: true }).click();
     await assertNoPageOverflow(page);
@@ -2179,6 +2210,8 @@ test("unified classroom review keeps the projected player mounted across questio
   await page.setViewportSize({ width: 1366, height: 768 });
   const fixture = await mockClassroom(page, { questionReview: true });
   const studentProgress = structuredClone(fixture.course().aiLearningProgress);
+  await expect(page.getByLabel("学生画面", { exact: true })).toHaveCount(0);
+  await expect(page.locator('header:has([aria-label="教学阶段"]) > div:empty')).toHaveCount(0);
   await selectClassroomView(page, "课堂讲解");
   const workspace = page.locator('section[aria-label="课堂讲解"]');
   await workspace.getByRole("button", { name: "查看相关课件", exact: true }).click();
@@ -2222,9 +2255,12 @@ test("unified classroom review keeps the projected player mounted across questio
     await selectClassroomView(page, view);
     await expect(workspace).toBeHidden();
     await expectSameProjectedPlayer();
-    await selectClassroomView(page, "课堂讲解");
+    await expect(page.getByLabel("学生画面", { exact: true })).toContainText("统一观察条件");
+    await page.getByRole("button", { name: "查看画面", exact: true }).click();
+    await expect(surface).toBeVisible();
     await expectSameProjectedPlayer();
   }
+  await workspace.getByRole("button", { name: /^(返回分析|返回讲题)$/ }).click();
   await workspace.getByRole("button", { name: "查看投屏", exact: true }).click();
   await expect(surface).toBeVisible();
   await expectSameProjectedPlayer();
@@ -2249,7 +2285,8 @@ test("unified classroom review keeps the projected player mounted across questio
   expect(await iframe.evaluate((node: HTMLIFrameElement, reference) => node.contentDocument === reference, originalDocument)).toBe(false);
   expect(await iframe.evaluate((node: HTMLIFrameElement) => node.contentDocument?.documentElement.dataset.projectionPersistence)).toBeUndefined();
   await screenshot(page, info, "classroom-review-projection-restarted");
-  await workspace.getByRole("button", { name: "停止投屏", exact: true }).click();
+  await selectClassroomView(page, "班级学情");
+  await page.getByRole("button", { name: "停止学生投屏", exact: true }).click();
   await expect.poll(() => fixture.course().uiState?.teacherResourceProjection).toBeNull();
   await expect(workspace.locator('section[aria-label="当前投屏课件"] iframe')).toHaveCount(0);
   const stopped = await page.evaluate(async (path) => (await fetch(path)).json(), `/api/courses/${courseId}/projection`);

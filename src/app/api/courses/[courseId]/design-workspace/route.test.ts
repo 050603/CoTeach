@@ -3,6 +3,8 @@ import { createPblTemplateCourse } from "@/lib/platform/pbl-template";
 import type { SceneOutline } from "@/lib/openmaic/types/generation";
 import type { Course, TeachingBlueprint } from "@/lib/session/types";
 import type { CourseTextbookFigureResource } from "@/lib/textbook/course-evidence-types";
+import { emptyResourcePackageDraft, type CourseStagePlan } from "@/lib/resource-package/types";
+import { buildNewSystemTimingPlan } from "@/lib/classroom/new-system-course";
 
 const mocks = vi.hoisted(() => ({
   authorize: vi.fn(),
@@ -95,6 +97,109 @@ describe("course design workspace route", () => {
       course = { ...updater(course), version: (course.version ?? 0) + 1 };
       return { courses: [course] };
     });
+  });
+
+  it.each([true, false])("recomputes the content reserve when a teacher edits a marked timing plan (submitted marker: %s)", async (includeMarker) => {
+    course.hours = 2.5;
+    course.content.moduleTimingPlan = buildNewSystemTimingPlan(60);
+    course.content.moduleTimingPlan.allocations[0]!.knowledgePointIds = ["kp-1"];
+    const edited = structuredClone(course.content.moduleTimingPlan);
+    edited.totalMinutes = 40;
+    edited.allocations[0]!.durationMin = 40;
+    if (!includeMarker) delete edited.knowledgeLectureContentBudget;
+    const response = await PATCH(new Request("http://localhost/api/courses/course-1/design-workspace", {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "save", section: "timing", expectedVersion: 10, data: edited }),
+    }), { params: Promise.resolve({ courseId: course.id }) });
+
+    expect(response.status).toBe(200);
+    expect(course.content.moduleTimingPlan).toMatchObject({ totalMinutes: 40, status: "confirmed", recommendationSource: "teacher",
+      knowledgeLectureContentBudget: { totalDurationSec: 2400, contentDurationSec: 1800, studentReserveDurationSec: 600,
+        contentRatio: 0.75, policyVersion: "ai-lecture-content-75-percent-v1" } });
+    expect(course.content.teachingOutline?.[0]?.durationMin).toBe(40);
+  });
+
+  it("preserves a saved timing plan without introducing the new reserve policy during a teacher edit", async () => {
+    course.content.moduleTimingPlan = buildNewSystemTimingPlan(30);
+    delete course.content.moduleTimingPlan.knowledgeLectureContentBudget;
+    course.content.moduleTimingPlan.allocations[0]!.knowledgePointIds = ["kp-1"];
+    const edited = structuredClone(course.content.moduleTimingPlan);
+    edited.totalMinutes = 20;
+    edited.allocations[0]!.durationMin = 20;
+    const response = await PATCH(new Request("http://localhost/api/courses/course-1/design-workspace", {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "save", section: "timing", expectedVersion: 10, data: edited }),
+    }), { params: Promise.resolve({ courseId: course.id }) });
+
+    expect(response.status).toBe(200);
+    expect(course.content.moduleTimingPlan?.totalMinutes).toBe(20);
+    expect(course.content.moduleTimingPlan?.knowledgeLectureContentBudget).toBeUndefined();
+    expect(course.content.teachingOutline?.[0]?.durationMin).toBe(20);
+  });
+
+  it("saves configurable optional-stage edits without invalidating the generated lecture", async () => {
+    const plan: CourseStagePlan = { schemaVersion: 2, source: "resource-package", stageMode: "configurable", totalMinutes: 135,
+      lessonCount: null, minutesPerLesson: null, evaluationCriteria: "", reflectionQuestions: [],
+      stages: emptyResourcePackageDraft().stages.map((stage) => ({ ...stage, enabled: stage.key === "ai-learning", durationMin: stage.key === "ai-learning" ? 60 : null })) };
+    course.hours = 2.25;
+    course.content.stagePlan = structuredClone(plan);
+    plan.stages.find((stage) => stage.key === "make")!.enabled = true;
+    plan.stages.find((stage) => stage.key === "make")!.requirements = "教师补充的实践任务";
+    const response = await PATCH(new Request("http://localhost/api/courses/course-1/design-workspace", { method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "save", section: "stage-plan", expectedVersion: 10, data: plan }),
+    }), { params: Promise.resolve({ courseId: "course-1" }) });
+    expect(response.status).toBe(200);
+    expect(course.content.stagePlan?.stages).toHaveLength(5);
+    expect(course.stages.map((stage) => stage.key)).toEqual(["ai-learning", "make"]);
+    expect(course.aiLearningClassroomId).toBe("classroom-1");
+    expect(course.content.designWorkspaceRevision?.pendingUpdates).toEqual([]);
+    expect(runQueuedCourseGenerationToCompletion).not.toHaveBeenCalled();
+  });
+
+  it("saves the selected stage order, including a plan with no AI lecture", async () => {
+    const draft = emptyResourcePackageDraft();
+    const stagePlan: CourseStagePlan = {
+      schemaVersion: 2, source: "resource-package", stageMode: "explicit", totalMinutes: 60,
+      lessonCount: null, minutesPerLesson: null, evaluationCriteria: "", reflectionQuestions: [],
+      stages: ["make", "launch"].map((key) => ({
+        ...draft.stages.find((stage) => stage.key === key)!, durationMin: 30,
+        requirements: "", outputs: "", teacherActions: "", aiActions: "",
+      })),
+    };
+    course.content.resourcePackage = {
+      schemaVersion: 2, id: "package-1", revision: 1,
+      source: { id: "source-1", fileName: "教学.zip", url: "/api/uploads/source-1" }, documents: {}, draft,
+    };
+    const response = await PATCH(new Request("http://localhost/api/courses/course-1/design-workspace", {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "save", section: "stage-plan", expectedVersion: 10, data: stagePlan }),
+    }), { params: Promise.resolve({ courseId: course.id }) });
+    expect(response.status).toBe(200);
+    expect(course.content.stagePlan).toEqual(stagePlan);
+    expect(course.stages.map((stage) => stage.key)).toEqual(["make", "launch"]);
+    expect(course.currentStageIndex).toBe(1);
+    expect(course.content.resourcePackage?.draft.stageMode).toBe("explicit");
+    expect(course.content.resourcePackage?.draft.stages.map((stage) => stage.key)).toEqual(["make", "launch"]);
+    expect(runQueuedCourseGenerationToCompletion).not.toHaveBeenCalled();
+  });
+
+  it.each(["unknown", "duplicate", "duration", "default-subset"])("rejects an invalid selected stage plan (%s)", async (change) => {
+    const stage = { ...emptyResourcePackageDraft().stages[0]!, durationMin: 30 };
+    const stagePlan = {
+      schemaVersion: 2, source: "resource-package", stageMode: "explicit", totalMinutes: 30,
+      lessonCount: null, minutesPerLesson: null, evaluationCriteria: "", reflectionQuestions: [], stages: [stage],
+    };
+    if (change === "unknown") Object.assign(stage, { key: "teacher-review" });
+    if (change === "duplicate") { stagePlan.stages.push({ ...stage }); stagePlan.totalMinutes = 60; }
+    if (change === "duration") stagePlan.totalMinutes = 31;
+    if (change === "default-subset") stagePlan.stageMode = "default";
+    const response = await PATCH(new Request("http://localhost/api/courses/course-1/design-workspace", {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "save", section: "stage-plan", expectedVersion: 10, data: stagePlan }),
+    }), { params: Promise.resolve({ courseId: course.id }) });
+    expect(response.status).toBe(400);
+    expect(course.version).toBe(10);
+    expect(course.content.stagePlan).toBeUndefined();
   });
 
   it("reads only supplemental input metadata from a failed task without writing or starting generation", async () => {

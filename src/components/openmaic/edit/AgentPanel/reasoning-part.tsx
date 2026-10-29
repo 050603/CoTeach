@@ -19,6 +19,7 @@ import { Brain, ChevronRight } from 'lucide-react';
 import { cn } from '@openmaic/lib/utils/cn';
 import { useI18n } from '@openmaic/lib/hooks/use-i18n';
 import { useThinkingTimers, formatThinkDuration } from '@openmaic/lib/agent/client/thinking-timers';
+import { normalizeAiThinkingLabel } from '@/components/ai/ai-thinking-status';
 
 export function ReasoningPart({ text }: { text: string }) {
   const { t } = useI18n();
@@ -38,6 +39,12 @@ export function ReasoningPart({ text }: { text: string }) {
   const timer = useThinkingTimers((s) => s.timers[`${id}:${ordinal}`]);
   const [open, setOpen] = useState(false);
 
+  const isLastPart = useMessage((m) => {
+    const parts = m.content as readonly { type: string }[];
+    return parts.at(-1)?.type === 'reasoning'
+      && parts.filter((part) => part.type === 'reasoning').length - 1 === ordinal;
+  });
+
   // This block was interrupted if the run ended `incomplete` (stopped/cancelled
   // or errored) while it was the active block — i.e. it's the LAST reasoning
   // block and the final content part (nothing followed it). Earlier blocks that
@@ -51,9 +58,9 @@ export function ReasoningPart({ text }: { text: string }) {
 
   const startedAt = timer?.startedAt;
   const endedAt = timer?.endedAt;
-  // Label is decided by run state + whether the block ended — NOT by timer
-  // presence — so a transient missing timer never flips it to "思考过程" mid-run.
-  const live = running && endedAt == null;
+  // Later content ends a block even if the timing store has not caught up.
+  // Only the final reasoning part can still be active in this running message.
+  const live = running && isLastPart && endedAt == null;
   const ticking = live && startedAt != null;
 
   // The live elapsed is driven by a 1s interval into STATE — never recomputed
@@ -83,10 +90,10 @@ export function ReasoningPart({ text }: { text: string }) {
       : '';
   const word = interrupted
     ? t('edit.agent.stopped')
-    : endedAt != null
+    : endedAt != null || !isLastPart
       ? t('edit.agent.thought')
       : live
-        ? t('edit.agent.thinking')
+        ? normalizeAiThinkingLabel(t('edit.agent.thinking'))
         : t('edit.agent.reasoning');
 
   return (

@@ -15,7 +15,7 @@ import styles from "./teacher-knowledge-review.module.css";
 
 type BrowseMode = "knowledge" | "chapters";
 type ContentMode = "overview" | "questions" | "slides";
-export type ClassroomReviewFocus = { sequence: number; pointId?: string; content?: "questions" | "slides"; mode?: BrowseMode; chapterId?: string; questionId?: string };
+export type ClassroomReviewFocus = { sequence: number; pointId?: string; content?: "questions" | "slides"; mode?: BrowseMode; chapterId?: string; questionId?: string; projection?: boolean };
 type Resources = ReturnType<typeof useKnowledgeReviewResources>;
 type ProjectionControl = ReturnType<typeof useKnowledgeReviewProjection>;
 
@@ -65,7 +65,7 @@ export function TeacherClassroomReview({ course, active, degraded = false, focus
   }
   const focusChapter = focus?.questionId ? chapters.find((chapter) => chapter.questions.some((row) => row.id === focus.questionId)) : undefined;
   if (focus && focus !== appliedFocus && (!focus.questionId || focusChapter)) {
-    setAppliedFocus(focus); setProjectionOpen(false);
+    setAppliedFocus(focus); setProjectionOpen(Boolean(focus.projection));
     if (focus.pointId) {
       if (focus.questionId) setQuestionFocus({ sequence: focus.sequence, questionId: focus.questionId });
       setPointId(focus.pointId); setBrowseMode("knowledge"); setContents((previous) => ({ ...previous, knowledge: focus.questionId ? "questions" : "overview" }));

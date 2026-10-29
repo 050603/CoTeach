@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import { authoredQuestionFingerprint, knowledgeTutorEvidence, tutorEvidencePrompt } from "@/lib/courses/knowledge-tutor-evidence";
 import { createHash, randomUUID } from "node:crypto";
 import { isDatabaseConfigured, prisma } from "@/lib/db/client";
@@ -103,7 +104,7 @@ async function authorized(request: Request, courseId: string, studentId: string,
   if ("response" in auth) return auth;
   const { claims } = auth;
   const forbidden = () => ({ response: Response.json({ error: "FORBIDDEN" }, { status: 403 }) });
-  if (claims.role === "teacher") return !submitting && !studentOnly && await canAccessLegacyCourse(claims, courseId, "read") ? { claims } : forbidden();
+  if (isTeacherRole(claims.role)) return !submitting && !studentOnly && await canAccessLegacyCourse(claims, courseId, "read") ? { claims } : forbidden();
   if (claims.sub !== studentId) return forbidden();
   const studentScope = isDatabaseConfigured() ? await resolveStudentStateScope(prisma, courseId, studentId) : null;
   const allowed = studentScope ? studentScope.accessible

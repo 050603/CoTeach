@@ -16,7 +16,7 @@ export async function authenticateRequest(
   const requestedRole = role ?? getRequestedAuthRole(request);
   const claims = await readAuthFromRequest(
     request,
-    requestedRole,
+    requestedRole === "admin" ? "teacher" : requestedRole,
   );
   if (!claims || !(await hasCurrentSessionVersion(claims))) {
     const headers = new Headers({ "Cache-Control": "no-store" });
@@ -35,6 +35,7 @@ export async function authenticateRequest(
       ),
     };
   }
+  if (requestedRole === "admin" && claims.role !== "admin") return { response: Response.json({ code: "FORBIDDEN", message: "仅管理员可以执行此操作" }, { status: 403, headers: { "Cache-Control": "no-store" } }) };
   return { claims };
 }
 

@@ -1,8 +1,9 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { ArrowLeft, ArrowUpRight } from "lucide-react";
+import { BrandScene } from "@/components/brand/brand-scene";
 import { CoTeachLogo } from "@/components/brand/coteach-logo";
-import { CoTeachLogoAnimation } from "@/components/brand/coteach-logo-animation";
+import styles from "./auth-shell.module.css";
 
 type AuthRole = "teacher" | "student";
 type AuthMode = "login" | "register";
@@ -34,10 +35,12 @@ export function AuthShell({
   const content = ROLE_CONTENT[role];
 
   return (
-    <main className={`pbl-auth-scene pbl-auth-scene-${role}`}>
-      <div aria-hidden="true" className="pbl-auth-glow pbl-auth-glow-one" />
-      <div aria-hidden="true" className="pbl-auth-glow pbl-auth-glow-two" />
-      <div aria-hidden="true" className="pbl-auth-grid" />
+    <main
+      className={`${styles.shell} pbl-auth-scene pbl-auth-scene-${role}`}
+      data-mode={mode ?? "reset"}
+      data-role={role}
+    >
+      <div aria-hidden="true" className={styles.atmosphere} />
 
       <header className="pbl-auth-header">
         <Link aria-label="返回 CoTeach 首页" className="pbl-auth-brand" href="/">
@@ -57,7 +60,11 @@ export function AuthShell({
 
       <div className="pbl-auth-stage">
         <section className="pbl-auth-visual" aria-label="CoTeach 品牌">
-          <AuthBrandOrigin role={role} />
+          <BrandScene className={styles.brandScene} variant="auth" role={role} />
+          <div className="pbl-auth-brand-caption">
+            <p className={styles.positioning}>AI 协同教学平台</p>
+            <p className="pbl-auth-brand-motto">共同教 · 共同学 · 共同创造</p>
+          </div>
         </section>
 
         <section className={`pbl-auth-content${mode ? ` pbl-auth-content-${mode}` : ""}`}>
@@ -84,23 +91,5 @@ export function AuthShell({
         </section>
       </div>
     </main>
-  );
-}
-
-function AuthBrandOrigin({
-  role,
-}: {
-  role: AuthRole;
-}) {
-  return (
-    <div className={`pbl-auth-origin pbl-auth-origin-${role}`}>
-      <div aria-hidden="true" className="pbl-auth-origin-glow" />
-      <div className="pbl-auth-origin-word-wrap">
-        <CoTeachLogoAnimation playback="once" />
-      </div>
-      <div className="pbl-auth-brand-caption">
-        <p className="pbl-auth-brand-motto">共同教 · 共同学 · 共同创造</p>
-      </div>
-    </div>
   );
 }

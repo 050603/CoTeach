@@ -14,6 +14,8 @@ import { useChatSessions } from './use-chat-sessions';
 import { SessionList } from './session-list';
 import { LectureNotesView } from './lecture-notes-view';
 import { useDisplayScale } from '@/hooks/use-display-scale';
+import { useAiChatScroll } from '@/components/ai/use-ai-chat-scroll';
+import { AiChatScrollButton } from '@/components/ai/ai-chat-scroll-button';
 
 interface ChatAreaProps {
   className?: string;
@@ -124,7 +126,6 @@ export const ChatArea = forwardRef<ChatAreaRef, ChatAreaProps>(
     const [activeTab, setActiveTab] = useState<'lecture' | 'chat'>('lecture');
     const isDraggingRef = useRef(false);
     const [isDragging, setIsDragging] = useState(false);
-    const bottomRef = useRef<HTMLDivElement>(null);
 
     // Derive lecture notes directly from scenes — updates reactively as scenes stream in
     // Preserves action order so spotlight/laser badges appear inline between speech texts
@@ -170,6 +171,10 @@ export const ChatArea = forwardRef<ChatAreaRef, ChatAreaProps>(
 
     // Filter out lecture sessions for the Chat tab
     const chatSessions = useMemo(() => sessions.filter((s) => s.type !== 'lecture'), [sessions]);
+    const { scrollRef, contentRef, showJump, jumpToLatest, onScroll } = useAiChatScroll({
+      contentKey: chatSessions,
+      enabled: activeTab === 'chat' && !collapsed,
+    });
 
     // Whether there's an active discussion/QA session (for amber dot on Chat tab)
     const hasActiveChatSession = useMemo(
@@ -307,22 +312,22 @@ export const ChatArea = forwardRef<ChatAreaRef, ChatAreaProps>(
             </TabsContent>
 
             {/* Chat Tab */}
-            <TabsContent value="chat" className="flex-1 overflow-hidden flex flex-col">
-              <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 space-y-2 scrollbar-hide">
-                {chatSessions.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-center p-6 opacity-50">
-                    <div className="w-12 h-12 bg-gray-100 dark:bg-gray-800 rounded-full flex items-center justify-center mb-3 text-gray-300 dark:text-gray-600">
-                      <MessageSquare className="w-6 h-6" />
+            <TabsContent value="chat" className="relative min-h-0 flex-1 overflow-hidden flex flex-col">
+              <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3 scrollbar-hide">
+                <div ref={contentRef} className={cn('space-y-2', chatSessions.length === 0 && 'h-full')}>
+                  {chatSessions.length === 0 ? (
+                    <div className="h-full flex flex-col items-center justify-center text-center p-6 opacity-50">
+                      <div className="w-12 h-12 bg-gray-100 dark:bg-gray-800 rounded-full flex items-center justify-center mb-3 text-gray-300 dark:text-gray-600">
+                        <MessageSquare className="w-6 h-6" />
+                      </div>
+                      <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
+                        {t('chat.noConversations')}
+                      </p>
+                      <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-1">
+                        {t('chat.startConversation')}
+                      </p>
                     </div>
-                    <p className="text-xs font-medium text-gray-500 dark:text-gray-400">
-                      {t('chat.noConversations')}
-                    </p>
-                    <p className="text-[10px] text-gray-400 dark:text-gray-500 mt-1">
-                      {t('chat.startConversation')}
-                    </p>
-                  </div>
-                ) : (
-                  <>
+                  ) : (
                     <SessionList
                       sessions={chatSessions}
                       expandedSessionIds={expandedSessionIds}
@@ -331,10 +336,10 @@ export const ChatArea = forwardRef<ChatAreaRef, ChatAreaProps>(
                       onToggleExpand={toggleSessionExpand}
                       onEndSession={handleEndSession}
                     />
-                    <div ref={bottomRef} />
-                  </>
-                )}
+                  )}
+                </div>
               </div>
+              <AiChatScrollButton scrollRef={scrollRef} show={showJump} onClick={jumpToLatest} />
             </TabsContent>
           </Tabs>
         </div>

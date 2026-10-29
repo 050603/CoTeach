@@ -1,0 +1,27 @@
+.mobileDirectory {
+  display: none;
+}
+
+.studentViewer {
+  height: clamp(18rem, calc(100dvh - 21rem), 42rem);
+}
+
+@media (max-width: 767px) {
+  .studentLayout.studentLayout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .studentDirectory {
+    display: none;
+  }
+
+  .mobileDirectory {
+    display: grid;
+    gap: 8px;
+    margin-bottom: 16px;
+  }
+
+  .studentViewer {
+    height: clamp(18rem, calc(100dvh - 24rem), 36rem);
+  }
+}

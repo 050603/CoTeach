@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 // Pure GET cores. Each invocation authenticates and reads live scope; no route wrappers or writer imports.
 import { z } from 'zod';
 import { authenticateRequest } from '@/lib/auth/request-guards';
@@ -22,7 +23,7 @@ export async function getProjectionState(
   const instance = await timeProgress("courses-scope", () => prisma.classroomInstance.findFirst({
     where: {
       id: courseId,
-      ...(auth.claims.role === "teacher"
+      ...(isTeacherRole(auth.claims.role)
         ? {
             activity: {
               chapter: {

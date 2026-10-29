@@ -15,7 +15,8 @@ import type {
   KnowledgeScopePlan,
   TeachingBlueprint,
 } from "@/lib/session/types";
-import type { CourseStagePlan } from "@/lib/resource-package/types";
+import { resourcePackageStageTimingIssues, type CourseStagePlan } from "@/lib/resource-package/types";
+import { getStagesForCourseStagePlan } from "@/lib/system-mode";
 import type { PblModuleTimingPlan } from "@/lib/pbl-time-model";
 import {
   COURSE_DESIGN_WORKSPACE_SECTIONS,
@@ -32,6 +33,7 @@ import { ZH_CN_COURSE_LANGUAGE_DIRECTIVE } from "@/lib/openmaic/generation/cours
 import { PPT_PAGE_PLANNING_VERSION } from "@/lib/course-design/ppt-page-planning-contract";
 import { deriveKnowledgeLectureSectionsFromOutlines } from "@/lib/knowledge-lecture";
 import { buildNewSystemAiTeachingOutline } from "@/lib/classroom/new-system-course";
+import { knowledgeLectureContentBudget } from "@/lib/classroom/knowledge-lecture-budget";
 import { contentGenerationJobs, designGenerationJobs } from "@/lib/course-generation/job-storage";
 import {
   estimatePersistedCourseGenerationSeconds,
@@ -111,24 +113,26 @@ class WorkspaceInputError extends Error {
 }
 
 function stagePlanFrom(value: unknown): CourseStagePlan {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new WorkspaceInputError("五阶段教学安排格式无效。");
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new WorkspaceInputError("教学阶段安排格式无效。");
   const plan = structuredClone(value) as CourseStagePlan;
-  const required = ["launch", "ai-learning", "make", "showcase", "reflection"];
-  if (!Array.isArray(plan.stages) || plan.stages.length !== 5
-    || required.some((key) => plan.stages.filter((stage) => stage.key === key).length !== 1)) {
-    throw new WorkspaceInputError("教学安排必须完整包含项目启动、知识讲授、项目实践、成果展示和反思评价五个阶段。");
+  if (!Array.isArray(plan.stages)
+    || plan.stages.some((stage) => !stage || typeof stage !== "object")
+    || (plan.stageMode !== undefined && !["explicit", "default", "configurable"].includes(plan.stageMode))) {
+    throw new WorkspaceInputError("教学阶段安排格式无效。");
   }
-  if (!Number.isInteger(plan.totalMinutes) || plan.totalMinutes <= 0
-    || plan.stages.some((stage) => !Number.isInteger(stage.durationMin) || (stage.durationMin ?? 0) <= 0)
-    || plan.stages.reduce((sum, stage) => sum + (stage.durationMin ?? 0), 0) !== plan.totalMinutes) {
-    throw new WorkspaceInputError("五阶段时长必须为正整数，且合计等于课程总时长。");
+  if (!Number.isInteger(plan.totalMinutes) || plan.totalMinutes <= 0) {
+    throw new WorkspaceInputError("教学阶段总时长必须为正整数。");
   }
+  const timingIssues = resourcePackageStageTimingIssues(plan);
+  if (timingIssues.length) throw new WorkspaceInputError(timingIssues.map((issue) => issue.message).join("\n"));
   for (const stage of plan.stages) {
     for (const field of ["title", "requirements", "outputs", "teacherActions", "aiActions"] as const) {
-      if (typeof stage[field] !== "string" || !stage[field].trim()) throw new WorkspaceInputError(`请补充“${stage.title || stage.key}”的${field}。`);
+      if (typeof stage[field] !== "string" || (((plan.stageMode !== "explicit" && plan.stageMode !== "configurable") || field === "title") && !stage[field].trim())) {
+        throw new WorkspaceInputError(`请补充“${stage.title || stage.key}”的${field}。`);
+      }
     }
   }
-  if (plan.evaluationRubric) {
+  if (plan.evaluationRubric && plan.stageMode !== "configurable") {
     const dimensions = plan.evaluationRubric.dimensions;
     if (!dimensions.length || dimensions.some((item) => !item.id?.trim() || !item.name?.trim() || !Number.isFinite(item.weight) || item.weight <= 0)
       || new Set(dimensions.map((item) => item.id)).size !== dimensions.length
@@ -142,7 +146,7 @@ function stagePlanFrom(value: unknown): CourseStagePlan {
       throw new WorkspaceInputError("教师与 AI 的评价来源权重合计必须为 100%。");
     }
   }
-  if (plan.reflectionQuestionSet) {
+  if (plan.reflectionQuestionSet && plan.stageMode !== "configurable") {
     const questions = plan.reflectionQuestionSet.questions;
     if (questions.some((item) => !item.id?.trim() || !item.prompt?.trim())
       || new Set(questions.map((item) => item.id)).size !== questions.length) {
@@ -192,9 +196,13 @@ function timingFrom(value: unknown, course: Course): PblModuleTimingPlan {
   if (Math.abs(allocated - plan.totalMinutes) > 0.001) throw new WorkspaceInputError("知识簇时长合计必须等于知识讲授总时长。");
   const stageBudget = course.content.stagePlan?.stages.find((stage) => stage.key === "ai-learning")?.durationMin;
   if (stageBudget && Math.abs(stageBudget - plan.totalMinutes) > 0.001) {
-    throw new WorkspaceInputError(`知识讲授总时长必须等于五阶段教案中的 ${stageBudget} 分钟。`);
+    throw new WorkspaceInputError(`知识讲授总时长必须等于教案中的 ${stageBudget} 分钟。`);
   }
-  return { ...plan, status: "confirmed", recommendationSource: "teacher", confirmedAt: new Date().toISOString() };
+  const usesContentBudget = plan.knowledgeLectureContentBudget !== undefined
+    || course.content.moduleTimingPlan?.knowledgeLectureContentBudget !== undefined;
+  return { ...plan,
+    ...(usesContentBudget ? { knowledgeLectureContentBudget: knowledgeLectureContentBudget(plan.totalMinutes * 60) } : {}),
+    status: "confirmed", recommendationSource: "teacher", confirmedAt: new Date().toISOString() };
 }
 
 function blueprintFrom(value: unknown, course: Course, figures: readonly CourseTextbookFigureResource[],
@@ -319,6 +327,7 @@ function syncResourcePackage(course: Course, patch: Partial<{
     totalMinutes: Math.round(patch.materials.hours * 60),
   });
   if (patch.stagePlan) Object.assign(draft, {
+    stageMode: patch.stagePlan.stageMode,
     totalMinutes: patch.stagePlan.totalMinutes,
     lessonCount: patch.stagePlan.lessonCount,
     minutesPerLesson: patch.stagePlan.minutesPerLesson,
@@ -360,6 +369,8 @@ function applySectionSave(course: Course, section: CourseDesignWorkspaceSectionK
     };
   } else if (section === "stage-plan") {
     const stagePlan = stagePlanFrom(value);
+    const previousStageKey = course.stages[course.currentStageIndex]?.key;
+    const stages = getStagesForCourseStagePlan(stagePlan, course.evaluationContractVersion ?? 1);
     const previousKnowledgeStage = course.content.stagePlan?.stages.find((stage) => stage.key === "ai-learning");
     const nextKnowledgeStage = stagePlan.stages.find((stage) => stage.key === "ai-learning");
     const knowledgeGenerationInputChanged = course.content.stagePlan?.totalMinutes !== stagePlan.totalMinutes
@@ -368,6 +379,8 @@ function applySectionSave(course: Course, section: CourseDesignWorkspaceSectionK
     next = {
       ...next,
       hours: stagePlan.totalMinutes / 60,
+      stages,
+      currentStageIndex: Math.max(0, stages.findIndex((stage) => stage.key === previousStageKey)),
       content: {
         ...next.content,
         stagePlan,

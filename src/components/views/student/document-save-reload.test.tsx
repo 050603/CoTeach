@@ -18,7 +18,7 @@ vi.mock('./use-project-memory', () => {
   return { useProjectMemory: () => memory };
 });
 vi.mock('@/lib/resource-package/course-requirements', () => ({ getCourseStageRequirements: () => undefined }));
-vi.mock('@/components/dashboard-shell', () => ({ DashboardTopBar: ({ saveStatus }: { saveStatus: { state: string; onRetry?: () => void } }) => <><span data-testid="save-status">{saveStatus.state}</span><button onClick={saveStatus.onRetry}>重试保存</button></> }));
+vi.mock('@/components/dashboard-shell', () => ({ DashboardTopBar: ({ saveStatus }: { saveStatus: { state: string; detail?: string; onRetry?: () => void } }) => <><span data-testid="save-status">{saveStatus.state}</span><span data-testid="save-detail">{saveStatus.detail}</span><button onClick={saveStatus.onRetry}>重试保存</button></> }));
 vi.mock('@/components/classroom/student-classroom-header-status', () => ({ StudentClassroomHeaderStatus: () => null }));
 vi.mock('./collaboration-project-details', () => ({ CollaborationProjectDetails: () => null }));
 vi.mock('./final-artifact-submission', () => ({ FinalArtifactSubmission: () => null }));
@@ -42,6 +42,48 @@ const original = { id: 'draft', courseId: 'course', studentId: 'student', studen
 const submitted = { ...original, content: '<p>已提交但旧页面丢失回执的新正文</p>', version: 2 };
 const oldAction: SubmissionAction = { type: 'UPSERT_SUBMISSION', payload: { courseId: 'course', submission: submitted, expectedSubmissionVersion: 1 } };
 type Envelope = { requestId: string; action: SubmissionAction };
+type FinalizeInput = { submissionId: string; expectedVersion: number; requestId: string };
+
+async function mountSubmissionDocument(options: {
+  content?: string;
+  archived?: boolean;
+  modifiedAfterArchive?: boolean;
+  finalize?: (input: FinalizeInput, count: number) => Promise<Response>;
+} = {}) {
+  const draft = { ...original, content: options.content ?? original.content,
+    version: options.archived ? options.modifiedAfterArchive ? 3 : 2 : 1,
+    status: options.archived && !options.modifiedAfterArchive ? 'submitted' : 'draft' };
+  const course = { ...createPblTemplateCourse('course'), name: '课堂', status: 'teaching', version: 1, students: [], groups: [],
+    stages: [{ key: 'make', label: '项目实践', view: 'ai-collaboration', description: '' }], currentStageIndex: 0, submissions: [draft],
+    projectDocumentVersions: options.archived ? [{ id: 'archive-1', courseId: 'course', submissionId: 'draft', studentId: 'student', stageKey: 'make',
+      sequence: 1, sourceVersion: 1, title: '项目成果', sourceHtml: '<p>归档会规范化原有格式</p>', docxUploadId: 'archive-upload',
+      status: 'submitted', submittedAt: '2026-01-01T00:01:00Z', createdAt: '2026-01-01T00:01:00Z' }] : [] };
+  const submissions: FinalizeInput[] = [];
+  const saves: Envelope[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.startsWith('/api/courses?')) return Response.json({ courses: [course], user: { role: 'student', name: '学生' }, studentId: 'student', studentName: '学生', joinedCourseId: 'course' });
+    if (url.startsWith('/api/ai-collaboration/document?')) return Response.json({ messages: [], requests: [], commentThreads: [], proactiveReviewEnabled: false });
+    if (url.endsWith('/actions')) {
+      const body = JSON.parse(String(init?.body)) as Envelope;
+      saves.push(body);
+      return Response.json({ requestId: body.requestId, courseVersion: saves.length + 1,
+        submissionVersion: (body.action.payload.expectedSubmissionVersion ?? 0) + 1, eventCursor: receiptCursor });
+    }
+    if (url === '/api/project-practice/submissions/finalize') {
+      const body = JSON.parse(String(init?.body)) as FinalizeInput;
+      submissions.push(body);
+      return options.finalize ? options.finalize(body, submissions.length) : Response.json({
+        sequence: submissions.length + (options.archived ? 1 : 0), submissionVersion: body.expectedVersion + 1,
+        submittedAt: '2026-01-01T00:02:00Z', downloadUrl: '/api/uploads/submitted?download=1',
+      });
+    }
+    throw new Error(`Unexpected ${url}`);
+  }));
+  await act(async () => { render(<SessionProvider><DocumentAiCollaboration courseId="course" /></SessionProvider>); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  return { submissions, saves };
+}
 async function mountWithOldSnapshot() {
   const draftKey = documentDraftKey(scope);
   writeDocumentDraft({ key: draftKey, scope, submissionId: 'draft', expectedVersion: 1, content: submitted.content, updatedAt: Date.now() });
@@ -70,6 +112,78 @@ async function mountWithOldSnapshot() {
 }
 beforeEach(() => { localStorage.clear(); vi.useFakeTimers(); window.history.replaceState({}, '', '/student/ai-collaboration/course'); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); localStorage.clear(); });
+it('shows empty-document submission errors without opening the AI member', async () => {
+  const fixture = await mountSubmissionDocument({ content: '<p></p>' });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '提交作品' })); });
+  expect(screen.getByRole('alert').textContent).toContain('文档还没有可提交的内容');
+  expect(screen.getByRole('button', { name: '重试提交' })).toBeVisible();
+  expect(document.querySelector('[data-ai-member-pane]')).toHaveAttribute('hidden');
+  expect(fixture.submissions).toHaveLength(0);
+});
+
+it('shows failed finalization beside the work and retries the same request before acknowledging success', async () => {
+  const fixture = await mountSubmissionDocument({ finalize: async (body, count) => count === 1
+    ? Response.json({ message: '作品提交暂时不可用' }, { status: 503 })
+    : Response.json({ sequence: 1, submissionVersion: body.expectedVersion + 1, downloadUrl: '/api/uploads/confirmed?download=1' }) });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '提交作品' })); });
+  expect(screen.getByRole('alert').textContent).toContain('作品提交暂时不可用');
+  expect(screen.queryByRole('link', { name: /已提交第/ })).toBeNull();
+  expect(document.querySelector('[data-ai-member-pane]')).toHaveAttribute('hidden');
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '重试提交' })); });
+  expect(fixture.submissions).toHaveLength(2);
+  expect(fixture.submissions[1]).toEqual(fixture.submissions[0]);
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('button', { name: /已提交第 1 版\s*提交更新/ })).toBeVisible();
+  expect(screen.queryByRole('link', { name: /已提交第/ })).toBeNull();
+});
+
+it('keeps saved draft changes distinct from the last submitted document', async () => {
+  const fixture = await mountSubmissionDocument({ archived: true });
+  expect(screen.queryByRole('status', { name: '作品提交状态' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '修改说明' })).toBeNull();
+  expect(screen.queryByLabelText('提交修改说明')).toBeNull();
+  expect(screen.queryByText('有未提交修改')).toBeNull();
+  act(() => state.editor.onChange('<p>新的观察结论</p>'));
+  expect(screen.getByTestId('save-detail')).toHaveTextContent('有未提交修改');
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(fixture.saves).toHaveLength(1);
+  expect(screen.getByTestId('save-status')).toHaveTextContent('saved');
+  expect(screen.getByTestId('save-detail')).toHaveTextContent('有未提交修改');
+  expect(screen.getByRole('button', { name: /已提交第 1 版\s*提交更新/ })).toBeVisible();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /提交更新/ })); });
+  expect(fixture.submissions[0].expectedVersion).toBe(3);
+  expect(screen.queryByText('有未提交修改')).toBeNull();
+  expect(screen.getByRole('button', { name: /已提交第 2 版\s*提交更新/ })).toBeVisible();
+  expect(fixture.submissions[0]).not.toHaveProperty('revisionNote');
+  act(() => state.editor.onChange('<p>第三版补充证据</p>'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: /提交更新/ })); });
+  expect(screen.getByRole('button', { name: /已提交第 3 版\s*提交更新/ })).toBeVisible();
+  expect(screen.getByTestId('save-detail')).toBeEmptyDOMElement();
+});
+
+it('restores an already-saved draft newer than the submitted archive as unsubmitted changes', async () => {
+  await mountSubmissionDocument({ archived: true, modifiedAfterArchive: true, content: '<p>已经自动保存的新正文</p>' });
+  expect(screen.getByTestId('save-status')).toHaveTextContent('saved');
+  expect(screen.getByTestId('save-detail')).toHaveTextContent('有未提交修改');
+  expect(screen.getByRole('button', { name: /已提交第 1 版\s*提交更新/ })).toBeVisible();
+});
+
+it('acknowledges only the submitted snapshot when typing continues during finalization', async () => {
+  let finish!: (response: Response) => void;
+  const fixture = await mountSubmissionDocument({ finalize: async () => new Promise(resolve => { finish = resolve; }) });
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '提交作品' })); });
+  expect(fixture.submissions).toHaveLength(1);
+  act(() => state.editor.onChange('<p>提交期间继续编辑</p>'));
+  await act(async () => { finish(Response.json({ sequence: 1, submissionVersion: 2, downloadUrl: '/api/uploads/confirmed?download=1' })); });
+  expect(screen.getByTestId('save-detail')).toHaveTextContent('有未提交修改');
+  expect(screen.getByTestId('document').textContent).toBe('<p>提交期间继续编辑</p>');
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+  expect(screen.getByTestId('save-status')).toHaveTextContent('saved');
+  expect(screen.getByTestId('save-detail')).toHaveTextContent('有未提交修改');
+  expect(fixture.saves[0].action.payload.expectedSubmissionVersion).toBe(2);
+});
+
 it('replays the original receipt after a stale first GET and lets the real editor autosave timer settle without a second write', async () => {
   const sent = await mountWithOldSnapshot();
   await act(async () => { await vi.advanceTimersByTimeAsync(1000); });

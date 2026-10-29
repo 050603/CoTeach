@@ -110,7 +110,6 @@ async function fixture(page: Page, kind: "forced" | "optional" | "launch" = "for
     if (path === `/api/courses/${courseId}/events`) return json({ events: [], nextCursor: "0", hasMore: false, courseVersion: course.version });
     if (path === `/api/courses/${courseId}/presence`) return json({ members: [], degraded: false });
     if (path === `/api/courses/${courseId}/projection`) return json(snapshot());
-    if (path === `/api/courses/${courseId}/public-discussion` || path === `/api/courses/${courseId}/public-discussion/settings`) return json({ enabled: false, session: null });
     if (path === `/api/courses/${courseId}/lecture-chat` && method === "GET") {
       const sceneId = url.searchParams.get("sceneId") ?? "projection-scene-3";
       return json({ thread: { id: `thread-${sceneId}`, page: { classroomId, sceneId },

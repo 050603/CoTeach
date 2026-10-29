@@ -403,6 +403,28 @@ describe("retired automatic document review", () => {
 
 describe("document history-only scope", () => {
   const history = (query = "") => GET(new NextRequest(`http://localhost/api/ai-collaboration/document?courseId=course&studentId=student&stageKey=make${query}`));
+  it("retains a rejected or undone change beside its original assistant reply after refresh", async () => {
+    const messages = ["rejected", "undone", "revision"].map(status => ({
+      id: `answer-${status}`, role: "agent" as const, content: "具体改动已准备好。",
+      visibility: "student-and-teacher" as const, createdAt: "2026-10-29T00:00:00.000Z", conversationId: "legacy",
+    }));
+    mocks.pair.mockResolvedValue([{ messages }, { messages: [] }]);
+    mocks.historicalReceipts.mockResolvedValue(messages.map((message, index) => ({
+      messageId: message.id,
+      detail: { contributionId: `contribution-${index}`, suggestion: { operation: "replace", title: "明确时间",
+        targetText: "观察几天", replacement: "连续三天观察", reason: "保留原有观察任务。" } },
+      decisionType: index === 1 ? "undo" : "decision",
+      decision: { decision: "rejected", ...(index === 2 ? { reason: "revision" } : {}) },
+    })));
+    const response = await history();
+    expect(response.status).toBe(200);
+    const restored = (await response.json()).messages;
+    expect(restored.map((message: { content: string; change: { status: string } }) => [message.content, message.change.status]))
+      .toEqual([["具体改动已准备好。", "rejected"], ["具体改动已准备好。", "undone"], ["具体改动已准备好。", "revision"]]);
+    expect(restored[0].change.actions[0]).toMatchObject({ operation: "replace", targetText: "观察几天", content: "连续三天观察" });
+    expect(mocks.model).not.toHaveBeenCalled();
+    expect(mocks.scope).not.toHaveBeenCalled();
+  });
   it("returns the original history contract without loading prompt context", async () => {
     const response = await history(); expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ messages: [], memories: [], memoriesAvailable: true, proactiveReviewEnabled: false,
@@ -949,6 +971,22 @@ describe("discussion semantic review and durable repair", () => {
     mocks.claim.mockResolvedValue({ kind: "run", token: "discussion-attempt", history: [] });
     mocks.complete.mockResolvedValue(true);
     vi.spyOn(console, "error").mockImplementation(() => undefined);
+  });
+
+  it('streams only the reviewed committed answer and never a rejected discussion draft', async () => {
+    mocks.model.mockResolvedValueOnce(bad).mockResolvedValueOnce(fail)
+      .mockResolvedValueOnce(good).mockResolvedValueOnce(pass);
+    const response = await POST(new NextRequest('http://localhost/api/ai-collaboration/document', {
+      method: 'POST', headers: { Accept: 'application/x-ndjson', Prefer: 'respond-async' }, body: JSON.stringify(requestBody),
+    }));
+    expect(response.headers.get('Content-Type')).toContain('application/x-ndjson');
+    const wire = await response.text();
+    const events = wire.trim().split('\n').map(line => JSON.parse(line));
+    expect(events.filter(event => event.type === 'text')).toEqual([{ type: 'text', text: JSON.parse(good).message }]);
+    expect(wire).not.toContain(JSON.parse(bad).message);
+    expect(events.at(-1)).toMatchObject({ type: 'done', status: 200, body: { status: 'completed', result: { message: JSON.parse(good).message } } });
+    expect(mocks.complete).toHaveBeenCalledOnce();
+    expect(background.after).not.toHaveBeenCalled();
   });
 
   it.each([false, true])("reuses paid discussion review after audit failure, structure repair=%s", async repaired => {

@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Prisma } from "@prisma/client";
@@ -42,7 +43,7 @@ export async function getClassroomOutcomes(claims: AuthClaims, participationId: 
   ]);
   // Versioned PBL records contain unpublished feedback, revision history and reviewer identities.
   // Their dedicated endpoint applies the publication and anonymity contract.
-  const visibleEvaluations = user.role === "teacher" ? evaluations : evaluations.filter(row => !row.type.startsWith("PBL_"));
+  const visibleEvaluations = isTeacherRole(user.role) ? evaluations : evaluations.filter(row => !row.type.startsWith("PBL_"));
   return outcomeJson({ submissions, artifacts, reflections, evaluations: visibleEvaluations, showcases });
 }
 
@@ -53,7 +54,7 @@ export async function saveClassroomOutcome(claims: AuthClaims, participationId: 
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`outcomes:${participationId}`}, 0))`;
     const { participation, user, offeringId } = await context(tx, claims, participationId);
     const evaluation = input.action === "evaluate";
-    if (evaluation && user.role !== "teacher") throw new PlatformError("FORBIDDEN", "只有教师可提交评价与评分", 403);
+    if (evaluation && !isTeacherRole(user.role)) throw new PlatformError("FORBIDDEN", "只有教师可提交评价与评分", 403);
     const receiptKey = `classroom-outcome:${user.id}:${input.idempotencyKey}`;
     const receipt = await tx.domainEvent.findUnique({ where: { idempotencyKey: receiptKey } });
     if (receipt) {
@@ -64,8 +65,8 @@ export async function saveClassroomOutcome(claims: AuthClaims, participationId: 
     const { instance } = participation;
     const { activity } = instance;
     const offeringStatus = activity.chapter.offering.status.toLowerCase();
-    if (user.role === "teacher" && !evaluation) throw new PlatformError("FORBIDDEN", "学生成果必须由学生本人提交", 403);
-    if (evaluation && user.role === "teacher") {
+    if (isTeacherRole(user.role) && !evaluation) throw new PlatformError("FORBIDDEN", "学生成果必须由学生本人提交", 403);
+    if (evaluation && isTeacherRole(user.role)) {
       if (!["open", "finished"].includes(offeringStatus) || !["teaching", "finished"].includes(instance.status.toLowerCase())) throw new PlatformError("CLASSROOM_LOCKED", "当前课堂不可评价", 409);
     } else if (offeringStatus !== "open" || instance.status.toLowerCase() !== "teaching" || participation.completedAt || participation.enrollment.status.toLowerCase() !== "active" || !isActivityOpen(activity.chapter, activity)) {
       throw new PlatformError("CLASSROOM_LOCKED", "当前课堂未开放提交", 409);

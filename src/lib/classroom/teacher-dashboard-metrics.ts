@@ -39,6 +39,7 @@ export type TeacherStageFocus =
   | {
       stageKey: "launch";
       target: "reading";
+      revealProjection?: number;
       resourceId?: string;
       studentId?: string;
       status?: LaunchResourceStatus;
@@ -59,6 +60,7 @@ export type TeacherStageFocus =
       stageKey: "showcase";
       target: "student";
       studentId: string;
+      revealProjection?: number;
     }
   | {
       stageKey: "reflection";

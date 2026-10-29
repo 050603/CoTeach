@@ -23,7 +23,7 @@ export async function GET(request: Request) {
   const parsed = QuerySchema.safeParse({ q: url.searchParams.get("q") ?? undefined, includeArchived: url.searchParams.get("includeArchived") ?? undefined, status: url.searchParams.get("status") ?? undefined });
   if (!parsed.success) return Response.json({ code: "INVALID_TEXTBOOK_QUERY", message: "教材查询条件无效。" }, { status: 400 });
   try {
-    return Response.json(await listTextbooks({ query: parsed.data.q, includeArchived: parsed.data.includeArchived === "true", revisionStatus: parsed.data.status }), { headers: { "Cache-Control": "no-store" } });
+    return Response.json(await listTextbooks({ query: parsed.data.q, includeArchived: parsed.data.includeArchived === "true", revisionStatus: parsed.data.status, maintainerId: new URL(request.url).searchParams.get("scope") === "mine" ? auth.claims.sub : undefined }), { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return textbookApiError(request, error, "TEXTBOOK_LIST_FAILED", "暂时无法读取教材库。 ");
   }

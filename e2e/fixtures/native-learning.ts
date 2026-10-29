@@ -83,7 +83,6 @@ export function nativeLearningFixture() {
       if (pathname === `/api/courses/${id}/events`) return ok({ events: [], nextCursor: '0', hasMore: false, courseVersion: course.version });
       if (pathname === `/api/courses/${id}/presence`) return ok({ members: [] });
       if (pathname === `/api/courses/${id}/projection`) return ok({ courseId: id, courseVersion: course.version, projectionVersion: 0, resourceProjection: null, teacherResourceProjection: null });
-      if (pathname === `/api/courses/${id}/public-discussion` || pathname === `/api/courses/${id}/public-discussion/settings`) return ok({ enabled: false, session: null });
       if (pathname === `/api/courses/${id}/actions`) {
         const previous = actionReceipts.lookup(body);
         if (previous) return previous;

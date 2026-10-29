@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import { withoutPrivatePackageContent } from "@/lib/resource-package/privacy";
 import type { AuthClaims } from "@/lib/auth/session";
 import type { Course } from "@/lib/session/types";
@@ -9,7 +10,7 @@ export function scopeCourseForClaims(course: Course, claims: AuthClaims): Course
       ? { ...stage, label: "知识讲授" }
       : stage.key === "showcase" && stage.label === "成果汇报与评价" ? { ...stage, label: "成果汇报" } : stage,
   );
-  if (claims.role === "teacher") return { ...course, stages };
+  if (isTeacherRole(claims.role)) return { ...course, stages };
   const studentId = claims.sub ?? "";
   const groupIds = new Set(
     (course.groups ?? [])

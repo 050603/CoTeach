@@ -1,3 +1,4 @@
+import { isAdminRole, isTeacherRole } from "@/lib/auth/roles";
 import { enqueueKnowledgeExplanationWarmup } from "./knowledge-explanation-warmup";
 import { notifyProcessEvaluation } from "@/lib/evaluation/process-notifications";
 import { createHash } from "node:crypto";
@@ -155,7 +156,7 @@ export async function executeCourseAction(courseId: string, envelope: ActionEnve
   }
   const projectionPatch = projectionPatchFromAction(envelope.action);
   if (projectionPatch) {
-    if (claims.role !== "teacher") throw new CourseActionError("FORBIDDEN_ACTION", "只有教师可以控制课堂投屏", 403);
+    if (!isTeacherRole(claims.role)) throw new CourseActionError("FORBIDDEN_ACTION", "只有教师可以控制课堂投屏", 403);
     return executeProjectionAction(courseId, envelope, claims, projectionPatch, mark);
   }
   // Personal drafts and projection controls authorize in their fresh locked scope read.
@@ -185,7 +186,7 @@ export async function executeCourseAction(courseId: string, envelope: ActionEnve
     }
     const before = await loadCourse(courseId, tx);
     let classroomStageTransition = false;
-    if (before && claims.role === "teacher") {
+    if (before && isTeacherRole(claims.role)) {
       try {
         const rebased = rebaseClassroomStageTransition(before, envelope.action);
         if (rebased) { envelope = { ...envelope, action: rebased }; classroomStageTransition = true; }
@@ -207,7 +208,7 @@ export async function executeCourseAction(courseId: string, envelope: ActionEnve
       try { assertStudentActionScope(before, envelope.action, claims.sub!); }
       catch (error) { if (error instanceof StudentActionScopeError) throw new CourseActionError(error.code, error.message, error.status); throw error; }
     }
-    if (before && claims.role === "teacher" && !classroomStageTransition && envelope.expectedVersion !== undefined && before.version !== envelope.expectedVersion) throw new CourseActionError("VERSION_CONFLICT", "课程已被其他操作更新", 409, { currentVersion: before.version });
+    if (before && isTeacherRole(claims.role) && !classroomStageTransition && envelope.expectedVersion !== undefined && before.version !== envelope.expectedVersion) throw new CourseActionError("VERSION_CONFLICT", "课程已被其他操作更新", 409, { currentVersion: before.version });
     if (before && ["PUBLISH_COURSE", "START_TEACHING", "RESTART_TEACHING"].includes(envelope.action.type)) {
       const { assertCourseTeacherReview, CourseReviewError } = await import("@/lib/course-quality-review/review-service");
       const version = before.platformContext
@@ -219,7 +220,7 @@ export async function executeCourseAction(courseId: string, envelope: ActionEnve
       const reviewCourse = version
         ? courseForTeacherReviewSnapshot(before, version.snapshot)
         : before;
-      try { await assertCourseTeacherReview(reviewCourse, claims.sub); }
+      try { await assertCourseTeacherReview(reviewCourse, isAdminRole(claims.role) ? undefined : claims.sub); }
       catch (error) { if (error instanceof CourseReviewError) throw new CourseActionError(error.code, error.message, error.status); throw error; }
     }
     if (claims.role === "student" && before && envelope.action.type === "UPSERT_SUBMISSION") {
@@ -229,7 +230,7 @@ export async function executeCourseAction(courseId: string, envelope: ActionEnve
       envelope = { ...envelope, action: { ...envelope.action, payload: { ...envelope.action.payload, submission: { ...submission, version } } } };
     }
     let after;
-    try { after = await mutateProjectedCourse(tx, envelope.action, claims.role === "teacher" ? claims.sub : undefined, { id: claims.sub!, role: claims.role }, before, { skipStageReadback: envelope.action.type === "SET_STAGE" || classroomStageTransition }); }
+    try { after = await mutateProjectedCourse(tx, envelope.action, isTeacherRole(claims.role) ? claims.sub : undefined, { id: claims.sub!, role: claims.role }, before, { skipStageReadback: envelope.action.type === "SET_STAGE" || classroomStageTransition }); }
     catch (error) {
       if (error instanceof ClassroomProjectionError || error instanceof PlatformError) throw new CourseActionError(error.code, error.message, error.status);
       if (error instanceof CourseReflectionValidationError) throw new CourseActionError("INVALID_COURSE_REFLECTION", error.message, 422);
@@ -291,17 +292,16 @@ async function executeClassroomTimingInitialization(
       offeringId: string; userStatus: string; userRole: string; sessionVersion: number;
       isTeacher: boolean; receipt: unknown | null;
     }>>`SELECT c."offeringId", u.status AS "userStatus", u.role AS "userRole", u."sessionVersion",
-      true AS "isTeacher",
+      EXISTS (SELECT 1 FROM "CourseTeacher" ct WHERE ct."offeringId" = c."offeringId" AND ct."userId" = u.id FOR SHARE OF ct) AS "isTeacher",
       (SELECT d.payload FROM "DomainEvent" d WHERE d."idempotencyKey" = ${key}) AS receipt
       FROM "ClassroomInstance" ci JOIN "Activity" a ON a.id = ci."activityId"
       JOIN "Chapter" c ON c.id = a."chapterId"
-      JOIN "CourseTeacher" ct ON ct."offeringId" = c."offeringId"
-      JOIN "User" u ON u.id = ct."userId"
+      CROSS JOIN "User" u
       WHERE ci.id = ${courseId} AND u.id = ${claims.sub}
-      FOR SHARE OF u, ct`;
+      FOR SHARE OF u`;
     mark?.("scope");
-    if (claims.role !== "teacher" || !scope || scope.userStatus.toUpperCase() !== "ACTIVE"
-      || scope.userRole.toUpperCase() !== "TEACHER" || scope.sessionVersion !== claims.sv || !scope.isTeacher) {
+    if (!isTeacherRole(claims.role) || !scope || scope.userStatus.toUpperCase() !== "ACTIVE"
+      || scope.userRole.toLowerCase() !== claims.role || scope.sessionVersion !== claims.sv || (!isAdminRole(scope.userRole.toLowerCase()) && !scope.isTeacher)) {
       throw new CourseActionError("FORBIDDEN", "账户或授课权限已变化，请重新登录或检查课堂权限", 403);
     }
     // Even an already committed command must authenticate in the locked scope.
@@ -380,8 +380,8 @@ async function executeProjectionAction(
       WHERE ci.id = ${courseId} AND u.id = ${claims.sub}`;
     mark?.("scope");
     if (!instance || instance.userStatus.toUpperCase() !== "ACTIVE"
-      || instance.userRole.toUpperCase() !== "TEACHER" || instance.sessionVersion !== claims.sv
-      || !instance.isTeacher) throw new CourseActionError("FORBIDDEN", "账户或授课权限已变化，请重新登录或检查课堂权限", 403);
+      || instance.userRole.toLowerCase() !== claims.role || instance.sessionVersion !== claims.sv
+      || (!isAdminRole(instance.userRole.toLowerCase()) && !instance.isTeacher)) throw new CourseActionError("FORBIDDEN", "账户或授课权限已变化，请重新登录或检查课堂权限", 403);
     const control = envelope.action.type === "SET_UI_STATE" ? envelope.action.payload.projectionControl : undefined;
     if (!control?.clientId || !Number.isSafeInteger(control.baseStageVersion) || control.baseStageVersion < 1
       || typeof control.stageKey !== "string" || !control.stageKey) {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createPblTemplateCourse } from "@/lib/platform/pbl-template";
+import { emptyResourcePackageDraft } from "@/lib/resource-package/types";
 import {
   courseDesignWorkspaceStatus,
   mergeCourseDesignClassroomScenes,
@@ -30,6 +31,22 @@ function courseFixture() {
 }
 
 describe("course design workspace dependencies", () => {
+  it("accepts a valid selected stage plan and rejects invalid time or duplicate stages", () => {
+    const course = courseFixture();
+    const stages = emptyResourcePackageDraft().stages.filter((stage) => stage.key === "launch" || stage.key === "make")
+      .map((stage) => ({ ...stage, durationMin: 30 }));
+    course.content.stagePlan = {
+      schemaVersion: 2, source: "resource-package", stageMode: "explicit", totalMinutes: 60,
+      lessonCount: null, minutesPerLesson: null, evaluationCriteria: "", reflectionQuestions: [], stages,
+    };
+    expect(courseDesignWorkspaceStatus(course, "stage-plan")).toBe("ready");
+    course.content.stagePlan.totalMinutes = 61;
+    expect(courseDesignWorkspaceStatus(course, "stage-plan")).toBe("missing");
+    course.content.stagePlan.totalMinutes = 60;
+    course.content.stagePlan.stages = [stages[0]!, stages[0]!];
+    expect(courseDesignWorkspaceStatus(course, "stage-plan")).toBe("missing");
+  });
+
   it("limits knowledge impacts to the sections and outlines that use the changed points", () => {
     const impacts = planCourseDesignImpacts(courseFixture(), "knowledge", { changedKnowledgePointIds: ["kp-1"], now: "2026-01-02T00:00:00.000Z" });
     expect(impacts.map((item) => item.target)).toEqual(["blueprint", "classroom"]);

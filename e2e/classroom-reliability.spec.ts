@@ -186,9 +186,9 @@ test('finalization retries a lost acknowledgement and the next edit uses the new
   const server = await fixture(context);
   server.faults.loseFinalizeAck = true;
   const editor = await openEditor(page);
-  await page.getByRole('button', { name: '提交最终版', exact: true }).click();
+  await page.getByRole('button', { name: '提交作品', exact: true }).click();
   await expect.poll(() => server.finalizeIds.length).toBe(1);
-  await page.getByRole('button', { name: '提交最终版', exact: true }).click();
+  await page.getByRole('button', { name: '重试提交', exact: true }).click();
   await expect(page.getByRole('link', { name: '下载第 1 版 Word', exact: true })).toBeVisible();
   expect(server.finalizeIds[0]).toBe(server.finalizeIds[1]);
   expect(server.finalizations()).toBe(1);

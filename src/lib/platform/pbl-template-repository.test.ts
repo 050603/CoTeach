@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ template: vi.fn(), findVersion: vi.fn(), createTemplate: vi.fn(), updateTemplate: vi.fn(), createVersion: vi.fn(), updateVersion: vi.fn(), files: vi.fn(), transaction: vi.fn(), lock: vi.fn(), readClassroom: vi.fn() }));
+const mocks = vi.hoisted(() => ({ user: vi.fn(), template: vi.fn(), findVersion: vi.fn(), createTemplate: vi.fn(), updateTemplate: vi.fn(), createVersion: vi.fn(), updateVersion: vi.fn(), files: vi.fn(), transaction: vi.fn(), lock: vi.fn(), readClassroom: vi.fn() }));
 vi.mock("@/lib/db/client", () => ({ prisma: { $transaction: mocks.transaction } }));
 vi.mock("@/lib/openmaic/server/classroom-storage", () => ({ readClassroom: mocks.readClassroom, isValidClassroomId: (value: string) => Boolean(value) }));
 import { createPblTemplateCourse, encodePblTemplate } from "./pbl-template";
@@ -8,9 +8,9 @@ const now = new Date("2026-09-01T00:00:00Z");
 const course = createPblTemplateCourse("template", { name: "Original" });
 function template(status = "DRAFT") { return { id: "template", ownerId: "teacher", status: "ACTIVE", createdAt: now, updatedAt: now, versions: [{ id: "v1", version: 1, status, snapshot: encodePblTemplate(course) }] }; }
 beforeEach(() => {
-  vi.resetAllMocks(); mocks.template.mockResolvedValue(template()); mocks.files.mockResolvedValue([]); mocks.readClassroom.mockResolvedValue({ id: "classroom" });
+  vi.resetAllMocks(); mocks.user.mockResolvedValue({role: "TEACHER", status: "ACTIVE"}); mocks.template.mockResolvedValue(template()); mocks.files.mockResolvedValue([]); mocks.readClassroom.mockResolvedValue({ id: "classroom" });
   mocks.transaction.mockImplementation((fn) => fn({
-    $executeRaw: mocks.lock, classroomTemplate: { findUnique: mocks.template, create: mocks.createTemplate, update: mocks.updateTemplate },
+    $executeRaw: mocks.lock, user: { findUnique: mocks.user }, classroomTemplate: { findUnique: mocks.template, create: mocks.createTemplate, update: mocks.updateTemplate },
     classroomTemplateVersion: { findUnique: mocks.findVersion, create: mocks.createVersion, update: mocks.updateVersion }, fileAsset: { findMany: mocks.files },
   }));
 });
@@ -58,7 +58,7 @@ describe("V2 PBL template persistence", () => {
   it("requires ownership of the template and referenced upload assets", async () => {
     await expect(savePblTemplateCourse(course, "other")).rejects.toMatchObject({ code: "FORBIDDEN" });
     await expect(savePblTemplateCourse({ ...course, resources: [{ id: "foreign", title: "Private file", type: "PDF", size: "1 MB", downloadedBy: [] }] }, "teacher")).rejects.toMatchObject({ code: "INVALID_TEMPLATE_RESOURCE" });
-    expect(mocks.files).toHaveBeenCalledWith({ where: { id: { in: ["foreign"] }, uploadedById: "teacher", deletedAt: null }, select: { id: true } });
+    expect(mocks.files).toHaveBeenCalledWith({ where: { id: { in: ["foreign"] }, OR: expect.arrayContaining([{ uploadedById: "teacher" }, { regenerationRecipe: { path: ["courseId"], equals: "template" } }]), deletedAt: null }, select: { id: true } });
   });
   it("preserves published version identity on a content-identical save", async () => {
     const snapshot = JSON.parse(JSON.stringify(encodePblTemplate(course)));
@@ -142,5 +142,21 @@ describe("V2 PBL template persistence", () => {
     mocks.readClassroom.mockResolvedValue(null);
     await expect(restorePblTemplateVersion("template", "teacher", 1, now.getTime())).rejects.toMatchObject({ code: "MISSING_VERSION_CLASSROOM" });
     expect(mocks.createVersion).not.toHaveBeenCalled();
+  });
+});
+
+describe('administrator template persistence', () => {
+  it('updates a foreign course without transferring ownership and retains stale-version rejection', async () => {
+    mocks.user.mockResolvedValue({ role: 'ADMIN', status: 'ACTIVE' });
+    await savePblTemplateCourse({ ...course, name: 'Admin edit', version: now.getTime(), status: 'draft' }, 'admin');
+    expect(mocks.updateTemplate).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ title: 'Admin edit' }) }));
+    expect(mocks.updateTemplate.mock.calls[0][0].data).not.toHaveProperty('ownerId');
+    await expect(savePblTemplateCourse({ ...course, version: now.getTime() - 1 }, 'admin')).rejects.toMatchObject({ code: 'VERSION_CONFLICT' });
+  });
+
+  it('denies a disabled former administrator', async () => {
+    mocks.user.mockResolvedValue({ role: 'ADMIN', status: 'DISABLED' });
+    await expect(savePblTemplateCourse(course, 'admin')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mocks.updateTemplate).not.toHaveBeenCalled();
   });
 });

@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Course } from "@/lib/session/types";
 import { emptyResourcePackageDraft, resourcePackageDraftErrors, type CourseResourcePackage } from "./types";
 
-const mocks = vi.hoisted(() => ({ template: vi.fn(), file: vi.fn(), design: vi.fn(), content: vi.fn(), find: vi.fn(), update: vi.fn(), upsert: vi.fn(), load: vi.fn(), save: vi.fn(), stat: vi.fn(), read: vi.fn() }));
+const mocks = vi.hoisted(() => ({ template: vi.fn(), admin: vi.fn(), file: vi.fn(), design: vi.fn(), content: vi.fn(), find: vi.fn(), update: vi.fn(), upsert: vi.fn(), load: vi.fn(), save: vi.fn(), stat: vi.fn(), read: vi.fn() }));
+vi.mock("@/lib/platform/access", () => ({ isActiveAdministrator: mocks.admin }));
 vi.mock("@/lib/db/client", () => ({ prisma: { classroomTemplate: { findUnique: mocks.template }, fileAsset: { findFirst: mocks.file } } }));
 vi.mock("@/lib/course-generation/job-storage", () => ({ designGenerationJobs: { findUnique: mocks.design }, contentGenerationJobs: { findUnique: mocks.content }, resourcePackageJobs: { findUnique: mocks.find, update: mocks.update, upsert: mocks.upsert } }));
 vi.mock("@/lib/platform/pbl-template-repository", () => ({ loadPblTemplateCourse: mocks.load }));
@@ -13,7 +14,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 import { assertResourcePackageEditable, authorizeResourcePackageAdaptation, confirmResourcePackage, resolveConfirmedResourcePackage, retryResourcePackage, submitResourcePackage } from "./server";
 import { inspectPackageCompatibility } from "./compatibility";
-import { normalizePackageStructure } from "./parser";
+import { normalizePackageStructure, readMarkdown } from "./parser";
+import { parseSkillResourcePackageDraft } from "./skill-parser";
+import { skillPackageFixture } from "./__fixtures__/skill-package";
 
 function resourcePackage(): CourseResourcePackage {
   const draft = emptyResourcePackageDraft();
@@ -26,6 +29,7 @@ function resourcePackage(): CourseResourcePackage {
 let course: Course;
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.admin.mockImplementation(async (id: string) => id === "admin");
   const pkg = resourcePackage();
   course = { id: "course", name: "旧课", hours: 1, content: { resourcePackage: pkg }, aiLearningClassroomId: "old-classroom" } as Course;
   mocks.template.mockResolvedValue({ ownerId: "teacher", status: "ACTIVE" });
@@ -39,6 +43,53 @@ beforeEach(() => {
   mocks.file.mockResolvedValue({ id: "source", originalName: "资料.zip", storageKey: "source.zip", size: BigInt(3), mimeType: "application/zip", regenerationRecipe: { operation: "course-resource-package-upload", courseId: "course" } });
 });
 describe("resource package persistence and authorization", () => {
+  it("lets administrators confirm another teacher resource package without impersonating its requester", async () => {
+    const pkg = resourcePackage();
+    pkg.planningIssueVersion = "admin-issues";
+    pkg.planningIssues = [{ id: "issue", kind: "duration", severity: "warning", requiresAcknowledgement: true,
+      summary: "时长核对", detail: "核对原教学计划", suggestion: "确认时长", evidence: [] }];
+    course.content.resourcePackage = pkg;
+    mocks.find.mockResolvedValue({ id: "job", version: 1, requestedBy: "teacher", status: "ready", result: { package: pkg } });
+    await confirmResourcePackage("course", "admin", 2, pkg.draft, { issueVersion: "admin-issues", issueIds: ["issue"] });
+    expect(course.content.resourcePackage?.confirmedBy).toBe("admin");
+    expect(course.content.resourcePackage?.planningAcknowledgement?.acknowledgedBy).toBe("admin");
+    expect(mocks.update).not.toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ requestedBy: "admin" }) }));
+  });
+  it("records the administrator retry actor while retaining original file requester provenance", async () => {
+    mocks.find.mockResolvedValue({ id: "job", requestedBy: "teacher", status: "failed", request: { uploadId: "source", requestedBy: "teacher", selections: {} }, result: {} });
+    await retryResourcePackage("course", "admin");
+    expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ request: expect.objectContaining({ requestedBy: "teacher", retriedBy: "admin", retriedAt: expect.any(String) }) }) }));
+  });
+  it("keeps the course owner able to continue a resource package originally submitted by an administrator", async () => {
+    mocks.find.mockResolvedValue({ id: "job", version: 1, requestedBy: "admin", status: "ready", result: { package: resourcePackage() } });
+    await expect(confirmResourcePackage("course", "teacher", 2, resourcePackage().draft)).resolves.toMatchObject({ id: "job" });
+  });
+  it("confirms a configurable five-stage plan with defaults extracted from the source", async () => {
+    const fixture = skillPackageFixture();
+    const extracted = parseSkillResourcePackageDraft(readMarkdown(Buffer.from(fixture.knowledge), "references/知识点.md"), readMarkdown(Buffer.from(fixture.lesson), "SKILL.md"));
+    const pkg = { ...resourcePackage(), schemaVersion: 2 as const, draft: extracted.draft, handoff: extracted.handoff };
+    course.content.resourcePackage = pkg;
+    mocks.find.mockResolvedValue({ id: "job", version: 1, requestedBy: "teacher", status: "ready", result: { package: pkg } });
+    await confirmResourcePackage("course", "teacher", 2, pkg.draft);
+    expect(course.content.stagePlan?.stageMode).toBe("configurable");
+    expect(course.content.stagePlan?.stages.map((stage) => [stage.key, stage.enabled])).toEqual([["launch", true], ["ai-learning", true], ["make", true], ["showcase", false], ["reflection", false]]);
+    expect(course.content.resourcePackage?.confirmedAt).toBeTruthy();
+  });
+  it("retains the original source schedule on confirmation while an unmapped period remains advisory", async () => {
+    const fixture = skillPackageFixture(true);
+    const extracted = parseSkillResourcePackageDraft(readMarkdown(Buffer.from(fixture.knowledge), "references/知识点.md"), readMarkdown(Buffer.from(fixture.lesson), "SKILL.md"));
+    const pkg = { ...resourcePackage(), schemaVersion: 2 as const, draft: extracted.draft, handoff: extracted.handoff };
+    course.content.resourcePackage = pkg;
+    mocks.find.mockResolvedValue({ id: "job", version: 1, requestedBy: "teacher", status: "ready", result: { package: pkg } });
+    const edited = { ...pkg.draft, teachingSchedule: [], stageMode: "default" as const };
+    await confirmResourcePackage("course", "teacher", 2, edited);
+    expect(course.content.resourcePackage?.draft.teachingSchedule).toEqual(pkg.draft.teachingSchedule);
+    expect(course.content.resourcePackage?.draft.teachingSchedule?.[2].title).toContain("教师总结与重难点讲解");
+    expect(course.content.stagePlan?.stageMode).toBe("configurable");
+    expect(course.content.stagePlan?.stages[1].durationMin).toBe(60);
+    expect(course.content.resourcePackage?.confirmedAt).toBeTruthy();
+  });
+
   it("requires ownership even when the caller knows another package identifier", async () => {
     mocks.template.mockResolvedValue({ ownerId: "another-teacher", status: "ACTIVE" });
     await expect(resolveConfirmedResourcePackage("course", "source", 2, "teacher")).rejects.toMatchObject({ status: 404 });

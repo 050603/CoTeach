@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildCourseTeachingConstraints, buildPblCourseRequirement } from "./course-request";
+import { knowledgeLectureContentBudget } from "@/lib/classroom/knowledge-lecture-budget";
 
 const course = {
   name: "自然语言处理基础",
@@ -29,7 +30,7 @@ describe("course generation requirements", () => {
     expect(requirement).toContain("理解分类的直观含义");
   });
 
-  it("uses the adopted AI-learning allocation instead of the whole project duration", () => {
+  it("preserves a saved AI-learning allocation without a content policy marker", () => {
     const constraints = buildCourseTeachingConstraints({ ...course, hours: 2.25 }, {
       moduleTimingPlan: {
         schemaVersion: 1,
@@ -52,6 +53,28 @@ describe("course generation requirements", () => {
     expect(constraints.courseHours).toBe(0.5);
     expect(constraints.totalMinutes).toBe(30);
     expect(constraints.recommendedKnowledgePointRange).toEqual({ min: 2, max: 5 });
+  });
+
+  it("designs a nominal 60-minute AI lesson as 45 minutes without changing the course facts", () => {
+    const content = {
+      moduleTimingPlan: {
+        schemaVersion: 1 as const,
+        totalMinutes: 60,
+        knowledgeLectureContentBudget: knowledgeLectureContentBudget(3600),
+        status: "confirmed" as const,
+        allocations: [{ id: "knowledge", stageKey: "ai-learning" as const, activityKind: "knowledge" as const,
+          durationMin: 60, recommendedDurationMin: 60 }],
+        recommendedStageTotals: { launch: 0, knowledge: 60, proposal: 0, practice: 0, showcase: 0, reflection: 0, other: 0 },
+        generatedAt: "2026-10-28T00:00:00.000Z",
+      },
+    };
+    const constraints = buildCourseTeachingConstraints(course, content);
+
+    expect(constraints.courseHours).toBe(0.75);
+    expect(constraints.totalMinutes).toBe(45);
+    expect(content.moduleTimingPlan.totalMinutes).toBe(60);
+    expect(content.moduleTimingPlan.allocations[0]!.durationMin).toBe(60);
+    expect(buildPblCourseRequirement(course, content)).toContain('"totalMinutes": 45');
   });
 
   it("removes legacy resource selections before serializing confirmed modules", () => {

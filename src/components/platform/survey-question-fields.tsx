@@ -48,7 +48,7 @@ export function SurveyQuestionFields({ questions, answers, onChange }: {
         };
         const detail = choiceDetails(current)[option.id] ?? "";
         return <div className={`survey-paper-option-wrap ${selected ? "is-selected" : ""} ${selected && option.allowTextInput ? "has-detail" : ""}`} key={option.id}>
-          <label className={`survey-paper-option ${question.type === "multiple-choice" ? "is-multiple" : ""} ${selected ? "is-selected" : ""} ${disabled ? "is-disabled" : ""}`}>
+          <label data-pbl-focus-surface className={`survey-paper-option ${question.type === "multiple-choice" ? "is-multiple" : ""} ${selected ? "is-selected" : ""} ${disabled ? "is-disabled" : ""}`}>
             <input aria-required={question.required} checked={selected} className="sr-only" disabled={disabled} name={question.id} required={question.type === "single-choice" && question.required} type={question.type === "multiple-choice" ? "checkbox" : "radio"} value={option.id} onChange={updateChoice} />
             <span className="survey-paper-option-mark">{selected ? <Check size={16} /> : question.type === "multiple-choice" ? <Square size={12} /> : <Circle size={12} />}</span>
             <span className="survey-paper-option-letter">{String.fromCharCode(65 + optionIndex)}</span>

@@ -63,3 +63,12 @@ describe("teacher profile", () => {
     expect(mocks.update).not.toHaveBeenCalled();
   });
 });
+
+it("preserves administrator identity when rotating a password", async () => {
+  mocks.authenticate.mockResolvedValue({ claims: { sub: user.id, role: "admin", username: "admin", displayName: "管理员", sv: 3 } });
+  mocks.update.mockResolvedValue({ ...user, role: "ADMIN", sessionVersion: 4 });
+  const response = await PATCH(request({ currentPassword: "current-password", newPassword: "new-password-123", confirmPassword: "new-password-123" }));
+  expect(response.status).toBe(200);
+  expect(mocks.signTeacherToken).toHaveBeenCalledWith(expect.objectContaining({ role: "admin", sessionVersion: 4 }));
+  expect(await response.json()).toMatchObject({ user: { role: "admin" } });
+});

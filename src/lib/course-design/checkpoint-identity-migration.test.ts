@@ -4,6 +4,7 @@ import { KNOWLEDGE_STRUCTURE_COMPATIBLE_POLICY_VERSIONS } from '@/lib/knowledge-
 import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
 import {
   compatibleCourseDesignKnowledgeFingerprints,
+  buildKnowledgePlanningCapacity,
   generateDurableCourseDesignKnowledgeStructure,
   migrateCourseDesignCheckpointIdentity,
   recordCourseDesignKnowledgeResponse,
@@ -17,6 +18,23 @@ const modelFingerprint = "same-model-and-output-budget";
 const malformedRaw = '{"knowledgePoints":[';
 
 describe("course design checkpoint identity migration", () => {
+  it('preserves an authored graph and spent request across the student reserve policy change', () => {
+    const input: GenerateInput = { name: '分类', subject: '信息科技', grade: '七年级', hours: 2,
+      summary: '保留确认范围', drivingQuestion: '', stages: [] };
+    const context = { teachingCapacity: buildKnowledgePlanningCapacity({ courseHours: 2 }) };
+    const previousContext = { teachingCapacity: buildKnowledgePlanningCapacity({ courseHours: 2 }, { legacyStageTime: true }) };
+    expect(context.teachingCapacity.planningDurationMin).toBe(18);
+    expect(previousContext.teachingCapacity.planningDurationMin).toBe(24);
+    const oldIdentity = compatibleCourseDesignKnowledgeFingerprints(input, previousContext)[0];
+    const identities = compatibleCourseDesignKnowledgeFingerprints(input, context, previousContext);
+    const saved = { schemaVersion: 1, modelFingerprint, inputFingerprint: oldIdentity,
+      rawResponse: '已保存原稿', attemptsStarted: 1, status: 'response-complete' };
+    const migrated = migrateCourseDesignCheckpointIdentity(saved, identities[0], modelFingerprint, identities);
+    expect(restoreCourseDesignStageResponse(migrated, identities[0], modelFingerprint)).toBe('已保存原稿');
+    expect(restoreCourseDesignAttemptCount(migrated, identities[0], modelFingerprint)).toBe(1);
+    expect(compatibleCourseDesignKnowledgeFingerprints({ ...input, grade: '高中' }, context, previousContext)).not.toContain(oldIdentity);
+  });
+
   it('preserves a collaborative graph and spent attempt after correcting the old source label', () => {
     const input: GenerateInput = { name: '蒸发', subject: '科学', grade: '七年级', hours: 0.75,
       summary: '保留教师确认方案指定知识，不把同义表述拆成重复节点', drivingQuestion: '湿布怎样变干？', stages: [] };

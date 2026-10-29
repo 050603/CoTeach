@@ -1,11 +1,11 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { TeacherOperationDrawer } from "@/components/classroom/teacher-operation-details";
 import type { TeacherPresentationMode } from "@/lib/classroom/presentation";
 import type { Course } from "@/lib/session/types";
 import type { PblEvaluationConfig, PblEvaluationRecord, PblEvaluationSnapshot } from "@/lib/evaluation/pbl-contract";
-import { EvaluationForm } from "./evaluation-form";
+import { EvaluationForm, type EvaluationFormNavigation } from "./evaluation-form";
 import { EvaluationArtifact, EvaluationRecord, ProcessReport } from "./evaluation-record";
 import { EvaluationExport } from "./evaluation-export";
 import { ProcessEvaluationEntry } from "./process-evaluation-panel";
@@ -68,18 +68,20 @@ function EvaluationSettings({ snapshot, command }: { snapshot: PblEvaluationSnap
   </div>;
 }
 
-export function TeacherPblEvaluation({ course, presentation = "workspace" }: { course: Course; presentation?: TeacherPresentationMode }) {
-  if (presentation !== "workspace") return <div className={styles.root}><header className={styles.header}><div><h2>项目评价</h2><p>请完成个人自评与分配的同伴互评。评价需要引用作品和学习过程中的具体依据。</p></div></header><p className={styles.notice}>教师将结合自评、同伴反馈与 AI 过程报告给出综合评价。</p></div>;
-  return <TeacherEvaluationWorkspace course={course} />;
+export function TeacherPblEvaluation({ course, presentation = "workspace", navigationRef }: { course: Course; presentation?: TeacherPresentationMode; navigationRef?: Ref<EvaluationFormNavigation> }) {
+  return <>
+    <div hidden={presentation === "workspace"} className={styles.root}><header className={styles.header}><div><h2>项目评价</h2><p>请完成个人自评与分配的同伴互评。评价需要引用作品和学习过程中的具体依据。</p></div></header><p className={styles.notice}>教师将结合自评、同伴反馈与 AI 过程报告给出综合评价。</p></div>
+    <div hidden={presentation !== "workspace"}><TeacherEvaluationWorkspace course={course} navigationRef={navigationRef} /></div>
+  </>;
 }
 
-type TeacherEvaluationWorkspaceProps = { course: Course; participationId?: string; onEvaluationChange?: (snapshot: PblEvaluationSnapshot) => void };
+type TeacherEvaluationWorkspaceProps = { course: Course; participationId?: string; onEvaluationChange?: (snapshot: PblEvaluationSnapshot) => void; navigationRef?: Ref<EvaluationFormNavigation> };
 
 export function TeacherEvaluationWorkspace(props: TeacherEvaluationWorkspaceProps) {
   return <TeacherEvaluationWorkspaceContent {...props} key={`${props.course.id}:${props.participationId ?? "class"}`} />;
 }
 
-function TeacherEvaluationWorkspaceContent({ course, participationId, onEvaluationChange }: TeacherEvaluationWorkspaceProps) {
+function TeacherEvaluationWorkspaceContent({ course, participationId, onEvaluationChange, navigationRef }: TeacherEvaluationWorkspaceProps) {
   const { snapshot, error, refresh, command: runCommand } = useEvaluation(course.id);
   const command = useCallback(async (input: EvaluationInput) => {
     const result = await runCommand(input);
@@ -88,6 +90,18 @@ function TeacherEvaluationWorkspaceContent({ course, participationId, onEvaluati
   }, [runCommand, onEvaluationChange]);
   const [selectedId, setSelectedId] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [filter, setFilter] = useState<"all" | "pending" | "publishable">("all");
+  const [query, setQuery] = useState("");
+  const [mobilePane, setMobilePane] = useState<"evidence" | "score">("score");
+  const [switching, setSwitching] = useState(false);
+  const [navigationError, setNavigationError] = useState("");
+  const navigation = useRef<EvaluationFormNavigation>(null);
+  useImperativeHandle(navigationRef, () => ({
+    async saveBeforeLeave() {
+      return navigation.current ? navigation.current.saveBeforeLeave() : true;
+    },
+  }), []);
+  const switchingRef = useRef(false);
   const [selectedPublish, setSelectedPublish] = useState<string[]>([]);
   const [includeTeacher, setIncludeTeacher] = useState(true);
   const [includeProcess, setIncludeProcess] = useState(true);
@@ -96,6 +110,26 @@ function TeacherEvaluationWorkspaceContent({ course, participationId, onEvaluati
   const [publishing, setPublishing] = useState(false);
   const selected = participationId ? snapshot?.participants.find(item => item.participationId === participationId)
     : snapshot?.participants.find(item => item.participationId === selectedId) ?? snapshot?.participants[0];
+  const participants = snapshot?.participants ?? [];
+  const publishable = (item: typeof participants[number]) => Boolean(
+    item.teacherEvaluation?.status === "submitted" && (!item.published?.teacherEvaluation || item.teacherEvaluation.version !== item.published.teacherEvaluation.version)
+    || item.processReport && item.processReport.id !== item.published?.processReport?.id,
+  );
+  const visible = participants.filter(item => item.name.includes(query.trim()) && (filter === "pending" ? item.teacherEvaluation?.status !== "submitted" : filter === "publishable" ? publishable(item) : true));
+  const selectedIndex = visible.findIndex(item => item.participationId === selected?.participationId);
+  async function selectStudent(id: string) {
+    if (id === selected?.participationId || switchingRef.current) return;
+    switchingRef.current = true; setSwitching(true); setNavigationError("");
+    try {
+      if (navigation.current && !await navigation.current.saveBeforeLeave()) {
+        setNavigationError("当前评价尚未保存，已保留在此学生页面。请重试保存或先处理版本冲突。");
+        return;
+      }
+      setSelectedId(id);
+    } catch {
+      setNavigationError("当前评价尚未保存，请重试保存后再切换学生。");
+    } finally { switchingRef.current = false; setSwitching(false); }
+  }
   const publishIds = participationId ? selected ? [selected.participationId] : [] : selectedPublish;
   const publish = async () => {
     setPublishing(true); setPublishError(""); setPublishStatus("");
@@ -112,14 +146,35 @@ function TeacherEvaluationWorkspaceContent({ course, participationId, onEvaluati
     {error ? <p className={styles.error} role="alert">{error}</p> : null}
     {!snapshot ? !error ? <p className={styles.empty} role="status">正在加载评价记录…</p> : null : <>
       {!participationId ? <div className={styles.metrics}>{[["自评提交", `${snapshot.completion.selfSubmitted}/${snapshot.completion.total}`], ["互评提交", `${snapshot.completion.peerSubmitted}/${snapshot.completion.peerAssigned}`], ["教师定评", `${snapshot.completion.teacherSubmitted}/${snapshot.completion.total}`], ["结果发布", `${snapshot.completion.published}/${snapshot.completion.total}`]].map(([label, value]) => <div className={styles.metric} key={label}><strong>{value}</strong><span>{label}</span></div>)}</div> : null}
-      <section className={styles.section}><h3>个人评价档案</h3><div className={styles.toolbar}>{participationId ? <p className="font-semibold">{selected?.name ?? "未找到该学生的评价档案"}</p> : <label className={`${styles.field} min-w-48 flex-1`}><span>选择学生</span><select value={selected?.participationId ?? ""} onChange={event => setSelectedId(event.target.value)}>{snapshot.participants.map(item => <option value={item.participationId} key={item.participationId}>{item.name} · {item.teacherEvaluation?.status === "submitted" ? "已定评" : "待定评"}{item.published ? " · 已发布" : ""}</option>)}</select></label>}{selected ? <ProcessEvaluationEntry course={course} studentId={selected.studentId} /> : null}</div>
-      {selected ? <>
-        <div className={styles.list}>{selected.artifacts.length ? selected.artifacts.map(artifact => <EvaluationArtifact artifact={artifact} key={artifact.versionId} />) : <p className={styles.empty}>该学生尚未提交作品，可以结合现场表现与真实过程记录评价。</p>}</div>
-        <details className={styles.listItem}><summary className="min-h-11 cursor-pointer font-semibold">自评与同伴反馈</summary><EvaluationRecord record={selected.selfEvaluation} title="学生自评" />{snapshot.canWrite ? <ReturnEvaluation record={selected.selfEvaluation} command={command} /> : null}{selected.peerEvaluations.length ? selected.peerEvaluations.map((record, index) => <div key={record.id}><EvaluationRecord record={record} title={`同伴反馈 ${index + 1}`} />{snapshot.canWrite ? <ReturnEvaluation record={record} command={command} /> : null}</div>) : <p className={styles.empty}>尚无同伴反馈。</p>}</details>
-        <details className={`${styles.listItem} mt-3`}><summary className="min-h-11 cursor-pointer font-semibold">AI 过程报告{selected.processReport ? " · 已生成" : " · 尚未生成"}</summary><ProcessReport report={selected.processReport} /></details>
-        <section className={styles.section}><EvaluationForm key={`teacher:${selected.participationId}`} instanceId={course.id} participationId={selected.participationId} source="teacher" record={selected.teacherEvaluation} rubric={snapshot.config.rubric} canWrite={snapshot.canWrite && (["showcase", "reflection"].includes(snapshot.stage) || course.status === "finished")} canSubmit={snapshot.stage === "reflection" || course.status === "finished"} command={command} refresh={refresh} />{snapshot.canWrite ? <ReturnEvaluation record={selected.teacherEvaluation} command={command} /> : null}</section>
-        {selected.published ? <p className={styles.notice}>该学生已收到 {new Date(selected.published.at).toLocaleString("zh-CN")} 发布的结果。后续修订需要再次发布才对学生生效。</p> : null}
-      </> : <p className={styles.empty}>{participationId ? "该学生的评价档案暂不可用，请刷新或返回学生名单核对。" : "本场暂无学生。"}</p>}</section>
+      <section className={styles.evaluationWorkspace} aria-label="个人评价档案">
+        <h3 className="sr-only">个人评价档案</h3>
+        {!participationId ? <div className={styles.queueControls}>
+          <label className={styles.field}><span className="sr-only">搜索评价学生</span><input type="search" placeholder="搜索学生姓名" aria-label="搜索评价学生" value={query} onChange={event => setQuery(event.target.value)} /></label>
+          <label className={styles.field}><span className="sr-only">评价进度筛选</span><select aria-label="评价进度筛选" value={filter} onChange={event => setFilter(event.target.value as typeof filter)}><option value="all">全部学生（{participants.length}）</option><option value="pending">待定评（{participants.filter(item => item.teacherEvaluation?.status !== "submitted").length}）</option><option value="publishable">可发布（{participants.filter(publishable).length}）</option></select></label>
+          <label className={`${styles.field} ${styles.mobileSelector}`}><span>选择学生</span><select disabled={switching} value={selected?.participationId ?? ""} onChange={event => void selectStudent(event.target.value)}>{selected && !visible.some(item => item.participationId === selected.participationId) ? <option value={selected.participationId}>{selected.name} · 当前学生</option> : null}{visible.map(item => <option value={item.participationId} key={item.participationId}>{item.name} · {item.teacherEvaluation?.status === "submitted" ? "已定评" : "待定评"}{publishable(item) ? " · 可发布" : item.published ? " · 已发布" : ""}</option>)}</select></label>
+        </div> : null}
+        {navigationError ? <p className={styles.error} role="alert">{navigationError}</p> : null}
+        <div className={styles.workbench} data-scoped={Boolean(participationId)}>
+          {!participationId ? <aside className={styles.studentQueue} aria-label="评价学生队列">{visible.length ? visible.map(item => <button disabled={switching} type="button" aria-pressed={selected?.participationId === item.participationId} key={item.participationId} onClick={() => void selectStudent(item.participationId)}><strong>{item.name}</strong><span>{item.teacherEvaluation?.status === "submitted" ? "已定评" : "待定评"}{publishable(item) ? " · 可发布" : item.published ? " · 已发布" : ""}</span></button>) : <p className={styles.empty}>没有符合条件的学生。</p>}</aside> : null}
+          <div className={styles.dossier}>
+            <header className={styles.dossierHeader}><strong>{selected?.name ?? (participationId ? "未找到该学生的评价档案" : "本场暂无学生")}</strong>{!participationId ? <div className={styles.toolbar}><button className={styles.button} type="button" disabled={switching || selectedIndex <= 0} onClick={() => void selectStudent(visible[selectedIndex - 1].participationId)}>上一位</button><button className={styles.button} type="button" disabled={switching || !visible.length || selectedIndex >= visible.length - 1} onClick={() => void selectStudent(visible[selectedIndex + 1].participationId)}>下一位</button></div> : null}</header>
+            {switching ? <p className={styles.muted} role="status">正在保存当前学生评价…</p> : null}
+            {selected ? <>
+              <div className={styles.paneTabs} role="group" aria-label="评价工作区"><button className={styles.tab} aria-pressed={mobilePane === "evidence"} type="button" onClick={() => setMobilePane("evidence")}>查看证据</button><button className={styles.tab} aria-pressed={mobilePane === "score"} type="button" onClick={() => setMobilePane("score")}>填写评价</button></div>
+              <div className={styles.evidenceAndScore}>
+                <section className={styles.evidencePane} data-active={mobilePane === "evidence"} aria-label="作品与评价证据">
+                  <div className={styles.toolbar}><h4>作品与学习证据</h4><ProcessEvaluationEntry course={course} studentId={selected.studentId} /></div>
+                  <div className={styles.list}>{selected.artifacts.length ? selected.artifacts.map(artifact => <EvaluationArtifact artifact={artifact} key={artifact.versionId} />) : <p className={styles.empty}>该学生尚未提交作品，可以结合现场表现与真实过程记录评价。</p>}</div>
+                  <details className={styles.listItem}><summary className="min-h-11 cursor-pointer font-semibold">自评与同伴反馈</summary><EvaluationRecord record={selected.selfEvaluation} title="学生自评" />{snapshot.canWrite ? <ReturnEvaluation record={selected.selfEvaluation} command={command} /> : null}{selected.peerEvaluations.length ? selected.peerEvaluations.map((record, index) => <div key={record.id}><EvaluationRecord record={record} title={`同伴反馈 ${index + 1}`} />{snapshot.canWrite ? <ReturnEvaluation record={record} command={command} /> : null}</div>) : <p className={styles.empty}>尚无同伴反馈。</p>}</details>
+                  <details className={`${styles.listItem} mt-3`}><summary className="min-h-11 cursor-pointer font-semibold">AI 过程报告{selected.processReport ? " · 已生成" : " · 尚未生成"}</summary><ProcessReport report={selected.processReport} /></details>
+                </section>
+                <section className={styles.scorePane} data-active={mobilePane === "score"} aria-label="教师评价表单"><EvaluationForm key={`teacher:${selected.participationId}`} navigationRef={navigation} navigationPending={switching} instanceId={course.id} participationId={selected.participationId} source="teacher" record={selected.teacherEvaluation} rubric={snapshot.config.rubric} canWrite={snapshot.canWrite && (["showcase", "reflection"].includes(snapshot.stage) || course.status === "finished")} canSubmit={snapshot.stage === "reflection" || course.status === "finished"} command={command} refresh={refresh} />{snapshot.canWrite ? <ReturnEvaluation record={selected.teacherEvaluation} command={command} /> : null}
+                {selected.published ? <p className={styles.notice}>该学生已收到 {new Date(selected.published.at).toLocaleString("zh-CN")} 发布的结果。后续修订需要再次发布才对学生生效。</p> : null}</section>
+              </div>
+            </> : <p className={styles.empty}>{participationId ? "该学生的评价档案暂不可用，请刷新或返回学生名单核对。" : "本场暂无学生。"}</p>}
+          </div>
+        </div>
+      </section>
       <details className={styles.section}><summary className="min-h-11 cursor-pointer text-lg font-semibold">发布评价结果</summary><p className={styles.muted}>{participationId ? "选择需要发布给当前学生的内容。" : "选择学生与需要发布的内容。"}发布后学生可以查看本次结果；后续生成或修订不会自动覆盖已发布内容。</p>
         <div className={styles.toolbar}><label className={styles.check}><input type="checkbox" checked={includeTeacher} onChange={event => setIncludeTeacher(event.target.checked)} />教师定评</label><label className={styles.check}><input type="checkbox" checked={includeProcess} onChange={event => setIncludeProcess(event.target.checked)} />AI 过程报告</label>{!participationId ? <><button className={styles.button} type="button" onClick={() => setSelectedPublish(snapshot.participants.filter(item => (!includeTeacher || item.teacherEvaluation?.status === "submitted") && (!includeProcess || item.processReport)).map(item => item.participationId))}>选择已准备好结果的学生</button><button className={styles.button} type="button" onClick={() => setSelectedPublish([])}>清空选择</button></> : null}</div>
         {!participationId ? <div className={styles.grid}>{snapshot.participants.map(item => <label className={styles.check} key={item.participationId}><input type="checkbox" checked={selectedPublish.includes(item.participationId)} onChange={event => setSelectedPublish(old => event.target.checked ? [...old, item.participationId] : old.filter(id => id !== item.participationId))} />{item.name}{item.published ? " · 已发布" : ""}</label>)}</div> : <p className={styles.muted}>仅向当前学生发布所选内容。</p>}

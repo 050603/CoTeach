@@ -90,6 +90,8 @@ export type PblTimingRecommendationAudit = {
 export type PblModuleTimingPlan = PblTimingRecommendationAudit & {
   schemaVersion: 1;
   totalMinutes: number;
+  /** Nominal AI-stage time and its separate content/student reserve allocation. */
+  knowledgeLectureContentBudget?: ReturnType<typeof import('@/lib/classroom/knowledge-lecture-budget').knowledgeLectureContentBudget>;
   status: PblModuleTimingStatus;
   allocations: PblModuleTimingAllocation[];
   recommendedStageTotals: Record<PblTimeActivityKind, number>;

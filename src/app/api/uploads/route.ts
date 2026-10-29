@@ -1,3 +1,4 @@
+import { isAdminRole, isTeacherRole } from "@/lib/auth/roles";
 import { createHash, randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { chmod, mkdir, open, stat, unlink, writeFile } from "node:fs/promises";
@@ -176,22 +177,22 @@ export async function POST(request: Request) {
     const isGenerationReference = parsedFields.data.purpose === "generation-reference";
     const isResourcePackage = parsedFields.data.purpose === "course-resource-package";
     const isLaunchReplacement = parsedFields.data.purpose === "launch-presentation-replacement";
-    if (isResourcePackage && (auth.claims.role !== "teacher" || !courseId || bindAsCourseResource)) {
+    if (isResourcePackage && (!isTeacherRole(auth.claims.role) || !courseId || bindAsCourseResource)) {
       throw new UploadHttpError("INVALID_RESOURCE_PACKAGE_UPLOAD", "资源包必须由教师上传至备课课程，并作为私有生成资料保存。", 400);
     }
     if (isResourcePackage && extension !== ".zip") {
       throw new UploadHttpError("INVALID_RESOURCE_PACKAGE_UPLOAD", "请上传 ZIP 格式的完整资源包。", 415);
     }
-    if (isLaunchReplacement && (auth.claims.role !== "teacher" || !courseId || bindAsCourseResource || extension !== ".pptx")) {
+    if (isLaunchReplacement && (!isTeacherRole(auth.claims.role) || !courseId || bindAsCourseResource || extension !== ".pptx")) {
       throw new UploadHttpError("INVALID_LAUNCH_PRESENTATION_UPLOAD", "请在备课课程中上传 PPTX 格式的项目启动课件。", 400);
     }
-    if (bindAsCourseResource && auth.claims.role !== "teacher") {
+    if (bindAsCourseResource && !isTeacherRole(auth.claims.role)) {
       throw new UploadHttpError("FORBIDDEN", "只有教师可以发布课程资源。", 403);
     }
     if (bindAsCourseResource && !courseId) {
       throw new UploadHttpError("COURSE_REQUIRED", "发布课程资源时必须指定课程。", 400);
     }
-    if (isGenerationReference && auth.claims.role !== "teacher") {
+    if (isGenerationReference && !isTeacherRole(auth.claims.role)) {
       throw new UploadHttpError("FORBIDDEN", "只有教师可以上传课程生成参考资料。", 403);
     }
     if (isGenerationReference && !courseId) {
@@ -213,7 +214,7 @@ export async function POST(request: Request) {
       throw new UploadHttpError("FORBIDDEN", "课程当前不允许上传文件。", 403);
     }
     const storageScope = studentClassroom?.allowed ? studentClassroom.scope : courseId ? await resolveUploadScope(courseId) : null;
-    if (courseId && (!storageScope || (storageScope.templateOwnerId && storageScope.templateOwnerId !== auth.claims.sub))) {
+    if (courseId && (!storageScope || (storageScope.templateOwnerId && !isAdminRole(auth.claims.role) && storageScope.templateOwnerId !== auth.claims.sub))) {
       throw new UploadHttpError('COURSE_NOT_FOUND', '课程不存在或无权上传。', 404);
     }
     if (isResourcePackage && !storageScope?.templateId) {
@@ -338,7 +339,7 @@ export async function POST(request: Request) {
       size: info.size, mimeType: expected.mime, title, type: fileType, bind: bindAsCourseResource,
       stageKey: parsedFields.data.stageKey, displayMode, previewStorageKey: previewStoredName, previewMimeType, previewSize,
       sha256: sourceSha256, previewSha256,
-      ...(isResourcePackage || isLaunchReplacement ? { provenance: { schemaVersion: 1, operation: isLaunchReplacement ? "launch-presentation-replacement" : "course-resource-package-upload", courseId } } : {}),
+      ...(isResourcePackage || isLaunchReplacement || isGenerationReference || storageScope?.templateId ? { provenance: { schemaVersion: 1, operation: isLaunchReplacement ? "launch-presentation-replacement" : isResourcePackage ? "course-resource-package-upload" : isGenerationReference ? "course-generation-reference" : "course-template-upload", courseId } } : {}),
     }));
     uploadCommitted = !saved.replayed;
     if (saved.replayed) {
@@ -400,7 +401,7 @@ async function uploadStreamedVideo(
   requestId: string,
   contentLength: number,
 ): Promise<Response> {
-  if (claims.role !== "teacher") {
+  if (!isTeacherRole(claims.role)) {
     return apiError(requestId, "FORBIDDEN", "只有教师可以发布课堂视频。", 403);
   }
   if (Number.isFinite(contentLength) && contentLength > MAX_VIDEO_UPLOAD_BYTES) {
@@ -430,7 +431,7 @@ async function uploadStreamedVideo(
     return apiError(requestId, "UNSUPPORTED_FILE", "课堂视频支持 MP4、MOV 和 WebM 格式。", 415);
   }
   const storageScope = await resolveUploadScope(fields.data.courseId);
-  if (!storageScope || (storageScope.templateOwnerId && storageScope.templateOwnerId !== claims.sub)) {
+  if (!storageScope || (storageScope.templateOwnerId && !isAdminRole(claims.role) && storageScope.templateOwnerId !== claims.sub)) {
     return apiError(requestId, 'COURSE_NOT_FOUND', '课程不存在或无权上传。', 404);
   }
   if (!request.body) {

@@ -97,3 +97,14 @@ export async function canReadTemplateAsset(
   }
   return false;
 }
+
+/** Server-written course provenance survives administrators maintaining another teacher's assets. */
+export function templateAssetOwnershipFilter(courseId: string, ownerId?: string): Prisma.FileAssetWhereInput {
+  const bound = { regenerationRecipe: { path: ["courseId"], equals: courseId } };
+  return { OR: [
+    ...(ownerId ? [{ uploadedById: ownerId }] : []),
+    bound,
+    { sourceAsset: { is: bound } },
+    { sourceAsset: { is: { sourceAsset: { is: bound } } } },
+  ] };
+}

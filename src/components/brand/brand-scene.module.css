@@ -1,0 +1,70 @@
+.scene {
+  position: relative;
+  width: min(100%, 820px);
+  aspect-ratio: 2.4;
+  margin-inline: auto;
+  isolation: isolate;
+}
+.depth { position: absolute; inset: 0; transform: translate(var(--scene-x, 0px), var(--scene-y, 0px)); transition: transform 600ms cubic-bezier(.2,.7,.2,1); }
+.backdrop { position: absolute; inset: -12% 5%; background: radial-gradient(ellipse at 35% 45%, #dceeffb3, transparent 60%), radial-gradient(ellipse at 75% 48%, #c7f5e96b, transparent 55%); border-radius: 50%; }
+.plane { position: absolute; inset: 23% 11% 14%; border-radius: 40px; border: 1px solid #fff; background: linear-gradient(125deg, #ffffffa6, #ffffff18); box-shadow: 0 24px 60px -34px #256b8c3d, inset 0 1px #fff; transform: rotate(-7deg); }
+.orbits { position: absolute; inset: 3% 3% 0; pointer-events: none; }
+.track, .trackInner { position: absolute; inset: 6% 0; border: 1px solid #3d95b026; border-radius: 50%; transform: rotate(-12deg); }
+.trackInner { inset: 17% 9%; transform: rotate(12deg); border-color: #3d95b014; }
+.signals { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.orbit, .orbitReverse { transform-origin: 0 0; }
+.logo { position: absolute; left: 15%; right: 15%; top: 17%; z-index: 2; }
+.node { --node-angle: 0deg; position: absolute; z-index: 3; transform: rotate(var(--node-angle)); }
+.node > span { display: flex; align-items: center; gap: 10px; padding: 13px 18px; border: 1px solid #fff; border-radius: 16px; color: #285d92; background: #ffffffed; box-shadow: 0 12px 32px -16px #2b69824a, 0 2px 6px #2b698207; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.node i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .4; margin-left: 9px; }
+.teacher { --node-angle: -5deg; top: 9%; left: 9%; }
+.student { --node-angle: 5deg; right: 7%; bottom: 13%; }
+.student > span { color: #078b82; }
+.ai { --node-angle: 6deg; right: 13%; top: 3%; }
+.ai > span { color: #986c22; }
+.coordinate { position: absolute; bottom: 8%; left: 16%; color: #6b8b9c; font-size: 10px; letter-spacing: .16em; }
+.scene[data-brand-scene="auth"] { aspect-ratio: 1.65; }
+.scene[data-brand-scene="auth"] .logo { top: 28%; left: 9%; right: 9%; }
+.scene[data-brand-scene="auth"] .orbits { inset: 13% 0; }
+.scene[data-brand-scene="auth"] .plane { inset: 28% 8% 25%; }
+.scene[data-brand-scene="auth"] .teacher { top: 13%; left: 7%; }
+.scene[data-brand-scene="auth"] .ai { top: 13%; right: 9%; }
+.scene[data-brand-scene="auth"] .student { bottom: 14%; right: 9%; }
+.scene[data-brand-scene="auth"] .coordinate { bottom: 21%; left: 14%; }
+@media (prefers-reduced-motion: no-preference) {
+  .scene[data-started="true"] .plane { animation: planeEnter 800ms cubic-bezier(.2,.7,.2,1) both paused; }
+  .scene[data-started="true"] .node { animation: nodeEnter 700ms 120ms cubic-bezier(.2,.7,.2,1) both paused; }
+  .scene[data-started="true"] .student { animation-delay: 240ms; }
+  .scene[data-started="true"] .ai { animation-delay: 360ms; }
+  .scene[data-started="true"] .node > span { animation: float 7s ease-in-out infinite paused; }
+  .scene[data-started="true"] .student > span { animation-delay: -2s; animation-duration: 8s; }
+  .scene[data-started="true"] .ai > span { animation-delay: -4s; animation-duration: 9s; }
+  .scene[data-started="true"] .orbit { animation: orbit 24s linear infinite paused; }
+  .scene[data-started="true"] .orbitReverse { animation: orbitReverse 30s linear infinite paused; }
+  .scene[data-running="true"] :is(.node, .plane, .node > span, .orbit, .orbitReverse) { animation-play-state: running; }
+}
+@keyframes planeEnter { from { opacity: 0; transform: translateY(12px) rotate(-7deg); } to { opacity: 1; transform: rotate(-7deg); } }
+@keyframes nodeEnter { from { opacity: 0; transform: translateY(12px) rotate(var(--node-angle)); } to { opacity: 1; transform: rotate(var(--node-angle)); } }
+@keyframes float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-7px); } }
+@keyframes orbit { from { transform: rotate(0); } to { transform: rotate(360deg); } }
+@keyframes orbitReverse { from { transform: rotate(180deg); } to { transform: rotate(-180deg); } }
+@media (max-width: 600px) {
+  .scene { aspect-ratio: 1.9; }
+  .logo { left: 7%; right: 7%; top: 24%; }
+  .plane { inset: 26% 5% 20%; border-radius: 24px; }
+  .orbits { inset: 10% 2%; }
+  .node > span { gap: 6px; padding: 9px 11px; border-radius: 12px; font-size: 11px; }
+  .node svg { width: 14px; height: 14px; }
+  .node i, .coordinate { display: none; }
+  .teacher { left: 5%; top: 8%; }
+  .ai { right: 8%; top: 3%; }
+  .student { right: 4%; bottom: 6%; }
+}
+@media (max-width: 900px) {
+  .scene[data-brand-scene="auth"] { width: min(100%, 300px); aspect-ratio: 2.8; }
+  .scene[data-brand-scene="auth"] .logo { inset: 0 5% auto; }
+  .scene[data-brand-scene="auth"] :is(.node, .coordinate, .orbits, .plane) { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .depth { transform: none; transition: none; }
+}

@@ -104,7 +104,6 @@ async function fixture(context: BrowserContext, mode: 'learning' | 'python' | 'c
     if (path === `/api/courses/${courseId}/events`) return json({ events: [], nextCursor: '0', courseVersion: course.version });
     if (path === `/api/courses/${courseId}/presence`) return json({ members: [] });
     if (path === `/api/courses/${courseId}/projection`) return json({ courseId, courseVersion: course.version, projectionVersion: 0, projectionUpdatedAt: at, serverTime: at, resourceProjection: null, teacherResourceProjection: null });
-    if (path === `/api/courses/${courseId}/public-discussion`) return json({ enabled: false, session: null });
     if (path === `/api/courses/${courseId}/actions`) {
       const body = request.postDataJSON();
       if (body.action?.type === 'UPSERT_SUBMISSION' && saveAttempts.length < 256) {

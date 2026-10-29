@@ -7,6 +7,7 @@ import { readJsonResponse } from "@/lib/http/read-json-response";
 import {
   RESOURCE_PACKAGE_STAGE_LABELS,
   inferResourcePackageShowcasePlan,
+  getEnabledResourcePackageStages,
   resourcePackageDraftIssues,
   type CourseResourcePackage,
   type ResourcePackageDraft,
@@ -17,7 +18,7 @@ import {
 } from "@/lib/resource-package/types";
 
 const ROLES: Record<ResourcePackageRole, string> = {
-  knowledge: "知识点文档", lessonPlan: "完整教案", launchPresentation: "项目启动 PPT",
+  knowledge: "知识点文档", lessonPlan: "完整教案", launchPresentation: "教师课件",
 };
 const CONTROL = "min-h-11 w-full rounded-[10px] border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-500 disabled:bg-stone-50";
 const BUTTON = "inline-flex min-h-11 items-center justify-center gap-2 rounded-[10px] border border-stone-300 px-3 py-2 text-sm font-medium hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-500";
@@ -39,7 +40,7 @@ function Field({ label, value, onChange, multiline = false, numeric = false, min
 const REVIEW_SECTIONS: { key: ResourcePackageDraftIssueSection; label: string; description: string }[] = [
   { key: "overview", label: "课程概况", description: "核对对象、目标与成果" },
   { key: "schedule", label: "课时计划", description: "核对总时长与课次" },
-  { key: "stages", label: "五阶段安排", description: "核对任务、角色与产出" },
+  { key: "stages", label: "教学阶段", description: "核对任务、角色与产出" },
   { key: "knowledge", label: "知识与证据", description: "核对知识范围与来源" },
   { key: "assessment", label: "交付与评价", description: "核对交付物、量规与反思" },
 ];
@@ -107,12 +108,16 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
   useEffect(() => { onUploadAvailabilityChange?.(!locked); }, [locked, onUploadAvailabilityChange]);
   const validationIssues = useMemo(() => draft ? resourcePackageDraftIssues(draft) : [], [draft]);
   const validation = validationIssues.map((issue) => issue.message);
-  const stageTotal = draft?.stages.reduce((sum, stage) => sum + (stage.durationMin || 0), 0) ?? 0;
+  const stageTotal = draft ? getEnabledResourcePackageStages(draft).reduce((sum, stage) => sum + (stage.durationMin || 0), 0) : 0;
+  const configurableStages = draft?.stageMode === "configurable";
+  const flexibleStages = draft?.stageMode === "explicit" || configurableStages;
   const requiredPlanningIssues = snapshot?.package?.planningIssues?.filter((issue) => issue.requiresAcknowledgement) ?? [];
+  const handoff = snapshot?.package?.handoff;
   const sectionIssueCounts = Object.fromEntries(REVIEW_SECTIONS.map((section) => [section.key, validationIssues.filter((issue) => issue.section === section.key).length])) as Record<ResourcePackageDraftIssueSection, number>;
   const sourceEvidenceCount = draft ? Object.values(draft.sourceEvidence ?? {}).reduce((total, sources) => total + sources.length, 0)
     + draft.knowledgePoints.reduce((total, point) => total + (point.source ? 1 : 0) + (point.children?.filter((child) => child.source).length ?? 0), 0) : 0;
   const knowledgeItemCount = draft?.knowledgePoints.reduce((total, point) => total + (point.children?.length || point.subPoints.length), 0) ?? 0;
+  const teachingScheduleSummary = draft?.teachingSchedule?.map((period) => period.startMinute !== null && period.endMinute !== null ? `${period.startMinute}–${period.endMinute}` : period.title).join(" · ");
   const workflowStep = !snapshot ? 0 : processing || snapshot.status === "needs_selection" ? 0 : draft && !snapshot.package?.confirmedAt ? 1 : dirty ? 1 : 2;
 
   const applySnapshot = useCallback((next: ResourcePackageJobSnapshot | null, discardLocal = false) => {
@@ -269,7 +274,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
           <span className="truncate">{label}</span>
         </li>)}
       </ol> : null}
-      <p className="text-xs leading-5 text-stone-500">ZIP 最大 50 MiB，需包含 KNOWLEDGE Markdown、LESSON_PLAN Markdown 和项目启动 PPTX。历史课程中已保存的 DOCX 仍可继续使用。</p>
+      <p className="text-xs leading-5 text-stone-500">ZIP 最大 50 MiB，需包含 SKILL.md 教案、references/知识点.md 和 assets/教师PPT.pdf，可统一放在一个文件夹内，保留上述相对路径。</p>
     </header>
     {!loaded && !error ? <p aria-live="polite" className="text-sm text-stone-500">正在读取已保存的资源包…</p> : null}
     {snapshot ? <div aria-live="polite" className="space-y-3 border-l-2 border-stone-300 pl-4 text-sm text-stone-600">
@@ -293,10 +298,16 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
       <a className={BUTTON} download href={`${endpoint}?download=feedback`}>下载上游修改反馈</a>
     </section> : null}
     {snapshot?.package?.adaptation ? <details className="rounded-[10px] border border-emerald-200 bg-emerald-50 p-4"><summary className="cursor-pointer font-medium text-emerald-950">已按教师授权统一适配 · 查看变更</summary><ul className="mt-3 space-y-2 text-sm text-emerald-900">{snapshot.package.adaptation.changes.map((item) => <li key={item}>{item}</li>)}</ul>{snapshot.package.classroomPresentation ? <a className={`${BUTTON} mt-3`} href={snapshot.package.classroomPresentation.url}>下载适配授课版 PPT</a> : null}</details> : null}
-    {snapshot?.package?.handoff ? <details aria-label="上游交接版本" className="rounded-[10px] border border-stone-200 bg-stone-50 p-4 text-sm leading-6 text-stone-700">
-      <summary className="cursor-pointer font-semibold text-stone-900">资料版本与来源</summary>
-      <p>格式 v{snapshot.package.handoff.handoffFormatVersion} · 项目 {snapshot.package.handoff.projectId ?? "未提供或不一致"} · 交接包 {snapshot.package.handoff.packageId ?? "未提供或不一致"} · 演示版本 {snapshot.package.handoff.presentationVersion ?? "未提供或不一致"}</p>
-      <p>知识点资源 {snapshot.package.handoff.documents.knowledge.resourceVersion === undefined ? "版本未提供" : `v${snapshot.package.handoff.documents.knowledge.resourceVersion}`} · 教案资源 {snapshot.package.handoff.documents.lessonPlan.resourceVersion === undefined ? "版本未提供" : `v${snapshot.package.handoff.documents.lessonPlan.resourceVersion}`}</p>
+    {handoff ? <details aria-label="交接包来源" className="rounded-[10px] border border-stone-200 bg-stone-50 p-4 text-sm leading-6 text-stone-700">
+      <summary className="cursor-pointer font-semibold text-stone-900">{handoff.handoffFormatVersion === 2 ? "教案与来源" : "资料版本与来源"}</summary>
+      {handoff.handoffFormatVersion === 2 ? <>
+        <p>教案交接包{handoff.name ? ` · ${handoff.name}` : ""}</p>
+        {handoff.description ? <p>{handoff.description}</p> : null}
+        <p>目录：{handoff.rootPath || "ZIP 根目录"}</p>
+      </> : <>
+        <p>格式 v{handoff.handoffFormatVersion} · 项目 {handoff.projectId ?? "未提供或不一致"} · 交接包 {handoff.packageId ?? "未提供或不一致"} · 演示版本 {handoff.presentationVersion ?? "未提供或不一致"}</p>
+        <p>知识点资源 {handoff.documents.knowledge.resourceVersion === undefined ? "版本未提供" : `v${handoff.documents.knowledge.resourceVersion}`} · 教案资源 {handoff.documents.lessonPlan.resourceVersion === undefined ? "版本未提供" : `v${handoff.documents.lessonPlan.resourceVersion}`}</p>
+      </>}
     </details> : null}
     {draft && snapshot && ["ready", "blocked"].includes(snapshot.status) ? <section aria-label="解析概览" className="space-y-4 border-y border-stone-200 py-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -306,7 +317,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
       <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
         <div><dt className="text-xs text-stone-500">已识别资料</dt><dd className="mt-1 text-lg font-semibold text-stone-900">{Object.keys(snapshot.package?.documents ?? {}).length} 份</dd></div>
         <div><dt className="text-xs text-stone-500">知识条目</dt><dd className="mt-1 text-lg font-semibold text-stone-900">{knowledgeItemCount} 项</dd></div>
-        <div><dt className="text-xs text-stone-500">阶段时长</dt><dd className="mt-1 text-lg font-semibold text-stone-900">{stageTotal} 分钟</dd></div>
+        <div><dt className="text-xs text-stone-500">{configurableStages ? "已识别阶段参考时长" : "阶段时长"}</dt><dd className="mt-1 text-lg font-semibold text-stone-900">{stageTotal} 分钟</dd></div>
         <div><dt className="text-xs text-stone-500">来源定位</dt><dd className="mt-1 text-lg font-semibold text-stone-900">{sourceEvidenceCount} 条</dd></div>
       </dl>
       <nav aria-label="解析结果分区" className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">{REVIEW_SECTIONS.map((section, index) => <a className="min-h-16 rounded-[10px] border border-stone-200 px-3 py-2 text-sm hover:bg-stone-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-500" href={`#resource-package-${section.key}`} onClick={() => openReviewSection(section.key)} key={section.key}>
@@ -322,7 +333,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
       </details>)}
       {requiredPlanningIssues.length ? <label className="flex items-start gap-2 text-sm font-medium text-amber-950">
         <input checked={planningAcknowledged} className="mt-1 size-4" disabled={locked} onChange={(event) => setPlanningAcknowledged(event.target.checked)} type="checkbox" />
-        <span>我已核对上述规划问题；未修改的冲突按当前五阶段时间表和个人任务方式继续。</span>
+        <span>我已核对上述规划问题；未修改的冲突按当前阶段安排和已确认的活动方式继续。</span>
       </label> : null}
     </section> : null}
     {validation.length ? <section aria-label="待补充或修正的信息" className="rounded-[10px] border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
@@ -338,7 +349,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
     </fieldset></details> : null}
     {draft && snapshot && ["ready", "blocked"].includes(snapshot.status) ? <fieldset hidden={displayStep === "upload"} className="min-w-0 space-y-3 border-t border-stone-200 pt-2" disabled={locked}>
       <legend className="sr-only">确认教学要求</legend>
-      <ReviewSection section="overview" issues={sectionIssueCounts.overview} summary={`${draft.courseName || "课程名称待补充"} · ${draft.grade || "授课对象待补充"}\n${draft.drivingQuestion || "驱动问题待补充"}`}>
+      <ReviewSection section="overview" issues={sectionIssueCounts.overview} summary={`${draft.courseName || "课程名称待补充"} · ${draft.grade || "授课对象待补充"}\n${draft.drivingQuestion || (flexibleStages ? draft.learningObjectives[0] || "" : "驱动问题待补充")}`}>
         <div className="flex items-center justify-between gap-3"><div><h2 className="font-semibold text-stone-950">1. 课程概况</h2><p className="mt-1 text-sm text-stone-600">决定生成内容的对象、目标与最终方向。</p></div>{sectionIssueCounts.overview ? <span className="text-xs font-medium text-amber-800">待处理 {sectionIssueCounts.overview}</span> : <CheckCircle2 className="size-5 text-emerald-700" />}</div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div><Field invalid={!draft.courseName.trim()} label="课程名称（必填）" onChange={(value) => change({ ...draft, courseName: value })} value={draft.courseName} /><SourceEvidence sources={draft.sourceEvidence?.courseName} /></div>
@@ -346,26 +357,36 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
           <Field label="学科 / 课程领域" onChange={(value) => change({ ...draft, subject: value })} value={draft.subject} />
           {draft.learnerContext.trim() || draft.sourceEvidence?.learnerContext?.length ? <div><Field label="学情参考" multiline onChange={(value) => change({ ...draft, learnerContext: value })} value={draft.learnerContext} /><SourceEvidence sources={draft.sourceEvidence?.learnerContext} /></div> : null}
         </div>
-        <div><Field invalid={!draft.drivingQuestion.trim()} label="项目学习驱动问题（必填）" multiline onChange={(value) => change({ ...draft, drivingQuestion: value })} value={draft.drivingQuestion} /><SourceEvidence sources={draft.sourceEvidence?.drivingQuestion} /></div>
+        <div><Field invalid={validationIssues.some((issue) => issue.id === "driving-question")} label={flexibleStages ? "驱动问题（可选）" : "项目学习驱动问题（必填）"} multiline onChange={(value) => change({ ...draft, drivingQuestion: value })} value={draft.drivingQuestion} /><SourceEvidence sources={draft.sourceEvidence?.drivingQuestion} /></div>
         {draft.projectTask || draft.sourceEvidence?.projectTask?.length ? <div><Field label="项目任务" multiline onChange={(value) => change({ ...draft, projectTask: value })} value={draft.projectTask ?? ""} /><SourceEvidence sources={draft.sourceEvidence?.projectTask} /></div> : null}
         <div className="grid gap-4 sm:grid-cols-2">
           <div><Field invalid={!draft.learningObjectives.some((item) => item.trim())} label="课程学习目标（必填，每行一项）" multiline onChange={(value) => change({ ...draft, learningObjectives: value.split("\n") })} value={draft.learningObjectives.join("\n")} /><SourceEvidence sources={draft.sourceEvidence?.learningObjectives} /></div>
-          <div><Field invalid={!draft.expectedOutcome.trim()} label="预期成果（总体要求，必填）" multiline onChange={(value) => change({ ...draft, expectedOutcome: value })} value={draft.expectedOutcome} /><SourceEvidence sources={draft.sourceEvidence?.expectedOutcome} /></div>
+          <div><Field invalid={validationIssues.some((issue) => issue.id === "expected-outcome")} label={flexibleStages ? "预期成果（可选）" : "预期成果（总体要求，必填）"} multiline onChange={(value) => change({ ...draft, expectedOutcome: value })} value={draft.expectedOutcome} /><SourceEvidence sources={draft.sourceEvidence?.expectedOutcome} /></div>
         </div>
         {draft.teachingHighlights?.length || draft.teachingDifficulties?.length || draft.sourceEvidence?.teachingHighlights?.length || draft.sourceEvidence?.teachingDifficulties?.length ? <div className="grid gap-4 rounded-[10px] border border-stone-200 bg-stone-50 p-4 sm:grid-cols-2">
           {draft.teachingHighlights?.length || draft.sourceEvidence?.teachingHighlights?.length ? <div><Field label="AI知识教学重点（每行一项）" multiline onChange={(value) => change({ ...draft, teachingHighlights: value.split("\n").filter(Boolean) })} value={draft.teachingHighlights?.join("\n") ?? ""} /><SourceEvidence sources={draft.sourceEvidence?.teachingHighlights} /></div> : null}
           {draft.teachingDifficulties?.length || draft.sourceEvidence?.teachingDifficulties?.length ? <div><Field label="AI知识理解难点（每行一项）" multiline onChange={(value) => change({ ...draft, teachingDifficulties: value.split("\n").filter(Boolean) })} value={draft.teachingDifficulties?.join("\n") ?? ""} /><SourceEvidence sources={draft.sourceEvidence?.teachingDifficulties} /></div> : null}
         </div> : null}
       </ReviewSection>
-      <ReviewSection section="schedule" issues={sectionIssueCounts.schedule} summary={`${draft.totalMinutes ?? "待填写"} 分钟${draft.lessonCount ? ` · ${draft.lessonCount} 课次` : ""} · 五阶段合计 ${stageTotal} 分钟`}>
-        <div className="flex items-center justify-between gap-3"><div><h2 className="font-semibold text-stone-950">2. 课时计划</h2><p className="mt-1 text-sm text-stone-600">总时长需同时等于课次计算值和五阶段合计。</p></div>{sectionIssueCounts.schedule || sectionIssueCounts.stages ? <Clock3 className="size-5 text-amber-700" /> : <CheckCircle2 className="size-5 text-emerald-700" />}</div>
+      <ReviewSection section="schedule" issues={sectionIssueCounts.schedule} summary={`${draft.totalMinutes ?? "待填写"} 分钟${draft.lessonCount ? ` · ${draft.lessonCount} 课次` : ""} · ${configurableStages ? "已识别参考时长" : "阶段合计"} ${stageTotal} 分钟${teachingScheduleSummary ? `\n原教案时段：${teachingScheduleSummary} 分钟` : ""}`}>
+        <div className="flex items-center justify-between gap-3"><div><h2 className="font-semibold text-stone-950">2. 课时计划</h2><p className="mt-1 text-sm text-stone-600">{configurableStages ? "保留教案总时长和原文时间表；各阶段安排可在课程详情中调整。" : "总时长需与课次计算值和实际阶段合计一致。"}</p></div>{sectionIssueCounts.schedule || sectionIssueCounts.stages ? <Clock3 className="size-5 text-amber-700" /> : <CheckCircle2 className="size-5 text-emerald-700" />}</div>
         <div className="grid gap-3 sm:grid-cols-3">
           {([['lessonCount', '课次'], ['minutesPerLesson', '每课次分钟数'], ['totalMinutes', '课程总分钟数（必填）']] as const).map(([key, label]) => <Field invalid={validationIssues.some((issue) => issue.id === ({ lessonCount: "lesson-count", minutesPerLesson: "minutes-per-lesson", totalMinutes: "total-minutes" } as const)[key])} key={key} label={label} numeric onChange={(value) => change({ ...draft, [key]: value === "" ? null : Number(value) })} value={draft[key]} />)}
         </div>
-        <div className={`flex flex-wrap items-center justify-between gap-3 rounded-[10px] px-3 py-2 text-sm ${stageTotal === draft.totalMinutes ? "bg-emerald-50 text-emerald-900" : "bg-amber-50 text-amber-900"}`}>
-          <span>五阶段合计 <strong>{stageTotal}</strong> 分钟；当前课程总时长 <strong>{draft.totalMinutes ?? "未填写"}</strong> 分钟。</span>
-          {stageTotal > 0 && stageTotal !== draft.totalMinutes ? <button className={BUTTON} onClick={() => change({ ...draft, totalMinutes: stageTotal })} type="button">采用阶段合计</button> : null}
-        </div>
+        {draft.teachingSchedule?.length ? <section aria-label="教案原文时间表" className="space-y-2 rounded-[10px] border border-stone-200 p-3">
+          <h3 className="text-sm font-semibold text-stone-900">教案原文时间表</h3>
+          {draft.teachingSchedule.map((period, index) => <details className="border-t border-stone-200" key={`${index}-${period.title}`}>
+            <summary className="min-h-11 cursor-pointer py-2 text-sm font-medium leading-6 text-stone-800">{period.startMinute !== null && period.endMinute !== null ? `${period.startMinute}–${period.endMinute} 分钟 · ` : ""}{period.title}</summary>
+            <dl className="grid gap-3 py-2 text-sm leading-6 sm:grid-cols-2">
+              {([['teacherActions', '教师活动'], ['studentActions', '学生活动'], ['aiActions', 'AI活动'], ['resources', '资源支持'], ['designIntent', '设计意图']] as const).filter(([key]) => period[key].trim()).map(([key, label]) => <div className="min-w-0" key={key}><dt className="font-medium text-stone-700">{label}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-stone-600">{period[key]}</dd></div>)}
+            </dl>
+            <SourceEvidence sources={period.source ? [period.source] : undefined} />
+          </details>)}
+        </section> : null}
+        {!configurableStages ? <div className={`flex flex-wrap items-center justify-between gap-3 rounded-[10px] px-3 py-2 text-sm ${stageTotal === draft.totalMinutes ? "bg-emerald-50 text-emerald-900" : "bg-amber-50 text-amber-900"}`}>
+          <span>阶段合计 <strong>{stageTotal}</strong> 分钟；当前课程总时长 <strong>{draft.totalMinutes ?? "未填写"}</strong> 分钟。</span>
+          {!flexibleStages && stageTotal > 0 && stageTotal !== draft.totalMinutes ? <button className={BUTTON} onClick={() => change({ ...draft, totalMinutes: stageTotal })} type="button">采用阶段合计</button> : null}
+        </div> : null}
       </ReviewSection>
       {draft.preClassPreparation?.length || draft.organizationRequirements?.length || draft.aiUsagePolicy || draft.facilitatorReference?.length || snapshot.package?.draft.preClassPreparation?.length || snapshot.package?.draft.organizationRequirements?.length || snapshot.package?.draft.aiUsagePolicy || snapshot.package?.draft.facilitatorReference?.length ? <details className="border-b border-stone-200 pb-3">
         <summary className="min-h-11 cursor-pointer py-2 font-medium text-stone-800">上游备课约束与主持参考</summary>
@@ -376,13 +397,13 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
           {draft.facilitatorReference?.length || snapshot.package?.draft.facilitatorReference?.length ? <div><Field label="教师主持要点（每行一项）" multiline onChange={(value) => change({ ...draft, facilitatorReference: value.split("\n").filter(Boolean) })} value={draft.facilitatorReference?.join("\n") ?? ""} /><SourceEvidence sources={draft.sourceEvidence?.facilitatorReference} /></div> : null}
         </div>
       </details> : null}
-      <ReviewSection section="stages" issues={sectionIssueCounts.stages} summary={draft.stages.map((stage) => `${RESOURCE_PACKAGE_STAGE_LABELS[stage.key]} ${stage.durationMin ?? "待填写"} 分钟`).join(" · ")}>
-        <div className="flex flex-wrap items-start justify-between gap-2"><div><h2 className="font-semibold text-stone-950">3. 五阶段安排</h2><p className="mt-1 text-sm text-stone-600">阶段任务、产出和角色会直接进入课堂生成。</p></div><span className="text-sm text-stone-500">阶段合计 {stageTotal} / {draft.totalMinutes ?? "待填写"} 分钟</span></div>
-        <p className="text-sm text-stone-600">按一个学生与 AI 虚拟伙伴协作安排活动，每位学生提交自己的作品。</p>
+      <ReviewSection section="stages" issues={sectionIssueCounts.stages} summary={draft.stages.map((stage) => configurableStages ? `${RESOURCE_PACKAGE_STAGE_LABELS[stage.key]} · ${stage.key === "ai-learning" ? "始终开启" : stage.enabled === true ? "默认开启" : "默认关闭"}` : `${flexibleStages && stage.title ? stage.title : RESOURCE_PACKAGE_STAGE_LABELS[stage.key]} ${stage.durationMin ?? "待填写"} 分钟`).join(" · ")}>
+        <div className="flex flex-wrap items-start justify-between gap-2"><div><h2 className="font-semibold text-stone-950">3. 教学阶段</h2><p className="mt-1 text-sm text-stone-600">{configurableStages ? "先生成知识讲授，其余阶段可在课程详情中开关和补充资料。" : "阶段任务、产出和角色会直接进入课堂生成。"}</p></div>{!configurableStages ? <span className="text-sm text-stone-500">阶段合计 {stageTotal} / {draft.totalMinutes ?? "待填写"} 分钟</span> : null}</div>
+        {!flexibleStages ? <p className="text-sm text-stone-600">按一个学生与 AI 虚拟伙伴协作安排活动，每位学生提交自己的作品。</p> : null}
         {draft.stages.map((stage, index) => <details className="border-b border-stone-200 pb-3" key={stage.key}>
-          <summary className="min-h-11 cursor-pointer py-2 font-medium text-stone-800"><span className="inline-flex items-center gap-2"><span className="grid size-7 place-items-center rounded-full bg-stone-100 text-xs">{index + 1}</span>{RESOURCE_PACKAGE_STAGE_LABELS[stage.key]} · {stage.durationMin ?? "待填写"} 分钟</span></summary>
+          <summary className="min-h-11 cursor-pointer py-2 font-medium text-stone-800"><span className="inline-flex items-center gap-2"><span className="grid size-7 place-items-center rounded-full bg-stone-100 text-xs">{index + 1}</span>{configurableStages ? RESOURCE_PACKAGE_STAGE_LABELS[stage.key] : flexibleStages && stage.title ? stage.title : RESOURCE_PACKAGE_STAGE_LABELS[stage.key]} · {configurableStages ? stage.key === "ai-learning" ? "始终开启" : stage.enabled === true ? "默认开启" : "默认关闭" : `${stage.durationMin ?? "待填写"} 分钟`}</span></summary>
           <div className="space-y-3 pt-2">
-            <div className="grid gap-3 sm:grid-cols-2"><Field label={`${RESOURCE_PACKAGE_STAGE_LABELS[stage.key]}标题`} onChange={(value) => updateStage(index, { title: value })} value={stage.title} /><Field invalid={!Number.isInteger(stage.durationMin) || (stage.durationMin ?? 0) <= 0} label={`${RESOURCE_PACKAGE_STAGE_LABELS[stage.key]}分钟数`} numeric onChange={(value) => updateStage(index, { durationMin: value === "" ? null : Number(value) })} value={stage.durationMin} /></div>
+            <div className="grid gap-3 sm:grid-cols-2"><Field label={`${RESOURCE_PACKAGE_STAGE_LABELS[stage.key]}标题`} onChange={(value) => updateStage(index, { title: value })} value={stage.title} /><Field invalid={configurableStages ? stage.key === "ai-learning" && validationIssues.some((issue) => issue.id === "ai-stage-duration") : !Number.isInteger(stage.durationMin) || (stage.durationMin ?? 0) <= 0} label={`${RESOURCE_PACKAGE_STAGE_LABELS[stage.key]}分钟数`} min={configurableStages ? 0 : undefined} numeric onChange={(value) => updateStage(index, { durationMin: value === "" ? null : Number(value) })} value={stage.durationMin} /></div>
             {([['requirements', '学生行动'], ['outputs', '阶段产出'], ['teacherActions', '教师行动'], ['aiActions', 'AI职责']] as const).filter(([key]) => stage[key].trim() || snapshot.package?.draft.stages[index]?.[key]?.trim()).map(([key, label]) => <Field key={key} label={`${RESOURCE_PACKAGE_STAGE_LABELS[stage.key]}：${label}`} multiline onChange={(value) => updateStage(index, { [key]: value }, true)} value={stage[key]} />)}
             {([['checkpoints', '课次检查点'], ['observationPoints', '观察与介入']] as const).filter(([key]) => stage[key]?.length || snapshot.package?.draft.stages[index]?.[key]?.length).map(([key, label]) => <Field key={key} label={`${RESOURCE_PACKAGE_STAGE_LABELS[stage.key]}：${label}（每行一项）`} multiline onChange={(value) => updateStage(index, { [key]: value.split("\n").filter(Boolean) })} value={stage[key]?.join("\n") ?? ""} />)}
             {stage.key === "showcase" && (draft.showcasePlan && Object.values(draft.showcasePlan).some((value) => value !== undefined) || snapshot.package?.draft.showcasePlan && Object.values(snapshot.package.draft.showcasePlan).some((value) => value !== undefined)) ? <div className="space-y-3 border-l-2 border-stone-200 pl-4"><div><h3 className="text-sm font-semibold text-stone-900">现场展示安排</h3><p className="mt-1 text-xs leading-5 text-stone-500">从成果展示文本自动识别，教师可以明确修正。</p></div><div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -415,7 +436,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
           <button className={BUTTON} onClick={() => change({ ...draft, knowledgePoints: [...draft.knowledgePoints, { name: "", description: "", subPoints: [] }] })} type="button"><Plus aria-hidden className="size-4" />添加知识点</button>
         </div>
       </ReviewSection>
-      <ReviewSection section="assessment" issues={sectionIssueCounts.assessment} summary={`${draft.expectedOutcome || "成果要求待补充"} · ${draft.finalDeliverables?.length ?? 0} 项交付物 · ${draft.evaluationRubric?.dimensions.length ?? 0} 项评价维度`}>
+      <ReviewSection section="assessment" issues={sectionIssueCounts.assessment} summary={`${draft.expectedOutcome ? `${draft.expectedOutcome} · ` : flexibleStages ? "" : "成果要求待补充 · "}${draft.finalDeliverables?.length ?? 0} 项交付物 · ${draft.evaluationRubric?.dimensions.length ?? 0} 项评价维度`}>
       <div className="flex items-center justify-between gap-3"><div><h2 className="font-semibold text-stone-950">5. 交付与评价</h2><p className="mt-1 text-sm text-stone-600">结构化交付物、量规和反思题会进入正式课堂。</p></div>{sectionIssueCounts.assessment ? <span className="text-xs font-medium text-amber-800">待处理 {sectionIssueCounts.assessment}</span> : <CheckCircle2 className="size-5 text-emerald-700" />}</div>
       <details className="border-b border-stone-200 pb-3"><summary className="min-h-11 cursor-pointer py-2 font-medium">最终交付物 · {draft.finalDeliverables?.length ?? 0} 项</summary><div className="space-y-4 pt-2">{draft.finalDeliverables?.map((item, index) => <div className="space-y-2 border-l-2 border-stone-200 pl-3" key={item.id}><Field label={`交付物 ${index + 1} 名称`} onChange={(value) => change({ ...draft, finalDeliverables: draft.finalDeliverables?.map((entry, i) => i === index ? { ...entry, name: value } : entry) })} value={item.name} /><Field label={`交付物 ${index + 1} 格式`} onChange={(value) => change({ ...draft, finalDeliverables: draft.finalDeliverables?.map((entry, i) => i === index ? { ...entry, format: value } : entry) })} value={item.format} /><Field label={`交付物 ${index + 1} 要求`} multiline onChange={(value) => change({ ...draft, finalDeliverables: draft.finalDeliverables?.map((entry, i) => i === index ? { ...entry, requirements: value } : entry) })} value={item.requirements} /><label className="flex min-h-11 items-center gap-2 text-sm text-stone-700"><input checked={item.required} className="size-4" onChange={(event) => change({ ...draft, finalDeliverables: draft.finalDeliverables?.map((entry, i) => i === index ? { ...entry, required: event.target.checked } : entry) })} type="checkbox" /><span>必须提交</span></label><button className={BUTTON} onClick={() => change({ ...draft, finalDeliverables: draft.finalDeliverables?.filter((_, i) => i !== index) })} type="button">移除此交付物</button></div>)}<button className={BUTTON} onClick={() => change({ ...draft, finalDeliverables: [...(draft.finalDeliverables ?? []), { id: browserRandomUUID(), name: "", format: "document", requirements: "", required: true }] })} type="button">添加最终交付物</button></div></details>
       <details className="border-b border-stone-200 pb-3">

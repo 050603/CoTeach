@@ -38,7 +38,7 @@ import type {
 } from "./types";
 import { getStageWorkspacePolicy } from "@/lib/classroom/stage-workspace-policy";
 import {
-  getStagesForSystemMode,
+  getStagesForCourseStagePlan,
   inferStageCollectionMode,
   mapStageKeyToSystemMode,
   reconcileCourseGenerationMode,
@@ -1002,7 +1002,7 @@ function activity(actor: string, action: string, detail: string | undefined, cre
 
 export function normalizeCourse(course: Course): Course {
   const observedStageKey = course.stages?.[course.currentStageIndex]?.key;
-  const stages = getStagesForSystemMode(undefined, course.evaluationContractVersion ?? 1);
+  const stages = getStagesForCourseStagePlan(course.content.stagePlan, course.evaluationContractVersion ?? 1);
   const currentStageIndex = Math.max(
     0,
     stages.findIndex((stage) => stage.key === mapStageKeyToSystemMode(observedStageKey)),

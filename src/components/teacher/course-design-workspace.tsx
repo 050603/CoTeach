@@ -8,8 +8,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import {
   AlertTriangle,
-  ArrowLeft,
-  ArrowRight,
   BookOpenCheck,
   Check,
   ChevronRight,
@@ -33,7 +31,7 @@ import { useUnsavedNavigation } from "@/hooks/use-unsaved-navigation";
 import { courseEditorHref, resolvePreparationReturnHref } from "@/lib/courses/preparation-navigation";
 import { CourseCoverSettings } from "@/components/teacher/course-cover-settings";
 import { LaunchPresentationReplacement } from "@/components/teacher/launch-presentation-replacement";
-import { toast } from "@/components/ui";
+import { SaveStatus, toast } from "@/components/ui";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { useSession } from "@/lib/session/store";
 import type {
@@ -98,10 +96,12 @@ function Field({ label, children, hint }: { label: string; children: ReactNode; 
 
 function SectionHeader({ eyebrow, title, description }: { eyebrow: string; title: string; description: string }) {
   return (
-    <header className="border-b border-stone-200 px-5 py-5 sm:px-7">
-      <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-[var(--pbl-teacher)]">{eyebrow}</p>
-      <h2 className="mt-1 font-editorial text-2xl font-semibold text-stone-950">{title}</h2>
-      <p className="mt-2 max-w-4xl text-sm leading-6 text-stone-600">{description}</p>
+    <header className="border-b border-stone-200 px-5 py-3 sm:px-7">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 className="text-lg font-semibold text-stone-950">{title}</h2>
+        <p className="text-xs font-semibold text-stone-500">{eyebrow}</p>
+      </div>
+      <p className="mt-1 max-w-4xl text-sm leading-6 text-stone-600">{description}</p>
     </header>
   );
 }
@@ -372,16 +372,12 @@ export function CourseDesignWorkspace() {
   const currentPending = payload.pendingUpdates.filter((item) => item.target === active);
 
   return (
-    <PreparationShell backHref={returnHref} backLabel="返回课程详情" onNavigate={navigateToHref} role="teacher" userName={user.name} variant="bare" currentCourse={{ id: draft.id, name: draft.name, status: draft.status }} saveStatus={{ state: saving ? "saving" : error && dirty ? "error" : dirty ? "unsaved" : "saved", onRetry: () => void save() }}>
+    <PreparationShell backHref={returnHref} backLabel="返回课程详情" onNavigate={navigateToHref} role="teacher" userName={user.name} variant="bare">
       <main className="mx-auto w-full max-w-[1500px] pb-28">
-        <header className="mb-5 flex flex-wrap items-start justify-between gap-4 border-b border-stone-200 pb-5">
-          <div className="flex min-w-0 items-start gap-3">
-            <button aria-label="返回课程列表" className="grid size-11 shrink-0 place-items-center rounded-full border border-stone-300 bg-white text-stone-600 hover:border-[var(--pbl-teacher)] hover:text-[var(--pbl-teacher)]" onClick={() => navigateToHref("/teacher/templates")} type="button"><ArrowLeft size={18} /></button>
-            <div className="min-w-0">
-              <p className="text-[11px] font-bold uppercase tracking-[0.18em] text-[var(--pbl-teacher)]">课程设计工作台</p>
-              <h1 className="mt-1 truncate font-editorial text-2xl font-semibold text-stone-950 sm:text-3xl">{draft.name}</h1>
-              <p className="mt-1 text-sm text-stone-600">生成后的正式课程数据，可按环节回看、修改并更新受影响内容。</p>
-            </div>
+        <header className="mb-3 flex flex-wrap items-center justify-between gap-3 border-b border-stone-200 py-3">
+          <div className="min-w-0 flex-1">
+            <h1 className="break-words text-2xl font-semibold text-stone-950">{draft.name}</h1>
+            <p className="mt-1 text-xs font-semibold text-stone-500">课程设计工作台</p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span className={cn("rounded-full border px-3 py-1.5 text-xs font-bold", draft.status === "ready" ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-amber-200 bg-amber-50 text-amber-800")}>
@@ -394,12 +390,11 @@ export function CourseDesignWorkspace() {
                     : "未发布草稿"}
             </span>
             <Link className="inline-flex min-h-11 items-center gap-2 rounded-[8px] border border-stone-300 bg-white px-4 text-sm font-bold text-stone-800 hover:border-[var(--pbl-teacher)]" href={courseEditorHref(draft.id, "versions", { returnTo: returnHref })}><History size={16} />版本记录</Link>
-            <button className="inline-flex min-h-11 items-center gap-2 rounded-[8px] border border-stone-300 bg-white px-4 text-sm font-bold text-stone-800 hover:border-[var(--pbl-teacher)]" onClick={() => navigateToHref(returnHref)} type="button"><ShieldCheck size={16} />返回课程详情</button>
           </div>
         </header>
 
-        <section aria-label="课程设计环节" className="mb-5 overflow-hidden rounded-[14px] border border-stone-200 bg-white">
-          <label className="block p-4 text-sm font-semibold text-stone-700 lg:hidden">
+        <section aria-label="课程设计环节" className="mb-3 overflow-hidden rounded-[10px] border border-stone-200 bg-white">
+          <label className="block p-3 text-sm font-semibold text-stone-700 lg:hidden">
             当前设计环节
             <select className={INPUT} onChange={(event) => selectSection(event.target.value as CourseDesignWorkspaceSectionKey)} value={active}>
               {COURSE_DESIGN_WORKSPACE_SECTIONS.map((section) => <option key={section.key} value={section.key}>{section.phase}. {section.label} · {STATUS_LABEL[statuses[section.key]]}</option>)}
@@ -411,10 +406,9 @@ export function CourseDesignWorkspace() {
               const selected = section.key === active;
               return (
                 <li className="min-w-0 border-r border-stone-200 last:border-r-0" key={section.key}>
-                  <button aria-current={selected ? "step" : undefined} className={cn("flex min-h-[116px] w-full flex-col items-start p-4 text-left transition hover:bg-stone-50", selected && "bg-[var(--pbl-teacher-soft)]")} onClick={() => selectSection(section.key)} type="button">
-                    <span className="text-[10px] font-bold tracking-[0.16em] text-stone-400">{section.phase}</span>
-                    <span className="mt-1 text-sm font-bold text-stone-900">{section.shortLabel}</span>
-                    <span className={cn("mt-auto rounded-full border px-2 py-0.5 text-[10px] font-bold", STATUS_STYLE[status])}>{STATUS_LABEL[status]}</span>
+                  <button aria-current={selected ? "step" : undefined} className={cn("flex min-h-[68px] w-full flex-col items-start justify-center gap-1 px-3 py-2 text-left transition hover:bg-stone-50", selected && "bg-[var(--pbl-teacher-soft)]")} onClick={() => selectSection(section.key)} type="button">
+                    <span className="text-sm font-bold text-stone-900"><span className="mr-2 text-xs text-stone-400">{section.phase}</span>{section.shortLabel}</span>
+                    <span className={cn("rounded-full border px-2 py-0.5 text-xs font-semibold", STATUS_STYLE[status])}>{STATUS_LABEL[status]}</span>
                   </button>
                 </li>
               );
@@ -449,10 +443,9 @@ export function CourseDesignWorkspace() {
 
       <div className="fixed inset-x-0 bottom-0 z-30 border-t border-stone-200 bg-white/95 px-4 py-3 shadow-[0_-10px_30px_rgba(28,25,23,0.08)] backdrop-blur">
         <div className="mx-auto flex max-w-[1500px] flex-wrap items-center justify-between gap-3">
-          <div className="text-xs text-stone-600">{saving ? "正在保存" : dirty ? "有尚未保存的修改" : "当前内容已与服务器同步"}</div>
+          <SaveStatus state={saving ? "saving" : error && dirty ? "error" : dirty ? "unsaved" : "saved"} onRetry={() => void save()} />
           <div className="flex items-center gap-2">
             {active !== "classroom" ? <button className="inline-flex min-h-11 items-center gap-2 rounded-[8px] bg-[var(--pbl-teacher)] px-5 text-sm font-bold text-white disabled:opacity-50" disabled={!dirty || saving} onClick={() => void save()} type="button">{saving ? <LoaderCircle className="animate-spin" size={16} /> : <Save size={16} />}保存{current.shortLabel}</button> : null}
-            <Link className="inline-flex min-h-11 items-center gap-2 rounded-[8px] border border-stone-300 bg-white px-4 text-sm font-bold text-stone-800" href={returnHref}>返回课程详情<ArrowRight size={16} /></Link>
           </div>
         </div>
       </div>

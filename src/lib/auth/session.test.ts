@@ -75,3 +75,15 @@ describe("readAuthFromRequest", () => {
     ]);
   });
 });
+
+it("keeps admin identity in the teacher cookie and respects the selected student boundary", async () => {
+  const { signTeacherToken, verifyToken, readAuthFromRequest, clearAuthCookies } = await import("./session");
+  process.env.JWT_SECRET = "admin-test-secret-012345678901234567890123";
+  const { token, cookieName } = await signTeacherToken({ role: "admin", teacherId: "admin-1", username: "admin", displayName: "管理员", sessionVersion: 1 });
+  expect(cookieName).toBe("openpbl_teacher");
+  expect(await verifyToken(token)).toMatchObject({ role: "admin", sub: "admin-1" });
+  const request = new Request("http://localhost", { headers: { Cookie: `openpbl_teacher=${token}` } });
+  expect(await readAuthFromRequest(request, "teacher")).toMatchObject({ role: "admin" });
+  expect(await readAuthFromRequest(request, "student")).toBeNull();
+  expect(clearAuthCookies("admin")[0].name).toBe("openpbl_teacher");
+});

@@ -10,12 +10,15 @@ import type { ClassroomTimingSnapshot } from "@/lib/classroom/timing";
 import { formatClock } from "@/lib/classroom/format-clock";
 import styles from "./teacher-presentation.module.css";
 
-export function TeacherPresentationHeader({ course, degraded, onlineCount, fullscreen, onFullscreen, fullscreenNotice, saveStatus, timing, onTogglePause, onResetTimer }: {
+export function TeacherPresentationHeader({ course, degraded, onlineCount, fullscreen, onFullscreen, fullscreenNotice, saveStatus, timing, onTogglePause, onResetTimer, onStudents, studentScreen }: {
   course: Course; degraded: boolean; onlineCount: number; fullscreen: boolean; onFullscreen: () => void; fullscreenNotice?: string; saveStatus: ReactNode;
   timing?: ClassroomTimingSnapshot; onTogglePause: () => void; onResetTimer: () => void;
+  onStudents?: () => void; studentScreen?: ReactNode;
 }) {
   const stage = course.stages[course.currentStageIndex];
   const stagePosition = course.currentStageIndex / Math.max(1, course.stages.length - 1) * 100;
+  const enrolledCount = course.classroomPopulation?.enrolledCount;
+  const populationDescription = `当前在线 ${onlineCount} 人；本场已进入 ${course.students.length} 人；${enrolledCount == null ? "教学班总人数暂不可用" : `教学班共 ${enrolledCount} 人`}。点击查看学生名单。`;
   return <header className={styles.heading}>
     <div className={styles.identity}>
       <h1 title={course.name}>{course.name}</h1>
@@ -30,12 +33,19 @@ export function TeacherPresentationHeader({ course, degraded, onlineCount, fulls
     <div className={styles.status}>
       <div className={styles.save}>{saveStatus}</div>
       {fullscreenNotice ? <small role="status">{fullscreenNotice}</small> : null}
-      <p><Users size={18} /> 教学班 {course.classroomPopulation?.enrolledCount ?? "—"} · 已进入 {course.students.length} · 在线 {onlineCount}{degraded ? <em>同步延迟</em> : null}</p>
+      <button className={styles.population} onClick={onStudents} type="button" aria-label="在线学生" title={populationDescription}>
+        <Users aria-hidden="true" size={16} />
+        <span className={styles.populationGroup}>在线 <strong>{onlineCount}</strong></span>
+        <span aria-hidden="true">·</span>
+        <span className={styles.populationGroup}>已进入 <span className={styles.populationCount}><strong>{course.students.length}</strong>{enrolledCount == null ? null : <>/{enrolledCount}</>} 人</span></span>
+        {degraded ? <em>同步延迟</em> : null}
+      </button>
     </div>
     <div className={styles.headerActions}>
       <Link aria-label="返回教学工作台" className={styles.exit} href={`/teacher/teach/${encodeURIComponent(course.id)}/setup`} title="返回教学工作台"><ChevronLeft size={20} /></Link>
       <button className={styles.exit} data-teacher-presentation-trigger onClick={onFullscreen} type="button">{fullscreen ? <Minimize2 size={20} /> : <Maximize2 size={20} />}<span>{fullscreen ? "退出全屏" : "全屏授课"}</span></button>
     </div>
+    {studentScreen}
   </header>;
 }
 
@@ -75,8 +85,8 @@ function PresentationTimer({ timing, onTogglePause, onReset }: {
   </Popover.Root>;
 }
 
-export function TeacherPresentationControls({ course, view, details, discussion, onView, onWorkspace, onDetailsClose, onStage, onTools, onEnd, stageActionsRef, leadingActionsRef, stageTransitionPending = false }: {
-  course: Course; view: TeacherPresentationView; details: boolean; discussion: boolean;
+export function TeacherPresentationControls({ course, view, details, onView, onWorkspace, onDetailsClose, onStage, onTools, onEnd, stageActionsRef, leadingActionsRef, stageTransitionPending = false }: {
+  course: Course; view: TeacherPresentationView; details: boolean;
   onView: (view: TeacherPresentationView) => void; onWorkspace: () => void; onDetailsClose: () => void;
   onStage: (index: number) => void; onTools: () => void; onEnd: () => void;
   stageActionsRef?: Ref<HTMLDivElement>;
@@ -84,6 +94,7 @@ export function TeacherPresentationControls({ course, view, details, discussion,
   stageTransitionPending?: boolean;
 }) {
   const isReflection = course.stages[course.currentStageIndex]?.key === "reflection";
+  const isEvaluation = isReflection && course.evaluationContractVersion === 2;
   const stage = course.stages[course.currentStageIndex];
   const previousStage = course.stages[course.currentStageIndex - 1];
   const nextStage = course.stages[course.currentStageIndex + 1];
@@ -91,16 +102,20 @@ export function TeacherPresentationControls({ course, view, details, discussion,
   return <footer aria-label="课堂操作栏" className={styles.controls} data-layout="responsive">
     <div className={styles.controlsLeft} role="group" aria-label="左侧展示操作">
       {!isReflection ? <div className={styles.views} aria-label="课堂视图">
-        <button aria-pressed={!discussion && view === "teaching"} onClick={() => onView("teaching")} type="button"><MonitorUp size={20} />授课展示</button>
-        <button aria-pressed={!discussion && view === "analytics"} onClick={() => onView("analytics")} type="button"><BarChart3 size={20} />班级学情</button>
-        {course.stages[course.currentStageIndex]?.key === "ai-learning" ? <button aria-pressed={!discussion && !details && view === "classroom-review"} onClick={() => onView("classroom-review")} type="button"><BookOpenCheck size={20} />课堂讲解</button> : null}
-        {course.stages[course.currentStageIndex]?.view === "ai-collaboration" ? <button aria-pressed={!discussion && view === "student-work"} onClick={() => onView("student-work")} type="button"><FileText size={20} />学生成果</button> : null}
+        <button aria-pressed={view === "teaching"} onClick={() => onView("teaching")} type="button"><MonitorUp size={20} />授课展示</button>
+        <button aria-pressed={view === "analytics"} onClick={() => onView("analytics")} type="button"><BarChart3 size={20} />班级学情</button>
+        {course.stages[course.currentStageIndex]?.key === "ai-learning" ? <button aria-pressed={!details && view === "classroom-review"} onClick={() => onView("classroom-review")} type="button"><BookOpenCheck size={20} />课堂讲解</button> : null}
+        {course.stages[course.currentStageIndex]?.view === "ai-collaboration" ? <button aria-pressed={view === "student-work"} onClick={() => onView("student-work")} type="button"><FileText size={20} />学生成果</button> : null}
+      </div> : null}
+      {isEvaluation ? <div className={styles.views} aria-label="课堂视图">
+        <button aria-pressed={view === "evaluation"} onClick={() => onView("evaluation")} type="button"><BarChart3 size={20} />评价概览</button>
+        <button aria-pressed={view === "teaching"} onClick={() => onView("teaching")} type="button"><BookOpenCheck size={20} />评价说明</button>
       </div> : null}
       <div className={styles.stageActions} ref={leadingActionsRef} role="group" aria-label="当前阶段资料操作" />
     </div>
     <div className={styles.controlsRight} role="group" aria-label="右侧课堂操作">
       <div className={styles.stageActions} ref={stageActionsRef} role="group" aria-label="当前阶段常用操作" />
-      {(stage?.key === "launch" || stage?.key === "ai-learning" || stage?.key === "make" || stage?.key === "showcase") ? null : details ? <button onClick={onDetailsClose} type="button"><ChevronLeft size={18} />{view === "analytics" ? "返回汇总" : view === "student-work" ? "返回成果" : "返回展示"}</button> : <button onClick={onWorkspace} type="button"><PanelTop size={20} />课堂操作</button>}
+      {(isEvaluation || stage?.key === "launch" || stage?.key === "ai-learning" || stage?.key === "make" || stage?.key === "showcase") ? null : details ? <button onClick={onDetailsClose} type="button"><ChevronLeft size={18} />{view === "analytics" ? "返回汇总" : view === "student-work" ? "返回成果" : "返回展示"}</button> : <button onClick={onWorkspace} type="button"><PanelTop size={20} />课堂操作</button>}
       {isLastStage ? <button className={styles.end} disabled={stageTransitionPending} onClick={onEnd} type="button">结束课堂</button> : null}
       <button onClick={onTools} type="button"><Wrench size={20} />工具</button>
       <Tooltip.Provider delayDuration={250} disableHoverableContent>

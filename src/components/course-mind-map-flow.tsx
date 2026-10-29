@@ -257,7 +257,7 @@ function CourseMindMapExplorer({
   >
     <>
       <div className={styles.toolbar}>
-        <div className={styles.searchBox}>
+        <div className={styles.searchBox} data-pbl-focus-surface>
           <Search size={16} aria-hidden="true" />
           <input aria-label="搜索课程概念" placeholder="搜索概念…" value={query}
             onChange={event => setQuery(event.target.value)}

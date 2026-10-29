@@ -6,7 +6,6 @@ import {
   ChevronLeft,
   ChevronRight,
   FileDiff,
-  LoaderCircle,
   MessageSquareText,
   Send,
   Sparkles,
@@ -15,9 +14,11 @@ import {
 import type { CodeAiCommentThread } from "@/lib/ai-collaboration/code-comment-types";
 import type { CodeAiChangeSet } from "@/lib/ai-collaboration/code-policy";
 import { cn } from "@/lib/utils";
+import { AiThinkingStatus } from "@/components/ai/ai-thinking-status";
 
 type Props = {
   busy: boolean;
+  processingThreadId: string | null;
   changeSet: CodeAiChangeSet | null;
   draft: string;
   error: string | null;
@@ -44,6 +45,7 @@ function timeLabel(value: string): string {
 
 export function CodeAiCommentThreadPanel({
   busy,
+  processingThreadId,
   changeSet,
   draft,
   error,
@@ -122,8 +124,8 @@ export function CodeAiCommentThreadPanel({
           </article>
         ))}
 
-        {busy ? (
-          <div className="inline-flex items-center gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-xs text-stone-500 shadow-sm"><LoaderCircle className="animate-spin" size={13} />正在结合这处代码和运行结果思考…</div>
+        {busy && processingThreadId === thread.id ? (
+          <AiThinkingStatus className="rounded-xl border border-stone-200 bg-white px-3 py-2.5 text-xs text-stone-500 shadow-sm" label="正在结合这处代码和运行结果思考" />
         ) : null}
 
         {changeSet ? (

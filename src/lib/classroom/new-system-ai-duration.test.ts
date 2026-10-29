@@ -41,6 +41,23 @@ function durationInput(): NewSystemAiDurationInput {
 }
 
 describe("new-system AI duration judgment", () => {
+  it("plans 45 minutes of content inside a confirmed 60 minute AI stage without shortening the slot", () => {
+    const input = durationInput();
+    input.stagePlan = { schemaVersion: 2, source: "resource-package", stageMode: "explicit", totalMinutes: 60,
+      lessonCount: null, minutesPerLesson: null, evaluationCriteria: "", reflectionQuestions: [],
+      stages: [{ key: "ai-learning", title: "知识讲授", durationMin: 60, requirements: "", outputs: "", teacherActions: "", aiActions: "" }] };
+    const messages = buildNewSystemAiDurationMessages(input);
+    const payload = JSON.parse(messages[1].content);
+    expect(payload.course.contentDesignBudget).toMatchObject({ totalDurationSec: 3600, contentDurationSec: 2700, studentReserveDurationSec: 900 });
+    expect(payload.course.knowledgeLectureBudget).toMatchObject({ minMinutes: 60, maxMinutes: 60 });
+    expect(messages[0].content).toContain("75%（45 分钟）");
+    expect(messages[0].content).toContain("另留 15 分钟给学生");
+    expect(messages[0].content).toContain("不在返回值里重复打折");
+    expect(normalizeNewSystemAiDurationRecommendation({ authoringContract: "duration-v1", rationale: "共同解释",
+      teachingClusterBudgets: [{ clusterId: "teaching-cluster-1", relativeWeight: 1, rationale: "概念" },
+        { clusterId: "teaching-cluster-2", relativeWeight: 1, rationale: "应用" }] }, input).durationMin).toBe(60);
+  });
+
   it("keeps the nominal 20–40 percent allocation while allowing a complete explanation to take longer", () => {
     const messages = buildNewSystemAiDurationMessages(durationInput());
     expect(messages[0].content).toContain("20%–40%");

@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 
 export type SaveState = "idle" | "unsaved" | "saving" | "saved" | "error";
 
-export function SaveStatus({ lastSavedAt, onRetry, state = "idle" }: { lastSavedAt?: string | Date; onRetry?: () => void; state?: SaveState }) {
+export function SaveStatus({ detail, lastSavedAt, onRetry, state = "idle" }: { detail?: string; lastSavedAt?: string | Date; onRetry?: () => void; state?: SaveState }) {
   const content = {
     idle: { icon: CircleDashed, label: "已就绪" },
     unsaved: { icon: CircleDashed, label: "未保存" },
@@ -13,10 +13,12 @@ export function SaveStatus({ lastSavedAt, onRetry, state = "idle" }: { lastSaved
     error: { icon: AlertCircle, label: "保存失败" },
   }[state];
   const Icon = content.icon;
+  const label = [content.label, detail].filter(Boolean).join(" · ");
   return (
-    <div aria-live="polite" data-slot="save-status" title={content.label} className={cn("inline-flex min-h-9 items-center gap-2 text-sm text-[var(--pbl-text-muted)]", state === "error" && "text-[var(--pbl-danger)]") }>
+    <div aria-live="polite" data-slot="save-status" data-state={state} title={label} className={cn("inline-flex min-h-9 items-center gap-2 text-sm text-[var(--pbl-text-muted)]", state === "error" && "text-[var(--pbl-danger)]") }>
       <Icon aria-hidden="true" className={state === "saving" ? "animate-spin" : ""} size={16} />
       <span>{content.label}</span>
+      {detail ? <small className="max-w-24 text-xs leading-tight sm:max-w-none">{detail}</small> : null}
       {state === "error" && onRetry ? <button className="inline-flex min-h-11 min-w-11 items-center gap-1 font-semibold underline-offset-4 hover:underline" onClick={onRetry} type="button"><RefreshCw size={14} />重试</button> : null}
     </div>
   );

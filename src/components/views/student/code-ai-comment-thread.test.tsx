@@ -1,0 +1,58 @@
+import { render, screen, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import type { ComponentProps } from 'react';
+import { CodeAiCommentThreadPanel } from './code-ai-comment-thread';
+
+function props(): ComponentProps<typeof CodeAiCommentThreadPanel> {
+  return {
+    busy: true, processingThreadId: 'thread-1', changeSet: null, draft: '', error: null, positionTop: 20,
+    previewChangeIndex: 0, siblingCount: 1, siblingIndex: 0,
+    thread: {
+      id: 'thread-1', title: '检查数组边界', filePath: 'main.c', startLine: 4, endLine: 4,
+      severity: 'warning', quotedCode: 'items[index]', createdAt: '2026-10-29T00:00:00Z',
+      comments: [{ id: 'comment-1', role: 'student', content: '请结合运行结果解释这里。', createdAt: '2026-10-29T00:00:00Z' }],
+    },
+    onAcceptChangeSet: vi.fn(), onChangeDraft: vi.fn(), onClose: vi.fn(), onNavigate: vi.fn(),
+    onPreviewChange: vi.fn(), onRejectChangeSet: vi.fn(), onRequestEdit: vi.fn(), onSubmit: vi.fn(),
+  };
+}
+
+describe('code comment waiting state', () => {
+  it('shows one shared thinking indicator while pending and replaces it with the saved reply', () => {
+    const input = props();
+    const view = render(<CodeAiCommentThreadPanel {...input} />);
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('正在结合这处代码和运行结果思考');
+    expect(within(status).getByText('正在结合这处代码和运行结果思考', { selector: '[data-ai-thinking-text]' })).toHaveTextContent(/思考$/);
+    expect(status.querySelectorAll('[data-ai-thinking-dots]')).toHaveLength(1);
+    expect(view.container.querySelector('.lucide-loader-circle')).toBeNull();
+    expect(screen.getByRole('button', { name: '发送批注回复' })).toBeDisabled();
+
+    view.rerender(<CodeAiCommentThreadPanel {...input} busy={false} thread={{
+      ...input.thread,
+      comments: [...input.thread.comments, { id: 'comment-2', role: 'assistant', content: '这里需要先检查索引范围。', createdAt: '2026-10-29T00:00:10Z' }],
+    }} />);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByText('这里需要先检查索引范围。')).toBeInTheDocument();
+    expect(screen.getByText('请结合运行结果解释这里。')).toBeInTheDocument();
+  });
+
+  it('keeps a pending reply on its own thread while other threads stay blocked from sending', () => {
+    const input = props();
+    const view = render(<CodeAiCommentThreadPanel {...input} />);
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+
+    view.rerender(<CodeAiCommentThreadPanel {...input} thread={{ ...input.thread, id: 'thread-2', title: '另一条批注' }} />);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByRole('button', { name: '发送批注回复' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '请提出局部修改' })).toBeDisabled();
+
+    view.rerender(<CodeAiCommentThreadPanel {...input} />);
+    expect(screen.getAllByRole('status')).toHaveLength(1);
+
+    view.rerender(<CodeAiCommentThreadPanel {...input} processingThreadId={null} />);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.getByRole('button', { name: '发送批注回复' })).toBeDisabled();
+  });
+});

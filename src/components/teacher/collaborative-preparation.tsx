@@ -9,6 +9,8 @@ import { PreparationDiscussionHistory } from "./preparation-discussion-history";
 import { PreparationPlanSidebar } from "./preparation-plan-summary";
 import { PreparationPlanReview } from "./preparation-plan-review";
 import styles from "./collaborative-preparation.module.css";
+import { InkStreamMarkdown } from "@/components/ai/ink-stream";
+import { AiThinkingStatus } from "@/components/ai/ai-thinking-status";
 
 type Reference = { id: string; fileName: string; mimeType?: string };
 type SessionResponse = { session?: PreparationSessionSnapshot | null; error?: string; detail?: string; message?: string };
@@ -60,11 +62,18 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
   const restoreSources = useRef(onRestoreSources);
   const pending = useRef<{ method: "POST" | "PATCH"; body: PreparationMutationInput } | null>(null);
   const inFlight = useRef(false);
+  const receivedSession = useRef(false);
+  const receivedAssistantId = useRef<string | undefined>(undefined);
+  const [freshAssistantId, setFreshAssistantId] = useState<string | undefined>(undefined);
   const processing = session?.status === "processing";
   const locked = disabled || busy || processing || !loaded;
   useEffect(() => { restoreSources.current = onRestoreSources; }, [onRestoreSources]);
 
   const acceptSession = useCallback((next: PreparationSessionSnapshot | null) => {
+    const assistantId = next?.turns.findLast(turn => turn.role === "assistant")?.id;
+    if (receivedSession.current && assistantId && assistantId !== receivedAssistantId.current) setFreshAssistantId(assistantId);
+    receivedAssistantId.current = assistantId;
+    receivedSession.current = true;
     setSession(next);
     if (!restoredSources.current) {
       restoredSources.current = true;
@@ -190,9 +199,9 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
         </div>
         <div ref={currentQuestion} className={styles.current} role="region" aria-label="当前备课问题" tabIndex={-1} data-preparation-current-scroll>
           <div className="space-y-3 empty:hidden">{feedback}</div>
-          {!loaded && !error && <p role="status" className={styles.status}>正在恢复备课会话…</p>}
+          {!loaded && !error && <AiThinkingStatus className={styles.status} phase="recovering" label="正在恢复备课会话…" />}
           {processing || busy ? <>
-            <p role="status" className={styles.status}><LoaderCircle className="size-4 animate-spin" />正在推敲你的回答，下一问会显示在这里。已提交的讨论会自动保存。</p>
+            <AiThinkingStatus className={styles.status} label="正在推敲你的回答，下一问会显示在这里。已提交的讨论会自动保存。" />
             {latestAnswer && <div className={styles.lastAnswer}><strong>你最近的想法</strong><p>{latestAnswer.content}</p></div>}
           </> : editing ? <div className={styles.ready}><p className={styles.eyebrow}>调整课程方案</p><h3>告诉 AI 哪些理解需要修改</h3><p>直接说明需要调整的内容。已有讨论会保留，AI 将结合你的修改继续完善方案。</p></div>
             : session?.currentQuestion ? <>
@@ -201,18 +210,18 @@ export function CollaborativePreparation({ courseId, teacherId, referenceMateria
                 <legend><h3>{session.currentQuestion.prompt}</h3></legend>
                 {session.currentQuestion.reason && <p className={styles.reason}>{session.currentQuestion.reason}</p>}
                 <div className={styles.options}>
-                  {session.currentQuestion.options.map((option) => <label key={option.id} className={styles.option} data-selected={selected === option.id || undefined}>
+                  {session.currentQuestion.options.map((option) => <label key={option.id} className={styles.option} data-pbl-focus-surface data-selected={selected === option.id || undefined}>
                     <input name={`preparation-question-${session.currentQuestion!.id}`} type="radio" value={option.id} checked={selected === option.id} onChange={() => setSelected(option.id)} />
                     <span><strong>{option.label}</strong><small>{option.description}</small></span>
                   </label>)}
-                  <label className={styles.option} data-selected={selected === "other" || undefined}><input name={`preparation-question-${session.currentQuestion.id}`} type="radio" aria-label="其他／自己输入" value="other" checked={selected === "other"} onChange={() => setSelected("other")} /><span><strong>其他／自己输入</strong><small>在下方写下你的想法或问题。</small></span></label>
+                  <label className={styles.option} data-pbl-focus-surface data-selected={selected === "other" || undefined}><input name={`preparation-question-${session.currentQuestion.id}`} type="radio" aria-label="其他／自己输入" value="other" checked={selected === "other"} onChange={() => setSelected("other")} /><span><strong>其他／自己输入</strong><small>在下方写下你的想法或问题。</small></span></label>
                 </div>
               </fieldset>
-              {latestAssistant?.content && latestAssistant.content !== session.currentQuestion.prompt && <details className={styles.explanation}><summary>AI 对这轮讨论的说明</summary><p>{latestAssistant.content}</p></details>}
+              {latestAssistant?.content && latestAssistant.content !== session.currentQuestion.prompt && <details className={styles.explanation}><summary>AI 对这轮讨论的说明</summary><InkStreamMarkdown reveal={latestAssistant.id === freshAssistantId} className="text-sm leading-7">{latestAssistant.content}</InkStreamMarkdown></details>}
             </> : loaded && !session ? <div className={styles.ready}><p className={styles.eyebrow}>从你的教学想法开始</p><h3>这次想和学生一起学什么？</h3><p>可以先说主题、学生情况，或一条你想尝试的教学思路。AI 会逐题与你讨论，不需要一次写完整教案。</p></div>
-              : !session?.readyToConfirm && latestAssistant ? <p className="whitespace-pre-wrap text-sm leading-7">{latestAssistant.content}</p> : null}
+              : !session?.readyToConfirm && latestAssistant ? <InkStreamMarkdown reveal={latestAssistant.id === freshAssistantId} className="text-sm leading-7">{latestAssistant.content}</InkStreamMarkdown> : null}
           {session?.readyToConfirm && !processing && !busy && !editing && <div className={styles.ready}>
-            <p className={styles.eyebrow}>可以核对课程方案了</p><h3>课程目标和教学安排已整理好</h3><p>{latestAssistant?.content || "你可以继续深入讨论，也可以核对完整方案后开始生成。"}</p>
+            <p className={styles.eyebrow}>可以核对课程方案了</p><h3>课程目标和教学安排已整理好</h3><InkStreamMarkdown reveal={Boolean(latestAssistant && latestAssistant.id === freshAssistantId)} className="text-sm leading-7">{latestAssistant?.content || "你可以继续深入讨论，也可以核对完整方案后开始生成。"}</InkStreamMarkdown>
             <div className={styles.readyActions}><button className={primary} disabled={locked || sourcesChanged} onClick={() => setReview(true)} type="button"><Sparkles className="size-4" />查看完整方案</button><button className={secondary} disabled={locked} onClick={() => void submit("continue", "请保留已经明确的课程要求，围绕最值得深入的一项教学决策继续与我讨论。")} type="button">继续深入讨论</button></div>
           </div>}
         </div>

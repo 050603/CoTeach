@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import { showcaseStore } from "@/lib/showcase/persistence";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
@@ -24,7 +25,7 @@ async function getMeasured(
 ) {
   const auth = await authenticateRequest(request, "teacher");
   if ("response" in auth) return auth.response;
-  if (auth.claims.role !== "teacher") return new Response(null, { status: 403 });
+  if (!isTeacherRole(auth.claims.role)) return new Response(null, { status: 403 });
   if (!isDatabaseConfigured()) return Response.json({ message: "成果收集需要连接数据库。" }, { status: 503 });
   const parsed = ParamsSchema.safeParse(await context.params);
   if (!parsed.success) return new Response(null, { status: 404 });

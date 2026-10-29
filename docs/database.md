@@ -15,7 +15,7 @@ CourseTeacher ← User          └─ ClassroomInstance ← ClassroomTemplateVe
                                    ├─ ExperimentAssessmentAssignment ← Enrollment
                                    │    ├─ ExperimentAssessmentDraft
                                    │    └─ ExperimentAssessmentSubmission
-                                   └─ PublicDiscussionSession → PublicDiscussionTurn
+                                   └─ PublicDiscussionSession → PublicDiscussionTurn（历史保留）
 
 ClassroomTemplate → CourseTextbookBinding → TextbookRevision → 章节 / 原文 / 概念 / 案例 / 图片
         └─ CourseEvidenceSnapshot → CourseEvidenceSnapshotBinding
@@ -79,14 +79,14 @@ TextbookRetrievalItem → TextbookEmbedding ← EmbeddingProfile
 
 `Evaluation.pblKey` 唯一定位每名学生的自评、教师评价、每份互评及发布快照。`result` 保存来源、量规、版本、草稿/提交/退回状态与修订历史；`PBL_PUBLICATION` 另存固定的教师评价、收到的互评和过程报告。`PeerReviewAssignment` 绑定同一场次的评价双方与 `ArtifactVersion`，已提交评价的任务不被重新分配覆盖。后台过程分析复用 `AiTask` 和 `AiSupportRecord`，不建立与实验分数的混合评分字段。
 
-### 全班公开讨论（2）
+### 已下线公开讨论的历史记录（2）
 
 | 表 | 存储内容 |
 | --- | --- |
-| `PublicDiscussionSession` | 课堂知识点讨论、教师与当前发言学生、讨论状态/版本、推荐证据、语音播放租约和总结。 |
-| `PublicDiscussionTurn` | 讨论中的有序发言、角色、正文、输入来源及去重请求键。 |
+| `PublicDiscussionSession` | 历史课堂知识点讨论、教师与发言学生、讨论状态/版本、推荐证据、语音播放租约和总结。 |
+| `PublicDiscussionTurn` | 历史讨论中的有序发言、角色、正文、输入来源及去重请求键。 |
 
-公开讨论与学生私聊分开存储；课堂成员可查看公开对话，学生推荐证据仅通过教师范围的响应返回。
+公开讨论功能已下线，师生界面与业务服务不再创建或读取公开对话，旧端点统一返回 `410 Gone`。这两张表与学生私聊分开存储，为历史研究数据、既有导出及备份恢复继续保留；本次不迁移、清空或删除历史讨论记录。
 
 ### 教材库、证据与检索（18）
 
@@ -194,3 +194,9 @@ pnpm db:migrate:prod
 历史迁移 `20260908090000_v2_database_rebuild` 会删除 `public` 下除 `_prisma_migrations` 外的所有表及数据。它不是日常升级或数据恢复命令；在有数据的环境不得把完整迁移链重放视为常规操作，切换 URL 的 schema 也不能隔离这段 SQL。保留迁移文件以支持新库构建和隔离验证，生产迁移与恢复按部署说明执行。
 
 数据库验证入口与浏览器复跑要求见[研究留存合同的验证章节](database/research-integrity.md#验证入口)。本文描述当前源码合同，不提供某次测试或部署已通过的结论。
+
+### 教师注册审核回归
+
+`TeacherApplication` 将新教师申请与教学会话分离，`TeacherApplicationReview` 按申请版本保留审核人、决定、原因和资料快照。新申请用户为 `PENDING`，批准后为 `ACTIVE`，拒绝后为 `REJECTED`；重新提交增加申请版本。既有用户无需补历史申请。审核与重提均使用事务内的状态及版本比较更新。
+
+运行 `node scripts/verify-teacher-registration.mjs` 使用本机已有的 `pgvector/pgvector:0.8.6-pg16` 镜像建立一次性数据库，执行完整迁移链及注册、查询、拒绝重提、旧版本和并发审核、登录与管理员隔离回归；结束后删除容器，不读取生产数据库配置。

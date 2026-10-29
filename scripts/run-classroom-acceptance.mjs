@@ -16,7 +16,6 @@ const projectRoot = fileURLToPath(new URL('../', import.meta.url));
 const UNIT_PATHS = [
   'src/next-config.test.ts',
   'src/lib/classroom', 'src/lib/realtime', 'src/lib/project-practice', 'src/lib/showcase',
-  'src/lib/public-discussion/service.test.ts',
   'src/lib/session', 'src/lib/ai-collaboration', 'src/lib/companion/scoped-message-batch.test.ts',
   'src/lib/companion/server-store.test.ts', 'src/lib/companion/server-store-read.test.ts',
   'src/lib/browser/document-review-notifications.test.ts',
@@ -79,7 +78,6 @@ const UNIT_PATHS = [
   'src/lib/browser/submission-save-outbox.test.ts',
   'src/lib/browser/submission-save-telemetry.test.ts',
   'src/lib/browser/scoped-read-lane.test.ts',
-  'src/components/views/student/public-discussion-overlay.test.tsx',
   'src/hooks/use-course-presence.test.tsx', 'src/app/api/courses/[courseId]/presence/route.test.ts',
   'src/hooks/use-showcase-presentation.test.tsx',
   'src/app/api/courses/[courseId]/public-discussion/route.test.ts',
@@ -224,7 +222,7 @@ export async function runClassroomAcceptance(args = process.argv.slice(2), envir
     const logPath = path.join(descriptor.directory, 'run.log');
     const log = createWriteStream(logPath, { flags: 'wx', mode: 0o600 });
     const childEnvironment = { ...environment, ...descriptor.env };
-    for (const key of ['PRELAUNCH_RESUME_AI_DIR', 'PRELAUNCH_RESUME_PUBLIC_DISCUSSION', 'PRELAUNCH_COURSE_GENERATION']) delete childEnvironment[key];
+    for (const key of ['PRELAUNCH_RESUME_AI_DIR', 'PRELAUNCH_COURSE_GENERATION']) delete childEnvironment[key];
     const startedAt = new Date().toISOString();
     console.log(`Starting ${descriptor.check}${descriptor.brand ? `/${descriptor.brand}` : ''}; log: ${logPath}`);
     let timeout;

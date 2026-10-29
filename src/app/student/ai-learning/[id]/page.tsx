@@ -29,7 +29,7 @@ function AiLearningPlayer() {
   const hydrated = useHydrated();
   const studentId = session.studentId;
   const studentName = session.studentName ?? session.user.name;
-  const backHref = courseId ? `/student/classroom/${courseId}` : '/student';
+  const backHref = course?.platformContext?.offeringId ? `/student/courses/${encodeURIComponent(course.platformContext.offeringId)}` : '/student';
 
   if (!classroomId || !courseId) {
     return (

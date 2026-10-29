@@ -15,7 +15,7 @@
  * Wiring (ExternalStore over the pi AgentEvent SSE stream) lives in
  * use-agent-runtime.
  */
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useRef, useState, type ReactNode } from 'react';
 import {
   AssistantRuntimeProvider,
   ComposerPrimitive,
@@ -23,12 +23,12 @@ import {
   ThreadPrimitive,
   useComposerRuntime,
   useMessage,
+  useAuiState,
   type AssistantRuntime,
 } from '@assistant-ui/react';
 import {
   ArrowUp,
   AtSign,
-  ChevronDown,
   History,
   PanelRightClose,
   PanelRightOpen,
@@ -49,6 +49,9 @@ import { RegenerateSceneUI } from './regenerate-scene-tool-ui';
 import { EditInteractiveHtmlUI } from './edit-interactive-html-tool-ui';
 import { EditWhiteboardUI } from './edit-whiteboard-tool-ui';
 import { ReadSceneContentUI } from './read-tool-ui';
+import { AiThinkingStatus } from '@/components/ai/ai-thinking-status';
+import { useAiChatScroll } from '@/components/ai/use-ai-chat-scroll';
+import { AiChatScrollButton } from '@/components/ai/ai-chat-scroll-button';
 
 const MIN_WIDTH = 320;
 const MAX_WIDTH = 640;
@@ -82,7 +85,7 @@ function ThinkingIndicator() {
   // wait for the next API call's first streamed token. Reasoning tokens are never
   // rendered raw (think-blocks stripped upstream); thinking surfaces only here.
   return (
-    <span className="ai-thinking-shimmer text-[13px] font-medium">{t('edit.agent.thinking')}</span>
+    <AiThinkingStatus className="text-[13px] font-medium" label={t('edit.agent.thinking')} />
   );
 }
 
@@ -151,6 +154,32 @@ function VoiceInputButton({ disabled }: { readonly disabled?: boolean }) {
         composer.setText(cur + sep + text);
       }}
     />
+  );
+}
+
+/** The shared follower owns scrolling; assistant-ui still owns messages and tools. */
+function AgentThreadViewport({ children, sessionId }: { children: ReactNode; sessionId?: string }) {
+  const messages = useAuiState((s) => s.thread.messages);
+  const { scrollRef, contentRef, showJump, jumpToLatest, onScroll } = useAiChatScroll({
+    contentKey: messages,
+    resetKey: sessionId,
+  });
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      <ThreadPrimitive.Viewport
+        ref={scrollRef}
+        onScroll={onScroll}
+        autoScroll={false}
+        scrollToBottomOnRunStart={false}
+        scrollToBottomOnInitialize={false}
+        scrollToBottomOnThreadSwitch={false}
+        className="min-h-0 flex-1 overflow-y-auto px-4 py-5"
+      >
+        <div ref={contentRef} className="space-y-6">{children}</div>
+      </ThreadPrimitive.Viewport>
+      <AiChatScrollButton scrollRef={scrollRef} show={showJump} onClick={jumpToLatest} />
+    </div>
   );
 }
 
@@ -265,7 +294,7 @@ export function AgentPanel({
         <EditWhiteboardUI />
 
         <ThreadPrimitive.Root className="relative flex min-h-0 flex-1 flex-col">
-          <ThreadPrimitive.Viewport className="flex-1 space-y-6 overflow-y-auto px-4 py-5 scroll-smooth">
+          <AgentThreadViewport sessionId={activeSessionId}>
             <ThreadPrimitive.Empty>
               <div className="mx-auto mt-12 flex max-w-[268px] flex-col">
                 <p className="text-center text-sm font-medium text-foreground">
@@ -295,11 +324,7 @@ export function AgentPanel({
             </ThreadPrimitive.Empty>
 
             <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
-          </ThreadPrimitive.Viewport>
-
-          <ThreadPrimitive.ScrollToBottom className="absolute bottom-2 left-1/2 grid size-7 -translate-x-1/2 place-items-center rounded-full border border-border bg-background text-muted-foreground shadow-sm transition-opacity hover:text-foreground disabled:pointer-events-none disabled:opacity-0">
-            <ChevronDown className="size-4" />
-          </ThreadPrimitive.ScrollToBottom>
+          </AgentThreadViewport>
 
           <div className="px-3 pb-3 pt-1">
             {!canSend ? (
@@ -481,7 +506,7 @@ export function AgentPanel({
         <EditWhiteboardUI />
 
         <ThreadPrimitive.Root className="relative flex min-h-0 flex-1 flex-col">
-          <ThreadPrimitive.Viewport className="flex-1 space-y-6 overflow-y-auto px-4 py-5 scroll-smooth">
+          <AgentThreadViewport sessionId={activeSessionId}>
             <ThreadPrimitive.Empty>
               {/* Capability tips — read-only (not clickable). Communicates what
                   the agent can actually do (content + narration + read), with
@@ -516,11 +541,7 @@ export function AgentPanel({
             </ThreadPrimitive.Empty>
 
             <ThreadPrimitive.Messages components={{ UserMessage, AssistantMessage }} />
-          </ThreadPrimitive.Viewport>
-
-          <ThreadPrimitive.ScrollToBottom className="absolute bottom-2 left-1/2 grid size-7 -translate-x-1/2 place-items-center rounded-full border border-border bg-background text-muted-foreground shadow-sm transition-opacity hover:text-foreground disabled:pointer-events-none disabled:opacity-0">
-            <ChevronDown className="size-4" />
-          </ThreadPrimitive.ScrollToBottom>
+          </AgentThreadViewport>
 
           {/* Composer (design .ae-composer): a bordered input shell with an
               @-scene context chip, a voice-input mic, and a square violet send. */}

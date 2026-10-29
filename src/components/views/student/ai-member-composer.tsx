@@ -60,7 +60,7 @@ export function AiMemberComposer({ busy, disabled = false, draft, maxLength, pla
   const counter = <span className="text-xs tabular-nums text-stone-500" aria-live="off">{draft.length} / {maxLength}</span>;
 
   return <Dialog.Root open={expanded} onOpenChange={setExpanded}>
-    <form className={styles.composer} onSubmit={(event) => { event.preventDefault(); send(); }}>
+    <form className={styles.composer} data-pbl-focus-surface onSubmit={(event) => { event.preventDefault(); send(); }}>
       {input(false)}
       <div className={styles.toolbar}>
         <Dialog.Trigger asChild>
@@ -84,7 +84,7 @@ export function AiMemberComposer({ busy, disabled = false, draft, maxLength, pla
             <button className={styles.expand} type="button"><Minimize2 size={16} />收起</button>
           </Dialog.Close>
         </div>
-        <form className={styles.fullscreenForm} onSubmit={(event) => {
+        <form className={`${styles.composer} ${styles.fullscreenForm}`} data-pbl-focus-surface onSubmit={(event) => {
           event.preventDefault();
           event.stopPropagation();
           send();

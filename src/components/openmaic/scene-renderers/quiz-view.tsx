@@ -1083,7 +1083,7 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
 
               <main className="min-h-32 flex-1 overflow-y-auto">
                 <div className="mx-auto max-w-4xl space-y-4 px-3 py-4 sm:px-6 sm:py-6">
-                  {questions.map((q, i) => {
+                  {questions.map((q, i) => <div key={q.id} data-quiz-question-id={q.id} tabIndex={-1} className="outline-none focus-visible:ring-2 focus-visible:ring-[var(--pbl-student)] focus-visible:ring-offset-2">{(() => {
                     if (q.format === 'matching') {
                       return (
                         <MatchingQuestion
@@ -1126,15 +1126,23 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
                         onChange={(v) => handleSetAnswer(q.id, v)}
                       />
                     );
-                  })}
+                  })()}</div>)}
                 </div>
               </main>
 
               <footer className="shrink-0 border-t border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-4 py-3 sm:px-6">
                 <div className="mx-auto flex max-w-4xl flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <p className="text-xs leading-5 text-[var(--pbl-text-muted)]" aria-live="polite">
-                    {allAnswered ? '所有题目均已作答，请检查后提交。' : `完成剩余 ${remainingCount} 题后即可提交。`}
-                  </p>
+                  <div className="text-xs leading-5 text-[var(--pbl-text-muted)]">
+                    <p aria-live="polite">{allAnswered ? '所有题目均已作答，请检查后提交。' : `完成剩余 ${remainingCount} 题后即可提交。`}</p>
+                    <p>提交后将保留首次答案，不能再次作答。</p>
+                  </div>
+                  {!allAnswered ? <button type="button" className="inline-flex min-h-11 shrink-0 items-center justify-center rounded-[10px] border border-[var(--pbl-student-border)] px-3 text-sm font-semibold text-[var(--pbl-student)] hover:bg-[var(--pbl-student-soft)]" onClick={(event) => {
+                    const question = questions.find(item => !isQuestionAnswered(item, answers[item.id]));
+                    if (!question) return;
+                    const target = [...(event.currentTarget.closest('footer')?.previousElementSibling?.querySelectorAll<HTMLElement>('[data-quiz-question-id]') ?? [])].find(item => item.dataset.quizQuestionId === question.id);
+                    target?.scrollIntoView({ block: 'start', behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+                    target?.focus({ preventScroll: true });
+                  }}>继续未答题</button> : null}
                   <button
                     type="button"
                     onClick={handleSubmit}

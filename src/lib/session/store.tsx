@@ -109,7 +109,6 @@ import {
 import { LatestValueQueue } from "@/lib/realtime/latest-value-queue";
 import { emitShowcasePresentation } from "@/lib/showcase/realtime-client";
 import { emitDocumentReviewCompletion } from "@/lib/browser/document-review-notifications";
-import { emitPublicDiscussionUpdate } from "@/lib/public-discussion/realtime-client";
 import type { ShowcaseEventPayload } from "@/lib/showcase/types";
 
 const IDENTITY_KEY = "openpbl.identity.v1";
@@ -351,7 +350,7 @@ async function hasAuthenticatedSession(
   const body = (await response.json().catch(() => null)) as
     | { user?: { role?: string } | null }
     | null;
-  return body?.user?.role === role;
+  return (body?.user?.role === role || (role === "teacher" && body?.user?.role === "admin"));
 }
 
 function courseIdForAction(action: SessionAction): string | null {
@@ -684,7 +683,7 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
       const body = response.ok ? await response.json() as { user?: { role?: string; displayName?: string; studentName?: string } } : null;
       if (!isCurrentSessionHydration(flight)) return;
       const next = makeEmptyHydratedState();
-      if (body?.user?.role === role) next.user = { ...next.user, role, name: body.user.displayName || body.user.studentName || (role === "teacher" ? "教师" : "学生") };
+      if ((body?.user?.role === role || (role === "teacher" && body?.user?.role === "admin"))) next.user = { ...next.user, role, name: body.user.displayName || body.user.studentName || (role === "teacher" ? "教师" : "学生") };
       dispatch({ type: "HYDRATE", payload: next });
       return;
     }
@@ -1912,10 +1911,6 @@ export function SessionProvider({ children, search }: { children: ReactNode; sea
                 courseId,
                 (parsed.event.payload ?? {}) as ShowcaseEventPayload,
               );
-              return;
-            }
-            if (parsed.event?.type === "public-discussion") {
-              emitPublicDiscussionUpdate(courseId);
               return;
             }
             if (applyProjectionEvent(courseId, {

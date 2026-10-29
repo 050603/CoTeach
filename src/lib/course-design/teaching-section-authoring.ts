@@ -413,6 +413,8 @@ export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: 
         teachingDepth: point.teachingDepth })) },
     learningBoundary: deriveTeachingLearningBoundaries([...input.knowledgePoints], input.knowledgeGraph, input.sectionPlans!)[index],
     teacherBrief: input.teacherBrief, learningObjectives: input.learningObjectives, teachingRequirements: input.teachingRequirements,
+    ...(input.classroomTimeBudget ? { classroomTimeBudget: { ...input.classroomTimeBudget,
+      guidance: '本节内容预算已按课堂总时长的75%折算，不再次打折。预设讲授、互动与检测共同使用内容预算；其余25%留给学生提问、操作、答题延长和自主发挥，不编排额外页面、口播或测验占用。保留必教知识、原文必要条件、推理与案例，先减少重复铺垫及可选拓展。' } } : {}),
     resourceCapabilities: input.resourceCapabilities,
     pagePlanningContract: native ? PPT_PAGE_PLANNING_CONTRACT : LEGACY_PAGE_CONTRACT,
     ...(native ? { pagePlanningContext: { teachingBudgetSec: budget.total - budget.assessment,

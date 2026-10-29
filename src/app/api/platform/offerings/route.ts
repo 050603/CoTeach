@@ -13,7 +13,7 @@ const schema = z.object({ outline: z.string().max(20000).optional(), referenceMa
 export async function GET(request: Request) {
   const auth = await authenticateRequest(request, "teacher");
   if ("response" in auth) return auth.response;
-  try { return Response.json({ offerings: await listTeacherOfferings(auth.claims) }, { headers: { "Cache-Control": "private, no-store" } }); }
+  try { return Response.json({ offerings: await listTeacherOfferings(auth.claims, new URL(request.url).searchParams.get("scope") === "mine" ? "mine" : undefined) }, { headers: { "Cache-Control": "private, no-store" } }); }
   catch (error) { if (error instanceof PlatformError) return jsonError(request, error.code, error.message, error.status); return jsonError(request, "OFFERINGS_UNAVAILABLE", "无法加载教学班", 503); }
 }
 

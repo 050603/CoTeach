@@ -13,21 +13,22 @@ const students: OfferingStudentSummary[] = Array.from({ length: 25 }, (_, index)
 
 describe("student record navigation", () => {
   it("round-trips filters and a closed mobile profile while preserving valid deep links", () => {
-    const state = { ...defaultStudentNavigation, query: "学生 23", activityId: "form", status: "completed" as const, attention: "participated" as const, sort: "name" as const, page: 2, student: "enrollment-23", tab: "classrooms" as const };
+    const state = { ...defaultStudentNavigation, query: "学生 23", activityId: "form", status: "completed" as const, attention: "participated" as const, sort: "name" as const, student: "enrollment-23", tab: "classrooms" as const };
     expect(readStudentNavigation(new URLSearchParams(studentNavigationQuery(state)))).toEqual(state);
     expect(readStudentNavigation(new URLSearchParams("student=enrollment-23&tab=submissions")).view).toBe("detail");
     expect(readStudentNavigation(new URLSearchParams("page=Infinity&status=unknown&attention=unknown&sort=unknown&tab=unknown"))).toEqual(defaultStudentNavigation);
+    const legacy = readStudentNavigation(new URLSearchParams("page=2&student=enrollment-23&tab=classrooms"));
+    expect(studentNavigationQuery(legacy)).toBe("student=enrollment-23&tab=classrooms");
   });
 
-  it("uses the selected student's actual page, clamps unavailable pages and clears empty results", () => {
-    const linked = resolveStudentSelection(students, { ...defaultStudentNavigation, student: "enrollment-23", page: 1 });
-    expect(linked.page).toBe(2);
-    expect(linked.visible).toHaveLength(5);
+  it("selects from the full roster, falls back to the first student and clears empty results", () => {
+    const linked = resolveStudentSelection(students, { ...defaultStudentNavigation, student: "enrollment-23" });
     expect(linked.selected?.enrollmentId).toBe("enrollment-23");
-    const clamped = resolveStudentSelection(students, { ...defaultStudentNavigation, page: 99, student: "removed-student" });
-    expect(clamped.page).toBe(2);
-    expect(clamped.selected?.enrollmentId).toBe("enrollment-21");
-    expect(resolveStudentSelection([], { ...defaultStudentNavigation, page: 2, student: "enrollment-23" })).toMatchObject({ page: 1, pageCount: 1, selected: null, index: -1, visible: [] });
+    expect(linked.index).toBe(22);
+    const fallback = resolveStudentSelection(students, { ...defaultStudentNavigation, student: "removed-student" });
+    expect(fallback.selected?.enrollmentId).toBe("enrollment-1");
+    expect(fallback.index).toBe(0);
+    expect(resolveStudentSelection([], { ...defaultStudentNavigation, student: "enrollment-23" })).toEqual({ selected: null, index: -1 });
   });
 
   it("combines text, activity status and attention without changing the source list or completion denominator", () => {

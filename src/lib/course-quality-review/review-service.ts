@@ -11,12 +11,16 @@ import { collectCourseStructureIssues } from './semantic-review';
 import { COURSE_QUALITY_REVIEW_POLICY_VERSION, type CourseQualityIssue, type CourseQualityReport } from './types';
 import { COURSE_RENDER_REVIEW_POLICY_VERSION, isAdvisoryCourseReadinessCheck, isTechnicalCourseResourceIssue, unresolvedHardIssues, type CourseRenderPageReview, type CourseRenderReview, type CourseTeacherReview } from './teacher-review';
 import { activeCourseResourcePackage } from '@/lib/course-design/preparation-source';
+import { resourcePackageDraftIssues } from '@/lib/resource-package/types';
+import { isActiveAdministrator } from '@/lib/platform/access';
 
 export class CourseReviewError extends Error {
   constructor(public readonly code: string, message: string, public readonly status = 409) { super(message); }
 }
 
 export function requiresCourseTeacherReview(course: Pick<Course, 'content'>): boolean {
+  if (course.content.stagePlan?.stageMode === 'explicit'
+    && !course.content.stagePlan.stages.some((stage) => stage.key === 'ai-learning')) return false;
   return course.content.qualityReviewRequired === true
     || Number(activeCourseResourcePackage(course)?.schemaVersion ?? 0) >= 2
     || Number(course.content.stagePlan?.schemaVersion ?? 0) >= 2;
@@ -145,12 +149,24 @@ export async function confirmCourseTeacherReview(courseId: string, teacherId: st
 
 /** Used by publication AND new session creation; old courses do not acquire a new gate. */
 export async function assertCourseTeacherReview(course: Course, teacherId?: string): Promise<void> {
+  if (course.content.stagePlan?.stageMode === 'explicit'
+    && !course.content.stagePlan.stages.some((stage) => stage.key === 'ai-learning')) {
+    const resourcePackage = activeCourseResourcePackage(course);
+    if (resourcePackage && (!resourcePackage.confirmedAt || !Number.isFinite(Date.parse(resourcePackage.confirmedAt))
+      || resourcePackageDraftIssues(resourcePackage.draft).length)) {
+      throw new CourseReviewError('COURSE_NOT_READY', '请先确认有效的资源包教学安排。');
+    }
+    const readiness = getNewSystemCourseReadiness(course).filter((check) => !check.ok);
+    if (readiness.length) throw new CourseReviewError('COURSE_NOT_READY', readiness.map((check) => check.message).join('\n'));
+    return;
+  }
   if (!requiresCourseTeacherReview(course)) return;
   if (course.content.classroomGenerationRun?.scope === 'test-lesson') {
     throw new CourseReviewError('TEST_LESSON_NOT_PUBLISHABLE', '单节测试样本不能用于正式授课，请先生成完整课程。');
   }
   const review = course.content.teacherReview;
-  if (!review || !isAuthenticTeacherReview(review) || (teacherId && review.teacherId !== teacherId)) throw new CourseReviewError('TEACHER_REVIEW_REQUIRED', '请先在预览发布页面完成教师终审。');
+  if (!review || !isAuthenticTeacherReview(review) || (teacherId && review.teacherId !== teacherId
+    && !await isActiveAdministrator(review.teacherId) && !await isActiveAdministrator(teacherId))) throw new CourseReviewError('TEACHER_REVIEW_REQUIRED', '请先在预览发布页面完成教师终审。');
   const classroomId = course.aiLearningClassroomId || course.content._openmaicClassroomId;
   if (!classroomId || !isValidClassroomId(classroomId)) throw new CourseReviewError('REVIEW_STALE', '课堂资源已变更，请重新进行教师终审。');
   const classroom = await readClassroom(classroomId);
@@ -159,7 +175,7 @@ export async function assertCourseTeacherReview(course: Course, teacherId?: stri
   if (!classroom || !classroom.scenes.length) throw new CourseReviewError('REVIEW_STALE', '课程内容已变更，请重新进行教师终审。');
   const unchangedReview = classroomId === review.classroomId
     && computeCourseQualitySignature({ ...course, id: review.courseId }, classroom) === review.signature;
-  if (!unchangedReview && !hasAuthenticCourseAudioPublication(course, classroom, teacherId)) {
+  if (!unchangedReview && !hasAuthenticCourseAudioPublication(course, classroom, review.teacherId)) {
     throw new CourseReviewError('REVIEW_STALE', '课程内容已变更，请重新进行教师终审。');
   }
   const hard = unresolvedHardIssues(collectCourseStructureIssues(course, classroom.scenes, { includePresentation: false })

@@ -1,15 +1,18 @@
 /** Shared, browser-safe contract for the external teaching resource package. */
 export const RESOURCE_PACKAGE_STAGE_KEYS = ["launch", "ai-learning", "make", "showcase", "reflection"] as const;
 export type ResourcePackageStageKey = typeof RESOURCE_PACKAGE_STAGE_KEYS[number];
+export type ResourcePackageStageMode = "configurable" | "explicit" | "default";
 export const RESOURCE_PACKAGE_STAGE_LABELS: Record<ResourcePackageStageKey, string> = {
   launch: "项目启动", "ai-learning": "知识讲授", make: "项目实践", showcase: "成果展示", reflection: "反思评价",
 };
 export type ResourcePackageRole = "knowledge" | "lessonPlan" | "launchPresentation";
-export type ResourcePackageDocumentFormat = "markdown" | "docx" | "pptx";
+export type ResourcePackageDocumentFormat = "markdown" | "docx" | "pptx" | "pdf";
 export type ResourcePackageFile = { id: string; fileName: string; url: string; sha256?: string; format?: ResourcePackageDocumentFormat };
 export type ResourcePackageSource = { documentRole: ResourcePackageRole; locator: string; quote: string; archivePath?: string };
 export type HandoffDocumentMetadata = {
-  handoffFormatVersion: 1;
+  handoffFormatVersion: 1 | 2;
+  name?: string;
+  description?: string;
   projectId?: string;
   resourceType: "KNOWLEDGE" | "LESSON_PLAN";
   resourceVersion?: number;
@@ -17,7 +20,10 @@ export type HandoffDocumentMetadata = {
   presentationVersion?: number;
 };
 export type ResourcePackageHandoffMetadata = {
-  handoffFormatVersion: 1;
+  handoffFormatVersion: 1 | 2;
+  name?: string;
+  description?: string;
+  rootPath?: string;
   projectId?: string;
   packageId?: string;
   presentationVersion?: number;
@@ -41,6 +47,8 @@ export type ResourcePackageShowcasePlan = {
 export type ResourcePackageConflict = { id: string; kind: "organization" | "evaluation" | "presentation"; summary: string; reason: string; suggestion: string; evidence: ResourcePackageSource[] };
 export type ResourcePackageStage = {
   key: ResourcePackageStageKey;
+  /** Configurable plans always retain five slots; this controls classroom availability. */
+  enabled?: boolean;
   title: string;
   durationMin: number | null;
   requirements: string;
@@ -63,6 +71,19 @@ export type ResourcePackagePlanningIssue = {
   suggestion: string;
   evidence: ResourcePackageSource[];
 };
+export type ResourcePackageTeachingPeriod = {
+  title: string;
+  /** A source activity is matched only when it clearly belongs to an existing classroom stage. */
+  stageKey?: ResourcePackageStageKey;
+  startMinute: number | null;
+  endMinute: number | null;
+  teacherActions: string;
+  studentActions: string;
+  aiActions: string;
+  resources: string;
+  designIntent: string;
+  source?: ResourcePackageSource;
+};
 export type ResourcePackageDraft = {
   courseName: string;
   subject: string;
@@ -72,6 +93,12 @@ export type ResourcePackageDraft = {
   learningObjectives: string[];
   expectedOutcome: string;
   learnerContext: string;
+  teachingScope?: string;
+  textbookReference?: string;
+  teachingContent?: string;
+  teachingSchedule?: ResourcePackageTeachingPeriod[];
+  /** New imports retain five configurable slots; explicit is the legacy subset format. */
+  stageMode?: ResourcePackageStageMode;
   lessonCount: number | null;
   minutesPerLesson: number | null;
   totalMinutes: number | null;
@@ -104,6 +131,7 @@ export type CourseResourcePackage = {
   draft: ResourcePackageDraft;
   launchResourceId?: string;
   confirmedAt?: string;
+  confirmedBy?: string;
   conflicts?: ResourcePackageConflict[];
   conflictVersion?: string;
   adaptation?: { sourceRevision: number; conflictVersion: string; authorizedBy: string; authorizedAt: string; draftSignature: string; changes: string[] };
@@ -116,7 +144,8 @@ export type CourseResourcePackage = {
 /** Teaching requirements safe to project into a student's classroom. */
 export type CourseStagePlan = {
   schemaVersion: 1 | 2;
-  source: "resource-package" | "collaborative-preparation";
+  source: "resource-package" | "collaborative-preparation" | "teacher-input";
+  stageMode?: ResourcePackageStageMode;
   drivingQuestion?: string;
   projectTask?: string;
   totalMinutes: number;
@@ -153,26 +182,74 @@ export function emptyResourcePackageDraft(): ResourcePackageDraft {
   return {
     courseName: "", subject: "", grade: "", drivingQuestion: "", learningObjectives: [],
     expectedOutcome: "", learnerContext: "", lessonCount: null, minutesPerLesson: null, totalMinutes: null,
-    knowledgePoints: [], stages: RESOURCE_PACKAGE_STAGE_KEYS.map((key) => ({ key, title: RESOURCE_PACKAGE_STAGE_LABELS[key],
+    stageMode: "default", knowledgePoints: [], stages: RESOURCE_PACKAGE_STAGE_KEYS.map((key) => ({ key, title: RESOURCE_PACKAGE_STAGE_LABELS[key],
       durationMin: null, requirements: "", outputs: "", teacherActions: "", aiActions: "" })),
     evaluationCriteria: "", reflectionQuestions: [],
   };
 }
 
+export function isConfigurableResourcePackageStagePlan(plan: { stageMode?: ResourcePackageStageMode } | undefined): boolean {
+  return plan?.stageMode === "configurable";
+}
+
+/** Knowledge teaching is mandatory in configurable plans; other slots are opt-in. */
+export function getEnabledResourcePackageStages(plan: Pick<CourseStagePlan, "stageMode" | "stages">): ResourcePackageStage[] {
+  return isConfigurableResourcePackageStagePlan(plan)
+    ? plan.stages.filter((stage) => stage.key === "ai-learning" || stage.enabled === true)
+    : plan.stages;
+}
+
+/** The timing contract is shared by package confirmation, generation and classroom scheduling. */
+export function resourcePackageStageTimingIssues(plan: Pick<CourseStagePlan, "stageMode" | "stages"> & { totalMinutes: number | null }): ResourcePackageDraftIssue[] {
+  const issues: ResourcePackageDraftIssue[] = [];
+  const add = (id: string, message: string) => issues.push({ id, section: "stages" as const, message });
+  if (isConfigurableResourcePackageStagePlan(plan)) {
+    if (plan.stages.length !== RESOURCE_PACKAGE_STAGE_KEYS.length
+      || RESOURCE_PACKAGE_STAGE_KEYS.some((key, index) => plan.stages[index]?.key !== key)) {
+      add("stage-structure", "教学配置须保留项目启动、知识讲授、项目实践、成果展示、反思评价五个阶段，并保持原有顺序。");
+    }
+    const aiStage = plan.stages.find((stage) => stage.key === "ai-learning");
+    if (aiStage?.enabled === false) add("ai-stage-required", "知识讲授阶段必须开启。");
+    if (aiStage && aiStage.durationMin !== null && (!Number.isInteger(aiStage.durationMin) || aiStage.durationMin < 0
+      || (plan.totalMinutes !== null && aiStage.durationMin > plan.totalMinutes))) {
+      add("ai-stage-duration", "知识讲授时长须为不超过课程总分钟数的非负整数；未明确时可留空，由系统规划。");
+    }
+    return issues;
+  }
+  const explicit = plan.stageMode === "explicit";
+  if (explicit) {
+    if (!plan.stages.length || plan.stages.length > RESOURCE_PACKAGE_STAGE_KEYS.length
+      || plan.stages.some((stage) => !RESOURCE_PACKAGE_STAGE_KEYS.includes(stage.key))
+      || new Set(plan.stages.map((stage) => stage.key)).size !== plan.stages.length) {
+      add("stage-structure", "教学安排须从项目启动、知识讲授、项目实践、成果展示、反思评价中选择实际涉及的阶段，每个阶段只能出现一次。");
+    }
+  } else if (plan.stages.length !== RESOURCE_PACKAGE_STAGE_KEYS.length
+    || RESOURCE_PACKAGE_STAGE_KEYS.some((key) => plan.stages.filter((stage) => stage.key === key).length !== 1)) {
+    add("stage-structure", "教案必须包含完整的五阶段安排。");
+  }
+  if (plan.stages.some((stage) => !Number.isInteger(stage.durationMin) || (stage.durationMin ?? 0) <= 0)) {
+    add("stage-durations", explicit ? "请填写各教学阶段的正整数分钟数。" : "请填写五个阶段的正整数分钟数。");
+  } else if (plan.stages.reduce((sum, stage) => sum + (stage.durationMin ?? 0), 0) !== plan.totalMinutes) {
+    add("stage-duration-total", explicit ? "教学阶段时长之和必须等于课程总分钟数，请修正教案时间。" : "五阶段时长之和必须等于课程总分钟数，请修正教案时间。");
+  }
+  return issues;
+}
+
 export function resourcePackageDraftIssues(draft: ResourcePackageDraft): ResourcePackageDraftIssue[] {
   const issues: ResourcePackageDraftIssue[] = [];
   const add = (id: string, section: ResourcePackageDraftIssueSection, message: string) => issues.push({ id, section, message });
+  const validateOptionalStageMaterials = !isConfigurableResourcePackageStagePlan(draft);
   if (!draft.courseName.trim()) add("course-name", "overview", "请补充课程名称。");
   if (!draft.grade.trim()) add("grade", "overview", "请补充教学对象 / 学段。");
-  if (!draft.drivingQuestion.trim()) add("driving-question", "overview", "请补充项目学习驱动问题。");
+  if ((!draft.stageMode || draft.stageMode === "default") && !draft.drivingQuestion.trim()) add("driving-question", "overview", "请补充项目学习驱动问题。");
   if (!draft.learningObjectives.some((item) => item.trim())) add("learning-objectives", "overview", "请补充学习目标。");
-  if (!draft.expectedOutcome.trim()) add("expected-outcome", "overview", "请补充项目成果要求。");
+  if ((!draft.stageMode || draft.stageMode === "default") && !draft.expectedOutcome.trim()) add("expected-outcome", "overview", "请补充项目成果要求。");
   if (!draft.knowledgePoints.length || draft.knowledgePoints.some((item) => !item.name.trim())) add("knowledge-points", "knowledge", "请补充课程必须覆盖的知识点。");
-  if (draft.finalDeliverables?.some((item) => !item.name?.trim() || !item.requirements?.trim() || !item.format?.trim())) add("final-deliverables", "assessment", "请填写每项最终交付物的名称、格式与具体要求。");
-  if (draft.reflectionQuestionSet?.questions.some((item) => !item.id.trim() || !item.prompt.trim())) add("reflection-questions", "assessment", "请补充完整的反思题目。");
-  if (draft.reflectionQuestionSet && new Set(draft.reflectionQuestionSet.questions.map((item) => item.id)).size !== draft.reflectionQuestionSet.questions.length) add("reflection-question-ids", "assessment", "反思题标识重复，请重新添加重复题目。");
-  if (draft.evaluationRubric && new Set(draft.evaluationRubric.dimensions.map((item) => item.id)).size !== draft.evaluationRubric.dimensions.length) add("evaluation-dimension-ids", "assessment", "评价维度标识重复，请重新添加重复维度。");
-  if (draft.evaluationRubric) {
+  if (validateOptionalStageMaterials && draft.finalDeliverables?.some((item) => !item.name?.trim() || !item.requirements?.trim() || !item.format?.trim())) add("final-deliverables", "assessment", "请填写每项最终交付物的名称、格式与具体要求。");
+  if (validateOptionalStageMaterials && draft.reflectionQuestionSet?.questions.some((item) => !item.id.trim() || !item.prompt.trim())) add("reflection-questions", "assessment", "请补充完整的反思题目。");
+  if (validateOptionalStageMaterials && draft.reflectionQuestionSet && new Set(draft.reflectionQuestionSet.questions.map((item) => item.id)).size !== draft.reflectionQuestionSet.questions.length) add("reflection-question-ids", "assessment", "反思题标识重复，请重新添加重复题目。");
+  if (validateOptionalStageMaterials && draft.evaluationRubric && new Set(draft.evaluationRubric.dimensions.map((item) => item.id)).size !== draft.evaluationRubric.dimensions.length) add("evaluation-dimension-ids", "assessment", "评价维度标识重复，请重新添加重复维度。");
+  if (validateOptionalStageMaterials && draft.evaluationRubric) {
     const rubric = draft.evaluationRubric;
     if (rubric.dimensions.some((item) => !item.name.trim() || !Number.isFinite(item.weight) || item.weight <= 0)
       || Math.abs(rubric.dimensions.reduce((sum, item) => sum + item.weight, 0) - 100) > 0.01) add("evaluation-dimension-weights", "assessment", "评价维度权重之和必须为100%。");
@@ -180,13 +257,21 @@ export function resourcePackageDraftIssues(draft: ResourcePackageDraft): Resourc
       || Math.abs(rubric.sourceWeights.teacher + rubric.sourceWeights.ai - 100) > 0.01)) add("evaluation-source-weights", "assessment", "教师和AI评价来源权重之和必须为100%。");
   }
   if (!Number.isInteger(draft.totalMinutes) || (draft.totalMinutes ?? 0) <= 0) add("total-minutes", "schedule", "请填写有效的课程总分钟数。");
-  if (draft.stages.length !== 5 || RESOURCE_PACKAGE_STAGE_KEYS.some((key) => draft.stages.filter((stage) => stage.key === key).length !== 1)) {
-    add("stage-structure", "stages", "教案必须包含完整的五阶段安排。");
-  }
-  if (draft.stages.some((stage) => !Number.isInteger(stage.durationMin) || (stage.durationMin ?? 0) <= 0)) {
-    add("stage-durations", "stages", "请填写五个阶段的正整数分钟数。");
-  } else if (draft.stages.reduce((sum, stage) => sum + (stage.durationMin ?? 0), 0) !== draft.totalMinutes) {
-    add("stage-duration-total", "stages", "五阶段时长之和必须等于课程总分钟数，请修正教案时间。");
+  issues.push(...resourcePackageStageTimingIssues(draft));
+  if (draft.stageMode === "explicit" && draft.teachingSchedule?.length) {
+    const completedKeys = new Set<ResourcePackageStageKey>();
+    let previousKey: ResourcePackageStageKey | undefined;
+    draft.teachingSchedule.forEach((period, index) => {
+      if (!period.stageKey || !RESOURCE_PACKAGE_STAGE_KEYS.includes(period.stageKey)) {
+        add(`unsupported-stage-${index}`, "stages", `教案环节“${period.title}”无法匹配现有教学阶段。请调整原教案，使用项目启动、知识讲授、项目实践、成果展示或反思评价后重新上传。`);
+        return;
+      }
+      if (period.stageKey !== previousKey && completedKeys.has(period.stageKey)) {
+        add(`repeated-stage-${index}`, "stages", `教案中的“${period.title}”与前文同类阶段穿插，无法在保留原顺序的同时合并。请调整原教案后重新上传。`);
+      }
+      if (previousKey && previousKey !== period.stageKey) completedKeys.add(previousKey);
+      previousKey = period.stageKey;
+    });
   }
   if (draft.lessonCount !== null && (!Number.isInteger(draft.lessonCount) || draft.lessonCount <= 0)) add("lesson-count", "schedule", "课次数必须为正整数。");
   if (draft.minutesPerLesson !== null && (!Number.isInteger(draft.minutesPerLesson) || draft.minutesPerLesson <= 0)) add("minutes-per-lesson", "schedule", "每课次分钟数必须为正整数。");
@@ -201,7 +286,7 @@ export function resourcePackageDraftErrors(draft: ResourcePackageDraft): string[
 export function stagePlanFromResourcePackage(draft: ResourcePackageDraft): CourseStagePlan {
   const errors = resourcePackageDraftErrors(draft);
   if (errors.length) throw new Error(errors.join("\n"));
-  return { schemaVersion: draft.parsingVersion === 2 ? 2 : 1, source: "resource-package", drivingQuestion: draft.drivingQuestion, projectTask: draft.projectTask, totalMinutes: draft.totalMinutes!,
+  return { schemaVersion: draft.parsingVersion === 2 ? 2 : 1, source: "resource-package", stageMode: draft.stageMode, drivingQuestion: draft.drivingQuestion, projectTask: draft.projectTask, totalMinutes: draft.totalMinutes!,
     lessonCount: draft.lessonCount, minutesPerLesson: draft.minutesPerLesson,
     stages: draft.stages.map((stage) => draft.parsingVersion === 2 ? { ...stage } : ({ ...stage,
       requirements: adaptPersonalProjectText(stage.requirements), outputs: adaptPersonalProjectText(stage.outputs),

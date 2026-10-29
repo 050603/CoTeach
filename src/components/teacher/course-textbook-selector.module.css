@@ -165,8 +165,16 @@
 }
 
 .bookCheckbox input:focus-visible + span {
-  outline: 2px solid #315c9b;
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: var(--pbl-control-focus-shadow);
+  translate: 0 var(--pbl-control-lift);
+}
+
+@media (forced-colors: active) {
+  .bookCheckbox input:focus-visible + span {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 
 .bookCheckbox input:disabled + span {

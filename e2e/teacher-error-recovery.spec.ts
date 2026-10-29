@@ -2,7 +2,6 @@ import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { SignJWT } from "jose";
 import { DEFAULT_STAGES, type Course } from "../src/lib/session/types";
-import type { PublicDiscussionSnapshot } from "../src/lib/public-discussion/types";
 
 const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || "http://127.0.0.1:3000";
 if (!["127.0.0.1", "localhost", "[::1]"].includes(new URL(baseURL).hostname)) {
@@ -28,18 +27,12 @@ async function installClassroom(page: Page) {
       stages: DEFAULT_STAGES.map((stage, index) => ({ stageKey: stage.key, label: stage.label, basePlannedSec: 600, adjustmentSec: 0, elapsedSec: 0, status: index === 1 ? "active" : "pending" })),
     } }, createdAt: at, updatedAt: at,
   };
-  const discussion: PublicDiscussionSnapshot = {
-    enabled: true, teacher: { candidates: [], soundOwner: false },
-    session: {
-      id: "recovery-discussion", courseId, knowledgePointId: "point-1", topic: "观察证据", mode: "inquiry",
-      openingPrompt: "你的结论有哪些证据？", status: "awaiting-student", version: 1, roundCount: 1,
-      isCurrentStudent: false, shouldSuggestSummary: false, createdAt: at, updatedAt: at,
-      turns: [{ id: "turn-1", sequence: 1, role: "assistant", source: "system", content: "请保留这条已经读取的讨论内容。", createdAt: at }],
-    },
-  };
-  const fault = { discussion: false, finish: false };
-  const errors: string[] = [], unexpected: string[] = [], finishRequests: string[] = [];
+  const fault = { finish: false };
+  const errors: string[] = [], unexpected: string[] = [], finishRequests: string[] = [], discussionRequests: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.includes("/public-discussion")) discussionRequests.push(request.url());
+  });
   await page.routeWebSocket("**/*", (socket) => socket.close());
   await page.route("**/*", async (route) => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname;
@@ -76,38 +69,36 @@ async function installClassroom(page: Page) {
     if (path === `/api/courses/${courseId}/events`) return json({ events: [], nextCursor: "0", hasMore: false, courseVersion: course.version });
     if (path === `/api/courses/${courseId}/presence`) return json({ members: [], degraded: false });
     if (path === `/api/courses/${courseId}/projection`) return json({ courseVersion: course.version, resourceProjection: null, teacherResourceProjection: null });
-    if (path === `/api/courses/${courseId}/public-discussion`) return json(fault.discussion ? { message: "讨论暂时无法读取" } : discussion, fault.discussion ? 503 : 200);
-    if (path === `/api/courses/${courseId}/public-discussion/settings`) return json({ settings: { asrLanguage: "zh", ttsProviderId: "browser-native-tts", ttsSpeed: 1 } });
     if (path === `/api/platform/classroom-instances/${courseId}/participants`) return json({ instance: { id: courseId, title: course.name, offeringId: "fixture-offering", status: "finished", snapshot: null }, participants: [] });
     if (path === `/api/platform/classroom-instances/${courseId}/experiment/results`) return json({ message: "No experiment in fixture" }, 404);
     unexpected.push(`${request.method()} ${path}`);
     return json({ message: "Unknown fixture endpoint" }, 404);
   });
-  return { fault, errors, unexpected, finishRequests, course };
+  return { fault, errors, unexpected, finishRequests, discussionRequests, course };
 }
 
 for (const viewport of [{ width: 1024, height: 576 }, { width: 1366, height: 768 }]) {
-  test(`discussion loading and refresh failures remain recoverable ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+  test(`knowledge teaching tools omit retired public discussion and keep classroom views usable ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
     await page.setViewportSize(viewport);
     const fixture = await installClassroom(page);
-    fixture.fault.discussion = true;
     await page.goto(`/teacher/teach/${courseId}/classroom`);
     await page.getByRole("button", { name: "全屏授课", exact: true }).filter({ visible: true }).click();
+    const footer = page.locator('footer[aria-label="课堂操作栏"]');
+    await expect(footer).toBeVisible();
+    await expect(footer.getByRole("button", { name: /公开讨论/ })).toHaveCount(0);
     await page.getByRole("button", { name: "工具", exact: true }).click();
-    await page.getByRole("dialog", { name: "课堂工具", exact: true }).getByRole("button", { name: "AI 公开讨论", exact: true }).click();
-    const workspace = page.getByRole("region", { name: "AI 公开讨论工作台" });
-    await expect(workspace.getByRole("alert")).toContainText("讨论暂时无法读取");
-    fixture.fault.discussion = false;
-    await workspace.getByRole("button", { name: "重试加载讨论" }).click();
-    await expect(workspace.getByLabel("公开讨论记录")).toContainText("请保留这条已经读取的讨论内容。");
-    fixture.fault.discussion = true;
-    await expect(workspace.getByRole("alert")).toContainText("已保留当前内容");
-    await expect(workspace.getByLabel("公开讨论记录")).toContainText("请保留这条已经读取的讨论内容。");
-    fixture.fault.discussion = false;
-    await workspace.getByRole("button", { name: "重试加载讨论" }).click();
-    await expect(workspace.getByRole("alert")).toHaveCount(0);
+    const tools = page.getByRole("dialog", { name: "课堂工具", exact: true });
+    await expect(tools.getByRole("button", { name: /公开讨论/ })).toHaveCount(0);
+    await expect(tools.getByRole("button", { name: "教学建议", exact: true })).toBeVisible();
+    await expect(page.locator('[aria-label="AI 公开讨论工作台"]')).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    for (const name of ["授课展示", "课堂讲解", "班级学情"]) {
+      await footer.getByRole("button", { name, exact: true }).click();
+      await expect(footer.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "true");
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(2);
-    await info.attach("recovered-discussion", { body: await page.screenshot(), contentType: "image/png" });
+    await info.attach("knowledge-teaching-without-public-discussion", { body: await page.screenshot(), contentType: "image/png" });
+    expect(fixture.discussionRequests).toEqual([]);
     expect(fixture.errors).toEqual([]);
     expect(fixture.unexpected).toEqual([]);
   });
@@ -134,6 +125,7 @@ for (const viewport of [{ width: 1024, height: 576 }, { width: 1366, height: 768
     await dialog.getByRole("button", { name: "结束课堂", exact: true }).click();
     await expect(page).toHaveURL(new RegExp(`/teacher/classrooms/${courseId}$`));
     expect(fixture.course.status).toBe("finished");
+    expect(fixture.discussionRequests).toEqual([]);
     expect(fixture.finishRequests.length).toBeGreaterThanOrEqual(2);
     expect(new Set(fixture.finishRequests).size).toBe(1);
     expect(fixture.errors).toEqual([]);

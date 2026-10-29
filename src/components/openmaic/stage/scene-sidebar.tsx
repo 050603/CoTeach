@@ -203,9 +203,13 @@ export function SceneSidebar({
         {/* Logo Header */}
         <div className="h-10 flex items-center justify-between shrink-0 relative mt-3 mb-1 px-3">
           <button
-            onClick={() => router.push('/')}
+            onClick={(event) => {
+              const returnHref = event.currentTarget.closest('[data-back-href]')?.getAttribute('data-back-href');
+              router.push(returnHref?.startsWith('/') && !returnHref.startsWith('//') ? returnHref : '/student');
+            }}
             className="flex items-center gap-2 cursor-pointer rounded-lg px-1.5 -mx-1.5 py-1 -my-1 hover:bg-gray-100/80 dark:hover:bg-gray-800/60 active:scale-[0.97] transition-all duration-150"
-            title={t('generation.backToHome')}
+            aria-label="返回课程"
+            title="返回课程"
           >
             <CoTeachLogoMark size={28} className="shrink-0" />
             <span className="min-w-0">

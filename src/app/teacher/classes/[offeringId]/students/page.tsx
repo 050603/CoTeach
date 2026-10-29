@@ -17,7 +17,7 @@ import {
   Dialog, DialogContent, DialogDescription, DialogTitle, Drawer, DrawerContent,
 } from "@/components/ui";
 import { teacherLibraryThemeClassName } from "@/components/teacher/library-heading";
-import { defaultStudentNavigation, filterStudentRecords, readStudentNavigation, resolveStudentSelection, studentNavigationQuery, STUDENT_PAGE_SIZE, type DetailTab, type StudentRecordNavigation } from "@/lib/platform/student-record-navigation";
+import { defaultStudentNavigation, filterStudentRecords, readStudentNavigation, resolveStudentSelection, studentNavigationQuery, type DetailTab, type StudentRecordNavigation } from "@/lib/platform/student-record-navigation";
 import styles from "./records.module.css";
 import { Checkbox } from "@/components/ui/checkbox";
 import { teacherPlatformFetch } from "@/lib/platform/client";
@@ -149,14 +149,14 @@ function TeacherStudentsContent() {
   }, [load]);
 
   const filtered = useMemo(() => filterStudentRecords(summary?.students ?? [], navigation), [navigation, summary]);
-  const { page, pageCount, visible, selected, index } = resolveStudentSelection(filtered, navigation);
+  const { selected, index } = resolveStudentSelection(filtered, navigation);
   const selectedId = selected?.enrollmentId ?? null;
-  // Canonicalize invalid links, changed membership and pages without resetting valid deep links.
+  // Canonicalize changed membership and obsolete query parameters while preserving valid student links.
   useEffect(() => {
     if (!summary) return;
-    const next = { ...navigation, page, student: selectedId, view: selectedId ? navigation.view : "list" as const };
-    if (studentNavigationQuery(next) !== studentNavigationQuery(navigation)) navigate(next, true);
-  }, [navigate, navigation, page, selectedId, summary]);
+    const next = { ...navigation, student: selectedId, view: selectedId ? navigation.view : "list" as const };
+    if (studentNavigationQuery(next) !== window.location.search.slice(1)) navigate(next, true);
+  }, [navigate, navigation, selectedId, summary]);
   useEffect(() => {
     const viewport = studentListViewport.current;
     const item = studentButtons.current.get(selectedId ?? "");
@@ -165,7 +165,7 @@ function TeacherStudentsContent() {
     const itemRect = item.getBoundingClientRect();
     if (itemRect.top < viewportRect.top) viewport.scrollTop -= viewportRect.top - itemRect.top;
     else if (itemRect.bottom > viewportRect.bottom) viewport.scrollTop += itemRect.bottom - viewportRect.bottom;
-  }, [page, selectedId, wide]);
+  }, [selectedId, wide]);
 
   const loadDetail = useCallback(async (enrollmentId: string) => {
     const requestId = ++detailRequest.current;
@@ -214,18 +214,14 @@ function TeacherStudentsContent() {
   }, [detailVisible, loadDetail, selectedId, navigation.tab, detailRevision]);
 
   function filter(patch: Partial<StudentRecordNavigation>, replace = false) {
-    navigate({ ...navigation, ...patch, page: 1, student: null, view: "list" }, replace);
+    navigate({ ...navigation, ...patch, student: null, view: "list" }, replace);
   }
   function selectStudent(enrollmentId: string) {
     navigate({ ...navigation, student: enrollmentId, view: "detail" });
   }
   function moveStudent(direction: -1 | 1) {
     const next = filtered[index + direction];
-    if (next) navigate({ ...navigation, student: next.enrollmentId, page: Math.floor((index + direction) / STUDENT_PAGE_SIZE) + 1 });
-  }
-  function movePage(nextPage: number) {
-    navigate({ ...navigation, page: nextPage, student: filtered[(nextPage - 1) * STUDENT_PAGE_SIZE]?.enrollmentId ?? null });
-    if (studentListViewport.current) studentListViewport.current.scrollTop = 0;
+    if (next) navigate({ ...navigation, student: next.enrollmentId });
   }
   async function refresh() {
     if (refreshing) return;
@@ -309,7 +305,7 @@ function TeacherStudentsContent() {
         </button>)}</section>
         <section aria-label="筛选学生" className={styles.filters}>
           <div className={styles.filterRow}>
-            <label className={styles.search}><Search size={18}/><input aria-label="搜索学生" placeholder="搜索姓名或账号" value={navigation.query} onChange={event => filter({ query: event.target.value }, true)}/>{navigation.query ? <button aria-label="清除搜索" onClick={() => filter({ query: "" }, true)} type="button"><X size={16}/></button> : null}</label>
+            <label className={styles.search} data-pbl-focus-surface><Search size={18}/><input aria-label="搜索学生" placeholder="搜索姓名或账号" value={navigation.query} onChange={event => filter({ query: event.target.value }, true)}/>{navigation.query ? <button aria-label="清除搜索" onClick={() => filter({ query: "" }, true)} type="button"><X size={16}/></button> : null}</label>
             <label className={styles.field}>活动<select aria-label="筛选活动" value={navigation.activityId} onChange={event => filter({ activityId: event.target.value })}><option value="all">全部活动</option>{summary.activities.filter(item => !item.archived).map(item => <option key={item.id} value={item.id}>{item.chapterTitle} · {item.title}</option>)}</select></label>
             <label className={styles.field}>学习状态<select aria-label="学习状态" value={navigation.status} onChange={event => filter({ status: event.target.value as StudentRecordNavigation["status"] })}><option value="all">全部学习状态</option><option value="not_started">未开始</option><option value="in_progress">进行中</option><option value="completed">已完成</option></select></label>
             <button className={styles.button} aria-expanded={moreFilters} aria-controls="student-more-filters" onClick={() => setMoreFilters(!moreFilters)}><SlidersHorizontal size={16}/>{moreFilters ? "收起筛选" : "更多筛选"}</button>
@@ -324,13 +320,12 @@ function TeacherStudentsContent() {
           <section aria-label="学生名单" className={styles.list}>
             <div className={styles.listHeader}><h2>学生名单</h2><span aria-live="polite">{filtered.length} / {summary.students.length} 位学生</span></div>
             <div ref={studentListViewport} className={`${styles.listBody} pbl-student-pane-scroll`}>
-              {visible.map(student => <button ref={node => { if (node) studentButtons.current.set(student.enrollmentId, node); else studentButtons.current.delete(student.enrollmentId); }} data-enrollment-id={student.enrollmentId} key={student.enrollmentId} aria-current={selectedId === student.enrollmentId ? "true" : undefined} className={styles.student} onClick={() => selectStudent(student.enrollmentId)}>
+              {filtered.map(student => <button ref={node => { if (node) studentButtons.current.set(student.enrollmentId, node); else studentButtons.current.delete(student.enrollmentId); }} data-enrollment-id={student.enrollmentId} key={student.enrollmentId} aria-current={selectedId === student.enrollmentId ? "true" : undefined} className={styles.student} onClick={() => selectStudent(student.enrollmentId)}>
                 <span className={styles.avatar} aria-hidden>{Array.from(student.displayName)[0] || "学"}</span>
                 <span className={styles.studentText}><span className={styles.studentName}><strong>{student.displayName}</strong>{student.openActivityCount ? <small>活动 {completionText(student)}</small> : null}</span><span className={styles.studentMeta}>{student.username} · 课堂 {student.classroomParticipationCount} 次</span><span className={styles.recent}><Clock3 size={12}/>{formatTime(student.lastLearningAt, "尚未参与学习")}</span><span className={styles.badges}>{student.attentionReasons.map(reason => <span key={reason} className={`${styles.badge} ${reason === "pending_teacher_evaluation" ? styles.warning : ""}`}>{attentionLabels[reason]}</span>)}</span></span>
               </button>)}
-              {!visible.length ? <div className={styles.empty}><UsersRound size={28}/><p>{activeFilters.length ? "没有符合条件的学生" : "等待学生加入"}</p><p className={styles.note}>{activeFilters.length ? "调整筛选条件，或清除全部后重新查看。" : "学生使用教学班邀请码加入后，会显示在这里。"}</p>{activeFilters.length ? <button className={`${styles.button} mt-4`} onClick={() => filter(defaultStudentNavigation)}>清除全部筛选</button> : <Link className={`${styles.button} mt-4`} href={`/teacher/classes/${offeringId}`}>返回教学班查看邀请码</Link>}</div> : null}
+              {!filtered.length ? <div className={styles.empty}><UsersRound size={28}/><p>{activeFilters.length ? "没有符合条件的学生" : "等待学生加入"}</p><p className={styles.note}>{activeFilters.length ? "调整筛选条件，或清除全部后重新查看。" : "学生使用教学班邀请码加入后，会显示在这里。"}</p>{activeFilters.length ? <button className={`${styles.button} mt-4`} onClick={() => filter(defaultStudentNavigation)}>清除全部筛选</button> : <Link className={`${styles.button} mt-4`} href={`/teacher/classes/${offeringId}`}>返回教学班查看邀请码</Link>}</div> : null}
             </div>
-            {filtered.length > STUDENT_PAGE_SIZE ? <nav aria-label="学生名单分页" className={styles.pagination}><button className={styles.button} disabled={page === 1} onClick={() => movePage(page - 1)}><ChevronLeft size={15}/>上一页</button><span>{page} / {pageCount} 页</span><button className={styles.button} disabled={page === pageCount} onClick={() => movePage(page + 1)}>下一页<ChevronRight size={15}/></button></nav> : null}
             <p className={`${styles.note} mt-3`}>{summary.updatedAt ? `更新于 ${formatTime(summary.updatedAt)}` : ""}</p>
           </section>
           {wide ? <aside className={styles.detail} aria-label="学生学习档案"><StudentDetail {...detailProps}/></aside> : null}
@@ -350,7 +345,7 @@ function ExportDialog({ open, onOpenChange, onAfterClose, count, format, onForma
   sections: ExportSection[]; onToggle: (section: ExportSection) => void; busy: boolean; error: string; onExport: () => void;
 }) {
   return <Dialog open={open} onOpenChange={value => { if (!busy) onOpenChange(value); }}><DialogContent onCloseAutoFocus={event => { event.preventDefault(); onAfterClose(); }} className={`pbl-platform-theme ${teacherLibraryThemeClassName} ${styles.exportDialog}`} onEscapeKeyDown={event => { if (busy) event.preventDefault(); }}>
-    <div className={styles.exportHeader}><DialogTitle>导出学生学习记录</DialogTitle><DialogDescription>导出当前筛选的全部 {count} 位学生，包含其他分页的结果。</DialogDescription></div>
+    <div className={styles.exportHeader}><DialogTitle>导出学生学习记录</DialogTitle><DialogDescription>导出当前筛选的全部 {count} 位学生。</DialogDescription></div>
     <div className={styles.exportBody}><fieldset disabled={busy}>
       <legend className="sr-only">导出格式</legend><div className={styles.formatOptions}>
         <label><input type="radio" name="export-format" aria-label="摘要表格（CSV）" checked={format === "csv"} onChange={() => onFormat("csv")}/><span><strong>摘要表格（CSV）</strong><small>用 Excel 等表格软件打开，快速查看学生与学习概况。</small></span></label>

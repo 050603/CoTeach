@@ -31,6 +31,7 @@ export function diagnosticRoute(method, pathname) {
     if (/^\/api\/courses\/[^/]+\/showcase\/artifacts\/export\/?$/.test(pathname)) return '/api/courses/:courseId/showcase/artifacts/export';
     if (/^\/api\/courses\/[^/]+\/showcase\/artifacts\/[^/]+\/?$/.test(pathname)) return '/api/courses/:courseId/showcase/artifacts/:versionId';
   }
+  // Keep retired discussion paths recognizable in historical request evidence.
   const classroomRead = method === 'GET' && /^\/api\/courses\/[^/]+\/(presence|state|events|projection|public-discussion)\/?$/.exec(pathname);
   if (classroomRead) return `/api/courses/:courseId/${classroomRead[1]}`;
   if (method === 'POST' && /^\/api\/courses\/[^/]+\/actions\/?$/.test(pathname)) return '/api/courses/:courseId/actions';

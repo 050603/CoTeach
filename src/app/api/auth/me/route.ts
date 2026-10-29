@@ -1,26 +1,13 @@
-// Current user endpoint — returns the authenticated user's claims.
-
-import { readAuthFromRequest, isAuthConfigured } from "@/lib/auth/session";
+import { isAuthConfigured } from "@/lib/auth/session";
+import { authenticateRequest } from "@/lib/auth/request-guards";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
-  if (!isAuthConfigured()) {
-    return Response.json(
-      { user: null, configured: false },
-      { status: 200 },
-    );
-  }
-  const claims = await readAuthFromRequest(req);
-  if (!claims) {
-    return Response.json(
-      { user: null, configured: true },
-      { status: 200 },
-    );
-  }
-  return Response.json(
-    { user: claims, configured: true },
-    { status: 200 },
-  );
+  const headers = { "Cache-Control": "private, no-store" };
+  if (!isAuthConfigured()) return Response.json({ user: null, configured: false }, { headers });
+  const auth = await authenticateRequest(req);
+  if ("response" in auth) return auth.response;
+  return Response.json({ user: auth.claims, configured: true }, { headers });
 }

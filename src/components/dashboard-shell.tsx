@@ -23,7 +23,9 @@ import { CoTeachLogoMark } from "@/components/brand/coteach-logo";
 import { cn } from "@/lib/utils";
 import { teacherSettingsHref } from "@/lib/navigation/teacher-return";
 import { COURSE_STATUS_LABEL } from "@/lib/session/types";
-import type { CourseStatus } from "@/lib/session/types";
+import type { Course, CourseStatus } from "@/lib/session/types";
+import { StudentClassroomHeaderStatus } from "@/components/classroom/student-classroom-header-status";
+import { StudentLeaveButton } from "@/components/student-leave-button";
 import { useSession } from "@/lib/session/store";
 import { loadJSON, saveJSON } from "@/lib/session/storage";
 import { PrimaryButton, SaveStatus, TextInput } from "@/components/ui";
@@ -55,6 +57,8 @@ export type DashboardShellProps = {
   hideCourseSwitcher?: boolean;
   currentCourse?: { id: string; name: string; status: CourseStatus };
   currentStage?: { index: number; total: number; label: string };
+  /** Shared student progress and trailing classroom exit across learning workspaces. */
+  studentClassroomCourse?: Course;
   /** Optional stage jump entries shown from the top classroom stage menu. */
   stageOptions?: DashboardStageOption[];
   onSelectStage?: (index: number) => void;
@@ -80,6 +84,7 @@ export type DashboardTopBarProps = Pick<
   | "hideCourseSwitcher"
   | "currentCourse"
   | "currentStage"
+  | "studentClassroomCourse"
   | "stageOptions"
   | "onSelectStage"
   | "userName"
@@ -126,6 +131,7 @@ export function DashboardTopBar({
   hideCourseSwitcher = false,
   currentCourse,
   currentStage,
+  studentClassroomCourse,
   stageOptions,
   onSelectStage,
   userName,
@@ -143,6 +149,9 @@ export function DashboardTopBar({
     byCourse: {},
   });
   const isTeacher = role === "teacher";
+  const studentClassroom = !isTeacher && studentClassroomCourse?.stages[studentClassroomCourse.currentStageIndex]
+    ? studentClassroomCourse
+    : undefined;
   const [nameDraft, setNameDraft] = useState(() => {
     const name = userName ?? session.user.name;
     if (!isTeacher && name === "教师") return "";
@@ -151,8 +160,6 @@ export function DashboardTopBar({
   const displayName = isTeacher
     ? (userName ?? session.user.name ?? "教师")
     : (session.studentName || (userName && userName !== "教师" ? userName : ""));
-  const homeHref = backHref ?? (isTeacher ? "/teacher" : "/student");
-  const homeLabel = backLabel ?? "返回课程空间";
   const courseName = currentCourse?.name ?? course;
   const stageLabel = currentStage
     ? `阶段 ${currentStage.index + 1}/${currentStage.total} · ${currentStage.label}`
@@ -161,6 +168,9 @@ export function DashboardTopBar({
     if (currentCourse) return session.courses.find((item) => item.id === currentCourse.id);
     return session.courses[0];
   }, [currentCourse, session.courses]);
+  const offeringId = studentClassroom?.platformContext?.offeringId ?? (currentCourse ? current?.platformContext?.offeringId : undefined);
+  const homeHref = backHref ?? (isTeacher ? "/teacher" : offeringId ? `/student/courses/${encodeURIComponent(offeringId)}` : "/student");
+  const homeLabel = backLabel ?? (!isTeacher && offeringId ? "返回课程" : "返回课程空间");
   const notifications = (current?.activityLog ?? []).slice(0, 8);
   const notificationReadsReady = notificationReads.storageKey === readStorageKey;
   const readThroughId = current && notificationReadsReady
@@ -223,7 +233,7 @@ export function DashboardTopBar({
 
   return (
     <header className="fixed inset-x-0 top-0 z-[70] border-b border-[var(--pbl-border)] bg-[color-mix(in_srgb,var(--pbl-surface)_96%,transparent)] backdrop-blur-sm">
-      <div className={cn("pbl-wide-container flex min-h-16 items-center px-3 py-2 md:px-5", saveStatus && "max-sm:px-2 max-[22.5rem]:px-1")}>
+      <div className={cn("pbl-wide-container flex min-h-16 items-center px-3 py-2 md:px-5", studentClassroom && styles.studentTopBar, saveStatus && "max-sm:px-2 max-[22.5rem]:px-1")}>
         <Link aria-label={homeLabel} className="flex min-h-11 min-w-0 shrink-0 items-center gap-2.5" href={homeHref} title={homeLabel}>
           {backHref ? <ArrowLeft aria-hidden="true" className="shrink-0 text-[var(--pbl-text-muted)]" size={18} /> : null}
           <LogoMark role={role} />
@@ -233,7 +243,7 @@ export function DashboardTopBar({
           </div>
         </Link>
         <div className={cn("ml-2 flex min-w-0 flex-1 items-center gap-2 md:ml-4", saveStatus && "max-sm:ml-1 max-sm:gap-1 max-[22.5rem]:ml-0")}>
-          <div className={cn("min-w-0 flex-1", hideCourseSwitcher ? "lg:hidden" : "md:hidden")}>
+          <div className={cn("min-w-0 flex-1", studentClassroom ? "hidden" : hideCourseSwitcher ? "lg:hidden" : "md:hidden")}>
             <p className="truncate text-xs font-semibold" title={courseName ?? title}>{courseName ?? title}</p>
             {stageLabel ? <p className="mt-0.5 truncate text-[11px] text-[var(--pbl-text-muted)]" title={stageLabel}>{stageLabel}</p> : null}
           </div>
@@ -248,10 +258,11 @@ export function DashboardTopBar({
               {openPanel === "courses" ? <TopPopover align="left" onClose={() => setOpenPanel(null)}><CourseMenu currentId={currentCourse?.id} isTeacher={isTeacher} onClose={() => setOpenPanel(null)} onSelectStage={onSelectStage} stageOptions={stageOptions} /></TopPopover> : null}
             </div>
           ) : null}
+          {studentClassroom ? <StudentClassroomHeaderStatus course={studentClassroom} /> : null}
           {headerSlot}
         </div>
         <div className={cn("ml-auto flex shrink-0 items-center gap-1.5 md:gap-2", saveStatus && "max-sm:gap-1 max-[22.5rem]:gap-0")}>
-          <div className={saveStatus ? "max-sm:[&>div>span]:sr-only max-sm:[&_button]:hidden" : "hidden lg:block"}>
+          <div className={saveStatus || ["unsaved", "saving", "error"].includes(session.saveState) ? "max-sm:[&_[data-state=saved]>span]:sr-only max-sm:[&_[data-state=idle]>span]:sr-only" : "hidden lg:block"}>
             <SaveStatus {...(saveStatus ?? { lastSavedAt: session.lastSavedAt, onRetry: () => void session.retrySave(), state: session.saveState })} />
           </div>
           {isTeacher && !hideAiSettings ? <Link className="hidden h-9 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-white/80 px-3 text-[13px] font-semibold text-[var(--pbl-text-muted)] transition hover:border-[var(--pbl-teacher-border)] hover:text-[var(--pbl-teacher)] md:inline-flex" href={teacherSettingsHref(pathname)}><Settings size={14} /> AI 设置</Link> : null}
@@ -274,13 +285,14 @@ export function DashboardTopBar({
                 <div className="space-y-3.5">
                   <div><div className="text-base font-bold text-[var(--pbl-text-strong)]">个人信息</div><p className="mt-0.5 text-[13px] text-[var(--pbl-text-muted)]">当前身份：{isTeacher ? "教师端" : "学生端"}</p></div>
                   <label className="block text-[13px] font-semibold text-[var(--pbl-text)]">显示姓名<TextInput className="mt-1.5 h-10" value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} /></label>
-                  <div className="grid grid-cols-2 gap-2"><PrimaryButton className="h-10 text-sm" onClick={saveProfile}>保存</PrimaryButton><Link className="inline-flex h-10 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] text-[13px] font-semibold text-[var(--pbl-text-muted)] transition hover:bg-[var(--pbl-surface-soft)]" href={isTeacher ? teacherSettingsHref(pathname) : "/student"} onClick={() => setOpenPanel(null)}><UserRound size={15} /> 个人中心</Link></div>
+                  <div className="grid grid-cols-2 gap-2"><PrimaryButton className="h-10 text-sm" onClick={saveProfile}>保存</PrimaryButton><Link className="inline-flex h-10 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] text-[13px] font-semibold text-[var(--pbl-text-muted)] transition hover:bg-[var(--pbl-surface-soft)]" href={isTeacher ? teacherSettingsHref(pathname) : "/student/profile"} onClick={() => setOpenPanel(null)}><UserRound size={15} /> 个人中心</Link></div>
                   {isTeacher ? <Link className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] text-[13px] font-semibold text-[var(--pbl-teacher)] transition hover:bg-white" href="/teacher/register" onClick={() => setOpenPanel(null)}><UserPlusIcon /> 创建其他教师</Link> : null}
                   <button className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--pbl-danger-border)] bg-[var(--pbl-danger-soft)] text-[13px] font-semibold text-[var(--pbl-danger)] transition hover:bg-[var(--pbl-danger-soft)]" onClick={() => void logout()} type="button"><LogOut size={15} /> 退出登录</button>
                 </div>
               </TopPopover>
             ) : null}
           </div>
+          {studentClassroom ? <StudentLeaveButton className={styles.classroomLeave} redirectTo={homeHref} /> : null}
         </div>
       </div>
       {classroomBar ? <div className="mt-2 px-2 sm:px-3 lg:px-4">{classroomBar}</div> : null}
@@ -307,6 +319,7 @@ export function DashboardShell({
   hideCourseSwitcher = false,
   currentCourse,
   currentStage,
+  studentClassroomCourse,
   stageOptions,
   onSelectStage,
   userName,
@@ -328,7 +341,7 @@ export function DashboardShell({
         isTeacher ? "pbl-app-bg-role-teacher" : "pbl-app-bg-role-student",
       )}
     >
-      {!immersive ? <DashboardTopBar backHref={backHref} backLabel={backLabel} classroomBar={classroomBar} course={course} currentCourse={currentCourse} currentStage={currentStage} currentTask={currentTask} headerSlot={headerSlot} headerEndSlot={headerEndSlot} saveStatus={saveStatus} hideAiSettings={hideAiSettings} hideNotifications={hideNotifications} hideCourseSwitcher={hideCourseSwitcher} leadRole={leadRole} onSelectStage={onSelectStage} phase={phase} role={role} stageOptions={stageOptions} title={title} userName={userName} /> : null}
+      {!immersive ? <DashboardTopBar backHref={backHref} backLabel={backLabel} classroomBar={classroomBar} course={course} currentCourse={currentCourse} currentStage={currentStage} studentClassroomCourse={studentClassroomCourse} currentTask={currentTask} headerSlot={headerSlot} headerEndSlot={headerEndSlot} saveStatus={saveStatus} hideAiSettings={hideAiSettings} hideNotifications={hideNotifications} hideCourseSwitcher={hideCourseSwitcher} leadRole={leadRole} onSelectStage={onSelectStage} phase={phase} role={role} stageOptions={stageOptions} title={title} userName={userName} /> : null}
 
       <main className={immersive
         ? "h-full min-h-0 overflow-hidden p-0"

@@ -1,5 +1,5 @@
 import { useEffect, type PropsWithChildren } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Course, TeacherResourceProjection } from "@/lib/session/types";
 import StudentClassroomPage from "./page";
@@ -22,7 +22,6 @@ vi.mock("@/components/views/student/stage-dispatcher", () => ({ StudentStageView
 vi.mock("@/components/classroom/simple-stage-resources", () => ({ StudentProjectionPrecache: () => null, StudentResourceProjection: () => <div>上传资源投屏</div> }));
 vi.mock("@/components/classroom/classroom-ui", () => ({ StageEmptyState: () => null }));
 vi.mock("@/components/classroom/student-classroom-header-status", () => ({ StudentClassroomHeaderStatus: () => null }));
-vi.mock("@/components/views/student/public-discussion-overlay", () => ({ PublicDiscussionStudentOverlay: () => null }));
 vi.mock("@/components/classroom/student-classroom-finished-state", () => ({ StudentClassroomFinishedState: () => <div>课后只读回看</div> }));
 
 const course = {
@@ -36,6 +35,25 @@ const projection = (mode: "forced" | "optional"): TeacherResourceProjection => (
 describe("student classroom player ownership", () => {
   beforeEach(() => { lifecycle.mounts = 0; lifecycle.unmounts = 0; course.uiState = {}; course.status = "teaching"; });
   afterEach(cleanup);
+
+  it("keeps knowledge learning available without public discussion overlays or polling", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn().mockResolvedValue(new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(<StudentClassroomPage />);
+      expect(screen.getByText("个人学习播放器")).toBeVisible();
+      await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+      expect(screen.queryByRole("dialog", { name: "回答课堂提问", hidden: true })).toBeNull();
+      expect(screen.queryByText(/公开讨论/)).toBeNull();
+      expect(fetchMock.mock.calls.filter(([url]) => String(url).includes("/public-discussion"))).toEqual([]);
+      expect(lifecycle.mounts).toBe(1);
+      expect(lifecycle.unmounts).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
 
   it("shows review after the classroom ends and ignores stale live projections", () => {
     course.status = "finished";

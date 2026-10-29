@@ -50,7 +50,7 @@ ${TEACHER_FACING_PROMPT_CONTRACT}` },
   await updateCourse(course.id, (current) => ({
     ...current,
     dynamicFacilitationScaffolds: (current.dynamicFacilitationScaffolds ?? []).map((item) => item.id === scaffold.id ? { ...item, status: "draft", filledContent: content, evidenceIds: [...submissions.map((item) => item.id), ...messages.map((item) => item.id), ...issues.map((item) => item.id)], updatedAt: now } : item),
-  }), { actor: { id: auth.claims.sub!, role: "teacher" } });
+  }), { actor: { id: auth.claims.sub!, role: auth.claims.role } });
   return Response.json({ content, evidenceIds: evidence.map((_, index) => index) });
 }
 
@@ -65,6 +65,6 @@ export async function PATCH(request: Request) {
   await updateCourse(body.courseId, (course) => ({
     ...course,
     dynamicFacilitationScaffolds: (course.dynamicFacilitationScaffolds ?? []).map((item) => item.id === body.scaffoldId && item.status === "draft" ? { ...item, status: "teacher-confirmed", confirmedAt: now, updatedAt: now } : item),
-  }), { actor: { id: auth.claims.sub!, role: "teacher" } });
+  }), { actor: { id: auth.claims.sub!, role: auth.claims.role } });
   return Response.json({ ok: true });
 }

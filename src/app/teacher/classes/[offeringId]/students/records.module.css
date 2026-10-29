@@ -49,8 +49,6 @@
 .badges { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 9px; }
 .badge { display: inline-flex; align-items: center; border-radius: 5px; padding: 3px 6px; background: #f0f3f7; color: #596a81; font-size: 12px; font-weight: 400; line-height: 1.5; }
 .warning { background: #fff3db; color: #8a570e; }
-.pagination { display: flex; align-items: center; justify-content: space-between; gap: 5px; margin-top: 12px; font-size: 12px; color: var(--pbl-text-muted); }
-.pagination button { min-width: 44px; padding-inline: 10px; }
 .detail { min-width: 0; min-height: 480px; border: 1px solid var(--pbl-border); border-radius: 14px; background: white; overflow: clip; }
 .detailHeader { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 24px 24px 18px; }
 .detailHeader h2 { margin: 6px 0; font-size: 24px; font-weight: 650; overflow-wrap: anywhere; }

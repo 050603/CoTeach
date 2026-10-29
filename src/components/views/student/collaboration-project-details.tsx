@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronRight } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import { getCourseStageRequirements } from "@/lib/resource-package/course-requirements";
 import type { Course } from "@/lib/session/types";
 import { CollaborationDialog } from "./collaboration-dialog";
@@ -35,15 +35,13 @@ export function CollaborationProjectDetails({ course, stageKey, projectTitle, pr
         trigger={
           <button
             aria-label="查看完整选题方向与要求"
-            className="group flex min-h-11 w-full min-w-0 items-center gap-3 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-student)]"
+            className="group grid min-h-11 w-full min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 rounded-md text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-student)]"
             type="button"
           >
-            <span className="min-w-0 flex-1">
-              <span className="block text-[10px] font-medium leading-none text-stone-500">{label}</span>
-              <span className="mt-1 block truncate text-base font-bold leading-tight text-stone-950 group-hover:text-[var(--pbl-student)] sm:text-lg">{projectTitle}</span>
-            </span>
+            <span className="col-span-2 block text-[10px] font-medium leading-none text-stone-500">{label}</span>
+            <span className="min-w-0 truncate text-base font-bold leading-tight text-stone-950 group-hover:text-[var(--pbl-student)] sm:text-lg">{projectTitle}</span>
             <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-[var(--pbl-student)]">
-              查看要求<ChevronRight aria-hidden="true" size={14} />
+              查看要求<ChevronDown aria-hidden="true" size={14} />
             </span>
           </button>
         }

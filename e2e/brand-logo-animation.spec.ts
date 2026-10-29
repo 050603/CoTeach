@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 
 const base = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || "http://127.0.0.1:3000";
-const routes = ["/", "/teacher/login", "/teacher/register", "/student/login", "/student/register"];
+const routes = ["/", "/teacher/login", "/teacher/register", "/student/login", "/student/register", "/student/reset-password"];
 
 test("public pages use the concise CoTeach positioning", async ({ page }) => {
   await page.goto(base);
@@ -153,7 +153,7 @@ test("home hero remains complete while its star and wordmark keep glowing", asyn
     if (animation.effect!.getTiming().iterations === 1) animation.finish();
     else animation.play();
   }));
-  await page.locator(".coteach-origin__word > div").scrollIntoViewIfNeeded();
+  await page.locator("#workflow").scrollIntoViewIfNeeded();
   await expect(hero).toHaveAttribute("data-running", "false");
   await page.evaluate(() => window.scrollTo(0, 0));
   await expect(hero).toHaveAttribute("data-running", "true");
@@ -193,16 +193,32 @@ test("reduced motion shows the finished logo without animations", async ({ page 
   }
 });
 
-test("home story starts on entry and pauses outside the viewport", async ({ page }) => {
+test("home scene pauses ambient motion offscreen and when the document is hidden", async ({ page }) => {
   await page.goto(base);
-  const story = page.locator(".coteach-origin__word > div").first();
-  await expect(story).toHaveAttribute("data-playback", "once");
-  await expect(story).not.toHaveAttribute("data-started", "true");
-  await story.scrollIntoViewIfNeeded();
-  await expect(story).toHaveAttribute("data-running", "true");
+  const scene = page.locator("[data-brand-scene]").first();
+  await expect(scene).toHaveAttribute("data-running", "true");
+  const ambientState = () => scene.locator("[data-scene-ambient]").evaluateAll((elements) => {
+    const animations = elements.flatMap((element) => element.getAnimations());
+    return animations.length > 0 && animations.every((animation) => animation.playState === "paused");
+  });
+  await page.locator("#workflow").scrollIntoViewIfNeeded();
+  await expect(scene).toHaveAttribute("data-running", "false");
+  await expect.poll(ambientState).toBe(true);
   await page.evaluate(() => window.scrollTo(0, 0));
-  await expect(story).toHaveAttribute("data-running", "false");
-  expect(await story.evaluate((element) => element.getAnimations({ subtree: true }).every((animation) => animation.playState === "paused"))).toBe(true);
+  await expect(scene).toHaveAttribute("data-running", "true");
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(scene).toHaveAttribute("data-running", "false");
+  await expect.poll(ambientState).toBe(true);
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, "visibilityState");
+    Reflect.deleteProperty(document, "hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(scene).toHaveAttribute("data-running", "true");
 });
 
 test("the server-rendered logo stays complete without JavaScript", async ({ browser }) => {

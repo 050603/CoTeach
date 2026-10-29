@@ -73,6 +73,12 @@ import {
   resolveProjectSupportContext,
   saveProjectMemoryCandidates,
 } from "@/lib/ai-collaboration/project-support-server";
+import { createCollaborationTextProjector } from "@/lib/ai-collaboration/collaboration-text-stream";
+import {
+  publishCollaborationText,
+  streamCollaborationResponse,
+  wantsCollaborationStream,
+} from "@/lib/ai-collaboration/response-stream";
 
 const COLLABORATION_STAGE_KEYS = new Set(["proposal", "make"]);
 const THREAD_PREFIX = "ai-code-collaboration";
@@ -288,19 +294,23 @@ async function loadScope(input: {
 async function callCodeModel(
   messages: Array<{ role: "system" | "user"; content: string }>,
   signal: AbortSignal,
+  text?: ReturnType<typeof createCollaborationTextProjector>,
 ): Promise<string> {
   try {
     return await callLLM(messages, {
       jsonMode: true,
       abortSignal: signal,
       maxTransientRetries: TRANSIENT_RETRIES,
+      ...(text ? { onTextDelta: text.push, onTextReset: text.reset } : {}),
     });
   } catch (error) {
     if (!(error instanceof LlmJsonModeUnsupportedError)) throw error;
+    text?.reset();
     return callLLM(messages, {
       jsonMode: false,
       abortSignal: signal,
       maxTransientRetries: TRANSIENT_RETRIES,
+      ...(text ? { onTextDelta: text.push, onTextReset: text.reset } : {}),
     });
   }
 }
@@ -566,13 +576,13 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
   const background = action === "code-task-starters" || intent === "proactive-review";
   const executionDeadline = AbortSignal.timeout(COLLABORATION_EXECUTION_TIMEOUT_MS);
   const signal = queued?.signal ?? (background ? AbortSignal.any([request.signal, executionDeadline]) : executionDeadline);
-  const model = (prompts: { system: string; user: string }) => withClassroomAiUsage({
+  const model = (prompts: { system: string; user: string }, text?: ReturnType<typeof createCollaborationTextProjector>) => withClassroomAiUsage({
     courseId, studentId: scope.student.id, requestId, feature: "code-collaboration",
   }, () => {
     const limiter = background ? codeSuggestionLimiter : companionLimiter;
     const admission = limiter.check(rateLimitKey(request, scope.student.id));
     if (!admission.allowed) throw new LlmRateLimitError(admission.retryAfterMs, "AI 请求较多，请稍后重试");
-    const operation = () => callCodeModel([{ role: "system", content: prompts.system }, { role: "user", content: prompts.user }], signal);
+    const operation = () => callCodeModel([{ role: "system", content: prompts.system }, { role: "user", content: prompts.user }], signal, text);
     return background && !queued ? withProactiveReviewCapacity(operation,
       JSON.stringify(["code", courseId, scope.student.id, stageKey, language, action, intent, requestId])) : operation();
   });
@@ -774,7 +784,9 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
       studentName: scope.student.name, stageKey, intent, request: message, artifact, selection, run,
       history: task.history, protectedBoundary, projectSupportContext: projectSupportContext.promptContext });
     try {
-      const raw = await model(prompts);
+      const text = wantsCollaborationStream(request) && !background && !action && !protectedBoundary
+        ? createCollaborationTextProjector(publishCollaborationText) : undefined;
+      const raw = await model(prompts, text);
       const parsed = parseLLMJson(raw) as Record<string, unknown>;
       const result = normalizeCodeCollaborationResponse({
         raw: parsed,
@@ -950,12 +962,14 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
           requestId,
         },
       ]);
-      return await task.finish!({
+      const response = await task.finish!({
         result,
         conversationId: currentConversationId,
         messages: [userMessage, agentMessage],
         memories,
       }, [userMessage, agentMessage], events);
+      if (response.status === 200) publishCollaborationText(result.message);
+      return response;
     } catch (error) { return task.fail!(error, failureResponse(error)); }
   } catch (error) {
     if (queued && (isBackgroundAiCapacityError(error) || isProactiveReviewCapacityError(error) || signal.aborted || isDocumentReviewScopeChanged(error))) throw error;
@@ -964,7 +978,8 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
   }
 }
 
-export const POST = withReadApiBoundary((request: NextRequest) => postCode(request));
+export const POST = withReadApiBoundary(async (request: NextRequest) => wantsCollaborationStream(request)
+  ? streamCollaborationResponse(() => postCode(request)) : postCode(request));
 
 export const DELETE = withReadApiBoundary(deleteCode);
 

@@ -44,6 +44,9 @@ interface SequencePosition {
   sequenceSideLaneX?: number;
   feedbackX?: number;
   feedbackSide?: 'left' | 'right';
+  /** Compact vertical returns share the side band, with measured labels
+   * placed separately and checked against every other connector. */
+  feedbackLaneGap?: number;
   cycleGeometry?: { middle: Point; radiusX: number; radiusY: number };
   cyclePerimeter?: boolean;
   groupLabels?: Array<{ id: string; text: string; rect: Rect }>;
@@ -378,15 +381,12 @@ function parseEdges(component: DiagramPlan): DirectedEdge[] {
       return { from, to, label, feedback: false };
     }));
     const groupByNode = new Map(groups.flatMap((group) => group.nodeIds.map((id) => [id, group] as const)));
-    const feedbackGroups = new Set<string>();
     const feedback: DirectedEdge[] = [];
     for (const [key, label] of supplied) {
       const [from, to] = key.split('\u0000') as [string, string];
       const group = groupByNode.get(from)!;
       if (group !== groupByNode.get(to)) fail('parallel sequence edges must stay within their ordered group; cross-group edges are not allowed');
       if (group.nodeIds.indexOf(from) <= group.nodeIds.indexOf(to)) fail('sequence cross-links must point backward as feedback');
-      if (feedbackGroups.has(group.id)) fail('one sequence group may contain at most one feedback edge');
-      feedbackGroups.add(group.id);
       feedback.push({ from, to, label, feedback: true });
     }
     return [...required, ...feedback];
@@ -406,7 +406,6 @@ function parseEdges(component: DiagramPlan): DirectedEdge[] {
     if (nodes.findIndex((node) => node.id === from) <= nodes.findIndex((node) => node.id === to)) fail('sequence cross-links must point backward as feedback');
     extra.push({ from: from!, to: to!, label, feedback: true });
   }
-  if (extra.length > 1) fail('one sequence component may contain at most one feedback edge');
   return [...required, ...extra];
 }
 
@@ -588,6 +587,17 @@ function edgeLabelWidth(label: string, options: DiagramCompilerOptions): number 
   return Math.max(52, measure(label, EDGE_FONT_SIZE, options, 500) + 24);
 }
 
+/** Multiple real return relationships need separate lanes, ordered from the
+ * shortest return to the longest. Single-return geometry stays compatible. */
+function sequenceFeedbackLayout(component: DiagramComponent, edges: readonly DirectedEdge[], options: DiagramCompilerOptions) {
+  const indices = new Map(component.nodes.map((node, index) => [node.id, index]));
+  const feedback = edges.filter((edge) => edge.feedback).sort((a, b) =>
+    (indices.get(a.from)! - indices.get(a.to)!) - (indices.get(b.from)! - indices.get(b.to)!));
+  const verticalLane = Math.max(58, ...feedback.map((edge) => edge.label ? edgeLabelWidth(edge.label, options) + 32 : 58));
+  return { feedback, horizontalReserve: feedback.length > 1 ? feedback.length * 64 + 24 : feedback.length * 58,
+    verticalReserve: feedback.length > 1 ? feedback.length * verticalLane : feedback.length * 58, verticalLane };
+}
+
 function* positionNativeSequenceCandidates(component: DiagramComponent, options: DiagramCompilerOptions,
   edges: DirectedEdge[]): Generator<SequencePosition> {
   try { yield positionSequence(component, options, edges); }
@@ -596,16 +606,22 @@ function* positionNativeSequenceCandidates(component: DiagramComponent, options:
   // ordinary proportional card width cannot. Reuse the whole local width,
   // preserve the font and graph, and account for the renderer's actual 10px
   // text padding. Nine pixels leave room for the native 3px arrow's marker.
-  if (component.presentation === 'steps' || component.orientation === 'horizontal'
-    || edges.some((edge) => edge.feedback)) return;
+  if (component.presentation === 'steps' || component.orientation === 'horizontal') return;
+  const feedbackLayout = sequenceFeedbackLayout(component, edges, options);
+  // Preserve the established single-return path. Multiple returns can use a
+  // compact column with individual measured heights and separate side lanes.
+  if (feedbackLayout.feedback.length === 1) return;
+  const feedbackLaneGap = feedbackLayout.feedback.length > 1 ? 24 : undefined;
+  const feedbackReserve = feedbackLaneGap === undefined ? 0
+    : feedbackLayout.verticalLane + (feedbackLayout.feedback.length - 1) * feedbackLaneGap;
   const padding = 10, fontSize = options.nodeFontSize ?? NODE_FONT_SIZE;
   const labels = component.nodes.slice(0, -1).map((node, index) => edges.find((edge) =>
     edge.from === node.id && edge.to === component.nodes[index + 1]!.id)?.label);
   for (const sideLane of [false, true]) {
-    if (sideLane && labels.some(Boolean)) continue;
+    if (sideLane && (labels.some(Boolean) || feedbackReserve)) continue;
     const margin = sideLane ? 3 : 6;
     const laneWidth = sideLane ? 12 : 0;
-    const availableWidth = component.width - margin * 2 - laneWidth;
+    const availableWidth = component.width - margin * 2 - laneWidth - feedbackReserve;
     if (availableWidth <= padding * 2) continue;
     let lines: string[][];
     try { lines = component.nodes.map((node) => wrapLabel(node.label, availableWidth - padding * 2, options)); }
@@ -621,7 +637,7 @@ function* positionNativeSequenceCandidates(component: DiagramComponent, options:
     const extra = Math.min(12, (availableHeight - minimum) / gaps.length);
     const left = component.left + margin + (availableWidth - width) / 2;
     let top = component.top + 6 + (availableHeight - minimum - extra * gaps.length) / 2;
-    yield { vertical: true, ...(sideLane ? { sequenceSideLaneX: left + width + laneWidth } : {}),
+    yield { vertical: true, feedbackLaneGap, ...(sideLane ? { sequenceSideLaneX: left + width + laneWidth } : {}),
       nodes: component.nodes.map((node, index) => {
         const rect = { left, top, width, height: heights[index]! };
         top += rect.height + (gaps[index] ?? 0) + extra;
@@ -633,7 +649,8 @@ function* positionNativeSequenceCandidates(component: DiagramComponent, options:
 function positionSequence(component: DiagramComponent, options: DiagramCompilerOptions, edges: DirectedEdge[], widthLimit?: number,
   stepProfile?: { paddingY: number; gap: number; paddingX?: number; individualHeights?: boolean }): SequencePosition {
   if (component.presentation === 'steps' && !component.orientation) component = { ...component, orientation: 'vertical' };
-  const feedback = edges.some((edge) => edge.feedback);
+  const feedbackLayout = sequenceFeedbackLayout(component, edges, options);
+  const feedback = feedbackLayout.feedback.length > 0;
   const nextProfile = options.preserveNativeComposition && component.presentation === 'steps'
     && component.orientation === 'vertical' && !feedback && !stepProfile?.individualHeights
     ? stepProfile ? { paddingY: 4, gap: 12, paddingX: 8, individualHeights: true } : { paddingY: 4, gap: 12 } : undefined;
@@ -658,8 +675,8 @@ function positionSequence(component: DiagramComponent, options: DiagramCompilerO
     const main: Rect = {
       left: component.left + margin,
       top: component.top + margin,
-      width: component.width - margin * 2 - (useVertical && feedback ? 58 : 0),
-      height: component.height - margin * 2 - (!useVertical && feedback ? 58 : 0),
+      width: component.width - margin * 2 - (useVertical ? feedbackLayout.verticalReserve : 0),
+      height: component.height - margin * 2 - (!useVertical ? feedbackLayout.horizontalReserve : 0),
     };
     if (main.width < size.width || main.height < size.height) continue;
     const hasLabels = labels.some(Boolean);
@@ -705,11 +722,22 @@ function positionSequence(component: DiagramComponent, options: DiagramCompilerO
       return positionSequence(component, options, edges, sharedWidth);
     }
   }
+  if (feedbackLayout.feedback.length > 1 && widthLimit === undefined && component.orientation !== 'vertical') {
+    // Sharing the authored width can wrap a long label onto two measured
+    // lines without shrinking its font or discarding any return relationship.
+    const gapWidth = labels.reduce((sum, label) => sum + (label ? edgeLabelWidth(label, options) + 8 : 24), 0);
+    const sharedWidth = (component.width - margin * 2 - gapWidth) / component.nodes.length;
+    if (sharedWidth >= NODE_MIN_WIDTH && sharedWidth < size.width) {
+      return positionSequence(component, options, edges, sharedWidth, stepProfile);
+    }
+  }
   // Ordinary sequences keep one reading direction. A folded return path can
   // look like a cycle even though the source has no feedback relationship.
   // Report the real allocation failure so the page can choose more room;
   // preserve the dedicated folded routing only for an actual feedback edge.
-  if (!feedback || component.nodes.length < 4 || component.orientation || component.presentation === 'steps') fail('sequence nodes and edge labels do not fit inside the container');
+  // Folding currently has one verified outside return lane. Multiple returns
+  // must use measured straight lanes or report a real allocation diagnosis.
+  if (!feedback || feedbackLayout.feedback.length > 1 || component.nodes.length < 4 || component.orientation || component.presentation === 'steps') fail('sequence nodes and edge labels do not fit inside the container');
   const feedbackEdge = edges.find((edge) => edge.feedback);
   const bounds: Rect = { left: component.left, top: component.top, width: component.width, height: component.height };
   for (let requestedRows = 2; requestedRows < component.nodes.length; requestedRows += 1) {
@@ -1045,13 +1073,16 @@ function routeBranchEdge(component: DiagramComponent, position: SequencePosition
   fail('a branch edge crosses an unrelated node; enlarge the diagram container');
 }
 
-function edgeLabel(id: string, label: string, at: Point, bounds: Rect, component: DiagramComponent, options: DiagramCompilerOptions): PPTTextElement {
+function edgeLabel(id: string, label: string, at: Point, bounds: Rect, component: DiagramComponent, options: DiagramCompilerOptions,
+  maximumWidth?: number): PPTTextElement {
   const availableWidth = 2 * Math.min(at.x - bounds.left, bounds.left + bounds.width - at.x);
-  const width = Math.min(availableWidth, edgeLabelWidth(label, options));
-  if (measure(label, EDGE_FONT_SIZE, options, 500) > width - 20) fail(`edge label ${JSON.stringify(label)} is too long`);
-  const rect = { left: at.x - width / 2, top: at.y - EDGE_LABEL_HEIGHT / 2, width, height: EDGE_LABEL_HEIGHT };
+  const width = Math.min(availableWidth, maximumWidth ?? Infinity, edgeLabelWidth(label, options));
+  const lines = maximumWidth === undefined ? [label] : wrapLabel(label, width - 20, { ...options, nodeFontSize: EDGE_FONT_SIZE }, 500);
+  if (lines.some((line) => measure(line, EDGE_FONT_SIZE, options, 500) > width - 20)) fail(`edge label ${JSON.stringify(label)} is too long`);
+  const height = Math.max(EDGE_LABEL_HEIGHT, lines.length * EDGE_FONT_SIZE * 1.2 + (lines.length > 1 ? 20 : 0));
+  const rect = { left: at.x - width / 2, top: at.y - height / 2, width, height };
   if (!within(rect, bounds)) fail('edge label exceeds the diagram container');
-  return makeText(id, label, rect, EDGE_FONT_SIZE, component.textColor ?? '#30343A', options.fontName ?? 'Noto Sans SC', { fill: '#FFFFFF' });
+  return makeText(id, lines.join('\n'), rect, EDGE_FONT_SIZE, component.textColor ?? '#30343A', options.fontName ?? 'Noto Sans SC', { fill: '#FFFFFF' });
 }
 
 function outsideAnnotation(component: DiagramComponent, options: DiagramCompilerOptions): PPTTextElement {
@@ -1140,7 +1171,7 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
   const lines: PPTLineElement[] = [];
   const labels: PPTTextElement[] = [];
   const routes: Array<{ start: Point; end: Point; controls?: [Point, Point] }> = [];
-  const pendingLabels: Array<{ text: string; edgeIndex: number; points: Point[]; bounds: Rect }> = [];
+  const pendingLabels: Array<{ text: string; edgeIndex: number; points: Point[]; bounds: Rect; maximumWidth?: number }> = [];
   const color = component.accentColor ?? '#D97706';
 
   for (const [index, edge] of edges.entries()) {
@@ -1154,6 +1185,7 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
     let controls: [Point, Point] | undefined;
     let labelAt: Point;
     let alternateLabelPoints: Point[] = [];
+    let maximumLabelWidth: number | undefined;
     if (component.topology === 'branch') {
       ({ start, end, controls, labelAt } = routeBranchEdge(component, edgePosition, from, to));
     } else if (component.topology === 'cycle' && !edgePosition.cyclePerimeter) {
@@ -1176,7 +1208,44 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
         x: labelPoint.x - dx / distance * inset, y: labelPoint.y - dy / distance * inset,
       }));
     } else if (edge.feedback) {
-      if (edgePosition.wrapped) {
+      const localNodes = new Set(edgePosition.nodes.map((node) => node.id));
+      const feedbackLayout = sequenceFeedbackLayout(component, edges.filter((item) => localNodes.has(item.from)), options);
+      if (feedbackLayout.feedback.length > 1) {
+        const lane = feedbackLayout.feedback.findIndex((item) => item.from === edge.from && item.to === edge.to) + 1;
+        if (edgePosition.vertical) {
+          const right = Math.max(...edgePosition.nodes.map((node) => node.rect.left + node.rect.width));
+          const side = right + feedbackLayout.verticalLane + (lane - 1) * (edgePosition.feedbackLaneGap ?? feedbackLayout.verticalLane);
+          start = { x: from.rect.left + from.rect.width, y: center(from.rect).y };
+          end = { x: to.rect.left + to.rect.width, y: center(to.rect).y };
+          controls = [{ x: side, y: start.y }, { x: side, y: end.y }];
+        } else {
+          const bottom = Math.max(...edgePosition.nodes.map((node) => node.rect.top + node.rect.height)) + 64 * lane;
+          start = { x: center(from.rect).x, y: from.rect.top + from.rect.height };
+          end = { x: center(to.rect).x, y: to.rect.top + to.rect.height };
+          controls = [{ x: start.x, y: bottom }, { x: end.x, y: bottom }];
+        }
+        labelAt = curvePoint(start, end, controls, 0.5);
+        const labelOffset = edgePosition.vertical ? (edge.label ? edgeLabelWidth(edge.label, options) / 2 : 0) + 10
+          : EDGE_LABEL_HEIGHT / 2 + 10;
+        alternateLabelPoints = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8].flatMap((t) => {
+          const point = curvePoint(start, end, controls!, t);
+          return [point, ...[-1, 1].map((sign) => ({
+            x: point.x + (edgePosition.vertical ? sign * labelOffset : 0),
+            y: point.y + (edgePosition.vertical ? 0 : sign * labelOffset),
+          }))];
+        });
+        if (edgePosition.feedbackLaneGap !== undefined) {
+          // A narrow side band can show complete labels on two measured
+          // lines, inside the return arcs. Keep them clear of every other
+          // connector rather than masking a return path with a label box.
+          maximumLabelWidth = Math.min(128, feedbackLayout.verticalLane - 40);
+          const right = Math.max(...edgePosition.nodes.map((node) => node.rect.left + node.rect.width));
+          alternateLabelPoints.push(...[0.5, 0.4, 0.6, 0.3, 0.7, 0.25, 0.75, 0.2, 0.8, 0.1, 0.9].map((t) => ({
+            x: right + maximumLabelWidth! / 2 + 10,
+            y: curvePoint(start, end, controls!, t).y,
+          })));
+        }
+      } else if (edgePosition.wrapped) {
         const side = edgePosition.feedbackX!;
         start = { x: edgePosition.feedbackSide === 'left' ? from.rect.left : from.rect.left + from.rect.width, y: center(from.rect).y };
         end = { x: edgePosition.feedbackSide === 'left' ? to.rect.left : to.rect.left + to.rect.width, y: center(to.rect).y };
@@ -1232,14 +1301,15 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
     routes.push({ start, end, controls });
     const line = makeLine(`${component.id}-edge-${index}`, start, end, color, controls, edge.feedback);
     lines.push(component.presentation === 'steps' ? { ...line, width: 1.5 } : line);
-    if (edge.label) pendingLabels.push({ text: edge.label, edgeIndex: index, points: [labelAt, ...alternateLabelPoints], bounds: edgeBounds });
+    if (edge.label) pendingLabels.push({ text: edge.label, edgeIndex: index, points: [labelAt, ...alternateLabelPoints],
+      bounds: edgeBounds, maximumWidth: maximumLabelWidth });
   }
   for (const pending of pendingLabels) {
     let accepted: PPTTextElement | undefined;
     let lastError: Error | undefined;
     for (const point of pending.points) {
       try {
-        const label = edgeLabel(`${component.id}-edge-label-${pending.edgeIndex}`, pending.text, point, pending.bounds, component, options);
+        const label = edgeLabel(`${component.id}-edge-label-${pending.edgeIndex}`, pending.text, point, pending.bounds, component, options, pending.maximumWidth);
         if (position.nodes.some((node) => overlap(label, node.rect))) fail('edge label overlaps a diagram node');
         if (labels.some((existing) => overlap(label, existing, 4))) fail(`${component.topology} edge labels overlap; enlarge the diagram container`);
         if (routes.some((route, index) => index !== pending.edgeIndex
@@ -1336,12 +1406,9 @@ function compileDiagramForReview(component: DiagramComponent, nodeFontSize = NOD
     known.add(node.id);
   }
   if (component.edges !== undefined && !Array.isArray(component.edges)) fail('edges must be an array');
-  const edges: Array<{ from: string; to: string; label?: string }> = component.edges ?? (component.topology === 'branch' ? []
-    : component.sequenceGroups?.length ? component.sequenceGroups.flatMap((group) => group.nodeIds.slice(0, -1)
-        .map((from, index) => ({ from, to: group.nodeIds[index + 1]! })))
-    : component.nodes.slice(0, component.topology === 'cycle' ? undefined : -1).map((node, index) => ({
-        from: node.id, to: component.nodes[(index + 1) % component.nodes.length]!.id,
-      })));
+  // Review continuation must validate the same graph and retain implicit
+  // adjacent steps as well as every explicit return edge and its direction.
+  const edges = parseEdges(component);
   for (const edge of edges) if (!edge || !known.has(edge.from) || !known.has(edge.to)
     || edge.label !== undefined && typeof edge.label !== 'string') fail('an edge needs real source and destination nodes');
   if (component.annotation !== undefined && typeof component.annotation !== 'string') fail('annotation must be text');
@@ -1371,7 +1438,7 @@ function compileDiagramForReview(component: DiagramComponent, nodeFontSize = NOD
       return Number.isFinite(scale) ? { x: center.x + direction * dx * scale, y: center.y + direction * dy * scale } : center;
     };
     lines.push(makeLine(`${component.id}-edge-${index}`, port(from, origin, 1), port(to, destination, -1),
-      component.accentColor ?? '#D97706'));
+      component.accentColor ?? '#D97706', undefined, edge.feedback));
     if (edge.label) labels.push(makeText(`${component.id}-edge-label-${index}`, edge.label, {
       left: (origin.x + destination.x) / 2 - 80, top: (origin.y + destination.y) / 2 - 20, width: 160, height: 40,
     }, EDGE_FONT_SIZE, component.textColor ?? '#30343A', font));
@@ -1475,9 +1542,10 @@ async function compileMeasuredDiagram(
         width: Math.max(component.width, NODE_MAX_WIDTH + margin * 2) }, options, undefined, NODE_MAX_WIDTH, false).width)
       : component.nodes.map(() => vertical ? natural.height : natural.width);
     const along = nodeExtents.reduce((sum, extent) => sum + extent, 0) + gaps.reduce((sum, gap) => sum + gap, 0);
-    width = (vertical ? natural.width : along) + margin * 2 + (vertical && edges.some((edge) => edge.feedback) ? 58 : 0);
+    const feedbackLayout = sequenceFeedbackLayout(component, edges, options);
+    width = (vertical ? natural.width : along) + margin * 2 + (vertical ? feedbackLayout.verticalReserve : 0);
     height = (vertical ? along : Math.max(natural.height, labels.some(Boolean) ? 80 : 0)) + margin * 2
-      + (!vertical && edges.some((edge) => edge.feedback) ? 58 : 0);
+      + (!vertical ? feedbackLayout.horizontalReserve : 0);
     for (const label of labels) if (vertical && label) width = Math.max(width, edgeLabelWidth(label, options) + margin * 2);
   } else {
     width = Math.max(component.width, natural.width * component.nodes.length + margin * 2);

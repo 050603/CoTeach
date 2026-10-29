@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { PPTLineElement, PPTShapeElement, PPTTextElement } from '@openmaic/dsl';
 import { generateSceneContent } from '../src/scene-generator.js';
 import { compileMeasuredDiagramComponent, DiagramAllocationError } from '../src/diagram-compiler.js';
 import type { SceneOutline } from '../src/outline-types.js';
@@ -115,6 +116,65 @@ describe('native diagrams in the original single-response generation path', () =
       && node.top >= 180 && node.top + node.height <= 512)).toBe(true);
     expect(result.elements.filter((element) => element.type === 'line')).toHaveLength(6);
     expect(outline.visualIntent.diagram).toEqual(plan);
+  });
+
+  it.each([
+    { allocation: 'saved narrow', left: 60, top: 180, width: 400, height: 330, includeDetails: true },
+    { allocation: 'complete measured', left: 50, top: 140, width: 900, height: 372.5, includeDetails: false },
+  ])('replays a five-step process with two feedback paths in its $allocation region using one response', async ({ allocation: _allocation, includeDetails, ...rect }) => {
+    // Minimal public teaching content from the failed authoring response. Both
+    // returns are real relationships; neither may be removed to make it fit.
+    const plan = { topology: 'sequence' as const,
+      nodes: [{ id: 'scope', label: '确定领域与模式' }, { id: 'extract', label: '采集并抽取实体与关系' },
+        { id: 'align', label: '实体对齐与融合' }, { id: 'validate', label: '质量校验' }, { id: 'store', label: '存储并持续更新' }],
+      edges: [{ from: 'scope', to: 'extract' }, { from: 'extract', to: 'align' }, { from: 'align', to: 'validate' },
+        { from: 'validate', to: 'store' }, { from: 'validate', to: 'extract', label: '发现问题时返回修正' },
+        { from: 'validate', to: 'scope', label: '必要时修改模式' }] };
+    const outline = { ...page, title: '知识图谱的构建是一条可检查的流程', visualIntent: {
+      representation: 'native-diagram' as const, observationGoal: '检查五个构建环节及质量校验的两条修正路径', diagram: plan } };
+    const external = [
+      { id: 'title', type: 'text', left: 60, top: 50, width: 880, height: 64,
+        content: '<p style="font-size:28px;font-weight:bold;color:#1E3A8A">知识图谱的构建是一条可检查的流程</p>' },
+      ...(includeDetails ? [{ id: 'detail_list', type: 'text', left: 496, top: 238, width: 428, height: 142,
+        content: '<p style="font-size:16px;color:#334155"><strong>① 定范围</strong> → 实体类型、关系类型与约束</p><p style="font-size:16px;color:#334155"><strong>② 采集数据</strong> → 抽取实体与关系</p><p style="font-size:16px;color:#334155"><strong>③ 对齐融合</strong> → 合并同一对象的不同名称</p><p style="font-size:16px;color:#334155"><strong>④ 质量校验</strong> → 事实来源、模式约束、实体重复</p><p style="font-size:16px;color:#334155"><strong>⑤ 存入图数据库</strong> → 使用中持续更新</p>' }] : []),
+    ];
+    const response = JSON.stringify({ elements: external,
+      components: [{ type: 'diagram', id: 'kg_build_process', ...rect, ...plan,
+        accentColor: '#1E40AF', nodeFill: '#EFF6FF', textColor: '#1E293B' }] });
+    const before = structuredClone(outline), ai = vi.fn<AICallFn>(async () => response), failure = vi.fn();
+    const result = await generateSceneContent(outline, ai, { componentAuthoring: true, preserveNativeComposition: true,
+      nativeDesignBaseline: '4615a98d', textMeasure: measure, onFailure: failure });
+    expect(ai).toHaveBeenCalledOnce();
+    await expect(ai.mock.results[0]!.value).resolves.toBe(response);
+    expect(failure).not.toHaveBeenCalled();
+    if (!result || !('elements' in result)) throw new Error('Expected all five nodes and both feedback paths to survive');
+    for (const element of external) expect(result.elements.find((current) => current.id === element.id)).toMatchObject(element);
+    const nodes = result.elements.filter((element): element is PPTShapeElement => element.type === 'shape' && element.id.includes('-node-'));
+    const lines = result.elements.filter((element): element is PPTLineElement => element.type === 'line');
+    const labels = result.elements.filter((element): element is PPTTextElement => element.type === 'text' && element.id.includes('-edge-label-'));
+    expect(nodes.map((node) => node.text!.content.replace(/<[^>]+>/gu, ''))).toEqual(plan.nodes.map((node) => node.label));
+    expect(lines).toHaveLength(plan.edges.length);
+    expect(labels.map((label) => label.content.replace(/<[^>]+>/gu, ''))).toEqual(plan.edges.flatMap((edge) => edge.label ? [edge.label] : []));
+    const onBoundary = (point: number[], node: PPTShapeElement): boolean => {
+      const [x, y] = point as [number, number], tolerance = 0.001;
+      return x >= node.left - tolerance && x <= node.left + node.width + tolerance
+        && y >= node.top - tolerance && y <= node.top + node.height + tolerance
+        && [Math.abs(x - node.left), Math.abs(x - node.left - node.width),
+          Math.abs(y - node.top), Math.abs(y - node.top - node.height)].some((distance) => distance <= tolerance);
+    };
+    for (const [index, edge] of plan.edges.entries()) {
+      const line = lines.find((item) => item.id === `first-pass-component-0-edge-${index}`)!;
+      expect(line).toBeDefined();
+      expect(line.points).toEqual(['', 'arrow']);
+      expect(onBoundary([line.left + line.start[0], line.top + line.start[1]], nodes.find((node) => node.id.endsWith(`-node-${edge.from}`))!)).toBe(true);
+      expect(onBoundary([line.left + line.end[0], line.top + line.end[1]], nodes.find((node) => node.id.endsWith(`-node-${edge.to}`))!)).toBe(true);
+    }
+    expect(result.qualityDiagnostics ?? []).toEqual([]);
+    expect(lines.filter((line) => line.style === 'dashed')).toHaveLength(2);
+    if (includeDetails) expect(labels.some((label) => label.content.includes('<br>'))).toBe(true);
+    for (const node of plan.nodes) expect(result.contentBindings).toContainEqual({
+      sourceContentId: `diagram-node:${node.id}`, elementId: `first-pass-component-0-node-${node.id}` });
+    expect(outline).toEqual(before);
   });
 
   it.each([

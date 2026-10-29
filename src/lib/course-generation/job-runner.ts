@@ -39,7 +39,7 @@ import { assertRequiredTextbookFiguresAvailable, bindRequiredTextbookFiguresToOu
 import { formatCourseEvidenceContext, resolveCourseSourceSequenceContracts } from "@/lib/textbook/course-evidence-types";
 import { scopeSourceSequenceContracts } from '@/lib/textbook/source-sequence-use';
 import { scopeCourseTextbookFigures } from '@/lib/textbook/figure-use';
-import { hasExactKnowledgeLecturePageBudget, isNewSystemAiTimingPlan } from "@/lib/classroom/new-system-course";
+import { hasCompatibleKnowledgeLecturePageBudget, hasExactKnowledgeLecturePageBudget, isNewSystemAiTimingPlan } from "@/lib/classroom/new-system-course";
 import {
   adaptiveBranchGenerationSignature,
   selectAdaptiveBranchesForGeneration,
@@ -1835,7 +1835,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     if (!isNewSystemAiTimingPlan(timing, course.hours, course.content.stagePlan)
       || !testLessonIdsMatch
       || !updateBudgetMatches
-      || (!request.updateTarget && !hasExactKnowledgeLecturePageBudget(outlines, timing?.totalMinutes ?? 0))) {
+      || (!request.updateTarget && (!timing || !hasCompatibleKnowledgeLecturePageBudget(outlines, timing)))) {
       recordQualityDiagnostic('知识讲授页面的实际时长与已确认课程预算不一致，原页面与实际时长已保留待核对。');
     }
     const previousClassroomId = course.aiLearningClassroomId || course.content._openmaicClassroomId;
@@ -1918,7 +1918,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
           || (isTestLesson && !hasExactTestLessonBudget(candidate, request.testLesson, request.fullSceneCount))
           || (request.updateTarget && !hasExactUpdateTargetBudget(candidate,
             latestCourse.content._openmaicSceneOutlines as SceneOutline[] ?? [], request.updateTarget.affectedOutlineIds))
-          || (!request.updateTarget && !hasExactKnowledgeLecturePageBudget(candidate, timing?.totalMinutes ?? 0))) {
+          || (!request.updateTarget && (!timing || !hasCompatibleKnowledgeLecturePageBudget(candidate, timing)))) {
           recordQualityDiagnostic('容量修复后的实际时长与已确认预算不一致，已保留实际页面与时长待核对。');
         }
       },

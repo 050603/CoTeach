@@ -44,7 +44,7 @@
   .pbl-platform-theme .pbl-student-course-layout { grid-template-columns: minmax(220px, .34fr) minmax(0, .66fr); }
   .pbl-platform-theme .pbl-student-chapter-heading { flex-wrap: wrap; }
   .pbl-platform-theme .pbl-student-chapter-overview { margin-left: auto; }
-  .pbl-platform-theme .pbl-student-task-row { grid-template-columns: 32px minmax(0, 1fr) 16px; }
+  .pbl-platform-theme .pbl-student-task-row { grid-template-columns: 40px minmax(0, 1fr) 16px; }
   .pbl-platform-theme .pbl-student-task-state { grid-column: 2; grid-row: 2; text-align: left; }
   .pbl-platform-theme .pbl-student-task-row > svg { grid-column: 3; grid-row: 1; }
   .pbl-platform-theme .survey-workbench { grid-template-columns: minmax(0, 1fr); }

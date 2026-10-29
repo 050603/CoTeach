@@ -1,4 +1,5 @@
 @import "tailwindcss" source(none);
+@import "./control-focus.css";
 
 /* Scan only shipped UI sources; generated reports and build artifacts can contain malformed class-like text. */
 @source "../";
@@ -282,16 +283,6 @@ input,
 textarea,
 select {
   touch-action: manipulation;
-}
-
-@layer base {
-  /* A fallback for keyboard navigation. Inputs and editors own their focus
-     surface; their utilities or scoped styles must be able to replace this
-     without a second frame, changed corners, or overridden ring shadows. */
-  :where(:focus-visible) {
-    outline: 2px solid var(--pbl-focus-color, var(--pbl-teacher));
-    outline-offset: -2px;
-  }
 }
 
 /* Monaco's internal typing targets are not the visible editor boundary.

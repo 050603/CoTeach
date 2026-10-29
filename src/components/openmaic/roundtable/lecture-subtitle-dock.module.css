@@ -150,9 +150,7 @@
   color: #334155;
 }
 
-/* Leave room to place even a short latest answer at the top of the reader. */
 .chatAnswer:last-of-type {
-  min-height: 100%;
   margin-bottom: 0;
 }
 

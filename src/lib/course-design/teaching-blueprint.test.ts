@@ -20,6 +20,7 @@ import { compileDiagramComponent } from "@openmaic/generation";
 import type { TeachingBlueprintUnit, TeachingExplanationNode } from "@/lib/session/types";
 import { assertSourceSequencesInOutlines, bindRequiredTextbookFiguresToBlueprint } from "@/lib/textbook/course-visual-binding";
 import { PPT_PAGE_PLANNING_CONTRACT, PPT_PAGE_PLANNING_GUIDANCE } from './legacy-ppt-page-planning-contract';
+import { knowledgeLectureContentBudget } from '@/lib/classroom/knowledge-lecture-budget';
 
 it("uses confirmed class readiness in planning and invalidates cached plans when it changes", () => {
   const base = input();
@@ -2677,6 +2678,9 @@ describe("teaching blueprint compiler", () => {
     const fingerprint = teachingBlueprintInputFingerprint(base);
     expect(teachingBlueprintInputFingerprint({ ...base, assessmentMode: "constructed-response" })).not.toBe(fingerprint);
     expect(teachingBlueprintInputFingerprint({ ...base, totalDurationSec: 1_740 })).not.toBe(fingerprint);
+    const classroomTimeBudget = knowledgeLectureContentBudget(base.totalDurationSec / 0.75);
+    expect(teachingBlueprintInputFingerprint({ ...base, classroomTimeBudget })).not.toBe(fingerprint);
+    expect(buildTeachingBlueprintPrompt({ ...base, classroomTimeBudget }).user).toContain("不再打折");
     expect(teachingBlueprintInputFingerprint({ ...base, sourceContext: `${base.sourceContext}\n新增材料` })).not.toBe(fingerprint);
     const priorSourceExamples = [{ knowledgePointIds: ["kp-train"], workedExample: "观察植物照片", sourceQuote: "训练集用于学习模型参数。", imagePlanned: true }];
     expect(teachingBlueprintInputFingerprint({ ...base, priorSourceExamples })).not.toBe(fingerprint);

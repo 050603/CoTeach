@@ -6,7 +6,7 @@ import { StudentClassroomFinishedState } from "./student-classroom-finished-stat
 
 vi.mock("@/lib/session/store", () => ({ useSession: () => ({ studentId: "student" }) }));
 vi.mock("@/components/views/student/ai-learning", () => ({ AiLearningView: ({ course }: { course: Course }) => <div>复习课件：{course.aiLearningClassroomId}</div> }));
-vi.mock("@/components/evaluation/student-evaluation", () => ({ StudentPblEvaluation: ({ initialTab }: { initialTab?: string }) => <section aria-label="课后项目评价">{initialTab === "results" ? "已发布的评价反馈" : "评价填写"}</section> }));
+vi.mock("@/components/evaluation/student-evaluation", () => ({ StudentEvaluationFeedback: () => <section aria-label="课后项目评价">已发布的评价反馈</section> }));
 vi.mock("@/components/views/student/knowledge-lecture-board", () => ({ KnowledgeLectureBoard: ({ readOnly, attempt }: { readOnly?: boolean; attempt: KnowledgeLectureAttempt }) => <div role="dialog" aria-label="AI 讲题" data-readonly={readOnly}>{attempt.questions[0].answer}</div> }));
 
 const attempt: KnowledgeLectureAttempt = {
@@ -32,8 +32,8 @@ describe("student classroom finished state", () => {
   });
 
   it("makes published PBL feedback reachable after a V2 classroom has finished", () => {
-    render(<StudentClassroomFinishedState course={{ ...course, evaluationContractVersion: 2 }} />);
-    fireEvent.click(screen.getByRole("button", { name: "项目评价" }));
+    render(<StudentClassroomFinishedState course={{ ...course, aiLearningClassroomId: undefined, evaluationContractVersion: 2 }} />);
+    fireEvent.click(screen.getByRole("button", { name: "评价反馈" }));
     expect(screen.getByRole("region", { name: "课后项目评价" })).toHaveTextContent("已发布的评价反馈");
   });
 

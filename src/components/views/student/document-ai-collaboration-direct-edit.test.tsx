@@ -133,12 +133,18 @@ it('previews an explicit instruction and only persists after the student applies
   expect(state.confirm).not.toHaveBeenCalled();
   expect(state.decision).not.toHaveBeenCalled();
   expect(state.member.pendingDelivery?.previewReady).toBe(true);
+  expect(state.member.messages.at(-1)?.change).toMatchObject({
+    title: '整理观察记录', status: 'pending',
+    actions: [expect.objectContaining({ operation: 'replace', targetText: '周一记录了 3.5 升，周二记录了 8 升。' })],
+  });
   expect(screen.getByTestId('document')).toHaveTextContent(beforeHtml);
   act(() => state.member.onAdoptDelivery()); await tick();
   expect(state.resolve).toHaveBeenCalledWith('accepted');
   expect(screen.getByTestId('document')).toHaveTextContent(afterHtml);
   expect(state.persist).toHaveBeenCalledWith(expect.objectContaining({ content: afterHtml, expectedVersion: 1 }));
   expect(state.member.pendingDelivery).toBeNull();
+  expect(state.member.messages.at(-1)?.change?.status).toBe('adopted');
+  expect(state.member.messages.at(-1)?.change?.actions[0].content).toContain('3.5 升');
   expect(state.member.messages.at(-1)?.content).not.toContain('已按你的要求修改文档');
   expect(state.confirm).toHaveBeenCalledWith('course-1', 'confirmation-1', 'confirmed');
   expect(state.decision).toHaveBeenCalledWith(expect.objectContaining({ decision: 'adopted', reason: expect.stringContaining('审阅独立交付') }));
@@ -149,6 +155,7 @@ it('previews an explicit instruction and only persists after the student applies
   expect(state.persist).toHaveBeenLastCalledWith(expect.objectContaining({ content: beforeHtml, expectedVersion: 2 }));
   expect(state.decision).toHaveBeenLastCalledWith(expect.objectContaining({ decision: 'rejected', reason: expect.stringContaining('撤销') }));
   expect(state.confirm).toHaveBeenCalledOnce();
+  expect(state.member.messages.at(-1)?.change?.status).toBe('undone');
 });
 
 it('keeps a selected-text edit pending until the student accepts it', async () => {
@@ -165,6 +172,9 @@ it('keeps a selected-text edit pending until the student accepts it', async () =
   expect(state.resolve).toHaveBeenCalledWith('accepted');
   expect(state.apply).not.toHaveBeenCalled();
   expect(state.member.pendingChange).toBeNull();
+  expect(state.member.messages.at(-1)?.change).toMatchObject({
+    status: 'adopted', actions: [expect.objectContaining({ targetText: '周一', content: '星期一' })],
+  });
   expect(screen.getByTestId('document')).toHaveTextContent('星期一');
   expect(state.persist).toHaveBeenCalledWith(expect.objectContaining({ content: beforeHtml.replace('周一', '星期一') }));
 });
@@ -187,6 +197,7 @@ it('keeps a failed operation for review and explicitly reports that the document
   await mount(); await submit();
   expect(state.member.pendingDelivery?.error).toContain('尚未修改文档');
   expect(state.member.pendingDelivery?.error).toContain('多个相同');
+  expect(state.member.messages.at(-1)?.change?.status).toBe('pending');
   expect(screen.getByTestId('document')).toHaveTextContent(beforeHtml);
   expect(state.persist).not.toHaveBeenCalled(); expect(state.confirm).not.toHaveBeenCalled();
   expect(state.decision).not.toHaveBeenCalled();
@@ -229,6 +240,7 @@ it('preserves student edits made while the AI response is in flight', async () =
   expect(state.apply).not.toHaveBeenCalled(); expect(state.member.pendingDelivery).toBeNull();
   expect(screen.getByTestId('document')).toHaveTextContent(newerHtml);
   expect(state.member.messages.at(-1)?.content).toContain('文稿或对话已更新');
+  expect(state.member.messages.at(-1)?.change?.status).toBe('reference');
 });
 
 it('recovers an explicit request after refresh as a reviewable result without automatically writing again', async () => {
@@ -257,6 +269,19 @@ it('keeps a completed retry reviewable instead of automatically repeating the re
   expect(state.post).toHaveBeenCalledTimes(2);
   expect(state.apply).not.toHaveBeenCalled();
   expect(state.member.pendingDelivery?.title).toBe('整理观察记录');
+});
+
+it('retains a read-only change record when recovering a request without a local snapshot', async () => {
+  state.history.mockImplementation(async () => Response.json({ conversationId: 'legacy', messages: [],
+    requests: [{ requestId: 'other-tab-request', status: 'processing', message: request, intent: 'delegate' }],
+  }));
+  await mount(); await tick();
+  expect(state.receipt).toHaveBeenCalledWith('other-tab-request');
+  expect(state.member.messages.at(-1)?.change).toMatchObject({
+    status: 'reference', title: '整理观察记录', actions: [expect.objectContaining({ operation: 'replace' })],
+  });
+  expect(state.member.pendingDelivery).toBeNull();
+  expect(state.persist).not.toHaveBeenCalled();
 });
 
 it('does not claim a document edit when the returned delivery contains no document operations', async () => {
@@ -292,4 +317,20 @@ it.each(['reject', 'revise', 'document-control'] as const)('rejects a delivery p
   expect(state.confirm).toHaveBeenCalledWith('course-1', 'confirmation-1', 'rejected');
   expect(state.persist).not.toHaveBeenCalled();
   expect(screen.getByTestId('document')).toHaveTextContent(beforeHtml);
+  expect(state.member.messages.at(-1)?.change?.status).toBe(decision === 'revise' ? 'revision' : 'rejected');
+  expect(state.member.messages.at(-1)?.change?.actions[0].content).toContain('3.5 升');
+});
+
+it('restores the recorded change and its decision with conversation history', async () => {
+  state.history.mockImplementation(async () => Response.json({ conversationId: 'legacy', requests: [], messages: [{
+    id: 'old-edit', role: 'agent', content: '具体改动已准备好。', createdAt: '2026-10-29T01:00:00Z',
+    change: { contributionId: 'old-contribution', title: '补充日期', status: 'rejected',
+      actions: [{ operation: 'append', targetText: '', content: '记录日期：周一。', description: '补充日期' }] },
+  }] }));
+  await mount();
+  expect(state.member.messages).toEqual([expect.objectContaining({
+    id: 'old-edit', change: expect.objectContaining({ status: 'rejected', actions: [expect.objectContaining({ content: '记录日期：周一。' })] }),
+  })]);
+  expect(state.member.pendingDelivery).toBeNull();
+  expect(state.persist).not.toHaveBeenCalled();
 });

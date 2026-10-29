@@ -2,7 +2,7 @@
 
 import Image from "next/image";
 import Link from "next/link";
-import { useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, BookOpen, Download, Edit3, FileText, PlayCircle } from "lucide-react";
 import { OpenMaicResourcePlayer } from "@/components/openmaic-bridge/openmaic-resource-player";
 import { StudentPdfResourceViewer } from "@/components/classroom/simple-stage-resources";
@@ -15,15 +15,26 @@ import { normalizePblCourseConfig } from "@/lib/pbl-course-config";
 import { DocumentContentMonitorSetting } from "@/components/teacher/document-content-monitor-setting";
 import { courseResourceTypeLabel } from "@/lib/user-facing-labels";
 import type { Course, CourseResource, OpenMaicSceneOutlineSnapshot, TeacherResourceScene } from "@/lib/session/types";
-import type { ResourcePackageStage } from "@/lib/resource-package/types";
+import { getEnabledResourcePackageStages, RESOURCE_PACKAGE_STAGE_KEYS, RESOURCE_PACKAGE_STAGE_LABELS, type ResourcePackageStage } from "@/lib/resource-package/types";
+import { uploadMultipartWithReceipt } from "@/lib/browser/upload-request";
+import { useSession } from "@/lib/session/store";
 import styles from "./page.module.css";
 
-export function courseDetailStages(course: Course): Array<ResourcePackageStage | {
-  key: string; title: string; durationMin: null; requirements: string; outputs: string; teacherActions: string; aiActions: string;
-}> {
-  if (course.content.stagePlan?.stages.length) return course.content.stagePlan.stages;
-  return course.stages.map((stage) => ({ key: stage.key, title: stage.label, durationMin: null,
-    requirements: stage.description, outputs: "", teacherActions: "", aiActions: "" }));
+export function courseDetailStages(course: Course): ResourcePackageStage[] {
+  const plan = course.content.stagePlan;
+  return RESOURCE_PACKAGE_STAGE_KEYS.map((key) => {
+    const planned = plan?.stages.find((stage) => stage.key === key);
+    const saved = course.stages.find((stage) => stage.key === key);
+    return { key,
+      durationMin: planned?.durationMin ?? null, requirements: planned?.requirements ?? saved?.description ?? "",
+      outputs: planned?.outputs ?? "", teacherActions: planned?.teacherActions ?? "", aiActions: planned?.aiActions ?? "", ...planned,
+      title: RESOURCE_PACKAGE_STAGE_LABELS[key],
+      enabled: key === "ai-learning" || (plan?.stageMode === "configurable" ? planned?.enabled === true : Boolean(planned || saved)) };
+  });
+}
+
+export function courseDetailActiveStages(course: Course): ResourcePackageStage[] {
+  return getEnabledResourcePackageStages({ stageMode: "configurable", stages: courseDetailStages(course) });
 }
 
 function Panel({ title, description, editHref, children }: {
@@ -42,12 +53,14 @@ function ReadValue({ label, value }: { label: string; value?: string }) {
   return <div className={styles.readValue}><h3>{label}</h3><p>{value?.trim() || "尚未填写"}</p></div>;
 }
 
-export function CourseDetailOverview({ course, returnTo, onSelectStage }: {
+export function CourseDetailOverview({ course, returnTo, onSelectStage, onToggleStage, savingStageKey, stageSettingsError }: {
   course: Course; returnTo: string; onSelectStage: (key: string) => void;
+  onToggleStage?: (key: string, enabled: boolean) => void; savingStageKey?: string; stageSettingsError?: string;
 }) {
   const stages = courseDetailStages(course);
   const objectives = course.learningObjectives ?? [];
   const minutes = course.content.stagePlan?.totalMinutes;
+  const activeStages = courseDetailActiveStages(course);
   const studentPages = (course.content._openmaicSceneOutlines ?? []).filter((item) => item.audience !== "teacher");
   return <div className={styles.panelStack}>
     <Panel title="这门课要做什么" editHref={courseEditorHref(course.id, "design", { section: "materials", returnTo })}>
@@ -55,7 +68,7 @@ export function CourseDetailOverview({ course, returnTo, onSelectStage }: {
       <dl className={styles.metrics}>
         <div><dt>教学对象</dt><dd>{course.grade || "尚未填写"}</dd></div>
         <div><dt>课程时长</dt><dd>{minutes ? `${minutes} 分钟` : course.hours ? `${Math.round(course.hours * 60)} 分钟` : "尚未规划"}</dd></div>
-        <div><dt>教学阶段</dt><dd>{stages.length ? `${stages.length} 个` : "尚未规划"}</dd></div>
+        <div><dt>教学阶段</dt><dd>{`${activeStages.length} / 5 开启`}</dd></div>
         <div><dt>知识讲授页面</dt><dd>{studentPages.length ? `${studentPages.length} 页` : "尚未生成"}</dd></div>
       </dl>
       <div className={styles.readGrid}>
@@ -65,13 +78,18 @@ export function CourseDetailOverview({ course, returnTo, onSelectStage }: {
       <div className={styles.readValue}><h3>学习目标</h3>{objectives.length ? <ol className={styles.objectives}>{objectives.map((objective, index) => <li key={`${index}-${objective}`}>{objective}</li>)}</ol> : <p>尚未填写</p>}</div>
     </Panel>
     <Panel title="教学流程" description="按授课顺序浏览任务、师生分工与课前资源。">
-      {stages.length ? <ol className={styles.stageOverview}>{stages.map((stage, index) => <li key={stage.key}>
-        <button type="button" onClick={() => onSelectStage(stage.key)}>
+      {stages.length ? <ol className={styles.stageOverview}>{stages.map((stage, index) => <li className="flex items-center gap-3" key={stage.key}>
+        <button className="min-w-0" type="button" onClick={() => onSelectStage(stage.key)}>
           <span className={styles.stageNumber}>{String(index + 1).padStart(2, "0")}</span>
-          <span className={styles.stageOverviewCopy}><strong>{stage.title}</strong><span>{stage.requirements || "查看本阶段教学内容"}</span></span>
+          <span className={styles.stageOverviewCopy}><strong>{RESOURCE_PACKAGE_STAGE_LABELS[stage.key]}</strong><span>{stage.requirements || "查看与补充本阶段资料"}</span></span>
           <span className={styles.stageDuration}>{stage.durationMin ? `${stage.durationMin} 分钟` : "未分配时长"}</span><ArrowRight size={17}/>
         </button>
+        <label className="flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap text-xs text-slate-600">
+          <input aria-label={`${RESOURCE_PACKAGE_STAGE_LABELS[stage.key]}阶段`} checked={activeStages.some((active) => active.key === stage.key)} className="size-4 accent-[var(--pbl-teacher)]" disabled={stage.key === "ai-learning" || Boolean(savingStageKey) || !onToggleStage} onChange={(event) => onToggleStage?.(stage.key, event.target.checked)} role="switch" type="checkbox" />
+          <span>{savingStageKey === stage.key ? "保存中…" : stage.key === "ai-learning" ? "始终开启" : activeStages.some((active) => active.key === stage.key) ? "开启" : "关闭"}</span>
+        </label>
       </li>)}</ol> : <p className={styles.empty}>教学安排尚未生成。可返回课程生成页继续备课。</p>}
+      {stageSettingsError ? <p className="mt-3 text-sm text-red-700" role="alert">{stageSettingsError}</p> : null}
     </Panel>
     <div className={styles.quickLinks}>
       <Link href={courseDetailHref(course.id, { view: "materials" })}><BookOpen size={19}/><span><strong>课程资料</strong><span>资源包、教材依据与教师补充</span></span><ArrowRight size={16}/></Link>
@@ -87,6 +105,7 @@ export function CourseDetailContent({ course, stageKey, selectedOutline, section
   const [directoryOpen, setDirectoryOpen] = useState(false);
   const directoryToggle = useRef<HTMLButtonElement>(null);
   const stages = courseDetailStages(course);
+  const activeStages = courseDetailActiveStages(course);
   const stage = stages.find((item) => item.key === stageKey);
   const isLecture = stageKey === "ai-learning";
   const outlines = (course.content._openmaicSceneOutlines ?? []).filter((item) => item.audience !== "teacher"
@@ -108,10 +127,11 @@ export function CourseDetailContent({ course, stageKey, selectedOutline, section
     {stage && "checkpoints" in stage && stage.checkpoints?.length ? <details className={styles.fold}><summary>过程检查点</summary><ul>{stage.checkpoints.map((point) => <li key={point}>{point}</li>)}</ul></details> : null}
   </>;
   return <div className={styles.panelStack}>
-    <nav className={styles.stageNav} aria-label="教学阶段">{stages.map((item, index) => <button
+    <nav className={styles.stageNav} aria-label="教学阶段">{activeStages.map((item) => <button
       key={item.key} type="button" aria-current={item.key === stageKey ? "step" : undefined} onClick={() => onSelectStage(item.key)}>
-      <span>{String(index + 1).padStart(2, "0")}</span>{item.title}
+      <span>{String(stages.findIndex((stage) => stage.key === item.key) + 1).padStart(2, "0")}</span>{item.title}
     </button>)}</nav>
+    {stage && !activeStages.some((active) => active.key === stage.key) ? <p className={styles.source}>本阶段已关闭，仍可查看和补充资料与活动。</p> : null}
     {isLecture ? <details className={styles.fold}><summary>知识讲授任务与分工{stage?.durationMin ? ` · ${stage.durationMin} 分钟` : ""}</summary>{responsibilities}
       <Link className={styles.textAction} href={courseEditorHref(course.id, "design", { section: "stage-plan", returnTo })}><Edit3 size={15}/>编辑阶段安排</Link>
     </details> : <Panel title={stage?.title ?? "教学内容"} description={stage?.durationMin ? `计划 ${stage.durationMin} 分钟` : undefined}
@@ -142,10 +162,74 @@ export function CourseDetailContent({ course, stageKey, selectedOutline, section
       </div>
     </section> : null}
     {!isLecture || resources.length || teacherResources.length ? <Panel title="本阶段授课资源">
+      <StageResourceUpload courseId={course.id} courseVersion={course.version} key={`${course.id}:${stageKey}`} stageKey={stageKey} />
       {resources.length ? <div className={styles.resourceList}>{resources.map((resource) => <CourseAttachment key={resource.id} courseId={course.id} resource={resource}/>)}</div> : null}
       {teacherResources.map((resource) => <TeacherResourcePreview key={resource.id} classroomId={teacherClassroomId} resource={resource}/>)}
       {!resources.length && !teacherResources.length ? <p className={styles.empty}>本阶段暂无独立课件，可按上方教学任务与要求开展活动。</p> : null}
     </Panel> : null}
+  </div>;
+}
+
+function StageResourceUpload({ courseId, courseVersion, stageKey }: { courseId: string; courseVersion?: number; stageKey: string }) {
+  const session = useSession();
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState("");
+  const receiptKey = `openpbl:stage-resource-binding:${encodeURIComponent(courseId)}:${encodeURIComponent(stageKey)}`;
+  const [pending, setPending] = useState<{ id: string; fileName: string } | null>(null);
+  const [receiptLoaded, setReceiptLoaded] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      try {
+        const saved = JSON.parse(window.sessionStorage.getItem(receiptKey) ?? "null") as { id?: unknown; fileName?: unknown } | null;
+        setPending(saved && typeof saved.id === "string" && typeof saved.fileName === "string" ? { id: saved.id, fileName: saved.fileName } : null);
+      } catch { setPending(null); }
+      setReceiptLoaded(true);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [receiptKey]);
+  function remember(value: { id: string; fileName: string } | null) {
+    setPending(value);
+    try { if (value) window.sessionStorage.setItem(receiptKey, JSON.stringify(value)); else window.sessionStorage.removeItem(receiptKey); } catch { /* The in-memory receipt remains available. */ }
+  }
+  async function attach(upload: { id: string; fileName: string }) {
+    const response = await fetch(`/api/courses/${courseId}/stage-settings`, { method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "attach-resource", stageKey, uploadId: upload.id, expectedVersion: courseVersion }) });
+    const payload = await response.json() as { code?: string; message?: string; error?: string };
+    if (!response.ok) {
+      if (response.status === 409 && payload.code === "VERSION_CONFLICT") {
+        await session.refresh("teacher");
+        throw new Error("课程版本已更新，请再次保存已上传资料。");
+      }
+      throw new Error(payload.message || payload.error || "文件已上传，尚未保存到课程，请重试保存资料。");
+    }
+    await session.refresh("teacher");
+    remember(null);
+  }
+  async function upload(file: File) {
+    setUploading(true);
+    setError("");
+    try {
+      const body = new FormData();
+      body.append("file", file); body.append("title", file.name); body.append("courseId", courseId); body.append("stageKey", stageKey); body.append("bindAsCourseResource", "true");
+      const response = await uploadMultipartWithReceipt(`course-resource:${courseId}:${stageKey}`, file, body);
+      const payload = await response.json() as { id: string; message?: string; error?: string; boundToCourse?: boolean };
+      if (!response.ok) throw new Error(payload.message || payload.error || "资料上传失败，请重试。");
+      if (payload.boundToCourse) await session.refresh("teacher");
+      else {
+        const receipt = { id: payload.id, fileName: file.name };
+        remember(receipt);
+        await attach(receipt);
+      }
+    } catch (cause) { setError(cause instanceof Error ? cause.message : "资料上传失败，请重试。"); }
+    finally { setUploading(false); }
+  }
+  return <div className="mb-3">
+    <label className={`${styles.textAction} cursor-pointer`}>{uploading ? "保存中…" : "补充阶段资料"}<input aria-label="补充阶段资料" className="sr-only" disabled={!receiptLoaded || uploading || Boolean(pending)} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void upload(file); }} type="file" /></label>
+    {pending ? <div className="text-sm text-slate-600"><span>{pending.fileName} · 尚未保存到课程</span><button className={`${styles.textAction} ml-3`} disabled={uploading} onClick={() => {
+      setUploading(true); setError("");
+      void attach(pending).catch((cause) => setError(cause instanceof Error ? cause.message : "资料保存失败，请重试。")).finally(() => setUploading(false));
+    }} type="button">重新保存资料</button><button className={`${styles.textAction} ml-3`} disabled={uploading} onClick={() => { remember(null); setError(""); }} type="button">取消</button></div> : null}
+    {error ? <p className="text-sm text-red-700" role="alert">{error}</p> : null}
   </div>;
 }
 

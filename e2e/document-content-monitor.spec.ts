@@ -3,6 +3,7 @@ import { SignJWT } from "jose";
 import { browserLearningEventReceipt, createBrowserActionReceipts } from "../scripts/lib/classroom-acceptance-action-receipts.mjs";
 import { DEFAULT_STAGES, type ClassroomSubmission, type Course } from "../src/lib/session/types";
 import { DEFAULT_PBL_COURSE_CONFIG } from "../src/lib/pbl-course-config";
+import { RESOURCE_PACKAGE_STAGE_KEYS } from "../src/lib/resource-package/types";
 import type { ContentMonitorCheckInput, ContentMonitorEvent, ContentMonitorEventAction, ContentMonitorReceipt } from "../src/lib/project-practice/content-monitor-contract";
 
 // Real browser/editor behavior with mocked APIs only. Unknown business requests
@@ -49,8 +50,10 @@ async function fixture(page: Page, role: "student" | "teacher", enabled = true) 
       content: `<p>${initialText}</p>`, version: 1, createdAt: now, updatedAt: now }],
     content: { pblOutline: "", knowledgePoints: [], lessonOutline: [], evaluationPlan: { dimensions: [], overallRubric: "" },
       stagePlan: { schemaVersion: 2, source: "resource-package", totalMinutes: 45, lessonCount: 1, minutesPerLesson: 45,
-        projectTask: requirement, stages: [{ key: "make", title: "项目实践", durationMin: 25, requirements: requirement,
-          outputs: "形成有证据的照明改进方案。", teacherActions: "结合学生说明核实来源。", aiActions: "辅助整理已有观察记录。" }],
+        projectTask: requirement, stages: RESOURCE_PACKAGE_STAGE_KEYS.map((key, index) => ({ key, title: stages[index]!.label,
+          durationMin: [5, 10, 25, 3, 2][index]!, requirements: key === "make" ? requirement : "",
+          outputs: key === "make" ? "形成有证据的照明改进方案。" : "", teacherActions: key === "make" ? "结合学生说明核实来源。" : "",
+          aiActions: key === "make" ? "辅助整理已有观察记录。" : "" })),
         evaluationCriteria: "论证合理，记录真实。", reflectionQuestions: [], aiUsagePolicy: "AI 可辅助整理，核心分析需自己完成。" } },
     uiState: { classroomTiming: { schemaVersion: 1, status: "paused", sessionStartedAt: now, pausedAt: now, activeStageKey: "make", updatedAt: now,
       stages: stages.map((stage, index) => ({ stageKey: stage.key, label: stage.label, basePlannedSec: 600, adjustmentSec: 0, elapsedSec: 0, status: index === 2 ? "active" : "completed" })) } },
@@ -85,7 +88,6 @@ async function fixture(page: Page, role: "student" | "teacher", enabled = true) 
     if (path === `/api/courses/${courseId}/events`) return json({ events: [], nextCursor: "0", hasMore: false, courseVersion: course.version });
     if (path === `/api/courses/${courseId}/presence`) return json({ members: [], degraded: false });
     if (path === `/api/courses/${courseId}/projection`) return json({ courseVersion: course.version, resourceProjection: null, teacherResourceProjection: null });
-    if (path === `/api/courses/${courseId}/public-discussion`) return json({ enabled: false, session: null });
     if (path === `/api/courses/${courseId}/actions`) {
       const body = request.postDataJSON();
       const previous = actionReceipts.lookup(body);
@@ -238,6 +240,58 @@ test("mock student: disabled monitoring leaves mobile paste and saving available
   expect(data.unknownRequests).toEqual([]);
 });
 
+for (const viewport of [{ width: 1280, height: 800 }, { width: 1024, height: 576 }, { width: 390, height: 844 }, { width: 320, height: 568 }]) {
+  test(`mock student: monitor explanation wraps cleanly and matches on hover and click at ${viewport.width}`, async ({ page }, info) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize(viewport);
+    const data = await fixture(page, "student");
+    await page.goto(`/student/ai-collaboration/${courseId}`);
+    const status = page.getByRole("button", { name: "AI 协作检查已开启，查看说明", exact: true });
+    await expect(status).toBeVisible();
+
+    const checkPanel = async (panel: Locator) => {
+      await expect(panel).toBeVisible();
+      await expect(panel.getByText("检查范围", { exact: true })).toBeVisible();
+      await expect(panel.getByText("不自动扣分", { exact: true })).toBeVisible();
+      await expect(panel.getByText("不影响编辑和提交", { exact: true })).toBeVisible();
+      const conclusion = panel.getByText("不代表内容由 AI 生成。", { exact: true });
+      await expect(conclusion).toBeVisible();
+      expect(await conclusion.evaluate(element => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        return range.getClientRects().length;
+      })).toBe(1);
+      await expectFits(page, panel);
+      return panel.evaluate(element => {
+        const style = getComputedStyle(element);
+        return { width: element.getBoundingClientRect().width, radius: style.borderRadius, border: style.border, shadow: style.boxShadow, text: element.textContent };
+      });
+    };
+
+    let hoverAppearance: Awaited<ReturnType<typeof checkPanel>> | undefined;
+    if (viewport.width > 600) {
+      await status.hover();
+      const tooltip = page.getByRole("tooltip");
+      hoverAppearance = await checkPanel(tooltip);
+      await page.screenshot({ path: info.outputPath("monitor-hover.png"), fullPage: true });
+    }
+    await status.click();
+    const explanation = page.getByRole("dialog", { name: "AI 协作检查说明", exact: true });
+    const clickAppearance = await checkPanel(explanation);
+    if (hoverAppearance) expect(clickAppearance).toEqual(hoverAppearance);
+    await expect(page.getByRole("tooltip")).toBeHidden();
+    await page.screenshot({ path: info.outputPath("monitor-click.png"), fullPage: true });
+    await explanation.screenshot({ path: info.outputPath("monitor-card.png") });
+    await page.keyboard.press("Escape");
+    await expect(explanation).toBeHidden();
+    await expect(page.getByRole("tooltip")).toBeHidden();
+    await expect(status).toBeFocused();
+    expect(data.checks).toHaveLength(0);
+    expect(data.errors).toEqual([]);
+    expect(data.unknownRequests).toEqual([]);
+  });
+}
+
 for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
   test(`mock student: compact header explanation and usable revision note at ${viewport.width}`, async ({ page }, info) => {
     test.setTimeout(60_000);
@@ -273,7 +327,7 @@ for (const viewport of [{ width: 1280, height: 800 }, { width: 390, height: 844 
     await page.getByRole("button", { name: /^修改说明.*已填写/ }).click();
     await expect(revision.getByRole("textbox")).toHaveValue(note);
     await page.keyboard.press("Escape");
-    await page.getByRole("button", { name: "提交最终版", exact: true }).click();
+    await page.getByRole("button", { name: "提交作品", exact: true }).click();
     await expect.poll(() => data.finalized.at(-1)?.revisionNote).toBe(note);
     await expect(page.getByRole("link", { name: "下载第 1 版 Word", exact: true })).toBeVisible();
     expect(data.checks).toHaveLength(0);

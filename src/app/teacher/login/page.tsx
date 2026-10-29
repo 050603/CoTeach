@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { ArrowRight, Lock, User } from "lucide-react";
@@ -11,21 +11,9 @@ function TeacherLoginPageContent() {
   const search = useSearchParams();
   const redirect = normalizeTeacherRedirect(search.get("redirect"));
   const sessionExpired = search.get("reason") === "session-expired";
-  const [bootstrapAvailable, setBootstrapAvailable] = useState(false);
-
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let active = true;
-    fetch("/api/platform/auth/teacher-register", { cache: "no-store" })
-      .then(async (response) => {
-        const data = await response.json().catch(() => ({}));
-        if (active) setBootstrapAvailable(response.ok && data.mode === "bootstrap" && data.available === true);
-      })
-      .catch(() => undefined);
-    return () => { active = false; };
-  }, []);
+  const [applicationBlocked, setApplicationBlocked] = useState(false);
 
   async function onSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -38,6 +26,7 @@ function TeacherLoginPageContent() {
       return;
     }
     setError(null);
+    setApplicationBlocked(false);
     setSubmitting(true);
     try {
       const res = await fetch("/api/platform/auth/teacher-login", {
@@ -49,6 +38,7 @@ function TeacherLoginPageContent() {
       const data = await res.json().catch(() => null);
       if (!res.ok) {
         setError(data?.message ?? "登录失败");
+        setApplicationBlocked(data?.code === "TEACHER_PENDING" || data?.code === "TEACHER_REJECTED");
         return;
       }
       const sessionResponse = await fetch("/api/auth/me", {
@@ -57,7 +47,7 @@ function TeacherLoginPageContent() {
         headers: { "X-OpenPBL-Role": "teacher" },
       });
       const session = await sessionResponse.json().catch(() => null);
-      if (!sessionResponse.ok || session?.user?.role !== "teacher") {
+      if (!sessionResponse.ok || !["teacher", "admin"].includes(session?.user?.role)) {
         setError("浏览器未能保存登录状态。请允许本站使用 Cookie，并确认通过 HTTPS 地址访问后重试。");
         return;
       }
@@ -76,7 +66,6 @@ function TeacherLoginPageContent() {
     >
       <div className="pbl-auth-form-stack">
         {sessionExpired ? <p role="status" className="pbl-auth-notice pbl-auth-notice-warning">原登录状态已失效，请重新登录。</p> : null}
-        {bootstrapAvailable ? <p role="status" className="pbl-auth-notice">当前还没有教师账号。<Link href="/teacher/register">创建首个教师账号</Link> 后即可开始使用。</p> : null}
 
         <form className="pbl-auth-fields" onSubmit={onSubmit}>
           <label className="pbl-auth-field">
@@ -122,6 +111,7 @@ function TeacherLoginPageContent() {
               {error}
             </p>
           ) : null}
+          {applicationBlocked ? <Link className="pbl-auth-inline-action" href="/teacher/register?mode=status">查看审核状态或修改申请资料</Link> : null}
 
           <button
             className="pbl-auth-primary"

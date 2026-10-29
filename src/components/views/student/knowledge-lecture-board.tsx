@@ -26,6 +26,8 @@ import { cn } from "@/lib/utils";
 import { dispatchPlaybackModalBlock } from "@openmaic/lib/playback/activity-events";
 import { ensureVoicesLoaded, resolveBrowserVoice } from "@openmaic/lib/audio/browser-tts-preview";
 import styles from "./knowledge-lecture-board.module.css";
+import { InkStreamMarkdown } from "@/components/ai/ink-stream";
+import { AiThinkingStatus } from "@/components/ai/ai-thinking-status";
 
 /** Keep the same receipt across a lost response or a page reload. */
 export async function fetchTutor(body: Record<string, unknown>): Promise<Response> {
@@ -150,7 +152,9 @@ export function KnowledgeLectureBoard({
   const [loadedQuestions, setLoadedQuestions] = useState<string[]>([]);
   const [failedQuestions, setFailedQuestions] = useState<string[]>([]);
   const [message, setMessage] = useState("");
-  const [sending, setSending] = useState(false);
+  const [pendingFollowupQuestionId, setPendingFollowupQuestionId] = useState<string | null>(null);
+  const sending = pendingFollowupQuestionId !== null;
+  const [freshReplyId, setFreshReplyId] = useState<string | undefined>(undefined);
   const [pendingExplanations, setPendingExplanations] = useState<string[]>([]);
   const [explanationRetry, setExplanationRetry] = useState(0);
   const [error, setError] = useState<string>();
@@ -198,6 +202,7 @@ export function KnowledgeLectureBoard({
   const activeQuestionRef = useRef(question?.questionId);
   useEffect(() => { activeQuestionRef.current = question?.questionId; }, [question?.questionId]);
   const initialExplaining = pendingExplanations.includes(question?.questionId ?? "");
+  const sendingCurrentQuestion = pendingFollowupQuestionId === question?.questionId;
   const thread = threads.find((item) =>
     item.attemptId === attempt.id && item.questionId === question?.questionId,
   );
@@ -470,7 +475,7 @@ export function KnowledgeLectureBoard({
     const sendingQuestionId = question?.questionId;
     if (!content || !question || sending || initialExplaining) return;
     stopAudioQueue();
-    setSending(true);
+    setPendingFollowupQuestionId(question.questionId);
     setError(undefined);
     try {
       const response = await fetchTutor({
@@ -489,13 +494,14 @@ export function KnowledgeLectureBoard({
         setMessage("");
         const reply = payload.thread.messages.findLast((item) => item.role === "assistant");
         if (reply && !existingMessageIds.has(reply.id)) {
+          setFreshReplyId(reply.id);
           enqueueAudio({ id: `message:${reply.id}`, text: reply.content });
         }
       }
     } catch (cause) {
       if (activeQuestionRef.current === sendingQuestionId) setError(cause instanceof Error ? cause.message : "助教暂时没有回应");
     } finally {
-      setSending(false);
+      setPendingFollowupQuestionId(null);
     }
   }
 
@@ -643,7 +649,8 @@ export function KnowledgeLectureBoard({
                       </li>
                     ))}
                   </ol>
-                  {sending || initialExplaining ? <p role="status" className="inline-flex items-center gap-2 text-sm text-emerald-200"><Loader2 className="animate-spin" size={16} />{initialExplaining ? "正在加载题目讲解…" : "助教正在回答你的追问…"}</p> : null}
+                  {initialExplaining ? <AiThinkingStatus className="text-sm text-emerald-200"
+                    phase="loading" label="正在加载题目讲解" /> : null}
                 </section>
                 <section className="rounded-lg border border-white/15 bg-white/5 px-4 py-3">
                   <p className="text-xs font-bold tracking-[.16em] text-amber-200">你的回答 · 对照查看</p>
@@ -656,15 +663,16 @@ export function KnowledgeLectureBoard({
           <aside aria-label={readOnly ? "历史讲题记录" : "助教追问"} className={cn(styles.chat, "flex flex-col border-t border-stone-300 bg-white lg:border-l lg:border-t-0")}>
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
               <p className="text-xs font-bold text-stone-500">{readOnly ? "当时的讲题与追问" : "针对这道题继续追问"}</p>
-              {chatMessages.length ? chatMessages.map((item) => <div className={cn("max-w-[92%] whitespace-pre-wrap rounded-xl p-3 text-sm leading-6", item.role === "student" ? "ml-auto rounded-tr-sm bg-cyan-950 text-white" : "rounded-tl-sm bg-stone-100 text-stone-800")} key={item.id}>{item.content}</div>)
+              {chatMessages.length ? chatMessages.map((item) => <div className={cn("max-w-[92%] whitespace-pre-wrap rounded-xl p-3 text-sm leading-6", item.role === "student" ? "ml-auto rounded-tr-sm bg-cyan-950 text-white" : "rounded-tl-sm bg-stone-100 text-stone-800")} key={item.id}>{item.role === "student" ? item.content : <InkStreamMarkdown reveal={!readOnly && item.id === freshReplyId} className="space-y-2 [&_p]:my-0">{item.content}</InkStreamMarkdown>}</div>)
                 : <p className="text-sm leading-6 text-stone-500">{readOnly ? "这道题没有保存追问记录，可回看题目解析并播放讲解。" : "听完讲解后，可以告诉助教你对哪个选项或解题步骤还有疑问。"}</p>}
+              {sendingCurrentQuestion ? <AiThinkingStatus className="text-sm text-cyan-800" label="助教正在回答你的追问" /> : null}
             </div>
             <div className="border-t border-stone-100 p-3">
               {readOnly ? <p className="text-sm leading-6 text-stone-500">只读回看，不会改变当时的作答与学习记录。</p> : <>
               <div className="mb-2 flex gap-1.5 overflow-x-scroll pb-2 [scrollbar-color:#94a3b8_#e7e5e4] [scrollbar-width:thin] [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-400 [&::-webkit-scrollbar-track]:rounded-full [&::-webkit-scrollbar-track]:bg-stone-200">{["我错在哪一步？", "请换个简单例子", "帮我梳理答题关键词"].map((prompt) => <button className="inline-flex h-7 min-w-[124px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full bg-stone-100 px-2.5 text-[10px] font-bold text-stone-600 hover:bg-stone-200" key={prompt} onClick={() => setMessage(prompt)} type="button"><MessageCircleQuestion size={11} />{prompt}</button>)}</div>
               <div className="flex gap-2">
                 <textarea className="min-h-20 min-w-0 flex-1 resize-none rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5 text-sm outline-none focus:border-cyan-700 focus:bg-white" maxLength={1000} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); void sendMessage(); } }} placeholder="把不明白的地方告诉助教…" value={message} />
-                <button className="grid w-11 shrink-0 place-items-center rounded-xl bg-cyan-950 text-white disabled:opacity-40" disabled={!message.trim() || sending || initialExplaining} onClick={() => void sendMessage()} type="button" aria-label="发送追问">{sending || initialExplaining ? <Loader2 className="animate-spin" size={18} /> : <Send size={18} />}</button>
+                <button className="grid w-11 shrink-0 place-items-center rounded-xl bg-cyan-950 text-white disabled:opacity-40" disabled={!message.trim() || sending || initialExplaining} onClick={() => void sendMessage()} type="button" aria-label="发送追问">{sendingCurrentQuestion || initialExplaining ? <Loader2 className="animate-spin" size={18} /> : <Send size={18} />}</button>
               </div>
               </>}
               {error ? <p className="mt-2 text-xs font-semibold text-rose-700">{error}</p> : null}

@@ -1,3 +1,4 @@
+import { isAdminRole, isTeacherRole } from "@/lib/auth/roles";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import type { AuthClaims } from "@/lib/auth/session";
 import { authenticateRequest } from "@/lib/auth/request-guards";
@@ -17,7 +18,7 @@ export type PlatformUser = {
   id: string;
   username: string;
   displayName: string;
-  role: "student" | "teacher";
+  role: "student" | "teacher" | "admin";
   status: string;
   sessionVersion: number;
 };
@@ -39,7 +40,7 @@ function toPlatformUser(user: {
   sessionVersion: number;
 }): PlatformUser | null {
   const role = user.role.toLowerCase();
-  if (role !== "student" && role !== "teacher") return null;
+  if (role !== "student" && !isTeacherRole(role)) return null;
   return { id: user.id, username: user.username, displayName: user.displayName, role, status: user.status.toLowerCase(), sessionVersion: user.sessionVersion };
 }
 
@@ -56,13 +57,15 @@ export async function ensureTeacherPlatformUser(teacherId: string, db?: Platform
   const database = db ?? (await import("@/lib/db/client")).prisma;
   const user = await database.user.findUnique({ where: { id: teacherId } });
   const platformUser = user && toPlatformUser(user);
-  if (!platformUser || platformUser.role !== "teacher" || platformUser.status !== "active") throw new Error("TEACHER_NOT_FOUND");
+  if (!platformUser || !isTeacherRole(platformUser.role) || platformUser.status !== "active") throw new Error("TEACHER_NOT_FOUND");
   return platformUser;
 }
 
 export async function requireTeacherUser(claims: AuthClaims, db?: PlatformDb): Promise<PlatformUser> {
-  if (claims.role !== "teacher" || !claims.sub) throw new Error("FORBIDDEN");
-  return ensureTeacherPlatformUser(claims.sub, db);
+  if (!isTeacherRole(claims.role) || !claims.sub) throw new Error("FORBIDDEN");
+  const user = await getPlatformUser(claims, db);
+  if (!user || !isTeacherRole(user.role)) throw new Error("TEACHER_NOT_FOUND");
+  return user;
 }
 
 export async function requireStudentUser(claims: AuthClaims, db?: PlatformDb): Promise<PlatformUser> {
@@ -108,17 +111,19 @@ export async function canAccessLegacyCourse(claims: AuthClaims, courseId: string
 async function canAccessLegacyCourseFallback(claims: AuthClaims, courseId: string, mode: "read" | "write", database: PlatformDb): Promise<boolean> {
   const user = await getPlatformUser(claims, database); if (!user) return false;
   const template = await database.classroomTemplate.findUnique({ where: { id: courseId }, select: { ownerId: true, status: true } });
-  if (template) return user.role === "teacher" && template.ownerId === user.id && template.status.toUpperCase() === "ACTIVE";
+  if (template) return isTeacherRole(user.role) && (isAdminRole(user.role) || template.ownerId === user.id) && template.status.toUpperCase() === "ACTIVE";
   const offering = await database.courseOffering.findUnique({ where: { id: courseId }, select: { id: true } });
   if (offering) {
-    if (user.role === "teacher") return Boolean(await database.courseTeacher.findFirst({ where: { offeringId: offering.id, userId: user.id } }));
+    if (isAdminRole(user.role)) return true;
+    if (isTeacherRole(user.role)) return Boolean(await database.courseTeacher.findFirst({ where: { offeringId: offering.id, userId: user.id } }));
     if (mode === "write") return false;
     return Boolean(await database.enrollment.findFirst({ where: { offeringId: offering.id, userId: user.id, status: { in: ["ACTIVE", "active", "COMPLETED", "completed"] } } }));
   }
   const instance = await database.classroomInstance.findUnique({ where: { id: courseId }, include: { activity: { include: { chapter: { include: { offering: true } } } } } });
   if (!instance) return false;
   const offeringId = instance.activity.chapter.offeringId;
-  if (user.role === "teacher") return Boolean(await database.courseTeacher.findFirst({ where: { offeringId, userId: user.id } }));
+  if (isAdminRole(user.role)) return true;
+  if (isTeacherRole(user.role)) return Boolean(await database.courseTeacher.findFirst({ where: { offeringId, userId: user.id } }));
   const participation = await database.classroomParticipation.findFirst({ where: { instanceId: courseId, enrollment: { userId: user.id, offeringId, status: { in: ["ACTIVE", "active", "COMPLETED", "completed"] } } }, include: { enrollment: true } });
   if (!participation) return false;
   return mode === "read" || (instance.status.toUpperCase() === "TEACHING" && participation.enrollment.status.toUpperCase() === "ACTIVE" && instance.activity.chapter.offering.status.toUpperCase() === "OPEN");
@@ -132,7 +137,8 @@ export async function canReadOfferingCover(
   const database = db ?? (await import("@/lib/db/client")).prisma;
   const user = await getPlatformUser(claims, database);
   if (!user) return false;
-  if (user.role === "teacher") {
+  if (isAdminRole(user.role)) return Boolean(await database.courseOffering.findUnique({ where: { id: offeringId }, select: { id: true } }));
+  if (isTeacherRole(user.role)) {
     return Boolean(await database.courseTeacher.findFirst({
       where: { offeringId, userId: user.id },
       select: { id: true },
@@ -156,9 +162,9 @@ export async function canReadTemplateCover(
   const database = db ?? (await import("@/lib/db/client")).prisma;
   const user = await getPlatformUser(claims, database);
   if (!user) return false;
-  if (user.role === "teacher") {
+  if (isTeacherRole(user.role)) {
     return Boolean(await database.classroomTemplate.findFirst({
-      where: { id: templateId, ownerId: user.id, status: { notIn: ["DELETED", "deleted"] } },
+      where: { id: templateId, ...(isAdminRole(user.role) ? {} : { ownerId: user.id }), status: { notIn: ["DELETED", "deleted"] } },
       select: { id: true },
     }));
   }
@@ -227,7 +233,7 @@ export async function authorizeLegacyClassroomRead(request: Request, classroomId
   const { prisma } = await import("@/lib/db/client");
   const generationPreviewCourseId = await findCourseGenerationPreviewCourseId(classroomId);
   if (generationPreviewCourseId) {
-    if (auth.claims.role === "teacher" && await canAccessLegacyCourse(auth.claims, generationPreviewCourseId)) return null;
+    if (isTeacherRole(auth.claims.role) && await canAccessLegacyCourse(auth.claims, generationPreviewCourseId)) return null;
     return Response.json({ code: "FORBIDDEN", message: "无权读取课程生成预览" }, { status: 403 });
   }
   const references = await prisma.classroomTemplateVersion.findMany({ where: { OR: [
@@ -236,7 +242,7 @@ export async function authorizeLegacyClassroomRead(request: Request, classroomId
     { snapshot: { path: ["design", "content", "_openmaicClassroomId"], equals: classroomId } },
   ] }, select: { template: { select: { ownerId: true } }, instances: { select: { id: true } } } });
   for (const reference of references) {
-    if (auth.claims.role === "teacher" && reference.template.ownerId === auth.claims.sub) return null;
+    if (isTeacherRole(auth.claims.role) && (isAdminRole(auth.claims.role) || reference.template.ownerId === auth.claims.sub)) return null;
     for (const instance of reference.instances) if (await canAccessLegacyCourse(auth.claims, instance.id)) return null;
   }
   if (auth.claims.role === "student" && auth.claims.sub) {
@@ -266,4 +272,11 @@ export async function authorizeLegacyClassroomRead(request: Request, classroomId
     }
   }
   return Response.json({ code: "FORBIDDEN", message: "无权读取此课堂内容" }, { status: 403 });
+}
+
+/** Recheck privileged IDs at persistence boundaries which predate role claims. */
+export async function isActiveAdministrator(userId: string, db?: PlatformDb): Promise<boolean> {
+  const database = db ?? (await import("@/lib/db/client")).prisma;
+  const user = await database.user.findUnique({ where: { id: userId }, select: { role: true, status: true } });
+  return !!user && isAdminRole(user.role.toLowerCase()) && user.status.toLowerCase() === "active";
 }

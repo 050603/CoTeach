@@ -10,8 +10,6 @@ async function docx(body: string) {
   return new JSZip().file("word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`).generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
 }
 const entry = (name: string) => ({ name, size: 1, read: () => Buffer.from("x") });
-const markdown = (resourceType: "KNOWLEDGE" | "LESSON_PLAN", body = "# 课程") => Buffer.from(`---\nhandoffFormatVersion: 1\nprojectId: "project-1"\nresourceType: ${resourceType}\nresourceVersion: 1\npackageId: "package-1"\npresentationVersion: 1\n---\n\n${body}\n`);
-const markdownEntry = (name: string, resourceType: "KNOWLEDGE" | "LESSON_PLAN") => ({ name, size: 100, read: () => markdown(resourceType) });
 async function exampleDraft() {
   const headings = ["学习理论基础", "主流教学模式", "常用教学方法", "中小学AI认知特点", "课程设计要素", "AI辅助教学设计"];
   const knowledge = await docx(p("中小学人工智能教育的教学理论与方法") + headings.map((name, index) => p(`${index + 1}  ${name}`) + p(`${name}的简明解释`) + `<w:tbl>${row("子知识点", "简要内容", "来源")}${row(`${name}子项一`, "核心内容", "KB:1")}${row(`${name}子项二`, "应用条件", "KB:2")}</w:tbl>`).join(""));
@@ -176,9 +174,9 @@ describe("resource package document parsing", () => {
     const quoted = fixture.knowledge.replace("handoffFormatVersion: 1", 'handoffFormatVersion: "1"').replace("resourceVersion: 1", 'resourceVersion: "1"');
     expect(readMarkdown(Buffer.from(quoted)).metadata).toMatchObject({ handoffFormatVersion: 1, resourceVersion: 1 });
   });
-  it("requires UTF-8 Markdown with complete frontmatter", () => {
+  it("requires UTF-8 and accepts ordinary knowledge Markdown", () => {
     expect(() => readMarkdown(Buffer.from([0xff, 0xfe, 0x00]))).toThrow("UTF-8");
-    expect(() => readMarkdown(Buffer.from("# no metadata"))).toThrow("frontmatter");
+    expect(readMarkdown(Buffer.from("# no metadata")).body).toBe("# no metadata");
   });
   it("preserves actual learner audience, six knowledge families and exact five-stage minutes", async () => {
     const draft = await exampleDraft();
@@ -203,23 +201,23 @@ describe("resource package document parsing", () => {
     expect(draft.totalMinutes).toBe(135);
     expect(draft.stages[1].durationMin).toBe(15);
   });
-  it("recognizes nested Chinese filenames and asks for ambiguous roles", () => {
-    const entries = [markdownEntry("课程/01-知识点.md", "KNOWLEDGE"), markdownEntry("课程/02-教案.md", "LESSON_PLAN"), entry("课程/03-项目启动.pptx"), entry("备份/项目启动.pptx")];
-    const first = identifyResourcePackage(entries);
-    expect(first.needsSelection).toBe(true);
-    expect(first.candidates.launchPresentation).toHaveLength(2);
-    expect(identifyResourcePackage(entries, { launchPresentation: "课程/03-项目启动.pptx" }).needsSelection).toBe(false);
-    expect(() => identifyResourcePackage(entries, { launchPresentation: "另一包/启动.pptx" })).toThrow("候选列表");
+  it("recognizes one complete skill folder without inspecting unrelated Markdown", () => {
+    const entries = [entry("课程/SKILL.md"), entry("课程/references/知识点.md"), entry("课程/assets/教师PPT.pdf"), entry("README.md")];
+    const identified = identifyResourcePackage(entries);
+    expect(identified.needsSelection).toBe(false);
+    expect(identified.selected.lessonPlan?.name).toBe("课程/SKILL.md");
+    expect(() => identifyResourcePackage(entries, { launchPresentation: "另一包/教师PPT.pdf" })).toThrow("候选列表");
   });
-  it("reports required missing files instead of inventing source content", () => {
-    expect(() => identifyResourcePackage([markdownEntry("知识点.md", "KNOWLEDGE"), markdownEntry("教案.md", "LESSON_PLAN")])).toThrow("项目启动 PPTX");
+  it("requires the new paths and rejects retired Markdown/PPTX and DOCX packages", () => {
+    expect(() => identifyResourcePackage([entry("SKILL.md"), entry("references/知识点.md")])).toThrow("assets/教师PPT.pdf");
+    expect(() => identifyResourcePackage([entry("知识点.md"), entry("教案.md"), entry("项目启动.pptx")])).toThrow("格式已更新");
     expect(() => identifyResourcePackage([entry("知识点.docx"), entry("完整教案.docx"), entry("项目启动.pptx")])).toThrow("格式已更新");
   });
-  it("allows selecting another Markdown candidate with the same declared role", () => {
-    const entries = [markdownEntry("知识点.md", "KNOWLEDGE"), markdownEntry("教案.md", "LESSON_PLAN"), markdownEntry("内容更完整版.md", "KNOWLEDGE"), entry("项目启动.pptx")];
-    const identified = identifyResourcePackage(entries, { knowledge: "内容更完整版.md" });
-    expect(identified.selected.knowledge?.name).toBe("内容更完整版.md");
-    expect(identified.candidates.knowledge).toContain("知识点.md");
+  it("asks for a package folder and rejects mixing documents across folders", () => {
+    const entries = ["甲/", "乙/"].flatMap((root) => [entry(`${root}SKILL.md`), entry(`${root}references/知识点.md`), entry(`${root}assets/教师PPT.pdf`)]);
+    expect(identifyResourcePackage(entries).needsSelection).toBe(true);
+    expect(identifyResourcePackage(entries, { lessonPlan: "乙/SKILL.md" }).selected.knowledge?.name).toBe("乙/references/知识点.md");
+    expect(() => identifyResourcePackage(entries, { lessonPlan: "甲/SKILL.md", knowledge: "乙/references/知识点.md" })).toThrow("同一交接包目录");
   });
   it("recognizes synonymous activity labels while leaving non-critical missing activities to generation", async () => {
     const knowledge = await docx(p("1 学习理论") + p("解释") + `<w:tbl>${row("子知识点", "说明")}${row("建构主义", "知识由学习者主动建构")}</w:tbl>`);

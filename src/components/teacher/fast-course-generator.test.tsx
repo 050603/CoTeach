@@ -44,6 +44,10 @@ describe("FastCourseGenerator knowledge references", () => {
     const choose = await screen.findByRole("button", { name: "选择交接包" });
     await waitFor(() => expect(choose).toBeEnabled());
     expect(screen.getByRole("heading", { name: "选择备课方式" })).toBeVisible();
+    expect(screen.getByText("SKILL.md 教案")).toBeVisible();
+    expect(screen.getByText("references/知识点.md")).toBeVisible();
+    expect(screen.getByText("assets/教师PPT.pdf")).toBeVisible();
+
     expect(screen.getByRole("group", { name: "备课模式" })).toHaveAttribute("data-expanded", "true");
     expect(screen.queryByRole("heading", { name: "上传课程资源包" })).toBeNull();
     const upload = screen.getByLabelText("上传课堂资源包") as HTMLInputElement;

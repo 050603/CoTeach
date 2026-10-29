@@ -6,6 +6,7 @@ import { adaptTeachingBlueprintResourceCapabilities, applyReviewedOutlinesToTeac
   validateTeachingBlueprintBudget, type TeachingBlueprintInput } from './teaching-blueprint';
 import { PPT_PAGE_PLANNING_CONTRACT, PPT_PAGE_PLANNING_VERSION } from './ppt-page-planning-contract';
 import { mergeSourceSequenceUses, scopeSourceSequenceContracts } from '@/lib/textbook/source-sequence-use';
+import { knowledgeLectureContentBudget } from '@/lib/classroom/knowledge-lecture-budget';
 
 function input(): TeachingBlueprintInput {
   return { courseTitle: '分类', subject: '信息科技', grade: '高中', learningObjectives: ['理解训练与检验'],
@@ -50,6 +51,24 @@ function fishCaseInput(): TeachingBlueprintInput {
 }
 
 describe('source-first spoken sections', () => {
+  it('keeps compiled content at 45 minutes without spending the 15 minute student reserve', async () => {
+    const source = input();
+    source.classroomTimeBudget = knowledgeLectureContentBudget(3600);
+    source.totalDurationSec = source.classroomTimeBudget.contentDurationSec;
+    source.sectionPlans = source.sectionPlans!.map((plan) => ({ ...plan, teachingBudgetSec: 1188 }));
+    const request = buildSpokenSectionRequest(source, 0);
+    const payload = JSON.parse(request.prompt);
+    expect(payload.classroomTimeBudget).toMatchObject({ totalDurationSec: 3600, contentDurationSec: 2700, studentReserveDurationSec: 900 });
+    expect(payload.speechBudget.targetDurationSec).toBe(1350);
+    expect(payload.speechBudget.narrationDurationSec).toBe(1188);
+    expect(payload.classroomTimeBudget.guidance).toContain('不再次打折');
+    const blueprint = await generateSpokenTeachingBlueprint(source, 'student-reserve', async (_request, index) => response(index));
+    const outlines = teachingBlueprintToOutlines(blueprint, '中文');
+    expect(blueprint.budget.totalDurationSec).toBe(2700);
+    expect(outlines.reduce((sum, page) => sum + (page.targetDurationSec ?? 0), 0)).toBe(2700);
+    expect(validateTeachingBlueprintBudget(blueprint, outlines, { reviewContent: false })).toEqual([]);
+  });
+
   it('keeps requirement references distinct from original evidence and preserves an existing oral request', () => {
     const source = input();
     source.sourceEvidence = undefined;

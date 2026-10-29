@@ -1,15 +1,18 @@
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { renderToString } from 'react-dom/server';
 import type { Course } from '@/lib/session/types';
 import type { CourseResourceIssue } from '@/lib/course-generation/resource-audit-server';
 import type { CourseGenerationInputSummary } from '@/lib/course-design/generation-input-summary';
 import { emptyResourcePackageDraft } from '@/lib/resource-package/types';
+import { getStagesForCourseStagePlan } from '@/lib/system-mode';
 
 const mocks = vi.hoisted(() => ({
   resources: [] as CourseResourceIssue[], refresh: vi.fn(), publish: vi.fn(), downloadPptx: vi.fn(), downloadResources: vi.fn(),
   router: { push: vi.fn(), replace: vi.fn() }, search: '', player: vi.fn(), review: vi.fn(),
   generationInput: null as CourseGenerationInputSummary | null,
+  readiness: null as import('@/lib/classroom/new-system-course').NewSystemReadinessCheck[] | null,
 }));
 let course: Course;
 vi.mock('next/navigation', () => ({
@@ -29,7 +32,7 @@ vi.mock('@/components/classroom/simple-stage-resources', () => ({ StudentPdfReso
 vi.mock('@/components/openmaic-bridge/openmaic-resource-player', () => ({ OpenMaicResourcePlayer: () => <div>教师资源只读预览</div> }));
 vi.mock('@/components/teacher/teaching-tool-runbook', () => ({ TeachingToolRunbook: () => null }));
 vi.mock('@/lib/course-resources/download-course-resources', () => ({ downloadCourseResources: mocks.downloadResources, downloadCoursePptx: mocks.downloadPptx }));
-vi.mock('@/lib/classroom/new-system-course', () => ({ getNewSystemCourseReadiness: () => [
+vi.mock('@/lib/classroom/new-system-course', () => ({ getNewSystemCourseReadiness: () => mocks.readiness ?? [
   { id: 'basics', label: '课程信息', ok: true, message: '信息完整。' },
   { id: 'full-classroom-generation', label: '完整课程', ok: true, message: '页面完整。' },
   { id: 'timing', label: '讲授时长', ok: false, message: '实测时长仍需教师核对。' },
@@ -47,8 +50,10 @@ import PreviewCoursePage from './page';
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.sessionStorage.clear();
   mocks.search = '';
   mocks.generationInput = null;
+  mocks.readiness = null;
   mocks.downloadPptx.mockResolvedValue(undefined);
   course = {
     id: 'course', name: '教学理论与方法', subject: '教育学', grade: '本科一年级', hours: 2,
@@ -77,7 +82,113 @@ function openMore() {
   fireEvent.keyDown(screen.getByRole('button', { name: '课程更多操作' }), { key: 'Enter' });
 }
 
+function setConfigurableCourse() {
+  course.version = 7;
+  course.content.stagePlan = { schemaVersion: 2, source: 'resource-package', stageMode: 'configurable', totalMinutes: 60, lessonCount: 1, minutesPerLesson: 60,
+    stages: emptyResourcePackageDraft().stages.map((stage, index) => ({ ...stage, enabled: index < 2, durationMin: index === 0 ? 10 : index === 1 ? 50 : null,
+      requirements: stage.key === 'launch' ? '阅读启动资料' : stage.key === 'make' ? '完成课堂实践' : stage.requirements })),
+    evaluationCriteria: '', reflectionQuestions: [] };
+  course.stages = getStagesForCourseStagePlan(course.content.stagePlan);
+  course.resources = [
+    { id: 'teacher-pdf', title: '教师课件.pdf', type: 'pdf', size: '1 MiB', downloadedBy: [], stageKey: 'launch', url: '/api/uploads/teacher-pdf' },
+    { id: 'practice-file', title: '实践素材.txt', type: 'txt', size: '1 KiB', downloadedBy: [], stageKey: 'make', url: '/api/uploads/practice-file' },
+  ];
+  mocks.resources = [];
+}
+
 describe('course publication readiness', () => {
+  it('uses standard names in content navigation and settings while preserving lesson-plan titles', () => {
+    setConfigurableCourse();
+    const sourceTitles = ['教师导入', '学生与AI讲师学习', '小组项目实践', '成果展示', '反思评价'];
+    course.content.stagePlan!.stages = course.content.stagePlan!.stages.map((stage, index) => ({ ...stage, title: sourceTitles[index], enabled: true }));
+    course.stages = course.stages.map((stage) => ({ ...stage, label: sourceTitles[course.content.stagePlan!.stages.findIndex((item) => item.key === stage.key)] }));
+    const original = structuredClone(course);
+    mocks.search = 'view=content&stage=ai-learning';
+    const { unmount } = render(<PreviewCoursePage />);
+    const navigation = within(screen.getByRole('navigation', { name: '教学阶段' }));
+    expect(navigation.getByRole('button', { name: /知识讲授/ })).toBeInTheDocument();
+    expect(navigation.getByRole('button', { name: /项目实践/ })).toBeInTheDocument();
+    expect(navigation.queryByRole('button', { name: /学生与AI讲师学习|小组项目实践/ })).not.toBeInTheDocument();
+    unmount();
+    mocks.search = 'view=settings';
+    render(<PreviewCoursePage />);
+    expect(screen.getByText('知识讲授', { selector: 'dt' })).toBeInTheDocument();
+    expect(screen.getByText('项目实践', { selector: 'dt' })).toBeInTheDocument();
+    expect(course).toEqual(original);
+  });
+
+  it('shows five slots and saves optional-stage switches with version protection while retaining resources', async () => {
+    setConfigurableCourse();
+    const originalResources = course.resources;
+    const requests: unknown[] = [];
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (!url.endsWith('/stage-settings')) return originalFetch(url, init);
+      const body = JSON.parse(String(init?.body));
+      requests.push(body);
+      course = { ...course, version: (course.version ?? 0) + 1, content: { ...course.content,
+        stagePlan: { ...course.content.stagePlan!, stages: course.content.stagePlan!.stages.map((stage) => stage.key === body.stageKey ? { ...stage, enabled: body.enabled } : stage) } } };
+      course.stages = getStagesForCourseStagePlan(course.content.stagePlan);
+      return Response.json({ course });
+    }));
+    render(<PreviewCoursePage />);
+    expect(screen.getAllByRole('switch')).toHaveLength(5);
+    expect(screen.getByRole('switch', { name: '知识讲授阶段' })).toBeChecked();
+    expect(screen.getByRole('switch', { name: '知识讲授阶段' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: '项目实践阶段' })).not.toBeChecked();
+    fireEvent.click(screen.getByRole('switch', { name: '项目启动阶段' }));
+    await waitFor(() => expect(screen.getByRole('switch', { name: '项目启动阶段' })).not.toBeChecked());
+    expect(requests).toEqual([{ stageKey: 'launch', enabled: false, expectedVersion: 7 }]);
+    expect(mocks.refresh).toHaveBeenCalledWith('teacher');
+    fireEvent.click(screen.getByRole('switch', { name: '项目启动阶段' }));
+    await waitFor(() => expect(screen.getByRole('switch', { name: '项目启动阶段' })).toBeChecked());
+    expect(requests[1]).toEqual({ stageKey: 'launch', enabled: true, expectedVersion: 8 });
+    expect(course.resources).toBe(originalResources);
+    expect(course.aiLearningClassroomId).toBe('saved-classroom');
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('design-generation') || String(url).endsWith('/generation'))).toBe(false);
+  });
+
+  it.each(['default', 'collaborative', 'no-plan'])('offers five stage switches for a legacy %s course without migrating it during reads', async (kind) => {
+    course.version = 7;
+    if (kind === 'no-plan') delete course.content.stagePlan;
+    else course.content.stagePlan!.stageMode = 'default';
+    if (kind === 'collaborative') course.content.preparationSource = 'collaborative-preparation';
+    const saved = structuredClone(course);
+    const requests: unknown[] = [];
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (!url.endsWith('/stage-settings')) return originalFetch(url, init);
+      requests.push(JSON.parse(String(init?.body)));
+      return Response.json({ course });
+    }));
+    render(<PreviewCoursePage />);
+    expect(screen.getAllByRole('switch')).toHaveLength(5);
+    expect(screen.getByRole('switch', { name: '知识讲授阶段' })).toBeChecked();
+    expect(screen.getByRole('switch', { name: '知识讲授阶段' })).toBeDisabled();
+    expect(screen.getByRole('switch', { name: '项目启动阶段' })).toBeChecked();
+    expect(screen.getByRole('switch', { name: '项目实践阶段' })).not.toBeChecked();
+    expect(screen.getByRole('switch', { name: '成果展示阶段' })).not.toBeChecked();
+    expect(screen.getByRole('switch', { name: '反思评价阶段' })).not.toBeChecked();
+    for (const name of ['项目启动阶段', '项目实践阶段', '成果展示阶段', '反思评价阶段']) expect(screen.getByRole('switch', { name })).toBeEnabled();
+    expect(course).toEqual(saved);
+    expect(requests).toEqual([]);
+    fireEvent.click(screen.getByRole('switch', { name: '项目实践阶段' }));
+    await waitFor(() => expect(mocks.refresh).toHaveBeenCalledWith('teacher'));
+    expect(requests).toEqual([{ stageKey: 'make', enabled: true, expectedVersion: 7 }]);
+  });
+
+  it('retains the current stage switch and reports a refresh conflict when its saved version changed', async () => {
+    setConfigurableCourse();
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url.endsWith('/stage-settings')
+      ? Response.json({ error: 'COURSE_VERSION_CONFLICT' }, { status: 409 }) : originalFetch(url, init)));
+    render(<PreviewCoursePage />);
+    fireEvent.click(screen.getByRole('switch', { name: '项目启动阶段' }));
+    expect(await screen.findByText('课程已更新，请刷新页面后重试。')).toBeVisible();
+    expect(screen.getByRole('switch', { name: '项目启动阶段' })).toBeChecked();
+    expect(mocks.refresh).not.toHaveBeenCalled();
+  });
+
   it('keeps downloads in the secondary menu and guards both while exporting', async () => {
     let finish!: () => void;
     mocks.downloadPptx.mockImplementationOnce(async (_id, onProgress) => {
@@ -133,6 +244,74 @@ describe('course publication readiness', () => {
 });
 
 describe('course detail navigation and previews', () => {
+  it('keeps closed-stage materials accessible and uploads supplements without reopening the stage', async () => {
+    setConfigurableCourse();
+    mocks.search = 'view=content&stage=make';
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => url === '/api/uploads'
+      ? Response.json({ id: 'supplement', url: '/api/uploads/supplement', boundToCourse: false }) : originalFetch(url, init)));
+    mocks.refresh.mockImplementationOnce(async () => {
+      course = { ...course, version: 8, resources: [...(course.resources ?? []), { id: 'supplement', title: '补充实践.txt', type: 'txt', size: '1 KiB', downloadedBy: [], stageKey: 'make', url: '/api/uploads/supplement' }] };
+    });
+    const view = render(<PreviewCoursePage />);
+    expect(within(screen.getByRole('navigation', { name: '教学阶段' })).getAllByRole('button').map((button) => button.textContent)).toEqual(['01项目启动', '02知识讲授']);
+    expect(screen.getByText('本阶段已关闭，仍可查看和补充资料与活动。')).toBeVisible();
+    expect(screen.getByText('实践素材.txt')).toBeVisible();
+    await waitFor(() => expect(screen.getByLabelText('补充阶段资料')).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('补充阶段资料'), { target: { files: [new File(['practice'], '补充实践.txt', { type: 'text/plain' })] } });
+    await waitFor(() => expect(mocks.refresh).toHaveBeenCalledWith('teacher'));
+    view.rerender(<PreviewCoursePage />);
+    expect(screen.getByText('补充实践.txt')).toBeVisible();
+    const upload = vi.mocked(fetch).mock.calls.find(([url]) => String(url) === '/api/uploads')?.[1]?.body as FormData;
+    expect(upload.get('courseId')).toBe('course');
+    expect(upload.get('stageKey')).toBe('make');
+    expect(upload.get('bindAsCourseResource')).toBe('true');
+    expect(course.content.stagePlan!.stages.find((stage) => stage.key === 'make')!.enabled).toBe(false);
+    const binding = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/stage-settings'));
+    expect(JSON.parse(String(binding?.[1]?.body))).toEqual({ action: 'attach-resource', stageKey: 'make', uploadId: 'supplement', expectedVersion: 7 });
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).includes('design-generation'))).toBe(false);
+  });
+
+  it('restores a pending upload receipt only after mounting, keeping the initial server markup stable', async () => {
+    setConfigurableCourse();
+    mocks.search = 'view=content&stage=make';
+    window.sessionStorage.setItem('openpbl:stage-resource-binding:course:make', JSON.stringify({ id: 'pending-file', fileName: '待保存资料.txt' }));
+    expect(renderToString(<PreviewCoursePage />)).not.toContain('待保存资料.txt');
+    render(<PreviewCoursePage />);
+    expect(await screen.findByText('待保存资料.txt · 尚未保存到课程')).toBeVisible();
+    expect(screen.getByLabelText('补充阶段资料')).toBeDisabled();
+  });
+
+  it('retries saving an uploaded file after a binding failure and remount without uploading it again', async () => {
+    setConfigurableCourse();
+    mocks.search = 'view=content&stage=make';
+    let bindingRequests = 0;
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === '/api/uploads') return Response.json({ id: 'supplement', url: '/api/uploads/supplement', boundToCourse: false });
+      if (url.endsWith('/stage-settings')) {
+        bindingRequests += 1;
+        return bindingRequests === 1 ? Response.json({ message: '文件已上传，尚未保存到课程，请重试保存资料。' }, { status: 503 }) : Response.json({ course });
+      }
+      return originalFetch(url, init);
+    }));
+    const first = render(<PreviewCoursePage />);
+    await waitFor(() => expect(screen.getByLabelText('补充阶段资料')).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('补充阶段资料'), { target: { files: [new File(['practice'], '补充实践.txt', { type: 'text/plain' })] } });
+    expect(await screen.findByText('文件已上传，尚未保存到课程，请重试保存资料。')).toBeVisible();
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('补充阶段资料')).toBeDisabled();
+    first.unmount();
+    render(<PreviewCoursePage />);
+    expect(await screen.findByText('补充实践.txt · 尚未保存到课程')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '重新保存资料' }));
+    await waitFor(() => expect(mocks.refresh).toHaveBeenCalledWith('teacher'));
+    await waitFor(() => expect(screen.getByLabelText('补充阶段资料')).toBeEnabled());
+    expect(bindingRequests).toBe(2);
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url) === '/api/uploads')).toHaveLength(1);
+    expect(course.content.stagePlan!.stages.find((stage) => stage.key === 'make')!.enabled).toBe(false);
+  });
+
   it('opens a readable overview with five destinations and no diagnostic rail ahead of content', async () => {
     render(<PreviewCoursePage />);
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['课程总览', '教学内容', '课程资料', '课程设置', '检查与发布']);

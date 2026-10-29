@@ -124,3 +124,15 @@ it('cancelling aborts a pending wait without waiting for the deadline', async ()
   await assertion;
   expect(fetchMock).toHaveBeenCalledOnce();
 });
+
+it('recovers an interrupted text stream by the same receipt without resubmitting', async () => {
+  fetchMock.mockResolvedValueOnce(new Response(`${JSON.stringify({ type: 'text', text: '已经显示的部分' })}\n`,
+    { headers: { 'Content-Type': 'application/x-ndjson' } })).mockResolvedValueOnce(completed());
+  const onText = vi.fn();
+  const result = sendOrRecoverDocumentRequest({ statusUrl, submit, onText });
+  await vi.advanceTimersByTimeAsync(1500);
+  expect((await result).payload.status).toBe('completed');
+  expect(onText.mock.calls.map(([text]) => text)).toEqual(['已经显示的部分', '']);
+  expect(fetchMock.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+  expect(fetchMock.mock.calls[1][0]).toBe(statusUrl);
+});

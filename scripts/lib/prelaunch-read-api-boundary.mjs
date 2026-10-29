@@ -226,7 +226,6 @@ async function verifyExpandedApiBoundary({ db, fixture, created, send, token, te
       // Active showcase success is exercised by the original classroom flow.
       { route: course('showcase/presentation'), readStatus: 409, readError: 'SHOWCASE_INACTIVE',
         write: { POST: { body: {}, expected: [400], errors: ['INVALID_ACTION'] } } },
-      { route: course('public-discussion'), write: { POST: { body: {}, expected: [400, 404], errors: ['INVALID_ACTION', 'FEATURE_DISABLED'] } } },
       { route: course('presence'), write: Object.fromEntries(['PUT', 'DELETE'].map(method => [method, {
         route: `/api/courses/${extra.absentCourseId}/presence`, expected: [403], body: undefined }])) },
       { route: `/api/openmaic/classroom?id=${extra.classroomId}`, write: {} },

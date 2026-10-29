@@ -22,9 +22,28 @@ function completedPblSnapshot(id: string, input: { name: string; coverImageUrl?:
 describe("teacher course library", () => {
   beforeEach(() => { vi.clearAllMocks(); vi.stubGlobal("fetch", fetchMock); fetchMock.mockResolvedValue({ ok: true, json: async () => ({ templates: [template] }) }); });
   afterEach(() => vi.unstubAllGlobals());
+  it("lets administrators switch between all courses and their own while displaying ownership", async () => {
+    fetchMock.mockImplementation(async (url: string) => {
+      if (url === "/api/auth/me") return Response.json({ user: { role: "admin", displayName: "管理员", username: "admin" } });
+      return Response.json({ templates: url.includes("scope=mine") ? [] : [{ ...template, owner: { id: "teacher-2", displayName: "林老师", username: "lin" } }] });
+    });
+    render(<TeacherTemplatesPage />);
+    await screen.findByRole("heading", { name: "雨水收集" });
+    expect(screen.getByRole("group", { name: "课程范围" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "全站" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByText("林老师")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "我的" }));
+    await screen.findByText("课程库为空");
+    expect(fetchMock).toHaveBeenCalledWith("/api/platform/templates?scope=mine", expect.objectContaining({ cache: "no-store" }));
+    expect(screen.getByRole("button", { name: "我的" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "全站" }));
+    await screen.findByRole("heading", { name: "雨水收集" });
+    expect(fetchMock).toHaveBeenCalledWith("/api/platform/templates", expect.objectContaining({ cache: "no-store" }));
+  });
   it("shows course contents and keeps the existing published version when editing", async () => {
     render(<TeacherTemplatesPage />);
     await screen.findByRole("heading", { name: "雨水收集" });
+    expect(screen.queryByRole("group", { name: "课程范围" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "查看课程" }));
     expect(screen.getByText("计算集水面积")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "编辑课程内容" }));
@@ -139,7 +158,8 @@ describe("teacher course library", () => {
   });
   it("requires confirmation before archiving a reusable course", async () => {
     render(<TeacherTemplatesPage />); await screen.findByRole("heading", { name: "雨水收集" });
-    fireEvent.click(screen.getByRole("button", { name: /归档 雨水收集/ }));
+    fireEvent.pointerDown(screen.getByRole("button", { name: /更多操作 雨水收集/ }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /归档 雨水收集/ }));
     expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "确认归档" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/platform/templates/template-1/versions", { method: "DELETE" }));
@@ -148,7 +168,8 @@ describe("teacher course library", () => {
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ templates: [{ ...template, status: "ARCHIVED" }] }) });
     render(<TeacherTemplatesPage />);
     fireEvent.click(await screen.findByRole("button", { name: "已归档" }));
-    fireEvent.click(await screen.findByRole("button", { name: /恢复 雨水收集/ }));
+    fireEvent.pointerDown(await screen.findByRole("button", { name: /更多操作 雨水收集/ }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /恢复 雨水收集/ }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/platform/templates/template-1", expect.objectContaining({ method: "PATCH", body: JSON.stringify({ action: "restore" }) })));
   });
   it("opens an archived PBL course for read-only review without restoring it", async () => {
@@ -188,7 +209,8 @@ describe("teacher course library", () => {
     fetchMock.mockResolvedValue({ ok: true, json: async () => ({ templates: [{ ...template, status: "ARCHIVED" }] }) });
     render(<TeacherTemplatesPage />);
     fireEvent.click(await screen.findByRole("button", { name: "已归档" }));
-    fireEvent.click(await screen.findByRole("button", { name: /删除 雨水收集/ }));
+    fireEvent.pointerDown(await screen.findByRole("button", { name: /更多操作 雨水收集/ }), { button: 0, ctrlKey: false });
+    fireEvent.click(await screen.findByRole("menuitem", { name: /删除 雨水收集/ }));
     expect(fetchMock.mock.calls.some(([url]) => url === "/api/platform/templates/template-1")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "确认删除" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledWith("/api/platform/templates/template-1", { method: "DELETE" }));

@@ -98,6 +98,57 @@ describe("KnowledgeLectureBoard question context", () => {
   });
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+  it("places initial loading on the board and the single follow-up waiting cue in the chat", async () => {
+    let resolveExplanation!: (response: Response) => void;
+    let resolveFollowup!: (response: Response) => void;
+    const initial = new Promise<Response>((resolve) => { resolveExplanation = resolve; });
+    const followup = new Promise<Response>((resolve) => { resolveFollowup = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("/settings")) return Response.json({ settings: audioSettings });
+      return requestBody(init).action === "tutor-message" ? followup : initial;
+    }));
+    renderBoard({ initialThreads: [] });
+    const board = screen.getByLabelText("题目与板书解析");
+    const chat = screen.getByLabelText("助教追问");
+    await waitFor(() => expect(within(board).getAllByRole("status")).toHaveLength(1));
+    expect(within(chat).queryByRole("status")).toBeNull();
+
+    await act(async () => resolveExplanation(Response.json({ explanation: { ...explanation, audioUrl: "/prepared.mp3" } })));
+    await screen.findByLabelText("统一题目讲解");
+    expect(within(board).queryByRole("status")).toBeNull();
+    fireEvent.change(screen.getByPlaceholderText("把不明白的地方告诉助教…"), { target: { value: "为什么B错？" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送追问" }));
+    expect(within(chat).getAllByRole("status")).toHaveLength(1);
+    expect(within(board).queryByRole("status")).toBeNull();
+    await act(async () => resolveFollowup(Response.json({ thread })));
+    expect(within(chat).queryByRole("status")).toBeNull();
+  });
+
+  it("keeps the follow-up waiting cue attached to the requested question when switching questions", async () => {
+    let resolveFollowup!: (response: Response) => void;
+    const followup = new Promise<Response>((resolve) => { resolveFollowup = resolve; });
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes("/settings")) return Response.json({ settings: audioSettings });
+      return requestBody(init).action === "tutor-message" ? followup
+        : Response.json({ explanation: { ...explanation, audioUrl: "/prepared.mp3" } });
+    }));
+    renderBoard({ initialThreads: [], attempt: { ...attempt, questions: [attempt.questions[0]!, {
+      ...attempt.questions[0]!, questionId: "q2", prompt: "第二道题",
+    }] } });
+    await screen.findByLabelText("统一题目讲解");
+    fireEvent.change(screen.getByPlaceholderText("把不明白的地方告诉助教…"), { target: { value: "为什么B错？" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送追问" }));
+    const chat = screen.getByLabelText("助教追问");
+    expect(within(chat).getAllByRole("status")).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: "第 2 题" }));
+    expect(within(chat).queryByRole("status")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "第 1 题" }));
+    expect(within(chat).getAllByRole("status")).toHaveLength(1);
+    await act(async () => resolveFollowup(Response.json({ thread })));
+    expect(within(chat).queryByRole("status")).toBeNull();
+  });
+
   it("reviews saved explanations without posting view events or offering new messages", async () => {
     const fetch = mockFetch();
     renderBoard({ readOnly: true });

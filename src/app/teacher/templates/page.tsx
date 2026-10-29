@@ -5,10 +5,11 @@ import { ResilientImage } from "@/components/resilient-image";
 import { LearningArt } from "@/components/platform/learning-art";
 import { PlatformLoading } from "@/components/platform/platform-feedback";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Archive, ArrowRight, BookOpen, Clock3, FileText, LoaderCircle, MoreHorizontal, History, Plus, RotateCcw, Search, Trash2, X } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { readTemplateContent, templateContentSchema, type TemplateContent } from "@/lib/platform/template-content";
 import { decodePblTemplate, type PblTemplateDesign } from "@/lib/platform/pbl-template";
 import { teacherPlatformFetch } from "@/lib/platform/client";
@@ -18,7 +19,7 @@ import { courseEditorHref, courseDetailHref } from "@/lib/courses/preparation-na
 import { courseLibraryStatus, coursePreparationHref, type CourseLibraryStatus } from "@/lib/courses/preparation-navigation";
 import { courseReferenceCode, formatCourseTimestamp } from "@/lib/platform/course-identity";
 
-type Template = { id: string; title: string; description: string | null; status: string; createdAt?: string; updatedAt?: string; generationStatus?: string | null; versions: Array<{ id: string; version: number; status: string; createdAt?: string; snapshot: unknown }> };
+type Template = { owner?: { id: string; displayName: string | null; username: string } | null; id: string; title: string; description: string | null; status: string; createdAt?: string; updatedAt?: string; generationStatus?: string | null; versions: Array<{ id: string; version: number; status: string; createdAt?: string; snapshot: unknown }> };
 const COURSE_LIBRARY_STATUS: Record<CourseLibraryStatus, { label: string; action: string }> = {
   published: { label: "已发布", action: "查看课程" },
   "completed-unpublished": { label: "已完成未发布", action: "查看课程" },
@@ -51,6 +52,21 @@ function ArchivedPblPreview({ course }: { course: PblTemplateDesign }) {
 export default function TeacherTemplatesPage() {
   const router = useRouter();
   const [templates, setTemplates] = useState<Template[]>([]);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [scope, setScope] = useState<"all" | "mine">("all");
+  const loadSequence = useRef(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    void teacherPlatformFetch("/api/auth/me", {
+      cache: "no-store", headers: { "X-OpenPBL-Role": "teacher" }, signal: controller.signal,
+    }).then(async response => {
+      if (response.ok) {
+        const data = await response.json();
+        if (!controller.signal.aborted) setIsAdmin(data.user?.role === "admin");
+      }
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, []);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -68,15 +84,16 @@ export default function TeacherTemplatesPage() {
   const [creating, setCreating] = useState(false);
 
   const load = useCallback(async () => {
+    const requestId = ++loadSequence.current;
     setLoading(true); setError(null);
     try {
-      const response = await teacherPlatformFetch("/api/platform/templates", { cache: "no-store" });
+      const response = await teacherPlatformFetch(`/api/platform/templates${scope === "mine" ? "?scope=mine" : ""}`, { cache: "no-store" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.message ?? "无法加载课程库");
-      setTemplates(data.templates ?? []);
-    } catch (reason) { setError(reason instanceof Error ? reason.message : "加载失败"); }
-    finally { setLoading(false); }
-  }, []);
+      if (requestId === loadSequence.current) setTemplates(data.templates ?? []);
+    } catch (reason) { if (requestId === loadSequence.current) setError(reason instanceof Error ? reason.message : "加载失败"); }
+    finally { if (requestId === loadSequence.current) setLoading(false); }
+  }, [scope]);
   useEffect(() => { void Promise.resolve().then(load); }, [load]);
 
   async function createCourse() {
@@ -183,7 +200,7 @@ export default function TeacherTemplatesPage() {
         metrics={[{ label: "可用课程", value: loading ? "—" : active.length }, { label: "已归档", value: loading ? "—" : archivedCount }, { label: "累计版本", value: loading ? "—" : versionCount }]}
         action={<button className="pbl-teacher-create-button" disabled={creating} onClick={() => void createCourse()} type="button">{creating ? <LoaderCircle className="animate-spin" size={17} /> : <Plus size={17} />}{creating ? "正在新建…" : "新建课程"}</button>}/>
 
-      <div className="pbl-list-toolbar pbl-teacher-list-toolbar"><label className="pbl-teacher-search"><Search size={17}/><input aria-label="搜索课程" placeholder="搜索课程名称或内容" value={query} onChange={(event) => setQuery(event.target.value)}/></label><div className="pbl-teacher-segmented" role="group" aria-label="课程状态"><button aria-label="可用课程" aria-pressed={filter === "active"} onClick={() => setFilter("active")}>可用课程 <span>{active.length}</span></button><button aria-label="已归档" aria-pressed={filter === "archived"} onClick={() => setFilter("archived")}>已归档 <span>{archivedCount}</span></button></div></div>
+      <div className="pbl-list-toolbar pbl-teacher-list-toolbar"><label className="pbl-teacher-search"><Search size={17}/><input aria-label="搜索课程" placeholder="搜索课程名称或内容" value={query} onChange={(event) => setQuery(event.target.value)}/></label><div className="pbl-teacher-toolbar-actions">{isAdmin && <div className="pbl-teacher-segmented" role="group" aria-label="课程范围"><button type="button" aria-pressed={scope === "all"} disabled={loading || !!busy || creating} onClick={() => setScope("all")}>全站</button><button type="button" aria-pressed={scope === "mine"} disabled={loading || !!busy || creating} onClick={() => setScope("mine")}>我的</button></div>}<div className="pbl-teacher-segmented" role="group" aria-label="课程状态"><button aria-label="可用课程" aria-pressed={filter === "active"} onClick={() => setFilter("active")}>可用课程 <span>{active.length}</span></button><button aria-label="已归档" aria-pressed={filter === "archived"} onClick={() => setFilter("archived")}>已归档 <span>{archivedCount}</span></button></div></div></div>
       {error && <div role="alert" className="mt-5 flex items-center justify-between gap-3 rounded-[6px] border border-[var(--pbl-danger)] p-4 text-sm text-[var(--pbl-danger)]">{error}<button className="min-h-11 rounded-[6px] border border-[var(--pbl-border)] px-4 text-sm" onClick={() => void load()}>重试</button></div>}
       {notice && <p role="status" className="mt-5 flex items-center justify-between gap-3 rounded-[6px] border border-[var(--pbl-border)] p-4 text-sm">{notice}<button className="grid min-h-11 min-w-11 place-items-center" aria-label="关闭提示" onClick={() => setNotice("")}><X size={16}/></button></p>}
       {loading ? <PlatformLoading label="正在加载课程库…" /> : visible.length === 0 ? <div className="pbl-empty"><BookOpen size={36} strokeWidth={1.3} className="mx-auto text-[var(--pbl-teacher)]"/><h2 className="mt-5 font-serif text-2xl">{query ? "没有找到匹配课程" : filter === "archived" ? "暂无归档课程" : "课程库为空"}</h2><p className="mx-auto mt-3 max-w-md text-sm leading-7 text-[var(--pbl-text-muted)]">{query ? "尝试其他关键词，或清空搜索查看全部课程。" : filter === "archived" ? "归档课程可以恢复；确认不再需要后也可以删除。" : "上传教学资源包，核对课程信息，再按需要补充教学要求。已保存的课程可以随时继续备课。"}</p></div> : <div className="pbl-teacher-card-grid pbl-template-grid">{visible.map((template) => {
@@ -213,6 +230,7 @@ export default function TeacherTemplatesPage() {
           <p className="pbl-template-card-description">{detail?.summary || pbl?.summary || template.description || "打开课程查看内容与版本信息。"}</p>
           <div className="pbl-template-card-meta">{detail && <><span><Clock3 size={14}/>{detail.durationMinutes} 分钟</span><span>{detail.outline.length} 个教学环节</span>{detail.grade && <span>{detail.grade}</span>}</>}{pbl && <><span><Clock3 size={14}/>{pbl.content.stagePlan?.totalMinutes ?? Math.round(pbl.hours * 60)} 分钟</span>{pbl.grade && <span>{pbl.grade}</span>}</>}</div>
           <dl className="mt-4 grid gap-1.5 border-t border-[var(--pbl-border)] pt-3 text-xs leading-5 text-[var(--pbl-text-muted)]">
+            {isAdmin && <div className="flex items-baseline justify-between gap-3"><dt>所属教师</dt><dd>{template.owner?.displayName || template.owner?.username || "未标注"}</dd></div>}
             <div className="flex items-baseline justify-between gap-3"><dt>课程编号</dt><dd className="font-mono font-medium tracking-[0.08em] text-[var(--pbl-text-strong)]" title={template.id}>{referenceCode}</dd></div>
             <div className="flex items-baseline justify-between gap-3"><dt>首次生成时间</dt><dd className="tabular-nums"><time dateTime={template.createdAt}>{formatCourseTimestamp(template.createdAt)}</time></dd></div>
             <div className="flex items-baseline justify-between gap-3"><dt>最近修改时间</dt><dd className="tabular-nums"><time dateTime={template.updatedAt}>{formatCourseTimestamp(template.updatedAt)}</time></dd></div>
@@ -226,16 +244,16 @@ export default function TeacherTemplatesPage() {
           )}
           <div className="pbl-template-card-footer">
             {!archived && pbl ? <Link className="flex min-h-11 items-center gap-2 text-sm font-medium text-[var(--pbl-teacher)]" href={courseHref}>{statusCopy.action}<ArrowRight size={16}/></Link> : <button className="flex min-h-11 items-center gap-2 text-sm font-medium text-[var(--pbl-teacher)]" onClick={() => setPreview(template)}>查看课程<ArrowRight size={16}/></button>}
-            <details className="relative">
-              <summary className="grid min-h-11 min-w-11 cursor-pointer list-none place-items-center rounded-lg text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)]" aria-label={`更多操作 ${accessibleCourseName}`}><MoreHorizontal size={18}/></summary>
-              <div className="absolute right-0 z-20 grid min-w-44 gap-1 rounded-xl border border-[var(--pbl-border)] bg-white p-2 shadow-lg">
-                {!archived && pbl ? <Link className="flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm hover:bg-[var(--pbl-surface-soft)]" href={courseEditorHref(template.id, "versions", { returnTo: courseDetailHref(template.id) })}><History size={16}/>版本记录</Link> : null}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild><button type="button" className="grid min-h-11 min-w-11 place-items-center rounded-lg text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)]" aria-label={`更多操作 ${accessibleCourseName}`}><MoreHorizontal size={18}/></button></DropdownMenuTrigger>
+              <DropdownMenuContent align="end" collisionPadding={12} className={`pbl-platform-theme ${teacherLibraryThemeClassName} min-w-44 rounded-xl border-[var(--pbl-border)] bg-white p-2 shadow-lg`}>
+                {!archived && pbl ? <DropdownMenuItem asChild className="min-h-11 rounded-lg px-3"><Link href={courseEditorHref(template.id, "versions", { returnTo: courseDetailHref(template.id) })}><History size={16}/>版本记录</Link></DropdownMenuItem> : null}
                 {archived ? <>
-                  <button className="flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm text-[var(--pbl-teacher)]" aria-label={`恢复 ${accessibleCourseName}`} disabled={Boolean(busy)} onClick={() => void restore(template)}><RotateCcw size={16}/>恢复课程</button>
-                  <button className="flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm text-[var(--pbl-danger)]" aria-label={`删除 ${accessibleCourseName}`} disabled={Boolean(busy)} onClick={() => setDeleteTarget(template)}><Trash2 size={16}/>删除课程</button>
-                </> : <button className="flex min-h-11 items-center gap-2 rounded-lg px-3 text-sm text-[var(--pbl-text-muted)]" aria-label={`归档 ${accessibleCourseName}`} onClick={() => setArchiveTarget(template)}><Archive size={16}/>归档课程</button>}
-              </div>
-            </details>
+                  <DropdownMenuItem className="min-h-11 rounded-lg px-3 text-[var(--pbl-teacher)]" aria-label={`恢复 ${accessibleCourseName}`} disabled={Boolean(busy)} onSelect={() => void restore(template)}><RotateCcw size={16}/>恢复课程</DropdownMenuItem>
+                  <DropdownMenuItem className="min-h-11 rounded-lg px-3 text-[var(--pbl-danger)]" aria-label={`删除 ${accessibleCourseName}`} disabled={Boolean(busy)} onSelect={() => setDeleteTarget(template)}><Trash2 size={16}/>删除课程</DropdownMenuItem>
+                </> : <DropdownMenuItem className="min-h-11 rounded-lg px-3 text-[var(--pbl-text-muted)]" aria-label={`归档 ${accessibleCourseName}`} onSelect={() => setArchiveTarget(template)}><Archive size={16}/>归档课程</DropdownMenuItem>}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
         </article>;
       })}</div>}

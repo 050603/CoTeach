@@ -1,21 +1,47 @@
 "use client";
 
-import { StudentLeaveButton } from "@/components/student-leave-button";
 import { StudentStageCountdown } from "@/components/classroom/student-stage-countdown";
 import type { Course } from "@/lib/session/types";
+import styles from "./student-classroom-header-status.module.css";
 
 export function StudentClassroomHeaderStatus({ course }: { course: Course }) {
   const currentIndex = course.currentStageIndex;
   const total = course.stages.length;
-  const stageLabel = course.stages[currentIndex]?.label ?? "";
+  const stage = course.stages[currentIndex];
+  const stagePosition = currentIndex / Math.max(1, total - 1) * 100;
+  if (!stage) return null;
+
   return (
-    <div className="flex min-w-0 items-center gap-2">
-      <span className="hidden h-7 min-w-0 items-center gap-1.5 rounded-full bg-[var(--pbl-student-soft)] px-2.5 text-[12px] font-bold text-[var(--pbl-student)] ring-1 ring-[var(--pbl-student-border)] lg:inline-flex">
-        <span className="h-1.5 w-1.5 rounded-full bg-[var(--pbl-student)]" />
-        <span className="truncate" title={stageLabel}>阶段 {currentIndex + 1}/{total} · {stageLabel}</span>
-      </span>
-      {currentIndex === 2 && course.stages[currentIndex]?.key === "make" ? <StudentStageCountdown course={course} /> : null}
-      <StudentLeaveButton className="inline-flex min-h-11 shrink-0 items-center gap-1 whitespace-nowrap rounded-[var(--radius-xs)] border border-orange-200 bg-white/80 px-2 text-[12px] font-semibold text-[var(--pbl-danger)] transition hover:bg-[var(--pbl-danger-soft)]" label="离开" />
+    <div className={styles.status}>
+      <div
+        aria-label="课堂学习进度"
+        aria-valuemax={total}
+        aria-valuemin={1}
+        aria-valuenow={currentIndex + 1}
+        aria-valuetext={`第 ${currentIndex + 1}/${total} 阶段：${stage.label}`}
+        className={styles.progress}
+        role="progressbar"
+      >
+        <span
+          aria-hidden="true"
+          className={styles.currentLabel}
+          style={{ left: `${stagePosition}%`, transform: `translateX(-${stagePosition}%)` }}
+          title={stage.label}
+        >{stage.label}</span>
+        <div className={styles.steps} aria-hidden="true">
+          {course.stages.map((item, index) => (
+            <div
+              className={styles.step}
+              data-state={index === currentIndex ? "current" : index < currentIndex ? "past" : "upcoming"}
+              key={item.key}
+              title={`${index + 1}/${total} · ${item.label}`}
+            >
+              <span className={styles.segment} />
+            </div>
+          ))}
+        </div>
+      </div>
+      {currentIndex === 2 && stage.key === "make" ? <div className={styles.countdown}><StudentStageCountdown course={course} /></div> : null}
     </div>
   );
 }

@@ -51,7 +51,7 @@ export function AiLearningView({ course }: { course?: Course }) {
     <div className="h-full min-h-0">
       <section className="h-full min-h-0 overflow-hidden bg-[linear-gradient(180deg,#f8fbff_0%,#ffffff_42%)]">
         <AdaptiveAiLearningRuntime
-          backHref={course?.id ? `/student/classroom/${course.id}` : '/student'}
+          backHref={course?.platformContext?.offeringId ? `/student/courses/${encodeURIComponent(course.platformContext.offeringId)}` : '/student'}
           classroomId={classroomId}
           course={course}
           studentId={studentId}

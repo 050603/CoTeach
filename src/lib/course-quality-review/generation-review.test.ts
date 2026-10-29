@@ -128,6 +128,41 @@ describe("fast draft and section-wide teaching review", () => {
     expect(collectCourseStructureIssues(course, [scene]).filter((issue) => issue.origin === "structure")).toEqual([]);
   });
 
+  it("reviews an explicit subset without inventing a driving question or knowledge pages", () => {
+    const course = confirmedCourse();
+    const draft = course.content.resourcePackage!.draft;
+    draft.stageMode = "explicit";
+    draft.drivingQuestion = "";
+    draft.expectedOutcome = "";
+    draft.stages = draft.stages.filter((stage) => stage.key === "make").map((stage) => ({ ...stage, durationMin: 135, requirements: "依据给定资料完成实践" }));
+    course.drivingQuestion = "";
+    course.content.stagePlan = stagePlanFromResourcePackage(draft);
+    course.content._openmaicSceneOutlines = [];
+    expect(collectCourseStructureIssues(course, []).filter((issue) => issue.origin === "structure")).toEqual([]);
+    course.content.stagePlan.stages.push({ ...course.content.stagePlan.stages[0], key: "showcase" });
+    expect(collectCourseStructureIssues(course, []).map((issue) => issue.title)).toContain("课堂阶段顺序与教师确认计划不一致");
+  });
+
+  it("keeps configurable source knowledge requirements while allowing independent optional-stage settings", () => {
+    const course = confirmedCourse();
+    const draft = course.content.resourcePackage!.draft;
+    draft.stageMode = "configurable";
+    draft.drivingQuestion = "";
+    draft.expectedOutcome = "";
+    draft.stages = draft.stages.map((stage) => ({ ...stage, enabled: stage.key === "ai-learning" || stage.key === "launch",
+      durationMin: stage.key === "ai-learning" ? 60 : stage.key === "launch" ? 15 : null }));
+    course.drivingQuestion = "";
+    course.content.stagePlan = stagePlanFromResourcePackage(draft);
+    course.content.stagePlan.stages[0].enabled = false;
+    course.content.stagePlan.stages[2].enabled = true;
+    expect(collectCourseStructureIssues(course, [scene]).filter((issue) => issue.origin === "structure")).toEqual([]);
+    course.content.stagePlan.stages[1].durationMin = 61;
+    expect(collectCourseStructureIssues(course, [scene]).map((issue) => issue.title)).toContain("知识讲授时间与教师确认计划不一致");
+    course.content.stagePlan.stages[1].durationMin = 60;
+    course.content._openmaicSceneOutlines = [];
+    expect(collectCourseStructureIssues(course, []).map((issue) => issue.title)).toContain("课程体系知识节点缺少讲授页面");
+  });
+
   it("requires actual confirmation and adaptation authorization bound to the confirmed source", () => {
     const course = confirmedCourse();
     const pack = course.content.resourcePackage!;

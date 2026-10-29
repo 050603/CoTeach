@@ -128,7 +128,7 @@ export function ExperimentQuestionCard({ question, index, answer, onAnswerChange
     <div className={styles.scaleAnswer}>
       {!sharedScale ? <ScaleScoreGuide id={scaleGuideId} scale={question.scale!} /> : null}
       <div className={styles.scoreOptions} style={{ "--score-columns": Math.min(scores.length, 5) } as CSSProperties}>
-        {scores.map((score) => <label className={styles.score} key={score}>
+        {scores.map((score) => <label className={styles.score} data-pbl-focus-surface key={score}>
           <input aria-label={`${score} 分`} checked={answer === score} className="sr-only" disabled={readOnly} name={inputName} onChange={() => onAnswerChange(score)} type="radio" value={score} />
           {score}
         </label>)}

@@ -17,9 +17,7 @@ import { useRealtimeSync } from "@/hooks/use-realtime-sync";
 import { useCoursePresence } from "@/hooks/use-course-presence";
 import { StudentProjectionPrecache, StudentResourceProjection } from "@/components/classroom/simple-stage-resources";
 import { StageEmptyState } from "@/components/classroom/classroom-ui";
-import { StudentClassroomHeaderStatus } from "@/components/classroom/student-classroom-header-status";
 import { normalizePblCourseConfig, type MakeArtifactMode } from "@/lib/pbl-course-config";
-import { PublicDiscussionStudentOverlay } from "@/components/views/student/public-discussion-overlay";
 import { StudentClassroomFinishedState } from "@/components/classroom/student-classroom-finished-state";
 import { StudentShowcaseProvider } from "@/components/showcase/student-showcase-projection";
 
@@ -131,6 +129,7 @@ function StudentClassroomContent() {
         variant="bare"
         currentCourse={{ id: course.id, name: course.name, status: course.status }}
         currentStage={{ index: course.currentStageIndex, total, label: currentStage.label }}
+        studentClassroomCourse={course}
         hideCourseSwitcher
       >
         <div className="grid min-h-72 place-items-center text-sm text-stone-500">
@@ -150,19 +149,17 @@ function StudentClassroomContent() {
       hideCourseSwitcher
       currentCourse={{ id: course.id, name: course.name, status: course.status }}
       currentStage={isTeaching && currentStage ? { index: course.currentStageIndex, total, label: currentStage.label } : undefined}
+      studentClassroomCourse={isTeaching && currentStage ? course : undefined}
       currentTask={course.status === "finished" ? "课堂回看" : currentStage?.description}
       leadRole={currentStage?.key === "ai-learning" ? "AI" : currentStage?.key === "showcase" ? "教师" : "学生"}
       headerSlot={
-        isTeaching && currentStage ? (
-          <StudentClassroomHeaderStatus course={course} />
-        ) : (
+        isTeaching && currentStage ? null : (
           <Pill tone={isTeaching ? "green" : "orange"} className="hidden md:inline-flex">
             {course.status === "finished" ? "只读回看" : isTeaching ? "课堂同步中" : "等待教师开始"}
           </Pill>
         )
       }
     >
-      {isTeaching ? <PublicDiscussionStudentOverlay courseId={course.id} /> : null}
       <span
         aria-hidden
         className="hidden"
@@ -200,7 +197,7 @@ function StudentClassroomContent() {
               ) : null}
               {uploadedProjection || teacherPlayerOpen ? null : <section className={activeStageKey === "ai-learning"
                 ? "min-h-0 flex-1 overflow-hidden rounded-[var(--radius-lg)] border border-blue-100 bg-[linear-gradient(180deg,#f8fbff_0%,#ffffff_42%)] shadow-[0_16px_42px_rgba(30,64,175,0.08)]"
-                : "overflow-hidden rounded-[var(--radius-lg)]"}>
+                : "min-w-0 rounded-[var(--radius-lg)]"}>
                 <StudentStageView
                   course={course}
                   view={currentStage.view}

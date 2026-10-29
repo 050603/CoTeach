@@ -60,7 +60,7 @@ export function TextbookSearch({ payload, onSelect }: { payload: TextbookDetailP
     if (activeResultId) document.getElementById(activeResultId)?.scrollIntoView?.({ block: "nearest" });
   }, [activeResultId]);
   function select(result: TextbookSearchResult) { onSelect(result); setOpen(false); setQuery(""); setRemote([]); inputRef.current?.focus(); }
-  return <div ref={host} className={styles.bookSearch}>
+  return <div ref={host} className={styles.bookSearch} data-pbl-focus-surface>
     <Search size={18} aria-hidden="true" />
     <input ref={inputRef} role="combobox" aria-label="搜索本书" aria-expanded={open && Boolean(normalized)} aria-controls={listId} aria-autocomplete="list" aria-activedescendant={open && results[active] ? `${listId}-${active}` : undefined} placeholder="搜索章节、知识点或原文…" value={query} onFocus={() => setOpen(true)} onChange={e => { setQuery(e.target.value); setRemote([]); setMessage(""); setActive(0); setOpen(true); }} onKeyDown={e => {
       if (e.key === "Escape") setOpen(false);

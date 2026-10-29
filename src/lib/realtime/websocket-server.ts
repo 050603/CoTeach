@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import { WebSocketServer, WebSocket } from "ws";
 import type { IncomingMessage } from "node:http";
 import { isIP } from "node:net";
@@ -49,17 +50,17 @@ function readCookie(headerValue: string | undefined, name: string): string | nul
 function requestedRole(req: IncomingMessage): AuthRole | null {
   const url = new URL(req.url ?? "/", "http://websocket.internal");
   const role = url.searchParams.get("role");
-  return role === "teacher" || role === "student" ? role : null;
+  return isTeacherRole(role) || role === "student" ? role : null;
 }
 
 async function authenticate(req: IncomingMessage): Promise<AuthClaims | null> {
   const role = requestedRole(req);
   if (!role) return null;
-  const cookieName = role === "teacher" ? TEACHER_COOKIE_NAME : STUDENT_COOKIE_NAME;
+  const cookieName = isTeacherRole(role) ? TEACHER_COOKIE_NAME : STUDENT_COOKIE_NAME;
   const token = readCookie(req.headers.cookie, cookieName);
   if (!token) return null;
   const claims = await verifyToken(token);
-  return claims?.role === role && (await hasCurrentSessionVersion(claims))
+  return claims && (role === "teacher" ? isTeacherRole(claims.role) : claims.role === role) && (await hasCurrentSessionVersion(claims))
     ? claims
     : null;
 }

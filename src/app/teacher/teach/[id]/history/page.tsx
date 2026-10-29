@@ -98,7 +98,7 @@ export default async function CourseHistoryPage({
 
   const auth = await authenticateRequest(new Request("http://localhost/teacher/history", { headers: await headers() }), "teacher");
   if ("response" in auth || !await canAccessLegacyCourse(auth.claims, courseId)) notFound();
-  const teacherName = auth.claims.role === "teacher" ? auth.claims.displayName : "教师";
+  const teacherName = auth.claims.role === "teacher" || auth.claims.role === "admin" ? auth.claims.displayName : "教师";
   const course = await getCourse(courseId);
 
   if (!course) {

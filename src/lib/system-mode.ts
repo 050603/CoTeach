@@ -1,5 +1,7 @@
 import { normalizePblCourseConfig } from "@/lib/pbl-course-config";
 import type { Course, CourseContent, Stage } from "@/lib/session/types";
+import type { CourseStagePlan } from "@/lib/resource-package/types";
+import { getEnabledResourcePackageStages } from "@/lib/resource-package/types";
 
 export type OpenPblSystemMode = "new";
 
@@ -51,6 +53,21 @@ export function getStagesForSystemMode(mode?: string, evaluationContractVersion:
   return SYSTEM_STAGES.map((stage) => stage.key === "reflection" && evaluationContractVersion !== 2
     ? { ...stage, label: "后测", view: "experiment-posttest", description: "完成教师设置的课堂后测" }
     : { ...stage });
+}
+
+/** Keep selected stages and order; classroom names come from the system contract. */
+export function getStagesForCourseStagePlan(stagePlan?: CourseStagePlan, evaluationContractVersion: 1 | 2 = 2): Stage[] {
+  const defaults = getStagesForSystemMode(undefined, evaluationContractVersion);
+  if (!stagePlan) return defaults;
+  return getEnabledResourcePackageStages(stagePlan).flatMap((planned) => {
+    const stage = defaults.find((item) => item.key === planned.key);
+    if (!stage) return [];
+    return [{
+      ...stage,
+      description: [planned.requirements, planned.outputs ? `成果要求：${planned.outputs}` : ""]
+        .filter(Boolean).join("\n") || stage.description,
+    }];
+  });
 }
 
 export function generationTemplateForSystemMode(mode?: string): "new-ai-learning-only" {

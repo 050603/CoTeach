@@ -1,3 +1,4 @@
+import { isAdminRole, isTeacherRole } from "@/lib/auth/roles";
 import type { AuthClaims } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/client";
 import { getPlatformUser, type PlatformDb } from "./access";
@@ -13,9 +14,9 @@ export async function requireParticipation(claims: AuthClaims, id: string, db: P
   if (!participation) throw new PlatformError("NOT_FOUND", "课堂参与记录不存在", 404);
   const offeringId = participation.instance.activity.chapter.offeringId;
   if (participation.enrollment.offeringId !== offeringId) throw new PlatformError("SCOPE_MISMATCH", "课堂参与归属不一致", 409);
-  const isTeacher = user.role === "teacher";
+  const isTeacher = isTeacherRole(user.role);
   if (isTeacher) {
-    if (!await db.courseTeacher.findFirst({ where: { userId: user.id, offeringId } })) throw new PlatformError("FORBIDDEN", "无权访问该课堂", 403);
+    if (!isAdminRole(user.role) && !await db.courseTeacher.findFirst({ where: { userId: user.id, offeringId } })) throw new PlatformError("FORBIDDEN", "无权访问该课堂", 403);
   } else if (participation.enrollment.userId !== user.id || !["active", "completed"].includes(participation.enrollment.status.toLowerCase())) {
     throw new PlatformError("FORBIDDEN", "无权访问其他学生的课堂", 403);
   }

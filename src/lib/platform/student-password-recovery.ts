@@ -1,3 +1,4 @@
+import { isAdminRole } from "@/lib/auth/roles";
 import { createHash, randomBytes } from "node:crypto";
 import type { StudentPasswordResetRequest } from "@prisma/client";
 import type { AuthClaims } from "@/lib/auth/session";
@@ -5,7 +6,7 @@ import { hashPassword } from "@/lib/auth/password";
 import { isValidNewPasswordLength, PASSWORD_LENGTH_HINT } from "@/lib/auth/password-policy";
 import { prisma } from "@/lib/db/client";
 import { runMutationTransaction } from "@/lib/db/transaction-retry";
-import { normalizeUsername, requireTeacherUser, type PlatformDb } from "./access";
+import { isActiveAdministrator, normalizeUsername, requireTeacherUser, type PlatformDb } from "./access";
 import { PlatformError } from "./platform-error";
 
 const activeStudent = { role: { in: ["STUDENT", "student"] }, status: { in: ["ACTIVE", "active"] } };
@@ -68,7 +69,7 @@ export async function getStudentPasswordResetRequest(browserToken?: string) {
 async function scopedStudent(claims: AuthClaims, offeringId: string, enrollmentId: string, db: PlatformDb = prisma) {
   const teacher = await requireTeacherUser(claims, db);
   const enrollment = await db.enrollment.findFirst({
-    where: { id: enrollmentId, offeringId, status: enrolled, user: activeStudent, offering: { teachers: { some: { userId: teacher.id } } } },
+    where: { id: enrollmentId, offeringId, status: enrolled, user: activeStudent, ...(isAdminRole(teacher.role) ? {} : { offering: { teachers: { some: { userId: teacher.id } } } }) },
     select: { userId: true, user: { select: { username: true, displayName: true } } },
   });
   if (!enrollment) throw new PlatformError("NOT_FOUND", "学生关系不存在或不属于你的教学班", 404);
@@ -109,10 +110,11 @@ export async function completeStudentPasswordReset(browserToken: string | undefi
     await tx.$queryRaw`SELECT "id" FROM "User" WHERE "id" = ${initial.userId} FOR UPDATE`;
     const row = await tx.studentPasswordResetRequest.findUnique({ where: { requestHash: hash } });
     if (!row || requestState(row) !== "approved" || !row.approvedById || !row.offeringId) throw invalidRequest();
-    // Approval remains valid only while its teacher and enrollment still exist.
+    // Approval requires a current teacher relationship or active administrator.
+    const administrator = await isActiveAdministrator(row.approvedById, tx);
     const authorized = await tx.enrollment.findFirst({
       where: { userId: row.userId, offeringId: row.offeringId, status: enrolled, user: activeStudent,
-        offering: { teachers: { some: { userId: row.approvedById, user: { role: { in: ["TEACHER", "teacher"] }, status: { in: ["ACTIVE", "active"] } } } } } },
+        ...(administrator ? {} : { offering: { teachers: { some: { userId: row.approvedById, user: { role: { in: ["TEACHER", "teacher"] }, status: { in: ["ACTIVE", "active"] } } } } } }) },
       select: { id: true },
     });
     if (!authorized) throw invalidRequest();

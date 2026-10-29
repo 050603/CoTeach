@@ -126,6 +126,17 @@ test('valid real classroom evidence passes its scope', () => {
   assert.deepEqual(evaluateChildReport('classroom', fixture(), context), { outcome: 'passed', failures: [], missing: [] });
 });
 
+test('current acceptance excludes retired discussion work and never relabels a prior protocol report', () => {
+  const report = fixture();
+  assert.ok(!CLASSROOM_REQUIRED_CHECKS.includes('real-public-discussion'));
+  assert.ok(READ_API_NATIVE_ROUTES.every(row => !row.route.includes('/public-discussion')));
+  const proof = report.results.find(row => row.name === 'read-api-native-protocol');
+  proof.detail.contractVersion = 'proxy-json-apis-v3';
+  const previous = structuredClone(report);
+  assert.notEqual(evaluateChildReport('classroom', report, context).outcome, 'passed');
+  assert.deepEqual(report, previous);
+});
+
 test('classroom requires its post-class native protocol proof while other child scopes do not', () => {
   const report = fixture(); report.results = report.results.filter(row => row.name !== 'read-api-native-protocol');
   const verdict = evaluateChildReport('classroom', report, context);

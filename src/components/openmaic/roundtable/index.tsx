@@ -39,6 +39,7 @@ import {
 import { useDisplayScale } from '@/hooks/use-display-scale';
 import { useInstructorIdentity } from '@/components/openmaic-bridge/instructor-identity-context';
 import { CourseKnowledgeGraphButton } from './course-knowledge-graph-button';
+import { AiThinkingStatus } from '@/components/ai/ai-thinking-status';
 
 export interface DiscussionRequest {
   topic: string;
@@ -952,19 +953,8 @@ export function Roundtable({
                 exit={{ opacity: 0, scale: 0.9 }}
                 className="flex items-center gap-2 px-4 py-2 bg-white/70 dark:bg-black/50 backdrop-blur-xl rounded-full border border-gray-200/60 dark:border-white/10"
               >
-                <div className="flex gap-1">
-                  {[0, 0.2, 0.4].map((delay) => (
-                    <motion.div
-                      key={delay}
-                      animate={{ opacity: [0.3, 1, 0.3] }}
-                      transition={{ repeat: Infinity, duration: 1.2, delay }}
-                      className="w-1.5 h-1.5 rounded-full bg-purple-400"
-                    />
-                  ))}
-                </div>
-                <span className="text-[10px] text-gray-500 dark:text-gray-400 font-medium">
-                  {t('roundtable.thinking')}
-                </span>
+                <AiThinkingStatus className="text-[10px] text-gray-500 dark:text-gray-400 font-medium"
+                  label={t('roundtable.thinking')} />
               </motion.div>
             )}
           </AnimatePresence>
@@ -1479,38 +1469,8 @@ export function Roundtable({
                   exit={{ opacity: 0, scale: 0.9 }}
                   className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 z-20 flex items-center gap-2 px-4 py-2 bg-white/90 dark:bg-gray-800/90 backdrop-blur-md rounded-full shadow-sm border border-gray-100 dark:border-gray-700"
                 >
-                  <div className="flex gap-1">
-                    <motion.div
-                      animate={{ opacity: [0.3, 1, 0.3] }}
-                      transition={{
-                        repeat: Infinity,
-                        duration: 1.2,
-                        delay: 0,
-                      }}
-                      className="w-1.5 h-1.5 rounded-full bg-purple-500"
-                    />
-                    <motion.div
-                      animate={{ opacity: [0.3, 1, 0.3] }}
-                      transition={{
-                        repeat: Infinity,
-                        duration: 1.2,
-                        delay: 0.2,
-                      }}
-                      className="w-1.5 h-1.5 rounded-full bg-purple-500"
-                    />
-                    <motion.div
-                      animate={{ opacity: [0.3, 1, 0.3] }}
-                      transition={{
-                        repeat: Infinity,
-                        duration: 1.2,
-                        delay: 0.4,
-                      }}
-                      className="w-1.5 h-1.5 rounded-full bg-purple-500"
-                    />
-                  </div>
-                  <span className="text-[10px] text-gray-400 dark:text-gray-500 font-medium">
-                    {t('roundtable.thinking')}
-                  </span>
+                  <AiThinkingStatus className="text-[10px] text-gray-400 dark:text-gray-500 font-medium"
+                    label={t('roundtable.thinking')} />
                 </motion.div>
               )}
             </AnimatePresence>

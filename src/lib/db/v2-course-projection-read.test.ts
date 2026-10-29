@@ -12,8 +12,45 @@ vi.mock("@/lib/project-practice/versions", () => ({ listProjectDocumentVersions:
 
 import { loadInstanceCourse } from "./v2-course-projection";
 import { createPblTemplateCourse, encodePblTemplate } from "@/lib/platform/pbl-template";
+import { emptyResourcePackageDraft } from "@/lib/resource-package/types";
+import { getStagesForCourseStagePlan } from "@/lib/system-mode";
 
 describe("V2 classroom AI evidence readback", () => {
+  it.each([
+    { label: "teacher-input AI only", source: "teacher-input", enabledKeys: ["ai-learning"], stageIndex: 0 },
+    { label: "package launch, AI and practice", source: "resource-package", enabledKeys: ["launch", "ai-learning", "make"], stageIndex: 2 },
+    { label: "legacy five stages", source: undefined, enabledKeys: ["launch", "ai-learning", "make", "showcase", "reflection"], stageIndex: 4 },
+  ] as const)("preserves active stages and runtime indices for $label", async ({ source, enabledKeys, stageIndex }) => {
+    const template = createPblTemplateCourse("template");
+    if (source) {
+      template.content.stagePlan = { schemaVersion: 2, source, stageMode: "configurable", totalMinutes: 135,
+        lessonCount: 3, minutesPerLesson: 45, evaluationCriteria: "", reflectionQuestions: [],
+        stages: emptyResourcePackageDraft().stages.map((stage) => ({ ...stage,
+          enabled: (enabledKeys as readonly string[]).includes(stage.key), durationMin: stage.key === "ai-learning" ? 60 : null })) };
+      template.stages = getStagesForCourseStagePlan(template.content.stagePlan);
+    }
+    const now = new Date("2026-10-28T01:00:00Z");
+    const instance = {
+      id: "instance", createdAt: now, updatedAt: now, status: "TEACHING",
+      runtimeConfig: { evaluationContractVersion: 2, currentStageIndex: stageIndex },
+      templateVersionId: "version", templateVersion: { templateId: "template", snapshot: encodePblTemplate(template) },
+      activityId: "activity", activity: { title: "Project", config: {}, chapter: { offeringId: "offering", offering: { invitations: [] } } },
+      participations: [],
+    };
+    mocks.loadAiEvents.mockResolvedValue([]);
+    const empty = { findMany: vi.fn(async () => []), count: vi.fn(async () => 0) };
+    const db = new Proxy({}, { get: (_, name) => typeof name === "symbol" || name === "then" ? undefined
+      : name === "classroomInstance" ? { findUnique: vi.fn(async () => instance) } : empty }) as Prisma.TransactionClient;
+    for (const studentId of [undefined, "student"]) {
+      const course = await loadInstanceCourse("instance", db, studentId ? { studentId } : undefined);
+      expect(course?.stages.map(({ key }) => key)).toEqual(enabledKeys);
+      expect(course?.currentStageIndex).toBe(stageIndex);
+      expect(course?.stages[stageIndex]?.key).toBe(enabledKeys[stageIndex]);
+      expect(course?.content.stagePlan?.stages).toEqual(template.content.stagePlan?.stages);
+      if (source) expect(course?.content.stagePlan?.stages).toHaveLength(5);
+    }
+  });
+
   it.each([undefined, false, true])("reads monitoring only from the run override %s", async (monitoring) => {
     const template = createPblTemplateCourse("template");
     template.pblConfig!.documentPasteMonitoringEnabled = true;

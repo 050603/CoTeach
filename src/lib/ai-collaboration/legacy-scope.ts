@@ -1,3 +1,4 @@
+import { isAdminRole } from "@/lib/auth/roles";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import type { AuthClaims } from "@/lib/auth/session";
 import { prisma } from "@/lib/db/client";
@@ -11,7 +12,7 @@ export async function authorizeLegacyAiScope(claims: AuthClaims, instanceId: str
   const instance = await prisma.classroomInstance.findUnique({ where: { id: instanceId }, include: { activity: { include: { chapter: { include: { offering: { include: { teachers: true } } } } } } } });
   if (!instance) throw new PlatformError("COURSE_NOT_FOUND", "课堂不存在", 404);
   const offering = instance.activity.chapter.offering;
-  if (user.role === "teacher" && !offering.teachers.some(t => t.userId === user.id)) throw new PlatformError("FORBIDDEN", "无权访问该课堂", 403);
+  if (user.role !== "student" && !isAdminRole(user.role) && !offering.teachers.some(t => t.userId === user.id)) throw new PlatformError("FORBIDDEN", "无权访问该课堂", 403);
   if (user.role === "student" && studentId && studentId !== user.id) throw new PlatformError("STUDENT_SCOPE_MISMATCH", "无权访问其他学生", 403);
   const subjectId = user.role === "student" ? user.id : studentId;
   const participation = subjectId ? await prisma.classroomParticipation.findFirst({ where: { instanceId, enrollment: { userId: subjectId, offeringId: offering.id, ...(user.role === "student" ? { status: { in: ["ACTIVE", "active", "COMPLETED", "completed"] } } : {}) } }, include: { enrollment: true } }) : null;

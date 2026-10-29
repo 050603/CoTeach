@@ -11,6 +11,7 @@ import { parseJsonResponse } from './json-repair';
 import { nativeLectureImages } from './slide-native-authoring';
 import { applyClassroomSlideContentPolicy, CLASSROOM_SLIDE_CONTENT_POLICY, retainNativeImageBindings } from './classroom-slide-content-policy';
 import { buildNativeDisplayFactSets } from './native-display-fact-sets';
+import { RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
 
 export const RESTORED_SLIDE_OPERATION = 'PPT_RESTORED_NATIVE_4615';
 
@@ -119,11 +120,11 @@ export async function generateRestoredSlideContent(outline: SceneOutline, adapte
   let raw = '';
   const call: AICallFn = async (system, prompt, images) => {
     raw = await aiCall([
-      system, `## ${RESTORED_SLIDE_OPERATION}`, formatOpenMaicWebsiteReferenceProfile(),
+      system, `## ${RESTORED_SLIDE_OPERATION}`, `## ${RESTORED_SLIDE_PROMPT_VERSION}`, formatOpenMaicWebsiteReferenceProfile(),
       CLASSROOM_SLIDE_CONTENT_POLICY,
       'Original passages establish facts, quantities, negation, necessary conditions and real relationships. The adopted page responsibilities determine what this page covers. Design one complete native teaching page directly from them. Condense wording and combine related points where useful; do not copy narration or expand the page to all source paragraphs. A formal definition can be accurately condensed while retaining its distinguishing meaning and conditions. Detailed reasoning, stories and transitions remain in the separately authored lecture.',
       'Keep the complete supplied diagram topology, including every branch, cycle and independent sequence group. Native diagram components are local helpers, not whole-page templates. Provenance IDs are internal compatibility information: optional sourceContentIds on actual native text/shape text/table cells may refer to displayResponsibilities IDs. They do not prescribe boxes, counts, coordinates or immutable wording. Write literal rich text in the native slots; no displayItems, placementRef or flow projection is required.',
-      ...(jointPagePlan ? ['The adopted pageContract owns this page: its description establishes the teaching progression and its keyPoints establish the visible meaning. Preserve essential definitions, relations, conditions, conclusions and the evidence needed to follow a worked example. Use entryPoint, sharedContext and learningBoundary for a coherent continuation, not as additional visible copy. Respect taskConnection: mode none does not permit adding a project-shaped example. Choose native forms from visualRelationship and assigned observation resources without a format quota. Do not infer new display duties or change page boundaries from narration.'] : []),
+      ...(jointPagePlan ? ['The adopted pageContract owns this page: its description establishes the teaching progression; displayResponsibilities establish the visible meaning and pageContract.keyPointRefs may refer to their IDs. Preserve essential definitions, relations, conditions, conclusions and the evidence needed to follow a worked example. Use entryPoint, sharedContext and learningBoundary for a coherent continuation, not as additional visible copy. Respect taskConnection: mode none does not permit adding a project-shaped example. Choose native forms from visualRelationship and assigned observation resources without a format quota. Do not infer new display duties or change page boundaries from narration.'] : []),
     ].join('\n\n'), `${prompt}\n\n## Current adopted teaching sources and page responsibilities\n${JSON.stringify({
       originalTeachingSources: original,
       teachingAuthoring: teaching?.catalog, pageAuthoring: teaching?.pages.get(outline.id),

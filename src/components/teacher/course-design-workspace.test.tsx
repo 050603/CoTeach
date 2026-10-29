@@ -10,10 +10,10 @@ import { emptyResourcePackageDraft } from '@/lib/resource-package/types';
 const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), search: 'section=blueprint' }));
 vi.mock('next/navigation', () => ({ useParams: () => ({ id: 'course' }),
   useRouter: () => navigation, useSearchParams: () => new URLSearchParams(navigation.search) }));
-vi.mock('@/components/teacher/preparation-shell', () => ({ preparationThemeClassName: 'preparation-theme', PreparationShell: ({ children, backHref, onNavigate, saveStatus }: { children: ReactNode; backHref: string; onNavigate?: (href: string) => void; saveStatus?: { state: string } }) => <><a href={backHref} onClick={(event) => { event.preventDefault(); onNavigate?.(backHref); }}>外层返回</a><output aria-label="保存状态">{saveStatus?.state}</output>{children}</> }));
+vi.mock('@/components/teacher/preparation-shell', () => ({ preparationThemeClassName: 'preparation-theme', PreparationShell: ({ children, backHref, backLabel, onNavigate }: { children: ReactNode; backHref: string; backLabel: string; onNavigate?: (href: string) => void }) => <><a href={backHref} onClick={(event) => { event.preventDefault(); onNavigate?.(backHref); }}>{backLabel}</a>{children}</> }));
 vi.mock('@/components/teacher/course-cover-settings', () => ({ CourseCoverSettings: () => null }));
 vi.mock('@/components/teacher/launch-presentation-replacement', () => ({ LaunchPresentationReplacement: () => null }));
-vi.mock('@/components/ui', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('@/components/ui', () => ({ toast: { success: vi.fn(), error: vi.fn() }, SaveStatus: ({ state }: { state: string }) => <output aria-label="保存状态">{state}</output> }));
 vi.mock('@/lib/session/store', () => ({ useSession: () => ({ user: { name: '教师' }, refresh: vi.fn() }) }));
 import { CourseDesignWorkspace } from './course-design-workspace';
 import { TeachingBlueprintDetails } from './teaching-blueprint-details';
@@ -126,7 +126,19 @@ describe('collaborative preparation source isolation in the editor', () => {
 });
 
 describe('course editor navigation', () => {
-  it.each(['外层返回', '版本记录', '返回课程详情'])('protects unsaved edits from %s and keeps them after a save conflict', async (name) => {
+  it('uses one course title and one detail return entry with the complete step navigation', async () => {
+    navigation.search = 'section=materials';
+    const payload = editableWorkspace();
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => payload })));
+    render(<CourseDesignWorkspace />);
+    expect(await screen.findByRole('heading', { level: 1, name: '课程' })).toBeVisible();
+    expect(screen.getAllByRole('link', { name: '返回课程详情' })).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: '返回课程列表' })).toBeNull();
+    expect(screen.getByLabelText('课程名称')).toBeVisible();
+    expect(screen.getByRole('region', { name: '课程设计环节' }).querySelectorAll('ol button')).toHaveLength(6);
+  });
+
+  it.each(['版本记录', '返回课程详情'])('protects unsaved edits from %s and keeps them after a save conflict', async (name) => {
     const payload = editableWorkspace();
     navigation.search += '&returnTo=' + encodeURIComponent('/teacher/prepare/course/preview?view=content&sceneId=page');
     vi.stubGlobal('fetch', vi.fn(async (_url, options) => options?.method === 'PATCH'

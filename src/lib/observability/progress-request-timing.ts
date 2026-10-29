@@ -16,7 +16,7 @@ export type ProgressPhase =
   | "document-discussion-initial" | "document-discussion-repair" | "document-discussion-review"
   | "document-delegation-history" | "document-delegation-assessment" | "document-delegation-placement-repair"
   | "document-delegation-delivery" | "document-delegation-review"
-  | "document-history-auth" | "document-history-context" | "document-history-threads"
+  | "document-history-auth" | "document-history-context" | "document-history-threads" | "document-history-changes"
   | "document-history-requests" | "document-history-comments" | "document-history-serialization"
   | "code-auth" | "code-context"
   | "code-history-threads" | "code-history-memory"

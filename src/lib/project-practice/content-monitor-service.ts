@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import { createHash, randomUUID } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import type { AuthClaims } from "@/lib/auth/session";
@@ -186,7 +187,7 @@ function applyMonitorHistory(event: ContentMonitorEvent, rows: HistoryRow[]) {
   for (const row of rows) {
     const value = monitorObject(row.payload);
     const at = row.createdAt.toISOString();
-    if (value.actor === "teacher" && (value.action === "reviewed" || value.action === "dismissed")) result.status = value.action;
+    if (isTeacherRole(value.actor) && (value.action === "reviewed" || value.action === "dismissed")) result.status = value.action;
     if (value.actor === "student" && (value.action === "acknowledge" || value.action === "explain")) result.acknowledgedAt ??= at;
     if (value.actor === "student" && value.action === "explain") {
       result.studentSource = value.source as ContentMonitorEvent["studentSource"];
@@ -270,7 +271,7 @@ export async function listContentMonitorEvents(claims: AuthClaims, input: { cour
 
 export async function updateContentMonitorEvent(claims: AuthClaims, id: string, action: ContentMonitorEventAction) {
   const scope = await authorizeLegacyAiScope(claims, action.courseId);
-  if (action.action === "review" ? scope.user.role !== "teacher" : scope.user.role !== "student") throw new PlatformError("FORBIDDEN", "无权执行此操作", 403);
+  if (action.action === "review" ? !isTeacherRole(scope.user.role) : scope.user.role !== "student") throw new PlatformError("FORBIDDEN", "无权执行此操作", 403);
   const result = await prisma.$transaction(async tx => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`content-monitor-event:${id}`}, 0))`;
     const row = await tx.domainEvent.findFirst({ where: { id, eventType: CONTENT_MONITOR_EVENT_TYPE, classroomInstanceId: action.courseId,

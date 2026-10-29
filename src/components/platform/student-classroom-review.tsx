@@ -2,13 +2,14 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { ArrowRight, BookOpen, FileText, History, LockKeyhole, Play, RefreshCw } from "lucide-react";
+import { ArrowRight, BookOpen, FileText, History, MessageSquare, LockKeyhole, Play, RefreshCw } from "lucide-react";
 import { ResilientImage } from "@/components/resilient-image";
 import { StudentCourseAnswerReview } from "@/components/classroom/student-course-answer-review";
 import { firstKnowledgeLectureAttempts } from "@/lib/knowledge-lecture";
 import type { Course } from "@/lib/session/types";
 import { StudentProjectReview, hasStudentProjectRecords } from "./student-project-review";
 import { ExperimentQuestionList, type ExperimentDisplayAnswer, type ExperimentDisplayQuestion } from "./experiment-question-card";
+import { StudentEvaluationFeedback } from "@/components/evaluation/student-evaluation";
 import styles from "./student-classroom-review.module.css";
 
 export type ClassroomReviewRecord = {
@@ -26,7 +27,7 @@ function dateLabel(value?: string | null) {
 
 /** One read-only home for the actual records retained by this classroom run. */
 export function StudentClassroomReview({ record }: { record: ClassroomReviewRecord }) {
-  const [tab, setTab] = useState<"lesson" | "answers" | "project">("lesson");
+  const [tab, setTab] = useState<"lesson" | "answers" | "project" | "evaluation">("lesson");
   const [data, setData] = useState<ReviewData>();
   const [error, setError] = useState<string>();
   const [retry, setRetry] = useState(0);
@@ -48,9 +49,6 @@ export function StudentClassroomReview({ record }: { record: ClassroomReviewReco
   const attempts = firstKnowledgeLectureAttempts(classroomId && progress?.classroomId === classroomId ? progress : undefined);
   const sections = course?.content.knowledgeLectureSections ?? [];
   const hasProject = data ? hasStudentProjectRecords(data.course, data.studentId) : false;
-  const ownGroups = new Set((course?.groups ?? []).filter(group => group.members.some(member => member.studentId === data?.studentId)).map(group => group.id));
-  const feedback = (course?.feedback ?? []).filter(item => (item.sourceRole ?? "teacher") === "teacher" && item.content.trim()
-    && (item.targetType === "course" || item.targetId === data?.studentId || (item.targetType === "group" && ownGroups.has(item.targetId))));
   const playbackHref = `/student/classroom/${encodeURIComponent(record.instance.id)}?returnParticipationId=${encodeURIComponent(record.participation.id)}`;
   const endedAt = dateLabel(record.participation.completedAt);
   const resources = (course?.resources ?? []).filter(resource => resource.stageKey === "ai-learning" && resource.url && /^(?:https?:\/\/|\/api\/uploads\/)/i.test(resource.url));
@@ -70,7 +68,7 @@ export function StudentClassroomReview({ record }: { record: ClassroomReviewReco
     {!data && !error ? <div className={styles.loading} role="status"><div /><div /><p>正在整理本次课堂记录…</p></div> : null}
     {data && course ? <>
       <nav className={styles.tabs} aria-label="课堂回顾导航">
-        {([{ key: "lesson", label: "课程复习", icon: BookOpen }, { key: "answers", label: "我的作答", icon: History }, ...(hasProject ? [{ key: "project", label: "项目回顾", icon: FileText } as const] : [])] as const).map(({ key, label, icon: Icon }) => <button type="button" aria-pressed={tab === key} key={key} onClick={() => setTab(key)}><Icon size={17} aria-hidden="true" />{label}</button>)}
+        {([{ key: "lesson", label: "课程复习", icon: BookOpen }, { key: "answers", label: "我的作答", icon: History }, { key: "project", label: "项目成果", icon: FileText }, { key: "evaluation", label: "评价反馈", icon: MessageSquare }] as const).map(({ key, label, icon: Icon }) => <button type="button" aria-pressed={tab === key} key={key} onClick={() => setTab(key)}><Icon size={17} aria-hidden="true" />{label}</button>)}
       </nav>
 
       <div className={`${styles.layout} ${tab !== "lesson" ? styles.fullWidth : ""}`}>
@@ -91,9 +89,9 @@ export function StudentClassroomReview({ record }: { record: ClassroomReviewReco
             </div> : null}
             {course.learningObjectives?.length ? <details className={styles.objectives}><summary>回顾本课学习目标</summary><ul>{course.learningObjectives.map((objective, index) => <li key={index}>{objective}</li>)}</ul></details> : null}
             <div className={styles.answerEntry}><div><h3>对照自己的作答</h3><p>{attempts.length ? "按小节查看当时的答案、原题解析与 AI 讲题。" : "已保存的小测答案会在这里呈现；未作答的题目也能在课程回看中浏览。"}</p></div><button className={styles.textAction} type="button" onClick={() => setTab("answers")}>查看我的作答<ArrowRight size={16} aria-hidden="true" /></button></div>
-            {feedback.length ? <section className={styles.feedback} aria-label="教师反馈"><div className={styles.sectionHeading}><h3>教师反馈</h3></div>{feedback.map(item => <article key={item.id}><p>{item.content}</p><span>{item.sourceName || "授课教师"}{dateLabel(item.createdAt) ? ` · ${dateLabel(item.createdAt)}` : ""}</span></article>)}</section> : null}
+
           </section> : tab === "answers" ? <section aria-label="我的作答"><div className={styles.paneHeading}><h2>我的作答</h2><p>保留课堂中当时的答案，结合解析与讲题再次理解。</p></div><StudentCourseAnswerReview course={course} studentId={data.studentId} />{course.experimentPosttestSummary?.enabled ? <SavedAssessments instanceId={course.id} /> : null}</section>
-            : hasProject ? <section aria-label="项目回顾"><div className={styles.paneHeading}><h2>项目回顾</h2><p>查看课堂中保存的文档与提交版本。</p></div><StudentProjectReview course={course} studentId={data.studentId} /></section> : null}
+            : tab === "project" ? <section aria-label="项目成果"><div className={styles.paneHeading}><h2>项目成果</h2><p>查看课堂中保存的文档与提交版本。</p></div>{hasProject ? <StudentProjectReview course={course} studentId={data.studentId} /> : <p className={styles.note}>本次课堂没有保存你的项目成果。</p>}</section> : <section aria-label="评价反馈"><div className={styles.paneHeading}><h2>评价反馈</h2><p>查看本次课堂已发布给你的评价与教师反馈。</p></div><StudentEvaluationFeedback course={course} studentId={data.studentId} /></section>}
         </div>
         {tab === "lesson" ? <aside className={styles.aside} aria-label="课堂回顾信息"><section><h3>本次课堂</h3><dl><div><dt>学习者</dt><dd>{record.student.displayName}</dd></div><div><dt>授课场次</dt><dd>第 {record.instance.runNo} 次</dd></div>{endedAt ? <div><dt>结束日期</dt><dd>{endedAt}</dd></div> : null}</dl></section>{resources.length ? <section><h3>学习资料</h3><ul className={styles.resources}>{resources.map(resource => <li key={resource.id}><a href={resource.url} target="_blank" rel="noreferrer"><FileText size={16} aria-hidden="true" /><span>{resource.title}</span><ArrowRight size={14} aria-hidden="true" /></a></li>)}</ul></section> : null}<p className={styles.note}><LockKeyhole size={15} aria-hidden="true" /><span>播放、翻页和查看讲解均为只读操作，不会覆盖当时的答案或学习进度。</span></p></aside> : null}
       </div>

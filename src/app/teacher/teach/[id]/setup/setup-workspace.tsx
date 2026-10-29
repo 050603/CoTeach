@@ -6,7 +6,6 @@ import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import {
-  ArrowLeft,
   History,
   PlayCircle,
   RefreshCw,
@@ -121,21 +120,40 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
       role="teacher"
       userName={user.name}
       variant="bare"
-      currentCourse={{ id: course.id, name: course.name, status: course.status }}
     >
-      <div className="mb-5 flex items-center gap-3">
-        <Link
-          className="grid h-9 w-9 place-items-center rounded-[6px] border border-stone-200 bg-white text-stone-500 hover:bg-stone-50"
-          href={`/teacher/classes/${offeringId}`}
-        >
-          <ArrowLeft size={17} />
-        </Link>
-        <div>
-          <h1 className="text-[28px] font-bold">开课设置</h1>
+      <header className="mb-5 flex flex-wrap items-center justify-between gap-4 border-b border-stone-200 py-4">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-2xl font-semibold">开课设置</h1>
+          <p className="mt-1 break-words text-sm text-stone-600">{course.name} · {course.subject} · {course.grade}</p>
         </div>
-      </div>
+        <section aria-label="课堂入口" className="w-full sm:w-auto sm:min-w-60">
+          {isTeaching ? (
+            <PrimaryButton
+              className="h-12 w-full text-base"
+              onClick={async () => { if (saveState === "error") await retrySave(); if (await flushSaves()) router.push(`/teacher/teach/${course.id}/classroom`); else setStartError("课堂尚未保存，请重试"); }}
+              type="button"
+            >
+              <PlayCircle size={18} /> 进入教室
+            </PrimaryButton>
+          ) : (
+            <PrimaryButton
+              className="h-12 w-full text-base"
+              disabled={starting || course.status === "finished" || readinessBlockers.length > 0}
+              onClick={start}
+              type="button"
+            >
+              <PlayCircle size={18} /> {starting ? "正在开始…" : course.status === "finished" ? "本场课堂已结束" : "开始课堂"}
+            </PrimaryButton>
+          )}
+          <div className="mt-2 flex flex-wrap items-center justify-end gap-x-3 gap-y-1 text-xs text-stone-500">
+            <span>{isTeaching ? "课堂已开启" : course.status === "finished" ? "学习记录已保留" : readinessBlockers.length ? `还需完成 ${readinessBlockers.length} 项准备` : "开始后学生即可进入"}</span>
+            <SaveStatus state={saveState} lastSavedAt={lastSavedAt} onRetry={() => void retrySave()} />
+          </div>
+          {startError ? <p className="mt-2 max-w-sm text-sm font-semibold text-red-700" role="alert">{startError}</p> : null}
+        </section>
+      </header>
 
-      <div className="grid grid-cols-1 xl:grid-cols-[1fr_400px] gap-5">
+      <div className="grid grid-cols-1 gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(280px,340px)]">
         <div className="space-y-5">
           {readinessBlockers.length > 0 ? (
             <Card className="border-amber-200 bg-amber-50/70">
@@ -290,34 +308,6 @@ export default function TeachSetupWorkspace({ activityId, offeringId, templateVe
                 })}
               </ul>
             ) : null}
-          </Card>
-
-          <Card>
-            {isTeaching ? (
-              <PrimaryButton
-                className="h-12 w-full text-base"
-                onClick={async () => { if (saveState === "error") await retrySave(); if (await flushSaves()) router.push(`/teacher/teach/${course.id}/classroom`); else setStartError("课堂尚未保存，请重试"); }}
-                type="button"
-              >
-                <PlayCircle size={18} /> 进入教室
-              </PrimaryButton>
-            ) : (
-              <PrimaryButton
-                className="h-12 w-full text-base"
-                disabled={starting || course.status === "finished" || readinessBlockers.length > 0}
-                onClick={start}
-                type="button"
-              >
-                <PlayCircle size={18} /> {starting ? "正在开始…" : course.status === "finished" ? "本场课堂已结束" : "开始课堂"}
-              </PrimaryButton>
-            )}
-            <p className="mt-3 text-center text-xs text-stone-500">
-              {isTeaching
-                ? "课堂已开启，可随时进入教室推进阶段"
-                : "开始课堂后学生可进入本场课堂；教学班邀请码继续有效"}
-            </p>
-            <SaveStatus state={saveState} lastSavedAt={lastSavedAt} onRetry={() => void retrySave()} />
-            {startError ? <p className="mt-2 text-center text-xs font-semibold text-red-700">{startError}</p> : null}
           </Card>
 
           {(course.status === "finished") && (

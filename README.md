@@ -96,20 +96,23 @@ pnpm dev
 | 页面 | 路径 |
 | --- | --- |
 | 首页 | `/` |
-| 教师登录 / 首个教师注册 | `/teacher/login` / `/teacher/register` |
+| 教师登录 / 教师申请注册 | `/teacher/login` / `/teacher/register` |
 | 教学班 / 课程库 / 教材库 | `/teacher/classes` / `/teacher/templates` / `/teacher/textbooks` |
+| 教师审核（管理员） | `/teacher/reviews` |
 | 教师设置 | `/teacher/settings` |
 | 学生登录 / 注册 | `/student/login` / `/student/register` |
 | 学生课程 | `/student` |
 
-默认开发地址为 `http://localhost:3000`。数据库尚无教师时可通过注册页创建首个教师，也可执行：
+默认开发地址为 `http://localhost:3000`。教师可自主申请注册，填写姓名、学校或单位和联系方式，由管理员审核通过后登录。申请被拒绝后可凭账号密码查询原因、修改资料并重新提交。管理员使用教师登录入口，在账号菜单中进入“教师审核”。现有已启用教师账号继续可用。
+
+在明确指向目标数据库的环境中初始化管理员：
 
 ```bash
-OPENPBL_INITIAL_TEACHER_PASSWORD='replace-with-a-strong-password' \
-  pnpm admin:init-teacher --username teacher --display-name '教师'
+OPENPBL_INITIAL_ADMIN_PASSWORD='replace-with-an-initial-password' \
+  pnpm admin:init-admin
 ```
 
-初始化命令只允许数据库尚无教师时执行，密码须为 10–256 个字符。首次使用的顺序为：配置 AI 服务 → 生成并发布课程 → 创建教学班、章节和课堂活动 → 开放课程并分发邀请码 → 开始上课。具体操作与不同测评入口见[使用说明](docs/user-guide.md)。
+初始化命令创建或提升 `admin`，保留账号 ID 和关联数据；已有启用管理员不会被重置密码。初始化密码接受 8–256 个字符，普通注册和后续改密仍要求 10–256 个字符。管理员具有全站教学资源权限，课程库、教学班和教材库默认显示全站资源，可切换“我的”。首次教学使用的顺序为：配置 AI 服务 → 生成并发布课程 → 创建教学班、章节和课堂活动 → 开放课程并分发邀请码 → 开始上课。具体操作与不同测评入口见[使用说明](docs/user-guide.md)。
 
 ### 启动检查与常见问题
 

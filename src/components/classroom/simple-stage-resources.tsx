@@ -27,6 +27,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { Card, Pill, PrimaryButton, toast } from "@/components/ui";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { resourcesForStage } from "@/lib/classroom/stage-resources";
 import { CollaborativeLaunchSummary } from "./collaborative-launch-summary";
 import { CourseStageRequirements } from "@/components/classroom/course-stage-requirements";
@@ -50,6 +51,7 @@ import { createResourceLearningReporter } from "@/lib/browser/resource-learning-
 import { useAutoHidingControls } from "./use-auto-hiding-controls";
 import { StudentProjectionSurface } from "./student-projection-surface";
 import { TeacherOperationDrawer, teacherOperationStyles as operationStyles } from "./teacher-operation-details";
+import resourceStyles from "./simple-stage-resources.module.css";
 
 const UPLOAD_ACCEPT = [
   ".pdf", ".mp4", ".mov", ".webm", ".docx", ".xlsx",
@@ -310,6 +312,10 @@ export function SimplifiedTeacherStageView({
   const [uploadProgress, setUploadProgress] = useState<number>();
   const [pendingPdf, setPendingPdf] = useState<File>();
   const [deletingId, setDeletingId] = useState<string>();
+  const [pendingDelete, setPendingDelete] = useState<CourseResource>();
+  const [deleteError, setDeleteError] = useState<string>();
+  const deleteTrigger = useRef<HTMLButtonElement | null>(null);
+  const resourceListRef = useRef<HTMLDivElement | null>(null);
   const [updatingDisplayMode, setUpdatingDisplayMode] = useState(false);
   const [resourceListOpen, setResourceListOpen] = useState(false);
   const [selectedId, setSelectedId] = useState<string>();
@@ -339,12 +345,12 @@ export function SimplifiedTeacherStageView({
     ?? activeResource
     ?? resources[0];
 
-  const focusKey = JSON.stringify([stageKey, Boolean(focus), focus?.resourceId, focus?.status]);
+  const focusKey = JSON.stringify([stageKey, Boolean(focus), focus?.resourceId, focus?.status, focus?.revealProjection]);
   const [appliedFocusKey, setAppliedFocusKey] = useState("");
   if (focusKey !== appliedFocusKey) {
     setAppliedFocusKey(focusKey);
     if (stageKey === "launch" && focus) {
-      setTeacherTab("follow-up");
+      setTeacherTab(focus.revealProjection !== undefined ? "resources" : "follow-up");
       if (focus.resourceId) setSelectedId(focus.resourceId);
     }
   }
@@ -395,16 +401,17 @@ export function SimplifiedTeacherStageView({
   }
 
   async function deleteResource(resource: CourseResource) {
-    if (!window.confirm(`确定删除“${resource.title}”吗？`)) return;
+    if (deletingId) return;
     setDeletingId(resource.id);
-    if (controlsProjection && projectionIsActive(course, resource)) {
-      session.setUiState(course.id, { resourceProjection: null });
-    }
+    setDeleteError(undefined);
     try {
       const response = await fetch(`/api/uploads/${resource.id}`, { method: "DELETE" });
       if (!response.ok) {
         const payload = await response.json().catch(() => null) as { message?: string } | null;
         throw new Error(payload?.message || `删除失败（${response.status}）`);
+      }
+      if (controlsProjection && projectionIsActive(course, resource)) {
+        session.setUiState(course.id, { resourceProjection: null });
       }
       await session.refresh("teacher");
       toast.success("学习资料已删除", {
@@ -413,11 +420,9 @@ export function SimplifiedTeacherStageView({
       });
       if (selectedId === resource.id) setSelectedId(undefined);
       if (dialogResource?.id === resource.id) setDialogResource(undefined);
+      setPendingDelete(undefined);
     } catch (error) {
-      toast.error("学习资料删除失败", {
-        description: error instanceof Error ? error.message : "请稍后重试。",
-        duration: 5_000,
-      });
+      setDeleteError(error instanceof Error ? error.message : "请稍后重试。");
     } finally {
       setDeletingId(undefined);
     }
@@ -535,7 +540,7 @@ export function SimplifiedTeacherStageView({
   );
 
   const resourceList = (
-    <div>
+    <div ref={resourceListRef} tabIndex={-1}>
           <p className="text-sm text-[var(--pbl-text-muted)]">共 {resources.length} 份资料</p>
           {resources.length ? (
             <div className="mt-3 max-h-[42rem] space-y-2 overflow-y-auto pr-1">
@@ -561,9 +566,9 @@ export function SimplifiedTeacherStageView({
                     </button>
                     <button
                       aria-label={`删除学习资料 ${resource.title}`}
-                      className="grid w-10 shrink-0 place-items-center border-l border-[var(--pbl-border)] text-[var(--pbl-text-subtle)] transition hover:bg-[var(--pbl-danger-soft)] hover:text-[var(--pbl-danger)] disabled:opacity-50"
+                      className="grid min-w-11 shrink-0 place-items-center border-l border-[var(--pbl-border)] text-[var(--pbl-text-subtle)] transition hover:bg-[var(--pbl-danger-soft)] hover:text-[var(--pbl-danger)] disabled:opacity-50"
                       disabled={Boolean(deletingId)}
-                      onClick={() => void deleteResource(resource)}
+                      onClick={(event) => { deleteTrigger.current = event.currentTarget; setDeleteError(undefined); setPendingDelete(resource); }}
                       title="删除学习资料"
                       type="button"
                     >{deletingId === resource.id ? <LoaderCircle className="animate-spin" size={15} /> : <Trash2 size={15} />}</button>
@@ -706,12 +711,30 @@ export function SimplifiedTeacherStageView({
         {launchPresentation ? <div className="mb-4">{uploadControl}</div> : null}
         {resourceList}
         {launchPresentation && selected?.type.toUpperCase() === "PDF" ? <fieldset className="mt-4 flex flex-wrap gap-2" aria-label="PDF 展示方式"><legend className="mb-2 text-sm font-semibold">当前资料展示方式</legend>
-          <button aria-pressed={selected.displayMode === "slides"} className={cn(operationStyles.button, selected.displayMode === "slides" && "ring-2 ring-[var(--pbl-teacher)]")} disabled={updatingDisplayMode} onClick={() => void updatePdfDisplayMode(selected, "slides")} type="button">逐页演示</button>
-          <button aria-pressed={selected.displayMode !== "slides"} className={cn(operationStyles.button, selected.displayMode !== "slides" && "ring-2 ring-[var(--pbl-teacher)]")} disabled={updatingDisplayMode} onClick={() => void updatePdfDisplayMode(selected, "document")} type="button">连续阅读</button>
+          <button aria-pressed={selected.displayMode === "slides"} className={cn(operationStyles.button, selected.displayMode === "slides" && "pbl-selected-surface")} disabled={updatingDisplayMode} onClick={() => void updatePdfDisplayMode(selected, "slides")} type="button">逐页演示</button>
+          <button aria-pressed={selected.displayMode !== "slides"} className={cn(operationStyles.button, selected.displayMode !== "slides" && "pbl-selected-surface")} disabled={updatingDisplayMode} onClick={() => void updatePdfDisplayMode(selected, "document")} type="button">连续阅读</button>
         </fieldset> : null}
         {launchPresentation ? <details className={cn("mt-4", operationStyles.requirements)}><summary>本阶段教学要求</summary><CourseStageRequirements course={course} stageKey={stageKey} teacher /></details> : null}
         {launchPresentation && pendingPdf ? <PdfDisplayModeDialog file={pendingPdf} onCancel={() => setPendingPdf(undefined)} onSelect={(displayMode) => { const file = pendingPdf; setPendingPdf(undefined); void uploadResource(file, displayMode); }} /> : null}
       </TeacherOperationDrawer>
+
+      <Dialog open={Boolean(pendingDelete)} onOpenChange={(open) => { if (!open && !deletingId) setPendingDelete(undefined); }}>
+        <DialogContent className="z-[160]" showCloseButton={!deletingId} onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          if (deleteTrigger.current?.isConnected) deleteTrigger.current.focus();
+          else resourceListRef.current?.focus();
+        }}>
+          <DialogHeader>
+            <DialogTitle>删除学习资料？</DialogTitle>
+            <DialogDescription className="break-words">将从本阶段移除“{pendingDelete?.title}”。学生将无法继续打开这份资料。</DialogDescription>
+          </DialogHeader>
+          {deleteError ? <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-800" role="alert">{deleteError}</p> : null}
+          <DialogFooter>
+            <button className="min-h-11 rounded-md border border-stone-300 px-4 text-sm font-semibold" disabled={Boolean(deletingId)} onClick={() => setPendingDelete(undefined)} type="button">取消</button>
+            <button className="inline-flex min-h-11 items-center justify-center gap-2 rounded-md bg-red-700 px-4 text-sm font-semibold text-white disabled:opacity-60" disabled={Boolean(deletingId)} onClick={() => pendingDelete && void deleteResource(pendingDelete)} type="button">{deletingId ? <LoaderCircle className="animate-spin" size={16} /> : <Trash2 size={16} />}{deletingId ? "正在删除…" : deleteError ? "重试删除" : "删除资料"}</button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {!launchPresentation && pendingPdf ? (
         <PdfDisplayModeDialog
@@ -852,6 +875,8 @@ export function SimplifiedStudentStageView({
       {stageKey === "launch" ? <CollaborativeLaunchSummary course={course} compact={resources.length > 0} /> : null}
       {resources.length ? (
         <StageSplitLayout
+          className={resourceStyles.studentLayout}
+          asideClassName={resourceStyles.studentDirectory}
           aside={(
             <Card className="classroom-panel" compact>
               <div className="flex items-center justify-between gap-3">
@@ -862,7 +887,7 @@ export function SimplifiedStudentStageView({
                 {resources.map((resource) => {
                   const viewed = Boolean(session.studentId && resource.downloadedBy.includes(session.studentId));
                   const active = selected?.id === resource.id;
-                  const readingStatus = active ? "阅读中" : viewed ? "已阅读" : "未阅读";
+                  const readingStatus = active ? "查看中" : viewed ? "已打开" : "未打开";
                   return (
                     <button
                       aria-pressed={active}
@@ -889,14 +914,20 @@ export function SimplifiedStudentStageView({
             <Card className="classroom-panel overflow-hidden" compact>
               {selected ? (
                 <>
+                  <label className={resourceStyles.mobileDirectory}>
+                    <span className="text-sm font-semibold text-[var(--pbl-text-strong)]">学习资料 · {resources.length} 份</span>
+                    <select aria-label="选择学习资料" className="min-h-11 w-full min-w-0 rounded-md border border-[var(--pbl-border)] bg-white px-3 text-sm" onChange={(event) => { const resource = resources.find((item) => item.id === event.target.value); if (resource) openResource(resource); }} value={selected.id}>
+                      {resources.map((resource, index) => <option key={resource.id} value={resource.id}>{index + 1}. {resource.title} · {resource.id === selected.id ? "查看中" : session.studentId && resource.downloadedBy.includes(session.studentId) ? "已打开" : "未打开"}</option>)}
+                    </select>
+                  </label>
                   <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--pbl-border)] pb-3">
-                    <div className="min-w-0"><p className="classroom-eyebrow text-[var(--pbl-student)]">正在阅读</p><h2 className="mt-1 truncate text-lg font-semibold text-[var(--pbl-text-strong)]">{selected.title}</h2><p className="mt-1 text-xs text-[var(--pbl-text-muted)]">{courseResourceTypeLabel(selected.type)} · {selected.size}</p></div>
+                    <div className="min-w-0 flex-1"><h2 className="break-words text-lg font-semibold text-[var(--pbl-text-strong)]">{selected.title}</h2><p className="mt-1 text-xs text-[var(--pbl-text-muted)]">{courseResourceTypeLabel(selected.type)} · {selected.size}</p></div>
                     <div className="flex items-center gap-2">
-                      <Pill tone="teal">阅读中</Pill>
+                      <Pill tone="teal">查看中</Pill>
                       <PrimaryButton onClick={() => setDialogResource(selected)} size="sm" tone="slate" variant="outline"><Maximize2 size={14} />全屏阅读</PrimaryButton>
                     </div>
                   </div>
-                  <div className="mt-3 h-[36rem] min-h-0 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-[var(--pbl-surface-soft)]">
+                  <div className={cn("mt-3 min-h-0 overflow-hidden rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-[var(--pbl-surface-soft)]", resourceStyles.studentViewer)}>
                     <ResourceViewer
                       initialReadingProgress={readingProgressByResource[selected.id]}
                       key={`${selected.id}:${viewerRevision}`}

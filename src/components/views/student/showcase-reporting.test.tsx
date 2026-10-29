@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Course } from "@/lib/session/types";
 import type { ShowcaseData, ShowcaseQueueItem } from "@/lib/showcase/types";
@@ -46,25 +46,38 @@ describe("NewShowcaseStudentView", () => {
     mocks.runAction.mockResolvedValue(state().data);
   });
 
-  it("shows the student's highlighted position without a student-side projection action", () => {
+  it("keeps the callout with the controls and opens the full queue only on request", () => {
     render(<NewShowcaseStudentView course={course} />);
-    expect(screen.getByText("你已被选为汇报学生，请到讲台准备汇报")).toBeTruthy();
-    expect(screen.getByText(/教师会在教师机打开你的汇报材料并发起投屏/)).toBeTruthy();
-    const sidebar = screen.getByTestId("student-showcase-sidebar");
-    expect(sidebar.textContent).toContain("汇报顺序 · 1 人");
-    expect(sidebar.textContent).toContain("小林 · 我");
-    expect(screen.queryByRole("dialog", { name: "汇报队列与流程" })).toBeNull();
+    const status = screen.getByRole("region", { name: "当前汇报状态" });
+    expect(status.textContent).toContain("轮到你汇报，请到讲台准备");
+    expect(status.textContent).toContain("当前：小林");
+    expect(status.getAttribute("data-my-turn")).toBe("true");
+    expect(within(screen.getByRole("complementary", { name: "汇报操作" })).getByRole("region", { name: "当前汇报状态" })).toBe(status);
+    expect(screen.queryByRole("region", { name: "汇报顺序" })).toBeNull();
+    const queueButton = screen.getByRole("button", { name: "汇报顺序 · 1 人" });
+    queueButton.focus();
+    fireEvent.click(queueButton);
+    const queue = within(screen.getByRole("complementary", { name: "汇报操作" })).getByRole("region", { name: "汇报顺序" });
+    expect(queue.textContent).toContain("小林 · 我");
+    expect(queueButton.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByRole("dialog", { name: "汇报顺序" })).toBeNull();
+    fireEvent.click(queueButton);
+    expect(queueButton.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByRole("region", { name: "汇报顺序" })).toBeNull();
+    expect(document.activeElement).toBe(queueButton);
     expect(screen.queryByRole("button", { name: /申请.*投屏|发起.*投屏/ })).toBeNull();
     expect(mocks.runAction).not.toHaveBeenCalled();
   });
 
-  it("keeps upload in the title and progress in the compact sidebar", () => {
+  it("groups upload and material selection beside the document", () => {
     render(<NewShowcaseStudentView course={course} />);
-    const sidebar = screen.getByTestId("student-showcase-sidebar");
-    expect(sidebar.textContent).toContain("我的汇报进度");
-    expect(screen.getByText("上传材料")).toBeTruthy();
+    const status = screen.getByRole("region", { name: "当前汇报状态" });
+    expect(status.textContent).toContain("下一位：待安排");
+    const controls = within(screen.getByRole("complementary", { name: "汇报操作" }));
+    expect(controls.getByText("上传材料")).toBeTruthy();
+    expect(controls.getByRole("button", { name: "选择主汇报资料" })).toBeTruthy();
     expect(screen.queryByText("成果准备区")).toBeNull();
-    expect(screen.getByTestId("large-artifact-preview")).toBeTruthy();
+    expect(within(screen.getByRole("region", { name: "我的汇报材料" })).getByTestId("artifact-viewer")).toBeTruthy();
   });
 
   it("switches between the main document and a PDF presentation preview", () => {
@@ -124,8 +137,33 @@ describe("NewShowcaseStudentView", () => {
     submitted.data = { ...submitted.data, queue: [], currentQueueItem: null, queueConfig: { schemaVersion: 2, selectionMode: "teacher-selected", selectedStudentIds: [], orderedStudentIds: [], minutesPerStudent: 5, presentationSec: 180, discussionSec: 60, transitionSec: 20, updatedAt: now } };
     mocks.state = submitted;
     render(<NewShowcaseStudentView course={course} />);
-    expect(screen.getByTestId("student-showcase-sidebar").textContent).toContain("已提交，等待教师选择");
-    expect(screen.getByTestId("student-showcase-sidebar").textContent).not.toContain("成果未就绪");
+    expect(screen.getByRole("region", { name: "当前汇报状态" }).textContent).toContain("作品已提交，等待教师选择");
+    fireEvent.click(screen.getByRole("button", { name: "汇报顺序 · 0 人" }));
+    expect(screen.getByRole("region", { name: "汇报顺序" }).textContent).not.toContain("成果未就绪");
+    expect(screen.getByText("查看完整汇报流程 · 第 2/5 步")).toBeTruthy();
+  });
+
+  it("does not describe missing materials as uploaded", () => {
+    mocks.state = { ...state(), data: { ...state().data, ownArtifacts: [], queue: [], currentQueueItem: null } };
+    render(<NewShowcaseStudentView course={course} />);
+    expect(screen.getByRole("region", { name: "当前汇报状态" }).textContent).toContain("请先上传汇报材料");
+    fireEvent.click(screen.getByRole("button", { name: "汇报顺序 · 0 人" }));
+    fireEvent.click(screen.getByText("查看完整汇报流程 · 第 1/5 步"));
+    expect(screen.queryByText("材料已上传")).toBeNull();
+    expect(within(screen.getByRole("list", { name: "汇报流程" })).getByText("上传材料")).toBeTruthy();
+  });
+
+  it("updates next-student and called status without changing the selected work", () => {
+    const waiting = { ...state().data.queue[0], position: 2, status: "waiting" as const };
+    const current = { ...waiting, studentId: "s2", studentName: "小周", position: 1, status: "presenting" as const };
+    mocks.state = { ...state(), data: { ...state().data, queue: [current, waiting], currentQueueItem: current, nextQueueItem: waiting } };
+    const view = render(<NewShowcaseStudentView course={course} />);
+    expect(screen.getByRole("region", { name: "当前汇报状态" }).textContent).toContain("下一位是你，请准备汇报");
+    expect(screen.getByTestId("artifact-viewer").getAttribute("data-version-id")).toBe("a1");
+    mocks.state = state();
+    view.rerender(<NewShowcaseStudentView course={course} />);
+    expect(screen.getByRole("region", { name: "当前汇报状态" }).textContent).toContain("轮到你汇报");
+    expect(screen.getByTestId("artifact-viewer").getAttribute("data-version-id")).toBe("a1");
   });
 
   it("treats a legacy evaluation as completed without a classroom evaluation step", () => {
@@ -134,6 +172,8 @@ describe("NewShowcaseStudentView", () => {
     render(<NewShowcaseStudentView course={course} />);
     expect(screen.getByText("本次汇报已完成")).toBeTruthy();
     expect(screen.queryByText(/教师正在进行.*点评/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "汇报顺序 · 1 人" }));
+    fireEvent.click(screen.getByText("查看完整汇报流程 · 第 5/5 步"));
     expect(screen.getByRole("list", { name: "汇报流程" }).children).toHaveLength(5);
   });
 });

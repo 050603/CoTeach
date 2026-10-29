@@ -21,7 +21,7 @@ export default function VerifyCoursePage() {
       .then((response) => response.ok ? response.json() : null)
       .then((data) => {
         const id = data?.user?.sub ?? data?.user?.id;
-        if (!controller.signal.aborted) setTeacherId(data?.user?.role === "teacher" && typeof id === "string" ? id : null);
+        if (!controller.signal.aborted) setTeacherId(["teacher", "admin"].includes(data?.user?.role) && typeof id === "string" ? id : null);
       }).catch(() => { if (!controller.signal.aborted) setTeacherId(null); });
     return () => controller.abort();
   }, []);

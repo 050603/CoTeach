@@ -2,7 +2,7 @@
 
 import { scryptSync } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { hashPassword, verifyPassword } from "./password";
+import { hashPassword, hashInitialAdministratorPassword, verifyPassword } from "./password";
 
 describe("teacher password hashing", () => {
   it("hashes and verifies a ten-character password", async () => {
@@ -32,4 +32,12 @@ describe("teacher password hashing", () => {
     const stored = `scrypt$16384$8$1$${salt.toString("hex")}$${derived.toString("hex")}`;
     await expect(verifyPassword("oldpass8", stored)).resolves.toBe(true);
   });
+});
+
+it("allows eight-character initial admin provisioning without weakening new-password hashing", async () => {
+  const initial = "initpass";
+  const stored = await hashInitialAdministratorPassword(initial);
+  await expect(verifyPassword(initial, stored)).resolves.toBe(true);
+  await expect(hashPassword(initial)).rejects.toThrow("between 10 and 256");
+  await expect(hashInitialAdministratorPassword("short")).rejects.toThrow("between 8 and 256");
 });

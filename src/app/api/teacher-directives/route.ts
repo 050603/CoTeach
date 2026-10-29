@@ -39,7 +39,7 @@ export async function POST(request: Request) {
   await updateCourse(body.courseId, (current) => ({
     ...current,
     teacherAgentDirectives: [...(current.teacherAgentDirectives ?? []), directive],
-  }), { actor: { id: auth.claims.sub!, role: "teacher" } });
+  }), { actor: { id: auth.claims.sub!, role: auth.claims.role } });
   return Response.json({ directive });
 }
 
@@ -58,6 +58,6 @@ export async function PATCH(request: Request) {
       updatedAt: now,
       ...(body.status === "revoked" ? { revokedAt: now } : { completedAt: now }),
     } : directive),
-  }), { actor: { id: auth.claims.sub!, role: "teacher" } });
+  }), { actor: { id: auth.claims.sub!, role: auth.claims.role } });
   return Response.json({ ok: true });
 }

@@ -1,3 +1,4 @@
+import { isAdminRole, isTeacherRole } from "@/lib/auth/roles";
 import { canReadPblPeerAsset } from "@/lib/evaluation/pbl-artifact-access";
 import { canReadActiveShowcaseAsset } from "@/lib/showcase/artifact-access";
 import { stat } from "node:fs/promises";
@@ -128,16 +129,24 @@ async function readProjectedDownloadFile(claims: AuthClaims, id: string): Promis
 
 async function readLegacyDownloadFile(claims: AuthClaims, id: string): Promise<DownloadFile | null> {
   const file = await prisma.fileAsset.findFirst({
-    where: { id, deletedAt: null }, include: { resource: true, textbookFigures: { select: { id: true } }, artifactVersions: { select: { artifact: { select: { participation: { select: { enrollment: { select: { userId: true } } } } } } } } },
+    where: { id, deletedAt: null }, include: { sourceAsset: { select: { regenerationRecipe: true, sourceAsset: { select: { regenerationRecipe: true } } } }, resource: true, textbookFigures: { select: { id: true } }, artifactVersions: { select: { artifact: { select: { participation: { select: { enrollment: { select: { userId: true } } } } } } } } },
   });
   if (!file) return null;
+  if (isAdminRole(claims.role)) return file;
   const owns = file.uploadedById === claims.sub;
+  if (!owns && isTeacherRole(claims.role)) {
+    // Provenance is written by upload/conversion services, never from editable snapshots.
+    for (const recipe of [file.regenerationRecipe, file.sourceAsset?.regenerationRecipe, file.sourceAsset?.sourceAsset?.regenerationRecipe]) {
+      const courseId = assetMetadata(recipe).courseId;
+      if (typeof courseId === "string" && await canAccessLegacyCourse(claims, courseId, "read")) return file;
+    }
+  }
   if (!owns && (await canReadActiveShowcaseAsset(claims, file) || await canReadPblPeerAsset(claims, file))) return file;
   const courseAccess = file.offeringId && await canAccessLegacyCourse(claims, file.offeringId, 'read');
   const templateAccess = !file.offeringId && !owns && claims.role === 'student' && claims.sub
     && await canReadTemplateAsset(claims.sub, file);
-  const sharedTextbookFigure = claims.role === 'teacher' && Boolean(file.textbookFigures?.length);
-  if (!owns && !templateAccess && !sharedTextbookFigure && (!courseAccess || (!file.resource && claims.role !== 'teacher'))) return null;
+  const sharedTextbookFigure = isTeacherRole(claims.role) && Boolean(file.textbookFigures?.length);
+  if (!owns && !templateAccess && !sharedTextbookFigure && (!courseAccess || (!file.resource && !isTeacherRole(claims.role)))) return null;
   if (file.offeringId && !courseAccess) return null;
   if (claims.role === 'student' && file.artifactVersions.some(version => version.artifact.participation.enrollment.userId !== claims.sub)) return null;
   return file;
@@ -151,7 +160,7 @@ export async function PATCH(
   if (csrfError) return csrfError;
   const auth = await authenticateRequest(request);
   if ("response" in auth) return auth.response;
-  if (auth.claims.role !== "teacher") {
+  if (!isTeacherRole(auth.claims.role)) {
     return Response.json({ message: "只有教师可以修改资源展示方式。" }, { status: 403 });
   }
   const parsedParams = ParamsSchema.safeParse(await context.params);
@@ -185,10 +194,10 @@ export async function DELETE(request: Request, context: { params: Promise<{ id: 
   const parsed = ParamsSchema.safeParse(await context.params);
   if (!parsed.success) return new Response(null, { status: 404 });
   const file = await prisma.fileAsset.findFirst({ where: { id: parsed.data.id, deletedAt: null }, include: { resource: true } });
-  if (!file || (!file.offeringId && file.uploadedById !== auth.claims.sub)
+  if (!file || (!isAdminRole(auth.claims.role) && !file.offeringId && file.uploadedById !== auth.claims.sub)
     || (auth.claims.role === 'student' && file.uploadedById !== auth.claims.sub)) return new Response(null, { status: 404 });
   if (file.offeringId && !(await canAccessLegacyCourse(auth.claims, file.offeringId, 'write'))) return new Response(null, { status: 403 });
-  if (file.resource && auth.claims.role !== 'teacher') return new Response(null, { status: 403 });
+  if (file.resource && !isTeacherRole(auth.claims.role)) return new Response(null, { status: 403 });
   const result = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "FileAsset" WHERE "id" = ${file.id} FOR UPDATE`;
     if (await tx.artifactVersion.count({ where: { fileAssetId: file.id } }) || await hasSnapshotReference(tx, file.id)) return false;

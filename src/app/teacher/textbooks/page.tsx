@@ -4,7 +4,7 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { resolveTeacherReturnHref } from "@/lib/navigation/teacher-return";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Archive, ArrowRight, BookOpen, CheckCircle2, FileUp, LayoutGrid, List, LoaderCircle, MoreHorizontal, RotateCcw, Search } from "lucide-react";
 import { PlatformEmpty, PlatformError, PlatformLoading } from "@/components/platform/platform-feedback";
 import { TeacherPlatformHeader, TeacherPlatformPage } from "@/components/platform/teacher-shell";
@@ -21,7 +21,9 @@ import { teacherPlatformFetch } from "@/lib/platform/client";
 import type { TextbookListItem } from "./textbook-view-types";
 import styles from "./library.module.css";
 
-type TextbookListResponse = { items?: TextbookListItem[]; textbooks?: TextbookListItem[]; total?: number; message?: string; error?: string };
+type OwnedTextbookListItem = TextbookListItem & { owner?: { id: string; displayName: string | null; username: string } | null };
+
+type TextbookListResponse = { items?: OwnedTextbookListItem[]; textbooks?: OwnedTextbookListItem[]; total?: number; message?: string; error?: string };
 
 type StatusView = {
   label: string;
@@ -54,7 +56,22 @@ export default function TeacherTextbooksPage() {
   const searchParams = useSearchParams();
   const returnTo = resolveTeacherReturnHref(searchParams.get("returnTo"));
   const returnQuery = returnTo ? `?returnTo=${encodeURIComponent(returnTo)}` : "";
-  const [items, setItems] = useState<TextbookListItem[]>([]);
+  const [items, setItems] = useState<OwnedTextbookListItem[]>([]);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [scope, setScope] = useState<"all" | "mine">("all");
+  const loadSequence = useRef(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    void teacherPlatformFetch("/api/auth/me", {
+      cache: "no-store", headers: { "X-OpenPBL-Role": "teacher" }, signal: controller.signal,
+    }).then(async response => {
+      if (response.ok) {
+        const data = await response.json();
+        if (!controller.signal.aborted) setIsAdmin(data.user?.role === "admin");
+      }
+    }).catch(() => undefined);
+    return () => controller.abort();
+  }, []);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
   const [mutating, setMutating] = useState(false);
@@ -67,19 +84,20 @@ export default function TeacherTextbooksPage() {
   const [archiveTarget, setArchiveTarget] = useState<TextbookListItem | null>(null);
 
   const load = useCallback(async ({ quiet = false }: { quiet?: boolean } = {}) => {
+    const requestId = ++loadSequence.current;
     if (!quiet) setLoading(true);
     setError("");
     try {
-      const response = await teacherPlatformFetch("/api/textbooks?includeArchived=true", { cache: "no-store" });
+      const response = await teacherPlatformFetch(`/api/textbooks?includeArchived=true${scope === "mine" ? "&scope=mine" : ""}`, { cache: "no-store" });
       const data = await response.json().catch(() => ({})) as TextbookListResponse;
       if (!response.ok) throw new Error(data.message || data.error || "教材库暂时无法加载");
-      setItems(Array.isArray(data.items) ? data.items : Array.isArray(data.textbooks) ? data.textbooks : []);
+      if (requestId === loadSequence.current) setItems(Array.isArray(data.items) ? data.items : Array.isArray(data.textbooks) ? data.textbooks : []);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : "教材库暂时无法加载");
+      if (requestId === loadSequence.current) setError(reason instanceof Error ? reason.message : "教材库暂时无法加载");
     } finally {
-      if (!quiet) setLoading(false);
+      if (requestId === loadSequence.current) setLoading(false);
     }
-  }, []);
+  }, [scope]);
 
   useEffect(() => {
     void load();
@@ -200,6 +218,7 @@ export default function TeacherTextbooksPage() {
           <input aria-label="搜索教材" placeholder="搜索书名或作者" value={query} onChange={event => setQuery(event.target.value)} />
         </label>
         <div className={styles.toolbarAside}>
+          {isAdmin && <div className="pbl-teacher-segmented" role="group" aria-label="教材范围"><button type="button" aria-pressed={scope === "all"} disabled={loading || uploading || mutating} onClick={() => setScope("all")}>全站</button><button type="button" aria-pressed={scope === "mine"} disabled={loading || uploading || mutating} onClick={() => setScope("mine")}>我的</button></div>}
           {!loading ? <span className={styles.resultCount}>显示 {visible.length} / {items.length} 本</span> : null}
           <select aria-label="教材状态" className={`pbl-teacher-filter-select ${styles.filter}`} value={filter} onChange={event => setFilter(event.target.value)}>
             <option value="active">可用与处理中</option>
@@ -235,8 +254,9 @@ export default function TeacherTextbooksPage() {
               <span className={styles.geometry} aria-hidden="true"><i /><i /><i /></span>
               <span className={styles.coverFooter} aria-hidden="true">CoTeach <span>阅读 · 发现 · 连接</span></span>
             </Link>
-            <div className={styles.bookIdentity}>
+            <div className={`${styles.bookIdentity} flex-wrap`}>
               <span>版本 {item.currentRevision?.version ?? 1}</span><small>更新于 {displayDate(item.updatedAt || item.createdAt)}</small>
+              {isAdmin && <small className="basis-full break-words">所属教师：{item.owner?.displayName || item.owner?.username || "未标注"}</small>}
             </div>
             <div className={styles.statusCopy}>
               <div className={styles.statusLine}>

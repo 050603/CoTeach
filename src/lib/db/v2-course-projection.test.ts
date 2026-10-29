@@ -18,7 +18,7 @@ let delegates: Record<string, { findUnique: ReturnType<typeof vi.fn>; findUnique
 let db: Prisma.TransactionClient;
 beforeEach(() => {
   cancelContentMonitorChecks.mockReset().mockResolvedValue(0);
-  delegates = Object.fromEntries(["classroomInstance", "classroomParticipation", "studentProjectWorkspace", "classroomSubmission", "reflection", "evaluation", "aiSupportRecord", "intervention", "projectGroup", "groupBoard", "groupMember", "announcement", "announcementReply", "todo", "todoCompletion", "resource", "workPlanItem", "domainEvent", "learningSignal", "teacherAgentDirective", "fileAsset"].map(name => [name, { findUnique: vi.fn(async () => null), findUniqueOrThrow: vi.fn(), update: vi.fn(), upsert: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() }]));
+  delegates = Object.fromEntries(["user", "classroomInstance", "classroomParticipation", "studentProjectWorkspace", "classroomSubmission", "reflection", "evaluation", "aiSupportRecord", "intervention", "projectGroup", "groupBoard", "groupMember", "announcement", "announcementReply", "todo", "todoCompletion", "resource", "workPlanItem", "domainEvent", "learningSignal", "teacherAgentDirective", "fileAsset"].map(name => [name, { findUnique: vi.fn(async () => null), findUniqueOrThrow: vi.fn(), update: vi.fn(), upsert: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() }]));
   delegates.classroomInstance.findUniqueOrThrow.mockResolvedValue({ id: "instance", activityId: "activity", status: "TEACHING", startedAt: new Date(), runtimeConfig: {}, activity: { chapter: { offeringId: "offering", offering: { status: "OPEN", teachers: [{ userId: "teacher-1" }, { userId: "teacher-2" }] } } }, participations: ["a", "b"].map(id => ({ id: `p-${id}`, enrollmentId: `e-${id}`, enrollment: { userId: id, offeringId: "offering", status: "ACTIVE" } })) });
   db = delegates as unknown as Prisma.TransactionClient;
 });
@@ -78,6 +78,17 @@ describe("V2 classroom projection writes", () => {
     }] }, teacher)).rejects.toMatchObject({ code: "FORBIDDEN", status: 403 });
     expect(delegates.classroomInstance.update).not.toHaveBeenCalled();
     expect(delegates.domainEvent.upsert).not.toHaveBeenCalled();
+  });
+
+  it("persists a foreign classroom edit with the real administrator provenance", async () => {
+    delegates.user.findUnique.mockResolvedValue({ role: "ADMIN", status: "ACTIVE" });
+    const before = fixture();
+    await persistInstanceCourse(db, before, { ...before, activityLog: [{
+      id: "admin-activity", actor: "管理员", action: "投屏", createdAt: "2026-10-29T00:00:00Z",
+    }] }, { id: "admin", role: "teacher" });
+    expect(delegates.domainEvent.upsert).toHaveBeenCalledWith(expect.objectContaining({ create: expect.objectContaining({
+      actorId: "admin", payload: expect.objectContaining({ provenance: { actorId: "admin", actorRole: "admin" } }),
+    }) }));
   });
 
   it("restores the canonical upload URL for a classroom video", () => {

@@ -84,7 +84,7 @@ async function authProxy(req: NextRequest, diagnosticHeaders?: Headers) {
   if (pathname === LOGIN_PATH && !req.nextUrl.searchParams.has("reason")) {
     const token = readCookie(req, TEACHER_COOKIE);
     const claims = await verifyCookie(token ?? "", secret);
-    if (claims?.role === "teacher") {
+    if ((claims?.role === "teacher" || claims?.role === "admin")) {
       const url = req.nextUrl.clone();
       url.pathname = "/teacher";
       url.search = "";
@@ -101,7 +101,7 @@ async function authProxy(req: NextRequest, diagnosticHeaders?: Headers) {
   ) {
     const token = readCookie(req, TEACHER_COOKIE);
     const claims = await verifyCookie(token ?? "", secret);
-    if (!claims || claims.role !== "teacher") {
+    if (!claims || (claims.role !== "teacher" && claims.role !== "admin")) {
       const url = req.nextUrl.clone();
       url.pathname = LOGIN_PATH;
       url.searchParams.set("redirect", pathname);
@@ -136,7 +136,7 @@ async function authProxy(req: NextRequest, diagnosticHeaders?: Headers) {
     const teacherClaims = await verifyCookie(teacherToken ?? "", secret);
     const studentClaims = await verifyCookie(studentToken ?? "", secret);
 
-    const isTeacher = !!teacherClaims && teacherClaims.role === "teacher";
+    const isTeacher = !!teacherClaims && (teacherClaims.role === "teacher" || teacherClaims.role === "admin");
     const isStudent = !!studentClaims && studentClaims.role === "student";
     const publicApi =
       pathname === "/api/auth/login" ||
@@ -149,6 +149,7 @@ async function authProxy(req: NextRequest, diagnosticHeaders?: Headers) {
       pathname === "/api/platform/auth/login" ||
       pathname === "/api/platform/auth/teacher-login" ||
       pathname === "/api/platform/auth/teacher-register" ||
+      pathname === "/api/platform/auth/teacher-application" ||
       pathname === "/api/platform/auth/reset-password" ||
       pathname === "/api/platform/auth/password-reset-request" ||
       pathname === "/api/health/live" ||

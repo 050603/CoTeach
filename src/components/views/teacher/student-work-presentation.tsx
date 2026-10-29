@@ -62,7 +62,7 @@ export function StudentWorkPresentation({ rows, selectedStudentId, onSelectStude
   return <section hidden={!active} aria-label="学生成果展示" className={`teacher-presentation-content ${styles.root}`}>
     <aside aria-label="学生成果列表" className={styles.sidebar}>
       <header className={styles.rosterHeading}><h2>学生成果</h2><span>{rows.length} 人</span></header>
-      <label className={styles.search}><Search aria-hidden="true" size={16} /><input aria-label="搜索展示学生" onChange={(event) => setQuery(event.target.value)} placeholder="搜索学生" value={query} /></label>
+      <label className={styles.search} data-pbl-focus-surface><Search aria-hidden="true" size={16} /><input aria-label="搜索展示学生" onChange={(event) => setQuery(event.target.value)} placeholder="搜索学生" value={query} /></label>
       <ul className={styles.roster}>
         {visibleRows.map((row) => {
           const summary = summaries.get(row.student.id)!;

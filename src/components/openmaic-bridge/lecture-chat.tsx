@@ -1,9 +1,12 @@
 'use client';
 
-import { Children, useCallback, useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
-import { ArrowUp, BookOpen, ChevronDown, Loader2, Play, X } from 'lucide-react';
+import { Children, isValidElement, useCallback, useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react';
+import { ArrowUp, BookOpen, ChevronDown, Play, X } from 'lucide-react';
 import { Popover } from 'radix-ui';
-import { Streamdown } from 'streamdown';
+import { InkStreamMarkdown } from '@/components/ai/ink-stream';
+import { AiThinkingStatus } from '@/components/ai/ai-thinking-status';
+import { useAiChatScroll } from '@/components/ai/use-ai-chat-scroll';
+import { AiChatScrollButton } from '@/components/ai/ai-chat-scroll-button';
 import type { EngineMode } from '@openmaic/lib/playback';
 import { dispatchPlaybackModalBlock } from '@openmaic/lib/playback/activity-events';
 import { renderQuizMathText } from '@openmaic/lib/quiz/math-text';
@@ -42,7 +45,6 @@ type LectureChatProps = {
 
 type PendingQuestion = { input: LectureChatInput; terminal: boolean };
 type SavedQuestion = { draft: string; position?: LectureChatPosition; pending?: PendingQuestion };
-type AnswerReadingPosition = { requestId: string; positioned: boolean; complete: boolean; manual: boolean; scrollTop?: number };
 
 const MAX_QUESTION_LENGTH = 1000;
 const RECOVERY_TIMEOUT_MS = 180_000;
@@ -147,8 +149,9 @@ function PageLectureChat({
   const controllerRef = useRef<AbortController | null>(null);
   const blockedRef = useRef(false);
   const composingRef = useRef(false);
-  const scrollRef = useRef<HTMLDivElement>(null);
-  const readingPositionRef = useRef<AnswerReadingPosition | null>(null);
+  const { scrollRef, contentRef, showJump, jumpToLatest, onScroll } = useAiChatScroll({
+    contentKey: streamText || thread, enabled: expanded, resetKey: expanded,
+  });
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const endpoint = `/api/courses/${encodeURIComponent(courseId)}/lecture-chat`;
   const historyUrl = `${endpoint}?${new URLSearchParams(page).toString()}`;
@@ -201,7 +204,7 @@ function PageLectureChat({
   const recover = useCallback(async (question: PendingQuestion, signal: AbortSignal) => {
     const deadline = Date.now() + RECOVERY_TIMEOUT_MS;
     setBusy(true);
-    setStatus('正在恢复答复…');
+    setStatus('正在恢复答复');
     while (!signal.aborted && Date.now() < deadline) {
       const history = await readHistory(signal);
       const result = reconcile(history, question);
@@ -249,24 +252,6 @@ function PageLectureChat({
     };
   }, [key, page.classroomId, page.sceneId, readHistory, readOnly, reconcile, recover, releasePlayback]);
 
-  useLayoutEffect(() => {
-    const container = scrollRef.current;
-    const reading = readingPositionRef.current;
-    if (!expanded || !container || !reading) return;
-    const answer = [...container.querySelectorAll<HTMLElement>('[data-lecture-chat-answer]')]
-      .find(element => element.dataset.requestId === reading.requestId);
-    if (!answer) return;
-    const complete = answer.dataset.answerComplete === 'true';
-    // Anchor once at the first text and once when the saved answer replaces it.
-    // Growing text must never move the student's reading position.
-    if ((!reading.positioned || (complete && !reading.complete)) && !reading.manual) {
-      container.scrollTop += answer.getBoundingClientRect().top - container.getBoundingClientRect().top;
-      reading.scrollTop = container.scrollTop;
-    }
-    reading.positioned = true;
-    reading.complete = complete;
-  }, [expanded, thread, streamText, busy]);
-
   const continueLearning = () => {
     setExpanded(false);
     setInterrupted(false);
@@ -285,11 +270,11 @@ function PageLectureChat({
     if (readOnly || busy || (!writable && !replay)) return;
     blockPlayback();
     setExpanded(true);
-    readingPositionRef.current = { requestId: question.input.requestId, positioned: false, complete: false, manual: false };
+    jumpToLatest();
     setError('');
     setStreamText('');
     setBusy(true);
-    setStatus('正在组织回答…');
+    setStatus('正在组织回答');
     const pending = { ...question, terminal: false };
     const nextSaved = { draft: '', position: getPosition(question.input.actionIndex, question.input.mediaTimeMs), pending };
     setSaved(nextSaved);
@@ -432,22 +417,10 @@ function PageLectureChat({
       </button>
     </div>
     <div aria-live="polite" aria-relevant="additions" className={styles.chatMessages} role="log" ref={scrollRef}
-      onScroll={(event) => {
-        const reading = readingPositionRef.current;
-        if (reading?.positioned && (reading.scrollTop === undefined || Math.abs(event.currentTarget.scrollTop - reading.scrollTop) > 2)) {
-          reading.manual = true;
-        }
-      }} onWheel={(event) => {
-        if (readingPositionRef.current) readingPositionRef.current.manual = true;
-        event.stopPropagation();
-      }} onPointerDown={() => { if (readingPositionRef.current) readingPositionRef.current.manual = true; }}
-      onKeyDown={(event) => {
-        if (readingPositionRef.current && ['ArrowDown', 'ArrowUp', 'PageDown', 'PageUp', 'Home', 'End', ' '].includes(event.key)) {
-          readingPositionRef.current.manual = true;
-        }
-        event.stopPropagation();
-      }}
+      onScroll={onScroll} onWheel={(event) => event.stopPropagation()}
+      onKeyDown={(event) => event.stopPropagation()}
       onKeyUp={(event) => event.stopPropagation()} tabIndex={0}>
+      <div ref={contentRef}>
       {visibleMessages.map((message) => <article key={message.id}
         data-lecture-chat-answer={message.role === 'assistant' ? 'true' : undefined}
         data-request-id={message.requestId} data-answer-complete={message.role === 'assistant' ? 'true' : undefined}
@@ -457,15 +430,16 @@ function PageLectureChat({
           : <LectureChatMarkdown content={message.content} />}
         {message.citations?.length ? <CitationList citations={message.citations} /> : null}
       </article>)}
-      {pendingInput && streamText && !hasSavedAnswer ? <article className={styles.chatAnswer} data-incomplete-answer
+      {pendingInput && streamText.trim() && !hasSavedAnswer ? <article className={styles.chatAnswer} data-incomplete-answer
         data-lecture-chat-answer="true" data-request-id={pendingInput.requestId} data-answer-complete="false">
         <p className="mb-1 text-[10px] font-medium text-slate-400">随课答疑 · {busy ? '正在回答' : '答复尚未完成'}</p>
-        <LectureChatMarkdown content={streamText} />
+        <LectureChatMarkdown content={streamText} active={busy} />
       </article> : null}
-      {busy ? <p className="flex items-center gap-2 pb-2 text-xs text-teal-700 dark:text-teal-300" role="status">
-        <Loader2 aria-hidden="true" className="animate-spin motion-reduce:animate-none" size={13} />{status || '正在回答…'}
-      </p> : null}
+      {busy && !streamText.trim() && !hasSavedAnswer ? <AiThinkingStatus className="pb-2 text-xs text-teal-700 dark:text-teal-300"
+        phase={status.includes('恢复') ? 'recovering' : 'thinking'} label={status || '正在回答'} /> : null}
+      </div>
     </div>
+    <AiChatScrollButton scrollRef={scrollRef} show={showJump} onClick={jumpToLatest} />
   </section> : null;
   const entry = <div className={styles.chatEntry} data-lecture-chat-entry
     onKeyDown={(event) => event.stopPropagation()} onKeyUp={(event) => event.stopPropagation()}>
@@ -474,9 +448,6 @@ function PageLectureChat({
       {hasContext ? <p className="min-w-0 truncate text-[11px] text-slate-400" title={`关于：${label}`}>关于：{label}</p> : null}
       {questionCount > 0 && !expanded ? <button type="button" className="min-h-11 shrink-0 text-left text-[11px] text-slate-400 hover:text-teal-700 dark:hover:text-teal-300"
           onClick={() => {
-            const latest = thread?.messages.findLast(message => message.role === 'assistant');
-            const requestId = saved.pending && !saved.pending.terminal ? saved.pending.input.requestId : latest?.requestId;
-            readingPositionRef.current = requestId ? { requestId, positioned: false, complete: false, manual: false } : null;
             blockPlayback(); setExpanded(true);
           }}>
           本页问答 · {questionCount}
@@ -491,7 +462,7 @@ function PageLectureChat({
         onClick={retry} type="button">重试</button>
     </div> : null}
     {!writable ? <p className="mb-1 text-[11px] text-slate-400">当前课堂暂不可提问，已有问答仍可回看。</p> : null}
-    {!readOnly && <form className={styles.chatComposer} onSubmit={(event) => { event.preventDefault(); sendDraft(); }}
+    {!readOnly && <form className={styles.chatComposer} data-pbl-focus-surface onSubmit={(event) => { event.preventDefault(); sendDraft(); }}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing
@@ -502,7 +473,7 @@ function PageLectureChat({
       }} onKeyUp={(event) => event.stopPropagation()}>
       <label className="sr-only" htmlFor={`lecture-question-${encodeURIComponent(key)}`}>随课提问</label>
       <textarea className={styles.chatInput} id={`lecture-question-${encodeURIComponent(key)}`} rows={1}
-        maxLength={MAX_QUESTION_LENGTH} placeholder={busy ? '正在组织回答…' : '这里没听懂？问一下'}
+        maxLength={MAX_QUESTION_LENGTH} placeholder="这里没听懂？问一下"
         ref={inputRef} value={saved.draft} disabled={busy || !writable}
         onCompositionStart={() => { composingRef.current = true; }}
         onCompositionEnd={() => { composingRef.current = false; }}
@@ -527,11 +498,28 @@ function PageLectureChat({
 }
 
 function MathChildren({ children }: { children?: ReactNode }) {
-  return Children.map(children, (child) => typeof child === 'string'
-    ? renderQuizMathText(child).map((segment, index) => segment.type === 'text' ? segment.value
+  const renderMath = (text: string) => renderQuizMathText(text).map((segment, index) => segment.type === 'text' ? segment.value
       : <span key={index} className={segment.displayMode ? styles.chatDisplayMath : styles.chatInlineMath}
-        aria-label={segment.value} dangerouslySetInnerHTML={{ __html: segment.html }} />)
-    : child);
+        aria-label={segment.value} dangerouslySetInnerHTML={{ __html: segment.html }} />);
+  const result: ReactNode[] = [];
+  let run: ReactNode[] = [];
+  let text = '';
+  const flush = () => {
+    // Entrance spans split prose into characters. Reassemble a text run before
+    // parsing formulas so delimiters and LaTeX remain intact. Math stays still.
+    if (run.length) result.push(...(renderQuizMathText(text).some(segment => segment.type === 'math') ? renderMath(text) : run));
+    run = []; text = '';
+  };
+  Children.forEach(children, child => {
+    if (typeof child === 'string') { run.push(child); text += child; return; }
+    if (isValidElement<{ children?: ReactNode; 'data-sd-animate'?: unknown }>(child)
+      && child.props['data-sd-animate'] !== undefined && typeof child.props.children === 'string') {
+      run.push(child); text += child.props.children; return;
+    }
+    flush(); result.push(child);
+  });
+  flush();
+  return result;
 }
 
 const markdownComponents = {
@@ -544,9 +532,9 @@ const markdownComponents = {
   img: () => null,
 };
 
-function LectureChatMarkdown({ content }: { content: string }) {
-  return <Streamdown className={styles.chatMarkdown} components={markdownComponents} controls={false}
-    mode="static" skipHtml>{content}</Streamdown>;
+function LectureChatMarkdown({ content, active = false }: { content: string; active?: boolean }) {
+  return <InkStreamMarkdown active={active} className={styles.chatMarkdown} components={markdownComponents} controls={false}
+    skipHtml>{content}</InkStreamMarkdown>;
 }
 
 function CitationList({ citations }: { citations: LectureChatCitation[] }) {

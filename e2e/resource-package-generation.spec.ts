@@ -2,6 +2,9 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
 import JSZip from "jszip";
+import { skillPackageFixture } from "../src/lib/resource-package/__fixtures__/skill-package";
+import { readMarkdown } from "../src/lib/resource-package/parser";
+import { parseSkillResourcePackageDraft } from "../src/lib/resource-package/skill-parser";
 import { DEFAULT_STAGES, type Course } from "../src/lib/session/types";
 import { emptyResourcePackageDraft, type CourseResourcePackage, type ResourcePackageDraft, type ResourcePackageJobSnapshot } from "../src/lib/resource-package/types";
 
@@ -41,13 +44,13 @@ function packageFixture(): CourseResourcePackage {
   };
 }
 
-async function mockGeneration(page: Page, withConflicts = false, startAtEntry = false) {
+async function mockGeneration(page: Page, withConflicts = false, startAtEntry = false, initialPackage?: CourseResourcePackage) {
   const course = courseFixture();
   const unexpected: string[] = [];
   const pageErrors: string[] = [];
   const observedRequests: string[] = [];
   const writes: Array<{ path: string; body: unknown }> = [];
-  let pack = packageFixture();
+  let pack = initialPackage ?? packageFixture();
   if (withConflicts) pack = { ...pack, conflictVersion: 'issues-v1', conflicts: [{ id: 'real-groups', kind: 'organization', summary: '教案要求真人分组', reason: '本课堂采用个人与 AI 伙伴协作', suggestion: '全员提交个人作品，教师选择现场汇报学生', evidence: [{ documentRole: 'lessonPlan', locator: '第5段', quote: '建议每组约5人' }] }] };
   let packageJob: ResourcePackageJobSnapshot | null = null;
   page.on("pageerror", (error) => pageErrors.push(error.message));
@@ -171,8 +174,9 @@ for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 
     await screenshot(page, info, 'direct-package-entry');
 
     const zip = new JSZip();
-    zip.file('资料/知识点.md', 'browser entry fixture; parsing is mocked');
-    zip.file('资料/教案.md', 'browser entry fixture; parsing is mocked');
+    zip.file('lesson-plan-skill/references/知识点.md', 'browser entry fixture; parsing is mocked');
+    zip.file('lesson-plan-skill/SKILL.md', 'browser entry fixture; parsing is mocked');
+    zip.file('lesson-plan-skill/assets/教师PPT.pdf', 'browser entry fixture; PDF parsing is mocked');
     const selection = page.waitForEvent('filechooser');
     await choose.click();
     await (await selection).setFiles({ name: packageFixture().source.fileName, mimeType: 'application/zip', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
@@ -199,9 +203,9 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 720 
     await screenshot(page, info, "package-required");
 
     const zip = new JSZip();
-    zip.file("资料/知识点.md", "browser upload fixture; parsing is mocked");
-    zip.file("资料/教案.md", "browser upload fixture; parsing is mocked");
-    zip.file("资料/项目启动.pptx", "browser upload fixture; conversion is mocked");
+    zip.file("lesson-plan-skill/references/知识点.md", "browser upload fixture; parsing is mocked");
+    zip.file("lesson-plan-skill/SKILL.md", "browser upload fixture; parsing is mocked");
+    zip.file("lesson-plan-skill/assets/教师PPT.pdf", "browser upload fixture; conversion is mocked");
     await page.getByLabel("上传课堂资源包").setInputFiles({ name: packageFixture().source.fileName, mimeType: "application/zip", buffer: await zip.generateAsync({ type: "nodebuffer" }) });
     await expect(page.getByRole("progressbar", { name: "资源包解析进度" })).toBeVisible();
     await expect(page.getByLabel("上传课堂资源包")).toBeDisabled();
@@ -273,3 +277,31 @@ test('core conflict pauses confirmation and requires an explicit version-bound a
   expect(fixture.pageErrors).toEqual([]);
   expect(fixture.unexpected).toEqual([]);
 });
+
+
+for (const unsupported of [false, true]) {
+  test(`new handoff parsing only: ${unsupported ? 'extra source period stays nonblocking' : 'five stage defaults can be confirmed'}`, async ({ page }) => {
+    test.setTimeout(60_000);
+    const source = skillPackageFixture(unsupported);
+    const extracted = parseSkillResourcePackageDraft(readMarkdown(Buffer.from(source.knowledge), 'lesson-plan-skill/references/知识点.md'), readMarkdown(Buffer.from(source.lesson), 'lesson-plan-skill/SKILL.md'));
+    const pkg: CourseResourcePackage = { ...packageFixture(), draft: extracted.draft, handoff: extracted.handoff, planningIssues: extracted.planningIssues };
+    const browser = await mockGeneration(page, false, false, pkg);
+    const zip = await new JSZip().file('lesson-plan-skill/SKILL.md', source.lesson).file('lesson-plan-skill/references/知识点.md', source.knowledge)
+      .file('lesson-plan-skill/assets/教师PPT.pdf', 'browser entry only; the worker tests read a real PDF').generateAsync({ type: 'nodebuffer' });
+    await page.getByLabel('上传课堂资源包').setInputFiles({ name: '新交接包.zip', mimeType: 'application/zip', buffer: zip });
+    await expect(page.getByLabel('授课对象（专业、年级或学段，必填）')).toHaveValue('本科一年级');
+    const confirm = page.getByRole('button', { name: '确认并保存教学要求', exact: true });
+    await expect(confirm).toBeEnabled();
+    await confirm.click();
+    await expect(page.getByRole('region', { name: '已采用的课程资料' })).toBeVisible();
+    const body = browser.writes.find((write) => write.path.endsWith('/resource-package') && (write.body as { action?: string }).action === 'confirm')?.body as { draft: ResourcePackageDraft };
+    expect(body.draft.stageMode).toBe('configurable');
+    expect(body.draft.stages.map((stage) => stage.key)).toEqual(['launch', 'ai-learning', 'make', 'showcase', 'reflection']);
+    expect(body.draft.stages.filter((stage) => stage.enabled).map((stage) => stage.key)).toEqual(['launch', 'ai-learning', 'make']);
+    expect(body.draft.stages.find((stage) => stage.key === 'ai-learning')?.durationMin).toBe(60);
+    expect(body.draft.teachingSchedule).toHaveLength(unsupported ? 4 : 3);
+    expect(browser.writes.filter((write) => write.path.endsWith('/design-generation'))).toHaveLength(0);
+    expect(browser.unexpected).toEqual([]);
+    expect(browser.pageErrors).toEqual([]);
+  });
+}

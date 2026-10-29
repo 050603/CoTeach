@@ -1,3 +1,4 @@
+import { isAdminRole } from "@/lib/auth/roles";
 import { enqueueKnowledgeExplanationSnapshot } from "@/lib/courses/knowledge-explanation-enqueue";
 import { publicResourcePackageSnapshot } from "@/lib/resource-package/privacy";
 import { isValidNewPasswordLength, PASSWORD_LENGTH_HINT } from "@/lib/auth/password-policy";
@@ -103,8 +104,8 @@ function activityResourceFileId(type: string, config: unknown): string | null {
   return typeof fileId === "string" && fileId.length > 0 ? fileId : null;
 }
 
-async function bindActivityResource(db: PlatformDb, input: { activityId: string; fileId: string; offeringId: string; teacherId: string }) {
-  const resource = await db.resource.findFirst({ where: { id: input.fileId, fileAssetId: input.fileId, offeringId: input.offeringId, createdById: input.teacherId }, include: { fileAsset: true } });
+async function bindActivityResource(db: PlatformDb, input: { activityId: string; fileId: string; offeringId: string; teacherId: string; administrator?: boolean }) {
+  const resource = await db.resource.findFirst({ where: { id: input.fileId, fileAssetId: input.fileId, offeringId: input.offeringId, ...(input.administrator ? {} : { createdById: input.teacherId }) }, include: { fileAsset: true } });
   if (!resource || resource.fileAsset?.deletedAt || resource.fileAsset?.mimeType !== "application/pdf") throw new PlatformError("INVALID_ACTIVITY_RESOURCE", "请选择当前教学班中已上传的 PDF 参考资料", 400);
   await db.resource.updateMany({ where: { activityId: input.activityId, id: { not: resource.id } }, data: { activityId: null } });
   await db.resource.update({ where: { id: resource.id }, data: { activityId: input.activityId } });
@@ -114,7 +115,7 @@ async function bindActivityResource(db: PlatformDb, input: { activityId: string;
 async function teacherForOffering(claims: AuthClaims, offeringId: string, db: PlatformDb = prisma): Promise<PlatformUser> {
   const teacher = await requireTeacherUser(claims, db);
   const link = await db.courseTeacher.findFirst({ where: { offeringId, userId: teacher.id } });
-  if (!link) throw new PlatformError("FORBIDDEN", "无权操作该教学班", 403);
+  if (!isAdminRole(teacher.role) && !link) throw new PlatformError("FORBIDDEN", "无权操作该教学班", 403);
   return teacher;
 }
 
@@ -123,7 +124,7 @@ export async function activityForTeacher(claims: AuthClaims, activityId: string,
   const activity = await db.activity.findUnique({ include: { chapter: { include: { offering: true } } }, where: { id: activityId } });
   if (!activity) throw new PlatformError("NOT_FOUND", "活动不存在", 404);
   const owns = await db.courseTeacher.findFirst({ where: { offeringId: activity.chapter.offeringId, userId: teacher.id } });
-  if (!owns) throw new PlatformError("FORBIDDEN", "无权操作该活动", 403);
+  if (!isAdminRole(teacher.role) && !owns) throw new PlatformError("FORBIDDEN", "无权操作该活动", 403);
   return activity;
 }
 
@@ -383,11 +384,12 @@ export async function joinOffering(claims: AuthClaims, invitationCode: string) {
   });
 }
 
-export async function listTeacherOfferings(claims: AuthClaims) {
+export async function listTeacherOfferings(claims: AuthClaims, scope?: "mine") {
   const teacher = await requireTeacherUser(claims);
   const offerings = await prisma.courseOffering.findMany({
-    where: { teachers: { some: { userId: teacher.id } } },
+    where: isAdminRole(teacher.role) && scope !== "mine" ? {} : { teachers: { some: { userId: teacher.id } } },
     include: {
+      teachers: { include: { user: { select: { id: true, username: true, displayName: true } } } },
       invitations: { where: { status: { in: ["ACTIVE", "active"] } }, orderBy: { createdAt: "desc" }, take: 1 },
       resources: { where: { activityId: null }, orderBy: { createdAt: "asc" }, include: { fileAsset: true } },
       chapters: { where: { archivedAt: null }, orderBy: { position: "asc" }, include: { activities: { where: { archivedAt: null }, orderBy: { position: "asc" }, include: { classroomInstances: { orderBy: { runNo: "desc" }, take: 1, include: { templateVersion: { select: { id: true, templateId: true, version: true, status: true, snapshot: true } } } }, _count: { select: { submissions: true, progress: { where: { OR: [{ completedAt: { not: null } }, { status: { in: ["COMPLETED", "completed"] } }] } } } } } } } },
@@ -395,7 +397,7 @@ export async function listTeacherOfferings(claims: AuthClaims) {
     },
     orderBy: { updatedAt: "desc" },
   });
-  return offerings.map((offering) => ({ ...offering, ...courseDetails(offering.settings), courseReferences: courseReferences(offering.settings, offering.resources), resources: undefined, status: normalizedStatus(offering.status), invitation: offering.invitations[0] ?? null, invitations: undefined, studentCount: offering._count.enrollments, _count: undefined, chapters: offering.chapters.map((chapter) => ({ ...chapter, activities: chapter.activities.map((activity) => ({ ...activity, hasResponses: (activity._count?.submissions ?? 0) > 0 || (activity._count?.progress ?? 0) > 0, _count: undefined, type: activityTypeForApi(activity.type), templateId: activity.classroomInstances[0]?.templateVersion.templateId ?? null, templateVersionId: activity.classroomInstances[0]?.templateVersion.id ?? null, instances: activity.classroomInstances.map((instance) => ({ ...instance, status: normalizedStatus(instance.status), templateId: instance.templateVersion.templateId, templateVersionId: instance.templateVersion.id, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot) })) })) })) }));
+  return offerings.map((offering) => ({ ...offering, owner: (offering.teachers?.find(link => link.role.toUpperCase() === "OWNER") ?? offering.teachers?.[0])?.user ?? null, ...courseDetails(offering.settings), courseReferences: courseReferences(offering.settings, offering.resources), resources: undefined, status: normalizedStatus(offering.status), invitation: offering.invitations[0] ?? null, invitations: undefined, studentCount: offering._count.enrollments, _count: undefined, chapters: offering.chapters.map((chapter) => ({ ...chapter, activities: chapter.activities.map((activity) => ({ ...activity, hasResponses: (activity._count?.submissions ?? 0) > 0 || (activity._count?.progress ?? 0) > 0, _count: undefined, type: activityTypeForApi(activity.type), templateId: activity.classroomInstances[0]?.templateVersion.templateId ?? null, templateVersionId: activity.classroomInstances[0]?.templateVersion.id ?? null, instances: activity.classroomInstances.map((instance) => ({ ...instance, status: normalizedStatus(instance.status), templateId: instance.templateVersion.templateId, templateVersionId: instance.templateVersion.id, coverImageUrl: classroomCoverImageUrl(instance.templateVersion.snapshot) })) })) })) }));
 }
 
 export async function createOffering(claims: AuthClaims, input: { name: string; description?: string; term?: string; startsAt?: string; endsAt?: string; coverImageUrl?: string | null; outline?: string; referenceMaterials?: string; referenceLinks?: CourseReferenceLink[] }) {
@@ -442,7 +444,7 @@ async function readyTemplateVersion(claims: AuthClaims, templateVersionId: strin
     where: {
       id: templateVersionId,
       status: { in: ["PUBLISHED", "published"] },
-      template: { ownerId: teacher.id, status: { in: ["ACTIVE", "active"] } },
+      template: { ...(isAdminRole(teacher.role) ? {} : { ownerId: teacher.id }), status: { in: ["ACTIVE", "active"] } },
     },
   });
   if (!version) throw new PlatformError("TEMPLATE_NOT_READY", "请选择课程库中已发布的课堂内容", 400);
@@ -464,7 +466,7 @@ export async function createActivity(claims: AuthClaims, offeringId: string, cha
       if (selectedVersion) await tx.classroomInstance.create({ data: { activityId: created.id, templateVersionId: selectedVersion.id, runNo: 1, status: "SCHEDULED", runtimeConfig: classroomRuntimeConfigFromSnapshot(selectedVersion.snapshot) } });
     }
     const resourceFileId = activityResourceFileId(input.type, config);
-    if (resourceFileId) await bindActivityResource(tx, { activityId: created.id, fileId: resourceFileId, offeringId, teacherId: teacher.id });
+    if (resourceFileId) await bindActivityResource(tx, { activityId: created.id, fileId: resourceFileId, offeringId, teacherId: teacher.id, administrator: isAdminRole(teacher.role) });
     return created;
   });
 }
@@ -530,7 +532,7 @@ export async function updateActivity(claims: AuthClaims, activityId: string, dat
     }
     const updated = await tx.activity.update({ where: { id: activityId }, data: { title: data.title, description: data.description, isOpen: data.isOpen, opensAt: dateOrNull(data.opensAt), position: data.position, config: config === undefined ? undefined : jsonValue(config), version: { increment: 1 } } });
     const resourceFileId = activityResourceFileId(activity.type, config);
-    if (resourceFileId) await bindActivityResource(tx, { activityId, fileId: resourceFileId, offeringId: activity.chapter.offeringId, teacherId: claims.sub! });
+    if (resourceFileId) await bindActivityResource(tx, { activityId, fileId: resourceFileId, offeringId: activity.chapter.offeringId, teacherId: claims.sub!, administrator: isAdminRole(claims.role) });
     else if (activity.type.toUpperCase() === "RESOURCE" && config !== undefined) await tx.resource.updateMany({ where: { activityId }, data: { activityId: null } });
     if (data.templateVersionId) {
       const version = selectedVersion;
@@ -600,9 +602,9 @@ export async function getSurveyAnalytics(claims: AuthClaims, activityId: string)
   };
 }
 
-export async function listPrivateTemplates(claims: AuthClaims) {
+export async function listPrivateTemplates(claims: AuthClaims, scope?: "mine") {
   const teacher = await requireTeacherUser(claims);
-  const templates = await prisma.classroomTemplate.findMany({ where: { ownerId: teacher.id, status: { notIn: ["DELETED", "deleted"] } }, include: { versions: { orderBy: { version: "desc" } } }, orderBy: { updatedAt: "desc" } });
+  const templates = await prisma.classroomTemplate.findMany({ where: { ...(isAdminRole(teacher.role) && scope !== "mine" ? {} : { ownerId: teacher.id }), status: { notIn: ["DELETED", "deleted"] } }, include: { owner: { select: { id: true, username: true, displayName: true } }, versions: { orderBy: { version: "desc" } } }, orderBy: { updatedAt: "desc" } });
   if (!templates.length) return templates;
 
   const activeJobs = await prisma.generationJob.findMany({
@@ -651,9 +653,9 @@ export async function createTemplateVersion(claims: AuthClaims, templateId: stri
   return runMutationTransaction(async (tx) => {
     await tx.$queryRaw`SELECT "id" FROM "ClassroomTemplate" WHERE "id" = ${templateId} FOR UPDATE`;
     const teacher = await requireTeacherUser(claims, tx);
-    const template = await tx.classroomTemplate.findFirst({ where: { id: templateId, ownerId: teacher.id, status: { in: ["ACTIVE", "active"] } }, include: { versions: { orderBy: { version: "desc" }, take: 1 } } });
+    const template = await tx.classroomTemplate.findFirst({ where: { id: templateId, ...(isAdminRole(teacher.role) ? {} : { ownerId: teacher.id }), status: { in: ["ACTIVE", "active"] } }, include: { versions: { orderBy: { version: "desc" }, take: 1 } } });
     if (!template) throw new PlatformError("NOT_FOUND", "课堂模板不存在", 404);
-    await assertTemplateReviewForPublication(input.snapshot, teacher.id, templateId);
+    await assertTemplateReviewForPublication(input.snapshot, isAdminRole(teacher.role) ? undefined : teacher.id, templateId);
     const version = (template.versions[0]?.version ?? 0) + 1;
     const created = await tx.classroomTemplateVersion.create({ data: { templateId, version, status: "PUBLISHED", snapshot: jsonValue(input.snapshot), mediaRefs: input.mediaRefs === undefined ? undefined : jsonValue(input.mediaRefs) } });
     await enqueueKnowledgeExplanationSnapshot(tx, { snapshot: input.snapshot, courseId: templateId, identity: `template-version:${created.id}` });
@@ -664,14 +666,14 @@ export async function createTemplateVersion(claims: AuthClaims, templateId: stri
 
 export async function archivePrivateTemplate(claims: AuthClaims, templateId: string) {
   const teacher = await requireTeacherUser(claims);
-  const template = await prisma.classroomTemplate.findFirst({ where: { id: templateId, ownerId: teacher.id, status: { notIn: ["DELETED", "deleted"] } } });
+  const template = await prisma.classroomTemplate.findFirst({ where: { id: templateId, ...(isAdminRole(teacher.role) ? {} : { ownerId: teacher.id }), status: { notIn: ["DELETED", "deleted"] } } });
   if (!template) throw new PlatformError("NOT_FOUND", "课堂模板不存在", 404);
   return prisma.classroomTemplate.update({ where: { id: templateId }, data: { status: "ARCHIVED" } });
 }
 
 export async function restorePrivateTemplate(claims: AuthClaims, templateId: string) {
   const teacher = await requireTeacherUser(claims);
-  const template = await prisma.classroomTemplate.findFirst({ where: { id: templateId, ownerId: teacher.id } });
+  const template = await prisma.classroomTemplate.findFirst({ where: { id: templateId, ...(isAdminRole(teacher.role) ? {} : { ownerId: teacher.id }) } });
   if (!template || template.status.toUpperCase() === "DELETED") throw new PlatformError("NOT_FOUND", "课堂模板不存在", 404);
   if (template.status.toUpperCase() !== "ARCHIVED") throw new PlatformError("TEMPLATE_NOT_ARCHIVED", "只有已归档课程可以恢复", 409);
   return prisma.classroomTemplate.update({ where: { id: templateId }, data: { status: "ACTIVE" } });
@@ -679,7 +681,7 @@ export async function restorePrivateTemplate(claims: AuthClaims, templateId: str
 
 export async function deleteArchivedPrivateTemplate(claims: AuthClaims, templateId: string) {
   const teacher = await requireTeacherUser(claims);
-  const template = await prisma.classroomTemplate.findFirst({ where: { id: templateId, ownerId: teacher.id } });
+  const template = await prisma.classroomTemplate.findFirst({ where: { id: templateId, ...(isAdminRole(teacher.role) ? {} : { ownerId: teacher.id }) } });
   if (!template || template.status.toUpperCase() === "DELETED") throw new PlatformError("NOT_FOUND", "课堂模板不存在", 404);
   if (template.status.toUpperCase() !== "ARCHIVED") throw new PlatformError("TEMPLATE_NOT_ARCHIVED", "请先归档课程，再进行删除", 409);
   // Keep immutable versions for classroom instances and research records, while
@@ -692,7 +694,7 @@ export async function createClassroomInstance(claims: AuthClaims, activityId: st
     await tx.$queryRaw`SELECT "id" FROM "Activity" WHERE "id" = ${activityId} FOR UPDATE`;
     const activity = await activityForTeacher(claims, activityId, tx);
     const version = await tx.classroomTemplateVersion.findUnique({ include: { template: true }, where: { id: templateVersionId } });
-    if (!version || version.status.toUpperCase() !== "PUBLISHED" || version.template.status.toUpperCase() !== "ACTIVE" || version.template.ownerId !== (await requireTeacherUser(claims, tx)).id) throw new PlatformError("NOT_FOUND", "课堂模板版本不存在", 404);
+    if (!version || version.status.toUpperCase() !== "PUBLISHED" || version.template.status.toUpperCase() !== "ACTIVE" || (!isAdminRole(claims.role) && version.template.ownerId !== (await requireTeacherUser(claims, tx)).id)) throw new PlatformError("NOT_FOUND", "课堂模板版本不存在", 404);
     const active = await tx.classroomInstance.findFirst({ where: { activityId, templateVersionId, status: { in: ["SCHEDULED", "TEACHING", "scheduled", "teaching"] } }, orderBy: { runNo: "desc" }, include: { templateVersion: true } });
     if (active) return active;
     await assertTemplateReviewForPublication(version.snapshot, version.template.ownerId, version.templateId);
@@ -701,7 +703,7 @@ export async function createClassroomInstance(claims: AuthClaims, activityId: st
   });
 }
 
-async function assertTemplateReviewForPublication(snapshot: unknown, teacherId: string, templateId?: string): Promise<void> {
+async function assertTemplateReviewForPublication(snapshot: unknown, teacherId: string | undefined, templateId?: string): Promise<void> {
   const { decodePblTemplate, createPblTemplateCourse } = await import("./pbl-template");
   const design = decodePblTemplate(snapshot);
   if (!design) return;

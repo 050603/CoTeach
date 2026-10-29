@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Course } from "@/lib/session/types";
+import { DEFAULT_PBL_RUBRIC } from "@/lib/evaluation/pbl-contract";
 import { StudentClassroomReview, type ClassroomReviewRecord } from "./student-classroom-review";
 
 vi.mock("@/components/classroom/student-course-answer-review", () => ({ StudentCourseAnswerReview: ({ studentId }: { studentId: string }) => <div>本人小测记录：{studentId}</div> }));
@@ -29,12 +30,12 @@ describe("student classroom review home", () => {
     render(<StudentClassroomReview record={record} />);
     const navigation = await screen.findByRole("navigation", { name: "课堂回顾导航" });
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
-    expect(navigation).toHaveTextContent("课程复习我的作答");
+    expect(navigation).toHaveTextContent("课程复习我的作答项目成果评价反馈");
     expect(screen.getByRole("link", { name: "进入课程回看" })).toHaveAttribute("href", "/student/classroom/classroom?returnParticipationId=participation");
     expect(screen.getByText("观察方法")).toBeVisible();
     expect(screen.queryByRole("button", { name: "项目回顾" })).toBeNull();
     expect(screen.queryByRole("region", { name: "教师反馈" })).toBeNull();
-    for (const label of ["项目成果", "学习反思", "成长评价", "成果与评价", "项目工作区"]) expect(screen.queryByText(label)).toBeNull();
+    for (const label of ["学习反思", "成长评价", "成果与评价", "项目工作区"]) expect(screen.queryByText(label)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "我的作答" }));
     expect(screen.getByRole("region", { name: "我的作答" })).toHaveTextContent("本人小测记录：student");
     expect(fetcher.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
@@ -44,11 +45,12 @@ describe("student classroom review home", () => {
     current.submissions = [{ id: "saved", studentId: "student", content: "已保存文档" }] as Course["submissions"];
     current.feedback = [{ id: "teacher", targetType: "student", targetId: "student", sourceRole: "teacher", content: "请补充观察条件", createdAt: "2026-10-20T00:00:00Z" }, { id: "ai", targetType: "student", targetId: "student", sourceRole: "ai", content: "AI反馈不是教师反馈" }, { id: "other", targetType: "student", targetId: "other", sourceRole: "teacher", content: "其他学生的反馈" }] as Course["feedback"];
     render(<StudentClassroomReview record={record} />);
+    fireEvent.click(await screen.findByRole("button", { name: "评价反馈" }));
     expect(await screen.findByRole("region", { name: "教师反馈" })).toHaveTextContent("请补充观察条件");
     expect(screen.queryByText("AI反馈不是教师反馈")).toBeNull();
     expect(screen.queryByText("其他学生的反馈")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "项目回顾" }));
-    expect(screen.getByRole("region", { name: "项目回顾" })).toHaveTextContent("课堂项目记录");
+    fireEvent.click(screen.getByRole("button", { name: "项目成果" }));
+    expect(screen.getByRole("region", { name: "项目成果" })).toHaveTextContent("课堂项目记录");
   });
 
   it("shows only submitted pre/posttest answers and never opens an available unfinished assessment", async () => {
@@ -71,6 +73,24 @@ describe("student classroom review home", () => {
     expect(screen.queryByRole("navigation", { name: "课堂回顾导航" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "重新加载" }));
     expect(await screen.findByRole("link", { name: "进入课程回看" })).toBeVisible();
+  });
+
+  it("opens published evaluation without an AI lesson and never mounts a writable evaluation form", async () => {
+    current.aiLearningClassroomId = undefined;
+    current.evaluationContractVersion = 2;
+    fetcher.mockImplementation(async (url: string) => url.endsWith("/evaluation") ? Response.json({
+      contractVersion: 2, role: "student", instanceId: current.id, stage: "reflection", canWrite: false,
+      config: { rubric: DEFAULT_PBL_RUBRIC, peerMode: "off" }, assignments: [],
+      participants: [{ participationId: "participation", studentId: "student", artifacts: [], selfEvaluation: null, peerEvaluations: [], teacherEvaluation: null,
+        processReport: { summary: "未发布的最新判断" }, published: { at: "2026-10-28T00:00:00Z", teacherEvaluation: null, processReport: { id: "published", generatedAt: "2026-10-28T00:00:00Z", summary: "已发布给本人的过程反馈", dimensions: [] } } }],
+    }) : Response.json({ courses: [current], studentId: "student" }));
+    render(<StudentClassroomReview record={record} />);
+    fireEvent.click(await screen.findByRole("button", { name: "评价反馈" }));
+    expect(await screen.findByText("已发布给本人的过程反馈")).toBeVisible();
+    expect(screen.queryByText("未发布的最新判断")).toBeNull();
+    expect(screen.queryByRole("button", { name: /保存草稿|提交自评/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: "进入课程回看" })).toBeNull();
+    expect(fetcher.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
   });
 
   it.each(["different classroom", "missing identity", "changed identity"])("rejects %s instead of showing unbound records", async failure => {

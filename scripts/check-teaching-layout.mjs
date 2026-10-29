@@ -64,6 +64,16 @@ const profiles = [
   ['phone-portrait', 390, 844, true], ['phone-landscape', 844, 390, true], ['phone-small', 320, 568, true], ['phone-small-landscape', 568, 320, true],
 ];
 const scenarios = [
+  ['student-launch', '/student/classroom/layout-teaching', '.classroom-split-layout', async page => {
+    await page.getByText('比较前先固定观察时长，保留地点与原始记录。', { exact: true }).waitFor();
+    const reading = await page.locator('.classroom-split-layout').evaluate(element => ({
+      viewport: innerWidth,
+      contentWidth: element.firstElementChild.getBoundingClientRect().width,
+    }));
+    if (reading.contentWidth < Math.min(320, reading.viewport * .75)) throw new Error(`The resource reader is too narrow (${reading.contentWidth}px)`);
+    if (reading.viewport < 768) await page.getByRole('combobox', { name: '选择学习资料', exact: true }).waitFor({ state: 'visible' });
+    return reading;
+  }],
   ['student-player', '/student/classroom/layout-teaching', '[aria-label="AI 授课字幕与播放控制"]', async page => {
     const close = page.getByRole('button', { name: '收起页面目录' });
     if ((await page.evaluate(() => innerWidth)) <= 1023) {
@@ -72,6 +82,7 @@ const scenarios = [
       if (await open.count()) await open.waitFor({ state: 'visible', timeout: 5000 });
     }
     else if (await close.isVisible()) await close.click();
+    await page.getByRole('button', { name: '切换播放倍速', exact: true }).waitFor({ state: 'visible' });
   }],
   ['student-standalone-player', '/student/ai-learning/layout-player?courseId=layout-teaching', '[aria-label="AI 授课字幕与播放控制"]', async page => {
     return page.evaluate(async () => {
@@ -94,56 +105,28 @@ const scenarios = [
     await page.getByRole('button', { name: '在线学生', exact: true }).filter({ visible: true }).click();
     await page.getByText('0 在线 / 12 总数', { exact: true }).filter({ visible: true }).waitFor();
   }],
-  ['teacher-knowledge-analytics', '/teacher/teach/layout-teaching/classroom', 'text=全班知识讲授学情', async page => {
-    const chart = page.locator('[aria-labelledby="knowledge-section-chart-title"]');
-    await chart.evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' }));
-    await chart.locator('.recharts-surface').waitFor({ state: 'visible' });
-    await settleLayoutAssets(page);
-    await page.waitForFunction(() => {
-      const curves = [...document.querySelectorAll('[aria-labelledby="knowledge-section-chart-title"] .recharts-line-curve')];
-      return curves.length === 2 && curves.every(curve => {
-        if (!/^M/.test(curve.getAttribute('d') || '') || /NaN|Infinity/.test(curve.getAttribute('d') || '')) return false;
-        // Recharts draws the entire path before revealing it with animated
-        // stroke-dasharray. Geometry alone therefore accepts half-drawn lines.
-        // Wait for the final solid/dashed strokes, after the reveal finishes.
-        const dash = curve.getAttribute('stroke-dasharray');
-        return curve.getAttribute('stroke') === '#10b981' ? dash === null : dash === '4 5';
-      });
-    });
-    // Section scores are authored points (6/10, 8/10), not percentages.
-    // Keep exact completion and score assertions alongside the rendered curves.
-    await chart.getByRole('img', { name: '知识讲授第1节：完成率100%，均分6/10分；知识讲授第2节：完成率100%，均分8/10分', exact: true }).waitFor({ state: 'visible' });
-    const overflow = await chart.getByRole('img').evaluate(element => element.scrollWidth - element.clientWidth);
-    if (overflow > 2) throw new Error(`The two-section learning chart requires horizontal scrolling (${overflow}px)`);
-    const tickGeometry = await chart.locator('.recharts-surface').evaluate(svg => {
-      const surface = svg.getBoundingClientRect();
-      const sectionLabels = [...svg.querySelectorAll('.cursor-help text')];
-      // Recharts places tick text in a shared SVG z-index layer, outside the
-      // axis-line group; inspect the actual rendered label groups.
-      const axisGroups = [...svg.querySelectorAll('.recharts-yAxis-tick-labels')];
-      const axisLabels = axisGroups.flatMap(axis => [...axis.querySelectorAll('.recharts-cartesian-axis-tick-value')]);
-      const labels = [...sectionLabels, ...axisLabels];
-      const dots = [...svg.querySelectorAll('.recharts-line-dot')].map(dot => dot.getBoundingClientRect());
-      const overlaps = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 0.5 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 0.5;
+  ['teacher-knowledge-analytics', '/teacher/teach/layout-teaching/classroom', 'section[aria-label="班级学情"]', async page => {
+    const overview = page.getByRole('region', { name: '班级学情概览', exact: true });
+    await overview.getByRole('img', { name: '章节测验完成率100%', exact: true }).waitFor({ state: 'visible' });
+    const scores = overview.getByRole('img', { name: '小测累计班级均分14分', exact: true });
+    await scores.waitFor({ state: 'visible' });
+    const geometry = await scores.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      const labels = [...element.querySelectorAll('small,strong')];
       return {
-        titles: sectionLabels.map(label => label.closest('g').querySelector('title')?.textContent),
-        axisLabelCounts: axisGroups.map(axis => axis.querySelectorAll('.recharts-cartesian-axis-tick-value').length),
-        dots: dots.length,
-        minimumFontSize: Math.min(...labels.map(label => parseFloat(getComputedStyle(label).fontSize))),
-        invalid: labels.flatMap(label => {
-          const bounds = label.getBoundingClientRect();
-          const clipped = bounds.left < surface.left - 1 || bounds.right > surface.right + 1 || bounds.top < surface.top - 1 || bounds.bottom > surface.bottom + 1;
-          const smallFont = parseFloat(getComputedStyle(label).fontSize) < 10;
-          const overlappingDot = dots.some(dot => overlaps(bounds, dot));
-          return clipped || smallFont || overlappingDot ? [{ text: label.textContent, clipped, smallFont, overlappingDot, bounds: bounds.toJSON(), surface: surface.toJSON() }] : [];
-        }),
-        overlappingTitles: sectionLabels.some((label, index) => sectionLabels.slice(index + 1).some(other => overlaps(label.getBoundingClientRect(), other.getBoundingClientRect()))),
+        width: bounds.width,
+        overflow: element.scrollWidth - element.clientWidth,
+        labels: labels.map(label => label.textContent),
+        invalid: labels.filter(label => {
+          const rect = label.getBoundingClientRect();
+          return parseFloat(getComputedStyle(label).fontSize) < 10 || rect.left < bounds.left - 2 || rect.right > bounds.right + 2;
+        }).map(label => label.textContent),
       };
     });
-    if (tickGeometry.titles.join(';') !== '知识讲授第1节;知识讲授第2节' || tickGeometry.axisLabelCounts.length !== 2 || tickGeometry.axisLabelCounts.some(count => count < 2) || tickGeometry.dots !== 4 || tickGeometry.invalid.length || tickGeometry.overlappingTitles) {
-      throw new Error(`Learning chart labels or axes are missing, clipped, too small or overlapping: ${JSON.stringify(tickGeometry)}`);
+    if (geometry.overflow > 2 || geometry.invalid.length || geometry.labels.join(';') !== '知识讲授第1节;6;知识讲授第2节;8') {
+      throw new Error(`Learning summary scores or labels are incorrect or clipped: ${JSON.stringify(geometry)}`);
     }
-    return tickGeometry;
+    return geometry;
   }],
   ['quick-preparation', '/teacher/prepare/layout-teaching/verify', 'text=课程资料导入', async () => {}],
   ['generate-redirect', '/teacher/prepare/layout-teaching/generate', 'text=课程资料导入', async page => { await page.waitForURL('**/teacher/prepare/layout-teaching/verify'); }],
@@ -214,6 +197,10 @@ try {
       });
       const role = route.startsWith('/teacher') ? 'teacher' : 'student';
       const course = structuredClone(fixtureCourse);
+      if (id === 'student-launch') course.resources = ['项目任务与观察记录', '资料阅读说明'].map((name, index) => ({
+        id: `layout-launch-${index}`, title: `${name}.txt`, type: 'TXT', size: '1 KB',
+        url: '/api/layout-launch-brief.txt', stageKey: 'launch', downloadedBy: [],
+      }));
       const actionReceipts = createBrowserActionReceipts(course.id, course.createdAt);
       if (id === 'teacher-classroom') course.students = Array.from({ length: 12 }, (_, index) => ({ ...course.students[0], id: `layout-student-${index}`, name: `跨学科项目测试学生${index + 1}` }));
       if (id === 'code') course.currentStageIndex = 2;
@@ -234,6 +221,7 @@ try {
       await context.route('**/api/**', async intercepted => {
         const request = intercepted.request(), pathname = new URL(request.url()).pathname;
         if (request.method() === 'GET' && pathname.startsWith('/api/openmaic/interactive-runtime/')) return intercepted.continue();
+        if (pathname === '/api/layout-launch-brief.txt') return intercepted.fulfill({ status: 200, contentType: 'text/plain', body: '比较前先固定观察时长，保留地点与原始记录。' });
         let body;
         if (pathname === '/api/courses') body = state;
         else if (pathname === '/api/auth/me') body = { user: { id: `layout-${role}`, role, displayName: '布局测试', username: 'layout' } };
@@ -241,7 +229,6 @@ try {
         else if (pathname.endsWith('/events')) body = { events: [], nextCursor: 0 };
         else if (pathname.endsWith('/state')) body = { course, eventCursor: '0' };
         else if (pathname.endsWith('/projection')) body = { courseId: course.id, courseVersion: 0, projectionVersion: 0, projectionUpdatedAt: course.updatedAt, serverTime: new Date().toISOString() };
-        else if (pathname.endsWith('/public-discussion')) body = { enabled: false, session: null };
         else if (pathname.endsWith('/design-workspace')) body = { course, sections: [], statuses: Object.fromEntries(['materials', 'stage-plan', 'knowledge', 'timing', 'blueprint', 'classroom'].map(key => [key, 'missing'])), pendingUpdates: [], publication: { latestVersion: null, publishedVersion: null, draftVersion: null }, jobs: { design: null, classroom: null } };
         else if (pathname.endsWith('/actions')) {
           const envelope = request.postDataJSON();
@@ -285,6 +272,7 @@ try {
         await page.goto(baseURL + route, { waitUntil: 'load' });
         await page.locator(ready).filter({ visible: true }).first().waitFor();
         const exerciseEvidence = await exercise(page);
+        if (id === 'student-launch') report.resourceReading = exerciseEvidence;
         if (id === 'student-standalone-player') report.loadedSlideFonts = exerciseEvidence;
         Object.assign(report, await measureLayoutEnvironment(page, { zoom, dpr, nativeZoom, physicalWidth, physicalHeight }));
         if (id === 'teacher-knowledge-analytics' && device === 'desktop-1366x768' && zoom === 1 && dpr === 1) {
@@ -300,14 +288,7 @@ try {
           await exercise(page);
           report.dynamicResizeAndTabReturn = true;
         }
-        if (id === 'teacher-knowledge-analytics') {
-          report.renderedSectionChart = await page.locator('[aria-labelledby="knowledge-section-chart-title"]').evaluate(root => ({
-            width: root.querySelector('.recharts-surface').getBoundingClientRect().width,
-            curves: root.querySelectorAll('.recharts-line-curve').length,
-            scores: root.querySelector('[role="img"]').getAttribute('aria-label'),
-          }));
-          report.renderedSectionChart.tickGeometry = exerciseEvidence;
-        }
+        if (id === 'teacher-knowledge-analytics') report.renderedLearningSummary = exerciseEvidence;
         if (process.argv.includes('--source-css')) {
           await page.evaluate(() => {
             document.querySelector('main > .pbl-wide-container')?.classList.add('teaching-audit-viewport');

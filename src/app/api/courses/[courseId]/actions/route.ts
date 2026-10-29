@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
 import { checkDistributedRateLimit } from "@/lib/auth/distributed-rate-limit";
 import { rateLimitedResponse } from "@/lib/auth/rate-limit";
@@ -36,14 +37,14 @@ async function postCourseAction(
   if (actionCourseId(envelope.action) !== courseId) {
     return apiError(request, "COURSE_MISMATCH", "Action course does not match the route.", 400);
   }
-  const projectionControl = auth.claims.role === "teacher"
+  const projectionControl = isTeacherRole(auth.claims.role)
     && isProjectionOnlyAction(envelope.action);
   const limit = await checkDistributedRateLimit({
     namespace: projectionControl ? "course-projection" : "course-action",
     key: `${auth.claims.sub}:${courseId}`,
     // A two-second fixed window permits a short burst of 20 control updates
     // while keeping sustained projection traffic at 10 updates/second.
-    limit: projectionControl ? 20 : auth.claims.role === "teacher" ? 120 : 90,
+    limit: projectionControl ? 20 : isTeacherRole(auth.claims.role) ? 120 : 90,
     windowSeconds: projectionControl ? 2 : 60,
   });
   if (!limit.allowed) return rateLimitedResponse(limit.retryAfterMs);

@@ -45,7 +45,6 @@ async function mockLaunch(page: Page, role: 'teacher' | 'student') {
     if (path.endsWith('/events')) return json({ events: [], nextCursor: '0', hasMore: false, courseVersion: 1 });
     if (path.endsWith('/presence')) return json({ members: [], degraded: false });
     if (path.endsWith('/projection')) return json(projectionSnapshotFromUiState({ courseId, courseVersion: 1, uiState: course.uiState }));
-    if (path.endsWith('/public-discussion')) return json({ enabled: false, session: null });
     unexpected.push(`${request.method()} ${path}`);
     return route.fulfill({ status: 404, contentType: 'application/json', body: '{"error":"Unexpected fixture endpoint"}' });
   });

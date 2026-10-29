@@ -1,3 +1,4 @@
+import { isAdminRole, isTeacherRole } from "@/lib/auth/roles";
 import { createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { z } from "zod";
@@ -63,10 +64,10 @@ export async function exportOfferingResearch(
   offeringId: string,
   query: Record<string, string>,
 ) {
-  if (claims.role !== "teacher") throw new PlatformError("FORBIDDEN", "仅教学班教师可导出研究数据", 403);
+  if (!isTeacherRole(claims.role)) throw new PlatformError("FORBIDDEN", "仅教学班教师可导出研究数据", 403);
   const teacher = await requireTeacherUser(claims);
   const link = await prisma.courseTeacher.findFirst({ where: { offeringId, userId: teacher.id }, select: { id: true } });
-  if (!link) throw new PlatformError("FORBIDDEN", "无权导出该教学班", 403);
+  if (!isAdminRole(teacher.role) && !link) throw new PlatformError("FORBIDDEN", "无权导出该教学班", 403);
   const parsed = querySchema.safeParse(query);
   if (!parsed.success) return invalidInput();
   const options = parsed.data;

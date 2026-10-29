@@ -154,6 +154,7 @@ import {
 } from '@/lib/course-generation/teacher-review-items';
 import type { TeacherReviewItem, TeacherReviewVersion } from '@/lib/course-quality-review/types';
 import { measureAuthoredSlideText } from '@/lib/openmaic/generation/slide-spatial-measurement';
+import { prepareRestoredSlidePrompt } from '@/lib/openmaic/generation/restored-slide-prompt';
 import { expandCompiledSlidePages } from '../generation/compiled-slide-pages';
 
 const log = createLogger('Classroom');
@@ -1068,6 +1069,7 @@ async function generateClassroomInternal(
     model: languageModel,
     vision: generationVision,
     source: 'scene-content',
+    preparePrompt: prepareRestoredSlidePrompt,
     onResponse: options.onAuthoringResponse,
     requireResponsePersistence: true,
     signal: options.signal,

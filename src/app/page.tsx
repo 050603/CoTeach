@@ -1,425 +1,137 @@
 import Link from "next/link";
 import {
-  ArrowDown,
-  ArrowRight,
-  BookOpen,
-  ClipboardCheck,
-  Flag,
-  GraduationCap,
-  Layers,
-  PenTool,
-  Presentation,
-  RotateCw,
-  UsersRound,
+  ArrowDown, ArrowRight, AudioLines, BookOpen, Check, ClipboardCheck,
+  Flag, GraduationCap, Layers, PenTool, Presentation, RotateCw, Sparkles, UsersRound,
 } from "lucide-react";
 import { CoTeachLogo } from "@/components/brand/coteach-logo";
-import { CoTeachLogoAnimation } from "@/components/brand/coteach-logo-animation";
+import { BrandScene } from "@/components/brand/brand-scene";
 import { BrandOriginStory } from "@/components/home/brand-origin-story";
 import { CosmicReveal } from "@/components/home/cosmic-reveal";
-const CLASSROOM_STAGES = [
-  {
-    key: "launch",
-    label: "课堂导入",
-    icon: Flag,
-    desc: "教师明确学习主题、目标与任务",
-    gradient: "from-slate-700 to-slate-900",
-    color: "#1c1917",
-  },
-  {
-    key: "ai-learning",
-    label: "知识讲授",
-    icon: BookOpen,
-    desc: "教师与 AI 参与讲授，结合小测开展讲解与答疑",
-    gradient: "from-indigo-500 to-violet-600",
-    color: "#6366f1",
-  },
-  {
-    key: "make",
-    label: "协作实践",
-    icon: PenTool,
-    desc: "学生运用所学开展创作，与 AI 协作完成学习任务",
-    gradient: "from-emerald-500 to-teal-500",
-    color: "#10b981",
-  },
-  {
-    key: "showcase",
-    label: "成果交流",
-    icon: Presentation,
-    desc: "展示学习成果，开展交流与评价",
-    gradient: "from-orange-500 to-amber-500",
-    color: "#f97316",
-  },
-  {
-    key: "reflection",
-    label: "后测",
-    icon: RotateCw,
-    desc: "回顾学习过程，梳理收获与问题",
-    gradient: "from-purple-500 to-fuchsia-500",
-    color: "#a855f7",
-  },
+import { ProductFilm } from "@/components/home/product-film";
+import styles from "@/components/home/home.module.css";
+
+const STAGES = [
+  { label: "课堂导入", icon: Flag, desc: "教师明确学习主题、目标与任务" },
+  { label: "知识讲授", icon: BookOpen, desc: "教师与 AI 参与讲授，结合小测开展讲解与答疑" },
+  { label: "协作实践", icon: PenTool, desc: "学生运用所学开展创作，与 AI 协作完成学习任务" },
+  { label: "成果交流", icon: Presentation, desc: "展示学习成果，开展交流与评价" },
+  { label: "后测", icon: RotateCw, desc: "回顾学习过程，梳理收获与问题" },
+] as const;
+const FEATURES = [
+  { icon: Layers, title: "协同备课", desc: "教师与 AI 共同编排课程大纲、课件与教学活动。", kind: "prepare" },
+  { icon: BookOpen, title: "AI 授课", desc: "AI 讲授课程知识，结合小测开展讲解与答疑。", kind: "teach" },
+  { icon: GraduationCap, title: "课堂协作", desc: "教师组织课堂，学生与 AI 开展学习互动和实践创作。", kind: "collaborate" },
+  { icon: ClipboardCheck, title: "学习记录与评价", desc: "查看学习成果、过程记录与评价反馈。", kind: "review" },
 ] as const;
 
-const FEATURES = [
-  {
-    icon: Layers,
-    title: "协同备课",
-    desc: "教师与 AI 共同编排课程大纲、课件与教学活动。",
-    accent: "from-indigo-50 to-violet-50",
-    iconBg: "from-indigo-500 to-violet-600",
-  },
-  {
-    icon: BookOpen,
-    title: "AI 授课",
-    desc: "AI 讲授课程知识，结合小测开展讲解与答疑。",
-    accent: "from-amber-50 to-orange-50",
-    iconBg: "from-amber-500 to-orange-500",
-  },
-  {
-    icon: GraduationCap,
-    title: "课堂协作",
-    desc: "教师组织课堂，学生与 AI 开展学习互动和实践创作。",
-    accent: "from-blue-50 to-cyan-50",
-    iconBg: "from-blue-500 to-cyan-500",
-  },
-  {
-    icon: ClipboardCheck,
-    title: "学习记录与评价",
-    desc: "查看学习成果、过程记录与评价反馈。",
-    accent: "from-emerald-50 to-teal-50",
-    iconBg: "from-emerald-500 to-teal-500",
-  },
-] as const;
+function LearningLink({ compact = false }: { compact?: boolean }) {
+  return <Link href="/student/login" className={`${styles.primary} ${compact ? styles.compact : ""}`}>
+    <UsersRound size={compact ? 15 : 18} aria-hidden="true" />开始学习<ArrowRight size={16} aria-hidden="true" />
+  </Link>;
+}
 
 export default function Home() {
   return (
-    <div className="min-h-screen bg-[var(--pbl-bg)] text-[var(--pbl-text)]">
-      <SiteHeader />
-      <Hero />
-      <BrandOriginStory />
-      <Features />
-      <Workflow />
-      <Entry />
-      <SiteFooter />
+    <div className={styles.page}>
+      <a href="#main-content" className={styles.skip}>跳转到主要内容</a>
+      <header className={styles.header}>
+        <div className={styles.headerInner}>
+          <Link href="/" aria-label="CoTeach 首页" className={styles.brand}><CoTeachLogo variant="horizontalSolid" height={32} priority /></Link>
+          <nav aria-label="首页导航" className={styles.nav}>
+            <a href="#community">共同教学</a><a href="#features">平台能力</a><a href="#workflow">课堂教学</a>
+            <LearningLink compact />
+          </nav>
+        </div>
+      </header>
+      <main id="main-content">
+        <section className={styles.hero} aria-labelledby="home-title">
+          <div className={styles.heroMesh} aria-hidden="true" />
+          <div className={styles.eyebrow}><span />AI 协同教学平台</div>
+          <BrandScene />
+          <h1 id="home-title" aria-label="共同教、共同学、共同创造" className={styles.heroTitle}>
+            <span>共同教 · 共同学</span><span className={styles.titleDot}> · </span><span>共同创造</span>
+          </h1>
+          <p className={styles.heroIntro}>让教师的引导、学生的探索与 AI 的智慧，在课堂相遇。</p>
+          <LearningLink />
+          <a href="#product-film" className={styles.explore}>探索共同教学的可能<ArrowDown size={14} aria-hidden="true" /></a>
+        </section>
+        <ProductFilm />
+        <BrandOriginStory />
+        <section id="features" className={`${styles.section} ${styles.features}`} aria-labelledby="features-title">
+          <div className={styles.container}>
+            <CosmicReveal className={styles.sectionHeading}>
+              <div><p className={styles.kicker}>从备课，到学习发生</p><h2 id="features-title">协同教学，自然相连</h2></div>
+              <p>把课程设计、课堂互动与学习反馈<br className={styles.desktopBreak} />连成一段完整的教学体验。</p>
+            </CosmicReveal>
+            <div className={styles.featureGrid}>
+              {FEATURES.map(({ icon: Icon, title, desc, kind }, index) => (
+                <CosmicReveal key={kind} delay={index * 80} className={styles.feature}>
+                  <article className={styles.featureCard} data-kind={kind}>
+                    <div className={styles.featureCopy}>
+                      <span className={styles.featureIcon}><Icon size={23} strokeWidth={1.6} aria-hidden="true" /></span>
+                      <h3>{title}</h3><p>{desc}</p>
+                    </div>
+                    <CapabilityArt kind={kind} />
+                  </article>
+                </CosmicReveal>
+              ))}
+            </div>
+          </div>
+        </section>
+        <section id="workflow" className={`${styles.section} ${styles.workflow}`} aria-labelledby="workflow-title">
+          <div className={styles.container}>
+            <CosmicReveal className={styles.centerHeading}>
+              <p className={styles.kicker}>一堂课，持续生长</p><h2 id="workflow-title">让每个教学环节，都有连接</h2>
+              <p>从共同的目标出发，在实践、交流与回顾中形成理解。</p>
+            </CosmicReveal>
+            <ol className={styles.stages} aria-label="课堂教学环节：从课堂导入依次推进至后测">
+              {STAGES.map(({ label, icon: Icon, desc }, index) => (
+                <CosmicReveal as="li" key={label} delay={index * 80} className={styles.stage}>
+                  <div className={styles.stageTop}><span className={styles.stageIcon}><Icon size={25} strokeWidth={1.5} aria-hidden="true" /></span><span className={styles.stageNumber}>0{index + 1}</span></div>
+                  <h3>{label}</h3><p>{desc}</p>
+                  {index < STAGES.length - 1 ? <ArrowRight className={styles.stageArrow} size={18} aria-hidden="true" /> : null}
+                </CosmicReveal>
+              ))}
+            </ol>
+          </div>
+        </section>
+        <section id="entry" className={styles.entry} aria-labelledby="entry-title">
+          <CosmicReveal className={styles.entryInner}>
+            <div className={styles.entrySpark} aria-hidden="true"><Sparkles size={28} strokeWidth={1.4} /></div>
+            <p className={styles.kicker}>下一段学习，由你开启</p>
+            <h2 id="entry-title">共同创造，更多可能。</h2>
+            <LearningLink />
+          </CosmicReveal>
+        </section>
+      </main>
+      <footer className={styles.footer}>
+        <div className={styles.footerInner}>
+          <Link href="/" aria-label="CoTeach 首页"><CoTeachLogo variant="horizontalSolid" height={28} /></Link>
+          <span>共同教 · 共同学 · 共同创造</span>
+          <div><Link href="/teacher/login">教师入口<ArrowRight size={14} aria-hidden="true" /></Link><small>© 2026 CoTeach</small></div>
+        </div>
+      </footer>
     </div>
   );
 }
 
-/* ============================================================
-   1. Header —— 玻璃顶栏
-   ============================================================ */
-function SiteHeader() {
-  return (
-    <header className="fixed inset-x-0 top-0 z-50 border-b border-[var(--pbl-border)] bg-[color-mix(in_srgb,var(--pbl-bg)_80%,transparent)] backdrop-blur-xl">
-      <div className="pbl-wide-container flex min-h-16 items-center justify-between px-6 md:px-10">
-        <Link
-          href="/"
-          className="flex items-center transition-opacity hover:opacity-80"
-          aria-label="CoTeach 首页"
-        >
-          <CoTeachLogo variant="horizontalSolid" height={30} priority />
-        </Link>
-        <nav className="flex items-center gap-2 md:gap-3">
-          <a
-            href="#features"
-            className="hidden rounded-full px-3 py-2 text-[13px] font-semibold text-[var(--pbl-text-muted)] transition-colors hover:bg-[var(--pbl-surface-soft)] hover:text-[var(--pbl-text-strong)] md:inline-block"
-          >
-            协同教学
-          </a>
-          <a
-            href="#workflow"
-            className="hidden rounded-full px-3 py-2 text-[13px] font-semibold text-[var(--pbl-text-muted)] transition-colors hover:bg-[var(--pbl-surface-soft)] hover:text-[var(--pbl-text-strong)] md:inline-block"
-          >
-            课堂教学
-          </a>
-          <Link
-            href="/student/login"
-            className="pbl-cosmic-btn-primary pbl-cosmic-btn-primary-compact"
-          >
-            <UsersRound size={14} />
-            开始学习
-          </Link>
-        </nav>
+/** Abstract illustrations describe capabilities without inventing classroom results. */
+function CapabilityArt({ kind }: { kind: (typeof FEATURES)[number]["kind"] }) {
+  return <div className={styles.art} aria-hidden="true" data-art={kind}>
+    {kind === "prepare" ? <>
+      <div className={styles.paperBack} /><div className={styles.outlinePaper}>
+        <div className={styles.paperHeading}><Layers size={16} /><span>课程大纲</span><Sparkles size={14} /></div>
+        {["学习目标", "知识讲解", "实践任务"].map((text, index) => <div key={text} className={styles.outlineRow}><span>0{index + 1}</span>{text}<i /></div>)}
+      </div><span className={styles.artChip}><Sparkles size={13} />共同编排</span>
+    </> : kind === "teach" ? <>
+      <div className={styles.lesson}><div className={styles.lessonIcon}><AudioLines size={35} strokeWidth={1.4} /></div><div><strong>知识讲授</strong><div className={styles.wave}>{Array.from({ length: 15 }, (_, i) => <i key={i} />)}</div></div></div>
+      <div className={styles.lessonTags}><span>讲解</span><span>提问</span><span>反馈</span></div>
+    </> : kind === "collaborate" ? <>
+      <div className={styles.document}><div className={styles.paperHeading}><PenTool size={16} /><span>一起，把想法变成作品</span></div><i /><i /><i /><div className={styles.selection} /><span className={styles.cursor}>学生</span><span className={styles.aiCursor}>AI</span></div>
+    </> : <>
+      <div className={styles.reviewSheet}><div className={styles.paperHeading}><ClipboardCheck size={17} /><span>看见学习的过程</span></div>
+        {["学习过程", "学习成果", "评价反馈"].map(text => <div key={text} className={styles.reviewRow}><span><Check size={13} /></span>{text}<i /></div>)}
       </div>
-    </header>
-  );
-}
-
-/* ============================================================
-   2. Hero —— 亮色 + 渐变 blob + 巨型 Logo
-   ============================================================ */
-function Hero() {
-  return (
-    <section className="pbl-brand-hero pbl-aurora-light relative min-h-screen pt-16">
-      {/* 渐变光斑背景 */}
-      <div className="pbl-aurora">
-        <div className="pbl-aurora-3" />
-      </div>
-      <div className="pbl-grid-light" />
-      <div className="pbl-dots-light" />
-
-      {/* 主内容 */}
-      <div className="pbl-wide-container relative z-10 flex min-h-[calc(100vh-4rem)] flex-col items-center justify-center px-6 py-20 text-center md:px-10">
-        <div className="relative mb-8 w-full max-w-[640px]">
-          <CoTeachLogoAnimation playback="once" />
-        </div>
-
-        <h1
-          aria-label="共同教、共同学、共同创造"
-          className="pbl-hero-principles text-[length:clamp(1.75rem,4vw,3rem)] font-bold leading-[1.2] tracking-tight [text-wrap:balance]"
-        >
-          <span aria-hidden="true" className="inline-block">共同教 · 共同学</span>
-          <span aria-hidden="true" className="hidden sm:inline"> · </span>
-          <span aria-hidden="true" className="block sm:inline">共同创造</span>
-        </h1>
-
-        <p
-          className="pbl-hero-text mt-5 text-[16px] font-normal text-black md:text-[18px]"
-          style={{ animationDelay: "0.3s" }}
-        >
-          AI 协同教学平台
-        </p>
-
-        {/* 统一学生优先入口 */}
-        <div
-          className="pbl-hero-text mt-10 flex items-center justify-center"
-          style={{ animationDelay: "0.45s" }}
-        >
-          <Link href="/student/login" className="pbl-cosmic-btn-primary">
-            <UsersRound size={16} />
-            开始学习
-            <ArrowRight size={14} />
-          </Link>
-        </div>
-
-      </div>
-
-      {/* 滚动提示 */}
-      <div className="absolute inset-x-0 bottom-6 z-10 flex justify-center">
-        <div className="pbl-scroll-hint flex flex-col items-center gap-1.5 text-indigo-600/85 drop-shadow-[0_2px_6px_rgba(99,102,241,0.18)]">
-          <span className="text-[11px] font-semibold tracking-[0.14em]">向下探索</span>
-          <svg aria-hidden="true" width="14" height="20" viewBox="0 0 14 20" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <rect x="0.5" y="0.5" width="13" height="19" rx="6.5" stroke="currentColor" strokeWidth="1.2" />
-            <rect x="6" y="4" width="2" height="5" rx="1" fill="currentColor" />
-          </svg>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-/* ============================================================
-   4. Features —— 协同教学能力
-   ============================================================ */
-function Features() {
-  return (
-    <section
-      id="features"
-      className="pbl-light-section border-b border-[var(--pbl-border)] py-24 md:py-32"
-    >
-      <div className="pbl-wide-container px-6 md:px-10">
-        <CosmicReveal className="mb-16">
-          <h2 className="pbl-section-title text-[length:clamp(2rem,5vw,3.25rem)] font-extrabold leading-[1.05] tracking-tight [text-wrap:balance]">
-            协同教学
-          </h2>
-        </CosmicReveal>
-
-        <div className="grid gap-6 md:grid-cols-2">
-          {FEATURES.map((f, i) => {
-            const Icon = f.icon;
-            return (
-              <CosmicReveal key={f.title} delay={i * 80}>
-                <article className="pbl-shine-card group relative h-full overflow-hidden rounded-2xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-8 transition-all duration-300 hover:-translate-y-1 hover:border-[var(--pbl-border-strong)] hover:shadow-xl hover:shadow-indigo-100/50">
-                  {/* 背景渐变 */}
-                  <div
-                    className={`pointer-events-none absolute inset-0 bg-gradient-to-br ${f.accent} opacity-0 transition-opacity duration-500 group-hover:opacity-100`}
-                  />
-                  <div className="relative">
-                    {/* 渐变图标 */}
-                    <div
-                      className={`mb-5 inline-flex h-12 w-12 items-center justify-center rounded-xl bg-gradient-to-br ${f.iconBg} text-white shadow-lg pbl-icon-wiggle`}
-                      style={{ boxShadow: "0 8px 20px rgba(99, 102, 241, 0.25)" }}
-                    >
-                      <Icon size={22} strokeWidth={1.8} />
-                    </div>
-                    {/* 标题 */}
-                    <h3 className="text-xl font-bold tracking-tight text-[var(--pbl-text-strong)]">
-                      {f.title}
-                    </h3>
-                    {/* 描述 */}
-                    <p className="mt-3 text-[14px] leading-7 text-[var(--pbl-text-muted)]">
-                      {f.desc}
-                    </p>
-                  </div>
-                </article>
-              </CosmicReveal>
-            );
-          })}
-        </div>
-      </div>
-    </section>
-  );
-}
-
-/* ============================================================
-   4. Workflow —— 课堂教学环节
-   ============================================================ */
-function Workflow() {
-  const stages = CLASSROOM_STAGES;
-  return (
-    <section
-      id="workflow"
-      className="pbl-aurora-light border-b border-[var(--pbl-border)] py-24 md:py-32"
-    >
-      <div className="pbl-aurora">
-        <div className="pbl-aurora-3" />
-      </div>
-
-      <div className="pbl-wide-container relative z-10 px-6 md:px-10">
-        <CosmicReveal className="mb-16 max-w-3xl">
-          <h2 className="pbl-section-title text-[length:clamp(2rem,5vw,3.25rem)] font-extrabold leading-[1.05] tracking-tight">
-            课堂教学
-          </h2>
-        </CosmicReveal>
-
-        {/* 水平时间线 */}
-        <CosmicReveal stagger>
-          <div
-            aria-label="课堂教学环节：从课堂导入依次推进至后测"
-            className="relative"
-          >
-            {/* 桌面端按顺序连接各教学环节。 */}
-            <div className="relative hidden md:block">
-              <div className="relative grid grid-cols-5 gap-x-4">
-                {stages.map((stage, index) => {
-                  const Icon = stage.icon;
-                  return (
-                    <div key={stage.key} className="group relative text-center">
-                      {index < stages.length - 1 ? (
-                        <div
-                          aria-hidden="true"
-                          className="absolute left-[calc(50%+34px)] top-[25px] flex w-[calc(100%-52px)] items-center text-indigo-500/85"
-                        >
-                          <span className="h-0.5 flex-1 rounded-full bg-gradient-to-r from-indigo-300 via-violet-400 to-indigo-400" />
-                          <ArrowRight className="-ml-1 shrink-0" size={20} strokeWidth={2.25} />
-                        </div>
-                      ) : null}
-
-                      <div className="relative mb-6 flex items-center justify-center">
-                        <span
-                          className={`relative grid h-[52px] w-[52px] shrink-0 place-items-center rounded-full bg-gradient-to-br ${stage.gradient} text-white shadow-lg transition-transform duration-300 group-hover:scale-110 group-hover:rotate-3`}
-                          style={{ boxShadow: `0 8px 20px ${stage.color}33` }}
-                        >
-                          <Icon size={20} strokeWidth={1.8} />
-                          <span className="absolute -right-1 -top-1 grid h-5 w-5 place-items-center rounded-full bg-white text-[10px] font-bold text-[var(--pbl-text-strong)] shadow-md ring-1 ring-[var(--pbl-border)]">
-                            {index + 1}
-                          </span>
-                        </span>
-                      </div>
-
-                      <h3 className="text-base font-bold tracking-tight" style={{ color: stage.color }}>
-                        {stage.label}
-                      </h3>
-                      <p className="mt-2 text-[12px] leading-5 text-[var(--pbl-text-muted)]">
-                        {stage.desc}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* 移动端：纵向排列，明确显示每一次阶段推进。 */}
-            <div className="relative mx-auto max-w-md px-2 md:hidden">
-              {stages.map((stage, index) => {
-                const Icon = stage.icon;
-                return (
-                  <div key={stage.key}>
-                    <div className="group relative flex items-start gap-4">
-                      <span
-                        className={`relative grid h-[52px] w-[52px] shrink-0 place-items-center rounded-full bg-gradient-to-br ${stage.gradient} text-white shadow-lg`}
-                        style={{ boxShadow: `0 8px 20px ${stage.color}33` }}
-                      >
-                        <Icon size={20} strokeWidth={1.8} />
-                        <span className="absolute -right-1 -top-1 grid h-5 w-5 place-items-center rounded-full bg-white text-[10px] font-bold text-[var(--pbl-text-strong)] shadow-md ring-1 ring-[var(--pbl-border)]">
-                          {index + 1}
-                        </span>
-                      </span>
-                      <div className="min-w-0 pt-1">
-                        <h3 className="text-base font-bold tracking-tight" style={{ color: stage.color }}>
-                          {stage.label}
-                        </h3>
-                        <p className="mt-1.5 text-[12px] leading-5 text-[var(--pbl-text-muted)]">
-                          {stage.desc}
-                        </p>
-                      </div>
-                    </div>
-
-                    {index < stages.length - 1 ? (
-                      <div aria-hidden="true" className="my-2 ml-3.5 flex h-7 w-6 items-center justify-center text-indigo-400/75">
-                        <ArrowDown size={18} strokeWidth={1.8} />
-                      </div>
-                    ) : null}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </CosmicReveal>
-      </div>
-    </section>
-  );
-}
-
-/* ============================================================
-   5. Entry —— 统一学生优先入口
-   ============================================================ */
-function Entry() {
-  return (
-    <section
-      id="entry"
-      className="pbl-aurora-light relative overflow-hidden border-b border-[var(--pbl-border)] py-24 md:py-32"
-    >
-      {/* 渐变背景 */}
-      <div className="pbl-aurora">
-        <div className="pbl-aurora-3" />
-      </div>
-      <div className="pbl-dots-light" />
-
-      <div className="pbl-wide-container relative z-10 px-6 md:px-10">
-        <CosmicReveal className="mb-14 text-center">
-          <h2 className="pbl-section-title text-[length:clamp(2rem,5vw,3.25rem)] font-extrabold leading-[1.05] tracking-tight">
-            进入学习空间
-          </h2>
-        </CosmicReveal>
-
-        <CosmicReveal delay={100} className="text-center">
-          <Link href="/student/login" className="pbl-cosmic-btn-primary">
-            <UsersRound size={16} />
-            开始学习
-            <ArrowRight size={14} />
-          </Link>
-        </CosmicReveal>
-      </div>
-    </section>
-  );
-}
-
-/* ============================================================
-   Footer —— 简洁页脚（亮色）
-   ============================================================ */
-function SiteFooter() {
-  return (
-    <footer className="pbl-aurora-light border-t border-[var(--pbl-border)] py-12">
-      <div className="pbl-wide-container px-6 md:px-10">
-        <div className="flex flex-col items-start justify-between gap-6 md:flex-row md:items-center">
-          <div className="flex items-center gap-3">
-            <CoTeachLogo variant="horizontalCompact" height={28} />
-          </div>
-          <div className="text-[11px] tracking-[0.08em] text-[var(--pbl-text-subtle)]">
-            © 2026 CoTeach
-          </div>
-        </div>
-      </div>
-    </footer>
-  );
+    </>}
+  </div>;
 }

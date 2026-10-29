@@ -105,7 +105,7 @@ import {
   type NewSystemAiDurationInput,
 } from "@/lib/classroom/new-system-ai-duration";
 import {
-  getStagesForSystemMode,
+  getStagesForCourseStagePlan,
   reconcileCourseGenerationMode,
 } from "@/lib/system-mode";
 import {
@@ -130,8 +130,8 @@ import {
   deriveKnowledgeLectureSectionsFromOutlines,
   organizeKnowledgeLectureOutlines,
 } from "@/lib/knowledge-lecture";
-import { allocateLectureBudget, knowledgeLectureBudgetBounds } from "@/lib/classroom/knowledge-lecture-budget";
-import { adaptPersonalProjectText, stagePlanFromResourcePackage, type CourseResourcePackage } from "@/lib/resource-package/types";
+import { allocateLectureBudget, knowledgeLectureBudgetBounds, knowledgeLectureContentBudget } from "@/lib/classroom/knowledge-lecture-budget";
+import { adaptPersonalProjectText, emptyResourcePackageDraft, stagePlanFromResourcePackage, type CourseResourcePackage } from "@/lib/resource-package/types";
 import { canResumeCourseDesignWithPackageState } from "./resume-policy";
 import {
   loadGenerationCheckpoints,
@@ -368,6 +368,7 @@ function checkpointRecord(value: unknown): Record<string, unknown> | undefined {
 
 export function compatibleCourseDesignKnowledgeFingerprints(
   input: Parameters<typeof generateKnowledgeStructureOnce>[0], context: KnowledgeStructureGenerationContext,
+  previousContext?: KnowledgeStructureGenerationContext,
 ): string[] {
   const inputs = [input];
   // This label correction changes no confirmed requirement. Retain the known
@@ -377,9 +378,10 @@ export function compatibleCourseDesignKnowledgeFingerprints(
     inputs.push({ ...input, summary: input.summary.replace('保留教师确认方案指定知识，不把同义表述拆成重复节点',
       '保留资源包指定知识，不把同义表述拆成重复节点') });
   }
-  return inputs.flatMap((input) => KNOWLEDGE_STRUCTURE_COMPATIBLE_POLICY_VERSIONS.map((policyVersion) => fingerprintGenerationValue({
-    schemaVersion: 3, policyVersion, input, context,
-  })));
+  return [context, ...(previousContext ? [previousContext] : [])].flatMap((context) =>
+    inputs.flatMap((input) => KNOWLEDGE_STRUCTURE_COMPATIBLE_POLICY_VERSIONS.map((policyVersion) => fingerprintGenerationValue({
+      schemaVersion: 3, policyVersion, input, context,
+    }))));
 }
 
 /** Upgrade identity projections only for an exact known previous contract.
@@ -1694,9 +1696,15 @@ export function applyResourcePackageGenerationInput(
   teacherBrief = "",
 ): Course {
   const draft = resourcePackage.draft;
-  const stagePlan = stagePlanFromResourcePackage(draft);
+  let stagePlan = stagePlanFromResourcePackage(draft);
   const samePackageRevision = activeCourseResourcePackage(course)?.id === resourcePackage.id
     && activeCourseResourcePackage(course)!.revision === resourcePackage.revision;
+  if (samePackageRevision && stagePlan.stageMode === "configurable" && course.content.stagePlan?.stageMode === "configurable") {
+    const currentStages = new Map(course.content.stagePlan.stages.map((stage) => [stage.key, stage]));
+    stagePlan = { ...stagePlan, stages: stagePlan.stages.map((stage) => ({
+      ...stage, enabled: stage.key === "ai-learning" || currentStages.get(stage.key)?.enabled === true,
+    })) };
+  }
   const leafPoints = resourcePackageTeachingPoints(resourcePackage);
   const packageNames = new Set(leafPoints.map((point) => point.name.trim()));
   const explicitlyRequiredKnowledge = (course.content.teacherRequiredKnowledgePoints ?? [])
@@ -1712,6 +1720,7 @@ export function applyResourcePackageGenerationInput(
     expectedOutcome: adaptPersonalProjectText(draft.expectedOutcome),
     summary: [draft.drivingQuestion, adaptPersonalProjectText(draft.expectedOutcome), draft.learningObjectives.join("；")].filter(Boolean).join("\n"),
     learnerProfile: { ...course.learnerProfile, ...(draft.learnerContext ? { learningNeeds: draft.learnerContext } : {}) },
+    stages: getStagesForCourseStagePlan(stagePlan),
     pblConfig: normalizePblCourseConfig({
       ...course.pblConfig,
       projectMode: "personal",
@@ -1752,6 +1761,7 @@ export function applyConfirmedPreparationGenerationInput(
     drivingQuestion: stagePlan.drivingQuestion || '', learningObjectives: [...plan.learningObjectives], expectedOutcome,
     summary: [stagePlan.drivingQuestion, stagePlan.projectTask, expectedOutcome, plan.learningObjectives.join('；')].filter(Boolean).join('\n'),
     learnerProfile: { ...course.learnerProfile, learningNeeds: plan.learnerContext },
+    stages: getStagesForCourseStagePlan(stagePlan),
     pblConfig: normalizePblCourseConfig({ ...course.pblConfig, projectMode: 'personal',
       inquiryQuestions: stagePlan.drivingQuestion ? [stagePlan.drivingQuestion] : [],
       outcome: { artifact: expectedOutcome, presentation: stagePlan.stages.find((stage) => stage.key === 'showcase')?.requirements || '',
@@ -1766,35 +1776,46 @@ export function applyConfirmedPreparationGenerationInput(
   };
 }
 
+/** Apply new-generation defaults only after the submitted course time is known. */
+export function applyDefaultCourseGenerationStagePlan(course: Course): Course {
+  if (course.content.stagePlan) return course;
+  const stagePlan: NonNullable<CourseContent["stagePlan"]> = {
+    schemaVersion: 2, source: "teacher-input", stageMode: "configurable",
+    totalMinutes: Math.round(course.hours * 60), lessonCount: null, minutesPerLesson: null,
+    stages: emptyResourcePackageDraft().stages.map((stage) => ({ ...stage, enabled: stage.key === "ai-learning" })),
+    evaluationCriteria: "", reflectionQuestions: [],
+  };
+  return { ...course, stages: getStagesForCourseStagePlan(stagePlan), content: { ...course.content, stagePlan } };
+}
+
 export function buildKnowledgePlanningCapacity(input: {
   courseHours: number;
   stagePlan?: CourseContent["stagePlan"];
   assessmentMode?: AssessmentMode;
-}): NonNullable<KnowledgeStructureGenerationContext["teachingCapacity"]> {
+}, options: { legacyStageTime?: boolean } = {}): NonNullable<KnowledgeStructureGenerationContext["teachingCapacity"]> {
   const bounds = knowledgeLectureBudgetBounds(input.courseHours, input.stagePlan);
   // Plan against the guaranteed budget. If the later duration judgment chooses
   // more time, it may deepen these targets instead of creating late new ones.
-  const planningDurationMin = bounds.minMinutes;
+  const designMinutes = (minutes: number) => options.legacyStageTime
+    ? minutes : knowledgeLectureContentBudget(minutes * 60).contentDurationSec / 60;
+  const planningDurationMin = designMinutes(bounds.minMinutes);
   const assessmentRatio = input.assessmentMode === "constructed-response" ? 0.18 : 0.12;
   const assessmentReserveMin = Math.min(
     planningDurationMin * 0.2,
     Math.max(1, Math.round(planningDurationMin * assessmentRatio)),
   );
   return {
-    durationRangeMin: bounds.minMinutes,
-    durationRangeMax: bounds.maxMinutes,
+    durationRangeMin: planningDurationMin,
+    durationRangeMax: designMinutes(bounds.maxMinutes),
     planningDurationMin,
-    durationSource: bounds.source === "recommended" ? "course-range" : bounds.source,
+    durationSource: bounds.source === "resource-package" || bounds.source === "collaborative-preparation" ? bounds.source : "course-range",
     assessmentReserveMin,
     explanationAndActivityMin: Math.max(1, planningDurationMin - assessmentReserveMin),
   };
 }
 
 function generationStages(course: Course) {
-  return getStagesForSystemMode("new").map((stage) => {
-    const planned = course.content.stagePlan?.stages.find((item) => item.key === stage.key);
-    return planned ? { ...stage, description: [planned.requirements, planned.outputs ? `成果要求：${planned.outputs}` : ""].filter(Boolean).join("\n") || stage.description } : stage;
-  });
+  return getStagesForCourseStagePlan(course.content.stagePlan);
 }
 
 function stageSummaryInput(
@@ -2330,6 +2351,8 @@ export function buildOpenMaicKnowledgeLectureRequirement(
   request: QuickDesignRequest,
   aiDurationMin: number,
 ): string {
+  const timingBudget = content.moduleTimingPlan?.knowledgeLectureContentBudget;
+  const designMinutes = (timingBudget?.contentDurationSec ?? aiDurationMin * 60) / 60;
   const precedingStages = precedingAiLectureStages(content);
   const sectionMap = new Map<string, { title: string; pointNames: string[] }>();
   for (const point of content.knowledgePoints) {
@@ -2344,16 +2367,17 @@ export function buildOpenMaicKnowledgeLectureRequirement(
     `${index + 1}. ${title}：${pointNames.join("、")}`,
   );
   const quizReserveMinutes = Math.min(
-    aiDurationMin * 0.2,
-    Math.max(sectionMap.size / 60, aiDurationMin * 0.12),
+    designMinutes * 0.2,
+    Math.max(sectionMap.size / 60, designMinutes * 0.12),
   );
   const lectureMinutes = Math.max(
     1,
-    Math.round(aiDurationMin - quizReserveMinutes),
+    Math.round(designMinutes - quizReserveMinutes),
   );
   return [
     `请为《${course.name}》生成面向${course.grade}学生的知识讲授课程大纲。`,
-    `学科：${course.subject}；AI 授知阶段总时长约 ${aiDurationMin} 分钟，其中本次需要规划的 PPT 讲授与必要互动约 ${lectureMinutes} 分钟，其余时间由系统按教师选择的测验模式安排小节检测。`,
+    `学科：${course.subject}；AI 授知阶段总时长约 ${aiDurationMin} 分钟，其中本次需要规划的 PPT 讲授与必要互动约 ${lectureMinutes} 分钟，${timingBudget ? "内容预算内另有检测预留，由系统按教师选择的测验模式安排小节检测" : "其余时间由系统按教师选择的测验模式安排小节检测"}。`,
+    ...(timingBudget ? [`内容设计预算为 ${designMinutes} 分钟（阶段总时长的 75%，包含预设讲授、互动和检测）；另留 ${timingBudget.studentReserveDurationSec / 60} 分钟供学生提问、操作、答题延长和自主发挥。这部分余量不生成额外页面、讲稿或测验，不将内容扩满课堂总时长。`] : []),
     `课程目标：${(course.learningObjectives ?? []).join("；") || course.summary}。`,
     formatTeachingConstraintsForChinesePrompt(buildCourseTeachingConstraints(course, content)),
     `教师补充要求：${teacherGenerationBrief(request) || "无"}。`,
@@ -2465,7 +2489,8 @@ export function buildTeachingBlueprintInput(
   textbookFigures: readonly TeachingBlueprintTextbookFigure[] = [],
   priorContent?: CourseContent,
 ): TeachingBlueprintInput {
-  const totalDurationSec = aiDurationMin * 60;
+  const timingBudget = content.moduleTimingPlan?.knowledgeLectureContentBudget;
+  const totalDurationSec = timingBudget?.contentDurationSec ?? aiDurationMin * 60;
   const sourceContext = [
     buildCourseTeachingSourceContext(
       request.resourcePackage,
@@ -2495,6 +2520,7 @@ export function buildTeachingBlueprintInput(
     knowledgeGraph: content.knowledgeGraph,
     teachingOrder: content.knowledgeScopePlan?.teachingOrder,
     totalDurationSec,
+    ...(timingBudget ? { classroomTimeBudget: timingBudget } : {}),
     speechTiming: { providerId: speechTiming.providerId, modelId: speechTiming.modelId,
       voiceId: speechTiming.voiceId, language: speechTiming.language },
     assessmentMode: request.assessmentMode ?? "adaptive",
@@ -3037,7 +3063,7 @@ async function generateNewSystemAiOutlines(
     throw new Error(result.error || "知识讲授页面大纲生成失败");
   }
   const normalized = normalizeNewSystemAiOutlines(result.data.outlines, {
-    totalDurationSec: aiDurationMin * 60,
+    totalDurationSec: content.moduleTimingPlan?.knowledgeLectureContentBudget?.contentDurationSec ?? aiDurationMin * 60,
     knowledgePointIds: content.knowledgePoints.map((point) => point.id),
     knowledgePoints: content.knowledgePoints,
     knowledgeGraph: content.knowledgeGraph,
@@ -3660,7 +3686,7 @@ async function runNewSystemCourseDesign(
           }, designCheckpointOptions(job)),
         });
       }
-      course = {
+      course = applyDefaultCourseGenerationStagePlan({
         ...initialCourse,
         ...seed,
         // The new flow only extracts basic course metadata here. It does not run
@@ -3676,7 +3702,7 @@ async function runNewSystemCourseDesign(
           ...(initialCourse.uiState ?? {}),
           activeGenerationMode: "new",
         },
-      };
+      });
       await updateCourseForDesignExecution(job, request.courseId, (current) => ({
         ...current,
         ...mergeGeneratedCourseSnapshot(current, course),
@@ -3725,7 +3751,13 @@ async function runNewSystemCourseDesign(
       textbookEvidence: request.textbookEvidence,
       teachingCapacity,
     };
-    const knowledgeIdentities = compatibleCourseDesignKnowledgeFingerprints(knowledgeInput, knowledgeContext);
+    // A timing-policy change must not discard a response or reset an already
+    // spent request. Only this exact prior capacity projection is compatible.
+    const previousKnowledgeContext = { ...knowledgeContext, teachingCapacity: buildKnowledgePlanningCapacity({
+      courseHours: course.hours, stagePlan: course.content.stagePlan,
+      assessmentMode: request.assessmentMode ?? "adaptive",
+    }, { legacyStageTime: true }) };
+    const knowledgeIdentities = compatibleCourseDesignKnowledgeFingerprints(knowledgeInput, knowledgeContext, previousKnowledgeContext);
     const knowledgeInputFingerprint = knowledgeIdentities[0];
     const knowledgeModelFingerprint = await courseDesignModelFingerprint(request);
     const storedCheckpoints = await loadGenerationCheckpoints(job.id);
@@ -3927,6 +3959,7 @@ async function runNewSystemCourseDesign(
     await updateCourseForDesignExecution(job, request.courseId, () => course);
   }
 
+  const hasFixedLectureBudget = knowledgeLectureBudgetBounds(course.hours, course.content.stagePlan).source !== "recommended";
   let timingPlan = isNewSystemAiTimingPlan(course.content.moduleTimingPlan, course.hours, course.content.stagePlan)
     ? course.content.moduleTimingPlan
     : undefined;
@@ -3935,7 +3968,7 @@ async function runNewSystemCourseDesign(
     && request.capacityDecisionAccepted === true
     && Boolean(timingPlan);
   if (!timingPlan) {
-    await beginStep(job, "aiDurationPlanning", 2, 58, course.content.stagePlan ? "正在按教案固定时长分配知识簇预算" : "正在整课 20%–40% 范围内确定知识讲授总时长");
+    await beginStep(job, "aiDurationPlanning", 2, 58, hasFixedLectureBudget ? "正在按教案固定时长分配知识簇预算" : "正在整课 20%–40% 范围内确定知识讲授总时长");
     const durationInput: NewSystemAiDurationInput = {
       course,
       knowledgePoints: course.content.knowledgePoints,
@@ -3962,7 +3995,9 @@ async function runNewSystemCourseDesign(
           .filter(Boolean).join('\n\n') } });
     const legacyDurationFingerprint = fingerprintGenerationValue({ schemaVersion: 2,
       policyVersion: NEW_SYSTEM_AI_TIMING_POLICY_VERSION, input: durationInput });
-    const durationIdentities = [durationInputFingerprint, legacyDurationFingerprint, previousDurationFingerprint];
+    const previousAuthoringDurationFingerprint = fingerprintGenerationValue({ schemaVersion: 2,
+      policyVersion: NEW_SYSTEM_AI_TIMING_POLICY_VERSION, authoringPolicyVersion: 'shared-cluster-reference-time-v2', input: durationInput });
+    const durationIdentities = [durationInputFingerprint, legacyDurationFingerprint, previousDurationFingerprint, previousAuthoringDurationFingerprint];
     const storedDuration = migrateCourseDesignCheckpointIdentity(storedCheckpoints.aiDuration,
       durationInputFingerprint, durationModelFingerprint, durationIdentities);
     const storedDurationAttempt = migrateCourseDesignCheckpointIdentity(storedCheckpoints.aiDurationAttempt,
@@ -4029,7 +4064,7 @@ async function runNewSystemCourseDesign(
       durationRecommendation,
       course.content.knowledgePoints,
     );
-    if (course.content.stagePlan) timingPlan = { ...timingPlan, recommendationSource: "teacher" };
+    if (hasFixedLectureBudget) timingPlan = { ...timingPlan, recommendationSource: "teacher" };
     await updateCourseForDesignExecution(job, request.courseId, (current) => ({
       ...current,
       content: {
@@ -4046,11 +4081,11 @@ async function runNewSystemCourseDesign(
       stepIndex: 2,
       progress: 66,
       label: "知识讲授时长",
-      summary: `${course.content.stagePlan ? "教案锁定" : "AI 确定"}知识讲授 ${timingPlan.totalMinutes} 分钟（占整课 ${Math.round(timingPlan.totalMinutes / (course.hours * 60) * 100)}%）`,
+      summary: `${hasFixedLectureBudget ? "教案锁定" : "AI 确定"}知识讲授 ${timingPlan.totalMinutes} 分钟（占整课 ${Math.round(timingPlan.totalMinutes / (course.hours * 60) * 100)}%）`,
       status: durationRecommendation.scopeWarning || durationRecommendation.qualityDiagnostics?.length ? "warning" : "completed",
       checks: [
         "已按知识簇的共同解释主线、依赖关系与学情动态判断",
-        course.content.stagePlan ? `按教案确认的 ${timingPlan.totalMinutes} 分钟生成，讲解、互动和小测不再额外加时` : `已在整课 ${Math.round(course.hours * 60)} 分钟的 20%–40% 范围内确定预算，讲解、互动和小测不再额外加时`,
+        hasFixedLectureBudget ? `按教案确认的 ${timingPlan.totalMinutes} 分钟生成，讲解、互动和小测不再额外加时` : `已在整课 ${Math.round(course.hours * 60)} 分钟的 20%–40% 范围内确定预算，讲解、互动和小测不再额外加时`,
         `已为 ${timingPlan.allocations.length} 个知识簇生成共享时间预算，覆盖 ${course.content.knowledgePoints.length} 个知识点`,
         ...(durationRecommendation.scopeWarning
           ? [`范围提醒：${durationRecommendation.scopeWarning}`]
@@ -4129,7 +4164,7 @@ async function runNewSystemCourseDesign(
       content = { ...content, teachingBlueprint: compiled.blueprint };
     } else {
       sceneOutlines = normalizeNewSystemAiOutlines(sceneOutlinesFromContent(content), {
-        totalDurationSec: timingPlan.totalMinutes * 60,
+        totalDurationSec: timingPlan.knowledgeLectureContentBudget?.contentDurationSec ?? timingPlan.totalMinutes * 60,
         knowledgePointIds: content.knowledgePoints.map((point) => point.id),
         knowledgePoints: content.knowledgePoints,
         knowledgeGraph: content.knowledgeGraph,
@@ -4237,7 +4272,7 @@ async function runNewSystemCourseDesign(
       sceneOutlines = sceneOutlinesFromContent(content) as Array<SceneOutline & OpenMaicSceneOutlineSnapshot>;
     } else {
       sceneOutlines = normalizeNewSystemAiOutlines(sceneOutlinesFromContent(content), {
-        totalDurationSec: timingPlan.totalMinutes * 60,
+        totalDurationSec: timingPlan.knowledgeLectureContentBudget?.contentDurationSec ?? timingPlan.totalMinutes * 60,
         knowledgePointIds: content.knowledgePoints.map((point) => point.id),
         knowledgePoints: content.knowledgePoints,
         knowledgeGraph: content.knowledgeGraph,
@@ -4286,7 +4321,7 @@ async function runNewSystemCourseDesign(
         startedAt: (job.startedAt ?? job.createdAt).toISOString(),
         completedAt,
         entries: traceEvents(job.trace),
-        qualitySummary: `知识图谱与课程大纲均已提供教师确认窗口；${content.stagePlan ? "按教师确认方案" : "AI 在整课 20%–40% 范围内"}将知识讲授规划为 ${content.moduleTimingPlan?.totalMinutes ?? 0} 分钟。`,
+        qualitySummary: `知识图谱与课程大纲均已提供教师确认窗口；${hasFixedLectureBudget ? "按教师确认方案" : "AI 在整课 20%–40% 范围内"}将知识讲授规划为 ${content.moduleTimingPlan?.totalMinutes ?? 0} 分钟。`,
       },
     },
   }));

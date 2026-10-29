@@ -38,3 +38,9 @@ describe("hasValidProxyAuthClaims", () => {
     ).toBe(false);
   });
 });
+
+it("accepts a shaped administrator token but never an unversioned one", () => {
+  const claims = { sub: "admin-1", role: "admin", username: "admin", displayName: "管理员" };
+  expect(hasValidProxyAuthClaims(claims)).toBe(false);
+  expect(hasValidProxyAuthClaims({ ...claims, sv: 1 })).toBe(true);
+});

@@ -227,27 +227,34 @@ describe("教师学生学习记录页面", () => {
     await waitFor(() => expect(fetcher).toHaveBeenCalledWith("/api/platform/offerings/course-1/students/enrollment-1", { method: "DELETE" }));
   });
 
-  it("selects students on the new page, and previous/next student navigation crosses pages", async () => {
+  it("shows the full roster without pagination and switches students beyond the former page boundary", async () => {
     mockFetch(manyStudents());
     const { container } = render(<Page/>);
     await screen.findByRole("heading", { name: "学生01" });
-    expect(container.querySelectorAll("[data-enrollment-id]")).toHaveLength(20);
-    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(container.querySelectorAll("[data-enrollment-id]")).toHaveLength(25);
+    expect(screen.queryByRole("navigation", { name: "学生名单分页" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "上一页" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "下一页" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /学生21/ }));
     expect(await screen.findByRole("heading", { name: "学生21" })).toBeInTheDocument();
-    expect(container.querySelectorAll("[data-enrollment-id]")).toHaveLength(5);
+    expect(container.querySelectorAll("[data-enrollment-id]")).toHaveLength(25);
     expect(container.querySelector('[data-enrollment-id="enrollment-21"]')).toHaveAttribute("aria-current", "true");
-    expect(new URLSearchParams(window.location.search).get("page")).toBe("2");
+    expect(new URLSearchParams(window.location.search).get("page")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "上一位学生" }));
     expect(await screen.findByRole("heading", { name: "学生20" })).toBeInTheDocument();
     expect(container.querySelector('[data-enrollment-id="enrollment-20"]')).toHaveAttribute("aria-current", "true");
     expect(new URLSearchParams(window.location.search).get("page")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "下一位学生" }));
     expect(await screen.findByRole("heading", { name: "学生21" })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "上一页" }));
+    fireEvent.click(screen.getByRole("button", { name: /学生25/ }));
+    expect(await screen.findByRole("heading", { name: "学生25" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "下一位学生" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /学生01/ }));
     expect(await screen.findByRole("heading", { name: "学生01" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "上一位学生" })).toBeDisabled();
   });
 
-  it("restores a deep-linked second page and actual popstate navigation without mocking history", async () => {
+  it("preserves legacy student deep links and popstate navigation while removing the obsolete page parameter", async () => {
     window.history.replaceState(null, "", "/teacher/classes/course-1/students?q=student&activity=form&status=completed&page=2&student=enrollment-23&tab=classrooms");
     mockFetch(manyStudents());
     const { container } = render(<Page/>);
@@ -256,8 +263,8 @@ describe("教师学生学习记录页面", () => {
     expect(screen.getByLabelText("筛选活动")).toHaveValue("form");
     expect(screen.getByLabelText("学习状态")).toHaveValue("completed");
     expect(screen.getByRole("tab", { name: "课堂与评价" })).toHaveAttribute("aria-selected", "true");
-    expect(container.querySelectorAll("[data-enrollment-id]")).toHaveLength(5);
-    expect(new URLSearchParams(window.location.search).get("page")).toBe("2");
+    expect(container.querySelectorAll("[data-enrollment-id]")).toHaveLength(25);
+    expect(new URLSearchParams(window.location.search).get("page")).toBeNull();
     act(() => {
       window.history.pushState(null, "", "/teacher/classes/course-1/students?student=enrollment-2&tab=account");
       window.dispatchEvent(new PopStateEvent("popstate"));
@@ -265,7 +272,7 @@ describe("教师学生学习记录页面", () => {
     expect(await screen.findByRole("heading", { name: "学生02" })).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "账号管理" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByLabelText("搜索学生")).toHaveValue("");
-    expect(container.querySelectorAll("[data-enrollment-id]")).toHaveLength(20);
+    expect(container.querySelectorAll("[data-enrollment-id]")).toHaveLength(25);
   });
 
   it("clears a selected profile when search is empty and restores the list after clearing filters", async () => {

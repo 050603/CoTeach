@@ -29,6 +29,7 @@ describe("TeacherTextbooksPage", () => {
     navigation.query = "";
     fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      if (url === "/api/auth/me") return Response.json({ user: { role: "teacher" } });
       if (url === "/api/textbooks" && init?.method === "POST") {
         return Response.json({ textbook: { id: "book-3" }, deduplicated: false });
       }
@@ -67,10 +68,31 @@ describe("TeacherTextbooksPage", () => {
     vi.unstubAllGlobals();
   });
 
+  it("lets administrators view all教材 or only their own with teacher ownership", async () => {
+    fetcher.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/auth/me") return Response.json({ user: { role: "admin" } });
+      return Response.json({ items: url.includes("scope=mine") ? [] : [{
+        id: "other-book", title: "跨教师教材", currentRevision: { id: "revision", status: "READY" },
+        owner: { id: "teacher-2", displayName: "林老师", username: "lin" },
+      }] });
+    });
+    render(<TeacherTextbooksPage />);
+    await screen.findByRole("heading", { name: "跨教师教材" });
+    expect(screen.getByRole("button", { name: "全站" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("所属教师：林老师")).toBeInTheDocument();
+    expect(fetcher).toHaveBeenCalledWith("/api/auth/me", expect.objectContaining({ headers: { "X-OpenPBL-Role": "teacher" } }));
+    fireEvent.click(screen.getByRole("button", { name: "我的" }));
+    await waitFor(() => expect(fetcher).toHaveBeenCalledWith("/api/textbooks?includeArchived=true&scope=mine", expect.objectContaining({ cache: "no-store" })));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "跨教师教材" })).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "我的" })).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("shows reusable教材 with its parsing status and supports search", async () => {
     render(<TeacherTextbooksPage />);
 
     expect(await screen.findByRole("heading", { name: "人工智能学科教师素养提升" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "教材范围" })).not.toBeInTheDocument();
     const summary = screen.getByLabelText("教材库概况");
     expect(summary.querySelectorAll("dt")).toHaveLength(2);
     expect(within(summary).getByText("在库教材")).toBeInTheDocument();

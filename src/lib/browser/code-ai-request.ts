@@ -1,4 +1,5 @@
 import { boundedFetch } from "./bounded-fetch";
+import { fetchCollaborationStream } from './collaboration-stream';
 import { clientUUID } from "@/lib/uuid";
 import { COLLABORATION_BROWSER_TIMEOUT_MS } from "@/lib/ai-collaboration/request-budget";
 
@@ -16,7 +17,8 @@ export function acknowledgeCodeAiRequest(scope: string, channel: CodeAiRequestCh
 }
 
 /** Persist the exact paid request before sending. A retry never silently switches to a newer artifact. */
-export async function requestCodeAi(scope: string, channel: CodeAiRequestChannel, body: Record<string, unknown>) {
+export async function requestCodeAi(scope: string, channel: CodeAiRequestChannel, body: Record<string, unknown>,
+  options: { onText?: (text: string) => void } = {}) {
   let pending = readPendingCodeAiRequest(scope, channel);
   if (pending && (pending.body.message !== body.message || pending.body.intent !== body.intent || pending.body.commentThreadId !== body.commentThreadId)) {
     throw new Error("上一次 AI 请求尚未确认，请先恢复上次结果。");
@@ -30,10 +32,19 @@ export async function requestCodeAi(scope: string, channel: CodeAiRequestChannel
   let response = await status();
   const receipt = response.status === 503 ? await response.clone().json().catch(() => null) : null;
   if (response.status === 503 && receipt?.status === "failed" && receipt?.retryable === true && receipt.requestId === pending.requestId) {
-    response = await boundedFetch("/api/ai-collaboration/code", {
+    const init = {
       method: "POST", headers: { "Content-Type": "application/json", "X-Request-Id": pending.requestId },
       body: JSON.stringify({ ...pending.body, requestId: pending.requestId }),
-    }, COLLABORATION_BROWSER_TIMEOUT_MS);
+    };
+    try {
+      response = options.onText
+        ? await fetchCollaborationStream('/api/ai-collaboration/code', init, { timeoutMs: COLLABORATION_BROWSER_TIMEOUT_MS, onText: options.onText })
+        : await boundedFetch('/api/ai-collaboration/code', init, COLLABORATION_BROWSER_TIMEOUT_MS);
+    } catch (error) {
+      if (!options.onText) throw error;
+      // Delivery failed after submission. Recover the receipt without re-posting.
+      response = await status();
+    }
   }
   const deadline = Date.now() + COLLABORATION_BROWSER_TIMEOUT_MS;
   while (response.status === 202 && Date.now() < deadline) {

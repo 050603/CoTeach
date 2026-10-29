@@ -264,3 +264,38 @@ describe("completing an approved application", () => {
     expect(mocks.request.findUnique).not.toHaveBeenCalled();
   });
 });
+
+describe("administrator student reset approvals", () => {
+  const adminClaims = { role: "admin", sub: "admin", username: "admin", displayName: "管理员", sv: 1 } as AuthClaims;
+  const adminAccount = { id: "admin", role: "ADMIN", status: "ACTIVE" };
+
+  it("approves a foreign class request as the administrator while preserving enrollment scope", async () => {
+    mocks.tx.user.findUnique.mockResolvedValue(adminAccount);
+    mocks.tx.studentPasswordResetRequest.findFirst.mockResolvedValue(pending);
+    await updateTeacherStudentPasswordResetRequest(adminClaims, "offering-1", "enrollment-1", pending.id, "approve");
+    const scope = mocks.tx.enrollment.findFirst.mock.calls[0][0].where;
+    expect(scope).toMatchObject({ id: "enrollment-1", offeringId: "offering-1", user: activeStudent, status: enrolled });
+    expect(scope).not.toHaveProperty("offering");
+    expect(mocks.tx.studentPasswordResetRequest.update.mock.calls[0][0].data.approvedById).toBe("admin");
+  });
+
+  it("accepts an active administrator approval without inventing a teacher relationship", async () => {
+    const adminApproved = { ...approved, approvedById: "admin" };
+    mocks.request.findUnique.mockResolvedValue(adminApproved);
+    mocks.tx.studentPasswordResetRequest.findUnique.mockResolvedValue(adminApproved);
+    mocks.tx.user.findUnique.mockResolvedValue(adminAccount);
+    await completeStudentPasswordReset(browserToken, "new-password-123");
+    expect(mocks.tx.enrollment.findFirst.mock.calls[0][0].where).not.toHaveProperty("offering");
+    expect(mocks.tx.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ sessionVersion: { increment: 1 } }) }));
+  });
+
+  it("does not consume approval after administrator privileges are revoked", async () => {
+    const adminApproved = { ...approved, approvedById: "admin" };
+    mocks.request.findUnique.mockResolvedValue(adminApproved);
+    mocks.tx.studentPasswordResetRequest.findUnique.mockResolvedValue(adminApproved);
+    mocks.tx.user.findUnique.mockResolvedValue({ ...adminAccount, status: "DISABLED" });
+    mocks.tx.enrollment.findFirst.mockResolvedValue(null);
+    await expect(completeStudentPasswordReset(browserToken, "new-password-123")).rejects.toMatchObject(invalid);
+    expect(mocks.tx.user.updateMany).not.toHaveBeenCalled();
+  });
+});

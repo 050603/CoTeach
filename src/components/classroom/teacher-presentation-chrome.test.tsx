@@ -9,7 +9,7 @@ function controls(index = 0, stages = getStagesForSystemMode(), pending = false)
   const onEnd = vi.fn();
   render(<TeacherPresentationControls
     course={{ stages, currentStageIndex: index } as Course}
-    view="teaching" details={false} discussion={false}
+    view="teaching" details={false}
     onView={vi.fn()} onWorkspace={vi.fn()} onDetailsClose={vi.fn()}
     onTools={vi.fn()} onStage={onStage} onEnd={onEnd}
     stageTransitionPending={pending}
@@ -70,14 +70,14 @@ describe("teacher classroom stage controls", () => {
 });
 
 it.each(["teaching", "analytics", "student-work"] as const)("removes practice workspace controls in %s", view => {
-  render(<TeacherPresentationControls course={{ stages: getStagesForSystemMode(), currentStageIndex: 2 } as Course} view={view} details={true} discussion={false} onView={vi.fn()} onWorkspace={vi.fn()} onDetailsClose={vi.fn()} onTools={vi.fn()} onStage={vi.fn()} onEnd={vi.fn()} />);
+  render(<TeacherPresentationControls course={{ stages: getStagesForSystemMode(), currentStageIndex: 2 } as Course} view={view} details={true} onView={vi.fn()} onWorkspace={vi.fn()} onDetailsClose={vi.fn()} onTools={vi.fn()} onStage={vi.fn()} onEnd={vi.fn()} />);
   expect(screen.queryByRole("button", { name: "课堂操作" })).toBeNull();
   expect(screen.queryByRole("button", { name: /^返回/ })).toBeNull();
   for (const name of ["授课展示", "班级学情", "学生成果"]) expect(screen.getByRole("button", { name })).toBeInTheDocument();
 });
 
 it.each(["teaching", "analytics"] as const)("keeps showcase on its default interface without workspace controls in %s", view => {
-  render(<TeacherPresentationControls course={{ stages: getStagesForSystemMode(), currentStageIndex: 3 } as Course} view={view} details={true} discussion={false} onView={vi.fn()} onWorkspace={vi.fn()} onDetailsClose={vi.fn()} onTools={vi.fn()} onStage={vi.fn()} onEnd={vi.fn()} />);
+  render(<TeacherPresentationControls course={{ stages: getStagesForSystemMode(), currentStageIndex: 3 } as Course} view={view} details={true} onView={vi.fn()} onWorkspace={vi.fn()} onDetailsClose={vi.fn()} onTools={vi.fn()} onStage={vi.fn()} onEnd={vi.fn()} />);
   expect(screen.queryByRole("button", { name: "课堂操作" })).toBeNull();
   expect(screen.queryByRole("button", { name: /^返回/ })).toBeNull();
   for (const name of ["授课展示", "班级学情", "工具", "下一教学阶段"]) expect(screen.getByRole("button", { name })).toBeInTheDocument();

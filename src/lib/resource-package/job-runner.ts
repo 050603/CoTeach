@@ -7,13 +7,15 @@ import { resourcePackageJobs } from "@/lib/course-generation/job-storage";
 import { updateCourse } from "@/lib/session/server-store";
 import { convertPresentationToPdf, PresentationConversionError } from "@/lib/uploads/presentation-converter";
 import type { GenerationReferenceMaterial } from "@/lib/course-design/generation-references";
-import { identifyResourcePackage, normalizePackageStructure, parseMarkdownResourcePackageDraft, readMarkdown, resourcePackageDraftSchema, ResourcePackageError, RESOURCE_PACKAGE_ROLES, type MarkdownResourceDocument } from "./parser";
-import { inspectPackageCompatibility, readPresentationEvidence, stablePackageSignature } from "./compatibility";
+import { identifyResourcePackage, normalizePackageStructure, readMarkdown, resourcePackageDraftSchema, ResourcePackageError, RESOURCE_PACKAGE_ROLES, type MarkdownResourceDocument } from "./parser";
+import { inspectPackageCompatibility, stablePackageSignature } from "./compatibility";
+import { parseSkillResourcePackageDraft } from "./skill-parser";
+import { readPdfPresentationEvidence } from "./pdf-presentation";
 import { buildAdaptedLaunchPages, writeClassroomPresentation } from "./launch-presentation";
 import { resourcePackageDraftErrors } from "./types";
 import { readBoundedZip, type ArchiveEntry } from "./archive";
 import { packageResult, readPrivatePackageFile, resourcePackageDataDir, type ResourcePackageRequest, type ResourcePackageResult } from "./server";
-import type { CourseResourcePackage, ResourcePackageDraft, ResourcePackageFile, ResourcePackageRole } from "./types";
+import type { CourseResourcePackage, ResourcePackageDraft, ResourcePackageFile, ResourcePackageRole, ResourcePackageSource } from "./types";
 
 const POLL_MS = 1500;
 const HEARTBEAT_MS = 5_000;
@@ -30,6 +32,7 @@ function stableId(value: string): string {
   return `${digest.slice(0, 8)}-${digest.slice(8, 12)}-4${digest.slice(13, 16)}-a${digest.slice(17, 20)}-${digest.slice(20, 32)}`;
 }
 function documentFormat(role: ResourcePackageRole, entry: ArchiveEntry) {
+  if (role === "launchPresentation" && /\.pdf$/i.test(entry.name)) return { extension: ".pdf", mimeType: "application/pdf", format: "pdf" as const };
   if (role === "launchPresentation") return { extension: ".pptx", mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation", format: "pptx" as const };
   if (/\.md$/i.test(entry.name)) return { extension: ".md", mimeType: "text/markdown", format: "markdown" as const };
   return { extension: ".docx", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", format: "docx" as const };
@@ -120,7 +123,7 @@ async function ensureLaunchPreview(resourcePackage: CourseResourcePackage, reque
     const storageKey = `${id}.pptx`;
     const target = path.join(resourcePackageDataDir(), storageKey);
     const original = await readPrivatePackageFile(sourceId, request.requestedBy);
-    const bytes = await writeClassroomPresentation(buildAdaptedLaunchPages(resourcePackage.draft, original.bytes), resourcePackage.draft.courseName);
+    const bytes = await writeClassroomPresentation(buildAdaptedLaunchPages(resourcePackage.draft, launch.format === "pdf" ? undefined : original.bytes), resourcePackage.draft.courseName);
     await writeFile(/* turbopackIgnore: true */ target, bytes, { mode: 0o644 });
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     const fileName = `${resourcePackage.draft.courseName}-适配授课版.pptx`;
@@ -130,6 +133,16 @@ async function ensureLaunchPreview(resourcePackage: CourseResourcePackage, reque
     resourcePackage.classroomPresentation = launch;
   }
   const { file, filePath } = await readPrivatePackageFile(launch.id, request.requestedBy);
+  if (launch.format === "pdf" || file.mimeType === "application/pdf") {
+    signal.throwIfAborted();
+    resourcePackage.launchResourceId = file.id;
+    await updateCourse(request.courseId, (course) => ({ ...course, resources: [
+      ...(course.resources ?? []).filter((resource) => resource.id !== file.id && resource.id !== request.previousLaunchResourceId),
+      { id: file.id, title: path.parse(file.originalName).name, type: "PDF", size: `${(Number(file.size) / 1024 / 1024).toFixed(1)} MB`,
+        url: launch.url, previewUrl: launch.url, previewType: "PDF", displayMode: "slides", stageKey: "launch", downloadedBy: [] },
+    ], content: { ...course.content, resourcePackage } }));
+    return;
+  }
   const previewId = stableId(`${file.id}:classroom-pdf`);
   const storageKey = `${file.id}.classroom.pdf`;
   const previewPath = path.join(resourcePackageDataDir(), storageKey);
@@ -202,26 +215,26 @@ export async function runResourcePackageJob(jobId: string): Promise<void> {
       const documents: CourseResourcePackage["documents"] = {};
       const parsed: Partial<Record<"knowledge" | "lessonPlan", MarkdownResourceDocument>> = {};
       const materials: GenerationReferenceMaterial[] = [];
+      let presentationEvidence: ResourcePackageSource[] = [];
       for (const role of RESOURCE_PACKAGE_ROLES) {
         controller.signal.throwIfAborted();
         const entry = identified.selected[role]!;
         const data = entry.read();
         if (role === "launchPresentation") {
-          const presentation = readBoundedZip(data);
-          if (!presentation.some((part) => part.name === "ppt/presentation.xml") || !presentation.some((part) => /^ppt\/slides\/slide\d+\.xml$/.test(part.name))) throw new ResourcePackageError("项目启动 PPTX 已损坏或没有幻灯片。", "RESOURCE_PACKAGE_INVALID_PPTX", 422);
+          presentationEvidence = await readPdfPresentationEvidence(data, entry.name);
         } else parsed[role] = readMarkdown(data, entry.name);
         documents[role] = await persistDocument(request, role, entry, data);
         if (role !== "launchPresentation") materials.push({ id: documents[role]!.id, fileName: entry.name, mimeType: "text/markdown", content: parsed[role]!.text });
       }
-      if (!await writeOwned({ progress: 40, message: "正在提取课程目标、知识点与五阶段时间安排" })) return;
-      const deterministic = parseMarkdownResourcePackageDraft(parsed.knowledge!, parsed.lessonPlan!);
+      if (!await writeOwned({ progress: 40, message: "正在提取课程目标、知识点与原教案时间安排" })) return;
+      const deterministic = parseSkillResourcePackageDraft(parsed.knowledge!, parsed.lessonPlan!);
       const draft = await enrichMissingStructure(deterministic.draft, materials, controller.signal);
-      const compatibility = inspectPackageCompatibility(parsed.lessonPlan!.text, readPresentationEvidence(identified.selected.launchPresentation!.read()));
+      const compatibility = inspectPackageCompatibility(parsed.lessonPlan!.body, presentationEvidence);
       const planningIssueVersion = stablePackageSignature(deterministic.planningIssues).slice(0, 20);
       result = { ...result, package: { schemaVersion: 2, id: request.uploadId, revision: request.revision, source: request.source, documents, draft,
         handoff: deterministic.handoff, planningIssues: deterministic.planningIssues, planningIssueVersion, ...compatibility }, referenceMaterials: materials };
       await updateCourse(request.courseId, (course) => ({ ...course, content: { ...course.content, resourcePackage: result.package } }));
-      if (!await writeOwned({ progress: 65, step: "convert", message: "正在将项目启动 PPT 转换为课堂 PDF", result: json(result) })) return;
+      if (!await writeOwned({ progress: 65, step: "convert", message: "正在准备教师课件的课堂预览", result: json(result) })) return;
     }
     if (result.package!.conflicts?.length && !result.package!.adaptation) {
       await writeOwned({ status: "blocked", step: "compatibility", progress: 60, message: "发现课堂流程冲突，请查看来源证据并修正资源包，或明确授权统一适配后继续。", result: json(result), completedAt: new Date(), executionId: null, executionOwner: null, leaseExpiresAt: null });

@@ -141,6 +141,10 @@ export type LlmCallOptions = {
   maxOutputTokens?: number;
   lightweightScreening?: boolean;
   beforeRequest?: () => Promise<void>;
+  /** Opt in to provider SSE while retaining the normal completion result and accounting. */
+  onTextDelta?: (delta: string) => void;
+  /** Discard an earlier draft before a transport retry starts. */
+  onTextReset?: () => void;
 };
 
 export async function callLLM(
@@ -155,6 +159,8 @@ export async function callLLM(
     maxOutputTokens: opts.maxOutputTokens,
     lightweightScreening: opts.lightweightScreening,
     beforeRequest: opts.beforeRequest,
+    onTextDelta: opts.onTextDelta,
+    onTextReset: opts.onTextReset,
   }), opts.abortSignal);
 }
 
@@ -327,22 +333,28 @@ async function callChatCompletions(
     maxOutputTokens?: number;
     lightweightScreening?: boolean;
     beforeRequest?: () => Promise<void>;
+    onTextDelta?: (delta: string) => void;
+    onTextReset?: () => void;
   },
 ): Promise<string> {
   const timeoutMs = resolveLlmRequestTimeoutMs(opts.requestClass);
   const courseGeneration = isCourseGenerationLlmContext();
   return withGenerationRetry(
-    (attempt) => withCourseGenerationLlmSlot(
-      () => runWithCourseGenerationLlmCallContext(() => callChatCompletionsWithoutCourseLimit(messages, {
-        jsonMode: opts.jsonMode,
-        abortSignal: opts.abortSignal,
-        timeoutMs,
-        maxOutputTokens: opts.maxOutputTokens,
-        lightweightScreening: opts.lightweightScreening,
-        beforeRequest: opts.beforeRequest,
-      }), { callId: randomUUID(), source: "legacy-course-authoring", attempt, transportRetry: attempt > 1 }),
-      { signal: opts.abortSignal },
-    ),
+    (attempt) => {
+      if (attempt > 1) opts.onTextReset?.();
+      return withCourseGenerationLlmSlot(
+        () => runWithCourseGenerationLlmCallContext(() => callChatCompletionsWithoutCourseLimit(messages, {
+          jsonMode: opts.jsonMode,
+          abortSignal: opts.abortSignal,
+          timeoutMs,
+          maxOutputTokens: opts.maxOutputTokens,
+          lightweightScreening: opts.lightweightScreening,
+          beforeRequest: opts.beforeRequest,
+          onTextDelta: opts.onTextDelta,
+        }), { callId: randomUUID(), source: "legacy-course-authoring", attempt, transportRetry: attempt > 1 }),
+        { signal: opts.abortSignal },
+      );
+    },
     {
       label: `LLM ${opts.requestClass} request`,
       maxRetries: Math.max(
@@ -389,7 +401,7 @@ function retainLegacyCourseResponse(error: unknown, rawResponse: string | undefi
 
 async function callChatCompletionsWithoutCourseLimit(
   messages: ChatMessage[],
-  opts: { jsonMode: boolean; abortSignal?: AbortSignal; timeoutMs: number; maxOutputTokens?: number; lightweightScreening?: boolean; beforeRequest?: () => Promise<void> },
+  opts: { jsonMode: boolean; abortSignal?: AbortSignal; timeoutMs: number; maxOutputTokens?: number; lightweightScreening?: boolean; beforeRequest?: () => Promise<void>; onTextDelta?: (delta: string) => void },
 ): Promise<string> {
   if (isLlmCoolingDown()) {
     throw new LlmRateLimitError(Math.max(0, llmCooldownUntil - Date.now()));
@@ -471,6 +483,65 @@ async function callChatCompletionsWithoutCourseLimit(
     }
   };
 
+  const readStreamingResponse = async (response: Response): Promise<void> => {
+    const reader = response.body?.getReader();
+    if (!reader) throw new LlmEmptyResponseError();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finishReason: string | null | undefined;
+    let ended = false;
+    content = "";
+    data = { choices: [] };
+    const consumeLine = (line: string) => {
+      opts.abortSignal?.throwIfAborted();
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) return;
+      const payload = trimmed.slice(5).trimStart();
+      if (payload === "[DONE]") { ended = true; return; }
+      if (!payload) return;
+      let chunk: { usage?: LegacyChatCompletion["usage"]; choices?: Array<{
+        delta?: { content?: unknown; reasoning_content?: unknown };
+        finish_reason?: string | null;
+      }> };
+      try { chunk = JSON.parse(payload); }
+      catch { throw new LlmStreamCorruptedError(1); }
+      if (chunk.usage) data!.usage = chunk.usage;
+      const choice = chunk.choices?.[0];
+      if (choice?.finish_reason) finishReason = choice.finish_reason;
+      const delta = choice?.delta;
+      if (typeof delta?.reasoning_content === "string") reasoningCharacters += delta.reasoning_content.length;
+      if (typeof delta?.content === "string" && delta.content) {
+        content += delta.content;
+        rawResponse = content;
+        opts.onTextDelta?.(delta.content);
+      }
+      data!.choices = [{ finish_reason: finishReason }];
+    };
+    try {
+      while (!ended) {
+        opts.abortSignal?.throwIfAborted();
+        const { done, value } = await reader.read();
+        opts.abortSignal?.throwIfAborted();
+        buffer += done ? `${decoder.decode()}\n` : decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        for (const line of lines) {
+          consumeLine(line);
+          if (ended) break;
+        }
+        if (done) break;
+      }
+      if (finishReason !== "stop") {
+        throw new LlmCallFailedError(finishReason
+          ? `LLM 流式回答未完成（${finishReason}）`
+          : "LLM 流式连接提前结束，回答未完成");
+      }
+    } finally {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  };
+
   async function doFetch(useJsonMode: boolean): Promise<Response> {
     return proxyFetch(url, {
       method: "POST",
@@ -485,6 +556,7 @@ async function callChatCompletionsWithoutCourseLimit(
         ...thinkingBody,
         ...(opts.maxOutputTokens !== undefined ? { max_tokens: opts.maxOutputTokens } : {}),
         ...(useJsonMode ? { response_format: { type: "json_object" } } : {}),
+        ...(opts.onTextDelta ? { stream: true, stream_options: { include_usage: true } } : {}),
       }),
       signal,
     }, settings.proxy);
@@ -520,7 +592,9 @@ async function callChatCompletionsWithoutCourseLimit(
       if (res.status === 429) throw Object.assign(setRateLimitCooldown(res, text), { status: 429 });
       throw new LlmCallFailedError(`LLM 调用失败：${res.status}`, { status: res.status, upstreamSummary: summarizeUpstream(text) });
     }
-    if (courseGeneration) {
+    if (opts.onTextDelta) {
+      await readStreamingResponse(res);
+    } else if (courseGeneration) {
       rawResponse = await readCourseResponse(res);
       adoptResponse(JSON.parse(rawResponse) as LegacyChatCompletion);
     } else {

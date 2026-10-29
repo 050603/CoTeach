@@ -1,3 +1,4 @@
+import type { Ref } from "react";
 import type { TeacherPresentationMode } from "@/lib/classroom/presentation";
 import type { Course, StageViewKey } from "@/lib/session/types";
 import type { TeacherStageFocus } from "@/lib/classroom/teacher-dashboard-metrics";
@@ -10,6 +11,7 @@ import { AiCollaborationTeacherMonitor } from "./ai-collaboration-monitor";
 import type { ProjectTimerControls } from "./stage-task-presentation";
 import { NewShowcaseTeacherView } from "./showcase-reporting";
 import { TeacherPblEvaluation } from "@/components/evaluation/teacher-evaluation";
+import type { EvaluationFormNavigation } from "@/components/evaluation/evaluation-form";
 
 /**
  * Teacher-side stage view dispatcher.
@@ -32,6 +34,7 @@ export function TeacherStageView({
   projectTimerControls,
   showStudentWork = false,
   selectedPracticeStudentId,
+  evaluationNavigationRef,
 }: {
   active?: boolean;
   presentation?: TeacherPresentationMode;
@@ -45,6 +48,7 @@ export function TeacherStageView({
   projectTimerControls?: ProjectTimerControls;
   showStudentWork?: boolean;
   selectedPracticeStudentId?: string;
+  evaluationNavigationRef?: Ref<EvaluationFormNavigation>;
 }) {
   const currentStage = course.stages[course.currentStageIndex];
   const normalizedView = course.evaluationContractVersion === 2 && currentStage?.key === "reflection"
@@ -86,7 +90,7 @@ export function TeacherStageView({
     case "experiment-posttest":
       return <NewExperimentPosttestTeacherView course={course} presentation={presentation} focus={focus?.stageKey === "reflection" ? focus : undefined} />;
     case "pbl-evaluation":
-      return course.evaluationContractVersion === 2 ? <TeacherPblEvaluation course={course} presentation={presentation} /> : <NewExperimentPosttestTeacherView course={course} presentation={presentation} />;
+      return course.evaluationContractVersion === 2 ? <TeacherPblEvaluation course={course} presentation={presentation} navigationRef={evaluationNavigationRef} /> : <NewExperimentPosttestTeacherView course={course} presentation={presentation} />;
     default:
       return (
         <SimplifiedTeacherStageView

@@ -6,6 +6,7 @@ import type {
   CourseDesignWorkspaceRevision,
   CourseDesignWorkspaceSectionKey,
 } from "@/lib/session/types";
+import { resourcePackageStageTimingIssues } from "@/lib/resource-package/types";
 
 export const COURSE_DESIGN_WORKSPACE_SECTIONS: ReadonlyArray<{
   key: CourseDesignWorkspaceSectionKey;
@@ -15,7 +16,7 @@ export const COURSE_DESIGN_WORKSPACE_SECTIONS: ReadonlyArray<{
   description: string;
 }> = [
   { key: "materials", phase: "01", label: "课程资料与定位", shortLabel: "资料定位", description: "课程信息、学习目标、学情、资源包与教材依据" },
-  { key: "stage-plan", phase: "02", label: "五阶段教学安排", shortLabel: "教学安排", description: "五阶段时长、任务、师生职责、成果、评价与反思" },
+  { key: "stage-plan", phase: "02", label: "教学阶段安排", shortLabel: "教学安排", description: "已选阶段的时长、任务、师生职责与成果" },
   { key: "knowledge", phase: "03", label: "知识结构", shortLabel: "知识结构", description: "知识点、知识图谱、来源映射与范围规划" },
   { key: "timing", phase: "04", label: "讲授时间规划", shortLabel: "时间规划", description: "知识讲授预算、知识簇分配与容量依据" },
   { key: "blueprint", phase: "05", label: "教学蓝图与大纲", shortLabel: "蓝图大纲", description: "小节、解释内容、互动、检测与页面安排" },
@@ -38,7 +39,8 @@ function artifactExists(course: Course, key: CourseDesignWorkspaceSectionKey): b
       && course.hours > 0 && (course.learningObjectives?.some((item) => item.trim()) ?? false));
   }
   if (key === "stage-plan") {
-    return Boolean(content.stagePlan?.stages.length === 5 && content.stagePlan.totalMinutes > 0);
+    return Boolean(content.stagePlan && content.stagePlan.totalMinutes > 0
+      && resourcePackageStageTimingIssues(content.stagePlan).length === 0);
   }
   if (key === "knowledge") return (content.knowledgePoints?.length ?? 0) > 0;
   if (key === "timing") return Boolean(content.moduleTimingPlan?.allocations.length);

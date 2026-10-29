@@ -1,12 +1,15 @@
 'use client';
 
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef } from 'react';
 import { ArrowUp } from 'lucide-react';
 import type { PBLChatMessage, PBLIssue } from '@openmaic/lib/pbl/types';
 import { useI18n } from '@openmaic/lib/hooks/use-i18n';
 import { MessageResponse } from '@openmaic/components/ai-elements/message';
 import { useDraftCache } from '@openmaic/lib/hooks/use-draft-cache';
 import { SpeechButton } from '@openmaic/components/audio/speech-button';
+import { useAiChatScroll } from '@/components/ai/use-ai-chat-scroll';
+import { AiChatScrollButton } from '@/components/ai/ai-chat-scroll-button';
+import { AiThinkingStatus } from '@/components/ai/ai-thinking-status';
 
 interface ChatPanelProps {
   readonly messages: PBLChatMessage[];
@@ -25,7 +28,9 @@ export function ChatPanel({
 }: ChatPanelProps) {
   const { t } = useI18n();
   const [input, setInput] = useState('');
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const { scrollRef, contentRef, showJump, jumpToLatest, onScroll } = useAiChatScroll({
+    contentKey: messages,
+  });
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const composingRef = useRef(false);
 
@@ -44,11 +49,6 @@ export function ChatPanel({
       setInput(cachedDraft);
     }
   }
-
-  // Auto-scroll on new messages
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
 
   const handleInputChange = (value: string) => {
     setInput(value);
@@ -70,7 +70,7 @@ export function ChatPanel({
   };
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex min-h-0 flex-col h-full">
       {/* Header */}
       <div className="px-4 py-3 border-b">
         <h2 className="font-semibold text-sm">{t('pbl.chat.title')}</h2>
@@ -82,26 +82,16 @@ export function ChatPanel({
       </div>
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-3">
-        {messages.map((msg) => (
-          <ChatMessage key={msg.id} message={msg} isUser={msg.agent_name === userRole} />
-        ))}
-        {isLoading && (
-          <div className="flex items-center gap-2 text-muted-foreground text-sm">
-            <div className="flex gap-1">
-              <span className="animate-bounce" style={{ animationDelay: '0ms' }}>
-                .
-              </span>
-              <span className="animate-bounce" style={{ animationDelay: '150ms' }}>
-                .
-              </span>
-              <span className="animate-bounce" style={{ animationDelay: '300ms' }}>
-                .
-              </span>
-            </div>
+      <div className="relative min-h-0 flex-1">
+        <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto p-4">
+          <div ref={contentRef} className="space-y-3">
+            {messages.map((msg) => (
+              <ChatMessage key={msg.id} message={msg} isUser={msg.agent_name === userRole} />
+            ))}
+            {isLoading && <AiThinkingStatus className="text-muted-foreground text-sm" />}
           </div>
-        )}
-        <div ref={messagesEndRef} />
+        </div>
+        <AiChatScrollButton scrollRef={scrollRef} show={showJump} onClick={jumpToLatest} />
       </div>
 
       {/* Input */}

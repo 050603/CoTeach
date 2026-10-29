@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import { AiMemberWorkspace, type AiMemberWorkspaceMessage } from "./ai-member-workspace";
@@ -46,6 +46,63 @@ function workspaceProps(overrides: Record<string, unknown> = {}) {
 }
 
 describe("document AI member workspace", () => {
+  it('keeps exactly one waiting cue until readable streamed text replaces it', () => {
+    const props = workspaceProps({ busy: true, messages: [{
+      id: 'pending-answer', role: 'user', content: '请帮我检查', createdAt: '2026-10-29T01:00:00Z',
+      requestId: 'pending-request', requestStatus: 'processing', requestPhase: 'running',
+    }] });
+    const view = render(<AiMemberWorkspace {...props} />);
+    expect(view.container.querySelectorAll('[data-ai-thinking-status]')).toHaveLength(1);
+    expect(view.container.querySelectorAll('[data-ai-thinking-dots]')).toHaveLength(1);
+    view.rerender(<AiMemberWorkspace {...props} streamingText={'  \n'} />);
+    expect(view.container.querySelectorAll('[data-ai-thinking-status]')).toHaveLength(1);
+    expect(screen.queryByRole('article', { name: 'AI 组员正在回答' })).toBeNull();
+    view.rerender(<AiMemberWorkspace {...props} streamingText="先核对现有记录。" />);
+    expect(view.container.querySelector('[data-ai-thinking-status]')).toBeNull();
+    expect(screen.getByRole('article', { name: 'AI 组员正在回答' })).toHaveTextContent('先核对现有记录。');
+  });
+
+  it('retains each change at its original message after the review controls close', () => {
+    const first: AiMemberWorkspaceMessage = {
+      id: 'first', role: 'assistant', content: '具体改动已准备好。', createdAt: '2026-10-29T01:00:00Z',
+      change: { contributionId: 'c1', title: '插入记录提醒', status: 'adopted',
+        actions: [{ operation: 'insert-after', targetText: '观察记录', content: '请记录日期。', description: '补充日期提醒' }] },
+    };
+    const second: AiMemberWorkspaceMessage = {
+      ...first, id: 'second', change: { contributionId: 'c2', title: '调整措辞', status: 'rejected',
+        actions: [{ operation: 'replace', targetText: '原来的措辞', content: '建议的措辞', description: '调整措辞' }] },
+    };
+    const props = workspaceProps({ messages: [first, second] });
+    const { rerender } = render(<AiMemberWorkspace {...props} />);
+    const records = screen.getAllByRole('region', { name: 'AI 修改记录' });
+    expect(within(records[0]).getByText('已插入')).toBeInTheDocument();
+    expect(within(records[0]).getByText('在以下段落后插入')).toBeInTheDocument();
+    expect(within(records[0]).getByText('观察记录')).toBeInTheDocument();
+    expect(within(records[0]).getByText('请记录日期。')).toBeInTheDocument();
+    expect(within(records[1]).getByText('已拒绝')).toBeInTheDocument();
+    expect(within(records[1]).getByText('原来的措辞')).toBeInTheDocument();
+    expect(within(records[1]).getByText('建议的措辞')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '接受并写入' })).not.toBeInTheDocument();
+    rerender(<AiMemberWorkspace {...props} messages={[{ ...first, change: { ...first.change!, status: 'undone' } }, second]} />);
+    expect(within(screen.getAllByRole('region', { name: 'AI 修改记录' })[0]).getByText('已撤销')).toBeInTheDocument();
+    expect(screen.getByText('请记录日期。')).toBeInTheDocument();
+  });
+
+  it('keeps reference deliveries distinct from edits and offers full text for long changes', () => {
+    const content = '这是一条已有记录。'.repeat(50);
+    render(<AiMemberWorkspace {...workspaceProps({ messages: [{
+      id: 'reference', role: 'assistant', content: '资料已准备好。', createdAt: '2026-10-29T01:00:00Z',
+      change: { contributionId: 'c3', title: '整理资料', status: 'adopted', actions: [], content },
+    }] })} />);
+    const record = screen.getByRole('region', { name: 'AI 修改记录' });
+    expect(within(record).getByText('已审阅')).toBeInTheDocument();
+    expect(within(record).queryByText('已插入')).not.toBeInTheDocument();
+    const fullText = within(record).getByText(content);
+    expect(fullText.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(within(record).getByText('展开全文').closest('summary')!);
+    expect(fullText.closest('details')).toHaveAttribute('open');
+  });
+
   it("offers document preview, application and rejection in the chat", () => {
     const props = workspaceProps({
       onViewDocument: vi.fn(),
@@ -144,17 +201,20 @@ describe("document AI member workspace", () => {
 
   it("does not scroll away from history when a new message arrives", () => {
     const first = { id: "one", role: "assistant" as const, content: "第一条", createdAt: "2026-09-25T10:00:00.000Z" };
-    const props = workspaceProps({ messages: [first] });
+    const history = [first, ...Array.from({ length: 30 }, (_, index) => ({ ...first, id: `older-${index}`, content: `记录 ${index}` }))];
+    const props = workspaceProps({ messages: history });
     const { rerender } = render(<AiMemberWorkspace {...props} />);
     const log = screen.getByRole("log", { name: "协作消息" });
     Object.defineProperty(log, "scrollHeight", { configurable: true, value: 1000 });
     Object.defineProperty(log, "clientHeight", { configurable: true, value: 200 });
+    log.getBoundingClientRect = () => ({ left: 100, right: 500, top: 100, bottom: 500, width: 400, height: 400, x: 100, y: 100, toJSON: () => ({}) });
     log.scrollTop = 100;
     fireEvent.scroll(log);
-    rerender(<AiMemberWorkspace {...props} messages={[first, { id: "two", role: "assistant", content: "新消息", createdAt: "2026-09-25T10:01:00.000Z" }]} />);
+    rerender(<AiMemberWorkspace {...props} messages={[...history, { id: "two", role: "assistant", content: "新消息", createdAt: "2026-09-25T10:01:00.000Z" }]} />);
 
     expect(log.scrollTop).toBe(100);
-    fireEvent.click(screen.getByRole("button", { name: "查看新消息" }));
+    expect(screen.getByText('第一条')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "回到最新消息" }));
     expect(log.scrollTop).toBe(1000);
   });
 

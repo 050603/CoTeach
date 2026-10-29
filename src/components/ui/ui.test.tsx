@@ -67,6 +67,17 @@ describe("CoTeach shared UI", () => {
     expect(retry).toHaveBeenCalledOnce();
   });
 
+  it("keeps draft persistence and pending submission visible in one save status", () => {
+    const { container, rerender } = render(<SaveStatus detail="有未提交修改" state="unsaved" />);
+    expect(container.querySelector('[data-slot="save-status"]')).toHaveTextContent("未保存有未提交修改");
+    rerender(<SaveStatus detail="有未提交修改" state="saved" />);
+    expect(screen.getByText("已保存")).toBeVisible();
+    expect(screen.getByText("有未提交修改")).toBeVisible();
+    expect(container.querySelector('[data-slot="save-status"]')).toHaveAttribute("title", "已保存 · 有未提交修改");
+    rerender(<SaveStatus state="saved" />);
+    expect(screen.queryByText("有未提交修改")).toBeNull();
+  });
+
   it("supports a fixed full-width action bar without reserving blank space", () => {
     const { container } = render(
       <FlowActionBar persistent reserveSpace={false}><button type="button">继续</button></FlowActionBar>,

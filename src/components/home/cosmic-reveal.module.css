@@ -1,0 +1,6 @@
+.reveal { min-width: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .reveal[data-reveal="waiting"] { opacity: 0; transform: translateY(20px); }
+  .reveal[data-reveal="visible"] { animation: arrive 600ms var(--reveal-delay, 0ms) cubic-bezier(.2,.7,.2,1) both; }
+}
+@keyframes arrive { from { opacity: 0; transform: translateY(20px); } to { opacity: 1; transform: none; } }

@@ -40,3 +40,15 @@ describe("platform authentication failure", () => {
     });
   });
 });
+
+it("denies teacher access to administrator routes without clearing a valid teacher session", async () => {
+  mocks.readAuth.mockResolvedValue({ sub: "teacher-1", role: "teacher", sv: 1 });
+  mocks.currentVersion.mockResolvedValue(true);
+  const result = await authenticateRequest(new Request("http://localhost/api/platform/admin/teacher-applications"), "admin");
+  expect(mocks.readAuth).toHaveBeenCalledWith(expect.any(Request), "teacher");
+  expect("response" in result).toBe(true);
+  if ("response" in result) {
+    expect(result.response.status).toBe(403);
+    expect(result.response.headers.get("set-cookie")).toBeNull();
+  }
+});

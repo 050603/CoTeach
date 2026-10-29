@@ -2,6 +2,7 @@ import path from "node:path";
 import { readFile, stat } from "node:fs/promises";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/client";
+import { isActiveAdministrator } from "@/lib/platform/access";
 import { contentGenerationJobs, designGenerationJobs, resourcePackageJobs, type CourseGenerationJob } from "@/lib/course-generation/job-storage";
 import { loadPblTemplateCourse } from "@/lib/platform/pbl-template-repository";
 import { updateCourse } from "@/lib/session/server-store";
@@ -17,6 +18,7 @@ export const resourcePackageDataDir = () => process.env.UPLOAD_DIR?.trim() || pa
 export type ResourcePackageRequest = {
   uploadId: string; source: ResourcePackageFile; courseId: string; requestedBy: string;
   revision: number; selections: ResourcePackageSelections; previousLaunchResourceId?: string;
+  retriedBy?: string; retriedAt?: string;
 };
 export type ResourcePackageResult = {
   package?: CourseResourcePackage; candidates?: Partial<Record<ResourcePackageRole, string[]>>;
@@ -101,7 +103,7 @@ export async function assertResourcePackageEditable(courseId: string): Promise<v
   if (design || content) throw new ResourcePackageError("课程正在生成或等待审阅，请先结束本次生成再修改资源包。", "RESOURCE_PACKAGE_GENERATION_ACTIVE", 409);
 }
 export async function readPrivatePackageFile(id: string, userId: string) {
-  const file = await prisma.fileAsset.findFirst({ where: { id, uploadedById: userId, offeringId: null, deletedAt: null } });
+  const file = await prisma.fileAsset.findFirst({ where: { id, ...(await isActiveAdministrator(userId) ? {} : { uploadedById: userId }), offeringId: null, deletedAt: null } });
   if (!file || path.basename(file.storageKey) !== file.storageKey) throw new ResourcePackageError("资源文件不存在或无权访问。", "RESOURCE_PACKAGE_FILE_NOT_FOUND", 404);
   const filePath = path.join(resourcePackageDataDir(), file.storageKey);
   const info = await stat(/* turbopackIgnore: true */ filePath).catch(() => null);
@@ -110,7 +112,7 @@ export async function readPrivatePackageFile(id: string, userId: string) {
 }
 async function requireOwnedTemplate(courseId: string, userId: string) {
   const template = await prisma.classroomTemplate.findUnique({ where: { id: courseId }, select: { ownerId: true, status: true } });
-  if (!template || template.ownerId !== userId || ["DELETED", "ARCHIVED"].includes(template.status.toUpperCase())) throw new ResourcePackageError("课程不存在或无权修改。", "RESOURCE_PACKAGE_COURSE_NOT_FOUND", 404);
+  if (!template || ["DELETED", "ARCHIVED"].includes(template.status.toUpperCase()) || (template.ownerId !== userId && !await isActiveAdministrator(userId))) throw new ResourcePackageError("课程不存在或无权修改。", "RESOURCE_PACKAGE_COURSE_NOT_FOUND", 404);
 }
 export async function submitResourcePackage(courseId: string, userId: string, uploadId: string, selections: ResourcePackageSelections = {}): Promise<CourseGenerationJob> {
   await requireOwnedTemplate(courseId, userId);
@@ -147,7 +149,7 @@ export async function retryResourcePackage(courseId: string, userId: string, sel
   await requireOwnedTemplate(courseId, userId);
   await assertResourcePackageEditable(courseId);
   const job = await resourcePackageJobs.findUnique({ where: { courseId } });
-  if (!job || job.requestedBy !== userId) throw new ResourcePackageError("没有可重试的资源包，请先上传。", "RESOURCE_PACKAGE_NOT_FOUND", 404);
+  if (!job) throw new ResourcePackageError("没有可重试的资源包，请先上传。", "RESOURCE_PACKAGE_NOT_FOUND", 404);
   const input = job.request as unknown as ResourcePackageRequest;
   const result = packageResult(job);
   // Conversion retries preserve parsed material; changed candidate selection requires re-extraction.
@@ -156,7 +158,7 @@ export async function retryResourcePackage(courseId: string, userId: string, sel
   if (changedSelection) await updateCourse(courseId, (course) => { const changed = applyResourcePackageChange(course, course.content.resourcePackage ? { ...course.content.resourcePackage, confirmedAt: undefined, adaptation: undefined, launchResourceId: undefined } : undefined); return { ...changed, resources: (course.resources ?? []).filter((item) => item.id !== result.package?.launchResourceId) }; });
   try { return await resourcePackageJobs.update({ where: { id: job.id, version: job.version, status: job.status }, data: { status: "queued", step: "queued", version: { increment: 1 }, progress: result.package && !changedSelection ? 65 : 0,
     message: result.package && !changedSelection ? "等待重试项目启动课件转换" : "等待重新解析资源包", error: null, completedAt: null, lastHeartbeatAt: null,
-    request: JSON.parse(JSON.stringify({ ...input, ...(changedSelection ? { revision: (result.package?.revision ?? input.revision) + 1, previousLaunchResourceId: result.package?.launchResourceId } : {}), selections: { ...input.selections, ...selections } })),
+    request: JSON.parse(JSON.stringify({ ...input, retriedBy: userId, retriedAt: new Date().toISOString(), ...(changedSelection ? { revision: (result.package?.revision ?? input.revision) + 1, previousLaunchResourceId: result.package?.launchResourceId } : {}), selections: { ...input.selections, ...selections } })),
     ...(changedSelection ? { result: Prisma.JsonNull } : {}) } });
   } catch (error) {
     if (error instanceof Error && error.message === "GENERATION_JOB_NOT_FOUND") throw new ResourcePackageError("资源包正在处理中，请等待完成后重试。", "RESOURCE_PACKAGE_BUSY", 409);
@@ -171,12 +173,15 @@ export async function confirmResourcePackage(courseId: string, userId: string, r
   const result = job ? packageResult(job) : null;
   const current = result?.package;
   if (!job || !["ready", "blocked"].includes(job.status) || !current) throw new ResourcePackageError("请等待资源包处理完成。", "RESOURCE_PACKAGE_NOT_READY", 409);
-  if (job.requestedBy !== userId) throw new ResourcePackageError("无权修改此资源包。", "RESOURCE_PACKAGE_NOT_FOUND", 404);
   if (current.revision !== revision) throw new ResourcePackageError("资源包内容已更新，请刷新后重新确认。", "RESOURCE_PACKAGE_REVISION_CONFLICT", 409);
   const parsed = resourcePackageDraftSchema.safeParse(input);
   if (!parsed.success) throw new ResourcePackageError("资源包信息格式无效，请检查补充内容。", "RESOURCE_PACKAGE_INVALID_DRAFT", 422);
   parsed.data.parsingVersion = current.draft.parsingVersion;
   parsed.data.sourceEvidence = current.draft.sourceEvidence;
+  // Keep the imported format and complete source timeline. Unmapped periods
+  // are advisory context; editable classroom switches do not rewrite them.
+  parsed.data.stageMode = current.draft.stageMode;
+  parsed.data.teachingSchedule = current.draft.teachingSchedule;
   const errors = resourcePackageDraftErrors(parsed.data);
   if (errors.length) throw new ResourcePackageError(errors.join("\n"), "RESOURCE_PACKAGE_INVALID_DRAFT", 422);
   const requiredIssueIds = (current.planningIssues ?? []).filter((issue) => issue.requiresAcknowledgement).map((issue) => issue.id).sort();
@@ -197,7 +202,7 @@ export async function confirmResourcePackage(courseId: string, userId: string, r
     return resourcePackageJobs.update({ where: { id: job.id, version: job.version }, data: { status: "blocked", message: "教学要求已保存；请修正上游资源包，或明确授权按系统流程统一适配。", request: JSON.parse(JSON.stringify({ ...(job.request as unknown as ResourcePackageRequest), revision: pending.revision })), result: JSON.parse(JSON.stringify({ ...result, package: pending })) } });
   }
   if (!current.launchResourceId) throw new ResourcePackageError("请等待启动课件处理完成。", "RESOURCE_PACKAGE_NOT_READY", 409);
-  const resourcePackage: CourseResourcePackage = { ...current, draft: normalized, revision: revision + 1, confirmedAt: new Date().toISOString(),
+  const resourcePackage: CourseResourcePackage = { ...current, draft: normalized, revision: revision + 1, confirmedAt: new Date().toISOString(), confirmedBy: userId,
     ...(requiredIssueIds.length ? { planningAcknowledgement: { sourceRevision: revision, issueVersion: current.planningIssueVersion!, issueIds: requiredIssueIds,
       acknowledgedBy: userId, acknowledgedAt: new Date().toISOString() } } : { planningAcknowledgement: undefined }) };
   const draft = resourcePackage.draft;
@@ -214,12 +219,14 @@ export async function confirmResourcePackage(courseId: string, userId: string, r
 export async function authorizeResourcePackageAdaptation(courseId: string, userId: string, revision: number, conflictVersion: string, input: ResourcePackageDraft): Promise<CourseGenerationJob> {
   await requireOwnedTemplate(courseId, userId); await assertResourcePackageEditable(courseId);
   const job = await loadResourcePackageJob(courseId); const result = job ? packageResult(job) : null; const current = result?.package;
-  if (!job || job.requestedBy !== userId || !current || !["blocked", "ready"].includes(job.status)) throw new ResourcePackageError("当前资源包不可授权适配。", "RESOURCE_PACKAGE_NOT_READY", 409);
+  if (!job || !current || !["blocked", "ready"].includes(job.status)) throw new ResourcePackageError("当前资源包不可授权适配。", "RESOURCE_PACKAGE_NOT_READY", 409);
   if (current.revision !== revision || current.conflictVersion !== conflictVersion) throw new ResourcePackageError("资源包或冲突清单已更新，请重新核对。", "RESOURCE_PACKAGE_REVISION_CONFLICT", 409);
   const parsed = resourcePackageDraftSchema.safeParse(input);
   if (!parsed.success) throw new ResourcePackageError("教学要求格式无效。", "RESOURCE_PACKAGE_INVALID_DRAFT", 422);
   parsed.data.parsingVersion = current.draft.parsingVersion;
   parsed.data.sourceEvidence = current.draft.sourceEvidence;
+  parsed.data.stageMode = current.draft.stageMode;
+  parsed.data.teachingSchedule = current.draft.teachingSchedule;
   const errors = resourcePackageDraftErrors(parsed.data); if (errors.length) throw new ResourcePackageError(errors.join("\n"), "RESOURCE_PACKAGE_INVALID_DRAFT", 422);
   const adapted = adaptResourcePackageDraft(normalizePackageStructure(parsed.data));
   const next: CourseResourcePackage = { ...current, draft: adapted.draft, revision: revision + 1, confirmedAt: undefined, launchResourceId: undefined, classroomPresentation: undefined,
@@ -236,11 +243,14 @@ export async function resolveConfirmedResourcePackage(courseId: string, id: stri
   if (!resourcePackage || !resourcePackage.confirmedAt || !resourcePackage.launchResourceId || job?.status !== "ready") throw new ResourcePackageError("请先上传资源包并确认课程关键信息。", "RESOURCE_PACKAGE_CONFIRMATION_REQUIRED", 422);
   if (resourcePackage.id !== id || resourcePackage.revision !== revision) throw new ResourcePackageError("资源包或补充回答已更新，请使用最新确认结果生成。", "RESOURCE_PACKAGE_REVISION_CONFLICT", 409);
   if (resourcePackageDraftErrors(resourcePackage.draft).length) throw new ResourcePackageError("资源包课程信息不完整，请重新确认。", "RESOURCE_PACKAGE_INVALID_DRAFT", 422);
+  // Source ownership stays with the original request; course access was checked
+  // above, while subsequent administrators and the owner retain their own IDs.
+  const sourceUserId = (job.request as unknown as ResourcePackageRequest)?.requestedBy || job.requestedBy || userId;
   const referenceMaterials: GenerationReferenceMaterial[] = [];
   for (const role of ["knowledge", "lessonPlan"] as const) {
     const document = resourcePackage.documents[role];
     if (!document) throw new ResourcePackageError("资源包缺少必要的课程文档。", "RESOURCE_PACKAGE_INVALID_DRAFT", 422);
-    const { file, bytes } = await readPrivatePackageFile(document.id, userId);
+    const { file, bytes } = await readPrivatePackageFile(document.id, sourceUserId);
     if (file.sourceAssetId !== resourcePackage.source.id) throw new ResourcePackageError("资源包文档来源不匹配。", "RESOURCE_PACKAGE_FILE_NOT_FOUND", 404);
     const isMarkdown = document.format === "markdown" || file.mimeType === "text/markdown" || /\.md$/i.test(file.originalName);
     const text = isMarkdown ? readMarkdown(bytes, file.originalName).text : readDocx(bytes).text;

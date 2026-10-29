@@ -5,7 +5,7 @@ import {
   type PblStageKey,
 } from "@/lib/pbl-time-model";
 import type { Course } from "@/lib/session/types";
-import type { CourseStagePlan } from "@/lib/resource-package/types";
+import { getEnabledResourcePackageStages, isConfigurableResourcePackageStagePlan, type CourseStagePlan } from "@/lib/resource-package/types";
 import { knowledgeLectureBudgetBounds } from "./knowledge-lecture-budget";
 
 export type ClassroomStageTimingStatus = "pending" | "active" | "completed";
@@ -94,7 +94,7 @@ function secondsBetween(from: string | undefined, to: string): number {
 }
 
 function plannedSeconds(stage: ClassroomStageTiming): number {
-  return Math.max(MIN_STAGE_SECONDS, stage.basePlannedSec + stage.adjustmentSec);
+  return Math.max(stage.basePlannedSec === 0 ? 0 : MIN_STAGE_SECONDS, stage.basePlannedSec + stage.adjustmentSec);
 }
 
 function distributeIntegerTotal(
@@ -157,10 +157,28 @@ function resolvePlannedSeconds(
   input: CreateClassroomTimingStateInput,
 ): number[] {
   if (input.stagePlan) {
-    knowledgeLectureBudgetBounds(input.totalMinutes / 60, input.stagePlan);
+    const bounds = knowledgeLectureBudgetBounds(input.totalMinutes / 60, input.stagePlan);
+    if (isConfigurableResourcePackageStagePlan(input.stagePlan)) {
+      const enabledStages = getEnabledResourcePackageStages(input.stagePlan);
+      if (input.stages.length !== enabledStages.length
+        || input.stages.some((stage, index) => stage.key !== enabledStages[index]?.key)) {
+        throw new Error("课堂阶段与当前开启的教学阶段配置不一致。");
+      }
+      const allocatedAiMinutes = (input.moduleTimingPlan?.allocations ?? [])
+        .filter((allocation) => allocation.stageKey === "ai-learning")
+        .reduce((total, allocation) => total + allocation.durationMin, 0);
+      const plannedAiMinutes = Number.isFinite(allocatedAiMinutes)
+        && allocatedAiMinutes >= bounds.minMinutes && allocatedAiMinutes <= bounds.maxMinutes ? allocatedAiMinutes : 0;
+      return enabledStages.map((stage) => {
+        const knownMinutes = Number.isInteger(stage.durationMin) && (stage.durationMin ?? 0) > 0 ? stage.durationMin! : 0;
+        // Optional activities may have materials but no assigned clock budget.
+        // Keep that absence; never stretch the lecture to fill the whole class.
+        return (knownMinutes || (stage.key === "ai-learning" ? plannedAiMinutes : 0)) * 60;
+      });
+    }
     const durations = new Map(input.stagePlan.stages.map((stage) => [stage.key as string, stage.durationMin!]));
     if (input.stages.length !== durations.size || input.stages.some((stage) => !durations.has(stage.key))) {
-      throw new Error("课堂阶段与已确认资源包的五阶段安排不一致。");
+      throw new Error("课堂阶段与已确认教案的教学阶段安排不一致。");
     }
     return input.stages.map((stage) => durations.get(stage.key)! * 60);
   }
@@ -313,9 +331,11 @@ export function reconcileClassroomTimingState(
   input: ReconcileClassroomTimingStateInput,
 ): ClassroomTimingState {
   const targetKeys = input.stages.map((stage) => stage.key);
+  const configuredDurations = isConfigurableResourcePackageStagePlan(input.stagePlan) ? resolvePlannedSeconds(input) : undefined;
   if (
     input.state.stages.length === targetKeys.length
     && input.state.stages.every((stage, index) => stage.stageKey === targetKeys[index])
+    && (!configuredDurations || input.state.stages.every((stage, index) => stage.basePlannedSec === configuredDurations[index]))
   ) {
     return input.state;
   }
@@ -413,11 +433,11 @@ export function deriveClassroomTimingSnapshot(
         stage.status === "completed"
           ? 0
           : Math.max(0, plannedSec - elapsedSec),
-      overrunSec: Math.max(0, elapsedSec - plannedSec),
+      overrunSec: plannedSec > 0 ? Math.max(0, elapsedSec - plannedSec) : 0,
       progressPercent:
         stage.status === "completed"
           ? 100
-          : Math.min(100, Math.round(elapsedSec / Math.max(1, plannedSec) * 100)),
+          : plannedSec > 0 ? Math.min(100, Math.round(elapsedSec / plannedSec * 100)) : 0,
     };
   });
   const activeStage = stages.find((stage) => stage.stageKey === state.activeStageKey);
@@ -425,7 +445,7 @@ export function deriveClassroomTimingSnapshot(
   const courseElapsedSec = stages.reduce((sum, stage) => sum + stage.elapsedSec, 0);
   const courseRemainingSec = stages.reduce((sum, stage) => sum + stage.remainingSec, 0);
   const completedVarianceSec = stages
-    .filter((stage) => stage.status === "completed")
+    .filter((stage) => stage.status === "completed" && stage.plannedSec > 0)
     .reduce((sum, stage) => sum + stage.elapsedSec - stage.plannedSec, 0);
   const activeOverrunSec = activeStage?.overrunSec ?? 0;
   const projectedEndAt =

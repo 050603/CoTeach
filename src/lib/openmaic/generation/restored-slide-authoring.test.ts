@@ -3,6 +3,7 @@ import type { GeneratedSlideContent, SceneOutline } from '../types/generation';
 import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-types';
 import { bindRestoredSlideSources, restoredSlideDisplayDiagnostics } from './restored-slide-authoring';
 import { generateOpenMaicBaselineContent } from './openmaic-baseline';
+import { RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
 
 const text = (value: string): GeneratedSlideContent => ({ elements: [{ type: 'text', id: 'body',
   left: 80, top: 140, width: 840, height: 100, rotate: 0, content: `<p>${value}</p>`,
@@ -65,6 +66,7 @@ describe('restored native display compatibility', () => {
     for (const excluded of ['旧投影不能决定本页', '旧展示副本不能决定本页', '完整口播不能变为显示清单',
       '口播中详细解释波动原因', '检索摘要不能替代原文', 'speech-only']) expect(prompt).not.toContain(excluded);
     expect(system).toContain('Do not infer new display duties or change page boundaries from narration');
+    expect(system).toContain(`## ${RESTORED_SLIDE_PROMPT_VERSION}`);
     expect(system).toContain('Native diagram components are local helpers');
     expect(system).not.toContain('exact immutable presentation-point catalog');
     expect(generated.elements.some((element) => element.type === 'text' && element.content.includes('3次测量'))).toBe(true);

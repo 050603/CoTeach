@@ -65,7 +65,7 @@
 }
 
 .option[aria-pressed='true'] {
-  box-shadow: 0 0 0 1px var(--pbl-student);
+  box-shadow: var(--pbl-control-focus-shadow);
 }
 
 .option:active,

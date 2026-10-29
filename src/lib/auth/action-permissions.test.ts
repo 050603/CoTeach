@@ -238,3 +238,14 @@ describe("isStudentActionForSelf", () => {
     expect(isStudentActionForSelf(action, "student-2", "course-1")).toBe(false);
   });
 });
+
+
+describe("administrator action capabilities", () => {
+  it("grants teaching actions without granting system-only or student-identity actions", () => {
+    expect(isActionAllowed("admin", "CREATE_COURSE")).toBe(true);
+    expect(isActionAllowed("admin", "SET_UI_STATE")).toBe(true);
+    expect(isActionAllowed("admin", "HYDRATE")).toBe(false);
+    expect(isActionAllowed("admin", "SET_USER")).toBe(false);
+    expect(isActionAllowed("admin", "UPSERT_SUBMISSION")).toBe(false);
+  });
+});

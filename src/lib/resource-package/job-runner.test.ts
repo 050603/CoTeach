@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyResourcePackageDraft } from "./types";
-const mocks = vi.hoisted(() => ({ find: vi.fn(), update: vi.fn(), updateMany: vi.fn(), file: vi.fn(), upsert: vi.fn(), save: vi.fn(), privateFile: vi.fn(), convert: vi.fn(), stat: vi.fn(), read: vi.fn(), presentation: vi.fn() }));
+import JSZip from "jszip";
+import { PDFDocument } from "pdf-lib";
+import { skillPackageFixture } from "./__fixtures__/skill-package";
+const mocks = vi.hoisted(() => ({ find: vi.fn(), update: vi.fn(), updateMany: vi.fn(), file: vi.fn(), upsert: vi.fn(), save: vi.fn(), privateFile: vi.fn(), convert: vi.fn(), stat: vi.fn(), read: vi.fn(), presentation: vi.fn(), llm: vi.fn() }));
+vi.mock("@/lib/llm/client", () => ({ callLLM: mocks.llm, parseLLMJson: JSON.parse }));
 vi.mock("@/lib/db/client", () => ({ prisma: { fileAsset: { findFirst: mocks.file, upsert: mocks.upsert } } }));
 vi.mock("@/lib/course-generation/job-storage", () => ({ resourcePackageJobs: { findUnique: mocks.find, update: mocks.update, updateMany: mocks.updateMany } }));
 vi.mock("@/lib/session/server-store", () => ({ updateCourse: mocks.save }));
@@ -9,7 +13,7 @@ vi.mock("./launch-presentation", () => ({ buildAdaptedLaunchPages: () => [], wri
 vi.mock("@/lib/uploads/presentation-converter", async (importOriginal) => ({ ...await importOriginal<typeof import("@/lib/uploads/presentation-converter")>(), convertPresentationToPdf: mocks.convert }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  const overrides = { readFile: mocks.read, stat: mocks.stat, writeFile: async () => undefined, rename: async () => undefined, rm: async () => undefined };
+  const overrides = { mkdir: async () => undefined, readFile: mocks.read, stat: mocks.stat, writeFile: async () => undefined, rename: async () => undefined, rm: async () => undefined };
   return { ...actual, ...overrides, default: { ...actual, ...overrides } };
 });
 import { PresentationConversionError } from "@/lib/uploads/presentation-converter";
@@ -41,6 +45,50 @@ beforeEach(() => {
   mocks.save.mockImplementation(async (_id: string, updater: (course: Course) => Course) => { course = updater(course); });
 });
 describe("resource package presentation jobs", () => {
+  it("extracts a new ZIP through the worker and binds its original PDF without conversion or model calls", async () => {
+    const fixture = skillPackageFixture(true);
+    const pdf = await PDFDocument.create();
+    pdf.addPage().drawText("Course outline and schedule");
+    const pdfBytes = Buffer.from(await pdf.save());
+    const archive = await new JSZip().file("lesson-plan-skill/SKILL.md", fixture.lesson)
+      .file("lesson-plan-skill/references/知识点.md", fixture.knowledge)
+      .file("lesson-plan-skill/assets/教师PPT.pdf", pdfBytes).generateAsync({ type: "nodebuffer" });
+    job.result = {};
+    mocks.privateFile.mockImplementation(async (id: string) => id === "source"
+      ? { bytes: archive, file: { id, size: BigInt(archive.length) } }
+      : { bytes: pdfBytes, file: { id, size: BigInt(pdfBytes.length), originalName: "教师PPT.pdf", mimeType: "application/pdf" }, filePath: `/private/uploads/${id}.pdf` });
+    await runResourcePackageJob("job");
+    expect(job.status).toBe("ready");
+    expect(course.content.resourcePackage?.handoff?.handoffFormatVersion).toBe(2);
+    expect(course.content.resourcePackage?.draft.teachingSchedule).toHaveLength(4);
+    expect(course.content.resourcePackage?.draft.knowledgePoints).toHaveLength(2);
+    expect(course.resources).toEqual([expect.objectContaining({ type: "PDF", previewType: "PDF", displayMode: "slides" })]);
+    expect(course.resources?.[0].previewUrl).toBe(course.resources?.[0].url);
+    expect(mocks.convert).not.toHaveBeenCalled();
+    expect(mocks.llm).not.toHaveBeenCalled();
+    expect(mocks.presentation).not.toHaveBeenCalled();
+    job.status = "queued";
+    await runResourcePackageJob("job");
+    expect(job.status).toBe("ready");
+    expect(course.resources).toHaveLength(1);
+    expect(mocks.convert).not.toHaveBeenCalled();
+  });
+  it("rejects a damaged teacher PDF without binding a classroom resource", async () => {
+    const fixture = skillPackageFixture();
+    const archive = await new JSZip().file("SKILL.md", fixture.lesson).file("references/知识点.md", fixture.knowledge)
+      .file("assets/教师PPT.pdf", "not-a-pdf").generateAsync({ type: "nodebuffer" });
+    job.result = {};
+    mocks.privateFile.mockResolvedValue({ bytes: archive });
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await runResourcePackageJob("job");
+      expect(job.status).toBe("failed");
+      expect(String(job.error)).toContain("PDF");
+      expect(course.resources).toHaveLength(0);
+      expect(mocks.llm).not.toHaveBeenCalled();
+    } finally { errorLog.mockRestore(); }
+  });
+
   it("preserves parsed teaching emphasis and only fills missing arrays from cited source text", () => {
     const current = emptyResourcePackageDraft();
     current.teachingHighlights = ["教师原文重点"];

@@ -3,8 +3,8 @@
 .pbl-platform-theme {
   --pbl-desktop-width: clamp(1024px, 92vw, 1840px);
   --pbl-desktop-gutter: clamp(24px, 2.2vw, 48px);
-  --pbl-desktop-body: clamp(14px, .9vw, 17px);
-  --pbl-desktop-caption: clamp(13px, .8vw, 15px);
+  --pbl-desktop-body: clamp(14px, .9vw, 16px);
+  --pbl-desktop-caption: 13px;
 }
 .pbl-platform-theme :is(.pbl-workspace-content, .pbl-platform-topbar-inner, .pbl-student-course-layout) {
   max-width: var(--pbl-desktop-width);
@@ -17,16 +17,17 @@
 .pbl-platform-theme :is(.pbl-workspace-back, .pbl-workspace-nav-link) { font-size: var(--pbl-desktop-body); }
 
 /* Keep meaningful text legible without enlarging every decoration or diagram. */
-.pbl-platform-theme :is(.pbl-teacher-card-description, .pbl-template-card-description, .pbl-student-course-description,
-  .pbl-teacher-card-date, .pbl-teacher-card-footer, .pbl-student-course-date, .pbl-student-course-footer,
-  .pbl-template-card-meta, .pbl-teacher-card-eyebrow, .pbl-teacher-course-description,
+.pbl-platform-theme :is(.pbl-teacher-card-date, .pbl-teacher-card-footer, .pbl-student-course-date, .pbl-student-course-footer,
+  .pbl-template-card-meta, .pbl-teacher-card-eyebrow,
   .pbl-student-task-state, .pbl-student-task-copy > span, .pbl-student-chapter-copy > small,
   .pbl-course-quick-action small) { font-size: var(--pbl-desktop-caption); line-height: 1.65; }
+.pbl-platform-theme :is(.pbl-teacher-card-description, .pbl-template-card-description,
+  .pbl-student-course-description, .pbl-teacher-course-description) { font-size: var(--pbl-desktop-body); line-height: 1.65; }
 .pbl-platform-theme :is(.pbl-teacher-search input, .pbl-student-search input,
   .pbl-student-task-copy > strong, .pbl-course-quick-action strong,
   .pbl-student-course-summary-description) { font-size: var(--pbl-desktop-body); }
 .pbl-platform-theme :is(.pbl-teacher-class-body h2, .pbl-template-card-title, .pbl-student-course-copy h2) {
-  font-size: clamp(18px, 1.15vw, 23px);
+  font-size: 18px;
   line-height: 1.5;
 }
 .pbl-platform-theme :is(.pbl-teacher-card-grid, .pbl-student-course-grid) {
@@ -151,8 +152,8 @@
   .pbl-platform-theme .pbl-student-chapter-content { padding-left: 46px; }
   .pbl-platform-theme .pbl-student-chapter-content::before { left: 18px; }
   .pbl-platform-theme .pbl-student-task-row::before { left: -27px; width: 20px; }
-  .pbl-platform-theme .pbl-student-task-row { grid-template-columns: 32px minmax(0,1fr) 82px 16px; gap: 8px; }
-  .pbl-platform-theme .pbl-student-task-icon { width: 32px; height: 32px; }
+  .pbl-platform-theme .pbl-student-task-row { grid-template-columns: 40px minmax(0,1fr) 82px 16px; gap: 8px; }
+  .pbl-platform-theme .pbl-student-task-icon { width: 40px; height: 40px; }
 }
 @media (max-height: 820px) {
   .pbl-platform-theme .pbl-workspace-content { padding-top: 24px; }

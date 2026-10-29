@@ -1,24 +1,44 @@
-import { RESOURCE_PACKAGE_STAGE_KEYS, type CourseStagePlan } from "@/lib/resource-package/types";
+import { isConfigurableResourcePackageStagePlan, resourcePackageStageTimingIssues, type CourseStagePlan } from "@/lib/resource-package/types";
+
+export const KNOWLEDGE_LECTURE_CONTENT_POLICY_VERSION = "ai-lecture-content-75-percent-v1";
+export const KNOWLEDGE_LECTURE_CONTENT_RATIO = 0.75;
+
+/** Convert the classroom slot once; planned content includes its own activities and quizzes. */
+export function knowledgeLectureContentBudget(totalDurationSec: number) {
+  if (!Number.isFinite(totalDurationSec) || totalDurationSec < 0) {
+    throw new Error("知识讲授阶段时长必须为有效的非负秒数。");
+  }
+  const total = Math.floor(totalDurationSec);
+  const contentDurationSec = Math.floor(total * KNOWLEDGE_LECTURE_CONTENT_RATIO);
+  return {
+    policyVersion: KNOWLEDGE_LECTURE_CONTENT_POLICY_VERSION,
+    contentRatio: KNOWLEDGE_LECTURE_CONTENT_RATIO,
+    totalDurationSec: total,
+    contentDurationSec,
+    studentReserveDurationSec: total - contentDurationSec,
+  };
+}
 
 /** Shared by planning, publishing and generation; never treat the whole course as the lecture budget. */
 export function knowledgeLectureBudgetBounds(courseHours: number, stagePlan?: CourseStagePlan) {
   if (stagePlan) {
-    const stages = stagePlan.stages;
-    const total = stages.reduce((sum, stage) => sum + (stage.durationMin ?? 0), 0);
     if (!Number.isInteger(stagePlan.totalMinutes) || stagePlan.totalMinutes <= 0
-      || stages.length !== RESOURCE_PACKAGE_STAGE_KEYS.length
-      || RESOURCE_PACKAGE_STAGE_KEYS.some((key) => stages.filter((stage) => stage.key === key).length !== 1)
-      || stages.some((stage) => !Number.isInteger(stage.durationMin) || (stage.durationMin ?? 0) <= 0)
-      || total !== stagePlan.totalMinutes) {
-      throw new Error("已确认教案的五阶段时长必须完整，且合计等于课程总分钟数。");
+      || resourcePackageStageTimingIssues(stagePlan).length) {
+      throw new Error(isConfigurableResourcePackageStagePlan(stagePlan)
+        ? "教学阶段配置或知识讲授时长无效，请核对课程安排。"
+        : stagePlan.stageMode === "explicit"
+        ? "已确认教案的教学阶段须有效且不重复，时长合计须等于课程总分钟数。"
+        : "已确认教案的五阶段时长必须完整，且合计等于课程总分钟数。");
     }
-    const minutes = stages.find((stage) => stage.key === "ai-learning")!.durationMin!;
-    return { courseMinutes: stagePlan.totalMinutes, minMinutes: minutes, maxMinutes: minutes, source: stagePlan.source };
+    const minutes = stagePlan.stages.find((stage) => stage.key === "ai-learning")?.durationMin ?? 0;
+    if (!isConfigurableResourcePackageStagePlan(stagePlan) || minutes > 0) {
+      return { courseMinutes: stagePlan.totalMinutes, minMinutes: minutes, maxMinutes: minutes, source: stagePlan.source };
+    }
   }
-  if (!Number.isFinite(courseHours) || courseHours <= 0) {
+  if (!stagePlan && (!Number.isFinite(courseHours) || courseHours <= 0)) {
     throw new Error("请先填写有效的课程总课时，再规划知识讲授时长。");
   }
-  const courseMinutes = Math.round(courseHours * 60);
+  const courseMinutes = stagePlan?.totalMinutes ?? Math.round(courseHours * 60);
   const minMinutes = Math.ceil(courseMinutes * 0.2);
   const maxMinutes = Math.floor(courseMinutes * 0.4);
   if (minMinutes < 1 || maxMinutes < minMinutes) {

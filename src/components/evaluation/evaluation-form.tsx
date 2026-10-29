@@ -1,16 +1,19 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { emptyPblAnswers, pblWeightedScore, type PblEvaluationAnswers, type PblEvaluationRecord, type PblEvaluationSnapshot, type PblEvaluationSource, type PblRubricDimension } from "@/lib/evaluation/pbl-contract";
 import { EvaluationRequestError, type EvaluationInput } from "./use-evaluation";
 import { EvaluationRecord } from "./evaluation-record";
 import styles from "./evaluation.module.css";
 
+export type EvaluationFormNavigation = { saveBeforeLeave: () => Promise<boolean> };
 type Props = {
   instanceId: string; participationId: string; assignmentId?: string; source: PblEvaluationSource;
   record: PblEvaluationRecord | null; rubric: PblRubricDimension[]; canWrite: boolean; canSubmit?: boolean;
   command: (input: EvaluationInput) => Promise<PblEvaluationSnapshot>;
   refresh: () => Promise<PblEvaluationSnapshot | undefined>;
+  navigationRef?: Ref<EvaluationFormNavigation>;
+  navigationPending?: boolean;
 };
 const sourceLabel = { self: "自评", peer: "同伴互评", teacher: "教师评价" };
 function findRecord(snapshot: PblEvaluationSnapshot, props: Pick<Props, "source" | "participationId" | "assignmentId">) {
@@ -38,13 +41,15 @@ export function EvaluationForm(props: Props) {
   const [error, setError] = useState("");
   const [hasSaved, setHasSaved] = useState(Boolean(record));
   const [conflict, setConflict] = useState(initial.version !== (record?.version ?? 0));
+  const [comparison, setComparison] = useState<PblEvaluationRecord | null>();
+  const [comparing, setComparing] = useState(false);
   const version = useRef(initial.version);
   const latest = useRef(answers);
   const saved = useRef(JSON.stringify(record?.answers ?? emptyPblAnswers(rubric)));
   const inFlight = useRef<Promise<boolean> | null>(null);
   const mounted = useRef(true);
   const locator = useRef({ source, participationId: props.participationId, assignmentId: props.assignmentId });
-  const locked = !canWrite || record?.status === "submitted";
+  const locked = !canWrite || record?.status === "submitted" || props.navigationPending;
   const persist = useCallback(async (action: "save" | "submit") => {
     if (inFlight.current) {
       const completed = await inFlight.current;
@@ -82,6 +87,16 @@ export function EvaluationForm(props: Props) {
     if (inFlight.current === promise) inFlight.current = null;
     return result;
   }, [command, storageKey]);
+
+  useImperativeHandle(props.navigationRef, () => ({
+    async saveBeforeLeave() {
+      if (conflict) return false;
+      if (inFlight.current && !await inFlight.current) return false;
+      if (JSON.stringify(latest.current) === saved.current) return true;
+      if (!canWrite || record?.status === "submitted") return false;
+      return await persist("save") && JSON.stringify(latest.current) === saved.current;
+    },
+  }), [canWrite, conflict, persist, record?.status]);
 
   useEffect(() => {
     mounted.current = true;
@@ -124,10 +139,17 @@ export function EvaluationForm(props: Props) {
     const next = current?.answers ?? emptyPblAnswers(snapshot.config.rubric);
     version.current = current?.version ?? 0;
     latest.current = next; saved.current = JSON.stringify(next);
-    setAnswers(next); setConflict(false); setError(""); setStatus("saved"); setHasSaved(Boolean(current));
+    setAnswers(next); setConflict(false); setComparison(undefined); setError(""); setStatus("saved"); setHasSaved(Boolean(current));
     try { sessionStorage.removeItem(storageKey); } catch { /* Nothing to clear. */ }
   };
-  if (record?.status === "submitted") return <><p className={styles.notice}>已提交{sourceLabel[source]}，内容已锁定。需要修改时请教师退回修订。</p><EvaluationRecord record={record} title={sourceLabel[source]} /></>;
+  const compare = async () => {
+    setComparing(true);
+    try {
+      const snapshot = await refresh();
+      if (snapshot) setComparison(findRecord(snapshot, locator.current));
+    } finally { setComparing(false); }
+  };
+  if (record?.status === "submitted" && !conflict) return <><p className={styles.notice}>已提交{sourceLabel[source]}，内容已锁定。需要修改时请教师退回修订。</p><EvaluationRecord record={record} title={sourceLabel[source]} /></>;
   const weighted = pblWeightedScore(rubric, answers.dimensionScores);
   const textField = (key: "evidence" | "strengths" | "improvements" | "learning" | "plan" | "comment" | "overrideReason", label: string) => <label className={styles.field} key={key}><span>{label}</span><textarea disabled={locked} required={source === "self" && ["evidence", "learning", "plan"].includes(key) || source === "peer" && ["strengths", "improvements"].includes(key) || source === "teacher" && key === "comment"} value={answers[key]} onChange={event => change({ [key]: event.target.value })} /></label>;
   return <form onSubmit={event => { event.preventDefault(); if (!locked && !conflict && props.canSubmit !== false) void persist("submit"); }}>
@@ -147,11 +169,21 @@ export function EvaluationForm(props: Props) {
       {textField("comment", source === "teacher" ? "教师综合评语" : "补充说明")}
       {source === "teacher" ? <><label className={styles.field}><span>教师定评分数（可留空采用量规分）</span><input type="number" min={0} max={100} step={0.01} disabled={locked} value={answers.finalScore ?? ""} onChange={event => change({ finalScore: event.target.value === "" ? null : Number(event.target.value) })} /></label>{textField("overrideReason", "调整分数的依据")}</> : null}
     </div>
-    {conflict ? <div className={styles.error} role="alert"><p>评价已在其他窗口更新。本页输入已保留，请核对后重新载入服务器版本。</p><details><summary>查看本页尚未保存的内容</summary><pre className="whitespace-pre-wrap break-words text-xs">{JSON.stringify(answers, null, 2)}</pre></details><button className={styles.button} type="button" onClick={() => void reload()}>放弃本页改动并载入最新版本</button></div> : error ? <p className={styles.error} role="alert">{error}</p> : null}
-    <div className={styles.actions}>
+    {conflict ? <div className={styles.error} role="alert"><p>评价已在其他窗口更新。本页输入已保留，请核对后重新载入服务器版本。</p><EvaluationConflict answers={answers} rubric={rubric} server={comparison === undefined ? record : comparison} /><div className={styles.actions}><button className={styles.button} disabled={comparing} type="button" onClick={() => void compare()}>{comparing ? "正在读取…" : "读取最新内容进行比较"}</button><button className={styles.button} disabled={comparing} type="button" onClick={() => void reload()}>放弃本页改动并载入最新版本</button></div><details className={styles.technicalDetails}><summary>技术详情</summary><pre>{JSON.stringify({ local: answers, server: comparison?.answers ?? record?.answers }, null, 2)}</pre></details></div> : error ? <p className={styles.error} role="alert">{error}</p> : null}
+    <p className={styles.muted}>提交后将锁定本次{sourceLabel[source]}；需要修改时由教师退回修订。保存草稿不会提交。</p>
+    <div className={`${styles.actions} ${styles.formActions}`}>
       <span className={styles.muted} role="status">{status === "saving" ? "正在保存…" : status === "dirty" ? "有未保存修改" : status === "error" ? "尚未保存" : hasSaved ? "草稿已保存" : "尚未填写"}</span>
       <button className={styles.button} type="button" disabled={locked || conflict || status === "saving"} onClick={() => void persist("save")}>保存草稿</button>
       <button className={styles.primary} type="submit" disabled={locked || conflict || status === "saving" || props.canSubmit === false}>提交{sourceLabel[source]}</button>
     </div>
   </form>;
+}
+
+function EvaluationConflict({ answers, rubric, server }: { answers: PblEvaluationAnswers; rubric: PblRubricDimension[]; server: PblEvaluationRecord | null }) {
+  const fields: Array<{ label: string; local: string | number | null; remote: string | number | null | undefined }> = [
+    ...rubric.map(dimension => ({ label: dimension.name, local: answers.dimensionScores[dimension.id], remote: server?.answers.dimensionScores[dimension.id] })),
+    ...([['evidence', '作品与过程证据'], ['learning', '我的收获'], ['plan', '改进计划'], ['strengths', '有依据的优点'], ['improvements', '改进建议'], ['comment', '综合评语'], ['finalScore', '教师定评分数'], ['overrideReason', '调整分数的依据']] as const).map(([key, label]) => ({ label, local: answers[key], remote: server?.answers[key] })),
+  ];
+  const differences = fields.filter(field => field.local !== field.remote && (field.local != null && field.local !== '' || field.remote != null && field.remote !== ''));
+  return <section className={styles.comparison} aria-label="评价内容差异"><h4>本页与最近读取的已保存内容</h4>{differences.length ? differences.map(field => <div className={styles.comparisonRow} key={field.label}><strong>{field.label}</strong><div><span>本页输入</span><p>{field.local == null || field.local === '' ? "未填写／无法判断" : field.local}</p></div><div><span>已保存内容</span><p>{field.remote == null || field.remote === '' ? "未填写／无法判断" : field.remote}</p></div></div>) : <p>内容没有可见差异，请读取最新版本后核对。</p>}</section>;
 }

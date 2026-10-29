@@ -1,3 +1,4 @@
+import { isAdminRole } from "@/lib/auth/roles";
 import { enqueueKnowledgeExplanationSnapshot } from "@/lib/courses/knowledge-explanation-enqueue";
 import { publicResourcePackageSnapshot } from "@/lib/resource-package/privacy";
 import { createHash, randomUUID } from "node:crypto";
@@ -77,7 +78,7 @@ export async function listClassroomParticipants(claims: AuthClaims, instanceId: 
   const teacher = await requireTeacherUser(claims);
   const instance = await prisma.classroomInstance.findUnique({ where: { id: instanceId }, include: { activity: { include: { chapter: true } }, templateVersion: true } });
   if (!instance) throw new PlatformError("NOT_FOUND", "课堂不存在", 404);
-  if (!await prisma.courseTeacher.findFirst({ where: { userId: teacher.id, offeringId: instance.activity.chapter.offeringId } })) throw new PlatformError("FORBIDDEN", "无权查看该课堂", 403);
+  if (!isAdminRole(teacher.role) && !await prisma.courseTeacher.findFirst({ where: { userId: teacher.id, offeringId: instance.activity.chapter.offeringId } })) throw new PlatformError("FORBIDDEN", "无权查看该课堂", 403);
   const participants = await prisma.classroomParticipation.findMany({
     where: { instanceId }, orderBy: { firstEnteredAt: "asc" },
     select: {
@@ -112,7 +113,7 @@ export async function changeClassroomState(claims: AuthClaims, instanceId: strin
     const instance = await tx.classroomInstance.findUnique({ where: { id: instanceId }, include: { activity: { include: { chapter: true } } } });
     if (!instance) throw new PlatformError("NOT_FOUND", "课堂不存在", 404);
     const offeringId = instance.activity.chapter.offeringId;
-    if (!await tx.courseTeacher.findFirst({ where: { userId: teacher.id, offeringId } })) throw new PlatformError("FORBIDDEN", "无权操作该课堂", 403);
+    if (!isAdminRole(teacher.role) && !await tx.courseTeacher.findFirst({ where: { userId: teacher.id, offeringId } })) throw new PlatformError("FORBIDDEN", "无权操作该课堂", 403);
     const status = instance.status.toUpperCase();
     const next = action === "start" ? "TEACHING" : "FINISHED";
     if (status === next) {

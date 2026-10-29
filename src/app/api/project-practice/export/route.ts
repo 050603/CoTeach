@@ -1,3 +1,4 @@
+import { isTeacherRole } from "@/lib/auth/roles";
 import JSZip from "jszip";
 import { z } from "zod";
 import { buildStudentAiInteractionTurns, companionPracticeEvents, mergePracticeAiInteractionEvents } from "@/lib/ai-collaboration/interaction-transcript";
@@ -28,7 +29,7 @@ function safeFilePart(value: string): string {
 export async function GET(request: Request) {
   const auth = await authenticateRequest(request, "teacher");
   if ("response" in auth) return auth.response;
-  if (auth.claims.role !== "teacher") return Response.json({ error: "FORBIDDEN" }, { status: 403 });
+  if (!isTeacherRole(auth.claims.role)) return Response.json({ error: "FORBIDDEN" }, { status: 403 });
   const parsed = QuerySchema.safeParse(Object.fromEntries(new URL(request.url).searchParams));
   if (!parsed.success) return Response.json({ error: "INVALID_REQUEST", message: "导出参数无效。" }, { status: 400 });
   const query = parsed.data;
