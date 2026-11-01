@@ -15,6 +15,9 @@ import { whiteboardIdForScene } from '@openmaic/lib/api/stage-api-whiteboard';
 import { useCanvasStore } from '@openmaic/lib/store/canvas';
 import { useWhiteboardHistoryStore } from '@openmaic/lib/store/whiteboard-history';
 import { useWhiteboardPagesStore } from '@openmaic/lib/store/whiteboard-pages';
+import { useWhiteboardDrawingStore } from '@openmaic/lib/store/whiteboard-drawing';
+import { WHITEBOARD_ERASE_FRAME, whiteboardDrawingDuration, whiteboardDrawingPayload } from '@openmaic/lib/whiteboard/drawing-timeline';
+import { useSettingsStore } from '@openmaic/lib/store/settings';
 import { useMediaGenerationStore, isMediaPlaceholder } from '@openmaic/lib/store/media-generation';
 import type { AudioPlayer } from '@openmaic/lib/utils/audio-player';
 import type {
@@ -77,6 +80,12 @@ export class ActionEngine {
   private effectGeneration = 0;
   private widgetMessageCallback: WidgetMessageCallback | null = null;
   private whiteboardVersion = 0;
+  private whiteboardQueue: Promise<void> = Promise.resolve();
+  private whiteboardMotionPaused = false;
+  private drawingResumeWaiters = new Set<() => void>();
+  private drawingTimer: ReturnType<typeof setTimeout> | null = null;
+  private manualDrawing: { elementId: string; scope: string; duration: number; elapsed: number;
+    lastTick: number; previousCode?: string; resolve: () => void } | null = null;
 
   constructor(
     stageStore: StageStore,
@@ -97,6 +106,7 @@ export class ActionEngine {
   /** Clean up timers when the engine is no longer needed */
   dispose(): void {
     this.whiteboardVersion++;
+    this.resetWhiteboardDrawing();
     useCanvasStore.getState().setWhiteboardClearing(false);
     if (this.effectTimer) {
       clearTimeout(this.effectTimer);
@@ -112,10 +122,31 @@ export class ActionEngine {
    * Synchronous actions return a Promise that resolves when the action is complete.
    */
   async execute(action: Action): Promise<void> {
+    if (!action.type.startsWith('wb_')) return this.executeImmediately(action);
+    const version = this.whiteboardVersion;
+    const scope = this.whiteboardScope();
+    const queued = this.whiteboardQueue.then(async () => {
+      if (this.whiteboardMotionPaused) await new Promise<void>((resolve) => this.drawingResumeWaiters.add(resolve));
+      const current = this.whiteboardScope();
+      if (version !== this.whiteboardVersion || current?.stageId !== scope?.stageId || current?.sceneId !== scope?.sceneId) return;
+      await this.executeImmediately(action);
+    });
+    // Live tool calls may be fire-and-forget. Keep their original order even
+    // when callers do not await, and let one rejected call leave the queue usable.
+    this.whiteboardQueue = queued.catch(() => undefined);
+    return queued;
+  }
+
+  private async executeImmediately(action: Action): Promise<void> {
+    const whiteboardVersion = this.whiteboardVersion;
+    const whiteboardScope = this.whiteboardScope();
     if (action.type === 'wb_open' || action.type.startsWith('wb_draw_')) this.ensureWhiteboardPageKey(action.id);
     // Auto-open whiteboard if a draw/clear/delete action is attempted while it's closed
     if (action.type.startsWith('wb_') && action.type !== 'wb_open' && action.type !== 'wb_close') {
       await this.ensureWhiteboardOpen();
+      if (whiteboardVersion !== this.whiteboardVersion
+        || this.whiteboardScope()?.stageId !== whiteboardScope?.stageId
+        || this.whiteboardScope()?.sceneId !== whiteboardScope?.sceneId) return;
     }
 
     switch (action.type) {
@@ -182,6 +213,10 @@ export class ActionEngine {
 
   /** Hide the current cue while preserving its remaining lifetime for resume. */
   pauseEffects(): void {
+    this.tickManualDrawing();
+    this.whiteboardMotionPaused = true;
+    if (this.drawingTimer) clearTimeout(this.drawingTimer);
+    this.drawingTimer = null;
     if (this.effectTimer) {
       clearTimeout(this.effectTimer);
       this.effectTimer = null;
@@ -195,6 +230,12 @@ export class ActionEngine {
 
   /** Restore the cue that belongs to the paused narration. */
   resumeEffects(): void {
+    this.whiteboardMotionPaused = false;
+    this.releaseDrawingWaiters();
+    if (this.manualDrawing) {
+      this.manualDrawing.lastTick = Date.now();
+      this.tickManualDrawing();
+    }
     const effect = this.activeEffect;
     if (!effect) return;
     if (
@@ -218,6 +259,7 @@ export class ActionEngine {
    * continue without duplicate elements.
    */
   async restoreWhiteboard(actions: ReadonlyArray<Action>): Promise<void> {
+    this.resetWhiteboardDrawing();
     const wb = this.getActiveWhiteboard();
     if (!wb.success || !wb.data) {
       throw new Error('Unable to restore the active whiteboard');
@@ -233,6 +275,9 @@ export class ActionEngine {
 
   /** Apply one media-clock batch atomically, without adding animation delays to speech. */
   executeWhiteboardTimeline(actions: ReadonlyArray<WhiteboardAction>): void {
+    this.cancelManualDrawing();
+    this.whiteboardQueue = Promise.resolve();
+    this.releaseDrawingWaiters();
     this.whiteboardVersion++;
     useCanvasStore.getState().setWhiteboardClearing(false);
     const wb = this.getActiveWhiteboard();
@@ -264,6 +309,69 @@ export class ActionEngine {
         if (element) this.stageAPI.whiteboard.addElement(element, wb.data.id);
       }
     }
+  }
+
+  /** Cancel transient presentation work on seek/stop; course data is untouched. */
+  resetWhiteboardDrawing(): void {
+    this.whiteboardVersion++;
+    this.whiteboardQueue = Promise.resolve();
+    this.cancelManualDrawing();
+    this.whiteboardMotionPaused = false;
+    this.releaseDrawingWaiters();
+    useCanvasStore.getState().setWhiteboardClearing(false);
+    useWhiteboardDrawingStore.getState().reset();
+  }
+
+  private releaseDrawingWaiters(): void {
+    for (const resolve of this.drawingResumeWaiters) resolve();
+    this.drawingResumeWaiters.clear();
+  }
+
+  private cancelManualDrawing(): void {
+    if (this.drawingTimer) clearTimeout(this.drawingTimer);
+    this.drawingTimer = null;
+    const drawing = this.manualDrawing;
+    this.manualDrawing = null;
+    drawing?.resolve();
+  }
+
+  private tickManualDrawing(): void {
+    if (this.drawingTimer) clearTimeout(this.drawingTimer);
+    this.drawingTimer = null;
+    const drawing = this.manualDrawing;
+    if (!drawing || this.whiteboardMotionPaused) return;
+    const scope = this.whiteboardScope();
+    if (`${scope?.stageId}:${scope?.sceneId}` !== drawing.scope) {
+      // A retained old page must be readable when revisited. Do not overwrite
+      // a newer page's drawing clock while retiring this old live command.
+      if (useWhiteboardDrawingStore.getState().scope === drawing.scope) useWhiteboardDrawingStore.getState().finish();
+      this.cancelManualDrawing();
+      return;
+    }
+    const now = Date.now();
+    const speed = Math.max(0.1, useSettingsStore.getState().playbackSpeed || 1);
+    drawing.elapsed += Math.max(0, now - drawing.lastTick) * speed;
+    drawing.lastTick = now;
+    const progress = Math.min(1, drawing.elapsed / drawing.duration);
+    useWhiteboardDrawingStore.getState().update(drawing.scope, { [drawing.elementId]: { progress,
+      ...(drawing.previousCode !== undefined ? { previousCode: drawing.previousCode } : {}) } });
+    if (progress >= 1) this.cancelManualDrawing();
+    else this.drawingTimer = setTimeout(() => this.tickManualDrawing(), 25);
+  }
+
+  /** Unbound legacy/live commands have no speech clock; their sequential draw
+   * owns a cancellable, pause-aware clock instead of delaying narration. */
+  private drawWhiteboardElement(elementId: string, duration: number, previousCode?: string): Promise<void> {
+    this.cancelManualDrawing();
+    const scope = this.whiteboardScope();
+    if (!scope) return Promise.resolve();
+    return new Promise((resolve) => {
+      const key = `${scope.stageId}:${scope.sceneId}`;
+      useWhiteboardDrawingStore.getState().update(key, { [elementId]: { progress: 0,
+        ...(previousCode !== undefined ? { previousCode } : {}) } });
+      this.manualDrawing = { elementId, scope: key, duration, previousCode, elapsed: 0, lastTick: Date.now(), resolve };
+      this.tickManualDrawing();
+    });
   }
 
   private async waitForWhiteboardVisual(ms: number): Promise<void> {
@@ -510,13 +618,14 @@ export class ActionEngine {
 
     const element = whiteboardActionToElement(action);
     if (!element) return;
+    const previous = this.stageAPI.whiteboard.getElement(element.id, wb.data.id).data;
+    const previousAction = (previous as { whiteboard?: { action?: WhiteboardAction } } | undefined)?.whiteboard?.action;
     // The Stage API resolves attachment points against the current native
     // elements and replaces an existing stable element ID in place.
     this.stageAPI.whiteboard.addElement(element, wb.data.id);
-    const animMs = element.type === 'code'
-      ? Math.min(800 + element.lines.length * 50, 3000)
-      : 800;
-    await this.waitForWhiteboardVisual(animMs);
+    if (previousAction && whiteboardDrawingPayload(previousAction) === whiteboardDrawingPayload(action)) return;
+    await this.drawWhiteboardElement(element.id, whiteboardDrawingDuration(action),
+      previous?.type === 'code' && element.type === 'code' ? previous.lines.map((line) => line.content).join('\n') : undefined);
   }
 
   private async executeWbEditCode(action: WbEditCodeAction): Promise<void> {
@@ -527,7 +636,7 @@ export class ActionEngine {
     const updated = editWhiteboardCodeElement(result.data, action);
     if (updated === result.data) return;
     this.stageAPI.whiteboard.updateElement(updated, wb.data.id);
-    await this.waitForWhiteboardVisual(600);
+    await this.drawWhiteboardElement(updated.id, 650, result.data.lines.map((line) => line.content).join('\n'));
   }
 
   private async executeWbDelete(action: WbDeleteAction): Promise<void> {
@@ -551,12 +660,12 @@ export class ActionEngine {
     // Timeline restoration must not pollute the learner's manual undo history.
     useWhiteboardHistoryStore.getState().pushSnapshot(wb.data.elements!);
 
-    // Trigger cascade exit animation
+    // Controlled erasing uses the same pause/speed clock as legacy writing.
     useCanvasStore.getState().setWhiteboardClearing(true);
 
     // Wait for cascade: base 380ms + 55ms per element, capped at 1400ms
     const animMs = Math.min(380 + elementCount * 55, 1400);
-    await this.waitForWhiteboardVisual(animMs);
+    await this.drawWhiteboardElement(WHITEBOARD_ERASE_FRAME, animMs);
     if (version !== this.whiteboardVersion || this.whiteboardScope()?.stageId !== scope?.stageId
       || this.whiteboardScope()?.sceneId !== scope?.sceneId) return;
 

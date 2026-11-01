@@ -32,7 +32,7 @@ model User {
   updatedAt        DateTime  @updatedAt
 
   teacherApplication            TeacherApplication?
-  teacherApplicationReviews     TeacherApplicationReview[] @relation("TeacherApplicationReviewer")
+  teacherApplicationReviews     TeacherApplicationReview[]    @relation("TeacherApplicationReviewer")
   passwordResetTokens           PasswordResetToken[]
   passwordResetRequests         StudentPasswordResetRequest[] @relation("StudentResetRequester")
   passwordResetsApproved        StudentPasswordResetRequest[] @relation("StudentResetApprover")
@@ -660,19 +660,21 @@ model Textbook {
 }
 
 model TextbookRevision {
-  id                String    @id @default(uuid())
-  textbookId        String
-  revision          Int
-  fileAssetId       String    @unique
-  sha256            String    @unique
-  status            String    @default("PENDING")
-  parseVersion      String
-  extractionVersion String
-  error             String?   @db.Text
-  metadata          Json?
-  createdAt         DateTime  @default(now())
-  updatedAt         DateTime  @updatedAt
-  readyAt           DateTime?
+  id                 String    @id @default(uuid())
+  textbookId         String
+  revision           Int
+  fileAssetId        String
+  sha256             String
+  uploadKey          String?   @unique
+  contentFingerprint String?
+  status             String    @default("PENDING")
+  parseVersion       String
+  extractionVersion  String
+  error              String?   @db.Text
+  metadata           Json?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+  readyAt            DateTime?
 
   textbook         Textbook                  @relation("TextbookRevisions", fields: [textbookId], references: [id], onDelete: Cascade)
   currentFor       Textbook[]                @relation("CurrentTextbookRevision")
@@ -688,6 +690,8 @@ model TextbookRevision {
 
   @@unique([textbookId, revision])
   @@index([textbookId, status, createdAt])
+  @@index([fileAssetId])
+  @@index([sha256])
   @@index([status, updatedAt])
 }
 
@@ -1330,14 +1334,14 @@ model FileAsset {
   updatedAt          DateTime  @updatedAt
   deletedAt          DateTime?
 
-  uploadedBy       User              @relation("FileUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
-  offering         CourseOffering?   @relation(fields: [offeringId], references: [id], onDelete: SetNull)
-  resource         Resource?         @relation("ResourceAsset")
-  artifactVersions ArtifactVersion[]
-  sourceAsset      FileAsset?        @relation("DerivedAssetSource", fields: [sourceAssetId], references: [id], onDelete: Restrict)
-  derivedAssets    FileAsset[]       @relation("DerivedAssetSource")
-  textbookRevision TextbookRevision? @relation("TextbookRevisionSource")
-  textbookFigures  TextbookFigure[]  @relation("TextbookFigureAsset")
+  uploadedBy        User               @relation("FileUploader", fields: [uploadedById], references: [id], onDelete: Restrict)
+  offering          CourseOffering?    @relation(fields: [offeringId], references: [id], onDelete: SetNull)
+  resource          Resource?          @relation("ResourceAsset")
+  artifactVersions  ArtifactVersion[]
+  sourceAsset       FileAsset?         @relation("DerivedAssetSource", fields: [sourceAssetId], references: [id], onDelete: Restrict)
+  derivedAssets     FileAsset[]        @relation("DerivedAssetSource")
+  textbookRevisions TextbookRevision[] @relation("TextbookRevisionSource")
+  textbookFigures   TextbookFigure[]   @relation("TextbookFigureAsset")
 
   @@index([offeringId, createdAt])
   @@index([sha256])

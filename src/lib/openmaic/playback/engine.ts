@@ -34,6 +34,8 @@ import type {
 } from '@openmaic/lib/types/action';
 import { isWhiteboardAction } from '@openmaic/lib/types/action';
 import { orderedActionExecutionEntries } from '@openmaic/lib/whiteboard/action-timeline';
+import { planWhiteboardDrawing, whiteboardDrawingFrame, type WhiteboardDrawingCue } from '@openmaic/lib/whiteboard/drawing-timeline';
+import { useWhiteboardDrawingStore } from '@openmaic/lib/store/whiteboard-drawing';
 import type {
   EngineMode,
   TopicState,
@@ -308,6 +310,7 @@ export class PlaybackEngine {
   private speechTimerStart: number = 0; // Date.now() when timer was scheduled
   // Browser-native TTS state (Web Speech API)
   private browserTTSActive: boolean = false;
+  private browserTTSEventVersion = 0;
   private browserTTSChunks: string[] = []; // sentence-level chunks for sequential playback
   private browserTTSChunkIndex: number = 0; // current chunk being spoken
   private browserTTSPausedChunks: string[] = []; // remaining chunks saved on pause (for cancel+re-speak)
@@ -334,6 +337,9 @@ export class PlaybackEngine {
   private speechCueScheduleSpeechId: string | null = null;
   private whiteboardCuePoints: WhiteboardCuePoint[] = [];
   private executedWhiteboardCues = new Set<string>();
+  private whiteboardDrawingCues: WhiteboardDrawingCue[] = [];
+  private whiteboardDrawingSpeechId: string | null = null;
+  private pendingSynchronousAction: symbol | null = null;
 
   constructor(
     scenes: Scene[],
@@ -478,6 +484,9 @@ export class PlaybackEngine {
   /** playing → paused | live → paused (abort SSE, truncate, topic pending) */
   pause(): void {
     if (this.mode === 'playing') {
+      if (this.currentSpeechAction && this.audioPlayer.isPlaying()) {
+        this.reconcileSpeechCuesAtMediaTime(this.audioPlayer.getCurrentTime?.() ?? 0);
+      }
       // Cancel pending timers
       if (this.triggerDelayTimer) {
         clearTimeout(this.triggerDelayTimer);
@@ -501,6 +510,7 @@ export class PlaybackEngine {
       // Freeze TTS — but skip if waiting on ProactiveCard (no active speech)
       if (!this.currentTrigger) {
         if (this.browserTTSActive) {
+          this.browserTTSEventVersion++;
           // Cancel+re-speak pattern: save remaining chunks for resume.
           // speechSynthesis.pause()/resume() is broken on Firefox, so we
           // cancel now and re-speak from current chunk onward on resume.
@@ -545,6 +555,7 @@ export class PlaybackEngine {
       // Resume lecture
       this.setMode('playing');
       this.actionEngine.resumeEffects?.();
+      if (this.pendingSynchronousAction) return;
       this.resumeSpeechCueSchedule();
       if (this.browserTTSPausedChunks.length > 0) {
         // Browser TTS was paused via cancel — re-speak remaining chunks
@@ -578,7 +589,7 @@ export class PlaybackEngine {
         }, this.speechTimerRemaining);
       } else {
         // TTS finished while paused, continue to next event
-        this.processNext();
+        if (!this.pendingSynchronousAction) this.processNext();
       }
     }
   }
@@ -589,9 +600,12 @@ export class PlaybackEngine {
     // Set mode BEFORE stopping audio to prevent spurious processNext from
     // synchronous onend callbacks (see handleUserInterrupt for details).
     this.setMode('idle');
+    this.pendingSynchronousAction = null;
     this.audioPlayer.stop();
     this.cancelBrowserTTS();
     this.actionEngine.clearEffects();
+    this.actionEngine.resetWhiteboardDrawing?.();
+    useWhiteboardDrawingStore.getState().reset();
     useCanvasStore.getState().setWhiteboardOpen(false);
     if (this.triggerDelayTimer) {
       clearTimeout(this.triggerDelayTimer);
@@ -776,6 +790,8 @@ export class PlaybackEngine {
     this.speechCueScheduleSpeechId = null;
     this.whiteboardCuePoints = [];
     this.executedWhiteboardCues.clear();
+    this.whiteboardDrawingCues = [];
+    this.whiteboardDrawingSpeechId = null;
   }
 
   private pauseSpeechCueSchedule(): void {
@@ -1010,6 +1026,7 @@ export class PlaybackEngine {
       : Math.max(Math.max(0, speech.audioDurationSec ?? 0) * 1000, alignedDuration);
     this.speechCuePoints = this.buildSpeechCuePoints(speech, this.speechClockDurationMs);
     this.whiteboardCuePoints = this.buildWhiteboardCuePoints(speech);
+    this.prepareWhiteboardDrawing(speech, this.speechClockDurationMs);
     const update = () => {
       if (this.mode !== 'playing' || this.currentSpeechActionId !== speech.id) return;
       if (!this.audioPlayer.isPlaying()) return;
@@ -1037,6 +1054,7 @@ export class PlaybackEngine {
 
   private reconcileWhiteboardCues(position: number, byCharacter = false): void {
     if (this.mode !== 'playing') return;
+    this.updateWhiteboardDrawing(position);
     const due = this.whiteboardCuePoints.filter((point) => !this.executedWhiteboardCues.has(point.action.id)
       && (byCharacter ? point.startChar !== null && point.startChar <= position : point.startMs <= position));
     if (!due.length) return;
@@ -1051,6 +1069,21 @@ export class PlaybackEngine {
       this.stop();
       this.callbacks.onError?.(error);
     }
+  }
+
+  private prepareWhiteboardDrawing(speech: SpeechAction, duration: number, byCharacter = false): void {
+    const scene = this.scenes[this.sceneIndex];
+    if (!scene || duration <= 0) return;
+    this.whiteboardDrawingCues = planWhiteboardDrawing({ actions: scene.actions ?? [], speech, duration, byCharacter });
+    this.whiteboardDrawingSpeechId = speech.id;
+  }
+
+  private updateWhiteboardDrawing(position: number): void {
+    if (this.mode !== 'playing' || this.whiteboardDrawingSpeechId !== this.currentSpeechActionId) return;
+    const scene = this.scenes[this.sceneIndex];
+    if (!scene || !this.whiteboardDrawingCues.length) return;
+    useWhiteboardDrawingStore.getState().update(`${scene.stageId}:${scene.id}`,
+      whiteboardDrawingFrame(this.whiteboardDrawingCues, position));
   }
 
   private scheduleNextSpeechCue(delayMs: number): void {
@@ -1252,8 +1285,13 @@ export class PlaybackEngine {
         }
         this.currentSpeechActionId = speechAction.id;
         this.currentSpeechAction = speechAction;
+        useWhiteboardDrawingStore.getState().finish();
         const speechStartRatio = this.pendingSpeechStartRatio;
         this.pendingSpeechStartRatio = 0;
+        const drawingDuration = Math.max(0, speechAction.audioDurationSec ?? 0) * 1000
+          || validAlignmentSpans(speechAction)?.at(-1)?.endMs || 0;
+        this.prepareWhiteboardDrawing(speechAction, drawingDuration);
+        this.updateWhiteboardDrawing(speechStartRatio * drawingDuration);
         const timelinePauseSec = Number(
           (speechAction as SpeechAction & {
             timelinePauseSec?: number;
@@ -1396,6 +1434,7 @@ export class PlaybackEngine {
               true,
             ).filter((point) => point.startChar !== null);
             this.whiteboardCuePoints = this.buildWhiteboardCuePoints(speechAction, true);
+            this.prepareWhiteboardDrawing(speechAction, speechAction.text.length, true);
             this.playBrowserTTS(speechAction);
           } else {
             scheduleReadingTimer();
@@ -1578,8 +1617,11 @@ export class PlaybackEngine {
         this.actionEngine.clearEffects();
         this.activeEffectRange = null;
         // Synchronous actions — await completion, then continue
+        const pending = Symbol(action.id);
+        this.pendingSynchronousAction = pending;
         await this.executeActionSafely(action);
-        if (this.mode === 'playing') {
+        if (this.pendingSynchronousAction === pending) this.pendingSynchronousAction = null;
+        if (this.mode === 'playing' && this.seekVersion === playbackVersion) {
           this.processNext();
         }
         break;
@@ -1670,6 +1712,7 @@ export class PlaybackEngine {
 
   /** Speak the current chunk; on completion, advance to next or finish. */
   private async playBrowserTTSChunk(): Promise<void> {
+    if (this.mode !== 'playing' || !this.browserTTSActive) return;
     if (this.browserTTSChunkIndex >= this.browserTTSChunks.length) {
       // All chunks done
       this.browserTTSActive = false;
@@ -1690,6 +1733,12 @@ export class PlaybackEngine {
         .slice(0, this.browserTTSChunkIndex)
         .reduce((total, chunk) => total + chunk.length, 0);
     const utterance = new SpeechSynthesisUtterance(chunkText);
+    const eventVersion = ++this.browserTTSEventVersion;
+    const speechId = this.currentSpeechActionId;
+    const playbackVersion = this.seekVersion;
+    const isCurrent = () => this.mode === 'playing' && this.browserTTSActive
+      && this.browserTTSEventVersion === eventVersion && this.currentSpeechActionId === speechId
+      && this.seekVersion === playbackVersion;
 
     // Apply settings
     const speed = this.callbacks.getPlaybackSpeed?.() ?? 1;
@@ -1701,6 +1750,7 @@ export class PlaybackEngine {
 
     // Ensure voices are loaded (Chrome loads them asynchronously)
     const voices = await this.ensureVoicesLoaded();
+    if (!isCurrent()) return;
 
     // Set voice: try user's configured voice, fall back to auto-detect language
     let voiceFound = false;
@@ -1723,6 +1773,7 @@ export class PlaybackEngine {
     }
 
     utterance.onboundary = (event) => {
+      if (!isCurrent()) return;
       const charIndex = Math.max(0, Math.min(chunkText.length, event.charIndex));
       this.reconcileSpeechCuesAtCharacter(chunkStart + charIndex);
       this.callbacks.onSpeechProgress?.(
@@ -1731,6 +1782,8 @@ export class PlaybackEngine {
     };
 
     utterance.onend = () => {
+      if (!isCurrent()) return;
+      this.reconcileSpeechCuesAtCharacter(chunkStart + chunkText.length);
       this.callbacks.onSpeechProgress?.(
         Math.min(1, (chunkStart + chunkText.length) / this.browserTTSTotalChars),
       );
@@ -1741,6 +1794,7 @@ export class PlaybackEngine {
     };
 
     utterance.onerror = (event) => {
+      if (!isCurrent()) return;
       // 'canceled' is expected when stop/pause is called — not a real error
       if (event.error !== 'canceled') {
         log.warn('Browser TTS chunk error:', event.error);
@@ -1796,6 +1850,7 @@ export class PlaybackEngine {
 
   /** Cancel any active browser-native TTS */
   private cancelBrowserTTS(): void {
+    this.browserTTSEventVersion++;
     if (this.browserTTSActive) {
       this.browserTTSActive = false;
       this.browserTTSChunks = [];

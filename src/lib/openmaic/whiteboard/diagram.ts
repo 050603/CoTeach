@@ -21,7 +21,7 @@ export type WhiteboardDiagramRelation = {
 export type WhiteboardDiagramPanel = {
   key: string;
   title?: string;
-  kind: 'branches' | 'converge' | 'matrix';
+  kind: 'branches' | 'converge' | 'matrix' | 'flow';
   nodes: WhiteboardDiagramNode[];
   relations?: WhiteboardDiagramRelation[];
 };
@@ -46,7 +46,7 @@ export type WhiteboardDiagramKeyEntry = {
 const ICONS: readonly WhiteboardDiagramIcon[] = ['person', 'book', 'target', 'body', 'environment', 'group', 'task', 'strategy', 'check'];
 const ROLES = ['source', 'focus', 'result'];
 const RELATIONS = ['branch', 'supports', 'sequence', 'association'];
-const PANEL_KINDS = ['branches', 'converge', 'matrix'];
+const PANEL_KINDS = ['branches', 'converge', 'matrix', 'flow'];
 const INK = '#334155';
 const ACCENT = '#1d4ed8';
 const MARGIN = 28;
@@ -347,6 +347,122 @@ function layoutMatrix(id: string, panel: WhiteboardDiagramPanel, start: number, 
   return cursor - (rows.length ? ROW_GAP : 0);
 }
 
+/** A real directed graph, with no inferred adjacency. Preserve the author's
+ * forward teaching order when choosing cycle breaks, then layer the remaining
+ * DAG. Reverse edges in an acyclic input still receive their correct rank. */
+function flowRanks(panel: WhiteboardDiagramPanel): { ranks: Map<string, number>; feedback: Set<string> } {
+  const order = new Map(panel.nodes.map((node, index) => [node.key, index]));
+  const next = new Map(panel.nodes.map((node) => [node.key, [] as string[]]));
+  const feedback = new Set<string>();
+  const reaches = (from: string, target: string, visited = new Set<string>()): boolean => {
+    if (from === target) return true;
+    if (visited.has(from)) return false;
+    visited.add(from);
+    return next.get(from)!.some((key) => reaches(key, target, visited));
+  };
+  const relations = [...(panel.relations ?? [])].sort((a, b) =>
+    Number(order.get(a.from)! >= order.get(a.to)!) - Number(order.get(b.from)! >= order.get(b.to)!));
+  for (const relation of relations) {
+    if (reaches(relation.to, relation.from)) feedback.add(relation.key);
+    else next.get(relation.from)!.push(relation.to);
+  }
+  const ranks = new Map(panel.nodes.map((node) => [node.key, 0]));
+  const incoming = new Map(panel.nodes.map((node) => [node.key, 0]));
+  for (const targets of next.values()) for (const key of targets) incoming.set(key, incoming.get(key)! + 1);
+  const pending = panel.nodes.filter((node) => !incoming.get(node.key)).map((node) => node.key);
+  for (const key of pending) for (const target of next.get(key)!) {
+    ranks.set(target, Math.max(ranks.get(target)!, ranks.get(key)! + 1));
+    incoming.set(target, incoming.get(target)! - 1);
+    if (!incoming.get(target)) pending.push(target);
+  }
+  return { ranks, feedback };
+}
+
+function flowCard(id: string, node: WhiteboardDiagramNode, x: number, y: number, width: number,
+  items: Map<string, KeyLayout>): number {
+  const band = node.icon ? 28 : 0;
+  const label = drawing(whiteboardDiagramElementId(id, node.key), node.label, x, y + band, width, LABEL_SIZE, true);
+  const draws: Primitive[] = [label];
+  if (node.icon) draws.unshift({ ...icon(`${label.elementId}:icon`, node.icon, x + (width - 28) / 2, y), width: 28, height: 28 });
+  items.set(node.key, { entry: { key: node.key, kind: 'node', panelKey: '', text: node.label }, draws, label });
+  const details = flowLines(id, node, x, label.y + label.height! + 12, width, items);
+  return band + label.height! + (details ? 12 + details : 0);
+}
+
+function flowRoute(id: string, relation: WhiteboardDiagramRelation, from: WbDrawTextAction,
+  to: WbDrawTextAction, sourceRank: number, targetRank: number, feedbackY: number, lane: number): WbDrawLineAction[] {
+  const source = { x: from.x + from.width!, y: from.y + from.height! / 2 };
+  const target = { x: to.x, y: to.y + to.height! / 2 };
+  const adjacent = targetRank === sourceRank + 1;
+  const middle = (source.x + target.x) / 2;
+  const path = adjacent ? [source, { x: middle, y: source.y }, { x: middle, y: target.y }, target]
+    : [source, { x: source.x + lane, y: source.y }, { x: source.x + lane, y: feedbackY },
+      { x: target.x - lane, y: feedbackY }, { x: target.x - lane, y: target.y }, target];
+  const points = path.filter((point, index) => !index || point.x !== path[index - 1].x || point.y !== path[index - 1].y);
+  const key = whiteboardDiagramElementId(id, relation.key);
+  return points.slice(1).map((point, index): WbDrawLineAction => ({
+    id: index ? `${key}:segment-${index + 1}` : key,
+    elementId: index ? `${key}:segment-${index + 1}` : key,
+    groupId: `${key}:route`,
+    type: 'wb_draw_line', startX: points[index].x, startY: points[index].y, endX: point.x, endY: point.y,
+    ...(index === 0 ? { startAnchor: { elementId: from.elementId!, side: 'right' as const } } : {}),
+    ...(index === points.length - 2 ? { endAnchor: { elementId: to.elementId!, side: 'left' as const } } : {}),
+    color: INK, width: 2.6, points: ['', index === points.length - 2 && ['sequence', 'supports'].includes(relation.kind) ? 'arrow' : ''],
+  }));
+}
+
+/** Four readable columns fit the complete thermostat loop, with real branch
+ * exits in separate rows and a protected bottom corridor for feedback. Long
+ * leaf explanations use the full board width below their unchanged graph. */
+function layoutFlow(id: string, panel: WhiteboardDiagramPanel, start: number, items: Map<string, KeyLayout>,
+  headingSpace?: { key: string; height: number }): number {
+  const { ranks, feedback } = flowRanks(panel);
+  const columnCount = Math.max(...ranks.values()) + 1;
+  const gutter = 36;
+  const side = 24;
+  const width = Math.max(120, (PANEL_WIDTH - side * 2 - gutter * (columnCount - 1)) / columnCount);
+  const detached = new Set(panel.nodes.filter((node) => (node.lines?.length ?? 0) > 1
+    && node.lines!.some((line) => naturalWidth(line.text) > width * 1.5)).map((node) => node.key));
+  const columns = Array.from({ length: columnCount }, (_, rank) => panel.nodes.filter((node) => ranks.get(node.key) === rank));
+  const measure = (node: WhiteboardDiagramNode) => flowCard(id, detached.has(node.key) ? { ...node, lines: [] } : node,
+    0, 0, width, new Map());
+  const heights = new Map(panel.nodes.map((node) => [node.key, measure(node)]));
+  const graphHeight = Math.max(...columns.map((nodes) => nodes.reduce((height, node) => height + heights.get(node.key)!, 0)
+    + Math.max(0, nodes.length - 1) * 32));
+  for (const [rank, nodes] of columns.entries()) {
+    const total = nodes.reduce((height, node) => height + heights.get(node.key)!, 0) + Math.max(0, nodes.length - 1) * 32;
+    let y = start + (graphHeight - total) / 2;
+    if (nodes.length === 1 && nodes[0].key === headingSpace?.key) {
+      y = Math.min(start + graphHeight - total, Math.max(y, start + headingSpace.height));
+    }
+    for (const node of nodes) {
+      flowCard(id, detached.has(node.key) ? { ...node, lines: [] } : node, side + rank * (width + gutter), y, width, items);
+      y += heights.get(node.key)! + 32;
+    }
+  }
+  let corridor = 0;
+  for (const relation of panel.relations ?? []) {
+    const from = items.get(relation.from)!.label!;
+    const to = items.get(relation.to)!.label!;
+    const adjacent = !feedback.has(relation.key) && ranks.get(relation.to) === ranks.get(relation.from)! + 1;
+    const lane = 12 + corridor % 3 * 2;
+    const y = start + graphHeight + 18 + corridor * 12;
+    if (!adjacent) corridor++;
+    items.set(relation.key, { entry: { key: relation.key, kind: 'relation', panelKey: panel.key },
+      draws: flowRoute(id, relation, from, to, ranks.get(relation.from)!, adjacent ? ranks.get(relation.to)! : -1, y, lane) });
+  }
+  let bottom = start + graphHeight + (corridor ? 18 + (corridor - 1) * 12 : 0);
+  let firstDetail = true;
+  for (const node of panel.nodes.filter((node) => detached.has(node.key))) for (const line of node.lines ?? []) {
+    bottom += firstDetail ? 16 : 6;
+    firstDetail = false;
+    const draw = drawing(whiteboardDiagramElementId(id, line.key), line.text, 0, bottom, PANEL_WIDTH);
+    items.set(line.key, { entry: { key: line.key, kind: 'line', panelKey: panel.key, parentKey: node.key, text: line.text }, draws: [draw], label: draw });
+    bottom += draw.height!;
+  }
+  return bottom;
+}
+
 function translate(draw: Primitive, dx: number, dy: number): Primitive {
   if (draw.type === 'wb_draw_line') return { ...draw, startX: draw.startX + dx, endX: draw.endX + dx, startY: draw.startY + dy, endY: draw.endY + dy };
   return { ...draw, x: draw.x + dx, y: draw.y + dy };
@@ -356,10 +472,35 @@ function layoutPanel(id: string, panel: WhiteboardDiagramPanel, issues: string[]
   const items = new Map<string, KeyLayout>();
   const title = panel.title ? drawing(`${id}:panel:${encodeURIComponent(panel.key)}:title`, panel.title, 0, 0, PANEL_WIDTH, TEXT_SIZE) : undefined;
   const start = title ? title.height! + 4 : 0;
-  const bottom = panel.kind === 'converge' ? layoutConverge(id, panel, start, items, issues)
+  let bottom = panel.kind === 'flow' ? layoutFlow(id, panel, start, items)
+    : panel.kind === 'converge' ? layoutConverge(id, panel, start, items, issues)
     : panel.kind === 'matrix' ? layoutMatrix(id, panel, start, items) : layoutBranches(id, panel, start, items);
+  let placedTitle = title;
+  if (panel.kind === 'flow' && title) {
+    const node = panel.nodes.find((node) => node.role === 'source') ?? panel.nodes[0];
+    const label = items.get(node.key)!.label!;
+    const compact = { ...title, x: label.x, width: label.width!, height: 0 };
+    compact.height = minimumWhiteboardTextHeight(compact, compact.width);
+    let firstContent = Math.min(...items.get(node.key)!.draws.flatMap((draw) => draw.type === 'wb_draw_line' ? [] : [draw.y]));
+    if (compact.height + ROW_GAP > firstContent - start) {
+      // Move a lone root within its already reserved column, then reroute all
+      // real edges. The title never occupies an edge corridor or another node.
+      items.clear();
+      bottom = layoutFlow(id, panel, start, items, { key: node.key, height: compact.height + ROW_GAP });
+      firstContent = Math.min(...items.get(node.key)!.draws.flatMap((draw) => draw.type === 'wb_draw_line' ? [] : [draw.y]));
+    }
+    if (compact.height + ROW_GAP <= firstContent - start) {
+      for (const item of items.values()) {
+        item.draws = item.draws.map((draw) => translate(draw, 0, -start));
+        if (item.label) item.label = item.draws.find((draw): draw is WbDrawTextAction => draw.type === 'wb_draw_text')!;
+      }
+      placedTitle = compact;
+      bottom -= start;
+    }
+  }
   for (const item of items.values()) item.entry.panelKey = panel.key;
   for (const relation of panel.relations ?? []) {
+    if (panel.kind === 'flow') continue;
     const from = items.get(relation.from)?.label;
     const to = items.get(relation.to)?.label;
     if (!from || !to) { issues.push(`图示关系 ${relation.key} 引用了不存在的知识节点。`); continue; }
@@ -380,7 +521,7 @@ function layoutPanel(id: string, panel: WhiteboardDiagramPanel, issues: string[]
       color: INK, width: 2.6, points: ['', ['supports', 'sequence'].includes(relation.kind) ? 'arrow' : ''] };
     items.set(relation.key, { entry: { key: relation.key, kind: 'relation', panelKey: panel.key }, draws: [action] });
   }
-  return { panel, items, ...(title ? { title } : {}), height: bottom + 8 };
+  return { panel, items, ...(placedTitle ? { title: placedTitle } : {}), height: bottom + 8 };
 }
 
 /** On an otherwise indivisible continuation, reuse empty space above its hub
@@ -497,7 +638,8 @@ export function compileWhiteboardDiagram(input: {
   let serial = 0;
   const add = (action: Action, binding: WhiteboardDiagramBinding, exactId?: string) => {
     serial += 1;
-    actions.push({ ...action, id: exactId ?? `${action.id}:action-${String(serial).padStart(4, '0')}`, ...binding });
+    actions.push({ ...action, id: exactId ?? `${action.id}:action-${String(serial).padStart(4, '0')}`,
+      speechId: binding.speechId, speechAnchor: binding.speechAnchor });
   };
   const dependenciesVisible = (key: string) => {
     const item = all.get(key)!;
@@ -529,7 +671,7 @@ export function compileWhiteboardDiagram(input: {
           add({ ...panel.title, groupId }, binding);
           shownPanelTitles.add(panel.panel.key);
         }
-        item.draws.forEach((draw) => add({ ...draw, groupId }, binding));
+        item.draws.forEach((draw) => add({ ...draw, groupId: draw.groupId ?? groupId }, binding));
         drawn.add(key);
         visible.add(key);
       }
@@ -537,8 +679,7 @@ export function compileWhiteboardDiagram(input: {
   };
   const removeEmphasis = (key: string, binding: WhiteboardDiagramBinding) => {
     const item = currentItem(key);
-    const relation = item.draws.find((draw): draw is WbDrawLineAction => draw.type === 'wb_draw_line' && draw.elementId === whiteboardDiagramElementId(input.id, key));
-    if (relation) add({ ...relation, groupId: `${input.id}:board-${currentBoard!.index}` }, binding);
+    if (item.entry.kind === 'relation') item.draws.forEach((draw) => add({ ...draw, groupId: draw.groupId ?? `${input.id}:board-${currentBoard!.index}` }, binding));
     else add({ id: `${whiteboardDiagramElementId(input.id, key)}:unfocus`, type: 'wb_delete', elementId: `${whiteboardDiagramElementId(input.id, key)}:emphasis` }, binding);
     emphasized.delete(key);
   };
@@ -574,9 +715,10 @@ export function compileWhiteboardDiagram(input: {
       if (!all.has(key) || !drawn.has(key)) { issues.push(`白板第 ${index + 1} 步强调的对象 ${key} 尚未显示在当前板面。`); continue; }
       if (emphasized.has(key)) continue;
       const item = currentItem(key);
-      const relation = item.draws.find((draw): draw is WbDrawLineAction => draw.type === 'wb_draw_line' && draw.elementId === whiteboardDiagramElementId(input.id, key));
       const groupId = `${input.id}:board-${currentBoard!.index}`;
-      if (relation) add({ ...relation, color: ACCENT, width: 3.4, groupId }, step);
+      if (item.entry.kind === 'relation') item.draws.forEach((draw) => {
+        if (draw.type === 'wb_draw_line') add({ ...draw, color: ACCENT, width: 3.4, groupId: draw.groupId ?? groupId }, step);
+      });
       else if (item.label) {
         const label = item.label;
         const width = Math.max(20, Math.min(label.width! - 20, naturalWidth(item.entry.text!, label.fontSize!) - 20));

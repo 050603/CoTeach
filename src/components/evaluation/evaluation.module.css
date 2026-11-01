@@ -11,10 +11,10 @@
 .button, .primary, .tab {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px;
   min-height: 44px; padding: 8px 14px; border: 1px solid var(--pbl-border, #e7e5e4);
-  border-radius: 8px; background: white; color: var(--pbl-teacher, #1d4ed8);
+  border-radius: 8px; background: var(--pbl-surface, white); color: var(--pbl-teacher, #1d4ed8);
   font-weight: 650; text-decoration: none; cursor: pointer;
 }
-.primary { background: var(--pbl-teacher, #1d4ed8); border-color: transparent; color: white; }
+.primary { background: var(--pbl-teacher, #1d4ed8); border-color: transparent; color: var(--pbl-on-color, white); }
 .button:disabled, .primary:disabled { opacity: .55; cursor: not-allowed; }
 .button:focus-visible, .primary:focus-visible, .tab:focus-visible { outline: 2px solid var(--pbl-teacher, #1d4ed8); outline-offset: 3px; }
 .tabs { border-bottom: 1px solid var(--pbl-border, #e7e5e4); margin-bottom: 20px; padding-bottom: 10px; }
@@ -26,7 +26,7 @@
 .field { display: grid; gap: 7px; min-width: 0; }
 .field input, .field select, .field textarea, .select {
   width: 100%; min-height: 44px; padding: 9px 11px; border: 1px solid var(--pbl-border, #e7e5e4);
-  background: white; border-radius: 8px; color: inherit; font: inherit;
+  background: var(--pbl-surface, white); border-radius: 8px; color: inherit; font: inherit;
 }
 .field textarea { min-height: 90px; resize: vertical; }
 .dimension { display: grid; grid-template-columns: minmax(0, 1fr) 180px; gap: 14px; padding: 16px 0; border-bottom: 1px solid #f0efec; }
@@ -97,4 +97,29 @@
   .header h2 { font-size: 19px; }
   .button, .primary, .tab { padding-inline: 11px; }
   .section { padding-top: 15px; }
+}
+
+:global(html[data-student-classroom-theme="dark"]) .tab[aria-selected="true"] {
+  background: var(--pbl-teacher-soft);
+  border-color: var(--pbl-teacher-border);
+}
+
+:global(html[data-student-classroom-theme="dark"]) :is(.dimension, .reportDimension) {
+  border-color: var(--pbl-border);
+}
+
+:global(html[data-student-classroom-theme="dark"]) :is(.notice, .empty, .badge) {
+  background: var(--pbl-surface-soft);
+  color: var(--pbl-text-muted);
+  border-color: var(--pbl-border-strong);
+}
+
+:global(html[data-student-classroom-theme="dark"]) .error {
+  background: var(--pbl-danger-soft);
+  color: var(--pbl-danger);
+  border-color: var(--pbl-danger-border);
+}
+
+:global(html[data-student-classroom-theme="dark"]) .metric {
+  border-color: var(--pbl-student-border);
 }

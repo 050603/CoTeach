@@ -33,7 +33,7 @@ vi.mock("@/lib/ai-collaboration/proactive-review-capacity", async original => ({
   ...await original<typeof import("@/lib/ai-collaboration/proactive-review-capacity")>(),
   withProactiveReviewCapacity: mocks.background,
 }));
-vi.mock("@/lib/ai-collaboration/project-support-types", () => ({ normalizeProjectSupportOutput: mocks.support }));
+vi.mock("@/lib/ai-collaboration/project-support-types", async original => ({ ...await original<typeof import("@/lib/ai-collaboration/project-support-types")>(), normalizeProjectSupportOutput: mocks.support }));
 vi.mock("@/lib/ai-collaboration/project-support-server", () => ({
   resolveProjectSupportContext: async () => ({ promptContext: "support", sources: [], knowledgePointLabels: [] }),
   listProjectMemories: mocks.memories, projectMemoryContinuation: () => null, dismissProjectMemories: vi.fn(), saveProjectMemoryCandidates: vi.fn(),
@@ -85,7 +85,7 @@ describe("code AI route receipts", () => {
   ])("streams only reply prose for sidebar $intent before retaining the original atomic receipt", async (operation) => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
-    const raw = JSON.stringify({ kind: "discussion", message: "summary", findings: [],
+    const raw = JSON.stringify({ kind: "discussion", message: "学生正文", findings: [],
       changeSet: { changes: [{ proposedContent: "private-code" }] },
       support: { replyBlocks: [{ type: "answer", content: "学生正文" }], memoryUpdates: [{ content: "private-memory" }] } });
     mocks.support.mockReturnValue({ details: { replyBlocks: [{ type: "answer", content: "学生正文" }] }, memoryCandidates: [] });
@@ -118,7 +118,7 @@ describe("code AI route receipts", () => {
   it("preserves forced protected-boundary normalization before emitting any answer", async () => {
     mocks.boundary.mockReturnValue("core-work");
     mocks.llm.mockImplementation(async (_messages, options) => {
-      expect(options.onTextDelta).toBeUndefined();
+      expect(options.onTextDelta).toBeTypeOf("function");
       return JSON.stringify({ kind: "boundary", message: "我可以帮助你梳理思路。", findings: [] });
     });
     const response = await POST(new NextRequest("http://localhost/api/ai-collaboration/code", {

@@ -30,10 +30,10 @@
 .halo { fill: var(--pbl-student-soft); transform-origin: 100px 100px; animation: haloEnter 1.6s .15s ease-out both; }
 .disc { fill: currentColor; }
 .ribbon { fill: var(--pbl-student-border); }
-.innerRim { stroke: white; stroke-width: 1; opacity: .3; }
+.innerRim { stroke: var(--pbl-on-color, white); stroke-width: 1; opacity: .3; }
 .seal { transform-origin: 100px 100px; animation: sealEnter 1.3s cubic-bezier(.2,.8,.2,1) both; }
 .rim { stroke: var(--pbl-student-border); stroke-width: 1.5; stroke-dasharray: 1; stroke-dashoffset: 0; transform: rotate(-90deg); transform-origin: 100px 100px; animation: rimDraw 1s .3s ease both; }
-.checkmark { stroke: white; stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 0; animation: checkDraw .65s .6s cubic-bezier(.4,0,.2,1) both; }
+.checkmark { stroke: var(--pbl-on-color, white); stroke-width: 7; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 0; animation: checkDraw .65s .6s cubic-bezier(.4,0,.2,1) both; }
 .pulse { stroke: currentColor; stroke-width: 2; opacity: 0; transform-origin: 100px 100px; animation: pulseOut 1.65s .45s ease-out both; }
 .secondPulse { stroke-width: 1; animation-delay: .85s; }
 .confetti { fill: currentColor; opacity: 0; animation: confettiOut 2.2s var(--confetti-delay) cubic-bezier(.14,.7,.32,1) both; }
@@ -56,7 +56,7 @@
 .actions { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; max-width: 100%; margin-top: 24px; }
 .primaryAction, .secondaryAction { display: inline-flex; align-items: center; justify-content: center; gap: 12px; min-width: 0; min-height: 48px; max-width: 100%; padding: 12px 24px; border: 1px solid var(--pbl-student); border-radius: var(--radius-md); font-size: 16px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; cursor: pointer; transition: background-color .18s, border-color .18s, color .18s; }
 .primaryAction svg, .secondaryAction svg { flex-shrink: 0; }
-.primaryAction { background: var(--pbl-student); color: white; }
+.primaryAction { background: var(--pbl-student); color: var(--pbl-on-color, white); }
 .primaryAction:hover { background: var(--pbl-student-hover); border-color: var(--pbl-student-hover); }
 .secondaryAction { border-color: var(--pbl-border); background: var(--pbl-surface); color: var(--pbl-text-muted); }
 .secondaryAction:hover { border-color: var(--pbl-student-border); background: var(--pbl-student-soft); color: var(--pbl-student); }

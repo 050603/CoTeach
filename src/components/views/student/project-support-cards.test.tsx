@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { linkedProjectSourceIds, ProjectMemoryPanel, ProjectReplyContent, ProjectSupportCard, projectSourceAnchorId } from "./project-support-cards";
 
 describe("project support cards", () => {
-  it("shows textbook evidence, web evidence, knowledge links, and the next verification step", () => {
+  it("collects sources in one disclosure and gives old suggestions a neutral label", () => {
     render(<ProjectSupportCard support={{
       sources: [
         { id: "book", type: "textbook", title: "课程教材", locator: "第二章", excerpt: "教材片段" },
@@ -16,8 +16,11 @@ describe("project support cards", () => {
       retrievalNote: "教材不足后补充联网资料。",
     }} />);
 
-    expect(screen.getByText("1 条教材参考 · 1 条网页来源")).toBeInTheDocument();
-    expect(screen.getByText("控制变量")).toBeInTheDocument();
+    expect(screen.getByText("参考资料")).toBeInTheDocument();
+    expect(screen.queryByText("本轮关联知识")).not.toBeInTheDocument();
+    expect(screen.queryByText("控制变量")).not.toBeInTheDocument();
+    expect(screen.getByText("可以先做：")).toBeInTheDocument();
+    expect(screen.queryByText("下一步验证：")).not.toBeInTheDocument();
     expect(screen.getByText(/只改变一个变量/)).toBeInTheDocument();
   });
 
@@ -31,12 +34,68 @@ describe("project support cards", () => {
       ],
     };
     const { rerender } = render(<><ProjectReplyContent content="兼容文本" support={support} /><ProjectSupportCard replyContent="兼容文本" support={support} /></>);
-    expect(screen.getByText("下一步")).toBeInTheDocument();
+    expect(screen.getByText("可以先做：")).toBeInTheDocument();
     expect(screen.getAllByText("对比结果。")).toHaveLength(1);
     rerender(<ProjectReplyContent content={"观察：先记录现象。\n可执行支架：试两组输入。"} />);
     expect(screen.getByText("现状分析")).toBeInTheDocument();
     expect(screen.getByText("建议做法")).toBeInTheDocument();
     expect(screen.queryByText(/观察：/)).not.toBeInTheDocument();
+  });
+
+  it("renders v2 as natural prose regardless of obsolete metadata or old heading words", () => {
+    const support = {
+      responseVersion: 2 as const, sources: [], knowledgePointIds: ["kp-1"], knowledgePoints: [{ id: "kp-1", label: "控制变量" }], retrievalStatus: "not-needed" as const,
+      replyBlocks: [{ type: "answer" as const, content: "过期摘要", sourceIds: [] }],
+      nextStep: "过期步骤",
+    };
+    render(<><ProjectReplyContent content={"观察：两组材料相同。\n建议：只调整光照。"} support={support} /><ProjectSupportCard support={support} /></>);
+    expect(screen.queryByRole("heading")).not.toBeInTheDocument();
+    expect(screen.getByText(/观察：两组材料相同/)).toBeInTheDocument();
+    expect(screen.queryByText("过期摘要")).not.toBeInTheDocument();
+    expect(screen.queryByText("过期步骤")).not.toBeInTheDocument();
+    expect(screen.queryByText("本轮关联知识")).not.toBeInTheDocument();
+  });
+
+  it("shows an optional action as one plain line and omits it when the body already gives it", () => {
+    const support = {
+      responseVersion: 2 as const, sources: [], knowledgePointIds: [], knowledgePoints: [], retrievalStatus: "not-needed" as const,
+      nextAction: "列出两组实验的材料。",
+    };
+    const { rerender } = render(<ProjectSupportCard replyContent="比较两组实验条件。" support={support} />);
+    expect(screen.getByText(/列出两组实验的材料/).closest("p")).toHaveTextContent("可以先做：列出两组实验的材料。");
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    rerender(<ProjectSupportCard replyContent={"先做以下两项：\n1. 列出两组实验的材料。\n2. 比较操作时间。"} support={support} />);
+    expect(screen.queryByText("可以先做：")).not.toBeInTheDocument();
+  });
+
+  it("keeps an operation failure readable after a saved reply is reopened", () => {
+    render(<ProjectSupportCard support={{
+      responseVersion: 2, sources: [], knowledgePointIds: [], knowledgePoints: [], retrievalStatus: "not-needed",
+      operationError: "这次修改无法定位，尚未应用修改。",
+    }} />);
+    expect(screen.getByRole("status")).toHaveTextContent("这次修改无法定位，尚未应用修改。");
+    expect(screen.queryByText("参考资料")).not.toBeInTheDocument();
+  });
+
+  it("reveals lecture and rubric evidence locally without exposing internal IDs", () => {
+    const support = {
+      responseVersion: 2 as const,
+      sources: [
+        { id: "lecture:scene-1", type: "lecture" as const, title: "实验设计", locator: "第二小节", excerpt: "保持其他条件一致。", sceneId: "scene-1" },
+        { id: "rubric:dimension-1", type: "rubric" as const, title: "证据充分性", locator: "本场评价标准", excerpt: "结论需要记录支持。", fingerprint: "v1" },
+      ],
+      knowledgePointIds: [], knowledgePoints: [], retrievalStatus: "textbook-supported" as const,
+    };
+    render(<><ProjectReplyContent citationScope="v2-message" content="这与本课实验设计及证据要求有关。" support={support} /><ProjectSupportCard citationScope="v2-message" support={support} /></>);
+    expect(screen.getByText("讲授片段 · 第二小节")).toBeInTheDocument();
+    expect(screen.getByText("评价要求 · 本场评价标准")).toBeInTheDocument();
+    const source = document.getElementById(projectSourceAnchorId("v2-message", 1));
+    const details = source?.closest("details");
+    expect(details).not.toHaveAttribute("open");
+    fireEvent.click(screen.getByRole("link", { name: "查看参考 2：证据充分性" }));
+    expect(details).toHaveAttribute("open");
+    expect(document.activeElement).toBe(source);
+    expect(screen.queryByText(/rubric:|lecture:/)).not.toBeInTheDocument();
   });
 
   it("formats inline numbered points in document replies, including reply blocks", () => {

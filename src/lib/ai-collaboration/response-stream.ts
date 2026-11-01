@@ -6,6 +6,44 @@ type CollaborationEvent =
   | { type: "done"; status: number; body: object };
 
 const responseStream = new AsyncLocalStorage<{ publish: (text: string) => void }>();
+type LiveExecution = { text?: string; listeners: Set<(event: CollaborationEvent) => void> };
+// A live view contains no authority: every subscription is authenticated by its route.
+const liveExecutions = new Map<string, LiveExecution>();
+
+export function joinCollaborationStream(key: string): Response | undefined {
+  const execution = liveExecutions.get(key);
+  return execution ? liveResponse(execution) : undefined;
+}
+
+function liveResponse(execution: LiveExecution): Response {
+  const encoder = new TextEncoder();
+  let heartbeat: ReturnType<typeof setInterval>;
+  let listener: (event: CollaborationEvent) => void;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      let connected = true;
+      listener = event => {
+        if (!connected) return;
+        try { controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`)); }
+        catch { connected = false; }
+        if (event.type === 'done' || !connected) {
+          execution.listeners.delete(listener);
+          clearInterval(heartbeat);
+          if (connected) { connected = false; controller.close(); }
+        }
+      };
+      execution.listeners.add(listener);
+      listener({ type: 'status', status: 'processing' });
+      if (execution.text) listener({ type: 'text', text: execution.text });
+      heartbeat = setInterval(() => listener({ type: 'status', status: 'processing' }), 15_000);
+      heartbeat.unref?.();
+    },
+    cancel() { execution.listeners.delete(listener); clearInterval(heartbeat); },
+  });
+  return new Response(stream, { headers: {
+    'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no',
+  } });
+}
 
 export function wantsCollaborationStream(request: Request): boolean {
   return (request.headers.get("accept") ?? "").split(",").some((entry) => {
@@ -21,7 +59,30 @@ export function publishCollaborationText(text: string): void {
 }
 
 /** The persisted request owns execution; disconnecting only closes its live view. */
-export function streamCollaborationResponse(execute: () => Promise<Response>): Response {
+export function streamCollaborationResponse(execute: () => Promise<Response>, options?: { key: string }): Response {
+  if (options) {
+    const existing = joinCollaborationStream(options.key);
+    if (existing) return existing;
+    const execution: LiveExecution = { listeners: new Set() };
+    liveExecutions.set(options.key, execution);
+    const response = liveResponse(execution);
+    const emit = (event: CollaborationEvent) => { for (const listener of execution.listeners) listener(event); };
+    void responseStream.run({ publish(text) {
+      if (execution.text === text) return;
+      execution.text = text;
+      emit({ type: 'text', text });
+    } }, async () => {
+      try {
+        const completed = await execute();
+        const body: unknown = await completed.json();
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('Invalid collaboration receipt');
+        emit({ type: 'done', status: completed.status, body });
+      } catch {
+        emit({ type: 'done', status: 500, body: { error: 'AI_REQUEST_FAILED', message: 'AI 组员暂时无法完成回复，请稍后重试。' } });
+      } finally { if (liveExecutions.get(options.key) === execution) liveExecutions.delete(options.key); }
+    });
+    return response;
+  }
   const encoder = new TextEncoder();
   let connected = true;
   let lastText: string | undefined;

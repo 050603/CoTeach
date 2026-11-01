@@ -1274,14 +1274,14 @@ export function StudentStageHost({
             className={cn(
               'relative flex flex-col overflow-hidden bg-background text-foreground',
               variant === 'embedded'
-                ? 'h-full min-h-0 max-h-full rounded-[8px] border border-stone-200'
+                ? 'h-full min-h-0 max-h-full rounded-[8px] border border-[var(--pbl-border)]'
                 : 'fixed inset-0 h-dvh',
               className,
             )}
           >
 
             {state === 'ready' && previewMessage && (
-              <div role="status" className="shrink-0 border-b border-stone-200 bg-stone-50 px-4 py-2 text-sm text-stone-700">
+              <div role="status" className="shrink-0 border-b border-[var(--pbl-border)] bg-[var(--pbl-surface-soft)] px-4 py-2 text-sm text-[var(--pbl-text-muted)]">
                 {previewMessage}
               </div>
             )}

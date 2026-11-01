@@ -31,6 +31,7 @@ export function CollaborationProjectDetails({ course, stageKey, projectTitle, pr
   return (
     <h1 className="min-w-0 flex-[1_1_12rem]">
       <CollaborationDialog
+        light
         title="选题方向与要求"
         trigger={
           <button

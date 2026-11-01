@@ -1,10 +1,17 @@
 export type ProjectSupportSource = {
   id: string;
-  type: "textbook" | "web";
+  type: "textbook" | "web" | "lecture" | "rubric";
   title: string;
   locator?: string;
   excerpt: string;
   url?: string;
+  revisionId?: string;
+  sourceBlockId?: string;
+  classroomId?: string;
+  sceneId?: string;
+  sectionId?: string;
+  fingerprint?: string;
+  templateVersionId?: string;
 };
 
 export type ProjectReplyBlock = {
@@ -14,11 +21,16 @@ export type ProjectReplyBlock = {
 };
 
 export type ProjectSupportDetails = {
+  responseVersion?: 2;
   sources: ProjectSupportSource[];
+  /** Read-only compatibility with replies saved before response version 2. */
   replyBlocks?: ProjectReplyBlock[];
   knowledgePointIds: string[];
   knowledgePoints: Array<{ id: string; label: string }>;
   nextStep?: string;
+  nextAction?: string;
+  /** Written by deterministic server validation, never accepted from model output. */
+  operationError?: string;
   retrievalStatus:
     | "not-needed"
     | "textbook-supported"
@@ -60,6 +72,23 @@ const replyBlockKinds = new Set<ProjectReplyBlock["type"]>([
   "answer", "analysis", "reason", "suggestion", "next-step",
 ]);
 
+export const MAX_PROJECT_REPLY_LENGTH = 12_000;
+
+const internalSourcePrefixes = ["textbook", "web", "lecture", "rubric"];
+const partialSourcePrefix = new RegExp(`(?<![\\w:-])(?:${internalSourcePrefixes.flatMap((prefix) =>
+  Array.from({ length: prefix.length }, (_, index) => prefix.slice(0, index + 1))).sort((left, right) => right.length - left.length).join("|")}):?$`, "u");
+
+/** Source identifiers belong in support metadata; preserve literal code examples. */
+export function cleanProjectReplyText(value: string, { partial = false }: { partial?: boolean } = {}): string {
+  const parts = value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
+    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*(?:`|$))/g);
+  return parts.map((part, index) => {
+    if (index % 2) return part;
+    const cleaned = part.replace(/(?<![\w:-])\[?(?:textbook|web|lecture|rubric):[^\s，。；！？、（）【】\]>"'`]*\]?/gu, "");
+    return partial && index === parts.length - 1 ? cleaned.replace(partialSourcePrefix, "") : cleaned;
+  }).join("").trim().slice(0, MAX_PROJECT_REPLY_LENGTH).replace(/[\uD800-\uDBFF]$/, "");
+}
+
 function clean(value: unknown, maxLength: number): string {
   return typeof value === "string"
     ? value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").trim().slice(0, maxLength)
@@ -75,6 +104,7 @@ export function normalizeProjectSupportOutput(
   const record = value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {};
+  const isNaturalReply = record.responseVersion === 2;
   const requestedKnowledgePointIds = Array.isArray(record.knowledgePointIds)
     ? [...new Set(record.knowledgePointIds
       .filter((item): item is string => typeof item === "string")
@@ -86,7 +116,7 @@ export function normalizeProjectSupportOutput(
   const requestedSourceIds = (value: unknown): string[] => Array.isArray(value)
     ? value.filter((id): id is string => typeof id === "string" && availableSources.has(id))
     : [];
-  const replyBlocks: ProjectReplyBlock[] = Array.isArray(record.replyBlocks)
+  const replyBlocks: ProjectReplyBlock[] = !isNaturalReply && Array.isArray(record.replyBlocks)
     ? record.replyBlocks.slice(0, 5).flatMap((item) => {
       if (!item || typeof item !== "object" || Array.isArray(item)) return [];
       const block = item as Record<string, unknown>;
@@ -117,13 +147,16 @@ export function normalizeProjectSupportOutput(
     : [];
   return {
     details: {
+      ...(isNaturalReply ? { responseVersion: 2 } : {}),
       sources: usedSourceIds.flatMap((id) => availableSources.get(id) ?? []),
       ...(replyBlocks.length ? { replyBlocks } : {}),
       knowledgePointIds,
       knowledgePoints: knowledgePointIds.map((id) => ({ id, label: knowledgePointLabels[id] ?? id })),
-      nextStep: replyBlocks.some((block) => block.type === "next-step")
+      nextStep: isNaturalReply || replyBlocks.some((block) => block.type === "next-step")
         ? undefined
         : clean(record.nextStep, 400) || undefined,
+      ...(isNaturalReply ? { nextAction: cleanProjectReplyText(clean(record.nextAction, 400))
+        .replace(/^(?:可以先做|下一步验证|下一步)\s*[：:]\s*/u, "") || undefined } : {}),
       retrievalStatus: retrieval.retrievalStatus,
       retrievalNote: retrieval.retrievalNote,
     },
@@ -133,11 +166,13 @@ export function normalizeProjectSupportOutput(
 
 export function projectSupportJsonInstruction(responseStyle: "default" | "concise-document" = "default"): string {
   return [
-    "响应 JSON 还必须包含 support 字段：",
-    '{"replyBlocks":[{"type":"answer|analysis|reason|suggestion|next-step","content":"给学生看的正文，不要写观察、支架等标签","sourceIds":["本段实际使用的教材来源 ID"]}],"sourceIds":["整条回答实际使用的教材来源 ID"],"knowledgePointIds":["仅填写本轮确实关联的课程知识点 ID"],"nextStep":"仅在 replyBlocks 没有 next-step 时填写；不需要时为空","memoryUpdates":[{"kind":"project-goal|student-decision|attempt-result|open-question","content":"从学生本轮原话中连续摘取、只记录下次仍有用的事实","rationale":"为何值得保留"}]}',
+    "先输出顶层 message，作为完整且唯一的学生可见正文；响应 JSON 还必须包含 support 字段：",
+    '{"responseVersion":2,"sourceIds":["本轮实际使用的服务端来源 ID"],"knowledgePointIds":["本轮实际关联的知识点 ID"],"nextAction":"仅在确有必要时给一个简短、具体的行动建议；否则为空","memoryUpdates":[{"kind":"project-goal|student-decision|attempt-result|open-question","content":"从学生本轮原话连续摘取、下次仍有用的事实","rationale":"保留原因"}]}',
     responseStyle === "concise-document"
-      ? "默认只用一个简洁的 answer 分块；只有确实有不同内容需要分开时才增加分块，不要为了格式同时生成现状、原因、建议和下一步。普通问题无需长篇解释，学生明确要求详细说明或完整示范时再展开。message 用一句话概括，不要在 message 与分块中重复正文。列举多个要点时在 content 中使用换行和标准 Markdown 列表，每项单独一行。只能在 sourceIds 字段填写本轮服务端提供且实际使用的来源 ID；正文不要出现 textbook: 等内部 ID，界面会自动显示可点的编号引用。没有用到教材时返回空 sourceIds，不要编造出处。"
-      : "简单问题只需一个 answer 分块；复杂问题用 2 至 4 块，不要为凑格式重复内容。message 保留简短纯文本，分块承载详细内容。只能在 sourceIds 字段填写本轮服务端提供且实际使用的来源 ID；正文不要出现 textbook: 等内部 ID，界面会自动显示可点的编号引用。没有用到教材时返回空 sourceIds，不要编造出处。",
+      ? "普通问题默认用一小段自然回答；学生要求详细解释、完整示范或检查全文时充分展开。复杂内容按实际需要使用 Markdown 列表、对比或代码。"
+      : "直接回答学生的问题，简单问题用一小段自然语言；复杂问题按内容需要使用 Markdown 列表、对比或代码。",
+    "不生成 replyBlocks 或 nextStep，不套用现状、原因、建议、下一步等固定栏目。普通概念问答、简单确认、已完成的辅助工作不附行动建议；正文已包含做法、检查点、验证方法或步骤时 nextAction 留空，换一种说法复述也算重复。只有正文尚未说明、且学生确需推进或排查的一个具体动作才放 nextAction；不要为填字段另外追加测试次数、新任务或确认操作。",
+    "来源 ID 只填在 support.sourceIds 中，且必须由本轮服务端提供并实际使用；正文不要出现 textbook:、lecture:、rubric: 或 web: 等内部 ID。可引用教材、讲授片段或已公布评价要求；没有依据时不编造出处，返回空 sourceIds。",
     "memoryUpdates 最多 2 条。AI 自己提出的建议、推测和未被学生采纳的方案不得写成学生决定；没有可靠新信息时返回空数组。",
   ].join("\n");
 }

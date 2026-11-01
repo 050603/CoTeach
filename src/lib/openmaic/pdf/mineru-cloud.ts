@@ -33,7 +33,36 @@ const MIME_MAP: Record<string, string> = {
   gif: 'image/gif',
 };
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+export type MinerUCloudCheckpoint = {
+  batchId: string;
+  fileName: string;
+  phase: 'created' | 'uploaded' | 'done';
+  uploadUrl?: string;
+  resultUrl?: string;
+  extractedPages?: number;
+  totalPages?: number;
+  state?: string;
+};
+
+export type MinerUCloudOptions = {
+  signal?: AbortSignal;
+  checkpoint?: MinerUCloudCheckpoint;
+  onCheckpoint?: (checkpoint: MinerUCloudCheckpoint) => Promise<void> | void;
+};
+
+function requestSignal(timeout: number, signal?: AbortSignal): AbortSignal {
+  return signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
+}
+
+async function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const finish = () => { signal?.removeEventListener('abort', abort); resolve(); };
+    const timer = setTimeout(finish, ms);
+    const abort = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); reject(signal?.reason ?? new Error('Aborted')); };
+    signal?.addEventListener('abort', abort, { once: true });
+  });
+}
 
 function extToMime(ext: string): string {
   return MIME_MAP[ext.toLowerCase()] ?? 'application/octet-stream';
@@ -42,21 +71,23 @@ function extToMime(ext: string): string {
 function isRetryable(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
   const msg = err.message.toLowerCase();
-  return ['fetch failed', 'econnreset', 'etimedout', 'timeout', 'aborted'].some((s) =>
+  return /http (?:429|50[0-9]|52[0-9])/.test(msg) || ['fetch failed', 'econnreset', 'etimedout', 'timeout', 'aborted', 'terminated'].some((s) =>
     msg.includes(s),
   );
 }
 
-async function fetchWithRetry<T>(fn: () => Promise<T>, context: string, attempts = 4): Promise<T> {
+async function fetchWithRetry<T>(fn: () => Promise<T>, context: string, attempts = 4, signal?: AbortSignal): Promise<T> {
   let lastErr: unknown;
   for (let i = 1; i <= attempts; i++) {
+    signal?.throwIfAborted();
     try {
       return await fn();
     } catch (err) {
+      signal?.throwIfAborted();
       lastErr = err;
       if (!isRetryable(err) || i === attempts) break;
       log.warn(`[MinerU Cloud] ${context} — retry ${i}/${attempts}:`, err);
-      await sleep(400 * i);
+      await sleep(400 * i, signal);
     }
   }
   const msg = lastErr instanceof Error ? lastErr.message : String(lastErr);
@@ -113,21 +144,24 @@ interface BatchExtractRow {
   state?: string;
   full_zip_url?: string;
   err_msg?: string;
+  extract_progress?: { extracted_pages?: number; total_pages?: number };
 }
 
-async function parseMinerUZip(zipUrl: string): Promise<ParsedPdfContent> {
+async function parseMinerUZip(zipUrl: string, signal?: AbortSignal): Promise<ParsedPdfContent> {
   log.info('[MinerU Cloud] Downloading result ZIP...');
 
-  const zipRes = await fetchWithRetry(
-    () => proxyFetch(zipUrl, { signal: AbortSignal.timeout(TIMEOUTS.zip) }),
-    'ZIP download',
+  // Fetch resolves at the headers. A dropped connection while consuming the
+  // body must retry the download too, reusing the completed external task.
+  const zipBuf = await fetchWithRetry(async () => {
+    const response = await proxyFetch(zipUrl, { signal: requestSignal(TIMEOUTS.zip, signal) });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(`HTTP ${response.status}`);
+    }
+    return Buffer.from(await response.arrayBuffer());
+  },
+    'ZIP download', 4, signal,
   );
-  if (!zipRes.ok) {
-    const text = await zipRes.text().catch(() => zipRes.statusText);
-    throw new Error(`MinerU Cloud ZIP download failed (${zipRes.status}): ${text.slice(0, 300)}`);
-  }
-
-  const zipBuf = Buffer.from(await zipRes.arrayBuffer());
   let zip: Awaited<ReturnType<typeof JSZip.loadAsync>>;
   try {
     zip = await JSZip.loadAsync(zipBuf);
@@ -137,30 +171,42 @@ async function parseMinerUZip(zipUrl: string): Promise<ParsedPdfContent> {
 
   const filePaths = Object.keys(zip.files).filter((p) => !zip.files[p].dir);
   const fullMdPath = filePaths.find((p) => /(^|\/)full\.md$/i.test(p));
-  const contentListPath = filePaths.find(
-    (p) => p.endsWith('_content_list.json') || /(^|\/)content_list\.json$/i.test(p),
-  );
+  // Archives may contain both schemas in either order. V1 is the canonical
+  // flat compatibility export; use V2 when it is the only readable export.
+  const contentListPaths = [
+    ...filePaths.filter((p) => /(?:^|[\/_])content_list\.json$/i.test(p)),
+    ...filePaths.filter((p) => /(?:^|[\/_])content_list_v2\.json$/i.test(p)),
+  ];
+  const contentListPath = contentListPaths[0];
 
-  if (!fullMdPath) {
+  if (!fullMdPath && !contentListPath) {
     throw new Error(
       `MinerU Cloud ZIP: full.md not found. Files: ${filePaths.slice(0, 10).join(', ')}`,
     );
   }
 
-  const mdContent = await zip.file(fullMdPath)!.async('string');
-  const dirPrefix = fullMdPath.includes('/')
-    ? fullMdPath.slice(0, fullMdPath.lastIndexOf('/') + 1)
+  const mdContent = fullMdPath ? await zip.file(fullMdPath)!.async('string') : '';
+  const documentPath = fullMdPath ?? contentListPath!;
+  const dirPrefix = documentPath.includes('/')
+    ? documentPath.slice(0, documentPath.lastIndexOf('/') + 1)
     : '';
 
   // Parse content_list.json if present
   let contentList: unknown;
-  if (contentListPath) {
-    const raw = await zip.file(contentListPath)!.async('string');
+  for (const path of contentListPaths) {
     try {
-      contentList = JSON.parse(raw);
+      const parsed: unknown = JSON.parse(await zip.file(path)!.async('string'));
+      if (Array.isArray(parsed) && parsed.length) { contentList = parsed; break; }
     } catch {
-      log.warn('[MinerU Cloud] content_list JSON parse failed, continuing with markdown only');
+      log.warn('[MinerU Cloud] content_list JSON unreadable, checking the remaining structured exports');
     }
+  }
+
+  let middleJson: unknown;
+  const middlePath = filePaths.find((path) => /(?:^|[\/_])(?:middle(?:_json)?|layout)\.json$/i.test(path));
+  if (middlePath) {
+    try { middleJson = JSON.parse(await zip.file(middlePath)!.async('string')); }
+    catch { log.warn('[MinerU Cloud] middle/layout JSON unreadable; preserving missing-geometry diagnostics'); }
   }
 
   // Helper to read an image from the ZIP by relative path
@@ -206,6 +252,7 @@ async function parseMinerUZip(zipUrl: string): Promise<ParsedPdfContent> {
     md_content: mdContent,
     images: imageData,
     content_list: contentList,
+    middle_json: middleJson,
   });
   return {
     ...parsed,
@@ -229,6 +276,7 @@ export async function parseWithMinerUCloud(
   config: PDFParserConfig,
   documentBuffer: Buffer,
   sourceFileName?: string,
+  options: MinerUCloudOptions = {},
 ): Promise<ParsedPdfContent> {
   const token = config.apiKey;
   if (!token) {
@@ -240,61 +288,44 @@ export async function parseWithMinerUCloud(
 
   log.info(`[MinerU Cloud] Starting parse: ${uploadFileName} (${documentBuffer.byteLength} bytes)`);
 
-  // Step 1: Create batch — request presigned upload URL
-  const batchData = await fetchWithRetry(async () => {
-    const res = await proxyFetch(`${apiRoot}/file-urls/batch`, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        files: [{ name: uploadFileName }],
-        enable_formula: true,
-        enable_table: true,
-        model_version: 'vlm',
-        language: 'ch',
-      }),
-      signal: AbortSignal.timeout(TIMEOUTS.batch),
-    });
-    return readMinerUJson<{ batch_id: string; file_urls?: string[]; files?: string[] }>(
-      res,
-      'file-urls/batch',
-    );
-  }, 'create batch');
-
-  const uploadUrls = batchData.file_urls ?? batchData.files;
-  if (!batchData.batch_id || !uploadUrls?.length) {
-    throw new Error('MinerU Cloud batch response missing batch_id or upload URLs');
+  options.signal?.throwIfAborted();
+  let checkpoint = options.checkpoint;
+  const save = async (value: MinerUCloudCheckpoint) => {
+    options.signal?.throwIfAborted();
+    checkpoint = value;
+    await options.onCheckpoint?.(value);
+  };
+  if (!checkpoint) {
+    const batchData = await fetchWithRetry(async () => {
+      const res = await proxyFetch(`${apiRoot}/file-urls/batch`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ files: [{ name: uploadFileName, is_ocr: true }], enable_formula: true, enable_table: true, model_version: 'vlm', language: 'ch' }),
+        signal: requestSignal(TIMEOUTS.batch, options.signal),
+      });
+      return readMinerUJson<{ batch_id: string; file_urls?: string[]; files?: string[] }>(res, 'file-urls/batch');
+    }, 'create batch', 4, options.signal);
+    const uploadUrls = batchData.file_urls ?? batchData.files;
+    if (!batchData.batch_id || !uploadUrls?.length) throw new Error('MinerU Cloud batch response missing batch_id or upload URLs');
+    await save({ batchId: batchData.batch_id, fileName: uploadFileName, phase: 'created', uploadUrl: uploadUrls[0] });
   }
-
-  log.info(`[MinerU Cloud] Batch ${batchData.batch_id} created, uploading document...`);
-
-  // Step 2: Upload document to presigned URL
-  const putRes = await fetchWithRetry(
-    () =>
-      proxyFetch(uploadUrls[0], {
-        method: 'PUT',
-        body: new Blob([
-          documentBuffer.buffer.slice(
-            documentBuffer.byteOffset,
-            documentBuffer.byteOffset + documentBuffer.byteLength,
-          ) as ArrayBuffer,
-        ]),
-        signal: AbortSignal.timeout(TIMEOUTS.upload),
-        // No Content-Type — presigned OSS URLs are sensitive to headers in the signature
-      }),
-    'presigned upload',
-    5,
-  );
-  if (!putRes.ok) {
-    const text = await putRes.text().catch(() => putRes.statusText);
-    throw new Error(`MinerU Cloud upload failed (${putRes.status}): ${text.slice(0, 400)}`);
+  if (!checkpoint) throw new Error('MinerU Cloud checkpoint missing');
+  if (checkpoint.fileName !== uploadFileName) throw new Error('MinerU Cloud checkpoint file identity mismatch');
+  if (checkpoint.phase === 'done' && checkpoint.resultUrl) return parseMinerUZip(checkpoint.resultUrl, options.signal);
+  if (checkpoint.phase === 'created') {
+    if (!checkpoint.uploadUrl) throw new Error('MinerU Cloud checkpoint upload URL missing');
+    const uploadUrl = checkpoint.uploadUrl;
+    await fetchWithRetry(async () => {
+      const response = await proxyFetch(uploadUrl, {
+        method: 'PUT', body: new Blob([new Uint8Array(documentBuffer)]),
+        signal: requestSignal(TIMEOUTS.upload, options.signal),
+      });
+      if (!response.ok) throw new Error(`MinerU Cloud upload HTTP ${response.status}`);
+    }, 'presigned upload', 5, options.signal);
+    await save({ ...checkpoint, phase: 'uploaded', uploadUrl: undefined });
+    await sleep(1_500, options.signal);
   }
-
-  // Give the backend a moment to register the upload
-  await sleep(1_500);
-
+  const batchId = checkpoint.batchId;
   // Step 3: Poll for completion
   log.info(`[MinerU Cloud] Upload complete, polling for results...`);
   const deadline = Date.now() + POLL_MAX_MS;
@@ -303,9 +334,9 @@ export async function parseWithMinerUCloud(
   while (Date.now() < deadline) {
     const statusData = await fetchWithRetry(
       async () => {
-        const res = await proxyFetch(`${apiRoot}/extract-results/batch/${batchData.batch_id}`, {
+        const res = await proxyFetch(`${apiRoot}/extract-results/batch/${batchId}`, {
           headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-          signal: AbortSignal.timeout(TIMEOUTS.poll),
+          signal: requestSignal(TIMEOUTS.poll, options.signal),
         });
         return readMinerUJson<{ extract_result?: BatchExtractRow | BatchExtractRow[] }>(
           res,
@@ -313,7 +344,7 @@ export async function parseWithMinerUCloud(
         );
       },
       'poll batch',
-      3,
+      3, options.signal,
     );
 
     const rows = statusData.extract_result;
@@ -324,13 +355,14 @@ export async function parseWithMinerUCloud(
       list[0];
 
     if (!row?.state) {
-      await sleep(POLL_INTERVAL_MS);
+      await sleep(POLL_INTERVAL_MS, options.signal);
       continue;
     }
 
+    await save({ ...checkpoint!, state: row.state, extractedPages: row.extract_progress?.extracted_pages, totalPages: row.extract_progress?.total_pages });
     if (row.state !== lastState) {
       lastState = row.state;
-      log.info(`[MinerU Cloud] Batch ${batchData.batch_id} → ${row.state}`);
+      log.info(`[MinerU Cloud] Batch ${batchId} → ${row.state}`);
     }
 
     if (row.state === 'failed') {
@@ -338,13 +370,14 @@ export async function parseWithMinerUCloud(
     }
 
     if (row.state === 'done' && row.full_zip_url) {
-      return parseMinerUZip(row.full_zip_url);
+      await save({ ...checkpoint!, phase: 'done', resultUrl: row.full_zip_url });
+      return parseMinerUZip(row.full_zip_url, options.signal);
     }
 
-    await sleep(POLL_INTERVAL_MS);
+    await sleep(POLL_INTERVAL_MS, options.signal);
   }
 
   throw new Error(
-    `MinerU Cloud timed out after ${POLL_MAX_MS / 1000}s (batch: ${batchData.batch_id})`,
+    `MinerU Cloud timed out after ${POLL_MAX_MS / 1000}s (batch: ${batchId})`,
   );
 }

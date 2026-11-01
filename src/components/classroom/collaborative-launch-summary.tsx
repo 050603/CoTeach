@@ -19,7 +19,7 @@ export function CollaborativeLaunchSummary({ course, compact = false, presentati
     <section><h3 className="font-semibold">课堂安排 · 共 {plan.totalMinutes} 分钟</h3><ol className="mt-2 grid gap-2 sm:grid-cols-2">{plan.stages.map((stage, index) => <li className="rounded-lg border border-[var(--pbl-border)] px-3 py-2" key={stage.key}><span>{index + 1}. {stage.title}</span><span className="ml-3 whitespace-nowrap text-[var(--pbl-text-muted)]">{stage.durationMin} 分钟</span></li>)}</ol></section>
     {plan.evaluationCriteria ? <section><h3 className="font-semibold">成果评价</h3><p className="mt-1 whitespace-pre-wrap break-words">{plan.evaluationCriteria}</p></section> : null}
   </div>;
-  const classes = "min-w-0 rounded-xl border border-[var(--pbl-border)] bg-white p-5 text-[var(--pbl-text)] sm:p-6";
+  const classes = "min-w-0 rounded-xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-5 text-[var(--pbl-text)] sm:p-6";
   return compact ? <details className={classes}><summary className="min-h-11 cursor-pointer font-semibold">项目任务与学习目标</summary><div className="mt-4">{contents}</div></details>
     : <section aria-label="项目启动说明" className={`${classes}${presentation ? " min-h-0 flex-1 overflow-auto" : ""}`}><h2 className={presentation ? "mb-6 text-[clamp(24px,3vw,40px)] font-bold" : "mb-4 text-lg font-semibold"}>项目启动说明</h2>{contents}</section>;
 }

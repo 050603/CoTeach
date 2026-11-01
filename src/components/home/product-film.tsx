@@ -5,7 +5,7 @@ import { Play } from "lucide-react";
 import { CosmicReveal } from "./cosmic-reveal";
 import styles from "./product-film.module.css";
 
-const VIDEO_SRC = "/media/coteach/overview-v5.2.mp4";
+const VIDEO_SRC = "/media/coteach/overview-v7.2.mp4";
 
 export function ProductFilm() {
   const video = useRef<HTMLVideoElement>(null);
@@ -32,7 +32,7 @@ export function ProductFilm() {
       </div>
       <div className={styles.player}>
         <video ref={video} controls playsInline preload="none" width={1920} height={1080}
-          poster="/media/coteach/overview-v5.2.webp" aria-label="CoTeach 系统介绍视频"
+          poster="/media/coteach/overview-v7.2.webp" aria-label="CoTeach 系统介绍视频"
           onPlay={() => setStarted(true)} onError={() => setFailed(true)}>
           <source src={VIDEO_SRC} type="video/mp4" onError={() => setFailed(true)} />
           当前浏览器不支持视频播放，请<a href={VIDEO_SRC}>打开视频</a>观看。

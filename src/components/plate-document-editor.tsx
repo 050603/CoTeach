@@ -518,6 +518,7 @@ export const PlateDocumentEditor = React.forwardRef<PlateDocumentEditorHandle, P
           .map((comment) => ({
           id: comment.id,
           contentRich: [{ type: 'p', children: [{ text: comment.content }] }],
+          support: comment.support,
           createdAt: new Date(comment.createdAt),
           discussionId: thread.id,
           isEdited: false,

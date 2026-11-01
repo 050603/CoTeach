@@ -71,6 +71,7 @@ export async function embedTextbookTexts(
   inputs: readonly string[],
   options: { signal?: AbortSignal } = {},
 ): Promise<{ profile: TextbookEmbeddingProfile; vectors: number[][] }> {
+  options.signal?.throwIfAborted();
   if (inputs.length === 0) throw new Error("至少需要一段非空文本才能生成向量。");
   if (inputs.length > 32 || inputs.some((text) => !text.trim() || text.length > 16_000)) {
     throw new Error("教材向量批次无效：每批最多 32 段，每段最多 16000 个字符。");
@@ -82,6 +83,7 @@ export async function embedTextbookTexts(
   const timeout = setTimeout(() => controller.abort(new Error("教材向量请求超时。")), 45_000);
   const onAbort = () => controller.abort(options.signal?.reason);
   options.signal?.addEventListener("abort", onAbort, { once: true });
+  if (options.signal?.aborted) onAbort();
   try {
     const response = await proxyFetch(endpoint(provider.baseUrl), {
       method: "POST",
@@ -97,10 +99,16 @@ export async function embedTextbookTexts(
       }),
       signal: controller.signal,
     });
-    const payload = await response.json().catch(() => null) as {
+    controller.signal.throwIfAborted();
+    const payload = await response.json().catch((error: unknown) => {
+      controller.signal.throwIfAborted();
+      if (error instanceof Error && error.name === "AbortError") throw error;
+      return null;
+    }) as {
       data?: Array<{ index?: number; embedding?: unknown }>;
       error?: { message?: string };
     } | null;
+    controller.signal.throwIfAborted();
     if (!response.ok) {
       throw new Error(payload?.error?.message?.slice(0, 500) || `教材向量服务返回 ${response.status}。`);
     }

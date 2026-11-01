@@ -23,6 +23,26 @@ const legacyPblOutline: SceneOutline = {
 };
 
 describe("PBL outline fallbacks", () => {
+  it("adds difficulty-based board planning only to a pinned new outline request", async () => {
+    let capturedSystem = "";
+    let capturedUser = "";
+    const requirements = { requirement: "推导变量之间的关系", whiteboardTeachingPolicy: 'reasoning-board-v1' as const };
+    const result = await generateSceneOutlinesFromRequirements(requirements, "实际原文", undefined, async (system, user) => {
+      capturedSystem = system;
+      capturedUser = user;
+      return JSON.stringify({ languageDirective: "中文", outlines: [{
+        id: "reasoning", type: "slide", title: "变量推导", description: "从已知条件推到结论", keyPoints: ["条件", "结论"], order: 0,
+      }] });
+    });
+    const baseline = buildOpenMaicBaselineOutlinePrompt(requirements, { pdfText: "实际原文" });
+    expect(capturedSystem.startsWith(baseline.system)).toBe(true);
+    expect(capturedUser).toBe(baseline.user);
+    expect(capturedSystem).toContain('Reasoning whiteboard policy (reasoning-board-v1)');
+    expect(capturedSystem).toContain('Speech length and missing PPT detail alone never justify opening it');
+    expect(result.success).toBe(true);
+    expect(result.data?.outlines[0]?.title).toBe("变量推导");
+  });
+
   it("uses question workload only when quiz duration is unspecified", () => {
     const quiz: SceneOutline = { id: "quiz", type: "quiz", title: "核验", description: "一道选择题", keyPoints: [], order: 0,
       quizConfig: { questionCount: 1, questionTypes: ['single'], difficulty: 'easy' },

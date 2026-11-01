@@ -4,6 +4,9 @@ import { findSpeechCueAnchorRange } from './speech-cue-boundaries';
 import { compileWhiteboardDiagram, parseWhiteboardDiagram, whiteboardDiagramElementId, whiteboardDiagramKeyEntries } from '../whiteboard/diagram';
 import { orderedActionExecutionEntries } from '../whiteboard/action-timeline';
 import { auditWhiteboardLayout } from '../whiteboard/layout';
+import { compileWhiteboardReasoning, parseWhiteboardReasoning, parseWhiteboardTeachingIntent,
+  whiteboardReasoningElementId, type WhiteboardFormulaMeasurements } from '../whiteboard/reasoning';
+import { auditWhiteboardContent } from '../whiteboard/quality';
 import type {
   SceneOutline,
   TeachingToolKind,
@@ -38,7 +41,11 @@ function normalizeWhiteboardPlan(value: unknown): TeachingToolPlanItem['whiteboa
   if (typeof raw.title !== 'string' || !raw.title.trim() || !Array.isArray(raw.steps) || !exit) return undefined;
   const diagram = raw.diagram === undefined ? undefined : parseWhiteboardDiagram(raw.diagram);
   if (raw.diagram !== undefined && !diagram) return undefined;
-  const diagramKeys = new Set(diagram ? whiteboardDiagramKeyEntries(diagram).map((entry) => entry.key) : []);
+  const reasoning = raw.reasoning === undefined ? undefined : parseWhiteboardReasoning(raw.reasoning);
+  const teaching = raw.teaching === undefined ? undefined : parseWhiteboardTeachingIntent(raw.teaching);
+  if (raw.reasoning !== undefined && !reasoning || reasoning && diagram || raw.teaching !== undefined && !teaching) return undefined;
+  const diagramKeys = new Set(reasoning ? reasoning.objects.map((item) => item.key)
+    : diagram ? whiteboardDiagramKeyEntries(diagram).map((entry) => entry.key) : []);
   const keys = (value: unknown): string[] | undefined => Array.isArray(value)
     && value.every((key) => typeof key === 'string' && key.trim() && diagramKeys.has(key.trim()))
     ? value.map((key) => (key as string).trim()) : undefined;
@@ -48,13 +55,14 @@ function normalizeWhiteboardPlan(value: unknown): TeachingToolPlanItem['whiteboa
     const content = typeof step?.content === 'string' ? step.content.trim() : '';
     const reveal = step?.reveal === undefined ? undefined : keys(step.reveal);
     const emphasize = step?.emphasize === undefined ? undefined : keys(step.emphasize);
-    if (!step || !anchor || (diagram ? !reveal?.length && !emphasize?.length : !content)
+    if (!step || !anchor || (diagram || reasoning ? !reveal?.length && !emphasize?.length : !content)
       || step?.reveal !== undefined && !reveal || step?.emphasize !== undefined && !emphasize) return [];
     return [{ ...anchor, ...(content ? { content } : {}), ...(reveal ? { reveal } : {}), ...(emphasize ? { emphasize } : {}),
       ...(typeof step.title === 'string' && step.title.trim() ? { title: step.title.trim() } : {}) }];
   });
   if (!steps.length || steps.length !== raw.steps.length) return undefined;
-  return { title: raw.title.trim(), ...(diagram ? { diagram } : {}), steps, exit };
+  return { title: raw.title.trim(), ...(teaching ? { teaching } : {}), ...(reasoning ? { reasoning } : {}),
+    ...(diagram ? { diagram } : {}), steps, exit };
 }
 
 export function normalizeTeachingToolPlan(
@@ -213,6 +221,9 @@ function sameDiagramPayload(actual: Action, expected: Action): boolean {
     return actual.shape === expected.shape && actual.fillColor === expected.fillColor;
   }
   if (actual.type === 'wb_draw_image' && expected.type === 'wb_draw_image') return actual.src === expected.src;
+  if (actual.type === 'wb_draw_latex' && expected.type === 'wb_draw_latex') return actual.latex === expected.latex && actual.color === expected.color;
+  if (actual.type === 'wb_draw_code' && expected.type === 'wb_draw_code') return actual.code === expected.code
+    && actual.language === expected.language && actual.fontSize === expected.fontSize;
   if (actual.type === 'wb_draw_line' && expected.type === 'wb_draw_line') {
     return JSON.stringify(actual.startAnchor) === JSON.stringify(expected.startAnchor)
       && JSON.stringify(actual.endAnchor) === JSON.stringify(expected.endAnchor)
@@ -286,9 +297,13 @@ function findDiagramPlanIssues(plan: TeachingToolPlanItem, actions: ReadonlyArra
     if (primary.has(elementId) && !firstVisible.has(elementId)) {
       firstVisible.set(elementId, isWhiteboardAction(at) ? binding.position(at) : undefined);
     }
-    if (action.type === 'wb_draw_line' && relationIds.has(elementId)
-      && [action.startAnchor, action.endAnchor].some((anchor) => !anchor || !visible.has(anchor.elementId))) {
-      issues.push(`白板“${board.title}”的关系“${elementId}”在端点显示之前出现`);
+    if (action.type === 'wb_draw_line' && relationIds.has(elementId)) {
+      const relation = board.diagram!.panels.flatMap((panel) => panel.relations ?? [])
+        .find((relation) => whiteboardDiagramElementId(prefix, relation.key) === elementId);
+      const missingEndpoint = action.groupId?.endsWith(':route') && relation
+        ? [relation.from, relation.to].some((key) => !visible.has(whiteboardDiagramElementId(prefix, key)))
+        : [action.startAnchor, action.endAnchor].some((anchor) => !anchor || !visible.has(anchor.elementId));
+      if (missingEndpoint) issues.push(`白板“${board.title}”的关系“${elementId}”在端点显示之前出现`);
     }
   };
   for (const { action, speechBindingValid } of execution) {
@@ -332,10 +347,15 @@ function findDiagramPlanIssues(plan: TeachingToolPlanItem, actions: ReadonlyArra
 }
 
 /** Inspect each saved board step, rather than accepting one draw for the whole page. */
-export function findWhiteboardPlanIssues(plan: TeachingToolPlanItem, actions: ReadonlyArray<Action>): string[] {
+export function findWhiteboardPlanIssues(
+  plan: TeachingToolPlanItem,
+  actions: ReadonlyArray<Action>,
+  formulaMeasurements?: WhiteboardFormulaMeasurements,
+): string[] {
   if (plan.tool !== 'whiteboard') return [];
   if (!plan.whiteboard && plan.whiteboardValidationIssues?.length) return [...plan.whiteboardValidationIssues];
   if (!plan.whiteboard) return [];
+  if (plan.whiteboard.reasoning) return findReasoningPlanIssues(plan, actions, formulaMeasurements);
   if (plan.whiteboard.diagram) return findDiagramPlanIssues(plan, actions);
   const issues: string[] = [];
   const board = plan.whiteboard;
@@ -380,6 +400,103 @@ export function findWhiteboardPlanIssues(plan: TeachingToolPlanItem, actions: Re
     issues.push(`白板“${board.title}”缺少有效的返回 PPT 锚点`);
   }
   return issues;
+}
+
+function findReasoningPlanIssues(plan: TeachingToolPlanItem, actions: ReadonlyArray<Action>,
+  measuredFormulas?: WhiteboardFormulaMeasurements): string[] {
+  const board = plan.whiteboard!;
+  const binding = narrationBindingContext(actions);
+  const open = actions.find((action) => action.type === 'wb_open' && binding.matches(action, board.steps[0]));
+  const prefix = open?.id.replace(/:open$/, '') ?? plan.id?.replace(/:plan$/, '') ?? 'unresolved-whiteboard';
+  const scoped = actions.filter((action) => action.id.startsWith(`${prefix}:`)
+    || ('elementId' in action && action.elementId?.startsWith(`${prefix}:`)));
+  // Restored actions can supply dimensions for formulas that were drawn. Fresh
+  // authoring also knows measured formulas omitted for a real capacity failure;
+  // retain that evidence rather than misreporting them as unmeasured.
+  const formulaMeasurements: WhiteboardFormulaMeasurements = {};
+  for (const action of scoped) if (action.type === 'wb_draw_latex') formulaMeasurements[action.latex] = {
+    width: action.width ?? 0, height: action.height ?? 0 };
+  Object.assign(formulaMeasurements, measuredFormulas);
+  const expected = compileWhiteboardReasoning({ id: prefix, title: board.title, teaching: board.teaching,
+    reasoning: board.reasoning!, steps: board.steps.map((step) => ({ ...step, reveal: step.reveal ?? [] })),
+    exit: board.exit, formulaMeasurements });
+  const issues = [...expected.issues];
+  const exitPosition = binding.position(board.exit);
+  let previous: NarrationPosition | undefined;
+  for (const step of board.steps) {
+    const position = binding.position(step);
+    if (!position) issues.push(`白板“${board.title}”的步骤缺少有效的逐项讲词绑定：${step.speechAnchor.quote}`);
+    else {
+      if (previous && (position.speech < previous.speech
+        || position.speech === previous.speech && position.character <= previous.character)) {
+        issues.push(`白板“${board.title}”的推演步骤与实际讲词顺序不一致`);
+      }
+      if (exitPosition && (position.speech > exitPosition.speech
+        || position.speech === exitPosition.speech && position.character >= exitPosition.character)) {
+        issues.push(`白板“${board.title}”的推演步骤位于返回 PPT 之后`);
+      }
+      previous = position;
+    }
+  }
+  if (!exitPosition) issues.push(`白板“${board.title}”缺少有效的返回 PPT 锚点`);
+  const execution = orderedActionExecutionEntries(actions);
+  for (const draw of expected.actions) {
+    const elementId = 'elementId' in draw ? draw.elementId : undefined;
+    if (!execution.some(({ action, speechBindingValid }) => speechBindingValid !== false && isWhiteboardAction(action)
+      && scoped.includes(action)
+      && (elementId ? 'elementId' in action && action.elementId === elementId : action.id === draw.id)
+      && binding.matches(action, draw) && sameDiagramPayload(action, draw))) {
+      issues.push(`白板“${board.title}”缺少推演内容或正确的讲词绑定：${elementId ?? draw.type}`);
+    }
+  }
+  const identities = board.reasoning!.objects.map((object) => {
+    const logicalId = whiteboardReasoningElementId(prefix, object.key);
+    // Code versions share their root's visible element, while independent
+    // blocks may contain identical code. Match both identity and version.
+    const written = expected.actions.find((action) => action.id.startsWith(`${logicalId}:write-`));
+    const elementId = written && 'elementId' in written ? written.elementId : logicalId;
+    return { object, elementId };
+  });
+  const firstVisible = new Map<string, Action>();
+  const visibleElements = new Map<string, Action>();
+  let boardOpen = false;
+  const register = (draw: Action, at: Action) => {
+    for (const { object, elementId } of identities) {
+      if (!('elementId' in draw) || draw.elementId !== elementId || firstVisible.has(object.key)) continue;
+      if (object.kind === 'code' && (draw.type !== 'wb_draw_code' || draw.code !== object.code || draw.language !== object.language)) continue;
+      firstVisible.set(object.key, at);
+    }
+  };
+  for (const { action, speechBindingValid } of execution) {
+    if (!isWhiteboardAction(action) || speechBindingValid === false) continue;
+    if (action.type === 'wb_clear') visibleElements.clear();
+    else if (action.type === 'wb_delete') visibleElements.delete(action.elementId);
+    else if (action.type === 'wb_open') {
+      boardOpen = true;
+      for (const draw of visibleElements.values()) register(draw, action);
+    } else if (action.type === 'wb_close') boardOpen = false;
+    else if (action.type.startsWith('wb_draw_')) {
+      const elementId = 'elementId' in action && action.elementId ? action.elementId : action.id;
+      visibleElements.set(elementId, action);
+      if (boardOpen) register(action, action);
+    }
+  }
+  for (const object of board.reasoning!.objects) {
+    const first = firstVisible.get(object.key);
+    const step = board.steps.find((step) => step.reveal?.includes(object.key));
+    if (!first || !isWhiteboardAction(first) || !step || !binding.matches(first, step)) issues.push(`白板“${board.title}”的“${object.key}”未在指定步骤首次显示`);
+  }
+  const scopedIds = new Set(scoped.map((action) => action.id));
+  issues.push(...auditWhiteboardLayout(actions).filter((issue) => issue.actionIds.some((id) => scopedIds.has(id))).map((issue) => issue.message));
+  issues.push(...auditWhiteboardContent(scoped).map((issue) => issue.message));
+  // Preserve original required items even when a candidate returns a shorter board.
+  const visible = scoped.map((action) => action.type === 'wb_draw_text' ? visibleText(action.content)
+    : action.type === 'wb_draw_latex' ? visibleText(action.latex) : action.type === 'wb_draw_code' ? visibleText(action.code)
+      : action.type === 'wb_draw_image' ? action.src : '').join('');
+  for (const content of plan.required === false ? [] : plan.content) {
+    if (!visible.includes(visibleText(content))) issues.push(`白板“${board.title}”未展示原计划要点“${content}”`);
+  }
+  return [...new Set(issues)];
 }
 
 const WHITEBOARD_VISIBLE_ACTIONS = new Set<Action['type']>([

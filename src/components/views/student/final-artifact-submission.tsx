@@ -53,13 +53,14 @@ export function FinalArtifactSubmission({
     }
   }
 
-  const uploadControl = <label className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-student)] px-4 text-sm font-semibold text-white transition hover:bg-[var(--pbl-student-hover)] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--pbl-student)] has-[:disabled]:cursor-wait has-[:disabled]:opacity-60">{busy ? <LoaderCircle className="animate-spin" size={17} /> : <Upload size={17} />}{busy ? "上传中…" : compact ? "上传材料" : "选择成果文件"}<input accept=".pdf,.doc,.docx,.pptx,.xlsx,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif,.mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.txt,.md,.csv,.json,.xml,.yaml,.yml,.sql,.py,.js,.jsx,.ts,.tsx,.html,.css,.java,.c,.cpp,.h" className="sr-only" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void submit(file); }} type="file" />
+  const uploadControl = <label className="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-student)] px-4 text-sm font-semibold text-[var(--pbl-on-color)] transition hover:bg-[var(--pbl-student-hover)] focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--pbl-student)] has-[:disabled]:cursor-wait has-[:disabled]:opacity-60">{busy ? <LoaderCircle className="animate-spin" size={17} /> : <Upload size={17} />}{busy ? "上传中…" : compact ? "上传材料" : "选择成果文件"}<input accept=".pdf,.doc,.docx,.pptx,.xlsx,.zip,.rar,.7z,.png,.jpg,.jpeg,.webp,.gif,.mp4,.mov,.webm,.mp3,.wav,.m4a,.ogg,.txt,.md,.csv,.json,.xml,.yaml,.yml,.sql,.py,.js,.jsx,.ts,.tsx,.html,.css,.java,.c,.cpp,.h" className="sr-only" disabled={busy} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void submit(file); }} type="file" />
   </label>;
 
   if (compact) return <div className="flex min-w-0 flex-wrap items-center gap-2">{uploadControl}{message ? <span aria-live="polite" className={`max-w-[22rem] text-xs ${message.tone === "ok" ? "text-emerald-700" : "text-rose-700"}`} role={message.tone === "error" ? "alert" : undefined}>{message.text}</span> : null}</div>;
 
   return (
     <CollaborationDialog
+      light={variant === "artifact"}
       title={variant === "showcase" ? "上传汇报材料" : "提交其他成果"}
       trigger={
         <button className="inline-flex min-h-11 items-center justify-center gap-2 rounded-[var(--radius-sm)] border border-[var(--pbl-border-strong)] bg-[var(--pbl-surface)] px-3.5 text-[13px] font-semibold text-[var(--pbl-text)] transition hover:bg-[var(--pbl-surface-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-student)]" type="button">

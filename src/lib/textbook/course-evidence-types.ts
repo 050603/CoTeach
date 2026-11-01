@@ -38,7 +38,7 @@ export type CourseEvidenceSourceSequence = {
   steps: CourseEvidenceFigureSequence["steps"];
 };
 
-export type CourseEvidenceSource = {
+export type CourseEvidenceSource = import('./quality').TextbookBlockSourceLocation & {
   textbookId: string;
   textbookTitle: string;
   revisionId: string;
@@ -282,7 +282,8 @@ export function formatCourseEvidenceContext(
     const sourceBlocks = new Map<string, { sourceBlockId: string; content: string; source: CourseEvidenceSource }>();
     for (const item of referencedItems) for (const block of item.completeSourceBlocks ?? []) {
       const source = block.source ?? { ...item.source, sourceBlockId: block.sourceBlockId,
-        sourceBlockPosition: undefined, sourceBlockIds: undefined };
+        sourceBlockPosition: undefined, sourceBlockIds: undefined,
+        pageNumber: undefined, bbox: undefined, extractionMethod: undefined };
       sourceBlocks.set(`${source.revisionId}:${block.sourceBlockId}`, {
         sourceBlockId: block.sourceBlockId, content: block.content, source: { ...source, quote: undefined },
       });

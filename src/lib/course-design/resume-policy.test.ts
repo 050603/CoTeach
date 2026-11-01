@@ -41,6 +41,15 @@ const validOutlines: SceneOutline[] = [
 ];
 
 describe("quick-design resume policy", () => {
+  it("preserves the pinned whiteboard contract when matching saved requests", () => {
+    const legacy = { courseId: 'course', teacherBrief: '保留已保存首稿' };
+    const pinned = { ...legacy, whiteboardTeachingPolicy: 'reasoning-board-v1' };
+    expect(isSameCourseDesignRequest(legacy, { ...legacy })).toBe(true);
+    expect(isSameCourseDesignRequest(pinned, { ...pinned })).toBe(true);
+    expect(isSameCourseDesignRequest(legacy, pinned)).toBe(false);
+    expect(isSameCourseDesignRequest(pinned, legacy)).toBe(false);
+  });
+
   it("reuses any saved middle-stage checkpoint only when its hard gate still passes", () => {
     const trace = [
       { step: "knowledgePoints", status: "completed" },

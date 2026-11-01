@@ -50,8 +50,9 @@ export async function sendOrRecoverDocumentRequest<T extends DocumentTransportRe
       submitHeaders.append('Prefer', 'respond-async');
     }
     const init = { ...(post ? { ...input.submit, headers: submitHeaders } : { cache: 'no-store' as const }), signal: input.signal };
-    const response = post && input.onText
-      ? await fetchCollaborationStream('/api/ai-collaboration/document', init, { timeoutMs: remaining(), onText: input.onText })
+    const response = input.onText
+      ? await fetchCollaborationStream(post ? '/api/ai-collaboration/document' : input.statusUrl, init,
+        { timeoutMs: remaining(), onText: input.onText })
       : await boundedFetch(post ? '/api/ai-collaboration/document' : input.statusUrl, init,
         Math.min(DOCUMENT_RECEIPT_TIMEOUT_MS, remaining()));
     const payload = await response.json() as T;

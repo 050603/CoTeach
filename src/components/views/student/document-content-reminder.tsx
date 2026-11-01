@@ -23,7 +23,7 @@ export function DocumentContentReminder({ event, onDismiss, onExplain }: {
   }
   return (
     <Dialog open onOpenChange={open => { if (!open) onDismiss(); }}>
-      <DialogContent className="z-[80] sm:max-w-xl">
+      <DialogContent className="pbl-classroom-light z-[80] sm:max-w-xl">
         <DialogHeader>
           <DialogTitle>请规范使用外部内容和 AI</DialogTitle>
           <DialogDescription>疑似核心内容直接粘贴，来源待核实。这是一条提醒，不代表认定违规，也不会自动扣分。</DialogDescription>

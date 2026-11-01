@@ -68,6 +68,7 @@ export function canResumeAfterValidatedTeachingOutline(input: {
 function normalizedRequest(value: unknown): {
   courseId: string;
   generationModelString: string | null;
+  whiteboardTeachingPolicy: 'reasoning-board-v1' | null;
   systemMode: "new";
   generationMode: "standard" | "deep-interaction";
   generationScope: "full-course" | "test-lesson";
@@ -96,6 +97,7 @@ function normalizedRequest(value: unknown): {
     ? request.supplementalAnswers as Record<string, unknown> : {};
   return {
     courseId: request.courseId,
+    whiteboardTeachingPolicy: request.whiteboardTeachingPolicy === 'reasoning-board-v1' ? 'reasoning-board-v1' : null,
     generationModelString: typeof request.generationModelString === "string"
       ? request.generationModelString.trim() || null
       : null,

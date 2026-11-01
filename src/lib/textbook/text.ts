@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { ParsedTextbookBlock, ParsedTextbookSection, TextbookRetrievalChunk } from "./types";
 import { extractOrderedSourceSequences } from "./figure-sequence";
+import { isTextbookBlockUsable } from "./quality";
+import { assembleTextbookLogicalBlocks } from "./logical-blocks";
 
 export function normalizeTextbookText(value: string): string {
   return value.normalize("NFKC").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").replace(/\s+/g, " ").trim();
@@ -57,15 +59,20 @@ export function buildRetrievalChunks(
   const target = options.targetCharacters ?? 1_000;
   const maximum = Math.max(target, options.maximumCharacters ?? 1_200);
   const sectionTitles = new Map(sections.map((section) => [section.key, section.path]));
+  const logicalUnits = assembleTextbookLogicalBlocks(blocks.map((block) => ({ block, id: block.key,
+    sectionId: block.sectionKey, type: block.type, content: block.content, position: block.position, metadata: block.metadata })));
+  const physicalKeysByAnchor = new Map(logicalUnits.map((unit) => [unit.blocks[0]!.key, unit.blocks.map((block) => block.key)]));
   const semanticKeys = new Map<string, string[]>();
-  const blocksBySection = Map.groupBy(blocks.filter((block) => !block.metadata.isDirectory),
-    (block) => block.sectionKey ?? "");
+  const blocksBySection = Map.groupBy(logicalUnits, (unit) => unit.blocks[0]!.sectionKey ?? "");
   for (const sectionBlocks of blocksBySection.values()) {
-    for (const sequence of extractOrderedSourceSequences(sectionBlocks.map((block) => ({
-      id: block.key, position: block.position, blockType: block.type, content: block.content,
-    })))) {
+    for (const sequence of extractOrderedSourceSequences(sectionBlocks.map((unit) => {
+      const block = unit.blocks[0]!;
+      const usable = unit.blocks.every((physical) => isTextbookBlockUsable(physical.metadata));
+      return { id: block.key, position: block.position, blockType: usable ? block.type : "TITLE", content: usable ? unit.content : "" };
+    }))) {
       const keys = [...new Set(sequence.steps.flatMap((step) =>
-        [step.sourceBlockId, step.excerptBlockId].filter((key): key is string => Boolean(key))))];
+        [step.sourceBlockId, step.excerptBlockId].filter((key): key is string => Boolean(key)))
+        .flatMap((key) => physicalKeysByAnchor.get(key) ?? [key]))];
       for (const key of keys) semanticKeys.set(key, keys);
     }
   }
@@ -89,14 +96,16 @@ export function buildRetrievalChunks(
     });
     current = null;
   };
-  for (const block of blocks) {
-    if (!block.content || block.metadata.isDirectory === true) continue;
+  for (const unit of logicalUnits) {
+    const block = unit.blocks[0]!;
+    if (!unit.blocks.every((physical) => isTextbookBlockUsable(physical.metadata))) { flush(); continue; }
+    if (!unit.content) continue;
     if (block.type === "TITLE" || block.type === "HEADING") { flush(); continue; }
-    for (const part of splitLongText(block.content, maximum)) {
-      if (current && (current.sectionKey !== block.sectionKey || current.contents.join("\n").length + part.length > maximum)) flush();
+    for (const part of splitLongText(unit.content, maximum)) {
+      if (current && (current.sectionKey !== block.sectionKey || current.contents.join("\n").length + 1 + part.length > maximum)) flush();
       current ??= { sectionKey: block.sectionKey, contents: [], keys: [], position: block.position };
       current.contents.push(part);
-      current.keys.push(block.key);
+      current.keys.push(...unit.blocks.map((physical) => physical.key));
       if (current.contents.join("\n").length >= target) flush();
     }
   }

@@ -5,6 +5,28 @@ import { isWhiteboardAction, type Action } from '../src/action.js';
 const line = { id: 'line', type: 'wb_draw_line', startX: 10, startY: 10, endX: 90, endY: 90 };
 
 describe('whiteboard attachment contract', () => {
+  it('preserves legacy text and accepts an explicit measured font while rejecting invalid font identities', () => {
+    const text = { id: 'text', type: 'wb_draw_text', content: '推演条件', x: 40, y: 40 };
+    expect(validateAction(text).valid).toBe(true);
+    expect(validateAction({ ...text, fontName: 'Noto Sans SC' }).valid).toBe(true);
+    expect(validateAction({ ...text, fontName: ' Noto Sans SC ' }).valid).toBe(true);
+    for (const fontName of ['', '  ', '\n\t', 24, null, [], {}]) {
+      const result = validateAction({ ...text, fontName });
+      expect(result.valid).toBe(false);
+      if (!result.valid) expect(result.errors).toContainEqual(expect.objectContaining({ path: '/fontName' }));
+    }
+  });
+
+  it('keeps legacy code actions valid and accepts an explicit readable code size', () => {
+    const code = { id: 'code', type: 'wb_draw_code', language: 'python', code: 'value = 2', x: 40, y: 40 };
+    expect(validateAction(code).valid).toBe(true);
+    expect(validateAction({ ...code, fontSize: 24 }).valid).toBe(true);
+    for (const fontSize of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '24', null]) {
+      const result = validateAction({ ...code, fontSize });
+      expect(result.valid).toBe(false);
+      if (!result.valid) expect(result.errors).toContainEqual(expect.objectContaining({ path: '/fontSize' }));
+    }
+  });
   it('accepts legacy coordinates and explicit grouped element anchors', () => {
     expect(validateAction(line).valid).toBe(true);
     expect(validateAction({ ...line, groupId: 'process', startAnchor: { elementId: 'source', side: 'right' }, endAnchor: { elementId: 'destination', side: 'left' } }).valid).toBe(true);

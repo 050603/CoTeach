@@ -433,6 +433,70 @@ async function expectClassroomView(page: Page, label: ClassroomViewLabel) {
 }
 
 for (const viewport of [
+  { width: 1280, height: 720 }, { width: 1024, height: 576 },
+  { width: 768, height: 1024 }, { width: 390, height: 844 }, { width: 844, height: 390 },
+]) {
+  test(`random student picker works through classroom tools ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    const fixture = await mockClassroom(page);
+    if (viewport.width === 1280) {
+      await page.getByRole("button", { name: "全屏授课", exact: true }).click();
+      await expect.poll(() => page.evaluate(() => Boolean(document.fullscreenElement))).toBe(true);
+    }
+    async function openPicker() {
+      await page.getByRole("button", { name: "工具", exact: true }).click();
+      await page.getByRole("dialog", { name: "课堂工具", exact: true }).getByRole("button", { name: "随机抽人", exact: true }).click();
+    }
+    await openPicker();
+    const picker = page.getByRole("dialog", { name: "随机抽人", exact: true });
+    const count = picker.getByRole("spinbutton", { name: "抽取人数" });
+    await count.fill("3");
+    await picker.getByRole("button", { name: "开始抽取" }).click();
+    const result = picker.getByRole("region", { name: "抽取结果" });
+    await expect(result.getByRole("listitem")).toHaveCount(3);
+    const names = await result.getByRole("listitem").allTextContents();
+    expect(new Set(names).size).toBe(3);
+    for (const name of names) expect(fixture.course().students.some(student => student.name === name)).toBe(true);
+    await page.mouse.move(0, 0);
+    const teacherColor = await result.getByRole("listitem").first().evaluate(element => getComputedStyle(element).color);
+    await expect.poll(() => picker.getByRole("button", { name: "重新抽取" }).evaluate(element => getComputedStyle(element).backgroundColor)).toBe(teacherColor);
+    expect(await picker.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    await picker.getByRole("button", { name: "重新抽取" }).scrollIntoViewIfNeeded();
+    await expect(picker.getByRole("button", { name: "重新抽取" })).toBeInViewport({ ratio: 1 });
+    await screenshot(page, info, "random-picker", false);
+    await page.keyboard.press("Escape");
+    await expect(picker).toHaveCount(0);
+    await openPicker();
+    await expect(count).toHaveValue("3");
+    expect(await result.getByRole("listitem").allTextContents()).toEqual(names);
+    await count.fill("37");
+    await expect(picker.getByRole("button", { name: "重新抽取" })).toBeDisabled();
+    await expect(picker.getByRole("alert")).toContainText("1 到 36");
+    await picker.getByRole("combobox", { name: "抽取范围" }).selectOption("online");
+    await expect(picker.getByRole("status")).toContainText("当前没有在线学生");
+    await page.route(`**/api/courses/${courseId}/presence`, route => route.fulfill({
+      json: { members: fixture.course().students.slice(0, 2).map(student => ({ ...student, role: "student" })), degraded: false },
+    }));
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(picker.getByRole("option", { name: "当前在线（2 人）" })).toHaveCount(1);
+    await count.fill("2");
+    await picker.getByRole("button", { name: "重新抽取" }).click();
+    expect((await result.getByRole("listitem").allTextContents()).sort()).toEqual(["私密学生1", "私密学生2"]);
+    await picker.getByRole("combobox", { name: "抽取范围" }).selectOption("entered");
+    await count.fill("36");
+    await picker.getByRole("button", { name: "重新抽取" }).click();
+    await expect(result.getByRole("listitem")).toHaveCount(36);
+    expect(new Set(await result.getByRole("listitem").allTextContents()).size).toBe(36);
+    await result.getByRole("listitem").last().scrollIntoViewIfNeeded();
+    await expect(result.getByRole("listitem").last()).toBeInViewport({ ratio: 1 });
+    expect(await picker.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    expect(fixture.writes).toEqual([]);
+    expect(fixture.unexpected).toEqual([]);
+    expect(fixture.errors).toEqual([]);
+  });
+}
+
+for (const viewport of [
   { width: 320, height: 568 }, { width: 390, height: 844 }, { width: 768, height: 1024 },
   { width: 844, height: 390 }, { width: 1024, height: 576 }, { width: 1280, height: 720 },
   { width: 1366, height: 768 }, { width: 1920, height: 1080 },

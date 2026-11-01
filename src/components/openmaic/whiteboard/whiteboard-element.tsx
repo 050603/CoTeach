@@ -10,11 +10,14 @@ import { BaseChartElement } from '@openmaic/components/slide-renderer/components
 import { BaseLatexElement } from '@openmaic/components/slide-renderer/components/element/LatexElement/BaseLatexElement';
 import { BaseTableElement } from '@openmaic/components/slide-renderer/components/element/TableElement/BaseTableElement';
 import { BaseCodeElement } from '@openmaic/components/slide-renderer/components/element/CodeElement/BaseCodeElement';
+import { WhiteboardDrawing } from './whiteboard-drawing';
 
 /** Native PPT rendering for both board editing and playback, independent of slide context. */
-export function WhiteboardElement({ element, animate = false }: {
+export function WhiteboardElement({ element, animate = false, drawingProgress, drawingPreviousCode }: {
   element: PPTElement;
   animate?: boolean;
+  drawingProgress?: number;
+  drawingPreviousCode?: string;
 }) {
   const renderId = useId();
   let content;
@@ -24,11 +27,11 @@ export function WhiteboardElement({ element, animate = false }: {
     case 'shape': content = <BaseShapeElement elementInfo={element} />; break;
     // The editing preview and live board can coexist. Scope SVG marker IDs to
     // this render instance so one view cannot pick up the other's arrow color.
-    case 'line': content = <BaseLineElement elementInfo={{ ...element, id: `whiteboard-line-${renderId}` }} animate={animate} />; break;
+    case 'line': content = <BaseLineElement elementInfo={{ ...element, id: `whiteboard-line-${renderId}` }} animate={drawingProgress === undefined && animate} />; break;
     case 'chart': content = <BaseChartElement elementInfo={element} />; break;
     case 'latex': content = <BaseLatexElement elementInfo={element} allowUpscale={false} />; break;
     case 'table': content = <BaseTableElement elementInfo={element} />; break;
-    case 'code': content = <BaseCodeElement elementInfo={element} animate={animate} />; break;
+    case 'code': content = <BaseCodeElement elementInfo={element} animate={drawingProgress === undefined && animate} />; break;
     default: return null;
   }
   return (
@@ -37,7 +40,7 @@ export function WhiteboardElement({ element, animate = false }: {
       data-whiteboard-element-type={element.type}
       style={{ color: '#333333', fontFamily: 'Microsoft YaHei, sans-serif' }}
     >
-      {content}
+      {drawingProgress === undefined ? content : <WhiteboardDrawing element={element} progress={drawingProgress} previousCode={drawingPreviousCode}>{content}</WhiteboardDrawing>}
     </div>
   );
 }

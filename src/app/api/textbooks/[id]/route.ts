@@ -19,7 +19,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
   const params = ParamsSchema.safeParse(await context.params);
   if (!params.success) return new Response(null, { status: 404 });
   try {
-    return Response.json(await getTextbookDetails(params.data.id), { headers: { "Cache-Control": "no-store" } });
+    return Response.json(await getTextbookDetails(params.data.id, auth.claims.sub, new URL(request.url).searchParams.get("revisionId") ?? undefined), { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return textbookApiError(request, error, "TEXTBOOK_DETAIL_FAILED", "暂时无法读取教材详情。 ");
   }

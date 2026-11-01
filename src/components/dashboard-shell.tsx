@@ -26,6 +26,7 @@ import { COURSE_STATUS_LABEL } from "@/lib/session/types";
 import type { Course, CourseStatus } from "@/lib/session/types";
 import { StudentClassroomHeaderStatus } from "@/components/classroom/student-classroom-header-status";
 import { StudentLeaveButton } from "@/components/student-leave-button";
+import { StudentClassroomThemeToggle } from "@/components/classroom/student-classroom-theme";
 import { useSession } from "@/lib/session/store";
 import { loadJSON, saveJSON } from "@/lib/session/storage";
 import { PrimaryButton, SaveStatus, TextInput } from "@/components/ui";
@@ -234,10 +235,10 @@ export function DashboardTopBar({
   return (
     <header className="fixed inset-x-0 top-0 z-[70] border-b border-[var(--pbl-border)] bg-[color-mix(in_srgb,var(--pbl-surface)_96%,transparent)] backdrop-blur-sm">
       <div className={cn("pbl-wide-container flex min-h-16 items-center px-3 py-2 md:px-5", studentClassroom && styles.studentTopBar, saveStatus && "max-sm:px-2 max-[22.5rem]:px-1")}>
-        <Link aria-label={homeLabel} className="flex min-h-11 min-w-0 shrink-0 items-center gap-2.5" href={homeHref} title={homeLabel}>
+        <Link aria-label={homeLabel} className={cn("flex min-h-11 min-w-0 shrink-0 items-center gap-2.5", studentClassroom && styles.classroomHome)} href={homeHref} title={homeLabel}>
           {backHref ? <ArrowLeft aria-hidden="true" className="shrink-0 text-[var(--pbl-text-muted)]" size={18} /> : null}
           <LogoMark role={role} />
-          <div className="hidden min-w-0 lg:block">
+          <div className={cn("hidden min-w-0 lg:block", studentClassroom && styles.classroomBrand)}>
             <div className="flex items-baseline gap-1"><span className="truncate text-sm font-bold tracking-tight text-[var(--pbl-text-strong)]">CoTeach</span></div>
             <div className="mt-0.5 max-w-44 truncate text-xs font-medium text-[var(--pbl-text-muted)]">{courseName ?? (isTeacher ? "教师课程空间" : title)}</div>
           </div>
@@ -265,17 +266,18 @@ export function DashboardTopBar({
           <div className={saveStatus || ["unsaved", "saving", "error"].includes(session.saveState) ? "max-sm:[&_[data-state=saved]>span]:sr-only max-sm:[&_[data-state=idle]>span]:sr-only" : "hidden lg:block"}>
             <SaveStatus {...(saveStatus ?? { lastSavedAt: session.lastSavedAt, onRetry: () => void session.retrySave(), state: session.saveState })} />
           </div>
-          {isTeacher && !hideAiSettings ? <Link className="hidden h-9 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-white/80 px-3 text-[13px] font-semibold text-[var(--pbl-text-muted)] transition hover:border-[var(--pbl-teacher-border)] hover:text-[var(--pbl-teacher)] md:inline-flex" href={teacherSettingsHref(pathname)}><Settings size={14} /> AI 设置</Link> : null}
+          {isTeacher && !hideAiSettings ? <Link className="hidden h-9 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)]/80 px-3 text-[13px] font-semibold text-[var(--pbl-text-muted)] transition hover:border-[var(--pbl-teacher-border)] hover:text-[var(--pbl-teacher)] md:inline-flex" href={teacherSettingsHref(pathname)}><Settings size={14} /> AI 设置</Link> : null}
+          {!isTeacher ? <StudentClassroomThemeToggle /> : null}
           {!hideNotifications ? <div className="relative">
             <button aria-label="通知中心" className="relative grid h-11 w-11 place-items-center rounded-[var(--radius-sm)] border border-transparent text-[var(--pbl-text-muted)] transition hover:border-[var(--pbl-border)] hover:bg-[var(--pbl-surface)]" onClick={() => toggle("notifications")} type="button">
               <Bell size={18} strokeWidth={1.8} />
-              {unreadCount ? <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-[var(--pbl-danger)] px-1 text-[10px] font-bold leading-none text-white ring-2 ring-white">{unreadCount}</span> : null}
+              {unreadCount ? <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-[var(--pbl-danger)] px-1 text-[10px] font-bold leading-none text-[var(--pbl-on-color)] ring-2 ring-[var(--pbl-surface)]">{unreadCount}</span> : null}
             </button>
             {openPanel === "notifications" ? <TopPopover align="right" onClose={() => setOpenPanel(null)}><NotificationMenu items={notifications} /></TopPopover> : null}
           </div> : null}
           {headerEndSlot}
           <div className="relative">
-            <button aria-label="个人信息" className="flex min-h-11 items-center gap-2 rounded-[var(--radius-sm)] px-1.5 transition hover:bg-white" onClick={() => toggle("profile")} type="button">
+            <button aria-label="个人信息" className="flex min-h-11 items-center gap-2 rounded-[var(--radius-sm)] px-1.5 transition hover:bg-[var(--pbl-surface)]" onClick={() => toggle("profile")} type="button">
               <Avatar name={displayName || (isTeacher ? "教师" : "学生")} />
               <span className="hidden max-w-[100px] truncate text-[13px] font-semibold md:inline">{displayName || "未加入课堂"}</span>
               <ChevronDown size={14} className={cn("hidden text-[var(--pbl-text-subtle)] transition sm:block", openPanel === "profile" && "rotate-180")} />
@@ -286,7 +288,7 @@ export function DashboardTopBar({
                   <div><div className="text-base font-bold text-[var(--pbl-text-strong)]">个人信息</div><p className="mt-0.5 text-[13px] text-[var(--pbl-text-muted)]">当前身份：{isTeacher ? "教师端" : "学生端"}</p></div>
                   <label className="block text-[13px] font-semibold text-[var(--pbl-text)]">显示姓名<TextInput className="mt-1.5 h-10" value={nameDraft} onChange={(event) => setNameDraft(event.target.value)} /></label>
                   <div className="grid grid-cols-2 gap-2"><PrimaryButton className="h-10 text-sm" onClick={saveProfile}>保存</PrimaryButton><Link className="inline-flex h-10 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] text-[13px] font-semibold text-[var(--pbl-text-muted)] transition hover:bg-[var(--pbl-surface-soft)]" href={isTeacher ? teacherSettingsHref(pathname) : "/student/profile"} onClick={() => setOpenPanel(null)}><UserRound size={15} /> 个人中心</Link></div>
-                  {isTeacher ? <Link className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] text-[13px] font-semibold text-[var(--pbl-teacher)] transition hover:bg-white" href="/teacher/register" onClick={() => setOpenPanel(null)}><UserPlusIcon /> 创建其他教师</Link> : null}
+                  {isTeacher ? <Link className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] text-[13px] font-semibold text-[var(--pbl-teacher)] transition hover:bg-[var(--pbl-surface)]" href="/teacher/register" onClick={() => setOpenPanel(null)}><UserPlusIcon /> 创建其他教师</Link> : null}
                   <button className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--pbl-danger-border)] bg-[var(--pbl-danger-soft)] text-[13px] font-semibold text-[var(--pbl-danger)] transition hover:bg-[var(--pbl-danger-soft)]" onClick={() => void logout()} type="button"><LogOut size={15} /> 退出登录</button>
                 </div>
               </TopPopover>
@@ -448,7 +450,7 @@ function CourseMenu({ currentId, isTeacher, onClose, stageOptions, onSelectStage
             <Link
               className={cn(
                 "block rounded-[var(--radius-sm)] border px-3 py-2.5 transition hover:border-[var(--pbl-teacher-border)] hover:bg-[var(--pbl-teacher-soft)]",
-                item.id === currentId ? "border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)]" : "border-[var(--pbl-border)] bg-white/80",
+                item.id === currentId ? "border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)]" : "border-[var(--pbl-border)] bg-[var(--pbl-surface)]/80",
               )}
               href={href}
               key={item.id}
@@ -522,7 +524,7 @@ export function LogoMark({ role = "teacher" }: { role?: Role }) {
       {/* 角色 dot 标识 */}
       <span
         className={cn(
-          "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-white",
+          "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--pbl-surface)]",
           role === "teacher" ? "bg-[var(--pbl-teacher)]" : "bg-[var(--pbl-student)]"
         )}
       />

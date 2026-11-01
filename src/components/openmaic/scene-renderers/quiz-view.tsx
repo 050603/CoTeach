@@ -159,7 +159,7 @@ function QuizCover({
         <button
           type="button"
           onClick={onStart}
-          className="mt-6 inline-flex min-h-11 items-center gap-2 rounded-[10px] bg-[var(--pbl-student)] px-6 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--pbl-student-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pbl-student)] focus-visible:ring-offset-2"
+          className="mt-6 inline-flex min-h-11 items-center gap-2 rounded-[10px] bg-[var(--pbl-student)] px-6 py-2.5 text-sm font-semibold text-[var(--pbl-on-color)] transition-colors hover:bg-[var(--pbl-student-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pbl-student)] focus-visible:ring-offset-2"
         >
           {t('quiz.startQuiz')}
           <ChevronRight className="size-4" aria-hidden="true" />
@@ -233,9 +233,9 @@ function SingleChoiceQuestion({
                   !isReview &&
                     !selected &&
                     'bg-[var(--pbl-surface-soft)] text-[var(--pbl-text-muted)]',
-                  !isReview && selected && 'bg-[var(--pbl-student)] text-white',
-                  isReview && isCorrectOpt && 'bg-[var(--pbl-success)] text-white',
-                  isReview && isWrong && !isCorrectOpt && 'bg-[var(--pbl-danger)] text-white',
+                  !isReview && selected && 'bg-[var(--pbl-student)] text-[var(--pbl-on-color)]',
+                  isReview && isCorrectOpt && 'bg-[var(--pbl-success)] text-[var(--pbl-on-color)]',
+                  isReview && isWrong && !isCorrectOpt && 'bg-[var(--pbl-danger)] text-[var(--pbl-on-color)]',
                   isReview &&
                     !isCorrectOpt &&
                     !selected &&
@@ -340,9 +340,9 @@ function MultipleChoiceQuestion({
                   !isReview &&
                     !isSelected &&
                     'bg-[var(--pbl-surface-soft)] text-[var(--pbl-text-muted)]',
-                  !isReview && isSelected && 'bg-[var(--pbl-student)] text-white',
-                  isReview && isCorrectOpt && 'bg-[var(--pbl-success)] text-white',
-                  isReview && isWrong && 'bg-[var(--pbl-danger)] text-white',
+                  !isReview && isSelected && 'bg-[var(--pbl-student)] text-[var(--pbl-on-color)]',
+                  isReview && isCorrectOpt && 'bg-[var(--pbl-success)] text-[var(--pbl-on-color)]',
+                  isReview && isWrong && 'bg-[var(--pbl-danger)] text-[var(--pbl-on-color)]',
                   isReview &&
                     !isCorrectOpt &&
                     !isSelected &&
@@ -1150,7 +1150,7 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
                     className={cn(
                       'inline-flex min-h-11 items-center justify-center rounded-[10px] px-5 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pbl-student)] focus-visible:ring-offset-2',
                       allAnswered
-                        ? 'bg-[var(--pbl-student)] text-white hover:bg-[var(--pbl-student-hover)]'
+                        ? 'bg-[var(--pbl-student)] text-[var(--pbl-on-color)] hover:bg-[var(--pbl-student-hover)]'
                         : 'cursor-not-allowed bg-[var(--pbl-surface-soft)] text-[var(--pbl-text-subtle)]',
                     )}
                   >
@@ -1280,7 +1280,7 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
                     </p>
                   </div>
                   <button
-                    className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-[10px] bg-[var(--pbl-student)] px-5 text-sm font-semibold text-white transition-colors hover:bg-[var(--pbl-student-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pbl-student)] focus-visible:ring-offset-2 disabled:cursor-default disabled:bg-[var(--pbl-success)]"
+                    className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-[10px] bg-[var(--pbl-student)] px-5 text-sm font-semibold text-[var(--pbl-on-color)] transition-colors hover:bg-[var(--pbl-student-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pbl-student)] focus-visible:ring-offset-2 disabled:cursor-default disabled:bg-[var(--pbl-success)]"
                     disabled={reviewReleased}
                     onClick={handleContinueAfterReview}
                     type="button"

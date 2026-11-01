@@ -30,6 +30,11 @@ const deps = { getSceneContext: (sceneId: string) => sceneId === 'scene' ? ctx :
 beforeEach(() => { ctx.actions = structuredClone(actions); });
 
 describe('edit_whiteboard tool', () => {
+  it('retains explicit code font size when editing a board', () => {
+    const code = { id: 'code', type: 'wb_draw_code', elementId: 'program', language: 'python', code: 'value = 2', x: 60, y: 80, fontSize: 24 };
+    expect(prepareWhiteboardPatch(actions, 'board', [code]).steps[0]).toEqual(code);
+    expect(() => prepareWhiteboardPatch(actions, 'board', [{ ...code, fontSize: 0 }])).toThrow(/fontSize/);
+  });
   it('retains grouping and validates visible anchor targets while allowing same-type redraws', () => {
     const node = { id: 'node-action', type: 'wb_draw_shape', elementId: 'node', groupId: 'step', shape: 'rectangle', x: 60, y: 80, width: 200, height: 120 };
     const line = { id: 'line-action', type: 'wb_draw_line', startX: 260, startY: 140, endX: 500, endY: 140, startAnchor: { elementId: 'node', side: 'right' } };

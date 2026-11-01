@@ -1,9 +1,35 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { publishCollaborationText, streamCollaborationResponse, wantsCollaborationStream } from "./response-stream";
+import { joinCollaborationStream, publishCollaborationText, streamCollaborationResponse, wantsCollaborationStream } from "./response-stream";
 
 describe("collaboration response stream", () => {
   afterEach(() => { vi.useRealTimers(); });
+  it('subscribes to an existing task after disconnect without executing again', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const execute = vi.fn(async () => {
+      publishCollaborationText('已生成的第一句');
+      await gate;
+      publishCollaborationText('完整回答');
+      return Response.json({ status: 'completed', result: { message: '完整回答' } });
+    });
+    const initial = streamCollaborationResponse(execute, { key: 'student-task-reconnect' });
+    const first = initial.body!.getReader();
+    await first.read();
+    await first.cancel();
+    expect(joinCollaborationStream('other-student-task')).toBeUndefined();
+    const reconnected = joinCollaborationStream('student-task-reconnect')!;
+    const reader = reconnected.body!.getReader();
+    await reader.read();
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain('已生成的第一句');
+    release();
+    let body = '';
+    while (true) { const part = await reader.read(); if (part.done) break; body += new TextDecoder().decode(part.value); }
+    expect(body).toContain('完整回答');
+    expect(body).toContain('"type":"done"');
+    expect(execute).toHaveBeenCalledOnce();
+    expect(joinCollaborationStream('student-task-reconnect')).toBeUndefined();
+  });
   it.each([
     ["application/x-ndjson", true], ["application/json, application/x-ndjson; q=0.8", true],
     ["application/x-ndjson;q=0", false], ["application/x-ndjson; q=0.00", false], ["application/json", false],

@@ -40,6 +40,8 @@ import {
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { Button } from '@/components/ui/button';
 import { AiThinkingStatus } from '@/components/ai/ai-thinking-status';
+import type { ProjectSupportDetails } from '@/lib/ai-collaboration/project-support-types';
+import { ProjectReplyContent, ProjectSupportCard } from '@/components/views/student/project-support-cards';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -63,6 +65,7 @@ export type TComment = {
   discussionId: string;
   isEdited: boolean;
   userId: string;
+  support?: ProjectSupportDetails;
 };
 
 export function Comment(props: {
@@ -180,6 +183,9 @@ export function Comment(props: {
   const isFirst = index === 0;
   const isLast = index === discussionLength - 1;
   const isEditing = editingId && editingId === comment.id;
+  const showAiReply = comment.userId === 'ai-member' && comment.support && !isEditing;
+  const aiReplyContent = showAiReply ? initialValue.map((node) => NodeApi.string(node)).join('\n') : '';
+  const citationScope = `document-comment-${comment.id}`;
 
   const [hovering, setHovering] = React.useState(false);
   const [dropdownOpen, setDropdownOpen] = React.useState(false);
@@ -254,7 +260,10 @@ export function Comment(props: {
         {!isLast && (
           <div className="absolute top-0 left-3 h-full w-0.5 shrink-0 bg-muted" />
         )}
-        <Plate readOnly={!isEditing} editor={commentEditor}>
+        {showAiReply ? <div className="min-w-0 text-sm leading-5">
+          <ProjectReplyContent citationScope={citationScope} content={aiReplyContent} support={comment.support} />
+          <ProjectSupportCard citationScope={citationScope} replyContent={aiReplyContent} support={comment.support} />
+        </div> : <Plate readOnly={!isEditing} editor={commentEditor}>
           <EditorContainer variant="comment">
             <Editor
               variant="comment"
@@ -293,7 +302,7 @@ export function Comment(props: {
               </div>
             )}
           </EditorContainer>
-        </Plate>
+        </Plate>}
       </div>
     </div>
   );

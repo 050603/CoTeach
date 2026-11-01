@@ -164,3 +164,20 @@
   :global(.pbl-platform-page):has(.page) :global(.pbl-workspace-nav-link) { padding-inline: 5px; gap: 4px; }
   :global(.pbl-platform-page):has(.page) :global(.pbl-teacher-account-trigger) { gap: 3px; padding-inline: 2px; }
 }
+
+.sourceProvenance { display:flex; align-items:center; flex-wrap:wrap; gap:8px; color:#718097; font-size:11px; line-height:1.6; }
+.sourceProvenance button { min-height:44px; color:#003da5; }
+.sourceReview { color:#9a6412; }
+.pdfActions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.pdfActions button { display:flex; align-items:center; gap:6px; min-height:44px; color:#003da5; font-size:12px; padding-inline:6px; }
+.pdfActions button[aria-pressed=true] { background:#edf4ff; border-radius:7px; }
+.workbench[data-pdf-open=true] { grid-template-columns:210px minmax(280px,1fr) minmax(330px, .9fr); gap:14px; }
+.workbench[data-pdf-open=true] .readingPane { padding-inline:clamp(20px,2vw,34px); }
+.pdfActions .pdfReadingSwitch { display:none; }
+@media(min-width:901px) and (max-width:1199px) { .workbench[data-pdf-open=true] { grid-template-columns:minmax(280px,1fr) minmax(330px,1fr); }.workbench[data-pdf-open=true] .desktopNav { display:none; } }
+@media(max-width:900px) { .workbench[data-pdf-open=true] { display:block; }.workbench[data-pdf-open=true][data-mobile-pdf=true] .readingPane { display:none; }.workbench[data-pdf-open=true][data-mobile-pdf=false]>aside { display:none; }.pdfActions .pdfReadingSwitch { display:flex; gap:8px; align-items:center; }.viewBar { flex-wrap:wrap; }.pdfActions { margin-left:auto; } }
+
+.headerTools { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:10px; min-width:0; }.revisionPicker { display:flex; align-items:center; gap:6px; font-size:12px; color:#617188; }.revisionPicker select { min-height:44px; max-width:180px; padding:8px; border:1px solid #dce5ef; border-radius:8px; background:white; }
+@media(max-width:900px) { .headerTools { width:100%; justify-content:flex-start; }.headerTools .bookSearch { flex:1 1 260px; min-width:0; } }
+
+.sourceFragmentAnchor { display:inline-flex; align-items:center; min-height:44px; scroll-margin-block:24px; }

@@ -7,10 +7,11 @@ import { prisma } from "@/lib/db/client";
 import { TextbookError } from "./errors";
 import { embedTextbookTexts, TextbookEmbeddingUnavailableError, vectorSqlLiteral } from "./embedding";
 import { parseTextbookDocx, TEXTBOOK_DOCX_LIMITS } from "./docx-parser";
+import { validateTextbookPdf, TEXTBOOK_PDF_LIMITS } from "./pdf-parser";
 import { chineseSearchTokens } from "./text";
 import type { TextbookEvidenceSearchHit, TextbookEvidenceSearchResult, TextbookJobSnapshot } from "./types";
 
-export const TEXTBOOK_PARSE_VERSION = "docx-ooxml-v2-heading-markers";
+export const TEXTBOOK_PARSE_VERSION = "textbook-docx-pdf-v5";
 export const TEXTBOOK_EXTRACTION_VERSION = "deterministic-headings-v1";
 export const textbookDataDir = () => process.env.UPLOAD_DIR?.trim() || path.resolve(".openpbl-data", "uploads");
 
@@ -33,11 +34,21 @@ function json(value: unknown): Prisma.InputJsonValue {
   return JSON.parse(JSON.stringify(value));
 }
 
+export function record(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+function jobPageProgress(value: unknown) {
+  const data = record(value);
+  return Object.fromEntries(["pageCount", "processedPages", "needsReviewCount"].flatMap(key => typeof data[key] === "number" ? [[key, data[key]]] : []));
+}
+
 function jobSnapshot(job: {
-  id: string; status: string; step: string | null; progress: number; error: string | null; attempt: number; createdAt: Date; updatedAt: Date;
+  id: string; status: string; step: string | null; progress: number; error: string | null; attempt: number; createdAt: Date; updatedAt: Date; targetId?: string; result?: unknown;
 } | null): TextbookJobSnapshot | null {
   return job ? {
     id: job.id,
+    revisionId: job.targetId,
+    ...jobPageProgress(job.result),
     status: job.status.toLowerCase(),
     step: job.step,
     progress: job.progress,
@@ -55,10 +66,13 @@ async function latestJob(revisionId: string) {
   });
 }
 
-function revisionSummary(revision: { id: string; revision: number; status: string; error: string | null; readyAt: Date | null; createdAt: Date; updatedAt: Date }) {
+function revisionSummary(revision: { id: string; revision: number; status: string; error: string | null; readyAt: Date | null; createdAt: Date; updatedAt: Date; metadata?: unknown }) {
   return {
     id: revision.id,
     version: revision.revision,
+    metadata: record(revision.metadata),
+    format: record(revision.metadata).format ?? "DOCX",
+    ...jobPageProgress(revision.metadata),
     status: revision.status,
     error: revision.error,
     readyAt: revision.readyAt?.toISOString() ?? null,
@@ -117,24 +131,27 @@ export async function listTextbooks(input: { query?: string; includeArchived?: b
 }
 
 export async function createTextbookFromUpload(input: UploadedTextbookInput) {
-  if (!input.bytes.length || input.bytes.length > TEXTBOOK_DOCX_LIMITS.compressedBytes) {
-    throw new TextbookError("TEXTBOOK_FILE_SIZE_INVALID", "教材 Word 必须大于 0 且不能超过 80 MiB。", 413);
+  const isPdf = /\.pdf$/i.test(input.originalName);
+  if (!isPdf && !/\.docx$/i.test(input.originalName)) throw new TextbookError("TEXTBOOK_FORMAT_UNSUPPORTED", "请选择 DOCX 或 PDF 教材。", 415);
+  const limit = isPdf ? TEXTBOOK_PDF_LIMITS.bytes : TEXTBOOK_DOCX_LIMITS.compressedBytes;
+  if (!input.bytes.length || input.bytes.length > limit) {
+    throw new TextbookError("TEXTBOOK_FILE_SIZE_INVALID", isPdf ? "PDF 必须大于 0 且不能超过 200 MB。" : "Word 必须大于 0 且不能超过 80 MiB。", 413);
   }
-  if (!/\.docx$/i.test(input.originalName)) throw new TextbookError("TEXTBOOK_FORMAT_UNSUPPORTED", "首期教材库仅支持 .docx 文件。", 415);
   const sha256 = createHash("sha256").update(input.bytes).digest("hex");
-  const existing = await prisma.textbookRevision.findUnique({ where: { sha256 }, include: { textbook: { include: detailInclude } } });
+  const existing = await prisma.textbookRevision.findUnique({ where: { uploadKey: sha256 }, include: { textbook: { include: detailInclude } } });
   if (existing) return {
     textbook: textbookSummary(existing.textbook),
     revision: revisionSummary(existing),
     job: jobSnapshot(await latestJob(existing.id)),
     deduplicated: true,
   };
-  const parsed = parseTextbookDocx(input.bytes);
+  const validation = isPdf ? await validateTextbookPdf(input.bytes) : null;
+  const parsed = isPdf ? { title: input.originalName.replace(/\.pdf$/i, ""), author: "", warnings: [] as string[] } : parseTextbookDocx(input.bytes);
 
   const assetId = randomUUID();
   const textbookId = randomUUID();
   const revisionId = randomUUID();
-  const storageKey = `${assetId}.docx`;
+  const storageKey = `${assetId}.${isPdf ? "pdf" : "docx"}`;
   const targetPath = path.join(textbookDataDir(), storageKey);
   await mkdir(/* turbopackIgnore: true */ textbookDataDir(), { recursive: true });
   await writeFile(/* turbopackIgnore: true */ targetPath, input.bytes, { flag: "wx", mode: 0o600 });
@@ -145,7 +162,7 @@ export async function createTextbookFromUpload(input: UploadedTextbookInput) {
         id: assetId,
         storageKey,
         originalName: input.originalName.normalize("NFC").slice(0, 500),
-        mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        mimeType: isPdf ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         size: BigInt(input.bytes.length),
         sha256,
         assetRole: "SOURCE",
@@ -165,10 +182,11 @@ export async function createTextbookFromUpload(input: UploadedTextbookInput) {
         revision: 1,
         fileAssetId: assetId,
         sha256,
+        uploadKey: sha256,
         status: "PENDING",
         parseVersion: TEXTBOOK_PARSE_VERSION,
         extractionVersion: TEXTBOOK_EXTRACTION_VERSION,
-        metadata: json({ titleProvided: Boolean(input.title?.trim()), authorProvided: Boolean(input.author?.trim()), warnings: parsed.warnings }),
+        metadata: json({ titleProvided: Boolean(input.title?.trim()), authorProvided: Boolean(input.author?.trim()), warnings: parsed.warnings, format: isPdf ? "PDF" : "DOCX", ...(validation ? { pageCount: validation.pageCount } : {}) }),
       } });
       const job = await tx.generationJob.create({ data: {
         targetType: "TEXTBOOK_REVISION",
@@ -190,7 +208,7 @@ export async function createTextbookFromUpload(input: UploadedTextbookInput) {
   } catch (error) {
     await unlink(/* turbopackIgnore: true */ targetPath).catch(() => undefined);
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") {
-      const duplicate = await prisma.textbookRevision.findUnique({ where: { sha256 }, include: { textbook: { include: detailInclude } } });
+      const duplicate = await prisma.textbookRevision.findUnique({ where: { uploadKey: sha256 }, include: { textbook: { include: detailInclude } } });
       if (duplicate) return {
         textbook: textbookSummary(duplicate.textbook), revision: revisionSummary(duplicate), job: jobSnapshot(await latestJob(duplicate.id)), deduplicated: true,
       };
@@ -199,10 +217,11 @@ export async function createTextbookFromUpload(input: UploadedTextbookInput) {
   }
 }
 
-export async function getTextbookDetails(id: string) {
+export async function getTextbookDetails(id: string, viewerId?: string, requestedRevisionId?: string) {
   const textbook = await prisma.textbook.findUnique({ where: { id }, include: detailInclude });
   if (!textbook) throw new TextbookError("TEXTBOOK_NOT_FOUND", "教材不存在。", 404);
-  const revision = textbook.currentRevision ?? textbook.revisions[0] ?? null;
+  const revision = requestedRevisionId ? textbook.revisions.find(item => item.id === requestedRevisionId) : textbook.currentRevision ?? textbook.revisions[0] ?? null;
+  if (requestedRevisionId && !revision) throw new TextbookError("TEXTBOOK_REVISION_NOT_FOUND", "教材版本不存在。", 404);
   if (!revision) return { textbook: { ...textbookSummary(textbook), revisions: [] }, revision: null, sections: [], sourceBlocks: [], concepts: [], relations: [], examples: [], figures: [], job: null };
   const [sections, sourceBlocks, concepts, relations, examples, figures, job] = await Promise.all([
     prisma.textbookSection.findMany({ where: { revisionId: revision.id }, orderBy: { position: "asc" } }),
@@ -211,11 +230,14 @@ export async function getTextbookDetails(id: string) {
     prisma.textbookConceptRelation.findMany({ where: { revisionId: revision.id }, orderBy: { createdAt: "asc" } }),
     prisma.textbookExample.findMany({ where: { revisionId: revision.id }, include: { concepts: true }, orderBy: { createdAt: "asc" } }),
     prisma.textbookFigure.findMany({ where: { revisionId: revision.id }, include: { concepts: true }, orderBy: { position: "asc" } }),
-    latestJob(revision.id),
+    latestJob(textbook.revisions[0]?.id ?? revision.id),
   ]);
   return {
     textbook: { ...textbookSummary(textbook), revisions: textbook.revisions.map(revisionSummary) },
     revision: revisionSummary(revision),
+    canMaintain: Boolean(viewerId && (viewerId === textbook.maintainerId || await isActiveAdministrator(viewerId))),
+    source: { url: `/api/textbooks/${id}/revisions/${revision.id}/source`, format: record(revision.metadata).format ?? "DOCX", pageCount: record(revision.metadata).pageCount },
+    pages: Array.isArray(record(revision.metadata).pages) ? record(revision.metadata).pages : [],
     sections: sections.map((section) => ({ ...section, createdAt: section.createdAt.toISOString() })),
     sourceBlocks: sourceBlocks.map((block) => ({ ...block, createdAt: block.createdAt.toISOString() })),
     concepts: concepts.map((concept) => {
@@ -259,7 +281,7 @@ export async function updateTextbook(id: string, maintainerId: string, patch: { 
 export async function getTextbookJob(id: string) {
   const textbook = await prisma.textbook.findUnique({ where: { id }, include: detailInclude });
   if (!textbook) throw new TextbookError("TEXTBOOK_NOT_FOUND", "教材不存在。", 404);
-  const revision = textbook.currentRevision ?? textbook.revisions[0] ?? null;
+  const revision = textbook.revisions[0] ?? textbook.currentRevision ?? null;
   return revision ? jobSnapshot(await latestJob(revision.id)) : null;
 }
 
@@ -267,10 +289,19 @@ export async function retryTextbookIngest(id: string, maintainerId: string) {
   const textbook = await prisma.textbook.findUnique({ where: { id }, include: detailInclude });
   if (!textbook) throw new TextbookError("TEXTBOOK_NOT_FOUND", "教材不存在。", 404);
   if (textbook.maintainerId !== maintainerId && !await isActiveAdministrator(maintainerId)) throw new TextbookError("TEXTBOOK_FORBIDDEN", "只有上传者可以重试教材解析。", 403);
-  const revision = textbook.currentRevision ?? textbook.revisions[0];
+  const revision = textbook.revisions[0] ?? textbook.currentRevision;
   if (!revision) throw new TextbookError("TEXTBOOK_REVISION_NOT_FOUND", "教材没有可重试的版本。", 404);
   const current = await latestJob(revision.id);
   if (current && ["QUEUED", "RUNNING"].includes(current.status)) throw new TextbookError("TEXTBOOK_JOB_BUSY", "教材正在处理中。", 409);
+  if (textbook.currentRevisionId === revision.id && record(revision.metadata).format === 'PDF' && revision.parseVersion !== TEXTBOOK_PARSE_VERSION) {
+    const { createTextbookRevision } = await import('./revisions');
+    return createTextbookRevision({ textbookId: id, baseRevisionId: revision.id, userId: maintainerId, rebuildStructure: true });
+  }
+  if (textbook.currentRevisionId === revision.id && (current?.step === "ocr" || record(revision.metadata).waitingForOcr === true)) {
+    const { createTextbookRevision } = await import("./revisions");
+    const pages = Array.isArray(record(revision.metadata).pages) ? (record(revision.metadata).pages as Array<{ pageNumber: number; status: string }>).filter(page => ["needs_review", "needs_ocr"].includes(page.status)).map(page => page.pageNumber) : [];
+    if (pages.length) return createTextbookRevision({ textbookId: id, baseRevisionId: revision.id, userId: maintainerId, pages });
+  }
   const hasParsedStructure = await prisma.textbookSection.count({ where: { revisionId: revision.id } }) > 0;
   const vectorOnly = hasParsedStructure && (
     revision.status === "WAITING_EMBEDDING"
@@ -330,12 +361,79 @@ function tsQuery(value: string): string {
   return chineseSearchTokens(value).slice(0, 80).map((token) => `'${token.replaceAll("'", "''")}'`).join(" | ");
 }
 
+function normalizeSearchQuery(query: string): string {
+  return query.normalize("NFC").trim().slice(0, 2_000);
+}
+
+export type TextbookSearchContext = {
+  query: string;
+  signal: AbortSignal;
+  metrics: { embeddingCalls: number };
+  queryEmbedding: () => ReturnType<typeof embedTextbookTexts>;
+  dispose: () => void;
+};
+
+/** One request shares its query vector and deadline across all permitted textbook scopes. */
+export function createTextbookSearchContext(input: {
+  query: string;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}): TextbookSearchContext {
+  const query = normalizeSearchQuery(input.query);
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(input.signal?.reason);
+  input.signal?.addEventListener("abort", onAbort, { once: true });
+  if (input.signal?.aborted) onAbort();
+  const timeout = setTimeout(() => controller.abort(new Error("教材检索等待预算已用尽。")), Math.max(0, input.timeoutMs ?? 1_200));
+  const metrics = { embeddingCalls: 0 };
+  let pending: ReturnType<typeof embedTextbookTexts> | undefined;
+  return {
+    query,
+    signal: controller.signal,
+    metrics,
+    queryEmbedding: () => {
+      controller.signal.throwIfAborted();
+      if (!pending) {
+        metrics.embeddingCalls += 1;
+        pending = embedTextbookTexts([query], { signal: controller.signal });
+      }
+      return pending;
+    },
+    dispose: () => {
+      clearTimeout(timeout);
+      input.signal?.removeEventListener("abort", onAbort);
+      controller.abort(new Error("教材检索已结束。"));
+    },
+  };
+}
+
+type TextbookSearchOptions = {
+  signal?: AbortSignal;
+  searchContext?: TextbookSearchContext;
+};
+
+/** Stop waiting on the shared deadline; completed branch results remain available. */
+async function waitForSearch(work: Promise<unknown>, signal?: AbortSignal): Promise<void> {
+  if (!signal) {
+    await work;
+    return;
+  }
+  if (signal.aborted) return;
+  await new Promise<void>((resolve, reject) => {
+    const onAbort = () => { cleanup(); resolve(); };
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    signal.addEventListener("abort", onAbort, { once: true });
+    work.then(() => { cleanup(); resolve(); }, (error: unknown) => { cleanup(); reject(error); });
+    if (signal.aborted) onAbort();
+  });
+}
+
 export async function searchTextbookEvidence(input: {
   revisionIds: string[];
   sectionIds?: string[];
   query: string;
   limit?: number;
-}): Promise<TextbookEvidenceSearchResult> {
+} & TextbookSearchOptions): Promise<TextbookEvidenceSearchResult> {
   return searchTextbookEvidenceWithScope(input);
 }
 
@@ -343,7 +441,7 @@ export async function searchTextbookEvidence(input: {
 export async function searchLibraryTextbookEvidence(input: {
   query: string;
   limit?: number;
-}): Promise<TextbookEvidenceSearchResult> {
+} & TextbookSearchOptions): Promise<TextbookEvidenceSearchResult> {
   return searchTextbookEvidenceWithScope({ ...input, revisionIds: [], library: true });
 }
 
@@ -353,10 +451,16 @@ async function searchTextbookEvidenceWithScope(input: {
   query: string;
   limit?: number;
   library?: boolean;
-}): Promise<TextbookEvidenceSearchResult> {
+} & TextbookSearchOptions): Promise<TextbookEvidenceSearchResult> {
   const revisionIds = [...new Set(input.revisionIds)].slice(0, 20);
   const sectionIds = [...new Set(input.sectionIds ?? [])].slice(0, 200);
-  const query = input.query.normalize("NFC").trim().slice(0, 2_000);
+  const query = normalizeSearchQuery(input.query);
+  if (input.searchContext && input.searchContext.query !== query) {
+    throw new Error("共享教材检索上下文必须使用相同查询内容。");
+  }
+  const signal = input.signal && input.searchContext
+    ? AbortSignal.any([input.signal, input.searchContext.signal])
+    : input.signal ?? input.searchContext?.signal;
   const limit = Math.min(100, Math.max(1, input.limit ?? 20));
   if ((!input.library && !revisionIds.length) || !query) return { query, degraded: true, degradationReason: "没有可检索的教材版本或查询内容。", hits: [] };
   const queryExpression = tsQuery(query);
@@ -369,7 +473,18 @@ async function searchTextbookEvidenceWithScope(input: {
         AND revision."status" IN ('READY', 'WAITING_EMBEDDING')
     )`
     : Prisma.sql`ri."revisionId" IN (${Prisma.join(revisionIds)})`;
-  const lexical = queryExpression ? await prisma.$queryRaw<RankedRow[]>(Prisma.sql`
+  const eligible = Prisma.sql`NOT EXISTS (
+    SELECT 1 FROM "TextbookSourceBlock" sb WHERE sb."revisionId" = ri."revisionId"
+    AND (sb."metadata"->>'reviewStatus' IN ('needs_review', 'NEEDS_REVIEW') OR sb."metadata"->>'evidenceEligible' = 'false' OR sb."metadata"->>'isHeaderFooter' = 'true' OR sb."metadata"->>'isDirectory' = 'true')
+    AND (sb."id" = ri."sourceBlockId" OR ri."metadata"->'sourceBlockIds' ? sb."id"
+      OR EXISTS (SELECT 1 FROM "TextbookConceptEvidence" ce WHERE ce."conceptId" = ri."conceptId" AND ce."sourceBlockId" = sb."id")
+      OR EXISTS (SELECT 1 FROM "TextbookExample" ex WHERE ex."id" = ri."exampleId" AND ex."sourceBlockId" = sb."id"))
+  )`;
+  let lexical: RankedRow[] = [];
+  let lexicalError: unknown;
+  const lexicalWork = (async () => {
+    signal?.throwIfAborted();
+    lexical = queryExpression ? await prisma.$queryRaw<RankedRow[]>(Prisma.sql`
     SELECT ri."id", ri."revisionId", ri."sectionId", ri."sourceBlockId", ri."conceptId", ri."exampleId",
       ri."kind", ri."title", ri."content",
       ROW_NUMBER() OVER (ORDER BY
@@ -377,19 +492,25 @@ async function searchTextbookEvidenceWithScope(input: {
         ts_rank_cd(ri."searchVector", to_tsquery('simple', ${queryExpression})) DESC,
         ri."position" ASC) AS rank
     FROM "TextbookRetrievalItem" ri
-    WHERE ${revisionFilter}
+    WHERE ${revisionFilter} AND ${eligible}
       ${sectionFilter}
       AND ri."searchVector" @@ to_tsquery('simple', ${queryExpression})
     ORDER BY rank
     LIMIT 30
-  `) : [];
+    `) : [];
+  })().catch((error: unknown) => { lexicalError = error; });
 
   let semantic: RankedRow[] = [];
   let degraded = false;
   let degradationReason: string | null = null;
-  try {
-    const embedded = await embedTextbookTexts([query]);
+  const semanticWork = (async () => {
+    signal?.throwIfAborted();
+    const embedded = input.searchContext
+      ? await input.searchContext.queryEmbedding()
+      : await embedTextbookTexts([query], { signal });
+    signal?.throwIfAborted();
     const profile = await prisma.embeddingProfile.findUnique({ where: { configFingerprint: embedded.profile.fingerprint } });
+    signal?.throwIfAborted();
     if (!profile || profile.status !== "ACTIVE" || !profile.isActive) {
       throw new TextbookEmbeddingUnavailableError("当前向量配置尚未完成全库索引和原子切换。");
     }
@@ -401,15 +522,21 @@ async function searchTextbookEvidenceWithScope(input: {
       FROM "TextbookEmbedding" embedding
       JOIN "TextbookRetrievalItem" ri ON ri."id" = embedding."retrievalItemId"
       WHERE embedding."profileId" = ${profile.id} AND embedding."status" = 'READY'
-        AND ${revisionFilter} ${sectionFilter}
+        AND ${revisionFilter} AND ${eligible} ${sectionFilter}
       ORDER BY rank
       LIMIT 30
     `);
     if (!semantic.length) throw new TextbookEmbeddingUnavailableError("所选教材版本尚未完成当前模型的向量索引。");
-  } catch (error) {
+  })().catch((error: unknown) => {
     degraded = true;
     degradationReason = error instanceof Error ? error.message.slice(0, 500) : "向量检索暂不可用。";
+  });
+  await waitForSearch(Promise.all([lexicalWork, semanticWork]), signal);
+  if (signal?.aborted) {
+    degraded = true;
+    degradationReason = signal.reason instanceof Error ? signal.reason.message.slice(0, 500) : "教材检索已取消。";
   }
+  if (lexicalError && !signal?.aborted) throw lexicalError;
 
   const fused = new Map<string, { row: RankedRow; score: number; lexicalRank: number | null; semanticRank: number | null }>();
   const add = (row: RankedRow, mode: "lexical" | "semantic", index: number) => {
@@ -437,7 +564,7 @@ export async function readTextbookSourceFile(revisionId: string) {
   if (!revision || path.basename(revision.fileAsset.storageKey) !== revision.fileAsset.storageKey) throw new TextbookError("TEXTBOOK_SOURCE_NOT_FOUND", "教材原文件不存在。", 404);
   const filePath = path.join(textbookDataDir(), revision.fileAsset.storageKey);
   const info = await stat(/* turbopackIgnore: true */ filePath).catch(() => null);
-  if (!info?.isFile() || info.size !== Number(revision.fileAsset.size) || info.size > TEXTBOOK_DOCX_LIMITS.compressedBytes) throw new TextbookError("TEXTBOOK_SOURCE_UNAVAILABLE", "教材原文件缺失或已损坏。", 422);
+  if (!info?.isFile() || info.size !== Number(revision.fileAsset.size) || info.size > (revision.fileAsset.mimeType === "application/pdf" ? TEXTBOOK_PDF_LIMITS.bytes : TEXTBOOK_DOCX_LIMITS.compressedBytes)) throw new TextbookError("TEXTBOOK_SOURCE_UNAVAILABLE", "教材原文件缺失或已损坏。", 422);
   const bytes = await readFile(/* turbopackIgnore: true */ filePath);
   if (createHash("sha256").update(bytes).digest("hex") !== revision.sha256) throw new TextbookError("TEXTBOOK_SOURCE_CORRUPTED", "教材原文件校验失败。", 422);
   return { revision, bytes };

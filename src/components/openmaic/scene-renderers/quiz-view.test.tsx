@@ -24,7 +24,7 @@ describe("QuizView single-attempt review", () => {
       fireEvent.click(screen.getByRole("button", { name: /开始答题|Start Quiz/ }));
       const inputs = await screen.findAllByRole("textbox");
       fireEvent.change(inputs[0], { target: { value: "第一项观察记录" } });
-      expect(screen.getByText("提交后将保留首次答案，不能再次作答。")).toBeVisible();
+      await waitFor(() => expect(screen.getByText("提交后将保留首次答案，不能再次作答。")).toBeVisible());
       fireEvent.click(screen.getByRole("button", { name: "继续未答题" }));
       expect(document.activeElement).toHaveAttribute("data-quiz-question-id", "second");
       expect(scroll).toHaveBeenCalled();

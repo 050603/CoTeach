@@ -139,6 +139,7 @@ const TOOL_INPUT_SCHEMAS: Record<string, z.ZodType> = {
     ...coordinates,
     width: z.number().positive().optional(),
     height: z.number().positive().optional(),
+    fontSize: z.number().finite().positive().optional(),
     fileName: z.string().optional(),
     ...drawingIdentity,
   }),

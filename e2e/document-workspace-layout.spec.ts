@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { SignJWT } from 'jose';
 import type { Course } from '../src/lib/session/types';
 import type { DocumentChangeRecord } from '../src/lib/ai-collaboration/document-change-history';
+import type { ProjectSupportDetails } from '../src/lib/ai-collaboration/project-support-types';
 import { nativeLearningFixture } from './fixtures/native-learning';
 
 const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || 'http://127.0.0.1:3000';
@@ -13,12 +14,20 @@ test.use({ baseURL, serviceWorkers: 'block', reducedMotion: 'reduce' });
 test.setTimeout(60_000);
 
 /** Exercise shipped UI while keeping every business request in this fixture. */
-async function fixture(page: Page, { startInClassroom = false, recoverClassroomRead = false, codeMode = false, documentHtml = '<p>我的观察记录：保持相同观察时长并核验原始计数。</p>'.repeat(55), finalizationFailures = 0 } = {}) {
+async function fixture(page: Page, { startInClassroom = false, slideLesson = false, structuredMindMap = false, recoverClassroomRead = false, codeMode = false, documentHtml = '<p>我的观察记录：保持相同观察时长并核验原始计数。</p>'.repeat(55), finalizationFailures = 0 } = {}) {
   const baseline = nativeLearningFixture();
   baseline.setMode(startInClassroom ? 'quiz' : codeMode ? 'python' : 'document');
   baseline.recoverSave();
   const course = (baseline.response('/api/courses', 'GET', {})!.body as { courses: Course[] }).courses[0]!;
   const studentId = course.students[0]!.id;
+  if (structuredMindMap) course.content.courseMindMap = {
+    schemaVersion: 1, sourceFingerprint: 'theme-example', bindingFingerprint: 'theme-example', rootId: 'observation',
+    nodes: [
+      { id: 'observation', label: '科学观察', knowledgePointIds: [] },
+      { id: 'conditions', label: '观察条件', parentId: 'observation', knowledgePointIds: ['native-point'] },
+      { id: 'duration', label: '观察时长', description: '比较数量时，保持相同观察时长。', parentId: 'conditions', knowledgePointIds: ['native-point'] },
+    ], relations: [], bindings: [], diagnostics: [],
+  };
   course.submissions = [{ id: 'layout-draft', courseId: course.id, studentId, stageKey: 'make', type: 'document',
     title: '观察记录', content: documentHtml,
     status: 'draft', version: 1, createdAt: course.createdAt, updatedAt: course.updatedAt }];
@@ -70,6 +79,10 @@ async function fixture(page: Page, { startInClassroom = false, recoverClassroomR
       course.version = (course.version ?? 0) + 1;
       return route.fulfill({ json: confirmed });
     }
+    if (path === `/api/courses/${course.id}/lecture-chat` && request.method() === 'GET') {
+      return route.fulfill({ json: { thread: { id: 'theme-lecture-chat', page: { classroomId: course.aiLearningClassroomId, sceneId: 'native-scene' },
+        pageTitle: '科学观察要点', messages: [] }, requests: [], writable: true } });
+    }
     if (path === `/api/courses/${course.id}/actions` && body.action?.type === 'UPSERT_SUBMISSION') {
       submissionWrites.push({ expectedVersion: body.action.payload.expectedSubmissionVersion, content: body.action.payload.submission.content });
     }
@@ -86,6 +99,18 @@ async function fixture(page: Page, { startInClassroom = false, recoverClassroomR
             scenes: Object.fromEntries(payload.classroom.scenes.map(scene => [scene.id, { status: 'ready' }])) },
         } } });
       }
+    }
+    if (slideLesson && result && path === '/api/openmaic/classroom') {
+      const payload = result.body as { classroom: { stage: unknown } };
+      return route.fulfill({ json: { ...payload, classroom: { ...payload.classroom, scenes: [{
+        id: 'native-scene', stageId: course.aiLearningClassroomId, outlineId: 'native-slide', title: '科学观察要点', type: 'slide', order: 0,
+        content: { type: 'slide', canvas: { id: 'native-slide', viewportSize: 1000, viewportRatio: 0.5625,
+          theme: { themeColors: ['#166534'], fontColor: '#1c1917', fontName: 'Arial', backgroundColor: '#ffffff' },
+          background: { type: 'solid', color: '#ffffff' },
+          elements: [{ id: 'observation-title', type: 'text', left: 80, top: 80, width: 800, height: 120, rotate: 0,
+            content: '<p>科学观察：保持相同观察时长</p>', defaultFontName: 'Arial', defaultColor: '#1c1917' }],
+        } }, actions: [],
+      }] } } });
     }
     if (result) return route.fulfill({ status: result.status, json: result.body });
     unexpected.push(`${request.method()} ${path}`);
@@ -327,14 +352,53 @@ test('project code input avoids a frame around the internal typing target', asyn
   expect(audit.unexpected).toEqual([]);
 });
 
-test('restores the light document canvas after a dark classroom advances to project practice', async ({ page }) => {
+test('preserves the dark classroom and a unified light document workspace when advancing to practice', async ({ page }, info) => {
   await page.emulateMedia({ colorScheme: 'dark' });
   await page.addInitScript(() => localStorage.setItem('theme', 'system'));
-  const audit = await fixture(page, { startInClassroom: true });
+  const audit = await fixture(page, { startInClassroom: true, slideLesson: true });
   await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+  const toggle = page.getByRole('button', { name: '切换到浅色模式' });
+  await expect(toggle).toBeVisible();
+  const notification = page.getByRole('button', { name: '通知中心' });
+  expect((await toggle.boundingBox())!.x).toBeLessThan((await notification.boundingBox())!.x);
+  await expect(page.locator('html')).toHaveAttribute('data-student-classroom-theme', 'dark');
+  const slide = page.locator('[data-stage-host-mode="student"] .pbl-classroom-light').first();
+  await expect(slide).toBeVisible();
+  const slideColors = await slide.evaluate(element => ({ color: getComputedStyle(element).color, background: getComputedStyle(element).backgroundColor }));
+  const classroomReads = audit.classroomReads;
+  await toggle.click();
+  await expect(page.locator('html')).toHaveAttribute('data-student-classroom-theme', 'light');
+  expect(await slide.evaluate(element => ({ color: getComputedStyle(element).color, background: getComputedStyle(element).backgroundColor }))).toEqual(slideColors);
+  await page.getByRole('button', { name: '切换到深色模式' }).click();
+  expect(audit.classroomReads).toBe(classroomReads);
+  const graphNode = page.getByLabel('科学观察，基础', { exact: true }).first();
+  await expect(graphNode).toHaveCSS('color', 'rgb(226, 232, 240)');
+  await page.getByRole('button', { name: '完整浏览课程思维导图' }).click();
+  const graphDialog = page.getByRole('dialog', { name: '课程思维导图', exact: true });
+  await expect(graphDialog.getByRole('heading', { name: '课程思维导图', exact: true }).locator('..')).toHaveCSS('background-color', 'rgb(24, 34, 53)');
+  await expect(graphDialog.getByLabel('科学观察，基础', { exact: true })).toHaveCSS('color', 'rgb(226, 232, 240)');
+  await page.keyboard.press('Escape');
+  await expect(graphDialog).toBeHidden();
+  await page.screenshot({ path: info.outputPath('dark-knowledge-lecture.png') });
   await audit.advanceToProject();
   await expect(audit.workspace).toHaveAttribute('data-member-state', 'closed', { timeout: 15_000 });
-  await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+  await expect(page.locator('html')).toHaveClass(/\bdark\b/);
+  const workspaceHeader = page.locator('header.pbl-classroom-light');
+  await expect(workspaceHeader).toHaveCSS('color-scheme', 'light only');
+  await expect(workspaceHeader).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(workspaceHeader).toHaveCSS('border-bottom-color', 'rgb(255, 255, 255)');
+  await expect(audit.workspace.locator('..')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(audit.workspace).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  for (const side of ['top', 'right', 'bottom', 'left']) {
+    await expect(audit.workspace).toHaveCSS(`border-${side}-color`, 'rgb(255, 255, 255)');
+  }
+  await expect(page.locator('header.fixed')).toHaveCSS('color-scheme', 'dark');
+  await expect(page.getByRole('button', { name: '保存', exact: true })).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await page.getByRole('button', { name: '查看完整选题方向与要求' }).click();
+  const requirements = page.getByRole('dialog', { name: '选题方向与要求' });
+  await expect(requirements).toHaveCSS('color-scheme', 'light only');
+  await expect(requirements).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await requirements.getByRole('button', { name: '关闭对话框' }).click();
   const editor = page.locator('[data-slate-editor="true"]').first();
   await expect(editor).toBeVisible();
   const style = await editor.evaluate(element => {
@@ -347,6 +411,92 @@ test('restores the light document canvas after a dark classroom advances to proj
   expect(style.background).toBe('rgb(255, 255, 255)');
   expect(style.caret).toBe('oklch(0.145 0 0)');
   expect(style.color).toBe(style.caret);
+  await page.screenshot({ path: info.outputPath('dark-practice-white-document-frame.png') });
+  await page.getByRole('button', { name: '唤醒 AI 组员', exact: true }).click();
+  await expect(page.locator('[data-ai-member-pane]')).toBeVisible();
+  await expect(audit.workspace).toHaveAttribute('data-member-state', 'open');
+  const member = page.getByRole('region', { name: 'AI 组员工作区', exact: true });
+  for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport);
+    await expect(member).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(member).toHaveCSS('color-scheme', 'light only');
+    await expect(member.getByRole('heading', { name: 'AI 组员', exact: true })).toHaveCSS('color', 'rgb(28, 25, 23)');
+    await expect(member.locator('form')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(page.locator('header.fixed')).toHaveCSS('color-scheme', 'dark');
+    await page.screenshot({ path: info.outputPath(`dark-practice-light-workspace-${viewport.width}.png`) });
+    await member.getByRole('button', { name: '全屏输入' }).click();
+    const message = page.getByRole('dialog', { name: '给 AI 组员发消息', exact: true });
+    await expect(message).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(message).toHaveCSS('color-scheme', 'light only');
+    await expect(message.getByRole('textbox')).toHaveCSS('color', 'rgb(28, 25, 23)');
+    await message.getByRole('textbox').fill('请帮我核对观察依据。');
+    await page.screenshot({ path: info.outputPath(`dark-practice-light-ai-input-${viewport.width}.png`) });
+    await message.getByRole('button', { name: '收起', exact: true }).click();
+    await expect(member.getByRole('textbox')).toHaveValue('请帮我核对观察依据。');
+  }
+  await page.getByRole('button', { name: '切换到浅色模式' }).click();
+  await expect(member).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(audit.workspace.locator('..')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  expect(audit.errors).toEqual([]);
+  expect(audit.unexpected).toEqual([]);
+});
+
+for (const structuredMindMap of [false, true]) {
+  test(`lecture graph menus follow light and dark themes (${structuredMindMap ? 'concept map' : 'knowledge graph'})`, async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    const audit = await fixture(page, { startInClassroom: true, slideLesson: true, structuredMindMap });
+    for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport);
+      for (const dark of [true, false]) {
+        const root = page.locator('html');
+        const theme = dark ? 'dark' : 'light';
+        if (await root.getAttribute('data-student-classroom-theme') !== theme) {
+          await page.getByRole('button', { name: dark ? '切换到深色模式' : '切换到浅色模式' }).click();
+        }
+        await expect(root).toHaveAttribute('data-student-classroom-theme', theme);
+        if (dark) await expect(page.getByText('思维导图', { exact: true })).toHaveCSS('color', 'rgb(168, 207, 192)');
+        await page.getByRole('button', { name: '完整浏览课程思维导图' }).click();
+        const dialog = page.getByRole('dialog', { name: '课程思维导图', exact: true });
+        const surface = dark ? 'rgb(24, 34, 53)' : 'rgb(255, 255, 255)';
+        await expect(dialog.getByRole('heading', { name: '课程思维导图', exact: true }).locator('..')).toHaveCSS('background-color', surface);
+        await expect(dialog.getByRole('heading', { name: '课程思维导图', exact: true })).toHaveCSS('color', dark ? 'rgb(241, 245, 249)' : 'rgb(28, 25, 23)');
+        if (structuredMindMap) {
+          const search = dialog.getByRole('textbox', { name: '搜索课程概念' });
+          await expect(search.locator('../..')).toHaveCSS('background-color', surface);
+          await search.fill('观察时长');
+          const results = dialog.getByLabel('概念搜索结果', { exact: true });
+          await expect(results).toHaveCSS('background-color', surface);
+          await results.getByRole('button').first().click();
+          await expect(dialog.getByLabel('概念详情', { exact: true })).toHaveCSS('background-color', surface);
+          await expect(dialog.getByLabel('导图视图控制', { exact: true })).toHaveCSS('background-color', surface);
+        }
+        await page.screenshot({ path: info.outputPath(`${theme}-graph-menu-${viewport.width}.png`) });
+        await page.keyboard.press('Escape');
+        await expect(dialog).toBeHidden();
+      }
+    }
+    expect(audit.errors).toEqual([]);
+    expect(audit.unexpected).toEqual([]);
+  });
+}
+
+test('lecture tutor controls retain readable dark hover and error states', async ({ page }, info) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  const audit = await fixture(page, { startInClassroom: true });
+  await page.getByRole('button', { name: '助教讲解', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '助教题目讲解', exact: true });
+  const retry = dialog.getByRole('button', { name: '重试讲解', exact: true });
+  await expect(retry).toBeVisible();
+  await expect(retry).toHaveCSS('background-color', 'rgb(62, 50, 28)');
+  await expect(retry).toHaveCSS('color', 'rgb(252, 211, 77)');
+  const prompt = dialog.getByRole('button', { name: '我错在哪一步？', exact: true });
+  await prompt.hover();
+  await expect(prompt).toHaveCSS('background-color', 'rgb(35, 50, 73)');
+  await expect(prompt).toHaveCSS('color', 'rgb(181, 194, 212)');
+  await prompt.click();
+  await expect(dialog.getByPlaceholder('把不明白的地方告诉助教…')).toHaveValue('我错在哪一步？');
+  await page.screenshot({ path: info.outputPath('dark-tutor-controls.png') });
+  await dialog.getByRole('button', { name: '关闭讲解', exact: true }).click();
   expect(audit.errors).toEqual([]);
   expect(audit.unexpected).toEqual([]);
 });
@@ -507,7 +657,12 @@ test('code teammate full-screen input preserves the draft and sends once', async
       return route.fulfill({ status: 503, json: { status: 'failed', retryable: true, requestId } });
     }
     if (route.request().method() !== 'POST') return route.fallback();
-    sent.push(route.request().postDataJSON().message);
+    const body = route.request().postDataJSON();
+    // Background review and starter requests share the chat endpoint.
+    if (body.intent === 'proactive-review' || body.action === 'code-task-starters') {
+      return route.fulfill({ json: { status: 'completed', requestId: body.requestId, commentThreads: [], starters: [] } });
+    }
+    sent.push(body.message);
     return route.fulfill({ status: 503, json: { message: '测试中的失败提示' } });
   });
   await page.getByRole('button', { name: 'AI 组员', exact: true }).click();
@@ -855,37 +1010,59 @@ for (const width of [1440, 390]) {
 }
 
 /** Isolated network chunks exercise the shipped reader and markdown renderer. */
-async function installInkAnswerStream(page: Page, codeMode: boolean) {
-  await page.addInitScript(({ codeMode }) => {
+async function installInkAnswerStream(page: Page, codeMode: boolean, { recoverReceipt = false } = {}) {
+  await page.addInitScript(({ codeMode, recoverReceipt }) => {
     const original = window.fetch.bind(window);
     const path = `/api/ai-collaboration/${codeMode ? 'code' : 'document'}`;
     let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
-    let input: { requestId: string };
+    let input: { requestId: string; message: string } | undefined;
     let content = '';
+    let completed: Record<string, unknown> | undefined;
+    let polls = 0;
+    const posts: string[] = [];
     const emit = (event: unknown) => controller!.enqueue(new TextEncoder().encode(`${JSON.stringify(event)}\n`));
-    (window as typeof window & { __aiInk: { ready(): boolean; push(text: string): void; finish(): void } }).__aiInk = {
+    (window as typeof window & { __aiInk: { ready(): boolean; push(text: string): void; finish(support?: ProjectSupportDetails): void; disconnect(): void; stats(): { posts: string[]; polls: number } } }).__aiInk = {
       ready: () => Boolean(controller),
       push(text) { content = text; emit({ type: 'text', text }); },
-      finish() {
-        emit({ type: 'done', status: 200, body: { status: 'completed', requestId: input.requestId,
-          conversationId: 'legacy', result: { kind: 'discussion', message: content, findings: [] } } });
-        controller!.close();
+      finish(support) {
+        if (!input) throw new Error('No student request to complete');
+        completed = { status: 'completed', requestId: input.requestId, conversationId: 'legacy',
+          result: { kind: 'discussion', message: content, findings: [], ...(support ? { support } : {}) },
+          messages: [
+            { id: `ink-student-${input.requestId}`, role: 'student', content: input.message, createdAt: new Date().toISOString() },
+            { id: `ink-agent-${input.requestId}`, role: 'agent', content, createdAt: new Date().toISOString(), ...(support ? { projectSupport: support } : {}) },
+          ],
+        };
+        if (controller) {
+          emit({ type: 'done', status: 200, body: completed });
+          controller.close();
+        }
         controller = undefined;
       },
+      disconnect() { controller!.close(); controller = undefined; },
+      stats: () => ({ posts: [...posts], polls }),
     };
     window.fetch = async (resource, init) => {
       const url = new URL(typeof resource === 'string' ? resource : resource instanceof URL ? resource.href : resource.url, location.href);
       if (url.pathname !== path) return original(resource, init);
       const requestId = url.searchParams.get('requestId');
+      if (recoverReceipt && requestId && init?.method !== 'POST' && input?.requestId === requestId) {
+        polls += 1;
+        return completed ? Response.json(completed)
+          : Response.json({ requestId, status: 'processing', retryAfterMs: 750 }, { status: 202 });
+      }
       if (codeMode && requestId && init?.method !== 'POST') {
         return Response.json({ requestId, status: 'failed', retryable: true }, { status: 503 });
       }
       if (init?.method !== 'POST') return original(resource, init);
       input = JSON.parse(String(init.body));
+      if (!input) throw new Error('Missing isolated request');
+      completed = undefined;
+      posts.push(input.requestId);
       return new Response(new ReadableStream<Uint8Array>({ start(value) { controller = value; } }),
         { headers: { 'Content-Type': 'application/x-ndjson' } });
     };
-  }, { codeMode });
+  }, { codeMode, recoverReceipt });
 }
 
 for (const codeMode of [false, true]) {
@@ -1009,4 +1186,124 @@ for (const codeMode of [false, true]) {
       expect(audit.unexpected).toEqual([]);
     });
   }
+}
+
+const courseMemberSources: ProjectSupportDetails = {
+  responseVersion: 2, retrievalStatus: 'textbook-supported', knowledgePointIds: ['observation-duration'],
+  knowledgePoints: [{ id: 'observation-duration', label: '观察时长' }],
+  // Historical metadata must not replace the current natural answer or become fixed sections.
+  replyBlocks: [{ type: 'analysis', content: '旧版固定现状栏目', sourceIds: [] }],
+  sources: [
+    { id: 'lecture:observation', type: 'lecture', title: '实验设计讲授片段', locator: '本课 · 保持相同条件',
+      excerpt: '比较两组记录时，应保持观察时长一致。', classroomId: 'native-learning-classroom', sceneId: 'native-scene' },
+    { id: 'rubric:evidence', type: 'rubric', title: '本课证据要求', locator: '已公布评价要求 · 证据充分性',
+      excerpt: '作品应记录观察对象、时间和原始计数。', templateVersionId: 'published-rubric' },
+    { id: 'textbook:control', type: 'textbook', title: '科学观察教材原文', locator: '第 2 章 · 控制变量',
+      excerpt: '除研究因素外，其他可影响结果的条件应尽量保持一致。', revisionId: 'bound-revision', sourceBlockId: 'control-source' },
+  ],
+};
+
+for (const codeMode of [false, true]) {
+  for (const viewport of [{ width: 1280, height: 720 }, { width: 1024, height: 576 }, { width: 390, height: 844 }]) {
+    test(`course member v2 natural help and local evidence in ${codeMode ? 'code' : 'document'} at ${viewport.width}x${viewport.height}`, async ({ page }) => {
+      await page.setViewportSize(viewport);
+      await installInkAnswerStream(page, codeMode);
+      const audit = await fixture(page, { codeMode, documentHtml: '<p>学生原始观察草稿。</p>' });
+      const draft = codeMode ? page.locator('.monaco-editor .view-lines').first() : page.locator('[data-slate-editor="true"]').first();
+      await expect(draft).toBeVisible({ timeout: 20_000 });
+      if (codeMode) {
+        await draft.click({ position: { x: 20, y: 10 } });
+        await page.keyboard.press('ControlOrMeta+a');
+        await page.keyboard.insertText('print("课程记录草稿")');
+      } else await draft.fill('课程记录草稿：观察10分钟，2个龙头。');
+      await expect(draft).toContainText('课程记录草稿');
+      const originalDraft = await draft.textContent();
+      await draft.evaluate(element => { element.setAttribute('data-v2-draft-anchor', 'true'); });
+      if (codeMode) await page.getByRole('button', { name: 'AI 组员', exact: true }).click();
+      else await openMember(page);
+      const panel = page.getByRole('region', { name: codeMode ? 'AI 代码组员工作区' : 'AI 组员工作区', exact: true });
+      const log = panel.getByRole('log');
+      const ask = async (question: string, answer: string, support: ProjectSupportDetails) => {
+        await panel.getByRole('textbox').fill(question);
+        await panel.getByRole('button', { name: '发送给 AI 组员', exact: true }).click();
+        await expect.poll(() => page.evaluate(() => (window as typeof window & { __aiInk: { ready(): boolean } }).__aiInk.ready())).toBe(true);
+        await page.evaluate(text => (window as typeof window & { __aiInk: { push(text: string): void } }).__aiInk.push(text), answer);
+        const liveAnswer = panel.getByRole('article', { name: 'AI 组员正在回答', exact: true });
+        await expect(liveAnswer).toContainText(answer);
+        await expect(panel.getByRole('textbox')).toBeDisabled();
+        await page.evaluate(value => (window as typeof window & { __aiInk: { finish(support: ProjectSupportDetails): void } }).__aiInk.finish(value), support);
+        await expect(liveAnswer).toHaveCount(0);
+        await expect(panel.getByRole('textbox')).toBeEnabled();
+        return log.getByRole('article').filter({ hasText: answer }).last();
+      };
+      const concept = '控制变量是只改变研究因素，并保持其他条件一致。本课观察任务需要保持两组观察时长相同。';
+      const answer = await ask('控制变量是什么意思？如何联系本课观察任务？', concept, courseMemberSources);
+      await expect(answer).toContainText(concept);
+      await expect(answer.getByText('可以先做：', { exact: true })).toHaveCount(0);
+      await expect(answer).not.toContainText(/旧版固定现状栏目|本轮关联知识|下一步验证/);
+      await expect(answer.getByRole('heading')).toHaveCount(0);
+      await panel.getByRole('textbox').fill('继续讨论的输入草稿');
+      const url = page.url();
+      for (const [index, source] of courseMemberSources.sources.entries()) {
+        await answer.getByRole('link', { name: `查看参考 ${index + 1}：${source.title}`, exact: true }).click();
+        await expect(answer.getByText(source.excerpt, { exact: true })).toBeVisible();
+        await expect(panel.getByRole('textbox')).toHaveValue('继续讨论的输入草稿');
+        expect(page.url()).toBe(url);
+        await expect(page.locator('[data-v2-draft-anchor="true"]')).toHaveText(originalDraft!);
+      }
+      expect(page.context().pages()).toHaveLength(1);
+      const action = '把两组记录的观察时长并排列出，核对是否一致。';
+      const actionAnswer = await ask('我不知道先检查哪里。', '先检查两组记录是否在相同条件下取得。', {
+        responseVersion: 2, sources: [], knowledgePoints: [], knowledgePointIds: [], retrievalStatus: 'not-needed', nextAction: action,
+      });
+      await expect(actionAnswer.getByText('可以先做：', { exact: true })).toHaveCount(1);
+      await expect(actionAnswer).toContainText(action);
+      await expect(actionAnswer.getByRole('button', { name: /可以先做|下一步/ })).toHaveCount(0);
+      const repeated = await ask('请把这一步直接写在回复里。', `核对方法：${action}`, {
+        responseVersion: 2, sources: [], knowledgePoints: [], knowledgePointIds: [], retrievalStatus: 'not-needed', nextAction: action,
+      });
+      await expect(repeated.getByText('可以先做：', { exact: true })).toHaveCount(0);
+      await expect(repeated).toContainText(action);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+      await expect(page.locator('[data-v2-draft-anchor="true"]')).toHaveText(originalDraft!);
+      expect(audit.errors).toEqual([]);
+      expect(audit.unexpected).toEqual([]);
+    });
+  }
+
+  test(`course member v2 recovers one ${codeMode ? 'code' : 'document'} answer by the original receipt after a stream disconnect`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await installInkAnswerStream(page, codeMode, { recoverReceipt: true });
+    const audit = await fixture(page, { codeMode, documentHtml: '<p>断连恢复期间保留学生文稿。</p>' });
+    if (codeMode) await page.getByRole('button', { name: 'AI 组员', exact: true }).click();
+    else await openMember(page);
+    const panel = page.getByRole('region', { name: codeMode ? 'AI 代码组员工作区' : 'AI 组员工作区', exact: true });
+    const question = '请解释如何核对原始记录，不修改作品。';
+    const answer = '可以逐项核对日期、观察时长和计数，未记录的内容保持待核验。';
+    await panel.getByRole('textbox').fill(question);
+    await panel.getByRole('button', { name: '发送给 AI 组员', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => (window as typeof window & { __aiInk: { ready(): boolean } }).__aiInk.ready())).toBe(true);
+    await page.evaluate(text => (window as typeof window & { __aiInk: { push(text: string): void } }).__aiInk.push(text), answer);
+    await expect(panel.getByRole('article', { name: 'AI 组员正在回答', exact: true })).toContainText(answer);
+    await page.evaluate(() => (window as typeof window & { __aiInk: { disconnect(): void } }).__aiInk.disconnect());
+    await expect.poll(() => page.evaluate(() => (window as typeof window & { __aiInk: { stats(): { polls: number } } }).__aiInk.stats().polls)).toBeGreaterThan(0);
+    await page.evaluate(() => (window as typeof window & { __aiInk: { finish(support: ProjectSupportDetails): void } }).__aiInk.finish({
+      responseVersion: 2, sources: [], knowledgePointIds: [], knowledgePoints: [], retrievalStatus: 'not-needed',
+    }));
+    await expect(panel.getByRole('textbox')).toBeEnabled();
+    const log = panel.getByRole('log');
+    await expect(log.getByText(question, { exact: true })).toHaveCount(1);
+    await expect(log.getByText(answer, { exact: true })).toHaveCount(1);
+    await panel.getByRole('button', { name: '收起 AI 组员', exact: true }).click();
+    if (codeMode) await page.getByRole('button', { name: 'AI 组员', exact: true }).click();
+    else await openMember(page);
+    await expect(log.getByText(question, { exact: true })).toHaveCount(1);
+    await expect(log.getByText(answer, { exact: true })).toHaveCount(1);
+    const posts = await page.evaluate(() => (window as typeof window & { __aiInk: { stats(): { posts: string[] } } }).__aiInk.stats().posts);
+    expect(posts).toHaveLength(1);
+    expect(posts[0]).toBeTruthy();
+    expect(audit.course.submissions?.[0]?.content).toBe('<p>断连恢复期间保留学生文稿。</p>');
+    expect(audit.errors).toEqual([]);
+    expect(audit.unexpected).toEqual([]);
+  });
 }

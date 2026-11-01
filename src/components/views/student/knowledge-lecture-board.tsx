@@ -557,7 +557,7 @@ export function KnowledgeLectureBoard({
       <DialogPrimitive.Overlay className="fixed inset-0 z-[140] grid place-items-center bg-stone-950/55 p-2 backdrop-blur-sm sm:p-5">
       <DialogPrimitive.Content
         aria-describedby={undefined}
-        className={cn(styles.dialog, "flex h-[min(900px,calc(100dvh-16px))] w-full max-w-[1500px] flex-col overflow-hidden rounded-[18px] border border-white/20 bg-[#eef0eb] shadow-2xl sm:h-[min(900px,calc(100dvh-40px))]")}
+        className={cn(styles.dialog, "flex h-[min(900px,calc(100dvh-16px))] w-full max-w-[1500px] flex-col overflow-hidden rounded-[18px] border border-white/20 bg-[var(--pbl-surface-soft)] shadow-2xl sm:h-[min(900px,calc(100dvh-40px))]")}
         onOpenAutoFocus={(event) => {
           returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
           event.preventDefault();
@@ -576,32 +576,32 @@ export function KnowledgeLectureBoard({
         onKeyUp={(event) => event.stopPropagation()}
       >
         <DialogPrimitive.Title className="sr-only">助教题目讲解</DialogPrimitive.Title>
-        <header className={cn(styles.header, "flex min-h-16 shrink-0 items-center gap-3 border-b border-stone-300 bg-white px-4 py-3 sm:px-5")}>
+        <header className={cn(styles.header, "flex min-h-16 shrink-0 items-center gap-3 border-b border-[var(--pbl-border-strong)] bg-[var(--pbl-surface)] px-4 py-3 sm:px-5")}>
           <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-cyan-950 text-white"><Bot size={19} /></span>
           <div className="shrink-0">
-            <h2 className="text-sm font-black text-stone-950 sm:text-base">伴学助教</h2>
+            <h2 className="text-sm font-black text-[var(--pbl-text-strong)] sm:text-base">伴学助教</h2>
           </div>
           <nav className={cn(styles.questions, "mx-auto flex min-w-0 flex-1 justify-center gap-1.5 overflow-x-auto px-2")} aria-label="小测题目切换">
             {attempt.questions.map((item, index) => (
-                  <button className={cn("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-bold", index === questionIndex ? "border-cyan-900 bg-cyan-950 text-white" : item.gradingStatus === "pending" || item.gradingStatus === "failed" ? "border-sky-200 bg-sky-50 text-sky-800" : item.questionType === "short_answer" ? "border-cyan-200 bg-cyan-50 text-cyan-800" : item.correct ? "border-emerald-200 bg-emerald-50 text-emerald-700" : "border-amber-200 bg-amber-50 text-amber-800")} key={item.questionId} onClick={() => selectQuestion(index)} type="button">
+                  <button className={cn("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-xs font-bold", index === questionIndex ? "border-cyan-900 bg-cyan-950 text-white dark:border-[var(--pbl-student-border)] dark:bg-[var(--pbl-student-soft)] dark:text-[var(--pbl-student)]" : item.gradingStatus === "pending" || item.gradingStatus === "failed" ? "border-sky-200 bg-sky-50 text-sky-800 dark:border-[var(--pbl-teacher-border)] dark:bg-[var(--pbl-teacher-soft)] dark:text-[var(--pbl-teacher)]" : item.questionType === "short_answer" ? "border-cyan-200 bg-cyan-50 text-cyan-800 dark:border-[var(--pbl-teacher-border)] dark:bg-[var(--pbl-teacher-soft)] dark:text-[var(--pbl-teacher)]" : item.correct ? "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-[var(--pbl-success-border)] dark:bg-[var(--pbl-success-soft)] dark:text-[var(--pbl-success)]" : "border-amber-200 bg-amber-50 text-amber-800 dark:border-[var(--pbl-warning-border)] dark:bg-[var(--pbl-warning-soft)] dark:text-[var(--pbl-warning)]")} key={item.questionId} onClick={() => selectQuestion(index)} type="button">
                 {item.correct ? <CheckCircle2 size={13} /> : <CircleHelp size={13} />}第 {index + 1} 题
               </button>
             ))}
           </nav>
           <div className={cn(styles.audioControls, "flex shrink-0 items-center gap-2")}>
             {failedQuestions.includes(question.questionId) && !initialExplaining && (
-              <button className="inline-flex h-9 items-center rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-900" type="button"
+              <button className="inline-flex h-9 items-center rounded-lg border border-amber-300 bg-amber-50 px-3 text-xs font-bold text-amber-900 dark:border-[var(--pbl-warning-border)] dark:bg-[var(--pbl-warning-soft)] dark:text-[var(--pbl-warning)]" type="button"
                 onClick={() => { requestedExplanationRef.current.delete(`${attempt.id}:${question.questionId}`); setExplanationRetry(value => value + 1); }}>重试讲解</button>
             )}
-            <button className="inline-flex h-9 items-center gap-2 rounded-lg border border-stone-200 bg-white px-3 text-xs font-bold text-stone-700 hover:bg-stone-50 disabled:opacity-60" disabled={!coreNarration} onClick={replayCoreExplanation} type="button">
+            <button className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 text-xs font-bold text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-60" disabled={!coreNarration} onClick={replayCoreExplanation} type="button">
               <RotateCcw size={15} />再听一遍
             </button>
-            <button className="inline-flex h-9 items-center gap-2 rounded-lg border border-cyan-200 bg-cyan-50 px-3 text-xs font-bold text-cyan-900 disabled:opacity-60" disabled={audioState === "loading" || !coreNarration} onClick={toggleAudio} type="button">
+            <button className="inline-flex h-9 items-center gap-2 rounded-lg border border-cyan-200 bg-cyan-50 px-3 text-xs font-bold text-cyan-900 dark:border-[var(--pbl-teacher-border)] dark:bg-[var(--pbl-teacher-soft)] dark:text-[var(--pbl-teacher)] disabled:opacity-60" disabled={audioState === "loading" || !coreNarration} onClick={toggleAudio} type="button">
               {audioState === "loading" ? <Loader2 className="animate-spin" size={15} /> : audioState === "playing" ? <Pause size={15} /> : <Play size={15} />}
               {audioState === "playing" ? "暂停播放" : audioState === "paused" ? "继续播放" : audioState === "loading" ? "正在准备" : "播放讲解"}
             </button>
           </div>
-          <button ref={closeButtonRef} className={cn(styles.close, "grid size-9 shrink-0 place-items-center rounded-full text-stone-500 hover:bg-stone-100")} onClick={closeBoard} type="button" aria-label="关闭讲解"><X size={19} /></button>
+          <button ref={closeButtonRef} className={cn(styles.close, "grid size-9 shrink-0 place-items-center rounded-full text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)]")} onClick={closeBoard} type="button" aria-label="关闭讲解"><X size={19} /></button>
         </header>
 
         <div className={styles.body}>
@@ -660,23 +660,23 @@ export function KnowledgeLectureBoard({
             </section>
           </main>
 
-          <aside aria-label={readOnly ? "历史讲题记录" : "助教追问"} className={cn(styles.chat, "flex flex-col border-t border-stone-300 bg-white lg:border-l lg:border-t-0")}>
+          <aside aria-label={readOnly ? "历史讲题记录" : "助教追问"} className={cn(styles.chat, "flex flex-col border-t border-[var(--pbl-border-strong)] bg-[var(--pbl-surface)] lg:border-l lg:border-t-0")}>
             <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
-              <p className="text-xs font-bold text-stone-500">{readOnly ? "当时的讲题与追问" : "针对这道题继续追问"}</p>
-              {chatMessages.length ? chatMessages.map((item) => <div className={cn("max-w-[92%] whitespace-pre-wrap rounded-xl p-3 text-sm leading-6", item.role === "student" ? "ml-auto rounded-tr-sm bg-cyan-950 text-white" : "rounded-tl-sm bg-stone-100 text-stone-800")} key={item.id}>{item.role === "student" ? item.content : <InkStreamMarkdown reveal={!readOnly && item.id === freshReplyId} className="space-y-2 [&_p]:my-0">{item.content}</InkStreamMarkdown>}</div>)
-                : <p className="text-sm leading-6 text-stone-500">{readOnly ? "这道题没有保存追问记录，可回看题目解析并播放讲解。" : "听完讲解后，可以告诉助教你对哪个选项或解题步骤还有疑问。"}</p>}
-              {sendingCurrentQuestion ? <AiThinkingStatus className="text-sm text-cyan-800" label="助教正在回答你的追问" /> : null}
+              <p className="text-xs font-bold text-[var(--pbl-text-muted)]">{readOnly ? "当时的讲题与追问" : "针对这道题继续追问"}</p>
+              {chatMessages.length ? chatMessages.map((item) => <div className={cn("max-w-[92%] whitespace-pre-wrap rounded-xl p-3 text-sm leading-6", item.role === "student" ? "ml-auto rounded-tr-sm bg-cyan-950 text-white" : "rounded-tl-sm bg-[var(--pbl-surface-soft)] text-[var(--pbl-text-strong)]")} key={item.id}>{item.role === "student" ? item.content : <InkStreamMarkdown reveal={!readOnly && item.id === freshReplyId} className="space-y-2 [&_p]:my-0">{item.content}</InkStreamMarkdown>}</div>)
+                : <p className="text-sm leading-6 text-[var(--pbl-text-muted)]">{readOnly ? "这道题没有保存追问记录，可回看题目解析并播放讲解。" : "听完讲解后，可以告诉助教你对哪个选项或解题步骤还有疑问。"}</p>}
+              {sendingCurrentQuestion ? <AiThinkingStatus className="text-sm text-cyan-800 dark:text-[var(--pbl-teacher)]" label="助教正在回答你的追问" /> : null}
             </div>
-            <div className="border-t border-stone-100 p-3">
-              {readOnly ? <p className="text-sm leading-6 text-stone-500">只读回看，不会改变当时的作答与学习记录。</p> : <>
-              <div className="mb-2 flex gap-1.5 overflow-x-scroll pb-2 [scrollbar-color:#94a3b8_#e7e5e4] [scrollbar-width:thin] [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-400 [&::-webkit-scrollbar-track]:rounded-full [&::-webkit-scrollbar-track]:bg-stone-200">{["我错在哪一步？", "请换个简单例子", "帮我梳理答题关键词"].map((prompt) => <button className="inline-flex h-7 min-w-[124px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full bg-stone-100 px-2.5 text-[10px] font-bold text-stone-600 hover:bg-stone-200" key={prompt} onClick={() => setMessage(prompt)} type="button"><MessageCircleQuestion size={11} />{prompt}</button>)}</div>
+            <div className="border-t border-[var(--pbl-border-soft)] p-3">
+              {readOnly ? <p className="text-sm leading-6 text-[var(--pbl-text-muted)]">只读回看，不会改变当时的作答与学习记录。</p> : <>
+              <div className="mb-2 flex gap-1.5 overflow-x-scroll pb-2 [scrollbar-color:#94a3b8_#e7e5e4] [scrollbar-width:thin] [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-slate-400 [&::-webkit-scrollbar-track]:rounded-full [&::-webkit-scrollbar-track]:bg-stone-200">{["我错在哪一步？", "请换个简单例子", "帮我梳理答题关键词"].map((prompt) => <button className="inline-flex h-7 min-w-[124px] shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full bg-[var(--pbl-surface-soft)] px-2.5 text-[10px] font-bold text-[var(--pbl-text-muted)] hover:bg-stone-200 dark:hover:bg-[var(--pbl-surface-raised)]" key={prompt} onClick={() => setMessage(prompt)} type="button"><MessageCircleQuestion size={11} />{prompt}</button>)}</div>
               <div className="flex gap-2">
-                <textarea className="min-h-20 min-w-0 flex-1 resize-none rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5 text-sm outline-none focus:border-cyan-700 focus:bg-white" maxLength={1000} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); void sendMessage(); } }} placeholder="把不明白的地方告诉助教…" value={message} />
+                <textarea className="min-h-20 min-w-0 flex-1 resize-none rounded-xl border border-[var(--pbl-border)] bg-[var(--pbl-surface-soft)] px-3 py-2.5 text-sm outline-none focus:border-cyan-700 focus:bg-[var(--pbl-surface)]" maxLength={1000} onChange={(event) => setMessage(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) { event.preventDefault(); void sendMessage(); } }} placeholder="把不明白的地方告诉助教…" value={message} />
                 <button className="grid w-11 shrink-0 place-items-center rounded-xl bg-cyan-950 text-white disabled:opacity-40" disabled={!message.trim() || sending || initialExplaining} onClick={() => void sendMessage()} type="button" aria-label="发送追问">{sendingCurrentQuestion || initialExplaining ? <Loader2 className="animate-spin" size={18} /> : <Send size={18} />}</button>
               </div>
               </>}
-              {error ? <p className="mt-2 text-xs font-semibold text-rose-700">{error}</p> : null}
-              {telemetryError ? <p role="status" className="mt-2 text-xs text-amber-800">{telemetryError} <button type="button" className="underline" onClick={replayLearningEvents}>重试同步</button></p> : null}
+              {error ? <p className="mt-2 text-xs font-semibold text-rose-700 dark:text-[var(--pbl-danger)]">{error}</p> : null}
+              {telemetryError ? <p role="status" className="mt-2 text-xs text-amber-800 dark:text-[var(--pbl-warning)]">{telemetryError} <button type="button" className="underline" onClick={replayLearningEvents}>重试同步</button></p> : null}
             </div>
           </aside>
         </div>

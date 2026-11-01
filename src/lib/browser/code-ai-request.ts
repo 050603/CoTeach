@@ -52,6 +52,11 @@ export async function requestCodeAi(scope: string, channel: CodeAiRequestChannel
     response = await status();
   }
   if (response.status === 202) throw new Error("AI 组员仍在处理，可以稍后恢复这次请求，无需重新发送。");
+  const terminal = await response.clone().json().catch(() => null);
+  if (terminal?.requestId === pending.requestId && terminal.retryable === false
+    && (terminal.status === "failed" || terminal.status === "cancelled")) {
+    acknowledgeCodeAiRequest(scope, channel, pending.requestId);
+  }
   return { response, pending };
 }
 

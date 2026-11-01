@@ -907,7 +907,7 @@ export function SimplifiedStudentStageView({
                         "flex min-h-11 w-full items-start gap-3 rounded-[var(--radius-sm)] border p-3 text-left transition",
                         active
                           ? "border-[var(--pbl-student-border)] bg-[var(--pbl-student-soft)]/70"
-                          : "border-[var(--pbl-border)] bg-white hover:border-[var(--pbl-student-border)]",
+                          : "border-[var(--pbl-border)] bg-[var(--pbl-surface)] hover:border-[var(--pbl-student-border)]",
                       )}
                       key={resource.id}
                       onClick={() => openResource(resource)}
@@ -1047,7 +1047,7 @@ function ResourceDialog({
     <div className={cn("fixed inset-0 z-[140] bg-slate-950/55 backdrop-blur-sm", !immersive && "p-2 sm:p-4")}>
       <button aria-label="关闭资源预览" className="absolute inset-0" onClick={onClose} type="button" />
       <section aria-label={title} aria-modal="true" className={cn("relative z-10 mx-auto flex h-full w-full flex-col overflow-hidden bg-[var(--pbl-surface)] shadow-2xl", immersive ? "max-w-none" : "max-w-[1400px] rounded-[var(--radius-lg)] border border-white/70")} role="dialog">
-        {!immersive ? <header className="flex min-h-16 shrink-0 items-center justify-between gap-4 border-b border-[var(--pbl-border)] bg-white px-4 sm:px-6">
+        {!immersive ? <header className="flex min-h-16 shrink-0 items-center justify-between gap-4 border-b border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-4 sm:px-6">
           <div className="min-w-0"><p className="text-xs font-semibold text-[var(--pbl-teacher)]">{title}</p><h2 className="truncate text-lg font-bold text-[var(--pbl-text-strong)]">{resource.title}</h2></div>
           <div className="flex items-center gap-2">{action}<button aria-label="关闭资源预览" className="grid size-10 place-items-center rounded-full border border-[var(--pbl-border)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)]" onClick={onClose} type="button"><X size={18} /></button></div>
         </header> : (
@@ -1158,7 +1158,7 @@ function ResourceViewer({
   if (kind === "video") return withTools(<VideoViewer fullscreen={fullscreen} mode={mode} onResourceProgress={onResourceProgress} onViewStateChange={onViewStateChange} projection={projection} resource={resource} />);
   if (kind === "text") return withTools(<TextViewer resource={resource} />);
   if (kind === "image") return withTools(<div className="relative h-full min-h-72 overflow-hidden rounded-[var(--radius-sm)] bg-stone-950 p-3"><Image alt={resource.title} className="object-contain p-3" fill src={previewUrl} unoptimized /></div>);
-  if (kind === "audio") return withTools(<div className="grid h-full min-h-72 place-items-center rounded-[var(--radius-sm)] bg-white"><audio className="w-[min(640px,90%)]" controls onEnded={() => onResourceProgress?.(100)} onTimeUpdate={(event) => { const audio = event.currentTarget; if (audio.duration > 0) onResourceProgress?.(audio.currentTime / audio.duration * 100); }} src={previewUrl} /></div>);
+  if (kind === "audio") return withTools(<div className="grid h-full min-h-72 place-items-center rounded-[var(--radius-sm)] bg-[var(--pbl-surface)]"><audio className="w-[min(640px,90%)]" controls onEnded={() => onResourceProgress?.(100)} onTimeUpdate={(event) => { const audio = event.currentTarget; if (audio.duration > 0) onResourceProgress?.(audio.currentTime / audio.duration * 100); }} src={previewUrl} /></div>);
   return withTools(<DownloadFallback resource={resource} />);
 }
 
@@ -1609,7 +1609,7 @@ function PdfViewer({
     );
   }
   return (
-    <div className={cn("relative flex h-full min-h-72 flex-col overflow-hidden rounded-[var(--radius-sm)] bg-slate-100", compact && "min-h-0")} onKeyDownCapture={compact ? (event) => {
+    <div className={cn("relative flex h-full min-h-72 flex-col overflow-hidden rounded-[var(--radius-sm)]", resourceStyles.pdfWorkspace, compact && "min-h-0")} onKeyDownCapture={compact ? (event) => {
       if (event.key === "Escape") {
         event.stopPropagation();
         scrollRef.current?.focus({ preventScroll: true });
@@ -1619,7 +1619,7 @@ function PdfViewer({
       if (event.pointerType !== "touch") floatingControls.hide();
     } : undefined} onPointerMove={compact ? floatingControls.reveal : fullscreen ? revealControls : undefined} ref={viewerRef} tabIndex={floatingToolbar ? 0 : undefined}>
       {fullscreen || compact ? <div aria-label={`阅读进度 ${Math.round(readingProgress * 100)}%`} aria-valuemax={100} aria-valuemin={0} aria-valuenow={Math.round(readingProgress * 100)} className={cn("absolute inset-x-0 top-0 z-40 h-1 bg-slate-200/70", compact && "h-[3px]")} role="progressbar"><div className="h-full bg-[var(--pbl-student)] transition-[width] duration-150" style={{ width: `${Math.round(readingProgress * 100)}%` }} /></div> : null}
-      <PdfControls floating={floatingToolbar} aria-label={compact ? "PDF 阅读工具" : undefined} className={cn("shrink-0 border-b border-[var(--pbl-border)] bg-white px-3 py-2.5 shadow-sm sm:px-4", compact && cn("pbl-student-pdf-floating-tools", resourceStyles.compactPdfControls), fullscreen && "resource-pdf-controls", fullscreen && "absolute bottom-5 left-1/2 z-20 w-fit max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-full border bg-white/[0.92] px-3 py-2 shadow-2xl backdrop-blur transition duration-200", fullscreen && !controlsVisible && "pointer-events-none translate-y-3 opacity-0")} data-visible={compact ? floatingControls.visible : undefined} onBlurCapture={compact ? (event) => {
+      <PdfControls floating={floatingToolbar} aria-label={compact ? "PDF 阅读工具" : undefined} className={cn("shrink-0 border-b border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 py-2.5 shadow-sm sm:px-4", compact && cn("pbl-student-pdf-floating-tools", resourceStyles.compactPdfControls), fullscreen && "resource-pdf-controls", fullscreen && "absolute bottom-5 left-1/2 z-20 w-fit max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-full border bg-[color-mix(in_srgb,var(--pbl-surface)_92%,transparent)] px-3 py-2 shadow-2xl backdrop-blur transition duration-200", fullscreen && !controlsVisible && "pointer-events-none translate-y-3 opacity-0")} data-visible={compact ? floatingControls.visible : undefined} onBlurCapture={compact ? (event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) floatingControls.release("focus");
       } : undefined} onClick={compact ? (event) => {
         if (event.detail > 0 && event.target instanceof Element && event.target.closest("button")) scrollRef.current?.focus({ preventScroll: true });
@@ -1639,18 +1639,18 @@ function PdfViewer({
             {mode !== "follower" ? (
               <>
                 <div className="flex items-center gap-1">
-                  <button aria-label="上一页" className={cn("grid size-8 place-items-center rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-white text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35", compact && "size-11 border-transparent bg-transparent")} disabled={currentPage <= 1} onClick={() => scrollToPage(currentPage - 1)} type="button"><ChevronLeft size={16} /></button>
-                  <label className={cn("inline-flex h-8 items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-white px-2 text-xs font-semibold text-[var(--pbl-text-muted)]", compact && "h-11 border-transparent bg-transparent")}>
+                  <button aria-label="上一页" className={cn("grid size-8 place-items-center rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35", compact && "size-11 border-transparent bg-transparent")} disabled={currentPage <= 1} onClick={() => scrollToPage(currentPage - 1)} type="button"><ChevronLeft size={16} /></button>
+                  <label className={cn("inline-flex h-8 items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-2 text-xs font-semibold text-[var(--pbl-text-muted)]", compact && "h-11 border-transparent bg-transparent")}>
                     <span className="sr-only">当前页码</span>
                     <input aria-label="跳转页码" className="w-8 bg-transparent text-center font-bold text-[var(--pbl-text-strong)] outline-none" max={pdf.numPages} min={1} onChange={(event) => scrollToPage(Number(event.target.value))} type="number" value={currentPage} />
                     <span>/ {pdf.numPages}</span>
                   </label>
-                  <button aria-label="下一页" className={cn("grid size-8 place-items-center rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-white text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35", compact && "size-11 border-transparent bg-transparent")} disabled={currentPage >= pdf.numPages} onClick={() => scrollToPage(currentPage + 1)} type="button"><ChevronRight size={16} /></button>
+                  <button aria-label="下一页" className={cn("grid size-8 place-items-center rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35", compact && "size-11 border-transparent bg-transparent")} disabled={currentPage >= pdf.numPages} onClick={() => scrollToPage(currentPage + 1)} type="button"><ChevronRight size={16} /></button>
                 </div>
                 {!compact ? <span className="mx-1 h-5 w-px bg-[var(--pbl-border)]" /> : null}
                 <div className="flex items-center gap-1">
                   {!floatingToolbar ? <button aria-label="缩小" className={cn("grid size-8 place-items-center rounded-[var(--radius-xs)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35", compact && "size-11")} disabled={zoom <= 0.25} onClick={() => changeZoom(zoom - 0.25)} type="button"><ZoomOut size={16} /></button> : null}
-                  <select aria-label="显示比例" className={cn("h-8 rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-white px-1.5 text-xs font-bold text-[var(--pbl-text-muted)] outline-none", compact && "h-11 border-transparent bg-transparent focus-visible:outline-2 focus-visible:outline-[var(--pbl-student)]")} onChange={(event) => { const value = event.target.value; if (value === "fit-page") void fitToPage(); else if (value === "fit-width") fitToWidth(); else changeZoom(Number(value)); }} value={zoomMode === "scale" ? String(zoom) : zoomMode}>
+                  <select aria-label="显示比例" className={cn("h-8 rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-1.5 text-xs font-bold text-[var(--pbl-text-muted)] outline-none", compact && "h-11 border-transparent bg-transparent focus-visible:outline-2 focus-visible:outline-[var(--pbl-student)]")} onChange={(event) => { const value = event.target.value; if (value === "fit-page") void fitToPage(); else if (value === "fit-width") fitToWidth(); else changeZoom(Number(value)); }} value={zoomMode === "scale" ? String(zoom) : zoomMode}>
                     <optgroup label="页面适配">
                       <option value="fit-page">适应整页</option>
                       <option value="fit-width">适应宽度</option>
@@ -1809,9 +1809,9 @@ function PdfPresentationViewer({
   }
 
   return (
-    <div className={cn("relative flex h-full min-h-72 flex-col overflow-hidden rounded-[var(--radius-sm)] bg-slate-100", compact && "min-h-0")} onPointerMove={fullscreen ? revealControls : undefined} tabIndex={floatingToolbar || compact ? 0 : undefined}>
+    <div className={cn("relative flex h-full min-h-72 flex-col overflow-hidden rounded-[var(--radius-sm)]", resourceStyles.pdfWorkspace, compact && "min-h-0")} onPointerMove={fullscreen ? revealControls : undefined} tabIndex={floatingToolbar || compact ? 0 : undefined}>
       {fullscreen ? <div aria-label={`阅读进度 ${progressPercent}%`} aria-valuemax={100} aria-valuemin={0} aria-valuenow={progressPercent} className="absolute inset-x-0 top-0 z-40 h-1 bg-slate-200/70" role="progressbar"><div className="h-full bg-[var(--pbl-student)] transition-[width] duration-150" style={{ width: `${progressPercent}%` }} /></div> : null}
-      <PdfControls floating={floatingToolbar || compact} aria-label={compact ? "PDF 阅读工具" : undefined} className={cn("shrink-0 border-b border-[var(--pbl-border)] bg-white px-3 py-2.5 shadow-sm sm:px-4", compact && resourceStyles.compactPdfControls, fullscreen && "resource-pdf-controls", fullscreen && "absolute bottom-5 left-1/2 z-20 w-fit max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-full border bg-white/[0.92] px-3 py-2 shadow-2xl backdrop-blur transition duration-200", fullscreen && !controlsVisible && "pointer-events-none translate-y-3 opacity-0")}>
+      <PdfControls floating={floatingToolbar || compact} aria-label={compact ? "PDF 阅读工具" : undefined} className={cn("shrink-0 border-b border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 py-2.5 shadow-sm sm:px-4", compact && resourceStyles.compactPdfControls, fullscreen && "resource-pdf-controls", fullscreen && "absolute bottom-5 left-1/2 z-20 w-fit max-w-[calc(100%-2rem)] -translate-x-1/2 rounded-full border bg-[color-mix(in_srgb,var(--pbl-surface)_92%,transparent)] px-3 py-2 shadow-2xl backdrop-blur transition duration-200", fullscreen && !controlsVisible && "pointer-events-none translate-y-3 opacity-0")}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className={cn("flex items-center gap-2", (fullscreen || compact) && "hidden")}>
             <span className="grid size-8 place-items-center rounded-[var(--radius-xs)] bg-[var(--pbl-student-soft)] text-[var(--pbl-student)]"><BookOpen size={16} /></span>
@@ -1826,16 +1826,16 @@ function PdfPresentationViewer({
             ) : null}
             {mode !== "follower" ? (
               <>
-                <button aria-label="上一页" className="grid size-8 place-items-center rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-white text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35" disabled={safePage <= 1} onClick={() => changePage(safePage - 1)} type="button"><ChevronLeft size={16} /></button>
-                <label className="inline-flex h-8 items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-white px-2 text-xs font-semibold text-[var(--pbl-text-muted)]">
+                <button aria-label="上一页" className="grid size-8 place-items-center rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35" disabled={safePage <= 1} onClick={() => changePage(safePage - 1)} type="button"><ChevronLeft size={16} /></button>
+                <label className="inline-flex h-8 items-center gap-1 rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-2 text-xs font-semibold text-[var(--pbl-text-muted)]">
                   <span className="sr-only">当前页码</span>
                   <input aria-label="跳转页码" className="w-8 bg-transparent text-center font-bold text-[var(--pbl-text-strong)] outline-none" max={pdf.numPages} min={1} onChange={(event) => changePage(Number(event.target.value))} type="number" value={safePage} />
                   <span>/ {pdf.numPages}</span>
                 </label>
-                <button aria-label="下一页" className="grid size-8 place-items-center rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-white text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35" disabled={safePage >= pdf.numPages} onClick={() => changePage(safePage + 1)} type="button"><ChevronRight size={16} /></button>
+                <button aria-label="下一页" className="grid size-8 place-items-center rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35" disabled={safePage >= pdf.numPages} onClick={() => changePage(safePage + 1)} type="button"><ChevronRight size={16} /></button>
                 <span className="mx-1 h-5 w-px bg-[var(--pbl-border)]" />
                 {!floatingToolbar ? <button aria-label="缩小" className="grid size-8 place-items-center rounded-[var(--radius-xs)] text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] disabled:opacity-35" disabled={zoom <= 0.25} onClick={() => changeZoom(zoom - 0.25)} type="button"><ZoomOut size={16} /></button> : null}
-                <select aria-label="显示比例" className="h-8 rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-white px-1.5 text-xs font-bold text-[var(--pbl-text-muted)] outline-none" onChange={(event) => { const value = event.target.value; if (value === "fit-page") fitToPage(); else if (value === "fit-width") fitToWidth(); else changeZoom(Number(value)); }} value={zoomMode === "scale" ? String(zoom) : zoomMode}>
+                <select aria-label="显示比例" className="h-8 rounded-[var(--radius-xs)] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-1.5 text-xs font-bold text-[var(--pbl-text-muted)] outline-none" onChange={(event) => { const value = event.target.value; if (value === "fit-page") fitToPage(); else if (value === "fit-width") fitToWidth(); else changeZoom(Number(value)); }} value={zoomMode === "scale" ? String(zoom) : zoomMode}>
                   <optgroup label="页面适配">
                     <option value="fit-page">适应整页</option>
                     <option value="fit-width">适应宽度</option>
@@ -1889,7 +1889,7 @@ function PdfSlideCanvas({ pdf, pageNumber, zoom, fitWidth }: { pdf: PdfDocument;
   }, [pageNumber, pdf, zoom]);
 
   if (error) {
-    return <div className="grid aspect-video w-full max-w-6xl place-items-center rounded-[var(--radius-xs)] bg-white text-sm text-[var(--pbl-danger)]">第 {pageNumber} 页加载失败</div>;
+    return <div className="grid aspect-video w-full max-w-6xl place-items-center rounded-[var(--radius-xs)] bg-[var(--pbl-surface)] text-sm text-[var(--pbl-danger)]">第 {pageNumber} 页加载失败</div>;
   }
   return <canvas aria-label={`PPT 第 ${pageNumber} 页`} className="block rounded-[var(--radius-xs)] bg-white shadow-2xl" ref={canvasRef} style={fitWidth ? { height: "auto", maxHeight: "none", maxWidth: "100%", width: "100%" } : { maxHeight: zoom <= 1 ? "100%" : "none", maxWidth: zoom <= 1 ? "100%" : "none" }} />;
 }
@@ -1942,7 +1942,7 @@ function PdfPageCanvas({ pdf, pageNumber, zoom }: { pdf: PdfDocument; pageNumber
   return (
     <figure className="overflow-hidden rounded-[var(--radius-xs)] bg-white shadow-md" ref={figureRef}>
       {error ? <div className="grid aspect-[3/4] place-items-center text-sm text-[var(--pbl-danger)]">第 {pageNumber} 页加载失败</div> : <canvas aria-label={`PDF 第 ${pageNumber} 页`} className="block h-auto w-full" ref={canvasRef} />}
-      <figcaption className="border-t border-[var(--pbl-border)] px-3 py-1.5 text-center text-[11px] text-[var(--pbl-text-muted)]">第 {pageNumber} 页</figcaption>
+      <figcaption className="bg-[var(--pbl-surface)] border-t border-[var(--pbl-border)] px-3 py-1.5 text-center text-[11px] text-[var(--pbl-text-muted)]">第 {pageNumber} 页</figcaption>
     </figure>
   );
 }
@@ -2171,12 +2171,12 @@ function TextViewer({ resource }: { resource: CourseResource }) {
 }
 
 function LoadingPreview({ label }: { label: string }) {
-  return <div className="grid h-full min-h-72 place-items-center rounded-[var(--radius-sm)] bg-white text-sm text-[var(--pbl-text-muted)]"><span className="inline-flex items-center gap-2"><LoaderCircle className="animate-spin" size={18} />{label}</span></div>;
+  return <div className="grid h-full min-h-72 place-items-center rounded-[var(--radius-sm)] bg-[var(--pbl-surface)] text-sm text-[var(--pbl-text-muted)]"><span className="inline-flex items-center gap-2"><LoaderCircle className="animate-spin" size={18} />{label}</span></div>;
 }
 
 function DownloadFallback({ resource, message }: { resource: CourseResource; message?: string }) {
   return (
-    <div className="grid h-full min-h-72 place-items-center rounded-[var(--radius-sm)] border border-dashed border-[var(--pbl-border-strong)] bg-white p-8 text-center">
+    <div className="grid h-full min-h-72 place-items-center rounded-[var(--radius-sm)] border border-dashed border-[var(--pbl-border-strong)] bg-[var(--pbl-surface)] p-8 text-center">
       <div><FileText className="mx-auto text-stone-300" size={42} /><h3 className="mt-4 text-lg font-bold text-[var(--pbl-text-strong)]">{resource.title}</h3><p className="mt-2 text-sm text-[var(--pbl-text-muted)]">{message || "此格式需要使用本机应用打开。"}</p>{resource.url ? <a className="mt-5 inline-flex h-10 items-center gap-2 rounded-[var(--radius-sm)] bg-stone-950 px-4 text-sm font-semibold text-white" href={resource.url} rel="noreferrer" target="_blank"><ExternalLink size={15} />打开原文件</a> : null}</div>
     </div>
   );

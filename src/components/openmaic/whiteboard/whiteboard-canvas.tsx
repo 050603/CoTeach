@@ -19,6 +19,8 @@ import { useI18n } from '@openmaic/lib/hooks/use-i18n';
 import { whiteboardIdForScene } from '@openmaic/lib/api/stage-api-whiteboard';
 import { getWhiteboardViewport } from '@openmaic/lib/whiteboard/projection';
 import { WHITEBOARD_HEIGHT, WHITEBOARD_WIDTH } from '@openmaic/lib/whiteboard/layout';
+import { useWhiteboardDrawingStore } from '@openmaic/lib/store/whiteboard-drawing';
+import { WHITEBOARD_ERASE_FRAME } from '@openmaic/lib/whiteboard/drawing-timeline';
 
 export type WhiteboardCanvasHandle = {
   resetView: () => void;
@@ -42,63 +44,33 @@ type InteractiveWhiteboardCanvasProps = {
 
 function AnimatedElementBase({
   element,
-  index,
   isClearing,
-  totalElements,
   staticPage,
 }: {
   element: PPTElement;
-  index: number;
   isClearing: boolean;
-  totalElements: number;
   staticPage?: boolean;
 }) {
-  const mediaTransition = useCanvasStore.use.whiteboardInstantTransition();
-  const instantTransition = staticPage || mediaTransition;
-  const clearDelay = isClearing ? (totalElements - 1 - index) * 0.055 : 0;
-  const clearRotate = isClearing ? (index % 2 === 0 ? 1 : -1) * (2 + index * 0.4) : 0;
+  const scope = useStageStore((state) => `${state.stage?.id}:${state.currentSceneId}`);
+  const progress = useWhiteboardDrawingStore((state) => staticPage || state.scope !== scope ? 1 : state.frames[element.id]?.progress ?? 1);
+  const previousCode = useWhiteboardDrawingStore((state) => staticPage || state.scope !== scope ? undefined : state.frames[element.id]?.previousCode);
+  const erase = useWhiteboardDrawingStore((state) => staticPage || state.scope !== scope ? 0 : state.frames[WHITEBOARD_ERASE_FRAME]?.progress ?? 0);
 
   return (
     <motion.div
       layout={false}
-      initial={instantTransition ? false : { opacity: 0, scale: 0.92, y: 8, filter: 'blur(4px)' }}
-      animate={
-        isClearing
-          ? {
-              opacity: 0,
-              scale: 0.35,
-              y: -35,
-              rotate: clearRotate,
-              filter: 'blur(8px)',
-              transition: {
-                duration: 0.38,
-                delay: clearDelay,
-                ease: [0.5, 0, 1, 0.6],
-              },
-            }
-          : {
-              opacity: 1,
-              scale: 1,
-              y: 0,
-              rotate: 0,
-              filter: 'blur(0px)',
-              transition: {
-                duration: instantTransition ? 0 : 0.45,
-                ease: [0.16, 1, 0.3, 1],
-                delay: instantTransition ? 0 : index * 0.05,
-              },
-            }
-      }
+      initial={false}
+      animate={{ opacity: 1, transition: { duration: 0 } }}
       exit={{
         opacity: 0,
-        scale: 0.85,
-        transition: { duration: instantTransition ? 0 : 0.2 },
+        transition: { duration: 0 },
       }}
       className="absolute inset-0"
-      style={{ pointerEvents: isClearing ? 'none' : undefined }}
+      style={{ pointerEvents: isClearing ? 'none' : undefined,
+        clipPath: isClearing && !staticPage ? `inset(0 0 0 ${erase * 100}%)` : undefined }}
     >
       <div style={{ pointerEvents: 'auto' }}>
-        <WhiteboardElement element={element} animate={!instantTransition} />
+        <WhiteboardElement element={element} drawingProgress={progress} drawingPreviousCode={previousCode} />
       </div>
     </motion.div>
   );
@@ -379,13 +351,11 @@ const InteractiveWhiteboardCanvas = forwardRef<
         {/* Content layer — elements rendered at their raw coordinates */}
         <div className="absolute inset-0" style={{ transform: `translate(${-contentLeft}px, ${-contentTop}px)` }}>
           <AnimatePresence mode="popLayout">
-            {elements.map((element, index) => (
+            {elements.map((element) => (
               <AnimatedElement
                 key={element.id}
                 element={element}
-                index={index}
                 isClearing={isClearing}
-                totalElements={elements.length}
                 staticPage={staticPage}
               />
             ))}

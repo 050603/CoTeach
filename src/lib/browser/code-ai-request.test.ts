@@ -30,6 +30,37 @@ describe("durable code AI requests", () => {
     expect(readPendingCodeAiRequest("another-student", "comment")).toBeNull();
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
   });
+
+  it.each(["failed", "cancelled"])("releases a confirmed non-retryable %s request without posting it again, allowing a new question", async (status) => {
+    mocks.fetch.mockImplementationOnce(async (url: string) => Response.json({
+      requestId: new URL(url, "https://test").searchParams.get("requestId"), status, retryable: false,
+      error: "AI_RESPONSE_INVALID_STRUCTURE",
+    }, { status: 503 }));
+    const terminal = await requestCodeAi("scope", "sidebar", body);
+    expect(await terminal.response.json()).toMatchObject({ status, retryable: false });
+    expect(readPendingCodeAiRequest("scope", "sidebar")).toBeNull();
+    expect(mocks.fetch.mock.calls.map(call => call[1].method ?? "GET")).toEqual(["GET"]);
+
+    mocks.fetch.mockImplementationOnce(async (url: string) => Response.json({ status: "failed", retryable: true,
+      requestId: new URL(url, "https://test").searchParams.get("requestId"), error: "REQUEST_STATE_UNAVAILABLE" }, { status: 503 }))
+      .mockImplementationOnce(async (_url: string, options: RequestInit) => Response.json({ status: "completed",
+        requestId: JSON.parse(String(options.body)).requestId, result: { message: "新问题已回答。" } }));
+    const next = await requestCodeAi("scope", "sidebar", { ...body, message: "another question" });
+    expect(next.pending.requestId).not.toBe(terminal.pending.requestId);
+    expect(JSON.parse(mocks.fetch.mock.calls[2][1].body)).toMatchObject({ requestId: next.pending.requestId, message: "another question" });
+    expect(mocks.fetch.mock.calls.map(call => call[1].method ?? "GET")).toEqual(["GET", "GET", "POST"]);
+  });
+
+  it.each([
+    { requestId: "another-request", status: "failed", retryable: false },
+    { error: "DATABASE_UNAVAILABLE" },
+  ])("retains the exact pending request after an unconfirmed or mismatched terminal-looking receipt", async (receipt) => {
+    mocks.fetch.mockResolvedValueOnce(Response.json(receipt, { status: 503 }));
+    await requestCodeAi("scope", "comment", body);
+    expect(readPendingCodeAiRequest("scope", "comment")?.body).toEqual(body);
+    await expect(requestCodeAi("scope", "comment", { ...body, message: "another question" })).rejects.toThrow("先恢复");
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+  });
   it("does not launch generation after an infrastructure failure or denied receipt read", async () => {
     mocks.fetch.mockResolvedValueOnce(Response.json({ error: "DATABASE_UNAVAILABLE" }, { status: 503 }));
     expect((await requestCodeAi("scope", "sidebar", body)).response.status).toBe(503);

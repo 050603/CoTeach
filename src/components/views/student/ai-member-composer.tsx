@@ -8,6 +8,7 @@ import styles from "./ai-member-composer.module.css";
 type Props = {
   busy: boolean;
   disabled?: boolean;
+  light?: boolean;
   draft: string;
   maxLength: number;
   placeholder: string;
@@ -16,7 +17,7 @@ type Props = {
 };
 
 /** Both views edit the parent's draft so closing the dialog never discards text. */
-export function AiMemberComposer({ busy, disabled = false, draft, maxLength, placeholder, onChangeDraft, onSubmit }: Props) {
+export function AiMemberComposer({ busy, disabled = false, light = false, draft, maxLength, placeholder, onChangeDraft, onSubmit }: Props) {
   const [expanded, setExpanded] = useState(false);
   const expandedInput = useRef<HTMLTextAreaElement>(null);
   const blocked = busy || disabled;
@@ -71,7 +72,7 @@ export function AiMemberComposer({ busy, disabled = false, draft, maxLength, pla
     </form>
     <Dialog.Portal>
       <Dialog.Overlay className={styles.overlay} />
-      <Dialog.Content className={styles.dialog} onOpenAutoFocus={(event) => {
+      <Dialog.Content className={`${styles.dialog}${light ? " pbl-classroom-light" : ""}`} onOpenAutoFocus={(event) => {
         event.preventDefault();
         expandedInput.current?.focus();
       }} onEscapeKeyDown={(event) => event.stopPropagation()}>

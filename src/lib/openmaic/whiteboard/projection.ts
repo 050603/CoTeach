@@ -1,5 +1,4 @@
-import katex from 'katex';
-import type { CodeLine, PPTCodeElement, PPTElement } from '@openmaic/dsl';
+import type { PPTCodeElement, PPTElement } from '@openmaic/dsl';
 import type { Action, WbEditCodeAction } from '@openmaic/lib/types/action';
 import { whiteboardTextHtml } from '@openmaic/lib/action/whiteboard-text';
 import {
@@ -9,6 +8,8 @@ import {
   WHITEBOARD_WIDTH,
 } from './layout';
 import { auditWhiteboardContent } from './quality';
+import { renderWhiteboardFormulaHtml } from './formula';
+import { editWhiteboardCodeLines } from './code-lines';
 
 export type WhiteboardDrawAction = Extract<Action, { type: `wb_draw_${string}` }>;
 
@@ -89,7 +90,7 @@ export function whiteboardActionToElement(
         ...base,
         type: 'text',
         content: whiteboardTextHtml(action.content ?? '', action.fontSize ?? 18),
-        defaultFontName: 'Microsoft YaHei',
+        defaultFontName: action.fontName?.trim() || 'Microsoft YaHei',
         defaultColor: action.color ?? '#333333',
       };
     case 'wb_draw_image':
@@ -116,12 +117,7 @@ export function whiteboardActionToElement(
         ...base,
         type: 'latex',
         latex: action.latex,
-        html: `<span style="font-size:28px">${katex.renderToString(action.latex, {
-          throwOnError: false,
-          trust: false,
-          displayMode: true,
-          output: 'html',
-        })}</span>`,
+        html: renderWhiteboardFormulaHtml(action.latex),
         color: action.color ?? '#000000',
         fixedRatio: true,
       };
@@ -163,7 +159,7 @@ export function whiteboardActionToElement(
         lines: action.code.split('\n').map((content, index) => ({ id: `L${index + 1}`, content })),
         fileName: action.fileName,
         showLineNumbers: true,
-        fontSize: 14,
+        fontSize: action.fontSize ?? 14,
       };
   }
 }
@@ -221,6 +217,7 @@ export function upsertWhiteboardElement(
 /** Erasing an object also erases connectors attached to it, rather than leaving dangling arrows. */
 export function removeWhiteboardElement(elements: readonly PPTElement[], elementId: string): PPTElement[] {
   const removedIds = new Set([elementId]);
+  const removedRoutes = new Set<string>();
   for (const element of elements) {
     const sourceId = (element as WhiteboardElement).whiteboard?.action.id;
     if (element.id === elementId || sourceId === elementId) {
@@ -228,9 +225,18 @@ export function removeWhiteboardElement(elements: readonly PPTElement[], element
       if (sourceId) removedIds.add(sourceId);
     }
   }
+  for (const element of elements) {
+    const source = (element as WhiteboardElement).whiteboard?.action;
+    if (source?.type === 'wb_draw_line' && source.groupId?.endsWith(':route')
+      && (removedIds.has(element.id) || removedIds.has(source.id)
+        || [source.startAnchor, source.endAnchor].some((anchor) => anchor && removedIds.has(anchor.elementId)))) {
+      removedRoutes.add(source.groupId);
+    }
+  }
   return resolveWhiteboardElementAnchors(elements.filter((element) => {
     const source = (element as WhiteboardElement).whiteboard?.action;
     if (removedIds.has(element.id) || (source && removedIds.has(source.id))) return false;
+    if (source?.type === 'wb_draw_line' && source.groupId && removedRoutes.has(source.groupId)) return false;
     return source?.type !== 'wb_draw_line'
       || ![source.startAnchor, source.endAnchor].some((anchor) => anchor && removedIds.has(anchor.elementId));
   }));
@@ -241,37 +247,8 @@ export function editWhiteboardCodeElement(
   element: PPTCodeElement,
   action: WbEditCodeAction,
 ): PPTCodeElement {
-  let lines = [...element.lines];
-  const content = action.content === undefined ? [] : action.content.split('\n');
-  const newLines = (preservedIds: readonly string[] = []): CodeLine[] => content.map((text, index) => ({
-    id: preservedIds[index] ?? `L_${action.id}_${index + 1}`,
-    content: text,
-  }));
-  switch (action.operation) {
-    case 'insert_after':
-    case 'insert_before': {
-      const index = lines.findIndex((line) => line.id === action.lineId);
-      if (index < 0 || action.content === undefined) return element;
-      const inserted = newLines();
-      if (inserted.some((line) => lines.some((existing) => existing.id === line.id))) return element;
-      lines.splice(index + (action.operation === 'insert_after' ? 1 : 0), 0, ...inserted);
-      break;
-    }
-    case 'delete_lines':
-    case 'replace_lines': {
-      if (!action.lineIds?.length || action.lineIds.some((id) => !lines.some((line) => line.id === id)))
-        return element;
-      const index = lines.findIndex((line) => line.id === action.lineIds![0]);
-      const removed = new Set(action.lineIds);
-      lines = lines.filter((line) => !removed.has(line.id));
-      if (action.operation === 'replace_lines') {
-        if (action.content === undefined) return element;
-        lines.splice(index, 0, ...newLines(action.lineIds));
-      }
-      break;
-    }
-  }
-  return { ...element, lines };
+  const lines = editWhiteboardCodeLines(element.lines, action);
+  return lines === element.lines ? element : { ...element, lines };
 }
 
 /** Apply a single board command without animations or browser/store dependencies. */

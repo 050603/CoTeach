@@ -8,6 +8,31 @@ import { WhiteboardElement } from './whiteboard-element';
 vi.mock('shiki', () => ({ createHighlighter: async () => ({ codeToHtml: () => '' }) }));
 
 describe('native whiteboard rendering', () => {
+  it('keeps the entire KaTeX expression mounted during a controlled reveal and restores the static native result', () => {
+    const element = whiteboardActionToElement({ id: 'formula', type: 'wb_draw_latex', latex: '\\frac{a^2}{b}', x: 40, y: 60, width: 320, height: 90 })!;
+    const { container, rerender } = render(<WhiteboardElement element={element} drawingProgress={0.4} />);
+    const formula = container.querySelector<HTMLElement>('.base-element-latex')!;
+    const nativeHtml = formula.querySelector('.katex')!.innerHTML;
+    expect(formula.style.maskImage).toContain('40%');
+    rerender(<WhiteboardElement element={element} drawingProgress={1} />);
+    expect(formula.style.maskImage).toBe('');
+    expect(formula.querySelector('.katex')!.innerHTML).toBe(nativeHtml);
+  });
+
+  it('uses controlled line progress without the native mount animation and shows its arrow at completion', () => {
+    const element = whiteboardActionToElement({ id: 'arrow', type: 'wb_draw_line', startX: 100, startY: 100, endX: 500, endY: 200,
+      points: ['', 'arrow'], width: 3, style: 'dashed', color: '#123456' })!;
+    const { container, rerender } = render(<WhiteboardElement element={element} animate drawingProgress={0.5} />);
+    const path = container.querySelector<SVGElement>('.base-element-line svg > path')!;
+    expect(path.style.strokeDashoffset).toBe('0.5');
+    expect(path.style.markerEnd).toBe('none');
+    expect(path.style.transition).toBe('none');
+    rerender(<WhiteboardElement element={element} animate drawingProgress={1} />);
+    expect(path.style.strokeDashoffset).toBe('');
+    expect(path.style.markerEnd).toBe('');
+    expect(path.getAttribute('marker-end')).toContain('url(#whiteboard-line-');
+    expect(path).toHaveAttribute('stroke-dasharray', '15 7.5');
+  });
   it('renders formula HTML through the same native element in the preview and playback', () => {
     const action: WbDrawLatexAction = {
       id: 'formula', type: 'wb_draw_latex', latex: '\\frac{a^2}{b}',

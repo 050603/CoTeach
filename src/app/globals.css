@@ -1,5 +1,6 @@
 @import "tailwindcss" source(none);
 @import "./control-focus.css";
+@import "./student-classroom-theme.css";
 
 /* Scan only shipped UI sources; generated reports and build artifacts can contain malformed class-like text. */
 @source "../";
@@ -9,7 +10,7 @@
 
 @plugin "tailwind-scrollbar-hide";
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:is(.dark *):not(:where(.pbl-classroom-light, .pbl-classroom-light *)));
 
 /* ============================================================
    CoTeach Design System v3 — 教育温暖风
@@ -21,11 +22,14 @@
    - 危险：玫瑰 — 错误、删除
    ============================================================ */
 
-:root {
+:root,
+.pbl-classroom-light,
+body.plate-default-theme :is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="popover-content"]) {
   /* —— 背景与表面（暖白基调）—— */
   --background: #faf9f7;
   --foreground: #1c1917;
   --pbl-bg: #f7f9fc;
+  --pbl-on-color: #ffffff;
   --pbl-surface: #ffffff;
   --pbl-surface-soft: #f5f4f1;
   --pbl-surface-raised: #ffffff;
@@ -315,7 +319,8 @@ select {
 /* Keep the document canvas on Plate's original neutral light palette. The
    surrounding project and AI surfaces continue to use CoTeach identity colors. */
 .pbl-document-editor,
-body.plate-default-theme {
+.pbl-classroom-light,
+body.plate-default-theme :is([data-slot="dropdown-menu-content"], [data-slot="dropdown-menu-sub-content"], [data-slot="popover-content"]) {
   /* This canvas stays white even when the preceding AI classroom is dark.
      Keep native text cursors, selection controls and form controls light too. */
   color-scheme: only light;

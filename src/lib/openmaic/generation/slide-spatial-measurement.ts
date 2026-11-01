@@ -7,6 +7,7 @@ import type { SlideTeachingRegion } from './slide-spatial-types';
 import { SLIDE_RENDERER_STYLES } from '../../../../packages/@openmaic/renderer/src/styles';
 import type { TextMeasure, TextMeasureInput, TextMeasureResult } from '../../../../packages/@openmaic/generation/src/text-layout-compiler';
 import { measureBrowserTextInk } from '../../course-quality-review/browser-text-ink';
+import { renderWhiteboardFormulaHtml } from '../whiteboard/formula';
 
 export const SPATIAL_FONT = 'Noto Sans SC';
 export const SPATIAL_PADDING = 10;
@@ -23,6 +24,7 @@ let idleTimer: ReturnType<typeof setTimeout> | undefined;
 let warnedAboutFallback = false;
 const cache = new Map<string, SpatialMeasurement>();
 const authoredTextCache = new Map<string, TextMeasureResult>();
+const whiteboardFormulaCache = new Map<string, { width: number; height: number }>();
 const assets = new Map<string, { body: Buffer; contentType: string }>();
 
 export class SpatialMeasurementUnavailableError extends Error {
@@ -45,12 +47,15 @@ function errorDetail(error: unknown): string {
 
 async function assetCss(cssPath: string, prefix: string): Promise<string> {
   const css = await readFile(cssPath, 'utf8');
-  const matches = [...css.matchAll(/url\(['"]?(\.?\.?\/[^)'"\s]+)['"]?\)/g)];
+  // KaTeX uses `fonts/...`, whereas fontsource uses `./files/...`.
+  // Resolve both local forms so measuring a formula loads the actual glyphs.
+  const localUrl = /url\(['"]?((?!data:|https?:|\/)[^)'"\s]+)['"]?\)/g;
+  const matches = [...css.matchAll(localUrl)];
   for (const match of matches) {
     const name = `${prefix}/${path.basename(match[1])}`;
     if (!assets.has(name)) assets.set(name, { body: await readFile(path.resolve(path.dirname(cssPath), match[1])), contentType: 'font/woff2' });
   }
-  return css.replace(/url\(['"]?(\.?\.?\/[^)'"\s]+)['"]?\)/g, (_match, file: string) => `url('https://spatial.local/${prefix}/${path.basename(file)}')`);
+  return css.replace(localUrl, (_match, file: string) => `url('https://spatial.local/${prefix}/${path.basename(file)}')`);
 }
 
 async function getPage(): Promise<Page> {
@@ -104,6 +109,47 @@ function serialized<T>(work: (page: Page) => Promise<T>): Promise<T> {
   });
   queue = run;
   return run;
+}
+
+/** Natural native whiteboard formula size at the shared 28px KaTeX setting.
+ * No padding or fixed-width scale is included. Browser/font failures propagate
+ * as measurement failures, rather than masquerading as a feasible formula. */
+export async function measureWhiteboardFormula(latex: string): Promise<{ width: number; height: number }> {
+  const cached = whiteboardFormulaCache.get(latex);
+  if (cached) return { ...cached };
+  const html = renderWhiteboardFormulaHtml(latex);
+  const measured = await serialized((target) => target.evaluate(async (html) => {
+    const node = document.createElement('div');
+    node.style.cssText = 'position:absolute;left:0;top:0;display:inline-block;font-size:16px;line-height:normal;white-space:nowrap;flex-shrink:0';
+    node.innerHTML = html;
+    document.body.append(node);
+    try {
+      for (const display of node.querySelectorAll<HTMLElement>('.katex-display')) {
+        display.style.setProperty('margin', '0', 'important');
+      }
+      const faces = new Set<string>();
+      for (const element of [node, ...node.querySelectorAll<HTMLElement>('*')]) {
+        const style = getComputedStyle(element);
+        faces.add(`${style.fontStyle} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`);
+      }
+      await Promise.all([...faces].map((face) => document.fonts.load(face, node.textContent || 'x')));
+      await document.fonts.ready;
+      const rect = node.getBoundingClientRect();
+      const size = {
+        width: Math.ceil(Math.max(rect.width, node.scrollWidth)),
+        height: Math.ceil(Math.max(rect.height, node.scrollHeight)),
+      };
+      if (!Number.isFinite(size.width) || !Number.isFinite(size.height) || size.width <= 0 || size.height <= 0) {
+        throw new Error('Whiteboard formula has no measurable native geometry');
+      }
+      return size;
+    } finally {
+      node.remove();
+    }
+  }, html));
+  if (whiteboardFormulaCache.size >= 512) whiteboardFormulaCache.delete(whiteboardFormulaCache.keys().next().value!);
+  whiteboardFormulaCache.set(latex, measured);
+  return { ...measured };
 }
 
 function visibleText(region: SlideTeachingRegion): string {

@@ -12,8 +12,8 @@ export function AiLearningView({ course }: { course?: Course }) {
     return (
       <div className="space-y-5">
         <div>
-          <h1 className="text-3xl font-bold leading-tight text-stone-900 md:text-4xl">知识讲授</h1>
-          <p className="mt-1 text-base text-stone-600 md:text-xl">
+          <h1 className="text-3xl font-bold leading-tight text-[var(--pbl-text-strong)] md:text-4xl">知识讲授</h1>
+          <p className="mt-1 text-base text-[var(--pbl-text-muted)] md:text-xl">
             按小节学习核心知识，完成节末小测并获得 AI 助教讲解。
           </p>
         </div>
@@ -22,7 +22,7 @@ export function AiLearningView({ course }: { course?: Course }) {
             <Bot size={32} />
           </div>
           <h2 className="mt-4 text-2xl font-bold">{course?.status === 'finished' ? '本次课堂未保存 AI 课程' : '知识讲授课堂尚未生成'}</h2>
-          <p className="mt-2 text-sm text-stone-500">
+          <p className="mt-2 text-sm text-[var(--pbl-text-muted)]">
             {course?.status === 'finished' ? '可以在“我的作答”中查看已保存的作答记录。' : '请等待教师生成知识讲授内容。生成完成后，本阶段会直接显示分节学习课堂。'}
           </p>
           {course?.status !== 'finished' ? <PrimaryButton className="mx-auto mt-6" disabled variant="outline">
@@ -40,7 +40,7 @@ export function AiLearningView({ course }: { course?: Course }) {
           <Bot size={32} />
         </div>
         <h2 className="mt-4 text-2xl font-bold">正在初始化学习身份</h2>
-        <p className="mt-2 text-sm text-stone-500">
+        <p className="mt-2 text-sm text-[var(--pbl-text-muted)]">
           请从学生端重新进入课堂，以便记录学习进度。
         </p>
       </Card>
@@ -49,7 +49,7 @@ export function AiLearningView({ course }: { course?: Course }) {
 
   return (
     <div className="h-full min-h-0">
-      <section className="h-full min-h-0 overflow-hidden bg-[linear-gradient(180deg,#f8fbff_0%,#ffffff_42%)]">
+      <section className="h-full min-h-0 overflow-hidden bg-[var(--pbl-bg)]">
         <AdaptiveAiLearningRuntime
           backHref={course?.platformContext?.offeringId ? `/student/courses/${encodeURIComponent(course.platformContext.offeringId)}` : '/student'}
           classroomId={classroomId}

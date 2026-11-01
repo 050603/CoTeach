@@ -2,7 +2,10 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, BookOpen, ChevronRight, Network, Shapes } from "lucide-react";
-import type { TextbookConcept, TextbookDetailPayload, TextbookFigure } from "@/app/teacher/textbooks/textbook-view-types";
+import type { TextbookConcept, TextbookDetailPayload, TextbookFigure, TextbookSourceBlock } from "@/app/teacher/textbooks/textbook-view-types";
+import { textbookBlockPage } from "@/app/teacher/textbooks/textbook-view-types";
+import { TextbookSourceContent } from "./textbook-pdf-review";
+import { assembleTextbookLogicalBlocks } from "@/lib/textbook/logical-blocks";
 import { buildChapterTree, chapterPath, conceptLabel, type BrowseState } from "@/lib/textbook/browse-model";
 import { ResilientImage } from "@/components/resilient-image";
 import styles from "./textbook-reader.module.css";
@@ -13,7 +16,7 @@ export function TextbookFigureView({ figure }: { figure: TextbookFigure }) {
   if (!src) return null;
   return <figure className={styles.figure}><ResilientImage src={src} width={figure.width || 800} height={figure.height || 500} alt={figure.alt || figure.caption || "教材插图"} unoptimized /><figcaption>{figure.caption || "教材插图"}</figcaption></figure>;
 }
-export function TextbookReadingPane({ payload, state, navigate, onVisibleBlock }: { payload: TextbookDetailPayload; state: BrowseState; navigate: (patch: Partial<BrowseState>) => void; onVisibleBlock: (id: string) => void }) {
+export function TextbookReadingPane({ payload, state, navigate, onVisibleBlock, onViewPage }: { payload: TextbookDetailPayload; state: BrowseState; navigate: (patch: Partial<BrowseState>) => void; onVisibleBlock: (id: string) => void; onViewPage?: (block: TextbookSourceBlock) => void }) {
   const host = useRef<HTMLDivElement>(null);
   const sections = useMemo(() => payload.sections || [], [payload.sections]);
   const concepts = payload.concepts || [];
@@ -27,8 +30,15 @@ export function TextbookReadingPane({ payload, state, navigate, onVisibleBlock }
   const sectionIds = new Set(sections.map(s => s.id));
   const inSection = (sectionId?: string | null) => state.sectionId === "unassigned" ? !sectionId || !sectionIds.has(sectionId) : sectionId === state.sectionId;
   const sectionConcepts = concepts.filter(c => inSection(c.sectionId));
-  const blocks = (payload.sourceBlocks || []).filter(b => inSection(b.sectionId) && b.metadata?.isDirectory !== true).sort((a, b) => (a.position || 0) - (b.position || 0));
-  const figures = (payload.figures || []).filter(f => inSection(f.sectionId)).sort((a, b) => (a.position || 0) - (b.position || 0));
+  const physicalBlocks = (payload.sourceBlocks || []).filter(b => inSection(b.sectionId)).sort((a, b) => (a.position || 0) - (b.position || 0));
+  const logicalBlocks = assembleTextbookLogicalBlocks(physicalBlocks.map((block, index) => ({ block, id: block.id, sectionId: block.sectionId || null, type: (block.blockType || "PARAGRAPH").toUpperCase(), content: block.content, position: block.position ?? index, metadata: block.metadata })));
+  const sectionBlockIds = new Set(physicalBlocks.map(block => block.id));
+  const seenFigureIds = new Set<string>();
+  const figures = (payload.figures || []).filter(figure => {
+    if (!inSection(figure.sectionId) || seenFigureIds.has(figure.id)) return false;
+    seenFigureIds.add(figure.id);
+    return true;
+  }).sort((a, b) => (a.position || 0) - (b.position || 0));
   const figureByBlock = new Map<string, TextbookFigure[]>();
   for (const f of figures) if (f.sourceBlockId) figureByBlock.set(f.sourceBlockId, [...(figureByBlock.get(f.sourceBlockId) || []), f]);
   const children = sections.filter(s => s.parentId === state.sectionId);
@@ -99,18 +109,30 @@ export function TextbookReadingPane({ payload, state, navigate, onVisibleBlock }
       {!tree.length && <div className={styles.emptyState}><BookOpen size={30} /><h3>章节目录尚未就绪</h3><p>结构解析完成后，可在这里阅读教材。</p></div>}
       <button type="button" className={styles.graphInvitation} onClick={() => navigate({ view: "graph", sectionId: "all", blockId: null })}><span><Network size={24} /></span><div><strong>换个角度，看看知识之间的联系</strong><p>按章节探索知识图谱，追踪先修与应用关系。</p></div><ArrowRight size={20} /></button>
     </> : <>
-      <header className={styles.readingHeading}><span className={styles.kicker}>{state.sectionId === "unassigned" ? "未归类内容" : "章节阅读"}</span><h2>{selected?.title || "未归类知识与原文"}</h2><p>{sectionConcepts.length} 个知识点 · {blocks.length} 段原文</p></header>
+      <header className={styles.readingHeading}><span className={styles.kicker}>{state.sectionId === "unassigned" ? "未归类内容" : "章节阅读"}</span><h2>{selected?.title || "未归类知识与原文"}</h2><p>{sectionConcepts.length} 个知识点 · {logicalBlocks.length} 段原文</p></header>
       {children.length > 0 && <div className={styles.childChapters} aria-label="子章节">{children.map(s => <button type="button" key={s.id} onClick={() => selectSection(s.id)}><BookOpen size={16} /><span>{s.title}</span><ChevronRight size={16} /></button>)}</div>}
       {sectionConcepts.length > 0 && <SectionKnowledgeChips key={state.sectionId} concepts={sectionConcepts} selectedId={state.conceptId} navigate={navigate} />}
-      <article className={styles.prose}>{blocks.map(block => {
-        const type = (block.blockType || "PARAGRAPH").toUpperCase();
-        return <section key={block.id} id={`source-${block.id}`} data-block-id={block.id} className={styles.sourceBlock} data-highlighted={state.blockId === block.id || undefined}>
-          {type === "HEADING" || type === "TITLE" ? <h3>{block.content}</h3> : type === "TABLE" ? <pre aria-label="教材表格文本">{block.content}</pre> : type === "LIST_ITEM" ? <div className={styles.listBlock}><span aria-hidden="true">•</span><p>{block.content}</p></div> : type === "CAPTION" ? <small>{block.content}</small> : <p>{block.content}</p>}
-          {figureByBlock.get(block.id)?.map(f => <TextbookFigureView key={f.id} figure={f} />)}
+      <article className={styles.prose}>{logicalBlocks.map(group => {
+        const first = group.blocks[0];
+        const merged = group.blocks.length > 1;
+        const type = (first.blockType || "PARAGRAPH").toUpperCase();
+        const displayBlock: TextbookSourceBlock = { ...first, content: group.content, metadata: { ...first.metadata, ...(type === "TABLE" ? { tableHtml: group.tableHtml ?? (merged ? null : first.metadata?.tableHtml) } : {}) } };
+        const groupFigures = group.blocks.flatMap(block => figureByBlock.get(block.id) || []);
+        const mergedTable = merged && type === "TABLE" && Boolean(group.tableHtml);
+        const needsReview = group.blocks.some(block => block.metadata?.reviewStatus === "needs_review");
+        return <section key={first.id} id={merged ? undefined : `source-${first.id}`} data-block-id={merged ? undefined : first.id} className={styles.sourceBlock} data-highlighted={group.blocks.some(block => state.blockId === block.id) || undefined} data-source-count={merged ? group.blocks.length : undefined}>
+          {(group.blocks.some(block => textbookBlockPage(block)) || needsReview) && <div className={styles.sourceProvenance}>{group.blocks.map(block => {
+            const pageNumber = textbookBlockPage(block);
+            return <span key={block.id} id={merged ? `source-${block.id}` : undefined} data-block-id={merged ? block.id : undefined} className={merged ? styles.sourceFragmentAnchor : undefined}>
+              {pageNumber && onViewPage ? <button type="button" onClick={() => onViewPage(block)}>查看原页 · 第 {pageNumber} 页</button> : pageNumber ? <span>第 {pageNumber} 页</span> : null}
+            </span>;
+          })}{needsReview && <span className={styles.sourceReview}>待核对 · 暂不用于自动生成</span>}</div>}
+          {merged && type === "TABLE" && !group.tableHtml ? group.blocks.map(block => <TextbookSourceContent key={block.id} block={block} />) : <TextbookSourceContent block={displayBlock} />}
+          {!mergedTable && groupFigures.map(figure => <TextbookFigureView key={figure.id} figure={figure} />)}
         </section>;
       })}</article>
-      {figures.filter(f => !f.sourceBlockId || !blocks.some(b => b.id === f.sourceBlockId)).map(f => <TextbookFigureView key={f.id} figure={f} />)}
-      {!blocks.length && !children.length && <p className={styles.muted}>本节暂时没有可展示的原文。可以先查看已整理的知识点。</p>}
+      {figures.filter(figure => !figure.sourceBlockId || !sectionBlockIds.has(figure.sourceBlockId)).map(figure => <TextbookFigureView key={figure.id} figure={figure} />)}
+      {!logicalBlocks.length && !children.length && <p className={styles.muted}>本节暂时没有可展示的原文。可以先查看已整理的知识点。</p>}
       <footer className={styles.readingPagination}>{at > 0 ? <button type="button" onClick={() => selectSection(ordered[at - 1].id)}><ArrowLeft size={17} /><span><small>上一节</small>{ordered[at - 1].title}</span></button> : <span />}{at >= 0 && at < ordered.length - 1 && <button type="button" onClick={() => selectSection(ordered[at + 1].id)}><span><small>下一节</small>{ordered[at + 1].title}</span><ArrowRight size={17} /></button>}</footer>
     </>}
   </div>;

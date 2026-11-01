@@ -277,7 +277,7 @@ export function SceneSidebar({
                       className={cn(
                         'text-[10px] font-bold w-4 h-4 rounded-full flex items-center justify-center shrink-0',
                         isActive
-                          ? 'bg-[var(--pbl-student)] text-white shadow-sm'
+                          ? 'bg-[var(--pbl-student)] text-[var(--pbl-on-color)] shadow-sm'
                           : 'bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400',
                       )}
                     >
@@ -472,7 +472,7 @@ export function SceneSidebar({
                         className={cn(
                           'text-[10px] font-bold w-4 h-4 rounded-full flex items-center justify-center shrink-0',
                           isActive && !isFailed
-                            ? 'bg-[var(--pbl-student)] text-white shadow-sm'
+                            ? 'bg-[var(--pbl-student)] text-[var(--pbl-on-color)] shadow-sm'
                             : 'bg-gray-100 dark:bg-gray-700 text-gray-400 dark:text-gray-500',
                         )}
                       >

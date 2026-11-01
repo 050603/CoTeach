@@ -3,19 +3,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useParams, useSearchParams } from "next/navigation";
-import { BookOpen, ChevronLeft, List, LoaderCircle, Network, RefreshCw } from "lucide-react";
+import { BookOpen, ChevronLeft, List, LoaderCircle, Network, RefreshCw, FileText, ScanText } from "lucide-react";
 import { Dialog } from "radix-ui";
 import Link from "next/link";
 import { PlatformError, PlatformLoading } from "@/components/platform/platform-feedback";
 import { TeacherPlatformHeader, TeacherPlatformPage } from "@/components/platform/teacher-shell";
 import { TextbookKnowledgeNavigator } from "@/components/teacher/textbook-knowledge-navigator";
+import { TextbookPdfReview } from "@/components/teacher/textbook-pdf-review";
 import { TextbookReadingPane } from "@/components/teacher/textbook-reading-pane";
 import { TextbookConceptDetail } from "@/components/teacher/textbook-concept-detail";
 import { TextbookSearch, type TextbookSearchResult } from "@/components/teacher/textbook-search";
 import { useTextbookBrowseState } from "@/components/teacher/textbook-browse-state";
 import { teacherPlatformFetch } from "@/lib/platform/client";
 import type { BrowseState } from "@/lib/textbook/browse-model";
-import type { TextbookDetailPayload } from "../textbook-view-types";
+import { textbookBlockPage, textbookPageFacts, type TextbookDetailPayload, type TextbookSourceBlock } from "../textbook-view-types";
 import { resolveTeacherReturnHref } from "@/lib/navigation/teacher-return";
 import styles from "@/components/teacher/textbook-reader.module.css";
 
@@ -33,6 +34,14 @@ export default function TeacherTextbookDetailPage() {
   const [retrying, setRetrying] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const [narrow, setNarrow] = useState(false);
+  const [pdfOpen, setPdfOpen] = useState(false);
+  const [pdfPage, setPdfPage] = useState(1);
+  const [pdfBlockId, setPdfBlockId] = useState<string | null>(null);
+  const [pdfBlockKey, setPdfBlockKey] = useState<string | null>(null);
+  const [mobilePdf, setMobilePdf] = useState(true);
+  const [pendingRevisionId, setPendingRevisionId] = useState<string | null>(null);
+  const [viewRevision, setViewRevision] = useState<{ textbookId: string; revisionId: string } | null>(null);
+  const viewRevisionId = viewRevision?.textbookId === id ? viewRevision.revisionId : null;
   const requestRef = useRef<AbortController | null>(null);
   const { state, navigate, rememberBlock } = useTextbookBrowseState(payload);
   const load = useCallback(async (quiet = false) => {
@@ -42,13 +51,17 @@ export default function TeacherTextbookDetailPage() {
     if (!quiet) setLoading(true);
     setError("");
     try {
-      const response = await teacherPlatformFetch(`/api/textbooks/${encodeURIComponent(id)}`, { cache: "no-store", signal: controller.signal });
+      const response = await teacherPlatformFetch(`/api/textbooks/${encodeURIComponent(id)}${viewRevisionId ? `?revisionId=${encodeURIComponent(viewRevisionId)}` : ""}`, { cache: "no-store", signal: controller.signal });
       const raw = await response.json() as ResponsePayload;
       if (!response.ok) throw new Error(raw.message || raw.error || "教材暂时无法加载");
-      if (!controller.signal.aborted) setPayload(raw.data || raw);
+      if (!controller.signal.aborted) {
+        const next = raw.data || raw;
+        setPayload(next);
+        setPendingRevisionId(pending => pending === next.revision?.id || ["COMPLETED", "FAILED", "CANCELLED"].includes((next.job?.status || "").toUpperCase()) ? null : pending);
+      }
     } catch (e) { if (!controller.signal.aborted) setError(e instanceof Error ? e.message : "教材暂时无法加载"); }
     finally { if (!controller.signal.aborted) setLoading(false); }
-  }, [id]);
+  }, [id, viewRevisionId]);
   useEffect(() => { const timer = setTimeout(() => void load(), 0); return () => { clearTimeout(timer); requestRef.current?.abort(); }; }, [load]);
   useEffect(() => {
     const media = window.matchMedia("(max-width: 1199px)");
@@ -56,16 +69,32 @@ export default function TeacherTextbookDetailPage() {
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
   }, []);
-  const status = (payload?.revision?.status || payload?.textbook.currentRevision?.status || payload?.job?.status || "PENDING").toUpperCase();
-  const progress = payload?.job?.progress;
-  const progressLabel = typeof progress === "number" && Number.isFinite(progress) ? ` ${Math.max(0, Math.min(100, Math.round(progress)))}%` : "";
+  const revision = payload?.revision || payload?.textbook.currentRevision;
+  const hasPendingJob = Boolean(payload?.job?.revisionId && payload.job.revisionId !== revision?.id);
+  const candidate = payload?.textbook.revisions?.find(item => item.id === (pendingRevisionId || payload.job?.revisionId));
+  const jobStatus = payload?.job?.status?.toUpperCase();
+  const completedCandidate = hasPendingJob && ["COMPLETED", "SUCCEEDED"].includes(jobStatus || "") && candidate;
+  const status = (completedCandidate ? completedCandidate.status || "NEEDS_REVIEW" : (hasPendingJob || pendingRevisionId ? payload?.job?.status : revision?.status) || payload?.job?.status || "PENDING").toUpperCase();
   const failed = ["FAILED", "ERROR", "CANCELLED"].includes(status);
-  const working = !failed && !["READY", "COMPLETED", "SUCCEEDED"].includes(status);
+  const waitingForReview = status === "NEEDS_REVIEW";
+  const working = !failed && !waitingForReview && (!['READY', 'COMPLETED', 'SUCCEEDED'].includes(status) || Boolean(pendingRevisionId));
+  const waitingForService = working && status.includes("WAITING");
+  const facts = textbookPageFacts(revision);
+  const isPdf = (payload?.source?.format || revision?.format || "").toUpperCase() === "PDF";
+  const reviewBlocks = payload?.sourceBlocks?.filter(block => block.metadata?.reviewStatus === "needs_review") || [];
+  const reviewCountKnown = Boolean(payload?.sourceBlocks && ["READY", "WAITING_EMBEDDING", "WAITING_OCR", "NEEDS_REVIEW"].includes(revision?.status || ""));
+  const needsReview = facts.needsReviewCount ?? (reviewCountKnown ? reviewBlocks.length : null);
+  const pdfBlock = payload?.sourceBlocks?.find(block => block.id === pdfBlockId) || (pdfBlockKey ? payload?.sourceBlocks?.find(block => block.blockKey === pdfBlockKey) : null) || null;
   useEffect(() => {
     if (!payload || !working) return;
     const timer = setTimeout(() => void load(true), 5000);
     return () => clearTimeout(timer);
   }, [load, payload, working]);
+  function openPage(block?: TextbookSourceBlock) {
+    if (block) { setPdfPage(textbookBlockPage(block) || 1); setPdfBlockId(block.id); setPdfBlockKey(block.blockKey || null); }
+    setPdfOpen(true); setMobilePdf(true);
+    if (window.matchMedia("(max-width: 900px)").matches) requestAnimationFrame(() => document.getElementById("textbook-pdf-review")?.scrollIntoView?.({ block: "start", behavior: "instant" }));
+  }
   function go(patch: Partial<BrowseState>) { navigate(patch); setNavOpen(false); }
   function selectSearch(result: TextbookSearchResult) {
     go({ view: result.kind === "原文" || result.kind === "章节" ? "read" : state.view, sectionId: result.sectionId, conceptId: result.conceptId || null, blockId: result.blockId || null });
@@ -88,19 +117,19 @@ export default function TeacherTextbookDetailPage() {
     <div className={styles.page}>
       {loading ? <PlatformLoading label="正在打开教材…" /> : !payload ? <PlatformError message={error || "教材不存在"} onRetry={() => void load()} /> : <>
         <header className={styles.bookHeader}>
-          <div className={styles.bookIdentity}><Link href={libraryHref} className={styles.backLink}><ChevronLeft size={14} />教材库</Link><h1>{payload.textbook.title}</h1><p>{payload.textbook.author || payload.textbook.authors || "作者信息待补充"}<span>版本 {payload.revision?.version || payload.textbook.currentRevision?.version || 1}</span><span>{payload.concepts?.length || 0} 个知识点</span>{payload.textbook.archivedAt && <span>已归档</span>}</p></div>
-          <TextbookSearch payload={payload} onSelect={selectSearch} />
+          <div className={styles.bookIdentity}><Link href={libraryHref} className={styles.backLink}><ChevronLeft size={14} />教材库</Link><h1>{payload.textbook.title}</h1><p>{payload.textbook.author || payload.textbook.authors || "作者信息待补充"}<span>版本 {payload.revision?.version || payload.textbook.currentRevision?.version || 1}</span><span>{payload.concepts?.length || 0} 个知识点</span>{isPdf && facts.pageCount != null && <span>PDF · {facts.pageCount} 页</span>}{payload.textbook.archivedAt && <span>已归档</span>}</p></div>
+          <div className={styles.headerTools}>{Boolean(payload.textbook.revisions && payload.textbook.revisions.length > 1) && <label className={styles.revisionPicker}>版本<select aria-label="教材版本" value={revision?.id || ""} onChange={event => { setViewRevision(event.target.value === payload.textbook.currentRevision?.id ? null : { textbookId: id, revisionId: event.target.value }); setPdfBlockId(null); setPdfBlockKey(null); }}>{payload.textbook.revisions?.map(item => <option value={item.id} key={item.id}>版本 {item.version || ""}{item.id === payload.textbook.currentRevision?.id ? ["READY", "WAITING_EMBEDDING"].includes(item.status || "") ? " · 当前可用" : " · 当前版本" : item.status === "NEEDS_REVIEW" ? " · 等待校对" : item.status === "FAILED" ? " · 处理失败" : ""}</option>)}</select></label>}<TextbookSearch payload={payload} onSelect={selectSearch} /></div>
         </header>
         <div className={styles.viewBar}>
           <div className={styles.tabs} role="tablist" aria-label="教材浏览方式"><button role="tab" aria-selected={state.view === "read"} type="button" onClick={() => go({ view: "read", blockId: null })}><BookOpen size={17} />章节阅读</button><button role="tab" aria-selected={state.view === "graph"} type="button" onClick={() => go({ view: "graph", blockId: null })}><Network size={17} />知识图谱</button></div>
           <button type="button" className={styles.mobileNavButton} onClick={() => setNavOpen(true)}><List size={17} />目录</button>
-          <span className={styles.viewHint}>{state.view === "read" ? "阅读教材，连接每一条知识" : "从整书到章节，探索知识之间的联系"}</span>
+          {isPdf ? <div className={styles.pdfActions}><button type="button" aria-pressed={pdfOpen} onClick={() => { if (pdfOpen) setPdfOpen(false); else openPage(); }}><FileText size={16} />查看原页</button><button type="button" onClick={() => openPage(reviewBlocks[0])}><ScanText size={16} />待核对{needsReview != null ? ` ${needsReview} 处` : ""}</button>{pdfOpen && <button className={styles.pdfReadingSwitch} type="button" onClick={() => setMobilePdf(value => !value)}>{mobilePdf ? "阅读章节" : "返回原页"}</button>}</div> : <span className={styles.viewHint}>{state.view === "read" ? "阅读教材，连接每一条知识" : "从整书到章节，探索知识之间的联系"}</span>}
         </div>
         {error && <PlatformError message={error} onRetry={() => void load(true)} />}
-        {(working || failed) && <div className={styles.parseStatus} role="status">{working ? <LoaderCircle size={17} className="animate-spin" /> : <RefreshCw size={17} />}<span>{failed ? payload.job?.error || "解析未完成，可重新尝试。" : status.includes("WAITING") ? "等待检索服务就绪，已解析的章节仍可浏览。" : `正在整理章节与知识${progressLabel}，页面会自动更新。`}</span>{failed && <button type="button" disabled={retrying} onClick={() => void retry()}>{retrying ? "正在重试…" : "重新解析"}</button>}</div>}
-        <div className={styles.workbench} data-testid="textbook-workbench" data-view={state.view} data-detail-open={state.view === "read" && selected && !narrow ? "true" : undefined}>
+        {(working || failed || waitingForReview || (needsReview != null && needsReview > 0)) && <div className={styles.parseStatus} role="status">{working && !waitingForService ? <LoaderCircle size={17} className="animate-spin" /> : <RefreshCw size={17} />}<span>{failed ? payload.job?.error || "解析未完成，可重新尝试。" : waitingForReview ? hasPendingJob ? "新版本等待校对，当前可用版本仍可阅读。可通过版本选择查看待核对内容。" : "等待校对。当前识别内容均待核对，确认后才能用于自动生成。" : working ? payload.job?.message || ((status.includes("OCR") || payload.job?.step === "ocr") && status.includes("WAITING") ? facts.usableBlockCount ? "可用正文已可检索和用于课程；扫描页等待识别服务配置。" : "等待识别服务配置，已提取的内容仍可浏览。" : status.includes("WAITING") ? facts.usableBlockCount ? "可用正文已可检索和用于课程；等待检索服务配置。" : "等待检索服务就绪，已解析的章节仍可浏览。" : pendingRevisionId ? "正在整理新版本，当前可用版本仍可阅读。" : "正在识别与整理教材，页面会自动更新。") : "可用内容已入库。"}{facts.processedPages != null && ` 已处理 ${facts.processedPages}${facts.pageCount != null ? ` / ${facts.pageCount}` : ""} 页。`}{needsReview != null && needsReview > 0 && ` ${needsReview} 处待核对。`}</span>{failed && payload.canMaintain !== false && <button type="button" disabled={retrying} onClick={() => void retry()}>{retrying ? "正在重试…" : "重新解析"}</button>}</div>}
+        <div className={styles.workbench} data-testid="textbook-workbench" data-view={state.view} data-detail-open={state.view === "read" && selected && !narrow && !pdfOpen ? "true" : undefined} data-pdf-open={isPdf && pdfOpen && state.view === "read" || undefined} data-mobile-pdf={mobilePdf}>
           <div className={styles.desktopNav}>{nav}</div>
-          {state.view === "read" ? <><TextbookReadingPane payload={payload} state={state} navigate={go} onVisibleBlock={rememberBlock} />{!narrow && detail}</> : <TextbookGraphExplorer concepts={payload.concepts || []} relations={payload.relations || []} sections={payload.sections || []} focusedSectionId={state.sectionId} selectedId={state.conceptId} onSelectSection={sectionId => go({ sectionId, conceptId: null, blockId: null })} onSelect={conceptId => go({ conceptId, blockId: null })} detail={detail} />}
+          {state.view === "read" ? <><TextbookReadingPane payload={payload} state={state} navigate={go} onVisibleBlock={rememberBlock} onViewPage={isPdf ? openPage : undefined} />{isPdf && pdfOpen ? <TextbookPdfReview textbookId={id} payload={payload} pageNumber={pdfPage} block={pdfBlock} onClose={() => setPdfOpen(false)} onPageChange={page => { setPdfPage(page); setPdfBlockId(null); setPdfBlockKey(null); }} onSelectBlock={block => { openPage(block); go({ view: "read", sectionId: block.sectionId || "unassigned", blockId: block.id, conceptId: null }); }} onQueued={revisionId => { setPendingRevisionId(revisionId); void load(true); }} /> : !narrow && detail}</> : <TextbookGraphExplorer concepts={payload.concepts || []} relations={payload.relations || []} sections={payload.sections || []} focusedSectionId={state.sectionId} selectedId={state.conceptId} onSelectSection={sectionId => go({ sectionId, conceptId: null, blockId: null })} onSelect={conceptId => go({ conceptId, blockId: null })} detail={detail} />}
         </div>
         <Dialog.Root open={navOpen} onOpenChange={setNavOpen}><Dialog.Portal><Dialog.Overlay className={styles.drawerOverlay} /><Dialog.Content className={`${styles.mobileDrawer} ${styles.leftDrawer}`} aria-describedby={undefined}><Dialog.Title className="sr-only">教材章节目录</Dialog.Title><Dialog.Close className={styles.drawerClose}>关闭目录</Dialog.Close>{nav}</Dialog.Content></Dialog.Portal></Dialog.Root>
         <Dialog.Root open={narrow && state.view === "read" && Boolean(selected)} onOpenChange={open => { if (!open) go({ conceptId: null }); }}><Dialog.Portal><Dialog.Overlay className={styles.drawerOverlay} /><Dialog.Content className={styles.mobileDrawer} aria-describedby={undefined}><Dialog.Title className="sr-only">知识点详情</Dialog.Title>{detail}</Dialog.Content></Dialog.Portal></Dialog.Root>

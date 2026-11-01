@@ -439,9 +439,11 @@ export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: 
   const narrationSystem = authoringPolicy === SPOKEN_SECTION_POLICY || authoringPolicy === PREVIOUS_ORAL_SPOKEN_SECTION_POLICY
     ? `${SYSTEM}\n\n${loadSnippet('adaptive-narration-policy')}`
     : native ? SYSTEM : LEGACY_SYSTEM;
-  const system = authoringPolicy === SPOKEN_SECTION_POLICY
+  const sourceSystem = authoringPolicy === SPOKEN_SECTION_POLICY
     ? `${narrationSystem}\n\n引用身份：segments.sourceRefs 只引用本次 sourceBlocks 中实际提供的原文块 id。sourceBlocks 为空时 sourceRefs 必须为 []，不得用知识点、教学要求或规划 ID 代替原文。teacherBrief、teachingRequirements 与确认方案用于限定教学范围和讲法，不是教材事实或已验证证据；需要追踪其落实时，在对应 segment.requirementIds 填写本次 teachingRequirements.items 中的准确 id。未提供教材或参考资料时，使用准确的一般知识完成讲授，不声称来自教材原文或已上传资料。`
     : narrationSystem;
+  const system = input.whiteboardTeachingPolicy === 'reasoning-board-v1'
+    ? `${sourceSystem}\n\n${loadSnippet('reasoning-whiteboard-policy')}` : sourceSystem;
   return { sectionId, system, prompt, sourceBlocks, authoringPolicy,
     fingerprint: fingerprintGenerationValue({ policy: authoringPolicy, model: input.generationModelFingerprint,
       system, prompt }) };

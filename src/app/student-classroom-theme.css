@@ -1,0 +1,82 @@
+/* Only active classroom routes own this palette. Auth, course directories and
+   teacher pages retain their existing theme; content canvases opt into light. */
+html[data-student-classroom-theme="dark"] {
+  color-scheme: dark;
+  --background: #0f172a;
+  --foreground: #e2e8f0;
+  --pbl-bg: #0f172a;
+  --pbl-surface: #182235;
+  --pbl-surface-soft: #202d42;
+  --pbl-surface-raised: #233249;
+  --pbl-text: #e2e8f0;
+  --pbl-text-strong: #f1f5f9;
+  --pbl-text-muted: #b5c2d4;
+  --pbl-text-subtle: #94a3b8;
+  --pbl-border: #334155;
+  --pbl-border-strong: #52647c;
+  --pbl-border-soft: #29364a;
+  --pbl-on-color: #0f172a;
+  --pbl-graph-node-surface: #202d42;
+  --pbl-graph-node-foreground: #e2e8f0;
+  --pbl-graph-node-border: #52647c;
+  --pbl-graph-node-active-border: var(--pbl-student);
+  --pbl-graph-canvas-surface: var(--pbl-bg);
+  --pbl-graph-grid-color: var(--pbl-border);
+  --pbl-graph-label-foreground: var(--pbl-warning);
+  --pbl-graph-label-halo: var(--pbl-bg);
+  --pbl-graph-minimap-mask: rgb(15 23 42 / 70%);
+  --pbl-teacher: #93c5fd;
+  --pbl-teacher-hover: #bfdbfe;
+  --pbl-teacher-soft: #172e4d;
+  --pbl-teacher-border: #365b89;
+  --pbl-student: #86efac;
+  --pbl-student-hover: #bbf7d0;
+  --pbl-student-soft: #153c32;
+  --pbl-student-border: #4ade80;
+  --pbl-ai: #c4b5fd;
+  --pbl-ai-hover: #ddd6fe;
+  --pbl-ai-soft: #30294d;
+  --pbl-ai-border: #635087;
+  --pbl-accent: #fdba74;
+  --pbl-accent-hover: #fed7aa;
+  --pbl-accent-soft: #442b22;
+  --pbl-accent-border: #81503a;
+  --pbl-success: var(--pbl-student);
+  --pbl-success-hover: var(--pbl-student-hover);
+  --pbl-success-soft: var(--pbl-student-soft);
+  --pbl-success-border: var(--pbl-student-border);
+  --pbl-warning: #fcd34d;
+  --pbl-warning-hover: #fde68a;
+  --pbl-warning-soft: #3e321c;
+  --pbl-warning-border: #826726;
+  --pbl-danger: #fda4af;
+  --pbl-danger-hover: #fecdd3;
+  --pbl-danger-soft: #452634;
+  --pbl-danger-border: #854457;
+  --pbl-achievement: #d8b4fe;
+  --pbl-achievement-hover: #e9d5ff;
+  --pbl-achievement-soft: #38274b;
+  --card: var(--pbl-surface);
+  --card-foreground: var(--pbl-text);
+  --popover: var(--pbl-surface-raised);
+  --popover-foreground: var(--pbl-text);
+  --primary: var(--pbl-student);
+  --primary-foreground: var(--pbl-on-color);
+  --secondary: var(--pbl-surface-soft);
+  --secondary-foreground: var(--pbl-text);
+  --muted: var(--pbl-surface-soft);
+  --muted-foreground: var(--pbl-text-muted);
+  --accent: var(--pbl-surface-soft);
+  --accent-foreground: var(--pbl-text-strong);
+  --border: var(--pbl-border);
+  --input: var(--pbl-border-strong);
+  --ring: var(--pbl-student);
+  --destructive: var(--pbl-danger);
+  --destructive-foreground: var(--pbl-on-color);
+}
+
+html[data-student-classroom-theme="dark"] :is(.launch-pdf-floating-controls, .launch-pdf-page-navigation button) {
+  background: var(--pbl-surface);
+  border-color: var(--pbl-border);
+  color: var(--pbl-text);
+}

@@ -15,6 +15,7 @@ import type { CodeAiCommentThread } from "@/lib/ai-collaboration/code-comment-ty
 import type { CodeAiChangeSet } from "@/lib/ai-collaboration/code-policy";
 import { cn } from "@/lib/utils";
 import { AiThinkingStatus } from "@/components/ai/ai-thinking-status";
+import { ProjectReplyContent, ProjectSupportCard } from "./project-support-cards";
 
 type Props = {
   busy: boolean;
@@ -120,7 +121,10 @@ export function CodeAiCommentThreadPanel({
               <span className="inline-flex items-center gap-1">{comment.role === "student" ? "我" : <><Bot size={10} />AI 组员</>}</span>
               <time>{timeLabel(comment.createdAt)}</time>
             </div>
-            <p className="whitespace-pre-wrap">{comment.content}</p>
+            {comment.role === "assistant" ? <>
+              <ProjectReplyContent citationScope={`code-comment-${comment.id}`} content={comment.content} support={comment.support} />
+              <ProjectSupportCard citationScope={`code-comment-${comment.id}`} replyContent={comment.content} support={comment.support} />
+            </> : <p className="whitespace-pre-wrap">{comment.content}</p>}
           </article>
         ))}
 

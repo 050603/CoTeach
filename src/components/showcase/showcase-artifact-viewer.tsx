@@ -214,7 +214,7 @@ function DocumentArtifactViewer({
         onScroll={queueSync}
         ref={scrollRef}
       >
-        <div className={`mx-auto min-h-full bg-white ${presentationLayout ? "w-full px-4 py-4 sm:px-10" : mode === "self" ? "max-w-[70rem] rounded-lg px-3 py-5 shadow-sm sm:px-5 sm:py-8" : "max-w-4xl rounded-lg p-5 shadow-sm sm:p-8"}`}>
+        <div className={`pbl-classroom-light mx-auto min-h-full bg-white ${presentationLayout ? "w-full px-4 py-4 sm:px-10" : mode === "self" ? "max-w-[70rem] rounded-lg px-3 py-5 shadow-sm sm:px-5 sm:py-8" : "max-w-4xl rounded-lg p-5 shadow-sm sm:p-8"}`}>
           <RichDocumentPreview html={html} minHeight={280} />
         </div>
       </div>

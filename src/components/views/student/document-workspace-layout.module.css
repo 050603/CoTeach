@@ -6,8 +6,8 @@
   margin-left: max(8px, env(safe-area-inset-left));
   margin-right: max(8px, env(safe-area-inset-right));
   overflow: hidden;
-  border: 1px solid var(--pbl-border);
-  background: white;
+  border: 1px solid #fff;
+  background: var(--pbl-surface);
 }
 
 .columns {
@@ -32,7 +32,7 @@
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  background: white;
+  background: var(--pbl-surface);
 }
 
 .memberPane > section {
@@ -50,7 +50,7 @@
   height: 100%;
   cursor: col-resize;
   touch-action: none;
-  background: #f5f5f4;
+  background: var(--pbl-surface-soft);
   border-inline: 1px solid var(--pbl-border);
   outline-offset: -2px;
 }

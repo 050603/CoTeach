@@ -23,8 +23,19 @@
 }
 
 @media (max-width: 1279px) {
+  .classroomBrand {
+    display: none;
+  }
+
   .studentTopBar {
     column-gap: .5rem;
+  }
+}
+
+@media (max-width: 359px) {
+  .classroomHome,
+  .studentTopBar :is([data-state="saved"], [data-state="idle"]) {
+    display: none;
   }
 }
 

@@ -131,6 +131,29 @@ function expectAuthoredTextSegments(
 }
 
 describe('independent first-pass teaching narration', () => {
+  it.each(['page', 'section'] as const)('pins board-ready premises and transitions only for new %s narration', async (mode) => {
+    for (const enabled of [false, true]) {
+      const page = outline();
+      const response = raw('先核对具体说法，再根据相关记录判断能否采用。');
+      const aiCall = vi.fn().mockResolvedValue(JSON.stringify(mode === 'section'
+        ? { pages: [{ pageId: page.id, ...response }] } : response));
+      const requirements = { requirement: '讲清核验推理',
+        ...(enabled ? { whiteboardTeachingPolicy: 'reasoning-board-v1' as const } : {}) };
+      const narration = mode === 'section'
+        ? (await generateTeachingSectionNarration({ sectionId: 'section', pages: [{ outline: page, content: content() }], requirements, aiCall })).pages[0]!
+        : await generateTeachingNarration({ outline: page, requirements, aiCall });
+      expect(aiCall).toHaveBeenCalledOnce();
+      const system = aiCall.mock.calls[0]![0];
+      expect(system.includes('Reasoning whiteboard policy (reasoning-board-v1)')).toBe(enabled);
+      if (enabled) {
+        expect(system).toContain('necessary known conditions');
+        expect(system).toContain('withhold the final answer until its derivation is taught');
+        expect(system).toContain('Do not add a forced student answer');
+      }
+      expect(narration.segments.map((segment) => segment.text)).toEqual([response.segments[0]!.text]);
+    }
+  });
+
   it.each([
     { mode: 'page', contract: 'local' }, { mode: 'section', contract: 'local' },
     { mode: 'page', contract: 'canonical' }, { mode: 'section', contract: 'canonical' },

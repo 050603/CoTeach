@@ -1,7 +1,46 @@
 import { describe, expect, it, vi } from "vitest";
 import { createCollaborationTextProjector } from "./collaboration-text-stream";
+import { cleanProjectReplyText, MAX_PROJECT_REPLY_LENGTH } from "./project-support-types";
 
 describe("student-facing collaboration JSON projection", () => {
+  it("streams a v2 message before support or the JSON envelope is complete", () => {
+    const publish = vi.fn();
+    const projector = createCollaborationTextProjector(publish, { responseVersion: 2 });
+    projector.push('{"message":"先比较两组');
+    expect(publish).toHaveBeenLastCalledWith("先比较两组");
+    projector.push('实验的条件。","support":{"responseVersion":2,"nextAction":"private-action","sourceIds":["private-source"]}}');
+    expect(publish).toHaveBeenLastCalledWith("先比较两组实验的条件。");
+    expect(publish.mock.calls.join("\n")).not.toContain("private-");
+  });
+
+  it("recognizes v2 metadata before message and never substitutes old reply blocks", () => {
+    const publish = vi.fn();
+    const projector = createCollaborationTextProjector(publish);
+    projector.push('{"support":{"responseVersion":2,"replyBlocks":[{"type":"answer","content":"old summary"}]},"message":"完整正文');
+    expect(publish).toHaveBeenLastCalledWith("完整正文");
+    projector.push('"}');
+    expect(publish.mock.calls.join("\n")).not.toContain("old summary");
+  });
+
+  it("projects only v2 prose, with safe split escapes and matching final body cleanup", () => {
+    const publish = vi.fn();
+    const message = '依据 lecture:scene-1，比较两组条件。\n保留代码 `textbook:literal`。💡';
+    const raw = JSON.stringify({ message, changes: [{ content: "private-change" }], support: { responseVersion: 2, nextAction: "private-action" } });
+    const projector = createCollaborationTextProjector(publish, { responseVersion: 2 });
+    for (const character of raw) projector.push(character);
+    const texts = publish.mock.calls.map(([text]) => text as string);
+    expect(texts.at(-1)).toBe(cleanProjectReplyText(message));
+    expect(texts.join("\n")).not.toMatch(/lecture:|private-|changes|support/);
+    expect(texts.some((text) => /[\uD800-\uDBFF]$/.test(text))).toBe(false);
+  });
+
+  it("preserves a full v2 answer up to the shared final body limit", () => {
+    const publish = vi.fn();
+    const projector = createCollaborationTextProjector(publish, { responseVersion: 2 });
+    projector.push(JSON.stringify({ message: "字".repeat(MAX_PROJECT_REPLY_LENGTH + 1), support: { responseVersion: 2 } }));
+    expect(publish.mock.lastCall?.[0]).toHaveLength(MAX_PROJECT_REPLY_LENGTH);
+  });
+
   it("streams only support reply content across every character and split escape", () => {
     const publish = vi.fn();
     const projector = createCollaborationTextProjector(publish);

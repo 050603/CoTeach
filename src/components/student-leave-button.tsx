@@ -33,7 +33,7 @@ export function StudentLeaveButton({
       <AlertDialogTrigger asChild><button
       aria-label={label}
       className={
-        "inline-flex h-9 items-center gap-1.5 rounded-[6px] border border-stone-200 bg-white px-3 text-sm font-semibold text-stone-600 hover:bg-stone-50 " +
+        "inline-flex h-9 items-center gap-1.5 rounded-[6px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-3 text-sm font-semibold text-[var(--pbl-text-muted)] hover:bg-[var(--pbl-surface-soft)] " +
         (className ?? "")
       }
       type="button"

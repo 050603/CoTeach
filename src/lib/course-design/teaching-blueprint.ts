@@ -91,6 +91,8 @@ function plannedAssessmentDurationSec(
 }
 
 export type TeachingBlueprintInput = {
+  /** New task board policy, preserved through saved manuscript replay. */
+  whiteboardTeachingPolicy?: 'reasoning-board-v1';
   /** Request-side policy for new writing; never changes saved source content. */
   firstAuthoringContract?: 'blueprint-v5';
   /** Production compiles the first draft; content review belongs to the final teacher artifact. */
@@ -501,6 +503,7 @@ function blueprintFingerprint(
   return fingerprintGenerationValue({
     schemaVersion: TEACHING_BLUEPRINT_SCHEMA_VERSION,
     ...(policy ? { authoringPolicy: policy } : {}),
+    ...(input.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: input.whiteboardTeachingPolicy } : {}),
     budgetPolicy: {
       assessmentMaxRatio: MAX_ASSESSMENT_RATIO,
       assessmentCoveragePolicy: 3,

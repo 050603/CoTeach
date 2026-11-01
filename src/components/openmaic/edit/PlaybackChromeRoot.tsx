@@ -1490,7 +1490,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
               aria-expanded={false}
               aria-controls={directoryId}
               data-course-directory-toggle
-              className="absolute left-3 top-3 z-30 grid size-11 place-items-center rounded-xl border border-stone-200 bg-white/95 text-stone-700 shadow-sm hover:bg-stone-50"
+              className="absolute left-3 top-3 z-30 grid size-11 place-items-center rounded-xl border border-[var(--pbl-border)] bg-[var(--pbl-surface)]/95 text-[var(--pbl-text)] shadow-sm hover:bg-[var(--pbl-surface-soft)]"
               onClick={(event) => { if (event.detail === 0) setSidebarCollapsed(false); }}
               onPointerDown={(event) => {
                 event.preventDefault();

@@ -18,7 +18,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { teacherPlatformFetch } from "@/lib/platform/client";
-import type { TextbookListItem } from "./textbook-view-types";
+import { textbookPageFacts, type TextbookListItem } from "./textbook-view-types";
 import styles from "./library.module.css";
 
 type OwnedTextbookListItem = TextbookListItem & { owner?: { id: string; displayName: string | null; username: string } | null };
@@ -35,15 +35,39 @@ function statusView(item: TextbookListItem): StatusView {
   if (item.archivedAt) return { label: "已归档", tone: "neutral", group: "archived" };
   const status = (item.currentRevision?.status || item.status || "PENDING").toUpperCase();
   if (["READY", "COMPLETED", "SUCCEEDED", "ACTIVE"].includes(status)) return { label: "可用于课程", tone: "ready", group: "ready" };
-  if (status.includes("WAITING") || status.includes("CONFIG")) return { label: "等待向量服务", tone: "waiting", group: "waiting" };
+  if (status === "WAITING_EMBEDDING") return { label: item.currentRevision?.metadata?.waitingForOcr === true ? "部分内容可用于课程" : "可用于课程", tone: "ready", group: "ready" };
+  if (status === "NEEDS_REVIEW") return { label: "等待校对", tone: "waiting", group: "waiting" };
+  if (status.includes("OCR") && (status.includes("WAITING") || status.includes("CONFIG"))) return { label: "等待识别服务配置", tone: "waiting", group: "waiting" };
+  if (status.includes("WAITING") || status.includes("CONFIG")) return { label: "等待检索服务", tone: "waiting", group: "waiting" };
   if (["FAILED", "ERROR", "CANCELLED"].some(value => status.includes(value))) return { label: "解析失败", tone: "failed", group: "failed" };
   if (["PENDING", "QUEUED", "UPLOADED", "VALIDATING"].some(value => status.includes(value))) return { label: "等待解析", tone: "waiting", group: "waiting" };
   return { label: "正在解析", tone: "working", group: "working" };
 }
 
-function progressPercent(value: number | null | undefined) {
-  if (value == null || !Number.isFinite(value) || value < 0 || value > 100) return null;
-  return Math.round(value);
+type UploadResult = { deduplicated?: boolean; message?: string; error?: string };
+
+/** XHR exposes transferred bytes, unlike the background parser's stage estimates. */
+function uploadTextbook(file: File, onProgress: (percent: number | null) => void): Promise<UploadResult> {
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", "/api/textbooks");
+    request.withCredentials = true;
+    request.upload.onprogress = event => onProgress(event.lengthComputable ? Math.min(100, Math.round(event.loaded / event.total * 100)) : null);
+    request.onerror = () => reject(new Error("网络连接中断，教材上传失败，请重试"));
+    request.onabort = () => reject(new Error("教材上传已取消"));
+    request.onload = () => {
+      let data: UploadResult = {};
+      try { data = JSON.parse(request.responseText) as UploadResult; } catch { /* The status still supplies a useful failure. */ }
+      if (request.status === 401) {
+        location.replace(`/teacher/login?reason=session-expired&redirect=${encodeURIComponent(location.pathname + location.search)}`);
+      }
+      if (request.status < 200 || request.status >= 300) reject(new Error(data.message || data.error || "教材上传失败，请重试"));
+      else resolve(data);
+    };
+    const body = new FormData();
+    body.append("file", file);
+    request.send(body);
+  });
 }
 
 function displayDate(value: string | undefined) {
@@ -74,6 +98,7 @@ export default function TeacherTextbooksPage() {
   }, []);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [mutating, setMutating] = useState(false);
   const [layout, setLayout] = useState<"grid" | "list">("grid");
   const [sort, setSort] = useState("updated");
@@ -104,7 +129,7 @@ export default function TeacherTextbooksPage() {
   }, [load]);
 
   useEffect(() => {
-    if (!items.some(item => ["working", "waiting"].includes(statusView(item).group))) return;
+    if (!items.some(item => item.currentRevision?.status !== "NEEDS_REVIEW" && (["working", "waiting"].includes(statusView(item).group) || item.currentRevision?.status === "WAITING_EMBEDDING"))) return;
     const timer = window.setTimeout(() => void load({ quiet: true }), 5_000);
     return () => window.clearTimeout(timer);
   }, [items, load]);
@@ -133,19 +158,21 @@ export default function TeacherTextbooksPage() {
   }, [items]);
 
   async function upload(file: File) {
-    if (!file.name.toLocaleLowerCase().endsWith(".docx")) {
-      setError("教材库首期仅支持 DOCX 文件，请重新选择。");
+    const format = file.name.toLocaleLowerCase().endsWith(".pdf") ? "pdf" : file.name.toLocaleLowerCase().endsWith(".docx") ? "docx" : null;
+    if (!format) {
+      setError("请选择 DOCX 或 PDF 教材。");
+      return;
+    }
+    if (file.size > (format === "pdf" ? 200_000_000 : 80 * 1024 * 1024)) {
+      setError(format === "pdf" ? "PDF 文件不能超过 200 MB，最多支持 600 页。" : "DOCX 文件不能超过 80 MiB。");
       return;
     }
     setUploading(true);
+    setUploadProgress(null);
     setError("");
     setNotice("");
     try {
-      const body = new FormData();
-      body.append("file", file);
-      const response = await teacherPlatformFetch("/api/textbooks", { method: "POST", body });
-      const data = await response.json().catch(() => ({})) as { deduplicated?: boolean; message?: string; error?: string };
-      if (!response.ok) throw new Error(data.message || data.error || "教材上传失败，请重试");
+      const data = await uploadTextbook(file, setUploadProgress);
       setNotice(data.deduplicated ? "这本教材已在教材库中，已直接复用现有解析结果。" : "教材已上传，系统正在提取章节、知识和插图。");
       await load({ quiet: true });
     } catch (reason) {
@@ -192,11 +219,11 @@ export default function TeacherTextbooksPage() {
             <label className={styles.uploadControl}>
               <span className="pbl-teacher-create-button" aria-hidden="true">
                 {uploading ? <LoaderCircle className="animate-spin" size={17} /> : <FileUp size={17} />}
-                {uploading ? "正在上传…" : "导入教材"}
+                {uploading ? uploadProgress === 100 ? "正在保存教材…" : `正在上传${uploadProgress == null ? "…" : ` ${uploadProgress}%`}` : "导入教材"}
               </span>
               <input
-                aria-label="上传 DOCX 教材"
-                accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                aria-label="上传 DOCX 或 PDF 教材"
+                accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                 className="sr-only"
                 disabled={uploading}
                 type="file"
@@ -207,7 +234,8 @@ export default function TeacherTextbooksPage() {
                 }}
               />
             </label>
-            <small>支持 DOCX，单文件不超过 80 MiB</small>
+            <small>DOCX ≤ 80 MiB · PDF ≤ 200 MB / 600 页</small>
+            {uploading && <progress aria-label="教材上传进度" max={100} value={uploadProgress ?? undefined} />}
           </div>
         }
       />
@@ -245,7 +273,7 @@ export default function TeacherTextbooksPage() {
       {loading ? <PlatformLoading label="正在加载教材库…" /> : visible.length ? <div className={`pbl-teacher-card-grid ${styles.libraryList}`} data-layout={layout}>
         {visible.map(item => {
           const status = statusView(item);
-          const progress = progressPercent(item.currentRevision?.progress);
+          const facts = textbookPageFacts(item.currentRevision);
           const palette = Array.from(item.id).reduce((hash, char) => (hash * 31 + char.charCodeAt(0)) >>> 0, 0) % 5;
           return <article className={styles.bookRow} key={item.id}>
             <Link className={styles.bookCover} data-palette={palette} href={`/teacher/textbooks/${encodeURIComponent(item.id)}${returnQuery}`}>
@@ -262,10 +290,10 @@ export default function TeacherTextbooksPage() {
               <div className={styles.statusLine}>
                 {status.group === "working" ? <LoaderCircle className="animate-spin" size={15} /> : null}
                 <span className={styles.statusBadge} data-tone={status.tone}>{status.label}</span>
-                {progress != null && status.group !== "ready" ? <span>约 {progress}%</span> : null}
+                {item.currentRevision?.format && <span>{item.currentRevision.format.toUpperCase()}</span>}
               </div>
-              {progress != null && status.group !== "ready" ? <div className={styles.progressTrack} aria-label={`解析阶段预计进度约 ${progress}%`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress} role="progressbar"><span style={{ width: `${progress}%` }} /></div> : null}
-              <small>{status.group === "ready" ? "章节、图谱和检索索引已就绪" : status.group === "archived" ? "已有课程仍可读取固定版本" : "页面会自动更新处理进度；百分比为阶段估计"}</small>
+              {(facts.pageCount != null || facts.processedPages != null || facts.needsReviewCount != null) && <small>{facts.processedPages != null ? `已处理 ${facts.processedPages}${facts.pageCount != null ? ` / ${facts.pageCount}` : ""} 页` : facts.pageCount != null ? `共 ${facts.pageCount} 页` : ""}{facts.needsReviewCount != null ? ` · ${facts.needsReviewCount} 处待核对` : ""}</small>}
+              <small>{status.group === "ready" ? item.currentRevision?.status === "WAITING_EMBEDDING" ? item.currentRevision.metadata?.waitingForOcr === true ? "已识别正文可检索与选课；扫描页等待识别配置" : "正文与关键词检索已可用；等待检索服务配置" : "章节、图谱和检索索引已就绪" : status.group === "archived" ? "已有课程仍可读取固定版本" : "页面会自动更新识别与整理状态"}</small>
             </div>
             <div className={styles.rowActions}>
               <Link aria-label="查看教材" className={styles.openBookButton} href={`/teacher/textbooks/${encodeURIComponent(item.id)}${returnQuery}`}><span>打开教材</span><ArrowRight size={15} /></Link>
@@ -280,7 +308,7 @@ export default function TeacherTextbooksPage() {
             </div>
           </article>;
         })}
-      </div> : <PlatformEmpty title={query ? "没有找到匹配的教材" : filter === "archived" ? "没有已归档的教材" : "教材库还是空的"} description={query ? "请更换书名或作者关键词后重试。" : "上传 DOCX 教材，系统会自动解析章节、知识、案例和插图。"} />}
+      </div> : <PlatformEmpty title={query ? "没有找到匹配的教材" : filter === "archived" ? "没有已归档的教材" : "教材库还是空的"} description={query ? "请更换书名或作者关键词后重试。" : "上传 DOCX 或 PDF 教材，系统会自动识别章节、知识、表格和插图。"} />}
     </div>
 
     <AlertDialog open={Boolean(archiveTarget)} onOpenChange={open => { if (!open && !mutating) setArchiveTarget(null); }}>

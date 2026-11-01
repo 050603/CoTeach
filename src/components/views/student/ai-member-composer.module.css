@@ -3,9 +3,9 @@
   min-width: 0;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid #d6d3d1;
+  border: 1px solid var(--pbl-border-strong);
   border-radius: 12px;
-  background: white;
+  background: var(--pbl-surface);
 }
 
 .input,
@@ -13,12 +13,17 @@
   display: block;
   width: 100%;
   min-width: 0;
-  color: #1c1917;
+  color: var(--pbl-text-strong);
   font-size: 16px;
   line-height: 1.6;
   padding: 12px;
   outline: none;
   overflow-y: auto;
+}
+
+.input::placeholder,
+.fullscreenInput::placeholder {
+  color: var(--pbl-text-muted);
 }
 
 /* The textarea and action row are one surface. Transparent, square inner
@@ -66,13 +71,15 @@
   font-weight: 500;
 }
 
-.expand { color: #57534e; }
-.expand:hover { background: #f5f5f4; }
-.send { background: #1c1917; color: white; }
-.send:hover { background: #292524; }
+.expand { color: var(--pbl-text-muted); }
+.expand:hover { background: var(--pbl-surface-soft); }
+.send { background: var(--pbl-text-strong); color: var(--pbl-on-color, #fff); }
+.send:hover { background: var(--pbl-text); }
 .send:disabled { cursor: not-allowed; opacity: 0.4; }
 .expand:focus-visible,
-.send:focus-visible { outline: 2px solid #78716c; outline-offset: 2px; }
+.send:focus-visible { outline: 2px solid var(--pbl-text-muted); outline-offset: 2px; }
+
+.toolbar :global([aria-live="off"]) { color: var(--pbl-text-muted); }
 
 .overlay { position: fixed; inset: 0; z-index: 150; background: rgb(0 0 0 / 40%); }
 
@@ -85,15 +92,22 @@
   height: 100dvh;
   overflow: hidden;
   padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
-  background: #fafaf9;
-  color: #1c1917;
-  color-scheme: light;
+  background: var(--pbl-bg);
+  color: var(--pbl-text-strong);
+  color-scheme: inherit;
   outline: none;
+}
+
+.dialog:global(.pbl-classroom-light) {
+  background: var(--pbl-surface);
+  color-scheme: only light;
 }
 
 .header,
 .fullscreenForm { width: 100%; max-width: 1100px; margin-inline: auto; }
 .header { padding-bottom: 12px; }
+.header :global(h2) { color: var(--pbl-text-strong); }
+.header :global(p) { color: var(--pbl-text-muted); }
 .fullscreenForm { min-height: 0; flex: 1; }
 .fullscreenInput { flex: 1; min-height: 0; resize: none; }
 

@@ -37,7 +37,7 @@ export function StudentClassroomFinishedState({ course }: { course: Course }) {
     <nav aria-label="课堂回看" className="flex flex-wrap gap-2">
       {([{ key: "lesson", title: "课程复习", icon: BookOpen }, { key: "answers", title: "我的作答", icon: History }, { key: "project", title: "项目成果", icon: FileText }, { key: "evaluation", title: "评价反馈", icon: MessageSquare }] as const).map(({ key, title, icon: Icon }) => <button
         aria-pressed={tab === key}
-        className={`inline-flex min-h-11 items-center gap-2 rounded-lg border px-4 text-sm font-semibold ${tab === key ? "border-[var(--pbl-student)] bg-[var(--pbl-student)] text-white" : "border-stone-200 bg-white text-stone-600"}`}
+        className={`inline-flex min-h-11 items-center gap-2 rounded-lg border px-4 text-sm font-semibold ${tab === key ? "border-[var(--pbl-student)] bg-[var(--pbl-student)] text-[var(--pbl-on-color)]" : "border-stone-200 bg-white text-stone-600"}`}
         key={key} onClick={() => setTab(key)} type="button"
       ><Icon size={17} />{title}</button>)}
 

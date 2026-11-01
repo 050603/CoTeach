@@ -633,14 +633,14 @@ export function AdaptiveAiLearningRuntime({
   if (!readOnly && (preCoursePreparing || preCoursePreparationError)) {
     return (
       <div className={variant === "fullscreen"
-        ? "grid h-dvh place-items-center overflow-y-auto bg-stone-50 p-6"
-        : "grid h-full min-h-0 place-items-center overflow-y-auto bg-stone-50 p-6"}>
-        <div className="max-w-md rounded-[12px] border border-cyan-200 bg-white p-6 text-center shadow-sm">
+        ? "grid h-dvh place-items-center overflow-y-auto bg-[var(--pbl-surface-soft)] p-6"
+        : "grid h-full min-h-0 place-items-center overflow-y-auto bg-[var(--pbl-surface-soft)] p-6"}>
+        <div className="max-w-md rounded-[12px] border border-cyan-200 bg-[var(--pbl-surface)] p-6 text-center shadow-sm">
           {preCoursePreparing ? <Loader2 className="mx-auto animate-spin text-cyan-800" size={28} /> : null}
-          <h2 className="mt-3 text-lg font-bold text-stone-950">
+          <h2 className="mt-3 text-lg font-bold text-[var(--pbl-text-strong)]">
             {preCoursePreparing ? "正在准备必需的先决知识回顾" : "先决知识回顾暂未准备好"}
           </h2>
-          <p className="mt-2 text-sm leading-6 text-stone-600">
+          <p className="mt-2 text-sm leading-6 text-[var(--pbl-text-muted)]">
             {preCoursePreparationError
               ?? "准备完成后会直接从第一个回顾页面开始，连续学习完毕后再进入主课。"}
           </p>
@@ -678,7 +678,7 @@ export function AdaptiveAiLearningRuntime({
           adaptiveInsertions={adaptiveInsertions}
           backHref={backHref}
           classroomId={classroomId}
-          className="rounded-none border-0 bg-[linear-gradient(180deg,#f8fbff_0%,#ffffff_42%)]"
+          className="rounded-none border-0 bg-[var(--pbl-bg)]"
           courseId={course.id}
           knowledgeGraph={course.content.knowledgeGraph}
           courseMindMap={course.content.courseMindMap}
@@ -804,17 +804,17 @@ function AdaptivePretest({
             <p className="text-[11px] font-black uppercase tracking-[0.18em] text-cyan-800">
               课前热身
             </p>
-            <h2 className="font-editorial mt-1 text-2xl font-semibold text-stone-950">
+            <h2 className="font-editorial mt-1 text-2xl font-semibold text-[var(--pbl-text-strong)]">
               先来做{questions.length}道小题
             </h2>
-            <p className="mt-1 text-sm leading-6 text-stone-600">按你的第一感觉作答即可。</p>
+            <p className="mt-1 text-sm leading-6 text-[var(--pbl-text-muted)]">按你的第一感觉作答即可。</p>
           </div>
           <div
             aria-label={`剩余时间 ${minutes} 分 ${seconds} 秒`}
             className={`flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm font-bold tabular-nums ${
               remainingSeconds <= 30
                 ? "border-rose-200 bg-rose-50 text-rose-700"
-                : "border-cyan-200 bg-white/80 text-cyan-900"
+                : "border-cyan-200 bg-[var(--pbl-surface)]/80 text-cyan-900"
             }`}
             role="timer"
           >
@@ -824,8 +824,8 @@ function AdaptivePretest({
         </div>
         <div className="mt-6 space-y-4">
           {questions.map((question, questionIndex) => (
-            <fieldset className="rounded-[10px] border border-stone-200 bg-white p-4 shadow-sm" key={question.id}>
-              <legend className="px-1 text-sm font-bold text-stone-900">
+            <fieldset className="rounded-[10px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] p-4 shadow-sm" key={question.id}>
+              <legend className="px-1 text-sm font-bold text-[var(--pbl-text-strong)]">
                 {questionIndex + 1}. {question.prompt}
               </legend>
               <div className="mt-3 grid gap-2 sm:grid-cols-2">
@@ -834,11 +834,11 @@ function AdaptivePretest({
                     const current = answers[question.id];
                     const matches = current && typeof current === "object" ? current : {};
                     return (
-                      <label className="rounded-[8px] border border-stone-200 bg-stone-50/60 p-3 text-xs" key={`${question.id}-${pair.left}`}>
-                        <span className="mb-2 block font-bold text-stone-800">{pair.left}</span>
+                      <label className="rounded-[8px] border border-[var(--pbl-border)] bg-[var(--pbl-surface-soft)]/60 p-3 text-xs" key={`${question.id}-${pair.left}`}>
+                        <span className="mb-2 block font-bold text-[var(--pbl-text-strong)]">{pair.left}</span>
                         <select
                           aria-label={`为${pair.left}选择匹配项`}
-                          className="w-full rounded-[7px] border border-stone-200 bg-white px-2.5 py-2 text-stone-700 outline-none focus:border-cyan-600"
+                          className="w-full rounded-[7px] border border-[var(--pbl-border)] bg-[var(--pbl-surface)] px-2.5 py-2 text-[var(--pbl-text-muted)] outline-none focus:border-cyan-600"
                           onChange={(event) => setAnswers((currentAnswers) => ({
                             ...currentAnswers,
                             [question.id]: { ...matches, [pair.left]: event.target.value },
@@ -858,7 +858,7 @@ function AdaptivePretest({
                       className={`rounded-[8px] border px-3 py-2.5 text-left text-xs leading-5 transition ${
                         selected
                           ? "border-cyan-700 bg-cyan-50 font-bold text-cyan-950 ring-1 ring-cyan-700"
-                          : "border-stone-200 text-stone-600 hover:border-cyan-300 hover:bg-cyan-50/40"
+                          : "border-[var(--pbl-border)] text-[var(--pbl-text-muted)] hover:border-cyan-300 hover:bg-cyan-50/40"
                       }`}
                       key={`${question.id}-${optionIndex}`}
                       onClick={() => setAnswers((current) => ({ ...current, [question.id]: optionIndex }))}
@@ -872,8 +872,8 @@ function AdaptivePretest({
             </fieldset>
           ))}
         </div>
-        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-cyan-200 bg-white p-4">
-          <p className="text-xs text-stone-500">
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[10px] border border-cyan-200 bg-[var(--pbl-surface)] p-4">
+          <p className="text-xs text-[var(--pbl-text-muted)]">
             {timedOut
               ? "时间已到，未完成的题目已标记为“不会”。"
               : complete

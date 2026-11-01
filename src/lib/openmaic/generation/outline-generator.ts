@@ -14,7 +14,7 @@ import type {
   ImageMapping,
 } from '@openmaic/lib/types/generation';
 import type { WidgetType } from '@openmaic/lib/types/widgets';
-import { buildPrompt } from '@openmaic/lib/prompts';
+import { buildPrompt, loadSnippet } from '@openmaic/lib/prompts';
 import { formatPblCourseConfigForPrompt } from '@/lib/pbl-course-config';
 import {
   PBL_STAGE_DEFINITIONS,
@@ -87,6 +87,9 @@ export async function generateSceneOutlinesFromRequirements(
 ): Promise<
   GenerationResult<{ languageDirective: string; courseTitle?: string; outlines: SceneOutline[] }>
 > {
+  const outlineAiCall: AICallFn = requirements.whiteboardTeachingPolicy === 'reasoning-board-v1'
+    ? (system, user, images) => aiCall(`${system}\n\n${loadSnippet('reasoning-whiteboard-policy')}`, user, images)
+    : aiCall;
   if (shouldUseOpenMaicBaselineOutlines(requirements)) {
     callbacks?.onProgress?.({
       currentStage: 1,
@@ -100,7 +103,7 @@ export async function generateSceneOutlinesFromRequirements(
       requirements,
       pdfText,
       pdfImages,
-      aiCall,
+      outlineAiCall,
       {
         visionEnabled: options?.visionEnabled,
         imageMapping: options?.imageMapping,
@@ -218,7 +221,7 @@ export async function generateSceneOutlinesFromRequirements(
       totalScenes: 0,
     });
 
-    const response = await aiCall(prompts.system, prompts.user, visionImages);
+    const response = await outlineAiCall(prompts.system, prompts.user, visionImages);
     const parsed = parseJsonResponse<
       { languageDirective: string; courseTitle?: string; outlines: SceneOutline[] } | SceneOutline[]
     >(response);

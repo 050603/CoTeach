@@ -15,6 +15,15 @@ afterEach(() => {
 });
 
 describe('document theme ownership', () => {
+  it('shares a classroom choice with nested players without remounting them', () => {
+    localStorage.setItem('theme', 'light');
+    render(<ThemeProvider><ThemeControl /><ThemeProvider><ThemeControl /></ThemeProvider></ThemeProvider>);
+    expect(screen.getAllByRole('button', { name: 'light' })).toHaveLength(2);
+    fireEvent.click(screen.getAllByRole('button')[0]!);
+    expect(screen.getAllByRole('button', { name: 'dark' })).toHaveLength(2);
+    expect(document.documentElement).toHaveClass('dark');
+  });
+
   it('restores the light host page after leaving a dark classroom', () => {
     localStorage.setItem('theme', 'dark');
     const classroom = render(<ThemeProvider><ThemeControl /></ThemeProvider>);

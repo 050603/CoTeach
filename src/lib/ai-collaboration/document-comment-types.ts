@@ -1,7 +1,10 @@
+import type { ProjectSupportDetails } from './project-support-types';
+
 export type DocumentAiComment = {
   id: string;
   role: 'student' | 'assistant';
   content: string;
+  support?: ProjectSupportDetails;
   createdAt: string;
 };
 
@@ -47,6 +50,8 @@ export type DocumentAiCommentReplyResult = {
   kind: 'discussion' | 'edit-suggestion' | 'boundary';
   message: string;
   suggestion?: DocumentAiCommentSuggestion;
+  support?: ProjectSupportDetails;
+  operationError?: string;
 };
 
 export type DocumentBlockCandidate = {

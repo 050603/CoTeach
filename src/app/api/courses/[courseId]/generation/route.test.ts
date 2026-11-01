@@ -61,7 +61,7 @@ it.each(["cancelled", "failed"])("clears old progress and checkpoints when %s wo
       status: "queued", scenesGenerated: 0, progress: 0,
       activePages: [], stageProgress: [], currentStage: null,
       preparedOutlines: [], trace: [], stepIndex: 0,
-      events: [], request: { requirement: "new", sceneOutlines: [{ id: "new-page" }] },
+      events: [], request: { requirement: "new", whiteboardTeachingPolicy: "reasoning-board-v1", sceneOutlines: [{ id: "new-page" }] },
     },
   });
 });

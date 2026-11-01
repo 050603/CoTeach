@@ -2,10 +2,12 @@ import type { Course } from "@/lib/session/types";
 import { parseLLMJson } from "@/lib/llm/client";
 import {
   buildAuthoritativeCourseContext,
+  COURSE_GROUNDED_COLLABORATION_RULE,
   type DelegatedWorkDeliverable,
   type DelegatedWorkSource,
   type DocumentCollaborationResponse,
 } from "./document-policy";
+import { cleanProjectReplyText, MAX_PROJECT_REPLY_LENGTH, projectSupportJsonInstruction } from "./project-support-types";
 
 const ASSESSMENT_RESPONSE_SHAPE = {
   decision: "accepted|protected|clarify",
@@ -80,6 +82,7 @@ type RawAssessment = Partial<Record<keyof DelegatedWorkAssessment, unknown>>;
 type RawDelivery = {
   message?: unknown;
   focus?: unknown;
+  support?: unknown;
   deliverable?: {
     title?: unknown;
     summary?: unknown;
@@ -200,8 +203,11 @@ function cleanText(value: unknown, maxLength: number): string {
     .slice(0, maxLength);
 }
 
-function boundedDocument(text: string): string {
-  const cleaned = cleanText(text, 60_000);
+function boundedDocument(text: string, complete = false): string {
+  // Intake/execution may need material anywhere in the document. Cutting out
+  // its middle makes a single generation ask for records it already received.
+  const cleaned = cleanText(text, complete ? Number.MAX_SAFE_INTEGER : 60_000);
+  if (complete) return cleaned;
   if (cleaned.length <= 10_000) return cleaned;
   return `${cleaned.slice(0, 5_500)}\n\n……（中间内容已省略）……\n\n${cleaned.slice(-4_400)}`;
 }
@@ -344,11 +350,12 @@ export function buildDelegatedWorkAssessmentPrompts(input: {
     "3. clarify：项目上下文或任务范围不足以可靠判断，或可委派部分与核心部分无法可靠分开时，先问一个问题，不执行任务。方法讲解和对学生已有结论的明确错别字纠正不等于代做结论。",
     "4. 同一项工作在不同项目中结论可以不同。例如：若项目本身训练资料检索与信息汇总，‘搜集资料并汇总’属于 protected；若项目核心是代码设计、实验论证或研究结论，可讨论检索方法或整理学生已经选定的资料，但不可据此扩大为代写背景论述，资料可信度核验与核心综合仍由学生负责。",
     "5. needsWebResearch 是旧版兼容字段，本轮没有联网工具。一般知识通过对话解释。若任务必须核验实时事实或学生未提供的实测数据，返回 clarify/missing_material；混合任务中已有材料足以独立完成的机械整理部分可以接单。教材没有命中本身不能作为拒绝已有材料整理的理由。",
-    "6. studentMessage 用于接单解释或拒绝、澄清回复；有交付时 message 说明实际完成的内容。通常用一两句说清可承担的范围或下一步，不重复任务原文和内部判定过程。像组员本人当面回应组长，使用‘我、你、我们’，不要使用‘学生、用户、评价模型、过程证据、protected、accepted、clarify’等后台或第三人称表达。",
-    "7. 若需要澄清，只问一个容易回答的具体问题，并提供 2—3 个贴合当前文档的选项；若拒绝核心任务，简短说明‘这部分需要由你完成’，随后实际给出一个方法提示或已有材料中的具体核验点。不要只说‘我可以提供清单/模板’；只有材料确实支持时才提出直接相关的辅助工作，不强行凑清单。",
+    "6. 像组员本人当面回应组长，使用‘我、你、我们’，不重复任务原文和内部判定过程，不使用‘学生、用户、评价模型、过程证据、protected、accepted、clarify’等后台措辞。合并接单交付时，所有 decision 都先输出完整 message；studentMessage 仅作兼容留痕，不另写一份回复。",
+    "7. 若仅缺材料，简短说明缺哪份材料并请提供，不另问已经明确的用途、表格排法或分类方式，不用未要求的空表代替。只有任务范围确实不清楚时才问一个具体问题，必要时给 2—3 个贴合当前文档的选项。若拒绝核心任务，简短说明‘这部分需要由你完成’，随后实际给出一个方法提示或已有材料中的具体核验点。不要只说‘我可以提供清单/模板’，不强行凑清单。",
     "8. 综合最近对话、当前文稿与已经交付的片段判断累计结果。不要允许通过连续布置边缘小任务拼出整份成果、关键分析或最终结论。",
     "所有字段包括 reason、availableMaterials、studentResponsibility 都须区分文稿未展示原件与现实未采集；不得把待核状态写成真实缺少或未做。后续辅助承诺也不得代定访谈问题等受保护任务；学生先确定问题后才可制作空白表。",
     "解释字段各用简短短语说明判断、范围或用途，不重复整段课程与文稿；materialQuotes 仍须完整逐字保留本次实际整理对象，不得为缩短输出遗漏材料。",
+    COURSE_GROUNDED_COLLABORATION_RULE,
     "",
     ...(input.includeDelivery ? [] : [
       "只返回严格 JSON，不使用 Markdown 代码块：",
@@ -362,7 +369,7 @@ export function buildDelegatedWorkAssessmentPrompts(input: {
     buildAuthoritativeCourseContext(input.course, input.studentId, input.stageKey),
     "",
     "【正在形成的项目文档】",
-    boundedDocument(input.documentText) || "（当前文档为空）",
+    boundedDocument(input.documentText, true) || "（当前文档为空）",
     "",
     input.revisionOf
       ? `【上一次组员交付】\n标题：${cleanText(input.revisionOf.title, 120)}\n内容：${cleanText(input.revisionOf.content, 6_000)}\n`
@@ -380,11 +387,14 @@ export function buildDelegatedWorkAssessmentPrompts(input: {
   if (!input.includeDelivery) return { system, user };
   return {
     system: [system,
-      "本轮合并接单与首稿以减少等待。先按上述规则判断能力、材料和学习边界；仅 decision=accepted 时，在同一个 JSON 对象中同时加入下面的 message、focus、deliverable 字段并完成实际任务。protected/clarify 时只返回判定及解释，不生成交付。判定字段不能因生成了内容而倒推为 accepted。",
+      "本轮在一次生成中判断能力、材料和学习边界并完成允许的辅助工作。所有 decision 都先输出 message，直接完整回应学生；accepted 时在同一 JSON 加入 focus、deliverable 并完成实际任务，protected/clarify 时不生成 deliverable。判定字段不能因生成了内容而倒推为 accepted。",
       delegatedWorkExecutionSystem(input.request, true),
       "合并输出保留接单所需的全部字段；交付必须严格遵守同一对象中的 proposedScope、materialQuotes 和 documentPlacement。不要只承诺接下来会做、要求学生再确认接单或把可执行编辑写成步骤建议。模型仅准备操作，界面实际应用成功后才会报告已修改。",
-      "只返回严格 JSON，不使用 Markdown 代码块。下面是唯一输出结构；protected/clarify 时省略 message、focus、deliverable：",
-      JSON.stringify({ ...ASSESSMENT_RESPONSE_SHAPE, ...DELIVERY_RESPONSE_SHAPE }),
+      projectSupportJsonInstruction("concise-document"),
+      "只返回严格 JSON，不使用 Markdown 代码块。下面是唯一输出结构；message 始终排第一项且是完整唯一的可见回答；protected/clarify 时仅省略 deliverable：",
+      JSON.stringify({ message: DELIVERY_RESPONSE_SHAPE.message, ...ASSESSMENT_RESPONSE_SHAPE,
+        focus: DELIVERY_RESPONSE_SHAPE.focus, deliverable: DELIVERY_RESPONSE_SHAPE.deliverable,
+        support: { responseVersion: 2, sourceIds: [], knowledgePointIds: [], nextAction: "", memoryUpdates: [] } }),
     ].join("\n\n"),
     user: [user, input.researchContext ? `【可选教材依据】\n${input.researchContext}` : ""].filter(Boolean).join("\n\n"),
   };
@@ -531,14 +541,15 @@ function delegatedWorkExecutionSystem(request: string, conditional = false): str
     "制作空白记录表时，直接使用学生已经确定的问题原文作为列名或字段，回答位置留空；未要求时不额外添加问题编号、答案分类、统计或人数汇总表。保留全部已确定问题，不替学生回答。",
     "参考文献只统一提供的元数据，不猜测文献类型、作者、年份或出版信息。统一标题与编号时完成所有获准目标，不把未执行部分变成核对清单或让学生照抄的操作建议。",
     "只统一现有标题时，只调整真实标题结构中已有标题的层级和编号，保留标题文字；不新增、删除标题，不把正文或研究问题升级成标题，不添加标题来重组正文。",
-    "交付内容不包含未确认的评分规则、权重、比例或自动评分结论；仅围绕已明确的任务和作品提供帮助。",
+    ...(conditional ? [] : [COURSE_GROUNDED_COLLABORATION_RULE]),
     "交付内容只完整呈现请求的实际成果，使用简洁 Markdown；除非学生明确要求，不附加‘格式说明’‘改动位置’‘保持原样’等解释模块。不要写成聊天回复，不要声称‘已写入文档’。",
     requirementChecklistScope(request),
     "不要在交付内容末尾附加‘学生需核验、加入前核验、学习责任’等说教式模块；某项事实不确定时，只在对应内容旁简短标注‘待确认’。",
     "documentPlacement=none 时 documentActions 只能为 none。仅当已批准实际入文用途且有可靠位置时规划文档修改；自查清单、讨论反馈、参考材料留在对话，不强行塞入报告。用 documentActions 给出最多 16 个可执行操作：append（文末追加）、insert-before/insert-after（在指定段落前后插入）、replace（替换整个指定段落）、delete（删除整个指定段落）、none（本次只交付资料，不改文档）。",
     "除 append 和 none 外，targetText 必须逐字复制当前文档中的一个完整段落，不能概括、截断或自行创造；content 使用 Markdown。replace/delete 只用于任务确实要求且不涉及学生核心判断的内容；已符合要求的条目保留原文，无需为显示改动而改写。已批准 document 时必须提供可靠的真实修改操作，找不到目标不能用 none 声称完成；append 仅用于确有必要的文末内容，禁止将定位失败降级为文末追加。",
-    "message 只用一句简短的话告诉学生完成了什么，具体内容放在交付物中；交付物按任务需要完整呈现，列表与步骤必须逐项换行。直接对学生说话，使用‘我、你、我们’，不要出现‘学生需核验、评价模型、过程证据、accepted’等后台措辞。",
+    "message 直接说明实际完成的范围和学生需要理解的内容；具体成果放在交付物中，不重复展开。交付物完整呈现实际成果，列表与步骤逐项换行。不要声称已经写入，也不要用固定行动建议重复已完成的工作。",
     ...(conditional ? [] : [
+      projectSupportJsonInstruction("concise-document"),
       "只返回严格 JSON，不使用 Markdown 代码块：",
       JSON.stringify(DELIVERY_RESPONSE_SHAPE),
     ]),
@@ -586,7 +597,7 @@ export function buildDelegatedWorkExecutionPrompts(input: {
       ? `【需要修改的上一次交付】\n标题：${cleanText(input.revisionOf.title, 120)}\n${cleanText(input.revisionOf.content, 6_000)}\n`
       : "",
     "【当前项目文档】",
-    boundedDocument(input.documentText) || "（当前文档为空）",
+    boundedDocument(input.documentText, true) || "（当前文档为空）",
     "",
     "【当前对话最近内容】",
     boundedHistory(input.history),
@@ -951,13 +962,19 @@ export function normalizeDelegatedWorkDelivery(input: {
   researchMode: DelegatedWorkDeliverable["researchMode"];
   documentText?: string;
 }): DocumentCollaborationResponse {
-  if (input.assessment.decision !== "accepted") return assessmentToBoundaryResponse(input.assessment);
+  const support = input.raw.support && typeof input.raw.support === "object" ? input.raw.support as Record<string, unknown> : {};
+  const message = support.responseVersion === 2 ? cleanProjectReplyText(cleanText(input.raw.message, MAX_PROJECT_REPLY_LENGTH)) : "";
+  if (input.assessment.decision !== "accepted") {
+    const response = assessmentToBoundaryResponse(input.assessment);
+    return { ...response, message: message || response.message };
+  }
   const rawDelivery = input.raw.deliverable;
   const content = cleanText(rawDelivery?.content, 8_000);
   if (!content) {
     return {
       kind: "task-clarification",
-      message: "这次内容生成未完成，请重试。",
+      message: message || "这次内容生成未完成，请重试。",
+      ...(message ? { operationError: "这次辅助交付内容未完整生成，尚未应用修改。" } : {}),
       focus: input.assessment.taskTitle,
       delegation: {
         decision: "unavailable",
@@ -980,9 +997,9 @@ export function normalizeDelegatedWorkDelivery(input: {
   const changesDocument = documentActions.some((action) => action.operation !== "none");
   return {
     kind: "work-delivery",
-    message: changesDocument
+    message: message || (changesDocument
       ? `我已经完成“${title}”，具体改动已准备好。`
-      : `我已经完成“${title}”。这次交付只作为参考资料，不会改动当前文档。`,
+      : `我已经完成“${title}”。这次交付只作为参考资料，不会改动当前文档。`),
     focus: cleanText(input.raw.focus, 160) || input.assessment.taskTitle,
     delegation: {
       decision: "accepted",

@@ -176,3 +176,68 @@
 :global(.dark) .liveHeader, :global(.dark) .liveAnchor:not(.liveCurrent) strong { color: #bdd8c9; }
 :global(.dark) .liveNode:not(.liveCurrent) { color: #abcbbb; }
 :global(.dark) .liveBranch::before, :global(.dark) .liveBranch::after { background: #4a7161; }
+
+:global(html[data-student-classroom-theme="dark"]) .workspace {
+  background: var(--pbl-bg);
+  color: var(--pbl-text);
+  --xy-minimap-background-color: var(--pbl-surface);
+}
+
+:global(html[data-student-classroom-theme="dark"]) :is(.toolbar, .topics, .mobileTopics, .searchResults, .mapControls, .detail, .collapse > span) {
+  background: var(--pbl-surface);
+  border-color: var(--pbl-border);
+}
+
+:global(html[data-student-classroom-theme="dark"]) :is(.searchBox, .mobileTopics select) {
+  background: var(--pbl-surface-soft);
+  border-color: var(--pbl-border);
+}
+
+:global(html[data-student-classroom-theme="dark"]) :is(.searchBox input, .searchResults button span, .viewHeading strong, .detail h3, .detailSection h4, .liveMap, .liveAnchor strong, .liveNode) {
+  color: var(--pbl-text);
+}
+
+:global(html[data-student-classroom-theme="dark"]) :is(.searchBox, .searchResults button small, .toolbarActions > button, .topicSummary, .topicButton, .topicButton > small, .navigationHint, .mobileTopics label, .viewHeading span, .viewHeading > small, .mapControls button, .canvasHint, .detailHeader, .detailPath, .description, .detailSection h4 > span, .relationDirection, .relation p, .emptyRelations, .liveHeader) {
+  color: var(--pbl-text-muted);
+}
+
+:global(html[data-student-classroom-theme="dark"]) :is(.courseHeading > svg, .toolbarActions > button:first-child, .mobileTopics select, .relationDirection > span, .relation button) {
+  color: var(--pbl-student);
+}
+
+:global(html[data-student-classroom-theme="dark"]) :is(.searchResults button:hover, .toolbarActions > button:hover, .topicButton:hover, .mapControls button:hover, .detailHeader button:hover) {
+  background: var(--pbl-surface-soft);
+  color: var(--pbl-student);
+}
+
+:global(html[data-student-classroom-theme="dark"]) :is(.topicButton.topicSelected, .active, .liveCurrent) {
+  background: var(--pbl-student-soft);
+  border-color: var(--pbl-student-border);
+  color: var(--pbl-student);
+}
+
+:global(html[data-student-classroom-theme="dark"]) .concept {
+  background: var(--pbl-graph-node-surface);
+  border-color: var(--pbl-graph-node-border);
+  color: var(--pbl-graph-node-foreground);
+}
+
+:global(html[data-student-classroom-theme="dark"]) :is(.rootConcept, .concept.active) {
+  background: var(--pbl-student-soft);
+  border-color: var(--pbl-student-border);
+  color: var(--pbl-student);
+}
+
+:global(html[data-student-classroom-theme="dark"]) .ancestor:not(.rootConcept) { border-color: var(--pbl-student-border); }
+:global(html[data-student-classroom-theme="dark"]) :is(.detailHeader, .childLink, .relation) { border-color: var(--pbl-border); }
+:global(html[data-student-classroom-theme="dark"]) .childLink:hover { color: var(--pbl-student); }
+:global(html[data-student-classroom-theme="dark"]) .searchBox:focus-within { border-color: var(--pbl-student); }
+:global(html[data-student-classroom-theme="dark"]) .workspace :is(button, input, select):focus-visible { outline-color: var(--pbl-student); }
+:global(html[data-student-classroom-theme="dark"]) .canvas :global(.react-flow__node:focus-visible) { outline-color: var(--pbl-student); }
+:global(html[data-student-classroom-theme="dark"]) .canvas :global(.react-flow__minimap) { background: var(--pbl-surface); border-color: var(--pbl-border); }
+:global(html[data-student-classroom-theme="dark"]) .canvas :global(.react-flow__minimap-mask) { fill: rgb(15 23 42 / 70%); }
+:global(html[data-student-classroom-theme="dark"]) .canvas :global(.react-flow__background-pattern) { fill: var(--pbl-border); }
+:global(html[data-student-classroom-theme="dark"]) .liveBranch::before,
+:global(html[data-student-classroom-theme="dark"]) .liveBranch::after { background: var(--pbl-border-strong); }
+:global(html[data-student-classroom-theme="dark"]) .searchBox input::placeholder { color: var(--pbl-text-muted); }
+:global(html[data-student-classroom-theme="dark"]) :is(.liveCurrent .liveNodeLabel, .liveCurrent strong, .liveBadge) { color: var(--pbl-student); }

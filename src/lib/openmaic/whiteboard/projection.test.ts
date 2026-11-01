@@ -48,6 +48,17 @@ function createStore(): StageStore {
 afterEach(() => useCanvasStore.getState().setWhiteboardOpen(false));
 
 describe('shared whiteboard projection', () => {
+  it('uses the explicitly measured text font through redraw and preserves the omitted legacy font', () => {
+    const text: Action = { id: 'text', elementId: 'reasoning-note', type: 'wb_draw_text', content: '第一步', x: 40, y: 40, fontSize: 24 };
+    expect(whiteboardActionToElement(text)).toMatchObject({ type: 'text', defaultFontName: 'Microsoft YaHei' });
+    const fontName = ' Noto Sans SC ';
+    const elements = projectWhiteboardActions([{ ...text, fontName },
+      { ...text, id: 'text-redraw', content: '第二步', fontName, color: '#1d4ed8' }]);
+    expect(elements).toHaveLength(1);
+    expect(elements[0]).toMatchObject({ type: 'text', defaultFontName: 'Noto Sans SC',
+      content: expect.stringContaining('第二步'), whiteboard: { action: { fontName } } });
+  });
+
   it('renders unsized rich notes at the measured font size and preserves explicitly sized rich text', () => {
     const note = whiteboardActionToElement({ id: 'note', type: 'wb_draw_text', content: '<p>关键要点</p>', x: 40, y: 100, fontSize: 24 });
     expect(note).toMatchObject({ type: 'text', content: '<div style="font-size: 24px;"><p>关键要点</p></div>' });
@@ -107,6 +118,15 @@ describe('shared whiteboard projection', () => {
     expect(invalid.every((item) => item.type === 'text')).toBe(true);
     expect(invalid[0]).toMatchObject({ content: expect.stringContaining('公式无法解析') });
     expect(invalid[0]).toMatchObject({ content: expect.stringContaining('\\frac{') });
+  });
+
+  it('projects explicit code typography while preserving the omitted legacy default through edits', () => {
+    const code: Action = { id: 'code', type: 'wb_draw_code', elementId: 'program', language: 'python', code: 'value = 2', x: 40, y: 40 };
+    expect(whiteboardActionToElement(code)).toMatchObject({ type: 'code', fontSize: 14 });
+    expect(projectWhiteboardActions([
+      { ...code, fontSize: 24 },
+      { id: 'insert', type: 'wb_edit_code', elementId: 'program', operation: 'insert_after', lineId: 'L1', content: 'print(value)' },
+    ])[0]).toMatchObject({ type: 'code', fontSize: 24, lines: [{ id: 'L1', content: 'value = 2' }, { id: 'L_insert_1', content: 'print(value)' }] });
   });
 
   it('matches playback for all drawing types and deterministic incremental code edits', async () => {

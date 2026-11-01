@@ -19,6 +19,13 @@ const activeDocumentThemes = new Map<symbol, 'light' | 'dark'>();
 let originalDocumentDark = false;
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
+  const inherited = useContext(ThemeContext);
+  // An embedded player shares the classroom preference and document owner.
+  // Standalone players still restore the host theme when they close.
+  return inherited ? children : <ThemeOwner>{children}</ThemeOwner>;
+}
+
+function ThemeOwner({ children }: { children: ReactNode }) {
   const [theme, setThemeState] = useState<Theme>('system');
   const [systemTheme, setSystemTheme] = useState<'light' | 'dark'>('light');
 
@@ -81,4 +88,8 @@ export function useTheme() {
     throw new Error('useTheme must be used within ThemeProvider');
   }
   return context;
+}
+
+export function useOptionalTheme() {
+  return useContext(ThemeContext);
 }

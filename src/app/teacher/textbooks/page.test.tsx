@@ -15,6 +15,9 @@ import TeacherTextbooksPage from "./page";
 
 describe("TeacherTextbooksPage", () => {
   let fetcher: ReturnType<typeof vi.fn>;
+  let uploadedBody: FormData | null;
+  let uploadRequest: { status: number; responseText: string; upload: { onprogress?: (event: ProgressEvent) => void }; onload?: () => void };
+  let completeUpload: boolean;
 
   it("preserves the preparation return link while opening a textbook", async () => {
     navigation.query = "returnTo=" + encodeURIComponent("/teacher/prepare/course/verify");
@@ -27,6 +30,16 @@ describe("TeacherTextbooksPage", () => {
 
   beforeEach(() => {
     navigation.query = "";
+    uploadedBody = null;
+    completeUpload = true;
+    vi.stubGlobal("XMLHttpRequest", class {
+      status = 200;
+      responseText = JSON.stringify({ textbook: { id: "book-3" }, deduplicated: false });
+      upload = {};
+      onload?: () => void;
+      open = vi.fn();
+      send(body: FormData) { uploadedBody = body; uploadRequest = { upload: this.upload, get status() { return 200; }, get responseText() { return JSON.stringify({ deduplicated: false }); }, onload: () => this.onload?.() }; if (completeUpload) queueMicrotask(() => this.onload?.()); }
+    });
     fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === "/api/auth/me") return Response.json({ user: { role: "teacher" } });
@@ -106,11 +119,22 @@ describe("TeacherTextbooksPage", () => {
     const processingRow = screen.getByRole("heading", { name: "具身智能教学设计" }).closest("article");
     expect(processingRow).not.toBeNull();
     expect(within(processingRow!).getByText("正在解析")).toBeInTheDocument();
-    expect(within(processingRow!).getByText("约 1%")).toBeInTheDocument();
-    expect(within(processingRow!).getByRole("progressbar", { name: "解析阶段预计进度约 1%" })).toBeInTheDocument();
+    expect(within(processingRow!).queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(within(processingRow!).queryByText(/%/)).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByRole("textbox", { name: "搜索教材" }), { target: { value: "不匹配" } });
     expect(screen.getByText("没有找到匹配的教材")).toBeInTheDocument();
+  });
+
+  it("keeps partially recognized PDFs selectable and reports the measured pages awaiting OCR", async () => {
+    fetcher.mockImplementation(async (input: RequestInfo | URL) => String(input) === "/api/auth/me" ? Response.json({ user: { role: "teacher" } }) : Response.json({ items: [{ id: "pdf", title: "混合教材", currentRevision: { id: "r-pdf", status: "WAITING_EMBEDDING", format: "PDF", pageCount: 12, metadata: { waitingForOcr: true, processedPages: 8, needsReviewCount: 4, usableBlockCount: 20 } } }] }));
+    render(<TeacherTextbooksPage />);
+    await screen.findByRole("heading", { name: "混合教材" });
+    expect(screen.getByText("部分内容可用于课程")).toBeInTheDocument();
+    expect(screen.getByText("已处理 8 / 12 页 · 4 处待核对")).toBeInTheDocument();
+    expect(screen.getByText("已识别正文可检索与选课；扫描页等待识别配置")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("教材状态"), { target: { value: "ready" } });
+    expect(screen.getByRole("heading", { name: "混合教材" })).toBeInTheDocument();
   });
 
   it("switches layout and sorts or filters without losing the selected search", async () => {
@@ -132,13 +156,36 @@ describe("TeacherTextbooksPage", () => {
     await screen.findByText("人工智能学科教师素养提升");
 
     const file = new File(["docx"], "人工智能教学.docx", { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
-    fireEvent.change(screen.getByLabelText("上传 DOCX 教材"), { target: { files: [file] } });
+    fireEvent.change(screen.getByLabelText("上传 DOCX 或 PDF 教材"), { target: { files: [file] } });
 
-    await waitFor(() => expect(fetcher).toHaveBeenCalledWith("/api/textbooks", expect.objectContaining({ method: "POST", body: expect.any(FormData) })));
-    const request = fetcher.mock.calls.find(([url, init]) => url === "/api/textbooks" && init?.method === "POST");
-    const body = request?.[1]?.body as FormData;
-    expect(body.get("file")).toBe(file);
+    await waitFor(() => expect(uploadedBody?.get("file")).toBe(file));
     expect(await screen.findByRole("status")).toHaveTextContent("系统正在提取章节、知识和插图");
+  });
+
+  it("accepts a scanned PDF and shows only actual upload byte progress", async () => {
+    completeUpload = false;
+    render(<TeacherTextbooksPage />);
+    await screen.findByText("人工智能学科教师素养提升");
+    const input = screen.getByLabelText("上传 DOCX 或 PDF 教材");
+    expect(input).toHaveAttribute("accept", expect.stringContaining("application/pdf"));
+    const file = new File(["%PDF-1.7"], "扫描教材.pdf", { type: "application/pdf" });
+    fireEvent.change(input, { target: { files: [file] } });
+    expect(uploadedBody?.get("file")).toBe(file);
+    expect(screen.getByRole("progressbar", { name: "教材上传进度" })).not.toHaveAttribute("value");
+    uploadRequest.upload.onprogress?.({ lengthComputable: true, loaded: 25, total: 100 } as ProgressEvent);
+    await waitFor(() => expect(screen.getByRole("progressbar", { name: "教材上传进度" })).toHaveAttribute("value", "25"));
+    uploadRequest.onload?.();
+    expect(await screen.findByRole("status")).toHaveTextContent("教材已上传");
+  });
+
+  it("rejects oversized PDFs before starting the upload", async () => {
+    render(<TeacherTextbooksPage />);
+    await screen.findByText("人工智能学科教师素养提升");
+    const file = new File(["pdf"], "超限.pdf", { type: "application/pdf" });
+    Object.defineProperty(file, "size", { value: 200_000_001 });
+    fireEvent.change(screen.getByLabelText("上传 DOCX 或 PDF 教材"), { target: { files: [file] } });
+    expect(await screen.findByText("PDF 文件不能超过 200 MB，最多支持 600 页。")).toBeInTheDocument();
+    expect(uploadedBody).toBeNull();
   });
 
   it("archives a textbook without deleting its existing references", async () => {

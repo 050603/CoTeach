@@ -1,6 +1,6 @@
 import { withReadApiBoundary, readApiOptionsFor, readApiMethodNotAllowed } from "@/lib/auth/read-api-boundary";
 import { randomUUID } from "node:crypto";
-import { NextRequest } from "next/server";
+import { after, NextRequest } from "next/server";
 import {
   buildCodeCollaborationPrompts,
   buildCodeTaskStarterPrompts,
@@ -53,7 +53,7 @@ import {
   getCompanionThreadPair,
   softDeleteCompanionMessage,
 } from "@/lib/companion/server-store";
-import { callLLM, parseLLMJson } from "@/lib/llm/client";
+import { callLLM } from "@/lib/llm/client";
 import {
   LlmCallFailedError,
   LlmJsonModeUnsupportedError,
@@ -73,6 +73,9 @@ import {
   resolveProjectSupportContext,
   saveProjectMemoryCandidates,
 } from "@/lib/ai-collaboration/project-support-server";
+import { DocumentModelStructureError } from "./document-model-response";
+import { PlatformError } from "@/lib/platform/repository";
+import { SINGLE_GENERATION_VERSION, singleGeneration } from "./single-generation";
 import { createCollaborationTextProjector } from "@/lib/ai-collaboration/collaboration-text-stream";
 import {
   publishCollaborationText,
@@ -240,6 +243,7 @@ function codeCommentThreads(messages: CompanionMessage[]): CodeAiCommentThread[]
         id: message.id,
         role: message.role === "student" ? "student" : "assistant",
         content: message.content,
+        support: message.projectSupport,
         createdAt: message.createdAt,
       })),
   })).filter((thread) => thread.comments.length > 0);
@@ -316,6 +320,8 @@ async function callCodeModel(
 }
 
 function failureResponse(error: unknown): Response {
+  if (error instanceof PlatformError) return Response.json({ error: error.code, message: error.message, retryable: false }, { status: error.status });
+  if (error instanceof DocumentModelStructureError) return Response.json({ error: error.code, message: "AI 回答格式不完整，请将问题作为新消息重新发送。", retryable: false }, { status: 503 });
   if (isDocumentReviewScopeChanged(error)) return Response.json({ error: error.code, message: '课堂或身份已变化，原代码审阅已保留，请在当前课堂重新发起。' }, { status: 409 });
   if (error instanceof LlmRateLimitError || isProactiveReviewCapacityError(error)) {
     const seconds = Math.max(1, Math.ceil(error.retryAfterMs / 1_000));
@@ -624,6 +630,15 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
   const events: AiInteractionEventInput[] = [];
   const recordInteractionEvents = async (input: AiInteractionEventInput[]) => { events.push(...input); };
 
+  const generateOnce = (task: { preparedResponse?: Record<string, unknown>; checkpoint?: (patch: Record<string, unknown>) => Promise<void> },
+    prompts: { system: string; user: string }, text?: ReturnType<typeof createCollaborationTextProjector>,
+    support?: Awaited<ReturnType<typeof resolveProjectSupportContext>>) => singleGeneration({
+      fingerprint: codeRequestDigest({ version: SINGLE_GENERATION_VERSION, prompts }), prepared: task.preparedResponse,
+      generate: () => model(prompts, text), signal,
+      checkpoint: patch => task.checkpoint!({ ...patch, ...(support ? { courseSupportSnapshot: support } : {}) }),
+      record: async () => { /* Exact paid bytes are retained in the private task checkpoint. */ },
+    });
+
   if (action === "code-task-starters") {
     const prompts = snapshot?.prompts ?? buildCodeTaskStarterPrompts({
       course: scope.course,
@@ -636,8 +651,8 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
     const task = await begin(prompts, []);
     if (task.response) return task.response;
     try {
-      const raw = await model(prompts);
-      return await task.finish!({ starters: normalizeCodeTaskStarters(parseLLMJson(raw)) }, []);
+      const parsed = await generateOnce(task, prompts);
+      return await task.finish!({ starters: normalizeCodeTaskStarters(parsed) }, []);
     } catch (error) { return task.fail!(error, failureResponse(error)); }
   }
 
@@ -650,6 +665,13 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
       ? "edit"
       : "discuss";
     const protectedBoundary = detectProtectedCodeWorkRequest(message);
+    let commentSupport = await resolveProjectSupportContext({
+      course: scope.course, studentId: scope.student.id, participationId: scope.authentication.participationId,
+      message, selectedText: existing.quotedCode,
+      artifactText: artifact.files.map(file => `${file.path}\n${file.content}`).join("\n"),
+      history: existing.comments.slice(-8).map(item => ({ role: item.role === "student" ? "user" : "assistant", content: item.content })),
+      allowRetrieval: true, signal,
+    });
     let prompts = buildCodeCollaborationPrompts({
       course: scope.course,
       studentId: scope.student.id,
@@ -665,20 +687,30 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
         content: item.content,
       })),
       protectedBoundary,
+      projectSupportContext: commentSupport.promptContext,
     });
     const task = await begin(prompts, existing.comments.slice(-8).map(item => ({ role: item.role === "student" ? "user" : "assistant", content: item.content })), true);
     if (task.response) return task.response;
+    const savedCommentSupport = task.preparedResponse?.courseSupportSnapshot;
+    if (savedCommentSupport && typeof savedCommentSupport === "object" && typeof (savedCommentSupport as Record<string, unknown>).promptContext === "string") {
+      commentSupport = savedCommentSupport as typeof commentSupport;
+    }
     prompts = buildCodeCollaborationPrompts({ course: scope.course, studentId: scope.student.id,
       studentName: scope.student.name, stageKey, intent: replyIntent, request: message, artifact,
-      selection: threadSelection(existing, artifact), run, history: task.history, protectedBoundary });
+      selection: threadSelection(existing, artifact), run, history: task.history, protectedBoundary, projectSupportContext: commentSupport.promptContext });
     try {
-      const raw = await model(prompts);
+      const parsed = await generateOnce(task, prompts, undefined, commentSupport);
+      if (typeof parsed.message !== "string" || !parsed.message.trim()) throw new DocumentModelStructureError(1, "EMPTY_MESSAGE");
+      parsed.support = { ...(parsed.support && typeof parsed.support === "object" && !Array.isArray(parsed.support) ? parsed.support : {}), responseVersion: 2 };
       const result = normalizeCodeCollaborationResponse({
-        raw: parseLLMJson(raw) as Record<string, unknown>,
+        raw: parsed,
         artifact,
         intent: replyIntent,
         protectedBoundary,
       });
+      result.support = normalizeProjectSupportOutput(parsed.support, commentSupport.sources,
+        commentSupport, commentSupport.knowledgePointLabels).details;
+      if (result.operationError) result.support.operationError = result.operationError;
       const studentMessage = companionMessage({
         role: "student",
         content: message,
@@ -690,6 +722,7 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
       const agentMessage = companionMessage({
         role: "agent",
         content: result.message,
+        projectSupport: result.support,
         visibility: "student-and-teacher",
         conversationId: commentThreadId,
         companionId: "critic",
@@ -740,7 +773,7 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
           comments: [
             ...existing.comments,
             { id: studentMessage.id, role: "student", content: studentMessage.content, createdAt: studentMessage.createdAt },
-            { id: agentMessage.id, role: "assistant", content: agentMessage.content, createdAt: agentMessage.createdAt },
+            { id: agentMessage.id, role: "assistant", content: agentMessage.content, support: result.support, createdAt: agentMessage.createdAt },
           ],
         } satisfies CodeAiCommentThread,
         result,
@@ -755,11 +788,13 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
     const history = intent === "proactive-review"
       ? []
       : modelConversationHistory(thread?.messages ?? [], currentConversationId);
-    const projectSupportContext = snapshot?.support ?? await resolveProjectSupportContext({
+    let projectSupportContext = snapshot?.support ?? await resolveProjectSupportContext({
       course: scope.course,
       studentId: scope.student.id,
       participationId: scope.authentication.participationId,
       message,
+      selectedText: selection?.text,
+      artifactText: artifact.files.map(file => `${file.path}\n${file.content}`).join("\n"),
       history,
       allowRetrieval: intent !== "proactive-review" && ["discuss", "review", "delegate"].includes(intent),
       signal,
@@ -780,14 +815,19 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
     });
     const task = await begin(prompts, history, intent === "proactive-review", projectSupportContext);
     if (task.response) return task.response;
+    const savedSupport = task.preparedResponse?.courseSupportSnapshot;
+    if (savedSupport && typeof savedSupport === "object" && typeof (savedSupport as Record<string, unknown>).promptContext === "string") {
+      projectSupportContext = savedSupport as typeof projectSupportContext;
+    }
     if (!background) prompts = buildCodeCollaborationPrompts({ course: scope.course, studentId: scope.student.id,
       studentName: scope.student.name, stageKey, intent, request: message, artifact, selection, run,
       history: task.history, protectedBoundary, projectSupportContext: projectSupportContext.promptContext });
     try {
-      const text = wantsCollaborationStream(request) && !background && !action && !protectedBoundary
-        ? createCollaborationTextProjector(publishCollaborationText) : undefined;
-      const raw = await model(prompts, text);
-      const parsed = parseLLMJson(raw) as Record<string, unknown>;
+      const text = wantsCollaborationStream(request) && !background && !action
+        ? createCollaborationTextProjector(publishCollaborationText, { responseVersion: 2 }) : undefined;
+      const parsed = await generateOnce(task, prompts, text, projectSupportContext);
+      if (intent !== "proactive-review" && (typeof parsed.message !== "string" || !parsed.message.trim())) throw new DocumentModelStructureError(1, "EMPTY_MESSAGE");
+      parsed.support = { ...(parsed.support && typeof parsed.support === "object" && !Array.isArray(parsed.support) ? parsed.support : {}), responseVersion: 2 };
       const result = normalizeCodeCollaborationResponse({
         raw: parsed,
         artifact,
@@ -795,15 +835,14 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
         protectedBoundary,
       });
       const normalizedSupport = normalizeProjectSupportOutput(
-        parsed.support,
+        { ...(parsed.support && typeof parsed.support === "object" && !Array.isArray(parsed.support) ? parsed.support : {}), responseVersion: 2 },
         projectSupportContext.sources,
         projectSupportContext,
         projectSupportContext.knowledgePointLabels,
       );
       result.support = normalizedSupport.details;
-      if (normalizedSupport.details.replyBlocks?.length) {
-        result.message = normalizedSupport.details.replyBlocks.map((block) => block.content).join("\n\n");
-      }
+      if (result.changeSet) result.support.nextAction = undefined;
+      if (result.operationError) result.support.operationError = result.operationError;
       if (intent === "proactive-review") {
         const commentStore = await getCompanionThread(courseId, scope.student.id, commentThreadKey(stageKey, language));
         const existingThreads = codeCommentThreads(commentStore?.messages ?? []);
@@ -907,21 +946,7 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
         authorName: "AI 组员",
         projectSupport: result.support,
       });
-      let memories = await listProjectMemories(scope.authentication.participationId);
-      if (normalizedSupport.memoryCandidates.length) {
-        try {
-          memories = await saveProjectMemoryCandidates({
-            participationId: scope.authentication.participationId,
-            stageKey,
-            studentId: scope.student.id,
-            studentMessage: message,
-            sourceMessageIds: [userMessage.id, agentMessage.id],
-            candidates: normalizedSupport.memoryCandidates,
-          });
-        } catch (memoryError) {
-          console.error("[ai-code-collaboration] project memory write failed", memoryError);
-        }
-      }
+      const memories = projectSupportContext.memories ?? [];
       const source = selection ? "selection" as const : "sidebar" as const;
       await recordInteractionEvents([
         {
@@ -968,7 +993,14 @@ async function postCode(request: NextRequest, queued?: QueuedCodeExecution) {
         messages: [userMessage, agentMessage],
         memories,
       }, [userMessage, agentMessage], events);
-      if (response.status === 200) publishCollaborationText(result.message);
+      if (response.status === 200) {
+        publishCollaborationText(result.message);
+        if (normalizedSupport.memoryCandidates.length) after(() => saveProjectMemoryCandidates({
+          participationId: scope.authentication.participationId, stageKey, studentId: scope.student.id,
+          studentMessage: message, sourceMessageIds: [userMessage.id, agentMessage.id],
+          candidates: normalizedSupport.memoryCandidates,
+        }).catch(memoryError => { console.warn("[ai-code-collaboration] project memory write unavailable", memoryError); }));
+      }
       return response;
     } catch (error) { return task.fail!(error, failureResponse(error)); }
   } catch (error) {

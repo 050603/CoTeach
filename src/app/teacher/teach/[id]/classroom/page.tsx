@@ -11,6 +11,7 @@ import {
   Lightbulb,
   LoaderCircle,
   QrCode,
+  Shuffle,
   Square,
   Users,
 } from "lucide-react";
@@ -22,6 +23,7 @@ import { TeacherProjectAnalytics } from "@/components/classroom/teacher-project-
 import { TeacherKnowledgeAnalytics, TeacherPresentationAnalytics } from "@/components/classroom/teacher-presentation-analytics";
 import { TeacherClassroomReview, type ClassroomReviewFocus } from "@/components/classroom/teacher-knowledge-review";
 import { TeacherPresentationControls, TeacherPresentationHeader } from "@/components/classroom/teacher-presentation-chrome";
+import { TeacherRandomPicker } from "@/components/classroom/teacher-random-picker";
 import type { EvaluationFormNavigation } from "@/components/evaluation/evaluation-form";
 import { TeacherStudentScreenStatus } from "@/components/classroom/teacher-student-screen-status";
 import { TeacherPresentationActionsProvider } from "@/components/classroom/teacher-presentation-actions";
@@ -138,7 +140,7 @@ function ClassroomPage({ courseId }: { courseId: string }) {
   const [stageActionsTarget, setStageActionsTarget] = useState<HTMLDivElement | null>(null);
   const [stageLeadingActionsTarget, setStageLeadingActionsTarget] = useState<HTMLDivElement | null>(null);
   const [launchReadingOpen, setLaunchReadingOpen] = useState(false);
-  const [presentationTool, setPresentationTool] = useState<"timer" | "advice" | "tools" | "invite" | "students" | null>(null);
+  const [presentationTool, setPresentationTool] = useState<"timer" | "advice" | "tools" | "invite" | "students" | "random-picker" | null>(null);
   const displayScope = `${course?.id}:${course?.currentStageIndex}:${presentationView}`;
   const [appliedDisplayScope, setAppliedDisplayScope] = useState(displayScope);
   if (appliedDisplayScope !== displayScope) {
@@ -461,12 +463,14 @@ function ClassroomPage({ courseId }: { courseId: string }) {
         <LaunchReadingFollowUp course={course} />
       </TeacherOperationDrawer>
 
-      <Dialog open={presentationTool !== null} onOpenChange={(open) => { if (!open) setPresentationTool(null); }}>
+      <TeacherRandomPicker key={course.id} open={presentationTool === "random-picker"} onOpenChange={(open) => { if (!open) setPresentationTool(null); }} students={course.students} onlineStudentIds={presence.onlineStudentIds} description={`${currentStage?.label} · ${course.name}`} />
+      <Dialog open={presentationTool !== null && presentationTool !== "random-picker"} onOpenChange={(open) => { if (!open) setPresentationTool(null); }}>
         <DialogContent className={presentationStyles.dialog}>
           <DialogTitle>{presentationTool === "timer" ? "课堂计时" : presentationTool === "advice" ? "教学建议" : presentationTool === "invite" ? "学生邀请码" : presentationTool === "students" ? "在线学生" : "课堂工具"}</DialogTitle>
           <DialogDescription>{currentStage?.label} · {course.name}</DialogDescription>
           {presentationTool === "timer" ? <TimerPanel snapshot={timingSnapshot} onTogglePause={toggleClassroomTimer} onReset={resetActiveStageTimer} onAdjust={adjustActiveStage} /> : presentationTool === "advice" ? <div className={presentationStyles.advice}><RealtimeTeachingActions course={course} stageKey={currentStage?.key ?? "launch"} /></div> : null}
           {presentationTool === "tools" ? <div className={cn("grid gap-3 sm:grid-cols-2", presentationStyles.tools)}>
+            <Button onClick={() => setPresentationTool("random-picker")} variant="outline"><Shuffle size={18} />随机抽人</Button>
             <Button onClick={() => setPresentationTool("timer")} variant="outline"><Clock3 size={18} />课堂计时</Button>
             <Button onClick={() => setPresentationTool("invite")} variant="outline"><QrCode size={18} />学生邀请码</Button>
             <Button onClick={() => setPresentationTool("students")} variant="outline"><Users size={18} />在线学生</Button>

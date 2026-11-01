@@ -9,6 +9,7 @@ import type { ActionType, SpeechAnchor } from './action';
 import type { MediaGenerationRequest } from '@openmaic/lib/media/types';
 import type { TtsTimingPlan } from '@openmaic/lib/audio/tts-timing';
 import type { WhiteboardDiagram } from '@openmaic/lib/whiteboard/diagram';
+import type { WhiteboardReasoning, WhiteboardTeachingIntent } from '@openmaic/lib/whiteboard/reasoning';
 
 // ==================== PDF Image Types ====================
 
@@ -57,6 +58,8 @@ export interface UploadedDocument {
  * All details (topic, duration, style, etc.) should be included in the requirement text
  */
 export interface UserRequirements {
+  /** Pinned on fresh jobs; absence preserves pre-existing authoring behavior. */
+  whiteboardTeachingPolicy?: 'reasoning-board-v1';
   /** Private source evidence used only during authoring, never a runtime instruction. */
   teachingSourceContext?: string;
   requirement: string; // Single free-form text for all user input
@@ -202,6 +205,8 @@ export type TeachingToolPlanItem = {
   /** Exact progressive board contract compiled against the saved manuscript. */
   whiteboard?: {
     title: string;
+    teaching?: WhiteboardTeachingIntent;
+    reasoning?: WhiteboardReasoning;
     diagram?: WhiteboardDiagram;
     steps: Array<{
       title?: string;

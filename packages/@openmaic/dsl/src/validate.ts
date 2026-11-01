@@ -345,6 +345,14 @@ function checkAction(doc: unknown, path: string, errors: ValidationIssue[]): voi
       });
     }
   }
+  if (doc.type === 'wb_draw_text' && doc.fontName !== undefined
+    && (typeof doc.fontName !== 'string' || !doc.fontName.trim())) {
+    errors.push({ path: `${path}/fontName`, message: 'text fontName must be a non-empty string' });
+  }
+  if (doc.type === 'wb_draw_code' && doc.fontSize !== undefined
+    && (typeof doc.fontSize !== 'number' || !Number.isFinite(doc.fontSize) || doc.fontSize <= 0)) {
+    errors.push({ path: `${path}/fontSize`, message: 'code fontSize must be a positive finite number' });
+  }
   if (doc.type === 'spotlight' || doc.type === 'laser'
     || (WHITEBOARD_ACTION_TYPES as readonly string[]).includes(doc.type)) {
     if (doc.speechId !== undefined && (typeof doc.speechId !== 'string' || !doc.speechId.trim())) {

@@ -1,5 +1,7 @@
 import type { Action, WbDrawLineAction } from '@openmaic/lib/types/action';
+import type { CodeLine } from '@openmaic/dsl';
 import { orderedActionExecutionEntries } from './action-timeline';
+import { editWhiteboardCodeLines } from './code-lines';
 
 export const WHITEBOARD_WIDTH = 1000;
 export const WHITEBOARD_HEIGHT = 562.5;
@@ -112,6 +114,14 @@ function isContainedLabel(shape: Action, label: Action): boolean {
   return Boolean(outer && inner && contains(outer, inner));
 }
 
+/** Compiler-owned decorations belong to the attached target, not to another
+ * fact. Board-wide grouping alone never exempts an unrelated object. */
+function isTargetDecoration(target: Action, candidate: Action): boolean {
+  if (candidate.type !== 'wb_draw_image' || !candidate.src.startsWith('data:image/svg+xml')) return false;
+  const id = 'elementId' in target && target.elementId ? target.elementId : target.id;
+  return candidate.elementId === `${id}:emphasis` || candidate.elementId === `${id}:icon`;
+}
+
 export function minimumWhiteboardTextHeight(
   action: Extract<Action, { type: 'wb_draw_text' }>,
   width = action.width ?? 400,
@@ -127,6 +137,19 @@ export function minimumWhiteboardTextHeight(
   // The native text element uses 10px padding and a 1.5 line-height. This is
   // deliberately conservative: a single-line label must have room for both.
   return rows * fontSize * 1.5 + 20;
+}
+
+/** Native code: 32px header, 8px vertical body padding, 1.6 line-height,
+ * 3.5em line numbers and 16px right padding. Width is conservative for the
+ * renderer monospace stack; code never wraps in the native element. */
+export function measureWhiteboardCode(code: string, fontSize = 24): { width: number; height: number } {
+  const lines = code.split('\n');
+  const naturalWidth = Math.max(0, ...lines.map((line) => [...line].reduce((sum, character) =>
+    sum + fontSize * (character === '\t' ? 2.48 : /[^\u0000-\u00ff]/.test(character) ? 1 : 0.62), 0)));
+  return {
+    width: Math.ceil(naturalWidth + fontSize * 3.5 + 18),
+    height: Math.ceil(lines.length * fontSize * 1.6 + 50),
+  };
 }
 
 function textWillClip(action: Extract<Action, { type: 'wb_draw_text' }>, box: WhiteboardActionBox): boolean {
@@ -162,10 +185,23 @@ function lineCrossesBox(line: WbDrawLineAction, box: WhiteboardActionBox): boole
  * unreadable teaching step. */
 export function auditWhiteboardLayout(actions: readonly Action[]): WhiteboardLayoutIssue[] {
   const visible = new Map<string, Action>();
+  const codeLines = new Map<string, CodeLine[]>();
   const issues = new Map<string, WhiteboardLayoutIssue>();
   const report = (issue: WhiteboardLayoutIssue) => {
     const key = JSON.stringify([issue.code, [...issue.actionIds].sort(), issue.message]);
     issues.set(key, issue);
+  };
+  const inspectCode = (action: Extract<Action, { type: 'wb_draw_code' }>, causeId = action.id) => {
+    // Omitted font sizes retain the historical code sizing and validation.
+    if (action.fontSize === undefined) return;
+    const box = getWhiteboardActionBox(action)!;
+    const id = action.elementId || action.id;
+    const code = codeLines.get(id)?.map((line) => line.content).join('\n') ?? action.code;
+    const measured = measureWhiteboardCode(code, action.fontSize);
+    if (!Number.isFinite(action.fontSize) || action.fontSize < (action.speechId ? 24 : 12)
+      || measured.width > box.width + 1 || measured.height > box.height + 1) {
+      report({ code: 'unreadable-content', message: '代码过小或需要滚动才能完整阅读，请增大代码框或分步换板。', actionIds: [causeId] });
+    }
   };
   const inspectVisible = () => {
     const current = [...visible.values()];
@@ -205,7 +241,8 @@ export function auditWhiteboardLayout(actions: readonly Action[]): WhiteboardLay
         const targets = [action.startAnchor, action.endAnchor]
           .flatMap((anchor) => anchor ? [targetFor(anchor.elementId, current)].filter((target): target is Action => Boolean(target)) : []);
         for (const entry of boxes) {
-          if (targets.some((target) => target.id === entry.action.id || isContainedLabel(target, entry.action))) continue;
+          if (targets.some((target) => target.id === entry.action.id || isContainedLabel(target, entry.action)
+            || isTargetDecoration(target, entry.action))) continue;
           if (lineCrossesBox(line, entry.box)) report({
             code: 'line-through-content', message: '连线穿过了无关内容，请调整对象位置或连接方向。', actionIds: [action.id, entry.action.id],
           });
@@ -216,6 +253,7 @@ export function auditWhiteboardLayout(actions: readonly Action[]): WhiteboardLay
   for (const { action } of orderedActionExecutionEntries(actions)) {
     if (action.type === 'wb_clear') {
       visible.clear();
+      codeLines.clear();
       continue;
     }
     if (action.type === 'wb_delete' || action.type === 'wb_edit_code') {
@@ -227,10 +265,21 @@ export function auditWhiteboardLayout(actions: readonly Action[]): WhiteboardLay
         const targetId = getWhiteboardActionBox(target)?.id
           ?? ('elementId' in target && target.elementId ? target.elementId : target.id);
         visible.delete(targetId);
+        codeLines.delete(targetId);
+        const removedRoutes = new Set(target.type === 'wb_draw_line' && target.groupId?.endsWith(':route') ? [target.groupId] : []);
+        for (const groupId of [...visible.values()].flatMap((line) => line.type === 'wb_draw_line'
+          && line.groupId?.endsWith(':route') && [line.startAnchor, line.endAnchor]
+            .some((anchor) => anchor && [targetId, target.id].includes(anchor.elementId)) ? [line.groupId] : [])) removedRoutes.add(groupId);
         for (const [id, line] of visible) {
-          if (line.type === 'wb_draw_line' && [line.startAnchor, line.endAnchor]
-            .some((anchor) => anchor && [targetId, target.id].includes(anchor.elementId))) visible.delete(id);
+          if (line.type === 'wb_draw_line' && (line.groupId && removedRoutes.has(line.groupId)
+            || [line.startAnchor, line.endAnchor].some((anchor) => anchor && [targetId, target.id].includes(anchor.elementId)))) visible.delete(id);
         }
+      } else if (action.type === 'wb_edit_code' && target.type === 'wb_draw_code') {
+        const targetId = target.elementId || target.id;
+        const previous = codeLines.get(targetId)!;
+        const edited = editWhiteboardCodeLines(previous, action);
+        codeLines.set(targetId, edited);
+        inspectCode(target, action.id);
       }
       inspectVisible();
       continue;
@@ -238,6 +287,10 @@ export function auditWhiteboardLayout(actions: readonly Action[]): WhiteboardLay
     const box = getWhiteboardActionBox(action);
     if (box) {
       visible.set(box.id, action);
+      if (action.type === 'wb_draw_code') {
+        codeLines.set(box.id, action.code.split('\n').map((content, index) => ({ id: `L${index + 1}`, content })));
+        inspectCode(action);
+      }
       if (!validBox(box)) {
         report({ code: 'invalid-geometry', message: '白板内容的位置或尺寸无效，宽高必须为正数。', actionIds: [action.id] });
       } else {

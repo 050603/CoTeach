@@ -124,6 +124,17 @@ function legacyResponse(input: TeachingBlueprintInput, variant: 'v3-parts' | 'un
 }
 
 describe('production prepared input through independent PPT authoring and confirmation', () => {
+  it('carries the submitted board policy into manuscript authoring without defaulting legacy requests', async () => {
+    const { course, content, request } = entryFixture();
+    const legacy = await prepareTeachingBlueprintInput(course, content, request, 8, 'same-model-and-budget');
+    const pinnedRequest = { ...request, whiteboardTeachingPolicy: 'reasoning-board-v1' as const };
+    const pinned = await prepareTeachingBlueprintInput(course, content, pinnedRequest, 8, 'same-model-and-budget');
+    expect(legacy.input).not.toHaveProperty('whiteboardTeachingPolicy');
+    expect(pinned.input.whiteboardTeachingPolicy).toBe('reasoning-board-v1');
+    expect(teachingBlueprintInputFingerprint(pinned.input)).not.toBe(teachingBlueprintInputFingerprint(legacy.input));
+    expect(request).not.toHaveProperty('whiteboardTeachingPolicy');
+  });
+
   it('keeps the replay input stable when generated pages select a textbook figure, while retaining its page obligation', async () => {
     const { course, content, request } = entryFixture();
     const evidence = request.textbookEvidence!.items[0]!;

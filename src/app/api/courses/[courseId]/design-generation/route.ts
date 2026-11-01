@@ -308,6 +308,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       throw error;
     }
     const quickRequest: QuickDesignRequest = {
+      ...(previousRequest?.whiteboardTeachingPolicy
+        ? { whiteboardTeachingPolicy: previousRequest.whiteboardTeachingPolicy } : {}),
       courseId,
       authoringRequestId: job && !['failed', 'cancelled', 'completed'].includes(job.status)
         ? previousRequest?.authoringRequestId : randomUUID(),
@@ -350,6 +352,13 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
         enableVideoGeneration: body?.options?.enableVideoGeneration === true,
       },
     };
+    // An identical retry resumes its saved manuscript and board policy. Only
+    // a fresh authoring request adopts the new default.
+    if (!job || (['failed', 'cancelled', 'completed'].includes(job.status)
+      && Boolean(resourcePackage || confirmedPreparation)
+      && !isSameCourseDesignRequest(previousRequest, quickRequest))) {
+      quickRequest.whiteboardTeachingPolicy = 'reasoning-board-v1';
+    }
     if (!resourcePackage && !confirmedPreparation && !isSameCourseDesignRequest(previousRequest, quickRequest)) {
       return Response.json({ error: "RESOURCE_PACKAGE_REQUIRED", detail: "历史无资源包任务仅支持按原参数恢复；新建或修改生成要求请先上传资源包。" }, { status: 400 });
     }

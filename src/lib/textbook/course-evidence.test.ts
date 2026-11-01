@@ -89,6 +89,145 @@ describe("course textbook evidence", () => {
     mocks.transaction.mockImplementation(async (work: (value: typeof tx) => unknown) => work(tx));
   });
 
+  it('rejects an old mixed retrieval excerpt when a secondary source block still needs review', async () => {
+    mocks.sourceBlocks.mockResolvedValue([
+      { id: 'accepted', revisionId: 'revision-1', sectionId: 'section-1', position: 1,
+        content: '可靠正文', metadata: { reviewStatus: 'accepted' }, figures: [] },
+      { id: 'uncertain', revisionId: 'revision-1', sectionId: 'section-1', position: 2,
+        content: '疑难识别正文', metadata: { reviewStatus: 'needs_review' }, figures: [] },
+    ]);
+    const items: CourseEvidenceItem[] = [{ id: 'old-mixed', kind: 'source-block', title: '教材',
+      content: '可靠正文\n疑难识别正文', source: { textbookId: 'book-1', textbookTitle: '教材',
+        revisionId: 'revision-1', revisionVersion: 1, sectionId: 'section-1', sectionPath: [],
+        sourceBlockId: 'accepted', sourceBlockIds: ['accepted', 'uncertain'] } }];
+    expect(await hydrateCourseEvidenceFigureReferences(items, { includeSectionContext: true })).toEqual([]);
+  });
+
+  it.each(['source-block', 'concept', 'example'] as const)('keeps every physical PDF page and region on a merged %s even when its complete text was retrieved', async kind => {
+    const contents = ['同一段落在第一页开始，', '并在第二页给出必要条件。'];
+    const blocks = contents.map((content, index) => ({ id: `physical-${index + 1}`, revisionId: 'revision-1',
+      sectionId: 'section-1', position: index + 1, content, figures: [],
+      metadata: { sourceType: 'PDF', pageNumber: index + 1, extractionMethod: 'MINERU', reviewStatus: 'accepted',
+        bbox: { x: 0.1, y: index ? 0.1 : 0.7, width: 0.8, height: 0.2 } },
+    }));
+    mocks.sourceBlocks.mockResolvedValue(blocks);
+    const merged = contents.join('');
+    const item: CourseEvidenceItem = { id: 'merged-evidence', kind, title: '教材逻辑段落', content: merged,
+      source: { textbookId: 'book-1', textbookTitle: '教材', revisionId: 'revision-1', revisionVersion: 1,
+        sectionId: 'section-1', sectionPath: ['教材章节'], sourceBlockId: 'physical-1',
+        sourceBlockIds: ['physical-1', 'physical-2'], pageNumber: 1, bbox: blocks[0]!.metadata.bbox, quote: merged },
+      completeSourceBlocks: [{ sourceBlockId: 'physical-1', content: merged }],
+      sourceSequencesResolved: true, sourceSequencePolicyVersion: SOURCE_SEQUENCE_POLICY_VERSION, figureSequencesResolved: true,
+    };
+    const before = structuredClone(item);
+    const [hydrated] = await hydrateCourseEvidenceFigureReferences([item], { includeAncestorIntroductions: true });
+    expect(hydrated?.content).toBe(merged);
+    expect(hydrated?.source.quote).toBe(contents[0]);
+    expect(hydrated?.completeSourceBlocks?.map(block => ({ id: block.sourceBlockId, content: block.content,
+      page: block.source?.pageNumber, bbox: block.source?.bbox, quote: block.source?.quote }))).toEqual(blocks.map(block => ({
+      id: block.id, content: block.content, page: block.metadata.pageNumber, bbox: block.metadata.bbox, quote: block.content,
+    })));
+    expect(item).toEqual(before);
+  });
+
+  it('retains the existing single-page excerpt behavior and rejects a mixed-quality multi-page source', async () => {
+    const blocks = ['第一页正文，', '同页后续正文。'].map((content, index) => ({ id: `physical-${index + 1}`,
+      revisionId: 'revision-1', sectionId: 'section-1', position: index + 1, content, figures: [],
+      metadata: { sourceType: 'PDF', pageNumber: 1, reviewStatus: 'accepted', bbox: { x: 0.1, y: 0.2 + index * 0.2, width: 0.8, height: 0.1 } },
+    }));
+    mocks.sourceBlocks.mockResolvedValue(blocks);
+    const item: CourseEvidenceItem = { id: 'single-page', kind: 'source-block', title: '教材', content: blocks.map(block => block.content).join(''),
+      source: { textbookId: 'book-1', textbookTitle: '教材', revisionId: 'revision-1', revisionVersion: 1, sectionPath: [],
+        sourceBlockId: 'physical-1', sourceBlockIds: ['physical-1', 'physical-2'] } };
+    const [hydrated] = await hydrateCourseEvidenceFigureReferences([item]);
+    expect(hydrated?.completeSourceBlocks).toBeUndefined();
+    blocks[1]!.metadata.pageNumber = 2;
+    blocks[1]!.metadata.reviewStatus = 'needs_review';
+    expect(await hydrateCourseEvidenceFigureReferences([item])).toEqual([]);
+  });
+
+  it('filters section and cached sequence context, keeps corrected blocks and preserves real PDF positions', async () => {
+    const metadata = { pageNumber: 8, sourceType: 'PDF', extractionMethod: 'mineru', reviewStatus: 'accepted',
+      bbox: { x: 0.1, y: 0.2, width: 0.7, height: 0.1 } };
+    const blocks = [
+      { id: 'accepted', position: 11, content: '1. 正常步骤', metadata },
+      { id: 'uncertain', position: 12, content: '2. 疑难步骤', metadata: { reviewStatus: 'needs_review' } },
+      { id: 'corrected', position: 13, content: '3. 人工校对步骤', metadata: { ...metadata, reviewStatus: 'corrected' } },
+    ].map((block) => ({ revisionId: 'revision-1', sectionId: 'topic', blockType: 'PARAGRAPH', figures: [], ...block }));
+    mocks.sourceBlocks.mockResolvedValue(blocks);
+    mocks.sections.mockResolvedValue([{ id: 'topic', revisionId: 'revision-1', parentId: null,
+      title: '流程', path: '流程', kind: 'SECTION', level: 2, position: 10 }]);
+    const item: CourseEvidenceItem = { id: 'accepted-chunk', kind: 'source-block', title: '流程', content: blocks[0]!.content,
+      source: { textbookId: 'book-1', textbookTitle: '教材', revisionId: 'revision-1', revisionVersion: 1,
+        sectionId: 'topic', sectionPath: ['流程'], sourceBlockId: 'accepted', sourceBlockIds: ['accepted'] },
+      completeSourceBlocks: [{ sourceBlockId: 'uncertain', content: blocks[1]!.content }],
+      sourceContext: { policyVersion: COURSE_SOURCE_CONTEXT_POLICY_VERSION, status: 'complete',
+        sectionId: 'topic', sourceBlockIds: ['accepted', 'uncertain', 'corrected'] },
+      sourceSequences: [{ anchorSourceBlockId: 'accepted', kind: 'ordered-steps', steps: [
+        { label: '正常步骤', sourceBlockId: 'accepted' }, { label: '疑难步骤', sourceBlockId: 'uncertain' },
+      ] }], sourceSequencesResolved: true, sourceSequencePolicyVersion: SOURCE_SEQUENCE_POLICY_VERSION,
+    };
+    const [hydrated] = await hydrateCourseEvidenceFigureReferences([item], { includeSectionContext: true });
+    expect(JSON.stringify(hydrated)).not.toContain('疑难');
+    expect(hydrated?.sourceSequences).toEqual([]);
+    expect(hydrated?.sourceContext).toMatchObject({ status: 'partial', sourceBlockIds: ['accepted', 'corrected'] });
+    expect(hydrated?.source).toMatchObject({ pageNumber: 8, sourceType: 'PDF', extractionMethod: 'mineru', bbox: metadata.bbox });
+    expect(hydrated?.completeSourceBlocks?.map((block) => block.sourceBlockId)).toEqual(['accepted', 'corrected']);
+    expect(hydrated?.completeSourceBlocks?.[1]?.source).toMatchObject({ pageNumber: 8, bbox: metadata.bbox });
+  });
+
+  it('does not reintroduce unreviewed parent prose through ancestor introductions', async () => {
+    const { item, adopted, introduction } = parentIntroductionFixture();
+    mocks.sourceBlocks.mockImplementation(async ({ where }: { where: { id?: unknown; blockType?: string } }) =>
+      where.id ? [adopted] : where.blockType === 'PARAGRAPH'
+        ? [{ ...introduction, metadata: { reviewStatus: 'needs_review' } }] : []);
+    const [hydrated] = await hydrateCourseEvidenceFigureReferences([item], { includeAncestorIntroductions: true });
+    expect(hydrated?.completeSourceBlocks).toBeUndefined();
+  });
+
+  it('does not recover a figure sequence from unreviewed OCR paragraphs', async () => {
+    mocks.sourceBlocks.mockImplementation(async ({ where }: { where: { id?: unknown; position?: unknown } }) => where.id
+      ? [{ id: 'anchor', revisionId: 'revision-1', sectionId: 'section-1', position: 1,
+        content: '教材流程图', figures: [{ id: 'figure-1' }] }]
+      : where.position ? [
+        { id: 'step-1', position: 2, blockType: 'PARAGRAPH', content: '1. 可用步骤', metadata: {} },
+        { id: 'step-2', position: 3, blockType: 'PARAGRAPH', content: '2. 疑难步骤', metadata: { reviewStatus: 'needs_review' } },
+      ] : []);
+    mocks.figures.mockResolvedValue([{ id: 'figure-1', revisionId: 'revision-1', sectionId: 'section-1',
+      caption: '执行流程', sourceBlock: { position: 1, metadata: {} } }]);
+    const item: CourseEvidenceItem = { id: 'diagram', kind: 'source-block', title: '执行流程', content: '教材流程图',
+      source: { textbookId: 'book-1', textbookTitle: '教材', revisionId: 'revision-1', revisionVersion: 1,
+        sectionId: 'section-1', sectionPath: [], sourceBlockId: 'anchor' } };
+    const [hydrated] = await hydrateCourseEvidenceFigureReferences([item]);
+    expect(hydrated?.figureSequences).toEqual([]);
+    expect(JSON.stringify(hydrated)).not.toContain('疑难');
+  });
+
+  it('rejects a concept explanation whose evidence includes unreviewed OCR at snapshot creation', async () => {
+    const records = await mocks.retrievalItems();
+    records[0].concept.evidence = [{ quoteStart: 0, sourceBlock: { id: 'uncertain', position: 1,
+      content: '疑难原文', metadata: { reviewStatus: 'needs_review' }, figures: [] } }];
+    mocks.retrievalItems.mockResolvedValue(records);
+    const snapshot = await resolveCourseEvidenceSnapshot({ courseId: 'course-1',
+      selections: [{ revisionId: 'revision-1', primary: true, sectionIds: [] }],
+      upstreamKnowledgePoints: [{ id: 'kp-1', name: '具身认知', description: '解释认知与身体环境的联系。' }] });
+    expect(snapshot.items).toEqual([]);
+    expect(snapshot.mappings[0]).toMatchObject({ status: 'none', evidenceItemIds: [] });
+  });
+
+  it('freezes accepted PDF provenance without changing the evidence schema', async () => {
+    const records = await mocks.retrievalItems();
+    records[0].sourceBlock.metadata = { reviewStatus: 'corrected', pageNumber: 17,
+      bbox: { x: 0.1, y: 0.2, width: 0.6, height: 0.2 }, sourceType: 'PDF', extractionMethod: 'pdf-text' };
+    mocks.retrievalItems.mockResolvedValue(records);
+    const snapshot = await resolveCourseEvidenceSnapshot({ courseId: 'course-1',
+      selections: [{ revisionId: 'revision-1', primary: true, sectionIds: [] }],
+      upstreamKnowledgePoints: [{ id: 'kp-1', name: '具身认知', description: '解释认知与身体环境的联系。' }] });
+    expect(snapshot.schemaVersion).toBe(2);
+    expect(snapshot.items[0]?.source).toMatchObject({ pageNumber: 17, sourceType: 'PDF', extractionMethod: 'pdf-text',
+      bbox: { x: 0.1, y: 0.2, width: 0.6, height: 0.2 } });
+  });
+
   it('expands a numbered process across old search chunks without changing the adopted revision', async () => {
     const sourceBlocks = ['1. 选择项目', '确定主题', '2. 制定计划', '明确分工',
       '3. 活动探究', '开展探究', '4. 制作作品', '形成作品',
@@ -282,7 +421,7 @@ describe("course textbook evidence", () => {
       mappings: [{ sourceKnowledgePointId: 'kp', sourceKnowledgePointName: '建构主义',
         status: 'direct', evidenceItemIds: ['concept'], rationale: '正文' }] }, { deduplicateItems: true });
     expect(context).toContain('小鱼想象了一条长腿、长角的鱼');
-    expect(context).toContain('"sourceContext":{"policyVersion":1,"status":"complete"');
+    expect(context).toContain(`"sourceContext":{"policyVersion":${COURSE_SOURCE_CONTEXT_POLICY_VERSION},"status":"complete"`);
 
     mocks.sourceBlocks.mockClear();
     mocks.sections.mockClear();

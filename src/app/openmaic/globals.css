@@ -14,7 +14,7 @@
    Tailwind classes (e.g. bg-violet-600) still get generated. */
 @source "./slide-renderer-demo/**/*.{tsx,ts,jsx,js}";
 
-@custom-variant dark (&:is(.dark *));
+@custom-variant dark (&:is(.dark *):not(:where(.pbl-classroom-light, .pbl-classroom-light *)));
 
 @theme inline {
   --color-background: var(--background);

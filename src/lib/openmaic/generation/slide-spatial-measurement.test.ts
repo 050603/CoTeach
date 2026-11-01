@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from 'vitest';
 import type { TextMeasureInput } from '../../../../packages/@openmaic/generation/src/text-layout-compiler';
-import { closeSpatialMeasurementBrowser, measureAuthoredSlideText } from './slide-spatial-measurement';
+import { closeSpatialMeasurementBrowser, measureAuthoredSlideText, measureWhiteboardFormula } from './slide-spatial-measurement';
 
 afterAll(closeSpatialMeasurementBrowser);
 
@@ -8,6 +8,20 @@ const spec: TextMeasureInput = { html: '', text: '', width: 400, fontSize: 18, f
   fontFamily: 'Noto Sans SC', padding: 10, preserveRichText: true, lineHeight: 1.5, paragraphSpace: 5, align: 'left' };
 
 describe('actual browser font ink for native layouts', () => {
+  it('measures formula intrinsic geometry with native KaTeX fonts and no width inflation', async () => {
+    const simple = await measureWhiteboardFormula('x');
+    const fraction = await measureWhiteboardFormula('\\frac{x^2+1}{x-1}');
+    const long = await measureWhiteboardFormula('a+b+c+d+e+f+g+h');
+    expect(simple.width).toBeGreaterThan(5);
+    expect(simple.width).toBeLessThan(50);
+    expect(simple.height).toBeGreaterThan(20);
+    expect(fraction.height).toBeGreaterThan(simple.height);
+    expect(long.width).toBeGreaterThan(fraction.width);
+    const original = { ...simple };
+    simple.width = 999;
+    expect(await measureWhiteboardFormula('x')).toEqual(original);
+    await expect(measureWhiteboardFormula('\\frac{')).rejects.toThrow();
+  }, 20_000);
   it('keeps capacity and component layout identical without computing native glyph ink', async () => {
     const plain: TextMeasureInput = { ...spec, preserveRichText: undefined,
       text: '控制条件保持相同\n甲乙两组才可比较', html: '<p>控制条件保持相同</p><p>甲乙两组才可比较</p>' };

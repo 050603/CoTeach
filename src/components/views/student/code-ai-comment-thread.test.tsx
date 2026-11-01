@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { ComponentProps } from 'react';
 import { CodeAiCommentThreadPanel } from './code-ai-comment-thread';
@@ -54,5 +54,29 @@ describe('code comment waiting state', () => {
     view.rerender(<CodeAiCommentThreadPanel {...input} processingThreadId={null} />);
     expect(screen.queryByRole('status')).toBeNull();
     expect(screen.getByRole('button', { name: '发送批注回复' })).toBeDisabled();
+  });
+
+  it('opens saved rubric evidence beside a code reply without applying a modification', () => {
+    const input = props();
+    render(<CodeAiCommentThreadPanel {...input} busy={false} thread={{ ...input.thread,
+      comments: [...input.thread.comments, {
+        id: 'comment-2', role: 'assistant', content: '本课要求验证输入边界，当前索引可以先与数组长度比较。', createdAt: '2026-10-29T00:00:10Z',
+        support: { responseVersion: 2, sources: [{ id: 'rubric:criterion-1', type: 'rubric', title: '可测试性',
+          locator: '本场评价要求', excerpt: '测试需要覆盖输入边界。' }], knowledgePointIds: [], knowledgePoints: [],
+          retrievalStatus: 'textbook-supported', operationError: '这次修改范围无效，尚未应用修改。' },
+      }],
+    }} />);
+    expect(screen.getByText('请结合运行结果解释这里。')).toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('这次修改范围无效，尚未应用修改。');
+    const reference = screen.getByRole('link', { name: '查看参考 1：可测试性' });
+    const source = document.getElementById(reference.getAttribute('href')!.slice(1));
+    expect(source?.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(reference);
+    expect(source?.closest('details')).toHaveAttribute('open');
+    expect(document.activeElement).toBe(source);
+    expect(screen.getByText('评价要求 · 本场评价要求')).toBeInTheDocument();
+    expect(input.onAcceptChangeSet).not.toHaveBeenCalled();
+    expect(input.onPreviewChange).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: '接受修改' })).not.toBeInTheDocument();
   });
 });

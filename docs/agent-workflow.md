@@ -31,6 +31,21 @@
 
 幻灯片布局集成测试使用实际 Chromium 和 `/internal/slide-layout-audit` 页面。运行这些测试时需提供当前源码的页面服务，通过 `OPENPBL_LAYOUT_AUDIT_URL` 指定 loopback 地址（缺省本机 3000 端口）；纯浏览器文字测量通过不能代替渲染页面已就绪。共享 CI action 安装锁定版本的 Chromium，启动无数据库、独立端口和构建目录的页面服务，预热实际审计入口，并在测试步骤退出时终止自有服务；启动日志留在 `test-results`。
 
+### PDF 教材浏览器回归
+
+`e2e/textbook-pdf.spec.ts` 使用真实上传与后台任务。先准备已应用迁移的独立 PostgreSQL 数据库 `textbook_pdf_validation`，用独立 `UPLOAD_DIR`、构建目录和本机端口启动验收服务。服务与夹具生成器必须使用相同的 `DATABASE_URL` 和至少 32 字符的 `JWT_SECRET`；默认场景不配置 OCR 或向量服务，以覆盖扫描页等待配置和教师校对。不得指向课堂数据库或复用生产运行目录。
+
+将上述服务环境存入仅本机可读的已忽略文件后，可重复生成合成文字版、扫描版和混合 PDF。生成器只直接创建测试教师，教材通过 HTTP 上传；等待原文块持久化后写出浏览器夹具，认证信息不打印到终端。
+
+```bash
+export OPENPBL_RESOURCE_E2E_BASE_URL=http://127.0.0.1:3008
+export OPENPBL_TEXTBOOK_PDF_FIXTURE=.openpbl-runtime/textbook-pdf/fixtures/browser.json
+pnpm exec tsx --env-file=.openpbl-runtime/textbook-pdf/.env e2e/fixtures/textbook-pdf-setup.ts
+pnpm exec playwright test e2e/textbook-pdf.spec.ts --workers=1
+```
+
+仅检查环境约束并生成 PDF 时，在生成器命令后加 `--generate-only`，该模式不连接数据库或服务。生成的 PDF、含令牌的 JSON、截图和跟踪文件均保留在忽略目录，不纳入提交。
+
 ## 版本管理与提交
 
 每次实现或测试都在当前任务收尾时检查提交范围；有提交授权时，在提交前完成以下步骤。范围以本次差异为准，保留工作区中其他任务的改动。版本管理边界见 [README](../README.md#版本管理范围)。

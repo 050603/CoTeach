@@ -1,4 +1,4 @@
-import { DOCUMENT_DISCUSSION_FIDELITY_VERSION, DOCUMENT_DISCUSSION_FIDELITY_RULE, inspectDocumentDiscussionFidelity } from "./document-discussion-fidelity";
+import { DOCUMENT_DISCUSSION_FIDELITY_RULE } from "./document-discussion-fidelity";
 import { timeProgress, timeProgressSync } from "@/lib/observability/progress-request-timing";
 import { documentRequestFailureDetails } from "./document-request-failure";
 import { cancelRetiredDocumentReviews, isDocumentReviewScopeChanged, type QueuedDocumentReview } from "./document-review-queue";
@@ -7,19 +7,13 @@ import { restoreDocumentCommentReplyOrder } from "@/lib/ai-collaboration/documen
 import { restoreDocumentChangeHistory } from "@/lib/ai-collaboration/document-change-history-server";
 import { COLLABORATION_EXECUTION_TIMEOUT_MS, DOCUMENT_COLLABORATION_EXECUTION_TIMEOUT_MS } from "@/lib/ai-collaboration/request-budget";
 import { after } from "next/server";
-import { publishCollaborationText, streamCollaborationResponse, wantsCollaborationStream } from './response-stream';
+import { joinCollaborationStream, publishCollaborationText, streamCollaborationResponse, wantsCollaborationStream } from './response-stream';
+import { createCollaborationTextProjector } from "./collaboration-text-stream";
+import { SINGLE_GENERATION_VERSION, singleGeneration, parseSingleGeneration } from "./single-generation";
 import { createHash, randomUUID } from "node:crypto";
-import { isDeepStrictEqual } from "node:util";
 import { NextRequest } from "next/server";
 import {
   buildDocumentCollaborationPrompts,
-  buildDocumentDiscussionReviewPrompts,
-  coreConclusionResponsePolicy,
-  inspectCoreConclusionResponse,
-  documentDiscussionReviewPassed,
-  isValidDocumentDiscussionReview,
-  DOCUMENT_DISCUSSION_REVIEW_VERSION,
-  DOCUMENT_COLLABORATION_POLICY_VERSION,
   buildAuthoritativeCourseContext,
   documentHtmlToPlainText,
   evaluateAiWorkPolicy,
@@ -32,8 +26,8 @@ import {
   type AiWorkPolicyDecision,
 } from "@/lib/ai-collaboration/document-policy";
 import { appendDurableAiInteractionEvents } from "@/lib/ai-collaboration/audit-outbox";
-import { DocumentModelStructureError, repairDocumentModelResponse, type DocumentModelMessage } from "@/lib/ai-collaboration/document-model-response";
-import { recordedStructuredResponse, type StructuredModelAttempt } from "@/lib/ai-collaboration/recorded-structured-response";
+import { DocumentModelStructureError, type DocumentModelMessage } from "@/lib/ai-collaboration/document-model-response";
+import { type StructuredModelAttempt } from "@/lib/ai-collaboration/recorded-structured-response";
 import { readDocumentRequestHtml, readDocumentRequestMessage } from "@/lib/ai-collaboration/document-request-input";
 import {
   buildDocumentCommentReplyPrompts,
@@ -48,21 +42,13 @@ import type {
 import {
   assessmentToBoundaryResponse,
   buildDelegatedWorkAssessmentPrompts,
-  buildDelegatedWorkExecutionPrompts,
-  buildDelegatedWorkDeliveryReviewPrompts,
   isValidDelegatedWorkAssessment,
   inspectDelegatedWorkPlacement,
-  isValidDelegatedWorkDeliveryReview,
-  normalizeDelegatedWorkDeliveryReview,
-  buildDelegatedWorkStarterReviewPrompts,
+  inspectDelegatedWorkDelivery,
   buildDelegatedWorkStarterPrompts,
-  generateDelegatedDeliveryWithRepair,
   normalizeDelegatedWorkAssessment,
   normalizeDelegatedWorkDelivery,
   normalizeDelegatedWorkStarters,
-  type DelegatedDeliveryCheckpoint,
-  DELEGATED_DELIVERY_POLICY_VERSION,
-  headingNumberingAssessmentPolicy,
 } from "@/lib/ai-collaboration/delegated-work-policy";
 import {
   activeConversationId,
@@ -85,7 +71,7 @@ import {
   getCompanionThreadPair,
   softDeleteCompanionMessage,
 } from "@/lib/companion/server-store";
-import { callLLM, parseLLMJson } from "@/lib/llm/client";
+import { callLLM } from "@/lib/llm/client";
 import { getActiveAiSettings } from "@/lib/llm/settings";
 import { withClassroomAiUsage } from "@/lib/observability/classroom-ai";
 import { buildDocumentSuggestionRequest, cachedDocumentSuggestions } from "@/lib/ai-collaboration/document-suggestion-cache";
@@ -104,7 +90,7 @@ import { PlatformError } from "@/lib/platform/repository";
 import type { AiCompanionId } from "@/lib/ai-companions";
 import { normalizePblCourseConfig } from "@/lib/pbl-course-config";
 import type { CompanionMessage, Course, Student } from "@/lib/session/types";
-import { normalizeProjectSupportOutput, type ProjectMemoryCandidate } from "@/lib/ai-collaboration/project-support-types";
+import { normalizeProjectSupportOutput, cleanProjectReplyText, type ProjectMemoryCandidate } from "@/lib/ai-collaboration/project-support-types";
 import {
   dismissProjectMemories,
   listProjectMemories,
@@ -174,165 +160,25 @@ async function callStructuredCollaborationModel(
   signal: AbortSignal,
   valid: (value: Record<string, unknown>) => boolean,
   record: (attempt: StructuredModelAttempt) => Promise<void>,
+  durable?: { prepared?: Record<string, unknown>; checkpoint: (patch: Record<string, unknown>) => Promise<void> },
 ): Promise<Record<string, unknown>> {
-  return recordedStructuredResponse({ signal, valid, record, parse: parseLLMJson,
-    generate: attempt => callCollaborationModel(attempt === 1 ? messages : [
-      ...messages,
-      { role: "user", content: "上一条回答的 JSON 结构不完整。请只返回一个严格 JSON 对象，保留本轮任务和教学边界，完整填写必需字段。" },
-    ], signal),
-  });
-}
-
-type PaidReviewOutput = { fingerprint: string; repairStructure: boolean; raw: string };
-function savedReviewOutputs(value: unknown): PaidReviewOutput[] {
-  return Array.isArray(value) ? value.filter((item): item is PaidReviewOutput => item && typeof item === "object"
-    && typeof item.fingerprint === "string" && typeof item.repairStructure === "boolean" && typeof item.raw === "string").slice(-2) : [];
-}
-
-/** Draft structure, review structure and content share one persisted repair. */
-async function reviewedDocumentDiscussion(input: {
-  messages: DocumentModelMessage[];
-  compactMessages: () => DocumentModelMessage[];
-  request: string;
-  expectedKind: "boundary" | "discussion" | "task-clarification";
-  documentText: string;
-  studentHistory: string[];
-  initialDraft?: string;
-  initialRepairUsed?: boolean;
-  lockedResponse?: Record<string, unknown>;
-  signal: AbortSignal;
-  prepared?: Record<string, unknown>;
-  checkpoint: (value: Record<string, unknown>) => Promise<void>;
-  record: (step: string, attempt: StructuredModelAttempt) => Promise<void>;
-  visibleCandidate: (candidate: Record<string, unknown>) => Record<string, unknown>;
-}): Promise<Record<string, unknown>> {
-  const fingerprint = digest({ version: DOCUMENT_DISCUSSION_REVIEW_VERSION, paidReviewVersion: 1, messages: input.messages, request: input.request,
-    expectedKind: input.expectedKind, lockedResponse: input.lockedResponse,
-    fidelityVersion: DOCUMENT_DISCUSSION_FIDELITY_VERSION, documentText: input.documentText, studentHistory: input.studentHistory,
-    ...coreConclusionResponsePolicy(input.request, input.expectedKind, input.expectedKind === "boundary") });
-  type PendingRepair = { kind: "draft" | "review"; issues: string[] };
-  const prepared = input.prepared?.discussionReview as { fingerprint?: unknown; drafts?: unknown; repairUsed?: unknown; pendingRepair?: PendingRepair | null; reviewOutputs?: unknown } | undefined;
-  const reusable = prepared?.fingerprint === fingerprint && Array.isArray(prepared.drafts)
-    && prepared.drafts.length <= 2 && prepared.drafts.every(raw => typeof raw === "string")
-    && typeof prepared.repairUsed === "boolean";
-  const state = { fingerprint, drafts: reusable ? [...prepared.drafts as string[]] : [] as string[],
-    repairUsed: reusable ? prepared.repairUsed as boolean : input.initialRepairUsed ?? false,
-    pendingRepair: reusable ? prepared.pendingRepair ?? null : null as PendingRepair | null,
-    reviewOutputs: reusable ? savedReviewOutputs(prepared.reviewOutputs) : [] as PaidReviewOutput[] };
-  const save = () => input.checkpoint({ discussionReview: { ...state, drafts: [...state.drafts], reviewOutputs: [...state.reviewOutputs] } });
-  const reserveRepair = async (kind: PendingRepair["kind"], issues: string[]) => {
-    if (state.repairUsed) throw new Error("AI_DISCUSSION_REVIEW_FAILED");
-    state.repairUsed = true;
-    state.pendingRepair = { kind, issues };
-    await save();
-    input.signal.throwIfAborted();
-  };
-  const generate = async (issues?: string[]) => {
-    input.signal.throwIfAborted();
-    const repairMessages: DocumentModelMessage[] = issues ? [
-        { role: "assistant" as const, content: state.drafts.at(-1) ?? "" },
-        { role: "user" as const, content: `修复本轮回复，保持原任务和教学边界，不扩大范围。纠正以下具体问题并返回完整严格JSON，kind=${input.expectedKind}、非空message、suggestion=null；${input.expectedKind === "boundary" ? "保持强制核心学习边界，不得降级为普通讨论或在拒绝后交付替代分析/结论。" : input.expectedKind === "task-clarification" ? "只修正澄清问题，不执行尚未获准的任务。" : "按本轮请求进行讨论、检查或忠实总结，不提供替写。"}${input.lockedResponse ? "只可修改message/focus，其余判定、责任与字段由服务端保留，不得新增操作或交付物。" : ""}\n${issues.join("\n")}` },
-    ] : [];
-    let raw: string;
-    try {
-      raw = await timeProgress(issues ? "document-discussion-repair" : "document-discussion-initial",
-        () => callCollaborationModel([...input.messages, ...repairMessages], input.signal));
-    } catch (error) {
-      if (!(error instanceof LlmCallFailedError) || upstreamFailureCategory(error) !== "context-limit") throw error;
-      // Preserve the existing context-limit recovery; there are no draft bytes
-      // to repair yet, and this call shares the original deadline and settings.
-      raw = await timeProgress("document-model-context-retry", () => callLLM([...input.compactMessages(), ...repairMessages], {
-        jsonMode: false, abortSignal: input.signal, maxTransientRetries: COLLABORATION_TRANSIENT_RETRIES,
-      }));
-    }
-    state.drafts.push(raw);
-    if (issues) state.pendingRepair = null;
-    // Save paid bytes before parsing or reviewing, including malformed drafts.
-    await save();
-    await input.record("discussion-draft", { raw, sha256: digest(raw), attempt: state.drafts.length, validation: "received" });
-    input.signal.throwIfAborted();
-    return raw;
-  };
-  if (!state.drafts.length && input.initialDraft !== undefined) {
-    state.drafts.push(input.initialDraft);
-    await save();
-    await input.record("discussion-seed", { raw: input.initialDraft, sha256: digest(input.initialDraft), attempt: 1, validation: "received" });
-  }
-  // A transport failure with no returned repair bytes resumes that unfinished
-  // phase on an explicit failed-request retry. A saved repair is never regenerated.
-  let raw = state.pendingRepair?.kind === "draft" ? await generate(state.pendingRepair.issues)
-    : state.drafts.at(-1) ?? await generate();
-  let reviewAttempt = 0;
-  while (true) {
-    input.signal.throwIfAborted();
-    let candidate: Record<string, unknown> | undefined;
-    try {
-      const value = parseLLMJson<Record<string, unknown>>(raw);
-      if (value && typeof value === "object" && !Array.isArray(value)
-        && typeof value.message === "string" && value.message.trim()
-        && ["discussion", "boundary", "edit-suggestion", "task-clarification"].includes(String(value.kind))) candidate = value;
-    } catch { /* Structure failures consume the same repair as semantic errors. */ }
-    if (!candidate) {
-      const issues = ["回复JSON结构不完整或message为空。"];
-      await reserveRepair("draft", issues);
-      raw = await generate(issues);
-      continue;
-    }
-    const visibleCandidate = input.visibleCandidate(candidate);
-    const conclusionIssues = [...inspectCoreConclusionResponse(input.request, input.expectedKind, visibleCandidate, input.expectedKind === "boundary"),
-      ...inspectDocumentDiscussionFidelity({ documentText: input.documentText, request: input.request, studentHistory: input.studentHistory }, visibleCandidate)];
-    const prompts = buildDocumentDiscussionReviewPrompts({ context: input.messages.map(message => message.content).join("\n\n"), request: input.request, candidate: visibleCandidate, expectedKind: input.expectedKind });
-    const review = async (repairStructure = false) => recordedStructuredResponse({
-      signal: input.signal, maxCalls: 1, parse: parseLLMJson, valid: isValidDocumentDiscussionReview,
-      generate: async () => {
-        const reviewFingerprint = digest({ prompts, draftAttempt: state.drafts.length });
-        const paid = state.reviewOutputs.find(output => output.fingerprint === reviewFingerprint && output.repairStructure === repairStructure);
-        if (paid) return paid.raw;
-        // This pass verifies a fixed candidate against explicit checks. Keep
-        // generation's reasoning unchanged; avoid a second open-ended reasoning
-        // pass here, using the provider's existing screening adapter.
-        const reviewRaw = await timeProgress("document-discussion-review", () => callCollaborationModel([
-          { role: "system", content: prompts.system }, { role: "user", content: prompts.user },
-          ...(repairStructure ? [{ role: "user" as const, content: "上一条复核JSON结构不完整；只修复复核结构，完整填写全部checks、passed与issues。不要改写候选回复。" }] : []),
-        ], input.signal, { lightweightScreening: true }));
-        state.reviewOutputs.push({ fingerprint: reviewFingerprint, repairStructure, raw: reviewRaw });
-        await save();
-        return reviewRaw;
-      },
-      record: async attempt => {
-        await input.record("discussion-review", { ...attempt, attempt: ++reviewAttempt });
-      },
+  if (durable) {
+    const value = await singleGeneration({
+      fingerprint: digest({ version: SINGLE_GENERATION_VERSION, messages }), prepared: durable.prepared,
+      generate: () => callCollaborationModel(messages, signal), checkpoint: durable.checkpoint, record, signal,
     });
-    let verdict: Record<string, unknown>;
-    try {
-      const paidRepair = state.reviewOutputs.some(output => output.fingerprint === digest({ prompts, draftAttempt: state.drafts.length }) && output.repairStructure);
-      verdict = await review(state.pendingRepair?.kind === "review" || paidRepair);
-      if (state.pendingRepair?.kind === "review") { state.pendingRepair = null; await save(); }
-    }
-    catch (error) {
-      if (!(error instanceof Error) || error.message !== "AI_RESPONSE_INVALID_STRUCTURE") throw error;
-      if (state.pendingRepair?.kind === "review") { state.pendingRepair = null; await save(); }
-      await reserveRepair("review", ["复核JSON结构不完整。"]);
-      try { verdict = await review(true); state.pendingRepair = null; await save(); }
-      catch (repairError) {
-        if (repairError instanceof Error && repairError.message === "AI_RESPONSE_INVALID_STRUCTURE") throw new Error("AI_DISCUSSION_REVIEW_FAILED");
-        throw repairError;
-      }
-    }
-    const changedLockedFields = input.lockedResponse && Object.entries(candidate).some(([key, value]) =>
-      !["message", "focus"].includes(key) && !(key === "suggestion" && value == null)
-      && !isDeepStrictEqual(value, input.lockedResponse![key]));
-    if (documentDiscussionReviewPassed(verdict) && candidate.kind === input.expectedKind && candidate.suggestion == null && !changedLockedFields && !conclusionIssues.length) return candidate;
-    const issues = (verdict.issues as string[]).filter(Boolean);
-    const repairIssues = [...issues, ...conclusionIssues,
-      ...(candidate.kind !== input.expectedKind ? [`本轮必须保持 kind=${input.expectedKind}，不能改变服务端判定的教学边界。`] : []),
-      ...(candidate.suggestion != null ? ["本轮不得生成文稿修改操作。"] : []),
-      ...(changedLockedFields ? ["只允许修正message/focus，不得改变已锁定的判定、学生责任或新增字段/交付。"] : []),
-    ];
-    if (!repairIssues.length) repairIssues.push("回复未通过事实、推理或教学边界检查；按原任务回应，不生成替写或文稿操作。");
-    await reserveRepair("draft", repairIssues);
-    raw = await generate(repairIssues);
+    if (!valid(value)) throw new DocumentModelStructureError(1, "INVALID_KIND");
+    return value;
   }
+  const raw = await callCollaborationModel(messages, signal);
+  const attempt = { raw, sha256: digest(raw), attempt: 1 };
+  let value: Record<string, unknown>;
+  try { value = parseSingleGeneration(raw); }
+  catch (error) { await record({ ...attempt, validation: "invalid-json" }); throw error; }
+  const passed = valid(value);
+  await record({ ...attempt, validation: passed ? "valid" : "invalid-schema" });
+  if (!passed) throw new DocumentModelStructureError(1, "INVALID_KIND");
+  return value;
 }
 
 async function recordInteractionEvents(
@@ -577,6 +423,7 @@ function documentCommentThreads(messages: CompanionMessage[]): DocumentAiComment
         id: message.id,
         role: message.role === "student" ? "student" : "assistant",
         content: message.content,
+        support: message.projectSupport,
         createdAt: message.createdAt,
       })),
     };
@@ -603,6 +450,7 @@ function parseDelegatedWorkRevision(value: unknown): DelegatedWorkRevision | und
 }
 
 function assistantRecordForResult(result: DocumentCollaborationResponse): string {
+  if (result.support?.responseVersion === 2) return result.message;
   if (result.deliverable) {
     const sources = result.deliverable.sources.length
       ? `\n来源：${result.deliverable.sources.map((source) => [source.title, source.locator, source.url].filter(Boolean).join(" ")).join("；")}`
@@ -638,273 +486,65 @@ async function executeDelegatedWork(input: {
   checkpoint: (value: Record<string, unknown>) => Promise<void>;
   recordModel: (step: string, attempt: StructuredModelAttempt) => Promise<void>;
 }): Promise<DocumentCollaborationResponse> {
-  const assessmentPrompts = buildDelegatedWorkAssessmentPrompts({
-    course: input.course,
-    studentId: input.student.id,
-    studentName: input.student.name,
-    stageKey: input.stageKey,
-    request: input.request,
-    auxiliaryRequest: input.auxiliaryRequest,
-    documentText: input.documentText,
-    documentHeadings: input.documentHeadings,
-    history: input.history,
-    revisionOf: input.revisionOf,
-    deliveredWorkSummary: input.deliveredWorkSummary,
-    includeDelivery: true,
-    researchContext: input.projectSupportContext.promptContext,
+  const prompts = buildDelegatedWorkAssessmentPrompts({
+    course: input.course, studentId: input.student.id, studentName: input.student.name,
+    stageKey: input.stageKey, request: input.request, auxiliaryRequest: input.auxiliaryRequest,
+    documentText: input.documentText, documentHeadings: input.documentHeadings,
+    history: input.history, revisionOf: input.revisionOf, deliveredWorkSummary: input.deliveredWorkSummary,
+    includeDelivery: true, researchContext: input.projectSupportContext.promptContext,
   });
-  assessmentPrompts.system += `\n若判定为protected或clarify，给学生的解释也必须遵守：${DOCUMENT_DISCUSSION_FIDELITY_RULE}`;
-  const assessmentContext = {
-    courseText: buildAuthoritativeCourseContext(input.course, input.student.id, input.stageKey),
-    documentText: input.documentText, request: input.request, auxiliaryRequest: input.auxiliaryRequest,
-    documentHeadings: input.documentHeadings,
-  };
-  const assessmentFingerprint = digest({ ...assessmentContext,
-    deliveredWorkSummary: input.deliveredWorkSummary, policyVersion: DOCUMENT_COLLABORATION_POLICY_VERSION,
-    deliveryPolicyVersion: DELEGATED_DELIVERY_POLICY_VERSION, explanationFidelityVersion: DOCUMENT_DISCUSSION_FIDELITY_VERSION,
-    researchContext: input.projectSupportContext.promptContext,
-    ...headingNumberingAssessmentPolicy(input.request) });
-  const sameAssessmentContext = input.prepared?.delegationContextFingerprint === assessmentFingerprint;
-  const preparedAssessment = sameAssessmentContext ? jsonRecord(input.prepared?.delegationAssessment) : null;
-  const reuseAssessment = Boolean(preparedAssessment && isValidDelegatedWorkAssessment(preparedAssessment, assessmentContext));
-  type AssessmentGeneration = { version: 1; drafts: string[]; repairUsed: boolean; pendingRepair: boolean };
-  const savedGeneration = sameAssessmentContext ? input.prepared?.delegationAssessmentGeneration as Partial<AssessmentGeneration> | undefined : undefined;
-  const reusableGeneration = savedGeneration?.version === 1 && Array.isArray(savedGeneration.drafts)
-    && savedGeneration.drafts.length <= 2 && savedGeneration.drafts.every(raw => typeof raw === "string")
-    && typeof savedGeneration.repairUsed === "boolean" && typeof savedGeneration.pendingRepair === "boolean";
-  const generation: AssessmentGeneration = reusableGeneration
-    ? { ...savedGeneration as AssessmentGeneration, drafts: [...savedGeneration!.drafts!] }
-    : { version: 1, drafts: [], repairUsed: false, pendingRepair: false };
-  let assessmentRepairUsed = (sameAssessmentContext && input.prepared?.delegationAssessmentRepairUsed === true) || generation.repairUsed;
-  const saveAssessmentGeneration = () => input.checkpoint({ delegationContextFingerprint: assessmentFingerprint,
-    delegationAssessmentGeneration: { ...generation, drafts: [...generation.drafts] }, delegationAssessmentRepairUsed: assessmentRepairUsed });
-  const obtainAssessment = async (): Promise<Record<string, unknown>> => {
-    while (true) {
-      input.signal.throwIfAborted();
-      let raw = generation.pendingRepair ? undefined : generation.drafts.at(-1);
-      if (raw === undefined) {
-        raw = await timeProgress("document-delegation-assessment", () => callCollaborationModel([
-          { role: "system", content: withWorkspaceInstruction(assessmentPrompts.system, input.workspaceKind) },
-          { role: "user", content: assessmentPrompts.user },
-          ...(generation.pendingRepair ? [
-            { role: "assistant" as const, content: generation.drafts.at(-1)! },
-            { role: "user" as const, content: "上一条回答未通过结构或引用校验。请修正上面的回答并只返回完整严格 JSON，保留本轮任务和教学边界。accepted 必须填写所有必需字段；requirementAnchor 的 quote 必须逐字出自 source 对应的课程、当前文稿或本次原始完整安排，source=request 不得引用历史消息。materialQuotes 只能引用当前文稿或本次请求的实际整理对象（明确索要课程要求清单时才可引用课程要求），不得混入历史消息。不要将本次修改要求改成上次的审阅建议；范围不明确则 clarify 并只问一个具体问题。" },
-          ] : []),
-        ], input.signal));
-        generation.drafts.push(raw);
-        generation.pendingRepair = false;
-        // Paid bytes precede audit, parsing, and any attempt to reserve a repair.
-        await saveAssessmentGeneration();
-      }
-      let parsed: Record<string, unknown> | undefined;
-      let validation: StructuredModelAttempt["validation"] = "invalid-json";
-      try {
-        const value = parseLLMJson<Record<string, unknown>>(raw);
-        validation = "invalid-schema";
-        if (value && typeof value === "object" && !Array.isArray(value) && isValidDelegatedWorkAssessment(value, assessmentContext)) {
-          parsed = value; validation = "valid";
-        }
-      } catch { /* Keep the exact invalid output for recovery. */ }
-      await input.recordModel("delegation-assessment", { raw, sha256: createHash("sha256").update(raw).digest("hex"),
-        attempt: generation.drafts.length, validation });
-      input.signal.throwIfAborted();
-      if (parsed) return parsed;
-      if (assessmentRepairUsed) throw new Error("AI_DELEGATED_DELIVERY_INCOMPLETE");
-      assessmentRepairUsed = true;
-      generation.repairUsed = true;
-      generation.pendingRepair = true;
-      await saveAssessmentGeneration();
-    }
-  };
-  let assessment = normalizeDelegatedWorkAssessment(reuseAssessment ? preparedAssessment! : await obtainAssessment());
-  if (!reuseAssessment) await input.checkpoint({ delegationAssessment: assessment, delegationContextFingerprint: assessmentFingerprint,
-    delegationAssessmentRepairUsed: assessmentRepairUsed });
-  const placementRepairState = sameAssessmentContext ? input.prepared?.delegationPlacementRepair as {
-    version?: number; pending?: boolean; raw?: string;
-  } | undefined : undefined;
-  let placementDraft = placementRepairState?.version === 1 && placementRepairState.pending === false
-    && typeof placementRepairState.raw === "string" ? placementRepairState.raw : undefined;
-  const placementIssues = inspectDelegatedWorkPlacement(assessment, assessmentContext);
-  if (placementIssues.length) {
-    const saved = reuseAssessment ? placementRepairState : undefined;
-    const repair = saved?.version === 1 && typeof saved.pending === "boolean" ? saved : undefined;
-    let raw = typeof repair?.raw === "string" ? repair.raw : undefined;
-    if (raw === undefined) {
-      if (assessmentRepairUsed && !repair?.pending) throw new Error("AI_DELEGATED_DELIVERY_INCOMPLETE");
-      assessmentRepairUsed = true;
-      await input.checkpoint({ delegationAssessment: assessment, delegationContextFingerprint: assessmentFingerprint,
-        delegationAssessmentRepairUsed: true, delegationPlacementRepair: { version: 1, pending: true } });
-      raw = await timeProgress("document-delegation-placement-repair", () => callCollaborationModel([
-        { role: "system", content: withWorkspaceInstruction(assessmentPrompts.system, input.workspaceKind) },
-        { role: "user", content: assessmentPrompts.user },
-        { role: "assistant", content: JSON.stringify(assessment) },
-        { role: "user", content: `上次接单的用途/位置与原始安排不一致：${placementIssues.join("；")}。这是本轮唯一修复机会，只修正接单一致性并返回完整严格JSON；保留原始限制与教学边界。若当前文稿缺少真实目标，改为clarify并询问所缺材料，不能编造目标、擅自追加或扩大任务。` },
-      ], input.signal, { lightweightScreening: true }));
-      // Retain paid repair bytes and consumed allowance before parsing/audit.
-      await input.checkpoint({ delegationAssessment: assessment, delegationContextFingerprint: assessmentFingerprint,
-        delegationAssessmentRepairUsed: true, delegationPlacementRepair: { version: 1, pending: false, raw } });
-      await input.recordModel("delegation-placement-repair", { raw, sha256: createHash("sha256").update(raw).digest("hex"), attempt: 2, validation: "received" });
-      input.signal.throwIfAborted();
-    }
-    let corrected: Record<string, unknown>;
-    try { corrected = parseLLMJson<Record<string, unknown>>(raw); }
-    catch { throw new Error("AI_DELEGATED_DELIVERY_INCOMPLETE"); }
-    if (!corrected || !isValidDelegatedWorkAssessment(corrected, assessmentContext)) throw new Error("AI_DELEGATED_DELIVERY_INCOMPLETE");
-    const normalized = normalizeDelegatedWorkAssessment(corrected);
-    if (inspectDelegatedWorkPlacement(normalized, assessmentContext).length) throw new Error("AI_DELEGATED_DELIVERY_INCOMPLETE");
-    assessment = normalized;
-    placementDraft = raw;
-    assessmentRepairUsed = true;
-    await input.checkpoint({ delegationAssessment: assessment, delegationContextFingerprint: assessmentFingerprint,
-      delegationAssessmentRepairUsed: true, delegationPlacementRepair: { version: 1, pending: false, raw } });
-  }
-  if (assessment.decision !== "accepted") {
-    const seed = assessmentToBoundaryResponse(assessment);
-    const expectedKind = seed.kind === "boundary" ? "boundary" : "task-clarification";
-    const locked = seed as unknown as Record<string, unknown>;
-    const messages: DocumentModelMessage[] = [
-      { role: "system", content: withWorkspaceInstruction(`你是项目AI组员。委派判定已由服务端完成并锁定，本轮只修正给学生的解释，不重新判定或执行任务。${DOCUMENT_DISCUSSION_FIDELITY_RULE}只返回严格JSON，kind=${expectedKind}，message为完整回复，focus为焦点，suggestion=null。其余判定和学生责任由服务端保留。拒绝核心代做后只提供方法帮助，不能交付替代分析或可复制的结论；澄清只询问真正缺少的信息。`, input.workspaceKind) },
-      { role: "user", content: `${assessmentPrompts.user}\n\n【已锁定的委派判定与原回复】\n${JSON.stringify(seed)}` },
-    ];
-    const visibleCandidate = (candidate: Record<string, unknown>) => ({ ...locked,
-      message: boundedString(candidate.message, 1_800), focus: boundedString(candidate.focus, 160) || seed.focus });
-    const reviewed = await reviewedDocumentDiscussion({ messages, compactMessages: () => messages,
-      request: input.request, expectedKind, signal: input.signal, prepared: input.prepared,
-      documentText: input.documentText, studentHistory: input.history.filter(message => message.role === "user").map(message => message.content),
-      initialDraft: JSON.stringify(seed), initialRepairUsed: assessmentRepairUsed, lockedResponse: locked,
-      checkpoint: input.checkpoint, record: input.recordModel, visibleCandidate });
-    return visibleCandidate(reviewed) as unknown as DocumentCollaborationResponse;
-  }
-
-  const sources = input.projectSupportContext.sources.flatMap((source) =>
-    source.type === "textbook"
-      ? [{ id: source.id, type: "textbook" as const, title: source.title, locator: source.locator, note: source.excerpt }]
-      : []);
-
-  const executionPrompts = buildDelegatedWorkExecutionPrompts({
-    course: input.course,
-    studentId: input.student.id,
-    stageKey: input.stageKey,
-    request: input.request,
-    auxiliaryRequest: input.auxiliaryRequest,
-    documentText: input.documentText,
-    documentHeadings: input.documentHeadings,
-    assessment,
-    history: input.history,
-    researchContext: input.projectSupportContext.promptContext,
-    revisionOf: input.revisionOf,
-    deliveredWorkSummary: input.deliveredWorkSummary,
-  });
-  const deliveryMessages: Array<{ role: "system" | "user"; content: string }> = [
-    { role: "system", content: withWorkspaceInstruction(executionPrompts.system, input.workspaceKind) },
-    { role: "user", content: executionPrompts.user },
+  prompts.system += `\n${DOCUMENT_DISCUSSION_FIDELITY_RULE}`;
+  const messages: DocumentModelMessage[] = [
+    { role: "system", content: withWorkspaceInstruction(prompts.system, input.workspaceKind) },
+    { role: "user", content: prompts.user },
   ];
-  const savedDelivery = reuseAssessment ? input.prepared?.delegationDelivery as Partial<DelegatedDeliveryCheckpoint> | undefined : undefined;
-  const reusableDeliveryState = savedDelivery?.version === 1 && Array.isArray(savedDelivery.drafts)
-    && savedDelivery.drafts.length <= 2 && savedDelivery.drafts.every(raw => typeof raw === "string")
-    && typeof savedDelivery.repairUsed === "boolean" && (savedDelivery.drafts.length < 2 || savedDelivery.repairUsed)
-    && (savedDelivery.pendingRepair === null || (savedDelivery.repairUsed
-      && ["delivery", "review"].includes(savedDelivery.pendingRepair?.kind ?? "")
-      && Array.isArray(savedDelivery.pendingRepair?.issues) && savedDelivery.pendingRepair.issues.every(issue => typeof issue === "string")));
-  const legacyDraft = reuseAssessment && typeof input.prepared?.delegationDraft === "string" ? input.prepared.delegationDraft : undefined;
-  // The paid combined response is already durable in assessment generation.
-  // Reuse a combined intake or placement-repair delivery only when its own
-  // assessment matches the final validated material identity and placement.
-  // The original rejected draft cannot replace an approved repaired draft.
-  let assessedDraft: string | undefined;
-  for (const assessedRaw of [placementDraft, generation.drafts.at(-1)]) {
-    if (!assessedRaw) continue;
-    try {
-      const candidate = parseLLMJson<Record<string, unknown>>(assessedRaw);
-      if (candidate.deliverable && isValidDelegatedWorkAssessment(candidate, assessmentContext)
-        && isDeepStrictEqual(normalizeDelegatedWorkAssessment(candidate), assessment)
-        && !inspectDelegatedWorkPlacement(assessment, assessmentContext).length) {
-        assessedDraft = assessedRaw;
-        break;
-      }
-    } catch { /* Invalid paid bytes remain available for diagnosis, never application. */ }
-  }
-  const deliveryState: DelegatedDeliveryCheckpoint = reusableDeliveryState
-    ? { ...savedDelivery as DelegatedDeliveryCheckpoint, repairUsed: savedDelivery!.repairUsed! || assessmentRepairUsed }
-    // An old paid draft has unknown repair history: review it, but do not grant
-    // a new repair allowance merely because its older checkpoint omitted it.
-    : { version: 1, drafts: legacyDraft !== undefined ? [legacyDraft] : assessedDraft ? [assessedDraft] : [],
-      repairUsed: assessmentRepairUsed || legacyDraft !== undefined, pendingRepair: null };
-  const saveDelivery = (state: DelegatedDeliveryCheckpoint) => input.checkpoint({
-    delegationAssessment: assessment, delegationAssessmentRepairUsed: assessmentRepairUsed,
-    delegationContextFingerprint: assessmentFingerprint, delegationDelivery: state,
-    ...(state.drafts.length ? { delegationDraft: state.drafts.at(-1) } : {}),
+  const text = createCollaborationTextProjector(publishCollaborationText, { responseVersion: 2 });
+  const raw = await singleGeneration({
+    fingerprint: digest({ version: SINGLE_GENERATION_VERSION, messages }), prepared: input.prepared,
+    generate: () => timeProgress("document-model-initial", () => callCollaborationModel(messages, input.signal,
+      { onTextDelta: delta => text.push(delta), onTextReset: text.reset })),
+    checkpoint: input.checkpoint, signal: input.signal,
+    record: attempt => input.recordModel("single-generation", attempt),
   });
-  if (!reusableDeliveryState && deliveryState.drafts.length) await saveDelivery(deliveryState);
-  let deliveryAttempt = deliveryState.drafts.length;
-  let reviewAttempt = 0;
-  const deliveryReviewOutputs = sameAssessmentContext ? savedReviewOutputs(input.prepared?.delegationReviewOutputs) : [];
-  const delivery = await generateDelegatedDeliveryWithRepair(
-    async (repair, issues) => {
-      return timeProgress("document-delegation-delivery", () => callDelegatedWorkModel(repair
-      ? [...deliveryMessages, { role: "user", content: `上次交付未通过校验：${(issues ?? []).join("；")}。仅在原批准范围内修复，返回完整严格 JSON 与真实可用的交付；不能以清单或扩大代做范围替代。` }]
-      : deliveryMessages, input.signal));
-    },
-    input.signal,
-    async (candidate, repairStructure) => {
-      const prompts = buildDelegatedWorkDeliveryReviewPrompts({
-        course: input.course, studentId: input.student.id, stageKey: input.stageKey,
-        request: input.request, auxiliaryRequest: input.auxiliaryRequest, documentText: input.documentText, assessment,
-        documentHeadings: input.documentHeadings,
-        history: input.history, researchContext: input.projectSupportContext.promptContext,
-        deliveredWorkSummary: input.deliveredWorkSummary, delivery: candidate,
-      });
-      const reviewFingerprint = digest({ prompts, workspaceKind: input.workspaceKind, draftAttempt: deliveryAttempt });
-      repairStructure = Boolean(repairStructure) || deliveryReviewOutputs.some(output => output.fingerprint === reviewFingerprint && output.repairStructure);
-      const review = await timeProgress("document-delegation-review", () => recordedStructuredResponse({
-        signal: input.signal, maxCalls: 1, parse: parseLLMJson, valid: isValidDelegatedWorkDeliveryReview,
-        generate: async () => {
-          const paid = deliveryReviewOutputs.find(output => output.fingerprint === reviewFingerprint && output.repairStructure === Boolean(repairStructure));
-          if (paid) return paid.raw;
-          const raw = await callCollaborationModel([
-            { role: "system", content: withWorkspaceInstruction(prompts.system, input.workspaceKind) },
-            { role: "user", content: prompts.user },
-            ...(repairStructure ? [{ role: "user" as const, content: "上一条交付复核JSON结构不完整。只修复复核结构，完整填写全部checks、passed与issues，不改写交付。" }] : []),
-          ], input.signal, { lightweightScreening: true });
-          deliveryReviewOutputs.push({ fingerprint: reviewFingerprint, repairStructure: Boolean(repairStructure), raw });
-          await input.checkpoint({ delegationReviewOutputs: [...deliveryReviewOutputs] });
-          return raw;
-        },
-        record: attempt => input.recordModel(`delegation-review-${deliveryAttempt}`, { ...attempt, attempt: ++reviewAttempt }),
-      }));
-      return normalizeDelegatedWorkDeliveryReview(review);
-    },
-    { assessment, documentText: input.documentText, request: input.request, auxiliaryRequest: input.auxiliaryRequest, courseText: assessmentContext.courseText,
-      documentHeadings: input.documentHeadings },
-    { state: deliveryState, checkpoint: saveDelivery, recordDraft: async (raw, attempt) => {
-      deliveryAttempt = attempt;
-      await input.recordModel("delegation-delivery", { raw, sha256: createHash("sha256").update(raw).digest("hex"), attempt, validation: "received" });
-    } },
-  );
-  const result = normalizeDelegatedWorkDelivery({
-    raw: delivery,
-    assessment,
-    sources,
-    researchMode: sources.length ? "textbook" : "model",
-    documentText: input.documentText,
-  });
-  if (result.kind === "task-clarification" && result.delegation?.decision === "unavailable") {
-    throw new Error("AI_DELEGATED_DELIVERY_INCOMPLETE");
+  const context = { courseText: buildAuthoritativeCourseContext(input.course, input.student.id, input.stageKey),
+    documentText: input.documentText, request: input.request, auxiliaryRequest: input.auxiliaryRequest,
+    documentHeadings: input.documentHeadings };
+  const message = cleanProjectReplyText(typeof raw.message === "string" ? raw.message
+    : typeof raw.studentMessage === "string" ? raw.studentMessage : "");
+  if (!message) throw new DocumentModelStructureError(1, "EMPTY_MESSAGE");
+  const support = normalizeProjectSupportOutput({ ...(jsonRecord(raw.support) ?? {}), responseVersion: 2 }, input.projectSupportContext.sources,
+    input.projectSupportContext, input.projectSupportContext.knowledgePointLabels).details;
+  if (!isValidDelegatedWorkAssessment(raw, context)) {
+    return { kind: "discussion", message, focus: "本轮辅助工作", support,
+      operationError: "本次交付的材料或操作信息不完整，未准备文档修改。" };
   }
-  return result;
+  const assessment = normalizeDelegatedWorkAssessment(raw);
+  if (assessment.decision !== "accepted") return { ...assessmentToBoundaryResponse(assessment), message, support };
+  const inspected = inspectDelegatedWorkDelivery(raw, { ...context, assessment });
+  if (!inspected.passed || inspectDelegatedWorkPlacement(assessment, context).length) {
+    return { kind: "discussion", message, focus: assessment.taskTitle, support,
+      operationError: `本次修改未通过材料与位置校验，未准备写入。${inspected.issues[0] ?? "请重新选择要处理的具体内容。"}` };
+  }
+  const result = normalizeDelegatedWorkDelivery({ raw, assessment, documentText: input.documentText,
+    sources: input.projectSupportContext.sources.flatMap(source => source.type === "textbook"
+      ? [{ id: source.id, type: "textbook" as const, title: source.title, locator: source.locator, note: source.excerpt }] : []),
+    researchMode: "model" });
+  return { ...result, message, support };
 }
 
 function collaborationFailureResponse(
   error: unknown,
   intent?: DocumentCollaborationIntent,
 ): Response {
+  if (error instanceof PlatformError) return Response.json({ error: error.code, message: error.message, retryable: false }, { status: error.status });
   if (error instanceof CourseAdmissionTimeoutError) {
     return Response.json({ error: error.code, message: error.message }, { status: error.status });
   }
   if (error instanceof DocumentModelStructureError || (error instanceof Error && error.message === "AI_RESPONSE_INVALID_STRUCTURE")) {
     return Response.json({
       error: "AI_RESPONSE_INVALID_STRUCTURE",
-      message: "AI 回答格式暂时不完整，你的消息已保留。请重试这条消息。",
+      message: "AI 回答格式不完整，你的消息已保留。请将问题作为新消息重新发送。",
+      retryable: false,
     }, { status: 503 });
   }
   if (error instanceof Error && error.message === "AI_DELEGATED_DELIVERY_INCOMPLETE") {
@@ -1015,7 +655,7 @@ function upstreamFailureCategory(error: unknown): string | undefined {
 async function callCollaborationModel(
   messages: DocumentModelMessage[],
   signal: AbortSignal,
-  options: { lightweightScreening?: boolean } = {},
+  options: { onTextDelta?: (delta: string) => void; onTextReset?: () => void } = {},
 ): Promise<string> {
   try {
     return await callLLM(messages, {
@@ -1033,13 +673,6 @@ async function callCollaborationModel(
       maxTransientRetries: COLLABORATION_TRANSIENT_RETRIES,
     });
   }
-}
-
-async function callDelegatedWorkModel(
-  messages: Array<{ role: "system" | "user"; content: string }>,
-  signal: AbortSignal,
-): Promise<string> {
-  return callCollaborationModel(messages, signal);
 }
 
 async function authenticateStudent(
@@ -1190,6 +823,10 @@ export async function GET(request: NextRequest) {
       if (state.conversationId !== activeConversationId(current?.messages ?? [])) {
         return Response.json({ error: "CONVERSATION_CHANGED", requestId }, { status: 409 });
       }
+    }
+    if (state.status === "processing" && wantsCollaborationStream(request)) {
+      const live = joinCollaborationStream(documentRequestKey(authentication.participationId, requestId));
+      if (live) return live;
     }
     return Response.json(state.status === "completed"
       ? { ...state.response, requestId, status: state.status, conversationId: state.conversationId, documentVersion: state.documentVersion }
@@ -1537,6 +1174,13 @@ export async function POST(request: NextRequest) {
         selectedText: existing.targetText,
       });
       const commentBoundary = protectedBoundaryForPolicy(commentPolicy, message);
+      const storedCommentSupport = jsonRecord(replyClaim.preparedResponse?.courseSupportSnapshot);
+      const commentSupport = storedCommentSupport && typeof storedCommentSupport.promptContext === "string"
+        ? storedCommentSupport as unknown as Awaited<ReturnType<typeof resolveProjectSupportContext>> : await resolveProjectSupportContext({
+        course: scope.course, studentId: scope.student.id, participationId: scope.authentication.participationId,
+        message, selectedText: existing.targetText, artifactText: documentHtmlToPlainText(documentHtml),
+        history: replyClaim.history, allowRetrieval: true, signal: replySignal,
+      });
       const prompts = buildDocumentCommentReplyPrompts({
         course: scope.course,
         studentId: scope.student.id,
@@ -1551,6 +1195,7 @@ export async function POST(request: NextRequest) {
         })),
         studentReply: message,
         protectedBoundary: commentBoundary,
+        projectSupportContext: commentSupport.promptContext,
       });
       const parsed = await callStructuredCollaborationModel([
         { role: "system", content: withWorkspaceInstruction(prompts.system, workspaceKind) },
@@ -1562,13 +1207,25 @@ export async function POST(request: NextRequest) {
         source: "proactive-comment", eventType: "response", actorRole: "system", requestId, content: attempt.raw,
         payload: { kind: "model-output", action, requestAttemptId: replyClaim.token, modelAttempt: attempt.attempt,
           validation: attempt.validation, rawSha256: attempt.sha256, rawLength: attempt.raw.length, documentVersion },
-      }], workspaceKind));
+      }], workspaceKind), {
+        prepared: replyClaim.preparedResponse,
+        checkpoint: async patch => {
+          if (!await prepareDocumentRequestResponse({ ...replyTask, token: replyClaim.token,
+            response: { ...replyClaim.preparedResponse, ...patch, courseSupportSnapshot: commentSupport } })) {
+            throw new PlatformError("AI_REQUEST_CONTEXT_CHANGED", "这次请求的状态已变化，请回到当前任务后重新发送。", 409);
+          }
+        },
+      });
+      parsed.support = { ...(jsonRecord(parsed.support) ?? {}), responseVersion: 2 };
       const reply = normalizeDocumentCommentReply(
         parsed,
         existing.targetText,
         commentBoundary,
       );
       if (!reply) throw new Error("EMPTY_DOCUMENT_COMMENT_REPLY");
+      reply.support = normalizeProjectSupportOutput(parsed.support, commentSupport.sources,
+        commentSupport, commentSupport.knowledgePointLabels).details;
+      if (reply.operationError) reply.support.operationError = reply.operationError;
       const studentMessage = companionMessage({
         // The persisted request predates model execution; do not timestamp
         // the student's question with the answer's completion time.
@@ -1583,6 +1240,7 @@ export async function POST(request: NextRequest) {
       const agentMessage = companionMessage({
         role: "agent",
         content: reply.message,
+        projectSupport: reply.support,
         visibility: "student-and-teacher",
         companionId: "critic",
         authorName: "AI 组员",
@@ -1616,6 +1274,7 @@ export async function POST(request: NextRequest) {
               id: agentMessage.id,
               role: "assistant" as const,
               content: agentMessage.content,
+              support: agentMessage.projectSupport,
               createdAt: agentMessage.createdAt,
             },
           ],
@@ -1641,7 +1300,7 @@ export async function POST(request: NextRequest) {
       const failureBody = await failure.json() as Record<string, unknown>;
       await failDocumentRequest({ ...replyTask, token: replyClaim.token, error: String(failureBody.error ?? "AI_COLLABORATION_FAILED") })
         .catch((taskError) => console.error("[ai-collaboration] comment reply receipt unavailable", taskError));
-      return Response.json({ ...failureBody, requestId, status: "failed", retryable: true, documentVersion }, {
+      return Response.json({ ...failureBody, requestId, status: "failed", retryable: failureBody.retryable !== false, documentVersion }, {
         status: failure.status,
         headers: failure.headers,
       });
@@ -1665,16 +1324,14 @@ export async function POST(request: NextRequest) {
         courseId, studentId: scope.student.id, participationId: scope.authentication.participationId,
         stageKey, workspaceKind, threadStageKey: collaborationThreadKey(stageKey, workspaceKind), documentHtml,
         generationPrompts: prompts,
-        reviewPrompts: preparePrompts(buildDelegatedWorkStarterReviewPrompts({ ...suggestionContext, candidates: [] })),
         model: await getActiveAiSettings(),
       });
       const receipt = await cachedDocumentSuggestions(task, async (token, candidateStarters) => {
         // A disconnected browser may retrieve the completed durable result on retry.
-        // Two reasoning calls share the existing 125-second durable lease.
-        // Leave 15 seconds for committing the receipt after generation + review.
+        // A single generation shares the durable lease with receipt persistence.
         const suggestionSignal = AbortSignal.timeout(COLLABORATION_EXECUTION_TIMEOUT_MS);
         try { return await withProactiveReviewCapacity(async () => {
-          const generate = (step: "generation" | "review", messages: { system: string; user: string }) =>
+          const generate = (step: "generation", messages: { system: string; user: string }) =>
             callStructuredCollaborationModel([
               { role: "system", content: messages.system },
               { role: "user", content: messages.user },
@@ -1694,8 +1351,7 @@ export async function POST(request: NextRequest) {
             throw new Error("SUGGESTION_LEASE_LOST");
           }
           if (!candidates.length) return [];
-          const reviewPrompts = preparePrompts(buildDelegatedWorkStarterReviewPrompts({ ...suggestionContext, candidates }));
-          return normalizeDelegatedWorkStarters(await generate("review", reviewPrompts));
+          return candidates;
         }, JSON.stringify(["document", courseId, scope.student.id, stageKey, workspaceKind, action, task.requestId])); } catch (error) {
           throw suggestionSignal.aborted ? new LlmTimeoutError(COLLABORATION_EXECUTION_TIMEOUT_MS) : error;
         }
@@ -1792,6 +1448,10 @@ export async function POST(request: NextRequest) {
     if (claim.state.status === "cancelled") {
       return Response.json({ requestId, status: "cancelled", documentVersion }, { status: 409 });
     }
+    if (wantsCollaborationStream(request)) {
+      const live = joinCollaborationStream(documentRequestKey(scope.authentication.participationId, requestId));
+      if (live) return live;
+    }
     return Response.json({ requestId, status: "processing", documentVersion, retryAfterMs: 1_000 }, { status: 202 });
   }
   const requestHistory = claim.history;
@@ -1817,12 +1477,16 @@ export async function POST(request: NextRequest) {
     // These are operation boundaries, not provider-only or DB-only time: support
     // includes memory/retrieval, model calls retain their existing retries, and
     // durable audits may fall back to the file outbox. Keep the original signal.
+    const savedSupport = jsonRecord(claim.preparedResponse?.courseSupportSnapshot);
+    const reusableSupport = savedSupport && typeof savedSupport.promptContext === "string" && Array.isArray(savedSupport.sources)
+      ? savedSupport as unknown as Awaited<ReturnType<typeof resolveProjectSupportContext>> : undefined;
     const [projectSupportContext, deliveredWorkSummary] = await Promise.all([
-      timeProgress("document-support-context", () => resolveProjectSupportContext({
+      timeProgress("document-support-context", () => reusableSupport ? Promise.resolve(reusableSupport) : resolveProjectSupportContext({
       course: scope.course,
       studentId: scope.student.id,
       participationId: scope.authentication.participationId,
       message,
+      selectedText, artifactText: documentText,
       history: requestHistory,
       allowRetrieval: !proactive && ["discuss", "check", "delegate"].includes(effectiveIntent),
       signal: taskSignal,
@@ -1852,7 +1516,7 @@ export async function POST(request: NextRequest) {
         projectSupportContext,
         deliveredWorkSummary,
         prepared: claim.preparedResponse,
-        checkpoint,
+        checkpoint: patch => checkpoint({ ...patch, courseSupportSnapshot: projectSupportContext }),
         recordModel: (step, attempt) => recordInteractionEvents([{
           id: `document-delegation-model:${claim.token}:${step}:${attempt.attempt}`, courseId, studentId: scope.student.id,
           participationId: scope.authentication.participationId, stageKey, conversationId: currentConversationId,
@@ -1861,15 +1525,7 @@ export async function POST(request: NextRequest) {
             validation: attempt.validation, rawSha256: attempt.sha256, rawLength: attempt.raw.length, documentVersion },
         }], workspaceKind),
       });
-      result.support = normalizeProjectSupportOutput(
-        { sourceIds: result.deliverable?.sources.map((source) => source.id).filter(Boolean) ?? [] },
-        projectSupportContext.sources,
-        projectSupportContext,
-        projectSupportContext.knowledgePointLabels,
-      ).details;
-      if (auxiliaryRequest && result.kind === "work-delivery") {
-        result.message = `${result.message} 我只处理了可独立完成的辅助部分；核心判断和最终结论仍由你完成。`;
-      }
+
     } else {
       const prompts = buildDocumentCollaborationPrompts({
         course: scope.course,
@@ -1886,99 +1542,28 @@ export async function POST(request: NextRequest) {
         proactive,
         projectSupportContext: projectSupportContext.promptContext,
       });
-      let llmMessages = [
-        { role: "system" as const, content: withWorkspaceInstruction(prompts.system, workspaceKind) },
-        { role: "user" as const, content: prompts.user },
+      const llmMessages: DocumentModelMessage[] = [
+        { role: "system", content: withWorkspaceInstruction(prompts.system, workspaceKind) },
+        { role: "user", content: prompts.user },
       ];
-      const reviewDiscussion = !selectedText && !proactive
-        && (Boolean(protectedBoundary) || ["discuss", "check", "summarize"].includes(effectiveIntent));
-      let parsed: Record<string, unknown>;
-      if (reviewDiscussion) {
-        parsed = await reviewedDocumentDiscussion({
-          messages: llmMessages, request: message, documentText,
-          studentHistory: requestHistory.filter(item => item.role === "user").map(item => item.content),
-          expectedKind: protectedBoundary ? "boundary" : "discussion", signal: taskSignal, prepared: claim.preparedResponse,
-          compactMessages: () => {
-            const compact = buildDocumentCollaborationPrompts({ course: scope.course, studentId: scope.student.id,
-              studentName: scope.student.name, stageKey, intent: effectiveIntent, request: message, documentText, documentHtml,
-              selectedText, history: requestHistory, protectedBoundary, proactive, compact: true,
-              projectSupportContext: projectSupportContext.promptContext });
-            return [{ role: "system", content: withWorkspaceInstruction(compact.system, workspaceKind) },
-              { role: "user", content: compact.user }];
-          },
-          visibleCandidate: candidate => {
-            const response = normalizeDocumentCollaborationResponse(candidate, selectedText, protectedBoundary, effectiveIntent);
-            const { replyBlocks, ...visibleSupport } = normalizeProjectSupportOutput(candidate.support,
-              projectSupportContext.sources, projectSupportContext, projectSupportContext.knowledgePointLabels).details;
-            return { ...response, message: replyBlocks?.length ? replyBlocks.map(block => block.content).join("\n\n") : response.message,
-              support: visibleSupport };
-          },
-          checkpoint,
-          record: (step, attempt) => recordInteractionEvents([{
-            id: `document-discussion-model:${claim.token}:${step}:${attempt.attempt}`,
-            courseId, studentId: scope.student.id, participationId: scope.authentication.participationId,
-            stageKey, conversationId: currentConversationId, source: "sidebar", eventType: "response", actorRole: "system",
-            requestId, content: attempt.raw,
-            payload: { kind: "model-output", modelStep: step, requestAttemptId: claim.token, modelAttempt: attempt.attempt,
-              validation: attempt.validation, rawSha256: attempt.sha256, rawLength: attempt.raw.length, documentVersion },
-          }], workspaceKind),
-        });
-      } else {
-      let raw: string;
-      try {
-        raw = await timeProgress("document-model-initial", () => callCollaborationModel(llmMessages, taskSignal));
-      } catch (error) {
-        if (!(error instanceof LlmCallFailedError) || upstreamFailureCategory(error) !== "context-limit") throw error;
-        // A compatible endpoint can reject a dense prompt with HTTP 400. Retry
-        // once with a smaller, history-light prompt before asking the student to
-        // change anything. The current request and project boundary stay intact.
-        const compactPrompts = buildDocumentCollaborationPrompts({
-          course: scope.course,
-          studentId: scope.student.id,
-          studentName: scope.student.name,
-          stageKey,
-          intent: effectiveIntent,
-          request: message,
-          documentText,
-          selectedText,
-          history: requestHistory,
-          protectedBoundary,
-          proactive,
-          compact: true,
-          projectSupportContext: projectSupportContext.promptContext,
-        });
-        llmMessages = [
-          { role: "system" as const, content: withWorkspaceInstruction(compactPrompts.system, workspaceKind) },
-          { role: "user" as const, content: compactPrompts.user },
-        ];
-        raw = await timeProgress("document-model-context-retry", () => callLLM(llmMessages, {
-          jsonMode: false,
-          abortSignal: taskSignal,
-          maxTransientRetries: COLLABORATION_TRANSIENT_RETRIES,
-        }));
-      }
-      parsed = await repairDocumentModelResponse({ raw, messages: llmMessages, signal: taskSignal,
-        generate: (messages, signal) => timeProgress("document-model-repair", () => callCollaborationModel(messages, signal)),
-        recordSuccess: output => timeProgress("document-audit-success", () => recordInteractionEvents([{
-          id: `document-model-success:${claim.token}:${output.attempt}`,
-          courseId: scope.course.id, studentId: scope.student.id, participationId: scope.authentication.participationId,
-          stageKey, conversationId: currentConversationId, source: selectedText || intent === "edit" ? "selection" : "sidebar",
-          eventType: "response", actorRole: "system", requestId, content: output.raw,
-          payload: { kind: "model-output", requestAttemptId: claim.token, modelAttempt: output.attempt,
-            rawSha256: output.sha256, rawLength: output.raw.length, intent, effectiveIntent, documentVersion,
-            ...(output.recovery ? { recovery: output.recovery } : {}) },
-        }], workspaceKind)),
-        recordInvalid: attempt => timeProgress("document-audit-invalid", () => recordInteractionEvents([{
-          id: `document-model:${claim.token}:${attempt.attempt}`,
-          courseId: scope.course.id, studentId: scope.student.id, participationId: scope.authentication.participationId,
-          stageKey, conversationId: currentConversationId, source: selectedText || intent === "edit" ? "selection" : "sidebar",
-          eventType: "error", actorRole: "system", requestId, content: attempt.raw,
-          payload: { kind: "invalid-model-response", code: "AI_RESPONSE_INVALID_STRUCTURE", requestAttemptId: claim.token,
-            modelAttempt: attempt.attempt, reason: attempt.reason, rawSha256: attempt.sha256, rawLength: attempt.raw.length,
-            intent, effectiveIntent, documentVersion },
-        }], workspaceKind)),
+      const text = createCollaborationTextProjector(publishCollaborationText, { responseVersion: 2 });
+      const parsed = await singleGeneration({
+        fingerprint: digest({ version: SINGLE_GENERATION_VERSION, messages: llmMessages }),
+        prepared: claim.preparedResponse, checkpoint: patch => checkpoint({ ...patch, courseSupportSnapshot: projectSupportContext }), signal: taskSignal,
+        generate: () => timeProgress("document-model-initial", () => callCollaborationModel(llmMessages, taskSignal,
+          { onTextDelta: delta => text.push(delta), onTextReset: text.reset })),
+        record: attempt => recordInteractionEvents([{
+          id: `document-model:${claim.token}:${attempt.attempt}`, courseId, studentId: scope.student.id,
+          participationId: scope.authentication.participationId, stageKey, conversationId: currentConversationId,
+          source: selectedText || intent === "edit" ? "selection" : "sidebar", eventType: "response", actorRole: "system",
+          requestId, content: attempt.raw,
+          payload: { kind: "model-output", modelStep: "single-generation", requestAttemptId: claim.token,
+            modelAttempt: attempt.attempt, validation: attempt.validation, rawSha256: attempt.sha256,
+            rawLength: attempt.raw.length, documentVersion },
+        }], workspaceKind),
       });
-      }
+      if (typeof parsed.message !== "string" || !parsed.message.trim()) throw new DocumentModelStructureError(1, "EMPTY_MESSAGE");
+      parsed.support = { ...(jsonRecord(parsed.support) ?? {}), responseVersion: 2 };
       result = normalizeDocumentCollaborationResponse(
         parsed,
         selectedText,
@@ -1986,17 +1571,16 @@ export async function POST(request: NextRequest) {
         effectiveIntent,
       );
       const normalizedSupport = normalizeProjectSupportOutput(
-        parsed.support,
+        { ...(jsonRecord(parsed.support) ?? {}), responseVersion: 2 },
         projectSupportContext.sources,
         projectSupportContext,
         projectSupportContext.knowledgePointLabels,
       );
       result.support = normalizedSupport.details;
-      if (normalizedSupport.details.replyBlocks?.length) {
-        result.message = normalizedSupport.details.replyBlocks.map((block) => block.content).join("\n\n");
-      }
       memoryCandidates = normalizedSupport.memoryCandidates;
     }
+    if (result.deliverable || result.suggestion) result.support!.nextAction = undefined;
+    if (result.operationError) result.support = { ...result.support!, operationError: result.operationError };
     const companionId = companionForIntent(effectiveIntent);
     const assistantRecord = assistantRecordForResult(result);
     const persistedMessages = [
@@ -2020,10 +1604,7 @@ export async function POST(request: NextRequest) {
     ];
     // Once a valid answer exists, optional memory must not consume its right to commit.
     taskSignal.throwIfAborted();
-    const memories = await timeProgress("document-memory-read", () => listProjectMemories(scope.authentication.participationId, { signal: taskSignal })).catch((memoryError) => {
-      console.warn("[ai-collaboration] project memory read unavailable", memoryError);
-      return null;
-    });
+    const memories = projectSupportContext.memories ?? [];
     const response = {
       result,
       companionId,
@@ -2059,11 +1640,10 @@ export async function POST(request: NextRequest) {
     if (!committed) {
       return persistedDocumentRequestResponse(taskInput);
     }
-    // Discussion/delegation drafts can fail fidelity and teaching-boundary
-    // checks. Publish only the reviewed, committed answer, never those drafts.
+    // The same message was streamed; operations only become available after commit.
     if (!proactive) publishCollaborationText(result.message);
     if (!proactive && memoryCandidates.length) {
-      void saveProjectMemoryCandidates({
+      after(() => saveProjectMemoryCandidates({
         participationId: scope.authentication.participationId,
         stageKey,
         studentId: scope.student.id,
@@ -2072,7 +1652,7 @@ export async function POST(request: NextRequest) {
         candidates: memoryCandidates,
       }).catch((memoryError) => {
         console.warn("[ai-collaboration] project memory write unavailable", memoryError);
-      });
+      }));
     }
     return Response.json(response);
   } catch (error) {
@@ -2132,7 +1712,7 @@ export async function POST(request: NextRequest) {
     if (activeDocumentRequests.get(activeKey) === controller) activeDocumentRequests.delete(activeKey);
   }
   };
-  if (wantsCollaborationStream(request)) return streamCollaborationResponse(execute);
+  if (wantsCollaborationStream(request)) return streamCollaborationResponse(execute, { key: activeKey });
   if (respondAsync) {
     // Register with Next's response lifecycle. A short acknowledgement must not
     // cancel model work; explicit cancellation still uses the same controller.

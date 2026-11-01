@@ -1,10 +1,45 @@
 import { describe, expect, it } from "vitest";
-import { normalizeProjectSupportOutput, projectSupportJsonInstruction } from "./project-support-types";
+import { cleanProjectReplyText, MAX_PROJECT_REPLY_LENGTH, normalizeProjectSupportOutput, projectSupportJsonInstruction } from "./project-support-types";
 
 describe("normalizeProjectSupportOutput", () => {
-  it("limits concise reply guidance to document collaboration", () => {
-    expect(projectSupportJsonInstruction()).toContain("复杂问题用 2 至 4 块");
-    expect(projectSupportJsonInstruction("concise-document")).toContain("默认只用一个简洁的 answer 分块");
+  it("uses one natural message and optional action for both collaboration modes", () => {
+    for (const style of ["default", "concise-document"] as const) {
+      const instruction = projectSupportJsonInstruction(style);
+      expect(instruction).toContain("完整且唯一");
+      expect(instruction).toContain('"responseVersion":2');
+      expect(instruction).toContain("不生成 replyBlocks 或 nextStep");
+      expect(instruction).toContain("正文已包含做法、检查点、验证方法或步骤时 nextAction 留空");
+      expect(instruction).toContain("换一种说法复述也算重复");
+    }
+  });
+
+  it("keeps the v2 body independent of old reply blocks and preserves verified source locations", () => {
+    const source = {
+      id: "lecture:scene-1", type: "lecture" as const, title: "本课讲授", excerpt: "保持其他条件一致。",
+      classroomId: "class-1", sceneId: "scene-1", revisionId: "revision-1", sourceBlockId: "block-1", fingerprint: "content-v1",
+    };
+    const result = normalizeProjectSupportOutput({
+      responseVersion: 2,
+      operationError: "模型不能伪装成系统校验结果",
+      sourceIds: ["lecture:scene-1", "rubric:invented"],
+      nextAction: "可以先做：列出两组实验的材料。",
+      nextStep: "旧的重复步骤",
+      replyBlocks: [{ type: "answer", content: "不应覆盖完整正文", sourceIds: ["rubric:invented"] }],
+    }, [source], { retrievalStatus: "textbook-supported" });
+    expect(result.details).toMatchObject({ responseVersion: 2, sources: [source], nextAction: "列出两组实验的材料。" });
+    expect(result.details.replyBlocks).toBeUndefined();
+    expect(result.details.nextStep).toBeUndefined();
+    expect(result.details.operationError).toBeUndefined();
+  });
+
+  it("removes internal source IDs from prose while preserving literal code and body limits", () => {
+    expect(cleanProjectReplyText("依据 [lecture:scene-1] 和 rubric:criterion-1，核对要求。"))
+      .toBe("依据  和 ，核对要求。");
+    expect(cleanProjectReplyText("代码 `textbook:literal`\n```text\nweb:literal\n```"))
+      .toBe("代码 `textbook:literal`\n```text\nweb:literal\n```");
+    expect(cleanProjectReplyText("先核对 lecture", { partial: true })).toBe("先核对");
+    expect(cleanProjectReplyText("字".repeat(MAX_PROJECT_REPLY_LENGTH + 1))).toHaveLength(MAX_PROJECT_REPLY_LENGTH);
+    expect(cleanProjectReplyText(`${"字".repeat(MAX_PROJECT_REPLY_LENGTH - 1)}💡`)).toBe("字".repeat(MAX_PROJECT_REPLY_LENGTH - 1));
   });
 
   it("keeps server-provided sources and bounds model metadata", () => {

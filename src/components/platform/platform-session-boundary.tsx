@@ -7,6 +7,7 @@ import "./mobile-layout.css";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, type ReactNode } from "react";
 import { SessionProvider } from "@/lib/session/store";
+import { StudentClassroomThemeProvider } from "@/components/classroom/student-classroom-theme";
 
 function StandaloneLearningSession({ children }: { children: ReactNode }) {
   const search = useSearchParams().toString();
@@ -20,13 +21,16 @@ export function PlatformSessionBoundary({ children }: { children: ReactNode }) {
   if (pathname === "/internal/slide-layout-audit" || pathname === "/internal/slide-export") return children;
   if (pathname.startsWith("/student/ai-learning/")) {
     return <Suspense fallback={<div className="grid min-h-screen place-items-center bg-white text-sm text-stone-500">正在准备学习环境...</div>}>
-      <StandaloneLearningSession>{children}</StandaloneLearningSession>
+      <StandaloneLearningSession><StudentClassroomThemeProvider>{children}</StudentClassroomThemeProvider></StandaloneLearningSession>
     </Suspense>;
   }
   const platformPage = pathname === "/student" || pathname === "/student/profile" || pathname === "/teacher" ||
     ["/student/login", "/student/register", "/student/reset-password", "/student/courses", "/student/activities", "/student/participations", "/teacher/participations", "/teacher/classrooms", "/teacher/classes", "/teacher/activities", "/teacher/surveys", "/teacher/templates", "/teacher/textbooks", "/teacher/login", "/teacher/register", "/teacher/reviews"].some((path) => pathname === path || pathname.startsWith(`${path}/`));
   if (pathname === "/teacher/settings" || pathname.startsWith("/teacher/settings/")) {
     return <SessionProvider><div className="pbl-platform-theme">{children}</div></SessionProvider>;
+  }
+  if (["/student/classroom/", "/student/ai-collaboration/"].some(path => pathname.startsWith(path))) {
+    return <SessionProvider><StudentClassroomThemeProvider>{children}</StudentClassroomThemeProvider></SessionProvider>;
   }
   return platformPage ? <div className="pbl-platform-theme">{children}</div> : <SessionProvider>{children}</SessionProvider>;
 }

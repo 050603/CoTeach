@@ -1,7 +1,7 @@
 import { after } from "next/server";
 import { z } from "zod";
 import { authenticateRequest, requireSameOrigin } from "@/lib/auth/request-guards";
-import { TEXTBOOK_DOCX_LIMITS } from "@/lib/textbook/docx-parser";
+import { TEXTBOOK_PDF_LIMITS } from "@/lib/textbook/pdf-parser";
 import { textbookApiError } from "@/lib/textbook/http";
 import { createTextbookFromUpload, listTextbooks } from "@/lib/textbook/service";
 import { runTextbookIngestJob } from "@/lib/textbook/worker";
@@ -13,7 +13,7 @@ export const maxDuration = 1_800;
 const QuerySchema = z.object({
   q: z.string().max(200).optional(),
   includeArchived: z.enum(["true", "false"]).optional(),
-  status: z.enum(["PENDING", "PARSING", "WAITING_EMBEDDING", "READY", "FAILED"]).optional(),
+  status: z.enum(["PENDING", "PARSING", "WAITING_EMBEDDING", "WAITING_OCR", "NEEDS_REVIEW", "READY", "FAILED"]).optional(),
 });
 
 export async function GET(request: Request) {
@@ -35,13 +35,13 @@ export async function POST(request: Request) {
   const auth = await authenticateRequest(request, "teacher");
   if ("response" in auth) return auth.response;
   const contentLength = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(contentLength) && contentLength > TEXTBOOK_DOCX_LIMITS.compressedBytes + 512 * 1024) {
-    return Response.json({ code: "TEXTBOOK_FILE_SIZE_INVALID", message: "教材 Word 不能超过 80 MiB。" }, { status: 413 });
+  if (Number.isFinite(contentLength) && contentLength > TEXTBOOK_PDF_LIMITS.bytes + 512 * 1024) {
+    return Response.json({ code: "TEXTBOOK_FILE_SIZE_INVALID", message: "教材文件不能超过 200 MB。" }, { status: 413 });
   }
   try {
     const form = await request.formData();
     const file = form.get("file");
-    if (!(file instanceof File)) return Response.json({ code: "TEXTBOOK_FILE_REQUIRED", message: "请选择 .docx 教材文件。" }, { status: 400 });
+    if (!(file instanceof File)) return Response.json({ code: "TEXTBOOK_FILE_REQUIRED", message: "请选择 DOCX 或 PDF 教材文件。" }, { status: 400 });
     const titleValue = form.get("title");
     const authorValue = form.get("author");
     const title = typeof titleValue === "string" ? titleValue.trim().slice(0, 300) : undefined;

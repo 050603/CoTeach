@@ -5,7 +5,7 @@ import { TEACHING_BLUEPRINT_COMPILED_BRIEF_VERSION } from '../generation/teachin
 import { REFERENCE_LECTURE_TYPOGRAPHY } from '../generation/slide-presentation-typography';
 import type { GeneratedSlideContent, SceneOutline } from '../types/generation';
 import type { Scene } from '../types/stage';
-import { MANUSCRIPT_VISUAL_ACTION_VERSION } from '../generation/manuscript-visual-actions';
+import { MANUSCRIPT_VISUAL_ACTION_VERSION, REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION } from '../generation/manuscript-visual-actions';
 import { SEMANTIC_PAGE_CAPACITY_VERSION, type SemanticPageCapacityAssessment } from '../generation/semantic-page-capacity';
 import type { SlideSpatialBudget } from '../generation/slide-spatial-types';
 import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-types';
@@ -482,6 +482,99 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     expect(mocks.ai).not.toHaveBeenCalled();
     expect(resumed.scenes[0]!.actions).toEqual(result.scenes[0]!.actions);
     expect((resumed.scenes[0]!.actions ?? []).filter((action) => action.type === 'speech').map((action) => action.text)).toEqual(texts);
+  });
+
+  it.each([false, true])('pins the submitted visual contract through checkpoint replay without changing saved speech (reasoning=%s)', async (reasoning) => {
+    const { page, sourceOptions } = sourceFixture();
+    page.teachingBrief!.manuscript = { sectionId: 'source-section', segmentIds: ['saved-speech'] };
+    const text = '先核对条件，再依据相关记录判断结论。';
+    const teachingManuscripts = [{ sectionId: 'source-section', segments: [{ id: 'saved-speech', text }] }];
+    const stages = capacityStageStore();
+    const pinnedInput = { ...input, ...(reasoning ? { whiteboardTeachingPolicy: 'reasoning-board-v1' as const } : {}) };
+    const expectedVersion = reasoning ? REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION : MANUSCRIPT_VISUAL_ACTION_VERSION;
+    mocks.ai.mockImplementation(async (_system: string, prompt: string) => {
+      let request: { segments?: unknown; actualSlide?: unknown };
+      try { request = JSON.parse(prompt); } catch { return JSON.stringify(authoredContent); }
+      return request.segments && request.actualSlide
+        ? JSON.stringify({ pageId: page.id, cues: [], whiteboards: [] }) : JSON.stringify(authoredContent);
+    });
+    const options = { preparedOutlines: [page], ...sourceOptions, teachingManuscripts, ...stages.callbacks };
+    const first = await generateClassroom(pinnedInput, options);
+    expect(first.scenes[0]!.visualActionRevision).toBe(expectedVersion);
+    expect(stages.stages.get(`${page.id}:actions`)!.payload).toMatchObject({ visualActionRevision: expectedVersion });
+    const savedActions = structuredClone(first.scenes[0]!.actions);
+    const savedFingerprint = stages.stages.get(`${page.id}:actions`)!.inputFingerprint;
+    mocks.ai.mockClear();
+    const resumed = await generateClassroom(pinnedInput, options);
+    expect(mocks.ai).not.toHaveBeenCalled();
+    expect(resumed.scenes[0]!.actions).toEqual(savedActions);
+    expect(stages.stages.get(`${page.id}:actions`)!.inputFingerprint).toBe(savedFingerprint);
+    expect(resumed.scenes[0]!.actions!.filter((action) => action.type === 'speech').map((action) => action.text)).toEqual([text]);
+    expect(mocks.narrationInput).not.toHaveBeenCalled();
+    expect(pinnedInput.whiteboardTeachingPolicy).toBe(reasoning ? 'reasoning-board-v1' : undefined);
+  });
+
+  it('persists one independent local board repair and replays both durable drafts without new model calls', async () => {
+    const adapter = await vi.importActual<typeof import('./course-generation-ai-call')>('./course-generation-ai-call');
+    const llm = await import('../ai/llm');
+    mocks.createAiCall.mockImplementation(adapter.createCourseGenerationAiCall);
+    mocks.callContext.mockImplementation(adapter.withCourseGenerationAiCallContext);
+    const { page, sourceOptions } = sourceFixture();
+    page.teachingBrief!.manuscript = { sectionId: 'source-section', segmentIds: ['saved-speech'] };
+    const text = '先看学生的认知能力。再比较任务复杂程度。于是选择相应任务。解释结束返回PPT。';
+    const teachingManuscripts = [{ sectionId: 'source-section', segments: [{ id: 'saved-speech', text }] }];
+    const at = (quote: string) => ({ speechId: 'saved-speech', speechAnchor: { quote, occurrence: 0 } });
+    const board = { title: '任务复杂度的选择', teaching: { question: '任务复杂度如何确定？', reason: '展开认知能力与任务选择的关系',
+      representation: 'worked-example', sourceBasis: [sourceLabels[1]] }, reasoning: { objects: [
+      { key: 'given', kind: 'text', role: 'condition', content: '学生的认知能力' },
+      { key: 'change', kind: 'text', role: 'step', content: '比较任务复杂程度', dependsOn: ['given'] },
+      { key: 'answer', kind: 'text', role: 'conclusion', content: sourceLabels[1], dependsOn: ['change'] },
+    ] }, steps: [{ reveal: ['given'], ...at('先看学生的认知能力') }, { reveal: ['change'], ...at('再比较任务复杂程度') },
+      { reveal: ['answer'], ...at('于是选择相应任务') }], exit: at('解释结束返回PPT') };
+    const broken = structuredClone(board);
+    broken.steps[1].speechAnchor.quote = '原讲稿中不存在的锚点';
+    const initialResponse = JSON.stringify({ pageId: page.id, cues: [], whiteboards: [broken] });
+    const repairedResponse = JSON.stringify({ pageId: page.id, repairs: [{ index: 0, board }] });
+    const stream = vi.spyOn(llm, 'callStreamingLLMText').mockImplementation(async (request, source) => source === 'scene-actions'
+      ? String(request.system).includes('LOCAL_WHITEBOARD_REPAIR') ? repairedResponse : initialResponse
+      : JSON.stringify(authoredContent));
+    const stages = capacityStageStore();
+    const raws = visualRawCheckpointStore();
+    const attempts = new Map<string, number>();
+    const actionAttempts: string[] = [];
+    const options: GenerateClassroomOptions = { preparedOutlines: [page], ...sourceOptions, teachingManuscripts,
+      ...stages.callbacks, ...raws.callbacks,
+      onSceneStageAttempt: (outline, stage, count, _model, fingerprint) => {
+        attempts.set(`${outline.id}:${stage}:${fingerprint}`, count);
+        if (stage === 'actions') actionAttempts.push(fingerprint!);
+      },
+      loadSceneStageAttemptCount: (outline, stage, _model, fingerprint) => attempts.get(`${outline.id}:${stage}:${fingerprint}`) ?? 0,
+    };
+    const pinnedInput = { ...input, whiteboardTeachingPolicy: 'reasoning-board-v1' as const };
+    try {
+      const first = await generateClassroom(pinnedInput, options);
+      expect(stream).toHaveBeenCalledTimes(3); // page + initial board + bounded repair
+      const actionWrites = raws.writes.filter((record) => record.stage === 'actions');
+      expect(actionWrites.map((record) => record.source)).toEqual(['scene-actions', 'scene-whiteboard-repair']);
+      expect(actionWrites.map((record) => record.text)).toEqual([initialResponse, repairedResponse]);
+      expect(new Set(actionWrites.map((record) => record.inputFingerprint)).size).toBe(2);
+      expect(new Set(actionAttempts).size).toBe(2);
+      expect(actionAttempts[1]).toBe(fingerprintGenerationValue({ actionInputFingerprint: actionAttempts[0],
+        whiteboardRepairPolicy: 'reasoning-board-v1-local-repair' }));
+      for (const record of actionWrites) expect(raws.validated).toHaveBeenCalledWith(expect.objectContaining({
+        stage: 'actions', inputFingerprint: record.inputFingerprint, accepted: true,
+      }));
+      expect(first.scenes[0]!.teachingToolPlan![0]!.whiteboard!.steps).toHaveLength(3);
+      expect(first.scenes[0]!.actions!.filter((action) => action.type === 'speech').map((action) => action.text)).toEqual([text]);
+      // Simulate a crash after both paid drafts, before their compiled action stage was saved.
+      stages.stages.delete(`${page.id}:actions`);
+      stream.mockClear();
+      const resumed = await generateClassroom(pinnedInput, options);
+      expect(stream).not.toHaveBeenCalled();
+      expect(actionAttempts).toHaveLength(2);
+      expect(raws.writes.filter((record) => record.stage === 'actions')).toHaveLength(2);
+      expect(resumed.scenes[0]!.actions).toEqual(first.scenes[0]!.actions);
+    } finally { stream.mockRestore(); }
   });
 
   it('upgrades a complete legacy manuscript scene while retaining its page, identity and exact audio', async () => {

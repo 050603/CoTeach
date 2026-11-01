@@ -5,6 +5,8 @@ import type { ActionBindingIssue } from './action-bindings';
 import { findSpeechCueAnchorRange } from './speech-cue-boundaries';
 import { minimumWhiteboardTextHeight, WHITEBOARD_HEIGHT, WHITEBOARD_WIDTH } from '../whiteboard/layout';
 import { compileWhiteboardDiagram, parseWhiteboardDiagram, type WhiteboardDiagram } from '../whiteboard/diagram';
+import { compileWhiteboardReasoning, parseWhiteboardReasoning, parseWhiteboardTeachingIntent,
+  type WhiteboardFormulaMeasurements, type WhiteboardReasoning, type WhiteboardTeachingIntent } from '../whiteboard/reasoning';
 
 export type ManuscriptWhiteboardStep = {
   /** An optional subsection label, shown only when this group is reached. */
@@ -21,6 +23,8 @@ export type ManuscriptWhiteboardGroup = {
   /** Bind an existing required tool plan when one was supplied. */
   planId?: string;
   title: string;
+  teaching?: WhiteboardTeachingIntent;
+  reasoning?: WhiteboardReasoning;
   diagram?: WhiteboardDiagram;
   steps: ManuscriptWhiteboardStep[];
   exit: { speechId: string; speechAnchor: SpeechAnchor };
@@ -89,7 +93,15 @@ function drawing(elementId: string, content: string, y: number, fontSize: number
 }
 
 /** Models choose facts and exact timing. The host owns all geometry and IDs. */
-function layoutGroup(group: AcceptedGroup, diagnose: (id: string, message: string) => void): BoundWhiteboardAction[] {
+function layoutGroup(group: AcceptedGroup, diagnose: (id: string, message: string) => void,
+  formulaMeasurements?: WhiteboardFormulaMeasurements): BoundWhiteboardAction[] {
+  if (group.group.reasoning) {
+    const result = compileWhiteboardReasoning({ id: group.id, title: group.group.title,
+      teaching: group.group.teaching, reasoning: group.group.reasoning,
+      steps: group.group.steps.map((step) => ({ ...step, reveal: step.reveal ?? [] })), exit: group.group.exit, formulaMeasurements });
+    result.issues.forEach((message, index) => diagnose(`${group.id}:reasoning-${index + 1}`, message));
+    return result.actions;
+  }
   if (group.group.diagram) {
     const result = compileWhiteboardDiagram({ id: group.id, title: group.group.title,
       diagram: group.group.diagram, steps: group.group.steps.map((step) => ({ ...step, reveal: step.reveal ?? [] })),
@@ -172,6 +184,9 @@ export function compileManuscriptWhiteboards(input: {
   outline: SceneOutline;
   narration: NarrationModuleOutput;
   whiteboards: unknown;
+  reasoningPolicy?: boolean;
+  formulaMeasurements?: WhiteboardFormulaMeasurements;
+  isKnownImageSource?: (src: string) => boolean;
 }): {
   actions: BoundWhiteboardAction[];
   issues: ActionBindingIssue[];
@@ -191,7 +206,22 @@ export function compileManuscriptWhiteboards(input: {
     const raw = record(value);
     const title = plainText(raw?.title);
     const exit = bind(raw?.exit, input.narration);
-    const diagram = raw?.diagram === undefined ? undefined : parseWhiteboardDiagram(raw.diagram);
+    const teaching = parseWhiteboardTeachingIntent(raw?.teaching);
+    const reasoning = raw?.reasoning === undefined ? undefined : parseWhiteboardReasoning(raw.reasoning);
+    if (input.reasoningPolicy && !teaching) diagnose(id, `白板“${title ?? index + 1}”缺少可核验的重难点问题、启用理由或教材依据`);
+    if (raw?.reasoning !== undefined && !reasoning || reasoning && raw?.diagram !== undefined) {
+      diagnose(id, `白板“${title ?? index + 1}”的推演对象或依赖结构无效，已保留原讲稿`);
+      continue;
+    }
+    if (reasoning?.objects.some((item) => item.kind === 'image' && input.isKnownImageSource && !input.isKnownImageSource(item.src!))) {
+      diagnose(id, `白板“${title ?? index + 1}”引用了本页与实际资料中不存在的图片，已保留原讲稿`);
+      continue;
+    }
+    const declaredDiagram = raw?.diagram === undefined ? undefined : parseWhiteboardDiagram(raw.diagram);
+    const diagram = input.reasoningPolicy && declaredDiagram
+      && (teaching?.representation === 'causal-process' || teaching?.representation === 'structure')
+      ? { panels: declaredDiagram.panels.map((panel) => panel.relations?.length ? { ...panel, kind: 'flow' as const } : panel) }
+      : declaredDiagram;
     if (raw?.diagram !== undefined && !diagram) {
       diagnose(id, `白板分组 ${index + 1} 的图示结构无效，已保留原计划与讲稿`);
       continue;
@@ -211,10 +241,10 @@ export function compileManuscriptWhiteboards(input: {
         ? value as string[] : undefined;
       const reveal = step?.reveal === undefined ? undefined : keys(step.reveal);
       const emphasize = step?.emphasize === undefined ? undefined : keys(step.emphasize);
-      if (!binding || (diagram ? !reveal?.length && !emphasize?.length : !content)
+      if (!binding || (diagram || reasoning ? !reveal?.length && !emphasize?.length : !content)
         || step?.reveal !== undefined && !reveal || step?.emphasize !== undefined && !emphasize
         || step?.title !== undefined && !stepTitle
-        || previous && compareManuscriptPositions(binding.position, previous) < 0
+        || previous && compareManuscriptPositions(binding.position, previous) < (input.reasoningPolicy ? 1 : 0)
         || binding && compareManuscriptPositions(binding.position, exit.position) >= 0) {
         diagnose(`${id}:step-${String(stepIndex + 1).padStart(4, '0')}`, `白板“${title}”的第 ${stepIndex + 1} 项内容、讲稿锚点或先后顺序无法核验，已保留原讲稿`);
         continue;
@@ -225,8 +255,18 @@ export function compileManuscriptWhiteboards(input: {
       previous = binding.position;
     }
     if (!steps.length) continue;
+    if (input.reasoningPolicy) {
+      const last = steps.at(-1)!;
+      const lastBound = bind(last, input.narration)!;
+      const range = findSpeechCueAnchorRange(input.narration.segments[lastBound.position.segment].text, last.speechAnchor)!;
+      if (lastBound.position.segment === exit.position.segment && range.end > exit.position.character) {
+        diagnose(id, `白板“${title}”的返回 PPT 锚点与最后一步讲解重叠，已保留原讲稿`);
+        continue;
+      }
+    }
     const first = bind(steps[0], input.narration)!;
     const group: ManuscriptWhiteboardGroup = { ...(typeof raw.planId === 'string' ? { planId: raw.planId } : {}), title,
+      ...(teaching ? { teaching } : {}), ...(reasoning ? { reasoning } : {}),
       ...(diagram ? { diagram } : {}),
       steps, exit: { speechId: exit.speechId, speechAnchor: exit.speechAnchor } };
     groups.push({ id, group, start: first.position, end: exit.position });
@@ -241,7 +281,8 @@ export function compileManuscriptWhiteboards(input: {
     }
     accepted.push(group);
   }
-  const actions = accepted.flatMap((group) => layoutGroup(group, diagnose));
+  const actions = accepted.flatMap((group) => layoutGroup(group, diagnose, input.formulaMeasurements))
+    .map((action) => input.reasoningPolicy && action.type === 'wb_draw_text' ? { ...action, fontName: 'Noto Sans SC' } : action);
   const matches = (group: AcceptedGroup, plan: TeachingToolPlanItem) => plan.tool === 'whiteboard'
     && (group.group.planId && group.group.planId === plan.id || !group.group.planId && (group.group.title === plan.whiteboard?.title || group.group.title === plan.purpose
       || plan.content.includes(group.group.title)));
@@ -256,11 +297,16 @@ export function compileManuscriptWhiteboards(input: {
     const actual: TeachingToolPlanItem = { ...previous, id: previous?.id ?? `${group.id}:plan`, tool: 'whiteboard',
       trigger: group.group.steps[0].speechAnchor.quote,
       purpose: previous?.purpose ?? `随讲解构建“${group.group.title}”的知识结构与关键关系。`,
-      content: [...new Set([...(previous?.content ?? []), ...(group.group.diagram
+      content: [...new Set([...(previous?.content ?? []), ...(group.group.reasoning
+        ? group.group.reasoning.objects.flatMap((item) => [item.content ?? item.latex ?? item.code ?? item.src!, ...(item.basis ? [item.basis] : [])])
+        : group.group.diagram
         ? group.group.diagram.panels.flatMap((panel) => panel.nodes.flatMap((node) => [node.label, ...(node.lines ?? []).map((line) => line.text)]))
         : group.group.steps.flatMap((step) => step.content ? [step.title ? `${step.title}：${step.content}` : step.content] : []))])],
       required: previous?.required ?? true,
-      whiteboard: previous?.whiteboard ?? { title: group.group.title, ...(group.group.diagram ? { diagram: group.group.diagram } : {}),
+      whiteboard: previous?.whiteboard ?? { title: group.group.title,
+        ...(group.group.teaching ? { teaching: group.group.teaching } : {}),
+        ...(group.group.reasoning ? { reasoning: group.group.reasoning } : {}),
+        ...(group.group.diagram ? { diagram: group.group.diagram } : {}),
         steps: group.group.steps, exit: group.group.exit } };
     if (existing >= 0) teachingToolPlan[existing] = actual;
     else teachingToolPlan.push(actual);

@@ -1,0 +1,19 @@
+.dialog { width: min(760px, calc(100vw - 32px)); }
+.settings { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px; }
+.field { display: grid; flex: 1 1 180px; min-width: 0; gap: 6px; font-size: 14px; font-weight: 600; }
+.field:nth-child(2) { flex: 0 1 110px; }
+.field :is(input, select) { width: 100%; }
+.settings > button { flex: 0 0 auto; background: var(--pbl-teacher); color: #fff; }
+.settings > button:hover { background: var(--pbl-teacher-hover); }
+.error { flex-basis: 100%; margin: 0; color: var(--pbl-danger); font-size: 14px; }
+.empty { margin: 8px 0; padding: 24px 0; color: var(--pbl-text-muted); text-align: center; }
+.result { min-width: 0; border-top: 1px solid var(--pbl-border); padding-top: 16px; }
+.summary { margin: 0 0 12px; color: var(--pbl-text-muted); font-size: 14px; }
+.names { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.names li { display: grid; min-width: 0; min-height: 100px; align-items: center; padding: 20px 16px; border-radius: 12px; background: var(--pbl-teacher-soft); color: var(--pbl-teacher); font-size: clamp(24px, 4vw, 38px); font-weight: 700; text-align: center; overflow-wrap: anywhere; }
+@media (max-width: 480px) {
+  .settings { gap: 10px; }
+  .field { flex-basis: 100%; }
+  .field:nth-child(2) { flex: 1 1 80px; }
+  .settings > button { flex: 1 1 120px; }
+}

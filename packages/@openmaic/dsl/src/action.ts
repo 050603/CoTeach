@@ -199,6 +199,8 @@ export interface WbDrawTextAction extends WhiteboardActionBase {
   width?: number; // default 400
   height?: number; // default 100
   fontSize?: number; // default 18
+  /** Font used for measured board text; omitted actions retain the legacy font. */
+  fontName?: string;
   color?: string; // default '#333333'
 }
 
@@ -311,6 +313,8 @@ export interface WbDrawCodeAction extends WhiteboardActionBase {
   y: number;
   width?: number; // Default 500
   height?: number; // Default 300
+  /** Font size in pixels. Omitted legacy actions retain 14px. */
+  fontSize?: number;
   fileName?: string;
 }
 

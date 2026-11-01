@@ -3,6 +3,23 @@ import { bindKnowledgeSourceSequenceReferences, formatCourseEvidenceContext, res
   sourceSequenceSemantics, type CourseEvidenceItem, type CourseEvidenceSnapshot } from "./course-evidence-types";
 
 describe("knowledge structure evidence context", () => {
+  it('does not copy the anchor page and region onto a legacy source block without its own location', () => {
+    const item: CourseEvidenceItem = { id: 'excerpt', kind: 'source-block', title: '教材', content: '检索摘要',
+      source: { textbookId: 'book', textbookTitle: '教材', revisionId: 'revision', revisionVersion: 1,
+        sectionPath: [], sourceBlockId: 'anchor', pageNumber: 4,
+        bbox: { x: 0.1, y: 0.1, width: 0.7, height: 0.2 }, extractionMethod: 'pdf-text' },
+      completeSourceBlocks: [{ sourceBlockId: 'legacy-following', content: '另一页的原文' }] };
+    const snapshot: CourseEvidenceSnapshot = { schemaVersion: 2, version: 1, fingerprint: 'f',
+      createdAt: '', retrievalMode: 'hybrid', warnings: [], selections: [], items: [item],
+      mappings: [{ sourceKnowledgePointId: 'kp', sourceKnowledgePointName: '知识', status: 'partial',
+        evidenceItemIds: ['excerpt'], rationale: '' }] };
+    const context = formatCourseEvidenceContext(snapshot, { deduplicateItems: true });
+    const payload = JSON.parse(context.split('\n\n')[1]);
+    expect(payload.sourceBlocks[0].source.pageNumber).toBeUndefined();
+    expect(payload.sourceBlocks[0].source.bbox).toBeUndefined();
+    expect(payload.evidenceItems[0].source.pageNumber).toBe(4);
+  });
+
   it('shares complete original paragraphs across retrieved items while retaining each adoption and real location', () => {
     const story = '青蛙向小鱼描述牛，小鱼据已有形象想象了长腿长角的鱼。';
     const source = { textbookId: 'book', textbookTitle: '学习理论', revisionId: 'revision', revisionVersion: 1,

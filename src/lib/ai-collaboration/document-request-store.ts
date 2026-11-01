@@ -455,8 +455,10 @@ export async function prepareDocumentRequestResponse(input: DocumentRequestInput
         AND (live.identity ->> 'sessionVersion') ~ '^[1-9][0-9]*$'
         AND upper(live.role) = 'STUDENT' AND upper(live.status) = 'ACTIVE'
         AND to_jsonb(live."sessionVersion") = live.identity -> 'sessionVersion'
-        AND (task.output -> 'preparedResponse' IS NULL
-          OR task.output -> 'preparedResponse' = ${JSON.stringify(input.response)}::jsonb)
+        AND NOT EXISTS (
+          SELECT 1 FROM jsonb_each(COALESCE(task.output -> 'preparedResponse', '{}'::jsonb)) saved
+          WHERE (${JSON.stringify(input.response)}::jsonb -> saved.key) IS DISTINCT FROM saved.value
+        )
       RETURNING task.id
     ) SELECT EXISTS(SELECT 1 FROM saved) AS prepared,
       EXISTS(SELECT 1 FROM target WHERE "queueKey" IS NULL) AS legacy,

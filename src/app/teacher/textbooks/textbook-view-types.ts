@@ -4,6 +4,9 @@ export type TextbookRevisionSummary = {
   status?: string;
   progress?: number | null;
   createdAt?: string;
+  format?: string;
+  pageCount?: number | null;
+  metadata?: Record<string, unknown> | null;
 };
 
 export type TextbookListItem = {
@@ -110,5 +113,34 @@ export type TextbookDetailPayload = {
   relations?: TextbookRelation[];
   examples?: TextbookExample[];
   figures?: TextbookFigure[];
-  job?: { id?: string; status?: string; progress?: number | null; step?: string | null; message?: string | null; error?: string | null } | null;
+  source?: { url: string; format?: string; pageCount?: number | null } | null;
+  canMaintain?: boolean;
+  pages?: { pageNumber: number; status: string; diagnostics: string[] }[];
+  job?: { id?: string; revisionId?: string; pageCount?: number | null; processedPages?: number | null; needsReviewCount?: number | null; status?: string; progress?: number | null; step?: string | null; message?: string | null; error?: string | null } | null;
 };
+
+/** Only measurements supplied by the parser; missing measurements stay unknown. */
+export function textbookPageFacts(revision?: TextbookRevisionSummary | null) {
+  const metadata = revision?.metadata;
+  const count = (value: unknown): number | null => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+  return {
+    pageCount: count(revision?.pageCount) ?? count(metadata?.pageCount),
+    processedPages: count(metadata?.processedPages),
+    needsReviewCount: count(metadata?.needsReviewCount),
+    usableBlockCount: count(metadata?.usableBlockCount),
+  };
+}
+
+export function textbookBlockPage(block: TextbookSourceBlock): number | null {
+  const value = block.metadata?.pageNumber;
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+}
+
+export function textbookBlockBbox(block?: TextbookSourceBlock | null): { x: number; y: number; width: number; height: number } | null {
+  const value = block?.metadata?.bbox;
+  if (!value || typeof value !== "object") return null;
+  const box = value as Record<string, unknown>;
+  if (![box.x, box.y, box.width, box.height].every(v => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1)) return null;
+  const { x, y, width, height } = box as { x: number; y: number; width: number; height: number };
+  return width > 0 && height > 0 && x + width <= 1.001 && y + height <= 1.001 ? { x, y, width, height } : null;
+}

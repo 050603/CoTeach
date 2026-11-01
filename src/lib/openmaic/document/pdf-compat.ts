@@ -59,6 +59,21 @@ export function parsedPdfToDocumentArtifact(
   parsed: ParsedPdfContent,
   input: DocumentExtractorInput,
 ): DocumentArtifact {
+  const structured = parsed.metadata?.documentArtifact as DocumentArtifact | undefined;
+  if (structured && Array.isArray(structured.blocks) && Array.isArray(structured.assets)) {
+    return {
+      ...structured,
+      metadata: {
+        ...structured.metadata,
+        fileName: input.fileName ?? parsed.metadata?.fileName,
+        fileSize: input.fileSize ?? parsed.metadata?.fileSize,
+        mimeType: input.mimeType,
+        providerId: input.config.providerId,
+        pageCount: parsed.metadata?.pageCount ?? structured.metadata.pageCount,
+      },
+      providerRaw: parsed,
+    };
+  }
   const blocks: DocumentBlock[] = [];
 
   if (parsed.text) {
@@ -139,7 +154,7 @@ export function documentArtifactToParsedPdfContent(artifact: DocumentArtifact): 
   const raw = isParsedPdfContent(artifact.providerRaw) ? artifact.providerRaw : undefined;
   const rawMetadata = raw?.metadata;
 
-  const text = artifact.blocks
+  const text = raw?.text ?? artifact.blocks
     .filter((block) => block.type === 'text' || block.type === 'markdown')
     .map((block) => block.text)
     .filter(Boolean)
@@ -182,6 +197,7 @@ export function documentArtifactToParsedPdfContent(artifact: DocumentArtifact): 
     ...(layout.length > 0 ? { layout } : {}),
     metadata: {
       ...rawMetadata,
+      documentArtifact: { ...artifact, providerRaw: undefined },
       fileName: artifact.metadata.fileName,
       fileSize: artifact.metadata.fileSize,
       pageCount: artifact.metadata.pageCount ?? rawMetadata?.pageCount ?? 0,

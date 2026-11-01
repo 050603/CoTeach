@@ -66,6 +66,25 @@ const passingReview = {
 };
 
 describe("delegated work policy", () => {
+  it("keeps actual materials in the middle and suffix of a long delegated document", () => {
+    const middle = "待整理的原始记录：甲10分钟12升，乙10分钟未记录。";
+    const suffix = "最后一条原始记录：丙10分钟8升。";
+    const documentText = `${"已有观察背景。".repeat(1_000)}\n${middle}\n${"其他观察说明。".repeat(8_000)}\n${suffix}`;
+    const input = {
+      course, studentId: "student-1", studentName: "小林", stageKey: "make",
+      request: "将文中已有的甲乙丙原始记录整理成表，保留全部缺失值，不添加分析。",
+      documentText,
+      assessment: normalizeDelegatedWorkAssessment({ ...acceptedFields, decision: "accepted",
+        materialQuotes: [middle, suffix], documentPlacement: "none" }),
+    };
+    for (const prompts of [buildDelegatedWorkAssessmentPrompts({ ...input, includeDelivery: true }),
+      buildDelegatedWorkExecutionPrompts(input),
+      buildDelegatedWorkDeliveryReviewPrompts({ ...input, delivery: {} })]) {
+      expect(prompts.user).toContain(documentText);
+      expect(prompts.user).not.toContain("中间内容已省略");
+    }
+  });
+
   it("gives combined intake one conditional response contract without pre-accepting the task", () => {
     const prompts = buildDelegatedWorkAssessmentPrompts({
       course, studentId: "student-1", studentName: "小林", stageKey: "make",
@@ -81,9 +100,25 @@ describe("delegated work policy", () => {
       decision: "accepted|protected|clarify",
       requirementAnchor: { source: "course|document|request" },
       deliverable: { documentActions: [expect.objectContaining({ operation: expect.stringContaining("replace") })] },
+      support: { responseVersion: 2 },
     });
-    expect(prompts.system).toContain("protected/clarify 时省略 message、focus、deliverable");
+    expect(Object.keys(shape)[0]).toBe("message");
+    expect(prompts.system).toContain("protected/clarify 时仅省略 deliverable");
+    expect(prompts.system).toContain("所有 decision 都先输出 message");
+    expect(prompts.system.match(/响应 JSON 还必须包含 support 字段/gu)).toHaveLength(1);
     expect(prompts.system).toContain("未要求时不额外添加问题编号、答案分类、统计或人数汇总表");
+  });
+
+  it.each(["protected", "clarify"] as const)("preserves the single v2 answer for a %s task without delivering work", (decision) => {
+    const assessment = normalizeDelegatedWorkAssessment({ decision, studentMessage: "旧兼容摘要" });
+    const message = "研究问题需要由你来确定。可以先比较已有观察中的差异，再选择值得追问的现象。";
+    const response = normalizeDelegatedWorkDelivery({
+      assessment, researchMode: "model",
+      raw: { message, support: { responseVersion: 2 }, deliverable: { content: "不应交付的核心分析" } },
+    });
+    expect(response.message).toBe(message);
+    expect(response.deliverable).toBeUndefined();
+    expect(response.kind).toBe(decision === "protected" ? "boundary" : "task-clarification");
   });
 
   it("distinguishes authorized heading counters from facts without bypassing course learning", () => {

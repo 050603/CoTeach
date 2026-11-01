@@ -1,8 +1,10 @@
+import { cleanProjectReplyText } from "./project-support-types";
+
 type PrefixNode =
   | { kind: "string"; value: string; complete: boolean }
   | { kind: "object"; entries: Map<string, PrefixNode>; complete: boolean }
   | { kind: "array"; items: PrefixNode[]; complete: boolean }
-  | { kind: "other"; complete: boolean };
+  | { kind: "other"; value?: unknown; complete: boolean };
 
 /** Read a JSON prefix without repairing it or treating nested fields as prose. */
 function readJsonPrefix(source: string): PrefixNode | undefined {
@@ -92,7 +94,7 @@ function readJsonPrefix(source: string): PrefixNode | undefined {
     while (offset < source.length && !/[\s,}\]]/.test(source[offset])) offset += 1;
     const token = source.slice(start, offset);
     if (!token) return undefined;
-    try { JSON.parse(token); return { kind: "other", complete: true }; }
+    try { return { kind: "other", value: JSON.parse(token), complete: true }; }
     catch {
       return offset === source.length && /^(?:t(?:r(?:u(?:e)?)?)?|f(?:a(?:l(?:s(?:e)?)?)?)?|n(?:u(?:l(?:l)?)?)?|-?(?:\d+(?:\.\d*)?(?:[eE][+-]?\d*)?)?)$/.test(token)
         ? { kind: "other", complete: false } : undefined;
@@ -107,7 +109,10 @@ const visibleText = (value: string, limit: number) => value
   .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "").trim().slice(0, limit);
 
 /** Only allowlisted student-facing JSON strings can reach the live answer. */
-export function createCollaborationTextProjector(publish: (text: string) => void): {
+export function createCollaborationTextProjector(
+  publish: (text: string) => void,
+  options: { responseVersion?: 2 } = {},
+): {
   push: (delta: string) => void;
   reset: () => void;
 } {
@@ -130,7 +135,17 @@ export function createCollaborationTextProjector(publish: (text: string) => void
       }
       if (!source.startsWith("{")) return;
       const root = readJsonPrefix(source);
-      const blocks = field(field(root, "support"), "replyBlocks");
+      const support = field(root, "support");
+      const version = field(support, "responseVersion");
+      const message = field(root, "message");
+      if (options.responseVersion === 2 || (version?.kind === "other" && version.value === 2)) {
+        if (message?.kind !== "string") return;
+        const text = cleanProjectReplyText(message.value, { partial: !message.complete });
+        if (text && text !== lastText) { lastText = text; publish(text); }
+        if (message.complete) bodyComplete = true;
+        return;
+      }
+      const blocks = field(support, "replyBlocks");
       const texts = blocks?.kind === "array" ? blocks.items.slice(0, 5).flatMap((block) => {
         const kind = field(block, "type");
         const content = field(block, "content");
@@ -139,11 +154,10 @@ export function createCollaborationTextProjector(publish: (text: string) => void
           .replace(/^(?:观察|具体观察|可执行支架|下一步验证|现状分析|为什么|建议做法|下一步)\s*[：:]\s*/u, "");
         return text ? [text] : [];
       }) : [];
-      const fallback = field(root, "message");
       // A top-level summary can precede detailed replyBlocks. Wait until the
       // object closes before choosing it so summaries never replace the answer.
       const text = texts.length ? texts.join("\n\n")
-        : root?.complete && fallback?.kind === "string" ? visibleText(fallback.value, 1_800) : "";
+        : root?.complete && message?.kind === "string" ? visibleText(message.value, 1_800) : "";
       if (text && text !== lastText) { lastText = text; publish(text); }
       if ((texts.length && blocks?.complete) || root?.complete) bodyComplete = true;
     },

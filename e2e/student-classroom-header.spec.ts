@@ -142,6 +142,31 @@ function classroomHeader(page: Page) {
   return page.locator("header").filter({ has: page.getByRole("progressbar", { name: "课堂学习进度" }) });
 }
 
+test("student classroom theme persists across stages and reloads", async ({ page }, info) => {
+  test.setTimeout(60_000);
+  await page.emulateMedia({ colorScheme: "light" });
+  const state = await fixture(page, "classroom");
+  await page.goto(state.path);
+  await classroomHeader(page).getByRole("button", { name: "切换到深色模式" }).click();
+  for (const index of [0, 3, 4]) {
+    state.course.currentStageIndex = index;
+    state.course.version = (state.course.version ?? 0) + 1;
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-student-classroom-theme", "dark");
+    await expect(classroomHeader(page).getByRole("button", { name: "切换到浅色模式" })).toHaveAttribute("aria-pressed", "true");
+    await expect(classroomHeader(page)).toHaveCSS("color-scheme", "dark");
+    for (const viewport of [{ width: 1366, height: 512 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport);
+      await assertHeader(page, index);
+      await page.screenshot({ path: info.outputPath(`dark-stage-${index}-${viewport.width}.png`) });
+    }
+  }
+  await classroomHeader(page).getByRole("button", { name: "切换到浅色模式" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-student-classroom-theme", "light");
+  expect(state.errors).toEqual([]);
+  expect(state.unexpected).toEqual([]);
+});
+
 test("student launch, showcase and evaluation use the classroom width", async ({ page }, info) => {
   test.setTimeout(60_000);
   const state = await fixture(page, "classroom");

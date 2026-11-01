@@ -3,7 +3,7 @@ import { buildSpokenSectionRequest, compileSpokenSection, generateSpokenTeaching
   LEGACY_SPOKEN_SECTION_POLICY, PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY, PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY,
   PREVIOUS_ORAL_SPOKEN_SECTION_POLICY, SPOKEN_SECTION_POLICY, savedSpokenSectionPolicy } from './teaching-section-authoring';
 import { adaptTeachingBlueprintResourceCapabilities, applyReviewedOutlinesToTeachingBlueprint, generateTeachingBlueprint, revalidateStoredTeachingBlueprint, teachingBlueprintToOutlines,
-  validateTeachingBlueprintBudget, type TeachingBlueprintInput } from './teaching-blueprint';
+  validateTeachingBlueprintBudget, teachingBlueprintInputFingerprint, teachingBlueprintContentFingerprint, type TeachingBlueprintInput } from './teaching-blueprint';
 import { PPT_PAGE_PLANNING_CONTRACT, PPT_PAGE_PLANNING_VERSION } from './ppt-page-planning-contract';
 import { mergeSourceSequenceUses, scopeSourceSequenceContracts } from '@/lib/textbook/source-sequence-use';
 import { knowledgeLectureContentBudget } from '@/lib/classroom/knowledge-lecture-budget';
@@ -51,6 +51,24 @@ function fishCaseInput(): TeachingBlueprintInput {
 }
 
 describe('source-first spoken sections', () => {
+  it('authors paced reasoning only for pinned new tasks and fingerprints the distinct speech contract', () => {
+    const legacyInput = input();
+    const legacy = buildSpokenSectionRequest(legacyInput, 0);
+    const pinnedInput = { ...legacyInput, whiteboardTeachingPolicy: 'reasoning-board-v1' as const };
+    const pinned = buildSpokenSectionRequest(pinnedInput, 0);
+    expect(legacy.system).not.toContain('Reasoning whiteboard policy (reasoning-board-v1)');
+    expect(pinned.system).toContain('Reasoning whiteboard policy (reasoning-board-v1)');
+    expect(pinned.system).toContain('Speech length and missing PPT detail alone never justify opening it');
+    expect(pinned.system).toContain('make one justified change at each step');
+    expect(pinned.system).toContain('must not rewrite it or create a second explanation');
+    expect(pinned.system).toContain('aligned formula derivation');
+    expect(pinned.prompt).toBe(legacy.prompt);
+    expect(pinned.fingerprint).not.toBe(legacy.fingerprint);
+    expect(teachingBlueprintInputFingerprint(pinnedInput)).not.toBe(teachingBlueprintInputFingerprint(legacyInput));
+    expect(teachingBlueprintContentFingerprint(pinnedInput)).not.toBe(teachingBlueprintContentFingerprint(legacyInput));
+    expect(buildSpokenSectionRequest({ ...legacyInput }, 0)).toEqual(legacy);
+  });
+
   it('keeps compiled content at 45 minutes without spending the 15 minute student reserve', async () => {
     const source = input();
     source.classroomTimeBudget = knowledgeLectureContentBudget(3600);

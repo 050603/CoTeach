@@ -34,7 +34,7 @@ import {
 } from "@xyflow/react";
 import { Handle } from "@xyflow/react";
 import { Maximize2, Minimize2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import type { KnowledgeGraph, KnowledgeGraphNode, KnowledgePoint } from "@/lib/session/types";
 import { normalizeKnowledgeGraphForDisplay } from "@/lib/knowledge-graph-display";
 import {
@@ -83,6 +83,14 @@ function KnowledgeNode({ data }: NodeProps) {
   const style = LEVEL_STYLE[d.level];
   const prerequisite = d.instructionalRole === "prerequisite";
   const isTeachingRail = d.appearance === "teaching-rail";
+  const surface = prerequisite ? "#fff7ed" : isTeachingRail
+    ? d.isActive ? "rgba(231, 246, 240, 0.98)" : "rgba(255, 255, 255, 0.94)"
+    : d.isActive ? "#fffdf4" : "rgba(255, 255, 255, 0.96)";
+  const border = prerequisite ? "#fb923c" : isTeachingRail
+    ? d.isActive ? "#3f8174" : "rgba(148, 163, 184, 0.34)"
+    : d.isActive ? "#f59e0b" : style.border;
+  const foreground = prerequisite ? "#9a3412" : isTeachingRail
+    ? d.isActive ? "#17473f" : "#52645f" : style.text;
   return (
     <div
       aria-label={`${d.label}，${prerequisite ? "课前先修" : LEVEL_LABEL[d.level]}`}
@@ -93,17 +101,9 @@ function KnowledgeNode({ data }: NodeProps) {
       style={{
         width: KNOWLEDGE_GRAPH_NODE_WIDTH,
         minHeight: KNOWLEDGE_GRAPH_NODE_HEIGHT,
-        background: prerequisite
-          ? "#fff7ed"
-          : isTeachingRail
-          ? d.isActive ? "rgba(231, 246, 240, 0.98)" : "rgba(255, 255, 255, 0.94)"
-          : d.isActive ? "#fffdf4" : "rgba(255, 255, 255, 0.96)",
-        borderColor: prerequisite
-          ? "#fb923c"
-          : isTeachingRail
-          ? d.isActive ? "#3f8174" : "rgba(148, 163, 184, 0.34)"
-          : d.isActive ? "#f59e0b" : style.border,
-        color: prerequisite ? "#9a3412" : isTeachingRail ? (d.isActive ? "#17473f" : "#52645f") : style.text,
+        background: `var(--pbl-graph-node-surface, ${surface})`,
+        borderColor: `var(${d.isActive ? "--pbl-graph-node-active-border" : "--pbl-graph-node-border"}, ${border})`,
+        color: `var(--pbl-graph-node-foreground, ${foreground})`,
         opacity: d.isDimmed ? (isTeachingRail ? 0.22 : 0.3) : 1,
         boxShadow: isTeachingRail
           ? d.isActive
@@ -184,8 +184,8 @@ function KnowledgeEdge({
           textAnchor="middle"
           fontSize={10}
           fontWeight={600}
-          fill={d.isActive ? "#b45309" : "#64748b"}
-          style={{ paintOrder: "stroke", stroke: "rgba(255,255,255,0.96)", strokeWidth: 5 }}
+          fill={`var(--pbl-graph-label-foreground, ${d.isActive ? "#b45309" : "#64748b"})`}
+          style={{ paintOrder: "stroke", stroke: "var(--pbl-graph-label-halo, rgba(255,255,255,0.96))", strokeWidth: 5 }}
         >
           {visibleLabel}
         </text>
@@ -503,7 +503,11 @@ export function KnowledgeGraphFlow({
 
   if (normalized.nodes.length === 0) {
     return (
-      <div className="grid h-full place-items-center rounded-[8px] border border-dashed border-stone-200 bg-stone-50 p-5 text-sm text-stone-500">
+      <div className="grid h-full place-items-center rounded-[8px] border border-dashed p-5 text-sm" style={{
+        background: "var(--pbl-graph-canvas-surface, #fafaf9)",
+        borderColor: "var(--pbl-graph-node-border, #e7e5e4)",
+        color: "var(--pbl-graph-node-foreground, #78716c)",
+      }}>
         暂无知识图谱。请先生成或添加知识点。
       </div>
     );
@@ -519,11 +523,10 @@ export function KnowledgeGraphFlow({
         isFullscreen && "fixed inset-0 z-50 bg-white",
       )}
       data-auto-restore-view={autoRestoreView || undefined}
-      style={isFullscreen
-        ? { minHeight: "100vh" }
-        : fillAvailableHeight
-          ? undefined
-          : { minHeight: height }}
+      style={{
+        background: `var(--pbl-graph-canvas-surface, ${isFullscreen ? "white" : appearance === "teaching-rail" ? "transparent" : "radial-gradient(circle at 48% 42%,rgba(239,246,255,0.9),rgba(255,255,255,0.96) 54%,rgba(240,253,250,0.72) 100%)"})`,
+        ...(isFullscreen ? { minHeight: "100vh" } : fillAvailableHeight ? {} : { minHeight: height }),
+      }}
     >
       <ReactFlowProvider>
         <ReactFlow
@@ -565,12 +568,18 @@ export function KnowledgeGraphFlow({
           />
           {focusActiveNode ? <ActiveNodeFocus nodeId={activeNodeId} zoom={activeZoom} /> : null}
           <Background
-            color={appearance === "teaching-rail" ? "#cfe0db" : "#e2e8f0"}
+            color={`var(--pbl-graph-grid-color, ${appearance === "teaching-rail" ? "#cfe0db" : "#e2e8f0"})`}
             gap={appearance === "teaching-rail" ? 24 : 20}
             size={appearance === "teaching-rail" ? 0.8 : 1.1}
             variant={BackgroundVariant.Dots}
           />
-          {showControls ? <Controls position="bottom-right" showInteractive={false} /> : null}
+          {showControls ? <Controls position="bottom-right" showInteractive={false} style={{
+            "--xy-controls-button-background-color": "var(--pbl-graph-node-surface, #fefefe)",
+            "--xy-controls-button-background-color-hover": "var(--pbl-graph-node-surface, #f4f4f4)",
+            "--xy-controls-button-color": "var(--pbl-graph-node-foreground, inherit)",
+            "--xy-controls-button-color-hover": "var(--pbl-graph-node-foreground, inherit)",
+            "--xy-controls-button-border-color": "var(--pbl-graph-node-border, #eee)",
+          } as CSSProperties} /> : null}
           {showMiniMap && normalized.nodes.length > 4 ? (
             <MiniMap
               position="bottom-left"
@@ -580,25 +589,30 @@ export function KnowledgeGraphFlow({
                 const data = node.data as KgNodeData;
                 return data.isActive ? "#f59e0b" : LEVEL_STYLE[data.level]?.dot ?? "#94a3b8";
               }}
-              maskColor="rgba(241, 245, 249, 0.68)"
-              className="!overflow-hidden !rounded-xl !border !border-slate-200 !bg-white/90 !shadow-sm"
+              maskColor="var(--pbl-graph-minimap-mask, rgba(241, 245, 249, 0.68))"
+              className="!overflow-hidden !rounded-xl !border !shadow-sm"
+              style={{ background: "var(--pbl-graph-node-surface, rgba(255,255,255,0.9))", borderColor: "var(--pbl-graph-node-border, #e2e8f0)" }}
             />
           ) : null}
         </ReactFlow>
       </ReactFlowProvider>
       {appearance !== "teaching-rail" ? (
-        <div className="pointer-events-none absolute left-3 top-3 z-10 flex items-center gap-2 rounded-full border border-white/80 bg-white/85 px-3 py-1.5 text-[10px] font-semibold text-slate-500 shadow-sm backdrop-blur-md">
+        <div className="pointer-events-none absolute left-3 top-3 z-10 flex items-center gap-2 rounded-full border px-3 py-1.5 text-[10px] font-semibold shadow-sm backdrop-blur-md" style={{
+          background: "var(--pbl-graph-node-surface, rgba(255,255,255,0.85))",
+          borderColor: "var(--pbl-graph-node-border, rgba(255,255,255,0.8))",
+          color: "var(--pbl-graph-node-foreground, #64748b)",
+        }}>
           <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
           依赖方向
-          <span aria-hidden="true" className="text-slate-300">→</span>
-          <span className="text-slate-700">学习进阶</span>
+          <span aria-hidden="true" style={{ color: "var(--pbl-graph-node-foreground, #cbd5e1)" }}>→</span>
+          <span style={{ color: "var(--pbl-graph-node-foreground, #334155)" }}>学习进阶</span>
         </div>
       ) : null}
       {onToggleFullscreen && (
         <button
           type="button"
           onClick={onToggleFullscreen}
-          className="absolute right-3 top-3 z-10 grid h-8 w-8 place-items-center rounded-md border border-stone-200 bg-white text-stone-500 shadow-sm transition-colors hover:bg-stone-50 hover:text-stone-700"
+          className="absolute right-3 top-3 z-10 grid h-8 w-8 place-items-center rounded-md border border-[var(--pbl-graph-node-border,#e7e5e4)] bg-[var(--pbl-graph-node-surface,white)] text-[var(--pbl-graph-node-foreground,#78716c)] shadow-sm transition-colors hover:bg-[var(--pbl-graph-node-surface,#fafaf9)] hover:text-[var(--pbl-graph-node-foreground,#44403c)]"
           title={isFullscreen ? "退出全屏" : "全屏显示"}
         >
           {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}

@@ -146,12 +146,12 @@ export function PrimaryButton({
   size?: "sm" | "md" | "lg";
 }) {
   const solid: Record<ButtonTone, string> = {
-    blue: "bg-[var(--pbl-teacher)] text-white hover:bg-[var(--pbl-teacher-hover)]",
-    violet: "bg-[var(--pbl-ai)] text-white hover:bg-[var(--pbl-ai-hover)]",
-    teal: "bg-[var(--pbl-student)] text-white hover:bg-[var(--pbl-student-hover)]",
-    green: "bg-[var(--pbl-success)] text-white hover:bg-[var(--pbl-success-hover)]",
-    orange: "bg-[var(--pbl-accent)] text-white hover:bg-[var(--pbl-accent-hover)]",
-    red: "bg-[var(--pbl-danger)] text-white hover:bg-[var(--pbl-danger-hover)]",
+    blue: "bg-[var(--pbl-teacher)] text-[var(--pbl-on-color)] hover:bg-[var(--pbl-teacher-hover)]",
+    violet: "bg-[var(--pbl-ai)] text-[var(--pbl-on-color)] hover:bg-[var(--pbl-ai-hover)]",
+    teal: "bg-[var(--pbl-student)] text-[var(--pbl-on-color)] hover:bg-[var(--pbl-student-hover)]",
+    green: "bg-[var(--pbl-success)] text-[var(--pbl-on-color)] hover:bg-[var(--pbl-success-hover)]",
+    orange: "bg-[var(--pbl-accent)] text-[var(--pbl-on-color)] hover:bg-[var(--pbl-accent-hover)]",
+    red: "bg-[var(--pbl-danger)] text-[var(--pbl-on-color)] hover:bg-[var(--pbl-danger-hover)]",
     slate: "bg-stone-800 text-white hover:bg-stone-900",
   };
   const outline: Record<ButtonTone, string> = {
@@ -300,8 +300,8 @@ export function StageTimeline({
               <div
                 className={cn(
                   "relative z-10 mx-auto grid h-9 w-9 place-items-center rounded-full text-sm font-bold",
-                  done && "bg-[var(--pbl-teacher)] text-white",
-                  active && "bg-[var(--pbl-teacher)] text-white pbl-selected-surface",
+                  done && "bg-[var(--pbl-teacher)] text-[var(--pbl-on-color)]",
+                  active && "bg-[var(--pbl-teacher)] text-[var(--pbl-on-color)] pbl-selected-surface",
                   !done && !active && "bg-[var(--pbl-border-strong)] text-white",
                 )}
               >

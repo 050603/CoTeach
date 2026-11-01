@@ -23,16 +23,16 @@
 .slidesPreview { min-height: 0; }
 .preview :global(.min-h-72) { min-height: 0; }
 .preview :global(.min-h-full) { min-height: 100%; }
-.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .65rem; min-width: 0; min-height: 3.5rem; padding: .35rem .6rem; border-bottom: 1px solid var(--pbl-border); background: white; }
+.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .65rem; min-width: 0; min-height: 3.5rem; padding: .35rem .6rem; border-bottom: 1px solid var(--pbl-border); background: var(--pbl-surface); }
 .picker { position: relative; flex: 1 1 16rem; min-width: 0; max-width: 33rem; }
 .pickerButton { display: flex; align-items: center; gap: .5rem; width: 100%; min-height: 2.75rem; padding: .45rem .7rem; border: 1px solid var(--pbl-border); border-radius: var(--radius-xs); text-align: left; font-size: .875rem; font-weight: 600; }
 .pickerButton span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.pickerMenu { position: absolute; top: calc(100% + .25rem); left: 0; z-index: 40; width: min(30rem, 100%); max-height: min(25rem, 60dvh); overflow-y: auto; border: 1px solid var(--pbl-border); border-radius: var(--radius-sm); background: white; box-shadow: 0 12px 30px #1f293326; }
+.pickerMenu { position: absolute; top: calc(100% + .25rem); left: 0; z-index: 40; width: min(30rem, 100%); max-height: min(25rem, 60dvh); overflow-y: auto; border: 1px solid var(--pbl-border); border-radius: var(--radius-sm); background: var(--pbl-surface); box-shadow: 0 12px 30px #1f293326; }
 .pickerSearch { width: calc(100% - 1rem); min-height: 2.75rem; margin: .5rem; padding: .5rem .7rem; border: 1px solid var(--pbl-border); border-radius: var(--radius-xs); font-size: 1rem; }
 .pickerOption { display: block; width: 100%; min-height: 2.75rem; padding: .5rem .75rem; border-top: 1px solid var(--pbl-border); text-align: left; font-size: .8125rem; overflow-wrap: anywhere; }
 .pickerOption:hover, .pickerOption[aria-selected="true"] { background: var(--pbl-surface-soft); }
 .toolbarActions { display: flex; flex: 0 1 auto; align-items: center; flex-wrap: wrap; gap: .35rem; }
-.toolbarButton { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 2.75rem; padding: .35rem .65rem; border: 1px solid var(--pbl-border); border-radius: var(--radius-xs); background: white; color: var(--pbl-text-strong); font-size: .8125rem; font-weight: 600; white-space: nowrap; }
+.toolbarButton { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 2.75rem; padding: .35rem .65rem; border: 1px solid var(--pbl-border); border-radius: var(--radius-xs); background: var(--pbl-surface); color: var(--pbl-text-strong); font-size: .8125rem; font-weight: 600; white-space: nowrap; }
 .toolbarButton[aria-pressed="true"] { border-color: var(--pbl-teacher); background: var(--pbl-teacher-soft); color: var(--pbl-teacher); }
 .student .toolbarButton[aria-pressed="true"] { border-color: var(--pbl-student); background: var(--pbl-student-soft); color: var(--pbl-student); }
 .toolbarButton:focus-visible, .pickerButton:focus-visible, .pickerOption:focus-visible { outline: 2px solid var(--pbl-teacher); outline-offset: -2px; }
@@ -41,9 +41,9 @@
 .drawer { position: absolute; top: 0; right: 0; display: flex; flex-direction: column; width: min(26rem, 100vw); height: 100dvh; overflow: hidden; background: var(--pbl-surface); box-shadow: -8px 0 30px #1f293326; }
 .drawerHeader { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-height: 3.5rem; padding: .5rem 1rem; border-bottom: 1px solid var(--pbl-border); }
 .drawerBody { min-height: 0; flex: 1; overflow-y: auto; padding: 1rem; }
-.flowAction button { display: inline-flex; min-height: 2.75rem; align-items: center; justify-content: center; gap: .4rem; border-radius: var(--radius-xs); background: var(--pbl-teacher); padding: .45rem .9rem; color: white; font-size: .875rem; font-weight: 600; }
+.flowAction button { display: inline-flex; min-height: 2.75rem; align-items: center; justify-content: center; gap: .4rem; border-radius: var(--radius-xs); background: var(--pbl-teacher); padding: .45rem .9rem; color: var(--pbl-on-color, white); font-size: .875rem; font-weight: 600; }
 .flowAction button:disabled { opacity: .55; }
-.flowAction button[data-tone="danger"] { border: 1px solid var(--pbl-danger); background: white; color: var(--pbl-danger); }
+.flowAction button[data-tone="danger"] { border: 1px solid var(--pbl-danger); background: var(--pbl-surface); color: var(--pbl-danger); }
 @container (max-width: 1099px) { .layout, .teacherLayout { grid-template-columns: minmax(0, 1fr); } .immersiveLayout { height: auto; flex: none; } .immersiveMain { overflow: visible; } .teacherPreview.immersivePreview { height: clamp(17rem, calc(100dvh - 19rem), 48rem); flex: none; } .immersiveAside { max-height: min(34rem, 65dvh); } .projectedLayout { grid-template-columns: minmax(0, 1fr); } .projectedLayout .aside { display: none; } }
 @container (max-width: 767px) { .picker { flex-basis: 100%; max-width: none; } .header { gap: .3rem; } .toolbar { gap: .35rem; } .slidesPreview { height: clamp(19rem, 42dvh, 27rem); } .student .slidesPreview { height: clamp(18rem, calc(100dvh - 19rem), 38rem); } }
 @media (max-height: 650px) { .preview { height: max(15rem, calc(100dvh - 16.5rem)); } .teacherPreview { height: max(15rem, calc(100dvh - 18rem)); } }
@@ -69,7 +69,7 @@
 .projectionOverlay { position: fixed; inset: 0; z-index: 180; display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--pbl-surface, white); color: var(--pbl-text, #292524); }
 .projectionOverlay[hidden] { display: none; }
 .localFullscreen { z-index: 200; }
-.projectionHeader, .projectionFooter { display: flex; flex-wrap: wrap; align-items: center; flex-shrink: 0; gap: .5rem .75rem; min-height: 3.5rem; padding: .35rem .75rem; background: white; }
+.projectionHeader, .projectionFooter { display: flex; flex-wrap: wrap; align-items: center; flex-shrink: 0; gap: .5rem .75rem; min-height: 3.5rem; padding: .35rem .75rem; background: var(--pbl-surface); }
 .projectionHeader { border-bottom: 1px solid var(--pbl-border); }
 .projectionHeader strong { color: var(--pbl-teacher); }
 .projectionFooter { border-top: 1px solid var(--pbl-border); }
@@ -95,7 +95,7 @@ button.toolbarButton:disabled { opacity: .5; }
 .sidebarActions .planCount { display: none; }
 .selectionTabs button { display: flex; align-items: center; justify-content: center; gap: .25rem; }
 .selectionTabs button > span { border-radius: 4px; padding-inline: .25rem; font-size: .6875rem; font-variant-numeric: tabular-nums; opacity: .75; }
-.studentSearchField { display: flex; flex: none; align-items: center; gap: .5rem; margin: .5rem; padding-left: .65rem; border: 1px solid var(--pbl-border); border-radius: var(--radius-xs); color: var(--pbl-text-muted); background: white; }
+.studentSearchField { display: flex; flex: none; align-items: center; gap: .5rem; margin: .5rem; padding-left: .65rem; border: 1px solid var(--pbl-border); border-radius: var(--radius-xs); color: var(--pbl-text-muted); background: var(--pbl-surface); }
 .studentSearchField input { width: 100%; min-width: 0; min-height: 44px; padding: .5rem .5rem .5rem 0; outline: none; font-size: .875rem; color: var(--pbl-text); }
 .studentSearchField:focus-within { outline: 2px solid var(--pbl-teacher); outline-offset: -2px; }
 .studentSearchField input:focus-visible { outline: none; }
@@ -106,7 +106,7 @@ button.toolbarButton:disabled { opacity: .5; }
 .studentRowPreview .browsingBadge { color: var(--pbl-teacher); font-size: .625rem; font-weight: 500; }
 .studentRowPreview .reasonBadges { display: flex; flex-wrap: wrap; gap: .25rem; }
 .reasonBadges small { padding: 0 .3rem; border-radius: 4px; background: var(--pbl-surface-soft); color: var(--pbl-text-muted); font-size: .625rem; line-height: 1.7; }
-.rosterSelect { display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: .25rem .4rem; border: 1px solid var(--pbl-border); border-radius: 6px; background: white; color: var(--pbl-teacher); font-size: .75rem; }
+.rosterSelect { display: inline-flex; flex: none; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: .25rem .4rem; border: 1px solid var(--pbl-border); border-radius: 6px; background: var(--pbl-surface); color: var(--pbl-teacher); font-size: .75rem; }
 .rosterSelect[aria-pressed="true"] { background: var(--pbl-teacher-soft); border-color: var(--pbl-teacher); }
 .rosterSelect:disabled { opacity: .4; }
 .rosterOrder { flex: none; min-width: 1.25rem; text-align: center; font-size: .75rem; color: var(--pbl-text-muted); font-variant-numeric: tabular-nums; }
@@ -119,17 +119,17 @@ button.toolbarButton:disabled { opacity: .5; }
 .rosterEmpty h3 { font-size: .875rem; font-weight: 600; color: var(--pbl-text-strong); }
 .rosterEmpty p { max-width: 15rem; font-size: .8125rem; color: var(--pbl-text-muted); line-height: 1.7; }
 .rosterEmpty .toolbarButton { margin-top: .25rem; }
-.zoomControls { display: flex; flex: none; align-items: center; min-height: 44px; overflow: hidden; border: 1px solid var(--pbl-border); border-radius: 6px; background: white; color: var(--pbl-text-strong); }
+.zoomControls { display: flex; flex: none; align-items: center; min-height: 44px; overflow: hidden; border: 1px solid var(--pbl-border); border-radius: 6px; background: var(--pbl-surface); color: var(--pbl-text-strong); }
 .zoomControls button { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; padding: 0; }
 .zoomControls button:hover { background: var(--pbl-teacher-soft); }
 .zoomControls button:disabled { opacity: .35; }
 .zoomControls output { min-width: 3rem; font-size: .75rem; font-variant-numeric: tabular-nums; text-align: center; }
 .readingSurface { position: relative; }
-.cornerZoom { position: absolute; inset-inline-end: .5rem; bottom: .5rem; overflow: visible; min-height: 44px; z-index: 2; background: #ffffffeb; box-shadow: 0 2px 12px #1f293326; backdrop-filter: blur(6px); }
+.cornerZoom { position: absolute; inset-inline-end: .5rem; bottom: .5rem; overflow: visible; min-height: 44px; z-index: 2; background: color-mix(in srgb, var(--pbl-surface) 92%, transparent); box-shadow: 0 2px 12px #1f293326; backdrop-filter: blur(6px); }
 .cornerZoom[hidden] { display: none; }
 .readingSurface:focus-visible { outline: 2px solid var(--pbl-teacher); outline-offset: -2px; }
 .cornerZoom > button { min-width: 3rem; }
-.zoomMenu { position: absolute; bottom: calc(100% + .25rem); right: 0; display: flex; flex-direction: column; width: 100%; padding: .2rem 0; border: 1px solid var(--pbl-border); border-radius: 6px; background: white; box-shadow: 0 4px 16px #1f293326; }
+.zoomMenu { position: absolute; bottom: calc(100% + .25rem); right: 0; display: flex; flex-direction: column; width: 100%; padding: .2rem 0; border: 1px solid var(--pbl-border); border-radius: 6px; background: var(--pbl-surface); box-shadow: 0 4px 16px #1f293326; }
 .zoomMenu button { width: 100%; font-size: .75rem; }
 @media (max-width: 500px) { .readingSurface[data-paged="true"] .cornerZoom { bottom: 4rem; } }
 .currentPresentation { display: flex; flex: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .25rem .5rem; padding: .25rem .6rem; border-bottom: 1px solid var(--pbl-border); background: var(--pbl-teacher-soft); font-size: .75rem; }
@@ -163,3 +163,18 @@ button.toolbarButton:disabled { opacity: .5; }
 }
 @media (max-height: 650px) { .selectionLayout { grid-template-columns: minmax(0, 1fr); } .selectionSummary { gap: .25rem .75rem; } .projectionHeader, .projectionFooter { min-height: 3rem; padding-block: .1rem; } .browseDialog .teacherPreview { min-height: 8rem; } }
 @media (max-width: 640px) { .projectionHeader, .projectionFooter { gap: .25rem .4rem; padding-inline: .4rem; } .projectionHeader { font-size: .8125rem; } .projectionFooter > :first-child { margin-right: auto; } .browseBackdrop { padding: 0; } .browseDialog { padding: .5rem; border-radius: 0; } }
+
+:global(html[data-student-classroom-theme="dark"]) .handoff {
+  background: var(--pbl-success-soft);
+  color: var(--pbl-success);
+}
+
+:global(html[data-student-classroom-theme="dark"]) .fullscreenNotice {
+  background: var(--pbl-warning-soft);
+  color: var(--pbl-warning);
+}
+
+:global(html[data-student-classroom-theme="dark"]) .workspaceError {
+  background: var(--pbl-danger-soft);
+  color: var(--pbl-danger);
+}

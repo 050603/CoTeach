@@ -3,6 +3,15 @@ import type { z } from 'zod';
 import { createNativeTeachingTools, getNativeTeachingToolNames } from './native-teaching-tools';
 
 describe('native classroom teaching tools', () => {
+  it('preserves optional code typography through the native tool boundary', () => {
+    const schema = createNativeTeachingTools(['wb_draw_code']).wb_draw_code.inputSchema as z.ZodType;
+    const code = { language: 'python', code: 'value = 2', x: 40, y: 40 };
+    expect(schema.parse(code)).toEqual(code);
+    expect(schema.parse({ ...code, fontSize: 24 })).toEqual({ ...code, fontSize: 24 });
+    for (const fontSize of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '24']) {
+      expect(schema.safeParse({ ...code, fontSize }).success).toBe(false);
+    }
+  });
   it('accepts a complete spotlight set and rejects ambiguous partial selectors', () => {
     const schema = createNativeTeachingTools(['spotlight']).spotlight.inputSchema as z.ZodType;
     const frame = { elementId: 'china', targetElementIds: ['china', 'capital-link', 'beijing'] };

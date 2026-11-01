@@ -7,6 +7,7 @@ import { useCanvasStore } from '../store/canvas';
 import { PlaybackEngine } from './engine';
 import { compileWhiteboardDiagram } from '../whiteboard/diagram';
 import { projectWhiteboardActions } from '../whiteboard/projection';
+import { useWhiteboardDrawingStore } from '../store/whiteboard-drawing';
 
 function speech(id: string, text: string): SpeechAction {
   return { id, type: 'speech', text, audioUrl: `/${id}.wav`, audioDurationSec: text.length / 10,
@@ -48,9 +49,31 @@ const note = (id: string, quote: string, speechId = 's1'): WhiteboardAction => (
   speechId, speechAnchor: { quote },
 });
 
-afterEach(() => { vi.useRealTimers(); useCanvasStore.getState().setWhiteboardOpen(false); });
+afterEach(() => { vi.useRealTimers(); useCanvasStore.getState().setWhiteboardOpen(false); useWhiteboardDrawingStore.getState().reset(); });
 
 describe('speech anchored whiteboard playback', () => {
+  it('drives legacy drawing ink from the actual audio clock and freezes it during pause', async () => {
+    vi.useFakeTimers();
+    const h = harness([bound('open', '前期'), note('first', '前期'), note('next', '目标'),
+      speech('s1', '前期分析，目标分析。')]);
+    h.engine.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(useWhiteboardDrawingStore.getState().frames.first.progress).toBe(0);
+    h.setMediaMs(160);
+    await vi.advanceTimersByTimeAsync(40);
+    const partial = useWhiteboardDrawingStore.getState().frames.first.progress;
+    expect(partial).toBeGreaterThan(0);
+    expect(partial).toBeLessThan(1);
+    h.engine.pause();
+    h.setMediaMs(400);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(useWhiteboardDrawingStore.getState().frames.first.progress).toBe(partial);
+    h.engine.resume();
+    expect(useWhiteboardDrawingStore.getState().frames.first.progress).toBeGreaterThan(partial);
+    h.engine.stop();
+    expect(useWhiteboardDrawingStore.getState().frames).toEqual({});
+  });
+
   it('restores a constructed diagram and its moving marks without future nodes or connectors', async () => {
     vi.useFakeTimers();
     const binding = (quote: string) => ({ speechId: 's1', speechAnchor: { quote } });

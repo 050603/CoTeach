@@ -10,6 +10,7 @@ import {
   extractOrderedSourceSequences,
 } from "@/lib/textbook/figure-sequence";
 import { normalizeTextbookText } from "@/lib/textbook/text";
+import { isTextbookBlockUsable, textbookBlockSourceLocation } from "@/lib/textbook/quality";
 import {
   COURSE_EVIDENCE_SCHEMA_VERSION,
   type CourseEvidenceItem,
@@ -49,7 +50,13 @@ function retrievalBlockIds(metadata: unknown, firstId?: string): string[] {
   ])];
 }
 
-export const COURSE_SOURCE_CONTEXT_POLICY_VERSION = 1;
+export const COURSE_SOURCE_CONTEXT_POLICY_VERSION = 2;
+
+/** An excluded page fragment also ends a list: never join facts across it. */
+function sourceSequenceBlocks<T extends { metadata?: unknown; blockType: string; content: string }>(blocks: readonly T[]): T[] {
+  return blocks.map((block) => isTextbookBlockUsable(block.metadata) ? block
+    : { ...block, blockType: "TITLE", content: "" });
+}
 
 /** Resolve the real topical section, rather than just paragraphs with example
  * markers. A case may start before the retrieved chunk and finish after it. */
@@ -106,15 +113,17 @@ async function hydrateSectionAuthoringContext(
   const blocks = scopes.length ? await prisma.textbookSourceBlock.findMany({
     where: { OR: scopes.map(({ revisionId, sectionId }) => ({ revisionId, sectionId })) },
     orderBy: { position: 'asc' },
-    select: { id: true, revisionId: true, sectionId: true, position: true, blockType: true, content: true },
+    select: { id: true, revisionId: true, sectionId: true, position: true, blockType: true, content: true, metadata: true },
   }) : [];
   return items.map((item) => {
     if (!needsContext(item)) return item;
     const scopes = scopesByItem.get(item.id) ?? [];
-    const contextBlocks = blocks.filter((block) => scopes.some((scope) => block.revisionId === scope.revisionId
-      && scope.sectionId.in.includes(block.sectionId)) && block.blockType !== 'HEADING' && block.blockType !== 'TITLE'
-      && Boolean(normalizeTextbookText(block.content)));
+    const scopedBlocks = blocks.filter((block) => scopes.some((scope) => block.revisionId === scope.revisionId
+      && scope.sectionId.in.includes(block.sectionId)));
+    const contextBlocks = scopedBlocks.filter((block) => block.blockType !== 'HEADING' && block.blockType !== 'TITLE'
+      && isTextbookBlockUsable(block.metadata) && Boolean(normalizeTextbookText(block.content)));
     const complete = scopes.length === 1 && scopes[0]!.root.kind !== 'CHAPTER' && scopes[0]!.root.kind !== 'FRONT_MATTER'
+      && scopedBlocks.every((block) => isTextbookBlockUsable(block.metadata))
       && Boolean(contextBlocks.length) && (idsByItem.get(item.id) ?? []).every((id) =>
         contextBlocks.some((block) => block.id === id));
     const additions = new Map((item.completeSourceBlocks ?? []).map((block) => [block.sourceBlockId, block]));
@@ -134,7 +143,7 @@ async function hydrateSectionAuthoringContext(
           revisionId: block.revisionId, revisionVersion: item.source.revisionVersion,
           sectionId: section.id, sectionPath: sectionPath(section.path, section.title), sectionHierarchy: hierarchy,
           sectionPosition: section.position, sourceBlockId: block.id, sourceBlockPosition: block.position,
-          quote: block.content } });
+          quote: block.content, ...textbookBlockSourceLocation(block.metadata) } });
     }
     return { ...item, ...(additions.size ? { completeSourceBlocks: [...additions.values()] } : {}),
       sourceContext: { policyVersion: COURSE_SOURCE_CONTEXT_POLICY_VERSION,
@@ -183,7 +192,7 @@ async function hydrateAncestorIntroductions(
   if (!scopes.length) return [...items];
   const introductions = await prisma.textbookSourceBlock.findMany({
     where: { OR: scopes, blockType: "PARAGRAPH" }, orderBy: { position: "asc" },
-    select: { id: true, revisionId: true, sectionId: true, position: true, blockType: true, content: true },
+    select: { id: true, revisionId: true, sectionId: true, position: true, blockType: true, content: true, metadata: true },
   });
   return items.map((item) => {
     const representedText = [item.content, item.source.quote ?? "",
@@ -194,7 +203,7 @@ async function hydrateAncestorIntroductions(
         && candidate.sectionId === block.sectionId && block.position > candidate.position.gt
         && block.position < candidate.position.lt);
       const content = normalizeTextbookText(block.content);
-      if (!scope || block.blockType !== "PARAGRAPH" || !content || representedIds.has(block.id)
+      if (!scope || !isTextbookBlockUsable(block.metadata) || block.blockType !== "PARAGRAPH" || !content || representedIds.has(block.id)
         || representedText.some((text) => text.includes(content))) return [];
       const section = sectionsById.get(scope.sectionId)!;
       const hierarchy: NonNullable<CourseEvidenceItem["source"]["sectionHierarchy"]> = [];
@@ -212,7 +221,8 @@ async function hydrateAncestorIntroductions(
           revisionId: scope.revisionId, revisionVersion: item.source.revisionVersion,
           sectionId: section.id, sectionPath: sectionPath(section.path, section.title),
           sectionHierarchy: hierarchy, sectionPosition: section.position,
-          sourceBlockId: block.id, sourceBlockPosition: block.position, quote: block.content } }];
+          sourceBlockId: block.id, sourceBlockPosition: block.position, quote: block.content,
+          ...textbookBlockSourceLocation(block.metadata) } }];
     });
     return additions.length ? { ...item,
       completeSourceBlocks: [...additions, ...(item.completeSourceBlocks ?? [])] } : item;
@@ -234,22 +244,48 @@ export async function hydrateCourseEvidenceFigureReferences(
   const idsByItem = new Map(items.map((item) => {
     const retrieval = retrievalById.get(item.id);
     const ids = item.source?.sourceBlockIds?.length
-      ? item.source.sourceBlockIds
+      ? [...new Set([...item.source.sourceBlockIds, ...(item.source.sourceBlockId ? [item.source.sourceBlockId] : [])])]
       : retrieval && retrieval.revisionId === item.source?.revisionId
         ? retrievalBlockIds(retrieval.metadata, retrieval.sourceBlockId ?? item.source?.sourceBlockId)
         : item.source?.sourceBlockId ? [item.source.sourceBlockId] : [];
     return [item.id, ids] as const;
   }));
-  const allIds = [...new Set([...idsByItem.values()].flat())];
+  const allIds = [...new Set([...idsByItem.values()].flat().concat(items.flatMap((item) => [
+    ...(item.completeSourceBlocks ?? []).map((block) => block.sourceBlockId),
+    ...(item.sourceContext?.sourceBlockIds ?? []),
+    ...(item.sourceSequences ?? []).flatMap((sequence) => sequence.steps.flatMap((step) =>
+      [step.sourceBlockId, ...(step.excerptBlockId ? [step.excerptBlockId] : [])])),
+    ...(item.figureSequences ?? []).flatMap((sequence) => sequence.steps.flatMap((step) =>
+      [step.sourceBlockId, ...(step.excerptBlockId ? [step.excerptBlockId] : [])])),
+  ])))];
   const blocks = allIds.length ? await prisma.textbookSourceBlock.findMany({
     where: { id: { in: allIds } },
-    select: { id: true, revisionId: true, sectionId: true, position: true, content: true,
+    select: { id: true, revisionId: true, sectionId: true, position: true, content: true, metadata: true,
       figures: { select: { id: true } } },
   }) : [];
   const blockById = new Map(blocks.map((block) => [block.id, block]));
-  const linked = items.map((item) => {
+  const rejectedIds = new Set(blocks.filter((block) => !isTextbookBlockUsable(block.metadata)).map((block) => block.id));
+  const safeSequence = (sequence: { steps: readonly { sourceBlockId: string; excerptBlockId?: string }[] }) =>
+    sequence.steps.every((step) => !rejectedIds.has(step.sourceBlockId)
+      && (!step.excerptBlockId || !rejectedIds.has(step.excerptBlockId)));
+  // Old indexes may have mixed a questionable paragraph into a bounded
+  // excerpt. Dropping that candidate is safer than treating its text as clean.
+  const safeItems = items.filter((item) => !(idsByItem.get(item.id) ?? []).some((id) => rejectedIds.has(id)));
+  const linked = safeItems.map((original) => {
+    const item = { ...original,
+      ...(original.completeSourceBlocks ? { completeSourceBlocks: original.completeSourceBlocks
+        .filter((block) => !rejectedIds.has(block.sourceBlockId)) } : {}),
+      ...(original.sourceSequences?.some((sequence) => !safeSequence(sequence))
+        ? { sourceSequences: original.sourceSequences.filter(safeSequence), sourceSequencesResolved: false } : {}),
+      ...(original.figureSequences?.some((sequence) => !safeSequence(sequence))
+        ? { figureSequences: original.figureSequences.filter(safeSequence), figureSequencesResolved: false } : {}),
+      ...(original.sourceContext?.sourceBlockIds.some((id) => rejectedIds.has(id))
+        ? { sourceContext: { ...original.sourceContext, status: 'partial' as const,
+          sourceBlockIds: original.sourceContext.sourceBlockIds.filter((id) => !rejectedIds.has(id)) } } : {}),
+    };
     const blockIds = idsByItem.get(item.id) ?? [];
-    const refs = new Map((item.figureRefs ?? []).map((ref) => [ref.figureId, ref]));
+    const refs = new Map((item.figureRefs ?? []).filter((ref) => !ref.groupKey?.startsWith('source-block:')
+      || !rejectedIds.has(ref.groupKey.slice('source-block:'.length))).map((ref) => [ref.figureId, ref]));
     for (const id of blockIds) {
       const block = blockById.get(id);
       if (!block || block.revisionId !== item.source?.revisionId) continue;
@@ -262,17 +298,34 @@ export async function hydrateCourseEvidenceFigureReferences(
     const sectionIds = [...new Set(blockIds.map((id) => blockById.get(id))
       .filter((block) => block?.revisionId === item.source?.revisionId)
       .map((block) => block?.sectionId).filter((id): id is string => typeof id === "string"))];
-    const omittedSourceBlocks = item.kind === "source-block"
-      ? blockIds.map((id) => blockById.get(id))
-        .filter((block): block is NonNullable<typeof block> => block !== undefined
+    const referencedBlocks = blockIds.map((id) => blockById.get(id))
+      .filter((block): block is NonNullable<typeof block> => block !== undefined
           && block.revisionId === item.source?.revisionId
+          && isTextbookBlockUsable(block.metadata)
           && typeof block.content === "string" && typeof block.position === "number")
-        .sort((left, right) => left.position - right.position)
-        .filter((block) => !normalizeTextbookText(item.content)
+      .sort((left, right) => left.position - right.position);
+    const pdfPages = new Set(referencedBlocks.flatMap((block) => {
+      const location = textbookBlockSourceLocation(block.metadata);
+      return location.sourceType === "PDF" && location.pageNumber ? [location.pageNumber] : [];
+    }));
+    const spansPdfPages = pdfPages.size > 1;
+    const omittedSourceBlocks = item.kind === "source-block" || spansPdfPages
+      ? referencedBlocks.filter((block) => spansPdfPages || !normalizeTextbookText(item.content)
           .includes(normalizeTextbookText(block.content)))
-        .map((block) => ({ sourceBlockId: block.id, content: block.content }))
+        .map((block) => ({ sourceBlockId: block.id, content: block.content,
+          ...(Object.keys(textbookBlockSourceLocation(block.metadata)).length
+            || Object.keys(textbookBlockSourceLocation(item.source)).length ? {
+            source: { ...item.source, sourceBlockId: block.id, sourceBlockIds: undefined,
+              pageNumber: undefined, bbox: undefined, sourceType: undefined, extractionMethod: undefined,
+              sourceBlockPosition: block.position, quote: block.content, quoteStart: 0,
+              ...textbookBlockSourceLocation(block.metadata) },
+          } : {}),
+        }))
       : [];
-    const completeSourceBlocks = options.includeAncestorIntroductions || options.includeSectionContext
+    const completeSourceBlocks = spansPdfPages
+      ? [...new Map([...(options.includeAncestorIntroductions || options.includeSectionContext ? item.completeSourceBlocks ?? [] : []),
+        ...omittedSourceBlocks].map((block) => [block.sourceBlockId, block])).values()]
+      : options.includeAncestorIntroductions || options.includeSectionContext
       ? [...new Map((item.completeSourceBlocks ?? []).map((block) => [block.sourceBlockId, block])).values(),
         ...omittedSourceBlocks.filter((block) => !item.completeSourceBlocks
           ?.some((existing) => existing.sourceBlockId === block.sourceBlockId))]
@@ -280,6 +333,8 @@ export async function hydrateCourseEvidenceFigureReferences(
     return {
       ...item,
       source: { ...item.source, ...(blockIds.length ? { sourceBlockIds: blockIds } : {}),
+        ...(spansPdfPages ? { quote: (blockById.get(item.source.sourceBlockId ?? blockIds[0]))?.content } : {}),
+        ...textbookBlockSourceLocation(blockById.get(item.source.sourceBlockId ?? blockIds[0])?.metadata),
         ...(!item.source?.sectionId && sectionIds.length === 1 ? { sectionId: sectionIds[0] } : {}) } as CourseEvidenceItem['source'],
       figureRefs,
       figureIds: figureRefs.map((ref) => ref.figureId),
@@ -293,21 +348,21 @@ export async function hydrateCourseEvidenceFigureReferences(
   const figures = missingSequenceIds.length ? await prisma.textbookFigure.findMany({
     where: { id: { in: missingSequenceIds } },
     select: { id: true, revisionId: true, sectionId: true, caption: true,
-      sourceBlock: { select: { position: true } } },
+      sourceBlock: { select: { position: true, metadata: true } } },
   }) : [];
   const sequences = new Map(await Promise.all(figures.flatMap((figure) => {
     const sectionId = figure.sectionId;
     const anchorPosition = figure.sourceBlock?.position;
-    if (!sectionId || anchorPosition === undefined
+    if (!sectionId || anchorPosition === undefined || !isTextbookBlockUsable(figure.sourceBlock?.metadata)
       || !/流程|步骤|阶段|环节|过程/u.test(figure.caption ?? "")) return [];
     return [(async () => {
       const following = await prisma.textbookSourceBlock.findMany({
         where: { revisionId: figure.revisionId, sectionId,
           position: { gt: anchorPosition } },
         orderBy: { position: "asc" }, take: 60,
-        select: { id: true, position: true, blockType: true, content: true },
+        select: { id: true, position: true, blockType: true, content: true, metadata: true },
       });
-      return [figure.id, extractFigureSequence(following)] as const;
+      return [figure.id, extractFigureSequence(sourceSequenceBlocks(following))] as const;
     })()];
   })));
   const withFigureSequences = linked.map((item) => {
@@ -332,7 +387,7 @@ export async function hydrateCourseEvidenceFigureReferences(
   ])).values()];
   const sectionBlocks = scopes.length ? await prisma.textbookSourceBlock.findMany({
     where: { OR: scopes }, orderBy: { position: "asc" },
-    select: { id: true, revisionId: true, sectionId: true, position: true, blockType: true, content: true },
+    select: { id: true, revisionId: true, sectionId: true, position: true, blockType: true, content: true, metadata: true },
   }) : [];
   const sequencesByScope = new Map(scopes.flatMap((scope) => {
     const key = `${scope.revisionId}:${scope.sectionId}`;
@@ -340,7 +395,7 @@ export async function hydrateCourseEvidenceFigureReferences(
       block.revisionId === scope.revisionId && block.sectionId === scope.sectionId);
     // Missing source data is not proof that a frozen source list disappeared.
     // Keep its previous evidence and leave it eligible for a later hydration.
-    return blocks.length ? [[key, extractOrderedSourceSequences(blocks)] as const] : [];
+    return blocks.length ? [[key, extractOrderedSourceSequences(sourceSequenceBlocks(blocks))] as const] : [];
   }));
   const hydrated = withFigureSequences.map((item) => {
     const key = `${item.source.revisionId}:${item.source.sectionId ?? ""}`;
@@ -469,7 +524,7 @@ export async function resolveCourseEvidenceSnapshot(input: {
       section: { include: { figures: { select: { id: true } } } },
       sourceBlock: { include: { figures: { select: { id: true } } } },
       concept: { include: { evidence: { include: { sourceBlock: { include: { figures: { select: { id: true } } } } }, orderBy: { sourceBlock: { position: "asc" } } }, figures: true } },
-      example: { include: { concepts: { include: { concept: { include: { figures: true } } } } } },
+      example: { include: { sourceBlock: true, concepts: { include: { concept: { include: { figures: true } } } } } },
     },
   }) : [];
   const recordById = new Map(records.map((record) => [record.id, record]));
@@ -477,7 +532,11 @@ export async function resolveCourseEvidenceSnapshot(input: {
   const items: CourseEvidenceItem[] = selectedHitIds.flatMap((id) => {
     const record = recordById.get(id);
     if (!record) return [];
-    const evidenceBlock = record.concept?.evidence[0]?.sourceBlock ?? record.sourceBlock;
+    const sourceBlocks = [record.sourceBlock, record.example?.sourceBlock,
+      ...(record.concept?.evidence ?? []).map((evidence) => evidence.sourceBlock)].filter((block) => Boolean(block));
+    if (!isTextbookBlockUsable(record.metadata)
+      || sourceBlocks.some((block) => !isTextbookBlockUsable(block?.metadata))) return [];
+    const evidenceBlock = record.concept?.evidence[0]?.sourceBlock ?? record.sourceBlock ?? record.example?.sourceBlock;
     const figureRefsById = new Map<string, CourseEvidenceFigureReference>();
     const addFigure = (reference: CourseEvidenceFigureReference) => {
       const existing = figureRefsById.get(reference.figureId);
@@ -529,9 +588,13 @@ export async function resolveCourseEvidenceSnapshot(input: {
         sectionHierarchy: sectionHierarchy(record.revisionId, record.sectionId),
         sectionPosition: record.section?.position,
         sourceBlockId: evidenceBlock?.id,
+        ...(record.concept?.evidence.length ? {
+          sourceBlockIds: [...new Set(record.concept.evidence.map((evidence) => evidence.sourceBlock.id))],
+        } : {}),
         sourceBlockPosition: evidenceBlock?.position,
         quoteStart: record.concept?.evidence[0]?.quoteStart,
         quote: evidenceBlock?.content,
+        ...textbookBlockSourceLocation(evidenceBlock?.metadata),
       },
       figureRefs,
       figureIds: figureRefs.map((reference) => reference.figureId),
@@ -661,10 +724,12 @@ export async function resolveCourseTextbookFigures(
       .map((reference) => reference.figureId)));
   const figures = await prisma.textbookFigure.findMany({
     where: { id: { in: figureIds } },
-    include: { fileAsset: true, revision: { include: { textbook: true } }, section: true },
+    include: { fileAsset: true, revision: { include: { textbook: true } }, section: true,
+      sourceBlock: { select: { metadata: true } } },
   });
   const byId = new Map(figures.map((figure) => [figure.id, figure]));
-  return figureIds.map((figureId, index): CourseTextbookFigureResource => {
+  return figureIds.filter((id) => isTextbookBlockUsable(byId.get(id)?.sourceBlock?.metadata))
+    .map((figureId, index): CourseTextbookFigureResource => {
     const figure = byId.get(figureId);
     const references = referencesByFigure.get(figureId) ?? [];
     const direct = references.some(({ reference }) => reference.direct);
@@ -690,7 +755,7 @@ export async function resolveCourseTextbookFigures(
     const base = {
       id: `textbook_fig_${createHash("sha256").update(figureId).digest("hex").slice(0, 12)}`,
       figureId,
-      pageNumber: (figure?.position ?? index) + 1,
+      pageNumber: textbookBlockSourceLocation(figure?.sourceBlock?.metadata).pageNumber ?? (figure?.position ?? index) + 1,
       relation,
       required,
       ...(groupKey ? { groupKey } : {}),

@@ -32,15 +32,33 @@ export async function beginCodeRequest(input: DocumentRequestInput) {
 export async function resumeCodeRequest(input: DocumentRequestInput,
   claim: { token: string; history?: DocumentRequestInput['history']; preparedResponse?: Record<string, unknown> },
   validate?: (tx: Prisma.TransactionClient) => Promise<void>, signal?: AbortSignal) {
-  const finish = async (body: Record<string, unknown>, messages: CompanionMessage[], events: AiInteractionEventInput[] = []) => {
-      signal?.throwIfAborted();
-      const response = { ...body, requestId: input.requestId, status: "completed", artifactVersion: input.documentVersion };
-      const prepared = await prepareDocumentRequestResponse({ ...input, token: claim.token,
-        response: { body, messages, events } });
-      if (!prepared) {
-        const receipt = await readDocumentRequestReceipt(input);
-        return Response.json(receipt.body, { status: receipt.status });
+  let preparedResponse = structuredClone(claim.preparedResponse ?? {});
+  let leaseLost = false;
+  let checkpointQueue = Promise.resolve();
+  const assertWritable = () => {
+    signal?.throwIfAborted();
+    if (leaseLost) throw Object.assign(new Error('REVIEW_SCOPE_CHANGED'), {
+      code: 'REVIEW_SCOPE_CHANGED', status: 409, reason: 'REVIEW_LEASE_LOST',
+    });
+  };
+  const checkpoint = (patch: Record<string, unknown>): Promise<void> => {
+    const save = checkpointQueue.then(async () => {
+      assertWritable();
+      const next = { ...preparedResponse, ...structuredClone(patch) };
+      if (!await prepareDocumentRequestResponse({ ...input, token: claim.token, response: next })) {
+        leaseLost = true;
+        assertWritable();
       }
+      preparedResponse = next;
+      signal?.throwIfAborted();
+    });
+    checkpointQueue = save.catch(() => undefined);
+    return save;
+  };
+  const finish = async (body: Record<string, unknown>, messages: CompanionMessage[], events: AiInteractionEventInput[] = []) => {
+      assertWritable();
+      const response = { ...body, requestId: input.requestId, status: "completed", artifactVersion: input.documentVersion };
+      await checkpoint({ body, messages, events });
       signal?.throwIfAborted();
       const committed = await completeDocumentRequest({ ...input, token: claim.token, messages, response, validate,
         auditEvents: events.map((event, index) => ({
@@ -56,7 +74,7 @@ export async function resumeCodeRequest(input: DocumentRequestInput,
       return Response.json(receipt.body, { status: receipt.status });
   };
   if (claim.preparedResponse) {
-    const { body, messages, events } = claim.preparedResponse;
+    const { body, messages, events } = preparedResponse;
     if (body && typeof body === "object" && Array.isArray(messages) && Array.isArray(events)) {
       try { return { response: await finish(body as Record<string, unknown>, messages as CompanionMessage[], events as AiInteractionEventInput[]) }; }
       catch (error) {
@@ -65,12 +83,22 @@ export async function resumeCodeRequest(input: DocumentRequestInput,
       }
     }
   }
-  return { history: claim.history ?? input.history, finish,
+  return { history: claim.history ?? input.history, finish, checkpoint,
+    get preparedResponse() { return structuredClone(preparedResponse); },
     async fail(error: unknown, fallback: Response) {
-      await failDocumentRequest({ ...input, token: claim.token, error: error instanceof Error ? error.name : "CODE_AI_FAILED" });
+      const code = error && typeof error === "object" && "code" in error && typeof error.code === "string"
+        ? error.code : undefined;
+      const fallbackBody = code ? undefined : await fallback.clone().json().catch(() => undefined) as { error?: unknown } | undefined;
+      const failureCode = code || (typeof fallbackBody?.error === "string" ? fallbackBody.error : "CODE_AI_FAILED");
+      await failDocumentRequest({ ...input, token: claim.token, error: failureCode });
       // A commit may have succeeded before its acknowledgement was lost.
       const receipt = await readDocumentRequestReceipt(input);
-      return receipt.status === 200 || receipt.status === 202 ? Response.json(receipt.body, { status: receipt.status }) : fallback;
+      if (receipt.status === 200 || receipt.status === 202) return Response.json(receipt.body, { status: receipt.status });
+      const terminal = receipt.body as { requestId?: unknown; status?: unknown; retryable?: unknown };
+      if (terminal.requestId === input.requestId && ['failed', 'cancelled'].includes(String(terminal.status)) && terminal.retryable === false) {
+        return Response.json(receipt.body, { status: receipt.status });
+      }
+      return fallback;
     },
   };
 }

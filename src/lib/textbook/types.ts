@@ -3,11 +3,13 @@ export type TextbookLifecycleStatus = "ACTIVE" | "ARCHIVED";
 export type TextbookRevisionStatus =
   | "PENDING"
   | "PARSING"
+  | "WAITING_OCR"
+  | "NEEDS_REVIEW"
   | "WAITING_EMBEDDING"
   | "READY"
   | "FAILED";
 
-export type TextbookBlockType = "TITLE" | "HEADING" | "PARAGRAPH" | "LIST_ITEM" | "TABLE" | "CAPTION";
+export type TextbookBlockType = "TITLE" | "HEADING" | "PARAGRAPH" | "LIST_ITEM" | "TABLE" | "CAPTION" | "FORMULA" | "IMAGE";
 export type TextbookSectionKind = "FRONT_MATTER" | "CHAPTER" | "SECTION" | "SUBSECTION";
 export type TextbookConceptKind = "CONCEPT" | "PRINCIPLE" | "PROCESS" | "METHOD" | "MECHANISM";
 export type TextbookEvidenceSupport = "DIRECT" | "PARTIAL" | "RELATED" | "NONE";
@@ -29,7 +31,7 @@ export type ParsedTextbookBlock = {
   position: number;
   content: string;
   /** Parser facts only. Material text never becomes executable instructions. */
-  metadata: Record<string, string | number | boolean | string[] | null>;
+  metadata: Record<string, unknown>;
 };
 
 export type ParsedTextbookFigure = {
@@ -45,6 +47,9 @@ export type ParsedTextbookFigure = {
   position: number;
   width: number | null;
   height: number | null;
+  metadata?: Record<string, unknown>;
+  /** Existing immutable asset reused by a corrected revision. */
+  fileAssetId?: string;
 };
 
 export type ParsedTextbookDocument = {
@@ -98,4 +103,8 @@ export type TextbookJobSnapshot = {
   attempt: number;
   createdAt: string;
   updatedAt: string;
+  revisionId?: string;
+  processedPages?: number;
+  pageCount?: number;
+  needsReviewCount?: number;
 };

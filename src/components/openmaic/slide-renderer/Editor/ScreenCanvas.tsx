@@ -74,7 +74,7 @@ export function ScreenCanvas({ fitToContainer = false }: { readonly fitToContain
       data-lecture-reference-selecting={selecting || undefined}>
       <div
         ref={slideRootRef}
-        className="absolute shadow-[0_0_0_1px_rgba(0,0,0,0.01),0_0_12px_0_rgba(0,0,0,0.1)] rounded-lg overflow-hidden transition-transform duration-700"
+        className="pbl-classroom-light absolute shadow-[0_0_0_1px_rgba(0,0,0,0.01),0_0_12px_0_rgba(0,0,0,0.1)] rounded-lg overflow-hidden transition-transform duration-700"
         style={{
           width: `${viewportStyles.width * canvasScale}px`,
           height: `${viewportStyles.height * canvasScale}px`,

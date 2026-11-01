@@ -7,6 +7,7 @@ const routeParams = vi.hoisted(() => ({ id: "book-1" }));
 vi.mock("next/navigation", () => ({ useParams: () => routeParams, useSearchParams: () => new URLSearchParams(window.location.search) }));
 vi.mock("@/components/platform/teacher-shell", () => ({ TeacherPlatformHeader: () => <div />, TeacherPlatformPage: ({ children }: { children: ReactNode }) => <main>{children}</main> }));
 vi.mock("next/dynamic", () => ({ default: () => ({ concepts, onSelect, detail }: { concepts: Array<{ id: string; name: string }>; onSelect: (id: string) => void; detail: ReactNode }) => <div aria-label="教材知识图谱">{concepts.map(c => <button key={c.id} onClick={() => onSelect(c.id)}>{c.name}图谱节点</button>)}{detail}</div> }));
+vi.mock("@/lib/browser/pdf-runtime", () => ({ loadPdfRuntime: async () => ({ getDocument: () => ({ promise: new Promise(() => {}), destroy: async () => undefined }) }) }));
 import TeacherTextbookDetailPage from "./page";
 const fixture = {
   textbook: { id: "book-1", title: "人工智能学科教师素养提升", author: "编写组" }, revision: { id: "revision-1", version: 1, status: "READY" },
@@ -79,6 +80,39 @@ describe("textbook reading and graph workspace", () => {
     expect(screen.queryByRole("heading", { name: fixture.textbook.title })).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "第二本教材" })).toBeInTheDocument();
   });
+  it("opens the source page from a PDF paragraph and exposes measured review counts", async () => {
+    mockFetch({ ...fixture, revision: { ...fixture.revision, format: "PDF", pageCount: 8, metadata: { processedPages: 8, needsReviewCount: 1 } }, source: { url: "/api/textbooks/book-1/revisions/revision-1/source", format: "PDF", pageCount: 8 }, canMaintain: true, sourceBlocks: fixture.sourceBlocks.map(block => ({ ...block, metadata: { pageNumber: 3, reviewStatus: "needs_review", bbox: { x: .1, y: .2, width: .5, height: .1 } } })) });
+    window.history.replaceState(null, "", "/teacher/textbooks/book-1?view=read&section=section-2");
+    render(<TeacherTextbookDetailPage />);
+    await screen.findByRole("button", { name: "待核对 1 处" });
+    expect(screen.queryByLabelText("PDF 原页与校对")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("已处理 8 / 8 页");
+    expect(screen.getByRole("status")).not.toHaveTextContent("%");
+    fireEvent.click(screen.getByRole("button", { name: "查看原页 · 第 3 页" }));
+    expect(screen.getByLabelText("PDF 原页与校对")).toBeInTheDocument();
+    expect(screen.getByRole("spinbutton", { name: "PDF 页码" })).toHaveValue(3);
+    expect(screen.getByTestId("textbook-workbench")).toHaveAttribute("data-pdf-open", "true");
+    fireEvent.click(screen.getByRole("button", { name: "关闭原页" }));
+    expect(screen.queryByLabelText("PDF 原页与校对")).not.toBeInTheDocument();
+  });
+
+  it("shows an entirely uncertain PDF as waiting for correction without a processing spinner", async () => {
+    mockFetch({ ...fixture, revision: { ...fixture.revision, format: "PDF", status: "NEEDS_REVIEW", pageCount: 1, metadata: { usableBlockCount: 0, needsReviewCount: 1 } }, job: { status: "completed", step: "review" } });
+    render(<TeacherTextbookDetailPage />);
+    expect(await screen.findByText(/当前识别内容均待核对/)).toBeInTheDocument();
+    expect(screen.getByRole("status").querySelector(".animate-spin")).toBeNull();
+    expect(screen.getByRole("status")).not.toHaveTextContent("可用内容已入库");
+  });
+
+  it("stops spinning for an unactivated completed candidate and lets the teacher inspect its version", async () => {
+    mockFetch({ ...fixture, textbook: { ...fixture.textbook, currentRevision: fixture.revision, revisions: [fixture.revision, { id: "revision-2", version: 2, status: "NEEDS_REVIEW", format: "PDF" }] }, job: { revisionId: "revision-2", status: "completed", step: "review" } });
+    render(<TeacherTextbookDetailPage />);
+    expect(await screen.findByText(/新版本等待校对/)).toBeInTheDocument();
+    expect(screen.getByRole("status").querySelector(".animate-spin")).toBeNull();
+    fireEvent.change(screen.getByRole("combobox", { name: "教材版本" }), { target: { value: "revision-2" } });
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/textbooks/book-1?revisionId=revision-2", expect.any(Object)));
+  });
+
   it("shows failed parsing with a retry action", async () => {
     mockFetch({ ...fixture, revision: { ...fixture.revision, status: "FAILED" }, job: { error: "解析中断" } });
     render(<TeacherTextbookDetailPage />);

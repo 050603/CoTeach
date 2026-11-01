@@ -287,7 +287,7 @@ export function DocumentWorkspaceLayout({ controller: workspace, editor, member 
   const { split, flight, narrow, phase, frameRef, size, columnsRef, dragging, memberVisible,
     documentHidden, editorPaneRef, dividerProps, aiMemberControls, reducedMotion, completeTransition } = workspace;
   return <div
-    className={styles.frame}
+    className={`${styles.frame} pbl-classroom-light`}
     data-document-workspace=""
     data-layout={narrow ? "single" : "split"}
     data-member-state={phase}

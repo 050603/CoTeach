@@ -184,6 +184,8 @@ const log = createLogger("CourseDesign");
 export type QuickDesignReviewKind = "knowledge" | "capacity" | "outline";
 
 export type QuickDesignRequest = {
+  /** Fixed at fresh submission; old tasks retain their original board behavior. */
+  whiteboardTeachingPolicy?: 'reasoning-board-v1';
   courseId: string;
   /** New identity for an explicitly submitted replacement; accepted stages retain their own identities. */
   authoringRequestId?: string;
@@ -2509,6 +2511,7 @@ export function buildTeachingBlueprintInput(
     : sourceContext;
   const speechTiming = resolveServerTtsTimingSelection({ language: 'zh-CN' });
   return {
+    ...(request.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: request.whiteboardTeachingPolicy } : {}),
     generationModelFingerprint: request.generationModelString ?? findServerDefaultModelString(),
     courseTitle: course.name,
     subject: course.subject,
@@ -3153,6 +3156,7 @@ async function enqueueClassroomGeneration(
   textbookEvidence?: CourseEvidenceSnapshot,
   testSectionId?: string,
   sourceContractRepair?: QuickDesignRequest["sourceContractRepair"],
+  whiteboardTeachingPolicy?: QuickDesignRequest["whiteboardTeachingPolicy"],
 ): Promise<void> {
   const sourceEvidence = textbookEvidence ? { ...textbookEvidence,
     items: await hydrateCourseEvidenceFigureReferences(textbookEvidence.items,
@@ -3191,6 +3195,7 @@ async function enqueueClassroomGeneration(
       && scene.courseLanguageDirective.trim(),
   )?.courseLanguageDirective;
   const request: PersistedCourseGenerationRequest = {
+    ...(whiteboardTeachingPolicy ? { whiteboardTeachingPolicy } : {}),
     courseId: course.id,
     generationScope: selection.scope,
     fullSceneCount: selection.fullSceneCount,
@@ -3435,6 +3440,9 @@ export async function promoteTestLessonToFullCourse(
     designRequest.generationContractVersion,
     "full-course",
     designRequest.textbookEvidence,
+    undefined,
+    undefined,
+    designRequest.whiteboardTeachingPolicy,
   );
   const promotedContentJob = await contentGenerationJobs.findUnique({ where: { courseId } });
   if (!promotedContentJob) {
@@ -4343,6 +4351,7 @@ async function runNewSystemCourseDesign(
     request.textbookEvidence,
     request.testSectionId,
     request.sourceContractRepair,
+    request.whiteboardTeachingPolicy,
   );
   const isTestLesson = request.generationScope === "test-lesson";
   await designGenerationJobs.update({

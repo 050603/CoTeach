@@ -1,6 +1,7 @@
 import type { Course } from '@/lib/session/types';
 
-import { buildAuthoritativeCourseContext } from './document-policy';
+import { buildAuthoritativeCourseContext, COURSE_GROUNDED_COLLABORATION_RULE } from './document-policy';
+import { cleanProjectReplyText, projectSupportJsonInstruction } from './project-support-types';
 import type {
   DocumentAiComment,
   DocumentAiCommentReplyResult,
@@ -537,6 +538,7 @@ export function buildDocumentCommentReplyPrompts(input: {
   history: DocumentAiComment[];
   studentReply: string;
   protectedBoundary?: string;
+  projectSupportContext?: string;
 }): { system: string; user: string } {
   const history = input.history.slice(-8).map((comment) =>
     `${comment.role === 'student' ? '学生' : 'AI组员'}：${clean(comment.content, 800)}`
@@ -546,16 +548,18 @@ export function buildDocumentCommentReplyPrompts(input: {
       '你是学生项目小组中的 AI 成员，正在 Word 风格的段落批注线程里与学生讨论一处具体内容。',
       '始终围绕被批注段落和当前成果任务回答，不把对话扩展成泛化聊天，不复述整份项目要求。',
       '先回应学生刚才的想法，再指出它如何影响这段内容；必要时给出比较维度、核验方法或下一步支架。最多提出一个问题。',
+      COURSE_GROUNDED_COLLABORATION_RULE,
       '当学生明确要求删除、改写、精简、整理这段里的具体内容时，你可以像框选修改一样生成局部修改建议，但不能声称已经写入；界面会先显示 Plate 红删绿增标记，并由学生接受或拒绝。',
-      'kind=edit-suggestion 时，message 只说明修改理由，不得再次询问是否修改，不得出现“请确认”“是否接受”“要不要应用”等确认提示；接受或拒绝只由界面的修改建议卡表达一次。',
+      'kind=edit-suggestion 时，message 完整说明本轮回应和修改理由，不再询问是否修改；接受或拒绝由界面的修改建议卡表达一次。',
       '修改建议只能处理【批注锚定段落】中的一段连续原文：targetText 必须逐字复制该段中的唯一片段，replacement 是替换结果；删除时 replacement 为空字符串。不得把修改扩大到其他段落。',
       '若学生要求在这段中新增内容，选择相邻的唯一原文作为 targetText：在其后新增时 replacement 必须为“targetText原文 + 新增内容”，在其前新增时为“新增内容 + targetText原文”。不要把新增误写成整段重写。',
       '若学生只是讨论、解释想法或询问原因，返回 discussion，不要擅自生成修改。若请求需要你替学生发明或决定核心问题、关键方案、核心结论，返回 boundary，并提供帮助学生自己判断的支架。',
       '只返回严格 JSON，不使用 Markdown 代码块：',
-      '{"kind":"discussion","message":"给学生看的简洁回复","suggestion":null}',
+      '{"message":"给学生看的完整自然回复","kind":"discussion","suggestion":null}',
       'kind 必须从 "discussion"、"edit-suggestion"、"boundary" 中选择一个值，不得使用竖线连接多个值。',
       'kind=edit-suggestion 时 suggestion 必须为：',
       '{"operation":"replace","title":"修改标题","targetText":"逐字复制锚定段落中的唯一原文","replacement":"建议替换文字；删除时为空","reason":"为什么这样修改"}',
+      projectSupportJsonInstruction('concise-document'),
     ].join('\n'),
     user: [
       '【项目与课程要求】',
@@ -572,6 +576,7 @@ export function buildDocumentCommentReplyPrompts(input: {
       '',
       '【学生刚才的回复】',
       clean(input.studentReply, 1_200),
+      ...(input.projectSupportContext ? ['', '【本轮课程依据与相关历史】', input.projectSupportContext] : []),
       ...(input.protectedBoundary ? [
         '',
         '【协作边界提醒】',
@@ -593,7 +598,9 @@ export function normalizeDocumentCommentReply(
 ): DocumentAiCommentReplyResult | null {
   if (!raw || typeof raw !== 'object') return null;
   const record = raw as Record<string, unknown>;
-  const message = clean(record.message, 1_200);
+  const support = record.support && typeof record.support === 'object' ? record.support as Record<string, unknown> : {};
+  const isNaturalReply = support.responseVersion === 2;
+  const message = isNaturalReply && typeof record.message === 'string' ? cleanProjectReplyText(record.message) : clean(record.message, 1_200);
   if (!message) return null;
   const requestedKind = clean(record.kind, 40);
   if (protectedBoundary) return { kind: 'boundary', message };
@@ -606,6 +613,8 @@ export function normalizeDocumentCommentReply(
       : '';
     if (
       targetText
+      && typeof suggestion.replacement === 'string'
+      && (suggestion.operation === 'replace' || (!isNaturalReply && suggestion.operation === undefined))
       && uniqueOccurrence(targetParagraph, targetText)
       && rawReplacement !== targetText
     ) {
@@ -615,7 +624,7 @@ export function normalizeDocumentCommentReply(
         : '这项调整可以让当前内容更清楚，同时保持学生对正文的最终决定权。';
       return {
         kind: 'edit-suggestion',
-        message: reason,
+        message: isNaturalReply ? message : reason,
         suggestion: {
           operation: 'replace',
           title: clean(suggestion.title, 80) || (rawReplacement ? '局部修改建议' : '删除内容建议'),
@@ -630,5 +639,6 @@ export function normalizeDocumentCommentReply(
   return {
     kind: requestedKind === 'boundary' ? 'boundary' : 'discussion',
     message,
+    ...(requestedKind === 'edit-suggestion' ? { operationError: '这次修改建议无法准确定位到批注原文，已保留回复，尚未应用修改。' } : {}),
   };
 }

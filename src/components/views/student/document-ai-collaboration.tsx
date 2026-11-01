@@ -1625,7 +1625,7 @@ export function DocumentAiCollaboration({
   }
 
   return (
-    <main className="flex min-h-dvh flex-col bg-[var(--pbl-bg)] pt-16 text-[var(--pbl-text)]">
+    <main className="flex min-h-dvh flex-col bg-white pt-16 text-[var(--pbl-text)]">
       {contentMonitor.event && <DocumentContentReminder key={contentMonitor.event.id} event={contentMonitor.event} onDismiss={contentMonitor.dismiss} onExplain={contentMonitor.explain} />}
       <DashboardTopBar
         currentCourse={{ id: course.id, name: course.name, status: course.status }}
@@ -1688,7 +1688,7 @@ export function DocumentAiCollaboration({
         saveChainRef.current = resolution;
         await resolution;
       }} />}
-      <header ref={workspaceHeaderRef} className={cn(collaborationStyles.workspaceHeader, "sticky top-16 z-[60] min-h-16 border-b border-[var(--pbl-border)] bg-[color-mix(in_srgb,var(--pbl-surface)_96%,transparent)] backdrop-blur-sm")} style={{ maxHeight: "max(88px, calc(100dvh - 256px))" }}>
+      <header ref={workspaceHeaderRef} className={cn(collaborationStyles.workspaceHeader, "pbl-classroom-light sticky top-16 z-[60] min-h-16 border-b border-white bg-white")} style={{ maxHeight: "max(88px, calc(100dvh - 256px))" }}>
         <div className="flex min-h-16 w-full flex-wrap items-center justify-between gap-3 px-2 py-2 sm:px-3 lg:px-4">
           <CollaborationProjectDetails
             course={course}

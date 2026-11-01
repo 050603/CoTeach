@@ -201,7 +201,7 @@ describe("document collaboration request receipts", () => {
         const expected = JSON.parse(String(values.find(value => typeof value === 'string' && value.startsWith('{') && value.includes('"token":')))) as Record<string, unknown>;
         if (Object.entries(expected).some(([key, value]) => row.input[key] !== value)) return [result];
         const output = JSON.parse(String(values.find(value => typeof value === 'string' && value.startsWith('{"preparedResponse":')))) as Record<string, unknown>;
-        if (row.output?.preparedResponse && JSON.stringify(row.output.preparedResponse) !== JSON.stringify(output.preparedResponse)) return [result];
+        if (row.output?.preparedResponse && Object.entries(row.output.preparedResponse).some(([key, value]) => JSON.stringify(value) !== JSON.stringify((output.preparedResponse as Record<string, unknown>)?.[key]))) return [result];
         row.output = output;
         return [{ ...result, prepared: true }];
       }
@@ -573,6 +573,17 @@ describe("document collaboration request receipts", () => {
     expect(row.status).toBe('RUNNING'); expect(mocks.append).not.toHaveBeenCalled();
   });
 
+  it('adds a final receipt to a paid queued checkpoint without changing its existing content', async () => {
+    const { row, request } = await runningQueuedCheckpoint();
+    expect(await prepareDocumentRequestResponse(request)).toBe(true);
+    const expanded = { ...request.response, singleGeneration: { fingerprint: 'scope', raw: '{"message":"answer"}' } };
+    expect(await prepareDocumentRequestResponse({ ...request, response: expanded })).toBe(true);
+    expect(await prepareDocumentRequestResponse({ ...request, response: { ...expanded, body: { result: { message: 'answer' } } } })).toBe(true);
+    expect(await prepareDocumentRequestResponse({ ...request, response: { ...expanded, singleGeneration: { fingerprint: 'scope', raw: 'changed paid bytes' } } })).toBe(false);
+    expect(row.output).toMatchObject({ preparedResponse: { singleGeneration: { raw: '{"message":"answer"}' } } });
+    expect(mocks.db.$queryRaw.mock.calls[1][0].join('')).toContain('jsonb_each');
+  });
+
   it.each(['token', 'courseId', 'studentId', 'participationId', 'requestId', 'stageKey', 'workspaceKind', 'conversationId', 'threadStageKey', 'fingerprint', 'documentVersion', 'intent'] as const)('rejects a queued checkpoint with changed %s', async field => {
     const { row, request } = await runningQueuedCheckpoint();
     expect(await prepareDocumentRequestResponse({ ...request, [field]: 'foreign' })).toBe(false);
@@ -846,7 +857,7 @@ describe("document collaboration request receipts", () => {
   it.each([
     ["AI_COLLABORATION_TIMEOUT", "超时", true],
     ["AI_COLLABORATION_RATE_LIMITED", "请求较多", true],
-    ["AI_RESPONSE_INVALID_STRUCTURE", "格式", true],
+    ["AI_RESPONSE_INVALID_STRUCTURE", "格式", false],
     ["AI_DISCUSSION_REVIEW_FAILED", "事实与推理检查", false],
     ["AI_DELEGATED_DELIVERY_INCOMPLETE", "请调整问题后重新发送", false],
     ["AI_COLLABORATION_INPUT_REJECTED", "编辑原消息", false],

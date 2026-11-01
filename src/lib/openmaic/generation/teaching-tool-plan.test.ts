@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Action } from '@openmaic/lib/types/action';
 import type { SceneOutline, TeachingToolPlanItem } from '@openmaic/lib/types/generation';
 import { compileWhiteboardDiagram, whiteboardDiagramElementId, type WhiteboardDiagram } from '../whiteboard/diagram';
+import { compileWhiteboardReasoning, type WhiteboardFormulaMeasurements, type WhiteboardReasoning } from '../whiteboard/reasoning';
 import { splitLongSpeechActions } from '../audio/tts-utils';
 import { normalizeWhiteboardActionLayout } from './whiteboard-layout';
 import {
@@ -343,5 +344,88 @@ describe('progressive diagram teaching-tool contracts', () => {
     const shifted = split.map((action) => action.type === 'wb_draw_text' && action.elementId === whiteboardDiagramElementId('diagram', 'learner')
       ? { ...action, speechId: 'speech_tts_1', speechAnchor: { quote: '学习者分析', occurrence: 0 } } : action);
     expect(findWhiteboardPlanIssues(originalPlan, shifted).length).toBeGreaterThan(0);
+  });
+});
+
+
+describe('measured reasoning teaching-tool contracts', () => {
+  const at = (quote: string) => ({ speechId: 'reasoning-speech', speechAnchor: { quote, occurrence: 0 } });
+  const narration: Action = { id: 'reasoning-speech', type: 'speech', text: '先看已知条件。再做第一步。然后得到结论。最后返回幻灯片。' };
+  const plan = (reasoning: WhiteboardReasoning): TeachingToolPlanItem => ({ id: 'reasoning-test:plan', tool: 'whiteboard',
+    trigger: '先看已知条件', purpose: '解释条件如何支持结论', content: ['已知条件'], required: true,
+    whiteboard: { title: '逐步推演', reasoning,
+      teaching: { question: '条件如何支持结论？', reason: '看清中间变化', representation: 'worked-example', sourceBasis: ['条件成立时可依规则推演。'] },
+      steps: [{ reveal: ['given'], ...at('先看已知条件') }, { reveal: ['change'], ...at('再做第一步') },
+        { reveal: ['answer'], ...at('然后得到结论') }], exit: at('最后返回幻灯片') } });
+  const formulas = (): WhiteboardReasoning => ({ objects: [
+    { key: 'given', kind: 'text', role: 'condition', content: '已知条件' },
+    { key: 'change', kind: 'formula', role: 'step', latex: '2x=4', dependsOn: ['given'] },
+    { key: 'answer', kind: 'formula', role: 'conclusion', latex: 'x=2', dependsOn: ['change'] },
+  ] });
+  const measured: WhiteboardFormulaMeasurements = { '2x=4': { width: 150, height: 40 }, 'x=2': { width: 100, height: 40 } };
+  const compile = (value: TeachingToolPlanItem, formulaMeasurements?: WhiteboardFormulaMeasurements): Action[] => {
+    const board = value.whiteboard!;
+    return [...compileWhiteboardReasoning({ id: 'reasoning-test', title: board.title, teaching: board.teaching,
+      reasoning: board.reasoning!, steps: board.steps.map((step) => ({ ...step, reveal: step.reveal ?? [] })),
+      exit: board.exit, formulaMeasurements }).actions, narration];
+  };
+
+  it('reuses saved formula dimensions and accepts explicit authoring measurements without changing them', () => {
+    const value = plan(formulas());
+    const actions = compile(value, measured);
+    const before = structuredClone(measured);
+    expect(findWhiteboardPlanIssues(value, actions)).toEqual([]);
+    expect(findWhiteboardPlanIssues(value, actions, measured)).toEqual([]);
+    expect(measured).toEqual(before);
+  });
+
+  it('reports a missing formula draw without inventing a measurement failure when its measurement is known', () => {
+    const value = plan(formulas());
+    const actions = compile(value, measured).filter((action) => action.type !== 'wb_draw_latex' || action.latex !== 'x=2');
+    const issues = findWhiteboardPlanIssues(value, actions, measured);
+    expect(issues).toContainEqual(expect.stringContaining('缺少推演内容'));
+    expect(issues.some((issue) => issue.includes('缺少实际渲染度量'))).toBe(false);
+    // A server restore with neither a draw nor measurement must stay honest.
+    expect(findWhiteboardPlanIssues(value, actions)).toContainEqual(expect.stringContaining('缺少实际渲染度量'));
+  });
+
+  it('retains the actual capacity diagnosis for a measured formula that could not be drawn', () => {
+    const value = plan(formulas());
+    const oversize = { ...measured, 'x=2': { width: 950, height: 40 } };
+    const actions = compile(value, oversize);
+    expect(actions.some((action) => action.type === 'wb_draw_latex' && action.latex === 'x=2')).toBe(false);
+    const issues = findWhiteboardPlanIssues(value, actions, oversize);
+    expect(issues).toContainEqual(expect.stringContaining('超出单板容量'));
+    expect(issues.some((issue) => issue.includes('缺少实际渲染度量'))).toBe(false);
+  });
+
+  const codeReasoning = (evolution = false): WhiteboardReasoning => ({ objects: [
+    { key: 'given', kind: 'text', role: 'condition', content: '已知条件' },
+    { key: 'change', kind: 'code', role: 'step', code: 'count = 0', language: 'python', dependsOn: ['given'] },
+    { key: 'answer', kind: 'code', role: 'conclusion', code: evolution ? 'count = 1' : 'count = 0', language: 'python',
+      dependsOn: ['change'], ...(evolution ? { replaces: 'change' } : {}) },
+  ] });
+
+  it.each([false, true])('audits separate equal-text code blocks and shared-identity code evolution (evolution=%s)', (evolution) => {
+    const value = plan(codeReasoning(evolution));
+    expect(findWhiteboardPlanIssues(value, compile(value))).toEqual([]);
+  });
+
+  it('rejects a restored plan whose valid anchors put the conclusion before its premise or return too early', () => {
+    const reversed = plan(codeReasoning());
+    reversed.whiteboard!.steps[1] = { ...reversed.whiteboard!.steps[1], ...at('然后得到结论') };
+    reversed.whiteboard!.steps[2] = { ...reversed.whiteboard!.steps[2], ...at('再做第一步') };
+    expect(findWhiteboardPlanIssues(reversed, compile(reversed))).toContainEqual(expect.stringContaining('推演步骤与实际讲词顺序不一致'));
+    const earlyExit = plan(codeReasoning());
+    earlyExit.whiteboard!.exit = at('再做第一步');
+    expect(findWhiteboardPlanIssues(earlyExit, compile(earlyExit))).toContainEqual(expect.stringContaining('推演步骤位于返回 PPT 之后'));
+  });
+
+  it('detects an early code leak with an unrelated action ID while keeping the later correct reveal', () => {
+    const value = plan(codeReasoning());
+    const actions = compile(value);
+    const target = actions.find((action) => action.type === 'wb_draw_code' && action.elementId?.endsWith(':answer'))!;
+    const leaked: Action = { ...target, id: 'unrelated-action-id', ...at('先看已知条件') };
+    expect(findWhiteboardPlanIssues(value, [leaked, ...actions])).toContainEqual(expect.stringContaining('answer”未在指定步骤首次显示'));
   });
 });

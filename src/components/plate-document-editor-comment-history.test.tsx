@@ -222,6 +222,37 @@ describe('AI comment decorations preserve real document history', () => {
     expect(mainEditor().history.undos).toHaveLength(0);
   });
 
+  it('hydrates verified AI comment references and operation status without changing the document or edit history', async () => {
+    const onChange = vi.fn();
+    const supportedThread: DocumentAiCommentThread = {
+      ...thread,
+      comments: [{ ...thread.comments[0], support: {
+        responseVersion: 2,
+        sources: [{ id: 'lecture:scene-1', type: 'lecture', title: '证据核对', locator: '本课第二小节', excerpt: '原始记录与汇总须保持一致。' }],
+        knowledgePointIds: [], knowledgePoints: [], retrievalStatus: 'textbook-supported',
+        nextAction: '对照日志核对汇总表中的对应行。',
+        operationError: '这次修改范围无法定位，尚未应用修改。',
+      } }],
+    };
+    const view = render(<Harness threads={[supportedThread]} onChange={onChange} />);
+    const marker = await view.findByRole('button', { name: markerName });
+    fireEvent.click(marker);
+    expect(await view.findByText(thread.comments[0].content)).toBeTruthy();
+    expect(view.getByRole('status')).toHaveTextContent('这次修改范围无法定位，尚未应用修改。');
+    expect(view.getByText(/可以先做：/).closest('p')).toHaveTextContent('可以先做：对照日志核对汇总表中的对应行。');
+    const reference = view.getByRole('link', { name: '查看参考 1：证据核对' });
+    const source = document.getElementById(reference.getAttribute('href')!.slice(1));
+    expect(source?.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(reference);
+    expect(source?.closest('details')).toHaveAttribute('open');
+    expect(document.activeElement).toBe(source);
+    expect(view.getByText('讲授片段 · 本课第二小节')).toBeTruthy();
+    expect(view.queryByText('lecture:scene-1')).toBeNull();
+    expect(body()).toEqual([original]);
+    expect(mainEditor().history.undos).toHaveLength(0);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
   it('continues to put actual student comment edits into normal Undo/Redo history', async () => {
     const view = render(<Harness />);
     await view.findByRole('button', { name: markerName });

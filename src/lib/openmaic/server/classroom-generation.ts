@@ -48,7 +48,7 @@ import {
   withTeachingSlideGuidance,
   restoreTeachingSemanticElementIds,
 } from '@openmaic/lib/generation/teaching-narration';
-import { generateManuscriptVisualActions, MANUSCRIPT_VISUAL_ACTION_VERSION } from '../generation/manuscript-visual-actions';
+import { generateManuscriptVisualActions, MANUSCRIPT_VISUAL_ACTION_VERSION, REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION } from '../generation/manuscript-visual-actions';
 import { findWhiteboardPlanIssues } from '../generation/teaching-tool-plan';
 import { pagePresentationContent } from '../generation/adopted-page-content';
 import type { NarrationModuleOutput } from '@openmaic/lib/generation/action-binding-types';
@@ -169,6 +169,8 @@ type GeneratedSceneContent = GeneratedSlideContent
 export function contentRetryBudget(_type: SceneOutline['type']): number { return 0; }
 
 export interface GenerateClassroomInput {
+  /** Pinned only when a new task is submitted; missing means the legacy board contract. */
+  whiteboardTeachingPolicy?: 'reasoning-board-v1';
   /** Exact teacher-selected LLM locked when the generation job is created. */
   generationModelString?: string;
   teachingSourceContext?: string;
@@ -210,6 +212,11 @@ export interface GenerateClassroomInput {
   ttsSpeed?: number;
   ttsLanguage?: string;
   agentMode?: 'default' | 'generate';
+}
+
+export function resolveManuscriptVisualActionVersion(input: Pick<GenerateClassroomInput, 'whiteboardTeachingPolicy'>): string {
+  return input.whiteboardTeachingPolicy === 'reasoning-board-v1'
+    ? REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION : MANUSCRIPT_VISUAL_ACTION_VERSION;
 }
 
 type TextbookImageInput = NonNullable<GenerateClassroomInput['textbookImages']>[number];
@@ -1155,7 +1162,10 @@ async function generateClassroomInternal(
     timeoutMs: resolveLlmRequestTimeoutMs('page-generation'),
   }), 'search-query', generationModelFingerprint, options);
 
+  const reasoningPolicy = input.whiteboardTeachingPolicy === 'reasoning-board-v1';
+  const visualActionVersion = resolveManuscriptVisualActionVersion(input);
   const requirements: UserRequirements = {
+    ...(input.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: input.whiteboardTeachingPolicy } : {}),
     requirement,
     teachingSourceContext: input.teachingSourceContext,
     generationMode: input.generationMode,
@@ -1989,7 +1999,7 @@ async function generateClassroomInternal(
               generationModelFingerprint, fingerprint);
             if (identityCheckpoint && isUsableCompletedScene(identityCheckpoint, safeOutline.type)
               && (!usesFirstPassNarration || identityCheckpoint.narrationRevision === COURSE_GENERATION_POLICY_VERSION)) {
-              if (!manuscriptVisualActions || identityCheckpoint.visualActionRevision === MANUSCRIPT_VISUAL_ACTION_VERSION) {
+              if (!manuscriptVisualActions || identityCheckpoint.visualActionRevision === visualActionVersion) {
                 identityCheckpoint = { ...identityCheckpoint, order: safeOutline.order, title: safeOutline.title };
                 await options.onSceneCompleted?.(safeOutline, identityCheckpoint, index,
                   generationModelFingerprint, pageInputFingerprint);
@@ -2010,7 +2020,7 @@ async function generateClassroomInternal(
           log.warn(
             `Ignoring checkpoint "${safeOutline.title}" because its generation policy is not ${COURSE_GENERATION_POLICY_VERSION}`,
           );
-        } else if (manuscriptVisualActions && checkpoint.visualActionRevision !== MANUSCRIPT_VISUAL_ACTION_VERSION) {
+        } else if (manuscriptVisualActions && checkpoint.visualActionRevision !== visualActionVersion) {
           log.info(`Reusing page and media for "${safeOutline.title}" while upgrading visual actions`);
         } else if (isUsableCompletedScene(checkpoint, safeOutline.type)) {
           completePageStage(index, 'content');
@@ -2400,7 +2410,7 @@ async function generateClassroomInternal(
         ? JSON.stringify({ ...originalVisualSources, ...(fallbackVisualSource ? { additionalSourceContext: fallbackVisualSource } : {}) })
         : undefined;
       if (fallbackVisualSource?.partial) recordQualityDiagnostic(`${safeOutline.title}：白板采用相关来源片段，完整来源未绑定到本页`);
-      const visualActionPolicy = manuscriptVisualActions ? { visualActionPolicy: MANUSCRIPT_VISUAL_ACTION_VERSION,
+      const visualActionPolicy = manuscriptVisualActions ? { visualActionPolicy: visualActionVersion,
         visualSourceContext } : {};
       const actionInputFingerprint = fingerprintGenerationValue({
         ...visualActionPolicy,
@@ -2423,12 +2433,24 @@ async function generateClassroomInternal(
         }))];
       const contextualActionAiCall = recordStageAuthoringResponse(withCourseGenerationAiCallContext(
         actionAiCall, await pageCallContext(index, 'actions', actionInputFingerprint, legacyActionInputFingerprint),
-      ), safeOutline, 'actions', actionInputFingerprint, 'scene-actions');
+      ), safeOutline, 'actions', actionInputFingerprint, 'scene-actions', [], reasoningPolicy ? actionInputFingerprint : undefined);
+      const whiteboardRepairFingerprint = fingerprintGenerationValue({ actionInputFingerprint,
+        whiteboardRepairPolicy: 'reasoning-board-v1-local-repair' });
+      // A bounded local repair is its own durable request. Reusing the initial
+      // context would replay its saved draft or spend an already-started budget.
+      const repairAiCall: AICallFn | undefined = reasoningPolicy ? async (system, prompt, images) => {
+        const repairContext = await pageCallContext(index, 'actions', whiteboardRepairFingerprint);
+        const call = withCourseGenerationAiCallContext(actionAiCall, { ...repairContext,
+          onResponse: (response) => repairContext.onResponse({ ...response, source: 'scene-whiteboard-repair' }),
+        });
+        return recordStageAuthoringResponse(call, safeOutline, 'actions', whiteboardRepairFingerprint,
+          'scene-whiteboard-repair', [], actionInputFingerprint)(system, prompt, images);
+      } : undefined;
       await reportPageStage(index, safeOutline.title, 'actions');
       const restoredActionsPayload = await loadStage('actions', actionInputFingerprint, completedActionFingerprints);
       let actions = restoredActionsPayload
         && typeof restoredActionsPayload === 'object'
-        && (!manuscriptVisualActions || (restoredActionsPayload as { visualActionRevision?: string }).visualActionRevision === MANUSCRIPT_VISUAL_ACTION_VERSION)
+        && (!manuscriptVisualActions || (restoredActionsPayload as { visualActionRevision?: string }).visualActionRevision === visualActionVersion)
         && isActionList((restoredActionsPayload as { actions?: unknown }).actions)
         ? (restoredActionsPayload as { actions: Action[] }).actions
         : null;
@@ -2443,7 +2465,7 @@ async function generateClassroomInternal(
           const compiled = manuscriptVisualActions
             ? await validateAuthoringResponse(safeOutline, 'actions', actionInputFingerprint,
                 () => generateManuscriptVisualActions({ outline: safeOutline, content, narration: teachingNarration,
-                  aiCall: contextualActionAiCall, teachingSourceContext: visualSourceContext }))
+                  aiCall: contextualActionAiCall, repairAiCall, teachingSourceContext: visualSourceContext, reasoningPolicy }))
             : compileTeachingNarrationActions({ outline: safeOutline, content, narration: teachingNarration });
           actions = compiled.actions;
           adoptedToolPlan = compiled.teachingToolPlan;
@@ -2531,7 +2553,7 @@ async function generateClassroomInternal(
       let scene = usesFirstPassNarration
         ? { ...assembledScene, narrationRevision: COURSE_GENERATION_POLICY_VERSION }
         : assembledScene;
-      if (manuscriptVisualActions) scene = { ...scene, visualActionRevision: MANUSCRIPT_VISUAL_ACTION_VERSION };
+      if (manuscriptVisualActions) scene = { ...scene, visualActionRevision: visualActionVersion };
       // The section stages above compile and persist the current content and narration.
       // Reassembly still represents the same page. Retain its stable identity
       // and reuse only media whose speech ID and exact text remain unchanged.
@@ -2550,7 +2572,7 @@ async function generateClassroomInternal(
       if (manuscriptVisualActions && (!restoredActionsValid || fingerprintGenerationValue(scene.actions) !== fingerprintGenerationValue(actions))) {
         await saveStage('actions', { actions: scene.actions,
           ...(adoptedToolPlan ? { teachingToolPlan: adoptedToolPlan } : {}),
-          ...(manuscriptVisualActions ? { visualActionRevision: MANUSCRIPT_VISUAL_ACTION_VERSION } : {}) }, actionInputFingerprint);
+          ...(manuscriptVisualActions ? { visualActionRevision: visualActionVersion } : {}) }, actionInputFingerprint);
       }
       await options.onSceneCompleted?.(
         safeOutline,

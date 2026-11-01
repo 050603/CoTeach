@@ -78,7 +78,7 @@ function StudentClassroomContent() {
   if (!hydrated) {
     return (
       <DashboardShell role="student" userName={displayName} variant="bare">
-        <div className="grid place-items-center py-20 text-stone-500">加载中...</div>
+        <div className="grid place-items-center py-20 text-[var(--pbl-text-muted)]">加载中...</div>
       </DashboardShell>
     );
   }
@@ -91,7 +91,7 @@ function StudentClassroomContent() {
             <LogIn size={26} />
           </div>
           <h1 className="mt-4 text-2xl font-bold">未找到课堂</h1>
-          <p className="mt-2 text-sm text-stone-500">该课堂不存在，或已被教师移除。</p>
+          <p className="mt-2 text-sm text-[var(--pbl-text-muted)]">该课堂不存在，或已被教师移除。</p>
           <PrimaryButton className="mt-6 h-11 px-6" onClick={() => router.replace("/student")}>
             返回学生端
           </PrimaryButton>
@@ -132,7 +132,7 @@ function StudentClassroomContent() {
         studentClassroomCourse={course}
         hideCourseSwitcher
       >
-        <div className="grid min-h-72 place-items-center text-sm text-stone-500">
+        <div className="grid min-h-72 place-items-center text-sm text-[var(--pbl-text-muted)]">
           <span className="inline-flex items-center gap-2">正在进入项目实践协作工作台…</span>
         </div>
       </DashboardShell>
@@ -182,7 +182,7 @@ function StudentClassroomContent() {
               {optionalProjection && !optionalProjectionOpen ? (
                 <div ref={optionalProjectionEntry} className="overflow-hidden rounded-[var(--radius-lg)] border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)]/80">
                   <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-                    <div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-full bg-white text-[var(--pbl-teacher)]"><MonitorUp size={18} /></span><div><p className="font-bold text-stone-900">教师正在投屏：{optionalProjection.title}</p><p className="text-xs text-[var(--pbl-teacher)]">你可以继续当前任务，也可以打开只读实时演示。</p></div></div>
+                    <div className="flex items-center gap-3"><span className="grid h-9 w-9 place-items-center rounded-full bg-[var(--pbl-surface)] text-[var(--pbl-teacher)]"><MonitorUp size={18} /></span><div><p className="font-bold text-[var(--pbl-text-strong)]">教师正在投屏：{optionalProjection.title}</p><p className="text-xs text-[var(--pbl-teacher)]">你可以继续当前任务，也可以打开只读实时演示。</p></div></div>
                     <PrimaryButton onClick={() => setOptionalProjectionOpen(true)} type="button" variant="outline"><MonitorUp size={15} />查看投屏</PrimaryButton>
                   </div>
                 </div>
@@ -196,7 +196,7 @@ function StudentClassroomContent() {
                 />
               ) : null}
               {uploadedProjection || teacherPlayerOpen ? null : <section className={activeStageKey === "ai-learning"
-                ? "min-h-0 flex-1 overflow-hidden rounded-[var(--radius-lg)] border border-blue-100 bg-[linear-gradient(180deg,#f8fbff_0%,#ffffff_42%)] shadow-[0_16px_42px_rgba(30,64,175,0.08)]"
+                ? "min-h-0 flex-1 overflow-hidden rounded-[var(--radius-lg)] border border-blue-100 bg-[var(--pbl-bg)] shadow-[0_16px_42px_rgba(30,64,175,0.08)]"
                 : "min-w-0 rounded-[var(--radius-lg)]"}>
                 <StudentStageView
                   course={course}
@@ -236,15 +236,15 @@ function AiCollaborationExperimentEntry({
   const isCode = artifactMode === "python" || artifactMode === "c";
   const modeLabel = artifactMode === "python" ? "Python 代码" : artifactMode === "c" ? "C 语言代码" : isOther ? "其他成果" : "文档成果";
   return (
-    <section className="classroom-stage flex flex-col gap-4 rounded-[var(--radius-lg)] border border-[var(--pbl-student-border)] bg-white p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-5">
+    <section className="classroom-stage flex flex-col gap-4 rounded-[var(--radius-lg)] border border-[var(--pbl-student-border)] bg-[var(--pbl-surface)] p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between sm:p-5">
       <div className="flex min-w-0 items-start gap-3">
         <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-[var(--pbl-ai)] text-white shadow-sm">
           <FilePenLine size={21} />
         </span>
         <div>
           <p className="text-[11px] font-bold uppercase tracking-[.14em] text-[var(--pbl-student)]">教师已设置 · {modeLabel}</p>
-          <h2 className="mt-1 text-base font-bold text-stone-950">{isOther ? "在本机制作作品，AI 组员继续提供支持" : isCode ? "边编写代码，边和 AI 小组成员协作" : "边写项目文档，边和 AI 小组成员协作"}</h2>
-          <p className="mt-1 text-sm leading-6 text-stone-600">{isOther ? "可以用 AI 查资料、探讨问题和构建思路；完成后在当前任务区上传作品文件。" : `讨论、检查和整理都围绕正在编辑的${isCode ? "代码项目" : "文档"}进行；实际修改仍由你确认。`}</p>
+          <h2 className="mt-1 text-base font-bold text-[var(--pbl-text-strong)]">{isOther ? "在本机制作作品，AI 组员继续提供支持" : isCode ? "边编写代码，边和 AI 小组成员协作" : "边写项目文档，边和 AI 小组成员协作"}</h2>
+          <p className="mt-1 text-sm leading-6 text-[var(--pbl-text-muted)]">{isOther ? "可以用 AI 查资料、探讨问题和构建思路；完成后在当前任务区上传作品文件。" : `讨论、检查和整理都围绕正在编辑的${isCode ? "代码项目" : "文档"}进行；实际修改仍由你确认。`}</p>
         </div>
       </div>
       {onOpen ? <PrimaryButton className="h-11 shrink-0 px-5" onClick={onOpen} type="button">

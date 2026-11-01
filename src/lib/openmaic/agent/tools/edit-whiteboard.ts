@@ -35,7 +35,7 @@ export function makeEditWhiteboardTool(deps: Pick<RegenerateActionsDeps, 'getSce
       'wb_draw_latex {latex,x,y,width?,height?,color?}; wb_draw_table {x,y,width,height,data:string[][],theme?:{color}}; ' +
       'wb_draw_chart {chartType:bar|column|line|pie|ring|area|radar|scatter,x,y,width,height,data:{labels:string[],legends:string[],series:number[][]}}; ' +
       'wb_draw_line {startX,startY,endX,endY,startAnchor?:{elementId,side:top|right|bottom|left|center},endAnchor?:{elementId,side},color?,width?,points?:[""|"arrow",""|"arrow"]}; ' +
-      'wb_draw_code {language,code,x,y,width?,height?,fileName?}; wb_edit_code {elementId,operation:insert_after|insert_before|delete_lines|replace_lines,lineId?,lineIds?,content?}; ' +
+      'wb_draw_code {language,code,x,y,width?,height?,fontSize?,fileName?}; wb_edit_code {elementId,operation:insert_after|insert_before|delete_lines|replace_lines,lineId?,lineIds?,content?}; ' +
       'wb_clear {}; wb_delete {elementId}. Draw actions accept elementId. Delete/edit only an element drawn earlier in this replacement board and still visible. ' +
       'Use existing uploaded or HTTP(S) image URLs; never invent URLs. To retain an elided embedded image, keep its step id and omit src. ' +
       'Keep existing ids for retained steps. New ids are assigned if omitted. Never include lifecycle, spotlight, laser, video, discussion, widget actions, or audio references. ' +

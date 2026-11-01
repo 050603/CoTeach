@@ -62,6 +62,8 @@
   font-size: 11px;
 }
 
+:global(.dark) .mindMapToolbar > span { color: #a8cfc0; }
+
 .mindMapCanvas {
   display: none;
   flex: 1;
@@ -76,7 +78,6 @@
   .railWithMindMap[data-mind-map-condensed='true'] { grid-template-rows: minmax(0, 1fr) 44px; }
   [data-mind-map-condensed='true'] .mindMapCanvas { display: none; }
   [data-mind-map-condensed='true'] .mindMapPreview { height: 44px; }
-  :global(.dark) .mindMapToolbar > span { color: #a8cfc0; }
 }
 
 .graphDialog {
@@ -95,7 +96,7 @@
 .graphHeader {
   flex-shrink: 0;
   padding: 16px 64px 14px 24px;
-  background: #fff;
+  background: var(--pbl-surface, #fff);
 }
 
 .graphViewport {

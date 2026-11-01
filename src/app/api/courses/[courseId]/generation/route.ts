@@ -207,7 +207,9 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
     enableVideoGeneration: body.enableVideoGeneration,
     enableTTS: body.enableTTS,
   });
-  const requestJson = body as unknown as Prisma.InputJsonValue;
+  // POST creates a fresh request. Recovery endpoints retain the stored policy,
+  // including its absence on legacy jobs.
+  const requestJson = { ...body, whiteboardTeachingPolicy: 'reasoning-board-v1' } as unknown as Prisma.InputJsonValue;
   let job = await contentGenerationJobs.findUnique({ where: { courseId } });
 
   if (!job) {

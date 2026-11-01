@@ -307,6 +307,7 @@ describe("resource-package design generation admission", () => {
       checkpointPolicy: { steps: ['design-authoring:spoken-section:1', 'course-design-attempt:spoken-section:1', 'course-design:spoken-section:1'] },
       data: { tokenUsage: 12345, tokenUsageCalls: 3 },
     });
+    expect(mocks.replace.mock.calls[0][0].data.request).not.toHaveProperty('whiteboardTeachingPolicy');
   });
 
   it('rejects mixed sources and changed reference files before enqueuing a task', async () => {
@@ -339,6 +340,7 @@ describe("resource-package design generation admission", () => {
     expect(mocks.resolve).toHaveBeenCalledWith("course-1", "package-1", 3, "teacher-1");
     expect(mocks.create.mock.calls[0][0].data.request).toMatchObject({
       teacherBrief: "",
+      whiteboardTeachingPolicy: "reasoning-board-v1",
       generationModelString: "deepseek:deepseek-v4-flash",
       resourcePackage,
       referenceMaterials: [material],
@@ -392,7 +394,7 @@ describe("resource-package design generation admission", () => {
     expect(response.status).toBe(202);
     expect(mocks.replace.mock.calls[0][0]).toMatchObject({
       checkpointPolicy: "all",
-      data: { request: expect.objectContaining({ assessmentMode: "adaptive" }) },
+      data: { request: expect.objectContaining({ assessmentMode: "adaptive", whiteboardTeachingPolicy: "reasoning-board-v1" }) },
     });
     expect(await response.json()).toMatchObject({ job: { requestPreview: { assessmentMode: "adaptive" } } });
   });

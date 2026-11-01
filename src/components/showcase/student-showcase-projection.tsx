@@ -48,11 +48,11 @@ export function StudentShowcaseProjection({ presentation }: { presentation: Show
     title: presentation.artifactTitle, sequence: 0, submittedAt: presentation.startedAt ?? presentation.requestedAt,
     displayModes: presentation.artifactKind === "pdf" ? ["continuous", "slides"] : ["continuous"] };
   return createPortal(<section role="dialog" aria-modal="true" aria-label={`全班作品展示：${presentation.artifactTitle}`}
-    data-testid="student-showcase-projection" className="fixed inset-0 z-[180] flex h-dvh min-h-0 flex-col bg-white text-stone-800">
-    <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-stone-200 px-3 py-1.5 sm:px-5">
+    data-testid="student-showcase-projection" className="fixed inset-0 z-[180] flex h-dvh min-h-0 flex-col bg-[var(--pbl-surface)] text-[var(--pbl-text)]">
+    <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b border-[var(--pbl-border)] px-3 py-1.5 sm:px-5">
       <strong className="text-[var(--pbl-student)]">{presentation.studentName ?? "当前学生"} · 正在汇报</strong>
       <span className="min-w-0 flex-1 truncate text-sm">{presentation.artifactTitle}</span>
-      <span className="text-xs text-stone-500" aria-live="polite">{loadState === "error" ? "作品加载失败，请重试" : loadState === "loading" ? "正在打开作品…" : "跟随教师展示"}</span>
+      <span className="text-xs text-[var(--pbl-text-muted)]" aria-live="polite">{loadState === "error" ? "作品加载失败，请重试" : loadState === "loading" ? "正在打开作品…" : "跟随教师展示"}</span>
     </header>
     <div className="min-h-0 flex-1"><ShowcaseArtifactViewer key={artifact.versionId} courseId={presentation.courseId} artifact={artifact}
       mode="follower" presentation={presentation} presentationLayout onLoadStateChange={record} /></div>

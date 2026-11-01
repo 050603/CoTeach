@@ -4,6 +4,7 @@ import {
   areDocumentCommentIssuesEquivalent,
   assessProactiveDocumentComment,
   buildBatchProactiveDocumentCommentPrompts,
+  buildDocumentCommentReplyPrompts,
   buildProactiveDocumentCommentPrompts,
   documentParagraphVersionFingerprint,
   isReviewableDocumentParagraph,
@@ -435,7 +436,35 @@ describe('document comment collaboration policy', () => {
     }, '重复句。中间内容。重复句。')).toEqual({
       kind: 'discussion',
       message: '准备删除。',
+      operationError: '这次修改建议无法准确定位到批注原文，已保留回复，尚未应用修改。',
     });
+  });
+
+  it('uses the same course evidence and v2 natural reply contract in comment follow-ups', () => {
+    const prompts = buildDocumentCommentReplyPrompts({
+      course, studentId: 'student-1', stageKey: 'make', documentText: '当前作品。', targetText: '当前作品。',
+      history: [], studentReply: '这里为什么不对？', projectSupportContext: '【已公布评价要求】结论需要记录支持。',
+    });
+    expect(prompts.system).toContain('完整且唯一');
+    expect(prompts.system).toContain('不预估分数');
+    expect(prompts.user).toContain('结论需要记录支持');
+  });
+
+  it('keeps a v2 comment explanation intact and reports invalid edits without losing the reply', () => {
+    const message = `这段的问题在于来源与判断的关系。${'保留完整解释。'.repeat(250)}`;
+    const response = normalizeDocumentCommentReply({
+      kind: 'edit-suggestion', message, support: { responseVersion: 2 },
+      suggestion: { operation: 'replace', targetText: '不存在的句子', replacement: '新句子', reason: '不应覆盖正文' },
+    }, '实际锚定原文。');
+    expect(response?.message).toBe(message);
+    expect(response?.suggestion).toBeUndefined();
+    expect(response?.operationError).toContain('尚未应用修改');
+    const valid = normalizeDocumentCommentReply({
+      kind: 'edit-suggestion', message, support: { responseVersion: 2 },
+      suggestion: { operation: 'replace', targetText: '实际锚定原文。', replacement: '改后的原文。', reason: '仅调整表达。' },
+    }, '实际锚定原文。');
+    expect(valid?.message).toBe(message);
+    expect(valid?.suggestion).toMatchObject({ targetText: '实际锚定原文。' });
   });
 
   it('replaces punctuation-only edit reasons with a useful confirmation reason', () => {

@@ -54,6 +54,20 @@
   outline-offset: 2px;
 }
 
+:global(html[data-student-classroom-theme="dark"]) .number,
+:global(html[data-student-classroom-theme="dark"]) .markdown :global(button[data-streamdown="link"]:has(sup)) {
+  border-color: var(--pbl-ai-border);
+  background: var(--pbl-ai-soft);
+  color: var(--pbl-ai);
+}
+
+:global(html[data-student-classroom-theme="dark"]) .numberLink:hover,
+:global(html[data-student-classroom-theme="dark"]) .markdown :global(button[data-streamdown="link"]:has(sup):hover) {
+  border-color: var(--pbl-ai);
+  background: var(--pbl-surface-raised);
+  color: var(--pbl-ai-hover);
+}
+
 @media (pointer: coarse) {
   .markdown :global(button[data-streamdown="link"]:has(sup)) {
     min-width: 24px;

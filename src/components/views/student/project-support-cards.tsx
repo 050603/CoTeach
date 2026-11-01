@@ -1,13 +1,15 @@
 "use client";
 
 import { useState, type MouseEvent } from "react";
-import { BookOpen, ChevronDown, ExternalLink, Globe2, Pencil, Save, Target, Trash2, X } from "lucide-react";
+import { BookOpen, ChevronDown, ClipboardCheck, ExternalLink, Globe2, Pencil, Presentation, Save, Target, Trash2, X } from "lucide-react";
 import type {
   ProjectMemoryEntry,
   ProjectMemoryKind,
   ProjectReplyBlock,
   ProjectSupportDetails,
+  ProjectSupportSource,
 } from "@/lib/ai-collaboration/project-support-types";
+import { cleanProjectReplyText } from "@/lib/ai-collaboration/project-support-types";
 import { formatDocumentReplyForDisplay } from "@/lib/ai-collaboration/document-reply-format";
 import { AiMemberMarkdown } from "./ai-member-markdown";
 import styles from "./project-citations.module.css";
@@ -90,9 +92,7 @@ function SourceCitationLinks({ content, sourceIds, sources, scope }: {
   const ids = sourceIds.filter((id) => !content.includes(id));
   if (!ids.length) return null;
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] text-stone-500">
-      <BookOpen aria-hidden="true" className="text-stone-400" size={12} />
-      <span className="mr-0.5">参考来源</span>
+    <div className="mt-1 inline-flex flex-wrap items-center gap-1 text-[11px] text-stone-500">
       {ids.flatMap((id) => {
         const index = sources.findIndex((source) => source.id === id);
         if (index < 0) return [];
@@ -121,11 +121,12 @@ const BLOCK_LABEL: Record<ProjectReplyBlock["type"], string> = {
   analysis: "现状分析",
   reason: "为什么",
   suggestion: "建议做法",
-  "next-step": "下一步",
+  "next-step": "可以先做：",
 };
 
 /** Only split old messages when they clearly contain several template headings. */
 export function projectReplyBlocksForDisplay(content: string, support?: ProjectSupportDetails): ProjectReplyBlock[] | undefined {
+  if (support?.responseVersion === 2) return undefined;
   if (support?.replyBlocks?.length) return support.replyBlocks;
   if (content.includes("```")) return undefined;
   const matches = [...content.matchAll(/(^|\n)[ \t]*(观察|具体观察|为什么重要|可执行支架|建议|下一步验证)[ \t]*[：:][ \t]*/gm)];
@@ -155,7 +156,7 @@ export function ProjectReplyContent({ content, support, citationScope = "reply",
   active?: boolean;
 }) {
   const display = formatDocumentReply ? formatDocumentReplyForDisplay : (value: string) => value;
-  const displayContent = display(content);
+  const displayContent = display(support?.responseVersion === 2 ? cleanProjectReplyText(content) : content);
   const blocks = projectReplyBlocksForDisplay(displayContent, support);
   const sources = support?.sources ?? [];
   if (!blocks?.length) return <>
@@ -166,9 +167,14 @@ export function ProjectReplyContent({ content, support, citationScope = "reply",
   return (
     <div className="min-w-0 space-y-3">
       {blocks.map((block, index) => (
-        <section className={index ? "border-t border-stone-100 pt-2.5" : ""} key={`${block.type}-${index}`}>
-          {BLOCK_LABEL[block.type] ? <h4 className="mb-1 text-[11px] font-semibold text-slate-600">{BLOCK_LABEL[block.type]}</h4> : null}
-          <ProjectCitedMarkdown active={active} citationScope={citationScope} content={display(block.content)} sources={sources} />
+        <section className={block.type === "next-step" ? "text-stone-600" : index ? "border-t border-stone-100 pt-2.5" : ""} key={`${block.type}-${index}`}>
+          {block.type === "next-step" ? <div className="flex items-start gap-1 text-[11px]">
+            <span className="shrink-0">可以先做：</span>
+            <ProjectCitedMarkdown active={active} citationScope={citationScope} content={display(block.content)} sources={sources} />
+          </div> : <>
+            {BLOCK_LABEL[block.type] ? <h4 className="mb-1 text-[11px] font-semibold text-slate-600">{BLOCK_LABEL[block.type]}</h4> : null}
+            <ProjectCitedMarkdown active={active} citationScope={citationScope} content={display(block.content)} sources={sources} />
+          </>}
           <SourceCitationLinks content={display(block.content)} scope={citationScope} sourceIds={block.sourceIds} sources={sources} />
         </section>
       ))}
@@ -177,36 +183,53 @@ export function ProjectReplyContent({ content, support, citationScope = "reply",
   );
 }
 
+const SOURCE_LABEL: Record<ProjectSupportSource["type"], string> = {
+  textbook: "教材原文",
+  web: "网页资料",
+  lecture: "讲授片段",
+  rubric: "评价要求",
+};
+
+const SOURCE_ICON = { textbook: BookOpen, web: Globe2, lecture: Presentation, rubric: ClipboardCheck };
+
+function actionForDisplay(support: ProjectSupportDetails, content: string): string | undefined {
+  if (projectReplyBlocksForDisplay(content, support)?.some((block) => block.type === "next-step")) return undefined;
+  const action = (support.responseVersion === 2 ? support.nextAction : support.nextStep)?.trim()
+    .replace(/^(?:可以先做|下一步验证|下一步)\s*[：:]\s*/u, "");
+  if (!action) return undefined;
+  const comparable = (value: string) => value.replace(/[\s\p{P}\p{S}]/gu, "").toLocaleLowerCase();
+  const body = support.responseVersion === 2 ? content : projectReplyBlocksForDisplay(content, support)
+    ?.map((block) => block.content).join("\n") || content;
+  return comparable(body).includes(comparable(action)) ? undefined : action;
+}
+
 export function ProjectSupportCard({ support, replyContent, citationScope = "reply" }: {
   support?: ProjectSupportDetails;
   replyContent?: string;
   citationScope?: string;
 }) {
   if (!support) return null;
-  const knowledgePoints = support.knowledgePoints ?? (support.knowledgePointIds ?? []).map((id) => ({ id, label: id }));
-  const hasNextStepBlock = projectReplyBlocksForDisplay(replyContent ?? "", support)?.some((block) => block.type === "next-step") ?? false;
-  const hasDetails = support.sources.length > 0 || knowledgePoints.length > 0 || (!hasNextStepBlock && support.nextStep);
-  if (!hasDetails) return null;
-  const textbookCount = support.sources.filter((source) => source.type === "textbook").length;
-  const webCount = support.sources.filter((source) => source.type === "web").length;
+  const nextAction = actionForDisplay(support, replyContent ?? "");
+  const operationError = support.operationError?.trim();
+  if (!support.sources.length && !nextAction && !operationError) return null;
   return (
-    <div className="mt-2 space-y-1.5 border-t border-stone-100 pt-2 text-[11px] leading-4">
+    <div className="mt-2 space-y-1.5 text-[11px] leading-4">
+      {operationError ? <p className="text-stone-600" role="status">{operationError}</p> : null}
+      {nextAction ? <p className="text-stone-600"><span>可以先做：</span>{nextAction}</p> : null}
       {support.sources.length ? (
-        <details className="rounded-lg border border-stone-200 bg-stone-50/80 px-2.5 py-2">
-          <summary className="flex cursor-pointer list-none items-center gap-1.5 font-semibold text-stone-700">
-            {textbookCount ? <BookOpen size={13} /> : <Globe2 size={13} />}
-            <span>
-              {textbookCount ? `${textbookCount} 条教材参考` : ""}
-              {textbookCount && webCount ? " · " : ""}
-              {webCount ? `${webCount} 条网页来源` : ""}
-            </span>
-            <ChevronDown className="ml-auto text-stone-400" size={13} />
+        <details className="border-t border-stone-100 pt-1.5">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 text-stone-500">
+            <BookOpen aria-hidden="true" size={12} />
+            <span>参考资料</span>
+            <ChevronDown aria-hidden="true" size={12} />
           </summary>
           <div className="mt-2 space-y-2">
-            {support.sources.map((source, index) => (
+            {support.sources.map((source, index) => {
+              const Icon = SOURCE_ICON[source.type];
+              return (
               <div className="scroll-mt-24 rounded-md bg-white px-2.5 py-2 ring-1 ring-stone-200" id={projectSourceAnchorId(citationScope, index)} key={source.id} tabIndex={-1}>
                 <div className="flex items-start gap-1.5 font-semibold text-stone-800">
-                  {source.type === "textbook" ? <BookOpen className="mt-0.5 shrink-0 text-blue-700" size={12} /> : <Globe2 className="mt-0.5 shrink-0 text-emerald-700" size={12} />}
+                  <Icon aria-hidden="true" className="mt-0.5 shrink-0 text-stone-500" size={12} />
                   <span className="min-w-0 flex-1">
                     <span className="mr-1.5 inline-flex align-middle"><ProjectSourceNumber number={index + 1} /></span>
                     {source.url ? (
@@ -214,29 +237,15 @@ export function ProjectSupportCard({ support, replyContent, citationScope = "rep
                         {source.title}<ExternalLink size={10} />
                       </a>
                     ) : source.title}
-                    {source.locator ? <span className="mt-0.5 block font-normal text-stone-500">{source.locator}</span> : null}
+                    <span className="mt-0.5 block font-normal text-stone-500">{SOURCE_LABEL[source.type]}{source.locator ? ` · ${source.locator}` : ""}</span>
                   </span>
                 </div>
                 <p className="mt-1 text-stone-600">{source.excerpt}</p>
               </div>
-            ))}
+              );
+            })}
           </div>
         </details>
-      ) : null}
-      {knowledgePoints.length ? (
-        <div className="rounded-lg bg-violet-50 px-2.5 py-2 text-violet-950">
-          <p className="font-semibold">本轮关联知识</p>
-          <div className="mt-1 flex flex-wrap gap-1">
-            {knowledgePoints.map((point) => <span className="rounded-full bg-white px-2 py-0.5 ring-1 ring-violet-200" key={point.id}>{point.label}</span>)}
-          </div>
-          <p className="mt-1 text-[10px] text-violet-700">如果这个关联不符合你当前的困难，可以在下一条消息中直接纠正 AI 组员。</p>
-        </div>
-      ) : null}
-      {support.nextStep && !hasNextStepBlock ? (
-        <div className="flex items-start gap-1.5 rounded-lg bg-blue-50 px-2.5 py-2 text-blue-900">
-          <Target className="mt-0.5 shrink-0" size={12} />
-          <span><strong className="font-semibold">下一步验证：</strong>{support.nextStep}</span>
-        </div>
       ) : null}
     </div>
   );

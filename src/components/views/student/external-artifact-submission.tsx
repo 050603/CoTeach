@@ -127,6 +127,7 @@ export function ExternalArtifactSubmission({ course, studentId }: { course: Cour
 
   return (
     <CollaborationDialog
+      light
       title="提交本地成果"
       trigger={
         <button className="inline-flex min-h-11 items-center justify-center gap-2 rounded-[var(--radius-sm)] bg-[var(--pbl-teacher)] px-3.5 text-[13px] font-semibold text-white transition hover:bg-[var(--pbl-teacher-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--pbl-student)]" type="button">

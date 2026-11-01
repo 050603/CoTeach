@@ -9,8 +9,8 @@ import {
   type DocumentRequestInput,
 } from "./document-request-store";
 
-// Bump when normalization or the two-stage suggestion contract changes.
-const SUGGESTION_VERSION = 1;
+// Bump when normalization or the single-generation suggestion contract changes.
+const SUGGESTION_VERSION = 2;
 
 export function buildDocumentSuggestionRequest(input: {
   courseId: string;
@@ -21,7 +21,7 @@ export function buildDocumentSuggestionRequest(input: {
   threadStageKey: string;
   documentHtml: string;
   generationPrompts: { system: string; user: string };
-  reviewPrompts: { system: string; user: string };
+  reviewPrompts?: { system: string; user: string };
   model: { endpoint: string; model: string };
 }): DocumentRequestInput {
   const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");

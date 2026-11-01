@@ -6,6 +6,7 @@ import {
 } from './diagram';
 import { auditWhiteboardLayout } from './layout';
 import { normalizeWhiteboardActionLayout } from '../generation/whiteboard-layout';
+import { projectWhiteboardActions } from './projection';
 
 const binding = (quote: string) => ({ speechId: 'speech', speechAnchor: { quote, occurrence: 0 } });
 const step = (quote: string, reveal: string[], emphasize?: string[]): WhiteboardDiagramStep => ({ ...binding(quote), reveal, ...(emphasize ? { emphasize } : {}) });
@@ -24,7 +25,97 @@ const branches: WhiteboardDiagram = { panels: [{ key: 'interaction-panel', kind:
   { key: 'community', label: '共同体', icon: 'group', lines: [{ key: 'community-rule', text: '按兴趣、能力、需求分组' }] },
 ], relations: ['goal', 'task', 'strategy', 'community'].map((key) => ({ key: `hub-${key}`, from: 'hub', to: key, kind: 'branch' })) }] };
 
+// Minimal semantic content from the isolated provider acceptance cases. The
+// regression needs these exact branches, feedback edge and full path strings.
+const thermostat: WhiteboardDiagram = { panels: [{ key: 'thermostat', title: '温度判断与循环', kind: 'flow', nodes: [
+  { key: 'target', label: '目标温度', lines: [{ key: 'target-value', text: '60℃' }], icon: 'target', role: 'source' },
+  { key: 'read', label: '读取当前温度 T', icon: 'task', role: 'focus' },
+  { key: 'decision', label: '判断 T<60℃', icon: 'strategy', role: 'focus' },
+  { key: 'heat', label: '启动加热', icon: 'task', role: 'focus' },
+  { key: 'wait', label: '等待 1 秒', icon: 'task', role: 'focus' },
+  { key: 'stop', label: 'T≥60℃ 分支', lines: [{ key: 'stop-action', text: '停止加热并结束本次控制' }], icon: 'check', role: 'result' },
+], relations: [
+  { key: 'target-decision', from: 'target', to: 'decision', kind: 'supports' },
+  { key: 'read-decision', from: 'read', to: 'decision', kind: 'supports' },
+  { key: 'decision-heat', from: 'decision', to: 'heat', kind: 'branch' },
+  { key: 'heat-wait', from: 'heat', to: 'wait', kind: 'sequence' },
+  { key: 'wait-read', from: 'wait', to: 'read', kind: 'sequence' },
+  { key: 'decision-stop', from: 'decision', to: 'stop', kind: 'branch' },
+] }] };
+const fileTree: WhiteboardDiagram = { panels: [{ key: 'tree', title: 'project 文件树', kind: 'flow', nodes: [
+  { key: 'project', label: 'project/', role: 'source' },
+  { key: 'index', label: 'index.html', lines: [{ key: 'index-start', text: '起点 A' }], role: 'focus' },
+  { key: 'assets', label: 'assets/' },
+  { key: 'logo', label: 'logo.svg', lines: [{ key: 'logo-start', text: '起点 B' }], role: 'focus' },
+  { key: 'icons', label: 'icons/' },
+  { key: 'search', label: 'search.svg', role: 'result', lines: [
+    { key: 'search-a', text: '从 index.html：assets/icons/search.svg' },
+    { key: 'search-b', text: '从 logo.svg：icons/search.svg' },
+    { key: 'search-conclusion', text: '两条路径的起点不同' },
+  ] },
+], relations: [['project', 'index'], ['project', 'assets'], ['assets', 'logo'], ['assets', 'icons'], ['icons', 'search']]
+  .map(([from, to]) => ({ key: `${from}-${to}`, from, to, kind: 'branch' as const })) }] };
+
 describe('teacher whiteboard diagram compiler', () => {
+  it('fits the actual thermostat branches and feedback without crossing other steps or revealing future nodes', () => {
+    const result = compile(thermostat, [step('目标', ['target', 'target-value']), step('读取', ['read']),
+      step('判断', ['decision', 'target-decision', 'read-decision']), step('加热', ['heat', 'decision-heat']),
+      step('等待', ['wait', 'heat-wait']), step('循环', ['wait-read'], ['read', 'wait']),
+      step('停止分支', ['stop', 'decision-stop']), step('停止动作', ['stop-action'])]);
+    expect(parseWhiteboardDiagram(thermostat)).toEqual(thermostat);
+    expect(result.issues).toEqual([]);
+    expect(auditWhiteboardLayout(result.actions)).toEqual([]);
+    expect(result.actions.filter((action) => action.type === 'wb_clear')).toHaveLength(1);
+    expect(result.actions.filter((action) => action.type === 'wb_draw_text').every((action) => action.fontSize! >= 24)).toBe(true);
+    expect(result.actions.filter((action) => action.speechAnchor.quote === '目标')
+      .some((action) => 'elementId' in action && action.elementId === whiteboardDiagramElementId('lesson-board', 'stop'))).toBe(false);
+    const routes = result.actions.filter((action) => action.type === 'wb_draw_line');
+    expect(new Set(routes.map((action) => action.groupId))).toEqual(new Set(thermostat.panels[0].relations!
+      .map((relation) => `${whiteboardDiagramElementId('lesson-board', relation.key)}:route`)));
+    const feedback = routes.filter((action) => action.groupId?.endsWith(':wait-read:route'));
+    expect(feedback).toHaveLength(5);
+    expect(feedback[0].startAnchor).toEqual({ elementId: whiteboardDiagramElementId('lesson-board', 'wait'), side: 'right' });
+    expect(feedback.at(-1)?.endAnchor).toEqual({ elementId: whiteboardDiagramElementId('lesson-board', 'read'), side: 'left' });
+    expect(feedback.filter((action) => action.points?.[1] === 'arrow')).toHaveLength(1);
+    expect(routes.some((action) => action.groupId?.includes('heat-stop'))).toBe(false);
+  });
+
+  it('fits the real directory tree and preserves both complete relative paths as independent facts', () => {
+    const result = compile(fileTree, [step('根目录', ['project']), step('同级项目', ['index', 'assets']),
+      step('包含关系', ['project-index', 'project-assets']), step('目录内部', ['logo', 'icons', 'assets-logo', 'assets-icons'], ['assets']),
+      step('目标文件', ['search', 'icons-search'], ['icons']), step('起点A', ['index-start'], ['index']),
+      step('路径A', ['search-a'], ['search']), step('起点B', ['logo-start'], ['logo', 'assets']),
+      step('路径B', ['search-b', 'search-conclusion'], ['search'])]);
+    expect(result.issues).toEqual([]);
+    expect(auditWhiteboardLayout(result.actions)).toEqual([]);
+    expect(result.actions.filter((action) => action.type === 'wb_clear')).toHaveLength(1);
+    expect(textAction(result.actions, 'search-a')).toMatchObject({ width: 944, fontSize: 24, content: expect.stringContaining('assets/icons/search.svg') });
+    expect(textAction(result.actions, 'search-b')).toMatchObject({ width: 944, fontSize: 24, content: expect.stringContaining('icons/search.svg') });
+    expect(textAction(result.actions, 'index').x).toBe(textAction(result.actions, 'assets').x);
+    expect(textAction(result.actions, 'search').x).toBeGreaterThan(textAction(result.actions, 'icons').x);
+    expect(result.actions.filter((action) => action.type === 'wb_draw_line').every((action) => action.points?.[1] !== 'arrow')).toBe(true);
+    const panelTitle = result.actions.find((action) => action.type === 'wb_draw_text' && action.elementId === 'lesson-board:panel:tree:title')!;
+    expect(panelTitle.type === 'wb_draw_text' && panelTitle.width).toBeLessThan(944);
+  });
+
+  it('highlights and deletes every segment of a real relation without erasing unrelated branches', () => {
+    const result = compile(thermostat);
+    const deletion: Action = { id: 'delete-heat', type: 'wb_delete', elementId: whiteboardDiagramElementId('lesson-board', 'heat') };
+    const projected = projectWhiteboardActions([...result.actions, deletion]);
+    expect(projected.some((element) => element.groupId?.endsWith(':decision-heat:route') || element.groupId?.endsWith(':heat-wait:route'))).toBe(false);
+    expect(projected.some((element) => element.groupId?.endsWith(':wait-read:route'))).toBe(true);
+    expect(projected.some((element) => element.groupId?.endsWith(':decision-stop:route'))).toBe(true);
+    expect(auditWhiteboardLayout([...result.actions, deletion])).toEqual([]);
+    const deleteRoute: Action = { id: 'delete-route', type: 'wb_delete', elementId: whiteboardDiagramElementId('lesson-board', 'wait-read') };
+    expect(projectWhiteboardActions([...result.actions, deleteRoute])
+      .some((element) => element.groupId?.endsWith(':wait-read:route'))).toBe(false);
+    expect(auditWhiteboardLayout([...result.actions, deleteRoute])).toEqual([]);
+    const highlighted = compile(thermostat, [step('全部', whiteboardDiagramKeyEntries(thermostat).map((entry) => entry.key), ['wait-read']),
+      step('结束强调', [], [])]);
+    const marks = highlighted.actions.filter((action) => action.type === 'wb_draw_line' && action.groupId?.endsWith(':wait-read:route'));
+    expect(marks.filter((action) => action.type === 'wb_draw_line' && action.color === '#1d4ed8')).toHaveLength(5);
+    expect(marks.filter((action) => action.type === 'wb_draw_line' && action.speechAnchor.quote === '结束强调' && action.color === '#334155')).toHaveLength(5);
+  });
   it('strictly parses the semantic shape without pruning duplicate keys or invalid endpoints', () => {
     expect(parseWhiteboardDiagram(branches)).toEqual(branches);
     const duplicate = structuredClone(branches);
