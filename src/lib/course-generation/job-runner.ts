@@ -1,7 +1,9 @@
+import { createCourseGenerationUsageRecorder } from '@/lib/course-generation/usage-ledger';
 import { activeCourseResourcePackage, assertCurrentPreparationSource, hasCurrentPreparationSource, type PreparationIdentity } from "@/lib/course-design/preparation-source";
 import path from "node:path";
 import { bindTeachingManuscript, teachingManuscripts, type TeachingManuscript } from '@/lib/course-design/teaching-manuscript';
 import { randomUUID } from "node:crypto";
+import { runWithGenerationExecution } from './execution-context';
 import { generateAndSaveCourseMindMap } from '@/lib/course-mind-map/job';
 import type { CourseMindMapCheckpoint } from '@/lib/course-mind-map/generation';
 import { readFile } from "node:fs/promises";
@@ -1072,6 +1074,8 @@ export async function prepareCourseGenerationCheckpointsForFullPromotion(jobId: 
 
 export type PersistedCourseGenerationRequest = GenerateClassroomInput & {
   authoringRequestId?: string;
+  /** Stable design-to-content delivery receipt, retained across worker recovery. */
+  designHandoffId?: string;
   /** Exact explicit retry that may remeasure unstarted pages after capacity failure. */
   capacityReplanRequestId?: string;
   courseId: string;
@@ -1683,34 +1687,14 @@ export async function requeueCourseGenerationFromCheckpoints(
 }
 
 function runJob(job: CourseGenerationJob): Promise<void> {
+  const usageRecorder = createCourseGenerationUsageRecorder({ jobId: job.id, executionId: job.executionId ?? '' });
   const execution = runWithCourseGenerationLlmContext(
-    () => runJobWithCourseGenerationContext(job),
-    {
-      onTokenUsage: async (totalTokens) => {
-        try {
-          await contentGenerationJobs.update({
-            where: { id: job.id, status: "running", executionId: job.executionId },
-            data: {
-              tokenUsage: { increment: totalTokens },
-              tokenUsageCalls: { increment: 1 },
-            },
-          });
-        } catch (error) {
-          log.warn("Unable to persist classroom-generation token estimate", error);
-        }
-      },
-      onCallUsage: async (usage) => {
-        try {
-          await saveGenerationCheckpoint(job.id, `model-usage:${usage.callId}`, usage,
-            { executionId: job.executionId ?? undefined });
-        } catch (error) {
-          log.warn('Unable to persist classroom-generation call usage', error);
-        }
-      },
-    },
+    () => runWithGenerationExecution({ jobId: job.id, courseId: job.courseId, executionId: job.executionId ?? '' },
+      () => runJobWithCourseGenerationContext(job)),
+    { onCallUsage: usageRecorder.onCallUsage },
   );
   activeRuns.add(execution);
-  return execution.finally(() => activeRuns.delete(execution));
+  return execution.finally(async () => { await usageRecorder.flush(); activeRuns.delete(execution); });
 }
 
 async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Promise<void> {
@@ -1726,6 +1710,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).systemMode;
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).generationContractVersion;
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).authoringRequestId;
+  delete (generationInput as Partial<PersistedCourseGenerationRequest>).designHandoffId;
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).assessmentMode;
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).moduleTimingPlan;
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).resourcePackageIdentity;

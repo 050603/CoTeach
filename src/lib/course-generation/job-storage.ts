@@ -1,6 +1,7 @@
 import { Prisma, type GenerationJob } from "@prisma/client";
 import { prisma } from "@/lib/db/client";
 import { runMutationTransaction } from "@/lib/db/transaction-retry";
+import { lockGenerationExecution } from './execution-context';
 import { CLASSROOM_MEDIA_ORIGIN_PREFIX, preserveClassroomMediaOrigins } from './classroom-media-origin';
 
 type JobKind = "COURSE_DESIGN" | "COURSE_CONTENT" | "COURSE_RESOURCE_PACKAGE" | "COURSE_QUALITY_REVIEW";
@@ -9,6 +10,8 @@ export type CourseGenerationJob = {
   id: string; courseId: string; requestedBy: string | null; status: string; step: string; progress: number;
   message: string; scenesGenerated: number; totalScenes: number; estimatedRemainingSeconds: number | null;
   tokenUsage: number; tokenUsageCalls: number;
+  /** null/absent means the historical aggregate has not been reconciled. */
+  tokenUsageIncomplete?: boolean | null;
   activePages: Json; stageProgress: Json; currentStage: string | null; currentCall: Json;
   events: Json; trace: Json; request: Json; result: Json; qualityReport: Json; preparedOutlines: Json;
   reviewStatus: string; reviewAvailableUntil: Date | null; stepIndex: number; version: number; attempt: number;
@@ -17,7 +20,7 @@ export type CourseGenerationJob = {
   createdAt: Date; updatedAt: Date;
 };
 export type CourseDesignGenerationJob = CourseGenerationJob;
-type Filter = string | number | Date | null | { in?: string[]; not?: string; lt?: Date; lte?: Date; gt?: Date };
+type Filter = string | number | boolean | Date | null | { in?: string[]; not?: string; lt?: Date; lte?: Date; gt?: Date };
 export type JobWhere = { [K in keyof CourseGenerationJob]?: Filter } & { OR?: JobWhere[]; AND?: JobWhere[] };
 type Patch = Partial<{ [K in keyof CourseGenerationJob]: CourseGenerationJob[K] | null | { increment: number } | Prisma.InputJsonValue | typeof Prisma.JsonNull }>;
 type Find = { where: JobWhere; select?: Record<string, boolean>; orderBy?: { createdAt?: "asc" | "desc" } };
@@ -36,6 +39,7 @@ export function projectGenerationJob(row: GenerationJob): CourseGenerationJob {
     scenesGenerated: Number(state.scenesGenerated ?? 0), totalScenes: Number(state.totalScenes ?? 0),
     estimatedRemainingSeconds: state.estimatedRemainingSeconds == null ? null : Number(state.estimatedRemainingSeconds),
     tokenUsage: Number(state.tokenUsage ?? 0), tokenUsageCalls: Number(state.tokenUsageCalls ?? 0),
+    tokenUsageIncomplete: typeof state.tokenUsageIncomplete === 'boolean' ? state.tokenUsageIncomplete : null,
     activePages: (state.activePages ?? []) as Json, stageProgress: (state.stageProgress ?? []) as Json,
     currentStage: typeof state.currentStage === "string" ? state.currentStage : null,
     currentCall: (state.currentCall ?? null) as Json,
@@ -54,7 +58,7 @@ function matches(row: CourseGenerationJob, where: JobWhere): boolean {
     if (key === "AND") return (filter as JobWhere[]).every((part) => matches(row, part));
     const value = row[key as keyof CourseGenerationJob];
     if (filter === null || typeof filter !== "object" || filter instanceof Date) return value instanceof Date && filter instanceof Date ? value.getTime() === filter.getTime() : value === filter;
-    const condition = filter as Exclude<Filter, string | number | Date | null>;
+    const condition = filter as Exclude<Filter, string | number | boolean | Date | null>;
     if (condition.in && !condition.in.includes(String(value))) return false;
     if (condition.not !== undefined && value === condition.not) return false;
     if (condition.lt && !(value instanceof Date && value < condition.lt)) return false;
@@ -129,6 +133,11 @@ function updateData(row: CourseGenerationJob, patch: Patch): Prisma.GenerationJo
     values[key] = value && typeof value === "object" && "increment" in value ? Number(values[key] ?? 0) + Number(value.increment) : value === Prisma.JsonNull ? null : value;
   }
   const next = values as CourseGenerationJob;
+  // Direct counter resets/increments are not ledger reconciliation. Never
+  // carry a previously verified completeness claim onto those new numbers.
+  if (patch.tokenUsageIncomplete === undefined && (patch.tokenUsage !== undefined || patch.tokenUsageCalls !== undefined)) {
+    next.tokenUsageIncomplete = null;
+  }
   // Heartbeats and progress updates must leave the adopted request and saved
   // output in PostgreSQL: they can contain several megabytes of course input.
   const data: Prisma.GenerationJobUpdateInput = {};
@@ -146,7 +155,7 @@ function updateData(row: CourseGenerationJob, patch: Patch): Prisma.GenerationJo
   if (patch.retryAt !== undefined) data.retryAt = next.retryAt;
   const stateFields: readonly (keyof CourseGenerationJob)[] = [
     "trace", "requestedBy", "message", "scenesGenerated", "totalScenes",
-    "estimatedRemainingSeconds", "tokenUsage", "tokenUsageCalls", "events", "reviewStatus",
+    "estimatedRemainingSeconds", "tokenUsage", "tokenUsageCalls", "tokenUsageIncomplete", "events", "reviewStatus",
     "activePages", "stageProgress", "currentStage", "currentCall", "reviewAvailableUntil",
     "stepIndex", "version", "preparedOutlines", "executionId", "executionOwner", "leaseExpiresAt",
   ];
@@ -154,6 +163,7 @@ function updateData(row: CourseGenerationJob, patch: Patch): Prisma.GenerationJo
     data.trace = json({ schemaVersion: 1, entries: next.trace, state: {
         requestedBy: next.requestedBy, message: next.message, scenesGenerated: next.scenesGenerated, totalScenes: next.totalScenes,
         estimatedRemainingSeconds: next.estimatedRemainingSeconds, tokenUsage: next.tokenUsage, tokenUsageCalls: next.tokenUsageCalls,
+        tokenUsageIncomplete: next.tokenUsageIncomplete ?? null,
         events: next.events, reviewStatus: next.reviewStatus,
         activePages: next.activePages, stageProgress: next.stageProgress, currentStage: next.currentStage,
         currentCall: next.currentCall,
@@ -212,7 +222,21 @@ function storage(kind: JobKind) {
   return {
     async findUnique(input: Find): Promise<CourseGenerationJob | null> { return (await findIn(prisma, input))[0] ?? null; },
     async findFirst(input: Find): Promise<CourseGenerationJob | null> { return (await findIn(prisma, input))[0] ?? null; },
-    async create(input: { data: Patch }) { return runMutationTransaction(async (tx) => { await lock(tx); return createIn(tx, input.data); }); },
+    async create(input: { data: Patch; handoff?: { courseId: string; identity: string } }) { return runMutationTransaction(async (tx) => {
+      if (typeof input.data.courseId === 'string') await lockGenerationExecution(tx, input.data.courseId);
+      await lock(tx);
+      if (input.handoff) {
+        if (input.data.courseId !== input.handoff.courseId || object(input.data.request).designHandoffId !== input.handoff.identity) {
+          throw new Error('GENERATION_HANDOFF_IDENTITY_MISMATCH');
+        }
+        const current = (await findIn(tx, { where: { courseId: input.handoff.courseId } }))[0];
+        if (current) {
+          if (object(current.request).designHandoffId === input.handoff.identity) return current;
+          throw new Error('GENERATION_HANDOFF_CONFLICT');
+        }
+      }
+      return createIn(tx, input.data);
+    }); },
     async update(input: { where: JobWhere; data: Patch }) {
       return runMutationTransaction(async (tx) => {
         await lock(tx); const row = (await findIn(tx, { where: input.where }))[0];
@@ -231,9 +255,17 @@ function storage(kind: JobKind) {
       where: JobWhere;
       data: Patch;
       checkpointPolicy: GenerationCheckpointPolicy;
+      /** Replaying a design handoff must never replace its current content job. */
+      handoff?: { courseId: string; identity: string };
     }) {
       return runMutationTransaction(async (tx) => {
+        if (input.handoff) await lockGenerationExecution(tx, input.handoff.courseId);
         await lock(tx);
+        if (input.handoff) {
+          if (object(input.data.request).designHandoffId !== input.handoff.identity) throw new Error('GENERATION_HANDOFF_IDENTITY_MISMATCH');
+          const current = (await findIn(tx, { where: { courseId: input.handoff.courseId } }))[0];
+          if (current && object(current.request).designHandoffId === input.handoff.identity) return current;
+        }
         const row = (await findIn(tx, { where: input.where }))[0];
         if (!row) throw new Error("GENERATION_JOB_NOT_FOUND");
         if (kind === 'COURSE_CONTENT' && input.data.result !== undefined) {
@@ -260,7 +292,8 @@ function storage(kind: JobKind) {
         await tx.generationCheckpoint.upsert({
           where: { jobId_step: { jobId: row.id, step: `authoring-history:v${row.version}:usage-summary` } },
           create: { jobId: row.id, step: `authoring-history:v${row.version}:usage-summary`,
-            state: json({ tokenUsage: row.tokenUsage, tokenUsageCalls: row.tokenUsageCalls, request: row.request }) },
+            state: json({ tokenUsage: row.tokenUsage, tokenUsageCalls: row.tokenUsageCalls,
+              tokenUsageIncomplete: row.tokenUsageIncomplete ?? null, request: row.request }) },
           update: {},
         });
         await deleteCheckpoints(tx, row.id, input.checkpointPolicy);

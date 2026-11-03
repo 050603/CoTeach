@@ -17,6 +17,32 @@ function deferred() {
 }
 
 describe("course-generation LLM concurrency", () => {
+  it("isolates parallel page attribution and preserves request identity across attempts", async () => {
+    const onCallUsage = vi.fn();
+    const gate = deferred();
+    await runWithCourseGenerationLlmContext(async () => {
+      const first = runWithCourseGenerationLlmCallContext(async () => {
+        await gate.promise;
+        await reportCourseGenerationTokenUsage(10);
+        await runWithCourseGenerationLlmCallContext(() => reportCourseGenerationTokenUsage(20), {
+          callId: "a-retry", attempt: 2, transportRetry: true,
+        });
+      }, { requestFingerprint: "request-a", pageId: "page-a", sectionId: "section-a", purpose: "first-authoring",
+        callId: "a", attempt: 1 });
+      const second = runWithCourseGenerationLlmCallContext(async () => {
+        await reportCourseGenerationTokenUsage(30);
+        gate.resolve();
+      }, { requestFingerprint: "request-b", pageId: "page-b", purpose: "planning", callId: "b" });
+      await Promise.all([first, second]);
+      await reportCourseGenerationTokenUsage(1);
+    }, { onCallUsage });
+    const usages = onCallUsage.mock.calls.map(([usage]) => usage);
+    expect(usages.find((usage) => usage.callId === "a-retry")).toMatchObject({ requestFingerprint: "request-a",
+      pageId: "page-a", sectionId: "section-a", purpose: "first-authoring", attempt: 2, transportRetry: true });
+    expect(usages.find((usage) => usage.callId === "b")).toMatchObject({ requestFingerprint: "request-b", pageId: "page-b", purpose: "planning" });
+    expect(usages.find((usage) => usage.callId === "b")).not.toHaveProperty("sectionId");
+    expect(usages.at(-1)).not.toHaveProperty("requestFingerprint");
+  });
   it("never runs more callbacks than the configured limit and releases slots after errors", async () => {
     const limiter = createFifoConcurrencyLimiter(3);
     const gates = Array.from({ length: 6 }, () => deferred());
@@ -84,12 +110,14 @@ describe("course-generation LLM concurrency", () => {
       await reportCourseGenerationTokenUsage(undefined, 100_000, {
         inputTokens: 500, outputTokens: 200, reasoningTokens: 70, outcome: "failed",
       });
-    }, { callId: "page-call", source: "slide-content", attempt: 2, transportRetry: true }), {
+    }, { callId: "page-call", source: "slide-content", attempt: 2, transportRetry: true,
+      requestFingerprint: "same-authoring", pageId: "page-1", sectionId: "section-1", purpose: "geometry-repair" }), {
       onCallUsage, onTokenUsage,
     });
     expect(onTokenUsage.mock.calls.map(([tokens]) => tokens)).toEqual([700, 700]);
     expect(onCallUsage).toHaveBeenCalledWith(expect.objectContaining({
       callId: "page-call", source: "slide-content", attempt: 2, transportRetry: true,
+      requestFingerprint: "same-authoring", pageId: "page-1", sectionId: "section-1", purpose: "geometry-repair",
       totalTokens: 700, inputTokens: 500, outputTokens: 200, cacheReadTokens: 300,
       cacheWriteTokens: 20, reasoningTokens: 70, usageSource: "provider", outcome: "response",
     }));

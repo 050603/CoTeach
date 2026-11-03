@@ -1,13 +1,13 @@
 // @vitest-environment node
 import { beforeEach, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ offering: vi.fn(), instance: vi.fn(), template: vi.fn(), participations: vi.fn(), classroom: vi.fn(), joined: vi.fn() }));
-vi.mock('@/lib/db/client', () => ({ prisma: { $queryRaw: mocks.joined, courseOffering: { findUnique: mocks.offering }, classroomInstance: { findUnique: mocks.instance }, classroomTemplate: { findUnique: mocks.template }, classroomParticipation: { findMany: mocks.participations } } }));
+const mocks = vi.hoisted(() => ({ offering: vi.fn(), instance: vi.fn(), template: vi.fn(), participations: vi.fn(), classroom: vi.fn(), joined: vi.fn(), figure: vi.fn() }));
+vi.mock('@/lib/db/client', () => ({ prisma: { $queryRaw: mocks.joined, courseOffering: { findUnique: mocks.offering }, classroomInstance: { findUnique: mocks.instance }, classroomTemplate: { findUnique: mocks.template }, classroomParticipation: { findMany: mocks.participations }, textbookFigure: { findFirst: mocks.figure } } }));
 vi.mock('@openmaic/lib/server/classroom-storage', () => ({
   isValidClassroomId: (id: string) => /^[a-zA-Z0-9_-]+$/.test(id),
   readClassroom: mocks.classroom,
 }));
 import { canReadTemplateAsset, resolveStudentClassroomUploadScope, resolveUploadScope } from './scope';
-beforeEach(() => { vi.clearAllMocks(); mocks.offering.mockResolvedValue(null); mocks.instance.mockResolvedValue(null); mocks.template.mockResolvedValue(null); });
+beforeEach(() => { vi.clearAllMocks(); mocks.offering.mockResolvedValue(null); mocks.instance.mockResolvedValue(null); mocks.template.mockResolvedValue(null); mocks.figure.mockResolvedValue({ id: "figure-record" }); });
 const asset = (id: string, uploadedById = 'teacher', assetRole = 'SOURCE', mimeType = 'application/pdf') => ({ id, uploadedById, assetRole, mimeType });
 it('resolves offering, classroom instance and private template IDs explicitly', async () => {
   mocks.offering.mockResolvedValueOnce({ id: 'offering' });
@@ -30,9 +30,9 @@ it('grants student access to the launch resource while excluding raw package met
   expect(await canReadTemplateAsset('student', asset('zip'))).toBe(false);
   expect(await canReadTemplateAsset('student', asset('knowledge'))).toBe(false);
   expect(await canReadTemplateAsset('student', asset('lesson'))).toBe(false);
-  expect(mocks.participations).toHaveBeenCalledWith(expect.objectContaining({ where: { enrollment: { userId: 'student', status: { in: ['ACTIVE', 'COMPLETED'] } } } }));
+  expect(mocks.participations).toHaveBeenCalledWith(expect.objectContaining({ where: { enrollment: { userId: 'student', status: { in: ['ACTIVE', 'COMPLETED'] } }, instance: { templateVersion: { status: { in: ['PUBLISHED', 'published', 'SUPERSEDED', 'superseded'] } } } } }));
 });
-it('serves only teacher-owned figures embedded in the enrolled student classroom', async () => {
+it('serves shared textbook figures only when embedded in the enrolled student classroom', async () => {
   mocks.participations.mockResolvedValue([{ instance: { templateVersion: {
     template: { ownerId: 'teacher' }, mediaRefs: null,
     snapshot: { design: { aiLearningClassroomId: 'classroom-1' } },
@@ -42,10 +42,15 @@ it('serves only teacher-owned figures embedded in the enrolled student classroom
     { type: 'slide', audience: 'teacher', content: { canvas: { elements: [{ src: '/api/uploads/teacher-only' }] } } },
   ] });
   expect(await canReadTemplateAsset('student', asset('figure', 'teacher', 'TEXTBOOK_FIGURE', 'image/jpeg'))).toBe(true);
-  expect(await canReadTemplateAsset('student', asset('figure', 'other-teacher', 'TEXTBOOK_FIGURE', 'image/jpeg'))).toBe(false);
+  expect(await canReadTemplateAsset('student', asset('figure', 'other-teacher', 'TEXTBOOK_FIGURE', 'image/jpeg'))).toBe(true);
   expect(await canReadTemplateAsset('student', asset('teacher-only', 'teacher', 'TEXTBOOK_FIGURE', 'image/jpeg'))).toBe(false);
   expect(await canReadTemplateAsset('student', asset('unreferenced', 'teacher', 'TEXTBOOK_FIGURE', 'image/jpeg'))).toBe(false);
   expect(await canReadTemplateAsset('student', asset('figure', 'teacher', 'SOURCE', 'image/jpeg'))).toBe(false);
+  expect(mocks.figure).toHaveBeenCalledWith({ where: { fileAssetId: 'figure', status: 'AVAILABLE', fileAsset: { deletedAt: null } }, select: { id: true } });
+  mocks.figure.mockResolvedValue(null);
+  expect(await canReadTemplateAsset('student', asset('figure', 'other-teacher', 'TEXTBOOK_FIGURE', 'image/jpeg'))).toBe(false);
+  mocks.participations.mockResolvedValue([]);
+  expect(await canReadTemplateAsset('outsider', asset('figure', 'other-teacher', 'TEXTBOOK_FIGURE', 'image/jpeg'))).toBe(false);
 });
 
 const studentClaims = { sub: 'student', role: 'student', username: 'student', displayName: 'Student', studentName: 'Student', sv: 1 } as const;

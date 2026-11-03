@@ -2,6 +2,7 @@
 // Each prompt asks the model to return a strict JSON object matching our schema.
 
 import type { GenerateInput } from "./types";
+import { knowledgeReferenceQueries, projectGenerationReferenceMaterials, type ReferenceMaterial } from '@/lib/course-design/reference-source-context';
 import {
   deriveTeachingConstraints,
 } from "@/lib/openmaic/pedagogy/teaching-constraints";
@@ -350,7 +351,7 @@ export function buildKnowledgeGraphPrompt(input: GenerateInput, context?: {
   teacherRequiredKnowledgePoints?: string[];
   teacherKnowledgePoints?: Array<{ id: string; name: string; description: string; groupId?: string; groupName?: string;
     teachingRole?: "core-concept" | "detail-concept"; parentKnowledgePointId?: string }>;
-  referenceMaterials?: Array<{ fileName: string; content: string }>;
+  referenceMaterials?: Array<Pick<ReferenceMaterial, 'fileName' | 'content'> & Partial<ReferenceMaterial>>;
   textbookEvidence?: CourseEvidenceSnapshot;
   teachingCapacity?: {
     durationRangeMin: number;
@@ -395,12 +396,10 @@ export function buildKnowledgeGraphPrompt(input: GenerateInput, context?: {
       teachingRole: point.teachingRole,
       parentKnowledgePointId: point.parentKnowledgePointId,
     }));
-  const referenceMaterials = (context?.referenceMaterials ?? [])
-    .filter((material) => material.fileName.trim() && material.content.trim())
-    .map((material) => ({
-      fileName: material.fileName.trim(),
-      content: material.content.trim(),
-    }));
+  const referenceMaterials = projectGenerationReferenceMaterials(
+    (context?.referenceMaterials ?? []).filter((material) => material.fileName.trim() && material.content.trim()),
+    knowledgeReferenceQueries(input, context),
+  );
   const textbookEvidence = formatCourseEvidenceContext(context?.textbookEvidence, { deduplicateItems: true });
   const sourceLists = knowledgeSourceListContext(context?.textbookEvidence);
   const textbookDriven = Boolean(context?.textbookEvidence?.items.length);

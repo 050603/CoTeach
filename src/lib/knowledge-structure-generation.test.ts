@@ -15,6 +15,7 @@ import { buildAuthoritativeCourseBasisPrompt, buildKnowledgeGraphPrompt,
   buildLessonOutlinePrompt, buildTeachingOutlinePrompt } from "@/lib/llm/prompts";
 import type { CourseEvidenceSnapshot } from "@/lib/textbook/course-evidence-types";
 import { buildAuthoringExcerptCatalog } from '@/lib/course-design/knowledge-authoring';
+import { indexGenerationReferenceDocument } from '@/lib/course-design/reference-source-context';
 
 const input: GenerateInput = {
   name: "自然语言处理",
@@ -58,6 +59,26 @@ const orderedTextbookEvidence: CourseEvidenceSnapshot = {
 };
 
 describe("reviewed knowledge structure generation", () => {
+  it('retrieves complete relevant attachment paragraphs for first pass and review without sending the entire document', async () => {
+    const unrelated = Array.from({ length: 80 }, (_, i) => `# 几何专题${i}\n${'几何图形的面积计算。'.repeat(70)}`).join('\n');
+    const adopted = '# 自然语言处理\n自然语言处理使用文本分类。\n1. 准备数据\n2. 建立分类器\n3. 评价分类结果\n前提是训练与评价数据彼此独立。';
+    const content = `${unrelated}\n${adopted}`;
+    const referenceMaterials = [{ id: 'upload', fileName: 'teacher.md', mimeType: 'text/markdown', content,
+      sourceDocument: indexGenerationReferenceDocument('upload', content) }];
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify(candidate));
+    await generateKnowledgeStructureOnce(input, { referenceMaterials }, { aiCall });
+    const prompt = aiCall.mock.calls[0]![1] as string;
+    expect(prompt).toContain(JSON.stringify(adopted));
+    expect(prompt).not.toContain('几何图形的面积计算');
+    expect(prompt).toContain('sourceBlockIds');
+    const review = buildKnowledgeStructureAuditMessages(input, candidate.knowledgePoints as never,
+      candidate.knowledgeGraph as never, { referenceMaterials });
+    expect(JSON.parse(review[1]!.content).teacherReferenceMaterials[0]).toMatchObject({
+      content: adopted, omittedBlockCount: 160, selection: 'topic-retrieval',
+    });
+    expect(referenceMaterials[0]!.content).toBe(content);
+  });
+
   it.each(['knowledge-v8', undefined])('keeps fresh scope planning independent of a reported %s authoring shape', async (version) => {
     const raw = JSON.stringify({ ...candidate, ...(version ? { authoringContract: version } : {}),
       knowledgePoints: candidate.knowledgePoints.map((point) => ({ ...point,

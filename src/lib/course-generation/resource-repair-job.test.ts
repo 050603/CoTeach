@@ -149,7 +149,7 @@ describe("course resource repair", () => {
     expect(generateClassroomAssets).not.toHaveBeenCalled();
   });
 
-  it("still retries media that the current page references as an unresolved placeholder", async () => {
+  it.each([undefined, 'teacher-authorization-0001'])("only forwards explicit media authorization (%s) for unresolved page resources", async (requestId) => {
     const course = {
       id: "current-placeholder-course", aiLearningClassroomId: "current-classroom",
       content: { _openmaicSceneOutlines: [{ id: "page", mediaGenerations: [
@@ -168,11 +168,12 @@ describe("course resource repair", () => {
     findUnresolvedClassroomMedia.mockReturnValue([{ type: "image", elementId: "gen_img_current", error: "占位符" }]);
 
     const { startCourseResourceRepair } = await import("./resource-repair-job");
-    const job = startCourseResourceRepair(course.id, "");
+    const job = startCourseResourceRepair(course.id, "", 'missing-resources', requestId);
     await job.completion;
 
     expect(generateClassroomAssets).toHaveBeenCalledWith(expect.objectContaining({
       enableImageGeneration: true, enableVideoGeneration: false,
+      retryUnknownMediaRequestId: requestId,
       outlines: [expect.objectContaining({ mediaGenerations: [expect.objectContaining({ elementId: "gen_img_current" })] })],
     }));
   });

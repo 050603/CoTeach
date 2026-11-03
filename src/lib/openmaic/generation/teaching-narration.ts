@@ -1,3 +1,4 @@
+import { isTeachingAnimationPolicy, teachingAnimationNarrationGuidance } from '../teaching-animation/policy';
 import { loadSnippet } from '@openmaic/lib/prompts';
 import { createLogger } from '@openmaic/lib/logger';
 import type { GeneratedSlideContent, SceneOutline, UserRequirements } from '@openmaic/lib/types/generation';
@@ -896,8 +897,12 @@ export async function generateTeachingSectionNarration(input: {
     'Write one continuous classroom micro-lecture for the complete section, then return it as page-scoped segments. Every segment contains the teacher’s complete spoken utterance, read verbatim by TTS to learners. Use textParts for source-backed speech and text for speech without source slots; do not include text alongside textParts. Return only valid JSON.',
     loadSnippet('adaptive-narration-policy'),
     loadSnippet('teaching-accuracy-policy'),
-    ...(input.requirements.whiteboardTeachingPolicy === 'reasoning-board-v1'
+    ...(input.requirements.whiteboardTeachingPolicy === 'reasoning-board-v1' && !isTeachingAnimationPolicy(input.requirements.teachingAnimationPolicy)
       ? [loadSnippet('reasoning-whiteboard-policy')] : []),
+    ...(isTeachingAnimationPolicy(input.requirements.teachingAnimationPolicy)
+      ? [teachingAnimationNarrationGuidance(input.requirements.teachingAnimationPolicy)]
+      : input.requirements.whiteboardDemonstrationPolicy === 'demonstration-board-v1'
+        ? [loadSnippet('demonstration-teaching-policy')] : []),
     NARRATION_SOURCE_AUTHORITY_POLICY,
     NARRATION_EXPLANATION_POLICY,
     NARRATION_TIME_POLICY,
@@ -1170,8 +1175,12 @@ export async function generateTeachingNarration(input: {
     'Write the classroom teacher’s complete spoken narration, read verbatim by TTS to learners. Return only a JSON object with segments. Follow the requested course language.',
     loadSnippet('adaptive-narration-policy'),
     loadSnippet('teaching-accuracy-policy'),
-    ...(input.requirements.whiteboardTeachingPolicy === 'reasoning-board-v1'
+    ...(input.requirements.whiteboardTeachingPolicy === 'reasoning-board-v1' && !isTeachingAnimationPolicy(input.requirements.teachingAnimationPolicy)
       ? [loadSnippet('reasoning-whiteboard-policy')] : []),
+    ...(isTeachingAnimationPolicy(input.requirements.teachingAnimationPolicy)
+      ? [teachingAnimationNarrationGuidance(input.requirements.teachingAnimationPolicy)]
+      : input.requirements.whiteboardDemonstrationPolicy === 'demonstration-board-v1'
+        ? [loadSnippet('demonstration-teaching-policy')] : []),
     NARRATION_SOURCE_AUTHORITY_POLICY,
     NARRATION_EXPLANATION_POLICY,
     NARRATION_TIME_POLICY,

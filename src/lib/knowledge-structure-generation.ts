@@ -15,6 +15,7 @@ import {
 import { deriveCourseEntryPolicy, formatCourseEntryPolicy } from "@/lib/course-entry-policy";
 import { DURABLE_GENERATION_TRANSIENT_RETRIES } from "@/lib/llm/request-policy";
 import type { GenerationReferenceMaterial } from "@/lib/course-design/generation-references";
+import { knowledgeReferenceQueries, projectGenerationReferenceMaterials } from '@/lib/course-design/reference-source-context';
 import type { CourseEvidenceSnapshot } from "@/lib/textbook/course-evidence-types";
 import { bindKnowledgeSourceSequenceReferences } from "@/lib/textbook/course-evidence-types";
 import { findKnowledgeSourceSequenceIssues } from "@/lib/textbook/course-visual-binding";
@@ -862,10 +863,8 @@ export function buildKnowledgeStructureAuditMessages(
           nodes: knowledgeGraph.nodes,
           edges: knowledgeGraph.edges,
         },
-        teacherReferenceMaterials: context.referenceMaterials?.map((material) => ({
-          fileName: material.fileName,
-          content: material.content,
-        })) ?? [],
+        teacherReferenceMaterials: projectGenerationReferenceMaterials(context.referenceMaterials ?? [],
+          knowledgeReferenceQueries(input, context, knowledgePoints)),
       }),
     },
   ];
@@ -913,10 +912,8 @@ export function buildKnowledgeStructureRepairMessages(
         },
         current: { knowledgePoints, knowledgeGraph },
         independentReview: review,
-        teacherReferenceMaterials: context.referenceMaterials?.map((material) => ({
-          fileName: material.fileName,
-          content: material.content,
-        })) ?? [],
+        teacherReferenceMaterials: projectGenerationReferenceMaterials(context.referenceMaterials ?? [],
+          knowledgeReferenceQueries(input, context, knowledgePoints)),
       }),
     },
   ];
@@ -1061,10 +1058,8 @@ export async function generateReviewedKnowledgeStructure(
           },
           current: candidate,
           issues: latestIssues,
-          teacherReferenceMaterials: context.referenceMaterials?.map((material) => ({
-            fileName: material.fileName,
-            content: material.content,
-          })) ?? [],
+          teacherReferenceMaterials: projectGenerationReferenceMaterials(context.referenceMaterials ?? [],
+            knowledgeReferenceQueries(input, context)),
         }),
       },
     ], {

@@ -1,3 +1,4 @@
+import { isTeachingAnimationPolicy, teachingAnimationNarrationGuidance } from '../teaching-animation/policy';
 /**
  * Stage 1: Generate scene outlines from user requirements.
  * Also contains outline fallback logic.
@@ -87,9 +88,13 @@ export async function generateSceneOutlinesFromRequirements(
 ): Promise<
   GenerationResult<{ languageDirective: string; courseTitle?: string; outlines: SceneOutline[] }>
 > {
-  const outlineAiCall: AICallFn = requirements.whiteboardTeachingPolicy === 'reasoning-board-v1'
-    ? (system, user, images) => aiCall(`${system}\n\n${loadSnippet('reasoning-whiteboard-policy')}`, user, images)
-    : aiCall;
+  const outlineAiCall: AICallFn = isTeachingAnimationPolicy(requirements.teachingAnimationPolicy)
+    ? (system, user, images) => aiCall([system, teachingAnimationNarrationGuidance(requirements.teachingAnimationPolicy)].join('\n\n'), user, images)
+    : requirements.whiteboardTeachingPolicy === 'reasoning-board-v1'
+      ? (system, user, images) => aiCall([system, loadSnippet('reasoning-whiteboard-policy'),
+        ...(requirements.whiteboardDemonstrationPolicy === 'demonstration-board-v1'
+          ? [loadSnippet('demonstration-teaching-policy')] : [])].join('\n\n'), user, images)
+      : aiCall;
   if (shouldUseOpenMaicBaselineOutlines(requirements)) {
     callbacks?.onProgress?.({
       currentStage: 1,
@@ -275,7 +280,7 @@ export async function generateSceneOutlinesFromRequirements(
         )
       : durationSafeOutlines;
     const result = uniquifyMediaElementIds(
-      normalizeSceneOutlinesForDuration(ensureTeachingToolPlans(durationBalanced)),
+      normalizeSceneOutlinesForDuration(ensureTeachingToolPlans(durationBalanced, requirements.teachingAnimationPolicy)),
     );
 
     callbacks?.onProgress?.({

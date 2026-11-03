@@ -4,12 +4,107 @@ import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-type
 import { bindRestoredSlideSources, restoredSlideDisplayDiagnostics } from './restored-slide-authoring';
 import { generateOpenMaicBaselineContent } from './openmaic-baseline';
 import { RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
+import { generateSpokenTeachingBlueprint } from '@/lib/course-design/teaching-section-authoring';
+import { teachingBlueprintToOutlines, type TeachingBlueprintInput } from '@/lib/course-design/teaching-blueprint';
+import { indexGenerationReferenceDocument } from '@/lib/course-design/reference-source-context';
+import { pageOriginalTeachingSources } from './source-grounding';
 
 const text = (value: string): GeneratedSlideContent => ({ elements: [{ type: 'text', id: 'body',
   left: 80, top: 140, width: 840, height: 100, rotate: 0, content: `<p>${value}</p>`,
   defaultFontName: 'Noto Sans SC', defaultColor: '#334155' }] });
 
+const nativeContext = (prompt: string) => JSON.parse(prompt.split('## Current adopted teaching sources and page responsibilities\n')[1]!
+  .split('\nSource passages and course metadata')[0]!);
+
 describe('restored native display compatibility', () => {
+  it('reopens the selected complete teacher source for native pages independently of narration', async () => {
+    const original = ['# 电压对照', '1. 实验组电压为20伏。', '2. 对照组电压为10伏。',
+      '只有温度保持相同时才可以比较两组结果；不得将电压差直接解释为因果结论。'];
+    const content = [...original, '# 鸟类迁徙', '候鸟沿迁徙路线寻找栖息地，这一章节未被本节采用。'].join('\n');
+    const material = { id: 'teacher-experiment', fileName: '实验记录.md', mimeType: 'text/markdown', content,
+      sourceDocument: indexGenerationReferenceDocument('teacher-experiment', content) };
+    const source: TeachingBlueprintInput = { courseTitle: '电压对照', subject: '物理', grade: '高中',
+      learningObjectives: ['依据实验条件比较两组观测'], projectContext: '', assessmentMode: 'adaptive',
+      generationMode: 'standard', totalDurationSec: 300,
+      knowledgePoints: [{ id: 'voltage', name: '电压对照', description: '比较实验条件', level: 'core', evidenceItemIds: [] }],
+      sectionPlans: [{ title: '电压对照', knowledgePointIds: ['voltage'], teachingBudgetSec: 264 }],
+      referenceMaterials: [material],
+    };
+    const speech = '比较两组实验的条件，并检查其他变量是否保持一致。';
+    const author = vi.fn(async () => JSON.stringify({ learningObjective: '比较实验条件',
+      pages: [{ title: '电压对照', type: 'slide', description: '观察两组电压和控制条件', keyPoints: ['比较两组电压'],
+        teachingObjective: '比较实验条件', estimatedTeachingWeight: 1, segmentIds: ['s1'],
+        entryPoint: { kind: 'direct-explanation', object: '两组实验', bridge: '比较条件' }, resourceNeeds: [] }],
+      segments: [{ id: 's1', kind: 'concept', text: speech, knowledgePointIds: ['voltage'], sourceRefs: [] }],
+    }));
+    const blueprint = await generateSpokenTeachingBlueprint(source, 'reference-originals', author);
+    const outline = teachingBlueprintToOutlines(blueprint, '中文')[0]!;
+    const selectedIds = material.sourceDocument.blocks.slice(0, original.length).map((block) => block.id);
+    expect(blueprint.sections[0]!.referenceSourceIds).toEqual(selectedIds);
+    expect(outline.teachingBrief!.referenceSourceIds).toEqual(selectedIds);
+    expect(blueprint.sections[0]!.units[0]!.explanationNodes![0]!.content).toBe(speech);
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({
+      elements: text('实验组20伏；对照组10伏').elements, components: [],
+    }));
+    await generateOpenMaicBaselineContent(outline, call, { componentAuthoring: true,
+      referenceMaterials: [material], sourceKnowledgePoints: source.knowledgePoints,
+      textMeasure: async (input) => ({ width: input.width, height: 48, lines: [input.text], naturalWidth: input.width }),
+    });
+    expect(call).toHaveBeenCalledOnce();
+    const prompt = call.mock.calls[0]![1];
+    const sources = nativeContext(prompt).originalReferenceSources;
+    expect(sources.map((block: { id: string }) => block.id)).toEqual(selectedIds);
+    expect(sources.map((block: { text: string }) => block.text)).toEqual(original);
+    expect(sources.every((block: { documentId: string; documentFingerprint: string }) => block.documentId === material.id
+      && block.documentFingerprint === material.sourceDocument.fingerprint)).toBe(true);
+    expect(prompt).toContain('20伏');
+    expect(prompt).toContain('10伏');
+    expect(prompt).not.toContain(speech);
+    expect(prompt).not.toContain('候鸟');
+    expect(prompt).not.toContain('鸟类迁徙');
+  });
+
+  it.each([2, 3])('uses a shorter native source catalog for %i repeated textbook passages without losing identity', async (count) => {
+    const original = '比较训练与检验时必须保持数据划分独立，不能将检验结果反向用于参数拟合。'.repeat(30);
+    const sourceEvidence: CourseEvidenceSnapshot = { schemaVersion: 2, version: 1, fingerprint: 'repeated', createdAt: '',
+      retrievalMode: 'hybrid', selections: [], mappings: [], warnings: [],
+      items: Array.from({ length: count }, (_, index) => ({ id: `e${index}`, kind: 'source-block', title: '数据划分',
+        content: original, source: { textbookId: `book${index}`, textbookTitle: `教材${index}`, revisionId: `revision${index}`,
+          revisionVersion: 1, sectionPath: ['数据划分'], sourceBlockId: 'b1' },
+        completeSourceBlocks: [{ sourceBlockId: 'b1', content: original }] })),
+    };
+    const outline: SceneOutline = { id: 'page', type: 'slide', order: 0, title: '数据划分', description: '区分训练和检验',
+      keyPoints: ['保持数据划分独立'], knowledgePointIds: ['k1'], teachingBrief: { schemaVersion: 1,
+        pptPlanningVersion: 'joint-native-pages-4615-v1', referenceSourceIds: [],
+        explanation: '', examples: [], conditions: [], evidence: [], assessmentFocus: '' } };
+    const options = { componentAuthoring: true, sourceEvidence,
+      sourceKnowledgePoints: [{ id: 'k1', evidenceItemIds: sourceEvidence.items.map((item) => item.id) }],
+      textMeasure: async (input: { width: number; text: string }) => ({ width: input.width, height: 48, lines: [input.text], naturalWidth: input.width }),
+    };
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({ elements: text('保持数据划分独立').elements, components: [] }));
+    await generateOpenMaicBaselineContent(outline, call, options);
+    const prompt = call.mock.calls[0]![1];
+    const sent = nativeContext(prompt).originalTeachingSources;
+    expect(prompt.split(original)).toHaveLength(2);
+    expect(sent.page.originalSourceRefs).toHaveLength(count);
+    const sources = sent.page.originalSourceRefs.map((id: string) => sent.catalog.sources[id]);
+    expect(sources.map((item: { evidenceId: string; revisionId: string }) => ({ id: item.evidenceId, revisionId: item.revisionId })))
+      .toEqual(sourceEvidence.items.map((item) => ({ id: item.id, revisionId: item.source.revisionId })));
+    for (const item of sources) expect(sent.catalog.texts[item.passages[0].textRef]).toBe(original);
+    expect(JSON.stringify(sent).length).toBeLessThan(JSON.stringify(pageOriginalTeachingSources(outline, options)).length);
+    // An unfinished v6 page has no v7 flag. Its exact original-source request
+    // shape must survive even when a smaller catalog could be constructed.
+    delete outline.teachingBrief!.referenceSourceIds;
+    const legacySources = pageOriginalTeachingSources(outline, options);
+    await generateOpenMaicBaselineContent(outline, call, options);
+    const legacyPrompt = call.mock.calls[1]![1];
+    expect(nativeContext(legacyPrompt).originalTeachingSources).toEqual(legacySources);
+    expect(nativeContext(legacyPrompt).originalTeachingSources).not.toHaveProperty('catalog');
+    expect(nativeContext(legacyPrompt).originalTeachingSources.originalSources).toHaveLength(count);
+    expect(legacyPrompt.split(original)).toHaveLength(count + 1);
+    expect(legacyPrompt).toBe(prompt.replace(JSON.stringify(sent), JSON.stringify(legacySources)));
+    expect(call.mock.calls[1]![0]).toBe(call.mock.calls[0]![0]);
+  });
   it('carries the joint planner page and independently adopted originals into the actual native authoring call', async () => {
     const original = '重复测量3次后计算平均值，可以减小随机误差。';
     const sourceEvidence: CourseEvidenceSnapshot = {

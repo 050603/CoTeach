@@ -7,6 +7,10 @@ import { auditWhiteboardLayout } from '../whiteboard/layout';
 import { compileWhiteboardReasoning, parseWhiteboardReasoning, parseWhiteboardTeachingIntent,
   whiteboardReasoningElementId, type WhiteboardFormulaMeasurements } from '../whiteboard/reasoning';
 import { auditWhiteboardContent } from '../whiteboard/quality';
+import { compileWhiteboardDemonstration, parseWhiteboardDemonstration, parseDemonstrationOperations,
+  demonstrationContent } from '../whiteboard/demonstration';
+import type { TeachingAnimationResource } from '../teaching-animation/types';
+import { auditTeachingAnimationResource, parseTeachingAnimationResource } from '../teaching-animation/resource';
 import type {
   SceneOutline,
   TeachingToolKind,
@@ -42,8 +46,11 @@ function normalizeWhiteboardPlan(value: unknown): TeachingToolPlanItem['whiteboa
   const diagram = raw.diagram === undefined ? undefined : parseWhiteboardDiagram(raw.diagram);
   if (raw.diagram !== undefined && !diagram) return undefined;
   const reasoning = raw.reasoning === undefined ? undefined : parseWhiteboardReasoning(raw.reasoning);
+  const demonstration = raw.demonstration === undefined ? undefined : parseWhiteboardDemonstration(raw.demonstration);
   const teaching = raw.teaching === undefined ? undefined : parseWhiteboardTeachingIntent(raw.teaching);
-  if (raw.reasoning !== undefined && !reasoning || reasoning && diagram || raw.teaching !== undefined && !teaching) return undefined;
+  if (raw.reasoning !== undefined && !reasoning || raw.demonstration !== undefined && !demonstration
+    || [raw.reasoning, raw.diagram, raw.demonstration].filter((item) => item !== undefined).length > 1
+    || raw.teaching !== undefined && !teaching) return undefined;
   const diagramKeys = new Set(reasoning ? reasoning.objects.map((item) => item.key)
     : diagram ? whiteboardDiagramKeyEntries(diagram).map((entry) => entry.key) : []);
   const keys = (value: unknown): string[] | undefined => Array.isArray(value)
@@ -55,14 +62,18 @@ function normalizeWhiteboardPlan(value: unknown): TeachingToolPlanItem['whiteboa
     const content = typeof step?.content === 'string' ? step.content.trim() : '';
     const reveal = step?.reveal === undefined ? undefined : keys(step.reveal);
     const emphasize = step?.emphasize === undefined ? undefined : keys(step.emphasize);
-    if (!step || !anchor || (diagram || reasoning ? !reveal?.length && !emphasize?.length : !content)
+    const operations = step?.operations === undefined ? undefined : parseDemonstrationOperations(step.operations);
+    if (!step || !anchor || (demonstration ? !operations?.length : diagram || reasoning ? !reveal?.length && !emphasize?.length : !content)
+      || step?.operations !== undefined && (!demonstration || !operations)
+      || demonstration && (step.reveal !== undefined || step.emphasize !== undefined || step.content !== undefined)
       || step?.reveal !== undefined && !reveal || step?.emphasize !== undefined && !emphasize) return [];
     return [{ ...anchor, ...(content ? { content } : {}), ...(reveal ? { reveal } : {}), ...(emphasize ? { emphasize } : {}),
+      ...(operations ? { operations } : {}),
       ...(typeof step.title === 'string' && step.title.trim() ? { title: step.title.trim() } : {}) }];
   });
   if (!steps.length || steps.length !== raw.steps.length) return undefined;
   return { title: raw.title.trim(), ...(teaching ? { teaching } : {}), ...(reasoning ? { reasoning } : {}),
-    ...(diagram ? { diagram } : {}), steps, exit };
+    ...(diagram ? { diagram } : {}), ...(demonstration ? { demonstration } : {}), steps, exit };
 }
 
 export function normalizeTeachingToolPlan(
@@ -107,6 +118,7 @@ export function normalizeTeachingToolPlan(
  */
 export function ensureTeachingToolPlans(
   outlines: ReadonlyArray<SceneOutline>,
+  policy?: import('../teaching-animation/policy').TeachingAnimationPolicy,
 ): SceneOutline[] {
   return outlines.map((outline) => {
     // The action generators only implement planned tools for student-facing
@@ -117,6 +129,9 @@ export function ensureTeachingToolPlans(
     }
     const normalized = normalizeTeachingToolPlan(outline.teachingToolPlan);
     if (normalized.length > 0) return { ...outline, teachingToolPlan: normalized };
+    if ((policy === 'teaching-animation-v3' || policy === 'teaching-animation-v4') && Array.isArray(outline.teachingToolPlan)) {
+      return { ...outline, teachingToolPlan: [] };
+    }
 
     if (outline.type === 'interactive' && outline.audience === 'student') {
       return {
@@ -162,11 +177,27 @@ export function formatTeachingToolPlanForPrompt(outline: SceneOutline): string {
   ].join('\n');
 }
 
+/** An explicit plan without a board is a decision to keep this explanation on
+ * the PPT. An absent plan is still undecided, rather than a fabricated ban. */
+export function teachingAnimationPlanningDecision(outline: Pick<SceneOutline, 'teachingToolPlan'>): 'unplanned' | 'ppt' | 'animation' {
+  if (!Array.isArray(outline.teachingToolPlan)) return 'unplanned';
+  return normalizeTeachingToolPlan(outline.teachingToolPlan).some((item) => item.tool === 'whiteboard')
+    ? 'animation' : 'ppt';
+}
+
 export type TeachingToolEvidence = {
   sceneType?: string;
   content?: unknown;
   actions?: ReadonlyArray<Action>;
+  teachingAnimations?: ReadonlyArray<TeachingAnimationResource>;
 };
+
+/** A legacy board intent can be fulfilled by the explicitly associated new
+ * resource. Its old row/icon geometry is not the animation delivery contract. */
+export function teachingAnimationMatchesPlan(resource: TeachingAnimationResource, plan: TeachingToolPlanItem): boolean {
+  return plan.tool === 'whiteboard' && (resource.planId ? resource.planId === plan.id
+    : resource.title === plan.whiteboard?.title || resource.title === plan.purpose);
+}
 
 function visibleText(text: string): string {
   return text.replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
@@ -351,10 +382,36 @@ export function findWhiteboardPlanIssues(
   plan: TeachingToolPlanItem,
   actions: ReadonlyArray<Action>,
   formulaMeasurements?: WhiteboardFormulaMeasurements,
+  teachingAnimations?: ReadonlyArray<TeachingAnimationResource>,
 ): string[] {
   if (plan.tool !== 'whiteboard') return [];
+  const associated = teachingAnimations?.filter((resource) => teachingAnimationMatchesPlan(resource, plan));
+  if (associated?.length) {
+    const binding = narrationBindingContext(actions);
+    const speeches = actions.filter((action): action is SpeechAction => action.type === 'speech');
+    return [...new Set(associated.flatMap((resource) => {
+      const issues = auditTeachingAnimationResource(resource);
+      if (!parseTeachingAnimationResource(resource, speeches)) issues.push(`教学动画“${resource.title}”与当前已保存讲稿版本不一致`);
+      let previous: NarrationPosition | undefined;
+      const end = binding.position(resource.exit);
+      for (const beat of resource.beats) {
+        const position = binding.position(beat);
+        if (!position) issues.push(`教学动画“${resource.title}”的“${beat.goal}”缺少有效讲词绑定`);
+        else {
+          if (previous && (position.speech < previous.speech || position.speech === previous.speech && position.character <= previous.character))
+            issues.push(`教学动画“${resource.title}”的画面变化与讲稿先后顺序不一致`);
+          if (end && (position.speech > end.speech || position.speech === end.speech && position.character >= end.character))
+            issues.push(`教学动画“${resource.title}”的画面变化位于返回 PPT 之后`);
+          previous = position;
+        }
+      }
+      if (!end) issues.push(`教学动画“${resource.title}”缺少有效的返回 PPT 锚点`);
+      return issues;
+    }))];
+  }
   if (!plan.whiteboard && plan.whiteboardValidationIssues?.length) return [...plan.whiteboardValidationIssues];
   if (!plan.whiteboard) return [];
+  if (plan.whiteboard.demonstration) return findDemonstrationPlanIssues(plan, actions);
   if (plan.whiteboard.reasoning) return findReasoningPlanIssues(plan, actions, formulaMeasurements);
   if (plan.whiteboard.diagram) return findDiagramPlanIssues(plan, actions);
   const issues: string[] = [];
@@ -400,6 +457,61 @@ export function findWhiteboardPlanIssues(
     issues.push(`白板“${board.title}”缺少有效的返回 PPT 锚点`);
   }
   return issues;
+}
+
+function findDemonstrationPlanIssues(plan: TeachingToolPlanItem, actions: ReadonlyArray<Action>): string[] {
+  const board = plan.whiteboard!;
+  const binding = narrationBindingContext(actions);
+  const open = actions.find((action) => action.type === 'wb_open' && binding.matches(action, board.steps[0]));
+  const prefix = open?.id.replace(/:open$/, '') ?? plan.id?.replace(/:plan$/, '') ?? 'unresolved-whiteboard';
+  const expected = compileWhiteboardDemonstration({ id: prefix, title: board.title, demonstration: board.demonstration!,
+    steps: board.steps.map((step) => ({ ...step, operations: step.operations ?? [] })), exit: board.exit });
+  const issues = expected.issues.map((issue) => `白板“${board.title}”：${issue}`);
+  const scoped = actions.filter((action) => action.id.startsWith(`${prefix}:`)
+    || ('elementId' in action && action.elementId?.startsWith(`${prefix}:`)));
+  const exitPosition = binding.position(board.exit);
+  let previous: NarrationPosition | undefined;
+  for (const step of board.steps) {
+    const position = binding.position(step);
+    if (!position) issues.push(`白板“${board.title}”的演示步骤缺少有效讲词绑定：${step.speechAnchor.quote}`);
+    else {
+      if (previous && (position.speech < previous.speech
+        || position.speech === previous.speech && position.character <= previous.character)) {
+        issues.push(`白板“${board.title}”的演示变化与实际讲词顺序不一致`);
+      }
+      if (exitPosition && (position.speech > exitPosition.speech
+        || position.speech === exitPosition.speech && position.character >= exitPosition.character)) {
+        issues.push(`白板“${board.title}”的演示变化位于返回 PPT 之后`);
+      }
+      previous = position;
+    }
+  }
+  if (!exitPosition) issues.push(`白板“${board.title}”缺少有效的返回 PPT 锚点`);
+  const execution = orderedActionExecutionEntries(actions);
+  const matches = (actual: Action, expected: Action) => isWhiteboardAction(actual) && isWhiteboardAction(expected)
+    && actual.type === expected.type && binding.matches(actual, expected) && sameDiagramPayload(actual, expected)
+    && (actual.type !== 'wb_draw_image' || expected.type !== 'wb_draw_image'
+      || actual.x === expected.x && actual.y === expected.y && actual.width === expected.width && actual.height === expected.height)
+    && ('elementId' in expected && expected.elementId
+      ? 'elementId' in actual && actual.elementId === expected.elementId : actual.id === expected.id);
+  for (const draw of expected.actions) {
+    if (!execution.some(({ action, speechBindingValid }) => speechBindingValid !== false && scoped.includes(action) && matches(action, draw))) {
+      issues.push(`白板“${board.title}”缺少对应演示状态或正确的讲词绑定：${draw.id}`);
+    }
+  }
+  // Exact host-authored snapshots include only already taught objects. An extra
+  // state is a real leak even when every expected state also appears later.
+  for (const draw of scoped) if (draw.type === 'wb_draw_image'
+    && !expected.actions.some((candidate) => matches(draw, candidate))) {
+    issues.push(`白板“${board.title}”包含未按指定讲词出现的演示状态：${draw.id}`);
+  }
+  const visible = demonstrationContent(board.demonstration!).map(visibleText).join('');
+  for (const content of plan.required === false ? [] : plan.content) {
+    if (!visible.includes(visibleText(content))) issues.push(`白板“${board.title}”未展示原计划要点“${content}”`);
+  }
+  const ids = new Set(scoped.map((action) => action.id));
+  issues.push(...auditWhiteboardLayout(actions).filter((issue) => issue.actionIds.some((id) => ids.has(id))).map((issue) => issue.message));
+  return [...new Set(issues)];
 }
 
 function findReasoningPlanIssues(plan: TeachingToolPlanItem, actions: ReadonlyArray<Action>,
@@ -559,7 +671,10 @@ export function findMissingRequiredTeachingTools(
   return normalizeTeachingToolPlan(outline.teachingToolPlan)
     .filter((item) => {
       if (item.required === false) return false;
-      if (item.tool === 'whiteboard' && (item.whiteboard || item.whiteboardValidationIssues?.length)) return findWhiteboardPlanIssues(item, actions).length > 0;
+      if (item.tool === 'whiteboard' && (item.whiteboard || item.whiteboardValidationIssues?.length
+        || evidence.teachingAnimations?.some((resource) => teachingAnimationMatchesPlan(resource, item)))) {
+        return findWhiteboardPlanIssues(item, actions, undefined, evidence.teachingAnimations).length > 0;
+      }
       if (actual.has(item.tool)) return false;
       // Spotlight and laser entries in the outline are authoring intent rather
       // than a delivery contract. The semantic cue pass may deliberately drop

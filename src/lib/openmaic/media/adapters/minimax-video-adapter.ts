@@ -78,7 +78,7 @@ async function submitTask(
       resolution,
       prompt_optimizer: false,
     }),
-  });
+  }, { phase: 'submission' });
 
 
   const data: MiniMaxSubmitResponse = await response.json();

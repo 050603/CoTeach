@@ -36,12 +36,20 @@ function visibleContent(value: unknown, key = ''): unknown {
   return typeof value === 'number' && key === 'data' ? value : undefined;
 }
 
-export function courseMindMapSource(course: Course, scenes: Scene[]) {
-  const points = course.content.knowledgePoints;
-  const evidenceIds = new Set(points.flatMap((point) => point.evidenceItemIds ?? []));
-  for (const mapping of course.content.courseEvidence?.mappings ?? []) {
-    for (const id of mapping.evidenceItemIds) evidenceIds.add(id);
-  }
+export function courseMindMapSource(course: Course, scenes: Scene[], legacy = false) {
+  const scenePointIds = new Set(scenes.flatMap((scene) => scene.knowledgePointIds ?? []));
+  const points = course.content.knowledgePoints.filter((point) => legacy || scenePointIds.has(point.id));
+  const mappings = course.content.courseEvidence?.mappings ?? [];
+  const evidenceIds = new Set(points.flatMap((point) => {
+    // An explicitly empty adoption must not revive an older retrieval match.
+    if (point.evidenceItemIds !== undefined) return point.evidenceItemIds;
+    if (legacy) return [];
+    const sourceIds = new Set([point.id, point.sourceId, ...(point.sourceKnowledgePointIds ?? [])]);
+    return mappings.filter((mapping) => mapping.status !== 'none' && sourceIds.has(mapping.sourceKnowledgePointId))
+      .flatMap((mapping) => mapping.evidenceItemIds);
+  }));
+  // Only used to recognize already saved v1 work, never to author a new map.
+  if (legacy) for (const mapping of mappings) for (const id of mapping.evidenceItemIds) evidenceIds.add(id);
   return {
     policyVersion: 'course-concept-map-v1',
     course: { id: course.id, name: course.name, learningObjectives: course.learningObjectives },
@@ -66,6 +74,17 @@ export function courseMindMapSource(course: Course, scenes: Scene[]) {
 
 export function computeCourseMindMapSourceFingerprint(course: Course, scenes: Scene[]): string {
   return fingerprintMindMapValue(courseMindMapSource(course, scenes));
+}
+
+/** Exact historical source identity prevents policy upgrades from repaying
+ * completed or interrupted requests. It does not authorize new broad requests. */
+export function computeLegacyCourseMindMapSourceFingerprint(course: Course, scenes: Scene[]): string {
+  return fingerprintMindMapValue(courseMindMapSource(course, scenes, true));
+}
+
+export function isCourseMindMapSourceFingerprintCurrent(fingerprint: string, course: Course, scenes: Scene[]): boolean {
+  return fingerprint === computeCourseMindMapSourceFingerprint(course, scenes)
+    || fingerprint === computeLegacyCourseMindMapSourceFingerprint(course, scenes);
 }
 
 export function computeCourseMindMapBindingFingerprint(scenes: Scene[]): string {

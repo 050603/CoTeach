@@ -12,6 +12,7 @@ import type {
 import { isValidSlideVisualTarget } from "./semantic-visual-cues";
 import { findSpeechCueAnchorRange } from "./speech-cue-boundaries";
 import type { TeachingToolPlanItem } from "@openmaic/lib/types/generation";
+import type { TeachingAnimationResource } from '../teaching-animation/types';
 
 export interface VisualActionCue {
   id: string;
@@ -51,6 +52,8 @@ export interface ActionCompilationResult {
   issues: ActionBindingIssue[];
   /** Adopted tool contracts, including each progressive whiteboard group. */
   teachingToolPlan?: TeachingToolPlanItem[];
+  /** Independent instructional media; never lowered into wb_* actions. */
+  teachingAnimations?: TeachingAnimationResource[];
 }
 
 function quoteOccurrenceExists(text: string, quote: string, occurrence = 0): boolean {

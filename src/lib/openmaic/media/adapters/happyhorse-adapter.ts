@@ -118,7 +118,7 @@ export async function submitHappyHorseTask(
         watermark: false,
       },
     }),
-  });
+  }, { phase: 'submission' });
 
 
   const data = (await response.json()) as HappyHorseSubmitResponse;

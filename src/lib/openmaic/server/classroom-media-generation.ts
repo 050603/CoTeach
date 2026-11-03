@@ -45,7 +45,7 @@ import type {
 import type { VideoProviderId } from '@openmaic/lib/media/types';
 import type { TTSProviderId } from '@openmaic/lib/audio/types';
 import type { TtsScenarioId } from '@openmaic/lib/audio/tts-scenarios';
-import { splitLongSpeechActions } from '@openmaic/lib/audio/tts-utils';
+import { splitLongSpeechActions, rebindTeachingAnimationsAfterSpeechSplit } from '@openmaic/lib/audio/tts-utils';
 import { VOXCPM_AUTO_VOICE_ID, VOXCPM_TTS_PROVIDER_ID } from '@openmaic/lib/audio/voxcpm';
 import { throwIfAborted, withGenerationRetry } from '@openmaic/lib/generation/generation-retry';
 import { mapWithConcurrency } from '@openmaic/lib/utils/concurrency';
@@ -58,6 +58,7 @@ import {
   SpeechAlignmentError,
 } from '@openmaic/lib/server/speech-alignment';
 import { proxyFetch } from '@openmaic/lib/server/proxy-fetch';
+import { restoreOrGenerateClassroomMedia, writeClassroomMediaAtomically } from './classroom-media-checkpoint';
 import {
   hasPblRoutingMetadata,
   isStudentAiLearningScene,
@@ -229,12 +230,34 @@ async function downloadToBufferOnce(url: string, signal?: AbortSignal): Promise<
   }
   const contentLength = Number(resp.headers.get('content-length') || 0);
   if (contentLength > DOWNLOAD_MAX_SIZE) {
-    throw new Error(`File too large: ${contentLength} bytes (max ${DOWNLOAD_MAX_SIZE})`);
+    await resp.body?.cancel().catch(() => undefined);
+    throw Object.assign(new Error(`File too large: ${contentLength} bytes (max ${DOWNLOAD_MAX_SIZE})`), { isRetryable: false });
   }
-  return Buffer.from(await resp.arrayBuffer());
+  if (!resp.body) return Buffer.alloc(0);
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      throwIfAborted(downloadSignal);
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > DOWNLOAD_MAX_SIZE) {
+        throw Object.assign(new Error(`File too large: ${size} bytes (max ${DOWNLOAD_MAX_SIZE})`), { isRetryable: false });
+      }
+      chunks.push(value);
+    }
+    return Buffer.concat(chunks, size);
+  } catch (error) {
+    await reader.cancel(error).catch(() => undefined);
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
 }
 
-async function downloadToBuffer(url: string, signal?: AbortSignal): Promise<Buffer> {
+export async function downloadToBuffer(url: string, signal?: AbortSignal): Promise<Buffer> {
   return withGenerationRetry(
     () => downloadToBufferOnce(url, signal),
     {
@@ -366,7 +389,7 @@ export async function persistGeneratedClassroomImage(input: {
   const mediaDir = path.join(CLASSROOMS_DIR, input.classroomId, 'media');
   await ensureDir(mediaDir);
   const filename = `${input.elementId}.${validated.extension}`;
-  await fs.writeFile(path.join(mediaDir, filename), buffer);
+  await writeClassroomMediaAtomically(path.join(mediaDir, filename), buffer);
   return mediaServingUrl(input.baseUrl, input.classroomId, `media/${filename}`);
 }
 
@@ -392,9 +415,10 @@ export async function generateMediaForClassroom(
   capabilities: { image: boolean; video: boolean },
   signal?: AbortSignal,
   onProgress?: (progress: ClassroomMediaItemProgress) => Promise<void> | void,
+  recovery?: { retryUnknownMediaRequestId?: string },
 ): Promise<{
   mediaMap: Record<string, string>;
-  failures: Array<{ elementId: string; type: 'image' | 'video'; error: string }>;
+  failures: Array<{ elementId: string; type: 'image' | 'video'; error: string; code?: string }>;
 }> {
   throwIfAborted(signal);
   const mediaDir = path.join(CLASSROOMS_DIR, classroomId, 'media');
@@ -417,7 +441,7 @@ export async function generateMediaForClassroom(
   const videoProviderIds = Object.keys(videoProviders);
 
   const mediaMap: Record<string, string> = {};
-  const failures: Array<{ elementId: string; type: 'image' | 'video'; error: string }> = [];
+  const failures: Array<{ elementId: string; type: 'image' | 'video'; error: string; code?: string }> = [];
 
   if (capabilities.image && imageProviderIds.length === 0) {
     for (const request of requests.filter((item) => item.type === 'image')) {
@@ -457,33 +481,28 @@ export async function generateMediaForClassroom(
 
         const aspectRatio = req.aspectRatio || '16:9';
         const dimensions = resolveCourseImageDimensions(aspectRatio);
-        const pendingKey = createHash('sha256').update(JSON.stringify({ req, providerId, model })).digest('hex');
-        const pendingPath = path.join(mediaDir, `.pending-image-${pendingKey}.json`);
-        let pendingResult: ImageGenerationResult | undefined;
-        try {
-          pendingResult = JSON.parse(await fs.readFile(pendingPath, 'utf8')) as ImageGenerationResult;
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-        }
-        const result = pendingResult ?? await waitForProviderSlot(providerId, signal, () => generateImage(
-            { providerId, apiKey, baseUrl: resolveImageBaseUrl(providerId), model },
-            {
-              prompt: buildInstructionalImagePrompt(req),
-              aspectRatio,
-              ...dimensions,
-              style: req.style,
-              signal,
-              negativePrompt: 'text, numbers, formula, label, watermark, logo, irrelevant decoration, cropped subject, cluttered layout',
-            },
-          ));
-        // Keep the provider result before downloading so interrupted jobs also
-        // reuse the same image. A changed prompt has a different pending key.
-        if (!pendingResult) await fs.writeFile(pendingPath, JSON.stringify(result));
-        // Download and persist the same result; neither operation may redraw it.
-        mediaMap[req.elementId] = await persistGeneratedClassroomImage({
-          result, classroomId, elementId: req.elementId, aspectRatio, baseUrl, signal,
+        const providerBaseUrl = resolveImageBaseUrl(providerId);
+        const options = {
+          prompt: buildInstructionalImagePrompt(req), aspectRatio, ...dimensions, style: req.style,
+          negativePrompt: 'text, numbers, formula, label, watermark, logo, irrelevant decoration, cropped subject, cluttered layout',
+        };
+        const fingerprint = createHash('sha256').update(JSON.stringify({
+          type: 'image', elementId: req.elementId, providerId, model, baseUrl: providerBaseUrl, options,
+        })).digest('hex');
+        const legacyKey = createHash('sha256').update(JSON.stringify({ req, providerId, model })).digest('hex');
+        let providerInvoked = false;
+        mediaMap[req.elementId] = await restoreOrGenerateClassroomMedia({
+          mediaDir, fingerprint, legacyResultPath: path.join(mediaDir, `.pending-image-${legacyKey}.json`),
+          retryRequestId: recovery?.retryUnknownMediaRequestId,
+          wasProviderInvoked: () => providerInvoked,
+          generate: () => waitForProviderSlot(providerId, signal, () => {
+            providerInvoked = true;
+            return generateImage({ providerId, apiKey, baseUrl: providerBaseUrl, model }, { ...options, signal });
+          }),
+          persist: (result, storageId) => persistGeneratedClassroomImage({
+            result, classroomId, elementId: storageId, aspectRatio, baseUrl, signal,
+          }),
         });
-        await fs.unlink(pendingPath).catch((error) => log.warn('Could not clean completed image checkpoint', error));
         log.info(`Generated image: ${req.elementId}`);
         completedRequests += 1;
         await onProgress?.({
@@ -493,7 +512,8 @@ export async function generateMediaForClassroom(
       } catch (err) {
         if (signal?.aborted) throw err;
         log.warn(`Image generation failed for ${req.elementId}:`, err);
-        failures.push({ elementId: req.elementId, type: 'image', error: err instanceof Error ? err.message : String(err) });
+        failures.push({ elementId: req.elementId, type: 'image', error: err instanceof Error ? err.message : String(err),
+          ...(err && typeof err === 'object' && 'code' in err && typeof err.code === 'string' ? { code: err.code } : {}) });
         completedRequests += 1;
         await onProgress?.({
           type: 'image', elementId: req.elementId, status: 'failed',
@@ -531,16 +551,25 @@ export async function generateMediaForClassroom(
           throw Object.assign(new Error(`已锁定的视频时长 ${req.duration} 秒与供应商能力不一致`), { isRetryable: false });
         }
 
-        const result = await generateVideo(
-          { providerId, apiKey, baseUrl: resolveVideoBaseUrl(providerId), model },
-          { ...normalized, signal },
-        );
-        const buf = await downloadToBuffer(result.url, signal);
-        throwIfAborted(signal);
-        if (!buf.length) throw new Error('视频生成服务返回了空文件');
-        const filename = `${req.elementId}.mp4`;
-        await fs.writeFile(path.join(mediaDir, filename), buf);
-        mediaMap[req.elementId] = mediaServingUrl(baseUrl, classroomId, `media/${filename}`);
+        const providerBaseUrl = resolveVideoBaseUrl(providerId);
+        const fingerprint = createHash('sha256').update(JSON.stringify({
+          type: 'video', elementId: req.elementId, providerId, model, baseUrl: providerBaseUrl, options: normalized,
+        })).digest('hex');
+        mediaMap[req.elementId] = await restoreOrGenerateClassroomMedia({
+          mediaDir, fingerprint,
+          retryRequestId: recovery?.retryUnknownMediaRequestId,
+          generate: () => generateVideo(
+            { providerId, apiKey, baseUrl: providerBaseUrl, model }, { ...normalized, signal },
+          ),
+          persist: async (result, storageId) => {
+            const buf = await downloadToBuffer(result.url, signal);
+            throwIfAborted(signal);
+            if (!buf.length) throw new Error('视频生成服务返回了空文件');
+            const filename = `${storageId}.mp4`;
+            await writeClassroomMediaAtomically(path.join(mediaDir, filename), buf);
+            return mediaServingUrl(baseUrl, classroomId, `media/${filename}`);
+          },
+        });
         completedRequests += 1;
         await onProgress?.({
           type: 'video', elementId: req.elementId, status: 'completed',
@@ -549,7 +578,8 @@ export async function generateMediaForClassroom(
       } catch (err) {
         if (signal?.aborted) throw err;
         log.warn(`Video generation failed for ${req.elementId}:`, err);
-        failures.push({ elementId: req.elementId, type: 'video', error: err instanceof Error ? err.message : String(err) });
+        failures.push({ elementId: req.elementId, type: 'video', error: err instanceof Error ? err.message : String(err),
+          ...(err && typeof err === 'object' && 'code' in err && typeof err.code === 'string' ? { code: err.code } : {}) });
         completedRequests += 1;
         await onProgress?.({
           type: 'video', elementId: req.elementId, status: 'failed',
@@ -856,7 +886,15 @@ export async function generateTTSForClassroom(
     if (!runtime) throw new Error('页面已锁定的 TTS 供应商不可用，请恢复原配置');
     // Split long speech actions into multiple shorter ones before TTS generation,
     // mirroring the client-side approach. Each sub-action gets its own audio file.
-    scene.actions = splitLongSpeechActions(scene.actions, runtime.providerId);
+    const originalActions = scene.actions;
+    scene.actions = splitLongSpeechActions(originalActions, runtime.providerId,
+      scene.teachingAnimations?.flatMap((resource) => [...resource.beats, resource.exit]));
+    if (scene.teachingAnimations?.length) {
+      const rebound = rebindTeachingAnimationsAfterSpeechSplit(scene.teachingAnimations, originalActions, scene.actions);
+      scene.teachingAnimations = rebound.teachingAnimations;
+      if (rebound.issues.length) scene.teachingAnimationDiagnostics = [...new Set([...(scene.teachingAnimationDiagnostics ?? []), ...rebound.issues])];
+      for (const diagnostic of rebound.issues) log.warn(diagnostic);
+    }
 
     for (const action of scene.actions) {
       if (

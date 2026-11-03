@@ -4,7 +4,8 @@ import { runMutationTransaction } from '@/lib/db/transaction-retry';
 import { hashJson } from '@/lib/course-quality-review/audio-publication';
 import { validateCourseMindMap } from '@/lib/course-mind-map/generation';
 import { resolveCourseMindMapBindings } from '@/lib/course-mind-map/bindings';
-import { computeCourseMindMapBindingFingerprint, computeCourseMindMapSourceFingerprint } from '@/lib/course-mind-map/source';
+import { computeCourseMindMapBindingFingerprint, computeCourseMindMapSourceFingerprint,
+  isCourseMindMapSourceFingerprintCurrent } from '@/lib/course-mind-map/source';
 import { isValidClassroomId, normalizePersistedClassroom, readClassroom, type PersistedClassroomData } from '@/lib/openmaic/server/classroom-storage';
 import { createPblTemplateCourse, decodePblTemplate, type PblTemplateSnapshot } from './pbl-template';
 import { PlatformError } from './repository';
@@ -116,7 +117,7 @@ export async function publishCourseMindMapVersion(
     }
     const course = createPblTemplateCourse(input.courseId, design);
     const map = input.snapshot.design.content.courseMindMap!;
-    if (map.sourceFingerprint !== computeCourseMindMapSourceFingerprint(course, sourceClassroom.scenes)) {
+    if (!isCourseMindMapSourceFingerprintCurrent(map.sourceFingerprint, course, sourceClassroom.scenes)) {
       throw new PlatformError('MIND_MAP_SOURCE_CONFLICT', '思维导图没有对应当前教材、页面和讲稿。', 409);
     }
     if (map.bindingFingerprint !== computeCourseMindMapBindingFingerprint(sourceClassroom.scenes)) {
@@ -126,7 +127,8 @@ export async function publishCourseMindMapVersion(
       if (!Array.isArray(map.diagnostics) || map.diagnostics.some((issue) => typeof issue !== 'string')) {
         throw new Error('候选导图缺少真实质量诊断列表。');
       }
-      const { issues } = validateCourseMindMap(map, course, sourceClassroom.scenes);
+      const legacy = map.sourceFingerprint !== computeCourseMindMapSourceFingerprint(course, sourceClassroom.scenes);
+      const { issues } = validateCourseMindMap(map, course, sourceClassroom.scenes, legacy);
       if (issues.some((issue) => !map.diagnostics.includes(issue))) {
         throw new Error('候选导图遗漏了当前质量诊断。');
       }

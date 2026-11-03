@@ -69,6 +69,7 @@ export function findMissingTeachingToolResources(
       sceneType: scene.type,
       content: scene.content,
       actions: scene.actions,
+      teachingAnimations: scene.teachingAnimations,
     }).map((tool) => ({
             kind: "teaching-tool" as const,
             outlineId: outline.id,

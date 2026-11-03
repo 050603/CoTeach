@@ -1,3 +1,4 @@
+import { CURRENT_TEACHING_ANIMATION_POLICY } from '@/lib/openmaic/teaching-animation/policy';
 import { Prisma } from "@prisma/client";
 import { randomUUID } from 'node:crypto';
 import { after, type NextRequest } from "next/server";
@@ -5,6 +6,7 @@ import { designGenerationJobs, resourcePackageJobs } from "@/lib/course-generati
 import { isBackgroundCourseGenerationEnabled } from "@/lib/course-generation/capability";
 import {
   cancelCourseDesignJob,
+  claimQueuedCourseDesignJob,
   pauseCourseDesignForOutlineReview,
   promoteTestLessonToFullCourse,
   resumeCourseDesignAfterOutlineReview,
@@ -77,6 +79,7 @@ function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.findUni
     tokenUsage: {
       totalTokens: job.tokenUsage,
       calls: job.tokenUsageCalls,
+      complete: typeof job.tokenUsageIncomplete === 'boolean' ? !job.tokenUsageIncomplete : null,
       approximate: true,
     },
     currentCall: job.currentCall,
@@ -308,6 +311,10 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       throw error;
     }
     const quickRequest: QuickDesignRequest = {
+      ...(previousRequest?.whiteboardDemonstrationPolicy
+        ? { whiteboardDemonstrationPolicy: previousRequest.whiteboardDemonstrationPolicy } : {}),
+      ...(previousRequest?.teachingAnimationPolicy
+        ? { teachingAnimationPolicy: previousRequest.teachingAnimationPolicy } : {}),
       ...(previousRequest?.whiteboardTeachingPolicy
         ? { whiteboardTeachingPolicy: previousRequest.whiteboardTeachingPolicy } : {}),
       courseId,
@@ -358,6 +365,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       && Boolean(resourcePackage || confirmedPreparation)
       && !isSameCourseDesignRequest(previousRequest, quickRequest))) {
       quickRequest.whiteboardTeachingPolicy = 'reasoning-board-v1';
+      quickRequest.teachingAnimationPolicy = CURRENT_TEACHING_ANIMATION_POLICY;
     }
     if (!resourcePackage && !confirmedPreparation && !isSameCourseDesignRequest(previousRequest, quickRequest)) {
       return Response.json({ error: "RESOURCE_PACKAGE_REQUIRED", detail: "历史无资源包任务仅支持按原参数恢复；新建或修改生成要求请先上传资源包。" }, { status: 400 });
@@ -449,21 +457,9 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
 
     const backgroundEnabled = isBackgroundCourseGenerationEnabled();
     if (!backgroundEnabled && job.status === "queued") {
-      const startedAt = new Date();
-      const claimed = await designGenerationJobs.update({
-        where: { id: job.id },
-        data: {
-          status: "running",
-          step: "base",
-          message: "正在分析课程信息",
-          startedAt,
-          lastHeartbeatAt: startedAt,
-          attempt: { increment: 1 },
-          version: { increment: 1 },
-        },
-      });
-      job = claimed;
-      after(() => runCourseDesignJob(claimed));
+      const claimed = await claimQueuedCourseDesignJob(job);
+      job = claimed ?? await designGenerationJobs.findUnique({ where: { id: job.id } }) ?? job;
+      if (claimed) after(() => runCourseDesignJob(claimed));
     }
 
     return Response.json({ backgroundEnabled, job: responseJob(job) }, { status: 202 });
@@ -527,26 +523,16 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ c
     const backgroundEnabled = isBackgroundCourseGenerationEnabled();
     if ((body.action === "resume" || body.action === "resume-saved-first-draft")
       && !backgroundEnabled && job.status === "queued") {
-      const startedAt = new Date();
-      job = await designGenerationJobs.update({
-        where: { id: job.id },
-        data: {
-          status: "running",
-          message: body.action === "resume-saved-first-draft"
+      const claimed = await claimQueuedCourseDesignJob(job,
+        body.action === "resume-saved-first-draft"
             ? "正在从已保存首稿继续生成"
             : body.reviewKind === "capacity"
             ? "正在按教师决定的范围与时长继续生成"
             : body.reviewKind === "knowledge"
               ? "正在按教师确认的知识图谱继续生成"
-              : "正在按教师确认的大纲继续生成",
-          startedAt: job.startedAt ?? startedAt,
-          lastHeartbeatAt: startedAt,
-          attempt: { increment: 1 },
-          version: { increment: 1 },
-        },
-      });
-      const retainedJob = job;
-      after(() => runCourseDesignJob(retainedJob));
+              : "正在按教师确认的大纲继续生成");
+      job = claimed ?? await designGenerationJobs.findUnique({ where: { id: job.id } }) ?? job;
+      if (claimed) after(() => runCourseDesignJob(claimed));
     }
 
     const course = ["review_available", "paused"].includes(job.status)

@@ -189,6 +189,8 @@ export type TeacherReviewVersion = {
 
 /** Shared teaching meaning supplied by the existing outline call, not another generation step. */
 export type TeachingBrief = {
+  /** Private original reference scope; separate from textbook evidence identities. */
+  referenceSourceIds?: string[];
   /** Page plan owned by the joint authoring contract; absent on historical drafts. */
   pptPlanningVersion?: string;
   /** Actual adopted provenance, independent of slide text and canonical speech. */

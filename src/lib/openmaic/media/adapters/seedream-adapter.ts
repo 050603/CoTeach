@@ -101,7 +101,7 @@ export async function generateWithSeedream(
       size: resolveSeedreamSize(options),
       watermark: false,
     }),
-  });
+  }, { phase: 'submission' });
 
 
   const data = await response.json();

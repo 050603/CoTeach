@@ -16,6 +16,92 @@ async function exhaust(operation: Promise<unknown>, expected: Record<string, unk
 }
 
 describe('media HTTP request retry boundary', () => {
+  it('marks a definitive submission refusal as safe to retry after correcting the account', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('insufficient funds', { status: 402 })));
+    await expect(generateImage({ providerId: 'seedream', apiKey: 'test' }, { prompt: 'A leaf' }))
+      .rejects.toMatchObject({ statusCode: 402, mediaSubmissionRejected: true });
+  });
+
+  it('does not treat a polling refusal, including POST polls, as an unaccepted submission', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('insufficient funds', { status: 402 })));
+    const error = await fetchMediaRequest('https://provider.test/fetchPredictOperation', { method: 'POST' }).catch((error) => error);
+    expect(error).toMatchObject({ statusCode: 402 });
+    expect(error).not.toHaveProperty('mediaSubmissionRejected');
+  });
+
+  it('does not resend an uncertain submission to discover a later definitive refusal', async () => {
+    const fetcher = vi.fn().mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockImplementation(async () => new Response('insufficient funds', { status: 402 }));
+    vi.stubGlobal('fetch', fetcher);
+    const pending = fetchMediaRequest('https://provider.test/generate', { method: 'POST' }, { phase: 'submission' }).catch((error) => error);
+    await vi.runAllTimersAsync();
+    const error = await pending;
+    expect(error).toMatchObject({ message: 'fetch failed', isRetryable: false });
+    expect(error).not.toHaveProperty('mediaSubmissionRejected');
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it.each([408, 500, 502, 503, 504, 'timeout'] as const)('leaves an uncertain submission %s to its durable checkpoint after one attempt', async (failure) => {
+    const fetcher = vi.fn(async () => {
+      if (failure === 'timeout') throw new DOMException('Submission timed out', 'TimeoutError');
+      return new Response('upstream unavailable', { status: failure });
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const pending = fetchMediaRequest('https://provider.test/generate', { method: 'POST' }, { phase: 'submission' }).catch((error) => error);
+    await vi.runAllTimersAsync();
+    const error = await pending;
+    expect(error).toMatchObject({ isRetryable: false });
+    expect(error).not.toHaveProperty('mediaSubmissionRejected');
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it('stops if a safely retried rate-limit refusal is followed by an unknown submission result', async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(new Response('throttled', { status: 429 }))
+      .mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValue(Response.json({ id: 'must-not-be-submitted' }));
+    vi.stubGlobal('fetch', fetcher);
+    const pending = fetchMediaRequest('https://provider.test/generate', { method: 'POST' }, { phase: 'submission' }).catch((error) => error);
+    await vi.runAllTimersAsync();
+    expect(await pending).toMatchObject({ message: 'fetch failed', isRetryable: false });
+    expect(await pending).not.toHaveProperty('mediaSubmissionRejected');
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('preserves cancellation without another submission or a refusal marker', async () => {
+    const controller = new AbortController();
+    const cancellation = new DOMException('Canceled during submission', 'AbortError');
+    const fetcher = vi.fn(async () => {
+      controller.abort();
+      throw cancellation;
+    });
+    vi.stubGlobal('fetch', fetcher);
+    await expect(fetchMediaRequest('https://provider.test/generate', { method: 'POST', signal: controller.signal },
+      { phase: 'submission' })).rejects.toBe(cancellation);
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it('persists unknown submission evidence so ordinary classroom recovery cannot resubmit', async () => {
+    const fs = await import('node:fs/promises');
+    const path = await import('node:path');
+    const { restoreOrGenerateClassroomMedia } = await import('../server/classroom-media-checkpoint');
+    const mediaDir = await fs.mkdtemp(path.join(process.cwd(), '.cache/media-submission-recovery-'));
+    const fetcher = vi.fn(async () => new Response('gateway lost the submission result', { status: 503 }));
+    vi.stubGlobal('fetch', fetcher);
+    const input = { mediaDir, fingerprint: 'same-submission',
+      generate: () => generateImage({ providerId: 'seedream' as const, apiKey: 'test' }, { prompt: 'A leaf' }),
+      persist: vi.fn(async () => '/never-persisted') };
+    try {
+      await expect(restoreOrGenerateClassroomMedia(input)).rejects.toMatchObject({
+        code: 'CLASSROOM_MEDIA_RESULT_UNKNOWN', isRetryable: false,
+      });
+      await expect(restoreOrGenerateClassroomMedia(input)).rejects.toMatchObject({
+        code: 'CLASSROOM_MEDIA_RESULT_UNKNOWN', isRetryable: false,
+      });
+      expect(fetcher).toHaveBeenCalledOnce();
+      expect(input.persist).not.toHaveBeenCalled();
+    } finally { await fs.rm(mediaDir, { recursive: true, force: true }); }
+  });
+
   it.each<ImageProviderId>(['seedream', 'openai-image', 'qwen-image', 'nano-banana', 'minimax-image', 'grok-image', 'lemonade'])('%s keeps Retry-After and caps its HTTP attempts at three', async (providerId) => {
     const requestedAt: number[] = [];
     const fetcher = vi.fn().mockImplementation(async () => {
@@ -28,11 +114,28 @@ describe('media HTTP request retry boundary', () => {
     expect(requestedAt.map((time) => time - requestedAt[0])).toEqual([0, 30_000, 60_000]);
   });
 
-  it.each<VideoProviderId>(['seedance', 'kling', 'veo', 'minimax-video', 'grok-video', 'happyhorse'])('%s preserves failed submission metadata without stacked retries', async (providerId) => {
+  it.each<ImageProviderId>(['seedream', 'openai-image', 'qwen-image', 'nano-banana', 'minimax-image', 'grok-image', 'lemonade'])('%s does not repeat an uncertain image submission', async (providerId) => {
+    const fetcher = vi.fn(async () => new Response('busy', { status: 503 }));
+    vi.stubGlobal('fetch', fetcher);
+    await exhaust(generateImage({ providerId, apiKey: 'test' }, { prompt: 'A leaf' }), { statusCode: 503, isRetryable: false });
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it.each<VideoProviderId>(['seedance', 'kling', 'veo', 'minimax-video', 'grok-video', 'happyhorse'])('%s preserves unknown submission metadata without any automatic resubmission', async (providerId) => {
     const fetcher = vi.fn().mockImplementation(async () => new Response('busy', { status: 503, headers: { 'Retry-After': '7' } }));
     vi.stubGlobal('fetch', fetcher);
     await exhaust(withGenerationRetry(() => generateVideo({ providerId, apiKey: 'access:secret' }, { prompt: 'Moving leaf' }), { label: 'outer guard test', maxRetries: 2 }), { statusCode: 503, retryAfterMs: 7_000, isRetryable: false });
-    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it('still retries a read-only POST poll after a broken response', async () => {
+    const fetcher = vi.fn().mockRejectedValueOnce(new TypeError('fetch failed'))
+      .mockResolvedValue(Response.json({ status: 'running' }));
+    vi.stubGlobal('fetch', fetcher);
+    const pending = fetchMediaRequest('https://provider.test/fetchPredictOperation', { method: 'POST' });
+    await vi.runAllTimersAsync();
+    expect((await pending).ok).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
   it('honors HTTP-date Retry-After on the same read-only poll request', async () => {

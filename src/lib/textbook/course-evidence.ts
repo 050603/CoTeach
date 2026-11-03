@@ -3,7 +3,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/client";
 import type { ResourcePackageTeachingPoint } from "@/lib/course-design/resource-package-knowledge";
 import type { KnowledgePoint } from "@/lib/session/types";
-import { searchTextbookEvidence } from "@/lib/textbook/service";
+import { createTextbookSearchContext, searchTextbookEvidence } from "@/lib/textbook/service";
+import type { TextbookEvidenceSearchHit } from "@/lib/textbook/types";
 import {
   SOURCE_SEQUENCE_POLICY_VERSION,
   extractFigureSequence,
@@ -430,6 +431,20 @@ function supportStatus(point: ResourcePackageTeachingPoint, item: CourseEvidence
     : "partial";
 }
 
+function selectTextbookCandidates(hits: TextbookEvidenceSearchHit[], limit: number): TextbookEvidenceSearchHit[] {
+  const ranked = [...hits].sort((left, right) => right.score - left.score);
+  const represented = new Set<string>();
+  const reserved = ranked.filter((hit) => {
+    if (represented.has(hit.revisionId)) return false;
+    represented.add(hit.revisionId);
+    return true;
+  });
+  const reservedIds = new Set(reserved.map((hit) => hit.retrievalItemId));
+  // Preserve one real recall per selected revision, then fill the unchanged
+  // candidate budget by RRF. This is candidate diversity, not support proof.
+  return [...reserved, ...ranked.filter((hit) => !reservedIds.has(hit.retrievalItemId))].slice(0, limit);
+}
+
 /**
  * Resolve and freeze the textbook evidence that every downstream generation
  * stage will share. Retrieval scores only choose candidates; they are never
@@ -492,6 +507,9 @@ export async function resolveCourseEvidenceSnapshot(input: {
     const parent = point.parentKnowledgePointId ? pointById.get(point.parentKnowledgePointId) : undefined;
     const query = [point.name, point.description, point.groupName, parent?.name, parent?.description, input.teacherBrief]
       .filter(Boolean).join("\n").slice(0, 2_000);
+    // Course generation retains the embedding transport's 45-second budget;
+    // the shared service's 1.2-second interactive default is inappropriate here.
+    const searchContext = createTextbookSearchContext({ query, timeoutMs: 45_000 });
     const scoped = await Promise.all(input.selections.map(async (selection) => ({
       selection,
       result: await searchTextbookEvidence({
@@ -499,12 +517,13 @@ export async function resolveCourseEvidenceSnapshot(input: {
         sectionIds: selection.sectionIds.length ? selection.sectionIds : undefined,
         query,
         limit: 8,
+        searchContext,
       }),
-    })));
-    const hits = scoped.flatMap(({ selection, result }) => result.hits.map((hit) => ({
+    }))).finally(() => searchContext.dispose());
+    const hits = selectTextbookCandidates(scoped.flatMap(({ selection, result }) => result.hits.map((hit) => ({
       ...hit,
       score: hit.score + (selection.primary ? 0.000_001 : 0),
-    }))).sort((left, right) => right.score - left.score).slice(0, 8);
+    }))), 8);
     const degradedReasons = scoped.flatMap(({ result }) => result.degraded && result.degradationReason ? [result.degradationReason] : []);
     return {
       point,
@@ -516,7 +535,7 @@ export async function resolveCourseEvidenceSnapshot(input: {
       },
     };
   }));
-  const selectedHitIds = [...new Set(retrievals.flatMap(({ result }) => result.hits.slice(0, 5).map((hit) => hit.retrievalItemId)))];
+  const selectedHitIds = [...new Set(retrievals.flatMap(({ result }) => result.hits.map((hit) => hit.retrievalItemId)))];
   const records = selectedHitIds.length ? await prisma.textbookRetrievalItem.findMany({
     where: { id: { in: selectedHitIds } },
     include: {
@@ -604,7 +623,8 @@ export async function resolveCourseEvidenceSnapshot(input: {
   const completeItems = await hydrateCourseEvidenceFigureReferences(items);
   const itemById = new Map(completeItems.map((item) => [item.id, item]));
   const mappings: CourseEvidenceMapping[] = retrievals.map(({ point, result }) => {
-    const evidenceItemIds = result.hits.slice(0, 5).map((hit) => hit.retrievalItemId).filter((id) => itemById.has(id));
+    const evidenceItemIds = selectTextbookCandidates(result.hits.filter((hit) => itemById.has(hit.retrievalItemId)), 5)
+      .map((hit) => hit.retrievalItemId);
     const strongest = itemById.get(evidenceItemIds[0] ?? "");
     const status = supportStatus(point, strongest);
     return {
@@ -621,10 +641,11 @@ export async function resolveCourseEvidenceSnapshot(input: {
     };
   });
   const degradedReasons = [...new Set(retrievals.flatMap(({ result }) => result.degraded && result.degradationReason ? [result.degradationReason] : []))];
+  const mappedIds = new Set(mappings.flatMap((mapping) => mapping.evidenceItemIds));
   const payload = {
     schemaVersion: COURSE_EVIDENCE_SCHEMA_VERSION,
     selections: input.selections,
-    items: completeItems,
+    items: completeItems.filter((item) => mappedIds.has(item.id)),
     mappings,
     retrievalMode: degradedReasons.length ? "lexical-degraded" as const : "hybrid" as const,
     warnings: degradedReasons.length

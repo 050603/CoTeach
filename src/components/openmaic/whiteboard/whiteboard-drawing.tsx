@@ -2,6 +2,8 @@
 
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { PPTElement } from '@openmaic/dsl';
+import { demonstrationSvgMarkup, WhiteboardDemonstration } from './whiteboard-demonstration';
+import { isWhiteboardDemonstrationSource } from '@openmaic/lib/whiteboard/drawing-timeline';
 
 const REDUCED_MOTION = '(prefers-reduced-motion: reduce)';
 const snapshot = () => typeof window !== 'undefined' && Boolean(window.matchMedia?.(REDUCED_MOTION).matches);
@@ -131,10 +133,13 @@ export function WhiteboardDrawing({ element, progress, previousCode, children }:
   const drawRef = useRef<() => void>(() => {});
   const reduced = useSyncExternalStore(subscribe, snapshot, () => false);
   const [vector, setVector] = useState<string>();
+  const [demonstration, setDemonstration] = useState<string>();
   useLayoutEffect(() => {
     const eligible = element.type === 'image' && !element.clip && !element.flipH && !element.flipV
       && !element.filters && !element.colorMask && !element.shadow && !element.outline && !element.radius && !element.softEdge;
-    setVector(eligible ? drawingSvgMarkup(element.src) : undefined);
+    const scene = eligible && isWhiteboardDemonstrationSource(element.src) ? demonstrationSvgMarkup(element.src) : undefined;
+    setDemonstration(scene);
+    setVector(eligible && !scene ? drawingSvgMarkup(element.src) : undefined);
   }, [element]);
 
   useLayoutEffect(() => {
@@ -164,6 +169,7 @@ export function WhiteboardDrawing({ element, progress, previousCode, children }:
     const draw = () => {
       reset();
       const value = reduced ? 1 : drawingFraction(progressRef.current);
+      if (demonstration) { style(native, 'visibility', 'hidden'); return; }
       if (value >= 1) return;
       const vectorRoot = vectorRef.current;
       if (element.type === 'image' && vector && vectorRoot) style(native, 'visibility', 'hidden');
@@ -221,16 +227,21 @@ export function WhiteboardDrawing({ element, progress, previousCode, children }:
       active = false; observer?.disconnect(); native.removeEventListener('load', measure, true);
       document.fonts?.removeEventListener('loadingdone', measure); reset(); drawRef.current = () => {};
     };
-  }, [element, previousCode, reduced, vector]);
+  }, [element, previousCode, reduced, vector, demonstration]);
   useLayoutEffect(() => { progressRef.current = progress; drawRef.current(); }, [progress]);
 
   return <>
     <div ref={nativeRef} data-whiteboard-drawing-native="true"
       data-whiteboard-drawing-progress={reduced ? 1 : drawingFraction(progress)}
       data-whiteboard-drawing-state={reduced || drawingFraction(progress) >= 1 ? 'complete' : 'drawing'}
-      data-whiteboard-drawing-mode={element.type === 'text' ? 'text-lines' : element.type === 'code' ? 'code-lines'
+      data-whiteboard-drawing-mode={demonstration ? 'demonstration' : element.type === 'text' ? 'text-lines' : element.type === 'code' ? 'code-lines'
         : element.type === 'line' || element.type === 'shape' || element.type === 'image' && vector ? 'paths' : 'scan'}
       style={{ display: 'contents' }}>{children}</div>
+    {element.type === 'image' && demonstration && <div
+      aria-hidden="true" style={{ position: 'absolute', left: element.left, top: element.top, width: element.width, height: element.height,
+        transform: `rotate(${element.rotate}deg)`, pointerEvents: 'none' }}>
+      <WhiteboardDemonstration markup={demonstration} progress={reduced ? 1 : progress} />
+    </div>}
     {element.type === 'image' && vector && !reduced && drawingFraction(progress) < 1 && <div
       ref={vectorRef} data-whiteboard-vector-drawing="true" aria-hidden="true"
       style={{ position: 'absolute', left: element.left, top: element.top, width: element.width, height: element.height,

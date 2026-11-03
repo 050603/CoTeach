@@ -2,10 +2,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  revisions: vi.fn(), sections: vi.fn(), retrievalItems: vi.fn(), sourceBlocks: vi.fn(), figures: vi.fn(), search: vi.fn(), transaction: vi.fn(),
+  revisions: vi.fn(), sections: vi.fn(), retrievalItems: vi.fn(), sourceBlocks: vi.fn(), figures: vi.fn(), search: vi.fn(), transaction: vi.fn(), embed: vi.fn(),
 }));
 
-vi.mock("@/lib/textbook/service", () => ({ searchTextbookEvidence: mocks.search }));
+vi.mock("@/lib/textbook/service", async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./service')>();
+  return { createTextbookSearchContext: actual.createTextbookSearchContext, searchTextbookEvidence: mocks.search };
+});
+vi.mock('./embedding', () => ({ embedTextbookTexts: mocks.embed,
+  TextbookEmbeddingUnavailableError: class extends Error {}, vectorSqlLiteral: () => '[1]' }));
 vi.mock("@/lib/db/client", () => ({ prisma: {
   textbookRevision: { findMany: mocks.revisions },
   textbookSection: { findMany: mocks.sections },
@@ -55,6 +60,7 @@ function parentIntroductionFixture() {
 describe("course textbook evidence", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.embed.mockResolvedValue({ vectors: [[1]], profile: { fingerprint: 'test-model' } });
     mocks.sourceBlocks.mockResolvedValue([]);
     mocks.sections.mockResolvedValue([]);
     mocks.revisions.mockResolvedValue([{
@@ -87,6 +93,104 @@ describe("course textbook evidence", () => {
       courseEvidenceSnapshotBinding: { createMany: vi.fn() },
     };
     mocks.transaction.mockImplementation(async (work: (value: typeof tx) => unknown) => work(tx));
+  });
+
+  it.each([2, 3])('shares one actual query embedding across %i scoped books and retains their candidates', async (bookCount) => {
+    const baseRevision = (await mocks.revisions())[0];
+    const baseRecord = (await mocks.retrievalItems())[0];
+    const revisions = Array.from({ length: bookCount }, (_, index) => ({ ...baseRevision,
+      id: `revision-${index + 1}`, textbookId: `book-${index + 1}`,
+      textbook: { ...baseRevision.textbook, id: `book-${index + 1}` },
+      sections: [{ ...baseRevision.sections[1], id: `section-${index + 1}`, parentId: null }],
+    }));
+    const records = revisions.flatMap((revision, bookIndex) => Array.from({ length: 8 }, (_, rank) => ({
+      ...baseRecord, id: `hit-${bookIndex + 1}-${rank}`, revisionId: revision.id, sectionId: `section-${bookIndex + 1}`,
+      revision: { revision: revision.revision, textbookId: revision.textbookId, textbook: revision.textbook },
+      section: { ...baseRecord.section, id: `section-${bookIndex + 1}`, figures: [] },
+      sourceBlock: { ...baseRecord.sourceBlock, id: `block-${bookIndex + 1}-${rank}`, figures: [] },
+    })));
+    mocks.revisions.mockResolvedValue(revisions);
+    mocks.retrievalItems.mockImplementation(async ({ where }: { where: { id: { in: string[] } } }) =>
+      records.filter((record) => where.id.in.includes(record.id)));
+    mocks.search.mockImplementation(async (request: Parameters<typeof import('./service').searchTextbookEvidence>[0]) => {
+      await request.searchContext!.queryEmbedding();
+      const bookIndex = revisions.findIndex((revision) => revision.id === request.revisionIds[0]);
+      return { query: request.query, degraded: false, degradationReason: null,
+        hits: records.filter((record) => record.revisionId === request.revisionIds[0]).map((record, rank) => ({
+          retrievalItemId: record.id, revisionId: record.revisionId, sectionId: record.sectionId,
+          sourceBlockId: record.sourceBlock.id, conceptId: 'concept', exampleId: null, kind: 'CONCEPT',
+          title: record.title, content: record.content, score: bookIndex === 0 ? 0.03 - rank * 0.001 : 0.01 - rank * 0.0001,
+          lexicalRank: rank + 1, semanticRank: rank + 1,
+        })) };
+    });
+    const snapshot = await resolveCourseEvidenceSnapshot({ courseId: 'course-1',
+      selections: revisions.map((revision, index) => ({ revisionId: revision.id, primary: index === 0,
+        sectionIds: [`section-${index + 1}`] })),
+      upstreamKnowledgePoints: [{ id: 'kp-1', name: '具身认知', description: '解释身体与环境的作用' }],
+    });
+    expect(mocks.embed).toHaveBeenCalledTimes(1);
+    expect(mocks.search).toHaveBeenCalledTimes(bookCount);
+    const shared = mocks.search.mock.calls[0]![0].searchContext;
+    expect(shared.metrics.embeddingCalls).toBe(1);
+    expect(shared.signal.aborted).toBe(true);
+    for (let index = 0; index < bookCount; index++) {
+      expect(mocks.search.mock.calls[index]![0]).toMatchObject({ revisionIds: [`revision-${index + 1}`],
+        sectionIds: [`section-${index + 1}`], limit: 8, searchContext: shared });
+    }
+    expect(snapshot.mappings[0]!.evidenceItemIds).toHaveLength(5);
+    expect(snapshot.items).toHaveLength(5);
+    expect(new Set(snapshot.items.map((item) => item.source.revisionId)))
+      .toEqual(new Set(revisions.map((revision) => revision.id)));
+    // Only one slot per book is reserved; all remaining slots keep RRF order.
+    expect(snapshot.mappings[0]!.evidenceItemIds).toEqual([
+      ...revisions.map((_, index) => `hit-${index + 1}-0`),
+      ...Array.from({ length: 5 - bookCount }, (_, index) => `hit-1-${index + 1}`),
+    ]);
+  });
+
+  it('disposes a shared search context on failure without another embedding request', async () => {
+    let shared: import('./service').TextbookSearchContext | undefined;
+    mocks.search.mockImplementation(async (request: Parameters<typeof import('./service').searchTextbookEvidence>[0]) => {
+      shared = request.searchContext;
+      await shared!.queryEmbedding();
+      throw new Error('search failed');
+    });
+    await expect(resolveCourseEvidenceSnapshot({ courseId: 'course-1',
+      selections: [{ revisionId: 'revision-1', primary: true, sectionIds: [] }],
+      upstreamKnowledgePoints: [{ id: 'kp-1', name: '具身认知', description: '解释联系' }],
+    })).rejects.toThrow('search failed');
+    expect(shared!.signal.aborted).toBe(true);
+    expect(mocks.embed).toHaveBeenCalledOnce();
+  });
+
+  it.each(['empty', 'unreviewed', 'backfill'])('does not invent or adopt unusable evidence for book coverage: %s', async (mode) => {
+    const baseRevision = (await mocks.revisions())[0];
+    const baseRecord = (await mocks.retrievalItems())[0];
+    mocks.revisions.mockResolvedValue([baseRevision, { ...baseRevision, id: 'revision-2', textbookId: 'book-2',
+      textbook: { ...baseRevision.textbook, id: 'book-2' } }]);
+    const uncertain = { ...baseRecord, id: 'uncertain', revisionId: 'revision-2',
+      revision: { ...baseRecord.revision, textbookId: 'book-2' }, content: 'OCR疑难内容',
+      sourceBlock: { ...baseRecord.sourceBlock, id: 'uncertain-block', content: 'OCR疑难内容', metadata: { reviewStatus: 'needs_review' } } };
+    const accepted = { ...uncertain, id: 'accepted', content: '认知形成于身体与环境的互动。',
+      sourceBlock: { ...uncertain.sourceBlock, id: 'accepted-block', content: '可靠原文', metadata: { reviewStatus: 'accepted' } } };
+    const records = [baseRecord, ...(mode === 'empty' ? [] : [uncertain]), ...(mode === 'backfill' ? [accepted] : [])];
+    mocks.retrievalItems.mockImplementation(async ({ where }: { where: { id: { in: string[] } } }) =>
+      records.filter((record) => where.id.in.includes(record.id)));
+    mocks.search.mockImplementation(async (request: Parameters<typeof import('./service').searchTextbookEvidence>[0]) => ({
+      query: request.query, degraded: false, degradationReason: null,
+      hits: records.filter((record) => record.revisionId === request.revisionIds[0]).map((record, index) => ({
+        retrievalItemId: record.id, revisionId: record.revisionId, sectionId: record.sectionId,
+        sourceBlockId: record.sourceBlock.id, conceptId: 'concept', exampleId: null, kind: 'CONCEPT',
+        title: record.title, content: record.content, score: 0.03 - index * 0.01, lexicalRank: index + 1, semanticRank: null,
+      })),
+    }));
+    const snapshot = await resolveCourseEvidenceSnapshot({ courseId: 'course-1',
+      selections: [{ revisionId: 'revision-1', primary: true, sectionIds: [] }, { revisionId: 'revision-2', primary: false, sectionIds: [] }],
+      upstreamKnowledgePoints: [{ id: 'kp-1', name: '具身认知', description: '解释联系' }],
+    });
+    expect(snapshot.mappings[0]!.evidenceItemIds).toEqual(mode === 'backfill' ? ['retrieval-1', 'accepted'] : ['retrieval-1']);
+    expect(JSON.stringify(snapshot)).not.toContain('OCR疑难');
+    expect(snapshot.items.map((item) => item.id)).not.toContain('uncertain');
   });
 
   it('rejects an old mixed retrieval excerpt when a secondary source block still needs review', async () => {

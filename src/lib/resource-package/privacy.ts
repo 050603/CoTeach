@@ -11,6 +11,8 @@ export function withoutPrivatePackageContent<T extends object>(content: T): T {
       delete point.sourceKnowledgePointNames;
       delete point.teachingRole;
       delete point.parentKnowledgePointIds;
+      delete point.authoring;
+      delete point.sourceSequenceReferences;
       return point;
     });
   }
@@ -27,6 +29,16 @@ export function withoutPrivatePackageContent<T extends object>(content: T): T {
         return node;
       }) : graph.nodes,
     };
+  }
+  if (Array.isArray(copy._openmaicSceneOutlines)) {
+    copy._openmaicSceneOutlines = copy._openmaicSceneOutlines.map((value) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+      const outline = { ...value } as Record<string, unknown>;
+      // Page authoring includes original evidence, private requirements and
+      // teacher review notes. Playback/navigation only needs the public outline.
+      delete outline.teachingBrief;
+      return outline;
+    });
   }
   return copy as T;
 }

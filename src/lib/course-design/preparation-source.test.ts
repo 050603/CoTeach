@@ -39,8 +39,10 @@ describe('confirmed collaborative preparation generation source', () => {
     expect(course.content.stagePlan).toEqual(preparation.plan.stagePlan);
     expect(course.content.teacherRequiredKnowledgePoints).toEqual(['能耗']);
     expect(buildKnowledgePlanningCapacity({ courseHours: course.hours, stagePlan: course.content.stagePlan })).toMatchObject({
-      durationSource: 'collaborative-preparation', planningDurationMin: 20, durationRangeMin: 20, durationRangeMax: 20,
+      durationSource: 'collaborative-preparation', planningDurationMin: 15, durationRangeMin: 15, durationRangeMax: 15,
     });
+    expect(buildKnowledgePlanningCapacity({ courseHours: course.hours, stagePlan: course.content.stagePlan },
+      { legacyStageTime: true })).toMatchObject({ planningDurationMin: 20, durationRangeMin: 20, durationRangeMax: 20 });
     expect(preparationTeachingPoints(preparation)[0].description).toContain('理解功率与使用时间的关系');
   }, 15_000);
 

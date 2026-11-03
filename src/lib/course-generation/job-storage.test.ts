@@ -13,6 +13,42 @@ beforeEach(() => {
   mocks.transaction.mockImplementation((fn) => fn({ $executeRaw: mocks.lock, generationJob: { findMany: mocks.find, create: mocks.create, update: mocks.update }, generationCheckpoint: { findMany: mocks.drafts, deleteMany: mocks.deleteCheckpoints, findUnique: mocks.checkpoint, upsert: mocks.saveCheckpoint }, classroomTemplate: { findUnique: mocks.template } }));
 });
 describe("V2 generation job persistence", () => {
+  it.each(['QUEUED', 'RUNNING', 'COMPLETED'])('replays the same design handoff without resetting a %s content job', async (status) => {
+    const current = { ...row(), status, request: { designHandoffId: 'same-delivery' }, progress: 73,
+      result: { id: 'saved-classroom' }, trace: { state: { version: 8, executionId: 'active', tokenUsage: 1234 } } };
+    mocks.find.mockResolvedValue([current]);
+    const result = await contentGenerationJobs.replace({
+      where: { id: 'job', status: 'queued', version: 1 },
+      handoff: { courseId: 'template', identity: 'same-delivery' },
+      checkpointPolicy: 'all', data: { status: 'queued', result: null, tokenUsage: 0, request: { designHandoffId: 'same-delivery' } },
+    });
+    expect(result).toMatchObject({ status: status.toLowerCase(), progress: 73, version: 8,
+      executionId: 'active', tokenUsage: 1234, result: { id: 'saved-classroom' } });
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.deleteCheckpoints).not.toHaveBeenCalled();
+    expect(mocks.saveCheckpoint).not.toHaveBeenCalled();
+  });
+
+  it('does not mistake a different concurrently created content request for a completed handoff', async () => {
+    mocks.find.mockResolvedValue([{ ...row(), request: { designHandoffId: 'other-request' } }]);
+    await expect(contentGenerationJobs.create({
+      handoff: { courseId: 'template', identity: 'delivery' },
+      data: { courseId: 'template', request: { designHandoffId: 'delivery' } },
+    })).rejects.toThrow('GENERATION_HANDOFF_CONFLICT');
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it('reuses a concurrently created content job only for the exact design receipt', async () => {
+    mocks.find.mockResolvedValue([{ ...row(), status: 'RUNNING', request: { designHandoffId: 'delivery' } }]);
+    await expect(contentGenerationJobs.create({
+      handoff: { courseId: 'template', identity: 'delivery' },
+      data: { courseId: 'template', request: { designHandoffId: 'delivery' } },
+    })).resolves.toMatchObject({ status: 'running' });
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
   it('archives the spent native render reservation before an explicit full replacement', async () => {
     const state = { status: 'claimed', sectionId: 'section', requestFingerprint: 'previous-request',
       canvasFingerprint: 'original-canvas', modelFingerprint: 'teacher-model' };
@@ -93,6 +129,23 @@ describe("V2 generation job persistence", () => {
     const decoded = projectGenerationJob({ ...row(), ...data });
     expect(decoded.tokenUsage).toBe(1_240);
     expect(decoded.tokenUsageCalls).toBe(1);
+  });
+  it.each([true, false, null, undefined])('projects and preserves usage completeness %s through progress writes', async (tokenUsageIncomplete) => {
+    const existing = { ...row(), trace: { state: { tokenUsage: 100, tokenUsageCalls: 2, tokenUsageIncomplete } } };
+    expect(projectGenerationJob(existing).tokenUsageIncomplete).toBe(tokenUsageIncomplete ?? null);
+    mocks.find.mockResolvedValue([existing]);
+    await contentGenerationJobs.update({ where: { id: 'job' }, data: { message: '继续生成' } });
+    expect(mocks.update.mock.calls[0][0].data.trace.state).toMatchObject({
+      tokenUsage: 100, tokenUsageCalls: 2, tokenUsageIncomplete: tokenUsageIncomplete ?? null,
+    });
+  });
+  it('supports a completeness-only update and invalidates verified completeness after a direct counter reset', async () => {
+    const existing = { ...row(), trace: { state: { tokenUsage: 100, tokenUsageCalls: 2, tokenUsageIncomplete: false } } };
+    mocks.find.mockResolvedValue([existing]);
+    await contentGenerationJobs.update({ where: { id: 'job' }, data: { tokenUsageIncomplete: true } });
+    expect(mocks.update.mock.calls[0][0].data.trace.state.tokenUsageIncomplete).toBe(true);
+    await contentGenerationJobs.update({ where: { id: 'job' }, data: { tokenUsage: 0, tokenUsageCalls: 0 } });
+    expect(mocks.update.mock.calls[1][0].data.trace.state.tokenUsageIncomplete).toBeNull();
   });
   it.each(['lease', 'token', 'progress'] as const)("preserves large adopted input and saved output during a %s update", async (kind) => {
     const existing = {

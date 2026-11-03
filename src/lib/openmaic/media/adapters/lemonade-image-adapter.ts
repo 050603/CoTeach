@@ -72,7 +72,7 @@ export async function generateWithLemonadeImage(
       size: resolveSize(options),
       response_format: 'b64_json',
     }),
-  });
+  }, { phase: 'submission' });
 
 
   const data = await response.json();

@@ -133,6 +133,20 @@ describe("final course resource audit", () => {
     expect(`${mediaIssue?.title}${mediaIssue?.detail}`).not.toContain("provider unavailable");
   });
 
+  it('exposes explicit media retry only for an unresolved resource whose provider result is unknown', async () => {
+    getCourse.mockResolvedValue({ id: 'course', aiLearningClassroomId: 'lesson', content: { _openmaicSceneOutlines: [] } });
+    const classroom = { id: 'lesson', stage: {}, scenes: [{ id: 'page', type: 'slide', actions: [],
+      content: { type: 'slide', canvas: { elements: [{ id: 'image', type: 'image', src: 'gen_img_1' }] } } }],
+    assetGeneration: { failures: [{ elementId: 'gen_img_1', type: 'image', code: 'CLASSROOM_MEDIA_RESULT_UNKNOWN', error: 'unknown' }] } };
+    readClassroom.mockResolvedValue(classroom);
+    const { auditCourseGeneratedResources } = await import('./resource-audit-server');
+    expect((await auditCourseGeneratedResources('course')).issues).toContainEqual(expect.objectContaining({
+      type: 'media', recoveryAction: 'retry-unknown-media', detail: expect.stringContaining('重复计费'),
+    }));
+    classroom.scenes[0].content.canvas.elements = [];
+    expect((await auditCourseGeneratedResources('course')).issues.some((issue) => issue.recoveryAction)).toBe(false);
+  });
+
   it("reports narration that has audio but no precise alignment", async () => {
     getCourse.mockResolvedValue({
       id: "course-1",
@@ -479,7 +493,10 @@ describe("final course resource audit", () => {
           { id: "parent-a", spatialParentId: "parent", type: "slide" },
           { id: "parent-b", spatialParentId: "parent", type: "slide" },
         ],
-        courseEvidence: { items: [{ figureRefs: [{ figureId }] }] },
+        courseEvidence: { items: [{ id: 'evidence-figure-1', kind: 'source-block', title: '教材原图', content: '观察教材原图。',
+          source: { textbookId: 'textbook-1', textbookTitle: '课程教材', revisionId: 'revision-1', revisionVersion: 1,
+            sectionPath: [], sourceBlockIds: [] },
+          figureRefs: [{ figureId, relation: 'source-block-direct', direct: true }] }] },
         teachingBlueprint: { sections: [{ pages: [{ id: "parent", outlineId: "parent", resourceNeeds: [{
           kind: "source-image", assetId: resourceId, required: true, purpose: "观察教材原图",
         }] }] }] },
@@ -498,7 +515,9 @@ describe("final course resource audit", () => {
     await mkdir(uploadDir, { recursive: true });
     await writeFile(path.join(uploadDir, "figure.png"), png);
     vi.stubEnv("UPLOAD_DIR", uploadDir);
-    textbookFigureFindMany.mockResolvedValue([{ id: figureId, fileAssetId: assetId, status: "AVAILABLE" }]);
+    textbookFigureFindMany.mockResolvedValue([{ id: figureId, fileAssetId: assetId, status: "AVAILABLE",
+      fileAsset: { mimeType: 'image/png', deletedAt: null }, revision: { textbook: { title: '课程教材' } },
+      section: null, sourceBlock: null }]);
     fileAssetFindFirst.mockImplementation(async ({ where }: { where: { id: string } }) => ({
       storageKey: "figure.png", mimeType: "image/png", size: BigInt(png.length), id: where.id,
     }));

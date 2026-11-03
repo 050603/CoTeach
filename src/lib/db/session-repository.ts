@@ -9,6 +9,7 @@ import { savePblTemplateCourse } from "@/lib/platform/pbl-template-repository";
 import { applySessionAction, type SessionAction, type SessionState } from "@/lib/session/actions";
 import type { Course } from "@/lib/session/types";
 import { actionCourseId } from "@/lib/courses/contracts";
+import { lockGenerationExecution } from '@/lib/course-generation/execution-context';
 
 export class CourseNotFoundError extends Error { constructor(public readonly courseId: string) { super(`Course not found: ${courseId}`); this.name = "CourseNotFoundError"; } }
 export class CourseVersionConflictError extends Error { constructor(public readonly courseId: string, public readonly expectedVersion: number) { super(`Course version conflict: ${courseId}`); this.name = "CourseVersionConflictError"; } }
@@ -62,7 +63,7 @@ export async function dispatchAction(action: SessionAction): Promise<SessionStat
   return stateFor(course ? [course] : []);
 }
 export async function updateCourse(id: string, updater: (course: Course) => Course, actor?: { id: string; role: string }): Promise<SessionState> {
-  return runMutationTransaction(async tx => { await lockProjectedCourse(tx, id); const before = await loadCourse(id, tx); if (!before) throw new CourseNotFoundError(id); const after = updater(before); if (after.id !== id) throw new Error("COURSE_SCOPE_MISMATCH"); const instance = await tx.classroomInstance.findUnique({ where: { id }, select: { id: true } }); if (instance) await persistInstanceCourse(tx, before, after, actor); else await savePblTemplateCourse(after, actor && isTeacherRole(actor.role) ? actor.id : undefined, tx); return stateFor([(await loadCourse(id, tx))!]); });
+  return runMutationTransaction(async tx => { await lockGenerationExecution(tx, id); await lockProjectedCourse(tx, id); const before = await loadCourse(id, tx); if (!before) throw new CourseNotFoundError(id); const after = updater(before); if (after.id !== id) throw new Error("COURSE_SCOPE_MISMATCH"); const instance = await tx.classroomInstance.findUnique({ where: { id }, select: { id: true } }); if (instance) await persistInstanceCourse(tx, before, after, actor); else await savePblTemplateCourse(after, actor && isTeacherRole(actor.role) ? actor.id : undefined, tx); return stateFor([(await loadCourse(id, tx))!]); });
 }
 export async function deleteCourse(courseId: string) { await dispatchAction({ type: "DELETE_COURSE", payload: { id: courseId } }); }
 export async function archiveAndClearCourseSession(courseId: string) {

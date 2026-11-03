@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PPTElement } from '@openmaic/dsl';
 import { useWhiteboardPagesStore } from '@openmaic/lib/store/whiteboard-pages';
+import { useTeachingAnimationStore } from '@openmaic/lib/store/teaching-animation';
+import type { TeachingAnimationCursor } from '@openmaic/lib/teaching-animation/types';
 import { LectureChatProvider, useLectureChatSelection, type LectureChatSelection } from '@/components/openmaic-bridge/lecture-chat-context';
 import { dispatchPlaybackModalBlock } from '@openmaic/lib/playback/activity-events';
 
@@ -13,6 +15,9 @@ vi.mock('@openmaic/lib/contexts/scene-context', () => ({
 }));
 vi.mock('@openmaic/components/whiteboard', () => ({
   Whiteboard: () => <div>whiteboard</div>,
+}));
+vi.mock('@openmaic/components/teaching-animation/teaching-animation-player', () => ({
+  TeachingAnimationPlayer: ({ beatIndex, progress }: { beatIndex: number; progress: number }) => <div data-testid="resource-player">{beatIndex}:{progress}</div>,
 }));
 vi.mock('@openmaic/components/canvas/canvas-toolbar', () => ({
   CanvasToolbar: () => <div>toolbar</div>,
@@ -30,6 +35,7 @@ import { CanvasArea } from './canvas-area';
 
 afterEach(() => {
   useWhiteboardPagesStore.setState({ pages: [], activePageKeys: {}, reviewPageId: null, reviewStageId: null });
+  useTeachingAnimationStore.setState({ scope: null, live: null, history: [], reviewId: null, dismissed: null, ownsSurface: false, diagnostics: [] });
 });
 
 const baseProps = {
@@ -67,6 +73,21 @@ const baseProps = {
   onWhiteboardClose: vi.fn(),
   hideToolbar: true,
 };
+
+it('uses an independent resource surface and returns to PPT on close without revealing the old whiteboard', () => {
+  const cursor = { resource: { id: 'resource', title: '独立教学动画', manuscriptFingerprint: 'manuscript' }, beatIndex: 1, progress: 0.4 } as TeachingAnimationCursor;
+  useTeachingAnimationStore.getState().update('stage-1:scene-1', cursor, [cursor]);
+  const { container } = render(<CanvasArea {...baseProps} />);
+  expect(container.querySelector('[data-teaching-animation-layer]')).toHaveAttribute('data-teaching-animation-layer', 'live');
+  expect(screen.queryByText('scene')).toBeNull();
+  expect(screen.queryByText('whiteboard')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '收起教学动画' }));
+  expect(screen.getByText('scene')).toBeVisible();
+  expect(screen.queryByText('whiteboard')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '回看教学动画' }));
+  expect(container.querySelector('[data-teaching-animation-layer]')).toHaveAttribute('data-teaching-animation-layer', 'review');
+  expect(screen.getByTestId('resource-player')).toHaveTextContent('1:0.4');
+});
 
 it('passes completion review navigation back to the player', () => {
   const onReviewScene = vi.fn();

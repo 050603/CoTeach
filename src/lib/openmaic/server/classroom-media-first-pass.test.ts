@@ -44,6 +44,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(fs, 'mkdir').mockResolvedValue(undefined);
   vi.spyOn(fs, 'writeFile').mockResolvedValue(undefined);
+  vi.spyOn(fs, 'rename').mockResolvedValue(undefined);
+  vi.spyOn(fs, 'link').mockResolvedValue(undefined);
   vi.spyOn(fs, 'unlink').mockResolvedValue(undefined);
   vi.spyOn(fs, 'readFile').mockRejectedValue(Object.assign(new Error('missing'), { code: 'ENOENT' }));
   mocks.alignSpeech.mockImplementation(async ({ text, language }) => ({
@@ -127,9 +129,13 @@ describe('first-pass media request boundaries', () => {
     mocks.download.mockResolvedValue(new Response('', { status: 403 }));
     expect((await generateMediaForClassroom(outlines, 'test', '', { image: true, video: false })).failures).toHaveLength(1);
     expect(mocks.generateImage).toHaveBeenCalledTimes(1);
-    vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify(result));
+    vi.mocked(fs.readFile).mockImplementation(async (filename) => {
+      if (String(filename).includes('.pending-image-')) return JSON.stringify(result);
+      throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+    });
     expect((await generateMediaForClassroom(outlines, 'test', '', { image: true, video: false })).failures).toHaveLength(1);
     expect(mocks.generateImage).toHaveBeenCalledTimes(1);
+    expect(mocks.download).toHaveBeenCalledTimes(2);
   });
 
   it('does not add orchestration retries to the provider HTTP boundary or invalid files', async () => {

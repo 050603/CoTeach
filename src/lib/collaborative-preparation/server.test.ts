@@ -4,6 +4,7 @@ import type { CoursePreparationSession, CoursePreparationTurn } from "@prisma/cl
 import type { PreparationModelResult } from "./types";
 import { preparationPlanFixture } from "./fixtures.test-support";
 import { preparationMutationSchema } from "./schema";
+import { indexGenerationReferenceDocument } from '@/lib/course-design/reference-source-context';
 
 const mocks = vi.hoisted(() => ({ sessionFind: vi.fn(), sessionCreate: vi.fn(), sessionUpdate: vi.fn(), sessionUpdateMany: vi.fn(), turnCreate: vi.fn(), turnFind: vi.fn(), turnUpdateMany: vi.fn(), owner: vi.fn(), admin: vi.fn(), running: vi.fn(), load: vi.fn(), save: vi.fn(), model: vi.fn(), refs: vi.fn(), evidence: vi.fn(), revisions: vi.fn() }));
 vi.mock("@/lib/platform/access", () => ({ isActiveAdministrator: mocks.admin }));
@@ -58,6 +59,22 @@ async function firstTurn() {
 }
 
 describe("durable collaborative preparation", () => {
+  it('retrieves complete uploaded source sections from the teacher goals instead of sending the whole file', async () => {
+    const content = `${Array.from({ length: 80 }, (_, i) => `# 光学${i}\n${'光的反射遵循规律。'.repeat(80)}`).join('\n')}\n# 蒸发\n蒸发发生在液体表面。\n条件是分子能够离开表面。\n案例：湿布变干。`;
+    mocks.refs.mockResolvedValue([{ id: 'upload', fileName: 'reference.md', mimeType: 'text/markdown', content,
+      sourceDocument: indexGenerationReferenceDocument('upload', content) }]);
+    const submitted = await firstTurn();
+    await runPreparationTurn(submitted.turnId!);
+    const sourceContext = mocks.model.mock.calls[0]![0].sourceContext as string;
+    expect(sourceContext).toContain('蒸发发生在液体表面');
+    expect(sourceContext).toContain('条件是分子能够离开表面');
+    expect(sourceContext).toContain('案例：湿布变干');
+    expect(sourceContext).not.toContain('光的反射遵循规律');
+    expect(sourceContext).toContain('sourceBlockIds');
+    expect(sourceContext).toContain('"omittedBlockCount":160');
+    expect(mocks.model).toHaveBeenCalledTimes(1);
+  });
+
   it("lets administrators prepare and confirm another teacher course under their own identity", async () => {
     const submitted = await submitPreparationMutation("course", "admin", { revision: 0, requestId: "admin-answer", message: "继续教师的原课程" });
     expect(row?.ownerId).toBe("teacher");

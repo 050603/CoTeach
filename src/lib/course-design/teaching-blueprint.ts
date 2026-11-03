@@ -36,7 +36,7 @@ import { buildTeachingSpeechBudget, type TeachingSpeechTiming } from './teaching
 import type { knowledgeLectureContentBudget } from '@/lib/classroom/knowledge-lecture-budget';
 import { REFERENCE_LECTURE_TYPOGRAPHY } from '@/lib/openmaic/generation/slide-presentation-typography';
 import { formatLecturePresentationReference } from '@/lib/openmaic/generation/lecture-presentation-reference';
-import { spokenBlueprintIssues } from './teaching-section-authoring';
+import { spokenBlueprintCoverageDiagnostics, spokenBlueprintIssues } from './teaching-section-authoring';
 import { PPT_PAGE_PLANNING_VERSION } from './ppt-page-planning-contract';
 import type {
   KnowledgeGraph,
@@ -93,6 +93,9 @@ function plannedAssessmentDurationSec(
 export type TeachingBlueprintInput = {
   /** New task board policy, preserved through saved manuscript replay. */
   whiteboardTeachingPolicy?: 'reasoning-board-v1';
+  /** Pinned only for fresh tasks; legacy course/checkpoint semantics remain unchanged. */
+  whiteboardDemonstrationPolicy?: 'demonstration-board-v1';
+  teachingAnimationPolicy?: import('@/lib/openmaic/teaching-animation/policy').TeachingAnimationPolicy;
   /** Request-side policy for new writing; never changes saved source content. */
   firstAuthoringContract?: 'blueprint-v5';
   /** Production compiles the first draft; content review belongs to the final teacher artifact. */
@@ -120,6 +123,12 @@ export type TeachingBlueprintInput = {
   teacherBrief?: string;
   teachingRequirements?: CourseTeachingRequirements;
   sourceContext?: string;
+  /** Adopted non-textbook materials only; separate from retrieved textbook passages. */
+  nonTextbookSourceContext?: string;
+  /** Complete immutable reference documents; authoring retrieves relevant original units. */
+  referenceMaterials?: readonly import('./generation-references').GenerationReferenceMaterial[];
+  /** Confirmed scope and teaching approach, distinct from original factual sources. */
+  confirmedTeachingContext?: string;
   /** Immutable evidence used to verify node-local source identities. */
   sourceEvidence?: CourseEvidenceSnapshot;
   /** Original statements about the whole confirmed concept, independently of
@@ -504,6 +513,8 @@ function blueprintFingerprint(
     schemaVersion: TEACHING_BLUEPRINT_SCHEMA_VERSION,
     ...(policy ? { authoringPolicy: policy } : {}),
     ...(input.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: input.whiteboardTeachingPolicy } : {}),
+    ...(input.whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy: input.whiteboardDemonstrationPolicy } : {}),
+    ...(input.teachingAnimationPolicy ? { teachingAnimationPolicy: input.teachingAnimationPolicy } : {}),
     budgetPolicy: {
       assessmentMaxRatio: MAX_ASSESSMENT_RATIO,
       assessmentCoveragePolicy: 3,
@@ -3006,7 +3017,13 @@ export function revalidateStoredTeachingBlueprint(
 ): { blueprint?: TeachingBlueprint; issues: readonly string[] } {
   if (stored.sections.every((section) => section.contentMode === 'spoken')) {
     const issues = spokenBlueprintIssues(stored);
-    return { ...(issues.length ? {} : { blueprint: stored }), issues };
+    const retainedDiagnostics = (stored.qualityDiagnostics ?? []).filter((issue) =>
+      !issue.startsWith('教学要求关联待核对 [') && !issue.includes('：教材来源关联待核对 ['));
+    const qualityDiagnostics = [...new Set([...retainedDiagnostics, ...spokenBlueprintCoverageDiagnostics(stored, input)])];
+    const blueprint = qualityDiagnostics.length === (stored.qualityDiagnostics?.length ?? 0)
+      && qualityDiagnostics.every((issue, index) => issue === stored.qualityDiagnostics?.[index])
+      ? stored : { ...stored, qualityDiagnostics };
+    return { ...(issues.length ? {} : { blueprint }), issues };
   }
   const result = normalizeRawBlueprint(stored, input, stored, false, options.qualityMode);
   if (!result.blueprint) return { issues: result.issues };
@@ -3183,6 +3200,7 @@ function sectionTeachingBrief(
           .map((binding) => [JSON.stringify(binding), binding])).values()],
       } : {}),
       manuscript: { sectionId: section.id, segmentIds },
+      ...(section.referenceSourceIds ? { referenceSourceIds: section.referenceSourceIds } : {}),
       ...(learningBoundary ? { learningBoundary } : {}),
       ...(page?.learningTask ? { pageTask: page.learningTask } : {}),
       // Keep the legacy shape without storing additional copies of canonical speech.

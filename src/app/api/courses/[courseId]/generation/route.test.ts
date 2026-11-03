@@ -27,12 +27,22 @@ vi.mock("@openmaic/lib/server/classroom-media-readiness", () => ({
   classroomMediaConfigurationErrorResponse: () => null,
 }));
 
-import { POST } from "./route";
+import { GET, POST } from "./route";
 
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.authorize.mockResolvedValue("teacher-1");
   mocks.loadCourse.mockResolvedValue({ id: "course-1" });
+});
+
+it.each([true, false, null, undefined])('exposes token usage completeness %s without claiming legacy totals were verified', async (tokenUsageIncomplete) => {
+  mocks.findJob.mockResolvedValue({ id: 'job-1', status: 'completed', request: {}, updatedAt: new Date(),
+    tokenUsage: 1200, tokenUsageCalls: 2, tokenUsageIncomplete });
+  const response = await GET(new NextRequest('http://localhost/api/courses/course-1/generation'),
+    { params: Promise.resolve({ courseId: 'course-1' }) });
+  expect(response.status).toBe(200);
+  expect((await response.json()).job.tokenUsage).toEqual({ totalTokens: 1200, calls: 2, approximate: true,
+    complete: typeof tokenUsageIncomplete === 'boolean' ? !tokenUsageIncomplete : null });
 });
 
 it.each(["cancelled", "failed"])("clears old progress and checkpoints when %s work is explicitly resubmitted", async (status) => {
@@ -61,7 +71,7 @@ it.each(["cancelled", "failed"])("clears old progress and checkpoints when %s wo
       status: "queued", scenesGenerated: 0, progress: 0,
       activePages: [], stageProgress: [], currentStage: null,
       preparedOutlines: [], trace: [], stepIndex: 0,
-      events: [], request: { requirement: "new", whiteboardTeachingPolicy: "reasoning-board-v1", sceneOutlines: [{ id: "new-page" }] },
+      events: [], request: { requirement: "new", whiteboardTeachingPolicy: "reasoning-board-v1", teachingAnimationPolicy: "teaching-animation-v4", sceneOutlines: [{ id: "new-page" }] },
     },
   });
 });

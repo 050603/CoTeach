@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import type { Action } from "@openmaic/lib/types/action";
-import { splitLongSpeechActions, splitLongSpeechText } from "./tts-utils";
+import { rebindTeachingAnimationsAfterSpeechSplit, splitLongSpeechActions, splitLongSpeechText } from "./tts-utils";
+import { animationManuscriptFingerprint } from '../teaching-animation/resource';
+import type { TeachingAnimationResource } from '../teaching-animation/types';
 
 describe("splitLongSpeechText", () => {
   it("preserves whitespace, punctuation and surrogate pairs across chunks", () => {
@@ -10,6 +12,47 @@ describe("splitLongSpeechText", () => {
     expect(chunks.join("")).toBe(original);
     expect(chunks.every((chunk) => chunk.length <= 6)).toBe(true);
     expect(chunks.every((chunk) => !chunk.startsWith("\uDE00") && !chunk.endsWith("\uD83D"))).toBe(true);
+  });
+});
+
+describe('HTML animation event intervals across TTS chunks', () => {
+  const animation = (text: string): TeachingAnimationResource => ({ kind: 'teaching-animation', version: 2,
+    id: 'html', title: '事件演示', question: '变化如何发生', rationale: '看清变化依据', sourceBasis: ['原始来源'], visualIdea: '随讲解展示结果',
+    manuscriptFingerprint: animationManuscriptFingerprint([{ id: 'speech', text }]), width: 1280, height: 720, layers: [],
+    scene: { html: '<p data-node="result">结果2</p>', css: 'p{font-size:30px}' },
+    beats: [{ id: 'event', speechId: 'speech', speechAnchor: { quote: '事件开始' },
+      endSpeechAnchor: { quote: '结果2', occurrence: 1 }, goal: '执行事件', explanation: '事件成立后得到结果',
+      durationMs: 1000, poses: [], states: [{ nodeId: 'result' }] }],
+    exit: { speechId: 'speech', speechAnchor: { quote: '返回' } } });
+
+  it('keeps the complete event in one clip and rebinds its repeated end phrase locally', () => {
+    const text = `结果2${'甲'.repeat(990)}事件开始${'乙'.repeat(80)}结果2。${'丙'.repeat(400)}返回。`;
+    const actions: Action[] = [{ id: 'speech', type: 'speech', text }];
+    const original = animation(text);
+    const split = splitLongSpeechActions(actions, 'glm-tts', [...original.beats, original.exit]);
+    const actualSpeech = split.filter(action => action.type === 'speech');
+    expect(actualSpeech.map(action => action.text).join('')).toBe(text);
+    expect(actualSpeech.every(action => action.text.length <= 1024)).toBe(true);
+    const rebound = rebindTeachingAnimationsAfterSpeechSplit([original], actions, split);
+    expect(rebound.issues).toEqual([]);
+    expect(rebound.teachingAnimations[0].beats[0]).toMatchObject({ speechId: 'speech_tts_2',
+      speechAnchor: { quote: '事件开始', occurrence: 0 }, endSpeechAnchor: { quote: '结果2', occurrence: 0 } });
+    expect(rebound.teachingAnimations[0].scene).toEqual(original.scene);
+    expect(rebindTeachingAnimationsAfterSpeechSplit(rebound.teachingAnimations, split, split).teachingAnimations)
+      .toEqual(rebound.teachingAnimations);
+  });
+
+  it('records an overlong atomic event without exceeding provider limits or inventing its completion', () => {
+    const text = `结果2。事件开始${'甲'.repeat(1100)}结果2。返回。`;
+    const actions: Action[] = [{ id: 'speech', type: 'speech', text }];
+    const original = animation(text);
+    const split = splitLongSpeechActions(actions, 'glm-tts', [...original.beats, original.exit]);
+    const actualSpeech = split.filter(action => action.type === 'speech');
+    expect(actualSpeech.map(action => action.text).join('')).toBe(text);
+    expect(actualSpeech.every(action => action.text.length <= 1024)).toBe(true);
+    const rebound = rebindTeachingAnimationsAfterSpeechSplit([original], actions, split);
+    expect(rebound.issues.join()).toContain('不推测结束时间');
+    expect(rebound.teachingAnimations[0].beats[0]).toEqual(original.beats[0]);
   });
 });
 

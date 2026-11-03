@@ -36,6 +36,7 @@ export type CourseResourceIssue = {
   type: "classroom" | "adaptive-resource" | "teaching-tool" | "tts" | "media" | "speech-sync" | "source-consistency";
   title: string;
   detail: string;
+  recoveryAction?: 'retry-unknown-media';
 };
 
 export type CourseResourceAuditSnapshot = {
@@ -697,16 +698,20 @@ export async function auditCourseGeneratedResources(
     : [];
   // Generation diagnostics describe an earlier attempt. Once the slide no
   // longer references that placeholder, only the current asset matters.
-  const mediaIssues = unresolvedMedia.flatMap((failure) =>
-    failure.type === "image" || failure.type === "video"
+  const mediaIssues = unresolvedMedia.flatMap((failure) => {
+    const unknown = classroom?.assetGeneration?.failures.some((stored) =>
+      stored.elementId === failure.elementId && stored.type === failure.type && stored.code === 'CLASSROOM_MEDIA_RESULT_UNKNOWN');
+    return failure.type === "image" || failure.type === "video"
       ? [{
           id: `media:${failure.type}:${failure.elementId}`,
           type: "media" as const,
           title: failure.type === "image" ? "课程图片" : "课程视频",
-          detail: `${failure.type === "image" ? "图片" : "视频"}生成未完成，请重新生成`,
+          detail: unknown ? '供应商是否已接受上次请求尚不明确；重新请求可能重复计费。'
+            : `${failure.type === "image" ? "图片" : "视频"}生成未完成，请重新生成`,
+          ...(unknown ? { recoveryAction: 'retry-unknown-media' as const } : {}),
         }]
-      : [],
-  );
+      : [];
+  });
   const dedupe = (issues: CourseResourceIssue[]) => Array.from(new Map(
     issues.map((issue) => [issue.id, issue]),
   ).values());

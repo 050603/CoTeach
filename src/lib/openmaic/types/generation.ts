@@ -10,6 +10,7 @@ import type { MediaGenerationRequest } from '@openmaic/lib/media/types';
 import type { TtsTimingPlan } from '@openmaic/lib/audio/tts-timing';
 import type { WhiteboardDiagram } from '@openmaic/lib/whiteboard/diagram';
 import type { WhiteboardReasoning, WhiteboardTeachingIntent } from '@openmaic/lib/whiteboard/reasoning';
+import type { WhiteboardDemonstration, DemonstrationOperation } from '@openmaic/lib/whiteboard/demonstration';
 
 // ==================== PDF Image Types ====================
 
@@ -60,6 +61,9 @@ export interface UploadedDocument {
 export interface UserRequirements {
   /** Pinned on fresh jobs; absence preserves pre-existing authoring behavior. */
   whiteboardTeachingPolicy?: 'reasoning-board-v1';
+  /** Pinned only for fresh tasks; legacy course/checkpoint semantics remain unchanged. */
+  whiteboardDemonstrationPolicy?: 'demonstration-board-v1';
+  teachingAnimationPolicy?: import('../teaching-animation/policy').TeachingAnimationPolicy;
   /** Private source evidence used only during authoring, never a runtime instruction. */
   teachingSourceContext?: string;
   requirement: string; // Single free-form text for all user input
@@ -208,11 +212,13 @@ export type TeachingToolPlanItem = {
     teaching?: WhiteboardTeachingIntent;
     reasoning?: WhiteboardReasoning;
     diagram?: WhiteboardDiagram;
+    demonstration?: WhiteboardDemonstration;
     steps: Array<{
       title?: string;
       content?: string;
       reveal?: string[];
       emphasize?: string[];
+      operations?: DemonstrationOperation[];
       speechId: string;
       speechAnchor: SpeechAnchor;
     }>;

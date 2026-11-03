@@ -5,7 +5,7 @@ import { TEACHING_BLUEPRINT_COMPILED_BRIEF_VERSION } from '../generation/teachin
 import { REFERENCE_LECTURE_TYPOGRAPHY } from '../generation/slide-presentation-typography';
 import type { GeneratedSlideContent, SceneOutline } from '../types/generation';
 import type { Scene } from '../types/stage';
-import { MANUSCRIPT_VISUAL_ACTION_VERSION, REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION } from '../generation/manuscript-visual-actions';
+import { MANUSCRIPT_VISUAL_ACTION_VERSION, REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION, DEMONSTRATION_MANUSCRIPT_VISUAL_ACTION_VERSION, TEACHING_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION } from '../generation/manuscript-visual-actions';
 import { SEMANTIC_PAGE_CAPACITY_VERSION, type SemanticPageCapacityAssessment } from '../generation/semantic-page-capacity';
 import type { SlideSpatialBudget } from '../generation/slide-spatial-types';
 import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-types';
@@ -114,7 +114,7 @@ vi.mock('../generation/teaching-narration', async (original) => ({
 import { closeSpatialMeasurementBrowser } from '../generation/slide-spatial-measurement';
 afterAll(async () => { await closeSpatialMeasurementBrowser(); });
 
-import { generateClassroom, type GenerateClassroomOptions, type NativeRenderRepairCheckpoint } from './classroom-generation';
+import { generateClassroom, resolveManuscriptVisualActionVersion, type GenerateClassroomOptions, type NativeRenderRepairCheckpoint } from './classroom-generation';
 import type { CourseGenerationAiCallContext } from './course-generation-ai-call';
 import type { AICallFn } from '../generation/pipeline-types';
 import { restoreAuthoringResponse, type AuthoringResponseCheckpoint } from '@/lib/course-generation/authoring-checkpoints';
@@ -294,6 +294,26 @@ function visualRawCheckpointStore() {
 
 
 describe('classroom first-pass orchestration and checkpoint integration', () => {
+  it('pins demonstration checkpoints only for explicitly new demonstration jobs', () => {
+    expect(resolveManuscriptVisualActionVersion({})).toBe(MANUSCRIPT_VISUAL_ACTION_VERSION);
+    expect(resolveManuscriptVisualActionVersion({ whiteboardTeachingPolicy: 'reasoning-board-v1' }))
+      .toBe(REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION);
+    expect(resolveManuscriptVisualActionVersion({ whiteboardTeachingPolicy: 'reasoning-board-v1',
+      whiteboardDemonstrationPolicy: 'demonstration-board-v1' })).toBe(DEMONSTRATION_MANUSCRIPT_VISUAL_ACTION_VERSION);
+  });
+  it('keeps every saved animation policy on its own action checkpoint version', () => {
+    const versions = [
+      ['teaching-animation-v1', TEACHING_ANIMATION_VISUAL_ACTION_VERSION],
+      ['teaching-animation-v2', TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION],
+      ['teaching-animation-v3', TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION],
+      ['teaching-animation-v4', TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION],
+    ] as const;
+    for (const [teachingAnimationPolicy, version] of versions) {
+      expect(resolveManuscriptVisualActionVersion({ teachingAnimationPolicy,
+        whiteboardTeachingPolicy: 'reasoning-board-v1', whiteboardDemonstrationPolicy: 'demonstration-board-v1' })).toBe(version);
+    }
+    expect(new Set(versions.map(([, version]) => version)).size).toBe(versions.length);
+  });
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.ai.mockReset();

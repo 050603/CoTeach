@@ -36,6 +36,8 @@ import { isWhiteboardAction } from '@openmaic/lib/types/action';
 import { orderedActionExecutionEntries } from '@openmaic/lib/whiteboard/action-timeline';
 import { planWhiteboardDrawing, whiteboardDrawingFrame, type WhiteboardDrawingCue } from '@openmaic/lib/whiteboard/drawing-timeline';
 import { useWhiteboardDrawingStore } from '@openmaic/lib/store/whiteboard-drawing';
+import { useTeachingAnimationStore } from '@openmaic/lib/store/teaching-animation';
+import { planTeachingAnimations, teachingAnimationAt, validTeachingAnimationAlignmentSpans, type TeachingAnimationPlan } from '@openmaic/lib/teaching-animation/timeline';
 import type {
   EngineMode,
   TopicState,
@@ -231,26 +233,7 @@ function findQuoteRange(
 }
 
 function validAlignmentSpans(speech: AlignedSpeechAction): SpeechAlignmentSpan[] | null {
-  const alignment = speech.speechAlignment;
-  if (alignment?.status !== 'aligned' || !Array.isArray(alignment.spans)) return null;
-  let previousChar = 0;
-  let previousMs = 0;
-  for (const span of alignment.spans) {
-    if (
-      !Number.isFinite(span.startChar)
-      || !Number.isFinite(span.endChar)
-      || !Number.isFinite(span.startMs)
-      || !Number.isFinite(span.endMs)
-      || span.startChar < previousChar
-      || span.endChar <= span.startChar
-      || span.startMs < previousMs
-      || span.endMs < span.startMs
-      || span.endChar > speech.text.length
-    ) return null;
-    previousChar = span.endChar;
-    previousMs = span.endMs;
-  }
-  return alignment.spans.length > 0 ? alignment.spans : null;
+  return validTeachingAnimationAlignmentSpans(speech);
 }
 
 function resolveAnchorPosition(
@@ -340,6 +323,8 @@ export class PlaybackEngine {
   private whiteboardDrawingCues: WhiteboardDrawingCue[] = [];
   private whiteboardDrawingSpeechId: string | null = null;
   private pendingSynchronousAction: symbol | null = null;
+  private teachingAnimationPlans = new Map<string, TeachingAnimationPlan>();
+  private readonly teachingAnimationOwner = Symbol('teaching-animation-engine');
 
   constructor(
     scenes: Scene[],
@@ -364,6 +349,12 @@ export class PlaybackEngine {
     this.actionEngine = actionEngine;
     this.audioPlayer = audioPlayer;
     this.callbacks = callbacks;
+    this.teachingAnimationPlans = new Map(this.scenes.map((scene) => [scene.id, planTeachingAnimations(scene)]));
+    for (const scene of this.scenes) {
+      const plan = this.teachingAnimationPlans.get(scene.id)!;
+      useTeachingAnimationStore.getState().reconcileResources(`${scene.stageId}:${scene.id}`,
+        plan.resources.map((entry) => entry.resource), plan.diagnostics);
+    }
   }
 
   // ==================== Public API ====================
@@ -582,6 +573,7 @@ export class PlaybackEngine {
           } else {
             this.speechTimer = null;
             this.speechTimerRemaining = 0;
+            if (this.currentSpeechAction) this.updateTeachingAnimation(this.currentSpeechAction.text.length, 'character', true);
             this.finishSpeechEffect(this.currentSpeechActionId);
             this.callbacks.onSpeechEnd?.();
             if (this.mode === 'playing') this.processNext();
@@ -606,7 +598,8 @@ export class PlaybackEngine {
     this.actionEngine.clearEffects();
     this.actionEngine.resetWhiteboardDrawing?.();
     useWhiteboardDrawingStore.getState().reset();
-    useCanvasStore.getState().setWhiteboardOpen(false);
+    this.clearTeachingAnimation();
+    if (!useTeachingAnimationStore.getState().ownsSurface) useCanvasStore.getState().setWhiteboardOpen(false);
     if (this.triggerDelayTimer) {
       clearTimeout(this.triggerDelayTimer);
       this.triggerDelayTimer = null;
@@ -651,6 +644,7 @@ export class PlaybackEngine {
     // Enter live mode
     this.currentTopicState = 'active';
     this.setMode('live');
+    this.clearTeachingAnimation();
 
     // Notify callbacks
     this.callbacks.onProactiveHide?.();
@@ -741,6 +735,7 @@ export class PlaybackEngine {
     this.actionEngine.clearEffects();
     this.activeEffectRange = null;
     this.clearSpeechCueSchedule();
+    this.clearTeachingAnimation();
     this.audioPlayer.stop();
     this.cancelBrowserTTS();
     this.callbacks.onUserInterrupt?.(text);
@@ -986,6 +981,7 @@ export class PlaybackEngine {
   }
 
   private reconcileSpeechCuesAtMediaTime(currentMs: number): void {
+    this.updateTeachingAnimation(currentMs, 'media');
     this.reconcileWhiteboardCues(currentMs);
     const point = [...this.speechCuePoints]
       .reverse()
@@ -1000,6 +996,7 @@ export class PlaybackEngine {
   }
 
   private reconcileSpeechCuesAtCharacter(charIndex: number): void {
+    this.updateTeachingAnimation(charIndex, 'character');
     this.reconcileWhiteboardCues(charIndex, true);
     const point = [...this.speechCuePoints]
       .reverse()
@@ -1014,6 +1011,28 @@ export class PlaybackEngine {
       this.activeEffectRange = null;
       this.activeSpeechCuePointKey = null;
     }
+  }
+
+  private updateTeachingAnimation(position: number, unit: 'media' | 'character', staticOnly = false): void {
+    const scene = this.scenes[this.sceneIndex];
+    if (this.mode !== 'playing' || !scene || !this.currentSpeechActionId) return;
+    const plan = this.teachingAnimationPlans.get(scene.id);
+    if (!plan || !plan.resources.length && !plan.diagnostics.length) return;
+    const frame = teachingAnimationAt(plan, { speechId: this.currentSpeechActionId, position, unit });
+    if (staticOnly) {
+      if (frame.cursor) frame.cursor = { ...frame.cursor, progress: 1 };
+      frame.history = frame.history.map((cursor) => ({ ...cursor, progress: 1 }));
+    }
+    useTeachingAnimationStore.getState().update(`${scene.stageId}:${scene.id}`, frame.cursor, frame.history,
+      [...plan.diagnostics, ...frame.diagnostics, ...(staticOnly ? ['当前讲稿无音频，教学动画按已到达的文本边界显示静态步骤'] : [])], this.teachingAnimationOwner);
+    if (useTeachingAnimationStore.getState().ownsSurface) {
+      this.actionEngine.clearEffects(); this.activeEffectRange = null; this.activeSpeechCuePointKey = null;
+    }
+  }
+
+  private clearTeachingAnimation(): void {
+    const scene = this.scenes[this.sceneIndex];
+    if (scene) useTeachingAnimationStore.getState().clearLive(`${scene.stageId}:${scene.id}`, this.teachingAnimationOwner);
   }
 
   private startAudioSpeechClock(speech: AlignedSpeechAction): void {
@@ -1241,6 +1260,9 @@ export class PlaybackEngine {
       this.actionEngine.clearEffects();
       this.activeEffectRange = null;
       this.clearSpeechCueSchedule();
+      this.clearTeachingAnimation();
+      useTeachingAnimationStore.getState().update(`${scene.stageId}:${scene.id}`, null, [],
+        this.teachingAnimationPlans.get(scene.id)?.diagnostics, this.teachingAnimationOwner);
       this.callbacks.onSceneChange?.(scene.id);
       this.callbacks.onSpeakerChange?.('teacher');
       useCanvasStore.getState().setWhiteboardOpen(false);
@@ -1253,6 +1275,7 @@ export class PlaybackEngine {
       // All scenes complete
       this.clearSpeechCueSchedule();
       this.actionEngine.clearEffects();
+      this.clearTeachingAnimation();
       this.setMode('idle');
       this.callbacks.onComplete?.();
       return;
@@ -1374,6 +1397,7 @@ export class PlaybackEngine {
           if (this.speechClockTimer) clearInterval(this.speechClockTimer);
           this.speechClockTimer = null;
           this.reconcileWhiteboardCues(this.speechClockDurationMs);
+          this.updateTeachingAnimation(this.speechClockDurationMs, 'media');
           this.callbacks.onSpeechProgress?.(1);
           this.finishSpeechEffect(speechAction.id);
           this.callbacks.onSpeechEnd?.();
@@ -1392,6 +1416,7 @@ export class PlaybackEngine {
           const rawMs = estimatedSpeechMediaDurationMs(text);
           const readingMs = rawMs / speed;
           this.startSpeechCueSchedule(speechAction, speechStartRatio, rawMs);
+          this.updateTeachingAnimation(0, 'character', true);
           this.speechTimerStart = Date.now();
           this.speechTimerRemaining = readingMs;
           this.speechTimerIsActivityPause = false;
@@ -1399,6 +1424,7 @@ export class PlaybackEngine {
           this.speechTimer = setTimeout(() => {
             this.speechTimer = null;
             this.speechTimerRemaining = 0;
+            this.updateTeachingAnimation(speechAction.text.length, 'character', true);
             this.finishSpeechEffect(speechAction.id);
             this.callbacks.onSpeechEnd?.();
             if (this.mode === 'playing') this.processNext();
@@ -1435,6 +1461,7 @@ export class PlaybackEngine {
             ).filter((point) => point.startChar !== null);
             this.whiteboardCuePoints = this.buildWhiteboardCuePoints(speechAction, true);
             this.prepareWhiteboardDrawing(speechAction, speechAction.text.length, true);
+            this.updateTeachingAnimation(0, 'character');
             this.playBrowserTTS(speechAction);
           } else {
             scheduleReadingTimer();

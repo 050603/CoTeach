@@ -11,6 +11,7 @@ import { BaseLatexElement } from '@openmaic/components/slide-renderer/components
 import { BaseTableElement } from '@openmaic/components/slide-renderer/components/element/TableElement/BaseTableElement';
 import { BaseCodeElement } from '@openmaic/components/slide-renderer/components/element/CodeElement/BaseCodeElement';
 import { WhiteboardDrawing } from './whiteboard-drawing';
+import { isWhiteboardDemonstrationSource } from '@openmaic/lib/whiteboard/drawing-timeline';
 
 /** Native PPT rendering for both board editing and playback, independent of slide context. */
 export function WhiteboardElement({ element, animate = false, drawingProgress, drawingPreviousCode }: {
@@ -20,6 +21,7 @@ export function WhiteboardElement({ element, animate = false, drawingProgress, d
   drawingPreviousCode?: string;
 }) {
   const renderId = useId();
+  const progress = drawingProgress ?? (element.type === 'image' && isWhiteboardDemonstrationSource(element.src) ? 1 : undefined);
   let content;
   switch (element.type) {
     case 'text': content = <BaseTextElement elementInfo={element} />; break;
@@ -40,7 +42,7 @@ export function WhiteboardElement({ element, animate = false, drawingProgress, d
       data-whiteboard-element-type={element.type}
       style={{ color: '#333333', fontFamily: 'Microsoft YaHei, sans-serif' }}
     >
-      {drawingProgress === undefined ? content : <WhiteboardDrawing element={element} progress={drawingProgress} previousCode={drawingPreviousCode}>{content}</WhiteboardDrawing>}
+      {progress === undefined ? content : <WhiteboardDrawing element={element} progress={progress} previousCode={drawingPreviousCode}>{content}</WhiteboardDrawing>}
     </div>
   );
 }

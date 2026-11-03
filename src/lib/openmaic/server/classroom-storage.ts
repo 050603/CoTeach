@@ -79,7 +79,7 @@ export type ClassroomAssetGenerationStatus = {
   status: 'running' | 'completed' | 'partial-failure';
   requested: number;
   completed: number;
-  failures: Array<{ elementId: string; type: 'image' | 'video' | 'tts'; error: string }>;
+  failures: Array<{ elementId: string; type: 'image' | 'video' | 'tts'; error: string; code?: string }>;
   updatedAt: string;
 };
 

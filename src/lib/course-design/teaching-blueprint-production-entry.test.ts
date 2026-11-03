@@ -131,6 +131,28 @@ describe('production prepared input through independent PPT authoring and confir
     const pinned = await prepareTeachingBlueprintInput(course, content, pinnedRequest, 8, 'same-model-and-budget');
     expect(legacy.input).not.toHaveProperty('whiteboardTeachingPolicy');
     expect(pinned.input.whiteboardTeachingPolicy).toBe('reasoning-board-v1');
+    const animated = await prepareTeachingBlueprintInput(course, content, { ...pinnedRequest,
+      whiteboardDemonstrationPolicy: 'demonstration-board-v1' }, 8, 'same-model-and-budget');
+    expect(animated.input.whiteboardDemonstrationPolicy).toBe('demonstration-board-v1');
+    const resource = await prepareTeachingBlueprintInput(course, content, { ...pinnedRequest,
+      teachingAnimationPolicy: 'teaching-animation-v1' }, 8, 'same-model-and-budget');
+    expect(resource.input.teachingAnimationPolicy).toBe('teaching-animation-v1');
+    const html = await prepareTeachingBlueprintInput(course, content, { ...pinnedRequest,
+      teachingAnimationPolicy: 'teaching-animation-v2' }, 8, 'same-model-and-budget');
+    expect(html.input.teachingAnimationPolicy).toBe('teaching-animation-v2');
+    const authored = await prepareTeachingBlueprintInput(course, content, { ...pinnedRequest,
+      teachingAnimationPolicy: 'teaching-animation-v3' }, 8, 'same-model-and-budget');
+    expect(authored.input.teachingAnimationPolicy).toBe('teaching-animation-v3');
+    const designed = await prepareTeachingBlueprintInput(course, content, { ...pinnedRequest,
+      teachingAnimationPolicy: 'teaching-animation-v4' }, 8, 'same-model-and-budget');
+    expect(designed.input.teachingAnimationPolicy).toBe('teaching-animation-v4');
+    expect(teachingBlueprintInputFingerprint(designed.input)).not.toBe(teachingBlueprintInputFingerprint(authored.input));
+    expect(teachingBlueprintInputFingerprint(authored.input)).not.toBe(teachingBlueprintInputFingerprint(html.input));
+    expect(teachingBlueprintInputFingerprint(html.input)).not.toBe(teachingBlueprintInputFingerprint(resource.input));
+    expect(legacy.input).not.toHaveProperty('teachingAnimationPolicy');
+    expect(teachingBlueprintInputFingerprint(resource.input)).not.toBe(teachingBlueprintInputFingerprint(animated.input));
+    expect(legacy.input).not.toHaveProperty('whiteboardDemonstrationPolicy');
+    expect(teachingBlueprintInputFingerprint(animated.input)).not.toBe(teachingBlueprintInputFingerprint(pinned.input));
     expect(teachingBlueprintInputFingerprint(pinned.input)).not.toBe(teachingBlueprintInputFingerprint(legacy.input));
     expect(request).not.toHaveProperty('whiteboardTeachingPolicy');
   });

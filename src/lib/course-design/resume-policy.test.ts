@@ -44,6 +44,29 @@ describe("quick-design resume policy", () => {
   it("preserves the pinned whiteboard contract when matching saved requests", () => {
     const legacy = { courseId: 'course', teacherBrief: '保留已保存首稿' };
     const pinned = { ...legacy, whiteboardTeachingPolicy: 'reasoning-board-v1' };
+    const animated = { ...pinned, whiteboardDemonstrationPolicy: 'demonstration-board-v1' };
+    const resource = { ...pinned, teachingAnimationPolicy: 'teaching-animation-v1' };
+    expect(isSameCourseDesignRequest(resource, { ...resource })).toBe(true);
+    const html = { ...pinned, teachingAnimationPolicy: 'teaching-animation-v2' };
+    const authored = { ...pinned, teachingAnimationPolicy: 'teaching-animation-v3' };
+    const designed = { ...pinned, teachingAnimationPolicy: 'teaching-animation-v4' };
+    expect(isSameCourseDesignRequest(designed, { ...designed })).toBe(true);
+    for (const previous of [legacy, pinned, animated, resource, html, authored]) {
+      expect(isSameCourseDesignRequest(designed, previous)).toBe(false);
+      expect(isSameCourseDesignRequest(previous, designed)).toBe(false);
+    }
+    expect(isSameCourseDesignRequest(authored, { ...authored })).toBe(true);
+    expect(isSameCourseDesignRequest(html, authored)).toBe(false);
+    expect(isSameCourseDesignRequest(authored, html)).toBe(false);
+    expect(isSameCourseDesignRequest(html, { ...html })).toBe(true);
+    expect(isSameCourseDesignRequest(html, resource)).toBe(false);
+    expect(isSameCourseDesignRequest(resource, html)).toBe(false);
+    expect(isSameCourseDesignRequest(legacy, html)).toBe(false);
+    expect(isSameCourseDesignRequest(resource, animated)).toBe(false);
+    expect(isSameCourseDesignRequest(pinned, resource)).toBe(false);
+    expect(isSameCourseDesignRequest(animated, { ...animated })).toBe(true);
+    expect(isSameCourseDesignRequest(pinned, animated)).toBe(false);
+    expect(isSameCourseDesignRequest(animated, pinned)).toBe(false);
     expect(isSameCourseDesignRequest(legacy, { ...legacy })).toBe(true);
     expect(isSameCourseDesignRequest(pinned, { ...pinned })).toBe(true);
     expect(isSameCourseDesignRequest(legacy, pinned)).toBe(false);

@@ -48,6 +48,7 @@ export type SnippetId =
   | 'whiteboard-reference'
   | 'instructional-presentation-policy'
   | 'reasoning-whiteboard-policy'
+  | 'demonstration-teaching-policy'
   | 'adaptive-narration-policy'
   | 'teaching-accuracy-policy'
   | 'generated-whiteboard-actions'

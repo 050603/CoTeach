@@ -33,6 +33,40 @@ function fixture(edits: unknown[] = [{ elementId: 'text', top: 400, height: 70 }
 }
 
 describe('bounded native render geometry repair', () => {
+  it.each(['small-type', 'invisible-text'])('skips uneditable %s without claiming a request', async (kind) => {
+    const input = fixture();
+    input.audit.mockReset().mockResolvedValue(auditResult(finding(kind)));
+    expect(await repairNativeRenderOnce(input)).toMatchObject({ attempted: false, adopted: 'original',
+      diagnostics: [expect.stringContaining('不占用')] });
+    expect(input.claimAttempt).not.toHaveBeenCalled();
+    expect(input.aiCall).not.toHaveBeenCalled();
+  });
+  it.each(['box-overflow', 'overlap-text', 'collision-text', 'occluded-text'])
+    ('skips rigid internal %s which uniform translation cannot improve', async (kind) => {
+      const input = fixture();
+      input.content.elements[0]!.groupId = 'group';
+      input.audit.mockReset().mockResolvedValue(auditResult(finding(kind)));
+      expect((await repairNativeRenderOnce(input)).attempted).toBe(false);
+      expect(input.claimAttempt).not.toHaveBeenCalled();
+      expect(input.aiCall).not.toHaveBeenCalled();
+    });
+  it.each(['locked', 'too-wide'])('skips an immovable rigid page: %s', async (kind) => {
+    const input = fixture();
+    input.content.elements[0]!.groupId = 'group';
+    if (kind === 'locked') input.content.elements[0]!.lock = true;
+    else input.content.elements[0]!.width = 1100;
+    expect((await repairNativeRenderOnce(input)).attempted).toBe(false);
+    expect(input.claimAttempt).not.toHaveBeenCalled();
+  });
+  it('sends only repairable findings and retains all unresolved diagnostics in the final audit', async () => {
+    const input = fixture();
+    input.audit.mockReset().mockResolvedValueOnce(auditResult(finding('overflow'), finding('small-type')))
+      .mockResolvedValueOnce(auditResult(finding('small-type')));
+    const result = await repairNativeRenderOnce(input);
+    expect(result.adopted).toBe('patch');
+    expect(JSON.parse(input.aiCall.mock.calls[0]![1]).findings).toEqual([finding('overflow')]);
+    expect(result.finalAudit!.findings).toEqual([finding('small-type')]);
+  });
   it('uses measured evidence for one patch and preserves all non-geometry fields exactly', async () => {
     const input = fixture(), saved = structuredClone(input.content);
     const result = await repairNativeRenderOnce(input);

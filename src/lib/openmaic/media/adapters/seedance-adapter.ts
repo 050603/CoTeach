@@ -170,7 +170,7 @@ export async function submitSeedanceTask(
       Authorization: `Bearer ${config.apiKey}`,
     },
     body: JSON.stringify(body),
-  });
+  }, { phase: 'submission' });
 
 
   const data = (await response.json()) as SeedanceSubmitResponse;

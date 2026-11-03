@@ -1,5 +1,30 @@
 import { describe, expect, it } from 'vitest';
-import { calculateCourseExecutionDurationMs, createCourseOutputBudget, resolveCourseExecutionBudgetOptions } from './course-output-budget';
+import { assertCourseContextCapacity, calculateCourseExecutionDurationMs, createCourseOutputBudget, resolveCourseExecutionBudgetOptions } from './course-output-budget';
+
+describe('course total context capacity preflight', () => {
+  it('reserves unchanged output as well as input and message framing', () => {
+    const input = { system: 'system', prompt: '中文条件', estimatedTextTokens: 100,
+      maxOutputTokens: 1000, modelContextWindow: 1356 };
+    expect(assertCourseContextCapacity(input)).toMatchObject({ estimatedInputTokens: 356,
+      reservedOutputTokens: 1000, estimation: 'estimated', capacitySource: 'model-config' });
+    expect(() => assertCourseContextCapacity({ ...input, modelContextWindow: 1355 }))
+      .toThrow(expect.objectContaining({ code: 'LLM_CONTEXT_CAPACITY_EXCEEDED', isRetryable: false,
+        contextBudget: expect.objectContaining({ reservedOutputTokens: 1000 }) }));
+  });
+  it('includes visual input separately and allows calibrated image costs', () => {
+    const input = { system: '', prompt: '', estimatedTextTokens: 0, imageCount: 2,
+      maxOutputTokens: 1000, modelContextWindow: 10000 };
+    expect(() => assertCourseContextCapacity(input)).toThrow('上下文容量');
+    expect(assertCourseContextCapacity({ ...input, imageTokensPerImage: 1000 }))
+      .toMatchObject({ estimatedInputTokens: 2256, imageCount: 2 });
+  });
+  it('does not invent a limit for models without capacity metadata', () => {
+    expect(assertCourseContextCapacity({ system: '', prompt: '资料'.repeat(1000), maxOutputTokens: 128000 }))
+      .toMatchObject({ reservedOutputTokens: 128000, capacitySource: 'unknown' });
+    expect(() => assertCourseContextCapacity({ system: '', prompt: '', estimatedTextTokens: NaN }))
+      .toThrow(expect.objectContaining({ code: 'LLM_CONTEXT_BUDGET_INVALID' }));
+  });
+});
 
 describe('course request output budgets', () => {
   it('allocates a single slide independently of a very large model capacity', () => {
@@ -14,6 +39,16 @@ describe('course request output budgets', () => {
     expect(slide('schema', '中文课程材料'.repeat(2000))).toBeGreaterThan(slide('schema', '概念'));
     expect(widget('schema', '概念')).toBeGreaterThan(slide('schema', '概念'));
     expect(slide('schema'.repeat(4000), '概念')).toBeGreaterThan(slide('schema', '概念'));
+  });
+
+  it('reserves original animation artwork and complete stages without reducing legacy action or reasoning budgets', () => {
+    const thinking = { mode: 'enabled' as const, budgetTokens: 36_000 };
+    const actions = createCourseOutputBudget({ resource: 'actions', thinking });
+    const animation = createCourseOutputBudget({ resource: 'teaching-animation', thinking });
+    expect(animation('scene schema', '完整循环与两个分支')).toBeGreaterThanOrEqual(actions('scene schema', '完整循环与两个分支') + 16_384);
+    expect(createCourseOutputBudget({ resource: 'actions', thinking: { mode: 'disabled' } })('', '')).toBe(17_408);
+    expect(createCourseOutputBudget({ resource: 'teaching-animation', modelOutputWindow: 64_000, thinking })('', '')).toBe(64_000);
+    expect(thinking).toEqual({ mode: 'enabled', budgetTokens: 36_000 });
   });
 
   it('reserves reasoning space for unknown provider defaults, but not explicit off', () => {

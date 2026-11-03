@@ -1,3 +1,4 @@
+import { CURRENT_TEACHING_ANIMATION_POLICY } from '@/lib/openmaic/teaching-animation/policy';
 import { Prisma } from "@prisma/client";
 import { after, type NextRequest } from "next/server";
 import { contentGenerationJobs } from "@/lib/course-generation/job-storage";
@@ -50,6 +51,7 @@ function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.findUn
     tokenUsage: {
       totalTokens: job.tokenUsage,
       calls: job.tokenUsageCalls,
+      complete: typeof job.tokenUsageIncomplete === 'boolean' ? !job.tokenUsageIncomplete : null,
       approximate: true,
     },
     activePages: job.activePages,
@@ -209,7 +211,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
   });
   // POST creates a fresh request. Recovery endpoints retain the stored policy,
   // including its absence on legacy jobs.
-  const requestJson = { ...body, whiteboardTeachingPolicy: 'reasoning-board-v1' } as unknown as Prisma.InputJsonValue;
+  const requestJson = { ...body, whiteboardTeachingPolicy: 'reasoning-board-v1', teachingAnimationPolicy: CURRENT_TEACHING_ANIMATION_POLICY } as unknown as Prisma.InputJsonValue;
   let job = await contentGenerationJobs.findUnique({ where: { courseId } });
 
   if (!job) {

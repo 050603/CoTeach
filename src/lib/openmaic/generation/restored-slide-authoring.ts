@@ -5,7 +5,8 @@ import type { AICallFn } from './pipeline-types';
 import type { BaselineContentOptions } from './openmaic-baseline';
 import { formatOpenMaicWebsiteReferenceProfile } from './course-visual-theme';
 import { pagePresentationContent, adoptedPageAuthoringContent } from './adopted-page-content';
-import { pageOriginalTeachingSources } from './source-grounding';
+import { pageOriginalTeachingSources, buildAuthoringSourceCatalog } from './source-grounding';
+import { selectGenerationReferenceSources } from '@/lib/course-design/reference-source-context';
 import { buildFirstPassTeachingInput } from './first-pass-authoring';
 import { parseJsonResponse } from './json-repair';
 import { nativeLectureImages } from './slide-native-authoring';
@@ -110,6 +111,16 @@ export async function generateRestoredSlideContent(outline: SceneOutline, adapte
     bodyFontSize: 18, minimumBodyFontSize: 16, titleFontSize: 32, minimumTitleFontSize: 28,
   } };
   const original = pageOriginalTeachingSources(outline, options);
+  const compact = buildAuthoringSourceCatalog(new Map([[outline.id, original]]));
+  const compactSources = { catalog: compact.catalog, page: compact.pages.get(outline.id) };
+  // Dictionary references are worthwhile for long repeated passages, not short labels.
+  const originalTeachingSources = outline.teachingBrief?.referenceSourceIds !== undefined
+    && JSON.stringify(compactSources).length < JSON.stringify(original).length
+    ? compactSources : original;
+  const referenceSources = options.referenceMaterials?.length ? selectGenerationReferenceSources(options.referenceMaterials, {
+    sourceBlockIds: outline.teachingBrief?.referenceSourceIds,
+    queries: [outline.title, outline.description ?? '', ...outline.keyPoints],
+  }).blocks : [];
   const teaching = !jointPagePlan && outline.teachingBrief?.authoring && !outline.teachingBrief.manuscript
     ? buildFirstPassTeachingInput([outline], options.teachingAuthoringKnowledge ?? options.sourceKnowledgePoints) : undefined;
   const sources = jointPagePlan
@@ -126,7 +137,8 @@ export async function generateRestoredSlideContent(outline: SceneOutline, adapte
       'Keep the complete supplied diagram topology, including every branch, cycle and independent sequence group. Native diagram components are local helpers, not whole-page templates. Provenance IDs are internal compatibility information: optional sourceContentIds on actual native text/shape text/table cells may refer to displayResponsibilities IDs. They do not prescribe boxes, counts, coordinates or immutable wording. Write literal rich text in the native slots; no displayItems, placementRef or flow projection is required.',
       ...(jointPagePlan ? ['The adopted pageContract owns this page: its description establishes the teaching progression; displayResponsibilities establish the visible meaning and pageContract.keyPointRefs may refer to their IDs. Preserve essential definitions, relations, conditions, conclusions and the evidence needed to follow a worked example. Use entryPoint, sharedContext and learningBoundary for a coherent continuation, not as additional visible copy. Respect taskConnection: mode none does not permit adding a project-shaped example. Choose native forms from visualRelationship and assigned observation resources without a format quota. Do not infer new display duties or change page boundaries from narration.'] : []),
     ].join('\n\n'), `${prompt}\n\n## Current adopted teaching sources and page responsibilities\n${JSON.stringify({
-      originalTeachingSources: original,
+      originalTeachingSources,
+      ...(referenceSources.length ? { originalReferenceSources: referenceSources } : {}),
       teachingAuthoring: teaching?.catalog, pageAuthoring: teaching?.pages.get(outline.id),
       ...(!jointPagePlan && !teaching && !outline.teachingBrief?.manuscript ? { adoptedExplanation: {
         explanation: outline.teachingBrief?.explanation, examples: outline.teachingBrief?.examples,

@@ -1,12 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildSpokenSectionRequest, compileSpokenSection, generateSpokenTeachingBlueprint, spokenBlueprintIssues,
   LEGACY_SPOKEN_SECTION_POLICY, PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY, PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY,
-  PREVIOUS_ORAL_SPOKEN_SECTION_POLICY, SPOKEN_SECTION_POLICY, savedSpokenSectionPolicy } from './teaching-section-authoring';
+  PREVIOUS_ORAL_SPOKEN_SECTION_POLICY, PREVIOUS_REQUIREMENT_SPOKEN_SECTION_POLICY, PREVIOUS_REFERENCE_SPOKEN_SECTION_POLICY, SPOKEN_SECTION_POLICY, savedSpokenSectionPolicy } from './teaching-section-authoring';
 import { adaptTeachingBlueprintResourceCapabilities, applyReviewedOutlinesToTeachingBlueprint, generateTeachingBlueprint, revalidateStoredTeachingBlueprint, teachingBlueprintToOutlines,
   validateTeachingBlueprintBudget, teachingBlueprintInputFingerprint, teachingBlueprintContentFingerprint, type TeachingBlueprintInput } from './teaching-blueprint';
 import { PPT_PAGE_PLANNING_CONTRACT, PPT_PAGE_PLANNING_VERSION } from './ppt-page-planning-contract';
 import { mergeSourceSequenceUses, scopeSourceSequenceContracts } from '@/lib/textbook/source-sequence-use';
 import { knowledgeLectureContentBudget } from '@/lib/classroom/knowledge-lecture-budget';
+import { indexGenerationReferenceDocument } from './reference-source-context';
+
+function semanticRequest(request: ReturnType<typeof buildSpokenSectionRequest>) {
+  const sent = JSON.parse(request.prompt);
+  return { scope: sent.scope, learningBoundary: sent.learningBoundary, learningObjectives: sent.learningObjectives,
+    teachingRequirements: sent.teachingRequirements, speechBudget: sent.speechBudget,
+    classroomTimeBudget: sent.classroomTimeBudget, pagePlanningContext: sent.pagePlanningContext,
+    sourceBlocks: sent.sourceBlocks, additionalSourceContext: sent.additionalSourceContext,
+    additionalSources: sent.additionalSources,
+    pagePlanningContract: { planningVersion: sent.pagePlanningContract.planningVersion,
+      authority: sent.pagePlanningContract.authority } };
+}
 
 function input(): TeachingBlueprintInput {
   return { courseTitle: '分类', subject: '信息科技', grade: '高中', learningObjectives: ['理解训练与检验'],
@@ -51,11 +63,177 @@ function fishCaseInput(): TeachingBlueprintInput {
 }
 
 describe('source-first spoken sections', () => {
+  it('keeps parent and unresolved source requirements while excluding another known section', () => {
+    const source = input();
+    source.knowledgePoints[0]!.parentKnowledgePointIds = ['confirmed-group'];
+    source.teachingRequirements = { schemaVersion: 1, conflicts: [], items: [
+      { id: 'parent', kind: 'teacher-directive', source: 'teacher', text: '保留组内必要条件', sourceKnowledgePointIds: ['confirmed-group'] },
+      { id: 'unknown', kind: 'teacher-directive', source: 'teacher', text: '未归属的确认要求不能消失', sourceKnowledgePointIds: ['old-upstream'] },
+      { id: 'other', kind: 'teacher-directive', source: 'teacher', text: '下一节专属要求', sourceKnowledgePointIds: ['k2'] },
+    ] };
+    expect(JSON.parse(buildSpokenSectionRequest(source, 0).prompt).teachingRequirements.items.map((item: { id: string }) => item.id))
+      .toEqual(['parent', 'unknown']);
+  });
+
+  it('retains earlier stable case facts while limiting detailed page history to the preceding section', () => {
+    const source = input();
+    source.knowledgePoints = [...source.knowledgePoints, { id: 'k3', name: '应用', description: '', level: 'core' }];
+    source.sectionPlans = [...source.sectionPlans!, { title: '应用', knowledgePointIds: ['k3'], teachingBudgetSec: 120 }];
+    const first = compileSpokenSection(response(0), source, 0, buildSpokenSectionRequest(source, 0));
+    first.sharedContext.caseFacts = ['蓝盒20张，红盒10张，两个盒子用途固定'];
+    const second = compileSpokenSection(response(1), source, 1, buildSpokenSectionRequest(source, 1, [first]));
+    const request = JSON.parse(buildSpokenSectionRequest(source, 2, [first, second]).prompt);
+    expect(request.priorSharedContext[0].caseFacts).toEqual(first.sharedContext.caseFacts);
+    expect(request.pagePlanningContext.previousPages).toHaveLength(second.pages.length);
+    expect(request.priorKnowledge).toHaveLength(2);
+  });
+
+  it('replays v6 verbatim when v7 indexed references become available', () => {
+    const source = input();
+    source.nonTextbookSourceContext = '教师上传记录：保留原有完整独立资料。';
+    const archived = buildSpokenSectionRequest(source, 0, [], PREVIOUS_REFERENCE_SPOKEN_SECTION_POLICY);
+    const content = '# 训练\n训练阶段使用20个样本，检验阶段使用10个样本。';
+    source.referenceMaterials = [{ id: 'teacher-notes', fileName: '记录.md', mimeType: 'text/markdown', content,
+      sourceDocument: indexGenerationReferenceDocument('teacher-notes', content) }];
+    expect(buildSpokenSectionRequest(source, 0, [], PREVIOUS_REFERENCE_SPOKEN_SECTION_POLICY)).toEqual(archived);
+    expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: PREVIOUS_REFERENCE_SPOKEN_SECTION_POLICY,
+      rawResponse: response(0), inputFingerprint: archived.fingerprint } }])).toBe(PREVIOUS_REFERENCE_SPOKEN_SECTION_POLICY);
+    expect(JSON.parse(archived.prompt).pagePlanningContract).toEqual(PPT_PAGE_PLANNING_CONTRACT);
+    expect(JSON.parse(archived.prompt).additionalSourceContext).toBe(source.nonTextbookSourceContext);
+    expect(compileSpokenSection(response(0), source, 0, archived)).not.toHaveProperty('referenceSourceIds');
+    const current = buildSpokenSectionRequest(source, 0);
+    expect(current.fingerprint).not.toBe(archived.fingerprint);
+    expect(JSON.parse(current.prompt).additionalSources.map((block: { text: string }) => block.text)).toContain(content.split('\n')[1]);
+  });
+
+  it.each([2, 3])('sends repeated original text once for %i books while compiling every real source identity', (count) => {
+    const source = input();
+    const passage = '训练集用于学习模型参数，检验集用于评估对未见样本的泛化表现；检验数据不得反向参与参数拟合，且比较结果必须基于相同的数据划分条件。';
+    const base = source.sourceEvidence!.items[0]!;
+    source.sourceEvidence!.items = Array.from({ length: count }, (_, index) => ({ ...structuredClone(base),
+      id: `e${index + 1}`, source: { ...base.source, textbookId: `book${index + 1}`, revisionId: `r${index + 1}` },
+      completeSourceBlocks: [{ sourceBlockId: 'b1', content: passage }],
+    }));
+    source.knowledgePoints[0]!.evidenceItemIds = source.sourceEvidence!.items.map((item) => item.id);
+    const before = structuredClone(source);
+    const request = buildSpokenSectionRequest(source, 0);
+    const sent = JSON.parse(request.prompt).sourceBlocks;
+    expect(request.prompt.split(passage)).toHaveLength(2);
+    expect(sent).toHaveLength(count);
+    expect(sent[0]).toMatchObject({ id: 'e1:b1', text: passage });
+    for (let index = 1; index < count; index++) {
+      expect(sent[index]).toMatchObject({ id: `e${index + 1}:b1`, textRef: 'e1:b1',
+        source: { evidenceItemId: `e${index + 1}`, textbookId: `book${index + 1}`, revisionId: `r${index + 1}` } });
+      expect(sent[index]).not.toHaveProperty('text');
+    }
+    expect(request.sourceBlocks.every((block) => block.text === passage)).toBe(true);
+    const raw = JSON.parse(response(0));
+    raw.segments[0].sourceRefs = request.sourceBlocks.map((block) => block.id);
+    const compiled = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+    expect(compiled.units[0]!.explanationNodes![0]!.sourceBindings).toEqual(Array.from({ length: count }, (_, index) => ({
+      evidenceItemId: `e${index + 1}`, sourceBlockIds: ['b1'], textbookId: `book${index + 1}`, revisionId: `r${index + 1}`,
+    })));
+    expect(buildSpokenSectionRequest(source, 0, [], PREVIOUS_REFERENCE_SPOKEN_SECTION_POLICY).prompt.split(passage)).toHaveLength(count + 1);
+    expect(source).toEqual(before);
+  });
+  it('keeps independent adopted teacher material beside textbook passages only in new requests', () => {
+    const source = input();
+    source.sourceContext = '混合上下文包含不应重新引入的教材检索内容';
+    const saved = buildSpokenSectionRequest(source, 0, [], PREVIOUS_REQUIREMENT_SPOKEN_SECTION_POLICY);
+    source.nonTextbookSourceContext = '教师上传实验记录：本次实验采用蓝色样本。';
+    const current = buildSpokenSectionRequest(source, 0);
+    expect(JSON.parse(current.prompt).additionalSourceContext).toBe(source.nonTextbookSourceContext);
+    expect(current.sourceBlocks).toHaveLength(2);
+    expect(current.prompt).not.toContain('不应重新引入的教材检索内容');
+    expect(buildSpokenSectionRequest(source, 0, [], PREVIOUS_REQUIREMENT_SPOKEN_SECTION_POLICY)).toEqual(saved);
+    expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: PREVIOUS_REQUIREMENT_SPOKEN_SECTION_POLICY,
+      rawResponse: response(0), inputFingerprint: saved.fingerprint } }])).toBe(PREVIOUS_REQUIREMENT_SPOKEN_SECTION_POLICY);
+    source.knowledgePoints[0]!.evidenceItemIds = [];
+    const emptyTextbook = buildSpokenSectionRequest(source, 0);
+    expect(emptyTextbook.sourceBlocks).toEqual([]);
+    expect(JSON.parse(emptyTextbook.prompt).additionalSourceContext).toBe(source.nonTextbookSourceContext);
+    source.sourceEvidence = undefined;
+    expect(JSON.parse(buildSpokenSectionRequest(source, 0).prompt).additionalSourceContext).toBe(source.nonTextbookSourceContext);
+    source.nonTextbookSourceContext = undefined;
+    expect(JSON.parse(buildSpokenSectionRequest(source, 0).prompt).additionalSourceContext).toBe(source.sourceContext);
+  });
+
+  it('retains an ungrounded first draft and reports missing traceability without another model call', async () => {
+    const source = input();
+    source.teachingRequirements = { schemaVersion: 1, conflicts: [], items: [{ id: 'req', kind: 'teacher-directive',
+      source: 'teacher', text: '解释训练与检验的区别', sourceKnowledgePointIds: ['k1'] }] };
+    const author = vi.fn(async (_request, index: number) => {
+      const raw = JSON.parse(response(index));
+      raw.segments.forEach((segment: { sourceRefs: string[]; text: string }) => {
+        segment.sourceRefs = []; segment.text = '今天我们学习这个词。';
+      });
+      return JSON.stringify(raw);
+    });
+    const blueprint = await generateSpokenTeachingBlueprint(source, 'traceability', author);
+    expect(author).toHaveBeenCalledTimes(2);
+    expect(blueprint.qualityDiagnostics).toEqual(expect.arrayContaining([
+      expect.stringContaining('教学要求关联待核对 [req/k1]'), expect.stringContaining('教材来源关联待核对 [k1]'),
+    ]));
+    expect(blueprint.sections[0]!.units[0]!.explanationNodes![0]!.content).toBe('今天我们学习这个词。');
+    const archived = { ...blueprint, qualityDiagnostics: [] };
+    const replayed = revalidateStoredTeachingBlueprint(archived, source);
+    expect(replayed.issues).toEqual([]);
+    expect(replayed.blueprint?.qualityDiagnostics).toEqual(blueprint.qualityDiagnostics?.filter((issue) => issue.includes('关联待核对')));
+    expect(replayed.blueprint?.sections).toBe(archived.sections);
+    expect(archived.qualityDiagnostics).toEqual([]);
+    const corrected = structuredClone(replayed.blueprint!);
+    corrected.qualityDiagnostics!.push('保留其他真实诊断');
+    corrected.sections[0]!.units[0]!.requirementIds = ['req'];
+    corrected.sections[0]!.units[0]!.explanationNodes![0]!.sourceBindings = [
+      { evidenceItemId: 'e1', sourceBlockIds: ['b1'], textbookId: 'book', revisionId: 'r1' },
+    ];
+    expect(revalidateStoredTeachingBlueprint(corrected, source).blueprint?.qualityDiagnostics).toEqual(['保留其他真实诊断']);
+  });
+
+  it('accepts paraphrases and diagnoses requirement association per source theme without demanding every paragraph cite', async () => {
+    const source = input();
+    source.teachingRequirements = { schemaVersion: 1, conflicts: [], items: [
+      { id: 'shared', kind: 'highlight', source: 'teacher', text: '分别说明用途', sourceKnowledgePointIds: ['k1', 'k2'] },
+      { id: 'other', kind: 'teacher-directive', source: 'teacher', text: '作品提交', sourceKnowledgePointIds: [], appliesTo: 'other-stage' },
+      { id: 'activity', kind: 'stage-requirement', source: 'teacher', text: '学生操作', sourceKnowledgePointIds: [], responsibility: 'learner-activity' },
+    ] };
+    const blueprint = await generateSpokenTeachingBlueprint(source, 'paraphrase', async (_request, index) => {
+      const raw = JSON.parse(response(index));
+      if (index === 0) { raw.segments[0].text = '模型通过训练数据调整自己的参数。'; raw.segments[0].requirementIds = ['shared']; }
+      return JSON.stringify(raw);
+    });
+    expect(blueprint.qualityDiagnostics?.filter((issue) => issue.includes('关联待核对'))).toEqual([
+      expect.stringContaining('教学要求关联待核对 [shared/k2]'),
+    ]);
+  });
+
   it('authors paced reasoning only for pinned new tasks and fingerprints the distinct speech contract', () => {
     const legacyInput = input();
     const legacy = buildSpokenSectionRequest(legacyInput, 0);
     const pinnedInput = { ...legacyInput, whiteboardTeachingPolicy: 'reasoning-board-v1' as const };
     const pinned = buildSpokenSectionRequest(pinnedInput, 0);
+    const animated = buildSpokenSectionRequest({ ...pinnedInput, whiteboardDemonstrationPolicy: 'demonstration-board-v1' }, 0);
+    const resource = buildSpokenSectionRequest({ ...pinnedInput, teachingAnimationPolicy: 'teaching-animation-v1' }, 0);
+    const html = buildSpokenSectionRequest({ ...pinnedInput, teachingAnimationPolicy: 'teaching-animation-v2' }, 0);
+    const authored = buildSpokenSectionRequest({ ...pinnedInput, teachingAnimationPolicy: 'teaching-animation-v3' }, 0);
+    expect(authored.system).toContain('教学动作编排v3');
+    expect(authored.system).toContain('没有动画是合法默认');
+    expect(authored.fingerprint).not.toBe(html.fingerprint);
+    expect(authored.prompt).toBe(html.prompt);
+    expect(html.system).toContain('HTML教学动画v2');
+    expect(html.system).toContain('索引递增');
+    expect(html.system).not.toContain('Reasoning whiteboard policy (reasoning-board-v1)');
+    expect(html.fingerprint).not.toBe(resource.fingerprint);
+    expect(html.prompt).toBe(resource.prompt);
+    expect(resource.system).toContain('独立教学动画资源');
+    expect(resource.system).not.toContain('Reasoning whiteboard policy (reasoning-board-v1)');
+    expect(resource.system).not.toContain('Teaching demonstration policy (demonstration-board-v1)');
+    expect(resource.fingerprint).not.toBe(animated.fingerprint);
+    expect(resource.prompt).toBe(legacy.prompt);
+    expect(animated.system).toContain('Teaching demonstration policy (demonstration-board-v1)');
+    expect(pinned.system).not.toContain('Teaching demonstration policy (demonstration-board-v1)');
+    expect(animated.fingerprint).not.toBe(pinned.fingerprint);
+    expect(animated.prompt).toBe(pinned.prompt);
     expect(legacy.system).not.toContain('Reasoning whiteboard policy (reasoning-board-v1)');
     expect(pinned.system).toContain('Reasoning whiteboard policy (reasoning-board-v1)');
     expect(pinned.system).toContain('Speech length and missing PPT detail alone never justify opening it');
@@ -108,7 +286,7 @@ describe('source-first spoken sections', () => {
     expect(JSON.stringify(raw)).toBe(original);
     expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: PREVIOUS_ORAL_SPOKEN_SECTION_POLICY } }])).toBe(PREVIOUS_ORAL_SPOKEN_SECTION_POLICY);
     const next = buildSpokenSectionRequest(source, 0);
-    expect(next.prompt).toBe(request.prompt);
+    expect(semanticRequest(next)).toEqual(semanticRequest(request));
     expect(next.system).toContain('sourceBlocks 为空时 sourceRefs 必须为 []');
     expect(next.system).toContain('segment.requirementIds');
     expect(request.system).not.toContain('引用身份：segments.sourceRefs');
@@ -147,7 +325,7 @@ describe('source-first spoken sections', () => {
     expect(firstRequest.system).toContain('“最后收束：”“原文举例：”');
     expect(firstRequest.system).toContain('Before returning the first draft in this same authoring response');
     expect(firstRequest.system).toContain('Do not output this self-check, commission another review call');
-    expect(firstRequest.prompt).toBe(savedRequest.prompt);
+    expect(semanticRequest(firstRequest)).toEqual(semanticRequest(savedRequest));
     expect(firstRequest.sourceBlocks).toEqual(savedRequest.sourceBlocks);
     expect(firstRequest.fingerprint).not.toBe(savedRequest.fingerprint);
     expect(savedRequest.system).not.toContain('Adaptive teaching and narration');
@@ -301,7 +479,10 @@ describe('source-first spoken sections', () => {
     expect(split.units.flatMap((unit) => unit.knowledgePointIds)).toEqual(combined.units.flatMap((unit) => unit.knowledgePointIds));
     expect(combined.units.flatMap((unit) => unit.explanationNodes!.map((node) => node.content)))
       .toEqual(raw.segments.map((segment: { text: string }) => segment.text));
-    expect(JSON.parse(request.prompt).pagePlanningContract).toEqual(PPT_PAGE_PLANNING_CONTRACT);
+    expect(JSON.parse(request.prompt).pagePlanningContract).toEqual({
+      planningVersion: PPT_PAGE_PLANNING_CONTRACT.planningVersion, authority: PPT_PAGE_PLANNING_CONTRACT.authority,
+    });
+    expect(request.system).toContain(PPT_PAGE_PLANNING_CONTRACT.displayRule);
     expect(request.authoringPolicy).toBe(SPOKEN_SECTION_POLICY);
     expect(combined.pages[0]!.keyPoints).toEqual(['训练集用于学习模型参数。']);
     expect(combined.pages[0]).not.toHaveProperty('presentationItems');
@@ -389,7 +570,7 @@ describe('source-first spoken sections', () => {
     const current = buildSpokenSectionRequest(source, 0);
     expect(current.prompt).toContain('环境也是认知系统的一部分');
     const previousSource = buildSpokenSectionRequest(source, 0, [], PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY);
-    expect(previousSource.prompt).toBe(current.prompt);
+    expect(semanticRequest(previousSource)).toEqual(semanticRequest(current));
     expect(previousSource.sourceBlocks).toEqual(current.sourceBlocks);
     const raw = JSON.parse(response(0));
     raw.segments[0].sourceRefs = ['e1:adopted-original'];

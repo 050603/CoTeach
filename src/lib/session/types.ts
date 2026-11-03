@@ -1055,6 +1055,8 @@ export type TeachingBlueprintPage = {
 };
 
 export type TeachingBlueprintSection = {
+  /** Original non-textbook units supplied to this section, reopened by stable identity for PPT. */
+  referenceSourceIds?: string[];
   /** Versioned page semantics, independent of saved spoken paragraph identities. */
   pptPlanningVersion?: string;
   /** Deterministic source-reference normalization findings, retained on replay. */

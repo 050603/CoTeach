@@ -122,7 +122,7 @@ export async function generateWithQwenImage(
         seed: options.seed,
       },
     }),
-  }, { rateLimitFallbackMs: 15_000 });
+  }, { rateLimitFallbackMs: 15_000, phase: 'submission' });
 
   const data = await response.json();
 

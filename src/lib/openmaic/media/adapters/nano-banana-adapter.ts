@@ -124,7 +124,7 @@ export async function generateWithNanoBanana(
         responseModalities: ['IMAGE'],
       },
     }),
-  });
+  }, { phase: 'submission' });
 
 
   const data: GeminiResponse = await response.json();

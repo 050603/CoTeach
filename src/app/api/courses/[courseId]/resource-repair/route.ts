@@ -40,15 +40,23 @@ export async function POST(
   if (auth instanceof Response) return auth;
   const course = await getCourse(courseId);
   if (!course) return Response.json({ error: "Course not found" }, { status: 404 });
-  const body = await request.json().catch(() => ({})) as { mode?: unknown };
+  const body = await request.json().catch(() => ({})) as { mode?: unknown; retryUnknownMedia?: unknown; requestId?: unknown };
   const mode: CourseResourceRepairMode = body.mode === "speech-sync"
     ? "speech-sync"
     : "missing-resources";
-  const job = startCourseResourceRepair(
+  if (body.retryUnknownMedia !== undefined && body.retryUnknownMedia !== true
+    || body.retryUnknownMedia === true && (mode !== 'missing-resources'
+      || typeof body.requestId !== 'string' || !/^[a-zA-Z0-9_-]{16,100}$/.test(body.requestId))) {
+    return Response.json({ error: 'INVALID_MEDIA_RETRY_AUTHORIZATION' }, { status: 400 });
+  }
+  const repairArgs = [
     courseId,
     process.env.PUBLIC_BASE_URL || new URL(request.url).origin,
     mode,
-  );
+  ] as const;
+  const job = body.retryUnknownMedia === true
+    ? startCourseResourceRepair(...repairArgs, body.requestId as string)
+    : startCourseResourceRepair(...repairArgs);
   after(() => job.completion);
   const repair = { ...getCourseResourceRepairStatus(courseId, mode) };
   const syncRepair = mode === "speech-sync"

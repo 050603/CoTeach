@@ -14,6 +14,7 @@ import {
   normalizeTeachingToolPlan,
   summarizeActualTeachingTools,
   findWhiteboardPlanIssues,
+  teachingAnimationPlanningDecision,
 } from './teaching-tool-plan';
 
 function slide(patch: Partial<SceneOutline> = {}): SceneOutline {
@@ -31,6 +32,15 @@ function slide(patch: Partial<SceneOutline> = {}): SceneOutline {
 }
 
 describe('teaching tool plan', () => {
+  it('distinguishes an undecided page from an explicit PPT plan without inventing a board from its topic', () => {
+    expect(teachingAnimationPlanningDecision(slide())).toBe('unplanned');
+    expect(teachingAnimationPlanningDecision(slide({ teachingToolPlan: [] }))).toBe('ppt');
+    expect(ensureTeachingToolPlans([slide({ teachingToolPlan: [] })], 'teaching-animation-v3')[0].teachingToolPlan).toEqual([]);
+    expect(ensureTeachingToolPlans([slide({ teachingToolPlan: [] })], 'teaching-animation-v4')[0].teachingToolPlan).toEqual([]);
+    expect(ensureTeachingToolPlans([slide({ teachingToolPlan: [] })], 'teaching-animation-v2')[0].teachingToolPlan).toBeUndefined();
+    expect(teachingAnimationPlanningDecision(slide({ teachingToolPlan: [{ id: 'ppt', tool: 'spotlight', trigger: '回顾时', purpose: '直接关注原总结', content: ['总结'] }] }))).toBe('ppt');
+    expect(teachingAnimationPlanningDecision(slide({ teachingToolPlan: [{ id: 'board', tool: 'whiteboard', trigger: '比较时', purpose: '建立比较依据', content: ['必要差异'] }] }))).toBe('animation');
+  });
   it('preserves semantic plan contents without truncating them to six items', () => {
     const content = Array.from({ length: 8 }, (_, i) => `完整要点${i}`);
     const [plan] = normalizeTeachingToolPlan([{

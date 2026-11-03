@@ -180,7 +180,7 @@ async function submitTask(
       Authorization: `Bearer ${token}`,
     },
     body: JSON.stringify(body),
-  });
+  }, { phase: 'submission' });
 
 
   const data = (await response.json()) as KlingSubmitResponse;

@@ -6,7 +6,7 @@ import { createCourseGenerationAiCall } from '@/lib/openmaic/server/course-gener
 import { createCourseOutputBudget, resolveCourseExecutionBudgetOptions } from '@/lib/openmaic/generation/course-output-budget';
 import { resolveLlmRequestTimeoutMs } from '@/lib/llm/request-policy';
 import { generateCourseMindMap, type CourseMindMapCheckpoint } from './generation';
-import { computeCourseMindMapSourceFingerprint } from './source';
+import { computeCourseMindMapSourceFingerprint, isCourseMindMapSourceFingerprintCurrent } from './source';
 import type { CourseMindMap } from './types';
 
 /** Runs after saved pages and audio, without replacing any completed course stage. */
@@ -30,15 +30,15 @@ export async function generateAndSaveCourseMindMap(input: {
   const model = await resolveModel({ modelString: input.modelString });
   const thinking = resolveServerThinkingConfig(model.providerId, 'generate-classroom') ?? model.thinkingConfig;
   const aiCall = createCourseGenerationAiCall({
-    model: model.model, vision: false, source: 'course-mind-map', thinking, signal: input.signal,
+    model: model.model, modelContextWindow: model.modelInfo?.contextWindow, vision: false, source: 'course-mind-map', thinking, signal: input.signal,
     outputBudget: createCourseOutputBudget({ resource: 'planning', modelOutputWindow: model.modelInfo?.outputWindow, thinking }),
     executionBudget: resolveCourseExecutionBudgetOptions(),
     timeoutMs: resolveLlmRequestTimeoutMs('long-generation'), maxRetries: 1,
     streamResponse: true, responseFormat: 'json',
   });
   const existing = course.content.courseMindMap;
-  const checkpoint = input.checkpoint ?? (existing?.sourceFingerprint === sourceFingerprint
-    ? { schemaVersion: 1 as const, sourceFingerprint, attempts: 1, bestCandidate: existing,
+  const checkpoint = input.checkpoint ?? (existing && isCourseMindMapSourceFingerprintCurrent(existing.sourceFingerprint, course, classroom.scenes)
+    ? { schemaVersion: 1 as const, sourceFingerprint: existing.sourceFingerprint, attempts: 1, bestCandidate: existing,
       bestIssues: existing.diagnostics, complete: true } : undefined);
   const map = await generateCourseMindMap({ course, scenes: classroom.scenes, aiCall, checkpoint,
     saveCheckpoint: async (state) => { await input.assertExecution(); await input.saveCheckpoint(state); } });

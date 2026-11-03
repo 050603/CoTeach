@@ -1,3 +1,4 @@
+import { isTeachingAnimationPolicy } from '../teaching-animation/policy';
 import { fingerprintStageAuthoringInput } from '@/lib/course-generation/authoring-checkpoints';
 import { assignCourseQuizPoints } from '@/lib/openmaic/quiz/course-scoring';
 import { bindTeachingManuscript, type TeachingManuscript } from '@/lib/course-design/teaching-manuscript';
@@ -48,7 +49,9 @@ import {
   withTeachingSlideGuidance,
   restoreTeachingSemanticElementIds,
 } from '@openmaic/lib/generation/teaching-narration';
-import { generateManuscriptVisualActions, MANUSCRIPT_VISUAL_ACTION_VERSION, REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION } from '../generation/manuscript-visual-actions';
+import { generateManuscriptVisualActions, MANUSCRIPT_VISUAL_ACTION_VERSION, REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION, DEMONSTRATION_MANUSCRIPT_VISUAL_ACTION_VERSION, TEACHING_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION } from '../generation/manuscript-visual-actions';
+import { restoreTeachingAnimationResources } from '../generation/manuscript-teaching-animations';
+import type { TeachingAnimationResource } from '../teaching-animation/types';
 import { findWhiteboardPlanIssues } from '../generation/teaching-tool-plan';
 import { pagePresentationContent } from '../generation/adopted-page-content';
 import type { NarrationModuleOutput } from '@openmaic/lib/generation/action-binding-types';
@@ -141,6 +144,7 @@ import {
 import type { FigureSequenceContract } from '@/lib/textbook/course-visual-binding';
 import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-types';
 import { pageOriginalTeachingSources, type SourceGroundingKnowledgePoint } from '../generation/source-grounding';
+import { selectGenerationReferenceSources } from '@/lib/course-design/reference-source-context';
 import { selectReviewSource } from '@/lib/course-quality-review/source-selection';
 import { buildFirstPassTeachingInput, type TeachingAuthoringKnowledgePoint } from '../generation/first-pass-authoring';
 import {
@@ -169,8 +173,13 @@ type GeneratedSceneContent = GeneratedSlideContent
 export function contentRetryBudget(_type: SceneOutline['type']): number { return 0; }
 
 export interface GenerateClassroomInput {
+  /** Persist once; model requests retrieve only their relevant original units. */
+  referenceMaterials?: readonly import('@/lib/course-design/generation-references').GenerationReferenceMaterial[];
   /** Pinned only when a new task is submitted; missing means the legacy board contract. */
   whiteboardTeachingPolicy?: 'reasoning-board-v1';
+  /** Pinned only for fresh tasks; legacy course/checkpoint semantics remain unchanged. */
+  whiteboardDemonstrationPolicy?: 'demonstration-board-v1';
+  teachingAnimationPolicy?: import('../teaching-animation/policy').TeachingAnimationPolicy;
   /** Exact teacher-selected LLM locked when the generation job is created. */
   generationModelString?: string;
   teachingSourceContext?: string;
@@ -214,9 +223,15 @@ export interface GenerateClassroomInput {
   agentMode?: 'default' | 'generate';
 }
 
-export function resolveManuscriptVisualActionVersion(input: Pick<GenerateClassroomInput, 'whiteboardTeachingPolicy'>): string {
-  return input.whiteboardTeachingPolicy === 'reasoning-board-v1'
-    ? REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION : MANUSCRIPT_VISUAL_ACTION_VERSION;
+export function resolveManuscriptVisualActionVersion(input: Pick<GenerateClassroomInput, 'whiteboardTeachingPolicy' | 'whiteboardDemonstrationPolicy' | 'teachingAnimationPolicy'>): string {
+  return input.teachingAnimationPolicy === 'teaching-animation-v4' ? TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION
+    : input.teachingAnimationPolicy === 'teaching-animation-v3' ? TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION
+    : input.teachingAnimationPolicy === 'teaching-animation-v2' ? TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION
+    : input.teachingAnimationPolicy === 'teaching-animation-v1' ? TEACHING_ANIMATION_VISUAL_ACTION_VERSION
+    : input.whiteboardDemonstrationPolicy === 'demonstration-board-v1'
+      ? DEMONSTRATION_MANUSCRIPT_VISUAL_ACTION_VERSION
+      : input.whiteboardTeachingPolicy === 'reasoning-board-v1'
+        ? REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION : MANUSCRIPT_VISUAL_ACTION_VERSION;
 }
 
 type TextbookImageInput = NonNullable<GenerateClassroomInput['textbookImages']>[number];
@@ -1040,7 +1055,7 @@ async function generateClassroomInternal(
 
   const generationVision = modelInfo?.capabilities?.vision === true;
   const aiCall = withAuxiliaryAuthoring(createCourseGenerationAiCall({
-    model: languageModel, vision: generationVision,
+    model: languageModel, modelContextWindow: modelInfo?.contextWindow, vision: generationVision,
     source: 'generate-classroom', signal: options.signal,
     onResponse: options.onAuthoringResponse,
     requireResponsePersistence: true,
@@ -1057,7 +1072,7 @@ async function generateClassroomInternal(
   // Interactive widgets return full HTML/CSS/JS, so allocate more output space
   // while retaining the same teacher-selected model and thinking configuration.
   const interactiveContentAiCall = createCourseGenerationAiCall({
-    model: languageModel,
+    model: languageModel, modelContextWindow: modelInfo?.contextWindow,
     vision: generationVision,
     source: 'generate-classroom-interactive',
     onResponse: options.onAuthoringResponse,
@@ -1073,7 +1088,7 @@ async function generateClassroomInternal(
     executionBudget,
   });
   const contentAiCall = createCourseGenerationAiCall({
-    model: languageModel,
+    model: languageModel, modelContextWindow: modelInfo?.contextWindow,
     vision: generationVision,
     source: 'scene-content',
     preparePrompt: prepareRestoredSlidePrompt,
@@ -1092,14 +1107,15 @@ async function generateClassroomInternal(
     executionBudget,
   });
   const sceneActionsAiCall = createCourseGenerationAiCall({
-    model: languageModel,
+    model: languageModel, modelContextWindow: modelInfo?.contextWindow,
     vision: generationVision,
     source: 'scene-actions',
     onResponse: options.onAuthoringResponse,
     requireResponsePersistence: true,
     signal: options.signal,
     outputBudget: createCourseOutputBudget({
-      resource: 'actions', modelOutputWindow: modelInfo?.outputWindow, thinking: actionThinking,
+      resource: isTeachingAnimationPolicy(input.teachingAnimationPolicy) ? 'teaching-animation' : 'actions',
+      modelOutputWindow: modelInfo?.outputWindow, thinking: actionThinking,
     }),
     thinking: actionThinking,
     timeoutMs: resolveLlmRequestTimeoutMs('long-generation'),
@@ -1108,7 +1124,7 @@ async function generateClassroomInternal(
     executionBudget,
   });
   const teachingNarrationAiCall = createCourseGenerationAiCall({
-    model: languageModel,
+    model: languageModel, modelContextWindow: modelInfo?.contextWindow,
     vision: false,
     source: 'teaching-narration',
     onResponse: options.onAuthoringResponse,
@@ -1125,7 +1141,7 @@ async function generateClassroomInternal(
     executionBudget,
   });
   const agentProfilesAiCall = withAuxiliaryAuthoring(createCourseGenerationAiCall({
-    model: languageModel,
+    model: languageModel, modelContextWindow: modelInfo?.contextWindow,
     vision: false,
     source: 'agent-profiles',
     onResponse: options.onAuthoringResponse,
@@ -1146,7 +1162,7 @@ async function generateClassroomInternal(
   const resolveSceneContentCall = async (outlineType: SceneOutline['type']) => ({
     aiCall: outlineType === 'interactive' ? interactiveContentAiCall : contentAiCall,
     vision: generationVision,
-    model: languageModel,
+    model: languageModel, modelContextWindow: modelInfo?.contextWindow,
     thinking: contentThinking,
   });
   const getSceneActionsAiCall = async () => sceneActionsAiCall;
@@ -1154,7 +1170,7 @@ async function generateClassroomInternal(
   const getAgentProfilesAiCall = async () => agentProfilesAiCall;
 
   const searchQueryAiCall = withAuxiliaryAuthoring(createCourseGenerationAiCall({
-    model: languageModel, vision: false, source: 'web-search-query-rewrite',
+    model: languageModel, modelContextWindow: modelInfo?.contextWindow, vision: false, source: 'web-search-query-rewrite',
     onResponse: options.onAuthoringResponse, requireResponsePersistence: true,
     signal: options.signal, thinking: searchThinking,
     outputBudget: createCourseOutputBudget({ resource: 'search-query', modelOutputWindow: modelInfo?.outputWindow, thinking: searchThinking }),
@@ -1163,9 +1179,12 @@ async function generateClassroomInternal(
   }), 'search-query', generationModelFingerprint, options);
 
   const reasoningPolicy = input.whiteboardTeachingPolicy === 'reasoning-board-v1';
+  const teachingAnimationPolicy = isTeachingAnimationPolicy(input.teachingAnimationPolicy);
   const visualActionVersion = resolveManuscriptVisualActionVersion(input);
   const requirements: UserRequirements = {
     ...(input.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: input.whiteboardTeachingPolicy } : {}),
+    ...(input.whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy: input.whiteboardDemonstrationPolicy } : {}),
+    ...(input.teachingAnimationPolicy ? { teachingAnimationPolicy: input.teachingAnimationPolicy } : {}),
     requirement,
     teachingSourceContext: input.teachingSourceContext,
     generationMode: input.generationMode,
@@ -1673,6 +1692,8 @@ async function generateClassroomInternal(
     ) ?? 0);
     return {
       attemptsStarted,
+      requestFingerprint: inputFingerprint ?? fingerprintGenerationValue({ pageId: safe.id, pageStage, generationModelFingerprint }),
+      pageId: safe.id, sectionId: safe.lectureSectionId, purpose: 'initial',
       // Adapter-level observation also runs when a streamed draft is truncated
       // and the call throws before the ordinary return-value wrapper can see it.
       onResponse: async (response: { source: string; system: string; prompt: string; text: string; complete?: boolean }) => {
@@ -1928,7 +1949,8 @@ async function generateClassroomInternal(
       });
       const independentNarration = canUseIndependentTeachingNarration(safeOutline);
       const usesFirstPassNarration = safeOutline.generationPurpose === 'knowledge-teaching';
-      const manuscriptVisualActions = safeOutline.type === 'slide' && Boolean(safeOutline.teachingBrief?.manuscript);
+      const manuscriptVisualActions = safeOutline.type === 'slide'
+        && (Boolean(safeOutline.teachingBrief?.manuscript) || teachingAnimationPolicy && independentNarration);
       const trialQuizOutline = completedTrialQuizAuthoringOutlines.get(safeOutline.id);
       const compatibleOutlines = trialQuizOutline ? [trialQuizOutline] : [];
       const pageInputFingerprint = pageFingerprint(safeOutline, actualTaughtContext, prepared.quizNarrationContext);
@@ -2022,7 +2044,9 @@ async function generateClassroomInternal(
           );
         } else if (manuscriptVisualActions && checkpoint.visualActionRevision !== visualActionVersion) {
           log.info(`Reusing page and media for "${safeOutline.title}" while upgrading visual actions`);
-        } else if (isUsableCompletedScene(checkpoint, safeOutline.type)) {
+        } else if (isUsableCompletedScene(checkpoint, safeOutline.type)
+          && (!teachingAnimationPolicy || !manuscriptVisualActions
+            || restoreTeachingAnimationResources(checkpoint.teachingAnimations, checkpoint.actions ?? [], input.teachingAnimationPolicy) !== undefined)) {
           completePageStage(index, 'content');
           if (narrationPageNumbers.has(index + 1)) completePageStage(index, 'narration');
           completePageStage(index, 'actions');
@@ -2035,7 +2059,7 @@ async function generateClassroomInternal(
           });
           const restoredOutline = checkpoint.teachingToolPlan ? { ...safeOutline, teachingToolPlan: checkpoint.teachingToolPlan } : safeOutline;
           for (const plan of restoredOutline.teachingToolPlan ?? []) {
-            for (const message of findWhiteboardPlanIssues(plan, checkpoint.actions ?? [])) recordQualityDiagnostic(`${safeOutline.title}：${message}`);
+            for (const message of findWhiteboardPlanIssues(plan, checkpoint.actions ?? [], undefined, checkpoint.teachingAnimations)) recordQualityDiagnostic(`${safeOutline.title}：${message}`);
           }
           return { outline: restoredOutline, content: checkpoint.content as GeneratedSceneContent, scene: checkpoint, index };
         } else {
@@ -2228,11 +2252,13 @@ async function generateClassroomInternal(
               // leaving the completed first-authoring attempt counter intact.
               const call = nativeRenderRepairActive ? withCourseGenerationAiCallContext(contentCall.aiCall, {
                 attemptsStarted: 0, onStarted: contentContext.onStarted, onActivity: contentContext.onActivity,
+                requestFingerprint: fingerprintGenerationValue({ contentInputFingerprint, purpose: 'native-render-repair' }),
+                pageId: safeOutline.id, sectionId: safeOutline.lectureSectionId, purpose: 'repair',
                 onQueued: contentContext.onQueued,
                 onResponse: (response) => options.onAuthoringResponse?.({ ...response, source: 'native-render-repair' }),
               }) : contentAiCall;
               const response = await call(system, manuscript
-                ? `${user}\n\n已确认的实际口播（仅供理解展示内容，不得重新创作、追加案例或改变条件；页面仍直接依据提供的教材原文）：\n${JSON.stringify(manuscript.segments.map(({ text }) => text))}`
+                ? `${user}\n\n已确认的实际口播（仅供理解展示内容，不得重新创作、追加案例或改变条件；${safeOutline.teachingBrief?.referenceSourceIds !== undefined ? "页面事实直接依据提供的教材与非教材原始资料，已确认页面计划决定范围" : "页面仍直接依据提供的教材原文"}）：\n${JSON.stringify(manuscript.segments.map(({ text }) => text))}`
                 : user, images);
               rawTeachingSlide = response;
               return response;
@@ -2251,6 +2277,7 @@ async function generateClassroomInternal(
                 sourceEvidence: options.sourceEvidence, sourceKnowledgePoints: options.sourceKnowledgePoints,
                 teachingAuthoringKnowledge: options.teachingAuthoringKnowledge,
                 sourceSequenceContracts: sourceContracts,
+                referenceMaterials: input.referenceMaterials,
                 assignedImages: pageTextbookImages,
                 imageMapping: pageTextbookImages.length
                   ? Object.fromEntries(pageTextbookImages.map((image) => [image.id, image.src]))
@@ -2403,11 +2430,18 @@ async function generateClassroomInternal(
         quizNarrationContext: prepared.quizNarrationContext,
       };
       const originalVisualSources = manuscriptVisualActions ? pageOriginalTeachingSources(safeOutline, options) : undefined;
+      const referenceVisualSources = manuscriptVisualActions && input.referenceMaterials?.length
+        ? selectGenerationReferenceSources(input.referenceMaterials, {
+          sourceBlockIds: safeOutline.teachingBrief?.referenceSourceIds,
+          queries: [safeOutline.title, safeOutline.description ?? '', ...safeOutline.keyPoints],
+        }).blocks : [];
       const fallbackVisualSource = originalVisualSources && !originalVisualSources.originalSources.length
         && !originalVisualSources.originalQuotes.length && requirements.teachingSourceContext
         ? selectReviewSource(requirements.teachingSourceContext, [safeOutline]) : undefined;
       const visualSourceContext = originalVisualSources
-        ? JSON.stringify({ ...originalVisualSources, ...(fallbackVisualSource ? { additionalSourceContext: fallbackVisualSource } : {}) })
+        ? JSON.stringify({ ...originalVisualSources,
+          ...(referenceVisualSources.length ? { originalReferenceSources: referenceVisualSources } : {}),
+          ...(fallbackVisualSource ? { additionalSourceContext: fallbackVisualSource } : {}) })
         : undefined;
       if (fallbackVisualSource?.partial) recordQualityDiagnostic(`${safeOutline.title}：白板采用相关来源片段，完整来源未绑定到本页`);
       const visualActionPolicy = manuscriptVisualActions ? { visualActionPolicy: visualActionVersion,
@@ -2433,18 +2467,19 @@ async function generateClassroomInternal(
         }))];
       const contextualActionAiCall = recordStageAuthoringResponse(withCourseGenerationAiCallContext(
         actionAiCall, await pageCallContext(index, 'actions', actionInputFingerprint, legacyActionInputFingerprint),
-      ), safeOutline, 'actions', actionInputFingerprint, 'scene-actions', [], reasoningPolicy ? actionInputFingerprint : undefined);
+      ), safeOutline, 'actions', actionInputFingerprint, 'scene-actions', [], reasoningPolicy || teachingAnimationPolicy ? actionInputFingerprint : undefined);
       const whiteboardRepairFingerprint = fingerprintGenerationValue({ actionInputFingerprint,
-        whiteboardRepairPolicy: 'reasoning-board-v1-local-repair' });
+        whiteboardRepairPolicy: teachingAnimationPolicy ? `${input.teachingAnimationPolicy}-local-repair` : 'reasoning-board-v1-local-repair' });
       // A bounded local repair is its own durable request. Reusing the initial
       // context would replay its saved draft or spend an already-started budget.
-      const repairAiCall: AICallFn | undefined = reasoningPolicy ? async (system, prompt, images) => {
+      const repairAiCall: AICallFn | undefined = reasoningPolicy || teachingAnimationPolicy ? async (system, prompt, images) => {
         const repairContext = await pageCallContext(index, 'actions', whiteboardRepairFingerprint);
         const call = withCourseGenerationAiCallContext(actionAiCall, { ...repairContext,
-          onResponse: (response) => repairContext.onResponse({ ...response, source: 'scene-whiteboard-repair' }),
+          purpose: 'repair',
+          onResponse: (response) => repairContext.onResponse({ ...response, source: teachingAnimationPolicy ? 'scene-teaching-animation-repair' : 'scene-whiteboard-repair' }),
         });
         return recordStageAuthoringResponse(call, safeOutline, 'actions', whiteboardRepairFingerprint,
-          'scene-whiteboard-repair', [], actionInputFingerprint)(system, prompt, images);
+          teachingAnimationPolicy ? 'scene-teaching-animation-repair' : 'scene-whiteboard-repair', [], actionInputFingerprint)(system, prompt, images);
       } : undefined;
       await reportPageStage(index, safeOutline.title, 'actions');
       const restoredActionsPayload = await loadStage('actions', actionInputFingerprint, completedActionFingerprints);
@@ -2454,21 +2489,28 @@ async function generateClassroomInternal(
         && isActionList((restoredActionsPayload as { actions?: unknown }).actions)
         ? (restoredActionsPayload as { actions: Action[] }).actions
         : null;
+      let adoptedAnimations: TeachingAnimationResource[] | undefined = teachingAnimationPolicy && manuscriptVisualActions && actions
+        ? restoreTeachingAnimationResources((restoredActionsPayload as { teachingAnimations?: unknown }).teachingAnimations, actions, input.teachingAnimationPolicy)
+        : undefined;
+      if (teachingAnimationPolicy && manuscriptVisualActions && actions && adoptedAnimations === undefined) actions = null;
       const restoredActionsValid = actions !== null;
       let adoptedToolPlan = actions && restoredActionsPayload && typeof restoredActionsPayload === 'object'
         ? (restoredActionsPayload as { teachingToolPlan?: SceneOutline['teachingToolPlan'] }).teachingToolPlan
         : undefined;
-      if (!actions && safeOutline.type !== 'quiz' && safeOutline.teachingBrief?.manuscript && teachingNarration) {
+      if (!actions && safeOutline.type !== 'quiz' && (safeOutline.teachingBrief?.manuscript || teachingAnimationPolicy && independentNarration) && teachingNarration) {
         // Speech is already authored and teacher-editable. Even resource pages
         // execute that exact body; an action model must not rewrite it.
         if ('elements' in content) {
           const compiled = manuscriptVisualActions
             ? await validateAuthoringResponse(safeOutline, 'actions', actionInputFingerprint,
                 () => generateManuscriptVisualActions({ outline: safeOutline, content, narration: teachingNarration,
-                  aiCall: contextualActionAiCall, repairAiCall, teachingSourceContext: visualSourceContext, reasoningPolicy }))
+                  aiCall: contextualActionAiCall, repairAiCall, teachingSourceContext: visualSourceContext, reasoningPolicy,
+                  demonstrationPolicy: input.whiteboardDemonstrationPolicy === 'demonstration-board-v1',
+                  teachingAnimationPolicy: input.teachingAnimationPolicy }))
             : compileTeachingNarrationActions({ outline: safeOutline, content, narration: teachingNarration });
           actions = compiled.actions;
           adoptedToolPlan = compiled.teachingToolPlan;
+          adoptedAnimations = compiled.teachingAnimations;
           for (const issue of compiled.issues) recordQualityDiagnostic(`${safeOutline.title}：${issue.message}`);
         } else {
           actions = teachingNarration.segments.map((segment) => ({ id: segment.id, type: 'speech' as const, text: segment.text }));
@@ -2554,6 +2596,7 @@ async function generateClassroomInternal(
         ? { ...assembledScene, narrationRevision: COURSE_GENERATION_POLICY_VERSION }
         : assembledScene;
       if (manuscriptVisualActions) scene = { ...scene, visualActionRevision: visualActionVersion };
+      if (teachingAnimationPolicy && manuscriptVisualActions) scene = { ...scene, teachingAnimations: adoptedAnimations ?? [] };
       // The section stages above compile and persist the current content and narration.
       // Reassembly still represents the same page. Retain its stable identity
       // and reuse only media whose speech ID and exact text remain unchanged.
@@ -2565,12 +2608,13 @@ async function generateClassroomInternal(
         }
       }
       for (const plan of executionOutline.teachingToolPlan ?? []) {
-        for (const diagnostic of findWhiteboardPlanIssues(plan, scene.actions ?? [])) {
+        for (const diagnostic of findWhiteboardPlanIssues(plan, scene.actions ?? [], undefined, scene.teachingAnimations)) {
           recordQualityDiagnostic(`${safeOutline.title}：${diagnostic}`);
         }
       }
       if (manuscriptVisualActions && (!restoredActionsValid || fingerprintGenerationValue(scene.actions) !== fingerprintGenerationValue(actions))) {
         await saveStage('actions', { actions: scene.actions,
+          ...(teachingAnimationPolicy ? { teachingAnimations: scene.teachingAnimations ?? [] } : {}),
           ...(adoptedToolPlan ? { teachingToolPlan: adoptedToolPlan } : {}),
           ...(manuscriptVisualActions ? { visualActionRevision: visualActionVersion } : {}) }, actionInputFingerprint);
       }

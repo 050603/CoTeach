@@ -223,6 +223,7 @@ export async function generateOpenMaicBaselineOutlines(
 }
 
 export interface BaselineContentOptions {
+  referenceMaterials?: readonly import('@/lib/course-design/generation-references').GenerationReferenceMaterial[];
   /** CoTeach-only, single-call native lecture composition. Legacy callers opt out by omission. */
   visualProjection?: boolean;
   /** An isolated redraw may retain an existing usable draft if no improvement fits. */

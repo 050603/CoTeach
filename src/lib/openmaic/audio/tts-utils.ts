@@ -15,6 +15,8 @@ import { isWhiteboardAction } from '@openmaic/lib/types/action';
 import { createLogger } from '@openmaic/lib/logger';
 import { speechCueSentenceEnd } from '../generation/speech-cue-boundaries';
 import type { TTSProviderId } from './types';
+import type { AnimationBinding, TeachingAnimationResource } from '../teaching-animation/types';
+import { animationManuscriptFingerprint } from '../teaching-animation/resource';
 
 const log = createLogger('TTS');
 
@@ -146,7 +148,8 @@ function nextSpeechId(actions: readonly Action[], index: number): string | undef
  * exact chunk containing its authored phrase. Cues whose phrase cannot be
  * preserved are omitted instead of being redirected to an unrelated chunk.
  */
-export function splitLongSpeechActions(actions: Action[], providerId: TTSProviderId): Action[] {
+export function splitLongSpeechActions(actions: Action[], providerId: TTSProviderId,
+  protectedAnimationBindings: readonly (AnimationBinding & { endSpeechAnchor?: SpeechAnchor })[] = []): Action[] {
   const maxLength = TTS_MAX_TEXT_LENGTH[providerId];
   if (!maxLength) return actions;
 
@@ -176,6 +179,21 @@ export function splitLongSpeechActions(actions: Action[], providerId: TTSProvide
       for (const waypoint of action.waypoints ?? []) addProtected(speechId, waypoint.speechAnchor);
     }
   });
+  for (const binding of protectedAnimationBindings) {
+    addProtected(binding.speechId, binding.speechAnchor);
+    if (!binding.endSpeechAnchor) continue;
+    addProtected(binding.speechId, binding.endSpeechAnchor);
+    const speech = originalSpeech.get(binding.speechId);
+    const start = speech && findAnchorRange(speech.text, binding.speechAnchor);
+    const end = speech && findAnchorRange(speech.text, binding.endSpeechAnchor);
+    // One atomic teaching event should retain its real start/end in the same
+    // provider clip. Never exceed the provider's hard text limit to do so.
+    if (speech && start && end && end.end > start.start && end.end - start.start <= maxLength) {
+      const existing = protectedBySpeech.get(binding.speechId) ?? [];
+      existing.push({ start: start.start, end: end.end, text: speech.text.slice(start.start, end.end) });
+      protectedBySpeech.set(binding.speechId, existing);
+    }
+  }
 
   const chunksBySpeech = new Map<string, SpeechChunk[]>();
   let didSplit = false;
@@ -395,4 +413,56 @@ export function splitLongSpeechActions(actions: Action[], providerId: TTSProvide
       ? splitSpotlight(action, speechId)
       : splitLaser(action, speechId);
   });
+}
+
+/** Keep independent animation beats attached to the exact provider-created
+ * speech chunk. This changes only binding identity, never source text/artwork. */
+export function rebindTeachingAnimationsAfterSpeechSplit(resources: readonly TeachingAnimationResource[],
+  originalActions: readonly Action[], splitActions: readonly Action[]): { teachingAnimations: TeachingAnimationResource[]; issues: string[] } {
+  const original = originalActions.filter((action): action is SpeechAction => action.type === 'speech');
+  const actual = splitActions.filter((action): action is SpeechAction => action.type === 'speech');
+  const issues: string[] = [];
+  const locate = (binding: AnimationBinding): AnimationBinding | undefined => {
+    const speech = original.find((action) => action.id === binding.speechId);
+    const range = speech && findAnchorRange(speech.text, binding.speechAnchor);
+    if (!speech || !range) return;
+    const prefix = `${speech.id}_tts_`;
+    const chunks = actual.filter((action) => action.id === speech.id
+      || action.id.startsWith(prefix) && /^\d+$/.test(action.id.slice(prefix.length)));
+    if (chunks.map((action) => action.text).join('') !== speech.text) return;
+    let start = 0;
+    for (const chunk of chunks) {
+      const end = start + chunk.text.length;
+      if (start <= range.start && range.end <= end) {
+        const occurrence = localOccurrence(chunk.text, binding.speechAnchor.quote.trim(), range.start - start);
+        return occurrence === undefined ? undefined : { speechId: chunk.id,
+          speechAnchor: { quote: binding.speechAnchor.quote, occurrence } };
+      }
+      start = end;
+    }
+    return;
+  };
+  const teachingAnimations = resources.map((resource) => {
+    if (resource.manuscriptFingerprint !== animationManuscriptFingerprint(original)) {
+      issues.push(`教学动画“${resource.title}”与分段前讲稿版本不一致，未重绑定到其他讲稿`);
+      return resource;
+    }
+    const bind = (binding: AnimationBinding) => {
+      const found = locate(binding);
+      if (!found) issues.push(`教学动画“${resource.title}”的锚点“${binding.speechAnchor.quote}”无法绑定到完整语音片段，已保留原始锚点及讲稿`);
+      return found ?? binding;
+    };
+    return { ...resource, manuscriptFingerprint: animationManuscriptFingerprint(actual),
+      beats: resource.beats.map((beat) => {
+        const start = bind(beat);
+        if (resource.version !== 2 || !beat.endSpeechAnchor) return { ...beat, ...start };
+        const end = locate({ speechId: beat.speechId, speechAnchor: beat.endSpeechAnchor });
+        if (!end || end.speechId !== start.speechId) {
+          issues.push(`教学动画“${resource.title}”的完整教学事件无法在同一语音片段保留起止锚点，已保留原始事件与讲稿，不推测结束时间`);
+          return beat;
+        }
+        return { ...beat, ...start, endSpeechAnchor: end.speechAnchor };
+      }), exit: bind(resource.exit) };
+  });
+  return { teachingAnimations, issues };
 }

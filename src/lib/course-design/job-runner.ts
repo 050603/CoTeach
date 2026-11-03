@@ -1,6 +1,10 @@
+import { createCourseGenerationUsageRecorder } from '@/lib/course-generation/usage-ledger';
 import type { ConfirmedPreparation } from "@/lib/collaborative-preparation/types";
 import { activeCourseResourcePackage, activeConfirmedPreparation, assertCurrentPreparationSource, hasCurrentPreparationSource, preparationIdentity, preparationTeachingPoints, preparationTeachingContext } from "./preparation-source";
 import { randomUUID } from "node:crypto";
+import { projectGenerationReferenceMaterials } from './reference-source-context';
+import { coursePackageReferenceMaterials } from './resource-package-reference-sources';
+import { runWithGenerationExecution } from '@/lib/course-generation/execution-context';
 import { Prisma } from "@prisma/client";
 import type { CourseDesignGenerationJob, GenerationCheckpointPolicy } from "@/lib/course-generation/job-storage";
 import { contentGenerationJobs, designGenerationJobs, resourcePackageJobs } from "@/lib/course-generation/job-storage";
@@ -186,6 +190,9 @@ export type QuickDesignReviewKind = "knowledge" | "capacity" | "outline";
 export type QuickDesignRequest = {
   /** Fixed at fresh submission; old tasks retain their original board behavior. */
   whiteboardTeachingPolicy?: 'reasoning-board-v1';
+  /** Pinned only for fresh tasks; legacy course/checkpoint semantics remain unchanged. */
+  whiteboardDemonstrationPolicy?: 'demonstration-board-v1';
+  teachingAnimationPolicy?: import('@/lib/openmaic/teaching-animation/policy').TeachingAnimationPolicy;
   courseId: string;
   /** New identity for an explicitly submitted replacement; accepted stages retain their own identities. */
   authoringRequestId?: string;
@@ -857,7 +864,7 @@ async function createDesignStreamingAiCall(input: {
     thinking: resolved.thinkingConfig,
   });
   const base = createCourseGenerationAiCall({
-    model: resolved.model,
+    model: resolved.model, modelContextWindow: resolved.modelInfo?.contextWindow,
     vision: false,
     source: input.source,
     signal: input.signal,
@@ -894,6 +901,9 @@ async function createDesignStreamingAiCall(input: {
   });
   const aiCall = withCourseGenerationAiCallContext(base, {
     attemptsStarted,
+    requestFingerprint: input.inputFingerprint,
+    ...(input.stage.startsWith('spoken-section:') ? { sectionId: `teaching-section-${input.stage.slice(15)}` } : {}),
+    purpose: 'initial',
     onQueued: async ({ totalAttempt, queuedAt }) => {
       snapshot = {
         stage: input.stage,
@@ -1661,7 +1671,7 @@ function teachingReferenceMaterials(
   ].filter((id): id is string => Boolean(id)));
   return materials
     .filter((material) => ![...packageIds].some((id) => material.id === id || material.id.startsWith(`${id}:part-`)))
-    .map((material) => ({ ...material, content: sanitizeTeachingReferenceText(material.content) }))
+    .map((material) => material.sourceDocument ? material : { ...material, content: sanitizeTeachingReferenceText(material.content) })
     .filter((material) => Boolean(material.content));
 }
 
@@ -1688,7 +1698,8 @@ export function buildCourseTeachingSourceContext(
   return [
     resourcePackageTeachingContext(resourcePackage),
     teacherBrief.trim() ? `教师补充要求：${teacherBrief.trim()}` : "",
-    formatGenerationReferenceContext(teachingReferenceMaterials(resourcePackage, referenceMaterials)),
+    formatGenerationReferenceContext(projectGenerationReferenceMaterials(
+      teachingReferenceMaterials(resourcePackage, referenceMaterials), [teacherBrief])),
   ].filter(Boolean).join("\n\n");
 }
 
@@ -1876,10 +1887,8 @@ export async function inferCourseSeed(
     };
   }
   const referenceContext = formatGenerationReferenceContext(
-    (request.referenceMaterials ?? []).map((material) => ({
-      fileName: material.fileName,
-      content: material.content.slice(0, 4_000),
-    })),
+    projectGenerationReferenceMaterials(request.referenceMaterials ?? [],
+      [request.teacherBrief, course.name, ...(course.learningObjectives ?? [])]),
   );
   const messages: Parameters<typeof callLLM>[0] = [
     {
@@ -2512,6 +2521,8 @@ export function buildTeachingBlueprintInput(
   const speechTiming = resolveServerTtsTimingSelection({ language: 'zh-CN' });
   return {
     ...(request.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: request.whiteboardTeachingPolicy } : {}),
+    ...(request.whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy: request.whiteboardDemonstrationPolicy } : {}),
+    ...(request.teachingAnimationPolicy ? { teachingAnimationPolicy: request.teachingAnimationPolicy } : {}),
     generationModelFingerprint: request.generationModelString ?? findServerDefaultModelString(),
     courseTitle: course.name,
     subject: course.subject,
@@ -2519,6 +2530,11 @@ export function buildTeachingBlueprintInput(
     learningObjectives: course.learningObjectives ?? [],
     teachingConstraints: buildCourseTeachingConstraints(course, content),
     projectContext: [course.drivingQuestion, course.expectedOutcome].filter(Boolean).join("；"),
+    nonTextbookSourceContext: buildCourseTeachingSourceContext(request.resourcePackage,
+      teacherGenerationBrief(request), request.referenceMaterials ?? []),
+    referenceMaterials: [...teachingReferenceMaterials(request.resourcePackage, request.referenceMaterials ?? []),
+      ...coursePackageReferenceMaterials(request.resourcePackage)],
+    confirmedTeachingContext: resourcePackageTeachingContext(request.resourcePackage),
     knowledgePoints: content.knowledgePoints,
     knowledgeGraph: content.knowledgeGraph,
     teachingOrder: content.knowledgeScopePlan?.teachingOrder,
@@ -3142,6 +3158,15 @@ export function classroomCheckpointPolicyAfterDesign(
   return isTestLessonPromotion(previousRequest?.generationScope, scope) ? "prepared-outlines" : "all";
 }
 
+export function courseDesignHandoffIdentity(job: CourseDesignGenerationJob, scope: ClassroomGenerationScope): string {
+  const request = job.request as unknown as QuickDesignRequest;
+  return fingerprintGenerationValue({ designJobId: job.id, authoringRequestId: request.authoringRequestId,
+    scope, testSectionId: scope === 'test-lesson' ? request.testSectionId : undefined,
+    preparation: preparationIdentity(request.confirmedPreparation),
+    resourcePackage: request.resourcePackage && { id: request.resourcePackage.id, revision: request.resourcePackage.revision },
+    sourceContractRepair: request.sourceContractRepair });
+}
+
 async function enqueueClassroomGeneration(
   course: Course,
   options?: QuickDesignRequest["options"],
@@ -3157,7 +3182,14 @@ async function enqueueClassroomGeneration(
   testSectionId?: string,
   sourceContractRepair?: QuickDesignRequest["sourceContractRepair"],
   whiteboardTeachingPolicy?: QuickDesignRequest["whiteboardTeachingPolicy"],
+  designHandoffId?: string,
+  whiteboardDemonstrationPolicy?: QuickDesignRequest["whiteboardDemonstrationPolicy"],
+  teachingAnimationPolicy?: QuickDesignRequest["teachingAnimationPolicy"],
 ): Promise<void> {
+  // Check the receipt before rebuilding a request from course fields which a
+  // running content worker may already have expanded or enriched.
+  const existingGenerationJob = await contentGenerationJobs.findUnique({ where: { courseId: course.id } });
+  if (designHandoffId && (existingGenerationJob?.request as unknown as Partial<PersistedCourseGenerationRequest> | undefined)?.designHandoffId === designHandoffId) return;
   const sourceEvidence = textbookEvidence ? { ...textbookEvidence,
     items: await hydrateCourseEvidenceFigureReferences(textbookEvidence.items,
       { includeAncestorIntroductions: true, includeSectionContext: true }) } : undefined;
@@ -3166,12 +3198,6 @@ async function enqueueClassroomGeneration(
     course.content._openmaicSceneOutlines ?? course.content.teachingBlueprint?.sections.flatMap((section) => section.pages) ?? []);
   assertRequiredTextbookFiguresAvailable(textbookFigureResources);
   const textbookImages = availableTextbookFigures(textbookFigureResources);
-  const textbookFigureContext = textbookImages.length
-    ? [
-        "本课已授权使用的教材原图（required=true 的资源必须出现在对应知识点首次完整讲解页；候选图只在确有教学帮助时使用；资源 ID 必须原样保留）：",
-        ...textbookImages.map((image) => `${image.id}：${image.description ?? "教材原图"}；figureId=${image.figureId}；required=${image.required}；knowledgePointIds=${image.knowledgePointIds.join(",") || "none"}`),
-      ].join("\n")
-    : "";
   const confirmedSceneOutlines = bindRequiredTextbookFiguresToOutlines((course.content._openmaicSceneOutlines ?? []).map((scene, index) => ({
     ...scene,
     id: scene.id,
@@ -3194,8 +3220,13 @@ async function enqueueClassroomGeneration(
     (scene) => typeof scene.courseLanguageDirective === "string"
       && scene.courseLanguageDirective.trim(),
   )?.courseLanguageDirective;
+  const scopedReferenceMaterials = [...teachingReferenceMaterials(activeCourseResourcePackage(course), referenceMaterials),
+    ...coursePackageReferenceMaterials(activeCourseResourcePackage(course))];
   const request: PersistedCourseGenerationRequest = {
+    ...(designHandoffId ? { designHandoffId } : {}),
     ...(whiteboardTeachingPolicy ? { whiteboardTeachingPolicy } : {}),
+    ...(whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy } : {}),
+    ...(teachingAnimationPolicy ? { teachingAnimationPolicy } : {}),
     courseId: course.id,
     generationScope: selection.scope,
     fullSceneCount: selection.fullSceneCount,
@@ -3203,11 +3234,11 @@ async function enqueueClassroomGeneration(
     ...(generationContractVersion ? { generationContractVersion } : {}),
     ...(assessmentMode ? { assessmentMode } : {}),
     generationModelString: generationModelString ?? findServerDefaultModelString(),
-    teachingSourceContext: [
-      buildCourseTeachingSourceContext(activeCourseResourcePackage(course), teacherBrief, referenceMaterials),
-      formatCourseEvidenceContext(sourceEvidence),
-      textbookFigureContext,
-    ].filter(Boolean).join("\n\n"),
+    ...(scopedReferenceMaterials.length ? { referenceMaterials: scopedReferenceMaterials } : {}),
+    // Original textbooks already reach each page through its adopted evidence.
+    // Indexed teacher documents are retrieved locally, rather than repeated in every requirement.
+    teachingSourceContext: buildCourseTeachingSourceContext(activeCourseResourcePackage(course), teacherBrief,
+      referenceMaterials.filter((material) => !material.sourceDocument)),
     systemMode,
     courseTitle: course.name,
     requirement: [
@@ -3216,7 +3247,7 @@ async function enqueueClassroomGeneration(
       formatTeachingConstraintsForChinesePrompt(buildCourseTeachingConstraints(course, course.content)),
       "只根据已确认 sceneOutlines 制作第二阶段知识讲授的学生课堂。",
       "不得新增其他阶段页面，不得生成教师课堂或教师资源。",
-      [buildCourseTeachingSourceContext(activeCourseResourcePackage(course), teacherBrief, referenceMaterials), formatCourseEvidenceContext(sourceEvidence), textbookFigureContext].filter(Boolean).join("\n\n"),
+      "事实、案例和教材图片依据随当前页面提供的原始资料与已确认范围，不扩大到未采用的全课检索内容。",
       "页面内容须解释已确认知识点，提供具体且适龄的例证、必要推理和常见误解；练习与检测对齐页面已讲内容及学习目标，不可用空泛口号或重复概念填充预算。",
     ].join("\n"),
     generationMode,
@@ -3250,7 +3281,6 @@ async function enqueueClassroomGeneration(
     enableVideoGeneration: request.enableVideoGeneration,
     enableTTS: request.enableTTS,
   });
-  const existingGenerationJob = await contentGenerationJobs.findUnique({ where: { courseId: course.id } });
   const checkpointPolicy = classroomCheckpointPolicyAfterDesign(existingGenerationJob, selection.scope, sourceContractRepair);
   const queuedUpdate = {
     status: "queued",
@@ -3279,12 +3309,14 @@ async function enqueueClassroomGeneration(
   if (existingGenerationJob) {
     await contentGenerationJobs.replace({
       where: { id: existingGenerationJob.id, version: existingGenerationJob.version, status: existingGenerationJob.status },
+      ...(designHandoffId ? { handoff: { courseId: course.id, identity: designHandoffId } } : {}),
       checkpointPolicy,
       data: queuedUpdate,
     });
     return;
   }
   await contentGenerationJobs.create({
+    ...(designHandoffId ? { handoff: { courseId: course.id, identity: designHandoffId } } : {}),
     data: {
       courseId: course.id,
       request: request as unknown as Prisma.InputJsonValue,
@@ -3443,6 +3475,9 @@ export async function promoteTestLessonToFullCourse(
     undefined,
     undefined,
     designRequest.whiteboardTeachingPolicy,
+    courseDesignHandoffIdentity(designJob, 'full-course'),
+    designRequest.whiteboardDemonstrationPolicy,
+    designRequest.teachingAnimationPolicy,
   );
   const promotedContentJob = await contentGenerationJobs.findUnique({ where: { courseId } });
   if (!promotedContentJob) {
@@ -3500,37 +3535,39 @@ async function ensureCourseDesignExecution(
     : null;
 }
 
+/** Both request-bound entrypoints use one conditional claim, including a fresh
+ * execution identity, before scheduling work after the HTTP response. */
+export async function claimQueuedCourseDesignJob(job: CourseDesignGenerationJob, message = '正在分析课程信息'):
+Promise<CourseDesignGenerationJob | null> {
+  const now = new Date();
+  const executionId = randomUUID();
+  const claimed = await designGenerationJobs.updateMany({
+    where: { id: job.id, status: 'queued', version: job.version, executionId: job.executionId },
+    data: { status: 'running', step: 'base', message, executionId, executionOwner: WORKER_ID,
+      startedAt: job.startedAt ?? now, lastHeartbeatAt: now, leaseExpiresAt: designLeaseDeadline(now.getTime()),
+      attempt: { increment: 1 }, version: { increment: 1 } },
+  });
+  return claimed.count === 1
+    ? designGenerationJobs.findUnique({ where: { id: job.id, status: 'running', executionId } }) : null;
+}
+
+const runningDesignExecutions = new Map<string, Promise<void>>();
+
 export async function runCourseDesignJob(job: CourseDesignGenerationJob): Promise<void> {
   const claimed = await ensureCourseDesignExecution(job);
   if (!claimed) return;
+  const identity = `${claimed.id}:${claimed.executionId}`;
+  const running = runningDesignExecutions.get(identity);
+  if (running) return running;
+  const usageRecorder = createCourseGenerationUsageRecorder({ jobId: claimed.id, executionId: claimed.executionId ?? '' });
   const execution = runWithCourseGenerationLlmContext(
-    () => runCourseDesignJobWithGenerationContext(claimed),
-    {
-      onTokenUsage: async (totalTokens) => {
-        try {
-          await designGenerationJobs.update({
-            where: { id: claimed.id, executionId: claimed.executionId },
-            data: {
-              tokenUsage: { increment: totalTokens },
-              tokenUsageCalls: { increment: 1 },
-            },
-          });
-        } catch (error) {
-          log.warn("Unable to persist course-design token estimate", error);
-        }
-      },
-      onCallUsage: async (usage) => {
-        try {
-          await saveGenerationCheckpoint(claimed.id, `model-usage:${usage.callId}`, usage,
-            { executionId: claimed.executionId ?? undefined });
-        } catch (error) {
-          log.warn('Unable to persist course-design call usage', error);
-        }
-      },
-    },
+    () => runWithGenerationExecution({ jobId: claimed.id, courseId: claimed.courseId, executionId: claimed.executionId! },
+      () => runCourseDesignJobWithGenerationContext(claimed)),
+    { onCallUsage: usageRecorder.onCallUsage },
   );
   activeRuns.add(execution);
-  await execution.finally(() => activeRuns.delete(execution));
+  runningDesignExecutions.set(identity, execution);
+  await execution.finally(async () => { await usageRecorder.flush(); activeRuns.delete(execution); runningDesignExecutions.delete(identity); });
 }
 
 /** Resume only interrupted infrastructure work from durable checkpoints. */
@@ -4352,6 +4389,9 @@ async function runNewSystemCourseDesign(
     request.testSectionId,
     request.sourceContractRepair,
     request.whiteboardTeachingPolicy,
+    courseDesignHandoffIdentity(job, request.generationScope ?? 'full-course'),
+    request.whiteboardDemonstrationPolicy,
+    request.teachingAnimationPolicy,
   );
   const isTestLesson = request.generationScope === "test-lesson";
   await designGenerationJobs.update({

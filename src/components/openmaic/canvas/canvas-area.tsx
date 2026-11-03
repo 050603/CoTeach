@@ -13,6 +13,8 @@ import type { Scene, StageMode } from '@openmaic/lib/types/stage';
 import { useI18n } from '@openmaic/lib/hooks/use-i18n';
 import { ClassroomCompletePageConnected } from '@openmaic/components/scene-renderers/classroom-complete';
 import { useWhiteboardPagesStore } from '@openmaic/lib/store/whiteboard-pages';
+import { presentedTeachingAnimation, useTeachingAnimationStore } from '@openmaic/lib/store/teaching-animation';
+import { TeachingAnimationLayer } from '@openmaic/components/teaching-animation/teaching-animation-layer';
 import { resolveLectureChatPage, useLectureChatScope, useLectureChatSelection } from '@/components/openmaic-bridge/lecture-chat-context';
 import { PLAYBACK_MODAL_BLOCK_EVENT, type PlaybackModalBlockDetail } from '@openmaic/lib/playback/activity-events';
 
@@ -72,6 +74,12 @@ export function CanvasArea({
   const reviewStageId = useWhiteboardPagesStore((state) => state.reviewStageId);
   const stageId = currentScene?.stageId;
   const pageScope = currentScene ? JSON.stringify([stageId, currentScene.id]) : null;
+  const animationScope = currentScene ? `${stageId}:${currentScene.id}` : null;
+  const animationCursor = useTeachingAnimationStore((state) => state.scope === animationScope ? presentedTeachingAnimation(state) : null);
+  const animationHistory = useTeachingAnimationStore((state) => state.history);
+  const animationLive = useTeachingAnimationStore((state) => state.scope === animationScope ? state.live : null);
+  const retainedAnimations = animationHistory.filter((entry) => entry.scope === animationScope);
+  const animationSurface = Boolean(animationCursor || animationLive || retainedAnimations.length);
   const lectureScope = useLectureChatScope();
   const selection = useLectureChatSelection();
   const referencePage = lectureScope ? resolveLectureChatPage(currentScene, lectureScope.classroomId) : null;
@@ -92,7 +100,7 @@ export function CanvasArea({
   }, [lectureEnabled, pageScope]);
   const retainedPages = savedPages.filter((page) => page.stageId === stageId && page.sceneId === currentScene?.id);
   const reviewingPage = reviewStageId === stageId && retainedPages.some((page) => page.id === reviewPageId);
-  const whiteboardVisible = whiteboardOpen || reviewingPage;
+  const whiteboardVisible = Boolean(animationCursor) || !animationSurface && (whiteboardOpen || reviewingPage);
   useEffect(() => {
     if (whiteboardOpen && pageScope) whiteboardOpenedPage.current = pageScope;
   }, [whiteboardOpen, pageScope]);
@@ -100,7 +108,7 @@ export function CanvasArea({
   const showWhiteboardRestore =
     !whiteboardVisible &&
     !readOnly &&
-    (retainedPages.length > 0 || (pageScope !== null && whiteboardOpenedPage.current === pageScope && Boolean(hideToolbar || minimalToolbar)));
+    (retainedAnimations.length > 0 || retainedPages.length > 0 || (pageScope !== null && whiteboardOpenedPage.current === pageScope && Boolean(hideToolbar || minimalToolbar)));
   const showPlayHint =
     showControls &&
     engineState !== 'playing' &&
@@ -134,6 +142,13 @@ export function CanvasArea({
   );
 
   const handleWhiteboardToggle = () => {
+    if (animationCursor) { useTeachingAnimationStore.getState().dismiss(); return; }
+    if (animationSurface) {
+      const entry = retainedAnimations.at(-1);
+      if (entry) useTeachingAnimationStore.getState().review(entry.id);
+      else useTeachingAnimationStore.getState().returnToLive();
+      return;
+    }
     if (reviewingPage) {
       useWhiteboardPagesStore.getState().closeReview();
       if (whiteboardOpen) onWhiteboardClose();
@@ -175,9 +190,10 @@ export function CanvasArea({
         >
           {/* Whiteboard Layer */}
           <div className="absolute inset-0 z-[110] pointer-events-none">
-            <SceneProvider>
+            {animationScope && <TeachingAnimationLayer scope={animationScope} />}
+            {!animationSurface && <SceneProvider>
               <Whiteboard isOpen={whiteboardOpen} onClose={onWhiteboardClose} />
-            </SceneProvider>
+            </SceneProvider>}
           </div>
 
 
@@ -267,7 +283,7 @@ export function CanvasArea({
             {showWhiteboardRestore && (
               <motion.button
                 type="button"
-                aria-label={retainedPages.length > 0 ? t('whiteboard.reviewPages') : '重新打开白板'}
+                aria-label={retainedAnimations.length > 0 ? '回看教学动画' : retainedPages.length > 0 ? t('whiteboard.reviewPages') : '重新打开白板'}
                 initial={{ opacity: 0, y: 8 }}
                 animate={{ opacity: 1, y: 0 }}
                 exit={{ opacity: 0, y: 8 }}
@@ -279,7 +295,7 @@ export function CanvasArea({
                 }}
               >
                 <Maximize2 className="h-3.5 w-3.5" />
-                {retainedPages.length > 0 ? `${t('whiteboard.reviewPages')} · ${retainedPages.length}` : '重新打开白板'}
+                {retainedAnimations.length > 0 ? '回看教学动画' : retainedPages.length > 0 ? `${t('whiteboard.reviewPages')} · ${retainedPages.length}` : '重新打开白板'}
               </motion.button>
             )}
           </AnimatePresence>

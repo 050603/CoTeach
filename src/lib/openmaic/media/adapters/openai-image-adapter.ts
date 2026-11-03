@@ -81,7 +81,7 @@ export async function generateWithOpenAIImage(
       n: 1,
       size: resolveSize(options),
     }),
-  });
+  }, { phase: 'submission' });
 
 
   const data = await response.json();

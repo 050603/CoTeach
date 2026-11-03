@@ -97,6 +97,21 @@ function setConfigurableCourse() {
 }
 
 describe('course publication readiness', () => {
+  it('offers a separate explicit paid retry only for unknown media and preserves ordinary repair semantics', async () => {
+    mocks.search = 'view=checks';
+    mocks.resources = [{ id: 'media:image:asset', type: 'media', title: '课程图片', detail: '状态未知', recoveryAction: 'retry-unknown-media' }];
+    render(<PreviewCoursePage />);
+    await waitFor(() => expect(screen.getByRole('button', { name: '重新请求未知状态的媒体' })).toBeInTheDocument());
+    expect(screen.getByText(/重新请求可能重复计费，已完成的资源会保留/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重试缺失资源' }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true));
+    expect(vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === 'POST')?.[1]).not.toHaveProperty('body');
+    fireEvent.click(screen.getByRole('button', { name: '重新请求未知状态的媒体' }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => typeof init?.body === 'string')).toBe(true));
+    const authorized = vi.mocked(fetch).mock.calls.find(([, init]) => typeof init?.body === 'string')?.[1];
+    expect(JSON.parse(authorized!.body as string)).toEqual({ retryUnknownMedia: true, requestId: expect.any(String) });
+  });
+
   it('uses standard names in content navigation and settings while preserving lesson-plan titles', () => {
     setConfigurableCourse();
     const sourceTitles = ['教师导入', '学生与AI讲师学习', '小组项目实践', '成果展示', '反思评价'];

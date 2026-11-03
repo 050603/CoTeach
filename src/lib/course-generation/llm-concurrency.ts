@@ -6,6 +6,10 @@ export type CourseGenerationCallUsage = {
   source: string;
   modelId?: string;
   provider?: string;
+  requestFingerprint?: string;
+  pageId?: string;
+  sectionId?: string;
+  purpose?: string;
   attempt: number;
   transportRetry: boolean;
   outcome: "response" | "failed" | "aborted";
@@ -26,7 +30,8 @@ export type CourseGenerationTokenUsageDetails = Partial<CourseGenerationCallUsag
 };
 
 type CallMetadata = Pick<CourseGenerationCallUsage,
-  "callId" | "source" | "modelId" | "provider" | "attempt" | "transportRetry">;
+  "callId" | "source" | "modelId" | "provider" | "attempt" | "transportRetry"
+  | "requestFingerprint" | "pageId" | "sectionId" | "purpose">;
 
 type CourseGenerationLlmContext = {
   workload: "course-generation";
@@ -69,6 +74,10 @@ export async function reportCourseGenerationTokenUsage(
     source: metadata.source ?? "unknown",
     ...(metadata.provider ? { provider: metadata.provider } : {}),
     ...(metadata.modelId ? { modelId: metadata.modelId } : {}),
+    ...(metadata.requestFingerprint ? { requestFingerprint: metadata.requestFingerprint } : {}),
+    ...(metadata.pageId ? { pageId: metadata.pageId } : {}),
+    ...(metadata.sectionId ? { sectionId: metadata.sectionId } : {}),
+    ...(metadata.purpose ? { purpose: metadata.purpose } : {}),
     attempt: metadata.attempt ?? 1,
     transportRetry: metadata.transportRetry ?? false,
     outcome: details.outcome ?? "response",

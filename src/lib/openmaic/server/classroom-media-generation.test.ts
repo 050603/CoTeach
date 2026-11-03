@@ -241,6 +241,8 @@ describe('classroom media URL and placeholder backfill', () => {
     const source = await sharp({ create: { width: 1280, height: 720, channels: 3, background: '#ffffff' } }).png().toBuffer();
     const write = vi.spyOn(fs, 'writeFile').mockResolvedValue(undefined);
     vi.spyOn(fs, 'mkdir').mockResolvedValue(undefined);
+    vi.spyOn(fs, 'rename').mockResolvedValue(undefined);
+    vi.spyOn(fs, 'unlink').mockResolvedValue(undefined);
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     await expect(persistGeneratedClassroomImage({

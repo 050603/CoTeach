@@ -1,7 +1,7 @@
 import path from "node:path";
 import { readFile } from "node:fs/promises";
-import JSZip from "jszip";
 import { extractText, getDocumentProxy } from "unpdf";
+import { readBoundedZip, ResourcePackageError } from '@/lib/resource-package/archive';
 import { resolveUploadScope } from "@/lib/uploads/scope";
 import { prisma } from "@/lib/db/client";
 import { isActiveAdministrator } from "@/lib/platform/access";
@@ -10,10 +10,18 @@ import {
   MAX_GENERATION_REFERENCE_FILES,
 } from "@/lib/course-design/generation-reference-policy";
 
+import { indexGenerationReferenceDocument, type ReferenceSourceDocument } from "./reference-source-context";
+
 export { GENERATION_REFERENCE_ACCEPT, MAX_GENERATION_REFERENCE_FILES };
 
-const MAX_REFERENCE_CHARS = 60_000;
-const MAX_REFERENCE_CHARS_PER_FILE = 30_000;
+export const GENERATION_REFERENCE_OFFICE_LIMITS = {
+  compressedBytes: 50 * 1024 * 1024,
+  expandedBytes: 500 * 1024 * 1024,
+  entryBytes: 128 * 1024 * 1024,
+  entries: 16_384,
+  textPartBytes: 16 * 1024 * 1024,
+  textTotalBytes: 64 * 1024 * 1024,
+};
 const dataDir = process.env.UPLOAD_DIR?.trim()
   || path.resolve(".openpbl-data", "uploads");
 
@@ -22,6 +30,8 @@ export type GenerationReferenceMaterial = {
   fileName: string;
   mimeType: string;
   content: string;
+  /** Complete parsed text with immutable paragraph offsets; absent for saved legacy excerpts. */
+  sourceDocument?: ReferenceSourceDocument;
 };
 
 export class GenerationReferenceError extends Error {
@@ -76,10 +86,6 @@ export async function resolveGenerationReferenceMaterials(input: {
     );
   }
 
-  const perFileLimit = Math.min(
-    MAX_REFERENCE_CHARS_PER_FILE,
-    Math.floor(MAX_REFERENCE_CHARS / orderedRecords.length),
-  );
   const materials: GenerationReferenceMaterial[] = [];
   for (const record of orderedRecords) {
     if (path.basename(record.storageKey) !== record.storageKey) {
@@ -87,7 +93,7 @@ export async function resolveGenerationReferenceMaterials(input: {
     }
     const buffer = await readFile(/* turbopackIgnore: true */ path.join(dataDir, record.storageKey));
     const extracted = await extractGenerationReferenceText(record.originalName, record.mimeType, buffer);
-    const content = compactGenerationReferenceText(extracted, perFileLimit);
+    const content = normalizeExtractedText(extracted);
     if (!content) {
       throw new GenerationReferenceError(
         `无法从“${record.originalName}”中读取文字，请上传包含可选择文本的 PDF、Word、PPT、TXT 或 Markdown 文件。`,
@@ -100,6 +106,7 @@ export async function resolveGenerationReferenceMaterials(input: {
       fileName: record.originalName,
       mimeType: record.mimeType,
       content,
+      sourceDocument: indexGenerationReferenceDocument(record.id, content),
     });
   }
   return materials;
@@ -123,31 +130,39 @@ export async function extractGenerationReferenceText(
       await pdf.destroy();
     }
   }
-  if (extension === ".docx") {
-    const zip = await JSZip.loadAsync(buffer);
-    const document = zip.file("word/document.xml");
-    if (!document) return "";
-    const parts = [document, ...Object.values(zip.files)
-      .filter((entry) => /^word\/(?:header|footer)\d+\.xml$/i.test(entry.name))];
-    const texts = await Promise.all(parts.map(async (entry) => ooxmlToText(await entry.async("string"), "w")));
-    return normalizeExtractedText(texts.join("\n"));
-  }
-  if (extension === ".pptx") {
-    const zip = await JSZip.loadAsync(buffer);
-    const slides = Object.values(zip.files)
-      .filter((entry) => /^ppt\/slides\/slide\d+\.xml$/i.test(entry.name))
-      .sort((left, right) => slideNumber(left.name) - slideNumber(right.name));
-    const texts = await Promise.all(slides.map(async (slide, index) => {
-      const text = ooxmlToText(await slide.async("string"), "a");
-      return text ? `第 ${index + 1} 页\n${text}` : "";
-    }));
-    return normalizeExtractedText(texts.join("\n\n"));
-  }
+  if (extension === ".docx" || extension === ".pptx") return extractBoundedOfficeText(buffer, extension);
   throw new GenerationReferenceError(
     `暂不支持“${fileName}”作为知识资料，请上传 PDF、Word、PPT、TXT 或 Markdown 文件。`,
     "UNSUPPORTED_GENERATION_REFERENCE",
     415,
   );
+}
+
+function extractBoundedOfficeText(buffer: Buffer, extension: '.docx' | '.pptx'): string {
+  try {
+    // Inspect all sizes before inflation, including unreferenced archive parts.
+    // Only text parts are inflated, sequentially, with an actual output bound.
+    const entries = readBoundedZip(buffer, GENERATION_REFERENCE_OFFICE_LIMITS);
+    const document = entries.find((entry) => entry.name === 'word/document.xml');
+    const parts = extension === '.docx'
+      ? document ? [document, ...entries.filter((entry) => /^word\/(?:header|footer)\d+\.xml$/i.test(entry.name))] : []
+      : entries.filter((entry) => /^ppt\/slides\/slide\d+\.xml$/i.test(entry.name))
+        .sort((left, right) => slideNumber(left.name) - slideNumber(right.name));
+    if (parts.some((part) => part.size > GENERATION_REFERENCE_OFFICE_LIMITS.textPartBytes)
+      || parts.reduce((sum, part) => sum + part.size, 0) > GENERATION_REFERENCE_OFFICE_LIMITS.textTotalBytes) {
+      throw new GenerationReferenceError('知识资料展开后的文字过大，请拆分文档后重新上传。', 'GENERATION_REFERENCE_TOO_LARGE', 413);
+    }
+    const texts = parts.map((part, index) => {
+      const text = ooxmlToText(part.read().toString('utf8'), extension === '.docx' ? 'w' : 'a');
+      return extension === '.pptx' && text ? `第 ${index + 1} 页\n${text}` : text;
+    });
+    return normalizeExtractedText(texts.join(extension === '.docx' ? '\n' : '\n\n'));
+  } catch (error) {
+    if (error instanceof ResourcePackageError) throw new GenerationReferenceError(
+      '知识资料压缩内容损坏或超过安全读取范围，请重新导出或拆分文档后上传。', 'INVALID_GENERATION_REFERENCE', 422,
+    );
+    throw error;
+  }
 }
 
 export function formatGenerationReferenceContext(
@@ -195,6 +210,7 @@ function normalizeExtractedText(value: string): string {
     .trim();
 }
 
+/** Archived sampling helper for replay compatibility. New uploads retain complete text. */
 export function compactGenerationReferenceText(value: string, maxChars: number): string {
   const text = normalizeExtractedText(value);
   if (text.length <= maxChars) return text;

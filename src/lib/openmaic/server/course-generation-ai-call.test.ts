@@ -10,8 +10,66 @@ import {
   withCourseGenerationAiCallContext,
 } from './course-generation-ai-call';
 import { prepareRestoredSlidePrompt, RESTORED_SLIDE_PROMPT_VERSION } from '../generation/restored-slide-prompt';
+import { reportCourseGenerationTokenUsage, runWithCourseGenerationLlmContext } from '@/lib/course-generation/llm-concurrency';
 
 describe('course generation model input', () => {
+  it.each([true, false])('rejects expanded prepared input before queue or durable claim, streaming=%s', async (streamResponse) => {
+    mocks.call.mockReset(); mocks.stream.mockReset();
+    const context = { onQueued: vi.fn(), onAttemptStarting: vi.fn(), onRetry: vi.fn() };
+    const call = withCourseGenerationAiCallContext(createCourseGenerationAiCall({
+      model: {} as LanguageModel, vision: false, source: 'capacity', streamResponse,
+      maxOutputTokens: 1000, modelContextWindow: 2000,
+      preparePrompt: () => ({ system: 'final system', prompt: '完整资料'.repeat(1000) }),
+    }), context);
+    await expect(call('small', 'original')).rejects.toMatchObject({
+      code: 'LLM_CONTEXT_CAPACITY_EXCEEDED', isRetryable: false,
+      contextBudget: { reservedOutputTokens: 1000, estimation: 'estimated', capacitySource: 'model-config' },
+    });
+    expect(context.onQueued).not.toHaveBeenCalled();
+    expect(context.onAttemptStarting).not.toHaveBeenCalled();
+    expect(context.onRetry).not.toHaveBeenCalled();
+    expect(mocks.call).not.toHaveBeenCalled(); expect(mocks.stream).not.toHaveBeenCalled();
+  });
+  it('checks final prepared input while retaining the original output budget and thinking', async () => {
+    mocks.call.mockReset().mockResolvedValue({ text: '{}' });
+    const outputBudget = vi.fn().mockReturnValue(1000);
+    const estimateInputTokens = vi.fn().mockReturnValue(100);
+    const thinking = { effort: 'high' as const };
+    const call = createCourseGenerationAiCall({ model: {} as LanguageModel, vision: false,
+      source: 'capacity', outputBudget, thinking, modelContextWindow: 1356, estimateInputTokens,
+      preparePrompt: () => ({ system: 'prepared system', prompt: 'prepared source' }),
+    });
+    await call('original system', 'original source'.repeat(1000));
+    expect(estimateInputTokens).toHaveBeenCalledExactlyOnceWith('prepared system', 'prepared source');
+    expect(outputBudget).toHaveBeenCalledExactlyOnceWith('original system', 'original source'.repeat(1000));
+    expect(mocks.call.mock.calls[0][0]).toMatchObject({ maxOutputTokens: 1000,
+      messages: [{ role: 'user', content: 'prepared source' }] });
+    expect(mocks.call.mock.calls[0][3]).toEqual(thinking);
+  });
+  it('budgets only images actually sent to a vision model without charging base64 as text', async () => {
+    mocks.call.mockReset().mockResolvedValue({ text: '{}' });
+    const options = { model: {} as LanguageModel, source: 'capacity', maxOutputTokens: 1000,
+      modelContextWindow: 2000, estimateInputTokens: () => 0 };
+    const images = [{ id: 'figure', src: 'data:image/png;base64,' + 'a'.repeat(10000) }];
+    await expect(createCourseGenerationAiCall({ ...options, vision: true })('', '', images))
+      .rejects.toMatchObject({ code: 'LLM_CONTEXT_CAPACITY_EXCEEDED', contextBudget: { imageCount: 1 } });
+    expect(mocks.call).not.toHaveBeenCalled();
+    await expect(createCourseGenerationAiCall({ ...options, vision: false })('', '', images)).resolves.toBe('{}');
+    await expect(createCourseGenerationAiCall({ ...options, vision: true, contextImageTokensPerImage: 500 })('', '', images)).resolves.toBe('{}');
+  });
+  it('preserves stable request and page attribution through the real usage context', async () => {
+    mocks.call.mockReset().mockImplementation(async () => {
+      await reportCourseGenerationTokenUsage(30, 0, { inputTokens: 20, outputTokens: 10 });
+      return { text: '{}' };
+    });
+    const onCallUsage = vi.fn();
+    const call = withCourseGenerationAiCallContext(createCourseGenerationAiCall({
+      model: {} as LanguageModel, vision: false, source: 'scene-content',
+    }), { requestFingerprint: 'request-v1', pageId: 'page-2', sectionId: 'section-1', purpose: 'first-authoring' });
+    await runWithCourseGenerationLlmContext(() => call('system', 'prompt'), { onCallUsage });
+    expect(onCallUsage).toHaveBeenCalledWith(expect.objectContaining({ requestFingerprint: 'request-v1',
+      pageId: 'page-2', sectionId: 'section-1', purpose: 'first-authoring', totalTokens: 30, callId: expect.any(String) }));
+  });
   it.each([true, false])('sends and records the prepared prompt while preserving the original budget for streaming=%s', async (streamResponse) => {
     mocks.call.mockReset().mockResolvedValue({ text: '{"elements":[]}' });
     mocks.stream.mockReset().mockResolvedValue('{"elements":[]}');

@@ -110,7 +110,7 @@ async function submitVideoGeneration(
     method: 'POST',
     headers: apiHeaders(apiKey),
     body: JSON.stringify(body),
-  });
+  }, { phase: 'submission' });
 
 
   return response.json() as Promise<VeoOperation>;

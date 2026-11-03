@@ -76,7 +76,7 @@ export function getCourseResourceRepairStatus(
   return runtimeState().jobs.get(repairKey(courseId, mode))?.status ?? { status: "idle", mode };
 }
 
-async function repairCourseResources(courseId: string, baseUrl: string): Promise<void> {
+async function repairCourseResources(courseId: string, baseUrl: string, retryUnknownMediaRequestId?: string): Promise<void> {
   const course = await getCourse(courseId);
   if (!course) throw new Error("Course not found");
   const classroomId = course.aiLearningClassroomId || course.content._openmaicClassroomId;
@@ -131,6 +131,7 @@ async function repairCourseResources(courseId: string, baseUrl: string): Promise
           enableTTS: false,
           isPblCourse: true,
           ttsTimingSelection: resolveServerTtsTimingSelection(),
+          retryUnknownMediaRequestId,
         });
       } catch {
         // Exact provider failures are persisted by the asset generator. Keep
@@ -338,6 +339,7 @@ export function startCourseResourceRepair(
   courseId: string,
   baseUrl: string,
   mode: CourseResourceRepairMode = "missing-resources",
+  retryUnknownMediaRequestId?: string,
 ): CourseResourceRepairJob & { started: boolean } {
   const state = runtimeState();
   const key = repairKey(courseId, mode);
@@ -354,7 +356,7 @@ export function startCourseResourceRepair(
     ? repairSpeechSynchronization(courseId, (completed, total, failed) => {
         job.status = { ...job.status, status: "running", completed, total, failed };
       })
-    : repairCourseResources(courseId, baseUrl).then(() => ({ total: 0, failed: 0 }));
+    : repairCourseResources(courseId, baseUrl, retryUnknownMediaRequestId).then(() => ({ total: 0, failed: 0 }));
   job.completion = work
     .then((result) => {
       job.status = {

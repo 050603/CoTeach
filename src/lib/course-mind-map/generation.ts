@@ -4,7 +4,8 @@ import type { AICallFn } from '@/lib/openmaic/generation/pipeline-types';
 import { withCourseGenerationAiCallContext } from '@/lib/openmaic/server/course-generation-ai-call';
 import { findSpeechCueAnchorRange } from '@/lib/openmaic/generation/speech-cue-boundaries';
 import { resolveCourseMindMapBindings } from './bindings';
-import { courseMindMapSource, computeCourseMindMapSourceFingerprint } from './source';
+import { courseMindMapSource, computeCourseMindMapSourceFingerprint, isCourseMindMapSourceFingerprintCurrent,
+  fingerprintMindMapValue } from './source';
 import type { CourseMindMap, CourseMindMapNode } from './types';
 
 export type CourseMindMapCheckpoint = {
@@ -15,7 +16,7 @@ export type CourseMindMapCheckpoint = {
   bestCandidate?: CourseMindMap;
   bestIssues?: string[];
   complete?: boolean;
-  phase?: 'requesting' | 'response-complete' | 'response-partial' | 'evaluated';
+  phase?: 'queued' | 'requesting' | 'response-complete' | 'response-partial' | 'evaluated';
   responseComplete?: boolean;
   lastError?: string;
   repairFailure?: string;
@@ -85,7 +86,7 @@ function parseCandidate(raw: string, sourceFingerprint: string): CourseMindMap {
 }
 
 /** Invalid references are technical failures. Teaching quality remains an honest, nonblocking diagnostic. */
-export function validateCourseMindMap(map: CourseMindMap, course: Course, scenes: Scene[]): { issues: string[] } {
+export function validateCourseMindMap(map: CourseMindMap, course: Course, scenes: Scene[], legacy = false): { issues: string[] } {
   const issues: string[] = [];
   if (map.schemaVersion !== 1 || !Array.isArray(map.nodes) || !map.nodes.length
     || !Array.isArray(map.relations) || !Array.isArray(map.bindings)) fail('缺少有效结构');
@@ -96,8 +97,9 @@ export function validateCourseMindMap(map: CourseMindMap, course: Course, scenes
   if (/^(?:(?:本课|课程)?(?:概念图|思维导图|知识图谱|知识结构|知识地图)|课程|本课|主题|知识|root|course|mind\s*map|concept\s*map)$/iu.test(root!.label.trim())) {
     issues.push('根节点缺少实际课程主题，不能使用通用导图名称');
   }
-  const pointIds = new Set(course.content.knowledgePoints.map((point) => point.id));
-  const evidenceIds = new Set((course.content.courseEvidence?.items ?? []).map((item) => item.id));
+  const adoptedSource = courseMindMapSource(course, scenes, legacy);
+  const pointIds = new Set(adoptedSource.knowledgePoints.map((point) => point.id));
+  const evidenceIds = new Set(adoptedSource.evidence.map((item) => item.id));
   const covered = new Set<string>();
   const children = new Map<string, CourseMindMapNode[]>();
   for (const node of map.nodes) {
@@ -166,7 +168,7 @@ export function validateCourseMindMap(map: CourseMindMap, course: Course, scenes
     }
   }
   // Only check explicitly identifiable source steps; synonyms require semantic authoring, never guessed order.
-  for (const evidence of courseMindMapSource(course, scenes).evidence) {
+  for (const evidence of adoptedSource.evidence) {
     for (const sequence of [...(evidence.sourceSequences ?? []), ...(evidence.figureSequences ?? [])]) {
       const matched = sequence.steps.map((step) => map.nodes.find((node) => node.label === step.label && node.evidenceItemIds?.includes(evidence.id)));
       const present = matched.filter((node): node is CourseMindMapNode => Boolean(node));
@@ -189,16 +191,23 @@ const SYSTEM = `你是课程概念思维导图设计者。只依据已采用的�
 /** Independent durable generation; two bounded local repairs never restart teaching generation. */
 export async function generateCourseMindMap(options: GenerateOptions): Promise<CourseMindMap> {
   const { course, scenes, aiCall, saveCheckpoint } = options;
-  const sourceFingerprint = computeCourseMindMapSourceFingerprint(course, scenes);
+  const currentFingerprint = computeCourseMindMapSourceFingerprint(course, scenes);
   let checkpoint: CourseMindMapCheckpoint = options.checkpoint?.schemaVersion === 1
-    && options.checkpoint.sourceFingerprint === sourceFingerprint
-    ? structuredClone(options.checkpoint) : { schemaVersion: 1, sourceFingerprint, attempts: 0 };
+    && isCourseMindMapSourceFingerprintCurrent(options.checkpoint.sourceFingerprint, course, scenes)
+    ? structuredClone(options.checkpoint) : { schemaVersion: 1, sourceFingerprint: currentFingerprint, attempts: 0 };
+  let legacy = checkpoint.sourceFingerprint !== currentFingerprint;
+  if (checkpoint.attempts > 0 && checkpoint.phase === undefined) {
+    checkpoint.phase = checkpoint.responseComplete === true && typeof checkpoint.rawResponse === 'string'
+      ? 'response-complete' : 'requesting';
+  }
   const save = async () => { await saveCheckpoint?.(structuredClone(checkpoint)); };
   const diagnostics = () => [...(checkpoint.bestIssues ?? []),
     ...(checkpoint.repairFailure ? [`局部修复未完成，保留可用首稿：${checkpoint.repairFailure}`] : [])];
   if (checkpoint.bestCandidate) {
-    checkpoint.bestIssues = validateCourseMindMap(checkpoint.bestCandidate, course, scenes).issues;
-    if (checkpoint.complete) return resolveCourseMindMapBindings({ ...checkpoint.bestCandidate, diagnostics: diagnostics() }, scenes);
+    checkpoint.bestIssues = validateCourseMindMap(checkpoint.bestCandidate, course, scenes, legacy).issues;
+    // Preserve already usable historical work; an input-scope upgrade is not
+    // permission to commission repairs or rewrite its teaching structure.
+    if (checkpoint.complete || legacy) return resolveCourseMindMapBindings({ ...checkpoint.bestCandidate, diagnostics: diagnostics() }, scenes);
   }
   if (checkpoint.attempts > 0 && (checkpoint.phase === 'requesting' || checkpoint.phase === 'response-partial'
     || checkpoint.responseComplete === false)) {
@@ -215,23 +224,43 @@ export async function generateCourseMindMap(options: GenerateOptions): Promise<C
     if (checkpoint.phase !== 'response-complete') {
       const isRepair = checkpoint.attempts > 0;
       const request = isRepair
-        ? { source, current: checkpoint.bestCandidate, previousResponse: checkpoint.rawResponse,
+        ? { source, ...(checkpoint.bestCandidate ? { current: checkpoint.bestCandidate }
+          : { previousResponse: checkpoint.rawResponse }),
           issues: checkpoint.bestIssues, technicalError: checkpoint.lastError,
           instruction: '仅局部修复列出的问题。保留全部既有节点/关系稳定ID和正确内容，不重设计，不删除正常概念；输出完整对象。不得引入新质量问题。' }
         : { source };
-      checkpoint = { ...checkpoint, attempts: checkpoint.attempts + 1, phase: 'requesting', complete: false,
-        rawResponse: undefined, responseComplete: undefined };
+      legacy = false;
+      checkpoint = { ...checkpoint, sourceFingerprint: currentFingerprint, phase: 'queued', complete: false,
+        responseComplete: undefined };
       await save();
+      let started = false;
+      const markStarted = async () => {
+        if (started) return; // A transport retry belongs to this authoring attempt.
+        checkpoint = { ...checkpoint, attempts: checkpoint.attempts + 1, phase: 'requesting',
+          rawResponse: undefined, responseComplete: undefined };
+        await save();
+        started = true;
+      };
       // Caller supplies the full long-generation budget; no reduced token limit or input truncation.
+      const prompt = JSON.stringify(request);
       const contextualCall = withCourseGenerationAiCallContext(aiCall, {
+        requestFingerprint: fingerprintMindMapValue({ sourceFingerprint: currentFingerprint,
+          authoringAttempt: checkpoint.attempts + 1, system: SYSTEM, prompt }),
+        purpose: isRepair ? 'repair' : 'initial',
+        onAttemptStarting: markStarted,
         onResponse: async (response) => {
+          await markStarted();
           checkpoint = { ...checkpoint, rawResponse: response.text, responseComplete: response.complete !== false,
             phase: response.complete === false ? 'response-partial' : 'response-complete' };
           await save();
         },
       });
       try {
-        const rawResponse = await contextualCall(SYSTEM, JSON.stringify(request));
+        // Plain callers have no queue lifecycle. Conservatively reserve before
+        // invoking them; the production wrapper reserves only after acquiring a slot.
+        if (!('withExecutionContext' in aiCall)) await markStarted();
+        const rawResponse = await contextualCall(SYSTEM, prompt);
+        await markStarted();
         if (checkpoint.responseComplete === false) throw new Error('模型响应被截断，不能作为完整导图采用');
         checkpoint = { ...checkpoint, rawResponse, responseComplete: true, phase: 'response-complete' };
         await save();
@@ -239,6 +268,7 @@ export async function generateCourseMindMap(options: GenerateOptions): Promise<C
         checkpoint.lastError = error instanceof Error ? error.message : '局部修复请求失败';
         if (checkpoint.bestCandidate) checkpoint.repairFailure = checkpoint.lastError;
         await save();
+        if (checkpoint.phase === 'queued') throw error;
         if (checkpoint.phase !== 'response-complete') {
           if (!checkpoint.bestCandidate) throw error;
           break;
@@ -246,8 +276,8 @@ export async function generateCourseMindMap(options: GenerateOptions): Promise<C
       }
     }
     try {
-      const candidate = parseCandidate(checkpoint.rawResponse ?? '', sourceFingerprint);
-      const { issues } = validateCourseMindMap(candidate, course, scenes);
+      const candidate = parseCandidate(checkpoint.rawResponse ?? '', checkpoint.sourceFingerprint);
+      const { issues } = validateCourseMindMap(candidate, course, scenes, legacy);
       const best = checkpoint.bestCandidate;
       const preservedIds = !best || (best.nodes.every((node) => candidate.nodes.some((item) => item.id === node.id))
         && best.relations.every((relation) => candidate.relations.some((item) => item.id === relation.id)));
@@ -263,7 +293,7 @@ export async function generateCourseMindMap(options: GenerateOptions): Promise<C
       if (checkpoint.bestCandidate) checkpoint.repairFailure = checkpoint.lastError;
     }
     checkpoint.phase = 'evaluated';
-    checkpoint.complete = Boolean(checkpoint.bestCandidate && !checkpoint.bestIssues?.length) || checkpoint.attempts >= 3;
+    checkpoint.complete = Boolean(checkpoint.bestCandidate && (legacy || !checkpoint.bestIssues?.length)) || checkpoint.attempts >= 3;
     await save();
     if (checkpoint.complete) break;
   }
@@ -271,7 +301,7 @@ export async function generateCourseMindMap(options: GenerateOptions): Promise<C
   const result = resolveCourseMindMapBindings({ ...checkpoint.bestCandidate, diagnostics: diagnostics() }, scenes);
   // Binding projection may remove unsafe quiz focus or supply a root-only default.
   // Diagnose the actual playable result so persistence and replay report the same facts.
-  checkpoint.bestIssues = validateCourseMindMap(result, course, scenes).issues;
+  checkpoint.bestIssues = validateCourseMindMap(result, course, scenes, legacy).issues;
   result.diagnostics = diagnostics();
   checkpoint = { ...checkpoint, bestCandidate: result, complete: true };
   await save();

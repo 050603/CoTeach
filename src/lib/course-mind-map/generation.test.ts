@@ -1,12 +1,15 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import type { LanguageModel } from 'ai';
 import type { Course } from '@/lib/session/types';
 import type { Scene } from '@/lib/openmaic/types/stage';
 import type { SpeechAction } from '@/lib/openmaic/types/action';
-import type { CourseGenerationAiCallContext } from '@/lib/openmaic/server/course-generation-ai-call';
+import { createCourseGenerationAiCall, type CourseGenerationAiCallContext } from '@/lib/openmaic/server/course-generation-ai-call';
+import { runWithCourseGenerationLlmContext, withCourseGenerationLlmSlot } from '@/lib/course-generation/llm-concurrency';
 import { generateCourseMindMap, validateCourseMindMap, type CourseMindMapCheckpoint } from './generation';
 import { resolveCourseMindMapBindings } from './bindings';
-import { computeCourseMindMapBindingFingerprint, computeCourseMindMapSourceFingerprint } from './source';
+import { computeCourseMindMapBindingFingerprint, computeCourseMindMapSourceFingerprint,
+  computeLegacyCourseMindMapSourceFingerprint, courseMindMapSource } from './source';
 import type { CourseMindMap } from './types';
 
 const course = { id: 'course', name: '抛锚式教学法', learningObjectives: ['解释特征与流程'], content: {
@@ -35,6 +38,35 @@ const candidate = (): CourseMindMap => ({ schemaVersion: 1, rootId: 'root', sour
   ] }], diagnostics: [] });
 
 describe('course mind map source identity', () => {
+  it('limits trial teaching to actual scenes and honors explicit adoption before valid source mappings', () => {
+    const current = structuredClone(course);
+    current.content.knowledgePoints = [
+      { id: 'kp', name: '实际讲授', description: '', evidenceItemIds: [] },
+      { id: 'mapped', name: '旧身份映射', description: '', sourceId: 'source-mapped' },
+      { id: 'other', name: '未试讲内容', description: '', evidenceItemIds: ['other-evidence'] },
+    ];
+    current.content.courseEvidence!.items = ['ev', 'mapped-evidence', 'none-evidence', 'other-evidence']
+      .map((id) => ({ ...structuredClone(course.content.courseEvidence!.items[0]!), id }));
+    current.content.courseEvidence!.mappings = [
+      { sourceKnowledgePointId: 'kp', sourceKnowledgePointName: '', status: 'direct', evidenceItemIds: ['ev'], rationale: '' },
+      { sourceKnowledgePointId: 'source-mapped', sourceKnowledgePointName: '', status: 'partial', evidenceItemIds: ['mapped-evidence'], rationale: '' },
+      { sourceKnowledgePointId: 'mapped', sourceKnowledgePointName: '', status: 'none', evidenceItemIds: ['none-evidence'], rationale: '' },
+      { sourceKnowledgePointId: 'other', sourceKnowledgePointName: '', status: 'direct', evidenceItemIds: ['other-evidence'], rationale: '' },
+    ];
+    const trial = scenes();
+    trial[0]!.knowledgePointIds = ['kp', 'mapped'];
+    const source = courseMindMapSource(current, trial);
+    expect(source.knowledgePoints.map((point) => point.id)).toEqual(['kp', 'mapped']);
+    expect(source.evidence.map((item) => item.id)).toEqual(['mapped-evidence']);
+    current.content.knowledgePoints[0]!.evidenceItemIds = ['none-evidence'];
+    expect(courseMindMapSource(current, trial).evidence.map((item) => item.id)).toEqual(['mapped-evidence', 'none-evidence']);
+    current.content.knowledgePoints[0]!.evidenceItemIds = [];
+    const fingerprint = computeCourseMindMapSourceFingerprint(current, trial);
+    current.content.courseEvidence!.items.find((item) => item.id === 'other-evidence')!.content = '未讲授来源变更';
+    expect(computeCourseMindMapSourceFingerprint(current, trial)).toBe(fingerprint);
+    current.content.courseEvidence!.items.find((item) => item.id === 'mapped-evidence')!.content += '实际来源变更';
+    expect(computeCourseMindMapSourceFingerprint(current, trial)).not.toBe(fingerprint);
+  });
   it('excludes audio, layout and visual actions but includes actual speech and adopted evidence', () => {
     const original = scenes();
     const edited = scenes();
@@ -83,6 +115,13 @@ describe('authentic mind map speech anchors', () => {
 });
 
 describe('mind map validation and local recovery', () => {
+  it('does not require unplayed targets and rejects evidence that the actual teaching did not adopt', () => {
+    const trial = structuredClone(course);
+    trial.content.knowledgePoints.push({ id: 'later', name: '未试讲知识点', description: '', evidenceItemIds: [] });
+    expect(validateCourseMindMap(candidate(), trial, scenes()).issues).toEqual([]);
+    trial.content.knowledgePoints[0]!.evidenceItemIds = [];
+    expect(() => validateCourseMindMap(candidate(), trial, scenes())).toThrow('教材证据');
+  });
   it('diagnoses a generic root label without treating it as a technical failure', () => {
     const map = candidate();
     map.nodes[0]!.label = '课程概念图';
@@ -119,6 +158,9 @@ describe('mind map validation and local recovery', () => {
     const saved: CourseMindMapCheckpoint[] = [];
     const result = await generateCourseMindMap({ course, scenes: scenes(), aiCall, saveCheckpoint: (value) => { saved.push(structuredClone(value)); } });
     expect(aiCall).toHaveBeenCalledTimes(2);
+    const repair = JSON.parse(aiCall.mock.calls[1]![1]);
+    expect(repair.current.nodes).toEqual(flawed.nodes);
+    expect(repair).not.toHaveProperty('previousResponse');
     expect(result.diagnostics).toEqual([]);
     expect(saved.some((item) => item.phase === 'response-complete' && item.rawResponse && !item.bestCandidate)).toBe(true);
     const changedAudio = scenes();
@@ -157,13 +199,96 @@ describe('mind map validation and local recovery', () => {
     expect(resume).not.toHaveBeenCalled();
     expect(provider).toHaveBeenCalledOnce();
   });
-  it('does not repay an interrupted request without any saved response', async () => {
+  it.each(['requesting', undefined] as const)('does not repay an interrupted request with historical phase %s', async (phase) => {
     const current = scenes();
     const aiCall = vi.fn();
     await expect(generateCourseMindMap({ course, scenes: current, aiCall, checkpoint: {
-      schemaVersion: 1, sourceFingerprint: computeCourseMindMapSourceFingerprint(course, current), attempts: 1, phase: 'requesting',
+      schemaVersion: 1, sourceFingerprint: computeCourseMindMapSourceFingerprint(course, current), attempts: 1, phase,
     } })).rejects.toMatchObject({ code: 'LLM_STREAM_INCOMPLETE' });
     expect(aiCall).not.toHaveBeenCalled();
+  });
+  it('can resume after cancellation in the real provider queue without consuming an authoring attempt', async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const controller = new AbortController();
+    let checkpoint: CourseMindMapCheckpoint | undefined;
+    const transport = vi.fn();
+    const aiCall = createCourseGenerationAiCall({ model: { specificationVersion: 'v3', provider: 'test', modelId: 'test',
+      supportedUrls: {}, doGenerate: transport, doStream: transport } as LanguageModel,
+    vision: false, source: 'course-mind-map', signal: controller.signal });
+    await runWithCourseGenerationLlmContext(async () => {
+      const blockers = Array.from({ length: globalThis.__openPblCourseGenerationLlmLimiter!.snapshot().limit },
+        () => withCourseGenerationLlmSlot(() => held));
+      try {
+        const pending = generateCourseMindMap({ course, scenes: scenes(), aiCall,
+          saveCheckpoint: (value) => { checkpoint = value; } });
+        const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        await vi.waitFor(() => expect(globalThis.__openPblCourseGenerationLlmLimiter!.snapshot().queued).toBe(1));
+        controller.abort();
+        await rejected;
+        expect(checkpoint).toMatchObject({ attempts: 0, phase: 'queued' });
+        expect(transport).not.toHaveBeenCalled();
+      } finally { release(); await Promise.all(blockers); }
+    });
+    const resume = vi.fn().mockResolvedValue(JSON.stringify(candidate()));
+    expect((await generateCourseMindMap({ course, scenes: scenes(), aiCall: resume, checkpoint })).nodes).toEqual(candidate().nodes);
+    expect(resume).toHaveBeenCalledOnce();
+  });
+  it('resumes a queued repair after restart using the saved candidate once', async () => {
+    const first = candidate();
+    first.bindings = [];
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify(candidate()));
+    const result = await generateCourseMindMap({ course, scenes: scenes(), aiCall, checkpoint: {
+      schemaVersion: 1, sourceFingerprint: computeCourseMindMapSourceFingerprint(course, scenes()),
+      attempts: 1, phase: 'queued', bestCandidate: first, rawResponse: JSON.stringify(first), complete: false,
+    } });
+    expect(aiCall).toHaveBeenCalledOnce();
+    expect(JSON.parse(aiCall.mock.calls[0]![1])).not.toHaveProperty('previousResponse');
+    expect(result.diagnostics).toEqual([]);
+  });
+  it('keeps legacy completed work and protects legacy unknown requests after source scoping changes', async () => {
+    const historical = structuredClone(course);
+    historical.content.knowledgePoints.push({ id: 'unseen', name: '未试讲', description: '', evidenceItemIds: [] });
+    const sourceFingerprint = computeLegacyCourseMindMapSourceFingerprint(historical, scenes());
+    expect(sourceFingerprint).not.toBe(computeCourseMindMapSourceFingerprint(historical, scenes()));
+    const aiCall = vi.fn();
+    const existing = { ...candidate(), sourceFingerprint };
+    const base = { schemaVersion: 1 as const, sourceFingerprint, attempts: 1 };
+    const reused = await generateCourseMindMap({ course: historical, scenes: scenes(), aiCall,
+      checkpoint: { ...base, bestCandidate: existing, complete: true } });
+    expect(reused.nodes).toEqual(existing.nodes);
+    expect(reused.sourceFingerprint).toBe(sourceFingerprint);
+    await expect(generateCourseMindMap({ course: historical, scenes: scenes(), aiCall,
+      checkpoint: { ...base, phase: 'requesting' } })).rejects.toMatchObject({ code: 'LLM_STREAM_INCOMPLETE' });
+    expect(aiCall).not.toHaveBeenCalled();
+  });
+  it('sends malformed raw output only when no usable candidate exists', async () => {
+    const aiCall = vi.fn().mockResolvedValueOnce('broken JSON').mockResolvedValueOnce(JSON.stringify(candidate()));
+    await generateCourseMindMap({ course, scenes: scenes(), aiCall });
+    const repair = JSON.parse(aiCall.mock.calls[1]![1]);
+    expect(repair.previousResponse).toBe('broken JSON');
+    expect(repair).not.toHaveProperty('current');
+  });
+  it('attributes initial and repair requests separately while keeping one authoring attempt across transport retries', async () => {
+    const first = candidate();
+    first.bindings = [];
+    const contexts: CourseGenerationAiCallContext[] = [];
+    const saved: CourseMindMapCheckpoint[] = [];
+    const responses = [JSON.stringify(first), JSON.stringify(candidate())];
+    const aiCall = Object.assign(vi.fn(), { withExecutionContext: (context: CourseGenerationAiCallContext) => {
+      contexts.push(context);
+      return async () => {
+        const event = { attempt: 1, totalAttempt: 1, queuedAt: 0, slotAcquiredAt: 0, queueMs: 0 };
+        await context.onAttemptStarting?.(event);
+        await context.onAttemptStarting?.({ ...event, attempt: 2, totalAttempt: 2 });
+        return responses.shift()!;
+      };
+    } });
+    await generateCourseMindMap({ course, scenes: scenes(), aiCall, saveCheckpoint: (state) => { saved.push(state); } });
+    expect(contexts.map((context) => context.purpose)).toEqual(['initial', 'repair']);
+    expect(contexts[0]!.requestFingerprint).toMatch(/^[a-f0-9]{64}$/);
+    expect(contexts[1]!.requestFingerprint).not.toBe(contexts[0]!.requestFingerprint);
+    expect(saved.at(-1)!.attempts).toBe(2);
   });
   it('preserves the better first draft when a repair adds new issues or changes stable IDs', async () => {
     const first = candidate();

@@ -78,7 +78,7 @@ export async function generateWithGrokImage(
       n: 1,
       response_format: 'url',
     }),
-  });
+  }, { phase: 'submission' });
 
 
   const data = await response.json();

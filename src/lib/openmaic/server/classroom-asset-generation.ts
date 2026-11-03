@@ -38,6 +38,7 @@ type MediaFailure = {
   elementId: string;
   type: 'image' | 'video';
   error: string;
+  code?: string;
 };
 
 type AssetFailure = MediaFailure | {
@@ -155,6 +156,7 @@ export interface ClassroomAssetGenerationInput {
   isPblCourse: boolean;
   ttsTimingSelection: ServerTtsTimingSelection;
   signal?: AbortSignal;
+  retryUnknownMediaRequestId?: string;
   onProgress?: (progress: ClassroomAssetGenerationProgress) => Promise<void> | void;
 }
 
@@ -339,6 +341,7 @@ export async function generateClassroomAssets(
           await input.onProgress?.({ phase: 'media', status: 'running', completed: item.completed,
             total: item.total, message: formatClassroomMediaItemProgress(item) });
         },
+        { retryUnknownMediaRequestId: input.retryUnknownMediaRequestId },
       );
       Object.assign(result.mediaMap, retainedMedia);
       replaceMediaPlaceholders(allScenes, result.mediaMap, input.outlines);

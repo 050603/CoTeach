@@ -1,3 +1,4 @@
+import { isTeachingAnimationPolicy, type TeachingAnimationPolicy } from '../openmaic/teaching-animation/policy';
 import { evaluateLessonOutlines } from "@/lib/course-design/quality-gates";
 import type { PblActivityCatalogEntry, SceneOutline } from "@/lib/openmaic/types/generation";
 
@@ -69,6 +70,8 @@ function normalizedRequest(value: unknown): {
   courseId: string;
   generationModelString: string | null;
   whiteboardTeachingPolicy: 'reasoning-board-v1' | null;
+  whiteboardDemonstrationPolicy: 'demonstration-board-v1' | null;
+  teachingAnimationPolicy: TeachingAnimationPolicy | null;
   systemMode: "new";
   generationMode: "standard" | "deep-interaction";
   generationScope: "full-course" | "test-lesson";
@@ -98,6 +101,8 @@ function normalizedRequest(value: unknown): {
   return {
     courseId: request.courseId,
     whiteboardTeachingPolicy: request.whiteboardTeachingPolicy === 'reasoning-board-v1' ? 'reasoning-board-v1' : null,
+    whiteboardDemonstrationPolicy: request.whiteboardDemonstrationPolicy === 'demonstration-board-v1' ? 'demonstration-board-v1' : null,
+    teachingAnimationPolicy: isTeachingAnimationPolicy(request.teachingAnimationPolicy) ? request.teachingAnimationPolicy : null,
     generationModelString: typeof request.generationModelString === "string"
       ? request.generationModelString.trim() || null
       : null,

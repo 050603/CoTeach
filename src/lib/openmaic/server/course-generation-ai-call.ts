@@ -19,6 +19,7 @@ import {
 import { createLogger } from '@openmaic/lib/logger';
 
 import {
+  assertCourseContextCapacity,
   calculateCourseExecutionDurationMs,
   COURSE_EXECUTION_BUDGET_VERSION,
   type CourseExecutionBudgetOptions,
@@ -37,6 +38,10 @@ export type CourseGenerationAuthoringResponse = {
 };
 
 export type CourseGenerationAiCallContext = {
+  requestFingerprint?: string;
+  pageId?: string;
+  sectionId?: string;
+  purpose?: string;
   attemptsStarted?: number;
   /** Request identity owns complete and partial raw drafts before parsing. */
   onResponse?: (input: CourseGenerationAuthoringResponse) => Promise<void> | void;
@@ -57,6 +62,7 @@ export type CourseGenerationAiCallContext = {
       maxOutputTokens?: number; thinking?: ThinkingConfig;
       executionBudgetVersion?: string; idleTimeoutMs?: number; maxDurationMs?: number;
       responseFormat?: 'json';
+      contextBudget?: ReturnType<typeof assertCourseContextCapacity>;
     };
   }) => void;
   onActivity?: (input: {
@@ -141,6 +147,11 @@ function createStreamDeadline(input: {
 export function createCourseGenerationAiCall(options: {
   model: LanguageModel; vision: boolean; source: string; signal?: AbortSignal;
   maxOutputTokens?: number; timeoutMs?: number; thinking?: ThinkingConfig;
+  modelContextWindow?: number;
+  /** Visual token estimate per image, independent of its encoded URL length. */
+  contextImageTokensPerImage?: number;
+  /** Optional provider tokenizer for final prepared text; excludes image tokens. */
+  estimateInputTokens?: (system: string, prompt: string) => number;
   /** Per-artifact budget, resolved once before transport retries. */
   outputBudget?: (system: string, prompt: string) => number;
   /** Simplify instructions after allocating the original output/time budget.
@@ -182,6 +193,14 @@ export function createCourseGenerationAiCall(options: {
       system = prepared.system;
       prompt = prepared.prompt;
     }
+    const contextPrompt = options.vision && images?.length
+      ? [prompt, ...images.map((image) => `Image reference: ${image.id}`)].join('\n') : prompt;
+    const contextBudget = assertCourseContextCapacity({ system, prompt: contextPrompt,
+      maxOutputTokens, modelContextWindow: options.modelContextWindow,
+      estimatedTextTokens: options.estimateInputTokens?.(system, contextPrompt),
+      imageCount: options.vision ? images?.length ?? 0 : 0,
+      imageTokensPerImage: options.contextImageTokensPerImage,
+    });
     const configuredMaxRetries = Math.max(0, Math.min(MAX_FIRST_PASS_TRANSPORT_RETRIES,
       Math.floor(options.maxRetries ?? MAX_FIRST_PASS_TRANSPORT_RETRIES)));
     const attemptsStarted = Math.max(0, Math.floor(context.attemptsStarted ?? 0));
@@ -240,6 +259,8 @@ export function createCourseGenerationAiCall(options: {
       const startedAt = Date.now();
       const requestPolicy = {
         maxOutputTokens, thinking: options.thinking,
+        ...(typeof options.modelContextWindow === 'number' && Number.isFinite(options.modelContextWindow)
+          && options.modelContextWindow > 0 ? { contextBudget } : {}),
         ...(options.responseFormat ? { responseFormat: options.responseFormat } : {}),
         ...(options.executionBudget ? {
           executionBudgetVersion: COURSE_EXECUTION_BUDGET_VERSION,
@@ -332,6 +353,10 @@ export function createCourseGenerationAiCall(options: {
         }
       }
     }, { source: options.source, callId: randomUUID(), attempt: totalAttempt,
+      ...(context.requestFingerprint ? { requestFingerprint: context.requestFingerprint } : {}),
+      ...(context.pageId ? { pageId: context.pageId } : {}),
+      ...(context.sectionId ? { sectionId: context.sectionId } : {}),
+      ...(context.purpose ? { purpose: context.purpose } : {}),
       transportRetry: attempt > 1 }), { signal: options.signal });
   }, {
     label: options.source,

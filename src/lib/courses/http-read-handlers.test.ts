@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({ auth: vi.fn(), access: vi.fn(), load: vi.fn(), all: vi.fn(), latest: vi.fn(), participants: vi.fn(), studentScope: vi.fn(), eventScope: vi.fn() }));
 vi.mock('@/lib/auth/request-guards', () => ({ authenticateRequest: mocks.auth }));
 vi.mock('@/lib/platform/access', () => ({ canAccessLegacyCourse: mocks.access }));
-vi.mock('@/lib/auth/course-scope', () => ({ scopeCourseForClaims: (course: unknown) => course }));
 vi.mock('@/lib/courses/student-state-scope', () => ({ resolveStudentStateScope: mocks.studentScope }));
 vi.mock('@/lib/realtime/course-event-scope', () => ({ resolveCourseEventScope: mocks.eventScope }));
 vi.mock('@/lib/db/session-read-repository', () => ({ loadCourse: mocks.load, loadSessionState: mocks.all, stateFor: (courses: unknown) => ({ courses, updatedAt: new Date().toISOString() }) }));
@@ -16,10 +15,31 @@ beforeEach(() => {
   mocks.access.mockResolvedValue(true); mocks.studentScope.mockResolvedValue({ accessible: true });
   mocks.eventScope.mockResolvedValue({ where: { classroomInstanceId: 'course' } });
   mocks.participants.mockResolvedValue([{ instanceId: 'course' }]);
-  mocks.latest.mockResolvedValue(null); mocks.load.mockResolvedValue({ id: 'course', version: 1, companionTasks: [] });
+  mocks.latest.mockResolvedValue(null); mocks.load.mockResolvedValue({ id: 'course', version: 1, stages: [], students: [], content: {}, companionTasks: [] });
   mocks.all.mockResolvedValue({ courses: [] });
 });
 describe('shared HTTP read cores', () => {
+  it('serializes student-safe nested authoring data on state and list reads while retaining the teacher view', async () => {
+    const point = { id: 'kp', name: '公开概念', description: '公开描述',
+      authoring: { claims: [{ sources: [{ quote: 'private authoring' }] }] },
+      sourceSequenceReferences: [{ orderedSteps: [{ excerpt: 'private source sequence' }] }] };
+    const page = { id: 'page', title: '公开页面', knowledgePointIds: ['kp'], targetDurationSec: 60,
+      teachingBrief: { evidence: [{ quote: 'private evidence' }], reviewItems: [{ content: 'private review' }], requirementIds: ['private requirement'] } };
+    const content = { knowledgePoints: [point], _openmaicSceneOutlines: [page], stagePlan: { totalMinutes: 30 } };
+    mocks.load.mockResolvedValue({ id: 'course', version: 1, stages: [], students: [], content });
+    const courseState = await (await state()).json();
+    const courseList = await (await getCourses(new Request('http://localhost/api/courses'))).json();
+    for (const course of [courseState.course, courseList.courses[0]]) {
+      expect(course.content).toEqual({ knowledgePoints: [{ id: 'kp', name: '公开概念', description: '公开描述' }],
+        _openmaicSceneOutlines: [{ id: 'page', title: '公开页面', knowledgePointIds: ['kp'], targetDurationSec: 60 }],
+        stagePlan: { totalMinutes: 30 } });
+      expect(JSON.stringify(course)).not.toContain('private');
+    }
+    mocks.auth.mockResolvedValue({ claims: { role: 'teacher', sub: 'teacher' } });
+    expect((await (await state()).json()).course.content).toEqual(content);
+    expect(content.knowledgePoints[0].authoring).toBeDefined();
+    expect(content._openmaicSceneOutlines[0].teachingBrief).toBeDefined();
+  });
   it('keeps every failed authentication response and its independent cookies', async () => {
     const denied = () => { const headers = new Headers(); headers.append('Set-Cookie', 'first=; Max-Age=0'); headers.append('Set-Cookie', 'second=; Max-Age=0'); return new Response('expired', { status: 401, headers }); };
     mocks.auth.mockImplementation(async () => ({ response: denied() }));
@@ -56,7 +76,7 @@ describe('shared HTTP read cores', () => {
     const first = await state(); const etag = first.headers.get('etag')!;
     expect((await state(etag)).status).toBe(304); expect(mocks.auth).toHaveBeenCalledTimes(2);
     expect(mocks.latest.mock.invocationCallOrder[0]).toBeLessThan(mocks.load.mock.invocationCallOrder[0]);
-    mocks.load.mockResolvedValue({ id: 'course', version: 1, companionTasks: [{ id: 'new' }] });
+    mocks.load.mockResolvedValue({ id: 'course', version: 1, stages: [], students: [], content: {}, companionTasks: [{ id: 'new', studentId: 'student' }] });
     const changed = await state(etag); expect(changed.status).toBe(200); expect(changed.headers.get('etag')).not.toBe(etag);
     mocks.studentScope.mockResolvedValue({ accessible: false }); expect((await state(etag)).status).toBe(403); expect(mocks.load).toHaveBeenCalledTimes(3);
   });

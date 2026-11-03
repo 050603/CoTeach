@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Action, SpeechAction, WhiteboardAction, WbDrawTextAction, WbDrawShapeAction } from '../types/action';
-import { planWhiteboardDrawing, whiteboardDrawingFrame } from './drawing-timeline';
+import { planWhiteboardDrawing, whiteboardDrawingDuration, whiteboardDrawingFrame } from './drawing-timeline';
 
 const speech: SpeechAction = { id: 'speech', type: 'speech', text: '先写条件，再作变换，最后回到课件。', audioDurationSec: 4,
   speechAlignment: { status: 'aligned', version: 'test', textHash: '', audioHash: '', spans: [
@@ -14,6 +14,19 @@ const plan = (actions: Action[], byCharacter = false) => planWhiteboardDrawing({
   duration: byCharacter ? speech.text.length : 4000, byCharacter });
 
 describe('whiteboard drawing inside immutable narration', () => {
+  it('allocates one bounded shared beat to a complete scene snapshot, independent of path count', () => {
+    const scene = '<svg xmlns="http://www.w3.org/2000/svg" data-teaching-scene="1" viewBox="0 0 1000 562">'
+      + '<g data-scene-key="scene"><path d="M0 0L10 10"/></g>'.repeat(120) + '</svg>';
+    const image: WhiteboardAction = { id: 'scene-1', elementId: 'scene', type: 'wb_draw_image', x: 0, y: 0, width: 1000, height: 562,
+      src: 'data:image/svg+xml,' + encodeURIComponent(scene), speechId: speech.id, speechAnchor: { quote: '先写条件' } };
+    expect(whiteboardDrawingDuration(image)).toBe(1150);
+    expect(whiteboardDrawingDuration({ ...image, src: 'data:image/svg+xml;base64,' + btoa(scene) })).toBe(1150);
+    const cues = plan([image, { ...image, id: 'scene-2', src: 'data:image/svg+xml,' + encodeURIComponent(scene.replace('M0 0L10 10', 'M0 0L20 20')), speechAnchor: { quote: '再作变换' } }]);
+    expect(cues).toHaveLength(2);
+    expect(cues[0].end).toBeLessThanOrEqual(1000);
+    expect(whiteboardDrawingDuration({ ...image, src: 'data:image/svg+xml,%invalid' })).toBe(850);
+  });
+
   it('writes simultaneous semantic objects sequentially and finishes before the next cue', () => {
     const actions: Action[] = [note('condition'), note('reason'), note('result', '再作变换'),
       { id: 'return', type: 'wb_close', speechId: speech.id, speechAnchor: { quote: '最后回到课件' } }];

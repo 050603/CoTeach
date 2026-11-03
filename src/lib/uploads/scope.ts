@@ -49,12 +49,14 @@ export async function canReadTemplateAsset(
   asset: Pick<FileAsset, 'id' | 'uploadedById' | 'assetRole' | 'mimeType'>,
 ): Promise<boolean> {
   const participations = await prisma.classroomParticipation.findMany({
-    where: { enrollment: { userId, status: { in: ['ACTIVE', 'COMPLETED'] } } },
+    where: { enrollment: { userId, status: { in: ['ACTIVE', 'COMPLETED'] } },
+      instance: { templateVersion: { status: { in: ['PUBLISHED', 'published', 'SUPERSEDED', 'superseded'] } } } },
     select: { instance: { select: { templateVersion: { select: {
       snapshot: true, mediaRefs: true, template: { select: { ownerId: true } },
     } } } } },
   });
   const expectedUrl = `/api/uploads/${asset.id}`;
+  let isAvailableTextbookFigure: boolean | undefined;
   const containsAdoptedAssetUrl = (value: unknown, depth = 0): boolean => {
     if (depth > 16) return false;
     if (typeof value === 'string') return value.split('?')[0] === expectedUrl;
@@ -78,9 +80,16 @@ export async function canReadTemplateAsset(
     // Generated classroom slides can embed extracted textbook figures. The
     // immutable template binds the classroom ID; the persisted slide must
     // contain this exact image URL before a student may read the file.
-    if (asset.uploadedById !== row.instance.templateVersion.template.ownerId
-      || asset.assetRole !== 'TEXTBOOK_FIGURE' || !asset.mimeType.startsWith('image/')
+    if (asset.assetRole !== 'TEXTBOOK_FIGURE' || !asset.mimeType.startsWith('image/')
       || !design || typeof design !== 'object' || Array.isArray(design)) continue;
+    // Shared library figures belong to their maintainer, not necessarily the
+    // course author. Require a real available figure before testing its exact
+    // use in this enrolled, published classroom; ownership alone grants nothing.
+    isAvailableTextbookFigure ??= Boolean(await prisma.textbookFigure.findFirst({
+      where: { fileAssetId: asset.id, status: 'AVAILABLE', fileAsset: { deletedAt: null } },
+      select: { id: true },
+    }));
+    if (!isAvailableTextbookFigure) continue;
     const content = design.content && typeof design.content === 'object' && !Array.isArray(design.content)
       ? design.content : {};
     const classroomIds = [...new Set([design.aiLearningClassroomId, content._openmaicClassroomId])]

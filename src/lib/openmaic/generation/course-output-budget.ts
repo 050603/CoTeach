@@ -3,6 +3,51 @@ import type { ThinkingConfig } from '@openmaic/lib/types/provider';
 
 export const COURSE_OUTPUT_BUDGET_VERSION = 'course-output-budget-v2';
 
+export const COURSE_CONTEXT_BUDGET_VERSION = 'course-context-budget-v1';
+
+/** A preflight estimate, not provider usage or a tokenizer guarantee. Images
+ * are budgeted separately: URL/base64 length is not their visual token cost.
+ * Callers with a provider tokenizer or image tiling estimate can override it. */
+export function assertCourseContextCapacity(input: {
+  system: string;
+  prompt: string;
+  modelContextWindow?: number;
+  maxOutputTokens?: number;
+  imageCount?: number;
+  imageTokensPerImage?: number;
+  estimatedTextTokens?: number;
+}) {
+  const textTokens = input.estimatedTextTokens
+    ?? Math.ceil(new TextEncoder().encode(`${input.system}\n${input.prompt}`).byteLength / 2);
+  const imageTokensPerImage = input.imageTokensPerImage ?? 8192;
+  const imageCount = input.imageCount ?? 0;
+  const outputTokens = input.maxOutputTokens ?? 0;
+  if ([textTokens, imageTokensPerImage, imageCount, outputTokens].some((value) =>
+    !Number.isFinite(value) || value < 0)) {
+    throw Object.assign(new Error('Invalid course context estimate'), {
+      code: 'LLM_CONTEXT_BUDGET_INVALID', isRetryable: false,
+    });
+  }
+  const budget = {
+    version: COURSE_CONTEXT_BUDGET_VERSION,
+    estimation: 'estimated' as const,
+    estimatedInputTokens: Math.ceil(textTokens + imageCount * imageTokensPerImage) + 256,
+    reservedOutputTokens: Math.ceil(outputTokens),
+    modelContextWindow: input.modelContextWindow,
+    capacitySource: input.modelContextWindow === undefined ? 'unknown' as const : 'model-config' as const,
+    imageCount,
+    imageTokensPerImage,
+  };
+  if (typeof input.modelContextWindow === 'number' && Number.isFinite(input.modelContextWindow)
+    && input.modelContextWindow > 0
+    && budget.estimatedInputTokens + budget.reservedOutputTokens > input.modelContextWindow) {
+    throw Object.assign(new Error('课程请求的估算输入与输出预算超过模型上下文容量；请按完整来源拆分小节或配置更大上下文模型。未裁剪资料或降低输出预算。'), {
+      code: 'LLM_CONTEXT_CAPACITY_EXCEEDED', isRetryable: false, contextBudget: budget,
+    });
+  }
+  return budget;
+}
+
 export type CourseOutputResource =
   | 'search-query'
   | 'planning'
@@ -11,6 +56,7 @@ export type CourseOutputResource =
   | 'interactive'
   | 'slide'
   | 'actions'
+  | 'teaching-animation'
   | 'agent-profiles';
 
 // These are generous output allowances, not required content lengths. In
@@ -24,6 +70,9 @@ const VISIBLE_OUTPUT_ALLOWANCE: Record<CourseOutputResource, number> = {
   interactive: 32_768,
   slide: 24_576,
   actions: 16_384,
+  // Original vector artwork and complete authored compositions need more
+  // visible JSON than PPT cues. Keep legacy action budgets unchanged.
+  'teaching-animation': 32_768,
   'agent-profiles': 8_192,
 };
 

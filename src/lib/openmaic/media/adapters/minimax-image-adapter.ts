@@ -40,7 +40,7 @@ export async function generateWithMiniMaxImage(
       n: 1,
       prompt_optimizer: false,
     }),
-  });
+  }, { phase: 'submission' });
 
 
   const data = await response.json();

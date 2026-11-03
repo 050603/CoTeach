@@ -3,7 +3,7 @@ import type { Course } from '@/lib/session/types';
 import type { CourseMindMap } from './types';
 
 const mocks = vi.hoisted(() => ({ getCourse: vi.fn(), updateCourse: vi.fn(), readClassroom: vi.fn(),
-  initialize: vi.fn(), resolveModel: vi.fn(), aiCall: vi.fn(), generate: vi.fn(), fingerprint: vi.fn() }));
+  initialize: vi.fn(), resolveModel: vi.fn(), aiCall: vi.fn(), generate: vi.fn(), fingerprint: vi.fn(), currentFingerprint: vi.fn() }));
 vi.mock('@/lib/session/server-store', () => ({ getCourse: mocks.getCourse, updateCourse: mocks.updateCourse }));
 vi.mock('@/lib/openmaic/server/classroom-storage', () => ({ readClassroom: mocks.readClassroom }));
 vi.mock('@/lib/openmaic/server/provider-config', () => ({ initializeServerProviderConfig: mocks.initialize,
@@ -11,7 +11,8 @@ vi.mock('@/lib/openmaic/server/provider-config', () => ({ initializeServerProvid
 vi.mock('@/lib/openmaic/server/resolve-model', () => ({ resolveModel: mocks.resolveModel }));
 vi.mock('@/lib/openmaic/server/course-generation-ai-call', () => ({ createCourseGenerationAiCall: mocks.aiCall }));
 vi.mock('./generation', () => ({ generateCourseMindMap: mocks.generate }));
-vi.mock('./source', () => ({ computeCourseMindMapSourceFingerprint: mocks.fingerprint }));
+vi.mock('./source', () => ({ computeCourseMindMapSourceFingerprint: mocks.fingerprint,
+  isCourseMindMapSourceFingerprintCurrent: mocks.currentFingerprint }));
 import { generateAndSaveCourseMindMap } from './job';
 import { createPblTemplateCourse } from '@/lib/platform/pbl-template';
 
@@ -25,6 +26,7 @@ beforeEach(() => {
   mocks.readClassroom.mockResolvedValue({ id: 'classroom', scenes: [{ id: 'page' }] });
   mocks.resolveModel.mockResolvedValue({ model: {}, modelString: 'original-model', providerId: 'provider', modelInfo: { outputWindow: 32000 } });
   mocks.fingerprint.mockReturnValue('source');
+  mocks.currentFingerprint.mockReturnValue(true);
   mocks.aiCall.mockReturnValue(vi.fn());
   mocks.generate.mockResolvedValue(map);
   mocks.updateCourse.mockImplementation(async (_id, update) => { course = update(course); return course; });
@@ -58,6 +60,15 @@ describe('saved classroom concept map finalization', () => {
     mocks.generate.mockRejectedValue(new Error('model unavailable'));
     await expect(generateAndSaveCourseMindMap(input())).rejects.toThrow('model unavailable');
     expect(mocks.updateCourse).not.toHaveBeenCalled();
+  });
+  it('passes a compatible historical saved map to recovery without replacing its request identity', async () => {
+    course.content.courseMindMap = { ...map, sourceFingerprint: 'legacy-source' };
+    await generateAndSaveCourseMindMap(input());
+    expect(mocks.generate.mock.calls[0][0].checkpoint).toMatchObject({ sourceFingerprint: 'legacy-source',
+      bestCandidate: { sourceFingerprint: 'legacy-source' }, complete: true });
+    mocks.currentFingerprint.mockReturnValue(false);
+    await generateAndSaveCourseMindMap(input());
+    expect(mocks.generate.mock.calls[1][0].checkpoint).toBeUndefined();
   });
   it('rejects a changed source or lost execution before attaching the candidate', async () => {
     mocks.fingerprint.mockReturnValueOnce('source').mockReturnValue('new-speech');

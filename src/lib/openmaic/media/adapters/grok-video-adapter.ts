@@ -133,7 +133,7 @@ async function submitVideoGeneration(
     method: 'POST',
     headers: apiHeaders(apiKey),
     body: JSON.stringify(body),
-  });
+  }, { phase: 'submission' });
 
 
   const data = (await response.json()) as GrokVideoSubmitResponse;

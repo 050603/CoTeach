@@ -33,6 +33,27 @@ describe("course resource repair route", () => {
     mocks.getStatus.mockReturnValue({ status: "idle" });
   });
 
+  it('passes a stable explicit unknown-media authorization through unchanged', async () => {
+    mocks.start.mockReturnValue({ completion: Promise.resolve(), started: true });
+    const body = { retryUnknownMedia: true, requestId: 'teacher-authorization-0001' };
+    for (let i = 0; i < 2; i += 1) {
+      expect((await POST(new Request('http://localhost/api/courses/course-1/resource-repair', {
+        method: 'POST', body: JSON.stringify(body),
+      }) as never, context)).status).toBe(202);
+    }
+    expect(mocks.start).toHaveBeenNthCalledWith(1, 'course-1', 'http://localhost', 'missing-resources', body.requestId);
+    expect(mocks.start).toHaveBeenNthCalledWith(2, 'course-1', 'http://localhost', 'missing-resources', body.requestId);
+  });
+
+  it.each([{ retryUnknownMedia: true }, { retryUnknownMedia: true, requestId: 'short' },
+    { retryUnknownMedia: true, requestId: 'teacher-authorization-0001', mode: 'speech-sync' }])('rejects incomplete or unrelated authorizations %j', async (body) => {
+    const response = await POST(new Request('http://localhost/api/courses/course-1/resource-repair', {
+      method: 'POST', body: JSON.stringify(body),
+    }) as never, context);
+    expect(response.status).toBe(400);
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+
   it("returns the current background repair status with the audit", async () => {
     mocks.getStatus.mockReturnValue({ status: "running", startedAt: "2026-09-21T00:00:00.000Z" });
 

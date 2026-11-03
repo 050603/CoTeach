@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { PersistedClassroomData } from '@/lib/openmaic/server/classroom-storage';
 import { normalizePersistedClassroom } from '@/lib/openmaic/server/classroom-storage';
 import type { CourseMindMap } from '@/lib/course-mind-map/types';
-import { computeCourseMindMapSourceFingerprint } from '@/lib/course-mind-map/source';
+import { computeCourseMindMapSourceFingerprint, computeLegacyCourseMindMapSourceFingerprint } from '@/lib/course-mind-map/source';
 import { resolveCourseMindMapBindings } from '@/lib/course-mind-map/bindings';
 import { validateCourseMindMap } from '@/lib/course-mind-map/generation';
 import { hashJson } from '@/lib/course-quality-review/audio-publication';
@@ -143,6 +143,20 @@ describe('authorized concept-map publication', () => {
     map().sourceFingerprint = originalSource; map().bindingFingerprint = 'stale-audio';
     await expect(publishCourseMindMapVersion(input)).rejects.toMatchObject({ code: 'MIND_MAP_BINDING_CONFLICT' });
     expect(mocks.createVersion).not.toHaveBeenCalled();
+  });
+
+  it('accepts an exact historical map without regenerating or hiding its original diagnostics', async () => {
+    const unseen = { id: 'unseen', name: '未试讲的知识点', description: '', evidenceItemIds: [] };
+    snapshot.design.content.knowledgePoints.push(unseen);
+    input.snapshot.design.content.knowledgePoints.push(structuredClone(unseen));
+    input.sourceSnapshotFingerprint = hashJson(snapshot);
+    const course = createPblTemplateCourse('course', snapshot.design);
+    map().sourceFingerprint = computeLegacyCourseMindMapSourceFingerprint(course, classroom.scenes);
+    expect(map().sourceFingerprint).not.toBe(computeCourseMindMapSourceFingerprint(course, classroom.scenes));
+    map().diagnostics = validateCourseMindMap(map(), course, classroom.scenes, true).issues;
+    expect(map().diagnostics).toContain('课程知识点 unseen 缺少概念映射');
+    await expect(publishCourseMindMapVersion(input)).resolves.toMatchObject({ version: 5 });
+    expect(mocks.createVersion.mock.calls[0]![0].data.snapshot.design.content.courseMindMap).toEqual(map());
   });
 
   it('rejects disconnected nodes and forged audio timings', async () => {

@@ -6,9 +6,54 @@ import {
   compactGenerationReferenceText,
   extractGenerationReferenceText,
   formatGenerationReferenceContext,
+  GENERATION_REFERENCE_OFFICE_LIMITS,
 } from "@/lib/course-design/generation-references";
 
 describe("generation reference extraction", () => {
+  it.each(['docx', 'pptx'])('rejects oversized %s XML before inflating it', async (extension) => {
+    const name = extension === 'docx' ? 'word/document.xml' : 'ppt/slides/slide1.xml';
+    const buffer = await new JSZip().file(name, 'small', { createFolders: false }).generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    const central = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    buffer.writeUInt32LE(GENERATION_REFERENCE_OFFICE_LIMITS.textPartBytes + 1, central + 24);
+    await expect(extractGenerationReferenceText(`source.${extension}`, 'application/octet-stream', buffer))
+      .rejects.toMatchObject({ code: 'GENERATION_REFERENCE_TOO_LARGE', status: 413 });
+  });
+
+  it('rejects dishonest expanded sizes using the actual decompression bound', async () => {
+    const buffer = await new JSZip().file('word/document.xml', '<w:t>' + 'A'.repeat(4096) + '</w:t>', { createFolders: false })
+      .generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    const central = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+    buffer.writeUInt32LE(8, central + 24);
+    await expect(extractGenerationReferenceText('source.docx', 'application/octet-stream', buffer))
+      .rejects.toMatchObject({ code: 'INVALID_GENERATION_REFERENCE', status: 422 });
+  });
+
+  it('bounds aggregate text parts before reading and bounds excessive entry counts', async () => {
+    const zip = new JSZip();
+    for (let index = 1; index <= 5; index++) zip.file(`ppt/slides/slide${index}.xml`, 'small');
+    const buffer = await zip.generateAsync({ type: 'nodebuffer' });
+    for (let central = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])); central !== -1;
+      central = buffer.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]), central + 4)) {
+      // Directory entries retain size zero; each actual XML declares 16 MiB.
+      if (buffer.readUInt32LE(central + 24)) buffer.writeUInt32LE(GENERATION_REFERENCE_OFFICE_LIMITS.textPartBytes, central + 24);
+    }
+    await expect(extractGenerationReferenceText('source.pptx', 'application/octet-stream', buffer))
+      .rejects.toMatchObject({ code: 'GENERATION_REFERENCE_TOO_LARGE' });
+    const end = buffer.length - 22;
+    buffer.writeUInt16LE(GENERATION_REFERENCE_OFFICE_LIMITS.entries + 1, end + 8);
+    buffer.writeUInt16LE(GENERATION_REFERENCE_OFFICE_LIMITS.entries + 1, end + 10);
+    await expect(extractGenerationReferenceText('source.pptx', 'application/octet-stream', buffer))
+      .rejects.toMatchObject({ code: 'INVALID_GENERATION_REFERENCE' });
+  });
+
+  it('keeps legitimate highly compressed text complete within the byte bounds', async () => {
+    const text = '课程事实'.repeat(64 * 1024);
+    const buffer = await new JSZip().file('word/document.xml', `<w:document><w:p><w:t>${text}</w:t></w:p></w:document>`)
+      .file('word/header1.xml', '<w:p><w:t>页眉</w:t></w:p>')
+      .generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    const result = await extractGenerationReferenceText('source.docx', 'application/octet-stream', buffer);
+    expect(result === `${text}\n\n页眉`).toBe(true);
+  });
   it("reads plain-text knowledge files", async () => {
     const text = await extractGenerationReferenceText(
       "课程资料.md",

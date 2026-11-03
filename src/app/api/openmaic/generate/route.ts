@@ -1,3 +1,4 @@
+import { CURRENT_TEACHING_ANIMATION_POLICY } from '@/lib/openmaic/teaching-animation/policy';
 import { isTeacherRole } from "@/lib/auth/roles";
 // 课堂生成端点（SSE 流式响应）
 // 调用 OpenMAIC 原生 generateClassroom()，通过 SSE 把生成进度推送给客户端
@@ -230,6 +231,7 @@ export async function POST(request: NextRequest) {
 
   const generationInput = {
     whiteboardTeachingPolicy: 'reasoning-board-v1' as const,
+    teachingAnimationPolicy: CURRENT_TEACHING_ANIMATION_POLICY,
     generationModelString: request.headers.get('x-model')?.trim() || undefined,
     requirement,
     generationMode: generationMode === 'deep-interaction'

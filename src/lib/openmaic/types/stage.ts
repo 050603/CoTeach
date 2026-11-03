@@ -22,6 +22,7 @@ import type {
 import type { PBLProjectConfig } from '@openmaic/lib/pbl/types';
 import type { PBLProjectV2 } from '@openmaic/lib/pbl/v2/types';
 import type { TtsTimingPlan } from '@openmaic/lib/audio/tts-timing';
+import type { TeachingAnimationResource } from '../teaching-animation/types';
 
 export type {
   SceneType,
@@ -157,6 +158,10 @@ export type AppScene = DslScene<Action, SceneContent> & PblSceneMetadata & {
   narrationRevision?: string;
   /** Independent visual orchestration applied to the saved page and speech. */
   visualActionRevision?: string;
+  /** Topic-specific generated animation resources bound to immutable narration. */
+  teachingAnimations?: TeachingAnimationResource[];
+  /** Media-stage binding diagnostics retained with the playable first draft. */
+  teachingAnimationDiagnostics?: string[];
 };
 export type Scene = AppScene;
 

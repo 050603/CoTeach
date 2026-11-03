@@ -74,6 +74,7 @@ type ResourceRepairIssue = {
   type: "classroom" | "adaptive-resource" | "teaching-tool" | "tts" | "media" | "speech-sync" | "source-consistency";
   title: string;
   detail: string;
+  recoveryAction?: 'retry-unknown-media';
 };
 
 type ResourceRepairStatus = {
@@ -437,11 +438,15 @@ export default function PreviewCoursePage() {
     }
   }
 
-  async function retryMissingResources() {
+  async function retryMissingResources(retryUnknownMedia = false) {
     setResourceAuditError("");
     setResourceRepairStatus({ status: "running" });
     try {
-      const response = await fetch(`/api/courses/${courseId}/resource-repair`, { method: "POST" });
+      const response = await fetch(`/api/courses/${courseId}/resource-repair`, {
+        method: "POST",
+        ...(retryUnknownMedia ? { headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ retryUnknownMedia: true, requestId: crypto.randomUUID() }) } : {}),
+      });
       const payload = await response.json() as { issues?: ResourceRepairIssue[]; repair?: ResourceRepairStatus; error?: string };
       if (!response.ok) throw new Error(payload.error || "缺失资源重试失败");
       setResourceIssues(payload.issues ?? []);
@@ -648,6 +653,7 @@ export default function PreviewCoursePage() {
                 checkingTiming={checkingTiming} timingAuditError={timingAuditError}
                 missingResourceIssues={missingResourceIssues} onOpenReview={() => selectView("checks")}
                 onRecheckTiming={() => void recheckAudioTiming()} onRepairResources={() => void retryMissingResources()}
+                onRetryUnknownMedia={() => void retryMissingResources(true)}
                 onRepairSpeech={() => void repairSpeechSynchronization()} onRetryAudit={() => setResourceRepairVersion((value) => value + 1)}
                 repairStatus={resourceRepairStatus} reviewRequired={reviewRequired} reviewSummary={reviewSummary}
                 speechStatus={speechSyncStatus} speechSyncIssues={speechSyncIssues} returnTo={currentDetailHref}/>
@@ -724,6 +730,7 @@ function PublicationStatusRail({
   onOpenReview,
   onRecheckTiming,
   onRepairResources,
+  onRetryUnknownMedia,
   onRepairSpeech,
   onRetryAudit,
   repairStatus,
@@ -743,6 +750,7 @@ function PublicationStatusRail({
   onOpenReview: () => void;
   onRecheckTiming: () => void;
   onRepairResources: () => void;
+  onRetryUnknownMedia: () => void;
   onRepairSpeech: () => void;
   onRetryAudit: () => void;
   repairStatus: ResourceRepairStatus;
@@ -797,6 +805,10 @@ function PublicationStatusRail({
         </>}
         {auditError ? <Button className="mt-3 min-h-11 w-full" onClick={onRetryAudit} variant="outline"><RotateCcw size={14} />重新读取</Button> : <>
           <Button className="mt-3 min-h-11 w-full" loading={repairStatus.status === "running"} onClick={onRepairResources} variant="outline"><RotateCcw size={14} />重试缺失资源</Button>
+          {missingResourceIssues.some((issue) => issue.recoveryAction === 'retry-unknown-media') ? <>
+            <p className="mt-2 text-xs leading-5 text-stone-700">上次媒体请求状态未知。重新请求可能重复计费，已完成的资源会保留。</p>
+            <Button className="mt-2 min-h-11 w-full" disabled={repairStatus.status === 'running'} onClick={onRetryUnknownMedia} variant="outline">重新请求未知状态的媒体</Button>
+          </> : null}
           <Link className="mt-1 inline-flex min-h-11 w-full items-center justify-center text-xs font-bold text-[var(--pbl-teacher)] hover:underline" href={courseEditorHref(course.id, "design", { section: "classroom", returnTo })}>定位并修改</Link>
         </>}
       </details> : <StatusSummaryRow label="课程资源" status={!auditLoaded ? "核对中" : repairStatus.status === "running" ? "补齐中" : "完整"} tone={auditLoaded && repairStatus.status !== "running" ? "success" : "neutral"} />}

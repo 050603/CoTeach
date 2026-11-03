@@ -180,6 +180,21 @@ describe('quiz policy checkpoint boundaries', () => {
     expect(questions(quizScene(resumed.scenes))).toEqual(questions(quizScene(first.scenes)));
   });
 
+  it.each(['teaching-animation-v1', 'teaching-animation-v2', 'teaching-animation-v3', 'teaching-animation-v4'] as const)('preserves quiz recovery under the independently pinned %s policy', async (policy) => {
+    for (const recovery of ['page', 'stages', 'raw'] as const) {
+    const store = checkpointStore();
+    const configured = { ...input, teachingAnimationPolicy: policy };
+    mocks.ai.mockResolvedValue(quizResponse('paid-current-policy'));
+    const first = await generateClassroom(configured, { preparedOutlines: preparedOutlines(), ...store.callbacks });
+    if (recovery !== 'page') store.pages.clear();
+    if (recovery === 'raw') store.stages.clear();
+    mocks.ai.mockClear().mockRejectedValue(new Error('animation resource contract must not regenerate a healthy quiz'));
+    const resumed = await generateClassroom(configured, { preparedOutlines: preparedOutlines(), ...store.callbacks });
+    expect(mocks.ai).not.toHaveBeenCalled();
+    expect(questions(quizScene(resumed.scenes))).toEqual(questions(quizScene(first.scenes)));
+    }
+  });
+
   it('records missing authoring evidence as diagnostics and completes after one model call', async () => {
     mocks.ai.mockResolvedValue(quizResponse('usable-first-draft'));
     const store = checkpointStore();

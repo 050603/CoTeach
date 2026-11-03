@@ -14,6 +14,18 @@ export type WhiteboardDrawingCue = {
   previousCode?: string;
 };
 
+/** Cheap candidate check only; the renderer still validates the entire SVG
+ * before inlining it. Host-compiled URI scenes need no whole-image decoding. */
+export function isWhiteboardDemonstrationSource(src: string): boolean {
+  if (!src.startsWith('data:image/svg+xml')) return false;
+  const comma = src.indexOf(',');
+  if (comma < 0) return false;
+  try {
+    const beginning = /;base64/i.test(src.slice(0, comma)) ? atob(src.slice(comma + 1)).slice(0, 4096) : src.slice(comma + 1, comma + 4097);
+    return /data-teaching-scene(?:=|%3d)(?:"|'|%22|%27)1(?:"|'|%22|%27)/i.test(beginning);
+  } catch { return false; }
+}
+
 /** Ignore emphasis-only redraws, while retaining real content/geometry changes. */
 export function whiteboardDrawingPayload(action: WhiteboardAction): string {
   const { id: _id, speechId: _speechId, speechAnchor: _anchor, speechOffsetMs: _offset,
@@ -28,7 +40,13 @@ export function whiteboardDrawingDuration(action: WhiteboardAction): number {
     Math.hypot(action.endX - action.startX, action.endY - action.startY) * 2));
   if (action.type === 'wb_draw_code') return Math.min(2800, Math.max(650, action.code.length * 24));
   if (action.type === 'wb_draw_latex') return Math.min(1600, Math.max(650, action.latex.length * 22));
-  if (action.type === 'wb_draw_image') return action.src.startsWith('data:image/svg+xml') ? 850 : 650;
+  if (action.type === 'wb_draw_image') {
+    if (!action.src.startsWith('data:image/svg+xml')) return 650;
+    // Scene actors share one visual beat, regardless of how many paths the
+    // host compiler needs to draw their complete geometry.
+    if (isWhiteboardDemonstrationSource(action.src)) return 1150;
+    return 850;
+  }
   return 800;
 }
 

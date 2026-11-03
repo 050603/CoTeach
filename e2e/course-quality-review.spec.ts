@@ -7,7 +7,9 @@ import { emptyResourcePackageDraft } from '../src/lib/resource-package/types';
 
 const baseURL = process.env.OPENPBL_RESOURCE_E2E_BASE_URL || 'http://localhost:3000';
 test.use({ baseURL });
-for (const manualCheck of [false, true]) test(`teacher publishes ${manualCheck ? 'after a manual page check' : 'without auxiliary reports'}`, async ({ page }, info) => {
+for (const scenario of ['without auxiliary reports', 'after a manual page check', 'after explicit unknown-media retry']) test(`teacher publishes ${scenario}`, async ({ page }, info) => {
+  const manualCheck = scenario === 'after a manual page check';
+  const unknownMedia = scenario === 'after explicit unknown-media retry';
   test.setTimeout(150_000);
   const courseId = 'e2e-quality-review', classroomId = 'e2e-quality-classroom', signature = 'a'.repeat(64);
   const course = createPblTemplateCourse(courseId, { name: '课程终审验收', subject: '教育学', grade: '本科一年级', hours: 1.5, drivingQuestion: '怎样用证据解释学习？' });
@@ -32,7 +34,9 @@ for (const manualCheck of [false, true]) test(`teacher publishes ${manualCheck ?
   const quality = null;
   let renderReview: unknown = null;
   let resourceRepairStarted = false, resourcePolls = 0;
-  const resourceIssue = { id: 'missing-audio', type: 'tts', title: '讲稿语音', detail: '第 1 页语音尚未生成' };
+  const resourceIssue = unknownMedia
+    ? { id: 'media:image:unknown', type: 'media', title: '课程图片', detail: '供应商是否已接受上次请求尚不明确；重新请求可能重复计费。', recoveryAction: 'retry-unknown-media' }
+    : { id: 'missing-audio', type: 'tts', title: '讲稿语音', detail: '第 1 页语音尚未生成' };
   const writes: Array<Record<string, unknown>> = [], errors: string[] = [], unexpected: string[] = [], learningWrites: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   const secret = process.env.OPENPBL_E2E_JWT_SECRET_FILE ? readFileSync(process.env.OPENPBL_E2E_JWT_SECRET_FILE, 'utf8').trim() : process.env.JWT_SECRET;
@@ -56,6 +60,8 @@ for (const manualCheck of [false, true]) test(`teacher publishes ${manualCheck ?
     if (path.endsWith('/resource-repair')) {
       if (manualCheck) return json({ issues: [] });
       if (request.method() === 'POST') {
+        if (unknownMedia) expect(request.postDataJSON()).toEqual({ retryUnknownMedia: true, requestId: expect.any(String) });
+        else expect(request.postData()).toBeNull();
         resourceRepairStarted = true;
         return json({ issues: [resourceIssue], repair: { status: 'running', completed: 0, total: 1 } });
       }
@@ -103,7 +109,18 @@ for (const manualCheck of [false, true]) test(`teacher publishes ${manualCheck ?
     await expect(resourceStatus.getByText('课程资源需要处理')).toBeVisible();
     await expect(resourceStatus.getByText('补齐失败', { exact: true })).toBeVisible();
     await expect(resourceStatus.getByText('上次资源补齐失败，请重试。')).toBeVisible();
-    await resourceStatus.getByRole('button', { name: '重试缺失资源' }).click();
+    if (unknownMedia) {
+      for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 1280, height: 540 }]) {
+        await page.setViewportSize(viewport);
+        const retry = resourceStatus.getByRole('button', { name: '重新请求未知状态的媒体' });
+        await retry.scrollIntoViewIfNeeded();
+        await expect(retry).toBeVisible();
+        await expect(resourceStatus.getByText(/重新请求可能重复计费，已完成的资源会保留/)).toBeVisible();
+        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+        await page.screenshot({ path: info.outputPath(`unknown-media-${viewport.width}x${viewport.height}.png`), fullPage: true });
+      }
+      await resourceStatus.getByRole('button', { name: '重新请求未知状态的媒体' }).click();
+    } else await resourceStatus.getByRole('button', { name: '重试缺失资源' }).click();
     await expect(resourceStatus.getByRole('button', { name: '重试缺失资源' })).toBeDisabled();
     await expect(resourceStatus.getByText('完整')).toBeVisible({ timeout: 15_000 });
   }
