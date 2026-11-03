@@ -35,7 +35,7 @@ runs:
     - name: Type check application
       shell: bash
       env:
-        NODE_OPTIONS: --max-old-space-size=4096
+        NODE_OPTIONS: --max-old-space-size=6144
       run: pnpm typecheck
 
     - name: Lint without warnings

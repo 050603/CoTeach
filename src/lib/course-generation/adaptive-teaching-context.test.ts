@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { AdaptiveBranchOutline, AdaptiveLearningPlan, Course } from '@/lib/session/types';
 import { buildAdaptiveBranchTeachingContext } from './adaptive-teaching-context';
 import { formatTeachingConstraintsForPrompt } from '@/lib/openmaic/pedagogy/teaching-constraints';
+import type { TeachingAnimationPolicy } from '@/lib/openmaic/teaching-animation/policy';
 
 const course = {
   name: '分类模型', grade: '八年级', subject: '信息科技', hours: 1,
@@ -25,6 +26,49 @@ const plan = {
 } as unknown as AdaptiveLearningPlan;
 
 describe('adaptive branch teaching context', () => {
+  it.each<TeachingAnimationPolicy>([
+    'teaching-animation-v1', 'teaching-animation-v2', 'teaching-animation-v3', 'teaching-animation-v4',
+  ])('inherits the saved main-course pin %s without upgrading or mutating the run', (teachingAnimationPolicy) => {
+    const pinnedCourse: Course = {
+      ...course,
+      content: {
+        ...course.content,
+        classroomGenerationRun: {
+          scope: 'full-course', status: 'completed', generatedOutlineIds: ['main'], fullOutlineCount: 1,
+          teachingAnimationPolicy,
+        },
+      },
+    };
+    const before = structuredClone(pinnedCourse);
+    const result = buildAdaptiveBranchTeachingContext(pinnedCourse, branch, plan);
+    expect(result.teachingAnimationPolicy).toBe(teachingAnimationPolicy);
+    expect(result.whiteboardTeachingPolicy).toBe('reasoning-board-v1');
+    expect(result.knowledgePoints.map((point) => point.id)).toEqual(['test']);
+    expect(pinnedCourse).toEqual(before);
+  });
+
+  it.each([
+    undefined,
+    { scope: 'full-course', status: 'completed', generatedOutlineIds: ['main'], fullOutlineCount: 1 },
+    ...[undefined, null, '', 'teaching-animation-v0', 'teaching-animation-v5', 4, {}].map((teachingAnimationPolicy) => ({
+      scope: 'full-course', status: 'completed', generatedOutlineIds: ['main'], fullOutlineCount: 1,
+      teachingAnimationPolicy,
+    })),
+  ])('retains the legacy branch path for absent or invalid saved pins %#', (savedRun) => {
+    const legacyCourse: Course = {
+      ...course,
+      content: {
+        ...course.content,
+        classroomGenerationRun: savedRun as unknown as Course['content']['classroomGenerationRun'],
+      },
+    };
+    const before = structuredClone(legacyCourse);
+    const result = buildAdaptiveBranchTeachingContext(legacyCourse, branch, plan);
+    expect(result).not.toHaveProperty('teachingAnimationPolicy');
+    expect(result).not.toHaveProperty('whiteboardTeachingPolicy');
+    expect(legacyCourse).toEqual(before);
+  });
+
   it('preserves the actual fragment duration and confirmed scope instead of hour-long course defaults', () => {
     const result = buildAdaptiveBranchTeachingContext(course, { ...branch, targetDurationSec: 75 }, plan);
     expect(result.teachingConstraints.courseHours).toBe(75 / 3600);

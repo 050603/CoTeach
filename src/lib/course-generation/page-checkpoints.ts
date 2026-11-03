@@ -35,6 +35,9 @@ export type SceneStageAttemptSnapshot = {
   outlineFingerprint: string;
   modelFingerprint: string;
   inputFingerprint?: string;
+  /** New requests use a distinct durable slot rather than the historical stage singleton. */
+  requestScoped?: true;
+  requestIdentity?: SceneStageRequestIdentity;
   attemptsStarted: number;
   /** A response is not committed until the stage checkpoint has been saved. */
   status?: "started" | "response" | "failed" | "aborted";
@@ -42,6 +45,17 @@ export type SceneStageAttemptSnapshot = {
   /** At most one model call can be replayed after a process interruption. */
   interruptedReplays?: number;
 };
+
+export type SceneStageRequestIdentity = {
+  kind: 'local-repair';
+  parentInputFingerprint: string;
+};
+
+/** Prefixes still identify the page/stage for explicit scoped regeneration. */
+export function sceneStageRequestCheckpointKey(pageKey: string, stage: SceneGenerationCheckpointStage,
+  inputFingerprint?: string): string {
+  return `${pageKey}:${stage}:request:${fingerprintGenerationValue({ inputFingerprint })}`;
+}
 
 export function canReplayInterruptedSceneStageAttempt(
   checkpoint: SceneStageAttemptSnapshot | undefined,

@@ -1,6 +1,7 @@
 import type { AdaptiveBranchOutline, AdaptiveLearningPlan, Course } from '@/lib/session/types';
 import { deriveTeachingConstraints, formatTeachingConstraintsForChinesePrompt } from '@/lib/openmaic/pedagogy/teaching-constraints';
 import { buildAdaptiveResourceRequirement } from '@/lib/adaptive-learning';
+import { isTeachingAnimationPolicy } from '@/lib/openmaic/teaching-animation/policy';
 
 /** Prepared branches use the confirmed class profile, never a particular
  * student's identity or diagnostic record. Their explicit scope wins over
@@ -46,7 +47,12 @@ export function buildAdaptiveBranchTeachingContext(
       prior?.diagnosticBoundary, prior?.expectedPriorKnowledgeEvidence, prior?.necessityRationale,
     ].filter(Boolean).join('：');
   });
+  const teachingAnimationPolicy = course.content.classroomGenerationRun?.teachingAnimationPolicy;
   return {
+    // Historical courses without a valid saved pin retain their original path.
+    ...(isTeachingAnimationPolicy(teachingAnimationPolicy)
+      ? { teachingAnimationPolicy, whiteboardTeachingPolicy: 'reasoning-board-v1' as const }
+      : {}),
     knowledgePoints,
     teachingConstraints,
     teachingSourceContext: `已确认的分支知识依据（备课资料，不代表任何学生的个人测评结果）：\n${sourceLines.join('\n')}`,

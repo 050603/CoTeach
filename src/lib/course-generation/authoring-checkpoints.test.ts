@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import { fingerprintSceneOutline } from './page-checkpoints';
-import { restoreAuthoringResponse, type AuthoringResponseCheckpoint } from './authoring-checkpoints';
+import { restoreAuthoringResponse, indexSceneStageAuthoringCheckpoints, type AuthoringResponseCheckpoint } from './authoring-checkpoints';
+import { sceneStageRequestCheckpointKey } from './page-checkpoints';
 
 const outline = { id: 'page', type: 'slide', title: '定义', description: '', keyPoints: ['定义'], order: 0 } as SceneOutline;
 const checkpoint: AuthoringResponseCheckpoint = { schemaVersion: 1, pageKey: outline.id, stage: 'content',
@@ -9,6 +10,16 @@ const checkpoint: AuthoringResponseCheckpoint = { schemaVersion: 1, pageKey: out
   source: 'scene-content', text: '{incomplete', systemCharacters: 10, promptCharacters: 30 };
 
 describe('raw first-pass responses', () => {
+  it.each(['content', 'reviewed-content', 'narration', 'actions'] as const)('indexes legacy and multiple exact %s requests without collapsing their responses or budgets', (stage) => {
+    const legacy = { ...checkpoint, stage };
+    const scoped = ['first', 'repair'].map((inputFingerprint) => ({ ...legacy, inputFingerprint, requestScoped: true as const }));
+    const saved = indexSceneStageAuthoringCheckpoints({ authoringResponses: [scoped[0], legacy, scoped[1]],
+      stageAttempts: [legacy, ...scoped].map((value) => ({ ...value, attemptsStarted: 1 })) });
+    expect(saved.authoringResponses).toHaveLength(3);
+    expect(saved.stageAttemptCheckpoints).toHaveLength(3);
+    expect(saved.authoringResponses.get(`page:${stage}`)).toEqual(legacy);
+    for (const value of scoped) expect(saved.authoringResponses.get(sceneStageRequestCheckpointKey('page', stage, value.inputFingerprint))).toEqual(value);
+  });
   it.each(['{incomplete', ''])('replays even unusable output for local validation without reauthoring', (text) => {
     expect(restoreAuthoringResponse({ outline, stage: 'content', modelFingerprint: 'model', inputFingerprint: 'input',
       checkpoint: { ...checkpoint, text } })).toBe(text);

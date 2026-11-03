@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { SceneOutline, GeneratedSlideContent } from '@/lib/openmaic/types/generation';
 import type { FigureSequenceContract } from '@/lib/textbook/course-visual-binding';
 import type { Scene } from '@/lib/openmaic/types/stage';
-import { fingerprintSceneOutline, type SceneStageCheckpointSnapshot } from './page-checkpoints';
+import { fingerprintSceneOutline, sceneStageRequestCheckpointKey, type SceneStageCheckpointSnapshot } from './page-checkpoints';
 import { planFailedStageRegeneration, explicitFailedStageRequestIdentity } from './failed-stage-regeneration';
 import { serializeCourseGenerationFailure } from './failure-policy';
 import { fingerprintStageAuthoringInput } from './authoring-checkpoints';
@@ -32,6 +32,29 @@ function fixture(text = fullSource) {
 }
 const request = { sceneOutlines: outlines };
 describe('explicit failed-stage regeneration plan', () => {
+  it('resets every exact request slot only for the explicitly failed page stage', () => {
+    const first = { ...stage(page, 'actions'), requestScoped: true, inputFingerprint: 'first', attemptsStarted: 1 };
+    const repair = { ...first, inputFingerprint: 'repair', requestIdentity: { kind: 'local-repair', parentInputFingerprint: 'first' } };
+    const responses = [first, repair].map((attempt) => ({ ...attempt,
+      inputFingerprint: fingerprintStageAuthoringInput(page, 'actions', attempt.inputFingerprint) }));
+    const result = planFailedStageRegeneration({ request, reviewContent: false,
+      saved: { stages: [], pages: [], sourceContents: [], stageAttempts: [first, repair],
+        authoringResponses: responses, authoringAcceptances: responses.map((value) => ({ ...value, accepted: false })) } });
+    expect(result.resetSteps).toEqual([
+      'stage-attempt:p1:actions', 'authoring-response:p1:actions', 'authoring-acceptance:p1:actions',
+      ...[first, repair].map((value) => `stage-attempt:${sceneStageRequestCheckpointKey(page.id, 'actions', value.inputFingerprint)}`),
+      ...responses.flatMap((value) => ['authoring-response:', 'authoring-acceptance:']
+        .map((prefix) => `${prefix}${sceneStageRequestCheckpointKey(page.id, 'actions', value.inputFingerprint)}`)),
+    ].sort());
+  });
+
+  it('does not reset the paid repair of an already compiled parent stage', () => {
+    const compiled = { ...stage(page, 'actions'), inputFingerprint: 'first' };
+    const repair = { ...compiled, requestScoped: true, inputFingerprint: 'repair', attemptsStarted: 1,
+      requestIdentity: { kind: 'local-repair', parentInputFingerprint: 'first' } };
+    expect(planFailedStageRegeneration({ request, reviewContent: false,
+      saved: { stages: [compiled], pages: [], sourceContents: [], stageAttempts: [repair] } }).resetSteps).toEqual([]);
+  });
   it('preserves validated native slide drafts with compiled input hashes when only the quiz request failed', () => {
     const slides = Array.from({ length: 4 }, (_, index) => ({ ...page, id: `slide-${index}`, order: index }));
     const stages = slides.flatMap((outline) => ['content', 'narration', 'actions'].map((kind) =>

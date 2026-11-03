@@ -1636,6 +1636,8 @@ export type CourseContent = {
     generatedOutlineIds: string[];
     fullOutlineCount: number;
     testLesson?: import("@/lib/course-generation/generation-scope").TestLessonGenerationTarget;
+    /** Preserve the main course's pinned authoring strategy for later branches. */
+    teachingAnimationPolicy?: import("@/lib/openmaic/teaching-animation/policy").TeachingAnimationPolicy;
     generatedAt?: string;
   };
   pblOutline: string;

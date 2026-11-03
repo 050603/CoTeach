@@ -4,7 +4,7 @@ import type { FigureSequenceContract } from '@/lib/textbook/course-visual-bindin
 import { AUTHORING_RESPONSE_PREFIX, fingerprintStageAuthoringInput } from './authoring-checkpoints';
 import { randomUUID } from 'node:crypto';
 import { deserializeCourseGenerationFailure } from './failure-policy';
-import { fingerprintSceneOutline, type PageCheckpointSnapshot, type SceneGenerationCheckpointStage,
+import { fingerprintSceneOutline, sceneStageRequestCheckpointKey, type PageCheckpointSnapshot, type SceneGenerationCheckpointStage,
   type SceneStageAttemptSnapshot, type SceneStageCheckpointSnapshot } from './page-checkpoints';
 import { hasCompatibleOutlinePlan } from './generation-scope';
 import { findFinalizedSourceContentIssues, findSectionSourceContentIssues, findSourceContentIssues, sourceTeachingSectionId,
@@ -16,6 +16,7 @@ type SavedRegenerationCheckpoints = {
   pages: readonly unknown[];
   sourceContents: readonly unknown[];
   authoringAcceptances?: readonly unknown[];
+  authoringResponses?: readonly unknown[];
   courseFinalization?: unknown;
   preparedOutlines?: unknown;
 };
@@ -62,11 +63,8 @@ export function planFailedStageRegeneration(input: {
   const reset = new Set<string>();
   const issues: string[] = [];
   const accepted = new Map(saved.stages.filter(isStage).map((item) => [`${item.pageKey}:${item.stage}`, item]));
-  const authoringAccepted = new Map((saved.authoringAcceptances ?? []).filter((value) => record(value)
-    && value.accepted === true && isStage(value)).map((value) => {
-    const receipt = value as SceneStageCheckpointSnapshot;
-    return [`${receipt.pageKey}:${receipt.stage}`, receipt];
-  }));
+  const authoringAccepted = (saved.authoringAcceptances ?? []).filter((value): value is SceneStageCheckpointSnapshot =>
+    record(value) && value.accepted === true && isStage(value));
   const authoringOutlines = new Map([
     ...(input.request.sceneOutlines ?? []),
     ...(Array.isArray(saved.preparedOutlines) ? saved.preparedOutlines as SceneOutline[] : []),
@@ -75,6 +73,13 @@ export function planFailedStageRegeneration(input: {
     reset.add(`stage-attempt:${id}:${stage}`);
     reset.add(`${AUTHORING_RESPONSE_PREFIX}${id}:${stage}`);
     reset.add(`authoring-acceptance:${id}:${stage}`);
+    for (const [prefix, rows] of [['stage-attempt:', saved.stageAttempts], [AUTHORING_RESPONSE_PREFIX, saved.authoringResponses ?? []],
+      ['authoring-acceptance:', saved.authoringAcceptances ?? []]] as const) {
+      for (const value of rows) if (isStage(value) && value.pageKey === id && value.stage === stage
+        && 'requestScoped' in value && value.requestScoped === true) {
+        reset.add(`${prefix}${sceneStageRequestCheckpointKey(id, stage, value.inputFingerprint)}`);
+      }
+    }
   };
   const resetStage = (id: string, stage: SceneGenerationCheckpointStage) => {
     reset.add(`stage:${id}:${stage}`);
@@ -86,9 +91,13 @@ export function planFailedStageRegeneration(input: {
     if (!Number.isInteger(attempt.attemptsStarted) || attempt.attemptsStarted < 1) continue;
     const stage = accepted.get(`${attempt.pageKey}:${attempt.stage}`);
     if (stage && stage.outlineFingerprint === attempt.outlineFingerprint
-      && stage.modelFingerprint === attempt.modelFingerprint && stage.inputFingerprint === attempt.inputFingerprint) continue;
-    const receipt = authoringAccepted.get(`${attempt.pageKey}:${attempt.stage}`);
+      && stage.modelFingerprint === attempt.modelFingerprint && (stage.inputFingerprint === attempt.inputFingerprint
+        || attempt.requestIdentity?.kind === 'local-repair' && stage.inputFingerprint === attempt.requestIdentity.parentInputFingerprint)) continue;
     const outline = authoringOutlines.get(attempt.pageKey);
+    const receipt = authoringAccepted.find((value) => value.pageKey === attempt.pageKey && value.stage === attempt.stage
+      && value.outlineFingerprint === attempt.outlineFingerprint && value.modelFingerprint === attempt.modelFingerprint
+      && outline && typeof attempt.inputFingerprint === 'string'
+      && value.inputFingerprint === fingerprintStageAuthoringInput(outline, attempt.stage, attempt.inputFingerprint));
     // Native compilation can change the stage input hash while retaining the
     // same validated authoring response. Preserve that exact paid draft; a
     // different source/model/request or unaccepted response still resets.

@@ -12,7 +12,8 @@ import { prisma } from "@/lib/db/client";
 import type { CourseGenerationJob } from "@/lib/course-generation/job-storage";
 import { COURSE_FINALIZATION_STEP, COURSE_MIND_MAP_STEP, loadGenerationCheckpoints, saveGenerationCheckpoint, saveSourceNarrationBaselineCheckpoint, resetGenerationCheckpoints, resetPreparedOutlinesCheckpoint, countGenerationPageCheckpoints } from "./checkpoint-storage";
 import { contentGenerationJobs } from "@/lib/course-generation/job-storage";
-import { AUTHORING_RESPONSE_PREFIX, restoreAuthoringResponse, type AuthoringResponseCheckpoint } from './authoring-checkpoints';
+import { AUTHORING_RESPONSE_PREFIX, restoreAuthoringResponse, indexSceneStageAuthoringCheckpoints,
+  type AuthoringResponseCheckpoint } from './authoring-checkpoints';
 import { COURSE_FIRST_PASS_CONTRACT_VERSION } from './first-pass-policy';
 import { planFailedStageRegeneration, explicitFailedStageRequestIdentity } from './failed-stage-regeneration';
 import { createLogger } from "@openmaic/lib/logger";
@@ -59,10 +60,12 @@ import {
   migrateSceneStageAttemptInputFingerprint,
   restoreSceneStageCheckpoint,
   SCENE_STAGE_CHECKPOINT_VERSION,
+  sceneStageRequestCheckpointKey,
   type PageCheckpointSnapshot,
   type SceneGenerationCheckpointStage,
   type SceneStageAttemptSnapshot,
   type SceneStageCheckpointSnapshot,
+  type SceneStageRequestIdentity,
 } from "@/lib/course-generation/page-checkpoints";
 import {
   SECTION_CAPACITY_CHECKPOINT_PREFIX, restoreSectionCapacityCheckpoint,
@@ -765,13 +768,10 @@ async function loadCheckpointState(jobId: string): Promise<StoredCheckpointState
     if (!row || typeof row.pageKey !== "string" || typeof row.stage !== "string") continue;
     stageCheckpoints.set(stageCheckpointKey(row.pageKey, row.stage), row);
   }
-  const stageAttemptCheckpoints = new Map<string, SceneStageAttemptSnapshot>();
-  for (const row of stored.stageAttempts as unknown as SceneStageAttemptSnapshot[]) {
-    if (!row || typeof row.pageKey !== "string" || typeof row.stage !== "string") continue;
-    stageAttemptCheckpoints.set(stageCheckpointKey(row.pageKey, row.stage), row);
-  }
+  const { stageAttemptCheckpoints, authoringResponses } = indexSceneStageAuthoringCheckpoints({
+    stageAttempts: stored.stageAttempts, authoringResponses: stored.authoringResponses ?? [],
+  });
   const teachingSectionCheckpoints = new Map<string, TeachingSectionCheckpointSnapshot>();
-  const authoringResponses = new Map<string, AuthoringResponseCheckpoint>();
   const auxiliaryAuthoringStates: StoredCheckpointState['auxiliaryAuthoringStates'] = new Map();
   for (const row of stored.auxiliaryAuthoringStates ?? []) {
     if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
@@ -782,13 +782,6 @@ async function loadCheckpointState(jobId: string): Promise<StoredCheckpointState
         inputFingerprint: saved.inputFingerprint, attemptsStarted: saved.attemptsStarted,
         ...(typeof saved.complete === 'boolean' ? { complete: saved.complete } : {}),
         ...(typeof saved.rawResponse === 'string' ? { rawResponse: saved.rawResponse } : {}) });
-    }
-  }
-  for (const row of stored.authoringResponses ?? []) {
-    if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
-    const saved = row as unknown as AuthoringResponseCheckpoint;
-    if (saved.schemaVersion === 1 && typeof saved.pageKey === 'string' && typeof saved.stage === 'string') {
-      authoringResponses.set(stageCheckpointKey(saved.pageKey, saved.stage), saved);
     }
   }
   for (const row of stored.teachingSections as unknown as TeachingSectionCheckpointSnapshot[]) {
@@ -1042,6 +1035,7 @@ async function persistSceneStageAttempt(input: {
   executionId: string;
   status: NonNullable<SceneStageAttemptSnapshot["status"]>;
   interruptedReplays: number;
+  requestIdentity?: SceneStageRequestIdentity;
 }): Promise<SceneStageAttemptSnapshot> {
   const checkpoint: SceneStageAttemptSnapshot = {
     schemaVersion: SCENE_STAGE_CHECKPOINT_VERSION,
@@ -1054,14 +1048,97 @@ async function persistSceneStageAttempt(input: {
     status: input.status,
     executionId: input.executionId,
     interruptedReplays: input.interruptedReplays,
+    requestScoped: true,
+    ...(input.requestIdentity ? { requestIdentity: input.requestIdentity } : {}),
   };
   await saveGenerationCheckpoint(
     input.jobId,
-    `stage-attempt:${input.outline.id}:${input.stage}`,
+    `stage-attempt:${sceneStageRequestCheckpointKey(input.outline.id, input.stage, input.inputFingerprint)}`,
     checkpoint,
     { executionId: input.executionId },
   );
   return checkpoint;
+}
+
+/** Initial drafts and their sole local repair have independent receipts. Old
+ * singleton slots remain readable and retain their conservative spent budget. */
+export function sceneStageAuthoringCheckpointCallbacks(jobId: string, executionId: string,
+  state: Pick<StoredCheckpointState, 'stageAttemptCheckpoints' | 'authoringResponses'>):
+  Pick<GenerateClassroomOptions, 'loadStageAuthoringResponse' | 'onStageAuthoringResponse' | 'onStageAuthoringValidated'
+    | 'loadSceneStageAttemptCount' | 'onSceneStageAttempt' | 'onSceneStageAttemptSettled'> {
+  const requestKey = sceneStageRequestCheckpointKey;
+  const attemptFor = (outline: SceneOutline, stage: SceneGenerationCheckpointStage, inputFingerprint?: string) => {
+    const exact = state.stageAttemptCheckpoints.get(requestKey(outline.id, stage, inputFingerprint));
+    const legacy = state.stageAttemptCheckpoints.get(stageCheckpointKey(outline.id, stage));
+    return exact ?? (legacy?.inputFingerprint === inputFingerprint ? legacy : undefined);
+  };
+  return {
+    loadStageAuthoringResponse: async (outline, stage, modelFingerprint, inputFingerprint) => {
+      const checkpoint = state.authoringResponses.get(requestKey(outline.id, stage, inputFingerprint))
+        ?? state.authoringResponses.get(stageCheckpointKey(outline.id, stage));
+      return restoreAuthoringResponse({ outline, stage, modelFingerprint, inputFingerprint, checkpoint });
+    },
+    onStageAuthoringResponse: async ({ outline, stage, modelFingerprint, inputFingerprint, source, system, prompt, text, complete }) => {
+      const checkpoint: AuthoringResponseCheckpoint = { schemaVersion: 1, requestScoped: true,
+        contractVersion: COURSE_FIRST_PASS_CONTRACT_VERSION, pageKey: outline.id, stage,
+        outlineFingerprint: fingerprintSceneOutline(outline), modelFingerprint, inputFingerprint,
+        source, text, complete, systemCharacters: system.length, promptCharacters: prompt.length };
+      const key = requestKey(outline.id, stage, inputFingerprint);
+      await saveGenerationCheckpoint(jobId, `${AUTHORING_RESPONSE_PREFIX}${key}`, checkpoint, { executionId });
+      state.authoringResponses.set(key, checkpoint);
+    },
+    onStageAuthoringValidated: async ({ outline, stage, modelFingerprint, inputFingerprint, accepted, issues }) => {
+      await saveGenerationCheckpoint(jobId, `authoring-acceptance:${requestKey(outline.id, stage, inputFingerprint)}`, {
+        schemaVersion: 1, requestScoped: true, contractVersion: COURSE_FIRST_PASS_CONTRACT_VERSION, pageKey: outline.id, stage,
+        outlineFingerprint: fingerprintSceneOutline(outline), modelFingerprint, inputFingerprint,
+        accepted, issues: issues ?? [],
+      }, { executionId });
+    },
+    loadSceneStageAttemptCount: async (outline, stage, modelFingerprint, inputFingerprint, legacyInputFingerprint, requestIdentity) => {
+      const legacy = state.stageAttemptCheckpoints.get(stageCheckpointKey(outline.id, stage));
+      let checkpoint = attemptFor(outline, stage, inputFingerprint);
+      const migrated = migrateSceneStageAttemptInputFingerprint({ outline, stage, modelFingerprint,
+        inputFingerprint, legacyInputFingerprint, checkpoint: checkpoint ?? legacy });
+      if (migrated) {
+        checkpoint = { ...migrated, requestScoped: true };
+        const key = requestKey(outline.id, stage, inputFingerprint);
+        await saveGenerationCheckpoint(jobId, `stage-attempt:${key}`, checkpoint, { executionId });
+        state.stageAttemptCheckpoints.set(key, checkpoint);
+      }
+      const attempts = restoreSceneStageAttemptCount({ outline, checkpoint, stage, modelFingerprint, inputFingerprint, executionId });
+      const family = [...state.stageAttemptCheckpoints.values()].filter((saved) => {
+        if (saved.pageKey !== outline.id || saved.stage !== stage) return false;
+        if (!requestIdentity) return true;
+        if (saved.requestIdentity?.kind === 'local-repair')
+          return saved.requestIdentity.parentInputFingerprint === requestIdentity.parentInputFingerprint;
+        // An unidentified old request cannot grant a new paid repair. An
+        // exact known parent is the one old singleton this child may ignore.
+        return !saved.requestScoped && saved.inputFingerprint !== requestIdentity.parentInputFingerprint;
+      });
+      return Math.max(attempts, ...family.map((saved) => Number.isInteger(saved.attemptsStarted) ? saved.attemptsStarted : 0), 0);
+    },
+    onSceneStageAttempt: async (outline, stage, attemptsStarted, modelFingerprint, inputFingerprint, requestIdentity) => {
+      const prior = attemptFor(outline, stage, inputFingerprint);
+      const previous = prior?.outlineFingerprint === fingerprintSceneOutline(outline)
+        && prior.modelFingerprint === modelFingerprint && prior.inputFingerprint === inputFingerprint ? prior : undefined;
+      const interruptedReplay = canReplayInterruptedSceneStageAttempt(previous, executionId)
+        && attemptsStarted <= previous!.attemptsStarted;
+      const checkpoint = await persistSceneStageAttempt({ jobId, outline, stage, attemptsStarted, modelFingerprint,
+        inputFingerprint, executionId, status: 'started', requestIdentity,
+        interruptedReplays: (previous?.interruptedReplays ?? 0) + (interruptedReplay ? 1 : 0) });
+      state.stageAttemptCheckpoints.set(requestKey(outline.id, stage, inputFingerprint), checkpoint);
+    },
+    onSceneStageAttemptSettled: async (outline, stage, attemptsStarted, outcome, modelFingerprint, inputFingerprint, requestIdentity) => {
+      const previous = attemptFor(outline, stage, inputFingerprint);
+      if (!previous || previous.executionId !== executionId || previous.attemptsStarted !== attemptsStarted
+        || previous.outlineFingerprint !== fingerprintSceneOutline(outline)
+        || previous.modelFingerprint !== modelFingerprint || previous.inputFingerprint !== inputFingerprint) return;
+      const checkpoint = await persistSceneStageAttempt({ jobId, outline, stage, attemptsStarted, modelFingerprint, inputFingerprint,
+        executionId, status: outcome, requestIdentity: requestIdentity ?? previous.requestIdentity,
+        interruptedReplays: previous.interruptedReplays ?? 0 });
+      state.stageAttemptCheckpoints.set(requestKey(outline.id, stage, inputFingerprint), checkpoint);
+    },
+  };
 }
 
 export async function resetCourseGenerationCheckpoints(jobId: string): Promise<void> {
@@ -1438,7 +1515,7 @@ export async function generateAdaptiveBranchResource(
         ttsPolicy: "target-duration",
         resourceTypes: branch.sceneType === "interactive" ? ["interactive-demo"] : ["ppt"],
         narrationMode: "embedded-segment",
-      }])[0];
+      }], teachingContext.teachingAnimationPolicy)[0];
       const generated = await generateClassroom({
         courseTitle: `${course.name} · ${branch.title}`,
         ...teachingContext,
@@ -1987,25 +2064,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
         });
         checkpointState.stageCheckpoints.set(stageCheckpointKey(outline.id, stage), checkpoint);
       },
-      loadStageAuthoringResponse: async (outline, stage, modelFingerprint, inputFingerprint) =>
-        restoreAuthoringResponse({ outline, stage, modelFingerprint, inputFingerprint,
-          checkpoint: checkpointState.authoringResponses.get(stageCheckpointKey(outline.id, stage)) }),
-      onStageAuthoringResponse: async ({ outline, stage, modelFingerprint, inputFingerprint, source, system, prompt, text, complete }) => {
-        const checkpoint: AuthoringResponseCheckpoint = { schemaVersion: 1,
-          contractVersion: COURSE_FIRST_PASS_CONTRACT_VERSION, pageKey: outline.id, stage,
-          outlineFingerprint: fingerprintSceneOutline(outline), modelFingerprint, inputFingerprint,
-          source, text, complete, systemCharacters: system.length, promptCharacters: prompt.length };
-        await saveGenerationCheckpoint(job.id, `${AUTHORING_RESPONSE_PREFIX}${outline.id}:${stage}`,
-          checkpoint, { executionId });
-        checkpointState.authoringResponses.set(stageCheckpointKey(outline.id, stage), checkpoint);
-      },
-      onStageAuthoringValidated: async ({ outline, stage, modelFingerprint, inputFingerprint, accepted, issues }) => {
-        await saveGenerationCheckpoint(job.id, `authoring-acceptance:${outline.id}:${stage}`, {
-          schemaVersion: 1, contractVersion: COURSE_FIRST_PASS_CONTRACT_VERSION, pageKey: outline.id, stage,
-          outlineFingerprint: fingerprintSceneOutline(outline), modelFingerprint, inputFingerprint,
-          accepted, issues: issues ?? [],
-        }, { executionId });
-      },
+      ...sceneStageAuthoringCheckpointCallbacks(job.id, executionId, checkpointState),
       loadAuxiliaryAuthoringState: ({ key }) => checkpointState.auxiliaryAuthoringStates.get(key) ?? null,
       onAuxiliaryAuthoringAttempt: async ({ key, modelFingerprint, inputFingerprint, attemptsStarted }) => {
         const checkpoint = { schemaVersion: 1, contractVersion: COURSE_FIRST_PASS_CONTRACT_VERSION,
@@ -2020,68 +2079,6 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
           rawResponse: text, complete, source, systemCharacters: system.length, promptCharacters: prompt.length };
         await saveGenerationCheckpoint(job.id, `aux-authoring:${key}`, checkpoint, { executionId });
         checkpointState.auxiliaryAuthoringStates.set(key, checkpoint);
-      },
-      loadSceneStageAttemptCount: async (outline, stage, modelFingerprint, inputFingerprint, legacyInputFingerprint) => {
-        const key = stageCheckpointKey(outline.id, stage);
-        const migrated = migrateSceneStageAttemptInputFingerprint({ outline, stage, modelFingerprint,
-          inputFingerprint, legacyInputFingerprint, checkpoint: checkpointState.stageAttemptCheckpoints.get(key) });
-        if (migrated) {
-          await saveGenerationCheckpoint(job.id, `stage-attempt:${outline.id}:${stage}`, migrated, { executionId });
-          checkpointState.stageAttemptCheckpoints.set(key, migrated);
-        }
-        const attempts = restoreSceneStageAttemptCount({
-          outline,
-          checkpoint: checkpointState.stageAttemptCheckpoints.get(stageCheckpointKey(outline.id, stage)),
-          stage,
-          modelFingerprint,
-          inputFingerprint,
-          executionId,
-        });
-        const preserved = checkpointState.stageAttemptCheckpoints.get(key);
-        // Input/source hashes can change after an upgrade or a bridge is
-        // recompiled. Only an explicitly cleared stage can buy another draft.
-        return Math.max(attempts, preserved?.pageKey === outline.id && preserved.stage === stage
-          && Number.isInteger(preserved.attemptsStarted) ? preserved.attemptsStarted : 0);
-      },
-      onSceneStageAttempt: async (outline, stage, attemptsStarted, modelFingerprint, inputFingerprint) => {
-        const key = stageCheckpointKey(outline.id, stage);
-        const prior = checkpointState.stageAttemptCheckpoints.get(key);
-        const previous = prior?.outlineFingerprint === fingerprintSceneOutline(outline)
-          && prior.modelFingerprint === modelFingerprint
-          && prior.inputFingerprint === inputFingerprint ? prior : undefined;
-        const interruptedReplay = canReplayInterruptedSceneStageAttempt(previous, executionId)
-          && attemptsStarted <= previous!.attemptsStarted;
-        const checkpoint = await persistSceneStageAttempt({
-          jobId: job.id,
-          outline,
-          stage,
-          attemptsStarted,
-          modelFingerprint,
-          inputFingerprint,
-          executionId,
-          status: "started",
-          interruptedReplays: (previous?.interruptedReplays ?? 0) + (interruptedReplay ? 1 : 0),
-        });
-        checkpointState.stageAttemptCheckpoints.set(key, checkpoint);
-      },
-      onSceneStageAttemptSettled: async (outline, stage, attemptsStarted, outcome, modelFingerprint, inputFingerprint) => {
-        const key = stageCheckpointKey(outline.id, stage);
-        const previous = checkpointState.stageAttemptCheckpoints.get(key);
-        if (!previous || previous.executionId !== executionId || previous.attemptsStarted !== attemptsStarted
-          || previous.outlineFingerprint !== fingerprintSceneOutline(outline)
-          || previous.modelFingerprint !== modelFingerprint || previous.inputFingerprint !== inputFingerprint) return;
-        const checkpoint = await persistSceneStageAttempt({
-          jobId: job.id,
-          outline,
-          stage,
-          attemptsStarted,
-          modelFingerprint,
-          inputFingerprint,
-          executionId,
-          status: outcome,
-          interruptedReplays: previous.interruptedReplays ?? 0,
-        });
-        checkpointState.stageAttemptCheckpoints.set(key, checkpoint);
       },
       onSceneCompleted: async (outline, scene, _index, modelFingerprint, inputFingerprint) => {
         const checkpoint = await persistSceneCheckpoint(
@@ -2327,6 +2324,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
         classroomGenerationRun: {
           scope: request.generationScope ?? "full-course",
           status: "completed",
+          ...(request.teachingAnimationPolicy ? { teachingAnimationPolicy: request.teachingAnimationPolicy } : {}),
           generatedOutlineIds,
           fullOutlineCount: request.fullSceneCount ?? generatedOutlineIds.length,
           ...(request.testLesson ? { testLesson: request.testLesson } : {}),

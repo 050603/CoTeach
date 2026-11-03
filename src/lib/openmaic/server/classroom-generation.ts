@@ -137,6 +137,7 @@ import {
   fingerprintGenerationValue,
   fingerprintSceneOutline,
   type SceneGenerationCheckpointStage,
+  type SceneStageRequestIdentity,
 } from '@/lib/course-generation/page-checkpoints';
 import {
   SectionCapacityRecoveryError, type SectionCapacityRecoveryCheckpoint,
@@ -516,6 +517,7 @@ export interface GenerateClassroomOptions extends AuxiliaryAuthoringHooks {
     inputFingerprint?: string,
     /** Exact old prepared-progression hash, after request compatibility review. */
     legacyInputFingerprint?: string,
+    requestIdentity?: SceneStageRequestIdentity,
   ) => Promise<number> | number;
   onSceneStageAttempt?: (
     outline: SceneOutline,
@@ -523,6 +525,7 @@ export interface GenerateClassroomOptions extends AuxiliaryAuthoringHooks {
     attemptsStarted: number,
     modelFingerprint: string,
     inputFingerprint?: string,
+    requestIdentity?: SceneStageRequestIdentity,
   ) => Promise<void> | void;
   onSceneStageAttemptSettled?: (
     outline: SceneOutline,
@@ -531,6 +534,7 @@ export interface GenerateClassroomOptions extends AuxiliaryAuthoringHooks {
     outcome: "response" | "failed" | "aborted",
     modelFingerprint: string,
     inputFingerprint?: string,
+    requestIdentity?: SceneStageRequestIdentity,
   ) => Promise<void> | void;
   /** Durable stage counters restored when a failed job resumes from checkpoints. */
   initialStageProgress?: ClassroomPageStageProgress[];
@@ -1489,7 +1493,7 @@ async function generateClassroomInternal(
       allowProceduralSkill: vocationalActive,
       personalProject: requirements.pblProfile?.projectMode === 'personal',
     });
-    return canUseIndependentTeachingNarration(safe) ? [index + 1] : [];
+    return canUseIndependentTeachingNarration(safe, input.teachingAnimationPolicy) ? [index + 1] : [];
   }));
   const stageTotals: Record<ClassroomPageStageId, number> = {
     content: outlines.length,
@@ -1677,6 +1681,7 @@ async function generateClassroomInternal(
     pageStage: SceneGenerationCheckpointStage,
     inputFingerprint?: string,
     legacyInputFingerprint?: string,
+    requestIdentity?: SceneStageRequestIdentity,
   ) => {
     const safe = applyOutlineFallbacks(outlines[index]!, true, {
       allowProceduralSkill: vocationalActive, personalProject: requirements.pblProfile?.projectMode === 'personal',
@@ -1689,6 +1694,7 @@ async function generateClassroomInternal(
       generationModelFingerprint,
       inputFingerprint,
       legacy !== inputFingerprint ? legacy : undefined,
+      requestIdentity,
     ) ?? 0);
     return {
       attemptsStarted,
@@ -1716,6 +1722,7 @@ async function generateClassroomInternal(
           totalAttempt,
           generationModelFingerprint,
           inputFingerprint,
+          requestIdentity,
         );
       },
       onStarted: ({ totalAttempt, queueMs, startedAt }: {
@@ -1754,6 +1761,7 @@ async function generateClassroomInternal(
         await options.onSceneStageAttemptSettled?.(
           safe, pageStage, totalAttempt, outcome,
           generationModelFingerprint, inputFingerprint,
+          requestIdentity,
         );
       },
     };
@@ -1947,7 +1955,7 @@ async function generateClassroomInternal(
         allowProceduralSkill: vocationalActive,
         personalProject: requirements.pblProfile?.projectMode === 'personal',
       });
-      const independentNarration = canUseIndependentTeachingNarration(safeOutline);
+      const independentNarration = canUseIndependentTeachingNarration(safeOutline, input.teachingAnimationPolicy);
       const usesFirstPassNarration = safeOutline.generationPurpose === 'knowledge-teaching';
       const manuscriptVisualActions = safeOutline.type === 'slide'
         && (Boolean(safeOutline.teachingBrief?.manuscript) || teachingAnimationPolicy && independentNarration);
@@ -2057,6 +2065,7 @@ async function generateClassroomInternal(
             message: `Restored ${generatedSceneDrafts}/${outlines.length} completed scenes`,
             scenesGenerated: generatedSceneDrafts, totalScenes: outlines.length,
           });
+          for (const diagnostic of checkpoint.teachingAnimationDiagnostics ?? []) recordQualityDiagnostic(`${safeOutline.title}：${diagnostic}`);
           const restoredOutline = checkpoint.teachingToolPlan ? { ...safeOutline, teachingToolPlan: checkpoint.teachingToolPlan } : safeOutline;
           for (const plan of restoredOutline.teachingToolPlan ?? []) {
             for (const message of findWhiteboardPlanIssues(plan, checkpoint.actions ?? [], undefined, checkpoint.teachingAnimations)) recordQualityDiagnostic(`${safeOutline.title}：${message}`);
@@ -2473,7 +2482,8 @@ async function generateClassroomInternal(
       // A bounded local repair is its own durable request. Reusing the initial
       // context would replay its saved draft or spend an already-started budget.
       const repairAiCall: AICallFn | undefined = reasoningPolicy || teachingAnimationPolicy ? async (system, prompt, images) => {
-        const repairContext = await pageCallContext(index, 'actions', whiteboardRepairFingerprint);
+        const repairContext = await pageCallContext(index, 'actions', whiteboardRepairFingerprint, undefined,
+          { kind: 'local-repair', parentInputFingerprint: actionInputFingerprint });
         const call = withCourseGenerationAiCallContext(actionAiCall, { ...repairContext,
           purpose: 'repair',
           onResponse: (response) => repairContext.onResponse({ ...response, source: teachingAnimationPolicy ? 'scene-teaching-animation-repair' : 'scene-whiteboard-repair' }),
@@ -2494,6 +2504,11 @@ async function generateClassroomInternal(
         : undefined;
       if (teachingAnimationPolicy && manuscriptVisualActions && actions && adoptedAnimations === undefined) actions = null;
       const restoredActionsValid = actions !== null;
+      const savedAnimationDiagnostics = restoredActionsPayload && typeof restoredActionsPayload === 'object'
+        ? (restoredActionsPayload as { teachingAnimationDiagnostics?: unknown }).teachingAnimationDiagnostics : undefined;
+      let adoptedAnimationDiagnostics = actions && Array.isArray(savedAnimationDiagnostics)
+        ? savedAnimationDiagnostics.filter((value): value is string => typeof value === 'string') : [];
+      for (const diagnostic of adoptedAnimationDiagnostics) recordQualityDiagnostic(`${safeOutline.title}：${diagnostic}`);
       let adoptedToolPlan = actions && restoredActionsPayload && typeof restoredActionsPayload === 'object'
         ? (restoredActionsPayload as { teachingToolPlan?: SceneOutline['teachingToolPlan'] }).teachingToolPlan
         : undefined;
@@ -2511,6 +2526,7 @@ async function generateClassroomInternal(
           actions = compiled.actions;
           adoptedToolPlan = compiled.teachingToolPlan;
           adoptedAnimations = compiled.teachingAnimations;
+          if (teachingAnimationPolicy) adoptedAnimationDiagnostics = [...new Set(compiled.issues.map((issue) => issue.message))];
           for (const issue of compiled.issues) recordQualityDiagnostic(`${safeOutline.title}：${issue.message}`);
         } else {
           actions = teachingNarration.segments.map((segment) => ({ id: segment.id, type: 'speech' as const, text: segment.text }));
@@ -2596,7 +2612,8 @@ async function generateClassroomInternal(
         ? { ...assembledScene, narrationRevision: COURSE_GENERATION_POLICY_VERSION }
         : assembledScene;
       if (manuscriptVisualActions) scene = { ...scene, visualActionRevision: visualActionVersion };
-      if (teachingAnimationPolicy && manuscriptVisualActions) scene = { ...scene, teachingAnimations: adoptedAnimations ?? [] };
+      if (teachingAnimationPolicy && manuscriptVisualActions) scene = { ...scene, teachingAnimations: adoptedAnimations ?? [],
+        ...(adoptedAnimationDiagnostics.length ? { teachingAnimationDiagnostics: adoptedAnimationDiagnostics } : {}) };
       // The section stages above compile and persist the current content and narration.
       // Reassembly still represents the same page. Retain its stable identity
       // and reuse only media whose speech ID and exact text remain unchanged.
@@ -2615,6 +2632,7 @@ async function generateClassroomInternal(
       if (manuscriptVisualActions && (!restoredActionsValid || fingerprintGenerationValue(scene.actions) !== fingerprintGenerationValue(actions))) {
         await saveStage('actions', { actions: scene.actions,
           ...(teachingAnimationPolicy ? { teachingAnimations: scene.teachingAnimations ?? [] } : {}),
+          ...(scene.teachingAnimationDiagnostics?.length ? { teachingAnimationDiagnostics: scene.teachingAnimationDiagnostics } : {}),
           ...(adoptedToolPlan ? { teachingToolPlan: adoptedToolPlan } : {}),
           ...(manuscriptVisualActions ? { visualActionRevision: visualActionVersion } : {}) }, actionInputFingerprint);
       }
@@ -2671,7 +2689,7 @@ async function generateClassroomInternal(
       allowProceduralSkill: vocationalActive,
       personalProject: requirements.pblProfile?.projectMode === 'personal',
     });
-    return canUseIndependentTeachingNarration(safe);
+    return canUseIndependentTeachingNarration(safe, input.teachingAnimationPolicy);
   });
   const contentPages = indexed.filter(({ outline, index }) => narrationPageNumbers.has(index + 1)
     || options.slideVisualProjection !== false && usesRestoredSlideAuthoring(applyOutlineFallbacks(outline, true, {
@@ -2705,7 +2723,7 @@ async function generateClassroomInternal(
     outlines.forEach((page, index) => {
       const safe = applyOutlineFallbacks(page, true, { allowProceduralSkill: vocationalActive,
         personalProject: requirements.pblProfile?.projectMode === 'personal' });
-      if (canUseIndependentTeachingNarration(safe)) narrationPageNumbers.add(index + 1);
+      if (canUseIndependentTeachingNarration(safe, input.teachingAnimationPolicy)) narrationPageNumbers.add(index + 1);
     });
     for (const stage of pageStageIds) {
       stageTotals[stage] = stage === 'narration' ? narrationPageNumbers.size : outlines.length;
@@ -2798,7 +2816,7 @@ async function generateClassroomInternal(
     const originalSectionFingerprint = sectionFingerprintFor(confirmedProgression, previousSectionActualNarration, false);
     const trialSection = trial?.outlines.filter((page) => canUseIndependentTeachingNarration(
       applyOutlineFallbacks(page, true, { allowProceduralSkill: vocationalActive,
-        personalProject: requirements.pblProfile?.projectMode === 'personal' })));
+        personalProject: requirements.pblProfile?.projectMode === 'personal' }), input.teachingAnimationPolicy));
     const trialOutlines = new Map(trialSection?.map((page) => [page.id, page]));
     // A trial always starts without preceding speech. Promotion may change its
     // global page numbers and spoken bridge, while the accepted teaching stays
@@ -2819,7 +2837,7 @@ async function generateClassroomInternal(
     const baselineSection = baseline?.outlines.filter((page) => sourceTeachingSectionId(page) === sectionId
       && canUseIndependentTeachingNarration(applyOutlineFallbacks(page, true, {
         allowProceduralSkill: vocationalActive, personalProject: requirements.pblProfile?.projectMode === 'personal',
-      })));
+      }), input.teachingAnimationPolicy));
     const baselineOutlines = new Map(baselineSection?.map((page) => [page.id, page]));
     const baselineScenes = new Map(baseline?.scenes.map((scene) => [scene.outlineId ?? scene.id, scene]));
     // Legacy stage hashes can include an authoring context no longer present in

@@ -187,9 +187,14 @@ describe('completed PPT checkpoints from the previous visual authoring policy', 
     [true, 'teaching-animation-v2'], [false, 'teaching-animation-v2'],
     [true, 'teaching-animation-v3'], [false, 'teaching-animation-v3'],
     [true, 'teaching-animation-v4'], [false, 'teaching-animation-v4'],
-  ] as const)('persists independent resources and restores them without another model call (directory manuscript=%s, policy=%s)', async (directoryManuscript, policy) => {
+    [true, 'teaching-animation-v4', true],
+    [false, 'teaching-animation-v4', false, true],
+  ] as const)('persists independent resources and restores them without another model call (directory manuscript=%s, policy=%s, source issue=%s, required plan=%s)', async (directoryManuscript, policy, missingSource: boolean = false, requiredPlan: boolean = false) => {
     const revision = policy === 'teaching-animation-v4' ? TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION : policy === 'teaching-animation-v3' ? TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION : policy === 'teaching-animation-v2' ? TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION : TEACHING_ANIMATION_VISUAL_ACTION_VERSION;
-    const source: SceneOutline = { ...page, teachingBrief: { ...page.teachingBrief!,
+    const source: SceneOutline = { ...page,
+      ...(requiredPlan ? { teachingToolPlan: [{ id: 'confirmed-board', tool: 'whiteboard' as const, required: true,
+        trigger: '解释依据时', purpose: '依据与表达的区别', content: ['独立来源支持事实判断', '表达流畅不能证明事实'] }] } : {}),
+      teachingBrief: { ...page.teachingBrief!,
       sharedContext: { learningPurpose: '理解证据与结论的区别', caseId: '', caseFacts: [], fixedWording: [], stableTerms: [], conceptBoundaries: [] },
       teachingPlan: { ...page.teachingBrief!.teachingPlan!, taskConnection: { mode: 'none', rationale: '独立解释证据关系' } },
       ...(directoryManuscript ? { manuscript: { sectionId: 'accepted-section', segmentIds: [acceptedSpeech.id] } } : {}) } };
@@ -203,13 +208,15 @@ describe('completed PPT checkpoints from the previous visual authoring policy', 
     mocks.ai.mockImplementation(async (system: string, prompt: string) => {
       if (!system.includes(policy === 'teaching-animation-v4' ? 'INDEPENDENT_TEACHING_DESIGNED_ANIMATION_V4' : policy === 'teaching-animation-v3' ? 'INDEPENDENT_TEACHING_AUTHORED_ANIMATION_V3' : policy === 'teaching-animation-v2' ? 'INDEPENDENT_TEACHING_HTML_ANIMATION_V2' : 'INDEPENDENT_TEACHING_ANIMATION_V1')) throw new Error(`Unexpected authoring stage: ${system.slice(0, 130)}`);
       const request = JSON.parse(prompt);
+      if (system.includes('LOCAL_TEACHING_ANIMATION_REPAIR')) return JSON.stringify({ pageId: request.pageId, repairs: [] });
       const speechId = request.segments[0].id;
       if (policy === 'teaching-animation-v2' || policy === 'teaching-animation-v3' || policy === 'teaching-animation-v4') return JSON.stringify({ pageId: request.pageId, cues: [], teachingAnimations: [{
+        ...(requiredPlan ? { planId: request.teachingIntent[0].id } : {}),
         ...(policy === 'teaching-animation-v3' || policy === 'teaching-animation-v4' ? { actionPolicy: 'authored-v1' } : {}),
         ...(policy === 'teaching-animation-v4' ? { visualDesign: {
           version: 'visual-evidence-v1', objective: '通过依据与表达的对照区分二者的证明作用',
           subjects: [
-            { id: 'source-claim', label: '证据依据', kind: 'text', nodeIds: ['evidence'], sourceQuote: '独立来源支持事实判断' },
+            { id: 'source-claim', label: '证据依据', kind: 'text', nodeIds: ['evidence'], sourceQuote: missingSource ? '未实际采用的来源引文' : '独立来源支持事实判断' },
             { id: 'expression-limit', label: '表达限度', kind: 'text', nodeIds: ['result'], sourceQuote: '表达流畅不能证明事实' },
           ],
           moments: [
@@ -246,15 +253,27 @@ describe('completed PPT checkpoints from the previous visual authoring policy', 
     const configured = { ...input, teachingSourceContext: '独立来源支持事实判断，表达流畅不能证明事实。',
       whiteboardTeachingPolicy: 'reasoning-board-v1' as const, teachingAnimationPolicy: policy };
     const first = await generateClassroom(configured, callbacks);
-    expect(mocks.ai).toHaveBeenCalledOnce();
+    expect(mocks.ai).toHaveBeenCalledTimes(missingSource ? 2 : 1);
     expect(first.scenes[0].teachingAnimations).toHaveLength(1);
     expect(first.scenes[0].visualActionRevision).toBe(revision);
     expect(first.scenes[0].actions?.some((action) => action.type.startsWith('wb_'))).toBe(false);
     expect(first.scenes[0].actions?.flatMap((action) => action.type === 'speech' && action.text ? [action.text] : []).join('')).toBe(acceptedSpeech.text);
+    if (requiredPlan) {
+      expect(first.scenes[0].teachingAnimations?.[0].planId).toBe('confirmed-board');
+      expect(first.scenes[0].teachingToolPlan).toEqual(source.teachingToolPlan);
+      expect(mocks.ai.mock.calls[0][0]).toContain('INDEPENDENT_TEACHING_DESIGNED_ANIMATION_V4');
+      expect(JSON.parse(mocks.ai.mock.calls[0][1]).planningDecision).toBe('animation');
+    }
     const saved = migrated.mock.calls.find((call) => call[1] === 'actions');
     if (!saved) throw new Error('Independent resource checkpoint was not saved');
     expect(saved[2]).toMatchObject({ teachingAnimations: first.scenes[0].teachingAnimations,
       visualActionRevision: revision });
+    const sourceDiagnostic = '依据未出现在实际采用的来源中';
+    if (missingSource) {
+      expect(first.qualityReport.warnings.some((warning) => warning.includes(sourceDiagnostic))).toBe(true);
+      expect(first.scenes[0].teachingAnimationDiagnostics?.some((warning) => warning.includes(sourceDiagnostic))).toBe(true);
+      expect(saved[2]).toMatchObject({ teachingAnimationDiagnostics: first.scenes[0].teachingAnimationDiagnostics });
+    }
     mocks.ai.mockClear().mockRejectedValue(new Error('unexpected model call after valid resource checkpoint'));
     const second = await generateClassroom(configured, { ...callbacks,
       loadSceneStageCheckpoint: (outline, stage, modelFingerprint, inputFingerprint) => stage === 'actions'
@@ -263,6 +282,16 @@ describe('completed PPT checkpoints from the previous visual authoring policy', 
     });
     expect(mocks.ai).not.toHaveBeenCalled();
     expect(second.scenes[0].teachingAnimations).toEqual(first.scenes[0].teachingAnimations);
+    if (missingSource) {
+      expect(second.scenes[0].teachingAnimationDiagnostics).toEqual(first.scenes[0].teachingAnimationDiagnostics);
+      expect(second.qualityReport.warnings.some((warning) => warning.includes(sourceDiagnostic))).toBe(true);
+      const completed = await generateClassroom(configured, { ...callbacks,
+        loadSceneCheckpoint: () => structuredClone(first.scenes[0]),
+      });
+      expect(mocks.ai).not.toHaveBeenCalled();
+      expect(completed.scenes[0].teachingAnimations).toEqual(first.scenes[0].teachingAnimations);
+      expect(completed.qualityReport.warnings.some((warning) => warning.includes(sourceDiagnostic))).toBe(true);
+    }
   });
 
   it('restores the old layout-only content stage and its media without a model call', async () => {

@@ -1,5 +1,6 @@
 import type { SceneOutline } from '@/lib/openmaic/types/generation';
-import { fingerprintGenerationValue, fingerprintSceneOutline, type SceneGenerationCheckpointStage } from './page-checkpoints';
+import { fingerprintGenerationValue, fingerprintSceneOutline, sceneStageRequestCheckpointKey,
+  type SceneGenerationCheckpointStage, type SceneStageAttemptSnapshot } from './page-checkpoints';
 import { COURSE_FIRST_PASS_CONTRACT_VERSION } from './first-pass-policy';
 
 export const AUTHORING_RESPONSE_PREFIX = 'authoring-response:';
@@ -23,6 +24,7 @@ export type AuthoringResponseCheckpoint = {
   outlineFingerprint: string;
   modelFingerprint: string;
   inputFingerprint?: string;
+  requestScoped?: true;
   source: string;
   text: string;
   /** False means an interrupted provider stream, even if its text looks parseable. */
@@ -30,6 +32,26 @@ export type AuthoringResponseCheckpoint = {
   systemCharacters: number;
   promptCharacters: number;
 };
+
+/** The old singleton and every exact new request must survive one reload. */
+export function indexSceneStageAuthoringCheckpoints(input: { stageAttempts: readonly unknown[];
+  authoringResponses: readonly unknown[] }) {
+  const attempts = new Map<string, SceneStageAttemptSnapshot>();
+  const responses = new Map<string, AuthoringResponseCheckpoint>();
+  const index = <T extends { pageKey: string; stage: SceneGenerationCheckpointStage; inputFingerprint?: string;
+    requestScoped?: true }>(rows: readonly unknown[], target: Map<string, T>) => {
+    for (const value of rows) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+      const saved = value as T & { schemaVersion?: number };
+      if (saved.schemaVersion !== 1 || typeof saved.pageKey !== 'string' || typeof saved.stage !== 'string') continue;
+      const key = saved.requestScoped === true ? sceneStageRequestCheckpointKey(saved.pageKey, saved.stage, saved.inputFingerprint)
+        : `${saved.pageKey}:${saved.stage}`;
+      target.set(key, saved);
+    }
+  };
+  index(input.stageAttempts, attempts); index(input.authoringResponses, responses);
+  return { stageAttemptCheckpoints: attempts, authoringResponses: responses };
+}
 
 export function restoreAuthoringResponse(input: {
   outline: SceneOutline;

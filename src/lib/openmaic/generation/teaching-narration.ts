@@ -1,4 +1,4 @@
-import { isTeachingAnimationPolicy, teachingAnimationNarrationGuidance } from '../teaching-animation/policy';
+import { isTeachingAnimationPolicy, teachingAnimationNarrationGuidance, type TeachingAnimationPolicy } from '../teaching-animation/policy';
 import { loadSnippet } from '@openmaic/lib/prompts';
 import { createLogger } from '@openmaic/lib/logger';
 import type { GeneratedSlideContent, SceneOutline, UserRequirements } from '@openmaic/lib/types/generation';
@@ -397,15 +397,17 @@ export function groundPreviousPageNarrationLead(
   return `${groundedPageTransition(previous, current)}${suffix}`;
 }
 
-/** Keep explicit whiteboard/widget/video playback contracts on their native path. */
-export function canUseIndependentTeachingNarration(outline: SceneOutline): boolean {
+/** Pinned animation jobs fulfill existing whiteboard intents from saved speech;
+ * legacy boards, widgets and video playback retain their native action path. */
+export function canUseIndependentTeachingNarration(outline: SceneOutline, teachingAnimationPolicy?: TeachingAnimationPolicy): boolean {
   if (outline.teachingBrief?.manuscript) return outline.type === 'slide' && outline.audience !== 'teacher';
   return outline.type === 'slide'
     && outline.audience !== 'teacher'
     && outline.generationPurpose === 'knowledge-teaching'
     && hasCurrentTeachingBrief(outline)
     && !outline.teachingToolPlan?.some((item) => item.required !== false
-      && item.tool !== 'spotlight' && item.tool !== 'laser-pointer')
+      && item.tool !== 'spotlight' && item.tool !== 'laser-pointer'
+      && !(item.tool === 'whiteboard' && isTeachingAnimationPolicy(teachingAnimationPolicy)))
     && !outline.mediaGenerations?.some((request) => request.type === 'video')
     && !(outline.timingPlan?.videoSec && outline.timingPlan.videoSec > 0);
 }

@@ -1491,6 +1491,33 @@ describe('independent first-pass teaching narration', () => {
     expect(canUseIndependentTeachingNarration({ ...page, teachingBrief: { ...page.teachingBrief!, designVersion: 'outdated' } })).toBe(false);
   });
 
+  it.each(['teaching-animation-v1', 'teaching-animation-v2', 'teaching-animation-v3', 'teaching-animation-v4'] as const)(
+    'routes an existing required whiteboard intent through saved narration only for a pinned %s job', (policy) => {
+      const page: SceneOutline = { ...outline(), generationPurpose: 'knowledge-teaching', audience: 'student',
+        teachingToolPlan: [{ id: 'required-board', tool: 'whiteboard', required: true,
+          trigger: '讲清重难点时', purpose: '展示判断依据', content: ['先观察条件，再解释结论'] }] };
+      const before = structuredClone(page);
+      expect(page.teachingBrief?.manuscript).toBeUndefined();
+      expect(canUseIndependentTeachingNarration(page)).toBe(false);
+      expect(canUseIndependentTeachingNarration(page, policy)).toBe(true);
+      expect(page).toEqual(before);
+    });
+
+  it.each(['widget', 'video-generation', 'video-timing', 'quiz', 'teacher', 'stale-brief'] as const)(
+    'does not broaden the %s boundary when an animation-pinned page already requires a whiteboard', (boundary) => {
+      const page: SceneOutline = { ...outline(), generationPurpose: 'knowledge-teaching', audience: 'student',
+        teachingToolPlan: [{ id: 'required-board', tool: 'whiteboard', required: true,
+          trigger: '解释时', purpose: '推演关系', content: ['原有关系'] }] };
+      if (boundary === 'widget') page.teachingToolPlan!.push({ tool: 'interactive-widget', required: true,
+        trigger: '操作时', purpose: '保留真实交互', content: ['操作结果'] });
+      if (boundary === 'video-generation') page.mediaGenerations = [{ type: 'video', prompt: '观察实际过程', elementId: 'video-a' }];
+      if (boundary === 'video-timing') page.timingPlan = buildTtsTimingPlan({ targetDurationSec: 60, videoSec: 10 });
+      if (boundary === 'quiz') page.type = 'quiz';
+      if (boundary === 'teacher') page.audience = 'teacher';
+      if (boundary === 'stale-brief') page.teachingBrief = { ...page.teachingBrief!, designVersion: 'outdated' };
+      expect(canUseIndependentTeachingNarration(page, 'teaching-animation-v4')).toBe(false);
+    });
+
   it('generates once from shared plan, evidence and learner context without slide dependency', async () => {
     const aiCall = vi.fn().mockResolvedValue(JSON.stringify(raw()));
     const result = await generateTeachingNarration({

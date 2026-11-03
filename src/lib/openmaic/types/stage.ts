@@ -160,7 +160,7 @@ export type AppScene = DslScene<Action, SceneContent> & PblSceneMetadata & {
   visualActionRevision?: string;
   /** Topic-specific generated animation resources bound to immutable narration. */
   teachingAnimations?: TeachingAnimationResource[];
-  /** Media-stage binding diagnostics retained with the playable first draft. */
+  /** Authoring and media diagnostics retained through checkpoint restoration. */
   teachingAnimationDiagnostics?: string[];
 };
 export type Scene = AppScene;
