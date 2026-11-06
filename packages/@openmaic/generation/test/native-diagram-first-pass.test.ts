@@ -5,7 +5,7 @@ import { compileMeasuredDiagramComponent, DiagramAllocationError } from '../src/
 import type { SceneOutline } from '../src/outline-types.js';
 import type { TextMeasure } from '../src/text-layout-compiler.js';
 import type { AICallFn } from '../src/index.js';
-import { previousUnmeasuredDiagramPrompt, restoredComponentAuthoringContract } from '../src/restored-component-authoring-contract.js';
+import { previousUnmeasuredDiagramPrompt, previousMeasuredDiagramPrefixPrompts, restoredComponentAuthoringContract, isPreviousMeasuredDiagramPrompt } from '../src/restored-component-authoring-contract.js';
 
 const measure: TextMeasure = ({ text, fontSize, padding, lineHeight }) => ({
   naturalWidth: [...text].reduce((width, char) => width + fontSize * (/\s/u.test(char) ? 0.25 : /[\dA-Za-z?]/u.test(char) ? 0.5 : 1), 0),
@@ -22,8 +22,148 @@ const branch = { topology: 'branch' as const,
 const stages = ['教学目标分析', '情境创设', '信息资源设计', '自主学习设计', '协作学习环境设计', '学习效果评价设计', '强化练习设计'];
 const sequence = { topology: 'sequence' as const, nodes: stages.map((label, i) => ({ id: `step${i + 1}`, label: `${i + 1} ${label}` })),
   edges: stages.slice(1).map((_, i) => ({ from: `step${i + 1}`, to: `step${i + 2}` })) };
+const convergingBranch = { topology: 'branch' as const,
+  nodes: [{ id: 'top', label: '物体上端' }, { id: 'bottom', label: '物体下端' }, { id: 'hole', label: '小孔' },
+    { id: 'screen-bottom', label: '屏的下部' }, { id: 'screen-top', label: '屏的上部' }],
+  edges: [{ from: 'top', to: 'hole', label: '穿过小孔' }, { from: 'bottom', to: 'hole', label: '穿过小孔' },
+    { from: 'hole', to: 'screen-bottom', label: '到达下部' }, { from: 'hole', to: 'screen-top', label: '到达上部' }] };
 
 describe('native diagrams in the original single-response generation path', () => {
+  it('continues with all original graph content and a true review marker when every measured layout candidate is too small', async () => {
+    const failure = vi.fn();
+    const oversized = { topology: 'graph' as const,
+      nodes: [{ id: 'huge-start', label: '原始观察资料和必要条件'.repeat(28) },
+        { id: 'huge-end', label: '完整分析过程和真实结果'.repeat(28) }],
+      edges: [{ from: 'huge-start', to: 'huge-end', label: '基于全部真实证据' }] };
+    const measured: TextMeasure = ({ text, width, fontSize, padding, lineHeight }) => {
+      const capacity = Math.max(1, Math.floor((width - padding * 2) / fontSize));
+      const lines = text.split('\n').flatMap((line) => line.match(new RegExp(`.{1,${capacity}}`, 'gu')) ?? ['']);
+      return { naturalWidth: [...text].length * fontSize, height: padding * 2 + lines.length * fontSize * lineHeight, lines };
+    };
+    const ai = vi.fn().mockResolvedValue(JSON.stringify({ components: [
+      { kind: 'diagram', left: 60, top: 154, width: 880, height: 110, ...oversized },
+    ] }));
+    const content = await generateSceneContent(page, ai, { componentAuthoring: true, slideAuthoring: 'native',
+      preserveNativeComposition: true, retainDiagramDraftOnAllocationFailure: true, textMeasure: measured, onFailure: failure });
+    expect(failure).not.toHaveBeenCalled();
+    expect(ai).toHaveBeenCalledOnce();
+    if (!content || !('elements' in content)) throw new Error('Expected complete review draft');
+    expect(content.relationshipPresentation!.validation?.status).toBe('needs-review');
+    expect(content.qualityDiagnostics).toEqual(expect.arrayContaining([expect.stringContaining('without a fit claim')]));
+    expect(content.relationshipPresentation!.regions[0]!.nodes).toEqual(oversized.nodes);
+    expect(content.relationshipPresentation!.regions[0]!.edges).toEqual([expect.objectContaining(oversized.edges[0])]);
+    expect(content).not.toHaveProperty('continuationPages');
+    for (const node of oversized.nodes) expect(content.elements.some((element) => element.type === 'shape'
+      && element.text?.content.includes(node.label))).toBe(true);
+  });
+
+  it('keeps a later diagram review marker when an earlier diagram compiled with a verified native allocation', async () => {
+    const failure = vi.fn();
+    const measured: TextMeasure = ({ text, width, fontSize, padding, lineHeight }) => {
+      const capacity = Math.max(1, Math.floor((width - padding * 2) / fontSize));
+      const lines = text.split('\n').flatMap((line) => line.match(new RegExp(`.{1,${capacity}}`, 'gu')) ?? ['']);
+      return { naturalWidth: [...text].length * fontSize, height: padding * 2 + lines.length * fontSize * lineHeight, lines };
+    };
+    const ai = vi.fn().mockResolvedValue(JSON.stringify({ components: [
+      { kind: 'diagram', topology: 'graph', left: 60, top: 154, width: 320, height: 100,
+        nodes: [{ id: 'before', label: '观察' }, { id: 'after', label: '比较' }], edges: [{ from: 'before', to: 'after' }] },
+      { kind: 'diagram', topology: 'graph', left: 60, top: 300, width: 880, height: 110,
+        nodes: [{ id: 'huge-start', label: '全部真实观察资料'.repeat(40) },
+          { id: 'huge-end', label: '必要条件和原始结论'.repeat(40) }],
+        edges: [{ from: 'huge-start', to: 'huge-end', label: '真实关系' }] },
+    ] }));
+    const content = await generateSceneContent(page, ai, { componentAuthoring: true, slideAuthoring: 'native',
+      preserveNativeComposition: true, retainDiagramDraftOnAllocationFailure: true, textMeasure: measured, onFailure: failure });
+    expect(failure).not.toHaveBeenCalled();
+    if (!content || !('elements' in content)) throw new Error('Expected both complete graph drafts');
+    expect(content.relationshipPresentation!.regions).toHaveLength(2);
+    expect(content.relationshipPresentation!.regions[0]!.mode).toBe('diagram');
+    expect(content.relationshipPresentation!.validation).toMatchObject({ status: 'needs-review',
+      diagnostics: expect.arrayContaining([expect.stringContaining('without a fit claim')]) });
+    expect(content.elements.find((element) => element.id === 'first-pass-component-0-node-before'))
+      .toMatchObject({ type: 'shape', text: { content: expect.stringContaining('观察') } });
+    expect(ai).toHaveBeenCalledOnce();
+  });
+
+  it('recognizes only complete published historical contracts whose old rectangles remain feasible', () => {
+    const outline = { ...page, visualIntent: { representation: 'native-diagram' as const, observationGoal: '原关系', diagram: branch } };
+    const wrap = (choices: Array<{ width: number; height: number }>) => `complete source\n${restoredComponentAuthoringContract(outline, choices).user}\nfull manuscript`;
+    const current = wrap([{ width: 900, height: 160 }, { width: 700, height: 160 }, { width: 600, height: 200 }, { width: 440, height: 280 }]);
+    const previous = wrap([{ width: 900, height: 240 }, { width: 700, height: 240 }, { width: 600, height: 280 }]);
+    expect(isPreviousMeasuredDiagramPrompt(outline, current, previous)).toBe(true);
+    // Empty historical advice is recognized only as a stored complete typed
+    // contract; no new empty request identity is inferred by prefix recovery.
+    expect(isPreviousMeasuredDiagramPrompt(outline, current, wrap([]))).toBe(true);
+    expect(isPreviousMeasuredDiagramPrompt(outline, wrap([]), current)).toBe(false);
+    expect(previousMeasuredDiagramPrefixPrompts(outline, current)).not.toContain(wrap([]));
+    for (const candidate of [previous + 'changed source', previous.replace('complete source', 'other source'),
+      previous.replace('Choose one complete', 'Choose anything'), previous + previous, current,
+      wrap([{ width: 600, height: 150 }]), wrap([{ width: 700, height: 240 }, { width: 10, height: 10 }]),
+      wrap([{ width: 900, height: 240 }, { width: 900, height: 240 }]),
+      wrap(Array.from({ length: 9 }, (_, i) => ({ width: 900 - i, height: 240 })))]) {
+      expect(isPreviousMeasuredDiagramPrompt(outline, current, candidate)).toBe(false);
+    }
+    expect(isPreviousMeasuredDiagramPrompt({ ...outline, visualIntent: { ...outline.visualIntent,
+      diagram: { ...branch, nodes: branch.nodes.map(node => ({ ...node, label: node.label + 'changed' })) } } }, current, previous)).toBe(false);
+  });
+  it('reconstructs only bounded exact published nonempty feasible-candidate prefixes', () => {
+    const outline = { ...page, visualIntent: { representation: 'native-diagram' as const, observationGoal: '原关系', diagram: branch } };
+    const choices = [{ width: 900, height: 360 }, { width: 700, height: 360 }, { width: 600, height: 360 }];
+    const wrap = (contract: string) => `original complete source\n${contract}\nimmutable narration`;
+    const current = wrap(restoredComponentAuthoringContract(outline, choices).user);
+    expect(previousMeasuredDiagramPrefixPrompts(outline, current)).toEqual([
+      wrap(restoredComponentAuthoringContract(outline, choices.slice(0, 2)).user),
+      wrap(restoredComponentAuthoringContract(outline, choices.slice(0, 1)).user),
+    ]);
+    // Never infer other rectangles, reorder choices, or strip arbitrary text.
+    expect(previousMeasuredDiagramPrefixPrompts(outline, current)).not.toContain(
+      wrap(restoredComponentAuthoringContract(outline, [choices[1]!]).user));
+    expect(previousMeasuredDiagramPrefixPrompts(outline, current + current)).toEqual([]);
+    expect(previousMeasuredDiagramPrefixPrompts(outline, current.replace('Choose one complete', 'Choose anything'))).toEqual([]);
+    expect(previousMeasuredDiagramPrefixPrompts({ ...outline, visualIntent: { ...outline.visualIntent,
+      diagram: { ...branch, nodes: branch.nodes.map(node => ({ ...node, label: node.label + 'changed' })) } } }, current)).toEqual([]);
+    for (const bad of [[], [choices[0]!], Array.from({ length: 9 }, (_, i) => ({ width: 900 - i, height: 360 })),
+      [choices[0]!, choices[0]!], [{ width: -1, height: 360 }, choices[1]!]]) {
+      expect(previousMeasuredDiagramPrefixPrompts(outline, wrap(restoredComponentAuthoringContract(outline, bad).user))).toEqual([]);
+    }
+  });
+  it('reconstructs only the former empty-allocation advice for a valid converging branch', () => {
+    const outline: SceneOutline = { ...page, visualIntent: { representation: 'native-diagram',
+      observationGoal: '两条光路穿过共同小孔', diagram: convergingBranch } };
+    const wrap = (advice: string) => `原始来源和页面范围\n${advice}\n已确认完整讲稿`;
+    const current = wrap(restoredComponentAuthoringContract(outline, [{ width: 880, height: 330 }]).user);
+    const previous = wrap(restoredComponentAuthoringContract(outline).user);
+    const before = structuredClone(outline);
+    expect(previousUnmeasuredDiagramPrompt(outline, current)).toBe(previous);
+    expect(previous).toBe(current.replace('before an optional selected annotation: [{"width":880,"height":330}]',
+      'before an optional selected annotation: []'));
+    expect(outline).toEqual(before);
+    expect(previousUnmeasuredDiagramPrompt(outline, previous)).toBeNull();
+    expect(previousUnmeasuredDiagramPrompt(outline, current + current)).toBeNull();
+    expect(previousUnmeasuredDiagramPrompt(outline, current.replace('Choose one complete', 'Use any'))).toBeNull();
+    expect(previousUnmeasuredDiagramPrompt({ ...outline, visualIntent: { ...outline.visualIntent!,
+      diagram: { ...convergingBranch, nodes: convergingBranch.nodes.map((node, index) => index === 0
+        ? { ...node, label: '另一物体' } : node) } } }, current)).toBeNull();
+  });
+
+  it.each([
+    ['unknown endpoint', { ...convergingBranch, edges: [...convergingBranch.edges, { from: 'top', to: 'unknown' }] }],
+    ['duplicate node', { ...convergingBranch, nodes: [...convergingBranch.nodes, convergingBranch.nodes[0]!] }],
+    ['duplicate edge', { ...convergingBranch, edges: [...convergingBranch.edges, convergingBranch.edges[0]!] }],
+    ['isolated node', { ...convergingBranch, nodes: [...convergingBranch.nodes, { id: 'isolated', label: '孤立' }] }],
+    ['disconnected chains', { topology: 'branch' as const,
+      nodes: [{ id: 'a', label: '甲' }, { id: 'b', label: '乙' }, { id: 'c', label: '丙' }, { id: 'd', label: '丁' }],
+      edges: [{ from: 'a', to: 'b' }, { from: 'c', to: 'd' }] }],
+    ['cycle with two roots', { ...convergingBranch, edges: [...convergingBranch.edges, { from: 'screen-bottom', to: 'hole' }] }],
+    ['self edge', { ...convergingBranch, edges: [...convergingBranch.edges, { from: 'top', to: 'top' }] }],
+    ['single-root branch', branch],
+    ['multi-root sequence', { ...convergingBranch, topology: 'sequence' as const }],
+  ])('does not reconstruct empty-allocation requests for %s', (_name, diagram) => {
+    const outline: SceneOutline = { ...page, visualIntent: { representation: 'native-diagram', observationGoal: '保留真实拓扑', diagram } };
+    const prompt = restoredComponentAuthoringContract(outline, [{ width: 880, height: 330 }]).user;
+    expect(previousUnmeasuredDiagramPrompt(outline, prompt)).toBeNull();
+  });
+
   it('replays an authoritative explicit fork mislabeled sequence without adding a sibling transition', async () => {
     const plan = { topology: 'sequence' as const,
       nodes: [{ id: 'wet', label: '湿布或水迹' }, { id: 'dry', label: '水迹变小、湿布变干' }, { id: 'vapor', label: '看不见的水蒸气进入空气' }],
@@ -231,5 +371,30 @@ describe('native diagrams in the original single-response generation path', () =
     expect(ai).toHaveBeenCalledOnce();
     if (!result || !('elements' in result)) throw new Error('Expected native single-response slide');
     expect(result.qualityDiagnostics ?? []).toEqual([]);
+  });
+});
+
+
+describe('source graph failures stop before page authoring', () => {
+  it('reports the source outline identity and does not call the provider or layout measurement', async () => {
+    const outline: SceneOutline = { ...page, id: 'invalid-source-graph', visualIntent: {
+      representation: 'native-diagram', observationGoal: '保留真实来源关系',
+      diagram: { topology: 'graph', nodes: [{ id: 'a', label: '输入' }, { id: 'b', label: '输出' }],
+        edges: [{ from: 'a', to: 'typo' }] } } };
+    const ai = vi.fn<AICallFn>(), measurement = vi.fn(measure);
+    await expect(generateSceneContent(outline, ai, { componentAuthoring: true, textMeasure: measurement }))
+      .rejects.toMatchObject({ name: 'DiagramValidationError', code: 'diagram-edge-endpoint',
+        stage: 'diagram', artifactId: outline.id });
+    expect(ai).not.toHaveBeenCalled();
+    expect(measurement).not.toHaveBeenCalled();
+  });
+
+  it('adds the current graph capability only for new graph plans in the archived native profile', () => {
+    const legacy = restoredComponentAuthoringContract({ visualIntent: { representation: 'native-diagram', observationGoal: '', diagram: branch } });
+    const current = restoredComponentAuthoringContract({ visualIntent: { representation: 'native-diagram', observationGoal: '',
+      diagram: { ...branch, topology: 'graph' } } });
+    expect(legacy.system).not.toContain('Use topology=graph');
+    expect(current.system).toContain('Use topology=graph');
+    expect(current.system).toContain('Endpoints reference node IDs');
   });
 });

@@ -24,6 +24,29 @@ const TOOL_KINDS = new Set<TeachingToolKind>([
   'interactive-widget',
 ]);
 
+/** Apply the teacher's opt-out to fresh output and restored scene checkpoints. */
+export function withoutInteractiveWhiteboard<T extends {
+  teachingToolPlan?: TeachingToolPlanItem[];
+  actions?: Action[];
+  whiteboard?: unknown[];
+  whiteboards?: unknown[];
+  teachingAnimations?: TeachingAnimationResource[];
+  teachingAnimationGeneration?: unknown;
+  teachingAnimationAudits?: unknown;
+  teachingAnimationDiagnostics?: string[];
+}>(value: T): T {
+  const result = { ...value };
+  if (result.teachingToolPlan) result.teachingToolPlan = result.teachingToolPlan.filter((plan) => plan.tool !== 'whiteboard');
+  if (result.actions) result.actions = result.actions.filter((action) => !isWhiteboardAction(action));
+  delete result.whiteboard;
+  delete result.whiteboards;
+  delete result.teachingAnimations;
+  delete result.teachingAnimationGeneration;
+  delete result.teachingAnimationAudits;
+  delete result.teachingAnimationDiagnostics;
+  return result;
+}
+
 function cleanText(value: unknown, maxLength = 240): string {
   return typeof value === 'string' ? value.trim().slice(0, maxLength) : '';
 }
@@ -119,6 +142,7 @@ export function normalizeTeachingToolPlan(
 export function ensureTeachingToolPlans(
   outlines: ReadonlyArray<SceneOutline>,
   policy?: import('../teaching-animation/policy').TeachingAnimationPolicy,
+  enableInteractiveWhiteboard?: boolean,
 ): SceneOutline[] {
   return outlines.map((outline) => {
     // The action generators only implement planned tools for student-facing
@@ -127,9 +151,13 @@ export function ensureTeachingToolPlans(
     if (outline.audience === 'teacher' || (outline.type !== 'slide' && outline.type !== 'interactive')) {
       return { ...outline, teachingToolPlan: undefined };
     }
-    const normalized = normalizeTeachingToolPlan(outline.teachingToolPlan);
+    const normalized = normalizeTeachingToolPlan(outline.teachingToolPlan)
+      .filter((plan) => enableInteractiveWhiteboard !== false || plan.tool !== 'whiteboard');
     if (normalized.length > 0) return { ...outline, teachingToolPlan: normalized };
-    if ((policy === 'teaching-animation-v3' || policy === 'teaching-animation-v4') && Array.isArray(outline.teachingToolPlan)) {
+    if (enableInteractiveWhiteboard === false && Array.isArray(outline.teachingToolPlan)) {
+      return { ...outline, teachingToolPlan: [] };
+    }
+    if (['teaching-animation-v3', 'teaching-animation-v4', 'teaching-animation-v5', 'teaching-animation-v6'].includes(String(policy)) && Array.isArray(outline.teachingToolPlan)) {
       return { ...outline, teachingToolPlan: [] };
     }
 
@@ -179,7 +207,10 @@ export function formatTeachingToolPlanForPrompt(outline: SceneOutline): string {
 
 /** An explicit plan without a board is a decision to keep this explanation on
  * the PPT. An absent plan is still undecided, rather than a fabricated ban. */
-export function teachingAnimationPlanningDecision(outline: Pick<SceneOutline, 'teachingToolPlan'>): 'unplanned' | 'ppt' | 'animation' {
+export function teachingAnimationPlanningDecision(outline: Pick<SceneOutline, 'teachingToolPlan' | 'teachingBrief'>): 'unplanned' | 'ppt' | 'animation' {
+  const surface = outline.teachingBrief?.teachingPlan?.teachingSurface;
+  if (surface === 'animation' || surface === 'mixed') return 'animation';
+  if (surface === 'ppt') return 'ppt';
   if (!Array.isArray(outline.teachingToolPlan)) return 'unplanned';
   return normalizeTeachingToolPlan(outline.teachingToolPlan).some((item) => item.tool === 'whiteboard')
     ? 'animation' : 'ppt';

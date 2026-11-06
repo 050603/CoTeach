@@ -2,7 +2,7 @@
 
 import { useRef, useState, useEffect, type RefObject } from 'react';
 import { useCanvasStore } from '@openmaic/lib/store/canvas';
-import { useSceneSelector } from '@openmaic/lib/contexts/scene-context';
+import { useSceneData, useSceneSelector } from '@openmaic/lib/contexts/scene-context';
 import { useKeyboardStore } from '@openmaic/lib/store/keyboard';
 import { useViewportSize } from './hooks/useViewportSize';
 import { useSelectElement } from './hooks/useSelectElement';
@@ -24,7 +24,10 @@ import { ElementCreateSelection } from './ElementCreateSelection';
 import { ShapeCreateCanvas } from './ShapeCreateCanvas';
 import { Ruler } from './Ruler';
 import { GridLines } from './GridLines';
-import type { PPTElement } from '@openmaic/dsl';
+import type { PPTElement, Slide } from '@openmaic/dsl';
+import { useStageStore } from '@openmaic/lib/store/stage';
+import { projectRelationshipSlide } from '@openmaic/lib/relationship-presentation';
+import { relationshipPageScope, useRelationshipPresentationStore } from '@openmaic/lib/store/relationship-presentation';
 import type { AlignmentLineProps } from '@openmaic/lib/types/edit';
 import type { ContextmenuItem } from './EditableElement';
 import type { SlideContent } from '@openmaic/lib/types/stage';
@@ -65,6 +68,11 @@ export function Canvas({ slideRootRef }: CanvasProps) {
   const canvasRef = useRef<HTMLDivElement>(null);
   const internalViewportRef = useRef<HTMLDivElement>(null);
   const viewportRef = slideRootRef ?? internalViewportRef;
+  const { sceneId } = useSceneData<SlideContent>();
+  const stageId = useStageStore((state) => state.scenes.find((scene) => scene.id === sceneId)?.stageId);
+  const relationshipScope = relationshipPageScope(stageId, sceneId);
+  const relationshipFrameIndex = useRelationshipPresentationStore((state) => state.scope === relationshipScope ? state.frameIndex : 0);
+  const canvas = useSceneSelector<SlideContent, Slide>((content) => content.canvas);
 
   // Subscribe to specific parts for performance optimization
   const elements = useSceneSelector<SlideContent, PPTElement[]>(
@@ -94,6 +102,11 @@ export function Canvas({ slideRootRef }: CanvasProps) {
   // Local element list for drag/scale/rotate operations
   const elementListRef = useRef<PPTElement[]>(elements || []);
   const [elementList, setElementList] = useState<PPTElement[]>(elements || []);
+  // Keep the complete native list for mutation hooks: replacing it with a
+  // projected frame would delete the other steps on the next drag or save.
+  const visibleElements = projectRelationshipSlide({ ...canvas, elements: elementList }, relationshipFrameIndex).elements;
+  const visibleElementListRef = useRef(visibleElements);
+  useEffect(() => { visibleElementListRef.current = visibleElements; }, [visibleElements]);
 
   // Sync store elements to local state
   useEffect(() => {
@@ -113,11 +126,11 @@ export function Canvas({ slideRootRef }: CanvasProps) {
   const { dragElement } = useDragElement(elementListRef, setElementList, setAlignmentLines);
 
   // Element selection
-  const { selectElement } = useSelectElement(elementListRef, dragElement);
+  const { selectElement } = useSelectElement(visibleElementListRef, dragElement);
 
   // Mouse selection
   const { mouseSelection, mouseSelectionVisible, mouseSelectionQuadrant, updateMouseSelection } =
-    useMouseSelection(elementListRef, viewportRef);
+    useMouseSelection(visibleElementListRef, viewportRef);
 
   // Element operations
   const { scaleElement, scaleMultiElement } = useScaleElement(
@@ -281,7 +294,7 @@ export function Canvas({ slideRootRef }: CanvasProps) {
               )}
 
               {/* Single element operations */}
-              {elementList.map(
+              {visibleElements.map(
                 (element: PPTElement) =>
                   !hiddenElementIdList.includes(element.id) && (
                     <Operate
@@ -329,7 +342,7 @@ export function Canvas({ slideRootRef }: CanvasProps) {
               )}
 
               {/* Render all elements */}
-              {elementList.map((element: PPTElement, index: number) =>
+              {visibleElements.map((element: PPTElement, index: number) =>
                 !hiddenElementIdList.includes(element.id) ? (
                   <EditableElement
                     key={element.id}

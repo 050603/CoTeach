@@ -26,6 +26,7 @@
  */
 
 import { createOpenAI } from '@ai-sdk/openai';
+import { registerModelProviderIdentity } from './model-provider-identity';
 import { shouldBypassProxy } from '@/lib/network/proxy-routing';
 import { createAzure } from '@ai-sdk/azure';
 import { createAnthropic } from '@ai-sdk/anthropic';
@@ -2029,6 +2030,8 @@ export function getModel(config: ModelConfig): ModelWithInfo {
   const modelInfo = findModelById(config.providerId, provider?.models, config.modelId) || null;
 
   model = adaptLegacyLanguageModelFileData(model);
+  registerModelProviderIdentity(model, { ...config, baseUrl: config.baseUrl || provider?.defaultBaseUrl,
+    outputTokenCeiling: modelInfo?.outputWindow, contextTokenCeiling: modelInfo?.contextWindow });
   return { model, modelInfo };
 }
 

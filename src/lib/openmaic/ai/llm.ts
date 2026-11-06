@@ -8,6 +8,8 @@ import { startClassroomAiCall } from '@/lib/observability/classroom-ai';
 
 import { generateText, streamText } from 'ai';
 import type { GenerateTextResult, JSONValue, LanguageModel, LanguageModelUsage, StreamTextResult } from 'ai';
+import { scheduledLanguageModel } from './scheduled-language-model';
+import { modelProviderIdentity } from './model-provider-identity';
 import { createLogger } from '@openmaic/lib/logger';
 import { PROVIDERS } from './providers';
 import { thinkingContext } from './thinking-context';
@@ -83,7 +85,7 @@ function retainModelOutput(error: unknown, text: string, reasoningCharacters = 0
   const record = error && typeof error === 'object' ? error as Record<string, unknown> : undefined;
   const wrapped = new Error(typeof record?.message === 'string' ? record.message : String(error), { cause: error });
   wrapped.name = typeof record?.name === 'string' ? record.name : 'Error';
-  for (const key of ['code', 'status', 'statusCode', 'status_code', 'isRetryable'] as const) {
+  for (const key of ['code', 'status', 'statusCode', 'status_code', 'isRetryable', 'finishReason'] as const) {
     if (record?.[key] !== undefined) Object.assign(wrapped, { [key]: record[key] });
   }
   Object.assign(wrapped, {
@@ -336,8 +338,8 @@ export async function callLLM<T extends GenerateTextParams>(
   execution: { bypassCourseGenerationLimit?: boolean } = {},
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
 ): Promise<GenerateTextResult<any, any, any>> {
-  const run = () => callLLMWithoutCourseLimit(params, source, retryOptions, thinking);
-  return withClassroomAiCapacity(() => execution.bypassCourseGenerationLimit
+  const run = () => callLLMWithoutCourseLimit({ ...params, model: scheduledLanguageModel(params.model) }, source, retryOptions, thinking);
+  return withClassroomAiCapacity(() => execution.bypassCourseGenerationLimit || modelProviderIdentity(params.model)
     ? run()
     : withCourseGenerationLlmSlot(run, { signal: params.abortSignal }), params.abortSignal);
 }
@@ -361,6 +363,7 @@ async function callLLMWithoutCourseLimit<T extends GenerateTextParams>(
     const observe = startClassroomAiCall(source, getModelProviderId(params) ?? 'unknown', getModelId(params), attempt);
     let receivedResult: GenerateTextResult<any, any, any> | undefined; // eslint-disable-line @typescript-eslint/no-explicit-any
     let usageRecorded = false;
+    const startedAt = Date.now();
     try {
       throwIfAborted(params.abortSignal);
       // Resolve effective thinking config: per-call > global env > undefined
@@ -385,13 +388,13 @@ async function callLLMWithoutCourseLimit<T extends GenerateTextParams>(
       await reportCourseGenerationTokenUsage(
         usage?.totalTokens,
         details.inputCharacters + result.text.length + reasoningCharacters,
-        { ...details, outputCharacters: result.text.length, reasoningCharacters,
+        { ...details, durationMs: Date.now() - startedAt, outputCharacters: result.text.length, reasoningCharacters,
           outcome: params.abortSignal?.aborted ? 'aborted' : incomplete ? 'failed' : 'response' },
       );
       throwIfAborted(params.abortSignal);
       if (courseGeneration && incomplete) {
         throw Object.assign(new Error(`Model response ended before completion (finishReason=${result.finishReason})`), {
-          code: 'LLM_STREAM_INCOMPLETE', isRetryable: false,
+          code: 'LLM_STREAM_INCOMPLETE', isRetryable: false, finishReason: result.finishReason,
         });
       }
 
@@ -414,7 +417,7 @@ async function callLLMWithoutCourseLimit<T extends GenerateTextParams>(
         const rejected = isFirstPassProviderRejection(error);
         await reportCourseGenerationTokenUsage(rejected ? 0 : undefined,
           rejected ? 0 : details.inputCharacters, {
-            ...details, outcome: params.abortSignal?.aborted ? 'aborted' : 'failed',
+            ...details, durationMs: Date.now() - startedAt, outcome: params.abortSignal?.aborted ? 'aborted' : 'failed',
             ...(rejected ? { inputTokens: 0, outputTokens: 0, usageSource: 'estimated' as const } : {}),
           });
       }
@@ -422,7 +425,7 @@ async function callLLMWithoutCourseLimit<T extends GenerateTextParams>(
       if (receivedResult) {
         // Storage, validation and cancellation happen after the response; they
         // cannot turn it into an eligible provider refusal.
-        lastError = retainModelOutput(error, receivedResult.text);
+        lastError = Object.assign(retainModelOutput(error, receivedResult.text), { providerExecutionFinished: true });
         if (courseGeneration) throw lastError;
       }
 
@@ -467,6 +470,7 @@ export function streamLLM<T extends StreamTextParams>(
   const observe = startClassroomAiCall(source, getModelProviderId(params) ?? 'unknown', getModelId(params));
   const result = thinkingContext.run(effectiveThinking, () => streamText({
     ...injectedParams,
+    model: scheduledLanguageModel(params.model),
     onFinish: async (event) => {
       const usage = event.totalUsage;
       observe(['length', 'content-filter', 'error'].includes(event.finishReason) ? 'failed' : 'response', {
@@ -574,7 +578,9 @@ export async function callStreamingLLMText<T extends StreamTextParams>(
       await reportCourseGenerationTokenUsage(
         reportedUsage?.totalTokens,
         details.inputCharacters + reasoningCharacters + textCharacters,
-        { ...details, outputCharacters: textCharacters, reasoningCharacters,
+        { ...details, durationMs: Date.now() - startedAt,
+          ...(firstOutputAt ? { firstOutputMs: firstOutputAt - startedAt } : {}),
+          outputCharacters: textCharacters, reasoningCharacters,
           outcome: params.abortSignal?.aborted ? 'aborted'
             : !finishReason || ['length', 'content-filter', 'error'].includes(finishReason) ? 'failed' : 'response' },
       );
@@ -608,7 +614,9 @@ export async function callStreamingLLMText<T extends StreamTextParams>(
         await reportCourseGenerationTokenUsage(
           rejected ? 0 : reportedUsage?.totalTokens,
           rejected ? 0 : details.inputCharacters + reasoningCharacters + textCharacters,
-          { ...details, outputCharacters: textCharacters, reasoningCharacters,
+          { ...details, durationMs: Date.now() - startedAt,
+            ...(firstOutputAt ? { firstOutputMs: firstOutputAt - startedAt } : {}),
+            outputCharacters: textCharacters, reasoningCharacters,
             outcome: params.abortSignal?.aborted ? 'aborted' : 'failed',
             ...(rejected ? { inputTokens: 0, outputTokens: 0, usageSource: 'estimated' as const } : {}),
           },
@@ -623,7 +631,8 @@ export async function callStreamingLLMText<T extends StreamTextParams>(
         + `firstOutputMs=${firstOutputAt ? firstOutputAt - startedAt : 'none'}, finishReason=${finishReason ?? 'missing'}, `
         + `events=${activityEvents}, reasoningChars=${reasoningCharacters}, textChars=${textCharacters})`,
       );
-      throw retainModelOutput(failure, text, reasoningCharacters);
+      throw Object.assign(retainModelOutput(failure, text, reasoningCharacters),
+        finishReason ? { providerExecutionFinished: true } : {});
     } finally {
       // Abort before closing a tee-backed SDK iterator; the unused branch may
       // otherwise wait for a provider that will never finish after an error.
@@ -631,7 +640,7 @@ export async function callStreamingLLMText<T extends StreamTextParams>(
       await iterator?.return?.().catch(() => undefined);
     }
   };
-  return withClassroomAiCapacity(() => lifecycle.bypassCourseGenerationLimit
+  return withClassroomAiCapacity(() => lifecycle.bypassCourseGenerationLimit || modelProviderIdentity(params.model)
     ? run()
     : withCourseGenerationLlmSlot(run, { signal: params.abortSignal }), params.abortSignal);
 }

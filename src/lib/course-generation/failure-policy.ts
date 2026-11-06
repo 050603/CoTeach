@@ -167,6 +167,9 @@ export function formatCourseGenerationErrorForTeacher(error: unknown): string {
     : stringValue(record?.name);
   const message = errorMessage(error);
   const status = numberValue(record?.statusCode ?? record?.status ?? record?.status_code);
+  if (code === 'COURSE_GENERATION_PROMPT_UNAVAILABLE') {
+    return '课程生成组件尚未完整就绪，已保存的设计和内容均已保留；请在系统更新完成后恢复生成。';
+  }
   if (status === 402 || /Insufficient Balance/iu.test(message)) {
     return "当前模型服务账户余额不足，课程生成已停止；已完成的页面和阶段均已保留，请补充模型服务余额后从断点继续。";
   }
@@ -179,6 +182,9 @@ export function formatCourseGenerationErrorForTeacher(error: unknown): string {
   }
   if (code === "LLM_RETRY_BUDGET_EXHAUSTED") {
     return "当前阶段已有一次生成请求，系统已停止自动重发；首稿及已完成页面均已保留，可主动重生成失败阶段。";
+  }
+  if (message.includes('Invalid diagram component:')) {
+    return `当前页面的图示无法编译，生成已停止；原始响应及已完成页面均已保留。具体原因：${message.slice(0, 1_000)}`;
   }
   if (record?.generationFailureKind === 'invalid-generated-output'
     || /FIRST_PASS|LEGACY_QUIZ|SourceContentRecovery|SectionCapacityRecovery/u.test(`${code ?? ''} ${name ?? ''}`)

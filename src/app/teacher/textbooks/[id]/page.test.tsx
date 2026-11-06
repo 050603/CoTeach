@@ -34,6 +34,13 @@ describe("textbook reading and graph workspace", () => {
     mockFetch();
   });
   afterEach(() => vi.unstubAllGlobals());
+  it("shows Markdown asset warnings while keeping parsed chapters readable", async () => {
+    mockFetch({ ...fixture, revision: { ...fixture.revision, format: "MARKDOWN", metadata: { warnings: ["本地图片 images/diagram.png 未随 Markdown 上传，已保留引用。"] } } });
+    render(<TeacherTextbookDetailPage />);
+    expect(await screen.findByText("解析提示（1）")).toBeInTheDocument();
+    expect(screen.getByText(/本地图片 images\/diagram.png/)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "从一个章节开始探索" })).toBeInTheDocument();
+  });
   it("starts with the complete chapter overview and loads the graph only on request", async () => {
     render(<TeacherTextbookDetailPage />);
     expect(await screen.findByRole("heading", { name: fixture.textbook.title })).toBeInTheDocument();

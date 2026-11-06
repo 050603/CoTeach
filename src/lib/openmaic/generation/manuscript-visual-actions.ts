@@ -1,3 +1,4 @@
+import { recordGenerationTiming } from '@/lib/course-generation/performance';
 import type { SpeechAnchor, VisualTargetSelector, LaserWaypoint } from '../types/action';
 import type { GeneratedSlideContent, SceneOutline } from '../types/generation';
 import type { NarrationModuleOutput, NarrationAnchor } from './action-binding-types';
@@ -7,23 +8,34 @@ import { actualSlideForNarration, TEACHING_VISUAL_CUE_RULES } from './teaching-n
 import { findSpeechCueAnchorRange } from './speech-cue-boundaries';
 import { isValidSlideVisualTarget, isValidSpotlightTargetElementIds, type SlideVisualTarget } from './semantic-visual-cues';
 import { parseJsonResponse } from './json-repair';
-import { invalidGeneratedOutput } from './generated-output-retry';
-import { findWhiteboardPlanIssues, teachingAnimationMatchesPlan, teachingAnimationPlanningDecision } from './teaching-tool-plan';
+import { invalidGeneratedOutput, isInvalidGeneratedOutput } from './generated-output-retry';
+import { findWhiteboardPlanIssues, teachingAnimationMatchesPlan, teachingAnimationPlanningDecision, withoutInteractiveWhiteboard } from './teaching-tool-plan';
 import { loadSnippet } from '../prompts/loader';
 import { auditTeachingAnimationPageCoverage } from '../teaching-animation/visual-design';
 import { auditWhiteboardLayout } from '../whiteboard/layout';
 import { auditWhiteboardContent } from '../whiteboard/quality';
 import { normalizeReasoningLatex, type WhiteboardFormulaMeasurements } from '../whiteboard/reasoning';
-import type { TeachingAnimationResource } from '../teaching-animation/types';
-import { compileManuscriptTeachingAnimations, animationCoveringCue, preservesTeachingAnimationFacts,
+import type { TeachingAnimationResource, TeachingAnimationBrowserAudit } from '../teaching-animation/types';
+import { isFirstPassTeachingAnimationAuthoringVersion, isStructuredFirstPassTeachingAnimationAuthoringVersion,
+  IMMUTABLE_CUE_FIRST_PASS_TEACHING_ANIMATION_AUTHORING_VERSION, PLANNED_PPT_ROUTING_TEACHING_ANIMATION_AUTHORING_VERSION,
+  type TeachingAnimationAuthoringVersion } from '../teaching-animation/policy';
+import { TEACHING_ANIMATION_CONTAINER_GEOMETRY_PROMPT, TEACHING_ANIMATION_HOST_PADDING_PX,
+  TEACHING_ANIMATION_PASSIVE_CAPABILITY_PROMPT, TEACHING_ANIMATION_REFERENCE_CONTENT_SIZES,
+  TEACHING_ANIMATION_REFERENCE_STAGE_SIZES } from '../teaching-animation/capabilities';
+import { isAbortError, isRetryableGenerationError } from './generation-retry';
+import { compileManuscriptTeachingAnimations, preservesTeachingAnimationFacts,
   TEACHING_ANIMATION_AUTHORING_RULES, TEACHING_HTML_ANIMATION_AUTHORING_RULES, TEACHING_AUTHORED_ANIMATION_AUTHORING_RULES,
-  TEACHING_DESIGNED_ANIMATION_AUTHORING_RULES, type TeachingAnimationAuthoringPolicy } from './manuscript-teaching-animations';
+  TEACHING_DESIGNED_ANIMATION_AUTHORING_RULES, TEACHING_SINGLE_PASS_ANIMATION_AUTHORING_RULES,
+  plannedFirstPassTeachingAnimationRules, structuredFirstPassTeachingAnimationRules, TEACHING_ANIMATION_PPT_GUIDANCE, IMMUTABLE_MANUSCRIPT_VISUAL_CUE_RULES,
+  expandPlannedTeachingAnimationResource,
+  buildTeachingAnimationAuthoringCatalog, compactTeachingAnimationAnchors, expandTeachingAnimationAuthoringOutput, type TeachingAnimationAuthoringPolicy } from './manuscript-teaching-animations';
 import {
   compileManuscriptWhiteboards, compareManuscriptPositions, manuscriptActionPosition,
   type ManuscriptWhiteboardGroup,
 } from './manuscript-whiteboard-actions';
 
 export const MANUSCRIPT_VISUAL_ACTION_VERSION = 'manuscript-visual-actions-v3-complete-focus-r4';
+export const PPT_ONLY_VISUAL_ACTION_VERSION = 'manuscript-visual-actions-ppt-only-v1';
 export const REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION = 'manuscript-visual-actions-v4-reasoning-board-v1';
 /** New jobs opt in explicitly; existing reasoning jobs retain their fingerprint. */
 export const DEMONSTRATION_MANUSCRIPT_VISUAL_ACTION_VERSION = 'manuscript-visual-actions-v5-demonstration-board-v1';
@@ -31,6 +43,8 @@ export const TEACHING_ANIMATION_VISUAL_ACTION_VERSION = 'manuscript-visual-actio
 export const TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION = 'manuscript-visual-actions-v7-teaching-animation-v2';
 export const TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION = 'manuscript-visual-actions-v8-teaching-animation-v3';
 export const TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION = 'manuscript-visual-actions-v9-teaching-animation-v4';
+export const TEACHING_RESILIENT_ANIMATION_VISUAL_ACTION_VERSION = 'manuscript-visual-actions-v10-teaching-animation-v5';
+export const TEACHING_SINGLE_PASS_ANIMATION_VISUAL_ACTION_VERSION = 'manuscript-visual-actions-v11-teaching-animation-v6-r4';
 
 /** Model output contains guidance only; the host retains every speech ID and text. */
 export interface ManuscriptVisualActionOutput {
@@ -96,12 +110,23 @@ export function compileManuscriptVisualActions(input: {
   content: GeneratedSlideContent;
   narration: NarrationModuleOutput;
   output: unknown;
+  enableInteractiveWhiteboard?: boolean;
   reasoningPolicy?: boolean;
   teachingAnimationPolicy?: TeachingAnimationAuthoringPolicy;
+  teachingAnimationAuthoringVersion?: TeachingAnimationAuthoringVersion;
   formulaMeasurements?: WhiteboardFormulaMeasurements;
   isKnownImageSource?: (src: string) => boolean;
 }): ActionCompilationResult {
-  const root = record(input.output);
+  if (input.enableInteractiveWhiteboard === false) {
+    const output = record(input.output);
+    input = { ...input, outline: withoutInteractiveWhiteboard(input.outline), reasoningPolicy: false,
+      teachingAnimationPolicy: undefined,
+      output: output ? { ...output, whiteboards: [], teachingAnimations: [] } : input.output };
+  }
+  const decoded = record(input.output);
+  const animationOnly = input.enableInteractiveWhiteboard !== false && input.teachingAnimationPolicy
+    && input.outline.teachingBrief?.teachingPlan?.teachingSurface === 'animation';
+  const root = animationOnly && decoded ? { ...decoded, cues: [] } : decoded;
   if (root?.pageId !== input.outline.id || !Array.isArray(root.cues)) {
     throw invalidGeneratedOutput(new Error('视觉动作响应缺少匹配的 pageId 或 cues 数组'), 'Invalid visual orchestration');
   }
@@ -168,8 +193,9 @@ export function compileManuscriptVisualActions(input: {
   });
   const compiled = compileActionBindings({ slide: { pageId: input.outline.id, content: input.content, bindings: [] }, narration, cues });
   const animations = input.teachingAnimationPolicy ? compileManuscriptTeachingAnimations({ outline: input.outline, narration,
-    teachingAnimations: root.teachingAnimations, teachingAnimationPolicy: input.teachingAnimationPolicy }) : { teachingAnimations: [], intervals: [], issues: [] };
-  if (input.teachingAnimationPolicy === 'teaching-animation-v4') for (const [index, issue] of auditTeachingAnimationPageCoverage(
+    teachingAnimations: root.teachingAnimations, teachingAnimationPolicy: input.teachingAnimationPolicy,
+    teachingAnimationAuthoringVersion: input.teachingAnimationAuthoringVersion }) : { teachingAnimations: [], intervals: [], issues: [] };
+  if (input.teachingAnimationPolicy === 'teaching-animation-v4' || input.teachingAnimationPolicy === 'teaching-animation-v5' || input.teachingAnimationPolicy === 'teaching-animation-v6') for (const [index, issue] of auditTeachingAnimationPageCoverage(
     animations.teachingAnimations, narration.segments, new Set(input.content.elements.map(({ id }) => id)),
   ).entries()) issues.push({ id: `${issue.resourceId}:visual-coverage-${index}`, severity: 'warning', code: 'missing-required-cue', message: issue.message });
   if (input.teachingAnimationPolicy && Array.isArray(root.whiteboards) && root.whiteboards.length) issues.push({
@@ -182,12 +208,8 @@ export function compileManuscriptVisualActions(input: {
     isKnownImageSource: input.isKnownImageSource });
   const slideActions = compiled.actions.filter((action) => {
     if (action.type !== 'spotlight' && action.type !== 'laser') return true;
-    const animation = animationCoveringCue(action, animations.intervals, narration);
-    if (animation) {
-      issues.push({ id: `${action.id}:animation-hidden`, actionId: action.id, severity: 'warning', code: 'missing-required-cue',
-        message: `PPT 指示 ${action.id} 与教学动画“${animation.title}”的讲解时段重叠，已略去不可见的指示` });
-      return false;
-    }
+    // Keep the source cue for fallback, dismissal, missing audio alignment and
+    // later seeks. Playback suppresses it only while an animation owns the surface.
     const position = manuscriptActionPosition(action, narration);
     const covered = position && boards.groups.find((group) => compareManuscriptPositions(position, group.start) >= 0
       && compareManuscriptPositions(position, group.end) < 0);
@@ -236,19 +258,64 @@ export async function generateManuscriptVisualActions(input: {
   content: GeneratedSlideContent;
   narration: NarrationModuleOutput;
   aiCall: AICallFn;
+  enableInteractiveWhiteboard?: boolean;
   /** Production repair has its own durable request identity and saved response. */
   repairAiCall?: AICallFn;
+  /** Resource recovery owns its separate, durable alternate-method budget. */
+  skipLocalRepair?: boolean;
   /** Adopted original source material; never replaced by slide summaries. */
   teachingSourceContext?: string;
   reasoningPolicy?: boolean;
   /** Pinned separately so old tasks keep the original reasoning contract. */
   demonstrationPolicy?: boolean;
   teachingAnimationPolicy?: TeachingAnimationAuthoringPolicy;
+  teachingAnimationAuthoringVersion?: TeachingAnimationAuthoringVersion;
+  /** Persist the COMPLETE author response before parsing, compilation or audit.
+   * Production aiCall also stores this in its durable request ledger. */
+  onAuthoringResponse?: (response: string) => Promise<void>;
+  /** Save the executable draft before any optional browser audit or local repair. */
+  onFirstDraft?: (draft: ActionCompilationResult) => Promise<void>;
+  /** Real-player inspection, injected by production; unavailable never means checked. */
+  auditAnimation?: (resource: TeachingAnimationResource) => Promise<TeachingAnimationBrowserAudit>;
   /** Tests can supply exact renderer measurements without launching a browser. */
   measureFormula?: (latex: string) => Promise<{ width: number; height: number }>;
 }): Promise<ActionCompilationResult> {
   if (!input.narration.segments.length) {
     return compileManuscriptVisualActions({ ...input, output: { pageId: input.outline.id, cues: [] } });
+  }
+  if (input.enableInteractiveWhiteboard === false) {
+    const response = await input.aiCall([
+      'MANUSCRIPT_VISUAL_ACTIONS_V3: Generate PPT guidance for the exact saved manuscript and actual slide. Interactive whiteboard generation is disabled. Return only JSON {pageId,cues}; no whiteboards, teachingAnimations, wb actions or replacement narration.',
+      ...TEACHING_VISUAL_CUE_RULES,
+      'Each cue uses a supplied speechId, type spotlight or laser, an exact slide target {elementId,selector?,targetElementIds?} and speechAnchor {quote,occurrence}. Optional endSpeechAnchor and waypoints use exact saved speech. Omit cues that do not help explain the actual PPT. Keep every saved speech ID, character and order unchanged.',
+    ].join('\n\n'), JSON.stringify({ pageId: input.outline.id,
+      actualSlide: actualSlideForNarration(input.content),
+      segments: input.narration.segments.map(({ id, text }) => ({ id, text })) }));
+    let output: unknown;
+    try { output = parseJsonResponse<unknown>(response); }
+    catch (error) { throw invalidGeneratedOutput(error, 'Invalid visual orchestration JSON'); }
+    return compileManuscriptVisualActions({ ...input, output });
+  }
+  if ((isFirstPassTeachingAnimationAuthoringVersion(input.teachingAnimationAuthoringVersion)
+    || input.teachingAnimationAuthoringVersion === PLANNED_PPT_ROUTING_TEACHING_ANIMATION_AUTHORING_VERSION)
+    && (input.teachingAnimationPolicy === 'teaching-animation-v5' || input.teachingAnimationPolicy === 'teaching-animation-v6')
+    && teachingAnimationPlanningDecision(input.outline) === 'ppt') {
+    const request = independentTeachingAnimationAuthoringRequest(input);
+    // The complete source and immutable manuscript remain available. Remove
+    // capability instructions for work this adopted plan cannot use.
+    const { pptGuidance: _pptGuidance, renderingConstraints: _renderingConstraints, ...pptRequest } = request;
+    const response = await input.aiCall([
+      'PLANNED_PPT_GUIDANCE_V1: The confirmed teaching plan assigns this page to the existing PPT. Author only its useful spotlight/laser guidance against the actual slide and exact saved manuscript. Return JSON {pageId,cues}; no teachingAnimations, whiteboards, wb actions or replacement narration. Preserve every original fact, condition and teaching relationship. This request does not authorize another teaching surface.',
+      ...TEACHING_VISUAL_CUE_RULES,
+      'Each cue uses a supplied speechId, type spotlight or laser, a real slide target {elementId,selector?,targetElementIds?} and exact speechAnchor {quote,occurrence}. Optional endSpeechAnchor and waypoints use the saved speech. Keep every speech ID, character and order unchanged. Omit cues which do not help explain the actual PPT.',
+    ].join('\n\n'), JSON.stringify({ ...pptRequest, authoringContractRevision: input.teachingAnimationAuthoringVersion }));
+    await input.onAuthoringResponse?.(response);
+    let output: unknown;
+    try { output = parseJsonResponse<unknown>(response); }
+    catch (error) { throw invalidGeneratedOutput(error, 'Invalid visual orchestration JSON'); }
+    // Keep the original plan and its required-tool diagnostics. Routing a PPT
+    // page must never masquerade as the teacher disabling required animations.
+    return compileManuscriptVisualActions({ ...input, output });
   }
   if (input.teachingAnimationPolicy) return generateIndependentTeachingAnimations(input);
   const legacyRules = [
@@ -502,14 +569,14 @@ function preservesBoardFacts(before: Record<string, unknown> | undefined, after:
   return facts(before).every((fact) => rendered.includes(fact.replace(/\s+/g, '')));
 }
 
-async function generateIndependentTeachingAnimations(input: Parameters<typeof generateManuscriptVisualActions>[0]): Promise<ActionCompilationResult> {
-  const designed = input.teachingAnimationPolicy === 'teaching-animation-v4';
-  const authored = designed || input.teachingAnimationPolicy === 'teaching-animation-v3';
+function independentTeachingAnimationAuthoringRequest(input: Parameters<typeof generateManuscriptVisualActions>[0]) {
+  const resilient = input.teachingAnimationPolicy === 'teaching-animation-v5' || input.teachingAnimationPolicy === 'teaching-animation-v6';
+  const authored = resilient || input.teachingAnimationPolicy === 'teaching-animation-v4' || input.teachingAnimationPolicy === 'teaching-animation-v3';
   const htmlPolicy = input.teachingAnimationPolicy === 'teaching-animation-v2' || authored;
-  const system = (designed ? TEACHING_DESIGNED_ANIMATION_AUTHORING_RULES : authored ? TEACHING_AUTHORED_ANIMATION_AUTHORING_RULES
-    : htmlPolicy ? TEACHING_HTML_ANIMATION_AUTHORING_RULES : TEACHING_ANIMATION_AUTHORING_RULES).join('\n\n');
-  const request = {
+  const animationOnly = input.outline.teachingBrief?.teachingPlan?.teachingSurface === 'animation';
+  return {
     pageId: input.outline.id, title: input.outline.title,
+    ...(animationOnly ? { teachingSurface: 'animation', staticSlide: 'derived-from-animation-final-frame' } : {}),
     visualIntent: input.outline.visualIntent, teachingIntent: input.outline.teachingToolPlan,
     ...(authored ? {
       planningDecision: teachingAnimationPlanningDecision(input.outline),
@@ -520,46 +587,114 @@ async function generateIndependentTeachingAnimations(input: Parameters<typeof ge
       conditions: input.outline.teachingBrief?.conditions, explanationNodes: input.outline.teachingBrief?.authoring?.nodes,
       sourceClaims: input.outline.semanticSourceClaims },
     actualSlide: actualSlideForNarration(input.content),
+    ...(!animationOnly ? { pptGuidance: resilient
+      && input.teachingAnimationAuthoringVersion === IMMUTABLE_CUE_FIRST_PASS_TEACHING_ANIMATION_AUTHORING_VERSION
+      ? { ...TEACHING_ANIMATION_PPT_GUIDANCE, rules: IMMUTABLE_MANUSCRIPT_VISUAL_CUE_RULES } : TEACHING_ANIMATION_PPT_GUIDANCE } : {}),
     segments: input.narration.segments.map(({ id, text }) => ({ id, text })),
     ...(htmlPolicy ? {
       renderingConstraints: {
-        widthQueries: 'container', minimumBodyFontPx: 24, hostPaddingPx: 24,
+        widthQueries: 'container', minimumBodyFontPx: 24, hostPaddingPx: TEACHING_ANIMATION_HOST_PADDING_PX,
         // Representative measured classroom stages, not full browser sizes.
         // Content must reflow; these are design references, never a fit verdict.
-        referenceStageSizesIncludingHostPadding: [
-          { width: 1162, height: 714 }, { width: 992, height: 553 }, { width: 906, height: 516 },
-        ],
+        referenceStageSizesIncludingHostPadding: TEACHING_ANIMATION_REFERENCE_STAGE_SIZES,
+        ...(resilient ? { referenceContentSizesExcludingHostPadding: TEACHING_ANIMATION_REFERENCE_CONTENT_SIZES } : {}),
       },
     } : {}),
   };
+}
+
+async function generateIndependentTeachingAnimations(input: Parameters<typeof generateManuscriptVisualActions>[0]): Promise<ActionCompilationResult> {
+  const singlePass = input.teachingAnimationPolicy === 'teaching-animation-v6';
+  const planned = isFirstPassTeachingAnimationAuthoringVersion(input.teachingAnimationAuthoringVersion)
+    && (singlePass || input.teachingAnimationPolicy === 'teaching-animation-v5');
+  const structured = planned && isStructuredFirstPassTeachingAnimationAuthoringVersion(input.teachingAnimationAuthoringVersion);
+  const authoringContractRevision = planned ? input.teachingAnimationAuthoringVersion! : 'single-pass-owned-formulas-v4';
+  const resilient = singlePass || input.teachingAnimationPolicy === 'teaching-animation-v5';
+  const designed = resilient || input.teachingAnimationPolicy === 'teaching-animation-v4';
+  const authored = designed || input.teachingAnimationPolicy === 'teaching-animation-v3';
+  const htmlPolicy = input.teachingAnimationPolicy === 'teaching-animation-v2' || authored;
+  const animationOnly = input.outline.teachingBrief?.teachingPlan?.teachingSurface === 'animation';
+  const baseSystem = (structured ? structuredFirstPassTeachingAnimationRules(singlePass) : planned ? plannedFirstPassTeachingAnimationRules(singlePass)
+    : singlePass ? TEACHING_SINGLE_PASS_ANIMATION_AUTHORING_RULES : designed ? TEACHING_DESIGNED_ANIMATION_AUTHORING_RULES : authored ? TEACHING_AUTHORED_ANIMATION_AUTHORING_RULES
+    : htmlPolicy ? TEACHING_HTML_ANIMATION_AUTHORING_RULES : TEACHING_ANIMATION_AUTHORING_RULES).concat(resilient && !singlePass && !planned ? [TEACHING_ANIMATION_PASSIVE_CAPABILITY_PROMPT,
+      TEACHING_ANIMATION_CONTAINER_GEOMETRY_PROMPT,
+      'RESILIENT_TEACHING_ANIMATION_V5: Keep useful PPT cues as fallbacks; the host suppresses their display only while this resource actually plays. Return complete source-grounded resources with the same visual evidence and authored actions as v4.'] : []).join('\n\n');
+  const system = animationOnly
+    ? `${baseSystem}\n\nANIMATION_ONLY_TEACHING_PAGE: This page has explicitly chosen the animation as its entire teaching surface. No ordinary PPT has been or will be authored; actualSlide is an empty authoring context, never missing adopted source evidence. Create one complete source-grounded animation for the full immutable page narration, conditions, reasoning and example. Do not fall back to PPT or omit the scene because no slide elements exist. Return cues:[] and visualDesign.pptComplements:[]; no slide element IDs or replacement narration. Bind the opening to the first teaching phrase, cover the explanation progressively, and conclude with a meaningful, readable final composition. That actual final frame becomes the static slide for review and PPT export; do not make a second slide, reveal every past hidden object, or invent facts to fill it. References elsewhere to PPT fallbacks, PPT complements or a return to an ordinary PPT apply only to mixed pages, not this page.`
+    : baseSystem;
+  const request = independentTeachingAnimationAuthoringRequest(input);
   const evidenceStrings = (value: unknown): string[] => {
     if (typeof value === 'string') {
       try { return [value, ...evidenceStrings(JSON.parse(value))]; } catch { return [value]; }
     }
     return value && typeof value === 'object' ? Object.values(value).flatMap(evidenceStrings) : [];
   };
-  const evidence = evidenceStrings(request.sourceEvidence).map((passage) => passage.replace(/\s+/g, ''));
-  const authoringRequest = designed ? { ...request, adoptedSourcePassages: [...new Set(evidenceStrings(request.sourceEvidence))] } : request;
+  const authoringCatalog = singlePass || planned ? buildTeachingAnimationAuthoringCatalog(request.sourceEvidence, input.narration,
+    planned ? { partitionSourcePassages: true, ...(structured ? { preserveSourceStructure: true } : {}) } : undefined) : undefined;
+  const evidence = (structured ? authoringCatalog!.sourceCatalog.map(({ text }) => text) : evidenceStrings(request.sourceEvidence))
+    .map(passage => passage.replace(/\s+/g, ''));
+  const authoringRequest = authoringCatalog ? { ...request, ...authoringCatalog,
+    authoringContractRevision, anchorCatalog: compactTeachingAnimationAnchors(authoringCatalog) }
+    : designed ? { ...request, adoptedSourcePassages: [...new Set(evidenceStrings(request.sourceEvidence))] } : request;
   const compile = (output: unknown) => {
-    const result = compileManuscriptVisualActions({ ...input, output });
-    for (const resource of result.teachingAnimations ?? []) if (resource.sourceBasis.some((quote) => !evidence.some((passage) => passage.includes(quote.replace(/\s+/g, ''))))) {
-      result.issues.push({ id: `${resource.id}:source`, severity: 'warning', code: 'missing-required-cue',
-        message: `教学动画“${resource.title}”的依据未出现在实际采用的来源中` });
-    }
-    if (designed) for (const resource of result.teachingAnimations ?? []) for (const subject of resource.visualDesign?.subjects ?? []) {
-      if (!evidence.some((passage) => passage.includes(subject.sourceQuote.replace(/\s+/g, '')))) result.issues.push({
-        id: `${resource.id}:visual-design-source-${subject.id}`, severity: 'warning', code: 'missing-required-cue',
-        message: `教学动画“${resource.title}”的视觉对象“${subject.label}”依据未出现在实际采用的来源中`,
-      });
-    }
-    return result;
+    const started = performance.now();
+    try {
+      const result = compileManuscriptVisualActions({ ...input, output: authoringCatalog
+        ? expandTeachingAnimationAuthoringOutput(output, authoringCatalog) : output });
+      for (const resource of result.teachingAnimations ?? []) if (resource.sourceBasis.some((quote) => !evidence.some((passage) => passage.includes(quote.replace(/\s+/g, ''))))) {
+        result.issues.push({ id: `${resource.id}:source`, severity: 'warning', code: 'missing-required-cue',
+          message: `教学动画“${resource.title}”的依据未出现在实际采用的来源中` });
+      }
+      if (designed) for (const resource of result.teachingAnimations ?? []) for (const subject of resource.visualDesign?.subjects ?? []) {
+        if (!evidence.some((passage) => passage.includes(subject.sourceQuote.replace(/\s+/g, '')))) result.issues.push({
+          id: `${resource.id}:visual-design-source-${subject.id}`, severity: 'warning', code: 'missing-required-cue',
+          message: `教学动画“${resource.title}”的视觉对象“${subject.label}”依据未出现在实际采用的来源中`,
+        });
+      }
+      return result;
+    } finally { recordGenerationTiming('compile', performance.now() - started); }
   };
   const response = await input.aiCall(system, JSON.stringify(authoringRequest));
+  await input.onAuthoringResponse?.(response);
   let output: unknown;
   try { output = parseJsonResponse<unknown>(response); }
   catch (error) { throw invalidGeneratedOutput(error, 'Invalid teaching animation JSON'); }
-  const compiled = compile(output);
-  if (!compiled.issues.length) return compiled;
+  let compiled = compile(output);
+  const firstDraft = { ...compiled, teachingAnimationGeneration: { version: 'animation-recovery-v1' as const, stage: 'first-draft' as const,
+    repairStatus: singlePass ? 'not-needed' as const : 'pending' as const,
+    ...(planned ? { authoringContractRevision } : {}),
+    ...(singlePass ? { authoringPolicy: 'teaching-animation-v6' as const, authoringContractRevision, automaticRepair: false } : {}) } };
+  // Deliberately outside the repair catch: lease, identity and storage failures
+  // must stop execution rather than being mislabeled as provider diagnostics.
+  await input.onFirstDraft?.(firstDraft);
+  const inspect = async (result: ActionCompilationResult): Promise<ActionCompilationResult> => {
+    if (!input.auditAnimation && !singlePass) return result;
+    const audits: TeachingAnimationBrowserAudit[] = [];
+    const issues = [...result.issues];
+    for (const resource of result.teachingAnimations ?? []) {
+      const audit: TeachingAnimationBrowserAudit = input.auditAnimation ? await input.auditAnimation(resource) : {
+        resourceId: resource.id, status: 'unavailable', method: 'teaching-animation-player-chromium-v2',
+        framesChecked: 0, issues: [], reason: '未配置实际播放器检查，不能视为质量通过',
+      };
+      audits.push(audit);
+      if (audit.status === 'unavailable') issues.push({ id: `${resource.id}:browser-unavailable`, severity: 'warning',
+        code: 'missing-required-cue', message: `教学动画“${resource.title}”的实际播放器检查尚未完成：${audit.reason ?? '浏览器不可用'}` });
+      const diagnosticOnly = new Set(audit.diagnosticOnlyIssueIndexes ?? []);
+      for (const [index, message] of audit.issues.entries()) issues.push({ id: diagnosticOnly.has(index)
+        ? `${resource.id}:browser-unavailable:${index}` : `${resource.id}:browser-${index}`,
+        severity: 'warning', code: 'missing-required-cue', message: `教学动画“${resource.title}”：${message}` });
+    }
+    return { ...result, issues, teachingAnimationAudits: audits };
+  };
+  compiled = await inspect(compiled);
+  const finish = (result: ActionCompilationResult, repairStatus: 'not-needed' | 'adopted' | 'retained' | 'deferred', resourceIds?: string[], repairFailureCode?: string): ActionCompilationResult => ({
+    ...result, teachingAnimationGeneration: { version: 'animation-recovery-v1', stage: 'complete', repairStatus,
+      ...(resourceIds ? { resourceIds } : {}), ...(repairFailureCode ? { repairFailureCode } : {}),
+      ...(planned ? { authoringContractRevision } : {}),
+      ...(singlePass ? { authoringPolicy: 'teaching-animation-v6', authoringContractRevision, automaticRepair: false } : {}) },
+  });
+  if (!compiled.issues.length) return finish(compiled, 'not-needed');
+  if (singlePass) return finish(compiled, 'retained', (compiled.teachingAnimations ?? []).map(({ id }) => id));
   const root = record(output)!;
   const resources = Array.isArray(root.teachingAnimations) ? root.teachingAnimations : [];
   const resourcePrefix = `${input.outline.id}:teaching-animation-`;
@@ -581,6 +716,7 @@ async function generateIndependentTeachingAnimations(input: Parameters<typeof ge
     const id = resourceIds[index];
     const raw = record(resource);
     const diagnostics = compiled.issues.filter((issue) => {
+      if (issue.id.endsWith(':browser-unavailable') || issue.id.includes(':browser-unavailable:')) return false;
       // Explicit diagnostic ownership wins over mutable, potentially repeated
       // display titles. An unowned PPT cue can name only a unique resource.
       const owner = resourceOwner(issue);
@@ -592,28 +728,54 @@ async function generateIndependentTeachingAnimations(input: Parameters<typeof ge
   if (!resources.length && compiled.issues.some((issue) => issue.id.startsWith(`${input.outline.id}:teaching-animation`))) {
     targets.push({ index: 0, resource: undefined, diagnostics: compiled.issues.map((issue) => issue.message) });
   }
-  if (!targets.length) return compiled;
-  const repairResponse = await (input.repairAiCall ?? input.aiCall)(`${system}\nLOCAL_TEACHING_ANIMATION_REPAIR: Return only {pageId,repairs:[{index,resource}]}. Repair exactly the targeted independent resources against the supplied source evidence, actual PPT and immutable manuscript. Preserve every original fact, readable text, illustrated referent, teaching beat, explanation and planId; improve ${htmlPolicy ? 'composition/artwork, HTML/CSS layout, state/trace paths, sizing or exact anchor binding. Keep every original semantic HTML node, mathematical expression and code text; do not hide a future result in an already visible node or lower font sizes.' : 'composition/artwork, pose paths, sizing or exact anchor binding.'}${input.teachingAnimationPolicy === 'teaching-animation-v3' ? ' Preserve every declared semantic action with its node identity, effect, source/path relationship and teaching reason; adjust timing, duration or safe geometry, never delete the action to turn a taught move into a jump.' : ''} No wb actions, whiteboards, removed content, smaller text or replacement narration. Untargeted resources and all PPT cues stay unchanged. There is at most one local repair.`, JSON.stringify({ ...authoringRequest, repairTargets: targets }));
+  if (!targets.length) return finish(compiled, 'not-needed');
+  const targetIds = targets.map(({ index }) => resourceIds[index]);
+  if (input.skipLocalRepair) return finish(compiled, 'retained', targetIds);
+  let repairResponse: string;
+  try { repairResponse = await (input.repairAiCall ?? input.aiCall)(`${system}\nLOCAL_TEACHING_ANIMATION_REPAIR: Return only {pageId,repairs:[{index,resource}]}. Repair exactly the targeted independent resources against the supplied source evidence, actual PPT and immutable manuscript. Preserve every original fact, readable text, illustrated referent, teaching beat, explanation and planId; improve ${htmlPolicy ? 'composition/artwork, HTML/CSS layout, state/trace paths, sizing or exact anchor binding. Keep every original semantic HTML node, mathematical expression and code text; do not hide a future result in an already visible node or lower font sizes.' : 'composition/artwork, pose paths, sizing or exact anchor binding.'}${input.teachingAnimationPolicy === 'teaching-animation-v3' ? ' Preserve every declared semantic action with its node identity, effect, source/path relationship and teaching reason; adjust timing, duration or safe geometry, never delete the action to turn a taught move into a jump.' : ''} No wb actions, whiteboards, removed content, smaller text or replacement narration. Untargeted resources and all PPT cues stay unchanged. There is at most one local repair.`, JSON.stringify({ ...authoringRequest, repairTargets: targets }));
+  } catch (error) {
+    // Do not retry a started request. Its durable identity remains available
+    // for reconciliation; provider faults leave the saved first draft usable.
+    const deferredCode = deferredAnimationRepairFailure(error);
+    if (!deferredCode) throw error;
+    return finish({ ...compiled, issues: [...compiled.issues, { id: `${input.outline.id}:teaching-animation-repair-deferred`,
+      severity: 'warning', code: 'missing-required-cue', message: '教学动画局部修复暂未完成，已保留可播放首稿和原诊断；修复请求身份已保留，不自动重复调用' }] },
+      'deferred', targetIds, deferredCode);
+  }
   let repair: Record<string, unknown> | undefined;
   try { repair = record(parseJsonResponse<unknown>(repairResponse)); }
-  catch { return { ...compiled, issues: [...compiled.issues, { id: `${input.outline.id}:teaching-animation-repair-invalid`, severity: 'warning',
-    code: 'missing-required-cue', message: '教学动画局部修复无法解析，已保留可播放首稿和原诊断' }] }; }
-  if (repair?.pageId !== input.outline.id || !Array.isArray(repair.repairs)) return compiled;
+  catch { return finish({ ...compiled, issues: [...compiled.issues, { id: `${input.outline.id}:teaching-animation-repair-invalid`, severity: 'warning',
+    code: 'missing-required-cue', message: '教学动画局部修复无法解析，已保留可播放首稿和原诊断' }] }, 'retained', targetIds); }
+  if (repair?.pageId !== input.outline.id || !Array.isArray(repair.repairs)) return finish(compiled, 'retained', targetIds);
   const candidate = [...resources];
   const targeted = new Set(targets.map((target) => target.index));
   const changed = new Set<number>();
   for (const item of repair.repairs) {
     const patch = record(item); const index = patch?.index;
-    if (!Number.isInteger(index) || !targeted.has(index as number) || changed.has(index as number)) return compiled;
+    if (!Number.isInteger(index) || !targeted.has(index as number) || changed.has(index as number)) return finish(compiled, 'retained', targetIds);
     const next = record(patch?.resource);
-    if (!next || resources[index as number] !== undefined && !preservesTeachingAnimationFacts(resources[index as number], next)) return compiled;
+    const conservationResource = (value: unknown): unknown => {
+      if (!planned || !authoringCatalog) return value;
+      try {
+        const decoded = expandTeachingAnimationAuthoringOutput(value, authoringCatalog);
+        const expanded = expandPlannedTeachingAnimationResource(decoded, structured);
+        const beats = record(expanded.resource)?.beats;
+        if (expanded.issues.length || Array.isArray(beats) && beats.some(beat => record(beat)?.stateChanges !== undefined)) return undefined;
+        return expanded.resource;
+      } catch (error) {
+        if (!isInvalidGeneratedOutput(error)) throw error;
+        return undefined;
+      }
+    };
+    if (!next || resources[index as number] !== undefined && !preservesTeachingAnimationFacts(
+      conservationResource(resources[index as number]), conservationResource(next))) return finish(compiled, 'retained', targetIds);
     candidate[index as number] = next; changed.add(index as number);
   }
-  if (!changed.size) return compiled;
-  const evaluated = compile({ ...root, teachingAnimations: candidate,
+  if (!changed.size) return finish(compiled, 'retained', targetIds);
+  const evaluated = await inspect(compile({ ...root, teachingAnimations: candidate,
     // Legacy output has no executable place in the new resource format. A
     // successful targeted replacement removes only those unusable declarations.
-    ...(resources.length === 0 ? { whiteboards: [] } : {}) });
+    ...(resources.length === 0 ? { whiteboards: [] } : {}) }));
   const diagnosticCounts = (issues: ActionCompilationResult['issues']) => {
     const counts = new Map<string, number>();
     for (const issue of issues) {
@@ -626,5 +788,25 @@ async function generateIndependentTeachingAnimations(input: Parameters<typeof ge
   };
   const before = diagnosticCounts(compiled.issues), after = diagnosticCounts(evaluated.issues);
   return evaluated.issues.length < compiled.issues.length
-    && [...after].every(([key, count]) => count <= (before.get(key) ?? 0)) ? evaluated : compiled;
+    && [...after].every(([key, count]) => count <= (before.get(key) ?? 0)) ? finish(evaluated, 'adopted', targetIds) : finish(compiled, 'retained', targetIds);
+}
+
+/** Positive provider-fault allowlist; cancellation, authorization and durable
+ * state failures are authoritative even when nested inside a timeout wrapper. */
+function deferredAnimationRepairFailure(error: unknown): string | undefined {
+  const visited = new Set<unknown>();
+  const fatal = (value: unknown): boolean => {
+    if (!value || typeof value !== 'object' || visited.has(value)) return false;
+    visited.add(value);
+    const item = value as Record<string, unknown>;
+    const code = typeof item.code === 'string' ? item.code : '';
+    return isAbortError(value) || /LEASE|PERSIST|IDENTITY|VERSION|CANCEL|ABORT/.test(code)
+      || [401, 403].includes(Number(item.statusCode ?? item.status))
+      || /unauthori[sz]ed|forbidden|invalid credential/i.test(String(item.message ?? ''))
+      || [item.cause, item.lastError, ...(Array.isArray(item.errors) ? item.errors : [])].some(fatal);
+  };
+  if (fatal(error)) return;
+  const code = record(error)?.code;
+  if (typeof code === 'string' && ['LLM_RETRY_BUDGET_EXHAUSTED', 'LLM_REQUEST_TIMEOUT', 'LLM_STREAM_IDLE_TIMEOUT', 'LLM_EXECUTION_BUDGET_EXCEEDED', 'LLM_STREAM_TRUNCATED', 'LLM_STREAM_INCOMPLETE', 'LLM_ANIMATION_BUDGET_REFERENCE_UNAVAILABLE'].includes(code)) return code;
+  return isRetryableGenerationError(error) ? typeof code === 'string' ? code : 'ANIMATION_REPAIR_PROVIDER_UNAVAILABLE' : undefined;
 }

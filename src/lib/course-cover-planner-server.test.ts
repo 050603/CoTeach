@@ -70,6 +70,63 @@ describe("course cover content planning", () => {
     expect(mocks.callLLM).toHaveBeenCalledTimes(2);
   });
 
+  it("switches to scene-only planning after the worker receives a completed length-limited response", async () => {
+    const failure = Object.assign(new Error("Provider output limit reached"), {
+      code: "LLM_STREAM_INCOMPLETE", providerExecutionFinished: true, finishReason: "length", isRetryable: false,
+    });
+    mocks.resolveModel.mockResolvedValue({ model: "test-model", thinkingConfig: { mode: "enabled", enabled: true } });
+    mocks.callLLM.mockRejectedValueOnce(failure).mockResolvedValueOnce({ text: plan.sceneDescription, finishReason: "stop" });
+    await expect(planCourseCoverImageOnServer({ name: "为什么天上会下雨" }))
+      .resolves.toMatchObject({ sceneDescription: plan.sceneDescription });
+    expect(mocks.callLLM).toHaveBeenCalledTimes(2);
+    const [initial, alternative] = mocks.callLLM.mock.calls;
+    expect(initial[0].maxOutputTokens).toBeGreaterThanOrEqual(16_384);
+    expect(alternative[0].maxOutputTokens).toBe(initial[0].maxOutputTokens);
+    expect(alternative[0].system).not.toBe(initial[0].system);
+    expect(alternative[0].system).toContain("不要输出JSON");
+    expect(alternative[0].messages).toEqual(initial[0].messages);
+    expect(initial[3]).toEqual({ mode: "enabled", enabled: true });
+    expect(alternative[3]).toEqual(initial[3]);
+  });
+
+  it("uses the same alternative for a length-limited response returned outside the worker", async () => {
+    // A parseable prefix still cannot establish that the whole plan completed.
+    mocks.callLLM.mockResolvedValueOnce({ text: JSON.stringify(plan), finishReason: "length" })
+      .mockResolvedValueOnce({ text: plan.sceneDescription, finishReason: "stop" });
+    await expect(planCourseCoverImageOnServer({ name: "降雨" }))
+      .resolves.toMatchObject({ sceneDescription: plan.sceneDescription });
+    expect(mocks.callLLM).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops after one alternative if the completed response is still truncated", async () => {
+    mocks.callLLM.mockResolvedValue({ text: "An incomplete scene", finishReason: "length" });
+    await expect(planCourseCoverImageOnServer({ name: "降雨" }))
+      .rejects.toMatchObject({ code: "COURSE_COVER_PLAN_INVALID" });
+    expect(mocks.callLLM).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { code: "LLM_STREAM_INCOMPLETE", message: "finishReason=length", finishReason: "length" },
+    { code: "LLM_STREAM_INCOMPLETE", message: "finishReason=length", providerExecutionFinished: true },
+    { code: "LLM_STREAM_TRUNCATED", message: "Connection closed", outputStarted: true },
+    { code: "LLM_STREAM_INCOMPLETE", message: "finishReason=content-filter", finishReason: "content-filter", providerExecutionFinished: true },
+    { code: "LLM_STREAM_INCOMPLETE", message: "finishReason=error", finishReason: "error", providerExecutionFinished: true },
+    { code: "GENERATION_JOB_EXECUTION_LOST", message: "Execution ownership lost" },
+  ])("does not replace an unknown, filtered or failed request: $code $message", async (failure) => {
+    mocks.callLLM.mockRejectedValue(Object.assign(new Error(failure.message), failure, { isRetryable: false }));
+    await expect(planCourseCoverImageOnServer({ name: "降雨" }))
+      .rejects.toMatchObject({ code: "COURSE_COVER_PLAN_FAILED", cause: failure });
+    expect(mocks.callLLM).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves a disconnected request without replaying it as a transport retry", async () => {
+    const failure = new Error("fetch failed: socket hang up");
+    mocks.callLLM.mockRejectedValue(failure);
+    await expect(planCourseCoverImageOnServer({ name: "降雨" }))
+      .rejects.toMatchObject({ code: "COURSE_COVER_PLAN_FAILED", cause: failure });
+    expect(mocks.callLLM).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     "Course name: Learning feedback. " + plan.sceneDescription,
     plan.sceneDescription + ' A sign titled "Learning feedback".',

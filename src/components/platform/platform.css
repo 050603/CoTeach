@@ -379,7 +379,7 @@
 .pbl-platform-theme .pbl-student-next-task strong { display: block; overflow: hidden; margin-top: 7px; color: var(--pbl-text-strong); font-size: 15px; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
 .pbl-platform-theme .pbl-student-next-task p { overflow: hidden; margin-top: 5px; color: var(--pbl-text-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
 .pbl-platform-theme .pbl-student-course-main { min-width: 0; min-height: calc(100vh - 170px); overflow: visible; padding-left: 42px; border: 0; border-left: 1px solid #dce6e5; border-radius: 0; background: transparent; box-shadow: none; }
-.pbl-platform-theme .pbl-student-course-tabs { display: flex; height: 58px; align-items: end; gap: 34px; padding: 0; border-bottom: 1px solid var(--pbl-border); }
+.pbl-platform-theme .pbl-student-course-tabs { display: flex; min-height: 58px; align-items: end; gap: clamp(12px, 2.3vw, 34px); padding: 0; border-bottom: 1px solid var(--pbl-border); }
 .pbl-platform-theme .pbl-student-course-tabs button { position: relative; height: 58px; padding: 3px 2px 0; color: var(--pbl-text-muted); font-size: 15px; font-weight: 550; }
 .pbl-platform-theme .pbl-student-course-tabs button::after { content: ''; position: absolute; right: 0; bottom: -1px; left: 0; height: 3px; border-radius: 3px 3px 0 0; background: transparent; }
 .pbl-platform-theme .pbl-student-course-tabs button.is-active { color: var(--pbl-student); }

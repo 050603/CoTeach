@@ -2,7 +2,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import sharp from "sharp";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Course } from "@/lib/session/types";
 import type { PersistedClassroomData } from "@/lib/openmaic/server/classroom-storage";
 import { SOURCE_SEQUENCE_POLICY_VERSION } from "@/lib/textbook/figure-sequence";
@@ -42,6 +42,10 @@ vi.mock("undici", async (importOriginal) => ({
 vi.mock("@/lib/openmaic/server/ssrf-guard", () => ({ createSsrfSafeDispatcher }));
 
 describe("final course resource audit", () => {
+  // Compile the server dependency graph during setup, so a cold TS transform
+  // does not consume the behavioral assertion's resource-operation deadline.
+  beforeAll(async () => { await import("./resource-audit-server"); }, 15_000);
+
   beforeEach(() => {
     getCourse.mockReset();
     readClassroom.mockReset();
@@ -62,6 +66,20 @@ describe("final course resource audit", () => {
   afterEach(async () => {
     await rm(CLASSROOMS_DIR, { recursive: true, force: true });
     vi.unstubAllEnvs();
+  });
+
+  it('exposes saved animation compiler/player diagnostics as local repair targets without marking them passed', async () => {
+    getCourse.mockResolvedValue({ id: 'course-1', aiLearningClassroomId: 'classroom-1', content: { _openmaicSceneOutlines: [] } });
+    readClassroom.mockResolvedValue({ id: 'classroom-1', scenes: [{ id: 'scene', outlineId: 'page', title: '真实关系', type: 'slide',
+      content: { type: 'slide', canvas: { elements: [] } }, actions: [], teachingAnimationDiagnostics: ['分支条件未显示'],
+      teachingAnimationGeneration: { version: 'animation-recovery-v1', stage: 'complete', repairStatus: 'deferred' },
+      teachingAnimationAudits: [{ resourceId: 'animation', status: 'unavailable', issues: [], framesChecked: 0, reason: '浏览器暂不可用' }],
+    }] });
+    const { auditCourseGeneratedResources } = await import('./resource-audit-server');
+    const result = await auditCourseGeneratedResources('course-1');
+    expect(result.issues).toContainEqual(expect.objectContaining({ id: 'animation:page', type: 'teaching-tool', outlineId: 'page',
+      recoveryAction: 'repair-teaching-animation', detail: expect.stringContaining('分支条件未显示') }));
+    expect(result.issues.find(issue => issue.id === 'animation:page')?.detail).toContain('浏览器暂不可用');
   });
 
   it("reports adaptive, planned-action, TTS, and media gaps before completion", async () => {
@@ -145,6 +163,35 @@ describe("final course resource audit", () => {
     }));
     classroom.scenes[0].content.canvas.elements = [];
     expect((await auditCourseGeneratedResources('course')).issues.some((issue) => issue.recoveryAction)).toBe(false);
+  });
+
+  it.each(['CLASSROOM_TTS_RESULT_UNKNOWN', 'CLASSROOM_TTS_RECOVERY_BUDGET_EXHAUSTED', 'CLASSROOM_TTS_REQUEST_CHANGED', 'CLASSROOM_TTS_DOWNLOAD_INCOMPLETE', 'CLASSROOM_TTS_PROVIDER_RESULT_EXPIRED'])(
+    'exposes structured missing-TTS recovery for %s while retaining successful audio', async code => {
+      getCourse.mockResolvedValue({ id: 'course', aiLearningClassroomId: 'lesson', content: { _openmaicSceneOutlines: [] } });
+      const classroom = { id: 'lesson', scenes: [{ id: 'page', title: '课堂讲解', type: 'slide',
+        content: { type: 'slide', canvas: { elements: [] } }, actions: [{ id: 'speech', type: 'speech', text: '保留原讲稿', audioUrl: '' }] }],
+        assetGeneration: { failures: [{ elementId: 'tts-batch', type: 'tts', code, error: 'not used for strategy' }] } };
+      readClassroom.mockResolvedValue(classroom);
+      const { auditCourseGeneratedResources } = await import('./resource-audit-server');
+      const issue = (await auditCourseGeneratedResources('course')).issues.find(issue => issue.id === 'tts:page:speech');
+      expect(issue).toMatchObject({ type: 'tts', code });
+      if (['CLASSROOM_TTS_RESULT_UNKNOWN', 'CLASSROOM_TTS_PROVIDER_RESULT_EXPIRED'].includes(code)) expect(issue?.recoveryAction).toBe('retry-unknown-media');
+      else expect(issue).not.toHaveProperty('recoveryAction');
+      classroom.scenes[0].actions[0].audioUrl = '/api/openmaic/classroom-media/lesson/audio/speech.wav';
+      expect((await auditCourseGeneratedResources('course')).issues.some(issue => issue.recoveryAction === 'retry-unknown-media')).toBe(false);
+    },
+  );
+
+  it('does not infer TTS authorization from prose or unrelated historical media failures', async () => {
+    getCourse.mockResolvedValue({ id: 'course', aiLearningClassroomId: 'lesson', content: { _openmaicSceneOutlines: [] } });
+    readClassroom.mockResolvedValue({ id: 'lesson', scenes: [{ id: 'page', title: '课堂讲解', type: 'slide',
+      content: { type: 'slide', canvas: { elements: [] } }, actions: [{ id: 'speech', type: 'speech', text: '原讲稿' }] }],
+      assetGeneration: { failures: [{ elementId: 'tts-batch', type: 'tts', error: 'CLASSROOM_TTS_RESULT_UNKNOWN' },
+        { elementId: 'old-image', type: 'image', code: 'CLASSROOM_MEDIA_RESULT_UNKNOWN', error: 'old' }] } });
+    const { auditCourseGeneratedResources } = await import('./resource-audit-server');
+    expect((await auditCourseGeneratedResources('course')).issues.find(issue => issue.id === 'tts:page:speech')).toEqual({
+      id: 'tts:page:speech', type: 'tts', title: '课堂讲解', detail: '配置语音未生成',
+    });
   });
 
   it("reports narration that has audio but no precise alignment", async () => {

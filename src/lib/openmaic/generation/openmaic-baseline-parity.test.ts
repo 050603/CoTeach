@@ -23,6 +23,44 @@ function interactiveOutline(overrides: Partial<SceneOutline> = {}): SceneOutline
 }
 
 describe('current OpenMAIC generation baseline parity', () => {
+  it('keeps new exploration completion tied to adopted evidence without changing historical widget requests', async () => {
+    const html = `<html><body><input type="range"/><script>
+      function finish(){ window.__maicActivity.complete(); }
+      function resetAll(){ window.__maicActivity.reset(); }
+    </script></body></html>`;
+    const saved = interactiveOutline();
+    const current = interactiveOutline({ teachingBrief: { schemaVersion: 1, interactivePolicy: 'evidence-exploration-v1',
+      explanation: '', examples: [], conditions: [], evidence: [], reviewItems: [], assessmentFocus: '' } });
+    const oldAuthor = vi.fn().mockResolvedValue(html), newAuthor = vi.fn().mockResolvedValue(html);
+    await generateSceneContent(saved, oldAuthor);
+    await generateSceneContent(current, newAuthor);
+    expect(oldAuthor.mock.calls[0]![1]).not.toContain('## Adopted exploration and completion evidence');
+    expect(newAuthor.mock.calls[0]![1]).toContain('Do not append independent multiple-choice questions');
+    expect(newAuthor.mock.calls[0]![1]).toContain('Preserve choices/questions that the original adopted task explicitly requires');
+    expect(newAuthor.mock.calls[0]![1]).toContain('one page scroll');
+    expect(newAuthor).toHaveBeenCalledOnce();
+  });
+  it('recompiles a saved choice alias and forwards its complete adopted execution design', async () => {
+    const config = { prompt: '库存更新到5后走哪里？', options: [{ id: 'A', text: '结束' }], correctOptionId: 'A', feedback: '5<5不成立' };
+    const outline = interactiveOutline({ widgetType: 'single-choice' as SceneOutline['widgetType'], widgetOutline: config as SceneOutline['widgetOutline'] });
+    const original = JSON.stringify(outline);
+    const author = vi.fn().mockResolvedValue(`<html><body><script>
+      function finish() { window.__maicActivity.complete(); }
+      function resetAll() { window.__maicActivity.reset(); }
+    </script></body></html>`);
+    const generated = await generateSceneContent(outline, author);
+    expect(generated).toMatchObject({ widgetType: 'game' });
+    expect(author.mock.calls[0]![1]).toContain(JSON.stringify({ widgetType: 'game', widgetOutline: { ...config, gameType: 'quiz', adoptedWidgetType: 'single-choice' } }));
+    expect(JSON.stringify(outline)).toBe(original);
+  });
+
+  it('rejects an unknown saved widget at its source before a paid request', async () => {
+    const author = vi.fn();
+    await expect(generateSceneContent(interactiveOutline({ widgetType: 'two-scenario-classification' as SceneOutline['widgetType'] }), author))
+      .rejects.toMatchObject({ code: 'COURSE_GENERATION_INTERACTIVE_SOURCE_INVALID', artifactId: 'interactive-1' });
+    expect(author).not.toHaveBeenCalled();
+  });
+
   it('injects and validates the player completion/reset contract in the production interactive path', async () => {
     let capturedPrompt = '';
     const generated = await generateSceneContent(interactiveOutline(), async (_system, user) => {

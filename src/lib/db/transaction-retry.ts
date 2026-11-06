@@ -5,6 +5,7 @@ import { courseAdmissionAttempts, courseAdmissionBackoff, courseAdmissionBusy, c
 import { acquireLocalCourseSlot } from "./course-mutation-queue";
 import { observeMutationPhase } from "@/lib/observability/mutation-timing";
 import { timeProgress } from "@/lib/observability/progress-request-timing";
+import { currentGenerationExecution } from '@/lib/course-generation/execution-context';
 
 const MAX_ATTEMPTS = 5;
 const ADMISSION_BUDGET_MS = 10_000;
@@ -278,6 +279,12 @@ export async function runMutationTransaction<T>(
         const finished = transactionFinished ?? performance.now();
         const kind = options.lowPriorityCourseId ? "student" : "regular";
         observeMutationPhase(kind, "startup", transactionOutcome, (callbackStarted ?? finished) - transactionStarted);
+        if (process.env.OPENPBL_PROCESS_ROLE === 'course-generation-worker' || currentGenerationExecution()) {
+          const acquisitionMs = (callbackStarted ?? finished) - transactionStarted;
+          void import('@/lib/course-generation/scheduling-controller')
+            .then(({ reportGenerationDatabaseWait }) => reportGenerationDatabaseWait(acquisitionMs))
+            .catch(() => undefined);
+        }
         if (callbackStarted !== undefined && callbackFinished !== undefined) {
           observeMutationPhase(kind, "callback", transactionOutcome, callbackFinished - callbackStarted);
           observeMutationPhase(kind, "completion", transactionOutcome, finished - callbackFinished);

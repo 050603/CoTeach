@@ -10,6 +10,7 @@ import type { Course } from "@/lib/session/types";
 import { StudentProjectReview, hasStudentProjectRecords } from "./student-project-review";
 import { ExperimentQuestionList, type ExperimentDisplayAnswer, type ExperimentDisplayQuestion } from "./experiment-question-card";
 import { StudentEvaluationFeedback } from "@/components/evaluation/student-evaluation";
+import { useRecordTab } from "@/lib/platform/use-record-tab";
 import styles from "./student-classroom-review.module.css";
 
 export type ClassroomReviewRecord = {
@@ -27,7 +28,7 @@ function dateLabel(value?: string | null) {
 
 /** One read-only home for the actual records retained by this classroom run. */
 export function StudentClassroomReview({ record }: { record: ClassroomReviewRecord }) {
-  const [tab, setTab] = useState<"lesson" | "answers" | "project" | "evaluation">("lesson");
+  const [tab, setTab] = useRecordTab("lesson", ["lesson", "answers", "project", "evaluation"] as const);
   const [data, setData] = useState<ReviewData>();
   const [error, setError] = useState<string>();
   const [retry, setRetry] = useState(0);

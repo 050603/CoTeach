@@ -35,6 +35,8 @@ services:
       DATABASE_URL: postgresql://openpbl:${POSTGRES_PASSWORD}@postgres:5432/openpbl
       REDIS_URL: redis://redis:6379
       ENABLE_WEBSOCKET: "true"
+      # Local all-in-one workspace; host production uses the dedicated worker.
+      COURSE_GENERATION_WORKER_MODE: embedded
     depends_on:
       postgres:
         condition: service_healthy
@@ -93,10 +95,10 @@ services:
     # Expose Redis for a local Next.js process running outside Compose.
     ports:
       - "127.0.0.1:6379:6379"
-    # Disable Redis persistence — the cache is ephemeral by design and we
-    # don't want to lose memory to AOF/RDB writes. Re-enable if you start
-    # using Redis for durable state.
-    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    # Account permits outlive the caller when a paid response is unknown.
+    command: ["redis-server", "--save", "", "--appendonly", "yes", "--appendfsync", "always", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisdata:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -111,6 +113,8 @@ services:
         max-file: "5"
 
 volumes:
+  redisdata:
+    name: ${OPENPBL_REDIS_VOLUME:-openpbl-redis-data}
   pgdata:
     name: openpbl-pgdata
   classrooms:

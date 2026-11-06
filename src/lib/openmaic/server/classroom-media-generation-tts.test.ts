@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Scene } from '@openmaic/lib/types/stage';
 import { isStudentNarratedScene } from './classroom-media-generation';
 
@@ -44,3 +44,8 @@ describe('isStudentNarratedScene', () => {
     }))).toBe(false);
   });
 });
+
+// Provider fixtures exercise saved results; shared quota has separate Redis integration coverage.
+vi.mock('@/lib/course-generation/shared-provider-quota', () => ({
+  withScheduledProviderCall: <T>(_request: unknown, work: () => Promise<T>) => work(),
+}));

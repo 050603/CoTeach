@@ -993,20 +993,17 @@ export function getParallelSceneConcurrency(): number {
   return Math.min(raw, 10);
 }
 
-/**
- * Concurrency used by the teacher server-side classroom scene pipeline.
- *
- * The older client generation path keeps `getParallelSceneConcurrency()` opt-in
- * and defaults to serial generation. The teacher pipeline is now explicitly
- * finite-concurrent: it defaults to two scene workers and accepts the same
- * environment variable as an override, clamped to the supported 1-5 range.
- * Two matches the validated course-quality lab and avoids placing four
- * simultaneous long-reasoning JSON requests on one provider key.
- */
-export function getClassroomSceneConcurrency(): number {
-  const configured = getParallelSceneConcurrency();
-  if (configured <= 0) return 2;
-  return Math.min(configured, 5);
+/** Ready pages borrow the verified shared model capacity. The fair scheduler,
+ * rather than an independent per-course limit of two, controls dispatch. */
+export function getClassroomSceneConcurrency(options: { legacy?: boolean } = {}): number {
+  if (options.legacy) {
+    const configured = getParallelSceneConcurrency();
+    return configured > 0 ? Math.min(configured, 5) : 2;
+  }
+  const verified = Number.parseInt(process.env.COURSE_GENERATION_LLM_VERIFIED_MAX_CONCURRENCY ?? '4', 10);
+  // This is ready-work capacity, not the current dispatch target. The shared
+  // controller owns initial/current limits and may raise them during a course.
+  return Number.isFinite(verified) && verified > 0 ? Math.min(64, verified) : 4;
 }
 
 const DEFAULT_TTS_CONCURRENCY = 2;

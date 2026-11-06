@@ -53,9 +53,10 @@ export function TextbookSourceContent({ block }: { block: TextbookSourceBlock })
     return () => { active = false; };
   }, [latex, type]);
   if (type === "HEADING" || type === "TITLE") return <h3>{block.content}</h3>;
+  if (block.metadata?.markdownType === "code") return <pre aria-label="教材代码"><code>{block.content}</code></pre>;
   if (type === "TABLE") return typeof html === "string" && html ? <div className={styles.table} aria-label="教材表格">{textbookTableContent(html)}</div> : <pre aria-label="教材表格文本">{block.content}</pre>;
   if (type === "FORMULA" || type === "EQUATION") return formula?.latex === latex ? <div aria-label={`教材公式 ${latex}`} className={styles.formula} dangerouslySetInnerHTML={{ __html: formula.html }} /> : <pre aria-label="教材公式">{latex}</pre>;
-  if (type === "LIST_ITEM") return <p>• {block.content}</p>;
+  if (type === "LIST_ITEM") return <p>{block.metadata?.sourceType === "MARKDOWN" ? block.content : `• ${block.content}`}</p>;
   if (type === "CAPTION") return <small>{block.content}</small>;
   return <p>{block.content}</p>;
 }

@@ -10,8 +10,11 @@ type Context = { params: Promise<{ instanceId: string }> };
 const schema = z.object({ participationId: z.string().min(1).max(200).optional() }).strict();
 export async function GET(request: Request, context: Context) {
   const auth = await authenticateRequest(request, "teacher"); if ("response" in auth) return auth.response;
+  const query = new URL(request.url).searchParams;
+  const includeReports = query.get("includeReports");
+  if (includeReports !== null && !["true", "false"].includes(includeReports)) return jsonError(request, "INVALID_INPUT", "过程报告读取选项无效", 400);
   try {
-    const result = await getProcessEvaluation(auth.claims, (await context.params).instanceId, new URL(request.url).searchParams.get("participationId") ?? undefined);
+    const result = await getProcessEvaluation(auth.claims, (await context.params).instanceId, query.get("participationId") ?? undefined, { includeReports: includeReports !== "false" });
     return Response.json(result, { headers: { "Cache-Control": "private, no-store" } });
   } catch (error) {
     if (error instanceof PlatformError) return jsonError(request, error.code, error.message, error.status);

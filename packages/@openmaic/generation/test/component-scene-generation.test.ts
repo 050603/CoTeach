@@ -23,6 +23,24 @@ const measure: TextMeasure = ({ text, width, fontSize, padding, lineHeight }) =>
 };
 
 describe('first-draft component authoring in the production package', () => {
+  it('reserves a following measured explanation before expanding an earlier relationship', async () => {
+    const diagram = { topology: 'graph' as const,
+      nodes: ['已有可遗传变异', '差异存活与繁殖', '遗传给后代', '种群比例积累'].map((label, index) => ({ id: `n${index}`, label })),
+      edges: [0, 1, 2].map(index => ({ from: `n${index}`, to: `n${index + 1}`, label: '真实关系' })),
+    };
+    const result = await generateSceneContent({ ...outline, visualIntent: { ...outline.visualIntent!, diagram } },
+      async () => JSON.stringify({ components: [
+        { type: 'diagram', left: 50, top: 150, width: 400, height: 250 },
+        { kind: 'textBox', left: 500, top: 150, width: 440, text: '这是必须保留在右侧的独立证据说明。', fontSize: 20 },
+      ] }), { componentAuthoring: true, preserveNativeComposition: true, textMeasure: measure });
+    if (!result || !('elements' in result)) throw new Error('complete page expected');
+    const explanation = result.elements.find(element => element.id === `${outline.id}-component-1`)!;
+    expect(explanation).toMatchObject({ left: 500, top: 150, width: 440 });
+    const owned = new Set(result.relationshipPresentation!.regions[0]!.elementIds);
+    expect(result.elements.filter(element => owned.has(element.id) && element.type !== 'line')
+      .every(element => element.left + element.width <= explanation.left)).toBe(true);
+    expect(result.qualityDiagnostics?.some(diagnostic => diagnostic.includes('allocations overlap')) ?? false).toBe(false);
+  });
   it.each([18, 16])('compiles actual native charts with the preselected %spx presentation font', async (chartFontSize) => {
     const data = { labels: ['甲', '乙'], legends: ['数量'], series: [[12, 20]] };
     const ai = vi.fn().mockResolvedValue(JSON.stringify({ elements: [
@@ -365,7 +383,7 @@ describe('first-draft component authoring in the production package', () => {
     expect(failure.mock.calls[0]?.[0]?.detail).not.toContain('received 0');
   });
 
-  it.each(['type', 'kind'])('retains all labels and edges when an undersized %s diagram needs a basic layout', async (tag) => {
+  it.each(['type', 'kind'])('retains all labels and relationships when an undersized %s diagram needs measured alternatives', async (tag) => {
     const diagram = { topology: 'sequence' as const,
       nodes: ['教学目标分析', '情境创设', '信息资源设计', '自主学习设计', '协作学习环境设计', '学习效果评价设计', '强化练习设计']
         .map((label, index) => ({ id: String(index), label })),
@@ -385,7 +403,14 @@ describe('first-draft component authoring in the production package', () => {
     expect(slide).toMatchObject({ qualityDiagnostics: expect.arrayContaining([expect.stringContaining('complete graph')]) });
     for (const node of diagram.nodes) expect(JSON.stringify(slide)).toContain(node.label);
     expect(JSON.stringify(slide)).toContain(diagram.annotation);
-    expect(slide && 'elements' in slide ? slide.elements.filter((element) => element.type === 'line') : []).toHaveLength(6);
+    if (!slide || !('elements' in slide)) throw new Error('native relationship page expected');
+    const region = slide.relationshipPresentation!.regions[0]!;
+    expect(region.nodes).toEqual(diagram.nodes);
+    expect(region.edges.map(({ from, to }) => ({ from, to }))).toEqual(diagram.nodes.slice(1).map((node, index) => ({
+      from: diagram.nodes[index]!.id, to: node.id,
+    })));
+    const displayed = new Set(region.frames.flatMap((frame) => frame.elementIds));
+    expect(Object.values(region.edgeElementIds).every((ids) => ids.length > 0 && ids.every((id) => displayed.has(id)))).toBe(true);
   });
 
   it('preserves native surfaces, rich text and actual tables without forcing components', async () => {

@@ -31,6 +31,7 @@ import {
 import { activityTypeLabel } from "@/lib/platform/labels";
 import { loadJSON, saveJSON } from "@/lib/session/storage";
 import { WorkspaceAccountMenu } from "@/components/platform/workspace-nav";
+import { LearningProfile } from "@/components/platform/learning-profile";
 
 type ActivityProgress = {
   status: string;
@@ -87,7 +88,7 @@ type CourseTask = {
   taskIndex: number;
 };
 
-type Tab = "learning" | "intro" | "resources";
+type Tab = "learning" | "records" | "intro" | "resources";
 
 type ReminderReadState = {
   storageKey: string;
@@ -98,6 +99,7 @@ const REMINDER_READ_STORAGE_PREFIX = "openpbl.course-reminders.read.v1";
 
 const tabs: Array<{ id: Tab; label: string }> = [
   { id: "learning", label: "课程学习" },
+  { id: "records", label: "学习档案" },
   { id: "intro", label: "课程介绍" },
   { id: "resources", label: "课程资料" },
 ];
@@ -321,6 +323,24 @@ export default function StudentCoursePage() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
   useEffect(() => {
+    const restore = () => {
+      const value = new URLSearchParams(window.location.search).get("tab");
+      setTab(tabs.some(item => item.id === value) ? value as Tab : "learning");
+    };
+    queueMicrotask(restore);
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, [params.offeringId]);
+
+  function selectTab(next: Tab) {
+    setTab(next);
+    const query = new URLSearchParams(window.location.search);
+    if (next === "learning") query.delete("tab");
+    else query.set("tab", next);
+    window.history.pushState(null, "", `${window.location.pathname}${query.size ? `?${query}` : ""}`);
+  }
+
+  useEffect(() => {
     let active = true;
     fetch("/api/platform/courses", { cache: "no-store" })
       .then(async (response) => {
@@ -433,7 +453,7 @@ export default function StudentCoursePage() {
 
   return (
     <WorkspaceFrame courseId={course.id} studentId={viewerId} viewerName={viewerName} reminders={reminders}>
-      <div className="pbl-student-course-layout">
+      <div className="pbl-student-course-layout" data-active-tab={tab}>
         <aside className="pbl-student-course-summary-wrap" aria-label="课程概览">
           <div className="pbl-student-course-summary">
             <CourseCover
@@ -449,7 +469,7 @@ export default function StudentCoursePage() {
               </div>
               <h1>{course.name}</h1>
               {course.description ? <p className="pbl-student-course-summary-description">{course.description}</p> : null}
-              <div className={course.description ? undefined : "mt-6"}>
+              <div className={`pbl-student-course-progress${course.description ? "" : " mt-6"}`}>
                 <CourseProgress completed={completed} total={tasks.length} />
               </div>
 
@@ -499,7 +519,7 @@ export default function StudentCoursePage() {
               <button
                 type="button"
                 key={item.id}
-                onClick={() => setTab(item.id)}
+                onClick={() => selectTab(item.id)}
                 aria-pressed={tab === item.id}
                 className={tab === item.id ? "is-active" : undefined}
               >
@@ -508,7 +528,7 @@ export default function StudentCoursePage() {
             ))}
           </nav>
 
-          {tab === "learning" ? (
+          {tab === "records" ? <div className="pbl-student-secondary-panel"><LearningProfile role="student" offeringId={course.id}/></div> : tab === "learning" ? (
             <div className="pbl-student-learning-panel">
               <header className="pbl-student-learning-heading">
                 <div>

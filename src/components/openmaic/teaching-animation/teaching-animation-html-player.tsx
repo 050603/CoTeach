@@ -2,6 +2,11 @@
 
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import katex from 'katex';
+// Chromium does not register @font-face rules from the shadow stylesheet.
+// Register the pinned package fonts in the document as well: missing private
+// glyphs can otherwise turn a visible nonzero condition into an equality.
+import 'katex/dist/katex.min.css';
+import { recordTeachingAnimationLayout, teachingAnimationLayoutEnvironment } from '@openmaic/lib/teaching-animation/layout-receipt';
 import type { TeachingAnimationCursor } from '@openmaic/lib/teaching-animation/types';
 import { compileTeachingAnimationHtmlScene, sampleTeachingAnimationNodeStates } from '@openmaic/lib/teaching-animation/html-scene';
 import type { SampledAnimationNodeState } from '@openmaic/lib/teaching-animation/html-scene';
@@ -9,6 +14,7 @@ import type { SampledAnimationNodeState } from '@openmaic/lib/teaching-animation
 const hostCss = `:host{display:block;width:100%;height:100%;min-width:0;min-height:0;color:#243446;background:#fcfbf8;font-family:'Noto Sans SC',sans-serif;font-size:24px;line-height:1.4}*{box-sizing:border-box}h1,h2,h3,h4,p,pre,ul,ol{margin:0}h1,h2,h3,h4{font-size:32px;line-height:1.3}pre,code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:inherit}pre{white-space:pre-wrap;overflow-wrap:anywhere}svg{display:block;max-width:100%;height:auto}table{border-collapse:collapse}td,th{padding:8px 12px;text-align:left}.animation-document{container-type:inline-size;width:100%;min-height:100%;padding:24px;font-size:24px;line-height:1.4;overflow-wrap:anywhere}.katex-display{margin:0;text-align:inherit}.katex-display>.katex{text-align:inherit}[data-node]{transition:none!important;animation:none!important}[data-animation-emphasis="true"]{outline:3px solid #c88a25;outline-offset:5px;border-radius:4px}`;
 
 export type TeachingAnimationTextBounds = { nodeId: string; text: string; left: number; top: number; right: number; bottom: number; precision: 'ink' | 'line-box' };
+type MeasuredTeachingText = TeachingAnimationTextBounds & { formula?: HTMLElement };
 type CopyMotion = { nodeId: string; fromNodeId: string; sameSourceText: boolean };
 /** Boxes below come only from visible text leaves, never panel backgrounds.
  * Range-only evidence is explicitly a possible collision, not glyph proof. */
@@ -25,8 +31,22 @@ export function teachingAnimationCopyTextIssues(texts: readonly TeachingAnimatio
 }
 
 let inkContext: CanvasRenderingContext2D | null | undefined;
-function visibleTeachingTextBounds(scene: HTMLElement): TeachingAnimationTextBounds[] {
-  const texts: TeachingAnimationTextBounds[] = [];
+/** Passive ARIA changes the accessibility tree, never the painted result.
+ * Controlled nodes carry real opacity/visibility styles; inspect those and
+ * their ancestors so decorative SVG labels cannot hide visual diagnostics. */
+export function isTeachingAnimationNodePainted(node: Element, boundary?: Element): boolean {
+  let current: Element | null = node;
+  while (current && current !== boundary) {
+    const style = getComputedStyle(current);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse'
+      || Number(style.opacity || 1) <= 0.01) return false;
+    current = current.parentElement;
+  }
+  return true;
+}
+
+function visibleTeachingTextBounds(scene: HTMLElement): MeasuredTeachingText[] {
+  const texts: MeasuredTeachingText[] = [];
   if (inkContext === undefined && typeof CanvasRenderingContext2D !== 'undefined') inkContext = document.createElement('canvas').getContext('2d');
   const walker = document.createTreeWalker(scene, NodeFilter.SHOW_TEXT);
   let leaf: Node | null;
@@ -34,12 +54,7 @@ function visibleTeachingTextBounds(scene: HTMLElement): TeachingAnimationTextBou
     const raw = leaf.textContent ?? ''; if (!raw.trim()) continue;
     const parent = leaf.parentElement; const owner = parent?.closest<HTMLElement>('[data-node]');
     if (!parent || !owner || parent.closest('.katex-mathml') || parent.closest('svg')) continue;
-    let current: Element | null = parent; let shown = true;
-    while (current && current !== scene) {
-      if (current.getAttribute('aria-hidden') === 'true' || current.hasAttribute('data-node') && Number((current as HTMLElement).style.opacity || 1) <= 0.01) shown = false;
-      current = current.parentElement;
-    }
-    if (!shown) continue;
+    if (!isTeachingAnimationNodePainted(parent, scene)) continue;
     const range = document.createRange();
     const start = raw.search(/\S/), end = raw.length - (raw.match(/\s*$/)?.[0].length ?? 0);
     range.setStart(leaf, start); range.setEnd(leaf, end);
@@ -59,7 +74,8 @@ function visibleTeachingTextBounds(scene: HTMLElement): TeachingAnimationTextBou
             top: baseline - metric.actualBoundingBoxAscent, bottom: baseline + metric.actualBoundingBoxDescent }; precision = 'ink';
         }
       }
-      texts.push({ nodeId: owner.getAttribute('data-node')!, text, ...bounds, precision });
+      const formula = parent.closest<HTMLElement>('[data-math]');
+      texts.push({ nodeId: owner.getAttribute('data-node')!, text, ...bounds, precision, ...(formula ? { formula } : {}) });
     }
   }
   return texts;
@@ -71,10 +87,23 @@ export function measureTeachingAnimationHtmlScene(root: ShadowRoot): string[] {
   const scene = root.querySelector<HTMLElement>('[data-animation-scene]');
   if (!scene || !scene.getBoundingClientRect().width) return [];
   const viewport = root.host.getBoundingClientRect(); const issues = new Set<string>();
+  const formulaLabels = new Map<HTMLElement, string>(); const formulaCounts = new Map<string, number>();
+  const formulaBoxes = new Map<HTMLElement, DOMRect>();
+  for (const formula of scene.querySelectorAll<HTMLElement>('[data-math]')) {
+    const owner = formula.closest<HTMLElement>('[data-node]'); if (!owner) continue;
+    const id = owner.getAttribute('data-node')!;
+    if (formula === owner) { formulaLabels.set(formula, id); continue; }
+    const index = (formulaCounts.get(id) ?? 0) + 1; formulaCounts.set(id, index);
+    formulaLabels.set(formula, `${id}（子公式${index}）`);
+    if (!isTeachingAnimationNodePainted(formula, scene)) continue;
+    const bounds = formula.getBoundingClientRect(); formulaBoxes.set(formula, bounds);
+    if (bounds.left < viewport.left - 1 || bounds.right > viewport.right + 1 || bounds.top < viewport.top - 1 || bounds.bottom > viewport.bottom + 1)
+      issues.add(`公式“${formulaLabels.get(formula)}”超出当前显示区域，需重新编排完整教学阶段`);
+    if (formula.hasAttribute('data-animation-formula-error') || formula.querySelector('.katex-error'))
+      issues.add(`公式“${formulaLabels.get(formula)}”无法排版`);
+  }
   for (const node of scene.querySelectorAll<HTMLElement>('[data-node]')) {
-    let ancestor: Element | null = node; let shown = true;
-    while (ancestor && ancestor !== scene) { if (ancestor.getAttribute('aria-hidden') === 'true') shown = false; ancestor = ancestor.parentElement; }
-    if (!shown || Number(node.style.opacity || 1) <= 0.01) continue;
+    if (!isTeachingAnimationNodePainted(node, scene)) continue;
     const id = node.getAttribute('data-node'); const bounds = node.getBoundingClientRect();
     if (bounds.left < viewport.left - 1 || bounds.right > viewport.right + 1 || bounds.top < viewport.top - 1 || bounds.bottom > viewport.bottom + 1)
       issues.add(`教学节点“${id}”超出当前显示区域，需重新编排完整教学阶段`);
@@ -96,6 +125,10 @@ export function measureTeachingAnimationHtmlScene(root: ShadowRoot): string[] {
     const evidence = text.precision === 'ink' ? '可视字形' : '文字布局边界（需复核实际字形）';
     if (outside(viewport)) issues.add(`教学节点“${text.nodeId}”的${evidence}超出当前显示区域`);
     if (owner.hasAttribute('data-math') && outside(bounds)) issues.add(`公式“${text.nodeId}”的${evidence}超出自身排版区域，须检查分式、上下标和相邻公式`);
+    if (text.formula && text.formula !== owner) {
+      const formulaBounds = formulaBoxes.get(text.formula) ?? text.formula.getBoundingClientRect();
+      if (outside(formulaBounds)) issues.add(`公式“${formulaLabels.get(text.formula) ?? text.nodeId}”的${evidence}超出自身排版区域，须检查分式、上下标和相邻公式`);
+    }
   }
   return [...issues];
 }
@@ -140,7 +173,7 @@ function applyVectorDraw(node: Element, draw: number) {
       try { pattern = revealedDashPattern(originalDash, Number.isFinite(originalOffset) ? originalOffset : 0, geometry.getTotalLength(), draw); }
       catch { /* Invalid geometry retains the existing simple reveal fallback. */ }
     }
-    const authored = shape.closest('[fill-opacity]')?.getAttribute('fill-opacity') || '1';
+    const authored = computed.fillOpacity || shape.closest('[fill-opacity]')?.getAttribute('fill-opacity') || '1';
     const value = parseFloat(authored) / (authored.endsWith('%') ? 100 : 1);
     shape.setAttribute('pathLength', '1'); shape.style.strokeDasharray = pattern?.array ?? '1'; shape.style.strokeDashoffset = String(pattern?.offset ?? 1 - draw);
     shape.style.fillOpacity = String((Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 1) * draw);
@@ -218,19 +251,27 @@ function applyTextHighlights(scene: Element, states: ReadonlyMap<string, Sampled
 
 /** React owns the scene lifetime; the existing audio cursor owns every state.
  * Passive model HTML/CSS lives in a shadow root, with no script or clock. */
-export function TeachingAnimationHtmlPlayer({ resource, beatIndex, progress, eventDurationMs }: TeachingAnimationCursor) {
+export function TeachingAnimationHtmlPlayer({ resource, beatIndex, progress, eventDurationMs, measurementRevision }: TeachingAnimationCursor & { measurementRevision?: number }) {
   const host = useRef<HTMLDivElement>(null); const root = useRef<ShadowRoot | null>(null);
   const originalGeometry = useRef(new Map<Element, Record<string, string | null>>());
   const [layoutRevision, setLayoutRevision] = useState(0);
+  const layoutCache = useRef<{ key: string; bounds: Map<string, DOMRect> } | null>(null);
+  const diagnosticCache = useRef(new Map<string, string[]>());
   const scene = useMemo(() => compileTeachingAnimationHtmlScene(resource.scene), [resource.scene]);
   const states = useMemo(() => sampleTeachingAnimationNodeStates(resource, beatIndex, progress, eventDurationMs), [resource, beatIndex, progress, eventDurationMs]);
   useLayoutEffect(() => {
     if (!host.current || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => setLayoutRevision((revision) => revision + 1));
-    observer.observe(host.current); return () => observer.disconnect();
+    const invalidate = () => setLayoutRevision((revision) => revision + 1);
+    const observed = host.current; observer.observe(observed);
+    observed.addEventListener('scroll', invalidate, { passive: true });
+    document.fonts?.addEventListener('loadingdone', invalidate);
+    window.addEventListener('resize', invalidate);
+    return () => { observer.disconnect(); observed.removeEventListener('scroll', invalidate); document.fonts?.removeEventListener('loadingdone', invalidate); window.removeEventListener('resize', invalidate); };
   }, []);
   useLayoutEffect(() => {
     const element = host.current; if (!element || !scene) return;
+    layoutCache.current = null; diagnosticCache.current.clear();
     const shadow = element.shadowRoot ?? element.attachShadow({ mode: 'open' }); root.current = shadow;
     const base = document.createElement('style'); base.textContent = hostCss;
     const styles = document.createElement('style'); styles.textContent = scene.css;
@@ -247,8 +288,8 @@ export function TeachingAnimationHtmlPlayer({ resource, beatIndex, progress, eve
     let active = true;
     if (content.querySelector('[data-math]')) {
       const mathCss = document.createElement('link'); mathCss.rel = 'stylesheet';
-      // This local pinned asset includes locally served fonts. Global CSS does
-      // not enter a shadow root, so it must be loaded in the same scope.
+      // Global CSS registers the fonts, but formula layout rules still need
+      // this local pinned stylesheet inside the shadow root.
       mathCss.href = '/api/openmaic/interactive-runtime/katex/0.18.2/katex.min.css'; shadow.prepend(mathCss);
       mathCss.addEventListener('load', () => { void (document.fonts?.ready ?? Promise.resolve()).then(() => { if (active) setLayoutRevision((revision) => revision + 1); }); });
       for (const node of content.querySelectorAll<HTMLElement>('[data-math]')) {
@@ -270,7 +311,13 @@ export function TeachingAnimationHtmlPlayer({ resource, beatIndex, progress, eve
         if (value === null) node.removeAttribute(name); else node.setAttribute(name, value);
       }
     }
-    const layout = new Map(nodes.map((node) => [node.getAttribute('data-node')!, node.getBoundingClientRect()]));
+    const viewport = shadow.host.getBoundingClientRect();
+    const layoutKey = JSON.stringify([layoutRevision, teachingAnimationLayoutEnvironment(shadow)]);
+    if (layoutCache.current?.key !== layoutKey || viewport.width <= 0 || viewport.height <= 0) {
+      layoutCache.current = { key: layoutKey, bounds: new Map(nodes.map((node) => [node.getAttribute('data-node')!, node.getBoundingClientRect()])) };
+      diagnosticCache.current.clear();
+    }
+    const layout = layoutCache.current.bounds;
     for (const node of nodes) {
       const state = states.get(node.getAttribute('data-node')!); const visible = Boolean(state && state.visible !== false && state.opacity > 0);
       node.style.setProperty('opacity', visible ? String(state!.opacity) : '0', 'important');
@@ -325,7 +372,18 @@ export function TeachingAnimationHtmlPlayer({ resource, beatIndex, progress, eve
       applyAuthoredVectorDraw(shadow.querySelector('[data-animation-scene]')!, states, owners);
       applyTextHighlights(shadow.querySelector('[data-animation-scene]')!, states);
     }
-    host.current?.setAttribute('data-animation-layout-issues', JSON.stringify(measureTeachingAnimationHtmlScene(shadow)));
-  }, [states, scene, layoutRevision, resource, beatIndex]);
+    // Static frames share measured evidence. Moving states retain their own
+    // actual-frame measurement; no old resource, font or viewport verdict leaks.
+    const frameKey = JSON.stringify([...states].map(([id, state]) => [id, state.visible !== false && state.opacity > 0.01,
+      state.fromNodeId, state.motionProgress, state.rotate, state.rotateOrigin, state.trace, state.traceProgress, state.offsetY]));
+    let diagnostics = diagnosticCache.current.get(frameKey);
+    if (!diagnostics) {
+      diagnostics = measureTeachingAnimationHtmlScene(shadow);
+      if (diagnosticCache.current.size >= 64) diagnosticCache.current.delete(diagnosticCache.current.keys().next().value!);
+      diagnosticCache.current.set(frameKey, diagnostics);
+    }
+    host.current?.setAttribute('data-animation-layout-issues', JSON.stringify(diagnostics));
+    recordTeachingAnimationLayout(shadow, { resource, beatIndex, progress, eventDurationMs }, diagnostics);
+  }, [states, scene, layoutRevision, resource, beatIndex, progress, eventDurationMs, measurementRevision]);
   return <div ref={host} className="h-full min-h-0 w-full min-w-0 overflow-auto" data-animation-html-host data-animation-action-policy={resource.actionPolicy} />;
 }

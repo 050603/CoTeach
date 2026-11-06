@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyResourcePackageDraft } from "./types";
 import JSZip from "jszip";
 import { PDFDocument } from "pdf-lib";
-import { skillPackageFixture } from "./__fixtures__/skill-package";
+import { plainMarkdownSkillPackageFixture, skillPackageFixture } from "./__fixtures__/skill-package";
 const mocks = vi.hoisted(() => ({ find: vi.fn(), update: vi.fn(), updateMany: vi.fn(), file: vi.fn(), upsert: vi.fn(), save: vi.fn(), privateFile: vi.fn(), convert: vi.fn(), stat: vi.fn(), read: vi.fn(), presentation: vi.fn(), llm: vi.fn() }));
 vi.mock("@/lib/llm/client", () => ({ callLLM: mocks.llm, parseLLMJson: JSON.parse }));
 vi.mock("@/lib/db/client", () => ({ prisma: { fileAsset: { findFirst: mocks.file, upsert: mocks.upsert } } }));
@@ -45,8 +45,8 @@ beforeEach(() => {
   mocks.save.mockImplementation(async (_id: string, updater: (course: Course) => Course) => { course = updater(course); });
 });
 describe("resource package presentation jobs", () => {
-  it("extracts a new ZIP through the worker and binds its original PDF without conversion or model calls", async () => {
-    const fixture = skillPackageFixture(true);
+  it.each(["yaml", "plain"])("extracts a %s ZIP through the worker and binds its original PDF without conversion or model calls", async (format) => {
+    const fixture = format === "plain" ? plainMarkdownSkillPackageFixture() : skillPackageFixture(true);
     const pdf = await PDFDocument.create();
     pdf.addPage().drawText("Course outline and schedule");
     const pdfBytes = Buffer.from(await pdf.save());
@@ -60,7 +60,11 @@ describe("resource package presentation jobs", () => {
     await runResourcePackageJob("job");
     expect(job.status).toBe("ready");
     expect(course.content.resourcePackage?.handoff?.handoffFormatVersion).toBe(2);
-    expect(course.content.resourcePackage?.draft.teachingSchedule).toHaveLength(4);
+    expect(course.content.resourcePackage?.draft.teachingSchedule).toHaveLength(format === "plain" ? 5 : 4);
+    if (format === "plain") {
+      expect(course.content.resourcePackage?.draft.teachingHighlights).toEqual(["两种表示的区别；三元组的完整结构。"]);
+      expect(course.content.resourcePackage?.draft.teachingDifficulties).toEqual(["知识推理的条件；区分表示与推理。"]);
+    }
     expect(course.content.resourcePackage?.draft.knowledgePoints).toHaveLength(2);
     expect(course.resources).toEqual([expect.objectContaining({ type: "PDF", previewType: "PDF", displayMode: "slides" })]);
     expect(course.resources?.[0].previewUrl).toBe(course.resources?.[0].url);

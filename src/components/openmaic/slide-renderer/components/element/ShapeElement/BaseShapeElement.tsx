@@ -27,6 +27,7 @@ export function BaseShapeElement({ elementInfo }: BaseShapeElementProps) {
     defaultFontName: 'Microsoft YaHei',
     defaultColor: '#333333',
   };
+  const textPadding = typeof text.padding === 'number' && Number.isFinite(text.padding) && text.padding >= 0 ? text.padding : 10;
 
   return (
     <div
@@ -100,7 +101,8 @@ export function BaseShapeElement({ elementInfo }: BaseShapeElementProps) {
             style={{
               // Slide geometry uses pixels. rem padding grows with the page's
               // desktop density and changes wrapping compared with the editor.
-              padding: '10px',
+              padding: `${textPadding}px`,
+              boxSizing: 'border-box',
               lineHeight: text.lineHeight ?? 1.5,
               letterSpacing: `${text.wordSpace || 0}px`,
             }}

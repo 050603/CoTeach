@@ -43,6 +43,17 @@ describe('shared pre-confirmation and production capacity preflight', () => {
     expect(mocks.measure).not.toHaveBeenCalled();
     expect(mocks.replan).not.toHaveBeenCalled();
   });
+  it('excludes animation surfaces without claiming completed or feasible PPT content', async () => {
+    const animation = { ...page, id: 'animation', targetDurationSec: 40, knowledgePointIds: ['mechanism'] };
+    const ppt = { ...page, order: 1, targetDurationSec: 30, knowledgePointIds: ['definition'] };
+    mocks.measure.mockResolvedValue(assessment(ppt.id, 'page-overflow'));
+    const result = await prepareTeachingPageCapacity([animation, ppt], { nonPptOutlineIds: [animation.id] });
+    expect(result.outlines).toEqual([animation, ppt]);
+    expect(result.assessments).toEqual([assessment(ppt.id, 'page-overflow')]);
+    expect(result.changed).toBe(false);
+    expect(mocks.measure.mock.calls.map(([outline]) => outline.id)).toEqual([ppt.id]);
+    expect(mocks.replan).not.toHaveBeenCalled();
+  });
   it('measures and verifies a deterministic split before returning the reviewable plan', async () => {
     mocks.measure.mockResolvedValueOnce(assessment('p', 'page-overflow'));
     const source: SceneOutline = { ...page, targetDurationSec: 60, knowledgePointIds: ['concept'],

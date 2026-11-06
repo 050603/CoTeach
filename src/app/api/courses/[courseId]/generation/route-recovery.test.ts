@@ -4,7 +4,8 @@ import { NextRequest } from "next/server";
 const mocks = vi.hoisted(() => ({
   after: vi.fn(), background: vi.fn(), find: vi.fn(), repair: vi.fn(),
   runDesign: vi.fn(), requeueContent: vi.fn(), runContent: vi.fn(),
-  loadCourse: vi.fn(),
+  loadCourse: vi.fn(), managedRecover: vi.fn(), recoveryCapability: vi.fn(),
+  GenerationRecoveryError: class extends Error { constructor(readonly code: string, message: string, readonly status = 409) { super(message); } },
 }));
 vi.mock("next/server", async (importOriginal) => ({
   ...await importOriginal<typeof import("next/server")>(), after: mocks.after,
@@ -23,9 +24,11 @@ vi.mock("@/lib/course-generation/job-runner", () => ({
 vi.mock("@openmaic/lib/server/classroom-media-readiness", () => ({
   assertRequestedClassroomMediaProviders: vi.fn(), classroomMediaConfigurationErrorResponse: vi.fn(),
 }));
+vi.mock('@/lib/course-generation/recovery', () => ({ recoverCourseGeneration: mocks.managedRecover,
+  courseGenerationRecoveryCapability: mocks.recoveryCapability, GenerationRecoveryError: mocks.GenerationRecoveryError }));
 import { PATCH } from "./route";
 
-const failed = { id: "content-1", status: "failed", scenesGenerated: 0,
+const failed = { id: "content-1", status: "failed", version: 12, scenesGenerated: 0,
   request: { courseId: "course-1", sceneOutlines: [] }, updatedAt: new Date(), error: null };
 function resume() {
   return PATCH(new NextRequest("http://localhost/api/courses/course-1/generation", {
@@ -39,7 +42,8 @@ describe("first-pass recovery API", () => {
     vi.resetAllMocks();
     mocks.background.mockReturnValue(false);
     mocks.find.mockResolvedValue(failed);
-    mocks.requeueContent.mockResolvedValue({ ...failed, status: "queued" });
+    mocks.managedRecover.mockResolvedValue({ ...failed, status: 'queued', version: 13 });
+    mocks.recoveryCapability.mockResolvedValue({ available: false, action: 'wait', remainingContentCalls: 0 });
   });
 
   it.each([true, false])("continues saved work without authorizing source repair when background=%s", async (background) => {
@@ -48,25 +52,31 @@ describe("first-pass recovery API", () => {
     const response = await resume();
     expect(response.status).toBe(202);
     expect(await response.json()).toMatchObject({ backgroundEnabled: background, job: { status: "queued" } });
-    expect(mocks.requeueContent).toHaveBeenCalledWith("course-1", { regenerateFailedStages: false });
+    expect(mocks.managedRecover).toHaveBeenCalledWith('content', 'course-1', {
+      requestId: 'legacy:content-1:12:resume-from-checkpoints', expectedVersion: 12,
+    }, 'teacher-1');
+    expect(mocks.requeueContent).not.toHaveBeenCalled();
     expect(mocks.repair).not.toHaveBeenCalled();
     expect(mocks.runDesign).not.toHaveBeenCalled();
     if (background) expect(mocks.after).not.toHaveBeenCalled();
     else { await mocks.after.mock.calls[0][0](); expect(mocks.runContent).toHaveBeenCalledWith("course-1"); }
   });
 
-  it("opens a new failed-stage authoring request only through the explicit action", async () => {
+  it("routes the failed-stage alias through the same bounded recovery planner", async () => {
     const response = await PATCH(new NextRequest("http://localhost/api/courses/course-1/generation", {
       method: "PATCH", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "regenerate-failed-stages" }),
     }), { params: Promise.resolve({ courseId: "course-1" }) });
     expect(response.status).toBe(202);
-    expect(mocks.requeueContent).toHaveBeenCalledWith("course-1", { regenerateFailedStages: true });
+    expect(mocks.managedRecover).toHaveBeenCalledWith('content', 'course-1', {
+      requestId: 'legacy:content-1:12:regenerate-failed-stages', expectedVersion: 12,
+    }, 'teacher-1');
+    expect(mocks.requeueContent).not.toHaveBeenCalled();
     expect(mocks.repair).not.toHaveBeenCalled();
   });
 
   it("does not start missing work", async () => {
-    mocks.requeueContent.mockResolvedValue(null);
+    mocks.managedRecover.mockResolvedValue(null);
     const response = await resume();
     expect(response.status).toBe(404);
     expect(mocks.after).not.toHaveBeenCalled();
@@ -83,7 +93,7 @@ describe("first-pass recovery API", () => {
   });
 
   it('does not replay an authoring request after a concurrent task replacement', async () => {
-    mocks.requeueContent.mockRejectedValue(new Error('GENERATION_JOB_NOT_FOUND'));
+    mocks.managedRecover.mockRejectedValue(new Error('GENERATION_JOB_NOT_FOUND'));
     const response = await resume();
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({ error: 'GENERATION_JOB_CONFLICT' });
@@ -91,9 +101,8 @@ describe("first-pass recovery API", () => {
   });
 
   it('returns the specific source problem before creating a replacement request', async () => {
-    mocks.requeueContent.mockRejectedValue(Object.assign(new Error('无法定位缺少来源的已生成页面，请先修改对应大纲。'), {
-      code: 'COURSE_SOURCE_EDIT_REQUIRED',
-    }));
+    mocks.managedRecover.mockRejectedValue(new mocks.GenerationRecoveryError('COURSE_SOURCE_EDIT_REQUIRED',
+      '无法定位缺少来源的已生成页面，请先修改对应大纲。'));
     const response = await PATCH(new NextRequest('http://localhost/api/courses/course-1/generation', {
       method: 'PATCH', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'regenerate-failed-stages' }),
@@ -104,4 +113,27 @@ describe("first-pass recovery API", () => {
     });
     expect(mocks.after).not.toHaveBeenCalled();
   });
+});
+
+
+describe('legacy recovery budget guard', () => {
+  beforeEach(() => { vi.resetAllMocks(); mocks.find.mockResolvedValue(failed); mocks.background.mockReturnValue(false); });
+  it.each(['failed', 'cancelled'].flatMap(status => ['recover', 'resume-from-checkpoints', 'regenerate-failed-stages']
+    .map(action => ({ status, action }))))(
+  'keeps the exhausted server budget enforced through $status PATCH $action', async ({ status, action }) => {
+    mocks.find.mockResolvedValue({ ...failed, status });
+    mocks.managedRecover.mockRejectedValue(new mocks.GenerationRecoveryError('GENERATION_RECOVERY_UNAVAILABLE', '该资源修复预算已用完。'));
+    const response = await PATCH(new NextRequest('http://localhost/api/courses/course-1/generation', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action, requestId: 'teacher-recovery-request', expectedVersion: 12 }),
+    }), { params: Promise.resolve({ courseId: 'course-1' }) });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'GENERATION_RECOVERY_UNAVAILABLE' });
+    expect(mocks.managedRecover).toHaveBeenCalledWith('content', 'course-1', action === 'recover'
+      ? expect.objectContaining({ requestId: 'teacher-recovery-request', expectedVersion: 12 })
+      : { requestId: `legacy:content-1:12:${action}`, expectedVersion: 12 }, 'teacher-1');
+    expect(mocks.requeueContent).not.toHaveBeenCalled(); expect(mocks.repair).not.toHaveBeenCalled();
+    expect(mocks.after).not.toHaveBeenCalled();
+  });
+
 });

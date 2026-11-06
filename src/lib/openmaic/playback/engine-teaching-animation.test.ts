@@ -3,7 +3,7 @@ import { PlaybackEngine } from './engine';
 import type { ActionEngine } from '../action/engine';
 import type { AudioPlayer } from '../utils/audio-player';
 import type { Scene } from '../types/stage';
-import type { SpeechAction } from '../types/action';
+import type { Action, SpeechAction } from '../types/action';
 import type { TeachingAnimationResource } from '../teaching-animation/types';
 import { animationManuscriptFingerprint } from '../teaching-animation/resource';
 import { useTeachingAnimationStore } from '../store/teaching-animation';
@@ -20,17 +20,20 @@ const resource: TeachingAnimationResource = { kind: 'teaching-animation', versio
   beats: [{ ...binding('条件'), id: 'a', goal: '条件', explanation: '依据', durationMs: 1000, poses: [{ layerId: 'text', x: 50, y: 100 }] },
     { ...binding('变换'), id: 'b', goal: '变化', explanation: '依据', durationMs: 1000, poses: [{ layerId: 'text', x: 500, y: 200 }] }], exit: binding('返回') };
 const cleanups: (() => void)[] = [];
-function harness(options: { stale?: boolean; audio?: boolean; sceneId?: string; resource?: TeachingAnimationResource | null; speech?: SpeechAction } = {}) {
+function harness(options: { stale?: boolean; audio?: boolean; sceneId?: string; resource?: TeachingAnimationResource | null; speech?: SpeechAction; cues?: Action[];
+  teachingSurface?: Scene['teachingSurface']; audioReady?: Promise<boolean> } = {}) {
   let media = 0; let active = false; let playing = false; let ended: (() => void) | undefined;
   const player = { play: vi.fn(async (_id: string, _url: string, ratio = 0) => { media = ratio * 6000; active = options.audio !== false; playing = active; return active; }),
     getCurrentTime: () => media, getDuration: () => 6000, hasActiveAudio: () => active, isPlaying: () => playing,
     pause: vi.fn(() => { playing = false; }), resume: vi.fn(() => { playing = true; }), stop: vi.fn(() => { active = false; playing = false; }),
     onEnded: (callback: () => void) => { ended = callback; }, preloadNext: vi.fn() } as unknown as AudioPlayer;
+  if (options.audioReady) player.play = vi.fn(async () => options.audioReady!);
   const actionEngine = { execute: vi.fn().mockResolvedValue(undefined), clearEffects: vi.fn(), restoreWhiteboard: vi.fn().mockResolvedValue(undefined),
     executeWhiteboardTimeline: vi.fn(), resetWhiteboardDrawing: vi.fn() } as unknown as ActionEngine;
   const scene: Scene = { id: options.sceneId ?? 'scene', stageId: 'stage', order: 0, title: '独立动画', type: 'slide', content: createDefaultSlideContent(),
-    actions: [options.stale ? { ...speech, text: speech.text + '修改' } : options.speech ?? speech],
-    teachingAnimations: options.resource === null ? [] : [options.resource ?? resource] };
+    actions: [...options.cues ?? [], options.stale ? { ...speech, text: speech.text + '修改' } : options.speech ?? speech],
+    teachingAnimations: options.resource === null ? [] : [options.resource ?? resource],
+    ...(options.teachingSurface ? { teachingSurface: options.teachingSurface } : {}) };
   const engine = new PlaybackEngine([scene], actionEngine, player);
   cleanups.push(() => engine.stop());
   return { engine, actionEngine, player, end: () => ended?.(), setMedia: (value: number) => { media = value; } };
@@ -44,6 +47,39 @@ beforeEach(() => {
 afterEach(() => { cleanups.splice(0).forEach((cleanup) => cleanup()); vi.clearAllTimers(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('independent instructional resource playback', () => {
+  it('shows the real initial frame while full-animation page audio is loading and before a delayed first anchor', async () => {
+    let ready!: (started: boolean) => void;
+    const delayed = structuredClone(resource);
+    delayed.beats[0].speechAnchor = { quote: '件' };
+    const h = harness({ teachingSurface: 'animation', resource: delayed,
+      audioReady: new Promise<boolean>((resolve) => { ready = resolve; }) });
+    h.engine.start();
+    expect(useTeachingAnimationStore.getState().live).toMatchObject({ beatIndex: 0, progress: 0 });
+    expect(useCanvasStore.getState().whiteboardOpen).toBe(true);
+    expect(useTeachingAnimationStore.getState().history).toEqual([]);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(useTeachingAnimationStore.getState().live).toMatchObject({ beatIndex: 0, progress: 0 });
+    ready(true); await vi.advanceTimersByTimeAsync(0);
+    // This explicit loading stub has no active audio clock; preview stays at
+    // the actual initial state until the media provider starts its clock.
+    expect(useTeachingAnimationStore.getState().history).toEqual([]);
+    h.engine.stop();
+    const playing = harness({ teachingSurface: 'animation', resource: delayed });
+    playing.engine.start(); await vi.advanceTimersByTimeAsync(0);
+    playing.setMedia(500); await vi.advanceTimersByTimeAsync(40);
+    expect(useTeachingAnimationStore.getState().live).toMatchObject({ beatIndex: 0, progress: 0 });
+    expect(useTeachingAnimationStore.getState().history).toEqual([]);
+    playing.setMedia(1500); await vi.advanceTimersByTimeAsync(40);
+    expect(useTeachingAnimationStore.getState().live).toMatchObject({ beatIndex: 0, progress: 0.5 });
+  });
+  it('holds completed frames after exit for full-animation pages while ordinary pages still return to PPT', async () => {
+    const h = harness({ teachingSurface: 'animation' }); h.engine.start(); await vi.advanceTimersByTimeAsync(0);
+    h.setMedia(4000); await vi.advanceTimersByTimeAsync(40);
+    expect(useTeachingAnimationStore.getState().live).toMatchObject({ beatIndex: 1, progress: 1 });
+    expect(useCanvasStore.getState().whiteboardOpen).toBe(true);
+    h.engine.playSpeechAt(0, 0.05); await vi.advanceTimersByTimeAsync(0);
+    expect(useTeachingAnimationStore.getState().live).toMatchObject({ beatIndex: 0, progress: 0.3 });
+  });
   it('uses actual media time, freezes on pause and never creates whiteboard elements', async () => {
     const h = harness(); h.engine.start(); await vi.advanceTimersByTimeAsync(0);
     h.setMedia(400); await vi.advanceTimersByTimeAsync(40);
@@ -186,4 +222,31 @@ describe('independent instructional resource playback', () => {
     expect(useTeachingAnimationStore.getState().live).toBeNull();
     expect(useTeachingAnimationStore.getState().history[0].cursor).toMatchObject({ beatIndex: 1, progress: 1 });
   });
+});
+
+
+it('suppresses a stored PPT cue only while the animation is actually visible and restores it on dismissal', async () => {
+  const cue: Action = { id: 'ppt-fallback', type: 'spotlight', elementId: 'condition', speechId: speech.id,
+    speechAnchor: { quote: speech.text }, endSpeechAnchor: { quote: '返回' } };
+  const h = harness({ cues: [cue] }); h.engine.start(); await vi.advanceTimersByTimeAsync(0);
+  h.setMedia(1000); await vi.advanceTimersByTimeAsync(40);
+  expect(useCanvasStore.getState().whiteboardOpen).toBe(true);
+  expect(h.actionEngine.execute).not.toHaveBeenCalledWith(expect.objectContaining({ id: cue.id }));
+  useTeachingAnimationStore.getState().dismiss();
+  await vi.advanceTimersByTimeAsync(40);
+  expect(useCanvasStore.getState().whiteboardOpen).toBe(false);
+  expect(h.actionEngine.execute).toHaveBeenCalledWith(expect.objectContaining({ id: cue.id, type: 'spotlight' }));
+});
+
+it('uses the saved PPT cue when coarse audio alignment cannot play the HTML animation', async () => {
+  const html: TeachingAnimationResource = { ...resource, version: 2, layers: [], scene: { html: '<p data-node="text">条件变换返回</p>', css: 'p{font-size:32px}' },
+    beats: resource.beats.map((beat) => ({ ...beat, poses: [], states: [{ nodeId: 'text' }] })) };
+  const coarse: SpeechAction = { ...speech, speechAlignment: { ...speech.speechAlignment!, spans: [{ text: speech.text,
+    startChar: 0, endChar: speech.text.length, startMs: 0, endMs: 6000 }] } };
+  const cue: Action = { id: 'ppt-fallback', type: 'spotlight', elementId: 'condition', speechId: speech.id, speechAnchor: { quote: speech.text } };
+  const h = harness({ speech: coarse, resource: html, cues: [cue] }); h.engine.start(); await vi.advanceTimersByTimeAsync(0);
+  h.setMedia(1000); await vi.advanceTimersByTimeAsync(40);
+  expect(useTeachingAnimationStore.getState().live).toBeNull();
+  expect(useCanvasStore.getState().whiteboardOpen).toBe(false);
+  expect(h.actionEngine.execute).toHaveBeenCalledWith(expect.objectContaining({ id: cue.id, type: 'spotlight' }));
 });

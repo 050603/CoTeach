@@ -1,3 +1,7 @@
+import { withScheduledProviderCall } from '@/lib/course-generation/shared-provider-quota';
+import { withGenerationResource, generationProviderReadyConcurrency } from '@/lib/course-generation/scheduling-controller';
+import { generationProviderQuotaLedger } from '@/lib/course-generation/provider-quota-ledger';
+import { measureGenerationPhase } from '@/lib/course-generation/performance';
 /**
  * Server-side media and TTS generation for classrooms.
  *
@@ -10,11 +14,11 @@ import path from 'path';
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { createLogger } from '@openmaic/lib/logger';
-import { CLASSROOMS_DIR } from '@openmaic/lib/server/classroom-storage';
+import { CLASSROOMS_DIR, assertClassroomMutationOwnership } from '@openmaic/lib/server/classroom-storage';
 import { classroomAudioStoragePath } from './classroom-asset-recovery';
 import { generateImage } from '@openmaic/lib/media/image-providers';
 import { generateVideo, normalizeVideoOptions } from '@openmaic/lib/media/video-providers';
-import { generateTTS } from '@openmaic/lib/audio/tts-providers';
+import { generateTTS, downloadTTSProviderAudioResult } from '@openmaic/lib/audio/tts-providers';
 import { DEFAULT_TTS_VOICES, DEFAULT_TTS_MODELS, TTS_PROVIDERS } from '@openmaic/lib/audio/constants';
 import { IMAGE_PROVIDERS } from '@openmaic/lib/media/image-providers';
 import { VIDEO_PROVIDERS } from '@openmaic/lib/media/video-providers';
@@ -43,13 +47,12 @@ import type {
   MediaGenerationRequest,
 } from '@openmaic/lib/media/types';
 import type { VideoProviderId } from '@openmaic/lib/media/types';
-import type { TTSProviderId } from '@openmaic/lib/audio/types';
+import type { TTSProviderId, TTSProviderAudioResult } from '@openmaic/lib/audio/types';
 import type { TtsScenarioId } from '@openmaic/lib/audio/tts-scenarios';
 import { splitLongSpeechActions, rebindTeachingAnimationsAfterSpeechSplit } from '@openmaic/lib/audio/tts-utils';
 import { VOXCPM_AUTO_VOICE_ID, VOXCPM_TTS_PROVIDER_ID } from '@openmaic/lib/audio/voxcpm';
 import { throwIfAborted, withGenerationRetry } from '@openmaic/lib/generation/generation-retry';
 import { mapWithConcurrency } from '@openmaic/lib/utils/concurrency';
-import { runWithGlobalTtsProviderSlot } from '@openmaic/lib/server/tts-provider-limiter';
 import { audioDurationSec } from '@openmaic/lib/audio/audio-duration';
 import { normalizePlayableWav } from '@openmaic/lib/audio/wav-container';
 import {
@@ -59,6 +62,8 @@ import {
 } from '@openmaic/lib/server/speech-alignment';
 import { proxyFetch } from '@openmaic/lib/server/proxy-fetch';
 import { restoreOrGenerateClassroomMedia, writeClassroomMediaAtomically } from './classroom-media-checkpoint';
+import { restoreOrGenerateClassroomTts } from './classroom-tts-checkpoint';
+import { currentGenerationExecution } from '@/lib/course-generation/execution-context';
 import {
   hasPblRoutingMetadata,
   isStudentAiLearningScene,
@@ -95,7 +100,7 @@ async function waitForProviderSlot(
   operation: () => Promise<Awaited<ReturnType<typeof generateImage>>>,
 ) {
   const prior = imageProviderQueue.get(providerId) ?? Promise.resolve();
-  const run = prior.catch(() => undefined).then(async () => {
+  const ready = prior.catch(() => undefined).then(async () => {
     throwIfAborted(signal);
     const spacingMs = imageRequestSpacingMs(providerId);
     const remainingMs = spacingMs - (Date.now() - (imageProviderLastStartedAt.get(providerId) ?? 0));
@@ -116,10 +121,10 @@ async function waitForProviderSlot(
     }
     throwIfAborted(signal);
     imageProviderLastStartedAt.set(providerId, Date.now());
-    return operation();
   });
-  imageProviderQueue.set(providerId, run.then(() => undefined, () => undefined));
-  return run;
+  imageProviderQueue.set(providerId, ready.catch(() => undefined));
+  await ready;
+  return operation();
 }
 
 type ServerTTSRuntime = {
@@ -259,7 +264,7 @@ async function downloadToBufferOnce(url: string, signal?: AbortSignal): Promise<
 
 export async function downloadToBuffer(url: string, signal?: AbortSignal): Promise<Buffer> {
   return withGenerationRetry(
-    () => downloadToBufferOnce(url, signal),
+    () => withGenerationResource('download', () => measureGenerationPhase('download', () => downloadToBufferOnce(url, signal)), { signal }),
     {
       label: `generated resource download ${new URL(url).hostname}`,
       signal,
@@ -454,15 +459,15 @@ export async function generateMediaForClassroom(
     }
   }
 
-  // Separate image and video requests, generate each type sequentially
-  // but run the two types in parallel (providers often have limited concurrency).
+  // Prepare ready work up to verified supplier capacity. The shared fair
+  // scheduler and account quotas own actual execution concurrency.
   const imageRequests = requests.filter((r) => capabilities.image && r.type === 'image' && imageProviderIds.length > 0);
   const videoRequests = requests.filter((r) => capabilities.video && r.type === 'video' && videoProviderIds.length > 0);
   const totalRequests = imageRequests.length + videoRequests.length;
   let completedRequests = 0;
 
   const generateImages = async () => {
-    for (const req of imageRequests) {
+    await mapWithConcurrency(imageRequests, Math.max(1, ...imageProviderIds.map(providerId => generationProviderReadyConcurrency('image', providerId, 1))), async req => {
       try {
         throwIfAborted(signal);
         await onProgress?.({
@@ -475,7 +480,7 @@ export async function generateMediaForClassroom(
         if (providerConfig?.requiresApiKey && !apiKey) {
           log.warn(`No API key for image provider "${providerId}", skipping ${req.elementId}`);
           failures.push({ elementId: req.elementId, type: 'image', error: '图像生成服务缺少 API 密钥' });
-          continue;
+          return;
         }
         const model = imageProviders[providerId]?.defaultModel || providerConfig?.models?.[0]?.id;
 
@@ -495,10 +500,17 @@ export async function generateMediaForClassroom(
           mediaDir, fingerprint, legacyResultPath: path.join(mediaDir, `.pending-image-${legacyKey}.json`),
           retryRequestId: recovery?.retryUnknownMediaRequestId,
           wasProviderInvoked: () => providerInvoked,
-          generate: () => waitForProviderSlot(providerId, signal, () => {
+          generate: () => waitForProviderSlot(providerId, signal, () => withScheduledProviderCall({
+            kind: 'image', providerId, modelId: model,
+            accountKey: JSON.stringify([providerBaseUrl?.replace(/\/+$/u, '') ?? providerId, apiKey ?? '']), signal,
+            wasProviderInvoked: () => providerInvoked,
+            outcomeIsKnown: error => !providerInvoked || Boolean(error && typeof error === 'object'
+              && 'mediaSubmissionRejected' in error && error.mediaSubmissionRejected),
+            ...generationProviderQuotaLedger({ source: 'image', requestFingerprint: fingerprint }),
+          }, () => {
             providerInvoked = true;
             return generateImage({ providerId, apiKey, baseUrl: providerBaseUrl, model }, { ...options, signal });
-          }),
+          })),
           persist: (result, storageId) => persistGeneratedClassroomImage({
             result, classroomId, elementId: storageId, aspectRatio, baseUrl, signal,
           }),
@@ -520,11 +532,11 @@ export async function generateMediaForClassroom(
           completed: completedRequests, total: totalRequests,
         });
       }
-    }
+    });
   };
 
   const generateVideos = async () => {
-    for (const req of videoRequests) {
+    await mapWithConcurrency(videoRequests, Math.max(1, ...videoProviderIds.map(providerId => generationProviderReadyConcurrency('video', providerId, 1))), async req => {
       try {
         throwIfAborted(signal);
         await onProgress?.({
@@ -537,7 +549,7 @@ export async function generateMediaForClassroom(
         if (!apiKey) {
           log.warn(`No API key for video provider "${providerId}", skipping ${req.elementId}`);
           failures.push({ elementId: req.elementId, type: 'video', error: '视频生成服务缺少 API 密钥' });
-          continue;
+          return;
         }
         const providerConfig = VIDEO_PROVIDERS[providerId];
         const model = videoProviders[providerId]?.defaultModel || providerConfig?.models?.[0]?.id;
@@ -555,12 +567,22 @@ export async function generateMediaForClassroom(
         const fingerprint = createHash('sha256').update(JSON.stringify({
           type: 'video', elementId: req.elementId, providerId, model, baseUrl: providerBaseUrl, options: normalized,
         })).digest('hex');
+        let providerInvoked = false;
         mediaMap[req.elementId] = await restoreOrGenerateClassroomMedia({
           mediaDir, fingerprint,
           retryRequestId: recovery?.retryUnknownMediaRequestId,
-          generate: () => generateVideo(
-            { providerId, apiKey, baseUrl: providerBaseUrl, model }, { ...normalized, signal },
-          ),
+          wasProviderInvoked: () => providerInvoked,
+          generate: () => withScheduledProviderCall({
+            kind: 'video', providerId, modelId: model,
+            accountKey: JSON.stringify([providerBaseUrl?.replace(/\/+$/u, '') ?? providerId, apiKey ?? '']), signal,
+            wasProviderInvoked: () => providerInvoked,
+            outcomeIsKnown: error => !providerInvoked || Boolean(error && typeof error === 'object'
+              && 'mediaSubmissionRejected' in error && error.mediaSubmissionRejected),
+            ...generationProviderQuotaLedger({ source: 'video', requestFingerprint: fingerprint }),
+          }, () => {
+            providerInvoked = true;
+            return generateVideo({ providerId, apiKey, baseUrl: providerBaseUrl, model }, { ...normalized, signal });
+          }),
           persist: async (result, storageId) => {
             const buf = await downloadToBuffer(result.url, signal);
             throwIfAborted(signal);
@@ -586,7 +608,7 @@ export async function generateMediaForClassroom(
           completed: completedRequests, total: totalRequests,
         });
       }
-    }
+    });
   };
 
   await Promise.all([generateImages(), generateVideos()]);
@@ -816,6 +838,7 @@ export async function generateTTSForClassroom(
   baseUrl: string,
   signal?: AbortSignal,
   timingOptions: Partial<ServerTtsTimingSelection> = {},
+  recovery: { retryUnknownRequestId?: string } = {},
 ): Promise<void> {
   throwIfAborted(signal);
   // Defensive second gate: if the caller passes a routed PBL scene set, only
@@ -866,6 +889,7 @@ export async function generateTTSForClassroom(
     throw new Error('课堂语音供应商不可用，无法完成课堂音频');
   }
   const speechTasks: Array<{
+    sceneId: string;
     speechAction: SpeechAction;
     actionId: string;
     runtime: ServerTTSRuntime;
@@ -903,42 +927,90 @@ export async function generateTTSForClassroom(
         || (action as SpeechAction).audioUrl
       ) continue;
       const speechAction = action as SpeechAction;
-      speechTasks.push({ speechAction, actionId: action.id, runtime, timing });
+      speechTasks.push({ speechAction, actionId: action.id, sceneId: scene.id, runtime, timing });
     }
   }
 
   const concurrency = Math.min(
     speechTasks.length,
-    ...speechTasks.map((task) => getTtsConcurrencyLimit(task.runtime.providerId)),
+    Math.max(1, ...speechTasks.map((task) => generationProviderReadyConcurrency('tts', task.runtime.providerId, getTtsConcurrencyLimit(task.runtime.providerId)))),
   );
   log.info(
     `Generating TTS with bounded concurrency [classroomId=${classroomId}, segments=${speechTasks.length}, concurrency=${concurrency}]`,
   );
 
+  const durable = Boolean(currentGenerationExecution());
+  const fatalFailures: unknown[] = [];
   const outcomes = await mapWithConcurrency(speechTasks, concurrency, async (task) => {
     try {
+      throwIfAborted(signal);
       const { runtime, timing } = task;
-      let useQwenDownloadTransport = false;
-      const prepared = await withGenerationRetry(
+      let useQwenDownloadTransport = Boolean(durable && recovery.retryUnknownRequestId && runtime.providerId === 'qwen-tts');
+      const synthesized = await withGenerationRetry(
         async () => {
           let result: Awaited<ReturnType<typeof generateTTS>>;
+          let providerInvoked = false;
+          const config = {
+            providerId: runtime.providerId,
+            modelId: timing.modelId || runtime.modelId,
+            apiKey: runtime.apiKey,
+            baseUrl: runtime.baseUrl,
+            voice: timing.voiceId || runtime.voice,
+            speed: timing.speed ?? 1,
+            language: timing.language,
+            signal,
+            ...(useQwenDownloadTransport ? { providerOptions: { qwenTransport: 'download' } } : {}),
+          };
+          let providerResultPublished = false;
+          const synthesize = async (recordProviderResult?: (result: TTSProviderAudioResult) => Promise<void>) => {
+            throwIfAborted(signal);
+            providerInvoked = true;
+            try {
+              return await generateTTS({ ...config,
+                ...(recordProviderResult ? { onProviderAudioResult: async (saved: TTSProviderAudioResult) => {
+                  providerResultPublished = true;
+                  await recordProviderResult(saved);
+                } } : {}),
+              }, task.speechAction.text);
+            } catch (error) {
+              const value = error as { statusCode?: unknown; status?: unknown; code?: unknown; isRetryable?: unknown };
+              const status = Number(value?.statusCode ?? value?.status);
+              if (durable && !providerResultPublished && [400, 401, 402, 403, 404, 422, 429].includes(status)) {
+                throw Object.assign(new Error(error instanceof Error ? error.message : '语音请求未被供应商接受', { cause: error }), {
+                  code: [401, 402, 403, 404].includes(status) ? 'CLASSROOM_TTS_CONFIGURATION_REQUIRED'
+                    : status === 429 ? 'CLASSROOM_TTS_RATE_LIMITED' : 'CLASSROOM_TTS_REQUEST_REJECTED',
+                  statusCode: status, mediaSubmissionRejected: true, isRetryable: status === 429,
+                });
+              }
+              throw error;
+            }
+          };
+          const providerSlot = <T>(operation: () => Promise<T>) => withScheduledProviderCall({
+              kind: 'tts', providerId: runtime.providerId, modelId: config.modelId,
+              maxConcurrency: generationProviderReadyConcurrency('tts', runtime.providerId, getTtsConcurrencyLimit(runtime.providerId)),
+              accountKey: JSON.stringify([runtime.baseUrl?.replace(/\/+$/u, '') ?? runtime.providerId, runtime.apiKey ?? '']),
+              signal, wasProviderInvoked: () => providerInvoked,
+              outcomeIsKnown: () => !providerInvoked || providerResultPublished ? true : undefined,
+              ...generationProviderQuotaLedger({ source: 'tts', requestFingerprint: createHash('sha256')
+                .update(JSON.stringify({ sceneId: task.sceneId, actionId: task.actionId, text: task.speechAction.text,
+                  providerId: config.providerId, modelId: config.modelId, voice: config.voice, speed: config.speed, language: config.language }))
+                .digest('hex') }),
+            }, operation);
           try {
-            result = await runWithGlobalTtsProviderSlot(
-              runtime.providerId,
-              getTtsConcurrencyLimit(runtime.providerId),
-              () => generateTTS({
-                providerId: runtime.providerId,
-                modelId: timing.modelId || runtime.modelId,
-                apiKey: runtime.apiKey,
-                baseUrl: runtime.baseUrl,
-                voice: timing.voiceId || runtime.voice,
-                speed: timing.speed ?? 1,
-                language: timing.language,
-                signal,
-                ...(useQwenDownloadTransport ? { providerOptions: { qwenTransport: 'download' } } : {}),
-              }, task.speechAction.text),
-              signal,
-            );
+            result = durable ? await restoreOrGenerateClassroomTts({
+              audioDir,
+              identity: { classroomId, sceneId: task.sceneId, actionId: task.actionId, text: task.speechAction.text,
+                timing: { providerId: timing.providerId, modelId: timing.modelId, voiceId: timing.voiceId,
+                  speed: timing.speed, language: timing.language } },
+              request: { providerId: runtime.providerId, modelId: config.modelId, baseUrl: runtime.baseUrl,
+                voice: config.voice, speed: config.speed, language: config.language },
+              retryRequestId: recovery.retryUnknownRequestId,
+              wasProviderInvoked: () => providerInvoked,
+              beforeProvider: () => assertClassroomMutationOwnership(classroomId),
+              generate: synthesize,
+              resumeProviderResult: (saved) => downloadTTSProviderAudioResult(saved, signal),
+              withProviderSlot: providerSlot,
+            }) : await providerSlot(() => synthesize());
           } catch (error) {
             // A second synthesis uses Qwen's URL response when its SSE stream
             // ended without usable audio. Keep the existing three-call budget.
@@ -953,17 +1025,20 @@ export async function generateTTSForClassroom(
           if (!result.audio.length) {
             throw Object.assign(new Error('TTS 返回了空音频文件'), { isRetryable: true });
           }
-          return prepareGeneratedClassroomAudio(result.audio, result.format || runtime.format);
+          return result;
         },
         { label: `tts action ${task.actionId}`, maxRetries: TTS_SEGMENT_RETRIES, signal },
       );
       throwIfAborted(signal);
+      // Conversion/alignment/storage failures never purchase the successful
+      // synthesis again. Durable executions replay the original paid bytes.
+      const prepared = await prepareGeneratedClassroomAudio(synthesized.audio, synthesized.format || runtime.format);
       // Content-addressed filenames are immutable and contain only the path
       // characters accepted by audit/recovery. Action IDs remain metadata and
       // may contain blueprint separators such as `:` without leaking into a
       // filesystem path.
       const filename = `${prepared.storageId}.${prepared.format}`;
-      await fs.writeFile(path.join(audioDir, filename), prepared.audio);
+      await writeClassroomMediaAtomically(path.join(audioDir, filename), prepared.audio);
       task.speechAction.audioId = prepared.storageId;
       task.speechAction.audioUrl = mediaServingUrl(baseUrl, classroomId, `audio/${filename}`);
       task.speechAction.audioDurationSec = prepared.durationSec;
@@ -971,11 +1046,18 @@ export async function generateTTSForClassroom(
       log.info(`Generated TTS via ${runtime.providerId}: ${filename} (${prepared.audio.length} bytes)`);
       return true;
     } catch (error) {
-      if (signal?.aborted) throw error;
+      const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+      if (signal?.aborted || durable && (/^(?:CLASSROOM_TTS_|GENERATION_JOB_|RESOURCE_REPAIR_|ADAPTIVE_RESOURCE_|P\d{4}$)/u.test(code)
+        || /^(?:EACCES|EPERM|EROFS|ENOSPC|EIO)$/u.test(code)
+        || error instanceof Error && /GENERATION_JOB_EXECUTION_LOST|SOURCE_CHANGED|REVISION_CONFLICT/u.test(error.message))) fatalFailures.push(error);
       log.warn(`TTS generation remained incomplete for action ${task.actionId}`, error);
       return false;
     }
   });
+
+  // All independent requests have settled before surfacing an ownership or
+  // persistence failure; no late background request can overwrite recovery.
+  if (fatalFailures.length) throw fatalFailures[0];
 
   const failedActionIds = speechTasks.flatMap((task, index) => outcomes[index] ? [] : [task.actionId]);
   await alignClassroomSpeechActions({

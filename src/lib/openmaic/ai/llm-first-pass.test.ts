@@ -123,7 +123,8 @@ describe('course authoring SDK boundary', () => {
     });
     await expect(runWithCourseGenerationLlmContext(() => call('system', 'source'), {
       onCallUsage,
-    })).rejects.toMatchObject({ code: 'LLM_STREAM_INCOMPLETE', isRetryable: false, rawResponse: '{"partial":true}' });
+    })).rejects.toMatchObject({ code: 'LLM_STREAM_INCOMPLETE', isRetryable: false,
+      finishReason: 'length', providerExecutionFinished: true, rawResponse: '{"partial":true}' });
     expect(mocks.generateText).toHaveBeenCalledOnce();
     expect(onCallUsage).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed', totalTokens: 200 }));
     expect(onResponse).toHaveBeenCalledWith(expect.objectContaining({ text: '{"partial":true}', complete: false }));

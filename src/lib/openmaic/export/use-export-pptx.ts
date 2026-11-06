@@ -20,6 +20,7 @@ import { latexToOmml } from '@openmaic/lib/export/latex-to-omml';
 import { createLogger } from '@openmaic/lib/logger';
 import { inlineHtmlAssets, createAssetFetcher } from './inline-assets';
 import { createProxiedFetch } from './proxied-fetch';
+import { expandRelationshipExportSlides } from './relationship-slides';
 
 const log = createLogger('ExportPPTX');
 
@@ -369,9 +370,16 @@ export async function buildPptxBlob(
   ratioPx2Pt: number,
 ): Promise<Blob> {
   const pptx = new pptxgen();
+  const frames = expandRelationshipExportSlides(slides);
+  slides = frames.map((entry) => entry.slide);
+  const hasPhases = frames.some((entry) => entry.frameCount > 1);
 
   // Set layout based on aspect ratio
-  if (viewportRatio === 0.625) pptx.layout = 'LAYOUT_16x10';
+  if (hasPhases) {
+    pptx.defineLayout({ name: 'RELATIONSHIP', width: viewportSize / ratioPx2Inch,
+      height: viewportSize * viewportRatio / ratioPx2Inch + 0.24 });
+    pptx.layout = 'RELATIONSHIP';
+  } else if (viewportRatio === 0.625) pptx.layout = 'LAYOUT_16x10';
   else if (viewportRatio === 0.75) pptx.layout = 'LAYOUT_4x3';
   else pptx.layout = 'LAYOUT_16x9';
 
@@ -380,10 +388,16 @@ export async function buildPptxBlob(
     const pptxSlide = pptx.addSlide();
 
     // ── Speaker Notes ──
-    const scene = slideScenes[slideIdx];
+    const frame = frames[slideIdx];
+    const scene = slideScenes[frame.sourceSlideIndex];
     if (scene) {
       const notes = buildSpeakerNotes(scene);
-      if (notes) pptxSlide.addNotes(notes);
+      if (notes || frame.label) pptxSlide.addNotes([frame.label, notes].filter(Boolean).join('\n'));
+    }
+    if (frame.label) {
+      pptxSlide.addText(frame.label, { x: 0.14, y: viewportSize * viewportRatio / ratioPx2Inch,
+        w: viewportSize / ratioPx2Inch - 0.28, h: 0.24, fontFace: slide.theme.fontName,
+        fontSize: 9, color: '64748B', margin: 0, fit: 'shrink' });
     }
 
     // ── Background ──
@@ -630,6 +644,8 @@ export async function buildPptxBlob(
         // Shape text overlay
         if (el.text) {
           const textProps = formatHTML(el.text.content, ratioPx2Pt);
+          const padding = typeof el.text.padding === 'number' && Number.isFinite(el.text.padding) && el.text.padding >= 0
+            ? el.text.padding : 10;
           const textOptions: pptxgen.TextPropsOptions = {
             x: el.left / ratioPx2Inch,
             y: el.top / ratioPx2Inch,
@@ -639,6 +655,7 @@ export async function buildPptxBlob(
             fontFace: DEFAULT_FONT_FAMILY,
             color: '#000000',
             paraSpaceBefore: 5 / ratioPx2Pt,
+            margin: padding / ratioPx2Pt,
             valign: el.text.align,
           };
           if (el.rotate) textOptions.rotate = el.rotate;

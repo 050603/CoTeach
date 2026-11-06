@@ -1,0 +1,166 @@
+import { randomUUID } from 'node:crypto';
+import { Prisma } from '@prisma/client';
+import { contentGenerationJobs, designGenerationJobs, type CourseGenerationJob } from './job-storage';
+import { loadGenerationCheckpoints } from './checkpoint-storage';
+import { isBackgroundCourseGenerationEnabled } from './capability';
+import { failedCourseDesignAuthoringSteps } from '@/lib/course-design/failed-stage-regeneration';
+import { advanceGenerationRecovery, generationRecoveryState, planGenerationRecovery, recoveryRecord,
+  type GenerationRecoveryCapability, type GenerationRecoveryState } from './recovery-policy';
+
+export class GenerationRecoveryError extends Error {
+  constructor(readonly code: string, message: string, readonly status = 409) { super(message); this.name = 'GenerationRecoveryError'; }
+}
+
+export async function courseGenerationRecoveryCapability(kind: 'design' | 'content', job: CourseGenerationJob): Promise<GenerationRecoveryCapability> {
+  if (job.status !== 'failed' && job.status !== 'cancelled') return { available: false, action: 'wait', remainingContentCalls: 0,
+    reason: job.status === 'completed' ? '课程已完成，具体资源可在预览中修复。' : '任务正在处理。' };
+  if (kind === 'content' && recoveryRecord(recoveryRecord(job.request).updateTarget).kind === 'teaching-animation') {
+    const { teachingAnimationResourceRecoveryCapability } = await import('./teaching-animation-resource-repair');
+    return teachingAnimationResourceRecoveryCapability(job);
+  }
+  return planGenerationRecovery(kind, job, await loadGenerationCheckpoints(job.id));
+}
+
+function validateRecoveryInput(input: { requestId?: unknown; expectedVersion?: unknown }): asserts input is { requestId: string; expectedVersion: number } {
+  if (typeof input.requestId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9:_-]{7,127}$/u.test(input.requestId)
+    || !Number.isInteger(input.expectedVersion) || Number(input.expectedVersion) < 1) {
+    throw new GenerationRecoveryError('INVALID_RECOVERY_REQUEST', '恢复请求需要有效的请求编号与任务版本。', 400);
+  }
+}
+
+function targetedDesignSteps(steps: string[], artifactId: string): string[] {
+  if (artifactId.startsWith('spoken-section:')) return steps.filter((step) => step.endsWith(`:${artifactId}`));
+  const names: Record<string, string[]> = {
+    knowledgePoints: ['knowledge-structure', 'knowledgePoints'], aiDurationPlanning: ['ai-duration', 'aiDurationPlanning'],
+    teachingBlueprint: ['teaching-blueprint', 'teachingBlueprint', 'design-page-capacity'],
+    classicOutline: ['classic-outline', 'classicOutline'], courseSeed: ['course-seed', 'courseSeed'],
+  };
+  return steps.filter((step) => names[artifactId]?.some((name) => step.includes(name)));
+}
+
+async function replaceDesignFailure(job: CourseGenerationJob, recovery: GenerationRecoveryState) {
+  const saved = await loadGenerationCheckpoints(job.id);
+  const current = recovery.current!;
+  const reset = current.strategy === 'resume' || current.strategy === 'recompile' ? []
+    : targetedDesignSteps(failedCourseDesignAuthoringSteps(saved, job.trace), current.artifactId);
+  if (current.strategy !== 'resume' && current.strategy !== 'recompile' && !reset.length) {
+    throw new GenerationRecoveryError('GENERATION_RECOVERY_SOURCE_REQUIRED', '无法定位需要替换的失败稿件，已保留当前内容与诊断。');
+  }
+  const request: Record<string, unknown> = { ...recoveryRecord(job.request), generationRecovery: recovery };
+  // A replacement grants exactly the selected source stage a fresh identity.
+  // Earlier accepted sections remain bound to their original response hashes.
+  delete request.savedFirstDraftReplay;
+  return designGenerationJobs.replace({ where: { id: job.id, status: job.status, version: job.version },
+    checkpointPolicy: { steps: reset }, data: { status: 'queued', step: 'recovering',
+      message: current.strategy === 'recompile' ? '正在复用已保存首稿重新编译' : '正在使用替代方法修复失败部分',
+      request: request as unknown as Prisma.InputJsonValue, currentCall: Prisma.JsonNull,
+      error: null, completedAt: null, retryAt: null, executionId: null, executionOwner: null,
+      leaseExpiresAt: null, lastHeartbeatAt: new Date(), version: { increment: 1 } } });
+}
+
+async function recoverCourseGenerationCommand(kind: 'design' | 'content', courseId: string,
+  input: { requestId?: unknown; expectedVersion?: unknown }, actorId?: string,
+  automatic = false): Promise<CourseGenerationJob | null> {
+  validateRecoveryInput(input);
+  const storage = kind === 'design' ? designGenerationJobs : contentGenerationJobs;
+  const job = await storage.findUnique({ where: { courseId } });
+  if (!job) return null;
+  const previous = generationRecoveryState(job.request);
+  // Lost response/repeated click returns the same receipt, including after a
+  // worker has claimed it and incremented the job version.
+  if (Object.values(previous.cycles).some((cycle) => cycle.attempts.some((attempt) => attempt.requestId === input.requestId))) return job;
+  if (job.version !== input.expectedVersion) throw new GenerationRecoveryError('GENERATION_JOB_CONFLICT', '任务已更新，请重新读取生成状态。');
+  if (job.status !== 'failed' && job.status !== 'cancelled') return job;
+  if (kind === 'content' && recoveryRecord(recoveryRecord(job.request).updateTarget).kind === 'teaching-animation') {
+    const { teachingAnimationResourceRecoveryCapability, recoverTeachingAnimationResource } = await import('./teaching-animation-resource-repair');
+    const capability = await teachingAnimationResourceRecoveryCapability(job);
+    if (!capability.available) throw new GenerationRecoveryError('GENERATION_RECOVERY_UNAVAILABLE', capability.reason);
+    return recoverTeachingAnimationResource(job, input.requestId);
+  }
+  const saved = await loadGenerationCheckpoints(job.id);
+  let capability = planGenerationRecovery(kind, job, saved);
+  if (!capability.available) throw new GenerationRecoveryError('GENERATION_RECOVERY_UNAVAILABLE', capability.reason);
+  if (capability.category === 'configuration') {
+    const { resolveModel } = await import('@/lib/openmaic/server/resolve-model');
+    const request = recoveryRecord(job.request);
+    await resolveModel({ modelString: typeof request.generationModelString === 'string' ? request.generationModelString : undefined,
+      ...(kind === 'design' ? { stage: capability.stage === 'teaching-narration' ? 'scene-content' as const : 'scene-outlines-stream' as const } : {}) });
+    const { assertRequestedClassroomMediaProviders } = await import('@/lib/openmaic/server/classroom-media-readiness');
+    assertRequestedClassroomMediaProviders(kind === 'design' ? recoveryRecord(request.options) : request);
+  }
+  let recovery = advanceGenerationRecovery(job, capability, input.requestId, automatic);
+  if (kind === 'design') {
+    if (capability.strategy === 'recompile' && job.stepIndex === 2) {
+      const { resumeSavedCourseDesignFirstDraft, SavedCourseDesignFirstDraftResumeError } = await import('@/lib/course-design/saved-first-draft-resume');
+      try { return await resumeSavedCourseDesignFirstDraft(courseId, actorId, { expectedVersion: job.version, state: recovery }); }
+      catch (error) {
+        if (!(error instanceof SavedCourseDesignFirstDraftResumeError)
+          || !['SAVED_FIRST_DRAFT_INCOMPLETE', 'SAVED_FIRST_DRAFT_INVALID', 'SAVED_FIRST_DRAFT_NOT_SUPPORTED'].includes(error.code)) throw error;
+        // The local replay did not queue or buy a response. Move to a distinct
+        // method in the same authorized operation, retaining its diagnostic.
+        const withReplay = { ...job, request: { ...recoveryRecord(job.request), generationRecovery: recovery } } as CourseGenerationJob;
+        capability = planGenerationRecovery(kind, withReplay, saved);
+        recovery = advanceGenerationRecovery(withReplay, capability, input.requestId, automatic);
+      }
+    }
+    return replaceDesignFailure(job, recovery);
+  }
+  const { requeueCourseGenerationFromCheckpoints } = await import('./job-runner');
+  return requeueCourseGenerationFromCheckpoints(courseId, { expectedVersion: job.version,
+    regenerateFailedStages: capability.strategy === 'targeted-repair' || capability.strategy === 'alternate-generation',
+    generationRecovery: recovery });
+}
+
+export async function recoverCourseGeneration(kind: 'design' | 'content', courseId: string,
+  input: { requestId?: unknown; expectedVersion?: unknown }, actorId?: string,
+  automatic = false): Promise<CourseGenerationJob | null> {
+  try { return await recoverCourseGenerationCommand(kind, courseId, input, actorId, automatic); }
+  catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    if (error instanceof Error && (error.message === 'GENERATION_JOB_NOT_FOUND'
+      || code === 'SAVED_FIRST_DRAFT_JOB_CONFLICT' || code === 'GENERATION_JOB_CONFLICT')) {
+      const storage = kind === 'design' ? designGenerationJobs : contentGenerationJobs;
+      const current = await storage.findUnique({ where: { courseId } });
+      if (current && Object.values(generationRecoveryState(current.request).cycles)
+        .some((cycle) => cycle.attempts.some((attempt) => attempt.requestId === input.requestId))) return current;
+      throw new GenerationRecoveryError('GENERATION_JOB_CONFLICT', '任务已更新，请重新读取生成状态。');
+    }
+    throw error;
+  }
+}
+
+async function retainAuthorizedRecovery(kind: 'design' | 'content', courseId: string, queued: CourseGenerationJob | null): Promise<void> {
+  // Request-bound environments must retain the next authorized method within
+  // the same after() lifetime too. Production leaves it in the durable queue.
+  if (queued?.status === 'queued' && !isBackgroundCourseGenerationEnabled()) {
+    if (kind === 'content') {
+      const { runQueuedCourseGenerationToCompletion } = await import('./job-runner');
+      await runQueuedCourseGenerationToCompletion(courseId);
+    } else {
+      const { claimQueuedCourseDesignJob, runCourseDesignJob } = await import('@/lib/course-design/job-runner');
+      const claimed = await claimQueuedCourseDesignJob(queued);
+      if (claimed) await runCourseDesignJob(claimed);
+    }
+  }
+}
+
+/** Invoked outside the finished execution's AsyncLocalStorage. A teacher's
+ * single authorization may try the next method for that same failed artifact;
+ * unrelated future failures never inherit a replacement permission. */
+export async function continueAuthorizedGenerationRecovery(kind: 'design' | 'content', courseId: string): Promise<void> {
+  const storage = kind === 'design' ? designGenerationJobs : contentGenerationJobs;
+  const job = await storage.findUnique({ where: { courseId } });
+  if (!job || job.status !== 'failed') return;
+  if (kind === 'content' && recoveryRecord(recoveryRecord(job.request).updateTarget).kind === 'teaching-animation') {
+    const { continueTeachingAnimationResourceRecovery } = await import('./teaching-animation-resource-repair');
+    await retainAuthorizedRecovery(kind, courseId, await continueTeachingAnimationResourceRecovery(courseId));
+    return;
+  }
+  const current = generationRecoveryState(job.request).current;
+  if (!current) return;
+  const capability = await courseGenerationRecoveryCapability(kind, job);
+  if (!capability.available || capability.category === 'configuration' || capability.category === 'source-conflict'
+    || capability.artifactId !== current.artifactId || capability.stage !== current.stage) return;
+  const queued = await recoverCourseGeneration(kind, courseId, { requestId: `automatic:${randomUUID()}`, expectedVersion: job.version }, job.requestedBy ?? undefined, true);
+  await retainAuthorizedRecovery(kind, courseId, queued);
+}

@@ -21,7 +21,7 @@ function source(role: ResourcePackageRole, document: MarkdownResourceDocument, i
 
 /** Read the exported lesson as data. SKILL.md is never an executable agent skill. */
 export function parseSkillResourcePackageDraft(knowledge: MarkdownResourceDocument, lesson: MarkdownResourceDocument): MarkdownPackageParseResult {
-  if (lesson.metadata.handoffFormatVersion !== 2 || !lesson.metadata.name || knowledge.metadata.handoffFormatVersion !== 2) throw new ResourcePackageError("请使用新版教案交接包：SKILL.md 需提供 YAML name，知识点使用普通 Markdown。", "HANDOFF_METADATA_INVALID", 422);
+  if (lesson.metadata.handoffFormatVersion !== 2 || knowledge.metadata.handoffFormatVersion !== 2) throw new ResourcePackageError("请使用新版教案交接包：SKILL.md 与知识点使用普通 Markdown，可附带 YAML name 和 description。", "HANDOFF_METADATA_INVALID", 422);
   const basics = section(lesson, "教学基本信息").filter(({ text }) => /^\s*\|/.test(text));
   const process = section(lesson, "教学过程设计").filter(({ text }) => /^\s*\|/.test(text));
   if (!basics.length) throw new ResourcePackageError("SKILL.md 缺少教学基本信息表。", "RESOURCE_PACKAGE_INVALID_LESSON_PLAN", 422);
@@ -65,12 +65,18 @@ export function parseSkillResourcePackageDraft(knowledge: MarkdownResourceDocume
   if (dimensions.length) draft.evaluationRubric = { id: stablePackageId("rubric", draft.courseName), version: 1, dimensions, scoringMode: "teacher-final", sourceWeights: { teacher: 100, ai: 0 } };
   if (draft.expectedOutcome) draft.finalDeliverables = [{ id: stablePackageId("deliverable", draft.expectedOutcome), name: draft.expectedOutcome.split(/[；;]/)[0], format: /PPT|幻灯片/i.test(draft.expectedOutcome) ? "pptx" : /报告|教案|文档/.test(draft.expectedOutcome) ? "document" : "other", requirements: draft.expectedOutcome, required: true }];
   draft.teachingContent = prose("教学内容与重难点", "teachingContent").join("\n") || undefined;
+  const emphasisTable = section(lesson, "教学重点与难点分析").filter(({ text }) => /^\s*\|/.test(text));
   for (const [field, label] of [["teachingHighlights", "教学重点"], ["teachingDifficulties", "教学难点"]] as const) {
     const explicit = prose(label, field);
+    const rows = emphasisTable.filter(({ text }) => cells(text)[0] === label && cells(text)[1]);
     const inline = draft.teachingContent?.match(new RegExp(`${label}(?:为|是|[：:])\\s*([^。]+[。]?)`))?.[1];
-    if (explicit.length || inline) {
-      draft[field] = explicit.length ? explicit : [inline!];
-      if (!explicit.length) draft.sourceEvidence[field] = draft.sourceEvidence.teachingContent;
+    if (explicit.length) draft[field] = explicit;
+    else if (rows.length) {
+      draft[field] = rows.map(({ text }) => cells(text)[1]);
+      draft.sourceEvidence[field] = rows.map(({ index }) => source("lessonPlan", lesson, index));
+    } else if (inline) {
+      draft[field] = [inline];
+      draft.sourceEvidence[field] = draft.sourceEvidence.teachingContent;
     }
   }
   const headers = process.length ? cells(process[0].text) : [];

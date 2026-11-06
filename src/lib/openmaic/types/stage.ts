@@ -160,8 +160,12 @@ export type AppScene = DslScene<Action, SceneContent> & PblSceneMetadata & {
   visualActionRevision?: string;
   /** Topic-specific generated animation resources bound to immutable narration. */
   teachingAnimations?: TeachingAnimationResource[];
+  /** Animation owns this entire page; its slide canvas is a static export poster. */
+  teachingSurface?: 'ppt' | 'mixed' | 'animation';
   /** Authoring and media diagnostics retained through checkpoint restoration. */
   teachingAnimationDiagnostics?: string[];
+  teachingAnimationGeneration?: import('../teaching-animation/types').TeachingAnimationGenerationState;
+  teachingAnimationAudits?: import('../teaching-animation/types').TeachingAnimationBrowserAudit[];
 };
 export type Scene = AppScene;
 

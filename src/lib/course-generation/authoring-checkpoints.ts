@@ -31,13 +31,54 @@ export type AuthoringResponseCheckpoint = {
   complete?: boolean;
   systemCharacters: number;
   promptCharacters: number;
+  /** Optional original published diagram request. Legacy length-only records
+   * remain exact-key readable, but cannot authorize geometry compatibility. */
+  system?: string;
+  prompt?: string;
 };
+
+/** Worker indexes keep identity and request-budget evidence without retaining
+ * every historical model document. The full row remains immutable in PostgreSQL. */
+export type DeferredAuthoringResponseCheckpoint = Omit<AuthoringResponseCheckpoint, 'text' | 'system' | 'prompt'> & {
+  deferredResponseStep: string;
+  deferredPublishedPrompt: boolean;
+  text?: never;
+  system?: never;
+  prompt?: never;
+};
+export type IndexedAuthoringResponseCheckpoint = AuthoringResponseCheckpoint | DeferredAuthoringResponseCheckpoint;
+
+export function deferAuthoringResponse(checkpoint: AuthoringResponseCheckpoint, step: string): DeferredAuthoringResponseCheckpoint {
+  const metadata = { ...checkpoint, text: undefined, system: undefined, prompt: undefined };
+  return { ...metadata, deferredResponseStep: step,
+    deferredPublishedPrompt: typeof checkpoint.system === 'string' && typeof checkpoint.prompt === 'string' };
+}
+
+export type PreviousStageAuthoringPrompt = Pick<AuthoringResponseCheckpoint,
+  'pageKey' | 'stage' | 'outlineFingerprint' | 'modelFingerprint' | 'source'> & {
+    inputFingerprint: string; system: string; prompt: string; complete: true;
+  };
+
+/** Metadata only. The response itself is always read with its original key. */
+export function previousStageAuthoringPrompts(outline: SceneOutline, stage: SceneGenerationCheckpointStage,
+  modelFingerprint: string, checkpoints: Iterable<IndexedAuthoringResponseCheckpoint>): PreviousStageAuthoringPrompt[] {
+  const result: PreviousStageAuthoringPrompt[] = [];
+  for (const saved of checkpoints) {
+    if (saved.pageKey !== outline.id || saved.stage !== stage || saved.outlineFingerprint !== fingerprintSceneOutline(outline)
+      || saved.modelFingerprint !== modelFingerprint || saved.complete !== true || typeof saved.inputFingerprint !== 'string'
+      || typeof saved.system !== 'string' || typeof saved.prompt !== 'string') continue;
+    result.push({ pageKey: saved.pageKey, stage, outlineFingerprint: saved.outlineFingerprint, modelFingerprint,
+      source: saved.source, inputFingerprint: saved.inputFingerprint, system: saved.system, prompt: saved.prompt, complete: true });
+    if (result.length === 16) break;
+  }
+  return result;
+}
 
 /** The old singleton and every exact new request must survive one reload. */
 export function indexSceneStageAuthoringCheckpoints(input: { stageAttempts: readonly unknown[];
   authoringResponses: readonly unknown[] }) {
   const attempts = new Map<string, SceneStageAttemptSnapshot>();
-  const responses = new Map<string, AuthoringResponseCheckpoint>();
+  const responses = new Map<string, IndexedAuthoringResponseCheckpoint>();
   const index = <T extends { pageKey: string; stage: SceneGenerationCheckpointStage; inputFingerprint?: string;
     requestScoped?: true }>(rows: readonly unknown[], target: Map<string, T>) => {
     for (const value of rows) {
@@ -58,7 +99,7 @@ export function restoreAuthoringResponse(input: {
   stage: SceneGenerationCheckpointStage;
   modelFingerprint: string;
   inputFingerprint?: string;
-  checkpoint?: AuthoringResponseCheckpoint;
+  checkpoint?: IndexedAuthoringResponseCheckpoint;
 }): string | null {
   const saved = input.checkpoint;
   const matches = saved?.schemaVersion === 1 && saved.pageKey === input.outline.id

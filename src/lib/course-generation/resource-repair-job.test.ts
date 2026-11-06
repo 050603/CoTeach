@@ -102,6 +102,15 @@ function mockSuccessfulAlignment() {
 }
 
 describe("course resource repair", () => {
+  it('preserves structured unknown/configuration codes through wrappers and provider causes', async () => {
+    const { courseResourceRepairErrorCode } = await import('./resource-repair-job');
+    const transport = Object.assign(new Error('network'), { code: 'ECONNRESET' });
+    const unknown = Object.assign(new Error('unknown synthesis', { cause: transport }), { code: 'CLASSROOM_TTS_RESULT_UNKNOWN' });
+    expect(courseResourceRepairErrorCode(new Error('outer', { cause: unknown }))).toBe('CLASSROOM_TTS_RESULT_UNKNOWN');
+    const cycle = new Error('cyclic') as Error & { cause?: unknown }; cycle.cause = cycle;
+    expect(courseResourceRepairErrorCode(cycle)).toBeUndefined();
+  });
+
   beforeEach(() => {
     for (const mock of [getCourse, updateCourse, readClassroom, updatePersistedClassroomScenes,
       updatePersistedClassroomScenesIfRevision, planClassroomTtsRecovery, generateClassroomAssets,

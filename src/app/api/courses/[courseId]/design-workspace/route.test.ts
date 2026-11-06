@@ -40,6 +40,8 @@ vi.mock("@/lib/textbook/course-evidence", () => ({
   hydrateCourseEvidenceFigureReferences: mocks.hydrate,
 }));
 
+import { readClassroom, updatePersistedClassroomForEditing } from '@/lib/openmaic/server/classroom-storage';
+import { animationResourceSourceFingerprint } from '@/lib/course-generation/teaching-animation-resource-state';
 import { GET, PATCH } from "./route";
 import { runQueuedCourseGenerationToCompletion } from "@/lib/course-generation/job-runner";
 import { bindTeachingManuscript, teachingManuscripts } from "@/lib/course-design/teaching-manuscript";
@@ -391,6 +393,24 @@ describe("course design workspace route", () => {
     expect(course.status).toBe("preparing");
     expect(course.aiLearningClassroomId).toBe("classroom-1");
     expect(course.content.designWorkspaceRevision?.pendingUpdates.some((item) => item.target === "classroom")).toBe(true);
+  });
+
+  it.each(['classroom', 'source'])('rejects an animation candidate after a direct %s change without adopting it', async (changed) => {
+    course.content._openmaicSceneOutlines = [{ id: 'page', title: '原讲授', type: 'slide' }];
+    const fingerprint = animationResourceSourceFingerprint(course, 'page');
+    course.content.designWorkspaceRevision = { schemaVersion: 1, revision: 2, updatedAt: '2026-11-04', sections: {}, pendingUpdates: [],
+      candidateUpdates: [{ id: 'candidate', target: 'classroom', classroomId: 'candidate-room', baseClassroomId: 'classroom-1',
+        baseRevision: 2, baseClassroomRevision: 3, baseSourceFingerprint: fingerprint,
+        affectedOutlineIds: ['page'], affectedSectionIds: [], generatedAt: '2026-11-04' }] };
+    vi.mocked(readClassroom).mockResolvedValue({ id: 'classroom-1', revision: changed === 'classroom' ? 4 : 3, scenes: [] } as never);
+    if (changed === 'source') course.content._openmaicSceneOutlines[0].title = '已修订的讲授范围';
+    const response = await PATCH(new Request('http://localhost/api/courses/course-1/design-workspace', { method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'adopt-classroom-candidate', candidateId: 'candidate', expectedVersion: 10 }) }),
+    { params: Promise.resolve({ courseId: course.id }) });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'CANDIDATE_STALE' });
+    expect(mocks.updateCourse).not.toHaveBeenCalled(); expect(updatePersistedClassroomForEditing).not.toHaveBeenCalled();
+    expect(course.aiLearningClassroomId).toBe('classroom-1');
   });
 
   it("rejects a stale browser version before applying the edit", async () => {

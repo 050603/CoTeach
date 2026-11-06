@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { describe, expect, it, vi } from "vitest";
 import {
   createFifoConcurrencyLimiter,
@@ -152,4 +153,100 @@ describe("course-generation LLM concurrency", () => {
     });
     expect(onTokenUsage).toHaveBeenCalledExactlyOnceWith(100, "provider");
   });
+});
+
+it('gives queued courses a fair share while allowing an idle course to borrow every slot', async () => {
+  const limiter = createFifoConcurrencyLimiter(2, true);
+  const gates = Array.from({ length: 5 }, () => deferred());
+  const order: string[] = [];
+  const submit = (index: number, key: string) => limiter.run(async () => {
+    order.push(`${key}-${index}`); await gates[index]!.promise;
+  }, { key });
+  const tasks = [submit(0, 'a'), submit(1, 'a'), submit(2, 'a'), submit(3, 'b'), submit(4, 'c')];
+  await Promise.resolve(); expect(order).toEqual(['a-0', 'a-1']);
+  gates[0]!.resolve(); await vi.waitFor(() => expect(order).toContain('b-3'));
+  gates[1]!.resolve(); await vi.waitFor(() => expect(order).toContain('c-4'));
+  expect(order).not.toContain('a-2');
+  gates[3]!.resolve(); gates[4]!.resolve(); await vi.waitFor(() => expect(order).toContain('a-2'));
+  gates[2]!.resolve(); await Promise.all(tasks);
+  expect(limiter.snapshot()).toEqual({ active: 0, queued: 0, limit: 2 });
+});
+
+it('removes an aborted queued request without spending a provider slot', async () => {
+  const limiter = createFifoConcurrencyLimiter(1, true); const hold = deferred();
+  const controller = new AbortController(); const provider = vi.fn(async () => {});
+  const active = limiter.run(() => hold.promise, { key: 'a' });
+  const waiting = limiter.run(provider, { key: 'b', signal: controller.signal });
+  controller.abort(new Error('cancel queued course'));
+  await expect(waiting).rejects.toThrow('cancel queued course');
+  hold.resolve(); await active; expect(provider).not.toHaveBeenCalled();
+});
+
+it('retains each queued teacher execution context when another course releases the slot', async () => {
+  const limiter = createFifoConcurrencyLimiter(1, true);
+  const identity = new AsyncLocalStorage<string>(); const hold = deferred();
+  const calls: string[] = [];
+  const first = identity.run('course-a', () => limiter.run(async () => { calls.push(identity.getStore()!); await hold.promise; }, { key: 'a' }));
+  const second = identity.run('course-b', () => limiter.run(async () => { calls.push(identity.getStore()!); }, { key: 'b' }));
+  hold.resolve(); await Promise.all([first, second]); expect(calls).toEqual(['course-a', 'course-b']);
+});
+
+it('changes limits without cancelling in-flight work and can pause new dispatch', async () => {
+  const limiter=createFifoConcurrencyLimiter(2,true); const gates=Array.from({length:4},()=>deferred()); const started:number[]=[];
+  const work=gates.map((gate,i)=>limiter.run(async()=>{started.push(i);await gate.promise;}));
+  await Promise.resolve();limiter.setLimit(0);gates[0]!.resolve();gates[1]!.resolve();
+  for(let i=0;i<8;i++)await Promise.resolve();expect(started).toEqual([0,1]);
+  limiter.setLimit(1);await Promise.resolve();expect(started).toEqual([0,1,2]);
+  limiter.setLimit(2);await Promise.resolve();expect(started).toEqual([0,1,2,3]);
+  gates.forEach(gate=>gate.resolve());await Promise.all(work);
+});
+
+it('records queue and service timings independently of usage tokens',async()=>{
+  const {markCourseGenerationLlmStarted}=await import('./llm-concurrency');const onCallUsage=vi.fn();
+  await runWithCourseGenerationLlmContext(()=>runWithCourseGenerationLlmCallContext(async()=>{
+    markCourseGenerationLlmStarted(1000,800);await reportCourseGenerationTokenUsage(50,0,{durationMs:125.5,firstOutputMs:20});
+  },{callId:'timing',queuedAt:200}),{onCallUsage});
+  expect(onCallUsage).toHaveBeenCalledWith(expect.objectContaining({queuedAt:200,startedAt:1000,queueMs:800,durationMs:125.5,firstOutputMs:20,totalTokens:50}));
+});
+
+it('keeps a core lane available when long animations are queued ahead of narration or assessment', async () => {
+  const limiter = createFifoConcurrencyLimiter(4, true, 1), held = deferred();
+  const started: string[] = [];
+  const animations = Array.from({ length: 5 }, (_, index) => limiter.run(async () => {
+    started.push(`animation-${index}`); await held.promise;
+  }, { key: 'teacher-animation', llmClass: 'animation' }));
+  await Promise.resolve(); expect(started).toHaveLength(3);
+  const core = limiter.run(async () => { started.push('assessment'); await held.promise; }, { key: 'teacher-core', llmClass: 'core' });
+  await Promise.resolve();
+  expect(started).toEqual(['animation-0', 'animation-1', 'animation-2', 'assessment']);
+  expect(limiter.prioritySnapshot()).toEqual({ coreReserved: 1, effectiveCoreReserved: 1,
+    activeCore: 1, activeAnimation: 3, queuedCore: 0, queuedAnimation: 2 });
+  held.resolve(); await Promise.all([...animations, core]);
+  expect(limiter.snapshot()).toEqual({ active: 0, queued: 0, limit: 4 });
+});
+
+it('changes core protection and total capacity atomically while allowing in-flight animations to drain', async () => {
+  const limiter = createFifoConcurrencyLimiter(4, true), gates = Array.from({ length: 5 }, deferred);
+  const started: number[] = [];
+  const animations = gates.map((gate, index) => limiter.run(async () => { started.push(index); await gate.promise; }, { llmClass: 'animation' }));
+  await Promise.resolve(); expect(started).toHaveLength(4);
+  limiter.setLimit(2, 1);
+  const core = limiter.run(async () => { started.push(9); }, { llmClass: 'core' });
+  expect(limiter.prioritySnapshot()).toMatchObject({ activeAnimation: 4, effectiveCoreReserved: 1 });
+  gates[0]!.resolve(); gates[1]!.resolve();
+  await vi.waitFor(() => expect(limiter.snapshot().active).toBe(2)); expect(started).toEqual([0, 1, 2, 3]);
+  gates[2]!.resolve(); await vi.waitFor(() => expect(started).toContain(9));
+  expect(started).not.toContain(4);
+  gates[3]!.resolve(); await vi.waitFor(() => expect(started).toContain(4));
+  gates[4]!.resolve(); await Promise.all([...animations, core]);
+});
+
+it('can disable protection and safely run an animation at single-slot capacity', async () => {
+  const limiter = createFifoConcurrencyLimiter(2, true, 1), held = deferred(), started: number[] = [];
+  const tasks = [0, 1].map(index => limiter.run(async () => { started.push(index); await held.promise; }, { llmClass: 'animation' }));
+  await Promise.resolve(); expect(started).toEqual([0]);
+  limiter.setCoreReserved(0); await Promise.resolve(); expect(started).toEqual([0, 1]);
+  held.resolve(); await Promise.all(tasks);
+  limiter.setLimit(1, 1); expect(limiter.prioritySnapshot().effectiveCoreReserved).toBe(0);
+  await expect(limiter.run(async () => 'animation finished', { llmClass: 'animation' })).resolves.toBe('animation finished');
 });

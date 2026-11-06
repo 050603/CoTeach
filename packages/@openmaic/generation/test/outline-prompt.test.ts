@@ -99,3 +99,16 @@ describe('buildOutlinePrompt golden output', () => {
     expect(prompt.user).toContain('from Biology Textbook, Unit 3');
   });
 });
+
+
+test('pins the explicit graph contract for fresh jobs while keeping the archived outline prompt available', () => {
+  const requirements = { requirement: '解释包含判断、重试与结束出口的流程' };
+  const legacy = buildOutlinePrompt(requirements);
+  const current = buildOutlinePrompt(requirements, { diagramContract: 'explicit-graph-v1' });
+  expect(current.system).toContain('Use topology=graph');
+  expect(current.system).toContain('loop returns and loop exits');
+  expect(current.system).toContain('Endpoints reference node IDs');
+  expect(current.system).not.toContain('one root, every node reachable from that root');
+  expect(legacy.system).not.toContain('Use topology=graph');
+  expect(current.user).toBe(legacy.user);
+});

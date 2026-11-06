@@ -1,0 +1,131 @@
+import { describe, expect, it } from 'vitest';
+import type { CourseGenerationJob } from './job-storage';
+import { advanceGenerationRecovery, classifyGenerationRecoveryFailure, generationRecoverySourceFingerprint, planGenerationRecovery,
+  type SavedGenerationCheckpoints } from './recovery-policy';
+
+function job(patch: Partial<CourseGenerationJob> = {}): CourseGenerationJob {
+  return { id: 'job', version: 3, status: 'failed', stepIndex: 2, error: 'Scene content failed',
+    request: { courseId: 'course', requirement: '保留分支与反馈', authoringRequestId: 'first' }, ...patch } as CourseGenerationJob;
+}
+function saved(patch: Partial<SavedGenerationCheckpoints> = {}): SavedGenerationCheckpoints {
+  return { stages: [], stageAttempts: [], authoringResponses: [], spokenSections: [], recoveryCalls: [], ...patch } as unknown as SavedGenerationCheckpoints;
+}
+const attempted = () => saved({ stageAttempts: [{ schemaVersion: 1, pageKey: 'page-2', stage: 'content',
+  attemptsStarted: 1, inputFingerprint: 'input' }] });
+function next(previous: CourseGenerationJob, snapshots: SavedGenerationCheckpoints, requestId: string) {
+  const capability = planGenerationRecovery('content', previous, snapshots);
+  return { ...previous, version: previous.version + 2, request: { ...previous.request as object,
+    generationRecovery: advanceGenerationRecovery(previous, capability, requestId) } } as CourseGenerationJob;
+}
+
+describe('durable generation recovery policy', () => {
+  it('resumes an unstarted request after runtime assets are restored without spending a replacement method', () => {
+    const snapshots = saved({ failureMetadata: {
+      code: 'COURSE_GENERATION_PROMPT_UNAVAILABLE', artifactId: 'page-1', stage: 'content',
+    } });
+    const initial = job();
+    expect(planGenerationRecovery('content', initial, snapshots)).toMatchObject({
+      category: 'infrastructure', artifactId: 'page-1', stage: 'content', strategy: 'resume',
+      requestState: 'not-started', remainingContentCalls: 2,
+    });
+    expect(planGenerationRecovery('content', next(initial, snapshots, 'runtime-resume-1'), snapshots))
+      .toMatchObject({ available: false, action: 'inspect' });
+  });
+  it('never treats an already sent request as an unstarted infrastructure failure', () => {
+    expect(planGenerationRecovery('content', job({ error: 'ECONNRESET' }), attempted())).toMatchObject({
+      category: 'infrastructure', strategy: 'targeted-repair', requestState: 'unknown',
+    });
+  });
+  it('recompiles a complete paid response before opening a replacement', () => {
+    const snapshots = attempted();
+    snapshots.authoringResponses = [{ pageKey: 'page-2', stage: 'content', inputFingerprint: 'input', text: '{"nodes":[]}', complete: true }];
+    expect(planGenerationRecovery('content', job(), snapshots)).toMatchObject({ available: true, strategy: 'recompile', requestState: 'complete' });
+    expect(planGenerationRecovery('content', next(job(), snapshots, 'recompile-1'), snapshots)).toMatchObject({ strategy: 'targeted-repair' });
+  });
+  it('treats a truncated response as a replacement, even when it looks like valid JSON', () => {
+    const snapshots = attempted();
+    snapshots.authoringResponses = [{ pageKey: 'page-2', stage: 'content', inputFingerprint: 'input', text: '{}', complete: false }];
+    expect(planGenerationRecovery('content', job({ error: 'LLM_STREAM_TRUNCATED' }), snapshots)).toMatchObject({ strategy: 'targeted-repair', requestState: 'incomplete' });
+  });
+  it('keeps exactly two replacement methods across job versions, different request ids and changed error text', () => {
+    const snapshots = attempted(); const initial = job();
+    const first = next(initial, snapshots, 'replacement-1');
+    expect(planGenerationRecovery('content', first, snapshots)).toMatchObject({ strategy: 'alternate-generation', remainingContentCalls: 1 });
+    const second = next(first, snapshots, 'replacement-2'); second.error = 'different wrapped parser error';
+    expect(planGenerationRecovery('content', second, snapshots)).toMatchObject({ available: false, action: 'inspect', remainingContentCalls: 0 });
+  });
+  it('counts actual provider receipts, including source-graph repair plus page authoring', () => {
+    const initial = job(); const snapshots = attempted(); const current = next(initial, snapshots, 'replacement-1');
+    const cycleId = planGenerationRecovery('content', initial, snapshots).cycleId;
+    snapshots.recoveryCalls = [{ cycleId }, { cycleId }];
+    expect(planGenerationRecovery('content', current, snapshots).available).toBe(false);
+  });
+  it('isolates independent page budgets while retaining the complete previous history', () => {
+    const first = next(job(), attempted(), 'page-2-repair');
+    const snapshots = saved({ stageAttempts: [{ pageKey: 'page-3', stage: 'actions', attemptsStarted: 1 }] });
+    expect(planGenerationRecovery('content', first, snapshots)).toMatchObject({ artifactId: 'page-3', strategy: 'targeted-repair', remainingContentCalls: 2 });
+  });
+  it('recognizes the source artifact before any page request starts', () => {
+    expect(planGenerationRecovery('content', job(), saved({ failureMetadata: {
+      code: 'diagram-edge-endpoint', artifactId: 'page-5', stage: 'diagram',
+    } }))).toMatchObject({ category: 'diagram', artifactId: 'page-5', stage: 'content', strategy: 'targeted-repair' });
+  });
+  it.each([
+    ['COURSE_GENERATION_INTERACTIVE_SOURCE_INVALID', 'interactive'],
+    ['diagram-edge-endpoint', 'diagram'],
+    ['LLM_STREAM_TRUNCATED', 'invalid-output'],
+    ['SOURCE_CHANGED', 'source-conflict'],
+  ])('selects the %s strategy from machine identity despite misleading display text', (code, category) => {
+    expect(planGenerationRecovery('content', job({ error: '流程图容量不足；API key 相关信息见原始资料' }), saved({
+      failureMetadata: { code, artifactId: 'page-5', stage: 'content' },
+    }))).toMatchObject({ category });
+  });
+  it('uses the serialized machine code before legacy message matching', () => {
+    expect(classifyGenerationRecoveryFailure('OPENPBL_COURSE_GENERATION_FAILURE_V1:' + JSON.stringify({
+      code: 'COURSE_GENERATION_INTERACTIVE_SOURCE_INVALID', message: 'diagram capacity failed',
+    }))).toBe('interactive');
+  });
+  it('does not present a saved-draft replay for missing or incomplete spoken sections', () => {
+    const snapshots = saved({ spokenSections: [
+      { step: 'course-design:spoken-section:1', state: { status: 'validated' } },
+      { step: 'course-design-attempt:spoken-section:2', state: { attemptsStarted: 1 } },
+      { step: 'design-authoring:spoken-section:2', state: { rawResponse: '{}', complete: false } },
+    ] });
+    expect(planGenerationRecovery('design', job(), snapshots)).toMatchObject({ artifactId: 'spoken-section:2', strategy: 'targeted-repair', requestState: 'incomplete' });
+  });
+  it('requires confirmation when adopted sources changed and does not retry running jobs', () => {
+    expect(planGenerationRecovery('content', job({ error: 'PREPARATION_SOURCE_CHANGED' }), attempted())).toMatchObject({ available: false, action: 'confirm-source' });
+    expect(planGenerationRecovery('content', job({ status: 'running' }), attempted())).toMatchObject({ available: false, action: 'wait' });
+  });
+  it.each(['INVALID_API_KEY', 'INSUFFICIENT_BALANCE', 'IMAGE_PROVIDER_NOT_CONFIGURED', 'FORBIDDEN'])(
+    'exposes the configuration entry for %s while retaining the explicit recovery command', (code) => {
+      expect(planGenerationRecovery('content', job({ error: 'Provider request failed' }), saved({
+        failureMetadata: { code, artifactId: 'page-2', stage: 'content' },
+      }))).toMatchObject({ available: true, action: 'configure', category: 'configuration',
+        artifactId: 'page-2', stage: 'content', remainingContentCalls: 2 });
+    });
+  it('does not turn a new authoring id or compiler diagnostic into a new source budget', () => {
+    const first = generationRecoverySourceFingerprint(job().request);
+    expect(generationRecoverySourceFingerprint({ ...job().request as object, authoringRequestId: 'replacement',
+      managedRecoveryCount: 15, generationRecovery: { schemaVersion: 1, cycles: {} } })).toBe(first);
+    expect(generationRecoverySourceFingerprint({ ...job().request as object, requirement: '新的确认范围' })).not.toBe(first);
+  });
+  it('does not let a stage for another input hide a newer failed request', () => {
+    const snapshots = attempted();
+    snapshots.stages = [{ pageKey: 'page-2', stage: 'content', inputFingerprint: 'old-input', modelFingerprint: 'old-model' }];
+    expect(planGenerationRecovery('content', job(), snapshots)).toMatchObject({ artifactId: 'page-2', strategy: 'targeted-repair' });
+  });
+  it('resumes cancelled work under the same persisted resource budget', () => {
+    const snapshots = attempted();
+    const initial = job({ status: 'cancelled' });
+    const first = next(initial, snapshots, 'cancel-recover-1');
+    const second = next(first, snapshots, 'cancel-recover-2');
+    expect(planGenerationRecovery('content', second, snapshots)).toMatchObject({ available: false, remainingContentCalls: 0 });
+  });
+  it('targets a failed auxiliary stage without reopening unrelated page requests', () => {
+    const snapshots = attempted();
+    snapshots.auxiliaryAuthoringStates = [{ key: 'search-query', attemptsStarted: 1, complete: false, rawResponse: 'partial query' }];
+    expect(planGenerationRecovery('content', job({ error: '辅助阶段 search-query 首稿未完成' }), snapshots))
+      .toMatchObject({ artifactId: 'aux:search-query', stage: 'search-query', strategy: 'targeted-repair', requestState: 'incomplete' });
+  });
+});

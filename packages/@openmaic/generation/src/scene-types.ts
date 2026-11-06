@@ -17,6 +17,7 @@ import type { FlowLayoutDecision, FlowPageMeasurement } from './flow-layout-comp
 
 /** AI-generated slide payload before it is assembled into a scene. */
 export interface GeneratedSlideContent {
+  relationshipPresentation?: import('@openmaic/dsl').RelationshipPresentation;
   elements: PPTElement[];
   contentBindings?: SlideContentBinding[];
   background?: SlideBackground;

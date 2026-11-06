@@ -55,7 +55,20 @@ export function preparationMissingFields(plan: Partial<PreparationPlan>): string
 }
 /** A model's readiness flag can never replace the executable plan contract. */
 export function normalizePreparationResult(input: unknown): PreparationModelResult {
-  const parsed = preparationModelResultSchema.parse(input) as PreparationModelResult;
+  // Some responses close plan after the response metadata. Recover only these
+  // misplaced envelope fields before Zod strips them; explicit root values win.
+  let normalized = input;
+  if (input && typeof input === "object" && !Array.isArray(input)) {
+    const envelope = { ...input } as Record<string, unknown>;
+    if (envelope.plan && typeof envelope.plan === "object" && !Array.isArray(envelope.plan)) {
+      const plan = envelope.plan as Record<string, unknown>;
+      for (const key of ["fieldOrigins", "readyToConfirm", "suggestions"] as const) {
+        if (!Object.hasOwn(envelope, key) && Object.hasOwn(plan, key)) envelope[key] = plan[key];
+      }
+    }
+    normalized = envelope;
+  }
+  const parsed = preparationModelResultSchema.parse(normalized) as PreparationModelResult;
   const readyToConfirm = parsed.readyToConfirm && preparationMissingFields(parsed.plan).length === 0;
   if (!readyToConfirm && !parsed.question) throw new Error("备课回答缺少下一步问题，请重试本轮。");
   return { ...parsed, fieldOrigins: Object.fromEntries(Object.keys(parsed.plan).map((field) => [field, parsed.fieldOrigins[field] ?? "ai-proposed"])), readyToConfirm };

@@ -12,6 +12,7 @@ import React, {
 import { useStageStore } from '@openmaic/lib/store/stage';
 import type { Scene } from '@openmaic/lib/types/stage';
 import { produce } from 'immer';
+import { reconcileRelationshipPresentation } from '@openmaic/lib/relationship-presentation';
 
 interface SceneContextValue<T = unknown> {
   sceneId: string;
@@ -100,7 +101,11 @@ export function SceneProvider({
     (updater: (draft: unknown) => void) => {
       if (!currentScene) return;
 
-      const newContent = produce(currentScene.content, updater);
+      let newContent = produce(currentScene.content, updater);
+      if (newContent.type === 'slide' && currentScene.content.type === 'slide') {
+        const canvas = reconcileRelationshipPresentation(newContent.canvas, currentScene.content.canvas);
+        if (canvas !== newContent.canvas) newContent = { ...newContent, canvas };
+      }
       updateScene(currentScene.id, {
         content: newContent,
       });

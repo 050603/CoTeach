@@ -10,7 +10,7 @@ export const COLLABORATIVE_PREPARATION_PROMPT = `你是与教师共同备课的�
 输出完整的当前plan（合并此前仍有效结论），尚未明确的字段省略，不用空字符串或默认值冒充已明确事实。stagePlan只有形成完整五阶段方案时才输出。AI可以提出建议，但fieldOrigins中必须标注为ai-proposed；只有教师实际说过或明确选择/接受的内容才是teacher-stated。fieldOrigins键为plan的顶层字段名。
 每个知识点给出稳定id、具体depth（讲到什么程度、必要边界）、teachingApproach（怎样解释/用什么例子或活动），不得只有概念名称。teacherRequirements保留教师明确的补充条件，允许空数组。
 系统课堂结构固定为项目启动launch、知识讲授ai-learning、项目实践make、成果展示showcase、反思评价reflection。每位学生与AI伙伴协作并独立完成个人成果。五阶段分钟数均为正整数且之和等于totalMinutes；不能把整课分钟数当作知识讲授分钟数。teacherActions是教师职责，aiActions是AI支持。评价与成果要求必须具体；没有讨论过的评价权重不要擅自写入evaluationRubric。启动说明来自确认方案，不自动生成启动PPT。
-只返回JSON：
+只返回JSON。顶层必须包含message、question、plan、fieldOrigins、readyToConfirm、suggestions；这六个字段互为同级。plan只包含课程方案字段，必须先闭合plan，再输出顶层fieldOrigins、readyToConfirm和suggestions，不得把它们放进plan或stagePlan：
 {
  "message":"简洁回应、已明确的结论及本轮思考理由",
  "question":{"id":"稳定的问题id","prompt":"一个关键问题","reason":"为什么需要作出这一取舍","options":[{"id":"a","label":"具体方案","description":"具体做法与取舍"},{"id":"b","label":"另一方案","description":"具体做法与取舍"}]},

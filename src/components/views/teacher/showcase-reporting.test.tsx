@@ -11,6 +11,7 @@ vi.mock("@/lib/session/store", () => ({ useSession: () => ({ upsertRubricScore: 
 vi.mock("@/hooks/use-showcase-presentation", () => ({ useShowcasePresentation: () => ({ ...mocks.state, runAction: mocks.runAction, updateViewState: mocks.updateViewState, reload: mocks.reload, takeControl: mocks.takeControl }) }));
 vi.mock("@/components/showcase/showcase-artifact-viewer", () => ({ ShowcaseArtifactViewer: ({ artifact, displayMode, mode, presentationLayout, initialViewState, scale, onViewStateChange }: { artifact: { versionId: string }; displayMode?: string; mode: string; presentationLayout?: boolean; scale?: number; initialViewState?: { page?: number }; onViewStateChange?: (patch: { page: number }) => void }) => <div data-scale={scale} data-display-mode={displayMode} data-mode={mode} data-presentation-layout={presentationLayout} data-initial-page={initialViewState?.page} data-testid="artifact-viewer" data-version-id={artifact.versionId}><button onClick={() => onViewStateChange?.({ page: 2 })} type="button">模拟翻页</button></div> }));
 vi.mock("@/components/showcase/showcase-projection-status", () => ({ ShowcaseProjectionStatus: () => <span>投屏已启动 · 作品已打开 2/2</span> }));
+vi.mock("@/components/evaluation/process-evaluation-panel", () => ({ ProcessEvaluationEntry: () => <button type="button">AI 过程评价</button> }));
 import { TeacherPresentationActionsProvider } from "@/components/classroom/teacher-presentation-actions";
 import { NewShowcaseTeacherView } from "./showcase-reporting";
 
@@ -55,6 +56,15 @@ function openRosterAction(name: string | RegExp) {
 }
 
 describe("showcase teacher selection and handoff", () => {
+  it("keeps the process report alongside project evaluation in V2 showcase tools", async () => {
+    render(<NewShowcaseTeacherView course={{ ...course, evaluationContractVersion: 2 }} />);
+    await browseRecommendedStudent();
+    openRosterAction("更多");
+    const dialog = screen.getByRole("dialog", { name: "更多操作" });
+    expect(within(dialog).getByRole("button", { name: "AI 过程评价" })).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "打开项目评价" })).toBeTruthy();
+    expect(mocks.runAction).not.toHaveBeenCalled();
+  });
   it.each([false, true])("keeps export and rubric assessment reachable with immersive=%s", async (immersive) => {
     const assessedCourse: Course = {
       ...course,

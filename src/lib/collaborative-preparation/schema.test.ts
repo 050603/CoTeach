@@ -19,6 +19,36 @@ describe("collaborative preparation contracts", () => {
   it("cannot confirm missing essentials merely because the model says ready", () => {
     expect(() => normalizePreparationResult({ message: "可以生成。", plan: { courseName: "蒸发" }, question: null, readyToConfirm: true })).toThrow("下一步问题");
   });
+  it("recovers response fields misplaced inside a complete plan without changing teaching content", () => {
+    const plan = preparationPlanFixture();
+    const result = normalizePreparationResult({
+      message: "方案已完整，建议确认。", question: null,
+      plan: { ...plan, fieldOrigins: { totalMinutes: "teacher-stated" }, readyToConfirm: true, suggestions: ["请核对阶段安排。"] },
+    });
+    expect(result.plan).toEqual(plan);
+    expect(result.readyToConfirm).toBe(true);
+    expect(result.fieldOrigins.totalMinutes).toBe("teacher-stated");
+    expect(result.fieldOrigins.stagePlan).toBe("ai-proposed");
+    expect(result.suggestions).toEqual(["请核对阶段安排。"]);
+  });
+  it("keeps explicit response fields authoritative over misplaced plan fields", () => {
+    const question = { id: "depth", prompt: "是否保留实验？", options: [{ id: "a", label: "保留", description: "比较观察结果" }, { id: "b", label: "调整", description: "先讨论变量" }] };
+    const result = normalizePreparationResult({
+      message: "还需讨论实验安排。", question, readyToConfirm: false, fieldOrigins: {}, suggestions: [],
+      plan: { ...preparationPlanFixture(), readyToConfirm: true, fieldOrigins: { stagePlan: "teacher-stated" }, suggestions: ["已就绪"] },
+    });
+    expect(result.readyToConfirm).toBe(false);
+    expect(result.question).toEqual(question);
+    expect(result.fieldOrigins.stagePlan).toBe("ai-proposed");
+    expect(result.suggestions).toEqual([]);
+  });
+  it("still validates misplaced readiness and the complete plan before offering confirmation", () => {
+    expect(() => normalizePreparationResult({ message: "可以生成。", question: null, plan: { courseName: "蒸发", readyToConfirm: true } })).toThrow("下一步问题");
+    const plan = preparationPlanFixture();
+    plan.stagePlan.stages[1].durationMin = 16;
+    expect(() => normalizePreparationResult({ message: "方案完整。", question: null, plan: { ...plan, readyToConfirm: true } })).toThrow();
+    expect(() => normalizePreparationResult({ message: "方案完整。", question: null, plan: { ...preparationPlanFixture(), readyToConfirm: "true" } })).toThrow();
+  });
   it("rejects inconsistent stage minutes and incomplete instructional stages", () => {
     const plan = preparationPlanFixture();
     plan.stagePlan.stages[1].durationMin = 20;

@@ -57,10 +57,11 @@ export function auditTeachingAnimationVisualDesign(resource: TeachingAnimationRe
   const evidenceNodes = (subject: TeachingAnimationVisualDesign['subjects'][number]) => {
     const subjectNodes = scope(subject.nodeIds);
     if (subject.kind === 'illustration') return scene.visualGeometryOwners.filter((id) => subjectNodes.has(id));
-    if (subject.kind === 'formula') return scene.facts.filter((fact) => subjectNodes.has(fact.nodeId) && fact.math).map(({ nodeId }) => nodeId);
+    if (subject.kind === 'formula') return scene.facts.filter((fact) => subjectNodes.has(fact.nodeId)
+      && (fact.math || fact.mathExpressions?.length)).map(({ nodeId }) => nodeId);
     if (subject.kind === 'code') return scene.codeNodeIds.filter((id) => subjectNodes.has(id));
     return [...subjectNodes].filter((id) => scene.nodeOwnText[id]?.trim() || scene.visualGeometryOwners.includes(id)
-      || scene.facts.some((fact) => fact.nodeId === id && fact.math));
+      || scene.facts.some((fact) => fact.nodeId === id && (fact.math || fact.mathExpressions?.length)));
   };
   for (const subject of design.subjects) {
     if (subject.nodeIds.some((id) => !nodes.has(id))) issues.push(`视觉对象“${subject.label}”引用了不存在的画面节点`);
@@ -92,7 +93,7 @@ export function auditTeachingAnimationVisualDesign(resource: TeachingAnimationRe
 }
 
 export function auditTeachingAnimationPageCoverage(resources: readonly TeachingAnimationResource[],
-  segments: readonly { id: string }[], slideElementIds: ReadonlySet<string>): { resourceId: string; message: string }[] {
+  segments: readonly { id: string; text?: string }[], slideElementIds: ReadonlySet<string>): { resourceId: string; message: string }[] {
   if (!resources.length) return [];
   const issues: { resourceId: string; message: string }[] = [];
   const spoken = new Set(segments.map(({ id }) => id));
@@ -109,7 +110,10 @@ export function auditTeachingAnimationPageCoverage(resources: readonly TeachingA
     })) issues.push({ resourceId: resource.id, message: '视觉设计声称由PPT承担的片段实际位于动画播放期间，学生当时无法看见PPT证据' });
     else covered.add(complement.speechId);
   }
-  for (const segment of segments) if (!covered.has(segment.id)) issues.push({ resourceId: resources[0].id,
+  // Empty transition actions carry playback control, not a spoken teaching
+  // claim. Keep their identity/order for bindings, without inventing a visual
+  // obligation. Older callers that provide only IDs still require coverage.
+  for (const segment of segments) if (!(typeof segment.text === 'string' && !segment.text.trim()) && !covered.has(segment.id)) issues.push({ resourceId: resources[0].id,
     message: `原讲稿片段“${segment.id}”未由视觉事件或有据可查的PPT补充说明承担；不能通过缩窄动画问题跳过原有解释` });
   return issues;
 }

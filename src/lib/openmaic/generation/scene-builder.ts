@@ -23,6 +23,7 @@ import type { AgentInfo, SceneGenerationContext, AICallFn } from './pipeline-typ
 import { buildLanguageText } from './prompt-formatters';
 import { createLogger } from '@openmaic/lib/logger';
 import { REFERENCE_LECTURE_STYLE } from './slide-presentation-typography';
+import { bindRelationshipPresentationToSpeech } from '../relationship-presentation';
 const log = createLogger('Generation');
 
 /**
@@ -185,7 +186,7 @@ function buildCompleteSceneInner(
       shadow: { h: 0, v: 0, blur: 10, color: '#000000' },
     };
 
-    const slide: Slide = {
+    const authoredSlide: Slide = {
       id: nanoid(),
       viewportSize: 1000,
       viewportRatio: 0.5625,
@@ -197,8 +198,10 @@ function buildCompleteSceneInner(
       ...(content.contentBindings ? { contentBindings: content.contentBindings } : {}),
       ...(content.displayItems ? { displayItems: content.displayItems } : {}),
       ...(content.presentationProjection ? { presentationProjection: content.presentationProjection } : {}),
+      ...(content.relationshipPresentation ? { relationshipPresentation: content.relationshipPresentation } : {}),
       background: content.background,
     };
+    const slide = bindRelationshipPresentationToSpeech(authoredSlide, actions).slide;
 
     return {
       id: sceneId,

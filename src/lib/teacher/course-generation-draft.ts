@@ -7,7 +7,7 @@ const draftSchema = z.object({
   generationMode: z.enum(["standard", "deep-interaction"]),
   generationScope: z.enum(["full-course", "test-lesson"]),
   assessmentMode: z.enum(["adaptive", "constructed-response"]),
-  options: z.object({ enableImageGeneration: z.boolean(), enableTTS: z.boolean(), enableVideoGeneration: z.boolean() }),
+  options: z.object({ enableImageGeneration: z.boolean(), enableTTS: z.boolean(), enableVideoGeneration: z.boolean(), enableInteractiveWhiteboard: z.boolean().default(true) }),
   referenceMaterials: z.array(z.object({ id: z.string(), fileName: z.string(), fileType: z.string().optional(), mimeType: z.string().optional(), size: z.string().optional() })),
   textbookSelections: z.array(z.object({ revisionId: z.string(), primary: z.boolean(), sectionIds: z.array(z.string()) })),
 });

@@ -2,7 +2,7 @@ import { expect, test, type Page, type TestInfo } from "@playwright/test";
 import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
 import JSZip from "jszip";
-import { skillPackageFixture } from "../src/lib/resource-package/__fixtures__/skill-package";
+import { plainMarkdownSkillPackageFixture, skillPackageFixture } from "../src/lib/resource-package/__fixtures__/skill-package";
 import { readMarkdown } from "../src/lib/resource-package/parser";
 import { parseSkillResourcePackageDraft } from "../src/lib/resource-package/skill-parser";
 import { DEFAULT_STAGES, type Course } from "../src/lib/session/types";
@@ -300,6 +300,39 @@ for (const unsupported of [false, true]) {
     expect(body.draft.stages.filter((stage) => stage.enabled).map((stage) => stage.key)).toEqual(['launch', 'ai-learning', 'make']);
     expect(body.draft.stages.find((stage) => stage.key === 'ai-learning')?.durationMin).toBe(60);
     expect(body.draft.teachingSchedule).toHaveLength(unsupported ? 4 : 3);
+    expect(browser.writes.filter((write) => write.path.endsWith('/design-generation'))).toHaveLength(0);
+    expect(browser.unexpected).toEqual([]);
+    expect(browser.pageErrors).toEqual([]);
+  });
+}
+
+for (const viewport of [{ width: 1440, height: 1000 }, { width: 1280, height: 720 }, { width: 390, height: 844 }]) {
+  test(`plain Markdown handoff confirms tabular emphasis at ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+    test.setTimeout(60_000);
+    await page.setViewportSize(viewport);
+    const source = plainMarkdownSkillPackageFixture();
+    const extracted = parseSkillResourcePackageDraft(readMarkdown(Buffer.from(source.knowledge), 'references/知识点.md'), readMarkdown(Buffer.from(source.lesson), 'SKILL.md'));
+    const browser = await mockGeneration(page, false, false, { ...packageFixture(), ...extracted });
+    const zip = await new JSZip().file('SKILL.md', source.lesson).file('references/知识点.md', source.knowledge)
+      .file('assets/教师PPT.pdf', 'browser entry only; the worker tests read a real PDF').generateAsync({ type: 'nodebuffer' });
+    await page.getByLabel('上传课堂资源包').setInputFiles({ name: '普通Markdown交接包.zip', mimeType: 'application/zip', buffer: zip });
+    await page.locator('#resource-package-overview > summary').click();
+    await expect(page.getByLabel('AI知识教学重点（每行一项）')).toHaveValue('两种表示的区别；三元组的完整结构。');
+    await expect(page.getByLabel('AI知识理解难点（每行一项）')).toHaveValue('知识推理的条件；区分表示与推理。');
+    await page.locator('#resource-package-schedule > summary').click();
+    const schedule = page.getByRole('region', { name: '教案原文时间表' });
+    await expect(schedule.locator(':scope > details')).toHaveCount(5);
+    await expect(schedule).toContainText('第80—90分钟：教师归纳');
+    await expect(schedule).toContainText('第120—135分钟：成果展示与评价');
+    await assertNoHorizontalOverflow(page);
+    await screenshot(page, info, 'plain-markdown-review');
+    await page.getByRole('button', { name: '确认并保存教学要求', exact: true }).click();
+    await expect(page.getByRole('region', { name: '已采用的课程资料' })).toBeVisible();
+    const body = browser.writes.find((write) => write.path.endsWith('/resource-package') && (write.body as { action?: string }).action === 'confirm')?.body as { draft: ResourcePackageDraft };
+    expect(body.draft).toEqual(extracted.draft);
+    await page.reload();
+    await expect(page.getByRole('region', { name: '已采用的课程资料' })).toBeVisible();
+    await assertNoHorizontalOverflow(page);
     expect(browser.writes.filter((write) => write.path.endsWith('/design-generation'))).toHaveLength(0);
     expect(browser.unexpected).toEqual([]);
     expect(browser.pageErrors).toEqual([]);

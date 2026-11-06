@@ -21,4 +21,13 @@ describe('playback page image transport', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false, status: 503, json: async () => ({ error: '播放器字体加载失败' }) }));
     await expect(renderPlaybackSlideImage(scene)).rejects.toThrow('播放器字体加载失败');
   });
+
+  it('sends an explicit relationship step to the authenticated renderer', async () => {
+    const fetcher = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(['pixels'], { type: 'image/png' }) });
+    vi.stubGlobal('fetch', fetcher);
+    await renderPlaybackSlideImage(scene, 2);
+    expect(fetcher).toHaveBeenCalledWith('/api/openmaic/export/slide-image', expect.objectContaining({
+      body: JSON.stringify({ scene, relationshipFrameIndex: 2 }),
+    }));
+  });
 });

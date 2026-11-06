@@ -23,6 +23,7 @@ import type { CourseRenderPageReview, CourseRenderReview, CourseTeacherReview } 
 import { reviewableIssues } from '@/lib/course-quality-review/teacher-review';
 import { inspectRenderedSlide, measureSlideElements } from '@/lib/course-quality-review/render-measurements';
 import type { Scene } from '@openmaic/lib/types/stage';
+import { getRelationshipFrameCount, projectRelationshipSlide } from '@/lib/openmaic/relationship-presentation';
 
 export type TeacherReviewDecision = { canConfirm: boolean; signature: string; acceptedIssueIds: string[]; acknowledgeFailedCheck: boolean };
 export type CourseQualityReviewSummary = {
@@ -110,6 +111,18 @@ class RenderCheckBoundary extends Component<{ sceneId: string; onComplete: (page
 
 function RenderPageCheck({ scene, onComplete }: { scene: Scene; onComplete: (page: CourseRenderPageReview) => void }) {
   const root = useRef<HTMLDivElement>(null);
+  const [frameIndex, setFrameIndex] = useState(0);
+  const frameIssues = useRef(new Map<number, CourseQualityIssue[]>());
+  const sourceCanvas = scene.content.type === 'slide' ? scene.content.canvas : undefined;
+  const frameCount = sourceCanvas ? getRelationshipFrameCount(sourceCanvas) : 1;
+  const frameScene = useMemo<Scene>(() => {
+    if (scene.content.type !== 'slide') return scene;
+    const canvas = { ...projectRelationshipSlide(scene.content.canvas, frameIndex) };
+    // The renderer receives a complete static view. Preserve the original
+    // metadata separately for connector endpoints, never for filtering again.
+    delete canvas.relationshipPresentation;
+    return { ...scene, type: 'slide', content: { ...scene.content, canvas } };
+  }, [scene, frameIndex]);
   useEffect(() => {
     let cancelled = false;
     let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -124,20 +137,33 @@ function RenderPageCheck({ scene, onComplete }: { scene: Scene; onComplete: (pag
           })(),
           new Promise<never>((_resolve, reject) => { timeout = setTimeout(() => reject(new Error('字体或图片加载超时，请重试该页。')), 15000); }),
         ]);
-        if (cancelled || !root.current || scene.content.type !== 'slide') return;
-        const canvas = scene.content.canvas;
+        if (cancelled || !root.current || frameScene.content.type !== 'slide') return;
+        const canvas = frameScene.content.canvas;
         const width = canvas.viewportSize || 1000;
-        const issues = inspectRenderedSlide(scene.id, measureSlideElements(root.current, canvas.elements), width, width * (canvas.viewportRatio || 0.5625));
-        onComplete({ sceneId: scene.id, status: 'completed', checkedAt: new Date().toISOString(), issues });
+        const measured = measureSlideElements(root.current, canvas.elements, sourceCanvas?.relationshipPresentation);
+        const issues = inspectRenderedSlide(scene.id, measured, width, width * (canvas.viewportRatio || 0.5625));
+        frameIssues.current.set(frameIndex, frameCount > 1 ? issues.map((issue) => ({ ...issue,
+          id: `${issue.id}:frame-${frameIndex + 1}`, evidence: `步骤 ${frameIndex + 1}/${frameCount}：${issue.evidence}`,
+        })) : issues);
+        if (frameIndex + 1 < frameCount) {
+          setFrameIndex(frameIndex + 1);
+        } else {
+          onComplete({ sceneId: scene.id, status: 'completed', checkedAt: new Date().toISOString(), issues: [...frameIssues.current.values()].flat() });
+        }
       } catch (error) {
-        if (!cancelled) onComplete({ sceneId: scene.id, status: 'failed', checkedAt: new Date().toISOString(), issues: [{ id: `render:${scene.id}:failed`, sceneId: scene.id, origin: 'render', severity: 'suggestion', title: '页面呈现检查未完成', evidence: error instanceof Error ? error.message : '页面无法检查。', suggestion: '重试页面检查并查看实际预览。' }] });
+        if (!cancelled) onComplete({ sceneId: scene.id, status: 'failed', checkedAt: new Date().toISOString(), issues: [
+          ...[...frameIssues.current.values()].flat(),
+          { id: `render:${scene.id}:failed`, sceneId: scene.id, origin: 'render', severity: 'suggestion', title: '页面呈现检查未完成',
+            evidence: `${frameCount > 1 ? `步骤 ${frameIndex + 1}/${frameCount}：` : ''}${error instanceof Error ? error.message : '页面无法检查。'}`,
+            suggestion: '重试页面检查并查看实际预览。' },
+        ] });
       } finally { if (timeout) clearTimeout(timeout); }
     }
     void check();
     return () => { cancelled = true; if (timeout) clearTimeout(timeout); };
-  }, [scene, onComplete]);
+  }, [scene.id, frameScene, frameIndex, frameCount, sourceCanvas, onComplete]);
   return <div aria-hidden="true" style={{ position: 'fixed', left: -20000, top: 0, pointerEvents: 'none' }}>
-    <ReadonlySlideCanvas ref={root} scene={scene} />
+    <ReadonlySlideCanvas ref={root} scene={frameScene} />
   </div>;
 }
 

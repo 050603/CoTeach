@@ -12,7 +12,7 @@ vi.mock('@/lib/runtime/lifecycle', () => ({ registerShutdownHook: mocks.shutdown
 vi.mock('@/lib/observability/metrics', () => ({}));
 vi.mock('@/lib/observability/nginx-edge-metrics', () => ({ initializeNginxEdgeMetrics: mocks.edgeInitialize, closeNginxEdgeMetrics: mocks.edgeClose }));
 vi.mock('@/lib/observability/node-http-ingress', () => ({ startNodeHttpIngressClock: mocks.ingressStart, stopNodeHttpIngressClock: mocks.ingressStop }));
-vi.mock('@/lib/course-generation/capability', () => ({ isBackgroundCourseGenerationEnabled: () => false }));
+vi.mock('@/lib/course-generation/capability', () => ({ isBackgroundCourseGenerationEnabled: () => false, shouldStartCourseGenerationWorkers: () => false }));
 vi.mock('@/lib/realtime/event-bus', () => ({ initializeEventBus: mocks.eventBus }));
 vi.mock('@/lib/realtime/websocket-server', () => ({ startWebSocketServer: mocks.ws }));
 vi.mock('@/lib/courses/knowledge-explanation-warmup', () => ({ startKnowledgeExplanationWorker: mocks.warmup, stopKnowledgeExplanationWorker: vi.fn() }));

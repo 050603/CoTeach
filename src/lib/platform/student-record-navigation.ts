@@ -1,6 +1,6 @@
 import type { OfferingStudentSummary, StudentAttentionReason } from "./student-records";
 
-export type DetailTab = "progress" | "submissions" | "classrooms" | "account";
+export type DetailTab = "progress" | "journey" | "submissions" | "classrooms" | "account";
 export type StudentRecordNavigation = {
   query: string;
   activityId: string;
@@ -8,12 +8,13 @@ export type StudentRecordNavigation = {
   attention: "all" | "participated" | StudentAttentionReason;
   sort: "recent" | "name" | "completion";
   student: string | null;
+  classroom: string | null;
   tab: DetailTab;
   view: "list" | "detail";
 };
 export const defaultStudentNavigation: StudentRecordNavigation = {
   query: "", activityId: "all", status: "all", attention: "all", sort: "recent",
-  student: null, tab: "progress", view: "list",
+  student: null, classroom: null, tab: "progress", view: "list",
 };
 function choice<T extends string>(value: string | null, options: readonly T[], fallback: T): T {
   return options.includes(value as T) ? value as T : fallback;
@@ -25,7 +26,7 @@ export function readStudentNavigation(params: Pick<URLSearchParams, "get">): Stu
     status: choice(params.get("status"), ["all", "not_started", "in_progress", "completed"], "all"),
     attention: choice(params.get("attention"), ["all", "participated", "not_participated", "incomplete_open_activity", "pending_teacher_evaluation"], "all"),
     sort: choice(params.get("sort"), ["recent", "name", "completion"], "recent"),
-    student, tab: choice(params.get("tab"), ["progress", "submissions", "classrooms", "account"], "progress"),
+    student, classroom: params.get("classroom") || null, tab: choice(params.get("tab"), ["progress", "journey", "submissions", "classrooms", "account"], "progress"),
     view: student && params.get("view") !== "list" ? "detail" : "list",
   };
 }
@@ -37,6 +38,7 @@ export function studentNavigationQuery(state: StudentRecordNavigation): string {
   if (state.attention !== "all") params.set("attention", state.attention);
   if (state.sort !== "recent") params.set("sort", state.sort);
   if (state.student) params.set("student", state.student);
+  if (state.classroom) params.set("classroom", state.classroom);
   if (state.tab !== "progress") params.set("tab", state.tab);
   if (state.student && state.view === "list") params.set("view", "list");
   return params.toString();

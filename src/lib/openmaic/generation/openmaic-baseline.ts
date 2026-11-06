@@ -49,6 +49,7 @@ import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-type
 import type { FigureSequenceContract } from '@/lib/textbook/course-visual-binding';
 import { applyClassroomSlideContentPolicy, CLASSROOM_SLIDE_CONTENT_POLICY } from './classroom-slide-content-policy';
 import { generateRestoredSlideContent } from './restored-slide-authoring';
+import { resolveCourseGenerationMode } from './outline-prompt-plan';
 
 export const OPENMAIC_GENERATION_BASELINE = {
   release: 'v1.0.3',
@@ -133,12 +134,32 @@ function adaptRequirementsToOpenMaicBaseline(
     userNickname: requirements.userNickname,
     userBio: requirements.userBio,
     webSearch: requirements.webSearch,
-    interactiveMode: requirements.interactiveMode,
+    interactiveMode: requirements.generationMode
+      ? resolveCourseGenerationMode(requirements) === 'deep-interaction'
+      : requirements.interactiveMode,
     taskEngineMode: requirements.taskEngineMode,
   };
 }
 
+function applyOutlineInteractionMode(
+  requirements: UserRequirements,
+  prompts: { system: string; user: string },
+): { system: string; user: string } {
+  if (resolveCourseGenerationMode(requirements) !== 'deep-interaction') return prompts;
+  return {
+    ...prompts,
+    system: [prompts.system,
+      '## Teacher-selected deep interaction',
+      'Prefer interactive scenes when manipulating variables, executing steps, programming, inspecting spatial structure, or exploring consequential choices materially improves understanding. Keep slides for definitions, evidence, reasoning, examples, and summaries when they explain the content more clearly.',
+      'Choose the page type from the learning objective and established knowledge dependencies. This mode replaces the default interaction-count guidance: there is no fixed scene quota or slide/widget cadence, and a lesson may contain no interactive scene when no meaningful learner operation fits.',
+      'Every interactive scene must specify widgetType and a complete widgetOutline. Describe the learner-controlled input or action, the visible consequence of changing it, and what learners should infer from comparing outcomes. Include interactiveConfig.designIdea for the planned interaction. Preserve the taught facts, conditions, and source boundaries.',
+      'Use simulation, diagram, code, game, or visualization3d according to the learning action. A static animation, a cosmetic button, or an ordinary answer-checking quiz does not meet this interaction goal. Keep mastery assessment in quiz scenes.',
+    ].join('\n\n'),
+  };
+}
+
 export type OpenMaicBaselineOutlineContext = {
+  diagramContract?: 'explicit-graph-v1';
   pdfText?: string;
   pdfImages?: PdfImage[];
   visionEnabled?: boolean;
@@ -158,14 +179,15 @@ export function shouldUseOpenMaicBaselineOutlines(
     && !taskEngineMode;
 }
 
-/** Build the exact upstream one-click outline prompt from CoTeach inputs. */
+/** Keep ordinary upstream prompts stable and apply an explicitly selected interaction strategy. */
 export function buildOpenMaicBaselineOutlinePrompt(
   requirements: UserRequirements,
   context: OpenMaicBaselineOutlineContext = {},
 ): { system: string; user: string } {
-  return buildOpenMaicOutlinePrompt(
+  return applyOutlineInteractionMode(requirements, buildOpenMaicOutlinePrompt(
     adaptRequirementsToOpenMaicBaseline(requirements),
     {
+      diagramContract: context.diagramContract,
       pdfText: context.pdfText,
       pdfImages: context.pdfImages as OpenMaicPdfImage[] | undefined,
       visionEnabled: context.visionEnabled,
@@ -175,7 +197,7 @@ export function buildOpenMaicBaselineOutlinePrompt(
       researchContext: context.researchContext,
       teacherContext: context.teacherContext,
     },
-  );
+  ));
 }
 
 /** Generate the course outline through the pinned upstream one-click package. */
@@ -194,7 +216,10 @@ export async function generateOpenMaicBaselineOutlines(
     adaptRequirementsToOpenMaicBaseline(requirements),
     pdfText,
     pdfImages as OpenMaicPdfImage[] | undefined,
-    aiCall,
+    (system, user, images) => {
+      const prompts = applyOutlineInteractionMode(requirements, { system, user });
+      return aiCall(prompts.system, prompts.user, images);
+    },
     options as OpenMaicOutlineGenerationOptions,
   );
   if (!result.success || !result.data) {

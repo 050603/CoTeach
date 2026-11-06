@@ -18,10 +18,22 @@ const course = { id: "course", status: "finished", evaluationContractVersion: 2,
 } as unknown as Course;
 let fetcher: ReturnType<typeof vi.fn>;
 function respond(value: unknown, status = 200) { return new Response(JSON.stringify(value), { status }); }
-beforeEach(() => { evaluation.mockClear(); fetcher = vi.fn().mockImplementation(async () => respond({ courses: [course] })); vi.stubGlobal("fetch", fetcher); });
+beforeEach(() => { window.history.replaceState(null, "", "/teacher/participations/participation"); evaluation.mockClear(); fetcher = vi.fn().mockImplementation(async () => respond({ courses: [course] })); vi.stubGlobal("fetch", fetcher); });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("teacher classroom learning record", () => {
+  it("opens the chart drill-down tab and restores local navigation without classroom commands", async () => {
+    window.history.replaceState(null, "", "/teacher/participations/participation?tab=answers&returnTo=%2Fteacher%2Fclasses%2Foffering%2Fstudents");
+    render(<TeacherClassroomReview record={record} />);
+    expect(await screen.findByText("作答视图：teacher · student")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "项目成果" }));
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("project");
+    expect(new URLSearchParams(window.location.search).get("returnTo")).toBe("/teacher/classes/offering/students");
+    window.history.replaceState(null, "", "/teacher/participations/participation?tab=answers");
+    fireEvent(window, new PopStateEvent("popstate"));
+    expect(screen.getByText("作答视图：teacher · student")).toBeVisible();
+    expect(fetcher.mock.calls.every(([, options]) => !options.method || options.method === "GET")).toBe(true);
+  });
   it("reads the real projection with teacher scope and separates absent progress from recorded completion", async () => {
     render(<TeacherClassroomReview record={record} />);
     expect(await screen.findByRole("progressbar", { name: "知识讲授" })).toHaveAttribute("aria-valuenow", "55");

@@ -9,7 +9,7 @@ import { useEvaluation } from "./use-evaluation";
 import styles from "./evaluation.module.css";
 
 export function StudentPblEvaluation({ course, initialTab = "self", readOnly = course.status === "finished" }: { course: Course; initialTab?: "self" | "peer" | "results"; readOnly?: boolean }) {
-  const { snapshot, error, loading, refresh, command } = useEvaluation(course.id, true, "student");
+  const { snapshot, error, loading, refresh, command } = useEvaluation(course.id, true, "student", { polling: !readOnly && course.status === "teaching" });
   const [tab, setTab] = useState<"self" | "peer" | "results">(initialTab);
   const [assignmentId, setAssignmentId] = useState("");
   const navigation = useRef<EvaluationFormNavigation>(null);

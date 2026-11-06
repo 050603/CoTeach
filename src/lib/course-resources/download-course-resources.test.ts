@@ -1,11 +1,12 @@
 // @vitest-environment node
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildClassroomScript, downloadCoursePptx, downloadCourseResources } from './download-course-resources';
+import { buildClassroomScript, downloadCoursePdf, downloadCoursePptx, downloadCourseResources } from './download-course-resources';
 
-const mocks = vi.hoisted(() => ({ saveAs: vi.fn(), buildPptx: vi.fn(), files: new Map<string, unknown>() }));
+const mocks = vi.hoisted(() => ({ saveAs: vi.fn(), buildPptx: vi.fn(), buildPdf: vi.fn(), files: new Map<string, unknown>() }));
 vi.mock('file-saver', () => ({ default: mocks.saveAs }));
 vi.mock('@openmaic/lib/export/image-pptx', () => ({ buildImagePptxBlob: mocks.buildPptx }));
+vi.mock('@openmaic/lib/export/image-pdf', () => ({ buildImagePdfBlob: mocks.buildPdf }));
 vi.mock('jszip', () => ({ default: class FakeZip {
   constructor(private prefix = '') {}
   folder(name: string) { return new FakeZip(`${this.prefix}${name}/`); }
@@ -29,6 +30,7 @@ describe('course PPT download', () => {
     vi.clearAllMocks(); mocks.files.clear();
     payload = makePayload();
     mocks.buildPptx.mockResolvedValue(new Blob(['pptx']));
+    mocks.buildPdf.mockResolvedValue(new Blob(['pdf'], { type: 'application/pdf' }));
     fetcher = vi.fn(async () => Response.json(payload));
     vi.stubGlobal('fetch', fetcher);
   });
@@ -47,6 +49,24 @@ describe('course PPT download', () => {
     payload.classrooms[0].classroom.scenes = scenes;
     await downloadCoursePptx('course');
     expect(mocks.buildPptx).toHaveBeenCalledWith(scenes, undefined);
+  });
+
+  it('downloads the same primary classroom as a PDF without duplicating classroom or media resources', async () => {
+    const progress = vi.fn();
+    await downloadCoursePdf('course', progress);
+    expect(mocks.buildPdf).toHaveBeenCalledExactlyOnceWith(scenes, progress);
+    expect(mocks.buildPptx).not.toHaveBeenCalled();
+    expect(mocks.saveAs).toHaveBeenCalledExactlyOnceWith(expect.any(Blob), '中文_课程.pdf');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(mocks.files.size).toBe(0);
+  });
+
+  it('does not download a partial PDF when a phase render fails or no slides exist', async () => {
+    mocks.buildPdf.mockRejectedValueOnce(new Error('步骤 2/2 图片缺失'));
+    await expect(downloadCoursePdf('course')).rejects.toThrow('步骤 2/2 图片缺失');
+    payload.classrooms = [];
+    await expect(downloadCoursePdf('course')).rejects.toThrow('暂无可导出');
+    expect(mocks.saveAs).not.toHaveBeenCalled();
   });
 
   it('reports unavailable slides without saving an empty file', async () => {

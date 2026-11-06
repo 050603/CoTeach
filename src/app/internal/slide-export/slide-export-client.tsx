@@ -7,10 +7,11 @@ import { ReadonlySlideCanvas } from '@/components/openmaic/slide-renderer/Editor
 import { preparePlaybackChartFonts, preparePlaybackSnapshot } from '@openmaic/lib/export/prepare-playback-snapshot';
 import { prepareCodeHighlighting } from '@/components/openmaic/slide-renderer/components/element/CodeElement/BaseCodeElement';
 import { settleSnapshotTask } from '@openmaic/lib/export/playback-snapshot-assets';
+import { projectRelationshipExportScene } from '@openmaic/lib/export/relationship-slides';
 
 declare global {
   interface Window {
-    __openPblRenderExportSlide?: (scene: Scene) => Promise<void>;
+    __openPblRenderExportSlide?: (scene: Scene, relationshipFrameIndex?: number) => Promise<void>;
   }
 }
 
@@ -19,7 +20,8 @@ export function SlideExportClient() {
   const root = useRef<HTMLElement>(null);
   const pending = useRef<{ resolve: () => void; reject: (error: unknown) => void } | null>(null);
   useEffect(() => {
-    window.__openPblRenderExportSlide = async (nextScene) => {
+    window.__openPblRenderExportSlide = async (inputScene, relationshipFrameIndex) => {
+      const nextScene = projectRelationshipExportScene(inputScene, relationshipFrameIndex);
       if (nextScene.content.type !== 'slide') throw new Error('仅支持 PPT 页面');
       await preparePlaybackChartFonts(nextScene);
       if (nextScene.content.canvas.elements.some((element) => element.type === 'code')) {

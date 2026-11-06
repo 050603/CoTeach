@@ -86,12 +86,17 @@ describe("FastCourseGenerator knowledge references", () => {
     await waitFor(() => expect(window.sessionStorage.getItem(courseGenerationDraftKey("teacher-1", "draft-course"))).not.toBeNull());
     fireEvent.change(screen.getByLabelText("补充课程生成要求（可选）"), { target: { value: "重点解释学生容易混淆的条件" } });
     fireEvent.click(screen.getByText("生成设置", { exact: false, selector: "summary" }));
+    const whiteboard = screen.getByRole("button", { name: /互动白板：/ });
+    expect(whiteboard).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(whiteboard);
     fireEvent.click(screen.getByRole("button", { name: "开启深度交互模式" }));
     await waitFor(() => expect(JSON.parse(window.sessionStorage.getItem(courseGenerationDraftKey("teacher-1", "draft-course"))!).generationMode).toBe("deep-interaction"));
     first.unmount();
     render(<FastCourseGenerator {...props} />);
     await waitFor(() => expect(screen.getByLabelText("补充课程生成要求（可选）")).toHaveValue("重点解释学生容易混淆的条件"));
     expect(screen.getByText("生成设置", { exact: false, selector: "summary" })).toHaveTextContent("深度交互");
+    fireEvent.click(screen.getByText("生成设置", { exact: false, selector: "summary" }));
+    expect(screen.getByRole("button", { name: /互动白板：/ })).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(screen.getByRole("button", { name: "查看或修改资料" }));
     expect(screen.getByRole("heading", { name: "核对课程资料" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "继续：补充要求与生成" }));
@@ -236,6 +241,7 @@ describe("FastCourseGenerator knowledge references", () => {
     expect(screen.getByRole("group", { name: "生成内容选项" })).toBeTruthy();
     expect(screen.getByLabelText(/图片：/).getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByLabelText(/语音：/).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: /互动白板：/ })).toHaveAttribute("aria-pressed", "true");
     const videoToggle = screen.getByLabelText(/视频：/);
     expect(videoToggle.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(videoToggle);
@@ -270,6 +276,7 @@ describe("FastCourseGenerator knowledge references", () => {
           enableImageGeneration: true,
           enableTTS: true,
           enableVideoGeneration: true,
+          enableInteractiveWhiteboard: true,
         },
       });
     });
@@ -335,21 +342,35 @@ describe("FastCourseGenerator knowledge references", () => {
     expect(screen.getByRole("button", { name: /补充要求与生成/ })).toBeDisabled();
   });
 
-  it("retries an unchanged legacy failed request, but requires a package after editing", async () => {
-    const post = vi.fn();
+  it("offers recovery without a floating start bar until legacy requirements change", async () => {
+    const mutation = vi.fn();
+    const failed = { id: "legacy", version: 3, status: "failed", progress: 20, trace: [], message: "可继续",
+      recovery: { available: true, reason: "复用首稿并局部修复", remainingContentCalls: 2 },
+      requestPreview: { teacherBrief: "旧的课程要求", generationMode: "standard", options: { enableImageGeneration: true,
+        enableTTS: true, enableVideoGeneration: false }, referenceMaterials: [] } };
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      if (String(input).endsWith("/resource-package")) return Response.json({ job: null });
-      if (init?.method === "POST") { post(JSON.parse(String(init.body))); return Response.json({ backgroundEnabled: true, job: null }); }
-      return Response.json({ backgroundEnabled: true, job: { id: "legacy", status: "failed", progress: 20, trace: [], message: "可继续", requestPreview: { teacherBrief: "旧的课程要求", generationMode: "standard", options: { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false }, referenceMaterials: [] } } });
+      if (String(input).endsWith("/resource-package") || String(input).endsWith("/generation")) return Response.json({ job: null });
+      if (init?.method === "PATCH") {
+        mutation(JSON.parse(String(init.body)));
+        return Response.json({ backgroundEnabled: true, job: { ...failed, status: "queued" } });
+      }
+      if (init?.method === "POST") mutation({ unexpectedPost: true });
+      return Response.json({ backgroundEnabled: true, job: failed });
     }));
     render(<FastCourseGenerator course={{ id: "legacy-course" } as Course} onOpenDetailed={vi.fn()} simplified />);
-    const retry = await screen.findByRole("button", { name: "重生成失败阶段" });
-    await waitFor(() => expect((retry as HTMLButtonElement).disabled).toBe(false));
+    const recover = await screen.findByRole("button", { name: "恢复生成" });
+    expect(recover).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "返回核对资料" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "重生成失败阶段" })).toBeNull();
     fireEvent.change(screen.getByLabelText("补充课程生成要求（可选）"), { target: { value: "新的课程要求" } });
-    expect((retry as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole("button", { name: "按新要求生成" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "返回核对资料" })).toBeVisible();
     fireEvent.change(screen.getByLabelText("补充课程生成要求（可选）"), { target: { value: "旧的课程要求" } });
-    fireEvent.click(retry);
-    await waitFor(() => expect(post).toHaveBeenCalledWith({ teacherBrief: "旧的课程要求", generationMode: "standard", generationScope: "full-course", assessmentMode: "adaptive", options: { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false }, referenceIds: [], textbookSelections: [] }));
+    expect(screen.queryByRole("button", { name: "按新要求生成" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "返回核对资料" })).toBeNull();
+    fireEvent.click(recover);
+    await waitFor(() => expect(mutation).toHaveBeenCalledOnce());
+    expect(mutation).toHaveBeenCalledWith({ action: "recover", requestId: expect.any(String), expectedVersion: 3 });
   });
 
   it("submits the single-lesson test scope independently from teaching style options", async () => {
@@ -363,12 +384,14 @@ describe("FastCourseGenerator knowledge references", () => {
     fireEvent.click(await screen.findByText("生成设置", { exact: false, selector: "summary" }));
     const testToggle = await screen.findByRole("button", { name: "开启单节测试模式" });
     fireEvent.click(testToggle);
+    fireEvent.click(screen.getByRole("button", { name: /互动白板：/ }));
     expect(screen.getByRole("button", { name: "关闭测试模式，生成完整课程" }).getAttribute("aria-pressed")).toBe("true");
     fireEvent.click(screen.getByRole("button", { name: "开始生成课程" }));
     await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({
       generationScope: "test-lesson",
       generationMode: "standard",
       assessmentMode: "adaptive",
+      options: expect.objectContaining({ enableInteractiveWhiteboard: false }),
     })));
   });
 

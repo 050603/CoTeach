@@ -210,3 +210,9 @@ describe('media HTTP request retry boundary', () => {
     expect(fetcher).toHaveBeenCalledOnce();
   });
 });
+
+// These provider payload/transport tests isolate the independently verified shared quota scheduler.
+vi.mock('@/lib/course-generation/shared-provider-quota', () => ({
+  withScheduledProviderCall: (_request: unknown, work: () => Promise<unknown>) => work(),
+  publishCurrentProviderResult: async () => {},
+}));

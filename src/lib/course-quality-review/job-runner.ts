@@ -4,9 +4,8 @@ import { contentGenerationJobs, qualityReviewJobs } from "@/lib/course-generatio
 import { getCourse, updateCourse } from "@/lib/session/server-store";
 import { readClassroom } from "@/lib/openmaic/server/classroom-storage";
 import type { SceneOutline } from "@/lib/openmaic/types/generation";
-import type { AICallFn } from "@/lib/openmaic/generation/pipeline-types";
-import { callLLM } from "@/lib/llm/client";
 import { runWithCourseGenerationLlmContext } from "@/lib/course-generation/llm-concurrency";
+import { isExternalCourseGenerationWorkerEnabled } from '@/lib/course-generation/capability';
 import { createCourseGenerationAiCall } from "@/lib/openmaic/server/course-generation-ai-call";
 import { resolveModel } from "@/lib/openmaic/server/resolve-model";
 import { findServerDefaultModelString } from "@/lib/openmaic/server/provider-config";
@@ -15,6 +14,7 @@ import { collectCourseStructureIssues, courseReviewSections, reviewCourseSection
 import { getCourseQualityReviewSettings } from "./settings";
 import { COURSE_QUALITY_REVIEW_POLICY_VERSION, type CourseQualityReport } from "./types";
 import { REVIEW_SOURCE_LIMIT } from "./source-selection";
+import { durableReviewSectionCall, REVIEW_AUTHORING_LEDGER_VERSION } from "./authoring-ledger";
 import { activeConfirmedPreparation, activeCourseResourcePackage, hasCurrentPreparationSource, type PreparationIdentity } from '@/lib/course-design/preparation-source';
 
 type ReviewRequest = {
@@ -24,6 +24,7 @@ type ReviewRequest = {
   sourceContext: string;
   reviewModelString?: string;
   reviewPolicyVersion?: string;
+  authoringLedgerVersion?: typeof REVIEW_AUTHORING_LEDGER_VERSION;
   runId?: string;
   reviewScopeKind?: "full-course" | "test-lesson";
   checkedSectionId?: string;
@@ -100,7 +101,7 @@ export async function enqueueCourseQualityReview(courseId: string, options: { mo
   const existingRequest = existing?.request as unknown as ReviewRequest | undefined;
   const existingReport = existing?.result as unknown as CourseQualityReport | undefined;
   const sameInput = existingRequest?.signature === signature
-    && existingRequest.reviewModelString === reviewModelString
+    && (existingRequest.reviewModelString === reviewModelString || options.mode === undefined && !existingRequest.reviewModelString)
     && existingRequest.sourceContext === sourceContext
     && existingRequest.reviewPolicyVersion === COURSE_QUALITY_REVIEW_POLICY_VERSION
     && existingRequest.reviewScopeKind === reviewScopeKind
@@ -116,7 +117,7 @@ export async function enqueueCourseQualityReview(courseId: string, options: { mo
         ...current, content: { ...current.content, qualityReviewRequired: true, qualityReview: previous },
       }));
     }
-    if (existing?.status === "queued") void runCourseQualityReviewJob(existing.id).catch(() => undefined);
+    if (existing?.status === "queued" && !isExternalCourseGenerationWorkerEnabled()) void runCourseQualityReviewJob(existing.id).catch(() => undefined);
     return previous;
   }
   if (existing) controllers.get(existing.id)?.abort();
@@ -132,12 +133,12 @@ export async function enqueueCourseQualityReview(courseId: string, options: { mo
     ...(reviewModelString ? { reviewModelString } : {}),
     sections, sourceCoverage: { totalChars: sourceContext.length, perSectionLimit: REVIEW_SOURCE_LIMIT, partial: sourceContext.length > REVIEW_SOURCE_LIMIT },
     issues: mergeReviewIssues([...collectCourseStructureIssues(course, classroom.scenes), ...sourceCoverageIssue(sourceContext)], sections) };
-  const data = { courseId, status: "queued", request: json({ courseId, classroomId, signature, sourceContext, reviewPolicyVersion: COURSE_QUALITY_REVIEW_POLICY_VERSION, runId, reviewScopeKind,
+  const data = { courseId, status: "queued", request: json({ courseId, classroomId, signature, sourceContext, reviewPolicyVersion: COURSE_QUALITY_REVIEW_POLICY_VERSION, authoringLedgerVersion: REVIEW_AUTHORING_LEDGER_VERSION, runId, reviewScopeKind,
     ...(generationRun?.testLesson?.sectionId ? { checkedSectionId: generationRun.testLesson.sectionId } : {}), ...(reviewModelString ? { reviewModelString } : {}) }), result: json(report), qualityReport: json(report), error: null,
     step: "queued", message: "课堂草稿已生成，正在后台核对讲授、练习与知识依据", progress: Math.round(sections.filter((section) => section.status === "completed").length / Math.max(1, sections.length) * 100), completedAt: null, startedAt: null, version: { increment: 1 } };
   const job = await qualityReviewJobs.upsert({ where: { courseId }, create: data, update: data });
   await updateCourse(courseId, (current) => computeCourseQualitySignature(current, classroom) !== signature ? current : ({ ...current, content: { ...current.content, qualityReviewRequired: true, qualityReview: report } }));
-  void runCourseQualityReviewJob(job.id).catch(() => undefined);
+  if (!isExternalCourseGenerationWorkerEnabled()) void runCourseQualityReviewJob(job.id).catch(() => undefined);
   return report;
 }
 
@@ -192,36 +193,49 @@ export async function runCourseQualityReviewJob(jobId: string): Promise<void> {
     report = { ...report, sections, error: undefined, checkedAt: undefined, issues: mergeReviewIssues(baseIssues, sections) };
     await persist(report, "running");
     const pendingIndexes = sections.flatMap((section, index) => section.status === "completed" ? [] : [index]);
-    let reviewAiCall: AICallFn;
-    if (request.reviewModelString) {
-      const resolved = await resolveModel({ modelString: request.reviewModelString });
-      const selectedCall = createCourseGenerationAiCall({
-        model: resolved.model,
-        vision: resolved.modelInfo?.capabilities?.vision === true,
-        source: "course-quality-review",
-        signal: controller.signal,
-        maxOutputTokens: resolved.modelInfo?.outputWindow,
-        thinking: resolved.thinkingConfig,
-        timeoutMs: 180_000,
-      });
-      reviewAiCall = (system, user, images) => runWithCourseGenerationLlmContext(
-        () => selectedCall(system, user, images),
-      );
-    } else {
-      // Legacy jobs created before generation-model locking keep the prior
-      // default-model behavior. New jobs always carry the generation model.
-      reviewAiCall = (system, user) => runWithCourseGenerationLlmContext(() => callLLM(
-        [{ role: "system", content: system }, { role: "user", content: user }],
-        { jsonMode: true, abortSignal: controller.signal, requestClass: "long-generation", maxTransientRetries: 1 },
-      ));
+    if (!pendingIndexes.length) {
+      await persist({ ...report, status: 'completed', checkedAt: new Date().toISOString() }, 'completed');
+      return;
     }
+    if (!request.reviewModelString) {
+      await persist({ ...report, status: 'failed', error: '历史核查未保存模型身份，不能自动重发未知请求；请明确选择重试检查以创建新批次。' }, 'failed');
+      return;
+    }
+    if (pendingIndexes.length && request.authoringLedgerVersion !== REVIEW_AUTHORING_LEDGER_VERSION) {
+      await persist({ ...report, status: 'failed', error: '历史核查未保存完整请求记录，不能判断未完成请求的结果；请重试检查以创建新批次。' }, 'failed');
+      return;
+    }
+    const resolved = await resolveModel({ modelString: request.reviewModelString });
+    const reviewAiCall = createCourseGenerationAiCall({
+      model: resolved.model,
+      vision: resolved.modelInfo?.capabilities?.vision === true,
+      source: "course-quality-review",
+      signal: controller.signal,
+      maxOutputTokens: resolved.modelInfo?.outputWindow,
+      thinking: resolved.thinkingConfig,
+      timeoutMs: 180_000,
+      requireResponsePersistence: true,
+    });
     // Two independent section calls at a time, one semantic pass, no visual-LLM retry loop.
     for (let index = 0; index < pendingIndexes.length; index += 2) {
       controller.signal.throwIfAborted();
       const batch = pendingIndexes.slice(index, index + 2);
-      const result = await Promise.allSettled(batch.map((sectionIndex) => reviewCourseSection({ course, scenes: groups[sectionIndex],
-        outlines: (course.content._openmaicSceneOutlines ?? []) as SceneOutline[], sourceContext: request.sourceContext, includeKnowledgeGraph: true },
-      reviewAiCall)));
+      const result = await Promise.allSettled(batch.map((sectionIndex) => {
+        const sectionCall = durableReviewSectionCall({ identity: {
+          jobId: job.id, courseId: request.courseId, version: job.version, runId: request.runId!,
+          signature: request.signature, sourceContext: request.sourceContext,
+          reviewModelString: request.reviewModelString!, reviewPolicyVersion: request.reviewPolicyVersion!, classroomId: request.classroomId,
+        }, sectionId: sections[sectionIndex].id, aiCall: reviewAiCall, assertCurrentSource: async () => {
+          controller.signal.throwIfAborted();
+          const latestCourse = await getCourse(request.courseId), latestClassroom = await readClassroom(request.classroomId);
+          if (!latestCourse || !latestClassroom || computeCourseQualitySignature(latestCourse, latestClassroom) !== request.signature) {
+            throw Object.assign(new Error('核查采用的课程来源已改变。'), { code: 'REVIEW_AUTHORING_SOURCE_CHANGED', isRetryable: false });
+          }
+        } });
+        return reviewCourseSection({ course, scenes: groups[sectionIndex],
+          outlines: (course.content._openmaicSceneOutlines ?? []) as SceneOutline[], sourceContext: request.sourceContext, includeKnowledgeGraph: true },
+        (system, prompt, images) => runWithCourseGenerationLlmContext(() => sectionCall(system, prompt, images), { courseId: job.courseId }));
+      }));
       for (const [offset, item] of result.entries()) {
         const sectionIndex = batch[offset];
         sections[sectionIndex] = { ...sections[sectionIndex], checkedAt: new Date().toISOString(),

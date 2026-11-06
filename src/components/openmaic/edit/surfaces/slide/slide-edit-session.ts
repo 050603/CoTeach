@@ -29,6 +29,7 @@ import {
 import type { SlideEditHistory, SlideEditOperation } from '@openmaic/lib/edit/slide-ops';
 import { useStageStore } from '@openmaic/lib/store/stage';
 import type { SlideContent } from '@openmaic/lib/types/stage';
+import { reconcileRelationshipPresentation } from '@openmaic/lib/relationship-presentation';
 
 interface SlideEditSessionState {
   sceneId: string | null;
@@ -102,6 +103,8 @@ export const useSlideEditSession = create<SlideEditSessionState>((set, get) => {
     commitContent: (next, isUserEdit) => {
       const { history } = get();
       if (!history) return;
+      const canvas = reconcileRelationshipPresentation(next.canvas, history.present.canvas);
+      if (canvas !== next.canvas) next = { ...next, canvas };
       if (!isUserEdit) {
         const changes = deriveSlideEditOperations(history.present, next);
         const textSizeOnly = changes.length > 0 && changes.every((operation) =>

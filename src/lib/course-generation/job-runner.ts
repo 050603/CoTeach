@@ -1,19 +1,26 @@
+import { durableAdaptiveResource, adaptiveResourceSourceFingerprint } from './adaptive-resource-checkpoints';
+import { courseWorkerScheduler } from '@/lib/course-generation/worker-scheduler';
+import { isExternalCourseGenerationWorkerEnabled } from './capability';
 import { createCourseGenerationUsageRecorder } from '@/lib/course-generation/usage-ledger';
 import { activeCourseResourcePackage, assertCurrentPreparationSource, hasCurrentPreparationSource, type PreparationIdentity } from "@/lib/course-design/preparation-source";
 import path from "node:path";
 import { bindTeachingManuscript, teachingManuscripts, type TeachingManuscript } from '@/lib/course-design/teaching-manuscript';
 import { randomUUID } from "node:crypto";
 import { runWithGenerationExecution } from './execution-context';
+import { withGenerationResource } from './scheduling-controller';
+import { reconcileKnownGenerationProviderQuota } from './provider-quota-ledger';
+import { runWithGenerationPerformance, markGenerationMilestone } from './performance';
+import { createGenerationProgressWriter } from './progress-persistence';
 import { generateAndSaveCourseMindMap } from '@/lib/course-mind-map/job';
 import type { CourseMindMapCheckpoint } from '@/lib/course-mind-map/generation';
 import { readFile } from "node:fs/promises";
 import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db/client";
 import type { CourseGenerationJob } from "@/lib/course-generation/job-storage";
-import { COURSE_FINALIZATION_STEP, COURSE_MIND_MAP_STEP, loadGenerationCheckpoints, saveGenerationCheckpoint, saveSourceNarrationBaselineCheckpoint, resetGenerationCheckpoints, resetPreparedOutlinesCheckpoint, countGenerationPageCheckpoints } from "./checkpoint-storage";
+import { COURSE_FINALIZATION_STEP, COURSE_MIND_MAP_STEP, loadGenerationCheckpoints, loadGenerationCheckpoint, saveGenerationCheckpoint, saveSourceNarrationBaselineCheckpoint, resetGenerationCheckpoints, resetPreparedOutlinesCheckpoint, countGenerationPageCheckpoints } from "./checkpoint-storage";
 import { contentGenerationJobs } from "@/lib/course-generation/job-storage";
-import { AUTHORING_RESPONSE_PREFIX, restoreAuthoringResponse, indexSceneStageAuthoringCheckpoints,
-  type AuthoringResponseCheckpoint } from './authoring-checkpoints';
+import { AUTHORING_RESPONSE_PREFIX, restoreAuthoringResponse, indexSceneStageAuthoringCheckpoints, previousStageAuthoringPrompts,
+  deferAuthoringResponse, type AuthoringResponseCheckpoint, type IndexedAuthoringResponseCheckpoint } from './authoring-checkpoints';
 import { COURSE_FIRST_PASS_CONTRACT_VERSION } from './first-pass-policy';
 import { planFailedStageRegeneration, explicitFailedStageRequestIdentity } from './failed-stage-regeneration';
 import { createLogger } from "@openmaic/lib/logger";
@@ -97,7 +104,7 @@ import {
   auditCourseGeneratedResources,
   type CourseResourceIssue,
 } from "@/lib/course-generation/resource-audit-server";
-import { summarizeGeneratedMediaReadiness } from "@/lib/course-generation/resource-readiness";
+import { summarizeGeneratedMediaReadiness, assertRequiredClassroomResources } from "@/lib/course-generation/resource-readiness";
 import { estimateRemainingSeconds } from "@/lib/course-generation/progress-estimate";
 import { deriveKnowledgeLectureSectionsFromOutlines } from "@/lib/knowledge-lecture";
 import { COURSE_DESIGN_WORKSPACE_SECTIONS, mergeCourseDesignClassroomScenes } from "@/lib/course-design/workspace";
@@ -113,7 +120,6 @@ import {
 } from "@/lib/course-generation/generation-scope";
 
 const log = createLogger("CourseGenerationWorker");
-const POLL_INTERVAL_MS = 1_500;
 const HEARTBEAT_INTERVAL_MS = 5_000;
 const LEASE_DURATION_MS = 30_000;
 const WORKER_ID = `course-content:${process.pid}:${randomUUID()}`;
@@ -133,9 +139,11 @@ export function buildCourseGenerationKnowledgeContext(
   };
 }
 
-async function hydrateTextbookFigureBytes(
-  images: NonNullable<GenerateClassroomInput["textbookImages"]> | undefined,
+export async function hydrateTextbookFigureBytes(
+  images: readonly NonNullable<GenerateClassroomInput["textbookImages"]>[number][] | undefined,
+  signal?: AbortSignal,
 ): Promise<NonNullable<GenerateClassroomInput["textbookImages"]> | undefined> {
+  signal?.throwIfAborted();
   if (!images?.length) return undefined;
   const assetIds = [...new Set(images.map((image) => image.assetId))];
   const assets = await prisma.fileAsset.findMany({
@@ -143,8 +151,10 @@ async function hydrateTextbookFigureBytes(
     select: { id: true, storageKey: true, mimeType: true, size: true },
   });
   const assetById = new Map(assets.map((asset) => [asset.id, asset]));
+  signal?.throwIfAborted();
   const uploadDir = process.env.UPLOAD_DIR?.trim() || path.resolve(".openpbl-data", "uploads");
   const hydrated = await Promise.all(images.map(async (image) => {
+    signal?.throwIfAborted();
     const asset = assetById.get(image.assetId);
     const invalidReason = !asset
       ? "文件记录不存在或已删除"
@@ -160,7 +170,9 @@ async function hydrateTextbookFigureBytes(
       return image;
     }
     if (!asset) return image;
-    const bytes = await readFile(/* turbopackIgnore: true */ path.join(uploadDir, asset.storageKey)).catch(() => null);
+    const bytes = await readFile(/* turbopackIgnore: true */ path.join(uploadDir, asset.storageKey), { signal })
+      .catch(() => { signal?.throwIfAborted(); return null; });
+    signal?.throwIfAborted();
     if (!bytes || bytes.byteLength !== Number(asset.size)) {
       if (image.required) throw new Error(`必用教材原图 ${image.figureId} 不可读取：文件缺失或大小不一致`);
       return image;
@@ -191,9 +203,10 @@ type StoredCheckpointState = {
   checkpoints: Map<string, PageCheckpointSnapshot>;
   stageCheckpoints: Map<string, SceneStageCheckpointSnapshot>;
   stageAttemptCheckpoints: Map<string, SceneStageAttemptSnapshot>;
-  authoringResponses: Map<string, AuthoringResponseCheckpoint>;
+  authoringResponses: Map<string, IndexedAuthoringResponseCheckpoint>;
   auxiliaryAuthoringStates: Map<string, {
     modelFingerprint: string; inputFingerprint: string; attemptsStarted: number; rawResponse?: string; complete?: boolean;
+    deferredResponseStep?: string;
   }>;
   teachingSectionCheckpoints: Map<string, TeachingSectionCheckpointSnapshot>;
   sectionCapacityCheckpoints: Map<string, SectionCapacityRecoveryCheckpoint>;
@@ -426,6 +439,7 @@ export function restoreSourceNarrationBaselineStage(input: {
 export function fingerprintCourseFinalizationRequest(request: PersistedCourseGenerationRequest): string {
   const teachingRequest = { ...request };
   delete teachingRequest.managedRecoveryCount;
+  delete teachingRequest.generationRecovery;
   return fingerprintGenerationValue({ policy: "course-finalization-v2", request: teachingRequest });
 }
 
@@ -747,7 +761,7 @@ function hasExactTestLessonSourceScope(outlines: readonly SceneOutline[],
 }
 
 async function loadCheckpointState(jobId: string): Promise<StoredCheckpointState> {
-  const stored = await loadGenerationCheckpoints(jobId);
+  const stored = await loadGenerationCheckpoints(jobId, { responseMode: 'metadata' });
   const rawOutlines = stored.preparedOutlines;
   const checkpointRows = stored.pages as unknown as PageCheckpointSnapshot[];
   const preparedOutlines = Array.isArray(rawOutlines)
@@ -781,7 +795,8 @@ async function loadCheckpointState(jobId: string): Promise<StoredCheckpointState
       auxiliaryAuthoringStates.set(saved.key, { modelFingerprint: saved.modelFingerprint,
         inputFingerprint: saved.inputFingerprint, attemptsStarted: saved.attemptsStarted,
         ...(typeof saved.complete === 'boolean' ? { complete: saved.complete } : {}),
-        ...(typeof saved.rawResponse === 'string' ? { rawResponse: saved.rawResponse } : {}) });
+        ...(typeof saved.rawResponse === 'string' ? { rawResponse: saved.rawResponse } : {}),
+        ...(typeof saved.deferredResponseStep === 'string' ? { deferredResponseStep: saved.deferredResponseStep } : {}) });
     }
   }
   for (const row of stored.teachingSections as unknown as TeachingSectionCheckpointSnapshot[]) {
@@ -1063,8 +1078,9 @@ async function persistSceneStageAttempt(input: {
 /** Initial drafts and their sole local repair have independent receipts. Old
  * singleton slots remain readable and retain their conservative spent budget. */
 export function sceneStageAuthoringCheckpointCallbacks(jobId: string, executionId: string,
-  state: Pick<StoredCheckpointState, 'stageAttemptCheckpoints' | 'authoringResponses'>):
-  Pick<GenerateClassroomOptions, 'loadStageAuthoringResponse' | 'onStageAuthoringResponse' | 'onStageAuthoringValidated'
+  state: Pick<StoredCheckpointState, 'stageAttemptCheckpoints' | 'authoringResponses'>,
+  options: { deferResponses?: boolean; signal?: AbortSignal } = {}):
+  Pick<GenerateClassroomOptions, 'loadStageAuthoringResponse' | 'onStageAuthoringResponse' | 'onStageAuthoringValidated' | 'previousStageAuthoringPrompts'
     | 'loadSceneStageAttemptCount' | 'onSceneStageAttempt' | 'onSceneStageAttemptSettled'> {
   const requestKey = sceneStageRequestCheckpointKey;
   const attemptFor = (outline: SceneOutline, stage: SceneGenerationCheckpointStage, inputFingerprint?: string) => {
@@ -1073,19 +1089,50 @@ export function sceneStageAuthoringCheckpointCallbacks(jobId: string, executionI
     return exact ?? (legacy?.inputFingerprint === inputFingerprint ? legacy : undefined);
   };
   return {
+    previousStageAuthoringPrompts: async (outline, stage, modelFingerprint) => {
+      options.signal?.throwIfAborted();
+      const matching = [...state.authoringResponses.values()].filter(saved =>
+        saved.pageKey === outline.id && saved.stage === stage && saved.modelFingerprint === modelFingerprint
+        && saved.outlineFingerprint === fingerprintSceneOutline(outline) && saved.complete === true
+        && typeof saved.inputFingerprint === 'string'
+        && ('deferredResponseStep' in saved ? saved.deferredPublishedPrompt
+          : typeof saved.system === 'string' && typeof saved.prompt === 'string')).slice(0, 16);
+      const requests: IndexedAuthoringResponseCheckpoint[] = [];
+      for (const saved of matching) {
+        if (!('deferredResponseStep' in saved)) { requests.push(saved); continue; }
+        const row = await loadGenerationCheckpoint(jobId, saved.deferredResponseStep,
+          { requestOnly: true, signal: options.signal });
+        if (!row) throw Object.assign(new Error('已保存的模型请求元数据缺失，不能重新购买该请求'),
+          { code: 'GENERATION_CHECKPOINT_RESPONSE_MISSING', isRetryable: false });
+        requests.push(row as unknown as AuthoringResponseCheckpoint);
+      }
+      return previousStageAuthoringPrompts(outline, stage, modelFingerprint, requests);
+    },
     loadStageAuthoringResponse: async (outline, stage, modelFingerprint, inputFingerprint) => {
-      const checkpoint = state.authoringResponses.get(requestKey(outline.id, stage, inputFingerprint))
+      options.signal?.throwIfAborted();
+      let checkpoint = state.authoringResponses.get(requestKey(outline.id, stage, inputFingerprint))
         ?? state.authoringResponses.get(stageCheckpointKey(outline.id, stage));
+      if (checkpoint && 'deferredResponseStep' in checkpoint
+        && checkpoint.pageKey === outline.id && checkpoint.stage === stage && checkpoint.modelFingerprint === modelFingerprint
+        && checkpoint.outlineFingerprint === fingerprintSceneOutline(outline) && checkpoint.inputFingerprint === inputFingerprint) {
+        const saved = await loadGenerationCheckpoint(jobId, checkpoint.deferredResponseStep, { signal: options.signal });
+        if (!saved) throw Object.assign(new Error('已保存的模型首稿缺失，不能重新购买该请求'),
+          { code: 'GENERATION_CHECKPOINT_RESPONSE_MISSING', isRetryable: false });
+        checkpoint = saved as unknown as AuthoringResponseCheckpoint;
+      }
       return restoreAuthoringResponse({ outline, stage, modelFingerprint, inputFingerprint, checkpoint });
     },
     onStageAuthoringResponse: async ({ outline, stage, modelFingerprint, inputFingerprint, source, system, prompt, text, complete }) => {
       const checkpoint: AuthoringResponseCheckpoint = { schemaVersion: 1, requestScoped: true,
         contractVersion: COURSE_FIRST_PASS_CONTRACT_VERSION, pageKey: outline.id, stage,
         outlineFingerprint: fingerprintSceneOutline(outline), modelFingerprint, inputFingerprint,
-        source, text, complete, systemCharacters: system.length, promptCharacters: prompt.length };
+        source, text, complete, systemCharacters: system.length, promptCharacters: prompt.length,
+        ...(stage === 'content' && outline.visualIntent?.diagram
+          && (source === 'scene-content' || source.startsWith('slide-visual-')) ? { system, prompt } : {}) };
       const key = requestKey(outline.id, stage, inputFingerprint);
       await saveGenerationCheckpoint(jobId, `${AUTHORING_RESPONSE_PREFIX}${key}`, checkpoint, { executionId });
-      state.authoringResponses.set(key, checkpoint);
+      state.authoringResponses.set(key, options.deferResponses
+        ? deferAuthoringResponse(checkpoint, `${AUTHORING_RESPONSE_PREFIX}${key}`) : checkpoint);
     },
     onStageAuthoringValidated: async ({ outline, stage, modelFingerprint, inputFingerprint, accepted, issues }) => {
       await saveGenerationCheckpoint(jobId, `authoring-acceptance:${requestKey(outline.id, stage, inputFingerprint)}`, {
@@ -1150,6 +1197,7 @@ export async function prepareCourseGenerationCheckpointsForFullPromotion(jobId: 
 }
 
 export type PersistedCourseGenerationRequest = GenerateClassroomInput & {
+  generationRecovery?: import('./recovery-policy').GenerationRecoveryState;
   authoringRequestId?: string;
   /** Stable design-to-content delivery receipt, retained across worker recovery. */
   designHandoffId?: string;
@@ -1172,8 +1220,11 @@ export type PersistedCourseGenerationRequest = GenerateClassroomInput & {
   managedRecoveryCount?: number;
   /** Bounded post-generation update. It produces a candidate classroom and never replaces the live draft automatically. */
   updateTarget?: {
+    kind?: 'teaching-animation';
     baseDesignRevision: number;
     baseClassroomId: string;
+    baseClassroomRevision?: number;
+    baseSourceFingerprint?: string;
     affectedSectionIds: string[];
     affectedOutlineIds: string[];
   };
@@ -1196,11 +1247,8 @@ export type CourseGenerationJobEvent = {
 
 let workerStarted = false;
 let stopping = false;
-let timer: ReturnType<typeof setTimeout> | null = null;
-let activeController: AbortController | null = null;
-let activeCourseId: string | null = null;
+const activeControllers = new Map<string, { courseId: string; controller: AbortController }>();
 const activeRuns = new Set<Promise<void>>();
-const cancellationRequested = new Set<string>();
 
 class CourseGenerationExecutionLostError extends Error {
   constructor() {
@@ -1456,9 +1504,14 @@ async function persistAdaptiveBranchResource(
   courseId: string,
   branchId: string,
   preparedResource: AdaptivePreparedBranchResource,
+  expectedSourceFingerprint?: string,
 ): Promise<void> {
   await updateCourse(courseId, (current) => {
     const currentPlan = current.content.adaptiveLearningPlan;
+    const branch = currentPlan?.branches.find(candidate => candidate.id === branchId);
+    if (expectedSourceFingerprint && (!branch || adaptiveResourceSourceFingerprint(current, branch) !== expectedSourceFingerprint)) {
+      throw Object.assign(new Error('个性化资源确认来源已变化，旧结果不会覆盖当前资源。'), { code: 'ADAPTIVE_RESOURCE_SOURCE_CHANGED' });
+    }
     if (!currentPlan) return current;
     return {
       ...current,
@@ -1488,10 +1541,14 @@ export async function generateAdaptiveBranchResource(
   if (!course || !plan || !branch || branch.enabled === false || branch.status !== "teacher-confirmed") {
     throw new Error("个性化学习资源不存在或尚未确认");
   }
+  if (branch.preparedResource?.status === 'ready' && branch.preparedResource.classroomId
+    && branch.preparedResource.sourceSignature === adaptiveBranchGenerationSignature(branch)
+    && await readClassroom(branch.preparedResource.classroomId)) return branch.preparedResource;
+  const durable = await durableAdaptiveResource(course, branch);
   await persistAdaptiveBranchResource(courseId, branch.id, {
     status: "generating",
     generatedAt: new Date().toISOString(),
-  });
+  }, durable?.sourceFingerprint);
 
   try {
     return await (async () => {
@@ -1516,22 +1573,27 @@ export async function generateAdaptiveBranchResource(
         resourceTypes: branch.sceneType === "interactive" ? ["interactive-demo"] : ["ppt"],
         narrationMode: "embedded-segment",
       }], teachingContext.teachingAnimationPolicy)[0];
-      const generated = await generateClassroom({
+      const generated = await durable?.loadGenerated() ?? await generateClassroom({
         courseTitle: `${course.name} · ${branch.title}`,
         ...teachingContext,
+        ...(durable ? { generationModelString: durable.generationModelString } : {}),
         sceneOutlines: [sceneOutline],
         enableTTS: true,
       }, {
+        ...durable?.options,
         signal,
         onProgress: (progress) => reportProgress(progress.progress / 100),
       });
-      const split = await splitGeneratedClassroom({
+      if (durable) await durable.saveGenerated(generated);
+      const split = await durable?.loadSplit() ?? await splitGeneratedClassroom({
         stage: generated.stage,
         scenes: generated.scenes,
         courseName: `${course.name} · ${branch.title}`,
         pblMode: false,
         signal,
       });
+      if (durable) await durable.saveSplit(split);
+      await durable?.assertCurrent();
       // Relative same-origin media URLs work both locally and behind a reverse
       // proxy. PUBLIC_BASE_URL remains optional and is only used when present.
       const baseUrl = process.env.PUBLIC_BASE_URL?.trim() || "";
@@ -1561,18 +1623,26 @@ export async function generateAdaptiveBranchResource(
         generatedAt: new Date().toISOString(),
         sourceSignature: adaptiveBranchGenerationSignature(branch),
       };
-      await persistAdaptiveBranchResource(courseId, branch.id, preparedResource);
+      await durable?.assertCurrent();
+      await persistAdaptiveBranchResource(courseId, branch.id, preparedResource, durable?.sourceFingerprint);
       return preparedResource;
     })();
   } catch (error) {
-    if (signal.aborted || isAbortError(error)) throw error;
+    if (signal.aborted || isAbortError(error) || isStrictAdaptiveResourceError(error)) throw error;
     await persistAdaptiveBranchResource(courseId, branch.id, {
       status: "failed",
       generatedAt: new Date().toISOString(),
       error: error instanceof Error ? error.message : String(error),
-    });
+    }, durable?.sourceFingerprint);
     throw error;
   }
+}
+
+function isStrictAdaptiveResourceError(error: unknown): boolean {
+  const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : '';
+  return /GENERATION_JOB_EXECUTION_LOST|SOURCE_CHANGED|PERSISTENCE|ADAPTIVE_RESOURCE_|CLASSROOM_TTS_|CLASSROOM_MEDIA_RESULT_UNKNOWN|ENOSPC|EACCES|EROFS|EIO|^P10|^P20|^P30/u.test(code)
+    || error instanceof Error && (/GENERATION_JOB_EXECUTION_LOST/u.test(error.message)
+      || error.cause instanceof Error && isStrictAdaptiveResourceError(error.cause));
 }
 
 async function prepareAdaptiveResources(
@@ -1610,15 +1680,17 @@ async function prepareAdaptiveResources(
   }
   results.forEach((result, index) => {
     if (result.status === "rejected") {
+      if (isStrictAdaptiveResourceError(result.reason)) throw result.reason;
       log.error(`Adaptive resource branch ${branches[index]?.id ?? index} failed`, result.reason);
     }
   });
 }
 
-async function claimNextJob(): Promise<CourseGenerationJob | null> {
+async function claimNextJob(exclusions: import("@/lib/course-generation/job-storage").JobWhere[] = []): Promise<CourseGenerationJob | null> {
   const now = new Date();
   const candidate = await contentGenerationJobs.findFirst({
     where: {
+      AND: exclusions,
       OR: [
         { status: "queued" },
         { status: "running", OR: [{ leaseExpiresAt: null }, { leaseExpiresAt: { lte: now } }] },
@@ -1704,10 +1776,14 @@ export async function resumeRecoverableCourseGenerationJob(courseId: string): Pr
  */
 export async function requeueCourseGenerationFromCheckpoints(
   courseId: string,
-  options: { regenerateFailedStages?: boolean } = {},
+  options: { regenerateFailedStages?: boolean; expectedVersion?: number;
+    generationRecovery?: import('./recovery-policy').GenerationRecoveryState } = {},
 ): Promise<CourseGenerationJob | null> {
   const job = await contentGenerationJobs.findUnique({ where: { courseId } });
-  if (!job || job.status !== "failed") return job;
+  if (!job || (job.status !== "failed" && job.status !== "cancelled")) return job;
+  if (options.expectedVersion !== undefined && options.expectedVersion !== job.version) {
+    throw Object.assign(new Error('任务已更新，请重新读取生成状态。'), { code: 'GENERATION_JOB_CONFLICT', status: 409 });
+  }
   const completedPageCount = await countGenerationPageCheckpoints(job.id);
   const message = options.regenerateFailedStages
     ? `正在重生成失败阶段，保留 ${completedPageCount} 个已完成页面`
@@ -1719,16 +1795,20 @@ export async function requeueCourseGenerationFromCheckpoints(
     for (const value of saved.auxiliaryAuthoringStates ?? []) {
       const state = value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
       if (typeof state?.key !== 'string' || !['freeform-outlines', 'agent-profiles', 'search-query'].includes(state.key)) continue;
-      if ((typeof state.attemptsStarted === 'number' && state.attemptsStarted > 0 && typeof state.rawResponse !== 'string')
-        || job.error?.includes(`辅助阶段 ${state.key}`)) resetSteps.push(`aux-authoring:${state.key}`);
+      if ((!options.generationRecovery || options.generationRecovery.current?.artifactId === `aux:${state.key}`)
+        && ((typeof state.attemptsStarted === 'number' && state.attemptsStarted > 0 && typeof state.rawResponse !== 'string')
+        || job.error?.includes(`辅助阶段 ${state.key}`))) resetSteps.push(`aux-authoring:${state.key}`);
     }
     const replacement = planFailedStageRegeneration({ saved, request, reviewContent: false });
     if (replacement.needsExplicitSourceEdit) throw Object.assign(new Error(replacement.issues.join('；')),
       { code: 'COURSE_SOURCE_EDIT_REQUIRED', isRetryable: false });
-    resetSteps.push(...replacement.resetSteps);
+    const target = options.generationRecovery?.current;
+    resetSteps.push(...replacement.resetSteps.filter((step) => !target || ['stage-attempt:', AUTHORING_RESPONSE_PREFIX,
+      'authoring-acceptance:', 'stage:'].some((prefix) => step === `${prefix}${target.artifactId}:${target.stage}`
+        || step.startsWith(`${prefix}${target.artifactId}:${target.stage}:`))));
   }
   const queued = await contentGenerationJobs.replace({
-    where: { id: job.id, status: "failed", version: job.version },
+    where: { id: job.id, status: job.status, version: job.version },
     checkpointPolicy: { steps: resetSteps },
     data: {
       status: "queued",
@@ -1743,6 +1823,7 @@ export async function requeueCourseGenerationFromCheckpoints(
       request: {
         ...request,
         managedRecoveryCount: 0,
+        ...(options.generationRecovery ? { generationRecovery: options.generationRecovery } : {}),
         ...(options.regenerateFailedStages ? explicitFailedStageRequestIdentity(job.error) : {}),
       } as unknown as Prisma.InputJsonValue,
       error: null,
@@ -1766,12 +1847,23 @@ export async function requeueCourseGenerationFromCheckpoints(
 function runJob(job: CourseGenerationJob): Promise<void> {
   const usageRecorder = createCourseGenerationUsageRecorder({ jobId: job.id, executionId: job.executionId ?? '' });
   const execution = runWithCourseGenerationLlmContext(
-    () => runWithGenerationExecution({ jobId: job.id, courseId: job.courseId, executionId: job.executionId ?? '' },
-      () => runJobWithCourseGenerationContext(job)),
-    { onCallUsage: usageRecorder.onCallUsage },
+    () => runWithGenerationExecution({ jobId: job.id, courseId: job.courseId, executionId: job.executionId ?? '',
+      recovery: (job.request as unknown as PersistedCourseGenerationRequest).generationRecovery?.current },
+      () => runWithGenerationPerformance(() => runJobWithCourseGenerationContext(job), {
+        executionId: job.executionId ?? '', queuedAt: job.createdAt.getTime(),
+        onSnapshot: snapshot => saveGenerationCheckpoint(job.id, `performance:v1:${job.executionId}`, snapshot),
+        onWriteError: error => log.warn('Could not save generation performance', error),
+      })),
+    { courseId: job.courseId, teacherId: job.requestedBy ?? undefined, onCallUsage: usageRecorder.onCallUsage },
   );
   activeRuns.add(execution);
-  return execution.finally(async () => { await usageRecorder.flush(); activeRuns.delete(execution); });
+  return execution.finally(async () => {
+    await usageRecorder.flush(); activeRuns.delete(execution);
+    if ((job.request as unknown as PersistedCourseGenerationRequest).generationRecovery?.current) {
+      await import('./recovery').then(({ continueAuthorizedGenerationRecovery }) => continueAuthorizedGenerationRecovery('content', job.courseId))
+        .catch((error) => log.warn('Automatic local recovery could not be queued; saved failure remains available', error));
+    }
+  });
 }
 
 async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Promise<void> {
@@ -1794,10 +1886,10 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).preparationIdentity;
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).adaptiveBranchCount;
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).managedRecoveryCount;
+  delete (generationInput as Partial<PersistedCourseGenerationRequest>).generationRecovery;
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).updateTarget;
   const controller = new AbortController();
-  activeController = controller;
-  activeCourseId = courseId;
+  activeControllers.set(executionId, { courseId, controller });
   let scenePhaseStartedAt: number | null = null;
   let scenePhaseInitialGenerated = job.scenesGenerated;
   let workerWriteChain = Promise.resolve();
@@ -1811,6 +1903,8 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     workerWriteChain = result.then(() => undefined, () => undefined);
     return result;
   };
+  const progressWriter = createGenerationProgressWriter<ClassroomGenerationProgress>(progress =>
+    serializeWorkerWrite(() => persistProgress(job, progress, scenePhaseStartedAt, scenePhaseInitialGenerated)));
   const heartbeatTimer = setInterval(() => {
     const now = new Date();
     void contentGenerationJobs.updateMany({
@@ -1825,7 +1919,18 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
   heartbeatTimer.unref?.();
 
   try {
-    const checkpointState = await loadCheckpointState(job.id);
+    if (request.updateTarget?.kind === 'teaching-animation') {
+      await import('./teaching-animation-resource-repair').then(({ runTeachingAnimationResourceRepair }) =>
+        runTeachingAnimationResourceRepair(job, controller.signal));
+      return;
+    }
+    if (request.generationRecovery?.current) {
+      await import('./source-diagram-recovery').then(({ repairInvalidSourceDiagrams }) => repairInvalidSourceDiagrams(job, generationInput, controller.signal));
+      await import('./source-widget-recovery').then(({ repairInvalidSourceWidgets }) => repairInvalidSourceWidgets(job, generationInput, controller.signal));
+      Object.assign(request, job.request);
+    }
+    const checkpointState = await withGenerationResource('preparation', () => loadCheckpointState(job.id), { signal: controller.signal });
+    if (request.resourcePipelineVersion === 'section-resource-pipeline-v1') await reconcileKnownGenerationProviderQuota(job.id);
     const course = await getCourse(courseId);
     generationInput.teachingExplanationNodes = course?.content.teachingBlueprint?.sections
       .flatMap((section) => section.units.flatMap((unit) => unit.explanationNodes ?? []));
@@ -1847,7 +1952,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     const availableImages = textbookResources.flatMap((resource) => resource.status === "available" && resource.assetId && resource.src
       ? [{ ...resource, assetId: resource.assetId, src: resource.src, textbookRelation: resource.relation }]
       : []);
-    generationInput.textbookImages = await hydrateTextbookFigureBytes(availableImages);
+    generationInput.textbookImages = availableImages;
     if (generationInput.sceneOutlines?.length) {
       const selectedPoints = new Set(generationInput.sceneOutlines.flatMap((outline) => outline.knowledgePointIds ?? []));
       generationInput.sceneOutlines = bindRequiredTextbookFiguresToOutlines(generationInput.sceneOutlines,
@@ -1930,6 +2035,13 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       sourceSequenceContracts: sourceContentContracts,
       generate: (rejectedSourceOutput, baseline) => generateClassroom(generationInput, {
       signal: controller.signal,
+      loadTextbookImages: async images => await hydrateTextbookFigureBytes(images, controller.signal) ?? [],
+      withTextbookImageSession: work => withGenerationResource('preparation', work, { signal: controller.signal }),
+      ...(request.resourcePipelineVersion === 'section-resource-pipeline-v1' ? {
+        resourceClassroomId: `gen-${fingerprintGenerationValue({ jobId: job.id,
+          preparationIdentity: request.preparationIdentity, resourcePackageIdentity: request.resourcePackageIdentity,
+          model: request.generationModelString, sourceEvidence }).slice(0, 20)}`,
+      } : {}),
       ...nativeRenderRepairCheckpointCallbacks(job.id, executionId, fingerprintGenerationValue(effectiveRequest)),
       allowUnstartedCapacityReplan: Boolean(request.authoringRequestId
         && request.capacityReplanRequestId === request.authoringRequestId),
@@ -2064,8 +2176,17 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
         });
         checkpointState.stageCheckpoints.set(stageCheckpointKey(outline.id, stage), checkpoint);
       },
-      ...sceneStageAuthoringCheckpointCallbacks(job.id, executionId, checkpointState),
-      loadAuxiliaryAuthoringState: ({ key }) => checkpointState.auxiliaryAuthoringStates.get(key) ?? null,
+      ...sceneStageAuthoringCheckpointCallbacks(job.id, executionId, checkpointState,
+        { deferResponses: true, signal: controller.signal }),
+      loadAuxiliaryAuthoringState: async ({ key }) => {
+        controller.signal.throwIfAborted();
+        const saved = checkpointState.auxiliaryAuthoringStates.get(key);
+        if (!saved?.deferredResponseStep) return saved ?? null;
+        const row = await loadGenerationCheckpoint(job.id, saved.deferredResponseStep, { signal: controller.signal });
+        if (!row) throw Object.assign(new Error('辅助阶段已保存响应缺失，不能重新购买该请求'),
+          { code: 'GENERATION_CHECKPOINT_RESPONSE_MISSING', isRetryable: false });
+        return row as unknown as NonNullable<typeof saved>;
+      },
       onAuxiliaryAuthoringAttempt: async ({ key, modelFingerprint, inputFingerprint, attemptsStarted }) => {
         const checkpoint = { schemaVersion: 1, contractVersion: COURSE_FIRST_PASS_CONTRACT_VERSION,
           key, modelFingerprint, inputFingerprint, attemptsStarted };
@@ -2078,7 +2199,8 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
           attemptsStarted: checkpointState.auxiliaryAuthoringStates.get(key)?.attemptsStarted ?? 1,
           rawResponse: text, complete, source, systemCharacters: system.length, promptCharacters: prompt.length };
         await saveGenerationCheckpoint(job.id, `aux-authoring:${key}`, checkpoint, { executionId });
-        checkpointState.auxiliaryAuthoringStates.set(key, checkpoint);
+        checkpointState.auxiliaryAuthoringStates.set(key,
+          { ...checkpoint, rawResponse: undefined, deferredResponseStep: `aux-authoring:${key}` });
       },
       onSceneCompleted: async (outline, scene, _index, modelFingerprint, inputFingerprint) => {
         const checkpoint = await persistSceneCheckpoint(
@@ -2090,21 +2212,19 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
           executionId,
         );
         checkpointState.checkpoints.set(outline.id, checkpoint);
+        markGenerationMilestone('first-resource');
       },
       onProgress: async (progress) => {
         if (progress.step === "generating_scenes" && scenePhaseStartedAt === null) {
           scenePhaseStartedAt = Date.now();
           scenePhaseInitialGenerated = job.scenesGenerated;
         }
-        await serializeWorkerWrite(() => persistProgress(
-          job,
-          progress,
-          scenePhaseStartedAt,
-          scenePhaseInitialGenerated,
-        ));
+        if (request.resourcePipelineVersion === 'section-resource-pipeline-v1') await progressWriter.push(progress);
+        else await serializeWorkerWrite(() => persistProgress(job, progress, scenePhaseStartedAt, scenePhaseInitialGenerated));
       },
       }),
     });
+    await progressWriter.flush();
     sourceDiagnostics.forEach(recordQualityDiagnostic);
     const finalQualityReport = () => ({ ...generated.qualityReport,
       warnings: [...new Set([...(generated.qualityReport?.warnings ?? []), ...qualityDiagnostics])],
@@ -2324,7 +2444,9 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
         classroomGenerationRun: {
           scope: request.generationScope ?? "full-course",
           status: "completed",
+          ...(request.enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard: request.enableInteractiveWhiteboard } : {}),
           ...(request.teachingAnimationPolicy ? { teachingAnimationPolicy: request.teachingAnimationPolicy } : {}),
+          ...(request.teachingAnimationAuthoringVersion ? { teachingAnimationAuthoringVersion: request.teachingAnimationAuthoringVersion } : {}),
           generatedOutlineIds,
           fullOutlineCount: request.fullSceneCount ?? generatedOutlineIds.length,
           ...(request.testLesson ? { testLesson: request.testLesson } : {}),
@@ -2357,6 +2479,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       split,
       courseLinkedAt: restoredFinalization?.courseLinkedAt ?? new Date().toISOString(),
     } satisfies CourseFinalizationCheckpoint, { executionId });
+    markGenerationMilestone('core-complete', { requires: 'core-prepared' });
     await serializeWorkerWrite(() => persistWorkerPhase(job, {
       step: "checking_adaptive_resources",
       progress: 94,
@@ -2409,7 +2532,10 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       };
       return await generateClassroomAssets(assetInput);
     })();
-    const [, teachingTimingAudit] = await Promise.all([adaptivePromise, assetPromise]);
+    const background = await Promise.allSettled([adaptivePromise, assetPromise] as const);
+    const failedBackground = background.find((item): item is PromiseRejectedResult => item.status === 'rejected');
+    if (failedBackground) throw failedBackground.reason;
+    const teachingTimingAudit = background[1].status === 'fulfilled' ? background[1].value : undefined;
     if (teachingTimingAudit) {
       await assertCourseGenerationExecution(job);
       await updateCourse(courseId, (current) => {
@@ -2431,7 +2557,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       step: 'generating_mind_map', progress: 99,
       message: '正在组织课程概念层级并绑定讲解片段', estimatedRemainingSeconds: 120,
     }));
-    const savedMindMap = (await loadGenerationCheckpoints(job.id)).courseMindMap;
+    const savedMindMap = await loadGenerationCheckpoint(job.id, COURSE_MIND_MAP_STEP, { signal: controller.signal });
     const courseMindMap = await generateAndSaveCourseMindMap({
       courseId, classroomId: split.studentClassroomId, modelString: generationInput.generationModelString,
       signal: controller.signal,
@@ -2482,6 +2608,13 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       log.warn(
         `Course content completed with unresolved media [courseId=${courseId}, images=${missingRequiredImageCount}, videos=${missingRequiredVideoCount}]`,
       );
+    }
+    if (request.resourcePipelineVersion === 'section-resource-pipeline-v1') {
+      assertRequiredClassroomResources({ issues: resourceAudit.issues,
+        enableImageGeneration: generationInput.enableImageGeneration !== false,
+        enableVideoGeneration: generationInput.enableVideoGeneration === true,
+        enableTTS: generationInput.enableTTS === true });
+      markGenerationMilestone('core-complete');
     }
     await serializeWorkerWrite(() => persistWorkerPhase(job, {
       step: "generation_resources_ready",
@@ -2536,12 +2669,12 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
         version: { increment: 1 },
       },
     });
-
+    markGenerationMilestone('all-complete');
 
   } catch (error) {
+    await progressWriter.flush().catch(progressError => log.warn('Could not drain generation display progress', progressError));
     const currentStatus = await contentGenerationJobs.findUnique({ where: { id: job.id } });
-    if (cancellationRequested.has(courseId)
-      || currentStatus?.status === "cancelling"
+    if (currentStatus?.status === "cancelling"
       || currentStatus?.status === "cancelled") {
       await contentGenerationJobs.updateMany({
         where: { id: job.id, status: { in: ["running", "cancelling"] }, executionId },
@@ -2587,6 +2720,8 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       return;
     }
     log.error(`Course generation job ${job.id} failed`, error);
+    await import('./failure-metadata').then(({ saveGenerationFailureMetadata }) => saveGenerationFailureMetadata(job.id, executionId, error))
+      .catch((failure) => log.warn('Could not save structured generation failure; original error retained', failure));
     await contentGenerationJobs.updateMany({
       where: { id: job.id, status: "running", executionId },
       data: {
@@ -2604,14 +2739,17 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       },
     });
   } finally {
+    progressWriter.close();
     clearInterval(heartbeatTimer);
-    if (activeController === controller) activeController = null;
-    if (activeCourseId === courseId) activeCourseId = null;
-    cancellationRequested.delete(courseId);
+    activeControllers.delete(executionId);
   }
 }
 
 export async function cancelCourseGeneration(courseId: string): Promise<CourseGenerationJob | null> {
+  if (isExternalCourseGenerationWorkerEnabled()) {
+    const { cancelCourseResourceRepair } = await import('./resource-repair-queue');
+    await cancelCourseResourceRepair(courseId);
+  }
   const job = await contentGenerationJobs.findUnique({ where: { courseId } });
   if (!job || ["completed", "failed", "cancelled"].includes(job.status)) return job;
   if (job.status === "queued") {
@@ -2630,7 +2768,6 @@ export async function cancelCourseGeneration(courseId: string): Promise<CourseGe
       },
     });
   }
-  cancellationRequested.add(courseId);
   const cancelling = await contentGenerationJobs.update({
     where: { id: job.id, status: job.status, version: job.version },
     data: {
@@ -2639,24 +2776,12 @@ export async function cancelCourseGeneration(courseId: string): Promise<CourseGe
       version: { increment: 1 },
     },
   });
-  if (activeCourseId === courseId) activeController?.abort(new Error("Course generation cancelled"));
+  if (job.executionId) {
+    activeControllers.get(job.executionId)?.controller.abort(new Error("Course generation cancelled"));
+  }
   return cancelling;
 }
 
-async function tick(): Promise<void> {
-  if (stopping) return;
-  try {
-    const job = await claimNextJob();
-    if (job) await runJob(job);
-  } catch (error) {
-    log.error("Course generation worker tick failed", error);
-  } finally {
-    if (!stopping) {
-      timer = setTimeout(() => void tick(), POLL_INTERVAL_MS);
-      timer.unref?.();
-    }
-  }
-}
 
 export async function startCourseGenerationWorker(): Promise<void> {
   if (workerStarted) return;
@@ -2674,14 +2799,17 @@ export async function startCourseGenerationWorker(): Promise<void> {
       executionOwner: null,
     },
   });
-  void tick();
+  courseWorkerScheduler.register("content", {
+    claim: claimNextJob,
+    run: job => runJob(job as CourseGenerationJob),
+  });
 }
 
 export async function stopCourseGenerationWorker(): Promise<void> {
   stopping = true;
-  if (timer) clearTimeout(timer);
-  timer = null;
-  activeController?.abort(new Error("Server shutting down"));
+  await courseWorkerScheduler.unregister("content");
+  for (const active of activeControllers.values()) active.controller.abort(new Error("Server shutting down"));
   await Promise.allSettled([...activeRuns]);
+  await courseWorkerScheduler.drain("content");
   workerStarted = false;
 }

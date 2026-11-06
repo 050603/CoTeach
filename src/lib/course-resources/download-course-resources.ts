@@ -116,6 +116,23 @@ export async function downloadCoursePptx(
   saveAs(pptx, `${safeFileName(payload.course.name, '课程')}.pptx`);
 }
 
+/** The PDF uses the same saved classroom and rendered views as the PPT deck. */
+export async function downloadCoursePdf(
+  courseId: string,
+  onProgress?: (progress: PptxExportProgress) => void,
+): Promise<void> {
+  const payload = await fetchCourseResources(courseId);
+  const entry = ['main', 'teacher', 'adaptive'].flatMap((kind) => payload.classrooms.filter((item) => item.kind === kind))
+    .find((item) => item.classroom.scenes.some((scene) => scene.content.type === 'slide'));
+  if (!entry) throw new Error('课程中暂无可导出的课件页面');
+  const [{ buildImagePdfBlob }, { default: saveAs }] = await Promise.all([
+    import('@openmaic/lib/export/image-pdf'),
+    import('file-saver'),
+  ]);
+  const pdf = await buildImagePdfBlob(entry.classroom.scenes, onProgress);
+  saveAs(pdf, `${safeFileName(payload.course.name, '课程')}.pdf`);
+}
+
 export async function downloadCourseResources(courseId: string): Promise<void> {
   const payload = await fetchCourseResources(courseId);
 

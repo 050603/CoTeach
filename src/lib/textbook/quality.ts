@@ -10,6 +10,8 @@ export type TextbookBlockSourceLocation = {
   bbox?: { x: number; y: number; width: number; height: number };
   sourceType?: string;
   extractionMethod?: string;
+  startLine?: number;
+  endLine?: number;
 };
 
 /** Missing or invalid parser coordinates must not become invented locations. */
@@ -18,6 +20,10 @@ export function textbookBlockSourceLocation(metadata: unknown): TextbookBlockSou
   const facts = metadata as Record<string, unknown>;
   const location: TextbookBlockSourceLocation = {};
   if (Number.isInteger(facts.pageNumber) && (facts.pageNumber as number) > 0) location.pageNumber = facts.pageNumber as number;
+  if (Number.isSafeInteger(facts.startLine) && (facts.startLine as number) > 0) {
+    location.startLine = facts.startLine as number;
+    if (Number.isSafeInteger(facts.endLine) && (facts.endLine as number) >= location.startLine) location.endLine = facts.endLine as number;
+  }
   for (const key of ["sourceType", "extractionMethod"] as const) {
     if (typeof facts[key] === "string" && facts[key].trim()) location[key] = facts[key];
   }

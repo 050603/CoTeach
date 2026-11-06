@@ -14,8 +14,21 @@ export const AI_DURATION_STEP = "course-design:ai-duration";
 export const AI_DURATION_ATTEMPT_STEP = "course-design-attempt:ai-duration";
 export const COURSE_FINALIZATION_STEP = "course-finalization";
 export const COURSE_MIND_MAP_STEP = "course-design:mind-map";
-export async function loadGenerationCheckpoints(jobId: string) {
-  const rows = await prisma.generationCheckpoint.findMany({ where: { jobId } });
+export async function loadGenerationCheckpoints(jobId: string, options: { responseMode?: 'full' | 'metadata' } = {}) {
+  // Project in PostgreSQL: deleting fields after findMany would still transfer
+  // and materialize every large model document in all twenty resident jobs.
+  const rows = options.responseMode === 'metadata'
+    ? await prisma.$queryRaw<Array<{ step: string; state: Prisma.JsonValue }>>`
+      SELECT step, CASE
+        WHEN step LIKE 'authoring-response:%' THEN
+          (state - 'text' - 'system' - 'prompt') || jsonb_build_object(
+            'deferredResponseStep', step,
+            'deferredPublishedPrompt', jsonb_typeof(state->'system') = 'string' AND jsonb_typeof(state->'prompt') = 'string')
+        WHEN step LIKE 'aux-authoring:%' THEN
+          (state - 'rawResponse') || jsonb_build_object('deferredResponseStep', step)
+        ELSE state END AS state
+      FROM "GenerationCheckpoint" WHERE "jobId" = ${jobId}`
+    : await prisma.generationCheckpoint.findMany({ where: { jobId } });
   return {
     preparedOutlines: rows.find((row) => row.step === PREPARED_OUTLINES_STEP)?.state ?? [],
     teachingBlueprint: rows.find((row) => row.step === TEACHING_BLUEPRINT_STEP)?.state ?? null,
@@ -45,10 +58,32 @@ export async function loadGenerationCheckpoints(jobId: string) {
     authoringResponses: rows.filter((row) => row.step.startsWith("authoring-response:")).map((row) => row.state),
     authoringAcceptances: rows.filter((row) => row.step.startsWith("authoring-acceptance:")).map((row) => row.state),
     auxiliaryAuthoringStates: rows.filter((row) => row.step.startsWith('aux-authoring:')).map((row) => row.state),
+    recoveryCalls: rows.filter((row) => row.step.startsWith('recovery-call:v1:')).map((row) => row.state),
+    failureMetadata: rows.find((row) => row.step === 'failure:current')?.state ?? null,
     teachingSections: rows.filter((row) => row.step.startsWith("teaching-section:")).map((row) => row.state),
     sectionCapacities: rows.filter((row) => row.step.startsWith(SECTION_CAPACITY_CHECKPOINT_PREFIX)).map((row) => row.state),
     sourceContents: rows.filter((row) => row.step.startsWith(SOURCE_CONTENT_CHECKPOINT_PREFIX)).map((row) => row.state),
   };
+}
+
+/** Exact-row reads never reinterpret a missing response as a fresh allowance.
+ * Request-only projection supports bounded compatibility checks without moving
+ * the corresponding large response out of the database. */
+export async function loadGenerationCheckpoint(jobId: string, step: string,
+  options: { requestOnly?: boolean; signal?: AbortSignal } = {}): Promise<Prisma.JsonValue | null> {
+  options.signal?.throwIfAborted();
+  if (options.requestOnly) {
+    const rows = await prisma.$queryRaw<Array<{ state: Prisma.JsonValue }>>`
+      SELECT state - 'text' - 'rawResponse' AS state FROM "GenerationCheckpoint"
+      WHERE "jobId" = ${jobId} AND step = ${step}`;
+    options.signal?.throwIfAborted();
+    return rows[0]?.state ?? null;
+  }
+  const row = await prisma.generationCheckpoint.findUnique({
+    where: { jobId_step: { jobId, step } }, select: { state: true },
+  });
+  options.signal?.throwIfAborted();
+  return row?.state ?? null;
 }
 export async function saveGenerationCheckpoint(
   jobId: string,
@@ -124,7 +159,7 @@ export async function resetGenerationCheckpoints(jobId: string) {
   // A projection reset cannot erase a paid request or its draft. Explicit
   // authoring replacement uses job-storage's transactional history archive.
   await prisma.generationCheckpoint.deleteMany({ where: { jobId, NOT: [
-    CLASSROOM_MEDIA_ORIGIN_PREFIX, 'model-usage:', 'authoring-history:',
+    CLASSROOM_MEDIA_ORIGIN_PREFIX, 'model-usage:', 'provider-quota:', 'authoring-history:', 'recovery-call:', 'source-diagram-repair:', 'source-widget-repair:', 'animation-resource-repair:', 'adaptive-resource:',
     'authoring-response:', 'aux-authoring:', 'stage-attempt:', 'native-render-repair:', 'course-design:', 'course-design-attempt:', 'design-authoring:',
   ].map((prefix) => ({ step: { startsWith: prefix } })).concat([{ step: { startsWith: TEACHING_BLUEPRINT_STEP } }]) } });
 }

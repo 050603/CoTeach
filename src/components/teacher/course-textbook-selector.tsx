@@ -108,7 +108,7 @@ export function CourseTextbookSelector({
       </div>
       <Link className={styles.manageLink} href={returnTo ? `/teacher/textbooks?returnTo=${encodeURIComponent(returnTo)}` : "/teacher/textbooks"}>管理教材库</Link>
     </header>
-    {books.length === 0 ? <div className={styles.empty}><p>暂无已就绪教材</p><span>先到教材库导入 DOCX，完成解析后即可在这里选用。</span></div> : <ul className={styles.bookList}>
+    {books.length === 0 ? <div className={styles.empty}><p>暂无已就绪教材</p><span>先到教材库导入 DOCX、PDF 或 Markdown，完成解析后即可在这里选用。</span></div> : <ul className={styles.bookList}>
       {books.map((book) => {
         const revision = book.currentRevision;
         const selected = revision ? byRevision.get(revision.id) : undefined;

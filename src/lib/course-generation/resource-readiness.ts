@@ -25,6 +25,22 @@ export type GeneratedMediaFailure = {
   type: "image" | "video";
 };
 
+/** Saved drafts and semantic diagnostics remain usable. Missing requested
+ * files are an incomplete delivery and must not become a completed course. */
+export function assertRequiredClassroomResources(input: {
+  issues: ReadonlyArray<{ id: string; type: string; detail: string }>;
+  enableImageGeneration: boolean; enableVideoGeneration: boolean; enableTTS: boolean;
+}): void {
+  const missing = input.issues.filter(issue => issue.type === 'classroom'
+    || issue.type === 'tts' && input.enableTTS
+    || issue.id.startsWith('media:image:') && input.enableImageGeneration
+    || issue.id.startsWith('media:video:') && input.enableVideoGeneration);
+  if (missing.length) throw Object.assign(new Error(`课程草稿已保存，${missing.length} 项必需资源尚未就绪：${missing.map(issue => issue.detail).join('；')}`), {
+    code: 'COURSE_REQUIRED_RESOURCES_INCOMPLETE', isRetryable: false,
+    resourceIds: missing.map(issue => issue.id),
+  });
+}
+
 /**
  * A course cover is generated and retried independently from classroom media.
  * It may need later attention, but it must never make the whole classroom,

@@ -21,15 +21,15 @@ export async function requireProcessTeacher(claims: AuthClaims, instanceId: stri
   return instance;
 }
 
-export async function getProcessEvaluation(claims: AuthClaims, instanceId: string, participationId?: string): Promise<ProcessEvaluationSnapshot> {
+export async function getProcessEvaluation(claims: AuthClaims, instanceId: string, participationId?: string, options: { includeReports?: boolean } = {}): Promise<ProcessEvaluationSnapshot> {
   await requireProcessTeacher(claims, instanceId);
   const participants = await prisma.classroomParticipation.findMany({ where: { instanceId, ...(participationId ? { id: participationId } : {}) },
     select: { id: true, enrollment: { select: { userId: true, user: { select: { displayName: true } } } } } });
   if (participationId && !participants.length) throw new PlatformError("NOT_FOUND", "学生不属于本场课堂", 404);
   const ids = participants.map(p => p.id);
   const [reports, jobs] = await Promise.all([
-    prisma.aiSupportRecord.findMany({ where: { participationId: { in: ids }, type: PROCESS_REPORT_TYPE, status: "READY" }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] }),
-    prisma.aiTask.findMany({ where: { queueKey: PROCESS_QUEUE, input: { path: ["instanceId"], equals: instanceId } }, orderBy: { updatedAt: "desc" }, take: 500 }),
+    options.includeReports === false ? Promise.resolve([]) : prisma.aiSupportRecord.findMany({ where: { participationId: { in: ids }, type: PROCESS_REPORT_TYPE, status: "READY" }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] }),
+    prisma.aiTask.findMany({ where: { queueKey: PROCESS_QUEUE, AND: [{ input: { path: ["instanceId"], equals: instanceId } }, ...(participationId ? [{ input: { path: ["participationId"], equals: participationId } }] : [])] }, orderBy: { updatedAt: "desc" }, take: 500 }),
   ]);
   const seen = new Set<string>();
   return { participants: participants.map(p => ({ participationId: p.id, studentId: p.enrollment.userId, name: p.enrollment.user.displayName })),

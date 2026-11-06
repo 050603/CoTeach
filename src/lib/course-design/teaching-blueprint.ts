@@ -16,7 +16,7 @@ import { loadSnippet } from "@/lib/openmaic/prompts";
 import type { PageLearningTask, SharedTeachingContext, TeacherReviewItem, TeachingBrief, TeachingDifficultyStrategy, TeachingLearningBoundary, TeachingResourceNeed, TeachingTaskConnection, TeachingUnderstandingCriteria } from "@/lib/course-quality-review/types";
 import { deriveTeachingLearningBoundaries, groupKnowledgePointsBySection } from "@/lib/course-design/learning-boundary";
 import type { MediaGenerationRequest } from "@/lib/openmaic/media/types";
-import { compileDiagramComponent, resolveDiagramSequenceGroups, type DiagramPlan } from "@openmaic/generation";
+import { compileDiagramComponent, DIAGRAM_TOPOLOGIES, DIAGRAM_AUTHORING_CONTRACT, validateDiagramPlan, normalizeDiagramEdgeEndpoints, DiagramValidationError, resolveDiagramSequenceGroups, type DiagramPlan } from "@openmaic/generation";
 import type { TextbookTeachingOrder } from "@/lib/textbook/teaching-order";
 import type { CourseEvidenceSnapshot, CourseEvidenceSource, CourseSourceSequenceContract } from "@/lib/textbook/course-evidence-types";
 import { findBlueprintFigureSequenceIssues } from "@/lib/textbook/course-visual-binding";
@@ -91,6 +91,7 @@ function plannedAssessmentDurationSec(
 }
 
 export type TeachingBlueprintInput = {
+  enableInteractiveWhiteboard?: boolean;
   /** New task board policy, preserved through saved manuscript replay. */
   whiteboardTeachingPolicy?: 'reasoning-board-v1';
   /** Pinned only for fresh tasks; legacy course/checkpoint semantics remain unchanged. */
@@ -279,9 +280,11 @@ const IMAGE_ASPECT_RATIOS = new Set<NonNullable<TeachingResourceNeed["aspectRati
 function normalizeDiagramPlan(value: unknown): { diagram?: DiagramPlan; issue?: string } {
   if (value === undefined || value === null) return {};
   if (!value || typeof value !== "object" || Array.isArray(value)) return { issue: "图示结构必须为对象" };
-  const raw = value as Record<string, unknown>;
-  if (raw.topology !== "sequence" && raw.topology !== "cycle" && raw.topology !== "branch") {
-    return { issue: "图示拓扑必须是 sequence、cycle 或 branch" };
+  let raw: Record<string, unknown>;
+  try { raw = normalizeDiagramEdgeEndpoints(value as Record<string, unknown>); }
+  catch (error) { return { issue: `图示拓扑或连接结构无效：${error instanceof Error ? error.message : String(error)}` }; }
+  if (!DIAGRAM_TOPOLOGIES.includes(raw.topology as DiagramPlan["topology"])) {
+    return { issue: "图示拓扑必须是 sequence、cycle、branch 或 graph" };
   }
   if (!Array.isArray(raw.nodes)) return { issue: "图示节点必须为数组" };
   const nodes = records(raw.nodes).map((node) => ({ id: clean(node.id, 100), label: clean(node.label, 200) }));
@@ -302,10 +305,10 @@ function normalizeDiagramPlan(value: unknown): { diagram?: DiagramPlan; issue?: 
     ...(clean(edge.label, 200) ? { label: clean(edge.label, 200) } : {}),
   }));
   if (Array.isArray(raw.edges) && (edges.length !== raw.edges.length
-    || edges.some((edge) => !nodeIds.has(edge.from) || !nodeIds.has(edge.to) || edge.from === edge.to))) {
+    || edges.some((edge) => !nodeIds.has(edge.from) || !nodeIds.has(edge.to) || edge.from === edge.to && raw.topology !== "graph"))) {
     return { issue: "图示连接必须指向不同的有效节点" };
   }
-  if (raw.topology === "branch" && !edges.length) return { issue: "分支图示必须显式提供非空连接" };
+  if ((raw.topology === "branch" || raw.topology === "graph") && !edges.length) return { issue: "分支图示必须显式提供非空连接" };
   if (raw.sequenceGroups !== undefined && (!Array.isArray(raw.sequenceGroups) || !raw.sequenceGroups.length)) {
     return { issue: "并列流程分组必须为非空数组" };
   }
@@ -319,13 +322,15 @@ function normalizeDiagramPlan(value: unknown): { diagram?: DiagramPlan; issue?: 
     return { issue: "并列流程分组需要稳定 ID 和非空节点归属" };
   }
   let diagram: DiagramPlan = {
-    topology: raw.topology,
+    topology: raw.topology as DiagramPlan["topology"],
     nodes,
     ...(raw.edges !== undefined ? { edges } : {}),
     ...(annotation ? { annotation } : {}),
     ...(sequenceGroups ? { sequenceGroups } : {}),
+    ...(raw.graphGroups !== undefined ? { graphGroups: raw.graphGroups as DiagramPlan["graphGroups"] } : {}),
   };
   try {
+    validateDiagramPlan(diagram);
     const resolvedGroups = resolveDiagramSequenceGroups(diagram);
     if (resolvedGroups) diagram = { ...diagram, sequenceGroups: resolvedGroups };
     // Validate node/edge feasibility. An independent annotation is laid out
@@ -333,8 +338,8 @@ function normalizeDiagramPlan(value: unknown): { diagram?: DiagramPlan; issue?: 
     compileDiagramComponent({ ...diagram, annotation: undefined, type: "diagram", id: "blueprint-fit", left: 50, top: 112, width: 900, height: 394 });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    const capacity = nodes.length > 12
-      || /cannot fit|do not fit|without clipping|orphan character|overlap|exceeds|too long|enlarge the diagram container|outside the safe slide area|no feasible measured allocation/iu.test(message);
+    const capacity = !(error instanceof DiagramValidationError) && (nodes.length > 12
+      || /cannot fit|do not fit|without clipping|orphan character|overlap|exceeds|too long|enlarge the diagram container|outside the safe slide area|no feasible measured allocation/iu.test(message));
     return { issue: capacity
       ? `图示节点、连接或说明无法在单页排下：${message}`
       : `图示拓扑或连接结构无效：${message}` };
@@ -512,6 +517,7 @@ function blueprintFingerprint(
   return fingerprintGenerationValue({
     schemaVersion: TEACHING_BLUEPRINT_SCHEMA_VERSION,
     ...(policy ? { authoringPolicy: policy } : {}),
+    ...(input.enableInteractiveWhiteboard === false ? { enableInteractiveWhiteboard: false } : {}),
     ...(input.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: input.whiteboardTeachingPolicy } : {}),
     ...(input.whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy: input.whiteboardDemonstrationPolicy } : {}),
     ...(input.teachingAnimationPolicy ? { teachingAnimationPolicy: input.teachingAnimationPolicy } : {}),
@@ -932,7 +938,7 @@ function teachingBlueprintAcceptanceContract(input: TeachingBlueprintInput) {
       ownership: "sourceSequenceUses 是来源与范围元数据，不能代替实际页面解释。所选内容必须进入本页拥有的解释节点；同一完整来源可跨多个声明采用它的页面讲完。教材定义可以准确解释、自然转述，PPT 可精炼，严谨概念、条件、数量、案例事实和流程关系仍须正确。",
     },
     diagramTopology: {
-      allowed: ["sequence", "cycle", "branch"],
+      allowed: DIAGRAM_TOPOLOGIES,
       sequence: "单一路径按 nodes 顺序连接相邻节点；按真实关系保留所有额外反馈连接，且只能指向前序节点，不允许跳过相邻步骤连向后续节点。多套独立有序流程仍使用一个 diagram，用 sequenceGroups 分别给出稳定 id、流程 label 和有序 nodeIds；每个节点恰属一组，edges 保留各组内相邻步骤及真实的向前序节点反馈，不串联不同流程。",
       cycle: "真实闭环仅连接按 nodes 顺序构成的完整环路，不允许额外交叉连接。",
       branch: "分支、选择或并列路径必须显式给出全部 edges；只有一个根，所有节点从根可达，且无有向环，允许路径汇合。系统不会补写相邻节点间的连接。",
@@ -1002,7 +1008,7 @@ ${PPT_PAGE_PLANNING_GUIDANCE}
 
 ${PAGE_PRESENTATION_AUTHORING_GUIDANCE}
 
-只返回可由 JSON.parse 解析的 {"baseFingerprint":"原样复制","edits":[{"path":"allowedPaths 中的完整路径","value":替换该字段的新值}]}。不得返回整份蓝图、差异文字或 Markdown。每个 path 必须在 allowedPaths 中；未列出的字段不可修改。保留已有章节、单元、页面、知识点归属和稳定 ID。sectionPlanVersion 表示已采用的测量页面计划：这些页的实际内容以 teachingBrief 为准，只在 allowedPaths 内修订其 explanation 或 teachingPlan 内容字段，不回灌旧 unit/节点正文，也不清空测量计划。保留 page.id/outlineId、sourcePageIds、sectionPlanVersion、plannedTiming、目标时长及 introduces/deepens/references 归属；需要改变已采用页数、身份、归属或时长时应报告须审查重规划，不得伪装成内容补丁。修改 explanationNodes 数组必须保持原有长度、节点顺序、每个 node.id 及 knowledgePointIds 逐项不变；缺少教材条目时补入现有 owned node.content，不得新增节点。修订解释节点时检查先备节点及页面引用，跨节先备只可引用此前页面实际讲过的节点。核心概念节点要写出概念名称、基本含义和核心主张。教学要求按来源知识主题分工覆盖，每个关联主题至少选择一个真正讲授相关内容的单元；不得仅补 requirementIds 或对全部单元机械挂载，应在允许字段内补齐实际解释和具体难点策略。学生阶段任务无需挂载讲授单元。教材步骤和条目仅依据 fixedConstraints 中完整的 sourceSequences、textbookFigures 与 sourceContext 修订，不凭报错中的数量猜测，不把相邻列表合成一个流程。完整条目补入关联页面实际 introduces/deepens 的 explanationNode.content 或已采用 teachingBrief 的完整讲授字段；只补 unit.explanation、mechanism 或 evidenceQuotes 不会进入实际讲授，不算修复。确认编译后的完整讲授仍保留条目与必要条件；presentationItems 继续按实际观察任务提炼，不因讲授修复而追加整段原文。旧无 presentationItems 页面仍按既有 keyPoints 合同读取和局部修复。视觉选型矛盾按本页实际认知任务局部协调 preferredForm 与 diagram，并在 rationale 说明理由；确需图示用 diagram，图示与其他形式各有必要作用时用 mixed。保留原有图示节点和真实关系，不直接删除图示来消除矛盾，不将选型问题伪装成容量不足。图示标签须可读，详细原文放在实际讲解节点或已采用 teachingBrief 的完整讲授字段，展示要点保留核心含义和真实关系，图示节点不得塞入整段原文。两套独立流程不得为了适配图示合并成一条序列。只有完整显式连接覆盖全部节点的旧并列序列可由系统推导分组；局部标注边或反馈边不能据此猜测分组。图示 topology 只能是 sequence、cycle 或 branch：sequence 的单一路径按 nodes 顺序连接相邻步骤，按真实关系保留所有额外反馈边，且只能指向前序节点；多套独立有序流程使用一个 diagram 的 sequenceGroups，各组声明稳定 id、流程 label 和有序 nodeIds，所有节点恰属一组，edges 保留完整组内关系，不补写跨组连接，不要求模型分别返回多个 diagram 组件；cycle 只包含完整有向环路；branch 显式提供全部 edges，只有一个根、全节点可达、无有向环，可有路径汇合。拓扑或连接错误应修正为符合真实关系的 topology/edges，保留原有节点 ID、标签和正确连接，不得删除分支关系来伪装成顺序流程。只有真实容量不足且 pages 路径被允许时才能拆页，拆页仍须保留全部解释责任与图示关系。previousRepairFailure 是未被采用的补丁失败原因；current 始终是保留的最好草稿，针对该原因改正，不能假定失败补丁已生效。不得删除正确内容以规避校验；JSON 字符串内英文双引号必须转义。`;
+只返回可由 JSON.parse 解析的 {"baseFingerprint":"原样复制","edits":[{"path":"allowedPaths 中的完整路径","value":替换该字段的新值}]}。不得返回整份蓝图、差异文字或 Markdown。每个 path 必须在 allowedPaths 中；未列出的字段不可修改。保留已有章节、单元、页面、知识点归属和稳定 ID。sectionPlanVersion 表示已采用的测量页面计划：这些页的实际内容以 teachingBrief 为准，只在 allowedPaths 内修订其 explanation 或 teachingPlan 内容字段，不回灌旧 unit/节点正文，也不清空测量计划。保留 page.id/outlineId、sourcePageIds、sectionPlanVersion、plannedTiming、目标时长及 introduces/deepens/references 归属；需要改变已采用页数、身份、归属或时长时应报告须审查重规划，不得伪装成内容补丁。修改 explanationNodes 数组必须保持原有长度、节点顺序、每个 node.id 及 knowledgePointIds 逐项不变；缺少教材条目时补入现有 owned node.content，不得新增节点。修订解释节点时检查先备节点及页面引用，跨节先备只可引用此前页面实际讲过的节点。核心概念节点要写出概念名称、基本含义和核心主张。教学要求按来源知识主题分工覆盖，每个关联主题至少选择一个真正讲授相关内容的单元；不得仅补 requirementIds 或对全部单元机械挂载，应在允许字段内补齐实际解释和具体难点策略。学生阶段任务无需挂载讲授单元。教材步骤和条目仅依据 fixedConstraints 中完整的 sourceSequences、textbookFigures 与 sourceContext 修订，不凭报错中的数量猜测，不把相邻列表合成一个流程。完整条目补入关联页面实际 introduces/deepens 的 explanationNode.content 或已采用 teachingBrief 的完整讲授字段；只补 unit.explanation、mechanism 或 evidenceQuotes 不会进入实际讲授，不算修复。确认编译后的完整讲授仍保留条目与必要条件；presentationItems 继续按实际观察任务提炼，不因讲授修复而追加整段原文。旧无 presentationItems 页面仍按既有 keyPoints 合同读取和局部修复。视觉选型矛盾按本页实际认知任务局部协调 preferredForm 与 diagram，并在 rationale 说明理由；确需图示用 diagram，图示与其他形式各有必要作用时用 mixed。保留原有图示节点和真实关系，不直接删除图示来消除矛盾，不将选型问题伪装成容量不足。图示标签须可读，详细原文放在实际讲解节点或已采用 teachingBrief 的完整讲授字段，展示要点保留核心含义和真实关系，图示节点不得塞入整段原文。两套独立流程不得为了适配图示合并成一条序列。只有完整显式连接覆盖全部节点的旧并列序列可由系统推导分组；局部标注边或反馈边不能据此猜测分组。图示新图使用 graph，全部节点和边显式声明，循环与分支可组合；独立子图用 graphGroups 声明，每个节点只归属一组，不补边。旧 topology sequence、cycle 或 branch 保持原义：sequence 的单一路径按 nodes 顺序连接相邻步骤，按真实关系保留所有额外反馈边，且只能指向前序节点；多套独立有序流程使用一个 diagram 的 sequenceGroups，各组声明稳定 id、流程 label 和有序 nodeIds，所有节点恰属一组，edges 保留完整组内关系，不补写跨组连接，不要求模型分别返回多个 diagram 组件；cycle 只包含完整有向环路；branch 显式提供全部 edges，所有节点处于同一个弱连通有向无环图，可有多个真实起点、路径汇合及再次分支；不得为适配布局虚构公共根或补造连接。拓扑或连接错误应修正为符合真实关系的 topology/edges，保留原有节点 ID、标签和正确连接，不得删除分支关系来伪装成顺序流程。只有真实容量不足且 pages 路径被允许时才能拆页，拆页仍须保留全部解释责任与图示关系。previousRepairFailure 是未被采用的补丁失败原因；current 始终是保留的最好草稿，针对该原因改正，不能假定失败补丁已生效。不得删除正确内容以规避校验；JSON 字符串内英文双引号必须转义。`;
   const user = JSON.stringify({
     repairAttempt: attempt - 1,
     validationIssues: issues,
@@ -1448,9 +1454,10 @@ export function buildTeachingBlueprintPrompt(
     "先根据 explanationNodes、deepensNodeIds 和本页实际新增认识生成 pages.title；presentationItems 表达其中学生需要直接查看的核心认识。type=slide 的概念首次讲解页用规范名称作正式 PPT 标题，后续讲特征、流程或案例时用“知识对象＋本页侧面”。entryPoint 的问题、口语过渡、醒目结论或 learningTask 的操作要求不作为 slide 标题；type=interactive 可以用具体互动任务名称。教师明确指定的原样标题继续保留。",
     "区分 PPT 与讲稿的职责：先从完整教学内容中选择学生在当页需要反复查看、比较、定位或带走的核心认识与关系，写入 presentationItems，直接依据资料准确精炼，不要求教材定义原文上屏。展示命题成立所必需的条件随命题保留；其余条件与口头展开留在完整讲授中，不把所有知识责任自动变成页面文字。严谨定义、详细解释、原因、中间推理、例子展开与口头过渡由本页实际拥有的 explanationNode、原始资料和证据引句独立支撑讲稿。不能让页面只剩概念名称，也不能把整段讲稿搬到页面；讲稿采用原有自然授课风格，关键概念依据权威描述表达。",
     "visualRelationship 先写清学生需要看懂什么，以及哪种形式最清楚，再给出 preferredForm 和 rationale。少量核心命题可用 text；并列原则或要素需要分别观察时使用独立分组框，保留每项名称和必要作用，不伪造箭头。共同维度下逐项查读的比较用 table。真实流程的阶段名称、完整顺序及各步骤位置需要整体观察时，使用 diagram 的原生节点与连接；顺序本身就是图示的教学理由，不必另有分支、反馈或闭环。简短操作提示不需要观察整体结构时可用编号列表，但不能把需要观察的完整流程压缩进一个文字段落。具有完整可比较数值并需要看趋势、比例或量级时可用 chart；具体人物、物体、空间状态或外观差异本身是观察依据且图片可用时可用 illustration。概念层级和并列要素不得包装成时间流程，因果、分支和反馈按来源真实关系表达。同页只有在两种形式各自承担必要且互补的理解责任时才用 mixed。",
-    "当页面关系图有明确的流程、循环或分支拓扑时，在 visualRelationship.diagram 写 topology、按观察顺序排列的 nodes、需要说明的有向 edges，以及独立的 annotation；其他页面省略 diagram。普通顺序流程用 sequence，相邻节点按 nodes 顺序相连，按真实关系保留所有额外反馈边，且只能指向前序节点，不允许跳过相邻步骤连向后续节点。只有步骤本身从末步回到首步且形成真实环路时用 cycle，不能因为文字出现‘反馈’就强行画成循环。cycle 的所有步骤组成完整、方向明确的闭合环路；可采用圆形、椭圆形或保留真实顺序与首尾连接的紧凑环形布局，只包含环路连接；例如七步闭环就写七个实际步骤节点，最后一步连回第一步，‘闭环’只写在 annotation 中，绝不充作第八个步骤或连接标签。图内节点只写可扫读的名称，不写冒号后的解释句。引用教材 orderedSteps 的节点 label 必须保留对应条目的原始名称，不缩写或替换其中的词语；名称较长时由布局测量换行、调整图文组织，不通过删去名称或步骤适配版面。仅非教材专名的普通节点可按可读性精炼，例如 5 节点顺序图约 4–5 个汉字、6 节点顺序图约 3–4 个汉字、7 节点循环图约 4–8 个汉字；严谨定义、完整条件和解释留在实际 owned explanationNode.content 与直接依据原始资料的讲解；presentationItems 提炼准确且保留所选命题必要条件的核心要点，不必复制教材长句。连接标签只在关系不能从顺序看出时写简短词语，不把长句放在连线上；整体解释写在 annotation，不能用长边标签代替。",
-    "决定用连线图比较多套独立有序流程时，使用一个 sequence diagram，增加可选 sequenceGroups:[{id,label,nodeIds}] 分别声明每套流程和其观察顺序，并在 edges 提供各组内的完整有向链。每个节点恰好属于一组，不添加跨组连接。一个 diagram 可以包含多条有明确分隔和名称的独立链；不能让页面作者另造多个不受合同约束的图示，也不能把两条链首尾拼接成一个虚构流程。单一流程不需要 sequenceGroups，cycle 和 branch 不使用 sequenceGroups。",
-    "同一概念下的并列方法可以用分组文字或表格说明；确需连线显示选择关系时，或某个判断产生不同结果时，图示用 branch，不是必经的 sequence 或 cycle。branch 必须显式提供全部 edges，只有一个根、所有节点从根可达、没有有向环，允许不同路径汇合；系统不会自动补相邻节点间的连接。保留真实选择或分支关系，不得把互斥结果或并列方法串成所有学习者必须依次完成的步骤。图示结构错误应修正 topology 或连接，只有内容确实排不下时才拆页。",
+    "当页面关系图有明确的流程、循环或分支拓扑时，在 visualRelationship.diagram 写 topology、按观察顺序排列的 nodes、需要说明的有向 edges，以及独立的 annotation；其他页面省略 diagram。新图统一使用 graph 并提供所有真实 edges（包括分支、回路及出口），不按数组顺序推断连接；已有 sequence 合同相邻节点按 nodes 顺序相连，按真实关系保留所有额外反馈边，且只能指向前序节点，不允许跳过相邻步骤连向后续节点。只有步骤本身从末步回到首步且形成真实环路时用 cycle，不能因为文字出现‘反馈’就强行画成循环。cycle 的所有步骤组成完整、方向明确的闭合环路；可采用圆形、椭圆形或保留真实顺序与首尾连接的紧凑环形布局，只包含环路连接；例如七步闭环就写七个实际步骤节点，最后一步连回第一步，‘闭环’只写在 annotation 中，绝不充作第八个步骤或连接标签。图内节点只写可扫读的名称，不写冒号后的解释句。引用教材 orderedSteps 的节点 label 必须保留对应条目的原始名称，不缩写或替换其中的词语；名称较长时由布局测量换行、调整图文组织，不通过删去名称或步骤适配版面。仅非教材专名的普通节点可按可读性精炼，例如 5 节点顺序图约 4–5 个汉字、6 节点顺序图约 3–4 个汉字、7 节点循环图约 4–8 个汉字；严谨定义、完整条件和解释留在实际 owned explanationNode.content 与直接依据原始资料的讲解；presentationItems 提炼准确且保留所选命题必要条件的核心要点，不必复制教材长句。连接标签只在关系不能从顺序看出时写简短词语，不把长句放在连线上；整体解释写在 annotation，不能用长边标签代替。",
+    "新图比较多套独立流程时使用 graph/graphGroups，全部真实边显式声明且不补跨组边；已有 sequence diagram 增加可选 sequenceGroups:[{id,label,nodeIds}] 分别声明每套流程和其观察顺序，并在 edges 提供各组内的完整有向链。每个节点恰好属于一组，不添加跨组连接。一个 diagram 可以包含多条有明确分隔和名称的独立链；不能让页面作者另造多个不受合同约束的图示，也不能把两条链首尾拼接成一个虚构流程。单一流程不需要 sequenceGroups，cycle、branch 和 graph 不使用 sequenceGroups；新显式图使用 graphGroups 表达独立子图。",
+    DIAGRAM_AUTHORING_CONTRACT,
+    "同一概念下的并列方法可以用分组文字或表格说明；确需连线显示选择关系时，或某个判断产生不同结果时，图示用 branch，不是必经的 sequence 或 cycle。branch 必须显式提供全部 edges，弱连通、没有有向环，允许多个真实起点和不同路径汇合；含循环或回路出口用 graph 保留全部显式边；系统不会自动补相邻节点间的连接。保留真实选择或分支关系，不得把互斥结果或并列方法串成所有学习者必须依次完成的步骤。图示结构错误应修正 topology 或连接，只有内容确实排不下时才拆页。",
     "preferredForm 是教学表达偏好，不是强制模板，也没有每节必须使用几种形式的配额。rationale 写明所选形式为什么比其他可用形式更能帮助学生完成本页认知任务；相邻页面重复同一流程时，须说明本页新增的教学作用，不能只重复‘看清顺序’。preferredForm=text、table、chart 或 illustration 时省略 diagram；确有必要图示与其他形式互补时选择 mixed 并说明各自作用，不同时提交互相矛盾的选型。不能为了版式多样而制造数据、请求装饰图片或把本可直接说明的内容做成表格；选择能最直接降低理解负担的形式。图表只能使用输入资料或本轮教学设计已经登记的完整数据，单位、对象和数值必须与 reviewItems、讲稿及题目一致。",
     "仅有真实作答操作的 interactive 练习页可以先呈现题干和材料、作答后再反馈。type=slide 的案例分析必须在本页给出结论与依据，不以留白、提问或延后揭晓替代示范；节末小测负责独立检测。",
     "保持本节核心术语、概念边界、事实、单位和数值前后一致。例子中局部成立的条件不得扩大为普遍规则；‘如果A则B’不等于‘只有A才B’，案例中的一种帮助方式不能改写为所有同类结果都必需的条件。example、condition、misconception 等解释角色须保持原文的条件范围，绝对表述必须有资料或学科原理支持。",
@@ -1784,7 +1791,7 @@ illustrative-data 类型的 reviewItems 还必须填写 values（原始数值、
 ${JSON.stringify(returnExample, null, 2)}
 
 按需字段示例，仅在已决定 diagram 或含图示的 mixed 最能帮助理解时加入 visualRelationship，不是每页返回模板：
-{"diagram":{"topology":"sequence|cycle|branch","nodes":[{"id":"节点ID","label":"实际步骤或概念"}],"edges":[{"from":"起点ID","to":"终点ID","label":"仅需解释该关系时填写"}],"annotation":"整体说明，不是节点或连接"}}
+{"diagram":{"topology":"sequence|cycle|branch|graph","nodes":[{"id":"节点ID","label":"实际步骤或概念"}],"edges":[{"from":"起点ID","to":"终点ID","label":"仅需解释该关系时填写"}],"annotation":"整体说明，不是节点或连接"}}
 
 节末检测由系统生成正式 quiz，不输出“小测”page。先完成实际讲授节点，再在 basis 中只用 operation 和实际 claimRefs/nodeIds 记录其理解责任，不另写目标答案句；方法比较以真实任务条件决定适合程度，不另写方法互斥的答案列表。
 
@@ -2344,6 +2351,8 @@ function normalizeRawBlueprint(
       if (reviewContent || pagePresentationAuthored) structuralIssues.push(...sourceUse.issues.map((issue) => `第 ${sectionIndex + 1} 节第 ${pageIndex + 1} 页${issue}`));
       const page: TeachingBlueprintPage = {
         id: pageId,
+        ...(['ppt', 'animation', 'mixed'].includes(String(acceptedPage?.teachingSurface ?? rawPage.teachingSurface)) && type === 'slide'
+          ? { teachingSurface: (acceptedPage?.teachingSurface ?? rawPage.teachingSurface) as TeachingBlueprintPage['teachingSurface'] } : {}),
         title: clean(rawPage.title, 160),
         type,
         unitIds,
@@ -3194,6 +3203,8 @@ function sectionTeachingBrief(
     const presentation = native ? page?.keyPoints ?? [] : page?.presentationItems?.map((item) => item.text) ?? page?.keyPoints ?? [];
     return {
       schemaVersion: 1 as const, designVersion: TEACHING_BLUEPRINT_COMPILED_BRIEF_VERSION,
+      ...(section.interactionDecision && page?.type === 'interactive'
+        ? { interactivePolicy: 'evidence-exploration-v1' as const } : {}),
       ...(native ? { pptPlanningVersion: PPT_PAGE_PLANNING_VERSION, sharedContext: section.sharedContext,
         sourceBindings: [...new Map(section.units.flatMap((unit) => unit.explanationNodes ?? [])
           .filter((node) => segmentIds.includes(node.id)).flatMap((node) => node.sourceBindings ?? [])
@@ -3207,7 +3218,7 @@ function sectionTeachingBrief(
       explanation: '', examples: [], conditions: [], evidence: [], reviewItems: [],
       assessmentFocus: section.assessmentFocus.join('；'), understandingCriteria: section.understandingCriteria,
       ...(page?.resourceNeeds ? { resourceNeeds: page.resourceNeeds } : {}),
-      ...(page ? { teachingPlan: { purpose: page.teachingObjective, priorKnowledge: '',
+      ...(page ? { teachingPlan: { ...(page.teachingSurface ? { teachingSurface: page.teachingSurface } : {}), purpose: page.teachingObjective, priorKnowledge: '',
         newContent: '', learnerQuestion: '', reasoningSteps: [],
         takeaway: presentation.join('；'), visibleContent: presentation, presentationContent: presentation,
         ...(!native ? { presentationItems: page.presentationItems, presentationTypography: REFERENCE_LECTURE_TYPOGRAPHY } : {}),
@@ -3249,6 +3260,7 @@ function sectionTeachingBrief(
       : {}),
     ...(page?.type === "interactive" && page.learningTask ? { pageTask: page.learningTask } : {}),
     ...(page ? { teachingPlan: {
+      ...(page.teachingSurface ? { teachingSurface: page.teachingSurface } : {}),
       purpose: page.teachingObjective,
       priorKnowledge: priorPages.length
         ? priorPages.flatMap((item) => item.keyPoints).join("；")

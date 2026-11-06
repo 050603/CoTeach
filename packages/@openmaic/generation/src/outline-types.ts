@@ -110,13 +110,17 @@ export interface DiagramSequenceGroup {
 }
 
 export interface DiagramPlan {
-  topology: 'sequence' | 'cycle' | 'branch';
+  topology: 'sequence' | 'cycle' | 'branch' | 'graph';
   /** Reading order; a cycle also closes from the last node to the first.
-   * Branch placement follows explicit connections while retaining these IDs and labels. */
+   * Branch/graph placement follows explicit connections while retaining these IDs and labels. */
   nodes: Array<{ id: string; label: string }>;
   /** Directed relationships. Sequence/cycle adjacency may be inferred.
-   * A branch requires explicit edges forming one rooted, connected DAG; no edges are inferred. */
+   * A branch requires explicit edges forming one weakly connected DAG; multiple sources may converge.
+   * A graph requires all real edges explicitly, including branch exits and loop returns. No edges or shared root are inferred. */
   edges?: Array<{ from: string; to: string; label?: string }>;
+  /** Independent explicit directed graphs. Required when graph has disconnected components.
+   * Membership does not imply any ordering or additional edge. */
+  graphGroups?: DiagramSequenceGroup[];
   /** Parallel ordered chains in one diagram. Never infer a transition between groups. */
   sequenceGroups?: DiagramSequenceGroup[];
   /** Explains the whole diagram; it is never a step or an edge. */

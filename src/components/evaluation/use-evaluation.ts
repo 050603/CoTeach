@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { boundedFetch } from "@/lib/browser/bounded-fetch";
 import type { PblEvaluationCommand, PblEvaluationSnapshot } from "@/lib/evaluation/pbl-contract";
+import { useEvaluationRefresh } from "./use-evaluation-refresh";
 
 export type EvaluationInput = PblEvaluationCommand extends infer Command
   ? Command extends PblEvaluationCommand ? Omit<Command, "idempotencyKey"> : never : never;
@@ -18,39 +19,41 @@ async function readResponse(response: Response): Promise<PblEvaluationSnapshot> 
   return body;
 }
 
-export function useEvaluation(instanceId: string, enabled = true, role: "teacher" | "student" = "teacher") {
+export type EvaluationReadOptions = { polling?: boolean };
+
+export function useEvaluation(instanceId: string, enabled = true, role: "teacher" | "student" = "teacher", options: EvaluationReadOptions = {}) {
   const [snapshot, setSnapshot] = useState<PblEvaluationSnapshot>();
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const revision = useRef(0);
+  const revision = useRef({ value: 0 });
   const mounted = useRef(true);
   const retries = useRef(new Map<string, string>());
   const endpoint = `/api/platform/classroom-instances/${encodeURIComponent(instanceId)}/evaluation`;
   const refresh = useCallback(async () => {
-    const current = ++revision.current;
+    const current = ++revision.current.value;
     try {
       const next = await readResponse(await boundedFetch(endpoint, { cache: "no-store", headers: { "x-auth-role": role } }, 15_000));
-      if (mounted.current && current === revision.current) { setSnapshot(next); setError(""); }
+      if (mounted.current && current === revision.current.value) { setSnapshot(next); setError(""); }
       return next;
     } catch (reason) {
-      if (mounted.current && current === revision.current) setError(reason instanceof Error ? reason.message : "评价加载失败，请重试。");
+      if (mounted.current && current === revision.current.value) setError(reason instanceof Error ? reason.message : "评价加载失败，请重试。");
       return undefined;
     } finally {
-      if (mounted.current && current === revision.current) setLoading(false);
+      if (mounted.current && current === revision.current.value) setLoading(false);
     }
   }, [endpoint, role]);
   const command = useCallback(async (input: EvaluationInput) => {
     const signature = JSON.stringify(input);
     const idempotencyKey = retries.current.get(signature) ?? crypto.randomUUID();
     retries.current.set(signature, idempotencyKey);
-    ++revision.current;
+    ++revision.current.value;
     try {
       const next = await readResponse(await boundedFetch(endpoint, {
         method: "POST", headers: { "Content-Type": "application/json", "x-auth-role": role },
         body: JSON.stringify({ ...input, idempotencyKey }),
       }, 20_000));
       retries.current.delete(signature);
-      ++revision.current;
+      ++revision.current.value;
       if (mounted.current) { setSnapshot(next); setError(""); }
       return next;
     } catch (reason) {
@@ -60,12 +63,11 @@ export function useEvaluation(instanceId: string, enabled = true, role: "teacher
   }, [endpoint, role]);
   useEffect(() => {
     mounted.current = true;
-    if (!enabled) return;
-    const initial = window.setTimeout(() => void refresh(), 0);
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 15_000);
-    const visible = () => { if (!document.hidden) void refresh(); };
-    window.addEventListener("online", visible);
-    return () => { mounted.current = false; window.clearTimeout(initial); window.clearInterval(timer); window.removeEventListener("online", visible); };
-  }, [enabled, refresh]);
-  return { snapshot, error, loading, refresh, command };
+    const requestRevision = revision.current;
+    return () => { mounted.current = false; ++requestRevision.value; };
+  }, [enabled, instanceId, role]);
+  useEvaluationRefresh(instanceId, role, refresh, enabled, options.polling !== false);
+  return { snapshot: snapshot?.instanceId === instanceId && snapshot.role === role ? snapshot : undefined, error, loading, refresh, command, polling: options.polling !== false };
 }
+
+export type EvaluationReadState = Pick<ReturnType<typeof useEvaluation>, "snapshot" | "error" | "refresh"> & { polling?: boolean };

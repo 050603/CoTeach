@@ -1,14 +1,19 @@
-import { isTeachingAnimationPolicy } from '../teaching-animation/policy';
-import { fingerprintStageAuthoringInput } from '@/lib/course-generation/authoring-checkpoints';
+import { isTeachingAnimationPolicy, isTeachingAnimationAuthoringVersion } from '../teaching-animation/policy';
+import { fingerprintStageAuthoringInput, type PreviousStageAuthoringPrompt } from '@/lib/course-generation/authoring-checkpoints';
 import { assignCourseQuizPoints } from '@/lib/openmaic/quiz/course-scoring';
 import { bindTeachingManuscript, type TeachingManuscript } from '@/lib/course-design/teaching-manuscript';
 import { NATIVE_RENDER_REPAIR_POLICY, repairNativeRenderOnce, type NativeRenderRepairResult } from '../generation/native-render-repair';
-import { buildAssessmentContext, buildQuizNarrationContext, ASSESSMENT_DEPENDENCY_VERSION } from '@openmaic/lib/generation/assessment-dependencies';
+import { buildAssessmentContext, buildQuizNarrationContext, ASSESSMENT_DEPENDENCY_VERSION, type CompletedTeachingEvidence } from '@openmaic/lib/generation/assessment-dependencies';
 import { withGeneratedQuizQuestionCounts } from '@openmaic/lib/quiz/quality';
 import { nanoid } from 'nanoid';
 import { reusePersistedSceneAssets } from './classroom-asset-recovery';
+import { prepareClassroomPageAssets, prewarmClassroomPageAssets, type ClassroomPageAssetWarmup } from './classroom-asset-generation';
+import { TTS_MAX_TEXT_LENGTH } from '../audio/tts-utils';
+import { TTS_PROVIDERS } from '../audio/constants';
+import { markGenerationMilestone, measureGenerationPhase } from '@/lib/course-generation/performance';
 import { calibrateGeneratedVisualCues } from '../generation/semantic-visual-cues';
 import { auditSlideLayout } from '../generation/slide-layout-audit';
+import { bindRelationshipPresentationToSpeech } from '../relationship-presentation';
 import {
   createCourseGenerationAiCall,
   withCourseGenerationAiCallContext,
@@ -49,10 +54,12 @@ import {
   withTeachingSlideGuidance,
   restoreTeachingSemanticElementIds,
 } from '@openmaic/lib/generation/teaching-narration';
-import { generateManuscriptVisualActions, MANUSCRIPT_VISUAL_ACTION_VERSION, REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION, DEMONSTRATION_MANUSCRIPT_VISUAL_ACTION_VERSION, TEACHING_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION } from '../generation/manuscript-visual-actions';
-import { restoreTeachingAnimationResources } from '../generation/manuscript-teaching-animations';
+import { generateManuscriptVisualActions, MANUSCRIPT_VISUAL_ACTION_VERSION, PPT_ONLY_VISUAL_ACTION_VERSION, REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION, DEMONSTRATION_MANUSCRIPT_VISUAL_ACTION_VERSION, TEACHING_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_RESILIENT_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_SINGLE_PASS_ANIMATION_VISUAL_ACTION_VERSION } from '../generation/manuscript-visual-actions';
+import { auditTeachingAnimationInBrowser } from '../teaching-animation/browser-audit';
+import { restoreTeachingAnimationResources, teachingAnimationFirstPassBudgetReference } from '../generation/manuscript-teaching-animations';
+import { planTeachingAnimations } from '../teaching-animation/timeline';
 import type { TeachingAnimationResource } from '../teaching-animation/types';
-import { findWhiteboardPlanIssues } from '../generation/teaching-tool-plan';
+import { findWhiteboardPlanIssues, withoutInteractiveWhiteboard } from '../generation/teaching-tool-plan';
 import { pagePresentationContent } from '../generation/adopted-page-content';
 import type { NarrationModuleOutput } from '@openmaic/lib/generation/action-binding-types';
 import type { AgentInfo } from '@openmaic/lib/generation/pipeline-types';
@@ -102,14 +109,14 @@ import { assertCompleteSceneGeneration } from '@openmaic/lib/generation/generati
 import {
   type CourseQualityReport,
 } from '@openmaic/lib/generation/course-quality';
-import { prepareTeachingPageCapacity, type TeachingPagePreflightResult } from '@openmaic/lib/generation/teaching-page-preflight';
+import { prepareTeachingPageCapacity, usesFullPageTeachingAnimation, type TeachingPagePreflightResult } from '@openmaic/lib/generation/teaching-page-preflight';
 import { withAuxiliaryAuthoring, isAuxiliaryAuthoringError, type AuxiliaryAuthoringHooks } from './auxiliary-authoring';
 import { hasCompatibleOutlinePlan, resolveGenerationOutlineSelection,
   type TestLessonGenerationTarget } from '@/lib/course-generation/generation-scope';
 import { OPENMAIC_GENERATION_BASELINE } from '@openmaic/lib/generation/openmaic-baseline';
 import { slideVisualOperation } from '@openmaic/lib/generation/slide-visual-projection';
 import { usesRestoredSlideAuthoring } from '@openmaic/lib/generation/restored-slide-authoring';
-import { previousSlideVisualContentFingerprints, previousSlideVisualRequestFingerprints, slideVisualContentFingerprint, slideVisualRequestFingerprint } from '@/lib/course-generation/slide-visual-checkpoints';
+import { previousSlideVisualContentFingerprints, previousSlideVisualRequestFingerprints, previousStoredSlideVisualRequestFingerprints, slideVisualContentFingerprint, slideVisualRequestFingerprint, relationshipLayoutContentFingerprint } from '@/lib/course-generation/slide-visual-checkpoints';
 import {
   resolveCourseLanguagePolicy,
 } from '@openmaic/lib/generation/course-language';
@@ -161,6 +168,8 @@ import type { TeacherReviewItem, TeacherReviewVersion } from '@/lib/course-quali
 import { measureAuthoredSlideText } from '@/lib/openmaic/generation/slide-spatial-measurement';
 import { prepareRestoredSlidePrompt } from '@/lib/openmaic/generation/restored-slide-prompt';
 import { expandCompiledSlidePages } from '../generation/compiled-slide-pages';
+import { isLocalGenerationFailure } from '../generation/local-generation-failures';
+import { createTeachingAnimationPosterSlide, isTeachingAnimationPosterSlide } from './animation-slide-poster';
 
 const log = createLogger('Classroom');
 // A single author response per stage; only an explicitly rejected transport
@@ -174,6 +183,10 @@ type GeneratedSceneContent = GeneratedSlideContent
 export function contentRetryBudget(_type: SceneOutline['type']): number { return 0; }
 
 export interface GenerateClassroomInput {
+  /** New jobs opt into readiness scheduling; saved jobs keep their contract. */
+  resourcePipelineVersion?: 'section-resource-pipeline-v1';
+  /** False disables generated boards and animations; omission preserves saved behavior. */
+  enableInteractiveWhiteboard?: boolean;
   /** Persist once; model requests retrieve only their relevant original units. */
   referenceMaterials?: readonly import('@/lib/course-design/generation-references').GenerationReferenceMaterial[];
   /** Pinned only when a new task is submitted; missing means the legacy board contract. */
@@ -181,6 +194,8 @@ export interface GenerateClassroomInput {
   /** Pinned only for fresh tasks; legacy course/checkpoint semantics remain unchanged. */
   whiteboardDemonstrationPolicy?: 'demonstration-board-v1';
   teachingAnimationPolicy?: import('../teaching-animation/policy').TeachingAnimationPolicy;
+  /** Fixed on fresh requests; never inferred while restoring saved work. */
+  teachingAnimationAuthoringVersion?: import('../teaching-animation/policy').TeachingAnimationAuthoringVersion;
   /** Exact teacher-selected LLM locked when the generation job is created. */
   generationModelString?: string;
   teachingSourceContext?: string;
@@ -224,8 +239,11 @@ export interface GenerateClassroomInput {
   agentMode?: 'default' | 'generate';
 }
 
-export function resolveManuscriptVisualActionVersion(input: Pick<GenerateClassroomInput, 'whiteboardTeachingPolicy' | 'whiteboardDemonstrationPolicy' | 'teachingAnimationPolicy'>): string {
-  return input.teachingAnimationPolicy === 'teaching-animation-v4' ? TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION
+export function resolveManuscriptVisualActionVersion(input: Pick<GenerateClassroomInput, 'enableInteractiveWhiteboard' | 'whiteboardTeachingPolicy' | 'whiteboardDemonstrationPolicy' | 'teachingAnimationPolicy' | 'teachingAnimationAuthoringVersion'>): string {
+  const version = input.enableInteractiveWhiteboard === false ? PPT_ONLY_VISUAL_ACTION_VERSION
+    : input.teachingAnimationPolicy === 'teaching-animation-v6' ? TEACHING_SINGLE_PASS_ANIMATION_VISUAL_ACTION_VERSION
+    : input.teachingAnimationPolicy === 'teaching-animation-v5' ? TEACHING_RESILIENT_ANIMATION_VISUAL_ACTION_VERSION
+    : input.teachingAnimationPolicy === 'teaching-animation-v4' ? TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION
     : input.teachingAnimationPolicy === 'teaching-animation-v3' ? TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION
     : input.teachingAnimationPolicy === 'teaching-animation-v2' ? TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION
     : input.teachingAnimationPolicy === 'teaching-animation-v1' ? TEACHING_ANIMATION_VISUAL_ACTION_VERSION
@@ -233,6 +251,8 @@ export function resolveManuscriptVisualActionVersion(input: Pick<GenerateClassro
       ? DEMONSTRATION_MANUSCRIPT_VISUAL_ACTION_VERSION
       : input.whiteboardTeachingPolicy === 'reasoning-board-v1'
         ? REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION : MANUSCRIPT_VISUAL_ACTION_VERSION;
+  return isTeachingAnimationAuthoringVersion(input.teachingAnimationAuthoringVersion)
+    ? `${version}:${input.teachingAnimationAuthoringVersion}` : version;
 }
 
 type TextbookImageInput = NonNullable<GenerateClassroomInput['textbookImages']>[number];
@@ -392,10 +412,18 @@ export function createNativeRenderRepairBudget(hooks: Pick<GenerateClassroomOpti
 }
 
 export interface GenerateClassroomOptions extends AuxiliaryAuthoringHooks {
+  /** Private, stable asset namespace across recovery of this generation. */
+  resourceClassroomId?: string;
   /** Omit to use restored whole-page native PPT design; false preserves explicit historical replay. */
   slideVisualProjection?: boolean;
   signal?: AbortSignal;
   onProgress?: (progress: ClassroomGenerationProgress) => Promise<void> | void;
+  /** Load original vision bytes only for this ready page. Course-wide inputs
+   * retain the same figure identity, dimensions and protected public URLs. */
+  loadTextbookImages?: (images: readonly TextbookImageInput[], outline: SceneOutline) => Promise<TextbookImageInput[]>;
+  /** Bound resident original image bytes for one content node, including its
+   * authoring wait. It never occupies capacity for unrelated media or a course. */
+  withTextbookImageSession?: (operation: () => Promise<void>) => Promise<void>;
   /** Read-only verification can retain the actual first model draft before
    * parsing. Credentials, provider configuration and media bytes are excluded. */
   onAuthoringResponse?: (input: { source: string; system: string; prompt: string; text: string; complete?: boolean }) => Promise<void> | void;
@@ -415,6 +443,10 @@ export interface GenerateClassroomOptions extends AuxiliaryAuthoringHooks {
   loadStageAuthoringResponse?: (outline: SceneOutline, stage: SceneGenerationCheckpointStage,
     modelFingerprint: string, inputFingerprint: string) => Promise<string | { text: string; complete?: boolean } | null>
       | string | { text: string; complete?: boolean } | null;
+  /** Read-only original request metadata; at most sixteen published diagram
+   * contracts are considered. Raw responses retain their original identity. */
+  previousStageAuthoringPrompts?: (outline: SceneOutline, stage: SceneGenerationCheckpointStage, modelFingerprint: string) =>
+    Promise<readonly PreviousStageAuthoringPrompt[]> | readonly PreviousStageAuthoringPrompt[];
   generationOutlineIds?: readonly string[];
   /** Final normalized/media-planned/timed outlines from an interrupted run. */
   preparedOutlines?: SceneOutline[];
@@ -967,6 +999,7 @@ export async function generateClassroom(
 ): Promise<GenerateClassroomResult> {
   let latest: ClassroomGenerationProgress | undefined;
   let pendingHeartbeat: Promise<void> | undefined;
+  const backgroundAssets = new Set<Promise<unknown>>();
   const heartbeat = setInterval(() => {
     if (!latest || pendingHeartbeat || options.signal?.aborted
       || !['initializing', 'researching', 'generating_outlines'].includes(latest.step)) return;
@@ -979,17 +1012,30 @@ export async function generateClassroom(
     return await generateClassroomInternal(input, {
       ...options,
       onProgress: async (progress) => { latest = progress; await options.onProgress?.(progress); },
-    });
+    }, backgroundAssets);
   } finally {
     clearInterval(heartbeat);
     await pendingHeartbeat;
+    await Promise.allSettled(backgroundAssets);
   }
 }
 
 async function generateClassroomInternal(
   input: GenerateClassroomInput,
   options: GenerateClassroomOptions,
+  backgroundAssets: Set<Promise<unknown>>,
 ): Promise<GenerateClassroomResult> {
+  if (input.enableInteractiveWhiteboard === false) {
+    input = { ...input, whiteboardTeachingPolicy: undefined, whiteboardDemonstrationPolicy: undefined,
+      teachingAnimationPolicy: undefined };
+    const loadSceneCheckpoint = options.loadSceneCheckpoint;
+    options = { ...options, ...(loadSceneCheckpoint ? {
+      loadSceneCheckpoint: async (...args) => {
+        const scene = await loadSceneCheckpoint(...args);
+        return scene ? withoutInteractiveWhiteboard(scene) : scene;
+      },
+    } : {}) };
+  }
   const { requirement, pdfContent } = input;
   const generationWarnings: string[] = [];
   const recordQualityDiagnostic = (message: string) => {
@@ -1117,10 +1163,14 @@ async function generateClassroomInternal(
     onResponse: options.onAuthoringResponse,
     requireResponsePersistence: true,
     signal: options.signal,
-    outputBudget: createCourseOutputBudget({
+    outputBudget: ((budget) => (system: string, prompt: string) => {
+      const reference = teachingAnimationFirstPassBudgetReference(system, prompt);
+      return Math.max(budget(system, prompt), budget(reference.system, reference.prompt),
+        ...(reference.additionalReferences ?? []).map(previous => budget(previous.system, previous.prompt)));
+    })(createCourseOutputBudget({
       resource: isTeachingAnimationPolicy(input.teachingAnimationPolicy) ? 'teaching-animation' : 'actions',
       modelOutputWindow: modelInfo?.outputWindow, thinking: actionThinking,
-    }),
+    })),
     thinking: actionThinking,
     timeoutMs: resolveLlmRequestTimeoutMs('long-generation'),
     maxRetries: MAX_COURSE_STAGE_MODEL_REQUESTS - 1,
@@ -1184,11 +1234,14 @@ async function generateClassroomInternal(
 
   const reasoningPolicy = input.whiteboardTeachingPolicy === 'reasoning-board-v1';
   const teachingAnimationPolicy = isTeachingAnimationPolicy(input.teachingAnimationPolicy);
+  const isAnimationTeachingPage = (outline: SceneOutline) => usesFullPageTeachingAnimation(outline, input);
   const visualActionVersion = resolveManuscriptVisualActionVersion(input);
   const requirements: UserRequirements = {
+    ...(input.enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard: input.enableInteractiveWhiteboard } : {}),
     ...(input.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: input.whiteboardTeachingPolicy } : {}),
     ...(input.whiteboardDemonstrationPolicy ? { whiteboardDemonstrationPolicy: input.whiteboardDemonstrationPolicy } : {}),
     ...(input.teachingAnimationPolicy ? { teachingAnimationPolicy: input.teachingAnimationPolicy } : {}),
+    ...(input.teachingAnimationAuthoringVersion ? { teachingAnimationAuthoringVersion: input.teachingAnimationAuthoringVersion } : {}),
     requirement,
     teachingSourceContext: input.teachingSourceContext,
     generationMode: input.generationMode,
@@ -1281,6 +1334,7 @@ async function generateClassroomInternal(
       aiCall,
       undefined,
       {
+        diagramContract: ['teaching-animation-v5', 'teaching-animation-v6'].includes(input.teachingAnimationPolicy ?? '') ? 'explicit-graph-v1' : undefined,
         imageGenerationEnabled: input.enableImageGeneration,
         videoGenerationEnabled: input.enableVideoGeneration,
         researchContext,
@@ -1306,7 +1360,7 @@ async function generateClassroomInternal(
         ? confirmedOutlines
         : generatedOutlines,
     requirements,
-  );
+  ).map((outline) => input.enableInteractiveWhiteboard === false ? withoutInteractiveWhiteboard(outline) : outline);
   const courseLanguage = resolveCourseLanguagePolicy({
     explicitDirective: input.languageDirective,
     generatedDirective: generatedLanguageDirective,
@@ -1390,7 +1444,11 @@ async function generateClassroomInternal(
     resourceDimensions, explanationNodes: input.teachingExplanationNodes,
     resourceSequences: Object.fromEntries((input.textbookImages ?? []).flatMap((image) =>
       image.orderedSteps?.length ? [[image.id, image.orderedSteps]] : [])),
+    // Animation pages have no authored PPT layout to measure. Their final
+    // static canvas comes from the completed animation, so exclude them from
+    // PPT measurement/replanning without inventing a feasible assessment.
     completedOutlineIds: [...lockedContentIds],
+    nonPptOutlineIds: outlines.filter(isAnimationTeachingPage).map((page) => page.id),
     // Confirmation adopts the source facts and section budget. First-pass
     // layout allocation may still redistribute unstarted pages when final
     // source-media measurements require it; completed bodies remain locked.
@@ -1452,7 +1510,7 @@ async function generateClassroomInternal(
     agents = getDefaultAgents();
   }
 
-  const stageId = nanoid(10);
+  const stageId = options.resourceClassroomId ?? nanoid(10);
   const stage: Stage = {
     id: stageId,
     name: courseTitle || outlines[0]?.title || requirement.slice(0, 50),
@@ -1483,9 +1541,49 @@ async function generateClassroomInternal(
   };
 
   log.info('Stage 2: Generating scene content and actions...');
-  const sceneConcurrency = getClassroomSceneConcurrency();
+  const sceneConcurrency = getClassroomSceneConcurrency(input.resourcePipelineVersion === 'section-resource-pipeline-v1' ? undefined : { legacy: true });
   log.info(`Generating scenes with bounded concurrency: ${sceneConcurrency}`);
   let generatedSceneDrafts = 0;
+  const corePreparedSceneIds = new Set<string>();
+  const pageAssetWarmups = new Map<string, ClassroomPageAssetWarmup[]>();
+  const teachingEvidenceById = new Map<string, CompletedTeachingEvidence & { projected: boolean }>();
+  const projectedTeachingUsedByQuizzes = new Set<string>();
+  const recordTeachingEvidence = (outline: SceneOutline, speech: readonly { text: string }[], projected = false) => {
+    if (input.resourcePipelineVersion !== 'section-resource-pipeline-v1' || outline.type === 'quiz') return;
+    // The assessment helpers ignore empty timing pauses. Keep every nonempty
+    // character and its original order; never substitute an outline intention.
+    const actualSpeech = speech.filter(segment => segment.text.trim());
+    const previous = teachingEvidenceById.get(outline.id);
+    if (previous?.projected && projectedTeachingUsedByQuizzes.has(outline.id)
+      && fingerprintGenerationValue(previous.speech) !== fingerprintGenerationValue(actualSpeech)) {
+      throw Object.assign(new Error(`页面“${outline.title}”最终讲稿与已用于检测的不可变讲稿不一致，已保留检查点，不能交付不一致的课程。`), {
+        code: 'ASSESSMENT_TEACHING_IDENTITY_CHANGED', isRetryable: false,
+      });
+    }
+    teachingEvidenceById.set(outline.id, { outline, speech: actualSpeech, projected });
+    startReadyQuizzes();
+  };
+  const quizAuthoringOutlineBeforeFinalization = (outline: SceneOutline): SceneOutline | undefined => {
+    const config = outline.type === 'quiz' ? outline.quizConfig : undefined;
+    if (!config || !Number.isInteger(config.generatedQuestionCount)
+      || config.generatedQuestionCount !== config.questionCount) return undefined;
+    // These two fields are published output metadata, never authoring duties.
+    // Keep the count and every source, timing and assessment input exact. An
+    // earlier different planned count cannot be reconstructed from this stamp.
+    const { generatedQuestionCount: _generated, allocatedPoints: _allocated, ...quizConfig } = config;
+    return { ...outline, quizConfig };
+  };
+  const startPageAssetWarmup = (outline: SceneOutline, kind: 'image' | 'tts', scene?: Scene) => {
+    if (!options.resourceClassroomId || input.resourcePipelineVersion !== 'section-resource-pipeline-v1') return;
+    const current = pageAssetWarmups.get(outline.id) ?? [];
+    if (current.some(warmup => warmup.kind === kind)) return;
+    const warmup = prewarmClassroomPageAssets({ kind, outline, ...(scene ? { scene } : {}), classroomId: stageId,
+      enableImageGeneration: Boolean(input.enableImageGeneration), enableTTS: Boolean(input.enableTTS),
+      ttsTimingSelection, signal: options.signal });
+    if (!warmup) return;
+    pageAssetWarmups.set(outline.id, [...current, warmup]);
+    backgroundAssets.add(warmup.settled);
+  };
   const pageStageIds: ClassroomPageStageId[] = ['content', 'narration', 'actions', 'assembling'];
   const narrationPageNumbers = new Set(outlines.flatMap((outline, index) => {
     if (outline.type === 'quiz') return [];
@@ -1620,7 +1718,12 @@ async function generateClassroomInternal(
       for (const savedOutline of [outline, ...compatibleOutlines]) {
         for (const fingerprint of new Set([inputFingerprint, ...compatibleInputFingerprints])) {
           const savedFingerprint = authoringFingerprintFor(outline, pageStage, fingerprint);
-          const stored = await options.loadStageAuthoringResponse?.(savedOutline, pageStage, generationModelFingerprint, savedFingerprint);
+          let stored: Awaited<ReturnType<NonNullable<typeof options.loadStageAuthoringResponse>>> | undefined;
+          try { stored = await options.loadStageAuthoringResponse?.(savedOutline, pageStage, generationModelFingerprint, savedFingerprint); }
+          catch (error) {
+            if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' && error.code.startsWith('LLM_STREAM_')) throw error;
+            throw Object.assign(new Error(`Could not read the saved model response: ${error instanceof Error ? error.message : String(error)}`, { cause: error }), { code: 'LLM_RESPONSE_PERSISTENCE_FAILED', isRetryable: false });
+          }
           if (stored !== null && stored !== undefined) {
             if (typeof stored !== 'string' && stored.complete === false) throw Object.assign(new Error(
               `页面“${outline.title}”已保存的 ${pageStage} 首稿响应被截断，保留原稿，需显式重生成`), {
@@ -1641,14 +1744,23 @@ async function generateClassroomInternal(
       // A durable response precedes validation. Persistence failure stops this job.
       const key = authoringResponseKey(outline, pageStage, authoringFingerprint);
       if (!availableAuthoringResponses.has(key)) {
-        await options.onStageAuthoringResponse?.({ outline, stage: pageStage, modelFingerprint: generationModelFingerprint,
-          inputFingerprint: authoringFingerprint, source, system, prompt, text, complete: true });
+        try {
+          await options.onStageAuthoringResponse?.({ outline, stage: pageStage, modelFingerprint: generationModelFingerprint,
+            inputFingerprint: authoringFingerprint, source, system, prompt, text, complete: true });
+        } catch (error) {
+          throw Object.assign(new Error(`Could not persist the model authoring response: ${error instanceof Error ? error.message : String(error)}`, { cause: error }), {
+            code: 'LLM_RESPONSE_PERSISTENCE_FAILED', isRetryable: false,
+          });
+        }
         availableAuthoringResponses.add(key);
       }
       return text;
     } catch (error) {
-      authoringInfrastructureErrors.add(error);
-      throw error;
+      if (options.signal?.aborted) throw error;
+      const failure = Object.assign(contextualizeGenerationError(error, `Page ${outline.id} ${pageStage}`),
+        { artifactId: outline.id, stage: pageStage });
+      authoringInfrastructureErrors.add(failure);
+      throw failure;
     }
   };
   const validateAuthoringResponse = async <T>(outline: SceneOutline, stage: SceneGenerationCheckpointStage,
@@ -1670,10 +1782,16 @@ async function generateClassroomInternal(
       if (!authoringInfrastructureErrors.has(error) && !options.signal?.aborted) {
         await report(false, [error instanceof Error ? error.message : String(error)]);
       }
-      throw error;
+      if (options.signal?.aborted) throw error;
+      throw Object.assign(contextualizeGenerationError(error, `Page ${outline.id} ${stage}`),
+        { artifactId: outline.id, stage });
     }
     // Observer failures are persistence failures, never a rejected draft or a retry.
-    await report(true);
+    try { await report(true); }
+    catch (error) {
+      throw Object.assign(contextualizeGenerationError(error, `Page ${outline.id} ${stage} checkpoint`),
+        { artifactId: outline.id, stage });
+    }
     return result;
   };
   const pageCallContext = async (
@@ -1688,14 +1806,18 @@ async function generateClassroomInternal(
     });
     const legacy = legacyInputFingerprint ?? (inputFingerprint === pageFingerprint(safe) && canMigratePreparedProgression
       ? pageFingerprint(safe, '', '', canonicalOutlines) : undefined);
-    const attemptsStarted = Math.max(0, await options.loadSceneStageAttemptCount?.(
-      safe,
-      pageStage,
-      generationModelFingerprint,
-      inputFingerprint,
-      legacy !== inputFingerprint ? legacy : undefined,
-      requestIdentity,
-    ) ?? 0);
+    const beforeFinalization = quizAuthoringOutlineBeforeFinalization(safe);
+    let attemptsStarted = 0;
+    for (const savedOutline of [safe, ...(beforeFinalization ? [beforeFinalization] : [])]) {
+      attemptsStarted = Math.max(attemptsStarted, await options.loadSceneStageAttemptCount?.(
+        savedOutline,
+        pageStage,
+        generationModelFingerprint,
+        inputFingerprint,
+        legacy !== inputFingerprint ? legacy : undefined,
+        requestIdentity,
+      ) ?? 0);
+    }
     return {
       attemptsStarted,
       requestFingerprint: inputFingerprint ?? fingerprintGenerationValue({ pageId: safe.id, pageStage, generationModelFingerprint }),
@@ -1709,7 +1831,9 @@ async function generateClassroomInternal(
         if (availableAuthoringResponses.has(key)) return;
         await options.onStageAuthoringResponse?.({ ...response, outline: safe, stage: pageStage,
           modelFingerprint: generationModelFingerprint, inputFingerprint: fingerprint });
-        availableAuthoringResponses.add(key);
+        // A deferred repair may retain a partial response and still deliver
+        // the first draft. Never validate that partial response as accepted.
+        if (response.complete !== false) availableAuthoringResponses.add(key);
       },
       onQueued: ({ totalAttempt }: { totalAttempt: number }) => {
         const page = activePages.get(index);
@@ -1956,11 +2080,17 @@ async function generateClassroomInternal(
         personalProject: requirements.pblProfile?.projectMode === 'personal',
       });
       const independentNarration = canUseIndependentTeachingNarration(safeOutline, input.teachingAnimationPolicy);
+      const animationTeachingPage = isAnimationTeachingPage(safeOutline);
+      const hasCompletedAnimationPoster = (scene: Scene) => !animationTeachingPage
+        || scene.content.type === 'slide' && Boolean(scene.teachingAnimations?.length)
+          && isTeachingAnimationPosterSlide(scene.content.canvas, scene.teachingAnimations!);
       const usesFirstPassNarration = safeOutline.generationPurpose === 'knowledge-teaching';
       const manuscriptVisualActions = safeOutline.type === 'slide'
         && (Boolean(safeOutline.teachingBrief?.manuscript) || teachingAnimationPolicy && independentNarration);
       const trialQuizOutline = completedTrialQuizAuthoringOutlines.get(safeOutline.id);
-      const compatibleOutlines = trialQuizOutline ? [trialQuizOutline] : [];
+      const beforeFinalization = quizAuthoringOutlineBeforeFinalization(safeOutline);
+      const compatibleOutlines = [...(trialQuizOutline ? [trialQuizOutline] : []),
+        ...(beforeFinalization ? [beforeFinalization] : [])];
       const pageInputFingerprint = pageFingerprint(safeOutline, actualTaughtContext, prepared.quizNarrationContext);
       const legacyPageFingerprint = canMigratePreparedProgression
         ? pageFingerprint(safeOutline, actualTaughtContext, prepared.quizNarrationContext, canonicalOutlines)
@@ -2028,6 +2158,7 @@ async function generateClassroomInternal(
             identityCheckpoint = await options.loadSceneCheckpoint?.(savedOutline, index, stageId,
               generationModelFingerprint, fingerprint);
             if (identityCheckpoint && isUsableCompletedScene(identityCheckpoint, safeOutline.type)
+              && hasCompletedAnimationPoster(identityCheckpoint)
               && (!usesFirstPassNarration || identityCheckpoint.narrationRevision === COURSE_GENERATION_POLICY_VERSION)) {
               if (!manuscriptVisualActions || identityCheckpoint.visualActionRevision === visualActionVersion) {
                 identityCheckpoint = { ...identityCheckpoint, order: safeOutline.order, title: safeOutline.title };
@@ -2038,6 +2169,7 @@ async function generateClassroomInternal(
             }
           }
           if (identityCheckpoint && isUsableCompletedScene(identityCheckpoint, safeOutline.type)
+            && hasCompletedAnimationPoster(identityCheckpoint)
             && (!usesFirstPassNarration || identityCheckpoint.narrationRevision === COURSE_GENERATION_POLICY_VERSION)) break;
         }
       }
@@ -2053,6 +2185,7 @@ async function generateClassroomInternal(
         } else if (manuscriptVisualActions && checkpoint.visualActionRevision !== visualActionVersion) {
           log.info(`Reusing page and media for "${safeOutline.title}" while upgrading visual actions`);
         } else if (isUsableCompletedScene(checkpoint, safeOutline.type)
+          && hasCompletedAnimationPoster(checkpoint)
           && (!teachingAnimationPolicy || !manuscriptVisualActions
             || restoreTeachingAnimationResources(checkpoint.teachingAnimations, checkpoint.actions ?? [], input.teachingAnimationPolicy) !== undefined)) {
           completePageStage(index, 'content');
@@ -2070,6 +2203,8 @@ async function generateClassroomInternal(
           for (const plan of restoredOutline.teachingToolPlan ?? []) {
             for (const message of findWhiteboardPlanIssues(plan, checkpoint.actions ?? [], undefined, checkpoint.teachingAnimations)) recordQualityDiagnostic(`${safeOutline.title}：${message}`);
           }
+          recordTeachingEvidence(restoredOutline, (checkpoint.actions ?? []).flatMap(action =>
+            action.type === 'speech' ? [{ text: action.text }] : []));
           return { outline: restoredOutline, content: checkpoint.content as GeneratedSceneContent, scene: checkpoint, index };
         } else {
           log.warn(`Ignoring malformed checkpoint "${safeOutline.title}"`);
@@ -2132,6 +2267,15 @@ async function generateClassroomInternal(
         inputFingerprint,
       );
 
+      // This deterministic context is used only while authoring speech and
+      // animation. It is never saved or delivered as the page's slide body.
+      // Keeping it independent of the poster makes paid action checkpoints
+      // reusable after a screenshot/storage failure or a completed resume.
+      const animationAuthoringContent: GeneratedSlideContent = { elements: [],
+        background: { type: 'solid', color: '#ffffff' } };
+      const animationContentFingerprint = fingerprintGenerationValue({ pageInputFingerprint,
+        contentPolicy: 'teaching-animation-final-frame-v1' });
+
       const narrationFingerprint = fingerprintGenerationValue({
         pageInputFingerprint, policy: COURSE_GENERATION_POLICY_VERSION,
         independentNarration: TEACHING_NARRATION_VERSION,
@@ -2192,9 +2336,11 @@ async function generateClassroomInternal(
       };
       const generateContentDraft = async () => {
         await reportPageStage(index, safeOutline.title, 'content');
+        if (animationTeachingPage) return animationAuthoringContent;
         const visualProjection = options.slideVisualProjection !== false && usesRestoredSlideAuthoring(safeOutline);
-        const contentInputFingerprint = visualProjection
+        const authoringContentFingerprint = visualProjection
           ? slideVisualContentFingerprint(safeOutline, pageInputFingerprint) : pageInputFingerprint;
+        const contentInputFingerprint = relationshipLayoutContentFingerprint(safeOutline, authoringContentFingerprint);
         const legacyVisualFingerprints = visualProjection
           ? completedStagePageFingerprints
             .flatMap((fingerprint) => [slideVisualContentFingerprint(safeOutline, fingerprint),
@@ -2213,14 +2359,21 @@ async function generateClassroomInternal(
             || [restoredDraft, ...restoredDraft.continuationPages].every((page) => page.paginationVersion === 'balanced-v1'))
           ? restoredDraft
           : null);
+        if (content && 'elements' in content && safeOutline.visualIntent?.diagram
+          && !content.relationshipPresentation && content.qualityDiagnostics?.some((diagnostic) =>
+            /retaining the complete graph with a basic editable layout|graph nodes and edge labels do not fit/u.test(diagnostic))) {
+          content = null;
+        }
         if (!content && manuscriptVisualActions && identityCheckpoint?.content.type === 'slide'
           && isUsableCompletedScene(identityCheckpoint, safeOutline.type)) {
-          content = { ...identityCheckpoint.content.canvas };
-          await saveStage('content', { content }, contentInputFingerprint);
+          if (!safeOutline.visualIntent?.diagram || identityCheckpoint.content.canvas.relationshipPresentation) {
+            content = { ...identityCheckpoint.content.canvas };
+            await saveStage('content', { content }, contentInputFingerprint);
+          }
         }
         if (!content) {
           const measured = capacityById.get(safeOutline.id);
-          const contentContext = await pageCallContext(index, 'content', contentInputFingerprint,
+          const contentContext = await pageCallContext(index, 'content', authoringContentFingerprint,
             visualProjection ? undefined : legacyPageFingerprint);
           if (safeOutline.type === 'slide' && measured?.decision === 'page-overflow'
             && (safeOutline.teachingBrief?.teachingPlan?.presentationContent?.length
@@ -2228,15 +2381,18 @@ async function generateClassroomInternal(
             recordQualityDiagnostic(`${safeOutline.title}：页面容量预检提示 ${measured.reason}；继续正常生成并保留实际页面`);
           }
           const pageContentCall: AICallFn = visualProjection ? async (system, user, images) => {
-            const requestFingerprint = slideVisualRequestFingerprint(contentInputFingerprint, system, user, images);
+            const requestFingerprint = slideVisualRequestFingerprint(authoringContentFingerprint, system, user, images);
             const context = await pageCallContext(index, 'content', requestFingerprint);
+            const previous = await options.previousStageAuthoringPrompts?.(safeOutline, 'content', generationModelFingerprint) ?? [];
             return recordStageAuthoringResponse(withCourseGenerationAiCallContext(contentCall.aiCall, context),
               safeOutline, 'content', requestFingerprint, `slide-visual-${slideVisualOperation(system)}`,
-              previousSlideVisualRequestFingerprints(safeOutline, contentInputFingerprint, system, user, images),
-              contentInputFingerprint)(system, user, images);
+              [...previousSlideVisualRequestFingerprints(safeOutline, authoringContentFingerprint, system, user, images),
+                ...previousStoredSlideVisualRequestFingerprints(safeOutline, authoringContentFingerprint,
+                  generationModelFingerprint, system, user, previous, images)],
+              authoringContentFingerprint)(system, user, images);
           } : recordStageAuthoringResponse(withCourseGenerationAiCallContext(
             contentCall.aiCall, contentContext,
-          ), safeOutline, 'content', contentInputFingerprint, 'scene-content', compatiblePageFingerprints,
+          ), safeOutline, 'content', authoringContentFingerprint, 'scene-content', compatiblePageFingerprints,
             undefined, compatibleOutlines);
           const groundedContentCall: AICallFn = actualTaughtContext
             ? (system, user, images) => pageContentCall(system,
@@ -2245,161 +2401,180 @@ async function generateClassroomInternal(
           // Capacity candidates assess feasibility; they never select the native
           // author's columns, coordinates or typography.
           const capacityGuidedCall = groundedContentCall;
-          const pageTextbookImages = textbookImagesForOutline(safeOutline, input.textbookImages);
-          let rawTeachingSlide: string | undefined;
-          let nativeRepairAiCall: AICallFn | undefined;
-          let nativeRenderRepairActive = false;
-          const firstDraftDiagnostic: { failure?: { detail?: string; category?: 'layout-conflict' | 'page-capacity' | 'section-overload'; requestedPageCount?: number } } = {};
-          const reportedFirstDraftFailure = () => firstDraftDiagnostic.failure;
-          content = await validateAuthoringResponse(safeOutline, 'content', contentInputFingerprint, async () => {
-            const contentAiCall = capacityGuidedCall;
-            const trackedContentAiCall: AICallFn = async (system, user, images) => {
-              const manuscript = safeOutline.type !== 'quiz' && safeOutline.teachingBrief?.manuscript
-                ? bindTeachingManuscript(safeOutline, options.teachingManuscripts ?? []) : undefined;
-              // This explicit geometry patch has its own durable section
-              // reservation. Keep the provider and activity tracking, while
-              // leaving the completed first-authoring attempt counter intact.
-              const call = nativeRenderRepairActive ? withCourseGenerationAiCallContext(contentCall.aiCall, {
-                attemptsStarted: 0, onStarted: contentContext.onStarted, onActivity: contentContext.onActivity,
-                requestFingerprint: fingerprintGenerationValue({ contentInputFingerprint, purpose: 'native-render-repair' }),
-                pageId: safeOutline.id, sectionId: safeOutline.lectureSectionId, purpose: 'repair',
-                onQueued: contentContext.onQueued,
-                onResponse: (response) => options.onAuthoringResponse?.({ ...response, source: 'native-render-repair' }),
-              }) : contentAiCall;
-              const response = await call(system, manuscript
-                ? `${user}\n\n已确认的实际口播（仅供理解展示内容，不得重新创作、追加案例或改变条件；${safeOutline.teachingBrief?.referenceSourceIds !== undefined ? "页面事实直接依据提供的教材与非教材原始资料，已确认页面计划决定范围" : "页面仍直接依据提供的教材原文"}）：\n${JSON.stringify(manuscript.segments.map(({ text }) => text))}`
-                : user, images);
-              rawTeachingSlide = response;
-              return response;
-            };
-            nativeRepairAiCall = trackedContentAiCall;
-            let generated: GeneratedSceneContent | null;
-            try {
-              generated = await generateSceneContent(
-                safeOutline,
-                independentNarration && !visualProjection ? withTeachingSlideGuidance(trackedContentAiCall, safeOutline, (response) => {
-                  rawTeachingSlide = response;
-                }, options.teachingAuthoringKnowledge ?? options.sourceKnowledgePoints) : trackedContentAiCall,
-                {
-                agents, languageDirective, userRequirements: requirements,
-                singlePassQuiz: true, quizNarrationContext: prepared.quizNarrationContext,
-                sourceEvidence: options.sourceEvidence, sourceKnowledgePoints: options.sourceKnowledgePoints,
-                teachingAuthoringKnowledge: options.teachingAuthoringKnowledge,
-                sourceSequenceContracts: sourceContracts,
-                referenceMaterials: input.referenceMaterials,
-                assignedImages: pageTextbookImages,
-                imageMapping: pageTextbookImages.length
-                  ? Object.fromEntries(pageTextbookImages.map((image) => [image.id, image.src]))
-                  : undefined,
-                pblProfile: requirements.pblProfile, allowProceduralSkill: vocationalActive,
-                componentAuthoring: safeOutline.type === 'slide',
-                visualProjection,
-                slideAuthoring: 'native',
-                textMeasure: measureAuthoredSlideText,
-                pageCapacityAssessment: measured,
-                onFailure: (failure) => { firstDraftDiagnostic.failure = failure; },
-                signal: options.signal, visionEnabled: contentCall.vision,
-                languageModel: contentCall.model, thinkingConfig: contentCall.thinking,
-                ...(websiteReferenceContext ? { websiteReferenceContext } : {}),
-                },
-              );
-            } catch (error) {
-              if (error instanceof Error && /(?:Quiz .* (?:returned|has|cannot cover|does not cover)|table (?:data|cell|column))/i.test(error.message)) {
-                throw invalidGeneratedOutput(error, `Scene "${safeOutline.title}" returned invalid content`);
-              }
-              throw error;
-            }
-            if (!generated || !isGeneratedSceneContent(generated, safeOutline.type)) {
-              const failure = reportedFirstDraftFailure();
-              if (safeOutline.type === 'slide'
-                && (failure?.category === 'page-capacity' || failure?.category === 'section-overload')) {
-                throw new SectionCapacityRecoveryError(safeOutline.lectureSectionId ?? safeOutline.id,
-                  { outlineId: safeOutline.id, category: failure.category,
-                    detail: failure.detail ?? '完整教学内容超出实测页面容量',
-                    ...(failure.requestedPageCount ? { requestedPageCount: failure.requestedPageCount } : {}) },
-                  pageInputFingerprint);
-              }
-              throw invalidGeneratedOutput(
-                new Error(reportedFirstDraftFailure()?.detail ?? 'missing required page content structure'),
-                `Scene "${safeOutline.title}" returned invalid content`,
-              );
-            }
-            if (safeOutline.type === 'slide' && safeOutline.teachingBrief?.pptPlanningVersion !== 'joint-native-pages-4615-v1') {
-              const slide = generated as GeneratedSlideContent;
-              for (const [pageIndex, page] of [slide, ...(slide.continuationPages ?? [])].entries()) {
-                const layout = await auditSlideLayout(page, `${safeOutline.id}:draft-${pageIndex + 1}`);
-                if (layout.status !== 'checked') {
-                  recordQualityDiagnostic(`First-draft rendered layout audit unavailable for "${safeOutline.title}": ${layout.reason ?? 'unknown reason'}`);
-                  continue;
+          const adoptedTextbookImages = textbookImagesForOutline(safeOutline, input.textbookImages);
+          const generateWithTextbookImages = async () => {
+            throwIfAborted(options.signal);
+            const pageTextbookImages = adoptedTextbookImages.length && options.loadTextbookImages
+              ? await options.loadTextbookImages(adoptedTextbookImages, safeOutline) : adoptedTextbookImages;
+            throwIfAborted(options.signal);
+            let rawTeachingSlide: string | undefined;
+            let nativeRepairAiCall: AICallFn | undefined;
+            let nativeRenderRepairActive = false;
+            const firstDraftDiagnostic: { failure?: { code: string; detail?: string; category?: 'layout-conflict' | 'page-capacity' | 'section-overload'; requestedPageCount?: number } } = {};
+            const reportedFirstDraftFailure = () => firstDraftDiagnostic.failure;
+            content = await validateAuthoringResponse(safeOutline, 'content', contentInputFingerprint, async () => {
+              const contentAiCall = capacityGuidedCall;
+              const trackedContentAiCall: AICallFn = async (system, user, images) => {
+                const manuscript = safeOutline.type !== 'quiz' && safeOutline.teachingBrief?.manuscript
+                  ? bindTeachingManuscript(safeOutline, options.teachingManuscripts ?? []) : undefined;
+                // This explicit geometry patch has its own durable section
+                // reservation. Keep the provider and activity tracking, while
+                // leaving the completed first-authoring attempt counter intact.
+                const call = nativeRenderRepairActive ? withCourseGenerationAiCallContext(contentCall.aiCall, {
+                  attemptsStarted: 0, onStarted: contentContext.onStarted, onActivity: contentContext.onActivity,
+                  requestFingerprint: fingerprintGenerationValue({ contentInputFingerprint, purpose: 'native-render-repair' }),
+                  pageId: safeOutline.id, sectionId: safeOutline.lectureSectionId, purpose: 'repair',
+                  onQueued: contentContext.onQueued,
+                  onResponse: (response) => options.onAuthoringResponse?.({ ...response, source: 'native-render-repair' }),
+                }) : contentAiCall;
+                const response = await call(system, manuscript
+                  ? `${user}\n\n已确认的实际口播（仅供理解展示内容，不得重新创作、追加案例或改变条件；${safeOutline.teachingBrief?.referenceSourceIds !== undefined ? "页面事实直接依据提供的教材与非教材原始资料，已确认页面计划决定范围" : "页面仍直接依据提供的教材原文"}）：\n${JSON.stringify(manuscript.segments.map(({ text }) => text))}`
+                  : user, images);
+                rawTeachingSlide = response;
+                return response;
+              };
+              nativeRepairAiCall = trackedContentAiCall;
+              let generated: GeneratedSceneContent | null;
+              try {
+                generated = await generateSceneContent(
+                  safeOutline,
+                  independentNarration && !visualProjection ? withTeachingSlideGuidance(trackedContentAiCall, safeOutline, (response) => {
+                    rawTeachingSlide = response;
+                  }, options.teachingAuthoringKnowledge ?? options.sourceKnowledgePoints) : trackedContentAiCall,
+                  {
+                  agents, languageDirective, userRequirements: requirements,
+                  singlePassQuiz: true, quizNarrationContext: prepared.quizNarrationContext,
+                  sourceEvidence: options.sourceEvidence, sourceKnowledgePoints: options.sourceKnowledgePoints,
+                  teachingAuthoringKnowledge: options.teachingAuthoringKnowledge,
+                  sourceSequenceContracts: sourceContracts,
+                  referenceMaterials: input.referenceMaterials,
+                  assignedImages: pageTextbookImages,
+                  imageMapping: pageTextbookImages.length
+                    ? Object.fromEntries(pageTextbookImages.map((image) => [image.id, image.src]))
+                    : undefined,
+                  pblProfile: requirements.pblProfile, allowProceduralSkill: vocationalActive,
+                  componentAuthoring: safeOutline.type === 'slide',
+                  visualProjection,
+                  slideAuthoring: 'native',
+                  textMeasure: measureAuthoredSlideText,
+                  pageCapacityAssessment: measured,
+                  onFailure: (failure) => { firstDraftDiagnostic.failure = failure; },
+                  signal: options.signal, visionEnabled: contentCall.vision,
+                  languageModel: contentCall.model, thinkingConfig: contentCall.thinking,
+                  ...(websiteReferenceContext ? { websiteReferenceContext } : {}),
+                  },
+                );
+              } catch (error) {
+                if (error instanceof Error && /(?:Quiz .* (?:returned|has|cannot cover|does not cover)|table (?:data|cell|column))/i.test(error.message)) {
+                  throw invalidGeneratedOutput(error, `Scene "${safeOutline.title}" returned invalid content`);
                 }
-                const severe = (layout.findings ?? []).filter((finding) =>
-                  /:(?:overflow|box-overflow|invisible-text|small-type|overlap-|collision-|occluded-)/.test(finding.id));
-                if (severe.length) {
-                  const detail = severe.map((finding) =>
-                    `${finding.title}: ${finding.evidence}${finding.elementId ? ` (${finding.elementId})` : ''}`,
-                  ).join('; ');
-                  recordQualityDiagnostic(`${safeOutline.title}：页面 ${pageIndex + 1} 排版诊断：${detail}`);
+                throw error;
+              }
+              if (!generated || !isGeneratedSceneContent(generated, safeOutline.type)) {
+                const failure = reportedFirstDraftFailure();
+                // No provider request exists when the generator cannot load its
+                // runtime template. Keep this a deployment failure, rather than
+                // rejecting model output or spending a content-repair budget.
+                if (failure?.code === 'prompt-unavailable') {
+                  throw Object.assign(new Error('课程生成所需的运行模板不可用；已保存内容保留，恢复系统组件后可继续生成。'), {
+                    code: 'COURSE_GENERATION_PROMPT_UNAVAILABLE', isRetryable: false,
+                  });
+                }
+                if (safeOutline.type === 'slide'
+                  && (failure?.category === 'page-capacity' || failure?.category === 'section-overload')) {
+                  throw new SectionCapacityRecoveryError(safeOutline.lectureSectionId ?? safeOutline.id,
+                    { outlineId: safeOutline.id, category: failure.category,
+                      detail: failure.detail ?? '完整教学内容超出实测页面容量',
+                      ...(failure.requestedPageCount ? { requestedPageCount: failure.requestedPageCount } : {}) },
+                    pageInputFingerprint);
+                }
+                throw invalidGeneratedOutput(
+                  new Error(reportedFirstDraftFailure()?.detail ?? 'missing required page content structure'),
+                  `Scene "${safeOutline.title}" returned invalid content`,
+                );
+              }
+              if (safeOutline.type === 'slide' && safeOutline.teachingBrief?.pptPlanningVersion !== 'joint-native-pages-4615-v1') {
+                const slide = generated as GeneratedSlideContent;
+                for (const [pageIndex, page] of [slide, ...(slide.continuationPages ?? [])].entries()) {
+                  const layout = await auditSlideLayout(page, `${safeOutline.id}:draft-${pageIndex + 1}`);
+                  if (layout.status !== 'checked') {
+                    recordQualityDiagnostic(`First-draft rendered layout audit unavailable for "${safeOutline.title}": ${layout.reason ?? 'unknown reason'}`);
+                    continue;
+                  }
+                  const severe = (layout.findings ?? []).filter((finding) =>
+                    /:(?:overflow|box-overflow|invisible-text|small-type|overlap-|collision-|occluded-|connector-)/.test(finding.id));
+                  if (severe.length) {
+                    const detail = severe.map((finding) =>
+                      `${finding.title}: ${finding.evidence}${finding.elementId ? ` (${finding.elementId})` : ''}`,
+                    ).join('; ');
+                    recordQualityDiagnostic(`${safeOutline.title}：页面 ${pageIndex + 1} 排版诊断：${detail}`);
+                  }
                 }
               }
+              return generated;
+            });
+            if (pageTextbookImages.length && content && 'elements' in content) {
+              const publicByTemporarySource = new Map(pageTextbookImages.flatMap((image) =>
+                image.publicSrc && image.publicSrc !== image.src ? [[image.src, image.publicSrc] as const] : [],
+              ));
+              if (publicByTemporarySource.size) {
+                const resolveImages = (page: GeneratedSlideContent): GeneratedSlideContent => ({
+                  ...page,
+                  elements: page.elements.map((element) => element.type === 'image'
+                    && typeof element.src === 'string' && publicByTemporarySource.has(element.src)
+                    ? { ...element, src: publicByTemporarySource.get(element.src)! } : element),
+                  ...(page.continuationPages ? { continuationPages: page.continuationPages.map(resolveImages) } : {}),
+                });
+                content = resolveImages(content);
+              }
             }
-            return generated;
-          });
-          if (pageTextbookImages.length && content && 'elements' in content) {
-            const publicByTemporarySource = new Map(pageTextbookImages.flatMap((image) =>
-              image.publicSrc && image.publicSrc !== image.src ? [[image.src, image.publicSrc] as const] : [],
-            ));
-            if (publicByTemporarySource.size) {
-              const resolveImages = (page: GeneratedSlideContent): GeneratedSlideContent => ({
-                ...page,
-                elements: page.elements.map((element) => element.type === 'image'
-                  && typeof element.src === 'string' && publicByTemporarySource.has(element.src)
-                  ? { ...element, src: publicByTemporarySource.get(element.src)! } : element),
-                ...(page.continuationPages ? { continuationPages: page.continuationPages.map(resolveImages) } : {}),
-              });
-              content = resolveImages(content);
+            if (independentNarration && rawTeachingSlide && 'elements' in content
+              && !content.displayItems?.length && !content.presentationProjection) {
+              content = restoreTeachingSemanticElementIds(content, rawTeachingSlide, safeOutline);
             }
-          }
-          if (independentNarration && rawTeachingSlide && 'elements' in content
-            && !content.displayItems?.length && !content.presentationProjection) {
-            content = restoreTeachingSemanticElementIds(content, rawTeachingSlide, safeOutline);
-          }
-          // Save the usable, public-media-bound original before any optional
-          // provider/persistence work. A repair failure can never lose it;
-          // restored content above bypasses repair and further model calls.
-          const nativeRepairAudit = safeOutline.type === 'slide' && 'elements' in content
-            && safeOutline.teachingBrief?.pptPlanningVersion === 'joint-native-pages-4615-v1'
-            ? await auditSlideLayout(content, safeOutline.id) : undefined;
-          const originalRenderDiagnostics = nativeRepairAudit?.status === 'unavailable'
-            ? [`${safeOutline.title}：首稿实际渲染计量不可用：${nativeRepairAudit.reason ?? '未知原因'}`]
-            : (nativeRepairAudit?.findings ?? []).filter((finding) =>
-              /:(?:overflow|box-overflow|invisible-text|small-type|overlap-|collision-|occluded-)/.test(finding.id))
-              .map((finding) => `${safeOutline.title}：首稿排版诊断：${finding.title}：${finding.evidence}`);
-          await saveStage('content', { content: 'elements' in content && originalRenderDiagnostics.length
-            ? { ...content, qualityDiagnostics: [...new Set([...(content.qualityDiagnostics ?? []), ...originalRenderDiagnostics])] }
-            : content }, contentInputFingerprint);
-          if (safeOutline.type === 'slide' && 'elements' in content && nativeRepairAiCall
-            && safeOutline.teachingBrief?.pptPlanningVersion === 'joint-native-pages-4615-v1') {
-            const sectionId = safeOutline.lectureSectionId ?? safeOutline.id;
-            const checkpoint: NativeRenderRepairCheckpoint = { schemaVersion: 1, policy: NATIVE_RENDER_REPAIR_POLICY,
-              sectionId, sectionPlanFingerprint: nativeRenderSectionFingerprint.get(sectionId)!,
-              modelFingerprint: generationModelFingerprint, pageId: safeOutline.id,
-              canvasFingerprint: fingerprintGenerationValue(content), status: 'claimed' };
-            nativeRenderRepairActive = true;
-            const repaired = await repairNativeRenderOnce({ outline: safeOutline, content, aiCall: nativeRepairAiCall,
-              initialAudit: nativeRepairAudit, signal: options.signal, claimAttempt: () => claimNativeRenderRepair(checkpoint) });
-            for (const diagnostic of repaired.diagnostics) recordQualityDiagnostic(diagnostic);
-            if (repaired.attempted) {
-              const { content: candidate, adopted, diagnostics, patch, initialAudit, finalAudit } = repaired;
-              await options.onNativeRenderRepairCheckpoint?.({ ...checkpoint, status: 'completed',
-                result: { content: candidate, adopted, diagnostics, ...(patch ? { patch } : {}), initialAudit, finalAudit } });
+            // Save the usable, public-media-bound original before any optional
+            // provider/persistence work. A repair failure can never lose it;
+            // restored content above bypasses repair and further model calls.
+            const nativeRepairAudit = safeOutline.type === 'slide' && 'elements' in content
+              && safeOutline.teachingBrief?.pptPlanningVersion === 'joint-native-pages-4615-v1'
+              ? await auditSlideLayout(content, safeOutline.id) : undefined;
+            const originalRenderDiagnostics = nativeRepairAudit?.status === 'unavailable'
+              ? [`${safeOutline.title}：首稿实际渲染计量不可用：${nativeRepairAudit.reason ?? '未知原因'}`]
+              : (nativeRepairAudit?.findings ?? []).filter((finding) =>
+                /:(?:overflow|box-overflow|invisible-text|small-type|overlap-|collision-|occluded-|connector-)/.test(finding.id))
+                .map((finding) => `${safeOutline.title}：首稿排版诊断：${finding.title}：${finding.evidence}`);
+            await saveStage('content', { content: 'elements' in content && originalRenderDiagnostics.length
+              ? { ...content, qualityDiagnostics: [...new Set([...(content.qualityDiagnostics ?? []), ...originalRenderDiagnostics])] }
+              : content }, contentInputFingerprint);
+            if (safeOutline.type === 'slide' && 'elements' in content && nativeRepairAiCall
+              && safeOutline.teachingBrief?.pptPlanningVersion === 'joint-native-pages-4615-v1') {
+              const sectionId = safeOutline.lectureSectionId ?? safeOutline.id;
+              const checkpoint: NativeRenderRepairCheckpoint = { schemaVersion: 1, policy: NATIVE_RENDER_REPAIR_POLICY,
+                sectionId, sectionPlanFingerprint: nativeRenderSectionFingerprint.get(sectionId)!,
+                modelFingerprint: generationModelFingerprint, pageId: safeOutline.id,
+                canvasFingerprint: fingerprintGenerationValue(content), status: 'claimed' };
+              nativeRenderRepairActive = true;
+              const repaired = await repairNativeRenderOnce({ outline: safeOutline, content, aiCall: nativeRepairAiCall,
+                initialAudit: nativeRepairAudit, signal: options.signal, claimAttempt: () => claimNativeRenderRepair(checkpoint) });
+              for (const diagnostic of repaired.diagnostics) recordQualityDiagnostic(diagnostic);
+              if (repaired.attempted) {
+                const { content: candidate, adopted, diagnostics, patch, initialAudit, finalAudit } = repaired;
+                await options.onNativeRenderRepairCheckpoint?.({ ...checkpoint, status: 'completed',
+                  result: { content: candidate, adopted, diagnostics, ...(patch ? { patch } : {}), initialAudit, finalAudit } });
+              }
+              content = { ...repaired.content, qualityDiagnostics: [...new Set([
+                ...(repaired.content.qualityDiagnostics ?? []), ...repaired.diagnostics,
+                ...(repaired.adopted === 'original' ? originalRenderDiagnostics : []),
+              ])] };
+              await saveStage('content', { content }, contentInputFingerprint);
             }
-            content = { ...repaired.content, qualityDiagnostics: [...new Set([
-              ...(repaired.content.qualityDiagnostics ?? []), ...repaired.diagnostics,
-              ...(repaired.adopted === 'original' ? originalRenderDiagnostics : []),
-            ])] };
-            await saveStage('content', { content }, contentInputFingerprint);
-          }
+          };
+          if (adoptedTextbookImages.length && options.withTextbookImageSession) {
+            await options.withTextbookImageSession(generateWithTextbookImages);
+          } else await generateWithTextbookImages();
         }
+        if (!content) throw invalidGeneratedOutput(new Error('missing compiled content after authoring'),
+          `Scene "${safeOutline.title}" returned invalid content`);
         completePageStage(index, 'content');
         return content;
       };
@@ -2410,7 +2585,7 @@ async function generateClassroomInternal(
       ]);
       if (contentResult.status === 'rejected') throw contentResult.reason;
       if (narrationResult.status === 'rejected') throw narrationResult.reason;
-      const content = contentResult.value;
+      let content = contentResult.value;
       const teachingNarration = narrationResult.value;
       for (const diagnostic of teachingNarration?.diagnostics ?? []) {
         recordQualityDiagnostic(`${safeOutline.title}：${diagnostic}`);
@@ -2423,10 +2598,34 @@ async function generateClassroomInternal(
       } else if ('questions' in content) {
         for (const diagnostic of content.qualityDiagnostics ?? []) recordQualityDiagnostic(`${safeOutline.title}：${diagnostic}`);
       }
+      const assembleWarmupScene = (speech: Action[]): Scene | undefined => {
+        const store = createInMemoryStore(stage);
+        const id = createSceneWithActions(safeOutline, content, speech, createStageAPI(store));
+        return store.getState().scenes.find(scene => scene.id === id);
+      };
+      if (!animationTeachingPage && options.resourceClassroomId && input.resourcePipelineVersion === 'section-resource-pipeline-v1'
+        && 'elements' in content && !content.continuationPages?.length) {
+        startPageAssetWarmup(safeOutline, 'image', assembleWarmupScene([]));
+      }
       if (prepared.contentOnly) return { outline: safeOutline, content, index };
       throwIfAborted(options.signal);
+      if (options.resourceClassroomId && input.resourcePipelineVersion === 'section-resource-pipeline-v1'
+        && manuscriptVisualActions && teachingNarration && 'elements' in content && !content.continuationPages?.length) {
+        const finalSceneId = identityCheckpoint && isUsableCompletedScene(identityCheckpoint, safeOutline.type)
+          && (!usesFirstPassNarration || identityCheckpoint.narrationRevision === COURSE_GENERATION_POLICY_VERSION)
+          ? identityCheckpoint.id : !identityCheckpoint ? `page-${fingerprintGenerationValue(safeOutline.id).slice(0, 20)}` : undefined;
+        if (finalSceneId) {
+          const temporary = assembleWarmupScene(teachingNarration.segments.map(segment => ({
+            id: segment.id, type: 'speech' as const, text: segment.text,
+          })));
+          if (temporary) startPageAssetWarmup(safeOutline, 'tts', identityCheckpoint
+            ? reusePersistedSceneAssets({ ...temporary, id: finalSceneId }, identityCheckpoint)
+            : { ...temporary, id: finalSceneId });
+        }
+      }
       const actionAiCall = await getSceneActionsAiCall();
       const actionOptions = {
+        enableInteractiveWhiteboard: input.enableInteractiveWhiteboard,
         ctx: buildNarrationContext(
           outlineContext,
           Math.max(0, outlineContext.findIndex((candidate) => candidate.id === safeOutline.id)),
@@ -2476,14 +2675,17 @@ async function generateClassroomInternal(
         }))];
       const contextualActionAiCall = recordStageAuthoringResponse(withCourseGenerationAiCallContext(
         actionAiCall, await pageCallContext(index, 'actions', actionInputFingerprint, legacyActionInputFingerprint),
-      ), safeOutline, 'actions', actionInputFingerprint, 'scene-actions', [], reasoningPolicy || teachingAnimationPolicy ? actionInputFingerprint : undefined);
+      ), safeOutline, 'actions', actionInputFingerprint, 'scene-actions', [],
+        reasoningPolicy || teachingAnimationPolicy ? actionInputFingerprint : undefined, compatibleOutlines);
       const whiteboardRepairFingerprint = fingerprintGenerationValue({ actionInputFingerprint,
         whiteboardRepairPolicy: teachingAnimationPolicy ? `${input.teachingAnimationPolicy}-local-repair` : 'reasoning-board-v1-local-repair' });
       // A bounded local repair is its own durable request. Reusing the initial
       // context would replay its saved draft or spend an already-started budget.
       const repairAiCall: AICallFn | undefined = reasoningPolicy || teachingAnimationPolicy ? async (system, prompt, images) => {
-        const repairContext = await pageCallContext(index, 'actions', whiteboardRepairFingerprint, undefined,
-          { kind: 'local-repair', parentInputFingerprint: actionInputFingerprint });
+        let repairContext: Awaited<ReturnType<typeof pageCallContext>>;
+        try { repairContext = await pageCallContext(index, 'actions', whiteboardRepairFingerprint, undefined,
+          { kind: 'local-repair', parentInputFingerprint: actionInputFingerprint }); }
+        catch (error) { throw Object.assign(new Error(`Could not read the repair request state: ${error instanceof Error ? error.message : String(error)}`, { cause: error }), { code: 'LLM_REPAIR_CONTEXT_PERSISTENCE_FAILED', isRetryable: false }); }
         const call = withCourseGenerationAiCallContext(actionAiCall, { ...repairContext,
           purpose: 'repair',
           onResponse: (response) => repairContext.onResponse({ ...response, source: teachingAnimationPolicy ? 'scene-teaching-animation-repair' : 'scene-whiteboard-repair' }),
@@ -2503,29 +2705,68 @@ async function generateClassroomInternal(
         ? restoreTeachingAnimationResources((restoredActionsPayload as { teachingAnimations?: unknown }).teachingAnimations, actions, input.teachingAnimationPolicy)
         : undefined;
       if (teachingAnimationPolicy && manuscriptVisualActions && actions && adoptedAnimations === undefined) actions = null;
+      const restoredAnimationState = (restoredActionsPayload as { teachingAnimationGeneration?: import('../teaching-animation/types').TeachingAnimationGenerationState } | null)?.teachingAnimationGeneration;
+      // A crash after saving a playable draft resumes the separately identified
+      // repair using the saved raw response; it never purchases that draft again.
+      if (teachingAnimationPolicy && restoredAnimationState?.stage === 'first-draft') actions = null;
       const restoredActionsValid = actions !== null;
+      let adoptedAnimationState = teachingAnimationPolicy ? restoredAnimationState : undefined;
+      let adoptedAnimationAudits = teachingAnimationPolicy ? (restoredActionsPayload as { teachingAnimationAudits?: import('../teaching-animation/types').TeachingAnimationBrowserAudit[] } | null)?.teachingAnimationAudits : undefined;
       const savedAnimationDiagnostics = restoredActionsPayload && typeof restoredActionsPayload === 'object'
         ? (restoredActionsPayload as { teachingAnimationDiagnostics?: unknown }).teachingAnimationDiagnostics : undefined;
-      let adoptedAnimationDiagnostics = actions && Array.isArray(savedAnimationDiagnostics)
+      let adoptedAnimationDiagnostics = teachingAnimationPolicy && actions && Array.isArray(savedAnimationDiagnostics)
         ? savedAnimationDiagnostics.filter((value): value is string => typeof value === 'string') : [];
       for (const diagnostic of adoptedAnimationDiagnostics) recordQualityDiagnostic(`${safeOutline.title}：${diagnostic}`);
       let adoptedToolPlan = actions && restoredActionsPayload && typeof restoredActionsPayload === 'object'
         ? (restoredActionsPayload as { teachingToolPlan?: SceneOutline['teachingToolPlan'] }).teachingToolPlan
         : undefined;
+      if (manuscriptVisualActions && teachingNarration && 'elements' in content && !content.continuationPages?.length) {
+        // Visual authors return guidance only. An existing action checkpoint
+        // supplies its actual speech; fresh authors use the already bound and
+        // normalized immutable manuscript. Slide assembly adds empty pauses.
+        const speech = actions ? actions.flatMap(action => action.type === 'speech' ? [{ text: action.text }] : [])
+          : teachingNarration.segments.map(segment => ({ text: segment.text }));
+        const providerId = String((safeOutline.timingPlan ?? ttsTimingSelection).providerId ?? '');
+        const maxLength = TTS_MAX_TEXT_LENGTH[providerId as keyof typeof TTS_MAX_TEXT_LENGTH];
+        const speechStaysUnsplit = !input.enableTTS || safeOutline.ttsPolicy === 'none'
+          || Boolean(providerId && providerId !== 'default' && Object.hasOwn(TTS_PROVIDERS, providerId)
+            && (!maxLength || speech.every(segment => segment.text.length <= maxLength)));
+        // Long GLM speech is split around animation anchors at asset binding.
+        // Unknown/default providers and specialized pages wait for real output.
+        if (speechStaysUnsplit) recordTeachingEvidence(safeOutline, speech, true);
+      }
       if (!actions && safeOutline.type !== 'quiz' && (safeOutline.teachingBrief?.manuscript || teachingAnimationPolicy && independentNarration) && teachingNarration) {
         // Speech is already authored and teacher-editable. Even resource pages
         // execute that exact body; an action model must not rewrite it.
         if ('elements' in content) {
+          const slideContent = content;
           const compiled = manuscriptVisualActions
             ? await validateAuthoringResponse(safeOutline, 'actions', actionInputFingerprint,
-                () => generateManuscriptVisualActions({ outline: safeOutline, content, narration: teachingNarration,
+                () => generateManuscriptVisualActions({ outline: safeOutline, content: slideContent, narration: teachingNarration,
+                  enableInteractiveWhiteboard: input.enableInteractiveWhiteboard,
                   aiCall: contextualActionAiCall, repairAiCall, teachingSourceContext: visualSourceContext, reasoningPolicy,
                   demonstrationPolicy: input.whiteboardDemonstrationPolicy === 'demonstration-board-v1',
-                  teachingAnimationPolicy: input.teachingAnimationPolicy }))
+                  teachingAnimationPolicy: input.teachingAnimationPolicy,
+                  teachingAnimationAuthoringVersion: input.teachingAnimationAuthoringVersion,
+                  ...(['teaching-animation-v5', 'teaching-animation-v6'].includes(input.teachingAnimationPolicy ?? '') ? {
+                    auditAnimation: (resource: TeachingAnimationResource) => auditTeachingAnimationInBrowser(resource, {
+                      signal: options.signal,
+                      previousAudit: adoptedAnimationAudits?.find(audit => audit.resourceId === resource.id),
+                    }),
+                  } : {}),
+                  onFirstDraft: async (draft) => {
+                    throwIfAborted(options.signal);
+                    await saveStage('actions', { actions: draft.actions, teachingAnimations: draft.teachingAnimations ?? [],
+                      teachingAnimationDiagnostics: draft.issues.map((issue) => issue.message),
+                      teachingAnimationGeneration: draft.teachingAnimationGeneration, visualActionRevision: visualActionVersion,
+                      ...(draft.teachingToolPlan ? { teachingToolPlan: draft.teachingToolPlan } : {}) }, actionInputFingerprint);
+                  } }))
             : compileTeachingNarrationActions({ outline: safeOutline, content, narration: teachingNarration });
           actions = compiled.actions;
           adoptedToolPlan = compiled.teachingToolPlan;
           adoptedAnimations = compiled.teachingAnimations;
+          adoptedAnimationState = compiled.teachingAnimationGeneration;
+          adoptedAnimationAudits = compiled.teachingAnimationAudits;
           if (teachingAnimationPolicy) adoptedAnimationDiagnostics = [...new Set(compiled.issues.map((issue) => issue.message))];
           for (const issue of compiled.issues) recordQualityDiagnostic(`${safeOutline.title}：${issue.message}`);
         } else {
@@ -2586,11 +2827,55 @@ async function generateClassroomInternal(
           return generated;
         });
       }
+      if (input.enableInteractiveWhiteboard === false) {
+        actions = withoutInteractiveWhiteboard({ actions }).actions;
+        adoptedToolPlan = adoptedToolPlan?.filter((plan) => plan.tool !== 'whiteboard');
+      }
       if (!manuscriptVisualActions && !restoredActionsValid) {
         await saveStage('actions', { actions }, actionInputFingerprint);
       }
-      completePageStage(index, 'actions');
+      if (!animationTeachingPage) completePageStage(index, 'actions');
       throwIfAborted(options.signal);
+
+      if (animationTeachingPage) {
+        const executableAnimations = adoptedAnimations?.length ? planTeachingAnimations({ actions,
+          teachingAnimations: adoptedAnimations }).resources : [];
+        if (!adoptedAnimations?.length || executableAnimations.length !== adoptedAnimations.length) {
+          throw Object.assign(new Error(`互动白板页面“${safeOutline.title}”缺少可播放的动画，已保留讲稿与动画草稿。`), {
+            code: 'TEACHING_ANIMATION_PAGE_RESOURCE_MISSING', isRetryable: false,
+          });
+        }
+        const reorderedAnimations = fingerprintGenerationValue(adoptedAnimations)
+          !== fingerprintGenerationValue(executableAnimations.map(({ resource }) => resource));
+        adoptedAnimations = executableAnimations.map(({ resource }) => resource);
+        // Make the playable animation durable before invoking Chromium or
+        // media storage. A failed poster must never repurchase that animation.
+        if (!restoredActionsValid || reorderedAnimations) await saveStage('actions', { actions,
+          teachingAnimations: adoptedAnimations, visualActionRevision: visualActionVersion,
+          ...(adoptedAnimationDiagnostics.length ? { teachingAnimationDiagnostics: adoptedAnimationDiagnostics } : {}),
+          ...(adoptedAnimationState ? { teachingAnimationGeneration: adoptedAnimationState } : {}),
+          ...(adoptedAnimationAudits ? { teachingAnimationAudits: adoptedAnimationAudits } : {}),
+          ...(adoptedToolPlan ? { teachingToolPlan: adoptedToolPlan } : {}) }, actionInputFingerprint);
+        completePageStage(index, 'actions');
+        const animationFingerprint = fingerprintGenerationValue(adoptedAnimations);
+        const posterPayload = await loadStage('content', animationContentFingerprint);
+        const savedPoster = posterPayload && typeof posterPayload === 'object'
+          && 'teachingAnimationFingerprint' in posterPayload
+          && posterPayload.teachingAnimationFingerprint === animationFingerprint
+          && 'content' in posterPayload && isGeneratedSceneContent(posterPayload.content, 'slide')
+          && 'elements' in posterPayload.content && isTeachingAnimationPosterSlide(posterPayload.content, adoptedAnimations)
+          ? posterPayload.content : null;
+        await reportPageStage(index, safeOutline.title, 'content');
+        content = savedPoster ?? await createTeachingAnimationPosterSlide({ outline: safeOutline,
+          resources: adoptedAnimations, resourceClassroomId: options.resourceClassroomId, signal: options.signal });
+        if (!('elements' in content) || !isTeachingAnimationPosterSlide(content, adoptedAnimations)) throw Object.assign(
+          new Error(`互动白板页面“${safeOutline.title}”未生成最终静态画面。`), {
+            code: 'TEACHING_ANIMATION_PAGE_POSTER_MISSING', isRetryable: false,
+          });
+        if (!savedPoster) await saveStage('content', { content,
+          teachingAnimationFingerprint: animationFingerprint }, animationContentFingerprint);
+        completePageStage(index, 'content');
+      }
 
       log.info(`Scene "${safeOutline.title}": ${actions.length} actions`);
       await reportPageStage(index, safeOutline.title, 'assembling');
@@ -2611,8 +2896,16 @@ async function generateClassroomInternal(
       let scene = usesFirstPassNarration
         ? { ...assembledScene, narrationRevision: COURSE_GENERATION_POLICY_VERSION }
         : assembledScene;
+      if (scene.content.type === 'slide' && scene.content.canvas.relationshipPresentation) {
+        const bound = bindRelationshipPresentationToSpeech(scene.content.canvas, scene.actions ?? []);
+        scene = { ...scene, type: 'slide', content: { ...scene.content, canvas: bound.slide } };
+        for (const diagnostic of bound.diagnostics) recordQualityDiagnostic(`${safeOutline.title}：${diagnostic}`);
+      }
       if (manuscriptVisualActions) scene = { ...scene, visualActionRevision: visualActionVersion };
+      if (animationTeachingPage) scene = { ...scene, teachingSurface: 'animation' };
       if (teachingAnimationPolicy && manuscriptVisualActions) scene = { ...scene, teachingAnimations: adoptedAnimations ?? [],
+        ...(adoptedAnimationState ? { teachingAnimationGeneration: adoptedAnimationState } : {}),
+        ...(adoptedAnimationAudits ? { teachingAnimationAudits: adoptedAnimationAudits } : {}),
         ...(adoptedAnimationDiagnostics.length ? { teachingAnimationDiagnostics: adoptedAnimationDiagnostics } : {}) };
       // The section stages above compile and persist the current content and narration.
       // Reassembly still represents the same page. Retain its stable identity
@@ -2624,6 +2917,11 @@ async function generateClassroomInternal(
           scene.actions = calibrateGeneratedVisualCues({ outline: safeOutline, elements: scene.content.canvas.elements, actions: scene.actions ?? [] });
         }
       }
+      if (!identityCheckpoint && options.resourceClassroomId
+        && input.resourcePipelineVersion === 'section-resource-pipeline-v1') {
+        scene = { ...scene, id: `page-${fingerprintGenerationValue(safeOutline.id).slice(0, 20)}` };
+      }
+      if (input.enableInteractiveWhiteboard === false) scene = withoutInteractiveWhiteboard(scene);
       for (const plan of executionOutline.teachingToolPlan ?? []) {
         for (const diagnostic of findWhiteboardPlanIssues(plan, scene.actions ?? [], undefined, scene.teachingAnimations)) {
           recordQualityDiagnostic(`${safeOutline.title}：${diagnostic}`);
@@ -2633,6 +2931,8 @@ async function generateClassroomInternal(
         await saveStage('actions', { actions: scene.actions,
           ...(teachingAnimationPolicy ? { teachingAnimations: scene.teachingAnimations ?? [] } : {}),
           ...(scene.teachingAnimationDiagnostics?.length ? { teachingAnimationDiagnostics: scene.teachingAnimationDiagnostics } : {}),
+          ...(scene.teachingAnimationGeneration ? { teachingAnimationGeneration: scene.teachingAnimationGeneration } : {}),
+          ...(scene.teachingAnimationAudits ? { teachingAnimationAudits: scene.teachingAnimationAudits } : {}),
           ...(adoptedToolPlan ? { teachingToolPlan: adoptedToolPlan } : {}),
           ...(manuscriptVisualActions ? { visualActionRevision: visualActionVersion } : {}) }, actionInputFingerprint);
       }
@@ -2643,6 +2943,20 @@ async function generateClassroomInternal(
         generationModelFingerprint,
         pageInputFingerprint,
       );
+      if (options.resourceClassroomId && input.resourcePipelineVersion === 'section-resource-pipeline-v1') {
+        // The immutable body is durable before any paid assets start. Final
+        // assembly reuses this same namespace, speech IDs and provider receipts.
+        try {
+          await prepareClassroomPageAssets({ outline: executionOutline, scene, classroomId: stageId,
+            enableImageGeneration: Boolean(input.enableImageGeneration), enableTTS: Boolean(input.enableTTS),
+            ttsTimingSelection, signal: options.signal, prewarmed: pageAssetWarmups.get(safeOutline.id) });
+          corePreparedSceneIds.add(scene.id);
+        } finally {
+          await options.onSceneCompleted?.(safeOutline, scene, index, generationModelFingerprint, pageInputFingerprint);
+        }
+      }
+      recordTeachingEvidence(executionOutline, (scene.actions ?? []).flatMap(action =>
+        action.type === 'speech' ? [{ text: action.text }] : []));
       completePageStage(index, 'assembling');
       throwIfAborted(options.signal);
       generatedSceneDrafts += 1;
@@ -2658,7 +2972,8 @@ async function generateClassroomInternal(
         if (options.signal?.aborted) throw error;
         const message = error instanceof Error ? error.message : String(error);
         log.error(`Scene ${index + 1}/${outlines.length} "${safeOutline.title}" failed: ${message}`);
-        failPageStage(index, safeOutline.title, activePages.get(index)?.stage ?? 'content');
+        const failedStage = activePages.get(index)?.stage ?? 'content';
+        failPageStage(index, safeOutline.title, failedStage);
         await reportSceneProgress({
           step: 'generating_scenes',
           progress: completedSceneGenerationProgress(generatedSceneDrafts, outlines.length),
@@ -2670,15 +2985,61 @@ async function generateClassroomInternal(
         }).catch((progressError) => {
           log.warn('Could not persist the page-failure drain state:', progressError);
         });
-        throw contextualizeGenerationError(
+        throw Object.assign(contextualizeGenerationError(
           error,
           `Scene ${index + 1}/${outlines.length} "${safeOutline.title}" failed`,
-        );
+        ), { artifactId: safeOutline.id, stage: failedStage });
       } finally {
         if (pageHeartbeat) clearInterval(pageHeartbeat);
         activePages.delete(index);
       }
     };
+  // Local compiler/output failures retain their exact recovery target, while
+  // independent pages keep saving checkpoints. Every other error still uses
+  // the mapper's stop-and-drain boundary.
+  const failedLocalPages = new Set<string>();
+  let firstLocalFailure: unknown;
+  const captureLocalFailure = (error: unknown, pageIds: readonly string[]): boolean => {
+    if (options.signal?.aborted || !isLocalGenerationFailure(error, authoringInfrastructureErrors)) return false;
+    firstLocalFailure ??= error;
+    pageIds.forEach((id) => failedLocalPages.add(id));
+    return true;
+  };
+  const locally = async <T>(outline: SceneOutline, generate: () => Promise<T>): Promise<T | undefined> => {
+    if (failedLocalPages.has(outline.id)) return undefined;
+    try { return await generate(); }
+    catch (error) {
+      if (captureLocalFailure(error, [outline.id])) return undefined;
+      // Notify all overlapping dispatchers at the failing node, before a
+      // mapper waits for its already-sent siblings to persist their results.
+      if (streaming) readyFailure ??= error;
+      throw error;
+    }
+  };
+  const sectionIdentity = (outline: SceneOutline) => outline.lectureSectionId || outline.parentActivityId
+    || outline.activityId || outline.stageKey || '__course__';
+  const blockDependentPage = (outline: SceneOutline, index: number, stage: SceneGenerationCheckpointStage) => {
+    failedLocalPages.add(outline.id);
+    failPageStage(index, outline.title, stage);
+  };
+  // Ready pages do not occupy a content worker while their actions are queued
+  // or checked in Chromium. The model and browser pools own those resources.
+  const streaming = input.resourcePipelineVersion === 'section-resource-pipeline-v1';
+  type SceneDraft = Awaited<ReturnType<typeof generateSceneDraft>>;
+  const readyDrafts = new Map<string, Promise<SceneDraft | undefined>>();
+  let readyFailure: unknown;
+  const startReadyDraft = (outline: SceneOutline, index: number, prepared?: PreparedTeachingPage) => {
+    if (!streaming || readyDrafts.has(outline.id) || readyFailure !== undefined || failedLocalPages.has(outline.id)) return;
+    const task = locally(outline, () => generateSceneDraft(outline, index, '', prepared))
+      .catch((error: unknown) => { readyFailure ??= error; return undefined; });
+    readyDrafts.set(outline.id, task);
+  };
+  const drainReadyDrafts = async () => {
+    await Promise.all(readyDrafts.values());
+    // The last completed teaching page may have just made quiz inputs ready.
+    if (quizDraftsTask) await quizDraftsTask;
+    if (readyFailure !== undefined) throw readyFailure;
+  };
   // A quiz depends on completed speech, not merely on the intention to teach.
   // First create every ordinary slide in a section, then write that section's
   // narration as one continuous unit and split it back into page checkpoints.
@@ -2695,341 +3056,338 @@ async function generateClassroomInternal(
     || options.slideVisualProjection !== false && usesRestoredSlideAuthoring(applyOutlineFallbacks(outline, true, {
       allowProceduralSkill: vocationalActive, personalProject: requirements.pblProfile?.projectMode === 'personal',
     })));
-  const preparedContentDrafts = await mapWithConcurrencySettledOnError(contentPages, sceneConcurrency,
-    ({ outline, index }) => generateSceneDraft(outline, index, '', { contentOnly: true,
-      restoreCompletedScene: !narrationPageNumbers.has(index + 1) }),
-    { shouldContinue: () => !options.signal?.aborted });
-  const completedContentDrafts = new Map(preparedContentDrafts.flatMap((draft) => draft?.scene
-    ? [[draft.outline.id, draft] as const] : []));
+  type NarrationSectionPage = { outline: SceneOutline; index: number; content: GeneratedSlideContent };
   const preparedByIndex = new Map<number, PreparedTeachingPage>();
-  const contentById = new Map(preparedContentDrafts.flatMap((draft) => draft && !draft.scene ? [[draft.outline.id, draft.content] as const] : []));
-  const expanded = new Map(preparedContentDrafts.flatMap((draft) => draft && 'elements' in draft.content
-    && draft.content.continuationPages?.length
-    ? [[draft.outline.id, expandCompiledSlidePages(draft.outline, draft.content, options.teachingManuscripts)] as const] : []));
-  if (expanded.size) {
-    // A first response can compile into several complete canvases. Preserve
-    // all of them before writing speech; never drop or reauthor a continuation.
-    const oldOutlines = outlines;
-    const oldPositions = new Map(oldOutlines.map((page, index) => [page.id, index + 1]));
-    outlines = attachTtsTimingPlans(oldOutlines.flatMap((page) => expanded.get(page.id)?.map((part) => part.outline) ?? [page]), ttsTimingSelection, undefined, recordQualityDiagnostic)
-      .map((page, order) => ({ ...page, order }));
-    for (const parts of expanded.values()) for (const part of parts) contentById.set(part.outline.id, part.content);
-    const currentById = new Map(outlines.map((page) => [page.id, page]));
-    outlineContext = outlineContext.flatMap((page) => expanded.get(page.id)?.map((part) => currentById.get(part.outline.id)!)
-      ?? [currentById.get(page.id) ?? page]).map((page, order) => ({ ...page, order }));
-    await options.validateReplannedOutlines?.(outlineContext);
-    await options.onOutlinesPrepared?.(outlineContext);
-    narrationPageNumbers.clear();
-    outlines.forEach((page, index) => {
-      const safe = applyOutlineFallbacks(page, true, { allowProceduralSkill: vocationalActive,
-        personalProject: requirements.pblProfile?.projectMode === 'personal' });
-      if (canUseIndependentTeachingNarration(safe, input.teachingAnimationPolicy)) narrationPageNumbers.add(index + 1);
-    });
-    for (const stage of pageStageIds) {
-      stageTotals[stage] = stage === 'narration' ? narrationPageNumbers.size : outlines.length;
-      const done = completedPageStages.get(stage)!;
-      const oldDone = new Set(done);
-      done.clear();
-      outlines.forEach((page, index) => {
-        const previous = oldPositions.get(page.id);
-        if (previous && oldDone.has(previous) && !expanded.has(page.id)) done.add(index + 1);
-      });
-      const failed = failedPageStages.get(stage)!;
-      const oldFailed = new Map(failed);
-      failed.clear();
-      outlines.forEach((page, index) => {
-        const previous = oldPositions.get(page.id);
-        const failure = previous ? oldFailed.get(previous) : undefined;
-        if (failure && !expanded.has(page.id)) failed.set(index + 1, { ...failure, index: index + 1 });
-      });
-    }
-    indexed = outlines.map((outline, index) => ({ outline, index }));
-    narratable = indexed.filter(({ index }) => narrationPageNumbers.has(index + 1));
-    for (const parts of expanded.values()) for (const { outline: derived, content } of parts) {
-      const outline = currentById.get(derived.id)!;
-      const safe = applyOutlineFallbacks(outline, true, { allowProceduralSkill: vocationalActive,
-        personalProject: requirements.pblProfile?.projectMode === 'personal' });
-      await options.onSceneStageCompleted?.(safe, 'content', { content }, generationModelFingerprint, pageFingerprint(safe));
-    }
-  }
-  for (const { outline, index } of indexed) {
-    const content = contentById.get(outline.id);
-    if (content) {
-      preparedByIndex.set(index, { content });
-      completePageStage(index, 'content');
-    }
-  }
-  const sectionGroups = new Map<string, Array<{ outline: SceneOutline; index: number; content: GeneratedSlideContent }>>();
-  for (const { outline, index } of narratable) {
-    const prepared = preparedByIndex.get(index)?.content;
-    if (!prepared || !('elements' in prepared)) continue;
-    const sectionId = outline.lectureSectionId || outline.parentActivityId || outline.activityId || outline.stageKey || '__course__';
-    sectionGroups.set(sectionId, [...(sectionGroups.get(sectionId) ?? []), { outline, index, content: prepared }]);
-  }
+  const completedContentDrafts = new Map<string, SceneDraft>();
+  const completedNarrationSections = new Set<string>();
   let previousSectionActualNarration: string[] = [];
   let previousSavedSectionNarration: string[] = [];
-  for (const [sectionId, pages] of sectionGroups) {
-    const orderedPages = [...pages].sort((left, right) => left.index - right.index);
-    if (orderedPages.every(({ outline }) => outline.teachingBrief?.manuscript)) {
-      const narrations = orderedPages.map(({ outline }) => bindTeachingManuscript(outline, options.teachingManuscripts ?? []));
-      for (const [pageIndex, { outline, index }] of orderedPages.entries()) {
-        const narration = narrations[pageIndex]!;
-        await options.onSceneStageCompleted?.(outline, 'narration', { teachingNarration: narration },
-          generationModelFingerprint, fingerprintGenerationValue({ manuscript: narration }));
-        completePageStage(index, 'narration');
-        preparedByIndex.set(index, { ...preparedByIndex.get(index), narration });
-      }
-      previousSectionActualNarration = narrations.flatMap((page) => page.segments.map((segment) => segment.text)).slice(-3);
-      previousSavedSectionNarration = previousSectionActualNarration;
-      continue;
-    }
-    const hasOriginalSourceChannel = Boolean(options.sourceEvidence || options.sourceKnowledgePoints?.length || sourceContracts.length);
-    const originalTeachingSources = hasOriginalSourceChannel ? orderedPages.map(({ outline }) => {
-      // Source slots are derived authoring metadata, not new knowledge. Hash
-      // their unchanged original passages, quotes and canonical requirements
-      // so a source-valid text checkpoint survives catalog renumbering.
-      const { authoritativeAnchors: _derivedSlots, ...sources } = pageOriginalTeachingSources(outline, options);
-      return { pageId: outline.id, ...sources };
-    }) : undefined;
-    const sectionFingerprintFor = (progression: SceneOutline[], previousNarration = previousSectionActualNarration,
-      includeOriginalSources = true, originalOutlines?: ReadonlyMap<string, SceneOutline>,
-      narrationPolicy = TEACHING_NARRATION_VERSION, includeCanonicalKnowledge = true,
-      legacyCasePlanningMetadata = false) => fingerprintGenerationValue({
-      policy: COURSE_GENERATION_POLICY_VERSION,
-      narrationPolicy,
-      narrationNormalizationPolicy: TEACHING_NARRATION_NORMALIZATION_VERSION,
-      generationModelFingerprint,
-      sectionId,
-      pages: orderedPages.map(({ outline, content }) => ({ outline: originalOutlines?.get(outline.id) ?? outline, content })),
-      progression: stableCourseProgression(progression),
-      previousSectionActualNarration: previousNarration,
-      languageDirective,
-      requirements,
-      ...(includeOriginalSources && hasOriginalSourceChannel ? { originalTeachingSources } : {}),
-      ...(includeCanonicalKnowledge && orderedPages.some(({ outline }) => outline.teachingBrief?.authoring) ? {
-        teachingAuthoringFingerprint: fingerprintGenerationValue(buildFirstPassTeachingInput(orderedPages.map(({ outline }) =>
-          originalOutlines?.get(outline.id) ?? outline), options.teachingAuthoringKnowledge ?? options.sourceKnowledgePoints,
-          { legacyCasePlanningMetadata }).catalog),
-      } : {}),
-    });
-    const sectionFingerprint = sectionFingerprintFor(confirmedProgression);
-    const originalSectionFingerprint = sectionFingerprintFor(confirmedProgression, previousSectionActualNarration, false);
-    const trialSection = trial?.outlines.filter((page) => canUseIndependentTeachingNarration(
-      applyOutlineFallbacks(page, true, { allowProceduralSkill: vocationalActive,
-        personalProject: requirements.pblProfile?.projectMode === 'personal' }), input.teachingAnimationPolicy));
-    const trialOutlines = new Map(trialSection?.map((page) => [page.id, page]));
-    // A trial always starts without preceding speech. Promotion may change its
-    // global page numbers and spoken bridge, while the accepted teaching stays
-    // identical. Reconstruct only that exact context, never arbitrary old hashes.
-    const verifiedTrialContexts = trial && sectionId === trial.target.sectionId && completedTrialOutlines.size > 0
-      && trialSection?.length === orderedPages.length
-      && orderedPages.every(({ outline }, index) => outline.id === trialSection[index]?.id)
-      ? [confirmedProgression, ...(trial.progression?.length ? [[...trial.progression]] : []),
-        ...(canMigratePreparedProgression ? [canonicalOutlines] : [])] : [];
-    const currentTrialFingerprints = verifiedTrialContexts.map((progression) =>
-      sectionFingerprintFor(progression, [], true, trialOutlines));
-    const verifiedTrialFingerprints = [...currentTrialFingerprints,
-      ...verifiedTrialContexts.map((progression) => sectionFingerprintFor(progression, [], false, trialOutlines)),
-      ...previousPageAuthoringPolicies.flatMap(({ teachingNarrationPolicy, includeCanonicalKnowledge, legacyCasePlanningMetadata }) => verifiedTrialContexts.flatMap((progression) =>
-        [true, false].map((includeSources) => sectionFingerprintFor(progression, [], includeSources, trialOutlines,
-          teachingNarrationPolicy, includeCanonicalKnowledge === true, legacyCasePlanningMetadata === true))))];
-    const baseline = options.sourceNarrationBaseline;
-    const baselineSection = baseline?.outlines.filter((page) => sourceTeachingSectionId(page) === sectionId
-      && canUseIndependentTeachingNarration(applyOutlineFallbacks(page, true, {
-        allowProceduralSkill: vocationalActive, personalProject: requirements.pblProfile?.projectMode === 'personal',
-      }), input.teachingAnimationPolicy));
-    const baselineOutlines = new Map(baselineSection?.map((page) => [page.id, page]));
-    const baselineScenes = new Map(baseline?.scenes.map((scene) => [scene.outlineId ?? scene.id, scene]));
-    // Legacy stage hashes can include an authoring context no longer present in
-    // prepared outlines. Accept only the finite hashes already authenticated by
-    // the complete finalization request and its original model/body stages. The
-    // current section must still have exactly the same pages and visible body;
-    // the ordinary stage loader still verifies the exact saved input.
-    const verifiedBaselineFingerprints = baselineSection?.length === orderedPages.length
-      && baselineOutlines.size === orderedPages.length
-      && orderedPages.every(({ outline, content }) => {
-        const original = baselineOutlines.get(outline.id);
-        const scene = baselineScenes.get(outline.id);
-        if (!original || fingerprintSceneOutline(original) !== fingerprintSceneOutline(outline)
-          || scene?.content.type !== 'slide') return false;
-        // Completed media may have replaced an authored same-resource URL.
-        // Use the existing exact resource/element recovery contract, then
-        // compare the entire actual body; do not loosen any speech/audio gate.
-        const authoredScene = { ...scene, content: { ...scene.content,
-          canvas: { ...scene.content.canvas, elements: content.elements, background: content.background,
-            ...(content.presentationProjection ? { presentationProjection: content.presentationProjection } : {}),
-            ...(content.displayItems ? { displayItems: content.displayItems } : {}),
-            ...(content.contentBindings ? { contentBindings: content.contentBindings } : {}) } } } as Scene;
-        const promoted = reusePersistedSceneAssets(authoredScene, scene);
-        return promoted.content.type === 'slide'
-          && fingerprintGenerationValue({ elements: promoted.content.canvas.elements, background: promoted.content.canvas.background })
-            === fingerprintGenerationValue({ elements: scene.content.canvas.elements, background: scene.content.canvas.background });
-      }) ? (baseline?.narrationInputFingerprints?.[sectionId] ?? [])
-        .filter((fingerprint) => /^[a-f0-9]{64}$/u.test(fingerprint)).slice(0, 1) : [];
-    // Promotion can recover one missing stage from a completed trial's saved
-    // response. Its adopted catalog must still be identical; a new canonical
-    // premise cannot reinterpret that older response as a new first draft.
-    const completedTrialRawFingerprints = completedTrialOutlines.size && verifiedBaselineFingerprints.length
-      && baselineSection && orderedPages.every(({ outline }) => (baselineScenes.get(outline.id)?.actions ?? [])
-        .some((action) => action.type === 'speech' && action.text.trim()))
-      && fingerprintGenerationValue(buildFirstPassTeachingInput(baselineSection).catalog)
-        === fingerprintGenerationValue(buildFirstPassTeachingInput(orderedPages.map(({ outline }) => outline),
-          options.teachingAuthoringKnowledge ?? options.sourceKnowledgePoints).catalog)
-      ? verifiedBaselineFingerprints : [];
-    // A repair in the previous section changes its final spoken bridge. It
-    // does not change this section's actual visible teaching responsibilities.
-    // Reconstruct only the exact old context from identity-checked output;
-    // the stage loader still verifies this section's complete body and model.
-    const currentNarrationFingerprints = [...new Set([sectionFingerprint,
-      ...(canMigratePreparedProgression ? [sectionFingerprintFor(canonicalOutlines)] : []),
-      ...(options.sourceNarrationBaseline?.scenes.length || options.sourceRecoveryScenes?.length || sourceCheckpoints.size ? [
-        sectionFingerprintFor(confirmedProgression, previousSavedSectionNarration),
-        ...(canMigratePreparedProgression ? [sectionFingerprintFor(canonicalOutlines, previousSavedSectionNarration)] : []),
-      ] : []),
-      ...currentTrialFingerprints,
-    ])];
-    const historicalNarrationFingerprints = previousPageAuthoringPolicies.flatMap(({ teachingNarrationPolicy, includeCanonicalKnowledge, legacyCasePlanningMetadata }) => [
-      { progression: confirmedProgression, previous: previousSectionActualNarration },
-      ...(canMigratePreparedProgression ? [{ progression: canonicalOutlines, previous: previousSectionActualNarration }] : []),
-      ...(options.sourceNarrationBaseline?.scenes.length || options.sourceRecoveryScenes?.length || sourceCheckpoints.size
-        ? [{ progression: confirmedProgression, previous: previousSavedSectionNarration },
-          ...(canMigratePreparedProgression ? [{ progression: canonicalOutlines, previous: previousSavedSectionNarration }] : [])] : []),
-    ].flatMap(({ progression, previous }) => [true, false].map((includeSources) =>
-      sectionFingerprintFor(progression, previous, includeSources, undefined, teachingNarrationPolicy,
-        includeCanonicalKnowledge === true, legacyCasePlanningMetadata === true))));
-    const restoreFingerprints = [...new Set([...currentNarrationFingerprints, originalSectionFingerprint,
-      ...(canMigratePreparedProgression ? [sectionFingerprintFor(canonicalOutlines, previousSectionActualNarration, false)] : []),
-      ...historicalNarrationFingerprints, ...verifiedTrialFingerprints, ...verifiedBaselineFingerprints])];
-    const restored = await Promise.all(orderedPages.map(async ({ outline }) => {
-      for (const fingerprint of restoreFingerprints) {
-        const payload = await options.loadSceneStageCheckpoint?.(outline, 'narration', generationModelFingerprint, fingerprint);
-        if (!payload || typeof payload !== 'object' || !('teachingNarration' in payload)) continue;
-        try { return { narration: normalizeTeachingNarration(payload.teachingNarration, outline), payload, fingerprint }; }
-        catch { /* Keep the exact stage gate and try only audited input variants. */ }
-      }
-      return null;
-    }));
-    const allRestored = restored.every((item) => Boolean(item));
-    const restoredNarrations = allRestored ? restored.map((item) => item!.narration) : [];
-    let narrations: NarrationModuleOutput[];
-    if (allRestored) {
-      narrations = restoredNarrations;
-      await Promise.all(orderedPages.flatMap(({ outline }, index) => restored[index]!.fingerprint === sectionFingerprint
-        ? [] : [options.onSceneStageCompleted?.(outline, 'narration', restored[index]!.payload,
-          generationModelFingerprint, sectionFingerprint)]));
-    } else {
-      const first = orderedPages[0]!;
-      await reportPageStage(first.index, first.outline.title, 'narration');
-      const narrationProgressMessage = () => {
-        const current = activePages.get(first.index);
-        const activity = current?.outputKind === 'reasoning'
-          ? '模型正在组织整节讲解，连接仍正常'
-          : current?.outputKind === 'text'
-            ? '正在接收整节讲稿'
-            : '正在等待整节讲稿';
-        return `已保存 ${narratable.filter(({ index }) => preparedByIndex.has(index)).length}/${narratable.length} 页正文，${activity} · ${first.outline.title}`;
-      };
-      await reportSceneProgress({
-        step: 'generating_scenes',
-        progress: completedSceneGenerationProgress(generatedSceneDrafts, outlines.length),
-        message: narrationProgressMessage(),
-        scenesGenerated: generatedSceneDrafts,
-        totalScenes: outlines.length,
-        stage: 'narration',
-        activePages: activePageSnapshot(),
-      });
-      const narrationHeartbeat = setInterval(() => {
-        void reportSceneProgress({
-          step: 'generating_scenes',
-          progress: completedSceneGenerationProgress(generatedSceneDrafts, outlines.length),
-          message: narrationProgressMessage(),
-          scenesGenerated: generatedSceneDrafts,
-          totalScenes: outlines.length,
-          stage: 'narration',
-          activePages: activePageSnapshot(),
-        }).catch((error) => {
-          if (!options.signal?.aborted) log.warn(`Could not persist section narration heartbeat for "${first.outline.title}":`, error);
-        });
-      }, 15_000);
+  let precedingNarrationIncomplete = false;
+  // Both incremental and barrier paths use this exact source, checkpoint,
+  // previous-speech and validation contract. Only readiness differs.
+  const authorNarrationSections = async (groups: ReadonlyMap<string, NarrationSectionPage[]>) => {
+    for (const [sectionId, pages] of groups) {
+      if (completedNarrationSections.has(sectionId)) continue;
       try {
-        const legacyNarrationFingerprint = restored.find((item) => item)?.fingerprint
-          ?? (canMigratePreparedProgression
-            ? sectionFingerprintFor(canonicalOutlines, previousSectionActualNarration, false) : originalSectionFingerprint);
-        const narrationContext = await pageCallContext(first.index, 'narration', sectionFingerprint, legacyNarrationFingerprint);
-        const narrationCall = recordStageAuthoringResponse(
-          withCourseGenerationAiCallContext(await getTeachingNarrationAiCall(), narrationContext),
-          first.outline, 'narration', sectionFingerprint, 'teaching-narration',
-          [...currentNarrationFingerprints, ...completedTrialRawFingerprints],
-        );
-        const sectionNarration = await validateAuthoringResponse(first.outline, 'narration', sectionFingerprint, async () => {
-        const result = await generateTeachingSectionNarration({
-          sectionId, pages: orderedPages.map(({ outline, content }) => ({ outline, content })),
-          requirements, sourceEvidence: options.sourceEvidence, sourceKnowledgePoints: options.sourceKnowledgePoints,
-          teachingAuthoringKnowledge: options.teachingAuthoringKnowledge,
-          sourceSequenceContracts: sourceContracts, courseTitle, languageDirective,
-          courseProgression: outlineContext, previousSectionActualNarration, agents, aiCall: narrationCall,
-        });
-        return result;
-        });
-        narrations = sectionNarration.pages;
-        await Promise.all(orderedPages.map(({ outline }, pageIndex) => options.onSceneStageCompleted?.(
-          outline, 'narration', { teachingNarration: narrations[pageIndex] }, generationModelFingerprint, sectionFingerprint,
-        )));
-        orderedPages.forEach(({ index }) => completePageStage(index, 'narration'));
-      } catch (error) {
-        if (!options.signal?.aborted) {
-          const retryCount = activePages.get(first.index)?.retryCount;
-          for (const page of orderedPages) {
-            failedPageStages.get('narration')?.set(page.index + 1, {
-              index: page.index + 1,
-              title: page.outline.title,
-              retryCount,
-            });
+        const orderedPages = [...pages].sort((left, right) => left.index - right.index);
+        const plannedSection = narratable.filter(({ outline }) => sectionIdentity(outline) === sectionId);
+        const missingSectionContent = plannedSection.some(({ outline }) => failedLocalPages.has(outline.id));
+        if (missingSectionContent || narratable.some(({ outline }) => outline.order < orderedPages[0]!.outline.order
+          && sectionIdentity(outline) !== sectionId && failedLocalPages.has(outline.id))) precedingNarrationIncomplete = true;
+        // A continuous section is authored against its complete visible bodies.
+        // Never shrink that input to the subset whose pages happened to compile.
+        // Already confirmed manuscript segments can still assemble independently.
+        if (missingSectionContent && !orderedPages.every(({ outline }) => outline.teachingBrief?.manuscript)) {
+          for (const page of plannedSection) blockDependentPage(page.outline, page.index, 'narration');
+          continue;
+        }
+        if (orderedPages.every(({ outline }) => outline.teachingBrief?.manuscript)) {
+          const narrations = orderedPages.map(({ outline }) => bindTeachingManuscript(outline, options.teachingManuscripts ?? []));
+          for (const [pageIndex, { outline, index }] of orderedPages.entries()) {
+            const narration = narrations[pageIndex]!;
+            await options.onSceneStageCompleted?.(outline, 'narration', { teachingNarration: narration },
+              generationModelFingerprint, fingerprintGenerationValue({ manuscript: narration }));
+            completePageStage(index, 'narration');
+            preparedByIndex.set(index, { ...preparedByIndex.get(index), narration });
           }
+          previousSectionActualNarration = narrations.flatMap((page) => page.segments.map((segment) => segment.text)).slice(-3);
+          previousSavedSectionNarration = previousSectionActualNarration;
+          for (const { outline, index } of orderedPages) {
+            if (!completedContentDrafts.has(outline.id)) startReadyDraft(outline, index, preparedByIndex.get(index));
+          }
+          continue;
+        }
+        const hasOriginalSourceChannel = Boolean(options.sourceEvidence || options.sourceKnowledgePoints?.length || sourceContracts.length);
+        const originalTeachingSources = hasOriginalSourceChannel ? orderedPages.map(({ outline }) => {
+          // Source slots are derived authoring metadata, not new knowledge. Hash
+          // their unchanged original passages, quotes and canonical requirements
+          // so a source-valid text checkpoint survives catalog renumbering.
+          const { authoritativeAnchors: _derivedSlots, ...sources } = pageOriginalTeachingSources(outline, options);
+          return { pageId: outline.id, ...sources };
+        }) : undefined;
+        const sectionFingerprintFor = (progression: SceneOutline[], previousNarration = previousSectionActualNarration,
+          includeOriginalSources = true, originalOutlines?: ReadonlyMap<string, SceneOutline>,
+          narrationPolicy = TEACHING_NARRATION_VERSION, includeCanonicalKnowledge = true,
+          legacyCasePlanningMetadata = false) => fingerprintGenerationValue({
+          policy: COURSE_GENERATION_POLICY_VERSION,
+          narrationPolicy,
+          narrationNormalizationPolicy: TEACHING_NARRATION_NORMALIZATION_VERSION,
+          generationModelFingerprint,
+          sectionId,
+          pages: orderedPages.map(({ outline, content }) => ({ outline: originalOutlines?.get(outline.id) ?? outline, content })),
+          progression: stableCourseProgression(progression),
+          previousSectionActualNarration: previousNarration,
+          languageDirective,
+          requirements,
+          ...(includeOriginalSources && hasOriginalSourceChannel ? { originalTeachingSources } : {}),
+          ...(includeCanonicalKnowledge && orderedPages.some(({ outline }) => outline.teachingBrief?.authoring) ? {
+            teachingAuthoringFingerprint: fingerprintGenerationValue(buildFirstPassTeachingInput(orderedPages.map(({ outline }) =>
+              originalOutlines?.get(outline.id) ?? outline), options.teachingAuthoringKnowledge ?? options.sourceKnowledgePoints,
+              { legacyCasePlanningMetadata }).catalog),
+          } : {}),
+        });
+        const sectionFingerprint = sectionFingerprintFor(confirmedProgression);
+        const originalSectionFingerprint = sectionFingerprintFor(confirmedProgression, previousSectionActualNarration, false);
+        const trialSection = trial?.outlines.filter((page) => canUseIndependentTeachingNarration(
+          applyOutlineFallbacks(page, true, { allowProceduralSkill: vocationalActive,
+            personalProject: requirements.pblProfile?.projectMode === 'personal' }), input.teachingAnimationPolicy));
+        const trialOutlines = new Map(trialSection?.map((page) => [page.id, page]));
+        // A trial always starts without preceding speech. Promotion may change its
+        // global page numbers and spoken bridge, while the accepted teaching stays
+        // identical. Reconstruct only that exact context, never arbitrary old hashes.
+        const verifiedTrialContexts = trial && sectionId === trial.target.sectionId && completedTrialOutlines.size > 0
+          && trialSection?.length === orderedPages.length
+          && orderedPages.every(({ outline }, index) => outline.id === trialSection[index]?.id)
+          ? [confirmedProgression, ...(trial.progression?.length ? [[...trial.progression]] : []),
+            ...(canMigratePreparedProgression ? [canonicalOutlines] : [])] : [];
+        const currentTrialFingerprints = verifiedTrialContexts.map((progression) =>
+          sectionFingerprintFor(progression, [], true, trialOutlines));
+        const verifiedTrialFingerprints = [...currentTrialFingerprints,
+          ...verifiedTrialContexts.map((progression) => sectionFingerprintFor(progression, [], false, trialOutlines)),
+          ...previousPageAuthoringPolicies.flatMap(({ teachingNarrationPolicy, includeCanonicalKnowledge, legacyCasePlanningMetadata }) => verifiedTrialContexts.flatMap((progression) =>
+            [true, false].map((includeSources) => sectionFingerprintFor(progression, [], includeSources, trialOutlines,
+              teachingNarrationPolicy, includeCanonicalKnowledge === true, legacyCasePlanningMetadata === true))))];
+        const baseline = options.sourceNarrationBaseline;
+        const baselineSection = baseline?.outlines.filter((page) => sourceTeachingSectionId(page) === sectionId
+          && canUseIndependentTeachingNarration(applyOutlineFallbacks(page, true, {
+            allowProceduralSkill: vocationalActive, personalProject: requirements.pblProfile?.projectMode === 'personal',
+          }), input.teachingAnimationPolicy));
+        const baselineOutlines = new Map(baselineSection?.map((page) => [page.id, page]));
+        const baselineScenes = new Map(baseline?.scenes.map((scene) => [scene.outlineId ?? scene.id, scene]));
+        // Legacy stage hashes can include an authoring context no longer present in
+        // prepared outlines. Accept only the finite hashes already authenticated by
+        // the complete finalization request and its original model/body stages. The
+        // current section must still have exactly the same pages and visible body;
+        // the ordinary stage loader still verifies the exact saved input.
+        const verifiedBaselineFingerprints = baselineSection?.length === orderedPages.length
+          && baselineOutlines.size === orderedPages.length
+          && orderedPages.every(({ outline, content }) => {
+            const original = baselineOutlines.get(outline.id);
+            const scene = baselineScenes.get(outline.id);
+            if (!original || fingerprintSceneOutline(original) !== fingerprintSceneOutline(outline)
+              || scene?.content.type !== 'slide') return false;
+            // Completed media may have replaced an authored same-resource URL.
+            // Use the existing exact resource/element recovery contract, then
+            // compare the entire actual body; do not loosen any speech/audio gate.
+            const authoredScene = { ...scene, content: { ...scene.content,
+              canvas: { ...scene.content.canvas, elements: content.elements, background: content.background,
+                ...(content.relationshipPresentation ? { relationshipPresentation: content.relationshipPresentation } : {}),
+                ...(content.presentationProjection ? { presentationProjection: content.presentationProjection } : {}),
+                ...(content.displayItems ? { displayItems: content.displayItems } : {}),
+                ...(content.contentBindings ? { contentBindings: content.contentBindings } : {}) } } } as Scene;
+            const promoted = reusePersistedSceneAssets(authoredScene, scene);
+            return promoted.content.type === 'slide'
+              && fingerprintGenerationValue({ elements: promoted.content.canvas.elements, background: promoted.content.canvas.background })
+                === fingerprintGenerationValue({ elements: scene.content.canvas.elements, background: scene.content.canvas.background });
+          }) ? (baseline?.narrationInputFingerprints?.[sectionId] ?? [])
+            .filter((fingerprint) => /^[a-f0-9]{64}$/u.test(fingerprint)).slice(0, 1) : [];
+        // Promotion can recover one missing stage from a completed trial's saved
+        // response. Its adopted catalog must still be identical; a new canonical
+        // premise cannot reinterpret that older response as a new first draft.
+        const completedTrialRawFingerprints = completedTrialOutlines.size && verifiedBaselineFingerprints.length
+          && baselineSection && orderedPages.every(({ outline }) => (baselineScenes.get(outline.id)?.actions ?? [])
+            .some((action) => action.type === 'speech' && action.text.trim()))
+          && fingerprintGenerationValue(buildFirstPassTeachingInput(baselineSection).catalog)
+            === fingerprintGenerationValue(buildFirstPassTeachingInput(orderedPages.map(({ outline }) => outline),
+              options.teachingAuthoringKnowledge ?? options.sourceKnowledgePoints).catalog)
+          ? verifiedBaselineFingerprints : [];
+        // A repair in the previous section changes its final spoken bridge. It
+        // does not change this section's actual visible teaching responsibilities.
+        // Reconstruct only the exact old context from identity-checked output;
+        // the stage loader still verifies this section's complete body and model.
+        const currentNarrationFingerprints = [...new Set([sectionFingerprint,
+          ...(canMigratePreparedProgression ? [sectionFingerprintFor(canonicalOutlines)] : []),
+          ...(options.sourceNarrationBaseline?.scenes.length || options.sourceRecoveryScenes?.length || sourceCheckpoints.size ? [
+            sectionFingerprintFor(confirmedProgression, previousSavedSectionNarration),
+            ...(canMigratePreparedProgression ? [sectionFingerprintFor(canonicalOutlines, previousSavedSectionNarration)] : []),
+          ] : []),
+          ...currentTrialFingerprints,
+        ])];
+        const historicalNarrationFingerprints = previousPageAuthoringPolicies.flatMap(({ teachingNarrationPolicy, includeCanonicalKnowledge, legacyCasePlanningMetadata }) => [
+          { progression: confirmedProgression, previous: previousSectionActualNarration },
+          ...(canMigratePreparedProgression ? [{ progression: canonicalOutlines, previous: previousSectionActualNarration }] : []),
+          ...(options.sourceNarrationBaseline?.scenes.length || options.sourceRecoveryScenes?.length || sourceCheckpoints.size
+            ? [{ progression: confirmedProgression, previous: previousSavedSectionNarration },
+              ...(canMigratePreparedProgression ? [{ progression: canonicalOutlines, previous: previousSavedSectionNarration }] : [])] : []),
+        ].flatMap(({ progression, previous }) => [true, false].map((includeSources) =>
+          sectionFingerprintFor(progression, previous, includeSources, undefined, teachingNarrationPolicy,
+            includeCanonicalKnowledge === true, legacyCasePlanningMetadata === true))));
+        const restoreFingerprints = [...new Set([...currentNarrationFingerprints, originalSectionFingerprint,
+          ...(canMigratePreparedProgression ? [sectionFingerprintFor(canonicalOutlines, previousSectionActualNarration, false)] : []),
+          ...historicalNarrationFingerprints, ...verifiedTrialFingerprints, ...verifiedBaselineFingerprints])];
+        const restored = await Promise.all(orderedPages.map(async ({ outline }) => {
+          for (const fingerprint of restoreFingerprints) {
+            const payload = await options.loadSceneStageCheckpoint?.(outline, 'narration', generationModelFingerprint, fingerprint);
+            if (!payload || typeof payload !== 'object' || !('teachingNarration' in payload)) continue;
+            try { return { narration: normalizeTeachingNarration(payload.teachingNarration, outline), payload, fingerprint }; }
+            catch { /* Keep the exact stage gate and try only audited input variants. */ }
+          }
+          return null;
+        }));
+        const allRestored = restored.every((item) => Boolean(item));
+        const restoredNarrations = allRestored ? restored.map((item) => item!.narration) : [];
+        let narrations: NarrationModuleOutput[];
+        if (allRestored) {
+          narrations = restoredNarrations;
+          await Promise.all(orderedPages.flatMap(({ outline }, index) => restored[index]!.fingerprint === sectionFingerprint
+            ? [] : [options.onSceneStageCompleted?.(outline, 'narration', restored[index]!.payload,
+              generationModelFingerprint, sectionFingerprint)]));
+        } else {
+          const first = orderedPages[0]!;
+          if (precedingNarrationIncomplete) {
+            for (const page of plannedSection) blockDependentPage(page.outline, page.index, 'narration');
+            continue;
+          }
+          await reportPageStage(first.index, first.outline.title, 'narration');
+          const narrationProgressMessage = () => {
+            const current = activePages.get(first.index);
+            const activity = current?.outputKind === 'reasoning'
+              ? '模型正在组织整节讲解，连接仍正常'
+              : current?.outputKind === 'text'
+                ? '正在接收整节讲稿'
+                : '正在等待整节讲稿';
+            return `已保存 ${narratable.filter(({ index }) => preparedByIndex.has(index)).length}/${narratable.length} 页正文，${activity} · ${first.outline.title}`;
+          };
           await reportSceneProgress({
             step: 'generating_scenes',
             progress: completedSceneGenerationProgress(generatedSceneDrafts, outlines.length),
-            message: `讲稿生成失败，已标记受影响的 ${orderedPages.length} 个页面`,
+            message: narrationProgressMessage(),
             scenesGenerated: generatedSceneDrafts,
             totalScenes: outlines.length,
             stage: 'narration',
             activePages: activePageSnapshot(),
-          }).catch((progressError) => {
-            log.warn('Could not persist the narration-failure state:', progressError);
           });
+          const narrationHeartbeat = setInterval(() => {
+            void reportSceneProgress({
+              step: 'generating_scenes',
+              progress: completedSceneGenerationProgress(generatedSceneDrafts, outlines.length),
+              message: narrationProgressMessage(),
+              scenesGenerated: generatedSceneDrafts,
+              totalScenes: outlines.length,
+              stage: 'narration',
+              activePages: activePageSnapshot(),
+            }).catch((error) => {
+              if (!options.signal?.aborted) log.warn(`Could not persist section narration heartbeat for "${first.outline.title}":`, error);
+            });
+          }, 15_000);
+          try {
+            const legacyNarrationFingerprint = restored.find((item) => item)?.fingerprint
+              ?? (canMigratePreparedProgression
+                ? sectionFingerprintFor(canonicalOutlines, previousSectionActualNarration, false) : originalSectionFingerprint);
+            const narrationContext = await pageCallContext(first.index, 'narration', sectionFingerprint, legacyNarrationFingerprint);
+            const narrationCall = recordStageAuthoringResponse(
+              withCourseGenerationAiCallContext(await getTeachingNarrationAiCall(), narrationContext),
+              first.outline, 'narration', sectionFingerprint, 'teaching-narration',
+              [...currentNarrationFingerprints, ...completedTrialRawFingerprints],
+            );
+            const sectionNarration = await validateAuthoringResponse(first.outline, 'narration', sectionFingerprint, async () => {
+            const result = await generateTeachingSectionNarration({
+              sectionId, pages: orderedPages.map(({ outline, content }) => ({ outline, content })),
+              requirements, sourceEvidence: options.sourceEvidence, sourceKnowledgePoints: options.sourceKnowledgePoints,
+              teachingAuthoringKnowledge: options.teachingAuthoringKnowledge,
+              sourceSequenceContracts: sourceContracts, courseTitle, languageDirective,
+              courseProgression: outlineContext, previousSectionActualNarration, agents, aiCall: narrationCall,
+            });
+            return result;
+            });
+            narrations = sectionNarration.pages;
+            await Promise.all(orderedPages.map(({ outline }, pageIndex) => options.onSceneStageCompleted?.(
+              outline, 'narration', { teachingNarration: narrations[pageIndex] }, generationModelFingerprint, sectionFingerprint,
+            )));
+            orderedPages.forEach(({ index }) => completePageStage(index, 'narration'));
+          } catch (error) {
+            if (!options.signal?.aborted) {
+              const retryCount = activePages.get(first.index)?.retryCount;
+              for (const page of orderedPages) {
+                failedPageStages.get('narration')?.set(page.index + 1, {
+                  index: page.index + 1,
+                  title: page.outline.title,
+                  retryCount,
+                });
+              }
+              await reportSceneProgress({
+                step: 'generating_scenes',
+                progress: completedSceneGenerationProgress(generatedSceneDrafts, outlines.length),
+                message: `讲稿生成失败，已标记受影响的 ${orderedPages.length} 个页面`,
+                scenesGenerated: generatedSceneDrafts,
+                totalScenes: outlines.length,
+                stage: 'narration',
+                activePages: activePageSnapshot(),
+              }).catch((progressError) => {
+                log.warn('Could not persist the narration-failure state:', progressError);
+              });
+            }
+            if (!captureLocalFailure(error, plannedSection.map(({ outline }) => outline.id))) throw error;
+            precedingNarrationIncomplete = true;
+            continue;
+          } finally {
+            clearInterval(narrationHeartbeat);
+            activePages.delete(first.index);
+          }
         }
-        throw error;
-      } finally {
-        clearInterval(narrationHeartbeat);
-        activePages.delete(first.index);
-      }
+        orderedPages.forEach(({ index }, pageIndex) => {
+          completePageStage(index, 'narration');
+          preparedByIndex.set(index, { ...preparedByIndex.get(index), narration: narrations[pageIndex] });
+        });
+        previousSectionActualNarration = narrations.flatMap((page) => page.segments)
+          .map((segment) => segment.text.trim()).filter(Boolean).slice(-3);
+        previousSavedSectionNarration = sourceCheckpoints.get(sectionId)?.originalFinalNarration
+          ?? (options.sourceRecoveryScenes?.length ? savedSectionNarration(sectionId) : previousSectionActualNarration);
+        for (const { outline, index } of orderedPages) startReadyDraft(outline, index, preparedByIndex.get(index));
+      } finally { completedNarrationSections.add(sectionId); }
     }
-    orderedPages.forEach(({ index }, pageIndex) => {
-      completePageStage(index, 'narration');
-      preparedByIndex.set(index, { ...preparedByIndex.get(index), narration: narrations[pageIndex] });
-    });
-    previousSectionActualNarration = narrations.flatMap((page) => page.segments)
-      .map((segment) => segment.text.trim()).filter(Boolean).slice(-3);
-    previousSavedSectionNarration = sourceCheckpoints.get(sectionId)?.originalFinalNarration
-      ?? (options.sourceRecoveryScenes?.length ? savedSectionNarration(sectionId) : previousSectionActualNarration);
-  }
-  const teachingDrafts = await mapWithConcurrencySettledOnError(
-    indexed.filter(({ outline }) => outline.type !== 'quiz'), sceneConcurrency,
-    async ({ outline, index }) => {
-      const completed = completedContentDrafts.get(outline.id);
-      return completed ? { ...completed, outline, index,
-        scene: completed.scene!.order === index ? completed.scene : { ...completed.scene!, order: index },
-      } : generateSceneDraft(outline, index, '', preparedByIndex.get(index));
-    },
-    { shouldContinue: () => !options.signal?.aborted },
-  );
-  const completedTeaching = teachingDrafts.flatMap((draft) => draft?.scene ? [{
-    outline: draft.outline,
-    speech: (draft.scene.actions ?? []).flatMap((action) => action.type === 'speech' ? [{ text: action.text }] : []),
-  }] : []);
-  const quizDrafts = await mapWithConcurrencySettledOnError(
+  };
+  const contentResultsById = new Map<string, SceneDraft | undefined>();
+  const plannedNarrationSections = [...narratable.reduce((groups, page) => {
+    const sectionId = sectionIdentity(page.outline);
+    groups.set(sectionId, [...(groups.get(sectionId) ?? []), page]);
+    return groups;
+  }, new Map<string, typeof narratable>())];
+  let nextNarrationSection = 0;
+  let sectionPump: Promise<void> = Promise.resolve();
+  const wakeReadySections = () => {
+    if (!streaming || readyFailure !== undefined) return;
+    sectionPump = sectionPump.then(async () => {
+      while (nextNarrationSection < plannedNarrationSections.length && readyFailure === undefined && !options.signal?.aborted) {
+        const [sectionId, pages] = plannedNarrationSections[nextNarrationSection]!;
+        const lastIndex = Math.max(...pages.map(page => page.index));
+        const prefix = contentPages.filter(page => page.index <= lastIndex);
+        if (prefix.some(({ outline }) => !contentResultsById.has(outline.id))) return;
+        // Pending prefix pagination can shift the global indices still owned
+        // by later content workers. Freeze/replan at the existing barrier in
+        // that case; later sections' pagination cannot change this prefix.
+        if (prefix.some(({ outline }) => {
+          const draft = contentResultsById.get(outline.id);
+          return !draft || 'elements' in draft.content && Boolean(draft.content.continuationPages?.length);
+        })) return;
+        const section: NarrationSectionPage[] = [];
+        for (const { outline, index } of pages) {
+          const draft = contentResultsById.get(outline.id);
+          // Completed scene restoration retains its existing dedicated path;
+          // never reinterpret a partial section as a fresh complete section.
+          if (!draft || draft.scene || !('elements' in draft.content)) return;
+          section.push({ outline, index, content: draft.content });
+        }
+        await authorNarrationSections(new Map([[sectionId, section]]));
+        nextNarrationSection++;
+      }
+    }).catch((error: unknown) => { readyFailure ??= error; });
+  };
+  const generateQuizDrafts = (completedTeaching: readonly CompletedTeachingEvidence[]) => mapWithConcurrencySettledOnError(
     indexed.filter(({ outline }) => outline.type === 'quiz'), sceneConcurrency,
-    ({ outline, index }) => generateSceneDraft(
+    ({ outline, index }) => locally(outline, async () => {
+      const requiredUnits = new Set([...(outline.assessmentUnitIds ?? []),
+        ...(outline.teachingBrief?.understandingCriteria?.supportingUnitIds ?? []),
+        ...(outline.assessmentTargets ?? []).map((target) => target.unitId),
+        ...(outline.assessmentUnitMap ?? []).map((target) => target.unitId)]);
+      const hasAssessmentScope = Boolean(outline.lectureSectionId?.trim() || outline.parentActivityId?.trim()
+        || outline.activityId?.trim() || requiredUnits.size);
+      const missingTeaching = indexed.some(({ outline: teaching }) => teaching.type !== 'quiz'
+        && teaching.order < outline.order && failedLocalPages.has(teaching.id)
+        && (!hasAssessmentScope || sectionIdentity(teaching) === sectionIdentity(outline)
+          || teaching.teachingUnitIds?.some((id) => requiredUnits.has(id))));
+      if (missingTeaching) { blockDependentPage(outline, index, 'content'); return undefined; }
+      return generateSceneDraft(
       outline,
       index,
       buildAssessmentContext(outline, completedTeaching),
@@ -3041,13 +3399,180 @@ async function generateClassroomInternal(
         ...(completedTrialQuizAuthoringOutlines.has(outline.id) ? { completedTrialQuizContext: buildQuizNarrationContext(outline,
           completedTeaching.filter((page) => completedTrialOutlines.has(page.outline.id)), trial?.progression ?? outlineContext) } : {}),
       },
-    ),
-    { shouldContinue: () => !options.signal?.aborted },
+      );
+    }),
+    { shouldContinue: () => !options.signal?.aborted && (!streaming || readyFailure === undefined) },
   );
+
+  // Page expansion and continuous narration must be durable before this gate
+  // opens. Only resource execution is overlapped; teaching inputs stay exact.
+  let quizInputsFrozen = false;
+  let quizDraftsTask: Promise<Array<SceneDraft | undefined>> | undefined;
+  const startReadyQuizzes = () => {
+    if (!streaming || !quizInputsFrozen || quizDraftsTask || readyFailure !== undefined
+      || options.signal?.aborted || !indexed.some(({ outline }) => outline.type === 'quiz')) return;
+    const teaching = indexed.filter(({ outline }) => outline.type !== 'quiz');
+    if (teaching.some(({ outline }) => !teachingEvidenceById.has(outline.id))) return;
+    const completedTeaching = teaching.map(({ outline }) => {
+      const evidence = teachingEvidenceById.get(outline.id)!;
+      if (evidence.projected) projectedTeachingUsedByQuizzes.add(outline.id);
+      // This is the same outline selection as the final teachingDrafts merge.
+      // A restored/ready page is rebound to its final position after expansion.
+      return { outline: readyDrafts.has(outline.id) || completedContentDrafts.has(outline.id)
+        ? outline : evidence.outline, speech: evidence.speech };
+    });
+    // The per-node handler notifies other dispatchers immediately. Observe the
+    // drained batch too, so an early rejection is never left unhandled.
+    quizDraftsTask = generateQuizDrafts(completedTeaching).catch((error: unknown) => {
+      readyFailure ??= error;
+      return [];
+    });
+  };
+  let preparedContentDrafts: Array<SceneDraft | undefined>;
+  let teachingDrafts: Array<SceneDraft | undefined>;
+  let pipelineFailure: unknown;
+  try {
+    preparedContentDrafts = await mapWithConcurrencySettledOnError(contentPages, sceneConcurrency,
+      async ({ outline, index }) => {
+        const draft = await locally(outline, () => generateSceneDraft(outline, index, '', { contentOnly: true,
+          restoreCompletedScene: !narrationPageNumbers.has(index + 1) }));
+        if (draft && !draft.scene && outline.teachingBrief?.manuscript
+          && !('elements' in draft.content && draft.content.continuationPages?.length)) {
+          startReadyDraft(outline, index, { content: draft.content,
+            narration: bindTeachingManuscript(outline, options.teachingManuscripts ?? []) });
+        }
+        contentResultsById.set(outline.id, draft);
+        if (draft && !draft.scene && 'elements' in draft.content) preparedByIndex.set(index, { content: draft.content });
+        wakeReadySections();
+        return draft;
+      }, { shouldContinue: () => !options.signal?.aborted && readyFailure === undefined });
+    await sectionPump;
+    if (readyFailure !== undefined) throw readyFailure;
+    for (const draft of preparedContentDrafts) if (draft?.scene) completedContentDrafts.set(draft.outline.id, draft);
+    const contentById = new Map(preparedContentDrafts.flatMap((draft) => draft && !draft.scene ? [[draft.outline.id, draft.content] as const] : []));
+    const expanded = await measureGenerationPhase('compile', () => new Map(preparedContentDrafts.flatMap((draft) => draft && 'elements' in draft.content
+      && draft.content.continuationPages?.length
+      ? [[draft.outline.id, expandCompiledSlidePages(draft.outline, draft.content, options.teachingManuscripts)] as const] : [])));
+    if (expanded.size) {
+      // Page positions change only after already-started work has saved its
+      // original identity. Unchanged completed pages are reused by stable ID.
+      await drainReadyDrafts();
+      for (const [id, task] of readyDrafts) {
+        const completed = await task;
+        if (completed?.scene) completedContentDrafts.set(id, completed);
+      }
+      // A first response can compile into several complete canvases. Preserve
+      // all of them before writing speech; never drop or reauthor a continuation.
+      const oldOutlines = outlines;
+      const preparedNarrations = new Map(oldOutlines.flatMap((page, index) => {
+        const narration = preparedByIndex.get(index)?.narration;
+        return narration ? [[page.id, narration] as const] : [];
+      }));
+      preparedByIndex.clear();
+      const oldPositions = new Map(oldOutlines.map((page, index) => [page.id, index + 1]));
+      const oldById = new Map(oldOutlines.map(page => [page.id, page]));
+      outlines = attachTtsTimingPlans(oldOutlines.flatMap((page) => expanded.get(page.id)?.map((part) => part.outline) ?? [page]), ttsTimingSelection, undefined, recordQualityDiagnostic)
+        // Unchanged pages already have durable body/speech identities. Global
+        // timing metadata introduced by a sibling's split cannot re-author them.
+        .map((page, order) => ({ ...(oldById.has(page.id) && !expanded.has(page.id) ? oldById.get(page.id)! : page), order }));
+      for (const parts of expanded.values()) for (const part of parts) contentById.set(part.outline.id, part.content);
+      const currentById = new Map(outlines.map((page) => [page.id, page]));
+      outlineContext = outlineContext.flatMap((page) => expanded.get(page.id)?.map((part) => currentById.get(part.outline.id)!)
+        ?? [currentById.get(page.id) ?? page]).map((page, order) => ({ ...page, order }));
+      await options.validateReplannedOutlines?.(outlineContext);
+      await options.onOutlinesPrepared?.(outlineContext);
+      narrationPageNumbers.clear();
+      outlines.forEach((page, index) => {
+        const safe = applyOutlineFallbacks(page, true, { allowProceduralSkill: vocationalActive,
+          personalProject: requirements.pblProfile?.projectMode === 'personal' });
+        if (canUseIndependentTeachingNarration(safe, input.teachingAnimationPolicy)) narrationPageNumbers.add(index + 1);
+      });
+      for (const stage of pageStageIds) {
+        stageTotals[stage] = stage === 'narration' ? narrationPageNumbers.size : outlines.length;
+        const done = completedPageStages.get(stage)!;
+        const oldDone = new Set(done);
+        done.clear();
+        outlines.forEach((page, index) => {
+          const previous = oldPositions.get(page.id);
+          if (previous && oldDone.has(previous) && !expanded.has(page.id)) done.add(index + 1);
+        });
+        const failed = failedPageStages.get(stage)!;
+        const oldFailed = new Map(failed);
+        failed.clear();
+        outlines.forEach((page, index) => {
+          const previous = oldPositions.get(page.id);
+          const failure = previous ? oldFailed.get(previous) : undefined;
+          if (failure && !expanded.has(page.id)) failed.set(index + 1, { ...failure, index: index + 1 });
+        });
+      }
+      indexed = outlines.map((outline, index) => ({ outline, index }));
+      narratable = indexed.filter(({ index }) => narrationPageNumbers.has(index + 1));
+      for (const { outline, index } of indexed) {
+        const narration = preparedNarrations.get(outline.id);
+        if (narration && !expanded.has(outline.id)) preparedByIndex.set(index, { narration });
+      }
+      for (const parts of expanded.values()) for (const { outline: derived, content } of parts) {
+        const outline = currentById.get(derived.id)!;
+        const safe = applyOutlineFallbacks(outline, true, { allowProceduralSkill: vocationalActive,
+          personalProject: requirements.pblProfile?.projectMode === 'personal' });
+        await options.onSceneStageCompleted?.(safe, 'content', { content }, generationModelFingerprint, pageFingerprint(safe));
+      }
+    }
+    for (const { outline, index } of indexed) {
+      const content = contentById.get(outline.id);
+      if (content) {
+        preparedByIndex.set(index, { ...preparedByIndex.get(index), content });
+        if (!isAnimationTeachingPage(outline)) completePageStage(index, 'content');
+      }
+    }
+    const sectionGroups = new Map<string, NarrationSectionPage[]>();
+    for (const { outline, index } of narratable) {
+      const prepared = preparedByIndex.get(index)?.content;
+      if (!prepared || !('elements' in prepared)) continue;
+      const sectionId = outline.lectureSectionId || outline.parentActivityId || outline.activityId || outline.stageKey || '__course__';
+      sectionGroups.set(sectionId, [...(sectionGroups.get(sectionId) ?? []), { outline, index, content: prepared }]);
+    }
+    await authorNarrationSections(sectionGroups);
+    quizInputsFrozen = true;
+    startReadyQuizzes();
+    teachingDrafts = await mapWithConcurrencySettledOnError(
+      indexed.filter(({ outline }) => outline.type !== 'quiz'), sceneConcurrency,
+      async ({ outline, index }) => locally(outline, async () => {
+        const completed = completedContentDrafts.get(outline.id) ?? await readyDrafts.get(outline.id);
+        return completed ? { ...completed, outline, index,
+          scene: completed.scene!.order === index ? completed.scene : { ...completed.scene!, order: index },
+        } : generateSceneDraft(outline, index, '', preparedByIndex.get(index));
+      }),
+      { shouldContinue: () => !options.signal?.aborted && readyFailure === undefined },
+    );
+    await drainReadyDrafts();
+  } catch (error) {
+    pipelineFailure = error;
+    readyFailure ??= error;
+    throw error;
+  } finally {
+    // A section finishing during failure may still persist its paid response.
+    // Settle it before snapshotting readyDrafts, as it may enqueue a page.
+    await sectionPump;
+    try { await drainReadyDrafts(); }
+    catch (error) { if (pipelineFailure === undefined) throw error; }
+  }
+  const completedTeaching = teachingDrafts.flatMap((draft) => draft?.scene ? [{
+    outline: draft.outline,
+    speech: (draft.scene.actions ?? []).flatMap((action) => action.type === 'speech' ? [{ text: action.text }] : []),
+  }] : []);
+  const quizDrafts = quizDraftsTask ? await quizDraftsTask : await generateQuizDrafts(completedTeaching);
   const draftsByIndex = new Map([...teachingDrafts, ...quizDrafts].flatMap((draft) => draft?.scene ? [[draft.index, draft] as const] : []));
   const sceneDrafts = outlines.map((_, index) => draftsByIndex.get(index));
 
   throwIfAborted(options.signal);
+  if (firstLocalFailure !== undefined) {
+    await reportSceneProgress({ step: 'generating_scenes',
+      progress: completedSceneGenerationProgress(generatedSceneDrafts, outlines.length),
+      message: '独立页面已保存；失败资源及依赖页面保留为未完成，等待局部恢复',
+      scenesGenerated: generatedSceneDrafts, totalScenes: outlines.length, activePages: activePageSnapshot() });
+    throw firstLocalFailure;
+  }
   const failedContentTitles = sceneDrafts.flatMap((draft, index) =>
     draft ? [] : [outlines[index]?.title ?? `scene-${index + 1}`],
   );
@@ -3102,7 +3627,7 @@ async function generateClassroomInternal(
   });
   throwIfAborted(options.signal);
 
-  const persisted = await persistClassroom(
+  const persisted = await measureGenerationPhase('persist', () => persistClassroom(
     {
       id: stageId,
       stage,
@@ -3115,8 +3640,15 @@ async function generateClassroomInternal(
         },
       } : {}),
     },
-  );
+  ));
   throwIfAborted(options.signal);
+
+  if (streaming && options.resourceClassroomId && scenes.every(scene => corePreparedSceneIds.has(scene.id))) {
+    // The caller must durably publish the course/classroom links before these
+    // resources count as previewable. This is never a quality-passed verdict.
+    // Whole-scene restores bypass the early asset pass and remain conservative.
+    markGenerationMilestone('core-prepared');
+  }
 
   log.info(`Classroom persisted: ${persisted.id}`);
 

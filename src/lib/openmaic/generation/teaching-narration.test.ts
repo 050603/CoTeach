@@ -131,6 +131,26 @@ function expectAuthoredTextSegments(
 }
 
 describe('independent first-pass teaching narration', () => {
+  it.each(['page', 'section'] as const)('omits all board guidance and planned boards from disabled %s narration', async (mode) => {
+    const page: SceneOutline = { ...outline(), teachingToolPlan: [{ id: 'board-only-plan-id', tool: 'whiteboard',
+      trigger: '解释时', purpose: '演示关系', content: ['原始条件'], required: true }] };
+    const response = raw('完整解释判断所需的条件和依据。');
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify(mode === 'section'
+      ? { pages: [{ pageId: page.id, ...response }] } : response));
+    const requirements = { requirement: '完整讲授', enableInteractiveWhiteboard: false,
+      whiteboardTeachingPolicy: 'reasoning-board-v1' as const,
+      whiteboardDemonstrationPolicy: 'demonstration-board-v1' as const,
+      teachingAnimationPolicy: 'teaching-animation-v5' as const };
+    const narration = mode === 'section'
+      ? (await generateTeachingSectionNarration({ sectionId: 'section', pages: [{ outline: page, content: content() }], requirements, aiCall })).pages[0]!
+      : await generateTeachingNarration({ outline: page, requirements, aiCall });
+    const [system, prompt] = aiCall.mock.calls[0]!;
+    expect(system).not.toContain('Reasoning whiteboard policy (reasoning-board-v1)');
+    expect(system).not.toContain('视觉证据教学编排v4');
+    expect(prompt).not.toContain('board-only-plan-id');
+    expect(narration.segments.map((segment) => segment.text)).toEqual([response.segments[0]!.text]);
+    expect(page.teachingToolPlan).toHaveLength(1);
+  });
   it.each(['page', 'section'] as const)('pins board-ready premises and transitions only for new %s narration', async (mode) => {
     for (const enabled of [false, true]) {
       const page = outline();

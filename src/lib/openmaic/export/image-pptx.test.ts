@@ -57,6 +57,35 @@ describe('rendered-image PPTX', () => {
     expect(xml).toContain('cx="4572000" cy="4572000"');
   });
 
+  it('exports every relationship step, labels its original page, and keeps shared content in each PNG', async () => {
+    const scene = slide('phased');
+    const shared = scene.content.canvas.elements[0];
+    scene.content.canvas.elements = [shared, ...['first', 'second'].map((id) => ({ ...shared, id }))];
+    scene.content.canvas.relationshipPresentation = {
+      version: 'relationship-presentation-v1', layoutVersion: 'measured-relations-v1', regions: [{
+        id: 'relationship', sourceFingerprint: 'saved-source', mode: 'phased',
+        nodes: [{ id: 'a', label: '前提' }, { id: 'b', label: '结果' }], edges: [],
+        elementIds: ['first', 'second'], nodeElementIds: { a: ['first'], b: ['second'] }, edgeElementIds: {},
+        frames: [{ id: 'one', label: '前提', elementIds: ['first'] }, { id: 'two', label: '结果', elementIds: ['second'] }],
+      }],
+    };
+    const before = structuredClone(scene);
+    const progress = vi.fn();
+    const blob = await buildImagePptxBlob([slide('intro'), scene], progress);
+    const zip = await JSZip.loadAsync(await blob.arrayBuffer());
+    expect(Object.keys(zip.files).filter((path) => /^ppt\/slides\/slide\d+\.xml$/.test(path))).toHaveLength(3);
+    expect(mocks.render.mock.calls.slice(1).map(([value]) => value.content.canvas.elements.map((element: { id: string }) => element.id)))
+      .toEqual([['text-phased', 'first'], ['text-phased', 'second']]);
+    for (const [pageIndex, step] of [[2, 1], [3, 2]]) {
+      const xml = await zip.file(`ppt/slides/slide${pageIndex}.xml`)!.async('string');
+      expect(xml.match(/<p:pic>/g)).toHaveLength(1);
+      expect(xml).toContain(`原第 2 页 · 步骤 ${step}/2`);
+      expect(await zip.file(`ppt/notesSlides/notesSlide${pageIndex}.xml`)!.async('string')).toContain('严谨定义与条件：phased');
+    }
+    expect(progress.mock.lastCall?.[0]).toEqual({ completed: 3, total: 3 });
+    expect(scene).toEqual(before);
+  });
+
   it('inlines and caches remote visual assets through the proxy without mutating saved slides', async () => {
     vi.stubGlobal('window', { location: { href: 'https://app.test/teacher/preview', origin: 'https://app.test' } });
     vi.stubGlobal('FileReader', class {

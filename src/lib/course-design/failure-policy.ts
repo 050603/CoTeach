@@ -41,6 +41,7 @@ const RECOVERABLE_GENERATION_ERROR = /(?:代理无法生成结构完整的数据
 const EXHAUSTED_LOCAL_REPAIR = /(?:目标与知识结构无法通过独立审校|课程入口学习包无法通过发布校验|编辑 Agent 无法完成审校修订|教学蓝图(?:缺少可用结构| JSON 无法解析)|必用教材原图.*没有可绑定的首次知识讲解页)/i;
 const FATAL_CONFIG_MESSAGE = "AI 服务配置或访问权限异常，快速生成已停止；请检查模型服务密钥、额度和访问权限后重试。";
 const INTERRUPTED_STREAM_MESSAGE = "AI 模型服务的流式连接中断，快速生成已安全停止；已完成的课程设计阶段均已保留，可直接重试。";
+const SAVED_AUTHORING_IDENTITY_MESSAGE = "已保存讲稿与当前来源或模型设置不一致，已停止续跑并保留原稿。请核对当前备课版本、采用资料和模型设置后再继续。";
 
 export function classifyCourseDesignFailure(error: unknown): CourseDesignFailureKind {
   const chain = errorChain(error);
@@ -101,6 +102,8 @@ export function formatFatalCourseDesignError(error: unknown): string {
   if (alreadyFormatted) return alreadyFormatted;
   if (chainMessages.includes(FATAL_CONFIG_MESSAGE)) return FATAL_CONFIG_MESSAGE;
   if (chainMessages.includes(INTERRUPTED_STREAM_MESSAGE)) return INTERRUPTED_STREAM_MESSAGE;
+  if (chainMessages.includes(SAVED_AUTHORING_IDENTITY_MESSAGE)
+    || chainMessages.some(message => message.includes('已保存小节主稿的来源或模型身份已变化'))) return SAVED_AUTHORING_IDENTITY_MESSAGE;
   if (chain.some(isInvalidGeneratedOutput) && messages.includes('小节口播无法编译')) {
     return `当前课程阶段首稿无法编译为可执行页面，生成已停止；已保存的讲稿和此前完成的内容均已保留。具体原因：${messages.slice(0, 1_000)}`;
   }

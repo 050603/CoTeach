@@ -17,7 +17,7 @@
  */
 
 import type { AssetRef } from './storage.js';
-import type { VisualTargetSelector } from './action.js';
+import type { SpeechAnchor, VisualTargetSelector } from './action.js';
 
 /**
  * Regular (not `const`) enum on purpose: consumers compile with
@@ -390,6 +390,8 @@ export interface ShapeText {
   lineHeight?: number;
   wordSpace?: number;
   paragraphSpace?: number;
+  /** Text inset in slide pixels. Omitted values retain the original 10px inset. */
+  padding?: number;
   type?: TextType;
 }
 
@@ -1019,6 +1021,33 @@ export interface SlideContentBinding {
   selector?: VisualTargetSelector;
 }
 
+/** Compiler-owned, source-preserving views of a relationship on one course page.
+ * Elements remain native and editable. Unowned page elements are shared by all
+ * frames; each region frame selects its own visible elements. */
+export interface RelationshipPresentation {
+  version: 'relationship-presentation-v1';
+  layoutVersion: 'measured-relations-v1' | 'measured-relations-v2';
+  validation?: { status: 'needs-review'; diagnostics: string[] };
+  regions: Array<{
+    id: string;
+    sourceFingerprint: string;
+    mode: 'diagram' | 'steps' | 'decision-table' | 'relation-table' | 'phased';
+    nodes: Array<{ id: string; label: string }>;
+    edges: Array<{ id: string; from: string; to: string; label?: string }>;
+    groups?: Array<{ id: string; label?: string; nodeIds: string[] }>;
+    elementIds: string[];
+    nodeElementIds: Record<string, string[]>;
+    edgeElementIds: Record<string, string[]>;
+    frames: Array<{
+      id: string;
+      label?: string;
+      elementIds: string[];
+      /** Exact saved narration anchor; absent means manual navigation. */
+      speechBinding?: { speechId: string; speechAnchor: SpeechAnchor };
+    }>;
+  }>;
+}
+
 export interface Slide {
   id: string;
   viewportSize: number;
@@ -1026,6 +1055,7 @@ export interface Slide {
   theme: SlideTheme;
   elements: PPTElement[];
   contentBindings?: SlideContentBinding[];
+  relationshipPresentation?: RelationshipPresentation;
   /** Display wording adopted by the native page author with source ownership. */
   displayItems?: SlidePresentationItem[];
   presentationProjection?: SlidePresentationProjection;

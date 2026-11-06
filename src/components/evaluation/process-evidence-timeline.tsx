@@ -8,11 +8,13 @@ const kinds: Record<PblProcessEvidence["kind"], string> = { quiz: "知识测验"
 const stages: Record<string, string> = { launch: "导入", "ai-learning": "学习", make: "实践", showcase: "汇报", reflection: "评价", overview: "导入", learning: "学习", practice: "实践" };
 
 /** Teacher-only raw evidence, including associations verified by the server. */
-export function ProcessEvidenceTimeline({ report }: { report: RawPblProcessReport }) {
-  return <details className={styles.listItem}>
-    <summary className="min-h-11 cursor-pointer font-semibold">过程证据时间线（{report.evidence.length}）</summary>
+export function ProcessEvidenceTimeline({ report, loading, error, onExpand, onOpenChange }: { report?: RawPblProcessReport; loading?: boolean; error?: string; onExpand?: () => void; onOpenChange?: (open: boolean) => void }) {
+  return <details className={styles.listItem} onToggle={event => { const open = event.currentTarget.open; onOpenChange?.(open); if (open && !onOpenChange) onExpand?.(); }}>
+    <summary className="min-h-11 cursor-pointer font-semibold">过程证据时间线{report ? `（${report.evidence.length}）` : ""}</summary>
     <p className={styles.muted}>此份报告采用的记录，按发生时间排列。关联依据只展示已核实的记录关系。</p>
-    {!report.evidence.length ? <p className={styles.empty}>本次报告没有可归因到该学生的过程记录。</p> : <ol className={styles.list}>{[...report.evidence].sort((a, b) => a.occurredAt.localeCompare(b.occurredAt)).map(item => <li key={item.id}>
+    {loading ? <p className={styles.muted} role="status">正在读取此学生的过程证据…</p> : null}
+    {error ? <p className={styles.error} role="alert">{error}<button className={styles.button} type="button" onClick={onExpand}>重试读取证据</button></p> : null}
+    {!report ? null : !report.evidence.length ? <p className={styles.empty}>本次报告没有可归因到该学生的过程记录。</p> : <ol className={styles.list}>{[...report.evidence].sort((a, b) => a.occurredAt.localeCompare(b.occurredAt)).map(item => <li key={item.id}>
       <details className={styles.listItem}>
         <summary className="min-h-11 cursor-pointer font-semibold">{item.title}</summary>
         <p className={styles.muted}>{new Date(item.occurredAt).toLocaleString("zh-CN")} · {stages[item.stageKey] ?? item.stageKey} · {kinds[item.kind]} · {actors[item.actor]}</p>

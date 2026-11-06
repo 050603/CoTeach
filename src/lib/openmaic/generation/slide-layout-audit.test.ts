@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import katex from 'katex';
+vi.mock('@/lib/course-generation/scheduling-controller', () => ({
+  withGenerationResource: async (_kind: string, work: () => Promise<unknown>) => work(),
+}));
 import type { PPTElement } from '@openmaic/dsl';
 import type { GeneratedSlideContent, SceneOutline } from '@openmaic/lib/types/generation';
 import { REFERENCE_LECTURE_TYPOGRAPHY } from './slide-presentation-typography';

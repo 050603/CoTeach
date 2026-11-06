@@ -70,6 +70,45 @@ describe('measured first-pass flow layout', () => {
     expect(explanation.top).toBeGreaterThan(Math.max(...all.filter(element => element.type === 'shape').map(element => element.top + element.height)));
   });
 
+  it('paginates after the actual measured relationship draft instead of its failed 240px allocation', async () => {
+    const diagnostics: string[] = [];
+    const nodes = Array.from({ length: 7 }, (_, index) => ({ id: `n${index}`, label: `保存第${index + 1}阶段全部真实观察资料和必要条件并核对来源身份` }));
+    const explanation = '依据全部观察解释结论，并保留真实条件。';
+    const pages = await compileFlowLayout({ groups: [
+      { kind: 'diagram', id: 'complete-relationship', topology: 'graph', nodes,
+        edges: nodes.slice(1).map((node, index) => ({ from: nodes[index]!.id, to: node.id })) },
+      { kind: 'textBox', id: 'following-explanation', text: explanation },
+    ] }, { ...options, onDiagnostic: (detail) => diagnostics.push(detail) });
+    expect(pages).toHaveLength(2);
+    expect(pages.map((page) => page.sourceGroupIds)).toEqual([['complete-relationship'], ['following-explanation']]);
+    const diagram = pages[0]!;
+    expect(diagram.layoutMeasurement.groups[0]!.occupiedHeight).toBeGreaterThan(240);
+    expect(diagram.layoutMeasurement.occupiedHeight).toBeLessThanOrEqual(diagram.layoutMeasurement.bodyCapacity);
+    for (const node of nodes) expect(diagram.teachingText).toContain(node.label);
+    expect(pages[1]!.teachingText).toEqual([explanation]);
+    expect(pages.every((page) => page.elements.every((element) => element.type === 'line'
+      || element.top + element.height <= 512.5))).toBe(true);
+    expect(diagnostics.some((detail) => detail.includes('draft exceeds its allocated region'))).toBe(true);
+  });
+
+  it('reports a retained indivisible relationship block larger than the page body using its real height', async () => {
+    const diagnostics: string[] = [];
+    const nodes = Array.from({ length: 12 }, (_, index) => ({ id: `n${index}`, label: `保存第${index + 1}阶段全部真实观察资料和必要条件` }));
+    const pages = await compileFlowLayout({ groups: [
+      { kind: 'diagram', id: 'oversized-relationship', topology: 'graph', nodes,
+        edges: nodes.slice(1).map((node, index) => ({ from: nodes[index]!.id, to: node.id, label: '依据证据' })) },
+      { kind: 'textBox', id: 'separate-explanation', text: '完整解释保留在后续页面。' },
+    ] }, { ...options, onDiagnostic: (detail) => diagnostics.push(detail) });
+    const diagram = pages.find((page) => page.sourceGroupIds.includes('oversized-relationship'))!;
+    expect(diagram.sourceGroupIds).toEqual(['oversized-relationship']);
+    expect(diagram.layoutMeasurement.occupiedHeight).toBeGreaterThan(diagram.layoutMeasurement.bodyCapacity);
+    expect(diagram.layoutMeasurement.groups[0]!.occupiedHeight).toBeGreaterThan(500);
+    expect(diagram.teachingText).toEqual(nodes.map((node) => node.label));
+    expect(diagnostics.some((detail) => detail.includes('Semantic diagram needs'))).toBe(true);
+    expect(diagnostics.some((detail) => detail.includes('exceeds the slide body'))).toBe(true);
+    expect(pages.find((page) => page.sourceGroupIds.includes('separate-explanation'))).not.toBe(diagram);
+  });
+
   it('keeps whole-table column widths and original row IDs while paginating consecutive rows', async () => {
     const rows = Array.from({ length: 10 }, (_, index) => ({ header: index === 8 ? '需要完整判断的条件' : '条件' + index,
       cells: [index % 2 ? '这是需要更多文字来解释的证据内容' : '观察', '解释与依据'] }));

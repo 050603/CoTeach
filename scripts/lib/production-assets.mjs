@@ -9,7 +9,7 @@ export const documentBrowserAssets = [
   'vendor/pdfjs/pdf.legacy.min.mjs',
   'vendor/pdfjs/pdf.worker.legacy.min.mjs',
 ];
-const workerFiles = ['docx-converter.cjs', 'docx-converter-manifest.json', 'course-read-worker.cjs', 'course-read-worker-manifest.json'];
+const workerFiles = ['docx-converter.cjs', 'docx-converter-manifest.json', 'course-read-worker.cjs', 'course-read-worker-manifest.json', 'course-generation-worker.mjs', 'course-generation-worker-manifest.json'];
 export const runtimeAssetManifest = 'runtime-assets.json';
 
 async function fileIdentity(file) {
@@ -42,10 +42,10 @@ export async function verifyDocumentBrowserAssets(root, pdfVersion) {
   }
 }
 
-async function describeAssets(root, distDir, publicDirectory = path.join(root, 'public'), workersDirectory = path.join(root, 'workers'), pdfVersion) {
+async function describeAssets(root, distDir, publicDirectory = path.join(root, 'public'), workersDirectory = path.join(root, 'workers'), pdfVersion, names = workerFiles) {
   const buildId = (await readFile(path.join(root, distDir, 'BUILD_ID'), 'utf8')).trim();
   const workers = {};
-  for (const name of workerFiles) workers[name] = await fileIdentity(path.join(workersDirectory, name));
+  for (const name of names) workers[name] = await fileIdentity(path.join(workersDirectory, name));
   return { schemaVersion: 1, buildId, pdfVersion, public: await inventory(publicDirectory), static: await inventory(path.join(root, distDir, 'static')), workers };
 }
 
@@ -79,7 +79,7 @@ export async function snapshotProductionAssets(root, distDir) {
 
 export async function verifyBuildAssetSnapshot(root, distDir) {
   const manifest = await readRuntimeAssetManifest(root, distDir);
-  const actual = await describeAssets(root, distDir, path.join(root, distDir, 'public'), path.join(root, distDir, 'standalone/workers'), manifest.pdfVersion);
+  const actual = await describeAssets(root, distDir, path.join(root, distDir, 'public'), path.join(root, distDir, 'standalone/workers'), manifest.pdfVersion, Object.keys(manifest.workers));
   assert.deepEqual(actual, manifest, 'Build runtime snapshot is missing, corrupt or incomplete');
   return manifest;
 }
@@ -87,7 +87,7 @@ export async function verifyBuildAssetSnapshot(root, distDir) {
 export async function verifyProductionAssets(root, distDir, expected) {
   const manifest = await readRuntimeAssetManifest(root, distDir);
   await verifyDocumentBrowserAssets(root, manifest.pdfVersion);
-  const actual = await describeAssets(root, distDir, undefined, undefined, manifest.pdfVersion);
+  const actual = await describeAssets(root, distDir, undefined, undefined, manifest.pdfVersion, Object.keys(manifest.workers));
   assert.deepEqual(actual, manifest, 'Production runtime assets are missing, corrupt or from another build');
   if (expected) {
     assert.equal(manifest.buildId, expected.buildId, 'Release BUILD_ID differs from its build');
@@ -136,7 +136,7 @@ export async function retainPdfRuntimeVersions(root, release) {
 }
 
 export async function writeReleaseAssetManifest(root, distDir, expected) {
-  const manifest = await describeAssets(root, distDir, undefined, undefined, expected.pdfVersion);
+  const manifest = await describeAssets(root, distDir, undefined, undefined, expected.pdfVersion, Object.keys(expected.workers));
   await writeFile(path.join(root, distDir, runtimeAssetManifest), `${JSON.stringify(manifest)}\n`);
   await verifyProductionAssets(root, distDir, expected);
 }

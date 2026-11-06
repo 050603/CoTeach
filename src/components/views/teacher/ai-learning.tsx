@@ -312,7 +312,7 @@ export function AiLearningTeacherView({
     <div className={cn("classroom-stage teacher-presentation-content space-y-5", presentation === "workspace" && operationStyles.root)} hidden={presentation === "analytics"}>
       {presentation === "workspace" ? <>
       <StagePageHeader
-        action={<ProcessEvaluationEntry course={course} />}
+        action={<ProcessEvaluationEntry course={course} active={active && presentation === "workspace"} />}
         description="查看全班进度、小测结果与需要介入的知识点。"
         status={<Pill tone={hasClassroom ? "green" : "amber"}>{hasClassroom ? "课堂运行中" : "待生成课堂"}</Pill>}
         title="知识讲授学情"

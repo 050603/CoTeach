@@ -1,4 +1,8 @@
 import { promises as fs } from 'fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { isExternalCourseGenerationWorkerEnabled } from '@/lib/course-generation/capability';
+import { currentClassroomMutationGuard, withClassroomMutationTransaction } from './classroom-mutation-context';
+import { lockGenerationExecution, currentGenerationExecution } from '@/lib/course-generation/execution-context';
 import path from 'path';
 import type { Scene, Stage } from '@openmaic/lib/types/stage';
 import type { Action } from '@openmaic/lib/types/action';
@@ -33,8 +37,10 @@ export async function writeJsonFileAtomic(filePath: string, data: unknown) {
 
 /** Serialize read-modify-write updates for one classroom snapshot. */
 const classroomLocks = new Map<string, Promise<void>>();
+const heldClassroomLocks = new AsyncLocalStorage<ReadonlySet<string>>();
 
 async function withClassroomLock<T>(classroomId: string, fn: () => Promise<T>): Promise<T> {
+  if (heldClassroomLocks.getStore()?.has(classroomId)) return fn();
   const previous = classroomLocks.get(classroomId) ?? Promise.resolve();
   let release!: () => void;
   const current = new Promise<void>((resolve) => {
@@ -44,7 +50,19 @@ async function withClassroomLock<T>(classroomId: string, fn: () => Promise<T>): 
 
   try {
     await previous;
-    return await fn();
+    const execute = () => heldClassroomLocks.run(new Set([...(heldClassroomLocks.getStore() ?? []), classroomId]), fn);
+    // Web editor and independent worker share this short lock. Never hold it
+    // while waiting for a provider, download, alignment or model slot.
+    if (process.env.DATABASE_URL?.startsWith('postgres') && isExternalCourseGenerationWorkerEnabled()) {
+      const { prisma } = await import('@/lib/db/client');
+      return await prisma.$transaction(async tx => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`classroom-file:${classroomId}`}, 0))`;
+        const execution = currentGenerationExecution();
+        if (execution) await lockGenerationExecution(tx, execution.courseId, execution);
+        return withClassroomMutationTransaction(tx, execute);
+      }, { maxWait: 10_000, timeout: 30_000 });
+    }
+    return await execute();
   } finally {
     release();
     if (classroomLocks.get(classroomId) === current) {
@@ -191,6 +209,20 @@ export async function readClassroom(id: string): Promise<PersistedClassroomData 
   }
 }
 
+/** Recheck after a provider slot is acquired, then release every file/DB lock
+ * before paid I/O. Cached successful provider results need no new slot. */
+export async function assertClassroomMutationOwnership(classroomId: string): Promise<void> {
+  await withClassroomLock(classroomId, async () => {
+    const guard = currentClassroomMutationGuard();
+    if (guard) await guard.before(classroomId, await readClassroom(classroomId));
+    const execution = currentGenerationExecution();
+    if (execution && !(process.env.DATABASE_URL?.startsWith('postgres') && isExternalCourseGenerationWorkerEnabled())) {
+      const { prisma } = await import('@/lib/db/client');
+      await prisma.$transaction(tx => lockGenerationExecution(tx, execution.courseId, execution));
+    }
+  });
+}
+
 export async function persistClassroom(
   data: {
     id: string;
@@ -200,6 +232,8 @@ export async function persistClassroom(
   },
 ): Promise<PersistedClassroomData> {
   return withClassroomLock(data.id, async () => {
+    const guard = currentClassroomMutationGuard();
+    if (guard) await guard.before(data.id, await readClassroom(data.id));
     const now = new Date().toISOString();
     const next: PersistedClassroomData = {
       id: data.id,
@@ -214,6 +248,7 @@ export async function persistClassroom(
     await ensureClassroomsDir();
     const filePath = path.join(CLASSROOMS_DIR, `${data.id}.json`);
     await writeJsonFileAtomic(filePath, next);
+    await guard?.after(data.id, next);
     return next;
   });
 }
@@ -229,6 +264,8 @@ export async function updatePersistedClassroomScenes(
 ): Promise<PersistedClassroomData> {
   return withClassroomLock(classroomId, async () => {
     const existing = await readClassroom(classroomId);
+    const guard = currentClassroomMutationGuard();
+    await guard?.before(classroomId, existing);
     if (!existing) {
       throw new Error(`Classroom not found while updating scenes: ${classroomId}`);
     }
@@ -241,6 +278,7 @@ export async function updatePersistedClassroomScenes(
     };
     const filePath = path.join(CLASSROOMS_DIR, `${classroomId}.json`);
     await writeJsonFileAtomic(filePath, updated);
+    await guard?.after(classroomId, updated);
     return updated;
   });
 }
@@ -253,6 +291,8 @@ export async function updatePersistedClassroomScenesIfRevision(
 ): Promise<PersistedClassroomData> {
   return withClassroomLock(classroomId, async () => {
     const existing = await readClassroom(classroomId);
+    const guard = currentClassroomMutationGuard();
+    await guard?.before(classroomId, existing);
     if (!existing) throw new Error(`Classroom not found while updating scenes: ${classroomId}`);
     const actualRevision = existing.revision ?? 0;
     if (actualRevision !== expectedRevision) {
@@ -265,6 +305,7 @@ export async function updatePersistedClassroomScenesIfRevision(
       updatedAt: new Date().toISOString(),
     };
     await writeJsonFileAtomic(path.join(CLASSROOMS_DIR, `${classroomId}.json`), updated);
+    await guard?.after(classroomId, updated);
     return updated;
   });
 }
@@ -275,6 +316,8 @@ export async function updatePersistedClassroomAssetStatus(
 ): Promise<PersistedClassroomData> {
   return withClassroomLock(classroomId, async () => {
     const existing = await readClassroom(classroomId);
+    const guard = currentClassroomMutationGuard();
+    await guard?.before(classroomId, existing);
     if (!existing) throw new Error(`Classroom not found while updating asset status: ${classroomId}`);
     const updated = {
       ...existing,
@@ -283,6 +326,7 @@ export async function updatePersistedClassroomAssetStatus(
       updatedAt: new Date().toISOString(),
     };
     await writeJsonFileAtomic(path.join(CLASSROOMS_DIR, `${classroomId}.json`), updated);
+    await guard?.after(classroomId, updated);
     return updated;
   });
 }
@@ -299,6 +343,8 @@ export async function updatePersistedClassroomForEditing(
 ): Promise<PersistedClassroomData> {
   return withClassroomLock(classroomId, async () => {
     const existing = await readClassroom(classroomId);
+    const guard = currentClassroomMutationGuard();
+    await guard?.before(classroomId, existing);
     if (!existing) throw new Error(`Classroom not found while saving edit: ${classroomId}`);
     const actualRevision = existing.revision ?? 0;
     if (actualRevision !== expectedRevision) {
@@ -312,6 +358,7 @@ export async function updatePersistedClassroomForEditing(
       updatedAt: new Date().toISOString(),
     };
     await writeJsonFileAtomic(path.join(CLASSROOMS_DIR, `${classroomId}.json`), updated);
+    await guard?.after(classroomId, updated);
     return updated;
   });
 }

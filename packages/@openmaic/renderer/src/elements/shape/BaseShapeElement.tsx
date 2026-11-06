@@ -101,6 +101,7 @@ export function BaseShapeElement({ elementInfo }: BaseShapeElementProps) {
     defaultFontName: 'Microsoft YaHei',
     defaultColor: '#333333',
   };
+  const textPadding = typeof text.padding === 'number' && Number.isFinite(text.padding) && text.padding >= 0 ? text.padding : 10;
 
   const justifyContent =
     text.align === 'top' ? 'flex-start' : text.align === 'bottom' ? 'flex-end' : 'center';
@@ -211,8 +212,10 @@ export function BaseShapeElement({ elementInfo }: BaseShapeElementProps) {
               display: 'flex',
               flexDirection: 'column',
               justifyContent,
+              padding: `${textPadding}px`,
+              boxSizing: 'border-box',
               overflowWrap: 'break-word',
-              lineHeight: text.lineHeight,
+              lineHeight: text.lineHeight ?? 1.5,
               letterSpacing: `${text.wordSpace || 0}px`,
               // PowerPoint/WPS 在 group flipH/flipV 时只镜像几何与位置，文字字形保持
               // 正向。父层 element-content 已应用 flipStyle 镜像 SVG path；这里给文字

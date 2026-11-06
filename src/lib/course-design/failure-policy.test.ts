@@ -9,6 +9,16 @@ import {
 } from "./failure-policy";
 
 describe("course design failure policy", () => {
+  it('explains a genuine saved narration identity conflict without offering a blind retry', () => {
+    const error = new Error('课程续跑失败', { cause: new Error('已保存小节主稿的来源或模型身份已变化，不能自动覆盖原稿') });
+    const message = formatFatalCourseDesignError(error);
+    expect(message).toContain('来源或模型设置不一致');
+    expect(message).toContain('保留原稿');
+    expect(message).toContain('备课版本');
+    expect(message).not.toContain('系统错误');
+    expect(formatFatalCourseDesignError(new Error(message))).toBe(message);
+    expect(createManagedRecoveryRequest({ courseId: 'c', teacherBrief: 'b' }, error)).toBeNull();
+  });
   it('reports a spoken source identity conflict as a concrete compilation failure', () => {
     const error = invalidGeneratedOutput(new Error('口播段落引用未知原文：missing-block'), '第4节：小节口播无法编译');
     const message = formatFatalCourseDesignError(error);

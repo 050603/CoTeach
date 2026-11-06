@@ -61,7 +61,7 @@ apply_database_migrations() {
   )
 }
 
-run_app() {
+select_runtime() {
   runtime_server=""
   if [ "${OPENPBL_RUNTIME_BUILD_ID+x}" = x ]; then
     # An explicit pin must never silently fall back to a different build. Keep
@@ -84,6 +84,11 @@ run_app() {
     echo "未找到平台生产构建或可用的历史版本，请先运行：pnpm build" >&2
     exit 1
   fi
+
+}
+
+run_app() {
+  select_runtime
 
   public_base_url="${OPENPBL_PUBLIC_BASE_URL:-${PUBLIC_BASE_URL:-}}"
   if [ -z "$public_base_url" ]; then
@@ -117,6 +122,7 @@ run_app() {
   # Keep durable generation owned by the server lifecycle so navigation or a
   # completed route response cannot terminate the task that started it.
   export COURSE_GENERATION_BACKGROUND_ENABLED="true"
+  export COURSE_GENERATION_WORKER_MODE="${COURSE_GENERATION_WORKER_MODE:-external}"
   # Resource/page/media controls use the dedicated realtime channel. Durable
   # course-event polling remains enabled as a one-second outage fallback.
   export ENABLE_WEBSOCKET="true"
@@ -142,6 +148,39 @@ run_app() {
     exec /usr/bin/node "$runtime_server"
   fi
   exec /usr/bin/node scripts/run-next-production.mjs start
+}
+
+run_course_generation() {
+  select_runtime
+  if [ -z "$runtime_server" ]; then
+    echo "课程生成 worker 需要已验证的不可变运行版本，请先运行 pnpm build。" >&2
+    exit 1
+  fi
+  runtime_root="${runtime_server%/server.js}"
+  if [ ! -s "$runtime_root/workers/course-generation-worker.mjs" ]; then
+    echo "此运行版本不包含独立课程生成 worker：$runtime_root" >&2
+    exit 1
+  fi
+  load_shared_environment
+  wait_for_tcp "PostgreSQL" "127.0.0.1" "15432"
+  export COURSE_GENERATION_BACKGROUND_ENABLED="true"
+  export COURSE_GENERATION_WORKER_MODE="external"
+  wait_for_tcp "CoTeach Web" "127.0.0.1" "$APP_PORT"
+  serving_web_pid="$(systemctl --user show "${OPENPBL_WEB_SERVICE_NAME:-openpbl.service}" --property=MainPID --value)"
+  runtime_worker="$(/usr/bin/node "$PROJECT_ROOT/scripts/lib/course-generation-worker-runtime.mjs" "$PROJECT_ROOT" "$serving_web_pid")"
+  runtime_root="${runtime_worker%/workers/course-generation-worker.mjs}"
+  export OPENPBL_PROCESS_ROLE="course-generation-worker"
+  export UPLOAD_DIR="$PROJECT_ROOT/.openpbl-data/uploads"
+  export WHITEBOARD_DATA_DIR="$PROJECT_ROOT/.openpbl-data/whiteboards"
+  export CLASSROOM_DATA_DIR="$PROJECT_ROOT/.openpbl-data/classrooms"
+  export OPENPBL_SPEECH_ALIGNMENT_CACHE_DIR="${OPENPBL_SPEECH_ALIGNMENT_CACHE_DIR:-$PROJECT_ROOT/.openpbl-data/speech-alignment-cache}"
+  export PUBLIC_BASE_URL="${OPENPBL_PUBLIC_BASE_URL:-${PUBLIC_BASE_URL:-}}"
+  export OPENPBL_LAYOUT_AUDIT_URL="${OPENPBL_LAYOUT_AUDIT_URL:-http://127.0.0.1:$APP_PORT/internal/slide-layout-audit}"
+  export CODE_RUNNER_URL="http://127.0.0.1:$RUNNER_PORT"
+  export CODE_RUNNER_TOKEN="$INTERNAL_MONITOR_TOKEN"
+  export NEXT_DIST_DIR=".next-build"
+  cd "$runtime_root"
+  exec /usr/bin/node workers/course-generation-worker.mjs
 }
 
 run_code_runner() {
@@ -190,6 +229,9 @@ case "${1:-}" in
   run-app)
     run_app
     ;;
+  run-course-generation)
+    run_course_generation
+    ;;
   run-code-runner)
     run_code_runner
     ;;
@@ -207,7 +249,7 @@ case "${1:-}" in
     rehydrate_data "$@"
     ;;
   *)
-    echo "用法：$0 {run-app|run-code-runner|run-survey-nlp|run-speech-alignment|cleanup-data|rehydrate-data [参数]}" >&2
+    echo "用法：$0 {run-app|run-course-generation|run-code-runner|run-survey-nlp|run-speech-alignment|cleanup-data|rehydrate-data [参数]}" >&2
     exit 2
     ;;
 esac

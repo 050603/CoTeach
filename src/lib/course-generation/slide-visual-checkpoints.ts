@@ -2,11 +2,19 @@ import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import { SLIDE_VISUAL_LAYOUT_VERSION, SLIDE_VISUAL_AUTHORING_VERSION, slideVisualOperation, usesSlideVisualProjection } from '@/lib/openmaic/generation/slide-visual-projection';
 import { NATIVE_LECTURE_AUTHORING_VERSION, usesNativeLectureAuthoring } from '@/lib/openmaic/generation/slide-native-authoring';
 import { RESTORED_SLIDE_OPERATION, usesRestoredSlideAuthoring } from '@/lib/openmaic/generation/restored-slide-authoring';
-import { fingerprintGenerationValue } from './page-checkpoints';
-import { previousUnmeasuredDiagramPrompt } from '@openmaic/generation';
+import { fingerprintGenerationValue, fingerprintSceneOutline } from './page-checkpoints';
+import { fingerprintStageAuthoringInput, type PreviousStageAuthoringPrompt } from './authoring-checkpoints';
+import { previousUnmeasuredDiagramPrompt, previousMeasuredDiagramPrefixPrompts, isPreviousMeasuredDiagramPrompt, restorePublishedMeasuredDiagramPrompt, RELATIONSHIP_LAYOUT_VERSION } from '@openmaic/generation';
+import { prepareRestoredSlidePrompt } from '@/lib/openmaic/generation/restored-slide-prompt';
 
 /** The PPT policy is independent of curriculum, narration and quiz contracts. */
 export const SLIDE_VISUAL_STRATEGY_VERSION = 'openmaic-native-4615a98d-v1';
+
+/** Rendering can be recompiled without changing the immutable paid request. */
+export function relationshipLayoutContentFingerprint(outline: SceneOutline, authoringFingerprint: string): string {
+  return outline.visualIntent?.diagram ? fingerprintGenerationValue({ authoringFingerprint,
+    relationshipLayoutVersion: RELATIONSHIP_LAYOUT_VERSION }) : authoringFingerprint;
+}
 
 /** Only the unfinished PPT content stage changes identity. Narration and
  * completed page checkpoints keep their original source/request contracts. */
@@ -54,12 +62,40 @@ export function slideVisualRequestFingerprint(contentInputFingerprint: string, s
       ...(images?.length ? { images: images.map((image) => fingerprintGenerationValue(image)) } : {}) }) });
 }
 
-/** A local compiler fix may make a previously unmeasurable explicit branch
- * measurable. Reconstruct only that exact historical prompt; the ordinary raw
- * response loader still verifies the complete request, source and model. */
+/** Reconstruct exact published historical contracts after an unmeasurable
+ * branch becomes supported or later feasible choices extend a valid prefix.
+ * The raw loader still verifies the complete original request/source/model;
+ * its response is recompiled and audited before becoming usable content. */
 export function previousSlideVisualRequestFingerprints(outline: SceneOutline, contentInputFingerprint: string,
   system: string, prompt: string, images?: readonly { id: string; src: string }[]): string[] {
   if (!usesRestoredSlideAuthoring(outline) || !system.includes(`## ${RESTORED_SLIDE_OPERATION}`)) return [];
   const previous = previousUnmeasuredDiagramPrompt(outline, prompt);
-  return previous === null ? [] : [slideVisualRequestFingerprint(contentInputFingerprint, system, previous, images)];
+  return [...(previous === null ? [] : [previous]), ...previousMeasuredDiagramPrefixPrompts(outline, prompt)]
+    .map(savedPrompt => slideVisualRequestFingerprint(contentInputFingerprint, system, savedPrompt, images));
+}
+
+/** Original metadata is a candidate, never authority to invent a new request.
+ * Recompute its complete old identity using the current source and images and
+ * require the saved response key to match before allowing an exact-key read. */
+export function previousStoredSlideVisualRequestFingerprints(outline: SceneOutline, contentInputFingerprint: string,
+  modelFingerprint: string, system: string, prompt: string, previous: readonly PreviousStageAuthoringPrompt[],
+  images?: readonly { id: string; src: string }[]): string[] {
+  if (!usesRestoredSlideAuthoring(outline) || !system.includes(`## ${RESTORED_SLIDE_OPERATION}`)) return [];
+  const fingerprints = new Set<string>();
+  const prepared = prepareRestoredSlidePrompt(system, prompt);
+  for (const saved of previous.slice(0, 16)) {
+    if (saved.pageKey !== outline.id || saved.stage !== 'content' || saved.modelFingerprint !== modelFingerprint
+      || saved.outlineFingerprint !== fingerprintSceneOutline(outline) || saved.complete !== true
+      || (saved.source !== 'scene-content' && saved.source !== `slide-visual-${slideVisualOperation(system)}`) || saved.system !== prepared.system
+      || !isPreviousMeasuredDiagramPrompt(outline, prepared.prompt, saved.prompt)) continue;
+    // Adapter observations contain the actually sent prepared prompt, while
+    // historical request keys were computed before that deterministic step.
+    const originalPrompt = restorePublishedMeasuredDiagramPrompt(outline, prompt, saved.prompt);
+    if (!originalPrompt) continue;
+    const originalPrepared = prepareRestoredSlidePrompt(system, originalPrompt);
+    if (originalPrepared.system !== saved.system || originalPrepared.prompt !== saved.prompt) continue;
+    const request = slideVisualRequestFingerprint(contentInputFingerprint, system, originalPrompt, images);
+    if (fingerprintStageAuthoringInput(outline, 'content', request) === saved.inputFingerprint) fingerprints.add(request);
+  }
+  return [...fingerprints];
 }

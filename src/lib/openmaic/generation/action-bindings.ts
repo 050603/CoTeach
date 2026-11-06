@@ -54,6 +54,8 @@ export interface ActionCompilationResult {
   teachingToolPlan?: TeachingToolPlanItem[];
   /** Independent instructional media; never lowered into wb_* actions. */
   teachingAnimations?: TeachingAnimationResource[];
+  teachingAnimationGeneration?: import('../teaching-animation/types').TeachingAnimationGenerationState;
+  teachingAnimationAudits?: import('../teaching-animation/types').TeachingAnimationBrowserAudit[];
 }
 
 function quoteOccurrenceExists(text: string, quote: string, occurrence = 0): boolean {

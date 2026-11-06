@@ -5,13 +5,14 @@ import { SceneProvider, type SceneDataController } from '@openmaic/lib/contexts/
 import type { Scene, SlideContent } from '@openmaic/lib/types/stage';
 import { useSlideBackgroundStyle } from '@openmaic/lib/hooks/use-slide-background-style';
 import { ScreenElement } from './ScreenElement';
+import { projectRelationshipSlide } from '@openmaic/lib/relationship-presentation';
 
 /** The playback elements on a fixed canvas, without playback, selection or overlays. */
-export const ReadonlySlideCanvas = forwardRef<HTMLDivElement, { scene: Scene }>(function ReadonlySlideCanvas({ scene }, ref) {
+export const ReadonlySlideCanvas = forwardRef<HTMLDivElement, { scene: Scene; relationshipFrameIndex?: number }>(function ReadonlySlideCanvas({ scene, relationshipFrameIndex = 0 }, ref) {
   const controller = useMemo<SceneDataController>(() => ({ sceneId: scene.id, sceneType: scene.type,
     getSnapshot: () => scene.content, updateSceneData: () => undefined }), [scene]);
   const content = scene.content as SlideContent;
-  const canvas = content.type === 'slide' ? content.canvas : undefined;
+  const canvas = content.type === 'slide' ? projectRelationshipSlide(content.canvas, relationshipFrameIndex) : undefined;
   const { backgroundStyle } = useSlideBackgroundStyle(canvas?.background);
   if (!canvas) return null;
   const width = canvas.viewportSize || 1000;

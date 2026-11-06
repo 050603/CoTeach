@@ -280,6 +280,12 @@ describe('first-pass media request boundaries', () => {
     for (const [config] of mocks.generateTTS.mock.calls) expect(config).toMatchObject({ providerId: 'qwen-tts', modelId: 'locked-model', voice: 'locked-voice' });
   });
 
+  it('does not repeat a successful synthesis when the returned WAV cannot be prepared', async () => {
+    mocks.generateTTS.mockResolvedValue({ audio: new Uint8Array([1, 2, 3, 4]), format: 'wav' });
+    await expect(generateTTSForClassroom(scenes(), 'test', '')).rejects.toMatchObject({ name: 'ClassroomTtsIncompleteError' });
+    expect(mocks.generateTTS).toHaveBeenCalledTimes(1);
+  });
+
   it('switches Qwen to its URL transport after an incomplete stream within the same retry budget', async () => {
     mocks.generateTTS
       .mockRejectedValueOnce(Object.assign(new Error('empty SSE'), { isRetryable: true, qwenUseNonStreamingOnRetry: true }))
@@ -292,3 +298,8 @@ describe('first-pass media request boundaries', () => {
     expect(mocks.generateTTS.mock.calls[1][0].providerOptions).toEqual({ qwenTransport: 'download' });
   });
 });
+
+// Provider fixtures exercise saved results; shared quota has separate Redis integration coverage.
+vi.mock('@/lib/course-generation/shared-provider-quota', () => ({
+  withScheduledProviderCall: <T>(_request: unknown, work: () => Promise<T>) => work(),
+}));

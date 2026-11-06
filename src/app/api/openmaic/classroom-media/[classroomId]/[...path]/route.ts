@@ -43,6 +43,11 @@ async function getClassroomMedia(
   if (!isValidClassroomId(classroomId) || !Array.isArray(pathParts) || pathParts.length === 0) {
     return new Response('Invalid classroom media path', { status: 400 });
   }
+  // Provider receipts and paid-response checkpoints live beside media bytes.
+  // Classroom access grants playback, never access to private dot-files.
+  if (pathParts.some(part => part.startsWith('.') && part !== '.' && part !== '..')) {
+    return new Response('Classroom media not found', { status: 404 });
+  }
 
   const authorization = await authorizeClassroomMediaRead(_request, classroomId, pathParts);
   if (authorization) return authorization;

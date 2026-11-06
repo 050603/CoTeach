@@ -1,4 +1,7 @@
-import { CURRENT_TEACHING_ANIMATION_POLICY } from '@/lib/openmaic/teaching-animation/policy';
+import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
+import { courseGenerationRecoveryCapability, recoverCourseGeneration, GenerationRecoveryError } from '@/lib/course-generation/recovery';
+import { newCourseTeachingAnimationPolicy } from '@/lib/course-generation/animation-rollout';
+import { teachingAnimationAuthoringVersionForNewRequest } from '@/lib/openmaic/teaching-animation/policy';
 import { Prisma } from "@prisma/client";
 import { after, type NextRequest } from "next/server";
 import { contentGenerationJobs } from "@/lib/course-generation/job-storage";
@@ -6,7 +9,6 @@ import { isBackgroundCourseGenerationEnabled } from "@/lib/course-generation/cap
 import {
   cancelCourseGeneration,
   estimatePersistedCourseGenerationSeconds,
-  requeueCourseGenerationFromCheckpoints,
   resumeRecoverableCourseGenerationJob,
   runQueuedCourseGenerationToCompletion,
   type PersistedCourseGenerationRequest,
@@ -30,7 +32,22 @@ function retainRequestBoundGeneration(courseId: string): void {
 }
 
 
-function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.findUnique>>) {
+
+/** Only actual teaching input can establish a fresh generation cycle. Policy,
+ * credentials, recovery receipts and incidental client fields cannot reset it. */
+function teachingInputFingerprint(input: PersistedCourseGenerationRequest): string {
+  const keys = ['courseId', 'requirement', 'generationMode', 'pblProfile', 'pblTeachingActivities',
+    'pblActivityCatalog', 'knowledgePoints', 'teachingConstraints', 'courseTitle', 'languageDirective',
+    'sceneOutlines', 'teachingExplanationNodes', 'pdfContent', 'textbookImages', 'referenceMaterials',
+    'teachingSourceContext', 'generationScope', 'testLesson', 'fullSceneCount', 'moduleTimingPlan',
+    'resourcePackageIdentity', 'preparationIdentity', 'assessmentMode', 'enableInteractiveWhiteboard', 'updateTarget'] as const satisfies readonly (keyof PersistedCourseGenerationRequest)[];
+  return fingerprintGenerationValue(Object.fromEntries(keys.flatMap((key) => input[key] === undefined
+    || key === 'updateTarget' && input.updateTarget?.kind === 'teaching-animation'
+    || key === 'enableInteractiveWhiteboard' && input.enableInteractiveWhiteboard !== false
+    ? [] : [[key, key === 'requirement' ? input.requirement.trim() : input[key]]])));
+}
+
+async function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.findUnique>>) {
   if (!job) return null;
   const persistedRequest = job.request as unknown as Partial<PersistedCourseGenerationRequest>;
   const testOutlineIds = persistedRequest.generationScope === "test-lesson"
@@ -41,6 +58,8 @@ function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.findUn
     : [];
   return {
     id: job.id,
+    version: job.version,
+    recovery: await courseGenerationRecoveryCapability("content", job),
     status: job.status,
     step: job.step,
     progress: job.progress,
@@ -59,6 +78,11 @@ function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.findUn
     currentStage: job.currentStage,
     events: job.events,
     result: job.result,
+    qualityReport: job.qualityReport,
+    delivery: job.status === 'completed' ? {
+      status: job.qualityReport && typeof job.qualityReport === 'object' && !Array.isArray(job.qualityReport)
+        && job.qualityReport.ok === true ? 'ready' : 'needs-review',
+    } : { status: job.scenesGenerated > 0 ? 'partial' : 'pending' },
     preview: job.scenesGenerated > 0 && job.status !== "completed"
       ? {
           classroomId: courseGenerationPreviewClassroomId(job.id),
@@ -87,6 +111,7 @@ function responseJob(job: Awaited<ReturnType<typeof contentGenerationJobs.findUn
           })),
       enableImageGeneration: persistedRequest.enableImageGeneration !== false,
       enableVideoGeneration: persistedRequest.enableVideoGeneration === true,
+      enableInteractiveWhiteboard: persistedRequest.enableInteractiveWhiteboard !== false,
       enableTTS: persistedRequest.enableTTS !== false,
     },
   };
@@ -101,16 +126,16 @@ export async function GET(request: NextRequest, context: { params: Promise<{ cou
   if (job?.status === "failed") {
     job = await resumeRecoverableCourseGenerationJob(courseId);
   }
-  return Response.json({ backgroundEnabled, job: responseJob(job) });
+  return Response.json({ backgroundEnabled, job: await responseJob(job) });
 }
 
 export async function PATCH(request: NextRequest, context: { params: Promise<{ courseId: string }> }) {
   const { courseId } = await context.params;
   const requestedBy = await authorizeTemplateRequest(request, courseId);
   if (requestedBy instanceof Response) return requestedBy;
-  const body = await request.json().catch(() => null) as { action?: unknown } | null;
+  const body = await request.json().catch(() => null) as { action?: unknown; requestId?: unknown; expectedVersion?: unknown } | null;
   if (body?.action !== "start-persisted-job" && body?.action !== "resume-from-checkpoints"
-    && body?.action !== 'regenerate-failed-stages') {
+    && body?.action !== 'regenerate-failed-stages' && body?.action !== 'recover') {
     return Response.json({ error: "INVALID_GENERATION_ACTION" }, { status: 400 });
   }
   const backgroundEnabled = isBackgroundCourseGenerationEnabled();
@@ -121,26 +146,25 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ c
       return Response.json({ error: 'PREPARATION_SOURCE_CHANGED', detail: '协同备课目标已经修改或切换，请从最新确认的方案重新生成。' }, { status: 409 });
     }
   }
-  if (body.action === "resume-from-checkpoints" || body.action === 'regenerate-failed-stages') {
-    let resumed;
+  if (body.action === 'recover' || body.action === 'resume-from-checkpoints' || body.action === 'regenerate-failed-stages') {
+    if (!existingJob) return Response.json({ error: 'GENERATION_JOB_NOT_FOUND' }, { status: 404 });
     try {
-      resumed = await requeueCourseGenerationFromCheckpoints(courseId,
-        { regenerateFailedStages: body.action === 'regenerate-failed-stages' });
+      const recovered = await recoverCourseGeneration('content', courseId, body.action === 'recover' ? body : {
+        requestId: `legacy:${existingJob!.id}:${existingJob!.version}:${body.action}`, expectedVersion: existingJob!.version,
+      }, requestedBy);
+      if (!recovered) return Response.json({ error: 'GENERATION_JOB_NOT_FOUND' }, { status: 404 });
+      if (!backgroundEnabled && recovered.status === 'queued') retainRequestBoundGeneration(courseId);
+      return Response.json({ backgroundEnabled, job: await responseJob(recovered) }, { status: 202 });
     } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'COURSE_SOURCE_EDIT_REQUIRED') {
-        return Response.json({ error: 'COURSE_SOURCE_EDIT_REQUIRED', detail: error.message }, { status: 409 });
-      }
-      if (!(error instanceof Error) || error.message !== 'GENERATION_JOB_NOT_FOUND') throw error;
-      return Response.json({ error: 'GENERATION_JOB_CONFLICT' }, { status: 409 });
+      if (error instanceof GenerationRecoveryError) return Response.json({ error: error.code, detail: error.message }, { status: error.status });
+      if (error instanceof Error && error.message === 'GENERATION_JOB_NOT_FOUND') return Response.json({ error: 'GENERATION_JOB_CONFLICT' }, { status: 409 });
+      throw error;
     }
-    if (!resumed) return Response.json({ error: "GENERATION_JOB_NOT_FOUND" }, { status: 404 });
-    if (!backgroundEnabled) retainRequestBoundGeneration(courseId);
-    return Response.json({ backgroundEnabled, job: responseJob(resumed) }, { status: 202 });
   }
   if (!backgroundEnabled) retainRequestBoundGeneration(courseId);
   const job = await contentGenerationJobs.findUnique({ where: { courseId } });
   if (!job) return Response.json({ error: "GENERATION_JOB_NOT_FOUND" }, { status: 404 });
-  return Response.json({ backgroundEnabled, job: responseJob(job) }, { status: 202 });
+  return Response.json({ backgroundEnabled, job: await responseJob(job) }, { status: 202 });
 }
 
 export async function DELETE(request: NextRequest, context: { params: Promise<{ courseId: string }> }) {
@@ -151,7 +175,7 @@ export async function DELETE(request: NextRequest, context: { params: Promise<{ 
   if (!job) return Response.json({ error: "GENERATION_JOB_NOT_FOUND" }, { status: 404 });
   return Response.json({
     backgroundEnabled: isBackgroundCourseGenerationEnabled(),
-    job: responseJob(job),
+    job: await responseJob(job),
   });
 }
 
@@ -166,6 +190,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
   if (!course) return Response.json({ error: "Course not found" }, { status: 404 });
 
   const body = await request.json() as PersistedCourseGenerationRequest;
+  // Recovery permission and budgets are server-owned, never supplied by POST.
+  delete body.generationRecovery;
   if (body.courseId !== courseId || typeof body.requirement !== "string" || !body.requirement.trim()) {
     return Response.json({ error: "Invalid generation request" }, { status: 400 });
   }
@@ -211,7 +237,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
   });
   // POST creates a fresh request. Recovery endpoints retain the stored policy,
   // including its absence on legacy jobs.
-  const requestJson = { ...body, whiteboardTeachingPolicy: 'reasoning-board-v1', teachingAnimationPolicy: CURRENT_TEACHING_ANIMATION_POLICY } as unknown as Prisma.InputJsonValue;
+  const teachingAnimationPolicy = newCourseTeachingAnimationPolicy();
+  const requestJson = { ...body, resourcePipelineVersion: 'section-resource-pipeline-v1', enableInteractiveWhiteboard: body.enableInteractiveWhiteboard !== false, whiteboardTeachingPolicy: 'reasoning-board-v1', teachingAnimationPolicy, teachingAnimationAuthoringVersion: teachingAnimationAuthoringVersionForNewRequest(teachingAnimationPolicy) } as unknown as Prisma.InputJsonValue;
   let job = await contentGenerationJobs.findUnique({ where: { courseId } });
 
   if (!job) {
@@ -230,8 +257,22 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       job = await contentGenerationJobs.findUnique({ where: { courseId } });
     }
   } else if (job.status === "failed" || job.status === "cancelled") {
-    // A newly submitted request must never reuse pages prepared for the old
-    // request. Worker restarts keep checkpoints; explicit retries reset them.
+    const prior = job.request as unknown as PersistedCourseGenerationRequest;
+    // An unchanged legacy POST is a recovery command, never a new allowance
+    // to discard saved work or repurchase the same failed method.
+    if (teachingInputFingerprint(prior) === teachingInputFingerprint(body)) {
+      try {
+        job = await recoverCourseGeneration('content', courseId, {
+          requestId: `legacy-post:${job.id}:${job.version}`, expectedVersion: job.version,
+        }, requestedBy) ?? job;
+        return Response.json({ backgroundEnabled, job: await responseJob(job) }, { status: 202 });
+      } catch (error) {
+        if (error instanceof GenerationRecoveryError) return Response.json({ error: error.code, detail: error.message }, { status: error.status });
+        throw error;
+      }
+    }
+    // A changed teaching input belongs to a new request and cannot reuse pages
+    // prepared from the old facts and outline.
     try {
       job = await contentGenerationJobs.replace({
         where: { id: job.id, version: job.version, status: job.status },
@@ -273,5 +314,5 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
     }
   }
 
-  return Response.json({ backgroundEnabled, job: responseJob(job) }, { status: 202 });
+  return Response.json({ backgroundEnabled, job: await responseJob(job) }, { status: 202 });
 }

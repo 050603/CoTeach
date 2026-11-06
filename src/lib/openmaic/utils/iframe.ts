@@ -267,9 +267,11 @@ const ERROR_CAPTURE_SHIM = `<script data-iframe-error-shim>
  * The script is sandbox-safe: only touches `window.*` and `document.*`, never
  * the parent DOM.
  */
-const INTERACTION_SYNC_SHIM = `<script data-iframe-interaction-sync>
+const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean) => `<script data-iframe-interaction-sync>
 (function () {
   var lastApplied = '';
+  var declarativeComplete = ${!explicitComplete};
+  var declarativeReset = ${!explicitReset};
   function postActivity(kind) {
     try { window.parent.postMessage({ __maicInteractive: true, kind: kind }, '*'); } catch (e) {}
   }
@@ -320,11 +322,11 @@ const INTERACTION_SYNC_SHIM = `<script data-iframe-interaction-sync>
     if (t && t.closest && t.closest('[data-sync],[data-sync-region]')) scheduleBroadcast();
     if (!t || !t.closest) return;
     if (t.closest('[data-activity-reset],button[type="reset"],input[type="reset"],#reset-btn')) {
-      setTimeout(function () { window.__maicActivity.reset(); }, 0);
+      if (declarativeReset) setTimeout(function () { if (!e.defaultPrevented) window.__maicActivity.reset(); }, 0);
       return;
     }
-    if (t.closest('[data-activity-complete],[data-complete],#finish-btn')) {
-      setTimeout(function () { window.__maicActivity.complete(); }, 0);
+    if (declarativeComplete && t.closest('[data-activity-complete],[data-complete],#finish-btn')) {
+      setTimeout(function () { if (!e.defaultPrevented) window.__maicActivity.complete(); }, 0);
     }
   }, true);
   // Initial broadcast once the DOM is ready so late-loading viewers get current state
@@ -362,6 +364,14 @@ const INTERACTION_SYNC_SHIM = `<script data-iframe-interaction-sync>
 })();
 </script>`;
 
+/** An authored lifecycle API owns validation and evidence requirements. Its
+ * declarative button is only a compatibility hint: clicking it must not bypass
+ * a handler that rejects an incomplete attempt. Computed methods cover the
+ * generated forwarding helpers that dispatch activity('complete'/'reset'). */
+function usesExplicitActivityMethod(html: string, method: 'complete' | 'reset'): boolean {
+  return new RegExp(`\\b__maicActivity(?:['\"]\\s*\\])?\\s*(?:(?:\\?\\.|\\.)\\s*${method}\\b|(?:\\?\\.)?\\s*\\[\\s*(?:['\"]${method}['\"]|[A-Za-z_$][\\w$]*)\\s*\\])`).test(html);
+}
+
 /**
  * Patch embedded HTML to display correctly inside an iframe.
  *
@@ -390,7 +400,11 @@ export function patchHtmlForIframe(html: string): string {
 </style>`;
 
   const pyodideLoader = usesPyodide(runtimePatchedHtml) ? `\n${PYODIDE_LOADER_SHIM}` : '';
-  const injection = '\n' + ERROR_CAPTURE_SHIM + '\n' + STORAGE_SHIM + '\n' + INTERACTION_SYNC_SHIM + pyodideLoader + '\n' + iframeCss;
+  const syncShim = interactionSyncShim(
+    usesExplicitActivityMethod(html, 'complete'),
+    usesExplicitActivityMethod(html, 'reset'),
+  );
+  const injection = '\n' + ERROR_CAPTURE_SHIM + '\n' + STORAGE_SHIM + '\n' + syncShim + pyodideLoader + '\n' + iframeCss;
 
   // Insert right after <head> or at the start of the document
   const headIdx = runtimePatchedHtml.indexOf('<head>');

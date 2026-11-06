@@ -26,8 +26,30 @@ const plan = {
 } as unknown as AdaptiveLearningPlan;
 
 describe('adaptive branch teaching context', () => {
+  it.each([undefined, 'planned-first-pass-v1', 'planned-first-pass-v2', 'planned-ppt-routing-v1'] as const)('inherits only the parent course authoring version %s for adaptive resources', (teachingAnimationAuthoringVersion) => {
+    const pinnedCourse: Course = { ...course, content: { ...course.content,
+      classroomGenerationRun: { scope: 'full-course', status: 'completed', generatedOutlineIds: ['main'],
+        fullOutlineCount: 1, teachingAnimationPolicy: teachingAnimationAuthoringVersion?.startsWith('planned-first-pass-')
+          ? 'teaching-animation-v6' : 'teaching-animation-v5',
+        ...(teachingAnimationAuthoringVersion ? { teachingAnimationAuthoringVersion } : {}) },
+    } };
+    const before = structuredClone(pinnedCourse);
+    const result = buildAdaptiveBranchTeachingContext(pinnedCourse, branch, plan);
+    expect(result.teachingAnimationAuthoringVersion).toBe(teachingAnimationAuthoringVersion);
+    expect(Object.hasOwn(result, 'teachingAnimationAuthoringVersion')).toBe(Boolean(teachingAnimationAuthoringVersion));
+    expect(pinnedCourse).toEqual(before);
+  });
+  it('preserves the main course opt-out on adaptive branches even with an animation policy', () => {
+    const result = buildAdaptiveBranchTeachingContext({ ...course, content: { ...course.content,
+      classroomGenerationRun: { scope: 'full-course', status: 'completed', generatedOutlineIds: ['main'], fullOutlineCount: 1,
+        enableInteractiveWhiteboard: false, teachingAnimationPolicy: 'teaching-animation-v5' },
+    } }, branch, plan);
+    expect(result.enableInteractiveWhiteboard).toBe(false);
+    expect(result).not.toHaveProperty('teachingAnimationPolicy');
+    expect(result).not.toHaveProperty('whiteboardTeachingPolicy');
+  });
   it.each<TeachingAnimationPolicy>([
-    'teaching-animation-v1', 'teaching-animation-v2', 'teaching-animation-v3', 'teaching-animation-v4',
+    'teaching-animation-v1', 'teaching-animation-v2', 'teaching-animation-v3', 'teaching-animation-v4', 'teaching-animation-v5', 'teaching-animation-v6',
   ])('inherits the saved main-course pin %s without upgrading or mutating the run', (teachingAnimationPolicy) => {
     const pinnedCourse: Course = {
       ...course,
@@ -50,7 +72,7 @@ describe('adaptive branch teaching context', () => {
   it.each([
     undefined,
     { scope: 'full-course', status: 'completed', generatedOutlineIds: ['main'], fullOutlineCount: 1 },
-    ...[undefined, null, '', 'teaching-animation-v0', 'teaching-animation-v5', 4, {}].map((teachingAnimationPolicy) => ({
+    ...[undefined, null, '', 'teaching-animation-v0', 'teaching-animation-v7', 4, {}].map((teachingAnimationPolicy) => ({
       scope: 'full-course', status: 'completed', generatedOutlineIds: ['main'], fullOutlineCount: 1,
       teachingAnimationPolicy,
     })),

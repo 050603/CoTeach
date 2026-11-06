@@ -1,7 +1,7 @@
 import type { AdaptiveBranchOutline, AdaptiveLearningPlan, Course } from '@/lib/session/types';
 import { deriveTeachingConstraints, formatTeachingConstraintsForChinesePrompt } from '@/lib/openmaic/pedagogy/teaching-constraints';
 import { buildAdaptiveResourceRequirement } from '@/lib/adaptive-learning';
-import { isTeachingAnimationPolicy } from '@/lib/openmaic/teaching-animation/policy';
+import { isTeachingAnimationPolicy, isTeachingAnimationAuthoringVersion } from '@/lib/openmaic/teaching-animation/policy';
 
 /** Prepared branches use the confirmed class profile, never a particular
  * student's identity or diagnostic record. Their explicit scope wins over
@@ -48,9 +48,14 @@ export function buildAdaptiveBranchTeachingContext(
     ].filter(Boolean).join('：');
   });
   const teachingAnimationPolicy = course.content.classroomGenerationRun?.teachingAnimationPolicy;
+  const teachingAnimationAuthoringVersion = course.content.classroomGenerationRun?.teachingAnimationAuthoringVersion;
+  const enableInteractiveWhiteboard = course.content.classroomGenerationRun?.enableInteractiveWhiteboard;
   return {
+    ...(enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard } : {}),
+    ...(isTeachingAnimationAuthoringVersion(teachingAnimationAuthoringVersion)
+      ? { teachingAnimationAuthoringVersion } : {}),
     // Historical courses without a valid saved pin retain their original path.
-    ...(isTeachingAnimationPolicy(teachingAnimationPolicy)
+    ...(enableInteractiveWhiteboard !== false && isTeachingAnimationPolicy(teachingAnimationPolicy)
       ? { teachingAnimationPolicy, whiteboardTeachingPolicy: 'reasoning-board-v1' as const }
       : {}),
     knowledgePoints,

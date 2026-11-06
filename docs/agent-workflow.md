@@ -46,6 +46,17 @@ pnpm exec playwright test e2e/textbook-pdf.spec.ts --workers=1
 
 仅检查环境约束并生成 PDF 时，在生成器命令后加 `--generate-only`，该模式不连接数据库或服务。生成的 PDF、含令牌的 JSON、截图和跟踪文件均保留在忽略目录，不纳入提交。
 
+### Markdown 教材浏览器回归
+
+`e2e/textbook-markdown.spec.ts` 验证真实上传、后台结构入库、关键词检索、原文件读取、重复上传复用，以及桌面、低高度和手机阅读。使用已迁移的本机独立 PostgreSQL 数据库 `textbook_markdown_validation`、独立 `UPLOAD_DIR` 和验收服务端口；服务不配置模型或向量供应商，不使用课堂数据库。将匹配服务的 `DATABASE_URL`、至少 43 字符的 `JWT_SECRET` 保存在本机只读、已忽略的环境文件中后，生成仅用于认证的夹具：
+
+```bash
+export OPENPBL_RESOURCE_E2E_BASE_URL=http://127.0.0.1:3011
+export OPENPBL_TEXTBOOK_MARKDOWN_FIXTURE=.openpbl-runtime/textbook-markdown/fixture.json
+pnpm exec tsx --env-file=.openpbl-runtime/textbook-markdown/.env e2e/fixtures/textbook-markdown-setup.ts
+pnpm exec playwright test e2e/textbook-markdown.spec.ts --workers=1
+```
+
 ## 版本管理与提交
 
 每次实现或测试都在当前任务收尾时检查提交范围；有提交授权时，在提交前完成以下步骤。范围以本次差异为准，保留工作区中其他任务的改动。版本管理边界见 [README](../README.md#版本管理范围)。
@@ -89,9 +100,9 @@ pnpm exec playwright test e2e/textbook-pdf.spec.ts --workers=1
 
 ## CI 与发布
 
-[共享验证 action](../.github/actions/validate/action.yml) 供 CI 和部署 verify 使用，集中维护环境、安装、Prisma、应用类型、lint、应用及三个 OpenMAIC 子包的测试/类型检查、部署脚本隔离测试与依赖审计。CI 额外构建应用；部署在目标宿主机按已验证 SHA 构建并重启 systemd 服务。保持安装后的包构建与后续检查顺序，避免生成物竞争。
+[共享验证 action](../.github/actions/validate/action.yml) 供 CI 和部署 verify 使用，集中维护环境、安装、Prisma、应用类型、lint、应用及 OpenMAIC 子包的测试/类型检查、部署脚本隔离测试与依赖审计。CI 额外构建应用；部署在目标宿主机按已验证 SHA 构建并重启 systemd 服务。保持安装后的包构建与后续检查顺序，避免生成物竞争。
 
-共享 action 当前显式验证的三个子包为 DSL、导入器和渲染器；生成基础包的专属测试与类型检查仍需按上表单独执行，不能由 CI 已通过推断其已覆盖。
+共享 action 显式验证 DSL、导入器、渲染器和生成基础包的测试与类型检查；真实模型课程、故障恢复和容量验收仍需通过各自入口单独执行，不能由 CI 已通过推断其已覆盖。
 
 CI 保留完整检查，不用路径跳过掩盖依赖影响；本地验证按上表缩小范围。修复一个失败后只重跑必要检查。发布前核对实际部署入口、环境与当前提交，完整要求见 [部署说明](../deploy/README.md)。
 
@@ -100,3 +111,5 @@ CI 保留完整检查，不用路径跳过掩盖依赖影响；本地验证按�
 交付说明实现结果、执行过的检查和仍存在的阻塞。不要用结构校验通过代替真实 CI、页面或生产验证。
 
 正式生成的真实模型验收保留在 `tests/course-generation-acceptance`，入口为 `pnpm test:course-generation-acceptance`，类型由 `pnpm typecheck` 检查。默认跳过供应商调用；各测试的显式环境开关见测试入口。执行产物写入已忽略的 `.openpbl-runtime`，不能把未执行的真实模型验收记为通过。
+
+教师持久化恢复与正式课堂接口的无付费回归使用 `pnpm verify:teacher-generation-db`。该命令需要 Docker，自动迁移一次性 pgvector 数据库，以独立源码目录、动态端口和存储启动 Next；不读取调用方的数据库、`.env` 或供应商凭据。它使用最小合成的已保存首稿，验证真实登录、资料上传、备课确认、设计和内容恢复的幂等与策略上限、编辑冲突、教师终审发布、开班入课、阶段切换、教师评价和导出，以及局部候选的权限与失效保护。`--browser` 另验真实浏览器登录与三个尺寸的教师预览；这不代替真实模型课程质量或并发容量验收。默认结束后清理数据库和临时服务；仅 `--keep` 保留隔离环境，连接信息写入忽略目录中权限为 0600 的文件。

@@ -112,6 +112,22 @@ export function duplicateSlideScene(source: Scene, copySuffix: string, order: nu
   // cues onto the cloned element ids, and drop the stale audioId so the copy
   // re-derives / regenerates its own narration audio.
   const clonedActions = duplicateActions(source.actions, elIdMap);
+  if (clonedSlide.relationshipPresentation) {
+    const actionIds = new Map(source.actions?.map((action, index) => [action.id, clonedActions?.[index]?.id]));
+    const targets = (ids: string[]) => ids.map((id) => elIdMap[id] ?? id);
+    clonedSlide.relationshipPresentation = { ...clonedSlide.relationshipPresentation,
+      regions: clonedSlide.relationshipPresentation.regions.map((region) => ({ ...region,
+        elementIds: targets(region.elementIds),
+        nodeElementIds: Object.fromEntries(Object.entries(region.nodeElementIds).map(([id, ids]) => [id, targets(ids)])),
+        edgeElementIds: Object.fromEntries(Object.entries(region.edgeElementIds).map(([id, ids]) => [id, targets(ids)])),
+        frames: region.frames.map((frame) => ({ ...frame, elementIds: targets(frame.elementIds),
+          ...(frame.speechBinding ? { speechBinding: { ...frame.speechBinding,
+            speechId: actionIds.get(frame.speechBinding.speechId) ?? frame.speechBinding.speechId } } : {}) })),
+      })),
+    };
+  }
+  if (clonedSlide.contentBindings) clonedSlide.contentBindings = clonedSlide.contentBindings
+    .map((binding) => ({ ...binding, elementId: elIdMap[binding.elementId] ?? binding.elementId }));
 
   return {
     ...source,

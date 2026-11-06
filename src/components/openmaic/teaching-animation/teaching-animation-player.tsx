@@ -52,7 +52,7 @@ function VectorArtwork({ svg, draw, prefix }: { svg: string; draw: number; prefi
 /** Native playback of an independent generated resource. Artwork and shot
  * composition belong to the resource; the board supplies only a viewport.
  * Every render is an absolute media-time frame, including paused and history. */
-export function TeachingAnimationPlayer({ resource, beatIndex, progress, eventDurationMs }: TeachingAnimationCursor) {
+export function TeachingAnimationPlayer({ resource, beatIndex, progress, eventDurationMs, measurementRevision }: TeachingAnimationCursor & { measurementRevision?: number }) {
   const reduced = useReducedMotion();
   const displayedProgress = reduced ? 1 : Math.max(0, Math.min(1, progress));
   const layers = useMemo(() => sampleTeachingAnimationFrame(resource, beatIndex, displayedProgress),
@@ -62,7 +62,7 @@ export function TeachingAnimationPlayer({ resource, beatIndex, progress, eventDu
   return <div className="flex h-full min-h-0 w-full flex-col bg-[#fcfbf8] text-[#243446]"
     data-teaching-animation={resource.id} data-animation-beat={beat?.id}
     data-animation-beat-index={beatIndex} data-animation-progress={displayedProgress} data-animation-resource-version={resource.version}>
-    {resource.version === 2 ? <TeachingAnimationHtmlPlayer resource={resource} beatIndex={beatIndex} progress={displayedProgress} eventDurationMs={eventDurationMs} /> : <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden">
+    {resource.version === 2 ? <TeachingAnimationHtmlPlayer resource={resource} beatIndex={beatIndex} progress={displayedProgress} eventDurationMs={eventDurationMs} measurementRevision={measurementRevision} /> : <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden">
       <svg className="block h-full w-full" viewBox={`${viewport.x} ${viewport.y} ${viewport.width} ${viewport.height}`} role="img" aria-label={resource.question}
         preserveAspectRatio="xMidYMid meet" data-animation-scene>
         <title>{resource.question}</title>

@@ -156,7 +156,7 @@ describe("TeacherTextbooksPage", () => {
     await screen.findByText("人工智能学科教师素养提升");
 
     const file = new File(["docx"], "人工智能教学.docx", { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
-    fireEvent.change(screen.getByLabelText("上传 DOCX 或 PDF 教材"), { target: { files: [file] } });
+    fireEvent.change(screen.getByLabelText("上传 DOCX、PDF 或 Markdown 教材"), { target: { files: [file] } });
 
     await waitFor(() => expect(uploadedBody?.get("file")).toBe(file));
     expect(await screen.findByRole("status")).toHaveTextContent("系统正在提取章节、知识和插图");
@@ -166,7 +166,7 @@ describe("TeacherTextbooksPage", () => {
     completeUpload = false;
     render(<TeacherTextbooksPage />);
     await screen.findByText("人工智能学科教师素养提升");
-    const input = screen.getByLabelText("上传 DOCX 或 PDF 教材");
+    const input = screen.getByLabelText("上传 DOCX、PDF 或 Markdown 教材");
     expect(input).toHaveAttribute("accept", expect.stringContaining("application/pdf"));
     const file = new File(["%PDF-1.7"], "扫描教材.pdf", { type: "application/pdf" });
     fireEvent.change(input, { target: { files: [file] } });
@@ -183,7 +183,7 @@ describe("TeacherTextbooksPage", () => {
     await screen.findByText("人工智能学科教师素养提升");
     const file = new File(["pdf"], "超限.pdf", { type: "application/pdf" });
     Object.defineProperty(file, "size", { value: 200_000_001 });
-    fireEvent.change(screen.getByLabelText("上传 DOCX 或 PDF 教材"), { target: { files: [file] } });
+    fireEvent.change(screen.getByLabelText("上传 DOCX、PDF 或 Markdown 教材"), { target: { files: [file] } });
     expect(await screen.findByText("PDF 文件不能超过 200 MB，最多支持 600 页。")).toBeInTheDocument();
     expect(uploadedBody).toBeNull();
   });
@@ -201,5 +201,26 @@ describe("TeacherTextbooksPage", () => {
       method: "PATCH",
       body: JSON.stringify({ archived: true }),
     })));
+  });
+
+  it.each(["资料.md", "资料.MARKDOWN"])("uploads Markdown through the existing background ingestion flow (%s)", async name => {
+    render(<TeacherTextbooksPage />);
+    await screen.findByText("人工智能学科教师素养提升");
+    const file = new File(["# 原文资料\n\n关键概念。"], name, { type: "text/plain" });
+    const input = screen.getByLabelText("上传 DOCX、PDF 或 Markdown 教材");
+    expect(input).toHaveAttribute("accept", expect.stringContaining(".md,.markdown"));
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => expect(uploadedBody?.get("file")).toBe(file));
+    expect(await screen.findByRole("status")).toHaveTextContent("系统正在提取章节");
+  });
+
+  it("rejects oversized Markdown before starting the upload", async () => {
+    render(<TeacherTextbooksPage />);
+    await screen.findByText("人工智能学科教师素养提升");
+    const file = new File(["# 教材"], "超限.md");
+    Object.defineProperty(file, "size", { value: 20 * 1024 * 1024 + 1 });
+    fireEvent.change(screen.getByLabelText("上传 DOCX、PDF 或 Markdown 教材"), { target: { files: [file] } });
+    expect(await screen.findByText("Markdown 文件不能超过 20 MiB。")).toBeInTheDocument();
+    expect(uploadedBody).toBeNull();
   });
 });

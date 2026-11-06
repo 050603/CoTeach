@@ -37,7 +37,9 @@ import { orderedActionExecutionEntries } from '@openmaic/lib/whiteboard/action-t
 import { planWhiteboardDrawing, whiteboardDrawingFrame, type WhiteboardDrawingCue } from '@openmaic/lib/whiteboard/drawing-timeline';
 import { useWhiteboardDrawingStore } from '@openmaic/lib/store/whiteboard-drawing';
 import { useTeachingAnimationStore } from '@openmaic/lib/store/teaching-animation';
-import { planTeachingAnimations, teachingAnimationAt, validTeachingAnimationAlignmentSpans, type TeachingAnimationPlan } from '@openmaic/lib/teaching-animation/timeline';
+import { initialTeachingAnimationFrame, planTeachingAnimations, teachingAnimationAt, validTeachingAnimationAlignmentSpans, type TeachingAnimationPlan } from '@openmaic/lib/teaching-animation/timeline';
+import { planRelationshipPresentation, relationshipFrameAt, type RelationshipPresentationPlan } from '@openmaic/lib/relationship-presentation';
+import { relationshipPageScope, useRelationshipPresentationStore } from '@openmaic/lib/store/relationship-presentation';
 import type {
   EngineMode,
   TopicState,
@@ -325,6 +327,8 @@ export class PlaybackEngine {
   private pendingSynchronousAction: symbol | null = null;
   private teachingAnimationPlans = new Map<string, TeachingAnimationPlan>();
   private readonly teachingAnimationOwner = Symbol('teaching-animation-engine');
+  private relationshipPlans = new Map<string, RelationshipPresentationPlan>();
+  private readonly relationshipOwner = Symbol('relationship-presentation-engine');
 
   constructor(
     scenes: Scene[],
@@ -350,6 +354,7 @@ export class PlaybackEngine {
     this.audioPlayer = audioPlayer;
     this.callbacks = callbacks;
     this.teachingAnimationPlans = new Map(this.scenes.map((scene) => [scene.id, planTeachingAnimations(scene)]));
+    this.relationshipPlans = new Map(this.scenes.map((scene) => [scene.id, planRelationshipPresentation(scene)]));
     for (const scene of this.scenes) {
       const plan = this.teachingAnimationPlans.get(scene.id)!;
       useTeachingAnimationStore.getState().reconcileResources(`${scene.stageId}:${scene.id}`,
@@ -1016,11 +1021,22 @@ export class PlaybackEngine {
   private updateTeachingAnimation(position: number, unit: 'media' | 'character', staticOnly = false): void {
     const scene = this.scenes[this.sceneIndex];
     if (this.mode !== 'playing' || !scene || !this.currentSpeechActionId) return;
+    const relationshipPlan = this.relationshipPlans.get(scene.id);
+    if (relationshipPlan && relationshipPlan.frameCount > 1) {
+      // Reading timers are estimates. Only the real audio clock or browser
+      // voice character boundaries may advance a relationship automatically.
+      const frame = staticOnly
+        ? { frameIndex: 0, diagnostics: [...relationshipPlan.diagnostics, '当前讲稿无精确语音时钟，关系步骤可手动查看'], automatic: false }
+        : relationshipFrameAt(relationshipPlan, { speechId: this.currentSpeechActionId, position, unit });
+      useRelationshipPresentationStore.getState().update(relationshipPageScope(scene.stageId, scene.id), frame.frameIndex,
+        frame.diagnostics, this.relationshipOwner, frame.automatic);
+    }
     const plan = this.teachingAnimationPlans.get(scene.id);
     if (!plan || !plan.resources.length && !plan.diagnostics.length) return;
     const frame = teachingAnimationAt(plan, { speechId: this.currentSpeechActionId, position, unit });
     if (staticOnly) {
-      if (frame.cursor) frame.cursor = { ...frame.cursor, progress: 1 };
+      if (frame.cursor && frame.history.some((cursor) => cursor.resource.id === frame.cursor!.resource.id
+        && cursor.beatIndex === frame.cursor!.beatIndex)) frame.cursor = { ...frame.cursor, progress: 1 };
       frame.history = frame.history.map((cursor) => ({ ...cursor, progress: 1 }));
     }
     useTeachingAnimationStore.getState().update(`${scene.stageId}:${scene.id}`, frame.cursor, frame.history,
@@ -1033,6 +1049,7 @@ export class PlaybackEngine {
   private clearTeachingAnimation(): void {
     const scene = this.scenes[this.sceneIndex];
     if (scene) useTeachingAnimationStore.getState().clearLive(`${scene.stageId}:${scene.id}`, this.teachingAnimationOwner);
+    if (scene) useRelationshipPresentationStore.getState().clear(relationshipPageScope(scene.stageId, scene.id), this.relationshipOwner);
   }
 
   private startAudioSpeechClock(speech: AlignedSpeechAction): void {
@@ -1261,11 +1278,16 @@ export class PlaybackEngine {
       this.activeEffectRange = null;
       this.clearSpeechCueSchedule();
       this.clearTeachingAnimation();
-      useTeachingAnimationStore.getState().update(`${scene.stageId}:${scene.id}`, null, [],
-        this.teachingAnimationPlans.get(scene.id)?.diagnostics, this.teachingAnimationOwner);
+      const animationPlan = this.teachingAnimationPlans.get(scene.id);
+      const initialFrame = animationPlan?.teachingSurface === 'animation' ? initialTeachingAnimationFrame(animationPlan) : null;
+      useTeachingAnimationStore.getState().update(`${scene.stageId}:${scene.id}`, initialFrame, [],
+        animationPlan?.diagnostics, this.teachingAnimationOwner);
+      const relationshipPlan = this.relationshipPlans.get(scene.id);
+      if (relationshipPlan?.frameCount && relationshipPlan.frameCount > 1) useRelationshipPresentationStore.getState()
+        .update(relationshipPageScope(scene.stageId, scene.id), 0, relationshipPlan.diagnostics, this.relationshipOwner, false);
       this.callbacks.onSceneChange?.(scene.id);
       this.callbacks.onSpeakerChange?.('teacher');
-      useCanvasStore.getState().setWhiteboardOpen(false);
+      if (!initialFrame) useCanvasStore.getState().setWhiteboardOpen(false);
       if (scene.actions?.some((candidate) => isWhiteboardAction(candidate) && candidate.speechId)) {
         await this.actionEngine.restoreWhiteboard?.([]);
         if (this.mode !== 'playing' || this.seekVersion !== playbackVersion) return;

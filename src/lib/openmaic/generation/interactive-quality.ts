@@ -1,4 +1,5 @@
 import type { WidgetType } from '@openmaic/lib/types/widgets';
+import { forwardedActivitySignals } from './interactive-lifecycle-contract';
 
 export interface InteractiveQualityAudit {
   passed: boolean;
@@ -20,8 +21,9 @@ function visibleButtonLabels(html: string): string[] {
 /** Playback protocol validation, independent of teaching-content review. */
 export function findInteractiveRuntimeContractIssues(html: string): string[] {
   const reasons: string[] = [];
-  if (!COMPLETION_PATTERN.test(html)) reasons.push('missing activity completion signal');
-  if (!RESET_PATTERN.test(html)) reasons.push('missing activity reset signal');
+  const forwarded = forwardedActivitySignals(html);
+  if (!COMPLETION_PATTERN.test(html) && !forwarded.has('complete')) reasons.push('missing activity completion signal');
+  if (!RESET_PATTERN.test(html) && !forwarded.has('reset')) reasons.push('missing activity reset signal');
   return reasons;
 }
 
@@ -36,10 +38,11 @@ export function auditInteractiveHtml(
   widgetType: WidgetType,
 ): InteractiveQualityAudit {
   const reasons: string[] = [];
-  if (!COMPLETION_PATTERN.test(html)) {
+  const forwarded = forwardedActivitySignals(html);
+  if (!COMPLETION_PATTERN.test(html) && !forwarded.has('complete')) {
     reasons.push('missing meaningful activity completion signal');
   }
-  if (!RESET_PATTERN.test(html)) {
+  if (!RESET_PATTERN.test(html) && !forwarded.has('reset')) {
     reasons.push('missing full activity reset signal');
   }
 

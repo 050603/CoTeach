@@ -1,6 +1,9 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TeachingKnowledgeGraphProvider } from '@/components/openmaic-bridge/knowledge-graph-context';
+import { useStageStore } from '@openmaic/lib/store';
+import { useRelationshipPresentationStore } from '@openmaic/lib/store/relationship-presentation';
+import { createDefaultSlideContent } from '@openmaic/lib/api/stage-api-defaults';
 import {
   buildSubtitleLines,
   LectureSubtitleDock,
@@ -16,6 +19,11 @@ const cues = [
   { actionIndex: 2, text: '第二句' },
   { actionIndex: 4, text: '第三句' },
 ];
+
+afterEach(() => {
+  useStageStore.setState({ scenes: [], currentSceneId: null });
+  useRelationshipPresentationStore.getState().clear();
+});
 
 describe('resolveActiveCueIndex', () => {
   it('uses the playback action index as the authoritative TTS cue', () => {
@@ -157,6 +165,32 @@ describe('long subtitle paging', () => {
 });
 
 describe('teaching rail layout', () => {
+  it('exposes same-page relationship steps in the real subtitle controls and pauses before manual review', () => {
+    const content = createDefaultSlideContent();
+    content.canvas.elements = ['a', 'b'].map((id) => ({ id, type: 'text' as const, left: 30, top: 80, width: 200, height: 60,
+      rotate: 0, content: id, defaultFontName: 'Arial', defaultColor: '#111111' }));
+    content.canvas.relationshipPresentation = { version: 'relationship-presentation-v1', layoutVersion: 'measured-relations-v1', regions: [{
+      id: 'r', sourceFingerprint: 'saved', mode: 'phased', nodes: [{ id: 'a', label: '条件' }, { id: 'b', label: '结果' }], edges: [],
+      elementIds: ['a', 'b'], nodeElementIds: { a: ['a'], b: ['b'] }, edgeElementIds: {},
+      frames: [{ id: 'first', elementIds: ['a'] }, { id: 'second', elementIds: ['b'] }],
+    }] };
+    useStageStore.setState({ scenes: [{ id: 'page', stageId: 'stage', type: 'slide', title: '关系', order: 0, content, actions: [] }], currentSceneId: 'page' });
+    const onPlayPause = vi.fn(); const onNext = vi.fn();
+    render(<TeachingKnowledgeGraphProvider graph={undefined} points={[]}>
+      <LectureSubtitleDock activeActionIndex={0} autoPlay canGoNext canGoNextCue={false}
+        canGoPrevious={false} canGoPreviousCue={false} cues={[]} currentText="当前讲解"
+        engineMode="playing" muted={false} onCycleSpeed={vi.fn()} onToggleAutoPlay={vi.fn()}
+        onPlayPause={onPlayPause} onNext={onNext} onToggleMute={vi.fn()} playbackSpeed={1} sceneIndex={0} scenesCount={2}
+        teacherAvatar="/teacher.webp" teacherName="知知" />
+    </TeachingKnowledgeGraphProvider>);
+    const next = screen.getByRole('button', { name: '下一步关系' });
+    expect(next.closest('[data-subtitle-controls]')).toBeInTheDocument();
+    fireEvent.click(next);
+    expect(onPlayPause).toHaveBeenCalledOnce();
+    expect(screen.getByText('步骤 2/2')).toBeVisible();
+    expect(onNext).not.toHaveBeenCalled();
+  });
+
   it('contains the graph in native fullscreen, blocks playback and restores keyboard focus', async () => {
     const fullscreen = document.body.appendChild(document.createElement('div'));
     const previous = Object.getOwnPropertyDescriptor(document, 'fullscreenElement');

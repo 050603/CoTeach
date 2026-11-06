@@ -29,9 +29,24 @@ function course(patch: Partial<Course> = {}): Course {
   return { id: 'course', status: 'finished', submissions: [], projectDocumentVersions: [], projectPdfVersions: [], ...patch } as Course;
 }
 
-beforeEach(() => { vi.clearAllMocks(); });
+beforeEach(() => { vi.clearAllMocks(); window.history.replaceState(null, '', '/student/participations/participation'); });
 
 describe('student project review', () => {
+  it('opens the exact owned archive version from a learning timeline link', () => {
+    window.history.replaceState(null, '', '/student/participations/participation?tab=project&versionId=older');
+    render(<StudentProjectReview studentId="student" course={course({ projectDocumentVersions: [documentVersion({ id: 'older', sequence: 1, title: '较早的正式版本', submittedAt: '2026-10-19T00:00:00Z' }), documentVersion({ id: 'newer', sequence: 2, title: '最新正式版本' })] })} />);
+    expect(screen.getByRole('combobox', { name: '已提交成果版本' })).toHaveValue('document:older');
+    expect(screen.getByTestId('archive-preview')).toHaveTextContent('较早的正式版本');
+    expect(viewer.mock.lastCall?.[0].artifact.versionId).toBe('older');
+  });
+  it('does not substitute another archive when a requested version is inaccessible', () => {
+    window.history.replaceState(null, '', '/student/participations/participation?versionId=other-student-version');
+    render(<StudentProjectReview studentId="student" course={course({ projectDocumentVersions: [documentVersion()] })} />);
+    expect(screen.getByRole('alert')).toHaveTextContent('所选作品版本暂不可用');
+    expect(viewer).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '查看可用项目记录' }));
+    expect(screen.getByTestId('archive-preview')).toBeVisible();
+  });
   it('lets teachers read saved drafts and browse submitted versions without controlling the classroom presentation', () => {
     render(<StudentProjectReview course={course({ submissions: [submission()], projectDocumentVersions: [documentVersion()] })} studentId="student" role="teacher" />);
     expect(screen.getByText('课堂草稿')).toBeVisible();

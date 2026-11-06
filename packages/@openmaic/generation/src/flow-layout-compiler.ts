@@ -195,7 +195,11 @@ async function measureBlock(block: FlowBlock, width: number, id: string, measure
     elements = [{ id, type: block.mediaType ?? 'image', left: 50 + (width - imageWidth) / 2, top: 50, width: imageWidth, height,
       rotate: 0, src: block.resourceId, resourceId: block.resourceId, fixedRatio: true } as PPTElement];
   } else throw new Error(`Unknown flow block ${(block as { kind?: string }).kind}`);
-  const height = reservedHeight ?? Math.max(...elements.map((element) => element.type === 'line' ? 0 : element.top - 50 + element.height));
+  // A legacy diagram caller can retain a complete measured review draft after
+  // allocation failure. Its actual extent must drive pagination; the last
+  // attempted diagram frame is not proof that the retained contents fit it.
+  const measuredHeight = Math.max(0, ...elements.map((element) => element.type === 'line' ? 0 : element.top - 50 + element.height));
+  const height = Math.max(reservedHeight ?? 0, measuredHeight);
   const teachingText = block.kind === 'media'
     ? [block.observation || resourceDescriptions[block.resourceId] || observationGoal].filter(Boolean)
     : block.kind === 'native'

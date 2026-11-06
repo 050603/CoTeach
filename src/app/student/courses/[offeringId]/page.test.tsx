@@ -11,6 +11,8 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/student/courses/series-1",
 }));
 
+vi.mock("@/components/platform/learning-profile", () => ({ LearningProfile: ({ offeringId, role }: { offeringId: string; role: string }) => <section aria-label="本人学习档案">{role} · {offeringId}</section> }));
+
 const course = {
   id: "series-1",
   name: "城市生态与社区行动",
@@ -88,9 +90,23 @@ function respond(value: Omit<typeof course, "description"> & { description: stri
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState(null, "", "/student/courses/series-1");
   localStorage.clear();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("opens the student's own learning profile and restores its course tab on return", async () => {
+  respond();
+  window.history.replaceState(null, "", "/student/courses/series-1?tab=records&profileView=evaluation&classroom=classroom-1");
+  render(<StudentCoursePage />);
+  expect(await screen.findByRole("region", { name: "本人学习档案" })).toHaveTextContent("student · series-1");
+  fireEvent.click(screen.getByRole("button", { name: "课程介绍" }));
+  expect(new URLSearchParams(window.location.search).get("tab")).toBe("intro");
+  expect(new URLSearchParams(window.location.search).get("classroom")).toBe("classroom-1");
+  window.history.replaceState(null, "", "/student/courses/series-1?tab=records");
+  fireEvent(window, new PopStateEvent("popstate"));
+  expect(screen.getByRole("region", { name: "本人学习档案" })).toBeVisible();
 });
 
 describe("学生课程工作区", () => {

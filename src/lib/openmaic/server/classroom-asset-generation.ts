@@ -31,6 +31,11 @@ import type { MediaGenerationRequest } from '@openmaic/lib/media/types';
 import { throwIfAborted } from '@openmaic/lib/generation/generation-retry';
 import { assertRequestedClassroomMediaProviders } from '@openmaic/lib/server/classroom-media-readiness';
 import { calibrateGeneratedVisualCues } from '@openmaic/lib/generation/semantic-visual-cues';
+import { currentGenerationExecution } from '@/lib/course-generation/execution-context';
+import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
+import { TTS_MAX_TEXT_LENGTH } from '../audio/tts-utils';
+import { TTS_PROVIDERS } from '../audio/constants';
+import type { TTSProviderId } from '../audio/types';
 
 const log = createLogger('ClassroomAssets');
 
@@ -45,7 +50,19 @@ type AssetFailure = MediaFailure | {
   elementId: string;
   type: 'tts';
   error: string;
+  code?: string;
 };
+
+function assetFailureCode(error: unknown): string | undefined {
+  const seen = new Set<unknown>();
+  let current = error;
+  while (current && typeof current === 'object' && !seen.has(current)) {
+    seen.add(current);
+    const value = current as { code?: unknown; cause?: unknown };
+    if (typeof value.code === 'string') return value.code;
+    current = value.cause;
+  }
+}
 
 export function formatClassroomMediaItemProgress(item: ClassroomMediaItemProgress): string {
   const label = item.type === 'image' ? '课堂配图' : '课堂视频';
@@ -266,6 +283,114 @@ async function persistSceneGroups(
   );
 }
 
+type PageWarmupMedia = Awaited<ReturnType<typeof generateMediaForClassroom>>;
+export type ClassroomPageAssetWarmup = {
+  kind: 'image' | 'tts';
+  fingerprint: string;
+  speechIds?: readonly string[];
+  settled: Promise<PromiseSettledResult<PageWarmupMedia | void>>;
+};
+type PageAssetInput = {
+  outline: SceneOutline; scene: Scene; classroomId: string;
+  enableImageGeneration: boolean; enableTTS: boolean;
+  ttsTimingSelection: ServerTtsTimingSelection; signal?: AbortSignal;
+};
+const imageWarmupFingerprint = (outline: SceneOutline, classroomId: string) => fingerprintGenerationValue({
+  classroomId, outlineId: outline.id, requests: outline.mediaGenerations?.filter(request => request.type === 'image') ?? [],
+});
+const speechWarmupFingerprint = (input: Pick<PageAssetInput, 'scene' | 'classroomId' | 'ttsTimingSelection'>,
+  speechIds: readonly string[]) => fingerprintGenerationValue({ classroomId: input.classroomId, sceneId: input.scene.id,
+  timing: input.scene.timingPlan ?? input.ttsTimingSelection,
+  speech: speechIds.map(id => input.scene.actions?.find(action => action.id === id && action.type === 'speech'))
+    .map(action => action?.type === 'speech' ? { id: action.id, text: action.text } : null),
+});
+
+/** Only warm immutable, unsplit speech. GLM long-text splitting depends on
+ * the animation/cue anchors which do not exist yet; those segments wait for
+ * final assembly. No temporary scene or its audio URLs is ever persisted. */
+export function prewarmClassroomPageAssets(input: Omit<PageAssetInput, 'scene'> & {
+  kind: 'image' | 'tts'; scene?: Scene;
+}): ClassroomPageAssetWarmup | undefined {
+  throwIfAborted(input.signal);
+  let fingerprint: string;
+  let speechIds: string[] | undefined;
+  let operation: () => Promise<PageWarmupMedia | void>;
+  if (input.kind === 'image') {
+    if (!input.enableImageGeneration || !input.outline.mediaGenerations?.some(request => request.type === 'image')) return;
+    fingerprint = imageWarmupFingerprint(input.outline, input.classroomId);
+    operation = async () => {
+      const requests = collectRequestedClassroomMedia([input.outline], { image: true, video: false });
+      const retained = input.scene ? await collectPersistedClassroomMedia(requests, [input.scene]) : {};
+      const missing = requests.filter(request => !retained[request.elementId]);
+      if (!missing.length) return { mediaMap: retained, failures: [] };
+      const result = await generateMediaForClassroom([{ ...input.outline, mediaGenerations: missing }], input.classroomId,
+        '', { image: true, video: false }, input.signal);
+      return { ...result, mediaMap: { ...retained, ...result.mediaMap } };
+    };
+  } else {
+    const scene = input.scene;
+    if (!input.enableTTS || !scene || !currentGenerationExecution()
+      || scene.ttsPolicy === 'none' || scene.audience === 'teacher' || scene.generationPurpose === 'teacher-resource') return;
+    const providerId = String((scene.timingPlan ?? input.ttsTimingSelection).providerId ?? '');
+    if (!providerId || providerId === 'default' || !TTS_PROVIDERS[providerId as keyof typeof TTS_PROVIDERS]) return;
+    const maxLength = TTS_MAX_TEXT_LENGTH[providerId as TTSProviderId];
+    const speech = scene.actions?.filter(action => action.type === 'speech' && action.text.trim()
+      && (!maxLength || action.text.length <= maxLength)) ?? [];
+    if (!speech.length) return;
+    speechIds = speech.map(action => action.id);
+    fingerprint = speechWarmupFingerprint({ ...input, scene }, speechIds);
+    // Audio generation mutates this private action array. The final assembler
+    // independently reloads exact durable bytes and binds its real cue set.
+    const temporary = { ...scene, actions: structuredClone(speech), teachingAnimations: undefined };
+    operation = () => generateTTSForClassroom([temporary], input.classroomId, '', input.signal, input.ttsTimingSelection);
+  }
+  const settled = Promise.resolve().then(operation).then(
+    value => ({ status: 'fulfilled' as const, value }), reason => ({ status: 'rejected' as const, reason }),
+  );
+  return { kind: input.kind, fingerprint, ...(speechIds ? { speechIds } : {}), settled };
+}
+
+/** A frozen page can buy its images and speech before the rest of the course
+ * exists. Provider receipts use the same stable classroom namespace as final
+ * assembly, so the ordinary final asset pass only reconciles saved results. */
+export async function prepareClassroomPageAssets(input: PageAssetInput & {
+  prewarmed?: readonly ClassroomPageAssetWarmup[];
+}): Promise<void> {
+  throwIfAborted(input.signal);
+  const { scene, outline } = input;
+  const warmed = await Promise.all((input.prewarmed ?? []).map(async warmup => ({ warmup, result: await warmup.settled })));
+  for (const { warmup } of warmed) {
+    const expected = warmup.kind === 'image' ? imageWarmupFingerprint(outline, input.classroomId)
+      : speechWarmupFingerprint(input, warmup.speechIds ?? []);
+    if (warmup.fingerprint !== expected) throw Object.assign(new Error('页面预热资源与最终正文、讲稿或语音配置身份不一致，保留原请求并停止重复购买'),
+      { code: 'CLASSROOM_PAGE_ASSET_IDENTITY_CHANGED', isRetryable: false });
+  }
+  const outcomes = await Promise.allSettled([
+    (async () => {
+      if (!input.enableImageGeneration || !outline.mediaGenerations?.some(request => request.type === 'image')) return;
+      const warm = warmed.find(item => item.warmup.kind === 'image');
+      if (warm?.result.status === 'rejected') throw warm.result.reason;
+      const result = warm?.result.status === 'fulfilled' && warm.result.value ? warm.result.value
+        : await generateMediaForClassroom([outline], input.classroomId, '', { image: true, video: false }, input.signal);
+      replaceMediaPlaceholders([scene], result.mediaMap, [outline]);
+      if (result.failures.length) throw Object.assign(new Error(result.failures.map(failure => failure.error).join('；')),
+        { code: result.failures.find(failure => failure.code)?.code ?? 'CLASSROOM_PAGE_IMAGE_INCOMPLETE' });
+    })(),
+    (async () => {
+      if (!input.enableTTS || scene.audience === 'teacher' || scene.generationPurpose === 'teacher-resource') return;
+      const warm = warmed.find(item => item.warmup.kind === 'tts');
+      if (warm?.result.status === 'rejected') throw warm.result.reason;
+      await generateTTSForClassroom([scene], input.classroomId, '', input.signal, input.ttsTimingSelection);
+      if (scene.content.type === 'slide') scene.actions = calibrateGeneratedVisualCues({
+        outline, elements: scene.content.canvas.elements, actions: scene.actions ?? [],
+      });
+    })(),
+  ]);
+  // Both independently paid siblings settle before lease recovery can start.
+  const rejected = outcomes.find((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected');
+  if (rejected) throw rejected.reason;
+}
+
 /**
  * Generate and backfill all optional media for a split classroom.
  *
@@ -413,6 +538,7 @@ export async function generateClassroomAssets(
             input.baseUrl,
             input.signal,
             input.ttsTimingSelection,
+            { retryUnknownRequestId: input.retryUnknownMediaRequestId },
           );
         } catch (error) { speechFailure = error; }
         const outlineById = new Map(input.outlines.map((outline) => [outline.id, outline]));
@@ -450,6 +576,7 @@ export async function generateClassroomAssets(
           elementId: 'tts-batch',
           type: 'tts',
           error: error instanceof Error ? error.message : String(error),
+          code: assetFailureCode(error),
         }]);
         throw error;
       }

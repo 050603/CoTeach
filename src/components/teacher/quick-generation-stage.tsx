@@ -25,6 +25,7 @@ import {
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CourseDesignGenerationArtifact } from "@/lib/session/types";
+import type { GenerationRecoveryCapability } from "@/lib/course-generation/recovery-policy";
 import { cn } from "@/lib/utils";
 import { userFacingStageLabel } from "@/lib/user-facing-labels";
 
@@ -50,6 +51,19 @@ const STAGE_LABELS: Record<string, string> = {
 
 const MIN_CARD_DISPLAY_MS = 8_000;
 
+export function GenerationRecoveryAction({ action, configurationHref, onConfirmSource, onInspect }: {
+  action?: GenerationRecoveryCapability["action"];
+  configurationHref: string;
+  onConfirmSource: () => void;
+  onInspect: () => void;
+}) {
+  const className = "inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--pbl-border)] bg-white px-3.5 text-xs font-semibold text-[var(--pbl-teacher)] hover:bg-[var(--pbl-teacher-soft)]";
+  if (action === "configure") return <a className={className} href={configurationHref}>检查 AI 服务配置<ArrowRight className="size-3.5" /></a>;
+  if (action === "confirm-source") return <button className={className} onClick={onConfirmSource} type="button">核对并确认来源<ArrowRight className="size-3.5" /></button>;
+  if (action === "inspect") return <button className={className} onClick={onInspect} type="button">查看已保存内容与诊断<Eye className="size-3.5" /></button>;
+  return null;
+}
+
 export function QuickGenerationStage({
   activeArtifactId,
   artifacts,
@@ -72,6 +86,11 @@ export function QuickGenerationStage({
   failed = false,
   failureMessage,
   retrying = false,
+  recoveryAvailable = true,
+  recoveryAction,
+  configurationHref = "/teacher/settings?section=ai&tab=llm",
+  onConfirmSource,
+  onInspectRecovery,
   previewScenesCount = 0,
   onCancel,
   onLeave,
@@ -103,6 +122,11 @@ export function QuickGenerationStage({
   failed?: boolean;
   failureMessage?: string;
   retrying?: boolean;
+  recoveryAvailable?: boolean;
+  recoveryAction?: GenerationRecoveryCapability["action"];
+  configurationHref?: string;
+  onConfirmSource?: () => void;
+  onInspectRecovery?: () => void;
   onCancel: () => void;
   onLeave?: () => void;
   onOpenCourse: () => void;
@@ -272,15 +296,17 @@ export function QuickGenerationStage({
                   <Eye className="size-3.5" />{previewScenesCount > 0 ? `预览已生成 ${previewScenesCount} 页` : "预览生成"}
                 </button>
               ) : null}
-              {failed ? (
+              {failed ? (<>
+                <GenerationRecoveryAction action={recoveryAction} configurationHref={configurationHref}
+                  onConfirmSource={onConfirmSource ?? (() => undefined)} onInspect={onInspectRecovery ?? (() => undefined)} />
                 <button
                   className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[var(--radius-md)] bg-[var(--pbl-teacher)] px-3.5 text-[11px] font-semibold text-white shadow-sm transition hover:bg-[var(--pbl-teacher-hover)] disabled:cursor-wait disabled:opacity-60"
-                  disabled={retrying || !onRetry}
+                  disabled={retrying || !onRetry || !recoveryAvailable}
                   onClick={onRetry}
                   type="button"
                 >
-                  <RotateCcw className="size-3.5" />{retrying ? "正在启动" : "重生成失败阶段"}
-                </button>
+                  <RotateCcw className="size-3.5" />{retrying ? "正在恢复" : "恢复生成"}
+                </button></>
               ) : completed ? (
                 <button className="inline-flex min-h-11 shrink-0 items-center gap-2 rounded-[var(--radius-md)] bg-[var(--pbl-teacher)] px-3.5 text-[11px] font-semibold text-white shadow-sm transition hover:bg-[var(--pbl-teacher-hover)]" onClick={onOpenCourse} type="button">
                   查看课程总览 <ArrowRight className="size-3.5" />

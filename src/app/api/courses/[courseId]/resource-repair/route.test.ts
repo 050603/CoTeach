@@ -6,7 +6,9 @@ const mocks = vi.hoisted(() => ({
   getCourse: vi.fn(),
   audit: vi.fn(),
   getStatus: vi.fn(),
-  start: vi.fn(),
+  queue: vi.fn(), read: vi.fn(), external: vi.fn(),
+  start: vi.fn(), animationStatus: vi.fn(), queueAnimation: vi.fn(), background: vi.fn(), run: vi.fn(),
+  AnimationError: class extends Error { constructor(readonly code: string, message: string, readonly status = 409) { super(message); } },
 }));
 
 vi.mock("next/server", () => ({ after: mocks.after }));
@@ -20,17 +22,72 @@ vi.mock("@/lib/course-generation/resource-repair-job", () => ({
   startCourseResourceRepair: mocks.start,
 }));
 
+vi.mock('@/lib/course-generation/teaching-animation-resource-repair', () => ({
+  getTeachingAnimationResourceRepairStatus: mocks.animationStatus, queueTeachingAnimationResourceRepair: mocks.queueAnimation,
+  TeachingAnimationRepairError: mocks.AnimationError,
+}));
+vi.mock('@/lib/course-generation/capability', () => ({ isBackgroundCourseGenerationEnabled: mocks.background, isExternalCourseGenerationWorkerEnabled: mocks.external }));
+vi.mock('@/lib/course-generation/resource-repair-queue', () => ({ queueCourseResourceRepair: mocks.queue, readCourseResourceRepairStatus: mocks.read, CourseResourceRepairError: mocks.AnimationError }));
+vi.mock('@/lib/course-generation/job-runner', () => ({ runQueuedCourseGenerationToCompletion: mocks.run }));
+
 import { GET, POST } from "./route";
 
 const context = { params: Promise.resolve({ courseId: "course-1" }) };
 
 describe("course resource repair route", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.clearAllMocks(); mocks.external.mockReturnValue(false); mocks.read.mockResolvedValue({ status: 'running', queued: true });
     mocks.authorize.mockResolvedValue("teacher-1");
     mocks.getCourse.mockResolvedValue({ id: "course-1", content: {} });
     mocks.audit.mockResolvedValue({ classroomId: "classroom-1", issues: [{ id: "tts:a1" }] });
-    mocks.getStatus.mockReturnValue({ status: "idle" });
+    mocks.getStatus.mockReturnValue({ status: 'idle' });
+    mocks.animationStatus.mockResolvedValue({ status: 'idle', version: 4 });
+    mocks.queueAnimation.mockReset(); mocks.background.mockReturnValue(true);
+  });
+
+
+  it.each(['missing-resources', 'speech-sync'])('external mode persists %s without starting Web work', async mode => {
+    mocks.external.mockReturnValue(true);
+    const response = await POST(new Request('http://localhost/api/courses/course-1/resource-repair', {
+      method: 'POST', body: JSON.stringify({ mode, requestId: 'resource-command-0001', expectedVersion: 2, expectedCourseVersion: 7 }),
+    }) as never, context);
+    expect(response.status).toBe(202);
+    expect(mocks.queue).toHaveBeenCalledWith(expect.objectContaining({ id: 'course-1' }), expect.objectContaining({
+      actorId: 'teacher-1', mode, requestId: 'resource-command-0001', expectedVersion: 2, expectedCourseVersion: 7,
+    }));
+    expect(mocks.start).not.toHaveBeenCalled(); expect(mocks.after).not.toHaveBeenCalled();
+    expect(await response.json()).toMatchObject({ repair: { status: 'running', queued: true } });
+  });
+
+  it.each([true, false])('queues guarded animation repair on the durable worker with background=%s', async (background) => {
+    mocks.background.mockReturnValue(background);
+    mocks.getCourse.mockResolvedValue({ id: 'course-1', version: 7, content: {} });
+    mocks.queueAnimation.mockResolvedValue({ id: 'job', status: 'queued' });
+    mocks.animationStatus.mockResolvedValue({ status: 'queued', version: 5 });
+    const body = { mode: 'teaching-animation', outlineId: 'page', requestId: 'teacher-authorization-001', expectedVersion: 4, expectedCourseVersion: 7 };
+    const response = await POST(new Request('http://localhost/api/courses/course-1/resource-repair', {
+      method: 'POST', body: JSON.stringify(body),
+    }) as never, context);
+    expect(response.status).toBe(202);
+    expect(mocks.queueAnimation).toHaveBeenCalledExactlyOnceWith({ id: 'course-1', version: 7, content: {} }, {
+      outlineId: 'page', requestId: body.requestId, expectedVersion: 4, expectedCourseVersion: 7,
+    });
+    expect(mocks.start).not.toHaveBeenCalled();
+    if (background) expect(mocks.after).not.toHaveBeenCalled();
+    else { await mocks.after.mock.calls[0][0](); expect(mocks.run).toHaveBeenCalledWith('course-1'); }
+    expect(await response.json()).toMatchObject({ animationRepair: { status: 'queued', version: 5 } });
+  });
+
+  it('refuses unversioned animation commands and preserves exhausted server budgets', async () => {
+    const send = (body: unknown) => POST(new Request('http://localhost/api/courses/course-1/resource-repair', {
+      method: 'POST', body: JSON.stringify(body),
+    }) as never, context);
+    expect((await send({ mode: 'teaching-animation', outlineId: 'page' })).status).toBe(400);
+    mocks.queueAnimation.mockRejectedValue(new mocks.AnimationError('GENERATION_RECOVERY_BUDGET_EXHAUSTED', '两次内容调用已用完。'));
+    const response = await send({ mode: 'teaching-animation', outlineId: 'page', requestId: 'teacher-authorization-001', expectedVersion: 4, expectedCourseVersion: 7 });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'GENERATION_RECOVERY_BUDGET_EXHAUSTED' });
+    expect(mocks.start).not.toHaveBeenCalled(); expect(mocks.after).not.toHaveBeenCalled();
   });
 
   it('passes a stable explicit unknown-media authorization through unchanged', async () => {

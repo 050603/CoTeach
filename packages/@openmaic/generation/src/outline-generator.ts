@@ -15,12 +15,15 @@ import {
 import { uniquifyMediaElementIds } from './outline-media.js';
 import type { ImageMapping, PdfImage, SceneOutline, UserRequirements } from './outline-types.js';
 import type { AICallFn, GenerationResult } from './pipeline-types.js';
+import { DIAGRAM_AUTHORING_CONTRACT } from './diagram-compiler.js';
 import { buildPrompt, PROMPT_IDS } from './prompts/index.js';
 
 export const DEFAULT_LANGUAGE_DIRECTIVE =
   'Teach in the language that matches the user requirement.';
 
 export interface OutlinePromptContext {
+  /** Pinned for fresh jobs; absence replays the historical outline prompt. */
+  diagramContract?: 'explicit-graph-v1';
   pdfText?: string;
   pdfImages?: PdfImage[];
   visionEnabled?: boolean;
@@ -113,7 +116,10 @@ export function buildOutlinePrompt(
     throw new Error('Prompt template not found');
   }
 
-  return prompts;
+  return context.diagramContract === 'explicit-graph-v1'
+    ? { ...prompts, system: prompts.system.replace(/^- `diagram` \(optional, for a native process or relationship diagram\):.*$/mu,
+      DIAGRAM_AUTHORING_CONTRACT) }
+    : prompts;
 }
 
 /** Generate scene outlines from user requirements. */

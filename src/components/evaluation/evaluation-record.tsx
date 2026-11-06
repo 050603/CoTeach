@@ -43,6 +43,7 @@ export function ProcessReport({ report }: { report: PblProcessReport | null }) {
     {report.confidence ? <p className={styles.muted}>证据支持程度：{{ low: "有限", medium: "一般", high: "较充分" }[report.confidence]}</p> : null}
     {report.source === "insufficient-evidence" ? <p className={styles.notice}>当前证据不足以形成 AI 判断，各项保留为暂不计分。</p> : null}
     {report.evidenceGaps?.length ? <div className={styles.notice}><strong>整体证据限制</strong><ul className="list-disc pl-5">{report.evidenceGaps.map((gap, index) => <li key={index}>{gap}</li>)}</ul></div> : null}
+    {report.dimensions.length ? <ProcessDimensionChart report={report} /> : null}
     <p className={`${styles.result} mt-3`}>{report.summary}</p>
     {report.dimensions.map(dimension => <article className={styles.reportDimension} key={dimension.id}>
       <strong>{dimension.name}</strong><p className={styles.result}>{dimension.judgment}</p>
@@ -52,4 +53,14 @@ export function ProcessReport({ report }: { report: PblProcessReport | null }) {
       {dimension.evidence.length ? <><button className={styles.button} type="button" aria-expanded={expandedEvidence === dimension.id} onClick={() => setExpandedEvidence(old => old === dimension.id ? null : dimension.id)}>查看依据（{dimension.evidence.length}）</button>{expandedEvidence === dimension.id ? <ul className={styles.list}>{dimension.evidence.map(evidence => <li className={styles.listItem} key={evidence.id}><strong>{evidence.label}</strong><p className={styles.result}>{evidence.detail}</p></li>)}</ul> : null}</> : null}
     </article>)}
   </section>;
+}
+
+export function ProcessDimensionChart({ report }: { report: PblProcessReport }) {
+  return <figure className={styles.dimensionChart} aria-label="本次课堂过程维度参考分">
+    <figcaption>过程维度参考分 <span className={styles.muted}>0–100 · 不计入正式成绩</span></figcaption>
+    {report.dimensions.map(dimension => {
+      const score = typeof dimension.score === "number" && Number.isFinite(dimension.score) && dimension.score >= 0 && dimension.score <= 100 ? dimension.score : null;
+      return <div className={styles.dimensionBar} key={dimension.id}><span>{dimension.name}</span><span className={styles.dimensionTrack} aria-hidden="true" data-unknown={score === null}><i style={{ width: `${score ?? 0}%` }} /></span><strong>{score === null ? "未判断" : `${score} 分`}</strong></div>;
+    })}
+  </figure>;
 }

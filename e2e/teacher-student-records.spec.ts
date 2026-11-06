@@ -1,6 +1,7 @@
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
+import { learningProfileFixture, learningTimelineFixture } from "./fixtures/learning-profile";
 
 // Browser interaction and layout acceptance with explicit fixtures only.
 // Every API request is intercepted; these tests do not prove backend record accuracy.
@@ -88,6 +89,11 @@ async function installFixture(context: BrowserContext, page: Page): Promise<Fixt
         offering: { id: offeringId, name: "校园探究 · 模拟验收教学班", term: "2026 秋季" },
         activities, students, totals: { members: 25, participated: 25, incomplete: 12, pendingEvaluation: 0 }, updatedAt: at,
       });
+      const profile = url.pathname.match(new RegExp(`^${apiPath}/(enrollment-\\d+)/learning-profile$`));
+      if (profile) {
+        const student = students.find(item => item.enrollmentId === profile[1]);
+        if (student) return json(url.searchParams.get("view") === "timeline" ? learningTimelineFixture(url.searchParams.get("cursor"), "teacher") : learningProfileFixture("teacher", student, offeringId));
+      }
       const detail = url.pathname.match(new RegExp(`^${apiPath}/(enrollment-\\d+)$`));
       if (detail && students.some((student) => student.enrollmentId === detail[1])) return json(studentDetail(detail[1]));
       if (url.pathname.match(new RegExp(`^${apiPath}/enrollment-\\d+/submissions$`))) return json({
@@ -213,6 +219,22 @@ test("fixture: legacy deep links, reload and browser return preserve filters and
   await assertRestored();
 });
 
+test("fixture: profile charts keep the current student and restore all classrooms", async ({ page }) => {
+  await page.goto(`${pagePath}?student=enrollment-8`);
+  await expect(page.getByRole("region", { name: "知识点表现", exact: true })).toBeVisible();
+  await expect(page.locator(".recharts-surface")).toHaveCount(2);
+  await expect(page.getByRole("region", { name: "同场匿名班级分布" })).toContainText("有效样本 3 人");
+  await page.getByRole("region", { name: "四维过程评价" }).getByRole("button", { name: /迭代与改进.*0 分/ }).click();
+  await expect(page.getByText("这是有效的零分记录。", { exact: true })).toBeVisible();
+  await page.getByRole("combobox", { name: "课堂", exact: true }).selectOption("");
+  await expect.poll(() => new URL(page.url()).searchParams.get("classroom")).toBe("all");
+  await page.reload();
+  await expect(page.getByRole("combobox", { name: "课堂", exact: true })).toHaveValue("");
+  await page.getByRole("tab", { name: "学习历程", exact: true }).click();
+  await expect(page.getByRole("region", { name: "学习历程记录" }).getByRole("heading", { name: /^模拟作品版本 / })).toHaveCount(50);
+  await expect(page.getByRole("heading", { name: "验收学生08", exact: true })).toBeVisible();
+});
+
 test("fixture: advanced filters clear together and submitted answers use the saved snapshot", async ({ page }) => {
   await page.goto(pagePath);
   await page.getByRole("button", { name: /更多筛选/ }).click();
@@ -222,7 +244,7 @@ test("fixture: advanced filters clear together and submitted answers use the sav
   await expect(page.getByRole("heading", { name: "验收学生02", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "清除全部", exact: true }).click();
   await expect(page.locator("[data-enrollment-id]")).toHaveCount(25);
-  await page.getByRole("tab", { name: "提交记录", exact: true }).click();
+  await page.getByRole("tab", { name: "活动提交", exact: true }).click();
   await expect(page.getByText("提交时的调查题目", { exact: true })).toBeVisible();
   await expect(page.getByText("步行观察校园环境", { exact: true })).toBeVisible();
   await expect(page.getByText("当前调查题目（不应替代历史）", { exact: true })).toHaveCount(0);
@@ -315,6 +337,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 844, height: 390 
   test(`fixture: returning restores reading positions ${viewport.width}x${viewport.height}`, async ({ page }) => {
     await page.setViewportSize(viewport);
     await page.goto(`${pagePath}?student=enrollment-8`);
+    await page.getByText("活动完成明细", { exact: true }).click();
     await expect(page.getByText("学习任务 6", { exact: true })).toBeVisible();
     const narrow = viewport.width < 1280;
     const positions = await page.evaluate((isNarrow) => {

@@ -59,11 +59,15 @@ export interface UploadedDocument {
  * All details (topic, duration, style, etc.) should be included in the requirement text
  */
 export interface UserRequirements {
+  /** False disables generated boards and animations; omission preserves saved behavior. */
+  enableInteractiveWhiteboard?: boolean;
   /** Pinned on fresh jobs; absence preserves pre-existing authoring behavior. */
   whiteboardTeachingPolicy?: 'reasoning-board-v1';
   /** Pinned only for fresh tasks; legacy course/checkpoint semantics remain unchanged. */
   whiteboardDemonstrationPolicy?: 'demonstration-board-v1';
   teachingAnimationPolicy?: import('../teaching-animation/policy').TeachingAnimationPolicy;
+  /** New requests pin their routing/authoring strategy; saved requests keep their contract. */
+  teachingAnimationAuthoringVersion?: import('../teaching-animation/policy').TeachingAnimationAuthoringVersion;
   /** Private source evidence used only during authoring, never a runtime instruction. */
   teachingSourceContext?: string;
   requirement: string; // Single free-form text for all user input
@@ -451,6 +455,7 @@ import type { QuizQuestion } from './stage';
  * AI-generated slide content
  */
 export interface GeneratedSlideContent {
+  relationshipPresentation?: import('@openmaic/dsl').RelationshipPresentation;
   displayItems?: import('@openmaic/dsl').SlidePresentationItem[];
   contentBindings?: import('@openmaic/dsl').SlideContentBinding[];
   presentationProjection?: SlidePresentationProjection;

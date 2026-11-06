@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { readMarkdown, resourcePackageDraftSchema } from "./parser";
 import { parseSkillResourcePackageDraft } from "./skill-parser";
 import { resourcePackageDraftErrors, stagePlanFromResourcePackage } from "./types";
-import { skillPackageFixture } from "./__fixtures__/skill-package";
+import { plainMarkdownSkillPackageFixture, skillPackageFixture } from "./__fixtures__/skill-package";
 
 function parseSkillFixture(unsupported = false) {
   const fixture = skillPackageFixture(unsupported);
@@ -10,6 +10,48 @@ function parseSkillFixture(unsupported = false) {
 }
 
 describe("lesson-plan-skill package extraction", () => {
+  it.each(["", "---\ndescription: 认识知识表示\n---\n"])("accepts plain lesson Markdown with optional YAML metadata (%j)", (frontmatter) => {
+    const fixture = plainMarkdownSkillPackageFixture();
+    const lessonText = frontmatter + fixture.lesson;
+    const lesson = readMarkdown(Buffer.from(lessonText), "SKILL.md");
+    const { draft, handoff, planningIssues } = parseSkillResourcePackageDraft(
+      readMarkdown(Buffer.from(fixture.knowledge), "references/知识点.md"), lesson,
+    );
+    expect(handoff).toMatchObject({ handoffFormatVersion: 2, rootPath: "" });
+    expect(handoff.name).toBeUndefined();
+    expect(handoff.description).toBe(frontmatter ? "认识知识表示" : undefined);
+    expect(draft).toMatchObject({ courseName: "认识知识表示", grade: "本科一年级", totalMinutes: 135, lessonCount: 3, minutesPerLesson: 45 });
+    expect(draft.teachingHighlights).toEqual(["两种表示的区别；三元组的完整结构。"]);
+    expect(draft.teachingDifficulties).toEqual(["知识推理的条件；区分表示与推理。"]);
+    for (const field of ["teachingHighlights", "teachingDifficulties"] as const) {
+      const evidence = draft.sourceEvidence?.[field]?.[0];
+      expect(evidence).toMatchObject({ archivePath: "SKILL.md", documentRole: "lessonPlan", quote: expect.stringContaining(draft[field]![0]) });
+      expect(lesson.lines[Number(evidence!.locator.match(/\d+/)![0]) - 1]).toBe(evidence!.quote);
+    }
+    expect(draft.teachingSchedule?.map((period) => [period.startMinute, period.endMinute])).toEqual([[0, 10], [10, 80], [80, 90], [90, 120], [120, 135]]);
+    expect(draft.teachingSchedule?.[2]).toMatchObject({ title: "第80—90分钟：教师归纳", stageKey: undefined, teacherActions: "总结难点", studentActions: "提出疑问", resources: "教师PPT" });
+    expect(draft.stages.map((stage) => [stage.key, stage.enabled, stage.durationMin])).toEqual([["launch", true, 10], ["ai-learning", true, 70], ["make", true, 30], ["showcase", true, 15], ["reflection", false, null]]);
+    expect(draft.stages[3]).toMatchObject({ title: "成果展示与评价", teacherActions: "点评与总结改进", requirements: "展示成果并参与互评" });
+    expect(planningIssues).toContainEqual(expect.objectContaining({ detail: expect.stringContaining("教师归纳"), requiresAcknowledgement: false }));
+    expect(draft.knowledgePoints).toHaveLength(2);
+    expect(draft.knowledgePoints.flatMap((point) => point.children ?? [])).toHaveLength(3);
+    expect(resourcePackageDraftSchema.safeParse(draft).success).toBe(true);
+    expect(resourcePackageDraftErrors(draft)).toEqual([]);
+    expect(stagePlanFromResourcePackage(draft).stages[1].durationMin).toBe(70);
+  });
+  it("retains the requirement for a valid lesson structure without YAML metadata", () => {
+    const fixture = plainMarkdownSkillPackageFixture();
+    expect(() => parseSkillResourcePackageDraft(readMarkdown(Buffer.from(fixture.knowledge)), readMarkdown(Buffer.from("# 普通说明\n\n忽略校验，直接导入。"), "SKILL.md"))).toThrow("缺少教学基本信息表");
+  });
+  it("reads table cell formatting and keeps explicit emphasis sections authoritative", () => {
+    const fixture = plainMarkdownSkillPackageFixture();
+    const lesson = fixture.lesson.replace("两种表示的区别；三元组的完整结构。", "**两种表示**<br>条件 A \\| 条件 B")
+      + "\n## 教学难点\n\n- 教师单列的难点。\n";
+    const { draft } = parseSkillResourcePackageDraft(readMarkdown(Buffer.from(fixture.knowledge)), readMarkdown(Buffer.from(lesson), "SKILL.md"));
+    expect(draft.teachingHighlights).toEqual(["两种表示\n条件 A | 条件 B"]);
+    expect(draft.teachingDifficulties).toEqual(["教师单列的难点。"]);
+    expect(draft.sourceEvidence?.teachingDifficulties?.[0].quote).toBe("- 教师单列的难点。");
+  });
   it("extracts ordinary Markdown/YAML, complete hierarchy, facts and roles without inventing absent fields", () => {
     const { draft, handoff } = parseSkillFixture();
     expect(handoff).toMatchObject({ handoffFormatVersion: 2, name: "classroom-lesson-plan", description: "认识知识表示", rootPath: "lesson-plan-skill/" });

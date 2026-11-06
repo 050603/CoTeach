@@ -4,6 +4,7 @@ import type { CourseDesignGenerationJob } from "@/lib/course-generation/job-stor
 import type { QuickDesignRequest } from "./job-runner";
 import type { TeachingBlueprintInput } from "./teaching-blueprint";
 import { buildNewSystemAiTimingPlan } from "@/lib/classroom/new-system-course";
+import { knowledgeLectureContentBudget } from '@/lib/classroom/knowledge-lecture-budget';
 import fixture from "./__fixtures__/teaching-methods-blueprint-first-draft.json";
 import exampleFixture from "./__fixtures__/blueprint-definition-ownership-first-draft.json";
 
@@ -145,6 +146,25 @@ beforeEach(async () => {
 });
 
 describe("saved complete blueprint local resume", () => {
+  it.each([
+    { enabled: true, policy: 'teaching-animation-v6', excluded: true },
+    { enabled: undefined, policy: 'teaching-animation-v6', excluded: true },
+    { enabled: false, policy: 'teaching-animation-v6', excluded: false },
+    { enabled: true, policy: undefined, excluded: false },
+    { enabled: true, policy: 'invalid-policy', excluded: false },
+  ])('passes the full-animation exclusion to the real resume preflight (enabled=$enabled, policy=$policy)', async ({ enabled, policy, excluded }) => {
+    state.request.options = { ...state.request.options!, enableInteractiveWhiteboard: enabled };
+    state.request.teachingAnimationPolicy = policy as QuickDesignRequest['teachingAnimationPolicy'];
+    mocks.bindOutlines.mockImplementation((outlines) => outlines.map((page: import('@/lib/openmaic/types/generation').SceneOutline, index: number) => ({
+      ...page, teachingBrief: { ...page.teachingBrief!, teachingPlan: { ...page.teachingBrief!.teachingPlan!,
+        teachingSurface: index === 0 ? 'animation' : 'mixed' } },
+    })));
+    mocks.replace.mockImplementation(async ({ data }) => ({ ...state.job, ...data }));
+    await resumeSavedCourseDesignFirstDraft('course-1');
+    const [outlines, options] = mocks.preflight.mock.calls[0];
+    expect(options.nonPptOutlineIds).toEqual(excluded ? [outlines[0].id] : []);
+    expect(mocks.provider).not.toHaveBeenCalled();
+  });
   it.each(['projection', 'raw'] as const)('retains a new independent-display contract recorded in the %s checkpoint', async (location) => {
     mocks.replace.mockReset().mockImplementation(async ({ data }) => ({ ...state.job, ...data }));
     Object.assign(location === 'projection' ? state.saved.teachingBlueprint : state.raw.state,
@@ -484,6 +504,60 @@ describe("saved complete spoken sections local resume", () => {
     expect(mocks.replace.mock.calls[0][0]).toMatchObject({
       where: { id: 'design-1', status: 'failed', version: 506 }, checkpointPolicy: {},
     });
+  });
+
+  it('replays a missing block reference as an unverified draft without a new model call or changed raw receipt', async () => {
+    const { saved, spokenSections, rawTexts } = await spokenDraft(false, true);
+    const response = spokenSections.find((row) => row.step === 'design-authoring:spoken-section:1')!;
+    const raw = JSON.parse(response.state.rawResponse as string);
+    raw.segments[0].sourceRefs.push('e1:nonexistent-block');
+    response.state.rawResponse = JSON.stringify(raw);
+    const before = structuredClone(saved);
+    await expect(resumeSavedCourseDesignFirstDraft('course-1', 'teacher-1')).resolves.toMatchObject({ status: 'queued',
+      request: { authoringRequestId: state.request.authoringRequestId, savedFirstDraftReplay: { spokenSectionCount: 2 } } });
+    expect(mocks.provider).not.toHaveBeenCalled();
+    expect(mocks.generate).not.toHaveBeenCalled();
+    expect(mocks.save).toHaveBeenCalledOnce();
+    const receipt = mocks.save.mock.calls[0][2];
+    expect(receipt).toMatchObject({ status: 'validated', authorCalls: 0, providerCalls: 0 });
+    expect(receipt.blueprint.sections[0].units[0].explanationNodes[0]).toMatchObject({ content: rawTexts[0], provenance: 'unverified',
+      sourceBindings: [{ evidenceItemId: 'e1', sourceBlockIds: ['b1'], textbookId: 'book', revisionId: 'r1' }] });
+    expect(receipt.blueprint.qualityDiagnostics).toContainEqual(expect.stringContaining('e1:nonexistent-block'));
+    expect(saved).toEqual(before);
+    await expect(assertSavedCourseDesignReplayInput(state.course, mocks.replace.mock.calls[0][0].data.request))
+      .resolves.toBeUndefined();
+  });
+
+  it('replays old raw responses and spent attempts after JSONB reorders the classroom budget', async () => {
+    const originalInputFor = state.inputFor;
+    state.inputFor = (course, request) => ({ ...originalInputFor(course, request),
+      classroomTimeBudget: knowledgeLectureContentBudget(800) });
+    const { saved, spokenSections } = await spokenDraft(false, true, NATIVE_SPOKEN_SECTION_POLICY);
+    const model = 'spoken-model-fingerprint';
+    await generateSpokenTeachingBlueprint({ ...state.input, generationModelFingerprint: model },
+      teachingBlueprintInputFingerprint(state.input), async (sectionRequest, index) => {
+        const fingerprint = fingerprintGenerationValue({ policy: sectionRequest.authoringPolicy,
+          model, system: sectionRequest.system, prompt: sectionRequest.prompt });
+        for (const row of spokenSections.filter((row) => row.step.endsWith(`spoken-section:${index + 1}`))) {
+          row.state.inputFingerprint = fingerprint;
+        }
+        return spokenSections.find((row) => row.step === `design-authoring:spoken-section:${index + 1}`)!.state.rawResponse as string;
+      }, undefined, NATIVE_SPOKEN_SECTION_POLICY);
+    const before = structuredClone(saved), authoringInputFor = state.inputFor;
+    state.inputFor = (course, request) => {
+      const current = authoringInputFor(course, request), budget = current.classroomTimeBudget!;
+      return { ...current, classroomTimeBudget: { contentRatio: budget.contentRatio,
+        policyVersion: budget.policyVersion, totalDurationSec: budget.totalDurationSec,
+        contentDurationSec: budget.contentDurationSec, studentReserveDurationSec: budget.studentReserveDurationSec } };
+    };
+
+    await expect(resumeSavedCourseDesignFirstDraft('course-1', 'teacher-1')).resolves.toMatchObject({ status: 'queued',
+      request: { authoringRequestId: state.request.authoringRequestId, savedFirstDraftReplay: { spokenSectionCount: 2 } } });
+
+    expect(mocks.provider).not.toHaveBeenCalled();
+    expect(saved).toEqual(before);
+    expect(mocks.replace.mock.calls[0][0].checkpointPolicy).toEqual({});
+    expect(mocks.save.mock.calls[0][2]).toMatchObject({ authorCalls: 0, providerCalls: 0 });
   });
 
   it('continues a validated saved prefix and leaves never-requested later sections for the worker', async () => {

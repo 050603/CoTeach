@@ -49,6 +49,7 @@ export function buildCompleteScene(
       theme: defaultTheme,
       elements: content.elements,
       ...(content.contentBindings?.length ? { contentBindings: content.contentBindings } : {}),
+      ...(content.relationshipPresentation ? { relationshipPresentation: content.relationshipPresentation } : {}),
       background: content.background,
     };
     return {

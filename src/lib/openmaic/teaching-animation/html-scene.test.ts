@@ -3,6 +3,7 @@ import { compileTeachingAnimationHtmlScene, diagnoseTeachingAnimationHtmlScene, 
 import { animationManuscriptFingerprint, auditTeachingAnimationResource, parseTeachingAnimationResource } from './resource';
 import { TEACHING_ANIMATION_ACTION_LIBRARY, type TeachingAnimationAction, type TeachingAnimationResource } from './types';
 import { teachingAnimationSampleProgresses } from './frame';
+import { TEACHING_ANIMATION_CSS_PROPERTIES, TEACHING_ANIMATION_EXECUTABLE_CAPABILITY_PROMPT, TEACHING_ANIMATION_HTML_TAGS, TEACHING_ANIMATION_SVG_TAGS, TEACHING_ANIMATION_VECTOR_NUMERIC_ATTRIBUTES } from './capabilities';
 
 const narration = [{ id: 's', text: '先写条件。两边同除。得到结果。返回课件。' }];
 const raw = () => ({ kind: 'teaching-animation', version: 2, id: 'html-equation', title: '等式变化', question: '为什么两边要同时除？', rationale: '显示同一个操作',
@@ -23,6 +24,32 @@ describe('passive HTML teaching scene', () => {
     expect(scene.facts).toContainEqual({ nodeId: 'given', tag: 'p', text: '除数 2 不为零' });
     expect(scene.facts).toContainEqual({ nodeId: 'after', tag: 'div', text: '', math: 'x+3=7' });
     expect(parseTeachingAnimationResource(raw(), [{ id: 's', text: '其他讲稿' }])).toBeUndefined();
+  });
+  it('retains passive descendant formulas under their exact existing reveal owner without inventing nodes or changing TeX', () => {
+    const scene = { html: '<p data-node="operation"><span data-math="x=4"></span><span data-math="x=4"/></p>', css: '' };
+    const before = structuredClone(scene);
+    const inherited = compileTeachingAnimationHtmlScene(scene)!;
+    expect(inherited.nodeIds).toEqual(['operation']);
+    expect(inherited.nodeDescendants.operation).toEqual([]);
+    expect(inherited.facts).toEqual([{ nodeId: 'operation', tag: 'p', text: '', mathExpressions: ['x=4', 'x=4'] }]);
+    expect(inherited.html).not.toContain('data-node="formula"');
+    expect(compileTeachingAnimationHtmlScene(inherited)).toEqual(inherited);
+    expect(scene).toEqual(before);
+    const explicit = compileTeachingAnimationHtmlScene({ ...scene,
+      html: '<p data-node="operation"><span data-node="formula" data-math="x=4"></span></p>' })!;
+    expect(explicit.nodeIds).toEqual(['operation', 'formula']);
+    expect(explicit.facts).toContainEqual({ nodeId: 'formula', tag: 'span', text: '', math: 'x=4' });
+    expect(explicit.nodeDescendants.operation).toEqual(['formula']);
+  });
+  it('refuses an unowned formula or passive formula content that rendering would discard', () => {
+    for (const html of ['<span data-math="x=4"></span>',
+      '<p data-node="owner"><span data-math="x=4">不能被替换的条件</span></p>',
+      '<p data-node="owner"><span data-math="x=4"><span data-node="condition">条件</span></span></p>']) {
+      const scene = { html, css: '' }, before = structuredClone(scene);
+      expect(compileTeachingAnimationHtmlScene(scene)).toBeUndefined();
+      expect(diagnoseTeachingAnimationHtmlScene(scene).length).toBeGreaterThan(0);
+      expect(scene).toEqual(before);
+    }
   });
   it('keeps self-closing HTML formula and label nodes separate in the actual browser DOM', () => {
     const scene = { html: '<section><span data-node="equation" data-math="x=1"/><p data-node="condition">x≠0</p><div data-node="next"/><svg viewBox="0 0 20 20"><path data-node="line" d="M0 0H20" stroke="#123456"/></svg></section>', css: '' };
@@ -337,5 +364,71 @@ describe('model-selected authored action policy', () => {
     expect(parseTeachingAnimationResource(authored([{ ...action('pop'), effect: 'move', fromNodeId: 'later' }]))).toBeUndefined();
     expect(parseTeachingAnimationResource(authored([{ ...action('pop'), effect: 'rotate', from: 0, to: 90 }]))).toBeUndefined();
     expect(parseTeachingAnimationResource(authored([{ ...action('pop'), nodeId: 'dot', effect: 'trace', pathId: 'missing' }]))).toBeUndefined();
+  });
+});
+
+
+it('uses passive accessibility and CSS opacity without changing safe reveal ownership', () => {
+  const html = '<svg role="img" aria-label="真实反馈关系" viewBox="0 0 100 100"><g class="ink" data-node="route"><path class="wire" d="M0 0H100" fill="none" stroke="#123456" stroke-opacity="0"/></g></svg>';
+  const value = compileTeachingAnimationHtmlScene({ html, css: '.ink{fill-opacity:25%;stroke-opacity:0}.wire{stroke-opacity:0.6}' })!;
+  expect(value.html).toContain('role="img"'); expect(value.html).toContain('aria-label="真实反馈关系"');
+  expect(value.drawableNodeIds).toEqual(['route']);
+  expect(compileTeachingAnimationHtmlScene({ html, css: '.ink{stroke-opacity:1}' })!.drawableNodeIds).toEqual([]);
+  expect(compileTeachingAnimationHtmlScene({ html, css: '.wire{stroke-opacity:0.5;stroke-width:0}' })!.drawableNodeIds).toEqual([]);
+  expect(compileTeachingAnimationHtmlScene({ html, css: '.wire{stroke-opacity:0}' })!.drawableNodeIds).toEqual([]);
+  for (const css of ['.wire{stroke-opacity:1.1}', '.wire{fill-opacity:101%}', '.wire{stroke-opacity:-0.1}'])
+    expect(compileTeachingAnimationHtmlScene({ html, css })).toBeUndefined();
+  expect(compileTeachingAnimationHtmlScene({ html: html.replace('role="img"', 'role="button"'), css: '' })).toBeUndefined();
+  expect(compileTeachingAnimationHtmlScene({ html: html.replace('role="img"', 'onclick="alert(1)"'), css: '' })).toBeUndefined();
+});
+
+
+describe('deterministic passive scene compilation', () => {
+  it('decodes named, numeric and whitespace entities once with browser-equivalent facts and serialization', () => {
+    const html = '<section> &nbsp; <p data-node="facts" aria-label="A &amp; B">A&nbsp;B &le; 3 &times; 2 &amp;lt;tag&amp;gt; &#x1F9EA; &#128; &unknown;</p></section>';
+    const first = compileTeachingAnimationHtmlScene({ html, css: 'p{font-size:32px}' })!;
+    expect(first).toBeDefined();
+    expect(first.facts[0].text).toBe('A\u00a0B ≤ 3 × 2 &lt;tag&gt; 🧪 € &unknown;');
+    expect(first.html).toContain('aria-label="A &amp; B"');
+    expect(first.html).toContain('&amp;lt;tag&amp;gt;');
+    expect(first.html).toContain('&amp;unknown;');
+    expect(compileTeachingAnimationHtmlScene(first)?.facts).toEqual(first.facts);
+    expect(compileTeachingAnimationHtmlScene(first)?.html).toBe(first.html);
+  });
+
+  it('retains exact pre/code newlines and decoded comparison operators without interpreting them as markup', () => {
+    const scene = compileTeachingAnimationHtmlScene({ html: '<pre><code data-node="code">if (x &lt; 3) {\n  total += x;\n} // A &amp; B</code></pre>', css: 'pre{font-size:32px;white-space:pre-wrap}' })!;
+    expect(scene.facts[0].text).toBe('if (x < 3) {\n  total += x;\n} // A & B');
+    expect(scene.html).toContain('x &lt; 3');
+    expect(compileTeachingAnimationHtmlScene(scene)?.facts).toEqual(scene.facts);
+  });
+
+  it('matches browser code whitespace for literal CRLF and encoded carriage returns', () => {
+    const scene = compileTeachingAnimationHtmlScene({ html: '<pre data-node="code">first\r\nsecond\rthird&#13;fourth</pre>', css: 'pre{font-size:32px}' })!;
+    const element = new DOMParser().parseFromString(scene.html, 'text/html').querySelector('[data-node="code"]')!;
+    expect(scene.facts[0].text).toBe('first\nsecond\nthird\rfourth');
+    expect(element.textContent).toBe(scene.facts[0].text);
+    expect(compileTeachingAnimationHtmlScene(scene)?.facts).toEqual(scene.facts);
+  });
+
+  it('supports passive table layout and inherited typography without reducing explicit font floors', () => {
+    const css = '.scene{font-size:32px;line-height:1.4}table{display:table;table-layout:fixed;border-spacing:12px 8px}thead{display:table-header-group}tbody{display:table-row-group}td{display:table-cell;font-size:inherit;line-height:inherit;vertical-align:middle}';
+    const html = '<section class="scene"><table><thead><tr><th data-node="heading" colspan="2">条件</th></tr></thead><tbody><tr><td data-node="value">非零</td><td data-node="unit">米</td></tr></tbody></table></section>';
+    expect(compileTeachingAnimationHtmlScene({ html, css })).toMatchObject({ css });
+    expect(safeTeachingAnimationCss('p{font-size:inherit;line-height:normal}')).toBeTruthy();
+    for (const invalid of ['p{font-size:23px}', 'p{font-size:smaller}', 'p{font:12px serif}', 'p{overflow:hidden}', 'p{display:none}', 'p{opacity:0}']) expect(safeTeachingAnimationCss(invalid)).toBeUndefined();
+  });
+
+  it('allows safe SVG accessibility entity values and continues to reject executable attributes', () => {
+    const scene = { html: '<svg data-node="evidence" viewBox="0 0 100 100" role="img" aria-label="A &amp; B"><path d="M0 0L80 80" stroke="#123456" aria-label="条件 &gt; 0"/></svg>', css: '' };
+    expect(compileTeachingAnimationHtmlScene(scene)).toBeDefined();
+    expect(compileTeachingAnimationHtmlScene({ ...scene, html: scene.html.replace('role="img"', 'onload="run()"') })).toBeUndefined();
+    expect(compileTeachingAnimationHtmlScene({ ...scene, html: scene.html.replace('0 0 100 100', '0 0 0 100') })).toBeUndefined();
+  });
+
+  it('describes the exact parser allowlists in the new author contract', () => {
+    for (const name of [...TEACHING_ANIMATION_HTML_TAGS, ...TEACHING_ANIMATION_SVG_TAGS, ...TEACHING_ANIMATION_CSS_PROPERTIES, ...TEACHING_ANIMATION_VECTOR_NUMERIC_ATTRIBUTES])
+      expect(TEACHING_ANIMATION_EXECUTABLE_CAPABILITY_PROMPT).toContain(name);
+    expect(TEACHING_ANIMATION_EXECUTABLE_CAPABILITY_PROMPT).toContain('24..256px or inherit');
   });
 });

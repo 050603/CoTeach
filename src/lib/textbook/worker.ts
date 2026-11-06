@@ -8,6 +8,7 @@ import { decodeTextbookDocument } from "./document-state";
 import { isTextbookBlockUsable } from "./quality";
 import { resolvePDFApiKey, resolvePDFBaseUrl, ensureServerProviderConfigInitialized } from "@/lib/openmaic/server/provider-config";
 import { parseTextbookDocx } from "./docx-parser";
+import { parseTextbookMarkdown } from "./markdown-parser";
 import { embeddingProfile, embedTextbookTexts, vectorSqlLiteral } from "./embedding";
 import { extractTextbookKnowledge } from "./extraction";
 import { buildRetrievalChunks, normalizeTextbookText, textbookSearchTokenText } from "./text";
@@ -326,6 +327,9 @@ export async function runTextbookIngestJob(revisionId: string): Promise<void> {
           document.figures = [...document.figures.filter(figure => !preservedPages.has(Number(figure.metadata?.pageNumber))), ...previous.figures.filter(figure => preservedPages.has(Number(figure.metadata?.pageNumber))).map(figure => ({ ...figure, sectionKey: figure.sectionKey ? sectionMap.get(figure.sectionKey) ?? null : null }))].map((figure,position) => ({...figure,position}));
           if (correctedPages.size) document.warnings.push("已保留人工校对页面，自动重新识别未覆盖人工修订。");
         }
+      } else if (["text/markdown", "text/x-markdown"].includes(source.revision.fileAsset.mimeType)) {
+        document = parseTextbookMarkdown(source.bytes, source.revision.fileAsset.originalName);
+        extra = { format: "MARKDOWN" };
       } else document = parseTextbookDocx(source.bytes);
       controller.signal.throwIfAborted();
       if (!document.blocks.length && !document.figures.length && !waitingOcr) throw new Error("教材没有可解析的正文、图片或可校对内容。");

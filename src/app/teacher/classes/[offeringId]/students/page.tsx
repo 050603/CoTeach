@@ -21,6 +21,7 @@ import { defaultStudentNavigation, filterStudentRecords, readStudentNavigation, 
 import styles from "./records.module.css";
 import { Checkbox } from "@/components/ui/checkbox";
 import { teacherPlatformFetch } from "@/lib/platform/client";
+import { LearningProfile } from "@/components/platform/learning-profile";
 import { activityTypeLabel, progressStatusLabel } from "@/lib/platform/labels";
 import type {
   getOfferingStudentDetail, getStudentActivitySubmissions, OfferingStudentSummary,
@@ -36,7 +37,7 @@ const attentionLabels: Record<StudentAttentionReason, string> = {
   incomplete_open_activity: "有开放活动未完成",
   pending_teacher_evaluation: "待教师评价",
 };
-const tabLabels: Record<Exclude<DetailTab, "account">, string> = { progress: "学习概览", submissions: "提交记录", classrooms: "课堂与评价" };
+const tabLabels: Record<Exclude<DetailTab, "account">, string> = { progress: "成长概览", journey: "学习历程", submissions: "活动提交", classrooms: "课堂与评价" };
 const fieldClass = "min-h-11 rounded-[10px] border border-[var(--pbl-border)] bg-white px-3 text-sm outline-none";
 const secondaryButton = "inline-flex min-h-11 items-center justify-center gap-2 rounded-[10px] border border-[var(--pbl-border)] bg-white px-4 text-sm font-medium hover:border-[var(--pbl-teacher)] disabled:opacity-50";
 const defaultExportSections: ExportSection[] = ["summary", "activity_progress", "activity_submissions", "classrooms", "artifacts", "reflections", "evaluations"];
@@ -119,9 +120,11 @@ function TeacherStudentsContent() {
     window.history[replace ? "replaceState" : "pushState"](null, "", `${window.location.pathname}${params ? `?${params}` : ""}`);
   }, []);
   useEffect(() => {
-    if (lastSearch.current === search) return;
-    lastSearch.current = search;
-    setNavigation(readStudentNavigation(new URLSearchParams(search)));
+    const currentSearch = window.location.search.slice(1);
+    // Native history notifications may arrive after a newer local selection or keystroke.
+    if (search !== currentSearch || lastSearch.current === currentSearch) return;
+    lastSearch.current = currentSearch;
+    setNavigation(readStudentNavigation(new URLSearchParams(currentSearch)));
   }, [search]);
   useEffect(() => {
     const restore = () => {
@@ -189,12 +192,21 @@ function TeacherStudentsContent() {
     scrollRestored.current = true;
     if (!saved) return;
     const positions = saved;
-    const frame = requestAnimationFrame(() => {
+    const restorePosition = () => {
       window.scrollTo({ top: Math.max(0, Number(positions.windowY) || 0), behavior: "instant" });
       if (studentListViewport.current) studentListViewport.current.scrollTop = Math.max(0, Number(positions.listY) || 0);
       if (drawerViewport.current) drawerViewport.current.scrollTop = Math.max(0, Number(positions.drawerY) || 0);
-    });
-    return () => cancelAnimationFrame(frame);
+    };
+    const frame = requestAnimationFrame(restorePosition);
+    // Profile charts arrive after the roster. Restore again as their real height becomes known,
+    // until the teacher takes control of reading or navigation.
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(restorePosition);
+    const panel = document.getElementById("student-detail-panel");
+    if (panel) observer?.observe(panel);
+    const stop = () => observer?.disconnect();
+    const interactions = ["wheel", "pointerdown", "touchstart", "keydown"] as const;
+    interactions.forEach(type => document.addEventListener(type, stop, { capture: true, passive: true }));
+    return () => { cancelAnimationFrame(frame); observer?.disconnect(); interactions.forEach(type => document.removeEventListener(type, stop, true)); };
   }, [summary, detail, selectedId, detailVisible, navigation.tab, detailError]);
   useEffect(() => {
     const save = () => {
@@ -214,14 +226,14 @@ function TeacherStudentsContent() {
   }, [detailVisible, loadDetail, selectedId, navigation.tab, detailRevision]);
 
   function filter(patch: Partial<StudentRecordNavigation>, replace = false) {
-    navigate({ ...navigation, ...patch, student: null, view: "list" }, replace);
+    navigate({ ...navigation, ...patch, student: null, classroom: null, view: "list" }, replace);
   }
   function selectStudent(enrollmentId: string) {
-    navigate({ ...navigation, student: enrollmentId, view: "detail" });
+    navigate({ ...navigation, student: enrollmentId, classroom: null, view: "detail" });
   }
   function moveStudent(direction: -1 | 1) {
     const next = filtered[index + direction];
-    if (next) navigate({ ...navigation, student: next.enrollmentId });
+    if (next) navigate({ ...navigation, student: next.enrollmentId, classroom: null });
   }
   async function refresh() {
     if (refreshing) return;
@@ -272,6 +284,7 @@ function TeacherStudentsContent() {
   const detailProps = {
     summary: selected, data: detail?.student.enrollmentId === selectedId ? detail : null,
     loading: detailLoading, error: detailError, tab: navigation.tab,
+    selectedActivityId: navigation.activityId,
     setTab: (tab: DetailTab) => navigate({ ...navigation, tab }), index, total: filtered.length,
     onMove: moveStudent, onRetry: () => { if (selectedId) void loadDetail(selectedId); }, onStudentRemoved: studentRemoved, offeringId,
   };
@@ -357,9 +370,10 @@ function ExportDialog({ open, onOpenChange, onAfterClose, count, format, onForma
   </DialogContent></Dialog>;
 }
 
-function StudentDetail({ summary, data, loading, error, tab, setTab, index, total, onMove, onRetry, onStudentRemoved, offeringId }: {
+function StudentDetail({ summary, data, loading, error, tab, setTab, index, total, onMove, onRetry, onStudentRemoved, offeringId, selectedActivityId }: {
   summary: OfferingStudentSummary | null; data: StudentDetailData | null; loading: boolean; error: string; tab: DetailTab; setTab: (tab: DetailTab) => void;
   index: number; total: number; onMove: (direction: -1 | 1) => void; onRetry: () => void; onStudentRemoved: (enrollmentId: string) => void; offeringId: string;
+  selectedActivityId: string;
 }) {
   if (!summary) return <div className={styles.empty}><UsersRound size={28}/><p>从名单中选择学生查看学习档案</p></div>;
   const tabs: Array<{ key: DetailTab; label: string }> = [...Object.entries(tabLabels).map(([key, label]) => ({ key: key as DetailTab, label })), { key: "account", label: "账号管理" }];
@@ -377,7 +391,7 @@ function StudentDetail({ summary, data, loading, error, tab, setTab, index, tota
       {tab === "account" ? <AccountTab key={summary.enrollmentId} summary={summary} offeringId={offeringId} onStudentRemoved={onStudentRemoved}/>
         : loading ? <PlatformLoading label="正在加载学习档案…"/>
         : error ? <PlatformError message={error} onRetry={onRetry}/>
-        : data ? tab === "progress" ? <ProgressTab data={data} summary={summary}/> : tab === "submissions" ? <SubmissionTab key={summary.enrollmentId} data={data} offeringId={offeringId}/> : <ClassroomTab data={data}/>
+        : data ? tab === "progress" || tab === "journey" ? <><LearningProfile key={`${summary.enrollmentId}:${tab}`} role="teacher" offeringId={offeringId} enrollmentId={summary.enrollmentId} initialView={tab === "journey" ? "timeline" : "overview"}/>{tab === "progress" ? <ActivityProgressDetails key={summary.enrollmentId} data={data} summary={summary}/> : null}</> : tab === "submissions" ? <SubmissionTab key={summary.enrollmentId} data={data} offeringId={offeringId} initialActivityId={selectedActivityId}/> : <ClassroomTab data={data}/>
         : null}
     </div>
   </>;
@@ -468,6 +482,18 @@ function StudentPasswordResetApproval({ enrollmentId, offeringId }: { enrollment
   </section>;
 }
 
+function ActivityProgressDetails({ data, summary }: { data: StudentDetailData; summary: OfferingStudentSummary }) {
+  const storageKey = `teacher-student-records:activity-details:${summary.enrollmentId}`;
+  const [open, setOpen] = useState(() => {
+    try { return typeof window !== "undefined" && sessionStorage.getItem(storageKey) === "open"; } catch { return false; }
+  });
+  return <details open={open} className="mt-6 border-t border-[var(--pbl-border)] pt-3" onToggle={event => {
+    const next = event.currentTarget.open;
+    setOpen(next);
+    try { sessionStorage.setItem(storageKey, next ? "open" : "closed"); } catch { /* Viewing records works without browser storage. */ }
+  }}><summary className="min-h-11 cursor-pointer text-sm font-medium">活动完成明细</summary><ProgressTab data={data} summary={summary}/></details>;
+}
+
 function ProgressTab({ data, summary }: { data: StudentDetailData; summary: OfferingStudentSummary }) {
   const chapters = Array.from(new Map(data.activities.map(activity => [activity.chapterId, activity.chapterTitle])));
   return <div>
@@ -484,16 +510,16 @@ function ProgressTab({ data, summary }: { data: StudentDetailData; summary: Offe
   </div>;
 }
 
-function SubmissionTab({ data, offeringId }: { data: StudentDetailData; offeringId: string }) {
+function SubmissionTab({ data, offeringId, initialActivityId }: { data: StudentDetailData; offeringId: string; initialActivityId: string }) {
   const activities = useMemo(() => data.activities.filter((activity) => activity.type.toUpperCase() !== "CLASSROOM"), [data.activities]);
-  const [activityId, setActivityId] = useState(activities[0]?.id ?? "");
+  const [activityId, setActivityId] = useState(activities.find(activity => activity.id === initialActivityId)?.id ?? activities[0]?.id ?? "");
   const [result, setResult] = useState<SubmissionData | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [page, setPage] = useState(1);
   const request = useRef(0);
   const [revision, setRevision] = useState(0);
-  useEffect(() => { setActivityId(activities[0]?.id ?? ""); setPage(1); }, [activities, data.student.enrollmentId]);
+  useEffect(() => { setActivityId(activities.find(activity => activity.id === initialActivityId)?.id ?? activities[0]?.id ?? ""); setPage(1); }, [activities, data.student.enrollmentId, initialActivityId]);
   useEffect(() => {
     if (!activityId) { setResult(null); setLoading(false); return; }
     const controller = new AbortController();

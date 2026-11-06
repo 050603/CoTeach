@@ -7,8 +7,8 @@ import { DEFAULT_PBL_RUBRIC, type PblEvaluationSnapshot } from "@/lib/evaluation
 import { TeacherEvaluationWorkspace, TeacherPblEvaluation } from "./teacher-evaluation";
 import type { EvaluationFormNavigation } from "./evaluation-form";
 
-const mocks = vi.hoisted(() => ({ snapshot: undefined as PblEvaluationSnapshot | undefined, command: vi.fn(), refresh: vi.fn(), form: vi.fn(), saveBeforeLeave: vi.fn() }));
-vi.mock("./use-evaluation", () => ({ useEvaluation: () => ({ snapshot: mocks.snapshot, error: "", command: mocks.command, refresh: mocks.refresh }) }));
+const mocks = vi.hoisted(() => ({ snapshot: undefined as PblEvaluationSnapshot | undefined, read: vi.fn(), command: vi.fn(), refresh: vi.fn(), form: vi.fn(), saveBeforeLeave: vi.fn() }));
+vi.mock("./use-evaluation", () => ({ useEvaluation: (...args: unknown[]) => { mocks.read(...args); return { snapshot: mocks.snapshot, error: "", command: mocks.command, refresh: mocks.refresh }; } }));
 vi.mock("./process-evaluation-panel", () => ({ ProcessEvaluationEntry: () => null }));
 vi.mock("./evaluation-export", () => ({ EvaluationExport: () => <button>导出全班评价</button> }));
 vi.mock("@/components/classroom/teacher-operation-details", () => ({ TeacherOperationDrawer: () => null }));
@@ -29,6 +29,24 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 describe("teacher evaluation student scope", () => {
+  it("opens the classroom overview without replacing the mounted draft form and keeps historical reads on demand", async () => {
+    render(<TeacherEvaluationWorkspace course={course} />);
+    expect(mocks.read).toHaveBeenCalledWith("course", true, "teacher", { polling: false });
+    const before = screen.getByRole("button", { name: "保存目标评价" });
+    fireEvent.click(screen.getByText("班级评价概况"));
+    expect(await screen.findByRole("region", { name: "评价任务完成状态" })).toBeVisible();
+    expect(screen.getByRole("region", { name: "同场四维参考分分布" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "保存目标评价" })).toBe(before);
+    fireEvent.click(screen.getByText("班级评价概况"));
+    expect(screen.getByRole("button", { name: "保存目标评价" })).toBe(before);
+    expect(mocks.saveBeforeLeave).not.toHaveBeenCalled();
+  });
+
+  it("does not poll an individual historical dossier even when its classroom is still teaching", () => {
+    render(<TeacherEvaluationWorkspace course={{ ...course, status: "teaching" }} participationId="target" />);
+    expect(mocks.read).toHaveBeenCalledWith("course", true, "teacher", { polling: false });
+    expect(screen.queryByText("班级评价概况")).not.toBeInTheDocument();
+  });
   it("pins the requested student, scopes publication and reports successful changes", async () => {
     const changed = vi.fn();
     render(<TeacherEvaluationWorkspace course={course} participationId="target" onEvaluationChange={changed} />);

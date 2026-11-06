@@ -1,4 +1,5 @@
 import { isTeachingAnimationPolicy, teachingAnimationNarrationGuidance, type TeachingAnimationPolicy } from '../teaching-animation/policy';
+import { withoutInteractiveWhiteboard } from './teaching-tool-plan';
 import { loadSnippet } from '@openmaic/lib/prompts';
 import { createLogger } from '@openmaic/lib/logger';
 import type { GeneratedSlideContent, SceneOutline, UserRequirements } from '@openmaic/lib/types/generation';
@@ -848,6 +849,9 @@ export async function generateTeachingSectionNarration(input: {
   agents?: readonly AgentInfo[];
   aiCall: AICallFn;
 }): Promise<TeachingSectionNarrationOutput> {
+  if (input.requirements.enableInteractiveWhiteboard === false) {
+    input = { ...input, pages: input.pages.map((page) => ({ ...page, outline: withoutInteractiveWhiteboard(page.outline) })) };
+  }
   if (!input.pages.length) throw new Error('整节讲稿生成缺少页面');
   const outlines = input.pages.map((page) => page.outline);
   const sourceBoundRequest = outlines.some((outline) => hasSourceBoundTeachingAuthoring(outline,
@@ -899,9 +903,9 @@ export async function generateTeachingSectionNarration(input: {
     'Write one continuous classroom micro-lecture for the complete section, then return it as page-scoped segments. Every segment contains the teacher’s complete spoken utterance, read verbatim by TTS to learners. Use textParts for source-backed speech and text for speech without source slots; do not include text alongside textParts. Return only valid JSON.',
     loadSnippet('adaptive-narration-policy'),
     loadSnippet('teaching-accuracy-policy'),
-    ...(input.requirements.whiteboardTeachingPolicy === 'reasoning-board-v1' && !isTeachingAnimationPolicy(input.requirements.teachingAnimationPolicy)
+    ...(input.requirements.enableInteractiveWhiteboard !== false && input.requirements.whiteboardTeachingPolicy === 'reasoning-board-v1' && !isTeachingAnimationPolicy(input.requirements.teachingAnimationPolicy)
       ? [loadSnippet('reasoning-whiteboard-policy')] : []),
-    ...(isTeachingAnimationPolicy(input.requirements.teachingAnimationPolicy)
+    ...(input.requirements.enableInteractiveWhiteboard === false ? [] : isTeachingAnimationPolicy(input.requirements.teachingAnimationPolicy)
       ? [teachingAnimationNarrationGuidance(input.requirements.teachingAnimationPolicy)]
       : input.requirements.whiteboardDemonstrationPolicy === 'demonstration-board-v1'
         ? [loadSnippet('demonstration-teaching-policy')] : []),
@@ -1149,6 +1153,9 @@ export async function generateTeachingNarration(input: {
   agents?: readonly AgentInfo[];
   aiCall: AICallFn;
 }): Promise<NarrationModuleOutput> {
+  if (input.requirements.enableInteractiveWhiteboard === false) {
+    input = { ...input, outline: withoutInteractiveWhiteboard(input.outline) };
+  }
   const sourceBoundRequest = hasSourceBoundTeachingAuthoring(input.outline,
     input.teachingAuthoringKnowledge ?? input.sourceKnowledgePoints);
   const firstPass = buildFirstPassTeachingInput([input.outline], input.teachingAuthoringKnowledge ?? input.sourceKnowledgePoints);
@@ -1177,9 +1184,9 @@ export async function generateTeachingNarration(input: {
     'Write the classroom teacher’s complete spoken narration, read verbatim by TTS to learners. Return only a JSON object with segments. Follow the requested course language.',
     loadSnippet('adaptive-narration-policy'),
     loadSnippet('teaching-accuracy-policy'),
-    ...(input.requirements.whiteboardTeachingPolicy === 'reasoning-board-v1' && !isTeachingAnimationPolicy(input.requirements.teachingAnimationPolicy)
+    ...(input.requirements.enableInteractiveWhiteboard !== false && input.requirements.whiteboardTeachingPolicy === 'reasoning-board-v1' && !isTeachingAnimationPolicy(input.requirements.teachingAnimationPolicy)
       ? [loadSnippet('reasoning-whiteboard-policy')] : []),
-    ...(isTeachingAnimationPolicy(input.requirements.teachingAnimationPolicy)
+    ...(input.requirements.enableInteractiveWhiteboard === false ? [] : isTeachingAnimationPolicy(input.requirements.teachingAnimationPolicy)
       ? [teachingAnimationNarrationGuidance(input.requirements.teachingAnimationPolicy)]
       : input.requirements.whiteboardDemonstrationPolicy === 'demonstration-board-v1'
         ? [loadSnippet('demonstration-teaching-policy')] : []),

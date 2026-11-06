@@ -3,6 +3,9 @@ import { generateSceneContent } from '../src/scene-generator.js';
 import { buildCompleteScene } from '../src/scene-builder.js';
 import type { SceneOutline } from '../src/outline-types.js';
 import type { TextMeasure } from '../src/text-layout-compiler.js';
+import type { RelationshipPresentation } from '@openmaic/dsl';
+import { NativeContentBindings } from '../src/native-content-bindings.js';
+import { compileMeasuredDiagramComponent } from '../src/diagram-compiler.js';
 
 const outline: SceneOutline = {
   id: 'native-page', type: 'slide', title: '比较方法的条件', description: '依据资料选择合适方法。',
@@ -135,6 +138,32 @@ describe('native display authoring and persisted content bindings', () => {
     expect(ai).toHaveBeenCalledOnce();
   });
 
+  it('reserves the measured relationship namespace before a relation card can collide with a native body ID', async () => {
+    const point = { id: 'body', text: '这段原生正文必须保留自己的真实引用目标。' };
+    const nativeId = 'native-page-component-0-source-native-page-component-0-edge-0';
+    const diagram = { topology: 'graph' as const,
+      nodes: [{ id: 'observe', label: '完整记录真实观察资料和全部必要条件'.repeat(3) },
+        { id: 'check', label: '依据真实来源逐项检验当前提出的解释'.repeat(3) },
+        { id: 'return', label: '保留全部检验结果并返回下一轮实际观察'.repeat(3) }],
+      edges: [{ from: 'observe', to: 'check', label: '根据观察检验' },
+        { from: 'check', to: 'return', label: '记录检验结果' }, { from: 'return', to: 'observe', label: '进入下一轮观察' }] };
+    const ai = vi.fn().mockResolvedValue(JSON.stringify({ elements: [{ id: nativeId, type: 'text',
+      left: 60, top: 100, width: 880, height: 60, contentRef: point.id }],
+    components: [{ kind: 'diagram', left: 60, top: 190, width: 880, height: 280, ...diagram }] }));
+    const result = await generateSceneContent({ ...outline,
+      visualIntent: { representation: 'native-diagram', observationGoal: '全部观察、检验与返回关系各有实际来源。', diagram } }, ai,
+    { componentAuthoring: true, preserveNativeComposition: true, textMeasure: measure, authoringContent: [point] });
+    if (!result || !('elements' in result)) throw new Error('Expected native relationship page');
+    expect(result.relationshipPresentation?.regions[0]?.mode).toBe('relation-table');
+    const target = result.contentBindings!.find((binding) => binding.sourceContentId === point.id)!;
+    expect(target.elementId).toBe(nativeId);
+    expect(result.elements.find((element) => element.id === target.elementId))
+      .toMatchObject({ id: nativeId, type: 'text', content: expect.stringContaining(point.text) });
+    expect(result.relationshipPresentation!.regions[0]!.elementIds).toContain('native-page-component-0-2-source-native-page-component-0-2-edge-0');
+    expect(new Set(result.elements.map((element) => element.id)).size).toBe(result.elements.length);
+    expect(ai).toHaveBeenCalledOnce();
+  });
+
   it('emits final compatibility IDs rather than model IDs when component authoring is disabled', async () => {
     const point = { id: 'display', text: '兼容正文。' };
     const ai = vi.fn().mockResolvedValue(JSON.stringify({ elements: [
@@ -197,15 +226,42 @@ describe('native display authoring and persisted content bindings', () => {
     const result = await generateSceneContent({ ...outline,
       visualIntent: { representation: 'native-diagram', observationGoal: '两个步骤有先后关系。', diagram } }, ai,
     { componentAuthoring: true, preserveNativeComposition: true, textMeasure: measured });
-    expect(result).toMatchObject({ contentBindings: [
+    expect(result).toMatchObject({ contentBindings: expect.arrayContaining([
       { sourceContentId: 'diagram-node:before', elementId: 'native-page-component-0-node-before' },
       { sourceContentId: 'diagram-node:after', elementId: 'native-page-component-0-node-after' },
       { sourceContentId: 'diagram-annotation', elementId: 'native-page-component-0-annotation' },
-    ] });
+    ]) });
+    expect(result).toMatchObject({ relationshipPresentation: { regions: [expect.objectContaining({
+      mode: 'diagram', nodeElementIds: { before: ['native-page-component-0-node-before'], after: ['native-page-component-0-node-after'] },
+    })] } });
     expect(measured).toHaveBeenCalledWith(expect.objectContaining({ text: '明确条件', fontSize: 18 }));
     const node = result && 'elements' in result ? result.elements.find((element) => element.id.endsWith('-node-before')) : undefined;
     expect(node && node.type === 'shape' ? node.text?.content : '').toContain('font-size:18px');
     expect(ai).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the complete annotation bound to its native target after a phased projection and final ID remap', async () => {
+    const annotation = '每条关系只依据真实观察，保留必要条件。';
+    let presentation: RelationshipPresentation | undefined;
+    const elements = await compileMeasuredDiagramComponent({ type: 'diagram', id: 'phased-note', topology: 'graph',
+      left: 60, top: 154, width: 880, height: 110, annotation,
+      nodes: Array.from({ length: 5 }, (_, index) => ({ id: `n${index}`, label: `第${index + 1}阶段保留完整的原始观察材料和解释` })),
+      edges: Array.from({ length: 4 }, (_, index) => ({ from: `n${index}`, to: `n${index + 1}`, label: '依据真实观察推进' })),
+    }, ({ text, width, fontSize, padding, lineHeight }) => {
+      const count = Math.max(1, Math.floor((width - padding * 2) / fontSize));
+      const lines = text.split('\n').flatMap((line) => line.match(new RegExp(`.{1,${count}}`, 'gu')) ?? ['']);
+      return { naturalWidth: [...text].length * fontSize, height: padding * 2 + lines.length * fontSize * lineHeight, lines };
+    }, { nodeFontSize: 18, preserveNativeComposition: true, onPresentation: (value) => { presentation = value; } });
+    expect(presentation!.regions[0]!.mode).toBe('phased');
+    const targets = elements.filter((element) => element.type === 'text' && element.id.endsWith('-annotation'));
+    expect(targets.length).toBeGreaterThan(0);
+    expect(targets.every((element) => element.type === 'text' && element.content.includes(annotation))).toBe(true);
+    const bindings = new NativeContentBindings();
+    bindings.relationship(presentation!);
+    const remap = new Map(elements.map((element) => [element.id, `${element.id}-persisted`]));
+    const saved = elements.map((element) => ({ ...element, id: remap.get(element.id)! }));
+    expect(bindings.resolve(saved, remap).filter((binding) => binding.sourceContentId === 'diagram-annotation'))
+      .toEqual(targets.map((element) => ({ sourceContentId: 'diagram-annotation', elementId: remap.get(element.id) })));
   });
 
   it('does not pre-allocate a whole-page diagram or impose a measured pair before native authoring', async () => {
@@ -349,7 +405,7 @@ describe('native display authoring and persisted content bindings', () => {
       textMeasure: () => ({ naturalWidth: 1000, height: 10000, lines: ['actual measurement reports overflow'] }) });
     expect(result).toBeNull();
     expect(failure).toHaveBeenCalledExactlyOnceWith({ code: 'invalid-model-output', category: 'layout-conflict',
-      detail: expect.stringMatching(/do not fit inside the container.*880×100px/u) });
+      detail: expect.stringMatching(/relationship row exceeds.*880×100px/u) });
     expect(ai).toHaveBeenCalledOnce();
   });
 });

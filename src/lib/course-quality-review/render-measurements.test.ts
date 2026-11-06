@@ -6,6 +6,41 @@ function text(id: string, top: number, boxHeight = 50): RenderedElement {
     textRects: [{ left: 110, top: top + 10, width: 300, height: 30 }], fontSize: 26 };
 }
 describe('actual rendered teaching content', () => {
+  it('detects a connector crossing a third node and its text while permitting its real endpoints', () => {
+    const node = (id: string, left: number): RenderedElement => ({ id, type: 'shape',
+      box: { left, top: 250, width: 100, height: 70 }, opaque: true, text: id,
+      textRects: [{ left: left + 10, top: 275, width: 80, height: 22 }] });
+    const line: RenderedElement = { id: 'return', type: 'line', box: { left: 200, top: 285, width: 1, height: 0 },
+      text: '', textRects: [], connector: { points: [{ x: 200, y: 285 }, { x: 500, y: 285 }], endpointElementIds: ['a', 'b'] } };
+    const issues = inspectRenderedSlide('flow', [line, node('a', 100), node('middle', 300), node('b', 500)]);
+    expect(issues.map((issue) => issue.id)).toContain('render:flow:connector-node-middle:return');
+    expect(issues.map((issue) => issue.id)).toContain('render:flow:connector-text-middle:return');
+    expect(issues.some((issue) => /connector-(?:node|text)-(?:a|b):/u.test(issue.id))).toBe(false);
+  });
+
+  it('checks the actual bent route instead of its bounding box', () => {
+    const line: RenderedElement = { id: 'around', type: 'line', box: { left: 100, top: 200, width: 500, height: 100 },
+      text: '', textRects: [], connector: { points: [{ x: 100, y: 300 }, { x: 100, y: 200 }, { x: 600, y: 200 }, { x: 600, y: 300 }] } };
+    const block: RenderedElement = { id: 'block', type: 'shape', box: { left: 250, top: 240, width: 180, height: 90 },
+      opaque: true, text: '', textRects: [] };
+    expect(inspectRenderedSlide('flow', [line, block]).some((issue) => issue.id.includes('connector-'))).toBe(false);
+  });
+
+  it('detects labels painted across their own connector', () => {
+    const label = { ...text('edge-label', 250), textRects: [{ left: 300, top: 275, width: 130, height: 25 }] };
+    const line: RenderedElement = { id: 'edge', type: 'line', box: { left: 200, top: 285, width: 1, height: 0 }, text: '', textRects: [],
+      connector: { points: [{ x: 200, y: 285 }, { x: 500, y: 285 }], endpointElementIds: [] } };
+    expect(inspectRenderedSlide('flow', [line, label]).map((issue) => issue.id)).toContain('render:flow:connector-text-edge-label:edge');
+  });
+
+  it('allows an opaque edge caption deliberately painted over its own line but detects a line painted above it', () => {
+    const label = { ...text('edge-label', 250), opaque: true,
+      textRects: [{ left: 300, top: 275, width: 130, height: 25 }] };
+    const line: RenderedElement = { id: 'edge', type: 'line', box: { left: 200, top: 285, width: 1, height: 0 }, text: '', textRects: [],
+      connector: { points: [{ x: 200, y: 285 }, { x: 500, y: 285 }], endpointElementIds: [], labelElementIds: ['edge-label'] } };
+    expect(inspectRenderedSlide('flow', [line, label]).some(issue => issue.id.includes('connector-text'))).toBe(false);
+    expect(inspectRenderedSlide('flow', [label, line]).some(issue => issue.id.includes('connector-text'))).toBe(true);
+  });
   it('detects upper-half text hidden by an oversized empty container', () => {
     expect(inspectRenderedSlide('scene', [text('body', 150, 330)]).map((issue) => issue.id)).toContain('render:scene:top-heavy:canvas');
   });

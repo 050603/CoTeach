@@ -6,6 +6,8 @@ import { TeacherKnowledgeAnalytics, TeacherPresentationAnalytics } from "./teach
 import { knowledgeMountainCurve } from "./knowledge-learning-mountain";
 import { deriveTeacherClassroomPulse } from "./teacher-classroom-pulse";
 
+vi.mock("@/components/evaluation/process-evaluation-overview", () => ({ ProcessEvaluationSummary: ({ course, active = true }: { course: Course; active?: boolean }) => course.evaluationContractVersion === 2 ? <section aria-label="课堂过程评价" data-active={active}><button type="button">AI 过程评价</button></section> : null }));
+
 function makeCourse(overrides: Partial<Course> = {}): Course {
   return {
     id: "course-1", name: "测试课堂", subject: "综合实践", grade: "七年级", hours: 2,
@@ -219,6 +221,13 @@ describe("TeacherPresentationAnalytics", () => {
 
 
 describe("TeacherKnowledgeAnalytics", () => {
+  it("keeps process evaluation in the overview and pauses it while student details are active", () => {
+    render(<TeacherKnowledgeAnalytics course={makeCourse({ evaluationContractVersion: 2 })} />);
+    expect(screen.getByRole("region", { name: "课堂过程评价" }).getAttribute("data-active")).toBe("true");
+    fireEvent.click(screen.getByRole("tab", { name: "学生明细" }));
+    expect(screen.getByLabelText("课堂过程评价").getAttribute("data-active")).toBe("false");
+    expect(screen.queryByRole("button", { name: "AI 过程评价" })).toBeNull();
+  });
   it("navigates analytics tabs with arrows, Home and End while retaining student sorting", () => {
     render(<TeacherKnowledgeAnalytics course={makeCourse()} />);
     const overview = screen.getByRole("tab", { name: "概览" });
@@ -333,4 +342,9 @@ describe("TeacherKnowledgeAnalytics", () => {
     fireEvent.click(screen.getByRole("button", { name: "讲解变量关系" }));
     expect(onKnowledgeReview).toHaveBeenCalledWith("kp-1");
   });
+});
+
+it("shows the same process evaluation summary in fourth-stage analytics", () => {
+  render(<TeacherPresentationAnalytics course={makeCourse({ evaluationContractVersion: 2 })} stageKey="showcase" onDetails={vi.fn()} />);
+  expect(screen.getByRole("region", { name: "课堂过程评价" })).toBeTruthy();
 });

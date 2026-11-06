@@ -1,4 +1,4 @@
-import type { PPTElement, SlideContentBinding, VisualTargetSelector } from '@openmaic/dsl';
+import type { PPTElement, RelationshipPresentation, SlideContentBinding, VisualTargetSelector } from '@openmaic/dsl';
 import type { AuthoringContentItem } from './authoring-content.js';
 import type { GeneratedSlideData } from './pipeline-types.js';
 import type { DiagramPlan } from './outline-types.js';
@@ -64,7 +64,12 @@ export class NativeContentBindings {
       // textBox emphasis can migrate a component into the native array.
       const preferred = `${outlineId}-component-${index}`;
       let candidate = preferred;
-      for (let suffix = 2; this.outputIds(component, candidate, plannedDiagram).some((id) => used.has(id)); suffix += 1) {
+      // Alternative relationship projections have measured, topology-dependent
+      // child IDs. Reserve the whole component namespace before compilation,
+      // including future frame and shared-premise IDs, so final remapping
+      // cannot merge an unrelated native body reference into a graph target.
+      for (let suffix = 2; this.outputIds(component, candidate, plannedDiagram).some((id) => used.has(id))
+        || [...used].some((id) => id.startsWith(`${candidate}-`)); suffix += 1) {
         candidate = `${preferred}-${suffix}`;
       }
       component.id = allocate(candidate, preferred);
@@ -134,6 +139,19 @@ export class NativeContentBindings {
       if (diagram.presentation === 'steps') this.semantic(`${id}-number-${node.id}`, `diagram-node:${node.id}`);
     }
     if (diagram.annotation) this.semantic(`${id}-annotation`, 'diagram-annotation');
+  }
+
+  relationship(presentation: RelationshipPresentation): void {
+    for (const region of presentation.regions) {
+      const annotations = new Set([`${region.id}-annotation`, ...region.frames.map((frame) => `${frame.id}-annotation`)]);
+      for (const target of region.elementIds) if (annotations.has(target)) this.semantic(target, 'diagram-annotation');
+      for (const [nodeId, targets] of Object.entries(region.nodeElementIds)) {
+        for (const target of targets) this.semantic(target, `diagram-node:${nodeId}`);
+      }
+      for (const [edgeId, targets] of Object.entries(region.edgeElementIds)) {
+        for (const target of targets) this.semantic(target, `diagram-edge:${edgeId}`);
+      }
+    }
   }
 
   /** Bind only targets which survived normalization; never claim metadata alone

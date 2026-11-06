@@ -1,4 +1,5 @@
 import type { Browser, Page } from 'playwright-core';
+import { withGenerationResource } from '@/lib/course-generation/scheduling-controller';
 import { launchSlideBrowser } from './slide-browser';
 import type { PPTElement, SlidePresentationItem, SlidePresentationProjection } from '@openmaic/dsl';
 import type { GeneratedSlideContent, SceneOutline } from '@openmaic/lib/types/generation';
@@ -7,6 +8,7 @@ import { auditGeneratedSlide } from './slide-quality';
 import { canonicalVisibleContent } from './semantic-page-capacity';
 import { adoptedPageAuthoringContent } from './adopted-page-content';
 import { nativeTextRelationCaption } from './native-text-placement';
+import { getRelationshipFrameCount, projectRelationshipSlide, relationshipPresentationDiagnostics } from '../relationship-presentation';
 import { hasReferenceLectureTypography, slideBodyFontSizes, REFERENCE_LECTURE_TYPOGRAPHY } from './slide-presentation-typography';
 
 export type SlideLayoutAuditStatus = 'checked' | 'unavailable';
@@ -127,7 +129,7 @@ async function resetBrowser(): Promise<void> {
 }
 
 function serialized<T>(work: (target: Page) => Promise<T>): Promise<T> {
-  const run = queue.catch(() => undefined).then(async () => {
+  const run = queue.catch(() => undefined).then(() => withGenerationResource('browser', async () => {
     if (idleTimer) clearTimeout(idleTimer);
     try {
       return await work(await getPage());
@@ -135,7 +137,7 @@ function serialized<T>(work: (target: Page) => Promise<T>): Promise<T> {
       idleTimer = setTimeout(() => void resetBrowser(), 30_000);
       idleTimer.unref?.();
     }
-  });
+  }));
   queue = run;
   return run;
 }
@@ -174,7 +176,7 @@ async function inspectRenderedElements(
 }
 
 function concreteIssue(issue: { id: string }): boolean {
-  return /:(?:invisible-text|overflow|box-overflow|small-type|overlap-|collision-|occluded-)/.test(issue.id);
+  return /:(?:invisible-text|overflow|box-overflow|small-type|overlap-|collision-|occluded-|connector-)/.test(issue.id);
 }
 
 export function structuralSlideIssues(elements: readonly PPTElement[]): string[] {
@@ -211,9 +213,24 @@ export async function auditSlideLayout(
   content: GeneratedSlideContent,
   outlineId: string,
 ): Promise<SlideLayoutAudit> {
+  const frameCount = getRelationshipFrameCount(content);
+  if (frameCount > 1) {
+    const audits: SlideLayoutAudit[] = [];
+    for (let index = 0; index < frameCount; index++) {
+      const projected = projectRelationshipSlide(content, index);
+      audits.push(await auditSlideLayout({ ...projected, relationshipPresentation: undefined }, `${outlineId}:frame-${index + 1}`));
+    }
+    const unavailable = audits.find((audit) => audit.status === 'unavailable');
+    return { status: unavailable ? 'unavailable' : 'checked', method: 'openmaic-renderer-chromium-v1',
+      issues: [...new Set([...relationshipPresentationDiagnostics(content), ...audits.flatMap((audit) => audit.issues)])],
+      findings: audits.flatMap((audit) => audit.findings ?? []),
+      measurements: audits[0]?.measurements,
+      ...(unavailable ? { reason: unavailable.reason } : {}) };
+  }
   const structural = [
     ...auditGeneratedSlide(content.elements).reasons,
     ...structuralSlideIssues(content.elements),
+    ...relationshipPresentationDiagnostics(content),
   ];
   try {
     const inspected = await serialized((target) => inspectRenderedElements(target, content, outlineId));

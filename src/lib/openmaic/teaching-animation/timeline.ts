@@ -6,7 +6,8 @@ import { findSpeechCueAnchorRange, resolveAlignedSpeechCueAnchor } from '../gene
 
 type Position = { speechIndex: number; char: number; ms?: number };
 export type PlannedTeachingAnimation = { resource: TeachingAnimationResource; beats: Position[]; ends?: (Position | undefined)[]; exit: Position };
-export type TeachingAnimationPlan = { resources: PlannedTeachingAnimation[]; speeches: SpeechAction[]; diagnostics: string[] };
+export type TeachingAnimationPlan = { resources: PlannedTeachingAnimation[]; speeches: SpeechAction[]; diagnostics: string[];
+  teachingSurface?: Scene['teachingSurface'] };
 export type TeachingAnimationClock = { speechId: string; position: number; unit: 'media' | 'character' };
 const compare = (a: Position, b: Position) => a.speechIndex - b.speechIndex || a.char - b.char;
 const fraction = (value: number) => Math.max(0, Math.min(1, value));
@@ -59,7 +60,7 @@ export function teachingAnimationExitAtPhraseEnd(resource: TeachingAnimationReso
 
 /** Bind a resource to the exact saved manuscript. Missing alignment never
  * becomes a guessed media time; browser voices can use real text boundaries. */
-export function planTeachingAnimations(scene: Pick<Scene, 'actions'> & { teachingAnimations?: TeachingAnimationResource[] }): TeachingAnimationPlan {
+export function planTeachingAnimations(scene: Pick<Scene, 'actions' | 'teachingSurface'> & { teachingAnimations?: TeachingAnimationResource[] }): TeachingAnimationPlan {
   const speeches = (scene.actions ?? []).filter((action): action is SpeechAction => action.type === 'speech');
   const fingerprint = animationManuscriptFingerprint(speeches);
   const diagnostics: string[] = [];
@@ -112,7 +113,14 @@ export function planTeachingAnimations(scene: Pick<Scene, 'actions'> & { teachin
     }
     accepted.push(entry);
   }
-  return { resources: accepted, speeches, diagnostics };
+  return { resources: accepted, speeches, diagnostics,
+    ...(scene.teachingSurface === 'animation' ? { teachingSurface: 'animation' } : {}) };
+}
+
+/** A preview frame is not taught history and must not reveal a later beat. */
+export function initialTeachingAnimationFrame(plan: TeachingAnimationPlan): TeachingAnimationCursor | null {
+  const first = plan.resources[0];
+  return first ? { resource: first.resource, beatIndex: 0, progress: 0 } : null;
 }
 
 /** Pure random-access evaluation: history contains only content reached at the
@@ -170,5 +178,9 @@ export function teachingAnimationAt(plan: TeachingAnimationPlan, clock: Teaching
     history.push(frame);
     if (!completed) cursor = frame;
   }
+  // A full-animation slide's underlying canvas contains its final export
+  // poster. Keep actual animation frames on screen before the first anchor
+  // and between resources instead of exposing that later conclusion.
+  if (!cursor && plan.teachingSurface === 'animation') cursor = history.at(-1) ?? initialTeachingAnimationFrame(plan);
   return { cursor, history, diagnostics };
 }

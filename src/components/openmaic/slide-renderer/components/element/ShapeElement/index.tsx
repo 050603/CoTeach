@@ -59,6 +59,7 @@ export function ShapeElement({ elementInfo, selectElement }: ShapeElementProps) 
     if (!elementInfo.text) return defaultText;
     return elementInfo.text;
   }, [elementInfo.text]);
+  const textPadding = typeof text.padding === 'number' && Number.isFinite(text.padding) && text.padding >= 0 ? text.padding : 10;
 
   // Update text content
   const updateText = useCallback(
@@ -147,7 +148,7 @@ export function ShapeElement({ elementInfo, selectElement }: ShapeElementProps) 
           </svg>
 
           <div
-            className={`shape-text absolute inset-0 flex flex-col p-[10px] leading-[1.5] break-words ${
+            className={`shape-text absolute inset-0 flex flex-col break-words ${
               editable || text.content ? 'pointer-events-auto' : 'pointer-events-none'
             } ${
               text.align === 'top'
@@ -157,7 +158,9 @@ export function ShapeElement({ elementInfo, selectElement }: ShapeElementProps) 
                   : 'justify-center'
             }`}
             style={{
-              lineHeight: text.lineHeight,
+              padding: `${textPadding}px`,
+              boxSizing: 'border-box',
+              lineHeight: text.lineHeight ?? 1.5,
               letterSpacing: `${text.wordSpace || 0}px`,
               // @ts-expect-error - CSS custom property
               '--paragraphSpace': `${text.paragraphSpace === undefined ? 5 : text.paragraphSpace}px`,

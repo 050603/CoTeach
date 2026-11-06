@@ -300,6 +300,20 @@ describe('native slide typography preservation', () => {
     expect(element.content).toContain('显性线索。');
   });
 
+  it('uses the same default and authored shape insets as the renderer when deciding if node text fits', async () => {
+    const shape: PPTShapeElement = { id: 'flow-card', type: 'shape', left: 60, top: 140, width: 80, height: 45,
+      rotate: 0, viewBox: [100, 100], path: 'M0 0 H100 V100 H0 Z', fill: '#EFF6FF', fixedRatio: false,
+      text: { content: '<p style="font-size:16px">条件变化</p>', defaultFontName: 'Noto Sans SC', defaultColor: '#1E293B', align: 'middle' } };
+    await expect(compileNativeTextLayout([shape], measure)).rejects.toThrow(/native text flow-card/);
+    const compact = { ...shape, text: { ...shape.text!, padding: 3 } };
+    const inputs: TextMeasureInput[] = [];
+    await expect(compileNativeTextLayout([compact], (input) => { inputs.push(input); return measure(input); }))
+      .resolves.toEqual([compact]);
+    expect(inputs.every((input) => input.padding === 3)).toBe(true);
+    await expect(compileNativeTextLayout([{ ...shape, text: { ...shape.text!, padding: -1 } }], measure))
+      .rejects.toThrow(/native text flow-card/);
+  });
+
   it('uses measured free space for a small native text overflow without overlapping neighboring content', async () => {
     const body = { ...native('<p style="font-size:16px">四个步骤的完整说明</p>', 540, 142),
       id: 'text_steps', left: 80, top: 180 };

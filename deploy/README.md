@@ -73,7 +73,7 @@ curl --fail http://127.0.0.1:3000/api/health/live
 
 生产构建、类型检查和发布准备共用 `.openpbl-runtime/production-task.lock` 的操作系统锁；并发操作在写入前以退出码 75 明确失败，不清空另一项操作的产物。锁随进程结束释放。Linux 宿主需要 `flock`（util-linux），构建镜像已安装。
 
-构建会同步被 Git 忽略的文档解析器和 PDF.js，在 `.next-build/public` 保存本次公共资源快照，并对公共文件、浏览器 chunk 和两个后台 worker 记录 SHA-256 清单。`prepare` 只复制本次快照，完成文件和依赖检查后才写 `.release-ready`；后续工作区清理不能改变已构建版本。启动时优先选择校验通过的完整运行目录，不把暂存目录里刚出现的 `server.js` 当成构建完成。不能仅凭 `/api/health/live` 成功判定 PPT/PDF 预览可用，还需检查模块 MIME 和实际课件加载。
+构建会同步被 Git 忽略的文档解析器和 PDF.js，在 `.next-build/public` 保存本次公共资源快照，并对公共文件、浏览器 chunk 和三个后台 worker 记录 SHA-256 清单。`prepare` 只复制本次快照，完成文件和依赖检查后才写 `.release-ready`；后续工作区清理不能改变已构建版本。启动时优先选择校验通过的完整运行目录，不把暂存目录里刚出现的 `server.js` 当成构建完成。不能仅凭 `/api/health/live` 成功判定 PPT/PDF 预览可用，还需检查模块 MIME 和实际课件加载。
 
 PDF.js 主模块与 worker 使用 `src/lib/browser/pdf-runtime-version.json` 固定的同一版本目录；升级依赖时同步更新该文件，版本不一致会使同步失败。宿主发布会从保留的完整运行版本携带旧的 PDF 版本目录，避免长驻课堂在升级后混用主模块与 worker；旧固定 URL 继续供已有页面使用。成功加载的模块共用，明确的网络加载失败最多重试一次，失败不会永久缓存。
 
@@ -284,3 +284,31 @@ docker compose --env-file deploy/.deploy.env \
 HTTP 上游默认保留最多 256 个空闲连接，代理空闲期限为 60 秒，仓库提供的 Next 生产启动入口空闲期限为 65 秒；Nginx、systemd、Docker 和隔离课堂验收使用相同默认值。`KEEP_ALIVE_TIMEOUT` 仍可由部署环境显式覆盖，变更时同时核对代理的空闲期限。模型执行、业务 HTTP 期限和活动请求并发沿用现有配置；空闲连接上限不充当活动任务并发上限。
 
 变更连接策略后分别核验冷进入与复用流量、正常及取消响应、服务重启及原保存回执，并以实际浏览器的原 P95 门槛复验。上游响应中的 `Keep-Alive` 提示只说明该连接的空闲期限，不等同于模型期限或课堂已通过。
+
+### 独立课程生成 worker
+
+生产 Web 进程只受理设计／课程内容任务并查询状态。将 `deploy/systemd/openpbl-course-generation.service` 与 Web 服务一起安装到用户 systemd 后执行 `daemon-reload`；`openpbl.service` 的 `Wants`、worker 的 `PartOf` 使启动与版本切换同步。两个服务使用同一 `site.env`、数据目录和供应商配置。worker 读取 Web 的实际 MainPID 工作目录以跟随当前服务版本；显式 worker pin 与 Web 不同会拒绝启动。worker 从 Web 同一不可变版本启动，构建与 prepare 均校验 bundle、SHA 和脱离源码的启动检查。旧版本没有 worker 产物时拒绝启动；回滚旧版本须显式设置 Web `COURSE_GENERATION_WORKER_MODE=embedded` 并停止独立 worker。
+
+worker 构建将模块入口交给独立依赖追踪，保留 ESM 导出元数据、已安装运行依赖、原生引擎与惰性提示文件；依赖清单逐文件校验大小、SHA 和内部链接。Next 的静态资产包含规则不能代替模块依赖追踪。构建结束先补齐 standalone，再做不可变版本复制；自检在仓库外的临时目录启动真实产物，并读取课件、互动、测验模板和片段、执行原生图片操作，不连接数据库或供应商。
+
+默认 20 门课程可参与持久调度，每位教师最多一门；资料准备与重图内容节点初始 4，模型初始／已验证上限 4，统一浏览器初始 1／上限 2，图片、视频初始 1，TTS 初始 2，下载初始 4。等待某类资源不占其他资源许可。管理员从“个人中心 → 课程生成”（`/teacher/settings?section=generation`）配置固定／自动模式、池范围、核心预留、共享账号组、模型子额度与压力阈值，保存采用版本 CAS；worker 每 10 秒刷新并报告实际目标、在途、等待和调整原因。`COURSE_GENERATION_ACTIVE_COURSES` 提供 worker 启动时的课程数默认值，持久调度配置载入后由其中的参与课程数覆盖；各池 `COURSE_GENERATION_<KIND>_VERIFIED_MAX_CONCURRENCY` 提供部署保护上限，资源并发另受代码最大值 64、参与课程数受代码最大值 20 约束。页面分别显示可编辑调度值、各实例实际目标与只读部署上限，并标注环境变量／系统默认来源；Web 与 worker 上限不一致时，页面按已报告的较低上限校验并提示同步。修改环境上限需重启两个服务，不能靠保存页面突破；未知供应商额度不自动扩容。不得通过把环境上限直接改为 20 代替压测。CPU、可用内存、事件循环和数据库等待共同控制新派发；供应商 429 遵守 Retry-After，缺省退让 30 秒，503 单独有界退让；指标缺失不升额。设计与内容仍共用单个数据库 leader，租约与请求账本不变。
+
+共享供应商许可需要 `REDIS_URL`，Redis 不可用时暂停新派发并保存在途结果，不能回退进程私有额度。Compose 的 Redis 使用持久 `/data`、`appendonly yes`、`appendfsync always` 与 `maxmemory-policy noeviction`；许可未知状态不按时间自动过期。已有匿名卷升级前通过 `docker inspect` 确认 `/data` 卷，设置 `OPENPBL_REDIS_VOLUME` 为该卷实际名称后再重建容器，避免切到空卷；迁移与维护须保留在途账本，不能 `FLUSHDB`。可先在线启用 AOF、always fsync 与 noeviction，不中断已有模型请求，再核对 AOF write/rewrite 状态。账号实际共享关系通过管理员额度组明确配置，不能根据模型名猜测。有在途（包含结果未知）或排队请求时禁止迁移账号绑定身份；空闲迁移使用 Redis 栅栏与配置 CAS，旧缓存不能在新命名空间重复领取额度。普通额度、速率及压力更新仍可热保存。
+
+Redis 额度代际与 PostgreSQL 标记共同核对。额度状态遗失时，从既有请求许可账本恢复已持久保存的 reserved/unknown 在途项，明确结束项释放；有未被持久账本覆盖的 Web 请求历史时暂停并要求对账，不能假定空 Redis 表示供应商空闲。供应商明确 finish（包括 length 截断）证明执行已结束，但内容仍按失败保存且不可自动重购；真正断流未知请求保留占位。
+
+管理员可用 `llmCoreReserved` 设置正文、讲稿和检测的模型预留，默认 1，设为 0 关闭。该值在本地派发与共享账号／模型额度同时生效，并随额度缩到最多“当前额度减 1”，单额度不会因预留死锁；纯动画阶段可能留一个槽空闲。请求按宿主提供的首段创作合同分类，来源正文中的标记不会改变类别。共享队列以教师散列身份公平派发，不保存明文教师编号；等待任务只清理失效的排队元数据，在途许可不按时间过期。此保护覆盖接入共享许可的课程请求，尚未接入的历史前台模型客户端不能据此声称具备完整账号保护。
+
+失败任务状态不等于请求已经结束。明确响应、拒绝或未发送的许可按账本释放；未知请求保留原响应与已消耗次数。运维在核对真实在途、请求来源与恢复机制后，可按明确清理授权定点解除孤儿容量并记录依据；不得把未知结果改成成功、删除请求预算或通过清空全部 Redis 释放占用。解除容量本身不授权重新购买原请求。
+
+TPM 采用保守预留：模型已配置完整上下文容量且输出上限已知时，暂按完整上下文容量计入每分钟额度，不能把正文估计或默认图片 token 数当作供应商计费上界。任一容量未知且配置了 TPM 时，在发送前明确阻断；未配置 TPM 的调用不受影响。此策略可能降低吞吐，后续只有经供应商规则核实的 tokenizer／图片计费上界才可收紧预留；不得为适配 TPM 下调实际模型输出预算。
+
+worker 独立使用 `COURSE_GENERATION_DATABASE_CONNECTION_LIMIT` 指定的 PostgreSQL 连接池，默认 10（包含一条 leader 连接，最小 2）；它不启用 Web 的课程只读线程和相应连接池。共享供应商配置沿用主池，独立供应商数据库最多使用 2 条连接。部署时将这些连接与 Web、只读线程及其他服务一起计入数据库总预算，不能让每个进程重复领取完整 Web 连接额度。
+
+验收先运行 `pnpm exec vitest run src/lib/course-generation/worker-scheduler.test.ts src/lib/course-generation/llm-concurrency.test.ts`。自动创建并清理独立 PostgreSQL 容器的 20 任务验收入口是 `node scripts/run-course-worker-capacity.mjs`。使用已有隔离数据库时， `OPENPBL_WORKER_ACCEPTANCE_DATABASE_URL` 指定名称含 `test` 或 `acceptance` 的专用数据库，再运行 `pnpm exec tsx scripts/verify-course-worker-capacity.ts`；它使用真实持久队列和模拟供应商，清理本次任务。该检查不代表 20 门真实模型课程的质量、供应商吞吐或浏览器验收通过。部署后检查 worker 日志中 ready、Web 健康、两个服务的相同版本及任务实际开始推进；仅 `is-active` 不证明 worker 已取得 leader lock。
+
+真实 Redis 跨进程原子额度验收入口为 [verify-shared-provider-quota.ts](../scripts/verify-shared-provider-quota.ts)：显式指定 `OPENPBL_PROVIDER_QUOTA_ACCEPTANCE_REDIS_URL=redis://127.0.0.1:16379 pnpm exec tsx scripts/verify-shared-provider-quota.ts`（地址按实际部署调整）。脚本使用三个独立子进程和真实生产 Lua，验证账号／模型子额度、降额保留在途、429 共享退让及未知请求不按时间回收；所有键使用本次随机隔离命名空间，结束仅精确删除自有键，不读取或改写正式额度身份、不连接数据库或调用供应商。输出可重定向至 `.cache/` 留存；此检查不代替 PostgreSQL 恢复、真实供应商吞吐或课程质量验收。
+
+真实供应商的教师上线矩阵为 `tests/course-generation-acceptance/teacher-launch-matrix-acceptance.test.ts`：显式设置 `OPENPBL_RUN_TEACHER_LAUNCH_MATRIX=1`，用 `OPENPBL_TEACHER_MATRIX_DIR` 指定 `.openpbl-runtime` 内的持久目录，再通过课程生成验收配置单独运行该文件。默认四类各五个完整四分钟原始资料微课，正常与保存后中断恢复两轮，沿用当前模型、思考配置与生产输出预算，固定四门课程／四个模型槽。`OPENPBL_LAYOUT_AUDIT_URL` 指向当前源码审查服务；供应商目录连接强制只读，课堂与检查点写入独立目录。相同目录续跑复用完整响应及检查点，结果未知或被截断的付费请求不会自动重发；`OPENPBL_TEACHER_MATRIX_CASES`、`OPENPBL_TEACHER_MATRIX_ROUNDS` 可选择有范围的核验。此矩阵禁用外部图片、视频与 TTS，覆盖设计、页面、讲稿、题目、动画与 Chromium 检查；完成、技术通过和语义质量审阅分别记录，不能用任务完成替代质量结论。
+
+矩阵 `run.json` 固定实际小节创作策略，历史首稿续跑保留原合同；不会把旧策略响应冒称为新提示已实测。故障轮只复用正常轮中请求身份完全一致的完整付费原响应，不复制编译后的阶段或页面，重新执行编译、检查点中断和恢复，分别报告真实供应商生成与故障原响应重放；当前编译几何确实改变请求身份、没有对应完整响应时才调用供应商，按资源持久保留最多两次新增请求及原因，另报实际用量，不把它们计作原响应复用。源图和互动配置修复单独保存原响应、每种方法的付费请求身份与采用结果，同一失败源资源及其目标页面内容阶段共用持久化的两次内容调用上限，升级入口仍计入历史已发送请求。源图使用生产关系保全校验；分组或缺边含糊时回到完整原资料澄清，不由几何位置推断。互动完整保留任务与选项，只更新拥有该错误的准备大纲字段，健康页面继续复用。运行中可在持久目录写入 `drain-and-stop.json`（内容 `{}`），已加载此控制能力的验收进程将停止领取新课程并等待活动课程安全保存后退出；删除该控制文件后可续跑。不要用进程强杀代替有界排空，也不要自动重新购买仅记录已发送但结果未知的请求。完整课程已有结果时仍按当前审查版本生成独立的 `current-render-review.json`，保留历史诊断，不把重新渲染当成语义质量已通过。

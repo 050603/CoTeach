@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { withScheduledProviderCall } from '@/lib/course-generation/shared-provider-quota';
+import { generationProviderQuotaLedger } from '@/lib/course-generation/provider-quota-ledger';
 /**
  * Image Generation Service -- routes to provider adapters
  */
@@ -25,6 +28,7 @@ import {
 } from './adapters/lemonade-image-adapter';
 
 export { IMAGE_PROVIDERS } from './image-provider-config';
+import { IMAGE_PROVIDERS } from './image-provider-config';
 
 export async function testImageConnectivity(
   config: ImageGenerationConfig,
@@ -56,6 +60,18 @@ export async function generateImage(
   config: ImageGenerationConfig,
   options: ImageGenerationOptions,
 ): Promise<ImageGenerationResult> {
+  options.signal?.throwIfAborted();
+  if (!IMAGE_PROVIDERS[config.providerId]) throw new Error(`Unsupported image provider: ${config.providerId}`);
+  const requestFingerprint = createHash('sha256').update(JSON.stringify({ providerId: config.providerId,
+    model: config.model, ...options, signal: undefined })).digest('hex');
+  return withScheduledProviderCall({ kind: 'image', providerId: config.providerId, modelId: config.model,
+    accountKey: JSON.stringify([config.baseUrl?.replace(/\/+$/u, '') ?? config.providerId, config.apiKey ?? '']),
+    signal: options.signal, outcomeIsKnown: error => Boolean(error && typeof error === 'object' && 'mediaSubmissionRejected' in error && error.mediaSubmissionRejected),
+    ...generationProviderQuotaLedger({ source: 'image', requestFingerprint }) },
+  () => generateImageFromProvider(config, options));
+}
+
+async function generateImageFromProvider(config: ImageGenerationConfig, options: ImageGenerationOptions): Promise<ImageGenerationResult> {
   // HTTP requests retry inside adapters; completed operations never restart here.
   try {
     switch (config.providerId) {

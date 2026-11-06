@@ -9,6 +9,8 @@ import { EvaluationForm, type EvaluationFormNavigation } from "./evaluation-form
 import { EvaluationArtifact, EvaluationRecord, ProcessReport } from "./evaluation-record";
 import { EvaluationExport } from "./evaluation-export";
 import { ProcessEvaluationEntry } from "./process-evaluation-panel";
+import { ProcessEvaluationOverview } from "./process-evaluation-overview";
+import { processEvaluationCounts } from "./process-evaluation-insights";
 import { useEvaluation, type EvaluationInput } from "./use-evaluation";
 import styles from "./evaluation.module.css";
 
@@ -71,18 +73,20 @@ function EvaluationSettings({ snapshot, command }: { snapshot: PblEvaluationSnap
 export function TeacherPblEvaluation({ course, presentation = "workspace", navigationRef }: { course: Course; presentation?: TeacherPresentationMode; navigationRef?: Ref<EvaluationFormNavigation> }) {
   return <>
     <div hidden={presentation === "workspace"} className={styles.root}><header className={styles.header}><div><h2>项目评价</h2><p>请完成个人自评与分配的同伴互评。评价需要引用作品和学习过程中的具体依据。</p></div></header><p className={styles.notice}>教师将结合自评、同伴反馈与 AI 过程报告给出综合评价。</p></div>
-    <div hidden={presentation !== "workspace"}><TeacherEvaluationWorkspace course={course} navigationRef={navigationRef} /></div>
+    <div hidden={presentation !== "workspace"}><TeacherEvaluationWorkspace course={course} navigationRef={navigationRef} active={presentation === "workspace"} /></div>
   </>;
 }
 
-type TeacherEvaluationWorkspaceProps = { course: Course; participationId?: string; onEvaluationChange?: (snapshot: PblEvaluationSnapshot) => void; navigationRef?: Ref<EvaluationFormNavigation> };
+type TeacherEvaluationWorkspaceProps = { course: Course; participationId?: string; active?: boolean; polling?: boolean; onEvaluationChange?: (snapshot: PblEvaluationSnapshot) => void; navigationRef?: Ref<EvaluationFormNavigation> };
 
 export function TeacherEvaluationWorkspace(props: TeacherEvaluationWorkspaceProps) {
   return <TeacherEvaluationWorkspaceContent {...props} key={`${props.course.id}:${props.participationId ?? "class"}`} />;
 }
 
-function TeacherEvaluationWorkspaceContent({ course, participationId, onEvaluationChange, navigationRef }: TeacherEvaluationWorkspaceProps) {
-  const { snapshot, error, refresh, command: runCommand } = useEvaluation(course.id);
+function TeacherEvaluationWorkspaceContent({ course, participationId, active = true, polling: requestedPolling, onEvaluationChange, navigationRef }: TeacherEvaluationWorkspaceProps) {
+  const polling = requestedPolling ?? (!participationId && course.status === "teaching");
+  const evaluation = useEvaluation(course.id, active, "teacher", { polling });
+  const { snapshot, error, refresh, command: runCommand } = evaluation;
   const command = useCallback(async (input: EvaluationInput) => {
     const result = await runCommand(input);
     onEvaluationChange?.(result);
@@ -90,6 +94,7 @@ function TeacherEvaluationWorkspaceContent({ course, participationId, onEvaluati
   }, [runCommand, onEvaluationChange]);
   const [selectedId, setSelectedId] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [overviewOpen, setOverviewOpen] = useState(false);
   const [filter, setFilter] = useState<"all" | "pending" | "publishable">("all");
   const [query, setQuery] = useState("");
   const [mobilePane, setMobilePane] = useState<"evidence" | "score">("score");
@@ -145,7 +150,10 @@ function TeacherEvaluationWorkspaceContent({ course, participationId, onEvaluati
     <header className={styles.header}><div><h2>项目评价</h2><p className={styles.muted}>自评、互评、教师评价与 AI 过程报告分别呈现，最终由教师综合定评。</p></div><div className={styles.toolbar}>{!participationId && snapshot ? <EvaluationExport snapshot={snapshot} /> : null}{!participationId ? <button className={styles.button} type="button" disabled={!snapshot} onClick={() => setSettingsOpen(true)}>评价设置与互评分配</button> : null}<button className={styles.button} type="button" onClick={() => void refresh()}>刷新评价</button></div></header>
     {error ? <p className={styles.error} role="alert">{error}</p> : null}
     {!snapshot ? !error ? <p className={styles.empty} role="status">正在加载评价记录…</p> : null : <>
-      {!participationId ? <div className={styles.metrics}>{[["自评提交", `${snapshot.completion.selfSubmitted}/${snapshot.completion.total}`], ["互评提交", `${snapshot.completion.peerSubmitted}/${snapshot.completion.peerAssigned}`], ["教师定评", `${snapshot.completion.teacherSubmitted}/${snapshot.completion.total}`], ["结果发布", `${snapshot.completion.published}/${snapshot.completion.total}`]].map(([label, value]) => <div className={styles.metric} key={label}><strong>{value}</strong><span>{label}</span></div>)}</div> : null}
+      {!participationId ? <details className={styles.classOverview} onToggle={event => setOverviewOpen(event.currentTarget.open)}>
+        <summary><strong>班级评价概况</strong><span>过程报告 {processEvaluationCounts(snapshot).reported}/{participants.length} · 待定评 {participants.filter(item => item.teacherEvaluation?.status !== "submitted").length} 人 · 待发布 {participants.filter(publishable).length} 人</span></summary>
+        {overviewOpen ? <ProcessEvaluationOverview course={course} evaluation={evaluation} active={active} distribution evaluationStates /> : null}
+      </details> : null}
       <section className={styles.evaluationWorkspace} aria-label="个人评价档案">
         <h3 className="sr-only">个人评价档案</h3>
         {!participationId ? <div className={styles.queueControls}>
@@ -163,7 +171,7 @@ function TeacherEvaluationWorkspaceContent({ course, participationId, onEvaluati
               <div className={styles.paneTabs} role="group" aria-label="评价工作区"><button className={styles.tab} aria-pressed={mobilePane === "evidence"} type="button" onClick={() => setMobilePane("evidence")}>查看证据</button><button className={styles.tab} aria-pressed={mobilePane === "score"} type="button" onClick={() => setMobilePane("score")}>填写评价</button></div>
               <div className={styles.evidenceAndScore}>
                 <section className={styles.evidencePane} data-active={mobilePane === "evidence"} aria-label="作品与评价证据">
-                  <div className={styles.toolbar}><h4>作品与学习证据</h4><ProcessEvaluationEntry course={course} studentId={selected.studentId} /></div>
+                  <div className={styles.toolbar}><h4>作品与学习证据</h4><ProcessEvaluationEntry course={course} participationId={selected.participationId} active={active} evaluation={evaluation} /></div>
                   <div className={styles.list}>{selected.artifacts.length ? selected.artifacts.map(artifact => <EvaluationArtifact artifact={artifact} key={artifact.versionId} />) : <p className={styles.empty}>该学生尚未提交作品，可以结合现场表现与真实过程记录评价。</p>}</div>
                   <details className={styles.listItem}><summary className="min-h-11 cursor-pointer font-semibold">自评与同伴反馈</summary><EvaluationRecord record={selected.selfEvaluation} title="学生自评" />{snapshot.canWrite ? <ReturnEvaluation record={selected.selfEvaluation} command={command} /> : null}{selected.peerEvaluations.length ? selected.peerEvaluations.map((record, index) => <div key={record.id}><EvaluationRecord record={record} title={`同伴反馈 ${index + 1}`} />{snapshot.canWrite ? <ReturnEvaluation record={record} command={command} /> : null}</div>) : <p className={styles.empty}>尚无同伴反馈。</p>}</details>
                   <details className={`${styles.listItem} mt-3`}><summary className="min-h-11 cursor-pointer font-semibold">AI 过程报告{selected.processReport ? " · 已生成" : " · 尚未生成"}</summary><ProcessReport report={selected.processReport} /></details>
@@ -195,7 +203,7 @@ export function EvaluationWorkspaceEntry({ course }: { course: Course }) {
 
 export function EvaluationSetupEntry({ course }: { course: Course }) {
   const [open, setOpen] = useState(false);
-  const { snapshot, error, refresh, command } = useEvaluation(course.id, open);
+  const { snapshot, error, refresh, command } = useEvaluation(course.id, open, "teacher", { polling: course.status === "teaching" });
   if (course.evaluationContractVersion !== 2) return null;
   return <><button className={styles.button} type="button" onClick={() => setOpen(true)}>项目评价设置</button><TeacherOperationDrawer open={open} onOpenChange={setOpen} title="项目评价设置" description="开课前确认本场评价量规。互评任务可在成果汇报后分配。">{error ? <p className={styles.error} role="alert">{error}<button className={styles.button} type="button" onClick={() => void refresh()}>重试</button></p> : null}{open && snapshot ? <EvaluationSettings snapshot={snapshot} command={command} /> : <p className={styles.empty}>正在读取评价设置…</p>}</TeacherOperationDrawer></>;
 }

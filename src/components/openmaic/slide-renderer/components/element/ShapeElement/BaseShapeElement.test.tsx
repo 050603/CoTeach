@@ -15,6 +15,21 @@ const element: PPTShapeElement = {
 afterEach(() => { cleanup(); document.documentElement.style.removeProperty('font-size'); });
 
 describe('playback shape text layout', () => {
+  it.each([0, 20, 12.5])('uses the authored %ipx inset in the native shape content box', (padding) => {
+    const { container } = render(<BaseShapeElement elementInfo={{ ...element, text: { ...element.text!, padding } }} />);
+    const text = container.querySelector('.shape-text')!;
+    const style = getComputedStyle(text);
+    for (const side of ['Top', 'Right', 'Bottom', 'Left'] as const) expect(style[`padding${side}`]).toBe(`${padding}px`);
+    expect(style.boxSizing).toBe('border-box');
+    expect(text.querySelector('p')?.textContent).toBe('情境创设，提出问题');
+    expect((container.firstChild as HTMLElement).style.width).toBe('182px');
+  });
+
+  it.each([-1, NaN, Infinity, -Infinity, '20', null])('falls back to 10px for invalid saved shape padding %s', (padding) => {
+    const { container } = render(<BaseShapeElement elementInfo={{ ...element, text: { ...element.text!, padding: padding as number } }} />);
+    expect(getComputedStyle(container.querySelector('.shape-text')!).padding).toBe('10px');
+  });
+
   it.each([16, 24, 32])('keeps the editor’s 10px text inset when the page root font is %ipx', (fontSize) => {
     document.documentElement.style.fontSize = `${fontSize}px`;
     const { container } = render(<BaseShapeElement elementInfo={element} />);

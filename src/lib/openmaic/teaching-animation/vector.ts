@@ -1,8 +1,11 @@
+import { decodeHTMLAttribute } from 'entities';
+import { TEACHING_ANIMATION_ACCESSIBILITY_ATTRIBUTES, safeTeachingAnimationAccessibility, TEACHING_ANIMATION_VECTOR_TAGS, TEACHING_ANIMATION_VECTOR_NUMERIC_ATTRIBUTES, TEACHING_ANIMATION_VECTOR_COLOR_ATTRIBUTES } from './capabilities';
+
 const color = (v: string) => /^(?:none|transparent|currentColor|#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})|(?:rgb|rgba)\([\d\s.,%]+\)|url\(#[A-Za-z][\w.-]*\))$/i.test(v);
 
-const vectorTags = new Set(['g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'defs', 'linearGradient', 'radialGradient', 'stop', 'clipPath']);
-const numericAttributes = new Set(['x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx', 'ry', 'width', 'height', 'stroke-width', 'stroke-dashoffset', 'opacity', 'fill-opacity', 'stroke-opacity', 'offset', 'stop-opacity', 'fx', 'fy']);
-const colorAttributes = new Set(['fill', 'stroke', 'stop-color']);
+const vectorTags = new Set<string>(TEACHING_ANIMATION_VECTOR_TAGS);
+const numericAttributes = new Set<string>(TEACHING_ANIMATION_VECTOR_NUMERIC_ATTRIBUTES);
+const colorAttributes = new Set<string>(TEACHING_ANIMATION_VECTOR_COLOR_ATTRIBUTES);
 const numberList = /^[\d\s.,eE+-]+$/;
 const boundedNumbers = (v: string) => [...v.matchAll(/[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/gi)]
   .every((m) => Number.isFinite(Number(m[0])) && Math.abs(Number(m[0])) <= 100_000);
@@ -27,13 +30,15 @@ export function safeAnimationVector(value: unknown): string | undefined {
     for (const m of matches) {
       if (m.index !== consumed) return;
       consumed = m.index + m[0].length;
-      const name = m[1]; const v = m[2] ?? m[3];
-      if (names.has(name) || /[<>&]/.test(v)) return;
+      const name = m[1]; const v = decodeHTMLAttribute(m[2] ?? m[3]);
+      if (names.has(name) || !(TEACHING_ANIMATION_ACCESSIBILITY_ATTRIBUTES as readonly string[]).includes(name) && /[<>&]/.test(v)) return;
       names.add(name);
       if (numericAttributes.has(name)) {
         if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?%?$/i.test(v) || Math.abs(parseFloat(v)) > 100_000) return;
         if (name === 'stroke-dashoffset' && v.endsWith('%')) return;
-      } else if (colorAttributes.has(name)) { if (!color(v)) return; }
+        if (['opacity', 'fill-opacity', 'stroke-opacity', 'stop-opacity'].includes(name) && (parseFloat(v) < 0 || parseFloat(v) > (v.endsWith('%') ? 100 : 1))) return;
+      } else if ((TEACHING_ANIMATION_ACCESSIBILITY_ATTRIBUTES as readonly string[]).includes(name)) { if (!safeTeachingAnimationAccessibility(name, v)) return; }
+      else if (colorAttributes.has(name)) { if (!color(v)) return; }
       else if (name === 'd') { if (!/^[MmLlHhVvCcSsQqTtAaZz\d\s.,eE+-]+$/.test(v) || !boundedNumbers(v)) return; }
       else if (name === 'stroke-dasharray' && v === 'none') { /* SVG's standard solid-line value. */ }
       else if (name === 'points' || name === 'stroke-dasharray') { if (!numberList.test(v) || !boundedNumbers(v)) return; }

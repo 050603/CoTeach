@@ -1,12 +1,13 @@
 [Unit]
 Description=CoTeach production server (port 3000)
-Wants=network-online.target openpbl-code-runner.service openpbl-survey-nlp.service openpbl-speech-alignment.service openpbl-outbound-proxy.service
+Wants=network-online.target openpbl-course-generation.service openpbl-code-runner.service openpbl-survey-nlp.service openpbl-speech-alignment.service openpbl-outbound-proxy.service
 After=network-online.target openpbl-code-runner.service openpbl-survey-nlp.service openpbl-speech-alignment.service openpbl-outbound-proxy.service
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 WorkingDirectory=%h/OpenPBL/openPBL
+Environment=COURSE_GENERATION_WORKER_MODE=external
 Environment=OPENPBL_PORT=3000
 Environment=OPENPBL_HOSTNAME=127.0.0.1
 Environment=OPENPBL_WEBSOCKET_PORT=3001

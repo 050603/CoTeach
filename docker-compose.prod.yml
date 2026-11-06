@@ -53,13 +53,17 @@ services:
       - --save
       - ""
       - --appendonly
-      - "no"
+      - "yes"
+      - --appendfsync
+      - always
       - --maxmemory
       - 512mb
       - --maxmemory-policy
-      - allkeys-lru
+      - noeviction
       - --timeout
       - "0"
+    volumes:
+      - redisdata:/data
     expose:
       - "6379"
     healthcheck:
@@ -335,6 +339,8 @@ secrets:
     file: ./deploy/secrets/restic_password.txt
 
 volumes:
+  redisdata:
+    name: ${OPENPBL_REDIS_VOLUME:-openpbl-redis-data}
   postgres-data:
   uploads:
   whiteboards:

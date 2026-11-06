@@ -2,7 +2,7 @@ import { act, cleanup, render } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TeachingAnimationPlayer } from './teaching-animation-player';
 import type { TeachingAnimationResource } from '@openmaic/lib/teaching-animation/types';
-import { measureTeachingAnimationHtmlScene, teachingAnimationCopyTextIssues, type TeachingAnimationTextBounds } from './teaching-animation-html-player';
+import { isTeachingAnimationNodePainted, measureTeachingAnimationHtmlScene, teachingAnimationCopyTextIssues, type TeachingAnimationTextBounds } from './teaching-animation-html-player';
 import { parseTeachingAnimationResource } from '@openmaic/lib/teaching-animation/resource';
 const resource: TeachingAnimationResource = { kind: 'teaching-animation', version: 1, id: 'original-art', title: '比较',
   question: '变化说明什么？', rationale: '观察', visualIdea: '放大真实对象', sourceBasis: ['原稿'],
@@ -49,9 +49,50 @@ it('diagnoses copied text crossing another retained value, preserving same-sourc
   expect(teachingAnimationCopyTextIssues([copy, bounds('other', 690, 720)], motion)).toHaveLength(1);
   expect(teachingAnimationCopyTextIssues([{ ...copy, precision: 'line-box' }, third], motion)[0]).toContain('需复核实际字形');
 });
+it('renders passive descendant formulas on exactly the existing parent reveal and restores the same identity on reverse seek', () => {
+  const html = parseTeachingAnimationResource({ ...resource, version: 2, actionPolicy: 'authored-v1', layers: [], scene: {
+    html: '<p data-node="given">除数非零</p><p data-node="operation"><span data-math="x=4"></span><span data-math="y=5"></span></p>', css: '' },
+    beats: [{ ...resource.beats[0], poses: [], states: [{ nodeId: 'given' }] },
+      { ...resource.beats[1], poses: [], states: [{ nodeId: 'given' }, { nodeId: 'operation' }] }],
+  })!;
+  const before = structuredClone(html);
+  const { container, rerender } = render(<TeachingAnimationPlayer resource={html} beatIndex={0} progress={1} />);
+  const shadow = container.querySelector('[data-animation-html-host]')!.shadowRoot!;
+  const formulas = [...shadow.querySelectorAll<HTMLElement>('[data-math]')];
+  expect(formulas).toHaveLength(2); expect(formulas.every(node => node.querySelector('.katex'))).toBe(true);
+  expect(formulas.every(node => !node.hasAttribute('data-node'))).toBe(true);
+  expect(isTeachingAnimationNodePainted(formulas[0])).toBe(false);
+  rerender(<TeachingAnimationPlayer resource={html} beatIndex={1} progress={1} />);
+  expect(isTeachingAnimationNodePainted(formulas[0])).toBe(true);
+  expect(shadow.querySelectorAll('[data-node]')).toHaveLength(2);
+  rerender(<TeachingAnimationPlayer resource={html} beatIndex={0} progress={1} />);
+  expect(isTeachingAnimationNodePainted(formulas[0])).toBe(false);
+  expect(shadow.querySelector('[data-math="x=4"]')).toBe(formulas[0]);
+  expect(html).toEqual(before);
+});
+it('checks nested formula rendering and glyph bounds in addition to every existing owner/viewport check', () => {
+  const host = document.createElement('div'); document.body.appendChild(host); const shadow = host.attachShadow({ mode: 'open' });
+  shadow.innerHTML = '<div data-animation-scene="html"><p data-node="operation"><span data-math="x" data-animation-formula-error="true"><span class="katex-html">x</span><span class="katex-mathml">assistive</span></span></p><p data-node="future" style="opacity:0;visibility:hidden"><span data-math="future" data-animation-formula-error="true">future</span></p></div>';
+  const box = (bottom: number) => ({ left: 0, top: 0, right: 1000, bottom, width: 1000, height: bottom } as DOMRect);
+  host.getBoundingClientRect = () => box(500); shadow.querySelector<HTMLElement>('[data-animation-scene]')!.getBoundingClientRect = () => box(500);
+  shadow.querySelector<HTMLElement>('[data-node="operation"]')!.getBoundingClientRect = () => box(400);
+  shadow.querySelector<HTMLElement>('[data-math="x"]')!.getBoundingClientRect = () => box(100);
+  const range = vi.spyOn(document, 'createRange').mockImplementation(() => {
+    let leaf: Node;
+    return { setStart: (node: Node) => { leaf = node; }, setEnd: () => {}, getClientRects: () => [{ left: 10, right: 30, top: 90,
+      bottom: leaf.textContent === 'x' ? 120 : 900, width: 20, height: leaf.textContent === 'x' ? 30 : 810 }] } as unknown as Range;
+  });
+  try {
+    const issues = measureTeachingAnimationHtmlScene(shadow);
+    expect(issues).toContain('公式“operation（子公式1）”无法排版');
+    expect(issues.some(issue => issue.includes('公式“operation（子公式1）”') && issue.includes('超出自身排版区域'))).toBe(true);
+    expect(issues.some(issue => issue.includes('超出当前显示区域'))).toBe(false);
+    expect(issues.some(issue => issue.includes('future'))).toBe(false);
+  } finally { range.mockRestore(); host.remove(); }
+});
 it('measures visible formula leaves beyond a valid host box while excluding hidden MathML and future nodes', () => {
   const host = document.createElement('div'); document.body.appendChild(host); const shadow = host.attachShadow({ mode: 'open' });
-  shadow.innerHTML = '<div data-animation-scene="html"><div data-node="formula" data-math="x" aria-hidden="false"><span class="katex-html">x</span><span class="katex-mathml">assistive</span></div><p data-node="future" aria-hidden="true">future</p></div>';
+  shadow.innerHTML = '<div data-animation-scene="html"><div data-node="formula" data-math="x" aria-hidden="false"><span class="katex-html">x</span><span class="katex-mathml">assistive</span></div><p data-node="future" aria-hidden="true" style="opacity:0;visibility:hidden">future</p></div>';
   const box = (bottom: number) => ({ left: 0, top: 0, right: 1000, bottom, width: 1000, height: bottom } as DOMRect);
   host.getBoundingClientRect = () => box(500); shadow.querySelector<HTMLElement>('[data-animation-scene]')!.getBoundingClientRect = () => box(500);
   shadow.querySelector<HTMLElement>('[data-node="formula"]')!.getBoundingClientRect = () => box(100);
@@ -65,6 +106,17 @@ it('measures visible formula leaves beyond a valid host box while excluding hidd
     expect(issues.some((issue) => issue.includes('超出当前显示区域'))).toBe(false);
     expect(issues.some((issue) => issue.includes('future'))).toBe(false);
   } finally { range.mockRestore(); host.remove(); }
+});
+it('counts painted decorative SVG nodes while excluding CSS-hidden controlled ancestors', () => {
+  const host = document.createElement('div'); document.body.appendChild(host);
+  host.innerHTML = '<svg aria-hidden="true"><path data-node="return-path" d="M0 0L20 20" stroke="#123456"/></svg><section data-node="later" style="opacity:0"><svg aria-hidden="true"><path data-node="later-path" d="M0 0L20 20"/></svg></section>';
+  try {
+    expect(isTeachingAnimationNodePainted(host.querySelector('[data-node="return-path"]')!)).toBe(true);
+    expect(isTeachingAnimationNodePainted(host.querySelector('[data-node="later-path"]')!)).toBe(false);
+    host.querySelector<HTMLElement>('[data-node="later"]')!.style.opacity = '1';
+    host.querySelector<HTMLElement>('[data-node="later"]')!.style.visibility = 'hidden';
+    expect(isTeachingAnimationNodePainted(host.querySelector('[data-node="later-path"]')!)).toBe(false);
+  } finally { host.remove(); }
 });
 it('renders an original resource and absolute moving frames without whiteboard elements or future text', () => {
   const { container, rerender } = render(<TeachingAnimationPlayer resource={resource} beatIndex={0} progress={1} />);
@@ -305,6 +357,14 @@ it('draws strokes owned by an HTML semantic wrapper without animating its text o
   const shadow = container.querySelector('[data-animation-html-host]')!.shadowRoot!;
   const shaft = shadow.querySelector<SVGElement>('[data-node="shaft"]')!; const head = shadow.querySelector<SVGElement>('polyline')!;
   const fill = shadow.querySelector<SVGElement>('g rect')!; const label = shadow.querySelector<HTMLElement>('[data-node="label"]')!;
+  // jsdom omits inherited SVG presentation from computed style; the browser
+  // uses this same 0.3 base before applying host-owned partial drawing.
+  const computedStyle = globalThis.getComputedStyle;
+  vi.spyOn(globalThis, 'getComputedStyle').mockImplementation((element, pseudo) => {
+    const style = computedStyle(element, pseudo);
+    return element instanceof SVGElement ? new Proxy(style, { get: (target, property) => property === 'fillOpacity'
+      ? element.closest('[fill-opacity]')?.getAttribute('fill-opacity') ?? '1' : Reflect.get(target, property, target) }) : style;
+  });
   expect(shaft.style.strokeDashoffset).toBe('');
   rerender(<TeachingAnimationPlayer resource={html} beatIndex={1} progress={0.5} eventDurationMs={1000} />);
   expect(shaft.style.strokeDashoffset).toBe('0.5'); expect(head.style.strokeDashoffset).toBe('0.5');
@@ -492,4 +552,49 @@ it('highlights actual HTML ink and inline math without panel bars, hidden descen
   // or authored highlight remains in that policy's historical behavior.
   rerender(<TeachingAnimationPlayer resource={{ ...html, actionPolicy: undefined }} beatIndex={0} progress={0.5} eventDurationMs={1000} />);
   expect(shadow.querySelector('[data-animation-ink]')).toBeNull();
+});
+
+
+it('preserves CSS-computed SVG opacity across partial drawing and reverse seeks', () => {
+  const html: TeachingAnimationResource = { ...resource, version: 2, actionPolicy: 'authored-v1', layers: [], scene: {
+    html: '<svg viewBox="0 0 200 100" role="img" aria-label="关系"><path data-node="ink" class="ink" d="M0 0H100" fill="#123456" stroke="#123456" fill-opacity="0.2"/></svg>',
+    css: '.ink{fill-opacity:0.6;stroke-opacity:0.4}' },
+    beats: [{ ...resource.beats[0], poses: [], states: [{ nodeId: 'ink' }], actions: [{ nodeId: 'ink', effect: 'draw', reason: '逐步展示关系', at: 0, durationMs: 1000 }] }] };
+  const { container, rerender } = render(<TeachingAnimationPlayer resource={html} beatIndex={0} progress={0} eventDurationMs={1000} />);
+  const shape = container.querySelector('[data-animation-html-host]')!.shadowRoot!.querySelector<SVGElement>('path')!;
+  const computedStyle = globalThis.getComputedStyle;
+  vi.spyOn(globalThis, 'getComputedStyle').mockImplementation((element, pseudo) => {
+    const style = computedStyle(element, pseudo);
+    return element === shape ? new Proxy(style, { get: (target, property) => property === 'fillOpacity' ? '0.6' : Reflect.get(target, property, target) }) : style;
+  });
+  rerender(<TeachingAnimationPlayer resource={html} beatIndex={0} progress={0.5} eventDurationMs={1000} />);
+  expect(shape.style.fillOpacity).toBe('0.3'); expect(shape.getAttribute('fill-opacity')).toBe('0.2');
+  rerender(<TeachingAnimationPlayer resource={html} beatIndex={0} progress={1} eventDurationMs={1000} />);
+  expect(shape.style.fillOpacity).toBe('');
+  rerender(<TeachingAnimationPlayer resource={html} beatIndex={0} progress={0.5} eventDurationMs={1000} />);
+  expect(shape.style.fillOpacity).toBe('0.3');
+});
+
+it('caches authored layout across frames and invalidates it when the host container changes', () => {
+  let resize = () => {};
+  vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { resize = callback; } observe() {} disconnect() {} });
+  const html: TeachingAnimationResource = { ...resource, version: 2, layers: [], scene: {
+    html: '<p data-node="source">实际值</p><p data-node="copy">实际值</p>', css: 'p{font-size:32px}' },
+    beats: [{ ...resource.beats[0], poses: [], states: [{ nodeId: 'source' }] },
+      { ...resource.beats[1], poses: [], states: [{ nodeId: 'source' }, { nodeId: 'copy', fromNodeId: 'source' }] }] };
+  const { container, rerender } = render(<TeachingAnimationPlayer resource={html} beatIndex={0} progress={1} />);
+  const host = container.querySelector<HTMLElement>('[data-animation-html-host]')!; const shadow = host.shadowRoot!;
+  const bounds = (left: number) => ({ x: left, y: 0, left, top: 0, width: 100, height: 44, right: left + 100, bottom: 44 } as DOMRect);
+  host.getBoundingClientRect = () => ({ ...bounds(0), width: 1000, height: 562.5 });
+  // Isolate normal-flow origin reads from the independently tested diagnostic measurer.
+  shadow.querySelector<HTMLElement>('[data-animation-scene]')!.getBoundingClientRect = () => ({ ...bounds(0), width: 0 });
+  const original = shadow.querySelector<HTMLElement>('[data-node="source"]')!, copy = shadow.querySelector<HTMLElement>('[data-node="copy"]')!;
+  original.getBoundingClientRect = vi.fn(() => bounds(0)); copy.getBoundingClientRect = vi.fn(() => bounds(200));
+  rerender(<TeachingAnimationPlayer resource={html} beatIndex={1} progress={0.5} />);
+  expect(copy.style.transform).toBe('translate(-100px, 0px)');
+  rerender(<TeachingAnimationPlayer resource={html} beatIndex={1} progress={0.75} />);
+  expect(original.getBoundingClientRect).toHaveBeenCalledOnce(); expect(copy.getBoundingClientRect).toHaveBeenCalledOnce();
+  copy.getBoundingClientRect = vi.fn(() => bounds(400));
+  act(() => resize());
+  expect(copy.getBoundingClientRect).toHaveBeenCalledOnce(); expect(copy.style.transform).toBe('translate(-100px, 0px)');
 });

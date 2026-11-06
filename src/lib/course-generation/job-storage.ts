@@ -4,7 +4,7 @@ import { runMutationTransaction } from "@/lib/db/transaction-retry";
 import { lockGenerationExecution } from './execution-context';
 import { CLASSROOM_MEDIA_ORIGIN_PREFIX, preserveClassroomMediaOrigins } from './classroom-media-origin';
 
-type JobKind = "COURSE_DESIGN" | "COURSE_CONTENT" | "COURSE_RESOURCE_PACKAGE" | "COURSE_QUALITY_REVIEW";
+type JobKind = "COURSE_DESIGN" | "COURSE_CONTENT" | "COURSE_RESOURCE_PACKAGE" | "COURSE_QUALITY_REVIEW" | "COURSE_RESOURCE_REPAIR" | "COURSE_SPEECH_SYNC";
 type Json = Prisma.JsonValue;
 export type CourseGenerationJob = {
   id: string; courseId: string; requestedBy: string | null; status: string; step: string; progress: number;
@@ -182,7 +182,11 @@ async function deleteCheckpoints(
     await tx.generationCheckpoint.deleteMany({ where: { jobId, NOT: [
       { step: { startsWith: CLASSROOM_MEDIA_ORIGIN_PREFIX } },
       { step: { startsWith: 'model-usage:' } },
+      { step: { startsWith: 'provider-quota:' } },
       { step: { startsWith: 'authoring-history:' } },
+      { step: { startsWith: 'recovery-call:' } },
+      { step: { startsWith: 'source-diagram-repair:' } },
+      { step: { startsWith: 'source-widget-repair:' } }, { step: { startsWith: 'animation-resource-repair:' } }, { step: { startsWith: 'adaptive-resource:' } },
     ] } });
     return;
   }
@@ -196,7 +200,8 @@ async function deleteCheckpoints(
   await tx.generationCheckpoint.deleteMany({
     where: {
       jobId,
-      NOT: [{ step: { startsWith: 'model-usage:' } }, { step: { startsWith: 'authoring-history:' } }],
+      NOT: [{ step: { startsWith: 'model-usage:' } }, { step: { startsWith: 'provider-quota:' } }, { step: { startsWith: 'authoring-history:' } },
+        { step: { startsWith: 'recovery-call:' } }, { step: { startsWith: 'source-diagram-repair:' } }, { step: { startsWith: 'source-widget-repair:' } }, { step: { startsWith: 'animation-resource-repair:' } }, { step: { startsWith: 'adaptive-resource:' } }],
       OR: [
         ...(steps.length ? [{ step: { in: steps } }] : []),
         ...prefixes.map((prefix) => ({ step: { startsWith: prefix } })),
@@ -280,6 +285,8 @@ function storage(kind: JobKind) {
             { step: { startsWith: 'authoring-acceptance:' } },
             { step: { startsWith: 'stage-attempt:' } },
             { step: { startsWith: 'native-render-repair:' } },
+            { step: { startsWith: 'source-diagram-repair:' } },
+            { step: { startsWith: 'source-widget-repair:' } }, { step: { startsWith: 'animation-resource-repair:' } }, { step: { startsWith: 'adaptive-resource:' } },
             { step: { startsWith: 'stage:' } }, { step: { startsWith: 'page:' } },
             { step: { startsWith: 'design-authoring:' } },
             { step: { startsWith: 'design-page-capacity' } },
@@ -317,3 +324,6 @@ export const contentGenerationJobs = storage("COURSE_CONTENT");
 export const designGenerationJobs = storage("COURSE_DESIGN");
 export const resourcePackageJobs = storage("COURSE_RESOURCE_PACKAGE");
 export const qualityReviewJobs = storage("COURSE_QUALITY_REVIEW");
+
+export const resourceRepairJobs = storage("COURSE_RESOURCE_REPAIR");
+export const speechSyncRepairJobs = storage("COURSE_SPEECH_SYNC");

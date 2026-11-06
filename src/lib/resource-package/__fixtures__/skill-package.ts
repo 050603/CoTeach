@@ -69,3 +69,24 @@ ${includeUnsupported ? '| 第75—90分钟：教师总结与重难点讲解 | �
 `;
   return { knowledge, lesson };
 }
+
+/** Plain Markdown export with tabular emphasis and five original teaching periods. */
+export function plainMarkdownSkillPackageFixture() {
+  const fixture = skillPackageFixture();
+  const lesson = fixture.lesson.replace(/^---\n[\s\S]*?\n---\n/, "")
+    .replace(/## 教学内容与重难点[\s\S]*?## 教学过程设计/, `## 教学重点与难点分析
+
+| 项目 | 内容 |
+| --- | --- |
+| 教学重点 | 两种表示的区别；三元组的完整结构。 |
+| 教学难点 | 知识推理的条件；区分表示与推理。 |
+
+## 教学过程设计`)
+    .replace(/\| 第0—15分钟[\s\S]*?\n\n## 配套文件[\s\S]*/, `| 第0—10分钟：教师导入 | 介绍安排 | 了解路线 | AI在本阶段不承担活动。 | 教师PPT | 明确方向 |
+| 第10—80分钟：AI知识讲授 | 观察学习进度 | 完成即时练习 | 完整讲授全部知识 | 知识点 | 建立理解 |
+| 第80—90分钟：教师归纳 | 总结难点 | 提出疑问 | AI在本阶段不承担活动。 | 教师PPT | 巩固学习 |
+| 第90—120分钟：学生实践 | 组织实践 | 设计微型教学片段 | AI在本阶段不承担活动。 | 其他资源：无 | 应用知识 |
+| 第120—135分钟：成果展示与评价 | 点评与总结改进 | 展示成果并参与互评 | AI在本阶段不承担活动。 | 其他资源：无 | 交流改进 |
+`);
+  return { knowledge: fixture.knowledge, lesson };
+}

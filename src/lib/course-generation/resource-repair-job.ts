@@ -21,7 +21,7 @@ import {
 } from "@/lib/course-generation/resource-readiness";
 import { generateAdaptiveBranchResource } from "@/lib/course-generation/job-runner";
 import { resolveDurableCourseSceneOutlines } from "@/lib/course-generation/course-resource-outlines";
-import { mapWithConcurrency } from "@openmaic/lib/utils/concurrency";
+import { mapWithConcurrencySettledOnError } from "@openmaic/lib/utils/concurrency";
 import type { SceneOutline } from "@/lib/openmaic/types/generation";
 import type { Action, SpeechAction } from "@/lib/openmaic/types/action";
 import {
@@ -38,9 +38,11 @@ export type CourseResourceRepairMode = "missing-resources" | "speech-sync";
 
 export type CourseResourceRepairStatus = {
   status: "idle" | "running" | "completed" | "failed";
+  queued?: boolean; version?: number; requestId?: string;
   startedAt?: string;
   finishedAt?: string;
   error?: string;
+  errorCode?: string;
   mode?: CourseResourceRepairMode;
   completed?: number;
   total?: number;
@@ -76,14 +78,37 @@ export function getCourseResourceRepairStatus(
   return runtimeState().jobs.get(repairKey(courseId, mode))?.status ?? { status: "idle", mode };
 }
 
-async function repairCourseResources(courseId: string, baseUrl: string, retryUnknownMediaRequestId?: string): Promise<void> {
+export type CourseResourceRepairExecution = { signal?: AbortSignal; assertCurrent?: () => Promise<void> };
+export function courseResourceRepairErrorCode(error: unknown, visited = new Set<object>()): string | undefined {
+  if (!error || typeof error !== 'object' || visited.has(error)) return;
+  visited.add(error);
+  const own = 'code' in error && typeof error.code === 'string' ? error.code : undefined;
+  if (own && /^(?:CLASSROOM_TTS_|CLASSROOM_MEDIA_|ADAPTIVE_RESOURCE_|RESOURCE_REPAIR_|GENERATION_JOB_EXECUTION_LOST)/u.test(own)) return own;
+  const cause = 'cause' in error ? courseResourceRepairErrorCode(error.cause, visited) : undefined;
+  if (cause) return cause;
+  return own ?? (error instanceof Error && error.message === 'GENERATION_JOB_EXECUTION_LOST' ? error.message : undefined);
+}
+function throwIfRepairStopped(execution: CourseResourceRepairExecution) { execution.signal?.throwIfAborted(); }
+async function assertRepairCurrent(execution: CourseResourceRepairExecution) {
+  throwIfRepairStopped(execution); await execution.assertCurrent?.();
+}
+export function isStrictResourceRepairError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const code = String((error as Error & { code?: string }).code ?? '');
+  return /GENERATION_JOB_EXECUTION_LOST|SOURCE_CHANGED|REVISION_CONFLICT|PERSISTENCE|RESOURCE_REPAIR_|ADAPTIVE_RESOURCE_|MEDIA_GENERATION_RESULT_UNKNOWN|MEDIA_GENERATION_REQUEST_BUSY|CLASSROOM_TTS_|CLASSROOM_MEDIA_RESULT_UNKNOWN|ENOSPC|EACCES|EROFS|EIO|^P10|^P20|^P30/u.test(code)
+    || /GENERATION_JOB_EXECUTION_LOST|Classroom revision conflict/u.test(error.message)
+    || error.cause instanceof Error && isStrictResourceRepairError(error.cause);
+}
+async function repairCourseResources(courseId: string, baseUrl: string, retryUnknownMediaRequestId?: string,
+  execution: CourseResourceRepairExecution = {}): Promise<void> {
+  await assertRepairCurrent(execution);
   const course = await getCourse(courseId);
   if (!course) throw new Error("Course not found");
   const classroomId = course.aiLearningClassroomId || course.content._openmaicClassroomId;
   const classroom = classroomId ? await readClassroom(classroomId) : null;
   const storedOutlines = course.content._openmaicSceneOutlines ?? [];
   const outlines = await resolveDurableCourseSceneOutlines(courseId, storedOutlines);
-  if (JSON.stringify(outlines) !== JSON.stringify(storedOutlines)) {
+  if (!execution.assertCurrent && JSON.stringify(outlines) !== JSON.stringify(storedOutlines)) {
     await updateCourse(courseId, (current) => ({
       ...current,
       content: { ...current.content, _openmaicSceneOutlines: outlines },
@@ -132,8 +157,11 @@ async function repairCourseResources(courseId: string, baseUrl: string, retryUnk
           isPblCourse: true,
           ttsTimingSelection: resolveServerTtsTimingSelection(),
           retryUnknownMediaRequestId,
+          signal: execution.signal,
         });
-      } catch {
+      } catch (error) {
+        throwIfRepairStopped(execution);
+        if (isStrictResourceRepairError(error)) throw error;
         // Exact provider failures are persisted by the asset generator. Keep
         // repairing independent resources and expose them through the audit.
       }
@@ -145,12 +173,16 @@ async function repairCourseResources(courseId: string, baseUrl: string, retryUnk
           scenes,
           classroomId,
           baseUrl,
-          undefined,
+          execution.signal,
           resolveServerTtsTimingSelection(),
+          retryUnknownMediaRequestId ? { retryUnknownRequestId: retryUnknownMediaRequestId } : undefined,
         );
-      } catch {
+      } catch (error) {
+        throwIfRepairStopped(execution);
+        if (isStrictResourceRepairError(error)) throw error;
         // Keep successfully generated clips and continue with adaptive assets.
       } finally {
+        await assertRepairCurrent(execution);
         await updatePersistedClassroomScenes(classroomId, scenes);
       }
     }
@@ -167,10 +199,14 @@ async function repairCourseResources(courseId: string, baseUrl: string, retryUnk
       )
     : [];
   const repairController = new AbortController();
-  await mapWithConcurrency(branchIds, 2, async (branchId) => {
+  const signal = execution.signal ?? repairController.signal;
+  await mapWithConcurrencySettledOnError(branchIds, 2, async (branchId) => {
     try {
-      await generateAdaptiveBranchResource(courseId, branchId, repairController.signal);
-    } catch {
+      await assertRepairCurrent(execution);
+      await generateAdaptiveBranchResource(courseId, branchId, signal);
+    } catch (error) {
+      throwIfRepairStopped(execution);
+      if (isStrictResourceRepairError(error)) throw error;
       // The branch helper persists its exact failure; continue other branches.
     }
   });
@@ -220,7 +256,9 @@ function affectedVisualCues(actions: Action[], speechIds: ReadonlySet<string>): 
 async function repairSpeechSynchronization(
   courseId: string,
   onProgress: (completed: number, total: number, failed: number) => void,
+  execution: CourseResourceRepairExecution = {},
 ): Promise<{ total: number; failed: number }> {
+  await assertRepairCurrent(execution);
   const course = await getCourse(courseId);
   if (!course) throw new Error("Course not found");
   const classroomId = course.aiLearningClassroomId || course.content._openmaicClassroomId;
@@ -271,6 +309,7 @@ async function repairSpeechSynchronization(
       scenes,
       classroomId,
       actionKeys,
+      signal: execution.signal,
       onProgress: (progress) => {
         if (progress.status === "failed") failed += 1;
         completed = unavailable + progress.completed;
@@ -330,6 +369,16 @@ async function repairSpeechSynchronization(
   return { total, failed: reportedFailed };
 }
 
+export async function executeCourseResourceRepair(courseId: string, baseUrl: string, mode: CourseResourceRepairMode,
+  retryUnknownMediaRequestId?: string, execution: CourseResourceRepairExecution = {},
+  onProgress: (completed: number, total: number, failed: number) => void = () => undefined) {
+  await assertRepairCurrent(execution);
+  if (mode === 'speech-sync') return repairSpeechSynchronization(courseId, onProgress, execution);
+  await repairCourseResources(courseId, baseUrl, retryUnknownMediaRequestId, execution);
+  await assertRepairCurrent(execution);
+  return { total: 0, failed: 0 };
+}
+
 /**
  * Start one process-wide repair per course. The returned promise is intended
  * for Next.js `after()`, so long TTS batches do not keep the POST open until a
@@ -341,6 +390,10 @@ export function startCourseResourceRepair(
   mode: CourseResourceRepairMode = "missing-resources",
   retryUnknownMediaRequestId?: string,
 ): CourseResourceRepairJob & { started: boolean } {
+  if (process.env.COURSE_GENERATION_WORKER_MODE === 'external'
+    || process.env.NODE_ENV === 'production' && process.env.DATABASE_URL && process.env.COURSE_GENERATION_WORKER_MODE !== 'embedded') {
+    throw new Error('RESOURCE_REPAIR_QUEUE_REQUIRED');
+  }
   const state = runtimeState();
   const key = repairKey(courseId, mode);
   const existing = state.jobs.get(key);
@@ -377,6 +430,7 @@ export function startCourseResourceRepair(
         finishedAt: new Date().toISOString(),
         mode,
         error: error instanceof Error ? error.message : "课程资源修复失败",
+        errorCode: courseResourceRepairErrorCode(error),
       };
     });
   return { ...job, started: true };

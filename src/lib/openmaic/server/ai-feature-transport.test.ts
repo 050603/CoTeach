@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const transport = vi.hoisted(() => vi.fn());
 vi.mock('@openmaic/lib/server/proxy-fetch', () => ({ proxyFetch: transport }));
 vi.mock('@/lib/openmaic/server/provider-config', () => ({
+  getTtsConcurrencyLimit: () => 2,
   resolveServerEmbeddingProvider: () => ({
     providerId: 'qwen-embedding', baseUrl: 'https://embedding.test/v1', model: 'embedding-model', apiKey: 'test',
   }),
@@ -69,3 +70,9 @@ describe('AI feature managed transport', () => {
     expect(transport).toHaveBeenCalledWith('https://embedding.test/v1/embeddings', expect.objectContaining({ method: 'POST' }));
   });
 });
+
+// Transport payload tests isolate the independently verified shared quota policy.
+vi.mock('@/lib/course-generation/shared-provider-quota', () => ({
+  withScheduledProviderCall: (_request: unknown, work: () => Promise<unknown>) => work(),
+  publishCurrentProviderResult: async () => {},
+}));

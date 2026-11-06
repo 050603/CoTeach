@@ -1,21 +1,28 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Scene } from '@openmaic/lib/types/stage';
+import type { CourseQualityIssue } from '@/lib/course-quality-review/types';
+import type { RenderedElement } from '@/lib/course-quality-review/render-measurements';
 
-const mocks = vi.hoisted(() => ({ canvas: vi.fn(), inspect: vi.fn(() => []) }));
+const mocks = vi.hoisted(() => ({ canvas: vi.fn(), inspect: vi.fn<(...args: unknown[]) => CourseQualityIssue[]>(() => []),
+  measure: vi.fn<(...args: unknown[]) => RenderedElement[]>(() => []),
+}));
 vi.mock('@/components/openmaic/slide-renderer/Editor/ReadonlySlideCanvas', async () => {
   const { forwardRef } = await import('react');
-  return { ReadonlySlideCanvas: forwardRef<HTMLDivElement, { scene: { id: string } }>(function Canvas({ scene }, ref) {
-    mocks.canvas(scene.id);
+  return { ReadonlySlideCanvas: forwardRef<HTMLDivElement, { scene: Scene }>(function Canvas({ scene }, ref) {
+    mocks.canvas(scene.id, scene);
     return <div ref={ref} />;
   }) };
 });
 vi.mock('@/lib/course-quality-review/render-measurements', () => ({
   inspectRenderedSlide: mocks.inspect,
-  measureSlideElements: () => [],
+  measureSlideElements: mocks.measure,
 }));
 import { CourseQualityReview } from './course-quality-review';
 
 beforeEach(() => {
+  mocks.inspect.mockReset().mockReturnValue([]);
+  mocks.measure.mockReset().mockReturnValue([]);
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { callback(0); return 1; });
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.clearAllMocks(); });
@@ -30,7 +37,68 @@ const renderReview = (runId: string, pages: unknown[] = []) => ({
   reviewPolicyVersion: 'test-policy', status: 'running', pages, updatedAt: '2026-09-24T00:00:00.000Z',
 });
 
+function phasedSnapshot() {
+  return { ...snapshot, classroom: { ...snapshot.classroom, scenes: [{ ...snapshot.classroom.scenes[0],
+    content: { type: 'slide', canvas: {
+      elements: ['shared', 'first', 'second'].map((id) => ({ id, type: 'text', content: id })),
+      relationshipPresentation: { version: 'relationship-presentation-v1', layoutVersion: 'measured-relations-v1', regions: [{
+        id: 'relation', sourceFingerprint: 'original-source', mode: 'phased',
+        nodes: [{ id: 'a', label: '前提' }, { id: 'b', label: '结果' }], edges: [],
+        elementIds: ['first', 'second'], nodeElementIds: { a: ['first'], b: ['second'] }, edgeElementIds: {},
+        frames: [{ id: 'one', elementIds: ['first'] }, { id: 'two', elementIds: ['second'] }],
+      }] },
+    } },
+  }] } };
+}
+
 describe('optional course review panel', () => {
+  it('checks every relationship frame sequentially and saves one result with later-step issues', async () => {
+    const current = phasedSnapshot();
+    const before = structuredClone(current);
+    const fetchMock = vi.fn().mockImplementation(async (_url, options) => {
+      if (options?.method !== 'POST') return respond(current);
+      return respond(JSON.parse(options.body).action === 'render-start'
+        ? { renderReview: renderReview('run-frames') } : { success: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const laterIssue: CourseQualityIssue = { id: 'render:slide:overlap:second', sceneId: 'slide', origin: 'render', severity: 'suggestion',
+      title: '后续步骤文字重叠', evidence: 'second 与说明重叠。', suggestion: '重新排版', status: 'open' };
+    mocks.inspect.mockReturnValueOnce([]).mockReturnValueOnce([laterIssue]);
+    const view = render(<CourseQualityReview courseId="course" onDecisionChange={vi.fn()} onOpenPage={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: '检查页面' }));
+    const pagePosts = () => fetchMock.mock.calls.flatMap(([, options]) => options?.method === 'POST' && JSON.parse(options.body).action === 'render-page'
+      ? [JSON.parse(options.body)] : []);
+    await waitFor(() => expect(pagePosts()).toHaveLength(1));
+    expect(mocks.measure.mock.calls.map(([, elements]) => (elements as Array<{ id: string }>).map((element) => element.id)))
+      .toEqual([['shared', 'first'], ['shared', 'second']]);
+    expect(mocks.measure.mock.calls.every(([, , presentation]) => presentation === current.classroom.scenes[0].content.canvas.relationshipPresentation)).toBe(true);
+    expect(mocks.canvas.mock.calls.every(([, measuredScene]) => !measuredScene.content.canvas.relationshipPresentation)).toBe(true);
+    expect(pagePosts()[0]).toMatchObject({ runId: 'run-frames', page: { sceneId: 'slide', status: 'completed', issues: [{
+      ...laterIssue, id: `${laterIssue.id}:frame-2`, evidence: '步骤 2/2：second 与说明重叠。',
+    }] } });
+    expect(current).toEqual(before);
+    view.unmount();
+  });
+
+  it('keeps a page incomplete when a later relationship frame cannot be measured', async () => {
+    const current = phasedSnapshot();
+    const fetchMock = vi.fn().mockImplementation(async (_url, options) => options?.method === 'POST'
+      ? respond(JSON.parse(options.body).action === 'render-start' ? { renderReview: renderReview('run-frames') } : { success: true })
+      : respond(current));
+    vi.stubGlobal('fetch', fetchMock);
+    mocks.measure.mockReturnValueOnce([]).mockImplementationOnce(() => { throw new Error('后续图形无法测量'); });
+    const view = render(<CourseQualityReview courseId="course" onDecisionChange={vi.fn()} onOpenPage={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: '检查页面' }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([, options]) => options?.method === 'POST'
+      && JSON.parse(options.body).page?.status === 'failed')).toBe(true));
+    const posted = fetchMock.mock.calls.flatMap(([, options]) => options?.method === 'POST' && JSON.parse(options.body).action === 'render-page'
+      ? [JSON.parse(options.body).page] : []);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ sceneId: 'slide', status: 'failed', issues: [{ evidence: '步骤 2/2：后续图形无法测量' }] });
+    expect(mocks.inspect).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+
   it('labels inherited source review evidence without presenting the new audio as teacher reviewed', async () => {
     const fetchMock = vi.fn().mockResolvedValue(respond({ ...snapshot,
       teacherReview: { confirmedAt: '2026-09-24T00:00:00.000Z', acceptedIssueIds: [] },

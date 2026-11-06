@@ -66,12 +66,14 @@ interface OutlinesEditorProps {
   knowledgePoints?: Array<{ id: string; name: string }>;
   /** A directory selection that should be scrolled into view and briefly emphasized. */
   focusRequest?: { id: string; nonce: number } | null;
+  /** Show a section while keeping edits, ordering and confirmation on the full course. */
+  visibleOutlineIds?: string[];
 }
 
 const SCENE_TYPES: SceneType[] = ['slide', 'quiz', 'interactive', 'pbl'];
 
 const SETTINGS_CONTROL_CLASS = 'inline-flex h-8 min-w-[96px] items-center justify-between gap-2 rounded-[6px] border border-stone-300 bg-white px-2.5 text-xs font-semibold text-stone-700 transition-colors hover:border-[var(--pbl-teacher-border)] hover:bg-[var(--pbl-teacher-soft)]/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pbl-teacher)]/20 data-[state=open]:border-[var(--pbl-teacher-border)] data-[state=open]:bg-[var(--pbl-teacher-soft)]/45';
-const EDITOR_POPOVER_CLASS = 'z-[70] rounded-[12px] border border-stone-200 bg-white text-stone-800 shadow-[0_22px_64px_rgba(28,25,23,0.16),0_2px_8px_rgba(28,25,23,0.06)]';
+const EDITOR_POPOVER_CLASS = 'z-[100] rounded-[12px] border border-stone-200 bg-white text-stone-800 shadow-[0_22px_64px_rgba(28,25,23,0.16),0_2px_8px_rgba(28,25,23,0.06)]';
 
 const TYPE_THEME: Record<
   SceneType,
@@ -121,7 +123,7 @@ function normalizeOrder(outlines: SceneOutline[]): SceneOutline[] {
 }
 
 function scriptGroupId(outline: SceneOutline): string {
-  return outline.lectureSectionId || outline.parentActivityId || outline.stageKey || 'course';
+  return outline.lectureSectionId || outline.parentActivityId || outline.activityId || outline.stageKey || 'course';
 }
 
 function useSceneTypeLabel() {
@@ -161,17 +163,21 @@ export function OutlinesEditor({
   parentActivities,
   knowledgePoints,
   focusRequest,
+  visibleOutlineIds,
 }: OutlinesEditorProps) {
   const { t } = useI18n();
   const sceneTypeLabel = useSceneTypeLabel();
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [keyPointDrafts, setKeyPointDrafts] = useState<Record<string, string>>({});
   const lastScrollTargetRef = useRef<string | null>(null);
   // 用户是否手动滚动浏览——为 true 时暂停自动跟随，避免打断阅读
   const userScrolledAwayRef = useRef(false);
   const editingDisabled = readOnly || isLoading || isStreaming;
   const lastOutlineId = outlines.length > 0 ? outlines[outlines.length - 1].id : null;
   const scriptGroupIds = [...new Set(outlines.map(scriptGroupId))];
+  const visibleIds = visibleOutlineIds ? new Set(visibleOutlineIds) : null;
+  const showGroupHeaders = !visibleIds || new Set(outlines.filter((outline) => visibleIds.has(outline.id)).map(scriptGroupId)).size > 1;
 
   // Generation gate: an outline with a blank title is meaningless to generate,
   // so block "Confirm & generate" until every section has a title. A neutral
@@ -296,6 +302,7 @@ export function OutlinesEditor({
         stageLabel: owner.stageLabel,
         audience: owner.audience,
         generationPurpose: owner.generationPurpose,
+        activityId: owner.activityId,
         parentActivityId: owner.parentActivityId,
         lectureSectionId: owner.lectureSectionId,
         lectureSectionTitle: owner.lectureSectionTitle,
@@ -310,6 +317,7 @@ export function OutlinesEditor({
     if (editingDisabled) return;
     const targetIndex = direction === 'up' ? index - 1 : index + 1;
     if (targetIndex < 0 || targetIndex >= outlines.length) return;
+    if (visibleIds && (!visibleIds.has(outlines[index].id) || !visibleIds.has(outlines[targetIndex].id))) return;
     const next = [...outlines];
     [next[index], next[targetIndex]] = [next[targetIndex], next[index]];
     onChange(normalizeOrder(next));
@@ -318,6 +326,8 @@ export function OutlinesEditor({
   const reorderOutline = (fromIndex: number, toIndex: number) => {
     if (editingDisabled) return;
     if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0) return;
+    if (visibleIds && outlines.slice(Math.min(fromIndex, toIndex), Math.max(fromIndex, toIndex) + 1)
+      .some((outline) => !visibleIds.has(outline.id))) return;
     const next = [...outlines];
     const [item] = next.splice(fromIndex, 1);
     next.splice(toIndex, 0, item);
@@ -417,6 +427,7 @@ export function OutlinesEditor({
             )}
             <AnimatePresence initial={false}>
               {outlines.map((outline, index) => {
+                if (visibleIds && !visibleIds.has(outline.id)) return null;
                 const isLast = outline.id === lastOutlineId;
                 const isStreamingTip = isStreaming && isLast;
                 const previousOutline = outlines[index - 1];
@@ -428,7 +439,7 @@ export function OutlinesEditor({
 
                 return (
                   <Fragment key={outline.id}>
-                    {scriptWorkspace && parentChanged ? (
+                    {scriptWorkspace && parentChanged && showGroupHeaders ? (
                       <li className="mt-6 flex items-center gap-3 rounded-[8px] border border-stone-200 bg-white px-3 py-3 first:mt-3">
                         <span className="grid size-7 shrink-0 place-items-center rounded-[6px] bg-stone-800 text-[10px] font-bold tabular-nums text-white">{String(groupNumber).padStart(2, '0')}</span>
                         <span className="truncate text-sm font-bold text-stone-900">{parentTitle || outline.lectureSectionTitle?.trim() || outline.title?.trim() || outline.stageLabel || '补充内容'}</span>
@@ -449,8 +460,10 @@ export function OutlinesEditor({
                       onRemove={() => removeOutline(index)}
                       onMoveUp={() => moveOutline(index, 'up')}
                       onMoveDown={() => moveOutline(index, 'down')}
-                      canMoveUp={index > 0}
-                      canMoveDown={index < outlines.length - 1}
+                      canMoveUp={index > 0 && (!visibleIds || visibleIds.has(outlines[index - 1].id))}
+                      canMoveDown={index < outlines.length - 1 && (!visibleIds || visibleIds.has(outlines[index + 1].id))}
+                      keyPointDraft={keyPointDrafts[outline.id] ?? ''}
+                      onKeyPointDraftChange={(value) => setKeyPointDrafts((drafts) => ({ ...drafts, [outline.id]: value }))}
                       sceneTypeLabel={sceneTypeLabel}
                       distinguishAudience={distinguishAudience}
                       scriptWorkspace={scriptWorkspace}
@@ -585,6 +598,8 @@ interface SceneRowProps {
   onMoveDown: () => void;
   canMoveUp: boolean;
   canMoveDown: boolean;
+  keyPointDraft: string;
+  onKeyPointDraftChange: (value: string) => void;
   sceneTypeLabel: (type: SceneType) => string;
   distinguishAudience: boolean;
   scriptWorkspace: boolean;
@@ -609,6 +624,8 @@ function SceneRow({
   onMoveDown,
   canMoveUp,
   canMoveDown,
+  keyPointDraft,
+  onKeyPointDraftChange,
   sceneTypeLabel,
   distinguishAudience,
   scriptWorkspace,
@@ -629,7 +646,6 @@ function SceneRow({
     0,
     Math.round(outline.targetDurationSec ?? outline.estimatedDuration ?? 0),
   );
-  const [keyPointDraft, setKeyPointDraft] = useState('');
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const descRef = useRef<HTMLTextAreaElement>(null);
   const dragHandleArmedRef = useRef(false);
@@ -643,7 +659,7 @@ function SceneRow({
     if (!trimmed) return;
     const next = [...(outline.keyPoints ?? []), trimmed];
     onUpdate({ keyPoints: next });
-    setKeyPointDraft('');
+    onKeyPointDraftChange('');
   };
 
   const removeKeyPoint = (idx: number) => {
@@ -1003,7 +1019,7 @@ function SceneRow({
                   <div className="sm:col-span-2">
                     <KeyPointInput
                       value={keyPointDraft}
-                      onChange={setKeyPointDraft}
+                      onChange={onKeyPointDraftChange}
                       onKeyDown={handleKeyPointKeyDown}
                       placeholder={t('generation.addKeyPoint')}
                       fullWidth
@@ -1022,7 +1038,7 @@ function SceneRow({
                   </motion.span>
                 ))}
               </AnimatePresence>
-              {!disabled ? <KeyPointInput value={keyPointDraft} onChange={setKeyPointDraft} onKeyDown={handleKeyPointKeyDown} placeholder={t('generation.addKeyPoint')} /> : null}
+              {!disabled ? <KeyPointInput value={keyPointDraft} onChange={onKeyPointDraftChange} onKeyDown={handleKeyPointKeyDown} placeholder={t('generation.addKeyPoint')} /> : null}
             </div>
           )}
         </div>

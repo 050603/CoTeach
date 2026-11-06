@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { I18nProvider } from '@openmaic/lib/hooks/use-i18n';
@@ -22,6 +22,60 @@ const outline: SceneOutline = {
 };
 
 describe('OutlinesEditor lesson script workspace', () => {
+  it('retains an unsubmitted key point while switching sections', async () => {
+    const pages = [{ ...outline, id: 'first', title: '第一小节' }, { ...outline, id: 'second', title: '第二小节' }];
+    const onChange = vi.fn();
+    const editor = (ids: string[]) => <I18nProvider locale="zh-CN"><OutlinesEditor outlines={pages} visibleOutlineIds={ids} onChange={onChange} onConfirm={vi.fn()} onBack={vi.fn()} scriptWorkspace /></I18nProvider>;
+    const { rerender } = render(editor(['first']));
+    // The draft input uses a placeholder; committed title/description use textareas.
+    const draft = screen.getByRole('article', { name: '第 1 页：第一小节' }).querySelector('input[type="text"]')!;
+    fireEvent.change(draft, { target: { value: '尚未按回车的要点' } });
+    rerender(editor(['second']));
+    await waitFor(() => expect(screen.queryByRole('article', { name: '第 1 页：第一小节' })).toBeNull());
+    rerender(editor(['first']));
+    expect(screen.getByDisplayValue('尚未按回车的要点')).toBeTruthy();
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(screen.getByDisplayValue('尚未按回车的要点'), { key: 'Enter' });
+    expect(onChange.mock.lastCall?.[0][0].keyPoints).toEqual([...outline.keyPoints!, '尚未按回车的要点']);
+  });
+
+  it('keeps keyboard reordering inside the visible section', () => {
+    const pages = [
+      { ...outline, id: 'hidden', title: '隐藏小节' },
+      { ...outline, id: 'first', title: '当前第一页' },
+      { ...outline, id: 'second', title: '当前第二页' },
+      { ...outline, id: 'last-hidden', title: '后续隐藏小节' },
+    ];
+    const onChange = vi.fn();
+    render(<I18nProvider locale="zh-CN"><OutlinesEditor outlines={pages} visibleOutlineIds={['first', 'second']} onChange={onChange} onConfirm={vi.fn()} onBack={vi.fn()} scriptWorkspace /></I18nProvider>);
+    const handles = screen.getAllByRole('button', { name: /拖|Drag/ });
+    fireEvent.keyDown(handles[0], { key: 'ArrowUp', ctrlKey: true });
+    fireEvent.keyDown(handles[1], { key: 'ArrowDown', ctrlKey: true });
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.keyDown(handles[0], { key: 'ArrowDown', ctrlKey: true });
+    expect((onChange.mock.lastCall?.[0] as SceneOutline[]).map((page) => page.id)).toEqual(['hidden', 'second', 'first', 'last-hidden']);
+  });
+
+  it.each([
+    { lectureSectionId: 'b', activityId: 'activity-b' },
+    { lectureSectionId: undefined, parentActivityId: undefined, activityId: 'legacy-b' },
+  ])('edits and inserts in a visible section without dropping hidden pages: %j', (ownership) => {
+    const hidden = { ...outline, id: 'hidden', title: '其他小节', order: 1, lectureSectionId: 'a' };
+    const visible = { ...outline, id: 'visible', title: '当前小节', order: 2, ...ownership };
+    const onChange = vi.fn();
+    render(<I18nProvider locale="zh-CN"><OutlinesEditor outlines={[hidden, visible]} visibleOutlineIds={['visible']} onChange={onChange} onConfirm={vi.fn()} onBack={vi.fn()} hideFooter hideHeader scriptWorkspace /></I18nProvider>);
+    expect(screen.queryByDisplayValue('其他小节')).toBeNull();
+    expect(screen.getByRole('article', { name: '第 2 页：当前小节' })).toBeTruthy();
+    fireEvent.change(screen.getByDisplayValue('当前小节'), { target: { value: '已修改的小节' } });
+    expect(onChange).toHaveBeenLastCalledWith([hidden, { ...visible, title: '已修改的小节' }]);
+    fireEvent.click(screen.getAllByRole('button', { name: /Insert a scene here|在此处插入一个场景/ })[1]);
+    const inserted = onChange.mock.lastCall?.[0] as SceneOutline[];
+    expect(inserted).toHaveLength(3);
+    expect(inserted[0]).toEqual(hidden);
+    expect(inserted[1]).toEqual(visible);
+    expect(inserted[2]).toMatchObject({ ...ownership, order: 3 });
+  });
+
   it('lets the teacher browse saved pages without changing them or starting generation', () => {
     const onChange = vi.fn();
     const onConfirm = vi.fn();

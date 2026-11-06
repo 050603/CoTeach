@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createSpokenSourceResolver, type SpokenSourceBlock } from './spoken-source-bindings';
+import { createSpokenSourceResolver, UnknownSpokenSourceBlockError, type SpokenSourceBlock } from './spoken-source-bindings';
 
 function block(wrapper: string, original: string, text = '同一版本的完整原文。'): SpokenSourceBlock {
   return { id: `${wrapper}:${original}`, text,
@@ -11,6 +11,20 @@ function catalog(): SpokenSourceBlock[] {
 }
 
 describe('adopted spoken source bindings', () => {
+  it('distinguishes a missing block under a verified adopted wrapper from other unknown identities', () => {
+    const resolve = createSpokenSourceResolver(catalog());
+    expect(() => resolve('concept:missing')).toThrow(UnknownSpokenSourceBlockError);
+    for (const ref of ['missing', 'unadopted:step', 'concept:']) {
+      try { resolve(ref); throw new Error('expected rejection'); } catch (error) {
+        expect(error).not.toBeInstanceOf(UnknownSpokenSourceBlockError);
+        expect(error).toHaveProperty('message', expect.stringContaining('未知原文'));
+      }
+    }
+    const incomplete = catalog();
+    incomplete[0]!.source.revisionId = undefined;
+    expect(() => createSpokenSourceResolver(incomplete)('concept:missing')).toThrow('缺少完整原文身份');
+  });
+
   it('retains exact and safe bare bindings without normalization diagnostics or catalog mutation', () => {
     const source = catalog();
     const before = structuredClone(source);

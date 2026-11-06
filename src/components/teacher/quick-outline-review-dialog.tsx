@@ -1,8 +1,8 @@
 "use client";
 
-import { Check, Minimize2 } from "lucide-react";
+import { Check, ChevronDown, List, Minimize2, Search, X } from "lucide-react";
 import { motion } from "motion/react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { OutlinesEditor } from "@/components/openmaic/generation/outlines-editor";
 import { TeachingBlueprintDetails } from "@/components/teacher/teaching-blueprint-details";
 import { I18nProvider } from "@/lib/openmaic/hooks/use-i18n";
@@ -34,6 +34,11 @@ export function QuickOutlineReviewDialog({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string>();
   const [activeTab, setActiveTab] = useState<"outlines" | "blueprint">("outlines");
+  const [activeSectionId, setActiveSectionId] = useState<string>();
+  const [search, setSearch] = useState("");
+  const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [focusRequest, setFocusRequest] = useState<{ id: string; nonce: number }>();
+  const contentRef = useRef<HTMLDivElement>(null);
   const displayedOutlines = readOnly ? initialOutlines : outlines;
   const blockingCount = countBlockingOutlines(outlines);
   const sectionSummaries = useMemo(() => {
@@ -45,14 +50,20 @@ export function QuickOutlineReviewDialog({
       const key = outline.lectureSectionId || outline.parentActivityId || outline.activityId || "course";
       groups.set(key, [...(groups.get(key) ?? []), outline]);
     }
+    for (const section of blueprint?.sections ?? []) {
+      if (!groups.has(section.id)) groups.set(section.id, []);
+    }
     return [...groups.entries()].map(([id, pages]) => {
+      const blueprintSection = blueprint?.sections.find((section) => section.id === id);
       const teaching = pages.filter((page) => page.type !== "quiz");
       const criteria = pages.find((page) => page.teachingBrief?.understandingCriteria)
         ?.teachingBrief?.understandingCriteria;
       return {
         id,
-        title: pages[0]?.lectureSectionTitle || pages[0]?.title || "知识小节",
+        title: pages[0]?.lectureSectionTitle || blueprintSection?.title || pages[0]?.title || "知识小节",
         pageCount: pages.length,
+        pages,
+        stage: pages[0]?.stageLabel,
         selectable: pages.every((page) => page.lectureSectionId?.trim() === id)
           && pages.some((page) => page.type === "quiz")
           && teaching.length > 0
@@ -72,12 +83,33 @@ export function QuickOutlineReviewDialog({
       };
     });
   }, [displayedOutlines, blueprint]);
+  const activeSection = sectionSummaries.find((section) => section.id === activeSectionId) ?? sectionSummaries[0];
+  const selectedSection = sectionSummaries.find((section) => section.id === selectedSectionId && section.selectable);
+  const filteredSections = sectionSummaries.filter((section) =>
+    `${section.title} ${section.stage ?? ""} ${section.pages.map((page) => `${page.title} ${(page.keyPoints ?? []).join(" ")}`).join(" ")}`
+      .toLocaleLowerCase().includes(search.trim().toLocaleLowerCase()));
+  const choosingTest = testMode && !readOnly;
+
+  function browseSection(id: string) {
+    setActiveSectionId(id);
+    setDirectoryOpen(false);
+  }
+
+  useLayoutEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [activeSection?.id, activeTab]);
+
+  function selectTestSection(id: string) {
+    setSelectedSectionId(id);
+    setError(undefined);
+    browseSection(id);
+  }
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !saving) onClose();
+      if (event.key === "Escape" && !event.defaultPrevented && !saving) onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
@@ -106,21 +138,24 @@ export function QuickOutlineReviewDialog({
 
   function jumpToFirstInvalidOutline() {
     const first = outlines.find((outline) => validateOutline(outline).length > 0);
-    if (first) document.getElementById(`outline-scene-${first.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    if (!first) return;
+    const section = sectionSummaries.find((section) => section.pages.some((page) => page.id === first.id));
+    if (section) browseSection(section.id);
+    setActiveTab("outlines");
+    setFocusRequest((previous) => ({ id: first.id, nonce: (previous?.nonce ?? 0) + 1 }));
   }
 
   return (
-    <motion.div animate={{ opacity: 1 }} className="fixed inset-0 z-[90] bg-stone-950/45 p-3 backdrop-blur-sm sm:p-6" exit={{ opacity: 0 }} initial={{ opacity: 0 }} role="dialog" aria-modal="true" aria-label={readOnly ? "查看课程大纲与教学蓝图" : "审阅课程页面大纲"}>
+    <motion.div animate={{ opacity: 1 }} className="fixed inset-0 z-[90] bg-stone-950/45 p-2 backdrop-blur-sm sm:p-4" exit={{ opacity: 0 }} initial={{ opacity: 0 }} role="dialog" aria-modal="true" aria-label={readOnly ? "查看课程大纲与教学蓝图" : "审阅课程页面大纲"}>
       <motion.div className="mx-auto flex h-full max-w-[1180px] flex-col overflow-hidden rounded-[18px] border border-white/70 bg-[#f8f7f3] shadow-[0_32px_90px_rgba(28,25,23,.28)]" layoutId="quick-course-outline-surface" transition={{ type: "spring", stiffness: 155, damping: 24, mass: .9 }}>
-        <header className="flex items-center justify-between gap-4 border-b border-stone-200 bg-white px-5 py-4">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-[.14em] text-blue-700">{readOnly ? "已保存的课程设计" : "快速生成已暂停"}</p>
-            <h2 className="mt-1 font-editorial text-xl font-semibold text-stone-950">{readOnly ? "课程大纲与教学蓝图" : "课程详细大纲"}</h2>
+        <header className="flex shrink-0 items-center justify-between gap-3 border-b border-stone-200 bg-white px-4 py-3 sm:px-5">
+          <div className="min-w-0">
+            <h2 className="font-editorial text-lg font-semibold text-stone-950">{readOnly ? "课程大纲与教学蓝图" : "课程详细大纲"}</h2>
             <p className="mt-1 text-xs text-stone-500">{readOnly
-              ? "查看页面安排、讲授内容与理解标准。后台生成会继续进行。"
+              ? "按小节查看页面安排与讲授内容。后台生成会继续进行。"
               : testMode
-              ? "请在完整大纲中选择最关心的一个知识小节；确认后仅生成这一小节供预览。"
-              : "保存后，后续课堂资源将严格按照这里确认的页面、互动与教师资源继续生成。"}</p>
+              ? "从目录选择一个完整知识小节，生成后预览。"
+              : "按小节审阅和修改，确认后继续生成整门课程。"}</p>
           </div>
           <button className="grid size-11 shrink-0 place-items-center rounded-full border border-stone-200 bg-white text-stone-500 transition hover:border-stone-400 hover:text-stone-900 disabled:opacity-50" disabled={saving} onClick={onClose} type="button" aria-label="缩小并返回快速生成卡片">
             <Minimize2 size={16} />
@@ -133,40 +168,44 @@ export function QuickOutlineReviewDialog({
             ))}
           </div>
         ) : null}
-        <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6" data-testid="outline-review-scroll-area">
+        <div className="relative flex min-h-0 flex-1 flex-col md:flex-row">
+          <button aria-expanded={directoryOpen} aria-controls="outline-section-directory" className="flex min-h-11 shrink-0 items-center gap-2 border-b border-stone-200 bg-white px-4 text-sm font-semibold text-[var(--pbl-teacher)] md:hidden" onClick={() => setDirectoryOpen(!directoryOpen)} type="button">
+            <List className="size-4" />小节目录 · {sectionSummaries.length}<ChevronDown className={`ml-auto size-4 transition ${directoryOpen ? "rotate-180" : ""}`} />
+          </button>
+          <nav aria-label={choosingTest ? "浏览与选择测试小节" : "课程小节目录"} className={`${directoryOpen ? "absolute inset-0 z-10 flex" : "hidden"} min-h-0 flex-col border-r border-stone-200 bg-white md:static md:flex md:w-64 md:shrink-0`} id="outline-section-directory">
+            <div className="shrink-0 border-b border-stone-100 p-3">
+              <div className="mb-2 flex items-center justify-between text-xs text-stone-500"><span>{sectionSummaries.length} 个小节 · {displayedOutlines.length} 页</span><button aria-label="收起小节目录" className="grid size-9 place-items-center rounded-lg hover:bg-stone-100 md:hidden" onClick={() => setDirectoryOpen(false)} type="button"><X className="size-4" /></button></div>
+              <label className="flex items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 focus-within:border-[var(--pbl-teacher)]">
+                <Search aria-hidden className="size-4 shrink-0 text-stone-400" />
+                <input aria-label="搜索小节或页面" className="min-h-11 min-w-0 flex-1 bg-transparent text-sm text-stone-800 outline-none" onChange={(event) => setSearch(event.target.value)} placeholder="搜索小节或页面" type="search" value={search} />
+              </label>
+            </div>
+            <div className="min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-2" data-testid="outline-section-list">
+              {filteredSections.length === 0 ? <p className="px-2 py-6 text-center text-sm text-stone-500">没有匹配的小节</p> : filteredSections.map((section) => (
+                <div className={`flex items-start gap-1 rounded-lg border ${activeSection?.id === section.id ? "border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)]" : "border-transparent hover:bg-stone-50"}`} key={section.id}>
+                  {choosingTest ? <label className="flex min-h-11 w-11 shrink-0 cursor-pointer items-center justify-center"><input aria-label={section.title} checked={selectedSection?.id === section.id} className="size-4 accent-[var(--pbl-teacher)]" disabled={!section.selectable || saving} name="test-section" onChange={() => selectTestSection(section.id)} type="radio" value={section.id} /></label> : null}
+                  <button aria-current={activeSection?.id === section.id ? "true" : undefined} aria-label={`查看${section.title}`} className="min-h-11 min-w-0 flex-1 rounded-lg px-3 py-3 text-left focus-visible:outline-2 focus-visible:outline-[var(--pbl-teacher)]" onClick={() => browseSection(section.id)} type="button">
+                    <span className="flex gap-2 text-sm font-semibold leading-5 text-stone-900"><span className="shrink-0 text-xs tabular-nums text-stone-400">{String(sectionSummaries.indexOf(section) + 1).padStart(2, "0")}</span><span className="line-clamp-2 min-w-0 break-words" title={section.title}>{section.title}</span></span>
+                    <span className="mt-1 block text-xs leading-5 text-stone-500">{section.pageCount} 页 · 约 {section.minutes} 分钟{selectedSection?.id === section.id ? <span className="ml-2 font-semibold text-[var(--pbl-teacher)]">已选测试</span> : null}</span>
+                    {choosingTest && !section.selectable ? <span className="mt-1 block text-xs leading-5 text-amber-700">小节不完整，暂不可测试</span> : null}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </nav>
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-5" data-testid="outline-review-scroll-area" ref={contentRef}>
           {refreshing ? <p className="mb-4 text-xs text-stone-500" role="status">正在读取最新课程设计…</p> : null}
           {refreshError ? <p className="mb-4 text-sm text-amber-700" role="alert">{refreshError}</p> : null}
-          {activeTab === "blueprint" ? <TeachingBlueprintDetails blueprint={blueprint} /> : <>
-          <section className="mb-5 space-y-3" aria-label="小节知识主线与理解标准">
-            <div>
-              <h3 className="text-sm font-semibold text-stone-950">{readOnly ? "小节讲授内容" : testMode ? "选择要测试的知识小节" : "先审阅整节讲授内容"}</h3>
-              <p className="mt-1 text-xs text-stone-500">{readOnly
-                ? "按知识小节查看核心解释、推理与理解标准，再展开具体页面。"
-                : testMode
-                ? "完整课程大纲保留在下方；本次仅生成所选小节的讲授、互动和检测页面。"
-                : "这里确认的是核心解释、推理与理解标准；下面再展开页面分工。"}</p>
-            </div>
-            {sectionSummaries.map((section) => (
-              <article className={`rounded-xl border bg-white p-4 shadow-sm ${!readOnly && testMode && selectedSectionId === section.id ? "border-stone-300 pbl-selected-surface" : "border-stone-200"}`} key={section.id}>
-                <div className="flex items-center justify-between gap-3">
-                  {testMode && !readOnly ? (
-                    <label className="flex cursor-pointer items-center gap-3 font-semibold text-stone-900">
-                      <input
-                        checked={selectedSectionId === section.id}
-                        className="size-4 accent-blue-700"
-                        disabled={!section.selectable || saving}
-                        name="test-section"
-                        onChange={() => { setSelectedSectionId(section.id); setError(undefined); }}
-                        type="radio"
-                        value={section.id}
-                      />
-                      {section.title}
-                    </label>
-                  ) : <h4 className="font-semibold text-stone-900">{section.title}</h4>}
-                  <span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-700">约 {section.minutes} 分钟</span>
-                </div>
-                {testMode && !readOnly ? <p className="mt-1 text-xs text-stone-500">{section.pageCount} 页{section.selectable ? "，包含讲授与节末检测" : "，缺少小节归属、讲授、节末检测或页面时长，暂不可选择"}</p> : null}
-                <div className="mt-3 grid gap-3 lg:grid-cols-2">
+          {activeSection ? <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0"><h3 className="break-words text-base font-semibold text-stone-950">{activeSection.title}</h3><p className="mt-1 text-xs text-stone-500">{activeSection.stage ? `${activeSection.stage} · ` : ""}{activeSection.pageCount} 页 · 约 {activeSection.minutes} 分钟</p></div>
+            {choosingTest ? <button className="min-h-11 shrink-0 rounded-lg border border-[var(--pbl-teacher-border)] bg-white px-3 text-sm font-semibold text-[var(--pbl-teacher)] disabled:opacity-50" disabled={!activeSection.selectable || saving} onClick={() => selectTestSection(activeSection.id)} type="button">{selectedSection?.id === activeSection.id ? "已选为测试小节" : "选择此小节测试"}</button> : null}
+          </div> : null}
+          {activeTab === "blueprint" ? <TeachingBlueprintDetails blueprint={blueprint} sectionId={activeSection?.id} /> : <>
+          {activeSection ? <section className="mb-4" aria-label="小节知识主线与理解标准">
+            {[activeSection].map((section) => (
+              <details className="rounded-xl border border-stone-200 bg-white p-4" key={section.id}>
+                <summary className="cursor-pointer text-sm font-semibold text-stone-800">讲授内容与理解标准</summary>
+                <div className="mt-4 grid gap-4 lg:grid-cols-2">
                   <div>
                     <p className="text-[11px] font-bold uppercase tracking-wide text-stone-500">知识主线与关键解释</p>
                     <ul className="mt-1.5 space-y-1 text-sm leading-6 text-stone-700">
@@ -181,7 +220,7 @@ export function QuickOutlineReviewDialog({
                     </ul>
                   </div>
                 </div>
-                {section.reasoning.length || section.examples.length ? (
+                {section.reasoning.length || section.examples.length || section.criteria?.misconceptions?.length ? (
                   <details className="mt-3 rounded-lg bg-stone-50 px-3 py-2 text-sm text-stone-700">
                     <summary className="cursor-pointer font-semibold text-stone-800">查看推理连接、例子与边界</summary>
                     {section.reasoning.map((item, index) => <p className="mt-2 leading-6" key={`${section.id}-reason-${index}`}>{item}</p>)}
@@ -189,14 +228,17 @@ export function QuickOutlineReviewDialog({
                     {(section.criteria?.misconceptions ?? []).map((item, index) => <p className="mt-2 leading-6" key={`${section.id}-misconception-${index}`}>典型误解：{item}</p>)}
                   </details>
                 ) : null}
-              </article>
+              </details>
             ))}
-          </section>
+          </section> : null}
+          {activeSection && activeSection.pages.length === 0 ? <p className="py-8 text-center text-sm text-stone-500">当前小节的页面大纲尚未生成，可先查看教学蓝图。</p> : null}
+          <div hidden={activeSection?.pages.length === 0}>
           <I18nProvider>
             <OutlinesEditor
               alwaysReview
               bare
               distinguishAudience
+              focusRequest={focusRequest}
               hideFooter
               hideHeader
               isLoading={saving}
@@ -207,9 +249,12 @@ export function QuickOutlineReviewDialog({
               onConfirm={() => void confirm()}
               outlines={displayedOutlines}
               scriptWorkspace
+              visibleOutlineIds={activeSection?.pages.map((page) => page.id)}
             />
           </I18nProvider>
+          </div>
           </>}
+        </div>
         </div>
         {readOnly ? (
           <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-stone-200 bg-white px-4 py-3 sm:px-6">
@@ -219,7 +264,8 @@ export function QuickOutlineReviewDialog({
         ) : <footer className="shrink-0 border-t border-stone-200 bg-white px-4 py-3 sm:px-6" aria-label="大纲确认操作">
           {error ? <p className="mb-3 rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700" role="alert">{error}</p> : null}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="text-xs text-stone-500">
+            <div className="min-w-0 text-xs text-stone-500">
+              {choosingTest ? <p className="mb-1 break-words font-semibold text-stone-800" aria-live="polite">{selectedSection ? `已选：${selectedSection.title} · ${selectedSection.pageCount} 页 · 约 ${selectedSection.minutes} 分钟` : "尚未选择测试小节"}</p> : null}
               {blockingCount > 0 ? (
                 <button className="font-semibold text-amber-700 underline underline-offset-2" onClick={jumpToFirstInvalidOutline} type="button">
                   {blockingCount} 个页面缺少标题，点击定位
@@ -227,7 +273,7 @@ export function QuickOutlineReviewDialog({
               ) : `${outlines.length} 个页面可确认`}
             </div>
             <button
-              className="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white transition hover:bg-[var(--pbl-teacher-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white transition hover:bg-[var(--pbl-teacher-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               disabled={saving || outlines.length === 0 || blockingCount > 0}
               onClick={() => void confirm()}
               type="button"

@@ -131,7 +131,7 @@ async function mockPreparation(page: Page, options: { initialSession?: Preparati
     const token = await new SignJWT({ role: 'teacher', sv: 1, username: 'e2e-preparation', displayName: '备课验收教师' }).setProtectedHeader({ alg: 'HS256' }).setSubject('e2e-teacher').setIssuer('openpbl').setAudience('openpbl-app').setIssuedAt().setExpirationTime('1h').sign(new TextEncoder().encode(secret));
     await page.context().addCookies([{ name: 'openpbl_teacher', value: token, domain: new URL(baseURL).hostname, path: '/', httpOnly: true, sameSite: 'Lax' }]);
   }
-  const course = { id: courseId, version: 1, name: '协同备课验收', subject: '', grade: '', hours: 1, status: 'draft', summary: '', drivingQuestion: '', stages: DEFAULT_STAGES, currentStageIndex: 0, students: [], resources: [], groups: [], createdAt: date, updatedAt: date, content: { pblOutline: '', knowledgePoints: [], lessonOutline: [], evaluationPlan: { dimensions: [], overallRubric: '' } } };
+  const course = { id: courseId, version: 1, name: '未命名课程', subject: '', grade: '', hours: 1, status: 'draft', summary: '', drivingQuestion: '', stages: DEFAULT_STAGES, currentStageIndex: 0, students: [], resources: [], groups: [], createdAt: date, updatedAt: date, content: { pblOutline: '', knowledgePoints: [], lessonOutline: [], evaluationPlan: { dimensions: [], overallRubric: '' } } };
   let session: PreparationSessionSnapshot | null = options.initialSession ?? null;
   let completedSession: PreparationSessionSnapshot | null = null;
   let job: Record<string, unknown> | null = null;
@@ -210,6 +210,20 @@ async function expectCompactMode(page: Page, selected: '导入交接包' | 'AI �
   }
 }
 
+async function expectCompactPreparationHeader(page: Page) {
+  await expect(page.getByText('未命名课程', { exact: true })).toHaveCount(0);
+  const title = page.getByRole('heading', { level: 1 });
+  const spacing = await title.evaluate((element) => {
+    const header = element.closest('header')!.getBoundingClientRect();
+    const navigation = document.querySelector('.pbl-platform-topbar')!.getBoundingClientRect();
+    const conversation = document.querySelector('[data-preparation-conversation]')?.getBoundingClientRect();
+    return { above: header.top - navigation.bottom, below: conversation?.width ? conversation.top - header.bottom : null };
+  });
+  expect(spacing.above).toBeGreaterThanOrEqual(0);
+  expect(spacing.above).toBeLessThanOrEqual(32);
+  if (spacing.below !== null) expect(spacing.below).toBeLessThanOrEqual(24);
+}
+
 async function expectCurrentWorkArea(page: Page, prompt: string) {
   await expect(page.getByRole('region', { name: '当前备课问题' }).getByRole('heading', { name: prompt, exact: true })).toBeInViewport({ ratio: 1 });
   await expect(page.getByRole('button', { name: '提交回答', exact: true })).toBeInViewport({ ratio: 1 });
@@ -252,6 +266,7 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     await expect(page.getByLabel('备课想法')).toBeHidden();
     await expect(page.getByLabel('上传课堂资源包')).toBeHidden();
     await expectUnifiedNavigation(page);
+    await expectCompactPreparationHeader(page);
     if (viewport.width >= 1024) {
       const left = await packageEntry.boundingBox();
       const right = await aiEntry.boundingBox();
@@ -290,6 +305,7 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     await expect(page.getByLabel('备课想法')).toHaveValue(followup);
     await expect(page.getByRole('heading', { level: 1, name: '选择备课方式', exact: true })).toHaveCount(0);
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
+    await expectCompactPreparationHeader(page);
     await page.screenshot({ path: info.outputPath('compact-preparation-mode.png'), animations: 'disabled' });
     await expect(page.getByText('这节课面向什么年级？', { exact: true })).toBeVisible();
     expect(result.discussionRequests).toHaveLength(1);
@@ -324,6 +340,10 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     await expect(review.getByRole('tabpanel', { name: '反思评价', exact: true })).toBeVisible();
     const settings = page.getByRole('region', { name: '生成设置', exact: true });
     await expect(settings).toBeVisible();
+    const whiteboard = settings.getByRole('button', { name: /互动白板：/ });
+    await expect(whiteboard).toHaveAttribute('aria-pressed', 'true');
+    await whiteboard.click();
+    await expect(whiteboard).toHaveAttribute('aria-pressed', 'false');
     expect(await settings.locator('summary').count()).toBe(0);
     const scope = settings.getByRole('radiogroup', { name: '生成范围', exact: true });
     const assessment = settings.getByRole('radiogroup', { name: '课堂检测', exact: true });
@@ -342,14 +362,14 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     const reviewPosition = await review.boundingBox();
     expect(settingsPosition!.y).toBeGreaterThanOrEqual(reviewPosition!.y + reviewPosition!.height);
     await expectUnifiedNavigation(page);
-    await settings.scrollIntoViewIfNeeded();
+    await whiteboard.evaluate((element) => element.scrollIntoView({ block: 'center', behavior: 'instant' }));
     await page.screenshot({ path: info.outputPath('complete-plan-generation-settings.png'), animations: 'disabled' });
     expect(result.generationRequests).toHaveLength(0);
     const geometry = await page.evaluate(() => ({ viewport: document.documentElement.clientWidth, content: document.documentElement.scrollWidth }));
     expect(geometry.content).toBeLessThanOrEqual(geometry.viewport + 1);
     await page.getByRole('button', { name: '确认方案并开始生成' }).click();
     await expect.poll(() => result.generationRequests.length).toBe(1);
-    expect(result.generationRequests[0]).toMatchObject({ preparationSessionId: 'preparation-1', preparationRevision: 3, generationMode: 'deep-interaction', assessmentMode: 'constructed-response', generationScope: 'full-course' });
+    expect(result.generationRequests[0]).toMatchObject({ preparationSessionId: 'preparation-1', preparationRevision: 3, generationMode: 'deep-interaction', assessmentMode: 'constructed-response', generationScope: 'full-course', options: expect.objectContaining({ enableInteractiveWhiteboard: false }) });
     expect(result.generationRequests[0]).not.toHaveProperty('resourcePackageId');
     expect(result.errors).toEqual([]);
     expect(result.unexpected).toEqual([]);

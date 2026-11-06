@@ -14,6 +14,7 @@ import type { EditorControlsProps } from './EditorControls';
 import { FloatingInsertToolbar } from './FloatingInsertToolbar';
 import { FloatingToolbar } from './FloatingToolbar';
 import { HintRail } from './HintRail';
+import { RelationshipFrameControls } from '@openmaic/components/canvas/relationship-frame-controls';
 
 interface EditShellProps {
   readonly scene: Scene;
@@ -107,6 +108,9 @@ export function EditShell({
       <SurfaceStateRunner key={scene.type} surface={surface} onChange={setState} />
       <Frame
         title={scene.title}
+        pageControls={scene.content?.type === 'slide' ? <RelationshipFrameControls
+          slide={scene.content.canvas} sceneId={scene.id} stageId={scene.stageId}
+        /> : undefined}
         leftRail={typeof leftRail === 'function'
           ? leftRail({ title: scene.title, history: state?.history, commands: state?.commands })
           : leftRail}
@@ -234,6 +238,7 @@ function surfaceStateEqual(a: SurfaceState, b: SurfaceState | null): boolean {
 
 interface FrameProps {
   readonly title: string;
+  readonly pageControls?: ReactNode;
   readonly commandPlacement: 'top' | 'navigation';
   readonly leftRail?: ReactNode;
   readonly history?: React.ComponentProps<typeof CommandBar>['history'];
@@ -247,6 +252,7 @@ interface FrameProps {
 
 function Frame({
   title,
+  pageControls,
   leftRail,
   history,
   commands,
@@ -288,7 +294,7 @@ function Frame({
           animate={cmdAnimate}
           transition={{ ...stepTransition, delay: prefersReducedMotion ? 0 : COMMANDBAR_DELAY }}
         >
-          <CommandBar title={title} history={history} commands={commands} trailing={trailing} />
+          <CommandBar title={title} history={history} commands={commands} trailing={<>{pageControls}{trailing}</>} />
         </motion.div>
       ) : null}
       leftSlot={
@@ -316,6 +322,7 @@ function Frame({
               <span className="font-semibold text-[#344A6A]">课堂画布</span>
               <span className="text-[#A9B1B3]">/</span>
               <span className="truncate text-[#5F6B76]">{title}</span>
+              <div className="ml-auto shrink-0">{pageControls}</div>
             </div>
           )}
           <div className={cn(

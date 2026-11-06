@@ -2,14 +2,18 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Page from "./page";
 
+const navigationSearch = vi.hoisted(() => ({ override: null as string | null }));
+
 vi.mock("next/navigation", () => ({
   useParams: () => ({ offeringId: "course-1" }),
-  useSearchParams: () => new URLSearchParams(window.location.search),
+  useSearchParams: () => new URLSearchParams(navigationSearch.override ?? window.location.search),
 }));
 vi.mock("@/components/platform/teacher-shell", () => ({
   TeacherPlatformPage: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,
   TeacherPlatformHeader: () => <nav>教师课程</nav>,
 }));
+
+vi.mock("@/components/platform/learning-profile", () => ({ LearningProfile: ({ enrollmentId, initialView }: { enrollmentId: string; initialView: string }) => <section aria-label="成长档案图表">{enrollmentId} · {initialView}</section> }));
 
 const summary = {
   offering: { id: "course-1", name: "设计思维", term: "秋季" },
@@ -30,6 +34,7 @@ const detail = {
 };
 
 beforeEach(() => {
+  navigationSearch.override = null;
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() })));
   window.history.replaceState(null, "", "/teacher/classes/course-1/students");
 });
@@ -85,6 +90,29 @@ async function readBlobBytes(blob: Blob): Promise<Uint8Array> {
 }
 
 describe("教师学生学习记录页面", () => {
+  it("ignores a delayed URL notification after a newer search input", async () => {
+    mockFetch();
+    render(<Page/>);
+    await screen.findByRole("heading", { name: "小林" });
+    fireEvent.change(screen.getByRole("textbox", { name: "搜索学生" }), { target: { value: "不存在的学生" } });
+    expect(await screen.findByText("没有符合条件的学生")).toBeVisible();
+    navigationSearch.override = "student=enrollment-1";
+    fireEvent.click(screen.getByRole("button", { name: "更多筛选" }));
+    expect(screen.getByRole("textbox", { name: "搜索学生" })).toHaveValue("不存在的学生");
+    expect(screen.getByText("没有符合条件的学生")).toBeVisible();
+    expect(new URLSearchParams(window.location.search).get("q")).toBe("不存在的学生");
+  });
+  it("opens the selected student's journey without changing the continuous roster", async () => {
+    mockFetch();
+    render(<Page/>);
+    await screen.findByRole("heading", { name: "小林" });
+    fireEvent.click(screen.getByRole("tab", { name: "学习历程" }));
+    expect(await screen.findByRole("region", { name: "成长档案图表" })).toHaveTextContent("enrollment-1 · timeline");
+    fireEvent.click(screen.getByRole("button", { name: /小王/ }));
+    expect(await screen.findByRole("heading", { name: "小王" })).toBeVisible();
+    await waitFor(() => expect(screen.getByRole("region", { name: "成长档案图表" })).toHaveTextContent("enrollment-2 · timeline"));
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("journey");
+  });
   it("shows real summary data and filters the list by attention and activity status", async () => {
     mockFetch();
     render(<Page/>);
@@ -99,7 +127,7 @@ describe("教师学生学习记录页面", () => {
     fireEvent.change(screen.getByLabelText("学习状态"), { target: { value: "completed" } });
     expect(await screen.findByText("没有符合条件的学生")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "小王" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("tab", { name: "学习概览" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "成长概览" })).not.toBeInTheDocument();
     expect(new URLSearchParams(window.location.search).get("student")).toBeNull();
     expect(screen.getByRole("button", { name: "导出当前结果" })).toBeDisabled();
   });
@@ -108,7 +136,7 @@ describe("教师学生学习记录页面", () => {
     mockFetch();
     render(<Page/>);
     await screen.findByRole("heading", { name: "小林" });
-    fireEvent.click(screen.getByRole("tab", { name: "提交记录" }));
+    fireEvent.click(screen.getByRole("tab", { name: "活动提交" }));
     expect(await screen.findByText("你选择什么？")).toBeInTheDocument();
     expect(screen.getByText("校园环境")).toBeInTheDocument();
   });
@@ -123,7 +151,7 @@ describe("教师学生学习记录页面", () => {
     }) : fallback(input, init));
     render(<Page/>);
     await screen.findByRole("heading", { name: "小林" });
-    fireEvent.click(screen.getByRole("tab", { name: "提交记录" }));
+    fireEvent.click(screen.getByRole("tab", { name: "活动提交" }));
     expect(await screen.findByText("项目学习需要持续探究。")).toBeInTheDocument();
     expect(screen.getByText("正确")).toBeInTheDocument();
     expect(screen.getByText("学习体验")).toBeInTheDocument();
@@ -303,7 +331,7 @@ describe("教师学生学习记录页面", () => {
     });
     render(<Page/>);
     await screen.findByRole("heading", { name: "小林" });
-    fireEvent.click(screen.getByRole("tab", { name: "提交记录" }));
+    fireEvent.click(screen.getByRole("tab", { name: "活动提交" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("提交历史暂时不可用");
     expect(screen.queryByText("该活动暂无提交记录")).not.toBeInTheDocument();
     const failedAttempts = attempts;
@@ -338,7 +366,7 @@ describe("教师学生学习记录页面", () => {
     render(<Page/>);
     const drawer = await screen.findByRole("dialog", { name: "学生学习档案" });
     expect(within(drawer).getByRole("heading", { name: "小王" })).toBeInTheDocument();
-    expect(within(drawer).getByRole("tab", { name: "提交记录" })).toHaveAttribute("aria-selected", "true");
+    expect(within(drawer).getByRole("tab", { name: "活动提交" })).toHaveAttribute("aria-selected", "true");
     expect(await within(drawer).findByText("校园环境")).toBeInTheDocument();
     expect(fetcher.mock.calls.some(([input]) => String(input).includes("enrollment-1"))).toBe(false);
   });

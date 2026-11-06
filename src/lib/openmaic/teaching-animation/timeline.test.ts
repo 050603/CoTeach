@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { SpeechAction } from '../types/action';
 import { animationManuscriptFingerprint } from './resource';
 import type { TeachingAnimationResource } from './types';
-import { planTeachingAnimations, teachingAnimationAt, teachingAnimationExitAtPhraseEnd } from './timeline';
+import { initialTeachingAnimationFrame, planTeachingAnimations, teachingAnimationAt, teachingAnimationExitAtPhraseEnd } from './timeline';
 import { sampleTeachingAnimationNodeStates } from './html-scene';
 
 const speech: SpeechAction = { id: 's', type: 'speech', text: '先看条件再作变换最后返回', audioDurationSec: 6,
@@ -24,6 +24,28 @@ const htmlResource = (): TeachingAnimationResource => ({ ...resource, version: 2
     states: [{ nodeId: 'condition' }, ...(index ? [{ nodeId: 'result' }] : [])] })) });
 
 describe('independent resource media timeline', () => {
+  it('holds the initial frame and the last reached resource only for full-animation pages', () => {
+    const first = { ...structuredClone(resource), beats: structuredClone(resource.beats.slice(0, 1)), exit: bind('再作') };
+    first.beats[0].speechAnchor = { quote: '条件' };
+    const second = { ...structuredClone(resource), id: 'second', beats: structuredClone(resource.beats.slice(1)), exit: bind('最后返回') };
+    second.beats[0].speechAnchor = { quote: '变换' };
+    const timeline = planTeachingAnimations({ actions: [speech], teachingAnimations: [first, second], teachingSurface: 'animation' });
+    expect(initialTeachingAnimationFrame(timeline)).toMatchObject({ resource: { id: first.id }, beatIndex: 0, progress: 0 });
+    const before = teachingAnimationAt(timeline, { speechId: speech.id, position: 0, unit: 'character' });
+    expect(before.cursor).toMatchObject({ resource: { id: first.id }, beatIndex: 0, progress: 0 });
+    expect(before.history).toEqual([]);
+    const gap = teachingAnimationAt(timeline, { speechId: speech.id, position: 5, unit: 'character' });
+    expect(gap.cursor).toMatchObject({ resource: { id: first.id }, beatIndex: 0, progress: 1 });
+    expect(gap.history.map(({ resource }) => resource.id)).toEqual([first.id]);
+    const later = teachingAnimationAt(timeline, { speechId: speech.id, position: 7, unit: 'character' });
+    expect(later.cursor?.resource.id).toBe(second.id);
+    const backwards = teachingAnimationAt(timeline, { speechId: speech.id, position: 0, unit: 'character' });
+    expect(backwards.cursor).toEqual(before.cursor);
+    expect(backwards.history).toEqual([]);
+    const ordinary = planTeachingAnimations({ actions: [speech], teachingAnimations: [first, second] });
+    expect(teachingAnimationAt(ordinary, { speechId: speech.id, position: 0, unit: 'character' }).cursor).toBeNull();
+    expect(teachingAnimationAt(ordinary, { speechId: speech.id, position: 5, unit: 'character' }).cursor).toBeNull();
+  });
   it('carries the real event length so a selected 300ms action settles during a long spoken event', () => {
     const html = htmlResource(); html.actionPolicy = 'authored-v1';
     html.beats[0].actions = [{ nodeId: 'condition', effect: 'pop', reason: '识别当前条件', at: 0, durationMs: 300 }];

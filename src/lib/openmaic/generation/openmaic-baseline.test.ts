@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { buildOutlinePrompt as buildUpstreamOutlinePrompt } from '@openmaic/generation';
-import type { SceneOutline } from '@openmaic/lib/types/generation';
+import type { SceneOutline, UserRequirements } from '@openmaic/lib/types/generation';
 import { closeSpatialMeasurementBrowser, measureAuthoredSlideText } from './slide-spatial-measurement';
 import {
   adaptOutlineToOpenMaicBaseline,
@@ -91,11 +91,11 @@ describe('pinned OpenMAIC generation baseline', () => {
     }).keyPoints).toEqual(['相同事实', '相同事实']);
   });
 
-  it('builds the same one-click outline prompt as the upstream package', () => {
+  it('keeps the ordinary one-click outline prompt identical to the upstream package', () => {
     const requirements = {
       requirement: '为初中生讲解随机抽样',
       userNickname: 'Learner',
-      generationMode: 'deep-interaction' as const,
+      generationMode: 'standard' as const,
       teachingSourceContext: 'CoTeach-only source',
     };
     const context = {
@@ -109,6 +109,56 @@ describe('pinned OpenMAIC generation baseline', () => {
         context,
       ),
     );
+  });
+
+  it.each([
+    { generationMode: 'deep-interaction' as const },
+    { interactiveMode: true },
+    { generationMode: 'deep-interaction' as const, interactiveMode: false },
+  ])('applies deep interaction to both prompt inspection and the actual outline request: %j', async (mode) => {
+    const requirements: UserRequirements = { requirement: '让学生改变抽样次数并比较估计值的波动', ...mode };
+    const context = { pdfText: '抽样资料原文', imageGenerationEnabled: true };
+    const prompts = buildOpenMaicBaselineOutlinePrompt(requirements, context);
+    const ordinary = buildOpenMaicBaselineOutlinePrompt({ ...requirements, generationMode: 'standard' }, context);
+    expect(prompts.user).toBe(ordinary.user);
+    expect(prompts.system.startsWith(ordinary.system)).toBe(true);
+    expect(prompts.system).toContain('Teacher-selected deep interaction');
+    expect(prompts.system).toContain('visible consequence of changing it');
+    expect(prompts.system).toContain('no fixed scene quota');
+    expect(prompts.system).toContain('Keep mastery assessment in quiz scenes');
+
+    const planned: SceneOutline = { id: 'sample-experiment', type: 'interactive', title: '观察抽样波动',
+      description: '改变抽样次数，比较估计值的波动并说明规律。', keyPoints: ['抽样次数与波动'], order: 0,
+      widgetType: 'simulation', widgetOutline: { concept: '抽样波动', keyVariables: ['抽样次数'] },
+      interactiveConfig: { conceptName: '抽样波动', conceptOverview: '比较不同抽样次数下的样本均值分布。',
+        designIdea: '改变抽样次数，更新样本均值分布并比较结果。' } };
+    const ai = vi.fn().mockResolvedValue(JSON.stringify({ languageDirective: '中文', outlines: [planned] }));
+    const result = await generateOpenMaicBaselineOutlines(requirements, context.pdfText, undefined, ai,
+      { imageGenerationEnabled: context.imageGenerationEnabled });
+    expect(ai).toHaveBeenCalledOnce();
+    expect({ system: ai.mock.calls[0]?.[0], user: ai.mock.calls[0]?.[1] }).toEqual(prompts);
+    expect(result.success).toBe(true);
+    expect(result.data?.outlines).toMatchObject([{ type: 'interactive', widgetType: 'simulation',
+      widgetOutline: planned.widgetOutline, interactiveConfig: { designIdea: planned.interactiveConfig!.designIdea } }]);
+  });
+
+  it.each([
+    {},
+    { generationMode: 'standard' as const },
+    { interactiveMode: false },
+    { generationMode: 'standard' as const, interactiveMode: true },
+  ])('preserves ordinary planning and its valuable interactions when deep mode is disabled: %j', async (mode) => {
+    const requirements: UserRequirements = { requirement: '理解变量关系', ...mode };
+    const prompts = buildOpenMaicBaselineOutlinePrompt(requirements);
+    expect(prompts).toEqual(buildUpstreamOutlinePrompt({ requirement: requirements.requirement }));
+    const ai = vi.fn().mockResolvedValue(JSON.stringify({ languageDirective: '中文', outlines: [{
+      id: 'useful-interaction', type: 'interactive', title: '变量实验', description: '改变变量并比较结果。',
+      keyPoints: ['变量关系'], order: 0, widgetType: 'simulation', widgetOutline: { concept: '变量关系' },
+      interactiveConfig: { designIdea: '改变输入并比较输出。' },
+    }] }));
+    const result = await generateOpenMaicBaselineOutlines(requirements, undefined, undefined, ai);
+    expect({ system: ai.mock.calls[0]?.[0], user: ai.mock.calls[0]?.[1] }).toEqual(prompts);
+    expect(result.data?.outlines).toMatchObject([{ type: 'interactive', widgetType: 'simulation' }]);
   });
 
   it('returns the upstream outline without manufacturing a page-level quiz', async () => {

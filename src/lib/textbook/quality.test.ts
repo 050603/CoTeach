@@ -23,4 +23,10 @@ describe("textbook evidence quality", () => {
     expect(textbookBlockSourceLocation({ pageNumber: "13", bbox: [0.1, 0.2, 0.9, 0.5] })).toEqual({});
     expect(textbookBlockSourceLocation(null)).toEqual({});
   });
+
+  it("keeps Markdown source lines in course evidence and rejects invalid ranges", () => {
+    expect(textbookBlockSourceLocation({ sourceType: "MARKDOWN", startLine: 4, endLine: 9 })).toEqual({ sourceType: "MARKDOWN", startLine: 4, endLine: 9 });
+    expect(textbookBlockSourceLocation({ startLine: 0, endLine: 9 })).toEqual({});
+    expect(textbookBlockSourceLocation({ startLine: 4, endLine: 3 })).toEqual({ startLine: 4 });
+  });
 });

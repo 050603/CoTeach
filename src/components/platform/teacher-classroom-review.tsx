@@ -11,6 +11,7 @@ import type { Course } from "@/lib/session/types";
 import { StudentProjectReview } from "./student-project-review";
 import { TeacherProjectCollaboration } from "./teacher-project-collaboration";
 import type { CollaborationRecord } from "@/lib/platform/teacher-collaboration-records";
+import { useRecordTab } from "@/lib/platform/use-record-tab";
 import styles from "./teacher-classroom-review.module.css";
 
 export type TeacherClassroomReviewRecord = {
@@ -67,8 +68,18 @@ function ReadError({ message, retry }: { message: string; retry: () => void }) {
 
 export function TeacherClassroomReview({ record }: { record: TeacherClassroomReviewRecord }) {
   const { data: course, error, loading, refresh } = useTeacherRecord(`/api/courses?courseId=${encodeURIComponent(record.instance.id)}`, readCourse);
-  const [tab, setTab] = useState<"process" | "answers" | "project" | "evaluation">("process");
+  const [tab, setTab] = useRecordTab("process", ["process", "answers", "project", "evaluation"] as const);
   const [collaborationOpen, setCollaborationOpen] = useState(false);
+  useEffect(() => {
+    const stage = new URLSearchParams(window.location.search).get("stage");
+    if (!course || tab !== "process" || !course.stages.some(item => item.key === stage)) return;
+    const frame = requestAnimationFrame(() => {
+      const target = document.getElementById(`record-stage-${stage}`);
+      target?.scrollIntoView?.({ block: "nearest" });
+      target?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [course, tab]);
   const student = course?.students.find(item => item.id === record.student.id);
   const classroomId = course?.aiLearningClassroomId || course?.content._openmaicClassroomId;
   const progress = course?.aiLearningProgress?.[record.student.id];
@@ -96,7 +107,7 @@ export function TeacherClassroomReview({ record }: { record: TeacherClassroomRev
               const value = student?.stageProgress?.[stage.key];
               const saved = typeof value === "number" && Number.isFinite(value);
               const percent = saved ? Math.max(0, Math.min(100, value)) : 0;
-              return <li key={stage.key}><span className={styles.number}>{String(index + 1).padStart(2, "0")}</span><div><h3>{stage.label}</h3><div className={styles.track} role={saved ? "progressbar" : undefined} aria-label={saved ? stage.label : undefined} aria-valuenow={saved ? percent : undefined} aria-valuemin={saved ? 0 : undefined} aria-valuemax={saved ? 100 : undefined}><span style={{ width: `${percent}%` }} /></div></div><span className={styles.progressLabel}>{saved ? percent >= 100 ? "已完成" : `${Math.round(percent)}%` : "暂无进度记录"}</span></li>;
+              return <li id={`record-stage-${stage.key}`} tabIndex={-1} key={stage.key}><span className={styles.number}>{String(index + 1).padStart(2, "0")}</span><div><h3>{stage.label}</h3><div className={styles.track} role={saved ? "progressbar" : undefined} aria-label={saved ? stage.label : undefined} aria-valuenow={saved ? percent : undefined} aria-valuemin={saved ? 0 : undefined} aria-valuemax={saved ? 100 : undefined}><span style={{ width: `${percent}%` }} /></div></div><span className={styles.progressLabel}>{saved ? percent >= 100 ? "已完成" : `${Math.round(percent)}%` : "暂无进度记录"}</span></li>;
             })}</ol><p className={styles.note}>阶段进度表示完成情况，不能代替知识掌握程度或评价分数。</p>
           </section>
           <section className={styles.section} aria-label="课堂知识学习"><div className={styles.sectionHeading}><div><h2>课堂知识学习</h2><p>已保存 {attempts.length} 个小节的首次作答。</p></div><button className={styles.button} type="button" onClick={() => setTab("answers")}>查看课堂作答</button></div>

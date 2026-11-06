@@ -1,6 +1,7 @@
-import type { PPTElement, PPTLineElement, PPTShapeElement, PPTTextElement } from '@openmaic/dsl';
+import type { PPTElement, PPTLineElement, PPTShapeElement, PPTTextElement, RelationshipPresentation } from '@openmaic/dsl';
 import type { DiagramPlan, DiagramSequenceGroup } from './outline-types.js';
 import { TextLayoutError } from './text-layout-compiler.js';
+import { compileRelationshipAlternative, diagramRelationshipPresentation, RelationshipLayoutError, type RelationshipEdge } from './relationship-layout.js';
 
 /** A planned relationship with a slide-local container chosen during first-pass authoring. */
 export interface DiagramComponent extends DiagramPlan {
@@ -52,6 +53,7 @@ interface SequencePosition {
   groupLabels?: Array<{ id: string; text: string; rect: Rect }>;
   /** Each independent sequence retains its own routing geometry and bounds. */
   groupPositions?: Array<{ nodeIds: string[]; position: SequencePosition; bounds: Rect }>;
+  graphLaneReserve?: number;
 }
 
 export interface DiagramAllocation { width: number; height: number }
@@ -76,6 +78,14 @@ export interface MeasuredDiagramCompilerOptions {
   retainDraftOnAllocationFailure?: boolean;
   /** Previously measured choices for this complete plan, including annotation. */
   feasibleAllocations?: readonly DiagramAllocation[];
+  /** Host-verified free page rectangles; tried strictly before alternatives. */
+  reallocationCandidates?: readonly { left: number; top: number; width: number; height: number }[];
+  /** Retain compiler-owned semantic mappings and frame visibility with the page. */
+  onPresentation?: (presentation: RelationshipPresentation) => void;
+  /** Same-page frames require a host which persists onPresentation. */
+  allowPhases?: boolean;
+  /** Adopt bounded native typography at 18/16px before changing graph form. */
+  allowFontReduction?: boolean;
   /** Review diagnostics; strict native allocation failures are still thrown. */
   onDiagnostic?: (detail: string) => void;
 }
@@ -106,19 +116,38 @@ export class DiagramAllocationError extends Error {
   }
 }
 
+export type DiagramValidationCode = 'diagram-topology' | 'diagram-node-identity' | 'diagram-edge-endpoint'
+  | 'diagram-edge-identity' | 'diagram-group-membership' | 'diagram-contract';
+
+/** Source errors cannot be fixed by trying another rectangle or page request. */
+export class DiagramValidationError extends Error {
+  readonly stage = 'diagram';
+  constructor(readonly code: DiagramValidationCode, message: string, readonly artifactId?: string) {
+    super(`Invalid diagram component: ${message}`);
+    this.name = 'DiagramValidationError';
+  }
+}
+
+export class DiagramGeometryError extends Error {
+  readonly code = 'diagram-geometry';
+  readonly stage = 'diagram';
+  constructor(message: string) { super(`Invalid diagram component: ${message}`); this.name = 'DiagramGeometryError'; }
+}
+
+function geometryMessage(message: string): boolean {
+  return /^(?:node label .* (?:cannot fit|exceeds|leaves an orphan)|readable diagram nodes do not fit|(?:sequence|branch|graph|cycle|parallel sequence) (?:nodes|groups|edge labels).* (?:do not fit|overlap)|diagram (?:container lies outside|edge exceeds|edge crosses)|a (?:branch|graph) edge crosses|edge label (?:.* is too long|exceeds|overlaps)|the complete directional graph could not be rendered)/u.test(message);
+}
+
 function isDiagramFitError(error: unknown): error is Error {
-  if (!(error instanceof Error)) return false;
-  // Dynamic ESM and CJS hosts may load separate copies of TextLayoutError.
-  // Retain the stable error contract rather than depending on class identity.
-  return error instanceof TextLayoutError
-    || (error.name === 'TextLayoutError' && error.message.startsWith('Text layout:'))
-    || error.message.startsWith('Invalid diagram component:');
+  return isDiagramGeometryError(error);
 }
 
 function isDiagramGeometryError(error: unknown): error is Error {
   if (!(error instanceof Error)) return false;
-  if (error instanceof TextLayoutError || error.name === 'TextLayoutError' && error.message.startsWith('Text layout:')) return true;
-  return /^Invalid diagram component: (?:node label .* (?:cannot fit|exceeds|leaves an orphan)|readable diagram nodes do not fit|(?:sequence|branch|cycle|parallel sequence) (?:nodes|groups|edge labels).* (?:do not fit|overlap)|diagram (?:container lies outside|edge exceeds|edge crosses)|a branch edge crosses|edge label (?:.* is too long|exceeds|overlaps))/u.test(error.message);
+  // Preserve this contract across ESM/CJS copies of the package.
+  return error instanceof DiagramGeometryError || 'code' in error && error.code === 'diagram-geometry'
+    || error instanceof TextLayoutError || error.name === 'TextLayoutError' && error.message.startsWith('Text layout:')
+    || error.name !== 'DiagramValidationError' && geometryMessage(error.message.replace(/^Invalid diagram component: /u, ''));
 }
 
 const NODE_FONT_SIZE = 20;
@@ -150,7 +179,13 @@ export function normalizeDiagramComponent(value: unknown): unknown {
 }
 
 function fail(message: string): never {
-  throw new Error(`Invalid diagram component: ${message}`);
+  if (geometryMessage(message)) throw new DiagramGeometryError(message);
+  const code: DiagramValidationCode = /unknown|identical node|source and destination/u.test(message) ? 'diagram-edge-endpoint'
+    : /duplicate directed edge/u.test(message) ? 'diagram-edge-identity'
+    : /node id|unique id|every node needs/u.test(message) ? 'diagram-node-identity'
+    : /group/u.test(message) ? 'diagram-group-membership'
+    : /topology|branch|cycle|sequence cross-links/u.test(message) ? 'diagram-topology' : 'diagram-contract';
+  throw new DiagramValidationError(code, message);
 }
 
 function finitePositive(value: unknown): value is number {
@@ -253,6 +288,11 @@ function makeText(
 function makeNode(node: PositionedNode, component: DiagramComponent, fontName: string, fontSize = NODE_FONT_SIZE): PPTShapeElement {
   const steps = component.presentation === 'steps';
   const horizontalSteps = steps && component.orientation === 'horizontal';
+  // Compact profiles already adopted their own vertical padding during real
+  // text layout. Carry that feasible line box to the renderer instead of
+  // silently restoring its 10px default (a 37px, 20px label needs 6px).
+  const bodyHeight = node.rect.height - (horizontalSteps ? 36 : 0);
+  const padding = steps ? 0 : Math.max(0, Math.min(10, (bodyHeight - node.lines.length * fontSize * 1.25) / 2));
   return {
     id: `${component.id}-node-${node.id}`, type: 'shape', ...node.rect,
     ...(horizontalSteps ? { top: node.rect.top + 36, height: node.rect.height - 36 }
@@ -265,6 +305,7 @@ function makeNode(node: PositionedNode, component: DiagramComponent, fontName: s
       defaultFontName: fontName,
       defaultColor: component.textColor ?? '#30343A',
       align: 'middle', lineHeight: 1.25, paragraphSpace: 0,
+      padding,
     },
   };
 }
@@ -278,7 +319,7 @@ function makeStepNumber(node: PositionedNode, index: number, component: DiagramC
     viewBox: [100, 100], path: 'M 50 0 A 50 50 0 1 1 50 100 A 50 50 0 1 1 50 0 Z', fixedRatio: true,
     fill: component.nodeFill ?? '#EFF6FF', outline: { color: component.accentColor ?? '#1E3A8A', width: 1, style: 'solid' },
     text: { content: `<p style="margin:0;text-align:center;font-family:${escapeHtml(fontName)};font-size:16px;font-weight:700;line-height:1.25">${index + 1}</p>`,
-      defaultFontName: fontName, defaultColor: component.textColor ?? '#1E3A8A', align: 'middle', lineHeight: 1.25, paragraphSpace: 0 } };
+      defaultFontName: fontName, defaultColor: component.textColor ?? '#1E3A8A', align: 'middle', lineHeight: 1.25, paragraphSpace: 0, padding: 0 } };
 }
 
 function makeLine(id: string, start: Point, end: Point, color: string, controls?: [Point, Point], feedback = false): PPTLineElement {
@@ -295,6 +336,7 @@ function makeLine(id: string, start: Point, end: Point, color: string, controls?
 /** Recognize complete explicit chains without turning partial label metadata
  * into missing steps. Legacy sequences with feedback retain adjacency rules. */
 export function resolveDiagramSequenceGroups(plan: DiagramPlan): DiagramSequenceGroup[] | undefined {
+  plan = normalizeDiagramEdgeEndpoints(plan);
   if (plan.sequenceGroups !== undefined) {
     if (plan.topology !== 'sequence' || !Array.isArray(plan.sequenceGroups) || !plan.sequenceGroups.length) fail('sequenceGroups require a sequence with nonempty independent groups');
     const known = new Set(plan.nodes.map((node) => node.id));
@@ -341,9 +383,11 @@ export function resolveDiagramSequenceGroups(plan: DiagramPlan): DiagramSequence
 }
 
 function parseEdges(component: DiagramPlan): DirectedEdge[] {
+  if (!component || !DIAGRAM_TOPOLOGIES.includes(component.topology)) fail('topology must be sequence, cycle, branch or graph');
+  if (component.graphGroups !== undefined && component.topology !== 'graph') fail('graphGroups require graph topology');
   const nodes = component.nodes;
-  if (!Array.isArray(nodes) || nodes.length < (component.topology === 'cycle' ? 3 : 2) || nodes.length > 12) {
-    fail('the topology requires 2–12 sequence/branch nodes or 3–12 cycle nodes');
+  if (!Array.isArray(nodes) || nodes.length < (component.topology === 'cycle' ? 3 : 2)) {
+    fail('the topology requires 2–12 sequence/branch/graph nodes or 3–12 cycle nodes');
   }
   const ids = new Set<string>();
   for (const node of nodes) {
@@ -355,13 +399,25 @@ function parseEdges(component: DiagramPlan): DirectedEdge[] {
   const supplied = new Map<string, string | undefined>();
   const extra: DirectedEdge[] = [];
   for (const edge of component.edges ?? []) {
-    if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string' || !ids.has(edge.from) || !ids.has(edge.to) || edge.from === edge.to) fail('an edge references an unknown or identical node');
+    if (!edge || typeof edge.from !== 'string' || typeof edge.to !== 'string' || !ids.has(edge.from) || !ids.has(edge.to) || edge.from === edge.to && component.topology !== 'graph') fail('an edge references an unknown or identical node');
     if (edge.label !== undefined && (typeof edge.label !== 'string' || !edge.label.trim())) fail('edge labels must be nonempty strings');
     const key = `${edge.from}\u0000${edge.to}`;
     if (supplied.has(key)) fail('duplicate directed edge');
     supplied.set(key, edge.label);
   }
+  if (nodes.length > 12) fail('graph nodes do not fit the single-page contract of at most 12 nodes');
+  if (component.topology === 'graph') {
+    if (component.sequenceGroups !== undefined) fail('sequenceGroups require sequence topology; use graphGroups for independent directed graphs');
+    if (!supplied.size) fail('graph topology requires explicit directed edges');
+    const edges = [...supplied].map(([key, label]) => {
+      const [from, to] = key.split('\u0000');
+      return { from: from!, to: to!, label, feedback: false };
+    });
+    validateGraphGroups(component, edges);
+    return graphEdges(component, edges);
+  }
   if (component.topology === 'branch') {
+    if (component.sequenceGroups !== undefined) fail('sequenceGroups require sequence topology');
     if (!supplied.size) fail('a branch requires explicit directed edges');
     const edges = [...supplied].map(([key, label]) => {
       const [from, to] = key.split('\u0000');
@@ -409,20 +465,186 @@ function parseEdges(component: DiagramPlan): DirectedEdge[] {
   return [...required, ...extra];
 }
 
+export const DIAGRAM_TOPOLOGIES = ['sequence', 'cycle', 'branch', 'graph'] as const;
+export const DIAGRAM_AUTHORING_CONTRACT = `Use topology=graph for new explicit directed relationships: provide all real nodes and every edge, including choices, loop returns and loop exits. Endpoints reference node IDs, never renderer ports or coordinates. Independent graphs require graphGroups:[{id,label,nodeIds}], with each node assigned exactly once and no cross-group edge; group membership never implies order. The host chooses readable geometry and connection points. Existing sequence adjacency/feedback, cycle rings and explicit branch DAGs keep their saved contracts. Never invent a shared root, adjacent transition or missing edge; never delete a node, condition or return relationship to fit.`;
+
+/** Common directed-edge vocabulary is equivalent only when both supplied
+ * spellings agree exactly. Return a copy; the paid response stays untouched. */
+export function normalizeDiagramEdgeEndpoints<T>(plan: T, artifactId?: string): T {
+  if (!plan || typeof plan !== 'object' || !('edges' in plan) || !Array.isArray(plan.edges)) return plan;
+  let changed = false;
+  const edges = plan.edges.map((edge: unknown) => {
+    if (!edge || typeof edge !== 'object' || Array.isArray(edge)) return edge;
+    const raw = edge as Record<string, unknown>;
+    if (raw.source === undefined && raw.target === undefined) return edge;
+    const endpoint = (key: 'from' | 'to', alias: 'source' | 'target') => {
+      if (raw[alias] !== undefined && (typeof raw[alias] !== 'string'
+        || raw[key] !== undefined && raw[key] !== raw[alias])) {
+        throw new DiagramValidationError('diagram-edge-endpoint', `edge ${key} and ${alias} must identify the same node`, artifactId);
+      }
+      return raw[key] ?? raw[alias];
+    };
+    const from = endpoint('from', 'source'), to = endpoint('to', 'target');
+    const { source: _source, target: _target, ...rest } = raw;
+    changed = true;
+    return { ...rest, from, to };
+  });
+  return changed ? { ...plan, edges } : plan;
+}
+
+/** The authoritative structural contract, before measurement or provider calls. */
+export function validateDiagramPlan(plan: DiagramPlan, artifactId?: string): void {
+  try {
+    plan = normalizeDiagramEdgeEndpoints(plan, artifactId);
+    parseEdges(plan);
+    if (plan.annotation !== undefined && typeof plan.annotation !== 'string') fail('annotation must be text');
+  } catch (error) {
+    if (artifactId && error instanceof DiagramValidationError) {
+      throw new DiagramValidationError(error.code, error.message.replace(/^Invalid diagram component: /u, ''), artifactId);
+    }
+    throw error;
+  }
+}
+
+/** Only vocabulary mistakes with a complete, unambiguous edge set are projected.
+ * Legacy sequence adjacency, labels, node identities and saved source stay intact. */
+export function normalizeDiagramPlan<T extends DiagramPlan>(plan: T, onDiagnostic?: (detail: string) => void, artifactId?: string): T {
+  const normalized = projectExplicitBranchDiagram(normalizeDiagramEdgeEndpoints(plan, artifactId), onDiagnostic);
+  validateDiagramPlan(normalized, artifactId);
+  return normalized;
+}
+
+/** Accept a source-level repair only when its executable graph retains every
+ * existing teaching node and already-valid relationship. Unknown endpoints
+ * need a source-grounded replacement; they are never inferred here. */
+export function validateDiagramRepair(original: DiagramPlan, candidate: DiagramPlan): DiagramPlan {
+  original = normalizeDiagramEdgeEndpoints(original);
+  const repaired = normalizeDiagramPlan(candidate);
+  if (original.nodes.length !== repaired.nodes.length || original.nodes.some((node) =>
+    !repaired.nodes.some((replacement) => replacement.id === node.id && replacement.label === node.label))) {
+    fail('repair must preserve every original node id and label');
+  }
+  const known = new Set(original.nodes.map((node) => node.id));
+  const inferred: Array<{ from: string; to: string; label?: string }> = [];
+  if (original.topology === 'sequence' || original.topology === 'cycle') {
+    // The saved legacy contract owns adjacency too. Moving its repair to an
+    // explicit graph must not silently drop previously implied valid steps.
+    let groups: DiagramSequenceGroup[] | undefined;
+    let knownMembership = original.sequenceGroups === undefined;
+    try { groups = resolveDiagramSequenceGroups(original); knownMembership = true; } catch { /* Invalid memberships need source repair. */ }
+    const chains = groups?.map((group) => group.nodeIds) ?? (knownMembership ? [original.nodes.map((node) => node.id)] : []);
+    for (const chain of chains) for (let index = 0; index < chain.length - (original.topology === 'cycle' ? 0 : 1); index += 1) {
+      const from = chain[index]!, to = chain[(index + 1) % chain.length]!;
+      const supplied = original.edges?.find((edge) => edge.from === from && edge.to === to);
+      inferred.push({ from, to, ...(supplied?.label ? { label: supplied.label } : {}) });
+    }
+  }
+  const actual = parseEdges(repaired);
+  for (const edge of [...original.edges ?? [], ...inferred]) {
+    if (!known.has(edge.from) || !known.has(edge.to) || edge.from === edge.to && original.topology !== 'graph') continue;
+    if (!actual.some((replacement) => replacement.from === edge.from && replacement.to === edge.to
+      && replacement.label === edge.label)) fail('repair must preserve every valid original directed edge and label');
+  }
+  const validOriginal = (original.edges ?? []).filter((edge) => known.has(edge.from) && known.has(edge.to)
+    && (edge.from !== edge.to || original.topology === 'graph'));
+  const invalid = [...new Map((original.edges ?? []).filter((edge) => !known.has(edge.from) || !known.has(edge.to)
+    || edge.from === edge.to && original.topology !== 'graph').map((edge) => [JSON.stringify(edge), edge])).values()];
+  const replacements = actual.filter((edge) => !validOriginal.some((previous) => previous.from === edge.from
+    && previous.to === edge.to && previous.label === edge.label));
+  for (const broken of invalid) {
+    const index = replacements.findIndex((edge) => (!known.has(broken.from) || edge.from === broken.from)
+      && (!known.has(broken.to) || edge.to === broken.to) && edge.label === broken.label);
+    if (index < 0) fail('repair must resolve every invalid directed edge without removing its known endpoint or label');
+    replacements.splice(index, 1);
+  }
+  if (original.annotation !== undefined && repaired.annotation !== original.annotation) fail('repair must preserve the original annotation');
+  return repaired;
+}
+
+function validateGraphGroups(component: DiagramPlan, edges: readonly DirectedEdge[]): void {
+  const known = new Set(component.nodes.map((node) => node.id));
+  const neighbors = new Map(component.nodes.map((node) => [node.id, [] as string[]]));
+  for (const edge of edges) { neighbors.get(edge.from)!.push(edge.to); neighbors.get(edge.to)!.push(edge.from); }
+  const connected = (ids: readonly string[]) => {
+    const allowed = new Set(ids), seen = new Set([ids[0]!]), queue = [ids[0]!];
+    for (let index = 0; index < queue.length; index += 1) for (const id of neighbors.get(queue[index]!) ?? []) {
+      if (allowed.has(id) && !seen.has(id)) { seen.add(id); queue.push(id); }
+    }
+    return seen.size === ids.length;
+  };
+  if (component.graphGroups === undefined) {
+    if (!connected([...known])) fail('disconnected graph nodes require explicit graphGroups');
+    return;
+  }
+  if (!Array.isArray(component.graphGroups) || !component.graphGroups.length) fail('graphGroups must be nonempty independent groups');
+  const names = new Set<string>(), assigned = new Map<string, string>();
+  for (const group of component.graphGroups) {
+    if (!group || typeof group.id !== 'string' || !group.id.trim() || names.has(group.id)
+      || group.label !== undefined && (typeof group.label !== 'string' || !group.label.trim())
+      || !Array.isArray(group.nodeIds) || !group.nodeIds.length) fail('graph groups need unique ids and nonempty node membership');
+    names.add(group.id);
+    for (const id of group.nodeIds) {
+      if (!known.has(id) || assigned.has(id)) fail('every graph node must belong to exactly one valid group');
+      assigned.set(id, group.id);
+    }
+    if (!connected(group.nodeIds)) fail('every independent graph group must be weakly connected');
+  }
+  if (assigned.size !== known.size || edges.some((edge) => assigned.get(edge.from) !== assigned.get(edge.to))) {
+    fail('graph groups must cover all nodes without cross-group edges');
+  }
+}
+
+/** Tarjan SCCs identify genuine loop regions. Within an SCC, a deterministic
+ * traversal cuts return edges for placement only; the renderer retains all edges. */
+function graphEdges(component: DiagramPlan, edges: readonly DirectedEdge[]): DirectedEdge[] {
+  const outgoing = new Map(component.nodes.map((node) => [node.id, [] as string[]]));
+  for (const edge of edges) outgoing.get(edge.from)!.push(edge.to);
+  const indices = new Map<string, number>(), lows = new Map<string, number>();
+  const stack: string[] = [], active = new Set<string>(), region = new Map<string, number>();
+  let next = 0, regionId = 0;
+  const visit = (id: string) => {
+    indices.set(id, next); lows.set(id, next); next += 1; stack.push(id); active.add(id);
+    for (const to of outgoing.get(id)!) {
+      if (!indices.has(to)) { visit(to); lows.set(id, Math.min(lows.get(id)!, lows.get(to)!)); }
+      else if (active.has(to)) lows.set(id, Math.min(lows.get(id)!, indices.get(to)!));
+    }
+    if (lows.get(id) === indices.get(id)) {
+      let member: string;
+      do { member = stack.pop()!; active.delete(member); region.set(member, regionId); } while (member !== id);
+      regionId += 1;
+    }
+  };
+  for (const node of component.nodes) if (!indices.has(node.id)) visit(node.id);
+  // Visiting external entry nodes first keeps an actual loop entry above its
+  // body even when the author enumerated nodes in another reading order.
+  const entries = component.nodes.filter((node) => edges.some((edge) => edge.to === node.id && region.get(edge.from) !== region.get(node.id)));
+  const visited = new Set<string>(), order = new Map<string, number>();
+  const orderRegion = (id: string) => {
+    if (visited.has(id)) return;
+    visited.add(id); order.set(id, order.size);
+    for (const to of outgoing.get(id)!) if (region.get(to) === region.get(id)) orderRegion(to);
+  };
+  for (const node of [...entries, ...component.nodes]) orderRegion(node.id);
+  return edges.map((edge) => ({ ...edge, feedback: region.get(edge.from) === region.get(edge.to)
+    && order.get(edge.to)! <= order.get(edge.from)! }));
+}
+
 /** A saved plan may label an explicitly complete fork as a sequence. Project
  * only that unambiguous graph for execution; never alter the saved plan, infer
  * an edge, reinterpret a full ordered chain, or relax the strict compiler. */
 export function projectExplicitBranchDiagram<T extends DiagramPlan>(plan: T,
   onDiagnostic?: (detail: string) => void): T {
+  plan = normalizeDiagramEdgeEndpoints(plan);
   if (plan.topology !== 'sequence' || plan.sequenceGroups !== undefined
     || ('presentation' in plan && plan.presentation === 'steps')
     || !Array.isArray(plan.nodes) || plan.nodes.length < 3 || !Array.isArray(plan.edges) || !plan.edges.length) return plan;
   try { parseEdges(plan); return plan; } catch { /* Preserve valid sequence and feedback contracts unchanged. */ }
   const projected = { ...plan, topology: 'branch' as const };
   try {
-    // The branch parser requires unique known nodes/edges, one root, complete
-    // reachability and an acyclic graph. Invalid or ambiguous data stays strict.
+    // A mislabeled sequence is projected only for an unambiguous single-root
+    // fork. Explicit branch diagrams may also contain converging sources.
     const edges = parseEdges(projected);
+    if (plan.nodes.filter((node) => !edges.some((edge) => edge.to === node.id)).length !== 1) return plan;
     const outgoing = new Map<string, number>();
     for (const edge of edges) outgoing.set(edge.from, (outgoing.get(edge.from) ?? 0) + 1);
     if (![...outgoing.values()].some((count) => count > 1)) return plan;
@@ -436,28 +658,38 @@ export function projectExplicitBranchDiagram<T extends DiagramPlan>(plan: T,
 
 /** Reserve the same native identities that valid graph compilation emits. */
 export function diagramOutputIds(plan: DiagramPlan, id: string): string[] {
-  plan = projectExplicitBranchDiagram(plan);
+  plan = normalizeDiagramPlan(plan);
   const component = { ...plan, type: 'diagram' as const, id } as DiagramComponent;
   const edges = parseEdges(component);
   const groups = resolveDiagramSequenceGroups(component);
   return [id, `${id}-annotation`, ...plan.nodes.flatMap((node) => [`${id}-node-${node.id}`, `${id}-number-${node.id}`]),
     ...edges.flatMap((edge, index) => [`${id}-edge-${index}`, ...(edge.label ? [`${id}-edge-label-${index}`] : [])]),
+    ...(plan.graphGroups ?? []).flatMap((group) => group.label ? [`${id}-group-${group.id}`] : []),
     ...(groups ?? []).flatMap((group) => group.label ? [`${id}-group-${group.id}`] : [])];
 }
 
 /** Longest-path levels preserve every fork and merge without inventing a
  * transition between siblings. Node order only breaks ties within a level. */
-function branchLevels(component: DiagramPlan, edges: readonly DirectedEdge[]): string[][] {
+function branchLevels(component: DiagramPlan, edges: readonly DirectedEdge[], requireConnected = true): string[][] {
   const incoming = new Map(component.nodes.map((node) => [node.id, 0]));
   const outgoing = new Map(component.nodes.map((node) => [node.id, [] as string[]]));
+  const neighbors = new Map(component.nodes.map((node) => [node.id, [] as string[]]));
   for (const edge of edges) {
     incoming.set(edge.to, incoming.get(edge.to)! + 1);
     outgoing.get(edge.from)!.push(edge.to);
+    neighbors.get(edge.from)!.push(edge.to);
+    neighbors.get(edge.to)!.push(edge.from);
   }
   const roots = component.nodes.filter((node) => incoming.get(node.id) === 0);
-  if (roots.length !== 1) fail('a branch must have exactly one root');
-  const queue = [roots[0]!.id];
-  const depth = new Map([[queue[0]!, 0]]);
+  if (!roots.length) fail('a branch must be acyclic and have at least one root');
+  const connected = new Set([roots[0]!.id]);
+  const pending = [roots[0]!.id];
+  for (let index = 0; index < pending.length; index += 1) for (const id of neighbors.get(pending[index]!)!) {
+    if (!connected.has(id)) { connected.add(id); pending.push(id); }
+  }
+  if (requireConnected && connected.size !== component.nodes.length) fail('a branch must be connected; every node must be reachable in the same graph');
+  const queue = roots.map((node) => node.id);
+  const depth = new Map(queue.map((id) => [id, 0]));
   for (let index = 0; index < queue.length; index += 1) {
     const from = queue[index]!;
     for (const to of outgoing.get(from)!) {
@@ -466,7 +698,7 @@ function branchLevels(component: DiagramPlan, edges: readonly DirectedEdge[]): s
       if (incoming.get(to) === 0) queue.push(to);
     }
   }
-  if (queue.length !== component.nodes.length) fail('a branch must be acyclic and every node must be reachable from its root');
+  if (queue.length !== component.nodes.length) fail('a branch must be acyclic and every node must be reachable from a root');
   return Array.from({ length: Math.max(...depth.values()) + 1 }, (_, level) =>
     component.nodes.filter((node) => depth.get(node.id) === level).map((node) => node.id));
 }
@@ -894,8 +1126,8 @@ function positionParallelSequences(
   return { nodes: component.nodes.map((node) => positioned.get(node.id)!), vertical: false, wrapped: true, groupLabels, groupPositions };
 }
 
-function positionBranch(component: DiagramComponent, options: DiagramCompilerOptions, edges: DirectedEdge[]): SequencePosition {
-  const levels = branchLevels(component, edges);
+function positionBranch(component: DiagramComponent, options: DiagramCompilerOptions, edges: DirectedEdge[],
+  levels = branchLevels(component, edges)): SequencePosition {
   const widestLabel = Math.max(0, ...edges.map((edge) => edge.label ? edgeLabelWidth(edge.label, options) : 0));
   // Keep the established arrangement when it fits. A bounded local retry uses
   // the actual widest rank rather than reserving a quarter-container per node;
@@ -923,7 +1155,7 @@ function positionBranch(component: DiagramComponent, options: DiagramCompilerOpt
     const minimumAlong = levels.length * along + (levels.length - 1) * levelGap;
     const maximumAcross = Math.max(...levels.map((level) => level.length * across + (level.length - 1) * siblingGap));
     if (minimumAlong > alongSpace || maximumAcross > acrossSpace) continue;
-    const gap = levelGap + Math.min(40, (alongSpace - minimumAlong) / (levels.length - 1));
+    const gap = levelGap + Math.min(40, (alongSpace - minimumAlong) / Math.max(1, levels.length - 1));
     const totalAlong = levels.length * along + (levels.length - 1) * gap;
     const origin = (vertical ? main.top : main.left) + (alongSpace - totalAlong) / 2;
     const rects = new Map<string, Rect>();
@@ -943,15 +1175,15 @@ function positionBranch(component: DiagramComponent, options: DiagramCompilerOpt
 }
 
 function* positionNativeBranchCandidates(component: DiagramComponent, options: DiagramCompilerOptions,
-  edges: DirectedEdge[]): Generator<SequencePosition> {
+  edges: DirectedEdge[], suppliedLevels?: string[][]): Generator<SequencePosition> {
   // Successful established compositions are returned unchanged. A failed
   // initial wrap must not prevent trying a real rank-based local allocation.
-  try { yield positionBranch(component, options, edges); }
+  try { yield positionBranch(component, options, edges, suppliedLevels); }
   catch (error) { if (!isDiagramGeometryError(error)) throw error; }
-  const levels = branchLevels(component, edges);
+  const levels = suppliedLevels ?? branchLevels(component, edges);
   const depths = new Map(levels.flatMap((level, index) => level.map((id) => [id, index] as const)));
   const orientations = component.orientation ? [component.orientation === 'vertical'] : [true, false];
-  for (const paddingY of [6, 5, 4]) for (const vertical of orientations) {
+  for (const labelSpacing of ['compact', 'uniform', 'adjacent'] as const) for (const paddingY of [6, 5, 4]) for (const vertical of orientations) {
     const main = { left: component.left + 12, top: component.top + 12,
       width: component.width - 24, height: component.height - 24 };
     const gaps = levels.slice(0, -1).map((_, index) => {
@@ -961,7 +1193,7 @@ function* positionNativeBranchCandidates(component: DiagramComponent, options: D
     const alongSpace = vertical ? main.height : main.width;
     const acrossSpace = vertical ? main.width : main.height;
     const positioned = new Map<string, PositionedNode>();
-    const ranks: Array<{ extent: number; across: number; nodes: PositionedNode[] }> = [];
+    const ranks: Array<{ extent: number; across: number; gap: number; nodes: PositionedNode[] }> = [];
     let failed = false;
     for (const level of levels) {
       const widthLimit = vertical ? (acrossSpace - 28 * (level.length - 1)) / level.length
@@ -976,14 +1208,28 @@ function* positionNativeBranchCandidates(component: DiagramComponent, options: D
       }
       if (failed) break;
       const extent = Math.max(...nodes.map((node) => vertical ? node.rect.height : node.rect.width));
-      const across = nodes.reduce((sum, node) => sum + (vertical ? node.rect.width : node.rect.height), 0) + 28 * (nodes.length - 1);
+      const labelExtents = nodes.map((node) => Math.max(0, ...edges.filter((edge) => edge.label && edge.to === node.id)
+        .map((edge) => vertical ? edgeLabelWidth(edge.label!, options) : EDGE_LABEL_HEIGHT)));
+      // Connector captions meet halfway between a parent and its children.
+      // Their separation is therefore smaller than the children's separation,
+      // especially when compact ranks have different measured node heights.
+      // Preserve established compact and uniform layouts first. A final bounded
+      // candidate uses each adjacent pair's actual captions rather than reserving
+      // the longest caption twice for an unequal yes/no fork.
+      const crossLabelExtent = Math.max(0, ...labelExtents);
+      const siblingGap = labelSpacing === 'compact' ? 28 : labelSpacing === 'uniform'
+        ? Math.max(28, crossLabelExtent * 2 + 24 - Math.min(...nodes.map((node) => vertical ? node.rect.width : node.rect.height)))
+        : Math.max(28, ...nodes.slice(1).map((node, index) =>
+          labelExtents[index]! + labelExtents[index + 1]! + 24 - (vertical
+            ? nodes[index]!.rect.width + node.rect.width : nodes[index]!.rect.height + node.rect.height) / 2));
+      const across = nodes.reduce((sum, node) => sum + (vertical ? node.rect.width : node.rect.height), 0) + siblingGap * (nodes.length - 1);
       if (across > acrossSpace) { failed = true; break; }
-      ranks.push({ extent, across, nodes });
+      ranks.push({ extent, across, gap: siblingGap, nodes });
     }
     if (failed) continue;
     const minimum = ranks.reduce((sum, rank) => sum + rank.extent, 0) + gaps.reduce((sum, gap) => sum + gap, 0);
     if (minimum > alongSpace) continue;
-    const extra = Math.min(40, (alongSpace - minimum) / gaps.length);
+    const extra = Math.min(40, (alongSpace - minimum) / Math.max(1, gaps.length));
     let along = (vertical ? main.top : main.left) + (alongSpace - minimum - extra * gaps.length) / 2;
     for (const [index, rank] of ranks.entries()) {
       let across = (vertical ? main.left : main.top) + (acrossSpace - rank.across) / 2;
@@ -993,12 +1239,116 @@ function* positionNativeBranchCandidates(component: DiagramComponent, options: D
           left: vertical ? across : along + (rank.extent - extent) / 2,
           top: vertical ? along + (rank.extent - extent) / 2 : across };
         positioned.set(node.id, node);
-        across += (vertical ? node.rect.width : node.rect.height) + 28;
+        across += (vertical ? node.rect.width : node.rect.height) + rank.gap;
       }
       along += rank.extent + (gaps[index] ?? 0) + extra;
     }
     yield { vertical, nodes: component.nodes.map((node) => positioned.get(node.id)!) };
   }
+}
+
+/** Keep each explicit independent graph in its own region. Cyclic regions
+ * are ranked after SCC analysis, with a separately reserved band for returns. */
+function* positionGraphCandidates(component: DiagramComponent, options: DiagramCompilerOptions,
+  edges: DirectedEdge[]): Generator<SequencePosition> {
+  if ((component.graphGroups?.length ?? 0) > 0) {
+    for (const stacked of [true, false]) {
+      const groups: NonNullable<SequencePosition['groupPositions']> = [];
+      const labels: NonNullable<SequencePosition['groupLabels']> = [];
+      let failed = false;
+      for (const [index, group] of component.graphGroups!.entries()) {
+        const count = component.graphGroups!.length, gap = 16;
+        const bounds: Rect = stacked
+          ? { left: component.left, top: component.top + index * (component.height + gap) / count,
+            width: component.width, height: (component.height - (count - 1) * gap) / count }
+          : { left: component.left + index * (component.width + gap) / count, top: component.top,
+            width: (component.width - (count - 1) * gap) / count, height: component.height };
+        const caption = group.label ? 36 : 0;
+        const child: DiagramComponent = { ...component, ...bounds, graphGroups: undefined,
+          top: bounds.top + caption, height: bounds.height - caption,
+          nodes: component.nodes.filter((node) => group.nodeIds.includes(node.id)) };
+        // The group heading owns its full band. Routing and caption placement
+        // must use the same reduced region as the child node layout.
+        const childBounds = { left: child.left, top: child.top, width: child.width, height: child.height };
+        const localEdges = edges.filter((edge) => group.nodeIds.includes(edge.from));
+        let position: SequencePosition | undefined;
+        try {
+          for (const candidate of positionGraphCandidates(child, options, localEdges)) {
+            try { renderDiagramPosition(child, options, localEdges, candidate, childBounds); position = candidate; break; }
+            catch (error) { if (!isDiagramGeometryError(error)) throw error; }
+          }
+        } catch (error) { if (!isDiagramGeometryError(error)) throw error; }
+        if (!position) { failed = true; break; }
+        groups.push({ nodeIds: group.nodeIds, position, bounds: childBounds });
+        if (group.label) labels.push({ id: group.id, text: group.label,
+          rect: { left: bounds.left, top: bounds.top, width: bounds.width, height: caption } });
+      }
+      if (!failed) yield { vertical: true, nodes: groups.flatMap((group) => group.position.nodes),
+        groupPositions: groups, groupLabels: labels };
+    }
+    return;
+  }
+  const forward = edges.filter((edge) => !edge.feedback);
+  const levels = branchLevels(component, forward, false);
+  const feedback = edges.filter((edge) => edge.feedback);
+  for (const compactReturns of [false, true]) for (const vertical of component.orientation ? [component.orientation === 'vertical'] : [true, false]) {
+    const labelExtent = Math.max(0, ...feedback.map((edge) => edge.label
+      ? vertical ? edgeLabelWidth(edge.label, options) : EDGE_LABEL_HEIGHT : 0));
+    // Established outside-band layouts stay first. Compact forks can have
+    // ample real return/label space beside their sparse ranks even when two
+    // symmetric caption bands would leave no room for the nodes. Try that
+    // bounded alternative and let strict routing/intersection checks decide.
+    const reserve = feedback.length && !compactReturns ? Math.max(48, labelExtent + 20) + (feedback.length - 1) * 18 : 0;
+    const frame: DiagramComponent = { ...component, orientation: vertical ? 'vertical' : 'horizontal',
+      left: component.left + (vertical ? reserve : 0), top: component.top + (vertical ? 0 : reserve),
+      width: component.width - (vertical ? reserve * 2 : 0),
+      height: component.height - (vertical ? 0 : reserve * 2) };
+    if (frame.width <= 0 || frame.height <= 0) continue;
+    try {
+      for (const position of positionNativeBranchCandidates(frame, options, forward, levels)) {
+        yield { ...position, graphLaneReserve: reserve };
+      }
+    } catch (error) { if (!isDiagramGeometryError(error)) throw error; }
+  }
+}
+
+function routeGraphEdge(component: DiagramComponent, position: SequencePosition, edges: DirectedEdge[],
+  edge: DirectedEdge, from: PositionedNode, to: PositionedNode, options: DiagramCompilerOptions): {
+  start: Point; end: Point; controls?: [Point, Point]; labelAt: Point; alternateLabelPoints?: Point[];
+} {
+  if (!edge.feedback) return routeBranchEdge(component, position, from, to);
+  const laneIndex = edges.filter((candidate) => candidate.feedback).findIndex((candidate) => candidate.from === edge.from && candidate.to === edge.to);
+  const bounds: Rect = component;
+  const obstacles = position.nodes.filter((node) => node.id !== from.id && node.id !== to.id);
+  // Prefer the nearest outside band; try the other side if a sibling occupies
+  // an endpoint's escape route. Each return retains its own distinct lane.
+  const origin = position.vertical ? center(from.rect).x : center(from.rect).y;
+  const middle = position.vertical ? component.left + component.width / 2 : component.top + component.height / 2;
+  const preferred = origin < middle ? -1 : 1;
+  for (const side of [preferred, -preferred]) for (const port of [0.5, 0.25, 0.75]) {
+    const lane = position.vertical
+      ? component.left + (side < 0 ? 12 + laneIndex * 18 : component.width - 12 - laneIndex * 18)
+      : component.top + (side < 0 ? 12 + laneIndex * 18 : component.height - 12 - laneIndex * 18);
+    const self = from.id === to.id;
+    const start: Point = position.vertical
+      ? { x: from.rect.left + (side < 0 ? 0 : from.rect.width), y: from.rect.top + from.rect.height * (self ? 0.75 : port) }
+      : { x: from.rect.left + from.rect.width * (self ? 0.75 : port), y: from.rect.top + (side < 0 ? 0 : from.rect.height) };
+    const end: Point = position.vertical
+      ? { x: to.rect.left + (side < 0 ? 0 : to.rect.width), y: to.rect.top + to.rect.height * (self ? 0.25 : port) }
+      : { x: to.rect.left + to.rect.width * (self ? 0.25 : port), y: to.rect.top + (side < 0 ? 0 : to.rect.height) };
+    const controls: [Point, Point] = position.vertical
+      ? [{ x: lane, y: start.y }, { x: lane, y: end.y }]
+      : [{ x: start.x, y: lane }, { x: end.x, y: lane }];
+    if (obstacles.some((node) => edgeIntersectsRect(start, end, controls, node.rect))) continue;
+    const offset = edge.label ? position.vertical ? edgeLabelWidth(edge.label, options) / 2 + 6 : EDGE_LABEL_HEIGHT / 2 + 6 : 0;
+    const alternateLabelPoints = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8].flatMap((t) => {
+      const point = curvePoint(start, end, controls, t);
+      return [point, ...[-1, 1].map((sign) => ({ x: point.x + (position.vertical ? offset * sign : 0),
+        y: point.y + (position.vertical ? 0 : offset * sign) }))];
+    }).filter((point) => within({ left: point.x, top: point.y, width: 0, height: 0 }, bounds));
+    return { start, end, controls, labelAt: curvePoint(start, end, controls, 0.5), alternateLabelPoints };
+  }
+  fail('a graph edge crosses an unrelated node; enlarge the diagram container');
 }
 
 function segmentIntersectsRect(start: Point, end: Point, rect: Rect): boolean {
@@ -1122,8 +1472,9 @@ function stepDisplayLabel(label: string, index: number): string {
 
 /** Compile one first-pass diagram into editable DSL shapes, text, and directed lines. */
 export function compileDiagramComponent(component: DiagramComponent, options: DiagramCompilerOptions = {}): PPTElement[] {
+  component = normalizeDiagramEdgeEndpoints(component);
   if (!isDiagramComponent(component) || typeof component.id !== 'string' || !component.id.trim()) fail('type must be diagram and id must be nonempty');
-  if (component.topology !== 'sequence' && component.topology !== 'cycle' && component.topology !== 'branch') fail('topology must be sequence, cycle or branch');
+  validateDiagramPlan(component);
   if (component.orientation !== undefined && component.orientation !== 'horizontal' && component.orientation !== 'vertical') fail('orientation must be horizontal or vertical');
   if (component.presentation !== undefined && component.presentation !== 'cards' && component.presentation !== 'steps') fail('presentation must be cards or steps');
   if (component.presentation === 'steps' && (component.topology !== 'sequence' || component.sequenceGroups?.length)) fail('steps presentation needs one real ordered sequence');
@@ -1134,6 +1485,7 @@ export function compileDiagramComponent(component: DiagramComponent, options: Di
   if (component.annotation !== undefined) {
     const annotation = outsideAnnotation(component, options);
     const reserve = annotation.height + 12;
+    if (reserve >= component.height) fail('graph nodes do not fit below the complete measured annotation');
     const diagram = compileDiagramComponent({ ...component, annotation: undefined,
       top: component.top + reserve, height: component.height - reserve }, options);
     return [...diagram, annotation];
@@ -1143,7 +1495,8 @@ export function compileDiagramComponent(component: DiagramComponent, options: Di
   if (component.presentation === 'steps' && (sequenceGroups || edges.some((edge) => edge.feedback))) fail('steps presentation needs one real ordered sequence');
   if (component.presentation === 'steps') component = { ...component,
     nodes: component.nodes.map((node, index) => ({ ...node, label: stepDisplayLabel(node.label, index) })) };
-  const positions = component.topology === 'cycle'
+  const positions = component.topology === 'graph' ? positionGraphCandidates(component, options, edges)
+    : component.topology === 'cycle'
     ? positionCycleCandidates(component, options, edges)
     : component.topology === 'branch' && options.preserveNativeComposition
     ? positionNativeBranchCandidates(component, options, edges)
@@ -1157,7 +1510,7 @@ export function compileDiagramComponent(component: DiagramComponent, options: Di
     try {
       return renderDiagramPosition(component, options, edges, position, bounds);
     } catch (error) {
-      if ((component.topology !== 'cycle' && !options.preserveNativeComposition) || !isDiagramFitError(error)) throw error;
+      if ((component.topology !== 'cycle' && component.topology !== 'graph' && !options.preserveNativeComposition) || !isDiagramFitError(error)) throw error;
       lastError = error;
     }
   }
@@ -1186,7 +1539,11 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
     let labelAt: Point;
     let alternateLabelPoints: Point[] = [];
     let maximumLabelWidth: number | undefined;
-    if (component.topology === 'branch') {
+    if (component.topology === 'graph') {
+      const local = group ? { ...component, ...group.bounds } : component;
+      ({ start, end, controls, labelAt, alternateLabelPoints = [] } = routeGraphEdge(local, edgePosition,
+        group ? edges.filter((candidate) => group.nodeIds.includes(candidate.from)) : edges, edge, from, to, options));
+    } else if (component.topology === 'branch') {
       ({ start, end, controls, labelAt } = routeBranchEdge(component, edgePosition, from, to));
     } else if (component.topology === 'cycle' && !edgePosition.cyclePerimeter) {
       const fromIndex = component.nodes.findIndex((node) => node.id === edge.from);
@@ -1339,119 +1696,91 @@ export async function compileMeasuredDiagramComponent(
   textMeasure: import('./text-layout-compiler.js').TextMeasure,
   options: MeasuredDiagramCompilerOptions = {},
 ): Promise<PPTElement[]> {
-  component = projectExplicitBranchDiagram(component, options.onDiagnostic);
+  component = normalizeDiagramPlan(component, options.onDiagnostic);
   if (options.allowExternalAnnotation && component.annotationPlacement === 'external') {
     component = { ...component, annotation: undefined };
   }
-  try {
-    return await compileMeasuredDiagram(component, textMeasure, options.nodeFontSize, false, options.preserveNativeComposition);
-  } catch (error) {
-    if (error instanceof Error && error.name === 'AbortError') throw error;
-    if (!isDiagramFitError(error) && !options.onDiagnostic) throw error;
-    if (options.preserveNativeComposition) {
-      if (!isDiagramGeometryError(error)) throw error;
-      // The host may expand this local component into verified free space.
-      // Strict allocation callers must still receive the typed failure. A
-      // first-draft host can explicitly retain every graph node and edge with
-      // a diagnosis rather than turning an unresolved fit into a fatal stage.
-      if (!options.retainDraftOnAllocationFailure || !options.onDiagnostic) {
-        throw new DiagramAllocationError(error instanceof Error ? error.message : String(error), {
-          authoredAllocation: { left: component.left, top: component.top, width: component.width, height: component.height },
-          feasibleAllocations: options.feasibleAllocations,
-        });
-      }
-    }
-    if (options.onDiagnostic) {
-      // The fallback validates real endpoints and retains every original label,
-      // edge and annotation. It does not certify the resulting layout as fitting.
-      let elements: PPTElement[];
-      try {
-        if (!component.annotation) throw error;
-        const { compileTextComponents } = await import('./text-layout-compiler.js');
-        const [annotation] = await compileTextComponents([{ kind: 'textBox', role: 'body',
-          id: `${component.id}-annotation`, left: component.left, top: component.top,
-          width: component.width, maxHeight: component.height, text: component.annotation,
-          fontSize: ANNOTATION_FONT_SIZE, bold: true, align: 'left', color: component.textColor ?? '#30343A',
-        }], textMeasure);
-        const reserve = 'height' in annotation ? annotation.height + 12 : component.height;
-        if (reserve >= component.height) throw error;
-        // A measured caption stays inside this local component; do not reserve
-        // a fixed 60px that can make it collide with otherwise intact nodes.
-        elements = [...compileDiagramForReview({ ...component, annotation: undefined,
-          top: component.top + reserve, height: component.height - reserve }, options.nodeFontSize), annotation];
-      } catch (captionError) {
-        if (captionError instanceof Error && captionError.name === 'AbortError') throw captionError;
-        elements = compileDiagramForReview(component, options.nodeFontSize);
-      }
-      options.onDiagnostic(`${error instanceof Error ? error.message : String(error)}; retaining the complete graph with a basic editable layout`);
+  const edges: RelationshipEdge[] = parseEdges(component).map((edge, index) => ({
+    id: `${component.id}-edge-${index}`, from: edge.from, to: edge.to,
+    ...(edge.label ? { label: edge.label } : {}),
+  }));
+  let lastError: unknown;
+  // The host supplies only free areas. No local fallback may cover adjacent
+  // teaching content merely because a larger diagram would be easier to fit.
+  const candidates = [component, ...(options.reallocationCandidates ?? []).map((bounds) => ({ ...component, ...bounds }))];
+  const safeCandidates = candidates.filter((candidate) => [candidate.left, candidate.top].every(Number.isFinite)
+    && finitePositive(candidate.width) && finitePositive(candidate.height)
+    && within(candidate, { left: 50, top: 50, width: 900, height: 462.5 }));
+  const adoptedFont = options.nodeFontSize ?? NODE_FONT_SIZE;
+  const fontSizes = [...new Set([adoptedFont, ...((options.allowFontReduction ?? !!options.onPresentation)
+    ? [18, 16].filter((size) => size < adoptedFont) : [])])];
+  for (const fontSize of fontSizes) for (const candidate of candidates) {
+    try {
+      const elements = await compileMeasuredDiagram(candidate, textMeasure, fontSize, false, options.preserveNativeComposition);
+      options.onPresentation?.(diagramRelationshipPresentation(candidate, edges, elements));
+      if (fontSize < adoptedFont) options.onDiagnostic?.(`Native relationship typography measured at ${fontSize}px (adopted ${adoptedFont}px); every node, edge and label retained`);
       return elements;
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error;
+      if (!isDiagramFitError(error)) throw error;
+      lastError = error;
     }
-    throw new DiagramAllocationError(error instanceof Error ? error.message : String(error), {
-      authoredAllocation: { left: component.left, top: component.top, width: component.width, height: component.height },
-      feasibleAllocations: options.feasibleAllocations,
+  }
+  const canContinue = !!options.onPresentation || !!options.onDiagnostic
+    && (!options.preserveNativeComposition || !!options.retainDraftOnAllocationFailure);
+  if (canContinue) {
+    // Prefer a complete static alternative in every verified rectangle before
+    // enabling phases. Each candidate uses the same real font measurement.
+    for (const candidate of safeCandidates) {
+      try {
+        const result = await compileRelationshipAlternative(candidate, edges, textMeasure, {
+          nodeFontSize: options.nodeFontSize, allowPhases: false,
+        });
+        options.onPresentation?.(result.presentation);
+        options.onDiagnostic?.(`${lastError instanceof Error ? lastError.message : String(lastError)}; retaining the complete graph with a measured ${result.presentation.regions[0]!.mode} presentation`);
+        return result.elements;
+      } catch (error) {
+        if (!(error instanceof RelationshipLayoutError)) throw error;
+        lastError = error;
+      }
+    }
+    const phases = !!options.onPresentation && options.allowPhases !== false;
+    if (phases || !options.onPresentation && options.onDiagnostic) {
+      for (const candidate of safeCandidates) {
+        try {
+          const result = await compileRelationshipAlternative(candidate, edges, textMeasure, {
+            nodeFontSize: options.nodeFontSize, allowPhases: phases, retainOverflow: !phases,
+          });
+          options.onPresentation?.(result.presentation);
+          options.onDiagnostic?.(`${lastError instanceof Error ? lastError.message : String(lastError)}; retaining the complete graph with a measured ${result.presentation.regions[0]!.mode} presentation${result.overflow ? '; draft exceeds its allocated region and requires review' : ''}`);
+          return result.elements;
+        } catch (error) {
+          if (!(error instanceof RelationshipLayoutError)) throw error;
+          lastError = error;
+        }
+      }
+    }
+  }
+  if (safeCandidates.length && options.retainDraftOnAllocationFailure && options.onDiagnostic) {
+    // A first-authoring host has explicitly opted to keep complete paid output
+    // when geometry alone is unresolved. A readable full-width measured draft
+    // is review material, never another certified free-space candidate. Keep
+    // all adopted content and a true needs-review marker instead of returning
+    // null, inventing a grid, or purchasing the same source response again.
+    const draft = { ...component, left: 50, width: 900 };
+    const result = await compileRelationshipAlternative(draft, edges, textMeasure, {
+      nodeFontSize: options.nodeFontSize, allowPhases: false, retainOverflow: true,
     });
+    const detail = `${lastError instanceof Error ? lastError.message : String(lastError)}; no verified relationship layout fits the allocated page region; retaining the complete measured draft without a fit claim; requires review`;
+    result.presentation.validation = { status: 'needs-review', diagnostics: [detail] };
+    options.onPresentation?.(result.presentation);
+    options.onDiagnostic(detail);
+    return result.elements;
   }
-}
-
-function compileDiagramForReview(component: DiagramComponent, nodeFontSize = NODE_FONT_SIZE): PPTElement[] {
-  if (!component || component.type !== 'diagram' || typeof component.id !== 'string' || !component.id.trim()
-    || !['sequence', 'cycle', 'branch'].includes(component.topology)) fail('a renderable diagram needs its type, id and topology');
-  if (![component.left, component.top].every((value) => typeof value === 'number' && Number.isFinite(value))
-    || !finitePositive(component.width) || !finitePositive(component.height)) fail('container coordinates must be finite and positive');
-  if (!Array.isArray(component.nodes) || !component.nodes.length) fail('a renderable diagram needs nodes');
-  const known = new Set<string>();
-  for (const node of component.nodes) {
-    if (!node || typeof node.id !== 'string' || !node.id.trim() || known.has(node.id)
-      || typeof node.label !== 'string' || !node.label.trim()) fail('every node needs a unique id and nonempty label');
-    known.add(node.id);
-  }
-  if (component.edges !== undefined && !Array.isArray(component.edges)) fail('edges must be an array');
-  // Review continuation must validate the same graph and retain implicit
-  // adjacent steps as well as every explicit return edge and its direction.
-  const edges = parseEdges(component);
-  for (const edge of edges) if (!edge || !known.has(edge.from) || !known.has(edge.to)
-    || edge.label !== undefined && typeof edge.label !== 'string') fail('an edge needs real source and destination nodes');
-  if (component.annotation !== undefined && typeof component.annotation !== 'string') fail('annotation must be text');
-  const columns = component.topology === 'cycle' ? Math.ceil(Math.sqrt(component.nodes.length))
-    : Math.min(3, component.nodes.length);
-  const rows = Math.ceil(component.nodes.length / columns);
-  const captionHeight = component.annotation ? Math.min(60, component.height / 3) : 0;
-  const gap = Math.min(18, component.width / (columns * 4), (component.height - captionHeight) / (rows * 4));
-  const width = (component.width - gap * (columns - 1)) / columns;
-  const height = (component.height - captionHeight - gap * (rows - 1)) / rows;
-  const nodes: PositionedNode[] = component.nodes.map((node, index) => ({ ...node, lines: node.label.split('\n'), rect: {
-    left: component.left + (index % columns) * (width + gap),
-    top: component.top + captionHeight + Math.floor(index / columns) * (height + gap), width, height,
-  } }));
-  const byId = new Map(nodes.map((node) => [node.id, node]));
-  const font = 'Noto Sans SC';
-  const lines: PPTElement[] = [];
-  const labels: PPTElement[] = [];
-  for (const [index, edge] of edges.entries()) {
-    const from = byId.get(edge.from)!.rect, to = byId.get(edge.to)!.rect;
-    const origin = { x: from.left + from.width / 2, y: from.top + from.height / 2 };
-    const destination = { x: to.left + to.width / 2, y: to.top + to.height / 2 };
-    const dx = destination.x - origin.x, dy = destination.y - origin.y;
-    const port = (rect: Rect, center: Point, direction: number) => {
-      const scale = Math.min(dx ? rect.width / (2 * Math.abs(dx)) : Infinity,
-        dy ? rect.height / (2 * Math.abs(dy)) : Infinity);
-      return Number.isFinite(scale) ? { x: center.x + direction * dx * scale, y: center.y + direction * dy * scale } : center;
-    };
-    lines.push(makeLine(`${component.id}-edge-${index}`, port(from, origin, 1), port(to, destination, -1),
-      component.accentColor ?? '#D97706', undefined, edge.feedback));
-    if (edge.label) labels.push(makeText(`${component.id}-edge-label-${index}`, edge.label, {
-      left: (origin.x + destination.x) / 2 - 80, top: (origin.y + destination.y) / 2 - 20, width: 160, height: 40,
-    }, EDGE_FONT_SIZE, component.textColor ?? '#30343A', font));
-  }
-  for (const group of component.sequenceGroups ?? []) if (group.label) {
-    const first = byId.get(group.nodeIds[0] ?? '')?.rect;
-    if (first) labels.push(makeText(`${component.id}-group-${group.id}`, group.label,
-      { ...first, top: first.top - 36, height: 36 }, ANNOTATION_FONT_SIZE, component.textColor ?? '#30343A', font, { weight: 700 }));
-  }
-  return [...lines, ...nodes.map((node) => makeNode(node, component, font, nodeFontSize)), ...labels,
-    ...(component.annotation ? [makeText(`${component.id}-annotation`, component.annotation,
-      { left: component.left, top: component.top, width: component.width, height: captionHeight },
-      ANNOTATION_FONT_SIZE, component.textColor ?? '#30343A', font, { weight: 700 })] : [])];
+  throw new DiagramAllocationError(lastError instanceof Error ? lastError.message : String(lastError), {
+    authoredAllocation: { left: component.left, top: component.top, width: component.width, height: component.height },
+    feasibleAllocations: options.feasibleAllocations,
+  });
 }
 
 async function compileMeasuredDiagram(
@@ -1461,6 +1790,7 @@ async function compileMeasuredDiagram(
   directionalReview = false,
   preserveNativeComposition = false,
 ): Promise<PPTElement[]> {
+  validateDiagramPlan(component);
   if (component.annotation !== undefined) {
     const { compileTextComponents } = await import('./text-layout-compiler.js');
     const [annotation] = await compileTextComponents([{ kind: 'textBox', role: 'body', id: `${component.id}-annotation`,
@@ -1470,11 +1800,30 @@ async function compileMeasuredDiagram(
     }], textMeasure);
     if (annotation.type !== 'text') fail('annotation must compile to editable text');
     const reserve = annotation.height + 12;
+    if (reserve >= component.height) fail('graph nodes do not fit below the complete measured annotation');
     const diagram = await compileMeasuredDiagram({ ...component, annotation: undefined,
       top: component.top + reserve, height: component.height - reserve }, textMeasure, nodeFontSize, directionalReview, preserveNativeComposition);
     return [...diagram, annotation];
   }
   const widths = new Map<string, number>();
+  if (!directionalReview) {
+    // A strict card has at most two visible lines. If even the entire region
+    // cannot hold half of a label, no prefix/suffix search can make it fit.
+    // Measure complete labels once before allocating quadratic substring data;
+    // source-preserving card/review alternatives still receive the full text.
+    const weight = component.presentation === 'steps' ? 400 : 700;
+    await Promise.all(component.nodes.map(async (node) => {
+      const text = node.label.replace(/\n/g, '');
+      const result = await textMeasure({ html: `<p>${escapeHtml(text)}</p>`, text, width: 10000,
+        fontSize: nodeFontSize, fontWeight: weight, fontFamily: 'Noto Sans SC', padding: 10,
+        lineHeight: 1.5, paragraphSpace: 5, align: 'center' });
+      if (!Number.isFinite(result.naturalWidth) || result.naturalWidth < 0) fail('text measurement returned an invalid width');
+      if (result.naturalWidth > component.width * 2 + 1) {
+        fail(`node label ${JSON.stringify(node.id)} cannot fit in two measured lines inside the complete diagram width`);
+      }
+      widths.set(`${nodeFontSize}:${weight}:${text}`, result.naturalWidth);
+    }));
+  }
   const requests = new Map<string, { text: string; size: number; weight: 400 | 700 }>();
   const collect = (text: string, size: number, weight: 400 | 700) => {
     const add = (value: string) => requests.set(`${size}:${weight}:${value}`, { text: value, size, weight });
@@ -1495,10 +1844,10 @@ async function compileMeasuredDiagram(
     // canonical label misses prefixes after the ordinal has been removed.
     if (component.presentation === 'steps') collect(stepDisplayLabel(node.label, index), nodeFontSize, weight);
   }
-  for (const group of component.sequenceGroups ?? []) if (group.label) collect(group.label, ANNOTATION_FONT_SIZE, 700);
+  for (const group of [...component.sequenceGroups ?? [], ...component.graphGroups ?? []]) if (group.label) collect(group.label, ANNOTATION_FONT_SIZE, 700);
   if (component.annotation) collect(component.annotation, ANNOTATION_FONT_SIZE, 700);
   for (const edge of component.edges ?? []) if (edge.label) collect(edge.label, EDGE_FONT_SIZE, 400);
-  await Promise.all([...requests.entries()].map(async ([key, request]) => {
+  await Promise.all([...requests.entries()].filter(([key]) => !widths.has(key)).map(async ([key, request]) => {
     const result = await textMeasure({ html: `<p>${escapeHtml(request.text)}</p>`, text: request.text, width: 10000,
       fontSize: request.size, fontWeight: request.weight, fontFamily: 'Noto Sans SC', padding: 10,
       lineHeight: 1.5, paragraphSpace: 5, align: 'center' });
@@ -1554,12 +1903,13 @@ async function compileMeasuredDiagram(
   const expanded = { ...component, orientation, width: Math.max(component.width, width), height: Math.max(component.height, height) };
   const bounds = { left: expanded.left, top: expanded.top, width: expanded.width, height: expanded.height };
   const groups = resolveDiagramSequenceGroups(expanded);
-  const positions = expanded.topology === 'cycle' ? positionCycleCandidates(expanded, options, edges)
+  const positions = expanded.topology === 'graph' ? positionGraphCandidates(expanded, options, edges)
+    : expanded.topology === 'cycle' ? positionCycleCandidates(expanded, options, edges)
     : [expanded.topology === 'branch' ? positionBranch(expanded, options, edges)
       : groups ? positionParallelSequences(expanded, options, edges, groups) : positionSequence(expanded, options, edges)];
   for (const position of positions) {
     try { return renderDiagramPosition(expanded, options, edges, position, bounds); }
-    catch (error) { if (expanded.topology !== 'cycle' || !isDiagramFitError(error)) throw error; }
+    catch (error) { if (expanded.topology !== 'cycle' && expanded.topology !== 'graph' || !isDiagramFitError(error)) throw error; }
   }
   fail('the complete directional graph could not be rendered');
 }
@@ -1572,7 +1922,7 @@ export async function measureDiagramAllocations(
   options: Pick<MeasuredDiagramCompilerOptions, 'nodeFontSize' | 'preserveNativeComposition'>
     & Pick<DiagramComponent, 'orientation' | 'presentation'> = {},
 ): Promise<DiagramAllocation[]> {
-  plan = projectExplicitBranchDiagram(plan);
+  plan = normalizeDiagramPlan(plan);
   const left = bounds.left ?? 50;
   const top = bounds.top ?? 140;
   const maxWidth = Math.min(bounds.maxWidth ?? 900, 950 - left);
@@ -1580,6 +1930,13 @@ export async function measureDiagramAllocations(
   const availableArea = { left, top, width: maxWidth, height: maxHeight };
   if (!within(availableArea, { left: 50, top: 50, width: 900, height: 462.5 })
     || !finitePositive(maxWidth) || !finitePositive(maxHeight)) fail('diagram allocation bounds must lie inside the safe slide area');
+  const measuredText = new Map<string, ReturnType<typeof textMeasure>>();
+  const cachedMeasure: typeof textMeasure = (request) => {
+    const key = JSON.stringify(request);
+    let result = measuredText.get(key);
+    if (result === undefined) { result = textMeasure(request); measuredText.set(key, result); }
+    return result;
+  };
   const allocations: DiagramAllocation[] = [];
   const preferredHeights = plan.topology === 'cycle' ? [220, 240, 260, 280, 300, 320, 340, 360] : [120, 160, 200, 240, 280, 320, 360];
   // The exact remaining height is a candidate too: the old 360px ceiling
@@ -1593,7 +1950,7 @@ export async function measureDiagramAllocations(
         await compileMeasuredDiagram({ ...plan,
           ...(options.orientation ? { orientation: options.orientation } : {}),
           ...(options.presentation ? { presentation: options.presentation } : {}),
-          type: 'diagram', id: 'planned-allocation', left, top, width, height }, textMeasure, options.nodeFontSize, false, options.preserveNativeComposition);
+          type: 'diagram', id: 'planned-allocation', left, top, width, height }, cachedMeasure, options.nodeFontSize, false, options.preserveNativeComposition);
         allocations.push({ width, height });
         break;
       } catch (error) {

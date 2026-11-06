@@ -9,6 +9,7 @@ import { useStageStore } from '@openmaic/lib/store/stage';
 import { createDefaultSlide, createDefaultTextElement } from '@openmaic/lib/edit/slide-edit-elements';
 import type { Scene, SlideContent } from '@openmaic/lib/types/stage';
 import { ShapeElement } from '@openmaic/components/slide-renderer/components/element/ShapeElement';
+import { BaseShapeElement } from '@openmaic/components/slide-renderer/components/element/ShapeElement/BaseShapeElement';
 import { ProsemirrorEditor } from '@openmaic/components/slide-renderer/components/element/ProsemirrorEditor';
 import { useSlideEditSession } from './slide-edit-session';
 import { resolveEditingElementId } from './editing-state';
@@ -88,6 +89,27 @@ beforeEach(() => {
 afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
+});
+
+it.each([0, 20, 12.5])('keeps the editable and readonly %ipx text inset identical after editing and saving', (padding) => {
+  const first = slide('first');
+  const card = first.content.canvas.elements.find((element) => element.id === 'step') as PPTShapeElement;
+  card.text = { ...card.text!, padding };
+  useStageStore.setState({ scenes: [first, slide('second')] });
+  render(<Harness />);
+  const editableText = screen.getByTestId('step').querySelector('.shape-text')!;
+  expect(getComputedStyle(editableText).padding).toBe(`${padding}px`);
+  act(() => {
+    useCanvasStore.getState().setActiveElementIdList(['step']);
+    useCanvasStore.getState().setEditingElementId('step');
+  });
+  edit('修改后的完整节点内容');
+  act(() => vi.advanceTimersByTime(300));
+  expect(saved().text?.padding).toBe(padding);
+  const readonly = render(<BaseShapeElement elementInfo={saved()} />).container.querySelector('.shape-text')!;
+  expect(getComputedStyle(readonly).padding).toBe(getComputedStyle(editableText).padding);
+  expect(getComputedStyle(readonly).lineHeight).toBe(getComputedStyle(editableText).lineHeight);
+  expect(getComputedStyle(readonly).boxSizing).toBe(getComputedStyle(editableText).boxSizing);
 });
 
 it('selects shapes for movement, then double click focuses their text and registers formatting', () => {

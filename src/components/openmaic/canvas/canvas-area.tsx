@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'motion/react';
 import { Maximize2, Play } from 'lucide-react';
 import { cn } from '@openmaic/lib/utils';
@@ -15,8 +15,12 @@ import { ClassroomCompletePageConnected } from '@openmaic/components/scene-rende
 import { useWhiteboardPagesStore } from '@openmaic/lib/store/whiteboard-pages';
 import { presentedTeachingAnimation, useTeachingAnimationStore } from '@openmaic/lib/store/teaching-animation';
 import { TeachingAnimationLayer } from '@openmaic/components/teaching-animation/teaching-animation-layer';
+import { TeachingAnimationPlayer } from '@openmaic/components/teaching-animation/teaching-animation-player';
+import { initialTeachingAnimationFrame, planTeachingAnimations } from '@openmaic/lib/teaching-animation/timeline';
 import { resolveLectureChatPage, useLectureChatScope, useLectureChatSelection } from '@/components/openmaic-bridge/lecture-chat-context';
 import { PLAYBACK_MODAL_BLOCK_EVENT, type PlaybackModalBlockDetail } from '@openmaic/lib/playback/activity-events';
+import { getRelationshipFrameCount } from '@openmaic/lib/relationship-presentation';
+import { RelationshipFrameControls } from './relationship-frame-controls';
 
 interface CanvasAreaProps extends CanvasToolbarProps {
   readonly currentScene: Scene | null;
@@ -80,6 +84,11 @@ export function CanvasArea({
   const animationLive = useTeachingAnimationStore((state) => state.scope === animationScope ? state.live : null);
   const retainedAnimations = animationHistory.filter((entry) => entry.scope === animationScope);
   const animationSurface = Boolean(animationCursor || animationLive || retainedAnimations.length);
+  // Before playback owns the media clock, display the real initial animation
+  // state rather than the static final poster stored for export. Keep normal
+  // page controls and do not record this preview as already taught content.
+  const initialAnimation = useMemo(() => mode === 'playback' && currentScene?.teachingSurface === 'animation'
+    ? initialTeachingAnimationFrame(planTeachingAnimations(currentScene)) : null, [currentScene, mode]);
   const lectureScope = useLectureChatScope();
   const selection = useLectureChatSelection();
   const referencePage = lectureScope ? resolveLectureChatPage(currentScene, lectureScope.classroomId) : null;
@@ -100,7 +109,7 @@ export function CanvasArea({
   }, [lectureEnabled, pageScope]);
   const retainedPages = savedPages.filter((page) => page.stageId === stageId && page.sceneId === currentScene?.id);
   const reviewingPage = reviewStageId === stageId && retainedPages.some((page) => page.id === reviewPageId);
-  const whiteboardVisible = Boolean(animationCursor) || !animationSurface && (whiteboardOpen || reviewingPage);
+  const whiteboardVisible = Boolean(animationCursor) || !animationSurface && !initialAnimation && (whiteboardOpen || reviewingPage);
   useEffect(() => {
     if (whiteboardOpen && pageScope) whiteboardOpenedPage.current = pageScope;
   }, [whiteboardOpen, pageScope]);
@@ -109,6 +118,7 @@ export function CanvasArea({
     !whiteboardVisible &&
     !readOnly &&
     (retainedAnimations.length > 0 || retainedPages.length > 0 || (pageScope !== null && whiteboardOpenedPage.current === pageScope && Boolean(hideToolbar || minimalToolbar)));
+  const relationshipCanvas = currentScene?.content.type === 'slide' ? currentScene.content.canvas : undefined;
   const showPlayHint =
     showControls &&
     engineState !== 'playing' &&
@@ -191,7 +201,7 @@ export function CanvasArea({
           {/* Whiteboard Layer */}
           <div className="absolute inset-0 z-[110] pointer-events-none">
             {animationScope && <TeachingAnimationLayer scope={animationScope} />}
-            {!animationSurface && <SceneProvider>
+            {!animationSurface && !initialAnimation && <SceneProvider>
               <Whiteboard isOpen={whiteboardOpen} onClose={onWhiteboardClose} />
             </SceneProvider>}
           </div>
@@ -200,9 +210,9 @@ export function CanvasArea({
           {/* Scene Content */}
           {currentScene && !whiteboardVisible && (
             <div className="absolute inset-0">
-              <SceneProvider>
+              {initialAnimation && !animationSurface ? <TeachingAnimationPlayer {...initialAnimation} /> : <SceneProvider>
                 <SceneRenderer scene={currentScene} mode={mode} fitToContainer={readOnly || integrated} />
-              </SceneProvider>
+              </SceneProvider>}
             </div>
           )}
 
@@ -308,7 +318,7 @@ export function CanvasArea({
           )}
 
           {/* Play hint — breathing button when idle or paused (slides only) */}
-          {!lectureInteractionBlocked && <AnimatePresence>
+          {!lectureInteractionBlocked && !relationshipCanvas?.relationshipPresentation && <AnimatePresence>
             {showPlayHint && (
               <motion.div
                 data-canvas-play-hint
@@ -350,6 +360,15 @@ export function CanvasArea({
           </AnimatePresence>}
         </div>
       </div>
+
+      {/* Lightweight readers omit the full playback toolbar. Keep native
+          relationship steps reachable outside the projected canvas, which
+          deliberately disables pointer interaction on courseware elements. */}
+      {!whiteboardVisible && (minimalToolbar || readOnly) && currentScene && relationshipCanvas
+        && getRelationshipFrameCount(relationshipCanvas) > 1 && <div className="flex h-9 shrink-0 items-center justify-end border-t border-gray-200/40 bg-white px-2 dark:border-gray-700/40 dark:bg-gray-900">
+          <RelationshipFrameControls slide={relationshipCanvas} sceneId={currentScene.id} stageId={currentScene.stageId}
+            onBeforeChange={() => { if (engineState === 'playing') onPlayPause(); }} />
+        </div>}
 
       {/* ── Canvas Toolbar — in document flow, only when not merged into roundtable ── */}
       {!hideToolbar && !minimalToolbar && (

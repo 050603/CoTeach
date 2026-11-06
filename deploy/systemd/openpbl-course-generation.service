@@ -1,0 +1,34 @@
+[Unit]
+Description=CoTeach durable course generation worker
+Wants=network-online.target openpbl-outbound-proxy.service
+After=network-online.target openpbl-outbound-proxy.service openpbl.service
+PartOf=openpbl.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/OpenPBL/openPBL
+Environment=COURSE_GENERATION_WORKER_MODE=external
+Environment=COURSE_GENERATION_ACTIVE_COURSES=20
+Environment=COURSE_GENERATION_LLM_CONCURRENCY=4
+Environment=COURSE_GENERATION_LLM_VERIFIED_MAX_CONCURRENCY=4
+Environment=COURSE_GENERATION_BROWSER_VERIFIED_MAX_CONCURRENCY=2
+Environment=COURSE_GENERATION_DATABASE_CONNECTION_LIMIT=10
+Environment=OPENPBL_SPEECH_ALIGNMENT_URL=http://127.0.0.1:3004
+EnvironmentFile=-%h/.config/openpbl/site.env
+Environment=OPENPBL_OUTBOUND_PROXY=http://127.0.0.1:19999
+Environment=OPENPBL_DEEPSEEK_PROXY=http://127.0.0.1:19999
+Environment=OPENPBL_NAT64_PREFIXES=2001:67c:2960:6464::/96,2a00:1098:2c:0:0:5::/96,2a00:1098:2b:0:0:1::/96
+UnsetEnvironment=HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+ExecStart=%h/OpenPBL/openPBL/scripts/openpbl-production-service.sh run-course-generation
+Restart=always
+RestartSec=5s
+RuntimeMaxSec=23h
+TimeoutStartSec=180s
+TimeoutStopSec=30s
+KillMode=control-group
+SuccessExitStatus=143
+LimitNOFILE=65535
+
+[Install]
+WantedBy=default.target

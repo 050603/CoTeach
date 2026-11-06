@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import sharp from 'sharp';
+import { createFifoConcurrencyLimiter } from '@/lib/course-generation/llm-concurrency';
 import type { SceneOutline } from '@openmaic/lib/types/generation';
 
 const mocks = vi.hoisted(() => ({
   root: `${process.cwd()}/.cache/media-recovery-${process.pid}-${Date.now()}`,
-  image: vi.fn(), video: vi.fn(), fetch: vi.fn(),
+  image: vi.fn(), video: vi.fn(), fetch: vi.fn(), admission: vi.fn(),
 }));
 vi.mock('@openmaic/lib/server/classroom-storage', () => ({ CLASSROOMS_DIR: mocks.root }));
 vi.mock('@openmaic/lib/server/proxy-fetch', () => ({ proxyFetch: mocks.fetch }));
@@ -27,6 +28,7 @@ import { downloadToBuffer, generateMediaForClassroom } from './classroom-media-g
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.admission.mockImplementation((_request: unknown, work: () => Promise<unknown>) => work());
   mocks.image.mockResolvedValue({ url: 'https://provider.example/image.png', width: 1, height: 1 });
   mocks.video.mockResolvedValue({ url: 'https://provider.example/video.mp4' });
 });
@@ -39,6 +41,8 @@ function outline(type: 'image' | 'video', prompt = '课堂示例'): SceneOutline
 
 describe('image and video generation recovery integration', () => {
   it('does not leave an unknown request after an image is cancelled before reaching its provider slot', async () => {
+    const limiter = createFifoConcurrencyLimiter(1, true);
+    mocks.admission.mockImplementation((request: { signal?: AbortSignal }, work: () => Promise<unknown>) => limiter.run(work, { signal: request.signal }));
     const image = await sharp({ create: { width: 1, height: 1, channels: 3, background: '#fff' } }).png().toBuffer();
     const result = { base64: image.toString('base64'), width: 1, height: 1 };
     let release!: () => void;
@@ -125,3 +129,8 @@ describe('generated resource streamed download limit', () => {
     expect(await downloadToBuffer('https://provider.example/small.mp4')).toEqual(Buffer.from([1, 2, 3, 4, 5]));
   });
 });
+
+// Provider fixtures exercise saved results; shared quota has separate Redis integration coverage.
+vi.mock('@/lib/course-generation/shared-provider-quota', () => ({
+  withScheduledProviderCall: mocks.admission,
+}));

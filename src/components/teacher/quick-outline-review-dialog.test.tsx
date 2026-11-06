@@ -6,13 +6,14 @@ import type { SceneOutline } from "@/lib/openmaic/types/generation";
 vi.mock("@/components/openmaic/generation/outlines-editor", async () => {
   const { useI18n } = await import("@/lib/openmaic/hooks/use-i18n");
   return {
-    OutlinesEditor: ({ hideFooter, readOnly, outlines, onChange }: { hideFooter: boolean; readOnly?: boolean; outlines: SceneOutline[]; onChange: (outlines: SceneOutline[]) => void }) => {
+    OutlinesEditor: ({ hideFooter, readOnly, outlines, onChange, visibleOutlineIds }: { hideFooter: boolean; readOnly?: boolean; outlines: SceneOutline[]; onChange: (outlines: SceneOutline[]) => void; visibleOutlineIds?: string[] }) => {
       useI18n();
+      const visible = outlines.filter((outline) => !visibleOutlineIds || visibleOutlineIds.includes(outline.id));
       return <div>
         大纲编辑器已加载
         <span data-testid="editor-footer-state">{hideFooter ? "footer-hidden" : "footer-visible"}</span>
-        <span data-testid="editor-page-titles">{outlines.map((outline) => outline.title).join("、")}</span>
-        <button disabled={readOnly} onClick={() => onChange([{ id: "page-1", title: "" } as SceneOutline])} type="button">清空标题</button>
+        <span data-testid="editor-page-titles">{visible.map((outline) => outline.title).join("、")}</span>
+        <button disabled={readOnly} onClick={() => onChange(outlines.map((outline) => outline.id === visible[0]?.id ? { ...outline, title: "" } : outline))} type="button">清空标题</button>
       </div>;
     },
   };
@@ -38,6 +39,17 @@ describe("QuickOutlineReviewDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it("lets an open settings panel handle Escape before closing the outline window", () => {
+    const onClose = vi.fn();
+    render(<QuickOutlineReviewDialog initialOutlines={[]} onClose={onClose} />);
+    const event = new KeyboardEvent("keydown", { key: "Escape", cancelable: true });
+    event.preventDefault();
+    window.dispatchEvent(event);
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it("reads spoken preview paragraphs from canonical references rather than compatibility copies", () => {
     const outline = { id: "page-1", title: "课程导入", type: "slide", lectureSectionId: "section",
       teachingBrief: { manuscript: { sectionId: "section", segmentIds: ["second", "first"] },
@@ -47,6 +59,7 @@ describe("QuickOutlineReviewDialog", () => {
       { id: "first", content: "第一个原始段落。" }, { id: "second", content: "教师调整到前面的段落。" },
     ] }] }] } as TeachingBlueprint;
     render(<QuickOutlineReviewDialog initialOutlines={[outline]} blueprint={blueprint} readOnly onClose={vi.fn()} />);
+    fireEvent.click(screen.getByText("讲授内容与理解标准"));
     expect(screen.queryByText("过时的正文副本")).toBeNull();
     const paragraphs = screen.getAllByRole("listitem").map((item) => item.textContent);
     expect(paragraphs.slice(0, 2)).toEqual(["教师调整到前面的段落。", "第一个原始段落。"]);
@@ -108,5 +121,67 @@ describe("QuickOutlineReviewDialog", () => {
     fireEvent.click(confirm);
     await waitFor(() => expect(onConfirm).toHaveBeenCalledWith(outlines, "b"));
     expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("searches a compact directory and keeps browsing separate from the test selection", async () => {
+    const outlines = ["a", "b", "c"].flatMap((id) => [
+      { id: `${id}-slide`, title: `${id}讲授`, lectureSectionId: id, lectureSectionTitle: `小节${id}`, type: "slide", targetDurationSec: 120 },
+      { id: `${id}-quiz`, title: `${id}检测`, lectureSectionId: id, lectureSectionTitle: `小节${id}`, type: "quiz", targetDurationSec: 60 },
+    ]) as SceneOutline[];
+    const onConfirm = vi.fn().mockResolvedValue(undefined);
+    render(<QuickOutlineReviewDialog initialOutlines={outlines} testMode onClose={vi.fn()} onConfirm={onConfirm} />);
+
+    fireEvent.click(screen.getByRole("radio", { name: "小节b" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看小节c" }));
+    expect(screen.getByRole("radio", { name: "小节b" })).toBeChecked();
+    expect(screen.getByTestId("editor-page-titles")).toHaveTextContent("c讲授、c检测");
+    expect(screen.getByTestId("editor-page-titles")).not.toHaveTextContent("a讲授");
+    expect(screen.getByText("已选：小节b · 2 页 · 约 3 分钟")).toBeTruthy();
+
+    fireEvent.change(screen.getByRole("searchbox", { name: "搜索小节或页面" }), { target: { value: "c检测" } });
+    expect(screen.queryByRole("button", { name: "查看小节a" })).toBeNull();
+    expect(screen.getByRole("button", { name: "查看小节c" })).toBeTruthy();
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "无匹配" } });
+    expect(screen.getByText("没有匹配的小节")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "生成所选小节" }));
+    await waitFor(() => expect(onConfirm).toHaveBeenCalledWith(outlines, "b"));
+  });
+
+  it("retains edits and locates a blocking page in another section", () => {
+    const outlines = [
+      { id: "page-a", title: "第一页", lectureSectionId: "a", lectureSectionTitle: "第一小节" },
+      { id: "page-b", title: "第二页", lectureSectionId: "b", lectureSectionTitle: "第二小节" },
+    ] as SceneOutline[];
+    render(<QuickOutlineReviewDialog initialOutlines={outlines} onClose={vi.fn()} onConfirm={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "查看第二小节" }));
+    fireEvent.click(screen.getByRole("button", { name: "清空标题" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看第一小节" }));
+    expect(screen.getByTestId("editor-page-titles")).toHaveTextContent("第一页");
+    fireEvent.click(screen.getByRole("button", { name: "1 个页面缺少标题，点击定位" }));
+    expect(screen.getByRole("button", { name: "查看第二小节" })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByTestId("editor-page-titles")).toBeEmptyDOMElement();
+    expect(screen.getByRole("button", { name: "确认大纲并继续生成" })).toBeDisabled();
+  });
+
+  it("allows incomplete sections to be inspected without selecting them for testing", () => {
+    render(<QuickOutlineReviewDialog initialOutlines={[
+      { id: "page-a", title: "第一页", lectureSectionId: "a", lectureSectionTitle: "未完成小节", type: "slide", targetDurationSec: 60 } as SceneOutline,
+    ]} testMode onClose={vi.fn()} onConfirm={vi.fn()} />);
+    expect(screen.getByRole("radio", { name: "未完成小节" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "查看未完成小节" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "选择此小节测试" })).toBeDisabled();
+  });
+
+  it("keeps blueprint sections reachable before their page outlines have arrived", () => {
+    const blueprint = { sections: [
+      { id: "a", title: "第一小节", units: [], pages: [] },
+      { id: "b", title: "第二小节", units: [], pages: [] },
+    ] } as unknown as TeachingBlueprint;
+    render(<QuickOutlineReviewDialog initialOutlines={[]} blueprint={blueprint} readOnly onClose={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "查看第二小节" }));
+    expect(screen.getByText(/当前小节的页面大纲尚未生成/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "教学蓝图" }));
+    expect(screen.getByRole("heading", { name: "2. 第二小节" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "1. 第一小节" })).toBeNull();
   });
 });

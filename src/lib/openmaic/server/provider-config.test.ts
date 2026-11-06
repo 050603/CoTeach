@@ -24,17 +24,23 @@ describe('server generation concurrency configuration', () => {
     expect(() => getServerTTSProviders()).not.toThrow();
   });
 
-  it('defaults the teacher scene pipeline to two workers', () => {
+  it('lets one teacher borrow the verified shared four-slot capacity', () => {
     vi.stubEnv('PARALLEL_SCENE_CONCURRENCY', '');
-    expect(getClassroomSceneConcurrency()).toBe(2);
+    expect(getClassroomSceneConcurrency()).toBe(4);
   });
 
-  it('clamps the classroom scene override to one through five', () => {
+  it('keeps ready work available up to the verified cap independently of the initial target', () => {
     vi.stubEnv('PARALLEL_SCENE_CONCURRENCY', '1');
-    expect(getClassroomSceneConcurrency()).toBe(1);
+    expect(getClassroomSceneConcurrency()).toBe(4);
+    expect(getClassroomSceneConcurrency({ legacy: true })).toBe(1);
 
     vi.stubEnv('PARALLEL_SCENE_CONCURRENCY', '9');
-    expect(getClassroomSceneConcurrency()).toBe(5);
+    expect(getClassroomSceneConcurrency()).toBe(4);
+    vi.stubEnv('COURSE_GENERATION_LLM_VERIFIED_MAX_CONCURRENCY', '8');
+    expect(getClassroomSceneConcurrency()).toBe(8);
+    vi.stubEnv('COURSE_GENERATION_LLM_CONCURRENCY', '4');
+    expect(getClassroomSceneConcurrency()).toBe(8);
+    expect(getClassroomSceneConcurrency({ legacy: true })).toBe(5);
   });
 
   it('uses provider metadata and supports global/provider-specific TTS overrides', () => {

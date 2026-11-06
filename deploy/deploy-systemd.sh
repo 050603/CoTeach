@@ -18,7 +18,7 @@ exec 9>"$(git rev-parse --git-path openpbl-deploy.lock)"
 flock -n 9 || { echo 'Another deployment is running' >&2; exit 1; }
 [[ -z "$(git status --porcelain)" ]] || { echo 'Deployment checkout has local changes' >&2; exit 1; }
 for executable in pnpm node python3 systemctl curl; do command -v "$executable" >/dev/null; done
-for service in openpbl.service openpbl-code-runner.service openpbl-survey-nlp.service openpbl-speech-alignment.service openpbl-outbound-proxy.service; do
+for service in openpbl.service openpbl-course-generation.service openpbl-code-runner.service openpbl-survey-nlp.service openpbl-speech-alignment.service openpbl-outbound-proxy.service; do
   [[ "$(systemctl --user show "$service" --property=WorkingDirectory --value)" = "$(pwd -P)" ]] || {
     echo "$service must be installed for $project_path before deployment" >&2; exit 1;
   }
@@ -55,6 +55,7 @@ if pins and pins[-1] != sys.argv[1]:
              "deployment stopped before restart. Review the explicit version pin.")
 ' "$build_id"
 systemctl --user restart openpbl-outbound-proxy.service openpbl-code-runner.service openpbl-survey-nlp.service openpbl-speech-alignment.service openpbl.service
+systemctl --user start openpbl-course-generation.service
 
 check_javascript_asset() {
   local metadata status mime
@@ -70,7 +71,7 @@ check_javascript_asset() {
 }
 
 for attempt in {1..60}; do
-  if systemctl --user is-active --quiet openpbl.service openpbl-code-runner.service openpbl-survey-nlp.service openpbl-speech-alignment.service openpbl-outbound-proxy.service &&
+  if systemctl --user is-active --quiet openpbl.service openpbl-course-generation.service openpbl-code-runner.service openpbl-survey-nlp.service openpbl-speech-alignment.service openpbl-outbound-proxy.service &&
     curl --fail --silent --show-error --max-time 10 "http://127.0.0.1:19999/health/ready" >/dev/null 2>&1 &&
     curl --fail --silent --show-error --max-time 3 "http://127.0.0.1:3003/health/live" >/dev/null 2>&1 &&
     curl --fail --silent --show-error --max-time 3 "http://127.0.0.1:3004/health/live" >/dev/null 2>&1 &&

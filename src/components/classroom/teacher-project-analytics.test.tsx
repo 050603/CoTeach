@@ -7,6 +7,7 @@ import { projectPracticeSummaryRow } from "@/lib/project-practice/practice-read-
 import { TeacherProjectAnalytics } from "./teacher-project-analytics";
 
 const monitor = vi.hoisted(() => ({ active: vi.fn(), studentCounts: undefined as Array<{ studentId: string; pendingCount: number; reviewedCount: number; dismissedCount: number }> | undefined, nextCursor: undefined as string | undefined }));
+vi.mock("@/components/evaluation/process-evaluation-overview", () => ({ ProcessEvaluationSummary: ({ course, active = true }: { course: Course; active?: boolean }) => course.evaluationContractVersion === 2 ? <section aria-label="课堂过程评价" data-active={active}><button type="button">AI 过程评价</button></section> : null }));
 vi.mock("@/components/views/teacher/use-project-practice-read", () => ({
   useProjectPracticeSummary: (course: Course) => ({ data: { rows: deriveProjectPracticeRows(course).map(row => projectPracticeSummaryRow(row, monitor.studentCounts?.find(item => item.studentId === row.student.id))) }, loading: false, error: "" }),
   useProjectPracticeStudentDetail: (course: Course, studentId: string) => ({ data: { row: deriveProjectPracticeRows(course).find(row => row.student.id === studentId) }, loading: false, error: "" }),
@@ -25,6 +26,13 @@ function fixture(mode: "document" | "other" | "python" | "c" = "document"): Cour
   } as Course;
 }
 describe("project practice analytics", () => {
+  it("keeps the process evaluation summary inside the overview without changing progress navigation", () => {
+    render(<TeacherProjectAnalytics course={{ ...fixture(), evaluationContractVersion: 2 }} onStudentWork={vi.fn()} />);
+    expect(screen.getByRole("region", { name: "课堂过程评价" }).getAttribute("data-active")).toBe("true");
+    fireEvent.click(screen.getByRole("tab", { name: "学生进度" }));
+    expect(screen.getByLabelText("课堂过程评价").getAttribute("data-active")).toBe("false");
+    expect(screen.queryByRole("button", { name: "AI 过程评价" })).toBeNull();
+  });
   it("updates facts without moving the student list until the teacher refreshes its order", () => {
     const course = fixture();
     const view = render(<TeacherProjectAnalytics course={course} onStudentWork={vi.fn()} />);

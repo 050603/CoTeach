@@ -1,7 +1,29 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { patchHtmlForIframe } from './iframe';
 
 describe('patchHtmlForIframe activity bridge', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  function runPage(html: string) {
+    vi.useFakeTimers();
+    const iframe = document.createElement('iframe');
+    document.body.appendChild(iframe);
+    const frameWindow = iframe.contentWindow!;
+    const post = vi.spyOn(frameWindow.parent, 'postMessage').mockImplementation(() => undefined);
+    const frameDocument = frameWindow.document;
+    frameDocument.documentElement.innerHTML = patchHtmlForIframe(html);
+    for (const script of frameDocument.querySelectorAll('script:not([src])')) {
+      new Function('window', 'document', script.textContent ?? '')(frameWindow, frameDocument);
+    }
+    return { document: frameDocument, signals: () => post.mock.calls
+      .map(([message]) => message)
+      .filter((message) => message?.kind === 'activity-complete' || message?.kind === 'activity-reset') };
+  }
+
   it('exposes an explicit completion/reset API before generated page scripts', () => {
     const html = '<html><head></head><body><script>window.generatedPageLoaded = true;</script></body></html>';
     const patched = patchHtmlForIframe(html);
@@ -29,6 +51,73 @@ describe('patchHtmlForIframe activity bridge', () => {
     expect(patched).not.toContain('button[type="submit"]');
     expect(patched).not.toContain('#check-answer');
     expect(patched).not.toContain("document.addEventListener('submit'");
+  });
+
+  it('keeps a rejected attempt pending and dispatches authored completion only once after valid work', async () => {
+    const page = runPage(`<html><head></head><body>
+      <input id="evidence"><p id="feedback"></p>
+      <button data-activity-complete>Submit</button>
+      <button data-activity-reset>Reset</button>
+      <script>
+        document.querySelector('[data-activity-complete]').addEventListener('click', function () {
+          if (!document.querySelector('input').value) {
+            document.querySelector('p').textContent = 'Produce evidence first';
+            return;
+          }
+          window.__maicActivity.complete();
+        });
+        document.querySelector('[data-activity-reset]').addEventListener('click', function () {
+          document.querySelector('input').value = '';
+          window.__maicActivity.reset();
+        });
+      </script></body></html>`);
+
+    page.document.querySelector<HTMLButtonElement>('[data-activity-complete]')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(page.document.querySelector('p')!.textContent).toBe('Produce evidence first');
+    expect(page.signals()).toEqual([]);
+
+    page.document.querySelector('input')!.value = 'A baseline and a changed condition';
+    page.document.querySelector<HTMLButtonElement>('[data-activity-complete]')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(page.signals().map((message) => message.kind)).toEqual(['activity-complete']);
+
+    page.document.querySelector<HTMLButtonElement>('[data-activity-reset]')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(page.document.querySelector('input')!.value).toBe('');
+    expect(page.signals().map((message) => message.kind)).toEqual(['activity-complete', 'activity-reset']);
+  });
+
+  it.each(['window.__maicActivity[kind]();', 'window["__maicActivity"][kind]();'])(
+    'honors lifecycle forwarding helpers (%s) instead of completing their rejected attempts', async (dispatch) => {
+    const page = runPage(`<button data-activity-complete>Submit</button><script>
+      function activity(kind) { ${dispatch} }
+      document.querySelector('button').addEventListener('click', function () {
+        if (document.body.dataset.ready !== 'true') return;
+        activity('complete');
+      });
+    </script>`);
+    page.document.querySelector('button')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(page.signals()).toEqual([]);
+    page.document.body.dataset.ready = 'true';
+    page.document.querySelector('button')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(page.signals().map((message) => message.kind)).toEqual(['activity-complete']);
+  });
+
+  it('preserves legacy declarative completion and reset, including cancellation', async () => {
+    const page = runPage(`<button data-complete>Continue</button><button id="reset-btn">Reset</button>`);
+    const complete = page.document.querySelector<HTMLButtonElement>('[data-complete]')!;
+    complete.addEventListener('click', (event) => event.preventDefault(), { once: true });
+    complete.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(page.signals()).toEqual([]);
+    complete.click();
+    await vi.advanceTimersByTimeAsync(1);
+    page.document.querySelector<HTMLButtonElement>('#reset-btn')!.click();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(page.signals().map((message) => message.kind)).toEqual(['activity-complete', 'activity-reset']);
   });
 });
 

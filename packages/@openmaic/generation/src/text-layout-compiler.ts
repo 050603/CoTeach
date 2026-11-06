@@ -789,7 +789,9 @@ export async function compileNativeTextLayout(elements: PPTElement[], measure: T
     const text = element.type === 'text' ? element : element.text!;
     const sizes = [...text.content.matchAll(/font-size\s*:\s*([\d.]+)px/gi)].map((match) => Number(match[1]));
     return { fontSize: Math.max(16, ...sizes), fontWeight: 400 as const, fontFamily: text.defaultFontName || TEXT_LAYOUT_FONT,
-      padding: element.type === 'text' ? 10 : 0, lineHeight: text.lineHeight ?? 1.5,
+      padding: element.type === 'shape' && typeof element.text?.padding === 'number'
+        && Number.isFinite(element.text.padding) && element.text.padding >= 0 ? element.text.padding : 10,
+      lineHeight: text.lineHeight ?? 1.5,
       paragraphSpace: text.paragraphSpace ?? 5, align: 'left' as const };
   };
   const inkFor = (element: PPTElement, result?: TextMeasureResult): InkRect[] | undefined => {

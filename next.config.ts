@@ -121,6 +121,8 @@ const nextConfig: NextConfig = {
       "./workers/docx-converter-manifest.json",
       "./workers/course-read-worker.cjs",
       "./workers/course-read-worker-manifest.json",
+      "./workers/course-generation-worker.mjs",
+      "./workers/course-generation-worker-manifest.json",
       // The read worker retains Prisma externally. Its generated client/native
       // engine are dynamic dependencies; preserve both pnpm and flat layouts.
       "./node_modules/@prisma/client/**/*",

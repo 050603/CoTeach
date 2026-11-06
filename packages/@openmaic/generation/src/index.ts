@@ -127,6 +127,8 @@ export * from './prompts/index.js';
 
 export { compileFlowLayout } from './flow-layout-compiler.js';
 export type { FlowLayout, FlowBlock, FlowGroup, FlowLeaf, CompiledFlowPage } from './flow-layout-compiler.js';
-export { compileMeasuredDiagramComponent, measureDiagramAllocations, resolveDiagramSequenceGroups, DiagramAllocationError } from './diagram-compiler.js';
-export { previousUnmeasuredDiagramPrompt } from './restored-component-authoring-contract.js';
-export type { DiagramAllocation, DiagramAllocationBounds, MeasuredDiagramCompilerOptions } from './diagram-compiler.js';
+export { compileMeasuredDiagramComponent, measureDiagramAllocations, resolveDiagramSequenceGroups, DIAGRAM_TOPOLOGIES, DIAGRAM_AUTHORING_CONTRACT, validateDiagramPlan, normalizeDiagramPlan, normalizeDiagramEdgeEndpoints, validateDiagramRepair, DiagramValidationError, DiagramGeometryError, DiagramAllocationError } from './diagram-compiler.js';
+export { previousUnmeasuredDiagramPrompt, previousMeasuredDiagramPrefixPrompts, isPreviousMeasuredDiagramPrompt, restorePublishedMeasuredDiagramPrompt } from './restored-component-authoring-contract.js';
+export type { DiagramValidationCode, DiagramAllocation, DiagramAllocationBounds, MeasuredDiagramCompilerOptions } from './diagram-compiler.js';
+export { RELATIONSHIP_LAYOUT_VERSION, relationshipSourceFingerprint, diagramRelationshipPresentation } from './relationship-layout.js';
+export type { RelationshipEdge } from './relationship-layout.js';

@@ -18,7 +18,7 @@ const course = {
 } as unknown as Course;
 let current: Course;
 let fetcher: ReturnType<typeof vi.fn>;
-beforeEach(() => {
+beforeEach(() => { window.history.replaceState(null, "", "/student/participations/participation");
   current = structuredClone(course);
   fetcher = vi.fn(async (url: string) => url.includes("/experiment") ? Response.json({ questions: [], submission: null, available: true }) : Response.json({ courses: [current], studentId: "student" }));
   vi.stubGlobal("fetch", fetcher);
@@ -26,6 +26,14 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe("student classroom review home", () => {
+  it("opens saved answers from a profile deep link and keeps the tab in the URL", async () => {
+    window.history.replaceState(null, "", "/student/participations/participation?tab=answers");
+    render(<StudentClassroomReview record={record} />);
+    expect(await screen.findByRole("region", { name: "我的作答" })).toHaveTextContent("本人小测记录：student");
+    fireEvent.click(screen.getByRole("button", { name: "项目成果" }));
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("project");
+    expect(fetcher.mock.calls.every(([, options]) => !options.method || options.method === "GET")).toBe(true);
+  });
   it("organizes course playback and answers in one review page without empty legacy functions", async () => {
     render(<StudentClassroomReview record={record} />);
     const navigation = await screen.findByRole("navigation", { name: "课堂回顾导航" });

@@ -9,9 +9,10 @@ import { emptyResourcePackageDraft } from '@/lib/resource-package/types';
 import { getStagesForCourseStagePlan } from '@/lib/system-mode';
 
 const mocks = vi.hoisted(() => ({
-  resources: [] as CourseResourceIssue[], refresh: vi.fn(), publish: vi.fn(), downloadPptx: vi.fn(), downloadResources: vi.fn(),
+  resources: [] as CourseResourceIssue[], refresh: vi.fn(), publish: vi.fn(), downloadPptx: vi.fn(), downloadPdf: vi.fn(), downloadResources: vi.fn(),
   router: { push: vi.fn(), replace: vi.fn() }, search: '', player: vi.fn(), review: vi.fn(),
   generationInput: null as CourseGenerationInputSummary | null,
+  repair: undefined as { status: 'idle' | 'running' | 'failed'; errorCode?: string; error?: string } | undefined,
   readiness: null as import('@/lib/classroom/new-system-course').NewSystemReadinessCheck[] | null,
 }));
 let course: Course;
@@ -31,7 +32,7 @@ vi.mock('@/components/openmaic-bridge/student-stage-host', () => ({ StudentStage
 vi.mock('@/components/classroom/simple-stage-resources', () => ({ StudentPdfResourceViewer: () => <div>PDF 只读预览</div> }));
 vi.mock('@/components/openmaic-bridge/openmaic-resource-player', () => ({ OpenMaicResourcePlayer: () => <div>教师资源只读预览</div> }));
 vi.mock('@/components/teacher/teaching-tool-runbook', () => ({ TeachingToolRunbook: () => null }));
-vi.mock('@/lib/course-resources/download-course-resources', () => ({ downloadCourseResources: mocks.downloadResources, downloadCoursePptx: mocks.downloadPptx }));
+vi.mock('@/lib/course-resources/download-course-resources', () => ({ downloadCourseResources: mocks.downloadResources, downloadCoursePptx: mocks.downloadPptx, downloadCoursePdf: mocks.downloadPdf }));
 vi.mock('@/lib/classroom/new-system-course', () => ({ getNewSystemCourseReadiness: () => mocks.readiness ?? [
   { id: 'basics', label: '课程信息', ok: true, message: '信息完整。' },
   { id: 'full-classroom-generation', label: '完整课程', ok: true, message: '页面完整。' },
@@ -49,12 +50,13 @@ vi.mock('@/components/teacher/course-quality-review', async () => {
 import PreviewCoursePage from './page';
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  vi.clearAllMocks(); window.sessionStorage.clear(); mocks.repair = undefined;
   window.sessionStorage.clear();
   mocks.search = '';
   mocks.generationInput = null;
   mocks.readiness = null;
   mocks.downloadPptx.mockResolvedValue(undefined);
+  mocks.downloadPdf.mockResolvedValue(undefined);
   course = {
     id: 'course', name: '教学理论与方法', subject: '教育学', grade: '本科一年级', hours: 2,
     summary: '通过真实案例理解教学方法。', drivingQuestion: '怎样理解教学？', expectedOutcome: '完成教学分析', learningObjectives: ['解释教学方法'],
@@ -73,7 +75,7 @@ beforeEach(() => {
   } as unknown as Course;
   mocks.resources = [{ id: 'content:source-sequence:source', type: 'source-consistency', title: '教材清单', detail: '完整来源清单待核对。' }];
   vi.stubGlobal('fetch', vi.fn(async (url: string) => Response.json(url.endsWith('/resource-repair')
-    ? { issues: mocks.resources, repair: { status: 'idle' }, syncRepair: { status: 'idle' } }
+    ? { issues: mocks.resources, repair: mocks.repair ?? { status: 'idle' }, syncRepair: { status: 'idle' } }
     : { generationInput: mocks.generationInput })));
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
@@ -110,6 +112,137 @@ describe('course publication readiness', () => {
     await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => typeof init?.body === 'string')).toBe(true));
     const authorized = vi.mocked(fetch).mock.calls.find(([, init]) => typeof init?.body === 'string')?.[1];
     expect(JSON.parse(authorized!.body as string)).toEqual({ retryUnknownMedia: true, requestId: expect.any(String) });
+  });
+
+  it('offers one explicit TTS replacement authorization from a structured job code without guessing the message', async () => {
+    mocks.search = 'view=checks'; mocks.resources = [{ id: 'tts:page-one:speech', type: 'tts', title: '课堂讲解', detail: '配置语音未生成' }];
+    mocks.repair = { status: 'failed', errorCode: 'CLASSROOM_TTS_RESULT_UNKNOWN', error: '供应商暂未完成' };
+    render(<PreviewCoursePage />);
+    const button = await screen.findByRole('button', { name: '恢复未知状态的语音' }); fireEvent.click(button);
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1));
+    const sent = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === 'POST')?.[1];
+    expect(JSON.parse(sent!.body as string)).toEqual({ retryUnknownMedia: true, requestId: expect.any(String) });
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
+  });
+
+  it('offers TTS recovery directly from saved resource failure codes before a resource job has run', async () => {
+    mocks.search = 'view=checks'; mocks.resources = [{ id: 'tts:page-one:speech', type: 'tts', title: '课堂讲解', detail: '原稿保留',
+      code: 'CLASSROOM_TTS_RESULT_UNKNOWN', recoveryAction: 'retry-unknown-media' }];
+    render(<PreviewCoursePage />);
+    expect(await screen.findByRole('button', { name: '恢复未知状态的语音' })).toBeEnabled();
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  });
+
+  it.each(['CLASSROOM_TTS_RECOVERY_BUDGET_EXHAUSTED', 'CLASSROOM_TTS_REQUEST_CHANGED'])('does not repurchase TTS for %s and exposes the existing inspection/configuration route', async code => {
+    mocks.search = 'view=checks'; mocks.resources = [{ id: 'tts:page-one:speech', type: 'tts', title: '课堂讲解', detail: '原内容保留',
+      code, recoveryAction: 'retry-unknown-media' }];
+    mocks.repair = { status: 'failed', errorCode: code, error: '仍需处理当前条件' };
+    render(<PreviewCoursePage />);
+    const inspect = await screen.findByRole('link', { name: '查看已保存内容与诊断' });
+    expect(inspect).toHaveAttribute('href', expect.stringContaining('/teacher/prepare/course/verify/edit?section=classroom'));
+    if (code === 'CLASSROOM_TTS_RECOVERY_BUDGET_EXHAUSTED') expect(screen.getByRole('button', { name: '重试缺失资源' })).toBeDisabled();
+    else expect(screen.getByRole('button', { name: '核对配置后继续补齐' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '恢复未知状态的语音' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重新请求未知状态的媒体' })).not.toBeInTheDocument();
+    if (code === 'CLASSROOM_TTS_REQUEST_CHANGED') expect(screen.getByRole('link', { name: '核对语音服务配置' })).toHaveAttribute('href', expect.stringContaining('&section=ai&tab=tts'));
+    expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+    if (code === 'CLASSROOM_TTS_REQUEST_CHANGED') {
+      fireEvent.click(screen.getByRole('button', { name: '核对配置后继续补齐' }));
+      await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1));
+      expect(vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === 'POST')?.[1]).not.toHaveProperty('body');
+    } else fireEvent.click(screen.getByRole('button', { name: '重试缺失资源' }));
+  });
+
+  it('continues a saved supplier download without authorizing another paid TTS request', async () => {
+    mocks.search = 'view=checks'; mocks.resources = [{ id: 'tts:page-one:speech', type: 'tts', title: '课堂讲解', detail: '供应商结果已保留', code: 'CLASSROOM_TTS_DOWNLOAD_INCOMPLETE' }];
+    render(<PreviewCoursePage />);
+    fireEvent.click(await screen.findByRole('button', { name: '继续下载并补齐语音' }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1));
+    expect(vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === 'POST')?.[1]).not.toHaveProperty('body');
+    expect(screen.queryByRole('button', { name: '恢复未知状态的语音' })).not.toBeInTheDocument();
+  });
+
+  it('prefers a known saved download over an older unknown-TTS failure instead of offering another purchase', async () => {
+    mocks.search = 'view=checks'; mocks.resources = [{ id: 'tts:page-one:speech', type: 'tts', title: '课堂讲解', detail: '旧诊断',
+      code: 'CLASSROOM_TTS_RESULT_UNKNOWN', recoveryAction: 'retry-unknown-media' }];
+    mocks.repair = { status: 'failed', errorCode: 'CLASSROOM_TTS_DOWNLOAD_INCOMPLETE', error: '已有结果待下载' };
+    render(<PreviewCoursePage />);
+    expect(await screen.findByRole('button', { name: '继续下载并补齐语音' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '恢复未知状态的语音' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重新请求未知状态的媒体' })).not.toBeInTheDocument();
+  });
+
+  it.each(['job', 'resource'])('requires explicit authorization for an expired TTS result reported by %s', async source => {
+    mocks.search = 'view=checks'; mocks.resources = [{ id: 'tts:page-one:speech', type: 'tts', title: '课堂讲解', detail: '原结果保留',
+      ...(source === 'resource' ? { code: 'CLASSROOM_TTS_PROVIDER_RESULT_EXPIRED', recoveryAction: 'retry-unknown-media' as const } : {}) }];
+    if (source === 'job') mocks.repair = { status: 'failed', errorCode: 'CLASSROOM_TTS_PROVIDER_RESULT_EXPIRED', error: '原结果下载地址已过期' };
+    render(<PreviewCoursePage />);
+    const authorization = await screen.findByRole('button', { name: '替代已过期的语音结果' });
+    expect(screen.getByText(/普通补齐只继续下载/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重试缺失资源' }));
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1));
+    expect(vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === 'POST')?.[1]).not.toHaveProperty('body');
+    fireEvent.click(authorization);
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(2));
+    const authorized = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST')[1][1];
+    expect(JSON.parse(authorized!.body as string)).toEqual({ retryUnknownMedia: true, requestId: expect.any(String) });
+  });
+
+  it('does not replace a result when a current download status supersedes an older expiry diagnostic', async () => {
+    mocks.search = 'view=checks'; mocks.resources = [{ id: 'tts:page-one:speech', type: 'tts', title: '课堂讲解', detail: '旧过期诊断',
+      code: 'CLASSROOM_TTS_PROVIDER_RESULT_EXPIRED', recoveryAction: 'retry-unknown-media' }];
+    mocks.repair = { status: 'failed', errorCode: 'CLASSROOM_TTS_DOWNLOAD_INCOMPLETE', error: '当前下载可继续' };
+    render(<PreviewCoursePage />);
+    expect(await screen.findByRole('button', { name: '继续下载并补齐语音' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '替代已过期的语音结果' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '重新请求未知状态的媒体' })).not.toBeInTheDocument();
+  });
+
+  it('never infers a paid TTS retry from error prose', async () => {
+    mocks.search = 'view=checks'; mocks.resources = [{ id: 'tts:page-one:speech', type: 'tts', title: '课堂讲解', detail: '状态未知' }];
+    mocks.repair = { status: 'failed', error: 'CLASSROOM_TTS_RESULT_UNKNOWN' };
+    render(<PreviewCoursePage />);
+    await screen.findByText('CLASSROOM_TTS_RESULT_UNKNOWN');
+    expect(screen.queryByRole('button', { name: '恢复未知状态的语音' })).not.toBeInTheDocument();
+  });
+
+  it('reuses an unacknowledged authorization after remount and fences duplicate clicks', async () => {
+    mocks.search = 'view=checks'; mocks.resources = [{ id: 'tts:page-one:speech', type: 'tts', title: '课堂讲解', detail: '原稿保留', code: 'CLASSROOM_TTS_RESULT_UNKNOWN' }];
+    const originalFetch = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (init?.method === 'POST') throw new Error('连接在确认前中断');
+      return originalFetch(url, init);
+    });
+    const first = render(<PreviewCoursePage />);
+    fireEvent.click(await screen.findByRole('button', { name: '恢复未知状态的语音' }));
+    await waitFor(() => expect(screen.getByText('连接在确认前中断')).toBeInTheDocument());
+    first.unmount(); render(<PreviewCoursePage />);
+    const again = await screen.findByRole('button', { name: '恢复未知状态的语音' });
+    fireEvent.click(again); fireEvent.click(again);
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(2));
+    const authorizations = vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(init!.body as string).requestId);
+    expect(new Set(authorizations).size).toBe(1);
+  });
+
+  it('offers a versioned local animation repair and preserves diagnostics until a candidate is adopted', async () => {
+    mocks.search = 'view=checks'; course.version = 7;
+    mocks.resources = [{ id: 'animation:page-one', type: 'teaching-tool', title: '教学概念', detail: '动画对象遮挡',
+      recoveryAction: 'repair-teaching-animation', outlineId: 'page-one' }];
+    vi.mocked(fetch).mockImplementation(async (url, init) => Response.json(String(url).endsWith('/resource-repair')
+      ? { issues: mocks.resources, repair: { status: 'idle' }, syncRepair: { status: 'idle' },
+        animationRepair: { status: init?.method === 'POST' ? 'queued' : 'idle', version: 4 } }
+      : { generationInput: null }));
+    render(<PreviewCoursePage />);
+    const button = await screen.findByRole('button', { name: '修复此页动画' });
+    await waitFor(() => expect(button).toBeEnabled());
+    fireEvent.click(button);
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([, init]) => init?.method === 'POST')).toBe(true));
+    const sent = vi.mocked(fetch).mock.calls.find(([, init]) => init?.method === 'POST')?.[1];
+    expect(JSON.parse(sent!.body as string)).toEqual({ mode: 'teaching-animation', outlineId: 'page-one',
+      requestId: expect.any(String), expectedVersion: 4, expectedCourseVersion: 7 });
+    expect(screen.getByText(/动画对象遮挡/)).toBeInTheDocument();
+    expect(await screen.findByText(/动画局部修复已排队/)).toBeInTheDocument();
+    expect(button).toBeDisabled();
   });
 
   it('uses standard names in content navigation and settings while preserving lesson-plan titles', () => {
@@ -217,6 +350,7 @@ describe('course publication readiness', () => {
     await screen.findByRole('menuitem', { name: '正在导出 2/10 页…' });
     expect(mocks.downloadPptx).toHaveBeenCalledWith('course', expect.any(Function));
     expect(mocks.downloadResources).not.toHaveBeenCalled();
+    expect(screen.getByRole('menuitem', { name: '下载 PDF' })).toHaveAttribute('aria-disabled', 'true');
     expect(screen.getByRole('menuitem', { name: '下载课程资源' })).toHaveAttribute('aria-disabled', 'true');
     await act(async () => finish());
     expect(screen.getByRole('menuitem', { name: '下载 PPT' })).not.toHaveAttribute('aria-disabled');
@@ -231,6 +365,38 @@ describe('course publication readiness', () => {
     await waitFor(() => expect(screen.getByRole('menuitem', { name: '下载 PPT' })).not.toHaveAttribute('aria-disabled'));
     fireEvent.click(screen.getByRole('menuitem', { name: '下载 PPT' }));
     await waitFor(() => expect(mocks.downloadPptx).toHaveBeenCalledTimes(2));
+  });
+
+  it('downloads PDF from the same menu and excludes other exports until every view completes', async () => {
+    let finish!: () => void;
+    mocks.downloadPdf.mockImplementationOnce(async (_id, onProgress) => {
+      onProgress({ completed: 1, total: 3 });
+      await new Promise<void>((resolve) => { finish = resolve; });
+    });
+    render(<PreviewCoursePage />);
+    expect(screen.queryByRole('menuitem', { name: '下载 PDF' })).not.toBeInTheDocument();
+    openMore();
+    fireEvent.click(await screen.findByRole('menuitem', { name: '下载 PDF' }));
+    await screen.findByRole('menuitem', { name: '正在导出 PDF 1/3 页…' });
+    expect(mocks.downloadPdf).toHaveBeenCalledWith('course', expect.any(Function));
+    expect(screen.getByRole('menuitem', { name: '下载 PPT' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('menuitem', { name: '下载课程资源' })).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByRole('status', { hidden: true })).toHaveTextContent('正在导出 PDF：1/3 页');
+    await act(async () => finish());
+    expect(screen.getByRole('menuitem', { name: '下载 PDF' })).not.toHaveAttribute('aria-disabled');
+    expect(screen.getByRole('menuitem', { name: '下载 PPT' })).not.toHaveAttribute('aria-disabled');
+    expect(mocks.downloadPptx).not.toHaveBeenCalled();
+    expect(mocks.downloadResources).not.toHaveBeenCalled();
+  });
+
+  it('allows retrying the PDF download after a later phase fails', async () => {
+    mocks.downloadPdf.mockRejectedValueOnce(new Error('步骤 2/2 图片缺失'));
+    render(<PreviewCoursePage />);
+    openMore();
+    fireEvent.click(await screen.findByRole('menuitem', { name: '下载 PDF' }));
+    await waitFor(() => expect(screen.getByRole('menuitem', { name: '下载 PDF' })).not.toHaveAttribute('aria-disabled'));
+    fireEvent.click(screen.getByRole('menuitem', { name: '下载 PDF' }));
+    await waitFor(() => expect(mocks.downloadPdf).toHaveBeenCalledTimes(2));
   });
 
   it('allows publication with advisory diagnostics and keeps their details available in checks', async () => {

@@ -41,6 +41,35 @@ const validOutlines: SceneOutline[] = [
 ];
 
 describe("quick-design resume policy", () => {
+  it('compares the saved first-pass authoring version without adding a default to legacy requests', () => {
+    const previous = { courseId: 'course', teacherBrief: '保留首稿', teachingAnimationPolicy: 'teaching-animation-v5' };
+    const planned = { ...previous, teachingAnimationAuthoringVersion: 'planned-first-pass-v1' };
+    const structured = { ...previous, teachingAnimationAuthoringVersion: 'planned-first-pass-v2' };
+    const pptRouting = { ...previous, teachingAnimationAuthoringVersion: 'planned-ppt-routing-v1' };
+    expect(isSameCourseDesignRequest(previous, { ...previous })).toBe(true);
+    expect(isSameCourseDesignRequest(planned, { ...planned })).toBe(true);
+    expect(isSameCourseDesignRequest(structured, { ...structured })).toBe(true);
+    for (const legacy of [previous, planned, pptRouting]) {
+      expect(isSameCourseDesignRequest(legacy, structured)).toBe(false);
+      expect(isSameCourseDesignRequest(structured, legacy)).toBe(false);
+    }
+    expect(isSameCourseDesignRequest(previous, planned)).toBe(false);
+    expect(isSameCourseDesignRequest(planned, previous)).toBe(false);
+    expect(isSameCourseDesignRequest(pptRouting, { ...pptRouting })).toBe(true);
+    expect(isSameCourseDesignRequest(pptRouting, previous)).toBe(false);
+    expect(isSameCourseDesignRequest(previous, pptRouting)).toBe(false);
+    expect(isSameCourseDesignRequest(pptRouting, planned)).toBe(false);
+    expect(isSameCourseDesignRequest(planned, pptRouting)).toBe(false);
+    expect(previous).not.toHaveProperty('teachingAnimationAuthoringVersion');
+  });
+  it("treats changing the whiteboard option as a new request and keeps the legacy default", () => {
+    const previous = { courseId: 'course', teacherBrief: '保留已保存首稿' };
+    const enabled = { ...previous, options: { enableInteractiveWhiteboard: true } };
+    const disabled = { ...previous, options: { enableInteractiveWhiteboard: false } };
+    expect(isSameCourseDesignRequest(previous, enabled)).toBe(true);
+    expect(isSameCourseDesignRequest(previous, disabled)).toBe(false);
+    expect(isSameCourseDesignRequest(disabled, disabled)).toBe(true);
+  });
   it("preserves the pinned whiteboard contract when matching saved requests", () => {
     const legacy = { courseId: 'course', teacherBrief: '保留已保存首稿' };
     const pinned = { ...legacy, whiteboardTeachingPolicy: 'reasoning-board-v1' };

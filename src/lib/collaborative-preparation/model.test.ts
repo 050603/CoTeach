@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock("@/lib/llm/client", () => ({ callLLM: mocks.call, parseLLMJson: JSON.parse }));
 import { generatePreparationTurn } from "./model";
+import { preparationPlanFixture } from "./fixtures.test-support";
 import type { PreparationSessionSnapshot } from "./types";
 
 const snapshot: PreparationSessionSnapshot = { id: "session", revision: 1, status: "processing", turns: [{ id: "turn:user", role: "user", content: "四年级，45分钟，讨论蒸发", createdAt: "2026-10-23" }], currentQuestion: null, plan: {}, fieldOrigins: {}, readyToConfirm: false, missingFields: [], suggestions: [], referenceIds: [], textbookSelections: [], referenceMaterials: [], confirmed: null, error: null };
@@ -20,5 +21,16 @@ describe("collaborative preparation model", () => {
     expect(messages[1].content).toContain("四年级，45分钟");
     expect(messages[1].content).toContain("采用教材原文");
     expect(messages[0].content).toContain("已经明确的信息不重复问");
+  });
+  it("accepts misplaced response metadata from the first saved response without another model call", async () => {
+    mocks.call.mockClear();
+    const plan = preparationPlanFixture();
+    const raw = JSON.stringify({ message: "方案完整，建议确认。", question: null, plan: { ...plan, readyToConfirm: true, fieldOrigins: { totalMinutes: "teacher-stated" }, suggestions: ["请核对方案。"] } });
+    mocks.call.mockResolvedValue(raw);
+    const persisted = vi.fn().mockResolvedValue(undefined);
+    const result = await generatePreparationTurn({ snapshot, sourceContext: "", onResponse: persisted });
+    expect(persisted).toHaveBeenCalledExactlyOnceWith(raw);
+    expect(mocks.call).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ plan, readyToConfirm: true, question: null, fieldOrigins: { totalMinutes: "teacher-stated" }, suggestions: ["请核对方案。"] });
   });
 });

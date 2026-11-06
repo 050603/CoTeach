@@ -7,6 +7,8 @@ import { compileManuscriptVisualActions, generateManuscriptVisualActions } from 
 import { calibrateGeneratedVisualCues } from './semantic-visual-cues';
 import { auditWhiteboardLayout } from '../whiteboard/layout';
 import { normalizeWhiteboardActionLayout } from './whiteboard-layout';
+import { PLANNED_FIRST_PASS_TEACHING_ANIMATION_AUTHORING_VERSION,
+  PLANNED_PPT_ROUTING_TEACHING_ANIMATION_AUTHORING_VERSION } from '../teaching-animation/policy';
 
 const outline: SceneOutline = { id: 'page', type: 'slide', title: '核对流程', description: '解释核对与比较', keyPoints: [], order: 0 };
 const content: GeneratedSlideContent = { elements: [
@@ -31,6 +33,175 @@ const focus = (quote: string, rowIndex: number, extra = {}) => ({ speechId: 'sav
   target: { elementId: 'cases', selector: { rowIndex } }, speechAnchor: { quote, occurrence: 0 }, ...extra });
 
 describe('visual orchestration on an immutable manuscript', () => {
+  it.each([
+    ['teaching-animation-v5', PLANNED_FIRST_PASS_TEACHING_ANIMATION_AUTHORING_VERSION],
+    ['teaching-animation-v6', PLANNED_FIRST_PASS_TEACHING_ANIMATION_AUTHORING_VERSION],
+    ['teaching-animation-v5', PLANNED_PPT_ROUTING_TEACHING_ANIMATION_AUTHORING_VERSION],
+  ] as const)(
+    'routes an explicitly planned PPT page to guidance only in %s with %s', async (teachingAnimationPolicy, teachingAnimationAuthoringVersion) => {
+      const page: SceneOutline = { ...outline, teachingBrief: { schemaVersion: 1,
+        teachingPlan: { teachingSurface: 'ppt' } } as SceneOutline['teachingBrief'] };
+      const text = '两篇文章来自同一份材料，所以还需要进一步核对。';
+      const source = '必须分别核对实际独立来源，转载不能算作新的独立来源。';
+      const raw = JSON.stringify({ pageId: page.id, cues: [focus('来自同一份材料', 1)] });
+      const saved: string[] = [];
+      const aiCall = vi.fn(async (system: string, prompt: string) => {
+        expect(system).toContain('PLANNED_PPT_GUIDANCE_V1:');
+        expect(system).not.toContain('AUTHORED_ACTIONS_CONTRACT:');
+        const request = JSON.parse(prompt);
+        expect(request).toMatchObject({ pageId: page.id, planningDecision: 'ppt', pageTeachingPlan: { teachingSurface: 'ppt' },
+          authoringContractRevision: teachingAnimationAuthoringVersion,
+          sourceEvidence: { adoptedOriginalSources: source }, segments: [{ id: 'saved-id', text }] });
+        expect(request.actualSlide.elements.map((element: { id: string }) => element.id)).toContain('cases');
+        expect(request).not.toHaveProperty('renderingConstraints');
+        expect(request).not.toHaveProperty('pptGuidance');
+        return raw;
+      });
+      const repairAiCall = vi.fn(), auditAnimation = vi.fn();
+      const result = await generateManuscriptVisualActions({ outline: page, content, narration: narration(text),
+        teachingSourceContext: source, teachingAnimationPolicy,
+        teachingAnimationAuthoringVersion,
+        aiCall, repairAiCall, auditAnimation, onAuthoringResponse: async response => { saved.push(response); } });
+      expect(saved).toEqual([raw]);
+      expect(aiCall).toHaveBeenCalledOnce(); expect(repairAiCall).not.toHaveBeenCalled(); expect(auditAnimation).not.toHaveBeenCalled();
+      expect(result.teachingAnimations).toEqual([]); expect(result.issues).toEqual([]);
+      expect(result.actions).toContainEqual(expect.objectContaining({ type: 'spotlight', elementId: 'cases', selector: { rowIndex: 1 } }));
+      expect(result.actions.filter(action => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text }]);
+    },
+  );
+
+  it.each(['mixed', 'animation', undefined] as const)('retains animation authoring for a %s page in the new contract', async surface => {
+    const page: SceneOutline = { ...outline, ...(surface ? { teachingToolPlan: [], teachingBrief: { schemaVersion: 1,
+      teachingPlan: { teachingSurface: surface } } as SceneOutline['teachingBrief'] } : {}) };
+    const aiCall = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({ pageId: page.id, cues: [], teachingAnimations: [] }));
+    await generateManuscriptVisualActions({ outline: page, content, narration: narration('先看依据。'), teachingAnimationPolicy: 'teaching-animation-v5',
+      teachingAnimationAuthoringVersion: PLANNED_FIRST_PASS_TEACHING_ANIMATION_AUTHORING_VERSION, aiCall });
+    expect(aiCall.mock.calls[0][0]).toContain('PLANNED_FIRST_PASS_ANIMATION_V1:');
+    expect(aiCall.mock.calls[0][0]).not.toContain('PLANNED_PPT_GUIDANCE_V1:');
+  });
+
+  it('keeps the saved v5 animation author request intact under the safe PPT routing version', async () => {
+    const page: SceneOutline = { ...outline, teachingBrief: { schemaVersion: 1,
+      teachingPlan: { teachingSurface: 'mixed' } } as SceneOutline['teachingBrief'] };
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify({ pageId: page.id, cues: [], teachingAnimations: [] }));
+    for (const teachingAnimationAuthoringVersion of [undefined, PLANNED_PPT_ROUTING_TEACHING_ANIMATION_AUTHORING_VERSION])
+      await generateManuscriptVisualActions({ outline: page, content, narration: narration('先看依据。'),
+        teachingAnimationPolicy: 'teaching-animation-v5', teachingAnimationAuthoringVersion, aiCall });
+    expect(aiCall.mock.calls[0]).toEqual(aiCall.mock.calls[1]);
+    expect(aiCall.mock.calls[1][0]).not.toContain('PLANNED_FIRST_PASS_ANIMATION_V1:');
+  });
+
+  it('retains required-tool diagnostics when an adopted PPT plan contradicts a required animation', async () => {
+    const page: SceneOutline = { ...outline, teachingToolPlan: [{ id: 'required-board', tool: 'whiteboard', trigger: '核对时',
+      purpose: '解释独立来源', content: ['来源'], required: true }], teachingBrief: { schemaVersion: 1,
+      teachingPlan: { teachingSurface: 'ppt' } } as SceneOutline['teachingBrief'] };
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify({ pageId: page.id, cues: [] }));
+    const result = await generateManuscriptVisualActions({ outline: page, content, narration: narration('先看依据。'),
+      teachingAnimationPolicy: 'teaching-animation-v5',
+      teachingAnimationAuthoringVersion: PLANNED_FIRST_PASS_TEACHING_ANIMATION_AUTHORING_VERSION, aiCall });
+    expect(result.teachingToolPlan).toEqual(page.teachingToolPlan);
+    expect(result.issues.some(issue => issue.id === 'page:teaching-animation-plan:required-board')).toBe(true);
+    expect(result.teachingAnimations).toEqual([]);
+  });
+
+  it('does not reinterpret an old PPT job as the new authoring contract', async () => {
+    const page: SceneOutline = { ...outline, teachingBrief: { schemaVersion: 1,
+      teachingPlan: { teachingSurface: 'ppt' } } as SceneOutline['teachingBrief'] };
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify({ pageId: page.id, cues: [], teachingAnimations: [] }));
+    await generateManuscriptVisualActions({ outline: page, content, narration: narration('先看依据。'), teachingAnimationPolicy: 'teaching-animation-v5', aiCall });
+    expect(aiCall.mock.calls[0][0]).toContain('RESILIENT_TEACHING_ANIMATION_V5:');
+    expect(aiCall.mock.calls[0][0]).not.toContain('PLANNED_');
+    expect(JSON.parse(aiCall.mock.calls[0][1])).not.toHaveProperty('authoringContractRevision');
+  });
+
+  it('keeps the historical boolean animation alias identical to the original v1 request', async () => {
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify({ pageId: outline.id, cues: [], teachingAnimations: [] }));
+    for (const teachingAnimationPolicy of [true, 'teaching-animation-v1'] as const)
+      await generateManuscriptVisualActions({ outline, content, narration: narration('先看依据。'), teachingAnimationPolicy, aiCall });
+    expect(aiCall.mock.calls[0]).toEqual(aiCall.mock.calls[1]);
+    expect(JSON.parse(aiCall.mock.calls[0][1])).not.toHaveProperty('renderingConstraints');
+  });
+
+  it('saves malformed PPT guidance before rejecting it without purchasing another response', async () => {
+    const raw = '{"pageId":"page","cues":';
+    const page: SceneOutline = { ...outline, teachingToolPlan: [] };
+    const onAuthoringResponse = vi.fn(async () => undefined), repairAiCall = vi.fn(), auditAnimation = vi.fn();
+    const aiCall = vi.fn().mockResolvedValue(raw);
+    await expect(generateManuscriptVisualActions({ outline: page, content, narration: narration('先看依据。'),
+      teachingAnimationPolicy: 'teaching-animation-v5',
+      teachingAnimationAuthoringVersion: PLANNED_FIRST_PASS_TEACHING_ANIMATION_AUTHORING_VERSION,
+      aiCall, repairAiCall, auditAnimation, onAuthoringResponse })).rejects.toThrow();
+    expect(onAuthoringResponse).toHaveBeenCalledWith(raw); expect(aiCall).toHaveBeenCalledOnce();
+    expect(repairAiCall).not.toHaveBeenCalled(); expect(auditAnimation).not.toHaveBeenCalled();
+  });
+
+  it('authors the whole animation page without a second PPT and rejects slide cues on that surface', async () => {
+    const page: SceneOutline = { ...outline, teachingToolPlan: [], teachingBrief: { schemaVersion: 1,
+      teachingPlan: { teachingSurface: 'animation' } } as SceneOutline['teachingBrief'] };
+    const speech = narration('两篇文章来自同一份材料，所以还需要进一步核对。');
+    const output = { pageId: page.id, cues: [focus('来自同一份材料', 1)], teachingAnimations: [] };
+    const aiCall = vi.fn(async (_system: string, _prompt: string) => JSON.stringify(output));
+    const result = await generateManuscriptVisualActions({ outline: page, content: { elements: [] }, narration: speech,
+      teachingAnimationPolicy: 'teaching-animation-v5', aiCall });
+    expect(aiCall.mock.calls[0]![0]).toContain('ANIMATION_ONLY_TEACHING_PAGE');
+    expect(JSON.parse(aiCall.mock.calls[0]![1])).toMatchObject({ teachingSurface: 'animation', planningDecision: 'animation' });
+    expect(JSON.parse(aiCall.mock.calls[0]![1])).not.toHaveProperty('pptGuidance');
+    expect(result.actions.some((action) => action.type === 'spotlight' || action.type === 'laser')).toBe(false);
+    expect(result.actions.filter((action) => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text: speech.segments[0]!.text }]);
+  });
+  it.each(['teaching-animation-v1', 'teaching-animation-v2', 'teaching-animation-v3',
+    'teaching-animation-v4', 'teaching-animation-v5', 'teaching-animation-v6'] as const)(
+    'authors useful PPT cues alongside %s in the same model call', async (teachingAnimationPolicy) => {
+      const page: SceneOutline = { ...outline, teachingBrief: { schemaVersion: 1,
+        teachingPlan: { teachingSurface: 'mixed' } } as SceneOutline['teachingBrief'] };
+      const text = '两篇文章来自同一份材料，所以还需要进一步核对。';
+      const cue = focus('来自同一份材料', 1);
+      const aiCall = vi.fn(async (_system: string, prompt: string) => {
+        const request = JSON.parse(prompt);
+        expect(request.pptGuidance).toMatchObject({ policy: 'ppt-guidance-with-animation-v1' });
+        expect(request.pptGuidance.task).toContain('SAME response');
+        expect(request.pptGuidance.coverage).toContain('does NOT execute a spotlight or laser');
+        expect(request.pptGuidance.rules.join('\n')).toContain('target.targetElementIds');
+        expect(request.pptGuidance.rules.join('\n')).toContain('actualSlide.elements');
+        expect(request.pptGuidance.output).toContain('no cue quota');
+        expect(request.segments).toEqual([{ id: 'saved-id', text }]);
+        return JSON.stringify({ pageId: page.id, cues: [cue], teachingAnimations: [] });
+      });
+      const repairAiCall = vi.fn();
+      const result = await generateManuscriptVisualActions({ outline: page, content, narration: narration(text),
+        teachingAnimationPolicy, aiCall, repairAiCall });
+      expect(aiCall).toHaveBeenCalledOnce();
+      expect(repairAiCall).not.toHaveBeenCalled();
+      expect(result.actions).toContainEqual(expect.objectContaining({ type: 'spotlight', elementId: 'cases',
+        selector: { rowIndex: 1 }, speechAnchor: { quote: '来自同一份材料', occurrence: 0 } }));
+      expect(result.actions.filter((action) => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text }]);
+    },
+  );
+  it('disables independent and legacy boards while retaining grounded PPT cues and exact speech', async () => {
+    const text = '两篇文章来自同一份材料，所以还需要进一步核对。';
+    const configured: SceneOutline = { ...outline, teachingToolPlan: [{ id: 'required-board', tool: 'whiteboard',
+      trigger: '核对时', purpose: '演示核对', content: ['来源'], required: true }] };
+    const output = { pageId: outline.id, cues: [focus('来自同一份材料', 1)],
+      whiteboards: [{ title: '应忽略的板书', steps: [{ content: '来源', speechId: 'saved-id',
+        speechAnchor: { quote: '来自同一份材料' } }], exit: { speechId: 'saved-id', speechAnchor: { quote: '进一步核对' } } }],
+      teachingAnimations: [{ invalid: 'ignored without compilation' }] };
+    const aiCall = vi.fn(async (_system: string, _prompt: string) => JSON.stringify(output));
+    const repairAiCall = vi.fn();
+    const auditAnimation = vi.fn();
+    const result = await generateManuscriptVisualActions({ outline: configured, content, narration: narration(text),
+      enableInteractiveWhiteboard: false, teachingAnimationPolicy: 'teaching-animation-v5', reasoningPolicy: true,
+      aiCall, repairAiCall, auditAnimation });
+    expect(aiCall).toHaveBeenCalledTimes(1);
+    expect(aiCall.mock.calls[0]?.[0]).toContain('Interactive whiteboard generation is disabled');
+    expect(repairAiCall).not.toHaveBeenCalled();
+    expect(auditAnimation).not.toHaveBeenCalled();
+    expect(result.actions.some((action) => action.type.startsWith('wb_'))).toBe(false);
+    expect(result.actions).toContainEqual(expect.objectContaining({ type: 'spotlight', elementId: 'cases' }));
+    expect(result.actions.filter((action) => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text }]);
+    expect(result.teachingToolPlan ?? []).toEqual([]);
+    expect(result).not.toHaveProperty('teachingAnimations');
+    expect(result.issues).toEqual([]);
+  });
   it('frames the complete China–capital–Beijing relationship instead of its repeated heading', () => {
     const text = '中国的首都是北京，我们把这条事实看成两个实体和一条关系。';
     const targets: GeneratedSlideContent = { elements: [

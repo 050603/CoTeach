@@ -1,5 +1,6 @@
 import { authenticateRequest, requireSameOrigin } from '@/lib/auth/request-guards';
 import { assertPlaybackSlideScene, renderPlaybackSlide } from '@/lib/openmaic/export/render-playback-slide';
+import { projectRelationshipExportScene } from '@/lib/openmaic/export/relationship-slides';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -47,7 +48,10 @@ export async function POST(request: Request): Promise<Response> {
     const body = await readBody(request);
     const input = typeof body === 'object' && body !== null && 'scene' in body ? body.scene : undefined;
     assertPlaybackSlideScene(input);
-    scene = input;
+    const frameIndex = typeof body === 'object' && body !== null && 'relationshipFrameIndex' in body
+      ? body.relationshipFrameIndex : undefined;
+    if (frameIndex !== undefined && typeof frameIndex !== 'number') throw new Error('关系图步骤必须是页面内的整数索引');
+    scene = projectRelationshipExportScene(input, frameIndex);
   } catch (error) {
     if (error instanceof BodyTooLarge) return failure('PPT 页面请求超过 32 MiB', 413);
     return failure(error instanceof Error ? error.message : 'PPT 页面请求无效', 400);

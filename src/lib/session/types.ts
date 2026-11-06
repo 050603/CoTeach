@@ -997,6 +997,8 @@ export type TeachingPresentationItem = {
 
 export type TeachingBlueprintPage = {
   id: string;
+  /** Entire-page animation uses its final frame as the static/exported slide. */
+  teachingSurface?: "ppt" | "animation" | "mixed";
   /** Stable confirmed source pages when measured section planning redistributes units. */
   sourcePageIds?: string[];
   sectionPlanVersion?: string;
@@ -1055,6 +1057,8 @@ export type TeachingBlueprintPage = {
 };
 
 export type TeachingBlueprintSection = {
+  /** Recorded mode and first-draft rationale; selected reflects actual executable page types. */
+  interactionDecision?: { mode: "standard" | "deep-interaction"; selected: boolean; reason: string };
   /** Original non-textbook units supplied to this section, reopened by stable identity for PPT. */
   referenceSourceIds?: string[];
   /** Versioned page semantics, independent of saved spoken paragraph identities. */
@@ -1636,8 +1640,11 @@ export type CourseContent = {
     generatedOutlineIds: string[];
     fullOutlineCount: number;
     testLesson?: import("@/lib/course-generation/generation-scope").TestLessonGenerationTarget;
+    /** Explicit false keeps adaptive branches from creating whiteboards. */
+    enableInteractiveWhiteboard?: boolean;
     /** Preserve the main course's pinned authoring strategy for later branches. */
     teachingAnimationPolicy?: import("@/lib/openmaic/teaching-animation/policy").TeachingAnimationPolicy;
+    teachingAnimationAuthoringVersion?: import("@/lib/openmaic/teaching-animation/policy").TeachingAnimationAuthoringVersion;
     generatedAt?: string;
   };
   pblOutline: string;
@@ -1767,6 +1774,9 @@ export type CourseDesignWorkspaceRevision = {
     target: "classroom";
     classroomId: string;
     baseClassroomId: string;
+    /** Present on animation-only candidates; protects direct classroom edits. */
+    baseClassroomRevision?: number;
+    baseSourceFingerprint?: string;
     baseRevision: number;
     affectedSectionIds: string[];
     affectedOutlineIds: string[];

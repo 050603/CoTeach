@@ -60,6 +60,7 @@ import {
   type ThinkingScenarioPreset,
 } from "@openmaic/lib/ai/thinking-scenarios";
 import { ThinkingScenarioPanel } from "./thinking-scenario-panel";
+import { GenerationSchedulingPanel } from "./generation-scheduling-panel";
 import { ASR_PROVIDERS, DEFAULT_TTS_VOICES, TTS_PROVIDERS, getTTSVoices } from "@openmaic/lib/audio/constants";
 import {
   type TtsVoiceTimingCalibration,
@@ -86,7 +87,7 @@ import { I18nProvider } from "@openmaic/lib/hooks/use-i18n";
 import { ThemeProvider } from "@openmaic/lib/hooks/use-theme";
 
 type TabKey = "llm" | "tts" | "asr" | "image" | "video" | "web-search" | "pdf" | "embedding" | "agent-voice" | "knowledge-tutor" | "quality-review";
-type SettingsSection = "account" | "teaching" | "ai";
+type SettingsSection = "account" | "teaching" | "ai" | "generation";
 type AiServiceView = "overview" | "detail";
 
 const SETTINGS_SECTIONS: Array<{
@@ -124,6 +125,15 @@ const SETTINGS_SECTIONS: Array<{
     title: "AI 服务设置",
     intro: "连接教学所需的模型与音视频服务，管理配置并验证可用性。",
     icon: Bot,
+  },
+  {
+    key: "generation",
+    label: "课程生成",
+    description: "并发、供应商额度与固定限制",
+    eyebrow: "管理员",
+    title: "课程生成",
+    intro: "调整生成调度，查看实际额度及需要修改部署或代码的限制。",
+    icon: SlidersHorizontal,
   },
 ];
 
@@ -1155,8 +1165,23 @@ function AiServiceDetailHeader({
 
 export default function TeacherSettingsPage() {
   const [activeSection, setActiveSection] = useState<SettingsSection>("account");
+  const [isAdmin, setIsAdmin] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch('/api/auth/me', { cache: 'no-store', signal: controller.signal })
+      .then(async response => response.ok ? response.json() : null)
+      .then(data => { if (!controller.signal.aborted) setIsAdmin(data?.user?.role === 'admin'); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+  const openGenerationSettings = useCallback(() => setActiveSection('generation'), []);
   const [aiServiceView, setAiServiceView] = useState<AiServiceView>("overview");
   const [activeTab, setActiveTab] = useState<TabKey>("llm");
+  const openRecoveryService = useCallback((tab: TabKey) => {
+    setActiveSection("ai");
+    setActiveTab(tab);
+    setAiServiceView("detail");
+  }, []);
   const [savedConfigs, setSavedConfigs] = useState<Record<string, SavedConfig>>({});
   const [configLoading, setConfigLoading] = useState(true);
   const [selectedLlmId, setSelectedLlmId] = useState<string | null>(null);
@@ -1756,7 +1781,7 @@ export default function TeacherSettingsPage() {
   }
 
   return (
-    <TeacherPlatformPage><Suspense fallback={<TeacherPlatformHeader active="settings" backHref="/" backLabel="返回平台首页" />}><TeacherSettingsHeader /></Suspense><div className="pbl-workspace-content pbl-settings-layout">
+    <TeacherPlatformPage><Suspense fallback={<TeacherPlatformHeader active="settings" backHref="/" backLabel="返回平台首页" />}><TeacherSettingsHeader /><SettingsRecoveryLocation onOpen={openRecoveryService} onOpenGeneration={openGenerationSettings} canManageGeneration={isAdmin} /></Suspense><div className="pbl-workspace-content pbl-settings-layout">
       <header className="pbl-settings-masthead flex min-w-0 flex-wrap items-center justify-between gap-4 border-b border-[var(--pbl-border)] pb-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -1765,8 +1790,8 @@ export default function TeacherSettingsPage() {
           </div>
           <p className="mt-1.5 text-xs leading-5 text-[var(--pbl-text-muted)]">管理账号、教学偏好与 AI 教学服务</p>
         </div>
-        <nav className="pbl-settings-section-nav flex min-w-0 max-w-full gap-1 overflow-x-auto rounded-[10px] bg-[var(--pbl-surface-soft)] p-1" aria-label="个人中心设置分类">
-          {SETTINGS_SECTIONS.map((section) => {
+        <nav className={cn("pbl-settings-section-nav flex min-w-0 max-w-full gap-1 overflow-x-auto rounded-[10px] bg-[var(--pbl-surface-soft)] p-1", isAdmin && "flex-wrap")} aria-label="个人中心设置分类">
+          {SETTINGS_SECTIONS.filter(section => section.key !== 'generation' || isAdmin).map((section) => {
             const Icon = section.icon;
             const active = section.key === activeSection;
             return <button
@@ -1809,10 +1834,11 @@ export default function TeacherSettingsPage() {
 
           {activeSection === "account" ? <TeacherProfilePanel/> : null}
           {activeSection === "teaching" ? <SurveyKeywordSettings/> : null}
+          {activeSection === "generation" && isAdmin ? <GenerationSchedulingPanel /> : null}
           {activeSection === "ai" ? <ThemeProvider>
         <I18nProvider>
           <ServerProvidersInit />
-          {aiServiceView === "overview" ? <AiServiceOverview savedConfigs={savedConfigs} loading={configLoading} error={saveResult && !saveResult.ok ? saveResult.message : undefined} onOpen={openAiService}/> : <>
+          {aiServiceView === "overview" ? <><AiServiceOverview savedConfigs={savedConfigs} loading={configLoading} error={saveResult && !saveResult.ok ? saveResult.message : undefined} onOpen={openAiService}/>{isAdmin ? <Link href="/teacher/settings?section=generation" className="mt-5 inline-flex min-h-11 items-center gap-2 text-sm font-medium text-[var(--pbl-teacher)]">课程生成并发与固定限制<ChevronRight size={16}/></Link> : null}</> : <>
           <div className="pbl-settings-workbench min-w-0 rounded-[14px] border border-stone-200 bg-white">
             <section className="min-w-0">
               <div className="min-w-0">
@@ -1981,6 +2007,21 @@ export default function TeacherSettingsPage() {
 function TeacherSettingsHeader() {
   const returnHref = resolveTeacherReturnHref(useSearchParams().get("returnTo"));
   return <TeacherPlatformHeader active="settings" backHref={returnHref ?? "/"} backLabel={returnHref ? "返回上一层" : "返回平台首页"} />;
+}
+
+function SettingsRecoveryLocation({ onOpen, onOpenGeneration, canManageGeneration }: {
+  onOpen: (tab: TabKey) => void; onOpenGeneration: () => void; canManageGeneration: boolean;
+}) {
+  const searchParams = useSearchParams();
+  const section = searchParams.get("section");
+  const tab = searchParams.get("tab");
+  useEffect(() => {
+    if (section === "ai") onOpen(TABS.find((item) => item.key === tab)?.key ?? "llm");
+  }, [section, tab, onOpen]);
+  useEffect(() => {
+    if (section === "generation" && canManageGeneration) onOpenGeneration();
+  }, [section, onOpenGeneration, canManageGeneration]);
+  return null;
 }
 
 function ProviderEditor({

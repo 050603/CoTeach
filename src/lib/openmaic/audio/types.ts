@@ -137,6 +137,8 @@ export interface TTSProviderConfig {
 /**
  * TTS Model Configuration for API calls
  */
+export type TTSProviderAudioResult = { url: string; format: string; requestId?: string };
+
 export interface TTSModelConfig {
   providerId: TTSProviderId;
   /** BCP-47 language, or mixed for automatic language matching. */
@@ -149,6 +151,9 @@ export interface TTSModelConfig {
   speed?: number;
   format?: string;
   providerOptions?: Record<string, unknown>;
+  /** Await durable storage of an already successful provider result before
+   * downloading its bytes. A download retry must never synthesize again. */
+  onProviderAudioResult?: (result: TTSProviderAudioResult) => Promise<void> | void;
 }
 
 // ============================================================================

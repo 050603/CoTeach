@@ -6,7 +6,7 @@ import { throwIfAborted } from './generation-retry';
 import { invalidGeneratedOutput } from './generated-output-retry';
 
 export const NATIVE_RENDER_REPAIR_POLICY = 'joint-native-render-geometry-v1';
-const SEVERE = /:(overflow|box-overflow|invisible-text|small-type|overlap-[^:]+|collision-[^:]+|occluded-[^:]+):/u;
+const SEVERE = /:(overflow|box-overflow|invisible-text|small-type|overlap-[^:]+|collision-[^:]+|occluded-[^:]+|connector-[^:]+):/u;
 const GEOMETRY = ['left', 'top', 'width', 'height'] as const;
 type GeometryEdit = { elementId: string } & Partial<Record<typeof GEOMETRY[number], number>>;
 export type NativeRenderPatch = { baseFingerprint: string; edits: GeometryEdit[] };
@@ -141,6 +141,9 @@ export async function repairNativeRenderOnce(input: {
   if (initial.status !== 'checked') return retain(`实际渲染计量不可用：${initial.reason ?? '未知原因'}`);
   const severe = (initial.findings ?? []).filter((finding) => SEVERE.test(finding.id));
   if (!severe.length) return result;
+  if (input.content.relationshipPresentation?.regions.some((region) => region.frames.length > 1)) {
+    return retain('分步关系画面的诊断按各步骤保留，不能用整页平移补丁替代语义重编译');
+  }
   if (input.content.continuationPages?.length) return retain('已有续页的画布不适用单页局部补丁');
   const rigid = Boolean(input.outline.visualIntent?.diagram
     || input.content.elements.some((element) => element.type === 'line' || element.groupId));

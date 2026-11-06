@@ -6,7 +6,23 @@ import {
   findMissingTtsResources,
   repairMissingTeachingToolResources,
   summarizeGeneratedMediaReadiness,
+  assertRequiredClassroomResources,
 } from "./resource-readiness";
+
+describe('required resource delivery', () => {
+  const issue = { id: 'media:video:source-process', type: 'media', detail: '必需教学视频未保存' };
+  it('cannot mark the full course complete while requested video or speech is missing', () => {
+    expect(() => assertRequiredClassroomResources({ issues: [issue], enableImageGeneration: true,
+      enableVideoGeneration: true, enableTTS: true })).toThrow('必需教学视频未保存');
+    expect(() => assertRequiredClassroomResources({ issues: [{ ...issue, id: 'tts:page:speech', type: 'tts' }],
+      enableImageGeneration: false, enableVideoGeneration: false, enableTTS: true })).toThrow('必需资源尚未就绪');
+  });
+  it('preserves semantic diagnostics without converting them into unavailable files', () => {
+    expect(() => assertRequiredClassroomResources({ issues: [issue,
+      { id: 'animation:page', type: 'teaching-tool', detail: '可播放首稿需要核对布局' }],
+      enableImageGeneration: true, enableVideoGeneration: false, enableTTS: true })).not.toThrow();
+  });
+});
 
 const outline = {
   id: "slide-1",

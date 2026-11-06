@@ -13,21 +13,24 @@ function DetailList({ label, items }: { label: string; items?: string[] }) {
   return <div><dt className="text-xs font-semibold text-stone-500">{label}</dt><dd><ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-7 text-stone-800">{items.map((item, index) => <li className="whitespace-pre-wrap" key={index}>{item}</li>)}</ul></dd></div>;
 }
 
-export function TeachingBlueprintDetails({ blueprint }: { blueprint: TeachingBlueprint | null | undefined }) {
+export function TeachingBlueprintDetails({ blueprint, sectionId }: { blueprint: TeachingBlueprint | null | undefined; sectionId?: string }) {
   if (!blueprint?.sections.length) {
     return <p className="py-8 text-center text-sm text-stone-500">教学蓝图尚未生成。已有页面安排可在“页面大纲”中查看。</p>;
   }
 
+  const sections = blueprint.sections.filter((section) => !sectionId || section.id === sectionId);
+  if (!sections.length) return <p className="py-8 text-center text-sm text-stone-500">当前内容没有对应的教学蓝图。</p>;
+
   return (
     <div className="space-y-6" aria-label="教学蓝图详情">
-      <p className="text-sm text-stone-600">
+      {!sectionId ? <p className="text-sm text-stone-600">
         {blueprint.sections.length} 个知识小节 · {blueprint.sections.reduce((sum, section) => sum + section.pages.length, 0)} 个讲授与互动页面 · 约 {Math.round(blueprint.budget.totalDurationSec / 60)} 分钟
-      </p>
-      {blueprint.sections.map((section, sectionIndex) => (
+      </p> : null}
+      {sections.map((section) => (
         <section className="rounded-[10px] border border-stone-200 bg-white p-4 sm:p-5" key={section.id}>
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-stone-200 pb-4">
             <div>
-              <h3 className="text-base font-semibold text-stone-950">{sectionIndex + 1}. {section.title}</h3>
+              <h3 className="text-base font-semibold text-stone-950">{blueprint.sections.indexOf(section) + 1}. {section.title}</h3>
               <p className="mt-1 whitespace-pre-wrap text-sm leading-6 text-stone-600">{section.learningObjective}</p>
             </div>
             <p className="text-xs leading-6 text-stone-500">讲授 {Math.round(section.teachingDurationSec / 60)} 分钟 · 活动 {Math.round(section.learnerActivityDurationSec / 60)} 分钟 · 检测 {Math.round(section.assessmentDurationSec / 60)} 分钟</p>

@@ -4,6 +4,15 @@ import type { TextbookDetailPayload, TextbookSourceBlock } from "@/app/teacher/t
 import { textbookBlockBbox } from "@/app/teacher/textbooks/textbook-view-types";
 import { TextbookPdfPreview, TextbookPdfReview, TextbookSourceContent } from "./textbook-pdf-review";
 
+it("renders Markdown code as inert text with indentation and keeps ordered list markers", () => {
+  const code = 'if (ready) {\n  console.log("<script>literal</script>");\n}';
+  const { container } = render(<><TextbookSourceContent block={{ id: "code", blockType: "PARAGRAPH", content: code, metadata: { sourceType: "MARKDOWN", markdownType: "code" } }} /><TextbookSourceContent block={{ id: "list", blockType: "LIST_ITEM", content: "3. 第三步", metadata: { sourceType: "MARKDOWN" } }} /></>);
+  expect(screen.getByLabelText("教材代码").textContent).toBe(code);
+  expect(screen.getByText("3. 第三步")).toBeInTheDocument();
+  expect(container.querySelector("script")).toBeNull();
+  expect(container.textContent).not.toContain("• 3.");
+});
+
 const pdf = vi.hoisted(() => ({ getDocument: vi.fn(), getPage: vi.fn(), render: vi.fn(), destroy: vi.fn() }));
 vi.mock("@/lib/browser/pdf-runtime", () => ({ loadPdfRuntime: async () => ({ getDocument: pdf.getDocument }) }));
 const block: TextbookSourceBlock = { id: "b1", blockType: "PARAGRAPH", sectionId: "s1", content: "半径不能为负数。", metadata: { pageNumber: 3, reviewStatus: "needs_review", bbox: { x: .1, y: .2, width: .6, height: .1 } } };

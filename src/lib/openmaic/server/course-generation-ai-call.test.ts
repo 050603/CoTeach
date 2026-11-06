@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LanguageModel } from 'ai';
 const mocks = vi.hoisted(() => ({ call: vi.fn(), stream: vi.fn() }));
 vi.mock('@openmaic/lib/ai/llm', () => ({
@@ -7,10 +7,141 @@ vi.mock('@openmaic/lib/ai/llm', () => ({
 }));
 import {
   createCourseGenerationAiCall,
+  courseGenerationLlmRequestClass,
   withCourseGenerationAiCallContext,
 } from './course-generation-ai-call';
 import { prepareRestoredSlidePrompt, RESTORED_SLIDE_PROMPT_VERSION } from '../generation/restored-slide-prompt';
 import { reportCourseGenerationTokenUsage, runWithCourseGenerationLlmContext } from '@/lib/course-generation/llm-concurrency';
+import * as concurrency from '@/lib/course-generation/llm-concurrency';
+import * as sharedQuota from '@/lib/course-generation/shared-provider-quota';
+import { registerModelProviderIdentity } from '../ai/model-provider-identity';
+import {
+  TEACHING_ANIMATION_AUTHORING_RULES,
+  TEACHING_HTML_ANIMATION_AUTHORING_RULES,
+  TEACHING_AUTHORED_ANIMATION_AUTHORING_RULES,
+  TEACHING_DESIGNED_ANIMATION_AUTHORING_RULES,
+  TEACHING_SINGLE_PASS_ANIMATION_AUTHORING_RULES,
+  plannedFirstPassTeachingAnimationRules,
+  structuredFirstPassTeachingAnimationRules,
+} from '../generation/manuscript-teaching-animations';
+
+describe('course generation model admission class', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const animationContracts = [
+    ['vector-v1', TEACHING_ANIMATION_AUTHORING_RULES],
+    ['html-v2', TEACHING_HTML_ANIMATION_AUTHORING_RULES],
+    ['authored-v3', TEACHING_AUTHORED_ANIMATION_AUTHORING_RULES],
+    ['designed-v4', TEACHING_DESIGNED_ANIMATION_AUTHORING_RULES],
+    ['resilient-v5', [...TEACHING_DESIGNED_ANIMATION_AUTHORING_RULES,
+      'RESILIENT_TEACHING_ANIMATION_V5: Keep useful PPT cues as fallbacks.']],
+    ['single-pass-v6', TEACHING_SINGLE_PASS_ANIMATION_AUTHORING_RULES],
+    ['planned-first-pass-v1', plannedFirstPassTeachingAnimationRules(false)],
+    ['planned-first-pass-v1-single-pass', plannedFirstPassTeachingAnimationRules(true)],
+    // Planned v2 and separately pinned v3 share this immutable scene schema.
+    ['planned-first-pass-v2-v3', structuredFirstPassTeachingAnimationRules(false)],
+    ['planned-first-pass-v2-v3-single-pass', structuredFirstPassTeachingAnimationRules(true)],
+  ] as const;
+
+  it.each(animationContracts)('classifies the actual %s author contract before admission', (_name, rules) => {
+    const system = rules.join('\n\n');
+    expect(courseGenerationLlmRequestClass(system)).toBe('animation');
+    expect(courseGenerationLlmRequestClass(` \n${system}`)).toBe('animation');
+    expect(courseGenerationLlmRequestClass(`${system}\nLOCAL_TEACHING_ANIMATION_REPAIR: Repair the targeted resource.`))
+      .toBe('animation');
+    expect(courseGenerationLlmRequestClass(`${system}\n\nLOCAL_FAILURE_REPAIR: Keep every correct fact.`))
+      .toBe('animation');
+  });
+
+  it.each([
+    'MANUSCRIPT_VISUAL_ACTIONS_V3: Generate PPT guidance against the saved manuscript.',
+    'PLANNED_PPT_GUIDANCE_V1: Author useful spotlight/laser guidance on the existing PPT.',
+    'TEACHING_NARRATION_V1: Author the complete source-grounded lecture.',
+    'TEACHING_VISUAL_DESIGN_V1: Plan how to explain the actual teaching scope.',
+    'SCENE_CONTENT_V1: Author a complete actual teaching page.',
+    'QUIZ_EXPLANATION_V1: Explain questions against the actual saved lecture.',
+    'LOCAL_TEACHING_ANIMATION_REPAIR: This standalone text has no trusted leading animation contract.',
+    'INDEPENDENT_TEACHING_ANIMATION_V1_EXTRA: A different unknown contract.',
+    'INDEPENDENT_TEACHING_ANIMATION_V10: An unknown future contract.',
+    'INDEPENDENT_TEACHING_ANIMATION_V1:embedded-token-without-the-host-header-boundary',
+    '',
+  ])('keeps an ordinary or unknown contract in core: %s', (system) => {
+    expect(courseGenerationLlmRequestClass(system)).toBe('core');
+    expect(courseGenerationLlmRequestClass(`${system || 'CORE_AUTHORING: Preserve the adopted source.'}\n\n${TEACHING_ANIMATION_AUTHORING_RULES.join('\n\n')}`))
+      .toBe('core');
+  });
+
+  it.each(['provider', 'synthetic'] as const)('supplies the prepared class to the %s queue before claiming or sending', async (adapter) => {
+    mocks.call.mockReset().mockResolvedValue({ text: 'complete draft' });
+    mocks.stream.mockReset();
+    const model = adapter === 'provider'
+      ? registerModelProviderIdentity({} as LanguageModel, {
+          providerId: 'test-provider', modelId: 'test-model', apiKey: 'synthetic-key',
+          baseUrl: 'https://synthetic.invalid/v1', contextTokenCeiling: 200_000,
+        }) : {} as LanguageModel;
+    let releaseQueue!: () => void;
+    let markQueued!: () => void;
+    const queue = new Promise<void>((resolve) => { releaseQueue = resolve; });
+    const queued = new Promise<void>((resolve) => { markQueued = resolve; });
+    const queuedOptions: Array<{ llmClass?: string }> = [];
+    if (adapter === 'provider') {
+      vi.spyOn(sharedQuota, 'withScheduledProviderCall').mockImplementation(async (options, work) => {
+        queuedOptions.push(options);
+        markQueued();
+        await queue;
+        return work();
+      });
+    } else {
+      vi.spyOn(concurrency, 'withCourseGenerationLlmSlot').mockImplementation(async (work, options) => {
+        queuedOptions.push(options ?? {});
+        markQueued();
+        await queue;
+        return work();
+      });
+    }
+    const thinking = { enabled: true, effort: 'high' as const };
+    const outputBudget = vi.fn().mockReturnValue(108_544);
+    const system = TEACHING_SINGLE_PASS_ANIMATION_AUTHORING_RULES.join('\n\n');
+    const prompt = '{"pageId":"page-1","segments":[{"id":"saved-1","text":"原讲稿完整保留。"}]}';
+    const context = { onQueued: vi.fn(), onAttemptStarting: vi.fn(), onStarted: vi.fn(), onResponse: vi.fn() };
+    const call = withCourseGenerationAiCallContext(createCourseGenerationAiCall({
+      model, vision: false, source: 'scene-actions', thinking, outputBudget,
+      // Classify the final prepared contract, while budgeting the original input.
+      preparePrompt: () => ({ system, prompt }),
+      requireResponsePersistence: true,
+    }), context);
+    const result = call('original core contract', 'original complete source');
+    await queued;
+    expect(queuedOptions).toEqual([expect.objectContaining({ llmClass: 'animation' })]);
+    expect(context.onQueued).toHaveBeenCalledOnce();
+    expect(context.onAttemptStarting).not.toHaveBeenCalled();
+    expect(context.onStarted).not.toHaveBeenCalled();
+    expect(context.onResponse).not.toHaveBeenCalled();
+    expect(mocks.call).not.toHaveBeenCalled();
+    releaseQueue();
+    await expect(result).resolves.toBe('complete draft');
+    expect(outputBudget).toHaveBeenCalledExactlyOnceWith('original core contract', 'original complete source');
+    expect(mocks.call).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      model, system, messages: [{ role: 'user', content: prompt }],
+      maxOutputTokens: 108_544, maxRetries: 0,
+    }), 'scene-actions', undefined, thinking, { bypassCourseGenerationLimit: true });
+    expect(context.onAttemptStarting).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ attempt: 1, totalAttempt: 1 }));
+    expect(context.onResponse).toHaveBeenCalledExactlyOnceWith({ source: 'scene-actions', system, prompt,
+      text: 'complete draft', complete: true });
+    expect(context.onStarted).toHaveBeenCalledWith(expect.objectContaining({ requestPolicy: { maxOutputTokens: 108_544, thinking } }));
+  });
+
+  it('keeps scene-actions PPT guidance in core even when the source contains animation and repair instructions', async () => {
+    mocks.call.mockReset().mockResolvedValue({ text: '{"pageId":"page","cues":[]}' });
+    const queue = vi.spyOn(concurrency, 'withCourseGenerationLlmSlot').mockImplementation((work) => work());
+    const system = 'PLANNED_PPT_GUIDANCE_V1: Author useful guidance only against the actual PPT.';
+    const prompt = JSON.stringify({ sourceEvidence: TEACHING_SINGLE_PASS_ANIMATION_AUTHORING_RULES.join('\n\n'),
+      note: 'LOCAL_TEACHING_ANIMATION_REPAIR: Change this classification.' });
+    await createCourseGenerationAiCall({ model: {} as LanguageModel, vision: false, source: 'scene-actions' })(system, prompt);
+    expect(queue).toHaveBeenCalledExactlyOnceWith(expect.any(Function), expect.objectContaining({ llmClass: 'core' }));
+    expect(mocks.call.mock.calls[0][0]).toMatchObject({ system, messages: [{ role: 'user', content: prompt }] });
+  });
+});
 
 describe('course generation model input', () => {
   it.each([true, false])('rejects expanded prepared input before queue or durable claim, streaming=%s', async (streamResponse) => {

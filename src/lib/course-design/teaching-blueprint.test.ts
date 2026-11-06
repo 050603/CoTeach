@@ -77,7 +77,7 @@ it("uses confirmed class readiness in planning and invalidates cached plans when
   expect(prompt.system).toContain("逐项保留可观察的身体结构、肢体数量、纹理和空间状态");
   expect(prompt.system).toContain("七步闭环就写七个实际步骤节点");
   expect(prompt.system).toContain("不能因为文字出现‘反馈’就强行画成循环");
-  expect(prompt.user).toContain('"topology":"sequence|cycle|branch"');
+  expect(prompt.user).toContain('"topology":"sequence|cycle|branch|graph"');
   expect(prompt.system).toContain("branch 必须显式提供全部 edges");
   expect(prompt.system).toContain("不得把互斥结果或并列方法串成所有学习者必须依次完成的步骤");
   expect(prompt.system).toContain("构造案例、类比和示意数据");
@@ -2985,3 +2985,34 @@ async function expectBlueprintQualityIssue(result: ReturnType<typeof generateTea
   if (issue && issue !== '教学蓝图缺少可用结构') expect(blueprint.qualityDiagnostics!.join('；')).toMatch(issue);
   return blueprint;
 }
+
+
+it('retains a complete branch, loop return and exit in the accepted blueprint and compiled outline', () => {
+  const candidate = compactModelBlueprint();
+  const diagram = { topology: 'graph' as const,
+    nodes: [{ id: 'start', label: '开始' }, { id: 'check', label: '判断' }, { id: 'body', label: '处理' }, { id: 'end', label: '结束' }],
+    edges: [{ from: 'start', to: 'check' }, { from: 'check', to: 'body', label: '继续' },
+      { from: 'body', to: 'check', label: '复查' }, { from: 'check', to: 'end', label: '完成' }] };
+  Object.assign(candidate.sections[0]!.pages[0]!, { visualRelationship: { kind: 'process', preferredForm: 'diagram',
+    description: '根据判断继续处理或结束，处理后返回判断。', readingOrder: ['开始', '判断', '处理', '结束'], diagram } });
+  const validation = validateTeachingBlueprintDraft(candidate, input());
+  expect(validation.issues.filter((issue) => /图示/u.test(issue))).toEqual([]);
+  expect(validation.blueprint).toBeDefined();
+  const compiled = teachingBlueprintToOutlines(validation.blueprint!, '中文')[0]!.visualIntent!.diagram!;
+  expect(compiled).toEqual(diagram);
+});
+
+it('adopts unambiguous endpoint vocabulary in the same blueprint graph contract and rejects conflicts', () => {
+  const candidate = compactModelBlueprint();
+  const diagram = { topology: 'graph', nodes: [{ id: 'a', label: '输入' }, { id: 'b', label: '输出' }],
+    edges: [{ source: 'a', target: 'b', label: '处理' }] };
+  Object.assign(candidate.sections[0]!.pages[0]!, { visualRelationship: { kind: 'process', preferredForm: 'diagram',
+    description: '保留实际输入输出关系。', readingOrder: ['输入', '输出'], diagram } });
+  const validation = validateTeachingBlueprintDraft(candidate, input());
+  expect(validation.issues.filter((issue) => /图示/u.test(issue))).toEqual([]);
+  const compiled = teachingBlueprintToOutlines(validation.blueprint!, '中文')[0]!.visualIntent!.diagram!;
+  expect(compiled.nodes).toEqual(diagram.nodes);
+  expect(compiled.edges).toEqual([{ from: 'a', to: 'b', label: '处理' }]);
+  Object.assign(diagram.edges[0]!, { from: 'b' });
+  expect(validateTeachingBlueprintDraft(candidate, input()).issues.join('；')).toContain('图示拓扑或连接结构无效');
+});

@@ -135,3 +135,38 @@ export type TeachingAnimationCursor = {
   /** Actual aligned event length. No playback-rate-adjusted wall clock. */
   eventDurationMs?: number;
 };
+
+/** Persisted independently of the playable page so a repair cannot erase it. */
+export type TeachingAnimationGenerationState = {
+  version: 'animation-recovery-v1';
+  stage: 'first-draft' | 'complete';
+  /** Absent on old drafts, preserving their original repair contract. */
+  authoringPolicy?: import('./policy').TeachingAnimationPolicy;
+  automaticRepair?: boolean;
+  authoringContractRevision?: string;
+  repairStatus: 'not-needed' | 'pending' | 'adopted' | 'retained' | 'deferred';
+  resourceIds?: string[];
+  repairFailureCode?: string;
+};
+export type TeachingAnimationBrowserAudit = {
+  resourceId: string;
+  status: 'checked' | 'unavailable';
+  method: 'teaching-animation-player-chromium-v1' | 'teaching-animation-player-chromium-v2';
+  issues: string[];
+  /** Audit capability gaps remain visible but cannot be fixed by authoring. */
+  diagnosticOnlyIssueIndexes?: number[];
+  framesChecked: number;
+  /** Issued only after the complete original sampling set succeeds. */
+  receipt?: {
+    version: 'animation-audit-receipt-v1';
+    resourceFingerprint: string;
+    rendererVersion: string;
+    environmentFingerprint: string;
+    viewportFingerprint: string;
+    samplingFingerprint: string;
+    complete: true;
+  };
+  svgPaint?: import('./svg-paint-evidence').TeachingAnimationSvgPaintEvidence;
+  layoutMeasurements?: { playerReceipt: number; fresh: number };
+  reason?: string;
+};

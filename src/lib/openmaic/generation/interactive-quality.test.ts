@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { auditInteractiveHtml } from './interactive-quality';
+import { auditInteractiveHtml, findInteractiveRuntimeContractIssues } from './interactive-quality';
+import { forwardedActivitySignals } from './interactive-lifecycle-contract';
 
 describe('interactive HTML quality audit', () => {
   it('rejects a clickable information page without a learning activity contract', () => {
@@ -50,5 +51,47 @@ describe('interactive HTML quality audit', () => {
         function restartTask() { window.__maicActivity.reset(); }
       </script>
     `, 'procedural-skill')).toEqual({ passed: true, reasons: [] });
+  });
+});
+
+describe('static activity lifecycle forwarding', () => {
+  const forwarder = `function safeActivity(fn) {
+    try {
+      if (window.__maicActivity && typeof window.__maicActivity[fn] === 'function') {
+        window.__maicActivity[fn]();
+      }
+    } catch (e) {}
+  }`;
+  const html = (source: string) => `<script>${source}</script>`;
+
+  it('accepts literal calls through the same guarded host forwarder', () => {
+    const source = html(`${forwarder}
+      function finishTask() { safeActivity('complete'); }
+      function restartTask() { safeActivity('reset'); }`);
+    expect(forwardedActivitySignals(source)).toEqual(new Set(['complete', 'reset']));
+    expect(findInteractiveRuntimeContractIssues(source)).toEqual([]);
+    expect(auditInteractiveHtml(source, 'procedural-skill').passed).toBe(true);
+  });
+
+  it.each([
+    ['unused wrapper', forwarder],
+    ['dynamic dispatch', `${forwarder} safeActivity(getAction());`],
+    ['different object', `${forwarder.replaceAll('window.__maicActivity', 'window.otherActivity')} safeActivity('complete'); safeActivity('reset');`],
+    ['unrelated condition', `${forwarder.replace('window.__maicActivity &&', 'false &&')} safeActivity('complete'); safeActivity('reset');`],
+    ['wrapper reassigned', `${forwarder} safeActivity = () => {}; safeActivity('complete'); safeActivity('reset');`],
+    ['shadowed host', `${forwarder} function run(window) { safeActivity('complete'); safeActivity('reset'); }`],
+    ['shadowed wrapper', `${forwarder} function run(safeActivity) { safeActivity('complete'); safeActivity('reset'); }`],
+    ['host overwritten', `${forwarder} window.__maicActivity = {}; safeActivity('complete'); safeActivity('reset');`],
+    ['quoted code', `${forwarder} const example = "safeActivity('complete'); safeActivity('reset');";`],
+    ['malformed code', `${forwarder} safeActivity('complete'); {`],
+  ])('does not invent lifecycle calls for %s', (_label, source) => {
+    expect(forwardedActivitySignals(html(source))).toEqual(new Set());
+    expect(findInteractiveRuntimeContractIssues(html(source))).toHaveLength(2);
+  });
+
+  it('does not treat data scripts or external scripts as executable wrappers', () => {
+    const source = `${forwarder} safeActivity('complete'); safeActivity('reset');`;
+    expect(forwardedActivitySignals(`<script type="application/json">${source}</script>`)).toEqual(new Set());
+    expect(forwardedActivitySignals(`<script src="ignored.js">${source}</script>`)).toEqual(new Set());
   });
 });

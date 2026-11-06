@@ -10,7 +10,7 @@ import { compileOriginalSlideDraft } from '../generation/slide-infographic-layou
 import type { Scene } from '../types/stage';
 import { TEACHING_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION } from '../generation/manuscript-visual-actions';
 
-const mocks = vi.hoisted(() => ({ ai: vi.fn(), persist: vi.fn(), previousPageInputs: new Map<string, string>(),
+const mocks = vi.hoisted(() => ({ ai: vi.fn(), persist: vi.fn(), contextual: vi.fn(), previousPageInputs: new Map<string, string>(),
   previousActionInputs: new Map<string, string>(), v36PageInputs: new Map<string, string>(),
   v36ActionInputs: new Map<string, string>(), v37PageInputs: new Map<string, string>(),
   v37ActionInputs: new Map<string, string>(), v38PageInputs: new Map<string, string>(),
@@ -66,7 +66,7 @@ vi.mock('./resolve-model', () => ({ resolveModel: async () => ({
 }) }));
 vi.mock('./course-generation-ai-call', () => ({
   createCourseGenerationAiCall: () => mocks.ai,
-  withCourseGenerationAiCallContext: (call: unknown) => call,
+  withCourseGenerationAiCallContext: (call: unknown, context: unknown) => mocks.contextual(call, context) ?? call,
 }));
 vi.mock('./classroom-media-readiness', () => ({ assertRequestedClassroomMediaProviders: () => {} }));
 vi.mock('./classroom-media-generation', () => ({ resolveServerTtsTimingSelection: () => ({
@@ -170,6 +170,7 @@ function legacyStageStore(mismatch?: 'outline' | 'model' | 'source-input',
 describe('completed PPT checkpoints from the previous visual authoring policy', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.contextual.mockReset();
     mocks.previousPageInputs.clear();
     mocks.previousActionInputs.clear();
     mocks.v36PageInputs.clear();
@@ -264,7 +265,9 @@ describe('completed PPT checkpoints from the previous visual authoring policy', 
       expect(mocks.ai.mock.calls[0][0]).toContain('INDEPENDENT_TEACHING_DESIGNED_ANIMATION_V4');
       expect(JSON.parse(mocks.ai.mock.calls[0][1]).planningDecision).toBe('animation');
     }
-    const saved = migrated.mock.calls.find((call) => call[1] === 'actions');
+    const saved = migrated.mock.calls.findLast((call) => call[1] === 'actions');
+    const draft = migrated.mock.calls.find((call) => call[1] === 'actions');
+    expect(draft?.[2]).toMatchObject({ teachingAnimationGeneration: { stage: 'first-draft', repairStatus: 'pending' } });
     if (!saved) throw new Error('Independent resource checkpoint was not saved');
     expect(saved[2]).toMatchObject({ teachingAnimations: first.scenes[0].teachingAnimations,
       visualActionRevision: revision });
@@ -292,6 +295,65 @@ describe('completed PPT checkpoints from the previous visual authoring policy', 
       expect(completed.scenes[0].teachingAnimations).toEqual(first.scenes[0].teachingAnimations);
       expect(completed.qualityReport.warnings.some((warning) => warning.includes(sourceDiagnostic))).toBe(true);
     }
+  });
+
+  it.each(['crash', 'truncated'] as const)('retains a playable animation draft and durable raw response through repair %s', async (failureKind) => {
+    const source: SceneOutline = { ...page, teachingBrief: { ...page.teachingBrief!,
+      manuscript: { sectionId: 'accepted-section', segmentIds: [acceptedSpeech.id] } } };
+    const checkpoint = new Map<string, unknown>();
+    const raw = new Map<string, string>();
+    const incomplete = new Set<string>();
+    const validated = vi.fn();
+    const fixed = { title: '依据与表达的区别', question: '表达能否证明事实', rationale: '比较依据', sourceBasis: ['独立来源支持事实判断'],
+      visualIdea: '依次观察', scene: { html: '<p data-node="evidence">独立来源支持事实判断</p><p data-node="result">表达流畅不能证明事实</p>', css: 'p{font-size:32px}' },
+      beats: [ { id: 'source', goal: '建立证据', explanation: '教材依据', durationMs: 500, speechId: acceptedSpeech.id,
+        speechAnchor: { quote: '独立来源' }, states: [{ nodeId: 'evidence' }] },
+      { id: 'compare', goal: '区分表达', explanation: '表达不是证明', durationMs: 500, speechId: acceptedSpeech.id,
+        speechAnchor: { quote: '表达流畅' }, states: [{ nodeId: 'evidence' }, { nodeId: 'result' }] } ],
+      exit: { speechId: acceptedSpeech.id, speechAnchor: { quote: '证明事实' } } };
+    const broken = structuredClone(fixed); broken.beats[1].speechAnchor.quote = '未保存的短语';
+    const callbacks: GenerateClassroomOptions = { preparedOutlines: [source], slideVisualProjection: true,
+      loadSceneStageCheckpoint: (_outline, stage, _model, fingerprint) => stage === 'content' ? { content: structuredClone(acceptedContent) }
+        : stage === 'narration' ? { teachingNarration: { pageId: source.id, segments: [{ id: acceptedSpeech.id,
+          pageId: source.id, semanticIds: [`${source.id}:teaching`], text: acceptedSpeech.text }] } } : checkpoint.get(String(fingerprint)) ?? null,
+      onSceneStageCompleted: (_outline, stage, value, _model, fingerprint) => { if (stage === 'actions') checkpoint.set(String(fingerprint), structuredClone(value)); },
+      onStageAuthoringResponse: (record) => { raw.set(record.inputFingerprint, record.text); if (record.complete === false) incomplete.add(record.inputFingerprint); },
+      onStageAuthoringValidated: validated,
+      loadStageAuthoringResponse: (_outline, _stage, _model, fingerprint) => raw.get(fingerprint) ?? null,
+      teachingManuscripts: [{ sectionId: 'accepted-section', segments: [{ id: acceptedSpeech.id, text: acceptedSpeech.text }] }] };
+    const configured = { ...input, teachingSourceContext: '独立来源支持事实判断，表达流畅不能证明事实。',
+      whiteboardTeachingPolicy: 'reasoning-board-v1' as const, teachingAnimationPolicy: 'teaching-animation-v2' as const };
+    mocks.ai.mockImplementation(async (system: string) => {
+      if (system.includes('LOCAL_TEACHING_ANIMATION_REPAIR')) throw new DOMException('worker stopped', 'AbortError');
+      return JSON.stringify({ pageId: source.id, cues: [], teachingAnimations: [broken] });
+    });
+    if (failureKind === 'truncated') {
+      mocks.contextual.mockImplementation((call: (system: string, prompt: string) => Promise<string>,
+        context: import('./course-generation-ai-call').CourseGenerationAiCallContext) => async (system: string, prompt: string) => {
+        if (!system.includes('LOCAL_TEACHING_ANIMATION_REPAIR')) return call(system, prompt);
+        await context.onResponse?.({ source: 'repair', system, prompt, text: '{"pageId":"partial', complete: false });
+        throw Object.assign(new Error('repair stream incomplete'), { code: 'LLM_STREAM_INCOMPLETE', isRetryable: false });
+      });
+      const completed = await generateClassroom(configured, callbacks);
+      expect(completed.scenes[0].teachingAnimationGeneration).toMatchObject({ stage: 'complete', repairStatus: 'deferred' });
+      expect(incomplete.size).toBe(1);
+      expect(validated.mock.calls.some(([record]) => record.accepted && incomplete.has(record.inputFingerprint))).toBe(false);
+      expect(mocks.ai).toHaveBeenCalledOnce();
+      return;
+    }
+    await expect(generateClassroom(configured, callbacks)).rejects.toThrow();
+    expect(mocks.ai).toHaveBeenCalledTimes(2);
+    const savedDraft = [...checkpoint.values()].find((value) => (value as { teachingAnimationGeneration?: { stage: string } }).teachingAnimationGeneration?.stage === 'first-draft');
+    expect(savedDraft).toMatchObject({ actions: expect.arrayContaining([expect.objectContaining({ type: 'speech', text: acceptedSpeech.text })]),
+      teachingAnimations: expect.any(Array), teachingAnimationGeneration: { stage: 'first-draft', repairStatus: 'pending' } });
+    mocks.ai.mockReset().mockImplementation(async (system: string) => {
+      if (!system.includes('LOCAL_TEACHING_ANIMATION_REPAIR')) throw new Error('Original draft must be replayed without a model call');
+      return JSON.stringify({ pageId: source.id, repairs: [{ index: 0, resource: fixed }] });
+    });
+    const completed = await generateClassroom(configured, callbacks);
+    expect(mocks.ai).toHaveBeenCalledOnce();
+    expect(completed.scenes[0].teachingAnimationGeneration).toMatchObject({ stage: 'complete', repairStatus: 'adopted' });
+    expect(completed.scenes[0].teachingAnimations).toHaveLength(1);
   });
 
   it('restores the old layout-only content stage and its media without a model call', async () => {

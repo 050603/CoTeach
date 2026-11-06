@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => {
   const model = () => ({ deleteMany: vi.fn(), createMany: vi.fn(), findMany: vi.fn(), count: vi.fn() });
   return {
     jobFind: vi.fn(), jobUpdate: vi.fn(), sectionCount: vi.fn(), readSource: vi.fn(), pdf: vi.fn(),
-    docx: vi.fn(), profile: vi.fn(), apiKey: vi.fn(), transaction: vi.fn(), leaseRows: vi.fn(),
+    docx: vi.fn(), markdown: vi.fn(), profile: vi.fn(), apiKey: vi.fn(), transaction: vi.fn(), leaseRows: vi.fn(),
     txJobUpdate: vi.fn(), txJobFind: vi.fn(), txRevisionUpdate: vi.fn(), txRevisionFind: vi.fn(), txActivationFind: vi.fn(), txBookUpdate: vi.fn(), txBookUpdateMany: vi.fn(),
     checkpointFind: vi.fn(), checkpointUpsert: vi.fn(), bindingCount: vi.fn(), profileUpsert: vi.fn(),
     models: { textbookRetrievalItem: model(), textbookConceptRelation: model(), textbookConceptEvidence: model(),
@@ -24,6 +24,7 @@ vi.mock("@/lib/db/client", () => ({ prisma: {
 } }));
 vi.mock("./pdf-parser", () => ({ parseTextbookPdf: mocks.pdf }));
 vi.mock("./docx-parser", () => ({ parseTextbookDocx: mocks.docx }));
+vi.mock("./markdown-parser", () => ({ parseTextbookMarkdown: mocks.markdown }));
 vi.mock("./embedding", () => ({ embeddingProfile: mocks.profile, embedTextbookTexts: vi.fn(), vectorSqlLiteral: vi.fn() }));
 vi.mock("@/lib/openmaic/server/provider-config", () => ({ resolvePDFApiKey: mocks.apiKey, resolvePDFBaseUrl: () => "https://mineru.example",
   ensureServerProviderConfigInitialized: vi.fn().mockResolvedValue(undefined), getServerPDFProviders: () => ({ "mineru-cloud": { enabled: true } }),
@@ -92,6 +93,23 @@ describe("textbook ingest recovery and lease fencing", () => {
     expect(mocks.readSource).not.toHaveBeenCalled();
     expect(mocks.pdf).not.toHaveBeenCalled();
     expect(mocks.txRevisionUpdate).not.toHaveBeenCalled();
+  });
+
+  it("dispatches Markdown sources to the local parser and persists source lines for keyword retrieval", async () => {
+    const document = documentFixture("原文定义与边界条件。");
+    document.blocks[0].metadata = { sourceType: "MARKDOWN", startLine: 3, endLine: 3, rawMarkdown: "原文定义与边界条件。" };
+    mocks.readSource.mockResolvedValue({ bytes: Buffer.from("# 教材\n\n原文定义与边界条件。"), revision: {
+      id: "revision", textbookId: "book", metadata: { format: "MARKDOWN" }, textbook: { maintainerId: "owner" }, fileAsset: { mimeType: "text/markdown", originalName: "教材.md" },
+    } });
+    mocks.markdown.mockReturnValue(document);
+    await runTextbookIngestJob("revision");
+    expect(mocks.markdown).toHaveBeenCalledWith(expect.any(Buffer), "教材.md");
+    expect(mocks.pdf).not.toHaveBeenCalled();
+    expect(mocks.docx).not.toHaveBeenCalled();
+    expect(mocks.apiKey).not.toHaveBeenCalled();
+    expect(mocks.models.textbookSourceBlock.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ content: "原文定义与边界条件。", metadata: expect.objectContaining({ sourceType: "MARKDOWN", startLine: 3, endLine: 3 }) })] });
+    expect(mocks.models.textbookRetrievalItem.createMany).toHaveBeenCalledWith({ data: expect.arrayContaining([expect.objectContaining({ kind: "SOURCE_BLOCK", content: "原文定义与边界条件。" })]) });
+    expect(mocks.txBookUpdateMany).toHaveBeenCalled();
   });
 
   it("preserves an OCR checkpoint and waits for configuration without activating an empty textbook", async () => {

@@ -58,15 +58,30 @@ function fixture() {
   return { course, classroom };
 }
 beforeEach(() => {
+  vi.unstubAllEnvs();
   vi.clearAllMocks();
   const { course, classroom } = fixture();
-  mocks.course = course; mocks.classroom = classroom; mocks.job = null; mocks.claimable = false; mocks.source = "教师资料"; mocks.generationModelString = undefined; mocks.reviewModelString = undefined; mocks.updates = [];
+  mocks.course = course; mocks.classroom = classroom; mocks.job = null; mocks.claimable = false; mocks.source = "教师资料"; mocks.generationModelString = "saved:model"; mocks.reviewModelString = undefined; mocks.updates = [];
   mocks.preparationIdentity = undefined;
   mocks.resolveModel.mockResolvedValue({ model: {}, modelInfo: { capabilities: { vision: true }, outputWindow: 12_000 }, thinkingConfig: undefined });
   mocks.createAiCall.mockReturnValue(vi.fn().mockResolvedValue('{"issues":[]}'));
 });
 
 describe("durable background quality review", () => {
+  it('persists a review for the dedicated worker without invoking a provider in the web process', async () => {
+    vi.stubEnv('COURSE_GENERATION_WORKER_MODE', 'external');
+    mocks.claimable = true;
+    await enqueueCourseQualityReview('course');
+    await Promise.resolve();
+    expect(mocks.job).toMatchObject({ status: 'queued' });
+    expect(mocks.resolveModel).not.toHaveBeenCalled();
+    expect(mocks.review).not.toHaveBeenCalled();
+    // Reusing the same already queued report must also remain enqueue-only.
+    await enqueueCourseQualityReview('course');
+    await Promise.resolve();
+    expect(mocks.job).toMatchObject({ status: 'queued' });
+    expect(mocks.resolveModel).not.toHaveBeenCalled();
+  });
   it("uses the active confirmed plan instead of an old package job's teaching source", async () => {
     const course = mocks.course as Course;
     course.content.preparationSource = "collaborative-preparation";
@@ -264,6 +279,49 @@ describe("durable background quality review", () => {
     await runCourseQualityReviewJob("job");
     expect((mocks.job as { status: string }).status).toBe('cancelled');
     expect(mocks.review).not.toHaveBeenCalled();
+  });
+
+  it('finalizes already completed legacy sections without resolving or buying any model request', async () => {
+    const report = (await enqueueCourseQualityReview('course'))!;
+    report.sections!.forEach(section => { section.status = 'completed'; });
+    (mocks.job as { result: CourseQualityReport }).result = report;
+    const request = (mocks.job as { request: Record<string, unknown> }).request;
+    delete request.reviewModelString; delete request.authoringLedgerVersion;
+    mocks.claimable = true;
+    await runCourseQualityReviewJob('job');
+    expect(mocks.job).toMatchObject({ status: 'completed' });
+    expect(mocks.resolveModel).not.toHaveBeenCalled(); expect(mocks.review).not.toHaveBeenCalled();
+  });
+
+  it('does not repurchase an unfinished pre-ledger review even if its selected model was saved', async () => {
+    const report = (await enqueueCourseQualityReview('course'))!;
+    delete (mocks.job as { request: Record<string, unknown> }).request.authoringLedgerVersion;
+    mocks.claimable = true;
+    await runCourseQualityReviewJob('job');
+    expect(mocks.job).toMatchObject({ status: 'failed' });
+    expect((mocks.job as { result: CourseQualityReport }).result.error).toContain('历史核查未保存完整请求记录');
+    expect(mocks.resolveModel).not.toHaveBeenCalled(); expect(mocks.review).not.toHaveBeenCalled();
+    mocks.claimable = false;
+    const retry = await enqueueCourseQualityReview('course', { mode: 'retry' });
+    expect(retry?.runId).not.toBe(report.runId);
+    expect((mocks.job as { request: Record<string, unknown> }).request.authoringLedgerVersion).toBe('semantic-review-authoring-v1');
+  });
+
+  it('keeps an unknown legacy model failed until a teacher explicitly creates a new review run', async () => {
+    const first = (await enqueueCourseQualityReview('course'))!;
+    const request = (mocks.job as { request: Record<string, unknown> }).request;
+    delete request.reviewModelString; delete first.reviewModelString;
+    mocks.claimable = true;
+    await runCourseQualityReviewJob('job');
+    expect(mocks.job).toMatchObject({ status: 'failed' });
+    expect((mocks.job as { result: CourseQualityReport }).result.error).toContain('历史核查未保存模型身份');
+    expect(mocks.review).not.toHaveBeenCalled(); expect(mocks.resolveModel).not.toHaveBeenCalled();
+    const existingRunId = first.runId;
+    expect((await enqueueCourseQualityReview('course'))?.runId).toBe(existingRunId);
+    mocks.claimable = false;
+    const retry = await enqueueCourseQualityReview('course', { mode: 'retry' });
+    expect(retry?.runId).not.toBe(existingRunId);
+    expect(retry?.reviewModelString).toBe('saved:model');
   });
 
   it("does not let a late result from an earlier run replace the current report", async () => {

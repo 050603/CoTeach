@@ -79,7 +79,11 @@ test('build/tracing/prepare retain worker artifacts without reopening private-da
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const pkg = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
   assert.equal(pkg.scripts.predev, 'node scripts/build-document-converter-worker.mjs && node scripts/build-course-read-worker.mjs && node scripts/run-prisma.mjs ensure');
-  assert.ok(pkg.scripts.build.indexOf('build-course-read-worker.mjs') < pkg.scripts.build.indexOf('run-next-production.mjs build'));
+  assert.equal(pkg.scripts.build, 'node scripts/run-production-task.mjs build');
+  const pipeline = await readFile(path.join(root, 'scripts/run-production-task.mjs'), 'utf8');
+  const workerBuild = pipeline.indexOf("node('scripts/build-course-read-worker.mjs')");
+  const nextBuild = pipeline.indexOf("['scripts/run-next-production.mjs', 'build'");
+  assert.ok(workerBuild >= 0 && nextBuild > workerBuild);
   const config = await readFile(path.join(root, 'next.config.ts'), 'utf8');
   for (const value of ['course-read-worker.cjs', 'course-read-worker-manifest.json', 'node_modules/.pnpm/@prisma+client@*/node_modules/.prisma/client/**/*', '**/.cache/**', '**/static/openpbl-runtime/monaco']) assert.ok(config.includes(value));
   const prepare = await readFile(path.join(root, 'scripts/run-next-production.mjs'), 'utf8');

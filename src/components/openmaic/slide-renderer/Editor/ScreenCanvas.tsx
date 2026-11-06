@@ -11,11 +11,13 @@ import { useStageStore } from '@openmaic/lib/store/stage';
 import { findElementGeometry } from '@openmaic/lib/utils/geometry';
 import type { SlideContent } from '@openmaic/lib/types/stage';
 import type { PercentageGeometry } from '@openmaic/lib/types/action';
-import type { PPTElement, SlideBackground } from '@openmaic/dsl';
+import type { Slide, SlideBackground } from '@openmaic/dsl';
 import { useViewportSize } from './Canvas/hooks/useViewportSize';
 import { useEffect, useRef, useMemo } from 'react';
 import { resolveLectureChatPage, useLectureChatScope, useLectureChatSelection } from '@/components/openmaic-bridge/lecture-chat-context';
 import { MAX_LECTURE_REFERENCES } from '@/lib/courses/lecture-chat-references';
+import { projectRelationshipSlide } from '@openmaic/lib/relationship-presentation';
+import { relationshipPageScope, useRelationshipPresentationStore } from '@openmaic/lib/store/relationship-presentation';
 
 export function ScreenCanvas({ fitToContainer = false }: { readonly fitToContainer?: boolean }) {
   const canvasScale = useCanvasStore.use.canvasScale();
@@ -28,9 +30,12 @@ export function ScreenCanvas({ fitToContainer = false }: { readonly fitToContain
   const pageSelection = pageKey && selection?.pageKey === pageKey ? selection : null;
   const selecting = !!pageSelection?.selecting;
   const finishSelection = pageSelection?.finishSelection;
-  const elements = useSceneSelector<SlideContent, PPTElement[]>(
-    (content) => content.canvas.elements,
+  const canvas = useSceneSelector<SlideContent, Slide>(
+    (content) => content.canvas,
   );
+  const relationshipScope = relationshipPageScope(scene?.stageId, sceneId);
+  const relationshipFrameIndex = useRelationshipPresentationStore((state) => state.scope === relationshipScope ? state.frameIndex : 0);
+  const elements = useMemo(() => projectRelationshipSlide(canvas, relationshipFrameIndex).elements, [canvas, relationshipFrameIndex]);
   const canvasRef = useRef<HTMLDivElement>(null);
   const slideRootRef = useRef<HTMLDivElement>(null);
 

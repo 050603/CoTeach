@@ -1,19 +1,16 @@
 import type { AnimationNodeState, TeachingAnimationAction, TeachingAnimationHtmlScene, TeachingAnimationResource } from './types';
 import { safeAnimationVector } from './vector';
+import { decodeHTML, decodeHTMLAttribute } from 'entities';
+import { TEACHING_ANIMATION_PAINT_PROPERTIES, TEACHING_ANIMATION_ACCESSIBILITY_ATTRIBUTES, safeTeachingAnimationAccessibility, TEACHING_ANIMATION_HTML_TAGS, TEACHING_ANIMATION_SVG_TAGS, TEACHING_ANIMATION_CSS_PROPERTIES } from './capabilities';
 
 const identifier = /^[A-Za-z][\w-]{0,79}$/;
-const htmlTags = new Set(['div', 'section', 'article', 'aside', 'header', 'footer', 'main', 'p', 'h1', 'h2', 'h3', 'h4', 'span', 'strong', 'em', 'b', 'i', 'ul', 'ol', 'li', 'pre', 'code', 'table', 'thead', 'tbody', 'tr', 'td', 'th', 'br']);
-const svgTags = new Set(['svg', 'g', 'path', 'rect', 'circle', 'ellipse', 'line', 'polyline', 'polygon', 'defs', 'linearGradient', 'radialGradient', 'stop', 'clipPath']);
+const htmlTags = new Set<string>(TEACHING_ANIMATION_HTML_TAGS);
+const svgTags = new Set<string>(TEACHING_ANIMATION_SVG_TAGS);
 // Passive illustration paint is distinct from host-owned reveal/animation.
-const paintProperties = new Set(['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stroke-dashoffset', 'fill-rule']);
-const properties = new Set(['display', 'flex-direction', 'flex-wrap', 'flex', 'flex-grow', 'flex-shrink', 'flex-basis', 'justify-content', 'justify-items', 'justify-self', 'place-items', 'place-content', 'place-self', 'align-items', 'align-content', 'align-self', 'gap', 'row-gap', 'column-gap', 'grid-template-columns', 'grid-template-rows', 'grid-column', 'grid-row', 'grid-area', 'grid-template-areas', 'grid-auto-flow', 'grid-auto-rows', 'width', 'max-width', 'min-width', 'height', 'min-height', 'max-height', 'padding', 'padding-top', 'padding-right', 'padding-bottom', 'padding-left', 'margin', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left', 'border', 'border-top', 'border-right', 'border-bottom', 'border-left', 'border-color', 'border-top-color', 'border-right-color', 'border-bottom-color', 'border-left-color', 'border-width', 'border-style', 'border-radius', 'background', 'background-color', 'color', 'font-size', 'font-weight', 'font-family', 'font-style', 'line-height', 'letter-spacing', 'text-align', 'white-space', 'overflow-wrap', 'word-break', 'vertical-align', 'border-collapse', 'box-sizing', 'list-style', 'list-style-type', 'order', 'aspect-ratio', 'container-type']);
-const escapeAttribute = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-const decodeEntities = (value: string) => value.replace(/&(?:quot|apos|lt|gt|amp|#\d+|#x[\da-f]+);/gi, (entity) => {
-  const names: Record<string, string> = { '&quot;': '"', '&apos;': "'", '&lt;': '<', '&gt;': '>', '&amp;': '&' };
-  if (names[entity.toLowerCase()]) return names[entity.toLowerCase()];
-  const code = entity[2].toLowerCase() === 'x' ? parseInt(entity.slice(3), 16) : parseInt(entity.slice(2), 10);
-  return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : '\ufffd';
-});
+const paintProperties = new Set<string>(TEACHING_ANIMATION_PAINT_PROPERTIES);
+const properties = new Set<string>(TEACHING_ANIMATION_CSS_PROPERTIES);
+const escapeAttribute = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r/g, '&#13;');
+const escapeText = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r/g, '&#13;');
 
 const selectorToken = /\.[A-Za-z][\w-]*|\[data-node=(?:"[A-Za-z][\w-]*"|'[A-Za-z][\w-]*')\]|[a-z][a-z0-9]*/g;
 /** Tokenize the passive selector subset without nested repetition. A long
@@ -79,14 +76,14 @@ export function safeTeachingAnimationCss(value: unknown, diagnostics?: string[])
       const [, property, content] = declaration; const normalized = content.trim();
       if (paintProperties.has(property) && !safeAnimationVector(`<path ${property}="${normalized}"/>`)) return reject(`CSS“${rule[1].trim()}”的SVG绘图属性“${property}:${normalized}”非法；使用被动矢量颜色、线宽和线型`);
       if (property === 'stroke-dasharray' && normalized !== 'none' && normalized.split(/[\s,]+/).some((part) => Number(part) < 0)) return reject(`CSS“${rule[1].trim()}”的SVG虚线长度不能为负数`);
-      if (property === 'display' && !/^(block|inline|inline-block|flex|inline-flex|grid|inline-grid|table|table-row|table-cell)$/.test(normalized)) return reject(`CSS“${rule[1].trim()}”的display值“${normalized}”不受支持；不得使用none/contents绕过节点揭示`);
+      if (property === 'display' && !/^(block|inline|inline-block|flex|inline-flex|grid|inline-grid|table|table-row|table-cell|table-header-group|table-row-group|table-footer-group|table-caption|table-column-group|table-column)$/.test(normalized)) return reject(`CSS“${rule[1].trim()}”的display值“${normalized}”不受支持；不得使用none/contents绕过节点揭示`);
       if (property === 'container-type' && !/^(normal|inline-size)$/.test(normalized)) return reject(`CSS“${rule[1].trim()}”的container-type值“${normalized}”不受支持；只允许normal或inline-size，不能隔离高度或隐藏内容`);
-      if (property === 'font-size') {
-        if (!/^\d+(?:\.\d+)?px$/.test(normalized)) return reject(`CSS“${rule[1].trim()}”的font-size值“${normalized}”非法；须使用24..256px的实际字号`);
+      if (property === 'font-size' && normalized !== 'inherit') {
+        if (!/^\d+(?:\.\d+)?px$/.test(normalized)) return reject(`CSS“${rule[1].trim()}”的font-size值“${normalized}”非法；须使用24..256px的实际字号或inherit`);
         if (parseFloat(normalized) < 24) return reject(`CSS“${rule[1].trim()}”的font-size:${normalized}低于24px正文下限；重新编排，不得缩字`);
         if (parseFloat(normalized) > 256) return reject(`CSS“${rule[1].trim()}”的font-size:${normalized}超出256px上限；请检查显示区域中的实际公式布局`);
       }
-      if (property === 'line-height' && (!/^\d+(?:\.\d+)?$/.test(normalized) || Number(normalized) < 1 || Number(normalized) > 2)) return reject(`CSS“${rule[1].trim()}”的line-height值“${normalized}”非法；须为1..2的无单位数值`);
+      if (property === 'line-height' && normalized !== 'inherit' && normalized !== 'normal' && (!/^\d+(?:\.\d+)?$/.test(normalized) || Number(normalized) < 1 || Number(normalized) > 2)) return reject(`CSS“${rule[1].trim()}”的line-height值“${normalized}”非法；须为1..2的无单位数值`);
       if (/^(width|min-width|max-width|height|min-height|max-height|padding.*|margin.*|gap|row-gap|column-gap|letter-spacing|flex-basis|border-width)$/.test(property)
         && /(?:^|\s)-\d/.test(normalized)) return reject(`CSS“${rule[1].trim()}”的${property}:${normalized}含负尺寸或间距；不得用负间距遮盖相邻内容`);
       declarations.push(`${property}:${normalized}`);
@@ -97,7 +94,7 @@ export function safeTeachingAnimationCss(value: unknown, diagnostics?: string[])
 }
 
 type PaintElement = { tag: string; attributes: Record<string, string>; parent?: PaintElement };
-type StrokeRule = { selector: string; specificity: number; value: string; query?: { axis: 'media' | 'container'; bound: 'min' | 'max'; width: number } };
+type StrokeRule = { selector: string; specificity: number; property: string; value: string; query?: { axis: 'media' | 'container'; bound: 'min' | 'max'; width: number } };
 /** Same limited selector grammar as the executable stylesheet. CSS paint
  * overrides presentation attributes, then inherits from the actual parent. */
 function matchesPaintSelector(element: PaintElement, selector: string): boolean {
@@ -130,12 +127,11 @@ function sceneStrokeResolver(css: string): ((element: PaintElement) => boolean) 
         rest = rest.slice(end); continue;
       }
       const rule = /^([^{}]+)\{([^{}]*)\}/.exec(rest)!;
-      const strokes = rule[2].split(';').filter((declaration) => declaration.startsWith('stroke:'));
-      const stroke = strokes.at(-1)?.slice(7);
-      if (stroke !== undefined) for (const selector of rule[1].split(',')) {
+      const paints = rule[2].split(';').map((declaration) => declaration.split(':')).filter(([property]) => ['stroke', 'stroke-opacity', 'stroke-width'].includes(property));
+      for (const [property, value] of paints) for (const selector of rule[1].split(',')) {
         const classes = (selector.match(/\.|\[/g) ?? []).length;
         const tags = (selector.replace(/\[[^\]]+\]|\.[\w-]+/g, '').match(/[a-z][a-z0-9]*/g) ?? []).length;
-        rules.push({ selector, specificity: classes * 100 + tags, value: stroke, query });
+        rules.push({ selector, specificity: classes * 100 + tags, property, value, query });
       }
       rest = rest.slice(rule[0].length);
     }
@@ -148,22 +144,29 @@ function sceneStrokeResolver(css: string): ((element: PaintElement) => boolean) 
   media.push(Math.max(...media, ...containers) + 1);
   if (media.length * containers.length > 256) return;
   const contexts = media.flatMap((viewport) => containers.filter((container) => container <= viewport || viewport === 1 && container === 1).map((container) => ({ media: viewport, container })));
-  const caches = contexts.map(() => new WeakMap<PaintElement, string>());
-  const stroke = (element: PaintElement, contextIndex: number): string => {
-    const cached = caches[contextIndex].get(element); if (cached !== undefined) return cached;
-    let value = element.attributes.stroke; let specificity = -1;
+  const caches = contexts.map(() => new WeakMap<PaintElement, Map<string, string>>());
+  const paint = (element: PaintElement, contextIndex: number, property: string): string => {
+    const cached = caches[contextIndex].get(element)?.get(property); if (cached !== undefined) return cached;
+    let value = element.attributes[property]; let specificity = -1;
     for (const rule of rules) {
       const width = rule.query && contexts[contextIndex][rule.query.axis];
       if (rule.query && !(rule.query.bound === 'min' ? width! >= rule.query.width : width! <= rule.query.width)) continue;
-      if (rule.specificity >= specificity && matchesPaintSelector(element, rule.selector)) { value = rule.value; specificity = rule.specificity; }
+      if (rule.property === property && rule.specificity >= specificity && matchesPaintSelector(element, rule.selector)) { value = rule.value; specificity = rule.specificity; }
     }
-    const resolved = value ?? (element.parent ? stroke(element.parent, contextIndex) : 'none');
-    caches[contextIndex].set(element, resolved); return resolved;
+    const resolved = value ?? (element.parent ? paint(element.parent, contextIndex, property) : property === 'stroke' ? 'none' : '1');
+    const cache = caches[contextIndex].get(element) ?? new Map<string, string>(); cache.set(property, resolved);
+    caches[contextIndex].set(element, cache); return resolved;
   };
-  return (element) => contexts.some((_, index) => !['none', 'transparent'].includes(stroke(element, index).toLowerCase()));
+  return (element) => contexts.some((_, index) => !['none', 'transparent'].includes(paint(element, index, 'stroke').toLowerCase())
+    && parseFloat(paint(element, index, 'stroke-opacity')) > 0 && parseFloat(paint(element, index, 'stroke-width')) > 0);
 }
 
-export type HtmlSceneNodeFact = { nodeId: string; tag: string; text: string; math?: string };
+export type HtmlSceneNodeFact = {
+  nodeId: string; tag: string; text: string; math?: string;
+  /** Exact TeX of passive descendant formula leaves owned by this existing
+   * control. Order and multiplicity are facts; no extra reveal node is added. */
+  mathExpressions?: string[];
+};
 export type HtmlSceneFactOptions = {
   /** Fact recovery only; executable candidates must remain strict. */
   allowUnownedPassiveSvg?: boolean;
@@ -190,10 +193,13 @@ export function compileTeachingAnimationHtmlScene(value: unknown, diagnostics?: 
   const raw = value as Record<string, unknown>;
   if (typeof raw.html !== 'string' || !raw.html.trim() || raw.html.length > 120_000) return reject('scene.html必须为非空且不超过120000字符的HTML片段');
   const css = safeTeachingAnimationCss(raw.css, diagnostics); if (css === undefined) return;
-  const tokens = raw.html.match(/<[^>]*>|[^<]+/g); if (!tokens || tokens.join('') !== raw.html || tokens.length > 4000) return reject('scene.html无法完整解析或超过4000个标记；属性中的<和>须写成实体');
+  // HTML preprocessing normalizes literal CR/CRLF before character-reference
+  // decoding; an encoded &#13; remains a real CR and is serialized as an entity.
+  const html = raw.html.replace(/\r\n?/g, '\n');
+  const tokens = html.match(/<[^>]*>|[^<]+/g); if (!tokens || tokens.join('') !== html || tokens.length > 4000) return reject('scene.html无法完整解析或超过4000个标记；属性中的<和>须写成实体');
   const isStroked = sceneStrokeResolver(css);
   if (!isStroked) return reject('SVG描线样式的响应式查询组合超过256种；简化绘图样式，保留教学内容和布局');
-  const stack: { tag: string; fact?: HtmlSceneNodeFact; svg: boolean; svgScope?: string; element: PaintElement }[] = [];
+  const stack: { tag: string; fact?: HtmlSceneNodeFact; svg: boolean; svgScope?: string; element: PaintElement; passiveMath?: boolean }[] = [];
   const drawableNodeIds = new Set<string>();
   const visualGeometryOwners = new Set<string>(); const codeNodeIds = new Set<string>();
   const facts: HtmlSceneNodeFact[] = []; const ids = new Set<string>(); const pathIds: string[] = []; const svgIds = new Set<string>(); const output: string[] = [];
@@ -203,8 +209,10 @@ export function compileTeachingAnimationHtmlScene(value: unknown, diagnostics?: 
   const unownedTeachingText: string[] = [];
   for (const token of tokens) {
     if (!token.startsWith('<')) {
-      const decoded = decodeEntities(token);
-      if (token.trim()) {
+      const decoded = decodeHTML(token);
+      if (decoded.trim() && stack.some((entry) => entry.passiveMath))
+        return reject('继承受控父节点的data-math必须是空公式容器；不能让公式渲染覆盖原有教学文字');
+      if (decoded.trim()) {
         if (stack.some((entry) => entry.svg) || !stack.some((entry) => entry.fact) && !options?.allowUnownedTeachingText)
           return reject(`HTML教学文字“${decoded.trim().slice(0, 80)}”没有受控data-node，或位于不允许文字的SVG内`);
         if (!stack.some((entry) => entry.fact)) unownedTeachingText.push(decoded.trim());
@@ -212,10 +220,12 @@ export function compileTeachingAnimationHtmlScene(value: unknown, diagnostics?: 
       for (const entry of stack) if (entry.fact) entry.fact.text += decoded;
       const owner = [...stack].reverse().find((entry) => entry.fact)?.fact?.nodeId;
       if (owner) nodeOwnText[owner] += decoded;
-      output.push(token); continue;
+      output.push(escapeText(decoded)); continue;
     }
     const closing = /^<\/([A-Za-z][\w]*)\s*>$/.exec(token);
     if (closing) { if (stack.pop()?.tag !== closing[1]) return reject(`HTML结束标签“${token}”未正确配对`); output.push(token); continue; }
+    if (stack.some((entry) => entry.passiveMath))
+      return reject('继承受控父节点的data-math不能包含其他节点；不能让公式渲染删除既有教学对象');
     const opening = /^<([A-Za-z][\w]*)((?:\s+[\s\S]*?)?)\s*(\/?)>$/.exec(token);
     if (!opening) return reject(`HTML标记“${token.slice(0, 100)}”无法解析`);
     const tag = opening[1]; const svg = tag === 'svg' || Boolean(stack.at(-1)?.svg);
@@ -226,16 +236,19 @@ export function compileTeachingAnimationHtmlScene(value: unknown, diagnostics?: 
     for (const match of attrs.matchAll(/\s+([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
       if (match.index !== consumed) return reject(`HTML节点“${tag}”的属性语法无法解析；属性值须完整引号包裹`);
       consumed = match.index + match[0].length;
-      const name = match[1], content = decodeEntities(match[2] ?? match[3]);
+      const name = match[1], content = decodeHTMLAttribute(match[2] ?? match[3]);
       attributes[name] = content;
       if (names.has(name)) return reject(`HTML节点“${tag}”重复声明属性“${name}”`); names.add(name);
       if (name === 'data-node') { if (!identifier.test(content) || ids.has(content)) return reject(`HTML教学节点ID“${content}”格式非法或重复；保留唯一稳定身份`); nodeId = content; }
       else if (name === 'class') { if (!/^[A-Za-z][\w-]*(?:\s+[A-Za-z][\w-]*)*$/.test(content)) return reject(`HTML节点“${tag}”的class值“${content}”非法`); }
       else if (name === 'data-math') { if (svg || !content.trim() || content.length > 3000 || /[\u0000-\u0008]/.test(content)) return reject(`HTML节点“${tag}”的data-math为空、过长或不允许；公式应置于受控HTML节点`); math = content; }
+      else if ((TEACHING_ANIMATION_ACCESSIBILITY_ATTRIBUTES as readonly string[]).includes(name)) {
+        if (!safeTeachingAnimationAccessibility(name, content)) return reject(`HTML节点“${tag}”的被动无障碍属性“${name}”非法`);
+      }
       else if (svg) {
         if (name === 'id') { if (!identifier.test(content) || svgIds.has(content)) return reject(`SVG对象ID“${content}”格式非法或重复`); svgIds.add(content); if (tag === 'path') { pathIds.push(content); pathSvgScopes[content] = svgScope!; } }
         if (tag === 'svg') {
-          if (name === 'viewBox') { if (!/^[\d\s.,+-]+$/.test(content) || content.trim().split(/[\s,]+/).length !== 4 || content.trim().split(/[\s,]+/).some((v) => !Number.isFinite(Number(v)) || Math.abs(Number(v)) > 100_000)) return reject(`SVG viewBox值“${content}”非法；须为4个有限数值`); }
+          if (name === 'viewBox') { if (!/^[\d\s.,+-]+$/.test(content) || content.trim().split(/[\s,]+/).length !== 4 || content.trim().split(/[\s,]+/).some((v) => !Number.isFinite(Number(v)) || Math.abs(Number(v)) > 100_000) || content.trim().split(/[\s,]+/).slice(2).some((v) => Number(v) <= 0)) return reject(`SVG viewBox值“${content}”非法；须为4个有限数值`); }
           else if (name === 'preserveAspectRatio') { if (!/^(?:xMidYMid meet|xMinYMin meet|none)$/.test(content)) return reject(`SVG preserveAspectRatio值“${content}”不受支持`); }
           else if (!['width', 'height'].includes(name) || !/^\d+(?:\.\d+)?%?$/.test(content)) return reject(`SVG根节点的属性“${name}=${content}”不受支持或含非法值`);
         } else vectorAttrs.push(` ${name}="${escapeAttribute(content)}"`);
@@ -271,10 +284,14 @@ export function compileTeachingAnimationHtmlScene(value: unknown, diagnostics?: 
       for (const entry of stack) if (entry.fact) nodeDescendants[entry.fact.nodeId].push(nodeId);
     }
     const fact = nodeId ? facts.at(-1) : undefined;
-    if (math && !fact) return reject(`公式节点“${tag}”缺少自己的稳定data-node`);
+    if (math && !fact) {
+      const owner = [...stack].reverse().find((entry) => entry.fact)?.fact;
+      if (!owner) return reject(`公式节点“${tag}”没有自己的或既有祖先的受控data-node；不能推测公式显示时序`);
+      (owner.mathExpressions ??= []).push(math);
+    }
     if (ids.size > 160) return reject('HTML教学节点超过160个；须按完整教学阶段分资源，不能删去教学条件和步骤');
     const selfClosing = Boolean(opening[3]) || tag === 'br';
-    if (!selfClosing) stack.push({ tag, fact, svg, svgScope, element });
+    if (!selfClosing) stack.push({ tag, fact, svg, svgScope, element, ...(math && !fact ? { passiveMath: true } : {}) });
     // HTML ignores the XML self-closing flag on non-void elements. Preserve
     // the empty object parsed above explicitly, so a formula cannot swallow
     // later conditions when the browser builds the DOM or KaTeX replaces it.

@@ -428,9 +428,20 @@ describe('complete original-content draft fallback', () => {
     const images = Array.from({ length: 5 }, (_, index) => ({ id: `source-image-${index}`, src: `/source-${index}.png`, width: 640, height: 480, caption: `完整教材图注${index}` }));
     const result = await compileOriginalSlideDraft(page, sources, { measure, images });
     const elements = [result, ...(result.continuationPages ?? [])].flatMap((page) => page.elements);
-    const nodes = elements.filter((element): element is PPTShapeElement => element.type === 'shape' && Boolean(element.text));
-    expect(nodes.map((node) => strip(node.text!.content))).toEqual(page.visualIntent!.diagram!.nodes.map((node) => node.label));
-    expect(elements.filter((element) => element.type === 'line')).toHaveLength(6);
+    const semanticNodeIds = new Set([result, ...(result.continuationPages ?? [])].flatMap((part) =>
+      part.relationshipPresentation?.regions.flatMap((region) => Object.values(region.nodeElementIds).flat()) ?? []));
+    const nodes = elements.filter((element): element is PPTShapeElement => element.type === 'shape' && Boolean(element.text)
+      && semanticNodeIds.has(element.id) && page.visualIntent!.diagram!.nodes.some((node) => strip(element.text!.content) === node.label));
+    expect([...new Set(nodes.map((node) => strip(node.text!.content)))])
+      .toEqual(page.visualIntent!.diagram!.nodes.map((node) => node.label));
+    const regions = [result, ...(result.continuationPages ?? [])].flatMap((part) => part.relationshipPresentation?.regions ?? []);
+    expect(regions.flatMap((region) => region.edges.map((edge) => `${edge.from}:${edge.to}`)))
+      .toEqual(page.visualIntent!.diagram!.nodes.slice(0, -1).map((node, index) => `${node.id}:step-${index + 1}`));
+    for (const region of regions) for (const edge of region.edges) {
+      const targets = elements.filter((element) => region.edgeElementIds[edge.id].includes(element.id));
+      expect(targets.some((element) => element.type === 'line' || element.type === 'shape'
+        && strip(element.text?.content ?? '').includes(edge.label || '→'))).toBe(true);
+    }
     expect(elements.find((element) => element.id === 'original-diagram-annotation')).toMatchObject({ content: expect.stringContaining(annotation) });
     for (const image of images) {
       const rendered = elements.find((element) => element.id === image.id)!;
@@ -560,7 +571,9 @@ describe('complete original-content draft fallback', () => {
       expect(element.top + element.height).toBeLessThanOrEqual(512.5);
       if (element.type === 'shape' && element.text) {
         const measured = await measureAuthoredSlideText({ html: element.text.content, text: strip(element.text.content), width: element.width,
-          fontSize: 20, fontWeight: 700, fontFamily: 'Noto Sans SC', padding: 10, lineHeight: 1.25, paragraphSpace: 0, align: 'center', preserveRichText: true });
+          fontSize: Number(element.text.content.match(/font-size:\s*(\d+)px/u)?.[1] ?? 20), fontWeight: 700,
+          fontFamily: 'Noto Sans SC', padding: element.text.padding ?? 10, lineHeight: element.text.lineHeight ?? 1.25,
+          paragraphSpace: 0, align: 'center', preserveRichText: true });
         expect(measured.height).toBeLessThanOrEqual(element.height + 0.5);
       }
     }
@@ -573,7 +586,8 @@ describe('complete original-content draft fallback', () => {
     } } } as SceneOutline;
     const sources = [{ id: 'detail', text: '保留完整事实与必要条件。'.repeat(140) }];
     const result = await compileOriginalSlideDraft(page, sources, { measure });
-    expect(result.sourceGroupIds).toEqual(['diagram-node:root', 'diagram-node:a', 'diagram-node:b']);
+    expect(result.sourceGroupIds).toEqual(['diagram-node:root', 'diagram-node:a', 'diagram-node:b',
+      'diagram-edge:original-diagram-edge-0', 'diagram-edge:original-diagram-edge-1']);
     expect(result.teachingText).toEqual(['起点', '分支甲', '分支乙']);
     expect(result.elements.filter((element) => element.type === 'line')).toHaveLength(2);
     expect(result.continuationPages!.flatMap((part) => part.teachingText ?? []).join('')).toBe(sources[0]!.text);
@@ -584,7 +598,8 @@ describe('complete original-content draft fallback', () => {
   it('retains an intrinsically oversized complete diagram and image caption with honest diagnostics after pagination', async () => {
     const label = '完整原始节点说明'.repeat(120), caption = '完整教材图注'.repeat(200);
     const page = { ...outline, visualIntent: { representation: 'native-diagram', observationGoal: '', resourceRefs: [], diagram: {
-      topology: 'branch', nodes: [{ id: 'oversized', label }], edges: [],
+      topology: 'branch', nodes: [{ id: 'oversized', label }, { id: 'result', label: '保留完整结果' }],
+      edges: [{ from: 'oversized', to: 'result', label: '保持原始关系' }],
     } } } as SceneOutline;
     const result = await compileOriginalSlideDraft(page, [{ id: 'fact', text: '完整事实。' }], {
       measure, images: [{ id: 'source-image', src: '/source.png', width: 640, height: 480, caption }],

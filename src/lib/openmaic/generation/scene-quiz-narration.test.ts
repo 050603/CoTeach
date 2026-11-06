@@ -71,13 +71,42 @@ describe('three-phase quiz narration', () => {
     expect(ai.mock.calls[0][1]).toContain('先前已讲入样机会');
   });
 
-  it('does not accept or rewrite a combined quiz whose phase narration is incomplete', async () => {
+  it.each([
+    ['absent', undefined], ['null', null], ['wrong shape', {}],
+    ['encoded array', JSON.stringify([
+      { type: 'text', phase: 'intro', content: '请作答。' },
+      { type: 'text', phase: 'review-guidance', content: '检查依据。' },
+      { type: 'text', phase: 'handoff', content: '进入下一节。' },
+    ])],
+    ['incomplete', [{ type: 'text', phase: 'intro', content: '请作答。' }]],
+    ['invalid text', [
+      { type: 'text', phase: 'intro', content: '请作答。' },
+      { type: 'text', phase: 'review-guidance', content: null },
+      { type: 'text', phase: 'handoff', content: '进入下一节。' },
+    ]],
+  ])('retains authored questions with %s phase narration and repairs only actions', async (_label, phaseNarration) => {
     const page = { ...outline, knowledgePointIds: ['sampling'], quizConfig: {
       questionCount: 1, difficulty: 'medium' as const, questionTypes: ['single' as const],
     } };
-    const ai = vi.fn().mockResolvedValue(JSON.stringify({ questions: [{ ...content.questions[0], knowledgePointIds: ['sampling'] }],
-      phaseNarration: [{ type: 'text', phase: 'intro', content: '请作答。' }] }));
-    await expect(generateSceneContent(page, ai, { singlePassQuiz: true })).rejects.toThrow(/invalid phase narration/);
+    const question = { ...content.questions[0], knowledgePointIds: ['sampling'] };
+    const ai = vi.fn().mockResolvedValue(JSON.stringify({ questions: [question], phaseNarration }));
+    const generated = await generateSceneContent(page, ai, { singlePassQuiz: true }) as GeneratedQuizContent;
+    expect(generated.questions[0]).toMatchObject({ id: question.id, question: question.question,
+      options: question.options, answer: question.answer, analysis: question.analysis });
+    expect(generated.phaseNarration).toBeUndefined();
+    expect(generated.qualityDiagnostics).toContainEqual(expect.stringContaining('missing or invalid phase narration'));
+    expect(ai).toHaveBeenCalledOnce();
+    const actionsCall = vi.fn().mockResolvedValue(JSON.stringify([
+      { type: 'text', phase: 'intro', content: '这一节已学完，请独立完成小测检查理解。' },
+      { type: 'text', phase: 'review-guidance', content: '对照解析检查判断依据。' },
+      { type: 'text', phase: 'handoff', content: '接下来进入实验设计。' },
+    ]));
+    const actions = await generateSceneActions(page, generated, actionsCall);
+    expect(actions.map((action) => action.type === 'speech' ? action.quizNarrationPhase : undefined))
+      .toEqual(['intro', 'review-guidance', 'handoff']);
+    expect(actionsCall).toHaveBeenCalledOnce();
+    expect(actionsCall.mock.calls[0][1]).toContain(question.question);
+    expect(generated.questions[0]).toMatchObject({ question: question.question, answer: question.answer });
     expect(ai).toHaveBeenCalledOnce();
   });
 

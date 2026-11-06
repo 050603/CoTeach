@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
@@ -7,10 +7,15 @@ vi.mock("@/components/platform/teacher-shell", () => ({
   TeacherPlatformPage: ({ children }: { children: ReactNode }) => <main>{children}</main>,
 }));
 
-vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
+const location = vi.hoisted(() => ({ query: "" }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams(location.query) }));
 
 vi.mock("./teacher-profile-panel", () => ({
   TeacherProfilePanel: () => <div>账号设置内容</div>,
+}));
+
+vi.mock("./generation-scheduling-panel", () => ({
+  GenerationSchedulingPanel: () => <div>独立课程生成调度面板</div>,
 }));
 
 vi.mock("@/components/platform/survey-keyword-settings", () => ({
@@ -33,8 +38,18 @@ import TeacherSettingsPage from "./page";
 
 describe("TeacherSettingsPage navigation", () => {
   beforeEach(() => {
+    location.query = "";
     vi.restoreAllMocks();
     vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ providers: {} }));
+  });
+
+  it("opens the actual AI model configuration from a recovery deep link without saving or testing providers", async () => {
+    location.query = "section=ai&tab=llm&returnTo=%2Fteacher%2Fprepare%2Fcourse-1%2Fverify";
+    render(<TeacherSettingsPage />);
+    expect(await screen.findByRole("heading", { name: "AI 大模型" })).toBeInTheDocument();
+    expect(screen.queryByText("账号设置内容")).not.toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "切换 AI 服务功能" })).toHaveValue("llm");
+    expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
   });
 
   it("shows one settings category at a time", () => {
@@ -79,5 +94,53 @@ describe("TeacherSettingsPage navigation", () => {
     expect(screen.getByRole("heading", { name: "模型配置" })).toBeInTheDocument();
     expect(screen.getByText("应用场景思考深度")).toBeInTheDocument();
     expect(screen.queryByText("配置工作台")).not.toBeInTheDocument();
+  });
+
+  it("provides administrators a dedicated course generation category separate from the AI overview", async () => {
+    vi.mocked(fetch).mockImplementation(async (url) => String(url) === "/api/auth/me"
+      ? Response.json({ user: { role: "admin" } })
+      : Response.json({ providers: {} }));
+    render(<TeacherSettingsPage />);
+
+    const generation = await screen.findByRole("button", { name: "课程生成" });
+    fireEvent.click(screen.getByRole("button", { name: /^AI 服务/ }));
+    expect(await screen.findByRole("heading", { name: "配置概览" })).toBeInTheDocument();
+    expect(screen.queryByText("独立课程生成调度面板")).not.toBeInTheDocument();
+
+    fireEvent.click(generation);
+    expect(await screen.findByText("独立课程生成调度面板")).toBeInTheDocument();
+    expect(generation).toHaveAttribute("aria-current", "page");
+    expect(screen.queryByRole("heading", { name: "配置概览" })).not.toBeInTheDocument();
+    expect(screen.queryByText("账号设置内容")).not.toBeInTheDocument();
+  });
+
+  it("opens the generation deep link only after confirming the administrator role", async () => {
+    location.query = "section=generation";
+    let resolveRole!: (response: Response) => void;
+    const role = new Promise<Response>((resolve) => { resolveRole = resolve; });
+    vi.mocked(fetch).mockImplementation(async (url) => String(url) === "/api/auth/me"
+      ? role : Response.json({ providers: {} }));
+    render(<TeacherSettingsPage />);
+
+    expect(screen.queryByText("独立课程生成调度面板")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "课程生成" })).not.toBeInTheDocument();
+    resolveRole(Response.json({ user: { role: "admin" } }));
+    expect(await screen.findByText("独立课程生成调度面板")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "课程生成" })).toHaveAttribute("aria-current", "page");
+    expect(vi.mocked(fetch).mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+  });
+
+  it("keeps generation controls and administrator requests out of an ordinary teacher deep link", async () => {
+    location.query = "section=generation";
+    vi.mocked(fetch).mockImplementation(async (url) => String(url) === "/api/auth/me"
+      ? Response.json({ user: { role: "teacher" } })
+      : Response.json({ providers: {} }));
+    render(<TeacherSettingsPage />);
+
+    await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url) === "/api/auth/me")).toBe(true));
+    expect(await screen.findByText("账号设置内容")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "课程生成" })).not.toBeInTheDocument();
+    expect(screen.queryByText("独立课程生成调度面板")).not.toBeInTheDocument();
+    expect(vi.mocked(fetch).mock.calls.some(([url]) => String(url).startsWith("/api/admin/"))).toBe(false);
   });
 });

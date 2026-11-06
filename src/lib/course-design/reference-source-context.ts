@@ -60,7 +60,11 @@ export function selectGenerationReferenceSources(materials: readonly ReferenceMa
   sourceBlockIds?: readonly string[];
   maxCharacters?: number;
   maxResults?: number;
-} = {}): { blocks: ReferenceSourceBlock[]; omittedBlockCount: number; exceededBudget: boolean; legacyDocumentIds: string[] } {
+  /** Opt-in authoring policy only. No lexical overlap must not erase already
+   * confirmed originals; explicit adopted IDs, including [], remain exact. */
+  fallbackToCompleteSources?: boolean;
+} = {}): { blocks: ReferenceSourceBlock[]; omittedBlockCount: number; exceededBudget: boolean; legacyDocumentIds: string[];
+  fallbackReason?: 'no-lexical-match' } {
   const documents = materials.map((material) => ({ material, index: documentIndex(material) }));
   const all = documents.flatMap(({ material, index }) => index.blocks.map((block): ReferenceSourceBlock => ({
     id: block.id, documentId: material.id, documentFingerprint: index.fingerprint,
@@ -69,6 +73,7 @@ export function selectGenerationReferenceSources(materials: readonly ReferenceMa
   })));
   const byId = new Map(all.map((block) => [block.id, block]));
   const selected = new Set<string>();
+  let fallbackReason: 'no-lexical-match' | undefined;
   // Retain the prior aggregate reference allowance; this is a soft retrieval
   // target, never a reason to truncate an adopted source unit.
   const budget = Math.max(1, options.maxCharacters ?? 60_000);
@@ -121,6 +126,13 @@ export function selectGenerationReferenceSources(materials: readonly ReferenceMa
         + (candidate.text.includes(queries[i]!) ? 10 : 0)),
     }));
     const matches = ranked.filter((candidate) => !queries.length || candidate.scores.some((score) => score > 0));
+    if (!matches.length && all.length && options.fallbackToCompleteSources) {
+      // There is no evidence for choosing one unmatched paragraph over
+      // another. Reopen the complete confirmed scope in original order;
+      // never invent a topical summary or retain only a truncated first hit.
+      all.forEach((block) => selected.add(block.id));
+      fallbackReason = 'no-lexical-match';
+    }
     // First consider each requested topic's best evidence, then other relevant
     // units. A long complete unit may exceed the soft budget; disclose it.
     const topicWinners = queryTokens.flatMap((_, i) => [...matches].filter((candidate) => candidate.scores[i]! > 0)
@@ -143,7 +155,8 @@ export function selectGenerationReferenceSources(materials: readonly ReferenceMa
   const blocks = all.filter((block) => selected.has(block.id));
   return { blocks, omittedBlockCount: all.length - blocks.length,
     exceededBudget: blocks.reduce((sum, block) => sum + block.text.length, 0) > budget,
-    legacyDocumentIds: documents.filter(({ material }) => !material.sourceDocument).map(({ material }) => material.id) };
+    legacyDocumentIds: documents.filter(({ material }) => !material.sourceDocument).map(({ material }) => material.id),
+    ...(fallbackReason ? { fallbackReason } : {}) };
 }
 
 /** Prompt projection for new indexed uploads. Legacy snapshots retain their

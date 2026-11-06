@@ -6,6 +6,30 @@ const document = (id: string, content: string) => ({ id, fileName: `${id}.md`, m
   sourceDocument: indexGenerationReferenceDocument(id, content) });
 
 describe('complete reference source retrieval', () => {
+  it('keeps exact code originals on an opt-in lexical miss while historical retrieval stays unchanged', () => {
+    const original = 'total=0\nfor value in [2,3]:\n    total=total+value';
+    const material = document('program', original);
+    const options = { queries: ['累加必须保留旧值'], maxCharacters: 10, maxResults: 1 };
+    expect(selectGenerationReferenceSources([material], options).blocks).toEqual([]);
+    const selected = selectGenerationReferenceSources([material], { ...options, fallbackToCompleteSources: true });
+    expect(selected.blocks.map((block) => block.text).join('\n')).toBe(original);
+    expect(selected.blocks.map((block) => block.id)).toEqual(material.sourceDocument.blocks.map((block) => block.id));
+    expect(selected).toMatchObject({ omittedBlockCount: 0, exceededBudget: true, fallbackReason: 'no-lexical-match' });
+    expect(selectGenerationReferenceSources([material], options).blocks).toEqual([]);
+  });
+
+  it('retains every confirmed unmatched document identity without overriding explicit section adoption', () => {
+    const materials = [document('one', 'alpha = [2,3]'), document('two', 'beta = [7,8]')];
+    const fallback = selectGenerationReferenceSources(materials, { queries: ['循环旧值'], fallbackToCompleteSources: true });
+    expect(fallback.blocks.map((block) => block.documentId)).toEqual(['one', 'two']);
+    expect(fallback.omittedBlockCount).toBe(0);
+    const explicit = selectGenerationReferenceSources(materials, { queries: ['循环旧值'], fallbackToCompleteSources: true,
+      sourceBlockIds: [materials[1]!.sourceDocument.blocks[0]!.id] });
+    expect(explicit.blocks.map((block) => block.documentId)).toEqual(['two']);
+    expect(explicit.fallbackReason).toBeUndefined();
+    expect(selectGenerationReferenceSources(materials, { fallbackToCompleteSources: true, sourceBlockIds: [] }).blocks).toEqual([]);
+  });
+
   it('retrieves a late topic with its complete case, conditions and list rather than sampling positions', () => {
     const other = Array.from({ length: 80 }, (_, i) => `# 无关章节${i}\n${'描述其他教学主题。'.repeat(90)}`).join('\n\n');
     const adopted = '# 分层抽样\n分层抽样的适用条件是各层内部相对同质。\n1. 明确各层\n2. 确定比例\n3. 分别抽取\n案例中甲层60人、乙层40人。\n按比例抽取10人时，各层分别抽6人、4人。\n仅当按比例抽取时才能直接使用这一分配。';

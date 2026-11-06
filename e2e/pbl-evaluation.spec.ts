@@ -19,7 +19,7 @@ const studentId = "e2e-pbl-student";
 const now = "2026-10-25T03:00:00.000Z";
 const rubric = DEFAULT_PBL_RUBRIC;
 function report(summary = "已发布：根据作品修订记录，学生能够比较证据并解释修改。 "): PblProcessReport {
-  return { id: "report", generatedAt: now, evidenceThrough: now, evidenceGaps: ["缺少现场汇报观察"], confidence: "low", source: "llm", summary, dimensions: [{ id: "iteration", name: "迭代与改进", judgment: "能结合实验结果解释方案修改。", score: 82, evidence: [{ id: "version-1", label: "已保存的第二版方案", detail: "根据两次测量的差异调整了观察条件。" }], gaps: [], suggestion: "继续记录不同条件下的结果。" }, { id: "ai", name: "AI 协作与自主判断", judgment: "未观察到 AI 使用，保留独立完成任务的可能。", score: null, evidence: [], gaps: ["没有 AI 协作记录"], suggestion: "可通过作品与解释说明独立思考。" }] };
+  return { id: "report", generatedAt: now, evidenceThrough: now, evidenceGaps: ["缺少现场汇报观察"], confidence: "low", source: "llm", summary, dimensions: [{ id: "iteration-improvement", name: "迭代与改进", judgment: "能结合实验结果解释方案修改。", score: 82, evidence: [{ id: "version-1", label: "已保存的第二版方案", detail: "根据两次测量的差异调整了观察条件。" }], gaps: [], suggestion: "继续记录不同条件下的结果。" }, { id: "ai-judgment", name: "AI 协作与自主判断", judgment: "未观察到 AI 使用，保留独立完成任务的可能。", score: null, evidence: [], gaps: ["没有 AI 协作记录"], suggestion: "可通过作品与解释说明独立思考。" }] };
 }
 function evaluation(source: "self" | "peer" | "teacher", version = 1): PblEvaluationRecord {
   return { id: `${source}-evaluation`, participationId: "p1", source, assignmentId: source === "peer" ? "assignment" : null, version, status: "submitted", rubric, answers: { ...emptyPblAnswers(rubric), comment: "能够结合证据说明改进方向。" }, suggestedScore: null, score: null, submittedAt: now, returnedReason: null, updatedAt: now, history: [] };
@@ -111,6 +111,18 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 820, height: 1180
     await page.goto(`/teacher/teach/${instanceId}/classroom`);
     await expect(page.getByRole("button", { name: "评价概览", exact: true })).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByRole("heading", { name: "个人评价档案", exact: true })).toBeVisible();
+    const overview = page.getByText("班级评价概况", { exact: true });
+    await overview.click();
+    await expect(page.getByRole("region", { name: "评价任务完成状态" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "同场四维参考分分布" })).toBeVisible();
+    await expect(page.getByRole("region", { name: "迭代与改进分布" })).toContainText("N=1");
+    await page.getByRole("button", { name: "迭代与改进 80–100 分：1 人", exact: true }).click();
+    const focused = page.getByRole("region", { name: "过程评价筛选结果" });
+    await expect(focused).toContainText("林同学");
+    await expect(focused).not.toContainText("陈同学");
+    await noHorizontalOverflow(page);
+    await page.screenshot({ path: info.outputPath("mock-classroom-process-overview.png"), fullPage: true });
+    await overview.click();
     await page.getByRole("button", { name: "评价设置与互评分配", exact: true }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByLabel("维度 1", { exact: true })).toBeDisabled();
@@ -123,8 +135,10 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 820, height: 1180
     const evidenceTab = page.getByRole("button", { name: "查看证据", exact: true });
     if (await evidenceTab.isVisible()) await evidenceTab.click();
     await page.getByRole("button", { name: "AI 过程评价", exact: true }).click();
-    await expect(dialog.getByRole("region", { name: "班级关注点" })).toBeVisible();
-    await dialog.getByRole("button", { name: "查看 林同学 的过程报告", exact: true }).click();
+    await expect(dialog.getByRole("heading", { name: "林同学 · 本次课堂过程评价", exact: true })).toBeVisible();
+    await expect(dialog.getByRole("region", { name: "班级关注点" })).toHaveCount(0);
+    await expect(dialog.getByRole("combobox", { name: "查看学生", exact: true })).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "更新全班报告", exact: true })).toHaveCount(0);
     await expect(dialog.getByText("整体证据限制", { exact: true })).toBeVisible();
     await noHorizontalOverflow(page);
     await page.screenshot({ path: info.outputPath("mock-teacher-process-drawer.png"), fullPage: true });

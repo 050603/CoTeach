@@ -55,12 +55,36 @@ describe('independent instructional animation authoring', () => {
     expect(narration.segments[0].text).toBe(text);
   });
 
-  it('omits PPT guidance over the animation interval including guidance that starts before it', () => {
+  it('preserves PPT guidance as a fallback over the animation interval including cues that start before it', () => {
     const cue = { type: 'spotlight', target: { elementId: 'ppt-rule' }, ...at('先做导入'), endSpeechAnchor: { quote: '比较差异' } };
     const result = compile({ ...output(), cues: [cue, { type: 'spotlight', target: { elementId: 'ppt-rule' }, ...at('返回幻灯片') }] });
-    expect(result.actions.filter((action) => action.type === 'spotlight')).toHaveLength(1);
-    expect(result.actions.find((action) => action.type === 'spotlight')?.speechAnchor?.quote).toBe('返回幻灯片');
-    expect(result.issues.some((issue) => issue.message.includes('与教学动画'))).toBe(true);
+    expect(result.actions.filter((action) => action.type === 'spotlight')).toHaveLength(2);
+    expect(result.actions.find((action) => action.type === 'spotlight')?.speechAnchor?.quote).toBe('先做导入');
+    expect(result.issues.some((issue) => issue.message.includes('与教学动画'))).toBe(false);
+    expect(speeches(result.actions)).toEqual([{ id: 'saved', type: 'speech', text }]);
+  });
+
+  it('authors and persists both PPT spotlight and laser around a complete animation without another model request', async () => {
+    const slide: GeneratedSlideContent = { elements: [...content.elements, { id: 'ppt-illustration', type: 'image',
+      src: 'data:image/png;base64,aW1hZ2U=', left: 550, top: 100, width: 200, height: 200, rotate: 0, fixedRatio: true }] };
+    const cues = [
+      { type: 'spotlight', target: { elementId: 'ppt-rule' }, ...at('先做导入') },
+      { type: 'laser', target: { elementId: 'ppt-illustration' }, ...at('返回幻灯片') },
+    ];
+    const aiCall = vi.fn(async (_system: string, prompt: string) => {
+      expect(JSON.parse(prompt).pptGuidance.policy).toBe('ppt-guidance-with-animation-v1');
+      return JSON.stringify({ ...output(), cues });
+    });
+    const onFirstDraft = vi.fn();
+    const result = await generateManuscriptVisualActions({ outline, content: slide, narration,
+      teachingAnimationPolicy: true, teachingSourceContext: source, aiCall, onFirstDraft });
+    expect(aiCall).toHaveBeenCalledOnce();
+    expect(result.teachingAnimations).toHaveLength(1);
+    expect(result.actions).toContainEqual(expect.objectContaining({ type: 'spotlight', elementId: 'ppt-rule',
+      speechAnchor: { quote: '先做导入', occurrence: 0 } }));
+    expect(result.actions).toContainEqual(expect.objectContaining({ type: 'laser', elementId: 'ppt-illustration',
+      speechAnchor: { quote: '返回幻灯片', occurrence: 0 } }));
+    expect(onFirstDraft).toHaveBeenCalledWith(expect.objectContaining({ actions: result.actions }));
     expect(speeches(result.actions)).toEqual([{ id: 'saved', type: 'speech', text }]);
   });
 
@@ -660,5 +684,55 @@ describe('animation beats across provider speech chunks', () => {
     const stale = rebindTeachingAnimationsAfterSpeechSplit([resource()], actions, split);
     expect(stale.issues[0]).toContain('讲稿版本不一致');
     expect(stale.teachingAnimations[0]).toEqual(resource());
+  });
+});
+
+
+describe('independent animation draft and repair boundaries', () => {
+  it.each([
+    Object.assign(new Error('provider request timed out'), { code: 'LLM_REQUEST_TIMEOUT', isRetryable: false }),
+    Object.assign(new Error('stream idle timeout'), { code: 'LLM_STREAM_IDLE_TIMEOUT', isRetryable: false }),
+    Object.assign(new Error('previous request already started'), { code: 'LLM_RETRY_BUDGET_EXHAUSTED', isRetryable: false }),
+    Object.assign(new Error('service unavailable'), { statusCode: 503 }),
+    Object.assign(new Error('too many requests'), { statusCode: 429 }),
+  ])('saves the executable draft before a recoverable repair failure: %s', async (failure) => {
+    const broken = resource(); broken.beats[1].speechAnchor.quote = 'missing';
+    const saved: string[] = [];
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify(output(broken)));
+    const onFirstDraft = vi.fn(async (draft) => { saved.push('draft'); expect(draft.actions).toEqual([{ id: 'saved', type: 'speech', text }]); });
+    const repairAiCall = vi.fn(async () => { expect(saved).toEqual(['draft']); throw failure; });
+    const result = await generateManuscriptVisualActions({ outline, content, narration, aiCall, repairAiCall, onFirstDraft,
+      teachingAnimationPolicy: true, teachingSourceContext: source });
+    expect(aiCall).toHaveBeenCalledOnce(); expect(repairAiCall).toHaveBeenCalledOnce(); expect(onFirstDraft).toHaveBeenCalledOnce();
+    expect(result.actions).toEqual(compile(output(broken)).actions);
+    expect(result.teachingAnimations).toEqual(compile(output(broken)).teachingAnimations);
+    expect(result.teachingAnimationGeneration).toMatchObject({ stage: 'complete', repairStatus: 'deferred', resourceIds: ['page:teaching-animation-0001'] });
+    expect(result.issues.some((issue) => issue.message.includes('不自动重复调用'))).toBe(true);
+  });
+
+  it.each([
+    new DOMException('cancelled', 'AbortError'),
+    Object.assign(new Error('lease lost'), { code: 'GENERATION_LEASE_LOST' }),
+    Object.assign(new Error('could not persist response'), { code: 'LLM_RESPONSE_PERSISTENCE_FAILED' }),
+    Object.assign(new Error('request identity changed'), { code: 'GENERATION_REQUEST_IDENTITY_MISMATCH' }),
+    Object.assign(new Error('unauthorized'), { statusCode: 401 }),
+    new Error('timeout wrapper', { cause: Object.assign(new Error('forbidden'), { status: 403 }) }),
+  ])('keeps cancellation, durable-state and authorization failures fatal after saving the draft: %s', async (failure) => {
+    const broken = resource(); broken.beats[1].speechAnchor.quote = 'missing';
+    const onFirstDraft = vi.fn().mockResolvedValue(undefined);
+    const repairAiCall = vi.fn().mockRejectedValue(failure);
+    await expect(generateManuscriptVisualActions({ outline, content, narration,
+      aiCall: vi.fn().mockResolvedValue(JSON.stringify(output(broken))), repairAiCall, onFirstDraft,
+      teachingAnimationPolicy: true, teachingSourceContext: source })).rejects.toBe(failure);
+    expect(onFirstDraft).toHaveBeenCalledOnce(); expect(repairAiCall).toHaveBeenCalledOnce();
+  });
+
+  it('does not attempt an optional repair when the first-draft checkpoint could not be saved', async () => {
+    const broken = resource(); broken.beats[1].speechAnchor.quote = 'missing';
+    const failure = new Error('checkpoint write failed'); const repairAiCall = vi.fn();
+    await expect(generateManuscriptVisualActions({ outline, content, narration,
+      aiCall: vi.fn().mockResolvedValue(JSON.stringify(output(broken))), repairAiCall,
+      onFirstDraft: vi.fn().mockRejectedValue(failure), teachingAnimationPolicy: true, teachingSourceContext: source })).rejects.toBe(failure);
+    expect(repairAiCall).not.toHaveBeenCalled();
   });
 });

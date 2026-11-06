@@ -83,7 +83,7 @@ test("real scanned PDF upload persists after navigation, accepts a correction an
   const bytes = Buffer.from(await document.save());
   await page.goto("/teacher/textbooks");
   const upload = page.waitForResponse(response => response.url().endsWith("/api/textbooks") && response.request().method() === "POST");
-  await page.getByLabel("上传 DOCX 或 PDF 教材").setInputFiles({ name: "扫描教材浏览器验收.pdf", mimeType: "application/pdf", buffer: bytes });
+  await page.getByLabel("上传 DOCX、PDF 或 Markdown 教材").setInputFiles({ name: "扫描教材浏览器验收.pdf", mimeType: "application/pdf", buffer: bytes });
   const uploadResponse = await upload;
   expect(uploadResponse.status()).toBe(201);
   const uploaded = await uploadResponse.json() as { textbook: { id: string }; revision: { id: string } };
@@ -142,7 +142,7 @@ test("promoting a PDF paragraph to a heading adds a subsection without renaming 
   document.setTitle(`PDF heading regression ${Date.now()}`);
   await page.goto("/teacher/textbooks");
   const upload = page.waitForResponse(response => response.url().endsWith("/api/textbooks") && response.request().method() === "POST");
-  await page.getByLabel("上传 DOCX 或 PDF 教材").setInputFiles({ name: "文字教材标题校对验收.pdf", mimeType: "application/pdf", buffer: Buffer.from(await document.save()) });
+  await page.getByLabel("上传 DOCX、PDF 或 Markdown 教材").setInputFiles({ name: "文字教材标题校对验收.pdf", mimeType: "application/pdf", buffer: Buffer.from(await document.save()) });
   const uploadedResponse = await upload;
   expect(uploadedResponse.status()).toBe(201);
   const uploaded = await uploadedResponse.json() as { textbook: { id: string } };

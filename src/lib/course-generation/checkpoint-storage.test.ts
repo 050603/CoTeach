@@ -7,16 +7,19 @@ const mocks = vi.hoisted(() => ({
   upsert: vi.fn(),
   deleteMany: vi.fn(),
   findCheckpoints: vi.fn(),
+  queryCheckpoints: vi.fn(),
+  findCheckpoint: vi.fn(),
 }));
 
 vi.mock("@/lib/db/client", () => ({
   prisma: {
     $transaction: mocks.transaction,
-    generationCheckpoint: { upsert: mocks.upsert, deleteMany: mocks.deleteMany, findMany: mocks.findCheckpoints },
+    $queryRaw: mocks.queryCheckpoints,
+    generationCheckpoint: { upsert: mocks.upsert, deleteMany: mocks.deleteMany, findMany: mocks.findCheckpoints, findUnique: mocks.findCheckpoint },
   },
 }));
 
-import { loadGenerationCheckpoints, resetGenerationCheckpoints, saveGenerationCheckpoint, saveSourceNarrationBaselineCheckpoint } from "./checkpoint-storage";
+import { loadGenerationCheckpoints, loadGenerationCheckpoint, resetGenerationCheckpoints, saveGenerationCheckpoint, saveSourceNarrationBaselineCheckpoint } from "./checkpoint-storage";
 import { SOURCE_NARRATION_BASELINE_STEP } from './source-content-acceptance';
 
 beforeEach(() => {
@@ -33,6 +36,49 @@ beforeEach(() => {
 });
 
 describe("generation checkpoint execution ownership", () => {
+  it('requests PostgreSQL metadata projection without materializing full model documents in the worker', async () => {
+    const response = { schemaVersion: 1, pageKey: 'page', stage: 'content', complete: true,
+      deferredResponseStep: 'authoring-response:page:content:hash', deferredPublishedPrompt: true };
+    const auxiliary = { key: 'freeform-outlines', attemptsStarted: 1, deferredResponseStep: 'aux-authoring:freeform-outlines' };
+    const compiled = { pageKey: 'page', payload: { content: { elements: [] } } };
+    mocks.queryCheckpoints.mockResolvedValue([
+      { step: response.deferredResponseStep, state: response },
+      { step: auxiliary.deferredResponseStep, state: auxiliary },
+      { step: 'stage:page:content', state: compiled },
+    ]);
+    const saved = await loadGenerationCheckpoints('job-metadata', { responseMode: 'metadata' });
+    expect(saved.authoringResponses).toEqual([response]);
+    expect(saved.auxiliaryAuthoringStates).toEqual([auxiliary]);
+    expect(saved.stages).toEqual([compiled]);
+    expect(mocks.findCheckpoints).not.toHaveBeenCalled();
+    const [sql, jobId] = mocks.queryCheckpoints.mock.calls[0];
+    expect(sql.join('')).toContain("state - 'text' - 'system' - 'prompt'");
+    expect(sql.join('')).toContain("state - 'rawResponse'");
+    expect(jobId).toBe('job-metadata');
+  });
+
+  it('reads one original row only when requested and preserves request-only projection', async () => {
+    const original = { text: 'complete original document', complete: true, source: 'scene-content' };
+    mocks.findCheckpoint.mockResolvedValue({ state: original });
+    expect(await loadGenerationCheckpoint('job', 'authoring-response:page:content:hash')).toEqual(original);
+    expect(mocks.findCheckpoint).toHaveBeenCalledWith({
+      where: { jobId_step: { jobId: 'job', step: 'authoring-response:page:content:hash' } }, select: { state: true },
+    });
+    mocks.queryCheckpoints.mockResolvedValue([{ state: { system: 'original system', prompt: 'original prompt' } }]);
+    expect(await loadGenerationCheckpoint('job', 'original-step', { requestOnly: true }))
+      .toEqual({ system: 'original system', prompt: 'original prompt' });
+    expect(mocks.queryCheckpoints.mock.calls[0][0].join('')).toContain("state - 'text' - 'rawResponse'");
+    expect(mocks.findCheckpoint).toHaveBeenCalledOnce();
+  });
+
+  it('does not read any model document for a request cancelled while waiting', async () => {
+    const controller = new AbortController(); controller.abort();
+    await expect(loadGenerationCheckpoint('job', 'large-response', { signal: controller.signal }))
+      .rejects.toMatchObject({ name: 'AbortError' });
+    expect(mocks.findCheckpoint).not.toHaveBeenCalled();
+    expect(mocks.queryCheckpoints).not.toHaveBeenCalled();
+  });
+
   it('restores the concept map independently from completed pages and course finalization', async () => {
     const map = { schemaVersion: 1, sourceFingerprint: 'concept-source', attempts: 1, complete: true };
     mocks.findCheckpoints.mockResolvedValue([
@@ -114,7 +160,7 @@ describe("generation checkpoint execution ownership", () => {
     await resetGenerationCheckpoints('job-1');
     expect(mocks.deleteMany).toHaveBeenCalledWith({
       where: { jobId: 'job-1', NOT: [
-        'classroom-media-origin:', 'model-usage:', 'authoring-history:', 'authoring-response:',
+        'classroom-media-origin:', 'model-usage:', 'provider-quota:', 'authoring-history:', 'recovery-call:', 'source-diagram-repair:', 'source-widget-repair:', 'animation-resource-repair:', 'adaptive-resource:', 'authoring-response:',
         'aux-authoring:', 'stage-attempt:', 'native-render-repair:', 'course-design:', 'course-design-attempt:', 'design-authoring:', 'teaching-blueprint',
       ].map((prefix) => ({ step: { startsWith: prefix } })) },
     });

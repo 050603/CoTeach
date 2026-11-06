@@ -11,6 +11,7 @@ import type {
   Action,
   PBLProject,
   PPTElement,
+  RelationshipPresentation,
   QuizQuestion,
   SlideBackground,
   WidgetType,
@@ -65,7 +66,7 @@ import { nativeSlideCollisions } from './native-slide-collision.js';
 import { NativeContentBindings } from './native-content-bindings.js';
 import { nativeCompositionPrompt } from './native-composition-prompt.js';
 import { restoredComponentAuthoringContract } from './restored-component-authoring-contract.js';
-import { compileMeasuredDiagramComponent, measureDiagramAllocations, isDiagramComponent, normalizeDiagramComponent, type DiagramAllocation } from './diagram-compiler.js';
+import { compileMeasuredDiagramComponent, measureDiagramAllocations, normalizeDiagramPlan, isDiagramComponent, normalizeDiagramComponent, type DiagramAllocation } from './diagram-compiler.js';
 import { compileFlowLayout, paginateMeasuredLayoutGroups, FlowLayoutFailure, type CompiledFlowPage } from './flow-layout-compiler.js';
 import { adoptChartPresentationTypography } from './chart-presentation-typography.js';
 import type { PBLPlannerV2Input } from './pbl/types.js';
@@ -760,6 +761,9 @@ async function generateSlideContent(
   nativeDesignBaseline?: SceneContentOptions['nativeDesignBaseline'],
   retainDiagramDraftOnAllocationFailure = false,
 ): Promise<GeneratedSlideContent | null> {
+  // A source graph failure belongs to this outline. Reject it before authoring
+  // another page that would receive the exact same invalid authoritative plan.
+  if (outline.visualIntent?.diagram) normalizeDiagramPlan(outline.visualIntent.diagram, undefined, outline.id);
   if (preserveNativeComposition && !outline.presentationTypography) {
     outline = { ...outline, presentationTypography: {
       bodyFontSize: 18, minimumBodyFontSize: 16, titleFontSize: 32, minimumTitleFontSize: 28,
@@ -1030,7 +1034,10 @@ async function generateSlideContent(
         ? { nodeFontSize: outline.presentationTypography?.bodyFontSize, preserveNativeComposition: true } : {});
     } catch (error) {
       if (isAbortError(error)) throw error;
-      reportQuality(`Diagram allocation measurement was unavailable: ${error instanceof Error ? error.message : String(error)}`);
+      const detail = error instanceof Error ? error.message : String(error);
+      reportQuality(detail.includes('planned diagram has no feasible measured allocation')
+        ? 'The complete relationship has no measured node-and-arrow allocation; use a measured alternative presentation on this page'
+        : `Diagram allocation measurement was unavailable: ${detail}`);
       // Decide the page layout before the first content call. Flow preserves
       // the planned relationship and can place its explanation on a continuation
       // page when a local native rectangle cannot hold the measured diagram.
@@ -1141,6 +1148,7 @@ async function generateSlideContent(
   log.debug(`Got ${generatedData.elements.length} elements for: ${outline.title}`);
 
   let flowPages: CompiledFlowPage[] | undefined;
+  let relationshipPresentation: RelationshipPresentation | undefined;
   if (useFlow && generatedData.layout) {
     try {
       if (!textMeasure) throw new Error('First-draft text measurement is required');
@@ -1175,6 +1183,32 @@ async function generateSlideContent(
       const allocated: Array<{ left: number; top: number; width: number; height: number }> = generatedData.elements
         .filter((element) => element && element.type !== 'line' && (element.type !== 'shape' || Boolean(element.text)))
         .map(({ left, top, width, height }) => ({ left, top, width, height }));
+      const preparedComponents = components.map((raw, index) => raw && typeof raw === 'object' ? { ...raw,
+        id: 'id' in raw && typeof raw.id === 'string' ? raw.id : `${outline.id}-component-${index}` } : raw);
+      const measuredText = new Map<number, PPTElement[]>();
+      const reservations = new Map<number, { left: number; top: number; width: number; height: number }>();
+      // Reserve later components too: authoring array order is not permission
+      // for the first graph to expand through a later explanation or graph.
+      for (const [index, peer] of preparedComponents.entries()) {
+        if (isDiagramComponent(peer)) reservations.set(index, { left: peer.left, top: peer.top, width: peer.width, height: peer.height });
+        else if (peer && typeof peer === 'object' && 'kind' in peer && (peer.kind === 'textBox' || peer.kind === 'labelGrid')) {
+          const text = peer as TextBoxComponent | LabelGridComponent;
+          const elements = await compileTextComponents([text.kind === 'textBox' ? { ...text, maxHeight: undefined } : text],
+            textMeasure, { onDiagnostic: reportQuality });
+          measuredText.set(index, elements);
+          const bounds = nativeContentBounds(elements);
+          if (bounds) reservations.set(index, bounds);
+        }
+      }
+      let nativeMeasurementUnavailable = false;
+      const measuredNative = await compileNativeTextLayout(fixElementDefaults(generatedData.elements, assignedImages, log,
+        nativeDesignBaseline === '4615a98d' && preserveNativeComposition && !baselineContent ? 'middle' : undefined) as unknown as PPTElement[],
+      textMeasure, { preserveNativeComposition: true, onDiagnostic: (detail) => {
+        nativeMeasurementUnavailable = true;
+        reportQuality(detail);
+      } });
+      const nativeObstacles = measuredNative.filter((element) => element && element.type !== 'line')
+        .map(({ left, top, width, height }) => ({ left, top, width, height }));
       for (const [componentIndex, rawComponent] of components.entries()) {
         const component = rawComponent && typeof rawComponent === 'object' ? { ...rawComponent,
           id: 'id' in rawComponent && typeof rawComponent.id === 'string' ? rawComponent.id : `${outline.id}-component-${componentIndex}` } : rawComponent;
@@ -1187,7 +1221,7 @@ async function generateSlideContent(
             // graph still owns every node, label, edge and sequence group.
             ...(nativeDesignBaseline ? { annotation: component.annotation } : {}),
           } : component;
-          compiled.push(...await compileMeasuredDiagramComponent(diagram, textMeasure, {
+          const diagramElements = await compileMeasuredDiagramComponent(diagram, textMeasure, {
             feasibleAllocations: planned ? diagramAllocations : undefined,
             ...(preserveNativeComposition && outline.presentationTypography
               ? { nodeFontSize: outline.presentationTypography.bodyFontSize } : {}),
@@ -1196,10 +1230,28 @@ async function generateSlideContent(
             // carries the unresolved fit diagnosis rather than a fit claim.
             preserveNativeComposition,
             retainDraftOnAllocationFailure: retainDiagramDraftOnAllocationFailure,
+            reallocationCandidates: nativeMeasurementUnavailable ? [] : freeDiagramAllocations(diagram, [...allocated, ...nativeObstacles.filter((box) =>
+              !(box.left <= diagram.left && box.top <= diagram.top && box.left + box.width >= diagram.left + diagram.width
+                && box.top + box.height >= diagram.top + diagram.height)),
+            ...[...reservations].filter(([index]) => index !== componentIndex).map(([, box]) => box)]),
+            allowPhases: true,
+            onPresentation: (presentation) => {
+              relationshipPresentation ??= { ...presentation, regions: [] };
+              relationshipPresentation.regions.push(...presentation.regions);
+              if (presentation.validation) {
+                relationshipPresentation.validation = { status: 'needs-review', diagnostics: [...new Set([
+                  ...relationshipPresentation.validation?.diagnostics ?? [], ...presentation.validation.diagnostics,
+                ])] };
+              }
+              contentBindings.relationship(presentation);
+            },
             onDiagnostic: reportQuality,
-          }) as unknown as GeneratedSlideData['elements']);
+          });
+          compiled.push(...diagramElements as unknown as GeneratedSlideData['elements']);
           contentBindings.diagram(diagram.id, diagram);
-          allocated.push({ left: diagram.left, top: diagram.top, width: diagram.width, height: diagram.height });
+          const actualBounds = nativeContentBounds(diagramElements) ?? diagram;
+          allocated.push(actualBounds);
+          reservations.set(componentIndex, actualBounds);
         } else if (component && typeof component === 'object'
           && ('kind' in component)
           && (component.kind === 'textBox' || component.kind === 'labelGrid')) {
@@ -1211,7 +1263,8 @@ async function generateSlideContent(
           const measuredComponent = textComponent.kind === 'textBox'
             ? { ...textComponent, maxHeight: undefined }
             : textComponent;
-          const textElements = await compileTextComponents([measuredComponent], textMeasure, { onDiagnostic: reportQuality });
+          const textElements = measuredText.get(componentIndex)
+            ?? await compileTextComponents([measuredComponent], textMeasure, { onDiagnostic: reportQuality });
           compiled.push(...textElements as unknown as GeneratedSlideData['elements']);
           if (textComponent.kind === 'textBox') {
             const text = textElements[0]!;
@@ -1405,7 +1458,8 @@ async function generateSlideContent(
 
   if (useComponents && !useFlow) {
     const byId = new Map(processedElements.map((element) => [element.id, element]));
-    const pages = flowPages ? flowPages.map((page) => page.elements.map((element) => byId.get(element.id)!)) : [processedElements];
+    const pages = flowPages ? flowPages.map((page) => page.elements.map((element) => byId.get(element.id)!))
+      : relationshipPresentation ? relationshipFrames(processedElements, relationshipPresentation) : [processedElements];
     const collisions = pages.flatMap((page) => nativeSlideCollisions(page));
     if (collisions.length) {
       reportQuality(`First-draft native layout collision: ${collisions.join('; ')}`);
@@ -1443,13 +1497,59 @@ async function generateSlideContent(
     return { ...pages[0], ...(pages.length > 1 ? { continuationPages: pages.slice(1) } : {}) };
   }
   const bindings = contentBindings.resolve(processedElements, finalIds);
+  if (relationshipPresentation) {
+    const remap = (ids: string[]) => ids.map((id) => finalIds.get(id) ?? id);
+    relationshipPresentation = { ...relationshipPresentation, regions: relationshipPresentation.regions.map((region) => ({
+      ...region, elementIds: remap(region.elementIds),
+      nodeElementIds: Object.fromEntries(Object.entries(region.nodeElementIds).map(([id, ids]) => [id, remap(ids)])),
+      edgeElementIds: Object.fromEntries(Object.entries(region.edgeElementIds).map(([id, ids]) => [id, remap(ids)])),
+      frames: region.frames.map((frame) => ({ ...frame, elementIds: remap(frame.elementIds) })),
+    })) };
+  }
   return {
     elements: processedElements,
+    ...(relationshipPresentation ? { relationshipPresentation } : {}),
     ...(bindings.length ? { contentBindings: bindings } : {}),
     background,
     remark: generatedData.remark || outline.description,
     ...(qualityDiagnostics.length ? { qualityDiagnostics } : {}),
   };
+}
+
+/** Expand only into genuinely empty page space; teaching panels/media remain
+ * obstacles. The original allocation is always attempted by the compiler first. */
+function freeDiagramAllocations(rect: { left: number; top: number; width: number; height: number },
+  occupied: Array<{ left: number; top: number; width: number; height: number }>) {
+  const intersects = (a: typeof rect, b: typeof rect) => a.left < b.left + b.width - 1 && a.left + a.width > b.left + 1
+    && a.top < b.top + b.height - 1 && a.top + a.height > b.top + 1;
+  const obstacles = occupied;
+  const rights = [950, ...obstacles.filter((item) => item.left >= rect.left + rect.width).map((item) => item.left - 12)];
+  const bottoms = [512.5, ...obstacles.filter((item) => item.top >= rect.top + rect.height).map((item) => item.top - 12)];
+  return rights.flatMap((right) => bottoms.map((bottom) => ({ left: rect.left, top: rect.top,
+    width: right - rect.left, height: bottom - rect.top })))
+    .filter((candidate) => candidate.width >= rect.width && candidate.height >= rect.height
+      && !obstacles.some((obstacle) => intersects(candidate, obstacle)))
+    .sort((a, b) => b.width * b.height - a.width * a.height).slice(0, 4);
+}
+
+function nativeContentBounds(elements: readonly PPTElement[]) {
+  const points = elements.flatMap((element) => element.type === 'line'
+    ? [element.start, element.end, ...element.cubic ?? [], ...(element.curve ? [element.curve] : []),
+      ...(element.broken ? [element.broken] : []), ...(element.broken2 ? [element.broken2] : [])]
+      .map(([x, y]) => ({ x: element.left + x, y: element.top + y }))
+    : [{ x: element.left, y: element.top }, { x: element.left + element.width, y: element.top + element.height }]);
+  if (!points.length || points.some(({ x, y }) => !Number.isFinite(x) || !Number.isFinite(y))) return undefined;
+  const left = Math.min(...points.map(({ x }) => x)), top = Math.min(...points.map(({ y }) => y));
+  return { left, top, width: Math.max(...points.map(({ x }) => x)) - left, height: Math.max(...points.map(({ y }) => y)) - top };
+}
+
+function relationshipFrames(elements: PPTElement[], presentation: RelationshipPresentation): PPTElement[][] {
+  const owned = new Set(presentation.regions.flatMap((region) => region.elementIds));
+  const count = Math.max(1, ...presentation.regions.map((region) => region.frames.length));
+  return Array.from({ length: count }, (_, index) => {
+    const visible = new Set(presentation.regions.flatMap((region) => region.frames[Math.min(index, region.frames.length - 1)]?.elementIds ?? []));
+    return elements.filter((element) => !owned.has(element.id) || visible.has(element.id));
+  });
 }
 
 /**

@@ -50,7 +50,8 @@ async function main() {
   const node = script => [process.execPath, [script]];
   let commands;
   if (task === 'build') commands = [
-    node('scripts/build-document-converter-worker.mjs'), node('scripts/build-course-read-worker.mjs'), node('scripts/sync-maic-importer.mjs'),
+    node('scripts/build-document-converter-worker.mjs'), node('scripts/build-course-read-worker.mjs'), ['pnpm', ['--filter', '@openmaic/generation', 'build']],
+    node('scripts/build-course-generation-worker.mjs'), node('scripts/sync-maic-importer.mjs'),
     [process.execPath, ['scripts/run-next-production.mjs', 'build', '--webpack', ...extra]],
     node('scripts/check-generated-css.mjs'), node('scripts/check-runtime-build-isolation.mjs'),
     [process.execPath, ['scripts/run-next-production.mjs', 'prepare']],

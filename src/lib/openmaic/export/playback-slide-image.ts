@@ -12,11 +12,11 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
 }
 
 /** Ask the isolated browser to capture the exact playback components. */
-export async function renderPlaybackSlideImage(scene: Scene): Promise<string> {
+export async function renderPlaybackSlideImage(scene: Scene, relationshipFrameIndex?: number): Promise<string> {
   const response = await fetch('/api/openmaic/export/slide-image', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scene }),
+    body: JSON.stringify({ scene, ...(relationshipFrameIndex === undefined ? {} : { relationshipFrameIndex }) }),
     signal: AbortSignal.timeout(90_000),
   });
   if (!response.ok) {

@@ -11,12 +11,18 @@ import {
 import {
   runWithCourseGenerationLlmCallContext,
   withCourseGenerationLlmSlot,
+  markCourseGenerationLlmStarted,
 } from '@/lib/course-generation/llm-concurrency';
 import {
   isFirstPassProviderRejection,
   MAX_FIRST_PASS_TRANSPORT_RETRIES,
 } from '@/lib/course-generation/first-pass-policy';
 import { createLogger } from '@openmaic/lib/logger';
+import { prepareAuthorizedRecoveryPrompt } from '@/lib/course-generation/recovery-authoring';
+import { reserveRecoveryContentCall } from '@/lib/course-generation/recovery-call-budget';
+import { modelProviderIdentity, modelProviderTokenReservation } from '../ai/model-provider-identity';
+import { withScheduledProviderCall } from '@/lib/course-generation/shared-provider-quota';
+import { generationProviderQuotaLedger } from '@/lib/course-generation/provider-quota-ledger';
 
 import {
   assertCourseContextCapacity,
@@ -30,6 +36,26 @@ const log = createLogger('CourseGenerationAI');
 // activity tracking and draft storage. Output.json() buffers partial JSON;
 // the existing course parsers validate the complete authored text instead.
 const jsonTextOutput = { ...Output.text(), responseFormat: Output.json().responseFormat };
+
+const ANIMATION_CONTRACT_HEADERS = new Set([
+  'INDEPENDENT_TEACHING_ANIMATION_V1',
+  'INDEPENDENT_TEACHING_HTML_ANIMATION_V2',
+  'INDEPENDENT_TEACHING_AUTHORED_ANIMATION_V3',
+  // Both v4 and the resilient v5 contract start with this header.
+  'INDEPENDENT_TEACHING_DESIGNED_ANIMATION_V4',
+  'SINGLE_PASS_TEACHING_ANIMATION_V6',
+  'PLANNED_FIRST_PASS_ANIMATION_V1',
+  // The separately pinned planned-first-pass-v3 retains the v2 scene schema.
+  'PLANNED_FIRST_PASS_ANIMATION_V2',
+]);
+
+/** Only the host-owned leading contract classifies the request. Adopted source
+ * passages, prompt data and repair instructions later in the system cannot
+ * turn ordinary PPT guidance or another teaching request into an animation. */
+export function courseGenerationLlmRequestClass(system: string): 'core' | 'animation' {
+  const header = /^([A-Z][A-Z0-9_]*):(?:[ \t]|$)/u.exec(system.trimStart())?.[1];
+  return header && ANIMATION_CONTRACT_HEADERS.has(header) ? 'animation' : 'core';
+}
 
 export type CourseGenerationAuthoringResponse = {
   source: string; system: string; prompt: string; text: string;
@@ -184,15 +210,22 @@ export function createCourseGenerationAiCall(options: {
     images?: Array<{ id: string; src: string }>,
     context: CourseGenerationAiCallContext = {},
   ) => {
-    const maxOutputTokens = options.outputBudget?.(system, prompt) ?? options.maxOutputTokens;
-    const maxDurationMs = options.streamMaxDurationMs ?? (options.executionBudget
-      ? calculateCourseExecutionDurationMs(maxOutputTokens, options.timeoutMs ?? 0, options.executionBudget)
-      : options.timeoutMs);
+    let maxOutputTokens = options.outputBudget?.(system, prompt) ?? options.maxOutputTokens;
     const prepared = options.preparePrompt?.(system, prompt);
     if (prepared) {
       system = prepared.system;
       prompt = prepared.prompt;
     }
+    const recoveryPrepared = await prepareAuthorizedRecoveryPrompt(system, prompt, options.source, context);
+    if (recoveryPrepared.system !== system || recoveryPrepared.prompt !== prompt) {
+      maxOutputTokens = Math.max(maxOutputTokens ?? 0,
+        options.outputBudget?.(recoveryPrepared.system, recoveryPrepared.prompt) ?? maxOutputTokens ?? 0) || undefined;
+    }
+    ({ system, prompt } = recoveryPrepared);
+    const llmClass = courseGenerationLlmRequestClass(system);
+    const maxDurationMs = options.streamMaxDurationMs ?? (options.executionBudget
+      ? calculateCourseExecutionDurationMs(maxOutputTokens, options.timeoutMs ?? 0, options.executionBudget)
+      : options.timeoutMs);
     const contextPrompt = options.vision && images?.length
       ? [prompt, ...images.map((image) => `Image reference: ${image.id}`)].join('\n') : prompt;
     const contextBudget = assertCourseContextCapacity({ system, prompt: contextPrompt,
@@ -240,9 +273,22 @@ export function createCourseGenerationAiCall(options: {
     const totalAttempt = attemptsStarted + attempt;
     const queuedAt = Date.now();
     await context.onQueued?.({ attempt, totalAttempt, queuedAt });
-    return withCourseGenerationLlmSlot(() => runWithCourseGenerationLlmCallContext(async () => {
+    const admitted = <T>(work: () => Promise<T>): Promise<T> => {
+      const identity = modelProviderIdentity(options.model);
+      // Synthetic model adapters do not make provider I/O. Real resolved models
+      // always carry their non-public account identity from getModel().
+      return identity ? withScheduledProviderCall({ ...identity, kind: 'llm', llmClass, signal: options.signal,
+        estimatedTokens: modelProviderTokenReservation(identity, maxOutputTokens),
+        outcomeIsKnown: () => !providerCallStarted || undefined,
+        wasProviderInvoked: () => providerCallStarted,
+        ...generationProviderQuotaLedger({ source: options.source, requestFingerprint: context.requestFingerprint }),
+      }, work) : withCourseGenerationLlmSlot(work, { signal: options.signal, llmClass });
+    };
+    return admitted(() => runWithCourseGenerationLlmCallContext(async () => {
       const slotAcquiredAt = Date.now();
       const queueMs = slotAcquiredAt - queuedAt;
+      markCourseGenerationLlmStarted(slotAcquiredAt, queueMs);
+      await reserveRecoveryContentCall(options.source, context, system, prompt, attempt);
       // Persist the attempt after the global slot is acquired but before any
       // provider I/O. A process exit while merely queued must not consume the
       // stage's durable request budget.
@@ -352,12 +398,12 @@ export function createCourseGenerationAiCall(options: {
           log.warn(`[${options.source}] could not persist model-attempt settlement`, error);
         }
       }
-    }, { source: options.source, callId: randomUUID(), attempt: totalAttempt,
+    }, { source: options.source, callId: randomUUID(), attempt: totalAttempt, queuedAt,
       ...(context.requestFingerprint ? { requestFingerprint: context.requestFingerprint } : {}),
       ...(context.pageId ? { pageId: context.pageId } : {}),
       ...(context.sectionId ? { sectionId: context.sectionId } : {}),
       ...(context.purpose ? { purpose: context.purpose } : {}),
-      transportRetry: attempt > 1 }), { signal: options.signal });
+      transportRetry: attempt > 1 }));
   }, {
     label: options.source,
     maxRetries: Math.max(0, configuredMaxRetries - attemptsStarted),

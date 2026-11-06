@@ -8,10 +8,11 @@ import { TextbookError } from "./errors";
 import { embedTextbookTexts, TextbookEmbeddingUnavailableError, vectorSqlLiteral } from "./embedding";
 import { parseTextbookDocx, TEXTBOOK_DOCX_LIMITS } from "./docx-parser";
 import { validateTextbookPdf, TEXTBOOK_PDF_LIMITS } from "./pdf-parser";
+import { parseTextbookMarkdown, TEXTBOOK_MARKDOWN_LIMITS } from "./markdown-parser";
 import { chineseSearchTokens } from "./text";
 import type { TextbookEvidenceSearchHit, TextbookEvidenceSearchResult, TextbookJobSnapshot } from "./types";
 
-export const TEXTBOOK_PARSE_VERSION = "textbook-docx-pdf-v5";
+export const TEXTBOOK_PARSE_VERSION = "textbook-docx-pdf-markdown-v6";
 export const TEXTBOOK_EXTRACTION_VERSION = "deterministic-headings-v1";
 export const textbookDataDir = () => process.env.UPLOAD_DIR?.trim() || path.resolve(".openpbl-data", "uploads");
 
@@ -132,10 +133,11 @@ export async function listTextbooks(input: { query?: string; includeArchived?: b
 
 export async function createTextbookFromUpload(input: UploadedTextbookInput) {
   const isPdf = /\.pdf$/i.test(input.originalName);
-  if (!isPdf && !/\.docx$/i.test(input.originalName)) throw new TextbookError("TEXTBOOK_FORMAT_UNSUPPORTED", "请选择 DOCX 或 PDF 教材。", 415);
-  const limit = isPdf ? TEXTBOOK_PDF_LIMITS.bytes : TEXTBOOK_DOCX_LIMITS.compressedBytes;
+  const isMarkdown = /\.(?:md|markdown)$/i.test(input.originalName);
+  if (!isPdf && !isMarkdown && !/\.docx$/i.test(input.originalName)) throw new TextbookError("TEXTBOOK_FORMAT_UNSUPPORTED", "请选择 DOCX、PDF 或 Markdown 教材。", 415);
+  const limit = isPdf ? TEXTBOOK_PDF_LIMITS.bytes : isMarkdown ? TEXTBOOK_MARKDOWN_LIMITS.bytes : TEXTBOOK_DOCX_LIMITS.compressedBytes;
   if (!input.bytes.length || input.bytes.length > limit) {
-    throw new TextbookError("TEXTBOOK_FILE_SIZE_INVALID", isPdf ? "PDF 必须大于 0 且不能超过 200 MB。" : "Word 必须大于 0 且不能超过 80 MiB。", 413);
+    throw new TextbookError("TEXTBOOK_FILE_SIZE_INVALID", isPdf ? "PDF 必须大于 0 且不能超过 200 MB。" : isMarkdown ? "Markdown 必须大于 0 且不能超过 20 MiB。" : "Word 必须大于 0 且不能超过 80 MiB。", 413);
   }
   const sha256 = createHash("sha256").update(input.bytes).digest("hex");
   const existing = await prisma.textbookRevision.findUnique({ where: { uploadKey: sha256 }, include: { textbook: { include: detailInclude } } });
@@ -146,12 +148,13 @@ export async function createTextbookFromUpload(input: UploadedTextbookInput) {
     deduplicated: true,
   };
   const validation = isPdf ? await validateTextbookPdf(input.bytes) : null;
-  const parsed = isPdf ? { title: input.originalName.replace(/\.pdf$/i, ""), author: "", warnings: [] as string[] } : parseTextbookDocx(input.bytes);
+  const parsed = isPdf ? { title: input.originalName.replace(/\.pdf$/i, ""), author: "", warnings: [] as string[] }
+    : isMarkdown ? parseTextbookMarkdown(input.bytes, input.originalName) : parseTextbookDocx(input.bytes);
 
   const assetId = randomUUID();
   const textbookId = randomUUID();
   const revisionId = randomUUID();
-  const storageKey = `${assetId}.${isPdf ? "pdf" : "docx"}`;
+  const storageKey = `${assetId}.${isPdf ? "pdf" : isMarkdown ? "md" : "docx"}`;
   const targetPath = path.join(textbookDataDir(), storageKey);
   await mkdir(/* turbopackIgnore: true */ textbookDataDir(), { recursive: true });
   await writeFile(/* turbopackIgnore: true */ targetPath, input.bytes, { flag: "wx", mode: 0o600 });
@@ -162,7 +165,7 @@ export async function createTextbookFromUpload(input: UploadedTextbookInput) {
         id: assetId,
         storageKey,
         originalName: input.originalName.normalize("NFC").slice(0, 500),
-        mimeType: isPdf ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        mimeType: isPdf ? "application/pdf" : isMarkdown ? "text/markdown" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         size: BigInt(input.bytes.length),
         sha256,
         assetRole: "SOURCE",
@@ -186,7 +189,7 @@ export async function createTextbookFromUpload(input: UploadedTextbookInput) {
         status: "PENDING",
         parseVersion: TEXTBOOK_PARSE_VERSION,
         extractionVersion: TEXTBOOK_EXTRACTION_VERSION,
-        metadata: json({ titleProvided: Boolean(input.title?.trim()), authorProvided: Boolean(input.author?.trim()), warnings: parsed.warnings, format: isPdf ? "PDF" : "DOCX", ...(validation ? { pageCount: validation.pageCount } : {}) }),
+        metadata: json({ titleProvided: Boolean(input.title?.trim()), authorProvided: Boolean(input.author?.trim()), warnings: parsed.warnings, format: isPdf ? "PDF" : isMarkdown ? "MARKDOWN" : "DOCX", ...(validation ? { pageCount: validation.pageCount } : {}) }),
       } });
       const job = await tx.generationJob.create({ data: {
         targetType: "TEXTBOOK_REVISION",

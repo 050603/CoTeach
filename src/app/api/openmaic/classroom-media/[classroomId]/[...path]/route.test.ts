@@ -62,6 +62,20 @@ beforeEach(() => {
 });
 
 describe('classroom media byte ranges', () => {
+  it.each([
+    ['audio', '.tts-identity.request.json'],
+    ['audio', '.resource-result.provider-result.json'],
+    ['media', '.resource-result.replacement-1.provider-result.json'],
+    ['.private', 'receipt.json'],
+  ])('does not expose private provider metadata at %j even to an authorized classroom reader', async (...parts) => {
+    const privateContext = { params: Promise.resolve({ classroomId: 'classroom', path: parts }) };
+    expect((await GET(request(), privateContext)).status).toBe(404);
+    expect((await HEAD(conditionalRequest({}, 'HEAD'), privateContext)).status).toBe(404);
+    expect(mocks.authorize).not.toHaveBeenCalled();
+    expect(mocks.stat).not.toHaveBeenCalled();
+    expect(mocks.stream).not.toHaveBeenCalled();
+  });
+
   it('revalidates retained browser bytes after authorization without reopening the body', async () => {
     const response = await GET(request(), context);
     const etag = response.headers.get('etag')!;

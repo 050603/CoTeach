@@ -254,3 +254,8 @@ describe('classroom media URL and placeholder backfill', () => {
   });
 
 });
+
+// Provider fixtures exercise saved results; shared quota has separate Redis integration coverage.
+vi.mock('@/lib/course-generation/shared-provider-quota', () => ({
+  withScheduledProviderCall: <T>(_request: unknown, work: () => Promise<T>) => work(),
+}));

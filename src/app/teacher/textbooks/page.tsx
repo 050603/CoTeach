@@ -158,13 +158,13 @@ export default function TeacherTextbooksPage() {
   }, [items]);
 
   async function upload(file: File) {
-    const format = file.name.toLocaleLowerCase().endsWith(".pdf") ? "pdf" : file.name.toLocaleLowerCase().endsWith(".docx") ? "docx" : null;
+    const format = /\.pdf$/i.test(file.name) ? "pdf" : /\.docx$/i.test(file.name) ? "docx" : /\.(?:md|markdown)$/i.test(file.name) ? "markdown" : null;
     if (!format) {
-      setError("请选择 DOCX 或 PDF 教材。");
+      setError("请选择 DOCX、PDF 或 Markdown 教材。");
       return;
     }
-    if (file.size > (format === "pdf" ? 200_000_000 : 80 * 1024 * 1024)) {
-      setError(format === "pdf" ? "PDF 文件不能超过 200 MB，最多支持 600 页。" : "DOCX 文件不能超过 80 MiB。");
+    if (file.size > (format === "pdf" ? 200_000_000 : (format === "markdown" ? 20 : 80) * 1024 * 1024)) {
+      setError(format === "pdf" ? "PDF 文件不能超过 200 MB，最多支持 600 页。" : format === "markdown" ? "Markdown 文件不能超过 20 MiB。" : "DOCX 文件不能超过 80 MiB。");
       return;
     }
     setUploading(true);
@@ -222,8 +222,8 @@ export default function TeacherTextbooksPage() {
                 {uploading ? uploadProgress === 100 ? "正在保存教材…" : `正在上传${uploadProgress == null ? "…" : ` ${uploadProgress}%`}` : "导入教材"}
               </span>
               <input
-                aria-label="上传 DOCX 或 PDF 教材"
-                accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                aria-label="上传 DOCX、PDF 或 Markdown 教材"
+                accept=".docx,.pdf,.md,.markdown,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/markdown,text/x-markdown"
                 className="sr-only"
                 disabled={uploading}
                 type="file"
@@ -234,7 +234,7 @@ export default function TeacherTextbooksPage() {
                 }}
               />
             </label>
-            <small>DOCX ≤ 80 MiB · PDF ≤ 200 MB / 600 页</small>
+            <small>DOCX ≤ 80 MiB · PDF ≤ 200 MB / 600 页 · MD ≤ 20 MiB</small>
             {uploading && <progress aria-label="教材上传进度" max={100} value={uploadProgress ?? undefined} />}
           </div>
         }
@@ -308,7 +308,7 @@ export default function TeacherTextbooksPage() {
             </div>
           </article>;
         })}
-      </div> : <PlatformEmpty title={query ? "没有找到匹配的教材" : filter === "archived" ? "没有已归档的教材" : "教材库还是空的"} description={query ? "请更换书名或作者关键词后重试。" : "上传 DOCX 或 PDF 教材，系统会自动识别章节、知识、表格和插图。"} />}
+      </div> : <PlatformEmpty title={query ? "没有找到匹配的教材" : filter === "archived" ? "没有已归档的教材" : "教材库还是空的"} description={query ? "请更换书名或作者关键词后重试。" : "上传 DOCX、PDF 或 Markdown 教材，系统会自动解析内容并建立检索索引。"} />}
     </div>
 
     <AlertDialog open={Boolean(archiveTarget)} onOpenChange={open => { if (!open && !mutating) setArchiveTarget(null); }}>

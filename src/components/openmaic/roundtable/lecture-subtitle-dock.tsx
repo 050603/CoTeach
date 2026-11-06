@@ -27,6 +27,7 @@ import { CourseKnowledgeGraphButton } from './course-knowledge-graph-button';
 import { useTeachingKnowledgeGraph } from '@/components/openmaic-bridge/knowledge-graph-context';
 import { normalizeNarrationPunctuation } from '@openmaic/lib/generation/narration-punctuation';
 import { LectureChat } from '@/components/openmaic-bridge/lecture-chat';
+import { RelationshipFrameControls } from '@openmaic/components/canvas/relationship-frame-controls';
 
 export type LectureCueAlignment = {
   status: 'pending' | 'aligned' | 'failed';
@@ -655,6 +656,10 @@ export function LectureSubtitleDock({
               <SkipForward size={17} strokeWidth={1.8} />
             </IconButton>
           </div>
+
+          {currentScene?.content?.type === 'slide' && <RelationshipFrameControls slide={currentScene.content.canvas}
+            sceneId={currentScene.id} stageId={currentScene.stageId}
+            onBeforeChange={() => { if (isPlaying) onPlayPause?.(); }} />}
 
           <div className="flex items-center gap-1 xl:justify-between">
             <button

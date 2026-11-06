@@ -2,6 +2,7 @@ import { current, produce } from 'immer';
 import type { SlideContent } from '@openmaic/lib/types/stage';
 import type { PPTAnimation, PPTElement, Slide } from '@openmaic/dsl';
 import { getElementListRange } from '@openmaic/lib/utils/element';
+import { reconcileRelationshipPresentation } from '@openmaic/lib/relationship-presentation';
 
 type ElementPatch = Partial<PPTElement>;
 type ElementPropName = string;
@@ -157,7 +158,7 @@ function applyOperationToContent(
   content: SlideContent,
   operation: SlideEditOperation,
 ): SlideContent {
-  return produce(content, (draft) => {
+  const next = produce(content, (draft) => {
     switch (operation.type) {
       case 'slide.update': {
         // Type-level narrowing via SlideMetaPatch already forbids elements /
@@ -310,6 +311,8 @@ function applyOperationToContent(
       }
     }
   });
+  const canvas = reconcileRelationshipPresentation(next.canvas, content.canvas);
+  return canvas === next.canvas ? next : { ...next, canvas };
 }
 
 function isSlideEditHistory(target: SlideContent | SlideEditHistory): target is SlideEditHistory {

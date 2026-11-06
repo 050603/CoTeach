@@ -1,4 +1,4 @@
-import { AsyncLocalStorage } from "node:async_hooks";
+import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 
 export type CourseGenerationCallUsage = {
@@ -14,6 +14,11 @@ export type CourseGenerationCallUsage = {
   transportRetry: boolean;
   outcome: "response" | "failed" | "aborted";
   totalTokens: number;
+  queuedAt?: number;
+  startedAt?: number;
+  queueMs?: number;
+  durationMs?: number;
+  firstOutputMs?: number;
   inputTokens?: number;
   outputTokens?: number;
   /** Cache and reasoning counts are subsets, never added to totalTokens. */
@@ -31,10 +36,12 @@ export type CourseGenerationTokenUsageDetails = Partial<CourseGenerationCallUsag
 
 type CallMetadata = Pick<CourseGenerationCallUsage,
   "callId" | "source" | "modelId" | "provider" | "attempt" | "transportRetry"
-  | "requestFingerprint" | "pageId" | "sectionId" | "purpose">;
+  | "requestFingerprint" | "pageId" | "sectionId" | "purpose" | "queuedAt" | "startedAt" | "queueMs">;
 
 type CourseGenerationLlmContext = {
   workload: "course-generation";
+  courseId?: string;
+  teacherId?: string;
   onTokenUsage?: (
     totalTokens: number,
     source: "provider" | "estimated",
@@ -83,6 +90,8 @@ export async function reportCourseGenerationTokenUsage(
     outcome: details.outcome ?? "response",
     totalTokens,
     usageSource,
+    ...Object.fromEntries((["queuedAt", "startedAt", "queueMs", "durationMs", "firstOutputMs"] as const)
+      .flatMap(key => typeof metadata[key] === "number" && Number.isFinite(metadata[key]) && metadata[key]! >= 0 ? [[key, metadata[key]]] : [])),
     inputTokens: inputTokens ?? (providerTotal === undefined && details.inputCharacters !== undefined
       ? estimateCourseGenerationTokens(details.inputCharacters) : undefined),
     outputTokens: outputTokens ?? (providerTotal === undefined && details.outputCharacters !== undefined
@@ -119,12 +128,18 @@ type QueuedTask<T> = {
   resolve: (value: T | PromiseLike<T>) => void;
   reject: (reason?: unknown) => void;
   signal?: AbortSignal;
+  key?: string;
+  llmClass?: 'core' | 'animation';
   removeAbortListener?: () => void;
 };
 
 export type FifoConcurrencyLimiter = {
-  run<T>(fn: () => Promise<T>, options?: { signal?: AbortSignal }): Promise<T>;
+  run<T>(fn: () => Promise<T>, options?: { signal?: AbortSignal; key?: string; llmClass?: 'core' | 'animation' }): Promise<T>;
   snapshot(): { active: number; queued: number; limit: number };
+  prioritySnapshot(): { coreReserved: number; effectiveCoreReserved: number; activeCore: number; activeAnimation: number; queuedCore: number; queuedAnimation: number };
+  /** A lower target drains in-flight requests; zero pauses new dispatch. */
+  setLimit(limit: number, coreReserved?: number): void;
+  setCoreReserved(coreReserved: number): void;
 };
 
 function abortReason(signal: AbortSignal): Error {
@@ -133,35 +148,68 @@ function abortReason(signal: AbortSignal): Error {
     : new Error("Course generation LLM request aborted while queued");
 }
 
-export function createFifoConcurrencyLimiter(rawLimit: number): FifoConcurrencyLimiter {
-  const limit = Math.max(1, Math.floor(rawLimit));
+export function createFifoConcurrencyLimiter(rawLimit: number, fair = false, initialCoreReserved = 0): FifoConcurrencyLimiter {
+  let limit = Number.isFinite(rawLimit) ? Math.max(0, Math.floor(rawLimit)) : 1;
+  let coreReserved = Number.isFinite(initialCoreReserved) ? Math.max(0, Math.floor(initialCoreReserved)) : 0;
   let active = 0;
+  let activeAnimation = 0;
   const queue: Array<QueuedTask<unknown>> = [];
+  const activeByCourse = new Map<string, number>();
+  const lastScheduled = new Map<string, number>();
+  let scheduleSequence = 0;
+  const effectiveCoreReserved = () => Math.min(coreReserved, Math.max(0, limit - 1));
 
   const pump = () => {
     while (active < limit && queue.length > 0) {
-      const task = queue.shift()!;
+      let next = -1;
+      for (let index = 0; index < queue.length; index += 1) {
+        if (queue[index]!.llmClass === 'animation' && activeAnimation >= limit - effectiveCoreReserved()) continue;
+        if (next < 0) { next = index; continue; }
+        if (fair) {
+          // Fewer calls in flight goes first; round-robin history breaks ties.
+          // A single teacher may borrow all capacity allowed by core protection.
+          const key = queue[index]!.key ?? ''; const selected = queue[next]!.key ?? '';
+          const difference = (activeByCourse.get(key) ?? 0) - (activeByCourse.get(selected) ?? 0);
+          if (difference < 0 || (difference === 0 && (lastScheduled.get(key) ?? -1) < (lastScheduled.get(selected) ?? -1))) next = index;
+        }
+      }
+      if (next < 0) break;
+      const task = queue.splice(next, 1)[0]!;
       task.removeAbortListener?.();
       if (task.signal?.aborted) {
         task.reject(abortReason(task.signal));
         continue;
       }
       active += 1;
-      void task.fn()
+      if (task.llmClass === 'animation') activeAnimation += 1;
+      const key = task.key ?? '';
+      lastScheduled.set(key, scheduleSequence++);
+      activeByCourse.set(key, (activeByCourse.get(key) ?? 0) + 1);
+      // Promise.resolve also catches a synchronous provider callback failure.
+      void Promise.resolve().then(() => {
+        if (task.signal?.aborted) throw abortReason(task.signal);
+        return task.fn();
+      })
         .then(task.resolve, task.reject)
         .finally(() => {
           active -= 1;
+          if (task.llmClass === 'animation') activeAnimation -= 1;
+          const remaining = (activeByCourse.get(key) ?? 1) - 1;
+          if (remaining) activeByCourse.set(key, remaining); else activeByCourse.delete(key);
           pump();
+          if (!activeByCourse.has(key) && !queue.some(task => (task.key ?? '') === key)) lastScheduled.delete(key);
         });
     }
   };
 
   return {
-    run<T>(fn: () => Promise<T>, options?: { signal?: AbortSignal }): Promise<T> {
+    run<T>(fn: () => Promise<T>, options?: { signal?: AbortSignal; key?: string; llmClass?: 'core' | 'animation' }): Promise<T> {
       const signal = options?.signal;
       if (signal?.aborted) return Promise.reject(abortReason(signal));
       return new Promise<T>((resolve, reject) => {
-        const task: QueuedTask<T> = { fn, resolve, reject, signal };
+        // Pump may run when another teacher releases a slot. Bind all async
+        // stores now, including execution/recovery identity and usage callbacks.
+        const task: QueuedTask<T> = { fn: AsyncResource.bind(fn), resolve, reject, signal, key: options?.key, llmClass: options?.llmClass };
         if (signal) {
           const onAbort = () => {
             const index = queue.indexOf(task as QueuedTask<unknown>);
@@ -177,6 +225,20 @@ export function createFifoConcurrencyLimiter(rawLimit: number): FifoConcurrencyL
       });
     },
     snapshot: () => ({ active, queued: queue.length, limit }),
+    prioritySnapshot: () => ({ coreReserved, effectiveCoreReserved: effectiveCoreReserved(), activeCore: active - activeAnimation,
+      activeAnimation, queuedCore: queue.filter(task => task.llmClass !== 'animation').length,
+      queuedAnimation: queue.filter(task => task.llmClass === 'animation').length }),
+    setLimit(value, reserved) {
+      if (!Number.isFinite(value)) return;
+      limit = Math.max(0, Math.floor(value));
+      if (reserved !== undefined && Number.isFinite(reserved)) coreReserved = Math.max(0, Math.floor(reserved));
+      pump();
+    },
+    setCoreReserved(value) {
+      if (!Number.isFinite(value)) return;
+      coreReserved = Math.max(0, Math.floor(value));
+      pump();
+    },
   };
 }
 
@@ -185,8 +247,10 @@ export function resolveCourseGenerationLlmConcurrency(env: NodeJS.ProcessEnv = p
     env.COURSE_GENERATION_LLM_CONCURRENCY ?? env.PARALLEL_SCENE_CONCURRENCY ?? "",
     10,
   );
-  if (!Number.isFinite(configured) || configured <= 0) return 4;
-  return Math.min(5, Math.max(1, configured));
+  const requested = Number.isFinite(configured) && configured > 0 ? configured : 4;
+  const verified = Number.parseInt(env.COURSE_GENERATION_LLM_VERIFIED_MAX_CONCURRENCY ?? "4", 10);
+  const cap = Number.isFinite(verified) && verified > 0 ? verified : 4;
+  return Math.min(cap, Math.max(1, requested));
 }
 
 declare global {
@@ -199,7 +263,7 @@ const context = globalThis.__openPblCourseGenerationLlmContext
 globalThis.__openPblCourseGenerationLlmContext = context;
 
 const limiter = globalThis.__openPblCourseGenerationLlmLimiter
-  ?? createFifoConcurrencyLimiter(resolveCourseGenerationLlmConcurrency());
+  ?? createFifoConcurrencyLimiter(resolveCourseGenerationLlmConcurrency(), true);
 globalThis.__openPblCourseGenerationLlmLimiter = limiter;
 
 export function isCourseGenerationLlmContext(): boolean {
@@ -208,7 +272,7 @@ export function isCourseGenerationLlmContext(): boolean {
 
 export function runWithCourseGenerationLlmContext<T>(
   fn: () => T,
-  options: Pick<CourseGenerationLlmContext, "onTokenUsage" | "onCallUsage"> = {},
+  options: Pick<CourseGenerationLlmContext, "courseId" | "teacherId" | "onTokenUsage" | "onCallUsage"> = {},
 ): T {
   return context.run({ workload: "course-generation", ...options }, fn);
 }
@@ -224,9 +288,28 @@ export function runWithCourseGenerationLlmCallContext<T>(
 
 export function withCourseGenerationLlmSlot<T>(
   fn: () => Promise<T>,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; key?: string; llmClass?: 'core' | 'animation' },
 ): Promise<T> {
   return isCourseGenerationLlmContext()
-    ? limiter.run(fn, options)
+    ? limiter.run(fn, { ...options, key: options?.key ?? courseGenerationSchedulingKey() })
     : fn();
+}
+
+/** Read-only diagnostics used by worker capacity and real-provider acceptance. */
+export function courseGenerationLlmConcurrencySnapshot() { return limiter.snapshot(); }
+
+/** Shared fair key across model, browser and media pools. */
+export function courseGenerationSchedulingKey(): string | undefined {
+  const store = context.getStore();
+  return store?.teacherId ?? store?.courseId;
+}
+
+export function setCourseGenerationLlmConcurrency(limit: number, coreReserved?: number): void { limiter.setLimit(limit, coreReserved); }
+
+/** Starts service timing only after all provider/local queue admission. */
+export function markCourseGenerationLlmStarted(at: number, queueMs: number): void {
+  const store = context.getStore();
+  if (store && Number.isFinite(at) && at >= 0 && Number.isFinite(queueMs) && queueMs >= 0) {
+    store.call = { ...store.call, startedAt: at, queueMs };
+  }
 }

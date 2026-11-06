@@ -1,4 +1,6 @@
-import { CURRENT_TEACHING_ANIMATION_POLICY } from '@/lib/openmaic/teaching-animation/policy';
+import { courseGenerationRecoveryCapability, recoverCourseGeneration, GenerationRecoveryError } from '@/lib/course-generation/recovery';
+import { newCourseTeachingAnimationPolicy } from '@/lib/course-generation/animation-rollout';
+import { teachingAnimationAuthoringVersionForNewRequest } from '@/lib/openmaic/teaching-animation/policy';
 import { Prisma } from "@prisma/client";
 import { randomUUID } from 'node:crypto';
 import { after, type NextRequest } from "next/server";
@@ -44,10 +46,7 @@ import { findServerDefaultModelString } from "@/lib/openmaic/server/provider-con
 import { CourseEvidenceError, resolveCourseEvidenceSnapshot } from "@/lib/textbook/course-evidence";
 import type { CourseTextbookSelection } from "@/lib/textbook/course-evidence-types";
 import { resourcePackageTeachingPoints } from "@/lib/course-design/resource-package-knowledge";
-import { loadGenerationCheckpoints } from '@/lib/course-generation/checkpoint-storage';
-import { failedCourseDesignAuthoringSteps } from '@/lib/course-design/failed-stage-regeneration';
 import {
-  resumeSavedCourseDesignFirstDraft,
   SavedCourseDesignFirstDraftResumeError,
 } from '@/lib/course-design/saved-first-draft-resume';
 
@@ -55,12 +54,14 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 
-function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.findUnique>>) {
+async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.findUnique>>) {
   if (!job) return null;
   const request = job.request as unknown as Partial<QuickDesignRequest>;
   const packageDocumentIds = new Set(Object.values(request.resourcePackage?.documents ?? {}).map((document) => document.id));
   return {
     id: job.id,
+    version: job.version,
+    recovery: await courseGenerationRecoveryCapability("design", job),
     status: job.status,
     step: job.step,
     reviewStatus: job.reviewStatus,
@@ -165,7 +166,7 @@ async function structuredResponse(work: () => Promise<Response>): Promise<Respon
     return await work();
   } catch (error) {
     if (error instanceof TestLessonPromotionError || error instanceof TestLessonSelectionError
-      || error instanceof SavedCourseDesignFirstDraftResumeError) {
+      || error instanceof SavedCourseDesignFirstDraftResumeError || error instanceof GenerationRecoveryError) {
       return Response.json({ error: error.code, detail: error.message }, { status: error.status });
     }
     if (error instanceof CourseEvidenceError || error instanceof PreparationError) {
@@ -199,7 +200,7 @@ export async function GET(request: NextRequest, context: { params: Promise<{ cou
     const reviewAvailable = job && ["review_available", "paused"].includes(job.status);
     return Response.json({
       backgroundEnabled: isBackgroundCourseGenerationEnabled(),
-      job: responseJob(job),
+      job: await responseJob(job),
       knowledgePreview: reviewAvailable && course
         ? {
             knowledgePoints: course.content.knowledgePoints,
@@ -315,12 +316,14 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
         ? { whiteboardDemonstrationPolicy: previousRequest.whiteboardDemonstrationPolicy } : {}),
       ...(previousRequest?.teachingAnimationPolicy
         ? { teachingAnimationPolicy: previousRequest.teachingAnimationPolicy } : {}),
+      ...(previousRequest?.teachingAnimationAuthoringVersion
+        ? { teachingAnimationAuthoringVersion: previousRequest.teachingAnimationAuthoringVersion } : {}),
       ...(previousRequest?.whiteboardTeachingPolicy
         ? { whiteboardTeachingPolicy: previousRequest.whiteboardTeachingPolicy } : {}),
       courseId,
       authoringRequestId: job && !['failed', 'cancelled', 'completed'].includes(job.status)
         ? previousRequest?.authoringRequestId : randomUUID(),
-      generationModelString: findServerDefaultModelString(),
+      generationModelString: previousRequest ? previousRequest.generationModelString : findServerDefaultModelString(),
       systemMode: getOpenPblSystemMode(),
       teacherBrief,
       ...(confirmedPreparation ? { confirmedPreparation } : {}),
@@ -341,11 +344,9 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       generationMode: body?.generationMode === "deep-interaction"
         ? "deep-interaction"
         : "standard",
-      ...(!previousRequest || confirmedPreparation
-        ? { generationContractVersion: 3 as const }
-        : previousRequest.generationContractVersion
-          ? { generationContractVersion: previousRequest.generationContractVersion }
-          : {}),
+      ...(previousRequest?.generationContractVersion
+        ? { generationContractVersion: previousRequest.generationContractVersion }
+        : !previousRequest || confirmedPreparation ? { generationContractVersion: 3 as const } : {}),
       assessmentMode: body?.assessmentMode === "constructed-response"
         ? "constructed-response"
         : body?.assessmentMode === "adaptive"
@@ -357,15 +358,22 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
         enableImageGeneration: body?.options?.enableImageGeneration !== false,
         enableTTS: body?.options?.enableTTS !== false,
         enableVideoGeneration: body?.options?.enableVideoGeneration === true,
+        enableInteractiveWhiteboard: body?.options?.enableInteractiveWhiteboard !== false,
       },
     };
+    // Server default changes never turn an unchanged teacher request into a
+    // new purchase or discard the model identity of its saved responses.
+    if (!isSameCourseDesignRequest(previousRequest, quickRequest)) {
+      quickRequest.generationModelString = findServerDefaultModelString();
+    }
     // An identical retry resumes its saved manuscript and board policy. Only
     // a fresh authoring request adopts the new default.
     if (!job || (['failed', 'cancelled', 'completed'].includes(job.status)
       && Boolean(resourcePackage || confirmedPreparation)
       && !isSameCourseDesignRequest(previousRequest, quickRequest))) {
       quickRequest.whiteboardTeachingPolicy = 'reasoning-board-v1';
-      quickRequest.teachingAnimationPolicy = CURRENT_TEACHING_ANIMATION_POLICY;
+      quickRequest.teachingAnimationPolicy = newCourseTeachingAnimationPolicy();
+      quickRequest.teachingAnimationAuthoringVersion = teachingAnimationAuthoringVersionForNewRequest(quickRequest.teachingAnimationPolicy);
     }
     if (!resourcePackage && !confirmedPreparation && !isSameCourseDesignRequest(previousRequest, quickRequest)) {
       return Response.json({ error: "RESOURCE_PACKAGE_REQUIRED", detail: "历史无资源包任务仅支持按原参数恢复；新建或修改生成要求请先上传资源包。" }, { status: 400 });
@@ -412,15 +420,14 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       || job.status === "cancelled"
       || (job.status === "completed" && !isSameCourseDesignRequest(job.request, quickRequest))
     ) {
-      const preserveValidatedStages = isSameCourseDesignRequest(job.request, quickRequest);
-      const failedSteps = preserveValidatedStages
-        ? failedCourseDesignAuthoringSteps(await loadGenerationCheckpoints(job.id), job.trace) : [];
-      try {
+      if (isSameCourseDesignRequest(job.request, quickRequest)) {
+        job = await recoverCourseGeneration('design', courseId, {
+          requestId: `legacy-post:${job.id}:${job.version}`, expectedVersion: job.version,
+        }, requestedBy) ?? job;
+      } else try {
         job = await designGenerationJobs.replace({
           where: { id: job.id, status: job.status, version: job.version },
-          checkpointPolicy: preserveValidatedStages
-            ? { steps: failedSteps }
-            : "all",
+          checkpointPolicy: "all",
           data: {
             status: "queued",
             step: "queued",
@@ -431,12 +438,10 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
             message: "快速生成任务已重新提交",
             currentCall: null,
             estimatedRemainingSeconds: estimate,
-            tokenUsage: preserveValidatedStages ? job.tokenUsage : 0,
-            tokenUsageCalls: preserveValidatedStages ? job.tokenUsageCalls : 0,
+            tokenUsage: 0,
+            tokenUsageCalls: 0,
             request: requestJson,
-            trace: preserveValidatedStages
-              ? job.trace as Prisma.InputJsonValue
-              : [],
+            trace: [],
             qualityReport: Prisma.JsonNull,
             error: null,
             startedAt: null,
@@ -462,7 +467,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       if (claimed) after(() => runCourseDesignJob(claimed));
     }
 
-    return Response.json({ backgroundEnabled, job: responseJob(job) }, { status: 202 });
+    return Response.json({ backgroundEnabled, job: await responseJob(job) }, { status: 202 });
   });
 }
 
@@ -479,23 +484,43 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ c
       lessonOutline?: unknown;
       sceneOutlines?: unknown;
       testSectionId?: unknown;
+      requestId?: unknown;
+      expectedVersion?: unknown;
     } | null;
     if (body?.action !== "pause" && body?.action !== "resume"
-      && body?.action !== "resume-saved-first-draft" && body?.action !== "promote-test-lesson") {
+      && body?.action !== "resume-saved-first-draft" && body?.action !== "promote-test-lesson" && body?.action !== 'recover') {
       return Response.json({ error: "INVALID_REVIEW_ACTION" }, { status: 400 });
+    }
+
+    if (body.action === 'recover' || body.action === 'resume-saved-first-draft') {
+      const existing = body.action === 'recover' ? null : await designGenerationJobs.findUnique({ where: { courseId } });
+      if (body.action !== 'recover' && !existing) return Response.json({ error: 'FAST_GENERATION_NOT_FOUND' }, { status: 404 });
+      let recovered;
+      try { recovered = await recoverCourseGeneration('design', courseId, body.action === 'recover' ? body : {
+        requestId: `legacy-draft:${existing!.id}:${existing!.version}`, expectedVersion: existing!.version,
+      }, requestedBy); }
+      catch (error) {
+        if (error instanceof GenerationRecoveryError) return Response.json({ error: error.code, detail: error.message }, { status: error.status });
+        throw error;
+      }
+      if (!recovered) return Response.json({ error: 'FAST_GENERATION_NOT_FOUND' }, { status: 404 });
+      const backgroundEnabled = isBackgroundCourseGenerationEnabled();
+      if (!backgroundEnabled && recovered.status === 'queued') {
+        const claimed = await claimQueuedCourseDesignJob(recovered, '正在恢复课程生成');
+        if (claimed) { recovered = claimed; after(() => runCourseDesignJob(claimed)); }
+      }
+      return Response.json({ backgroundEnabled, job: await responseJob(recovered) }, { status: 202 });
     }
 
     if (body.action === "promote-test-lesson") {
       const promoted = await promoteTestLessonToFullCourse(courseId);
       return Response.json({
         backgroundEnabled: isBackgroundCourseGenerationEnabled(),
-        job: responseJob(promoted.designJob),
+        job: await responseJob(promoted.designJob),
       }, { status: 202 });
     }
 
-    let job = body.action === "resume-saved-first-draft"
-      ? await resumeSavedCourseDesignFirstDraft(courseId, requestedBy)
-      : body.action === "pause"
+    let job = body.action === "pause"
       ? await pauseCourseDesignForOutlineReview(courseId)
         : await resumeCourseDesignAfterOutlineReview(courseId, {
           actorId: requestedBy,
@@ -521,12 +546,10 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ c
     if (!job) return Response.json({ error: "FAST_GENERATION_NOT_FOUND" }, { status: 404 });
 
     const backgroundEnabled = isBackgroundCourseGenerationEnabled();
-    if ((body.action === "resume" || body.action === "resume-saved-first-draft")
+    if (body.action === "resume"
       && !backgroundEnabled && job.status === "queued") {
       const claimed = await claimQueuedCourseDesignJob(job,
-        body.action === "resume-saved-first-draft"
-            ? "正在从已保存首稿继续生成"
-            : body.reviewKind === "capacity"
+        body.reviewKind === "capacity"
             ? "正在按教师决定的范围与时长继续生成"
             : body.reviewKind === "knowledge"
               ? "正在按教师确认的知识图谱继续生成"
@@ -540,7 +563,7 @@ export async function PATCH(request: NextRequest, context: { params: Promise<{ c
       : null;
     return Response.json({
       backgroundEnabled,
-      job: responseJob(job),
+      job: await responseJob(job),
       knowledgePreview: course
         ? {
             knowledgePoints: course.content.knowledgePoints,
@@ -560,7 +583,7 @@ export async function DELETE(request: NextRequest, context: { params: Promise<{ 
     const job = await cancelCourseDesignJob(courseId);
     return Response.json({
       backgroundEnabled: isBackgroundCourseGenerationEnabled(),
-      job: responseJob(job),
+      job: await responseJob(job),
     });
   });
 }

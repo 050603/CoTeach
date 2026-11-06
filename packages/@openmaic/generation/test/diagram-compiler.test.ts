@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { PPTLineElement, PPTShapeElement, PPTTextElement } from '@openmaic/dsl';
-import { compileDiagramComponent, compileMeasuredDiagramComponent, measureDiagramAllocations, resolveDiagramSequenceGroups, normalizeDiagramComponent, projectExplicitBranchDiagram, diagramOutputIds, isDiagramComponent, DiagramAllocationError, type DiagramComponent } from '../src/diagram-compiler.js';
-import type { TextMeasure } from '../src/text-layout-compiler.js';
+import { compileDiagramComponent, compileMeasuredDiagramComponent, measureDiagramAllocations, resolveDiagramSequenceGroups, normalizeDiagramComponent, projectExplicitBranchDiagram, diagramOutputIds, isDiagramComponent, DiagramAllocationError, DiagramValidationError, normalizeDiagramPlan, validateDiagramPlan, validateDiagramRepair, type DiagramComponent } from '../src/diagram-compiler.js';
+import { compileNativeTextLayout, type TextMeasure } from '../src/text-layout-compiler.js';
 import { nativeSlideCollisions } from '../src/native-slide-collision.js';
 
 const fontMeasure: TextMeasure = ({ text, width, fontSize, padding, lineHeight }) => {
@@ -72,6 +72,16 @@ const branch: DiagramComponent = {
   ],
   edges: [{ from: 'n1', to: 'n2' }, { from: 'n1', to: 'n3' }, { from: 'n1', to: 'n4' }],
   annotation: '先确定核心关系，再根据内容和学段选择一种或多种呈现方式。',
+};
+
+const convergingLightPaths: DiagramComponent = {
+  type: 'diagram', id: 'pinhole', topology: 'branch', left: 55, top: 174, width: 565, height: 326,
+  nodes: [{ id: 'object-top', label: '物体上端' }, { id: 'object-bottom', label: '物体下端' },
+    { id: 'hole', label: '小孔' }, { id: 'screen-bottom', label: '屏的下部' }, { id: 'screen-top', label: '屏的上部' }],
+  edges: [{ from: 'object-top', to: 'hole', label: '光沿直线穿过小孔' },
+    { from: 'hole', to: 'screen-bottom', label: '光继续直行到屏的下部' },
+    { from: 'object-bottom', to: 'hole', label: '光沿直线穿过小孔' },
+    { from: 'hole', to: 'screen-top', label: '光继续直行到屏的上部' }],
 };
 
 function absoluteStart(line: PPTLineElement): [number, number] {
@@ -525,9 +535,40 @@ describe('compileDiagramComponent', () => {
       nodes: diagram.nodes.map((node) => ({ ...node, label: '不能塞进小节点的完整解释段落'.repeat(4) })) })).toThrow(/cannot fit/);
   });
 
-  it('rejects missing branch edges, multiple roots, unreachable cycles and directed cycles', () => {
+  it('renders a connected multi-source merge and fork without adding a root or changing its edges', async () => {
+    const diagram = structuredClone(convergingLightPaths), original = structuredClone(diagram);
+    const elements = await compileMeasuredDiagramComponent(diagram, fontMeasure,
+      { preserveNativeComposition: true, nodeFontSize: 18 });
+    const nodes = elements.filter((element): element is PPTShapeElement => element.type === 'shape');
+    const lines = elements.filter((element): element is PPTLineElement => element.type === 'line');
+    expect(nodes.map(node => node.id)).toEqual(diagram.nodes.map(node => `${diagram.id}-node-${node.id}`));
+    expect(lines).toHaveLength(diagram.edges!.length);
+    for (const [index, edge] of diagram.edges!.entries()) {
+      expect(onBoundary(absoluteStart(lines[index]!), nodes.find(node => node.id.endsWith(`-node-${edge.from}`))!)).toBe(true);
+      expect(onBoundary(absoluteEnd(lines[index]!), nodes.find(node => node.id.endsWith(`-node-${edge.to}`))!)).toBe(true);
+    }
+    expect(elements.filter((element): element is PPTTextElement => element.type === 'text').map(element => element.content.replace(/<[^>]+>/gu, '')))
+      .toEqual(diagram.edges!.map(edge => edge.label));
+    expect(nativeSlideCollisions(elements)).toEqual([]);
+    expect(diagram).toEqual(original);
+  });
+
+  it('orders multiple sources before their shared target regardless of node declaration order', () => {
+    const diagram = { ...convergingLightPaths, width: 900, left: 50, annotation: undefined,
+      nodes: [...convergingLightPaths.nodes].reverse(), edges: convergingLightPaths.edges!.map(({ from, to }) => ({ from, to })) };
+    const elements = compileDiagramComponent(diagram);
+    const byId = new Map(elements.filter((element): element is PPTShapeElement => element.type === 'shape').map(node => [node.id, node]));
+    const hole = byId.get('pinhole-node-hole')!;
+    expect(byId.get('pinhole-node-object-top')!.top).toBeLessThan(hole.top);
+    expect(byId.get('pinhole-node-object-bottom')!.top).toBeLessThan(hole.top);
+    expect(byId.get('pinhole-node-screen-top')!.top).toBeGreaterThan(hole.top);
+    expect(byId.get('pinhole-node-screen-bottom')!.top).toBeGreaterThan(hole.top);
+  });
+
+  it('rejects missing branch edges, disconnected graphs, unreachable cycles and directed cycles', () => {
     expect(() => compileDiagramComponent({ ...branch, edges: undefined })).toThrow(/explicit directed edges/);
-    expect(() => compileDiagramComponent({ ...branch, edges: [{ from: 'n1', to: 'n2' }] })).toThrow(/exactly one root/);
+    expect(() => compileDiagramComponent({ ...branch, edges: [{ from: 'n1', to: 'n2' }] })).toThrow(/connected/);
+    expect(() => compileDiagramComponent({ ...branch, edges: [{ from: 'n1', to: 'n2' }, { from: 'n3', to: 'n4' }] })).toThrow(/connected/);
     expect(() => compileDiagramComponent({ ...branch,
       edges: [{ from: 'n1', to: 'n2' }, { from: 'n2', to: 'n3' }, { from: 'n3', to: 'n2' }, { from: 'n3', to: 'n4' }] })).toThrow(/acyclic/);
     expect(() => compileDiagramComponent({ ...branch,
@@ -1148,8 +1189,9 @@ describe('compileDiagramComponent', () => {
     expect(diagram).toEqual(original);
     const legacy = await compileMeasuredDiagramComponent(diagram, fontMeasure,
       { nodeFontSize: 18, onDiagnostic: (detail) => diagnostics.push(detail) });
-    expect(legacy.filter((element) => element.type === 'line')).toHaveLength(6);
-    expect(diagnostics).toEqual([expect.stringContaining('basic editable layout')]);
+    expect(legacy.filter((element) => element.id.includes('-node-')).map((element) => element.type === 'shape'
+      ? element.text?.content.replace(/<[^>]+>/gu, '') : '')).toEqual(fullStepNames);
+    expect(diagnostics).toEqual([expect.stringContaining('draft exceeds its allocated region')]);
   });
 
   it('reserves the measured full caption before retaining an overloaded local graph for review', async () => {
@@ -1161,16 +1203,16 @@ describe('compileDiagramComponent', () => {
     const saved = structuredClone(diagram), diagnoses: string[] = [];
     const elements = await compileMeasuredDiagramComponent(diagram, fontMeasure,
       { nodeFontSize: 18, onDiagnostic: (value) => diagnoses.push(value) });
-    const annotation = elements.find((element): element is PPTTextElement => element.type === 'text'
-      && element.id === `${diagram.id}-annotation`)!;
-    const nodes = elements.filter((element): element is PPTShapeElement => element.type === 'shape');
+    const annotation = elements.find((element) => element.id === `${diagram.id}-annotation`)!;
+    if (annotation.type !== 'text' && annotation.type !== 'shape') throw new Error('Expected editable annotation');
+    const nodes = elements.filter((element): element is PPTShapeElement => element.type === 'shape' && element.id.includes('-node-'));
     expect(annotation.height).toBeGreaterThan(60);
-    expect(annotation.content.replace(/<[^>]+>/gu, '')).toBe(diagram.annotation);
+    expect((annotation.type === 'text' ? annotation.content : annotation.text!.content).replace(/<[^>]+>/gu, '')).toBe(diagram.annotation);
     expect(nodes).toHaveLength(7);
     expect(nodes.every((node) => node.top >= annotation.top + annotation.height + 12)).toBe(true);
     expect(nodes.map((node) => node.text?.content.replace(/<[^>]+>/gu, ''))).toEqual(fullStepNames);
-    expect(elements.filter((element) => element.type === 'line')).toHaveLength(6);
-    expect(diagnoses).toEqual([expect.stringContaining('basic editable layout')]);
+    expect(nativeSlideCollisions(elements)).toEqual([]);
+    expect(diagnoses).toEqual([expect.stringContaining('draft exceeds its allocated region')]);
     expect(diagram).toEqual(saved);
   });
 
@@ -1196,6 +1238,43 @@ describe('compileDiagramComponent', () => {
     expect(nativeSlideCollisions(elements)).toEqual([]);
     expect(await compileMeasuredDiagramComponent(diagram, fontMeasure, { nodeFontSize: 18, preserveNativeComposition: true }))
       .toEqual(elements);
+  });
+
+  it('carries compact strict node padding into the renderer and later native text measurement', async () => {
+    const diagram: DiagramComponent = { type: 'diagram', id: 'compact-padding', topology: 'branch',
+      left: 50, top: 154, width: 900, height: 180, orientation: 'vertical',
+      nodes: [{ id: 'start', label: '起点' }, { id: 'a', label: '条件甲' },
+        { id: 'b', label: '条件乙' }, { id: 'end', label: '结果' }],
+      edges: [{ from: 'start', to: 'a' }, { from: 'start', to: 'b' },
+        { from: 'a', to: 'end' }, { from: 'b', to: 'end' }] };
+    const elements = await compileMeasuredDiagramComponent(diagram, fontMeasure, { nodeFontSize: 20, preserveNativeComposition: true });
+    const cards = elements.filter((element): element is PPTShapeElement => element.type === 'shape');
+    expect(cards).toHaveLength(4);
+    expect(cards.every((card) => card.height === 37 && card.text!.padding === 6)).toBe(true);
+    const diagnostics: string[] = [];
+    const measuredAgain = await compileNativeTextLayout(elements, fontMeasure, { preserveNativeComposition: true,
+      onDiagnostic: (detail) => diagnostics.push(detail) });
+    expect(diagnostics).toEqual([]);
+    expect(measuredAgain).toEqual(elements);
+  });
+
+  it('rejects impossible two-line labels before measuring quadratic prefix and suffix sets', async () => {
+    let requests = 0;
+    const oversized = '原始观察资料和全部必要条件'.repeat(80);
+    const component: DiagramComponent = { type: 'diagram', id: 'large-source', topology: 'branch',
+      left: 50, top: 154, width: 900, height: 300,
+      nodes: [{ id: 'start', label: oversized }, { id: 'end', label: oversized + '结论' }],
+      edges: [{ from: 'start', to: 'end', label: '依据全部来源' }] };
+    const measureOnce: TextMeasure = (input) => { requests += 1; return fontMeasure(input); };
+    await expect(compileMeasuredDiagramComponent(component, measureOnce, { preserveNativeComposition: true }))
+      .rejects.toBeInstanceOf(DiagramAllocationError);
+    expect(requests).toBe(2);
+    const diagnostics: string[] = [];
+    const draft = await compileMeasuredDiagramComponent(component, measureOnce, { preserveNativeComposition: true,
+      retainDraftOnAllocationFailure: true, onDiagnostic: (detail) => diagnostics.push(detail), onPresentation: () => {} });
+    expect(draft.some((element) => element.type === 'shape' && element.text?.content.includes(oversized))).toBe(true);
+    expect(diagnostics.some((detail) => detail.includes('without a fit claim'))).toBe(true);
+    expect(requests).toBeLessThan(100);
   });
 
   it('keeps a sequence and its one feedback edge topologically distinct', () => {
@@ -1274,9 +1353,13 @@ describe('compileDiagramComponent', () => {
     const diagnostics: string[] = [];
     const elements = await compileMeasuredDiagramComponent(diagram, fontMeasure, {
       preserveNativeComposition: true, retainDraftOnAllocationFailure: true, onDiagnostic: (message) => diagnostics.push(message) });
-    expect(elements.filter((element) => element.type === 'shape')).toHaveLength(5);
-    expect(elements.filter((element) => element.type === 'line')).toHaveLength(6);
-    expect(elements.filter((element) => element.type === 'line' && element.style === 'dashed')).toHaveLength(2);
+    const visibleText = elements.map((element) => element.type === 'shape' ? element.text?.content ?? ''
+      : element.type === 'text' ? element.content : '').join('').replace(/<[^>]+>/gu, '');
+    for (const node of diagram.nodes) expect(visibleText).toContain(node.label);
+    for (const edge of diagram.edges!) expect(visibleText).toContain(edge.label);
+    expect(visibleText).toContain('↓ 发现问题时返回修正');
+    expect(visibleText).toContain('↓ 必要时修改模式');
+    expect(nativeSlideCollisions(elements)).toEqual([]);
     expect(diagnostics).toEqual([expect.stringContaining('retaining the complete graph')]);
     for (const invalid of [
       [...diagram.edges!, diagram.edges![0]!], [...diagram.edges!, { from: 'n0', to: 'n3' }],
@@ -1420,4 +1503,291 @@ describe('compileDiagramComponent', () => {
     expect(() => compileDiagramComponent({ ...cycle, nodes: [...cycle.nodes, { id: 'goal', label: 'duplicate' }] })).toThrow(/duplicate node/);
     expect(() => compileDiagramComponent({ ...cycle, nodes: [{ id: 'bad', label: '显性线索\n识别能力词' }, ...cycle.nodes.slice(1)], width: 450 })).toThrow();
   });
+});
+
+
+describe('explicit directed graph contract', () => {
+  const loop: DiagramComponent = {
+    type: 'diagram', id: 'branch-with-loop', topology: 'graph', left: 50, top: 120, width: 900, height: 380,
+    nodes: [{ id: 'start', label: '开始' }, { id: 'check', label: '条件判断' },
+      { id: 'work', label: '处理' }, { id: 'end', label: '结束' }],
+    edges: [{ from: 'start', to: 'check' }, { from: 'check', to: 'work', label: '继续' },
+      { from: 'work', to: 'check', label: '再次判断' }, { from: 'check', to: 'end', label: '完成' }],
+  };
+
+  it('keeps a loop return and branch exit without inventing a transition between siblings', async () => {
+    const original = structuredClone(loop), diagnostics: string[] = [];
+    const elements = await compileMeasuredDiagramComponent(loop, fontMeasure,
+      { preserveNativeComposition: true, onDiagnostic: (detail) => diagnostics.push(detail) });
+    const lines = elements.filter((item): item is PPTLineElement => item.type === 'line');
+    const nodes = elements.filter((item): item is PPTShapeElement => item.type === 'shape');
+    expect(lines).toHaveLength(loop.edges!.length);
+    expect(nodes.map((node) => node.id)).toEqual(loop.nodes.map((node) => `${loop.id}-node-${node.id}`));
+    for (const [index, edge] of loop.edges!.entries()) {
+      const line = lines[index]!;
+      expect(onBoundary(absoluteStart(line), nodes.find((node) => node.id === `${loop.id}-node-${edge.from}`)!)).toBe(true);
+      expect(onBoundary(absoluteEnd(line), nodes.find((node) => node.id === `${loop.id}-node-${edge.to}`)!)).toBe(true);
+    }
+    expect(lines[2]!.style).toBe('dashed');
+    expect(nativeSlideCollisions(elements)).toEqual([]);
+    expect(diagnostics).toEqual([]);
+    expect(loop).toEqual(original);
+  });
+
+  it.each([undefined, 'vertical', 'horizontal'] as const)(
+    'separates measured branch captions inside a short loop graph with unequal node sizes (%s)', async (orientation) => {
+      // Minimal real-course regression: the two conditional captions collided
+      // halfway from the parent toward unequal-height children, then the old
+      // review grid overlaid a fixed 160px caption on an 18px node gap.
+      const diagram: DiagramComponent = { ...loop, id: 'temperature-loop', left: 60, top: 166, width: 880, height: orientation === 'horizontal' ? 330 : 296,
+        ...(orientation ? { orientation } : {}),
+        nodes: [{ id: 'read', label: '读取当前温度T' }, { id: 'check', label: '判断T<60℃是否成立' },
+          { id: 'heat', label: '启动加热' }, { id: 'wait', label: '等待1秒' }, { id: 'stop', label: '停止加热并结束本次控制' }],
+        edges: [{ from: 'read', to: 'check' }, { from: 'check', to: 'heat', label: '是，T<60℃' },
+          { from: 'heat', to: 'wait' }, { from: 'wait', to: 'read', label: '返回读取新温度' },
+          { from: 'check', to: 'stop', label: '否，T≥60℃' }],
+      };
+      const mixedMeasure: TextMeasure = input => ({ ...fontMeasure(input), naturalWidth: [...input.text].reduce((width, char) =>
+        width + (/[\u3400-\u9fff℃≥]/u.test(char) ? input.fontSize : /[A-Z]/.test(char) ? input.fontSize * 0.65 : input.fontSize * 0.5), 0) });
+      const original = structuredClone(diagram), diagnostics: string[] = [];
+      const elements = await compileMeasuredDiagramComponent(diagram, mixedMeasure, { preserveNativeComposition: true,
+        onDiagnostic: detail => diagnostics.push(detail), retainDraftOnAllocationFailure: true });
+      const nodes = elements.filter((element): element is PPTShapeElement => element.type === 'shape');
+      const lines = elements.filter((element): element is PPTLineElement => element.type === 'line');
+      const captions = elements.filter((element): element is PPTTextElement => element.type === 'text');
+      expect(diagnostics).toEqual([]);
+      expect(nativeSlideCollisions(elements)).toEqual([]);
+      expect(nodes).toHaveLength(5); expect(lines).toHaveLength(5); expect(captions).toHaveLength(3);
+      for (const [index, edge] of diagram.edges!.entries()) {
+        expect(onBoundary(absoluteStart(lines[index]!), nodes.find(node => node.id === diagram.id + '-node-' + edge.from)!)).toBe(true);
+        expect(onBoundary(absoluteEnd(lines[index]!), nodes.find(node => node.id === diagram.id + '-node-' + edge.to)!)).toBe(true);
+      }
+      expect(captions.map(caption => caption.content.replace(/<[^>]*>/gu, '').replace(/&lt;/gu, '<')))
+        .toEqual(['是，T<60℃', '返回读取新温度', '否，T≥60℃']);
+      const allocations = await measureDiagramAllocations(diagram, mixedMeasure,
+        { left: 60, top: 166, maxWidth: 880, maxHeight: diagram.height }, { preserveNativeComposition: true, ...(orientation ? { orientation } : {}) });
+      expect(allocations.length).toBeGreaterThan(0);
+      expect(diagram).toEqual(original);
+    });
+
+  it.each([
+    { name: 'compact independent regions', width: 640, height: 344, left: 60, top: 164 },
+    { name: 'explicit vertical', width: 640, height: 344, left: 60, top: 164, orientation: 'vertical' as const },
+    { name: 'explicit horizontal', width: 900, height: 440, left: 50, top: 60, orientation: 'horizontal' as const },
+    { name: 'long return captions', width: 900, height: 360, left: 50, top: 140, long: true },
+  ])('fits $name without sacrificing either independent branch/loop', async ({ name: _name, long, ...bounds }) => {
+    // A measured 640×344 real-course page had no legal symmetric return bands.
+    // The two independent sparse ranks still have enough actual caption space.
+    const diagram: DiagramComponent = { type: 'diagram', id: 'independent-counting-loops', topology: 'graph', ...bounds,
+      nodes: ['A', 'B'].flatMap((prefix, index) => {
+        const variable = index === 0 ? 'a' : 'b';
+        return [{ id: `${prefix}_start`, label: `${prefix}开始 ${variable}=${index}` },
+          { id: `${prefix}_read`, label: `读取${variable}` }, { id: `${prefix}_cond`, label: `${variable}<${index + 2}?` },
+          { id: `${prefix}_update`, label: `${variable}←${variable}+1` }, { id: `${prefix}_end`, label: `结束${prefix}` }];
+      }),
+      edges: ['A', 'B'].flatMap((prefix, index) => [{ from: `${prefix}_start`, to: `${prefix}_read` },
+        { from: `${prefix}_read`, to: `${prefix}_cond` }, { from: `${prefix}_cond`, to: `${prefix}_update`, label: '是' },
+        { from: `${prefix}_update`, to: `${prefix}_read`, label: long ? '更新后返回读取' : '返回读取' },
+        { from: `${prefix}_cond`, to: `${prefix}_end`, label: `否，${index === 0 ? 'a' : 'b'}≥${index + 2}` }]),
+      graphGroups: ['A', 'B'].map(prefix => ({ id: `group${prefix}`, label: `${prefix}流程`,
+        nodeIds: ['start', 'read', 'cond', 'update', 'end'].map(suffix => `${prefix}_${suffix}`) })),
+    };
+    const mixedMeasure: TextMeasure = input => ({ ...fontMeasure(input), naturalWidth: [...input.text].reduce((width, char) =>
+      width + (/[\u3400-\u9fff≥←]/u.test(char) ? input.fontSize : /[A-Z]/.test(char) ? input.fontSize * 0.65 : input.fontSize * 0.5), 0) });
+    const original = structuredClone(diagram), diagnostics: string[] = [];
+    const elements = await compileMeasuredDiagramComponent(diagram, mixedMeasure, { preserveNativeComposition: true,
+      onDiagnostic: detail => diagnostics.push(detail), retainDraftOnAllocationFailure: true });
+    const nodes = elements.filter((element): element is PPTShapeElement => element.type === 'shape');
+    const lines = elements.filter((element): element is PPTLineElement => element.type === 'line');
+    const captions = elements.filter((element): element is PPTTextElement => element.type === 'text');
+    expect(diagnostics).toEqual([]);
+    expect(nativeSlideCollisions(elements)).toEqual([]);
+    expect(nodes).toHaveLength(10); expect(lines).toHaveLength(10); expect(captions).toHaveLength(8);
+    expect(lines.filter(line => line.style === 'dashed')).toHaveLength(2);
+    for (const [index, node] of diagram.nodes.entries()) {
+      expect(nodes[index]!.text?.content.replace(/<[^>]*>/gu, '').replace(/&lt;/gu, '<')).toBe(node.label);
+      expect(nodes[index]!.text?.content).toContain('font-size:20px');
+    }
+    // Check the actual endpoints as well as the count: no cross-flow relation
+    // or invented adjacent step may replace any original branch/return.
+    for (const [index, edge] of diagram.edges!.entries()) {
+      expect(onBoundary(absoluteStart(lines[index]!), nodes.find(node => node.id === diagram.id + '-node-' + edge.from)!)).toBe(true);
+      expect(onBoundary(absoluteEnd(lines[index]!), nodes.find(node => node.id === diagram.id + '-node-' + edge.to)!)).toBe(true);
+    }
+    const edgeCaptions = captions.filter(caption => caption.id.includes('-edge-label-'));
+    expect(edgeCaptions.map(caption => caption.content.replace(/<[^>]*>/gu, '')))
+      .toEqual(diagram.edges!.flatMap(edge => edge.label ? [edge.label] : []));
+    expect(edgeCaptions.every(caption => caption.content.includes('font-size:16px'))).toBe(true);
+    const first = nodes.find(node => node.id.endsWith('-node-A_start'))!;
+    const last = nodes.find(node => node.id.endsWith('-node-A_cond'))!;
+    if (bounds.orientation === 'horizontal') expect(first.left).toBeLessThan(last.left);
+    if (bounds.orientation === 'vertical') expect(first.top).toBeLessThan(last.top);
+    expect(diagram).toEqual(original);
+  });
+
+  it('places an SCC entry before its body when nodes were authored in another order', () => {
+    const diagram = { ...loop, nodes: [loop.nodes[2]!, loop.nodes[3]!, loop.nodes[0]!, loop.nodes[1]!] };
+    const elements = compileDiagramComponent(diagram);
+    const judge = elements.find((item) => item.id.endsWith('-node-check'))!;
+    const work = elements.find((item) => item.id.endsWith('-node-work'))!;
+    expect(judge.top).toBeLessThan(work.top);
+    expect(elements.filter((item) => item.type === 'line' && item.style === 'dashed')).toHaveLength(1);
+  });
+
+  it('retains multiple cyclic regions and all their exits', async () => {
+    const diagram: DiagramComponent = { ...loop, id: 'two-loops', nodes: [
+      { id: 'a', label: '取样' }, { id: 'b', label: '核验' }, { id: 'c', label: '汇总' },
+      { id: 'd', label: '评估' }, { id: 'e', label: '输出' }],
+    edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'a' }, { from: 'b', to: 'c' },
+      { from: 'c', to: 'd' }, { from: 'd', to: 'c' }, { from: 'd', to: 'e' }] };
+    const allocations = await measureDiagramAllocations(diagram, fontMeasure);
+    expect(allocations.length).toBeGreaterThan(0);
+    const compiled = await compileMeasuredDiagramComponent({ ...diagram, ...allocations[0] }, fontMeasure);
+    expect(compiled.filter((item) => item.type === 'line')).toHaveLength(6);
+    expect(compiled.filter((item) => item.type === 'line' && item.style === 'dashed')).toHaveLength(2);
+  });
+
+  it('renders a real self-loop with distinct source and target ports', () => {
+    const diagram: DiagramComponent = { ...loop, id: 'self-loop', nodes: loop.nodes.slice(0, 2),
+      edges: [{ from: 'start', to: 'check' }, { from: 'check', to: 'check' }] };
+    const lines = compileDiagramComponent(diagram).filter((item): item is PPTLineElement => item.type === 'line');
+    expect(lines).toHaveLength(2);
+    expect(lines[1]!.cubic).toHaveLength(2);
+    expect(absoluteStart(lines[1]!)).not.toEqual(absoluteEnd(lines[1]!));
+  });
+
+  it('retains explicitly separated graph groups and their labels without creating cross-group arrows', async () => {
+    const diagram: DiagramComponent = { ...loop, id: 'independent-graphs', nodes: [
+      { id: 'a', label: '输入' }, { id: 'b', label: '处理' }, { id: 'c', label: '分析' }, { id: 'd', label: '输出' }],
+    edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'a' }, { from: 'c', to: 'd' }],
+    graphGroups: [{ id: 'first', label: '独立循环', nodeIds: ['a', 'b'] }, { id: 'second', label: '独立分析', nodeIds: ['c', 'd'] }] };
+    const elements = await compileMeasuredDiagramComponent(diagram, fontMeasure);
+    expect(elements.filter((item) => item.type === 'line')).toHaveLength(3);
+    expect(elements.filter((item) => item.id.includes('-group-')).map((item) => item.id))
+      .toEqual(['independent-graphs-group-first', 'independent-graphs-group-second']);
+    expect(diagramOutputIds(diagram, diagram.id)).toEqual(expect.arrayContaining(elements.map((item) => item.id)));
+  });
+
+  it.each(['missing-target', 'duplicate-id', 'duplicate-edge', 'unsupported-topology', 'unassigned-group'] as const)(
+    'rejects %s before any allocation or text measurement and keeps a typed source failure', async (failure) => {
+      const diagram = structuredClone(loop);
+      if (failure === 'missing-target') diagram.edges![0]!.to = 'missing';
+      if (failure === 'duplicate-id') diagram.nodes[1]!.id = diagram.nodes[0]!.id;
+      if (failure === 'duplicate-edge') diagram.edges!.push(diagram.edges![0]!);
+      if (failure === 'unsupported-topology') Object.assign(diagram, { topology: 'made-up' });
+      if (failure === 'unassigned-group') diagram.graphGroups = [{ id: 'some', nodeIds: ['start', 'check', 'work'] }];
+      let measurements = 0;
+      const measure: TextMeasure = (input) => { measurements += 1; return fontMeasure(input); };
+      await expect(measureDiagramAllocations(diagram, measure)).rejects.toBeInstanceOf(DiagramValidationError);
+      await expect(compileMeasuredDiagramComponent(diagram, measure, { onDiagnostic: () => {} }))
+        .rejects.toMatchObject({ name: 'DiagramValidationError', stage: 'diagram' });
+      expect(measurements).toBe(0);
+    });
+
+  it('does not infer a missing explicit edge or an independent group', () => {
+    expect(() => validateDiagramPlan({ ...loop, edges: [{ from: 'start', to: 'check' }] })).toThrow(/graphGroups/);
+    expect(() => validateDiagramPlan({ ...loop, edges: undefined })).toThrow(/explicit directed edges/);
+    const partialLegacy = { ...loop, topology: 'sequence' as const, edges: [{ from: 'start', to: 'check' }] };
+    expect(normalizeDiagramPlan(partialLegacy)).toBe(partialLegacy);
+  });
+
+  it('reuses actual font measurements across all allocation candidates without assuming fit', async () => {
+    const requested = new Set<string>();
+    const allocations = await measureDiagramAllocations(loop, (input) => {
+      const key = JSON.stringify(input);
+      expect(requested.has(key)).toBe(false);
+      requested.add(key);
+      return fontMeasure(input);
+    });
+    expect(allocations.length).toBeGreaterThan(0);
+    for (const allocation of allocations) await expect(compileMeasuredDiagramComponent({ ...loop, ...allocation }, fontMeasure))
+      .resolves.toBeDefined();
+  });
+
+  it('validates source repair while protecting all existing nodes and valid relationships', () => {
+    const broken = { ...loop, edges: loop.edges!.map((edge, index) => index === 3 ? { ...edge, to: 'typo' } : edge) };
+    expect(validateDiagramRepair(broken, loop)).toBe(loop);
+    expect(() => validateDiagramRepair(broken, { ...loop, nodes: loop.nodes.slice(0, -1) })).toThrow();
+    expect(() => validateDiagramRepair(broken, { ...loop, edges: loop.edges!.filter((_, index) => index !== 2) })).toThrow(/preserve every valid/);
+    expect(() => validateDiagramRepair(broken, { ...loop, edges: loop.edges!.map((edge, index) =>
+      index === 0 ? { ...edge, label: 'invented' } : edge) })).toThrow(/preserve every valid/);
+  });
+});
+
+
+it('keeps legacy implied adjacency when a damaged sequence is repaired into an explicit graph', () => {
+  const original = { topology: 'sequence' as const,
+    nodes: [{ id: 'a', label: '输入' }, { id: 'b', label: '处理' }, { id: 'c', label: '输出' }],
+    edges: [{ from: 'b', to: 'unknown', label: '返回' }] };
+  const preserved = { ...original, topology: 'graph' as const,
+    edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }, { from: 'b', to: 'a', label: '返回' }] };
+  expect(validateDiagramRepair(original, preserved)).toBe(preserved);
+  expect(() => validateDiagramRepair(original, { ...preserved,
+    edges: [{ from: 'a', to: 'c' }, { from: 'c', to: 'b' }] })).toThrow(/preserve every valid/);
+});
+
+
+it('does not repair an invalid endpoint by silently removing a real relation from a connected graph', () => {
+  const original = { topology: 'graph' as const,
+    nodes: [{ id: 'a', label: '输入' }, { id: 'b', label: '判断' }, { id: 'c', label: '输出' }],
+    edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }, { from: 'c', to: 'typo', label: '反馈' }] };
+  expect(() => validateDiagramRepair(original, { ...original, edges: original.edges.slice(0, 2) }))
+    .toThrow(/resolve every invalid directed edge/);
+  const repaired = { ...original, edges: [...original.edges.slice(0, 2), { from: 'c', to: 'a', label: '反馈' }] };
+  expect(validateDiagramRepair(original, repaired)).toBe(repaired);
+  expect(() => validateDiagramRepair(original, { ...repaired,
+    edges: [...original.edges.slice(0, 2), { from: 'a', to: 'c', label: '反馈' }] }))
+    .toThrow(/known endpoint or label/);
+});
+
+it('canonicalizes complete source/target graphs before validation, measurement and native compilation', async () => {
+  const raw = { type: 'diagram', id: 'coin-tree', topology: 'graph', left: 50, top: 140, width: 900, height: 360,
+    nodes: [{ id: 'first', label: '第一次' }, { id: 'h1', label: '正' }, { id: 't1', label: '反' },
+      { id: 'hh', label: '正正' }, { id: 'ht', label: '正反' }, { id: 'th', label: '反正' }, { id: 'tt', label: '反反' }],
+    edges: [{ source: 'first', target: 'h1', label: '正' }, { source: 'first', target: 't1', label: '反' },
+      { source: 'h1', target: 'hh', label: '正' }, { source: 'h1', target: 'ht', label: '反' },
+      { source: 't1', target: 'th', label: '正' }, { source: 't1', target: 'tt', label: '反' }],
+    annotation: '两个次序不同的结果分别保留。' };
+  const before = structuredClone(raw);
+  const diagram = raw as unknown as DiagramComponent;
+  const normalized = normalizeDiagramPlan(diagram);
+  expect(normalized.edges).toEqual(raw.edges.map(({ source, target, ...edge }) => ({ ...edge, from: source, to: target })));
+  expect(normalized.nodes).toEqual(raw.nodes);
+  expect(normalized.annotation).toBe(raw.annotation);
+  expect(raw).toEqual(before);
+  expect(() => validateDiagramPlan(diagram)).not.toThrow();
+  const allocations = await measureDiagramAllocations(diagram, fontMeasure);
+  expect(allocations.length).toBeGreaterThan(0);
+  const component = { ...diagram, ...allocations[0] };
+  const elements = await compileMeasuredDiagramComponent(component, fontMeasure);
+  expect(elements.filter((element) => element.type === 'shape')).toHaveLength(7);
+  expect(elements.filter((element) => element.type === 'line')).toHaveLength(6);
+  expect(compileDiagramComponent(component).filter((element) => element.type === 'line')).toHaveLength(6);
+  expect(diagramOutputIds(component, component.id)).toEqual(expect.arrayContaining(elements.map((element) => element.id)));
+  expect(validateDiagramRepair(diagram, normalized)).toBe(normalized);
+});
+
+it.each([
+  { from: 'a', source: 'b', to: 'b' }, { from: 'a', to: 'b', target: 'a' },
+  { from: 'a', source: null, to: 'b' }, { source: 1, target: 'b' },
+])('rejects contradictory or non-string edge aliases before measurement: %j', async (edge) => {
+  const diagram = { topology: 'graph', nodes: [{ id: 'a', label: '输入' }, { id: 'b', label: '输出' }],
+    edges: [edge] } as unknown as DiagramComponent;
+  let measurements = 0;
+  await expect(measureDiagramAllocations(diagram, (input) => { measurements += 1; return fontMeasure(input); }))
+    .rejects.toMatchObject({ code: 'diagram-edge-endpoint' });
+  expect(() => normalizeDiagramPlan(diagram, undefined, 'page-1')).toThrow(expect.objectContaining({
+    code: 'diagram-edge-endpoint', artifactId: 'page-1', stage: 'diagram',
+  }));
+  expect(measurements).toBe(0);
+});
+
+it('retains group membership and equal canonical endpoint spellings while removing redundant aliases', () => {
+  const diagram = { topology: 'graph', nodes: [{ id: 'a', label: '甲' }, { id: 'b', label: '乙' },
+    { id: 'c', label: '丙' }, { id: 'd', label: '丁' }],
+    edges: [{ from: 'a', source: 'a', to: 'b', target: 'b', label: '过程一' }, { source: 'c', target: 'd', label: '过程二' }],
+    graphGroups: [{ id: 'ab', label: '第一组', nodeIds: ['a', 'b'] }, { id: 'cd', label: '第二组', nodeIds: ['c', 'd'] }] } as unknown as DiagramComponent;
+  const normalized = normalizeDiagramPlan(diagram);
+  expect(normalized.graphGroups).toEqual(diagram.graphGroups);
+  expect(normalized.edges).toEqual([{ from: 'a', to: 'b', label: '过程一' }, { from: 'c', to: 'd', label: '过程二' }]);
 });

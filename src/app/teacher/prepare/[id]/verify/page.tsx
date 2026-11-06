@@ -54,7 +54,6 @@ export default function VerifyCoursePage() {
       role="teacher"
       userName={user.name}
       variant="bare"
-      currentCourse={{ id: course.id, name: course.name, status: course.status }}
     >
       {teacherId === undefined ? <p className="py-10 text-center text-sm text-slate-500">正在读取备课身份…</p> : <FastCourseGenerator
         course={course}

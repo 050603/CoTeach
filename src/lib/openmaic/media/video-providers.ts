@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { withScheduledProviderCall } from '@/lib/course-generation/shared-provider-quota';
+import { generationProviderQuotaLedger } from '@/lib/course-generation/provider-quota-ledger';
 /**
  * Video Generation Service -- routes to provider adapters
  */
@@ -91,6 +94,18 @@ export async function generateVideo(
   config: VideoGenerationConfig,
   options: VideoGenerationOptions,
 ): Promise<VideoGenerationResult> {
+  options.signal?.throwIfAborted();
+  if (!VIDEO_PROVIDERS[config.providerId]) throw new Error(`Unsupported video provider: ${config.providerId}`);
+  const requestFingerprint = createHash('sha256').update(JSON.stringify({ providerId: config.providerId,
+    model: config.model, ...options, signal: undefined })).digest('hex');
+  return withScheduledProviderCall({ kind: 'video', providerId: config.providerId, modelId: config.model,
+    accountKey: JSON.stringify([config.baseUrl?.replace(/\/+$/u, '') ?? config.providerId, config.apiKey ?? '']),
+    signal: options.signal, outcomeIsKnown: error => Boolean(error && typeof error === 'object' && 'mediaSubmissionRejected' in error && error.mediaSubmissionRejected),
+    ...generationProviderQuotaLedger({ source: 'video', requestFingerprint }) },
+  () => generateVideoFromProvider(config, options));
+}
+
+async function generateVideoFromProvider(config: VideoGenerationConfig, options: VideoGenerationOptions): Promise<VideoGenerationResult> {
   // HTTP requests retry inside adapters; completed operations never restart here.
   try {
     switch (config.providerId) {

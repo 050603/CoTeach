@@ -14,7 +14,7 @@ import { latestReflectionByStudent, normalizeReflectionSurvey, reflectionSurveyD
 import { deriveTeacherClassroomPulse } from "./teacher-classroom-pulse";
 import { KnowledgeLearningMountain } from "./knowledge-learning-mountain";
 import { AiLearningStudentDetails } from "@/components/views/teacher/ai-learning";
-import { ProcessEvaluationEntry } from "@/components/evaluation/process-evaluation-panel";
+import { ProcessEvaluationSummary } from "@/components/evaluation/process-evaluation-overview";
 import { knowledgeReviewCommonIssues } from "@/lib/classroom/knowledge-review";
 import styles from "./teacher-presentation-analytics.module.css";
 
@@ -130,7 +130,6 @@ export function TeacherKnowledgeAnalytics({
       <header className={`${styles.header} ${styles.integratedHeader}`}>
         <div><h2>班级学情</h2><p>知识讲授 · 教学班 {course.classroomPopulation?.enrolledCount ?? "—"} 人 · 已进入本场 {course.students.length} 人</p></div>
         <div className={styles.headerActions}>
-          <ProcessEvaluationEntry course={course} />
           {onQuestionReview ? <button className={styles.details} onClick={onQuestionReview} type="button">课堂讲解</button> : null}
           {tab === "overview" ? <button className={styles.details} onClick={() => setTab("students")} type="button">查看明细</button> : null}
         </div>
@@ -142,6 +141,7 @@ export function TeacherKnowledgeAnalytics({
       {degraded ? <p className={styles.notice} role="status">数据同步延迟，当前显示最近收到的课堂记录</p> : null}
       <div aria-labelledby={`${tabsId}-overview-tab`} hidden={tab !== "overview"} id={`${tabsId}-overview`} role="tabpanel">
         <KnowledgePresentationOverview course={course} degraded={false} embedded onDetails={() => setTab("students")} onStudentDetails={openStudentDetails} />
+        <ProcessEvaluationSummary course={course} active={active && tab === "overview"} />
       </div>
       <div aria-labelledby={`${tabsId}-students-tab`} hidden={tab !== "students"} id={`${tabsId}-students`} role="tabpanel">
         <AiLearningStudentDetails active={active && tab === "students"} course={course} focus={studentFocus} showHeading={false} />
@@ -291,6 +291,7 @@ export function TeacherPresentationAnalytics({ course, stageKey, showcaseData, d
           </section>
         </div>
       </>}
+      {stageKey === "showcase" ? <ProcessEvaluationSummary course={course} /> : null}
     </section>
   );
 }

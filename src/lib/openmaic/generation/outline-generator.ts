@@ -1,3 +1,4 @@
+import { DIAGRAM_AUTHORING_CONTRACT } from '@openmaic/generation';
 import { isTeachingAnimationPolicy, teachingAnimationNarrationGuidance } from '../teaching-animation/policy';
 /**
  * Stage 1: Generate scene outlines from user requirements.
@@ -78,6 +79,7 @@ export async function generateSceneOutlinesFromRequirements(
   aiCall: AICallFn,
   callbacks?: GenerationCallbacks,
   options?: {
+    diagramContract?: 'explicit-graph-v1';
     visionEnabled?: boolean;
     imageMapping?: ImageMapping;
     imageGenerationEnabled?: boolean;
@@ -88,7 +90,9 @@ export async function generateSceneOutlinesFromRequirements(
 ): Promise<
   GenerationResult<{ languageDirective: string; courseTitle?: string; outlines: SceneOutline[] }>
 > {
-  const outlineAiCall: AICallFn = isTeachingAnimationPolicy(requirements.teachingAnimationPolicy)
+  const outlineAiCall: AICallFn = requirements.enableInteractiveWhiteboard === false
+    ? (system, user, images) => aiCall(`${system}\n\nInteractive whiteboard generation is disabled by the teacher. Keep all teaching on the PPT or the planned interactive widget. Do not create whiteboard teachingToolPlan entries or teaching animations. PPT spotlight and laser guidance remain available.`, user, images)
+    : isTeachingAnimationPolicy(requirements.teachingAnimationPolicy)
     ? (system, user, images) => aiCall([system, teachingAnimationNarrationGuidance(requirements.teachingAnimationPolicy)].join('\n\n'), user, images)
     : requirements.whiteboardTeachingPolicy === 'reasoning-board-v1'
       ? (system, user, images) => aiCall([system, loadSnippet('reasoning-whiteboard-policy'),
@@ -110,6 +114,7 @@ export async function generateSceneOutlinesFromRequirements(
       pdfImages,
       outlineAiCall,
       {
+        diagramContract: options?.diagramContract,
         visionEnabled: options?.visionEnabled,
         imageMapping: options?.imageMapping,
         imageGenerationEnabled: options?.imageGenerationEnabled,
@@ -119,6 +124,9 @@ export async function generateSceneOutlinesFromRequirements(
       },
     );
     if (result.success && result.data) {
+      if (requirements.enableInteractiveWhiteboard === false) {
+        result.data.outlines = ensureTeachingToolPlans(result.data.outlines, undefined, false);
+      }
       callbacks?.onProgress?.({
         currentStage: 1,
         overallProgress: 50,
@@ -226,7 +234,10 @@ export async function generateSceneOutlinesFromRequirements(
       totalScenes: 0,
     });
 
-    const response = await outlineAiCall(prompts.system, prompts.user, visionImages);
+    const system = options?.diagramContract === 'explicit-graph-v1'
+      ? `${prompts.system.replace(/^- `diagram` \(optional, for a native process or relationship diagram\):.*$/mu, '')}\n${DIAGRAM_AUTHORING_CONTRACT}`
+      : prompts.system;
+    const response = await outlineAiCall(system, prompts.user, visionImages);
     const parsed = parseJsonResponse<
       { languageDirective: string; courseTitle?: string; outlines: SceneOutline[] } | SceneOutline[]
     >(response);
@@ -280,7 +291,7 @@ export async function generateSceneOutlinesFromRequirements(
         )
       : durationSafeOutlines;
     const result = uniquifyMediaElementIds(
-      normalizeSceneOutlinesForDuration(ensureTeachingToolPlans(durationBalanced, requirements.teachingAnimationPolicy)),
+      normalizeSceneOutlinesForDuration(ensureTeachingToolPlans(durationBalanced, requirements.teachingAnimationPolicy, requirements.enableInteractiveWhiteboard)),
     );
 
     callbacks?.onProgress?.({

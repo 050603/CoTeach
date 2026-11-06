@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { emptyResourcePackageDraft } from "@/lib/resource-package/types";
 
@@ -13,10 +13,13 @@ const mocks = vi.hoisted(() => {
   class SavedCourseDesignFirstDraftResumeError extends Error {
     constructor(readonly code: string, message: string, readonly status = 409) { super(message); }
   }
+  class GenerationRecoveryError extends Error {
+    constructor(readonly code: string, message: string, readonly status = 409) { super(message); }
+  }
   class PreparationError extends Error {
     constructor(readonly code: string, message: string, readonly status = 409) { super(message); }
   }
-  return { after: vi.fn(), background: vi.fn(() => true), claim: vi.fn(), run: vi.fn(), find: vi.fn(), packageJob: vi.fn(), create: vi.fn(), update: vi.fn(), replace: vi.fn(), resolve: vi.fn(), preparation: vi.fn(), references: vi.fn(), promote: vi.fn(), resume: vi.fn(), savedResume: vi.fn(), checkpoints: vi.fn(), authorize: vi.fn(), course: vi.fn(), recover: vi.fn(), TestLessonPromotionError, TestLessonSelectionError, SavedCourseDesignFirstDraftResumeError, PreparationError };
+  return { after: vi.fn(), background: vi.fn(() => true), claim: vi.fn(), run: vi.fn(), find: vi.fn(), packageJob: vi.fn(), create: vi.fn(), update: vi.fn(), replace: vi.fn(), resolve: vi.fn(), preparation: vi.fn(), references: vi.fn(), promote: vi.fn(), resume: vi.fn(), savedResume: vi.fn(), checkpoints: vi.fn(), authorize: vi.fn(), course: vi.fn(), recover: vi.fn(), managedRecover: vi.fn(), recoveryCapability: vi.fn(), GenerationRecoveryError, TestLessonPromotionError, TestLessonSelectionError, SavedCourseDesignFirstDraftResumeError, PreparationError };
 });
 vi.mock('next/server', async (importOriginal) => ({ ...await importOriginal<typeof import('next/server')>(), after: mocks.after }));
 vi.mock("@/lib/platform/template-access", () => ({ authorizeTemplateRequest: mocks.authorize }));
@@ -52,10 +55,13 @@ vi.mock("@/lib/openmaic/server/provider-config", () => ({
   findServerDefaultModelString: () => "deepseek:deepseek-v4-flash",
 }));
 
+vi.mock('@/lib/course-generation/recovery', () => ({ recoverCourseGeneration: mocks.managedRecover,
+  courseGenerationRecoveryCapability: mocks.recoveryCapability, GenerationRecoveryError: mocks.GenerationRecoveryError }));
 import { GET, PATCH, POST } from "./route";
 
 const context = { params: Promise.resolve({ courseId: "course-1" }) };
-beforeEach(() => { mocks.background.mockReturnValue(true); mocks.claim.mockReset(); });
+beforeEach(() => { vi.stubEnv('COURSE_GENERATION_SINGLE_PASS_QUALITY_ACCEPTED', 'false'); mocks.background.mockReturnValue(true); mocks.claim.mockReset();
+  mocks.managedRecover.mockReset(); mocks.recoveryCapability.mockResolvedValue({ available: false, action: 'wait', remainingContentCalls: 0 }); });
 function request(body: unknown) {
   return new NextRequest("http://localhost/api/courses/course-1/design-generation", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 }
@@ -63,7 +69,7 @@ function patchRequest(body: unknown) {
   return new NextRequest("http://localhost/api/courses/course-1/design-generation", { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 }
 function storedJob(request: unknown, status = "completed") {
-  return { id: "job-1", courseId: "course-1", status, step: "completed", progress: 100, request, trace: [], updatedAt: new Date("2026-09-12T00:00:00Z") };
+  return { id: "job-1", courseId: "course-1", version: 3, status, step: "completed", progress: 100, request, trace: [], updatedAt: new Date("2026-09-12T00:00:00Z") };
 }
 
 describe("saved course design details", () => {
@@ -81,8 +87,26 @@ describe("saved course design details", () => {
     vi.clearAllMocks();
     mocks.authorize.mockResolvedValue("teacher-1");
     mocks.find.mockResolvedValue(null);
+    mocks.checkpoints.mockResolvedValue({});
     mocks.recover.mockResolvedValue(null);
     mocks.course.mockResolvedValue({ id: "course-1", content });
+  });
+
+  it.each([undefined, true, false])('persists the whiteboard selection %s for both preparation sources', async (enabled) => {
+    mocks.references.mockResolvedValue([]);
+    for (const source of ['package', 'collaborative']) {
+      const resourcePackage = { schemaVersion: 1, id: 'package-1', revision: 3, source: { id: 'zip-1' },
+        documents: {}, draft: emptyResourcePackageDraft(), confirmedAt: '2026-11-05T00:00:00Z' };
+      mocks.resolve.mockResolvedValue({ resourcePackage, referenceMaterials: [] });
+      mocks.preparation.mockResolvedValue({ sessionId: 'prep-1', revision: 1, plan: { teacherRequirements: [] }, referenceIds: [], textbookSelections: [] });
+      mocks.create.mockImplementation(({ data }) => Promise.resolve(storedJob(data.request, 'queued')));
+      const response = await POST(request({ ...(source === 'package'
+        ? { resourcePackageId: 'package-1', resourcePackageRevision: 3 }
+        : { preparationSessionId: 'prep-1', preparationRevision: 1 }),
+        options: { enableInteractiveWhiteboard: enabled } }), context);
+      expect(response.status).toBe(202);
+      expect(mocks.create.mock.lastCall?.[0].data.request.options.enableInteractiveWhiteboard).toBe(enabled !== false);
+    }
   });
 
   it.each([true, false, null, undefined])('reports usage completeness %s with unknown legacy totals left unknown', async (tokenUsageIncomplete) => {
@@ -183,6 +207,7 @@ describe("saved course design details", () => {
     expect(mocks.recover).not.toHaveBeenCalled();
   });
 });
+afterEach(() => vi.unstubAllEnvs());
 
 describe("resource-package design generation admission", () => {
   beforeEach(() => {
@@ -201,10 +226,11 @@ describe("resource-package design generation admission", () => {
       const queued = { ...storedJob({ courseId: 'course-1' }, 'queued'), version: 3, executionId: null };
       const claimed = { ...queued, status: 'running', version: 4, executionId: 'winner' };
       mocks.claim.mockResolvedValueOnce(claimed).mockResolvedValueOnce(null);
-      mocks.find.mockImplementation(async ({ where }: { where: { id?: string } }) => where.id ? claimed : null);
+      mocks.find.mockImplementation(async ({ where }: { where: { id?: string } }) => where.id ? claimed
+        : action === 'resume-saved-first-draft' ? { ...queued, status: 'failed' } : null);
       mocks.create.mockResolvedValue(queued);
       mocks.resume.mockResolvedValue(queued);
-      mocks.savedResume.mockResolvedValue(queued);
+      mocks.managedRecover.mockResolvedValue(queued);
       mocks.resolve.mockResolvedValue({ resourcePackage: { schemaVersion: 1, id: 'package-1', revision: 3,
         source: { id: 'zip-1', fileName: '教学.zip', url: '/private/zip' }, documents: {},
         draft: emptyResourcePackageDraft(), confirmedAt: '2026-09-12T00:00:00Z' }, referenceMaterials: [] });
@@ -213,8 +239,9 @@ describe("resource-package design generation admission", () => {
         : PATCH(patchRequest({ action }), context);
       const responses = await Promise.all([invoke(), invoke()]);
       for (const response of responses) {
-        expect(response.status).toBe(action === 'create' ? 202 : 200);
-        expect(await response.json()).toMatchObject({ backgroundEnabled: false, job: { id: 'job-1', status: 'running' } });
+        expect(response.status).toBe(action === 'resume' ? 200 : 202);
+        expect(await response.json()).toMatchObject({ backgroundEnabled: false, job: { id: 'job-1',
+          status: action === 'resume-saved-first-draft' && response === responses[1] ? 'queued' : 'running' } });
       }
       expect(mocks.claim).toHaveBeenCalledTimes(2);
       expect(mocks.after).toHaveBeenCalledTimes(1);
@@ -226,13 +253,15 @@ describe("resource-package design generation admission", () => {
   );
 
   it("continues a saved first draft without replacing the task or creating an authoring request", async () => {
-    mocks.savedResume.mockResolvedValue({
+    mocks.find.mockResolvedValue(storedJob({ courseId: "course-1", authoringRequestId: "original-request" }, "failed"));
+    mocks.managedRecover.mockResolvedValue({
       ...storedJob({ courseId: "course-1", authoringRequestId: "original-request" }, "queued"),
       tokenUsage: 326863, tokenUsageCalls: 3,
     });
     const response = await PATCH(patchRequest({ action: "resume-saved-first-draft" }), context);
-    expect(response.status).toBe(200);
-    expect(mocks.savedResume).toHaveBeenCalledWith("course-1", "teacher-1");
+    expect(response.status).toBe(202);
+    expect(mocks.managedRecover).toHaveBeenCalledWith('design', 'course-1', { requestId: 'legacy-draft:job-1:3', expectedVersion: 3 }, 'teacher-1');
+    expect(mocks.savedResume).not.toHaveBeenCalled();
     expect(await response.json()).toMatchObject({ job: { id: "job-1", status: "queued",
       tokenUsage: { totalTokens: 326863, calls: 3 } } });
     expect(mocks.resume).not.toHaveBeenCalled();
@@ -241,7 +270,8 @@ describe("resource-package design generation admission", () => {
   });
 
   it.each([409, 422])("reports saved-draft rejection without starting a replacement request (%s)", async (status) => {
-    mocks.savedResume.mockRejectedValue(new mocks.SavedCourseDesignFirstDraftResumeError(
+    mocks.find.mockResolvedValue(storedJob({ courseId: "course-1" }, "failed"));
+    mocks.managedRecover.mockRejectedValue(new mocks.GenerationRecoveryError(
       "SAVED_FIRST_DRAFT_INVALID", "首稿仍有缺失内容，原稿和已完成成果已保留。", status,
     ));
     const response = await PATCH(patchRequest({ action: "resume-saved-first-draft" }), context);
@@ -340,16 +370,70 @@ describe("resource-package design generation admission", () => {
     mocks.preparation.mockResolvedValue(confirmedPreparation);
     mocks.checkpoints.mockResolvedValue({ knowledgeStructure: { status: 'validated' }, aiDuration: { status: 'validated' },
       spokenSections: [{ step: 'design-authoring:spoken-section:1', state: { rawResponse: 'complete saved speech' } }] });
-    mocks.replace.mockImplementation(({ data }: { data: { request: unknown } }) => Promise.resolve({ ...failed, ...data, status: 'queued' }));
+    mocks.managedRecover.mockResolvedValue({ ...failed, status: 'queued', version: 181 });
 
     const result = await POST(request({ preparationSessionId: 'preparation-1', preparationRevision: 3 }), context);
 
     expect(result.status).toBe(202);
-    expect(mocks.replace.mock.calls[0][0]).toMatchObject({
-      checkpointPolicy: { steps: ['design-authoring:spoken-section:1', 'course-design-attempt:spoken-section:1', 'course-design:spoken-section:1'] },
-      data: { tokenUsage: 12345, tokenUsageCalls: 3 },
-    });
-    expect(mocks.replace.mock.calls[0][0].data.request).not.toHaveProperty('whiteboardTeachingPolicy');
+    expect(mocks.managedRecover).toHaveBeenCalledExactlyOnceWith('design', 'course-1', {
+      requestId: 'legacy-post:job-1:180', expectedVersion: 180,
+    }, 'teacher-1');
+    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(await result.json()).toMatchObject({ job: { tokenUsage: { totalTokens: 12345, calls: 3 } } });
+  });
+
+  it.each([2, 3].flatMap(generationContractVersion => [undefined, 'saved-provider:original-model']
+    .map(generationModelString => ({ generationContractVersion, generationModelString }))))(
+    'keeps saved model $generationModelString and contract v$generationContractVersion when server defaults change for the same confirmed source',
+    async ({ generationContractVersion, generationModelString }) => {
+    const confirmedPreparation = { sessionId: 'preparation-1', revision: 3, confirmedAt: '2026-10-23T00:00:00Z', confirmedBy: 'teacher-1',
+      plan: { teacherRequirements: ['保留推理过程'], knowledgePoints: [] }, referenceIds: [], textbookSelections: [] };
+    const previous = { courseId: 'course-1', teacherBrief: '保留推理过程', confirmedPreparation,
+      ...(generationModelString ? { generationModelString } : {}), generationContractVersion,
+      options: { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false } };
+    const failed = { ...storedJob(previous, 'failed'), version: 88, tokenUsage: 12345, tokenUsageCalls: 3 };
+    mocks.find.mockResolvedValue(failed);
+    mocks.preparation.mockResolvedValue(confirmedPreparation);
+    mocks.managedRecover.mockResolvedValue({ ...failed, status: 'queued', version: 89 });
+
+    const response = await POST(request({ preparationSessionId: 'preparation-1', preparationRevision: 3 }), context);
+
+    expect(response.status).toBe(202);
+    expect(mocks.managedRecover).toHaveBeenCalledExactlyOnceWith('design', 'course-1', {
+      requestId: 'legacy-post:job-1:88', expectedVersion: 88,
+    }, 'teacher-1');
+    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(previous.generationModelString).toBe(generationModelString);
+    expect(previous.generationContractVersion).toBe(generationContractVersion);
+    expect(await response.json()).toMatchObject({ job: { tokenUsage: { totalTokens: 12345, calls: 3 } } });
+  });
+
+  it('adopts a newly confirmed source even when the brief and previous contract v2 remain the same', async () => {
+    const originalPreparation = { sessionId: 'preparation-1', revision: 3, confirmedAt: '2026-10-23T00:00:00Z', confirmedBy: 'teacher-1',
+      plan: { teacherRequirements: ['保留推理过程'], knowledgePoints: [{ id: 'kp-1', name: '原有事实' }] }, referenceIds: [], textbookSelections: [] };
+    const confirmedPreparation = { ...originalPreparation, revision: 4, confirmedAt: '2026-10-24T00:00:00Z',
+      plan: { ...originalPreparation.plan, knowledgePoints: [{ id: 'kp-1', name: '已确认的修订事实' }] } };
+    const previous = { courseId: 'course-1', teacherBrief: '保留推理过程', confirmedPreparation: originalPreparation,
+      generationModelString: 'saved-provider:original-model', generationContractVersion: 2,
+      options: { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false } };
+    const failed = { ...storedJob(previous, 'failed'), version: 88 };
+    mocks.find.mockResolvedValue(failed);
+    mocks.preparation.mockResolvedValue(confirmedPreparation);
+    mocks.replace.mockImplementation(({ data }) => Promise.resolve({ ...failed, ...data, version: 89 }));
+
+    const response = await POST(request({ preparationSessionId: 'preparation-1', preparationRevision: 4 }), context);
+
+    expect(response.status).toBe(202);
+    expect(mocks.managedRecover).not.toHaveBeenCalled();
+    expect(mocks.replace).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      where: { id: 'job-1', status: 'failed', version: 88 }, checkpointPolicy: 'all',
+      data: expect.objectContaining({ tokenUsage: 0, tokenUsageCalls: 0, request: expect.objectContaining({
+        confirmedPreparation, teacherBrief: '保留推理过程', generationModelString: 'deepseek:deepseek-v4-flash',
+        teachingAnimationPolicy: 'teaching-animation-v5',
+        teachingAnimationAuthoringVersion: 'planned-ppt-routing-v1',
+      }) }),
+    }));
   });
 
   it('rejects mixed sources and changed reference files before enqueuing a task', async () => {
@@ -372,18 +456,24 @@ describe("resource-package design generation admission", () => {
     expect(mocks.resolve).not.toHaveBeenCalled();
   });
 
-  it("persists the confirmed package and its sources even with no supplementary brief", async () => {
+  it.each([
+    ['false', 'teaching-animation-v5', 'planned-ppt-routing-v1'],
+    ['true', 'teaching-animation-v6', 'planned-first-pass-v2'],
+  ])("persists the package, sources and gated authoring contract (%s) without supplementary brief", async (accepted, policy, authoringVersion) => {
+    vi.stubEnv('COURSE_GENERATION_SINGLE_PASS_QUALITY_ACCEPTED', accepted);
     const resourcePackage = { schemaVersion: 1, id: "package-1", revision: 3, source: { id: "zip-1", fileName: "教学.zip", url: "/private/zip" }, documents: {}, draft: emptyResourcePackageDraft(), confirmedAt: "2026-09-12T00:00:00Z" };
     const material = { id: "plan-1", fileName: "教案.docx", mimeType: "application/docx", content: "教案关键正文" };
     mocks.resolve.mockResolvedValue({ resourcePackage, referenceMaterials: [material] });
     mocks.create.mockImplementation(({ data }: { data: { request: unknown } }) => Promise.resolve(storedJob(data.request, "queued")));
-    const response = await POST(request({ resourcePackageId: "package-1", resourcePackageRevision: 3, supplementalAnswers: { brief: "" } }), context);
+    const response = await POST(request({ resourcePackageId: "package-1", resourcePackageRevision: 3,
+      teachingAnimationAuthoringVersion: 'client-contract', supplementalAnswers: { brief: "" } }), context);
     expect(response.status).toBe(202);
     expect(mocks.resolve).toHaveBeenCalledWith("course-1", "package-1", 3, "teacher-1");
     expect(mocks.create.mock.calls[0][0].data.request).toMatchObject({
       teacherBrief: "",
       whiteboardTeachingPolicy: "reasoning-board-v1",
-      teachingAnimationPolicy: "teaching-animation-v4",
+      teachingAnimationPolicy: policy,
+      teachingAnimationAuthoringVersion: authoringVersion,
       generationModelString: "deepseek:deepseek-v4-flash",
       resourcePackage,
       referenceMaterials: [material],
@@ -442,7 +532,7 @@ describe("resource-package design generation admission", () => {
     expect(await response.json()).toMatchObject({ job: { requestPreview: { assessmentMode: "adaptive" } } });
   });
 
-  it("archives and replaces only the rejected design stage for an explicit submission", async () => {
+  it("delegates a rejected design stage to bounded recovery without directly resetting accepted stages", async () => {
     const resourcePackage = { schemaVersion: 1, id: "package-1", revision: 3, source: { id: "zip-1", fileName: "教学.zip", url: "/private/zip" }, documents: {}, draft: emptyResourcePackageDraft(), confirmedAt: "2026-09-12T00:00:00Z" };
     const previous = {
       courseId: "course-1",
@@ -466,23 +556,17 @@ describe("resource-package design generation admission", () => {
       aiDuration: { status: 'invalid-output', rawResponse: 'rejected duration' },
       aiDurationAttempt: { attemptsStarted: 1 },
     });
-    mocks.replace.mockImplementation(({ data }: { data: { request: unknown } }) => Promise.resolve({ ...failed, ...data, status: "queued" }));
+    mocks.managedRecover.mockResolvedValue({ ...failed, status: "queued", version: 10 });
 
     const response = await POST(request({ resourcePackageId: "package-1", resourcePackageRevision: 3 }), context);
 
     expect(response.status).toBe(202);
-    expect(mocks.replace).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: "job-1", status: "failed", version: 9 },
-      checkpointPolicy: { steps: ['course-design:ai-duration', 'course-design-attempt:ai-duration', 'design-authoring:aiDurationPlanning'] },
-      data: expect.objectContaining({
-        tokenUsage: 12_345,
-        tokenUsageCalls: 2,
-        executionId: null,
-        executionOwner: null,
-        leaseExpiresAt: null,
-        request: expect.objectContaining({ authoringRequestId: expect.stringMatching(/^[\da-f-]{36}$/u) }),
-      }),
-    }));
+    expect(mocks.managedRecover).toHaveBeenCalledExactlyOnceWith('design', 'course-1', {
+      requestId: 'legacy-post:job-1:9', expectedVersion: 9,
+    }, 'teacher-1');
+    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(await response.json()).toMatchObject({ job: { tokenUsage: { totalTokens: 12_345, calls: 2 } } });
   });
 
   it("persists the bounded test scope and rejects unknown generation scopes", async () => {
@@ -549,6 +633,23 @@ describe("resource-package design generation admission", () => {
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.update).not.toHaveBeenCalled();
   });
+  it.each([undefined, 'planned-first-pass-v1', 'planned-first-pass-v2', 'planned-ppt-routing-v1'] as const)('keeps the saved authoring version %s on identical design resume', async (teachingAnimationAuthoringVersion) => {
+    vi.stubEnv('COURSE_GENERATION_SINGLE_PASS_QUALITY_ACCEPTED', 'true');
+    const original = { courseId: 'course-1', teacherBrief: '保留已保存设计',
+      generationModelString: 'deepseek:deepseek-v4-flash', teachingAnimationPolicy: 'teaching-animation-v5',
+      ...(teachingAnimationAuthoringVersion ? { teachingAnimationAuthoringVersion } : {}) };
+    const saved = storedJob(original, 'failed');
+    mocks.find.mockResolvedValue(saved);
+    mocks.managedRecover.mockResolvedValue({ ...saved, status: 'queued' });
+    const response = await POST(request({ teacherBrief: '保留已保存设计',
+      teachingAnimationAuthoringVersion: 'client-contract' }), context);
+    expect(response.status).toBe(202);
+    expect(mocks.managedRecover).toHaveBeenCalledOnce();
+    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(saved.request).toEqual(original);
+    expect(Object.hasOwn(saved.request as object, 'teachingAnimationAuthoringVersion')).toBe(Boolean(teachingAnimationAuthoringVersion));
+  });
   it.each(["queued", "running", "needs_selection", "failed", "ready"])("refuses old free-form input once a resource package import exists (%s)", async (status) => {
     mocks.find.mockResolvedValue(storedJob({ courseId: "course-1", teacherBrief: "旧课程要求" }, "failed"));
     mocks.packageJob.mockResolvedValue({ id: "import-1", status });
@@ -558,4 +659,43 @@ describe("resource-package design generation admission", () => {
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.update).not.toHaveBeenCalled();
   });
+
+  it.each(['failed', 'cancelled'])('keeps the durable budget in charge of an unchanged %s POST', async (status) => {
+    const resourcePackage = { schemaVersion: 1, id: 'package-1', revision: 3,
+      source: { id: 'zip-1', fileName: '教学.zip', url: '/private/zip' }, documents: {},
+      draft: emptyResourcePackageDraft(), confirmedAt: '2026-09-12T00:00:00Z' };
+    const previous = { courseId: 'course-1', teacherBrief: '', generationModelString: 'deepseek:deepseek-v4-flash',
+      resourcePackage, referenceMaterials: [], textbookSelections: [], generationScope: 'full-course',
+      generationMode: 'standard', generationContractVersion: 3, assessmentMode: 'adaptive',
+      options: { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false } };
+    mocks.find.mockResolvedValue({ ...storedJob(previous, status), version: 31 });
+    mocks.resolve.mockResolvedValue({ resourcePackage, referenceMaterials: [] });
+    mocks.managedRecover.mockRejectedValue(new mocks.GenerationRecoveryError('GENERATION_RECOVERY_UNAVAILABLE', '该资源已用完局部修复预算。'));
+    for (let index = 0; index < 2; index += 1) {
+      const response = await POST(request({ resourcePackageId: 'package-1', resourcePackageRevision: 3 }), context);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: 'GENERATION_RECOVERY_UNAVAILABLE' });
+    }
+    expect(mocks.managedRecover).toHaveBeenCalledTimes(2);
+    for (const call of mocks.managedRecover.mock.calls) expect(call).toEqual(['design', 'course-1', {
+      requestId: 'legacy-post:job-1:31', expectedVersion: 31,
+    }, 'teacher-1']);
+    expect(mocks.replace).not.toHaveBeenCalled(); expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.update).not.toHaveBeenCalled(); expect(mocks.after).not.toHaveBeenCalled();
+  });
+
+  it.each(['failed', 'cancelled'].flatMap(status => ['recover', 'resume-saved-first-draft']
+    .map(action => ({ status, action }))))('keeps budget exhaustion enforced through $status PATCH $action', async ({ status, action }) => {
+    mocks.find.mockResolvedValue({ ...storedJob({ courseId: 'course-1' }, status), version: 19 });
+    mocks.managedRecover.mockRejectedValue(new mocks.GenerationRecoveryError('GENERATION_RECOVERY_UNAVAILABLE', '该资源已用完局部修复预算。'));
+    const response = await PATCH(patchRequest({ action, requestId: 'teacher-recovery-command', expectedVersion: 19 }), context);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'GENERATION_RECOVERY_UNAVAILABLE' });
+    expect(mocks.managedRecover).toHaveBeenCalledWith('design', 'course-1', action === 'recover'
+      ? expect.objectContaining({ requestId: 'teacher-recovery-command', expectedVersion: 19 })
+      : { requestId: 'legacy-draft:job-1:19', expectedVersion: 19 }, 'teacher-1');
+    expect(mocks.savedResume).not.toHaveBeenCalled(); expect(mocks.replace).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled(); expect(mocks.after).not.toHaveBeenCalled();
+  });
+
 });

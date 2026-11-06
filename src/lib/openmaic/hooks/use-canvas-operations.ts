@@ -31,6 +31,9 @@ import { ElementAlignCommands, ElementOrderCommands } from '@openmaic/lib/types/
 import { getElementListRange } from '@openmaic/lib/utils/element';
 import { useOrderElement } from './use-order-element';
 import { nanoid } from 'nanoid';
+import { useStageStore } from '@openmaic/lib/store/stage';
+import { getRelationshipFrameCount, getRelationshipFrameIndexForElement, projectRelationshipSlide } from '@openmaic/lib/relationship-presentation';
+import { relationshipPageScope, useRelationshipPresentationStore } from '@openmaic/lib/store/relationship-presentation';
 import {
   copySlideElements,
   cutSlideElements,
@@ -51,8 +54,12 @@ interface UpdateElementData {
 }
 
 export function useCanvasOperations() {
-  const { updateSceneData } = useSceneData<SlideContent>();
+  const { sceneId, updateSceneData } = useSceneData<SlideContent>();
   const currentSlide = useSceneSelector<SlideContent, Slide>((content) => content.canvas);
+  const stageId = useStageStore((state) => state.scenes.find((scene) => scene.id === sceneId)?.stageId);
+  const relationshipScope = relationshipPageScope(stageId, sceneId);
+  const relationshipFrameIndex = useRelationshipPresentationStore((state) => state.scope === relationshipScope ? state.frameIndex : 0);
+  const visibleSlide = projectRelationshipSlide(currentSlide, relationshipFrameIndex);
 
   const activeElementIdList = useCanvasStore.use.activeElementIdList();
   const activeElementList = useMemo(
@@ -235,7 +242,7 @@ export function useCanvasOperations() {
 
   // Select all elements on the current page
   const selectAllElements = () => {
-    const unlockedElements = currentSlide.elements.filter(
+    const unlockedElements = visibleSlide.elements.filter(
       (el) => !el.lock && !hiddenElementIdList.includes(el.id),
     );
     const newActiveElementIdList = unlockedElements.map((el) => el.id);
@@ -249,6 +256,10 @@ export function useCanvasOperations() {
 
     const lockedElements = currentSlide.elements.filter((el) => el.lock);
     if (lockedElements.some((el) => el.id === id)) return;
+
+    const frameIndex = getRelationshipFrameIndexForElement(currentSlide, id);
+    if (frameIndex !== undefined && !visibleSlide.elements.some((element) => element.id === id)) useRelationshipPresentationStore.getState()
+      .selectFrame(relationshipScope, frameIndex, getRelationshipFrameCount(currentSlide));
 
     setActiveElementIdList([id]);
   };

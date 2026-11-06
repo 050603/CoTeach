@@ -1,4 +1,4 @@
-import type { PPTElement, PPTImageElement, PPTLineElement, PPTShapeElement, PPTTableElement, PPTTextElement, SlidePresentationItem, SlidePresentationProjection, TableCell } from '@openmaic/dsl';
+import type { PPTElement, PPTImageElement, PPTLineElement, PPTShapeElement, PPTTableElement, PPTTextElement, RelationshipPresentation, SlidePresentationItem, SlidePresentationProjection, TableCell } from '@openmaic/dsl';
 import { compileMeasuredDiagramComponent, DiagramAllocationError, measureDiagramAllocations, resolveDiagramSequenceGroups, type TextMeasure } from '@openmaic/generation';
 import type { GeneratedSlideContent, SceneOutline } from '../types/generation';
 import { slideTypography } from './slide-presentation-typography';
@@ -12,7 +12,7 @@ import { presentationRichText } from './slide-presentation-text';
 type Rect = { left: number; top: number; width: number; height: number };
 type ImageInput = { id: string; src: string; width: number; height: number; caption?: string };
 type Options = { measure: TextMeasure; images?: ImageInput[] };
-type Block = { elements: PPTElement[]; height: number; boxes: Map<string, Rect>; mapping: Record<string, string[]> };
+type Block = { elements: PPTElement[]; height: number; boxes: Map<string, Rect>; mapping: Record<string, string[]>; relationshipPresentation?: RelationshipPresentation };
 const PALETTE = { title: '#1E3A8A', text: '#334155', muted: '#64748B', pale: '#EFF6FF', line: '#CBD5E1', accent: '#ED7D31' };
 const LEFT = 50, WIDTH = 900, BOTTOM = 512.5, GAP = 22;
 const FONT = 'Noto Sans SC';
@@ -722,32 +722,47 @@ export async function compileOriginalSlideDraft(outline: SceneOutline, sourceCon
     const plan = { ...original, edges, annotation: undefined, accentColor: PALETTE.title, nodeFill: PALETTE.pale, textColor: PALETTE.text };
     let elements: PPTElement[], height = preserveOverflow ? Math.max(260, available) : available;
     const diagnostics: string[] = [];
+    const relationship: { value?: RelationshipPresentation } = {};
+    const relationshipOptions = { allowPhases: true, preserveNativeComposition: true,
+      retainDraftOnAllocationFailure: preserveOverflow, onDiagnostic: (detail: string) => diagnostics.push(detail),
+      onPresentation: (value: RelationshipPresentation) => { relationship.value = value; } };
     try {
       if (preserveOverflow) throw new DiagramAllocationError('Original diagram has no measured readable allocation; complete editable source retained');
-      const allocations = await measureDiagramAllocations(plan, options.measure, { left: LEFT, top: nodeTop, maxWidth: WIDTH, maxHeight: available });
+      const allocations = await measureDiagramAllocations(plan, options.measure,
+        { left: LEFT, top: nodeTop, maxWidth: WIDTH, maxHeight: available }, { preserveNativeComposition: true });
       const allocation = allocations.find((item) => item.width === WIDTH) ?? allocations[0]!;
+      if (!allocation) throw new DiagramAllocationError('Original diagram has no measured readable allocation');
       height = allocation.height;
-      elements = await compileMeasuredDiagramComponent({ ...plan, type: 'diagram', id: 'original-diagram', left: LEFT, top: nodeTop, ...allocation }, options.measure);
+      elements = await compileMeasuredDiagramComponent({ ...plan, type: 'diagram', id: 'original-diagram', left: LEFT, top: nodeTop, ...allocation }, options.measure, relationshipOptions);
     } catch (error) {
       if (!(error instanceof DiagramAllocationError)) throw error;
-      // The basic native grid is another deterministic layout, constrained to
-      // the same remaining rectangle and measured before it can be retained.
+      // A complete native relationship alternative must still be measured in
+      // the same remaining rectangle before it can be retained.
       let measurementError: unknown, measurementFailed = false;
       const measured: TextMeasure = async (input) => {
         try { return await options.measure(input); }
         catch (cause) { measurementFailed = true; measurementError = cause; throw cause; }
       };
-      elements = await compileMeasuredDiagramComponent({ ...plan, type: 'diagram', id: 'original-diagram', left: LEFT, top: nodeTop, width: WIDTH, height }, measured,
-        { onDiagnostic: (detail) => diagnostics.push(detail) });
+      height = preserveOverflow ? Math.max(260, available) : available;
+      try {
+        elements = await compileMeasuredDiagramComponent({ ...plan, type: 'diagram', id: 'original-diagram', left: LEFT, top: nodeTop, width: WIDTH, height }, measured,
+          relationshipOptions);
+      } catch (cause) {
+        if (cause instanceof DiagramAllocationError && !preserveOverflow) return null;
+        throw cause;
+      }
       if (measurementFailed) throw measurementError;
       for (const element of elements) {
         if (element.type === 'shape' && element.text || element.type === 'text') {
           const html = element.type === 'shape' ? element.text!.content : element.content;
           const label = original.nodes.find((node) => element.id === `original-diagram-node-${node.id}`)?.label ?? html.replace(/<[^>]+>/gu, '');
           const actual = await options.measure({ html, text: label, width: element.width,
-            fontSize: element.type === 'shape' ? 20 : Number(html.match(/font-size:(\d+)px/u)?.[1] ?? 16),
-            fontWeight: element.type === 'shape' ? 700 : 400, fontFamily: FONT, padding: 10,
-            lineHeight: element.type === 'shape' ? 1.25 : element.lineHeight ?? 1.2, paragraphSpace: 0, align: 'center', preserveRichText: true });
+            fontSize: Number(html.match(/font-size:\s*(\d+(?:\.\d+)?)px/u)?.[1] ?? (element.type === 'shape' ? 20 : 16)),
+            fontWeight: element.type === 'shape' ? 700 : 400, fontFamily: FONT,
+            padding: element.type === 'shape' && typeof element.text?.padding === 'number'
+              && Number.isFinite(element.text.padding) && element.text.padding >= 0 ? element.text.padding : 10,
+            lineHeight: element.type === 'shape' ? element.text?.lineHeight ?? 1.25 : element.lineHeight ?? 1.2,
+            paragraphSpace: 0, align: 'center', preserveRichText: true });
           if (!Number.isFinite(actual.height) || actual.height <= 0) throw new Error('Original diagram text measurement returned invalid geometry');
           if (actual.height > element.height + 0.5) {
             if (!preserveOverflow) return null;
@@ -757,15 +772,24 @@ export async function compileOriginalSlideDraft(outline: SceneOutline, sourceCon
         if (!preserveOverflow && element.type !== 'line' && (element.top < nodeTop - 0.5 || element.top + element.height > BOTTOM + 0.5)) return null;
       }
     }
+    height = Math.max(0, ...elements.map((element) => element.top - nodeTop + (element.type === 'line'
+      ? Math.max(...[element.start, element.end, element.broken, element.broken2, element.curve, ...(element.cubic ?? [])]
+        .flatMap((point) => point ? [point[1]] : []))
+      : element.height)));
     const mapping: Record<string, string[]> = {};
-    for (const node of original.nodes) addMapping(mapping, [`diagram-node:${node.id}`], [`original-diagram-node-${node.id}`]);
+    for (const node of original.nodes) addMapping(mapping, [`diagram-node:${node.id}`],
+      relationship.value?.regions.flatMap((region) => region.nodeElementIds[node.id] ?? []) ?? [`original-diagram-node-${node.id}`]);
+    for (const region of relationship.value?.regions ?? []) for (const edge of region.edges) {
+      addMapping(mapping, [`diagram-edge:${edge.id}`], region.edgeElementIds[edge.id]);
+    }
     if (note) addMapping(mapping, ['diagram-annotation'], [note.id]);
-    return { block: { elements: [...(note ? [note] : []), ...elements], height: nodeTop - graphTop + height, boxes: new Map(), mapping }, diagnostics };
+    return { block: { elements: [...(note ? [note] : []), ...elements], height: nodeTop - graphTop + height, boxes: new Map(), mapping, relationshipPresentation: relationship.value }, diagnostics };
   };
-  type Page = { elements: PPTElement[]; mapping: Record<string, string[]>; items: SlidePresentationItem[]; text: string[]; bottom: number; diagnostics: string[] };
+  type Page = { elements: PPTElement[]; mapping: Record<string, string[]>; items: SlidePresentationItem[]; text: string[]; bottom: number; diagnostics: string[]; relationshipPresentation?: RelationshipPresentation };
   const emptyPage = (): Page => ({ elements: [title], mapping: {}, items: [], text: [], bottom: top, diagnostics: top >= BOTTOM ? ['Original slide heading leaves no measured body space; complete editable source retained'] : [] });
   const append = (page: Page, block: Block) => {
     page.elements.push(...block.elements);
+    if (block.relationshipPresentation) page.relationshipPresentation = block.relationshipPresentation;
     for (const [id, targets] of Object.entries(block.mapping)) addMapping(page.mapping, [id], targets);
   };
   const bestContent = async (items: SlidePresentationItem[], at: number): Promise<Block | undefined> => {
@@ -837,6 +861,7 @@ export async function compileOriginalSlideDraft(outline: SceneOutline, sourceCon
     if (new Set(page.elements.map((element) => element.id)).size !== page.elements.length) throw new Error('Original source produces conflicting element IDs');
     if (page.bottom > BOTTOM) page.diagnostics.push(`Original slide capacity: measured content reaches y=${page.bottom}px beyond the safe bottom ${BOTTOM}px; complete source retained`);
     return withSemanticTargetAliases(outline, { elements: page.elements, background: { type: 'solid', color: '#FFFFFF' }, qualityDiagnostics: [...new Set(page.diagnostics)],
+      ...(page.relationshipPresentation ? { relationshipPresentation: page.relationshipPresentation } : {}),
       sourceGroupIds: Object.keys(page.mapping), teachingText: page.text, occupiedHeight: page.bottom - top, layoutDecision: pages.length > 1 ? 'paginated' : 'original',
       ...(pages.length > 1 ? { paginationVersion: 'balanced-v1' as const } : {}),
       presentationProjection: { schemaVersion: 1, layoutVersion: SLIDE_VISUAL_LAYOUT_VERSION, verified: true, items: page.items, elementIdsBySource: page.mapping } });

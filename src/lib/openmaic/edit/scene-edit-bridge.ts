@@ -19,6 +19,7 @@ import type { SlideContent } from '@openmaic/lib/types/stage';
 import type { PPTElement } from '@openmaic/dsl';
 import { applySlideEditOperation, MAX_HISTORY } from '@openmaic/lib/edit/slide-ops';
 import type { SlideEditHistory, SlideEditOperation } from '@openmaic/lib/edit/slide-ops';
+import { reconcileRelationshipPresentation } from '@openmaic/lib/relationship-presentation';
 
 type AnyRecord = Record<string, unknown>;
 
@@ -121,6 +122,8 @@ export function deriveSlideEditOperations(
  *   content overload, then push a single past entry.
  */
 export function commitSlideEdit(history: SlideEditHistory, next: SlideContent): SlideEditHistory {
+  const canvas = reconcileRelationshipPresentation(next.canvas, history.present.canvas);
+  if (canvas !== next.canvas) next = { ...next, canvas };
   const ops = deriveSlideEditOperations(history.present, next);
   if (ops.length === 0) return history;
   if (ops.length === 1) return applySlideEditOperation(history, ops[0]);

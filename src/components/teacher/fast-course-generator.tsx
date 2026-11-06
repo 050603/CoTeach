@@ -1,5 +1,7 @@
 "use client";
 
+import type { GenerationRecoveryCapability } from '@/lib/course-generation/recovery-policy';
+
 import {
   ArrowLeft,
   ArrowRight,
@@ -11,6 +13,7 @@ import {
   Mic2,
   Paperclip,
   PenLine,
+  Presentation,
   Send,
   Settings2,
   Sparkles,
@@ -24,7 +27,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { CourseGenerationGlyph } from "@/components/course-workshop-animation";
 import { QuickKnowledgeReviewDialog } from "@/components/teacher/quick-knowledge-review-dialog";
 import { QuickOutlineReviewDialog } from "@/components/teacher/quick-outline-review-dialog";
-import { QuickGenerationStage } from "@/components/teacher/quick-generation-stage";
+import { GenerationRecoveryAction, QuickGenerationStage } from "@/components/teacher/quick-generation-stage";
+import { teacherSettingsHref } from "@/lib/navigation/teacher-return";
 import { StudentStageHost } from "@/components/openmaic-bridge/student-stage-host";
 import { CollaborativePreparation } from "@/components/teacher/collaborative-preparation";
 import type { ConfirmedPreparation } from "@/lib/collaborative-preparation/types";
@@ -65,6 +69,8 @@ type JobStatus = "queued" | "running" | "review_available" | "paused" | "cancell
 
 type DesignJob = {
   id: string;
+  version?: number;
+  recovery?: GenerationRecoveryCapability;
   status: JobStatus;
   step: string;
   reviewStatus: "unavailable" | "available" | "paused" | "approved" | "auto-continued";
@@ -137,6 +143,9 @@ type ClassroomGenerationResponse = {
   detail?: string;
   job: (QuickClassroomGenerationSnapshot & {
     id: string;
+    version?: number;
+    recovery?: GenerationRecoveryCapability;
+    delivery?: { status: 'ready' | 'needs-review' | 'partial' | 'pending' };
     estimatedRemainingSeconds: number | null;
     error?: string | null;
     startedAt?: string | null;
@@ -146,10 +155,24 @@ type ClassroomGenerationResponse = {
   error?: string;
 };
 
+function recoveryCommand(courseId: string, phase: 'design' | 'content', job: { id: string; version?: number } | null) {
+  const key = `course-recovery:${courseId}:${phase}`;
+  try {
+    const saved = JSON.parse(window.sessionStorage.getItem(key) ?? 'null');
+    if (saved?.jobId === job?.id && saved?.expectedVersion === job?.version && typeof saved.requestId === 'string') {
+      return { action: 'recover', requestId: saved.requestId, expectedVersion: saved.expectedVersion };
+    }
+  } catch { /* Storage restrictions never change server-side idempotency. */ }
+  const command = { action: 'recover', requestId: crypto.randomUUID(), expectedVersion: job?.version ?? 1 };
+  try { window.sessionStorage.setItem(key, JSON.stringify({ ...command, jobId: job?.id })); } catch { /* Same request is kept by the server. */ }
+  return command;
+}
+
 type GenerationOptions = {
   enableImageGeneration: boolean;
   enableTTS: boolean;
   enableVideoGeneration: boolean;
+  enableInteractiveWhiteboard: boolean;
 };
 
 type CourseGenerationMode = "standard" | "deep-interaction";
@@ -339,6 +362,8 @@ export function FastCourseGenerator({
   const [hasResourcePackage, setHasResourcePackage] = useState(false);
   const [packageSnapshot, setPackageSnapshot] = useState<ResourcePackageJobSnapshot | null>();
   const [inputStep, setInputStep] = useState(0);
+  const [sourceReviewOpen, setSourceReviewOpen] = useState(false);
+  const [sourceReviewStep, setSourceReviewStep] = useState(1);
   const lastPackageTransition = useRef("");
   const packageHasContent = useRef(false);
   const [jobLoaded, setJobLoaded] = useState(false);
@@ -381,27 +406,31 @@ export function FastCourseGenerator({
     enableImageGeneration: true,
     enableTTS: true,
     enableVideoGeneration: false,
+    enableInteractiveWhiteboard: true,
   });
   const running = job?.status === "queued"
     || job?.status === "running"
     || job?.status === "review_available"
     || job?.status === "paused"
     || job?.status === "cancelling";
-  // Existing failed jobs can retry their exact saved request without a new ZIP.
+  // An unchanged failed request has one server-planned recovery action.
   const savedRequest = job?.requestPreview;
-  const legacyResumeAvailable = !hasResourcePackage && Boolean(savedRequest)
-    && (job?.status === "failed" || job?.status === "cancelled")
-    && !savedRequest?.resourcePackageId
-    && !savedRequest?.preparationSessionId
-    && brief === (savedRequest?.teacherBrief ?? "")
+  const savedGenerationInputsMatch = Boolean(savedRequest) && brief === (savedRequest?.teacherBrief ?? "")
     && generationMode === (savedRequest?.generationMode ?? "standard")
     && generationScope === (savedRequest?.generationScope ?? "full-course")
     && assessmentMode === (savedRequest?.assessmentMode ?? "adaptive")
     && options.enableImageGeneration === (savedRequest?.options?.enableImageGeneration !== false)
     && options.enableTTS === (savedRequest?.options?.enableTTS !== false)
     && options.enableVideoGeneration === (savedRequest?.options?.enableVideoGeneration === true)
+    && options.enableInteractiveWhiteboard === (savedRequest?.options?.enableInteractiveWhiteboard !== false)
     && JSON.stringify(referenceMaterials.map((item) => item.id).sort()) === JSON.stringify((savedRequest?.referenceMaterials ?? []).map((item) => item.id).sort())
     && JSON.stringify(textbookSelections) === JSON.stringify(savedRequest?.textbookSelections ?? []);
+  const legacyResumeAvailable = !hasResourcePackage && savedGenerationInputsMatch
+    && (job?.status === 'failed' || job?.status === 'cancelled')
+    && !savedRequest?.resourcePackageId && !savedRequest?.preparationSessionId;
+  const changedFailedInputs = job?.status === 'failed' && (!savedGenerationInputsMatch
+    || confirmedPackage?.id !== savedRequest?.resourcePackageId
+    || confirmedPackage?.revision !== savedRequest?.resourcePackageRevision);
 
   useEffect(() => {
     if (!jobLoaded || !teacherId) return;
@@ -427,7 +456,7 @@ export function FastCourseGenerator({
     setGenerationMode(settings?.generationMode ?? "standard");
     setGenerationScope(settings?.generationScope ?? "full-course");
     setAssessmentMode(settings?.assessmentMode ?? "adaptive");
-    setOptions(settings?.options ?? { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false });
+    setOptions(settings?.options ?? { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false, enableInteractiveWhiteboard: true });
     setPreparationMode(mode);
   }
 
@@ -467,7 +496,7 @@ export function FastCourseGenerator({
         setGenerationMode(saved?.generationMode ?? "standard");
         setGenerationScope(saved?.generationScope ?? "full-course");
         setAssessmentMode(saved?.assessmentMode ?? "adaptive");
-        setOptions(saved?.options ?? { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false });
+        setOptions(saved?.options ?? { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false, enableInteractiveWhiteboard: true });
         setReferenceMaterials(saved?.referenceMaterials ?? []);
         setTextbookSelections(saved?.textbookSelections ?? []);
       }
@@ -512,6 +541,7 @@ export function FastCourseGenerator({
             enableImageGeneration: request.options?.enableImageGeneration !== false,
             enableTTS: request.options?.enableTTS !== false,
             enableVideoGeneration: request.options?.enableVideoGeneration === true,
+            enableInteractiveWhiteboard: request.options?.enableInteractiveWhiteboard !== false,
           },
         };
         const requestInProgress = payload.job && !["failed", "cancelled"].includes(payload.job.status);
@@ -522,7 +552,7 @@ export function FastCourseGenerator({
       setGenerationMode(settings?.generationMode ?? "standard");
       setGenerationScope(settings?.generationScope ?? "full-course");
       setAssessmentMode(settings?.assessmentMode ?? "adaptive");
-      setOptions(settings?.options ?? { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false });
+      setOptions(settings?.options ?? { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false, enableInteractiveWhiteboard: true });
       if (payload.job?.requestPreview && !payload.job.requestPreview.preparationSessionId && !payload.job.requestPreview.resourcePackageId && ["failed", "cancelled"].includes(payload.job.status)) {
         legacyInput.current = true;
         setInputStep(2);
@@ -666,6 +696,7 @@ export function FastCourseGenerator({
       if (!response.ok) throw new Error(payload.detail || payload.error || "无法启动快速生成");
       if (!preparation && inputStorageKey) try { window.sessionStorage.removeItem(inputStorageKey); } catch { /* Optional draft storage. */ }
       applyPayload(payload);
+      setSourceReviewOpen(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "无法启动快速生成");
     } finally {
@@ -680,11 +711,12 @@ export function FastCourseGenerator({
       const response = await fetch(`/api/courses/${course.id}/design-generation`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "resume-saved-first-draft" }),
+        body: JSON.stringify(recoveryCommand(course.id, 'design', job)),
       });
       const payload = await readJsonResponse<ResponsePayload>(response, "未收到继续生成的响应，请稍后查看任务状态。");
       if (!response.ok) throw new Error(payload.detail || payload.error || "已保存首稿暂时无法继续生成");
       applyPayload(payload);
+      setSourceReviewOpen(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "已保存首稿暂时无法继续生成");
     } finally {
@@ -780,12 +812,13 @@ export function FastCourseGenerator({
       const response = await fetch(`/api/courses/${course.id}/generation`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "regenerate-failed-stages" }),
+        body: JSON.stringify(recoveryCommand(course.id, 'content', classroomJob)),
       });
       const payload = await readJsonResponse<ClassroomGenerationResponse>(response, "续生成请求没有得到响应，请稍后重试。");
       if (!response.ok) throw new Error(payload.detail || payload.error || "无法从已完成页面继续生成");
       setBackgroundEnabled(payload.backgroundEnabled);
       setClassroomJob(payload.job);
+      setSourceReviewOpen(false);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "无法从已完成页面继续生成");
     } finally {
@@ -944,8 +977,22 @@ export function FastCourseGenerator({
     : job?.startedAt ?? null;
   const tokenUsage = Math.max(0, job?.tokenUsage?.totalTokens ?? 0)
     + Math.max(0, classroomJob?.tokenUsage?.totalTokens ?? 0);
-  const showGenerationCanvas = running || job?.status === "completed" || classroomRunning || classroomCompleted;
+  const showGenerationCanvas = !sourceReviewOpen && (running || job?.status === "completed" || classroomRunning || classroomCompleted);
   const outlineDetailsAvailable = outlinePreview.length > 0 || Boolean(blueprintPreview?.sections.length);
+  const configurationHref = `${teacherSettingsHref(`/teacher/prepare/${encodeURIComponent(course.id)}/verify`)}&section=ai&tab=llm`;
+  function openSourceConfirmation() {
+    setSourceReviewOpen(true);
+    setHasChosenMode(true);
+    setPreparationMode(course.content?.preparationSource ?? preparationMode);
+    setSourceReviewStep(1);
+    setInputStep(1);
+  }
+  function inspectRecovery() {
+    if (classroomJob?.preview?.scenesCount) {
+      setGenerationPreview({ classroomId: classroomJob.preview.classroomId, loadedScenesCount: classroomJob.preview.scenesCount, revision: 0 });
+    } else if (outlineDetailsAvailable) void viewOutlineDetails();
+    else router.push(`/teacher/prepare/${encodeURIComponent(course.id)}/preview?view=overview`);
+  }
 
   const outlineDetailsDialog = (
     <AnimatePresence>
@@ -974,7 +1021,7 @@ export function FastCourseGenerator({
         confirmCancel={confirmCancel}
         completed={classroomCompleted}
         failed={classroomFailed}
-        failureMessage={classroomJob?.error || error}
+        failureMessage={classroomJob?.recovery?.reason || classroomJob?.error || error}
         message={scopedActiveMessage}
         onCancel={() => void cancelGeneration()}
         onLeave={() => router.push("/teacher/templates")}
@@ -990,6 +1037,11 @@ export function FastCourseGenerator({
           });
         }}
         onRetry={() => void resumeClassroomGeneration()}
+        recoveryAvailable={classroomJob?.recovery?.available !== false}
+        recoveryAction={classroomJob?.recovery?.action}
+        configurationHref={configurationHref}
+        onConfirmSource={openSourceConfirmation}
+        onInspectRecovery={inspectRecovery}
         onReview={() => void reviewArtifact()}
         onViewOutline={() => void viewOutlineDetails()}
         outlineDetailsAvailable={outlineDetailsAvailable}
@@ -998,10 +1050,11 @@ export function FastCourseGenerator({
         previewScenesCount={classroomJob?.preview?.scenesCount ?? 0}
         recovering={recovering}
         remainingLabel={classroomCompleted
-          ? generationScope === "test-lesson"
+          ? classroomJob?.delivery?.status === 'needs-review' ? '课程主体已保存，仍有内容需要在预览中核对'
+            : generationScope === "test-lesson"
             ? "测试小节已经由正式课堂链路生成并自动保存；发布前仍需生成完整课程"
             : "全部内容已经生成并自动保存"
-          : classroomFailed ? "首稿及已完成页面均已保存，可主动重生成失败阶段" : recovering ? "正在重新连接后台生成任务" : formatDuration(activeRemaining)}
+          : classroomFailed ? "首稿及已完成页面均已保存" : recovering ? "正在重新连接后台生成任务" : formatDuration(activeRemaining)}
         retrying={classroomRetrying}
         reviewAvailable={job?.status === "review_available" || job?.status === "paused"}
         reviewAvailableUntil={job?.reviewAvailableUntil ?? null}
@@ -1053,6 +1106,7 @@ export function FastCourseGenerator({
               <OptionToggle active={options.enableImageGeneration} description="为适合的课堂页面生成配图" icon={ImageIcon} label="图片" onClick={() => setOptions((current) => ({ ...current, enableImageGeneration: !current.enableImageGeneration }))} />
               <OptionToggle active={options.enableTTS} description="为授课内容生成中文语音" icon={Volume2} label="语音" onClick={() => setOptions((current) => ({ ...current, enableTTS: !current.enableTTS }))} />
               <OptionToggle active={options.enableVideoGeneration} description="在适合的页面尝试生成视频资源" icon={Video} label="视频" onClick={() => setOptions((current) => ({ ...current, enableVideoGeneration: !current.enableVideoGeneration }))} />
+              <OptionToggle active={options.enableInteractiveWhiteboard} description="为重难点生成随讲解展开的互动白板" icon={Presentation} label="互动白板" onClick={() => setOptions((current) => ({ ...current, enableInteractiveWhiteboard: !current.enableInteractiveWhiteboard }))} />
             </div>
             <div className="grid gap-3 sm:grid-cols-3">
               <GenerationModeButton active={generationScope === "test-lesson"} ariaLabel={generationScope === "test-lesson" ? "关闭测试模式，生成完整课程" : "开启单节测试模式"} icon={FlaskConical} label="测试一节" description="先生成完整设计，再选择一节试用；测试结果不能直接发布。" onClick={() => setGenerationScope((current) => current === "test-lesson" ? "full-course" : "test-lesson")} />
@@ -1086,15 +1140,18 @@ export function FastCourseGenerator({
           <OptionToggle active={options.enableImageGeneration} description="为适合的课堂页面生成配图" icon={ImageIcon} label="图片" showState onClick={() => setOptions((current) => ({ ...current, enableImageGeneration: !current.enableImageGeneration }))} />
           <OptionToggle active={options.enableTTS} description="为授课内容生成中文语音" icon={Volume2} label="语音" showState onClick={() => setOptions((current) => ({ ...current, enableTTS: !current.enableTTS }))} />
           <OptionToggle active={options.enableVideoGeneration} description="在适合的页面尝试生成视频资源" icon={Video} label="视频" showState onClick={() => setOptions((current) => ({ ...current, enableVideoGeneration: !current.enableVideoGeneration }))} />
+          <OptionToggle active={options.enableInteractiveWhiteboard} description="为重难点生成随讲解展开的互动白板" icon={Presentation} label="互动白板" showState onClick={() => setOptions((current) => ({ ...current, enableInteractiveWhiteboard: !current.enableInteractiveWhiteboard }))} />
         </div>
       </fieldset>
     </section>
   );
 
   const modeChosen = hasChosenMode || Boolean(course.content?.preparationSource || course.content?.resourcePackage || packageSnapshot || job || outlineDetailsAvailable);
+  const effectiveInputStep = sourceReviewOpen ? sourceReviewStep : inputStep;
+  function changeInputStep(step: number) { setSourceReviewStep(step); setInputStep(step); }
 
   return (
-    <section className="mx-auto w-full max-w-[1120px] px-4 py-6 sm:px-6 sm:py-8">
+    <section className="mx-auto w-full max-w-[1120px] px-4 py-4 sm:px-6">
       <header className={styles.header} data-expanded={!modeChosen}>
         <div className={styles.introduction}>
           <h1>{modeChosen ? preparationMode === "collaborative-preparation" ? "AI 协同备课" : "准备课程资料" : "选择备课方式"}</h1>
@@ -1126,32 +1183,33 @@ export function FastCourseGenerator({
       </header>
       {/* Keep package recovery mounted while the teacher chooses a starting point. */}
       <div hidden={!modeChosen}>
-      {preparationMode === "collaborative-preparation" && savedRequest?.preparationSessionId && job?.status === "failed" && job.stepIndex === 2 ? <section aria-label="恢复已保存的课程生成" className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] p-5">
-        <div><h2 className="font-semibold text-slate-900">课程首稿已保存</h2><p className="mt-1 text-sm leading-6 text-slate-600">沿用本次已确认方案，继续处理已保存的首稿。需要调整教学方案时，也可以在下方继续讨论并重新确认。</p></div>
-        <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--pbl-teacher-border)] bg-white px-4 text-sm font-semibold text-[var(--pbl-teacher)]" disabled={submitting || uploadingReference} onClick={() => void resumeSavedFirstDraft()} type="button">继续已保存首稿</button>
+      {job?.status === "failed" ? <section aria-label="恢复已保存的课程生成" className="mb-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] p-5">
+        <div><h2 className="font-semibold text-slate-900">已完成内容均已保存</h2><p className="mt-1 text-sm leading-6 text-slate-600">{job.recovery?.reason ?? '系统会复用已有首稿，按失败原因修复对应部分。'}</p></div>
+        <div className="flex flex-wrap gap-2"><GenerationRecoveryAction action={job.recovery?.action} configurationHref={configurationHref} onConfirmSource={openSourceConfirmation} onInspect={inspectRecovery} />
+        <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--pbl-teacher-border)] bg-white px-4 text-sm font-semibold text-[var(--pbl-teacher)] disabled:opacity-45" disabled={submitting || uploadingReference || job.recovery?.available === false} onClick={() => void resumeSavedFirstDraft()} type="button">{submitting ? '正在恢复…' : '恢复生成'}</button></div>
       </section> : null}
       {preparationMode === "collaborative-preparation" ? <CollaborativePreparation key={`${teacherId ?? "teacher"}:${course.id}`} courseId={course.id} teacherId={teacherId} disabled={submitting || uploadingReference} referenceMaterials={collaborativeReferences} textbookSelections={collaborativeTextbooks} onRestoreSources={restoreCollaborativeSources} onConfirmed={start} initialMessage={initialMessage} onInitialMessageConsumed={consumeInitialMessage} generationSettings={generationSettings} sourceControls={<section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 sm:p-6"><h2 className="text-base font-semibold text-slate-900">教材与参考资料（可选）</h2><p className="text-sm leading-7 text-slate-600">可以先讨论，再按需要补充。新增资料后，AI 会据此更新方案。</p><CompactKnowledgeUpload disabled={submitting || collaborativeReferences.length >= MAX_GENERATION_REFERENCE_FILES} uploading={uploadingReference} onFiles={(files) => void uploadKnowledgeReferences(files)} />{collaborativeReferences.length ? <ul aria-label="已上传知识资料" className="flex flex-wrap gap-2">{collaborativeReferences.map((item) => <li key={item.id} className="flex min-w-0 items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 pl-3 text-sm"><span className="max-w-60 truncate">{item.fileName}</span><button className="grid size-11 shrink-0 place-items-center" aria-label={`移除知识资料 ${item.fileName}`} disabled={submitting || uploadingReference} type="button" onClick={() => void removeKnowledgeReference(item)}><X className="size-4" /></button></li>)}</ul> : null}<details><summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-900">选用教材（可选）</summary><CourseTextbookSelector disabled={submitting} value={collaborativeTextbooks} onChange={(value) => { collaborativeSourcesRestored.current = true; setCollaborativeTextbooks(value); }} returnTo={`/teacher/prepare/${encodeURIComponent(course.id)}/verify`} /></details></section>} /> : <>
       <ol aria-label="备课步骤" className="mb-6 grid grid-cols-3 gap-2 rounded-xl border border-slate-200 bg-white p-2">
         {["上传资源包", "核对解析结果", "补充要求与生成"].map((label, index) => <li key={label}>
-          <button aria-current={inputStep === index ? "step" : undefined} className={cn("flex min-h-14 w-full items-center gap-2 rounded-lg px-2 py-3 text-left text-xs font-medium transition sm:px-4 sm:text-sm disabled:cursor-not-allowed disabled:opacity-45", inputStep === index ? "bg-[var(--pbl-teacher-soft)] text-[var(--pbl-teacher)]" : "text-slate-500 hover:bg-slate-50")}
-            disabled={submitting || (index === 1 && !packageSnapshot?.package) || (index === 2 && !confirmedPackage?.confirmedAt && !legacyResumeAvailable)} onClick={() => setInputStep(index)} type="button">
-            <span className={cn("grid size-7 shrink-0 place-items-center rounded-full border text-xs", inputStep === index ? "border-[var(--pbl-teacher)] bg-[var(--pbl-teacher)] text-white" : "border-slate-300")}>{index < inputStep ? <Check className="size-4" /> : index + 1}</span><span>{label}</span>
+          <button aria-current={effectiveInputStep === index ? "step" : undefined} className={cn("flex min-h-14 w-full items-center gap-2 rounded-lg px-2 py-3 text-left text-xs font-medium transition sm:px-4 sm:text-sm disabled:cursor-not-allowed disabled:opacity-45", effectiveInputStep === index ? "bg-[var(--pbl-teacher-soft)] text-[var(--pbl-teacher)]" : "text-slate-500 hover:bg-slate-50")}
+            disabled={submitting || (index === 1 && !packageSnapshot?.package) || (index === 2 && !confirmedPackage?.confirmedAt && !legacyResumeAvailable)} onClick={() => changeInputStep(index)} type="button">
+            <span className={cn("grid size-7 shrink-0 place-items-center rounded-full border text-xs", effectiveInputStep === index ? "border-[var(--pbl-teacher)] bg-[var(--pbl-teacher)] text-white" : "border-slate-300")}>{index < effectiveInputStep ? <Check className="size-4" /> : index + 1}</span><span>{label}</span>
           </button>
         </li>)}
       </ol>
-      <div hidden={inputStep === 2}>
-        <ResourcePackageForm uploadInputRef={uploadInput} onUploadAvailabilityChange={setPackageUploadReady} onUploadSelected={() => changePreparationMode("resource-package")} courseId={course.id} teacherId={teacherId} disabled={submitting || running || classroomRunning} displayStep={inputStep === 0 ? "upload" : "review"} onConfirmed={handleConfirmedPackage} onPackagePresent={setHasResourcePackage} onSnapshot={handlePackageSnapshot} />
+      <div hidden={effectiveInputStep === 2}>
+        <ResourcePackageForm uploadInputRef={uploadInput} onUploadAvailabilityChange={setPackageUploadReady} onUploadSelected={() => changePreparationMode("resource-package")} courseId={course.id} teacherId={teacherId} disabled={submitting || running || classroomRunning} displayStep={effectiveInputStep === 0 ? "upload" : "review"} onConfirmed={handleConfirmedPackage} onPackagePresent={setHasResourcePackage} onSnapshot={handlePackageSnapshot} />
         <div className="flex flex-wrap justify-between gap-3">
-          {inputStep === 1 ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm text-slate-700" onClick={() => setInputStep(0)} type="button"><ArrowLeft className="size-4" />上一步：资源包</button> : <span />}
-          {inputStep === 0 && packageSnapshot?.package && ["ready", "blocked"].includes(packageSnapshot.status) ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white" onClick={() => setInputStep(1)} type="button">核对解析结果<ArrowRight className="size-4" /></button> : null}
-          {inputStep === 1 && confirmedPackage?.confirmedAt ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white" onClick={() => setInputStep(2)} type="button">继续：补充要求与生成<ArrowRight className="size-4" /></button> : null}
+          {effectiveInputStep === 1 ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-slate-300 bg-white px-4 text-sm text-slate-700" onClick={() => changeInputStep(0)} type="button"><ArrowLeft className="size-4" />上一步：资源包</button> : <span />}
+          {effectiveInputStep === 0 && packageSnapshot?.package && ["ready", "blocked"].includes(packageSnapshot.status) ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white" onClick={() => changeInputStep(1)} type="button">核对解析结果<ArrowRight className="size-4" /></button> : null}
+          {effectiveInputStep === 1 && confirmedPackage?.confirmedAt ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white" onClick={() => changeInputStep(2)} type="button">继续：补充要求与生成<ArrowRight className="size-4" /></button> : null}
         </div>
       </div>
-      {inputStep === 2 ? <div className="space-y-5">
+      {effectiveInputStep === 2 ? <div className="space-y-5">
         {confirmedPackage ? <section aria-label="已采用的课程资料" className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] px-5 py-4">
           <div><p className="text-xs font-medium text-[var(--pbl-teacher)]">已确认的课程资料</p><h2 className="mt-1 font-semibold text-slate-900">{confirmedPackage.draft.courseName}</h2><p className="mt-1 text-sm text-slate-600">{confirmedPackage.draft.grade} · {confirmedPackage.draft.totalMinutes} 分钟 · {confirmedPackage.source.fileName}</p></div>
-          <button className="min-h-11 rounded-lg border border-[var(--pbl-teacher-border)] bg-white px-4 text-sm font-medium text-[var(--pbl-teacher)]" onClick={() => setInputStep(1)} type="button">查看或修改资料</button>
-        </section> : <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">旧任务可沿用原有要求继续。修改要求或创建新课堂时，需先上传并确认资源包。<button className="ml-2 min-h-11 font-semibold underline" onClick={() => setInputStep(0)} type="button">上传资源包</button></p>}
+          <button className="min-h-11 rounded-lg border border-[var(--pbl-teacher-border)] bg-white px-4 text-sm font-medium text-[var(--pbl-teacher)]" onClick={() => changeInputStep(1)} type="button">查看或修改资料</button>
+        </section> : <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm leading-6 text-amber-900">旧任务可沿用原有要求继续。修改要求或创建新课堂时，需先上传并确认资源包。<button className="ml-2 min-h-11 font-semibold underline" onClick={() => changeInputStep(0)} type="button">上传资源包</button></p>}
         <section className="rounded-xl border border-slate-200 bg-white p-5 sm:p-6">
           <label className="block"><span className="text-base font-semibold text-slate-900">补充教学要求 <span className="text-sm font-normal text-slate-500">（可选）</span></span><span className="mt-2 block text-sm leading-6 text-slate-600">已有资料足够时可以直接生成，也可以补充教学重点、学生困难或案例偏好。</span>
             <textarea aria-label="补充课程生成要求（可选）" className="mt-4 min-h-32 w-full resize-y rounded-lg border border-slate-300 bg-white px-4 py-3 text-sm leading-7 text-slate-900 focus-visible:outline-2 focus-visible:outline-[var(--pbl-teacher)]" disabled={submitting} maxLength={4000} onChange={(event) => setBrief(event.target.value)} placeholder="例如：重点解释概念之间的区别，采用贴近学生生活的案例。" value={brief} />
@@ -1161,13 +1219,12 @@ export function FastCourseGenerator({
         </section>
         <details className="rounded-xl border border-slate-200 bg-white px-5 py-3 sm:px-6"><summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-900">选用教材（可选）<span className="ml-2 font-normal text-slate-500">{textbookSelections.length ? `已选 ${textbookSelections.length} 本` : "使用教材原文作为课程依据"}</span></summary><div className="pb-2 pt-3"><CourseTextbookSelector disabled={submitting} onChange={setTextbookSelections} value={textbookSelections} returnTo={`/teacher/prepare/${encodeURIComponent(course.id)}/verify`} /></div></details>
         {generationSettings}
-        <div className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white/95 p-4 shadow-lg backdrop-blur">
-          <div><button className="inline-flex min-h-11 items-center gap-2 text-sm text-slate-600" onClick={() => setInputStep(confirmedPackage ? 1 : 0)} type="button"><ArrowLeft className="size-4" />返回核对资料</button>{teacherId ? <p className="text-xs text-slate-500">未提交的要求保留在当前浏览器会话。</p> : null}</div>
+        {job?.status !== 'failed' || changedFailedInputs ? <div className="sticky bottom-3 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white/95 p-4 shadow-lg backdrop-blur">
+          <div><button className="inline-flex min-h-11 items-center gap-2 text-sm text-slate-600" onClick={() => changeInputStep(confirmedPackage ? 1 : 0)} type="button"><ArrowLeft className="size-4" />返回核对资料</button>{teacherId ? <p className="text-xs text-slate-500">未提交的要求保留在当前浏览器会话。</p> : null}</div>
           <div className="flex flex-wrap gap-2">
-            {job?.status === "failed" && job.stepIndex === 2 ? <button className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[var(--pbl-teacher-border)] bg-[var(--pbl-teacher-soft)] px-4 text-sm font-semibold text-[var(--pbl-teacher)]" disabled={submitting || uploadingReference} onClick={() => void resumeSavedFirstDraft()} type="button">继续已保存首稿</button> : null}
-            <button aria-label={job?.status === "failed" ? "重生成失败阶段" : "开始生成课程"} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-45" disabled={submitting || uploadingReference || (!confirmedPackage?.confirmedAt && !legacyResumeAvailable)} onClick={() => void start()} type="button">{submitting ? <CourseGenerationGlyph className="size-5" /> : <Send className="size-4" />}{submitting ? "正在提交…" : job?.status === "failed" ? "重生成失败阶段" : "开始生成课程"}</button>
+            <button aria-label={changedFailedInputs ? '按新要求生成' : '开始生成课程'} className="inline-flex min-h-11 items-center justify-center gap-2 rounded-lg bg-[var(--pbl-teacher)] px-5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-45" disabled={submitting || uploadingReference || (!confirmedPackage?.confirmedAt && !legacyResumeAvailable)} onClick={() => void start()} type="button">{submitting ? <CourseGenerationGlyph className="size-5" /> : <Send className="size-4" />}{submitting ? '正在提交…' : changedFailedInputs ? '按新要求生成' : '开始生成课程'}</button>
           </div>
-        </div>
+        </div> : null}
       </div> : null}
       </>}
       </div>

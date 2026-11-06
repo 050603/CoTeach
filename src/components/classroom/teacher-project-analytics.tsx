@@ -9,6 +9,7 @@ import { useProjectPracticeSummary, useProjectPracticeStudentDetail } from "@/co
 import { ProjectCollaborationTranscript, ProjectDocumentChanges } from "@/components/views/teacher/project-collaboration-transcript";
 import { TeacherContentMonitorPanel, useTeacherContentMonitor } from "@/components/views/teacher/teacher-content-monitor";
 import { AiMemberMarkdown } from "@/components/views/student/ai-member-markdown";
+import { ProcessEvaluationSummary } from "@/components/evaluation/process-evaluation-overview";
 import { TeacherOperationDrawer } from "./teacher-operation-details";
 import styles from "./teacher-project-analytics.module.css";
 
@@ -144,6 +145,7 @@ function ProjectAnalytics({ course, active, degraded, onStudentWork }: { course:
           <p className={styles.caption}>外部内容提醒需结合学生说明核实。</p>
         </section>
       </div>}
+      <ProcessEvaluationSummary course={course} active={active && tab === "overview"} />
     </section>
     {(["progress", "collaboration"] as const).map(value => <section {...panelProps(value)} key={value} ref={node => { panels.current[value] = node; }} onScroll={event => rememberScroll(value, event)}>
       {value === "collaboration" ? <div className={styles.collaborationHeader} role="group" aria-label="AI 协作汇总">

@@ -50,6 +50,65 @@
 .check input { width: 18px; height: 18px; }
 .reportDimension { padding: 14px 0; border-bottom: 1px solid #e7e5e4; }
 .reportDimension strong { display: block; }
+.processSummary { margin: 20px 0; padding: 16px; border: 1px solid var(--pbl-border, #e7e5e4); border-radius: 12px; background: var(--pbl-surface, white); }
+.processSummary > .header { margin-bottom: 10px; }
+.processSummary h3 { font-size: 16px; font-weight: 700; }
+.processOverview { min-width: 0; container: process-evaluation / inline-size; }
+.classOverview { margin: 16px 0; border: 1px solid var(--pbl-border, #e7e5e4); border-radius: 10px; padding: 0 14px; }
+.classOverview > summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 16px; min-height: 56px; padding: 10px 0; cursor: pointer; }
+.classOverview > summary strong { color: var(--pbl-teacher, #1d4ed8); font-size: 15px; }
+.classOverview > summary span { color: var(--pbl-text-muted, #57534e); font-size: 13px; }
+.classOverview > summary strong::after { content: "展开"; font-size: 12px; font-weight: 400; margin-left: 10px; }
+.classOverview[open] > summary strong::after { content: "收起"; }
+.classOverview > summary:focus-visible { outline: 2px solid var(--pbl-teacher, #1d4ed8); outline-offset: 3px; border-radius: 6px; }
+.processMetrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+.processMetric { min-height: 76px; padding: 10px 8px; text-align: left; border-radius: 8px; border-bottom: 2px solid var(--pbl-teacher-border, #bfdbfe); background: var(--pbl-teacher-soft, #eff6ff); cursor: pointer; }
+.processMetric > span { display: block; font-size: 12px; color: var(--pbl-text-muted, #57534e); }
+.processMetric > strong { display: block; margin-top: 4px; font-size: 21px; font-variant-numeric: tabular-nums; }
+.processMetric[aria-pressed="true"] { outline: 1px solid var(--pbl-teacher, #1d4ed8); }
+.processMetric:focus-visible, .statusRow:focus-visible, .histogram button:focus-visible, .unknownButton:focus-visible { outline: 2px solid var(--pbl-teacher, #1d4ed8); outline-offset: 3px; }
+.statusChart, .supportChart, .distributionSection { margin-top: 24px; }
+.statusChart h4, .supportChart h4, .distributionSection h4, .focusStudents h4 { font-weight: 700; font-size: 15px; }
+.statusRow { display: grid; grid-template-columns: 84px minmax(0, 1fr) 72px; gap: 10px; width: 100%; min-height: 44px; align-items: center; text-align: left; cursor: pointer; }
+.statusRow > strong { text-align: right; font-variant-numeric: tabular-nums; font-size: 12px; }
+.statusTrack, .dimensionTrack { height: 9px; display: block; overflow: hidden; border-radius: 12px; background: var(--pbl-bg, #f1f5f9); }
+.statusTrack i, .dimensionTrack i { display: block; height: 100%; background: var(--pbl-teacher, #1d4ed8); border-radius: inherit; }
+.supportTrack { display: flex; height: 12px; overflow: hidden; border-radius: 12px; margin: 12px 0; background: var(--pbl-bg, #f1f5f9); }
+.supportTrack [data-tone="supported"] { background: var(--pbl-teacher, #1d4ed8); }
+.supportTrack [data-tone="limited"] { background: #b38a52; }
+.supportTrack [data-tone="unknown"] { background: #cbd5e1; }
+.distributionSection > .header { margin-bottom: 6px; }
+.distributionGrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 16px; margin-top: 16px; }
+.distributionCard { min-width: 0; border: 1px solid var(--pbl-border, #e7e5e4); padding: 14px; border-radius: 10px; }
+.distributionCard h5 { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; font-size: 13px; font-weight: 700; }
+.distributionCard h5 > span { font-size: 12px; color: var(--pbl-text-muted, #57534e); white-space: nowrap; }
+.histogram { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 12px; }
+.histogram > button { min-height: 130px; display: grid; grid-template-rows: 22px 74px 24px; gap: 4px; justify-items: center; cursor: pointer; font-size: 11px; color: var(--pbl-text-muted, #57534e); border-radius: 5px; }
+.histogram strong { font-size: 13px; color: var(--pbl-text, #292524); font-variant-numeric: tabular-nums; }
+.histogram strong small { font-size: 10px; font-weight: 400; }
+.histogramTrack { display: flex; align-items: flex-end; width: min(100%, 36px); height: 74px; border-bottom: 1px solid var(--pbl-border, #e7e5e4); }
+.histogramTrack > i { display: block; width: 100%; background: var(--pbl-teacher, #1d4ed8); border-radius: 4px 4px 0 0; }
+.unknownButton { width: 100%; min-height: 44px; margin-top: 6px; padding: 7px; border-radius: 5px; background: var(--pbl-bg, #f1f5f9); color: var(--pbl-text-muted, #57534e); font-size: 12px; cursor: pointer; }
+.focusStudents { margin-top: 20px; border-top: 1px solid var(--pbl-border, #e7e5e4); padding-top: 16px; }
+.focusStudents > .header { margin-bottom: 8px; }
+.focusStudents ul { display: grid; gap: 8px; margin-top: 10px; }
+.focusStudents li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--pbl-border, #e7e5e4); }
+.focusStudents li > div { display: grid; gap: 2px; }
+.dimensionChart { margin: 18px 0; border: 1px solid var(--pbl-border, #e7e5e4); border-radius: 9px; padding: 14px; }
+.dimensionChart figcaption { display: flex; flex-wrap: wrap; gap: 4px 12px; font-weight: 700; margin-bottom: 10px; }
+.dimensionBar { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(50px, 1.3fr) 55px; gap: 12px; align-items: center; min-height: 44px; font-size: 13px; }
+.dimensionBar > strong { text-align: right; font-variant-numeric: tabular-nums; }
+.dimensionTrack[data-unknown="true"] { background: repeating-linear-gradient(135deg, var(--pbl-bg, #f1f5f9), var(--pbl-bg, #f1f5f9) 4px, var(--pbl-border, #e7e5e4) 4px, var(--pbl-border, #e7e5e4) 5px); }
+@container process-evaluation (max-width: 540px) {
+  .processMetrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 540px) {
+  .processMetrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .processSummary { padding: 12px; }
+  .dimensionBar { grid-template-columns: minmax(0, 1fr) 60px; gap: 6px 10px; padding: 8px 0; }
+  .dimensionTrack { grid-row: 2; grid-column: 1 / -1; }
+  .focusStudents li { flex-wrap: wrap; }
+}
 .evaluationWorkspace { container: evaluation-workspace / inline-size; margin-top: 24px; min-width: 0; }
 .queueControls { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-bottom: 16px; }
 .queueControls > label { flex: 1 1 180px; }

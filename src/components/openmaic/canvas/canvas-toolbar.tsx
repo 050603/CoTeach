@@ -21,6 +21,7 @@ import { useStageStore } from '@openmaic/lib/store';
 import { useI18n } from '@openmaic/lib/hooks/use-i18n';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@openmaic/components/ui/tooltip';
 import { whiteboardIdForScene } from '@openmaic/lib/api/stage-api-whiteboard';
+import { RelationshipFrameControls } from './relationship-frame-controls';
 
 export interface CanvasToolbarProps {
   readonly currentSceneIndex: number;
@@ -116,6 +117,7 @@ export function CanvasToolbar({
   const canGoPrev = currentSceneIndex > 0;
   const canGoNext = currentSceneIndex < scenesCount - 1;
   const showPlayPause = !isLiveSession;
+  const relationshipScene = useStageStore((state) => state.scenes.find((scene) => scene.id === state.currentSceneId));
 
   const whiteboardElementCount = useStageStore(
     (s) => {
@@ -175,6 +177,11 @@ export function CanvasToolbar({
       </div>
 
       <CtrlDivider />
+
+      {!whiteboardOpen && relationshipScene?.content.type === 'slide' && <RelationshipFrameControls
+        slide={relationshipScene.content.canvas} sceneId={relationshipScene.id} stageId={relationshipScene.stageId}
+        onBeforeChange={() => { if (engineState === 'playing') onPlayPause(); }}
+      />}
 
       {/* ── Center: unified playback controls ── */}
       <div className="flex-1 flex items-center justify-center min-w-0">

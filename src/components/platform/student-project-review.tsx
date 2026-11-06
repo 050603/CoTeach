@@ -82,8 +82,10 @@ export function StudentProjectReview({ course, studentId, role = 'student' }: { 
 function ProjectReviewContent({ records, archives, courseId, role }: { records: ProjectRecord[]; archives: ArchiveRecord[]; courseId: string; role: 'student' | 'teacher' }) {
   const [recordId, setRecordId] = useState<string>();
   const [archiveId, setArchiveId] = useState<string>();
+  const [requestedVersion, setRequestedVersion] = useState(() => typeof window === 'undefined' ? undefined : new URLSearchParams(window.location.search).get('versionId') || undefined);
   const record = records.find(item => item.submission.id === recordId) ?? records[0];
-  const archive = archives.find(item => item.selectionId === archiveId) ?? archives[0];
+  const archive = archives.find(item => item.selectionId === archiveId) ?? (requestedVersion ? archives.find(item => item.versionId === requestedVersion) : archives[0]);
+  if (requestedVersion && !archive) return <div className="space-y-3"><p role="alert" className="text-sm text-[var(--pbl-text-muted)]">所选作品版本暂不可用，可能尚未正式提交或不属于当前学生。</p><button type="button" className={control} onClick={() => setRequestedVersion(undefined)}>查看可用项目记录</button></div>;
   if (!record && !archive) return <p className="py-6 text-sm text-[var(--pbl-text-muted)]">本次课堂没有保存项目记录。</p>;
 
   return <div className="min-w-0 space-y-8" aria-label="项目回顾" style={role === 'teacher' ? { '--pbl-student': 'var(--pbl-teacher)', '--pbl-student-soft': 'var(--pbl-teacher-soft)', '--pbl-student-border': 'var(--pbl-border)' } as CSSProperties : undefined}>

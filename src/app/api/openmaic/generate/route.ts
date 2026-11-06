@@ -1,10 +1,12 @@
-import { CURRENT_TEACHING_ANIMATION_POLICY } from '@/lib/openmaic/teaching-animation/policy';
+import { isBackgroundCourseGenerationEnabled } from '@/lib/course-generation/capability';
+import { newCourseTeachingAnimationPolicy } from '@/lib/course-generation/animation-rollout';
+import { teachingAnimationAuthoringVersionForNewRequest } from '@/lib/openmaic/teaching-animation/policy';
 import { isTeacherRole } from "@/lib/auth/roles";
 // 课堂生成端点（SSE 流式响应）
 // 调用 OpenMAIC 原生 generateClassroom()，通过 SSE 把生成进度推送给客户端
 // 参数验证失败仍返回 JSON 错误（保持兼容），验证通过后返回 text/event-stream
 
-import { after, type NextRequest } from 'next/server';
+import { after, NextRequest } from 'next/server';
 import { generateClassroom } from '@openmaic/lib/server/classroom-generation';
 import { generateClassroomAssets } from '@openmaic/lib/server/classroom-asset-generation';
 import {
@@ -118,6 +120,7 @@ export async function POST(request: NextRequest) {
     enableWebSearch = false,
     enableImageGeneration = false,
     enableVideoGeneration = false,
+    enableInteractiveWhiteboard = true,
     enableTTS = false,
     ttsProviderId,
     ttsModelId,
@@ -140,6 +143,7 @@ export async function POST(request: NextRequest) {
     enableWebSearch?: boolean;
     enableImageGeneration?: boolean;
     enableVideoGeneration?: boolean;
+    enableInteractiveWhiteboard?: boolean;
     enableTTS?: boolean;
     ttsProviderId?: string;
     ttsModelId?: string;
@@ -167,6 +171,25 @@ export async function POST(request: NextRequest) {
       400,
       'PBL module timing must be confirmed before classroom generation',
     );
+  }
+
+  if (courseId !== undefined && (typeof courseId !== 'string' || !courseId.trim())) {
+    return apiError(API_ERROR_CODES.INVALID_REQUEST, 400, 'courseId must be a nonempty string');
+  }
+  if (courseId && isBackgroundCourseGenerationEnabled()) {
+    // Course-bound callers share authorization, source/version guards, saved
+    // requests and recovery budgets with the canonical durable endpoint. A
+    // disconnected SSE client must never own the paid generation lifetime.
+    const { POST: submitDurableGeneration } = await import('@/app/api/courses/[courseId]/generation/route');
+    const durableUrl = new URL(`/api/courses/${encodeURIComponent(courseId)}/generation`, request.url);
+    const durableRequest = new NextRequest(durableUrl, {
+      method: 'POST', headers: request.headers, body: JSON.stringify({
+        ...(body as Record<string, unknown>),
+        generationModelString: request.headers.get('x-model')?.trim()
+          || (body as { generationModelString?: string }).generationModelString,
+      }),
+    });
+    return submitDurableGeneration(durableRequest, { params: Promise.resolve({ courseId }) });
   }
 
   let baseUrl: string;
@@ -229,9 +252,13 @@ export async function POST(request: NextRequest) {
     void runBackgroundTaskAfterResponse();
   }
 
+  const teachingAnimationPolicy = newCourseTeachingAnimationPolicy();
   const generationInput = {
     whiteboardTeachingPolicy: 'reasoning-board-v1' as const,
-    teachingAnimationPolicy: CURRENT_TEACHING_ANIMATION_POLICY,
+    teachingAnimationPolicy,
+    teachingAnimationAuthoringVersion: teachingAnimationAuthoringVersionForNewRequest(teachingAnimationPolicy),
+    resourcePipelineVersion: 'section-resource-pipeline-v1' as const,
+    enableInteractiveWhiteboard: enableInteractiveWhiteboard !== false,
     generationModelString: request.headers.get('x-model')?.trim() || undefined,
     requirement,
     generationMode: generationMode === 'deep-interaction'

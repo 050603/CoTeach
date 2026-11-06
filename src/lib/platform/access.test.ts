@@ -124,6 +124,23 @@ describe('published classroom resource boundaries', () => {
     expect(mocks.versions).not.toHaveBeenCalled();
   });
 
+  it('allows an owning teacher to inspect an unadopted candidate but keeps it private from students and other teachers', async () => {
+    mocks.auth.mockResolvedValue({ claims: { role: 'teacher', sub: 'teacher' } });
+    mocks.versions.mockResolvedValueOnce([{ template: { ownerId: 'teacher' } }]);
+    expect(await authorizeLegacyClassroomRead(request, 'private-candidate')).toBeNull();
+    expect(mocks.versions).toHaveBeenLastCalledWith(expect.objectContaining({ where: {
+      snapshot: { path: ['design', 'content', 'designWorkspaceRevision', 'candidateUpdates'], array_contains: [{ classroomId: 'private-candidate' }] },
+    } }));
+    mocks.versions.mockReset(); mocks.versions.mockResolvedValue([]);
+    mocks.auth.mockResolvedValue({ claims: { role: 'teacher', sub: 'other-teacher' } });
+    expect((await authorizeLegacyClassroomRead(request, 'private-candidate'))?.status).toBe(403);
+    mocks.versions.mockClear(); mocks.raw.mockReset(); mocks.raw.mockResolvedValue([]);
+    mocks.auth.mockResolvedValue({ claims });
+    expect((await authorizeLegacyClassroomRead(request, 'private-candidate'))?.status).toBe(403);
+    expect(mocks.versions).toHaveBeenCalledOnce();
+    expect(mocks.versions.mock.calls[0][0].where).not.toHaveProperty('snapshot');
+  });
+
   it('stops on an invalid or revoked session before consulting any reference', async () => {
     mocks.auth.mockResolvedValue({ response: new Response(null, { status: 401 }) });
     expect((await authorizeLegacyClassroomRead(request, 'content'))?.status).toBe(401);

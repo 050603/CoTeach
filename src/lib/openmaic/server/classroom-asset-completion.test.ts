@@ -59,6 +59,18 @@ describe('durable classroom asset completion', () => {
     expect(mocks.status.mock.calls.some(([, state]) => state.status === 'completed')).toBe(false);
   });
 
+  it('preserves the machine recovery code and explicit TTS replacement authorization', async () => {
+    const request = input(); request.retryUnknownMediaRequestId = 'teacher-recovery-identity';
+    mocks.tts.mockRejectedValue(new Error('synthesis interrupted', {
+      cause: Object.assign(new Error('unknown paid response'), { code: 'CLASSROOM_TTS_RESULT_UNKNOWN' }),
+    }));
+    await expect(generateClassroomAssets(request)).rejects.toThrow();
+    expect(mocks.tts.mock.calls[0]?.[5]).toEqual({ retryUnknownRequestId: request.retryUnknownMediaRequestId });
+    expect(mocks.status.mock.calls.at(-1)?.[1]).toMatchObject({
+      failures: [expect.objectContaining({ type: 'tts', code: 'CLASSROOM_TTS_RESULT_UNKNOWN' })],
+    });
+  });
+
   it('rejects unfinished required images instead of creating a completed asset checkpoint', async () => {
     mocks.media.mockResolvedValue({ mediaMap: {}, failures: [{ elementId: 'gen_img_1', type: 'image', error: 'download failed' }] });
     await expect(generateClassroomAssets(input())).rejects.toThrow('未完成');

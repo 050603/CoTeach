@@ -114,6 +114,11 @@
   .pbl-platform-theme .pbl-student-course-layout { gap: 24px; padding-top: 24px; }
   .pbl-platform-theme .pbl-student-course-summary-wrap { padding-right: 0; border-right: 0; }
   .pbl-platform-theme .pbl-student-course-summary { position: static; }
+  .pbl-platform-theme .pbl-student-course-layout[data-active-tab="records"] { gap: 12px; padding-top: 12px; }
+  .pbl-platform-theme .pbl-student-course-layout[data-active-tab="records"] :is(.pbl-student-course-cover,
+    .pbl-student-course-summary-description, .pbl-student-course-progress, .pbl-course-complete-state,
+    .pbl-course-waiting-state, .pbl-student-next-task, .pbl-student-course-summary-body > a) { display: none; }
+  .pbl-platform-theme .pbl-student-course-layout[data-active-tab="records"] .pbl-student-course-summary-body { padding-top: 0; }
   .pbl-platform-theme .pbl-student-course-main { padding-left: 0; border-left: 0; }
   .pbl-platform-theme .pbl-student-course-state { width: calc(100% - 32px); margin-block: 28px; padding: 24px; }
   .pbl-platform-theme .pbl-teacher-course-metrics { flex-wrap: wrap; gap: 12px 0; }

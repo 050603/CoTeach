@@ -23,6 +23,24 @@ const legacyPblOutline: SceneOutline = {
 };
 
 describe("PBL outline fallbacks", () => {
+  it('keeps PPT guidance but removes model-authored boards when the teacher disables them', async () => {
+    let capturedSystem = '';
+    const result = await generateSceneOutlinesFromRequirements({ requirement: '讲解变量关系',
+      enableInteractiveWhiteboard: false, teachingAnimationPolicy: 'teaching-animation-v5',
+      whiteboardTeachingPolicy: 'reasoning-board-v1' }, undefined, undefined, async (system) => {
+      capturedSystem = system;
+      return JSON.stringify({ languageDirective: '中文', outlines: [{ id: 'page', type: 'slide', title: '变量关系',
+        description: '解释变量之间的关系', keyPoints: ['变量'], order: 0, teachingToolPlan: [
+          { id: 'board', tool: 'whiteboard', trigger: '推导时', purpose: '演示推导', content: ['条件'] },
+          { id: 'focus', tool: 'spotlight', trigger: '说明时', purpose: '关注依据', content: ['变量'] },
+        ] }] });
+    });
+    expect(result.success).toBe(true);
+    expect(capturedSystem).toContain('Interactive whiteboard generation is disabled');
+    expect(capturedSystem).not.toContain('视觉证据教学编排v4');
+    expect(capturedSystem).not.toContain('Reasoning whiteboard policy (reasoning-board-v1)');
+    expect(result.data?.outlines[0]?.teachingToolPlan?.map((plan) => plan.tool)).toEqual(['spotlight']);
+  });
   it("adds difficulty-based board planning only to a pinned new outline request", async () => {
     let capturedSystem = "";
     let capturedUser = "";

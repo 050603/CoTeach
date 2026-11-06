@@ -14,6 +14,15 @@ export type SpokenSourceNormalization = {
   resolvedCanonicalIds: string[];
 };
 
+/** The wrapper has a verified adopted identity, but this block was not sent.
+ * Other lookup/identity failures must never be treated as this model typo. */
+export class UnknownSpokenSourceBlockError extends Error {
+  constructor(readonly ref: string, readonly sourceBlockId: string) {
+    super(`口播段落引用未知原文：${ref}`);
+    this.name = 'UnknownSpokenSourceBlockError';
+  }
+}
+
 const nonempty = (value: unknown): value is string => typeof value === 'string' && Boolean(value.trim());
 
 function requireIdentity(block: SpokenSourceBlock, ref: string): void {
@@ -86,7 +95,10 @@ export function createSpokenSourceResolver(
 
     const suffix = ref.slice(prefix.length + 1);
     const matches = aliases.get(suffix);
-    if (!matches?.length) throw new Error(`口播段落引用未知原文：${ref}`);
+    if (!matches?.length) {
+      if (!nonempty(suffix)) throw new Error(`口播段落引用未知原文：${ref}`);
+      throw new UnknownSpokenSourceBlockError(ref, suffix);
+    }
     // Inspect every adopted suffix match before comparing the wrapper scope.
     // Filtering first could conceal an identity conflict in another source.
     requireOnePassage(matches, ref);

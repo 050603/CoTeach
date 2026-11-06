@@ -15,6 +15,7 @@ import {
   summarizeActualTeachingTools,
   findWhiteboardPlanIssues,
   teachingAnimationPlanningDecision,
+  withoutInteractiveWhiteboard,
 } from './teaching-tool-plan';
 
 function slide(patch: Partial<SceneOutline> = {}): SceneOutline {
@@ -32,6 +33,27 @@ function slide(patch: Partial<SceneOutline> = {}): SceneOutline {
 }
 
 describe('teaching tool plan', () => {
+  it('removes only whiteboard contracts, actions and animation metadata when generation is disabled', () => {
+    const plans: TeachingToolPlanItem[] = [
+      { id: 'board', tool: 'whiteboard', trigger: '推导时', purpose: '逐步演示', content: ['条件'] },
+      { id: 'focus', tool: 'spotlight', trigger: '比较时', purpose: '关注依据', content: ['依据'] },
+    ];
+    const actions: Action[] = [{ id: 'board', type: 'wb_open' }, { id: 'speech', type: 'speech', text: '原讲稿' },
+      { id: 'focus', type: 'spotlight', elementId: 'evidence' }];
+    const saved = { teachingToolPlan: plans, actions, teachingAnimations: [], whiteboards: [], whiteboard: [],
+      teachingAnimationGeneration: { stage: 'first-draft' }, teachingAnimationDiagnostics: ['旧诊断'] };
+    const result = withoutInteractiveWhiteboard(saved);
+    expect(result.teachingToolPlan).toEqual([plans[1]]);
+    expect(result.actions).toEqual(actions.slice(1));
+    expect(result).not.toHaveProperty('teachingAnimations');
+    expect(result).not.toHaveProperty('teachingAnimationGeneration');
+    expect(result).not.toHaveProperty('teachingAnimationDiagnostics');
+    expect(result).not.toHaveProperty('whiteboards');
+    expect(result).not.toHaveProperty('whiteboard');
+    expect(saved.actions).toHaveLength(3);
+    expect(saved.teachingToolPlan).toHaveLength(2);
+    expect(ensureTeachingToolPlans([slide({ teachingToolPlan: plans })], 'teaching-animation-v5', false)[0].teachingToolPlan).toEqual([expect.objectContaining(plans[1]!)]);
+  });
   it('distinguishes an undecided page from an explicit PPT plan without inventing a board from its topic', () => {
     expect(teachingAnimationPlanningDecision(slide())).toBe('unplanned');
     expect(teachingAnimationPlanningDecision(slide({ teachingToolPlan: [] }))).toBe('ppt');
@@ -40,6 +62,11 @@ describe('teaching tool plan', () => {
     expect(ensureTeachingToolPlans([slide({ teachingToolPlan: [] })], 'teaching-animation-v2')[0].teachingToolPlan).toBeUndefined();
     expect(teachingAnimationPlanningDecision(slide({ teachingToolPlan: [{ id: 'ppt', tool: 'spotlight', trigger: '回顾时', purpose: '直接关注原总结', content: ['总结'] }] }))).toBe('ppt');
     expect(teachingAnimationPlanningDecision(slide({ teachingToolPlan: [{ id: 'board', tool: 'whiteboard', trigger: '比较时', purpose: '建立比较依据', content: ['必要差异'] }] }))).toBe('animation');
+    for (const teachingSurface of ['animation', 'mixed', 'ppt'] as const) {
+      const page = slide({ teachingToolPlan: [], teachingBrief: { schemaVersion: 1,
+        teachingPlan: { teachingSurface } } as SceneOutline['teachingBrief'] });
+      expect(teachingAnimationPlanningDecision(page)).toBe(teachingSurface === 'ppt' ? 'ppt' : 'animation');
+    }
   });
   it('preserves semantic plan contents without truncating them to six items', () => {
     const content = Array.from({ length: 8 }, (_, i) => `完整要点${i}`);

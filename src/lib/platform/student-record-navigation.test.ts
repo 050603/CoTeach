@@ -31,6 +31,12 @@ describe("student record navigation", () => {
     expect(resolveStudentSelection([], { ...defaultStudentNavigation, student: "enrollment-23" })).toEqual({ selected: null, index: -1 });
   });
 
+  it("preserves classroom drill-down and the learning journey on reload", () => {
+    const state = readStudentNavigation(new URLSearchParams("student=enrollment-2&tab=journey&classroom=run-2"));
+    expect(state).toMatchObject({ student: "enrollment-2", tab: "journey", classroom: "run-2", view: "detail" });
+    expect(readStudentNavigation(new URLSearchParams(studentNavigationQuery(state)))).toEqual(state);
+  });
+
   it("combines text, activity status and attention without changing the source list or completion denominator", () => {
     const sourceIds = students.map(student => student.enrollmentId);
     const result = filterStudentRecords(students, { ...defaultStudentNavigation, query: "ACCOUNT-2", activityId: "form", status: "not_started", attention: "incomplete_open_activity", sort: "completion" });

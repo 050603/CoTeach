@@ -5,16 +5,21 @@ import { TEACHING_BLUEPRINT_COMPILED_BRIEF_VERSION } from '../generation/teachin
 import { REFERENCE_LECTURE_TYPOGRAPHY } from '../generation/slide-presentation-typography';
 import type { GeneratedSlideContent, SceneOutline } from '../types/generation';
 import type { Scene } from '../types/stage';
-import { MANUSCRIPT_VISUAL_ACTION_VERSION, REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION, DEMONSTRATION_MANUSCRIPT_VISUAL_ACTION_VERSION, TEACHING_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION } from '../generation/manuscript-visual-actions';
+import { MANUSCRIPT_VISUAL_ACTION_VERSION, PPT_ONLY_VISUAL_ACTION_VERSION, REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION, DEMONSTRATION_MANUSCRIPT_VISUAL_ACTION_VERSION, TEACHING_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_RESILIENT_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_SINGLE_PASS_ANIMATION_VISUAL_ACTION_VERSION } from '../generation/manuscript-visual-actions';
 import { SEMANTIC_PAGE_CAPACITY_VERSION, type SemanticPageCapacityAssessment } from '../generation/semantic-page-capacity';
 import type { SlideSpatialBudget } from '../generation/slide-spatial-types';
 import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-types';
 import type { FigureSequenceContract } from '@/lib/textbook/course-visual-binding';
 import type { SlidePresentationItem } from '@openmaic/dsl';
+import { runWithGenerationPerformance, type GenerationPerformanceSnapshot } from '@/lib/course-generation/performance';
+import { createGenerationSchedulingController } from '@/lib/course-generation/scheduling-controller';
+import { runWithGenerationExecution } from '@/lib/course-generation/execution-context';
 import { DEFAULT_PBL_COURSE_CONFIG } from '@/lib/pbl-course-config';
 import * as sourceGrounding from '../generation/source-grounding';
 import { restoreSourceContentCheckpoint, type SourceContentRecoveryCheckpoint } from '@/lib/course-generation/source-content-acceptance';
 import { hasCompleteGenerationOutlineCoverage, resolveGenerationOutlineSelection } from '@/lib/course-generation/generation-scope';
+import { animationManuscriptFingerprint } from '../teaching-animation/resource';
+import type { TeachingAnimationResource } from '../teaching-animation/types';
 
 const mocks = vi.hoisted(() => ({
   ai: vi.fn(),
@@ -35,13 +40,21 @@ const mocks = vi.hoisted(() => ({
   contentInput: vi.fn(),
   capacityAssessment: vi.fn(),
   callContext: vi.fn(),
+  mediaGeneration: vi.fn(),
+  speechGeneration: vi.fn(),
+  replaceMedia: vi.fn(),
+  animationPoster: vi.fn(),
+}));
+vi.mock('./animation-slide-poster', () => ({ createTeachingAnimationPosterSlide: mocks.animationPoster,
+  isTeachingAnimationPosterSlide: (slide: GeneratedSlideContent) => slide.elements.length === 1
+    && slide.elements[0].type === 'image' && slide.elements[0].id.endsWith(':animation-final-frame'),
 }));
 // Default authoring remains the real native generator. A legacy/explicit-flow
 // compiler output can be supplied only by the continuation integration case.
 vi.mock('../generation/scene-generator', async (original) => {
   const actual = await original<typeof import('../generation/scene-generator')>();
   return { ...actual, generateSceneContent: async (...args: Parameters<typeof actual.generateSceneContent>) => {
-    mocks.contentInput(args[0], args[2]);
+    await mocks.contentInput(args[0], args[2]);
     const failure = mocks.contentFailure(args[0]);
     if (failure) { args[2]?.onFailure?.(failure); return null; }
     const generated = await actual.generateSceneContent(...args);
@@ -63,7 +76,10 @@ vi.mock('./course-generation-ai-call', () => ({
   withCourseGenerationAiCallContext: (aiCall: unknown, context: unknown) => mocks.callContext(aiCall, context) ?? aiCall,
 }));
 vi.mock('./classroom-media-readiness', () => ({ assertRequestedClassroomMediaProviders: () => {} }));
-vi.mock('./classroom-media-generation', () => ({ resolveServerTtsTimingSelection: () => ({ providerId: 'qwen-tts', modelId: 'qwen3-tts-flash', voiceId: 'Serena', language: 'zh-CN', speed: 1 }) }));
+vi.mock('./classroom-media-generation', () => ({
+  resolveServerTtsTimingSelection: () => ({ providerId: 'qwen-tts', modelId: 'qwen3-tts-flash', voiceId: 'Serena', language: 'zh-CN', speed: 1 }),
+  generateMediaForClassroom: mocks.mediaGeneration, generateTTSForClassroom: mocks.speechGeneration, replaceMediaPlaceholders: mocks.replaceMedia,
+}));
 vi.mock('./classroom-storage', () => ({ persistClassroom: mocks.persist }));
 vi.mock('./provider-config', async (original) => ({ ...await original<typeof import('./provider-config')>(), getClassroomSceneConcurrency: () => 1 }));
 vi.mock('../generation/slide-spatial-plan', () => ({ prepareCourseSlideSpatialPlans: mocks.prepare, getSlideSpatialSketch: mocks.sketch }));
@@ -225,6 +241,65 @@ function completedPageStore() {
   } };
 }
 
+function animationPageFixture() {
+  const fixture = sourceFixture();
+  const page = fixture.page;
+  page.teachingBrief!.manuscript = { sectionId: 'source-section', segmentIds: ['animation-speech'] };
+  page.teachingBrief!.teachingPlan = { ...page.teachingBrief!.teachingPlan!, teachingSurface: 'animation' };
+  const text = '先观察学生的认知能力。比较项目任务的复杂程度。根据认知能力调整任务。讲解完成。';
+  const teachingManuscripts = [{ sectionId: 'source-section', segments: [{ id: 'animation-speech', text }] }];
+  const at = (quote: string) => ({ speechId: 'animation-speech', speechAnchor: { quote, occurrence: 0 } });
+  const resource: TeachingAnimationResource = { kind: 'teaching-animation', version: 1, id: 'model-animation',
+    title: '认知能力与任务复杂度', question: '如何选择项目任务的复杂程度？', rationale: '比较学生认知与任务要求的关系',
+    sourceBasis: [sourceLabels[1]], visualIdea: '对照认知能力和任务复杂度', width: 1280, height: 720,
+    manuscriptFingerprint: animationManuscriptFingerprint([{ id: 'animation-speech', text }]),
+    layers: [{ id: 'ability', kind: 'text', text: '学生的认知能力', label: '选择依据', fontSize: 32, width: 500, height: 64 },
+      { id: 'task', kind: 'text', text: '调整任务复杂程度', label: '任务选择', fontSize: 32, width: 500, height: 64 }],
+    beats: [{ id: 'observe', goal: '观察认知能力', explanation: '先确定学生认知能力', durationMs: 600,
+      ...at('先观察学生的认知能力'), poses: [{ layerId: 'ability', x: 50, y: 90 }] },
+    { id: 'compare', goal: '比较任务复杂程度', explanation: '将任务要求与认知能力对照', durationMs: 600,
+      ...at('比较项目任务的复杂程度'), poses: [{ layerId: 'ability', x: 50, y: 90 }, { layerId: 'task', x: 650, y: 90 }] },
+    { id: 'conclude', goal: '选择合适任务', explanation: '依据认知能力调整任务复杂程度', durationMs: 600,
+      ...at('根据认知能力调整任务'), poses: [{ layerId: 'ability', x: 50, y: 90 }, { layerId: 'task', x: 650, y: 90 }] }],
+    exit: at('讲解完成') };
+  const poster: GeneratedSlideContent = { elements: [{ id: `${page.id}:animation-final-frame`, type: 'image',
+    src: 'data:image/png;base64,ZmluYWwtZnJhbWU=', left: 0, top: 0, width: 1000, height: 562.5, rotate: 0, fixedRatio: true }] };
+  return { ...fixture, teachingManuscripts, resource, poster };
+}
+
+function quizAnimationOverlapFixture() {
+  const fixture = animationPageFixture();
+  // The real slide body and immutable manuscript are available independently
+  // of its animation author; no future poster or outline text stands in for them.
+  delete fixture.page.teachingBrief!.teachingPlan!.teachingSurface;
+  const check: SceneOutline = { id: 'animation-overlap-check', type: 'quiz', title: '任务复杂度小测',
+    description: '判断调整任务复杂程度的实际依据', keyPoints: ['学生认知能力'], order: 1,
+    lectureSectionId: fixture.page.lectureSectionId, knowledgePointIds: ['evidence'],
+    quizConfig: { questionCount: 1, difficulty: 'medium', questionTypes: ['single'] },
+    timingPlan: { studentActivitySec: 30, transitionSec: 3 } as SceneOutline['timingPlan'] };
+  const next = { ...capacityPage('animation-overlap-next', 'next-section'), title: '核对原始出处', order: 2 };
+  next.teachingBrief!.manuscript = { sectionId: 'next-section', segmentIds: ['next-opening'] };
+  const nextSpeech = '接下来核对原始出处，判断证据是否独立。';
+  const teachingManuscripts = [...fixture.teachingManuscripts,
+    { sectionId: 'next-section', segments: [{ id: 'next-opening', text: nextSpeech }] }];
+  const response = (system: string, prompt: string) => {
+    if (system.includes('INDEPENDENT_TEACHING_ANIMATION_V1')) {
+      const { pageId } = JSON.parse(prompt) as { pageId: string };
+      return JSON.stringify({ pageId, cues: [], teachingAnimations: pageId === fixture.page.id ? [fixture.resource] : [] });
+    }
+    if (system.includes('# Quiz Narration Generator')) return JSON.stringify({ questions: [{ id: 'overlap-q1', type: 'single',
+      question: '调整项目任务复杂程度首先依据什么？', options: [{ value: 'a', label: '学生认知能力' }, { value: 'b', label: '软件界面颜色' }],
+      answer: 'a', knowledgePointIds: ['evidence'], analysis: '应根据学生认知能力调整项目任务复杂程度。' }], phaseNarration: [
+      { type: 'text', phase: 'intro', content: '请独立判断任务复杂度的选择依据。' },
+      { type: 'text', phase: 'review-guidance', content: '提交后核对认知能力与任务要求之间的关系。' },
+      { type: 'text', phase: 'handoff', content: '接下来核对原始出处。' },
+    ] });
+    return JSON.stringify(authoredContent);
+  };
+  return { ...fixture, check, next, nextSpeech, teachingManuscripts, response,
+    outlines: [fixture.page, check, next] };
+}
+
 function sourceCheckpointStore() {
   const checkpoints = new Map<string, SourceContentRecoveryCheckpoint>();
   return { checkpoints, callbacks: {
@@ -307,16 +382,33 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
       ['teaching-animation-v2', TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION],
       ['teaching-animation-v3', TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION],
       ['teaching-animation-v4', TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION],
+      ['teaching-animation-v5', TEACHING_RESILIENT_ANIMATION_VISUAL_ACTION_VERSION],
+      ['teaching-animation-v6', TEACHING_SINGLE_PASS_ANIMATION_VISUAL_ACTION_VERSION],
     ] as const;
     for (const [teachingAnimationPolicy, version] of versions) {
       expect(resolveManuscriptVisualActionVersion({ teachingAnimationPolicy,
         whiteboardTeachingPolicy: 'reasoning-board-v1', whiteboardDemonstrationPolicy: 'demonstration-board-v1' })).toBe(version);
+      expect(resolveManuscriptVisualActionVersion({ teachingAnimationPolicy,
+        teachingAnimationAuthoringVersion: 'planned-first-pass-v1' })).toBe(`${version}:planned-first-pass-v1`);
+      expect(resolveManuscriptVisualActionVersion({ teachingAnimationPolicy,
+        teachingAnimationAuthoringVersion: 'planned-first-pass-v2' })).toBe(`${version}:planned-first-pass-v2`);
+      expect(resolveManuscriptVisualActionVersion({ teachingAnimationPolicy,
+        teachingAnimationAuthoringVersion: 'planned-ppt-routing-v1' })).toBe(`${version}:planned-ppt-routing-v1`);
     }
     expect(new Set(versions.map(([, version]) => version)).size).toBe(versions.length);
+    expect(resolveManuscriptVisualActionVersion({ enableInteractiveWhiteboard: false,
+      teachingAnimationPolicy: 'teaching-animation-v5' })).toBe(PPT_ONLY_VISUAL_ACTION_VERSION);
+    expect(versions.some(([, version]) => version === (PPT_ONLY_VISUAL_ACTION_VERSION as string))).toBe(false);
   });
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.ai.mockReset();
+    mocks.contentInput.mockReset();
+    mocks.animationPoster.mockReset();
+    mocks.narrationInput.mockReset();
+    mocks.mediaGeneration.mockReset().mockResolvedValue({ mediaMap: {}, failures: [] });
+    mocks.speechGeneration.mockReset().mockResolvedValue(undefined);
+    mocks.replaceMedia.mockReset();
     mocks.compiledContinuation.mockReset();
     mocks.contentFailure.mockReset();
     mocks.capacityAssessment.mockReset();
@@ -375,6 +467,119 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     mocks.persist.mockImplementation(async (value: { id: string }) => ({ id: value.id, createdAt: '2026-09-14T00:00:00Z' }));
   });
 
+  it('authors only the animation for full-animation pages and persists its final static frame', async () => {
+    const { page, sourceOptions, teachingManuscripts, resource, poster } = animationPageFixture();
+    const stages = capacityStageStore(), completed = completedPageStore();
+    mocks.ai.mockResolvedValue(JSON.stringify({ pageId: page.id, cues: [], teachingAnimations: [resource] }));
+    mocks.animationPoster.mockResolvedValue(poster);
+    const configured = { ...input, teachingAnimationPolicy: 'teaching-animation-v1' as const };
+    const options = { preparedOutlines: [page], ...sourceOptions, teachingManuscripts,
+      ...stages.callbacks, ...completed.callbacks };
+    const first = await generateClassroom(configured, options);
+    expect(first.scenes[0]!.teachingSurface).toBe('animation');
+    expect(mocks.ai).toHaveBeenCalledOnce();
+    expect(mocks.contentInput).not.toHaveBeenCalled();
+    expect(mocks.capacityAssessment).not.toHaveBeenCalled();
+    expect(mocks.layout).not.toHaveBeenCalled();
+    expect(mocks.animationPoster).toHaveBeenCalledWith(expect.objectContaining({ outline: expect.objectContaining({ id: page.id }),
+      resources: first.scenes[0]!.teachingAnimations }));
+    expect(first.scenes[0]!.content).toMatchObject({ type: 'slide', canvas: poster });
+    expect(stages.stages.get(`${page.id}:content`)!.payload).toMatchObject({ content: poster,
+      teachingAnimationFingerprint: fingerprintGenerationValue(first.scenes[0]!.teachingAnimations) });
+    expect(first.scenes[0]!.actions!.filter((action) => action.type === 'speech').map((action) => action.text))
+      .toEqual(teachingManuscripts[0].segments.map((segment) => segment.text));
+    mocks.ai.mockClear(); mocks.animationPoster.mockClear();
+    const resumed = await generateClassroom(configured, options);
+    expect(mocks.ai).not.toHaveBeenCalled();
+    expect(mocks.animationPoster).not.toHaveBeenCalled();
+    expect(resumed.scenes[0]!.content).toEqual(first.scenes[0]!.content);
+  });
+
+  it('retries only the final-frame capture after a screenshot failure and reuses a saved poster without complete scenes', async () => {
+    const { page, sourceOptions, teachingManuscripts, resource, poster } = animationPageFixture();
+    const stages = capacityStageStore(), onSceneCompleted = vi.fn();
+    mocks.ai.mockResolvedValue(JSON.stringify({ pageId: page.id, cues: [], teachingAnimations: [resource] }));
+    mocks.animationPoster.mockRejectedValueOnce(new Error('final frame browser unavailable')).mockResolvedValue(poster);
+    const configured = { ...input, teachingAnimationPolicy: 'teaching-animation-v1' as const };
+    const options = { preparedOutlines: [page], ...sourceOptions, teachingManuscripts, ...stages.callbacks, onSceneCompleted };
+    await expect(generateClassroom(configured, options)).rejects.toThrow('final frame browser unavailable');
+    expect(stages.stages.get(`${page.id}:actions`)!.payload).toMatchObject({ teachingAnimations: [expect.any(Object)],
+      teachingAnimationGeneration: { stage: 'complete' } });
+    expect(stages.stages.has(`${page.id}:content`)).toBe(false);
+    expect(onSceneCompleted).not.toHaveBeenCalled();
+    mocks.ai.mockClear();
+    const resumed = await generateClassroom(configured, options);
+    expect(mocks.ai).not.toHaveBeenCalled();
+    expect(resumed.scenes[0]!.content).toMatchObject({ type: 'slide', canvas: poster });
+    expect(mocks.animationPoster).toHaveBeenCalledTimes(2);
+    mocks.animationPoster.mockClear();
+    await generateClassroom(configured, options);
+    expect(mocks.ai).not.toHaveBeenCalled();
+    expect(mocks.animationPoster).not.toHaveBeenCalled();
+    expect(mocks.contentInput).not.toHaveBeenCalled();
+  });
+
+  it('preserves the animation draft and reports a technical error when a full-animation page has no playable resource', async () => {
+    const { page, sourceOptions, teachingManuscripts } = animationPageFixture();
+    const stages = capacityStageStore(), onSceneCompleted = vi.fn();
+    mocks.ai.mockResolvedValue(JSON.stringify({ pageId: page.id, cues: [], teachingAnimations: [] }));
+    await expect(generateClassroom({ ...input, teachingAnimationPolicy: 'teaching-animation-v1' },
+      { preparedOutlines: [page], ...sourceOptions, teachingManuscripts, ...stages.callbacks, onSceneCompleted }))
+      .rejects.toThrow('缺少可播放的动画');
+    expect(stages.stages.get(`${page.id}:actions`)!.payload).toMatchObject({ teachingAnimations: [],
+      teachingAnimationGeneration: { stage: 'first-draft' } });
+    expect(stages.stages.has(`${page.id}:content`)).toBe(false);
+    expect(onSceneCompleted).not.toHaveBeenCalled();
+    expect(mocks.contentInput).not.toHaveBeenCalled();
+    expect(mocks.animationPoster).not.toHaveBeenCalled();
+  });
+
+  it('uses execution order for the final frame and retains that resource identity across stage recovery', async () => {
+    const { page, sourceOptions, teachingManuscripts, resource, poster } = animationPageFixture();
+    const early = { ...structuredClone(resource), title: '前半段', beats: resource.beats.slice(0, 2),
+      exit: resource.beats[2] };
+    const late = { ...structuredClone(resource), title: '后半段', beats: resource.beats.slice(2) };
+    const stages = capacityStageStore();
+    mocks.ai.mockResolvedValue(JSON.stringify({ pageId: page.id, cues: [], teachingAnimations: [late, early] }));
+    mocks.animationPoster.mockResolvedValue(poster);
+    const options = { preparedOutlines: [page], ...sourceOptions, teachingManuscripts, ...stages.callbacks };
+    const configured = { ...input, teachingAnimationPolicy: 'teaching-animation-v1' as const };
+    const first = await generateClassroom(configured, options);
+    expect(first.scenes[0]!.teachingAnimations?.map(({ title }) => title)).toEqual(['前半段', '后半段']);
+    expect(mocks.animationPoster.mock.calls[0][0].resources.map((animation: TeachingAnimationResource) => animation.title))
+      .toEqual(['前半段', '后半段']);
+    mocks.ai.mockClear(); mocks.animationPoster.mockClear();
+    const resumed = await generateClassroom(configured, options);
+    expect(resumed.scenes[0]!.teachingAnimations).toEqual(first.scenes[0]!.teachingAnimations);
+    expect(mocks.ai).not.toHaveBeenCalled();
+    expect(mocks.animationPoster).not.toHaveBeenCalled();
+  });
+
+  it.each(['ppt', 'mixed', undefined] as const)('keeps ordinary PPT authoring for teachingSurface=%s', async (teachingSurface) => {
+    const { page, sourceOptions, teachingManuscripts } = animationPageFixture();
+    page.teachingBrief!.teachingPlan!.teachingSurface = teachingSurface;
+    mocks.ai.mockImplementation(async (system: string) => system.includes('INDEPENDENT_TEACHING_ANIMATION_V1')
+      ? JSON.stringify({ pageId: page.id, cues: [], teachingAnimations: [] }) : JSON.stringify(authoredContent));
+    const result = await generateClassroom({ ...input, teachingAnimationPolicy: 'teaching-animation-v1' },
+      { preparedOutlines: [page], ...sourceOptions, teachingManuscripts });
+    expect(mocks.contentInput).toHaveBeenCalledOnce();
+    expect(mocks.animationPoster).not.toHaveBeenCalled();
+    expect(result.scenes[0]!.content).toMatchObject({ type: 'slide', canvas: { elements: expect.arrayContaining([
+      expect.objectContaining({ type: 'text' }),
+    ]) } });
+  });
+
+  it.each([false, undefined] as const)('keeps PPT generation when the animation surface is inactive (enabled=%s)', async (enabled) => {
+    const { page, sourceOptions, teachingManuscripts } = animationPageFixture();
+    mocks.ai.mockImplementation(async (system: string) => system.includes('MANUSCRIPT_VISUAL_ACTIONS_V3')
+      ? JSON.stringify({ pageId: page.id, cues: [] }) : JSON.stringify(authoredContent));
+    await generateClassroom({ ...input, ...(enabled === false ? { enableInteractiveWhiteboard: false,
+      teachingAnimationPolicy: 'teaching-animation-v1' as const } : {}) },
+    { preparedOutlines: [page], ...sourceOptions, teachingManuscripts });
+    expect(mocks.contentInput).toHaveBeenCalledOnce();
+    expect(mocks.animationPoster).not.toHaveBeenCalled();
+  });
+
   // The first case includes cold Chromium/font measurement before authoring.
   // Let it finish before the next case resets the shared provider mocks.
   it.each([false, true])('persists the original before one section render patch and resumes without more authoring (failure=%s)', async (failure) => {
@@ -431,6 +636,42 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     expect(patchCalls).toBe(1);
     expect(mocks.ai.mock.calls.filter(([system]) => !system.includes('MANUSCRIPT_VISUAL_ACTIONS_V3'))).toHaveLength(contentRequests);
   }, 30_000);
+
+  it('preserves the whiteboard opt-out through fresh output and stage or completed-page restoration', async () => {
+    const { page, sourceOptions } = sourceFixture();
+    page.teachingBrief!.manuscript = { sectionId: 'source-section', segmentIds: ['speech'] };
+    page.teachingToolPlan = [{ id: 'board', tool: 'whiteboard', trigger: '解释时', purpose: '演示关系', content: ['关系'], required: true }];
+    const text = '完整原讲稿，保留实际教学解释。';
+    const stages = capacityStageStore();
+    mocks.ai.mockImplementation(async (system: string, prompt: string) => {
+      if (!system.includes('MANUSCRIPT_VISUAL_ACTIONS_V3')) return JSON.stringify(authoredContent);
+      const request = JSON.parse(prompt);
+      return JSON.stringify({ pageId: request.pageId, cues: [], whiteboards: [{ invalid: 'ignored' }], teachingAnimations: [{ invalid: 'ignored' }] });
+    });
+    const options: GenerateClassroomOptions = { preparedOutlines: [page], ...sourceOptions,
+      teachingManuscripts: [{ sectionId: 'source-section', segments: [{ id: 'speech', text }] }], ...stages.callbacks };
+    const disabledInput = { ...input, enableInteractiveWhiteboard: false, teachingAnimationPolicy: 'teaching-animation-v5' as const,
+      whiteboardTeachingPolicy: 'reasoning-board-v1' as const };
+    const first = await generateClassroom(disabledInput, options);
+    const check = (result: typeof first) => {
+      expect(result.scenes[0]!.actions?.some((action) => action.type.startsWith('wb_'))).toBe(false);
+      expect(result.scenes[0]!.actions?.filter((action) => action.type === 'speech')).toEqual([{ id: 'speech', type: 'speech', text }]);
+      expect(result.scenes[0]!).not.toHaveProperty('teachingAnimations');
+      expect(result.scenes[0]!.teachingToolPlan ?? []).toEqual([]);
+      expect(result.scenes[0]!).not.toHaveProperty('whiteboards');
+      expect(result.scenes[0]!.visualActionRevision).toBe(PPT_ONLY_VISUAL_ACTION_VERSION);
+      expect(result.assetContext.outlines[0]!.teachingToolPlan).toEqual([]);
+    };
+    check(first);
+    expect(mocks.ai.mock.calls.some(([system]) => system.includes('INDEPENDENT_TEACHING_'))).toBe(false);
+    const calls = mocks.ai.mock.calls.length;
+    check(await generateClassroom(disabledInput, options));
+    expect(mocks.ai).toHaveBeenCalledTimes(calls);
+    const pollutedCheckpoint: Scene = { ...first.scenes[0]!, teachingAnimations: [], whiteboards: [],
+      teachingToolPlan: page.teachingToolPlan, actions: [{ id: 'old-board', type: 'wb_open' }, ...first.scenes[0]!.actions!] };
+    check(await generateClassroom(disabledInput, { ...options, loadSceneCheckpoint: () => pollutedCheckpoint }));
+    expect(mocks.ai).toHaveBeenCalledTimes(calls);
+  });
 
   it('persists progressive board contracts with the verbatim manuscript and restores without authoring', async () => {
     const { page, sourceOptions } = sourceFixture();
@@ -532,6 +773,560 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     expect(resumed.scenes[0]!.actions!.filter((action) => action.type === 'speech').map((action) => action.text)).toEqual([text]);
     expect(mocks.narrationInput).not.toHaveBeenCalled();
     expect(pinnedInput.whiteboardTeachingPolicy).toBe(reasoning ? 'reasoning-board-v1' : undefined);
+  });
+
+  it('authors a complete section before later content returns and preserves the previous actual narration on resume', async () => {
+    const first = capacityPage('incremental-first', 'first-section');
+    const peer = { ...capacityPage('incremental-peer', 'first-section'), order: 1 };
+    const later = { ...capacityPage('incremental-later', 'later-section'), order: 2 };
+    const stages = capacityStageStore(); const complete = completedPageStore();
+    let releasePeer!: () => void; let releaseLater!: () => void;
+    const peerGate = new Promise<void>(resolve => { releasePeer = resolve; });
+    const laterGate = new Promise<void>(resolve => { releaseLater = resolve; });
+    const returned = new Set<string>();
+    mocks.contentInput.mockImplementation(async (page: SceneOutline) => {
+      if (page.id === peer.id) await peerGate;
+      if (page.id === later.id) await laterGate;
+      returned.add(page.id);
+    });
+    mocks.ai.mockImplementation(async (system: string, prompt: string) => {
+      if (system.includes('Section teaching narration')) {
+        const pages = JSON.parse(prompt) as Array<{ outline: SceneOutline }>;
+        return JSON.stringify([{ type: 'text', content: `${pages[0]!.outline.lectureSectionId}的实际完整讲稿。` }]);
+      }
+      return JSON.stringify(authoredContent);
+    });
+    const options = { preparedOutlines: [first, peer, later], ...stages.callbacks, ...complete.callbacks };
+    const pending = generateClassroom({ ...input, resourcePipelineVersion: 'section-resource-pipeline-v1' }, options);
+    try {
+      await vi.waitFor(() => expect(mocks.contentInput.mock.calls.some(([page]) => page.id === peer.id)).toBe(true), { timeout: 10_000 });
+      expect(mocks.narrationInput).not.toHaveBeenCalled();
+      releasePeer();
+      await vi.waitFor(() => expect(stages.stages.has(`${peer.id}:narration`)).toBe(true), { timeout: 10_000 });
+      expect(returned.has(later.id)).toBe(false);
+      expect(mocks.narrationInput.mock.calls[0]![0].pages.map((page: { outline: SceneOutline }) => page.outline.id)).toEqual([first.id, peer.id]);
+    } finally { releasePeer(); releaseLater(); await pending.catch(() => undefined); }
+    const result = await pending;
+    expect(mocks.narrationInput).toHaveBeenCalledTimes(2);
+    expect(mocks.narrationInput.mock.calls[1]![0].previousSectionActualNarration).toEqual([
+      'first-section的实际完整讲稿。', 'first-section的实际完整讲稿。',
+    ]);
+    expect(result.scenes.map(scene => scene.outlineId)).toEqual([first.id, peer.id, later.id]);
+    mocks.ai.mockClear(); mocks.narrationInput.mockClear();
+    const resumed = await generateClassroom({ ...input, resourcePipelineVersion: 'section-resource-pipeline-v1' },
+      { ...options, preparedOutlines: result.assetContext.outlines });
+    expect(mocks.ai).not.toHaveBeenCalled();
+    expect(resumed.scenes.map(scene => scene.actions)).toEqual(result.scenes.map(scene => scene.actions));
+  }, 30_000);
+
+  it.each(['first', 'later'] as const)('freezes %s-section continuations before their narration without invalidating stable earlier speech', async (splitSection) => {
+    const first = capacityPage('pagination-first', 'first-section');
+    const later = { ...capacityPage('pagination-later', 'later-section'), order: 1 };
+    const stages = capacityStageStore(); const complete = completedPageStore();
+    let releaseLater!: () => void;
+    const gate = new Promise<void>(resolve => { releaseLater = resolve; });
+    mocks.contentInput.mockImplementation(async (page: SceneOutline) => { if (page.id === later.id) await gate; });
+    mocks.compiledContinuation.mockImplementation((generated: GeneratedSlideContent, page: SceneOutline) => {
+      if (page.id !== (splitSection === 'first' ? first.id : later.id)) return generated;
+      return { ...generated, teachingText: ['首遍证据'], continuationPages: [{
+        ...generated, teachingText: ['续页保留完整条件与推理'], elements: [{
+          id: `${page.id}-continuation`, type: 'text', left: 60, top: 140, width: 880, height: 100,
+          content: '<p style="font-size:24px">续页保留完整条件与推理</p>', rotate: 0,
+        }], contentBindings: [{ sourceContentId: 'continuation-source', elementId: `${page.id}-continuation` }],
+      }] };
+    });
+    mocks.ai.mockImplementation(async (system: string) => system.includes('Section teaching narration')
+      ? JSON.stringify([{ type: 'text', content: '本节完整讲解保留来源条件。' }]) : JSON.stringify(authoredContent));
+    const pending = generateClassroom({ ...input, resourcePipelineVersion: 'section-resource-pipeline-v1' }, {
+      preparedOutlines: [first, later], ...stages.callbacks, ...complete.callbacks,
+    });
+    try {
+      await vi.waitFor(() => expect(mocks.contentInput.mock.calls.some(([page]) => page.id === later.id)).toBe(true), { timeout: 10_000 });
+      if (splitSection === 'first') expect(mocks.narrationInput).not.toHaveBeenCalled();
+      else await vi.waitFor(() => expect(stages.stages.has(`${first.id}:narration`)).toBe(true), { timeout: 10_000 });
+    } finally { releaseLater(); await pending.catch(() => undefined); }
+    const result = await pending;
+    const expected = splitSection === 'first' ? [first.id, `${first.id}--continuation-2`, later.id]
+      : [first.id, later.id, `${later.id}--continuation-2`];
+    expect(result.scenes.map(scene => scene.outlineId)).toEqual(expected);
+    expect(mocks.narrationInput).toHaveBeenCalledTimes(2);
+    const expanded = mocks.narrationInput.mock.calls.find(([section]) => section.sectionId === `${splitSection}-section`)![0];
+    const parent = splitSection === 'first' ? first : later;
+    expect(expanded.pages.map((page: { outline: SceneOutline }) => page.outline.id)).toEqual([parent.id, `${parent.id}--continuation-2`]);
+    expect(stages.stages.has(`${parent.id}--continuation-2:content`)).toBe(true);
+    mocks.ai.mockClear();
+    const restored = await generateClassroom({ ...input, resourcePipelineVersion: 'section-resource-pipeline-v1' }, {
+      preparedOutlines: result.assetContext.outlines, ...stages.callbacks, ...complete.callbacks,
+    });
+    expect(mocks.ai).not.toHaveBeenCalled();
+    expect(restored.scenes.map(scene => scene.actions)).toEqual(result.scenes.map(scene => scene.actions));
+  });
+
+  it('drains an active frozen-page author before surfacing a synchronous continuation expansion failure', async () => {
+    const first = capacityPage('drain-first', 'frozen-section');
+    first.teachingBrief!.manuscript = { sectionId: 'frozen-section', segmentIds: ['saved-speech'] };
+    const broken = { ...capacityPage('drain-broken', 'broken-section'), order: 1 };
+    const stages = capacityStageStore(); const complete = completedPageStore();
+    let releaseAuthor!: () => void; let authorSettled = false;
+    const authorGate = new Promise<void>(resolve => { releaseAuthor = resolve; });
+    mocks.ai.mockImplementation(async (system: string, prompt: string) => {
+      if (system.includes('MANUSCRIPT_VISUAL_ACTIONS_V3')) {
+        await authorGate; authorSettled = true;
+        return JSON.stringify({ pageId: JSON.parse(prompt).pageId, cues: [], whiteboards: [] });
+      }
+      return JSON.stringify(authoredContent);
+    });
+    mocks.compiledContinuation.mockImplementation((generated: GeneratedSlideContent, page: SceneOutline) => page.id === broken.id
+      ? { ...generated, continuationPages: [{ elements: [], teachingText: [] }] } : generated);
+    let settled = false;
+    const pending = generateClassroom({ ...input, resourcePipelineVersion: 'section-resource-pipeline-v1' }, {
+      preparedOutlines: [first, broken], teachingManuscripts: [{ sectionId: 'frozen-section', segments: [
+        { id: 'saved-speech', text: '已确认的完整原讲稿。' },
+      ] }], ...stages.callbacks, ...complete.callbacks,
+    });
+    void pending.then(() => { settled = true; }, () => { settled = true; });
+    try {
+      await vi.waitFor(() => expect(stages.stages.has(`${broken.id}:content`)).toBe(true), { timeout: 10_000 });
+      expect(settled).toBe(false); expect(authorSettled).toBe(false);
+    } finally { releaseAuthor(); await pending.catch(() => undefined); }
+    await expect(pending).rejects.toThrow('缺少教学内容分组');
+    expect(authorSettled).toBe(true);
+    expect(complete.pages.has(first.id)).toBe(true);
+    expect(mocks.persist).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it('persists an in-flight section response before reporting later content failure and starts no downstream page author', async () => {
+    const first = capacityPage('section-drain-first', 'first-section');
+    const later = { ...capacityPage('section-drain-later', 'later-section'), order: 1 };
+    const stages = capacityStageStore(); const complete = completedPageStore(); const raw = visualRawCheckpointStore();
+    let releaseNarration!: () => void; let markNarrationStarted!: () => void; let contentFailed = false;
+    const gate = new Promise<void>(resolve => { releaseNarration = resolve; });
+    const started = new Promise<void>(resolve => { markNarrationStarted = resolve; });
+    mocks.contentInput.mockImplementation(async (page: SceneOutline) => {
+      if (page.id === later.id) { await started; contentFailed = true; throw new Error('later content transport failure'); }
+    });
+    mocks.ai.mockImplementation(async (system: string) => {
+      if (system.includes('Section teaching narration')) {
+        markNarrationStarted(); await gate;
+        return JSON.stringify([{ type: 'text', content: '已经开始的完整讲稿应安全保存。' }]);
+      }
+      return JSON.stringify(authoredContent);
+    });
+    let settled = false;
+    const pending = generateClassroom({ ...input, resourcePipelineVersion: 'section-resource-pipeline-v1' }, {
+      preparedOutlines: [first, later], ...stages.callbacks, ...complete.callbacks, ...raw.callbacks,
+    });
+    void pending.then(() => { settled = true; }, () => { settled = true; });
+    try {
+      await vi.waitFor(() => expect(contentFailed).toBe(true), { timeout: 10_000 });
+      expect(settled).toBe(false);
+      expect(raw.writes.some(record => record.outline.id === first.id && record.stage === 'narration')).toBe(false);
+    } finally { releaseNarration(); await pending.catch(() => undefined); }
+    await expect(pending).rejects.toThrow('later content transport failure');
+    expect(raw.writes.some(record => record.outline.id === first.id && record.stage === 'narration' && record.complete !== false)).toBe(true);
+    expect(stages.stages.has(`${first.id}:narration`)).toBe(true);
+    expect(complete.pages.size).toBe(0);
+    expect(mocks.persist).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it('hydrates original textbook bytes only for a ready adopted page and bypasses the loader for saved bodies', async () => {
+    const { default: sharp } = await import('sharp');
+    const originalBytes = await sharp({ create: { width: 1600, height: 1000, channels: 3, background: '#2378a3' } }).png().toBuffer();
+    const originalSource = `data:image/png;base64,${originalBytes.toString('base64')}`;
+    const page = capacityPage('lazy-textbook');
+    page.suggestedImageIds = ['adopted-figure'];
+    const images = ['adopted-figure', 'other-section-figure'].map(id => ({ id, figureId: id, assetId: `asset-${id}`,
+      src: `/protected/${id}.png`, pageNumber: 1, width: 1600, height: 1000, textbookRelation: 'direct' as const,
+      evidenceItemIds: ['original-evidence'], knowledgePointIds: ['evidence'], sourceTitle: '原教材', required: false }));
+    const loadTextbookImages = vi.fn(async (adopted: Parameters<NonNullable<GenerateClassroomOptions['loadTextbookImages']>>[0]) => adopted.map(image => ({ ...image,
+      publicSrc: image.src, src: originalSource })));
+    let sessionHeld = false;
+    const withTextbookImageSession = vi.fn(async (operation: () => Promise<void>) => {
+      sessionHeld = true;
+      try { await operation(); } finally { sessionHeld = false; }
+    });
+    mocks.contentInput.mockImplementation(() => { expect(sessionHeld).toBe(true); });
+    mocks.ai.mockImplementation(async (system: string) => system.includes('Section teaching narration')
+      ? JSON.stringify([{ type: 'text', content: '保留原教材图像和全部必要条件。' }]) : JSON.stringify(authoredContent));
+    const stages = capacityStageStore(), complete = completedPageStore(), raw = visualRawCheckpointStore();
+    const run = () => generateClassroom({ ...input, textbookImages: images }, { preparedOutlines: [page],
+      ...stages.callbacks, ...complete.callbacks, ...raw.callbacks, loadTextbookImages, withTextbookImageSession });
+    await run();
+    expect(loadTextbookImages).toHaveBeenCalledExactlyOnceWith([images[0]], expect.objectContaining({ id: page.id }));
+    const options = mocks.contentInput.mock.calls.find(([outline]) => outline.id === page.id)?.[1];
+    expect(options.assignedImages).toEqual([{ ...images[0], publicSrc: images[0].src,
+      src: originalSource }]);
+    expect(images.map(image => image.src)).toEqual(['/protected/adopted-figure.png', '/protected/other-section-figure.png']);
+    const calls = mocks.ai.mock.calls.length;
+    await run();
+    expect(loadTextbookImages).toHaveBeenCalledOnce();
+    expect(withTextbookImageSession).toHaveBeenCalledOnce();
+    expect(sessionHeld).toBe(false);
+    expect(mocks.ai).toHaveBeenCalledTimes(calls);
+  }, 30_000);
+
+  it('does not start content authoring when textbook-byte loading is cancelled', async () => {
+    const page = capacityPage('cancelled-textbook'); page.suggestedImageIds = ['adopted'];
+    const image = { id: 'adopted', figureId: 'adopted', assetId: 'adopted-asset', src: '/protected/full.png',
+      pageNumber: 1, width: 1600, height: 1000, textbookRelation: 'direct' as const, evidenceItemIds: [], knowledgePointIds: ['evidence'],
+      sourceTitle: '原教材', required: true };
+    const controller = new AbortController();
+    const loadTextbookImages = vi.fn(async () => { controller.abort(); return [image]; });
+    await expect(generateClassroom({ ...input, textbookImages: [image] }, { preparedOutlines: [page],
+      loadTextbookImages, signal: controller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(loadTextbookImages).toHaveBeenCalledOnce();
+    expect(mocks.contentInput).not.toHaveBeenCalled();
+    expect(mocks.ai).not.toHaveBeenCalled();
+    expect(mocks.persist).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it('bounds resident textbook content nodes at four while queued cancellation and pages without images keep progressing', async () => {
+    const { default: sharp } = await import('sharp');
+    const originalBytes = await sharp({ create: { width: 1600, height: 1000, channels: 3, background: '#2378a3' } }).png().toBuffer();
+    const src = `data:image/png;base64,${originalBytes.toString('base64')}`;
+    const image = { id: 'adopted', figureId: 'adopted', assetId: 'original-asset', src: '/protected/full.png',
+      pageNumber: 1, width: 1600, height: 1000, textbookRelation: 'direct' as const,
+      evidenceItemIds: [], knowledgePointIds: ['evidence'], sourceTitle: '原教材', required: false };
+    const capacity = createGenerationSchedulingController();
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const hydrated: string[] = [];
+    mocks.contentInput.mockImplementation(async (page: SceneOutline) => {
+      if (/^resident-[0-3]$/u.test(page.id)) await held;
+    });
+    mocks.ai.mockImplementation(async (system: string) => system.includes('Section teaching narration')
+      ? JSON.stringify([{ type: 'text', content: '完整讲解与原始图像保持不变。' }]) : JSON.stringify(authoredContent));
+    const controllers = Array.from({ length: 6 }, () => new AbortController());
+    const jobs = controllers.map((controller, index) => {
+      const page = capacityPage(`resident-${index}`); page.suggestedImageIds = ['adopted'];
+      return generateClassroom({ ...input, textbookImages: [image] }, { preparedOutlines: [page], signal: controller.signal,
+        loadTextbookImages: async (images, outline) => {
+          hydrated.push(outline.id);
+          return images.map(current => ({ ...current, publicSrc: current.src, src }));
+        },
+        withTextbookImageSession: operation => capacity.run('preparation', operation,
+          { key: `teacher-${index}`, signal: controller.signal }),
+      });
+    });
+    const settled = Promise.allSettled(jobs);
+    try {
+      await vi.waitFor(() => expect(capacity.snapshot().pools.preparation).toMatchObject({ active: 4, queued: 2 }),
+        { timeout: 10_000 });
+      expect(hydrated).toEqual(['resident-0', 'resident-1', 'resident-2', 'resident-3']);
+      controllers[5].abort();
+      await vi.waitFor(() => expect(capacity.snapshot().pools.preparation.queued).toBe(1));
+      const noImagesSession = vi.fn(async (operation: () => Promise<void>) => operation());
+      await generateClassroom(input, { preparedOutlines: [capacityPage('without-images')], withTextbookImageSession: noImagesSession });
+      expect(noImagesSession).not.toHaveBeenCalled();
+      expect(capacity.snapshot().pools.preparation.active).toBe(4);
+      expect(hydrated).not.toContain('resident-4');
+    } finally { release(); await settled; }
+    expect(hydrated).toContain('resident-4');
+    expect(hydrated).not.toContain('resident-5');
+    expect((await settled).map(result => result.status)).toEqual(['fulfilled', 'fulfilled', 'fulfilled', 'fulfilled', 'fulfilled', 'rejected']);
+    expect(capacity.snapshot().pools.preparation).toMatchObject({ active: 0, queued: 0 });
+  }, 30_000);
+
+  it.each([false, true])('records core preparation after early assets and classroom persistence without claiming preview publication (persist failure=%s)', async (persistFailure) => {
+    const page = capacityPage('core-milestone');
+    mocks.ai.mockImplementation(async (system: string) => system.includes('Section teaching narration')
+      ? JSON.stringify([{ type: 'text', content: '保留完整原始教学条件。' }]) : JSON.stringify(authoredContent));
+    mocks.layout.mockResolvedValue({ status: 'checked', issues: ['保留实际版式诊断，不能宣称质量已通过'],
+      findings: [{ id: 'core-milestone:box-overflow:body', title: '保留实际版式诊断', evidence: '当前字号的实际文字超出容器' }] });
+    if (persistFailure) mocks.persist.mockRejectedValueOnce(new Error('classroom storage unavailable'));
+    const snapshots: GenerationPerformanceSnapshot[] = [];
+    const pending = runWithGenerationPerformance(() => generateClassroom({ ...input,
+      resourcePipelineVersion: 'section-resource-pipeline-v1',
+    }, { preparedOutlines: [page], resourceClassroomId: 'generation-core-milestone' }), {
+      executionId: 'test-core', queuedAt: Date.now(), onSnapshot: async snapshot => { snapshots.push(snapshot); },
+    });
+    if (persistFailure) await expect(pending).rejects.toThrow('classroom storage unavailable');
+    else {
+      const result = await pending;
+      expect(result.qualityReport.status).toBe('not-checked');
+      expect(result.qualityReport.warnings.join()).toContain('保留实际版式诊断');
+    }
+    expect(Boolean(snapshots.at(-1)?.milestones['core-prepared'])).toBe(!persistFailure);
+    expect(snapshots.at(-1)?.milestones['core-complete']).toBeUndefined();
+    expect(snapshots.at(-1)?.phases.persist?.count).toBe(1);
+  }, 30_000);
+
+  it('waits for continuation structure to be durably fixed before warming its image plan', async () => {
+    const page = capacityPage('warm-continuation');
+    page.mediaGenerations = [{ type: 'image', elementId: 'planned-image', prompt: '固定的教材关系图' }];
+    let structurePersisted = false;
+    mocks.compiledContinuation.mockImplementation((generated: GeneratedSlideContent) => ({ ...generated,
+      elements: [...generated.elements, { id: 'planned-image', type: 'image', src: 'gen_img_planned',
+        left: 700, top: 160, width: 200, height: 120, rotate: 0, fixedRatio: true }],
+      teachingText: ['首遍证据'], continuationPages: [{ ...generated, teachingText: ['续页保留完整条件'],
+        elements: [{ id: 'continuation-body', type: 'text', left: 60, top: 140, width: 880, height: 100,
+          content: '<p style="font-size:24px">续页保留完整条件</p>', rotate: 0 }],
+        contentBindings: [{ sourceContentId: 'continuation-source', elementId: 'continuation-body' }],
+      }] }));
+    mocks.mediaGeneration.mockImplementation(async () => {
+      expect(structurePersisted).toBe(true);
+      return { mediaMap: { 'planned-image': '/saved/planned-image.png' }, failures: [] };
+    });
+    mocks.ai.mockImplementation(async (system: string) => system.includes('Section teaching narration')
+      ? JSON.stringify([{ type: 'text', content: '完整解释全部必要条件。' }]) : JSON.stringify(authoredContent));
+    const generated = await generateClassroom({ ...input, enableImageGeneration: true,
+      resourcePipelineVersion: 'section-resource-pipeline-v1' }, { preparedOutlines: [page],
+      resourceClassroomId: 'stable-continuation-namespace', onOutlinesPrepared: outlines => {
+        if (outlines.some(outline => outline.id === `${page.id}--continuation-2`)) structurePersisted = true;
+      } });
+    expect(generated.scenes).toHaveLength(2);
+    expect(structurePersisted).toBe(true);
+    expect(mocks.mediaGeneration).toHaveBeenCalledOnce();
+  }, 30_000);
+
+  it.each([false, true, 'cancelled'] as const)('overlaps frozen image and canonical speech warmups with visual authoring and drains them on failure (visual failure=%s)', async (visualFailure) => {
+    const { page, sourceOptions } = sourceFixture();
+    page.teachingBrief!.manuscript = { sectionId: 'source-section', segmentIds: ['canonical-speech'] };
+    page.mediaGenerations = [{ type: 'image', elementId: 'planned-image', prompt: '已确认的教学图像关系' }];
+    const text = '固定最终讲稿，保留全部条件、案例和解释。';
+    let releaseVisual!: () => void, releaseAssets!: () => void, markVisualStarted!: () => void;
+    const visualGate = new Promise<void>(resolve => { releaseVisual = resolve; });
+    const assetGate = new Promise<void>(resolve => { releaseAssets = resolve; });
+    const visualStarted = new Promise<void>(resolve => { markVisualStarted = resolve; });
+    let visualRejected = false;
+    const controller = new AbortController();
+    mocks.mediaGeneration.mockImplementation(async () => { await assetGate;
+      return { mediaMap: { 'planned-image': '/saved/planned-image.png' }, failures: [] }; });
+    mocks.speechGeneration.mockImplementation(async () => { await assetGate; });
+    mocks.ai.mockImplementation(async (system: string, prompt: string) => {
+      if (!system.includes('MANUSCRIPT_VISUAL_ACTIONS_V3')) return JSON.stringify(authoredContent);
+      markVisualStarted(); await visualGate;
+      if (visualFailure === true) { visualRejected = true; throw new Error('visual author transport unavailable'); }
+      return JSON.stringify({ pageId: JSON.parse(prompt).pageId, cues: [], whiteboards: [] });
+    });
+    let settled = false;
+    const pending = runWithGenerationExecution({ jobId: 'job', courseId: 'course', executionId: 'execution' },
+      () => generateClassroom({ ...input, resourcePipelineVersion: 'section-resource-pipeline-v1',
+        enableImageGeneration: true, enableTTS: true }, { preparedOutlines: [page], ...sourceOptions,
+        signal: controller.signal,
+        resourceClassroomId: 'stable-prewarm-namespace',
+        teachingManuscripts: [{ sectionId: 'source-section', segments: [{ id: 'canonical-speech', text }] }],
+      }));
+    void pending.then(() => { settled = true; }, () => { settled = true; });
+    try {
+      await visualStarted;
+      await vi.waitFor(() => { expect(mocks.mediaGeneration).toHaveBeenCalledOnce(); expect(mocks.speechGeneration).toHaveBeenCalledOnce(); });
+      const temporary = mocks.speechGeneration.mock.calls[0][0][0] as Scene;
+      expect(temporary.actions!.filter(action => action.type === 'speech' && action.text)).toMatchObject([{ id: 'canonical-speech', text }]);
+      expect(mocks.mediaGeneration.mock.calls[0][1]).toBe('stable-prewarm-namespace');
+      expect(mocks.speechGeneration.mock.calls[0][1]).toBe('stable-prewarm-namespace');
+      if (visualFailure === 'cancelled') controller.abort();
+      releaseVisual();
+      if (visualFailure === true) await vi.waitFor(() => expect(visualRejected).toBe(true));
+      expect(settled).toBe(false);
+      expect(mocks.persist).not.toHaveBeenCalled();
+    } finally { releaseVisual(); releaseAssets(); await pending.catch(() => undefined); }
+    if (visualFailure !== false) {
+      if (visualFailure === 'cancelled') await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      else await expect(pending).rejects.toThrow('visual author transport unavailable');
+      expect(mocks.speechGeneration).toHaveBeenCalledOnce();
+      expect(mocks.persist).not.toHaveBeenCalled();
+    } else {
+      const generated = await pending;
+      const temporary = mocks.speechGeneration.mock.calls[0][0][0] as Scene;
+      expect(generated.scenes[0].id).toBe(temporary.id);
+      expect(generated.scenes[0].actions!.find(action => action.type === 'speech' && action.text)).toMatchObject({ id: 'canonical-speech', text });
+      expect(mocks.speechGeneration).toHaveBeenCalledTimes(2);
+    }
+    expect(mocks.mediaGeneration).toHaveBeenCalledOnce();
+  }, 30_000);
+
+  it('authors the actual quiz and its review while an animation is pending with the same context and fingerprints as the completed-scene barrier', async () => {
+    const fixture = quizAnimationOverlapFixture();
+    const configured = { ...input, teachingAnimationPolicy: 'teaching-animation-v1' as const };
+    const baselineStages = capacityStageStore(), baselineRaw = visualRawCheckpointStore();
+    mocks.ai.mockImplementation(async (system: string, prompt: string) => fixture.response(system, prompt));
+    const baseline = await generateClassroom(configured, { preparedOutlines: structuredClone(fixture.outlines),
+      ...fixture.sourceOptions, teachingManuscripts: fixture.teachingManuscripts,
+      ...baselineStages.callbacks, ...baselineRaw.callbacks });
+    const baselineQuiz = baselineRaw.writes.filter(write => write.outline.id === fixture.check.id);
+    expect(baselineQuiz).toHaveLength(1);
+    mocks.ai.mockClear(); mocks.contentInput.mockClear(); mocks.persist.mockClear();
+    const stages = capacityStageStore(), complete = completedPageStore(), raw = visualRawCheckpointStore();
+    let releaseVisual!: () => void, markVisualStarted!: () => void;
+    const visualGate = new Promise<void>(resolve => { releaseVisual = resolve; });
+    const visualStarted = new Promise<void>(resolve => { markVisualStarted = resolve; });
+    mocks.ai.mockImplementation(async (system: string, prompt: string) => {
+      if (system.includes('INDEPENDENT_TEACHING_ANIMATION_V1') && JSON.parse(prompt).pageId === fixture.page.id) {
+        markVisualStarted(); await visualGate;
+      }
+      return fixture.response(system, prompt);
+    });
+    let settled = false;
+    const options = { preparedOutlines: structuredClone(fixture.outlines), ...fixture.sourceOptions,
+      teachingManuscripts: fixture.teachingManuscripts, ...stages.callbacks, ...complete.callbacks, ...raw.callbacks };
+    const pipelined = { ...configured, resourcePipelineVersion: 'section-resource-pipeline-v1' as const };
+    const pending = generateClassroom(pipelined, options);
+    void pending.then(() => { settled = true; }, () => { settled = true; });
+    try {
+      await visualStarted;
+      await vi.waitFor(() => expect(complete.pages.has(fixture.check.id)).toBe(true), { timeout: 10_000 });
+      expect(mocks.contentInput.mock.calls.some(([page]) => page.id === fixture.check.id)).toBe(true);
+      const quiz = complete.pages.get(fixture.check.id)!.scene;
+      expect(quiz.content).toMatchObject({ type: 'quiz', questions: [{ analysis: '应根据学生认知能力调整项目任务复杂程度。' }] });
+      expect(quiz.actions).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'speech', quizNarrationPhase: 'review-guidance', text: '提交后核对认知能力与任务要求之间的关系。' }),
+      ]));
+      expect(complete.pages.has(fixture.page.id)).toBe(false);
+      expect(settled).toBe(false);
+      expect(mocks.persist).not.toHaveBeenCalled();
+      const actualQuiz = raw.writes.filter(write => write.outline.id === fixture.check.id);
+      expect(actualQuiz).toEqual(baselineQuiz);
+      expect(actualQuiz[0].prompt).toContain(fixture.teachingManuscripts[0].segments[0].text);
+      expect(actualQuiz[0].prompt).toContain(fixture.nextSpeech);
+    } finally { releaseVisual(); await pending.catch(() => undefined); }
+    const result = await pending;
+    expect(result.scenes.map(scene => scene.outlineId)).toEqual(fixture.outlines.map(page => page.id));
+    // Independently created quizzes get random host action IDs in both paths.
+    // Compare every other field; canonical teaching-speech IDs stay exact.
+    const comparableActions = (scene: Scene) => scene.actions?.map(action => scene.outlineId === fixture.check.id
+      ? Object.fromEntries(Object.entries(action).filter(([key]) => key !== 'id')) : action);
+    expect(result.scenes.map(comparableActions)).toEqual(baseline.scenes.map(comparableActions));
+    for (const stage of ['content', 'actions'] as const) {
+      expect(stages.stages.get(`${fixture.check.id}:${stage}`)?.inputFingerprint)
+        .toBe(baselineStages.stages.get(`${fixture.check.id}:${stage}`)?.inputFingerprint);
+    }
+    const requestCount = mocks.ai.mock.calls.length;
+    await generateClassroom(pipelined, { ...options, preparedOutlines: result.assetContext.outlines });
+    expect(mocks.ai).toHaveBeenCalledTimes(requestCount);
+    expect(raw.writes.filter(write => write.outline.id === fixture.check.id)).toHaveLength(1);
+  }, 30_000);
+
+  it('drains an animation author after an overlapped quiz becomes unknown and never repurchases that quiz on resume', async () => {
+    const fixture = quizAnimationOverlapFixture();
+    const queuedQuiz: SceneOutline = { ...fixture.check, id: 'queued-after-unknown-quiz', order: 3 };
+    const stages = capacityStageStore(), complete = completedPageStore(), raw = visualRawCheckpointStore();
+    const attempts = new Map<string, number>();
+    let releaseVisual!: () => void, releaseQuiz!: () => void, quizFailed = false;
+    const visualGate = new Promise<void>(resolve => { releaseVisual = resolve; });
+    const quizGate = new Promise<void>(resolve => { releaseQuiz = resolve; });
+    mocks.callContext.mockImplementation((call: AICallFn, context: CourseGenerationAiCallContext) => async (...args: Parameters<AICallFn>) => {
+      if (context.attemptsStarted) throw new Error('unknown request already started; do not repurchase');
+      await context.onAttemptStarting?.({ attempt: 0, totalAttempt: 1, queuedAt: 0, slotAcquiredAt: 0, queueMs: 0 });
+      return call(...args);
+    });
+    mocks.ai.mockImplementation(async (system: string, prompt: string) => {
+      if (system.includes('INDEPENDENT_TEACHING_ANIMATION_V1') && JSON.parse(prompt).pageId === fixture.page.id) await visualGate;
+      if (system.includes('# Quiz Narration Generator')) {
+        await quizGate; quizFailed = true;
+        throw Object.assign(new Error('quiz transport ended with an unknown provider result'), { code: 'LLM_STREAM_INTERRUPTED', isRetryable: false });
+      }
+      return fixture.response(system, prompt);
+    });
+    const options: GenerateClassroomOptions = { preparedOutlines: [...fixture.outlines, queuedQuiz], ...fixture.sourceOptions,
+      teachingManuscripts: fixture.teachingManuscripts, ...stages.callbacks, ...complete.callbacks, ...raw.callbacks,
+      onSceneStageAttempt: (page, stage, count, _model, fingerprint) => { attempts.set(`${page.id}:${stage}:${fingerprint}`, count); },
+      loadSceneStageAttemptCount: (page, stage, _model, fingerprint) => attempts.get(`${page.id}:${stage}:${fingerprint}`) ?? 0 };
+    const configured = { ...input, teachingAnimationPolicy: 'teaching-animation-v1' as const,
+      resourcePipelineVersion: 'section-resource-pipeline-v1' as const };
+    let settled = false;
+    const pending = generateClassroom(configured, options);
+    void pending.then(() => { settled = true; }, () => { settled = true; });
+    try {
+      await vi.waitFor(() => expect(mocks.ai.mock.calls.some(([system]) => system.includes('# Quiz Narration Generator'))).toBe(true), { timeout: 10_000 });
+      releaseQuiz();
+      await vi.waitFor(() => expect(quizFailed).toBe(true));
+      expect(settled).toBe(false);
+      expect(complete.pages.has(fixture.page.id)).toBe(false);
+      expect(mocks.persist).not.toHaveBeenCalled();
+    } finally { releaseQuiz(); releaseVisual(); await pending.catch(() => undefined); }
+    await expect(pending).rejects.toThrow('quiz transport ended with an unknown provider result');
+    expect(raw.writes).toContainEqual(expect.objectContaining({ outline: expect.objectContaining({ id: fixture.page.id }),
+      stage: 'actions', complete: true }));
+    expect(stages.stages.has(`${fixture.page.id}:actions`)).toBe(true);
+    expect(complete.pages.has(fixture.page.id)).toBe(true);
+    expect(complete.pages.has(fixture.check.id)).toBe(false);
+    expect(complete.pages.has(queuedQuiz.id)).toBe(false);
+    expect(mocks.contentInput.mock.calls.some(([page]) => page.id === queuedQuiz.id)).toBe(false);
+    expect(mocks.ai.mock.calls.filter(([system]) => system.includes('# Quiz Narration Generator'))).toHaveLength(1);
+    expect(mocks.persist).not.toHaveBeenCalled();
+    mocks.ai.mockClear();
+    await expect(generateClassroom(configured, options)).rejects.toThrow('unknown request already started');
+    expect(mocks.ai).not.toHaveBeenCalled();
+  }, 30_000);
+
+  it('waits for the final scene speech when long GLM narration can still split before building quiz evidence', async () => {
+    const fixture = quizAnimationOverlapFixture();
+    const longSpeech = fixture.teachingManuscripts[0].segments[0].text + '真实来源的必要条件需要完整保留。'.repeat(80);
+    fixture.teachingManuscripts[0].segments[0].text = longSpeech;
+    const parts = [longSpeech.slice(0, 900), longSpeech.slice(900)];
+    expect(longSpeech.length).toBeGreaterThan(1024);
+    const media = await import('./classroom-media-generation');
+    const selection = vi.spyOn(media, 'resolveServerTtsTimingSelection').mockReturnValue({
+      providerId: 'glm-tts', modelId: 'glm-tts', voiceId: 'tongtong', speed: 1, language: 'zh-CN',
+    });
+    const stages = capacityStageStore(), complete = completedPageStore(), raw = visualRawCheckpointStore();
+    let releaseVisual!: () => void;
+    const visualGate = new Promise<void>(resolve => { releaseVisual = resolve; });
+    mocks.ai.mockImplementation(async (system: string, prompt: string) => {
+      if (system.includes('INDEPENDENT_TEACHING_ANIMATION_V1') && JSON.parse(prompt).pageId === fixture.page.id) await visualGate;
+      return fixture.response(system, prompt);
+    });
+    mocks.speechGeneration.mockImplementation(async (scenes: Scene[]) => {
+      for (const scene of scenes) {
+        const index = scene.actions!.findIndex(action => action.type === 'speech' && action.id === 'animation-speech' && action.text === longSpeech);
+        if (index < 0) continue;
+        const speech = scene.actions![index];
+        if (speech.type !== 'speech') throw new Error('Expected the canonical speech');
+        scene.actions!.splice(index, 1, { ...speech, text: parts[0] }, { ...speech, id: `${speech.id}-split-2`, text: parts[1] });
+      }
+    });
+    const pending = generateClassroom({ ...input, teachingAnimationPolicy: 'teaching-animation-v1',
+      resourcePipelineVersion: 'section-resource-pipeline-v1', enableTTS: true, ttsProviderId: 'glm-tts' }, {
+      preparedOutlines: fixture.outlines, ...fixture.sourceOptions, teachingManuscripts: fixture.teachingManuscripts,
+      resourceClassroomId: 'long-glm-quiz-evidence', ...stages.callbacks, ...complete.callbacks, ...raw.callbacks,
+    });
+    try {
+      await vi.waitFor(() => expect(complete.pages.has(fixture.next.id)).toBe(true), { timeout: 10_000 });
+      expect(complete.pages.has(fixture.page.id)).toBe(false);
+      expect(mocks.ai.mock.calls.some(([system]) => system.includes('# Quiz Narration Generator'))).toBe(false);
+      expect(mocks.persist).not.toHaveBeenCalled();
+    } finally { releaseVisual(); await pending.catch(() => undefined); selection.mockRestore(); }
+    const result = await pending;
+    const actualSpeech = result.scenes[0].actions!.flatMap(action => action.type === 'speech' && action.text.trim() ? [action.text] : []);
+    expect(actualSpeech).toEqual(parts);
+    expect(actualSpeech.join('')).toBe(longSpeech);
+    const quiz = raw.writes.find(write => write.outline.id === fixture.check.id)!;
+    expect(quiz.prompt).toContain(parts[0]); expect(quiz.prompt).toContain(parts[1]);
+    expect(quiz.prompt).not.toContain(longSpeech);
+  }, 30_000);
+
+  it('starts a frozen page action before later content returns and retains teaching order', async () => {
+    const { page, sourceOptions } = sourceFixture();
+    page.teachingBrief!.manuscript = { sectionId: 'source-section', segmentIds: ['speech-first'] };
+    const second = structuredClone({ ...page, id: 'later-page', title: '后续页面', order: 1,
+      spatialParentId: 'later-page', teachingBrief: { ...page.teachingBrief!,
+        manuscript: { sectionId: 'source-section', segmentIds: ['speech-later'] } } });
+    let releaseLater!: () => void;
+    const actionStarted = new Promise<void>(resolve => { releaseLater = resolve; });
+    mocks.contentInput.mockImplementation(async (current: SceneOutline) => {
+      if (current.id === second.id) await actionStarted;
+    });
+    const order: string[] = [];
+    mocks.ai.mockImplementation(async (system: string, prompt: string) => {
+      if (system.includes('MANUSCRIPT_VISUAL_ACTIONS_V3')) {
+        const request = JSON.parse(prompt) as { pageId: string };
+        order.push(`actions:${request.pageId}`);
+        if (request.pageId === page.id) releaseLater();
+        return JSON.stringify({ pageId: request.pageId, cues: [], whiteboards: [] });
+      }
+      return JSON.stringify(authoredContent);
+    });
+    const result = await generateClassroom({ ...input, resourcePipelineVersion: 'section-resource-pipeline-v1' }, {
+      preparedOutlines: [page, second], ...sourceOptions,
+      teachingManuscripts: [{ sectionId: 'source-section', segments: [
+        { id: 'speech-first', text: '先核对条件，再依据相关记录判断结论。' },
+        { id: 'speech-later', text: '后续页面保留自己的完整讲解。' },
+      ] }],
+    });
+    expect(order).toEqual([`actions:${page.id}`, `actions:${second.id}`]);
+    expect(result.scenes.map(scene => scene.outlineId)).toEqual([page.id, second.id]);
+    expect(mocks.narrationInput).not.toHaveBeenCalled();
   });
 
   it('persists one independent local board repair and replays both durable drafts without new model calls', async () => {
@@ -1231,13 +2026,26 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     expect(recovery.checkpoints.size).toBe(0);
   });
 
+  it('stops dispatch before provider I/O when a page runtime template is missing', async () => {
+    const pages = ['missing-template', 'must-not-start'].map((id, order) => ({ ...outline, id, order }));
+    mocks.contentFailure.mockReturnValue({ code: 'prompt-unavailable' });
+    const onStageAuthoringValidated = vi.fn();
+    await expect(generateClassroom(input, { preparedOutlines: pages, onStageAuthoringValidated }))
+      .rejects.toMatchObject({ code: 'COURSE_GENERATION_PROMPT_UNAVAILABLE',
+        artifactId: 'missing-template', stage: 'content' });
+    expect(mocks.ai).not.toHaveBeenCalled();
+    expect(mocks.contentInput).toHaveBeenCalledOnce();
+    expect(onStageAuthoringValidated).not.toHaveBeenCalled();
+    expect(mocks.persist).not.toHaveBeenCalled();
+  });
+
   it('rejects a malformed content response after one call while preserving its raw draft', async () => {
     const responses: string[] = [];
     const onStageAuthoringValidated = vi.fn();
     mocks.ai.mockResolvedValue('{"invalid":true}');
     await expect(generateClassroom(input, { preparedOutlines: [outline], onStageAuthoringValidated,
       onStageAuthoringResponse: ({ text }) => { responses.push(text); },
-    })).rejects.toThrow(/invalid content/);
+    })).rejects.toMatchObject({ artifactId: outline.id, stage: 'content', message: expect.stringMatching(/invalid content/) });
     expect(mocks.ai).toHaveBeenCalledOnce();
     expect(responses).toEqual(['{"invalid":true}']);
     expect(onStageAuthoringValidated).toHaveBeenCalledOnce();
@@ -2372,6 +3180,79 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     expect(mocks.ai.mock.calls[0][0]).not.toContain('# Slide Content Generator');
     expect(onStageAuthoringResponse).toHaveBeenCalledOnce();
     expect(onStageAuthoringResponse.mock.calls[0][0].stage).toBe('actions');
+  });
+
+  it('finishes independent queued pages after local action parsing fails and rethrows the original recovery target', async () => {
+    const pages = ['bad-actions', 'independent-one', 'independent-two'].map((id, order) => ({ ...outline, id, order }));
+    let actionCalls = 0;
+    mocks.ai.mockImplementation(async (system: string) => system.includes('# Slide Content Generator')
+      ? JSON.stringify(authoredContent) : ++actionCalls === 1 ? '[]' : JSON.stringify(narration));
+    const stages = capacityStageStore(), onSceneCompleted = vi.fn();
+    await expect(generateClassroom(input, { preparedOutlines: pages, ...stages.callbacks, onSceneCompleted }))
+      .rejects.toMatchObject({ artifactId: 'bad-actions', stage: 'actions',
+        cause: expect.objectContaining({ cause: expect.objectContaining({ generationFailureKind: 'invalid-generated-output' }) }) });
+    expect(onSceneCompleted.mock.calls.map(([page]) => page.id)).toEqual(['independent-one', 'independent-two']);
+    expect(stages.stages.has('bad-actions:content')).toBe(true);
+    expect(stages.stages.has('bad-actions:actions')).toBe(false);
+    expect(stages.stages.has('independent-two:actions')).toBe(true);
+    expect(actionCalls).toBe(3);
+    expect(mocks.persist).not.toHaveBeenCalled();
+  });
+
+  it('saves independent content without commissioning a shrunken section narration after a local page failure', async () => {
+    const bad = capacityPage('bad-body', 'incomplete-section');
+    const dependent = { ...capacityPage('same-section', 'incomplete-section'), order: 1 };
+    const independent = { ...capacityPage('confirmed-independent', 'confirmed-section'), order: 2 };
+    independent.teachingBrief!.manuscript = { sectionId: 'confirmed-section', segmentIds: ['confirmed-speech'] };
+    mocks.contentFailure.mockImplementation((page: SceneOutline) => page.id === bad.id
+      ? { code: 'invalid-model-output', detail: 'invalid saved page body' } : undefined);
+    mocks.capacityAssessment.mockImplementation(measuredCapacitySnapshot);
+    mocks.ai.mockImplementation(async (system: string, prompt: string) => system.includes('MANUSCRIPT_VISUAL_ACTIONS_V3')
+      ? JSON.stringify({ pageId: JSON.parse(prompt).pageId, cues: [] }) : JSON.stringify(authoredContent));
+    const stages = capacityStageStore(), onSceneCompleted = vi.fn();
+    await expect(generateClassroom(input, { preparedOutlines: [bad, dependent, independent], ...stages.callbacks,
+      teachingManuscripts: [{ sectionId: 'confirmed-section', segments: [{ id: 'confirmed-speech', text: '已确认的完整原始讲解。' }] }],
+      onSceneCompleted })).rejects.toMatchObject({ artifactId: bad.id, stage: 'content' });
+    expect(stages.stages.has(`${dependent.id}:content`)).toBe(true);
+    expect(stages.stages.has(`${dependent.id}:narration`)).toBe(false);
+    expect(mocks.narrationInput).not.toHaveBeenCalled();
+    expect(onSceneCompleted.mock.calls.map(([page]) => page.id)).toEqual([independent.id]);
+    expect(mocks.contentInput.mock.calls.filter(([page]) => page.id === bad.id)).toHaveLength(1);
+  });
+
+  it.each(['local-shared-unit', 'cross-section-unit', 'unscoped'] as const)(
+    'does not conceal a missing planned quiz dependency (%s)', async (scope) => {
+    const bad = capacityPage('bad-unit-page', 'shared-section');
+    const healthy = { ...capacityPage('healthy-unit-page', 'shared-section'), order: 1 };
+    for (const page of [bad, healthy]) {
+      page.teachingUnitIds = ['shared-unit'];
+      page.teachingBrief!.manuscript = { sectionId: 'shared-section', segmentIds: ['shared-speech'] };
+    }
+    const quiz: SceneOutline = { id: 'dependent-quiz', type: 'quiz', title: '完整单元小测', description: '考查全部教学内容',
+      order: 2, keyPoints: ['证据'], lectureSectionId: 'shared-section', assessmentUnitIds: ['shared-unit'],
+      quizConfig: { questionCount: 1, difficulty: 'easy', questionTypes: ['single'] } };
+    if (scope === 'cross-section-unit') quiz.lectureSectionId = 'different-section';
+    if (scope === 'unscoped') { quiz.lectureSectionId = undefined; quiz.assessmentUnitIds = undefined; quiz.stageKey = 'ai-learning'; }
+    mocks.contentFailure.mockImplementation((page: SceneOutline) => page.id === bad.id
+      ? { code: 'invalid-model-output', detail: 'invalid saved page body' } : undefined);
+    mocks.capacityAssessment.mockImplementation(measuredCapacitySnapshot);
+    mocks.ai.mockImplementation(async (system: string, prompt: string) => system.includes('MANUSCRIPT_VISUAL_ACTIONS_V3')
+      ? JSON.stringify({ pageId: JSON.parse(prompt).pageId, cues: [] }) : JSON.stringify(authoredContent));
+    const stages = capacityStageStore(), onSceneCompleted = vi.fn();
+    await expect(generateClassroom(input, { preparedOutlines: [bad, healthy, quiz], ...stages.callbacks,
+      teachingManuscripts: [{ sectionId: 'shared-section', segments: [{ id: 'shared-speech', text: '原单元的已确认讲稿。' }] }],
+      onSceneCompleted })).rejects.toMatchObject({ artifactId: bad.id, stage: 'content' });
+    expect(onSceneCompleted.mock.calls.map(([page]) => page.id)).toEqual([healthy.id]);
+    expect(mocks.contentInput.mock.calls.some(([page]) => page.id === quiz.id)).toBe(false);
+    expect(stages.stages.has(`${quiz.id}:content`)).toBe(false);
+  });
+
+  it('stops queued pages on checkpoint storage failure despite an otherwise executable first draft', async () => {
+    mocks.ai.mockResolvedValue(JSON.stringify(authoredContent));
+    const failure = Object.assign(new Error('database disconnected'), { code: 'P1001' });
+    await expect(generateClassroom(input, { preparedOutlines: [capacityPage('first'), capacityPage('queued')],
+      onSceneStageCompleted: () => { throw failure; } })).rejects.toThrow('database disconnected');
+    expect(mocks.contentInput.mock.calls.map(([page]) => page.id)).toEqual(['first']);
   });
 
   it('executes a compiled current blueprint without a second section teaching-design request', async () => {

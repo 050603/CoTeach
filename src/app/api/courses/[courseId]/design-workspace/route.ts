@@ -1,3 +1,4 @@
+import { animationResourceSourceFingerprint } from '@/lib/course-generation/teaching-animation-resource-state';
 import { Prisma } from "@prisma/client";
 import { after } from "next/server";
 import { z } from "zod";
@@ -580,6 +581,11 @@ async function adoptClassroomCandidate(
     contentGenerationJobs.findUnique({ where: { courseId: course.id } }),
   ]);
   if (!base || !generated) throw new WorkspaceInputError("局部更新课堂资源已失效，请重新生成。", "CANDIDATE_RESOURCE_MISSING", 409);
+  if (candidate.baseClassroomRevision !== undefined && (base.revision ?? 0) !== candidate.baseClassroomRevision
+    || candidate.baseSourceFingerprint !== undefined && (candidate.affectedOutlineIds.length !== 1
+      || animationResourceSourceFingerprint(course, candidate.affectedOutlineIds[0]!) !== candidate.baseSourceFingerprint)) {
+    throw new WorkspaceInputError('原课堂或动画采用的来源已经修改，请重新生成候选。', 'CANDIDATE_STALE', 409);
+  }
   const fullOutlineIds = (course.content._openmaicSceneOutlines ?? []).map((outline) => outline.id);
   const mergedScenes = mergeCourseDesignClassroomScenes({
     outlineIds: fullOutlineIds,

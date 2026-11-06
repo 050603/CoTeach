@@ -1,11 +1,13 @@
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SceneOutline } from '../types/generation';
 import type { Scene } from '../types/stage';
-import { fingerprintSceneOutline, restoreSceneCheckpoint, restoreSceneStageCheckpoint,
-  type PageCheckpointSnapshot, type SceneStageCheckpointSnapshot } from '@/lib/course-generation/page-checkpoints';
+import { fingerprintSceneOutline, restoreSceneCheckpoint, restoreSceneStageCheckpoint, restoreSceneStageAttemptCount,
+  type PageCheckpointSnapshot, type SceneStageCheckpointSnapshot, type SceneStageAttemptSnapshot } from '@/lib/course-generation/page-checkpoints';
 import { restoreAuthoringResponse, type AuthoringResponseCheckpoint } from '@/lib/course-generation/authoring-checkpoints';
+import type { AICallFn } from '../generation/pipeline-types';
+import type { CourseGenerationAiCallContext } from './course-generation-ai-call';
 
-const mocks = vi.hoisted(() => ({ ai: vi.fn(), persist: vi.fn(),
+const mocks = vi.hoisted(() => ({ ai: vi.fn(), persist: vi.fn(), callContext: vi.fn(),
   storedPolicy: null as null | 'v23' | 'v22' | 'v21',
 }));
 // Issue old production fingerprints, then resume under the actual current
@@ -38,7 +40,7 @@ vi.mock('./resolve-model', () => ({ resolveModel: async () => ({
 }) }));
 vi.mock('./course-generation-ai-call', () => ({
   createCourseGenerationAiCall: () => mocks.ai,
-  withCourseGenerationAiCallContext: (call: unknown) => call,
+  withCourseGenerationAiCallContext: (call: unknown, context: unknown) => mocks.callContext(call, context) ?? call,
 }));
 vi.mock('./classroom-media-readiness', () => ({ assertRequestedClassroomMediaProviders: () => {} }));
 vi.mock('./classroom-media-generation', () => ({ resolveServerTtsTimingSelection: () => ({
@@ -136,6 +138,7 @@ function questions(scene: Scene) {
 describe('quiz policy checkpoint boundaries', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.callContext.mockReset();
     mocks.storedPolicy = null;
     mocks.persist.mockImplementation(async (classroom) => classroom);
   });
@@ -178,6 +181,75 @@ describe('quiz policy checkpoint boundaries', () => {
     const resumed = await generateClassroom(input, { preparedOutlines: preparedOutlines(), ...store.callbacks });
     expect(mocks.ai).not.toHaveBeenCalled();
     expect(questions(quizScene(resumed.scenes))).toEqual(questions(quizScene(first.scenes)));
+  });
+
+  it.each(['page', 'stages', 'raw'] as const)('resumes a finalized %s quiz outline without repurchasing an unchanged question count', async (recovery) => {
+    const store = checkpointStore();
+    mocks.ai.mockResolvedValue(quizResponse('paid-finalized-policy'));
+    const first = await generateClassroom(input, { preparedOutlines: preparedOutlines(), ...store.callbacks });
+    const finalized = structuredClone(first.assetContext.outlines);
+    expect(finalized.find(outline => outline.id === page.id)?.quizConfig).toMatchObject({
+      questionCount: page.quizConfig!.questionCount, generatedQuestionCount: 1, allocatedPoints: 100,
+    });
+    if (recovery !== 'page') store.pages.clear();
+    if (recovery === 'raw') store.stages.clear();
+    const paidResponses = structuredClone([...store.responses]);
+    mocks.ai.mockClear().mockRejectedValue(new Error('finalized output metadata must not buy another quiz'));
+    const resumed = await generateClassroom(input, { preparedOutlines: finalized, ...store.callbacks });
+    expect(mocks.ai).not.toHaveBeenCalled();
+    expect(questions(quizScene(resumed.scenes))).toEqual(questions(quizScene(first.scenes)));
+    expect(resumed.scenes[0].actions).toEqual(first.scenes[0].actions);
+    expect([...store.responses]).toEqual(paidResponses);
+  });
+
+  it.each(['page', 'stages', 'raw'] as const)('does not reuse a finalized %s quiz when the actual count, allowed types or adopted source changes', async (recovery) => {
+    for (const changed of ['question-count', 'question-types', 'source'] as const) {
+      const store = checkpointStore();
+      mocks.ai.mockResolvedValue(quizResponse('old-finalized-policy'));
+      const first = await generateClassroom(input, { preparedOutlines: preparedOutlines(), ...store.callbacks });
+      const finalized = structuredClone(first.assetContext.outlines);
+      const check = finalized.find(outline => outline.id === page.id)!;
+      if (changed === 'question-count') check.quizConfig!.questionCount = 2;
+      if (changed === 'question-types') check.quizConfig!.questionTypes = ['single', 'multiple'];
+      const changedInput = changed === 'source' ? { ...input,
+        teachingSourceContext: '新采用的原始资料：同源转载共享同一个原始来源，交叉核验需要独立观察。' } : input;
+      if (recovery !== 'page') store.pages.clear();
+      if (recovery === 'raw') store.stages.clear();
+      mocks.ai.mockClear().mockResolvedValue(quizResponse(`fresh-${changed}`));
+      const fresh = await generateClassroom(changedInput, { preparedOutlines: finalized, ...store.callbacks });
+      expect(mocks.ai, changed).toHaveBeenCalledOnce();
+      expect(questions(quizScene(fresh.scenes))[0].id, changed).toBe(`fresh-${changed}`);
+    }
+  });
+
+  it('retains a real unknown attempt when finalized output markers are added without a complete response', async () => {
+    const store = checkpointStore(), attempts = new Map<string, SceneStageAttemptSnapshot>();
+    mocks.callContext.mockImplementation((call: AICallFn, context: CourseGenerationAiCallContext) => async (...args: Parameters<AICallFn>) => {
+      if (context.attemptsStarted) throw new Error('unknown quiz is already started; never repurchase');
+      await context.onAttemptStarting?.({ attempt: 0, totalAttempt: 1, queuedAt: 0, slotAcquiredAt: 0, queueMs: 0 });
+      return call(...args);
+    });
+    const options: GenerateClassroomOptions = { ...store.callbacks,
+      onSceneStageAttempt: (outline, stage, count, modelFingerprint, inputFingerprint) => {
+        attempts.set(`${outline.id}:${stage}`, { schemaVersion: 1, pageKey: outline.id, stage,
+          outlineFingerprint: fingerprintSceneOutline(outline), modelFingerprint, inputFingerprint,
+          attemptsStarted: count, status: 'started' });
+      },
+      loadSceneStageAttemptCount: (outline, stage, modelFingerprint, inputFingerprint) => restoreSceneStageAttemptCount({
+        outline, stage, modelFingerprint, inputFingerprint, checkpoint: attempts.get(`${outline.id}:${stage}`),
+      }),
+    };
+    mocks.ai.mockRejectedValue(Object.assign(new Error('unknown quiz provider outcome'), { code: 'LLM_STREAM_INTERRUPTED', isRetryable: false }));
+    await expect(generateClassroom(input, { ...options, preparedOutlines: preparedOutlines() })).rejects.toThrow('unknown quiz provider outcome');
+    expect(mocks.ai).toHaveBeenCalledOnce();
+    const finalized = preparedOutlines();
+    const check = finalized.find(outline => outline.id === page.id)!;
+    check.quizConfig = { ...check.quizConfig!, generatedQuestionCount: 1, allocatedPoints: 100 };
+    mocks.ai.mockClear().mockRejectedValue(new Error('output markers cannot reset an unknown request'));
+    await expect(generateClassroom(input, { ...options, preparedOutlines: finalized })).rejects.toThrow('unknown quiz is already started');
+    expect(mocks.ai).not.toHaveBeenCalled();
+    expect(store.responses.size).toBe(0);
+    expect(attempts.get(`${page.id}:content`)).toMatchObject({ attemptsStarted: 1, status: 'started' });
   });
 
   it.each(['teaching-animation-v1', 'teaching-animation-v2', 'teaching-animation-v3', 'teaching-animation-v4'] as const)('preserves quiz recovery under the independently pinned %s policy', async (policy) => {

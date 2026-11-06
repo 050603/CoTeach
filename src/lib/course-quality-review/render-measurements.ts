@@ -1,4 +1,4 @@
-import type { PPTElement } from '@openmaic/dsl';
+import type { PPTElement, RelationshipPresentation } from '@openmaic/dsl';
 import type { CourseQualityIssue } from './types';
 import { measureBrowserTextInk } from './browser-text-ink';
 
@@ -16,6 +16,8 @@ export type RenderedElement = {
   imageLoaded?: boolean;
   imageType?: 'pageFigure' | 'itemFigure' | 'background';
   opaque?: boolean;
+  /** Sampled from the rendered SVG path, including curves and transforms. */
+  connector?: { points: Array<{ x: number; y: number }>; endpointElementIds?: string[]; labelElementIds?: string[] };
 };
 
 const right = (r: VisibleRect) => r.left + r.width;
@@ -29,6 +31,23 @@ function intersection(a: VisibleRect, b: VisibleRect): number {
 function contains(outer: VisibleRect, inner: VisibleRect, inset = 0): boolean {
   return inner.left >= outer.left + inset && inner.top >= outer.top + inset
     && right(inner) <= right(outer) - inset && bottom(inner) <= bottom(outer) - inset;
+}
+
+function pathCrossesRect(points: Array<{ x: number; y: number }>, rect: VisibleRect): boolean {
+  const bounds = { left: rect.left + 2, top: rect.top + 2, width: rect.width - 4, height: rect.height - 4 };
+  if (bounds.width <= 0 || bounds.height <= 0) return false;
+  return points.slice(1).some((point, index) => {
+    const start = points[index], dx = point.x - start.x, dy = point.y - start.y;
+    let low = 0, high = 1;
+    for (const [p, q] of [[-dx, start.x - bounds.left], [dx, right(bounds) - start.x],
+      [-dy, start.y - bounds.top], [dy, bottom(bounds) - start.y]]) {
+      if (p === 0) { if (q < 0) return false; continue; }
+      const ratio = q / p;
+      if (p < 0) low = Math.max(low, ratio); else high = Math.min(high, ratio);
+      if (low > high) return false;
+    }
+    return true;
+  });
 }
 
 /** Uses visible glyph lines, not a text element's mostly-empty outer rectangle. */
@@ -107,6 +126,30 @@ export function inspectRenderedSlide(sceneId: string, elements: RenderedElement[
       }
     }
   }
+  for (const line of elements.filter((item) => item.connector?.points.length)) {
+    const { points, endpointElementIds, labelElementIds } = line.connector!;
+    if (points.some(({ x, y }) => x < -2 || y < -2 || x > width + 2 || y > height + 2)) {
+      add('connector-overflow', '连接线超出页面', `连接线 ${line.id} 的实际路径越过画布边界。`, '重新分配图示区域并绕线。', line.id);
+    }
+    for (const item of elements) {
+      if (item.id === line.id || endpointElementIds?.includes(item.id)) continue;
+      // A legacy connector may lack source bindings. Its real endpoint node
+      // is still legal; intermediate unrelated nodes are never exempted.
+      const endpointInside = !endpointElementIds && [points[0], points.at(-1)!].some(({ x, y }) =>
+        contains(item.box, { left: x, top: y, width: 0, height: 0 }, -2));
+      if (item.type === 'shape' && item.opaque && !endpointInside
+        && !points.every(({ x, y }) => contains(item.box, { left: x, top: y, width: 0, height: 0 }))
+        && pathCrossesRect(points, item.box)) {
+        add(`connector-node-${item.id}`, '连接线穿过无关节点', `连接线 ${line.id} 穿过 ${item.id} 的内部。`, '按真实关系重新布局或使用条件结果表。', line.id);
+      }
+      const nativeLabelId = line.id.replace(/-edge-(\d+)$/u, '-edge-label-$1');
+      const ownOpaqueLabel = item.type === 'text' && item.opaque && elements.indexOf(item) > elements.indexOf(line)
+        && (labelElementIds?.includes(item.id) || item.id === nativeLabelId);
+      if (!endpointInside && !ownOpaqueLabel && visibleRects(item).some((rect) => pathCrossesRect(points, rect))) {
+        add(`connector-text-${item.id}`, '连接线压住文字', `连接线 ${line.id} 与 ${item.id} 的实际字形相交。`, '为标签保留独立通道，避免线条穿字。', line.id);
+      }
+    }
+  }
   // Ignore title/footer and empty containers. Diagrams and photos count as
   // content; full-page backgrounds and decoration must not mask top-heavy text.
   const bodyRects = elements.flatMap((item) => {
@@ -126,7 +169,7 @@ export function inspectRenderedSlide(sceneId: string, elements: RenderedElement[
   return issues;
 }
 
-export function measureSlideElements(root: HTMLElement, elements: readonly PPTElement[]): RenderedElement[] {
+export function measureSlideElements(root: HTMLElement, elements: readonly PPTElement[], presentation?: RelationshipPresentation): RenderedElement[] {
   const origin = root.getBoundingClientRect();
   const scaleX = origin.width > 0 ? origin.width / Math.max(1, root.offsetWidth || origin.width) : 1;
   const scaleY = origin.height > 0 ? origin.height / Math.max(1, root.offsetHeight || origin.height) : 1;
@@ -138,6 +181,31 @@ export function measureSlideElements(root: HTMLElement, elements: readonly PPTEl
     const box = visual ? translate(visual.getBoundingClientRect())
       : { left: element.left, top: element.top, width: element.width, height: element.type === 'line' ? 0 : element.height };
     if (!wrapper) return { id: element.id, type: element.type, box, text: '', textRects: [] };
+    let connector: RenderedElement['connector'];
+    if (element.type === 'line' && element.points?.some(Boolean)) {
+      const path = wrapper.querySelector<SVGPathElement>('.base-element-line svg > path');
+      if (path && typeof path.getTotalLength === 'function') {
+        const matrix = path.getScreenCTM();
+        const length = path.getTotalLength();
+        if (matrix && Number.isFinite(length) && length > 0) {
+          const samples = Math.min(4096, Math.max(2, Math.ceil(length / 2)));
+          const points = Array.from({ length: samples + 1 }, (_, index) => {
+            const point = path.getPointAtLength(length * index / samples).matrixTransform(matrix);
+            return { x: (point.x - origin.left) / scaleX, y: (point.y - origin.top) / scaleY };
+          });
+          let endpointElementIds: string[] | undefined;
+          let labelElementIds: string[] | undefined;
+          for (const region of presentation?.regions ?? []) {
+            const edge = region.edges.find((candidate) => region.edgeElementIds[candidate.id]?.includes(element.id));
+            if (edge) {
+              endpointElementIds = [...region.nodeElementIds[edge.from] ?? [], ...region.nodeElementIds[edge.to] ?? []];
+              labelElementIds = region.edgeElementIds[edge.id].filter((id) => id !== element.id);
+            }
+          }
+          connector = { points, ...(endpointElementIds ? { endpointElementIds } : {}), ...(labelElementIds ? { labelElementIds } : {}) };
+        }
+      }
+    }
     const textRoot = wrapper.querySelector<HTMLElement>('.ProseMirror-static') ?? (['code', 'table', 'latex'].includes(element.type) ? wrapper : null);
     const textRects: VisibleRect[] = [];
     const sizes: number[] = [];
@@ -157,7 +225,8 @@ export function measureSlideElements(root: HTMLElement, elements: readonly PPTEl
     }
     const images = Array.from(wrapper.querySelectorAll('img'));
     const glyphs = textRoot ? measureBrowserTextInk({ root: textRoot }) : undefined;
-    const opaque = element.type === 'image' || (element.type === 'shape' && Boolean(element.fill && element.fill !== 'none' && element.fill !== 'transparent'));
+    const opaque = element.type === 'image' || ((element.type === 'shape' || element.type === 'text')
+      && Boolean(element.fill && element.fill !== 'none' && element.fill !== 'transparent'));
     const formula = element.type === 'latex' ? wrapper.querySelector<HTMLElement>('.katex') : null;
     const formulaSize = formula ? Number.parseFloat(getComputedStyle(formula).fontSize) : NaN;
     const transformNode = formula?.closest<HTMLElement>('[style*="scale("]');
@@ -170,6 +239,7 @@ export function measureSlideElements(root: HTMLElement, elements: readonly PPTEl
     const fontSize = Number.isFinite(formulaSize) ? formulaSize * formulaScale
       : sizes.length ? Math.min(...sizes) : undefined;
     return { id: element.id, type: element.type, box, textRects, inkRects: glyphs?.exact ? glyphs.rects.map(translate) : undefined,
+      ...(connector ? { connector } : {}),
       text: textRoot?.textContent ?? '', fontSize,
       opacity: 'opacity' in element ? element.opacity : 1, opaque,
       imageType: element.type === 'image' ? element.imageType : undefined,

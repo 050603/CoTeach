@@ -236,6 +236,14 @@ export async function authorizeLegacyClassroomRead(request: Request, classroomId
     if (isTeacherRole(auth.claims.role) && await canAccessLegacyCourse(auth.claims, generationPreviewCourseId)) return null;
     return Response.json({ code: "FORBIDDEN", message: "无权读取课程生成预览" }, { status: 403 });
   }
+  // Unadopted candidates are teacher-private. Student membership never grants
+  // this reference; only a later published main classroom can do so.
+  if (isTeacherRole(auth.claims.role)) {
+    const candidates = await prisma.classroomTemplateVersion.findMany({ where: {
+      snapshot: { path: ['design', 'content', 'designWorkspaceRevision', 'candidateUpdates'], array_contains: [{ classroomId }] },
+    }, select: { template: { select: { ownerId: true } } } });
+    if (candidates.some((candidate) => isAdminRole(auth.claims.role) || candidate.template.ownerId === auth.claims.sub)) return null;
+  }
   const references = await prisma.classroomTemplateVersion.findMany({ where: { OR: [
     { snapshot: { path: ["design", "aiLearningClassroomId"], equals: classroomId } },
     { snapshot: { path: ["design", "teacherClassroomId"], equals: classroomId } },

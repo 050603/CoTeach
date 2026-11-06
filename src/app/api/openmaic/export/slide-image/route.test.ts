@@ -15,6 +15,19 @@ function scene() {
   } } };
 }
 
+function phasedScene() {
+  const input = scene();
+  return { ...input, content: { ...input.content, canvas: { ...input.content.canvas,
+    elements: ['shared', 'first', 'second'].map((id) => ({ ...input.content.canvas.elements[0], id })),
+    relationshipPresentation: { version: 'relationship-presentation-v1', layoutVersion: 'measured-relations-v1', regions: [{
+      id: 'relationship', sourceFingerprint: 'saved-source', mode: 'phased',
+      nodes: [{ id: 'a', label: '前提' }, { id: 'b', label: '结果' }], edges: [],
+      elementIds: ['first', 'second'], nodeElementIds: { a: ['first'], b: ['second'] }, edgeElementIds: {},
+      frames: [{ id: 'first', elementIds: ['first'] }, { id: 'second', elementIds: ['second'] }],
+    }] },
+  } } };
+}
+
 function request(body: unknown = { scene: scene() }, headers: HeadersInit = {}): Request {
   return new Request('https://coteach.example/api/openmaic/export/slide-image', {
     method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
@@ -54,6 +67,23 @@ describe('slide image export API', () => {
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: 'poster image failed to decode' });
     expect(response.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('captures the first or selected relationship view without stacking hidden frames', async () => {
+    const input = phasedScene();
+    expect((await POST(request({ scene: input }))).status).toBe(200);
+    expect(mocks.render.mock.calls[0][0].content.canvas.elements.map((element: { id: string }) => element.id))
+      .toEqual(['shared', 'first']);
+    expect((await POST(request({ scene: input, relationshipFrameIndex: 1 }))).status).toBe(200);
+    const selected = mocks.render.mock.calls[1][0].content.canvas;
+    expect(selected.elements.map((element: { id: string }) => element.id)).toEqual(['shared', 'second']);
+    expect(selected.relationshipPresentation).toBeUndefined();
+    expect(input.content.canvas.elements).toHaveLength(3);
+  });
+
+  it.each([-1, 0.5, 2, '1', null])('rejects an invalid page-local relationship frame before Chromium: %j', async (index) => {
+    expect((await POST(request({ scene: phasedScene(), relationshipFrameIndex: index }))).status).toBe(400);
+    expect(mocks.render).not.toHaveBeenCalled();
   });
 
   it('exports legacy scenes without a stage id after visual assets have been inlined', async () => {

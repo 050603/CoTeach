@@ -67,3 +67,14 @@ describe('TTS provider first-pass requests', () => {
       .rejects.toMatchObject({statusCode:403,isRetryable:false,upstreamCode:'QuotaExhausted'});
   });
 });
+
+// These provider payload/transport tests isolate the independently verified shared quota scheduler.
+vi.mock('@/lib/course-generation/shared-provider-quota', () => ({
+  withScheduledProviderCall: (_request: unknown, work: () => Promise<unknown>) => work(),
+  publishCurrentProviderResult: async () => {},
+}));
+
+vi.mock('@/lib/course-generation/scheduling-controller', async original => ({
+  ...await original<typeof import('@/lib/course-generation/scheduling-controller')>(),
+  withGenerationResource: <T>(_kind: unknown, work: () => Promise<T>) => work(),
+}));

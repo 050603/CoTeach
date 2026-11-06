@@ -1,0 +1,100 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { CourseGenerationJob } from './job-storage';
+const mocks = vi.hoisted(() => ({ job: {} as CourseGenerationJob, saved: {} as Record<string, unknown>,
+  requeue: vi.fn(), replace: vi.fn(), replay: vi.fn(), resolve: vi.fn(), background: vi.fn(), run: vi.fn(),
+  animationCapability: vi.fn(), animationRecover: vi.fn(), animationContinue: vi.fn() }));
+vi.mock('./job-storage', () => ({ contentGenerationJobs: { findUnique: async () => mocks.job },
+  designGenerationJobs: { findUnique: async () => mocks.job, replace: mocks.replace } }));
+vi.mock('./checkpoint-storage', () => ({ loadGenerationCheckpoints: async () => mocks.saved }));
+vi.mock('./job-runner', () => ({ requeueCourseGenerationFromCheckpoints: mocks.requeue, runQueuedCourseGenerationToCompletion: mocks.run }));
+vi.mock('./capability', () => ({ isBackgroundCourseGenerationEnabled: mocks.background }));
+vi.mock('./teaching-animation-resource-repair', () => ({
+  teachingAnimationResourceRecoveryCapability: mocks.animationCapability,
+  recoverTeachingAnimationResource: mocks.animationRecover,
+  continueTeachingAnimationResourceRecovery: mocks.animationContinue,
+}));
+vi.mock('@/lib/openmaic/server/resolve-model', () => ({ resolveModel: mocks.resolve }));
+import { continueAuthorizedGenerationRecovery, courseGenerationRecoveryCapability, recoverCourseGeneration } from './recovery';
+
+describe('teacher-authorized recovery orchestration', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.background.mockReturnValue(true);
+    mocks.job = { id: 'content-job', courseId: 'course', status: 'failed', version: 8, error: 'invalid content',
+      request: { courseId: 'course', requirement: 'original source' } } as unknown as CourseGenerationJob;
+    mocks.saved = { stages: [], authoringResponses: [], spokenSections: [], recoveryCalls: [],
+      stageAttempts: [{ pageKey: 'page', stage: 'content', attemptsStarted: 1 }] };
+    mocks.requeue.mockImplementation(async (_course, options) => {
+      mocks.job = { ...mocks.job, version: mocks.job.version + 1, status: 'queued',
+        request: { ...mocks.job.request as object, generationRecovery: options.generationRecovery } } as CourseGenerationJob;
+      return mocks.job;
+    });
+  });
+  it('returns a durable command receipt after a lost response without requeueing twice', async () => {
+    const command = { requestId: 'teacher-recovery-1', expectedVersion: 8 };
+    await recoverCourseGeneration('content', 'course', command, 'teacher');
+    const queued = await recoverCourseGeneration('content', 'course', command, 'teacher');
+    expect(queued?.status).toBe('queued'); expect(mocks.requeue).toHaveBeenCalledOnce();
+    expect(mocks.requeue.mock.calls[0][1]).toMatchObject({ expectedVersion: 8, regenerateFailedStages: true,
+      generationRecovery: { current: { strategy: 'targeted-repair', artifactId: 'page' } } });
+  });
+  it('rejects a stale version or malformed command before replacing checkpoints', async () => {
+    await expect(recoverCourseGeneration('content', 'course', { requestId: 'teacher-recovery-1', expectedVersion: 7 }))
+      .rejects.toMatchObject({ code: 'GENERATION_JOB_CONFLICT', status: 409 });
+    await expect(recoverCourseGeneration('content', 'course', { requestId: '', expectedVersion: 8 }))
+      .rejects.toMatchObject({ code: 'INVALID_RECOVERY_REQUEST', status: 400 });
+    expect(mocks.requeue).not.toHaveBeenCalled();
+  });
+  it('automatically changes method for the same failed artifact and stops after its bound', async () => {
+    await recoverCourseGeneration('content', 'course', { requestId: 'teacher-recovery-1', expectedVersion: 8 });
+    mocks.job.status = 'failed'; mocks.job.version++;
+    await continueAuthorizedGenerationRecovery('content', 'course');
+    expect(mocks.requeue.mock.calls[1][1].generationRecovery.current.strategy).toBe('alternate-generation');
+    mocks.job.status = 'failed'; mocks.job.version++;
+    await continueAuthorizedGenerationRecovery('content', 'course');
+    expect(mocks.requeue).toHaveBeenCalledTimes(2);
+  });
+  it('does not extend a previous permission to a different later page failure', async () => {
+    await recoverCourseGeneration('content', 'course', { requestId: 'teacher-recovery-1', expectedVersion: 8 });
+    mocks.job.status = 'failed'; mocks.job.version++;
+    mocks.saved.stageAttempts = [{ pageKey: 'next-page', stage: 'actions', attemptsStarted: 1 }];
+    await continueAuthorizedGenerationRecovery('content', 'course');
+    expect(mocks.requeue).toHaveBeenCalledOnce();
+  });
+  it('queues an explicit cancelled-task recovery with its prior source and allowance', async () => {
+    mocks.job.status = 'cancelled';
+    await recoverCourseGeneration('content', 'course', { requestId: 'teacher-recovery-cancel', expectedVersion: 8 });
+    expect(mocks.job.status).toBe('queued');
+    expect(mocks.requeue).toHaveBeenCalledExactlyOnceWith('course', expect.objectContaining({ expectedVersion: 8,
+      generationRecovery: expect.objectContaining({ sourceFingerprint: expect.any(String) }) }));
+  });
+  it('retains automatic recovery in the request lifetime when no background worker exists', async () => {
+    await recoverCourseGeneration('content', 'course', { requestId: 'teacher-recovery-requestbound', expectedVersion: 8 });
+    mocks.job.status = 'failed'; mocks.job.version++;
+    mocks.background.mockReturnValue(false);
+    await continueAuthorizedGenerationRecovery('content', 'course');
+    expect(mocks.run).toHaveBeenCalledExactlyOnceWith('course');
+  });
+  it('routes a completed-course animation failure through its own persisted resource scope', async () => {
+    mocks.job.request = { ...mocks.job.request as object, updateTarget: { kind: 'teaching-animation' } };
+    const capability = { available: true, action: 'recover', strategy: 'alternate-generation', remainingContentCalls: 1 };
+    mocks.animationCapability.mockResolvedValue(capability);
+    mocks.animationRecover.mockResolvedValue({ ...mocks.job, status: 'queued' });
+    expect(await courseGenerationRecoveryCapability('content', mocks.job)).toBe(capability);
+    await recoverCourseGeneration('content', 'course', { requestId: 'teacher-animation-recover', expectedVersion: 8 });
+    expect(mocks.animationRecover).toHaveBeenCalledExactlyOnceWith(mocks.job, 'teacher-animation-recover');
+    expect(mocks.requeue).not.toHaveBeenCalled();
+    mocks.animationContinue.mockResolvedValue({ ...mocks.job, status: 'queued' });
+    await continueAuthorizedGenerationRecovery('content', 'course');
+    expect(mocks.animationContinue).toHaveBeenCalledExactlyOnceWith('course');
+    expect(mocks.requeue).not.toHaveBeenCalled();
+  });
+  it('does not grant resource repair after its classroom/source baseline changed', async () => {
+    mocks.job.request = { ...mocks.job.request as object, updateTarget: { kind: 'teaching-animation' } };
+    mocks.animationCapability.mockResolvedValue({ available: false, action: 'confirm-source', reason: '页面已更新' });
+    await expect(recoverCourseGeneration('content', 'course', { requestId: 'teacher-animation-stale', expectedVersion: 8 }))
+      .rejects.toMatchObject({ code: 'GENERATION_RECOVERY_UNAVAILABLE', message: '页面已更新' });
+    expect(mocks.animationRecover).not.toHaveBeenCalled();
+    expect(mocks.requeue).not.toHaveBeenCalled();
+  });
+});

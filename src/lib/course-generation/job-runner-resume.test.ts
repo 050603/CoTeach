@@ -1,9 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Course } from '@/lib/session/types';
-import { requeueCourseGenerationFromCheckpoints } from './job-runner';
+import { cancelCourseGeneration, requeueCourseGenerationFromCheckpoints } from './job-runner';
 
 const mocks = vi.hoisted(() => ({ findUnique: vi.fn(), replace: vi.fn(), count: vi.fn(), updateCourse: vi.fn(),
-  checkpoints: vi.fn(), getCourse: vi.fn() }));
+  checkpoints: vi.fn(), getCourse: vi.fn(), external: vi.fn(), cancelResource: vi.fn() }));
+vi.mock('./capability', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./capability')>(),
+  isExternalCourseGenerationWorkerEnabled: mocks.external,
+}));
+vi.mock('./resource-repair-queue', () => ({ cancelCourseResourceRepair: mocks.cancelResource }));
 vi.mock('./job-storage', async (importOriginal) => ({
   ...await importOriginal<typeof import('./job-storage')>(),
   contentGenerationJobs: { findUnique: mocks.findUnique, replace: mocks.replace },
@@ -24,6 +29,18 @@ describe('explicit checkpoint recovery lifecycle notification', () => {
     mocks.count.mockResolvedValue(3);
     mocks.getCourse.mockResolvedValue({ content: { knowledgePoints: [] } });
     mocks.checkpoints.mockResolvedValue({ pages: [], stages: [], stageAttempts: [], sourceContents: [] });
+  });
+
+  it.each([undefined, 'planned-first-pass-v1', 'planned-first-pass-v2', 'planned-ppt-routing-v1'] as const)('preserves the exact saved authoring version %s across checkpoint resume', async (teachingAnimationAuthoringVersion) => {
+    const saved = { ...failed, request: { ...failed.request,
+      ...(teachingAnimationAuthoringVersion ? { teachingAnimationAuthoringVersion } : {}) } };
+    const queued = { ...saved, status: 'queued', version: 8 };
+    mocks.findUnique.mockResolvedValueOnce(saved).mockResolvedValueOnce(queued);
+    mocks.replace.mockResolvedValue(queued);
+    await requeueCourseGenerationFromCheckpoints('course');
+    const request = mocks.replace.mock.calls[0][0].data.request;
+    expect(request).toEqual({ ...saved.request, managedRecoveryCount: 0 });
+    expect(Object.hasOwn(request, 'teachingAnimationAuthoringVersion')).toBe(Boolean(teachingAnimationAuthoringVersion));
   });
 
   it('publishes the existing course invalidation only after the guarded queue write succeeds, preserving teaching references', async () => {
@@ -90,11 +107,44 @@ describe('explicit checkpoint recovery lifecycle notification', () => {
     expect(mocks.updateCourse).toHaveBeenCalledOnce();
   });
 
+  it('keeps unrelated unknown-started requests when one page receives a bounded replacement', async () => {
+    const queued = { ...failed, status: 'queued', version: 8 };
+    mocks.findUnique.mockResolvedValueOnce(failed).mockResolvedValueOnce(queued); mocks.replace.mockResolvedValue(queued);
+    const identity = { schemaVersion: 1, outlineFingerprint: 'outline', modelFingerprint: 'model', inputFingerprint: 'input' };
+    mocks.checkpoints.mockResolvedValue({ pages: [], sourceContents: [], stages: [], stageAttempts: [
+      { ...identity, pageKey: 'target', stage: 'content', attemptsStarted: 1 },
+      { ...identity, pageKey: 'other', stage: 'content', attemptsStarted: 1 },
+    ], auxiliaryAuthoringStates: [{ key: 'search-query', attemptsStarted: 1 }] });
+    await requeueCourseGenerationFromCheckpoints('course', { regenerateFailedStages: true, expectedVersion: 7,
+      generationRecovery: { schemaVersion: 1, cycles: {}, current: { cycleId: 'cycle', requestId: 'teacher-recovery',
+        strategy: 'targeted-repair', artifactId: 'target', stage: 'content', originalJobVersion: 7, failureDetail: 'invalid', automatic: false } } });
+    expect(mocks.replace.mock.calls[0][0].checkpointPolicy.steps).toEqual([
+      'authoring-acceptance:target:content', 'authoring-response:target:content', 'stage-attempt:target:content',
+    ]);
+  });
+
   it.each(['queued', 'running', 'completed'])('does not write or notify an already %s job', async (status) => {
     const existing = { ...failed, status };
     mocks.findUnique.mockResolvedValue(existing);
     await expect(requeueCourseGenerationFromCheckpoints('course')).resolves.toBe(existing);
     expect(mocks.replace).not.toHaveBeenCalled();
     expect(mocks.updateCourse).not.toHaveBeenCalled();
+  });
+
+  it.each(['completed', 'failed', 'cancelled'])('cancels durable resource work even after the main course is %s', async (status) => {
+    const existing = { ...failed, status };
+    mocks.external.mockReturnValue(true);
+    mocks.findUnique.mockResolvedValue(existing);
+    mocks.cancelResource.mockResolvedValue(null);
+    await expect(cancelCourseGeneration('course')).resolves.toBe(existing);
+    expect(mocks.cancelResource).toHaveBeenCalledWith('course');
+    expect(mocks.replace).not.toHaveBeenCalled();
+  });
+
+  it('does not claim cancellation succeeded when durable resource cancellation fails', async () => {
+    mocks.external.mockReturnValue(true);
+    mocks.cancelResource.mockRejectedValue(new Error('resource ownership conflict'));
+    await expect(cancelCourseGeneration('course')).rejects.toThrow('resource ownership conflict');
+    expect(mocks.findUnique).not.toHaveBeenCalled();
   });
 });

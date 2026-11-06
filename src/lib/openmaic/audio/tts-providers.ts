@@ -1,3 +1,9 @@
+import { createHash } from 'node:crypto';
+import { withScheduledProviderCall, publishCurrentProviderResult } from '@/lib/course-generation/shared-provider-quota';
+import { generationProviderReadyConcurrency, withGenerationResource } from '@/lib/course-generation/scheduling-controller';
+import { measureGenerationPhase } from '@/lib/course-generation/performance';
+import { getTtsConcurrencyLimit } from '@openmaic/lib/server/provider-config';
+import { generationProviderQuotaLedger } from '@/lib/course-generation/provider-quota-ledger';
 import { proxyFetch } from '@openmaic/lib/server/proxy-fetch';
 /**
  * TTS (Text-to-Speech) Provider Implementation
@@ -93,7 +99,7 @@ import { proxyFetch } from '@openmaic/lib/server/proxy-fetch';
  * - URL-based: For providers returning audio URL (download in second step)
  */
 
-import type { TTSModelConfig } from './types';
+import type { TTSModelConfig, TTSProviderAudioResult } from './types';
 import { withGenerationRetry } from '@openmaic/lib/generation/generation-retry';
 import { isCustomTTSProvider } from './types';
 import { TTS_PROVIDERS } from './constants';
@@ -151,9 +157,9 @@ export function throwIfTtsRateLimited(provider: string, status: number, headers?
   }
 }
 
-function retryAfterMilliseconds(headers?: Headers): number {
+function retryAfterMilliseconds(headers?: Headers): number | undefined {
   const value = headers?.get('retry-after');
-  if (!value) return 0;
+  if (!value) return undefined;
   const seconds = Number(value);
   return Number.isFinite(seconds) ? Math.max(0, seconds * 1_000) : Math.max(0, Date.parse(value) - Date.now()) || 0;
 }
@@ -166,8 +172,22 @@ export async function generateTTS(
   text: string,
 ): Promise<TTSGenerationResult> {
   config.signal?.throwIfAborted();
+  const provider = TTS_PROVIDERS[config.providerId as keyof typeof TTS_PROVIDERS];
+  if (provider?.requiresApiKey && !config.apiKey) throw new Error(`API key required for TTS provider: ${config.providerId}`);
+  if (config.providerId === 'browser-native-tts') throw new Error('Browser Native TTS must be handled client-side using Web Speech API. This provider cannot be used on the server.');
+  if (!provider && !isCustomTTSProvider(config.providerId)) throw new Error(`Unsupported TTS provider: ${config.providerId}`);
+  let providerResultKnown = false;
+  const requestConfig = { ...config, onProviderAudioResult: async (result: TTSProviderAudioResult) => {
+    providerResultKnown = true; await config.onProviderAudioResult?.(result);
+  } };
+  const requestFingerprint = createHash('sha256').update(JSON.stringify({ providerId: config.providerId,
+    modelId: config.modelId, voice: config.voice, speed: config.speed, format: config.format, text })).digest('hex');
   try {
-    const result = await generateProviderTTS(config, text);
+    const result = await withScheduledProviderCall({ kind: 'tts', providerId: config.providerId, modelId: config.modelId,
+      maxConcurrency: generationProviderReadyConcurrency('tts', config.providerId, getTtsConcurrencyLimit(config.providerId)),
+      accountKey: JSON.stringify([config.baseUrl?.replace(/\/+$/u, '') ?? config.providerId, config.apiKey ?? '']),
+      signal: config.signal, outcomeIsKnown: () => providerResultKnown || undefined,
+      ...generationProviderQuotaLedger({ source: 'tts', requestFingerprint }) }, () => generateProviderTTS(requestConfig, text));
     config.signal?.throwIfAborted();
     return result;
   } catch (error) {
@@ -766,10 +786,7 @@ async function generateQwenTTS(config: TTSModelConfig, text: string): Promise<TT
     // The final SSE event may contain only the complete audio URL. Reuse the
     // already generated file instead of paying for another synthesis request.
     if (result.url) {
-      return {
-        audio: normalizePlayableWav(await downloadQwenAudio({ output: { audio: { url: result.url } } }, config.signal)),
-        format: 'wav',
-      };
+      return saveAndDownloadQwenAudioResult(config, result.url, result.requestId);
     }
     throw incompleteQwenStream(`Qwen TTS returned an empty audio stream${result.requestId ? ` (request_id=${result.requestId})` : ''}`);
   }
@@ -786,10 +803,46 @@ async function generateQwenTTS(config: TTSModelConfig, text: string): Promise<TT
       format: 'wav',
     };
   }
-  return {
-    audio: normalizePlayableWav(await downloadQwenAudio(data, config.signal)),
-    format: 'wav', // Qwen3 TTS returns WAV format
-  };
+  return saveAndDownloadQwenAudioResult(config, data?.output?.audio?.url,
+    typeof data?.request_id === 'string' ? data.request_id : undefined);
+}
+
+function providerAudioResult(url: unknown, requestId?: string): TTSProviderAudioResult {
+  let parsed: URL;
+  try { if (typeof url !== 'string') throw new Error(); parsed = new URL(url); }
+  catch { throw Object.assign(new Error('Qwen TTS response has no valid audio URL'), { isRetryable: false }); }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) {
+    throw Object.assign(new Error('Qwen TTS returned an unsupported audio URL'), { isRetryable: false });
+  }
+  return { url: parsed.href, format: 'wav', ...(requestId ? { requestId } : {}) };
+}
+
+async function saveAndDownloadQwenAudioResult(config: TTSModelConfig, url: unknown, requestId?: string): Promise<TTSGenerationResult> {
+  const saved = providerAudioResult(url, requestId);
+  config.signal?.throwIfAborted();
+  try { await config.onProviderAudioResult?.(saved); }
+  catch (error) {
+    throw Object.assign(error instanceof Error ? error : new Error('Could not persist TTS provider audio result', { cause: error }), { isRetryable: false });
+  }
+  config.signal?.throwIfAborted();
+  // The vendor finished and the original URL is durable before its synthesis
+  // permit is released. Download failures can only resume this saved result.
+  await publishCurrentProviderResult();
+  return downloadTTSProviderAudioResult(saved, config.signal);
+}
+
+/** Download the exact saved Qwen result. This function never invokes a
+ * synthesis endpoint, including after a failed download or process restart. */
+export async function downloadTTSProviderAudioResult(saved: TTSProviderAudioResult, signal?: AbortSignal): Promise<TTSGenerationResult> {
+  signal?.throwIfAborted();
+  if (saved.format !== 'wav') throw Object.assign(new Error('Unsupported saved TTS audio result format'), { isRetryable: false });
+  const result = providerAudioResult(saved.url, saved.requestId);
+  try {
+    const audio = normalizePlayableWav(await withGenerationResource('download', () => measureGenerationPhase('download',
+      () => downloadQwenAudio({ output: { audio: { url: result.url } } }, signal)), { signal }));
+    signal?.throwIfAborted();
+    return { audio, format: result.format };
+  } catch (error) { signal?.throwIfAborted(); throw error; }
 }
 
 async function qwenHttpErrorDetail(response: Response, credential?: string): Promise<{ code?: string; requestId?: string; message?: string }> {

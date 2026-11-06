@@ -13,6 +13,27 @@ const inferenceAbort = new Error(
 );
 
 describe("managed classroom-generation recovery", () => {
+  it('reports missing runtime templates as a system readiness failure while preserving saved work', () => {
+    const error = Object.assign(new Error('template asset missing'), {
+      code: 'COURSE_GENERATION_PROMPT_UNAVAILABLE', isRetryable: false,
+    });
+    const restored = deserializeCourseGenerationFailure(serializeCourseGenerationFailure(error));
+    expect(restored).toMatchObject({ code: error.code, isRetryable: false });
+    expect(formatCourseGenerationErrorForTeacher(restored)).toBe(
+      '课程生成组件尚未完整就绪，已保存的设计和内容均已保留；请在系统更新完成后恢复生成。',
+    );
+  });
+  it('reports a saved diagram compilation failure with its page and actual reason', () => {
+    const error = new Error('Scene 8/11 "像为什么倒立" returned invalid content: Invalid diagram component: a branch must be acyclic');
+    const message = formatPersistedCourseGenerationErrorForTeacher(serializeCourseGenerationFailure(error));
+    expect(message).toContain('图示无法编译');
+    expect(message).toContain('像为什么倒立');
+    expect(message).toContain('a branch must be acyclic');
+    expect(message).toContain('原始响应及已完成页面均已保留');
+    expect(message).not.toContain('系统错误');
+    expect(message).not.toContain('质量验收');
+    expect(createManagedCourseGenerationRecoveryRequest({}, error)).toBeNull();
+  });
   it.each([
     Object.assign(new Error('Payment required'), { statusCode: 402, isRetryable: false }),
     new Error('教学增强未完整生成：Insufficient Balance (request_id: provider-private-trace)'),

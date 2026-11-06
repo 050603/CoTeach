@@ -29,6 +29,7 @@ import { hasExplicitNativeSourceSequenceUse, scopeSourceSequenceContracts, usesS
 import { findBlueprintFigureSequenceIssues, findKnowledgeSourceSequenceIssues,
   inspectFigureSequence, type FigureSequenceContract } from "@/lib/textbook/course-visual-binding";
 import { sourceSequenceSlideContent } from "./source-content-acceptance";
+import { teachingAnimationRepairDiagnostics } from './teaching-animation-resource-state';
 import { userFacingName } from "@/lib/user-facing-labels";
 
 export type CourseResourceIssue = {
@@ -36,7 +37,9 @@ export type CourseResourceIssue = {
   type: "classroom" | "adaptive-resource" | "teaching-tool" | "tts" | "media" | "speech-sync" | "source-consistency";
   title: string;
   detail: string;
-  recoveryAction?: 'retry-unknown-media';
+  code?: string;
+  recoveryAction?: 'retry-unknown-media' | 'repair-teaching-animation';
+  outlineId?: string;
 };
 
 export type CourseResourceAuditSnapshot = {
@@ -583,13 +586,30 @@ export async function auditCourseGeneratedResources(
         detail: `${issue.tool === "whiteboard" ? "白板" : "教学工具"}计划动作未生成`,
       }))
     : [];
+  const animationIssues: CourseResourceIssue[] = classroom ? classroom.scenes.flatMap((scene) => {
+    const findings = teachingAnimationRepairDiagnostics(scene);
+    return findings.length ? [{ id: 'animation:' + (scene.outlineId ?? scene.id), type: 'teaching-tool' as const,
+      title: userFacingName(scene.title, '教学动画'), detail: findings.join('；'),
+      recoveryAction: 'repair-teaching-animation' as const, outlineId: scene.outlineId ?? scene.id }] : [];
+  }) : [];
   const ttsIssues = classroom
-    ? findMissingTtsResources(classroom.scenes).map((issue) => ({
-        id: `tts:${issue.sceneId}:${issue.actionId}`,
-        type: "tts" as const,
-        title: userFacingName(issue.title, "课程讲解页面"),
-        detail: "配置语音未生成",
-      }))
+    ? findMissingTtsResources(classroom.scenes).map((issue) => {
+        const failure = classroom.assetGeneration?.failures.find(stored => stored.type === 'tts' && stored.elementId === issue.actionId)
+          ?? classroom.assetGeneration?.failures.find(stored => stored.type === 'tts' && stored.elementId === 'tts-batch');
+        const code = failure?.code;
+        return {
+          id: `tts:${issue.sceneId}:${issue.actionId}`,
+          type: "tts" as const,
+          title: userFacingName(issue.title, "课程讲解页面"),
+          detail: code === 'CLASSROOM_TTS_RESULT_UNKNOWN' ? '语音请求已发出但完整结果尚未找回；恢复将先复用已有结果，独立替代请求可能重复计费。'
+            : code === 'CLASSROOM_TTS_RECOVERY_BUDGET_EXHAUSTED' ? '该段语音的两次独立替代请求已使用，原请求与已有内容已保留。'
+              : code === 'CLASSROOM_TTS_REQUEST_CHANGED' ? '语音请求配置与已保存身份不同，请核对原模型、声音与服务配置。'
+                : code === 'CLASSROOM_TTS_PROVIDER_RESULT_EXPIRED' ? '已保存语音结果的下载地址已过期；普通补齐只继续下载，显式替代请求可能重新计费，原结果会保留。'
+                  : code === 'CLASSROOM_TTS_DOWNLOAD_INCOMPLETE' ? '供应商结果已保留，语音下载或保存尚未完成；继续补齐会复用已有结果，不重复购买。' : '配置语音未生成',
+          ...(code ? { code } : {}),
+          ...(['CLASSROOM_TTS_RESULT_UNKNOWN', 'CLASSROOM_TTS_PROVIDER_RESULT_EXPIRED'].includes(code ?? '') ? { recoveryAction: 'retry-unknown-media' as const } : {}),
+        };
+      })
     : [];
   const speechSyncIssues = classroom
     ? classroom.scenes.flatMap((scene) => {
@@ -721,6 +741,7 @@ export async function auditCourseGeneratedResources(
       ...classroomIssues,
       ...adaptiveIssues,
       ...toolIssues,
+      ...animationIssues,
       ...ttsIssues,
       ...mainFileIssues.tts,
       ...speechSyncIssues,

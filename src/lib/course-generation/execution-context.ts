@@ -5,6 +5,7 @@ export type GenerationExecution = {
   jobId: string;
   courseId: string;
   executionId: string;
+  recovery?: import('./recovery-policy').GenerationRecoveryState['current'];
 };
 
 const key = Symbol.for('openpbl.generation-execution-context.v1');
@@ -14,6 +15,8 @@ const context = shared[key] ??= new AsyncLocalStorage<GenerationExecution>();
 export function runWithGenerationExecution<T>(execution: GenerationExecution, operation: () => T): T {
   return context.run(execution, operation);
 }
+
+export function currentGenerationExecution(): GenerationExecution | undefined { return context.getStore(); }
 
 /** Hold the job row until the course mutation commits. Cancellation and lease
  * replacement must then serialize with the adopted course write itself. */

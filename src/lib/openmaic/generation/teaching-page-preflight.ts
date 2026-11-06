@@ -4,6 +4,15 @@ import { hasCompatibleOutlinePlan, isOutlineWithinSourceSelection } from '@/lib/
 import { evaluateSemanticPageCapacity, SEMANTIC_PAGE_CAPACITY_VERSION, type SemanticPageCapacityAssessment, type SemanticPageCapacityOptions } from './semantic-page-capacity';
 import { replanMeasuredTeachingSection } from './section-capacity-replanner';
 import { usesRestoredSlideAuthoring } from './restored-slide-authoring';
+import { isTeachingAnimationPolicy } from '../teaching-animation/policy';
+
+/** All design, recovery and page-production entries share this surface gate. */
+export function usesFullPageTeachingAnimation(outline: SceneOutline, input: {
+  enableInteractiveWhiteboard?: boolean; teachingAnimationPolicy?: unknown;
+}): boolean {
+  return input.enableInteractiveWhiteboard !== false && isTeachingAnimationPolicy(input.teachingAnimationPolicy)
+    && outline.type === 'slide' && outline.teachingBrief?.teachingPlan?.teachingSurface === 'animation';
+}
 
 export type TeachingPagePreflightOptions = SemanticPageCapacityOptions & {
   /** New runtime native drafts use their actual fonts; historical replay keeps its contract. */
@@ -12,6 +21,8 @@ export type TeachingPagePreflightOptions = SemanticPageCapacityOptions & {
   lockedOutlineIds?: readonly string[];
   /** Completed bodies already passed rendering; preserve them without remeasuring. */
   completedOutlineIds?: readonly string[];
+  /** Full-page animation surfaces have no PPT layout to assess or redistribute. */
+  nonPptOutlineIds?: readonly string[];
   /** Full source plan, needed to avoid redistributing a partial test selection. */
   allOutlines?: readonly SceneOutline[];
   selectedSourceOutlineIds?: readonly string[];
@@ -77,6 +88,7 @@ export async function prepareTeachingPageCapacity(
   outlines: readonly SceneOutline[], options: TeachingPagePreflightOptions = {},
 ): Promise<TeachingPagePreflightResult> {
   const completed = new Set(options.completedOutlineIds ?? []);
+  const nonPpt = new Set(options.nonPptOutlineIds ?? []);
   const locked = new Set([...(options.lockedOutlineIds ?? []), ...completed]);
   const measurementOptions: SemanticPageCapacityOptions = options.nativeLectureAuthoring ? { ...options,
     useRestoredNativeDisplay: (page) => !locked.has(page.id)
@@ -97,7 +109,8 @@ export async function prepareTeachingPageCapacity(
         reason: error instanceof Error ? error.message : String(error) };
     }
   };
-  for (const page of outlines.filter((outline) => outline.type === 'slide' && !completed.has(outline.id))) {
+  for (const page of outlines.filter((outline) => outline.type === 'slide'
+    && !completed.has(outline.id) && !nonPpt.has(outline.id))) {
     assessments.set(page.id, await assess(page));
   }
   const failed = (assessment: SemanticPageCapacityAssessment | undefined) => assessment
@@ -109,6 +122,10 @@ export async function prepareTeachingPageCapacity(
   }
   const replacements = new Map<string, SceneOutline[]>();
   for (const [sectionId, pages] of sections) {
+    // The PPT replanner measures every page in its section. An animation's
+    // source duties and time cannot be converted into PPT capacity, so retain
+    // this section's confirmed boundaries and diagnose only its actual PPTs.
+    if (pages.some((page) => nonPpt.has(page.id))) continue;
     // Joint authoring already owns the complete page boundaries. A candidate
     // semantic layout can diagnose capacity, but cannot replace that plan.
     // Preserve the whole section even during a mixed-version recovery so an

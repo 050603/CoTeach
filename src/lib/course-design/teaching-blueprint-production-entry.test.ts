@@ -3,6 +3,7 @@ import type { Course, CourseContent } from '@/lib/session/types';
 import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-types';
 import { buildTeachingNarrationSemantics } from '@/lib/openmaic/generation/teaching-narration';
 import { scopeCourseTextbookFigures } from '@/lib/textbook/figure-use';
+import { usesFullPageTeachingAnimation } from '@/lib/openmaic/generation/teaching-page-preflight';
 import { prepareTeachingBlueprintInput, restoreTeachingBlueprintRepairSource, type QuickDesignRequest } from './job-runner';
 import { applyReviewedOutlinesToTeachingBlueprint, generateTeachingBlueprint,
   revalidateStoredTeachingBlueprint, teachingBlueprintToOutlines,
@@ -124,6 +125,28 @@ function legacyResponse(input: TeachingBlueprintInput, variant: 'v3-parts' | 'un
 }
 
 describe('production prepared input through independent PPT authoring and confirmation', () => {
+  it('keeps explicit full-animation pages out of PPT capacity planning only under the submitted enabled policy', async () => {
+    const { course, content, request } = entryFixture();
+    const prepared = await prepareTeachingBlueprintInput(course, content, { ...request,
+      teachingAnimationPolicy: 'teaching-animation-v6' }, 8, 'same-model-and-budget');
+    const response = firstResponse(prepared.input);
+    Object.assign(response.sections[0]!.pages[0]!, { teachingSurface: 'animation' });
+    const blueprint = await generateTeachingBlueprint(prepared.input, vi.fn().mockResolvedValue(JSON.stringify(response)));
+    const outlines = teachingBlueprintToOutlines(blueprint, '使用简体中文');
+    const animation = outlines.find((page) => page.type === 'slide')!;
+    expect(animation.teachingBrief?.teachingPlan?.teachingSurface).toBe('animation');
+    expect(outlines.filter((page) => usesFullPageTeachingAnimation(page, prepared.input)).map((page) => page.id))
+      .toEqual([animation.id]);
+    expect(usesFullPageTeachingAnimation(animation, { ...prepared.input, enableInteractiveWhiteboard: false })).toBe(false);
+    expect(usesFullPageTeachingAnimation(animation, { ...prepared.input, teachingAnimationPolicy: undefined })).toBe(false);
+    expect(usesFullPageTeachingAnimation(animation, { ...prepared.input, teachingAnimationPolicy: 'invalid-policy' })).toBe(false);
+    for (const teachingSurface of ['ppt', 'mixed', undefined] as const) {
+      const ordinary = structuredClone(animation);
+      ordinary.teachingBrief!.teachingPlan!.teachingSurface = teachingSurface;
+      expect(usesFullPageTeachingAnimation(ordinary, prepared.input)).toBe(false);
+    }
+    expect(usesFullPageTeachingAnimation({ ...animation, type: 'interactive' }, prepared.input)).toBe(false);
+  });
   it('carries the submitted board policy into manuscript authoring without defaulting legacy requests', async () => {
     const { course, content, request } = entryFixture();
     const legacy = await prepareTeachingBlueprintInput(course, content, request, 8, 'same-model-and-budget');
@@ -152,6 +175,13 @@ describe('production prepared input through independent PPT authoring and confir
     expect(legacy.input).not.toHaveProperty('teachingAnimationPolicy');
     expect(teachingBlueprintInputFingerprint(resource.input)).not.toBe(teachingBlueprintInputFingerprint(animated.input));
     expect(legacy.input).not.toHaveProperty('whiteboardDemonstrationPolicy');
+    const disabled = await prepareTeachingBlueprintInput(course, content, { ...pinnedRequest,
+      teachingAnimationPolicy: 'teaching-animation-v5',
+      options: { ...request.options!, enableInteractiveWhiteboard: false } }, 8, 'same-model-and-budget');
+    expect(disabled.input.enableInteractiveWhiteboard).toBe(false);
+    expect(disabled.input).not.toHaveProperty('whiteboardTeachingPolicy');
+    expect(disabled.input).not.toHaveProperty('whiteboardDemonstrationPolicy');
+    expect(disabled.input).not.toHaveProperty('teachingAnimationPolicy');
     expect(teachingBlueprintInputFingerprint(animated.input)).not.toBe(teachingBlueprintInputFingerprint(pinned.input));
     expect(teachingBlueprintInputFingerprint(pinned.input)).not.toBe(teachingBlueprintInputFingerprint(legacy.input));
     expect(request).not.toHaveProperty('whiteboardTeachingPolicy');

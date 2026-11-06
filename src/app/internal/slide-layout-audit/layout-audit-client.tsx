@@ -11,6 +11,7 @@ import {
   type RenderedElement,
 } from '@/lib/course-quality-review/render-measurements';
 import { I18nProvider } from '@openmaic/lib/hooks/use-i18n';
+import { projectRelationshipSlide } from '@/lib/openmaic/relationship-presentation';
 
 const DEFAULT_THEME: SlideTheme = {
   backgroundColor: '#ffffff',
@@ -24,6 +25,7 @@ const DEFAULT_THEME: SlideTheme = {
 export type LayoutAuditBrowserInput = {
   outlineId: string;
   content: GeneratedSlideContent;
+  relationshipFrameIndex?: number;
 };
 
 export type LayoutAuditBrowserResult = {
@@ -81,6 +83,7 @@ export function LayoutAuditClient() {
 
   const scene = useMemo<Scene | null>(() => {
     if (!pending) return null;
+    const content = projectRelationshipSlide(pending.content, pending.relationshipFrameIndex ?? 0);
     return {
       id: pending.outlineId,
       stageId: 'layout-audit',
@@ -97,7 +100,7 @@ export function LayoutAuditClient() {
           viewportRatio: 0.5625,
           theme: pending.content.theme ?? DEFAULT_THEME,
           background: pending.content.background,
-          elements: auditSafeElements(pending.content.elements),
+          elements: auditSafeElements(content.elements),
         },
       },
       createdAt: 0,
@@ -112,7 +115,7 @@ export function LayoutAuditClient() {
       await document.fonts.ready;
       await waitForPaint();
       if (cancelled || !root.current || scene.content.type !== 'slide') return;
-      const measured = measureSlideElements(root.current, scene.content.canvas.elements);
+      const measured = measureSlideElements(root.current, scene.content.canvas.elements, pending.content.relationshipPresentation);
       const issues = inspectRenderedSlide(pending.outlineId, measured).map((issue) => ({
         id: issue.id,
         title: issue.title,

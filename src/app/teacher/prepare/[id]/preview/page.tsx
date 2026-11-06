@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -38,6 +38,7 @@ import type {
 import type { Scene } from "@/lib/openmaic/types/stage";
 import { courseDetailHref, courseEditorHref } from "@/lib/courses/preparation-navigation";
 import { cn } from "@/lib/utils";
+import { teacherSettingsHref } from "@/lib/navigation/teacher-return";
 import { getNewSystemCourseReadiness } from "@/lib/classroom/new-system-course";
 import { hasCourseAudioPublicationIdentity, isAdvisoryCourseReadinessCheck, isTechnicalCourseResourceIssue } from "@/lib/course-quality-review/teacher-review";
 import {
@@ -45,7 +46,7 @@ import {
   type CourseQualityReviewSummary,
   type TeacherReviewDecision,
 } from "@/components/teacher/course-quality-review";
-import { downloadCoursePptx, downloadCourseResources } from "@/lib/course-resources/download-course-resources";
+import { downloadCoursePdf, downloadCoursePptx, downloadCourseResources } from "@/lib/course-resources/download-course-resources";
 import type { PptxExportProgress } from "@openmaic/lib/export/image-pptx";
 import { CourseDetailContent, CourseDetailMaterials, CourseDetailOverview, CourseDetailSettings, courseDetailStages, courseDetailActiveStages } from "./course-detail-panels";
 import type { CourseGenerationInputSummary } from "@/lib/course-design/generation-input-summary";
@@ -74,16 +75,21 @@ type ResourceRepairIssue = {
   type: "classroom" | "adaptive-resource" | "teaching-tool" | "tts" | "media" | "speech-sync" | "source-consistency";
   title: string;
   detail: string;
-  recoveryAction?: 'retry-unknown-media';
+  code?: string;
+  recoveryAction?: 'retry-unknown-media' | 'repair-teaching-animation';
+  outlineId?: string;
 };
 
 type ResourceRepairStatus = {
   status: "idle" | "running" | "completed" | "failed";
   error?: string;
+  errorCode?: string;
   completed?: number;
   total?: number;
   failed?: number;
 };
+
+type AnimationRepairStatus = { status: string; version?: number; outlineId?: string; error?: string; candidateId?: string };
 
 type PublicationState = {
   latestVersion: number | null;
@@ -118,6 +124,8 @@ export default function PreviewCoursePage() {
   const { user, publishCourse } = session;
   const course = useCourse(params?.id);
   const hydrated = useHydrated();
+  const resourceRepairInFlight = useRef(false);
+  const unknownMediaAuthorization = useRef<{ courseId: string; requestId: string } | null>(null);
   const { refreshKey: previewRefreshKey, previewClassroomId: livePreviewClassroomId } = useCourseGenerationPreviewSync({
     courseId: course?.id,
     courseVersion: course?.version,
@@ -135,10 +143,12 @@ export default function PreviewCoursePage() {
   const [resourceRepairStatus, setResourceRepairStatus] = useState<ResourceRepairStatus>({ status: "idle" });
   const [speechSyncStatus, setSpeechSyncStatus] = useState<ResourceRepairStatus>({ status: "idle" });
   const [resourceRepairVersion, setResourceRepairVersion] = useState(0);
+  const [animationRepair, setAnimationRepair] = useState<AnimationRepairStatus>({ status: 'idle' });
   const [reviewDecision, setReviewDecision] = useState<TeacherReviewDecision>({ canConfirm: false, signature: "", acceptedIssueIds: [], acknowledgeFailedCheck: false });
   const [publishedHere, setPublishedHere] = useState(false);
   const [downloadingResources, setDownloadingResources] = useState(false);
   const [pptxProgress, setPptxProgress] = useState<PptxExportProgress | null>(null);
+  const [pdfProgress, setPdfProgress] = useState<PptxExportProgress | null>(null);
   const [continuingFullCourse, setContinuingFullCourse] = useState(false);
   const [publicationState, setPublicationState] = useState<PublicationState | null>(null);
   const [generationInput, setGenerationInput] = useState<CourseGenerationInputSummary | null>();
@@ -191,8 +201,10 @@ export default function PreviewCoursePage() {
         issues?: ResourceRepairIssue[];
         repair?: ResourceRepairStatus;
         syncRepair?: ResourceRepairStatus;
+        animationRepair?: AnimationRepairStatus;
       };
       setResourceIssues(payload.issues ?? []);
+      if (payload.animationRepair) setAnimationRepair(payload.animationRepair);
       setResourceRepairStatus((current) =>
         current.status === "running" ? current : payload.repair ?? { status: "idle" },
       );
@@ -248,6 +260,27 @@ export default function PreviewCoursePage() {
       if (timer) clearTimeout(timer);
     };
   }, [params?.id, resourceRepairStatus.status]);
+
+  useEffect(() => {
+    if (!params?.id || !['queued', 'running', 'cancelling'].includes(animationRepair.status)) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      try {
+        const response = await fetch(`/api/courses/${params.id}/resource-repair`, { cache: 'no-store', signal: controller.signal });
+        if (!response.ok) throw new Error('无法读取动画修复进度');
+        const payload = await response.json() as { issues?: ResourceRepairIssue[]; animationRepair?: AnimationRepairStatus };
+        if (controller.signal.aborted) return;
+        setResourceIssues(payload.issues ?? []);
+        const next = payload.animationRepair ?? { status: 'idle' };
+        setAnimationRepair(next);
+        if (['queued', 'running', 'cancelling'].includes(next.status)) timer = setTimeout(poll, 2_500);
+        else { void session.refresh('teacher'); setResourceRepairVersion(value => value + 1); }
+      } catch { if (!controller.signal.aborted) timer = setTimeout(poll, 2_500); }
+    };
+    timer = setTimeout(poll, 1_000);
+    return () => { controller.abort(); if (timer) clearTimeout(timer); };
+  }, [params.id, animationRepair.status, session]);
 
   useEffect(() => {
     if (!params?.id || speechSyncStatus.status !== "running") return;
@@ -439,24 +472,57 @@ export default function PreviewCoursePage() {
   }
 
   async function retryMissingResources(retryUnknownMedia = false) {
+    if (resourceRepairInFlight.current) return;
+    resourceRepairInFlight.current = true;
     setResourceAuditError("");
-    setResourceRepairStatus({ status: "running" });
+    setResourceRepairStatus(current => ({ ...current, status: "running", error: undefined }));
+    const storageKey = `openpbl:resource-repair:unknown-request:${courseId}`;
     try {
+      let requestId: string | undefined;
+      if (retryUnknownMedia) {
+        if (unknownMediaAuthorization.current?.courseId === courseId) requestId = unknownMediaAuthorization.current.requestId;
+        if (!requestId) {
+          try { requestId = sessionStorage.getItem(storageKey) ?? undefined; } catch { /* Memory still fences this page's in-flight request. */ }
+          if (!requestId || !/^[a-zA-Z0-9_-]{16,100}$/.test(requestId)) requestId = crypto.randomUUID();
+          unknownMediaAuthorization.current = { courseId, requestId };
+          try { sessionStorage.setItem(storageKey, requestId); } catch { /* Storage can be unavailable in a private browser. */ }
+        }
+      }
       const response = await fetch(`/api/courses/${courseId}/resource-repair`, {
         method: "POST",
         ...(retryUnknownMedia ? { headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ retryUnknownMedia: true, requestId: crypto.randomUUID() }) } : {}),
+          body: JSON.stringify({ retryUnknownMedia: true, requestId }) } : {}),
       });
-      const payload = await response.json() as { issues?: ResourceRepairIssue[]; repair?: ResourceRepairStatus; error?: string };
-      if (!response.ok) throw new Error(payload.error || "缺失资源重试失败");
+      const payload = await response.json() as { issues?: ResourceRepairIssue[]; repair?: ResourceRepairStatus; error?: string; errorCode?: string; detail?: string };
+      if (!response.ok) throw Object.assign(new Error(payload.detail || payload.error || "缺失资源重试失败"), { code: payload.errorCode ?? payload.error });
+      // A lost acknowledgement reuses this authorization after refresh. Only
+      // an accepted response permits a later explicit, independent attempt.
+      unknownMediaAuthorization.current = null;
+      try { sessionStorage.removeItem(storageKey); } catch { /* The server owns the durable replacement budget. */ }
       setResourceIssues(payload.issues ?? []);
       setResourceRepairStatus(payload.repair ?? { status: "running" });
       toast.info("已开始补齐缺失资源", { description: "音频会在后台继续生成，完成后此页面会自动更新。" });
     } catch (error) {
-      setResourceRepairStatus({ status: "idle" });
-      toast.error("资源重试失败", {
-        description: error instanceof Error ? error.message : "请稍后重试",
-      });
+      const message = error instanceof Error ? error.message : "请稍后重试";
+      const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : undefined;
+      setResourceRepairStatus(current => ({ ...current, status: "failed", error: message, ...(code ? { errorCode: code } : {}) }));
+      toast.error("资源重试失败", { description: message });
+    } finally { resourceRepairInFlight.current = false; }
+  }
+
+  async function repairTeachingAnimation(outlineId: string) {
+    setAnimationRepair(current => ({ ...current, status: 'queued', outlineId }));
+    try {
+      const response = await fetch(`/api/courses/${courseId}/resource-repair`, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'teaching-animation', outlineId,
+          requestId: crypto.randomUUID(), expectedVersion: animationRepair.version, expectedCourseVersion: course?.version }) });
+      const payload = await response.json() as { animationRepair?: AnimationRepairStatus; detail?: string; error?: string };
+      if (!response.ok) throw new Error(payload.detail || payload.error || '动画局部修复未能开始');
+      setAnimationRepair(payload.animationRepair ?? { status: 'queued' });
+      toast.info('已排队修复此页动画', { description: '原页面、讲稿与媒体会保留；完成后请预览并确认候选。' });
+    } catch (error) {
+      setAnimationRepair(current => ({ ...current, status: 'failed', error: error instanceof Error ? error.message : '动画修复失败' }));
+      setResourceRepairVersion(value => value + 1);
     }
   }
 
@@ -549,6 +615,18 @@ export default function PreviewCoursePage() {
     }
   }
 
+  async function downloadPdf() {
+    setPdfProgress({ completed: 0, total: 0 });
+    try {
+      await downloadCoursePdf(courseId, setPdfProgress);
+      toast.success("PDF 已开始下载", { description: "保留课件页面与关系图的全部步骤。" });
+    } catch (error) {
+      toast.error("PDF 下载失败", { description: error instanceof Error ? error.message : "请稍后重试" });
+    } finally {
+      setPdfProgress(null);
+    }
+  }
+
   function changeDetailLocation(values: Record<string, string | undefined>) {
     const next = new URLSearchParams(searchParams.toString());
     for (const [key, value] of Object.entries(values)) {
@@ -604,14 +682,15 @@ export default function PreviewCoursePage() {
             <DropdownMenuContent align="end" className={cn("pbl-platform-theme min-w-56", preparationThemeClassName)}>
               <DropdownMenuItem asChild><Link className="min-h-11" href={courseEditorHref(course.id, "versions", { returnTo: currentDetailHref })}><History size={16}/>版本记录</Link></DropdownMenuItem>
               <DropdownMenuSeparator/>
-              <DropdownMenuItem className="min-h-11" disabled={pptxProgress !== null || downloadingResources || !hasDownloadableResources} onSelect={(event) => { event.preventDefault(); void downloadPptx(); }}><Download size={16}/>{pptxProgress ? pptxProgress.total ? `正在导出 ${pptxProgress.completed}/${pptxProgress.total} 页…` : "正在准备 PPT…" : "下载 PPT"}</DropdownMenuItem>
-              <DropdownMenuItem className="min-h-11" disabled={downloadingResources || pptxProgress !== null || !hasDownloadableResources} onSelect={(event) => { event.preventDefault(); void downloadResources(); }}><Download size={16}/>{downloadingResources ? "正在打包…" : "下载课程资源"}</DropdownMenuItem>
+              <DropdownMenuItem className="min-h-11" disabled={pptxProgress !== null || pdfProgress !== null || downloadingResources || !hasDownloadableResources} onSelect={(event) => { event.preventDefault(); void downloadPptx(); }}><Download size={16}/>{pptxProgress ? pptxProgress.total ? `正在导出 ${pptxProgress.completed}/${pptxProgress.total} 页…` : "正在准备 PPT…" : "下载 PPT"}</DropdownMenuItem>
+              <DropdownMenuItem className="min-h-11" disabled={pdfProgress !== null || pptxProgress !== null || downloadingResources || !hasDownloadableResources} onSelect={(event) => { event.preventDefault(); void downloadPdf(); }}><Download size={16}/>{pdfProgress ? pdfProgress.total ? `正在导出 PDF ${pdfProgress.completed}/${pdfProgress.total} 页…` : "正在准备 PDF…" : "下载 PDF"}</DropdownMenuItem>
+              <DropdownMenuItem className="min-h-11" disabled={downloadingResources || pptxProgress !== null || pdfProgress !== null || !hasDownloadableResources} onSelect={(event) => { event.preventDefault(); void downloadResources(); }}><Download size={16}/>{downloadingResources ? "正在打包…" : "下载课程资源"}</DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </header>
 
         {isTestLesson ? <div className={styles.notice}><FlaskConical size={18}/><p>当前预览“{testLessonTitle}”，共 {studentOutlines.length} 页。完整大纲共 {classroomGenerationRun?.fullOutlineCount ?? studentOutlines.length} 页，继续生成时会保留已完成页面。</p></div> : null}
-        {(pptxProgress || downloadingResources) ? <p className={styles.exportProgress} role="status">{downloadingResources ? "正在打包课程资源…" : pptxProgress?.total ? `正在导出 PPT：${pptxProgress.completed}/${pptxProgress.total} 页` : "正在准备 PPT…"}</p> : null}
+        {(pptxProgress || pdfProgress || downloadingResources) ? <p className={styles.exportProgress} role="status">{downloadingResources ? "正在打包课程资源…" : pdfProgress ? pdfProgress.total ? `正在导出 PDF：${pdfProgress.completed}/${pdfProgress.total} 页` : "正在准备 PDF…" : pptxProgress?.total ? `正在导出 PPT：${pptxProgress.completed}/${pptxProgress.total} 页` : "正在准备 PPT…"}</p> : null}
 
         <div className={styles.tabs} onKeyDown={(event) => {
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
@@ -651,6 +730,7 @@ export default function PreviewCoursePage() {
             {view === "checks" ? <>
               <PublicationStatusRail auditLoaded={resourceAuditLoaded} auditError={resourceAuditError} checks={prerequisitePublishChecks} course={course}
                 checkingTiming={checkingTiming} timingAuditError={timingAuditError}
+                animationRepair={animationRepair} onRepairAnimation={outlineId => void repairTeachingAnimation(outlineId)}
                 missingResourceIssues={missingResourceIssues} onOpenReview={() => selectView("checks")}
                 onRecheckTiming={() => void recheckAudioTiming()} onRepairResources={() => void retryMissingResources()}
                 onRetryUnknownMedia={() => void retryMissingResources(true)}
@@ -721,6 +801,8 @@ const PUBLISH_SECTION_BY_CHECK: Record<string, CourseDesignWorkspaceSectionKey |
 };
 
 function PublicationStatusRail({
+  animationRepair,
+  onRepairAnimation,
   auditError,
   auditLoaded,
   checks,
@@ -741,6 +823,8 @@ function PublicationStatusRail({
   timingAuditError,
   returnTo,
 }: {
+  animationRepair: AnimationRepairStatus;
+  onRepairAnimation: (outlineId: string) => void;
   auditError: string;
   auditLoaded: boolean;
   checks: PublishCheck[];
@@ -789,6 +873,15 @@ function PublicationStatusRail({
   const advisoryChecks = checks.filter((item) => !item.done && item.advisory);
   const requiredResourceIssues = missingResourceIssues.filter(isTechnicalCourseResourceIssue);
   const resourceNeedsAttention = Boolean(auditError || repairStatus.status === "failed" || missingResourceIssues.length);
+  const hasTtsCode = (code: string) => repairStatus.errorCode === code || missingResourceIssues.some(issue => issue.type === 'tts' && issue.code === code);
+  const ttsBudgetExhausted = hasTtsCode('CLASSROOM_TTS_RECOVERY_BUDGET_EXHAUSTED');
+  const ttsRequestChanged = hasTtsCode('CLASSROOM_TTS_REQUEST_CHANGED');
+  const ttsDownloadIncomplete = hasTtsCode('CLASSROOM_TTS_DOWNLOAD_INCOMPLETE');
+  const ttsRecoveryBlocked = ttsBudgetExhausted || ttsRequestChanged;
+  const unknownTts = !ttsDownloadIncomplete && hasTtsCode('CLASSROOM_TTS_RESULT_UNKNOWN');
+  const expiredTts = !ttsDownloadIncomplete && hasTtsCode('CLASSROOM_TTS_PROVIDER_RESULT_EXPIRED');
+  const unknownMedia = missingResourceIssues.some(issue => issue.recoveryAction === 'retry-unknown-media' && (issue.type !== 'tts' || !ttsDownloadIncomplete));
+  const onlyTtsAuthorization = (unknownTts || expiredTts) && !missingResourceIssues.some(issue => issue.type !== 'tts' && issue.recoveryAction === 'retry-unknown-media');
   const speechNeedsAttention = !hasClassroom || speechStatus.status === "failed" || speechSyncIssues.length > 0;
   const reviewNeedsAttention = reviewRequired && ["blocked", "attention", "error"].includes(reviewStatus);
 
@@ -801,15 +894,23 @@ function PublicationStatusRail({
         </summary>
         {auditError ? <p className="mt-2 text-xs leading-5 text-rose-800">{auditError}</p> : <>
           {repairStatus.status === "failed" ? <p className="mt-2 text-xs leading-5 text-rose-800">{repairStatus.error || "上次资源补齐失败，请重试。"}</p> : null}
-          {missingResourceIssues.length ? <ul className="mt-3 space-y-2 text-xs leading-5 text-stone-700">{missingResourceIssues.map((issue) => <li key={issue.id}><strong className="text-stone-950">{issue.title}</strong>：{issue.detail}</li>)}</ul> : null}
+          {missingResourceIssues.length ? <ul className="mt-3 space-y-2 text-xs leading-5 text-stone-700">{missingResourceIssues.map((issue) => <li key={issue.id}><strong className="text-stone-950">{issue.title}</strong>：{issue.detail}
+            {issue.recoveryAction === 'repair-teaching-animation' && issue.outlineId ? <Button className="mt-1 min-h-11 w-full" variant="outline"
+              disabled={!Number.isInteger(animationRepair.version) || ['queued', 'running', 'cancelling'].includes(animationRepair.status)}
+              onClick={() => onRepairAnimation(issue.outlineId!)}>修复此页动画</Button> : null}</li>)}</ul> : null}
         </>}
+        {['queued', 'running', 'cancelling'].includes(animationRepair.status) ? <p className="mt-2 text-xs leading-5 text-stone-700" role="status">动画局部修复{animationRepair.status === 'queued' ? '已排队' : '正在执行'}，原课堂保持可用。</p> : null}
+        {animationRepair.status === 'failed' && animationRepair.error ? <p className="mt-2 text-xs leading-5 text-rose-800" role="alert">{animationRepair.error}</p> : null}
+        {animationRepair.candidateId ? <Link className="mt-2 inline-flex min-h-11 w-full items-center justify-center text-xs font-bold text-[var(--pbl-teacher)] hover:underline" href={courseEditorHref(course.id, 'design', { section: 'classroom', returnTo })}>预览并确认动画修复候选</Link> : null}
         {auditError ? <Button className="mt-3 min-h-11 w-full" onClick={onRetryAudit} variant="outline"><RotateCcw size={14} />重新读取</Button> : <>
-          <Button className="mt-3 min-h-11 w-full" loading={repairStatus.status === "running"} onClick={onRepairResources} variant="outline"><RotateCcw size={14} />重试缺失资源</Button>
-          {missingResourceIssues.some((issue) => issue.recoveryAction === 'retry-unknown-media') ? <>
-            <p className="mt-2 text-xs leading-5 text-stone-700">上次媒体请求状态未知。重新请求可能重复计费，已完成的资源会保留。</p>
-            <Button className="mt-2 min-h-11 w-full" disabled={repairStatus.status === 'running'} onClick={onRetryUnknownMedia} variant="outline">重新请求未知状态的媒体</Button>
+          <Button className="mt-3 min-h-11 w-full" disabled={ttsBudgetExhausted} loading={repairStatus.status === "running"} onClick={onRepairResources} variant="outline"><RotateCcw size={14} />{ttsRequestChanged ? "核对配置后继续补齐" : ttsDownloadIncomplete ? "继续下载并补齐语音" : "重试缺失资源"}</Button>
+          {!ttsRecoveryBlocked && (unknownTts || expiredTts || unknownMedia) ? <>
+            <p className="mt-2 text-xs leading-5 text-stone-700">{onlyTtsAuthorization ? expiredTts ? "供应商保存的语音结果已过期。普通补齐只继续下载；替代请求可能重新计费，原结果与已有内容会保留。" : "上次语音请求状态未知。系统会先恢复已有结果；独立替代请求可能重复计费，已完成的资源会保留。" : "上次媒体请求状态未知。重新请求可能重复计费，已完成的资源会保留。"}</p>
+            <Button className="mt-2 min-h-11 w-full" disabled={repairStatus.status === 'running'} onClick={onRetryUnknownMedia} variant="outline">{onlyTtsAuthorization ? expiredTts ? "替代已过期的语音结果" : "恢复未知状态的语音" : "重新请求未知状态的媒体"}</Button>
           </> : null}
-          <Link className="mt-1 inline-flex min-h-11 w-full items-center justify-center text-xs font-bold text-[var(--pbl-teacher)] hover:underline" href={courseEditorHref(course.id, "design", { section: "classroom", returnTo })}>定位并修改</Link>
+          {ttsBudgetExhausted ? <p className="mt-2 text-xs leading-5 text-stone-700">该段语音的两次独立替代请求已使用，原请求与已有内容均保留，请查看诊断。</p> : null}
+          {ttsRequestChanged ? <Link className="mt-1 inline-flex min-h-11 w-full items-center justify-center text-xs font-bold text-[var(--pbl-teacher)] hover:underline" href={`${teacherSettingsHref(returnTo)}&section=ai&tab=tts`}>核对语音服务配置</Link> : null}
+          <Link className="mt-1 inline-flex min-h-11 w-full items-center justify-center text-xs font-bold text-[var(--pbl-teacher)] hover:underline" href={courseEditorHref(course.id, "design", { section: "classroom", returnTo })}>{ttsRecoveryBlocked ? "查看已保存内容与诊断" : "定位并修改"}</Link>
         </>}
       </details> : <StatusSummaryRow label="课程资源" status={!auditLoaded ? "核对中" : repairStatus.status === "running" ? "补齐中" : "完整"} tone={auditLoaded && repairStatus.status !== "running" ? "success" : "neutral"} />}
 

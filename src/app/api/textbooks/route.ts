@@ -41,7 +41,7 @@ export async function POST(request: Request) {
   try {
     const form = await request.formData();
     const file = form.get("file");
-    if (!(file instanceof File)) return Response.json({ code: "TEXTBOOK_FILE_REQUIRED", message: "请选择 DOCX 或 PDF 教材文件。" }, { status: 400 });
+    if (!(file instanceof File)) return Response.json({ code: "TEXTBOOK_FILE_REQUIRED", message: "请选择 DOCX、PDF 或 Markdown 教材文件。" }, { status: 400 });
     const titleValue = form.get("title");
     const authorValue = form.get("author");
     const title = typeof titleValue === "string" ? titleValue.trim().slice(0, 300) : undefined;

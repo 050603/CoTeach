@@ -5,8 +5,10 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { publishMonacoRuntime, verifyMonacoRuntimeArtifact } from "./monaco-static-runtime.mjs";
 import { HTTP_UPSTREAM_POLICY } from "./lib/http-upstream-policy.mjs";
+import { verifyCourseGenerationWorkerRuntime } from './lib/course-generation-worker-artifact.mjs';
 import { verifyCourseReadWorkerRuntime } from "./check-course-read-worker.mjs";
 import { materializeCourseReadPrismaRuntime } from "./lib/course-read-worker-artifact.mjs";
+import { materializeCourseGenerationWorkerRuntime } from './lib/course-generation-worker-dependencies.mjs';
 import { hasProductionLock, runProductionTask } from "./run-production-task.mjs";
 import { retainPdfRuntimeVersions, snapshotProductionAssets, verifyBuildAssetSnapshot, verifyProductionAssets, verifyReleaseReady, writeReleaseAssetManifest, writeReleaseReady } from "./lib/production-assets.mjs";
 
@@ -54,6 +56,7 @@ if (args[0] === "prepare") {
   const workerBytes = await readFile(path.join(standaloneDir, "workers/docx-converter.cjs"));
   if (workerManifest.protocol !== 1 || workerManifest.sha256 !== createHash("sha256").update(workerBytes).digest("hex")) throw new Error("Incomplete DOCX worker release artifact");
   const readWorkerManifest = await verifyCourseReadWorkerRuntime(standaloneDir);
+  const generationWorkerManifest = await verifyCourseGenerationWorkerRuntime(standaloneDir);
   const monacoManifest = await verifyMonacoRuntimeArtifact(path.resolve(distDir));
   const assetManifest = await verifyBuildAssetSnapshot(process.cwd(), distDir);
 
@@ -102,6 +105,7 @@ if (args[0] === "prepare") {
   const releasedWorker = await readFile(path.join(releaseDir, "workers/docx-converter.cjs"));
   if (releasedManifest.sha256 !== workerManifest.sha256 || releasedManifest.sha256 !== createHash("sha256").update(releasedWorker).digest("hex")) throw new Error("Immutable release DOCX worker does not match its build");
   await verifyCourseReadWorkerRuntime(releaseDir, readWorkerManifest);
+  await verifyCourseGenerationWorkerRuntime(releaseDir, generationWorkerManifest);
   await verifyMonacoRuntimeArtifact(path.join(releaseDir, distDir), monacoManifest);
   // Publish readiness only after every dependency and copied byte is checked.
   // A failed prepare must never become a pin/fallback candidate.
@@ -152,6 +156,8 @@ child.on("exit", async (code, signal) => {
   process.exitCode = code ?? 1;
   if (code === 0 && args[0] === "build") {
     try {
+      const generationManifest = JSON.parse(await readFile(path.resolve('workers/course-generation-worker-manifest.json'), 'utf8'));
+      if (generationManifest.runtimeFiles) await materializeCourseGenerationWorkerRuntime(process.cwd(), path.resolve(distDir, 'standalone'), generationManifest.runtimeFiles);
       // NFT may flatten @prisma/client while retaining its generated peer in
       // pnpm's traced tree. Normalize from that standalone tree, never source.
       await materializeCourseReadPrismaRuntime(path.resolve(distDir, "standalone"));

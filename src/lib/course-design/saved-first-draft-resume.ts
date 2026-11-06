@@ -10,7 +10,7 @@ import { isNewSystemAiTimingPlan } from "@/lib/classroom/new-system-course";
 import { resolveModel } from "@/lib/openmaic/server/resolve-model";
 import { findServerDefaultModelString } from "@/lib/openmaic/server/provider-config";
 import { ZH_CN_COURSE_LANGUAGE_DIRECTIVE } from "@/lib/openmaic/generation/course-language";
-import { prepareTeachingPageCapacity, TeachingPagePreflightError } from "@/lib/openmaic/generation/teaching-page-preflight";
+import { prepareTeachingPageCapacity, TeachingPagePreflightError, usesFullPageTeachingAnimation } from "@/lib/openmaic/generation/teaching-page-preflight";
 import { assertRequiredTextbookFiguresAvailable,
   bindRequiredTextbookFiguresToBlueprint, bindRequiredTextbookFiguresToOutlines } from "@/lib/textbook/course-visual-binding";
 import { adaptTeachingBlueprintResourceCapabilities, generateTeachingBlueprint, legacyTeachingBlueprintInputFingerprint, revalidateStoredTeachingBlueprint,
@@ -21,6 +21,7 @@ import type { QuickDesignRequest } from "./job-runner";
 import { activeCourseResourcePackage, hasCurrentPreparationSource, preparationIdentity } from './preparation-source';
 import { buildSpokenSectionRequest, compileSpokenSection,
   generateSpokenTeachingBlueprint, savedSpokenSectionPolicy } from "./teaching-section-authoring";
+import { compatibleSpokenSectionRequestFingerprints } from './spoken-section-request-identity';
 
 export type SavedCourseDesignReplayGuard = {
   contentFingerprint: string;
@@ -133,7 +134,7 @@ const LIVE_STATUSES = ["queued", "running", "review_available", "paused"];
 
 async function queueSavedCourseDesignReplay(job: CourseDesignGenerationJob, replayRequest: ReplayRequest) {
   try {
-    return await designGenerationJobs.replace({ where: { id: job.id, status: "failed", version: job.version },
+    return await designGenerationJobs.replace({ where: { id: job.id, status: job.status, version: job.version },
       checkpointPolicy: {}, data: { status: "queued", step: "lessonOutline",
         message: "正在复用已保存首稿继续课程设计", request: replayRequest as unknown as Prisma.InputJsonValue,
         error: null, completedAt: null, currentCall: null, retryAt: null,
@@ -154,13 +155,15 @@ async function queueSavedCourseDesignReplay(job: CourseDesignGenerationJob, repl
  * No accepted projection, raw response, attempt, media or receipt is reset. */
 export async function resumeSavedCourseDesignFirstDraft(
   courseId: string, actorId?: string,
+  recovery?: { expectedVersion: number; state: import('@/lib/course-generation/recovery-policy').GenerationRecoveryState },
 ): Promise<CourseDesignGenerationJob | null> {
   const job = await designGenerationJobs.findUnique({ where: { courseId } });
   if (!job) return null;
+  if (recovery && job.version !== recovery.expectedVersion) stopped('GENERATION_JOB_CONFLICT', '任务已更新，请重新读取生成状态。');
   const request = job.request as unknown as ReplayRequest;
   if (request.courseId !== courseId) stopped("SAVED_FIRST_DRAFT_REQUEST_CHANGED", "课程任务身份不一致。");
   if (LIVE_STATUSES.includes(job.status) || (job.status === "completed" && request.savedFirstDraftReplay)) return job;
-  if (job.status !== "failed") stopped("SAVED_FIRST_DRAFT_NOT_FAILED", "当前设计没有可恢复的失败首稿。");
+  if (job.status !== "failed" && job.status !== "cancelled") stopped("SAVED_FIRST_DRAFT_NOT_FAILED", "当前设计没有可恢复的失败首稿。");
   const [course, saved, rawRow] = await Promise.all([
     getCourse(courseId), loadGenerationCheckpoints(job.id),
     prisma.generationCheckpoint.findUnique({ where: { jobId_step: { jobId: job.id, step: "design-authoring:teachingBlueprint" } },
@@ -268,7 +271,8 @@ export async function resumeSavedCourseDesignFirstDraft(
   const guard: SavedCourseDesignReplayGuard = { contentFingerprint: replayInputFingerprint(input), modelFingerprint,
     ...(request.authoringRequestId ? { authoringRequestId: request.authoringRequestId } : {}),
     ...(spokenReplay ? { spokenSectionCount, narrationModelFingerprint } : {}) };
-  const replayRequest: ReplayRequest = { ...request, savedFirstDraftReplay: guard };
+  const replayRequest: ReplayRequest = { ...request, savedFirstDraftReplay: guard,
+    ...(recovery ? { generationRecovery: recovery.state } : {}) };
   const diagnosticStep = `course-design:local-blueprint-replay:${randomUUID()}`;
   const diagnostic = { schemaVersion: 1, originalJobVersion: job.version, authoringRequestId: request.authoringRequestId,
     originalJobError: job.error, originalValidationIssues: checkpoint?.validationIssues ?? [],
@@ -294,8 +298,11 @@ export async function resumeSavedCourseDesignFirstDraft(
         const step = `spoken-section:${index + 1}`;
         const response = sectionResponses.get(`design-authoring:${step}`)!;
         const sectionAttempt = sectionResponses.get(`course-design-attempt:${step}`);
-        if (response.inputFingerprint !== sectionRequest.fingerprint || response.modelFingerprint !== narrationModelFingerprint
-          || sectionAttempt?.schemaVersion !== 1 || sectionAttempt.inputFingerprint !== sectionRequest.fingerprint
+        const fingerprints = compatibleSpokenSectionRequestFingerprints(sectionRequest, narrationModelFingerprint);
+        if (typeof response.inputFingerprint !== 'string' || !fingerprints.includes(response.inputFingerprint)
+          || response.modelFingerprint !== narrationModelFingerprint
+          || sectionAttempt?.schemaVersion !== 1 || typeof sectionAttempt.inputFingerprint !== 'string'
+          || !fingerprints.includes(sectionAttempt.inputFingerprint)
           || sectionAttempt.modelFingerprint !== narrationModelFingerprint
           || typeof sectionAttempt.attemptsStarted !== 'number' || !Number.isInteger(sectionAttempt.attemptsStarted)
           || sectionAttempt.attemptsStarted < 1) {
@@ -334,6 +341,10 @@ export async function resumeSavedCourseDesignFirstDraft(
       const locked = request.resumeFromOutlineReview && request.resumeReviewKind === "outline"
         || preserveAcceptedPagePlans;
       const capacity = await prepareTeachingPageCapacity(outlines, {
+        nonPptOutlineIds: outlines.filter((page) => usesFullPageTeachingAnimation(page, {
+          enableInteractiveWhiteboard: request.options?.enableInteractiveWhiteboard,
+          teachingAnimationPolicy: request.teachingAnimationPolicy,
+        })).map((page) => page.id),
         lockedOutlineIds: locked ? outlines.map((outline) => outline.id) : [],
         explanationNodes: boundBlueprint.sections.flatMap((section) => section.units.flatMap((unit) => unit.explanationNodes ?? [])),
         resourceSequences: Object.fromEntries(textbookFigureResources.flatMap((resource) =>

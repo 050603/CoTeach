@@ -35,6 +35,8 @@ async function fixture(t) {
   // Worker and Monaco integrity have independent integration coverage. This
   // fixture executes real release copying and document-asset admission only.
   await writeFile(path.join(scripts, 'monaco-static-runtime.mjs'), 'export async function publishMonacoRuntime() {} export async function verifyMonacoRuntimeArtifact() {}');
+  await writeFile(path.join(scripts, 'lib/course-generation-worker-artifact.mjs'), 'export async function verifyCourseGenerationWorkerRuntime() {}');
+  await writeFile(path.join(scripts, 'lib/course-generation-worker-dependencies.mjs'), 'export async function materializeCourseGenerationWorkerRuntime() {}');
   await writeFile(path.join(scripts, 'check-course-read-worker.mjs'), 'export async function verifyCourseReadWorkerRuntime() {}');
   await writeFile(path.join(scripts, 'lib/course-read-worker-artifact.mjs'), 'export async function materializeCourseReadPrismaRuntime() {}');
   await writeFile(path.join(standalone, 'server.js'), 'throw new Error("Server must not start during prepare");');
@@ -49,6 +51,8 @@ async function fixture(t) {
   await writeFile(path.join(standalone, 'workers/docx-converter-manifest.json'), JSON.stringify({
     protocol: 1, sha256: createHash('sha256').update(worker).digest('hex'),
   }));
+  await writeFile(path.join(standalone, 'workers/course-generation-worker.mjs'), 'fixture generation worker');
+  await writeFile(path.join(standalone, 'workers/course-generation-worker-manifest.json'), '{"fixture":true}');
   await writeFile(path.join(standalone, 'workers/course-read-worker.cjs'), 'fixture read worker');
   await writeFile(path.join(standalone, 'workers/course-read-worker-manifest.json'), '{"fixture":true}');
   await cp(path.join(standalone, 'workers'), path.join(root, 'workers'), { recursive: true });

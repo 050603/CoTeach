@@ -3,9 +3,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PPTElement } from '@openmaic/dsl';
 import { useWhiteboardPagesStore } from '@openmaic/lib/store/whiteboard-pages';
 import { useTeachingAnimationStore } from '@openmaic/lib/store/teaching-animation';
-import type { TeachingAnimationCursor } from '@openmaic/lib/teaching-animation/types';
+import type { TeachingAnimationCursor, TeachingAnimationResource } from '@openmaic/lib/teaching-animation/types';
+import { animationManuscriptFingerprint } from '@openmaic/lib/teaching-animation/resource';
 import { LectureChatProvider, useLectureChatSelection, type LectureChatSelection } from '@/components/openmaic-bridge/lecture-chat-context';
 import { dispatchPlaybackModalBlock } from '@openmaic/lib/playback/activity-events';
+import { useRelationshipPresentationStore } from '@openmaic/lib/store/relationship-presentation';
+import type { Scene } from '@openmaic/lib/types/stage';
 
 vi.mock('@openmaic/components/stage/scene-renderer', () => ({
   SceneRenderer: ({ fitToContainer }: { fitToContainer?: boolean }) => <div data-fit-to-container={fitToContainer}>scene</div>,
@@ -36,6 +39,7 @@ import { CanvasArea } from './canvas-area';
 afterEach(() => {
   useWhiteboardPagesStore.setState({ pages: [], activePageKeys: {}, reviewPageId: null, reviewStageId: null });
   useTeachingAnimationStore.setState({ scope: null, live: null, history: [], reviewId: null, dismissed: null, ownsSurface: false, diagnostics: [] });
+  useRelationshipPresentationStore.getState().clear();
 });
 
 const baseProps = {
@@ -73,6 +77,70 @@ const baseProps = {
   onWhiteboardClose: vi.fn(),
   hideToolbar: true,
 };
+
+function relationshipScene(phased = false): Scene {
+  const elements = ['a', 'b'].map((id) => ({ id, type: 'text' as const, left: 30, top: 80, width: 200, height: 60,
+    rotate: 0, content: id, defaultFontName: 'Arial', defaultColor: '#111111' }));
+  return { ...baseProps.currentScene, content: { type: 'slide', canvas: { ...baseProps.currentScene.content.canvas, elements,
+    relationshipPresentation: { version: 'relationship-presentation-v1', layoutVersion: 'measured-relations-v1', regions: [{
+      id: 'relation', sourceFingerprint: 'original-source', mode: phased ? 'phased' : 'steps',
+      nodes: [{ id: 'a', label: '条件' }, { id: 'b', label: '结果' }], edges: [], elementIds: ['a', 'b'],
+      nodeElementIds: { a: ['a'], b: ['b'] }, edgeElementIds: {}, frames: phased
+        ? [{ id: 'first', elementIds: ['a'] }, { id: 'second', elementIds: ['b'] }]
+        : [{ id: 'static', elementIds: ['a', 'b'] }],
+    }] },
+  } } };
+}
+
+it('keeps relationship text unobstructed while retaining click-to-play and legacy slide play hints', () => {
+  const onPlayPause = vi.fn();
+  const { container, rerender } = render(<CanvasArea {...baseProps} hideToolbar={false} whiteboardOpen={false} engineState="paused" onPlayPause={onPlayPause} />);
+  expect(container.querySelector('[data-canvas-play-hint]')).toBeInTheDocument();
+  rerender(<CanvasArea {...baseProps} currentScene={relationshipScene()} hideToolbar={false} whiteboardOpen={false} engineState="paused" onPlayPause={onPlayPause} />);
+  expect(container.querySelector('[data-canvas-play-hint]')).toBeNull();
+  expect(screen.getByText('toolbar')).toBeVisible();
+  fireEvent.click(screen.getByText('scene'));
+  expect(onPlayPause).toHaveBeenCalledOnce();
+});
+
+it.each([{ readOnly: true }, { minimalToolbar: true }])('keeps all phases manually reachable in lightweight preview: %j', (previewProps) => {
+  const onNextSlide = vi.fn();
+  render(<CanvasArea {...baseProps} {...previewProps} currentScene={relationshipScene(true)} whiteboardOpen={false} onNextSlide={onNextSlide} />);
+  expect(screen.getByText('步骤 1/2')).toBeVisible();
+  const next = screen.getByRole('button', { name: '下一步关系' });
+  expect(next.closest('[data-projected-canvas]')).toBeNull();
+  fireEvent.click(next);
+  expect(screen.getByText('步骤 2/2')).toBeVisible();
+  expect(onNextSlide).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: '上一步关系' }));
+  expect(screen.getByText('步骤 1/2')).toBeVisible();
+});
+
+it('previews the true initial animation frame before playback without rendering the final export poster', () => {
+  const speech = { id: 'speech', type: 'speech' as const, text: '先观察。再解释。最后完成。' };
+  const binding = (quote: string) => ({ speechId: speech.id, speechAnchor: { quote } });
+  const resource: TeachingAnimationResource = { kind: 'teaching-animation', version: 1, id: 'preview', title: '动画初态',
+    question: '如何变化', rationale: '观察变化', visualIdea: '真实对象逐步变化', sourceBasis: ['教材'], width: 1280, height: 720,
+    manuscriptFingerprint: animationManuscriptFingerprint([speech]),
+    layers: [{ id: 'object', kind: 'text', text: '初始条件', label: '条件', fontSize: 32, width: 300, height: 60 }],
+    beats: [{ id: 'observe', goal: '观察', explanation: '先观察对象', durationMs: 600, ...binding('先观察'),
+      poses: [{ layerId: 'object', x: 50, y: 100 }] },
+    { id: 'explain', goal: '解释', explanation: '再解释变化', durationMs: 600, ...binding('再解释'),
+      poses: [{ layerId: 'object', x: 500, y: 100 }] }], exit: binding('最后完成') };
+  const currentScene = { ...baseProps.currentScene, teachingSurface: 'animation' as const,
+    actions: [speech], teachingAnimations: [resource] };
+  const { rerender } = render(<CanvasArea {...baseProps} currentScene={currentScene} />);
+  expect(screen.getByTestId('resource-player')).toHaveTextContent('0:0');
+  expect(screen.queryByText('scene')).toBeNull();
+  expect(screen.queryByText('whiteboard')).toBeNull();
+  expect(useTeachingAnimationStore.getState().history).toEqual([]);
+  rerender(<CanvasArea {...baseProps} currentScene={currentScene} engineState="playing" whiteboardOpen={false} />);
+  expect(screen.getByTestId('resource-player')).toHaveTextContent('0:0');
+  expect(screen.queryByText('scene')).toBeNull();
+  rerender(<CanvasArea {...baseProps} currentScene={{ ...currentScene, teachingSurface: 'mixed' }} whiteboardOpen={false} />);
+  expect(screen.queryByTestId('resource-player')).toBeNull();
+  expect(screen.getByText('scene')).toBeVisible();
+});
 
 it('uses an independent resource surface and returns to PPT on close without revealing the old whiteboard', () => {
   const cursor = { resource: { id: 'resource', title: '独立教学动画', manuscriptFingerprint: 'manuscript' }, beatIndex: 1, progress: 0.4 } as TeachingAnimationCursor;
