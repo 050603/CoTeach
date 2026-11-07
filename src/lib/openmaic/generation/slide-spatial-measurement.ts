@@ -266,7 +266,8 @@ export const measureAuthoredSlideText: TextMeasure = async (input: TextMeasureIn
   const measured = await serialized(async (target) => {
     const layout = await target.evaluate(async (spec) => {
     const node = document.getElementById('measure')!;
-    node.className = spec.tableCell ? 'slide-renderer-prose slide-renderer-cell-text' : 'slide-renderer-prose';
+    node.className = spec.tableCell && spec.tableLayoutVersion !== 'measured-native-table-v1'
+      ? 'slide-renderer-prose slide-renderer-cell-text' : 'slide-renderer-prose';
     node.style.cssText = '';
     node.style.width = `${spec.width}px`;
     node.style.fontSize = `${spec.fontSize}px`;

@@ -54,6 +54,9 @@ interface SequencePosition {
   /** Each independent sequence retains its own routing geometry and bounds. */
   groupPositions?: Array<{ nodeIds: string[]; position: SequencePosition; bounds: Rect }>;
   graphLaneReserve?: number;
+  /** Measured two-line connector captions for a compact horizontal backbone. */
+  edgeLabelMaximumWidth?: number;
+  graphFeedbackSide?: -1 | 1;
 }
 
 export interface DiagramAllocation { width: number; height: number }
@@ -64,6 +67,21 @@ export interface DiagramAllocationBounds {
   top?: number;
   maxWidth?: number;
   maxHeight?: number;
+}
+
+/** Select a measured rectangle before page composition, in the existing
+ * preference order (broad, short graphical areas before narrow columns). The
+ * authoring host owns this region and must reserve it from other content. */
+export function reserveDiagramAllocation(allocations: readonly DiagramAllocation[], bounds: DiagramAllocationBounds = {}): Rect | null {
+  const left = bounds.left ?? 50, top = bounds.top ?? 140;
+  const maxWidth = Math.min(bounds.maxWidth ?? 900, 950 - left);
+  const maxHeight = Math.min(bounds.maxHeight ?? 512.5 - top, 512.5 - top);
+  if (![left, top, maxWidth, maxHeight].every(Number.isFinite) || maxWidth <= 0 || maxHeight <= 0) return null;
+  const selected = allocations.find((allocation) => finitePositive(allocation.width) && finitePositive(allocation.height)
+    && allocation.width <= maxWidth && allocation.height <= maxHeight);
+  if (!selected) return null;
+  const rectangle = { left: left + (maxWidth - selected.width) / 2, top, ...selected };
+  return within(rectangle, { left: 50, top: 50, width: 900, height: 462.5 }) ? rectangle : null;
 }
 
 export interface MeasuredDiagramCompilerOptions {
@@ -82,7 +100,8 @@ export interface MeasuredDiagramCompilerOptions {
   reallocationCandidates?: readonly { left: number; top: number; width: number; height: number }[];
   /** Retain compiler-owned semantic mappings and frame visibility with the page. */
   onPresentation?: (presentation: RelationshipPresentation) => void;
-  /** Same-page frames require a host which persists onPresentation. */
+  /** Explicit teaching steps also require presentationMode='teaching-steps'.
+   * A host persisting onPresentation alone never enables hidden frames. */
   allowPhases?: boolean;
   /** Adopt bounded native typography at 18/16px before changing graph form. */
   allowFontReduction?: boolean;
@@ -153,13 +172,25 @@ function isDiagramGeometryError(error: unknown): error is Error {
 const NODE_FONT_SIZE = 20;
 const ANNOTATION_FONT_SIZE = 18;
 const EDGE_FONT_SIZE = 16;
-const EDGE_LABEL_HEIGHT = 40;
+// Plain text keeps the renderer's 10px padding on both sides.
+const EDGE_LABEL_HEIGHT = Math.ceil(EDGE_FONT_SIZE * 1.2 + 20);
 const NODE_PADDING_X = 15;
 const NODE_PADDING_Y = 12;
 const NODE_LINE_HEIGHT = 25;
 const NODE_MIN_WIDTH = 104;
 const NODE_MAX_WIDTH = 174;
 const NODE_MARGIN = 18;
+/** Match renderer LinePointMarker: tip projects 1.5 * max(2, strokeWidth). */
+const CONNECTOR_WIDTH = 3;
+const ARROW_MARKER_RADIUS = Math.max(2, CONNECTOR_WIDTH) * 1.5;
+const NODE_CONNECTOR_CLEARANCE = 6;
+const LABEL_CONNECTOR_CLEARANCE = 8;
+const LABEL_NODE_PAINT_CLEARANCE = 1;
+/** Leave a distinct visible line before the marker's backwards envelope. */
+function minimumVisibleShaft(strokeWidth: number): number { return Math.max(8, strokeWidth * 3); }
+function minimumStraightConnectorGap(strokeWidth: number): number {
+  return NODE_CONNECTOR_CLEARANCE * 2 + Math.max(2, strokeWidth) * 3 + minimumVisibleShaft(strokeWidth);
+}
 const SHAPE_PATH = 'M 12 0 H 88 Q 100 0 100 12 V 88 Q 100 100 88 100 H 12 Q 0 100 0 88 V 12 Q 0 0 12 0 Z';
 
 export function isDiagramComponent(value: unknown): value is DiagramComponent {
@@ -253,6 +284,27 @@ function boundaryPoint(rect: Rect, toward: Point): Point {
   const divisor = Math.max(Math.abs(dx) / (rect.width / 2), Math.abs(dy) / (rect.height / 2));
   if (divisor === 0) fail('an edge connects coincident nodes');
   return { x: middle.x + dx / divisor, y: middle.y + dy / divisor };
+}
+
+function expandRect(rect: Rect, gap: number): Rect {
+  return { left: rect.left - gap, top: rect.top - gap, width: rect.width + gap * 2, height: rect.height + gap * 2 };
+}
+
+/** Move a port along its actual tangent until the whole marker is outside
+ * the node's clearance envelope. This also works for noncentral return ports. */
+function clearNodePort(point: Point, toward: Point, node: Rect, clearance: number): Point {
+  const dx = toward.x - point.x, dy = toward.y - point.y;
+  const distance = Math.hypot(dx, dy);
+  if (distance < 0.001) fail('diagram edge exceeds the available connector clearance');
+  const direction = { x: dx / distance, y: dy / distance }, bounds = expandRect(node, clearance);
+  const exits = [
+    direction.x > 0 ? (bounds.left + bounds.width - point.x) / direction.x
+      : direction.x < 0 ? (bounds.left - point.x) / direction.x : Infinity,
+    direction.y > 0 ? (bounds.top + bounds.height - point.y) / direction.y
+      : direction.y < 0 ? (bounds.top - point.y) / direction.y : Infinity,
+  ].filter((value) => value >= 0);
+  const move = Math.min(...exits);
+  return { x: point.x + direction.x * move, y: point.y + direction.y * move };
 }
 
 function overlap(a: Rect, b: Rect, gap = 0): boolean {
@@ -561,19 +613,30 @@ export function validateDiagramRepair(original: DiagramPlan, candidate: DiagramP
   return repaired;
 }
 
+/** Actual weak components govern local placement, never inferred edges or
+ * teaching groups. Stable source order keeps independent flows reproducible. */
+function graphComponents(ids: readonly string[], edges: readonly DirectedEdge[]): string[][] {
+  const allowed = new Set(ids), neighbors = new Map(ids.map((id) => [id, [] as string[]]));
+  for (const edge of edges) if (allowed.has(edge.from) && allowed.has(edge.to)) {
+    neighbors.get(edge.from)!.push(edge.to); neighbors.get(edge.to)!.push(edge.from);
+  }
+  const seen = new Set<string>(), result: string[][] = [];
+  for (const id of ids) {
+    if (seen.has(id)) continue;
+    seen.add(id); const pending = [id];
+    for (let index = 0; index < pending.length; index++) for (const next of neighbors.get(pending[index]!)!) {
+      if (!seen.has(next)) { seen.add(next); pending.push(next); }
+    }
+    const members = new Set(pending);
+    result.push(ids.filter((candidate) => members.has(candidate)));
+  }
+  return result;
+}
+
 function validateGraphGroups(component: DiagramPlan, edges: readonly DirectedEdge[]): void {
   const known = new Set(component.nodes.map((node) => node.id));
-  const neighbors = new Map(component.nodes.map((node) => [node.id, [] as string[]]));
-  for (const edge of edges) { neighbors.get(edge.from)!.push(edge.to); neighbors.get(edge.to)!.push(edge.from); }
-  const connected = (ids: readonly string[]) => {
-    const allowed = new Set(ids), seen = new Set([ids[0]!]), queue = [ids[0]!];
-    for (let index = 0; index < queue.length; index += 1) for (const id of neighbors.get(queue[index]!) ?? []) {
-      if (allowed.has(id) && !seen.has(id)) { seen.add(id); queue.push(id); }
-    }
-    return seen.size === ids.length;
-  };
   if (component.graphGroups === undefined) {
-    if (!connected([...known])) fail('disconnected graph nodes require explicit graphGroups');
+    if (graphComponents([...known], edges).length > 1) fail('disconnected graph nodes require explicit graphGroups');
     return;
   }
   if (!Array.isArray(component.graphGroups) || !component.graphGroups.length) fail('graphGroups must be nonempty independent groups');
@@ -587,7 +650,6 @@ function validateGraphGroups(component: DiagramPlan, edges: readonly DirectedEdg
       if (!known.has(id) || assigned.has(id)) fail('every graph node must belong to exactly one valid group');
       assigned.set(id, group.id);
     }
-    if (!connected(group.nodeIds)) fail('every independent graph group must be weakly connected');
   }
   if (assigned.size !== known.size || edges.some((edge) => assigned.get(edge.from) !== assigned.get(edge.to))) {
     fail('graph groups must cover all nodes without cross-group edges');
@@ -662,7 +724,8 @@ export function diagramOutputIds(plan: DiagramPlan, id: string): string[] {
   const component = { ...plan, type: 'diagram' as const, id } as DiagramComponent;
   const edges = parseEdges(component);
   const groups = resolveDiagramSequenceGroups(component);
-  return [id, `${id}-annotation`, ...plan.nodes.flatMap((node) => [`${id}-node-${node.id}`, `${id}-number-${node.id}`]),
+  return [id, `${id}-annotation`, ...plan.nodes.flatMap((node) => [`${id}-node-${node.id}`, `${id}-number-${node.id}`,
+    ...(plan.rendering === 'directed-segment' ? [`${id}-node-label-${node.id}`] : [])]),
     ...edges.flatMap((edge, index) => [`${id}-edge-${index}`, ...(edge.label ? [`${id}-edge-label-${index}`] : [])]),
     ...(plan.graphGroups ?? []).flatMap((group) => group.label ? [`${id}-group-${group.id}`] : []),
     ...(groups ?? []).flatMap((group) => group.label ? [`${id}-group-${group.id}`] : [])];
@@ -816,7 +879,7 @@ function* positionCycleCandidates(component: DiagramComponent, options: DiagramC
 }
 
 function edgeLabelWidth(label: string, options: DiagramCompilerOptions): number {
-  return Math.max(52, measure(label, EDGE_FONT_SIZE, options, 500) + 24);
+  return Math.max(40, measure(label, EDGE_FONT_SIZE, options, 500) + 20);
 }
 
 /** Multiple real return relationships need separate lanes, ordered from the
@@ -859,7 +922,7 @@ function* positionNativeSequenceCandidates(component: DiagramComponent, options:
     try { lines = component.nodes.map((node) => wrapLabel(node.label, availableWidth - padding * 2, options)); }
     catch (error) { if (!isDiagramGeometryError(error)) throw error; continue; }
     if (labels.some((label) => label && edgeLabelWidth(label, options) > availableWidth)) continue;
-    const gaps = labels.map((label) => label ? 48 : sideLane ? 3 : 9);
+    const gaps = labels.map((label) => label ? 48 : sideLane ? 3 : minimumStraightConnectorGap(CONNECTOR_WIDTH));
     const width = Math.min(availableWidth, Math.max(...lines.flat().map((line) =>
       measure(line, fontSize, options, 700))) + padding * 2);
     const heights = lines.map((parts) => parts.length * fontSize * 1.25 + padding * 2);
@@ -914,8 +977,16 @@ function positionSequence(component: DiagramComponent, options: DiagramCompilerO
     const hasLabels = labels.some(Boolean);
     if (!useVertical && hasLabels && main.height < 80) continue;
     if (useVertical && labels.some((label) => label && edgeLabelWidth(label, options) > main.width)) continue;
-    const gaps = labels.map((label) => label ? (useVertical ? 48 : edgeLabelWidth(label, options) + 8)
-      : component.presentation === 'steps' ? stepProfile?.gap ?? 16 : 24);
+    const gaps = labels.map((label, index) => {
+      if (label) return useVertical ? 48 : edgeLabelWidth(label, options) + 8;
+      if (component.presentation !== 'steps') return minimumStraightConnectorGap(CONNECTOR_WIDTH);
+      // Steps connect 28px circles, not the full adjacent label rectangles.
+      // Credit their actual centre separation without adding the complete
+      // marker/shaft allowance a second time as body-to-body whitespace.
+      const first = useVertical ? individualSizes?.[index]?.height ?? size.height : individualWidths?.[index] ?? size.width;
+      const second = useVertical ? individualSizes?.[index + 1]?.height ?? size.height : individualWidths?.[index + 1] ?? size.width;
+      return Math.max(stepProfile?.gap ?? 16, minimumStraightConnectorGap(1.5) + 28 - (first + second) / 2);
+    });
     const nodeExtent = useVertical ? size.height : size.width;
     const available = useVertical ? main.height : main.width;
     const minimum = (useVertical && individualSizes ? individualSizes.reduce((sum, node) => sum + node.height, 0)
@@ -948,7 +1019,7 @@ function positionSequence(component: DiagramComponent, options: DiagramCompilerO
     // labels may already fit in two measured lines at a smaller width. Try
     // sharing the actual remaining width before rejecting the authored frame;
     // retain every real connector and its measured label gap.
-    const gapWidth = labels.reduce((total, label) => total + (label ? edgeLabelWidth(label, options) + 8 : 16), 0);
+    const gapWidth = labels.reduce((total, label) => total + (label ? edgeLabelWidth(label, options) + 8 : minimumStraightConnectorGap(1.5)), 0);
     const sharedWidth = (component.width - margin * 2 - gapWidth) / component.nodes.length;
     if (sharedWidth >= NODE_MIN_WIDTH && sharedWidth < NODE_MAX_WIDTH) {
       return positionSequence(component, options, edges, sharedWidth);
@@ -957,7 +1028,7 @@ function positionSequence(component: DiagramComponent, options: DiagramCompilerO
   if (feedbackLayout.feedback.length > 1 && widthLimit === undefined && component.orientation !== 'vertical') {
     // Sharing the authored width can wrap a long label onto two measured
     // lines without shrinking its font or discarding any return relationship.
-    const gapWidth = labels.reduce((sum, label) => sum + (label ? edgeLabelWidth(label, options) + 8 : 24), 0);
+    const gapWidth = labels.reduce((sum, label) => sum + (label ? edgeLabelWidth(label, options) + 8 : minimumStraightConnectorGap(CONNECTOR_WIDTH)), 0);
     const sharedWidth = (component.width - margin * 2 - gapWidth) / component.nodes.length;
     if (sharedWidth >= NODE_MIN_WIDTH && sharedWidth < size.width) {
       return positionSequence(component, options, edges, sharedWidth, stepProfile);
@@ -1082,7 +1153,7 @@ function positionParallelSequences(
     const labelHeight = group.label ? 42 : 0;
     if (group.label && measure(group.label, ANNOTATION_FONT_SIZE, options, 700) > component.width - 20) fail('sequence group label does not fit without clipping');
     const horizontalGaps = groupEdges.filter((edge) => !edge.feedback)
-      .reduce((sum, edge) => sum + (edge.label ? edgeLabelWidth(edge.label, options) + 8 : 24), 0);
+      .reduce((sum, edge) => sum + (edge.label ? edgeLabelWidth(edge.label, options) + 8 : minimumStraightConnectorGap(CONNECTOR_WIDTH)), 0);
     const compactWidth = (component.width - NODE_MARGIN * 2 - horizontalGaps) / nodes.length;
     const heights = [...new Set([85, 110, 120, 160, 200, 240, 280, 320, ...feedbackHeights, maximumBand]
       .filter((height) => height > labelHeight && height <= maximumBand))].sort((a, b) => a - b);
@@ -1096,9 +1167,7 @@ function positionParallelSequences(
           const position = positionSequence(localComponent, options, groupEdges, widthLimit);
           // A band must fit its complete feedback route and label, not only
           // its nodes. Keep trying local heights before reserving the band.
-          if (groupEdges.some((edge) => edge.feedback)) {
-            renderDiagramPosition(localComponent, options, groupEdges, position, localComponent);
-          }
+          renderDiagramPosition(localComponent, options, groupEdges, position, localComponent);
           return { group, height, labelHeight, position, bounds: localComponent };
         } catch (error) {
           if (!isDiagramFitError(error)) throw error;
@@ -1126,6 +1195,48 @@ function positionParallelSequences(
   return { nodes: component.nodes.map((node) => positioned.get(node.id)!), vertical: false, wrapped: true, groupLabels, groupPositions };
 }
 
+/** A rank may contain unrelated terminal leaves and nested decisions. Lay out
+ * a rooted tree by complete subtrees so every parent's child axis is stable. */
+function centerTreeSubtrees(nodes: PositionedNode[], edges: DirectedEdge[], vertical: boolean,
+  bounds: Rect, gap: number): PositionedNode[] | null {
+  const incoming = new Map<string, number>(), children = new Map<string, string[]>();
+  for (const edge of edges) {
+    incoming.set(edge.to, (incoming.get(edge.to) ?? 0) + 1);
+    children.set(edge.from, [...children.get(edge.from) ?? [], edge.to]);
+  }
+  const roots = nodes.filter((node) => !incoming.has(node.id));
+  // Shared descendants belong to a DAG layout; they cannot be duplicated as trees.
+  if (roots.length !== 1 || [...incoming.values()].some((count) => count > 1)) return nodes;
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const visited = new Set<string>();
+  const layout = (id: string): { width: number; axis: number; positions: Map<string, number> } => {
+    if (visited.has(id)) fail('branch tree contains a cycle');
+    visited.add(id);
+    const node = byId.get(id)!, width = vertical ? node.rect.width : node.rect.height;
+    const descendants = (children.get(id) ?? []).map(layout);
+    if (!descendants.length) return { width, axis: width / 2, positions: new Map([[id, 0]]) };
+    const positions = new Map<string, number>();
+    let next = 0;
+    const axes: number[] = [];
+    for (const child of descendants) {
+      for (const [childId, left] of child.positions) positions.set(childId, left + next);
+      axes.push(child.axis + next); next += child.width + gap;
+    }
+    const axis = (axes[0]! + axes.at(-1)!) / 2;
+    const left = Math.min(0, axis - width / 2), right = Math.max(next - gap, axis + width / 2);
+    positions.set(id, axis - width / 2);
+    for (const [childId, value] of positions) positions.set(childId, value - left);
+    return { width: right - left, axis: axis - left, positions };
+  };
+  const tree = layout(roots[0]!.id);
+  if (visited.size !== nodes.length) return nodes;
+  const available = vertical ? bounds.width : bounds.height;
+  if (tree.width > available + 0.001) return null;
+  const origin = (vertical ? bounds.left : bounds.top) + (available - tree.width) / 2;
+  return nodes.map((node) => ({ ...node, rect: { ...node.rect,
+    ...(vertical ? { left: origin + tree.positions.get(node.id)! } : { top: origin + tree.positions.get(node.id)! }) } }));
+}
+
 function positionBranch(component: DiagramComponent, options: DiagramCompilerOptions, edges: DirectedEdge[],
   levels = branchLevels(component, edges)): SequencePosition {
   const widestLabel = Math.max(0, ...edges.map((edge) => edge.label ? edgeLabelWidth(edge.label, options) : 0));
@@ -1133,7 +1244,7 @@ function positionBranch(component: DiagramComponent, options: DiagramCompilerOpt
   // the actual widest rank rather than reserving a quarter-container per node;
   // it reduces only empty padding/gaps, keeping the measured font and topology.
   const orientations = component.orientation ? [component.orientation === 'vertical'] : [true, false];
-  for (const profile of [undefined, { paddingY: 10, gap: 18 }, { paddingY: 6, gap: 16 }, { paddingY: 5, gap: 16 }]) for (const vertical of orientations) {
+  for (const captionSpace of [true, false]) for (const profile of [undefined, { paddingY: 10, gap: 18 }, { paddingY: 6, gap: 16 }, { paddingY: 5, gap: 16 }]) for (const vertical of orientations) {
     const margin = profile ? 12 : NODE_MARGIN;
     const main = { left: component.left + margin, top: component.top + margin,
       width: component.width - margin * 2, height: component.height - margin * 2 };
@@ -1147,11 +1258,13 @@ function positionBranch(component: DiagramComponent, options: DiagramCompilerOpt
     const across = vertical ? size.width : size.height;
     const alongSpace = vertical ? main.height : main.width;
     const acrossSpace = vertical ? main.width : main.height;
-    const levelGap = widestLabel ? (vertical ? 56 : widestLabel + 12) : profile?.gap ?? 32;
+    const levelGap = widestLabel ? (vertical ? 56 : widestLabel + 12)
+      : Math.max(profile?.gap ?? 32, minimumStraightConnectorGap(CONNECTOR_WIDTH));
     // Fork labels sit between the parent and each child. Keep enough space
     // between sibling branches for those labels at their measured font size.
     const crossLabelExtent = vertical ? widestLabel : widestLabel ? EDGE_LABEL_HEIGHT : 0;
-    const siblingGap = Math.max(28, crossLabelExtent * 2 + 12 - across);
+    const siblingGap = Math.max(28, captionSpace ? crossLabelExtent + LABEL_CONNECTOR_CLEARANCE * 2 : 0,
+      crossLabelExtent * 2 + 12 - across);
     const minimumAlong = levels.length * along + (levels.length - 1) * levelGap;
     const maximumAcross = Math.max(...levels.map((level) => level.length * across + (level.length - 1) * siblingGap));
     if (minimumAlong > alongSpace || maximumAcross > acrossSpace) continue;
@@ -1168,8 +1281,10 @@ function positionBranch(component: DiagramComponent, options: DiagramCompilerOpt
         width: size.width, height: size.height,
       });
     }
-    return { vertical, nodes: component.nodes.map((node, index) => ({ ...node,
-      lines: size.lines[index]!, rect: rects.get(node.id)! })) };
+    const nodes = centerTreeSubtrees(component.nodes.map((node, index) => ({ ...node,
+      lines: size.lines[index]!, rect: rects.get(node.id)! })), edges, vertical, main, siblingGap);
+    if (!nodes) continue;
+    return { vertical, nodes };
   }
   fail('branch nodes and edge labels do not fit inside the container');
 }
@@ -1183,12 +1298,13 @@ function* positionNativeBranchCandidates(component: DiagramComponent, options: D
   const levels = suppliedLevels ?? branchLevels(component, edges);
   const depths = new Map(levels.flatMap((level, index) => level.map((id) => [id, index] as const)));
   const orientations = component.orientation ? [component.orientation === 'vertical'] : [true, false];
-  for (const labelSpacing of ['compact', 'uniform', 'adjacent'] as const) for (const paddingY of [6, 5, 4]) for (const vertical of orientations) {
+  for (const labelSpacing of ['channels', 'compact', 'uniform', 'adjacent'] as const) for (const paddingY of [6, 5, 4]) for (const vertical of orientations) {
     const main = { left: component.left + 12, top: component.top + 12,
       width: component.width - 24, height: component.height - 24 };
     const gaps = levels.slice(0, -1).map((_, index) => {
       const labels = edges.filter((edge) => edge.label && depths.get(edge.from)! <= index && depths.get(edge.to)! > index);
-      return labels.length ? vertical ? 56 : Math.max(...labels.map((edge) => edgeLabelWidth(edge.label!, options))) + 12 : 16;
+      return labels.length ? vertical ? 56 : Math.max(...labels.map((edge) => edgeLabelWidth(edge.label!, options))) + 12
+        : minimumStraightConnectorGap(CONNECTOR_WIDTH);
     });
     const alongSpace = vertical ? main.height : main.width;
     const acrossSpace = vertical ? main.width : main.height;
@@ -1217,9 +1333,10 @@ function* positionNativeBranchCandidates(component: DiagramComponent, options: D
       // candidate uses each adjacent pair's actual captions rather than reserving
       // the longest caption twice for an unequal yes/no fork.
       const crossLabelExtent = Math.max(0, ...labelExtents);
-      const siblingGap = labelSpacing === 'compact' ? 28 : labelSpacing === 'uniform'
-        ? Math.max(28, crossLabelExtent * 2 + 24 - Math.min(...nodes.map((node) => vertical ? node.rect.width : node.rect.height)))
-        : Math.max(28, ...nodes.slice(1).map((node, index) =>
+      const minimumSiblingGap = labelSpacing === 'channels' ? Math.max(28, crossLabelExtent + LABEL_CONNECTOR_CLEARANCE * 2) : 28;
+      const siblingGap = labelSpacing === 'compact' || labelSpacing === 'channels' ? minimumSiblingGap : labelSpacing === 'uniform'
+        ? Math.max(minimumSiblingGap, crossLabelExtent * 2 + 24 - Math.min(...nodes.map((node) => vertical ? node.rect.width : node.rect.height)))
+        : Math.max(minimumSiblingGap, ...nodes.slice(1).map((node, index) =>
           labelExtents[index]! + labelExtents[index + 1]! + 24 - (vertical
             ? nodes[index]!.rect.width + node.rect.width : nodes[index]!.rect.height + node.rect.height) / 2));
       const across = nodes.reduce((sum, node) => sum + (vertical ? node.rect.width : node.rect.height), 0) + siblingGap * (nodes.length - 1);
@@ -1243,7 +1360,9 @@ function* positionNativeBranchCandidates(component: DiagramComponent, options: D
       }
       along += rank.extent + (gaps[index] ?? 0) + extra;
     }
-    yield { vertical, nodes: component.nodes.map((node) => positioned.get(node.id)!) };
+    const nodes = centerTreeSubtrees(component.nodes.map((node) => positioned.get(node.id)!), edges, vertical, main,
+      Math.max(...ranks.map((rank) => rank.gap)));
+    if (nodes) yield { vertical, nodes };
   }
 }
 
@@ -1251,13 +1370,21 @@ function* positionNativeBranchCandidates(component: DiagramComponent, options: D
  * are ranked after SCC analysis, with a separately reserved band for returns. */
 function* positionGraphCandidates(component: DiagramComponent, options: DiagramCompilerOptions,
   edges: DirectedEdge[]): Generator<SequencePosition> {
-  if ((component.graphGroups?.length ?? 0) > 0) {
-    for (const stacked of [true, false]) {
+  // Source groups express a shared teaching category. Its members may include
+  // several real disconnected flows. Partition those flows geometrically
+  // inside the category; preserve the original group identity and heading.
+  const connectedParts = graphComponents(component.nodes.map((node) => node.id), edges);
+  const partitions = component.graphGroups?.length ? component.graphGroups
+    : connectedParts.length > 1 ? connectedParts.map((nodeIds, index) => ({
+      id: `${component.id}-component-${index}`, nodeIds, label: undefined,
+    })) : undefined;
+  if (partitions) {
+    for (const stacked of component.graphGroups?.length ? [true, false] : [false, true]) {
       const groups: NonNullable<SequencePosition['groupPositions']> = [];
       const labels: NonNullable<SequencePosition['groupLabels']> = [];
       let failed = false;
-      for (const [index, group] of component.graphGroups!.entries()) {
-        const count = component.graphGroups!.length, gap = 16;
+      for (const [index, group] of partitions.entries()) {
+        const count = partitions.length, gap = 16;
         const bounds: Rect = stacked
           ? { left: component.left, top: component.top + index * (component.height + gap) / count,
             width: component.width, height: (component.height - (count - 1) * gap) / count }
@@ -1279,7 +1406,8 @@ function* positionGraphCandidates(component: DiagramComponent, options: DiagramC
           }
         } catch (error) { if (!isDiagramGeometryError(error)) throw error; }
         if (!position) { failed = true; break; }
-        groups.push({ nodeIds: group.nodeIds, position, bounds: childBounds });
+        groups.push(...position.groupPositions ?? [{ nodeIds: group.nodeIds, position, bounds: childBounds }]);
+        labels.push(...position.groupLabels ?? []);
         if (group.label) labels.push({ id: group.id, text: group.label,
           rect: { left: bounds.left, top: bounds.top, width: bounds.width, height: caption } });
       }
@@ -1291,6 +1419,54 @@ function* positionGraphCandidates(component: DiagramComponent, options: DiagramC
   const forward = edges.filter((edge) => !edge.feedback);
   const levels = branchLevels(component, forward, false);
   const feedback = edges.filter((edge) => edge.feedback);
+  // A complete sequential backbone can share a caption band independently
+  // of the card gaps, with or without returns. Rank spacing alone charges
+  // each full caption width between cards and rejects readable short rows.
+  // This changes geometry only; graph rendering retains every real edge.
+  if (forward.length === component.nodes.length - 1
+    && levels.length === component.nodes.length && levels.every((level) => level.length === 1)) {
+    const ordered = { ...component, nodes: levels.map((level) => component.nodes.find((node) => node.id === level[0])!) };
+    const backboneProfiles = new Set<string>();
+    if (component.orientation !== 'vertical') for (const channelGap of [undefined, 32, 30]) for (const captionWidth of [84, 72, 68]) for (const nodeLimit of channelGap ? [260, 220, 180, 140] : [260]) {
+      try {
+        const margin = 12, sizes = ordered.nodes.map((node) => {
+          const size = nodeSize({ ...ordered, nodes: [node] }, options,
+            nodeLimit, nodeLimit, false, 6, NODE_PADDING_X, true);
+          // The measured two-line content owns its card width. A fixed 140px
+          // cap fits short state labels but rejects ordinary long statements;
+          // a uniform 260px card wastes the different nodes' available space.
+          return channelGap ? { ...size, width: Math.max(NODE_MIN_WIDTH,
+            ...size.lines.flat().map((line) => measure(line, options.nodeFontSize ?? NODE_FONT_SIZE,
+              options, 700) + NODE_PADDING_X * 2)) } : size;
+        });
+        const profile = JSON.stringify([channelGap, captionWidth, sizes]);
+        if (backboneProfiles.has(profile)) continue;
+        backboneProfiles.add(profile);
+        const captions = forward.map((edge) => edge.label ? Math.min(captionWidth, edgeLabelWidth(edge.label, options)) : 0);
+        // Captions sit in a separate band above/below the backbone. Their
+        // complete width need not also be charged as empty space between
+        // cards. The ordinary wide gaps remain the first choice; this compact
+        // profile keeps native font sizes and measured two-line cards while
+        // strict connector/label checks verify the shared caption channels.
+        const gaps = captions.map((width) => channelGap ?? Math.max(24, width + 12));
+        const width = sizes.reduce((total, size) => total + size.width, 0) + gaps.reduce((total, gap) => total + gap, 0);
+        const nodeHeight = Math.max(...sizes.map((size) => size.height));
+        const captionHeight = Math.max(EDGE_LABEL_HEIGHT, ...forward.filter((edge) => edge.label).map((edge) =>
+          wrapLabel(edge.label!, captionWidth - 20, { ...options, nodeFontSize: EDGE_FONT_SIZE }, 500).length * EDGE_FONT_SIZE * 1.2 + 20));
+        if (width + margin * 2 > component.width || nodeHeight + captionHeight + (feedback.length ? 96 : 36) > component.height) continue;
+        let left = component.left + (component.width - width) / 2;
+        const top = component.top + margin + captionHeight + LABEL_CONNECTOR_CLEARANCE + CONNECTOR_WIDTH / 2;
+        const nodes = ordered.nodes.map((node, index) => {
+          const size = sizes[index]!, rect = { left, top: top + (nodeHeight - size.height) / 2, width: size.width, height: size.height };
+          left += size.width + (gaps[index] ?? 0);
+          return { ...node, rect, lines: size.lines[0]! };
+        });
+        yield { vertical: false, nodes, edgeLabelMaximumWidth: captionWidth, graphFeedbackSide: 1 };
+      } catch (error) { if (!isDiagramGeometryError(error)) throw error; }
+    }
+    try { yield* positionNativeSequenceCandidates(ordered, options, edges); }
+    catch (error) { if (!isDiagramGeometryError(error)) throw error; }
+  }
   for (const compactReturns of [false, true]) for (const vertical of component.orientation ? [component.orientation === 'vertical'] : [true, false]) {
     const labelExtent = Math.max(0, ...feedback.map((edge) => edge.label
       ? vertical ? edgeLabelWidth(edge.label, options) : EDGE_LABEL_HEIGHT : 0));
@@ -1324,39 +1500,77 @@ function routeGraphEdge(component: DiagramComponent, position: SequencePosition,
   // an endpoint's escape route. Each return retains its own distinct lane.
   const origin = position.vertical ? center(from.rect).x : center(from.rect).y;
   const middle = position.vertical ? component.left + component.width / 2 : component.top + component.height / 2;
-  const preferred = origin < middle ? -1 : 1;
-  for (const side of [preferred, -preferred]) for (const port of [0.5, 0.25, 0.75]) {
-    const lane = position.vertical
-      ? component.left + (side < 0 ? 12 + laneIndex * 18 : component.width - 12 - laneIndex * 18)
-      : component.top + (side < 0 ? 12 + laneIndex * 18 : component.height - 12 - laneIndex * 18);
-    const self = from.id === to.id;
-    const start: Point = position.vertical
-      ? { x: from.rect.left + (side < 0 ? 0 : from.rect.width), y: from.rect.top + from.rect.height * (self ? 0.75 : port) }
-      : { x: from.rect.left + from.rect.width * (self ? 0.75 : port), y: from.rect.top + (side < 0 ? 0 : from.rect.height) };
-    const end: Point = position.vertical
-      ? { x: to.rect.left + (side < 0 ? 0 : to.rect.width), y: to.rect.top + to.rect.height * (self ? 0.25 : port) }
-      : { x: to.rect.left + to.rect.width * (self ? 0.25 : port), y: to.rect.top + (side < 0 ? 0 : to.rect.height) };
-    const controls: [Point, Point] = position.vertical
-      ? [{ x: lane, y: start.y }, { x: lane, y: end.y }]
-      : [{ x: start.x, y: lane }, { x: end.x, y: lane }];
-    if (obstacles.some((node) => edgeIntersectsRect(start, end, controls, node.rect))) continue;
-    const offset = edge.label ? position.vertical ? edgeLabelWidth(edge.label, options) / 2 + 6 : EDGE_LABEL_HEIGHT / 2 + 6 : 0;
-    const alternateLabelPoints = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8].flatMap((t) => {
-      const point = curvePoint(start, end, controls, t);
-      return [point, ...[-1, 1].map((sign) => ({ x: point.x + (position.vertical ? offset * sign : 0),
-        y: point.y + (position.vertical ? 0 : offset * sign) }))];
-    }).filter((point) => within({ left: point.x, top: point.y, width: 0, height: 0 }, bounds));
-    return { start, end, controls, labelAt: curvePoint(start, end, controls, 0.5), alternateLabelPoints };
+  const baseSide = position.graphFeedbackSide ?? (origin < middle ? -1 : 1);
+  const siblings = edges.filter((candidate) => candidate.feedback && candidate.from === edge.from)
+    .sort((first, second) => {
+      const source = center(from.rect);
+      const target = (candidate: DirectedEdge) => center(position.nodes.find((node) => node.id === candidate.to)!.rect);
+      const a = target(first), b = target(second);
+      return Math.hypot(b.x - source.x, b.y - source.y) - Math.hypot(a.x - source.x, a.y - source.y)
+        || first.to.localeCompare(second.to);
+    });
+  const siblingIndex = siblings.findIndex((candidate) => candidate.to === edge.to);
+  // Returns from one node cannot share a departure port and almost identical
+  // cubic envelopes: a short bow then cuts through the longer one. Separate
+  // alternating bands and nest any further returns from the outside inward.
+  const preferred = siblings.length > 1 && siblingIndex % 2 ? -baseSide : baseSide;
+  for (const side of [preferred, -preferred]) {
+    const sideSiblings = siblings.filter((_candidate, index) => (index % 2 ? -baseSide : baseSide) === side);
+    const ownRank = sideSiblings.findIndex((candidate) => candidate.to === edge.to);
+    const rank = ownRank < 0 ? sideSiblings.length : ownRank;
+    const sourceAlong = position.vertical ? center(from.rect).y : center(from.rect).x;
+    const targetAlong = position.vertical ? center(to.rect).y : center(to.rect).x;
+    const slot = (rank + 1) / (sideSiblings.length + (ownRank < 0 ? 2 : 1));
+    const preferredPort = siblings.length > 1 ? targetAlong < sourceAlong ? 1 - slot : slot : 0.5;
+    for (const port of [...new Set([preferredPort, 0.5, 0.25, 0.75])]) {
+      let lane = position.vertical
+        ? component.left + (side < 0 ? 12 + laneIndex * 18 : component.width - 12 - laneIndex * 18)
+        : component.top + (side < 0 ? 12 + laneIndex * 18 : component.height - 12 - laneIndex * 18);
+      if (siblings.length > 1) {
+        const extent = position.vertical
+          ? side < 0 ? Math.min(...position.nodes.map((node) => node.rect.left)) : Math.max(...position.nodes.map((node) => node.rect.left + node.rect.width))
+          : side < 0 ? Math.min(...position.nodes.map((node) => node.rect.top)) : Math.max(...position.nodes.map((node) => node.rect.top + node.rect.height));
+        const outside = position.vertical ? component.left + (side < 0 ? 12 : component.width - 12)
+          : component.top + (side < 0 ? 12 : component.height - 12);
+        lane = extent + (outside - extent) / 4 ** rank;
+      }
+      // A side lane must be outside both endpoint envelopes. A centred narrow
+      // column may leave less than 12px on one side; the old fixed inset then
+      // put its control point inside a card and projected the port through it.
+      const endpointExtent = position.vertical
+        ? side < 0 ? Math.min(from.rect.left, to.rect.left) : Math.max(from.rect.left + from.rect.width, to.rect.left + to.rect.width)
+        : side < 0 ? Math.min(from.rect.top, to.rect.top) : Math.max(from.rect.top + from.rect.height, to.rect.top + to.rect.height);
+      if ((lane - endpointExtent) * side < NODE_CONNECTOR_CLEARANCE + ARROW_MARKER_RADIUS
+        + minimumVisibleShaft(CONNECTOR_WIDTH)) continue;
+      const self = from.id === to.id;
+      const start: Point = position.vertical
+        ? { x: from.rect.left + (side < 0 ? 0 : from.rect.width), y: from.rect.top + from.rect.height * (self ? 0.75 : port) }
+        : { x: from.rect.left + from.rect.width * (self ? 0.75 : port), y: from.rect.top + (side < 0 ? 0 : from.rect.height) };
+      const end: Point = position.vertical
+        ? { x: to.rect.left + (side < 0 ? 0 : to.rect.width), y: to.rect.top + to.rect.height * (self ? 0.25 : port) }
+        : { x: to.rect.left + to.rect.width * (self ? 0.25 : port), y: to.rect.top + (side < 0 ? 0 : to.rect.height) };
+      const controls: [Point, Point] = position.vertical
+        ? [{ x: lane, y: start.y }, { x: lane, y: end.y }]
+        : [{ x: start.x, y: lane }, { x: end.x, y: lane }];
+      if (obstacles.some((node) => edgeIntersectsRect(start, end, controls, node.rect))) continue;
+      const offset = edge.label ? position.vertical ? edgeLabelWidth(edge.label, options) / 2 + 6 : EDGE_LABEL_HEIGHT / 2 + 6 : 0;
+      const alternateLabelPoints = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8].flatMap((t) => {
+        const point = curvePoint(start, end, controls, t);
+        return [point, ...[-1, 1].map((sign) => ({ x: point.x + (position.vertical ? offset * sign : 0),
+          y: point.y + (position.vertical ? 0 : offset * sign) }))];
+      }).filter((point) => within({ left: point.x, top: point.y, width: 0, height: 0 }, bounds));
+      return { start, end, controls, labelAt: curvePoint(start, end, controls, 0.5), alternateLabelPoints };
+    }
   }
   fail('a graph edge crosses an unrelated node; enlarge the diagram container');
 }
 
-function segmentIntersectsRect(start: Point, end: Point, rect: Rect): boolean {
+function segmentIntersectsRect(start: Point, end: Point, rect: Rect, clearance = 4): boolean {
   let low = 0;
   let high = 1;
   for (const [origin, destination, minimum, maximum] of [
-    [start.x, end.x, rect.left - 4, rect.left + rect.width + 4],
-    [start.y, end.y, rect.top - 4, rect.top + rect.height + 4],
+    [start.x, end.x, rect.left - clearance, rect.left + rect.width + clearance],
+    [start.y, end.y, rect.top - clearance, rect.top + rect.height + clearance],
   ]) {
     const delta = destination! - origin!;
     if (Math.abs(delta) < 0.0001) {
@@ -1380,17 +1594,96 @@ function curvePoint(start: Point, end: Point, controls: [Point, Point], t: numbe
     + 3 * reverse * t ** 2 * controls[1].y + t ** 3 * end.y };
 }
 
-function edgeIntersectsRect(start: Point, end: Point, controls: [Point, Point] | undefined, rect: Rect): boolean {
+function feedbackRoutesCross(first: { start: Point; end: Point; controls?: [Point, Point] },
+  second: { start: Point; end: Point; controls?: [Point, Point] }): boolean {
+  const points = (route: typeof first) => Array.from({ length: route.controls ? 65 : 2 }, (_, index) => {
+    const t = index / (route.controls ? 64 : 1);
+    return route.controls ? curvePoint(route.start, route.end, route.controls, t)
+      : { x: route.start.x + (route.end.x - route.start.x) * t, y: route.start.y + (route.end.y - route.start.y) * t };
+  });
+  const cross = (a: Point, b: Point, c: Point) => (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+  const a = points(first), b = points(second);
+  return a.slice(1).some((end, index) => b.slice(1).some((otherEnd, otherIndex) =>
+    cross(a[index]!, end, b[otherIndex]!) * cross(a[index]!, end, otherEnd) < -0.000001
+      && cross(b[otherIndex]!, otherEnd, a[index]!) * cross(b[otherIndex]!, otherEnd, end) < -0.000001));
+}
+
+function edgeIntersectsRect(start: Point, end: Point, controls: [Point, Point] | undefined, rect: Rect, clearance = 4): boolean {
   let previous = start;
   for (let step = 1; step <= (controls ? 64 : 1); step += 1) {
     const next = controls ? curvePoint(start, end, controls, step / 64) : end;
-    if (segmentIntersectsRect(previous, next, rect)) return true;
+    if (segmentIntersectsRect(previous, next, rect, clearance)) return true;
     previous = next;
   }
   return false;
 }
 
-function routeBranchEdge(component: DiagramComponent, position: SequencePosition, from: PositionedNode, to: PositionedNode): {
+/** Keep label boxes beside a route, including its own line and marker. The
+ * projected half-extents prevent a diagonal from clipping a label corner. */
+function connectorLabelPoints(start: Point, end: Point, controls: [Point, Point] | undefined,
+  width: number, height: number): Point[] {
+  return [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.1, 0.9, 0.05, 0.95].flatMap((t) => {
+    const point = controls ? curvePoint(start, end, controls, t)
+      : { x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t };
+    const before = controls ? curvePoint(start, end, controls, Math.max(0, t - 0.01)) : start;
+    const after = controls ? curvePoint(start, end, controls, Math.min(1, t + 0.01)) : end;
+    const length = Math.hypot(after.x - before.x, after.y - before.y) || 1;
+    const normal = { x: -(after.y - before.y) / length, y: (after.x - before.x) / length };
+    const offset = Math.abs(normal.x) * width / 2 + Math.abs(normal.y) * height / 2
+      + LABEL_CONNECTOR_CLEARANCE + ARROW_MARKER_RADIUS + 0.25;
+    const beside = [1, 1.25, 1.5, 1.75, 2].flatMap((factor) => [-1, 1].flatMap((side) => [
+      { x: point.x + (width / 2 + LABEL_CONNECTOR_CLEARANCE + ARROW_MARKER_RADIUS + 0.25) * side * factor, y: point.y },
+      { x: point.x, y: point.y + (height / 2 + LABEL_CONNECTOR_CLEARANCE + ARROW_MARKER_RADIUS + 0.25) * side * factor },
+    ]));
+    return [...beside, ...[1, 1.5, 2, 2.5, 3].flatMap((factor) => [-1, 1].map((side) => ({
+      x: point.x + normal.x * offset * side * factor, y: point.y + normal.y * offset * side * factor,
+    })))];
+  });
+}
+
+/** Rank actual label rectangles against their own route after boundary
+ * clamping. Prefer a nearby route projection around its middle, not the first
+ * globally clear point on another branch's side of the diagram. */
+function connectorLabelRanker(route: { start: Point; end: Point; controls?: [Point, Point] }): (rect: Rect) => number {
+  const rectDistance = (point: Point, rect: Rect) => Math.hypot(
+    Math.max(rect.left - point.x, 0, point.x - rect.left - rect.width),
+    Math.max(rect.top - point.y, 0, point.y - rect.top - rect.height));
+  if (!route.controls) {
+    const dx = route.end.x - route.start.x, dy = route.end.y - route.start.y;
+    const squaredLength = dx * dx + dy * dy, length = Math.sqrt(squaredLength);
+    const project = (point: Point) => Math.max(0, Math.min(1,
+      ((point.x - route.start.x) * dx + (point.y - route.start.y) * dy) / (squaredLength || 1)));
+    const at = (t: number) => ({ x: route.start.x + dx * t, y: route.start.y + dy * t });
+    return (rect) => {
+      const middle = center(rect), projection = project(middle), closest = at(projection);
+      const corners = [rect.left, rect.left + rect.width].flatMap((x) => [rect.top, rect.top + rect.height].map((y) => ({ x, y })));
+      const distance = segmentIntersectsRect(route.start, route.end, rect, 0) ? 0
+        : Math.min(rectDistance(route.start, rect), rectDistance(route.end, rect), ...corners.map((corner) => {
+          const point = at(project(corner)); return Math.hypot(corner.x - point.x, corner.y - point.y);
+        }));
+      return distance + Math.abs(projection - 0.5) * Math.min(length, 160) / 10
+        + Math.hypot(middle.x - closest.x, middle.y - closest.y) / 1000;
+    };
+  }
+  // Ranking needs a shared finite approximation; strict intersection checks
+  // below still use the complete route and the unchanged clearance rule.
+  const points = Array.from({ length: 33 }, (_, step) => curvePoint(route.start, route.end, route.controls!, step / 32));
+  const length = points.slice(1).reduce((sum, point, index) => sum
+    + Math.hypot(point.x - points[index]!.x, point.y - points[index]!.y), 0);
+  return (rect) => {
+    let distance = Infinity, centerDistance = Infinity, projection = 0.5;
+    const middle = center(rect);
+    for (const [index, point] of points.entries()) {
+      distance = Math.min(distance, rectDistance(point, rect));
+      const toCenter = Math.hypot(point.x - middle.x, point.y - middle.y);
+      if (toCenter < centerDistance) { centerDistance = toCenter; projection = index / 32; }
+    }
+    return distance + Math.abs(projection - 0.5) * Math.min(length, 160) / 10 + centerDistance / 1000;
+  };
+}
+
+function routeBranchEdge(component: DiagramComponent, position: SequencePosition, from: PositionedNode, to: PositionedNode,
+  sideChannel = false): {
   start: Point; end: Point; controls?: [Point, Point]; labelAt: Point;
 } {
   const obstacles = position.nodes.filter((node) => node.id !== from.id && node.id !== to.id);
@@ -1405,7 +1698,7 @@ function routeBranchEdge(component: DiagramComponent, position: SequencePosition
   };
   const start = boundaryPoint(from.rect, center(to.rect));
   const end = boundaryPoint(to.rect, center(from.rect));
-  if (clear(start, end)) return { start, end, labelAt: { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 } };
+  if (!sideChannel && clear(start, end)) return { start, end, labelAt: { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 } };
   // An edge may skip a level in a valid DAG. Route it outside the intervening
   // nodes instead of hiding it or synthesizing a chain through those nodes.
   for (const side of [-1, 1]) {
@@ -1429,7 +1722,7 @@ function edgeLabel(id: string, label: string, at: Point, bounds: Rect, component
   const width = Math.min(availableWidth, maximumWidth ?? Infinity, edgeLabelWidth(label, options));
   const lines = maximumWidth === undefined ? [label] : wrapLabel(label, width - 20, { ...options, nodeFontSize: EDGE_FONT_SIZE }, 500);
   if (lines.some((line) => measure(line, EDGE_FONT_SIZE, options, 500) > width - 20)) fail(`edge label ${JSON.stringify(label)} is too long`);
-  const height = Math.max(EDGE_LABEL_HEIGHT, lines.length * EDGE_FONT_SIZE * 1.2 + (lines.length > 1 ? 20 : 0));
+  const height = Math.max(EDGE_LABEL_HEIGHT, lines.length * EDGE_FONT_SIZE * 1.2 + 20);
   const rect = { left: at.x - width / 2, top: at.y - height / 2, width, height };
   if (!within(rect, bounds)) fail('edge label exceeds the diagram container');
   return makeText(id, lines.join('\n'), rect, EDGE_FONT_SIZE, component.textColor ?? '#30343A', options.fontName ?? 'Noto Sans SC', { fill: '#FFFFFF' });
@@ -1471,6 +1764,106 @@ function stepDisplayLabel(label: string, index: number): string {
 }
 
 /** Compile one first-pass diagram into editable DSL shapes, text, and directed lines. */
+/** Domain endpoints and their one explicit straight direction. Ordinary
+ * relationship cards never opt into this drawing by labels or proximity. */
+function compileDirectedSegment(component: DiagramComponent, options: DiagramCompilerOptions, edges: DirectedEdge[]): PPTElement[] {
+  const edge = edges[0];
+  if (component.nodes.length !== 2 || edges.length !== 1 || !edge || edge.from === edge.to
+    || component.sequenceGroups?.length
+    || component.nodes.some((node) => node.mark !== 'point' && node.mark !== 'surface')) {
+    throw new DiagramGeometryError('directed-segment requires two explicit point/surface endpoint objects and their one real edge');
+  }
+  if (component.graphGroups?.length) {
+    const group = component.graphGroups[0]!;
+    if (component.graphGroups.length !== 1 || group.nodeIds.length !== 2
+      || new Set(group.nodeIds).size !== 2 || component.nodes.some((node) => !group.nodeIds.includes(node.id))) {
+      throw new DiagramGeometryError('directed-segment supports one semantic group owning its same two endpoint objects');
+    }
+    // A semantic owner may name the complete physical drawing. Give that
+    // exact heading measured space; membership never adds nodes or arrows.
+    const { graphGroups: _groups, ...body } = component;
+    if (!group.label) return compileDirectedSegment(body, options, edges);
+    const margin = 12, fontSize = ANNOTATION_FONT_SIZE, gap = 8;
+    const width = component.width - margin * 2;
+    if (width <= 20) throw new DiagramGeometryError('directed-segment semantic group title does not fit its measured region');
+    const lines = wrapLabel(group.label, width - 20, { ...options, nodeFontSize: fontSize }, 700);
+    const height = Math.ceil(lines.length * fontSize * 1.2 + 20);
+    const reserve = margin + height + gap;
+    if (reserve >= component.height) {
+      throw new DiagramGeometryError('directed-segment semantic group title does not fit its measured region');
+    }
+    const heading = makeText(`${component.id}-group-${group.id}`, lines.join('\n'), {
+      left: component.left + margin, top: component.top + margin, width, height,
+    }, fontSize, component.textColor ?? '#1E3A8A', options.fontName ?? 'Noto Sans SC', { weight: 700 });
+    return [heading, ...compileDirectedSegment({ ...body, top: component.top + reserve,
+      height: component.height - reserve }, options, edges)];
+  }
+  const first = component.nodes.find((node) => node.id === edge.from)!, last = component.nodes.find((node) => node.id === edge.to)!;
+  const vertical = component.orientation === 'vertical', size = options.nodeFontSize ?? NODE_FONT_SIZE, margin = 12;
+  const font = options.fontName ?? 'Noto Sans SC', color = component.accentColor ?? '#1E40AF';
+  const extent = vertical ? component.height : component.width;
+  const labelLimit = Math.min(240, vertical ? component.width / 2 - 44 : (component.width - margin * 2) / 2 - 16);
+  const label = (text: string, fontSize: number, weight: 400 | 700, limit = labelLimit) => {
+    const lines = wrapLabel(text, limit - 20, { ...options, nodeFontSize: fontSize }, weight);
+    return { text: lines.join('\n'), width: Math.ceil(Math.max(...lines.map((line) => measure(line, fontSize, options, weight))) + 20),
+      height: Math.ceil(lines.length * fontSize * 1.2 + 20) };
+  };
+  const firstLabel = label(first.label, size, 700), lastLabel = label(last.label, size, 700);
+  const relation = edge.label ? label(edge.label, EDGE_FONT_SIZE, 400,
+    vertical ? component.width / 2 - 24 : component.width - firstLabel.width / 2 - lastLabel.width / 2 - margin * 2 - 20) : undefined;
+  const point = 8, surface = 48, stroke = 2;
+  const physical = (node: typeof first, x: number, y: number): PPTShapeElement => {
+    const width = node.mark === 'point' ? point : vertical ? surface : 3;
+    const height = node.mark === 'point' ? point : vertical ? 3 : surface;
+    return { id: `${component.id}-node-${node.id}`, type: 'shape', left: x - width / 2, top: y - height / 2,
+      width, height, rotate: 0, viewBox: [width, height], fixedRatio: false, fill: color,
+      path: node.mark === 'point' ? 'M4 0A4 4 0 1 0 4 8A4 4 0 1 0 4 0Z' : `M0 0H${width}V${height}H0Z`,
+      outline: { color, width: stroke, style: 'solid' } };
+  };
+  const before = vertical ? firstLabel.height / 2 : firstLabel.width / 2;
+  const after = vertical ? lastLabel.height / 2 : lastLabel.width / 2;
+  const startAlong = margin + Math.max(surface / 2, before), endAlong = extent - margin - Math.max(surface / 2, after);
+  const cross = vertical ? (relation?.width ?? 0) + (relation ? LABEL_CONNECTOR_CLEARANCE : 0) + surface / 2 + margin
+    : (relation?.height ?? 0) + (relation ? LABEL_CONNECTOR_CLEARANCE : 0) + surface / 2 + margin;
+  const requiredCross = cross + surface / 2 + 8 + (vertical ? Math.max(firstLabel.width, lastLabel.width) : Math.max(firstLabel.height, lastLabel.height)) + margin;
+  if (requiredCross > (vertical ? component.width : component.height)) {
+    throw new DiagramGeometryError('directed-segment endpoints and complete labels do not fit their measured region');
+  }
+  const origin = physical(first, component.left + (vertical ? cross : startAlong), component.top + (vertical ? startAlong : cross));
+  const target = physical(last, component.left + (vertical ? cross : endAlong), component.top + (vertical ? endAlong : cross));
+  const start: Point = vertical ? { x: origin.left + origin.width / 2, y: origin.top + origin.height + stroke / 2 + 6 }
+    : { x: origin.left + origin.width + stroke / 2 + 6, y: origin.top + origin.height / 2 };
+  const end: Point = vertical ? { x: target.left + target.width / 2, y: target.top - stroke / 2 - 6 - ARROW_MARKER_RADIUS }
+    : { x: target.left - stroke / 2 - 6 - ARROW_MARKER_RADIUS, y: target.top + target.height / 2 };
+  if ((vertical ? end.y - start.y : end.x - start.x) - ARROW_MARKER_RADIUS < minimumVisibleShaft(CONNECTOR_WIDTH)) {
+    throw new DiagramGeometryError('directed-segment has no complete visible shaft with the actual marker and endpoint clearance');
+  }
+  const texts = [[first, firstLabel, origin], [last, lastLabel, target]].map(([node, text, box]) => {
+    const n = node as typeof first, t = text as typeof firstLabel, b = box as PPTShapeElement;
+    return makeText(`${component.id}-node-label-${n.id}`, t.text, vertical
+      ? { left: component.left + cross + surface / 2 + 8, top: b.top + b.height / 2 - t.height / 2, width: t.width, height: t.height }
+      : { left: b.left + b.width / 2 - t.width / 2, top: component.top + cross + surface / 2 + 8, width: t.width, height: t.height },
+    size, component.textColor ?? '#1E3A8A', font, { weight: 700 });
+  });
+  const elements: PPTElement[] = [origin, target, ...texts, makeLine(`${component.id}-edge-0`, start, end, color)];
+  if (relation) {
+    const labelOffset = LABEL_CONNECTOR_CLEARANCE + CONNECTOR_WIDTH / 2;
+    const box = vertical ? { left: component.left + cross - labelOffset - relation.width,
+      top: (start.y + end.y - relation.height) / 2, width: relation.width, height: relation.height }
+      : { left: (start.x + end.x - relation.width) / 2, top: component.top + cross - labelOffset - relation.height,
+        width: relation.width, height: relation.height };
+    if ([origin, target, ...texts].some((node) => overlap(box, node, LABEL_NODE_PAINT_CLEARANCE + stroke / 2))) {
+      throw new DiagramGeometryError('directed-segment relation label overlaps an endpoint or its label');
+    }
+    elements.push(makeText(`${component.id}-edge-label-0`, relation.text, box, EDGE_FONT_SIZE, component.textColor ?? '#334155', font, { weight: 400 }));
+  }
+  const bounds = { left: component.left, top: component.top, width: component.width, height: component.height };
+  if (elements.some((element) => element.type !== 'line' && !within(element, bounds))) {
+    throw new DiagramGeometryError('directed-segment complete labels exceed their measured region');
+  }
+  return elements;
+}
+
 export function compileDiagramComponent(component: DiagramComponent, options: DiagramCompilerOptions = {}): PPTElement[] {
   component = normalizeDiagramEdgeEndpoints(component);
   if (!isDiagramComponent(component) || typeof component.id !== 'string' || !component.id.trim()) fail('type must be diagram and id must be nonempty');
@@ -1491,6 +1884,7 @@ export function compileDiagramComponent(component: DiagramComponent, options: Di
     return [...diagram, annotation];
   }
   const edges = parseEdges(component);
+  if (component.rendering === 'directed-segment') return compileDirectedSegment(component, options, edges);
   const sequenceGroups = resolveDiagramSequenceGroups(component);
   if (component.presentation === 'steps' && (sequenceGroups || edges.some((edge) => edge.feedback))) fail('steps presentation needs one real ordered sequence');
   if (component.presentation === 'steps') component = { ...component,
@@ -1498,12 +1892,11 @@ export function compileDiagramComponent(component: DiagramComponent, options: Di
   const positions = component.topology === 'graph' ? positionGraphCandidates(component, options, edges)
     : component.topology === 'cycle'
     ? positionCycleCandidates(component, options, edges)
-    : component.topology === 'branch' && options.preserveNativeComposition
+    : component.topology === 'branch'
     ? positionNativeBranchCandidates(component, options, edges)
     : component.topology === 'sequence' && !sequenceGroups && options.preserveNativeComposition
     ? positionNativeSequenceCandidates(component, options, edges)
-    : [component.topology === 'branch' ? positionBranch(component, options, edges)
-    : sequenceGroups ? positionParallelSequences(component, options, edges, sequenceGroups)
+    : [sequenceGroups ? positionParallelSequences(component, options, edges, sequenceGroups)
     : positionSequence(component, options, edges)];
   let lastError: Error | undefined;
   for (const position of positions) {
@@ -1521,9 +1914,19 @@ export function compileDiagramComponent(component: DiagramComponent, options: Di
 function renderDiagramPosition(component: DiagramComponent, options: DiagramCompilerOptions,
   edges: DirectedEdge[], position: SequencePosition, bounds: Rect): PPTElement[] {
   const byId = new Map(position.nodes.map((node) => [node.id, node]));
+  const nodeStyle = component.presentation === 'steps'
+    ? { ...component, orientation: position.vertical ? 'vertical' as const : 'horizontal' as const } : component;
+  const nodeElements = position.nodes.map((node) => makeNode(node, nodeStyle, options.fontName ?? 'Noto Sans SC', options.nodeFontSize));
+  const numberElements = component.presentation === 'steps'
+    ? position.nodes.map((node, index) => makeStepNumber(node, index, nodeStyle, options.fontName ?? 'Noto Sans SC')) : [];
+  // SVG node strokes paint outside their DSL rectangles. A nominal subpixel
+  // gap can still let an opaque label erase the border, including at its own
+  // source/target. Test the emitted shapes' paint envelopes and retain clear
+  // space beyond them; steps' text bodies and number circles are both real.
+  const nodePaintBounds = [...nodeElements, ...numberElements].map((node) => expandRect(node, Math.max(0, node.outline?.width ?? 0) / 2));
   const lines: PPTLineElement[] = [];
   const labels: PPTTextElement[] = [];
-  const routes: Array<{ start: Point; end: Point; controls?: [Point, Point] }> = [];
+  const routes: Array<{ start: Point; end: Point; controls?: [Point, Point]; from: string; feedback: boolean }> = [];
   const pendingLabels: Array<{ text: string; edgeIndex: number; points: Point[]; bounds: Rect; maximumWidth?: number }> = [];
   const color = component.accentColor ?? '#D97706';
 
@@ -1538,7 +1941,7 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
     let controls: [Point, Point] | undefined;
     let labelAt: Point;
     let alternateLabelPoints: Point[] = [];
-    let maximumLabelWidth: number | undefined;
+    let maximumLabelWidth: number | undefined = !edge.feedback ? edgePosition.edgeLabelMaximumWidth : undefined;
     if (component.topology === 'graph') {
       const local = group ? { ...component, ...group.bounds } : component;
       ({ start, end, controls, labelAt, alternateLabelPoints = [] } = routeGraphEdge(local, edgePosition,
@@ -1551,7 +1954,13 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
       const angle = -Math.PI / 2 + fromIndex * step;
       const { middle, radiusX, radiusY } = edgePosition.cycleGeometry!;
       const atAngle = (value: number): Point => ({ x: middle.x + radiusX * Math.cos(value), y: middle.y + radiusY * Math.sin(value) });
-      controls = [atAngle(angle + step / 3), atAngle(angle + step * 2 / 3)];
+      const outsideControl = (point: Point, node: Rect) => {
+        const envelope = expandRect(node, minimumStraightConnectorGap(CONNECTOR_WIDTH));
+        return within({ left: point.x, top: point.y, width: 0, height: 0 }, envelope)
+          ? boundaryPoint(envelope, point) : point;
+      };
+      controls = [outsideControl(atAngle(angle + step / 3), from.rect),
+        outsideControl(atAngle(angle + step * 2 / 3), to.rect)];
       start = boundaryPoint(from.rect, controls[0]);
       end = boundaryPoint(to.rect, controls[1]);
       const labelPoint = atAngle(angle + step / 2);
@@ -1637,6 +2046,11 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
       const turnY = (start.y + end.y) / 2;
       controls = [{ x: start.x, y: turnY }, { x: end.x, y: turnY }];
       labelAt = { x: (start.x + end.x) / 2, y: turnY };
+    } else if (edge.label && edgePosition.vertical && component.presentation !== 'steps'
+      && edgeLabelWidth(edge.label, options) + LABEL_CONNECTOR_CLEARANCE * 2 > edgeBounds.width / 2) {
+      // A long caption in a narrow column belongs in the inter-node band.
+      // Route the actual arrow around that band rather than placing text over it.
+      ({ start, end, controls, labelAt } = routeBranchEdge(component, edgePosition, from, to, true));
     } else {
       start = boundaryPoint(from.rect, center(to.rect));
       end = boundaryPoint(to.rect, center(from.rect));
@@ -1651,26 +2065,82 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
         ? { x: start.x, y: (start.y + end.y) / 2 }
         : { x: (start.x + end.x) / 2, y: start.y - 20 };
     }
+    // The renderer centers its marker on the line endpoint; placing that
+    // endpoint on the node boundary hides half the arrowhead under the card.
+    const originalStart = start, originalEnd = end;
+    const portRect = (node: PositionedNode): Rect => component.presentation !== 'steps' ? node.rect
+      : edgePosition.vertical ? { left: node.rect.left, top: node.rect.top + (node.rect.height - 28) / 2, width: 28, height: 28 }
+      : { left: node.rect.left + (node.rect.width - 28) / 2, top: node.rect.top, width: 28, height: 28 };
+    start = clearNodePort(originalStart, controls?.[0] ?? originalEnd, portRect(from), NODE_CONNECTOR_CLEARANCE);
+    const markerRadius = component.presentation === 'steps' ? Math.max(2, 1.5) * 1.5 : ARROW_MARKER_RADIUS;
+    end = clearNodePort(originalEnd, controls?.[1] ?? originalStart, portRect(to),
+      NODE_CONNECTOR_CLEARANCE + markerRadius);
+    let length = 0, previous = start;
+    for (let step = 1; step <= (controls ? 64 : 1); step++) {
+      const next = controls ? curvePoint(start, end, controls, step / 64) : end;
+      length += Math.hypot(next.x - previous.x, next.y - previous.y); previous = next;
+    }
+    const strokeWidth = component.presentation === 'steps' ? 1.5 : CONNECTOR_WIDTH;
+    if (length - markerRadius < minimumVisibleShaft(strokeWidth) - 0.001) {
+      fail('diagram edge exceeds the available visible arrow shaft; enlarge the diagram container');
+    }
+    if (!controls && (end.x - start.x) * (originalEnd.x - originalStart.x)
+      + (end.y - start.y) * (originalEnd.y - originalStart.y) <= 0) fail('diagram edge exceeds the available connector clearance');
     if ([start, end, ...(controls ?? [])].some((point) => !Number.isFinite(point.x) || !Number.isFinite(point.y)
       || !within({ left: point.x, top: point.y, width: 0, height: 0 }, edgeBounds))) fail('diagram edge exceeds the container');
+    if (edgeIntersectsRect(start, end, controls, portRect(from), 0)
+      || edgeIntersectsRect(start, end, controls, portRect(to), 0)) {
+      fail('diagram edge crosses its own endpoint node; enlarge the diagram container');
+    }
     if (position.nodes.some((node) => node.id !== from.id && node.id !== to.id
         && edgeIntersectsRect(start, end, controls, node.rect))) fail('diagram edge crosses an unrelated node; enlarge the diagram container');
-    routes.push({ start, end, controls });
+    if (edge.feedback && routes.some((route) => route.feedback && route.from === edge.from
+      && feedbackRoutesCross(route, { start, end, controls }))) {
+      fail('diagram edge crosses another feedback route from the same source; enlarge the diagram container');
+    }
+    routes.push({ start, end, controls, from: edge.from, feedback: edge.feedback });
     const line = makeLine(`${component.id}-edge-${index}`, start, end, color, controls, edge.feedback);
     lines.push(component.presentation === 'steps' ? { ...line, width: 1.5 } : line);
-    if (edge.label) pendingLabels.push({ text: edge.label, edgeIndex: index, points: [labelAt, ...alternateLabelPoints],
-      bounds: edgeBounds, maximumWidth: maximumLabelWidth });
+    if (edge.label) {
+      const width = Math.min(maximumLabelWidth ?? Infinity, edgeLabelWidth(edge.label, options));
+      const height = maximumLabelWidth === undefined ? EDGE_LABEL_HEIGHT
+        : Math.max(EDGE_LABEL_HEIGHT, wrapLabel(edge.label, width - 20, { ...options, nodeFontSize: EDGE_FONT_SIZE }, 500).length * EDGE_FONT_SIZE * 1.2 + 20);
+      pendingLabels.push({ text: edge.label, edgeIndex: index,
+        points: [labelAt, ...alternateLabelPoints, ...connectorLabelPoints(start, end, controls, width, height)].map((point) => ({
+          x: Math.max(edgeBounds.left + width / 2, Math.min(edgeBounds.left + edgeBounds.width - width / 2, point.x)),
+          y: Math.max(edgeBounds.top + height / 2, Math.min(edgeBounds.top + edgeBounds.height - height / 2, point.y)),
+        })),
+        bounds: edgeBounds, maximumWidth: maximumLabelWidth });
+    }
   }
   for (const pending of pendingLabels) {
     let accepted: PPTTextElement | undefined;
     let lastError: Error | undefined;
-    for (const point of pending.points) {
+    const rank = connectorLabelRanker(routes[pending.edgeIndex]!);
+    const candidates = pending.points.map((point) => {
+      try {
+        const label = edgeLabel(`${component.id}-edge-label-${pending.edgeIndex}`, pending.text, point,
+          pending.bounds, component, options, pending.maximumWidth);
+        return { point, score: rank(label) };
+      } catch (error) {
+        if (!isDiagramFitError(error)) throw error;
+        return { point, score: Infinity };
+      }
+    }).sort((first, second) => first.score - second.score);
+    for (const { point } of candidates) {
       try {
         const label = edgeLabel(`${component.id}-edge-label-${pending.edgeIndex}`, pending.text, point, pending.bounds, component, options, pending.maximumWidth);
-        if (position.nodes.some((node) => overlap(label, node.rect))) fail('edge label overlaps a diagram node');
+        if (position.nodes.some((node) => overlap(label, node.rect))
+          || nodePaintBounds.some((node) => overlap(label, node, LABEL_NODE_PAINT_CLEARANCE))) {
+          fail('edge label overlaps a diagram node painted border or its clearance');
+        }
         if (labels.some((existing) => overlap(label, existing, 4))) fail(`${component.topology} edge labels overlap; enlarge the diagram container`);
-        if (routes.some((route, index) => index !== pending.edgeIndex
-          && edgeIntersectsRect(route.start, route.end, route.controls, label))) fail('edge label overlaps an unrelated connector; enlarge the diagram container');
+        if (routes.some((route) => edgeIntersectsRect(route.start, route.end, route.controls, label,
+          LABEL_CONNECTOR_CLEARANCE + CONNECTOR_WIDTH / 2)
+          || overlap(label, { left: route.end.x - ARROW_MARKER_RADIUS, top: route.end.y - ARROW_MARKER_RADIUS,
+            width: ARROW_MARKER_RADIUS * 2, height: ARROW_MARKER_RADIUS * 2 }, LABEL_CONNECTOR_CLEARANCE))) {
+          fail('edge label overlaps a connector or arrow marker; enlarge the diagram container');
+        }
         accepted = label;
         break;
       } catch (error) {
@@ -1682,10 +2152,7 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
     labels.push(accepted);
   }
 
-  const nodeStyle = component.presentation === 'steps'
-    ? { ...component, orientation: position.vertical ? 'vertical' as const : 'horizontal' as const } : component;
-  return [...lines, ...position.nodes.map((node) => makeNode(node, nodeStyle, options.fontName ?? 'Noto Sans SC', options.nodeFontSize)),
-    ...(component.presentation === 'steps' ? position.nodes.map((node, index) => makeStepNumber(node, index, nodeStyle, options.fontName ?? 'Noto Sans SC')) : []), ...labels,
+  return [...lines, ...nodeElements, ...numberElements, ...labels,
     ...(position.groupLabels ?? []).map((label) => makeText(`${component.id}-group-${label.id}`, label.text, label.rect,
       ANNOTATION_FONT_SIZE, component.textColor ?? '#30343A', options.fontName ?? 'Noto Sans SC', { weight: 700 }))];
 }
@@ -1734,7 +2201,7 @@ export async function compileMeasuredDiagramComponent(
     for (const candidate of safeCandidates) {
       try {
         const result = await compileRelationshipAlternative(candidate, edges, textMeasure, {
-          nodeFontSize: options.nodeFontSize, allowPhases: false,
+          nodeFontSize: options.nodeFontSize, allowPhases: false, allowFontReduction: options.allowFontReduction,
         });
         options.onPresentation?.(result.presentation);
         options.onDiagnostic?.(`${lastError instanceof Error ? lastError.message : String(lastError)}; retaining the complete graph with a measured ${result.presentation.regions[0]!.mode} presentation`);
@@ -1744,7 +2211,8 @@ export async function compileMeasuredDiagramComponent(
         lastError = error;
       }
     }
-    const phases = !!options.onPresentation && options.allowPhases !== false;
+    const phases = !!options.onPresentation && options.allowPhases === true
+      && component.presentationMode === 'teaching-steps';
     if (phases || !options.onPresentation && options.onDiagnostic) {
       for (const candidate of safeCandidates) {
         try {
@@ -1768,9 +2236,18 @@ export async function compileMeasuredDiagramComponent(
     // all adopted content and a true needs-review marker instead of returning
     // null, inventing a grid, or purchasing the same source response again.
     const draft = { ...component, left: 50, width: 900 };
-    const result = await compileRelationshipAlternative(draft, edges, textMeasure, {
-      nodeFontSize: options.nodeFontSize, allowPhases: false, retainOverflow: true,
-    });
+    let result: Awaited<ReturnType<typeof compileRelationshipAlternative>>;
+    try {
+      result = await compileRelationshipAlternative(draft, edges, textMeasure, {
+        nodeFontSize: options.nodeFontSize, allowPhases: false, retainOverflow: true,
+      });
+    } catch (error) {
+      if (!(error instanceof RelationshipLayoutError)) throw error;
+      // Keep an unresolved paid draft as actual nodes and directional routes,
+      // even if its readable dimensions exceed the current page rectangle.
+      const elements = await compileMeasuredDiagram(draft, textMeasure, options.nodeFontSize, true, true);
+      result = { elements, presentation: diagramRelationshipPresentation(draft, edges, elements), overflow: true };
+    }
     const detail = `${lastError instanceof Error ? lastError.message : String(lastError)}; no verified relationship layout fits the allocated page region; retaining the complete measured draft without a fit claim; requires review`;
     result.presentation.validation = { status: 'needs-review', diagnostics: [detail] };
     options.onPresentation?.(result.presentation);
@@ -1858,7 +2335,7 @@ async function compileMeasuredDiagram(
     if (result === undefined) throw new Error(`Unmeasured diagram text: ${text}`);
     return result;
   } };
-  if (!directionalReview) return compileDiagramComponent(component, options);
+  if (!directionalReview || component.rendering === 'directed-segment') return compileDiagramComponent(component, options);
   if (component.orientation !== undefined && component.orientation !== 'horizontal' && component.orientation !== 'vertical') fail('orientation must be horizontal or vertical');
   if (component.presentation !== undefined && component.presentation !== 'cards' && component.presentation !== 'steps') fail('presentation must be cards or steps');
   if (component.presentation === 'steps' && (component.topology !== 'sequence' || component.sequenceGroups?.length)) fail('steps presentation needs one real ordered sequence');
@@ -1885,7 +2362,7 @@ async function compileMeasuredDiagram(
     const labels = component.nodes.slice(0, -1).map((node, index) => edges.find((edge) => !edge.feedback
       && edge.from === node.id && edge.to === component.nodes[index + 1]!.id)?.label);
     const gaps = labels.map((label) => label ? vertical ? 48 : edgeLabelWidth(label, options) + 8
-      : component.presentation === 'steps' ? 16 : 24);
+      : component.presentation === 'steps' ? minimumStraightConnectorGap(1.5) : minimumStraightConnectorGap(CONNECTOR_WIDTH));
     const nodeExtents = !vertical && component.presentation === 'steps'
       ? component.nodes.map((node) => nodeSize({ ...component, orientation, nodes: [node],
         width: Math.max(component.width, NODE_MAX_WIDTH + margin * 2) }, options, undefined, NODE_MAX_WIDTH, false).width)
@@ -1896,6 +2373,14 @@ async function compileMeasuredDiagram(
     height = (vertical ? along : Math.max(natural.height, labels.some(Boolean) ? 80 : 0)) + margin * 2
       + (!vertical ? feedbackLayout.horizontalReserve : 0);
     for (const label of labels) if (vertical && label) width = Math.max(width, edgeLabelWidth(label, options) + margin * 2);
+  } else if (component.topology === 'graph') {
+    // An explicitly retained review draft may exceed its allocated page; it
+    // must still reserve real connector-caption and feedback channels. Node
+    // extents alone underestimate even an ordinary six-node labelled chain
+    // and used to turn a capacity diagnosis into an unrecoverable exception.
+    const captionWidth = Math.max(0, ...edges.map((edge) => edge.label ? edgeLabelWidth(edge.label, options) : 0));
+    width = Math.max(component.width, component.nodes.length * (natural.width + captionWidth + 32) + margin * 2);
+    height = Math.max(component.height, component.nodes.length * (natural.height + EDGE_LABEL_HEIGHT + 32) + margin * 2);
   } else {
     width = Math.max(component.width, natural.width * component.nodes.length + margin * 2);
     height = Math.max(component.height, natural.height * component.nodes.length + margin * 2);
@@ -1947,17 +2432,23 @@ export async function measureDiagramAllocations(
   for (const width of widths) {
     for (const height of heights) {
       try {
-        await compileMeasuredDiagram({ ...plan,
+        // Use the exact static compiler that will consume the reservation.
+        // Measuring only ranked nodes rejected valid compact graphical forks,
+        // so the first content call received no usable rectangle at all.
+        await compileMeasuredDiagramComponent({ ...plan,
           ...(options.orientation ? { orientation: options.orientation } : {}),
           ...(options.presentation ? { presentation: options.presentation } : {}),
-          type: 'diagram', id: 'planned-allocation', left, top, width, height }, cachedMeasure, options.nodeFontSize, false, options.preserveNativeComposition);
+          type: 'diagram', id: 'planned-allocation', left, top, width, height }, cachedMeasure, {
+          nodeFontSize: options.nodeFontSize, preserveNativeComposition: options.preserveNativeComposition,
+          allowFontReduction: false, allowPhases: false, onPresentation: () => {},
+        });
         allocations.push({ width, height });
         break;
       } catch (error) {
         // The first candidate can be shorter than the outside annotation's
         // measured text. That makes this rectangle infeasible, not the whole
         // teaching plan invalid; continue through the larger candidates.
-        if (!isDiagramFitError(error)) throw error;
+        if (!isDiagramFitError(error) && !(error instanceof DiagramAllocationError)) throw error;
       }
     }
   }

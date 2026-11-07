@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { PPTElement, PPTShapeElement, PPTTextElement } from '@openmaic/dsl';
+import type { PPTElement, PPTLineElement, PPTShapeElement, PPTTableElement, PPTTextElement } from '@openmaic/dsl';
 import {
   compileTextComponents,
   compileNativeTextLayout,
+  measureNativeTableColumnLayout,
+  isOrphanTextLine,
   TextLayoutError,
   type TextMeasure,
   type TextMeasureInput,
@@ -59,6 +61,156 @@ function texts(elements: Awaited<ReturnType<typeof compileTextComponents>>): PPT
 function shapes(elements: Awaited<ReturnType<typeof compileTextComponents>>): PPTShapeElement[] {
   return elements.filter((element): element is PPTShapeElement => element.type === 'shape');
 }
+
+describe('first-authoring native connectors with exact bound-text ports', () => {
+  const node = (id: string, left: number, top: number): PPTShapeElement => ({ id, type: 'shape', left, top,
+    width: 100, height: 50, rotate: 0, viewBox: [100, 50], fixedRatio: false, path: 'M0 0H100V50H0Z',
+    fill: '#123456', outline: { color: '#123456', width: 2, style: 'solid' },
+    text: { content: '<p style="font-size:16px">标签</p>', defaultFontName: 'Noto Sans SC', defaultColor: '#fff',
+      align: 'middle', padding: 0 } });
+  const line = (start: [number, number], end: [number, number], points: PPTLineElement['points'] = ['', 'arrow']): PPTLineElement => ({
+    id: 'existing-arrow', type: 'line', left: 0, top: 0, width: 2, color: '#123456', style: 'solid', start, end, points });
+  const options = { nativeConnectorTextIds: ['first', 'second'], preserveNativeComposition: true };
+  const fixture = () => [node('first', 100, 120), node('second', 100, 240), line([150, 170], [150, 240])];
+
+  it.each(['down', 'up', 'right', 'left'] as const)('retreats both painted node ports and start/end markers for a %s connector', async (direction) => {
+    for (const points of [['', 'arrow'], ['arrow', ''], ['arrow', 'arrow']] as PPTLineElement['points'][]) {
+      const vertical = direction === 'down' || direction === 'up', reverse = direction === 'up' || direction === 'left';
+      const nodes = [node('first', 100, 120), node('second', vertical ? 100 : 280, vertical ? 240 : 120)];
+      const ends: [[number, number], [number, number]] = vertical ? [[150, 170], [150, 240]] : [[200, 145], [280, 145]];
+      if (reverse) ends.reverse();
+      const original = [...nodes, line(ends[0], ends[1], points)], snapshot = JSON.stringify(original);
+      const compiled = await compileNativeTextLayout(original, measure, options);
+      const arrow = compiled[2] as PPTLineElement;
+      const length = Math.hypot(ends[1][0] - ends[0][0], ends[1][1] - ends[0][1]);
+      const unit = [(ends[1][0] - ends[0][0]) / length, (ends[1][1] - ends[0][1]) / length];
+      expect(arrow.start).toEqual(ends[0].map((v, axis) => v + unit[axis]! * (7 + (points[0] ? 3 : 0))));
+      expect(arrow.end).toEqual(ends[1].map((v, axis) => v - unit[axis]! * (7 + (points[1] ? 3 : 0))));
+      expect(compiled.slice(0, 2)).toEqual(nodes);
+      expect(JSON.stringify(original)).toBe(snapshot);
+      expect(await compileNativeTextLayout(compiled, measure, options)).toEqual(compiled);
+    }
+  });
+
+  it('recognizes a unique separately bound text wholly owned by a filled rectangular panel', async () => {
+    const original = fixture();
+    const panels = original.slice(0, 2).map((element) => ({ ...element, text: undefined })) as PPTShapeElement[];
+    const labels: PPTTextElement[] = panels.map((panel, index) => ({ id: `bound-${index}`, type: 'text', rotate: 0,
+      left: panel.left, top: panel.top, width: panel.width, height: panel.height,
+      content: '<p style="font-size:16px">标签</p>', defaultFontName: 'Noto Sans SC', defaultColor: '#fff' }));
+    const compiled = await compileNativeTextLayout([...panels, ...labels, original[2]!], measure,
+      { nativeConnectorTextIds: labels.map(({ id }) => id) });
+    expect(compiled[4]).toMatchObject({ start: [150, 177], end: [150, 230] });
+    expect(compiled.slice(0, 4)).toEqual([...panels, ...labels]);
+  });
+
+  it.each(['unbound', 'multiple-labels', 'duplicate-owner', 'rotated', 'nonrectangular', 'complex-path', 'obstruction', 'short'] as const)(
+    'retains the complete original geometry with an honest diagnostic when %s', async (reason) => {
+      const original: PPTElement[] = fixture();
+      if (reason === 'multiple-labels') original.push({ id: 'extra-label', type: 'text', left: 110, top: 125, width: 80,
+        height: 40, rotate: 0, content: '<p style="font-size:12px">另一标签</p>', defaultFontName: 'Noto Sans SC', defaultColor: '#fff' });
+      if (reason === 'duplicate-owner') original.push({ ...original[0] as PPTShapeElement, id: 'duplicate' });
+      if (reason === 'rotated') original[0] = { ...original[0] as PPTShapeElement, rotate: 15 };
+      if (reason === 'nonrectangular') original[0] = { ...original[0] as PPTShapeElement, path: 'M0 0L100 25L0 50Z' };
+      if (reason === 'complex-path') original[2] = { ...original[2] as PPTLineElement, curve: [170, 200] };
+      if (reason === 'obstruction') original.push(node('blocking-card', 100, 180));
+      if (reason === 'short') {
+        original[1] = node('second', 100, 192);
+        original[2] = line([150, 170], [150, 192]);
+      }
+      const diagnostics: string[] = [];
+      const output = await compileNativeTextLayout(original, measure, { ...options,
+        nativeConnectorTextIds: reason === 'unbound' ? [] : options.nativeConnectorTextIds,
+        onDiagnostic: (detail) => diagnostics.push(detail) });
+      expect(output[2]).toEqual(original[2]);
+      expect(diagnostics).toContainEqual(expect.stringMatching(/native connector existing-arrow .*retaining its authored geometry/u));
+    });
+
+  it('does not infer connections from axes, rays, vectors, decoration or the interior of a text background', async () => {
+    const first = node('first', 100, 120), second = node('second', 100, 240);
+    const lines = [line([50, 400], [900, 400]), line([150, 170], [300, 170]), line([150, 145], [150, 265]),
+      line([150, 170], [150, 240], ['', '']), line([120, 130], [180, 130])].map((element, index) => ({ ...element, id: `untouched-${index}` }));
+    const diagnostics: string[] = [];
+    const output = await compileNativeTextLayout([first, second, ...lines], measure, { ...options, onDiagnostic: detail => diagnostics.push(detail) });
+    expect(output.slice(2)).toEqual(lines);
+    expect(diagnostics).toEqual([]);
+  });
+
+  it('preserves historical native lines and fixed relationship regions without a second retreat', async () => {
+    const original = fixture();
+    expect(await compileNativeTextLayout(original, measure)).toEqual(original);
+    expect(await compileNativeTextLayout(original, measure, { ...options,
+      fixedRegions: [{ left: 90, top: 110, width: 120, height: 190 }] })).toEqual(original);
+  });
+
+  it('requires a valid painted rectangular frame instead of a transparent or malformed background', async () => {
+    for (const attributes of [{ fill: 'rgba(0,0,0,0)' }, { fill: '#12345600' }, { fill: '#1230' }, { path: 'H100V50H0V0Z' }]) {
+      const original = fixture(); original[0] = { ...original[0] as PPTShapeElement, ...attributes };
+      expect((await compileNativeTextLayout(original, measure, { ...options, onDiagnostic: () => {} }))[2]).toEqual(original[2]);
+    }
+    const original = fixture(); original[0] = { ...original[0] as PPTShapeElement, fill: 'rgb(0,0,0)' };
+    expect((await compileNativeTextLayout(original, measure, options))[2]).toMatchObject({ start: [150, 177], end: [150, 230] });
+  });
+
+  const accent = (): PPTShapeElement => ({ ...node('owned-accent', 100, 120), width: 5, viewBox: [5, 50],
+    path: 'M0 0H5V50H0Z', text: undefined, outline: undefined });
+  it.each([false, true])('includes a full-height side accent in the owning text panel paint (separate text: %s)', async (separate) => {
+    const original: PPTElement[] = [...fixture(), accent()];
+    let ids = options.nativeConnectorTextIds;
+    if (separate) {
+      ids = ['label-first', 'label-second'];
+      for (let index = 0; index < 2; index += 1) {
+        const panel = original[index] as PPTShapeElement;
+        original.push({ id: ids[index]!, type: 'text', left: panel.left + 10, top: panel.top,
+          width: panel.width - 20, height: panel.height, rotate: 0, content: '<p style="font-size:16px">标签</p>',
+          defaultColor: '#123456', defaultFontName: 'Noto Sans SC' });
+        original[index] = { ...panel, text: undefined };
+      }
+    }
+    const output = await compileNativeTextLayout(original, measure, { ...options, nativeConnectorTextIds: ids });
+    expect(output[2]).toMatchObject({ start: [150, 177], end: [150, 230] });
+    expect(output.filter((_, index) => index !== 2)).toEqual(original.filter((_, index) => index !== 2));
+  });
+
+  it.each(['not-side', 'not-full-height', 'too-wide', 'with-text', 'transparent', 'complex-shape', 'media'] as const)(
+    'does not treat an arbitrary overlapping %s object as owned accent paint', async (kind) => {
+      let paint: PPTElement = accent();
+      if (kind === 'not-side') paint = { ...paint, left: 120 };
+      if (kind === 'not-full-height') paint = { ...paint, height: 40 };
+      if (kind === 'too-wide') paint = { ...paint, width: 13 };
+      if (kind === 'with-text') paint = { ...paint, text: { ...node('caption', 0, 0).text! } };
+      if (kind === 'transparent') paint = { ...paint, fill: 'transparent' };
+      if (kind === 'complex-shape') paint = { ...paint, path: 'M0 0L5 25L0 50Z' };
+      if (kind === 'media') paint = { id: paint.id, type: 'image', left: 100, top: 120, width: 5, height: 50, rotate: 0,
+        src: 'data:image/png;base64,AA==', fixedRatio: false };
+      const original = [...fixture(), paint], diagnostics: string[] = [];
+      const output = await compileNativeTextLayout(original, measure, { ...options, onDiagnostic: detail => diagnostics.push(detail) });
+      expect(output[2]).toEqual(original[2]);
+      expect(diagnostics).toContainEqual(expect.stringContaining('no unique catalog-bound rectangular text owner'));
+    });
+
+  it('preserves an authored readable stroke before trying the standard 2px connector candidate', async () => {
+    const original = fixture(); original[2] = { ...original[2] as PPTLineElement, width: 3 };
+    const output = await compileNativeTextLayout(original, measure, options);
+    expect(output[2]).toMatchObject({ width: 3, start: [150, 177], end: [150, 228.5] });
+  });
+
+  it('uses 2px only when the original connector stroke cannot retain both marker clearance and the visible shaft', async () => {
+    const original = [node('first', 100, 120), node('second', 100, 196), line([150, 170], [150, 196])];
+    original[0] = { ...original[0] as PPTShapeElement, outline: undefined };
+    original[1] = { ...original[1] as PPTShapeElement, outline: undefined };
+    original[2] = { ...original[2] as PPTLineElement, width: 3 };
+    const diagnostics: string[] = [];
+    const output = await compileNativeTextLayout(original, measure, { ...options, onDiagnostic: detail => diagnostics.push(detail) });
+    expect(output[2]).toMatchObject({ width: 2, start: [150, 176], end: [150, 187], color: '#123456', style: 'solid', points: ['', 'arrow'] });
+    expect(output.slice(0, 2)).toEqual(original.slice(0, 2));
+    expect(diagnostics).toContainEqual(expect.stringContaining('uses measured 2px stroke (authored 3px)'));
+    expect(await compileNativeTextLayout(output, measure, options)).toEqual(output);
+    const short = [original[0]!, { ...original[1] as PPTShapeElement, top: 194 },
+      { ...original[2] as PPTLineElement, end: [150, 194] as [number, number] }];
+    expect((await compileNativeTextLayout(short, measure, { ...options, onDiagnostic: () => {} }))[2]).toEqual(short[2]);
+  });
+});
 
 describe('generation-time text layout', () => {
   it('uses renderer metrics and preserves mixed text, explicit breaks, HTML-sensitive characters, and paragraphs', async () => {
@@ -248,6 +400,107 @@ describe('generation-time text layout', () => {
   });
 });
 
+describe('measured native text columns', () => {
+  const text = (id: string, label: string, left: number, top: number, width: number, height: number): PPTTextElement => ({
+    id, type: 'text', left, top, width, height, rotate: 0,
+    content: `<p style="font-size:16px;color:#334155">${label}</p>`, defaultFontName: 'Noto Sans SC', defaultColor: '#334155',
+  });
+  const background = (id: string, left: number, top: number, width: number, height: number): PPTShapeElement => ({
+    id, type: 'shape', left, top, width, height, rotate: 0, viewBox: [1, 1],
+    path: 'M0 0H1V1H0Z', fixedRatio: false, fill: '#FFF7ED',
+  });
+  const measured: TextMeasure = (input) => {
+    const height = input.text.includes('案例完整说明') ? 107 : input.text.includes('边界完整说明') ? 70
+      : input.text.includes('扩高正文') ? 64 : 30;
+    return { height, inkBottom: height, naturalWidth: 100, inkRight: 110, lines: [input.text.trim()],
+      inkRects: [{ left: 10, top: 10, width: 100, height: height - 20 }] };
+  };
+  const twoBlocks = (top = 300): PPTElement[] => [
+    background('boundary-panel', 540, top + 105, 410, 76),
+    background('boundary-accent', 540, top + 105, 4, 76),
+    text('cases', '案例完整说明', 540, top, 410, 97),
+    text('boundary', '边界完整说明', 552, top + 108, 386, 70),
+  ];
+
+  it('allocates 97→107px before emission and moves the next panel, accent and text together', async () => {
+    const source = twoBlocks();
+    const unchanged = structuredClone(source);
+    const diagram = { id: 'fixed-relationship', type: 'line' as const, left: 540, top: 220, width: 3,
+      start: [0, 0], end: [410, 0], points: ['', 'arrow'], color: '#1E40AF', style: 'solid' } as PPTElement;
+    source.push(diagram);
+    const diagnostics: string[] = [];
+    const output = await compileNativeTextLayout(source, measured, {
+      preserveNativeComposition: true, onDiagnostic: (detail) => diagnostics.push(detail),
+    });
+    expect(output.find((element) => element.id === 'cases')).toMatchObject({ top: 300, height: 107, width: 410 });
+    expect(output.find((element) => element.id === 'boundary-panel')).toMatchObject({ top: 415, height: 76 });
+    expect(output.find((element) => element.id === 'boundary-accent')).toMatchObject({ top: 415, height: 76 });
+    expect(output.find((element) => element.id === 'boundary')).toMatchObject({ top: 418, height: 70 });
+    expect(output.find((element) => element.id === diagram.id)).toBe(diagram);
+    for (const original of unchanged.filter((element) => element.type === 'text')) {
+      expect(output.find((element) => element.id === original.id)).toMatchObject({ content: (original as PPTTextElement).content });
+    }
+    expect(source.slice(0, 4)).toEqual(unchanged);
+    expect(diagnostics).toEqual([]);
+    expect(await compileNativeTextLayout(output, measured, { preserveNativeComposition: true })).toEqual(output);
+  });
+
+  it('measures a text-only owning background above y=140 and its side accent in the same allocation', async () => {
+    const source: PPTElement[] = [background('panel', 60, 108, 400, 56), background('accent', 60, 108, 4, 56),
+      text('body', '扩高正文', 72, 114, 376, 44), text('next', '后续条目', 60, 180, 400, 40)];
+    const diagnostics: string[] = [];
+    const output = await compileNativeTextLayout(source, measured, { preserveNativeComposition: true,
+      onDiagnostic: (detail) => diagnostics.push(detail) });
+    expect(output[0]).toMatchObject({ top: 108, height: 76 });
+    expect(output[1]).toMatchObject({ top: 108, height: 76 });
+    expect(output[2]).toMatchObject({ top: 114, height: 64, width: 376 });
+    expect(output[3]).toMatchObject({ top: 200 });
+    expect(diagnostics).toEqual([]);
+  });
+
+  it('uses existing excess gaps to keep the first anchor and the 50px safe margin', async () => {
+    const source = [text('cases', '案例完整说明', 540, 200, 410, 97), text('next', '后续条目', 540, 480, 410, 30)];
+    const output = await compileNativeTextLayout(source, measured, { preserveNativeComposition: true });
+    expect(output[0]).toMatchObject({ top: 200, height: 107 });
+    expect(output[1]).toMatchObject({ top: 482.5, height: 30 });
+    expect(output[1].top - output[0].top - (output[0] as PPTTextElement).height).toBeGreaterThanOrEqual(8);
+  });
+
+  it('retains truthful diagnostics when the measured complete column cannot fit its safe area', async () => {
+    const source = twoBlocks(328), diagnostics: string[] = [];
+    const output = await compileNativeTextLayout(source, measured, { preserveNativeComposition: true,
+      onDiagnostic: (detail) => diagnostics.push(detail) });
+    expect(output[0]).toEqual(source[0]);
+    expect(output[1]).toEqual(source[1]);
+    expect(output[3]).toEqual(source[3]);
+    expect(output[2]).toMatchObject({ height: 107, content: (source[2] as PPTTextElement).content });
+    expect(diagnostics.some((detail) => detail.includes('native text column') && detail.includes('without a fit claim'))).toBe(true);
+    expect(output.map((element) => element.id)).toEqual(source.map((element) => element.id));
+  });
+
+  it.each(['media', 'connector', 'shared-column-group', 'planned-diagram', 'complex-panel'] as const)(
+    'does not adopt a column move through fixed or ambiguous content: %s', async (condition) => {
+      const source = twoBlocks(), diagnostics: string[] = [];
+      if (condition === 'media') source.push({ id: 'image', type: 'image', left: 540, top: 488, width: 410, height: 20,
+        rotate: 0, src: 'kept-image', fixedRatio: true } as PPTElement);
+      if (condition === 'connector') source.push({ id: 'line', type: 'line', left: 950, top: 440, width: 3,
+        start: [0, 0], end: [0, 25], points: ['', 'arrow'], color: '#1E40AF', style: 'solid' } as PPTElement);
+      if (condition === 'shared-column-group') {
+        source[2] = { ...source[2], groupId: 'paired-row' };
+        source.push({ ...text('left-peer', '对应条目', 60, 300, 400, 97), groupId: 'paired-row' });
+      }
+      if (condition === 'complex-panel') source.push(background('nested-shape', 540, 408, 20, 20));
+      const output = await compileNativeTextLayout(source, measured, { preserveNativeComposition: true,
+        fixedRegions: condition === 'planned-diagram' ? [{ left: 540, top: 488, width: 410, height: 24.5 }] : [],
+        onDiagnostic: (detail) => diagnostics.push(detail) });
+      expect(output[0]).toEqual(source[0]);
+      expect(output[1]).toEqual(source[1]);
+      expect(output[3]).toEqual(source[3]);
+      for (const fixed of source.slice(4)) expect(output.find((element) => element.id === fixed.id)).toEqual(fixed);
+      expect(diagnostics.length).toBeGreaterThan(0);
+    });
+});
+
 
 describe('native slide typography preservation', () => {
   const native = (content: string, width = 90, height = 100): PPTTextElement => ({
@@ -414,6 +667,27 @@ describe('native slide typography preservation', () => {
     expect(source).toEqual(unchanged);
   });
 
+  it('honors a measured 1px horizontal glyph bearing inside unchanged 10px CSS padding', async () => {
+    const source = panelColumn('font-bearing', 100, '较长材料说明保留全部事实。'), diagnostics: string[] = [];
+    source[0] = { ...source[0] as PPTShapeElement, height: 152 };
+    source[2] = { ...source[2] as PPTTextElement, height: 92 };
+    const output = await compileNativeTextLayout(source, async (input) => {
+      const result = await panelInkMeasure(input);
+      return { ...result, inkRects: result.inkRects!.map((rect) => ({ ...rect, left: 9 })) };
+    }, { preserveNativeComposition: true, onDiagnostic: (detail) => diagnostics.push(detail) });
+    expect(output[0]).toEqual(source[0]);
+    for (const element of output.filter((item): item is PPTTextElement => item.type === 'text')) {
+      const original = source.find((item) => item.id === element.id)!;
+      expect(element).toEqual({ ...original, left: 100, width: 204 });
+    }
+    expect(diagnostics).toEqual([]);
+    const unsafe = await compileNativeTextLayout(source, async (input) => {
+      const result = await panelInkMeasure(input);
+      return { ...result, inkRects: result.inkRects!.map((rect) => ({ ...rect, left: 8 })) };
+    }, { preserveNativeComposition: true, onDiagnostic: () => {} });
+    expect(unsafe.find((item) => item.id === 'font-bearing-body')).toMatchObject({ left: 112, width: 180 });
+  });
+
   it('leaves fitting panels and legacy native compilation unchanged', async () => {
     const fitting = panelColumn('fitting', 100, '完整简短说明。');
     expect(await compileNativeTextLayout(fitting, panelInkMeasure, { preserveNativeComposition: true })).toEqual(fitting);
@@ -424,7 +698,19 @@ describe('native slide typography preservation', () => {
     expect(diagnostics.some((detail) => detail.includes('exceeds its authored'))).toBe(true);
   });
 
-  it.each(['still-overflows', 'unknown-ink', 'mixed-column', 'media', 'connector', 'hidden-panel', 'hidden-text', 'outside-safe-area'] as const)(
+  it('uses measured text-only panel height when its full width cannot remove the extra line', async () => {
+    const source = panelColumn('taller', 100, '较长完整说明。'), diagnostics: string[] = [];
+    const output = await compileNativeTextLayout(source, (input) => panelInkMeasure({ ...input, width: 180 }), {
+      preserveNativeComposition: true, onDiagnostic: (detail) => diagnostics.push(detail),
+    });
+    expect(output[0]).toMatchObject({ left: 100, top: 224, width: 204, height: 176 });
+    expect(output[1]).toEqual(source[1]);
+    expect(output[2]).toMatchObject({ left: 112, top: 274, width: 180, height: 116,
+      content: (source[2] as PPTTextElement).content });
+    expect(diagnostics).toEqual([]);
+  });
+
+  it.each(['unknown-ink', 'mixed-column', 'media', 'connector', 'hidden-panel', 'hidden-text', 'outside-safe-area'] as const)(
     'keeps genuine diagnostics and the original geometry when the panel-width candidate is unsafe: %s', async (condition) => {
       const source = panelColumn('conservative', condition === 'outside-safe-area' ? 40 : 100, '较长完整说明。');
       let measured = panelInkMeasure;
@@ -435,7 +721,6 @@ describe('native slide typography preservation', () => {
         start: [0, 0], end: [200, 0], style: 'solid', color: '#334155', points: ['', 'arrow'] });
       if (condition === 'hidden-panel') source[0] = { ...source[0] as PPTShapeElement, opacity: 0 };
       if (condition === 'hidden-text') source[2] = { ...source[2] as PPTTextElement, opacity: 0 };
-      if (condition === 'still-overflows') measured = (input) => panelInkMeasure({ ...input, width: 180 });
       if (condition === 'unknown-ink') measured = async (input) => {
         const { inkRects: _unknown, ...result } = await panelInkMeasure(input);
         return result;
@@ -481,5 +766,182 @@ describe('native slide typography preservation', () => {
     expect(inputs.map((input) => input.width)).toEqual([198, 598]);
     expect(inputs.map((input) => input.fontSize)).toEqual([16, 18]);
     expect(inputs[0]).toMatchObject({ tableCell: true, padding: 0, paddingCss: '4px 8px', fontWeight: 700, preserveRichText: true });
+    expect(inputs[0]!.tableLayoutVersion).toBeUndefined();
+  });
+
+  const nativeCellMeasure: TextMeasure = async (input) => {
+    if (!input.tableCell) return { ...await measure(input), inkRects: [{ left: 10, top: 10, width: Math.min(100, input.width - 20), height: 16 }] };
+    const contentWidth = input.width - 10, columns = Math.max(1, Math.floor(contentWidth / input.fontSize));
+    const paragraphs = input.text.split('\n').map((line) => line.replace(/\s+/gu, ''));
+    const lines = paragraphs.flatMap((line) => line.match(new RegExp(`.{1,${columns}}`, 'gu')) ?? ['']);
+    return { naturalWidth: Math.max(...paragraphs.map((line) => [...line].length * input.fontSize)), height: Math.ceil(lines.length * input.fontSize * input.lineHeight + 2),
+      lines, inkRects: lines.map((line, index) => ({ left: 5, top: 1 + index * input.fontSize * input.lineHeight,
+        width: [...line].length * input.fontSize, height: input.fontSize })) };
+  };
+
+  const compactComparison = (): PPTTableElement => ({ id: 'compact-comparison', type: 'table', left: 50, top: 126,
+    width: 900, height: 100, rotate: 0, colWidths: [1 / 3, 1 / 3, 1 / 3], cellMinHeight: 0,
+    outline: { width: 1, color: '#CBD5E1' }, data: [
+      ['比较维度', '单步决策', '序贯决策'],
+      ['时序依赖', '无', '存在时序依赖'],
+      ['目标与评价', '甲'.repeat(50), '乙'.repeat(70)],
+      ['适用边界', '丙'.repeat(50), '丁'.repeat(94)],
+    ].map((row, r) => row.map((text, c) => ({ id: `${r}-${c}`, text, rowspan: 1, colspan: 1,
+      style: { fontsize: '16px', fontname: 'Noto Sans SC' } }))) });
+
+  it('shares complete readable column measurements with first-pass compilation while retaining saved and legacy ratios', async () => {
+    const table = compactComparison(), original = structuredClone(table);
+    const shared = await measureNativeTableColumnLayout(table, nativeCellMeasure);
+    expect(shared.colWidths[0]! * table.width).toBe(91);
+    expect(shared.colWidths.slice(1).map((fraction) => fraction * table.width)).toEqual([404.5, 404.5]);
+    const baseline = (await compileNativeTextLayout([table], nativeCellMeasure, { preserveNativeComposition: true }))[0] as PPTTableElement;
+    expect(baseline.colWidths).toEqual(table.colWidths);
+    const [compiled] = await compileNativeTextLayout([table], nativeCellMeasure, {
+      preserveNativeComposition: true, optimizeNativeTableColumns: true,
+    }) as PPTTableElement[];
+    expect(compiled!.colWidths).toEqual(shared.colWidths);
+    expect(compiled!.rowHeights).toEqual(shared.rows);
+    expect(compiled!.height).toBe(shared.height);
+    expect(compiled!.height).toBeLessThan(baseline.height);
+    expect(compiled!.width).toBe(table.width); expect(compiled!.data).toEqual(table.data);
+    expect(compiled!.layoutVersion).toBe('measured-native-table-v1'); expect(table).toEqual(original);
+    const saved = await compileNativeTextLayout([compiled!], nativeCellMeasure);
+    expect(saved).toEqual([compiled]);
+  });
+
+  it('does not adopt a narrower ratio that creates a single-glyph tail or changes a merged grid', async () => {
+    const table = compactComparison();
+    const orphanMeasure: TextMeasure = async (input) => {
+      const result = await nativeCellMeasure(input);
+      return input.width > 350 && input.text.length > 12 ? { ...result, lines: ['完整内容', '分'] } : result;
+    };
+    expect((await measureNativeTableColumnLayout(table, orphanMeasure)).colWidths).toEqual(table.colWidths);
+    const merged = { ...table, data: table.data.map((row) => row.map((cell) => ({ ...cell }))) };
+    merged.data[1]![0]!.rowspan = 2;
+    merged.data[2]![0]!.text = '';
+    const original = structuredClone(merged);
+    expect((await measureNativeTableColumnLayout(merged, nativeCellMeasure)).colWidths).toEqual(merged.colWidths);
+    expect(merged).toEqual(original);
+  });
+
+  it('uses a bounded peer-width transfer when a natural label ratio gives a long value an N+1 glyph tail', async () => {
+    const table = compactComparison();
+    // These 25/47-glyph cells isolate the N+1 geometry. The host's real-font
+    // regression also covers the original punctuated comparison text.
+    table.data[2]![2]!.text = '乙'.repeat(25);
+    table.data[3]![1]!.text = '丙'.repeat(47);
+    const original = structuredClone(table), layout = await measureNativeTableColumnLayout(table, nativeCellMeasure);
+    expect(layout.colWidths[0]! * table.width).toBe(91);
+    expect(layout.colWidths[1]).not.toBe(layout.colWidths[2]);
+    expect(layout.colWidths.reduce((sum, fraction) => sum + fraction * table.width, 0)).toBeCloseTo(table.width, 8);
+    expect(layout.measured.every((result) => result.lines.length < 2 || result.lines.every((line) => !isOrphanTextLine(line)))).toBe(true);
+    const [compiled] = await compileNativeTextLayout([table], nativeCellMeasure, {
+      preserveNativeComposition: true, optimizeNativeTableColumns: true,
+    }) as PPTTableElement[];
+    expect(compiled!.colWidths).toEqual(layout.colWidths); expect(compiled!.data).toEqual(table.data);
+    expect(table).toEqual(original);
+  });
+  const comparisonTable = (): PPTTableElement => ({ id: 'comparison', type: 'table', left: 50, top: 156, width: 450,
+    height: 280, rotate: 0, colWidths: [0.16, 0.28, 0.28, 0.28], cellMinHeight: 24,
+    outline: { width: 1, color: '#CBD5E1' }, theme: { color: '#1E3A8A', colHeader: true, rowHeader: true, rowFooter: false, colFooter: false },
+    data: [['维度', '单步决策', '序贯决策', '对抗性决策'], ['时序依赖', '无', '强', '强'],
+      ['决策主体', '单个', '单个', '多个'], ['目标形态', '单次判断最优', '长期累计<br>收益最大', '相对收益或均衡最优'],
+      ['核心难点', '判断准确性、误判代价', '长程规划、信用分配', '对手建模、策略稳健性'],
+      ['典型案例', '垃圾邮件过滤、门禁开锁、客观题判分', '路径规划、多步任务执行、学习路径推荐', '棋类竞技、攻防对抗、多方竞价']]
+      .map((row, r) => row.map((text, c) => ({ id: `${r}-${c}`, text, colspan: 1, rowspan: 1,
+        style: { fontsize: '16px', bold: r === 0 || c === 0, align: 'center' } }))) });
+
+  it('measures native table padding and real line height before allocating short row headings inside the same table width', async () => {
+    const table = comparisonTable(), original = structuredClone(table), inputs: TextMeasureInput[] = [];
+    const fixed = { id: 'fixed-diagram', type: 'shape', left: 526, top: 126, width: 410, height: 280,
+      rotate: 0, text: { content: '<p>真实关系图</p>', defaultFontName: 'Noto Sans SC', defaultColor: '#111' } } as PPTShapeElement;
+    const note = { ...native('<p style="font-size:16px">完整评价链说明</p>', 450, 68), id: 'note', left: 50, top: 442 };
+    const [compiled, afterNote, diagram] = await compileNativeTextLayout([table, note, fixed], (input) => {
+      inputs.push(input); return nativeCellMeasure(input);
+    }, { preserveNativeComposition: true, fixedRegions: [fixed] });
+    expect(compiled).toMatchObject({ type: 'table', layoutVersion: 'measured-native-table-v1', width: 450, height: 280 });
+    const adopted = compiled as PPTTableElement;
+    expect(adopted.colWidths[0]! * adopted.width).toBeGreaterThanOrEqual(75);
+    expect(adopted.colWidths.reduce((sum, value) => sum + value, 0)).toBeCloseTo(1, 8);
+    expect(adopted.rowHeights!.reduce((sum, value) => sum + value, 0)).toBeLessThanOrEqual(adopted.height);
+    expect(adopted.data).toEqual(table.data);
+    expect(afterNote).toEqual(note); expect(diagram).toEqual(fixed); expect(table).toEqual(original);
+    expect(inputs.filter((input) => input.tableCell).every((input) => input.lineHeight === 1.55
+      && input.paddingCss === '1px 5px' && input.fontFamily === 'Noto Sans SC'
+      && input.tableLayoutVersion === 'measured-native-table-v1')).toBe(true);
+    expect(await compileNativeTextLayout([compiled!, afterNote!, diagram!], nativeCellMeasure, {
+      preserveNativeComposition: true, fixedRegions: [fixed] })).toEqual([compiled, afterNote, diagram]);
+  });
+
+  it('uses the collapsed cell border width when detecting and balancing a real single-glyph tail', async () => {
+    const table: PPTTableElement = { id: 'collapsed-comparison', type: 'table', left: 60, top: 140, width: 880,
+      height: 116, rotate: 0, colWidths: [0.1136, 0.0955, 0.0955, 0.1864, 0.2045, 0.3045], cellMinHeight: 0,
+      outline: { width: 1, color: '#CBD5E1' }, data: [['比较维度', '主体', '时序', '目标', '难点', '案例'],
+        ['单步决策', '单个', '无', '单次判断最优', '判断准确性', '垃圾邮件过滤、门禁开锁、客观题判分']]
+        .map((row, r) => row.map((text, c) => ({ id: `${r}-${c}`, text, colspan: 1, rowspan: 1,
+          style: { fontsize: '16px', fontname: 'Noto Sans SC' } }))) };
+    const original = structuredClone(table), inputs: TextMeasureInput[] = [];
+    const compiled = (await compileNativeTextLayout([table], (input) => { inputs.push(input); return nativeCellMeasure(input); },
+      { preserveNativeComposition: true }))[0] as PPTTableElement;
+    // 267.96px cell minus two HALF 1px borders = 266.96px, not 265.96px.
+    const cellInputs = inputs.filter((input) => input.text.replace(/\n/gu, '') === table.data[1]![5]!.text);
+    expect(cellInputs[0]!.width).toBeCloseTo(266.96, 8);
+    const cell = compiled.data[1]![5]!;
+    expect(cell.text).toContain('<br>');
+    expect(cell.text.replace(/<br>/gu, '')).toBe(table.data[1]![5]!.text);
+    expect(cell.style).toEqual(table.data[1]![5]!.style);
+    const layout = await nativeCellMeasure({ ...cellInputs[0]!, html: cell.text, text: cell.text.replace(/<br>/gu, '\n') });
+    expect(layout.lines.every((line) => [...line].length > 1)).toBe(true);
+    expect(compiled.colWidths).toEqual(table.colWidths); expect(compiled.width).toBe(table.width);
+    expect(compiled.height).toBeGreaterThanOrEqual(compiled.rowHeights!.reduce((sum, value) => sum + value, 0) + 1);
+    expect(table).toEqual(original);
+  });
+
+  it('allocates peer owner panels, measured table slack and following notes in one safe first-pass column', async () => {
+    const panels = [60, 510].map((left, index) => ({ id: `owner-${index}`, type: 'shape', left, top: 152, width: 430,
+      height: 74, rotate: 0, fill: '#F1F5F9' } as PPTShapeElement));
+    const body = [60, 510].map((left, index) => ({ ...native(`<p>维度${index}完整正文</p>`, 410, 68),
+      id: `body-${index}`, left: left + 10, top: 155 }));
+    const table: PPTTableElement = { ...comparisonTable(), left: 60, top: 234, width: 880, height: 172,
+      cellMinHeight: 0, theme: undefined, colWidths: [0.25, 0.25, 0.25, 0.25], data: comparisonTable().data.slice(0, 4) };
+    const notePanel = { id: 'note-owner', type: 'shape', left: 60, top: 416, width: 880, height: 92,
+      rotate: 0, fill: '#EFF6FF' } as PPTShapeElement;
+    const note = { ...native('<p>完整课堂结论</p>', 850, 88), id: 'conclusion', left: 76, top: 419 };
+    const source = [...panels, ...body, table, notePanel, note], original = structuredClone(source), diagnostics: string[] = [];
+    const measured: TextMeasure = (input) => input.tableCell ? nativeCellMeasure(input) : {
+      naturalWidth: 100, height: input.text.includes('维度1') || input.text.includes('结论') ? 88 : 68,
+      lines: ['全部事实', '仍然保留'], inkRects: [{ left: 10, top: 10, width: 100,
+        height: input.text.includes('维度1') || input.text.includes('结论') ? 64 : 44 }] };
+    const compiled = await compileNativeTextLayout(source, measured, { preserveNativeComposition: true,
+      onDiagnostic: (detail) => diagnostics.push(detail) });
+    const byId = new Map(compiled.map((element) => [element.id, element]));
+    expect(byId.get('owner-0')).toMatchObject({ left: 60, top: 152, height: 94 });
+    expect(byId.get('owner-1')).toMatchObject({ left: 510, top: 152, height: 94 });
+    const adoptedTable = byId.get('comparison') as PPTTableElement;
+    expect(adoptedTable.top).toBeGreaterThanOrEqual(152 + 94 + 8);
+    expect(adoptedTable.height).toBeLessThan(172);
+    expect(adoptedTable.height).toBeGreaterThanOrEqual(adoptedTable.rowHeights!.reduce((sum, height) => sum + height, 0));
+    const finalPanel = byId.get('note-owner') as PPTShapeElement;
+    expect(finalPanel.top).toBeGreaterThanOrEqual(adoptedTable.top + adoptedTable.height + 8);
+    expect(finalPanel.top + finalPanel.height).toBeLessThanOrEqual(512.5);
+    expect(compiled.filter((element) => element.type === 'text').map((element) => element.content))
+      .toEqual(source.filter((element) => element.type === 'text').map((element) => element.content));
+    expect(adoptedTable.data).toEqual(table.data); expect(source).toEqual(original); expect(diagnostics).toEqual([]);
+    expect(await compileNativeTextLayout(compiled, measured, { preserveNativeComposition: true })).toEqual(compiled);
+  });
+
+  it('retains complete table cells and real diagnostics when fixed geometry prevents measured row growth', async () => {
+    const table = { ...comparisonTable(), theme: undefined }, diagnostics: string[] = [];
+    const note = { ...native('<p>不能被表格盖住的后续内容</p>', 450, 68), id: 'fixed-note', left: 50, top: 442 };
+    const output = await compileNativeTextLayout([table, note], nativeCellMeasure, { preserveNativeComposition: true,
+      fixedRegions: [{ left: 50, top: 442, width: 450, height: 68 }], onDiagnostic: (detail) => diagnostics.push(detail) });
+    const draft = output[0] as PPTTableElement;
+    const withoutLayoutBreaks = (data: PPTTableElement['data']) => data.map((row) => row.map((cell) => ({
+      ...cell, text: cell.text.replace(/<br\s*\/?\s*>/giu, ''),
+    })));
+    expect(withoutLayoutBreaks(draft.data)).toEqual(withoutLayoutBreaks(table.data));
+    expect(draft.colWidths).toEqual(table.colWidths);
+    expect(draft.height).toBeGreaterThan(table.height); expect(output[1]).toEqual(note);
+    expect(diagnostics.some((detail) => detail.includes('no safe measured allocation') || detail.includes('safe allocation'))).toBe(true);
   });
 });

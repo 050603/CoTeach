@@ -30,7 +30,7 @@ Use the simplest native form that makes the supplied idea, evidence, or relation
 - Use a table when learners need to compare the same dimensions across alternatives or look up exact values and labels.
 - Use a chart only when complete supplied data supports a meaningful quantitative comparison, distribution, proportion, or trend. Keep labels, units, legends, and values consistent with the supplied content.
 - Use an image or illustration when visible appearance, a concrete scene, an object, or spatial context is itself evidence and a valid supplied image ID is available. Crop and place it as an observation target, not decoration.
-- Use editable shapes and connectors for processes, sequences, causes, systems, hierarchies, and concept relationships.
+- Use editable shapes and connectors when the supplied visual relationship explicitly requires a process, sequence, cause, system, hierarchy, or concept relationship. An independent statement or a comparison-table plan is not a request for an additional connected flow. Preserve alternatives and the actual topology; use the measured diagram component when the plan supplies one.
 - Combine forms only when each contributes different evidence, such as a chart plus a short conclusion or an illustration plus precise callouts.
 
 There is no requirement to use a certain number of formats within a page or course. Do not force variety, convert simple content into a table, add decorative media, or invent values merely to produce a chart. If a preferred form is supplied in the teaching design, treat it as a pedagogical preference rather than a fixed template; choose an equivalent native form when the actual content or available resources make it clearer.

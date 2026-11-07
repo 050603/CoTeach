@@ -12,7 +12,8 @@ export function isLocalGenerationFailure(error: unknown, infrastructureErrors: R
       || item.status !== undefined || item.statusCode !== undefined || item.status_code !== undefined) return false;
     const code = item.code;
     const knownCode = typeof code === 'string' && (/^diagram-(?:allocation|geometry|topology|node-identity|edge-endpoint|edge-identity|group-membership|contract)$/u.test(code)
-      || ['COURSE_GENERATION_INTERACTIVE_SOURCE_INVALID', 'INVALID_GENERATED_OUTPUT', 'INVALID_GENERATED_CONTENT', 'INVALID_CONTENT'].includes(code));
+      || ['COURSE_GENERATION_INTERACTIVE_SOURCE_INVALID', 'COURSE_GENERATION_INTERACTIVE_RUNTIME_INVALID',
+        'INVALID_GENERATED_OUTPUT', 'INVALID_GENERATED_CONTENT', 'INVALID_CONTENT'].includes(code));
     if (code !== undefined && !knownCode) return false;
     const known = knownCode || item.generationFailureKind === 'invalid-generated-output'
       || item.name === 'TextLayoutError' || item.name === 'SectionCapacityRecoveryError';

@@ -17,6 +17,8 @@
  */
 
 import { create } from 'zustand';
+import { patchHtmlForIframe } from '@openmaic/lib/utils/iframe';
+import { useSceneRuntimeErrors } from './scene-runtime-errors';
 
 export const IFRAME_POOL_CAP = 3;
 
@@ -28,6 +30,9 @@ export interface IframeRect {
 }
 
 export interface IframePoolEntry {
+  /** Identity of this document; iframe WindowProxy survives srcDoc replacement. */
+  readonly documentRevision?: string;
+  readonly sourceIdentity?: string;
   /** Patched HTML for `srcDoc`, when the scene carries inline HTML. */
   readonly srcDoc?: string;
   /** URL for `src`, when the scene points at an external page. */
@@ -49,6 +54,10 @@ export interface IframePoolEntry {
 }
 
 interface MountInput {
+  readonly html?: string;
+  readonly initialVisibleTargetIds?: readonly string[];
+  readonly executionPolicy?: 'learner-paced-v1';
+  readonly documentRevision?: string;
   readonly srcDoc?: string;
   readonly src?: string;
 }
@@ -58,14 +67,6 @@ interface InteractiveIframePoolState {
   activeSceneId: string | null;
   /** Monotonic counter; each mount/touch takes the next value. */
   tick: number;
-  /**
-   * When true, iframes use a high z-index so they render above Radix dialogs.
-   * Set when an interactive scene is previewed inside a Dialog (e.g. teacher
-   * preview of student AI course); otherwise iframes stay at z-index 1 so
-   * dialogs (scene-switch confirm etc.) render above them.
-   */
-  elevatedZIndex: boolean;
-  setElevatedZIndex: (value: boolean) => void;
   mount: (sceneId: string, input: MountInput) => void;
   setRect: (sceneId: string, rect: IframeRect) => void;
   /** A placeholder claims visibility for its scene, recording its owner id. */
@@ -105,26 +106,39 @@ export const useInteractiveIframePool = create<InteractiveIframePoolState>((set)
   entries: {},
   activeSceneId: null,
   tick: 0,
-  elevatedZIndex: false,
-  setElevatedZIndex: (value) => set({ elevatedZIndex: value }),
 
   mount: (sceneId, input) =>
     set((state) => {
       const tick = state.tick + 1;
       const existing = state.entries[sceneId];
+      const sourceIdentity = input.html === undefined ? undefined
+        : JSON.stringify([input.html, input.initialVisibleTargetIds ?? [], input.executionPolicy]);
       // Same content already loaded: just refresh recency. Crucially we keep the
       // existing srcDoc/src reference so the host never re-sets it (which would
       // reload the iframe). String `===` is by value, so a remount that produces
       // an equal-but-new srcDoc string still hits this keep-alive fast path.
-      if (existing && existing.srcDoc === input.srcDoc && existing.src === input.src) {
+      if (existing && (sourceIdentity !== undefined
+        ? existing.sourceIdentity === sourceIdentity
+        : existing.sourceIdentity === undefined && existing.srcDoc === input.srcDoc && existing.src === input.src
+          && existing.documentRevision === input.documentRevision)) {
         const entries = { ...state.entries, [sceneId]: { ...existing, tick } };
         return { entries, tick };
       }
       // New scene, or content changed: (re)build the entry. A content change here
       // is the one intended reload path.
+      const documentRevision = input.html === undefined ? input.documentRevision
+        : globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+      const srcDoc = input.html === undefined ? input.srcDoc
+        : patchHtmlForIframe(input.html, { initialVisibleTargetIds: input.initialVisibleTargetIds, documentRevision,
+          executionPolicy: input.executionPolicy });
+      // Invalidate readiness at the same boundary as content identity, before a
+      // stale message from the previous document can arrive at the host.
+      useSceneRuntimeErrors.getState().clearScene(sceneId);
       const entry: IframePoolEntry = {
-        srcDoc: input.srcDoc,
+        srcDoc,
         src: input.src,
+        documentRevision,
+        sourceIdentity,
         rect: existing?.rect ?? null,
         owner: existing?.owner ?? null,
         tick,

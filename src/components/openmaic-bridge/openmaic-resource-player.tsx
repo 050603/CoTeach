@@ -9,11 +9,12 @@ import { isResourcePlayback, RESOURCE_PLAYER_CHANNEL, resourceIdentity, type Res
 
 /** A separate document isolates the resource's playback, canvas, keyboard and widget stores. */
 export function OpenMaicResourcePlayer({
-  classroomId, sceneId, className, experience = "teacher-resource", playbackState,
+  classroomId, sceneId, className, experience = "teacher-resource", playbackState, classroomPreview = false,
   onPlaybackStateChange, interactionState,
 }: {
   classroomId: string;
   sceneId?: string;
+  classroomPreview?: boolean;
   className?: string;
   experience?: StageExperience;
   playbackState?: PlaybackSyncState;
@@ -25,9 +26,10 @@ export function OpenMaicResourcePlayer({
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const configuration = useMemo<ResourcePlayerConfiguration>(() => ({ classroomId, sceneId,
+    ...(classroomPreview && experience !== "projected-readonly" ? { classroomPreview: true } : {}),
     experience: experience === "projected-readonly" ? "projected-readonly" : "teacher-resource",
     playbackState, interactionState,
-  }), [classroomId, sceneId, experience, playbackState, interactionState]);
+  }), [classroomId, sceneId, experience, playbackState, interactionState, classroomPreview]);
   const identity = resourceIdentity(configuration);
   const sendConfiguration = useCallback(() => {
     frameRef.current?.contentWindow?.postMessage({ channel: RESOURCE_PLAYER_CHANNEL, type: "configure", configuration }, window.location.origin);

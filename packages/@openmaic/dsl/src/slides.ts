@@ -680,6 +680,8 @@ export interface TableTheme {
  */
 export interface PPTTableElement extends PPTBaseElement {
   type: 'table';
+  /** Opt-in first-pass native table metrics; absent preserves legacy playback. */
+  layoutVersion?: 'measured-native-table-v1';
   outline: PPTElementOutline;
   theme?: TableTheme;
   colWidths: number[];
@@ -1026,7 +1028,7 @@ export interface SlideContentBinding {
  * frames; each region frame selects its own visible elements. */
 export interface RelationshipPresentation {
   version: 'relationship-presentation-v1';
-  layoutVersion: 'measured-relations-v1' | 'measured-relations-v2';
+  layoutVersion: 'measured-relations-v1' | 'measured-relations-v2' | 'measured-relations-v3' | 'measured-relations-v4' | 'measured-relations-v5' | 'measured-relations-v6';
   validation?: { status: 'needs-review'; diagnostics: string[] };
   regions: Array<{
     id: string;

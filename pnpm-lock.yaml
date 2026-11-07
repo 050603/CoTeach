@@ -352,6 +352,9 @@ importers:
       next:
         specifier: 16.4.3
         version: 16.4.3(@babel/core@7.29.7)(@opentelemetry/api@1.9.1)(@playwright/test@1.61.1)(@types/node@22.20.0)(react-dom@19.2.9(react@19.2.9))(react@19.2.9)
+      parse5:
+        specifier: 7.3.0
+        version: 7.3.0
       partial-json:
         specifier: ^0.1.7
         version: 0.1.7

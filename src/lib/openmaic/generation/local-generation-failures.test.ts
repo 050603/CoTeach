@@ -10,6 +10,7 @@ describe('local page failure boundary',()=>{
     new DiagramAllocationError('complete graph cannot fit'),
     invalidGeneratedOutput(new Error('invalid quiz schema'),'page'),
     Object.assign(new Error('text cannot fit'),{name:'TextLayoutError'}),
+    Object.assign(new Error('missing actual interactive target'),{code:'COURSE_GENERATION_INTERACTIVE_RUNTIME_INVALID'}),
   ])('continues explicit local contracts through page wrappers: %s',(failure)=>{
     expect(isLocalGenerationFailure(contextualizeGenerationError(failure,'Scene page content'))).toBe(true);
   });

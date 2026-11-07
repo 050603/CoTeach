@@ -162,6 +162,9 @@ export interface LaserAction extends ActionBase {
 export interface SpeechAction extends ActionBase {
   type: 'speech';
   text: string;
+  /** New guided activities wait for evidence or an explicit learner skip.
+   * Missing values preserve the bounded timeout of historical widgets. */
+  activityCompletionPolicy?: 'explicit-completion';
   /** Authored quiz narration phase, retained for the two learner-controlled waits. */
   quizNarrationPhase?: 'intro' | 'review-guidance' | 'handoff';
   /**

@@ -854,6 +854,8 @@ export type OpenMaicSceneOutlineSnapshot = {
   resourceTypes?: SceneResourceType[];
   description?: string;
   keyPoints?: string[];
+  displayGroups?: import('@openmaic/generation').PageDisplayGroup[];
+  interactionPlan?: import('@openmaic/generation').InteractiveTeachingPlan;
   teachingObjective?: string;
   estimatedDuration?: number;
   order?: number;
@@ -942,6 +944,8 @@ export type TeachingExplanationNode = {
   content: string;
   /** Lesson knowledge responsibilities actually explained by this node. */
   knowledgePointIds?: string[];
+  /** Confirmed knowledge already taught earlier; referenced here without claiming new coverage. */
+  referencedKnowledgePointIds?: string[];
   prerequisiteNodeIds: string[];
   provenance: "course-source" | "derived" | "general-knowledge" | "constructed" | "unverified";
   /** Exact evidence belongs to this node, never inherited from its unit. */
@@ -1015,6 +1019,9 @@ export type TeachingBlueprintPage = {
   sourceSequenceUses?: import('@/lib/textbook/source-sequence-use').SourceSequenceUse[];
   description: string;
   keyPoints: string[];
+  /** Semantic display authority; keyPoints is a compatibility projection when present. */
+  displayGroups?: import('@openmaic/generation').PageDisplayGroup[];
+  interactionPlan?: import('@openmaic/generation').InteractiveTeachingPlan;
   /** Display wording and its teaching responsibility; legacy pages use keyPoints. */
   presentationItems?: TeachingPresentationItem[];
   teachingObjective: string;
@@ -1057,6 +1064,9 @@ export type TeachingBlueprintPage = {
 };
 
 export type TeachingBlueprintSection = {
+  /** Only new first drafts separate student operation from page transitions. */
+  timingPolicy?: 'separate-operation-v1';
+  transitionDurationSec?: number;
   /** Recorded mode and first-draft rationale; selected reflects actual executable page types. */
   interactionDecision?: { mode: "standard" | "deep-interaction"; selected: boolean; reason: string };
   /** Original non-textbook units supplied to this section, reopened by stable identity for PPT. */
@@ -1081,6 +1091,8 @@ export type TeachingBlueprintSection = {
   learnerActivityDurationSec: number;
   assessmentDurationSec: number;
   quizOutlineId?: string;
+  /** First-pass question workload, jointly planned with the complete lecture. */
+  assessmentPlan?: import('@/lib/pbl-time-estimation').PblAssessmentPlan;
   /** Teacher-confirmed quiz settings, retained when reviewed outlines are recompiled. */
   reviewedQuizConfig?: Pick<NonNullable<import("@/lib/openmaic/types/generation").SceneOutline["quizConfig"]>,
     "questionCount" | "questionCountRange" | "difficulty" | "questionTypes">;
@@ -1101,6 +1113,7 @@ export type TeachingBlueprint = {
     totalDurationSec: number;
     teachingDurationSec: number;
     learnerActivityDurationSec: number;
+    transitionDurationSec?: number;
     assessmentDurationSec: number;
     teachingRatio: number;
     assessmentRatio: number;
@@ -1120,7 +1133,18 @@ export type TeachingTimingAudit = {
   totalBudgetSec: number;
   plannedSubstantiveTeachingSec: number;
   plannedAssessmentSec: number;
+  /** Legacy remainder, including teaching-page transitions. See budgetBreakdown for distinct allocations. */
   plannedLearnerActivitySec: number;
+  budgetBreakdown?: {
+    version: 'separate-operation-v1';
+    lectureSec: number;
+    studentActivitySec: number;
+    transitionSec: number;
+    /** Assessment page budget with its transition counted separately. */
+    assessmentSec: number;
+    unallocatedSec: number;
+    conserved: boolean;
+  };
   /** Speech audio on teaching pages only; quiz prompts and feedback are separate. */
   substantiveTeachingDurationSec: number;
   assessmentAudioDurationSec: number;

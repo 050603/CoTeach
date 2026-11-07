@@ -350,7 +350,8 @@ describe("resource-package design generation admission", () => {
     expect(mocks.preparation).toHaveBeenCalledWith('course-1', 'preparation-1', 4, 'teacher-1');
     expect(mocks.references).toHaveBeenCalledWith({ courseId: 'course-1', uploadIds: ['source-1'], uploadedById: 'teacher-1' });
     expect(mocks.resolve).not.toHaveBeenCalled();
-    expect(mocks.create.mock.calls[0][0].data.request).toMatchObject({ confirmedPreparation, teacherBrief: '保留推理过程', generationContractVersion: 3 });
+    expect(mocks.create.mock.calls[0][0].data.request).toMatchObject({ confirmedPreparation, teacherBrief: '保留推理过程', generationContractVersion: 3,
+      outputBudgetPolicy: 'course-output-budget-v3', generationPolicyVersion: 'course-first-pass-v51-manuscript-first-visible-projection' });
     expect(mocks.create.mock.calls[0][0].data.request.resourcePackage).toBeUndefined();
     expect(await response.json()).toMatchObject({ job: { requestPreview: { preparationSessionId: 'preparation-1', preparationRevision: 4, confirmedPreparation } } });
   });
@@ -406,6 +407,38 @@ describe("resource-package design generation admission", () => {
     expect(mocks.create).not.toHaveBeenCalled();
     expect(previous.generationModelString).toBe(generationModelString);
     expect(previous.generationContractVersion).toBe(generationContractVersion);
+    expect(previous).not.toHaveProperty('outputBudgetPolicy');
+    expect(previous).not.toHaveProperty('generationPolicyVersion');
+    expect(await response.json()).toMatchObject({ job: { tokenUsage: { totalTokens: 12345, calls: 3 } } });
+  });
+
+  it.each([
+    'course-first-pass-v50-scoped-context-and-prerequisite-continuation',
+    'course-first-pass-v49-explicit-evidence-and-visible-task-plan',
+    'course-first-pass-v48-consistent-contract-and-draft-continuation',
+    'course-first-pass-v47-editable-evidence-and-task-timing',
+  ] as const)('recovers %s without replacing its policy pins with the fresh51 defaults', async generationPolicyVersion => {
+    const confirmedPreparation = { sessionId: 'preparation-1', revision: 3, confirmedAt: '2026-10-23T00:00:00Z', confirmedBy: 'teacher-1',
+      plan: { teacherRequirements: ['保留推理过程'], knowledgePoints: [] }, referenceIds: [], textbookSelections: [] };
+    const previous = { courseId: 'course-1', teacherBrief: '保留推理过程', confirmedPreparation,
+      generationModelString: 'saved-provider:original-model', generationContractVersion: 3,
+      outputBudgetPolicy: 'course-output-budget-v3', generationPolicyVersion,
+      options: { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false } };
+    const before = structuredClone(previous);
+    const failed = { ...storedJob(previous, 'failed'), version: 88, tokenUsage: 12345, tokenUsageCalls: 3 };
+    mocks.find.mockResolvedValue(failed);
+    mocks.preparation.mockResolvedValue(confirmedPreparation);
+    mocks.managedRecover.mockResolvedValue({ ...failed, status: 'queued', version: 89 });
+
+    const response = await POST(request({ preparationSessionId: 'preparation-1', preparationRevision: 3 }), context);
+
+    expect(response.status).toBe(202);
+    expect(mocks.managedRecover).toHaveBeenCalledExactlyOnceWith('design', 'course-1', {
+      requestId: 'legacy-post:job-1:88', expectedVersion: 88,
+    }, 'teacher-1');
+    expect(mocks.replace).not.toHaveBeenCalled();
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(previous).toEqual(before);
     expect(await response.json()).toMatchObject({ job: { tokenUsage: { totalTokens: 12345, calls: 3 } } });
   });
 

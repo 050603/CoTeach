@@ -29,6 +29,7 @@ import {
   calculateCourseExecutionDurationMs,
   COURSE_EXECUTION_BUDGET_VERSION,
   type CourseExecutionBudgetOptions,
+  type CourseOutputBudgetVersion,
 } from '@openmaic/lib/generation/course-output-budget';
 
 const log = createLogger('CourseGenerationAI');
@@ -59,6 +60,8 @@ export function courseGenerationLlmRequestClass(system: string): 'core' | 'anima
 
 export type CourseGenerationAuthoringResponse = {
   source: string; system: string; prompt: string; text: string;
+  outputBudgetPolicy?: CourseOutputBudgetVersion;
+  maxOutputTokens?: number;
   /** An interrupted/truncated response is never eligible for saved-draft acceptance. */
   complete?: boolean;
 };
@@ -86,6 +89,7 @@ export type CourseGenerationAiCallContext = {
     startedAt: number;
     requestPolicy?: {
       maxOutputTokens?: number; thinking?: ThinkingConfig;
+      outputBudgetPolicy?: CourseOutputBudgetVersion;
       executionBudgetVersion?: string; idleTimeoutMs?: number; maxDurationMs?: number;
       responseFormat?: 'json';
       contextBudget?: ReturnType<typeof assertCourseContextCapacity>;
@@ -179,7 +183,7 @@ export function createCourseGenerationAiCall(options: {
   /** Optional provider tokenizer for final prepared text; excludes image tokens. */
   estimateInputTokens?: (system: string, prompt: string) => number;
   /** Per-artifact budget, resolved once before transport retries. */
-  outputBudget?: (system: string, prompt: string) => number;
+  outputBudget?: ((system: string, prompt: string) => number) & { policyVersion?: CourseOutputBudgetVersion };
   /** Simplify instructions after allocating the original output/time budget.
    * Callers must version this policy in their fingerprinted authoring input. */
   preparePrompt?: (system: string, prompt: string) => { system: string; prompt: string };
@@ -251,7 +255,9 @@ export function createCourseGenerationAiCall(options: {
     let cancelledRawResponse: string | undefined;
     const persistResponse = async (text: string, complete: boolean) => {
       try {
-        const response = { source: options.source, system, prompt, text, complete };
+        const response = { source: options.source, system, prompt, text, complete,
+          ...(options.outputBudget?.policyVersion ? { outputBudgetPolicy: options.outputBudget.policyVersion } : {}),
+          ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}) };
         await context.onResponse?.(response);
         await options.onResponse?.(response);
       } catch (error) {
@@ -305,6 +311,7 @@ export function createCourseGenerationAiCall(options: {
       const startedAt = Date.now();
       const requestPolicy = {
         maxOutputTokens, thinking: options.thinking,
+        ...(options.outputBudget?.policyVersion ? { outputBudgetPolicy: options.outputBudget.policyVersion } : {}),
         ...(typeof options.modelContextWindow === 'number' && Number.isFinite(options.modelContextWindow)
           && options.modelContextWindow > 0 ? { contextBudget } : {}),
         ...(options.responseFormat ? { responseFormat: options.responseFormat } : {}),

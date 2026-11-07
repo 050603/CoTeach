@@ -87,6 +87,7 @@ export function Stage({
   const editLock = useEditModeLock(stage?.id);
 
   const playbackRef = useRef<PlaybackChromeRootHandle>(null);
+  const iframeStageRef = useRef<HTMLDivElement>(null);
   const editorLoadingRef = useRef(false);
   const [editorLoading, setEditorLoading] = useState(false);
   const [editorError, setEditorError] = useState<string | null>(null);
@@ -159,7 +160,7 @@ export function Stage({
   // would repaint its backdrop-filter every frame while translating. A
   // pure fade keeps layout static so the shared elements land precisely.
   return (
-    <div className="relative flex flex-1 overflow-hidden">
+    <div ref={iframeStageRef} data-interactive-iframe-stage className="relative flex flex-1 overflow-hidden">
       <AnimatePresence initial={false}>
         {mode === 'edit' && currentScene ? (
           <motion.div
@@ -212,13 +213,14 @@ export function Stage({
         </div>
       )}
       <MultiTabEditConflictPrompt
+        container={iframeStageRef.current}
         open={editLock.conflictOpen}
         onDismiss={editLock.dismissConflict}
       />
       {/* Keep-alive host for interactive scene iframes (#619). Lives here, above
           the mode-swap subtree, so its iframes survive Pro mode toggles and
           scene switches instead of reloading on every remount. */}
-      <InteractiveIframeHost />
+      <InteractiveIframeHost readOnly={experience === 'projected-readonly'} />
     </div>
   );
 }

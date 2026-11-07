@@ -115,6 +115,14 @@ describe('authentic mind map speech anchors', () => {
 });
 
 describe('mind map validation and local recovery', () => {
+  it('keeps the initial provider contract and complete source payload byte-for-byte', async () => {
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify(candidate()));
+    await generateCourseMindMap({ course, scenes: scenes(), aiCall });
+    expect(createHash('sha256').update(aiCall.mock.calls[0]![0]).digest('hex'))
+      .toBe('169d8a092db21d8fc8e703e3aef0e0bbeb035c253ddbf11cdb092f1441db6790');
+    expect(aiCall.mock.calls[0]![1]).toBe(JSON.stringify({ source: courseMindMapSource(course, scenes()) }));
+    expect(aiCall).toHaveBeenCalledOnce();
+  });
   it('does not require unplayed targets and rejects evidence that the actual teaching did not adopt', () => {
     const trial = structuredClone(course);
     trial.content.knowledgePoints.push({ id: 'later', name: '未试讲知识点', description: '', evidenceItemIds: [] });
@@ -151,17 +159,15 @@ describe('mind map validation and local recovery', () => {
     expect(validateCourseMindMap(map, course, scenes()).issues.join()).toContain('名称过长');
     expect(validateCourseMindMap(map, course, scenes()).issues.join()).toContain('缺少概念分支绑定');
   });
-  it('repairs locally, saves complete raw responses before validation, then reuses the structure after audio changes', async () => {
+  it('retains a usable first draft with diagnostics and reuses it after audio changes without buying repairs', async () => {
     const flawed = candidate();
     flawed.nodes[1]!.label = '这里是一个过长的完整教学目标句子需要解释所有流程。';
     const aiCall = vi.fn().mockResolvedValueOnce(JSON.stringify(flawed)).mockResolvedValueOnce(JSON.stringify(candidate()));
     const saved: CourseMindMapCheckpoint[] = [];
     const result = await generateCourseMindMap({ course, scenes: scenes(), aiCall, saveCheckpoint: (value) => { saved.push(structuredClone(value)); } });
-    expect(aiCall).toHaveBeenCalledTimes(2);
-    const repair = JSON.parse(aiCall.mock.calls[1]![1]);
-    expect(repair.current.nodes).toEqual(flawed.nodes);
-    expect(repair).not.toHaveProperty('previousResponse');
-    expect(result.diagnostics).toEqual([]);
+    expect(aiCall).toHaveBeenCalledOnce();
+    expect(result.nodes).toEqual(flawed.nodes);
+    expect(result.diagnostics.join()).toContain('名称过长');
     expect(saved.some((item) => item.phase === 'response-complete' && item.rawResponse && !item.bestCandidate)).toBe(true);
     const changedAudio = scenes();
     (changedAudio[0]!.actions![0] as SpeechAction).speechAlignment!.spans.forEach((span) => { span.startMs += 50; span.endMs += 50; });
@@ -234,7 +240,7 @@ describe('mind map validation and local recovery', () => {
     expect((await generateCourseMindMap({ course, scenes: scenes(), aiCall: resume, checkpoint })).nodes).toEqual(candidate().nodes);
     expect(resume).toHaveBeenCalledOnce();
   });
-  it('resumes a queued repair after restart using the saved candidate once', async () => {
+  it('keeps a saved candidate after restart without starting an unissued quality repair', async () => {
     const first = candidate();
     first.bindings = [];
     const aiCall = vi.fn().mockResolvedValue(JSON.stringify(candidate()));
@@ -242,9 +248,9 @@ describe('mind map validation and local recovery', () => {
       schemaVersion: 1, sourceFingerprint: computeCourseMindMapSourceFingerprint(course, scenes()),
       attempts: 1, phase: 'queued', bestCandidate: first, rawResponse: JSON.stringify(first), complete: false,
     } });
-    expect(aiCall).toHaveBeenCalledOnce();
-    expect(JSON.parse(aiCall.mock.calls[0]![1])).not.toHaveProperty('previousResponse');
-    expect(result.diagnostics).toEqual([]);
+    expect(aiCall).not.toHaveBeenCalled();
+    expect(result.nodes).toEqual(first.nodes);
+    expect(result.diagnostics.join()).toContain('缺少概念分支绑定');
   });
   it('keeps legacy completed work and protects legacy unknown requests after source scoping changes', async () => {
     const historical = structuredClone(course);
@@ -262,14 +268,19 @@ describe('mind map validation and local recovery', () => {
       checkpoint: { ...base, phase: 'requesting' } })).rejects.toMatchObject({ code: 'LLM_STREAM_INCOMPLETE' });
     expect(aiCall).not.toHaveBeenCalled();
   });
-  it('sends malformed raw output only when no usable candidate exists', async () => {
+  it('preserves malformed raw output and never purchases a replacement automatically', async () => {
     const aiCall = vi.fn().mockResolvedValueOnce('broken JSON').mockResolvedValueOnce(JSON.stringify(candidate()));
-    await generateCourseMindMap({ course, scenes: scenes(), aiCall });
-    const repair = JSON.parse(aiCall.mock.calls[1]![1]);
-    expect(repair.previousResponse).toBe('broken JSON');
-    expect(repair).not.toHaveProperty('current');
+    const saved: CourseMindMapCheckpoint[] = [];
+    await expect(generateCourseMindMap({ course, scenes: scenes(), aiCall,
+      saveCheckpoint: value => { saved.push(value); } })).rejects.toThrow('不可执行');
+    expect(aiCall).toHaveBeenCalledOnce();
+    expect(saved.at(-1)).toMatchObject({ attempts: 1, rawResponse: 'broken JSON', phase: 'evaluated' });
+    const resume = vi.fn();
+    await expect(generateCourseMindMap({ course, scenes: scenes(), aiCall: resume, checkpoint: saved.at(-1) }))
+      .rejects.toThrow('不可执行');
+    expect(resume).not.toHaveBeenCalled();
   });
-  it('attributes initial and repair requests separately while keeping one authoring attempt across transport retries', async () => {
+  it('keeps one authoring attempt across transport callbacks without commissioning a quality repair', async () => {
     const first = candidate();
     first.bindings = [];
     const contexts: CourseGenerationAiCallContext[] = [];
@@ -285,12 +296,11 @@ describe('mind map validation and local recovery', () => {
       };
     } });
     await generateCourseMindMap({ course, scenes: scenes(), aiCall, saveCheckpoint: (state) => { saved.push(state); } });
-    expect(contexts.map((context) => context.purpose)).toEqual(['initial', 'repair']);
+    expect(contexts.map((context) => context.purpose)).toEqual(['initial']);
     expect(contexts[0]!.requestFingerprint).toMatch(/^[a-f0-9]{64}$/);
-    expect(contexts[1]!.requestFingerprint).not.toBe(contexts[0]!.requestFingerprint);
-    expect(saved.at(-1)!.attempts).toBe(2);
+    expect(saved.at(-1)!.attempts).toBe(1);
   });
-  it('preserves the better first draft when a repair adds new issues or changes stable IDs', async () => {
+  it('does not request worse alternatives or replace stable IDs in a usable first draft', async () => {
     const first = candidate();
     first.nodes[1]!.label = '完整讲授抛锚式教学法的全部特征与实施流程及其应用。';
     const worse = candidate();
@@ -301,20 +311,35 @@ describe('mind map validation and local recovery', () => {
     const aiCall = vi.fn().mockResolvedValueOnce(JSON.stringify(first)).mockResolvedValueOnce(JSON.stringify(worse))
       .mockResolvedValueOnce(JSON.stringify(changedIds));
     const result = await generateCourseMindMap({ course, scenes: scenes(), aiCall });
-    expect(aiCall).toHaveBeenCalledTimes(3);
+    expect(aiCall).toHaveBeenCalledOnce();
     expect(result.nodes).toEqual(first.nodes);
     expect(result.diagnostics.join()).toContain('名称过长');
   });
-  it('retains executable content if a quality repair fails, but rejects wholly unparseable output', async () => {
+  it('evaluates an already paid historical response without issuing another request', async () => {
+    const first = candidate();
+    first.bindings = [];
+    const aiCall = vi.fn();
+    const result = await generateCourseMindMap({ course, scenes: scenes(), aiCall, checkpoint: {
+      schemaVersion: 1, sourceFingerprint: computeCourseMindMapSourceFingerprint(course, scenes()),
+      attempts: 2, bestCandidate: first, rawResponse: JSON.stringify(candidate()),
+      responseComplete: true, phase: 'response-complete', complete: false,
+    } });
+    expect(aiCall).not.toHaveBeenCalled();
+    expect(result.nodes).toEqual(candidate().nodes);
+    expect(result.diagnostics).toEqual([]);
+  });
+  it('retains executable content without a quality repair, but rejects wholly unparseable output', async () => {
     const first = candidate();
     first.bindings = [];
     let checkpoint: CourseMindMapCheckpoint | undefined;
+    const aiCall = vi.fn().mockResolvedValueOnce(JSON.stringify(first)).mockRejectedValueOnce(new Error('provider unavailable'));
     const result = await generateCourseMindMap({ course, scenes: scenes(),
       saveCheckpoint: (value) => { checkpoint = value; },
-      aiCall: vi.fn().mockResolvedValueOnce(JSON.stringify(first)).mockRejectedValueOnce(new Error('provider unavailable')) });
+      aiCall });
     expect(result.nodes).toEqual(first.nodes);
     expect(result.diagnostics.length).toBeGreaterThan(0);
-    expect(result.diagnostics.join()).toContain('provider unavailable');
+    expect(aiCall).toHaveBeenCalledOnce();
+    expect(result.diagnostics.join()).not.toContain('provider unavailable');
     const restored = await generateCourseMindMap({ course, scenes: scenes(), checkpoint, aiCall: vi.fn() });
     expect(restored.diagnostics).toEqual(result.diagnostics);
     await expect(generateCourseMindMap({ course, scenes: scenes(), aiCall: vi.fn().mockResolvedValue('broken JSON') }))

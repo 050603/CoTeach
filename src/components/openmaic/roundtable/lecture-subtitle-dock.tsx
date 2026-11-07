@@ -621,7 +621,7 @@ export function LectureSubtitleDock({
                 onClick={interactionAssistance.onContinue}
                 type="button"
               >
-                <span className="truncate">页面未响应？继续讲解</span>
+                <span className="truncate">跳过本次操作</span>
                 <ChevronRight className="shrink-0" size={12} />
               </button>
             </div>

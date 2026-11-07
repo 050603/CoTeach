@@ -1193,7 +1193,7 @@ export function Roundtable({
             className="shrink-0 rounded-lg border border-[var(--pbl-teacher-border)] bg-[var(--pbl-surface)] px-3 py-1.5 text-xs font-semibold text-[var(--pbl-teacher)] shadow-sm transition hover:border-[var(--pbl-teacher)] hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--pbl-teacher)] focus-visible:ring-offset-2"
             onClick={interactionAssistance.onContinue}
           >
-            页面无响应？继续讲解
+            跳过本次操作
           </button>
         </div>
       ) : null}

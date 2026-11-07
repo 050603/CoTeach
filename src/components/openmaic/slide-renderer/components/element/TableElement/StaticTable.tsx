@@ -8,6 +8,7 @@ import { getTextStyle, formatText, tableCellLayout } from './tableUtils';
 /** Project the DSL grid into native HTML cells. Grid placement is shared with
  * the editor so compact rows and legacy covered-cell placeholders agree. */
 export function StaticTable({ elementInfo: table }: { elementInfo: PPTTableElement }) {
+  const measured = table.layoutVersion === 'measured-native-table-v1';
   const rows = tableCellLayout(table.data, table.colWidths.length);
   const palette = table.theme ? getTableSubThemeColor(table.theme.color) : [];
   const themedRows = new Set<number>();
@@ -28,7 +29,9 @@ export function StaticTable({ elementInfo: table }: { elementInfo: PPTTableEleme
     const fill = rowAccent ? table.theme?.color
       : themedColumns.has(column) ? palette[0] : stripe ? palette[1] : undefined;
     return {
-      ...border, padding: '1px 5px', verticalAlign: 'middle', wordBreak: 'break-word',
+      ...border, padding: measured ? cell.padding ?? '1px 5px' : '1px 5px',
+      verticalAlign: measured ? cell.vAlign ?? 'middle' : 'middle', wordBreak: 'break-word',
+      ...(measured ? { lineHeight: 1.55, fontSize: '16px', fontFamily: 'Noto Sans SC' } : {}),
       backgroundColor: fill, color: rowAccent ? '#fff' : undefined,
       ...getTextStyle(cell.style),
     };
@@ -38,13 +41,13 @@ export function StaticTable({ elementInfo: table }: { elementInfo: PPTTableEleme
     <colgroup>{table.colWidths.map((fraction, index) =>
       <col key={index} style={{ width: `${fraction * table.width}px` }} />)}</colgroup>
     <tbody>{rows.map((cells, row) =>
-      <tr key={row} data-slide-row-index={row} style={{ height: `${table.cellMinHeight}px` }}>
+      <tr key={row} data-slide-row-index={row} style={{ height: `${measured ? table.rowHeights?.[row] ?? table.cellMinHeight : table.cellMinHeight}px` }}>
         {cells.map(({ cell, columnIndex }) => <td key={cell.id}
           data-cell-id={cell.id} data-slide-cell-id={cell.id}
           rowSpan={cell.rowspan > 1 ? cell.rowspan : undefined}
           colSpan={cell.colspan > 1 ? cell.colspan : undefined}
           style={appearance(cell, row, columnIndex)}
-          dangerouslySetInnerHTML={{ __html: formatText(cell.text) }} />)}
+          dangerouslySetInnerHTML={{ __html: measured ? cell.text : formatText(cell.text) }} />)}
       </tr>)}</tbody>
   </table>;
 }

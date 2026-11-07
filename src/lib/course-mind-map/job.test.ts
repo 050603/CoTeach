@@ -61,6 +61,33 @@ describe('saved classroom concept map finalization', () => {
     await expect(generateAndSaveCourseMindMap(input())).rejects.toThrow('model unavailable');
     expect(mocks.updateCourse).not.toHaveBeenCalled();
   });
+  it('reports an unavailable supplementary map and lets the saved classroom finish without replacing it', async () => {
+    const error = new Error('model unavailable');
+    mocks.generate.mockRejectedValue(error);
+    const onUnavailable = vi.fn();
+    const before = structuredClone(course);
+    await expect(generateAndSaveCourseMindMap({ ...input(), onUnavailable })).resolves.toBeUndefined();
+    expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(error);
+    expect(course).toEqual(before);
+    expect(mocks.updateCourse).not.toHaveBeenCalled();
+    expect(mocks.generate).toHaveBeenCalledOnce();
+  });
+  it.each(['checkpoint', 'execution', 'abort'])('propagates %s failure instead of treating it as optional output', async kind => {
+    const options = { ...input(), onUnavailable: vi.fn(), signal: new AbortController().signal };
+    const error = new Error(kind);
+    mocks.generate.mockImplementation(async ({ saveCheckpoint }) => {
+      if (kind === 'checkpoint') {
+        options.saveCheckpoint.mockRejectedValue(error);
+        await saveCheckpoint({ attempts: 1 });
+      }
+      if (kind === 'execution') options.assertExecution.mockRejectedValue(error);
+      if (kind === 'abort') error.name = 'AbortError';
+      throw error;
+    });
+    await expect(generateAndSaveCourseMindMap(options)).rejects.toBe(error);
+    expect(options.onUnavailable).not.toHaveBeenCalled();
+    expect(mocks.updateCourse).not.toHaveBeenCalled();
+  });
   it('passes a compatible historical saved map to recovery without replacing its request identity', async () => {
     course.content.courseMindMap = { ...map, sourceFingerprint: 'legacy-source' };
     await generateAndSaveCourseMindMap(input());

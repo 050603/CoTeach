@@ -1,3 +1,4 @@
+import { createRef } from 'react';
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { Button } from "./button";
@@ -78,6 +79,12 @@ describe("CoTeach shared UI", () => {
     expect(screen.queryByText("有未提交修改")).toBeNull();
   });
 
+  it("exposes the actual fixed bar for its owning preview's available-height measurement", () => {
+    const ref = createRef<HTMLDivElement>();
+    render(<FlowActionBar ref={ref} persistent><button type="button">预览操作</button></FlowActionBar>);
+    expect(ref.current).toBe(screen.getByRole("button", { name: "预览操作" }).closest(".pbl-safe-bottom"));
+    expect(ref.current).toHaveClass("fixed");
+  });
   it("supports a fixed full-width action bar without reserving blank space", () => {
     const { container } = render(
       <FlowActionBar persistent reserveSpace={false}><button type="button">继续</button></FlowActionBar>,

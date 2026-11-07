@@ -8,6 +8,20 @@ const spec: TextMeasureInput = { html: '', text: '', width: 400, fontSize: 18, f
   fontFamily: 'Noto Sans SC', padding: 10, preserveRichText: true, lineHeight: 1.5, paragraphSpace: 5, align: 'left' };
 
 describe('actual browser font ink for native layouts', () => {
+  it('matches native table paragraph spacing while preserving the legacy cell gap', async () => {
+    const cell: TextMeasureInput = { ...spec, tableCell: true, fontSize: 16,
+      padding: 0, paddingCss: '1px 5px', lineHeight: 1.55, paragraphSpace: 0,
+      text: '第一段\n第二段', html: '<p>第一段</p><p>第二段</p>' };
+    const current = await measureAuthoredSlideText({ ...cell, tableLayoutVersion: 'measured-native-table-v1' });
+    const legacy = await measureAuthoredSlideText(cell);
+    expect(current.lines).toEqual(['第一段', '第二段']);
+    expect(legacy.lines).toEqual(current.lines);
+    expect(current.height).toBeGreaterThanOrEqual(51);
+    expect(current.height).toBeLessThanOrEqual(53);
+    expect(legacy.height - current.height).toBeGreaterThan(5);
+    expect(legacy.height - current.height).toBeLessThan(8);
+  }, 20_000);
+
   it('measures formula intrinsic geometry with native KaTeX fonts and no width inflation', async () => {
     const simple = await measureWhiteboardFormula('x');
     const fraction = await measureWhiteboardFormula('\\frac{x^2+1}{x-1}');

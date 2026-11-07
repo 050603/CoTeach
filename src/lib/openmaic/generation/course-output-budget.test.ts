@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import type { ThinkingConfig } from '@openmaic/lib/types/provider';
+import { buildPrompt as buildPackagedPrompt } from '../../../../packages/@openmaic/generation/src/prompts/loader';
+import { buildPrompt as buildAppPrompt } from '../prompts/loader';
 import { assertCourseContextCapacity, calculateCourseExecutionDurationMs, createCourseOutputBudget, resolveCourseExecutionBudgetOptions } from './course-output-budget';
+import { ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
 
 describe('course total context capacity preflight', () => {
   it('reserves unchanged output as well as input and message framing', () => {
@@ -27,6 +31,33 @@ describe('course total context capacity preflight', () => {
 });
 
 describe('course request output budgets', () => {
+  it.each([undefined, { mode: 'disabled' as const }, { mode: 'enabled' as const, budgetTokens: 40_000 }])(
+    'keeps native10 output/reasoning headroom after native11 source interning (%j)', thinking => {
+      const budget = createCourseOutputBudget({ resource: 'slide', thinking });
+      for (const length of [0, 1, 100, 992, 1024, 1025, 5000]) {
+        const prompt = '原始资料'.repeat(length);
+        const system = `native schema\n## PPT_RESTORED_NATIVE_4615\n## ${ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION}`;
+        for (const version of [ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION]) {
+          const current = system.replace(ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, version);
+          expect(budget(current, prompt)).toBe(budget(system, prompt));
+        }
+      }
+    },
+  );
+
+  it.each([undefined, { mode: 'disabled' as const }, { mode: 'enabled' as const, budgetTokens: 40_000 }])(
+    'preserves the same-task output and reasoning allocation when instructions shrink (%j)', thinking => {
+      const original = { system: '完整的既有生成要求'.repeat(1000), prompt: '全部实际采用的原始资料'.repeat(1000) };
+      const settings = { resource: 'narration' as const, modelOutputWindow: 393_216, thinking };
+      const previous = createCourseOutputBudget(settings);
+      const current = createCourseOutputBudget({ ...settings, minimumInput: original });
+      expect(current('清晰的职责要求', '全部资料')).toBe(previous(original.system, original.prompt));
+      expect(current(original.system.repeat(2), original.prompt)).toBe(previous(original.system.repeat(2), original.prompt));
+      expect(current.policyVersion).toBe(previous.policyVersion);
+      expect(createCourseOutputBudget({ ...settings, modelOutputWindow: 12_000, minimumInput: original })('', '')).toBe(12_000);
+    },
+  );
+
   it('allocates a single slide independently of a very large model capacity', () => {
     const budget = createCourseOutputBudget({ resource: 'slide', modelOutputWindow: 393_216 });
     expect(budget('Return slide DSL.', 'Explain a concept.')).toBeGreaterThan(32_768);
@@ -79,6 +110,136 @@ describe('course request output budgets', () => {
       expect(Number.isFinite(budget)).toBe(true);
       expect(budget).toBeGreaterThan(32_768);
     }
+  });
+});
+
+describe('interactive prompt budget compatibility', () => {
+  // UTF-8 sizes of the actual pre-rewrite rendered instructions, with task
+  // fields empty (game includes its legacy default scoring JSON). Keep only this
+  // budget projection, never the conflicting old instructions themselves.
+  const templateSources = [
+    { source: 'package', build: buildPackagedPrompt, gameBytes: 17_368, simulationBytes: 13_146,
+      codeBytes: 8_228, diagramBytes: 6_348, visualization3dBytes: 19_977 },
+    { source: 'app', build: buildAppPrompt, gameBytes: 17_002, simulationBytes: 15_492,
+      codeBytes: 13_568, diagramBytes: 8_427, visualization3dBytes: 24_409 },
+  ] as const;
+  const teacherThinking: (ThinkingConfig | undefined)[] = [
+    undefined,
+    { mode: 'disabled' },
+    { effort: 'high' },
+    { mode: 'enabled', budgetTokens: 40_000 },
+  ];
+
+  for (const template of templateSources) {
+    it.each(['code', 'diagram', 'visualization3d'] as const)(
+      `${template.source} %s keeps the complete HEAD budget after task-contract integration`, (kind) => {
+        for (const repetitions of [1, 2_000]) {
+          const title = '原学习任务';
+          const description = '保留已采用的操作与完成条件';
+          const keyPoints = '完整保留教材事实、必要条件与讲稿。'.repeat(repetitions);
+          const languageDirective = '使用中文';
+          const pblContext = template.source === 'app' ? '已确认项目范围' : '';
+          const objects = ['原物体'];
+          const interactions = ['原操作'];
+          const adoptedTask = { language: 'python', diagramType: 'flowchart', visualizationType: 'geometry',
+            task: description, objects, interactions, feedback: '显示本次证据', completion: '满足原条件' };
+          const prompt = template.build(`${kind}-content`, { title, description, keyPoints, languageDirective, pblContext,
+            programmingLanguage: 'python', diagramType: 'flowchart', visualizationType: 'geometry',
+            objects, interactions, starterCode: '', testCases: '', hints: '', adoptedTask,
+            interactionPlan: { initialVisibleTargetIds: ['adopted-target'] } })!;
+          const dynamicFields = [title, description, keyPoints, languageDirective, pblContext,
+            ...(kind === 'code' ? ['python', 'python'] : kind === 'diagram' ? ['flowchart']
+              : ['geometry', 'geometry', JSON.stringify(objects, null, 2), JSON.stringify(interactions, null, 2)])];
+          const staticBytes = template[`${kind}Bytes`];
+          const wrapper = '\n原始资料与原讲稿：' + '保留全文。'.repeat(repetitions);
+          for (const thinking of teacherThinking) for (const modelOutputWindow of [undefined, 12_000, 128_000]) {
+            const budget = createCourseOutputBudget({ resource: 'interactive', thinking, modelOutputWindow });
+            expect(budget(prompt.system, prompt.user + wrapper)).toBeGreaterThanOrEqual(
+              budget('L'.repeat(staticBytes - 1), dynamicFields.join('') + wrapper),
+            );
+          }
+        }
+      },
+    );
+
+    it.each(['quiz', 'game', 'simulation'] as const)(
+      `${template.source} %s preserves the old same-task budget for short and long input`,
+      (kind) => {
+        let previousBudget = 0;
+        for (const repetitions of [1, 2_000]) {
+          const title = '比较决策依据';
+          const description = '按已采用的任务观察并解释结果。';
+          const keyPoints = '保留条件、事实和实际反馈。'.repeat(repetitions);
+          const languageDirective = '使用中文。';
+          const pblContext = template.source === 'app' ? '本页只实现已采用任务。' : '';
+          const variables = '入射角、介质';
+          const gameType = kind === 'quiz' ? 'quiz' : 'matching';
+          const prompt = template.build(kind === 'simulation' ? 'simulation-content' : 'game-content', {
+            title, description, keyPoints, languageDirective, pblContext,
+            conceptName: title, conceptOverview: description, variables, designIdea: '',
+            gameType, isQuiz: kind === 'quiz', isGame: kind === 'game', scoring: null,
+            adoptedTask: { gameType, task: description }, interactionPlan: null,
+          })!;
+          // The old template included every one of these task fields once.
+          // Wrappers retain their entire source/manuscript payload on both
+          // sides; they must not be replaced by a constant total-input floor.
+          const wrapper = '\n原始资料与讲稿：' + '保持同一份完整来源。'.repeat(repetitions);
+          const dynamicFields = kind === 'simulation'
+            ? [title, description, keyPoints, variables, languageDirective, pblContext]
+            : [title, gameType, description, keyPoints, languageDirective, pblContext];
+          const staticBytes = kind === 'simulation' ? template.simulationBytes : template.gameBytes;
+          // Subtract the one message separator, which the allocator adds back.
+          const legacySystemProjection = 'L'.repeat(staticBytes - 1);
+          const legacyUserProjection = dynamicFields.join('') + wrapper;
+          const system = 'Production lifecycle wrapper\n' + prompt.system;
+          const legacySystem = 'Production lifecycle wrapper\n' + legacySystemProjection;
+          for (const thinking of teacherThinking) {
+            const originalThinking = thinking && { ...thinking };
+            for (const modelOutputWindow of [undefined, 12_000, 128_000]) {
+              const budget = createCourseOutputBudget({ resource: 'interactive', thinking, modelOutputWindow });
+              expect(budget(system, prompt.user + wrapper)).toBeGreaterThanOrEqual(
+                budget(legacySystem, legacyUserProjection),
+              );
+              if (modelOutputWindow !== undefined) {
+                expect(budget(system, prompt.user + wrapper)).toBeLessThanOrEqual(modelOutputWindow);
+              }
+            }
+            expect(thinking).toEqual(originalThinking);
+          }
+          const currentBudget = createCourseOutputBudget({ resource: 'interactive', thinking: { mode: 'disabled' } })(
+            system, prompt.user + wrapper,
+          );
+          expect(currentBudget).toBeGreaterThan(previousBudget);
+          previousBudget = currentBudget;
+        }
+      },
+    );
+  }
+
+  it('applies the preserved complexity only to rewritten activity content', () => {
+    const system = '# Educational activity HTML generator';
+    const interactive = createCourseOutputBudget({ resource: 'interactive', thinking: { mode: 'disabled' } });
+    const slide = createCourseOutputBudget({ resource: 'slide', thinking: { mode: 'disabled' } });
+    const sameBytes = 'x'.repeat(new TextEncoder().encode(system).byteLength);
+    expect(interactive(system, '') - interactive(sameBytes, '')).toBe(4_096);
+    expect(slide(system, '')).toBe(slide(sameBytes, ''));
+  });
+
+  it('records the selected budget contract and preserves the v2 allocation on resumed activity prompts', () => {
+    const thinking = { effort: 'high' as const };
+    const legacy = createCourseOutputBudget({ resource: 'interactive', thinking, policyVersion: 'course-output-budget-v2' });
+    const latest = createCourseOutputBudget({ resource: 'interactive', thinking });
+    expect(legacy.policyVersion).toBe('course-output-budget-v2');
+    expect(latest.policyVersion).toBe('course-output-budget-v3');
+    for (const repetitions of [1, 2_000]) {
+      const task = '完整原任务和讲稿。'.repeat(repetitions);
+      const prompt = buildPackagedPrompt('game-content', { title: '', gameType: '', description: '',
+        keyPoints: task, languageDirective: '', isQuiz: false, scoring: null, adoptedTask: null, interactionPlan: null })!;
+      const original = legacy('L'.repeat(17_367), task);
+      expect(legacy(prompt.system, prompt.user)).toBeGreaterThanOrEqual(original);
+      expect(latest(prompt.system, prompt.user)).toBeGreaterThanOrEqual(original);
+    }
+    expect(thinking).toEqual({ effort: 'high' });
   });
 });
 

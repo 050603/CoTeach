@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { AlertCircle, Check, CircleDashed, LoaderCircle, RefreshCw } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -36,6 +36,7 @@ export function PageState({ action, description, icon, title, tone = "neutral" }
 }
 
 export function FlowActionBar({
+  ref,
   back,
   children,
   fullBleed = false,
@@ -43,6 +44,7 @@ export function FlowActionBar({
   reserveSpace = true,
   saveStatus,
 }: {
+  ref?: Ref<HTMLDivElement>;
   back?: ReactNode;
   children: ReactNode;
   fullBleed?: boolean;
@@ -52,6 +54,7 @@ export function FlowActionBar({
 }) {
   const bar = (
     <div
+      ref={ref}
       className={cn(
         "pbl-safe-bottom z-30 border-t border-[var(--pbl-border)] bg-[color-mix(in_srgb,var(--pbl-surface)_96%,transparent)] px-4 pt-3 shadow-[0_-8px_24px_rgba(31,41,51,0.06)] backdrop-blur-sm md:px-6",
         persistent ? "fixed inset-x-0 bottom-0" : "sticky bottom-0 mt-8",

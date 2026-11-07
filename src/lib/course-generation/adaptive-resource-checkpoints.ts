@@ -12,6 +12,7 @@ import { fingerprintGenerationValue, fingerprintSceneOutline } from './page-chec
 import { adaptiveBranchGenerationSignature } from '@/lib/teacher/adaptive-resource-generation';
 import { buildAdaptiveBranchTeachingContext } from './adaptive-teaching-context';
 import { recoveryRecord } from './recovery-policy';
+import { resolveCourseGenerationPolicyPins, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 
 export const ADAPTIVE_RESOURCE_CHECKPOINT_PREFIX = 'adaptive-resource:v1:';
 const strict = (code: string, message: string) => Object.assign(new Error(message), { code, isRetryable: false });
@@ -66,7 +67,9 @@ export async function durableAdaptiveResource(course: Course, branch: AdaptiveBr
   const model = pinned?.generationModelString ?? recoveryRecord(current?.request).generationModelString
     ?? recoveryRecord(content?.request).generationModelString;
   if (typeof model !== 'string' || !model.trim()) throw strict('ADAPTIVE_RESOURCE_CONFIGURATION_REQUIRED', '个性化资源缺少已锁定的课程模型，请先确认生成配置。');
-  if (!pinned) await save('configuration', { generationModelString: model, sourceFingerprint });
+  const policyPins = resolveCourseGenerationPolicyPins(pinned as CourseGenerationPolicyPins | undefined,
+    pinned ? 'saved-job' : 'new-request');
+  if (!pinned) await save('configuration', { generationModelString: model, sourceFingerprint, ...policyPins });
   const key = (...parts: unknown[]) => fingerprintGenerationValue(parts);
   const matches = (saved: Record<string, unknown> | undefined, outline: { id: string }, modelFingerprint: string, inputFingerprint?: string) =>
     saved && saved.pageKey === outline.id && saved.modelFingerprint === modelFingerprint && saved.inputFingerprint === inputFingerprint;
@@ -166,7 +169,7 @@ export async function durableAdaptiveResource(course: Course, branch: AdaptiveBr
     },
     onTeachingSectionCompleted: (sectionId, input, model, briefs) => save('teaching:' + sectionId, { input, model, briefs }),
   };
-  return { options, generationModelString: model, sourceFingerprint, assertCurrent,
+  return { options, generationModelString: model, policyPins, sourceFingerprint, assertCurrent,
     loadGenerated: async () => state.get('generated')?.value as GenerateClassroomResult | undefined,
     saveGenerated: (value: GenerateClassroomResult) => save('generated', { value }),
     loadSplit: async () => {

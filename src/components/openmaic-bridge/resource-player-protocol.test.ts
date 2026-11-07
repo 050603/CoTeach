@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import nextConfig from "../../../next.config";
-import { isResourceConfiguration, isResourcePlayback } from "./resource-player-protocol";
+import { isResourceConfiguration, isResourcePlayback, resourceIdentity } from "./resource-player-protocol";
 
 describe("embedded resource boundary", () => {
   it("accepts resource snapshots and rejects malformed or student-authoring configurations", () => {
@@ -11,6 +11,16 @@ describe("embedded resource boundary", () => {
     expect(isResourcePlayback({ ...state, snapshot: { ...state.snapshot, actionIndex: Infinity } })).toBe(false);
     expect(isResourcePlayback({ ...state, snapshot: { ...state.snapshot, consumedDiscussions: [null] } })).toBe(false);
     expect(isResourceConfiguration({ classroomId: "room", experience: "teacher-resource", playbackState: {} })).toBe(false);
+  });
+
+  it("keeps full-classroom preview teacher-only and distinct from the default single-resource identity", () => {
+    const regular = { classroomId: "branch-room", experience: "teacher-resource" as const };
+    expect(isResourceConfiguration({ ...regular, classroomPreview: true })).toBe(true);
+    expect(isResourceConfiguration({ ...regular, classroomPreview: "true" })).toBe(false);
+    expect(isResourceConfiguration({ ...regular, classroomPreview: true, experience: "projected-readonly" })).toBe(false);
+    expect(resourceIdentity(regular)).toBe(JSON.stringify(["branch-room", null, "teacher-resource"]));
+    expect(resourceIdentity({ ...regular, classroomPreview: false })).toBe(resourceIdentity(regular));
+    expect(resourceIdentity({ ...regular, classroomPreview: true })).not.toBe(resourceIdentity(regular));
   });
 
   it("permits framing only for the same-origin resource document", async () => {

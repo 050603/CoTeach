@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { buildPrompt, PROMPT_IDS } from '@openmaic/generation';
-import { prepareRestoredSlidePrompt, RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
+import { restoredComponentAuthoringContract } from '../../../../packages/@openmaic/generation/src/restored-component-authoring-contract';
+import { ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION, ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION, prepareRestoredSlidePrompt,
+  referenceSlidePromptVersion, RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
 
 const SOURCES_HEADING = '## Current adopted teaching sources and page responsibilities\n';
 const SOURCES_SUFFIX = '\nSource passages and course metadata';
@@ -52,6 +54,101 @@ function payload(prompt: string) {
 }
 
 describe('versioned restored native prompt preparation', () => {
+  it('keeps native8 bytes and tightens only native9 annotation authority in place', () => {
+    const original = 'The planned annotation supplies explanatory evidence, not an obligation to repeat a full source paragraph inside the graph. Select a concise accurate annotation only if helpful, or display its needed meaning in nearby native text; include it explicitly as component.annotation and reserve measured space when selected.';
+    const input = fixture(), system = `${input.system}\n${original}`;
+    const archived = prepareRestoredSlidePrompt(system.replace(RESTORED_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION), input.prompt);
+    const legacy = prepareRestoredSlidePrompt(system.replace(RESTORED_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION), input.prompt);
+    expect(archived).toEqual({ system: legacy.system.replace(LEGACY_RESTORED_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION), prompt: legacy.prompt });
+    expect(archived.system).toContain(original);
+    const current = prepareRestoredSlidePrompt(system, input.prompt);
+    expect(current.system).not.toContain(original);
+    expect(current.system).toContain('copy its exact existing wording into component.annotation');
+    expect(current.system).toContain('Without a planned annotation, omit component.annotation');
+    expect(current.system).toContain('exact contentRef/paragraphRefs in a nearby native slot');
+    expect(current.prompt).toBe(archived.prompt);
+    expect(prepareRestoredSlidePrompt(archived.system, archived.prompt)).toEqual(archived);
+    expect(prepareRestoredSlidePrompt(current.system, current.prompt)).toEqual(current);
+    expect(referenceSlidePromptVersion('v8')).toBe(ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION);
+    expect(referenceSlidePromptVersion('v9')).toBe(ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION);
+    expect(referenceSlidePromptVersion('v10')).toBe(ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION);
+    expect(referenceSlidePromptVersion('v11')).toBe(ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION);
+    expect(referenceSlidePromptVersion()).toBe(RESTORED_SLIDE_PROMPT_VERSION);
+  });
+  it('interns native11 source records, preserving native10/9 request bodies, owners, graph and canonical lecture', () => {
+    const passage = { sourceBlockId: 'block-1', textRef: 't1', source: { revisionId: 'book-revision',
+      sectionPath: ['完整原位置'.repeat(50)], startLine: 17, endLine: 21, quoteRef: 't1' } };
+    const originalSources = { catalog: { texts: { t1: '不能省略的原文与必要条件。' }, sources: {
+      s1: { evidenceId: 'owner-1', passages: [passage, passage] }, s2: { evidenceId: 'owner-2', passages: [passage] },
+    } }, page: { originalSourceRefs: ['s1', 's2'] } };
+    const data = { ...context, originalTeachingSources: originalSources };
+    const input = fixture(data);
+    const guidance = 'Original passages establish facts, quantities, negation, necessary conditions and real relationships.';
+    const system = `${input.system}\n${guidance}`;
+    const archived10 = prepareRestoredSlidePrompt(system.replace(RESTORED_SLIDE_PROMPT_VERSION, ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION), input.prompt);
+    const archived9 = prepareRestoredSlidePrompt(system.replace(RESTORED_SLIDE_PROMPT_VERSION, ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION), input.prompt);
+    expect(payload(archived10.prompt).originalTeachingSources).toEqual(originalSources);
+    expect(payload(archived9.prompt).originalTeachingSources).toEqual(originalSources);
+    expect(archived10.prompt).toBe(archived9.prompt);
+    expect(archived10.system).toContain(guidance);
+    expect(archived10.system).not.toContain('catalog passageRefs');
+    const current = prepareRestoredSlidePrompt(system, input.prompt);
+    const result = payload(current.prompt);
+    expect(result.originalTeachingSources.catalog.encoding).toBe('source-catalog-interned-records-v1');
+    expect(result.originalTeachingSources.catalog.texts).toEqual(originalSources.catalog.texts);
+    expect(result.originalTeachingSources.page).toEqual(originalSources.page);
+    expect(Object.keys(result.originalTeachingSources.catalog.sources)).toEqual(['s1', 's2']);
+    expect(result.visualRelationship).toEqual(context.visualRelationship);
+    expect(current.prompt.endsWith(suffix)).toBe(true);
+    expect(current.prompt.length).toBeLessThan(archived10.prompt.length);
+    expect(current.system.match(/Resolve catalog passageRefs/gu)).toHaveLength(1);
+    expect(prepareRestoredSlidePrompt(current.system, current.prompt)).toEqual(current);
+    expect(prepareRestoredSlidePrompt(archived10.system, archived10.prompt)).toEqual(archived10);
+    expect(prepareRestoredSlidePrompt(archived9.system, archived9.prompt)).toEqual(archived9);
+  });
+  it('replaces the real generic card advice only for an explicit directed-segment owner in native12', () => {
+    const diagram = { topology: 'graph' as const, rendering: 'directed-segment' as const,
+      nodes: [{ id: 'start', label: '发出位置', mark: 'point' as const }, { id: 'end', label: '接收面', mark: 'surface' as const }],
+      edges: [{ from: 'start', to: 'end', label: '传播方向' }] };
+    const contract = restoredComponentAuthoringContract({ visualIntent: {
+      representation: 'native-diagram', observationGoal: '观察已采用方向', diagram } });
+    const input = fixture();
+    const visual = JSON.stringify({ representation: 'native-diagram', observationGoal: '读出两层关系' });
+    const prompt = input.prompt.replace(visual, JSON.stringify({ representation: 'native-diagram', diagram })) + `\n${contract.user}`;
+    expect(prompt).toContain('distinct rounded node cards');
+    const old = prepareRestoredSlidePrompt(input.system.replace(RESTORED_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION), prompt);
+    const current = prepareRestoredSlidePrompt(input.system, prompt);
+    expect(old.prompt).toContain('distinct rounded node cards');
+    expect(current.prompt).not.toContain('distinct rounded node cards');
+    expect(current.prompt.match(/RELATIONSHIP_DOMAIN_SEGMENT_PRESENTATION_V1:/gu)).toHaveLength(1);
+    for (const content of ['point/surface endpoint marks', 'one visible straight arrow', 'full arrow shaft',
+      'complete static frame', 'preserve', '"start"', '"end"', '传播方向']) {
+      expect((current.prompt + current.system).toLowerCase()).toContain(content.toLowerCase());
+    }
+    expect(payload(current.prompt)).toEqual(payload(old.prompt));
+    expect(current.prompt).toContain(suffix);
+    expect(current.system.replace(RESTORED_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION)).toBe(old.system);
+    expect(prepareRestoredSlidePrompt(current.system, current.prompt)).toEqual(current);
+    expect(prepareRestoredSlidePrompt(old.system, old.prompt)).toEqual(old);
+
+    for (const visualIntent of [{ representation: 'native-diagram', diagram: { ...diagram, rendering: undefined } },
+      { representation: 'text', observationGoal: '说明directed-segment这个字符串，不采用几何' },
+      { representation: 'native-diagram', diagram: { ...diagram, rendering: 'relationship-cards' } }]) {
+      const ordinary = input.prompt.replace(visual, JSON.stringify(visualIntent)) + `\n${contract.user}`;
+      const prepared = prepareRestoredSlidePrompt(input.system, ordinary);
+      expect(prepared.prompt).toContain('distinct rounded node cards');
+      expect(prepared.prompt).not.toContain('RELATIONSHIP_DOMAIN_SEGMENT_PRESENTATION_V1:');
+    }
+  });
+  it('preserves the published native7 transformation independently of the new native8 marker', () => {
+    const input = fixture();
+    const legacy = input.system.replace(RESTORED_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION);
+    const previous = prepareRestoredSlidePrompt(legacy, input.prompt);
+    const current = prepareRestoredSlidePrompt(input.system, input.prompt);
+    expect(previous).toEqual({ system: current.system.replace(RESTORED_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION),
+      prompt: current.prompt });
+    expect(prepareRestoredSlidePrompt(previous.system, previous.prompt)).toEqual(previous);
+  });
   it.each(['operation', 'version', 'different-version'])('leaves requests without the exact %s marker unchanged', (missing) => {
     const input = fixture();
     const system = missing === 'operation' ? input.system.replace('## PPT_RESTORED_NATIVE_4615', '## OTHER_OPERATION')
@@ -77,6 +174,8 @@ describe('versioned restored native prompt preparation', () => {
     for (const rule of ['at least 16px', '50px canvas margins', 'natural line wrapping', 'semantic paragraphs',
       '10px padding on every side', 'line-height of 1.5', '5px spacing between paragraphs',
       'no trailing paragraph space', 'paragraph spacing', 'at least 8px',
+      'two lines at 16px with these defaults require 68px',
+      'an independent background never grows just because the overlaid text grows',
       'Related continuous text may share one rich-text element', 'background container may enclose',
       'Return one complete JSON response']) expect(output.system).toContain(rule);
     for (const obsolete of ['The host measures the actual playback font', 'actual playback text is measured by the host',

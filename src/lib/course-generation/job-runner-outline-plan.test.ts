@@ -50,6 +50,30 @@ function courseContent(): CourseContent {
 }
 
 describe('persisting versioned section plans into course content', () => {
+  it('synchronizes current semantic groups and clears source-page interaction metadata after pagination', () => {
+    const content = courseContent();
+    const oldGroups: NonNullable<SceneOutline['displayGroups']> = [{ kind: 'labeled-rows', rows: [
+      { label: '旧整页', content: '不应回到每个新页面' },
+    ] }];
+    const oldInteraction: NonNullable<SceneOutline['interactionPlan']> = { version: 'guided-operation-v1',
+      initialVisibleTargetIds: ['old-task'], stages: [], estimatedOperationSec: 80 };
+    content.teachingBlueprint!.sections[0]!.pages.forEach((page) => {
+      page.displayGroups = oldGroups;
+      page.interactionPlan = oldInteraction;
+    });
+    const groups: NonNullable<SceneOutline['displayGroups']> = [{ kind: 'labeled-rows', rows: [{ label: '边界', content: '保留本页条件' }] }];
+    const incoming = after.map((page, index): SceneOutline => index !== 0 ? page : { ...page,
+      displayGroups: groups, keyPoints: ['边界：保留本页条件'], teachingBrief: { ...page.teachingBrief!, teachingPlan: {
+        ...page.teachingBrief!.teachingPlan!, displayGroups: groups, visibleContent: ['边界：保留本页条件'],
+      } } });
+    const updated = applyVersionedOutlinePlanToCourseContent(content, incoming);
+    expect(updated.teachingBlueprint!.sections[0]!.pages[0]).toMatchObject({ displayGroups: groups, keyPoints: ['边界：保留本页条件'] });
+    expect(updated._openmaicSceneOutlines![0]!.displayGroups).toEqual(groups);
+    expect(updated.teachingBlueprint!.sections[0]!.pages[1]!.displayGroups).toBeUndefined();
+    expect(updated.teachingBlueprint!.sections[0]!.pages.every((page) => page.interactionPlan === undefined)).toBe(true);
+    expect(content.teachingBlueprint!.sections[0]!.pages[0]!.displayGroups).toEqual(oldGroups);
+  });
+
   it('synchronizes the actual new display provenance instead of inheriting items from a source page', () => {
     const content = courseContent();
     content.teachingBlueprint!.sections[0]!.pages[0]!.presentationItems = [

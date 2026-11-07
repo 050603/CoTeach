@@ -114,6 +114,8 @@ export type AssessmentMode = 'adaptive' | 'constructed-response';
  * Unified for both normal and ultra modes
  */
 export interface WidgetOutline {
+  /** Preserve the adopted task's executor-specific questions, feedback and conditions. */
+  [configurationKey: string]: unknown;
   // Common field
   concept?: string;
 
@@ -122,6 +124,7 @@ export interface WidgetOutline {
   diagramType?: 'flowchart' | 'mindmap' | 'hierarchy' | 'system'; // diagram
   language?: 'python' | 'javascript' | 'typescript' | 'java' | 'cpp'; // code
   gameType?: 'quiz' | 'puzzle' | 'strategy' | 'card' | 'action'; // game
+  scoring?: Record<string, unknown>;
   visualizationType?: 'molecular' | 'solar' | 'anatomy' | 'geometry' | 'physics' | 'custom'; // visualization3d
   objects?: string[]; // visualization3d
   interactions?: string[]; // visualization3d
@@ -132,6 +135,7 @@ export interface WidgetOutline {
   successCriteria?: string[]; // procedural-skill - checks for completion
   errorConsequences?: string[]; // procedural-skill - consequences for unsafe or incorrect actions
   challenge?: string; // game - description of what player does
+  responseInputs?: Array<{ id: string; targetId: string; answerForm: string; prompt: string }>;
   playerControls?: string[]; // game - what player controls
   nodeCount?: number; // diagram - approximate node count
   nodes?: Array<{
@@ -294,6 +298,8 @@ export type SceneVisualIntent = {
  */
 export interface SceneOutline {
   teachingBrief?: import("@/lib/course-quality-review/types").TeachingBrief;
+  /** Adopted before authoring the quiz; absent on historical page contracts. */
+  assessmentPlan?: import('@/lib/pbl-time-estimation').PblAssessmentPlan;
   /**
    * One concise course-level art direction chosen during page planning.
    *
@@ -324,7 +330,10 @@ export interface SceneOutline {
   type: 'slide' | 'quiz' | 'interactive' | 'pbl';
   title: string;
   description: string; // 1-2 sentences describing the purpose
-  keyPoints: string[]; // 3-5 core key points
+  keyPoints: string[];
+  /** When present, owns visible wording; keyPoints is its compatibility projection. */
+  displayGroups?: import('@openmaic/generation').PageDisplayGroup[];
+  interactionPlan?: import('@openmaic/generation').InteractiveTeachingPlan;
   teachingObjective?: string;
   estimatedDuration?: number; // seconds
   order: number;
@@ -372,6 +381,7 @@ export interface SceneOutline {
     learnerActivitySec: number;
     transitionSec: number;
     role: 'teaching' | 'assessment';
+    completionPolicy?: 'explicit-completion';
   };
   /** 1-based page segment position when one detail is expanded into multiple pages. */
   segmentIndex?: number;
@@ -530,6 +540,9 @@ export interface ScientificModel {
  */
 export interface GeneratedInteractiveContent {
   html: string;
+  executionPolicy?: 'learner-paced-v1';
+  /** Guided-operation objects that must be visible when the iframe reports ready. */
+  initialVisibleTargetIds?: string[];
   scientificModel?: ScientificModel;
   widgetType?: WidgetType;
   widgetConfig?: WidgetConfig;

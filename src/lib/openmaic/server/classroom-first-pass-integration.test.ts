@@ -130,13 +130,14 @@ vi.mock('../generation/teaching-narration', async (original) => ({
 import { closeSpatialMeasurementBrowser } from '../generation/slide-spatial-measurement';
 afterAll(async () => { await closeSpatialMeasurementBrowser(); });
 
-import { generateClassroom, resolveManuscriptVisualActionVersion, type GenerateClassroomOptions, type NativeRenderRepairCheckpoint } from './classroom-generation';
+import { attachTtsTimingPlans, generateClassroom, resolveManuscriptVisualActionVersion, type GenerateClassroomOptions, type NativeRenderRepairCheckpoint } from './classroom-generation';
 import type { CourseGenerationAiCallContext } from './course-generation-ai-call';
 import type { AICallFn } from '../generation/pipeline-types';
 import { restoreAuthoringResponse, type AuthoringResponseCheckpoint } from '@/lib/course-generation/authoring-checkpoints';
 import { fingerprintGenerationValue, fingerprintSceneOutline, restoreSceneCheckpoint, restoreSceneStageCheckpoint, type PageCheckpointSnapshot, type SceneStageCheckpointSnapshot } from '@/lib/course-generation/page-checkpoints';
 import { TEACHING_ENHANCEMENT_VERSION } from '../generation/teaching-enhancement';
-import { COURSE_GENERATION_POLICY_VERSION } from '../generation/course-generation-policy';
+import { COURSE_GENERATION_POLICY_VERSION, PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION, PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION, PREVIOUS_DRAFT_CONTINUATION_GENERATION_POLICY_VERSION, PREVIOUS_EDITABLE_EVIDENCE_GENERATION_POLICY_VERSION, LEGACY_COURSE_GENERATION_POLICY_VERSION, resolveCourseGenerationPolicyPins } from '../generation/course-generation-policy';
+import { slideVisualContentFingerprint } from '@/lib/course-generation/slide-visual-checkpoints';
 import { COURSE_FIRST_PASS_CONTRACT_VERSION } from '@/lib/course-generation/first-pass-policy';
 
 const teachingPlan = {
@@ -369,6 +370,35 @@ function visualRawCheckpointStore() {
 
 
 describe('classroom first-pass orchestration and checkpoint integration', () => {
+  it.each([
+    { generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION, nativePromptVersion: 'v12' as const },
+    { generationPolicyVersion: PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION, nativePromptVersion: 'v11' as const },
+    { generationPolicyVersion: PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION, nativePromptVersion: 'v10' as const },
+    { generationPolicyVersion: PREVIOUS_DRAFT_CONTINUATION_GENERATION_POLICY_VERSION, nativePromptVersion: 'v9' as const },
+    { generationPolicyVersion: PREVIOUS_EDITABLE_EVIDENCE_GENERATION_POLICY_VERSION, nativePromptVersion: 'v8' as const },
+  ] as const)('pins $nativePromptVersion in the real native author and its content checkpoint', async ({ generationPolicyVersion, nativePromptVersion }) => {
+    const { page, sourceOptions } = sourceFixture();
+    page.displayGroups = [{ kind: 'statement', text: '首遍证据' }];
+    const stages = capacityStageStore();
+    let pageFingerprint: string | undefined;
+    mocks.ai.mockImplementation(async (system: string) => system.includes('# Slide Content Generator')
+      ? JSON.stringify(authoredContent) : JSON.stringify(narration));
+    await generateClassroom({ ...input, generationPolicyVersion }, { preparedOutlines: [page], ...sourceOptions,
+      ...stages.callbacks, firstAuthoringOnly: true,
+      onSceneCompleted: (_outline, _scene, _index, _model, fingerprint) => { pageFingerprint = fingerprint; },
+    });
+    expect(mocks.contentInput).toHaveBeenCalledWith(expect.objectContaining({ id: page.id }),
+      expect.objectContaining({ adoptedDisplayText: 'references-v1', nativePromptVersion }));
+    const authorCall = mocks.ai.mock.calls.find(([system]) => system.includes('# Slide Content Generator'));
+    expect(authorCall?.[0]).toContain(`restored-native-prompt-${nativePromptVersion}-`);
+    const safe = mocks.contentInput.mock.calls[0]![0] as SceneOutline;
+    expect(pageFingerprint).toBeDefined();
+    expect(stages.stages.get(`${page.id}:content`)?.inputFingerprint).toBe(
+      slideVisualContentFingerprint(safe, pageFingerprint!, 'references-v1', nativePromptVersion));
+    expect(stages.stages.get(`${page.id}:content`)?.inputFingerprint).not.toBe(
+      slideVisualContentFingerprint(safe, pageFingerprint!, 'references-v1', nativePromptVersion === 'v8' ? 'v9' : 'v8'));
+  });
+
   it('pins demonstration checkpoints only for explicitly new demonstration jobs', () => {
     expect(resolveManuscriptVisualActionVersion({})).toBe(MANUSCRIPT_VISUAL_ACTION_VERSION);
     expect(resolveManuscriptVisualActionVersion({ whiteboardTeachingPolicy: 'reasoning-board-v1' }))
@@ -465,6 +495,176 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     });
     mocks.coverage.mockReturnValue(1);
     mocks.persist.mockImplementation(async (value: { id: string }) => ({ id: value.id, createdAt: '2026-09-14T00:00:00Z' }));
+  });
+
+  it.each(['page', 'stages', 'raw'] as const)('resumes the exact saved v35/v2 %s contract without repurchasing content or speech', async (recovery) => {
+    const { page, sourceOptions } = sourceFixture();
+    const savedRequest: Parameters<typeof generateClassroom>[0] = { ...input, teachingSourceContext: 'immutable textbook revision' };
+    const configured = { ...savedRequest, ...resolveCourseGenerationPolicyPins(savedRequest, 'saved-job') };
+    const stages = capacityStageStore(), completed = completedPageStore(), raw = visualRawCheckpointStore();
+    const options = { preparedOutlines: [page], ...sourceOptions,
+      ...stages.callbacks, ...completed.callbacks, ...raw.callbacks };
+    mocks.ai.mockImplementation(async (system: string) => system.includes('# Slide Content Generator')
+      ? JSON.stringify(authoredContent) : JSON.stringify(narration));
+    const first = await generateClassroom(configured, options);
+    expect(first.scenes[0]!.narrationRevision).toBe(LEGACY_COURSE_GENERATION_POLICY_VERSION);
+    expect(first.teacherReviewVersion.generationPolicyVersion).toBe(LEGACY_COURSE_GENERATION_POLICY_VERSION);
+    expect(mocks.createAiCall.mock.calls.every(([options]) => options.outputBudget.policyVersion === 'course-output-budget-v2')).toBe(true);
+    if (recovery === 'page') {
+      const originalSpeech = first.scenes[0]!.actions?.find(action => action.type === 'speech');
+      const storedSpeech = completed.pages.get(page.id)?.scene.actions?.find(action => action.id === originalSpeech?.id);
+      if (originalSpeech?.type !== 'speech' || storedSpeech?.type !== 'speech') throw new Error('Expected the saved speech');
+      originalSpeech.audioUrl = '/preserved-legacy-speech.wav';
+      storedSpeech.audioUrl = originalSpeech.audioUrl;
+    }
+    if (recovery !== 'page') completed.pages.clear();
+    if (recovery === 'raw') stages.stages.clear();
+    mocks.ai.mockClear().mockRejectedValue(new Error('paid legacy output must be reused'));
+    const resumed = await generateClassroom({ ...savedRequest,
+      ...resolveCourseGenerationPolicyPins(savedRequest, 'saved-job') }, options);
+    expect(mocks.ai).not.toHaveBeenCalled();
+    const firstContent = first.scenes[0]!.content;
+    const resumedContent = resumed.scenes[0]!.content;
+    if (firstContent.type !== 'slide' || resumedContent.type !== 'slide') throw new Error('Expected the preserved teaching slide');
+    const { id: _assembledCanvasId, ...firstCanvas } = firstContent.canvas;
+    expect(resumedContent.canvas).toMatchObject(firstCanvas);
+    expect(resumed.scenes[0]!.actions).toEqual(first.scenes[0]!.actions);
+    expect(resumed.scenes[0]!.narrationRevision).toBe(LEGACY_COURSE_GENERATION_POLICY_VERSION);
+    expect(savedRequest).not.toHaveProperty('generationPolicyVersion');
+    expect(savedRequest).not.toHaveProperty('outputBudgetPolicy');
+  });
+
+  it.each(['model', 'source', 'new-contract'] as const)('does not adopt a legacy response after changing its %s identity', async (change) => {
+    const { page, sourceOptions } = sourceFixture();
+    const saved: Parameters<typeof generateClassroom>[0] = { ...input, teachingSourceContext: 'original source revision' };
+    const configured = { ...saved, ...resolveCourseGenerationPolicyPins(saved, 'saved-job') };
+    const stages = capacityStageStore(), completed = completedPageStore(), raw = visualRawCheckpointStore();
+    const options = { preparedOutlines: [page], ...sourceOptions,
+      ...stages.callbacks, ...completed.callbacks, ...raw.callbacks };
+    mocks.ai.mockImplementation(async (system: string) => system.includes('# Slide Content Generator')
+      ? JSON.stringify(authoredContent) : JSON.stringify(narration));
+    await generateClassroom(configured, options);
+    if (change === 'model') mocks.resolve.mockResolvedValue({ model: {}, modelInfo: { capabilities: { vision: true }, outputWindow: 12000 },
+      modelString: 'different-model', providerId: 'openai', apiKey: 'test' });
+    const changed = change === 'new-contract' ? saved : change === 'source'
+      ? { ...configured, teachingSourceContext: 'different source revision' } : configured;
+    mocks.ai.mockClear().mockRejectedValue(new Error('new identity requires its own authoring'));
+    await expect(generateClassroom(changed, options)).rejects.toThrow('new identity requires its own authoring');
+    expect(mocks.ai).toHaveBeenCalled();
+  });
+
+  it('restores paid legacy HTML without imposing a new ready event or learner-paced marker', async () => {
+    const text = '比较页面中的两个选项，再提交并查看反馈。';
+    const page: SceneOutline = { ...structuredClone(outline), id: 'legacy-interaction', type: 'interactive',
+      widgetType: 'game', widgetOutline: { gameType: 'quiz' }, targetDurationSec: 100,
+      plannedTiming: { role: 'teaching', narrationSec: 20, learnerActivitySec: 80, transitionSec: 0 },
+      timingPlan: { providerId: 'test', modelId: 'test', voiceId: 'test', profileId: 'test',
+        language: 'zh-CN', speed: 1, targetDurationSec: 20, targetUnits: 20, minUnits: 18, maxUnits: 22,
+        unit: 'cjk-char', contentType: 'explanation', studentActivitySec: 80 },
+      teachingBrief: { ...structuredClone(outline.teachingBrief!),
+        manuscript: { sectionId: 'legacy-section', segmentIds: ['legacy-speech'] } } };
+    const html = '<!doctype html><html><body><button id="submit">提交</button><button id="reset">重置</button>'
+      + '<script>document.getElementById("submit").addEventListener("click",()=>window.__maicActivity.complete());'
+      + 'document.getElementById("reset").addEventListener("click",()=>window.__maicActivity.reset());</script></body></html>';
+    const configured = { ...input, ...resolveCourseGenerationPolicyPins({}, 'saved-job') };
+    const raw = visualRawCheckpointStore();
+    const options = { preparedOutlines: [page], ...raw.callbacks,
+      teachingManuscripts: [{ sectionId: 'legacy-section', segments: [{ id: 'legacy-speech', text }] }] };
+    mocks.ai.mockResolvedValue(html);
+    const first = await generateClassroom(configured, options);
+    mocks.ai.mockClear().mockRejectedValue(new Error('legacy HTML already paid'));
+    const resumed = await generateClassroom(configured, options);
+    expect(mocks.ai).not.toHaveBeenCalled();
+    expect(resumed.scenes[0]!.content).toEqual(first.scenes[0]!.content);
+    expect(resumed.scenes[0]!.content).not.toHaveProperty('executionPolicy');
+    const gate = resumed.scenes[0]!.actions?.find(action => action.type === 'speech'
+      && 'activityPauseSec' in action && typeof action.activityPauseSec === 'number' && action.activityPauseSec > 0);
+    expect(gate).toMatchObject({ activityPauseSec: 80 });
+    expect(gate).not.toHaveProperty('activityCompletionPolicy');
+    expect(mocks.contentInput.mock.calls.every(([, options]) => !options.interactiveExecutionPolicy)).toBe(true);
+  });
+
+  it('authors free HTML with the adopted manuscript before sibling assembly and restores its learner gate', async () => {
+    const text = '先观察两个选项，再根据证据选择并查看反馈。';
+    const page: SceneOutline = { ...structuredClone(outline), id: 'guided-interaction', type: 'interactive',
+      widgetType: 'game', widgetOutline: { gameType: 'quiz', questions: [{ question: '依据是什么？' }] },
+      targetDurationSec: 100, estimatedDuration: 100,
+      plannedTiming: { role: 'teaching', narrationSec: 20, learnerActivitySec: 80, transitionSec: 0,
+        completionPolicy: 'explicit-completion' },
+      interactionPlan: { version: 'guided-operation-v1', initialVisibleTargetIds: ['choices'], estimatedOperationSec: 80,
+        stages: [{ id: 'choose', targetIds: ['choices'], segmentIds: ['adopted-speech'],
+          operation: '依据证据选择', feedback: '显示本次选择的依据', completion: '提交选择并查看反馈' }] },
+      teachingBrief: { ...structuredClone(outline.teachingBrief!),
+        manuscript: { sectionId: 'guided-section', segmentIds: ['adopted-speech'] } } };
+    const html = '<!doctype html><html><body><main id="choices"><button id="submit">选择</button>'
+      + '<button id="reset">重置</button></main><script>'
+      + 'document.getElementById("submit").addEventListener("click",()=>window.__maicActivity.complete());'
+      + 'document.getElementById("reset").addEventListener("click",()=>window.__maicActivity.reset());'
+      + 'window.__maicActivity.ready();</script></body></html>';
+    mocks.ai.mockResolvedValue(html);
+    const stages = capacityStageStore();
+    const options: GenerateClassroomOptions = { preparedOutlines: [page], ...stages.callbacks,
+      teachingManuscripts: [{ sectionId: 'guided-section', segments: [{ id: 'adopted-speech', text }] }] };
+    const result = await generateClassroom(input, options);
+    expect(mocks.ai).toHaveBeenCalledOnce();
+    expect(result.teacherReviewVersion.generationPolicyVersion).toBe(COURSE_GENERATION_POLICY_VERSION);
+    expect(mocks.createAiCall.mock.calls.every(([options]) => options.outputBudget.policyVersion === 'course-output-budget-v3')).toBe(true);
+    expect(mocks.ai.mock.calls[0]![1]).toContain(text);
+    expect(result.scenes[0]!.content).toMatchObject({ type: 'interactive', html: expect.stringContaining('id="choices"'),
+      executionPolicy: 'learner-paced-v1', initialVisibleTargetIds: ['choices'] });
+    expect(result.scenes[0]!.actions).toContainEqual(expect.objectContaining({ type: 'widget_highlight', target: '[id="choices"]' }));
+    expect(result.scenes[0]!.actions?.filter(action => action.type === 'speech' && action.text)).toEqual([
+      expect.objectContaining({ id: 'adopted-speech', text }),
+    ]);
+    expect(result.scenes[0]!.actions?.at(-1)).toMatchObject({ type: 'speech', activityPauseSec: 80,
+      activityCompletionPolicy: 'explicit-completion' });
+    const resumed = await generateClassroom(input, options);
+    expect(mocks.ai).toHaveBeenCalledOnce();
+    expect(resumed.scenes[0]!.actions).toEqual(result.scenes[0]!.actions);
+  });
+
+  it('versions only new semantic HTML presentation without changing generic v47/v48 requests or checkpoint identity', async () => {
+    const text = '观察当前的类型和判别依据，提交后可以修改重提。';
+    const page: SceneOutline = { id: 'generic-field-interaction', type: 'interactive', order: 0,
+      title: '类型与判别依据', description: '保留独立字段', keyPoints: ['条件 A|B，代码 a || b 保持原义。'],
+      widgetType: 'game', widgetOutline: { gameType: 'quiz', task: '选择并说明依据，可修改重提' },
+      targetDurationSec: 100, estimatedDuration: 100,
+      plannedTiming: { role: 'teaching', narrationSec: 20, learnerActivitySec: 80, transitionSec: 0,
+        completionPolicy: 'explicit-completion' },
+      teachingBrief: { schemaVersion: 1, explanation: '', examples: [], conditions: [], evidence: [], assessmentFocus: '',
+        manuscript: { sectionId: 'field-section', segmentIds: ['field-speech'] } } };
+    const html = '<!doctype html><html><body><button id="submit">提交</button><button id="reset">清空全部记录</button>'
+      + '<script>document.getElementById("submit").addEventListener("click",()=>window.__maicActivity.complete());'
+      + 'document.getElementById("reset").addEventListener("click",()=>window.__maicActivity.reset());'
+      + 'window.__maicActivity.ready();</script></body></html>';
+    const records: Array<{ fingerprint?: string; system: string; prompt: string }> = [];
+    for (const generationPolicyVersion of [PREVIOUS_EDITABLE_EVIDENCE_GENERATION_POLICY_VERSION,
+      PREVIOUS_DRAFT_CONTINUATION_GENERATION_POLICY_VERSION, PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION,
+      PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION, COURSE_GENERATION_POLICY_VERSION] as const) {
+      const stages = capacityStageStore();
+      mocks.ai.mockClear().mockResolvedValue(html);
+      mocks.contentInput.mockClear();
+      const result = await generateClassroom({ ...input, generationPolicyVersion }, { preparedOutlines: [page],
+        ...stages.callbacks, teachingManuscripts: [{ sectionId: 'field-section', segments: [{ id: 'field-speech', text }] }] });
+      expect(mocks.ai).toHaveBeenCalledOnce();
+      expect(mocks.contentInput.mock.calls[0]![0].generationPurpose).toBeUndefined();
+      expect(mocks.contentInput.mock.calls[0]![1].interactivePresentationPolicy).toBe(
+        generationPolicyVersion === COURSE_GENERATION_POLICY_VERSION
+          || generationPolicyVersion === PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION
+          || generationPolicyVersion === PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION ? 'semantic-fields-v1' : undefined);
+      expect(result.scenes[0]!.actions?.filter(action => action.type === 'speech' && action.text)).toEqual([
+        expect.objectContaining({ id: 'field-speech', text }),
+      ]);
+      const [system, prompt] = mocks.ai.mock.calls[0] as [string, string];
+      records.push({ fingerprint: stages.stages.get(`${page.id}:content`)?.inputFingerprint, system, prompt });
+    }
+    expect(records[0]).toEqual(records[1]);
+    expect(records[3]).toEqual(records[2]);
+    expect(records[4]).toEqual(records[2]);
+    expect(records[2]!.fingerprint).not.toBe(records[0]!.fingerprint);
+    expect(records[2]!.prompt).toBe(records[0]!.prompt);
+    expect(records[2]!.system).toContain('Represent independent label/value fields');
+    expect(records[0]!.system).not.toContain('Represent independent label/value fields');
   });
 
   it('authors only the animation for full-animation pages and persists its final static frame', async () => {
@@ -582,7 +782,7 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
 
   // The first case includes cold Chromium/font measurement before authoring.
   // Let it finish before the next case resets the shared provider mocks.
-  it.each([false, true])('persists the original before one section render patch and resumes without more authoring (failure=%s)', async (failure) => {
+  it.each(['none', 'provider', 'unparseable', 'wrong-patch-base'] as const)('persists the original before one section render patch and resumes without more authoring (failure=%s)', async (failure) => {
     const { page, sourceOptions } = sourceFixture();
     page.teachingBrief!.pptPlanningVersion = 'joint-native-pages-4615-v1';
     page.teachingBrief!.manuscript = { sectionId: 'source-section', segmentIds: ['speech'] };
@@ -603,7 +803,9 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
         patchCalls++;
         expect(stages.stages.get(`${page.id}:content`)).toBeDefined();
         expect(checkpoints.get('source-section')?.status).toBe('claimed');
-        if (failure) throw new Error('patch provider unavailable');
+        if (failure === 'provider') throw new Error('patch provider unavailable');
+        if (failure === 'unparseable') return 'not JSON';
+        if (failure === 'wrong-patch-base') return JSON.stringify({ baseFingerprint: 'model-reported-wrong-base', edits: [] });
         const request = JSON.parse(prompt.split('\n\n已确认的实际口播')[0]!);
         const target = request.content.elements.find((item: { type: string; content?: string }) => item.type === 'text' && item.content?.includes('同源转载'));
         return JSON.stringify({ baseFingerprint: request.baseFingerprint, edits: [{ elementId: target.id, top: 300 }] });
@@ -614,19 +816,25 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
       }
       return JSON.stringify(authoredContent);
     });
-    const options: GenerateClassroomOptions = { preparedOutlines: failure ? [page] : [page, next], ...sourceOptions,
+    const options: GenerateClassroomOptions = { preparedOutlines: failure === 'provider' ? [page] : [page, next], ...sourceOptions,
       teachingManuscripts: manuscripts, ...stages.callbacks,
       loadNativeRenderRepairCheckpoint: (sectionId) => checkpoints.get(sectionId) ?? null,
       onNativeRenderRepairCheckpoint: (checkpoint) => {
         writes.push(structuredClone(checkpoint)); checkpoints.set(checkpoint.sectionId, structuredClone(checkpoint));
       },
     };
-    if (failure) await expect(generateClassroom(input, options)).rejects.toThrow('patch provider unavailable');
+    if (failure === 'provider') await expect(generateClassroom(input, options)).rejects.toThrow('patch provider unavailable');
     else {
       const result = await generateClassroom(input, options);
       expect(result.scenes).toHaveLength(2);
       expect(writes.map((checkpoint) => checkpoint.status)).toEqual(['claimed', 'completed']);
-      expect(writes[1]!.result?.adopted).toBe('patch');
+      expect(writes[1]!.result?.adopted).toBe(failure === 'unparseable' || failure === 'wrong-patch-base' ? 'original' : 'patch');
+      if (failure === 'unparseable' || failure === 'wrong-patch-base') {
+        expect(result.qualityReport.warnings).toContainEqual(expect.stringContaining(failure === 'unparseable'
+          ? '局部排版补丁未返回可解析的 JSON' : '局部排版补丁未引用正确的原稿'));
+        expect(result.scenes[0]!.content).toMatchObject({ type: 'slide',
+          canvas: { elements: writes[1]!.result!.content.elements } });
+      }
       expect(result.scenes[0]!.actions?.filter((action) => action.type === 'speech').map((action) => action.text))
         .toEqual(['完整原始口播不因版式改变。']);
     }
@@ -1329,7 +1537,7 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     expect(mocks.narrationInput).not.toHaveBeenCalled();
   });
 
-  it('persists one independent local board repair and replays both durable drafts without new model calls', async () => {
+  it.each([false, true])('persists allowed board drafts and replays them without new calls (firstAuthoringOnly=%s)', async (firstAuthoringOnly) => {
     const adapter = await vi.importActual<typeof import('./course-generation-ai-call')>('./course-generation-ai-call');
     const llm = await import('../ai/llm');
     mocks.createAiCall.mockImplementation(adapter.createCourseGenerationAiCall);
@@ -1357,7 +1565,7 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     const raws = visualRawCheckpointStore();
     const attempts = new Map<string, number>();
     const actionAttempts: string[] = [];
-    const options: GenerateClassroomOptions = { preparedOutlines: [page], ...sourceOptions, teachingManuscripts,
+    const options: GenerateClassroomOptions = { preparedOutlines: [page], ...sourceOptions, teachingManuscripts, firstAuthoringOnly,
       ...stages.callbacks, ...raws.callbacks,
       onSceneStageAttempt: (outline, stage, count, _model, fingerprint) => {
         attempts.set(`${outline.id}:${stage}:${fingerprint}`, count);
@@ -1368,26 +1576,29 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     const pinnedInput = { ...input, whiteboardTeachingPolicy: 'reasoning-board-v1' as const };
     try {
       const first = await generateClassroom(pinnedInput, options);
-      expect(stream).toHaveBeenCalledTimes(3); // page + initial board + bounded repair
+      const actionRequests = firstAuthoringOnly ? 1 : 2;
+      expect(stream).toHaveBeenCalledTimes(1 + actionRequests);
       const actionWrites = raws.writes.filter((record) => record.stage === 'actions');
-      expect(actionWrites.map((record) => record.source)).toEqual(['scene-actions', 'scene-whiteboard-repair']);
-      expect(actionWrites.map((record) => record.text)).toEqual([initialResponse, repairedResponse]);
-      expect(new Set(actionWrites.map((record) => record.inputFingerprint)).size).toBe(2);
-      expect(new Set(actionAttempts).size).toBe(2);
-      expect(actionAttempts[1]).toBe(fingerprintGenerationValue({ actionInputFingerprint: actionAttempts[0],
+      expect(actionWrites.map((record) => record.source)).toEqual(firstAuthoringOnly ? ['scene-actions']
+        : ['scene-actions', 'scene-whiteboard-repair']);
+      expect(actionWrites.map((record) => record.text)).toEqual(firstAuthoringOnly ? [initialResponse]
+        : [initialResponse, repairedResponse]);
+      expect(new Set(actionWrites.map((record) => record.inputFingerprint)).size).toBe(actionRequests);
+      expect(new Set(actionAttempts).size).toBe(actionRequests);
+      if (!firstAuthoringOnly) expect(actionAttempts[1]).toBe(fingerprintGenerationValue({ actionInputFingerprint: actionAttempts[0],
         whiteboardRepairPolicy: 'reasoning-board-v1-local-repair' }));
       for (const record of actionWrites) expect(raws.validated).toHaveBeenCalledWith(expect.objectContaining({
         stage: 'actions', inputFingerprint: record.inputFingerprint, accepted: true,
       }));
-      expect(first.scenes[0]!.teachingToolPlan![0]!.whiteboard!.steps).toHaveLength(3);
+      if (!firstAuthoringOnly) expect(first.scenes[0]!.teachingToolPlan![0]!.whiteboard!.steps).toHaveLength(3);
       expect(first.scenes[0]!.actions!.filter((action) => action.type === 'speech').map((action) => action.text)).toEqual([text]);
-      // Simulate a crash after both paid drafts, before their compiled action stage was saved.
+      // Recover the same saved draft(s), including a diagnosed first-only draft.
       stages.stages.delete(`${page.id}:actions`);
       stream.mockClear();
       const resumed = await generateClassroom(pinnedInput, options);
       expect(stream).not.toHaveBeenCalled();
-      expect(actionAttempts).toHaveLength(2);
-      expect(raws.writes.filter((record) => record.stage === 'actions')).toHaveLength(2);
+      expect(actionAttempts).toHaveLength(actionRequests);
+      expect(raws.writes.filter((record) => record.stage === 'actions')).toHaveLength(actionRequests);
       expect(resumed.scenes[0]!.actions).toEqual(first.scenes[0]!.actions);
     } finally { stream.mockRestore(); }
   });
@@ -2420,6 +2631,52 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
       'intro', 'quiz-submit', 'review-guidance', 'quiz', 'handoff', 'transition',
     ]);
     expect(mocks.ai).toHaveBeenCalledTimes(1);
+  });
+
+  it('records actual quiz demand on the scene without changing its paid authoring plan, questions or canonical teaching', async () => {
+    const first: SceneOutline = { ...outline, id: 'timed-teaching', order: 0,
+      targetDurationSec: 673, lectureSectionId: 'timed-section' };
+    const [check] = attachTtsTimingPlans([{ id: 'timed-check', type: 'quiz', title: '抽样依据小测',
+      description: '判断抽样依据', keyPoints: ['识别抽样偏差'], order: 1,
+      lectureSectionId: first.lectureSectionId, knowledgePointIds: ['sampling'],
+      targetDurationSec: 92, estimatedDuration: 92,
+      plannedTiming: { role: 'assessment', narrationSec: 41, learnerActivitySec: 47, transitionSec: 4 },
+      quizConfig: { questionCount: 2, questionCountRange: { min: 2, max: 4 }, difficulty: 'medium',
+        questionTypes: ['single', 'multiple', 'fill_blank'] },
+    }], { providerId: 'qwen-tts', modelId: 'qwen3-tts-flash', voiceId: 'Serena', language: 'zh-CN', speed: 1 });
+    const authoringTiming = structuredClone(check.timingPlan);
+    mocks.ai.mockResolvedValue(JSON.stringify({ questions: [
+      { id: 'q1', type: 'single', question: '哪种方式减少抽样偏差？', knowledgePointIds: ['sampling'],
+        options: [{ value: 'A', label: '随机抽取' }, { value: 'B', label: '只问熟人' }], answer: ['A'], analysis: '随机抽取增加入样机会。' },
+      { id: 'q2', type: 'multiple', question: '哪些做法可能导致抽样偏差？', knowledgePointIds: ['sampling'],
+        options: [{ value: 'A', label: '只问熟人' }, { value: 'B', label: '只调查同桌' }, { value: 'C', label: '随机抽取' }], answer: ['A', 'B'], analysis: '只问熟人或同桌会限制成员入样机会。' },
+      { id: 'q3', type: 'short_answer', format: 'fill_blank', question: '只问熟人可能产生抽样____。',
+        knowledgePointIds: ['sampling'], referenceAnswer: '偏差', analysis: '入样机会不均会带来抽样偏差。' },
+    ], phaseNarration: [
+      { type: 'text', phase: 'intro', content: '请独立判断抽样依据。' },
+      { type: 'text', phase: 'review-guidance', content: '提交后核对每题解析。' },
+      { type: 'text', phase: 'handoff', content: '带着抽样依据继续学习。' },
+    ] }));
+    const canonical = '抽样方式决定谁有机会进入样本。';
+    const result = await generateClassroom(input, { preparedOutlines: [first, check],
+      loadSceneCheckpoint: (page, _index, stageId) => page.type !== 'slide' ? null : ({
+        id: 'timed-saved-teaching', stageId, outlineId: page.id, type: 'slide', title: page.title, order: 0,
+        targetDurationSec: 673,
+        content: { type: 'slide', canvas: { id: 'timed-canvas', viewportSize: 1000, viewportRatio: 0.5625, elements: content.elements } },
+        actions: [{ id: 'canonical-timed', type: 'speech', text: canonical }], createdAt: 1, updatedAt: 1,
+      } as Scene),
+    });
+    expect(mocks.ai).toHaveBeenCalledOnce();
+    const quiz = result.scenes.find(scene => scene.outlineId === check.id)!;
+    expect(quiz.content).toMatchObject({ type: 'quiz', questions: [{ id: 'q1' }, { id: 'q2' }, { id: 'q3' }] });
+    expect(quiz.timingPlan).toMatchObject({ recommendedStudentActivitySec: 180, taskFitsBudget: false,
+      studentActivitySec: 47, narrationSec: 41, transitionSec: 4 });
+    expect(result.assetContext.outlines.find(page => page.id === check.id)?.timingPlan).toEqual(authoringTiming);
+    expect(result.scenes[0].actions).toEqual([{ id: 'canonical-timed', type: 'speech', text: canonical }]);
+    expect(result.scenes.reduce((sum, scene) => sum + (scene.targetDurationSec ?? 0), 0)).toBe(765);
+    expect(result.qualityReport.warnings).toEqual(expect.arrayContaining([
+      expect.stringContaining('实际 3 题需要 180 秒，实际分配 47 秒'),
+    ]));
   });
 
   it('keeps compatibility conclusions out of the complete production quiz request and its narration wrapper', async () => {

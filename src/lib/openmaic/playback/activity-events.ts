@@ -3,6 +3,8 @@ export type PlaybackActivityPurpose = 'quiz-submit' | 'quiz' | 'interaction';
 export interface PlaybackActivityEventDetail {
   sceneId: string;
   purpose: PlaybackActivityPurpose;
+  /** Source-declared response ids mapped to the learner's actual values. */
+  responses?: Record<string, unknown>;
 }
 
 export const PLAYBACK_ACTIVITY_COMPLETE_EVENT = 'openmaic:playback-activity-complete';

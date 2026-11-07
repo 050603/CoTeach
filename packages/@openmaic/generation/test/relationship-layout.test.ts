@@ -44,10 +44,10 @@ function text(element: PPTElement): string {
   return html.replace(/<br\s*\/?\s*>/gu, '\n').replace(/<[^>]+>/gu, '').replace(/&lt;/gu, '<').replace(/&gt;/gu, '>').replace(/&amp;/gu, '&');
 }
 
-async function compile(component: DiagramComponent, allowPhases = true) {
+async function compile(component: DiagramComponent, allowPhases = false) {
   let presentation: RelationshipPresentation | undefined;
   const diagnostics: string[] = [];
-  const elements = await compileMeasuredDiagramComponent(component, measured, { preserveNativeComposition: true,
+  const elements = await compileMeasuredDiagramComponent(allowPhases ? { ...component, presentationMode: 'teaching-steps' } : component, measured, { preserveNativeComposition: true,
     nodeFontSize: 20, allowPhases, onPresentation: (value) => { presentation = value; }, onDiagnostic: (detail) => diagnostics.push(detail) });
   return { elements, presentation: presentation!, diagnostics };
 }
@@ -65,7 +65,7 @@ function expectComplete(component: DiagramComponent, result: Awaited<ReturnType<
     text(byId.get(id)!).replace(/\s/gu, '').includes(node.label.replace(/\s/gu, '')))).toBe(true);
   for (const edge of value.edges) {
     expect(value.edgeElementIds[edge.id]?.length).toBeGreaterThan(0);
-    if (edge.label) expect(value.edgeElementIds[edge.id]!.some((id) => text(byId.get(id)!).includes(edge.label!))).toBe(true);
+    if (edge.label) expect(value.edgeElementIds[edge.id]!.some((id) => text(byId.get(id)!).replace(/\s/gu, '').includes(edge.label!.replace(/\s/gu, '')))).toBe(true);
   }
   for (const frame of value.frames) {
     const visible = frame.elementIds.map((id) => byId.get(id)!);
@@ -128,18 +128,18 @@ describe('measured relationship presentations', () => {
     expect(cards.some((element) => text(element) === '不能交配或后代不可育')).toBe(true);
     expect(cards.some((element) => text(element) === '出现生殖隔离，标志新物种形成')).toBe(true);
     const region = result.presentation.regions[0]!;
-    const boundary = (point: number[], box: { left: number; top: number; width: number; height: number }) =>
-      point[0]! >= box.left - 0.01 && point[0]! <= box.left + box.width + 0.01
-      && point[1]! >= box.top - 0.01 && point[1]! <= box.top + box.height + 0.01
-      && Math.min(Math.abs(point[0]! - box.left), Math.abs(point[0]! - box.left - box.width),
-        Math.abs(point[1]! - box.top), Math.abs(point[1]! - box.top - box.height)) < 0.01;
+    const clearance = (point: number[], box: { left: number; top: number; width: number; height: number }) => {
+      const dx = Math.max(box.left - point[0]!, 0, point[0]! - box.left - box.width);
+      const dy = Math.max(box.top - point[1]!, 0, point[1]! - box.top - box.height);
+      return Math.max(dx, dy);
+    };
     for (const edge of region.edges) {
       const line = result.elements.find((element) => element.id === edge.id)!;
       const from = cards.find((element) => element.id === `${speciation.id}-node-${edge.from}`)!;
       const to = cards.find((element) => element.id === `${speciation.id}-node-${edge.to}`)!;
       if (line.type !== 'line' || from.type !== 'shape' || to.type !== 'shape') throw new Error('Expected editable graph geometry');
-      expect(boundary([line.left + line.start[0], line.top + line.start[1]], from)).toBe(true);
-      expect(boundary([line.left + line.end[0], line.top + line.end[1]], to)).toBe(true);
+      expect(clearance([line.left + line.start[0], line.top + line.start[1]], from)).toBeCloseTo(6);
+      expect(clearance([line.left + line.end[0], line.top + line.end[1]], to)).toBeCloseTo(9);
       expect(region.edgeElementIds[edge.id]).toContain(line.id);
     }
   });
@@ -168,7 +168,7 @@ describe('measured relationship presentations', () => {
         { from: `${id}1`, to: `${id}2`, label: '温度低于阈值时继续加热' },
         { from: `${id}2`, to: `${id}0`, label: '等待后返回读取新的温度数值' },
         { from: `${id}2`, to: `${id}1`, label: '重新检查阈值' }]) };
-    const result = await compile(graph);
+    const result = await compile(graph, true);
     expectComplete(graph, result);
     expect(result.presentation.regions[0]!.mode).toBe('phased');
     expect(result.presentation.regions[0]!.groups).toEqual(graph.graphGroups);
@@ -203,7 +203,9 @@ describe('measured relationship presentations', () => {
     expect(result.presentation.regions[0]!.frames).toHaveLength(1);
     if (result.presentation.regions[0]!.mode === 'diagram') {
       expect(result.elements.filter((element) => element.type === 'line')).toHaveLength(graph.edges!.length);
-      expect(result.diagnostics).toEqual([expect.stringContaining('typography measured at')]);
+      expect(result.diagnostics).toEqual([]);
+      expect(result.elements.filter((element) => element.type === 'shape')
+        .every((element) => element.text?.content.includes('font-size:20px'))).toBe(true);
     }
   });
 
@@ -211,7 +213,7 @@ describe('measured relationship presentations', () => {
     const graph: DiagramComponent = { ...evolution, width: 300, height: 292,
       nodes: evolution.nodes.map((node) => ({ ...node, label: node.label + '\n' + node.label })),
       edges: evolution.edges!.map((edge) => ({ ...edge, label: `${edge.label}，保留真实边界与发生条件` })) };
-    const result = await compile(graph);
+    const result = await compile(graph, true);
     expectComplete(graph, result);
     expect(result.presentation.regions[0]!.mode).toBe('phased');
   });
@@ -234,7 +236,7 @@ describe('measured relationship presentations', () => {
     await expect(compile(graph, false)).rejects.toBeInstanceOf(DiagramAllocationError);
     await expect(compileMeasuredDiagramComponent(graph, measured, { preserveNativeComposition: true }))
       .rejects.toBeInstanceOf(DiagramAllocationError);
-    const result = await compile(graph);
+    const result = await compile(graph, true);
     expectComplete(graph, result);
     expect(result.presentation.regions[0]!.mode).toBe('phased');
   });
@@ -257,7 +259,7 @@ describe('measured relationship presentations', () => {
     for (const node of evolution.nodes) expect(metadata!.regions[0]!.nodeElementIds[node.id]!
       .some((id) => text(byId.get(id)!).includes(node.label))).toBe(true);
     for (const edge of metadata!.regions[0]!.edges) expect(metadata!.regions[0]!.edgeElementIds[edge.id]!
-      .some((id) => text(byId.get(id)!).includes(edge.label!))).toBe(true);
+      .some((id) => text(byId.get(id)!).replace(/\s/gu, '').includes(edge.label!.replace(/\s/gu, '')))).toBe(true);
     expect(diagnostics).toEqual([expect.stringContaining('requires review')]);
     expect(nativeSlideCollisions(elements)).toEqual([]);
     expect(elements.filter((element) => element.type === 'shape' && element.id.includes('-node-'))

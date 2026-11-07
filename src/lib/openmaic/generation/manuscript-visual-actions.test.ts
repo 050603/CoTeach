@@ -33,6 +33,26 @@ const focus = (quote: string, rowIndex: number, extra = {}) => ({ speechId: 'sav
   target: { elementId: 'cases', selector: { rowIndex } }, speechAnchor: { quote, occurrence: 0 }, ...extra });
 
 describe('visual orchestration on an immutable manuscript', () => {
+  it('retains a diagnosed first animation draft without buying an optional repair', async () => {
+    const page: SceneOutline = { ...outline, teachingBrief: { schemaVersion: 1,
+      teachingPlan: { teachingSurface: 'ppt' } } as SceneOutline['teachingBrief'] };
+    const text = '先看实际依据。';
+    const raw = JSON.stringify({ pageId: page.id, cues: [], teachingAnimations: [{ title: '计划外动画' }] });
+    const aiCall = vi.fn().mockResolvedValue(raw), repairAiCall = vi.fn();
+    const onAuthoringResponse = vi.fn(), onFirstDraft = vi.fn();
+    const result = await generateManuscriptVisualActions({ outline: page, content, narration: narration(text),
+      teachingAnimationPolicy: 'teaching-animation-v5', skipLocalRepair: true,
+      aiCall, repairAiCall, onAuthoringResponse, onFirstDraft });
+    expect(aiCall).toHaveBeenCalledOnce();
+    expect(repairAiCall).not.toHaveBeenCalled();
+    expect(onAuthoringResponse).toHaveBeenCalledWith(raw);
+    expect(onFirstDraft).toHaveBeenCalledOnce();
+    expect(result.issues.length).toBeGreaterThan(0);
+    expect(result.teachingAnimationGeneration).toMatchObject({ stage: 'complete', repairStatus: 'retained' });
+    expect(result.teachingAnimations).toEqual([]);
+    expect(result.actions.filter(action => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text }]);
+  });
+
   it.each([
     ['teaching-animation-v5', PLANNED_FIRST_PASS_TEACHING_ANIMATION_AUTHORING_VERSION],
     ['teaching-animation-v6', PLANNED_FIRST_PASS_TEACHING_ANIMATION_AUTHORING_VERSION],

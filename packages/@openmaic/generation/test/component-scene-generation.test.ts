@@ -23,6 +23,41 @@ const measure: TextMeasure = ({ text, width, fontSize, padding, lineHeight }) =>
 };
 
 describe('first-draft component authoring in the production package', () => {
+  it.each([[false, false], [true, false], [false, true], [true, true]])(
+    'compares table ratios only at the adopted native first-pass entrance (native=%s catalog=%s)', async (native, catalog) => {
+      const adopted = '甲'.repeat(50), call = vi.fn(async () => JSON.stringify({ elements: [
+        { id: 'real-comparison', type: 'table', left: 50, top: 126, width: 900, height: 100,
+          colWidths: [1 / 3, 1 / 3, 1 / 3], cellMinHeight: 0, outline: { width: 1 },
+          data: [['比较维度', '单步决策', '序贯决策'], ['目标与评价', adopted, '乙'.repeat(70)],
+            ['适用边界', '丙'.repeat(50), '丁'.repeat(94)]].map((row, r) => row.map((text, c) => ({
+              id: `${r}-${c}`, text, ...(r === 1 && c === 1 && catalog ? { contentRef: 'adopted' } : {}),
+              style: { fontsize: '16px', fontname: 'Noto Sans SC' },
+            }))),
+        },
+      ] }));
+      const measured: TextMeasure = (input) => {
+        const columns = Math.max(1, Math.floor((input.width - (input.tableCell ? 10 : 20)) / input.fontSize));
+        const lines = input.text.match(new RegExp(`.{1,${columns}}`, 'gu')) ?? [''];
+        return { naturalWidth: [...input.text].length * input.fontSize,
+          height: Math.ceil(lines.length * input.fontSize * input.lineHeight + (input.tableCell ? 2 : 20)), lines };
+      };
+      const result = await generateSceneContent({ ...outline, visualIntent: undefined }, call, {
+        componentAuthoring: true, preserveNativeComposition: true, textMeasure: measured,
+        ...(native ? { nativeDesignBaseline: '4615a98d' as const } : {}),
+        ...(catalog ? { authoringContent: [{ id: 'adopted', text: adopted }] } : {}),
+      });
+      expect(call).toHaveBeenCalledOnce();
+      if (!result || !('elements' in result)) throw new Error('Expected complete native table');
+      const table = result.elements.find((element) => element.type === 'table');
+      expect(table?.type).toBe('table');
+      if (table?.type !== 'table') throw new Error('Expected table');
+      expect(table.width).toBe(900);
+      expect(table.data[1]![1]!.text).toBe(adopted);
+      expect(table.data[1]![1]!.style).toMatchObject({ fontsize: '16px', fontname: 'Noto Sans SC' });
+      expect(table.colWidths[0]! * table.width).toBeCloseTo(native && catalog ? 91 : 300, 8);
+    },
+  );
+
   it('reserves a following measured explanation before expanding an earlier relationship', async () => {
     const diagram = { topology: 'graph' as const,
       nodes: ['已有可遗传变异', '差异存活与繁殖', '遗传给后代', '种群比例积累'].map((label, index) => ({ id: `n${index}`, label })),
@@ -396,15 +431,17 @@ describe('first-draft component authoring in the production package', () => {
     ] }));
     const failure = vi.fn();
     const slide = await generateSceneContent({ ...outline, visualIntent: { ...outline.visualIntent!, diagram } }, ai,
-      { componentAuthoring: true, textMeasure: measured, onFailure: failure });
+      { componentAuthoring: true, textMeasure: measured, retainDiagramDraftOnAllocationFailure: true, onFailure: failure });
     expect(slide).not.toBeNull();
     expect(ai).toHaveBeenCalledTimes(1);
     expect(failure).not.toHaveBeenCalled();
-    expect(slide).toMatchObject({ qualityDiagnostics: expect.arrayContaining([expect.stringContaining('complete graph')]) });
+    expect(slide).toMatchObject({ qualityDiagnostics: expect.arrayContaining([expect.stringContaining('without a fit claim')]) });
     for (const node of diagram.nodes) expect(JSON.stringify(slide)).toContain(node.label);
     expect(JSON.stringify(slide)).toContain(diagram.annotation);
     if (!slide || !('elements' in slide)) throw new Error('native relationship page expected');
     const region = slide.relationshipPresentation!.regions[0]!;
+    expect(region.frames).toHaveLength(1);
+    expect(region.mode).not.toBe('relation-table');
     expect(region.nodes).toEqual(diagram.nodes);
     expect(region.edges.map(({ from, to }) => ({ from, to }))).toEqual(diagram.nodes.slice(1).map((node, index) => ({
       from: diagram.nodes[index]!.id, to: node.id,
@@ -646,7 +683,7 @@ describe('first-draft component authoring in the production package', () => {
     expect(JSON.stringify(result)).toContain('下一项');
   });
 
-  it('retains overlapping allocations and records the measured conflict', async () => {
+  it('places a complete relationship below the actual measured title when its original allocation overlaps', async () => {
     const ai = vi.fn().mockResolvedValue(JSON.stringify({ elements: [], components: [
       { kind: 'textBox', role: 'title', left: 60, top: 50, width: 880, height: 20, text: outline.title },
       { type: 'diagram', id: 'ring', left: 70, top: 110, width: 860, height: 330,
@@ -656,6 +693,16 @@ describe('first-draft component authoring in the production package', () => {
     const result = await generateSceneContent(outline, ai, { componentAuthoring: true, allowLegacyComponents: true, textMeasure: measure, onFailure: failure });
     expect(result).not.toBeNull();
     expect(failure).not.toHaveBeenCalled();
-    expect(result).toMatchObject({ qualityDiagnostics: expect.arrayContaining([expect.stringContaining('overlap')]) });
+    if (!result || !('elements' in result)) throw new Error('Expected the complete native page');
+    expect(result.qualityDiagnostics ?? []).toEqual([]);
+    const heading = result.elements.find((element) => element.id === 'first-pass-slide-component-0')!;
+    const owned = new Set(result.relationshipPresentation!.regions[0]!.elementIds);
+    expect(result.elements.filter((element) => owned.has(element.id) && element.type !== 'line')
+      .every((element) => element.top >= heading.top + ('height' in heading ? heading.height : 0) + 8)).toBe(true);
+    expect(result.elements.filter((element) => element.type === 'shape')).toHaveLength(7);
+    expect(result.elements.filter((element) => element.type === 'line')).toHaveLength(7);
+    expect(result.relationshipPresentation!.regions[0]!.nodes).toEqual(outline.visualIntent!.diagram!.nodes);
+    expect(result.relationshipPresentation!.regions[0]!.frames).toHaveLength(1);
+    expect(ai).toHaveBeenCalledOnce();
   });
 });

@@ -66,7 +66,8 @@
 .previewHeading h3 { margin-top: 5px; font-size: 15px; font-weight: 600; }
 .previewHeading > div > span { color: var(--pbl-text-muted); font-size: 11px; }
 .previewSurface { min-width: 0; overflow: hidden; background: var(--pbl-surface); }
-.studentPlayer { height: min(760px, 78dvh); min-height: 460px; overflow: hidden; }
+.studentPlayer { position: relative; height: min(760px, 78dvh); min-height: 460px; overflow: hidden; }
+.studentViewport { position: absolute; inset-inline: 0; top: 0; height: 100%; min-height: 0; }
 .previewNote { padding: 10px 16px; border-top: 1px solid var(--pbl-border); color: var(--pbl-text-muted); font-size: 11px; line-height: 1.7; }
 .previewEmpty { display: grid; min-height: 280px; justify-items: center; align-content: center; gap: 12px; padding: 24px; text-align: center; }
 .previewEmpty svg { color: var(--pbl-text-muted); }

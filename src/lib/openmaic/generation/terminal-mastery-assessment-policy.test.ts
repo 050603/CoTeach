@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SceneOutline } from "@openmaic/lib/types/generation";
-import { ensureTerminalMasteryAssessment, refreshSectionQuizForGeneration } from "./terminal-mastery-assessment-policy";
+import { compileSectionAssessmentPlan, ensureTerminalMasteryAssessment, refreshSectionQuizForGeneration } from "./terminal-mastery-assessment-policy";
 
 function scene(id: string, type: SceneOutline["type"], knowledgePointIds: string[]): SceneOutline {
   return {
@@ -13,6 +13,41 @@ function scene(id: string, type: SceneOutline["type"], knowledgePointIds: string
 }
 
 describe("ensureTerminalMasteryAssessment", () => {
+  it('keeps malformed plan diagnostics nonblocking and never claims a smaller workload', () => {
+    const compiled = compileSectionAssessmentPlan({ questionTypes: ['unknown'] }, 'adaptive');
+    expect(compiled.diagnostics).toHaveLength(1);
+    expect(compiled.plan).toMatchObject({ questionTypes: ['single', 'multiple'],
+      studentActivitySec: 125, narrationSec: 18, transitionSec: 4, totalDurationSec: 147 });
+    expect(compileSectionAssessmentPlan({ questionTypes: ['short_answer'] }, 'constructed-response').plan)
+      .toMatchObject({ studentActivitySec: 135, totalDurationSec: 155 });
+  });
+
+  it('preserves the adopted formats and workload across regeneration and terminal normalization', () => {
+    const { plan } = compileSectionAssessmentPlan({ questionTypes: ['single', 'multiple', 'fill_blank'] }, 'adaptive');
+    const quiz: SceneOutline = { ...scene('planned', 'quiz', ['kp-1']),
+      assessmentPlan: plan, targetDurationSec: 204,
+      quizConfig: { questionCount: 3, questionCountRange: { min: 3, max: 3 },
+        questionTypes: ['single', 'multiple', 'fill_blank'], questionTypePlan: [...plan.questionTypes],
+        difficulty: 'medium', qualityContract: 'grounded-v1', coveragePolicy: 'section-synthesis',
+        minShortAnswerQuestions: 0, maxShortAnswerQuestions: 0 } };
+    const before = structuredClone(quiz);
+    const refreshed = refreshSectionQuizForGeneration(quiz);
+    expect(refreshed).toEqual(quiz);
+    expect(ensureTerminalMasteryAssessment([scene('lesson', 'slide', ['kp-1']), quiz]).at(-1))
+      .toMatchObject({ assessmentPlan: plan, targetDurationSec: 204, quizConfig: quiz.quizConfig });
+    const edited = refreshSectionQuizForGeneration({ ...quiz, quizConfig: { ...quiz.quizConfig!,
+      questionCount: 2, questionTypes: ['multiple'], difficulty: 'hard' } });
+    expect(edited.assessmentPlan?.questionTypes).toEqual(['multiple', 'multiple']);
+    expect(edited.assessmentPlan!.studentActivitySec).toBeGreaterThan(145);
+    expect(edited.targetDurationSec).toBe(204);
+    const deep = refreshSectionQuizForGeneration(quiz, 'constructed-response');
+    expect(deep.assessmentPlan).toMatchObject({ questionTypes: ['short_answer'], studentActivitySec: 135 });
+    expect(deep.quizConfig).toMatchObject({ questionCount: 1, questionTypes: ['short_answer'],
+      minShortAnswerQuestions: 1, maxShortAnswerQuestions: 1 });
+    expect(deep.targetDurationSec).toBe(204);
+    expect(quiz).toEqual(before);
+  });
+
   it("upgrades an old section only when explicitly preparing it for regeneration", () => {
     const old = {
       ...scene("old-check", "quiz", ["kp-1"]),

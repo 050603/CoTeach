@@ -7,6 +7,7 @@ import { hasCompatibleOutlinePlan } from '@/lib/course-generation/generation-sco
 import { bindTeachingManuscript } from '@/lib/course-design/teaching-manuscript';
 import { REFERENCE_LECTURE_TYPOGRAPHY } from './slide-presentation-typography';
 import { PPT_PAGE_PLANNING_CONTRACT } from '@/lib/course-design/ppt-page-planning-contract';
+import { projectPageDisplayGroups } from '@/lib/course-design/page-display-groups';
 
 const group = (id: string, sourcePageId: string, height: number, extra: Partial<SemanticCapacityGroup> = {}): SemanticCapacityGroup => ({
   id, kind: 'text', visibleText: `完整教学点 ${id}`, narrationExpansion: [`解释 ${id}`],
@@ -30,6 +31,47 @@ const assessment = (id: string, groups: SemanticCapacityGroup[], decision: Seman
 });
 
 describe('measured section redistribution', () => {
+  it('redistributes complete semantic labels and comparison rows without restoring the source page on every sibling', () => {
+    const source = outline('source');
+    source.displayGroups = [{ kind: 'labeled-rows', rows: [
+      { label: '难点', content: '同时检查两个必要条件' }, { label: '适用', content: '条件已经确认' },
+    ] }, { kind: 'comparison', subjects: ['方案甲', '方案乙'], rows: [
+      { dimension: '对象', values: ['静态数据', '动态数据'] }, { dimension: '边界', values: ['条件甲', '条件乙'] },
+    ] }];
+    const points = projectPageDisplayGroups(source.displayGroups);
+    source.keyPoints = points;
+    source.teachingBrief!.teachingPlan!.displayGroups = source.displayGroups;
+    source.interactionPlan = { version: 'guided-operation-v1', initialVisibleTargetIds: ['old-task'], stages: [], estimatedOperationSec: 80 };
+    source.teachingBrief!.interactionPlan = source.interactionPlan;
+    const measured = assessment('source', points.map((visibleText, index) => group(`point-${index}`, 'source', 180, { visibleText })), 'page-overflow');
+    const before = structuredClone(source);
+    const pages = rebalanceMeasuredTeachingSection([source], [measured])!;
+    expect(pages).toHaveLength(4);
+    expect(pages.map((page) => page.displayGroups)).toEqual([
+      [{ kind: 'labeled-rows', rows: [{ label: '难点', content: '同时检查两个必要条件' }] }],
+      [{ kind: 'labeled-rows', rows: [{ label: '适用', content: '条件已经确认' }] }],
+      [{ kind: 'comparison', subjects: ['方案甲', '方案乙'], rows: [{ dimension: '对象', values: ['静态数据', '动态数据'] }] }],
+      [{ kind: 'comparison', subjects: ['方案甲', '方案乙'], rows: [{ dimension: '边界', values: ['条件甲', '条件乙'] }] }],
+    ]);
+    for (const page of pages) {
+      expect(projectPageDisplayGroups(page.displayGroups!)).toEqual(page.keyPoints);
+      expect(page.teachingBrief!.teachingPlan!.displayGroups).toEqual(page.displayGroups);
+      expect(page.interactionPlan).toBeUndefined();
+      expect(page.teachingBrief!.interactionPlan).toBeUndefined();
+    }
+    expect(pages.flatMap((page) => page.keyPoints)).toEqual(points);
+    expect(source).toEqual(before);
+  });
+
+  it('keeps unmatched fragments as statements instead of guessing labels from their punctuation', () => {
+    const source = outline('source');
+    source.displayGroups = [{ kind: 'labeled-rows', rows: [{ label: '边界', content: '必须同时确认条件甲和条件乙' }] }];
+    const fragments = ['边界：必须同时确认条件甲', '和条件乙'];
+    const pages = rebalanceMeasuredTeachingSection([source], [assessment('source', fragments.map((visibleText, index) =>
+      group(`fragment-${index}`, 'source', 220, { visibleText })), 'page-overflow')])!;
+    expect(pages.map((page) => page.displayGroups)).toEqual(fragments.map((text) => [{ kind: 'statement', text }]));
+    expect(pages.flatMap((page) => page.keyPoints)).toEqual(fragments);
+  });
   it('redistributes manuscript references without promoting display or stale narration into speech', () => {
     const source = outline('source');
     source.teachingBrief!.manuscript = { sectionId: 'section', segmentIds: ['first', 'oral', 'second'] };
@@ -277,6 +319,29 @@ describe('measured section redistribution', () => {
     return { naturalWidth: text.length * fontSize, height: padding * 2 + lines * fontSize * 1.5,
       lines: Array.from({ length: lines }, () => text) };
   };
+
+  it('measures and paginates structured rows as complete semantic units through the real replanning entry', async () => {
+    const source = outline('source');
+    const rows = ['定义', '场景', '难点', '适用', '边界', '观察', '条件'].map((label, index) => ({
+      label, content: `第${index + 1}项` + '保留完整的事实、必要条件和实际观察结果。'.repeat(9),
+    }));
+    source.displayGroups = [{ kind: 'labeled-rows', rows }];
+    source.keyPoints = ['过时的扁平显示副本'];
+    source.teachingBrief!.teachingPlan!.displayGroups = source.displayGroups;
+    const points = projectPageDisplayGroups(source.displayGroups);
+    const result = await replanMeasuredTeachingSection([source], { measure });
+    expect(result.status).toBe('replanned');
+    if (result.status !== 'replanned') return;
+    expect(result.outlines.length).toBeGreaterThan(1);
+    expect(result.outlines.flatMap((page) => page.keyPoints)).toEqual(points);
+    expect(result.outlines.flatMap((page) => page.displayGroups ?? []).flatMap((group) => group.kind === 'labeled-rows' ? group.rows : [])).toEqual(rows);
+    expect(result.assessments.flatMap((item) => item.groups).filter((group) => group.visibleText).map((group) => group.visibleText)).toEqual(points);
+    for (const page of result.outlines) {
+      expect(projectPageDisplayGroups(page.displayGroups!)).toEqual(page.keyPoints);
+      expect(page.teachingBrief!.teachingPlan!.displayGroups).toEqual(page.displayGroups);
+      expect(page.keyPoints).not.toContain('过时的扁平显示副本');
+    }
+  });
 
   it('fingerprints the shared planning policy while retaining the same teaching assignments and timing', async () => {
     const original = outline('policy');

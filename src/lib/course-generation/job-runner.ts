@@ -36,6 +36,7 @@ import {
   type ClassroomAssetGenerationProgress,
 } from "@openmaic/lib/server/classroom-asset-generation";
 import { reusePersistedSceneAssets } from "@openmaic/lib/server/classroom-asset-recovery";
+import { resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { readClassroom } from "@openmaic/lib/server/classroom-storage";
 import { splitGeneratedClassroom } from "@/lib/openmaic-bridge/server-classroom-split";
 import { linkClassroomToCourse } from "@/lib/openmaic-bridge/course-linker";
@@ -947,6 +948,8 @@ export function applyVersionedOutlinePlanToCourseContent(
             ...sources[0]!, id: outline.id, outlineId: outline.id, title: outline.title,
             type: outline.type as "slide" | "interactive", description: outline.description,
             keyPoints: [...outline.keyPoints], teachingObjective: outline.teachingObjective ?? plan?.purpose ?? sources[0]!.teachingObjective,
+            displayGroups: outline.displayGroups ?? plan?.displayGroups,
+            interactionPlan: outline.type === 'interactive' ? outline.interactionPlan ?? outline.teachingBrief?.interactionPlan : undefined,
             presentationItems: plan?.presentationItems?.map((item) => ({ ...item, nodeIds: [...item.nodeIds] })),
             unitIds: outline.teachingUnitIds ?? [...new Set(sources.flatMap((source) => source.unitIds))],
             knowledgePointIds: outline.knowledgePointIds ?? [...new Set(sources.flatMap((source) => source.knowledgePointIds))],
@@ -1122,11 +1125,13 @@ export function sceneStageAuthoringCheckpointCallbacks(jobId: string, executionI
       }
       return restoreAuthoringResponse({ outline, stage, modelFingerprint, inputFingerprint, checkpoint });
     },
-    onStageAuthoringResponse: async ({ outline, stage, modelFingerprint, inputFingerprint, source, system, prompt, text, complete }) => {
+    onStageAuthoringResponse: async ({ outline, stage, modelFingerprint, inputFingerprint, source, system, prompt, text, complete, outputBudgetPolicy, maxOutputTokens }) => {
       const checkpoint: AuthoringResponseCheckpoint = { schemaVersion: 1, requestScoped: true,
         contractVersion: COURSE_FIRST_PASS_CONTRACT_VERSION, pageKey: outline.id, stage,
         outlineFingerprint: fingerprintSceneOutline(outline), modelFingerprint, inputFingerprint,
         source, text, complete, systemCharacters: system.length, promptCharacters: prompt.length,
+        ...(outputBudgetPolicy ? { outputBudgetPolicy } : {}),
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(stage === 'content' && outline.visualIntent?.diagram
           && (source === 'scene-content' || source.startsWith('slide-visual-')) ? { system, prompt } : {}) };
       const key = requestKey(outline.id, stage, inputFingerprint);
@@ -1576,7 +1581,7 @@ export async function generateAdaptiveBranchResource(
       const generated = await durable?.loadGenerated() ?? await generateClassroom({
         courseTitle: `${course.name} · ${branch.title}`,
         ...teachingContext,
-        ...(durable ? { generationModelString: durable.generationModelString } : {}),
+        ...(durable ? { generationModelString: durable.generationModelString, ...durable.policyPins } : {}),
         sceneOutlines: [sceneOutline],
         enableTTS: true,
       }, {
@@ -1870,7 +1875,9 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
   const executionId = job.executionId;
   if (!executionId) throw new CourseGenerationExecutionLostError();
   const request = job.request as unknown as PersistedCourseGenerationRequest;
-  const generationInput = { ...request };
+  // Resolve absence only at the durable-job boundary. Do not mutate request:
+  // finalization and saved source identities belong to its original JSON.
+  const generationInput = { ...request, ...resolveCourseGenerationPolicyPins(request, 'saved-job') };
   const courseId = generationInput.courseId;
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).courseId;
   delete (generationInput as Partial<PersistedCourseGenerationRequest>).generationScope;
@@ -2565,8 +2572,12 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
         ? savedMindMap as unknown as CourseMindMapCheckpoint : undefined,
       assertExecution: () => assertCourseGenerationExecution(job),
       saveCheckpoint: (state) => saveGenerationCheckpoint(job.id, COURSE_MIND_MAP_STEP, state, { executionId }),
+      onUnavailable: (error) => {
+        log.warn('Supplementary mind map unavailable; saved classroom continues without another authoring call', error);
+        recordQualityDiagnostic('课程思维导图尚未生成，原响应和请求状态已保留，课程主体继续完成。');
+      },
     });
-    courseMindMap.diagnostics.forEach((diagnostic) => recordQualityDiagnostic(`思维导图：${diagnostic}`));
+    courseMindMap?.diagnostics.forEach((diagnostic) => recordQualityDiagnostic(`思维导图：${diagnostic}`));
     const coverStatus = await generateAndPersistCourseCover(
       job,
       courseId,

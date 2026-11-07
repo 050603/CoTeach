@@ -7,7 +7,7 @@ import { fingerprintStageAuthoringInput, restoreAuthoringResponse } from './auth
 import { legacySlideVisualContentFingerprint, previousSlideVisualContentFingerprints, previousSlideVisualRequestFingerprints, previousStoredSlideVisualRequestFingerprints, slideVisualContentFingerprint, slideVisualRequestFingerprint, SLIDE_VISUAL_STRATEGY_VERSION, relationshipLayoutContentFingerprint } from './slide-visual-checkpoints';
 import { restoredComponentAuthoringContract } from '../../../packages/@openmaic/generation/src/restored-component-authoring-contract';
 import { RESTORED_SLIDE_OPERATION } from '@/lib/openmaic/generation/restored-slide-authoring';
-import { RESTORED_SLIDE_PROMPT_VERSION } from '@/lib/openmaic/generation/restored-slide-prompt';
+import { ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION } from '@/lib/openmaic/generation/restored-slide-prompt';
 import { prepareRestoredSlidePrompt } from '@/lib/openmaic/generation/restored-slide-prompt';
 
 const page: SceneOutline = { id: 'page', type: 'slide', title: '支架撤除', description: '', keyPoints: [], order: 0,
@@ -18,6 +18,41 @@ const page: SceneOutline = { id: 'page', type: 'slide', title: '支架撤除', d
   } };
 
 describe('PPT-only visual checkpoint identities', () => {
+  it('keeps literal identities exact and separates adopted display references only where groups exist', () => {
+    const original = fingerprintGenerationValue({ pageInputFingerprint: 'source', slideVisualStrategyVersion: SLIDE_VISUAL_STRATEGY_VERSION });
+    expect(slideVisualContentFingerprint(page, 'source')).toBe(original);
+    expect(slideVisualContentFingerprint(page, 'source', 'legacy-prose-v1')).toBe(original);
+    expect(slideVisualContentFingerprint(page, 'source', 'references-v1')).toBe(original);
+    const grouped = { ...page, displayGroups: [{ kind: 'statement', text: '当前行动改变后续状态。' }] } satisfies SceneOutline;
+    expect(slideVisualContentFingerprint(grouped, 'source', 'legacy-prose-v1')).toBe(original);
+    expect(slideVisualContentFingerprint(grouped, 'source', 'references-v1')).toBe(fingerprintGenerationValue({
+      pageInputFingerprint: 'source', slideVisualStrategyVersion: SLIDE_VISUAL_STRATEGY_VERSION,
+      adoptedDisplayText: 'references-v1', nativePromptVersion: RESTORED_SLIDE_PROMPT_VERSION,
+    }));
+    expect(slideVisualContentFingerprint(grouped, 'source', 'references-v1', 'v8')).toBe(fingerprintGenerationValue({
+      pageInputFingerprint: 'source', slideVisualStrategyVersion: SLIDE_VISUAL_STRATEGY_VERSION,
+      adoptedDisplayText: 'references-v1', nativePromptVersion: ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION,
+    }));
+    expect(slideVisualContentFingerprint(grouped, 'source', 'references-v1', 'v8'))
+      .not.toBe(slideVisualContentFingerprint(grouped, 'source', 'references-v1', 'v9'));
+    expect(slideVisualContentFingerprint(grouped, 'source', 'references-v1', 'v10')).toBe(fingerprintGenerationValue({
+      pageInputFingerprint: 'source', slideVisualStrategyVersion: SLIDE_VISUAL_STRATEGY_VERSION,
+      adoptedDisplayText: 'references-v1', nativePromptVersion: ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION,
+    }));
+    expect(slideVisualContentFingerprint(grouped, 'source', 'references-v1', 'v10'))
+      .not.toBe(slideVisualContentFingerprint(grouped, 'source', 'references-v1', 'v11'));
+    expect(slideVisualContentFingerprint(grouped, 'source', 'references-v1', 'v11')).toBe(fingerprintGenerationValue({
+      pageInputFingerprint: 'source', slideVisualStrategyVersion: SLIDE_VISUAL_STRATEGY_VERSION,
+      adoptedDisplayText: 'references-v1', nativePromptVersion: ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION,
+    }));
+    expect(slideVisualContentFingerprint(grouped, 'source', 'references-v1', 'v11'))
+      .not.toBe(slideVisualContentFingerprint(grouped, 'source', 'references-v1', 'v12'));
+    const briefOnly = { ...page, teachingBrief: { ...page.teachingBrief!, teachingPlan: {
+      ...page.teachingBrief!.teachingPlan!, displayGroups: grouped.displayGroups,
+    } } };
+    expect(slideVisualContentFingerprint(briefOnly, 'source', 'references-v1'))
+      .toBe(slideVisualContentFingerprint(grouped, 'source', 'references-v1'));
+  });
   it('versions only compiled relationship content while replaying the exact pre-alternative paid response', () => {
     const outline: SceneOutline = { ...page, visualIntent: { representation: 'native-diagram', observationGoal: '保留顺序',
       diagram: { topology: 'graph', nodes: [{ id: 'a', label: '观察' }, { id: 'b', label: '结论' }], edges: [{ from: 'a', to: 'b' }] } } };

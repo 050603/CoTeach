@@ -24,6 +24,7 @@ import { buildLanguageText } from './prompt-formatters';
 import { createLogger } from '@openmaic/lib/logger';
 import { REFERENCE_LECTURE_STYLE } from './slide-presentation-typography';
 import { bindRelationshipPresentationToSpeech } from '../relationship-presentation';
+import { addPageTimingPauses } from './activity-gate';
 const log = createLogger('Generation');
 
 /**
@@ -104,6 +105,7 @@ export async function buildSceneFromOutline(
     visionEnabled,
     agents,
     languageDirective: langText,
+    interactiveExecutionPolicy: 'learner-paced-v1',
   });
   if (!content) {
     log.error(`Failed to generate content for: ${outline.title}`);
@@ -250,11 +252,13 @@ function buildCompleteSceneInner(
         type: 'interactive',
         url: '',
         html: content.html,
+        ...(content.initialVisibleTargetIds ? { initialVisibleTargetIds: [...content.initialVisibleTargetIds] } : {}),
+        ...(content.executionPolicy ? { executionPolicy: content.executionPolicy } : {}),
         // Ultra Mode widget fields
         widgetType: content.widgetType,
         widgetConfig: content.widgetConfig,
       },
-      actions,
+      actions: content.executionPolicy ? addPageTimingPauses(outline, actions, content.executionPolicy) : actions,
       createdAt: Date.now(),
       updatedAt: Date.now(),
     };

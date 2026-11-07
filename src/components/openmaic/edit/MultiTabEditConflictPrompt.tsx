@@ -15,6 +15,7 @@ interface MultiTabEditConflictPromptProps {
   readonly open: boolean;
   readonly onDismiss: () => void;
   readonly onOpenChange?: (open: boolean) => void;
+  readonly container?: HTMLElement | null;
 }
 
 /**
@@ -32,12 +33,13 @@ export function MultiTabEditConflictPrompt({
   open,
   onDismiss,
   onOpenChange,
+  container,
 }: MultiTabEditConflictPromptProps) {
   const { t } = useI18n();
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="max-w-sm rounded-2xl p-0 overflow-hidden border-0 shadow-[0_25px_60px_-12px_rgba(0,0,0,0.15)] dark:shadow-[0_25px_60px_-12px_rgba(0,0,0,0.5)]">
+      <AlertDialogContent container={container} className="max-w-sm rounded-2xl p-0 overflow-hidden border-0 shadow-[0_25px_60px_-12px_rgba(0,0,0,0.15)] dark:shadow-[0_25px_60px_-12px_rgba(0,0,0,0.5)]">
         <VisuallyHidden.Root>
           <AlertDialogTitle>{t('edit.multiTab.conflict.title')}</AlertDialogTitle>
         </VisuallyHidden.Root>

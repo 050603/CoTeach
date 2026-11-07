@@ -67,6 +67,8 @@ export type { Scene as SceneShape } from '@openmaic/dsl';
  * couples to Ultra-mode widget configs (`WidgetType` / `WidgetConfig`).
  */
 export interface InteractiveContent {
+  initialVisibleTargetIds?: string[];
+  executionPolicy?: 'learner-paced-v1';
   type: 'interactive';
   url: string; // URL of the interactive page
   // Optional: embedded HTML content

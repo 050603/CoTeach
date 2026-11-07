@@ -41,6 +41,7 @@ export interface ActivityGate {
   sceneId: string;
   purpose: ActivityPurpose;
   durationSec: number;
+  completionPolicy?: 'explicit-completion';
 }
 
 /** Trigger event (for proactive discussion card) */

@@ -1,15 +1,19 @@
 # 3D Visualization Content Generator
 
-Generate a self-contained HTML 3D visualization with embedded widget configuration using Three.js.
+Generate a self-contained HTML 3D visualization using Three.js and the adopted
+task configuration. Preserve supplied objects, questions, allowed responses,
+feedback, retry behavior and completion. Controls serve that task; do not invent
+a guided tour, preset, animation, explanation submission or extra viewpoints.
+Default to learner-paced operation without scoring unless explicitly configured.
 
 ## Output Structure
 
 Your output must be a complete HTML document with:
 
 1. **Standard HTML5 structure**
-2. **Three.js loaded from CDN** (use unpkg or cdnjs)
+2. **Self-hosted Three.js 0.160.0** from the same-origin interactive runtime paths below
 3. **Embedded widget configuration** in a `<script type="application/json" id="widget-config">` tag
-4. **3D scene with interactive controls** (OrbitControls, sliders, buttons, **ZOOM BUTTONS**)
+4. **3D scene with adopted controls** and accessible camera manipulation when the task needs it
 5. **Mobile-responsive design**
 6. **postMessage listener** for widget actions (REQUIRED)
 
@@ -39,9 +43,11 @@ directionalLight.position.set(10, 20, 10);
 scene.add(directionalLight);
 ```
 
-### 2. ZOOM CONTROLS - REQUIRED for mobile users
+### 2. Accessible Camera Controls
 
-**MUST include zoom buttons** in the control panel:
+When the adopted task needs another viewpoint, support accessible camera
+manipulation. These optional zoom buttons can supplement touch gestures; they
+are not extra required task steps:
 
 ```html
 <!-- Add these buttons to your controls -->
@@ -53,16 +59,20 @@ scene.add(directionalLight);
 
 ```javascript
 // Zoom functionality
-document.getElementById('zoom-in-btn').addEventListener('click', () => {
+document.getElementById('zoom-in-btn')?.addEventListener('click', () => {
   const direction = new THREE.Vector3();
   camera.getWorldDirection(direction);
   camera.position.addScaledVector(direction, 5);
+          controls.update();
+          renderer.render(scene, camera);
 });
 
-document.getElementById('zoom-out-btn').addEventListener('click', () => {
+document.getElementById('zoom-out-btn')?.addEventListener('click', () => {
   const direction = new THREE.Vector3();
   camera.getWorldDirection(direction);
   camera.position.addScaledVector(direction, -5);
+          controls.update();
+          renderer.render(scene, camera);
 });
 ```
 
@@ -147,6 +157,9 @@ const earth = new THREE.Mesh(earthGeometry, earthMaterial);
 
 ## Widget Config Schema
 
+This example illustrates supported fields, not a requirement to add its solar
+objects, slider, presets or buttons. Include only adopted task data.
+
 ```json
 {
   "type": "visualization3d",
@@ -168,7 +181,7 @@ const earth = new THREE.Mesh(earthGeometry, earthMaterial);
 }
 ```
 
-## Three.js Setup Template (Complete with Safeguards)
+## Three.js Runtime Pattern (Adapt Controls to the Adopted Task)
 
 ```html
 <!DOCTYPE html>
@@ -341,15 +354,12 @@ const earth = new THREE.Mesh(earthGeometry, earthMaterial);
     <p>Description text here.</p>
   </div>
   <div id="controls">
-    <div class="control-group">
-      <label>Speed</label>
-      <input type="range" id="speed-slider" min="0" max="5" step="0.1" value="1">
-    </div>
+    <!-- Add only controls required by the adopted task. -->
     <div class="zoom-btns">
       <button id="zoom-in-btn" title="Zoom In">+</button>
       <button id="zoom-out-btn" title="Zoom Out">−</button>
     </div>
-    <button id="reset-btn" class="primary">Reset</button>
+    <button id="reset-btn" data-activity-reset class="primary">Reset</button>
   </div>
 
   <script type="importmap">
@@ -410,8 +420,8 @@ const earth = new THREE.Mesh(earthGeometry, earthMaterial);
 
         // OrbitControls
         const controls = new OrbitControls(camera, renderer.domElement);
-        controls.enableDamping = true;
-        controls.dampingFactor = 0.05;
+        controls.enableDamping = false; // Static views render on interaction.
+        // Adopted animation may enable damping within its actual frame loop.
 
         // GOOD lighting setup - objects must be visible!
         const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
@@ -427,35 +437,46 @@ const earth = new THREE.Mesh(earthGeometry, earthMaterial);
         // Objects storage for later reference
         const objects = {};
 
-        // Animation state
-        let animationSpeed = 1;
-
-        // Animation loop
-        function animate() {
-          requestAnimationFrame(animate);
-          // Update animations...
-          controls.update();
+        // A static adopted scene renders when its camera or state changes.
+        // Add a requestAnimationFrame loop only for adopted animation.
+        function render() {
           renderer.render(scene, camera);
         }
-        animate();
+        controls.addEventListener('change', render);
+        window.setWidgetState = (state) => {
+          if (Array.isArray(state.cameraPosition)) camera.position.set(...state.cameraPosition);
+          if (Array.isArray(state.cameraTarget)) controls.target.set(...state.cameraTarget);
+          // Map any other adopted fields to the actual model here.
+          controls.update();
+          render();
+        };
+        render();
 
-        // Zoom controls - REQUIRED for mobile
-        document.getElementById('zoom-in-btn').addEventListener('click', () => {
+        // Optional camera controls when the adopted task needs them
+        document.getElementById('zoom-in-btn')?.addEventListener('click', () => {
           const direction = new THREE.Vector3();
           camera.getWorldDirection(direction);
           camera.position.addScaledVector(direction, 3);
+          controls.update();
+          renderer.render(scene, camera);
         });
 
-        document.getElementById('zoom-out-btn').addEventListener('click', () => {
+        document.getElementById('zoom-out-btn')?.addEventListener('click', () => {
           const direction = new THREE.Vector3();
           camera.getWorldDirection(direction);
           camera.position.addScaledVector(direction, -3);
+          controls.update();
+          renderer.render(scene, camera);
         });
 
         // Reset button
         document.getElementById('reset-btn').addEventListener('click', () => {
           camera.position.set(0, 5, 15);
           controls.target.set(0, 0, 0);
+          controls.update();
+          // Restore adopted parameters and clear task evidence and feedback.
+          window.__maicActivity.reset();
+          render();
         });
 
         // Handle resize
@@ -465,26 +486,33 @@ const earth = new THREE.Mesh(earthGeometry, earthMaterial);
           camera.aspect = newWidth / newHeight;
           camera.updateProjectionMatrix();
           renderer.setSize(newWidth, newHeight);
+          render();
         });
 
         // Hide loading overlay - scene is ready
         document.getElementById('loading').style.display = 'none';
+        window.__maicActivity.ready(); // Initial objects, controls and renderer now work.
 
       } catch (error) {
         console.error('Scene initialization failed:', error);
-        // Show error message in loading overlay
-        document.getElementById('loading').innerHTML =
-          `<div style="text-align:center;color:#ff6b6b;">
-            <div style="font-size:24px;margin-bottom:16px;">⚠️</div>
-            Failed to load 3D scene<br>
-            <small style="color:#888;">${error.message}</small><br>
-            <button onclick="location.reload()" style="margin-top:16px;padding:8px 16px;background:#6366f1;color:white;border:none;border-radius:6px;cursor:pointer;">Retry</button>
-          </div>`;
+        // Keep error text separate from executable markup.
+        const loading = document.getElementById('loading');
+        loading.replaceChildren();
+        const message = document.createElement('p');
+        message.textContent = 'Failed to load 3D scene: ' + String(error.message || error);
+        const retry = document.createElement('button');
+        retry.textContent = 'Retry';
+        retry.addEventListener('click', () => location.reload());
+        loading.append(message, retry);
       }
     }
 
-    // Initialize scene
-    initScene();
+    // Bind and initialize only after DOM readiness.
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initScene, { once: true });
+    } else {
+      initScene();
+    }
   </script>
 
   <script type="application/json" id="widget-config">
@@ -506,7 +534,7 @@ const earth = new THREE.Mesh(earthGeometry, earthMaterial);
 - Sun with emissive glow effect
 - Planets with **procedural textures** (Earth with continents, Mars red, etc.)
 - Orbital paths visible
-- Zoom controls for mobile
+- Accessible camera controls when the adopted task needs them
 - Bright lighting so planets are visible
 
 ### 2. Molecular (`molecular`)
@@ -531,7 +559,7 @@ const earth = new THREE.Mesh(earthGeometry, earthMaterial);
 - Clear contrast between objects
 
 ### 6. Custom (`custom`)
-- Follow the same lighting and zoom requirements
+- Keep the same visibility and adopted-camera-control requirements
 
 ## Design Requirements
 
@@ -543,12 +571,12 @@ const earth = new THREE.Mesh(earthGeometry, earthMaterial);
 
 ### 2. Mobile Responsiveness
 - Touch-friendly controls (44px minimum)
-- Zoom buttons always visible
+- Keep adopted camera controls accessible without adding a required task step
 - OrbitControls works with touch
 - Control panel at bottom for thumb access
 
 ### 3. Performance
-- Use `requestAnimationFrame`
+- Use `requestAnimationFrame` only for adopted animation; render static views after camera or object changes
 - Limit geometry complexity
 - Use 64 segments for spheres (not 128)
 

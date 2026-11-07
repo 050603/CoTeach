@@ -41,6 +41,35 @@ const validOutlines: SceneOutline[] = [
 ];
 
 describe("quick-design resume policy", () => {
+  it('keeps missing saved pins equivalent to the exact previous contract and separates fresh contracts', () => {
+    const legacy = { courseId: 'course', teacherBrief: '同一份确认来源' };
+    const previous = { ...legacy, outputBudgetPolicy: 'course-output-budget-v2',
+      generationPolicyVersion: 'course-first-pass-v35-measured-section-pagination' };
+    const fresh = { ...legacy, outputBudgetPolicy: 'course-output-budget-v3',
+      generationPolicyVersion: 'course-first-pass-v51-manuscript-first-visible-projection' };
+    expect(isSameCourseDesignRequest(legacy, previous)).toBe(true);
+    expect(isSameCourseDesignRequest(legacy, fresh)).toBe(false);
+    expect(isSameCourseDesignRequest(fresh, fresh)).toBe(true);
+  });
+  it('preserves distinct saved50, saved49, saved48 and saved47 identities rather than adopting the fresh51 contract', () => {
+    const base = { courseId: 'course', teacherBrief: '同一份确认来源', outputBudgetPolicy: 'course-output-budget-v3' };
+    const saved48 = { ...base, generationPolicyVersion: 'course-first-pass-v48-consistent-contract-and-draft-continuation' };
+    const saved47 = { ...base, generationPolicyVersion: 'course-first-pass-v47-editable-evidence-and-task-timing' };
+    const saved49 = { ...base, generationPolicyVersion: 'course-first-pass-v49-explicit-evidence-and-visible-task-plan' };
+    const saved50 = { ...base, generationPolicyVersion: 'course-first-pass-v50-scoped-context-and-prerequisite-continuation' };
+    const fresh51 = { ...base, generationPolicyVersion: 'course-first-pass-v51-manuscript-first-visible-projection' };
+    const before = structuredClone([saved50, saved49, saved48, saved47, fresh51]);
+    for (const saved of [saved50, saved49, saved48, saved47]) {
+      expect(isSameCourseDesignRequest(saved, structuredClone(saved))).toBe(true);
+      expect(isSameCourseDesignRequest(saved, fresh51)).toBe(false);
+      expect(isSameCourseDesignRequest(fresh51, saved)).toBe(false);
+    }
+    expect(isSameCourseDesignRequest(saved48, saved47)).toBe(false);
+    expect(isSameCourseDesignRequest(saved47, saved48)).toBe(false);
+    expect(isSameCourseDesignRequest(saved49, saved48)).toBe(false);
+    expect(isSameCourseDesignRequest(saved50, saved49)).toBe(false);
+    expect([saved50, saved49, saved48, saved47, fresh51]).toEqual(before);
+  });
   it('compares the saved first-pass authoring version without adding a default to legacy requests', () => {
     const previous = { courseId: 'course', teacherBrief: '保留首稿', teachingAnimationPolicy: 'teaching-animation-v5' };
     const planned = { ...previous, teachingAnimationAuthoringVersion: 'planned-first-pass-v1' };

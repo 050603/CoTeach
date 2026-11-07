@@ -201,14 +201,42 @@ describe('bounded native render geometry repair', () => {
     await expect(repairNativeRenderOnce(input)).rejects.toBe(error);
     expect(input.aiCall.mock.calls.length).toBeLessThanOrEqual(1);
   });
-  it('rejects a response for a different original as an identity error', async () => {
-    const input = fixture();
-    input.aiCall.mockResolvedValue(JSON.stringify({ baseFingerprint: 'old-draft', edits: [] }));
-    await expect(repairNativeRenderOnce(input)).rejects.toMatchObject({ code: 'NATIVE_RENDER_REPAIR_IDENTITY_MISMATCH' });
+  it.each([null, [], {}, { edits: [] }, { baseFingerprint: 'old-draft', edits: [{ elementId: 'text', top: 400 }] }])
+    ('retains the saved original when the optional patch reports an invalid identity: %j', async (patch) => {
+    const input = fixture(), saved = structuredClone(input.content);
+    input.aiCall.mockResolvedValue(JSON.stringify(patch));
+    const result = await repairNativeRenderOnce(input);
+    expect(result).toMatchObject({ attempted: true, adopted: 'original', content: saved,
+      diagnostics: [expect.stringContaining('未引用正确的原稿')] });
+    expect(result.content).toBe(input.content);
+    expect(input.content).toEqual(saved);
+    expect(input.audit).toHaveBeenCalledOnce();
+    expect(input.aiCall).toHaveBeenCalledOnce();
   });
-  it.each(['', 'not JSON'])('preserves technical errors for an empty or unparseable response', async (response) => {
+  it.each(['valid', 'unparseable'])('rejects an actual original changing during the request even if the patch is %s', async (response) => {
     const input = fixture();
+    input.aiCall.mockImplementation(async (_system, prompt) => {
+      input.content.elements[0]!.top = 100;
+      return response === 'unparseable' ? 'not JSON' : JSON.stringify({
+        baseFingerprint: JSON.parse(prompt).baseFingerprint, edits: [{ elementId: 'text', top: 400 }],
+      });
+    });
+    await expect(repairNativeRenderOnce(input)).rejects.toMatchObject({ code: 'NATIVE_RENDER_REPAIR_IDENTITY_MISMATCH' });
+    expect(input.audit).toHaveBeenCalledOnce();
+  });
+  it.each(['', 'not JSON'])('retains the executable original and its audit after an unusable optional response', async (response) => {
+    const input = fixture();
+    const saved = structuredClone(input.content);
     input.aiCall.mockResolvedValue(response);
-    await expect(repairNativeRenderOnce(input)).rejects.toThrow('unparseable JSON');
+    const result = await repairNativeRenderOnce(input);
+    expect(result).toMatchObject({ attempted: true, adopted: 'original', content: saved,
+      diagnostics: [expect.stringContaining('未返回可解析的 JSON')] });
+    expect(result.content).toBe(input.content);
+    expect(result.initialAudit).toEqual(auditResult(finding('overflow')));
+    expect(result.finalAudit).toBe(result.initialAudit);
+    expect(input.content).toEqual(saved);
+    expect(input.claimAttempt).toHaveBeenCalledOnce();
+    expect(input.aiCall).toHaveBeenCalledOnce();
+    expect(input.audit).toHaveBeenCalledOnce();
   });
 });

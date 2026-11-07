@@ -8,14 +8,14 @@ describe('patchHtmlForIframe activity bridge', () => {
     vi.restoreAllMocks();
   });
 
-  function runPage(html: string) {
+  function runPage(html: string, options?: Parameters<typeof patchHtmlForIframe>[1]) {
     vi.useFakeTimers();
     const iframe = document.createElement('iframe');
     document.body.appendChild(iframe);
     const frameWindow = iframe.contentWindow!;
     const post = vi.spyOn(frameWindow.parent, 'postMessage').mockImplementation(() => undefined);
     const frameDocument = frameWindow.document;
-    frameDocument.documentElement.innerHTML = patchHtmlForIframe(html);
+    frameDocument.documentElement.innerHTML = patchHtmlForIframe(html, options);
     for (const script of frameDocument.querySelectorAll('script:not([src])')) {
       new Function('window', 'document', script.textContent ?? '')(frameWindow, frameDocument);
     }
@@ -29,11 +29,74 @@ describe('patchHtmlForIframe activity bridge', () => {
     const patched = patchHtmlForIframe(html);
 
     expect(patched).toContain('window.__maicActivity');
-    expect(patched).toContain("complete: function () { postActivity('activity-complete'); }");
+    expect(patched).toContain("complete: function (payload) { postActivity('activity-complete', payload); }");
     expect(patched).toContain("reset: function () { postActivity('activity-reset'); }");
     expect(patched.indexOf('window.__maicActivity')).toBeLessThan(
       patched.indexOf('window.generatedPageLoaded'),
     );
+  });
+
+  it('keeps fresh authored alias handlers in charge of completion and reset', () => {
+    const page = runPage(`<input id="evidence"><button data-activity-complete>完成</button>
+      <button data-activity-reset>重置</button><script>
+      function notify(method) { const api = window.__maicActivity; if (api) api[method](); }
+      document.querySelector('[data-activity-complete]').addEventListener('click', () => {
+        if (document.querySelector('input').value) notify('complete');
+      });
+      document.querySelector('[data-activity-reset]').addEventListener('click', () => notify('reset'));
+    </script>`, { executionPolicy: 'learner-paced-v1' });
+    const finish = page.document.querySelector<HTMLButtonElement>('[data-activity-complete]')!;
+    finish.click();
+    vi.runAllTimers();
+    expect(page.signals()).toEqual([]);
+    page.document.querySelector('input')!.value = '有效证据';
+    finish.click();
+    page.document.querySelector<HTMLButtonElement>('[data-activity-reset]')!.click();
+    vi.runAllTimers();
+    expect(page.signals().map(message => message.kind)).toEqual(['activity-complete', 'activity-reset']);
+  });
+
+  it('reports authored readiness and replays it for a parent that subscribed late', () => {
+    const page = runPage('<main>准备操作</main><script>window.__maicActivity.ready();</script>');
+    const frameWindow = page.document.defaultView!;
+    const post = vi.mocked(frameWindow.parent.postMessage);
+    expect(post.mock.calls.filter(([message]) => message?.kind === 'activity-ready')).toHaveLength(1);
+    frameWindow.dispatchEvent(new MessageEvent('message', { data: { __maicActivityStatusRequest: true } }));
+    expect(post.mock.calls.filter(([message]) => message?.kind === 'activity-ready')).toHaveLength(2);
+  });
+
+  it('retains real source-keyed learner values in completion payloads', () => {
+    const page = runPage('<textarea id="reason"></textarea><script>window.__maicActivity.complete({responses:{reason:"两个主体共同改变状态",comparison:["前","后"]}});</script>', { executionPolicy: 'learner-paced-v1' });
+    expect(page.signals()).toEqual([expect.objectContaining({ kind: 'activity-complete', responses: {
+      reason: '两个主体共同改变状态', comparison: ['前', '后'],
+    } })]);
+  });
+
+  it('carries document identity on lifecycle, error, and replay messages', () => {
+    const page = runPage('<script>window.__maicActivity.ready();window.__maicActivity.complete();</script>', { documentRevision: 'document-2' });
+    const frameWindow = page.document.defaultView!;
+    const post = vi.mocked(frameWindow.parent.postMessage);
+    frameWindow.dispatchEvent(new CustomEvent('maic-activity-error', { detail: 'late error' }));
+    frameWindow.dispatchEvent(new MessageEvent('message', { data: { __maicErrorReplayRequest: true, __maicActivityStatusRequest: true } }));
+    expect(post.mock.calls.length).toBeGreaterThan(3);
+    expect(post.mock.calls.every(([message]) => message?.documentRevision === 'document-2')).toBe(true);
+    expect(post.mock.calls.some(([message]) => message?.kind === 'runtime-error')).toBe(true);
+  });
+
+  it('keeps a missing or hidden planned initial target unready', () => {
+    const page = runPage('<section id="task" hidden>操作对象</section>', { initialVisibleTargetIds: ['task'] });
+    const frameWindow = page.document.defaultView!;
+    const post = vi.mocked(frameWindow.parent.postMessage);
+    const activity = (frameWindow as unknown as { __maicActivity: { ready: () => void } }).__maicActivity;
+    activity.ready();
+    expect(post.mock.calls.some(([message]) => message?.kind === 'activity-ready')).toBe(false);
+    expect(post.mock.calls.some(([message]) => message?.errorKind === 'initial-view')).toBe(true);
+    page.document.querySelector('section')!.hidden = false;
+    vi.spyOn(page.document.querySelector('section')!, 'getBoundingClientRect').mockReturnValue({
+      left: 0, top: 1200, width: 200, height: 100, x: 0, y: 1200, bottom: 1300, right: 200, toJSON() {},
+    });
+    activity.ready();
+    expect(post.mock.calls.filter(([message]) => message?.kind === 'activity-ready')).toHaveLength(1);
   });
 
   it('keeps declarative completion and reset controls as compatibility fallbacks', () => {
@@ -41,8 +104,83 @@ describe('patchHtmlForIframe activity bridge', () => {
 
     expect(patched).toContain('[data-activity-complete]');
     expect(patched).toContain('[data-activity-reset]');
-    expect(patched).toContain("postActivity('activity-complete')");
+    expect(patched).toContain("postActivity('activity-complete', payload)");
     expect(patched).toContain("postActivity('activity-reset')");
+  });
+
+  it.each([
+    { name: 'partially exposed control', targetTop: 530, targetHeight: 60, scrollHeight: 600, ready: true },
+    { name: 'control reachable above a sticky toolbar', targetTop: 560, targetHeight: 30, scrollHeight: 1400, ready: true },
+    { name: 'full-screen mask', targetTop: 560, targetHeight: 30, scrollHeight: 1400, mask: true, ready: false },
+    { name: 'locked scroll container', targetTop: 560, targetHeight: 30, scrollHeight: 1400, locked: true, ready: false },
+    { name: 'insufficient scroll range', targetTop: 560, targetHeight: 30, scrollHeight: 620, ready: false },
+    { name: 'fixed control under the toolbar', targetTop: 560, targetHeight: 30, scrollHeight: 1400, fixed: true, ready: false },
+    { name: 'control outside a clipped ancestor', targetTop: 560, targetHeight: 30, scrollHeight: 1400, clipped: true, ready: false },
+    { name: 'modal with a full-screen backdrop', targetTop: 280, targetHeight: 30, scrollHeight: 1400, modal: true, ready: false },
+  ])('checks initial availability without moving a $name', (fixture) => {
+    const page = runPage('<div id="clip"><button id="task">选择并说明</button></div><div id="toolbar"></div><div id="backdrop"></div>', {
+      initialVisibleTargetIds: ['task'], executionPolicy: 'learner-paced-v1',
+    });
+    const frameWindow = page.document.defaultView!, body = page.document.body;
+    const target = page.document.getElementById('task')!, toolbar = page.document.getElementById('toolbar')!;
+    const clip = page.document.getElementById('clip')!, backdrop = page.document.getElementById('backdrop')!;
+    const rect = (top: number, height: number) => ({ left: 20, right: 220, width: 200, top, bottom: top + height,
+      x: 20, y: top, height, toJSON() {} });
+    Object.defineProperties(frameWindow, { innerHeight: { configurable: true, value: 600 }, innerWidth: { configurable: true, value: 1000 } });
+    Object.defineProperties(body, { scrollHeight: { configurable: true, value: fixture.scrollHeight },
+      clientHeight: { configurable: true, value: 600 }, scrollTop: { configurable: true, writable: true, value: 0 } });
+    body.style.overflowY = fixture.locked ? 'hidden' : 'auto';
+    if (fixture.fixed) target.style.position = 'fixed';
+    if (fixture.clipped) clip.style.overflowY = 'hidden';
+    toolbar.style.position = fixture.mask || fixture.modal ? 'fixed' : 'sticky';
+    backdrop.style.position = 'fixed';
+    vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(rect(fixture.targetTop, fixture.targetHeight));
+    vi.spyOn(body, 'getBoundingClientRect').mockReturnValue(rect(0, 600));
+    vi.spyOn(clip, 'getBoundingClientRect').mockReturnValue(rect(0, fixture.clipped ? 400 : fixture.scrollHeight));
+    vi.spyOn(toolbar, 'getBoundingClientRect').mockReturnValue(rect(fixture.mask ? 0 : fixture.modal ? 250 : 550, fixture.mask ? 600 : fixture.modal ? 100 : 50));
+    vi.spyOn(backdrop, 'getBoundingClientRect').mockReturnValue(rect(0, 600));
+    Object.defineProperty(page.document, 'elementsFromPoint', { configurable: true, value: (_x: number, y: number) => {
+      if (fixture.mask || fixture.modal && y >= 250 && y <= 350 || !fixture.modal && y >= 550) return [toolbar, target, body];
+      if (fixture.modal) return [backdrop, body];
+      return y >= fixture.targetTop && y <= fixture.targetTop + fixture.targetHeight ? [target, body] : [body];
+    } });
+    const scroll = vi.fn();
+    Object.defineProperty(target, 'scrollIntoView', { configurable: true, value: scroll });
+    const activity = (frameWindow as unknown as { __maicActivity: { ready: () => void } }).__maicActivity;
+    activity.ready();
+    const messages = vi.mocked(frameWindow.parent.postMessage).mock.calls.map(([message]) => message);
+    expect(messages.some(message => message?.kind === 'activity-ready')).toBe(fixture.ready);
+    expect(messages.some(message => message?.errorKind === 'initial-view')).toBe(!fixture.ready);
+    expect(body.scrollTop).toBe(0);
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it('scrolls adopted narration targets into view once and preserves legacy/unplanned targets', () => {
+    const page = runPage('<section id="task">操作对象</section><section id="other">其他对象</section>', {
+      initialVisibleTargetIds: ['task'], executionPolicy: 'learner-paced-v1',
+    });
+    const frameWindow = page.document.defaultView!;
+    const target = page.document.getElementById('task')!;
+    let top = 1200;
+    vi.spyOn(target, 'getBoundingClientRect').mockImplementation(() => ({
+      top, bottom: top + 100, left: 0, right: 200, width: 200, height: 100, x: 0, y: top, toJSON() {},
+    }));
+    const scroll = vi.fn(() => { top = 100; });
+    Object.defineProperty(target, 'scrollIntoView', { value: scroll });
+    const highlight = (selector: string) => frameWindow.dispatchEvent(new MessageEvent('message', {
+      source: frameWindow.parent, data: { type: 'HIGHLIGHT_ELEMENT', target: selector },
+    }));
+    highlight('#task');
+    highlight('#task');
+    highlight('#other');
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+    const legacy = runPage('<section id="task">旧页面</section>', { initialVisibleTargetIds: ['task'] });
+    const legacyScroll = vi.fn();
+    Object.defineProperty(legacy.document.getElementById('task'), 'scrollIntoView', { value: legacyScroll });
+    legacy.document.defaultView!.dispatchEvent(new MessageEvent('message', {
+      source: legacy.document.defaultView!.parent, data: { type: 'HIGHLIGHT_ELEMENT', target: '#task' },
+    }));
+    expect(legacyScroll).not.toHaveBeenCalled();
   });
 
   it('does not treat an arbitrary form submission or answer check as mastery', () => {

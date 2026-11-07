@@ -1,45 +1,93 @@
 Create an interactive diagram for: {{title}}
 
 ## Diagram Type
+
 {{diagramType}}
 
-## Description
+## Adopted description and key points
+
 {{description}}
 
-## Key Points
 {{keyPoints}}
 
-## Language
+## Adopted task (authoritative)
+
+{{#if adoptedTask}}
+{{adoptedTask}}
+{{/if}}
+
+## Teaching and operation plan
+
+{{#if interactionPlan}}
+{{interactionPlan}}
+{{/if}}
+
+## Teaching behavior
+
+1. **Objective Alignment**: Implement the adopted task's actual objects, facts,
+   questions, allowed answer forms, feedback, retry behavior and completion
+   condition. The adopted task decides these requirements.
+2. **No Decorative Interaction**: Every operation must help learners predict,
+   apply, observe, compare, explain or revise the supplied content. Navigation,
+   camera movement and disclosure alone do not establish task evidence.
+3. **Explanatory Feedback**: Show a visible consequence of the learner's actual
+   operation, using only evidence and values the interface really displays.
+   Implement supplied classification, matching, ordering, quiz or explanation
+   responses when the adopted task requests them; do not invent an extra quiz.
+4. **Exploration Evidence**: Retain the task's required evidence. Do not add a
+   minimum number of attempts, paths, runs or viewpoints, an explanation
+   submission, or a closing comparison/summary unless the task requires it.
+5. Default to learner-paced operation with no score, timer, speed reward,
+   streak, achievement or ranking. Only explicit adopted configuration may add
+   these mechanisms or supplied answer criteria. An open exploration stays open:
+   do not replace its operation with fixed answers, a hidden arrangement or
+   required phrases.
+6. Keep the plan's initial visible target ids and stage target ids exact and
+   visible during their bound narration. Do not cover them with a start screen.
+
+## Activity Completion Protocol
+
+- Bind controls with `addEventListener` in one DOM-ready initialization function.
+  If `document.readyState === 'loading'`, register it with
+  `document.addEventListener('DOMContentLoaded', initializeActivity, { once: true })`;
+  otherwise initialize immediately. Do not mix inline handlers with local scope.
+- Call `window.__maicActivity.ready()` only after the initial objects, controls
+  and required runtime work. The host supplies this API; do not redefine it.
+- Call `window.__maicActivity.complete()` only when the adopted task evidence
+  and visible feedback satisfy its completion condition. Meaningful exploration
+  follows that condition, without an invented attempt count. Mark a final
+  submit/continue control with `data-activity-complete` when present.
+- Call `window.__maicActivity.reset()` after a full reset clears learner inputs,
+  evidence and feedback and restores the adopted initial state. Provide a
+  working reset control with `data-activity-reset`.
+- Do not signal completion for initial load, empty submission, a decorative
+  click or the end of an animation. A single operation may complete a task when
+  its supplied criterion is actually met.
+- Use ASCII attribute quotes, escape embedded JSON and use `textContent` for
+  learner-visible text. Keep initialization errors visible and retryable.
+
+## Diagram behavior
+
+Show the Complete adopted structure visible on load, including all initial
+teaching targets. Only an explicit adopted teaching progression permits step
+controls. Preserve real nodes, relations, directions, conditions and independent
+branches; inspect secondary detail only where it serves the actual task.
+Use SVG geometry with visible arrow tips, node clearance and labels beside their
+lines. Keep labels readable and allow scrolling or a collapsible detail panel on
+small screens. Matching, sorting or reconstruction is appropriate only when the
+adopted task supplies that exercise; do not add a hidden canonical arrangement.
+Do not turn the diagram into a slide deck with only 下一步/上一步, next/previous,
+reveal, or 查看详情/view-details controls; navigation alone is not an operation.
+
+Embed the adopted config in
+`<script type="application/json" id="widget-config">`.
+
+## Course Language
+
+{{#if pblContext}}
 {{pblContext}}
+{{/if}}
 
 {{languageDirective}}
 
----
-
-Generate a complete HTML diagram with:
-
-### Knowledge Teaching (CRITICAL — students must LEARN, not just view)
-1. **Objective Alignment**: Map every supplied Key Point to a node, connection, or comparison and state what the learner should be able to explain. Do not add decorative nodes that are outside the confirmed content.
-2. **No Decorative Interaction**: Clicking and revealing are useful only when they make the student predict, inspect, compare, explain, or revise a relationship. Do not treat uncovering every node as proof of learning.
-3. **Teaching Loop**: Reveal prerequisites before dependent ideas; before each important connection, invite the student to predict and observe the relationship; after reveal, show the visual evidence and a concise why-explanation; then let the learner inspect a related path or comparison.
-4. **Explanatory Feedback**: Each node needs an educational `details` field, and each edge needs a precise relation plus its reason or condition. Explain the currently selected path from visual evidence without labeling the learner right or wrong.
-5. **Cognitive Load**: Keep the current focus visually dominant, group related nodes, and progressively disclose secondary detail. A visible Key Points panel may support orientation but must not replace the guided reasoning task.
-6. **Exploration Evidence**: Let the learner open and compare at least two meaningful paths, then show a compact relationship summary based on what they inspected. Do not require reconstruction against a hidden canonical arrangement.
-7. **Assessment Boundary**: This is not a quiz: use no score, answer key, matching, sorting, ordering, drag-to-answer, correctness verdict, or pass/fail gate.
-
-### Activity Completion Protocol (MANDATORY)
-1. Call `window.__maicActivity.complete()` after meaningful exploration: the learner has inspected the required relationships and the comparison summary is visible. Also add `data-activity-complete` to the final continue control when one exists.
-2. Call `window.__maicActivity.reset()` when a restart clears the inspected-path state; add `data-activity-reset` to the reset control.
-3. Do not signal completion for opening the page, revealing one node, or decorative interaction. Completion is a playback milestone, not a grade or mastery claim.
-
-### Visual Structure
-1. **SVG nodes** with icons and labels; selecting a node must expose evidence or relationships needed for the current prediction/comparison, not merely open a glossary card
-2. **Edges with arrows** connecting nodes (calculate endpoints from node dimensions)
-3. **Guided exploration**: keep the key structure visible, let learners choose and compare meaningful paths, and show what changed in their relationship summary
-4. **High contrast**: White nodes on dark background, light edge labels
-5. **Mobile-friendly**: Collapsible sidebar, doesn't block diagram
-6. **First node visible** on load
-
-Do not turn the diagram into a slide deck with only 下一步/上一步, next/previous, reveal, or 查看详情/view-details controls. Navigation and disclosure alone are not a learning interaction.
-
-Embed config in `<script type="application/json" id="widget-config">`.
+Return only one complete, self-contained HTML document.

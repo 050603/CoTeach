@@ -1,13 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { GeneratedSlideContent, SceneOutline } from '../types/generation';
 import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-types';
-import { bindRestoredSlideSources, restoredSlideDisplayDiagnostics } from './restored-slide-authoring';
+import { adoptedReferenceDiagnostics, bindRestoredSlideSources, restoredSlideDisplayDiagnostics } from './restored-slide-authoring';
 import { generateOpenMaicBaselineContent } from './openmaic-baseline';
-import { RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
+import { ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION, prepareRestoredSlidePrompt, RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
 import { generateSpokenTeachingBlueprint } from '@/lib/course-design/teaching-section-authoring';
 import { teachingBlueprintToOutlines, type TeachingBlueprintInput } from '@/lib/course-design/teaching-blueprint';
 import { indexGenerationReferenceDocument } from '@/lib/course-design/reference-source-context';
 import { pageOriginalTeachingSources } from './source-grounding';
+import { pageDisplayGroupCatalog, projectPageDisplayGroups } from '@/lib/course-design/page-display-groups';
+import { createCourseOutputBudget } from './course-output-budget';
+import type { SemanticPageCapacityAssessment } from './semantic-page-capacity';
 
 const text = (value: string): GeneratedSlideContent => ({ elements: [{ type: 'text', id: 'body',
   left: 80, top: 140, width: 840, height: 100, rotate: 0, content: `<p>${value}</p>`,
@@ -17,6 +20,367 @@ const nativeContext = (prompt: string) => JSON.parse(prompt.split('## Current ad
   .split('\nSource passages and course metadata')[0]!);
 
 describe('restored native display compatibility', () => {
+  it('makes complete labeled conditions mandatory in native10 and binds their exact compiler-owned visible paragraphs', async () => {
+    const groups: NonNullable<SceneOutline['displayGroups']> = [{ kind: 'statement', text: '先观察，再检查条件。' },
+      { kind: 'labeled-rows', rows: [{ label: '判断标准', content: '不能结合，或者结合后不能延续，都符合条件。' },
+        { label: '作用边界', content: '条件甲可能改变结果；但只有条件乙出现，才标志结论成立。' }] }];
+    const page: SceneOutline = { id: 'required-conditions', type: 'slide', title: '比较后检查条件', description: '',
+      displayGroups: groups, keyPoints: projectPageDisplayGroups(groups), order: 0,
+      audience: 'student', generationPurpose: 'knowledge-teaching' };
+    const raw = JSON.stringify({ elements: [{ ...text('').elements[0], left: 60, width: 400,
+      contentRef: 'display-group-1-statement' }] });
+    const call = vi.fn(async (_system: string, _prompt: string) => raw);
+    const result = await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true,
+      adoptedDisplayText: 'references-v1', nativePromptVersion: 'v10', textMeasure: async (input) => ({
+        naturalWidth: input.text.length * input.fontSize, height: 48, lines: [input.text] }) }) as GeneratedSlideContent;
+    expect(call).toHaveBeenCalledOnce();
+    expect(call.mock.calls[0]![1]).toContain('Required complete display units');
+    const owner = result.elements.find(({ id }) => id === `${page.id}-adopted-units`)!;
+    expect(owner.type).toBe('text'); if (owner.type !== 'text') throw new Error('Expected an editable required-unit owner');
+    expect(owner.content).toContain(groups[1].kind === 'labeled-rows' ? groups[1].rows[0].content : 'missing');
+    expect(owner.content).toContain('但只有条件乙出现，才标志结论成立');
+    expect(result.contentBindings).toContainEqual({ sourceContentId: 'display-group-2-row-1', elementId: owner.id });
+    expect(result.contentBindings).toContainEqual({ sourceContentId: 'display-group-2-row-2', elementId: owner.id });
+    expect(result.qualityDiagnostics ?? []).not.toContainEqual(expect.stringContaining('Adopted display row missing:'));
+  });
+  it('selects the archived native8 request explicitly while native9 keeps the same adopted fields and one content call', async () => {
+    const groups: NonNullable<SceneOutline['displayGroups']> = [{ kind: 'statement', text: '完整采用的显示正文。' }];
+    const page: SceneOutline = { id: 'native-version-pin', type: 'slide', title: '采用正文', description: '',
+      keyPoints: projectPageDisplayGroups(groups), displayGroups: groups, order: 0,
+      audience: 'student', generationPurpose: 'knowledge-teaching' };
+    const response = JSON.stringify({ elements: [{ ...text('').elements[0], contentRef: 'display-group-1-statement' }] });
+    const requests = [], drafts = [];
+    for (const nativePromptVersion of ['v8', 'v9'] as const) {
+      const call = vi.fn(async (_system: string, _prompt: string) => response);
+      drafts.push(await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true,
+        adoptedDisplayText: 'references-v1', nativePromptVersion,
+        textMeasure: async (input) => ({ naturalWidth: 100, height: 48, lines: [input.text] }) }));
+      expect(call).toHaveBeenCalledOnce();
+      const [system, prompt] = call.mock.calls[0]!;
+      requests.push(prepareRestoredSlidePrompt(system, prompt));
+    }
+    expect(requests[0].system).toContain(`## ${ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION}`);
+    expect(requests[0].system).toContain('Select a concise accurate annotation only if helpful');
+    expect(requests[1].system).toContain(`## ${ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION}`);
+    expect(requests[1].system).not.toContain('Select a concise accurate annotation only if helpful');
+    expect(requests[1].prompt).toBe(requests[0].prompt);
+    expect(drafts[1]).toEqual(drafts[0]);
+  });
+  it('recognizes only a complete adopted title independently of native roles, IDs, positions and body references', () => {
+    const title = '条件 x < y | x ≥ 0 & y ≠ 0';
+    const slot = (id: string, html: string) => ({ ...text('').elements[0], id, left: 250, top: 300, content: html });
+    const content: GeneratedSlideContent = { elements: [
+      slot('arbitrary-id', '<p>条件&nbsp;x &lt; y &#124; x &ge; 0 &amp; y &ne; 0</p>'),
+      { id: 'shape-label', type: 'shape', left: 500, top: 350, width: 400, height: 60, rotate: 0,
+        viewBox: [400, 60], path: 'M0 0 L400 0 L400 60 L0 60 Z', fill: '#FFFFFF', fixedRatio: false,
+        text: { content: '<p>条件 x &lt; y | x ≥ 0 &amp; y ≠ 0</p>', defaultFontName: 'Noto Sans SC', defaultColor: '#334155', align: 'middle' } },
+      slot('text_title', '<p>分类依据与三类问题的基本界定</p>'),
+      slot('prefix-with-extra-fact', `<p>条件 x &lt; y | x ≥ 0 &amp; y ≠ 0；所有条件都成立。</p>`),
+      slot('changed-inequality', '<p>条件 x &gt; y | x ≥ 0 &amp; y ≠ 0</p>'),
+    ] };
+    const original = structuredClone(content);
+    const diagnostics = adoptedReferenceDiagnostics(content, [], [], undefined, title);
+    expect(diagnostics).not.toContainEqual(expect.stringContaining('arbitrary-id'));
+    expect(diagnostics).not.toContainEqual(expect.stringContaining('shape-label'));
+    for (const id of ['text_title', 'prefix-with-extra-fact', 'changed-inequality']) {
+      expect(diagnostics).toContainEqual(expect.stringContaining(`Unbound native teaching text: ${id};`));
+    }
+    expect(adoptedReferenceDiagnostics({ elements: [slot('no-authority', '<p>条件 x &lt; y | x ≥ 0 &amp; y ≠ 0</p>')] }, []))
+      .toContainEqual(expect.stringContaining('Unbound native teaching text: no-authority;'));
+    expect(content).toEqual(original);
+  });
+
+  it.each(['references-v1', 'legacy-prose-v1'] as const)('passes the adopted page title through the actual %s authoring entrance', async (mode) => {
+    const groups: NonNullable<SceneOutline['displayGroups']> = [{ kind: 'statement', text: '按问题结构分类。' }];
+    const page: SceneOutline = { id: 'adopted-title', type: 'slide', title: '两个维度，三类决策问题',
+      description: '真实标题不必重新进入正文目录', displayGroups: groups, keyPoints: projectPageDisplayGroups(groups),
+      audience: 'student', generationPurpose: 'knowledge-teaching', order: 0 };
+    const source = { elements: [{ ...text(page.title).elements[0], id: 'title-with-no-role', top: 50 },
+      { ...text('分类依据与三类问题的基本界定').elements[0], id: 'text_subtitle', top: 250 },
+      { ...text('按问题结构分类。').elements[0], id: 'adopted-body', top: 380,
+        ...(mode === 'references-v1' ? { contentRef: 'display-group-1-statement' } : {}) }], components: [] };
+    const call = vi.fn(async () => JSON.stringify(source));
+    const result = await generateOpenMaicBaselineContent(page, call, { adoptedDisplayText: mode, componentAuthoring: true,
+      textMeasure: async (input) => ({ naturalWidth: input.text.length * input.fontSize, height: 48, lines: [input.text] }),
+    }) as GeneratedSlideContent;
+    expect(call).toHaveBeenCalledOnce();
+    expect(result.elements.find((element) => element.id === 'title-with-no-role')).toMatchObject({ content: `<p>${page.title}</p>` });
+    expect(result.qualityDiagnostics ?? []).not.toContainEqual(expect.stringContaining('Unbound native teaching text: title-with-no-role;'));
+    if (mode === 'references-v1') {
+      expect(result.qualityDiagnostics).toContainEqual(expect.stringContaining('Unbound native teaching text: text_subtitle;'));
+    } else expect(result.qualityDiagnostics ?? []).not.toContainEqual(expect.stringContaining('Unbound native teaching text:'));
+  });
+
+  it.each([
+    ['references-v1', 'media-side', true, true, 622],
+    ['references-v1', 'media-stacked', true, true, 336],
+    ['references-v1', 'media-side', false, true, 510],
+    ['references-v1', 'media-side', true, false, 510],
+    ['legacy-prose-v1', 'media-side', true, true, 510],
+  ] as const)('adopts measured diagram placement only for a fitting new reference plan: %s/%s/%s/%s', async (mode, kind, fits, hasAssessment, expectedLeft) => {
+    const groups: NonNullable<SceneOutline['displayGroups']> = [{ kind: 'statement', text: '选择动作后观察真实反馈。' }];
+    const page: SceneOutline = { id: 'reserved-page', type: 'slide', title: '观察反馈', description: '观察反馈的先后顺序',
+      keyPoints: projectPageDisplayGroups(groups), displayGroups: groups, order: 0,
+      audience: 'student', generationPurpose: 'knowledge-teaching',
+      visualIntent: { representation: 'native-diagram', observationGoal: '观察动作和反馈', diagram: {
+        topology: 'sequence', nodes: [{ id: 'action', label: '选择动作' }, { id: 'feedback', label: '观察反馈' }],
+        edges: [{ from: 'action', to: 'feedback' }],
+      } } };
+    const assessment: SemanticPageCapacityAssessment = { schemaVersion: 1,
+      planningVersion: 'semantic-page-capacity-v5-adopted-references', outlineId: page.id, sourcePageId: page.id,
+      decision: 'fits', reason: 'Measured complete page', measurementMode: 'provided-measure-v1', groups: [], layouts: [],
+      selectedLayout: { kind, fits, mediaWidth: 328, columnWidths: [560], bodyFontSize: 16,
+        usedHeight: 300, availableHeight: 386.5 } };
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({ elements: text('首轮页面布局').elements }));
+    await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true, adoptedDisplayText: mode,
+      ...(hasAssessment ? { pageCapacityAssessment: assessment } : {}),
+      textMeasure: async (input) => ({ height: 48, lines: [input.text], naturalWidth: Math.min(input.width, input.text.length * 10) }),
+    });
+    expect(call).toHaveBeenCalledOnce();
+    const match = call.mock.calls[0][1].match(/HOST_RESERVED_DIAGRAM_RECTANGLE: (\{[^}]+\})/u);
+    expect(match).not.toBeNull();
+    const reserved = JSON.parse(match![1]) as { left: number; top: number; width: number; height: number };
+    if (expectedLeft === 336) expect(reserved.left + reserved.width / 2).toBe(500);
+    else if (expectedLeft === 622) {
+      expect(reserved.left).toBeGreaterThanOrEqual(622);
+      expect(reserved.left + reserved.width).toBeLessThanOrEqual(950);
+    } else expect(reserved.left).toBe(expectedLeft);
+    if (mode === 'references-v1' && fits && hasAssessment) {
+      expect(reserved.width).toBeLessThanOrEqual(328);
+      if (kind === 'media-stacked') expect(reserved.top + reserved.height).toBe(512.5);
+    }
+  });
+
+  it('compiles the adopted statement and real comparison cells before measurement without a second wording decision', async () => {
+    const adoptedStatement = '行动与后续状态之间出现依赖。';
+    const groups: NonNullable<SceneOutline['displayGroups']> = [
+      { kind: 'statement', text: adoptedStatement },
+      { kind: 'labeled-rows', rows: [{ label: '自问三', content: '最终评价何时得到？' }] },
+      { kind: 'comparison', subjects: ['单步', '序贯'], rows: [{ dimension: '时序依赖', values: ['无', '强'] }] },
+    ];
+    const catalog = pageDisplayGroupCatalog(groups);
+    const rowGroup = catalog.groups[1];
+    const comparisonGroup = catalog.groups[2];
+    if (rowGroup.kind !== 'labeled-rows' || comparisonGroup.kind !== 'comparison') throw new Error('Expected explicit semantic groups');
+    const row = rowGroup.rows[0];
+    const comparison = comparisonGroup.rows[0];
+    const page: SceneOutline = { id: 'exact-page', type: 'slide', title: '比较决策结构', description: '根据共同维度比较',
+      keyPoints: projectPageDisplayGroups(groups), displayGroups: groups, order: 0,
+      audience: 'student', generationPurpose: 'knowledge-teaching',
+      teachingBrief: { schemaVersion: 1, pptPlanningVersion: 'joint-native-pages-4615-v1',
+        explanation: '', examples: [], conditions: [], evidence: [], assessmentFocus: '' } };
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({ elements: [
+      { ...text('行动依赖后续状态。').elements[0], id: 'statement', height: 65,
+        contentRef: catalog.content[0].id, emphasis: [{ text: '后续状态', color: '#C62828' }] },
+      { ...text('替换前的两段').elements[0], id: 'question', top: 220, height: 90,
+        contentRef: row.rowRef },
+      { type: 'table', id: 'comparison', left: 80, top: 340, width: 840, height: 100,
+        colWidths: [1, 1, 1], cellMinHeight: 40, data: [
+          [{ id: 'nav', text: '比较维度' }, ...comparisonGroup.subjectRefs.map((contentRef) => ({ contentRef }))],
+          [comparison.dimensionRef, ...comparison.valueRefs].map((contentRef) => ({ contentRef })),
+        ] },
+    ], components: [] }));
+    const measure = vi.fn(async (input: { width: number; text: string }) => ({ width: input.width,
+      height: 48, lines: [input.text], naturalWidth: Math.min(input.width, input.text.length * 16) }));
+    const generated = await generateOpenMaicBaselineContent(page, call, {
+      componentAuthoring: true, adoptedDisplayText: 'references-v1', textMeasure: measure,
+    }) as GeneratedSlideContent;
+    expect(call).toHaveBeenCalledOnce();
+    const [system, prompt] = call.mock.calls[0]!;
+    expect(system).toContain(`## ${RESTORED_SLIDE_PROMPT_VERSION}`);
+    expect(system).toContain('host owns the adopted point text');
+    expect(system).toContain('Atomic catalog ids identify semantic fields, not boxes');
+    expect(system).not.toContain('They do not prescribe boxes, counts, coordinates or immutable wording');
+    expect(system).not.toContain('Condense wording while preserving semantic groups');
+    expect(system).not.toContain('will reject the response');
+    expect(nativeContext(prompt).displayGroupReferences).toEqual(catalog.groups);
+    const provider = prepareRestoredSlidePrompt(system, prompt);
+    expect(provider.prompt.split(adoptedStatement)).toHaveLength(2);
+    expect(nativeContext(provider.prompt)).not.toHaveProperty('displayResponsibilities');
+    expect(nativeContext(provider.prompt)).not.toHaveProperty('displayGroups');
+    expect(nativeContext(provider.prompt).displayResponsibilityRefs).toEqual(catalog.content.map((item) => item.id));
+    expect(nativeContext(provider.prompt).displayGroupReferences).toEqual(catalog.groups);
+    expect(prepareRestoredSlidePrompt(provider.system, provider.prompt)).toEqual(provider);
+    const statement = generated.elements.find((element) => element.id === 'statement');
+    expect(statement?.type === 'text' && statement.content).toContain('行动与');
+    expect(statement?.type === 'text' && statement.content).toContain('<span style="color:#C62828;font-weight:700">后续状态</span>');
+    expect(statement?.type === 'text' && statement.content).toContain('之间出现依赖。');
+    expect(statement?.type === 'text' && statement.content).not.toContain('行动依赖后续状态');
+    const table = generated.elements.find((element) => element.type === 'table');
+    expect(table?.type === 'table' && table.data.map((row) => row.map((cell) => cell.text))).toEqual([
+      ['比较维度', '单步', '序贯'], ['时序依赖', '无', '强'],
+    ]);
+    expect(new Set(generated.contentBindings!.map((binding) => binding.sourceContentId)))
+      .toEqual(new Set(catalog.content.filter((item) => ![row.labelRef, row.contentRef].includes(item.id)).map((item) => item.id)));
+    expect(generated.qualityDiagnostics ?? []).not.toContainEqual(expect.stringContaining('Adopted display reference missing'));
+    expect(measure.mock.calls.some(([input]) => input.text.includes(adoptedStatement))).toBe(true);
+    expect(page.displayGroups).toEqual(groups);
+    const legacyCall = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({ elements: text('原作者首稿').elements }));
+    await generateOpenMaicBaselineContent(page, legacyCall, { componentAuthoring: true,
+      adoptedDisplayText: 'legacy-prose-v1', textMeasure: measure });
+    const [oldSystem, oldPrompt] = legacyCall.mock.calls[0]!;
+    for (const thinking of [undefined, { mode: 'disabled' as const }, { mode: 'enabled' as const, budgetTokens: 36_000 }]) {
+      const budget = createCourseOutputBudget({ resource: 'slide', thinking, modelOutputWindow: 393_216 });
+      expect(budget(system, prompt)).toBeGreaterThanOrEqual(budget(oldSystem, oldPrompt));
+    }
+  });
+
+  it('keeps a usable literal draft and truthful missing-reference diagnostics without guessing optional provenance', async () => {
+    const groups: NonNullable<SceneOutline['displayGroups']> = [{ kind: 'statement', text: '行动与后续状态之间出现依赖。' }];
+    const page: SceneOutline = { id: 'missing-reference', type: 'slide', title: '决策结构', description: '观察行动与状态',
+      keyPoints: projectPageDisplayGroups(groups), displayGroups: groups, order: 0,
+      audience: 'student', generationPurpose: 'knowledge-teaching' };
+    const call = vi.fn(async () => JSON.stringify({ elements: [{ ...text('行动依赖后续状态。').elements[0],
+      sourceContentIds: ['display-group-1-statement'] }], components: [] }));
+    const result = await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true,
+      adoptedDisplayText: 'references-v1', textMeasure: async (input) => ({ width: input.width,
+        height: 48, lines: [input.text], naturalWidth: Math.min(input.width, input.text.length * 16) }) }) as GeneratedSlideContent;
+    expect(call).toHaveBeenCalledOnce();
+    expect(result.elements.some((element) => element.type === 'text' && element.content.includes('行动依赖后续状态'))).toBe(true);
+    expect(result.contentBindings ?? []).toEqual([]);
+    expect(result.qualityDiagnostics).toContainEqual(expect.stringContaining('Adopted display reference missing: display-group-1-statement'));
+    expect(result.qualityDiagnostics).toContainEqual(expect.stringContaining('Unbound native teaching text: body'));
+    expect(JSON.stringify(result.elements)).not.toContain('行动与后续状态之间出现依赖。');
+  });
+
+  it.each(['unplanned-graph', 'unplanned-annotation', 'planned-annotation', 'legacy-unplanned-graph'] as const)(
+    'retains executable graphs while enforcing only the new adopted boundary: %s', async (variant) => {
+      const groups: NonNullable<SceneOutline['displayGroups']> = [{ kind: 'statement', text: '当前行动影响后续状态。' }];
+      const catalog = pageDisplayGroupCatalog(groups);
+      const planned = variant === 'unplanned-annotation' || variant === 'planned-annotation';
+      const annotation = variant === 'unplanned-annotation' ? '当前行动依赖尚未出现的后续状态。' : '先行动，再观察后续状态。';
+      const diagram = { topology: 'graph' as const,
+        nodes: [{ id: 'action', label: '当前行动' }, { id: 'state', label: '后续状态' }],
+        edges: [{ from: 'action', to: 'state', label: '影响' }],
+        ...(variant === 'planned-annotation' ? { annotation } : {}),
+      };
+      const page: SceneOutline = { id: `boundary-${variant}`, type: 'slide', title: '行动与反馈',
+        description: '区分采用的关系和额外生成的断言', keyPoints: projectPageDisplayGroups(groups),
+        displayGroups: groups, order: 0, audience: 'student', generationPurpose: 'knowledge-teaching',
+        ...(planned ? { visualIntent: { representation: 'native-diagram' as const, observationGoal: '观察行动和状态', diagram } } : {}),
+      };
+      const call = vi.fn(async () => JSON.stringify({ elements: [{ ...text('占位').elements[0],
+        left: 50, width: 400, height: 60, contentRef: catalog.content[0].id }], components: [
+        { type: 'diagram', left: 50, top: 250, width: 900, height: 240, ...diagram, annotation },
+      ] }));
+      const result = await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true,
+        adoptedDisplayText: variant === 'legacy-unplanned-graph' ? 'legacy-prose-v1' : 'references-v1',
+        textMeasure: async (input) => ({ naturalWidth: [...input.text].length * input.fontSize,
+          height: 2 * input.padding + input.fontSize * input.lineHeight, lines: [input.text] }),
+      }) as GeneratedSlideContent;
+      expect(call).toHaveBeenCalledOnce();
+      expect(result).not.toBeNull();
+      const region = result.relationshipPresentation?.regions[0];
+      expect(region?.nodes).toEqual(diagram.nodes);
+      expect(region?.edges.map(({ from, to, label }) => ({ from, to, label }))).toEqual(diagram.edges);
+      const annotationBinding = result.contentBindings?.find((binding) => binding.sourceContentId === 'diagram-annotation');
+      expect(annotationBinding).toBeDefined();
+      const annotationElement = result.elements.find((element) => element.id === annotationBinding?.elementId);
+      expect(annotationElement?.type === 'text' ? annotationElement.content : annotationElement?.type === 'shape' ? annotationElement.text?.content : '')
+        .toContain(annotation);
+      if (variant === 'unplanned-graph') {
+        expect(result.qualityDiagnostics).toContainEqual(expect.stringContaining('Unadopted native diagram:'));
+        expect(result.qualityDiagnostics).toContainEqual(expect.stringContaining('Unbound native teaching text:'));
+      } else if (variant === 'unplanned-annotation') {
+        expect(result.qualityDiagnostics).toContainEqual(expect.stringContaining('Unadopted native diagram annotation:'));
+        expect(result.qualityDiagnostics).toContainEqual(expect.stringContaining(`Unbound native teaching text: ${annotationBinding!.elementId}`));
+        expect(result.qualityDiagnostics).not.toContainEqual(expect.stringContaining('Unadopted native diagram:'));
+      } else {
+        expect(result.qualityDiagnostics ?? []).not.toContainEqual(expect.stringContaining('Unadopted native diagram'));
+        expect(result.qualityDiagnostics ?? []).not.toContainEqual(expect.stringContaining('Unbound native teaching text:'));
+      }
+      if (variant === 'unplanned-annotation') {
+        // A real catalog binding, unlike a renderer-owned diagram-annotation ID,
+        // is permitted to adopt this same text without rewriting the diagram.
+        const annotationSource = { id: 'adopted-annotation', text: annotation, required: true };
+        expect(adoptedReferenceDiagnostics({ ...result, contentBindings: [...result.contentBindings!,
+          { sourceContentId: annotationSource.id, elementId: annotationBinding!.elementId }],
+        }, [...catalog.content, annotationSource], catalog.groups, diagram))
+          .not.toContainEqual(expect.stringContaining('Unadopted native diagram annotation:'));
+      }
+    },
+  );
+
+  it.each(['complete-row', 'label-and-content', 'label-only'])(
+    'checks actual labeled-row alternative slots without requiring duplicate variants: %s', async (representation) => {
+      const groups: NonNullable<SceneOutline['displayGroups']> = [{ kind: 'labeled-rows', rows: [
+        { label: '边界', content: '只有条件相同才可比较。' },
+      ] }];
+      const catalog = pageDisplayGroupCatalog(groups);
+      const group = catalog.groups[0];
+      if (group.kind !== 'labeled-rows') throw new Error('Expected labeled rows');
+      const row = group.rows[0];
+      const page: SceneOutline = { id: 'row-choice', type: 'slide', title: '比较边界', description: '保留采用的条件',
+        keyPoints: projectPageDisplayGroups(groups), displayGroups: groups, order: 0,
+        audience: 'student', generationPurpose: 'knowledge-teaching' };
+      const call = vi.fn(async () => JSON.stringify({ elements: [{ ...text('占位作者文本').elements[0],
+        ...(representation === 'complete-row' ? { contentRef: row.rowRef }
+          : { paragraphRefs: representation === 'label-only' ? [row.labelRef] : [row.labelRef, row.contentRef] }),
+      }] }));
+      const result = await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true,
+        adoptedDisplayText: 'references-v1', nativePromptVersion: 'v9', textMeasure: async (input) => ({ height: 100,
+          lines: [input.text], naturalWidth: Math.min(input.width, input.text.length * 16) }) }) as GeneratedSlideContent;
+      expect(call).toHaveBeenCalledOnce();
+      expect(result.qualityDiagnostics?.some((diagnostic) => diagnostic.startsWith('Adopted display row missing:')) ?? false)
+        .toBe(representation === 'label-only');
+      expect(result.qualityDiagnostics ?? []).not.toContainEqual(expect.stringContaining('Adopted display reference missing'));
+      const html = result.elements[0].type === 'text' ? result.elements[0].content : '';
+      if (representation !== 'label-only') expect(html).toContain('只有条件相同才可比较。');
+      expect(html).not.toContain('占位作者文本');
+    },
+  );
+
+  it('respects authored 16px table cells, rich-text shells and text components after exact reference resolution', async () => {
+    const groups: NonNullable<SceneOutline['displayGroups']> = [
+      { kind: 'statement', text: '当前行动影响后续状态。' }, { kind: 'statement', text: '只有条件相同才可比较。' },
+      { kind: 'statement', text: '最终评价可能依赖一串动作。' },
+    ];
+    const catalog = pageDisplayGroupCatalog(groups);
+    const page: SceneOutline = { id: 'authored-16px', type: 'slide', title: '结构条件', description: '保留作者合法字号',
+      keyPoints: projectPageDisplayGroups(groups), displayGroups: groups, order: 0,
+      audience: 'student', generationPurpose: 'knowledge-teaching' };
+    const call = vi.fn(async () => JSON.stringify({ elements: [
+      { type: 'text', id: 'rich', left: 80, top: 140, width: 760, height: 65,
+        contentRef: catalog.content[0].id, content: '<p style="font-size:16px;color:#334155"></p>' },
+      { type: 'table', id: 'table16', left: 80, top: 230, width: 760, height: 50,
+        outline: { width: 1, color: '#94a3b8', style: 'solid' },
+        colWidths: [1], cellMinHeight: 40, data: [[{ contentRef: catalog.content[1].id,
+          style: { fontsize: 16 } }]] },
+    ], components: [{ kind: 'textBox', left: 80, top: 330, width: 760, fontSize: 16,
+      contentRef: catalog.content[2].id }] }));
+    const measured = vi.fn(async (input: { width: number; text: string; fontSize: number }) => ({
+      height: 48, lines: [input.text], naturalWidth: Math.min(input.width, input.text.length * input.fontSize),
+    }));
+    const result = await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true,
+      adoptedDisplayText: 'references-v1', textMeasure: measured }) as GeneratedSlideContent;
+    expect(call).toHaveBeenCalledOnce();
+    const rich = result.elements.find((element) => element.id === 'rich');
+    expect(rich?.type === 'text' && rich.content).toContain('font-size:16px');
+    const table = result.elements.find((element) => element.type === 'table');
+    expect(table?.type === 'table' && table.data[0][0]).toMatchObject({ text: catalog.content[1].text, style: { fontsize: 16 } });
+    expect(table?.type === 'table' && table.data[0][0].text).not.toContain('18px');
+    const component = result.elements.find((element) => element.id === 'authored-16px-component-0');
+    expect(component?.type === 'text' && component.content).toContain('font-size:16px');
+    expect(measured.mock.calls.some(([input]) => input.width === 760 && input.fontSize === 16
+      && input.text === catalog.content[0].text)).toBe(true);
+    expect(measured.mock.calls.some(([input]) => input.width === 759 && input.fontSize === 16
+      && input.text === catalog.content[1].text)).toBe(true);
+  });
+
+  it('retains byte-identical native7 calls for missing/legacy pins and for outlines without adopted display groups', async () => {
+    const page: SceneOutline = { id: 'legacy-page', type: 'slide', title: '旧页面', description: '旧页面职责',
+      keyPoints: ['已采用的旧要点'], order: 0, audience: 'student', generationPurpose: 'knowledge-teaching',
+      displayGroups: [{ kind: 'statement', text: '已采用的旧要点' }] };
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({ elements: text('已采用的旧要点').elements }));
+    await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true });
+    await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true, adoptedDisplayText: 'legacy-prose-v1' });
+    expect(call.mock.calls[1]).toEqual(call.mock.calls[0]);
+    expect(call.mock.calls[0][0]).toContain(`## ${LEGACY_RESTORED_SLIDE_PROMPT_VERSION}`);
+    const withoutGroups = { ...page, displayGroups: undefined };
+    await generateOpenMaicBaselineContent(withoutGroups, call, { componentAuthoring: true, adoptedDisplayText: 'references-v1' });
+    await generateOpenMaicBaselineContent(withoutGroups, call, { componentAuthoring: true, adoptedDisplayText: 'legacy-prose-v1' });
+    expect(call.mock.calls[2]).toEqual(call.mock.calls[3]);
+  });
   it('reopens the selected complete teacher source for native pages independently of narration', async () => {
     const original = ['# 电压对照', '1. 实验组电压为20伏。', '2. 对照组电压为10伏。',
       '只有温度保持相同时才可以比较两组结果；不得将电压差直接解释为因果结论。'];
@@ -161,8 +525,11 @@ describe('restored native display compatibility', () => {
     for (const excluded of ['旧投影不能决定本页', '旧展示副本不能决定本页', '完整口播不能变为显示清单',
       '口播中详细解释波动原因', '检索摘要不能替代原文', 'speech-only']) expect(prompt).not.toContain(excluded);
     expect(system).toContain('Do not infer new display duties or change page boundaries from narration');
-    expect(system).toContain(`## ${RESTORED_SLIDE_PROMPT_VERSION}`);
+    expect(system).toContain(`## ${LEGACY_RESTORED_SLIDE_PROMPT_VERSION}`);
     expect(system).toContain('Native diagram components are local helpers');
+    expect(system).toContain('Graphical topology belongs to visualIntent.diagram');
+    expect(system).toContain('Preserve mutually exclusive outcomes as alternatives, never as consecutive steps');
+    expect(system).toContain('supporting conditional rules in independent text blocks');
     expect(system).not.toContain('exact immutable presentation-point catalog');
     expect(generated.elements.some((element) => element.type === 'text' && element.content.includes('3次测量'))).toBe(true);
     expect(generated.contentBindings).toContainEqual({ sourceContentId: 'adopted-content-1', elementId: 'body' });

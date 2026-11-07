@@ -1,14 +1,21 @@
 # Code Playground Widget Generator
 
-Generate a self-contained HTML code editor with execution and test validation.
+Generate a self-contained HTML code editor implementing the adopted programming
+task. Its supplied program, response forms, feedback, completion and retry
+conditions are authoritative. Test validation is used only when that task
+supplies tests or an answer criterion; never invent a hidden coding quiz.
 
 ## Supported Languages
 
-- Python (via Pyodide CDN)
+- Python (via the CoTeach same-origin Pyodide runtime)
 - JavaScript (native browser execution)
-- TypeScript (via Babel CDN transpilation)
+- TypeScript only when a same-origin compiler is explicitly available; never
+  invent or fetch a compiler from a public CDN
 
 ## Widget Config Schema
+
+This shape documents supported fields. Include tests, hints and a solution only
+when the adopted task supplies or requests them; do not invent an answer key.
 
 ```json
 {
@@ -27,6 +34,45 @@ Generate a self-contained HTML code editor with execution and test validation.
 ## Python Execution Requirements (CRITICAL)
 
 When generating Python widgets using Pyodide, follow these **mandatory patterns**:
+
+### 0. Use the CoTeach Runtime URLs
+
+Do not reference jsDelivr, cdnjs, unpkg, or another public CDN for executable
+runtime assets. The classroom CSP blocks third-party scripts and student devices
+may not have reliable public-internet access.
+
+```html
+<link rel="stylesheet" href="/api/openmaic/interactive-runtime/codemirror/lib/codemirror.css">
+<script src="/api/openmaic/interactive-runtime/codemirror/lib/codemirror.js"></script>
+<script src="/api/openmaic/interactive-runtime/codemirror/mode/python/python.js"></script>
+<script src="/api/openmaic/interactive-runtime/pyodide/pyodide.js"></script>
+```
+
+Always initialize with the matching same-origin package base:
+
+```javascript
+await loadPyodide({
+    indexURL: new URL(
+        '/api/openmaic/interactive-runtime/pyodide/',
+        document.baseURI
+    ).href
+});
+```
+
+The Pyodide loader tag must be a classic, parser-blocking script placed before
+every script that calls `loadPyodide`. Never add `async`, `defer`, or
+`type="module"` to that loader tag. Before initialization, check
+`typeof loadPyodide === 'function'`; if the check fails, show a retryable runtime
+error instead of leaving the page in a permanent loading state.
+
+For JavaScript, use the browser runtime and do not load an execution engine.
+Do not use `eval()` or `new Function()` because production CSP blocks string
+evaluation. Run learner JavaScript as the source of a sandboxed Blob Worker and
+terminate the worker on timeout. Do not fetch Babel, TypeScript, Java, C++, or
+any other compiler/runtime from a public CDN. If the requested language has no
+available runtime, provide a trace-and-predict interaction that stays usable and
+clearly says execution is unavailable; never render an endless loader or a
+broken Run button.
 
 ### 1. Proper Stdout Capture Setup
 
@@ -54,14 +100,16 @@ pyodide.runPython('import sys; sys.stdout = io.StringIO()');
 
 ### 3. Load Required Packages Before Execution
 
-If user code needs packages like numpy, load them during initialization:
+The Python standard library is already included. Do not load `numpy`,
+`micropip`, or any other package unless the supplied learning objective and
+starter code genuinely import it. Unnecessary packages add network, startup,
+and failure risk. If user code really needs a packaged dependency such as
+`numpy`, load it during initialization before enabling Run:
 ```javascript
 await pyodide.loadPackage(['numpy']);
 ```
 
-`micropip` is included with Pyodide but is not loaded by default. If generated
-code installs PyPI packages with `micropip`, load it before importing it:
-
+If generated bootstrap code imports `micropip`, it MUST load the package first:
 ```javascript
 await pyodide.loadPackage('micropip');
 await pyodide.runPythonAsync(`
@@ -69,9 +117,7 @@ await pyodide.runPythonAsync(`
     await micropip.install('package-name')
 `);
 ```
-
-Never run `import micropip` before `loadPackage('micropip')` resolves, because
-that aborts widget initialization with `ModuleNotFoundError`.
+Never execute `import micropip` before `loadPackage('micropip')` has completed.
 
 ### 4. Wait for Pyodide Initialization
 
@@ -91,14 +137,13 @@ const output = pyodide.runPython('sys.stdout.getvalue()');
 let pyodide = null;
 
 async function initPyodide() {
-    pyodide = await loadPyodide();
-    // Load any packages user code might need
-    await pyodide.loadPackage(['numpy']);
+    pyodide = await loadPyodide({
+        indexURL: new URL('/api/openmaic/interactive-runtime/pyodide/', document.baseURI).href
+    });
+    // Load only dependencies actually imported by the adopted starter program.
     document.getElementById('run-btn').disabled = false;
     document.getElementById('status').textContent = 'Python ready';
 }
-initPyodide();
-
 async function runCode() {
     if (!pyodide) {
         alert('Python environment not ready');
@@ -119,15 +164,37 @@ async function runCode() {
         document.getElementById('output').textContent = `Error: ${e.message}`;
     }
 }
+
+function initializeActivity() {
+    document.getElementById('run-btn').addEventListener('click', runCode);
+    document.getElementById('reset-btn').addEventListener('click', () => {
+        const config = JSON.parse(document.getElementById('widget-config').textContent);
+        editor.setValue(config.starterCode || '');
+        document.getElementById('output').textContent = '';
+        // Also clear the adopted task's inputs, evidence and feedback.
+        window.__maicActivity.reset();
+    });
+    initPyodide().then(() => window.__maicActivity.ready()).catch(error => {
+        document.getElementById('status').textContent = 'Runtime unavailable: ' + String(error.message || error);
+        // Show a retry control that calls initPyodide again; never keep spinning.
+    });
+}
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initializeActivity, { once: true });
+} else {
+    initializeActivity();
+}
 ```
 
 ## Technical Requirements
 
-- Use CodeMirror or Monaco via CDN for editing
+- Use CodeMirror from the CoTeach same-origin runtime URLs above for editing
 - Syntax highlighting for the language
 - Run button with output display
-- Test case validation with pass/fail indicators
-- Hint button that reveals hints progressively
+- Apply only supplied test/answer criteria; otherwise explain actual execution behavior
+- Show hints only when the adopted task supplies or requests them
+- Bind controls after DOM readiness, then report host ready after runtime initialization
+- A working reset restores code, inputs, task evidence and feedback; completion follows the adopted task
 - Mobile-responsive layout
 
 ## Layout Guidelines

@@ -41,6 +41,57 @@ beforeEach(() => { navigation.push.mockClear(); navigation.replace.mockClear(); 
 afterEach(() => vi.unstubAllGlobals());
 
 describe('native page plan in the teacher workspace', () => {
+  it.each([true, false])('conserves task time when the teacher edits the last interactive page (remove=%s)', async (removeTask) => {
+    const course = createPblTemplateCourse('course', { name: '课程', subject: '科学', grade: '七年级', hours: 1 });
+    course.version = 1;
+    course.content.knowledgePoints = [{ id: 'kp', name: '知识', description: '关系' }];
+    const design = blueprint(true), section = design.sections[0]!;
+    section.timingPolicy = 'separate-operation-v1';
+    section.teachingDurationSec = 395;
+    section.learnerActivityDurationSec = 80;
+    section.transitionDurationSec = 5;
+    section.interactionDecision = { mode: 'standard', selected: true, reason: '比较实际操作结果' };
+    section.pages[0] = { ...section.pages[0]!, type: 'interactive', sectionPlanVersion: 'accepted-layout',
+      targetDurationSec: 480, plannedTiming: { narrationSec: 395, learnerActivitySec: 80, transitionSec: 5, role: 'teaching', completionPolicy: 'explicit-completion' },
+      interactionPlan: { version: 'guided-operation-v1', initialVisibleTargetIds: ['task'], stages: [], estimatedOperationSec: 80 } };
+    design.budget = { ...design.budget, teachingDurationSec: 395, learnerActivityDurationSec: 80, transitionDurationSec: 5 };
+    course.content.teachingBlueprint = design;
+    const payload = { course, statuses: Object.fromEntries(COURSE_DESIGN_WORKSPACE_SECTIONS.map(({ key }) => [key, 'ready'])),
+      pendingUpdates: [], publication: { latestVersion: null, publishedVersion: null, draftVersion: null }, jobs: { design: null, classroom: null } };
+    const requests: Array<{ data: TeachingBlueprint }> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, options?: RequestInit) => {
+      if (options?.method === 'PATCH') requests.push(JSON.parse(options.body as string));
+      return { ok: true, json: async () => payload };
+    }));
+    render(<CourseDesignWorkspace />);
+    await screen.findByLabelText('页面类型');
+    if (removeTask) fireEvent.change(screen.getByLabelText('页面类型'), { target: { value: 'slide' } });
+    else fireEvent.change(screen.getByLabelText('页面标题'), { target: { value: '教师修改标题，保留实际操作' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存蓝图大纲' }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    const saved = requests[0]!.data, savedSection = saved.sections[0]!;
+    expect(savedSection).toMatchObject({ teachingDurationSec: removeTask ? 475 : 395,
+      learnerActivityDurationSec: removeTask ? 0 : 80, transitionDurationSec: 5 });
+    expect(saved.budget).toMatchObject({ totalDurationSec: 600, teachingDurationSec: removeTask ? 475 : 395,
+      learnerActivityDurationSec: removeTask ? 0 : 80,
+      transitionDurationSec: 5, assessmentDurationSec: 120 });
+    expect(savedSection.pages[0]).toMatchObject({ type: removeTask ? 'slide' : 'interactive', sectionPlanVersion: 'accepted-layout' });
+    if (removeTask) {
+      expect(savedSection.pages[0]!.plannedTiming).toBeUndefined();
+      expect(savedSection.pages[0]!.interactionPlan).toBeUndefined();
+    } else {
+      expect(savedSection.pages[0]!.plannedTiming!.learnerActivitySec).toBe(80);
+      expect(savedSection.pages[0]!.interactionPlan!.estimatedOperationSec).toBe(80);
+    }
+    expect(savedSection.interactionDecision!.selected).toBe(!removeTask);
+    expect(savedSection.teachingDurationSec + savedSection.learnerActivityDurationSec
+      + savedSection.transitionDurationSec! + savedSection.assessmentDurationSec).toBe(600);
+    const { teachingBlueprintToOutlines, validateTeachingBlueprintBudget } = await import('@/lib/course-design/teaching-blueprint');
+    const compiled = teachingBlueprintToOutlines(saved, '中文');
+    expect(compiled.reduce((sum, outline) => sum + outline.targetDurationSec!, 0)).toBe(600);
+    expect(validateTeachingBlueprintBudget(saved, compiled, { reviewContent: false })).toEqual([]);
+  });
+
   it.each([true, false])('edits the authoritative page fields and preserves canonical speech (native=%s)', async (native) => {
     const course = createPblTemplateCourse('course', { name: '课程', subject: '科学', grade: '七年级', hours: 1 });
     course.version = 1;

@@ -1,5 +1,5 @@
 import type { PPTElement, RelationshipPresentation, SlideContentBinding, VisualTargetSelector } from '@openmaic/dsl';
-import type { AuthoringContentItem } from './authoring-content.js';
+import { scalarAuthoringContentReference, type AuthoringContentItem } from './authoring-content.js';
 import type { GeneratedSlideData } from './pipeline-types.js';
 import type { DiagramPlan } from './outline-types.js';
 import { diagramOutputIds } from './diagram-compiler.js';
@@ -25,7 +25,10 @@ export class NativeContentBindings {
 
   private add(ownerId: string, slot: unknown, selector?: VisualTargetSelector): void {
     if (!record(slot)) return;
-    const refs = [slot.contentRef, ...(Array.isArray(slot.paragraphRefs) ? slot.paragraphRefs : [])];
+    const scalar = scalarAuthoringContentReference(slot, this.catalog);
+    if (scalar.kind === 'invalid') return;
+    const refs = scalar.kind === 'reference' ? [scalar.id]
+      : [slot.contentRef, ...(Array.isArray(slot.paragraphRefs) ? slot.paragraphRefs : [])];
     for (const ref of refs) if (typeof ref === 'string' && this.catalog.has(ref)) {
       this.semantic(ownerId, ref, selector);
     }
@@ -38,6 +41,12 @@ export class NativeContentBindings {
       && JSON.stringify(item.selector) === JSON.stringify(selector))) {
       this.byOwner.set(ownerId, [...existing, binding]);
     }
+  }
+
+  /** Exact compiler-owned text, expanded from the same adopted catalog.
+   * Final resolution still requires that its real element survived. */
+  adoptedText(ownerId: string, refs: readonly string[]): void {
+    for (const ref of refs) if (this.catalog.has(ref)) this.semantic(ownerId, ref);
   }
 
   capture(data: GeneratedSlideData, outlineId: string, plannedDiagram?: DiagramPlan): void {
@@ -131,9 +140,10 @@ export class NativeContentBindings {
   }
 
   /** The teaching plan owns node identities; the compiler owns their native IDs. */
-  diagram(id: string, diagram: { nodes: Array<{ id: string }>; annotation?: string; presentation?: 'cards' | 'steps' }): void {
+  diagram(id: string, diagram: { nodes: Array<{ id: string }>; annotation?: string; presentation?: 'cards' | 'steps'; rendering?: 'directed-segment' }): void {
     for (const node of diagram.nodes) {
       this.semantic(`${id}-node-${node.id}`, `diagram-node:${node.id}`);
+      if (diagram.rendering === 'directed-segment') this.semantic(`${id}-node-label-${node.id}`, `diagram-node:${node.id}`);
       // Numbered steps may display an existing ordinal in the adjacent circle.
       // Both actual native elements retain the same canonical node identity.
       if (diagram.presentation === 'steps') this.semantic(`${id}-number-${node.id}`, `diagram-node:${node.id}`);

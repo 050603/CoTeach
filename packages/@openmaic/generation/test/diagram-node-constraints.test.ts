@@ -39,19 +39,29 @@ const renderDiagramPrompt = async (widgetOutline: SceneOutline['widgetOutline'])
 
 describe('diagram widget node constraints', () => {
   test('forwards the requested count and prescribed nodes to the content prompt', async () => {
-    const prompt = await renderDiagramPrompt({
+    const adopted: NonNullable<SceneOutline['widgetOutline']> = {
       diagramType: 'hierarchy',
       nodeCount: 3,
       nodes: [
-        { id: 'root', label: 'Root' },
-        { id: 'branch', label: 'Branch', parentId: 'root' },
+        { id: 'root', label: 'Root', icon: '🎯', details: 'Original root evidence' },
+        { id: 'branch', label: 'Branch', parentId: 'root', icon: '🔎', details: 'Original branch condition' },
+        { id: 'independent', label: 'Independent', details: 'Separate component without an invented edge' },
       ],
-    });
+      edges: [{ from: 'root', to: 'branch', label: 'Original relation', condition: 'Original condition' }],
+    };
+    const { system, user: prompt } = await renderDiagramPrompts(adopted);
 
     expect(prompt).toContain('Maximum node count: 3');
     expect(prompt).toContain('"id": "root"');
     expect(prompt).toContain('"parentId": "root"');
-    expect(prompt).toContain('Do not add, remove, or replace prescribed nodes');
+    expect(prompt).toContain('Preserve every supplied node exactly once');
+    expect(prompt).toContain('including its id, label, icon and\ndetails');
+    expect(prompt).toContain('Derive hierarchy edges from parentId when present');
+    expect(prompt).toContain('do not invent edges\nbetween independent components');
+    expect(system).toContain('Keep every adopted node and edge, including independent components; never invent a connection');
+    const task = prompt.split('## Adopted task (authoritative)')[1]!
+      .split('## Teaching and operation plan')[0]!.trim();
+    expect(JSON.parse(task)).toEqual(adopted);
     expect(prompt).not.toContain('{{');
   });
 

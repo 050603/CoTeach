@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-types';
-import { buildAuthoringSourceCatalog, pageOriginalTeachingSources } from './source-grounding';
+import { buildAuthoringSourceCatalog, internAuthoringSourceCatalog, pageOriginalTeachingSources } from './source-grounding';
 import { resolveNarrationSourceParts } from './source-narration-authoring';
 import { PPT_PAGE_PLANNING_VERSION } from '@/lib/course-design/ppt-page-planning-contract';
 import type { FigureSequenceContract } from '@/lib/textbook/course-visual-binding';
@@ -29,6 +29,48 @@ const outline: SceneOutline = { id: 'sampling-page', type: 'slide', title: '随�
 };
 
 describe('direct original teaching source', () => {
+  it('losslessly interns repeated passage occurrences and locations while keeping each evidence owner and order', () => {
+    const location = { textbookId: 'book', revisionId: 'revision-1', textbookTitle: '完整教材名称'.repeat(30),
+      sectionHierarchy: [{ id: 'chapter', title: '原章节位置'.repeat(30) }], startLine: 17, endLine: 21, quoteRef: 't1' };
+    const passage = { sourceBlockId: 'original-block', textRef: 't1', source: location };
+    const second = { sourceBlockId: 'boundary-block', textRef: 't2', source: { ...location, startLine: 22, endLine: 25 } };
+    const catalog = { texts: { t1: definition, t2: '只有条件成立，才可以给出结论。x < y | y ≠ 0' },
+      sources: { a: { evidenceId: 'adopted-a', revisionId: 'revision-1', passages: [passage, second, passage], originalSequences: [] },
+        b: { evidenceId: 'adopted-b', revisionId: 'revision-2', passages: [second, passage], originalSequences: [{ steps: [{ labelRef: 't1' }] }] } } };
+    const original = structuredClone(catalog);
+    const encoded = internAuthoringSourceCatalog(catalog)!;
+    expect(encoded).not.toBeNull();
+    expect(encoded.texts).toEqual(catalog.texts);
+    expect(Object.keys(encoded.sources as object)).toEqual(['a', 'b']);
+    expect(Object.values(encoded.passages as object)).toHaveLength(2);
+    expect(Object.values(encoded.sourceLocations as object)).toHaveLength(2);
+    const typed = encoded as { sources: Record<string, { passageRefs: string[] }>; passages: Record<string, { sourceLocationRef: string }>;
+      sourceLocations: Record<string, unknown> };
+    const restored = { texts: encoded.texts, sources: Object.fromEntries(Object.entries(typed.sources).map(([id, source]) => {
+      const { passageRefs, ...metadata } = source;
+      return [id, { ...metadata, passages: passageRefs.map((ref) => {
+        const { sourceLocationRef, ...fields } = typed.passages[ref]!;
+        return { ...fields, source: typed.sourceLocations[sourceLocationRef] };
+      }) }];
+    })) };
+    expect(restored).toEqual(original);
+    expect(catalog).toEqual(original);
+    expect(JSON.stringify(encoded).length).toBeLessThan(JSON.stringify(catalog).length);
+  });
+
+  it('leaves small, foreign, ambiguous and already interned catalogs unchanged rather than guessing references', () => {
+    const small = { texts: { t: '条件' }, sources: { s: { passages: [{ textRef: 't' }] } } };
+    for (const value of [small, null, { texts: { t: 7 }, sources: {} },
+      { texts: {}, sources: { s: { passages: [{ textRef: 'unknown' }] } } },
+      { ...small, passages: {} }, { ...small, sourceLocations: {} }, { ...small, encoding: 'foreign' },
+      { texts: small.texts, sources: { s: { passageRefs: [], passages: [] } } },
+      { texts: small.texts, sources: { s: { passages: [{ textRef: 't', sourceLocationRef: 'unknown' }] } } }]) {
+      const original = structuredClone(value);
+      expect(internAuthoringSourceCatalog(value)).toBeNull();
+      expect(value).toEqual(original);
+    }
+  });
+
   it('keeps the complete native adopted unit readable by both drawing and quiz without assigning it to each atomic block', () => {
     const item = structuredClone(sourceEvidence.items[0]!);
     item.kind = 'source-block';

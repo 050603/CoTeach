@@ -1,7 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { createPortal } from 'react-dom';
+import { useEffect, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { useWidgetIframeStore } from '@openmaic/lib/store/widget-iframe';
 import {
   useInteractiveIframePool,
@@ -21,36 +20,24 @@ import {
  * unmounts and remounts — so the iframe elements it renders survive Pro mode
  * toggles, scene switches, and any PlaybackChromeRoot remount. The in-tree
  * `InteractiveRenderer` is only a placeholder that registers content and reports
- * the on-screen rect; the actual iframes live here, portaled into a stable host
- * node and positioned over each scene's rect via `position: fixed`.
+ * the on-screen rect; the actual iframes stay in this stable local host and
+ * are positioned relative to it, including scaled dialog previews.
  *
- * Portal target follows `document.fullscreenElement` so the iframe stays inside
- * the fullscreen subtree during presentation mode (which calls requestFullscreen
- * on the playback stage, not on body); otherwise it lives on `document.body`.
- * A low z-index keeps it under Radix dialogs (e.g. the scene-switch confirm)
+ * The host stays inside its Stage, inheriting the preview/dialog stacking
+ * context. Fullscreen uses that same Stage root so the iframe never needs to
+ * be reparented (which would discard its document). A low z-index keeps it under Radix dialogs (e.g. the scene-switch confirm)
  * while still covering the canvas box during interactive playback AND Pro-mode
  * editing — the editor agent fixes interactive HTML, so the teacher must see the
  * live page while editing. Visibility is driven by the placeholder's ownership
  * (gone → hidden, never unmounted), so the document is preserved for a
  * zero-reload return.
  */
-export function InteractiveIframeHost() {
+export function InteractiveIframeHost({ readOnly = false }: { readOnly?: boolean }) {
+  const hostRef = useRef<HTMLDivElement>(null);
   const entries = useInteractiveIframePool((s) => s.entries);
   const activeSceneId = useInteractiveIframePool((s) => s.activeSceneId);
   const reset = useInteractiveIframePool((s) => s.reset);
-  const elevatedZIndex = useInteractiveIframePool((s) => s.elevatedZIndex);
   const setActiveScene = useWidgetIframeStore((s) => s.setActiveScene);
-
-  // Portal into the fullscreen element when one is active (presentation mode
-  // fullscreens the stage, and a body-portaled iframe would not be part of that
-  // subtree, so it would vanish). Falls back to body otherwise.
-  const [portalTarget, setPortalTarget] = useState<Element | null>(null);
-  useEffect(() => {
-    const sync = () => setPortalTarget(document.fullscreenElement ?? document.body);
-    sync();
-    document.addEventListener('fullscreenchange', sync);
-    return () => document.removeEventListener('fullscreenchange', sync);
-  }, []);
 
   // Keep the messaging store's active scene in lock-step (its legacy fallback
   // path resolves the current widget by active scene when no id is passed).
@@ -63,21 +50,19 @@ export function InteractiveIframeHost() {
   // render the previous one's stale iframes.
   useEffect(() => reset, [reset]);
 
-  if (!portalTarget) return null;
-
-  return createPortal(
-    <>
+  return (
+    <div ref={hostRef} data-interactive-iframe-host style={{ position: 'absolute', inset: 0, zIndex: 1, pointerEvents: 'none' }}>
       {Object.entries(entries).map(([sceneId, entry]) => (
         <PooledIframe
           key={sceneId}
           sceneId={sceneId}
           entry={entry}
           visible={entry.owner !== null && sceneId === activeSceneId}
-          elevatedZIndex={elevatedZIndex}
+          readOnly={readOnly}
+          hostRef={hostRef}
         />
       ))}
-    </>,
-    portalTarget,
+    </div>
   );
 }
 
@@ -85,7 +70,8 @@ interface PooledIframeProps {
   readonly sceneId: string;
   readonly entry: IframePoolEntry;
   readonly visible: boolean;
-  readonly elevatedZIndex: boolean;
+  readonly readOnly: boolean;
+  readonly hostRef: RefObject<HTMLDivElement | null>;
 }
 
 /**
@@ -105,9 +91,20 @@ interface PooledIframeProps {
  * works correctly with a null origin because the host sends with
  * targetOrigin='*'.
  */
-function PooledIframe({ sceneId, entry, visible, elevatedZIndex }: PooledIframeProps) {
+function PooledIframe({ sceneId, entry, visible, readOnly, hostRef }: PooledIframeProps) {
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const [documentSource, setDocumentSource] = useState<Pick<IframePoolEntry, 'srcDoc' | 'src'>>({});
   const registerIframe = useWidgetIframeStore((s) => s.registerIframe);
+  const rect = entry.rect;
+  const hasGeometry = rect !== null && rect.width > 0 && rect.height > 0;
+
+  // Wait for a real viewport before first initialization. A later zero-sized
+  // slot must not remove srcDoc and destroy a retained scene's document.
+  useEffect(() => {
+    if (!hasGeometry) return;
+    setDocumentSource(current => current.srcDoc === entry.srcDoc && current.src === entry.src
+      ? current : { srcDoc: entry.srcDoc, src: entry.src });
+  }, [hasGeometry, entry.srcDoc, entry.src]);
 
   // Register the postMessage callback for this scene (moved here from the
   // placeholder, since the iframe now lives in the host). Stable per scene:
@@ -134,14 +131,25 @@ function PooledIframe({ sceneId, entry, visible, elevatedZIndex }: PooledIframeP
     const onMessage = (e: MessageEvent) => {
       if (e.source !== iframeRef.current?.contentWindow) return;
       const d = e.data as
-        | { __maicInteractive?: boolean; kind?: string; errorKind?: string; message?: unknown; state?: unknown }
+        | { __maicInteractive?: boolean; documentRevision?: string; kind?: string; errorKind?: string; message?: unknown; state?: unknown; responses?: unknown }
         | undefined;
       if (!d || d.__maicInteractive !== true) return;
-      if (d.kind === 'activity-complete' && visible) {
-        dispatchPlaybackActivityComplete({ sceneId, purpose: 'interaction' });
+      // A srcDoc navigation keeps the same WindowProxy. Read current pool
+      // identity instead of this effect's closure, so a late old ready/error
+      // cannot be attributed to its replacement during React's effect turn.
+      const current = useInteractiveIframePool.getState().entries[sceneId];
+      if (!current || (current.documentRevision && d.documentRevision !== current.documentRevision)) return;
+      if (d.kind === 'activity-ready') {
+        useSceneRuntimeErrors.getState().markReady(sceneId);
         return;
       }
-      if (d.kind === 'activity-reset' && visible) {
+      if (d.kind === 'activity-complete' && visible && !readOnly) {
+        const responses = d.responses && typeof d.responses === 'object' && !Array.isArray(d.responses)
+          ? d.responses as Record<string, unknown> : undefined;
+        dispatchPlaybackActivityComplete({ sceneId, purpose: 'interaction', ...(responses ? { responses } : {}) });
+        return;
+      }
+      if (d.kind === 'activity-reset' && visible && !readOnly) {
         dispatchPlaybackActivityReset({ sceneId, purpose: 'interaction' });
         return;
       }
@@ -158,14 +166,14 @@ function PooledIframe({ sceneId, entry, visible, elevatedZIndex }: PooledIframeP
       // (hidden) iframes still fire load-time broadcasts, which we ignore by
       // checking `visible` so a backgrounded keep-alive iframe doesn't clobber
       // the foreground scene's state.
-      if (d.kind === 'state-broadcast' && visible && d.state && typeof d.state === 'object') {
+      if (d.kind === 'state-broadcast' && visible && !readOnly && d.state && typeof d.state === 'object') {
         useInteractionSyncStore.getState().broadcast(sceneId, d.state as Record<string, unknown>);
       }
     };
     window.addEventListener('message', onMessage);
-    iframeRef.current?.contentWindow?.postMessage({ __maicErrorReplayRequest: true }, '*');
+    iframeRef.current?.contentWindow?.postMessage({ __maicErrorReplayRequest: true, __maicActivityStatusRequest: true }, '*');
     return () => window.removeEventListener('message', onMessage);
-  }, [sceneId, entry.srcDoc, visible]);
+  }, [sceneId, entry.srcDoc, visible, readOnly]);
 
   // A content change reloads the iframe; drop the previous render's errors so the
   // captured set reflects the CURRENT page (e.g. after the agent applies a fix).
@@ -173,33 +181,39 @@ function PooledIframe({ sceneId, entry, visible, elevatedZIndex }: PooledIframeP
     useSceneRuntimeErrors.getState().clearScene(sceneId);
   }, [sceneId, entry.srcDoc]);
 
-  const rect = entry.rect;
   // Require a real measured box before showing — a null or zero-size rect means
   // the slot hasn't laid out yet; showing then would flash a 0x0 iframe pinned
   // at the viewport origin.
   const shown = visible && rect !== null && rect.width > 0 && rect.height > 0;
+  const host = hostRef.current;
+  const hostRect = host?.getBoundingClientRect();
+  const scaleX = host && host.offsetWidth && hostRect ? hostRect.width / host.offsetWidth : 1;
+  const scaleY = host && host.offsetHeight && hostRect ? hostRect.height / host.offsetHeight : 1;
   const style: CSSProperties = {
-    position: 'fixed',
-    left: rect?.left ?? 0,
-    top: rect?.top ?? 0,
-    width: rect?.width ?? 0,
-    height: rect?.height ?? 0,
+    position: 'absolute',
+    left: ((rect?.left ?? 0) - (hostRect?.left ?? 0)) / (scaleX || 1),
+    top: ((rect?.top ?? 0) - (hostRect?.top ?? 0)) / (scaleY || 1),
+    width: (rect?.width ?? 0) / (scaleX || 1),
+    height: (rect?.height ?? 0) / (scaleY || 1),
     border: 0,
     borderRadius: '0.5rem', // matches the canvas box's rounded-lg
     overflow: 'hidden',
-    zIndex: elevatedZIndex ? 9999 : 1,
+    zIndex: 1,
     // visibility (not display) — display:none can drop the document on re-show.
     visibility: shown ? 'visible' : 'hidden',
-    pointerEvents: shown ? 'auto' : 'none',
+    pointerEvents: shown && !readOnly ? 'auto' : 'none',
   };
 
   return (
     <iframe
       ref={iframeRef}
-      srcDoc={entry.srcDoc}
-      src={entry.srcDoc ? undefined : entry.src}
+      srcDoc={documentSource.srcDoc}
+      src={documentSource.srcDoc ? undefined : documentSource.src}
       style={style}
       title="互动学习页面"
+      tabIndex={readOnly ? -1 : undefined}
+      inert={readOnly}
+      onLoad={() => iframeRef.current?.contentWindow?.postMessage({ __maicErrorReplayRequest: true, __maicActivityStatusRequest: true }, '*')}
       sandbox="allow-scripts allow-forms allow-popups"
     />
   );

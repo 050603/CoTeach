@@ -72,7 +72,9 @@ describe('measured first-pass flow layout', () => {
 
   it('paginates after the actual measured relationship draft instead of its failed 240px allocation', async () => {
     const diagnostics: string[] = [];
-    const nodes = Array.from({ length: 7 }, (_, index) => ({ id: `n${index}`, label: `保存第${index + 1}阶段全部真实观察资料和必要条件并核对来源身份` }));
+    // Six complete nodes plus visible shafts fit one page; larger indivisible
+    // graphs retain a real overflow diagnosis in the separate regression.
+    const nodes = Array.from({ length: 6 }, (_, index) => ({ id: `n${index}`, label: `保存第${index + 1}阶段全部真实观察资料和必要条件并核对来源身份` }));
     const explanation = '依据全部观察解释结论，并保留真实条件。';
     const pages = await compileFlowLayout({ groups: [
       { kind: 'diagram', id: 'complete-relationship', topology: 'graph', nodes,

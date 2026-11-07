@@ -291,3 +291,41 @@ export function buildAuthoringSourceCatalog(sourcesByPage: ReadonlyMap<string, R
   }]));
   return { catalog: { texts, sources }, pages, intern };
 }
+
+/** Request-local encoding only. Evidence owners, ordered passage occurrences,
+ * complete text and source locations remain recoverable without guessing.
+ * The caller opts in after output/time allocation; legacy catalogs stay intact. */
+export function internAuthoringSourceCatalog(catalog: unknown): Record<string, unknown> | null {
+  const record = (value: unknown): value is Record<string, unknown> => Boolean(value)
+    && typeof value === 'object' && !Array.isArray(value);
+  if (!record(catalog) || !record(catalog.texts) || !record(catalog.sources)
+    || 'passages' in catalog || 'sourceLocations' in catalog || 'encoding' in catalog
+    || Object.values(catalog.texts).some((text) => typeof text !== 'string')) return null;
+  const sources: Record<string, unknown> = {};
+  const passages: Record<string, unknown> = {};
+  const sourceLocations: Record<string, unknown> = {};
+  const passageIds = new Map<string, string>(), locationIds = new Map<string, string>();
+  const intern = (value: unknown, dictionary: Record<string, unknown>, ids: Map<string, string>, prefix: string) => {
+    const key = JSON.stringify(value);
+    let id = ids.get(key);
+    if (!id) { id = `${prefix}-${ids.size + 1}`; ids.set(key, id); dictionary[id] = value; }
+    return id;
+  };
+  for (const [id, source] of Object.entries(catalog.sources)) {
+    if (!record(source) || !Array.isArray(source.passages) || 'passageRefs' in source) return null;
+    const refs: string[] = [];
+    for (const passage of source.passages) {
+      if (!record(passage) || typeof passage.textRef !== 'string'
+        || !Object.prototype.hasOwnProperty.call(catalog.texts, passage.textRef)
+        || 'sourceLocationRef' in passage || 'source' in passage && !record(passage.source)) return null;
+      const { source: location, ...metadata } = passage;
+      const projected = location === undefined ? metadata : { ...metadata,
+        sourceLocationRef: intern(location, sourceLocations, locationIds, 'evidence-location') };
+      refs.push(intern(projected, passages, passageIds, 'evidence-passage'));
+    }
+    const { passages: _passages, ...metadata } = source;
+    sources[id] = { ...metadata, passageRefs: refs };
+  }
+  const projected = { ...catalog, encoding: 'source-catalog-interned-records-v1', sources, passages, sourceLocations };
+  return JSON.stringify(projected).length < JSON.stringify(catalog).length ? projected : null;
+}

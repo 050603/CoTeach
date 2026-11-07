@@ -49,6 +49,8 @@ export interface ScientificModel {
 
 /** AI-generated interactive payload before it is assembled into a scene. */
 export interface GeneratedInteractiveContent {
+  executionPolicy?: 'learner-paced-v1';
+  initialVisibleTargetIds?: string[];
   html: string;
   scientificModel?: ScientificModel;
   widgetType?: WidgetType;

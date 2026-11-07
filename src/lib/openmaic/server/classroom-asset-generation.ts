@@ -217,6 +217,28 @@ export function summarizeTeachingTimingAudit(input: Pick<ClassroomAssetGeneratio
     .filter((outline) => outline.type === "quiz" || outline.plannedTiming?.role === "assessment")
     .reduce((sum, outline) => sum + Math.max(0, outline.targetDurationSec ?? outline.estimatedDuration ?? 0), 0);
   const plannedLearnerActivitySec = Math.max(0, totalBudgetSec - plannedSubstantiveTeachingSec - plannedAssessmentSec);
+  // Keep the historical remainder above for existing readers. New diagnostics
+  // project the actual adopted allocations rather than relabeling transitions
+  // or unallocated time as student work.
+  const hasCompleteTimingSplit = input.outlines.length > 0 && input.outlines.every((outline) =>
+    outline.plannedTiming && [outline.plannedTiming.narrationSec, outline.plannedTiming.learnerActivitySec,
+      outline.plannedTiming.transitionSec].every((value) => Number.isFinite(value) && value >= 0));
+  let budgetBreakdown: TeachingTimingAudit['budgetBreakdown'];
+  if (hasCompleteTimingSplit) {
+    const studentActivitySec = input.outlines.filter((outline) => outline.type !== 'quiz'
+      && outline.plannedTiming?.role !== 'assessment')
+      .reduce((sum, outline) => sum + outline.plannedTiming!.learnerActivitySec, 0);
+    const transitionSec = input.outlines.reduce((sum, outline) => sum + outline.plannedTiming!.transitionSec, 0);
+    const assessmentTransitions = input.outlines.filter((outline) => outline.type === 'quiz'
+      || outline.plannedTiming?.role === 'assessment')
+      .reduce((sum, outline) => sum + outline.plannedTiming!.transitionSec, 0);
+    const assessmentSec = plannedAssessmentSec - assessmentTransitions;
+    const unallocatedSec = totalBudgetSec - plannedSubstantiveTeachingSec - studentActivitySec
+      - transitionSec - assessmentSec;
+    budgetBreakdown = { version: 'separate-operation-v1', lectureSec: plannedSubstantiveTeachingSec,
+      studentActivitySec, transitionSec, assessmentSec, unallocatedSec,
+      conserved: Math.abs(unallocatedSec) < 0.001 && assessmentSec >= 0 };
+  }
   const substantiveTeachingDurationSec = Math.round((input.enableTTS ? measuredTeachingSec : plannedSubstantiveTeachingSec) * 10) / 10;
   const substantiveTeachingRatio = substantiveTeachingDurationSec / Math.max(1, totalBudgetSec);
   const teachingDurationDeviationRatio = plannedSubstantiveTeachingSec > 0
@@ -231,6 +253,7 @@ export function summarizeTeachingTimingAudit(input: Pick<ClassroomAssetGeneratio
     plannedSubstantiveTeachingSec: Math.round(plannedSubstantiveTeachingSec),
     plannedAssessmentSec: Math.round(plannedAssessmentSec),
     plannedLearnerActivitySec: Math.round(plannedLearnerActivitySec),
+    ...(budgetBreakdown ? { budgetBreakdown } : {}),
     substantiveTeachingDurationSec,
     assessmentAudioDurationSec: Math.round(measuredAssessmentSec * 10) / 10,
     narrationDurationSource: input.enableTTS ? "actual-audio" : "estimated-script",

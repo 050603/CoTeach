@@ -19,6 +19,52 @@ function baseInteractiveOutline(overrides: Partial<SceneOutline> = {}): SceneOut
 }
 
 describe('widget actions direct pipeline', () => {
+  it('passes the full adopted simulation and preserves its displayed-value feedback basis', async () => {
+    const calls: Array<{ system: string; user: string }> = [];
+    const task = { population: { total: 40, initialDark: 8 }, variables: ['background'],
+      steps: ['运行三代', '记录深色比例变化方向'], completion: '记录实际方向并解释原因' };
+    await generateSceneContent(baseInteractiveOutline({ widgetOutline: task }), async (system, user) => {
+      calls.push({ system, user }); return '<!doctype html><html><body><main>模拟</main></body></html>';
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].user).toContain(JSON.stringify(task, null, 2));
+    expect(calls[0].user).toContain('A small observed change is still a change');
+    expect(calls[0].user).toContain('only when the adopted task explicitly defines it');
+    expect(calls[0].user).not.toContain('sliders for each variable');
+    expect(calls[0].user).toContain('Initial, hidden or still offscreen feedback is not viewed');
+    expect(calls[0].user).toContain('before marking feedback viewed or completing');
+    expect(calls[0].user).not.toMatch(/\{\{\w+\}\}/);
+  });
+  it('uses the adopted practice branch without adding scoring or a second task', async () => {
+    const calls: Array<{ system: string; user: string }> = [];
+    const task = { gameType: 'quiz' as const, questions: [{ id: 'q1', prompt: '当前行动会改变下一状态吗？',
+      options: ['会', '不会'], correctIndex: 0, feedback: '根据任务的状态延续判断。' }],
+    allowRetry: true, showFeedback: true, completionCondition: '作答并查看依据' };
+    const aiCall: AICallFn = async (system, user) => {
+      calls.push({ system, user });
+      return '<!doctype html><html><body><button id="q1">选择</button></body></html>';
+    };
+    await generateSceneContent(baseInteractiveOutline({ widgetType: 'game', widgetOutline: task }), aiCall);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].user).toContain('This is the adopted practice');
+    expect(calls[0].user).toContain(JSON.stringify(task, null, 2));
+    expect(calls[0].user).not.toContain('correctPoints');
+    expect(calls[0].user).not.toContain('speedBonus');
+    expect(calls[0].user).not.toMatch(/\{\{\w+\}\}/);
+    expect(calls[0].system).not.toContain('NOT A QUIZ');
+    expect(calls[0].user).toContain('bring it into the viewport with scrollIntoView');
+    expect(calls[0].system).toContain('requestAnimationFrame');
+    expect(calls[0].system).toContain('Rendering offscreen or hidden feedback');
+  });
+
+  it('carries an explicitly adopted score configuration without inventing a speed reward', async () => {
+    const calls: string[] = [];
+    await generateSceneContent(baseInteractiveOutline({ widgetType: 'game',
+      widgetOutline: { gameType: 'puzzle', scoring: { correctPoints: 3 } },
+    }), async (_system, user) => { calls.push(user); return '<html><body>游戏</body></html>'; });
+    expect(calls[0]).toContain('"correctPoints": 3');
+    expect(calls[0]).not.toContain('speedBonus');
+  });
   it('generates widget content without a second teacherActions call', async () => {
     const capturedUsers: string[] = [];
     const aiCall: AICallFn = async (_system, user) => {

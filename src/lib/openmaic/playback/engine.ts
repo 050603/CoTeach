@@ -56,6 +56,7 @@ import { ActionEngine } from '@openmaic/lib/action/engine';
 import { resolvePlaybackCursor } from './engine-cursor';
 import { useCanvasStore } from '@openmaic/lib/store/canvas';
 import { useSettingsStore } from '@openmaic/lib/store/settings';
+import { useSceneRuntimeErrors } from '@openmaic/lib/store/scene-runtime-errors';
 import { isTTSProviderEnabled } from '@openmaic/lib/audio/provider-enablement';
 import { createLogger } from '@openmaic/lib/logger';
 import {
@@ -306,6 +307,7 @@ export class PlaybackEngine {
   private speechTimerIsActivityPause: boolean = false;
   private speechTimerIsTimelinePause: boolean = false;
   private activeActivity: ActivityGate | null = null;
+  private interactiveReadinessCleanup: (() => void) | null = null;
   private seekVersion = 0;
   private pendingSpeechStartRatio = 0;
   private activeEffectRange: ActiveEffectRange | null = null;
@@ -552,6 +554,9 @@ export class PlaybackEngine {
       this.setMode('playing');
       this.actionEngine.resumeEffects?.();
       if (this.pendingSynchronousAction) return;
+      // Indefinite task and quiz gates have no timer to reschedule. Pausing
+      // and resuming must not advance the already-incremented action cursor.
+      if (this.activeActivity && !this.speechTimerIsActivityPause) return;
       this.resumeSpeechCueSchedule();
       if (this.browserTTSPausedChunks.length > 0) {
         // Browser TTS was paused via cancel — re-speak remaining chunks
@@ -594,6 +599,7 @@ export class PlaybackEngine {
   /** → idle */
   stop(): void {
     this.seekVersion++;
+    this.interactiveReadinessCleanup?.();
     // Set mode BEFORE stopping audio to prevent spurious processNext from
     // synchronous onend callbacks (see handleUserInterrupt for details).
     this.setMode('idle');
@@ -1304,6 +1310,39 @@ export class PlaybackEngine {
     }
 
     const { action, sceneId } = current;
+    const currentScene = this.scenes[this.sceneIndex];
+    if (currentScene.content.type === 'interactive' && currentScene.content.executionPolicy === 'learner-paced-v1'
+      && !useSceneRuntimeErrors.getState().ready[sceneId]) {
+      if (this.interactiveReadinessCleanup) return;
+      // Initial narration must wait for the real iframe, including asynchronous
+      // setup. This is a runtime handshake, not a generation review or rewrite.
+      let unsubscribe = () => {};
+      const cleanup = () => {
+        clearTimeout(timer);
+        unsubscribe();
+        if (this.interactiveReadinessCleanup === cleanup) this.interactiveReadinessCleanup = null;
+      };
+      const fail = (message: string) => {
+        cleanup();
+        if (this.seekVersion !== playbackVersion || this.scenes[this.sceneIndex]?.id !== sceneId) return;
+        this.setMode('idle');
+        this.callbacks.onError?.(new Error(message));
+      };
+      const timer = setTimeout(() => fail('互动页面尚未准备好，请检查页面提示后重试。'), 30_000);
+      this.interactiveReadinessCleanup = cleanup;
+      const observe = () => {
+        if (this.seekVersion !== playbackVersion || this.scenes[this.sceneIndex]?.id !== sceneId) { cleanup(); return; }
+        const state = useSceneRuntimeErrors.getState();
+        if (state.errors[sceneId]?.length) { fail('互动页面初始化失败，请检查页面提示后重试。'); return; }
+        if (state.ready[sceneId]) {
+          cleanup();
+          if (this.mode === 'playing') queueMicrotask(() => this.processNext());
+        }
+      };
+      unsubscribe = useSceneRuntimeErrors.subscribe(observe);
+      observe();
+      return;
+    }
 
     // Notify progress BEFORE advancing the cursor so the snapshot points at
     // the current action.  On restore the same action will be replayed — this
@@ -1381,13 +1420,15 @@ export class PlaybackEngine {
               : sceneType === 'quiz'
                 ? 'quiz'
                 : 'interaction';
-          this.activeActivity = { sceneId, purpose, durationSec: activityPauseSec };
+          const completionPolicy = speechAction.activityCompletionPolicy;
+          this.activeActivity = { sceneId, purpose, durationSec: activityPauseSec,
+            ...(completionPolicy ? { completionPolicy } : {}) };
           // Quiz durations are planning/UI metadata, not deadlines. The quiz
           // view releases submission and review gates separately. Interactive
-          // widgets retain their timeout
-          // fallback because legacy/generated widgets may not emit completion.
+          // Historical widgets retain their bounded fallback. New guided
+          // activities complete only from evidence or an explicit user skip.
           const pauseMs = activityPauseSec * 1000;
-          const shouldTimeout = purpose === 'interaction';
+          const shouldTimeout = purpose === 'interaction' && completionPolicy !== 'explicit-completion';
           this.speechTimerStart = shouldTimeout ? Date.now() : 0;
           this.speechTimerRemaining = shouldTimeout ? pauseMs : 0;
           this.speechTimerIsActivityPause = shouldTimeout;

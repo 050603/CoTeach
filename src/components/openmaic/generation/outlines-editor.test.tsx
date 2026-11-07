@@ -22,6 +22,18 @@ const outline: SceneOutline = {
 };
 
 describe('OutlinesEditor lesson script workspace', () => {
+  it('removes a reviewed semantic row without leaving an old display group behind', () => {
+    const page: SceneOutline = { ...outline, displayGroups: [{ kind: 'labeled-rows', rows: [
+      { label: '适用', content: '比较变量影响' }, { label: '边界', content: '保持其他条件相同' },
+    ] }], keyPoints: ['适用：比较变量影响', '边界：保持其他条件相同'] };
+    const onChange = vi.fn();
+    render(<I18nProvider locale="zh-CN"><OutlinesEditor outlines={[page]} onChange={onChange} onConfirm={vi.fn()} onBack={vi.fn()} scriptWorkspace /></I18nProvider>);
+    const draft = screen.getByRole('article').querySelector('input[type="text"]')!;
+    fireEvent.keyDown(draft, { key: 'Backspace' });
+    expect(onChange.mock.lastCall![0][0]).toMatchObject({ keyPoints: ['适用：比较变量影响'],
+      displayGroups: [{ kind: 'labeled-rows', rows: [{ label: '适用', content: '比较变量影响' }] }] });
+  });
+
   it('retains an unsubmitted key point while switching sections', async () => {
     const pages = [{ ...outline, id: 'first', title: '第一小节' }, { ...outline, id: 'second', title: '第二小节' }];
     const onChange = vi.fn();

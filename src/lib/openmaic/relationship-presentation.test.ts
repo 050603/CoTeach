@@ -29,10 +29,10 @@ function fixture() {
 }
 
 describe('relationship frame projection', () => {
-  it('projects the graphical layout version while continuing to read earlier saved presentations', () => {
+  it.each(['measured-relations-v2', 'measured-relations-v3', 'measured-relations-v4', 'measured-relations-v5', 'measured-relations-v6'] as const)('projects %s while continuing to read earlier saved presentations', (version) => {
     const { slide } = fixture();
     const graphical = structuredClone(slide);
-    graphical.relationshipPresentation!.layoutVersion = 'measured-relations-v2';
+    graphical.relationshipPresentation!.layoutVersion = version;
     expect(relationshipPresentationDiagnostics(graphical)).toEqual([]);
     expect(getRelationshipFrameCount(graphical)).toBe(3);
     expect(projectRelationshipSlide(graphical, 2).elements.map((element) => element.id))

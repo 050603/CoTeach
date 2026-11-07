@@ -27,6 +27,18 @@ export type PblInteractionType =
 
 export type PblQuizQuestionType = 'single' | 'multiple' | 'matching' | 'short_answer' | 'true_false' | 'fill_blank' | 'scenario_task';
 
+/** Adopted before lecture authoring; the actual question formats share this
+ * same effort estimate rather than consuming the remainder of a speech ratio. */
+export type PblAssessmentPlan = {
+  policy: 'workload-first-v1';
+  difficulty?: PblDifficultyLevel;
+  questionTypes: PblQuizQuestionType[];
+  studentActivitySec: number;
+  narrationSec: number;
+  transitionSec: number;
+  totalDurationSec: number;
+};
+
 export type PblPageKind = 'slide' | 'interactive' | 'quiz';
 
 export type PblTaskComplexity = 'low' | 'medium' | 'high';
@@ -81,6 +93,7 @@ export type PblPageTimingInput = {
   contentType?: PblActivityContentType;
   interaction?: PblActivityTimingInput['interaction'];
   quiz?: PblActivityTimingInput['quiz'];
+  assessmentPlan?: PblAssessmentPlan;
 };
 
 export type PblPageTimingBreakdown = {
@@ -161,6 +174,14 @@ const QUIZ_SECONDS_PER_QUESTION: Record<PblQuizQuestionType, number> = {
   fill_blank: 55,
   scenario_task: 150,
 };
+
+export const PBL_ASSESSMENT_WORKLOAD = {
+  studentSetupSec: 15,
+  perQuestionStudentSec: { ...QUIZ_SECONDS_PER_QUESTION },
+  narrationBaseSec: 14,
+  narrationPerQuestionSec: 2,
+  transitionSec: 4,
+} as const;
 
 const INTERACTION_READING_THINKING_SECONDS: Record<PblInteractionType, number> = {
   simulation: 25,
@@ -283,7 +304,7 @@ function quizTaskDemand(
     ? quiz.questionTypes
     : (['single'] as PblQuizQuestionType[]);
   const factor = difficultyFactor(quiz.difficulty);
-  let readingThinkingSec = 15;
+  let readingThinkingSec = PBL_ASSESSMENT_WORKLOAD.studentSetupSec;
   let operationSec = 0;
   for (let index = 0; index < questionCount; index += 1) {
     const type = types[index % types.length] ?? 'single';
@@ -296,6 +317,19 @@ function quizTaskDemand(
     readingThinkingSec: roundSeconds(readingThinkingSec * factor),
     operationSec: roundSeconds(operationSec * factor),
   };
+}
+
+export function buildPblAssessmentPlan(questionTypes: readonly PblQuizQuestionType[], difficulty: PblDifficultyLevel = 'standard'): PblAssessmentPlan {
+  const types = [...questionTypes];
+  const demand = quizTaskDemand({ questionCount: types.length, questionTypes: types, difficulty });
+  const studentActivitySec = demand.readingThinkingSec + demand.operationSec;
+  // These three short moments guide answering, checking feedback, and moving
+  // on. Explanations remain in each question's feedback, not repeated speech.
+  const narrationSec = PBL_ASSESSMENT_WORKLOAD.narrationBaseSec
+    + types.length * PBL_ASSESSMENT_WORKLOAD.narrationPerQuestionSec;
+  const transitionSec = PBL_ASSESSMENT_WORKLOAD.transitionSec;
+  return { policy: 'workload-first-v1', ...(difficulty === 'standard' ? {} : { difficulty }), questionTypes: types, studentActivitySec,
+    narrationSec, transitionSec, totalDurationSec: studentActivitySec + narrationSec + transitionSec };
 }
 
 /** Planning estimate for the pre-answer direction, post-submit review guide,
@@ -376,7 +410,10 @@ export function planPblPageTiming(input: PblPageTimingInput): PblPageTimingBreak
     interaction: input.interaction,
     quiz: input.quiz,
   });
-  const transitionSec = pageTransitionSec(pageKind, activityTargetSec);
+  const assessmentPlan = pageKind === 'quiz' ? input.assessmentPlan : undefined;
+  const transitionSec = assessmentPlan
+    ? Math.min(assessmentPlan.transitionSec, Math.max(0, activityTargetSec - 1))
+    : pageTransitionSec(pageKind, activityTargetSec);
 
   let recommendedReadingThinkingSec = 0;
   let recommendedOperationSec = 0;
@@ -401,9 +438,11 @@ export function planPblPageTiming(input: PblPageTimingInput): PblPageTimingBreak
   const recommendedStudentActivitySec = (
     recommendedReadingThinkingSec + recommendedOperationSec
   );
-  const quizNarration = pageKind === 'quiz' ? quizNarrationDemand(input.quiz ?? {
-    questionCount: 1, questionTypes: ['single'], difficulty: 'standard',
-  }) : undefined;
+  const quizNarration = pageKind === 'quiz' ? assessmentPlan
+    ? { narrationSec: assessmentPlan.narrationSec, feedbackSec: Math.min(8, assessmentPlan.narrationSec) }
+    : quizNarrationDemand(input.quiz ?? {
+      questionCount: 1, questionTypes: ['single'], difficulty: 'standard',
+    }) : undefined;
   const usableSec = Math.max(0, activityTargetSec - transitionSec);
   const minimumNarrationSec = pageKind === 'slide'
     ? 0

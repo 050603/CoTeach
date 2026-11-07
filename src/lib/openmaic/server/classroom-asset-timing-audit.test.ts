@@ -28,6 +28,8 @@ describe("classroom teaching timing audit", () => {
       plannedSubstantiveTeachingSec: 204,
       plannedAssessmentSec: 60,
       plannedLearnerActivitySec: 36,
+      budgetBreakdown: { version: 'separate-operation-v1', lectureSec: 204, studentActivitySec: 30,
+        transitionSec: 9, assessmentSec: 57, unallocatedSec: 0, conserved: true },
       substantiveTeachingDurationSec: 198.4,
       assessmentAudioDurationSec: 13.2,
       narrationDurationSource: "actual-audio",
@@ -71,8 +73,17 @@ describe("classroom teaching timing audit", () => {
     const audit = summarizeTeachingTimingAudit({ outlines: legacyOutlines, studentScenes: scenes, enableTTS: true });
 
     expect(audit.plannedSubstantiveTeachingSec).toBe(0);
+    expect(audit.budgetBreakdown).toBeUndefined();
     expect(audit.substantiveTeachingRatio).toBeCloseTo(0.6613, 4);
     expect(audit.teachingRatioValid).toBe(true);
+  });
+
+  it('does not count transitions or missing allocations as student operation', () => {
+    const missingOperation = outlines.map((outline) => outline.id === 'teach'
+      ? { ...outline, plannedTiming: { ...outline.plannedTiming!, learnerActivitySec: 0 } } : outline);
+    expect(summarizeTeachingTimingAudit({ outlines: missingOperation, studentScenes: scenes, enableTTS: false }))
+      .toMatchObject({ budgetBreakdown: { studentActivitySec: 0, transitionSec: 9,
+        assessmentSec: 57, unallocatedSec: 30, conserved: false } });
   });
 
   it("still reports a material actual-audio deviation without requesting automatic regeneration", () => {

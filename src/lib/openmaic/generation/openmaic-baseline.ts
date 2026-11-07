@@ -116,6 +116,8 @@ export function adaptOutlineToOpenMaicBaseline(outline: SceneOutline): OpenMaicS
       : undefined,
     widgetType: outline.widgetType,
     widgetOutline: outline.widgetOutline ? { ...outline.widgetOutline } : undefined,
+    displayGroups: outline.displayGroups,
+    interactionPlan: outline.interactionPlan ?? outline.teachingBrief?.interactionPlan,
   };
 }
 
@@ -248,6 +250,10 @@ export async function generateOpenMaicBaselineOutlines(
 }
 
 export interface BaselineContentOptions {
+  /** Explicit request pin: absence retains the published native7 contract. */
+  adoptedDisplayText?: import('@/lib/course-design/page-display-groups').AdoptedDisplayTextPolicy;
+  /** Pin the published reference prompt when resuming a saved course. */
+  nativePromptVersion?: import('./restored-slide-prompt').NativeReferencePromptVersion;
   referenceMaterials?: readonly import('@/lib/course-design/generation-references').GenerationReferenceMaterial[];
   /** CoTeach-only, single-call native lecture composition. Legacy callers opt out by omission. */
   visualProjection?: boolean;

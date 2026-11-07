@@ -5,6 +5,8 @@ export const RESOURCE_PLAYER_CHANNEL = "openpbl-resource-player-v1";
 export interface ResourcePlayerConfiguration {
   classroomId: string;
   sceneId?: string;
+  /** Full teacher-only branch preview inside this isolated document. */
+  classroomPreview?: boolean;
   experience: "teacher-resource" | "projected-readonly";
   playbackState?: PlaybackSyncState;
   interactionState?: Record<string, unknown> | null;
@@ -15,6 +17,8 @@ export function isResourceConfiguration(value: unknown): value is ResourcePlayer
   const config = value as ResourcePlayerConfiguration;
   return typeof config.classroomId === "string" && config.classroomId.length > 0
     && (config.sceneId === undefined || typeof config.sceneId === "string")
+    && (config.classroomPreview === undefined || typeof config.classroomPreview === "boolean")
+    && (!config.classroomPreview || config.experience === "teacher-resource")
     && (config.experience === "teacher-resource" || config.experience === "projected-readonly")
     && (config.playbackState === undefined || (isResourcePlayback(config.playbackState) && Number.isFinite(config.playbackState.version)))
     && (config.interactionState == null || (typeof config.interactionState === "object" && !Array.isArray(config.interactionState)));
@@ -31,5 +35,7 @@ export function isResourcePlayback(value: unknown): value is Omit<PlaybackSyncSt
 }
 
 export function resourceIdentity(config: ResourcePlayerConfiguration): string {
-  return JSON.stringify([config.classroomId, config.sceneId ?? null, config.experience]);
+  const identity = [config.classroomId, config.sceneId ?? null, config.experience];
+  if (config.classroomPreview) identity.push("classroom-preview");
+  return JSON.stringify(identity);
 }

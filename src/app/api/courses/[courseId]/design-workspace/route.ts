@@ -1,3 +1,4 @@
+import { resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { animationResourceSourceFingerprint } from '@/lib/course-generation/teaching-animation-resource-state';
 import { Prisma } from "@prisma/client";
 import { after } from "next/server";
@@ -500,6 +501,7 @@ async function queueClassroomCandidate(
   }
   const request: PersistedCourseGenerationRequest = {
     ...previous,
+    ...resolveCourseGenerationPolicyPins(),
     courseId: course.id,
     courseTitle: course.name,
     requirement: buildPblCourseRequirement(course, course.content, affected as SceneOutline[]),

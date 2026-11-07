@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { PlaybackSyncState } from "@openmaic/components/stage-experience";
 import { OpenMaicResourceRuntime } from "@/components/openmaic-bridge/openmaic-resource-runtime";
+import { StudentStageHost } from "@/components/openmaic-bridge/student-stage-host";
 import { useInteractionSyncStore } from "@openmaic/lib/store/interaction-sync";
 import { isResourceConfiguration, RESOURCE_PLAYER_CHANNEL, resourceIdentity, type ResourcePlayerConfiguration } from "@/components/openmaic-bridge/resource-player-protocol";
 
@@ -40,7 +41,10 @@ export default function ResourcePlayerFrame() {
     window.parent.postMessage({ channel: RESOURCE_PLAYER_CHANNEL, type: "playback", identity, state }, window.location.origin);
   }, [identity]);
   return <main className="fixed inset-0 flex min-h-0 flex-col overflow-hidden">
-    {configuration ? <OpenMaicResourceRuntime {...configuration} className="h-full flex-1" onPlaybackStateChange={onPlaybackStateChange} />
+    {configuration ? configuration.classroomPreview
+      ? <StudentStageHost classroomId={configuration.classroomId} initialSceneId={configuration.sceneId} backHref="#"
+          mode="teacher-preview" standalone variant="embedded" className="h-full min-h-0 flex-1" />
+      : <OpenMaicResourceRuntime {...configuration} className="h-full flex-1" onPlaybackStateChange={onPlaybackStateChange} />
       : <p className="m-auto text-sm text-stone-500" role="status">正在加载授课资源…</p>}
   </main>;
 }

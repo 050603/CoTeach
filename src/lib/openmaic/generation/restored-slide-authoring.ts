@@ -12,7 +12,9 @@ import { parseJsonResponse } from './json-repair';
 import { nativeLectureImages } from './slide-native-authoring';
 import { applyClassroomSlideContentPolicy, CLASSROOM_SLIDE_CONTENT_POLICY, retainNativeImageBindings } from './classroom-slide-content-policy';
 import { buildNativeDisplayFactSets } from './native-display-fact-sets';
-import { RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
+import { LEGACY_RESTORED_SLIDE_PROMPT_VERSION, referenceSlidePromptVersion } from './restored-slide-prompt';
+import { pageDisplayGroupCatalog, projectPageDisplayGroups, type PageDisplayReferenceGroup } from '@/lib/course-design/page-display-groups';
+import { decodeHTML } from 'entities';
 
 export const RESTORED_SLIDE_OPERATION = 'PPT_RESTORED_NATIVE_4615';
 
@@ -96,6 +98,72 @@ export function restoredSlideDisplayDiagnostics(content: GeneratedSlideContent,
   return [...new Set(diagnostics)];
 }
 
+/** Only explicit, surviving reference slots establish adoption. Literal prose
+ * and optional provenance never prove that the exact catalog was rendered. */
+export function adoptedReferenceDiagnostics(content: GeneratedSlideContent, sources: readonly AuthoringContentItem[], groups: readonly PageDisplayReferenceGroup[] = [],
+  plannedDiagram?: NonNullable<SceneOutline['visualIntent']>['diagram'], adoptedTitle?: string): string[] {
+  const bound = new Set((content.contentBindings ?? []).map((binding) => binding.sourceContentId));
+  const diagnostics = sources.filter((source) => source.required !== false && !bound.has(source.id)).map((source) =>
+    `Adopted display reference missing: ${source.id}; retained the authored draft without guessing a source or inserting text`);
+  for (const group of groups) if (group.kind === 'labeled-rows') for (const row of group.rows) {
+    if (!bound.has(row.rowRef) && !(bound.has(row.labelRef) && bound.has(row.contentRef))) {
+      diagnostics.push(`Adopted display row missing: ${row.rowRef}; use its complete row reference or both label/content references; retained the authored draft`);
+    }
+  }
+  // Renderer-owned diagram IDs identify executable objects; they do not
+  // establish that the page plan adopted their teaching meaning.
+  const catalogIds = new Set(sources.map((source) => source.id));
+  const boundElements = new Set((content.contentBindings ?? []).filter((binding) => catalogIds.has(binding.sourceContentId))
+    .map((binding) => binding.elementId));
+  const byId = new Map(content.elements.map((element) => [element.id, element]));
+  const visible = (id: string) => {
+    const element = byId.get(id);
+    return plain(element?.type === 'text' ? element.content : element?.type === 'shape' ? element.text?.content : '');
+  };
+  for (const [index, region] of (content.relationshipPresentation?.regions ?? []).entries()) {
+    if (!plannedDiagram) {
+      diagnostics.push(`Unadopted native diagram: ${region.id}; no diagram was adopted by this page plan; retained the authored graph for review`);
+      continue;
+    }
+    if (index > 0) diagnostics.push(`Unadopted native diagram: ${region.id}; the page adopted one relationship component; retained the additional graph for review`);
+    for (const node of region.nodes) if (plannedDiagram.nodes.some((expected) => expected.id === node.id && expected.label === node.label)) {
+      for (const id of region.nodeElementIds[node.id] ?? []) boundElements.add(id);
+    }
+    for (const edge of region.edges) if (plannedDiagram.edges === undefined || plannedDiagram.edges.some((expected) =>
+      expected.from === edge.from && expected.to === edge.to && expected.label === edge.label)) {
+      for (const id of region.edgeElementIds[edge.id] ?? []) boundElements.add(id);
+    }
+    const adoptedHeadings = [...plannedDiagram.graphGroups ?? [], ...plannedDiagram.sequenceGroups ?? []]
+      .flatMap((group) => group.label ? [plain(group.label)] : []);
+    const adoptedAnnotation = plannedDiagram.annotation ? plain(plannedDiagram.annotation) : undefined;
+    for (const id of region.elementIds) {
+      const text = visible(id);
+      if (text && (text === adoptedAnnotation || adoptedHeadings.includes(text))) boundElements.add(id);
+    }
+    for (const binding of content.contentBindings ?? []) if (binding.sourceContentId === 'diagram-annotation'
+      && region.elementIds.includes(binding.elementId) && !boundElements.has(binding.elementId)) {
+      diagnostics.push(`Unadopted native diagram annotation: ${binding.elementId}; it is neither the planned annotation nor an adopted display reference; retained the authored text for review`);
+    }
+  }
+  const navigation = new Set(['title', 'subtitle', 'header', 'footer', 'itemTitle', 'itemNumber', 'partNumber']);
+  // A title is already adopted independently of the body catalog. Read its
+  // whole visible text, without inferring authority from IDs or coordinates.
+  // Decode HTML only on the authored slot; the plan title is plain text, so
+  // literal mathematical <, > and | must never be parsed as markup or erased.
+  const normalizeTitle = (value: string) => value.replace(/\s+/gu, ' ').trim();
+  const title = adoptedTitle === undefined ? '' : normalizeTitle(adoptedTitle);
+  for (const element of content.elements) {
+    if (boundElements.has(element.id)) continue;
+    const html = element.type === 'text' ? element.content : element.type === 'shape' ? element.text?.content : undefined;
+    if (title && html && normalizeTitle(decodeHTML(html.replace(/<[^>]*>/gu, ''))) === title) continue;
+    if (element.type === 'text' && plain(element.content) && !navigation.has(element.textType ?? 'content')
+      || element.type === 'shape' && plain(element.text?.content) && !navigation.has(element.text?.type ?? 'content')) {
+      diagnostics.push(`Unbound native teaching text: ${element.id}; literal prose is not an adopted display reference`);
+    }
+  }
+  return diagnostics;
+}
+
 /** Preserve the archived whole-page design boundary. Current original sources
  * supply facts; continuous speech and assessments remain independently authored. */
 export async function generateRestoredSlideContent(outline: SceneOutline, adapted: NativeOutline,
@@ -103,8 +171,12 @@ export async function generateRestoredSlideContent(outline: SceneOutline, adapte
   const jointPagePlan = outline.teachingBrief?.pptPlanningVersion === 'joint-native-pages-4615-v1';
   // New courses adopt the planner's semantic page directly. Legacy display
   // projections and manuscript segments must not redefine that page downstream.
-  const display = jointPagePlan ? [...outline.keyPoints] : pagePresentationContent(outline);
+  const displayGroups = outline.displayGroups ?? outline.teachingBrief?.teachingPlan?.displayGroups;
+  const referenceDisplay = options.adoptedDisplayText === 'references-v1' && Boolean(displayGroups?.length);
+  const display = displayGroups ? projectPageDisplayGroups(displayGroups)
+    : jointPagePlan ? [...outline.keyPoints] : pagePresentationContent(outline);
   if (usesRestoredSlideAuthoring(outline) && display.length) adapted = { ...adapted, keyPoints: display };
+  if (displayGroups) adapted = { ...adapted, displayGroups };
   // Actual typography is measured at playback. The archive's design contract
   // still lets the author choose its own readable size and geometry.
   adapted = { ...adapted, presentationTypography: {
@@ -123,19 +195,33 @@ export async function generateRestoredSlideContent(outline: SceneOutline, adapte
   }).blocks : [];
   const teaching = !jointPagePlan && outline.teachingBrief?.authoring && !outline.teachingBrief.manuscript
     ? buildFirstPassTeachingInput([outline], options.teachingAuthoringKnowledge ?? options.sourceKnowledgePoints) : undefined;
-  const sources = jointPagePlan
+  const completeDisplayUnits = referenceDisplay && options.nativePromptVersion !== 'v8' && options.nativePromptVersion !== 'v9';
+  const referenceCatalog = referenceDisplay ? pageDisplayGroupCatalog(displayGroups
+    ?? display.map((text) => ({ kind: 'statement' as const, text })), completeDisplayUnits) : undefined;
+  const sources = referenceCatalog?.content ?? (jointPagePlan
     ? display.map((text, index) => ({ id: `adopted-content-${index + 1}`, text, required: true }))
-    : adoptedPageAuthoringContent(outline);
+    : adoptedPageAuthoringContent(outline));
   const responsibilities = sources.length ? sources : display.map((text, index) => ({ id: `adopted-content-${index + 1}`, text, required: true }));
+  const selectedLayout = options.pageCapacityAssessment?.selectedLayout;
+  const nativeDiagramPlacement = referenceDisplay && outline.visualIntent?.diagram && selectedLayout?.fits
+    && (selectedLayout.kind === 'media-side' || selectedLayout.kind === 'media-stacked')
+    && typeof selectedLayout.mediaWidth === 'number' && Number.isFinite(selectedLayout.mediaWidth) && selectedLayout.mediaWidth > 0
+    ? { kind: selectedLayout.kind, width: selectedLayout.mediaWidth } : undefined;
   const media = await nativeLectureImages(outline, options);
   let raw = '';
   const call: AICallFn = async (system, prompt, images) => {
     raw = await aiCall([
-      system, `## ${RESTORED_SLIDE_OPERATION}`, `## ${RESTORED_SLIDE_PROMPT_VERSION}`, formatOpenMaicWebsiteReferenceProfile(),
+      system, `## ${RESTORED_SLIDE_OPERATION}`, `## ${referenceDisplay ? referenceSlidePromptVersion(options.nativePromptVersion) : LEGACY_RESTORED_SLIDE_PROMPT_VERSION}`, formatOpenMaicWebsiteReferenceProfile(),
       CLASSROOM_SLIDE_CONTENT_POLICY,
-      'Original passages establish facts, quantities, negation, necessary conditions and real relationships. The adopted page responsibilities determine what this page covers. Design one complete native teaching page directly from them. Condense wording and combine related points where useful; do not copy narration or expand the page to all source paragraphs. A formal definition can be accurately condensed while retaining its distinguishing meaning and conditions. Detailed reasoning, stories and transitions remain in the separately authored lecture.',
+      ...(referenceDisplay ? [
+        'Original passages establish facts, quantities, negation, necessary conditions and real relationships. This page has already adopted its complete displayGroups wording from those originals. The supplied authoring catalog is the sole factual display text: use its exact contentRef/paragraphRefs on real native text, shape.text, table cells or local text components. Do not summarize, shorten, paraphrase or reconstruct these adopted fields a second time. Preserve every independent question, condition, comparison subject, dimension and value in this same page. A graph satisfies only meanings actually expressed by its canonical nodes, edges and conditions; other adopted items remain in native reference slots beside it. The separately authored lecture supplies spoken reasoning and cannot replace a displayed duty. Original-source condensation remains the responsibility of the adopted page plan, not this layout call.',
+        'You own native composition, grouping, typography, emphasis, geometry and visual hierarchy. Atomic catalog ids identify semantic fields, not boxes. For EVERY labeled row, choose its complete rowRef for one unchanged line/paragraph, OR use BOTH labelRef and contentRef in corresponding real slots; these are alternative representations of the same adopted row. Optional alternative ids permit choosing a representation, never omitting that row or displaying all variants as duplicate content. Complete rows and paragraphs can share paragraphRefs without an extra padded rectangle for each id. Use a real table for shared comparison dimensions, preserving each value under its own subject and dimension. The supplied displayGroupReferences map these fields; never infer alignment from flattened prose. Plain literal text is permitted only for the page title and navigation labels through existing title/header/itemTitle/itemNumber roles; these labels cannot introduce factual conclusions, definitions, conditions or rewritten adopted prose. Facts belong in explicit reference slots. Keep rich typography and selective emphasis of exact catalog substrings. No fixed card count, whole-page template, displayItems or placementRef is required.',
+        'Keep the complete supplied diagram topology, including every branch, cycle and independent sequence group. Native diagram components are local helpers, not whole-page templates. Graphical topology belongs to visualIntent.diagram and its measured component; do not invent connectors or visual equivalences from a statement. Preserve mutually exclusive outcomes as alternatives, never consecutive steps. Do not combine independent fields with pipe characters, repeated spaces or dash separators. Preserve legal mathematical, code and quoted symbols. TaskConnection, entryPoint, sharedContext and learningBoundary establish scope and progression, not additional visible copy. Do not change page duties from narration or expand this page to all source passages.',
+      ] : [
+      'Original passages establish facts, quantities, negation, necessary conditions and real relationships. The adopted page responsibilities determine what this page covers. Design one complete native teaching page directly from them. Condense wording while preserving semantic groups and the conditions that make each case valid. Retain those qualifiers in the displayed case phrase or its adjacent explanation; shortening a case must not broaden its type, scope or causal meaning. Narration alone cannot replace a necessary displayed condition. Semantic organization: displayGroups, when supplied, owns visible wording and keyPoints is only its compatibility projection. Preserve every independent question, condition and comparison dimension within each adopted group, including several questions inside one row. A diagram satisfies only meanings actually expressed by its supplied nodes, edges and conditions; it cannot replace an additional question or dimension that is absent from that graph. Keep remaining adopted items in readable native text or table cells on this same page, rather than relying on another page, an earlier activity or narration. Keep statement groups as independently readable statements and labeled rows as aligned rows or separate blocks; use a genuine table when subjects share dimensions. A comparison table may have supporting conditional rules in independent text blocks, not an additional improvised connected flow. Graphical topology belongs to visualIntent.diagram and its measured component; a statement does not authorize creating native nodes and arrows. Preserve mutually exclusive outcomes as alternatives, never as consecutive steps. Do not combine independent fields using pipe characters, repeated spaces, or dash separators. Choose a readable definition block without requiring a label prefix. Legal mathematical, code, and quoted symbols retain their meaning. Do not copy narration or expand the page to all source paragraphs. A formal definition can be accurately condensed while retaining its distinguishing meaning and conditions. Detailed reasoning, stories and transitions remain in the separately authored lecture.',
       'Keep the complete supplied diagram topology, including every branch, cycle and independent sequence group. Native diagram components are local helpers, not whole-page templates. Provenance IDs are internal compatibility information: optional sourceContentIds on actual native text/shape text/table cells may refer to displayResponsibilities IDs. They do not prescribe boxes, counts, coordinates or immutable wording. Write literal rich text in the native slots; no displayItems, placementRef or flow projection is required.',
-      ...(jointPagePlan ? ['The adopted pageContract owns this page: its description establishes the teaching progression; displayResponsibilities establish the visible meaning and pageContract.keyPointRefs may refer to their IDs. Preserve essential definitions, relations, conditions, conclusions and the evidence needed to follow a worked example. Use entryPoint, sharedContext and learningBoundary for a coherent continuation, not as additional visible copy. Respect taskConnection: mode none does not permit adding a project-shaped example. Choose native forms from visualRelationship and assigned observation resources without a format quota. Do not infer new display duties or change page boundaries from narration.'] : []),
+      ...(jointPagePlan ? ['The adopted pageContract owns this page: its description establishes the teaching progression and its semantic groups establish the visible meaning. displayResponsibilities IDs are provenance only. Preserve essential definitions, relations, conditions, conclusions and the evidence needed to follow a worked example. Use entryPoint, sharedContext and learningBoundary for a coherent continuation, not as additional visible copy. Respect taskConnection: mode none does not permit adding a project-shaped example. Choose native forms from visualRelationship and assigned observation resources without a format quota. Do not infer new display duties or change page boundaries from narration.'] : []),
+      ]),
     ].join('\n\n'), `${prompt}\n\n## Current adopted teaching sources and page responsibilities\n${JSON.stringify({
       originalTeachingSources,
       ...(referenceSources.length ? { originalReferenceSources: referenceSources } : {}),
@@ -146,13 +232,15 @@ export async function generateRestoredSlideContent(outline: SceneOutline, adapte
         visibleContent: outline.teachingBrief?.teachingPlan?.visibleContent,
       } } : {}),
       displayResponsibilities: responsibilities,
+      ...(referenceCatalog ? { displayGroups, displayGroupReferences: referenceCatalog.groups } : displayGroups ? { displayGroups } : {}),
       visualRelationship: outline.teachingBrief?.teachingPlan?.visualRelationship,
       learningBoundary: outline.teachingBrief?.learningBoundary,
       entryPoint: outline.teachingBrief?.teachingPlan?.entryPoint,
       ...(jointPagePlan ? { pageContract: {
         title: outline.title,
         description: outline.description,
-        keyPoints: display,
+        ...(referenceCatalog ? { displayGroupReferences: referenceCatalog.groups } : { keyPoints: display }),
+        ...(!referenceCatalog && displayGroups ? { displayGroups } : {}),
         teachingObjective: outline.teachingObjective,
         sharedContext: outline.teachingBrief?.sharedContext,
         taskConnection: outline.teachingBrief?.teachingPlan?.taskConnection,
@@ -171,15 +259,20 @@ export async function generateRestoredSlideContent(outline: SceneOutline, adapte
     editDirective: options.editDirective, baselineContent: options.baselineContent as NativeSlideContent | undefined,
     componentAuthoring: options.componentAuthoring, slideAuthoring: 'native', textMeasure: options.textMeasure,
     nativeDesignBaseline: '4615a98d', preserveNativeComposition: true,
+    ...(referenceCatalog ? { authoringContent: referenceCatalog.content } : {}),
+    ...(completeDisplayUnits ? { authoringRequirements: referenceCatalog?.requirements } : {}),
+    ...(nativeDiagramPlacement ? { nativeDiagramPlacement } : {}),
     retainDiagramDraftOnAllocationFailure: true,
+    retainNativeDraftOnMeasurementFailure: referenceDisplay && options.nativePromptVersion !== 'v8',
     onFailure: options.onFailure,
   });
   if (!generated || !('elements' in generated)) return null;
   const draft = applyClassroomSlideContentPolicy(retainNativeImageBindings(
-    bindRestoredSlideSources(raw, generated as GeneratedSlideContent, sources), media.images));
+    referenceDisplay ? generated as GeneratedSlideContent : bindRestoredSlideSources(raw, generated as GeneratedSlideContent, sources), media.images));
   const missingImages = media.images.filter((image) => !draft.elements.some((element: PPTElement) =>
     element.type === 'image' && (element.id === image.id || element.src === media.imageMapping[image.id])));
-  const diagnostics = [...(draft.qualityDiagnostics ?? []), ...restoredSlideDisplayDiagnostics(draft, sources), ...missingImages.map((image) =>
+  const referenceDiagnostics = referenceCatalog ? adoptedReferenceDiagnostics(draft, referenceCatalog.content, referenceCatalog.groups, outline.visualIntent?.diagram, outline.title) : [];
+  const diagnostics = [...(draft.qualityDiagnostics ?? []), ...referenceDiagnostics, ...restoredSlideDisplayDiagnostics(draft, sources), ...missingImages.map((image) =>
     `Restored native draft omitted assigned observation image ${image.id}; retained the draft for review`)];
   if (options.visualBaseline?.elements.length && diagnostics.length) return {
     ...options.visualBaseline, qualityDiagnostics: [...new Set([

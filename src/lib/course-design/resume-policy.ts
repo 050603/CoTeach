@@ -1,6 +1,7 @@
 import { isTeachingAnimationPolicy, isTeachingAnimationAuthoringVersion, type TeachingAnimationPolicy, type TeachingAnimationAuthoringVersion } from '../openmaic/teaching-animation/policy';
 import { evaluateLessonOutlines } from "@/lib/course-design/quality-gates";
 import type { PblActivityCatalogEntry, SceneOutline } from "@/lib/openmaic/types/generation";
+import { resolveCourseGenerationPolicyPins, type CourseGenerationPolicyPins } from '../openmaic/generation/course-generation-policy';
 
 /** Once package import starts, an older free-form request must never resume alongside it. */
 export function canResumeCourseDesignWithPackageState(request: unknown, packageJob: { status: string } | null): boolean {
@@ -68,6 +69,8 @@ export function canResumeAfterValidatedTeachingOutline(input: {
 
 function normalizedRequest(value: unknown): {
   courseId: string;
+  outputBudgetPolicy: string;
+  generationPolicyVersion: string;
   generationModelString: string | null;
   whiteboardTeachingPolicy: 'reasoning-board-v1' | null;
   whiteboardDemonstrationPolicy: 'demonstration-board-v1' | null;
@@ -102,6 +105,7 @@ function normalizedRequest(value: unknown): {
     ? request.supplementalAnswers as Record<string, unknown> : {};
   return {
     courseId: request.courseId,
+    ...resolveCourseGenerationPolicyPins(request as CourseGenerationPolicyPins, 'saved-job'),
     whiteboardTeachingPolicy: request.whiteboardTeachingPolicy === 'reasoning-board-v1' ? 'reasoning-board-v1' : null,
     whiteboardDemonstrationPolicy: request.whiteboardDemonstrationPolicy === 'demonstration-board-v1' ? 'demonstration-board-v1' : null,
     teachingAnimationPolicy: isTeachingAnimationPolicy(request.teachingAnimationPolicy) ? request.teachingAnimationPolicy : null,

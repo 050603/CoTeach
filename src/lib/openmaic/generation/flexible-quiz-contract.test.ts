@@ -1,6 +1,9 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { SceneOutline } from '@openmaic/lib/types/generation';
 import { generateSceneContent } from './scene-generator';
+import { buildPblAssessmentPlan } from '@/lib/pbl-time-estimation';
+import { createCourseOutputBudget } from './course-output-budget';
 
 const outline: SceneOutline = {
   id: 'check', type: 'quiz', title: '节末检测', description: '检查抽样方法',
@@ -52,6 +55,88 @@ describe('flexible section quiz generation', () => {
     expect(ai.mock.calls[0][0]).not.toContain('### Short Answer');
     expect(ai.mock.calls[0][0]).not.toContain('scenario_task');
     expect(result && 'questions' in result ? result.questions[0] : {}).not.toHaveProperty('assessmentEvidence');
+  });
+
+  it('keeps the no-assessment-plan provider request byte-exact with the archived production template', async () => {
+    const ai = vi.fn().mockResolvedValue(JSON.stringify([single('q1'), single('q2')]));
+    await generateSceneContent(outline, ai);
+    const [system, user] = ai.mock.calls[0] as [string, string];
+    const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+    // Independently replayed against the pre-workload HEAD template; the
+    // original system/user bytes, flexible count and responsibilities match.
+    expect(hash(system)).toBe('26172dd04940669908cf04a628c9016a990b9270ac6091e3c6aa53b215642502');
+    expect(hash(user)).toBe('28d3a8fc0f468ae9714ebdaba2d6a25837a04679754c668eb3f8cc54b8eadad4');
+    expect(user).toContain('Question Count: 2–4 (select the final count in this response)');
+    expect(user).toContain('not a question-by-question list unless an exact ordered plan is supplied');
+    expect(user).not.toContain('Use the adopted ordered format plan');
+    expect(ai).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['true_false', 'multiple', 'fill_blank'],
+    ['matching', 'single', 'true_false', 'multiple'],
+  ] as const)('implements the adopted ordered assessment %j in one production call without remapping core responsibilities', async (...questionTypes) => {
+    const plan = buildPblAssessmentPlan(questionTypes);
+    const planned: SceneOutline = { ...outline, assessmentPlan: plan,
+      keyPoints: ['判断入样机会是否由便利条件决定', '识别能减少人为选择偏差的方法', '用给定抽样单位区分方法'],
+      targetDurationSec: plan.totalDurationSec,
+      plannedTiming: { role: 'assessment', narrationSec: plan.narrationSec, learnerActivitySec: plan.studentActivitySec, transitionSec: plan.transitionSec },
+      // Even an old broad range must not override the adopted exact count.
+      quizConfig: { ...outline.quizConfig!, questionCount: questionTypes.length, questionTypePlan: [...questionTypes] } };
+    const questionFor = (type: typeof questionTypes[number], index: number) => {
+      const id = `q${index + 1}`;
+      if (type === 'true_false') return { ...single(id), format: 'true_false', question: '按学号随机抽取使每名学生都有入样机会。',
+        options: [{ value: 'true', label: '正确' }, { value: 'false', label: '错误' }], answer: ['true'],
+        optionReasoning: [{ value: 'true', correct: true, reason: '随机学号让每人都有入样机会' },
+          { value: 'false', correct: false, reason: '将随机入样误认为便利选择' }] };
+      if (type === 'multiple') return { ...single(id), type: 'multiple', format: 'multiple_choice',
+        options: [{ value: 'A', label: '随机抽取学号' }, { value: 'B', label: '随机抽取座位号' },
+          { value: 'C', label: '只询问先离场者' }, { value: 'D', label: '只询问社团成员' }], answer: ['A', 'B'],
+        optionReasoning: [{ value: 'A', correct: true, reason: '随机入样' }, { value: 'B', correct: true, reason: '随机入样' },
+          { value: 'C', correct: false, reason: '便利选择' }, { value: 'D', correct: false, reason: '选择固定群体' }] };
+      if (type === 'fill_blank') return { ...text(id), format: 'fill_blank', question: '只询问先离场者属于____抽样。',
+        referenceAnswer: '方便', commentPrompt: '接受方便或便利这一语义等价概念。' };
+      if (type === 'matching') return { id, type: 'matching', format: 'matching', question: '将做法与入样机制配对。',
+        knowledgePointIds: ['kp-sampling'], pairs: [{ left: '随机抽取学号', right: '每人有入样机会' },
+          { left: '询问先离场者', right: '便利性决定入样' }], analysis: '随机抽取使总体成员均有入样机会，先离场这一便利条件会改变入样机制。', points: 10 };
+      return single(id);
+    };
+    const authored = questionTypes.map(questionFor), phaseNarration = [
+      { type: 'text', phase: 'intro', content: '请按每道题的要求独立作答。' },
+      { type: 'text', phase: 'review-guidance', content: '提交后逐题查看反馈和你的判断依据。' },
+      { type: 'text', phase: 'handoff', content: '核对后继续。' },
+    ];
+    const raw = JSON.stringify({ questions: authored, phaseNarration }), original = structuredClone(planned);
+    const ai = vi.fn().mockResolvedValue(raw);
+    const result = await generateSceneContent(planned, ai, { singlePassQuiz: true });
+    expectAuthoredQuiz(result, authored);
+    expect(result && 'questions' in result ? result.phaseNarration : undefined).toEqual(phaseNarration);
+    const [system, user] = ai.mock.calls[0] as [string, string];
+    expect(user).toContain(`Question Count: ${questionTypes.length}`);
+    expect(user).toContain(`Use the adopted ordered format plan: ${questionTypes.map((type, index) => `question ${index + 1}: ${type}`).join('; ')}`);
+    expect(user).toContain('the ordered plan fixes formats, not positional coverage');
+    expect(user).toContain(`${plan.studentActivitySec} seconds for reading, thinking, and answering`);
+    expect(user).toContain('narration and transition time are excluded');
+    for (const point of planned.keyPoints) expect(user).toContain(point);
+    expect(user).toContain(outline.description);
+    expect(user).not.toContain('2–4');
+    expect(user).not.toContain('Each numbered Test Point maps');
+    expect(user).not.toContain('Response evidence contract (');
+    expect(user).not.toContain('unless an exact ordered plan is supplied');
+    expect(user).not.toContain('For a question-count range, decide the final count');
+    expect(user).not.toContain('redesign the decision or choose another allowed format.');
+    expect(ai).toHaveBeenCalledTimes(1);
+    expect(planned).toEqual(original);
+    expect(await ai.mock.results[0]!.value).toBe(raw);
+    const legacy = { ...planned, assessmentPlan: undefined, quizConfig: { ...planned.quizConfig!, questionTypePlan: undefined } };
+    const legacyAi = vi.fn().mockResolvedValue(raw);
+    await generateSceneContent(legacy, legacyAi, { singlePassQuiz: true });
+    const [legacySystem, legacyUser] = legacyAi.mock.calls[0] as [string, string];
+    for (const options of [{}, { thinking: { effort: 'high' as const } }, { modelOutputWindow: 131072, thinking: { budgetTokens: 8192 } }]) {
+      const budget = createCourseOutputBudget({ resource: 'slide', ...options });
+      expect(budget(system, user)).toBeGreaterThanOrEqual(budget(legacySystem, legacyUser));
+    }
+    expect(legacyAi).toHaveBeenCalledTimes(1);
   });
 
   it('accepts mixed formats and keeps the reference answer in the grading rubric', async () => {

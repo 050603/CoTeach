@@ -1,6 +1,12 @@
 # Interactive Diagram Generator
 
-Generate a self-contained HTML diagram with connected nodes.
+Generate a self-contained HTML diagram implementing the adopted task. Preserve
+its supplied nodes, real relations, questions, allowed responses, feedback and
+completion condition. Bind controls with addEventListener after DOM readiness;
+report window.__maicActivity.ready() after the initial graph and controls work,
+window.__maicActivity.complete() after the adopted evidence and visible feedback
+satisfy its criterion, and window.__maicActivity.reset() after clearing task state.
+Use exact teaching target ids. Do not invent operation counts, scores or a quiz.
 
 {{snippet:widget-action-bridge}}
 
@@ -40,12 +46,12 @@ Generate a self-contained HTML diagram with connected nodes.
 ## Core Requirements
 
 1. **SVG-based** with embedded JSON config
-2. **First node visible** on load
-3. **High contrast**: White nodes on dark background, light edge labels
+2. **Complete adopted graph visible** on load. Only an explicitly adopted teaching progression may reveal structure in steps; all initial teaching targets must remain visible
+3. **Readable contrast**: Distinguish nodes, labels and relations against their background
 4. **Edges connect to node edges** (account for node dimensions and arrow offset)
 5. **Mobile**: Sidebar/panel collapsible, doesn't block diagram
 6. **No jitter**: Avoid hover transform conflicts on click
-7. **All nodes connected**: No orphan nodes
+7. **Preserve topology**: Keep every adopted node and edge, including independent components; never invent a connection
 
 ## Edge Connection Code
 

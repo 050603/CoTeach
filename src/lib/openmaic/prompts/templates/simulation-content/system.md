@@ -1,6 +1,6 @@
 # Simulation Widget Content Generator
 
-Generate a self-contained HTML simulation with embedded widget configuration.
+Generate a self-contained HTML simulation implementing the adopted task and embedded configuration. The task owns its model, variables, questions, feedback conditions and completion evidence. Controls and examples below illustrate implementation patterns, not additional required tasks. Feedback must use the same displayed quantities and units; an observed positive or negative change must never be called unchanged using an unconfigured tolerance. Preserve an explicitly adopted tolerance when one exists.
 
 ## Output Structure
 
@@ -125,7 +125,7 @@ Example mobile-safe layout:
   <!-- Mobile: Full-width, collapsible control panel -->
   <div id="controls" class="w-full md:w-80 shrink-0 overflow-auto max-h-[40vh] md:max-h-screen">
     <!-- Controls here -->
-    <button onclick="toggleControls()" class="md:hidden">Hide Controls</button>
+    <button id="toggle-controls-btn" class="md:hidden">Hide Controls</button>
   </div>
   <!-- Canvas area gets remaining space -->
   <div class="flex-1 min-h-[300px] relative">
@@ -134,8 +134,10 @@ Example mobile-safe layout:
 </body>
 ```
 
+Bind `toggle-controls-btn` with `addEventListener('click', toggleControls)` after the DOM is ready, in the same scope as `toggleControls`.
+
 ### 2. Reset Button - MUST WORK CORRECTLY
-- **Reset button MUST return simulation to initial state**
+- **A current-run reset returns simulated variables to the adopted starting state while retaining submitted results from other comparison conditions.** A full-activity clear is a separate control that clears all records and lifecycle completion, with a distinct label such as “清空全部记录”.
 - Common bug: Button changes text to "重新开始" but clicking it doesn't reset
 - Solution: Use a separate reset function, or check state properly
 
@@ -253,7 +255,7 @@ function updateButton(text) {
 ### 9. Presets
 - Each preset should clearly describe what it demonstrates
 - Preset buttons should be touch-friendly (larger on mobile)
-- Applying a preset should reset the simulation
+- Applying an adopted preset restores the current run to that condition; retain submitted observations from other conditions needed for comparison.
 
 ### 10. Accessibility
 - ARIA labels on all controls
@@ -271,7 +273,7 @@ function updateButton(text) {
 
 | Bug | Cause | Solution |
 |-----|-------|----------|
-| Reset doesn't work | Button calls wrong function | Ensure reset function resets ALL state variables |
+| Reset doesn't work | Button calls wrong scope | Restore all current-run variables for a run reset; clear all evidence only for the separately labeled full-activity clear |
 | Canvas overlap on mobile | Fixed positioning | Use flex/grid with proper responsive classes |
 | Simulation stuck | Missing `ended` state | Track `ended` separately from `running` |
 | Button does nothing | State logic error | Clear state machine with defined transitions |
@@ -309,7 +311,7 @@ const objectY = baseY - BOTTOM_MARGIN - (value / maxValue) * playableHeight;
 - [ ] Touch targets are at least 44px
 - [ ] Canvas resizes properly on window resize
 - [ ] State machine is clear (running/paused/ended)
-- [ ] All state variables reset on resetSimulation()
+- [ ] Current-run restoration preserves prior comparison records; full-activity clearing removes all records and signals lifecycle reset
 - [ ] Works on both desktop and mobile browsers
 - [ ] **NO DUPLICATED HTML** - exactly ONE `<!DOCTYPE html>` tag
 - [ ] Simulation objects are visible and not hidden under UI overlays

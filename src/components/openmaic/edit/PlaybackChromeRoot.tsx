@@ -554,7 +554,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
     }, [clearPresentationIdleTimer, isPresenting, isPresentationInteractionActive]);
 
     const togglePresentation = useCallback(async () => {
-      const stageElement = stageRef.current;
+      const stageElement = stageRef.current?.closest<HTMLElement>('[data-interactive-iframe-stage]') ?? stageRef.current;
       if (!stageElement) return;
 
       try {
@@ -582,7 +582,8 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
 
     useEffect(() => {
       const onFullscreenChange = () => {
-        const active = document.fullscreenElement === stageRef.current;
+        const target = stageRef.current?.closest<HTMLElement>('[data-interactive-iframe-stage]') ?? stageRef.current;
+        const active = target !== null && document.fullscreenElement === target;
         setIsPresenting(active);
 
         if (!active) {
@@ -1798,7 +1799,7 @@ export const PlaybackChromeRoot = forwardRef<PlaybackChromeRootHandle, PlaybackC
           }}
         >
           <AlertDialogContent
-            container={isPresenting ? stageRef.current : undefined}
+            container={stageRef.current?.closest<HTMLElement>('[data-interactive-iframe-stage]') ?? stageRef.current}
             className="max-w-sm rounded-2xl p-0 overflow-hidden border-0 shadow-[0_25px_60px_-12px_rgba(0,0,0,0.15)] dark:shadow-[0_25px_60px_-12px_rgba(0,0,0,0.5)]"
           >
             <VisuallyHidden.Root>

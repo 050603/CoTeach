@@ -4,55 +4,98 @@ Create a code playground widget for: {{title}}
 
 {{programmingLanguage}}
 
-## Challenge Description
+## Adopted description and key points
 
 {{description}}
 
-## Key Points
-
 {{keyPoints}}
 
-## Starter Code Template
+## Supplied starter code
 
 ```{{programmingLanguage}}
 {{starterCode}}
 ```
 
-## Test Cases
+## Supplied test cases and hints
 
 {{testCases}}
 
-## Hints
-
 {{hints}}
+
+## Adopted task (authoritative)
+
+{{#if adoptedTask}}
+{{adoptedTask}}
+{{/if}}
+
+## Teaching and operation plan
+
+{{#if interactionPlan}}
+{{interactionPlan}}
+{{/if}}
+
+## Teaching behavior
+
+1. **Objective Alignment**: Implement the adopted task's actual objects, facts,
+   questions, allowed answer forms, feedback, retry behavior and completion
+   condition. The adopted task decides these requirements.
+2. **No Decorative Interaction**: Every operation must help learners predict,
+   apply, observe, compare, explain or revise the supplied content. Navigation,
+   camera movement and disclosure alone do not establish task evidence.
+3. **Explanatory Feedback**: Show a visible consequence of the learner's actual
+   operation, using only evidence and values the interface really displays.
+   Implement supplied classification, matching, ordering, quiz or explanation
+   responses when the adopted task requests them; do not invent an extra quiz.
+4. **Exploration Evidence**: Retain the task's required evidence. Do not add a
+   minimum number of attempts, paths, runs or viewpoints, an explanation
+   submission, or a closing comparison/summary unless the task requires it.
+5. Default to learner-paced operation with no score, timer, speed reward,
+   streak, achievement or ranking. Only explicit adopted configuration may add
+   these mechanisms or supplied answer criteria. An open exploration stays open:
+   do not replace its operation with fixed answers, a hidden arrangement or
+   required phrases.
+6. Keep the plan's initial visible target ids and stage target ids exact and
+   visible during their bound narration. Do not cover them with a start screen.
+
+## Activity Completion Protocol
+
+- Bind controls with `addEventListener` in one DOM-ready initialization function.
+  If `document.readyState === 'loading'`, register it with
+  `document.addEventListener('DOMContentLoaded', initializeActivity, { once: true })`;
+  otherwise initialize immediately. Do not mix inline handlers with local scope.
+- Call `window.__maicActivity.ready()` only after the initial objects, controls
+  and required runtime work. The host supplies this API; do not redefine it.
+- Call `window.__maicActivity.complete()` only when the adopted task evidence
+  and visible feedback satisfy its completion condition. Meaningful exploration
+  follows that condition, without an invented attempt count. Mark a final
+  submit/continue control with `data-activity-complete` when present.
+- Call `window.__maicActivity.reset()` after a full reset clears learner inputs,
+  evidence and feedback and restores the adopted initial state. Provide a
+  working reset control with `data-activity-reset`.
+- Do not signal completion for initial load, empty submission, a decorative
+  click or the end of an animation. A single operation may complete a task when
+  its supplied criterion is actually met.
+- Use ASCII attribute quotes, escape embedded JSON and use `textContent` for
+  learner-visible text. Keep initialization errors visible and retryable.
+
+## Code behavior
+
+Keep an editable program and a real Run/output path for the supported language.
+Use supplied tests and hints when present; do not invent hidden tests, a passing
+threshold or a mandatory comparison history. A supplied coding practice may
+validate its declared answer criteria. An exploration without a fixed question
+should show the effect of the adopted edit or input, with relevant feedback.
+
+Keep the sandbox, runtime loading, error recovery and classroom action support
+specified by the system. Include the adopted configuration in
+`<script type="application/json" id="widget-config">`.
 
 ## Course Language
 
+{{#if pblContext}}
 {{pblContext}}
+{{/if}}
 
 {{languageDirective}}
 
----
-
-Generate a complete, interactive HTML code editor with:
-
-### Knowledge Teaching (CRITICAL — students must LEARN, not just code)
-1. **Objective Alignment**: Turn every supplied Key Point into a learner-facing objective and at least one observable code behavior or test. Do not introduce unrelated concepts merely to make the editor look advanced.
-2. **No Decorative Interaction**: Every edit, run, hint, and test must help the student predict, implement, observe, explain, or revise the target concept. Syntax highlighting and animations are support features, not evidence of learning.
-3. **Teaching Loop**: Start with a small runnable example and an observation prompt; let the student change one meaningful part; run it; make the output or trace reveal the consequence; then offer another variation and explain the contrast.
-4. **Explanatory Feedback**: Identify the relevant line or behavior and explain what happened and why. Treat runtime errors as inspectable program behavior with a local recovery hint, not as an incorrect-answer verdict.
-5. **Scaffolded Annotations**: Starter comments must explain intent and reasoning without completing the challenge. Progressive hints should move from concept → strategy → local cue, and preserve the student's ownership of the final code.
-6. **Exploration Evidence**: Preserve two runs with a meaningful code or input change and display their outputs side by side or as a trace. End with a short explanation of the observed behavior, not a graded coding challenge.
-7. **Assessment Boundary**: This is not a quiz: use no score, answer key, hidden test, correctness verdict, ranking, or pass/fail gate. Visible example checks may describe runtime behavior but must not grade the learner.
-
-### Activity Completion Protocol (MANDATORY)
-1. Call `window.__maicActivity.complete()` after meaningful exploration: the learner has run and compared at least two meaningful variants and the behavior explanation is visible. Also add `data-activity-complete` to the final continue control when one exists.
-2. Call `window.__maicActivity.reset()` when a full reset clears the comparison history; add `data-activity-reset` to the reset control.
-3. Do not signal completion for opening the page, pressing Run once, viewing a hint, or decorative interaction. Completion is a playback milestone, not a grade or mastery claim.
-
-### Interactive Features
-1. Code editor with syntax highlighting
-2. Run button with output display
-3. Visible input/output examples and execution trace comparison
-4. Progressive hint system
-5. Embedded widget configuration JSON
+Return only one complete, self-contained HTML document.

@@ -53,6 +53,7 @@ vi.mock('./provider-config', async (original) => ({
 
 import { generateClassroom, type GenerateClassroomOptions } from './classroom-generation';
 import { closeSpatialMeasurementBrowser } from '../generation/slide-spatial-measurement';
+import { resolveCourseGenerationPolicyPins } from '../generation/course-generation-policy';
 afterAll(async () => { await closeSpatialMeasurementBrowser(); });
 
 const page: SceneOutline = {
@@ -222,7 +223,8 @@ describe('quiz policy checkpoint boundaries', () => {
     }
   });
 
-  it('retains a real unknown attempt when finalized output markers are added without a complete response', async () => {
+  it.each([false, true])('retains an unknown attempt without a complete response under the saved policy (legacy=%s)', async (legacy) => {
+    const configured = legacy ? { ...input, ...resolveCourseGenerationPolicyPins({}, 'saved-job') } : input;
     const store = checkpointStore(), attempts = new Map<string, SceneStageAttemptSnapshot>();
     mocks.callContext.mockImplementation((call: AICallFn, context: CourseGenerationAiCallContext) => async (...args: Parameters<AICallFn>) => {
       if (context.attemptsStarted) throw new Error('unknown quiz is already started; never repurchase');
@@ -240,13 +242,13 @@ describe('quiz policy checkpoint boundaries', () => {
       }),
     };
     mocks.ai.mockRejectedValue(Object.assign(new Error('unknown quiz provider outcome'), { code: 'LLM_STREAM_INTERRUPTED', isRetryable: false }));
-    await expect(generateClassroom(input, { ...options, preparedOutlines: preparedOutlines() })).rejects.toThrow('unknown quiz provider outcome');
+    await expect(generateClassroom(configured, { ...options, preparedOutlines: preparedOutlines() })).rejects.toThrow('unknown quiz provider outcome');
     expect(mocks.ai).toHaveBeenCalledOnce();
     const finalized = preparedOutlines();
     const check = finalized.find(outline => outline.id === page.id)!;
     check.quizConfig = { ...check.quizConfig!, generatedQuestionCount: 1, allocatedPoints: 100 };
     mocks.ai.mockClear().mockRejectedValue(new Error('output markers cannot reset an unknown request'));
-    await expect(generateClassroom(input, { ...options, preparedOutlines: finalized })).rejects.toThrow('unknown quiz is already started');
+    await expect(generateClassroom(configured, { ...options, preparedOutlines: finalized })).rejects.toThrow('unknown quiz is already started');
     expect(mocks.ai).not.toHaveBeenCalled();
     expect(store.responses.size).toBe(0);
     expect(attempts.get(`${page.id}:content`)).toMatchObject({ attemptsStarted: 1, status: 'started' });

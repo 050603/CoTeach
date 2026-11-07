@@ -38,12 +38,51 @@ describe('adaptive resources share durable stage identities in all production ca
   it('preserves offline compatibility without an owning execution', async () => { expect(await durableAdaptiveResource(course, branch)).toBeNull(); });
   it('pins the original model and replays an exact complete paid response after restart', async () => {
     const first = (await create())!; expect(first.generationModelString).toBe('locked/model');
+    expect(first.policyPins).toEqual({ outputBudgetPolicy: 'course-output-budget-v3',
+      generationPolicyVersion: 'course-first-pass-v51-manuscript-first-visible-projection' });
     await first.options.onStageAuthoringResponse!({ outline, stage: 'content', modelFingerprint: 'model-hash', inputFingerprint: 'input-hash',
       source: 'slide-visual-content', system: 'contract', prompt: 'actual source', text: '{"preserved":true}', complete: true });
     mocks.executionId = 'execution-2'; mocks.findJob.mockImplementation(async () => ({ targetType: 'CLASSROOM_TEMPLATE', targetId: 'course', status: 'RUNNING', trace: { state: { executionId: mocks.executionId } }, request: { generationModelString: 'new/default' } }));
     const resumed = (await create())!; expect(resumed.generationModelString).toBe('locked/model');
+    expect(resumed.policyPins).toEqual(first.policyPins);
     expect(await resumed.options.loadStageAuthoringResponse!(outline, 'content', 'model-hash', 'input-hash')).toEqual({ text: '{"preserved":true}', complete: true });
     expect(() => resumed.options.loadStageAuthoringResponse!(outline, 'content', 'different-model', 'input-hash')).toThrow('模型执行配置');
+  });
+  it.each([
+    'course-first-pass-v50-scoped-context-and-prerequisite-continuation',
+    'course-first-pass-v49-explicit-evidence-and-visible-task-plan',
+    'course-first-pass-v48-consistent-contract-and-draft-continuation',
+    'course-first-pass-v47-editable-evidence-and-task-timing',
+  ] as const)('replays a paid adaptive response under its exact saved policy %s', async generationPolicyVersion => {
+    await create();
+    const configuration = [...mocks.checkpoints].find(([key]) => key.endsWith(':configuration'))!;
+    const [configurationKey, initialConfiguration] = configuration;
+    const savedConfiguration = { ...initialConfiguration as Record<string, unknown>, generationPolicyVersion };
+    mocks.checkpoints.set(configurationKey, structuredClone(savedConfiguration));
+    const first = (await create())!;
+    expect(first.policyPins).toEqual({ outputBudgetPolicy: 'course-output-budget-v3', generationPolicyVersion });
+    await first.options.onStageAuthoringResponse!({ outline, stage: 'content', modelFingerprint: 'model-hash', inputFingerprint: 'input-hash',
+      source: 'slide-visual-content', system: 'saved contract', prompt: 'saved source', text: '{"historical":true}', complete: true });
+
+    mocks.executionId = 'execution-2';
+    mocks.findJob.mockImplementation(async () => ({ targetType: 'CLASSROOM_TEMPLATE', targetId: 'course', status: 'RUNNING',
+      trace: { state: { executionId: mocks.executionId } }, request: { generationModelString: 'new/default' } }));
+    const resumed = (await create())!;
+    expect(resumed.generationModelString).toBe('locked/model');
+    expect(resumed.policyPins).toEqual(first.policyPins);
+    expect(await resumed.options.loadStageAuthoringResponse!(outline, 'content', 'model-hash', 'input-hash'))
+      .toEqual({ text: '{"historical":true}', complete: true });
+    expect(mocks.checkpoints.get(configurationKey)).toEqual(savedConfiguration);
+  });
+  it('retains the exact pre-pin policy when a saved adaptive configuration has no policy fields', async () => {
+    await create();
+    for (const [key, value] of mocks.checkpoints) if (key.endsWith(':configuration')) {
+      const original = value as Record<string, unknown>;
+      mocks.checkpoints.set(key, { generationModelString: original.generationModelString, sourceFingerprint: original.sourceFingerprint });
+    }
+    const resumed = (await create())!;
+    expect(resumed.policyPins).toEqual({ outputBudgetPolicy: 'course-output-budget-v2',
+      generationPolicyVersion: 'course-first-pass-v35-measured-section-pagination' });
   });
   it('blocks unknown started stages across executions and request identity changes', async () => {
     const first = (await create())!;

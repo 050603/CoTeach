@@ -19,6 +19,37 @@ const measure: TextMeasure = ({ text, fontSize, padding, lineHeight }) => {
 };
 
 describe('native display authoring and persisted content bindings', () => {
+  it.each(['labelRef', 'subjectRef', 'dimensionRef', 'valueRef', 'rowRef'] as const)(
+    'binds a scalar %s to the same expanded native target before measurement', async (alias) => {
+      const point = { id: 'adopted-label', text: '序贯决策' }, shell = '<p style="font-size:16px;font-weight:700"></p>';
+      const response = JSON.stringify({ elements: [
+        { id: 'label', type: 'text', left: 60, top: 150, width: 880, height: 60, content: shell, [alias]: point.id },
+      ] });
+      const ai = vi.fn().mockResolvedValue(response), measured = vi.fn(measure);
+      const result = await generateSceneContent(outline, ai, { componentAuthoring: true, textMeasure: measured,
+        nativeDesignBaseline: '4615a98d', preserveNativeComposition: true, authoringContent: [point] });
+      if (!result || !('elements' in result)) throw new Error('Expected complete native draft');
+      expect(ai).toHaveBeenCalledOnce();
+      expect(result.elements[0]).toMatchObject({ id: 'label', content: shell.replace('</p>', `${point.text}</p>`) });
+      expect(result.contentBindings).toEqual([{ sourceContentId: point.id, elementId: 'label' }]);
+      expect(measured).toHaveBeenCalledWith(expect.objectContaining({ text: point.text, fontSize: 16 }));
+      expect(JSON.parse(response).elements[0]).toHaveProperty(alias, point.id);
+      expect(result.qualityDiagnostics ?? []).not.toContainEqual(expect.stringContaining('unknown content reference'));
+    },
+  );
+
+  it('leaves scalar fields inert when the caller supplied no adopted reference catalog', async () => {
+    const shell = '<p style="font-size:16px"></p>', ai = vi.fn().mockResolvedValue(JSON.stringify({ elements: [
+      { id: 'literal', type: 'text', left: 60, top: 150, width: 880, height: 60, content: shell, labelRef: 'not-adopted' },
+    ] }));
+    const result = await generateSceneContent(outline, ai, { componentAuthoring: true, textMeasure: measure,
+      nativeDesignBaseline: '4615a98d', preserveNativeComposition: true });
+    if (!result || !('elements' in result)) throw new Error('Expected original literal draft');
+    expect(result.elements[0]).toMatchObject({ content: shell });
+    expect(result.contentBindings ?? []).toEqual([]);
+    expect(result.qualityDiagnostics ?? []).not.toContainEqual(expect.stringContaining('Authoring content:'));
+  });
+
   it('adopts the response catalogue before resolving references and measuring in one model call', async () => {
     const content = [{ id: 'display-condition', text: '条件满足后，再选择方法。' },
       { id: 'display-feedback', text: '根据反馈调整设计。' }];
@@ -138,13 +169,13 @@ describe('native display authoring and persisted content bindings', () => {
     expect(ai).toHaveBeenCalledOnce();
   });
 
-  it('reserves the measured relationship namespace before a relation card can collide with a native body ID', async () => {
+  it('reserves the complete static graph namespace before a diagram node can collide with a native body ID', async () => {
     const point = { id: 'body', text: '这段原生正文必须保留自己的真实引用目标。' };
-    const nativeId = 'native-page-component-0-source-native-page-component-0-edge-0';
+    const nativeId = 'native-page-component-0-node-observe';
     const diagram = { topology: 'graph' as const,
-      nodes: [{ id: 'observe', label: '完整记录真实观察资料和全部必要条件'.repeat(3) },
-        { id: 'check', label: '依据真实来源逐项检验当前提出的解释'.repeat(3) },
-        { id: 'return', label: '保留全部检验结果并返回下一轮实际观察'.repeat(3) }],
+      nodes: [{ id: 'observe', label: '完整记录真实观察条件' },
+        { id: 'check', label: '逐项检验来源与解释' },
+        { id: 'return', label: '保留检验结果再观察' }],
       edges: [{ from: 'observe', to: 'check', label: '根据观察检验' },
         { from: 'check', to: 'return', label: '记录检验结果' }, { from: 'return', to: 'observe', label: '进入下一轮观察' }] };
     const ai = vi.fn().mockResolvedValue(JSON.stringify({ elements: [{ id: nativeId, type: 'text',
@@ -154,12 +185,24 @@ describe('native display authoring and persisted content bindings', () => {
       visualIntent: { representation: 'native-diagram', observationGoal: '全部观察、检验与返回关系各有实际来源。', diagram } }, ai,
     { componentAuthoring: true, preserveNativeComposition: true, textMeasure: measure, authoringContent: [point] });
     if (!result || !('elements' in result)) throw new Error('Expected native relationship page');
-    expect(result.relationshipPresentation?.regions[0]?.mode).toBe('relation-table');
+    const region = result.relationshipPresentation!.regions[0]!;
+    expect(region.mode).toBe('diagram');
+    expect(region.frames).toHaveLength(1);
+    expect(region.nodes).toEqual(diagram.nodes);
+    expect(region.edges.map(({ id: _id, ...edge }) => edge)).toEqual(diagram.edges);
     const target = result.contentBindings!.find((binding) => binding.sourceContentId === point.id)!;
     expect(target.elementId).toBe(nativeId);
     expect(result.elements.find((element) => element.id === target.elementId))
       .toMatchObject({ id: nativeId, type: 'text', content: expect.stringContaining(point.text) });
-    expect(result.relationshipPresentation!.regions[0]!.elementIds).toContain('native-page-component-0-2-source-native-page-component-0-2-edge-0');
+    expect(region.elementIds).toContain('native-page-component-0-2-node-observe');
+    expect(result.elements.filter((element) => element.type === 'line')).toHaveLength(diagram.edges.length);
+    expect(result.elements.filter((element) => element.type === 'line' && element.style === 'dashed')).toHaveLength(1);
+    for (const node of diagram.nodes) {
+      expect(result.contentBindings).toContainEqual({ sourceContentId: `diagram-node:${node.id}`,
+        elementId: `native-page-component-0-2-node-${node.id}` });
+      const element = result.elements.find((candidate) => candidate.id === `native-page-component-0-2-node-${node.id}`);
+      expect(element?.type === 'shape' ? element.text?.content.replace(/<[^>]+>/gu, '') : '').toBe(node.label);
+    }
     expect(new Set(result.elements.map((element) => element.id)).size).toBe(result.elements.length);
     expect(ai).toHaveBeenCalledOnce();
   });
@@ -243,7 +286,7 @@ describe('native display authoring and persisted content bindings', () => {
   it('keeps the complete annotation bound to its native target after a phased projection and final ID remap', async () => {
     const annotation = '每条关系只依据真实观察，保留必要条件。';
     let presentation: RelationshipPresentation | undefined;
-    const elements = await compileMeasuredDiagramComponent({ type: 'diagram', id: 'phased-note', topology: 'graph',
+    const elements = await compileMeasuredDiagramComponent({ type: 'diagram', id: 'phased-note', topology: 'graph', presentationMode: 'teaching-steps',
       left: 60, top: 154, width: 880, height: 110, annotation,
       nodes: Array.from({ length: 5 }, (_, index) => ({ id: `n${index}`, label: `第${index + 1}阶段保留完整的原始观察材料和解释` })),
       edges: Array.from({ length: 4 }, (_, index) => ({ from: `n${index}`, to: `n${index + 1}`, label: '依据真实观察推进' })),
@@ -251,7 +294,7 @@ describe('native display authoring and persisted content bindings', () => {
       const count = Math.max(1, Math.floor((width - padding * 2) / fontSize));
       const lines = text.split('\n').flatMap((line) => line.match(new RegExp(`.{1,${count}}`, 'gu')) ?? ['']);
       return { naturalWidth: [...text].length * fontSize, height: padding * 2 + lines.length * fontSize * lineHeight, lines };
-    }, { nodeFontSize: 18, preserveNativeComposition: true, onPresentation: (value) => { presentation = value; } });
+    }, { nodeFontSize: 18, preserveNativeComposition: true, allowPhases: true, onPresentation: (value) => { presentation = value; } });
     expect(presentation!.regions[0]!.mode).toBe('phased');
     const targets = elements.filter((element) => element.type === 'text' && element.id.endsWith('-annotation'));
     expect(targets.length).toBeGreaterThan(0);
@@ -270,7 +313,7 @@ describe('native display authoring and persisted content bindings', () => {
       annotation: '全部流程节点和完整解释必须保留。'.repeat(50) };
     const measured = vi.fn(measure);
     const ai = vi.fn(async (system: string, user: string) => {
-      expect(measured).not.toHaveBeenCalled();
+      expect(measured).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: outline.title, fontSize: 32, padding: 10 }));
       expect(system).toContain('components');
       expect(system).not.toContain('"layout":{"groups":[]}}');
       expect(system).not.toContain('All TextElement heights must come from this table');
@@ -405,7 +448,7 @@ describe('native display authoring and persisted content bindings', () => {
       textMeasure: () => ({ naturalWidth: 1000, height: 10000, lines: ['actual measurement reports overflow'] }) });
     expect(result).toBeNull();
     expect(failure).toHaveBeenCalledExactlyOnceWith({ code: 'invalid-model-output', category: 'layout-conflict',
-      detail: expect.stringMatching(/relationship row exceeds.*880×100px/u) });
+      detail: expect.stringMatching(/complete static graphical relationship.*880×100px/u) });
     expect(ai).toHaveBeenCalledOnce();
   });
 });

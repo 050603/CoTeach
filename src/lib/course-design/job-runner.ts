@@ -15,7 +15,8 @@ import {
   parseLLMJson,
 } from "@/lib/llm/client";
 import { generateProjectSkeleton } from "@/lib/teaching-ai/support-engine";
-import { createCourseOutputBudget, resolveCourseExecutionBudgetOptions, COURSE_OUTPUT_BUDGET_VERSION, COURSE_EXECUTION_BUDGET_VERSION } from "@/lib/openmaic/generation/course-output-budget";
+import { createCourseOutputBudget, resolveCourseExecutionBudgetOptions, COURSE_EXECUTION_BUDGET_VERSION } from "@/lib/openmaic/generation/course-output-budget";
+import { resolveCourseGenerationPolicyPins, adoptedDisplayTextForPolicy, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { buildCourseGenerationInput } from "@/lib/teacher/course-generation-input";
 import { formatTeachingConstraintsForChinesePrompt } from "@/lib/openmaic/pedagogy/teaching-constraints";
 import { getCourse, updateCourse } from "@/lib/session/server-store";
@@ -173,7 +174,7 @@ import {
 import { generateSpokenTeachingBlueprint, savedSpokenSectionPolicy, type SpokenSectionPolicy } from './teaching-section-authoring';
 import { compatibleSpokenSectionRequestFingerprints } from './spoken-section-request-identity';
 import { adaptTeachingBlueprintResourceCapabilities } from './teaching-blueprint';
-import { isUnrequestedSpokenSectionContinuation } from './saved-spoken-section-policy';
+import { isUnrequestedSpokenSectionContinuation, spokenSectionPolicyForSavedRequest } from './saved-spoken-section-policy';
 
 const HEARTBEAT_INTERVAL_MS = 5_000;
 const LEASE_DURATION_MS = 30_000;
@@ -189,7 +190,7 @@ const log = createLogger("CourseDesign");
 
 export type QuickDesignReviewKind = "knowledge" | "capacity" | "outline";
 
-export type QuickDesignRequest = {
+export type QuickDesignRequest = CourseGenerationPolicyPins & {
   generationRecovery?: import('@/lib/course-generation/recovery-policy').GenerationRecoveryState;
   /** Fixed at fresh submission; old tasks retain their original board behavior. */
   whiteboardTeachingPolicy?: 'reasoning-board-v1';
@@ -753,12 +754,13 @@ function courseDesignModelString(request: QuickDesignRequest): string | undefine
   return request.generationModelString ?? findServerDefaultModelString() ?? process.env.DEFAULT_MODEL;
 }
 
-export function resolvedCourseDesignModelFingerprint(resolved: Awaited<ReturnType<typeof resolveModel>>): string {
+export function resolvedCourseDesignModelFingerprint(resolved: Awaited<ReturnType<typeof resolveModel>>,
+  pins: CourseGenerationPolicyPins = {}): string {
   return fingerprintGenerationValue({
     model: resolved.modelString,
     thinking: resolved.thinkingConfig ?? null,
     outputWindow: resolved.modelInfo?.outputWindow ?? null,
-    outputBudgetPolicy: COURSE_OUTPUT_BUDGET_VERSION,
+    outputBudgetPolicy: resolveCourseGenerationPolicyPins(pins).outputBudgetPolicy,
     executionBudgetPolicy: COURSE_EXECUTION_BUDGET_VERSION,
     executionBudget: resolveCourseExecutionBudgetOptions(),
   });
@@ -767,7 +769,7 @@ export function resolvedCourseDesignModelFingerprint(resolved: Awaited<ReturnTyp
 async function courseDesignModelFingerprint(request: QuickDesignRequest): Promise<string> {
   return resolvedCourseDesignModelFingerprint(await resolveModel({
     modelString: courseDesignModelString(request), stage: "scene-outlines-stream",
-  }));
+  }), resolveCourseGenerationPolicyPins(request, 'saved-job'));
 }
 
 async function updateDesignCurrentCall(
@@ -803,6 +805,7 @@ async function createDesignStreamingAiCall(input: {
   firstAuthoringContract?: 'blueprint-v5';
   outputResource?: 'planning' | 'narration';
   authoringPolicy?: SpokenSectionPolicy;
+  budgetReference?: { system: string; prompt: string };
   modelStage?: 'scene-outlines-stream' | 'scene-content';
 }): Promise<{
   aiCall: AICallFn;
@@ -814,7 +817,7 @@ async function createDesignStreamingAiCall(input: {
     modelString: courseDesignModelString(input.request),
     stage: input.modelStage ?? "scene-outlines-stream",
   });
-  const modelFingerprint = resolvedCourseDesignModelFingerprint(resolved);
+  const modelFingerprint = resolvedCourseDesignModelFingerprint(resolved, resolveCourseGenerationPolicyPins(input.request, 'saved-job'));
   let attemptsStarted = restoreCourseDesignAttemptCount(
     input.storedAttempt,
     input.inputFingerprint,
@@ -862,6 +865,8 @@ async function createDesignStreamingAiCall(input: {
     });
   };
   const outputBudget = createCourseOutputBudget({
+    policyVersion: resolveCourseGenerationPolicyPins(input.request, 'saved-job').outputBudgetPolicy,
+    minimumInput: input.budgetReference,
     resource: input.outputResource ?? 'planning',
     modelOutputWindow: resolved.modelInfo?.outputWindow,
     thinking: resolved.thinkingConfig,
@@ -872,7 +877,8 @@ async function createDesignStreamingAiCall(input: {
     source: input.source,
     signal: input.signal,
     outputBudget: input.maxOutputTokens
-      ? (system, prompt) => Math.min(input.maxOutputTokens!, outputBudget(system, prompt))
+      ? Object.assign((system: string, prompt: string) => Math.min(input.maxOutputTokens!, outputBudget(system, prompt)),
+        { policyVersion: outputBudget.policyVersion })
       : outputBudget,
     executionBudget: resolveCourseExecutionBudgetOptions(),
     ...(input.outputResource === 'narration' && input.temperature === undefined ? {} : { temperature: input.temperature ?? 0.5 }),
@@ -882,11 +888,13 @@ async function createDesignStreamingAiCall(input: {
     streamResponse: true,
     responseFormat: 'json',
     requireResponsePersistence: true,
-    onResponse: async ({ text, source, system, prompt, complete }) => {
+    onResponse: async ({ text, source, system, prompt, complete, outputBudgetPolicy, maxOutputTokens }) => {
       const rawCheckpoint = {
         schemaVersion: 1, status: 'response-complete', contractVersion: COURSE_FIRST_PASS_CONTRACT_VERSION,
         inputFingerprint: input.inputFingerprint, modelFingerprint,
         rawResponse: text, complete, source, systemCharacters: system.length, promptCharacters: prompt.length,
+        ...(outputBudgetPolicy ? { outputBudgetPolicy } : {}),
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
         ...(input.stage === 'knowledgePoints' ? { responseContract: 'knowledge-plan-v1' as const } : {}),
         ...(input.firstAuthoringContract ? { firstAuthoringContract: input.firstAuthoringContract } : {}),
         ...(input.authoringPolicy ? { authoringPolicy: input.authoringPolicy } : {}),
@@ -2693,7 +2701,7 @@ async function generateNewSystemTeachingBlueprintOutlines(
     modelString: request.generationModelString ?? findServerDefaultModelString(),
     stage: "scene-outlines-stream",
   });
-  const modelFingerprint = resolvedCourseDesignModelFingerprint(resolved);
+  const modelFingerprint = resolvedCourseDesignModelFingerprint(resolved, resolveCourseGenerationPolicyPins(request, 'saved-job'));
   const { input, textbookFigureResources: availableTextbookFigureResources, legacyFingerprints } = await prepareTeachingBlueprintInput(
     course, content, request, aiDurationMin, modelFingerprint, priorContent,
   );
@@ -2781,9 +2789,9 @@ async function generateNewSystemTeachingBlueprintOutlines(
   // responses keep their original compiler and are never silently reauthored.
   if (!blueprint && !persistedInvalidRepair && !checkpoint?.rawResponse && !storedBlueprintAttempt) {
     const narrationModel = await resolveModel({ modelString: courseDesignModelString(request), stage: 'scene-content' });
-    const narrationModelFingerprint = resolvedCourseDesignModelFingerprint(narrationModel);
+    const narrationModelFingerprint = resolvedCourseDesignModelFingerprint(narrationModel, resolveCourseGenerationPolicyPins(request, 'saved-job'));
     const sectionRows = stored.spokenSections ?? [];
-    const authoringPolicy = savedSpokenSectionPolicy(sectionRows);
+    const authoringPolicy = savedSpokenSectionPolicy(sectionRows, spokenSectionPolicyForSavedRequest(request));
     const sectionCheckpoints = new Map(sectionRows.map((row) => [row.step, row.state]));
     blueprint = await generateSpokenTeachingBlueprint({ ...input, generationModelFingerprint: narrationModelFingerprint },
       expectedFingerprint, async (sectionRequest, index) => {
@@ -2806,6 +2814,7 @@ async function generateNewSystemTeachingBlueprintOutlines(
           attemptCheckpointStep: attemptStep, storedAttempt: sectionCheckpoints.get(attemptStep),
           outputResource: 'narration', modelStage: 'scene-content',
           authoringPolicy: sectionRequest.authoringPolicy,
+          budgetReference: sectionRequest.budgetReference,
         });
         try {
           return await streaming.aiCall(sectionRequest.system, sectionRequest.prompt);
@@ -2942,6 +2951,7 @@ async function generateNewSystemTeachingBlueprintOutlines(
   );
   try {
     const prepared = await prepareTeachingPageCapacity(outlines, {
+      adoptedDisplayText: adoptedDisplayTextForPolicy(resolveCourseGenerationPolicyPins(request, 'saved-job').generationPolicyVersion),
       nonPptOutlineIds: outlines.filter((page) => usesFullPageTeachingAnimation(page, {
         enableInteractiveWhiteboard: request.options?.enableInteractiveWhiteboard,
         teachingAnimationPolicy: request.teachingAnimationPolicy,
@@ -3035,7 +3045,7 @@ async function generateNewSystemAiOutlines(
   const requirement = buildOpenMaicKnowledgeLectureRequirement(course, content, request, aiDurationMin);
   const inputFingerprint = fingerprintGenerationValue({ requirement, teacherBrief: teacherGenerationBrief(request),
     resourcePackage: request.resourcePackage, referenceMaterials: request.referenceMaterials, evidence });
-  const modelFingerprint = resolvedCourseDesignModelFingerprint(resolved);
+  const modelFingerprint = resolvedCourseDesignModelFingerprint(resolved, resolveCourseGenerationPolicyPins(request, 'saved-job'));
   const stored = await loadGenerationCheckpoints(job.id);
   const storedResponse = restoreCourseDesignStageResponse(stored.classicOutline, inputFingerprint, modelFingerprint);
   let rawResponse = storedResponse;
@@ -3044,17 +3054,19 @@ async function generateNewSystemAiOutlines(
     ? Math.max(0, priorAttempts) : 0;
   const author = withCourseGenerationAiCallContext(createCourseGenerationAiCall({
     model: resolved.model, vision: false, source: 'classic-course-outline', signal,
-    outputBudget: createCourseOutputBudget({ resource: 'planning', modelOutputWindow: resolved.modelInfo?.outputWindow,
+    outputBudget: createCourseOutputBudget({ policyVersion: resolveCourseGenerationPolicyPins(request, 'saved-job').outputBudgetPolicy, resource: 'planning', modelOutputWindow: resolved.modelInfo?.outputWindow,
       thinking: resolved.thinkingConfig }),
     executionBudget: resolveCourseExecutionBudgetOptions(), thinking: resolved.thinkingConfig,
     timeoutMs: resolveLlmRequestTimeoutMs('long-generation'), maxRetries: 1, streamResponse: true,
     requireResponsePersistence: true,
-    onResponse: async ({ text, source, system, prompt, complete }) => {
+    onResponse: async ({ text, source, system, prompt, complete, outputBudgetPolicy, maxOutputTokens }) => {
       rawResponse = text;
       await saveGenerationCheckpoint(job.id, 'design-authoring:classicOutline', {
         schemaVersion: 1, status: 'response-complete', contractVersion: COURSE_FIRST_PASS_CONTRACT_VERSION,
         inputFingerprint, modelFingerprint, rawResponse: text, complete, source,
         systemCharacters: system.length, promptCharacters: prompt.length,
+        ...(outputBudgetPolicy ? { outputBudgetPolicy } : {}),
+        ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
       }, designCheckpointOptions(job));
     },
   }), {
@@ -3199,6 +3211,7 @@ async function enqueueClassroomGeneration(
   whiteboardDemonstrationPolicy?: QuickDesignRequest["whiteboardDemonstrationPolicy"],
   teachingAnimationPolicy?: QuickDesignRequest["teachingAnimationPolicy"],
   teachingAnimationAuthoringVersion?: QuickDesignRequest["teachingAnimationAuthoringVersion"],
+  policyPins?: CourseGenerationPolicyPins,
 ): Promise<void> {
   // Check the receipt before rebuilding a request from course fields which a
   // running content worker may already have expanded or enriched.
@@ -3237,6 +3250,7 @@ async function enqueueClassroomGeneration(
   const scopedReferenceMaterials = [...teachingReferenceMaterials(activeCourseResourcePackage(course), referenceMaterials),
     ...coursePackageReferenceMaterials(activeCourseResourcePackage(course))];
   const request: PersistedCourseGenerationRequest = {
+    ...resolveCourseGenerationPolicyPins(policyPins),
     resourcePipelineVersion: 'section-resource-pipeline-v1',
     ...(designHandoffId ? { designHandoffId } : {}),
     ...(whiteboardTeachingPolicy ? { whiteboardTeachingPolicy } : {}),
@@ -3496,6 +3510,7 @@ export async function promoteTestLessonToFullCourse(
     designRequest.whiteboardDemonstrationPolicy,
     designRequest.teachingAnimationPolicy,
     designRequest.teachingAnimationAuthoringVersion,
+    resolveCourseGenerationPolicyPins(designRequest, 'saved-job'),
   );
   const promotedContentJob = await contentGenerationJobs.findUnique({ where: { courseId } });
   if (!promotedContentJob) {
@@ -4428,6 +4443,7 @@ async function runNewSystemCourseDesign(
     request.whiteboardDemonstrationPolicy,
     request.teachingAnimationPolicy,
     request.teachingAnimationAuthoringVersion,
+    resolveCourseGenerationPolicyPins(request, 'saved-job'),
   );
   const isTestLesson = request.generationScope === "test-lesson";
   await designGenerationJobs.update({

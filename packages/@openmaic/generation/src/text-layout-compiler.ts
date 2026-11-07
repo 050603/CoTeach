@@ -1,4 +1,4 @@
-import type { PPTElement, PPTShapeElement, PPTTextElement } from '@openmaic/dsl';
+import type { PPTElement, PPTShapeElement, PPTTableElement, PPTTextElement, TableCell } from '@openmaic/dsl';
 import { resolveAuthoringContent, type AuthoringContentItem, type AuthoringContentReference } from './authoring-content.js';
 
 /** The layout compiler uses the same typography as BaseTextElement. */
@@ -21,6 +21,8 @@ export interface TextMeasureInput {
   /** Preserve safe native rich text typography during host measurement. */
   preserveRichText?: boolean;
   tableCell?: boolean;
+  /** Opt-in paragraph/CSS contract; absent keeps legacy table-cell spacing. */
+  tableLayoutVersion?: 'measured-native-table-v1';
   paddingCss?: string;
   lineHeight: number;
   paragraphSpace: number;
@@ -100,8 +102,18 @@ export class TextLayoutError extends Error {
 /** Production keeps usable text when a measured quality preference cannot be met. */
 export interface TextLayoutDiagnostics {
   onDiagnostic?: (detail: string) => void;
-  /** Native authoring can use the spare width inside its own text-only panel. */
+  /** Native authoring can use its own text-only panel and measured column
+   * allocation. Connected diagrams and other foreground regions stay fixed. */
   preserveNativeComposition?: boolean;
+  /** First-pass adopted-reference tables may compare measured column ratios.
+   * Saved tables and historical native authors retain their authored ratios. */
+  optimizeNativeTableColumns?: boolean;
+  /** First-authoring reference contract only. These are actual catalog-bound
+   * text/shape IDs, not guessed diagram nodes. Omission keeps legacy geometry. */
+  nativeConnectorTextIds?: readonly string[];
+  /** Host-reserved components not present in the native element array yet,
+   * especially measured relationship diagrams. They are fixed obstacles. */
+  fixedRegions?: readonly { left: number; top: number; width: number; height: number }[];
 }
 
 function qualityIssue(message: string, options: TextLayoutDiagnostics): void {
@@ -768,7 +780,535 @@ async function measureNativeHtml(
   return { content: html, requiredHeight: measured.inkBottom ?? measured.height, measurement: measured };
 }
 
-/** Measure native foreground text once, making only lossless short-label break edits. */
+function nativeForegroundBox(element: PPTElement): Box {
+  if (element.type !== 'line') return element;
+  const points = [element.start, element.end, element.broken, element.broken2, element.curve, ...(element.cubic ?? [])]
+    .filter((point): point is [number, number] => Boolean(point));
+  const padding = Math.max(1, element.width) / 2;
+  const left = Math.min(...points.map((point) => point[0])), right = Math.max(...points.map((point) => point[0]));
+  const top = Math.min(...points.map((point) => point[1])), bottom = Math.max(...points.map((point) => point[1]));
+  return { left: element.left + left - padding, top: element.top + top - padding,
+    width: right - left + padding * 2, height: bottom - top + padding * 2 };
+}
+
+/** Only an actual axis-aligned rectangular outline certifies a bbox port.
+ * A circle, plot background or arbitrary SVG must not acquire graph meaning. */
+function rectangularConnectorNode(shape: PPTShapeElement): boolean {
+  const tokens = shape.path.match(/[A-Za-z]|[-+]?(?:\d*\.\d+|\d+\.?\d*)(?:e[-+]?\d+)?/gu) ?? [];
+  const points: Array<[number, number]> = [];
+  let x = 0, y = 0, closed = false;
+  for (let index = 0; index < tokens.length;) {
+    const command = tokens[index++];
+    if (command === 'Z' && index === tokens.length) { closed = true; break; }
+    if (!points.length && command !== 'M') return false;
+    if (!['M', 'L', 'H', 'V'].includes(command!)) return false;
+    const first = Number(tokens[index++]);
+    if (!Number.isFinite(first)) return false;
+    if (command === 'M' || command === 'L') {
+      const second = Number(tokens[index++]);
+      if (!Number.isFinite(second) || command === 'M' && points.length) return false;
+      x = first; y = second;
+    } else if (command === 'H') x = first;
+    else y = first;
+    points.push([x, y]);
+  }
+  if (points.length === 5 && points[4]![0] === points[0]![0] && points[4]![1] === points[0]![1]) points.pop();
+  const [width, height] = shape.viewBox;
+  return closed && points.length === 4 && width > 0 && height > 0
+    && new Set(points.map(([x, y]) => `${x},${y}`)).size === 4
+    && points.every(([x, y], index) => (x === 0 || x === width) && (y === 0 || y === height)
+      && (x === points[(index + 1) % 4]![0] || y === points[(index + 1) % 4]![1]));
+}
+
+/** Existing panel ownership geometry, shared by measured column composition
+ * and the stricter connector paint check below. */
+function nativePanelAccentIndices(elements: readonly PPTElement[], background: PPTShapeElement): number[] {
+  return elements.flatMap((element, index) => element.type === 'shape' && !element.text?.content?.trim()
+    && element.opacity !== 0 && (element.rotate ?? 0) === 0 && element.width > 0 && element.width <= 12
+    && Math.abs(element.top - background.top) <= EPSILON && Math.abs(element.height - background.height) <= EPSILON
+    && (Math.abs(element.left - background.left) <= EPSILON
+      || Math.abs(element.left + element.width - background.left - background.width) <= EPSILON) ? [index] : []);
+}
+
+function opaqueConnectorPaint(element: PPTShapeElement): boolean {
+  if ((element.opacity ?? 1) < 0.85 || !element.fill || ['none', 'transparent'].includes(element.fill)) return false;
+  const alpha = /^(?:rgba|hsla)\(/iu.test(element.fill) || element.fill.includes('/')
+    ? /(?:,|\/)\s*([\d.]+)(%)?\s*\)$/u.exec(element.fill) : null;
+  return !(alpha && Number(alpha[1]) / (alpha[2] ? 100 : 1) < 0.85
+    || /^#[\da-f]{8}$/iu.test(element.fill) && Number.parseInt(element.fill.slice(-2), 16) < 217
+    || /^#[\da-f]{4}$/iu.test(element.fill) && Number.parseInt(element.fill.slice(-1), 16) < 13);
+}
+
+/** Shorten a connector already drawn between two unambiguous boxed labels.
+ * This never discovers edges from proximity, label meaning or array order. */
+function compileNativeConnectors(elements: PPTElement[], options: TextLayoutDiagnostics): PPTElement[] {
+  if (options.nativeConnectorTextIds === undefined) return elements;
+  const bound = new Set(options.nativeConnectorTextIds), tolerance = 0.01;
+  const visible = (element: PPTElement) => !('opacity' in element) || element.opacity !== 0;
+  const visibleText = (html?: string) => Boolean(html?.replace(/<[^>]*>/gu, '').replace(/&nbsp;|&#160;/giu, '').trim());
+  const contains = (outer: Box, inner: Box) => outer.left <= inner.left + tolerance && outer.top <= inner.top + tolerance
+    && outer.left + outer.width >= inner.left + inner.width - tolerance
+    && outer.top + outer.height >= inner.top + inner.height - tolerance;
+  const overlaps = (a: Box, b: Box) => a.left < b.left + b.width - tolerance && a.left + a.width > b.left + tolerance
+    && a.top < b.top + b.height - tolerance && a.top + a.height > b.top + tolerance;
+  const nodes = elements.flatMap((element, index) => {
+    if (element.type !== 'shape' || !opaqueConnectorPaint(element) || !(element.width > 0 && element.height > 0)) return [];
+    const texts = elements.flatMap((text, textIndex) => text.type === 'text' && text.opacity !== 0
+      && visibleText(text.content) && contains(element, text) ? [{ text, index: textIndex }] : []);
+    const embedded = visibleText(element.text?.content);
+    if (!embedded && !texts.length) return [];
+    const accents = nativePanelAccentIndices(elements, element).filter((accentIndex) => {
+      const accent = elements[accentIndex] as PPTShapeElement;
+      return accentIndex !== index && !accent.text && !accent.shadow && contains(element, accent)
+        && opaqueConnectorPaint(accent) && rectangularConnectorNode(accent);
+    });
+    const members = new Set([index, ...texts.map(({ index }) => index), ...accents]);
+    const textId = embedded ? element.id : texts[0]!.text.id;
+    const owned = Number(embedded) + texts.length === 1 && bound.has(textId);
+    // Text must be wholly owned by this exact panel. Shared/multiple labels
+    // and media/complex content cannot silently become connector identities.
+    const simple = (element.rotate ?? 0) === 0 && !element.shadow && rectangularConnectorNode(element)
+      && texts.every(({ text }) => (text.rotate ?? 0) === 0)
+      && !elements.some((other, otherIndex) => !members.has(otherIndex) && other.type !== 'line' && visible(other)
+        && overlaps(element, nativeForegroundBox(other))
+        && !(otherIndex < index && other.type === 'shape' && !visibleText(other.text?.content) && contains(other, element)));
+    return [{ shape: element, index, members, owned, simple }];
+  });
+  return elements.map((element) => {
+    if (element.type !== 'line' || !element.points.includes('arrow')) return element;
+    const start: [number, number] = [element.left + element.start[0], element.top + element.start[1]];
+    const end: [number, number] = [element.left + element.end[0], element.top + element.end[1]];
+    const dx = end[0] - start[0], dy = end[1] - start[1], length = Math.hypot(dx, dy);
+    if (!length || Math.abs(dx) > tolerance && Math.abs(dy) > tolerance) return element;
+    const ux = dx / length, uy = dy / length;
+    const port = (point: [number, number], outwardX: number, outwardY: number) => nodes.filter(({ shape }) => Math.abs(outwardX) > 0.5
+      ? Math.abs(point[0] - (shape.left + (outwardX > 0 ? shape.width : 0))) <= tolerance
+        && Math.abs(point[1] - shape.top - shape.height / 2) <= tolerance
+      : Math.abs(point[1] - (shape.top + (outwardY > 0 ? shape.height : 0))) <= tolerance
+        && Math.abs(point[0] - shape.left - shape.width / 2) <= tolerance);
+    const sources = port(start, ux, uy), targets = port(end, -ux, -uy);
+    // Axes, rays, vectors, decorations and points INSIDE a background have no
+    // pair of exact exterior boxed-label ports, so retain their coordinates.
+    if (!sources.length || !targets.length) return element;
+    const report = (detail: string) => options.onDiagnostic?.(`Text layout: native connector ${element.id} ${detail}; retaining its authored geometry`);
+    if (sources.length !== 1 || targets.length !== 1 || sources[0] === targets[0]) {
+      report('has ambiguous endpoint owners'); return element;
+    }
+    const source = sources[0]!, target = targets[0]!;
+    if (!source.owned || !target.owned || !source.simple || !target.simple) {
+      report('has no unique catalog-bound rectangular text owner at both endpoints'); return element;
+    }
+    if (element.broken || element.broken2 || element.curve || element.cubic) {
+      report('uses a complex path without explicit connector identities'); return element;
+    }
+    const measured = [element.width, ...(element.width > 2 ? [2] : [])].map((width) => {
+      const radius = 1.5 * Math.max(2, width);
+      const retreat = (node: typeof source, marker: string) => 6 + Math.max(0, node.shape.outline?.width ?? 0) / 2 + (marker ? radius : 0);
+      const from = retreat(source, element.points[0]), to = retreat(target, element.points[1]);
+      return { width, radius, from, to,
+        shaft: length - from - to - (element.points[0] ? radius : 0) - (element.points[1] ? radius : 0) };
+    }).find((candidate) => candidate.shaft >= Math.max(8, candidate.width * 3) - tolerance);
+    if (!measured) {
+      report('has insufficient space for marker clearance and a visible shaft'); return element;
+    }
+    const { width, radius, from, to } = measured;
+    const route = { left: Math.min(start[0], end[0]) - radius, top: Math.min(start[1], end[1]) - radius,
+      width: Math.abs(dx) + radius * 2, height: Math.abs(dy) + radius * 2 };
+    if (options.fixedRegions?.some((fixed) => overlaps(route, fixed))) return element;
+    const members = new Set([...source.members, ...target.members]);
+    if (elements.some((other, index) => other !== element && !members.has(index) && visible(other)
+      && !(index < Math.min(source.index, target.index) && other.type === 'shape' && !visibleText(other.text?.content)
+        && contains(other, source.shape) && contains(other, target.shape))
+      && overlaps(route, nativeForegroundBox(other)))) {
+      report('crosses another authored foreground element'); return element;
+    }
+    if (width !== element.width) options.onDiagnostic?.(`Native connector geometry: ${element.id} uses measured ${width}px stroke (authored ${element.width}px); node paint clearance and the complete visible shaft are retained`);
+    return { ...element, width, start: [element.start[0] + ux * from, element.start[1] + uy * from],
+      end: [element.end[0] - ux * to, element.end[1] - uy * to] };
+  });
+}
+
+function nativeTableCellStyle(cell: TableCell) {
+  return { fontSize: Number.parseFloat(String(cell.style?.fontsize ?? 16)) || 16,
+    fontWeight: cell.style?.bold ? 700 as const : 400 as const, fontFamily: cell.style?.fontname || TEXT_LAYOUT_FONT,
+    padding: 0, paddingCss: cell.padding ?? '1px 5px', tableCell: true, tableLayoutVersion: 'measured-native-table-v1' as const,
+    lineHeight: 1.55, paragraphSpace: 0,
+    align: cell.style?.align === 'center' || cell.style?.align === 'right' ? cell.style.align : 'left' as const };
+}
+
+/** The measured native table's exact cell typography and CSS box contract.
+ * Width excludes the shared collapsed border; padding remains inside it. */
+export function nativeTableCellMeasurementInput(cell: TableCell, width: number): TextMeasureInput {
+  return { ...nativeTableCellStyle(cell), html: cell.text, text: nativeHtmlText(cell.text), width, preserveRichText: true };
+}
+
+type NativeTableLayoutInput = Pick<PPTTableElement, 'width' | 'colWidths' | 'data' | 'rowHeights' | 'cellMinHeight' | 'outline'>;
+type NativeTablePlacement = { cell: TableCell; row: number; column: number; rowspan: number; colspan: number };
+
+function nativeTablePlacements(table: NativeTableLayoutInput): NativeTablePlacement[] {
+  const placed: Array<{ cell: TableCell; row: number; column: number; rowspan: number; colspan: number }> = [];
+  const occupied = new Set<string>();
+  for (const [row, cells] of table.data.entries()) {
+    let column = 0;
+    for (const [index, cell] of cells.entries()) {
+      const colspan = Math.max(1, cell.colspan || 1), rowspan = Math.max(1, cell.rowspan || 1);
+      if (cells.length === table.colWidths.length && occupied.has(`${row}:${index}`)
+        && colspan === 1 && rowspan === 1 && !cell.text.trim()) continue;
+      while (occupied.has(`${row}:${column}`)) column += 1;
+      placed.push({ cell, row, column, rowspan, colspan });
+      for (let r = row; r < row + rowspan; r++) for (let c = column; c < column + colspan; c++) occupied.add(`${r}:${c}`);
+      column += colspan;
+    }
+  }
+  return placed;
+}
+
+async function measureNativeTableWidths(table: NativeTableLayoutInput, placed: readonly NativeTablePlacement[],
+  fractions: number[], measure: TextMeasure) {
+  const border = Math.max(0, table.outline?.width ?? 0);
+  // A collapsed boundary occupies two half borders inside the cell, and one
+  // outer boundary outside the summed row heights. Playback uses this box.
+  const measured = await Promise.all(placed.map(async (item) => {
+    const width = Math.max(1, fractions.slice(item.column, item.column + item.colspan)
+      .reduce((sum, value) => sum + value * table.width, 0) - border);
+    return measure(nativeTableCellMeasurementInput(item.cell, width));
+  }));
+  const rows = table.data.map((_, index) => Math.max(0, table.rowHeights?.[index] ?? table.cellMinHeight ?? 0));
+  for (const [index, item] of placed.entries()) {
+    const required = Math.ceil(Math.max(measured[index]!.height, measured[index]!.inkBottom ?? 0) + border);
+    const end = Math.min(rows.length, item.row + item.rowspan);
+    const current = rows.slice(item.row, end).reduce((sum, value) => sum + value, 0);
+    if (required > current) rows[end - 1]! += required - current;
+  }
+  return { measured, rows, height: rows.reduce((sum, value) => sum + value, 0) + border };
+}
+
+function horizontalCellPadding(cell: TableCell): number | undefined {
+  const padding = (cell.padding ?? '1px 5px').trim().split(/\s+/u);
+  if (padding.length > 4 || padding.some((part) => !/^\d+(?:\.\d+)?(?:px)?$/u.test(part))) return;
+  const values = padding.map(Number.parseFloat);
+  return values.length === 1 ? values[0]! * 2
+    : values.length === 2 || values.length === 3 ? values[1]! * 2 : values[1]! + values[3]!;
+}
+
+/** Bounded first-pass candidates for compact text columns. The real cell
+ * glyphs and CSS padding decide the widths; no semantic role is inferred.
+ * Both pre-authoring capacity and native compilation use this same selector.
+ * It never runs during playback/export or alters cell text, font or table width. */
+export async function measureNativeTableColumnLayout(table: NativeTableLayoutInput, measure: TextMeasure) {
+  const placed = nativeTablePlacements(table), border = Math.max(0, table.outline?.width ?? 0);
+  const baseline = await measureNativeTableWidths(table, placed, table.colWidths, measure);
+  let best = { ...baseline, colWidths: table.colWidths };
+  if (table.colWidths.length < 2 || placed.some((item) => item.colspan !== 1 || item.rowspan !== 1)
+    || !Number.isFinite(table.width) || table.width <= 0) return best;
+  const widths = table.colWidths.map((fraction) => fraction * table.width), targets = new Map<number, number>();
+  for (const column of widths.keys()) {
+    const cells = placed.flatMap((item, index) => item.column === column ? [{ item, measured: baseline.measured[index]! }] : []);
+    if (!cells.length || cells.some(({ item }) => {
+      const text = nativeHtmlText(item.cell.text);
+      return !text.trim() || text.includes('\n') || [...text].length > 12;
+    })) continue;
+    const needed = cells.map(({ item, measured }) => {
+      const padding = horizontalCellPadding(item.cell);
+      return padding === undefined ? Infinity : measured.naturalWidth + padding + border;
+    });
+    const target = Math.max(42 + border, Math.ceil(Math.max(...needed)));
+    if (Number.isFinite(target) && target < widths[column]! - EPSILON && target <= table.width * 0.3) targets.set(column, target);
+  }
+  const selections = [...(targets.size > 1 ? [targets] : []),
+    ...[...targets.keys()].map((column) => new Map([[column, targets.get(column)!]]))];
+  let evaluated = 0;
+  for (const compact of selections) {
+    const donors = widths.flatMap((width, column) => compact.has(column) ? [] : [{ column, width }]);
+    const donorWidth = donors.reduce((sum, item) => sum + item.width, 0);
+    const remaining = table.width - [...compact.values()].reduce((sum, width) => sum + width, 0);
+    if (!donors.length || donorWidth <= 0 || remaining <= 0) continue;
+    const candidate = widths.map((width, column) => compact.get(column) ?? width * remaining / donorWidth);
+    if (candidate.some((width) => width < 42 + border)) continue;
+    const queue = [candidate], seen = new Set<string>();
+    for (const widths of queue) {
+      const key = widths.map((width) => width.toFixed(6)).join(',');
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (evaluated++ >= 12) break;
+      const fractions = widths.map((width) => width / table.width);
+      const layout = await measureNativeTableWidths(table, placed, fractions, measure);
+      const wrappedOrphans = layout.measured.flatMap((result, index) => result.lines.length > 1
+        && result.lines.some(isOrphanTextLine) ? [placed[index]!] : []);
+      const readable = !wrappedOrphans.length && layout.measured.every((result, index) => (result.lines.length < 2
+        || result.lines.every((line) => !FORBIDDEN_LINE_START.test(line.trimStart()))) && (result.inkRight === undefined
+          || result.inkRight <= widths[placed[index]!.column]! - border + 1));
+      if (readable && layout.height < best.height - EPSILON) best = { ...layout, colWidths: fractions };
+      // A compact label may leave a long value at exactly N+1 glyphs. Explore
+      // half-, one- and two-em transfers between its flexible peer columns, with all
+      // original cells remeasured. Never relax the existing orphan rule or
+      // borrow width from a label's measured one-line allocation.
+      const affected = new Map<number, number>();
+      for (const item of wrappedOrphans) if (!compact.has(item.column)) affected.set(item.column,
+        Math.max(affected.get(item.column) ?? 0, nativeTableCellStyle(item.cell).fontSize));
+      for (const [column, em] of affected) {
+        const peers = donors.filter((item) => item.column !== column);
+        const available = peers.reduce((sum, item) => sum + widths[item.column]!, 0);
+        if (!peers.length) continue;
+        for (const delta of [em / 2, em, em * 2]) {
+          const adjusted = widths.map((width, index) => index === column ? width + delta
+            : compact.has(index) ? width : width * (1 - delta / available));
+          if (adjusted.every((width) => width >= 42 + border)) queue.push(adjusted);
+        }
+      }
+    }
+    if (evaluated >= 12) break;
+  }
+  return best;
+}
+
+/** New native tables use the production cell box model explicitly. Legacy
+ * tables retain their existing renderer contract unless first-pass authored. */
+async function measureNativeTable(table: PPTTableElement, measure: TextMeasure, options: TextLayoutDiagnostics): Promise<{
+  element: PPTTableElement; measurement: TextMeasureResult;
+}> {
+  const border = Math.max(0, table.outline?.width ?? 0), placed = nativeTablePlacements(table);
+  const specFor = nativeTableCellStyle;
+  const measureWidths = (fractions: number[]) => measureNativeTableWidths(table, placed, fractions, measure);
+  let fractions = table.colWidths, layout = await measureWidths(fractions);
+  if (options.optimizeNativeTableColumns) {
+    const candidate = await measureNativeTableColumnLayout(table, measure);
+    if (candidate.height < layout.height - EPSILON) { fractions = candidate.colWidths; layout = candidate; }
+  }
+  // A declared row-heading column must not wrap a short complete label merely
+  // because the author's percentage omitted cell padding/borders. Reallocate
+  // inside the SAME table width only when real measurements improve capacity.
+  const headingColumns = [table.theme?.colHeader ? 0 : -1, table.theme?.colFooter ? table.colWidths.length - 1 : -1]
+    .filter((value, index, values) => value >= 0 && values.indexOf(value) === index);
+  if (headingColumns.length && placed.every((item) => item.colspan === 1 && item.rowspan === 1)) {
+    const widths = fractions.map((fraction) => fraction * table.width);
+    const targets = new Map<number, number>();
+    for (const column of headingColumns) {
+      const cells = placed.flatMap((item, index) => item.column === column ? [{ item, measured: layout.measured[index]! }] : []);
+      if (!cells.length || cells.some(({ item }) => nativeHtmlText(item.cell.text).includes('\n')
+        || [...nativeHtmlText(item.cell.text)].length > 12)) continue;
+      const required = Math.ceil(Math.max(...cells.map(({ item, measured }) => {
+        const padding = (item.cell.padding ?? '1px 5px').trim().split(/\s+/u);
+        if (padding.some((part) => !/^\d+(?:\.\d+)?(?:px)?$/u.test(part))) return Infinity;
+        const values = padding.map(Number.parseFloat);
+        return measured.naturalWidth + (values.length === 1 ? values[0]! * 2
+          : values.length === 2 || values.length === 3 ? values[1]! * 2 : values[1]! + values[3]!) + border;
+      })));
+      if (required > widths[column]! + EPSILON && required <= table.width * 0.3) targets.set(column, required);
+    }
+    const extra = [...targets].reduce((sum, [column, width]) => sum + width - widths[column]!, 0);
+    const donors = widths.flatMap((width, index) => targets.has(index) ? [] : [{ index, width }]);
+    const total = donors.reduce((sum, donor) => sum + donor.width, 0);
+    if (extra > 0 && total > extra) {
+      const candidate = widths.map((width, index) => targets.get(index) ?? width * (1 - extra / total));
+      if (candidate.every((width) => width >= 32 + border + 10)) {
+        const measured = await measureWidths(candidate.map((width) => width / table.width));
+        if (measured.height < layout.height - EPSILON) { fractions = candidate.map((width) => width / table.width); layout = measured; }
+      }
+    }
+  }
+  // Keep the existing cell overflow/orphan behavior in this first measurement
+  // path; changing geometry must not silently discard its real diagnostics.
+  const textChanges = new Map<TableCell, string>();
+  for (const item of placed) {
+    const width = Math.max(1, fractions.slice(item.column, item.column + item.colspan)
+      .reduce((sum, value) => sum + value * table.width, 0) - border);
+    const height = layout.rows.slice(item.row, item.row + item.rowspan).reduce((sum, value) => sum + value, 0) - border;
+    const result = await measureNativeHtml(item.cell.text, { id: `${table.id}:${item.cell.id}`, width, height },
+      specFor(item.cell), measure, 0, options);
+    if (result.content !== item.cell.text) {
+      textChanges.set(item.cell, result.content);
+      item.cell = { ...item.cell, text: result.content };
+    }
+  }
+  if (textChanges.size) layout = await measureWidths(fractions);
+  const data = textChanges.size ? table.data.map((row) => row.map((cell) => textChanges.has(cell)
+    ? { ...cell, text: textChanges.get(cell)! } : cell)) : table.data;
+  return { element: { ...table, data, layoutVersion: 'measured-native-table-v1', colWidths: fractions, rowHeights: layout.rows },
+    measurement: { height: layout.height, naturalWidth: table.width, lines: layout.measured.flatMap((result) => result.lines) } };
+}
+
+/** Allocate independently authored text columns from their real measurements.
+ * Ownership is geometric and deliberately narrow: an otherwise empty panel
+ * fully containing one aligned text stack, plus its matching side accent.
+ * Native diagram nodes/labels, media, cross-column groups and ambiguous panels
+ * are fixed obstacles. This is part of measurement/compilation, not a page
+ * rewrite, and never changes text, font, width or the first block's anchor. */
+function arrangeMeasuredNativeColumns(elements: PPTElement[], measurements: ReadonlyMap<number, TextMeasureResult>,
+  options: TextLayoutDiagnostics): PPTElement[] {
+  const visible = (element: PPTElement) => !('opacity' in element) || element.opacity !== 0;
+  const contains = (outer: Box, inner: Box) => outer.left <= inner.left + EPSILON && outer.top <= inner.top + EPSILON
+    && outer.left + outer.width >= inner.left + inner.width - EPSILON
+    && outer.top + outer.height >= inner.top + inner.height - EPSILON;
+  const overlaps = (a: Box, b: Box) => a.left < b.left + b.width - EPSILON && a.left + a.width > b.left + EPSILON
+    && a.top < b.top + b.height - EPSILON && a.top + a.height > b.top + EPSILON;
+  const safe = (box: Box) => [box.left, box.top, box.width, box.height].every(Number.isFinite) && box.width > 0 && box.height > 0
+    && box.left >= SAFE_LEFT && box.top >= SAFE_TOP && box.left + box.width <= SAFE_RIGHT + EPSILON
+    && box.top + box.height <= SAFE_BOTTOM + EPSILON;
+  const panel = (element: PPTElement): element is PPTShapeElement => element.type === 'shape'
+    && !element.text?.content?.trim() && Boolean(element.fill && element.fill !== 'transparent' && element.fill !== 'none')
+    && element.opacity !== 0 && (element.rotate ?? 0) === 0 && element.width > 12 && safe(element);
+  const texts = elements.flatMap((element, index) => element.type === 'text' && element.opacity !== 0
+    && (element.rotate ?? 0) === 0 && safe(element)
+    && measurements.get(index)?.inkRects?.length && measurements.get(index)!.inkRects!.every((rect) =>
+      Object.values(rect).every(Number.isFinite) && rect.width >= 0 && rect.height >= 0
+      && rect.left >= -EPSILON && rect.left + rect.width <= element.width + EPSILON) ? [index] : []);
+  const owners = new Map<number, number>();
+  for (const index of texts) {
+    const owner = elements.flatMap((element, candidate) => candidate < index && panel(element) && contains(element, elements[index] as PPTTextElement)
+      ? [{ index: candidate, area: element.width * element.height }] : []).sort((a, b) => a.area - b.area)[0];
+    if (owner) owners.set(index, owner.index);
+  }
+  type Movable = PPTTextElement | PPTShapeElement | PPTTableElement;
+  type Unit = { bounds: Box; members: Map<number, Movable>; height: number; minimumHeight?: number; panel?: boolean };
+  const units: Unit[] = [], assigned = new Set<number>();
+  const requiredHeight = (index: number) => {
+    const text = elements[index] as PPTTextElement, measured = measurements.get(index);
+    const required = Math.ceil(Math.max(measured?.height ?? 0, measured?.inkBottom ?? 0));
+    const owner = owners.get(index), background = owner === undefined ? undefined : elements[owner] as PPTShapeElement;
+    // A widened text frame may already have its complete measured CSS box
+    // inside the original owning panel. Keep that fitting allocation instead
+    // of adding the same bottom padding again to every aligned peer.
+    if (background && text.top + required <= background.top + background.height + EPSILON) return text.height;
+    return Math.max(text.height, required);
+  };
+  for (const owner of new Set(owners.values())) {
+    const background = elements[owner] as PPTShapeElement;
+    const children = texts.filter((index) => owners.get(index) === owner).sort((a, b) => elements[a]!.top - elements[b]!.top);
+    const first = elements[children[0]!]!;
+    if (!children.every((index, order) => Math.abs(elements[index]!.left - first.left) <= EPSILON
+      && Math.abs(elements[index]!.width - first.width) <= EPSILON
+        && (!order || elements[index]!.top >= elements[children[order - 1]!]!.top + (elements[children[order - 1]!] as PPTTextElement).height - EPSILON))) continue;
+    const accents = nativePanelAccentIndices(elements, background);
+    const memberIds = new Set([owner, ...children, ...accents]);
+    if (elements.some((other, index) => !memberIds.has(index) && visible(other)
+      && !(index < owner && panel(other) && contains(other, background))
+      && overlaps(background, nativeForegroundBox(other)))) continue;
+    const members = new Map<number, Movable>();
+    let previousBottom = background.top;
+    for (const [order, index] of children.entries()) {
+      const original = elements[index] as PPTTextElement;
+      const gap = order ? original.top - elements[children[order - 1]!]!.top - (elements[children[order - 1]!] as PPTTextElement).height
+        : original.top - background.top;
+      const top = previousBottom + gap, height = requiredHeight(index);
+      members.set(index, { ...original, top, height });
+      previousBottom = top + height;
+    }
+    const last = elements[children.at(-1)!] as PPTTextElement;
+    const height = Math.max(background.height, previousBottom - background.top
+      + background.top + background.height - last.top - last.height);
+    members.set(owner, { ...background, height });
+    for (const index of accents) members.set(index, { ...elements[index] as PPTShapeElement, height });
+    units.push({ bounds: background, members, height, panel: true });
+    for (const index of memberIds) assigned.add(index);
+  }
+  for (const index of texts) {
+    if (assigned.has(index) || owners.has(index) || elements.some((other, otherIndex) => otherIndex < index
+      && other.type === 'shape' && !other.text?.content?.trim() && Boolean(other.fill && other.fill !== 'transparent' && other.fill !== 'none')
+      && contains(other, elements[index] as PPTTextElement))) continue;
+    const element = elements[index] as PPTTextElement;
+    units.push({ bounds: element, members: new Map([[index, { ...element, height: requiredHeight(index) }]]), height: requiredHeight(index) });
+  }
+  for (const [index, table] of elements.entries()) {
+    const measured = measurements.get(index);
+    if (table.type !== 'table' || table.layoutVersion !== 'measured-native-table-v1'
+      || (table.rotate ?? 0) !== 0 || !safe(table) || !measured) continue;
+    const height = Math.max(table.height, measured.height);
+    units.push({ bounds: table, members: new Map([[index, { ...table, height }]]), height, minimumHeight: measured.height });
+  }
+  // Equally aligned, independent text-only panels form one real row. Its
+  // backgrounds grow together, and the shared table/notes below participate
+  // in the SAME measured column; one growing peer cannot paint over them.
+  const rows: Unit[] = [], grouped = new Set<Unit>();
+  for (const unit of units) {
+    if (grouped.has(unit)) continue;
+    const peers = unit.panel ? units.filter((other) => other.panel && !grouped.has(other)
+      && Math.abs(other.bounds.top - unit.bounds.top) <= EPSILON
+      && Math.abs(other.bounds.height - unit.bounds.height) <= EPSILON
+      && Math.abs(other.bounds.width - unit.bounds.width) <= EPSILON).sort((a, b) => a.bounds.left - b.bounds.left) : [];
+    if (peers.length < 2 || peers.some((peer, index) => index > 0
+      && peer.bounds.left - peers[index - 1]!.bounds.left - peers[index - 1]!.bounds.width < 8 - EPSILON)) {
+      rows.push(unit); grouped.add(unit); continue;
+    }
+    const height = Math.max(...peers.map((peer) => peer.height)), members = new Map<number, Movable>();
+    for (const peer of peers) {
+      for (const [index, member] of peer.members) members.set(index, member.type === 'shape' && !member.text?.content?.trim()
+        && Math.abs(member.top - peer.bounds.top) <= EPSILON && Math.abs(member.height - peer.height) <= EPSILON
+        ? { ...member, height } : member);
+      grouped.add(peer);
+    }
+    const first = peers[0]!.bounds, last = peers.at(-1)!.bounds;
+    rows.push({ bounds: { ...first, width: last.left + last.width - first.left }, members, height });
+  }
+  const available = rows.filter((unit) => {
+    const ids = new Set(unit.members.keys());
+    // A group shared with another column or a connector is an explicit
+    // correspondence, never permission to move one side independently.
+    const groups = new Set([...unit.members.values()].flatMap((element) => element.groupId ? [element.groupId] : []));
+    const protectedBounds = { left: unit.bounds.left - 12, top: unit.bounds.top - 12,
+      width: unit.bounds.width + 24, height: unit.bounds.height + 24 };
+    return !options.fixedRegions?.some((region) => overlaps(unit.bounds, region))
+      && !elements.some((other, index) => !ids.has(index) && visible(other)
+      && (Boolean(other.groupId && groups.has(other.groupId))
+        || other.type === 'line' && overlaps(protectedBounds, nativeForegroundBox(other))));
+  });
+  const columns: Unit[][] = [];
+  for (const unit of available) {
+    const column = columns.find((items) => Math.abs(items[0]!.bounds.left - unit.bounds.left) <= EPSILON
+      && Math.abs(items[0]!.bounds.width - unit.bounds.width) <= EPSILON);
+    if (column) column.push(unit); else columns.push([unit]);
+  }
+  const replacements = new Map<number, PPTElement>();
+  for (const entireColumn of columns) {
+    entireColumn.sort((a, b) => a.bounds.top - b.bounds.top);
+    const firstGrowth = entireColumn.findIndex((unit) => unit.height > unit.bounds.height + EPSILON);
+    if (firstGrowth < 0) continue;
+    const column = entireColumn.slice(firstGrowth);
+    if (column.some((unit, index) => index > 0
+      && unit.bounds.top < column[index - 1]!.bounds.top + column[index - 1]!.bounds.height - EPSILON)) continue;
+    const gaps = column.slice(1).map((unit, index) => Math.max(8,
+      unit.bounds.top - column[index]!.bounds.top - column[index]!.bounds.height));
+    let height = column.reduce((sum, unit) => sum + unit.height, 0);
+    const capacity = SAFE_BOTTOM - column[0]!.bounds.top;
+    // Tables often carry unused authored row space. Reclaim only measured
+    // slack when necessary; never reduce explicit row minima or glyph space.
+    let shortage = Math.max(0, height + gaps.length * 8 - capacity);
+    for (const unit of column) {
+      const reduction = Math.min(shortage, unit.height - (unit.minimumHeight ?? unit.height));
+      if (reduction <= 0) continue;
+      unit.height -= reduction; height -= reduction; shortage -= reduction;
+      for (const [index, member] of unit.members) if (member.type === 'table') unit.members.set(index, { ...member, height: unit.height });
+    }
+    if (height + gaps.length * 8 > capacity + EPSILON) {
+      options.onDiagnostic?.(`Text layout: native text column at ${column[0]!.bounds.left},${column[0]!.bounds.top} needs ${height + gaps.length * 8}px but its safe allocation is ${capacity}px; retaining the complete authored draft without a fit claim`);
+      continue;
+    }
+    let excess = Math.max(0, height + gaps.reduce((sum, gap) => sum + gap, 0) - capacity);
+    for (let index = gaps.length - 1; index >= 0; index--) {
+      const reduction = Math.min(excess, gaps[index]! - 8);
+      gaps[index]! -= reduction; excess -= reduction;
+    }
+    const candidates = new Map<number, Movable>();
+    let top = column[0]!.bounds.top;
+    for (const [order, unit] of column.entries()) {
+      for (const [index, member] of unit.members) candidates.set(index, { ...member, top: member.top + top - unit.bounds.top });
+      top += unit.height + (gaps[order] ?? 0);
+    }
+    const obstruction = [...candidates].some(([index, candidate]) => !safe(candidate)
+      || options.fixedRegions?.some((region) => overlaps(candidate, region))
+      || elements.some((other, otherIndex) => otherIndex !== index && !candidates.has(otherIndex) && visible(other)
+        && !(panel(other) && contains(other, nativeForegroundBox(elements[index]!)) && contains(other, candidate))
+        && overlaps(candidate, nativeForegroundBox(other))));
+    if (obstruction) {
+      options.onDiagnostic?.(`Text layout: native text column at ${column[0]!.bounds.left},${column[0]!.bounds.top} has no safe measured allocation around fixed foreground content; retaining its authored geometry`);
+      continue;
+    }
+    for (const [index, candidate] of candidates) replacements.set(index, candidate);
+  }
+  return elements.map((element, index) => replacements.get(index) ?? element);
+}
+
+/** Measure foreground text and allocate complete native columns before emission. */
 export async function compileNativeTextLayout(elements: PPTElement[], measure: TextMeasure, options: TextLayoutDiagnostics = {}): Promise<PPTElement[]> {
   type InkRect = NonNullable<TextMeasureResult['inkRects']>[number];
   const intersects = (a: InkRect, b: InkRect) => a.left < b.left + b.width - 0.5 && a.left + a.width > b.left + 0.5
@@ -814,6 +1354,14 @@ export async function compileNativeTextLayout(elements: PPTElement[], measure: T
     const ink = inkFor(element, result);
     if (ink) sourceInk.set(index, ink);
   }));
+  const measuredTables = new Map<number, Awaited<ReturnType<typeof measureNativeTable>>>();
+  await Promise.all(elements.map(async (element, index) => {
+    if (element.type !== 'table' || !options.preserveNativeComposition && element.layoutVersion !== 'measured-native-table-v1') return;
+    const table = await measureNativeTable(element, cachedMeasure, options);
+    measuredTables.set(index, table);
+    sourceMeasurements.set(index, table.measurement);
+  }));
+  elements = elements.map((element, index) => measuredTables.get(index)?.element ?? element);
   if (options.preserveNativeComposition) {
     // The model can inset a text frame inside a card while the renderer adds
     // another 10px of padding. Use that existing card width before declaring
@@ -821,16 +1369,7 @@ export async function compileNativeTextLayout(elements: PPTElement[], measure: T
     const blankPanel = (element: PPTElement): element is PPTShapeElement => element.type === 'shape'
       && !element.text?.content?.trim() && Boolean(element.fill && element.fill !== 'transparent' && element.fill !== 'none')
       && element.opacity !== 0 && (element.rotate ?? 0) === 0 && element.width > 0 && element.height > 0;
-    const foregroundBounds = (element: PPTElement): InkRect => {
-      if (element.type !== 'line') return element;
-      const points = [element.start, element.end, element.broken, element.broken2, element.curve, ...(element.cubic ?? [])]
-        .filter((point): point is [number, number] => Boolean(point));
-      const padding = Math.max(1, element.width) / 2;
-      const left = Math.min(...points.map((point) => point[0])), right = Math.max(...points.map((point) => point[0]));
-      const top = Math.min(...points.map((point) => point[1])), bottom = Math.max(...points.map((point) => point[1]));
-      return { left: element.left + left - padding, top: element.top + top - padding,
-        width: right - left + padding * 2, height: bottom - top + padding * 2 };
-    };
+    const foregroundBounds = nativeForegroundBox;
     const owners = new Map<number, number>();
     for (const [index, element] of elements.entries()) {
       if (element.type !== 'text' || element.opacity === 0 || (element.rotate ?? 0) !== 0 || !nativeHtmlText(element.content)) continue;
@@ -877,8 +1416,13 @@ export async function compileNativeTextLayout(elements: PPTElement[], measure: T
         const measured = await cachedMeasure({ ...specFor(candidate), html: candidate.content,
           text: nativeHtmlText(candidate.content), width: candidate.width, preserveRichText: true });
         const ink = inkFor(candidate, measured);
-        const inset = { left: column.panel.left + TEXT_LAYOUT_PADDING, top: column.panel.top + TEXT_LAYOUT_PADDING,
-          width: column.panel.width - TEXT_LAYOUT_PADDING * 2, height: column.panel.height - TEXT_LAYOUT_PADDING * 2 };
+        // CSS keeps its full 10px inset. Pixel glyph bearings (notably bold
+        // Microsoft YaHei) can extend 1px horizontally into that padding.
+        // Honor that measured font geometry while retaining >8px real ink
+        // clearance; vertical padding and all connector checks stay exact.
+        const horizontalBearing = 1;
+        const inset = { left: column.panel.left + TEXT_LAYOUT_PADDING - horizontalBearing, top: column.panel.top + TEXT_LAYOUT_PADDING,
+          width: column.panel.width - TEXT_LAYOUT_PADDING * 2 + horizontalBearing * 2, height: column.panel.height - TEXT_LAYOUT_PADDING * 2 };
         if (!ink?.length || !ink.every((rect) => contains(inset, rect))
           || (measured.inkBottom ?? measured.height) > candidate.height + EPSILON
           || measured.lines.length > 1 && measured.lines.some(isOrphanTextLine)) return false;
@@ -900,6 +1444,7 @@ export async function compileNativeTextLayout(elements: PPTElement[], measure: T
       }
       return true;
     };
+    const pendingPanelClearance: Array<{ column: PanelColumn; textIndex: number }> = [];
     for (const column of columns) {
       if (!needsWidth(column)) continue;
       const peers = columns.filter((other) => other.panel.fill === column.panel.fill
@@ -911,7 +1456,18 @@ export async function compileNativeTextLayout(elements: PPTElement[], measure: T
       if (await acceptColumns(peers)) continue;
       if (peers.length > 1 && await acceptColumns([column])) continue;
       for (const index of column.texts) if (bottomMargin(column, index) < TEXT_LAYOUT_PADDING - EPSILON) {
-        qualityIssue(`native text ${elements[index]!.id} lacks ${TEXT_LAYOUT_PADDING}px bottom clearance in its owning panel ${column.panel.id}; the measured panel-width candidate was not safe`, options);
+        pendingPanelClearance.push({ column, textIndex: index });
+      }
+    }
+    elements = arrangeMeasuredNativeColumns(elements, sourceMeasurements, options);
+    for (const [index, measurement] of sourceMeasurements) {
+      const ink = inkFor(elements[index]!, measurement);
+      if (ink) sourceInk.set(index, ink);
+    }
+    for (const { column, textIndex } of pendingPanelClearance) {
+      const owner = elements[column.index] as PPTShapeElement, ink = sourceInk.get(textIndex);
+      if (ink?.length && owner.top + owner.height - Math.max(...ink.map((rect) => rect.top + rect.height)) < TEXT_LAYOUT_PADDING - EPSILON) {
+        qualityIssue(`native text ${elements[textIndex]!.id} lacks ${TEXT_LAYOUT_PADDING}px bottom clearance in its owning panel ${owner.id}; the measured panel-width candidate was not safe`, options);
       }
     }
   }
@@ -1001,6 +1557,14 @@ export async function compileNativeTextLayout(elements: PPTElement[], measure: T
       return remember(index, result.content === html ? element : { ...element, text: { ...element.text!, content: result.content } }, result.measurement);
     }
     if (element.type !== 'table') return element;
+    const measuredTable = measuredTables.get(index);
+    if (measuredTable) {
+      const height = Math.max(element.height, measuredTable.measurement.height);
+      if (element.top + height > SAFE_BOTTOM + EPSILON) {
+        qualityIssue(`native table ${element.id} needs ${height}px but exceeds its safe slide allocation; retaining every cell`, options);
+      }
+      return { ...element, height };
+    }
     const widths = element.colWidths.map((width) => width * element.width);
     const rowHeights = element.data.map((_, index) => element.rowHeights?.[index] ?? element.cellMinHeight ?? element.height / element.data.length);
     const occupied = element.data.map(() => new Set<number>());
@@ -1042,6 +1606,14 @@ export async function compileNativeTextLayout(elements: PPTElement[], measure: T
   }));
   for (const [index, element] of compiled.entries()) {
     const original = elements[index]!;
+    if (element.type === 'table' && original.type === 'table' && element.height > original.height + EPSILON) {
+      const obstruction = compiled.find((other, otherIndex) => otherIndex !== index
+        && other.type !== 'line' && !(other.type === 'shape' && !other.text?.content?.trim()
+          && contains(other, element)) && intersects(element, nativeForegroundBox(other)));
+      if (obstruction || options.fixedRegions?.some((region) => intersects(element, region))) {
+        qualityIssue(`native table ${element.id} needs ${element.height}px but has no safe measured allocation around ${obstruction?.id ?? 'a fixed component'}; retaining every cell`, options);
+      }
+    }
     if (element.type !== 'text' || original.type !== 'text' || element.height <= original.height) continue;
     if (element.top + element.height > 562.5) {
       qualityIssue(`native text ${element.id} needs ${element.height}px but exceeds the slide canvas`, options);
@@ -1067,5 +1639,5 @@ export async function compileNativeTextLayout(elements: PPTElement[], measure: T
       qualityIssue(`native text ${element.id} needs ${element.height}px but would overlap ${obstruction.id}`, options);
     }
   }
-  return compiled;
+  return compileNativeConnectors(compiled, options);
 }

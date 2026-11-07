@@ -410,6 +410,7 @@ export async function generateManuscriptVisualActions(input: {
   };
   compiled = addEvidenceIssues(output, compiled);
   if (!compiled.issues.length) return compiled;
+  if (input.skipLocalRepair) return compiled;
   const root = record(output)!;
   const boards = Array.isArray(root.whiteboards) ? root.whiteboards : [];
   // One bounded repair request. Untargeted boards and every PPT cue stay byte-for-byte identical.

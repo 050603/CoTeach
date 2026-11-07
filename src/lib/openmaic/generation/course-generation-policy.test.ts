@@ -6,13 +6,99 @@ import type { SlideLayoutAudit, SlideLayoutRepairResult } from './slide-layout-a
 const { audit } = vi.hoisted(() => ({ audit: vi.fn() }));
 vi.mock('./slide-layout-audit', () => ({ auditAndRepairSlideOnce: audit }));
 
-import { auditGeneratedSlideLocally, collectNarrationAdvisories } from './course-generation-policy';
+import { auditGeneratedSlideLocally, collectNarrationAdvisories, resolveCourseGenerationPolicyPins, adoptedDisplayTextForPolicy,
+  usesActualQuizTiming, usesEditableEvidenceSubmissionPolicy, usesSemanticInteractivePresentationPolicy, nativePromptVersionForPolicy,
+  PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION,
+  PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION,
+  PREVIOUS_DRAFT_CONTINUATION_GENERATION_POLICY_VERSION,
+  PREVIOUS_EDITABLE_EVIDENCE_GENERATION_POLICY_VERSION, PREVIOUS_LEARNING_BOUNDARY_GENERATION_POLICY_VERSION,
+  COURSE_GENERATION_POLICY_VERSION, PREVIOUS_COURSE_GENERATION_POLICY_VERSION,
+  PREVIOUS_AUTHORITATIVE_GENERATION_POLICY_VERSION,
+  PREVIOUS_SCOPED_DISPLAY_GENERATION_POLICY_VERSION,
+  PREVIOUS_BOUND_DISPLAY_GENERATION_POLICY_VERSION,
+  PREVIOUS_RELATION_GENERATION_POLICY_VERSION,
+  PREVIOUS_PAGE_GENERATION_POLICY_VERSION,
+  LEGACY_COURSE_GENERATION_POLICY_VERSION } from './course-generation-policy';
 
 const outline: SceneOutline = { id: 'page', type: 'slide', title: '理解独立测试', description: '解释测试的作用', keyPoints: ['独立检验'], order: 0 };
 const content: GeneratedSlideContent = { elements: [] };
 
 describe('shared first-pass course policy', () => {
   beforeEach(() => audit.mockReset());
+
+  it.each([
+    ['course-first-pass-v51-manuscript-first-visible-projection', 'v12', true],
+    ['course-first-pass-v50-scoped-context-and-prerequisite-continuation', 'v11', true],
+    ['course-first-pass-v49-explicit-evidence-and-visible-task-plan', 'v10', true],
+    ['course-first-pass-v48-consistent-contract-and-draft-continuation', 'v9', false],
+    ['course-first-pass-v47-editable-evidence-and-task-timing', 'v8', false],
+  ] as const)('preserves the exact native and semantic contract of %s', (generationPolicyVersion, nativeVersion, semantic) => {
+    const saved = { outputBudgetPolicy: 'course-output-budget-v3', generationPolicyVersion } as const;
+    expect(resolveCourseGenerationPolicyPins(saved, 'saved-job')).toEqual(saved);
+    expect(nativePromptVersionForPolicy(generationPolicyVersion)).toBe(nativeVersion);
+    expect(usesSemanticInteractivePresentationPolicy(generationPolicyVersion)).toBe(semantic);
+  });
+
+  it.each([COURSE_GENERATION_POLICY_VERSION, PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION, PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION, PREVIOUS_DRAFT_CONTINUATION_GENERATION_POLICY_VERSION, PREVIOUS_EDITABLE_EVIDENCE_GENERATION_POLICY_VERSION, PREVIOUS_LEARNING_BOUNDARY_GENERATION_POLICY_VERSION, PREVIOUS_AUTHORITATIVE_GENERATION_POLICY_VERSION, PREVIOUS_SCOPED_DISPLAY_GENERATION_POLICY_VERSION, PREVIOUS_BOUND_DISPLAY_GENERATION_POLICY_VERSION, PREVIOUS_COURSE_GENERATION_POLICY_VERSION,
+    PREVIOUS_PAGE_GENERATION_POLICY_VERSION, PREVIOUS_RELATION_GENERATION_POLICY_VERSION,
+    LEGACY_COURSE_GENERATION_POLICY_VERSION] as const)('selects native references only for the adopted policy: %s', version => {
+    expect(resolveCourseGenerationPolicyPins({ generationPolicyVersion: version }, 'saved-job').generationPolicyVersion).toBe(version);
+    expect(adoptedDisplayTextForPolicy(version)).toBe(version === COURSE_GENERATION_POLICY_VERSION
+      || version === PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION
+      || version === PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION
+      || version === PREVIOUS_DRAFT_CONTINUATION_GENERATION_POLICY_VERSION
+      || version === PREVIOUS_EDITABLE_EVIDENCE_GENERATION_POLICY_VERSION
+      || version === PREVIOUS_LEARNING_BOUNDARY_GENERATION_POLICY_VERSION
+      || version === PREVIOUS_AUTHORITATIVE_GENERATION_POLICY_VERSION
+      || version === PREVIOUS_SCOPED_DISPLAY_GENERATION_POLICY_VERSION
+      || version === PREVIOUS_BOUND_DISPLAY_GENERATION_POLICY_VERSION ? 'references-v1' : 'legacy-prose-v1');
+  });
+
+  it.each([COURSE_GENERATION_POLICY_VERSION, PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION, PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION, PREVIOUS_DRAFT_CONTINUATION_GENERATION_POLICY_VERSION, PREVIOUS_EDITABLE_EVIDENCE_GENERATION_POLICY_VERSION, PREVIOUS_LEARNING_BOUNDARY_GENERATION_POLICY_VERSION,
+    PREVIOUS_AUTHORITATIVE_GENERATION_POLICY_VERSION, PREVIOUS_SCOPED_DISPLAY_GENERATION_POLICY_VERSION,
+    PREVIOUS_BOUND_DISPLAY_GENERATION_POLICY_VERSION, PREVIOUS_COURSE_GENERATION_POLICY_VERSION,
+    PREVIOUS_PAGE_GENERATION_POLICY_VERSION, PREVIOUS_RELATION_GENERATION_POLICY_VERSION,
+    LEGACY_COURSE_GENERATION_POLICY_VERSION] as const)('keeps %s submission and timing identity pinned', version => {
+    const saved = { generationPolicyVersion: version };
+    const before = structuredClone(saved);
+    const usesSubmission = version === COURSE_GENERATION_POLICY_VERSION
+      || version === PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION
+      || version === PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION
+      || version === PREVIOUS_DRAFT_CONTINUATION_GENERATION_POLICY_VERSION
+      || version === PREVIOUS_EDITABLE_EVIDENCE_GENERATION_POLICY_VERSION;
+    expect(usesEditableEvidenceSubmissionPolicy(version)).toBe(usesSubmission);
+    expect(usesActualQuizTiming(version)).toBe(usesSubmission);
+    expect(nativePromptVersionForPolicy(version)).toBe(version === COURSE_GENERATION_POLICY_VERSION ? 'v12'
+      : version === PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION ? 'v11'
+      : version === PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION ? 'v10'
+      : version === PREVIOUS_DRAFT_CONTINUATION_GENERATION_POLICY_VERSION ? 'v9' : 'v8');
+    expect(usesSemanticInteractivePresentationPolicy(version)).toBe(version === COURSE_GENERATION_POLICY_VERSION
+      || version === PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION
+      || version === PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION);
+    expect(resolveCourseGenerationPolicyPins(saved, 'saved-job').generationPolicyVersion).toBe(version);
+    expect(saved).toEqual(before);
+  });
+
+  it('interprets missing pins as legacy only at the saved-job boundary without rewriting the request', () => {
+    const saved = {};
+    const legacy = { outputBudgetPolicy: 'course-output-budget-v2',
+      generationPolicyVersion: LEGACY_COURSE_GENERATION_POLICY_VERSION };
+    const latest = { outputBudgetPolicy: 'course-output-budget-v3',
+      generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION };
+    expect(resolveCourseGenerationPolicyPins(saved, 'saved-job')).toEqual(legacy);
+    expect(resolveCourseGenerationPolicyPins(saved)).toEqual(latest);
+    expect(resolveCourseGenerationPolicyPins(resolveCourseGenerationPolicyPins(saved), 'saved-job')).toEqual(latest);
+    expect(resolveCourseGenerationPolicyPins(resolveCourseGenerationPolicyPins(saved, 'saved-job'))).toEqual(legacy);
+    const deployed = { outputBudgetPolicy: 'course-output-budget-v3',
+      generationPolicyVersion: PREVIOUS_COURSE_GENERATION_POLICY_VERSION } as const;
+    expect(resolveCourseGenerationPolicyPins(deployed, 'saved-job')).toEqual(deployed);
+    const previousRelations = { outputBudgetPolicy: 'course-output-budget-v3',
+      generationPolicyVersion: PREVIOUS_RELATION_GENERATION_POLICY_VERSION } as const;
+    expect(resolveCourseGenerationPolicyPins(previousRelations, 'saved-job')).toEqual(previousRelations);
+    expect(saved).toEqual({});
+    expect(() => resolveCourseGenerationPolicyPins({ outputBudgetPolicy: 'unknown' as never }))
+      .toThrow(expect.objectContaining({ code: 'GENERATION_POLICY_UNSUPPORTED' }));
+  });
 
   it.each([
     { status: 'checked', issues: [] },

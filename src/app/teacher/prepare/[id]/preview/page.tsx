@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -27,6 +27,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { CoursePublishPathPreview } from "@/components/teacher/course-publish-path-preview";
 import { TeachingToolRunbook } from "@/components/teacher/teaching-tool-runbook";
 import { StudentStageHost } from "@/components/openmaic-bridge/student-stage-host";
+import { OpenMaicResourcePlayer } from "@/components/openmaic-bridge/openmaic-resource-player";
 import { useCourseGenerationPreviewSync } from "@/hooks/use-course-generation-preview-sync";
 import { useCourse, useHydrated, useSession } from "@/lib/session/store";
 import type {
@@ -125,6 +126,7 @@ export default function PreviewCoursePage() {
   const course = useCourse(params?.id);
   const hydrated = useHydrated();
   const resourceRepairInFlight = useRef(false);
+  const previewActionBarRef = useRef<HTMLDivElement>(null);
   const unknownMediaAuthorization = useRef<{ courseId: string; requestId: string } | null>(null);
   const { refreshKey: previewRefreshKey, previewClassroomId: livePreviewClassroomId } = useCourseGenerationPreviewSync({
     courseId: course?.id,
@@ -713,7 +715,7 @@ export default function PreviewCoursePage() {
           {view === "overview" ? <div aria-labelledby="publish-tab-overview" id="publish-panel-overview" role="tabpanel"><CourseDetailOverview course={course} returnTo={currentDetailHref} onSelectStage={selectStage} onToggleStage={(key, enabled) => void toggleStage(key, enabled)} savingStageKey={savingStageKey} stageSettingsError={stageSettingsError}/></div> : null}
           {view === "content" ? <div aria-labelledby="publish-tab-content" id="publish-panel-content" role="tabpanel">
             <CourseDetailContent course={course} stageKey={stageKey} selectedOutline={selectedOutline} returnTo={currentDetailHref}
-              onSelectStage={selectStage} preview={activePreviewBranch ? <p className={styles.empty}>正在预览个性化学习资源。</p> : <StudentClassroomExperience
+              onSelectStage={selectStage} preview={<StudentClassroomExperience active={!activePreviewBranch} bottomBoundaryRef={previewActionBarRef}
                 classroomId={livePreviewClassroomId || classroomId} course={course} initialSceneId={requestedSceneId || selectedOutline?.id}
                 previewRefreshKey={previewRefreshKey} onActiveSceneChange={onPreviewSceneChange}
                 onSidebarCollapsedChange={setStudentSidebarCollapsed} sidebarCollapsed={studentSidebarCollapsed}/>}/>
@@ -743,8 +745,8 @@ export default function PreviewCoursePage() {
         </div>
       </main>
 
-      {activePreviewBranch?.preparedResource?.classroomId ? <BranchClassroomPreview branch={activePreviewBranch} course={course} onClose={closeBranchPreview}/> : null}
-      <FlowActionBar persistent saveStatus={<div className={styles.actionStatus}>
+      {activePreviewBranch?.preparedResource?.classroomId ? <BranchClassroomPreview branch={activePreviewBranch} onClose={closeBranchPreview}/> : null}
+      <FlowActionBar ref={previewActionBarRef} persistent saveStatus={<div className={styles.actionStatus}>
         {!isPublished && publishBlockReason ? <button type="button" onClick={() => selectView("checks")}>{publishBlockReason}<ArrowRight size={14}/></button>
           : <span>{isPublished ? "已发布，可安排到教学班" : readyToPublish ? "课程已就绪，确认后可安排授课" : "正在核对课程资源"}</span>}
       </div>}>
@@ -1000,17 +1002,63 @@ function PublishReadiness({ checks }: { checks: PublishCheck[] }) {
 }
 
 function StudentClassroomExperience({
-  classroomId, course, initialSceneId, previewRefreshKey, onActiveSceneChange, onSidebarCollapsedChange, sidebarCollapsed,
+  classroomId, course, initialSceneId, previewRefreshKey, onActiveSceneChange, onSidebarCollapsedChange, sidebarCollapsed, active = true, bottomBoundaryRef,
 }: {
-  classroomId?: string; course: Course; initialSceneId?: string; previewRefreshKey: string;
+  classroomId?: string; course: Course; initialSceneId?: string; previewRefreshKey: string; active?: boolean; bottomBoundaryRef: RefObject<HTMLDivElement | null>;
   onActiveSceneChange: (scene: Scene) => void; onSidebarCollapsedChange: (collapsed: boolean) => void; sidebarCollapsed: boolean;
 }) {
+  const slotRef = useRef<HTMLDivElement>(null);
+  const [viewport, setViewport] = useState<{ top: number; height: number } | null>(null);
+  useLayoutEffect(() => {
+    const slot = slotRef.current;
+    if (!slot) return;
+    let frame = 0;
+    let resize: ResizeObserver | null = null;
+    let observedFooter: HTMLDivElement | null = null;
+    const measure = () => {
+      frame = 0;
+      const rect = slot.getBoundingClientRect();
+      const visual = window.visualViewport;
+      const top = visual?.offsetTop ?? 0;
+      const bottom = top + (visual?.height ?? window.innerHeight);
+      if (observedFooter !== bottomBoundaryRef.current) {
+        if (observedFooter) resize?.unobserve(observedFooter);
+        observedFooter = bottomBoundaryRef.current;
+        if (observedFooter) resize?.observe(observedFooter);
+      }
+      const footer = observedFooter?.getBoundingClientRect();
+      const visibleTop = Math.max(rect.top, top);
+      const visibleBottom = Math.min(rect.bottom, bottom, footer && footer.height > 0 ? footer.top : bottom);
+      // Keep the outer document slot stable. Only the retained Stage viewport
+      // follows its visible part, so resizing cannot move the page scroll anchor.
+      const next = { top: Math.min(rect.height, Math.max(0, visibleTop - rect.top)), height: Math.max(0, visibleBottom - visibleTop) };
+      setViewport(current => current?.top === next.top && current.height === next.height ? current : next);
+    };
+    const schedule = () => { if (!frame) frame = window.requestAnimationFrame(measure); };
+    resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
+    resize?.observe(slot);
+    measure();
+    // The fixed footer is a later sibling; its ref is set after this layout effect.
+    schedule();
+    window.addEventListener('resize', schedule);
+    window.addEventListener('scroll', schedule, true);
+    window.visualViewport?.addEventListener('resize', schedule);
+    window.visualViewport?.addEventListener('scroll', schedule);
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame);
+      resize?.disconnect();
+      window.removeEventListener('resize', schedule);
+      window.removeEventListener('scroll', schedule, true);
+      window.visualViewport?.removeEventListener('resize', schedule);
+      window.visualViewport?.removeEventListener('scroll', schedule);
+    };
+  }, [bottomBoundaryRef, classroomId, initialSceneId, previewRefreshKey]);
   return <section aria-label="学生课堂课前预览" className={styles.previewSurface}>
-    {classroomId ? <StudentStageHost backHref={courseDetailHref(course.id, { view: "content", stage: "ai-learning", sceneId: initialSceneId })}
-      className={styles.studentPlayer} classroomId={classroomId} courseId={course.id} initialSceneId={initialSceneId}
+    {classroomId ? <div ref={slotRef} data-course-preview-slot className={styles.studentPlayer}><div data-course-preview-viewport className={styles.studentViewport} style={viewport ? { top: viewport.top, height: viewport.height } : undefined}><StudentStageHost active={active} backHref={courseDetailHref(course.id, { view: "content", stage: "ai-learning", sceneId: initialSceneId })}
+      className="h-full min-h-0" classroomId={classroomId} courseId={course.id} initialSceneId={initialSceneId}
       previewRefreshKey={previewRefreshKey} knowledgeGraph={course.content.knowledgeGraph} knowledgePoints={course.content.knowledgePoints}
       courseMindMap={course.content.courseMindMap} mode="teacher-preview" onActiveSceneChange={onActiveSceneChange}
-      onSidebarCollapsedChange={onSidebarCollapsedChange} sidebarCollapsed={sidebarCollapsed} variant="embedded"/>
+      onSidebarCollapsedChange={onSidebarCollapsedChange} sidebarCollapsed={sidebarCollapsed} variant="embedded"/></div></div>
       : <div className={styles.previewEmpty}><Gauge size={32}/><h3>学习页面尚未生成</h3><p>完成课程生成后，可以在这里查看课件、音频、小测和互动内容。</p>
         <Link className={styles.textAction} href={`/teacher/prepare/${encodeURIComponent(course.id)}/verify`}>继续生成课程<ArrowRight size={15}/></Link></div>}
     <p className={styles.previewNote}>课前预览使用实际课堂内容，操作不会记录为学生学习进度。</p>
@@ -1019,11 +1067,9 @@ function StudentClassroomExperience({
 
 function BranchClassroomPreview({
   branch,
-  course,
   onClose,
 }: {
   branch: AdaptiveBranchOutline;
-  course: Course;
   onClose: () => void;
 }) {
   const classroomId = branch.preparedResource?.classroomId;
@@ -1038,14 +1084,7 @@ function BranchClassroomPreview({
           </div>
           <button aria-label="关闭课堂实景" className="grid size-11 shrink-0 place-items-center rounded-full text-stone-500 hover:bg-stone-100" onClick={onClose} type="button"><X size={18} /></button>
         </header>
-        <StudentStageHost
-          backHref={`/teacher/prepare/${course.id}/preview`}
-          classroomId={classroomId}
-          className="min-h-0 flex-1"
-          mode="teacher-preview"
-          standalone
-          variant="embedded"
-        />
+        <OpenMaicResourcePlayer classroomId={classroomId} classroomPreview className="min-h-0 flex-1" />
       </DialogContent>
     </Dialog>
   );

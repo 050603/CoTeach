@@ -21,6 +21,134 @@ function outline(keyPoints: string[], patch: Partial<SceneOutline> = {}): SceneO
 }
 
 describe('semantic page capacity', () => {
+  it('uses the real native8 safe region without a second unexecuted bottom reserve, preserving the legacy allowance', async () => {
+    const page = outline(['完整采用的正文'], { title: '标题', displayGroups: [{ kind: 'statement', text: '完整采用的正文' }] });
+    const measured: TextMeasure = async ({ text }) => ({ naturalWidth: 200,
+      height: text === '标题' ? 68 : 376, lines: [text] });
+    const current = await evaluateSemanticPageCapacity(page, { measure: measured, adoptedDisplayText: 'references-v1' });
+    expect(current.selectedLayout).toMatchObject({ kind: 'full-width', usedHeight: 376, availableHeight: 386.5, fits: true });
+    expect(50 + 68 + 8 + current.selectedLayout!.usedHeight).toBe(502);
+    const legacy = await evaluateSemanticPageCapacity(page, { measure: measured, adoptedDisplayText: 'legacy-prose-v1' });
+    expect(legacy.decision).toBe('page-overflow');
+    expect(legacy.layouts.every((layout) => layout.availableHeight === 372.5)).toBe(true);
+  });
+
+  it.each([false, true])('measures only adopted observation wording and still anchors the complete graph (caption adopted: %s)', async (adopted) => {
+    const cue = '观察完整反馈路径后，再比较长期结果与即时结果。';
+    const statement = adopted ? cue : '根据长期结果比较不同动作。';
+    const page = outline([statement], { displayGroups: [{ kind: 'statement', text: statement }],
+      visualIntent: { representation: 'native-diagram', observationGoal: cue, diagram: {
+        topology: 'sequence', nodes: [{ id: 'action', label: '选择动作' }, { id: 'feedback', label: '观察反馈' }],
+        edges: [{ from: 'action', to: 'feedback' }],
+      } } });
+    const current = await evaluateSemanticPageCapacity(page, { measure, adoptedDisplayText: 'references-v1',
+      useReferenceLectureTypography: () => true });
+    expect(current.groups.filter((group) => group.kind === 'text').map((group) => group.visibleText)).toEqual([statement]);
+    const graph = current.groups.find((group) => group.kind === 'diagram');
+    expect(graph).toBeDefined();
+    expect(graph?.indivisibleWith).toContain(current.groups.find((group) => group.visibleText === statement)?.id);
+    expect(page.visualIntent?.observationGoal).toBe(cue);
+    expect(page.visualIntent?.diagram?.edges).toEqual([{ from: 'action', to: 'feedback' }]);
+    if (!adopted) {
+      const legacy = await evaluateSemanticPageCapacity(page, { measure, adoptedDisplayText: 'legacy-prose-v1',
+        useReferenceLectureTypography: () => true });
+      expect(legacy.groups.some((group) => group.kind === 'text' && group.visibleText === cue)).toBe(true);
+    }
+  });
+
+  it('measures adopted comparison cells as one real table header and complete rows, rather than padded atomic references', async () => {
+    const displayGroups: NonNullable<SceneOutline['displayGroups']> = [{ kind: 'comparison', subjects: ['甲', '乙'], rows: [
+      { dimension: '适用', values: ['条件成立时', '条件不成立时'] },
+      { dimension: '边界', values: ['不直接推出因果', '不直接推出唯一答案'] },
+    ] }];
+    const page = outline([], { displayGroups });
+    const measured = vi.fn(async (input: Parameters<TextMeasure>[0]) => ({ naturalWidth: Math.min(input.width, input.text.length * 16),
+      height: 48, lines: [input.text] }));
+    const current = await evaluateSemanticPageCapacity(page, { measure: measured, adoptedDisplayText: 'references-v1' });
+    expect(current.planningVersion).toBe('semantic-page-capacity-v5-adopted-references');
+    expect(current.groups).toHaveLength(2);
+    expect(current.groups.map((group) => group.tableCells)).toEqual([
+      [['适用', '条件成立时', '条件不成立时']], [['边界', '不直接推出因果', '不直接推出唯一答案']],
+    ]);
+    expect(current.groups.map((group) => group.comparisonTable?.header)).toEqual([
+      ['比较维度', '甲', '乙'], ['比较维度', '甲', '乙'],
+    ]);
+    expect(current.groups[0].comparisonTable?.id).toBe(current.groups[1].comparisonTable?.id);
+    expect(current.layouts.find((layout) => layout.kind === 'full-width')?.usedHeight).toBe(49 * 3 + 1);
+    expect(measured.mock.calls.some(([input]) => input.tableCell && input.width === 299 && input.paddingCss === '1px 5px'
+      && input.lineHeight === 1.55 && input.paragraphSpace === 0 && input.text === '条件不成立时')).toBe(true);
+    const legacy = await evaluateSemanticPageCapacity(page, { measure: measured, adoptedDisplayText: 'legacy-prose-v1' });
+    expect(legacy.planningVersion).toBe('semantic-page-capacity-v4-structured-display');
+    expect(legacy.groups.every((group) => !group.tableCells && !group.comparisonTable)).toBe(true);
+    expect(page.displayGroups).toEqual(displayGroups);
+  });
+
+  it('finds a complete measured comparison through compact dimension widths without changing legacy capacity', async () => {
+    const groups: NonNullable<SceneOutline['displayGroups']> = [{ kind: 'comparison', subjects: ['单步决策', '序贯决策'], rows: [
+      { dimension: '目标与评价', values: ['甲'.repeat(50), '乙'.repeat(70)] },
+      { dimension: '适用边界', values: ['丙'.repeat(50), '丁'.repeat(94)] },
+    ] }];
+    const page = outline([], { title: '比较两类结构', displayGroups: groups }), original = structuredClone(page);
+    const inputs: Array<Parameters<TextMeasure>[0]> = [];
+    const measured: TextMeasure = async (input) => {
+      inputs.push(input);
+      const columns = Math.max(1, Math.floor((input.width - (input.tableCell ? 10 : 20)) / input.fontSize));
+      const lines = input.text.match(new RegExp(`.{1,${columns}}`, 'gu')) ?? [''];
+      return { naturalWidth: [...input.text].length * input.fontSize,
+        height: input.tableCell ? Math.ceil(lines.length * input.fontSize * input.lineHeight + 2) : 68, lines };
+    };
+    const current = await evaluateSemanticPageCapacity(page, { measure: measured, adoptedDisplayText: 'references-v1',
+      useReferenceLectureTypography: () => true });
+    expect(current.decision).toBe('fits');
+    expect(inputs.some((input) => input.tableCell && input.fontSize === 16 && input.text === '目标与评价' && input.width === 90)).toBe(true);
+    expect(inputs.some((input) => input.tableCell && input.fontSize === 16 && input.text === '乙'.repeat(70)
+      && input.width === 403.5)).toBe(true);
+    expect(current.groups.flatMap((group) => group.tableCells ?? [])).toEqual(groups[0].kind === 'comparison'
+      ? groups[0].rows.map((row) => [row.dimension, ...row.values]) : []);
+    const legacy = await evaluateSemanticPageCapacity(page, { measure: measured, adoptedDisplayText: 'legacy-prose-v1',
+      useReferenceLectureTypography: () => true });
+    expect(legacy.groups.every((group) => !group.comparisonTable)).toBe(true);
+    expect(page).toEqual(original);
+  });
+
+  it('fits the complete long comparison with renderer fonts after excluding all single-glyph candidate tails', async () => {
+    const displayGroups: NonNullable<SceneOutline['displayGroups']> = [{ kind: 'comparison', subjects: ['单步决策', '序贯决策'], rows: [
+      { dimension: '结构关系', values: ['一次输入对应一次输出，各次判定彼此平行。当前决策不改变未来环境状态，也不影响后续决策结果。',
+        '当前行动改写环境状态，状态进入下一轮决策。最终结果由多步行动共同决定，并存在延迟反馈。'] },
+      { dimension: '目标与评价', values: ['追求单次判断最优，可直接核算准确率、召回率、误判代价。',
+        '追求长期累计收益最大，需在即时收益与长期收益之间权衡，评价看长期累计收益。'] },
+      { dimension: '核心难点', values: ['一次映射的准确与校准，以及误判代价的控制。不存在信用分配难题。',
+        '长程规划与信用分配。系统还需处理探索与利用的权衡。'] },
+      { dimension: '典型场景', values: ['垃圾邮件过滤、门禁开锁、手机指纹解锁、单次商品列表推荐、客观题自动判分。',
+        '迷宫寻路、自动驾驶连续行驶、多步任务执行、连续数周的学习路径推荐。'] },
+      { dimension: '适用边界', values: ['场景边界清晰、单次判断代价可控、决策之间确实相互独立。行动一旦改变后续处境，就应改用序贯框架。',
+        '教育自适应系统可把诊断、推送、练习、再诊断连成循环。但冷启动与数据稀疏会使状态估计不准，目标若简化为多刷题可能收敛到指标最优，过度依赖还会削弱自主调节，宜保留教师和学生的人工干预接口。'] },
+    ] }];
+    const page = outline([], { title: '单步与序贯：一个主体，两种时间结构', displayGroups }), original = structuredClone(page);
+    const assessment = await evaluateSemanticPageCapacity(page, { adoptedDisplayText: 'references-v1',
+      useReferenceLectureTypography: () => true, measure: measureAuthoredSlideText });
+    expect(assessment.decision).toBe('fits');
+    expect(assessment.selectedLayout).toMatchObject({ kind: 'full-width', bodyFontSize: 16,
+      usedHeight: 344, availableHeight: 386.5, fits: true });
+    expect(assessment.groups.flatMap((group) => group.tableCells ?? [])).toEqual(displayGroups[0].kind === 'comparison'
+      ? displayGroups[0].rows.map((row) => [row.dimension, ...row.values]) : []);
+    expect(page).toEqual(original);
+  }, 60_000);
+
+  it('keeps full-row references in the original row units without atomic-reference padding', async () => {
+    const page = outline([], { displayGroups: [{ kind: 'labeled-rows', rows: [
+      { label: '自问一', content: '是否存在另一个主体？' }, { label: '自问二', content: '当前行动是否改变后续状态？' },
+    ] }] });
+    const measured = vi.fn(async (input: Parameters<TextMeasure>[0]) => ({ naturalWidth: Math.min(input.width, input.text.length * 16),
+      height: 48, lines: [input.text] }));
+    const result = await evaluateSemanticPageCapacity(page, { measure: measured, adoptedDisplayText: 'references-v1',
+      useReferenceLectureTypography: () => true });
+    expect(result.groups).toHaveLength(2);
+    expect(result.groups.map((group) => group.visibleText)).toEqual(['自问一：是否存在另一个主体？', '自问二：当前行动是否改变后续状态？']);
+    expect(result.groups.every((group) => !group.tableCells)).toBe(true);
+    expect(result.layouts.find((layout) => layout.kind === 'full-width')?.usedHeight).toBe(48);
+  });
+
   it('measures restored native diagrams without promoting an unselected source explanation into a mandatory caption', async () => {
     const annotation = '这些完整条件仍必须在讲授与来源中保留，不能因为分页删掉。'.repeat(25);
     const diagram = { topology: 'branch' as const, annotation,
@@ -197,7 +325,7 @@ describe('semantic page capacity', () => {
       { id: 'random', kind: 'concept', content: random, knowledgePointIds: ['sampling'], prerequisiteNodeIds: [], provenance: 'course-source' },
       { id: 'convenience', kind: 'concept', content: convenience, knowledgePointIds: ['sampling'], prerequisiteNodeIds: [], provenance: 'course-source' },
     ] });
-    expect(capacity.planningVersion).toBe('semantic-page-capacity-v3');
+    expect(capacity.planningVersion).toBe('semantic-page-capacity-v4-structured-display');
     expect(capacity.decision).toBe('fits');
     expect(capacity.layouts.find((layout) => layout.kind === 'full-width' && layout.bodyFontSize === 18)?.fits).toBe(true);
     expect(capacity.selectedLayout).toMatchObject({ kind: 'two-column', bodyFontSize: 18, fits: true });

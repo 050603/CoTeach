@@ -9,6 +9,28 @@ import {
 } from './activity-gate';
 
 describe('addStudentActivityPause', () => {
+  it('retains an explicit guided task wait even when the allocated operation duration is zero', () => {
+    const outline = { type: 'interactive', timingPlan: { studentActivitySec: 0 },
+      interactionPlan: { version: 'guided-operation-v1', initialVisibleTargetIds: ['task'],
+        stages: [], estimatedOperationSec: 80 },
+    } as unknown as SceneOutline;
+    const speech: Action[] = [{ id: 'intro', type: 'speech', text: '现在开始比较。' }];
+    expect(addStudentActivityPause(outline, speech)).toEqual([
+      ...speech,
+      expect.objectContaining({ activityPauseSec: 80, activityCompletionPolicy: 'explicit-completion',
+        activityPausePosition: 'after-narration' }),
+    ]);
+  });
+  it('uses the fresh output policy for adaptive widgets without inventing a source phase plan', () => {
+    const outline = { type: 'interactive', timingPlan: { studentActivitySec: 45 } } as SceneOutline;
+    const actions: Action[] = [{ id: 'intro', type: 'speech', text: '调整参数并观察结果。' }];
+    const fresh = addPageTimingPauses(outline, actions, 'learner-paced-v1');
+    expect(fresh).toHaveLength(2);
+    expect(fresh[1]).toMatchObject({ activityCompletionPolicy: 'explicit-completion', activityPauseSec: 45 });
+    expect(addPageTimingPauses(outline, actions).some(action => action.type === 'speech'
+      && action.activityCompletionPolicy === 'explicit-completion')).toBe(false);
+    expect(outline).not.toHaveProperty('interactionPlan');
+  });
   it('waits for the learner before automatic widget demonstrations', () => {
     const outline = {
       type: 'interactive',

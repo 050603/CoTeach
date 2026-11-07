@@ -4,6 +4,7 @@ import type { Scene } from '@openmaic/lib/types/stage';
 import type { Action } from '@openmaic/lib/types/action';
 import type { ActionEngine } from '@openmaic/lib/action/engine';
 import type { AudioPlayer } from '@openmaic/lib/utils/audio-player';
+import { useSceneRuntimeErrors } from '@openmaic/lib/store/scene-runtime-errors';
 
 function activityScene(
   durationSec = 1,
@@ -155,7 +156,7 @@ function createEngine(
 }
 
 describe('PlaybackEngine activity gates', () => {
-  beforeEach(() => vi.useFakeTimers());
+  beforeEach(() => { vi.useFakeTimers(); useSceneRuntimeErrors.getState().clearAll(); });
   afterEach(() => vi.useRealTimers());
 
   it('keeps a quiz blocked after its planned duration until the student completes it', async () => {
@@ -223,6 +224,62 @@ describe('PlaybackEngine activity gates', () => {
       'timeout',
     );
     expect(actionEngine.execute).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps a persisted new interaction blocked beyond its estimate and across pause/resume', async () => {
+    const scene = activityScene(1, 'interaction');
+    scene.actions![0] = { ...scene.actions![0], activityCompletionPolicy: 'explicit-completion' } as Action;
+    const onActivityComplete = vi.fn();
+    const { engine, actionEngine } = createEngine({ onActivityComplete }, JSON.parse(JSON.stringify(scene)));
+    engine.start();
+    await vi.advanceTimersByTimeAsync(60_000);
+    engine.pause();
+    await vi.advanceTimersByTimeAsync(60_000);
+    engine.resume();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(onActivityComplete).not.toHaveBeenCalled();
+    expect(actionEngine.execute).not.toHaveBeenCalled();
+    expect(engine.completeActivity('interaction-activity-scene', 'interaction')).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(actionEngine.execute).toHaveBeenCalledTimes(1);
+    expect(onActivityComplete).toHaveBeenCalledWith(expect.objectContaining({ completionPolicy: 'explicit-completion' }), 'user');
+    engine.stop();
+  });
+
+  it('starts new interactive narration only after the actual iframe is ready, respecting pause', async () => {
+    const scene = { ...legacyInteractiveScene(), type: 'interactive' as const, content: { type: 'interactive' as const, url: '', html: '<html></html>',
+      executionPolicy: 'learner-paced-v1' as const }, actions: [{ id: 'instructions', type: 'speech', text: '观察这两个实际对象。' }] as Action[] };
+    const onSpeechStart = vi.fn();
+    const { engine } = createEngine({ onSpeechStart }, scene);
+    engine.start();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(onSpeechStart).not.toHaveBeenCalled();
+    engine.pause();
+    useSceneRuntimeErrors.getState().markReady(scene.id);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onSpeechStart).not.toHaveBeenCalled();
+    engine.resume();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onSpeechStart).toHaveBeenCalledOnce();
+    engine.stop();
+  });
+
+  it('reports initialization failure without consuming narration or restarting generation', async () => {
+    const scene = { ...legacyInteractiveScene(), type: 'interactive' as const, content: { type: 'interactive' as const, url: '', html: '<html></html>',
+      executionPolicy: 'learner-paced-v1' as const }, actions: [{ id: 'instructions', type: 'speech', text: '先操作再比较。' }] as Action[] };
+    const onSpeechStart = vi.fn(), onError = vi.fn();
+    const { engine } = createEngine({ onSpeechStart, onError }, scene);
+    engine.start();
+    useSceneRuntimeErrors.getState().addError(scene.id, 'initial view hidden');
+    expect(onError).toHaveBeenCalledOnce();
+    expect(engine.getSnapshot().actionIndex).toBe(0);
+    expect(onSpeechStart).not.toHaveBeenCalled();
+    useSceneRuntimeErrors.getState().clearScene(scene.id);
+    useSceneRuntimeErrors.getState().markReady(scene.id);
+    engine.continuePlayback();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onSpeechStart).toHaveBeenCalledOnce();
+    engine.stop();
   });
 
   it('continues once when the student completes early', async () => {

@@ -52,6 +52,10 @@ export type InteractiveContent<TWidgetConfig extends WidgetConfigBase = WidgetCo
   type: 'interactive';
   url?: string;
   html?: string;
+  /** Source-authored objects that must be visible when guided narration starts. */
+  initialVisibleTargetIds?: string[];
+  /** Persisted output version; absent on historical widgets. */
+  executionPolicy?: 'learner-paced-v1';
   widgetType?: WidgetType;
   widgetConfig?: TWidgetConfig;
 };
@@ -64,6 +68,9 @@ export function isInteractiveContent(value: unknown): value is InteractiveConten
   if (typeof content.html !== 'string' && typeof content.url !== 'string') return false;
   if (content.url !== undefined && typeof content.url !== 'string') return false;
   if (content.html !== undefined && typeof content.html !== 'string') return false;
+  if (content.initialVisibleTargetIds !== undefined && (!Array.isArray(content.initialVisibleTargetIds)
+    || !content.initialVisibleTargetIds.every(id => typeof id === 'string'))) return false;
+  if (content.executionPolicy !== undefined && content.executionPolicy !== 'learner-paced-v1') return false;
   if (content.widgetType !== undefined && !isWidgetType(content.widgetType)) return false;
   if (content.widgetConfig !== undefined) {
     if (

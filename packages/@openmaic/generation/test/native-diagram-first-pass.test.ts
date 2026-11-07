@@ -3,7 +3,7 @@ import type { PPTLineElement, PPTShapeElement, PPTTextElement } from '@openmaic/
 import { generateSceneContent } from '../src/scene-generator.js';
 import { compileMeasuredDiagramComponent, DiagramAllocationError } from '../src/diagram-compiler.js';
 import type { SceneOutline } from '../src/outline-types.js';
-import type { TextMeasure } from '../src/text-layout-compiler.js';
+import { TextLayoutError, type TextMeasure } from '../src/text-layout-compiler.js';
 import type { AICallFn } from '../src/index.js';
 import { previousUnmeasuredDiagramPrompt, previousMeasuredDiagramPrefixPrompts, restoredComponentAuthoringContract, isPreviousMeasuredDiagramPrompt } from '../src/restored-component-authoring-contract.js';
 
@@ -29,11 +29,500 @@ const convergingBranch = { topology: 'branch' as const,
     { from: 'hole', to: 'screen-bottom', label: '到达下部' }, { from: 'hole', to: 'screen-top', label: '到达上部' }] };
 
 describe('native diagrams in the original single-response generation path', () => {
+  const requiredRowCatalog = [{ id: 'intro', text: '先比较证据，再检查条件。' },
+    { id: 'condition-row', text: '判断标准：不能结合，或者结合后不能延续，都符合条件。', required: false },
+    { id: 'condition-label', text: '判断标准', required: false },
+    { id: 'condition-body', text: '不能结合，或者结合后不能延续，都符合条件。', required: false }];
+  const requiredRows = [{ id: 'required-condition', alternatives: [['condition-row'], ['condition-label', 'condition-body']] }];
+  const originalBody = { id: 'intro', type: 'text', left: 60, top: 150, width: 400, height: 100,
+    contentRef: 'intro', content: '<p style="font-size:18px"></p>' };
+
+  it('owns the adopted single-group domain drawing and its complete group title in the same original response', async () => {
+    const diagram = { topology: 'graph' as const, rendering: 'directed-segment' as const,
+      nodes: [{ id: 'ray-source', label: '光源', mark: 'point' as const },
+        { id: 'ray-target', label: '被照到的物体或屏', mark: 'surface' as const }],
+      edges: [{ from: 'ray-source', to: 'ray-target', label: '光的传播方向' }],
+      graphGroups: [{ id: 'g2', label: '光线模型示意', nodeIds: ['ray-source', 'ray-target'] }] };
+    const before = structuredClone(diagram), failure = vi.fn();
+    const ai = vi.fn<AICallFn>(async () => JSON.stringify({ elements: [originalBody] }));
+    const result = await generateSceneContent({ ...page, visualIntent: { representation: 'native-diagram', observationGoal: '观察实际方向', diagram } },
+      ai, { componentAuthoring: true, preserveNativeComposition: true, nativeDesignBaseline: '4615a98d',
+        authoringContent: [{ id: 'intro', text: '完整的已采用正文。' }], authoringRequirements: [],
+        retainDiagramDraftOnAllocationFailure: true, textMeasure: measure, onFailure: failure });
+    expect(ai).toHaveBeenCalledOnce(); expect(failure).not.toHaveBeenCalled();
+    expect(diagram).toEqual(before);
+    if (!result || !('elements' in result)) throw new Error('Expected a complete native domain drawing');
+    const region = result.relationshipPresentation!.regions[0]!;
+    expect(region.groups).toEqual(diagram.graphGroups);
+    expect(region.nodes).toEqual(diagram.nodes);
+    expect(region.edges).toHaveLength(1); expect(region.frames).toHaveLength(1);
+    expect(result.elements.find(element => element.id === `${region.id}-group-g2`)).toMatchObject({
+      type: 'text', content: expect.stringContaining('光线模型示意') });
+    expect(result.qualityDiagnostics ?? []).not.toContainEqual(expect.stringMatching(/^Missing adopted native diagram:/u));
+  });
+
+  it('compiles a missing mandatory OR unit from its exact catalog row in measured empty space in the same response', async () => {
+    const source = JSON.stringify({ elements: [originalBody] }), ai = vi.fn<AICallFn>(async () => source), failure = vi.fn();
+    const content = await generateSceneContent(page, ai, { componentAuthoring: true, preserveNativeComposition: true,
+      nativeDesignBaseline: '4615a98d', authoringContent: requiredRowCatalog, authoringRequirements: requiredRows,
+      textMeasure: measure, onFailure: failure });
+    expect(ai).toHaveBeenCalledOnce(); expect(failure).not.toHaveBeenCalled();
+    const [system, prompt] = ai.mock.calls[0]!;
+    expect(system).toContain('a whole row OR both its label and content');
+    expect(system).not.toContain('There is no missing-point insertion afterward');
+    expect(prompt).toContain('Required complete display units');
+    if (!content || !('elements' in content)) throw new Error('Expected the adopted complete condition');
+    const owner = content.elements.find(({ id }) => id === `${page.id}-adopted-units`)!;
+    expect(owner.type).toBe('text'); if (owner.type !== 'text') throw new Error('Expected editable text');
+    expect(owner.content).toContain(requiredRowCatalog[1]!.text);
+    expect(content.contentBindings).toContainEqual({ sourceContentId: 'condition-row', elementId: owner.id });
+    expect(content.elements.find(({ id }) => id === originalBody.id)).toMatchObject({ left: 60, top: 150, width: 400 });
+    expect(content.qualityDiagnostics ?? []).not.toContainEqual(expect.stringMatching(/^Missing adopted display unit:/u));
+    expect(source).toBe(JSON.stringify({ elements: [originalBody] }));
+  });
+
+  it.each(['whole', 'split'] as const)('keeps a complete %s required representation and never duplicates its owner', async (kind) => {
+    const fields = kind === 'whole' ? [{ ...originalBody, id: 'existing-row', contentRef: 'condition-row' }]
+      : [{ ...originalBody, id: 'existing-label', contentRef: 'condition-label' },
+        { ...originalBody, id: 'existing-content', top: 300, contentRef: 'condition-body' }];
+    const result = await generateSceneContent(page, async () => JSON.stringify({ elements: fields }), {
+      componentAuthoring: true, preserveNativeComposition: true, nativeDesignBaseline: '4615a98d',
+      authoringContent: requiredRowCatalog, authoringRequirements: requiredRows, textMeasure: measure });
+    if (!result || !('elements' in result)) throw new Error('Expected original complete slots');
+    expect(result.elements.map(({ id }) => id)).toEqual(fields.map(({ id }) => id));
+  });
+
+  it('does not mark a lone row label complete and keeps an occupied draft without covering content', async () => {
+    const panel = { id: 'occupied', type: 'shape', left: 50, top: 126, width: 900, height: 386.5,
+      rotate: 0, path: 'M0 0H900V386.5H0Z', viewBox: [900, 386.5], fill: '#FFFFFF', fixedRatio: false };
+    const source = { elements: [panel, { ...originalBody, contentRef: 'condition-label' }] }, before = structuredClone(source), failure = vi.fn();
+    const result = await generateSceneContent(page, async () => JSON.stringify(source), { componentAuthoring: true,
+      preserveNativeComposition: true, nativeDesignBaseline: '4615a98d', authoringContent: requiredRowCatalog,
+      authoringRequirements: requiredRows, textMeasure: measure, onFailure: failure });
+    expect(failure).not.toHaveBeenCalled(); expect(source).toEqual(before);
+    if (!result || !('elements' in result)) throw new Error('Expected retained original draft');
+    expect(result.elements.map(({ id }) => id)).toEqual(source.elements.map(({ id }) => id));
+    expect(result.qualityDiagnostics).toContainEqual(expect.stringMatching(/^Missing adopted display unit: required-condition;/u));
+    expect(result.contentBindings).not.toContainEqual(expect.objectContaining({ sourceContentId: 'condition-row' }));
+  });
+
+  it('keeps the archived native8/9 contract without mandatory-unit opt-in', async () => {
+    const ai = vi.fn<AICallFn>(async () => JSON.stringify({ elements: [originalBody] }));
+    const result = await generateSceneContent(page, ai, { componentAuthoring: true, preserveNativeComposition: true,
+      nativeDesignBaseline: '4615a98d', authoringContent: requiredRowCatalog, textMeasure: measure });
+    if (!result || !('elements' in result)) throw new Error('Expected original archived slots');
+    expect(result.elements.map(({ id }) => id)).toEqual([originalBody.id]);
+    expect(ai.mock.calls[0]![0]).toContain('There is no missing-point insertion afterward');
+    expect(ai.mock.calls[0]![1]).not.toContain('Required complete display units');
+  });
+
+  it('retains native10 body and complete plan when a domain profile has unsupported geometry instead of inventing cards', async () => {
+    const diagram = { topology: 'graph' as const, rendering: 'directed-segment' as const,
+      nodes: ['a', 'b', 'c'].map(id => ({ id, label: `真实对象${id}`, mark: 'point' as const })),
+      edges: [{ from: 'a', to: 'b' }, { from: 'b', to: 'c' }] };
+    const before = structuredClone(diagram), failure = vi.fn();
+    const result = await generateSceneContent({ ...page, visualIntent: { representation: 'native-diagram', observationGoal: '保留领域关系', diagram } },
+      async () => JSON.stringify({ elements: [originalBody], components: [{ type: 'diagram', id: 'domain',
+        left: 510, top: 150, width: 440, height: 280 }] }), { componentAuthoring: true,
+        preserveNativeComposition: true, nativeDesignBaseline: '4615a98d', authoringContent: requiredRowCatalog,
+        authoringRequirements: [], retainNativeDraftOnMeasurementFailure: true,
+        retainDiagramDraftOnAllocationFailure: true, textMeasure: measure, onFailure: failure });
+    expect(failure).not.toHaveBeenCalled(); expect(diagram).toEqual(before);
+    if (!result || !('elements' in result)) throw new Error('Expected original usable body');
+    expect(result.elements.map(({ id }) => id)).toEqual([originalBody.id]);
+    expect(result.relationshipPresentation).toBeUndefined();
+    expect(result.qualityDiagnostics).toContainEqual(expect.stringMatching(/^Missing adopted native diagram:/u));
+  });
+
+  it('shares glyph requests within one page and starts a fresh measurement cache for the next page', async () => {
+    const measured = vi.fn<TextMeasure>(async (input) => measure(input));
+    const response = JSON.stringify({ elements: [{ id: 'body', type: 'text', left: 60, top: 150,
+      width: 400, height: 100, contentRef: 'adopted', content: '<p style="font-size:18px"></p>' }] });
+    const options = { componentAuthoring: true, preserveNativeComposition: true, nativeDesignBaseline: '4615a98d' as const,
+      authoringContent: [{ id: 'adopted', text: '完整可见正文' }], textMeasure: measured };
+    const first = await generateSceneContent(page, async () => response, options);
+    const firstRequests = measured.mock.calls.map(([input]) => JSON.stringify(input));
+    expect(new Set(firstRequests).size).toBe(firstRequests.length);
+    measured.mockClear();
+    const second = await generateSceneContent(page, async () => response, options);
+    expect(measured.mock.calls.map(([input]) => JSON.stringify(input))).toEqual(firstRequests);
+    expect(second).toEqual(first);
+  });
+
+  it.each(['unavailable', 'content-fit'] as const)('retains executable native9 content after %s measurement without changing the legacy opt-out', async (reason) => {
+    const source = { id: 'retained-body', type: 'text', left: 60, top: 150, width: 400, height: 100,
+      contentRef: 'adopted', content: '<p style="font-size:18px"></p>' };
+    const raw = JSON.stringify({ elements: [source] });
+    for (const retain of [true, false]) {
+      const failure = vi.fn(), ai = vi.fn<AICallFn>(async () => raw);
+      const result = await generateSceneContent(page, ai, { componentAuthoring: true,
+        preserveNativeComposition: true, nativeDesignBaseline: '4615a98d',
+        authoringContent: [{ id: 'adopted', text: '完整可见正文' }],
+        retainNativeDraftOnMeasurementFailure: retain, onFailure: failure,
+        textMeasure: () => { throw reason === 'content-fit' ? new TextLayoutError('native text exceeds its authored box')
+          : new Error('Playback text measurement is unavailable'); } });
+      expect(ai).toHaveBeenCalledOnce();
+      if (!retain) { expect(result).toBeNull(); expect(failure).toHaveBeenCalledOnce(); continue; }
+      expect(failure).not.toHaveBeenCalled();
+      if (!result || !('elements' in result)) throw new Error('Expected the executable paid draft');
+      expect(result.elements).toHaveLength(1);
+      expect(result.elements[0]).toMatchObject({ id: source.id, left: source.left, top: source.top, width: source.width,
+        height: source.height, content: expect.stringContaining('完整可见正文') });
+      expect(result.qualityDiagnostics).toContainEqual(expect.stringContaining('measurement was unavailable'));
+      expect(raw).toBe(JSON.stringify({ elements: [source] }));
+    }
+  });
+
+  it('retains native9 body and the adopted graph plan when an existing graph owner cannot be measured', async () => {
+    const plan = { topology: 'graph' as const, nodes: [{ id: 'a', label: '观察' }, { id: 'b', label: '解释' }],
+      edges: [{ from: 'a', to: 'b' }] };
+    const before = structuredClone(plan), failure = vi.fn();
+    const result = await generateSceneContent({ ...page, visualIntent: { representation: 'native-diagram', observationGoal: '保留观察到解释的关系', diagram: plan } },
+      async () => JSON.stringify({ elements: [{ id: 'body', type: 'text', left: 60, top: 150, width: 400, height: 100,
+        contentRef: 'adopted', content: '<p></p>' }], components: [{ type: 'diagram', id: 'graph', left: 510, top: 150, width: 440, height: 280 }] }),
+      { componentAuthoring: true, preserveNativeComposition: true, nativeDesignBaseline: '4615a98d',
+        authoringContent: [{ id: 'adopted', text: '完整可见正文' }], retainNativeDraftOnMeasurementFailure: true,
+        textMeasure: () => { throw new Error('Playback text measurement is unavailable'); }, onFailure: failure });
+    expect(failure).not.toHaveBeenCalled(); expect(plan).toEqual(before);
+    if (!result || !('elements' in result)) throw new Error('Expected the native body with honest missing-graph diagnosis');
+    expect(result.elements).toHaveLength(1); expect(result.relationshipPresentation).toBeUndefined();
+    expect(result.qualityDiagnostics).toContainEqual(expect.stringMatching(/^Missing adopted native diagram:/u));
+  });
+
+  it.each(['before-authoring', 'native-pass'] as const)('propagates measurement cancellation %s without a repeated model request', async (stage) => {
+    const cancelled = Object.assign(new Error('cancelled'), { name: 'AbortError' }), ai = vi.fn<AICallFn>(async () =>
+      JSON.stringify({ elements: [{ id: 'body', type: 'text', left: 60, top: 150, width: 400, height: 100,
+        contentRef: 'adopted', content: '<p></p>' }] }));
+    const failure = vi.fn();
+    await expect(generateSceneContent(page, ai, { componentAuthoring: true, preserveNativeComposition: true,
+      nativeDesignBaseline: '4615a98d', authoringContent: [{ id: 'adopted', text: '完整可见正文' }],
+      retainNativeDraftOnMeasurementFailure: true, onFailure: failure, textMeasure: (input) => {
+        if (stage === 'before-authoring' || input.width === 400) throw cancelled;
+        return measure(input);
+      } })).rejects.toBe(cancelled);
+    expect(ai).toHaveBeenCalledTimes(stage === 'before-authoring' ? 0 : 1); expect(failure).not.toHaveBeenCalled();
+  });
+
+  it('keeps unknown infrastructure failures technical and never treats an empty draft as usable', async () => {
+    const failure = vi.fn();
+    const options = { componentAuthoring: true, preserveNativeComposition: true, nativeDesignBaseline: '4615a98d' as const,
+      authoringContent: [{ id: 'adopted', text: '完整可见正文' }], retainNativeDraftOnMeasurementFailure: true,
+      textMeasure: () => { throw new Error('unknown storage identity conflict'); }, onFailure: failure };
+    const result = await generateSceneContent(page, async () => JSON.stringify({ elements: [{ id: 'body', type: 'text',
+      left: 60, top: 150, width: 400, height: 100, contentRef: 'adopted', content: '<p></p>' }] }), options);
+    expect(result).toBeNull(); expect(failure).toHaveBeenCalledWith(expect.objectContaining({ code: 'invalid-model-output' }));
+    failure.mockClear();
+    expect(await generateSceneContent(page, async () => JSON.stringify({ elements: [] }), { ...options,
+      textMeasure: () => { throw new Error('Playback text measurement is unavailable'); } })).toBeNull();
+    expect(failure).toHaveBeenCalledWith(expect.objectContaining({ code: 'invalid-model-output' }));
+  });
+
+  it('applies connector marker clearance only to exact catalog-bound native ports in the first-authoring path', async () => {
+    const panels = [120, 240].map((top, index) => ({ id: `card-${index}`, type: 'shape', left: 100, top,
+      width: 100, height: 50, rotate: 0, viewBox: [100, 50], path: 'M0 0H100V50H0Z', fixedRatio: false, fill: '#123456',
+      outline: { color: '#123456', width: 2, style: 'solid' }, text: { contentRef: `body-${index}`,
+        content: '<p style="font-size:18px"></p>', padding: 0 } }));
+    const arrow = { id: 'authored-connector', type: 'line', left: 150, top: 170, width: 2,
+      start: [0, 0], end: [0, 70], points: ['', 'arrow'], color: '#123456', style: 'solid' };
+    const raw = JSON.stringify({ elements: [...panels, arrow] });
+    for (const references of [true, false]) {
+      const content = await generateSceneContent(page, async () => raw, { componentAuthoring: true, preserveNativeComposition: true,
+        nativeDesignBaseline: '4615a98d', textMeasure: measure,
+        ...(references ? { authoringContent: [{ id: 'body-0', text: '观察' }, { id: 'body-1', text: '解释' }] } : {}) });
+      if (!content || !('elements' in content)) throw new Error('Expected unchanged native content and its existing connector');
+      expect(content.elements.find(({ id }) => id === arrow.id)).toMatchObject({
+        start: [0, references ? 7 : 0], end: [0, references ? 60 : 70] });
+      expect(content.relationshipPresentation).toBeUndefined();
+      if (references) expect(content.qualityDiagnostics ?? []).toEqual([]);
+    }
+  });
+
+  const ownedPlan = { topology: 'graph' as const,
+    nodes: [{ id: 'observe', label: '观察' }, { id: 'compare', label: '比较' }, { id: 'explain', label: '解释' }],
+    edges: [{ from: 'observe', to: 'compare', label: '整理证据' }, { from: 'compare', to: 'explain', label: '形成推论' }] };
+  const ownedOutline: SceneOutline = { ...page, visualIntent: { representation: 'native-diagram',
+    observationGoal: '保留真实节点与方向', diagram: ownedPlan } };
+  const ownedBody = { id: 'adopted-body', type: 'text', left: 60, top: 150, width: 400, height: 100,
+    contentRef: 'statement', content: '<p style="font-size:18px"></p>' };
+  const ownedOptions = { componentAuthoring: true, preserveNativeComposition: true,
+    nativeDesignBaseline: '4615a98d' as const, authoringContent: [{ id: 'statement', text: '采用的解释内容' }], textMeasure: measure };
+
+  it('compiles the adopted graph once in measured empty space when a reference response omits its placeholder', async () => {
+    const response = JSON.stringify({ elements: [ownedBody] });
+    const ai = vi.fn<AICallFn>(async () => response);
+    const failure = vi.fn();
+    const content = await generateSceneContent(ownedOutline, ai, { ...ownedOptions, onFailure: failure });
+    expect(ai).toHaveBeenCalledOnce(); expect(failure).not.toHaveBeenCalled();
+    expect(response).toBe(JSON.stringify({ elements: [ownedBody] }));
+    if (!content || !('elements' in content)) throw new Error('Expected the adopted native graph');
+    const region = content.relationshipPresentation!.regions[0]!;
+    expect(content.relationshipPresentation!.regions).toHaveLength(1);
+    expect(region.nodes).toEqual(ownedPlan.nodes);
+    expect(region.edges.map(({ id: _id, ...edge }) => edge)).toEqual(ownedPlan.edges);
+    expect(region.frames).toHaveLength(1);
+    expect(content.elements.filter((element) => element.type === 'line')).toHaveLength(ownedPlan.edges.length);
+    expect(content.elements.find((element) => element.id === ownedBody.id)).toMatchObject({
+      left: ownedBody.left, top: ownedBody.top, width: ownedBody.width, content: expect.stringContaining('采用的解释内容') });
+    for (const ids of Object.values(region.nodeElementIds)) for (const id of ids) {
+      const node = content.elements.find((element) => element.id === id)!;
+      expect(node.left).toBeGreaterThanOrEqual(ownedBody.left + ownedBody.width + 8);
+      if (node.type === 'shape') expect(node.text?.content).toContain('font-size:18px');
+    }
+    for (const node of ownedPlan.nodes) expect(content.contentBindings).toContainEqual({
+      sourceContentId: `diagram-node:${node.id}`, elementId: `${region.id}-node-${node.id}` });
+    expect(content.qualityDiagnostics ?? []).toEqual([]);
+  });
+
+  it('keeps an existing graph owner and does not add a second copy in reference mode', async () => {
+    const content = await generateSceneContent(ownedOutline, async () => JSON.stringify({ elements: [ownedBody],
+      components: [{ type: 'diagram', left: 510, top: 150, width: 440, height: 280 }] }), ownedOptions);
+    if (!content || !('elements' in content)) throw new Error('Expected existing native owner');
+    expect(content.relationshipPresentation!.regions).toHaveLength(1);
+    expect(content.relationshipPresentation!.regions[0]!.id).toBe(`${page.id}-component-0`);
+    expect(content.elements.filter((element) => element.type === 'line')).toHaveLength(ownedPlan.edges.length);
+    expect(content.qualityDiagnostics ?? []).toEqual([]);
+  });
+
+  it('uses another measured blank region instead of placing an omitted graph over an authored panel', async () => {
+    const panel = { id: 'right-peer-panel', type: 'shape', left: 510, top: 126, width: 440, height: 386.5,
+      fill: '#E2E8F0', path: 'M0 0H1V1H0Z', viewBox: [1, 1], fixedRatio: false };
+    const content = await generateSceneContent(ownedOutline, async () => JSON.stringify({ elements: [panel] }), ownedOptions);
+    if (!content || !('elements' in content)) throw new Error('Expected graph beside fixed native panel');
+    expect(content.elements.find((element) => element.id === panel.id)).toMatchObject(panel);
+    const region = content.relationshipPresentation!.regions[0]!;
+    for (const id of region.elementIds) {
+      const element = content.elements.find((candidate) => candidate.id === id)!;
+      expect(element.left).toBeLessThan(panel.left - 8);
+      if (element.type !== 'line') expect(element.left + element.width).toBeLessThanOrEqual(panel.left - 8);
+    }
+    expect(content.qualityDiagnostics ?? []).toEqual([]);
+  });
+
+  it.each(['occupied', 'measurement-unavailable', 'graph-unmeasured'] as const)(
+    'retains the original executable draft and diagnoses a missing adopted graph when %s', async (reason) => {
+      const native = reason === 'occupied' ? [{ id: 'retained-panel', type: 'shape', left: 50, top: 126,
+        width: 900, height: 386.5, fill: '#E2E8F0', path: 'M0 0H1V1H0Z', viewBox: [1, 1], fixedRatio: false }]
+        : [{ ...ownedBody, content: '<p style="font-size:18px">采用的解释内容</p>' }];
+      const measured: TextMeasure = (input) => {
+        if (reason === 'measurement-unavailable' && input.text.includes('采用的解释内容')
+          || reason === 'graph-unmeasured' && ownedPlan.nodes.some((node) => node.label === input.text)) throw new Error('measurement unavailable');
+        return measure(input);
+      };
+      const failure = vi.fn();
+      const content = await generateSceneContent(ownedOutline, async () => JSON.stringify({ elements: native }),
+        { ...ownedOptions, textMeasure: measured, retainDiagramDraftOnAllocationFailure: true, onFailure: failure });
+      expect(failure).not.toHaveBeenCalled();
+      if (!content || !('elements' in content)) throw new Error('Expected retained original draft');
+      expect(content.relationshipPresentation).toBeUndefined();
+      expect(content.elements.map(({ id }) => id)).toEqual(native.map(({ id }) => id));
+      expect(content.qualityDiagnostics).toContainEqual(expect.stringMatching(/^Missing adopted native diagram:/u));
+      if (reason === 'occupied') expect(content.elements[0]).toMatchObject(native[0]!);
+    });
+
+  it('retains an adopted caption and avoids an existing native owner namespace without renaming authored elements', async () => {
+    const native = { ...ownedBody, id: `${page.id}-planned-diagram-node-observe` };
+    const content = await generateSceneContent({ ...ownedOutline, visualIntent: { ...ownedOutline.visualIntent!,
+      diagram: { ...ownedPlan, annotation: '先观察，再比较证据。' } } }, async () => JSON.stringify({ elements: [native] }), ownedOptions);
+    if (!content || !('elements' in content)) throw new Error('Expected complete adopted diagram');
+    expect(content.elements.find((element) => element.id === native.id)).toBeDefined();
+    const region = content.relationshipPresentation!.regions[0]!;
+    expect(region.id).toBe(`${page.id}-planned-diagram-2`);
+    expect(content.elements.find((element) => element.id === `${region.id}-annotation`)).toMatchObject({
+      type: 'text', content: expect.stringContaining('先观察，再比较证据。') });
+    expect(content.qualityDiagnostics ?? []).toEqual([]);
+  });
+
+  it('allows an existing short native id that is a prefix of the host namespace', async () => {
+    const content = await generateSceneContent(ownedOutline, async () => JSON.stringify({ elements: [{ ...ownedBody, id: page.id }] }), ownedOptions);
+    if (!content || !('elements' in content)) throw new Error('Expected the adopted graph without an id allocation loop');
+    expect(content.elements.find((element) => element.id === page.id)).toBeDefined();
+    expect(content.relationshipPresentation!.regions[0]!.id).toBe(`${page.id}-planned-diagram`);
+    expect(content.qualityDiagnostics ?? []).toEqual([]);
+  });
+
+  it.each([
+    { label: 'native7 without a catalog', options: { ...ownedOptions, authoringContent: undefined } },
+    { label: 'component references without the restored native contract', options: { ...ownedOptions, nativeDesignBaseline: undefined } },
+  ])('keeps the historical omitted-component behavior for $label', async ({ options }) => {
+    const content = await generateSceneContent(ownedOutline, async () => JSON.stringify({ elements: [{ ...ownedBody,
+      content: '<p style="font-size:18px">采用的解释内容</p>' }] }), options);
+    if (!content || !('elements' in content)) throw new Error('Expected historical native draft');
+    expect(content.relationshipPresentation).toBeUndefined();
+    expect(content.elements).toHaveLength(1);
+    expect(content.qualityDiagnostics ?? []).not.toContainEqual(expect.stringMatching(/^Missing adopted native diagram:/u));
+  });
+
+  it('measures the heading before reserving space and reuses a saved response above fixed peer content', async () => {
+    const plan = { topology: 'graph' as const,
+      nodes: ['状态甲', '动作甲', '状态乙', '动作乙', '延迟反馈'].map((label, index) => ({ id: `n${index}`, label })),
+      edges: Array.from({ length: 4 }, (_, index) => ({ from: `n${index}`, to: `n${index + 1}` })) };
+    const outline = { ...page, title: '状态与动作的完整顺序', visualIntent: { representation: 'native-diagram' as const,
+      observationGoal: '观察全部状态动作与延迟反馈。', diagram: plan } };
+    const native = [{ id: 'title', type: 'text', left: 60, top: 50, width: 880, height: 56,
+      content: '<p style="font-size:24px">状态与动作的完整顺序</p>' },
+    { id: 'left-explanation', type: 'text', left: 60, top: 110, width: 430, height: 398,
+      content: '<p style="font-size:16px">保留左列解释、案例及全部必要条件。</p>' },
+    { id: 'peer-panel', type: 'shape', left: 510, top: 438, width: 440, height: 72, fill: '#EFF6FF',
+      path: 'M0 0H1V1H0Z', viewBox: [1, 1], fixedRatio: false },
+    { id: 'peer-text', type: 'text', left: 520, top: 440, width: 420, height: 68,
+      content: '<p style="font-size:16px">独立形式化解释保持原位。</p>' }];
+    const ai = vi.fn<AICallFn>(async (_system, prompt) => {
+      const reserved = JSON.parse(prompt.match(/HOST_RESERVED_DIAGRAM_RECTANGLE: (\{[^\n]*\})/u)![1]);
+      expect(reserved.top).toBe(126); // 50 + measured 68px heading + 8px gap.
+      expect(reserved.height).toBeGreaterThan(280);
+      return JSON.stringify({ elements: native, components: [{ type: 'diagram', left: 510, top: 150,
+        width: 440, height: 280, ...plan }] });
+    });
+    const failure = vi.fn();
+    const result = await generateSceneContent(outline, ai, { componentAuthoring: true, preserveNativeComposition: true,
+      nativeDesignBaseline: '4615a98d', textMeasure: measure, onFailure: failure });
+    expect(ai).toHaveBeenCalledOnce(); expect(failure).not.toHaveBeenCalled();
+    if (!result || !('elements' in result)) throw new Error('Expected complete native graph');
+    for (const peer of native) expect(result.elements.find((element) => element.id === peer.id)).toMatchObject(peer);
+    const nodes = result.elements.filter((element): element is PPTShapeElement => element.type === 'shape' && element.id.includes('-node-'));
+    expect(nodes).toHaveLength(5);
+    expect(nodes.every((node) => node.left >= 510 && node.left + node.width <= 950
+      && node.top >= 114 && node.top + node.height <= 430 && node.text?.content.includes('font-size:18px'))).toBe(true);
+    const lines = result.elements.filter((element): element is PPTLineElement => element.type === 'line');
+    expect(lines).toHaveLength(4);
+    for (const line of lines) expect(Math.hypot(line.end[0] - line.start[0], line.end[1] - line.start[1]) - 4.5).toBeGreaterThanOrEqual(9 - 0.001);
+    expect(result.relationshipPresentation!.regions[0]!.frames).toHaveLength(1);
+    expect(result.qualityDiagnostics ?? []).toEqual([]);
+  });
+
+  it.each([
+    { label: 'adopted narrow side', placement: { kind: 'media-side' as const, width: 328 }, expectedWidth: 320 },
+    { label: 'adopted full-width stacked', placement: { kind: 'media-stacked' as const, width: 900 }, expectedWidth: 900 },
+    { label: 'legacy default side', placement: undefined, expectedWidth: 440 },
+  ])('uses the same measured reservation in prompt and compilation for $label', async ({ placement, expectedWidth }) => {
+    const plan = { topology: 'graph' as const,
+      nodes: [{ id: 's1', label: '状态 s1' }, { id: 'a1', label: '动作 a1' }, { id: 's2', label: '状态 s2' },
+        { id: 'a2', label: '动作 a2' }, { id: 'fb', label: '延迟反馈' }],
+      edges: [{ from: 's1', to: 'a1' }, { from: 'a1', to: 's2', label: '改写状态' }, { from: 's2', to: 'a2' },
+        { from: 'a2', to: 'fb', label: '末端评价' }, { from: 'fb', to: 'a1', label: '信用分配' },
+        { from: 'fb', to: 'a2', label: '信用分配' }] };
+    const outline = { ...page, visualIntent: { representation: 'native-diagram' as const,
+      observationGoal: '观察全部状态与真实反馈', diagram: plan } };
+    let reserved!: { left: number; top: number; width: number; height: number };
+    const ai = vi.fn<AICallFn>(async (_system, prompt) => {
+      reserved = JSON.parse(prompt.match(/HOST_RESERVED_DIAGRAM_RECTANGLE: (\{[^\n]*\})/u)![1]);
+      expect(reserved.width).toBe(expectedWidth);
+      if (placement?.kind === 'media-stacked') {
+        expect(reserved.top + reserved.height).toBe(512.5);
+        expect(reserved.left + reserved.width / 2).toBe(500);
+      } else {
+        expect(reserved.top).toBe(126);
+        if (placement) {
+          expect(reserved.left + reserved.width / 2).toBe(950 - placement.width / 2);
+          expect(reserved.left - 50 - 12).toBeGreaterThanOrEqual(560);
+        } else expect(reserved.left).toBe(510);
+      }
+      // The author cannot overwrite a measured composition with a preferred
+      // wider component, even when that original rectangle would itself fit.
+      return JSON.stringify({ elements: [], components: [{ type: 'diagram', id: 'bound-graph',
+        left: 50, top: 140, width: 900, height: 200, ...plan }] });
+    });
+    const result = await generateSceneContent(outline, ai, { componentAuthoring: true, preserveNativeComposition: true,
+      nativeDesignBaseline: '4615a98d', nativeDiagramPlacement: placement, textMeasure: measure });
+    expect(ai).toHaveBeenCalledOnce();
+    if (!result || !('elements' in result)) throw new Error('Expected complete measured graph');
+    const expected = await compileMeasuredDiagramComponent({ ...plan, ...reserved, type: 'diagram', id: result.relationshipPresentation!.regions[0]!.id }, measure,
+      { nodeFontSize: 18, preserveNativeComposition: true, onPresentation: () => {} });
+    const geometry = (elements: typeof expected) => elements.map((element) => ({ id: element.id, type: element.type,
+      left: element.left, top: element.top, width: element.width,
+      ...('height' in element ? { height: element.height } : { start: element.start, end: element.end, cubic: element.cubic }) }));
+    expect(geometry(result.elements)).toEqual(geometry(expected));
+    expect(result.relationshipPresentation!.regions[0]!.nodes).toEqual(plan.nodes);
+    expect(result.relationshipPresentation!.regions[0]!.edges.map(({ id: _id, ...edge }) => edge)).toEqual(plan.edges);
+    expect(result.relationshipPresentation!.regions[0]!.frames).toHaveLength(1);
+    expect(result.relationshipPresentation!.validation).toBeUndefined();
+    expect(result.qualityDiagnostics ?? []).toEqual([]);
+  });
+
+  it('diagnoses an adopted width with no measured graph instead of silently reserving the legacy 440px column', async () => {
+    const plan = { topology: 'graph' as const, nodes: [{ id: 'a', label: '观察' }, { id: 'b', label: '结论' }],
+      edges: [{ from: 'a', to: 'b' }] };
+    const ai = vi.fn<AICallFn>(async (_system, prompt) => {
+      expect(prompt).not.toContain('HOST_RESERVED_DIAGRAM_RECTANGLE:');
+      return JSON.stringify({ elements: [], components: [{ type: 'diagram', id: 'retained-graph', left: 50, top: 140,
+        width: 900, height: 200, ...plan }] });
+    });
+    const result = await generateSceneContent({ ...page, visualIntent: { representation: 'native-diagram',
+      observationGoal: '保留完整关系', diagram: plan } }, ai, { componentAuthoring: true, preserveNativeComposition: true,
+      nativeDesignBaseline: '4615a98d', nativeDiagramPlacement: { kind: 'media-side', width: 100 }, textMeasure: measure });
+    expect(ai).toHaveBeenCalledOnce();
+    if (!result || !('elements' in result)) throw new Error('Expected retained editable graph');
+    expect(result.qualityDiagnostics).toContainEqual(expect.stringContaining('media-side/100px has no feasible measured rectangle'));
+    expect(result.relationshipPresentation!.regions[0]!.nodes).toEqual(plan.nodes);
+    expect(result.relationshipPresentation!.regions[0]!.edges).toHaveLength(1);
+    expect(result.relationshipPresentation!.regions[0]!.frames).toHaveLength(1);
+  });
+
+  it('uses a complete wrapped heading height for the same allocation and reservation', async () => {
+    const title = '完整标题依据实际字体换行并为下方关系图保留准确空间'.repeat(2);
+    const plan = { topology: 'graph' as const, nodes: ['观察', '解释', '应用'].map((label, index) => ({ id: `n${index}`, label })),
+      edges: [{ from: 'n0', to: 'n1' }, { from: 'n1', to: 'n2' }] };
+    let expectedTop = 0;
+    const measured: TextMeasure = async (input) => {
+      const original = await measure(input);
+      const count = input.text === title ? Math.ceil(original.naturalWidth / (input.width - input.padding * 2)) : 1;
+      const value = { ...original, height: input.padding * 2 + count * input.fontSize * input.lineHeight,
+        lines: Array.from({ length: count }, () => input.text) };
+      if (input.text === title) expectedTop = 50 + Math.ceil(value.height) + 8;
+      return value;
+    };
+    const ai = vi.fn<AICallFn>(async (_system, prompt) => {
+      const reserved = JSON.parse(prompt.match(/HOST_RESERVED_DIAGRAM_RECTANGLE: (\{[^\n]*\})/u)![1]);
+      expect(expectedTop).toBeGreaterThan(140);
+      expect(reserved.top).toBe(expectedTop);
+      expect(reserved.top + reserved.height).toBeLessThanOrEqual(512.5);
+      return JSON.stringify({ elements: [], components: [{ type: 'diagram', ...reserved, ...plan }] });
+    });
+    const result = await generateSceneContent({ ...page, title,
+      visualIntent: { representation: 'native-diagram', observationGoal: '观察真实顺序。', diagram: plan } }, ai,
+    { componentAuthoring: true, preserveNativeComposition: true, nativeDesignBaseline: '4615a98d', textMeasure: measured });
+    expect(ai).toHaveBeenCalledOnce();
+    expect(result).not.toBeNull();
+    expect(result && 'elements' in result ? result.qualityDiagnostics ?? [] : []).toEqual([]);
+  });
+
+  it('uses the measured direction when a model prefers vertical geometry in a reserved horizontal graph region', async () => {
+    const plan = { topology: 'graph' as const,
+      nodes: [{ id: 's1', label: '状态s1' }, { id: 'a1', label: '动作a1' }, { id: 's2', label: '状态s2' },
+        { id: 'a2', label: '动作a2' }, { id: 'result', label: '最终结果R' }],
+      edges: [{ from: 's1', to: 'a1', label: '本轮决策' }, { from: 'a1', to: 's2', label: '行动改变状态' },
+        { from: 's2', to: 'a2', label: '下一轮决策' }, { from: 'a2', to: 'result', label: '多步后兑现' },
+        { from: 'result', to: 'a1', label: '信用分配' }, { from: 'result', to: 'a2', label: '信用分配' }] };
+    const outline = { ...page, visualIntent: { representation: 'native-diagram' as const,
+      observationGoal: '沿状态与动作主链理解两条信用分配反馈', diagram: plan } };
+    const ai = vi.fn(async (_system: string, prompt: string) => {
+      expect(prompt).toContain('HOST_RESERVED_DIAGRAM_RECTANGLE');
+      return JSON.stringify({ elements: [], components: [{ type: 'diagram', id: 'author-preferred-vertical',
+        left: 60, top: 180, width: 430, height: 166, orientation: 'vertical' }] });
+    });
+    const failure = vi.fn();
+    const result = await generateSceneContent(outline, ai, { componentAuthoring: true, preserveNativeComposition: true,
+      nativeDesignBaseline: '4615a98d', textMeasure: measure, onFailure: failure });
+    expect(failure).not.toHaveBeenCalled();
+    expect(ai).toHaveBeenCalledOnce();
+    if (!result || !('elements' in result)) throw new Error('Expected the complete measured graph');
+    const nodes = result.elements.filter((element): element is PPTShapeElement => element.type === 'shape' && element.id.includes('-node-'));
+    expect(nodes.map((node) => node.text?.content.replace(/<[^>]+>/gu, ''))).toEqual(plan.nodes.map((node) => node.label));
+    expect(new Set(nodes.map((node) => node.top)).size).toBe(1);
+    expect(result.elements.filter((element) => element.type === 'line')).toHaveLength(plan.edges.length);
+    const region = result.relationshipPresentation!.regions[0]!;
+    expect(region.frames).toHaveLength(1);
+    expect(region.edges.map(({ id: _id, ...edge }) => edge)).toEqual(plan.edges);
+    expect(result.qualityDiagnostics ?? []).toEqual([]);
+    for (const node of plan.nodes) expect(result.contentBindings).toContainEqual({
+      sourceContentId: `diagram-node:${node.id}`, elementId: `first-pass-component-0-node-${node.id}` });
+  });
+
   it('continues with all original graph content and a true review marker when every measured layout candidate is too small', async () => {
     const failure = vi.fn();
     const oversized = { topology: 'graph' as const,
-      nodes: [{ id: 'huge-start', label: '原始观察资料和必要条件'.repeat(28) },
-        { id: 'huge-end', label: '完整分析过程和真实结果'.repeat(28) }],
+      nodes: [{ id: 'huge-start', label: '原始观察资料和必要条件'.repeat(60) },
+        { id: 'huge-end', label: '完整分析过程和真实结果'.repeat(60) }],
       edges: [{ from: 'huge-start', to: 'huge-end', label: '基于全部真实证据' }] };
     const measured: TextMeasure = ({ text, width, fontSize, padding, lineHeight }) => {
       const capacity = Math.max(1, Math.floor((width - padding * 2) / fontSize));
@@ -191,13 +680,11 @@ describe('native diagrams in the original single-response generation path', () =
     await expect(ai.mock.results[0]!.value).resolves.toBe(response);
     const currentPrompt = ai.mock.calls[0]![1];
     const previousPrompt = previousUnmeasuredDiagramPrompt(outline, currentPrompt);
-    expect(previousPrompt).not.toBeNull();
-    expect(previousPrompt).toContain(restoredComponentAuthoringContract(outline).user);
+    // A newly reserved first-pass rectangle is a new request identity. Exact
+    // legacy allocation recovery above remains covered on the old contract.
+    expect(previousPrompt).toBeNull();
+    expect(currentPrompt).toContain('HOST_RESERVED_DIAGRAM_RECTANGLE');
     expect(currentPrompt).not.toContain('before an optional selected annotation: []');
-    // The source, instructions and all surrounding page material remain byte-identical.
-    expect(previousPrompt).toBe(currentPrompt.replace(
-      /(?<=before an optional selected annotation: )\[[^\n]*?\](?=\. Choose one complete width\/height pair)/u, '[]'));
-    expect(previousUnmeasuredDiagramPrompt(outline, previousPrompt!)).toBeNull();
     expect(previousUnmeasuredDiagramPrompt(outline, currentPrompt + currentPrompt)).toBeNull();
     expect(previousUnmeasuredDiagramPrompt({ ...outline, visualIntent: { ...outline.visualIntent,
       diagram: { ...plan, topology: 'branch' } } }, currentPrompt)).toBeNull();
@@ -210,16 +697,15 @@ describe('native diagrams in the original single-response generation path', () =
     const outline = { ...page, visualIntent: { representation: 'native-diagram' as const,
       observationGoal: '完整分支及条件', diagram: plan } };
     const ai = vi.fn<AICallFn>(async () => JSON.stringify({ elements: [{ id: 'explanation', type: 'text',
-      left: 520, top: 128, width: 420, height: 150, content: '<p>同化融入现有结构，冲突时通过顺应调整结构。</p>' }],
-    components: [{ type: 'diagram', id: 'relationship', left: 60, top: 120, width: 420, height: 350,
-      annotation: '相容与冲突带来不同路径' }] }));
+      left: 60, top: 110, width: 880, height: 24, content: '<p style="font-size:18px">相容与冲突带来不同路径</p>' }],
+    components: [{ type: 'diagram', id: 'relationship', left: 60, top: 120, width: 420, height: 350 }] }));
     const result = await generateSceneContent(outline, ai, { componentAuthoring: true,
       preserveNativeComposition: true, nativeDesignBaseline: '4615a98d', textMeasure: measure });
     if (!result || !('elements' in result)) throw new Error('Expected usable restored native page');
     expect(ai).toHaveBeenCalledOnce();
     expect(result.elements.filter((element) => element.id.includes('-node-'))).toHaveLength(branch.nodes.length);
     expect(result.elements.filter((element) => element.type === 'line')).toHaveLength(branch.edges.length);
-    const caption = result.elements.find((element) => element.id.endsWith('-annotation'));
+    const caption = result.elements.find((element) => element.id === 'explanation');
     expect(caption?.type === 'text' ? caption.content.replace(/<[^>]+>/gu, '') : '').toBe('相容与冲突带来不同路径');
     expect(JSON.stringify(result.elements)).not.toContain(plan.annotation);
     expect(ai.mock.calls[0]?.[1]).toContain(plan.annotation);
@@ -253,7 +739,7 @@ describe('native diagrams in the original single-response generation path', () =
     const nodes = result.elements.filter((element) => element.type === 'shape' && element.id.includes('-node-'));
     expect(nodes.map((node) => node.type === 'shape' ? node.text?.content.replace(/<[^>]+>/gu, '') : '')).toEqual(stages);
     expect(nodes.every((node) => node.type === 'shape' && node.height === 42.5
-      && node.top >= 180 && node.top + node.height <= 512)).toBe(true);
+      && node.top >= 50 && node.top + node.height <= 512.5)).toBe(true);
     expect(result.elements.filter((element) => element.type === 'line')).toHaveLength(6);
     expect(outline.visualIntent.diagram).toEqual(plan);
   });
@@ -275,7 +761,7 @@ describe('native diagrams in the original single-response generation path', () =
     const external = [
       { id: 'title', type: 'text', left: 60, top: 50, width: 880, height: 64,
         content: '<p style="font-size:28px;font-weight:bold;color:#1E3A8A">知识图谱的构建是一条可检查的流程</p>' },
-      ...(includeDetails ? [{ id: 'detail_list', type: 'text', left: 496, top: 238, width: 428, height: 142,
+      ...(includeDetails ? [{ id: 'detail_list', type: 'text', left: 60, top: 238, width: 400, height: 142,
         content: '<p style="font-size:16px;color:#334155"><strong>① 定范围</strong> → 实体类型、关系类型与约束</p><p style="font-size:16px;color:#334155"><strong>② 采集数据</strong> → 抽取实体与关系</p><p style="font-size:16px;color:#334155"><strong>③ 对齐融合</strong> → 合并同一对象的不同名称</p><p style="font-size:16px;color:#334155"><strong>④ 质量校验</strong> → 事实来源、模式约束、实体重复</p><p style="font-size:16px;color:#334155"><strong>⑤ 存入图数据库</strong> → 使用中持续更新</p>' }] : []),
     ];
     const response = JSON.stringify({ elements: external,
@@ -295,23 +781,28 @@ describe('native diagrams in the original single-response generation path', () =
     expect(nodes.map((node) => node.text!.content.replace(/<[^>]+>/gu, ''))).toEqual(plan.nodes.map((node) => node.label));
     expect(lines).toHaveLength(plan.edges.length);
     expect(labels.map((label) => label.content.replace(/<[^>]+>/gu, ''))).toEqual(plan.edges.flatMap((edge) => edge.label ? [edge.label] : []));
-    const onBoundary = (point: number[], node: PPTShapeElement): boolean => {
-      const [x, y] = point as [number, number], tolerance = 0.001;
-      return x >= node.left - tolerance && x <= node.left + node.width + tolerance
-        && y >= node.top - tolerance && y <= node.top + node.height + tolerance
-        && [Math.abs(x - node.left), Math.abs(x - node.left - node.width),
-          Math.abs(y - node.top), Math.abs(y - node.top - node.height)].some((distance) => distance <= tolerance);
+    const connectorClearance = (point: number[], node: PPTShapeElement): boolean => {
+      const dx = Math.max(node.left - point[0]!, 0, point[0]! - node.left - node.width);
+      const dy = Math.max(node.top - point[1]!, 0, point[1]! - node.top - node.height);
+      return Math.max(dx, dy) >= 6 - 0.01 && Math.max(dx, dy) <= 10.5 + 0.01;
     };
     for (const [index, edge] of plan.edges.entries()) {
       const line = lines.find((item) => item.id === `first-pass-component-0-edge-${index}`)!;
       expect(line).toBeDefined();
       expect(line.points).toEqual(['', 'arrow']);
-      expect(onBoundary([line.left + line.start[0], line.top + line.start[1]], nodes.find((node) => node.id.endsWith(`-node-${edge.from}`))!)).toBe(true);
-      expect(onBoundary([line.left + line.end[0], line.top + line.end[1]], nodes.find((node) => node.id.endsWith(`-node-${edge.to}`))!)).toBe(true);
+      expect(connectorClearance([line.left + line.start[0], line.top + line.start[1]], nodes.find((node) => node.id.endsWith(`-node-${edge.from}`))!)).toBe(true);
+      expect(connectorClearance([line.left + line.end[0], line.top + line.end[1]], nodes.find((node) => node.id.endsWith(`-node-${edge.to}`))!)).toBe(true);
     }
-    expect(result.qualityDiagnostics ?? []).toEqual([]);
+    if (includeDetails) {
+      // The saved native explanation did not use the new reservation. Retain
+      // every paid element and expose the concrete conflict rather than hide
+      // a feedback edge or claim the old page has passed the new layout.
+      expect(result.qualityDiagnostics).toEqual(expect.arrayContaining([
+        expect.stringContaining('layout conflict'), expect.stringContaining('detail_list overlaps'),
+      ]));
+    } else expect(result.qualityDiagnostics ?? []).toEqual([]);
+    expect(result.relationshipPresentation!.regions[0]!.frames).toHaveLength(1);
     expect(lines.filter((line) => line.style === 'dashed')).toHaveLength(2);
-    if (includeDetails) expect(labels.some((label) => label.content.includes('<br>'))).toBe(true);
     for (const node of plan.nodes) expect(result.contentBindings).toContainEqual({
       sourceContentId: `diagram-node:${node.id}`, elementId: `first-pass-component-0-node-${node.id}` });
     expect(outline).toEqual(before);
@@ -320,7 +811,7 @@ describe('native diagrams in the original single-response generation path', () =
   it.each([
     { plan: branch, presentation: 'cards', left: 60, top: 106, width: 420, height: 288 },
     { plan: sequence, presentation: 'steps', left: 60, top: 128, width: 240, height: 327 },
-  ] as const)('compiles the live $presentation allocation without changing the page or growing outside its region', async ({ plan, presentation, ...rect }) => {
+  ] as const)('keeps all live $presentation content in a verified free region when visible shafts need more space', async ({ plan, presentation, ...rect }) => {
     const outline = { ...page, visualIntent: { representation: 'native-diagram' as const, observationGoal: '完整顺序、分叉与汇合', diagram: plan } };
     const ai = vi.fn(async () => JSON.stringify({ elements: [
       { id: 'heading', type: 'text', left: 60, top: 50, width: 880, height: 46, content: '<p style="font-size:30px">完整关系</p>' },
@@ -340,10 +831,10 @@ describe('native diagrams in the original single-response generation path', () =
       expect(result.contentBindings).toContainEqual({ sourceContentId: `diagram-node:${node.id}`, elementId: `first-pass-component-0-number-${node.id}` });
     }
     for (const el of result.elements.filter((el) => el.id.startsWith('first-pass-component-0-') && el.type !== 'line')) {
-      expect(el.left).toBeGreaterThanOrEqual(rect.left);
-      expect(el.top).toBeGreaterThanOrEqual(rect.top);
-      expect(el.left + el.width).toBeLessThanOrEqual(rect.left + rect.width + 0.5);
-      expect(el.top + ('height' in el ? el.height : 0)).toBeLessThanOrEqual(rect.top + rect.height + 0.5);
+      expect(el.left).toBeGreaterThanOrEqual(50);
+      expect(el.top).toBeGreaterThanOrEqual(104);
+      expect(el.left + el.width).toBeLessThanOrEqual(512);
+      expect(el.top + ('height' in el ? el.height : 0)).toBeLessThanOrEqual(512.5);
     }
   });
 
@@ -352,19 +843,20 @@ describe('native diagrams in the original single-response generation path', () =
     const outline = { ...page, visualIntent: { representation: 'native-diagram' as const, observationGoal: '完整七阶段', diagram: plan } };
     const ai = vi.fn(async (_system: string, prompt: string) => {
       const entries = JSON.parse(prompt.match(/Measured complete diagram space references, scoped by rendering profile: (\[[^\n]*\])/u)![1]) as Array<{
-        width: number; height: number; orientation: 'vertical' | 'horizontal'; presentation: 'cards' | 'steps'; nodeFontSize: number; annotationIncluded: boolean;
+        width: number; height: number; orientation: 'vertical' | 'horizontal'; presentation: 'cards' | 'steps'; nodeFontSize: number; annotationIncluded: boolean; minimumTop: number;
       }>;
       expect(entries.length).toBeGreaterThan(0);
-      expect(entries.some((entry) => entry.presentation === 'steps' && entry.orientation === 'vertical' && entry.annotationIncluded)).toBe(true);
+      expect(entries.some((entry) => entry.annotationIncluded)).toBe(true);
       expect(entries.some((entry) => entry.presentation === 'steps' && entry.orientation === 'vertical' && !entry.annotationIncluded)).toBe(true);
-      for (const { nodeFontSize, annotationIncluded, ...entry } of entries) {
+      for (const { nodeFontSize, annotationIncluded, minimumTop, ...entry } of entries) {
         expect(nodeFontSize).toBe(18);
         await expect(compileMeasuredDiagramComponent({ ...plan, annotation: annotationIncluded ? plan.annotation : undefined,
-          type: 'diagram', id: 'measured', left: 50, top: 140, ...entry }, measure,
+          type: 'diagram', id: 'measured', left: 50, top: minimumTop, ...entry }, measure,
         { nodeFontSize, preserveNativeComposition: true })).resolves.toBeInstanceOf(Array);
       }
-      const selected = entries.find((entry) => entry.orientation === 'vertical' && entry.presentation === 'steps' && entry.annotationIncluded)!;
-      return JSON.stringify({ elements: [], components: [{ kind: 'diagram', id: 'seven-stages', left: 50, top: 140, ...selected }] });
+      const selected = entries.find((entry) => entry.orientation === 'vertical' && entry.presentation === 'steps' && !entry.annotationIncluded)!;
+      const { minimumTop, ...profile } = selected;
+      return JSON.stringify({ elements: [], components: [{ kind: 'diagram', id: 'seven-stages', left: 50, top: minimumTop, ...profile }] });
     });
     const result = await generateSceneContent(outline, ai, { componentAuthoring: true, preserveNativeComposition: true, textMeasure: measure,
       responseAuthoringContent: (response) => ({ response, content: [] }) });

@@ -192,7 +192,7 @@ export function normalizeStudentActivityPause(actions: Action[] | undefined): Ac
  * optional control highlight. Automatic widget changes happen only after the
  * learner has completed the page task.
  */
-export function addStudentActivityPause(outline: SceneOutline, actions: Action[]): Action[] {
+export function addStudentActivityPause(outline: SceneOutline, actions: Action[], executionPolicy?: 'learner-paced-v1'): Action[] {
   const configuredActivitySec = Math.round(outline.timingPlan?.studentActivitySec ?? 0);
   if (outline.type === 'quiz' && hasThreeQuizNarrationPhases(actions)) {
     // Both waits share the existing activity allocation. Their durations are
@@ -220,8 +220,15 @@ export function addStudentActivityPause(outline: SceneOutline, actions: Action[]
     };
     return normalizeThreePhaseQuizPauses([...actions, submitGate, reviewGate]);
   }
-  if (configuredActivitySec <= 0) return actions;
-  const activityPauseSec = normalizePlannedStudentActivitySec(configuredActivitySec);
+  const interactionPlan = outline.interactionPlan ?? outline.teachingBrief?.interactionPlan;
+  const explicitCompletion = outline.type === 'interactive' && (
+    executionPolicy === 'learner-paced-v1' || interactionPlan?.version === 'guided-operation-v1'
+    || outline.plannedTiming?.completionPolicy === 'explicit-completion');
+  if (configuredActivitySec <= 0 && !explicitCompletion) return actions;
+  // A task owns its gate even if a malformed historical allocation says zero.
+  // Keep duration as planning metadata; it cannot complete an explicit gate.
+  const activityPauseSec = normalizePlannedStudentActivitySec(configuredActivitySec > 0
+    ? configuredActivitySec : interactionPlan?.estimatedOperationSec ?? 1);
 
   // Slide pages use passive thinking time because they expose no learner-controlled
   // operation. A variant or independent task pauses after the prompt segment so
@@ -241,7 +248,7 @@ export function addStudentActivityPause(outline: SceneOutline, actions: Action[]
     return [...actions, createSlideReflectionPause(activityPauseSec)];
   }
 
-  const normalizedActions = outline.teachingBrief?.manuscript || actions.filter((action) => action.type === 'speech').length >= 2
+  const normalizedActions = explicitCompletion || outline.teachingBrief?.manuscript || actions.filter((action) => action.type === 'speech').length >= 2
     ? actions
     : [
         ...actions,
@@ -256,14 +263,15 @@ export function addStudentActivityPause(outline: SceneOutline, actions: Action[]
       ];
 
   const pauseAction: ActivityPauseSpeechAction = {
-    id: `activity_pause_${nanoid(8)}`,
+    id: explicitCompletion ? `${outline.id}:activity-pause` : `activity_pause_${nanoid(8)}`,
     type: 'speech',
     title: outline.type === 'quiz' ? '学生读题、思考与作答' : '学生阅读、操作与观察',
     text: '',
     activityPauseSec,
     activityPausePurpose: outline.type === 'quiz' ? 'quiz' : 'interaction',
     activityPauseSource: 'page-timing',
-    ...(outline.type === 'interactive' && outline.teachingBrief?.manuscript
+    ...(explicitCompletion ? { activityCompletionPolicy: 'explicit-completion' as const } : {}),
+    ...(outline.type === 'interactive' && (outline.teachingBrief?.manuscript || explicitCompletion)
       ? { activityPausePosition: 'after-narration' as const } : {}),
   };
 
@@ -297,6 +305,6 @@ export function addPageTransitionPause(outline: SceneOutline, actions: Action[])
 }
 
 /** Apply both learner-completable work time and the fixed page transition. */
-export function addPageTimingPauses(outline: SceneOutline, actions: Action[]): Action[] {
-  return addPageTransitionPause(outline, addStudentActivityPause(outline, actions));
+export function addPageTimingPauses(outline: SceneOutline, actions: Action[], executionPolicy?: 'learner-paced-v1'): Action[] {
+  return addPageTransitionPause(outline, addStudentActivityPause(outline, actions, executionPolicy));
 }

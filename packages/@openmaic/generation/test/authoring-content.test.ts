@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { assertAuthoringContentCoverage, resolveAuthoringContent, type AuthoringContentItem } from '../src/authoring-content.js';
+import { assertAuthoringContentCoverage, resolveAuthoringContent, validateAuthoringRequirements, type AuthoringContentItem } from '../src/authoring-content.js';
 import { compileNativeTextLayout, compileTextComponents, type TextMeasure } from '../src/text-layout-compiler.js';
 import { NativeContentBindings } from '../src/native-content-bindings.js';
 
@@ -10,6 +10,66 @@ const catalog: readonly AuthoringContentItem[] = Object.freeze([
 ]);
 
 describe('immutable adopted presentation content', () => {
+  it('validates complete OR representations independently of optional alternative catalog ids', () => {
+    const content = [{ id: 'row', text: '条件：不能据此推断。', required: false },
+      { id: 'label', text: '条件', required: false }, { id: 'body', text: '不能据此推断。', required: false }];
+    expect(() => validateAuthoringRequirements(content, [{ id: 'required-row', alternatives: [['row'], ['label', 'body']] }])).not.toThrow();
+    for (const alternatives of [[], [[]], [['unknown']], [['label', 'label']]]) {
+      expect(() => validateAuthoringRequirements(content, [{ id: 'required-row', alternatives }])).toThrow(/required display units/u);
+    }
+    const bindings = new NativeContentBindings(content);
+    bindings.adoptedText('compiled-row', ['row', 'unknown']);
+    const actual = { id: 'compiled-row', type: 'text' as const, left: 50, top: 140, width: 900, height: 60,
+      rotate: 0, content: '<p>条件：不能据此推断。</p>', defaultFontName: 'Noto Sans SC', defaultColor: '#333333' };
+    expect(bindings.resolve([actual], new Map())).toEqual([{ elementId: 'compiled-row', sourceContentId: 'row' }]);
+    expect(bindings.resolve([], new Map())).toEqual([]);
+  });
+  it.each(['labelRef', 'subjectRef', 'dimensionRef', 'valueRef', 'rowRef'] as const)(
+    'expands the sent scalar %s ID in supported slots without altering raw text or typography', (alias) => {
+      const shell = '<p style="font-size:16px;color:#1E3A8A"><strong></strong></p>';
+      const source = { elements: [
+        { id: 'native', type: 'text', [alias]: 'condition', content: shell },
+        { id: 'shape', type: 'shape', text: { [alias]: 'condition', content: shell } },
+        { id: 'table', type: 'table', data: [[{ id: 'cell', [alias]: 'condition', text: shell, style: { fontsize: '16px' } }]] },
+      ], components: [{ kind: 'textBox', id: 'box', [alias]: 'condition' },
+        { kind: 'labelGrid', rows: [{ header: { [alias]: 'condition' }, cells: [{ [alias]: 'feedback' }] }] }] };
+      const original = structuredClone(source), resolved = resolveAuthoringContent(source, catalog);
+      const expected = shell.replace('</strong>', `${catalog[0]!.text}</strong>`);
+      expect(resolved.elements[0]).toMatchObject({ content: expected });
+      expect(resolved.elements[1]).toMatchObject({ text: { content: expected } });
+      expect(resolved.elements[2]).toMatchObject({ data: [[{ text: expected, style: { fontsize: '16px' } }]] });
+      expect(resolved.components[0]).toMatchObject({ paragraphs: [catalog[0]!.text] });
+      expect(resolved.components[1]).toMatchObject({ rows: [{ header: catalog[0]!.text, cells: [catalog[1]!.text] }] });
+      expect(JSON.stringify(resolved)).not.toContain(`"${alias}"`);
+      expect(source).toEqual(original);
+    },
+  );
+
+  it.each([
+    { labelRef: ['condition'] }, { subjectRef: { id: 'condition' } }, { dimensionRef: '' },
+    { valueRef: 'unknown-id' }, { labelRef: 'condition', rowRef: 'feedback' },
+    { labelRef: 'condition', contentRef: 'feedback' }, { labelRef: 'condition', paragraphRefs: ['condition'] },
+  ])('retains authored text and refuses ambiguous or unknown scalar aliases: %j', (reference) => {
+    const source = { elements: [{ id: 'retained', type: 'text' as const, left: 50, top: 140, width: 900, height: 70,
+      rotate: 0, defaultFontName: 'Noto Sans SC', defaultColor: '#334155', content: '<p>保留原文。</p>', ...reference }] };
+    const original = structuredClone(source), diagnostics: string[] = [], bindings = new NativeContentBindings(catalog);
+    bindings.capture(source, 'source');
+    expect(() => resolveAuthoringContent(source, catalog)).toThrow(/invalid references|unknown content reference/u);
+    const resolved = resolveAuthoringContent(source, catalog, undefined, detail => diagnostics.push(detail));
+    expect(resolved.elements[0]!.content).toBe('<p>保留原文。</p>');
+    expect(bindings.resolve(resolved.elements, new Map())).toEqual([]);
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]).toMatch(/Authoring content: (?:invalid references|unknown content reference)/u);
+    expect(source).toEqual(original);
+  });
+
+  it('coalesces an identical scalar/canonical ID while rejecting aliases outside real text slots', () => {
+    const source = { elements: [{ type: 'text', contentRef: 'condition', labelRef: 'condition', content: '<p></p>' }] };
+    expect(resolveAuthoringContent(source, catalog).elements[0]!.content).toContain(catalog[0]!.text);
+    expect(() => resolveAuthoringContent({ metadata: { labelRef: 'condition' } }, catalog)).toThrow(/references belong/u);
+    expect(source.elements[0]).toHaveProperty('labelRef', 'condition');
+  });
+
   it('binds safe colored emphasis in native slots and migrates emphasized text boxes before measurement without rewriting text', async () => {
     const items = [{ id: 'point', text: '先观察条件，再选择方法。' }];
     const emphasis = [{ text: '条件', color: '#DC2626', bold: true }, { text: '方法', color: '#2563EB', bold: false }, '观察'];

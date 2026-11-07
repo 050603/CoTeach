@@ -1,13 +1,15 @@
 /** Shared visible-content contract and measured, pre-authoring page capacity. */
 import { createHash } from 'node:crypto';
-import { measureDiagramAllocations, type DiagramAllocation, type TextMeasure, type TextMeasureInput } from '@openmaic/generation';
+import { measureDiagramAllocations, measureNativeTableColumnLayout, type DiagramAllocation, type TextMeasure, type TextMeasureInput } from '@openmaic/generation';
 import type { TeachingExplanationNode, TeachingPresentationItem } from '@/lib/session/types';
 import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import { measureAuthoredSlideText, isSpatialMeasurementUnavailableError } from './slide-spatial-measurement';
 import { compactSourceSequenceText, sourceSequenceLabelKey } from '@/lib/textbook/source-sequence-label';
 import { hasReferenceLectureTypography, REFERENCE_LECTURE_TYPOGRAPHY, slideBodyFontSizes, slideTitleFontSizes } from './slide-presentation-typography';
+import { pageDisplayComparisonCells, pageDisplayPoints, projectPageDisplayGroups, type AdoptedDisplayTextPolicy } from '@/lib/course-design/page-display-groups';
 
-export const SEMANTIC_PAGE_CAPACITY_VERSION = 'semantic-page-capacity-v3' as const;
+export const SEMANTIC_PAGE_CAPACITY_VERSION = 'semantic-page-capacity-v4-structured-display' as const;
+export const ADOPTED_REFERENCE_PAGE_CAPACITY_VERSION = 'semantic-page-capacity-v5-adopted-references' as const;
 const BODY = { width: 900, bottom: 512.5 } as const;
 const TITLE = { width: 900, top: 50, height: 128 } as const;
 const GAP = 12;
@@ -94,6 +96,8 @@ export type SemanticCapacityGroup = {
   referencedNodeIds?: string[];
   /** Authored display responsibility survives bounded section redistribution. */
   presentationItems?: TeachingPresentationItem[];
+  /** Exact source semantics for this complete display point; never inferred from punctuation. */
+  displayGroups?: import('@openmaic/generation').PageDisplayGroup[];
   /** Directed teaching prerequisites; earlier pages may satisfy them. */
   prerequisiteNodeIds?: string[];
   knowledgePointIds: string[];
@@ -102,6 +106,8 @@ export type SemanticCapacityGroup = {
   sourceRegionIds?: string[];
   measuredHeight?: number;
   tableCells?: string[][];
+  /** Adjacent rows of one adopted comparison share one real table header. */
+  comparisonTable?: { id: string; header: string[] };
   imageAspectRatio?: number;
   richTextHtml?: string;
   nonRichText?: string;
@@ -133,7 +139,7 @@ export type SemanticCapacityUnit = {
 
 export type SemanticPageCapacityAssessment = {
   schemaVersion: 1;
-  planningVersion: typeof SEMANTIC_PAGE_CAPACITY_VERSION | 'semantic-page-capacity-v1' | 'semantic-page-capacity-v2';
+  planningVersion: typeof SEMANTIC_PAGE_CAPACITY_VERSION | typeof ADOPTED_REFERENCE_PAGE_CAPACITY_VERSION | 'semantic-page-capacity-v1' | 'semantic-page-capacity-v2' | 'semantic-page-capacity-v3';
   outlineId: string;
   sourcePageId: string;
   decision: 'fits' | 'optimize-layout' | 'page-overflow' | 'section-overload' | 'measurement-unavailable';
@@ -149,6 +155,8 @@ export type SemanticPageCapacityAssessment = {
 };
 
 export type SemanticPageCapacityOptions = {
+  /** Same explicit native8 pin as the content call; missing retains native7. */
+  adoptedDisplayText?: AdoptedDisplayTextPolicy;
   /** Runtime authoring typography affects measurement only, never saved outlines. */
   useReferenceLectureTypography?: (outline: SceneOutline) => boolean;
   /** Whole-page native authoring may select/condense a source annotation. */
@@ -244,7 +252,7 @@ function authoredRegionConflict(outline: SceneOutline): boolean {
 }
 
 function semanticGroups(outline: SceneOutline, sourcePageId: string, nodes: readonly TeachingExplanationNode[],
-  resourceSequences?: SemanticPageCapacityOptions['resourceSequences']): SemanticCapacityGroup[] {
+  resourceSequences?: SemanticPageCapacityOptions['resourceSequences'], referenceDisplay = false): SemanticCapacityGroup[] {
   const plan = outline.teachingBrief?.teachingPlan;
   const manuscript = outline.teachingBrief?.manuscript;
   if (manuscript) {
@@ -253,7 +261,7 @@ function semanticGroups(outline: SceneOutline, sourcePageId: string, nodes: read
     const groups = semanticGroups({ ...outline, teachingBrief: { ...outline.teachingBrief!,
       manuscript: undefined, explanation: '', authoring: undefined,
       teachingPlan: plan ? { ...plan, narrationFocus: [], introduces: [], deepens: [] } : undefined,
-    } }, sourcePageId, [], resourceSequences);
+    } }, sourcePageId, [], resourceSequences, referenceDisplay);
     const nodeById = new Map(nodes.map((node) => [node.id, node]));
     let previous = 0;
     for (const id of new Set(manuscript.segmentIds)) {
@@ -282,7 +290,15 @@ function semanticGroups(outline: SceneOutline, sourcePageId: string, nodes: read
     return groups;
   }
   const hasPresentationProjection = Boolean(plan?.presentationItems?.length || plan?.presentationContent?.length);
-  const required = plan?.presentationItems?.length
+  const displayGroups = outline.displayGroups ?? plan?.displayGroups;
+  const displayPoints = displayGroups ? pageDisplayPoints(displayGroups) : [];
+  const displayPointByText = new Map(displayPoints.map((point) => [projectPageDisplayGroups([point])[0]!, point]));
+  const comparisonByText = new Map((referenceDisplay ? displayGroups ?? [] : []).flatMap((group, groupIndex) =>
+    group.kind === 'comparison' ? pageDisplayPoints([group]).map((point) => [projectPageDisplayGroups([point])[0]!, {
+      id: `${sourcePageId}-comparison-${groupIndex + 1}`, header: pageDisplayComparisonCells(group)[0]!,
+    }] as const) : []));
+  const required = displayGroups ? projectPageDisplayGroups(displayGroups)
+    : plan?.presentationItems?.length
     ? [...new Set(plan.presentationItems.map((item) => item.text.trim()).filter(Boolean))]
     : hasPresentationProjection
     ? canonicalVisibleContent({ proposed: plan!.presentationContent })
@@ -330,17 +346,23 @@ function semanticGroups(outline: SceneOutline, sourcePageId: string, nodes: read
   }
   const coveredKeyPointIndexes = new Set(regions.flatMap((region) => region.keyPointIndexes));
   for (const text of required) {
+    const displayPoint = displayPointByText.get(text);
     if (outline.visualIntent?.diagram?.annotation
       && normalizedClaim(text) === normalizedClaim(outline.visualIntent.diagram.annotation)) continue;
     if (outline.keyPoints.some((point, index) => coveredKeyPointIndexes.has(index) && equivalentVisibleClaim(point, text))) continue;
-    if (groups.some((group) => normalizedClaim(group.visibleText) === normalizedClaim(text)
-      || group.visibleText.split('\n').some((part) => equivalentVisibleClaim(part, text)))) continue;
+    if (groups.some((group) => displayPoint ? group.visibleText.trim() === text.trim()
+      : normalizedClaim(group.visibleText) === normalizedClaim(text)
+        || group.visibleText.split('\n').some((part) => equivalentVisibleClaim(part, text)))) continue;
     const preserved = outline.semanticSourceClaims?.find((claim) => claim.parts.some((part) => part.trim() === text));
-    const parts = explicitTeachingListParts(text);
+    const parts = displayPoint && displayPoint.kind !== 'statement' ? undefined : explicitTeachingListParts(text);
     const claim = preserved ?? (parts ? { id: stableGroupId(`${sourcePageId}:${text}`), sourcePageId, text, parts } : undefined);
     for (const part of parts ?? [text]) {
       const partIndex = claim?.parts.findIndex((item) => item.trim() === part.trim());
-      groups.push({ id: stableGroupId(part), kind: 'text', visibleText: part, narrationExpansion: [],
+      const comparisonTable = comparisonByText.get(text);
+      groups.push({ id: stableGroupId(part), kind: comparisonTable ? 'table' : 'text', visibleText: part, narrationExpansion: [],
+        ...(comparisonTable && displayPoint?.kind === 'comparison' ? { comparisonTable,
+          tableCells: pageDisplayComparisonCells(displayPoint).slice(1) } : {}),
+        ...(displayPoint && !parts ? { displayGroups: [displayPoint] } : {}),
         sourcePageId, sourceNodeIds: [], knowledgePointIds: [...(outline.knowledgePointIds ?? [])], resourceIds: [], indivisibleWith: [],
         ...(claim && partIndex !== undefined && partIndex >= 0 ? { sourceClaim: { ...claim, partIndex } } : {}) });
     }
@@ -613,7 +635,10 @@ function semanticGroups(outline: SceneOutline, sourcePageId: string, nodes: read
     }
     if (!observations.length && cue) observations = textGroups.filter((group) => group.visibleText.split('\n')
       .some((part) => equivalentVisibleClaim(part, cue)));
-    if (!observations.length && cue?.trim()) {
+    if (!observations.length && cue?.trim() && !referenceDisplay) {
+      // Native8 adopts factual display text only through displayGroups. An
+      // unadopted observation goal still guides the visual/anchor selection,
+      // but is not another caption which that exact catalog cannot render.
       const observation: SemanticCapacityGroup = { id: stableGroupId(cue), kind: 'text', visibleText: cue.trim(), narrationExpansion: [],
         sourcePageId, sourceNodeIds: [], knowledgePointIds: [...visual.knowledgePointIds], resourceIds: [], indivisibleWith: [] };
       groups.push(observation);
@@ -666,8 +691,20 @@ async function measureGroupHeight(group: SemanticCapacityGroup, width: number, f
     return parts.reduce((sum, height) => sum + height, 0) + GAP * (parts.length - 1);
   }
   const tableFont = Math.min(20, font);
+  const nativeCells = Boolean(group.comparisonTable);
   let tableHeight = 0;
-  for (const row of group.tableCells) {
+  const tableRows = group.comparisonTable ? [group.comparisonTable.header, ...group.tableCells] : group.tableCells;
+  if (nativeCells) {
+    const count = Math.max(1, ...tableRows.map((row) => row.length));
+    const layout = await measureNativeTableColumnLayout({ width, colWidths: Array<number>(count).fill(1 / count),
+      outline: { width: 1 }, cellMinHeight: 0,
+      data: tableRows.map((row, r) => row.map((cell, c) => ({ id: `capacity-cell-${r}-${c}`,
+        text: escapeHtml(cell).replace(/\n/g, '<br>'), rowspan: 1, colspan: 1, style: { fontsize: String(tableFont) } }))),
+    }, measure);
+    parts.push(layout.height);
+    return parts.reduce((sum, height) => sum + height, 0) + GAP * (parts.length - 1);
+  }
+  for (const row of tableRows) {
     const cellWidth = width / Math.max(1, row.length);
     const cells = await Promise.all(row.map((cell) => measure(measurementInput(cell, cellWidth, tableFont, false, true))));
     tableHeight += Math.max(0, ...cells.map((cell) => cell.height));
@@ -707,6 +744,16 @@ async function groupedColumnHeight(groups: readonly SemanticCapacityGroup[], wid
   const heights: number[] = [];
   for (let start = 0; start < groups.length;) {
     const first = groups[start]!;
+    const tableId = first.comparisonTable?.id;
+    if (tableId) {
+      let end = start + 1;
+      while (end < groups.length && groups[end]!.comparisonTable?.id === tableId) end += 1;
+      heights.push(await measureGroupHeight({ ...first,
+        tableCells: groups.slice(start, end).flatMap((group) => group.tableCells ?? []),
+      }, width, font, measure));
+      start = end;
+      continue;
+    }
     const canGroup = (group: SemanticCapacityGroup) => group.kind === 'text'
       && !group.richTextHtml && !group.tableCells?.length && !isHeading(group);
     if (!canGroup(first)) {
@@ -729,7 +776,7 @@ async function groupedColumnHeight(groups: readonly SemanticCapacityGroup[], wid
 async function packedTextHeight(blocks: readonly SemanticCapacityGroup[][], widths: readonly number[], font: number, measure: TextMeasure,
   groupParagraphs = false): Promise<number> {
   if (!blocks.length) return 0;
-  if (groupParagraphs) {
+  if (groupParagraphs || blocks.some((block) => block.some((group) => group.comparisonTable))) {
     if (!widths.length) return Infinity;
     if (widths.length === 1) return groupedColumnHeight(blocks.flat(), widths[0]!, font, measure);
     // Authored headings span the composition, as they do in native feasibility
@@ -966,8 +1013,11 @@ export async function evaluateSemanticPageCapacity(
     } } };
   }
   const sourcePageId = options.sourcePageId ?? outline.spatialParentId ?? outline.id;
-  const groups = semanticGroups(outline, sourcePageId, options.explanationNodes ?? [], options.resourceSequences);
-  const base = { schemaVersion: 1 as const, planningVersion: SEMANTIC_PAGE_CAPACITY_VERSION,
+  const referenceDisplay = options.adoptedDisplayText === 'references-v1'
+    && Boolean((outline.displayGroups ?? outline.teachingBrief?.teachingPlan?.displayGroups)?.length);
+  const groups = semanticGroups(outline, sourcePageId, options.explanationNodes ?? [], options.resourceSequences, referenceDisplay);
+  const base = { schemaVersion: 1 as const, planningVersion: referenceDisplay
+    ? ADOPTED_REFERENCE_PAGE_CAPACITY_VERSION : SEMANTIC_PAGE_CAPACITY_VERSION,
     outlineId: outline.id, sourcePageId, groups, ...(measurementNotes.length ? { measurementNotes } : {}) };
   const underlyingMeasure = options.measure ?? measureAuthoredSlideText;
   const measurementCache = new Map<string, Promise<Awaited<ReturnType<TextMeasure>>>>();
@@ -983,11 +1033,22 @@ export async function evaluateSemanticPageCapacity(
   try {
     const [bodyFont] = slideBodyFontSizes(outline);
     const [titleFont, minimumTitleFont] = slideTitleFontSizes(outline);
-    let titleHeight = await measureTextHeight(outline.title, TITLE.width, titleFont, measure, true);
-    if (titleHeight > TITLE.height && minimumTitleFont !== titleFont) {
+    const measuredNativeHeading = referenceDisplay
+      ? await measure({ ...measurementInput(outline.title, TITLE.width, titleFont, true),
+        html: `<p style="font-size:${titleFont}px;font-weight:700;line-height:1.5">${escapeHtml(outline.title)}</p>`,
+        preserveRichText: true }) : undefined;
+    let titleHeight = measuredNativeHeading
+      ? Math.ceil(Math.max(measuredNativeHeading.height, measuredNativeHeading.inkBottom ?? 0))
+      : await measureTextHeight(outline.title, TITLE.width, titleFont, measure, true);
+    if (!referenceDisplay && titleHeight > TITLE.height && minimumTitleFont !== titleFont) {
       titleHeight = await measureTextHeight(outline.title, TITLE.width, minimumTitleFont, measure, true);
     }
-    const availableHeight = BODY.bottom - Math.max(130, TITLE.top + titleHeight + GAP) - VERTICAL_RESERVE;
+    // Native8 already counts the actual text padding and peer gaps. Its
+    // renderer has no extra bottom reservation beyond the 50px safe margin.
+    // Preserve the published conservative allowance for historical contracts.
+    const verticalReserve = referenceDisplay ? 0 : VERTICAL_RESERVE;
+    const contentTop = referenceDisplay ? TITLE.top + Math.ceil(titleHeight) + 8 : Math.max(130, TITLE.top + titleHeight + GAP);
+    const availableHeight = BODY.bottom - contentTop - verticalReserve;
     const textGroups = groups.filter((group) => (group.visibleText.trim() || group.tableCells?.length) && group.kind !== 'diagram');
     const mediaGroups = groups.filter((group) => group.kind === 'media' || group.kind === 'diagram');
     let diagramAllocations: DiagramAllocation[] = [];
@@ -1049,7 +1110,7 @@ export async function evaluateSemanticPageCapacity(
     const best = selectedSemanticLayout(outline, groups, layouts);
     // A local title problem must not hide an independently overloaded body.
     const bodyFitsNormalTitleSpace = layouts.some((layout) =>
-      layout.usedHeight <= BODY.bottom - 130 - VERTICAL_RESERVE);
+      layout.usedHeight <= BODY.bottom - (referenceDisplay ? contentTop : 130) - verticalReserve);
     for (const group of textGroups) group.measuredHeight = await measureGroupHeight(group, BODY.width, bodyFont, measure);
     for (const group of mediaGroups) {
       const height = mediaFootprint(outline, [group], BODY.width, diagramAllocations, options.resourceDimensions);

@@ -10,7 +10,7 @@ import { getStagesForCourseStagePlan } from '@/lib/system-mode';
 
 const mocks = vi.hoisted(() => ({
   resources: [] as CourseResourceIssue[], refresh: vi.fn(), publish: vi.fn(), downloadPptx: vi.fn(), downloadPdf: vi.fn(), downloadResources: vi.fn(),
-  router: { push: vi.fn(), replace: vi.fn() }, search: '', player: vi.fn(), review: vi.fn(),
+  router: { push: vi.fn(), replace: vi.fn() }, search: '', player: vi.fn(), resourcePlayer: vi.fn(), review: vi.fn(),
   generationInput: null as CourseGenerationInputSummary | null,
   repair: undefined as { status: 'idle' | 'running' | 'failed'; errorCode?: string; error?: string } | undefined,
   readiness: null as import('@/lib/classroom/new-system-course').NewSystemReadinessCheck[] | null,
@@ -26,11 +26,11 @@ vi.mock('@/lib/session/store', () => ({
 }));
 vi.mock('@/components/teacher/preparation-shell', () => ({ preparationThemeClassName: 'preparation-theme', PreparationShell: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('@/hooks/use-course-generation-preview-sync', () => ({ useCourseGenerationPreviewSync: () => ({ refreshKey: 'saved' }) }));
-vi.mock('@/components/openmaic-bridge/student-stage-host', () => ({ StudentStageHost: (props: { initialSceneId?: string; mode: string }) => {
-  mocks.player(props); return <div data-testid="classroom-preview" data-scene={props.initialSceneId} data-mode={props.mode}/>;
+vi.mock('@/components/openmaic-bridge/student-stage-host', () => ({ StudentStageHost: (props: { initialSceneId?: string; mode: string; active?: boolean }) => {
+  mocks.player(props); return <div data-testid="classroom-preview" data-scene={props.initialSceneId} data-mode={props.mode} data-active={props.active !== false}/>;
 } }));
 vi.mock('@/components/classroom/simple-stage-resources', () => ({ StudentPdfResourceViewer: () => <div>PDF 只读预览</div> }));
-vi.mock('@/components/openmaic-bridge/openmaic-resource-player', () => ({ OpenMaicResourcePlayer: () => <div>教师资源只读预览</div> }));
+vi.mock('@/components/openmaic-bridge/openmaic-resource-player', () => ({ OpenMaicResourcePlayer: (props: { classroomId: string; classroomPreview?: boolean }) => { mocks.resourcePlayer(props); return <div data-testid={props.classroomPreview ? 'isolated-branch-player' : undefined}>教师资源只读预览</div>; } }));
 vi.mock('@/components/teacher/teaching-tool-runbook', () => ({ TeachingToolRunbook: () => null }));
 vi.mock('@/lib/course-resources/download-course-resources', () => ({ downloadCourseResources: mocks.downloadResources, downloadCoursePptx: mocks.downloadPptx, downloadCoursePdf: mocks.downloadPdf }));
 vi.mock('@/lib/classroom/new-system-course', () => ({ getNewSystemCourseReadiness: () => mocks.readiness ?? [
@@ -530,6 +530,63 @@ describe('course detail navigation and previews', () => {
     view.rerender(<PreviewCoursePage />);
     expect(screen.getByTestId('classroom-preview')).toHaveAttribute('data-scene', 'page-one');
     expect(screen.getByRole('heading', { name: '教学概念' })).toBeVisible();
+  });
+
+  it('keeps the preview document stable while its viewport excludes the measured fixed footer', async () => {
+    mocks.search = 'view=content&stage=ai-learning';
+    let slotTop = 200;
+    let footerTop = 840;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute('data-course-preview-slot')) return { x: 0, y: slotTop, top: slotTop, bottom: slotTop + 700, left: 0, right: 1000, width: 1000, height: 700, toJSON: () => ({}) };
+      if (this.classList.contains('pbl-safe-bottom')) return { x: 0, y: footerTop, top: footerTop, bottom: 900, left: 0, right: 1000, width: 1000, height: 900 - footerTop, toJSON: () => ({}) };
+      return originalRect.call(this);
+    });
+    vi.stubGlobal('visualViewport', { offsetTop: 0, height: 900, addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    let onResize: ResizeObserverCallback | undefined;
+    vi.stubGlobal('ResizeObserver', class { constructor(callback: ResizeObserverCallback) { onResize = callback; } observe() {} unobserve() {} disconnect() {} });
+    try {
+      const { container, rerender } = render(<PreviewCoursePage />);
+      const viewport = container.querySelector('[data-course-preview-viewport]');
+      const player = screen.getByTestId('classroom-preview');
+      await waitFor(() => expect(viewport).toHaveStyle({ top: '0px', height: '640px' }));
+      slotTop = -40;
+      fireEvent.scroll(window);
+      await waitFor(() => expect(viewport).toHaveStyle({ top: '40px', height: '660px' }));
+      footerTop = 600;
+      act(() => onResize?.([], {} as ResizeObserver));
+      await waitFor(() => expect(viewport).toHaveStyle({ top: '40px', height: '600px' }));
+      slotTop = 240;
+      mocks.search = 'view=content&stage=ai-learning&sceneId=page-two';
+      rerender(<PreviewCoursePage />);
+      await waitFor(() => expect(viewport).toHaveStyle({ top: '0px', height: '360px' }));
+      expect(screen.getByTestId('classroom-preview')).toBe(player);
+      expect(container.querySelector('[data-course-preview-slot]')).not.toHaveAttribute('style');
+    } finally { rectSpy.mockRestore(); }
+  });
+  it('keeps the main preview mounted and inactive while the complete branch runs in an isolated player', () => {
+    mocks.search = 'view=content&stage=ai-learning&sceneId=page-two';
+    course.content.adaptiveLearningPlan = { enabled: true, status: 'teacher-confirmed', timeBudgetMin: 5, thresholds: { enrichmentMasteryMin: 80 }, pretest: { questions: [] }, branches: [{
+      id: 'branch', title: '完整分支课堂', enabled: true, kind: 'extension',
+      preparedResource: { status: 'ready', classroomId: 'branch-room', scenesCount: 3 },
+    }] } as unknown as NonNullable<Course['content']['adaptiveLearningPlan']>;
+    const view = render(<PreviewCoursePage />);
+    const main = screen.getByTestId('classroom-preview');
+    expect(main).toHaveAttribute('data-active', 'true');
+    mocks.search += '&classroomId=branch-room';
+    view.rerender(<PreviewCoursePage />);
+    expect(screen.getByTestId('classroom-preview')).toBe(main);
+    expect(main).toHaveAttribute('data-active', 'false');
+    expect(screen.getAllByTestId('classroom-preview')).toHaveLength(1);
+    expect(screen.getByTestId('isolated-branch-player')).toBeInTheDocument();
+    expect(mocks.resourcePlayer).toHaveBeenLastCalledWith(expect.objectContaining({ classroomId: 'branch-room', classroomPreview: true }));
+    fireEvent.click(screen.getByRole('button', { name: '关闭课堂实景' }));
+    expect(mocks.router.push).toHaveBeenLastCalledWith('/teacher/prepare/course/preview?view=content&stage=ai-learning&sceneId=page-two', { scroll: false });
+    mocks.search = 'view=content&stage=ai-learning&sceneId=page-two';
+    view.rerender(<PreviewCoursePage />);
+    expect(screen.getByTestId('classroom-preview')).toBe(main);
+    expect(main).toHaveAttribute('data-active', 'true');
+    expect(screen.queryByTestId('isolated-branch-player')).not.toBeInTheDocument();
   });
 
   it('opens a review issue directly on its lesson page and returns to the same checks context', async () => {

@@ -5,7 +5,8 @@ import { RESTORED_SLIDE_OPERATION, usesRestoredSlideAuthoring } from '@/lib/open
 import { fingerprintGenerationValue, fingerprintSceneOutline } from './page-checkpoints';
 import { fingerprintStageAuthoringInput, type PreviousStageAuthoringPrompt } from './authoring-checkpoints';
 import { previousUnmeasuredDiagramPrompt, previousMeasuredDiagramPrefixPrompts, isPreviousMeasuredDiagramPrompt, restorePublishedMeasuredDiagramPrompt, RELATIONSHIP_LAYOUT_VERSION } from '@openmaic/generation';
-import { prepareRestoredSlidePrompt } from '@/lib/openmaic/generation/restored-slide-prompt';
+import { prepareRestoredSlidePrompt, referenceSlidePromptVersion, type NativeReferencePromptVersion } from '@/lib/openmaic/generation/restored-slide-prompt';
+import type { AdoptedDisplayTextPolicy } from '@/lib/course-design/page-display-groups';
 
 /** The PPT policy is independent of curriculum, narration and quiz contracts. */
 export const SLIDE_VISUAL_STRATEGY_VERSION = 'openmaic-native-4615a98d-v1';
@@ -18,9 +19,13 @@ export function relationshipLayoutContentFingerprint(outline: SceneOutline, auth
 
 /** Only the unfinished PPT content stage changes identity. Narration and
  * completed page checkpoints keep their original source/request contracts. */
-export function slideVisualContentFingerprint(outline: SceneOutline, pageInputFingerprint: string): string {
+export function slideVisualContentFingerprint(outline: SceneOutline, pageInputFingerprint: string,
+  adoptedDisplayText?: AdoptedDisplayTextPolicy, nativePromptVersion?: NativeReferencePromptVersion): string {
   return usesRestoredSlideAuthoring(outline)
-    ? fingerprintGenerationValue({ pageInputFingerprint, slideVisualStrategyVersion: SLIDE_VISUAL_STRATEGY_VERSION })
+    ? fingerprintGenerationValue({ pageInputFingerprint, slideVisualStrategyVersion: SLIDE_VISUAL_STRATEGY_VERSION,
+      ...(adoptedDisplayText === 'references-v1'
+        && (outline.displayGroups ?? outline.teachingBrief?.teachingPlan?.displayGroups)?.length
+        ? { adoptedDisplayText, nativePromptVersion: referenceSlidePromptVersion(nativePromptVersion) } : {}) })
     : pageInputFingerprint;
 }
 

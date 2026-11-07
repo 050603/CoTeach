@@ -74,6 +74,7 @@ class Builder {
   readonly region: Region;
   readonly palette: Palette;
   readonly labels: Map<string, string>;
+  private invalidConnector = false;
   constructor(readonly component: DiagramComponent, readonly edges: readonly RelationshipEdge[],
     readonly measure: TextMeasure, readonly size: number, readonly layoutVersion: RelationshipPresentation['layoutVersion'],
     readonly sourceFingerprint: string, mode: Region['mode']) {
@@ -114,6 +115,12 @@ class Builder {
       judgment ? { fill: '#DBEAFE', border: 2 } : {}), [id]);
   }
   line(edge: RelationshipEdge, start: [number, number], end: [number, number]): void {
+    const dx = end[0] - start[0], dy = end[1] - start[1], length = Math.hypot(dx, dy);
+    // 2px renderer marker projects 3px from its endpoint; leave 6px beyond it.
+    // Also retain 8px of shaft before the marker's 3px backwards extent.
+    if (length < 6 + 9 + 3 + 8) { this.invalidConnector = true; return; }
+    start = [start[0] + dx / length * 6, start[1] + dy / length * 6];
+    end = [end[0] - dx / length * 9, end[1] - dy / length * 9];
     const left = Math.min(start[0], end[0]), top = Math.min(start[1], end[1]);
     const line: PPTLineElement = { id: edge.id, type: 'line', left, top, width: 2,
       start: [start[0] - left, start[1] - top], end: [end[0] - left, end[1] - top], points: ['', 'arrow'],
@@ -133,9 +140,18 @@ class Builder {
     return this.dimensions(edge.label, Math.min(maximum, Math.max(42, natural.naturalWidth + 12)), 16, 3, false);
   }
   finish(overflow = false): GraphicalRelationshipResult | undefined {
+    if (this.invalidConnector) return;
     if (this.component.nodes.some((node) => !this.region.nodeElementIds[node.id]?.length)
       || this.edges.some((edge) => !this.region.edgeElementIds[edge.id]?.length)) throw new Error('Graphical relationship lost source coverage');
     const boxes = this.elements.filter((element): element is PPTShapeElement => element.type === 'shape');
+    const captionIds = new Set(this.edges.flatMap((edge) => this.region.edgeElementIds[edge.id] ?? []));
+    const nodeIds = new Set(this.component.nodes.flatMap((node) => this.region.nodeElementIds[node.id] ?? []));
+    for (const label of boxes.filter((box) => captionIds.has(box.id))) for (const node of boxes.filter((box) => nodeIds.has(box.id))) {
+      const stroke = Math.max(0, node.outline?.width ?? 0) / 2;
+      const gap = Math.max(node.left - label.left - label.width, label.left - node.left - node.width,
+        node.top - label.top - label.height, label.top - node.top - node.height) - stroke;
+      if (gap < 1 - 0.01) return;
+    }
     for (const [index, first] of boxes.entries()) for (const second of boxes.slice(index + 1)) {
       if (first.left < second.left + second.width - 0.1 && first.left + first.width > second.left + 0.1
         && first.top < second.top + second.height - 0.1 && first.top + first.height > second.top + 0.1) return;
@@ -145,11 +161,13 @@ class Builder {
       const endpoints = new Set([...this.region.nodeElementIds[edge.from] ?? [], ...this.region.nodeElementIds[edge.to] ?? []]);
       const x1 = element.left + element.start[0], x2 = element.left + element.end[0];
       const y1 = element.top + element.start[1], y2 = element.top + element.end[1];
-      for (const box of boxes) if (!endpoints.has(box.id)
-        && (Math.abs(x1 - x2) < 0.01 && x1 > box.left + 0.1 && x1 < box.left + box.width - 0.1
-          && Math.max(y1, y2) > box.top + 0.1 && Math.min(y1, y2) < box.top + box.height - 0.1
-          || Math.abs(y1 - y2) < 0.01 && y1 > box.top + 0.1 && y1 < box.top + box.height - 0.1
-          && Math.max(x1, x2) > box.left + 0.1 && Math.min(x1, x2) < box.left + box.width - 0.1)) return;
+      for (const box of boxes) if (!endpoints.has(box.id)) {
+        const gap = box.id.includes('-edge-label-') ? 9 : 0;
+        if (Math.abs(x1 - x2) < 0.01 && x1 > box.left - gap + 0.1 && x1 < box.left + box.width + gap - 0.1
+          && Math.max(y1, y2) > box.top - gap + 0.1 && Math.min(y1, y2) < box.top + box.height + gap - 0.1
+          || Math.abs(y1 - y2) < 0.01 && y1 > box.top - gap + 0.1 && y1 < box.top + box.height + gap - 0.1
+          && Math.max(x1, x2) > box.left - gap + 0.1 && Math.min(x1, x2) < box.left + box.width + gap - 0.1) return;
+      }
     }
     this.region.frames = [{ id: `${this.component.id}-frame-1`, elementIds: [...this.region.elementIds] }];
     return { elements: this.elements, presentation: { version: 'relationship-presentation-v1', layoutVersion: this.layoutVersion,
@@ -183,7 +201,7 @@ async function graphicalChain(builder: Builder, order: string[], retainOverflow:
   const transitions = order.slice(0, -1).map((id) => builder.edges.find((edge) => edge.from === id)!);
   const pills = await Promise.all(transitions.map((edge) => builder.pillSize(edge, relationWidth || 42)));
   if (nodes.some((node) => !node) || pills.some((pill) => !pill)) return;
-  const gaps = pills.map((pill) => Math.max(18, pill!.height - 2));
+  const gaps = pills.map((pill) => Math.max(28, pill!.height - 2));
   const height = nodes.reduce((sum, node) => sum + node!.height, 0) + gaps.reduce((sum, gap) => sum + gap, 0);
   if (!retainOverflow && top + height > c.top + c.height + 0.5) return;
   let y = top;
@@ -203,6 +221,88 @@ async function graphicalChain(builder: Builder, order: string[], retainOverflow:
       top: (from.top + from.height + to.top - pill.height) / 2, ...pill });
   }
   return builder.finish(top + height > c.top + c.height + 0.5);
+}
+
+/** Keep a shared causal prefix and its judgment in one measured band.
+ * A separate full-width judgment row is needlessly tall for a compact fork.
+ * Enumerate bounded width profiles; every candidate still uses real glyphs,
+ * the same branch axis, and the normal connector/coverage checks. */
+async function graphicalInlineDecision(template: Builder, fork: Fork): Promise<GraphicalRelationshipResult | undefined> {
+  const c = template.component;
+  if (fork.prefix.length < 2 || fork.paths.length < 2 || fork.paths.length > 3) return;
+  const natural = new Map<string, number>();
+  for (const node of c.nodes) {
+    const result = await template.measure({ html: `<p>${escape(node.label)}</p>`, text: node.label, width: 10000,
+      fontSize: template.size, fontWeight: 700, fontFamily: 'Noto Sans SC', padding: 6,
+      lineHeight: 1.25, paragraphSpace: 0, align: 'center' });
+    if (!Number.isFinite(result.naturalWidth)) throw new Error('Invalid natural graphical relationship width');
+    natural.set(node.id, result.naturalWidth + 12);
+  }
+  const columnsGap = 24, prefixGap = 28, questionId = fork.prefix.at(-1)!;
+  const longestChild = Math.max(...fork.paths.flatMap((path) => path.nodes.map((id) => natural.get(id)!)));
+  const naturalPills = await Promise.all(fork.paths.flatMap((path) => path.edges.map((edge) => template.pillSize(edge, c.width))));
+  if (naturalPills.some((pill) => !pill)) return;
+  const labelColumnWidth = Math.max(0, ...naturalPills.map((pill) => pill!.width ? (pill!.width + 20) * 2 : 0));
+  const branchWidths = [...new Set([Math.max(longestChild, labelColumnWidth), template.size * 14 + 12,
+    template.size * 10 + 12, template.size * 8 + 12].map((width) => Math.max(140, Math.min(width,
+      (c.width - columnsGap * (fork.paths.length - 1)) / fork.paths.length))))];
+  for (const branchWidth of branchWidths) for (const prefixCap of [6, 8, 10, Infinity]) {
+    const builder = new Builder(c, template.edges, template.measure, template.size, template.layoutVersion, template.sourceFingerprint, template.region.mode);
+    const top = await builder.annotation(c.top);
+    if (top === undefined) return;
+    const prefixWidths = fork.prefix.map((id) => id === questionId
+      ? Math.max(natural.get(id)!, (fork.paths.length - 1) * (branchWidth + columnsGap) + 32)
+      : Math.max(72, Math.min(natural.get(id)!, template.size * prefixCap)));
+    const usedWidth = prefixWidths.reduce((sum, width) => sum + width, 0) + (fork.prefix.length - 1) * prefixGap;
+    if (usedWidth > c.width + 0.01) continue;
+    const prefixSizes = await Promise.all(fork.prefix.map((id, index) =>
+      builder.dimensions(builder.labels.get(id)!, prefixWidths[index]!)));
+    const prefixPills = await Promise.all(fork.prefixEdges.map((edge) => builder.pillSize(edge, prefixGap + 100)));
+    const paths = await Promise.all(fork.paths.map(async (path) => ({
+      nodes: await Promise.all(path.nodes.map((id) => builder.dimensions(builder.labels.get(id)!, branchWidth))),
+      pills: await Promise.all(path.edges.map((edge) => builder.pillSize(edge, branchWidth / 2 - 20))),
+    })));
+    if (prefixSizes.some((size) => !size) || prefixPills.some((size) => !size)
+      || paths.some((path) => path.nodes.some((size) => !size) || path.pills.some((size) => !size))) continue;
+    const prefixHeight = Math.max(...prefixSizes.map((size) => size!.height));
+    const captionHeight = Math.max(0, ...prefixPills.map((pill, index) => fork.prefixEdges[index]!.label ? pill!.height + 8 : 0));
+    const branchGap = Math.max(28, ...paths.map((path) => path.pills[0]!.height + 6));
+    const branchTop = top + prefixHeight + captionHeight + branchGap;
+    const bottom = branchTop + Math.max(...paths.map((path) => path.nodes.reduce((sum, size) => sum + size!.height, 0)
+      + path.pills.slice(1).reduce((sum, pill) => sum + Math.max(28, pill!.height + 6), 0)));
+    if (bottom > c.top + c.height + 0.01) continue;
+    const questionLeft = c.left + prefixWidths.slice(0, -1).reduce((sum, width) => sum + width + prefixGap, 0);
+    const axis = questionLeft + prefixWidths.at(-1)! / 2;
+    const branchSpan = fork.paths.length * branchWidth + (fork.paths.length - 1) * columnsGap;
+    const origin = axis - branchSpan / 2;
+    if (origin < c.left || origin + branchSpan > c.left + c.width) continue;
+    let x = c.left;
+    const boxes = fork.prefix.map((id, index) => {
+      const size = prefixSizes[index]!, box = { left: x, top: top + (prefixHeight - size.height) / 2, ...size };
+      builder.node(id, box, id === questionId); x += size.width + prefixGap; return box;
+    });
+    for (const [index, edge] of fork.prefixEdges.entries()) {
+      const from = boxes[index]!, to = boxes[index + 1]!, pill = prefixPills[index]!;
+      builder.line(edge, [from.left + from.width, top + prefixHeight / 2], [to.left, top + prefixHeight / 2]);
+      if (edge.label) builder.pill(edge, { left: (from.left + from.width + to.left - pill.width) / 2,
+        top: top + prefixHeight + 8, ...pill });
+    }
+    for (const [pathIndex, path] of fork.paths.entries()) {
+      const measured = paths[pathIndex]!, left = origin + pathIndex * (branchWidth + columnsGap), lane = left + branchWidth / 2;
+      let y = branchTop, previous = boxes.at(-1)!;
+      for (const [index, id] of path.nodes.entries()) {
+        const box = { left, top: y, ...measured.nodes[index]! }, edge = path.edges[index]!, pill = measured.pills[index]!;
+        builder.node(id, box);
+        builder.line(edge, [lane, previous.top + previous.height], [lane, box.top]);
+        if (edge.label) builder.pill(edge, { left: lane + 10, top: (previous.top + previous.height + box.top - pill.height) / 2, ...pill });
+        previous = box;
+        y += box.height + (index < path.nodes.length - 1 ? Math.max(28, measured.pills[index + 1]!.height + 6) : 0);
+      }
+    }
+    const result = builder.finish();
+    if (result) return result;
+  }
+  return;
 }
 
 async function graphicalDecision(builder: Builder, fork: Fork, retainOverflow: boolean): Promise<GraphicalRelationshipResult | undefined> {
@@ -226,12 +326,12 @@ async function graphicalDecision(builder: Builder, fork: Fork, retainOverflow: b
   if (!questionSize || prefixSizes.some((item) => !item) || prefixPills.some((item) => !item)
     || paths.some((path) => path.nodes.some((item) => !item) || path.pills.some((item) => !item))) return;
   const prefixHeight = Math.max(0, ...prefixSizes.map((item) => item!.height));
-  const prefixBand = prefix.length ? Math.max(18, ...prefixPills.map((pill) => pill!.height)) + 6 : 0;
+  const prefixBand = prefix.length ? Math.max(28, ...prefixPills.map((pill) => pill!.height + 6)) : 0;
   const questionTop = top + prefixHeight + prefixBand;
-  const branchGap = Math.max(18, ...paths.map((path) => path.pills[0]!.height)) + 6;
+  const branchGap = Math.max(28, ...paths.map((path) => path.pills[0]!.height + 6));
   const branchTop = questionTop + questionSize.height + branchGap;
   const pathHeights = paths.map((path) => path.nodes.reduce((sum, item) => sum + item!.height, 0)
-    + path.pills.slice(1).reduce((sum, pill) => sum + Math.max(18, pill!.height) + 6, 0));
+    + path.pills.slice(1).reduce((sum, pill) => sum + Math.max(28, pill!.height + 6), 0));
   const bottom = branchTop + Math.max(...pathHeights);
   if (!retainOverflow && bottom > c.top + c.height + 0.5) return;
   let x = c.left;
@@ -263,7 +363,7 @@ async function graphicalDecision(builder: Builder, fork: Fork, retainOverflow: b
     for (const [index, id] of path.nodes.entries()) {
       const box = { left, top: y, ...measured.nodes[index]! };
       boxes.push(box); builder.node(id, box);
-      y += box.height + (index < path.nodes.length - 1 ? Math.max(18, measured.pills[index + 1]!.height) + 6 : 0);
+      y += box.height + (index < path.nodes.length - 1 ? Math.max(28, measured.pills[index + 1]!.height + 6) : 0);
     }
     for (const [index, edge] of path.edges.entries()) {
       const to = boxes[index]!, previous = boxes[index - 1];
@@ -284,7 +384,9 @@ export async function compileGraphicalRelationship(component: DiagramComponent, 
 ): Promise<GraphicalRelationshipResult | undefined> {
   const order = chainOrder(component, edges), fork = order ? undefined : forkPaths(component, edges);
   if (!order && !fork) return;
-  const builder = new Builder(component, edges, measure, options.nodeFontSize, options.layoutVersion, options.sourceFingerprint,
+  const createBuilder = () => new Builder(component, edges, measure, options.nodeFontSize, options.layoutVersion, options.sourceFingerprint,
     order ? 'steps' : 'decision-table');
-  return order ? graphicalChain(builder, order, !!options.retainOverflow) : graphicalDecision(builder, fork!, !!options.retainOverflow);
+  if (order) return graphicalChain(createBuilder(), order, !!options.retainOverflow);
+  const inline = await graphicalInlineDecision(createBuilder(), fork!);
+  return inline ?? graphicalDecision(createBuilder(), fork!, !!options.retainOverflow);
 }

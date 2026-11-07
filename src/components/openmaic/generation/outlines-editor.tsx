@@ -27,6 +27,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@openmaic/components/ui
 import { useI18n } from '@openmaic/lib/hooks/use-i18n';
 import { cn } from '@openmaic/lib/utils';
 import type { SceneOutline } from '@openmaic/lib/types/generation';
+import { projectPageDisplayGroups, removePageDisplayPoint } from '@/lib/course-design/page-display-groups';
 import type { WidgetType } from '@openmaic/lib/types/widgets';
 import { changeOutlineType } from '@openmaic/lib/generation/outline-type';
 import { countBlockingOutlines, validateOutline } from '@openmaic/lib/edit/content-validation';
@@ -658,13 +659,17 @@ function SceneRow({
     const trimmed = raw.trim();
     if (!trimmed) return;
     const next = [...(outline.keyPoints ?? []), trimmed];
-    onUpdate({ keyPoints: next });
+    const displayGroups = outline.displayGroups ? [...outline.displayGroups, { kind: 'statement' as const, text: trimmed }] : undefined;
+    onUpdate({ keyPoints: displayGroups ? projectPageDisplayGroups(displayGroups) : next,
+      ...(displayGroups ? { displayGroups } : {}) });
     onKeyPointDraftChange('');
   };
 
   const removeKeyPoint = (idx: number) => {
     const next = (outline.keyPoints ?? []).filter((_, i) => i !== idx);
-    onUpdate({ keyPoints: next });
+    const displayGroups = outline.displayGroups ? removePageDisplayPoint(outline.displayGroups, idx) : undefined;
+    onUpdate({ keyPoints: displayGroups ? projectPageDisplayGroups(displayGroups) : next,
+      ...(displayGroups ? { displayGroups: displayGroups.length ? displayGroups : undefined } : {}) });
   };
 
   const handleKeyPointKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {

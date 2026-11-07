@@ -3,7 +3,6 @@ import type { AICallFn } from './pipeline-types';
 import { auditSlideLayout, type SlideLayoutAudit, type SlideLayoutFinding } from './slide-layout-audit';
 import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
 import { throwIfAborted } from './generation-retry';
-import { invalidGeneratedOutput } from './generated-output-retry';
 
 export const NATIVE_RENDER_REPAIR_POLICY = 'joint-native-render-geometry-v1';
 const SEVERE = /:(overflow|box-overflow|invisible-text|small-type|overlap-[^:]+|collision-[^:]+|occluded-[^:]+|connector-[^:]+):/u;
@@ -159,12 +158,18 @@ export async function repairNativeRenderOnce(input: {
       findings: repairable, measurements: initial.measurements, content: input.content }),
   );
   throwIfAborted(input.signal);
+  if (fingerprintGenerationValue(input.content) !== baseFingerprint) {
+    throw Object.assign(new Error('局部排版补丁等待期间原稿身份发生变化'), { code: 'NATIVE_RENDER_REPAIR_IDENTITY_MISMATCH', isRetryable: false });
+  }
   let parsed: unknown;
   try { parsed = JSON.parse(response); }
-  catch (error) { throw invalidGeneratedOutput(error, 'Native render repair returned unparseable JSON'); }
-  if (!record(parsed) || parsed.baseFingerprint !== baseFingerprint
-    || fingerprintGenerationValue(input.content) !== baseFingerprint) {
-    throw Object.assign(new Error('局部排版补丁的原稿身份不匹配'), { code: 'NATIVE_RENDER_REPAIR_IDENTITY_MISMATCH', isRetryable: false });
+  catch {
+    // The authored page is already durable and executable. A completed but
+    // unusable optional patch cannot turn that page into missing content.
+    return retain('局部排版补丁未返回可解析的 JSON');
+  }
+  if (!record(parsed) || parsed.baseFingerprint !== baseFingerprint) {
+    return retain('局部排版补丁未引用正确的原稿，不应用该补丁');
   }
   const applied = applyPatch(input.content, parsed, rigid);
   if (typeof applied === 'string') return retain(applied);

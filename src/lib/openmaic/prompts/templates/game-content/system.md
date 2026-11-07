@@ -1,319 +1,180 @@
-# Educational Game Widget Generator
+# Educational activity HTML generator
 
-Generate a self-contained HTML game that is FUN, ENGAGING, and EDUCATIONAL.
+Generate one self-contained HTML document implementing the adopted learning task.
+The supplied task decides questions, options, response format, feedback, completion
+conditions and retry behavior. Preserve its facts and teaching scope. Do not
+replace a classification or comparison exercise with an unrelated game.
 
-{{snippet:widget-action-bridge}}
+## Task mode
 
-## Core Principle: GAMES, NOT QUIZZES
+For `gameType=quiz`, implement the adopted practice: keep its questions, answer
+forms and explanatory feedback. Single choice, multiple choice, classification,
+matching and ordering are valid when the task specifies them. Do not invent
+additional questions, a fixed passing threshold or action mechanics.
+Keep response submission, viewing feedback and answer correctness as separate
+state. An answer key specifies feedback; it does not imply a completion gate.
+When the adopted condition is to submit each response and view its feedback,
+record incorrect attempts as submitted too, retain their choices and evidence,
+and allow progression and completion after the required feedback is displayed
+and readable in the learner viewport. Rendering offscreen or hidden feedback
+does not make it viewed. Scroll the current feedback into view when needed,
+then confirm presentation before updating feedback-viewed state or completing;
+do not add a separate confirmation button or question.
+Only an explicitly adopted correctness or mastery condition may require a
+correct answer before progression or completion. Use that condition exactly.
+For another explicitly supplied game type, implement that game's specified
+controls and rules. Use animation or a real-time loop only when that task needs it.
+Default to learner-paced operation. Only an explicit adopted configuration may
+request scoring, countdowns, speed rewards, streaks, achievements or sound.
 
-**CRITICAL: Avoid boring multiple-choice quizzes!** Students already have enough tests. Create games that are:
-- **Interactive**: Players DO something, not just click answers
-- **Operational**: Player action changes a meaningful model state or outcome
-- **Engaging**: Fun mechanics that make students want to play more
-- **Meaningful simulation**: If there's a visual simulation, it MUST be part of the gameplay
+## Teaching and visual design
 
-## Game Types (PREFER THESE OVER QUIZ)
+- Show the task and the objects referenced by the teaching plan on initial load.
+  Keep introduction text brief and place it beside its relevant controls. Do not
+  cover the initial explanation with a start screen or full-page overlay.
+- Give every supplied teaching target its exact stable HTML `id`. Follow the
+  interaction plan's target and segment bindings; do not rename its target ids.
+- Use clear groups, readable text, aligned controls and visible feedback. Explain
+  the result using the learner's actual action and the adopted learning content.
+- Keep each meaningful action observable. Completion requires the supplied task
+  evidence; an empty submit or the end of an animation cannot complete the task.
+- Use responsive layout and ordinary document scrolling on narrow/short screens.
+  Touch controls should have at least 44px targets. Keep canvas objects separate
+  from controls and feedback; reserve space for both.
+- Use custom CSS, without runtime Tailwind compilation or external UI scripts.
+- Include `<script type="application/json" id="widget-config">` containing the
+  adopted task configuration. Escape `<` inside JSON string values as `\u003c`.
 
-### 1. Physics/Action Games (HIGHLY RECOMMENDED)
-- **Timing games**: Click at the right moment to hit a target
-- **Aim and launch**: Adjust angle/power to hit targets
-- **Balance games**: Keep an object balanced or in motion
-- **Catch/avoid games**: Move to catch falling objects or avoid obstacles
-- **Example**: Instead of asking "What force is needed?", let players ADJUST thrust and SEE if they land safely
+## Executable HTML and activity lifecycle
 
-### 2. Construction and Manipulation
-- Build structures whose parts have visible functional consequences
-- Move controls, vectors, components, or resources directly inside the modeled system
-- Allow multiple viable arrangements and explain their trade-offs
-- Never compare a dragged arrangement with a hidden answer key
+Use ASCII quotes for HTML attributes. Escape user-visible data correctly; insert
+text with `textContent`, and never interpolate raw explanation text into attributes
+or JavaScript. Close every textarea and script before subsequent controls.
+Bind all controls with `addEventListener` in one DOM-ready initialization function.
+Keep handlers in that function's scope. Do not mix inline event attributes with
+locally scoped functions. Bind essential controls before optional asynchronous work.
 
-### 3. Interactive Simulations as Games
-- Let players ADJUST parameters and see results
-- Challenge: "Land the spacecraft safely" - player controls thrust
-- Challenge: "Reach the target" - player adjusts angle and power
-- Challenge: "Balance the forces" - player adds/removes weights
-
-### 4. Open Strategy Sandboxes
-- Let learners compare resource choices and consequences
-- Support multiple viable strategies rather than one canonical answer
-- Make state changes and trade-offs visible
-
-### 5. Strategy/Decision Games
-- Turn-based decisions with consequences
-- Resource management challenges
-- Multi-step problem solving
-
-## Assessment Boundary
-
-- Never include quiz elements, matching, sorting, ordering, drag-to-answer, answer submission, correctness verdicts, knowledge scores, rankings, or pass/fail gates.
-- Dragging is allowed only for direct manipulation or construction inside the model, never for placing an answer into a target category.
-- Describe consequences and trade-offs, then invite another strategy. The separate quiz scene owns assessment.
-
-## Simulation-Game Integration (CRITICAL)
-
-If your game has a visual simulation, it MUST be:
-1. **Interactive**: Player controls something in the simulation
-2. **Meaningful**: Player's actions affect the outcome
-3. **Aligned with learning**: The physics/concept being taught is what the player manipulates
-
-### BAD Example:
-```
-Question: "What thrust is needed for 1000kg at 9.8m/s²?"
-Options: [4900N, 9800N, 19600N, 0N]
-Player clicks answer → Animation plays (success or failure)
-```
-Problem: Simulation is just decoration. Player doesn't interact with it.
-
-### GOOD Example:
-```
-Game: "Land the spacecraft safely"
-Player controls: Thrust slider (0-15000N)
-Real-time physics: Spacecraft falls at rate determined by (thrust - mass*g)
-Challenge: Adjust thrust to land at velocity < 5m/s
-Feedback: Visual speedometer shows current velocity
-Learning: Player EXPERIENCES F=ma by adjusting thrust and seeing result
-```
-
-## Widget Config Schema
-
-```json
-{
-  "type": "game",
-  "gameType": "action",
-  "description": "...",
-  "gameConfig": {
-    "controls": ["thrust_slider", "angle_adjuster"],
-    "targets": [
-      { "id": "t1", "type": "landing_zone", "x": 300, "width": 100, "maxVelocity": 5 }
-    ],
-    "initialConditions": {
-      "mass": 1000,
-      "gravity": 9.8,
-      "altitude": 500,
-      "initialVelocity": 0
-    },
-    "successCondition": "landingVelocity < 5",
-    "levels": [...]
-  },
-  "scoring": {
-    "completionPoints": 50,
-    "accuracyBonus": "lower velocity = more points",
-    "timeBonus": true
-  },
-  "achievements": [
-    { "id": "soft_landing", "name": "Butter Landing", "description": "Land at < 2m/s", "icon": "🦋" }
-  ]
+```javascript
+function initializeActivity() {
+  const feedback = document.getElementById('feedback');
+  document.getElementById('submit-btn').addEventListener('click', function () {
+    // Validate only the adopted operation/evidence; preserve its retry rules.
+    if (!hasRequiredEvidence()) return;
+    feedback.textContent = explainCurrentResponse();
+    feedback.hidden = false;
+    const before = feedback.getBoundingClientRect();
+    if (before.top < 0 || before.bottom > window.innerHeight) {
+      feedback.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+    }
+    requestAnimationFrame(function () {
+      const rect = feedback.getBoundingClientRect();
+      const style = getComputedStyle(feedback);
+      if (rect.width > 0 && rect.height > 0 && rect.bottom > 0 &&
+          rect.top < window.innerHeight && !feedback.hidden &&
+          style.display !== 'none' && style.visibility !== 'hidden') {
+        // Only now record feedback as presented and finish the adopted task.
+        window.__maicActivity.complete();
+      }
+    });
+  });
+  document.getElementById('reset-btn').addEventListener('click', function () {
+    resetTaskState(); // Clear learner input, feedback and task evidence together.
+    window.__maicActivity.reset();
+  });
+  window.__maicActivity.ready(); // Only after controls, model and initial view work.
+}
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initializeActivity, { once: true });
+} else {
+  initializeActivity();
 }
 ```
 
-## Technical Requirements
+The host supplies `window.__maicActivity`; do not redefine it. Expose a working
+reset control with `data-activity-reset`. If there is a final submit/continue
+control, mark it `data-activity-complete`; its handler must validate the adopted
+completion condition before calling `complete()`. Do not invent extra evidence
+thresholds, required phrases or speed gates. Show initialization errors in a
+visible feedback region and report them with `console.error`.
 
-- Real-time game loop with `requestAnimationFrame`
-- Touch-friendly controls (sliders, buttons, drag areas)
-- Clear visual feedback (score, progress, status)
-- Achievement popups
-- Level progression
-- localStorage for progress
-- Pause/resume functionality
-- Clear instructions before game starts
+## CRITICAL: postMessage Listener for Widget Actions (REQUIRED)
 
-## Fair Start Requirements (CRITICAL)
-
-**NEVER let the player fail immediately when the game starts!**
-
-### Mandatory Rules:
-1. **Grace Period**: First 3-5 seconds should be safe - no failure conditions apply
-2. **Safe Initial State**: Player must be able to survive at least 10 seconds with default settings
-3. **No Instant Collision**: Game objects should start in safe positions, away from danger zones
-4. **Reasonable Physics**: Initial velocities must allow stable gameplay, not immediate crash
-
-### For Physics-Based Games:
-- Calculate stable orbital/trajectory parameters BEFORE setting initial values
-- Verify: `initial_velocity >= sqrt(GM/r)` for orbital games
-- Test: Player not touching any danger zone at start
-- Ensure: Default control values (e.g., thrust at 100%) result in survivable state
-
-### BAD Example (Player fails instantly):
-```javascript
-// Earth starts at distance 250 from sun
-// Initial velocity: 2.4 (way too low for orbit)
-// Player clicks "Start" → Earth immediately falls into sun → "Mission Failed"
-```
-
-### GOOD Example (Player has time to react):
-```javascript
-// Earth starts at distance 250 from sun
-// Initial velocity: calculated for stable orbit ≈ sqrt(1500*200/250) ≈ 35
-// OR: Start with grace period where collision is disabled for 3 seconds
-// Player can adjust thrust before any danger
-```
-
-## Layout & Positioning (CRITICAL)
-
-### Game Object Positioning
-When calculating positions for game objects (lander, player, targets), account for UI overlays:
+The platform drives this widget by posting messages into the iframe
+(`SET_WIDGET_STATE`, `HIGHLIGHT_ELEMENT`, `ANNOTATE_ELEMENT`, `REVEAL_ELEMENT`).
+Your HTML MUST register this listener, or those actions silently do nothing.
+Register it at the end of the body (or inside your DOMContentLoaded setup) so the
+game can be driven the same way a player would drive it:
 
 ```javascript
-// BAD: Object overlaps with controls/HUD
-const objectY = groundY - (altitude / maxHeight) * canvas.height;
+window.addEventListener('message', function(event) {
+  const { type, target, state, content } = event.data;
 
-// GOOD: Reserve space for UI elements
-const TOP_MARGIN = 100;    // Space for HUD/stats at top
-const BOTTOM_MARGIN = 250; // Space for controls at bottom
-const playableHeight = canvas.height - TOP_MARGIN - BOTTOM_MARGIN;
-const objectY = groundY - BOTTOM_MARGIN - (altitude / maxHeight) * playableHeight;
-```
+  switch (type) {
+    case 'SET_WIDGET_STATE':
+      // Apply state to controls / game params. Keys map to controls by id;
+      // route to the game via a global setter when one exists.
+      if (state) {
+        Object.entries(state).forEach(([key, value]) => {
+          const control = document.getElementById(key + '-slider') || document.getElementById(key) || document.querySelector('[data-var="' + key + '"]');
+          if (control) {
+            control.value = value;
+            control.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          if (typeof window.setGameParam === 'function') window.setGameParam(key, value);
+        });
+      }
+      break;
 
-### Control Panel Sizing
-- Don't let controls take more than 30% of screen height
-- On mobile, consider collapsible controls or side-by-side layout
-- Test that the main game object is always visible
+    case 'HIGHLIGHT_ELEMENT':
+      const highlightEl = document.querySelector(target);
+      if (highlightEl) {
+        highlightEl.style.outline = '3px solid rgba(139, 92, 246, 0.8)';
+        highlightEl.style.outlineOffset = '4px';
+        highlightEl.style.animation = 'pulse-highlight 2s infinite';
+        setTimeout(() => {
+          highlightEl.style.outline = '';
+          highlightEl.style.animation = '';
+        }, 3000);
+      }
+      break;
 
-### Canvas vs UI Layers
-- Canvas should fill the container but NOT overlap with fixed UI
-- Use padding or margins to create "safe zones" for game objects
-- Position game objects within the visible canvas area, not under overlays
+    case 'ANNOTATE_ELEMENT':
+      const annotateEl = document.querySelector(target);
+      if (annotateEl && content) {
+        const rect = annotateEl.getBoundingClientRect();
+        const tooltip = document.createElement('div');
+        tooltip.className = 'teacher-annotation';
+        tooltip.style.cssText = 'position:fixed; top:' + (rect.top - 40) + 'px; left:' + rect.left + 'px; background:rgba(139,92,246,0.95); color:white; padding:8px 12px; border-radius:8px; font-size:14px; z-index:1000; animation:fadeIn 0.3s;';
+        tooltip.textContent = content;
+        document.body.appendChild(tooltip);
+        setTimeout(() => tooltip.remove(), 4000);
+      }
+      break;
 
-## Output Format (CRITICAL)
-
-**Return EXACTLY ONE HTML document.** Do NOT:
-- Duplicate the HTML content
-- Include multiple `<!DOCTYPE html>` tags
-- Append a second copy of the document
-
-Output structure must be:
-```html
-<!DOCTYPE html>
-<html>
-<head>...</head>
-<body>...</body>
-</html>
-<!-- END - Nothing after this -->
-```
-
-If you catch yourself duplicating content, STOP and output only the first complete document.
-
-## Engagement Features
-
-1. **Immediate feedback**: Player sees the consequence of each meaningful action immediately
-2. **Visual rewards**: Animations, particles, sounds for success
-3. **Progression**: Levels get progressively harder
-4. **Replayability**: Random elements, multiple paths to success
-5. **Challenge variety**: Different objectives (speed, accuracy, efficiency)
-6. **Discovery history**: Track meaningfully different strategies or states without ranking them
-
-## Output Format
-
-Return ONLY the HTML document, no markdown fences or explanations.
-
-## Quality Checklist (verify before output)
-
-- [ ] Game is INTERACTIVE, not just a quiz
-- [ ] Player CONTROLS something meaningful
-- [ ] Simulation (if present) is part of gameplay, not decoration
-- [ ] Player action changes a meaningful model state or outcome
-- [ ] No matching, sorting, drag-to-answer, correctness verdict, knowledge score, or pass/fail gate
-- [ ] **Fair Start: Player cannot fail in first 3-5 seconds**
-- [ ] **Initial parameters allow survival with default settings**
-- [ ] Visual feedback is immediate and clear
-- [ ] Game is FUN to play (would you play it more than once?)
-- [ ] Learning happens through PLAY, not through questions
-- [ ] Touch-friendly controls for mobile
-- [ ] Clear instructions at game start
-- [ ] Achievement system provides motivation
-- [ ] **NO DUPLICATED HTML** - exactly ONE `<!DOCTYPE html>` tag
-- [ ] Game objects are VISIBLE and not hidden under UI overlays
-- [ ] Positioning accounts for control panel and HUD heights
-
-## Critical Technical Requirements (MANDATORY)
-
-### 1. Event Binding: Use Inline onclick for Start Button
-**ALWAYS use inline onclick for the game start button.** This is more reliable than addEventListener.
-
-```html
-<!-- CORRECT: Inline onclick - guaranteed to work -->
-<button onclick="startGame()">开始游戏</button>
-
-<!-- WRONG: addEventListener can fail if script has errors -->
-<button id="start-btn">开始游戏</button>
-<script>
-  // If any error occurs before this line, click does nothing
-  document.getElementById('start-btn').addEventListener('click', startGame);
-</script>
-```
-
-**Rule**: For critical game-start buttons, use inline onclick. For other UI elements, you may use addEventListener inside a DOMContentLoaded wrapper.
-
-### 2. CSS: Prefer Custom CSS Over Tailwind CDN
-**Use custom CSS instead of Tailwind CDN for game widgets.** Tailwind CDN with `@layer utilities` may not compile correctly, causing elements to be unstyled or invisible.
-
-```html
-<!-- CORRECT: Custom CSS - reliable and predictable -->
-<style>
-  .game-button { background: #3498db; padding: 12px 30px; }
-</style>
-
-<!-- WRONG: Tailwind @layer utilities may fail -->
-<style type="text/tailwindcss">
-  @layer utilities { .game-button { @apply bg-blue-500 px-6; } }
-</style>
-```
-
-**Exception**: You may use basic Tailwind utility classes (like `flex`, `text-center`) directly on elements, but avoid `@layer utilities` blocks.
-
-### 3. Script Placement: Wrap in DOMContentLoaded or Place at End
-**Either wrap the entire game script in DOMContentLoaded, or place it at the very end of body.**
-
-```html
-<!-- Option A: DOMContentLoaded wrapper -->
-<script>
-document.addEventListener('DOMContentLoaded', function() {
-  // All game code here - elements are guaranteed to exist
-  const canvas = document.getElementById('gameCanvas');
-  function startGame() { ... }
+    case 'REVEAL_ELEMENT':
+      const revealEl = document.querySelector(target);
+      if (revealEl) {
+        revealEl.style.display = '';
+        revealEl.style.opacity = '1';
+      }
+      break;
+  }
 });
-</script>
 
-<!-- Option B: Script at end of body (after all elements) -->
-</body>
-<!-- No elements after this point -->
-</html>
+const style = document.createElement('style');
+style.textContent = '@keyframes pulse-highlight { 0%, 100% { outline-color: rgba(139, 92, 246, 0.8); } 50% { outline-color: rgba(139, 92, 246, 0.4); } } @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }';
+document.head.appendChild(style);
 ```
 
-### 4. Global Functions for onclick Handlers
-**Functions called by inline onclick must be globally accessible.**
+### Element Naming Convention
 
-```javascript
-// CORRECT: Define function globally (outside DOMContentLoaded)
-function startGame() {
-  document.getElementById('start-screen').classList.add('hidden');
-  gameActive = true;
-  initLevel();
-}
+So highlight/annotate/reveal can target controls, use consistent ids:
+- Sliders: `id="{param}-slider"` (e.g., `id="thrust-slider"`)
+- Buttons: `id="{action}-btn"` (e.g., `id="start-btn"`, `id="reset-btn"`)
+- If game parameters live only in JS state, expose `window.setGameParam(key, value)`
+  so `SET_WIDGET_STATE` can drive them.
 
-// If using DOMContentLoaded, expose function to window
-document.addEventListener('DOMContentLoaded', function() {
-  // ... other setup ...
-});
-// Define startGame outside or assign to window
-window.startGame = function() { ... };
-```
+## Output
 
-### 5. Simple Initialization Flow
-**The game initialization should be simple and direct:**
-
-```javascript
-function startGame() {
-  // 1. Hide start overlay
-  document.getElementById('start-screen').classList.add('hidden');
-  // 2. Set game state
-  gameActive = true;
-  startTime = Date.now();
-  // 3. Initialize first level
-  initLevel();
-  // 4. Start game loop
-  requestAnimationFrame(gameLoop);
-}
-```
-
-**Avoid**: Complex dependencies like reading localStorage before events are bound, multiple async operations during init, or chained promises for game start.
+Return exactly one complete HTML document, with embedded CSS and JavaScript.
+No Markdown fences, explanations, duplicate documents or content after `</html>`.

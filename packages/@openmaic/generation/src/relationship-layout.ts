@@ -5,7 +5,7 @@ import type { TextMeasure } from './text-layout-compiler.js';
 import { compileGraphicalRelationship } from './relationship-graphical.js';
 
 /** Included in page/cache fingerprints when the relationship projection changes. */
-export const RELATIONSHIP_LAYOUT_VERSION = 'measured-relations-v2' as const;
+export const RELATIONSHIP_LAYOUT_VERSION = 'measured-relations-v6' as const;
 
 export interface RelationshipEdge { id: string; from: string; to: string; label?: string }
 type Region = RelationshipPresentation['regions'][number];
@@ -37,7 +37,8 @@ export function relationshipSourceFingerprint(plan: DiagramPlan): string {
       .filter(([, item]) => item !== undefined).sort(([first], [second]) => first.localeCompare(second))
       .map(([key, item]) => [key, canonical(item)])) : value;
   const source = JSON.stringify(canonical({ topology: plan.topology, nodes: plan.nodes, edges: plan.edges,
-    sequenceGroups: plan.sequenceGroups, graphGroups: plan.graphGroups, annotation: plan.annotation }));
+    sequenceGroups: plan.sequenceGroups, graphGroups: plan.graphGroups, annotation: plan.annotation,
+    ...(plan.rendering ? { rendering: plan.rendering } : {}) }));
   let hash = 0x811c9dc5;
   for (const char of source) { hash ^= char.charCodeAt(0); hash = Math.imul(hash, 0x01000193); }
   return `relations-v1-${(hash >>> 0).toString(16).padStart(8, '0')}`;
@@ -67,7 +68,7 @@ export function diagramRelationshipPresentation(
   const known = new Set(elements.map((element) => element.id));
   value.elementIds = [...known];
   for (const node of component.nodes) value.nodeElementIds[node.id] = [
-    `${component.id}-node-${node.id}`, `${component.id}-number-${node.id}`,
+    `${component.id}-node-${node.id}`, `${component.id}-node-label-${node.id}`, `${component.id}-number-${node.id}`,
   ].filter((id) => known.has(id));
   for (const [index, edge] of edges.entries()) value.edgeElementIds[edge.id] = [
     `${component.id}-edge-${index}`, `${component.id}-edge-label-${index}`,
@@ -197,17 +198,32 @@ function totalHeight(rows: MeasuredRow[]): number {
  * typography, or grouped relation panels. No fixed grid bypasses fit checks. */
 export async function compileRelationshipAlternative(
   component: DiagramComponent, edges: readonly RelationshipEdge[], textMeasure: TextMeasure,
-  options: { nodeFontSize?: number; allowPhases: boolean; retainOverflow?: boolean },
+  options: { nodeFontSize?: number; allowPhases: boolean; retainOverflow?: boolean; allowFontReduction?: boolean },
 ): Promise<LayoutResult> {
+  if (component.rendering === 'directed-segment') {
+    throw new RelationshipLayoutError('the adopted directed segment cannot be replaced by relationship cards or prose');
+  }
   const size = options.nodeFontSize ?? 20;
   if (!Number.isFinite(size) || size <= 0) throw new Error('Relationship node font size must be finite and positive');
-  const sizes = [...new Set([size, ...[18, 16].filter((candidate) => candidate < size)])];
+  const sizes = [...new Set([size, ...(options.allowFontReduction === false ? [] : [18, 16].filter((candidate) => candidate < size))])];
   let measured: MeasuredRow[] | undefined;
   for (const fontSize of sizes) {
     const graphic = await compileGraphicalRelationship(component, edges, textMeasure, {
       nodeFontSize: fontSize, layoutVersion: RELATIONSHIP_LAYOUT_VERSION, sourceFingerprint: relationshipSourceFingerprint(component),
     });
     if (graphic) return graphic;
+  }
+  // Capacity cannot turn a relationship into hidden frames or prose rows.
+  // Only an explicit teaching progression may use that historical projection.
+  if (!options.allowPhases || component.presentationMode !== 'teaching-steps') {
+    if (options.retainOverflow) {
+      const graphic = await compileGraphicalRelationship(component, edges, textMeasure, {
+        nodeFontSize: size, layoutVersion: RELATIONSHIP_LAYOUT_VERSION,
+        sourceFingerprint: relationshipSourceFingerprint(component), retainOverflow: true,
+      });
+      if (graphic) return graphic;
+    }
+    throw new RelationshipLayoutError('complete static graphical relationship does not fit the allocated region');
   }
   const heading = annotationRows(component), mode = 'relation-table';
   for (const fontSize of sizes) {

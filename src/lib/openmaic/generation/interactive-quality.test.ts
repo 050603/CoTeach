@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { auditInteractiveHtml, findInteractiveRuntimeContractIssues } from './interactive-quality';
-import { forwardedActivitySignals } from './interactive-lifecycle-contract';
+import { forwardedActivitySignals, inspectInteractiveLifecycle } from './interactive-lifecycle-contract';
 
 describe('interactive HTML quality audit', () => {
   it('rejects a clickable information page without a learning activity contract', () => {
@@ -54,6 +54,139 @@ describe('interactive HTML quality audit', () => {
   });
 });
 
+describe('lexically bound activity API calls', () => {
+  const calls = `api.ready(); api.complete({responses: {reason: '学生依据'}}); api.reset();`;
+  const signals = (source: string) => inspectInteractiveLifecycle(`<script>${source}</script>`).signals;
+
+  it.each(['const', 'let', 'var'])('recognizes an unchanged %s host binding captured by DOM callbacks', keyword => {
+    const source = `function initialize() {
+      try {
+        ${keyword} api = window.__maicActivity;
+        window.setGameParam = function () {};
+        submit.addEventListener('click', function () {
+          if (api && typeof api.complete === 'function') api.complete({responses: {reason: '可育'}});
+        });
+        reset.addEventListener('click', () => { if (api && typeof api.reset === 'function') api.reset(); });
+        if (api && typeof api.ready === 'function') api.ready();
+      } catch (error) { showVisibleError(error); }
+    }
+    document.addEventListener('DOMContentLoaded', initialize);`;
+    expect(signals(source)).toEqual(new Set(['complete', 'reset', 'ready']));
+    expect(findInteractiveRuntimeContractIssues(`<script>${source}</script>`, { requireReady: true })).toEqual([]);
+  });
+
+  it('resolves var in its function and let in its block, including captured callbacks', () => {
+    expect(signals(`function start() {
+      try { var api = window.__maicActivity; } catch (error) { report(error); }
+      button.addEventListener('click', () => { ${calls} });
+    }`)).toEqual(new Set(['ready', 'complete', 'reset']));
+    expect(signals(`{ let api = window.__maicActivity; const run = () => { ${calls} }; }`))
+      .toEqual(new Set(['ready', 'complete', 'reset']));
+    expect(signals(`{ let api = window.__maicActivity; } ${calls}`)).toEqual(new Set());
+  });
+
+  it('keeps independent bindings separate instead of rejecting every reused identifier', () => {
+    expect(signals(`function one() { const api = window.__maicActivity; api.ready(); }
+      function two() { const api = window.__maicActivity; api.complete(); api.reset(); }
+      function unrelated(api) { api.other(); }`)).toEqual(new Set(['ready', 'complete', 'reset']));
+    expect(signals(`const api = window.__maicActivity;
+      function unrelated(api) { api = other; }
+      ${calls}`)).toEqual(new Set(['ready', 'complete', 'reset']));
+  });
+
+  it('resolves unchanged alias chains while rejecting cycles and mutations of their source', () => {
+    expect(signals(`const activity = window['__maicActivity']; const api = activity; ${calls}`))
+      .toEqual(new Set(['ready', 'complete', 'reset']));
+    expect(signals(`let activity = window.__maicActivity; const api = activity; activity = other; ${calls}`))
+      .toEqual(new Set());
+    expect(signals(`const activity = api; const api = activity; ${calls}`)).toEqual(new Set());
+  });
+
+  it('resolves pure lexical host getters captured by lifecycle callbacks', () => {
+    const source = `function getApi() { return window.__maicActivity || null; }
+      function initialize() {
+        function finish(responses) { var api = getApi(); if (api) api.complete({responses}); }
+        reset.addEventListener('click', function () { var api = getApi(); if (api) api.reset(); });
+        var apiReady = getApi(); if (apiReady) apiReady.ready();
+      }`;
+    expect(signals(source)).toEqual(new Set(['complete', 'reset', 'ready']));
+    expect(findInteractiveRuntimeContractIssues(`<script>${source}</script>`, { requireReady: true })).toEqual([]);
+    expect(signals(`function getApi() { return window.__maicActivity || null; }
+      getApi().ready(); getApi().complete({responses: {reason: '学生依据'}}); getApi().reset();`))
+      .toEqual(new Set(['ready', 'complete', 'reset']));
+    expect(signals(`const getApi = function () { return window.__maicActivity; }; const api = getApi(); ${calls}`))
+      .toEqual(new Set(['ready', 'complete', 'reset']));
+    for (const hostExpression of ['window.__maicActivity', 'window.__maicActivity || null', 'window.__maicActivity ?? null']) {
+      expect(signals(`const api = ${hostExpression}; ${calls}`)).toEqual(new Set(['ready', 'complete', 'reset']));
+      expect(signals(`const getApi = () => ${hostExpression}; const api = getApi(); ${calls}`))
+        .toEqual(new Set(['ready', 'complete', 'reset']));
+    }
+  });
+
+  it.each([
+    ['wrong getter host', 'function getApi() { return window.otherActivity || null; }'],
+    ['side-effecting arrow expression', 'const getApi = () => (showMessage(), window.__maicActivity);'],
+    ['arrow false fallback', 'const getApi = () => window.__maicActivity ?? other;'],
+    ['arrow shadowed host', 'function run(window) { const getApi = () => window.__maicActivity; }'],
+    ['side-effecting getter', 'function getApi() { showMessage(); return window.__maicActivity || null; }'],
+    ['different fallback', 'function getApi() { return window.__maicActivity || otherActivity; }'],
+    ['conditional getter', 'function getApi() { return condition ? window.__maicActivity : otherActivity; }'],
+    ['async getter', 'async function getApi() { return window.__maicActivity; }'],
+    ['generator getter', 'function* getApi() { return window.__maicActivity; }'],
+    ['parameterized getter', 'function getApi(window) { return window.__maicActivity; }'],
+    ['reassigned getter', 'function getApi() { return window.__maicActivity; } getApi = other;'],
+    ['duplicate getter', 'function getApi() { return window.__maicActivity; } function getApi() { return other; }'],
+  ])('does not attribute %s to the host', (_name, getter) => {
+    expect(signals(`${getter} const api = getApi(); ${calls}`)).toEqual(new Set());
+  });
+
+  it('keeps getter and host shadowing, aliases, and executable HTML boundaries strict', () => {
+    const getter = 'function getApi() { return window.__maicActivity || null; }';
+    for (const source of [
+      `${getter} function run(getApi) { const api = getApi(); ${calls} }`,
+      `function run(window) { ${getter} const api = getApi(); ${calls} }`,
+      `${getter} const api = getApi(other); ${calls}`,
+      `${getter} let api = getApi(); api = other; ${calls}`,
+      `${getter} const api = getApi(); api.complete = other; ${calls}`,
+      `${getter} const api = getApi(); window.__maicActivity = other; ${calls}`,
+      `${getter} const api = getApi(); function mutate() { getApi = other; } ${calls}`,
+      `${getter} function run() { const api = getApi(); ${calls} var getApi; }`,
+    ]) expect(signals(source)).toEqual(new Set());
+    expect(inspectInteractiveLifecycle(`<textarea><script>${getter} const api = getApi(); ${calls}</script></textarea>`).signals).toEqual(new Set());
+    expect(signals(`const quoted = ${JSON.stringify(`${getter} const api = getApi(); ${calls}`)};`)).toEqual(new Set());
+  });
+
+  it.each([
+    ['other host', `const api = window.otherActivity; ${calls}`],
+    ['shadowed host', `function run(window) { const api = window.__maicActivity; ${calls} }`],
+    ['later host declaration', `function run() { const api = window.__maicActivity; ${calls} var window; }`],
+    ['shadowed alias parameter', `const api = window.__maicActivity; function run(api) { ${calls} }`],
+    ['shadowed block binding', `const api = window.__maicActivity; { const api = other; ${calls} }`],
+    ['shadowed catch binding', `const api = window.__maicActivity; try {} catch(api) { ${calls} }`],
+    ['shadowed loop binding', `const api = window.__maicActivity; for(const api of objects) { ${calls} }`],
+    ['shadowed named class', `const api = window.__maicActivity; const c = class api { run() { ${calls} } };`],
+    ['reassigned alias', `let api = window.__maicActivity; api = other; ${calls}`],
+    ['reassigned from callback', `let api = window.__maicActivity; function change() { api = other; } ${calls}`],
+    ['destructuring reassignment', `let api = window.__maicActivity; ({api} = other); ${calls}`],
+    ['loop reassignment', `let api = window.__maicActivity; for(api of objects) {} ${calls}`],
+    ['overwritten method', `const api = window.__maicActivity; api.complete = replacement; ${calls}`],
+    ['host overwritten', `const api = window.__maicActivity; window.__maicActivity = other; ${calls}`],
+    ['duplicate var declaration', `var api = window.__maicActivity; var api = other; ${calls}`],
+    ['dynamic method', `const api = window.__maicActivity; api[method]();`],
+    ['quoted calls', `const example = ${JSON.stringify(`const api = window.__maicActivity; ${calls}`)};`],
+  ])('does not attribute %s to the activity host', (_name, source) => {
+    expect(signals(source)).toEqual(new Set());
+  });
+
+  it('uses the executable DOM tree for aliases and retains direct-call compatibility', () => {
+    expect(inspectInteractiveLifecycle(`<textarea><script>const api = window.__maicActivity; ${calls}</script></textarea>`).signals).toEqual(new Set());
+    expect(inspectInteractiveLifecycle(`<textarea placeholder="说明”><script>const api = window.__maicActivity; ${calls}</script>`).signals).toEqual(new Set());
+    expect(signals(`const executeStudentCode = new Function('return 1'); window.__maicActivity.complete();`))
+      .toEqual(new Set(['complete']));
+    expect(signals(`function run(window) { window.__maicActivity.complete(); }`)).toEqual(new Set());
+  });
+});
+
 describe('static activity lifecycle forwarding', () => {
   const forwarder = `function safeActivity(fn) {
     try {
@@ -73,6 +206,60 @@ describe('static activity lifecycle forwarding', () => {
     expect(auditInteractiveHtml(source, 'procedural-skill').passed).toBe(true);
   });
 
+  it('accepts error logging in a guarded lifecycle forwarder without inventing calls', () => {
+    const source = `<script>function notifyHost(method) {
+      if (window.__maicActivity && typeof window.__maicActivity[method] === 'function') {
+        try { window.__maicActivity[method](); }
+        catch (error) { console.error('宿主接口调用失败：' + method, error); }
+      }
+    }
+    notifyHost('ready'); notifyHost('complete'); notifyHost('reset');</script>`;
+    expect(findInteractiveRuntimeContractIssues(source, { requireReady: true })).toEqual([]);
+    expect(forwardedActivitySignals(source)).toEqual(new Set(['ready', 'complete', 'reset']));
+    const visibleError = source.replace("console.error('宿主接口调用失败：' + method, error)", "showError('接口失败', error)");
+    expect(forwardedActivitySignals(visibleError)).toEqual(new Set(['ready', 'complete', 'reset']));
+  });
+
+  it.each(['const', 'let', 'var'])('recognizes a statically unchanged %s API alias with error fallback', (keyword) => {
+    const source = `function notify(method) {
+      ${keyword} api = window.__maicActivity;
+      if (api && typeof api[method] === 'function') {
+        try { api[method](); } catch (error) { console.error('调用失败：' + method, error); }
+      } else { console.warn('当前不可用：' + method); }
+    }
+    notify('ready'); notify('complete'); notify('reset');`;
+    expect(forwardedActivitySignals(html(source))).toEqual(new Set(['ready', 'complete', 'reset']));
+    for (const unsafe of [
+      source.replace('window.__maicActivity;', 'window.otherActivity;'),
+      source.replace('api[method]();', 'api = window.otherActivity; api[method]();'),
+    ]) expect(forwardedActivitySignals(html(unsafe))).toEqual(new Set());
+  });
+
+  it('recognizes the normal payload dispatch independently from visible error handling', () => {
+    const source = `function callApi(name, arg) {
+      var api = window.__maicActivity;
+      if (api && typeof api[name] === 'function') {
+        try { api[name](arg); }
+        catch (err) {
+          console.error('调用活动接口失败：' + name, err);
+          setFeedback('活动接口调用失败，请刷新页面重试。', 'warn');
+        }
+      } else { showUnavailable(name); }
+    }
+    callApi('ready'); callApi('complete', {responses: {reason: '学生依据'}}); callApi('reset');`;
+    expect(findInteractiveRuntimeContractIssues(html(source), { requireReady: true })).toEqual([]);
+    for (const invalid of [
+      source.replace('api[name](arg);', "console.error('not dispatched');").replace("console.error('调用活动接口失败：' + name, err);", 'api[name](arg);'),
+      source.replace('api[name](arg);', "console.error('not dispatched');").replace('showUnavailable(name);', 'api[name](arg);'),
+      source.replace("setFeedback('活动接口调用失败，请刷新页面重试。', 'warn');", 'arg = modelAnswer;'),
+      source.replace("setFeedback('活动接口调用失败，请刷新页面重试。', 'warn');", "name = 'other';"),
+      source.replace('showUnavailable(name);', 'api = otherApi;'),
+      source.replace('showUnavailable(name);', 'api.complete = otherHandler;'),
+      source.replace('showUnavailable(name);', 'window.__maicActivity = otherApi;'),
+      source.replace('catch (err)', 'catch (arg)'),
+    ]) expect(forwardedActivitySignals(html(invalid))).toEqual(new Set());
+  });
+
   it.each([
     ['unused wrapper', forwarder],
     ['dynamic dispatch', `${forwarder} safeActivity(getAction());`],
@@ -86,12 +273,110 @@ describe('static activity lifecycle forwarding', () => {
     ['malformed code', `${forwarder} safeActivity('complete'); {`],
   ])('does not invent lifecycle calls for %s', (_label, source) => {
     expect(forwardedActivitySignals(html(source))).toEqual(new Set());
-    expect(findInteractiveRuntimeContractIssues(html(source))).toHaveLength(2);
+    expect(findInteractiveRuntimeContractIssues(html(source))).toContain('missing activity completion signal');
+    expect(findInteractiveRuntimeContractIssues(html(source))).toContain('missing activity reset signal');
+  });
+
+  it('recognizes pure payload forwarding without accepting computed or transformed dispatch', () => {
+    const source = `function send(method, payload) {
+      const api = window.__maicActivity;
+      if (api && typeof api[method] === 'function') { api[method](payload); }
+    }
+    send('ready'); send('complete', {responses: {reason: '实际学生输入'}}); send('reset');`;
+    expect(forwardedActivitySignals(html(source))).toEqual(new Set(['ready', 'complete', 'reset']));
+    for (const unsafe of [
+      source.replace('api[method](payload)', 'api[method](transform(payload))'),
+      source.replace('api[method](payload)', 'api[getMethod(method)](payload)'),
+      source.replace('api[method](payload)', "payload = '模型答案'; api[method](payload)"),
+    ]) expect(forwardedActivitySignals(html(unsafe))).toEqual(new Set());
+  });
+
+  it('recognizes optional payload branches only when both paths forward the same host method', () => {
+    const source = `function signal(name, payload) {
+      const api = window.__maicActivity;
+      if (api && typeof api[name] === 'function') {
+        if (payload) api[name](payload);
+        else api[name]();
+      } else { console.error('活动接口不可用'); }
+    }
+    signal('ready'); signal('complete', {responses: {r1: '学生原文'}}); signal('reset');`;
+    expect(findInteractiveRuntimeContractIssues(html(source), { requireReady: true })).toEqual([]);
+    for (const invalid of [
+      source.replace('else api[name]();', 'else showMessage();'),
+      source.replace('else api[name]();', 'else api[computeName(name)]();'),
+      source.replace('api[name](payload)', 'api[name](transform(payload))'),
+      source.replace('else api[name]();', 'else api[name](modelAnswer);'),
+    ]) expect(forwardedActivitySignals(html(invalid))).toEqual(new Set());
+  });
+
+  it('recognizes an unavailable guard that returns before the normal payload dispatch', () => {
+    const source = `function callHost(method, payload) {
+      const api = window.__maicActivity;
+      if (!api || typeof api[method] !== 'function') {
+        const status = document.getElementById('status');
+        if (status) status.textContent = '活动接口尚未连接';
+        return;
+      }
+      try {
+        if (payload === undefined) api[method]();
+        else api[method](payload);
+      } catch (error) { showVisibleError(error); }
+    }
+    callHost('ready'); callHost('complete', {responses: {reason: '实际依据'}}); callHost('reset');`;
+    expect(findInteractiveRuntimeContractIssues(html(source), { requireReady: true })).toEqual([]);
+    for (const invalid of [
+      source.replace('window.__maicActivity;', 'window.otherActivity;'),
+      source.replace('typeof api[method]', 'typeof otherApi[method]'),
+      source.replace('api[method](payload)', 'api[getMethod(method)](payload)'),
+      source.replace('api[method](payload)', 'api[method](transform(payload))'),
+      source.replace('return;', 'if (status) return;'),
+      source.replace('if (payload === undefined) api[method]();\n        else api[method](payload);', 'showMessage();').replace('showVisibleError(error);', 'api[method](payload);'),
+      source.replace('showVisibleError(error);', 'payload = modelAnswer;'),
+      source.replace('catch (error)', 'catch (method)'),
+      source.replace('showVisibleError(error);', 'api = otherApi;'),
+    ]) expect(forwardedActivitySignals(html(invalid))).toEqual(new Set());
   });
 
   it('does not treat data scripts or external scripts as executable wrappers', () => {
     const source = `${forwarder} safeActivity('complete'); safeActivity('reset');`;
     expect(forwardedActivitySignals(`<script type="application/json">${source}</script>`)).toEqual(new Set());
     expect(forwardedActivitySignals(`<script src="ignored.js">${source}</script>`)).toEqual(new Set());
+  });
+
+  it('rejects a script swallowed by an unclosed textarea attribute', () => {
+    const broken = `<textarea id="reason" placeholder="说明原因”></textarea>
+      <button id="submit-btn">提交</button>
+      <script>window.__maicActivity.complete(); window.__maicActivity.reset();</script>`;
+    const issues = findInteractiveRuntimeContractIssues(broken, { requiredTargetIds: ['submit-btn'] });
+    expect(issues).toContain('missing activity completion signal');
+    expect(issues).toContain('missing activity reset signal');
+    expect(issues).toContain('missing teaching target: submit-btn');
+    const corrected = broken.replace('原因”', '原因"');
+    expect(findInteractiveRuntimeContractIssues(corrected, { requiredTargetIds: ['submit-btn'] })).toEqual([]);
+  });
+
+  it.each([
+    '<!-- <script>window.__maicActivity.complete();window.__maicActivity.reset()</script> -->',
+    '<textarea><script>window.__maicActivity.complete();window.__maicActivity.reset()</script></textarea>',
+    '<template><script>window.__maicActivity.complete();window.__maicActivity.reset()</script></template>',
+    '<script type="application/json">"window.__maicActivity.complete();window.__maicActivity.reset()"</script>',
+    '<script>const documentation="window.__maicActivity.complete();window.__maicActivity.reset()";</script>',
+  ])('does not accept lifecycle text in inert content: %s', source => {
+    expect(findInteractiveRuntimeContractIssues(source)).toEqual([
+      'missing activity completion signal', 'missing activity reset signal',
+    ]);
+  });
+
+  it('reports executable syntax errors independently from missing lifecycle', () => {
+    const issues = findInteractiveRuntimeContractIssues('<script>window.__maicActivity.complete(); let broken = ; window.__maicActivity.reset();</script>');
+    expect(issues.some(issue => issue.startsWith('invalid executable JavaScript:'))).toBe(true);
+    expect(issues).toContain('missing activity completion signal');
+  });
+
+  it('checks planned DOM targets and authored readiness only when requested', () => {
+    const source = '<section id="experiment"></section><script>window.__maicActivity.ready();window.__maicActivity.complete();window.__maicActivity.reset();</script>';
+    expect(findInteractiveRuntimeContractIssues(source, { requireReady: true, requiredTargetIds: ['experiment'] })).toEqual([]);
+    expect(findInteractiveRuntimeContractIssues(source, { requiredTargetIds: ['missing'] })).toEqual(['missing teaching target: missing']);
+    expect(findInteractiveRuntimeContractIssues(source.replace('window.__maicActivity.ready();', ''), { requireReady: true })).toEqual(['missing activity ready signal']);
   });
 });

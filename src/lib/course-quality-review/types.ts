@@ -189,6 +189,7 @@ export type TeacherReviewVersion = {
 
 /** Shared teaching meaning supplied by the existing outline call, not another generation step. */
 export type TeachingBrief = {
+  interactionPlan?: import('@openmaic/generation').InteractiveTeachingPlan;
   /** Pinned by fresh joint authoring; saved widgets keep their original request. */
   interactivePolicy?: 'evidence-exploration-v1';
   /** Private original reference scope; separate from textbook evidence identities. */
@@ -217,6 +218,7 @@ export type TeachingBrief = {
     diagnostics?: string[];
   };
   teachingPlan?: {
+    displayGroups?: import('@openmaic/generation').PageDisplayGroup[];
     /** Chosen before resource authoring; absent keeps historical PPT generation. */
     teachingSurface?: "ppt" | "animation" | "mixed";
     purpose: string;

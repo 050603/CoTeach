@@ -198,13 +198,13 @@ const PYODIDE_LOADER_SHIM = `<script data-iframe-pyodide-loader>
  * `{ __maicErrorReplayRequest: true }` message once its listener is ready. The
  * parent dedups, so the live + replayed copies collapse to one.
  */
-const ERROR_CAPTURE_SHIM = `<script data-iframe-error-shim>
+const errorCaptureShim = (documentRevision?: string) => `<script data-iframe-error-shim>
 (function () {
   var buffer = [];
   function emit(errorKind, message) {
     try {
       window.parent.postMessage(
-        { __maicInteractive: true, kind: 'runtime-error', errorKind: errorKind, message: message },
+        { __maicInteractive: true, documentRevision: ${JSON.stringify(documentRevision ?? null).replace(/</g, '\\u003c')}, kind: 'runtime-error', errorKind: errorKind, message: message },
         '*'
       );
     } catch (e) {}
@@ -230,6 +230,9 @@ const ERROR_CAPTURE_SHIM = `<script data-iframe-error-shim>
   window.addEventListener('unhandledrejection', function (e) {
     var r = e && e.reason;
     post('unhandledrejection', (r && (r.stack || r.message)) || r || 'unhandled promise rejection');
+  });
+  window.addEventListener('maic-activity-error', function (e) {
+    post('initial-view', e.detail || 'Activity initial view is not ready');
   });
   try {
     var c = window.console;
@@ -267,18 +270,91 @@ const ERROR_CAPTURE_SHIM = `<script data-iframe-error-shim>
  * The script is sandbox-safe: only touches `window.*` and `document.*`, never
  * the parent DOM.
  */
-const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean) => `<script data-iframe-interaction-sync>
+const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean, initialVisibleTargetIds: readonly string[], documentRevision?: string, learnerPaced = false) => `<script data-iframe-interaction-sync>
 (function () {
   var lastApplied = '';
   var declarativeComplete = ${!explicitComplete};
   var declarativeReset = ${!explicitReset};
-  function postActivity(kind) {
-    try { window.parent.postMessage({ __maicInteractive: true, kind: kind }, '*'); } catch (e) {}
+  var ready = false;
+  var learnerPaced = ${learnerPaced};
+  var initialTargets = ${JSON.stringify(initialVisibleTargetIds).replace(/</g, '\\u003c')};
+  function viewportOverlay(el) {
+    for (var item = el; item; item = item.parentElement) {
+      var position = window.getComputedStyle(item).position;
+      if (position === 'fixed' || position === 'sticky') return item;
+    }
+    return null;
+  }
+  function availableInitialTarget(el, rect) {
+    if (!document.elementsFromPoint) return true;
+    var x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+    // Below-fold content remains in its original position. Readiness must not
+    // scroll through the page or demand that every control fits one screen.
+    if (x < 0 || x >= window.innerWidth || y < 0 || y >= window.innerHeight) return true;
+    var xs = [0.25, 0.5, 0.75], ys = [0.25, 0.5, 0.75];
+    for (var ix = 0; ix < xs.length; ix++) for (var iy = 0; iy < ys.length; iy++) {
+      var px = rect.left + rect.width * xs[ix], py = rect.top + rect.height * ys[iy];
+      if (px < 0 || px >= window.innerWidth || py < 0 || py >= window.innerHeight) continue;
+      var hit = document.elementsFromPoint(px, py)[0];
+      if (hit && (hit === el || el.contains(hit))) return true;
+    }
+    var blocker = viewportOverlay(document.elementsFromPoint(x, y)[0]);
+    if (!blocker || viewportOverlay(el)) return false;
+    // A sticky task toolbar can temporarily cover a normal-flow control.
+    // Prove a reachable, unobstructed position in its actual scroll container
+    // without moving it. A full-screen mask or a locked/clipped page fails.
+    for (var parent = el.parentElement; parent; parent = parent.parentElement) {
+      var css = window.getComputedStyle(parent), bounds = parent.getBoundingClientRect();
+      if ((css.overflowY === 'hidden' || css.overflowY === 'clip')
+        && (parent === document.body || parent === document.documentElement || rect.top < bounds.top || rect.bottom > bounds.bottom)) return false;
+      var maxScroll = parent.scrollHeight - parent.clientHeight;
+      if (maxScroll <= 0 || !((css.overflowY === 'auto' || css.overflowY === 'scroll') || parent === document.scrollingElement)) continue;
+      var top = Math.max(0, bounds.top), bottom = Math.min(window.innerHeight, bounds.bottom);
+      var cover = blocker.getBoundingClientRect();
+      var slots = [[top, Math.min(bottom, cover.top)], [Math.max(top, cover.bottom), bottom]];
+      var minimumTop = rect.top - (maxScroll - parent.scrollTop), maximumTop = rect.top + parent.scrollTop;
+      for (var s = 0; s < slots.length; s++) {
+        var first = Math.max(minimumTop, slots[s][0] + 2), last = Math.min(maximumTop, slots[s][1] - rect.height - 2);
+        if (first > last) continue;
+        var candidate = Math.max(first, Math.min(last, rect.top)), clear = true;
+        for (var probe = 0; probe < ys.length; probe++) {
+          var covering = viewportOverlay(document.elementsFromPoint(x, candidate + rect.height * ys[probe])[0]);
+          if (covering && !covering.contains(el)) { clear = false; break; }
+        }
+        if (clear) return true;
+      }
+      return false;
+    }
+    return false;
+  }
+  function postActivity(kind, payload) {
+    var message = { __maicInteractive: true, documentRevision: ${JSON.stringify(documentRevision ?? null).replace(/</g, '\\u003c')}, kind: kind };
+    if (payload && payload.responses && typeof payload.responses === 'object' && !Array.isArray(payload.responses)) message.responses = payload.responses;
+    try { window.parent.postMessage(message, '*'); } catch (e) {}
   }
   // Stable API for generated pages. A page must call complete only after the
   // learner has produced the intended evidence, not after an arbitrary click.
   window.__maicActivity = {
-    complete: function () { postActivity('activity-complete'); },
+    ready: function () {
+      for (var i = 0; i < initialTargets.length; i++) {
+        var el = document.getElementById(initialTargets[i]);
+        var visible = !!el;
+        for (var ancestor = el; ancestor && visible; ancestor = ancestor.parentElement) {
+          var css = window.getComputedStyle(ancestor);
+          if (ancestor.hidden || css.display === 'none' || css.visibility === 'hidden' || css.visibility === 'collapse' || css.contentVisibility === 'hidden' || css.opacity === '0') visible = false;
+        }
+        var rect = el && el.getBoundingClientRect();
+        if (!rect || rect.width <= 0 || rect.height <= 0) visible = false;
+        if (visible && !availableInitialTarget(el, rect)) visible = false;
+        if (!visible) {
+          window.dispatchEvent(new window.CustomEvent('maic-activity-error', { detail: 'Teaching target is missing, hidden or covered: ' + initialTargets[i] }));
+          return;
+        }
+      }
+      ready = true;
+      postActivity('activity-ready');
+    },
+    complete: function (payload) { postActivity('activity-complete', payload); },
     reset: function () { postActivity('activity-reset'); }
   };
   function collectState() {
@@ -305,7 +381,7 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean) 
   function broadcast() {
     try {
       var state = collectState();
-      window.parent.postMessage({ __maicInteractive: true, kind: 'state-broadcast', state: state }, '*');
+      window.parent.postMessage({ __maicInteractive: true, documentRevision: ${JSON.stringify(documentRevision ?? null).replace(/</g, '\\u003c')}, kind: 'state-broadcast', state: state }, '*');
     } catch (e) {}
   }
   // Throttle broadcasts to one per animation frame
@@ -336,6 +412,25 @@ const interactionSyncShim = (explicitComplete: boolean, explicitReset: boolean) 
   // Apply side: receive state from parent and restore element values
   window.addEventListener('message', function (e) {
     var d = e && e.data;
+    // Narration targets may legitimately start below the fold on a small
+    // screen. Bring the adopted target into view before its authored highlight
+    // handler runs, without changing the page's layout or legacy behavior.
+    if (learnerPaced && e.source === window.parent && d && d.type === 'HIGHLIGHT_ELEMENT' && typeof d.target === 'string') {
+      var target;
+      try { target = document.querySelector(d.target); } catch (ignored) {}
+      if (target && initialTargets.indexOf(target.id) !== -1) {
+        var box = target.getBoundingClientRect();
+        // Browser scroll offsets round to device pixels while DOMRects retain
+        // fractions. One CSS pixel avoids repeating an already settled scroll.
+        var outsideY = box.height <= window.innerHeight ? box.top < -1 || box.bottom > window.innerHeight + 1 : box.bottom <= 0 || box.top >= window.innerHeight;
+        var outsideX = box.width <= window.innerWidth ? box.left < -1 || box.right > window.innerWidth + 1 : box.right <= 0 || box.left >= window.innerWidth;
+        if ((outsideY || outsideX) && target.scrollIntoView) target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+      }
+    }
+    if (d && d.__maicActivityStatusRequest === true) {
+      if (ready) postActivity('activity-ready');
+      return;
+    }
     if (!d || d.__maicInteractive !== true || d.kind !== 'apply-state') return;
     var state = d.state;
     if (!state || typeof state !== 'object') return;
@@ -383,7 +478,11 @@ function usesExplicitActivityMethod(html: string, method: 'complete' | 'reset'):
  * so teacher manipulations inside projected interactive scenes can be replayed
  * on student devices.
  */
-export function patchHtmlForIframe(html: string): string {
+export function patchHtmlForIframe(html: string, options: {
+  initialVisibleTargetIds?: readonly string[];
+  documentRevision?: string;
+  executionPolicy?: 'learner-paced-v1';
+} = {}): string {
   const runtimePatchedHtml = rewriteInteractiveRuntimeUrls(html);
   const iframeCss = `<style data-iframe-patch>
   html, body {
@@ -401,10 +500,13 @@ export function patchHtmlForIframe(html: string): string {
 
   const pyodideLoader = usesPyodide(runtimePatchedHtml) ? `\n${PYODIDE_LOADER_SHIM}` : '';
   const syncShim = interactionSyncShim(
-    usesExplicitActivityMethod(html, 'complete'),
-    usesExplicitActivityMethod(html, 'reset'),
+    options.executionPolicy === 'learner-paced-v1' || usesExplicitActivityMethod(html, 'complete'),
+    options.executionPolicy === 'learner-paced-v1' || usesExplicitActivityMethod(html, 'reset'),
+    options.initialVisibleTargetIds ?? [],
+    options.documentRevision,
+    options.executionPolicy === 'learner-paced-v1',
   );
-  const injection = '\n' + ERROR_CAPTURE_SHIM + '\n' + STORAGE_SHIM + '\n' + syncShim + pyodideLoader + '\n' + iframeCss;
+  const injection = '\n' + errorCaptureShim(options.documentRevision) + '\n' + STORAGE_SHIM + '\n' + syncShim + pyodideLoader + '\n' + iframeCss;
 
   // Insert right after <head> or at the start of the document
   const headIdx = runtimePatchedHtml.indexOf('<head>');

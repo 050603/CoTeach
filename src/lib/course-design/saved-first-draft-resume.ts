@@ -9,6 +9,8 @@ import { fingerprintGenerationValue } from "@/lib/course-generation/page-checkpo
 import { isNewSystemAiTimingPlan } from "@/lib/classroom/new-system-course";
 import { resolveModel } from "@/lib/openmaic/server/resolve-model";
 import { findServerDefaultModelString } from "@/lib/openmaic/server/provider-config";
+import { resolveCourseGenerationPolicyPins, adoptedDisplayTextForPolicy } from '@/lib/openmaic/generation/course-generation-policy';
+import { spokenSectionPolicyForSavedRequest } from './saved-spoken-section-policy';
 import { ZH_CN_COURSE_LANGUAGE_DIRECTIVE } from "@/lib/openmaic/generation/course-language";
 import { prepareTeachingPageCapacity, TeachingPagePreflightError, usesFullPageTeachingAnimation } from "@/lib/openmaic/generation/teaching-page-preflight";
 import { assertRequiredTextbookFiguresAvailable,
@@ -103,7 +105,7 @@ async function prepareReplayInput(course: Course, request: ReplayRequest) {
   const runner = await import("./job-runner");
   const resolved = await resolveModel({ modelString: request.generationModelString ?? findServerDefaultModelString(),
     stage: "scene-outlines-stream" });
-  const modelFingerprint = runner.resolvedCourseDesignModelFingerprint(resolved);
+  const modelFingerprint = runner.resolvedCourseDesignModelFingerprint(resolved, resolveCourseGenerationPolicyPins(request, 'saved-job'));
   return { ...await runner.prepareTeachingBlueprintInput(course, course.content, request, aiDurationMin,
     modelFingerprint, course.content), modelFingerprint, runner };
 }
@@ -124,7 +126,7 @@ export async function assertSavedCourseDesignReplayInput(course: Course, request
   if (guard.narrationModelFingerprint) {
     const narrationModel = await resolveModel({ modelString: request.generationModelString ?? findServerDefaultModelString(),
       stage: 'scene-content' });
-    if (guard.narrationModelFingerprint !== prepared.runner.resolvedCourseDesignModelFingerprint(narrationModel)) {
+    if (guard.narrationModelFingerprint !== prepared.runner.resolvedCourseDesignModelFingerprint(narrationModel, resolveCourseGenerationPolicyPins(request, 'saved-job'))) {
       stopped("SAVED_FIRST_DRAFT_INPUT_CHANGED", "小节口播模型配置已变化，未应用已保存首稿。");
     }
   }
@@ -174,7 +176,7 @@ export async function resumeSavedCourseDesignFirstDraft(
   const checkpoint = record(saved.teachingBlueprint), attempt = record(saved.teachingBlueprintAttempt);
   const storedResponse = record(rawRow?.state) ?? checkpoint;
   const spokenRows = saved.spokenSections ?? [];
-  const authoringPolicy = savedSpokenSectionPolicy(spokenRows);
+  const authoringPolicy = savedSpokenSectionPolicy(spokenRows, spokenSectionPolicyForSavedRequest(request));
   // A spoken first draft is persisted per section before its whole-course
   // blueprint exists. Never route those responses through the legacy compiler.
   const spokenReplay = spokenRows.some((row) => row.step.startsWith('design-authoring:spoken-section:'))
@@ -266,7 +268,7 @@ export async function resumeSavedCourseDesignFirstDraft(
     }
     const narrationModel = await resolveModel({ modelString: request.generationModelString ?? findServerDefaultModelString(),
       stage: 'scene-content' });
-    narrationModelFingerprint = runner.resolvedCourseDesignModelFingerprint(narrationModel);
+    narrationModelFingerprint = runner.resolvedCourseDesignModelFingerprint(narrationModel, resolveCourseGenerationPolicyPins(request, 'saved-job'));
   }
   const guard: SavedCourseDesignReplayGuard = { contentFingerprint: replayInputFingerprint(input), modelFingerprint,
     ...(request.authoringRequestId ? { authoringRequestId: request.authoringRequestId } : {}),
@@ -341,6 +343,7 @@ export async function resumeSavedCourseDesignFirstDraft(
       const locked = request.resumeFromOutlineReview && request.resumeReviewKind === "outline"
         || preserveAcceptedPagePlans;
       const capacity = await prepareTeachingPageCapacity(outlines, {
+        adoptedDisplayText: adoptedDisplayTextForPolicy(resolveCourseGenerationPolicyPins(request, 'saved-job').generationPolicyVersion),
         nonPptOutlineIds: outlines.filter((page) => usesFullPageTeachingAnimation(page, {
           enableInteractiveWhiteboard: request.options?.enableInteractiveWhiteboard,
           teachingAnimationPolicy: request.teachingAnimationPolicy,

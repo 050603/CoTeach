@@ -13,6 +13,9 @@ const MAX_PER_SCENE = 8;
 
 interface SceneRuntimeErrorsState {
   errors: Record<string, string[]>;
+  /** An authored ready signal is distinct from the browser's document load. */
+  ready: Record<string, boolean>;
+  markReady: (sceneId: string) => void;
   /** Record one error for a scene (deduped, capped to the most recent). */
   addError: (sceneId: string, message: string) => void;
   /** Drop a scene's errors (e.g. when it re-renders with new content). */
@@ -22,6 +25,8 @@ interface SceneRuntimeErrorsState {
 
 export const useSceneRuntimeErrors = create<SceneRuntimeErrorsState>((set) => ({
   errors: {},
+  ready: {},
+  markReady: (sceneId) => set((s) => s.ready[sceneId] ? s : { ready: { ...s.ready, [sceneId]: true } }),
   addError: (sceneId, message) =>
     set((s) => {
       const trimmed = message.trim();
@@ -33,10 +38,12 @@ export const useSceneRuntimeErrors = create<SceneRuntimeErrorsState>((set) => ({
     }),
   clearScene: (sceneId) =>
     set((s) => {
-      if (!s.errors[sceneId]) return s;
+      if (!s.errors[sceneId] && !s.ready[sceneId]) return s;
       const errors = { ...s.errors };
+      const ready = { ...s.ready };
       delete errors[sceneId];
-      return { errors };
+      delete ready[sceneId];
+      return { errors, ready };
     }),
-  clearAll: () => set({ errors: {} }),
+  clearAll: () => set({ errors: {}, ready: {} }),
 }));

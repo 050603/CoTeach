@@ -91,6 +91,8 @@ export function buildCompleteScene(
         type: 'interactive',
         url: '',
         html: content.html,
+        ...(content.initialVisibleTargetIds ? { initialVisibleTargetIds: [...content.initialVisibleTargetIds] } : {}),
+        ...(content.executionPolicy ? { executionPolicy: content.executionPolicy } : {}),
         widgetType: content.widgetType,
         widgetConfig: content.widgetConfig,
       },

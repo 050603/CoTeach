@@ -43,11 +43,15 @@ export interface UserRequirements {
 }
 
 export interface WidgetOutline {
+  /** Preserve the adopted task's executor-specific questions, feedback and conditions. */
+  [configurationKey: string]: unknown;
   concept?: string;
   keyVariables?: string[];
   diagramType?: 'flowchart' | 'mindmap' | 'hierarchy' | 'system';
   language?: 'python' | 'javascript' | 'typescript' | 'java' | 'cpp';
   gameType?: 'quiz' | 'puzzle' | 'strategy' | 'card' | 'action';
+  /** Only explicitly adopted game rules; no automatic scoring defaults. */
+  scoring?: Record<string, unknown>;
   visualizationType?: 'molecular' | 'solar' | 'anatomy' | 'geometry' | 'physics' | 'custom';
   objects?: string[];
   interactions?: string[];
@@ -58,6 +62,14 @@ export interface WidgetOutline {
   successCriteria?: string[];
   errorConsequences?: string[];
   challenge?: string;
+  /** Source-required learner evidence; this is the sole input declaration. */
+  responseInputs?: Array<{
+    id: string;
+    targetId: string;
+    /** The adopted task's allowed response form, without an invented rubric. */
+    answerForm: string;
+    prompt: string;
+  }>;
   playerControls?: string[];
   nodeCount?: number;
   nodes?: Array<{
@@ -102,6 +114,14 @@ export interface VisualResourceReference {
 }
 
 /** A semantic relationship selected during instructional planning. Geometry is added at slide authoring time. */
+export interface DiagramGraphGroup {
+  id: string;
+  label?: string;
+  /** An unordered teaching category that can contain several disconnected
+   * directed components. Membership never creates an edge between them. */
+  nodeIds: string[];
+}
+
 export interface DiagramSequenceGroup {
   id: string;
   label?: string;
@@ -111,20 +131,51 @@ export interface DiagramSequenceGroup {
 
 export interface DiagramPlan {
   topology: 'sequence' | 'cycle' | 'branch' | 'graph';
+  /** Explicit domain drawing, not an abstract card connector. This profile
+   * preserves two adopted endpoint objects and their one directed segment. */
+  rendering?: 'directed-segment';
+  /** New pages are complete static diagrams unless teaching explicitly requires steps. */
+  presentationMode?: 'static' | 'teaching-steps';
   /** Reading order; a cycle also closes from the last node to the first.
    * Branch/graph placement follows explicit connections while retaining these IDs and labels. */
-  nodes: Array<{ id: string; label: string }>;
+  nodes: Array<{ id: string; label: string; mark?: 'point' | 'surface' }>;
   /** Directed relationships. Sequence/cycle adjacency may be inferred.
    * A branch requires explicit edges forming one weakly connected DAG; multiple sources may converge.
    * A graph requires all real edges explicitly, including branch exits and loop returns. No edges or shared root are inferred. */
   edges?: Array<{ from: string; to: string; label?: string }>;
-  /** Independent explicit directed graphs. Required when graph has disconnected components.
-   * Membership does not imply any ordering or additional edge. */
-  graphGroups?: DiagramSequenceGroup[];
+  /** Explicit teaching categories for independent directed components.
+   * Required for a disconnected graph; a category may contain multiple real
+   * components under one label. Membership never implies order or an edge. */
+  graphGroups?: DiagramGraphGroup[];
   /** Parallel ordered chains in one diagram. Never infer a transition between groups. */
   sequenceGroups?: DiagramSequenceGroup[];
   /** Explains the whole diagram; it is never a step or an edge. */
   annotation?: string;
+}
+
+/** Meaning and grouping, without prescribing a page template or geometry. */
+export type PageDisplayGroup =
+  | { kind: 'statement'; text: string }
+  | { kind: 'labeled-rows'; rows: Array<{ label: string; content: string }> }
+  | { kind: 'comparison'; subjects: string[]; rows: Array<{ dimension: string; values: string[] }> };
+
+/** First-draft agreement shared by canonical speech, free HTML, and playback. */
+export interface InteractiveTeachingPlan {
+  version: 'guided-operation-v1';
+  initialVisibleTargetIds: string[];
+  stages: Array<{
+    id: string;
+    targetIds: string[];
+    /** Canonical manuscript paragraph IDs; never another writable speech body. */
+    segmentIds: string[];
+    operation: string;
+    feedback: string;
+    completion: string;
+    /** IDs from this page's widgetOutline.responseInputs, never copied input definitions. */
+    responseEvidenceIds?: string[];
+  }>;
+  /** Classroom estimate, never an automatic completion deadline. */
+  estimatedOperationSec: number;
 }
 
 export interface SceneVisualIntent {
@@ -147,6 +198,8 @@ export interface SceneOutline {
   title: string;
   description: string;
   keyPoints: string[];
+  displayGroups?: PageDisplayGroup[];
+  interactionPlan?: InteractiveTeachingPlan;
   /** Adopted before authoring and shared by measurement and native compilation. */
   presentationTypography?: { bodyFontSize: number; minimumBodyFontSize: number; titleFontSize: number; minimumTitleFontSize: number; chartFontSize?: number };
   teachingObjective?: string;

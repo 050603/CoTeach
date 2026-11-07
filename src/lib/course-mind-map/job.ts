@@ -18,7 +18,9 @@ export async function generateAndSaveCourseMindMap(input: {
   checkpoint?: CourseMindMapCheckpoint;
   saveCheckpoint: (checkpoint: CourseMindMapCheckpoint) => Promise<void>;
   assertExecution: () => Promise<void>;
-}): Promise<CourseMindMap> {
+  /** A missing supplementary map must not fail an already saved classroom. */
+  onUnavailable?: (error: unknown) => Promise<void> | void;
+}): Promise<CourseMindMap | undefined> {
   await input.assertExecution();
   const course = await getCourse(input.courseId);
   const classroom = await readClassroom(input.classroomId);
@@ -40,8 +42,23 @@ export async function generateAndSaveCourseMindMap(input: {
   const checkpoint = input.checkpoint ?? (existing && isCourseMindMapSourceFingerprintCurrent(existing.sourceFingerprint, course, classroom.scenes)
     ? { schemaVersion: 1 as const, sourceFingerprint: existing.sourceFingerprint, attempts: 1, bestCandidate: existing,
       bestIssues: existing.diagnostics, complete: true } : undefined);
-  const map = await generateCourseMindMap({ course, scenes: classroom.scenes, aiCall, checkpoint,
-    saveCheckpoint: async (state) => { await input.assertExecution(); await input.saveCheckpoint(state); } });
+  let checkpointFailure: unknown;
+  let checkpointFailed = false;
+  let map: CourseMindMap;
+  try {
+    map = await generateCourseMindMap({ course, scenes: classroom.scenes, aiCall, checkpoint,
+      saveCheckpoint: async (state) => {
+        try { await input.assertExecution(); await input.saveCheckpoint(state); }
+        catch (error) { checkpointFailure = error; checkpointFailed = true; throw error; }
+      } });
+  } catch (error) {
+    if (checkpointFailed) throw checkpointFailure;
+    if (input.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) throw error;
+    await input.assertExecution();
+    if (!input.onUnavailable) throw error;
+    await input.onUnavailable(error);
+    return undefined;
+  }
   await input.assertExecution();
   const currentClassroom = await readClassroom(input.classroomId);
   if (!currentClassroom || computeCourseMindMapSourceFingerprint(course, currentClassroom.scenes) !== sourceFingerprint) {

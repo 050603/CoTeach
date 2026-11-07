@@ -76,7 +76,7 @@ function inspect(slide: RelationshipSlide): { regions: Region[]; diagnostics: st
   const presentation = slide.relationshipPresentation;
   if (!presentation) return { regions: [], diagnostics: [] };
   if (presentation.version !== 'relationship-presentation-v1'
-    || !['measured-relations-v1', 'measured-relations-v2'].includes(presentation.layoutVersion)
+    || !['measured-relations-v1', 'measured-relations-v2', 'measured-relations-v3', 'measured-relations-v4', 'measured-relations-v5', 'measured-relations-v6'].includes(presentation.layoutVersion)
     || !Array.isArray(presentation.regions)) return { regions: [], diagnostics: ['关系呈现版本无效，保留页面全部原生元素'] };
   const existing = new Set(slide.elements.map((element) => element.id));
   const diagnostics: string[] = [...presentation.validation?.diagnostics ?? []];

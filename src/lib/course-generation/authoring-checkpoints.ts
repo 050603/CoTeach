@@ -2,6 +2,7 @@ import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import { fingerprintGenerationValue, fingerprintSceneOutline, sceneStageRequestCheckpointKey,
   type SceneGenerationCheckpointStage, type SceneStageAttemptSnapshot } from './page-checkpoints';
 import { COURSE_FIRST_PASS_CONTRACT_VERSION } from './first-pass-policy';
+import type { CourseOutputBudgetVersion } from '@/lib/openmaic/generation/course-output-budget';
 
 export const AUTHORING_RESPONSE_PREFIX = 'authoring-response:';
 
@@ -18,6 +19,9 @@ export function fingerprintStageAuthoringInput(outline: Pick<SceneOutline, 'type
 /** Raw drafts are deliberately separate from accepted, playable stage results. */
 export type AuthoringResponseCheckpoint = {
   schemaVersion: 1;
+  /** Actual allocation contract and provider maximum; not a content-quality verdict. */
+  outputBudgetPolicy?: CourseOutputBudgetVersion;
+  maxOutputTokens?: number;
   contractVersion?: string;
   pageKey: string;
   stage: SceneGenerationCheckpointStage;

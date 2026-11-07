@@ -8,9 +8,35 @@ export interface AuthoringContentItem {
   sequence?: { id: string; index: number };
 }
 
+/** A required semantic unit with equivalent complete visible representations.
+ * Optional alternative IDs do not make the teaching unit optional. */
+export interface AuthoringContentRequirement {
+  id: string;
+  alternatives: string[][];
+}
+
+export function validateAuthoringRequirements(content: readonly AuthoringContentItem[], requirements: readonly AuthoringContentRequirement[]): void {
+  const catalog = new Set(content.map(({ id }) => id)), ids = new Set<string>();
+  for (const requirement of requirements) {
+    if (!requirement || typeof requirement.id !== 'string' || !requirement.id.trim() || ids.has(requirement.id)
+      || !Array.isArray(requirement.alternatives) || !requirement.alternatives.length
+      || requirement.alternatives.some((alternative) => !Array.isArray(alternative) || !alternative.length
+        || new Set(alternative).size !== alternative.length || alternative.some((id) => !catalog.has(id)))) {
+      throw new AuthoringContentError('required display units need unique identities and nonempty alternatives of exact catalog IDs');
+    }
+    ids.add(requirement.id);
+  }
+}
+
 export interface AuthoringContentReference {
   contentRef?: string;
   paragraphRefs?: string[];
+  /** Scalar names exposed by the adopted semantic display-group map. */
+  labelRef?: string;
+  subjectRef?: string;
+  dimensionRef?: string;
+  valueRef?: string;
+  rowRef?: string;
   /** Native slots can style literal substrings without rewriting adopted text. */
   emphasis?: Array<string | { text: string; color?: string; bold?: boolean }>;
 }
@@ -34,6 +60,27 @@ export class AuthoringContentError extends Error {
 type RecordValue = Record<string, unknown>;
 function record(value: unknown): value is RecordValue {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+const SCALAR_REFERENCE_ALIASES = ['labelRef', 'subjectRef', 'dimensionRef', 'valueRef', 'rowRef'] as const;
+
+/** Interpret only an explicit scalar slot and a known, already-sent catalog
+ * ID. Binding capture and text expansion must make the same decision. */
+export function scalarAuthoringContentReference(slot: RecordValue, catalog: { has(id: string): boolean }):
+  { kind: 'none' } | { kind: 'reference'; id: string } | { kind: 'invalid'; detail: string } {
+  const aliases = SCALAR_REFERENCE_ALIASES.filter((key) => Object.hasOwn(slot, key));
+  if (!aliases.length) return { kind: 'none' };
+  const values = aliases.map((key) => slot[key]);
+  if (values.some((value) => typeof value !== 'string' || !value.trim())) return {
+    kind: 'invalid', detail: 'invalid references: scalar reference aliases must contain one nonempty catalog id',
+  };
+  const id = values[0] as string;
+  if (Object.hasOwn(slot, 'paragraphRefs') || values.some((value) => value !== id)
+    || Object.hasOwn(slot, 'contentRef') && slot.contentRef !== id) return {
+    kind: 'invalid', detail: 'invalid references: scalar reference aliases conflict with another reference form; retaining the authored text',
+  };
+  if (!catalog.has(id)) return { kind: 'invalid', detail: `unknown content reference ${id}` };
+  return { kind: 'reference', id };
 }
 
 export function validateAuthoringContent(items: readonly AuthoringContentItem[]): void {
@@ -160,6 +207,17 @@ export function resolveAuthoringContent<T>(authored: T, items: readonly Authorin
     : record(value) ? Object.fromEntries(Object.entries(value).map(([key, child]) => [key, clone(child)])) : value;
   const data = clone(authored);
   const texts = (slot: RecordValue): string[] | undefined => {
+    const scalar = scalarAuthoringContentReference(slot, catalog);
+    if (scalar.kind === 'invalid') {
+      if (!onDiagnostic) throw new AuthoringContentError(scalar.detail);
+      onDiagnostic(`Authoring content: ${scalar.detail}`);
+      for (const key of ['contentRef', 'paragraphRefs', ...SCALAR_REFERENCE_ALIASES]) delete slot[key];
+      return undefined;
+    }
+    if (scalar.kind === 'reference') {
+      slot.contentRef = scalar.id;
+      for (const key of SCALAR_REFERENCE_ALIASES) delete slot[key];
+    }
     const hasContent = Object.hasOwn(slot, 'contentRef');
     const hasParagraphs = Object.hasOwn(slot, 'paragraphRefs');
     if (!hasContent && !hasParagraphs) return undefined;
@@ -265,11 +323,13 @@ export function resolveAuthoringContent<T>(authored: T, items: readonly Authorin
   const check = (value: unknown): void => {
     if (Array.isArray(value)) value.forEach(check);
     else if (record(value)) {
-      if (Object.hasOwn(value, 'contentRef') || Object.hasOwn(value, 'paragraphRefs')) {
+      if (Object.hasOwn(value, 'contentRef') || Object.hasOwn(value, 'paragraphRefs')
+        || SCALAR_REFERENCE_ALIASES.some((key) => Object.hasOwn(value, key))) {
         if (!onDiagnostic) throw new AuthoringContentError('references belong in textBox, native text, table cells or labelGrid cells');
         onDiagnostic('Authoring content: references outside supported text slots were retained only as a quality finding');
         delete value.contentRef;
         delete value.paragraphRefs;
+        for (const key of SCALAR_REFERENCE_ALIASES) delete value[key];
       }
       Object.values(value).forEach(check);
     }

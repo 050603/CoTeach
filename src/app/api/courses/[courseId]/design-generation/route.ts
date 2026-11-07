@@ -1,5 +1,6 @@
 import { courseGenerationRecoveryCapability, recoverCourseGeneration, GenerationRecoveryError } from '@/lib/course-generation/recovery';
 import { newCourseTeachingAnimationPolicy } from '@/lib/course-generation/animation-rollout';
+import { resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { teachingAnimationAuthoringVersionForNewRequest } from '@/lib/openmaic/teaching-animation/policy';
 import { Prisma } from "@prisma/client";
 import { randomUUID } from 'node:crypto';
@@ -324,6 +325,10 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       authoringRequestId: job && !['failed', 'cancelled', 'completed'].includes(job.status)
         ? previousRequest?.authoringRequestId : randomUUID(),
       generationModelString: previousRequest ? previousRequest.generationModelString : findServerDefaultModelString(),
+      ...(previousRequest ? {
+        ...(previousRequest.outputBudgetPolicy ? { outputBudgetPolicy: previousRequest.outputBudgetPolicy } : {}),
+        ...(previousRequest.generationPolicyVersion ? { generationPolicyVersion: previousRequest.generationPolicyVersion } : {}),
+      } : resolveCourseGenerationPolicyPins()),
       systemMode: getOpenPblSystemMode(),
       teacherBrief,
       ...(confirmedPreparation ? { confirmedPreparation } : {}),
@@ -365,6 +370,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
     // new purchase or discard the model identity of its saved responses.
     if (!isSameCourseDesignRequest(previousRequest, quickRequest)) {
       quickRequest.generationModelString = findServerDefaultModelString();
+      Object.assign(quickRequest, resolveCourseGenerationPolicyPins());
     }
     // An identical retry resumes its saved manuscript and board policy. Only
     // a fresh authoring request adopts the new default.

@@ -21,15 +21,15 @@ export type {
   SceneContentFailureCode,
   SceneContentOptions,
 } from './scene-generator.js';
-export { compileTextComponents, TextLayoutError } from './text-layout-compiler.js';
+export { compileTextComponents, nativeTableCellMeasurementInput, measureNativeTableColumnLayout, TextLayoutError } from './text-layout-compiler.js';
 export type { TextMeasure, TextMeasureInput, TextMeasureResult, TextBoxComponent, LabelGridComponent } from './text-layout-compiler.js';
 export { AuthoringContentError, resolveAuthoringContent, assertAuthoringContentCoverage, validateAuthoringContent } from './authoring-content.js';
-export type { AuthoringContentItem, AuthoringContentReference } from './authoring-content.js';
+export type { AuthoringContentItem, AuthoringContentReference, AuthoringContentRequirement } from './authoring-content.js';
 export { adoptChartPresentationTypography } from './chart-presentation-typography.js';
 export type { ChartPresentationTypography } from './chart-presentation-typography.js';
 export { compileDiagramComponent, isDiagramComponent } from './diagram-compiler.js';
 export type { DiagramComponent, DiagramCompilerOptions } from './diagram-compiler.js';
-export type { DiagramPlan, DiagramSequenceGroup } from './outline-types.js';
+export type { DiagramPlan, DiagramSequenceGroup, DiagramGraphGroup, PageDisplayGroup, InteractiveTeachingPlan } from './outline-types.js';
 export { buildCompleteScene } from './scene-builder.js';
 export type { BuildCompleteSceneOptions } from './scene-builder.js';
 export {

@@ -15,7 +15,7 @@ import {
 } from './openmaic-baseline';
 
 const PINNED_PROMPT_HASHES = {
-  'slide-content/system.md': 'd55f5967f839d1b072eadd674814d09565f57cac1e3bc2453738aa66042a5a6f',
+  'slide-content/system.md': 'f73e8a6d26908f1ee666833c4425427ab38c0d4a88da09b4b224f6719ec02fe3',
   'slide-content/user.md': '6e4fd25ae1428a8d6f45000caa73f6b661044a5f12a6dbdd55fede10802ff77d',
   'slide-actions/user.md': '71a95329793ba0fae6030b6b9eb562bed62e9460bd26c2fcbd92d7c53f549512',
   'requirements-to-outlines/system.md': 'c04cb04811163328bcf30a03c9225982bae08c0f9d80b8bb2027a535e12a84d9',
@@ -50,6 +50,74 @@ const outline: SceneOutline = {
 afterAll(async () => { await closeSpatialMeasurementBrowser(); });
 
 describe('pinned OpenMAIC generation baseline', () => {
+  it.each(['五个场景均提交并查看反馈', '五个场景均正确判断并查看反馈'])(
+    'preserves the adopted game completion condition through the production adapter: %s', async (completion) => {
+      const widgetOutline = { gameType: 'quiz' as const, task: '依次判断五个原场景并查看本次反馈',
+        questions: Array.from({ length: 5 }, (_, index) => ({ id: `scene-${index + 1}`,
+          question: `采用的原题${index + 1}`, correctOptionId: 'a', feedback: `采用的原解释${index + 1}` })),
+        completion };
+      const interactionPlan: NonNullable<SceneOutline['interactionPlan']> = { version: 'guided-operation-v1',
+        initialVisibleTargetIds: ['decision-task'], estimatedOperationSec: 80,
+        stages: [{ id: 'classification', segmentIds: ['original-speech'], targetIds: ['decision-task'],
+          operation: widgetOutline.task, feedback: '显示本次判断和原解释', completion }] };
+      const page: SceneOutline = { id: 'adopted-game-completion', type: 'interactive', title: '原场景分类',
+        description: '保留采用的原题、答案和完成条件', keyPoints: ['采用的判断依据'], order: 0,
+        widgetType: 'game', widgetOutline, interactionPlan };
+      const ai = vi.fn(async () => '<!doctype html><html><body>原分类任务</body></html>');
+      await generateOpenMaicBaselineContent(page, ai);
+      expect(ai).toHaveBeenCalledOnce();
+      const [system, user] = ai.mock.calls[0] as unknown as [string, string];
+      const taskJson = user.split('## Adopted task (authoritative)')[1]!.split('## Teaching and operation plan')[0]!.trim();
+      const planJson = user.split('## Teaching and operation plan')[1]!.split('## Description and source-grounded key points')[0]!.trim();
+      expect(JSON.parse(taskJson)).toEqual(widgetOutline);
+      expect(JSON.parse(planJson)).toEqual(interactionPlan);
+      expect(system).toContain('An answer key specifies feedback; it does not imply a completion gate.');
+      expect(system).toContain('record incorrect attempts as submitted too');
+      expect(system).toContain('Only an explicitly adopted correctness or mastery condition');
+      expect(user).toContain('Track submission and feedback viewing independently of correctness');
+      expect(user).toContain('Preserve a correctness gate only\n  when the adopted completion condition explicitly requires it');
+    },
+  );
+
+  it.each(['code', 'diagram', 'visualization3d'] as const)('passes the adopted %s task and operation plan unchanged through the production content adapter', async (widgetType) => {
+    const widgetOutline = { language: 'python' as const, diagramType: 'flowchart' as const,
+      visualizationType: 'geometry' as const, objects: ['原物体'], interactions: ['原操作'],
+      task: '完成原题要求的一次操作', questions: ['原题及原答案形式'], feedback: '原任务反馈',
+      completionCondition: '原任务完成条件', allowedAnswerForms: ['解释'], scoring: { adoptedPoints: 3 } };
+    const interactionPlan: NonNullable<SceneOutline['interactionPlan']> = { version: 'guided-operation-v1',
+      initialVisibleTargetIds: ['original-target'], estimatedOperationSec: 40,
+      stages: [{ id: 'original-stage', segmentIds: ['original-speech'], targetIds: ['original-target'],
+        operation: '原操作', feedback: '原反馈', completion: '原条件' }] };
+    const page: SceneOutline = { id: `adopted-${widgetType}`, type: 'interactive', title: '采用的原任务',
+      description: '采用的原范围', keyPoints: ['采用的原事实'], order: 0, widgetType, widgetOutline, interactionPlan };
+    const ai = vi.fn(async () => '<!doctype html><html><body>原任务</body></html>');
+    const result = await generateOpenMaicBaselineContent(page, ai);
+    expect(result).toMatchObject({ html: expect.stringContaining('原任务') });
+    expect(ai).toHaveBeenCalledOnce();
+    const [system, user] = ai.mock.calls[0] as unknown as [string, string];
+    const taskJson = user.split('## Adopted task (authoritative)')[1]!.split('## Teaching and operation plan')[0]!.trim();
+    const planJson = user.split('## Teaching and operation plan')[1]!.split('## Teaching behavior')[0]!.trim();
+    expect(JSON.parse(taskJson)).toEqual(widgetOutline);
+    expect(JSON.parse(planJson)).toEqual(interactionPlan);
+    expect(system + user).not.toMatch(/at least two meaningful|preserve two runs|This is not a quiz|MUST include zoom buttons/i);
+    expect(user).toContain('Only explicit adopted configuration');
+    expect(user).toContain('no score, timer, speed reward');
+    expect(user).toContain('window.__maicActivity.ready()');
+    expect(user).toContain('window.__maicActivity.complete()');
+    expect(user).toContain('window.__maicActivity.reset()');
+    expect(system + user).toContain('DOMContentLoaded');
+    if (widgetType === 'code') {
+      expect(system).toContain('/api/openmaic/interactive-runtime/pyodide/pyodide.js');
+      expect(system).toContain('sandboxed Blob Worker');
+      expect(system).not.toContain('via Babel CDN transpilation');
+    } else if (widgetType === 'visualization3d') {
+      expect(system).toContain('/api/openmaic/interactive-runtime/three/0.160.0/build/three.module.js');
+      expect(system).not.toContain('https://unpkg.com/three');
+    } else {
+      expect(system).toContain('Complete adopted graph visible');
+    }
+  });
+
   it('pins the restored 4615a98d content prompts and records the in-place action-prompt improvement', async () => {
     expect(OPENMAIC_GENERATION_BASELINE.release).toBe('v1.0.3');
     expect(OPENMAIC_GENERATION_BASELINE.releaseCommit).toBe(
@@ -421,7 +489,7 @@ describe('pinned OpenMAIC generation baseline', () => {
     for (const clause of clauses) expect(user).toContain(clause);
     expect(system).toContain('A formal definition can be accurately condensed');
     expect(system).toContain('separately authored lecture');
-    expect(system).toContain('Condense wording and combine related points');
+    expect(system).toContain('Condense wording while preserving semantic groups');
     expect(user).not.toContain('Derive accurate presentation points directly from these original sources');
     expect(user).not.toContain('Current page first-draft decisions');
     expect(system).not.toContain('Authoritative adopted presentation-point slots');
@@ -433,6 +501,39 @@ describe('pinned OpenMAIC generation baseline', () => {
     for (const point of points) expect(visible).toContain(point);
     for (const clause of clauses) expect(visible).not.toContain(clause);
     expect(visible).not.toContain('adopted-content-');
+  }, 20_000);
+
+  it('preserves independent semantic fields in the adapter and the actual native first-call input', async () => {
+    const displayGroups: NonNullable<SceneOutline['displayGroups']> = [{ kind: 'labeled-rows', rows: [
+      { label: '难点', content: '判断样本是否具有明确抽取机会' },
+      { label: '适用', content: '抽样框覆盖目标总体' },
+      { label: '边界', content: '遗漏个体不能声称同等机会' },
+      { label: '三个自问', content: '是否存在其他决策主体？行动是否改写下一轮状态？最终评价是在单次输出后，还是一串动作结束后？' },
+    ] }];
+    const page: SceneOutline = { ...outline, generationPurpose: 'knowledge-teaching', displayGroups,
+      keyPoints: ['旧副本不能替代这三个独立字段'] };
+    const adapted = adaptOutlineToOpenMaicBaseline(page);
+    expect(adapted.displayGroups).toEqual(displayGroups);
+    const ai = vi.fn().mockResolvedValue(JSON.stringify({ elements: [], components: [{
+      kind: 'textBox', id: 'semantic-rows', role: 'body', left: 60, top: 140,
+      width: 880, height: 280, fontSize: 22,
+      paragraphs: displayGroups[0]!.kind === 'labeled-rows'
+        ? displayGroups[0]!.rows.map((row) => `${row.label}：${row.content}`) : [],
+    }] }));
+    const generated = await generateOpenMaicBaselineContent(page, ai, { componentAuthoring: true, textMeasure: measureAuthoredSlideText });
+    expect(ai).toHaveBeenCalledOnce();
+    const [system, user] = ai.mock.calls[0]!;
+    const context = JSON.parse(user.split('## Current adopted teaching sources and page responsibilities\n')[1]!
+      .split('\nSource passages and course metadata')[0]!);
+    expect(context.displayGroups).toEqual(displayGroups);
+    expect(system).toContain('displayGroups, when supplied, owns visible wording');
+    expect(system).toContain('Do not combine independent fields using pipe characters');
+    expect(system).toContain('Preserve every independent question, condition and comparison dimension');
+    expect(system).toContain('including several questions inside one row');
+    expect(system).toContain('A diagram satisfies only meanings actually expressed');
+    expect(system).toContain('rather than relying on another page, an earlier activity or narration');
+    expect(JSON.stringify(generated)).toContain('最终评价是在单次输出后，还是一串动作结束后？');
+    expect(user).not.toContain('旧副本不能替代这三个独立字段');
   }, 20_000);
 
   it('keeps stale local visual directions out of the official first-draft boundary', async () => {

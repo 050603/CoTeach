@@ -61,6 +61,33 @@ export function StaticTable({ elementInfo }: StaticTableProps) {
     return undefined;
   };
 
+  if (elementInfo.layoutVersion === 'measured-native-table-v1') {
+    const occupied = new Set<string>();
+    return <table className="slide-renderer-prose" style={{ width: '100%', height: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
+      <colgroup>{colWidths.map((fraction, index) => <col key={index} style={{ width: `${fraction * width}px` }} />)}</colgroup>
+      <tbody>{data.map((cells, row) => {
+        let column = 0;
+        return <tr key={row} data-slide-row-index={row} style={{ height: `${rowHeights?.[row] ?? cellMinHeight}px` }}>
+          {cells.flatMap((cell, index) => {
+            const colspan = Math.max(1, cell.colspan ?? 1), rowspan = Math.max(1, cell.rowspan ?? 1);
+            if (cells.length === colWidths.length && occupied.has(`${row}:${index}`)
+              && colspan === 1 && rowspan === 1 && !cell.text.trim()) return [];
+            while (occupied.has(`${row}:${column}`)) column += 1;
+            const anchor = column;
+            for (let r = row; r < row + rowspan; r++) for (let c = column; c < column + colspan; c++) occupied.add(`${r}:${c}`);
+            column += colspan;
+            return [<td key={cell.id} data-slide-cell-id={cell.id} colSpan={colspan > 1 ? colspan : undefined}
+              rowSpan={rowspan > 1 ? rowspan : undefined} style={{ border: borderStyle,
+                padding: cell.padding ?? '1px 5px', verticalAlign: cell.vAlign ?? 'middle', wordBreak: 'break-word',
+                lineHeight: 1.55, fontFamily: cell.style?.fontname ?? 'Noto Sans SC', fontSize: cell.style?.fontsize ?? '16px',
+                backgroundColor: getCellBg(row, anchor, cell.style?.backcolor), color: getHeaderTextColor(row),
+                ...getTextStyle(cell.style) }} dangerouslySetInnerHTML={{ __html: cell.text }} />];
+          })}
+        </tr>;
+      })}</tbody>
+    </table>;
+  }
+
   return (
     <table
       className="slide-renderer-prose"

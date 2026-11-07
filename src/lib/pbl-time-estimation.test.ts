@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildPblAssessmentPlan,
   buildPblTimingInputFromScene,
   estimatePblActivityTime,
   planPblPageTiming,
@@ -7,6 +8,20 @@ import {
 } from './pbl-time-estimation';
 
 describe('PBL activity time estimation', () => {
+  it('reserves the same actual workload for a first-pass three-format quiz', () => {
+    const assessmentPlan = buildPblAssessmentPlan(['single', 'multiple', 'fill_blank']);
+    expect(assessmentPlan).toMatchObject({ studentActivitySec: 180, narrationSec: 20,
+      transitionSec: 4, totalDurationSec: 204 });
+    const quiz = { questionCount: 3, questionTypes: assessmentPlan.questionTypes, difficulty: 'standard' as const };
+    const timing = planPblPageTiming({ pageKind: 'quiz', activityTargetSec: 204, quiz, assessmentPlan });
+    expect(timing).toMatchObject({ recommendedStudentActivitySec: 180,
+      studentActivitySec: 180, narrationSec: 20, transitionSec: 4, taskFitsBudget: true });
+    const short = planPblPageTiming({ pageKind: 'quiz', activityTargetSec: 92, quiz, assessmentPlan });
+    expect(short.recommendedStudentActivitySec).toBe(180);
+    expect(short.taskFitsBudget).toBe(false);
+    expect(short.studentActivitySec + short.narrationSec + short.transitionSec).toBe(92);
+  });
+
   it('derives a missing quiz duration from question demand rather than a generic 300 seconds', () => {
     const quiz = { questionCount: 1, questionTypes: ['single' as const], difficulty: 'introductory' as const };
     const duration = estimateQuizPageDurationSec(quiz);

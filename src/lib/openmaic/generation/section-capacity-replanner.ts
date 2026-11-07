@@ -8,6 +8,7 @@ import { evaluateSemanticPageCapacity, type SemanticCapacityGroup, type Semantic
 import { hasReferenceLectureTypography } from './slide-presentation-typography';
 import { redistributePageAuthoring, teachingQuoteDutyKey } from '@/lib/course-design/teaching-example-authoring';
 import { PPT_PAGE_PLANNING_CONTRACT } from '@/lib/course-design/ppt-page-planning-contract';
+import { projectPageDisplayGroups, redistributePageDisplayGroups } from '@/lib/course-design/page-display-groups';
 
 const GAP = 12;
 
@@ -213,17 +214,19 @@ function rebalanceTeachingSection(
     }
   }
   const priorTeachingNodeIds = new Set(options.priorTeachingNodeIds ?? []);
-  const version = createHash('sha256').update(JSON.stringify({ policy: 'semantic-section-rebalance-v2',
+  const version = createHash('sha256').update(JSON.stringify({ policy: 'semantic-section-rebalance-v3-structured-display',
     pagePlanningVersion: PPT_PAGE_PLANNING_CONTRACT.planningVersion,
     sectionId, assignments: pages.map((page) => page.map((group) => ({ id: group.id,
-      presentationItems: group.presentationItems, typography: group.owner.teachingBrief?.teachingPlan?.presentationTypography }))),
+      presentationItems: group.presentationItems, displayGroups: group.displayGroups,
+      typography: group.owner.teachingBrief?.teachingPlan?.presentationTypography }))),
   })).digest('hex').slice(0, 16);
   return pages.map((page, index) => {
     const ownerPageIds = distinct(page.map((group) => group.sourcePageId));
     const source = owners.get(ownerPageIds[0]!)!;
     const sourcePageIds = distinct(ownerPageIds.flatMap((id) => owners.get(id)?.sourcePageIds?.length
       ? owners.get(id)!.sourcePageIds! : [id]));
-    const visible = distinct(page.flatMap((group) => group.sourceClaim ? [group.visibleText]
+    const visible = distinct(page.flatMap((group) => group.displayGroups?.length ? projectPageDisplayGroups(group.displayGroups)
+      : group.sourceClaim ? [group.visibleText]
       : group.presentationItems?.length && group.presentationItems.map((item) => item.text).join('\n') === group.visibleText
         ? group.presentationItems.map((item) => item.text)
         : group.visibleText.split('\n').map((text) => text.trim()).filter(Boolean)));
@@ -234,6 +237,8 @@ function rebalanceTeachingSection(
     const nodeIds = new Set(page.flatMap((group) => group.sourceNodeIds));
     const knowledgePointIds = distinct(page.flatMap((group) => group.knowledgePointIds));
     const sourced = ownerPageIds.map((id) => owners.get(id)!);
+    const sourceDisplayGroups = sourced.flatMap((item) => item.displayGroups ?? item.teachingBrief?.teachingPlan?.displayGroups ?? []);
+    const displayGroups = sourceDisplayGroups.length ? redistributePageDisplayGroups(sourceDisplayGroups, visible) : undefined;
     const narrationFocus = spoken ? [] : distinct(page.flatMap((group) => group.narrationExpansion).concat(sourced.flatMap((item) =>
       firstPageForSource.get(item.id) === index ? (item.teachingBrief?.teachingPlan?.narrationFocus ?? [])
         .filter((focus) => !groups.some((group) => group.sourcePageId === item.id
@@ -324,6 +329,7 @@ function rebalanceTeachingSection(
       || source.visualIntent?.representation === 'native-diagram');
     const teachingPlan = originalPlan ? {
       ...originalPlan,
+      displayGroups,
       ...(sourced.some((item) => item.teachingBrief?.teachingPlan?.sourceSequenceUses !== undefined)
         ? { sourceSequenceUses: mergeSourceSequenceUses(sourced) } : {}),
       visibleContent: !spoken && hasPresentationProjection ? distinct([...visible, ...narrationFocus]) : visible,
@@ -349,7 +355,7 @@ function rebalanceTeachingSection(
       ...(semanticSourceClaims.length ? { semanticSourceClaims } : { semanticSourceClaims: undefined }),
       ...(sourcePageIds.length === 1 ? { spatialParentId: sourcePageIds[0] } : { spatialParentId: undefined }),
       title: source.title, description: visible.length ? `本页讲解：${visible.join('；')}` : source.description,
-      keyPoints: visible, knowledgePointIds,
+      keyPoints: visible, displayGroups, interactionPlan: undefined, knowledgePointIds,
       teachingUnitIds: distinct(sourced.flatMap((item) => item.teachingUnitIds ?? [])),
       ...(targetDurations[index] !== undefined ? { targetDurationSec: hasPlannedTiming
         ? narrations[index]! + activities[index]! + transitions[index]! : targetDurations[index] } : {}),
@@ -392,6 +398,7 @@ function rebalanceTeachingSection(
                 : source.visualIntent?.representation ?? 'text' as const,
       } : undefined,
       teachingBrief: source.teachingBrief ? { ...source.teachingBrief,
+        interactionPlan: undefined,
         ...(source.teachingBrief.manuscript ? {
           manuscript: { sectionId: source.teachingBrief.manuscript.sectionId,
             segmentIds: spokenPageSegments[index]! },

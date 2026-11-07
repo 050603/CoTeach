@@ -1,7 +1,7 @@
 import type { SceneOutline } from '../types/generation';
 import { fingerprintGenerationValue, fingerprintSceneOutline } from '@/lib/course-generation/page-checkpoints';
 import { hasCompatibleOutlinePlan, isOutlineWithinSourceSelection } from '@/lib/course-generation/generation-scope';
-import { evaluateSemanticPageCapacity, SEMANTIC_PAGE_CAPACITY_VERSION, type SemanticPageCapacityAssessment, type SemanticPageCapacityOptions } from './semantic-page-capacity';
+import { evaluateSemanticPageCapacity, SEMANTIC_PAGE_CAPACITY_VERSION, ADOPTED_REFERENCE_PAGE_CAPACITY_VERSION, type SemanticPageCapacityAssessment, type SemanticPageCapacityOptions } from './semantic-page-capacity';
 import { replanMeasuredTeachingSection } from './section-capacity-replanner';
 import { usesRestoredSlideAuthoring } from './restored-slide-authoring';
 import { isTeachingAnimationPolicy } from '../teaching-animation/policy';
@@ -103,7 +103,9 @@ export async function prepareTeachingPageCapacity(
     try { return await evaluateSemanticPageCapacity(page, measurementOptions); }
     catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw error;
-      return { schemaVersion: 1, planningVersion: SEMANTIC_PAGE_CAPACITY_VERSION,
+      return { schemaVersion: 1, planningVersion: measurementOptions.adoptedDisplayText === 'references-v1'
+        && (page.displayGroups ?? page.teachingBrief?.teachingPlan?.displayGroups)?.length
+        ? ADOPTED_REFERENCE_PAGE_CAPACITY_VERSION : SEMANTIC_PAGE_CAPACITY_VERSION,
         outlineId: page.id, sourcePageId: page.spatialParentId ?? page.id,
         decision: 'measurement-unavailable', measurementMode: 'unavailable', groups: [], layouts: [],
         reason: error instanceof Error ? error.message : String(error) };

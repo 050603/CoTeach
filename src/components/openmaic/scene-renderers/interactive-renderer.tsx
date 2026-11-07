@@ -1,9 +1,8 @@
 'use client';
 
-import { useId, useMemo, useRef, useEffect } from 'react';
+import { useId, useRef, useEffect } from 'react';
 import type { InteractiveContent } from '@openmaic/lib/types/stage';
 import { useInteractiveIframePool } from '@openmaic/lib/store/interactive-iframe-pool';
-import { patchHtmlForIframe } from '@openmaic/lib/utils/iframe';
 
 interface InteractiveRendererProps {
   readonly content: InteractiveContent;
@@ -30,23 +29,20 @@ export function InteractiveRenderer({ content, sceneId }: InteractiveRendererPro
   const release = useInteractiveIframePool((s) => s.release);
   const setActive = useInteractiveIframePool((s) => s.setActive);
 
-  const patchedHtml = useMemo(
-    () => (content.html ? patchHtmlForIframe(content.html) : undefined),
-    [content.html],
-  );
-
   // Register / activate / claim visibility while mounted; release (keep-alive) on
   // unmount. A content change re-runs this and rebuilds the iframe — the only
   // intended reload path.
   useEffect(() => {
     mount(sceneId, {
-      srcDoc: patchedHtml,
-      src: patchedHtml ? undefined : content.url,
+      html: content.html || undefined,
+      initialVisibleTargetIds: content.initialVisibleTargetIds,
+      executionPolicy: content.executionPolicy,
+      src: content.html ? undefined : content.url,
     });
     setActive(sceneId);
     claim(sceneId, owner);
     return () => release(sceneId, owner);
-  }, [sceneId, owner, patchedHtml, content.url, mount, setActive, claim, release]);
+  }, [sceneId, owner, content.html, content.initialVisibleTargetIds, content.executionPolicy, content.url, mount, setActive, claim, release]);
 
   // Track this slot's screen rect for the host. rAF loop mirrors useTrackedRect:
   // one getBoundingClientRect read resolves canvas scale, viewport offset and

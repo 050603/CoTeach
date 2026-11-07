@@ -1,6 +1,8 @@
 "use client";
 
 import { browserRandomUUID } from "@/lib/browser/random-uuid";
+import { DisplayGroupsEditor } from './display-groups-editor';
+import { projectPageDisplayGroups } from '@/lib/course-design/page-display-groups';
 /* eslint-disable react-hooks/set-state-in-effect */
 
 import Link from "next/link";
@@ -730,7 +732,33 @@ function TimingEditor({ course, edit }: { course: Course; edit: (fn: (course: Co
 function BlueprintEditor({ course, edit }: { course: Course; edit: (fn: (course: Course) => void) => void }) {
   const blueprint = course.content.teachingBlueprint;
   if (!blueprint) return <MissingArtifact courseId={course.id} label="教学蓝图与大纲" />;
-  const updateSection = (sectionIndex: number, mutator: (section: TeachingBlueprintSection) => void) => edit((next) => { const section = next.content.teachingBlueprint?.sections[sectionIndex]; if (section) mutator(section); });
+  const updateSection = (sectionIndex: number, mutator: (section: TeachingBlueprintSection) => void) => edit((next) => {
+    const current = next.content.teachingBlueprint;
+    const section = current?.sections[sectionIndex];
+    if (!current || !section) return;
+    const hadOperation = section.pages.some((page) => page.type === 'interactive');
+    mutator(section);
+    if (section.timingPolicy === 'separate-operation-v1' && hadOperation
+      && !section.pages.some((page) => page.type === 'interactive')) {
+      // The teacher removed the task. Return its reserved time to instruction;
+      // positive operation budgets on actual interactive pages stay intact.
+      section.teachingDurationSec += section.learnerActivityDurationSec;
+      section.learnerActivityDurationSec = 0;
+      for (const page of section.pages) {
+        delete page.interactionPlan;
+        if (page.teachingBrief) delete page.teachingBrief.interactionPlan;
+        // Old measured timing belongs to the previous task allocation. Keep
+        // page identity/layout and let the section compiler apportion timing.
+        delete page.plannedTiming;
+        delete page.targetDurationSec;
+      }
+      if (section.interactionDecision) section.interactionDecision = { ...section.interactionDecision,
+        selected: false, reason: '教师已移除本节互动页面，操作时间归还讲授。' };
+      current.budget.teachingDurationSec = current.sections.reduce((sum, item) => sum + item.teachingDurationSec, 0);
+      current.budget.learnerActivityDurationSec = current.sections.reduce((sum, item) => sum + item.learnerActivityDurationSec, 0);
+      current.budget.teachingRatio = current.budget.teachingDurationSec / current.budget.totalDurationSec;
+    }
+  });
   const addPage = (sectionIndex: number) => updateSection(sectionIndex, (section) => {
     const unit = section.units[0];
     section.pages.push({
@@ -762,7 +790,10 @@ function BlueprintEditor({ course, edit }: { course: Course; edit: (fn: (course:
           </div>
           <div className="space-y-5 p-4">
             <div><h3 className="text-sm font-black text-stone-900">讲授单元</h3><div className="mt-3 space-y-3">{section.units.map((unit, unitIndex) => <UnitEditor key={unit.id} unit={unit} section={section} moveNode={(nodeId, pageId) => updateSection(sectionIndex, (next) => {
-              for (const page of next.pages) page.introducesNodeIds = (page.introducesNodeIds ?? []).filter((id) => id !== nodeId);
+              for (const page of next.pages) {
+                page.introducesNodeIds = (page.introducesNodeIds ?? []).filter((id) => id !== nodeId);
+                for (const stage of page.interactionPlan?.stages ?? []) stage.segmentIds = stage.segmentIds.filter((id) => id !== nodeId);
+              }
               const target = next.pages.find((page) => page.id === pageId);
               if (target) {
                 target.introducesNodeIds = [...(target.introducesNodeIds ?? []), nodeId];
@@ -811,7 +842,7 @@ function UnitEditor({ unit, section, moveNode, update }: { unit: TeachingBluepri
 }
 
 function PageEditor({ page, spoken, canDelete, update, onDelete, units, knowledgePoints }: { page: TeachingBlueprintPage; spoken: boolean; canDelete: boolean; update: (fn: (page: TeachingBlueprintPage) => void) => void; onDelete: () => void; units: TeachingBlueprintUnit[]; knowledgePoints: KnowledgePoint[] }) {
-  return <div className="grid gap-4 rounded-[8px] border border-stone-200 p-4 lg:grid-cols-[180px_minmax(0,1fr)_44px]"><Field label="页面类型"><select className={INPUT} value={page.type} onChange={(event) => update((next) => { next.type = event.target.value as TeachingBlueprintPage["type"]; })}><option value="slide">讲授页</option><option value="interactive">互动页</option></select></Field><Field label="页面标题"><input className={INPUT} value={page.title} onChange={(event) => update((next) => { next.title = event.target.value; })} /></Field><button disabled={!canDelete} aria-label={`删除页面：${page.title}`} className="mt-6 grid size-11 place-items-center rounded-[8px] text-red-700 disabled:opacity-40" onClick={onDelete} type="button"><Trash2 size={15} /></button><div className="lg:col-span-3"><Field label="页面说明"><textarea className={TEXTAREA} value={page.description} onChange={(event) => update((next) => { next.description = event.target.value; })} /></Field></div><div className="lg:col-span-3"><p className="text-sm font-semibold text-stone-800">知识与讲授单元关联</p><div className="mt-2 flex flex-wrap gap-2">{knowledgePoints.map((point) => <label className="inline-flex min-h-9 items-center gap-2 rounded-full border border-stone-200 px-3 text-xs text-stone-700" key={point.id}><input checked={page.knowledgePointIds.includes(point.id)} onChange={() => update((next) => { next.knowledgePointIds = next.knowledgePointIds.includes(point.id) ? next.knowledgePointIds.filter((id) => id !== point.id) : [...next.knowledgePointIds, point.id]; })} type="checkbox" />{point.name}</label>)}{units.map((unit) => <label className="inline-flex min-h-9 items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 text-xs text-blue-800" key={unit.id}><input checked={page.unitIds.includes(unit.id)} onChange={() => update((next) => { next.unitIds = next.unitIds.includes(unit.id) ? next.unitIds.filter((id) => id !== unit.id) : [...next.unitIds, unit.id]; })} type="checkbox" />单元：{unit.title}</label>)}</div></div><Field label="教学目标"><input className={INPUT} value={page.teachingObjective} onChange={(event) => update((next) => { next.teachingObjective = event.target.value; })} /></Field><div className="lg:col-span-2">{spoken ? <div className="space-y-3">
+  return <div className="grid gap-4 rounded-[8px] border border-stone-200 p-4 lg:grid-cols-[180px_minmax(0,1fr)_44px]"><Field label="页面类型"><select className={INPUT} value={page.type} onChange={(event) => update((next) => { next.type = event.target.value as TeachingBlueprintPage["type"]; })}><option value="slide">讲授页</option><option value="interactive">互动页</option></select></Field><Field label="页面标题"><input className={INPUT} value={page.title} onChange={(event) => update((next) => { next.title = event.target.value; })} /></Field><button disabled={!canDelete} aria-label={`删除页面：${page.title}`} className="mt-6 grid size-11 place-items-center rounded-[8px] text-red-700 disabled:opacity-40" onClick={onDelete} type="button"><Trash2 size={15} /></button><div className="lg:col-span-3"><Field label="页面说明"><textarea className={TEXTAREA} value={page.description} onChange={(event) => update((next) => { next.description = event.target.value; })} /></Field></div><div className="lg:col-span-3"><p className="text-sm font-semibold text-stone-800">知识与讲授单元关联</p><div className="mt-2 flex flex-wrap gap-2">{knowledgePoints.map((point) => <label className="inline-flex min-h-9 items-center gap-2 rounded-full border border-stone-200 px-3 text-xs text-stone-700" key={point.id}><input checked={page.knowledgePointIds.includes(point.id)} onChange={() => update((next) => { next.knowledgePointIds = next.knowledgePointIds.includes(point.id) ? next.knowledgePointIds.filter((id) => id !== point.id) : [...next.knowledgePointIds, point.id]; })} type="checkbox" />{point.name}</label>)}{units.map((unit) => <label className="inline-flex min-h-9 items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 text-xs text-blue-800" key={unit.id}><input checked={page.unitIds.includes(unit.id)} onChange={() => update((next) => { next.unitIds = next.unitIds.includes(unit.id) ? next.unitIds.filter((id) => id !== unit.id) : [...next.unitIds, unit.id]; })} type="checkbox" />单元：{unit.title}</label>)}</div></div><Field label="教学目标"><input className={INPUT} value={page.teachingObjective} onChange={(event) => update((next) => { next.teachingObjective = event.target.value; })} /></Field><div className="lg:col-span-2">{page.displayGroups ? <DisplayGroupsEditor value={page.displayGroups} onChange={(groups) => update((next) => { next.displayGroups = groups.length ? groups : undefined; next.keyPoints = projectPageDisplayGroups(groups); })} /> : spoken ? <div className="space-y-3">
     {(page.presentationItems ?? []).map((item, index) => <div className="flex items-end gap-2" key={index}>
       <div className="flex-1"><Field label={`页面要点 ${index + 1}`}><textarea className={TEXTAREA} value={item.text} onChange={(event) => update((next) => { next.presentationItems![index]!.text = event.target.value; next.keyPoints = next.presentationItems!.map((entry) => entry.text); })} /></Field></div>
       <button className="grid size-11 place-items-center text-red-700" aria-label={`删除页面要点 ${index + 1}`} onClick={() => update((next) => { next.presentationItems!.splice(index, 1); next.keyPoints = next.presentationItems!.map((entry) => entry.text); })} type="button"><Trash2 size={15} /></button>

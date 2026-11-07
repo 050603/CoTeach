@@ -155,4 +155,34 @@ describe('StaticTable visual target anchors', () => {
     expect(style('column')).not.toEqual(style('body'));
   });
 
+  it('uses measured row heights and cell typography without corrupting rich text attributes', () => {
+    const text = '<p style="margin:0; font-weight:700">时序依赖</p>';
+    const element: PPTTableElement = { id: 'measured-table', type: 'table', left: 60, top: 150,
+      width: 400, height: 96, rotate: 0, colWidths: [1], cellMinHeight: 30,
+      layoutVersion: 'measured-native-table-v1', rowHeights: [38, 58],
+      outline: { width: 1, color: '#ddd', style: 'solid' },
+      data: [[{ id: 'first', text, colspan: 1, rowspan: 1, padding: '3px 7px', vAlign: 'top' }],
+        [{ id: 'second', text: '没有缩小字号或行距的内容', colspan: 1, rowspan: 1 }]] };
+    const before = structuredClone(element);
+    const html = renderToStaticMarkup(createElement(StaticTable, { elementInfo: element }));
+    expect(html).toContain('height:38px');
+    expect(html).toContain('height:58px');
+    expect(html).toContain('padding:3px 7px');
+    expect(html).toContain('padding:1px 5px');
+    expect(html).toContain('vertical-align:top');
+    expect(html).toContain('line-height:1.55');
+    expect(html).toContain('font-size:16px');
+    expect(html).toContain('font-family:Noto Sans SC');
+    expect(html).toContain(text);
+    expect(html).not.toContain('style="margin:0;&nbsp;');
+    expect(element).toEqual(before);
+
+    const legacy = { ...element, layoutVersion: undefined };
+    const historical = renderToStaticMarkup(createElement(StaticTable, { elementInfo: legacy }));
+    expect(historical).toContain('height:30px');
+    expect(historical).not.toContain('height:58px');
+    expect(historical).not.toContain('line-height:1.55');
+    expect(historical).not.toContain('padding:3px 7px');
+  });
+
 });

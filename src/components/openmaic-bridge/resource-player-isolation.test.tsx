@@ -35,6 +35,19 @@ describe("resource player instance isolation", () => {
     expect(onPlaybackStateChange).toHaveBeenCalledTimes(1);
   });
 
+  it("round-trips full branch preview through its own document without allowing a readonly projection to opt in", () => {
+    const view = render(<OpenMaicResourcePlayer classroomId="branch" classroomPreview />);
+    const frame = screen.getByTitle("授课资源播放器") as HTMLIFrameElement;
+    const post = vi.spyOn(frame.contentWindow!, "postMessage");
+    fireEvent.load(frame);
+    expect(post).toHaveBeenLastCalledWith({ channel: RESOURCE_PLAYER_CHANNEL, type: "configure",
+      configuration: { classroomId: "branch", sceneId: undefined, classroomPreview: true, experience: "teacher-resource", playbackState: undefined, interactionState: undefined } }, window.location.origin);
+    view.rerender(<OpenMaicResourcePlayer classroomId="branch" classroomPreview experience="projected-readonly" />);
+    fireEvent.load(frame);
+    expect(post).toHaveBeenLastCalledWith({ channel: RESOURCE_PLAYER_CHANNEL, type: "configure",
+      configuration: { classroomId: "branch", sceneId: undefined, experience: "projected-readonly", playbackState: undefined, interactionState: undefined } }, window.location.origin);
+  });
+
   it("loading and removing a supplementary player cannot replace or clear the main lesson", async () => {
     useStageStore.setState({ stage: { id: "main", name: "主课程", createdAt: 1, updatedAt: 1 }, scenes: [], currentSceneId: "main-page-2" });
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ success: true, classroom: {

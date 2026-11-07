@@ -1,6 +1,9 @@
 # Code Playground Widget Generator
 
-Generate a self-contained HTML code editor with execution and test validation.
+Generate a self-contained HTML code editor implementing the adopted programming
+task. Its supplied program, response forms, feedback, completion and retry
+conditions are authoritative. Test validation is used only when that task
+supplies tests or an answer criterion; never invent a hidden coding quiz.
 
 {{snippet:widget-action-bridge}}
 
@@ -12,6 +15,9 @@ Generate a self-contained HTML code editor with execution and test validation.
   invent or fetch a compiler from a public CDN
 
 ## Widget Config Schema
+
+This shape documents supported fields. Include tests, hints and a solution only
+when the adopted task supplies or requests them; do not invent an answer key.
 
 ```json
 {
@@ -145,8 +151,6 @@ async function initPyodide() {
     document.getElementById('run-btn').disabled = false;
     document.getElementById('status').textContent = 'Python ready';
 }
-initPyodide();
-
 async function runCode() {
     if (!pyodide) {
         alert('Python environment not ready');
@@ -167,6 +171,26 @@ async function runCode() {
         document.getElementById('output').textContent = `Error: ${e.message}`;
     }
 }
+
+function initializeActivity() {
+    document.getElementById('run-btn').addEventListener('click', runCode);
+    document.getElementById('reset-btn').addEventListener('click', () => {
+        const config = JSON.parse(document.getElementById('widget-config').textContent);
+        editor.setValue(config.starterCode || '');
+        document.getElementById('output').textContent = '';
+        // Also clear the adopted task's inputs, evidence and feedback.
+        window.__maicActivity.reset();
+    });
+    initPyodide().then(() => window.__maicActivity.ready()).catch(error => {
+        document.getElementById('status').textContent = 'Runtime unavailable: ' + String(error.message || error);
+        // Show a retry control that calls initPyodide again; never keep spinning.
+    });
+}
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initializeActivity, { once: true });
+} else {
+    initializeActivity();
+}
 ```
 
 ## Technical Requirements
@@ -174,8 +198,10 @@ async function runCode() {
 - Use CodeMirror from the CoTeach same-origin runtime URLs above for editing
 - Syntax highlighting for the language
 - Run button with output display
-- Test case validation with pass/fail indicators
-- Hint button that reveals hints progressively
+- Apply only supplied test/answer criteria; otherwise explain actual execution behavior
+- Show hints only when the adopted task supplies or requests them
+- Bind controls after DOM readiness, then report host ready after runtime initialization
+- A working reset restores code, inputs, task evidence and feedback; completion follows the adopted task
 - Mobile-responsive layout
 
 ## Layout Guidelines
