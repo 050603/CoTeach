@@ -149,6 +149,10 @@ export interface TTSModelConfig {
   baseUrl?: string;
   voice: string;
   speed?: number;
+  /** Provider delivery guidance, separate from the verbatim spoken text. */
+  instruction?: string;
+  /** Optional provider markup for the same spoken text; never used as subtitles. */
+  ssml?: string;
   format?: string;
   providerOptions?: Record<string, unknown>;
   /** Await durable storage of an already successful provider result before

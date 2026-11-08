@@ -187,13 +187,27 @@ async function readResource(resourceUrl: string): Promise<ResourceBytes> {
     if (BigInt(bytes.byteLength) !== asset.size) throw new Error("上传资源大小与记录不符");
     return { bytes, format: asset.mimeType };
   }
-  const inline = /^data:((?:image|video|audio)\/[\w.+-]+);base64,([a-z\d+/=]+)$/i.exec(resourceUrl);
+  // Renderers and original-source images also use UTF-8/percent-encoded SVG.
+  // Decode the saved bytes before the same image/audio/video integrity checks;
+  // the URL's encoding is not evidence that a file is missing or valid.
+  const inlineUrl = /^data:/i.test(resourceUrl) ? new URL(resourceUrl) : null;
+  const inline = inlineUrl && /^((?:image|video|audio)\/[\w.+-]+)((?:;[\w=.-]+)*),([\s\S]*)$/i.exec(inlineUrl.pathname);
   if (inline) {
-    const encoded = inline[2]!;
-    if (encoded.length > Math.ceil(MAX_REMOTE_RESOURCE_BYTES * 4 / 3) + 4) {
+    const parameters = inline[2]!.toLowerCase().split(';').filter(Boolean);
+    if (parameters.some(value => !['base64', 'utf8', 'charset=utf-8', 'charset=us-ascii'].includes(value))
+      || new Set(parameters).size !== parameters.length) throw new Error('内嵌资源编码无效');
+    const base64 = parameters.includes('base64');
+    if (base64 && parameters.at(-1) !== 'base64') throw new Error('内嵌资源编码无效');
+    const encoded = inline[3]!;
+    const maxEncodedLength = base64 ? Math.ceil(MAX_REMOTE_RESOURCE_BYTES * 4 / 3) + 4 : MAX_REMOTE_RESOURCE_BYTES * 3;
+    if (encoded.length > maxEncodedLength) {
       throw new Error("内嵌资源文件超过检查大小限制");
     }
-    return { bytes: Buffer.from(encoded, "base64"), format: inline[1]! };
+    if (base64 && !/^[a-z\d+/]*={0,2}$/i.test(encoded)) throw new Error('内嵌资源编码无效');
+    const decoded = base64 ? undefined : decodeURIComponent(encoded);
+    const byteLength = base64 ? Buffer.byteLength(encoded, 'base64') : Buffer.byteLength(decoded!, 'utf8');
+    if (byteLength > MAX_REMOTE_RESOURCE_BYTES) throw new Error('内嵌资源文件超过检查大小限制');
+    return { bytes: base64 ? Buffer.from(encoded, 'base64') : Buffer.from(decoded!, 'utf8'), format: inline[1]! };
   }
   throw new Error("资源地址不属于可核验的课堂存储");
 }

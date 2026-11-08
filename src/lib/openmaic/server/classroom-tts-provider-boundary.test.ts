@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import type { Scene } from '../types/stage';
 import type { TTSProviderAudioResult } from '../audio/types';
 import { buildTtsTimingPlan } from '../audio/tts-timing';
+import { TEACHING_TTS_INSTRUCTION } from '../audio/teaching-tts';
 import { runWithGenerationExecution } from '@/lib/course-generation/execution-context';
 
 const mocks = vi.hoisted(() => ({
@@ -63,6 +64,9 @@ describe('durable TTS synthesis and download boundary', () => {
       const warmup = prewarmClassroomPageAssets({ kind: 'tts', outline, scene: original, classroomId: 'classroom',
         enableImageGeneration: false, enableTTS: true, ttsTimingSelection: selection })!;
       expect((await warmup.settled).status).toBe('fulfilled');
+      expect(mocks.synthesize).toHaveBeenCalledWith(expect.objectContaining({
+        instruction: TEACHING_TTS_INSTRUCTION, speed: 1,
+      }), 'Keep the original narration.');
       expect(original.actions![0]).not.toHaveProperty('audioUrl');
       const final = structuredClone(original);
       final.actions!.unshift({ id: 'actual-final-cue', type: 'spotlight', speechId: 'speech',

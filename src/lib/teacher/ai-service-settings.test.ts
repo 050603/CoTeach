@@ -5,7 +5,34 @@ import {
   getProviderCredentialError,
   getProviderModelError,
   getProviderStatePresentation,
+  getOpenAIRequestPreview,
 } from "./ai-service-settings";
+
+describe('OpenAI request preview', () => {
+  it('matches native Responses and preserves gateway Chat Completions', () => {
+    expect(getOpenAIRequestPreview('openai', 'https://api.openai.com/v1/', 'gpt-6.1-sol'))
+      .toBe('https://api.openai.com/v1/responses');
+    expect(getOpenAIRequestPreview('openai', 'https://gateway.example/v1', 'gpt-6.1-sol'))
+      .toBe('https://gateway.example/v1/chat/completions');
+  });
+
+  it('distinguishes Realtime synthesis, Speech, image, transcription and embedding APIs', () => {
+    const baseUrl = 'https://api.openai.com/v1';
+    expect(getOpenAIRequestPreview('openai-tts', baseUrl, 'gpt-realtime-2.1-mini'))
+      .toBe('wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini');
+    expect(getOpenAIRequestPreview('openai-tts', baseUrl, 'tts-1')).toBe(`${baseUrl}/audio/speech`);
+    expect(getOpenAIRequestPreview('openai-image', baseUrl, '')).toBe(`${baseUrl}/images/generations`);
+    expect(getOpenAIRequestPreview('openai-whisper', baseUrl, '')).toBe(`${baseUrl}/audio/transcriptions`);
+    expect(getOpenAIRequestPreview('openai-embedding', baseUrl, '')).toBe(`${baseUrl}/embeddings`);
+    expect(getOpenAIRequestPreview('sora', baseUrl, '')).toContain('已于 2026-09-24 停用');
+  });
+
+  it('labels the official text protocol for the selected model', () => {
+    expect(getProviderConnectionPresentation({ providerId: 'openai', providerType: 'openai',
+      defaultBaseUrl: 'https://api.openai.com/v1', modelId: 'gpt-6.1-sol' }))
+      .toMatchObject({ protocol: 'OpenAI Responses' });
+  });
+});
 
 describe("getProviderStatePresentation", () => {
   it("marks providers without saved credentials as unconfigured", () => {

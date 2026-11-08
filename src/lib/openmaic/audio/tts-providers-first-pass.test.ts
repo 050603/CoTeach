@@ -9,10 +9,29 @@ import {
   resolveQwenAudioTtsEndpoint,
   throwIfTtsRateLimited,
 } from './tts-providers';
+import { TEACHING_TTS_INSTRUCTION, teachingTtsDelivery } from './teaching-tts';
 
 afterEach(() => mocks.proxyFetch.mockReset());
 
 describe('TTS provider first-pass requests', () => {
+  it('sends teaching delivery separately from exact narration and preserves the selected base speed', async () => {
+    mocks.proxyFetch.mockResolvedValue(new Response(
+      'data: {"output":{"audio":{"data":"AAAAAA=="},"finish_reason":"stop"}}\n\n',
+      { headers: { 'Content-Type': 'text/event-stream' } },
+    ));
+    const text = '它指基于感知信息与认知结果作出选择。这个定义里有几个不能丢的条件。';
+    const delivery = teachingTtsDelivery('qwen-tts', 'longanlingxin', text, 0.95);
+    const result = await generateTTS({ providerId: 'qwen-tts', apiKey: 'test',
+      modelId: 'qwen-audio-3.0-tts-plus', voice: 'longanlingxin', speed: 0.95,
+      ...delivery }, text);
+    expect(result.format).toBe('wav');
+    expect(mocks.proxyFetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(mocks.proxyFetch.mock.calls[0][1].body)).toMatchObject({
+      model: 'qwen-audio-3.0-tts-plus',
+      input: { text: delivery.ssml, enable_ssml: true, voice: 'longanlingxin', rate: 0.95, instruction: TEACHING_TTS_INSTRUCTION },
+    });
+  });
+
   it('marks an empty Qwen stream for the bounded caller retry without issuing a second request itself', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response('data: {"output":{}}\n\ndata: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } }));
     mocks.proxyFetch.mockImplementation(fetchMock);

@@ -22,12 +22,14 @@ import { generateWithGrokVideo, testGrokVideoConnectivity } from './adapters/gro
 import { generateWithHappyHorse, testHappyHorseConnectivity } from './adapters/happyhorse-adapter';
 
 export { VIDEO_PROVIDERS } from './video-provider-config';
-import { VIDEO_PROVIDERS } from './video-provider-config';
+import { SORA_SHUTDOWN_MESSAGE, VIDEO_PROVIDERS } from './video-provider-config';
 
 export async function testVideoConnectivity(
   config: VideoGenerationConfig,
 ): Promise<{ success: boolean; message: string }> {
   switch (config.providerId) {
+    case 'sora':
+      return { success: false, message: SORA_SHUTDOWN_MESSAGE };
     case 'seedance':
       return testSeedanceConnectivity(config);
     case 'kling':
@@ -95,6 +97,9 @@ export async function generateVideo(
   options: VideoGenerationOptions,
 ): Promise<VideoGenerationResult> {
   options.signal?.throwIfAborted();
+  if (config.providerId === 'sora') {
+    throw Object.assign(new Error(SORA_SHUTDOWN_MESSAGE), { isRetryable: false, mediaSubmissionRejected: true });
+  }
   if (!VIDEO_PROVIDERS[config.providerId]) throw new Error(`Unsupported video provider: ${config.providerId}`);
   const requestFingerprint = createHash('sha256').update(JSON.stringify({ providerId: config.providerId,
     model: config.model, ...options, signal: undefined })).digest('hex');

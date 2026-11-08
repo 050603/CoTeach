@@ -164,6 +164,10 @@ export interface ImageGenerationOptions {
   promptExtend?: boolean;
   /** Optional provider seed used to request a distinct, reproducible variation. */
   seed?: number;
+  /** GPT Image rendering quality. xhigh/max require GPT Image 2.5 or newer. */
+  quality?: 'auto' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+  /** GPT Image 2.6 planning effort, independent of rendering quality. */
+  complexity?: 'low' | 'medium' | 'high';
 }
 
 /**

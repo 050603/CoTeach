@@ -56,6 +56,113 @@ describe("teacher and student LLM network transport", () => {
     expect(JSON.parse(mocks.transport.mock.calls[0][1].body)).toMatchObject({ reasoning_effort: "high" });
   });
 
+  it('uses native Responses with the same JSON, reasoning, budget and usage contract', async () => {
+    mocks.settings.endpoint = 'https://api.openai.com/v1';
+    mocks.settings.providerId = 'openai';
+    mocks.settings.model = 'gpt-6.1-sol';
+    mocks.settings.thinkingScenarioConfigs = { 'course-planning': 'high' };
+    mocks.transport.mockResolvedValue(Response.json({ status: 'completed', output: [
+      { type: 'reasoning', summary: [] },
+      { type: 'message', content: [{ type: 'output_text', text: '{"ok":true}' }] },
+    ], usage: { input_tokens: 20, output_tokens: 30, total_tokens: 50,
+      input_tokens_details: { cached_tokens: 5 }, output_tokens_details: { reasoning_tokens: 9 } } }));
+    await expect(callLLM([{ role: 'system', content: 'Return JSON' }, { role: 'user', content: 'Say OK' }], {
+      jsonMode: true, maxOutputTokens: 1024, thinkingScenario: 'course-planning',
+    })).resolves.toBe('{"ok":true}');
+    expect(mocks.transport.mock.calls[0][0]).toBe('https://api.openai.com/v1/responses');
+    const body = JSON.parse(mocks.transport.mock.calls[0][1].body);
+    expect(body).toMatchObject({ store: false, input: [{ role: 'developer', content: 'Return JSON' },
+      { role: 'user', content: 'Say OK' }], reasoning: { effort: 'high' }, max_output_tokens: 1024,
+      text: { format: { type: 'json_object' } } });
+    for (const key of ['messages', 'max_tokens', 'max_completion_tokens', 'response_format', 'reasoning_effort', 'temperature']) {
+      expect(body).not.toHaveProperty(key);
+    }
+    expect(mocks.usage).toHaveBeenCalledExactlyOnceWith(50, expect.any(Number), expect.objectContaining({
+      provider: 'openai.responses', inputTokens: 20, outputTokens: 30, cacheReadTokens: 5, reasoningTokens: 9,
+    }));
+  });
+
+  it.each(['completion', 'stream'] as const)('resolves a saved GPT-5.6 alias for native %s calls while preserving gateway IDs', async (mode) => {
+    mocks.settings.endpoint = 'https://api.openai.com/v1';
+    mocks.settings.model = 'gpt-5.6';
+    mocks.settings.providerId = 'openai';
+    const invoke = async () => {
+      if (mode === 'completion') return callLLM([{ role: 'user', content: 'Say OK' }]);
+      const chunks: string[] = [];
+      for await (const chunk of callLLMStream([{ role: 'user', content: 'Say OK' }])) chunks.push(chunk);
+      return chunks.join('');
+    };
+    const response = { status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'OK' }] }] };
+    mocks.transport.mockResolvedValue(mode === 'completion' ? Response.json(response) : new Response([
+      { type: 'response.output_text.delta', delta: 'OK' }, { type: 'response.completed', response },
+    ].map(event => `data: ${JSON.stringify(event)}\n\n`).join('')));
+    await expect(invoke()).resolves.toBe('OK');
+    expect(JSON.parse(mocks.transport.mock.calls[0][1].body).model).toBe('gpt-5.6-sol');
+    mocks.settings.endpoint = 'https://gateway.internal/v1';
+    mocks.transport.mockResolvedValue(mode === 'completion'
+      ? Response.json({ choices: [{ message: { content: 'OK' } }] })
+      : new Response('data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+    await expect(invoke()).resolves.toBe('OK');
+    expect(JSON.parse(mocks.transport.mock.calls[1][1].body).model).toBe('gpt-5.6');
+  });
+
+  it.each(['completion', 'stream'] as const)('delivers native Responses deltas through %s and rejects incomplete output', async (mode) => {
+    mocks.settings.endpoint = 'https://api.openai.com/v1';
+    mocks.settings.model = 'gpt-6.1-terra';
+    const wire = (status: 'completed' | 'incomplete') => new Response([
+      { type: 'response.output_text.delta', delta: '中文' },
+      { type: `response.${status}`, response: { status,
+        incomplete_details: status === 'incomplete' ? { reason: 'max_output_tokens' } : undefined,
+        usage: { input_tokens: 5, output_tokens: 2, total_tokens: 7 } } },
+    ].map(event => `data: ${JSON.stringify(event)}\r\n\r\n`).join(''));
+    const invoke = async () => {
+      const deltas: string[] = [];
+      if (mode === 'completion') await callLLM([{ role: 'user', content: 'Say OK' }], { onTextDelta: delta => deltas.push(delta) });
+      else for await (const delta of callLLMStream([{ role: 'user', content: 'Say OK' }])) deltas.push(delta);
+      return deltas;
+    };
+    mocks.transport.mockResolvedValueOnce(wire('completed'));
+    await expect(invoke()).resolves.toEqual(['中文']);
+    expect(mocks.transport.mock.calls[0][0]).toBe('https://api.openai.com/v1/responses');
+    const body = JSON.parse(mocks.transport.mock.calls[0][1].body);
+    expect(body).toMatchObject({ stream: true, store: false });
+    expect(body).not.toHaveProperty('stream_options');
+    mocks.transport.mockResolvedValueOnce(wire('incomplete'));
+    await expect(invoke()).rejects.toThrow('未完成（length）');
+    expect(mocks.transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects incomplete native Responses JSON without retrying a started response', async () => {
+    mocks.settings.endpoint = 'https://api.openai.com/v1';
+    mocks.settings.model = 'gpt-6.1-sol';
+    mocks.transport.mockResolvedValue(Response.json({ status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' },
+      output: [{ type: 'message', content: [{ type: 'output_text', text: 'partial' }] }] }));
+    await expect(callLLM([{ role: 'user', content: 'Say OK' }])).rejects.toThrow('未完成（length）');
+    expect(mocks.transport).toHaveBeenCalledOnce();
+  });
+
+  it.each(['completion', 'stream'] as const)('finishes native %s at the terminal event and releases its connection', async (mode) => {
+    mocks.settings.endpoint = 'https://api.openai.com/v1';
+    mocks.settings.model = 'gpt-6.1-sol';
+    const cancel = vi.fn();
+    mocks.transport.mockResolvedValue(new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode([
+          { type: 'response.output_text.delta', delta: 'OK' },
+          { type: 'response.completed', response: { status: 'completed' } },
+        ].map(event => `data: ${JSON.stringify(event)}\n\n`).join('')));
+      }, cancel,
+    })));
+    if (mode === 'completion') await expect(callLLM([{ role: 'user', content: 'Say OK' }], { onTextDelta: vi.fn() })).resolves.toBe('OK');
+    else {
+      const chunks: string[] = [];
+      for await (const chunk of callLLMStream([{ role: 'user', content: 'Say OK' }])) chunks.push(chunk);
+      expect(chunks).toEqual(['OK']);
+    }
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    expect(mocks.transport).toHaveBeenCalledOnce();
+  });
+
   it.each(["completion", "stream"] as const)("sends the saved course-planning depth in a legacy %s request", async (mode) => {
     mocks.settings.providerId = "openai";
     mocks.settings.model = "gpt-6.1-sol";

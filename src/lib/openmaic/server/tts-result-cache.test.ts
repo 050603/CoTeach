@@ -29,7 +29,7 @@ describe('shared speech results', () => {
   });
   it('invalidates by exact text and all speech settings without depending on option key order', () => {
     const base = ttsResultCacheKey(config, 'text');
-    for (const change of [{ voice: 'other' }, { modelId: 'other' }, { speed: 1.1 }, { language: 'en' }, { apiKey: 'other' }]) {
+    for (const change of [{ voice: 'other' }, { modelId: 'other' }, { speed: 1.1 }, { instruction: 'natural teaching' }, { ssml: '<speak>text</speak>' }, { language: 'en' }, { apiKey: 'other' }]) {
       expect(ttsResultCacheKey({ ...config, ...change }, 'text')).not.toBe(base);
     }
     expect(ttsResultCacheKey(config, 'new text')).not.toBe(base);

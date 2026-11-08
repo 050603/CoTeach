@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { hostname } from 'node:os';
 import type { TTSGenerationResult } from '../audio/tts-providers';
 import type { TTSProviderAudioResult } from '../audio/types';
+import type { TeachingTtsDelivery } from '../audio/teaching-tts';
 import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
 import { restoreOrGenerateClassroomMedia, writeClassroomMediaAtomically } from './classroom-media-checkpoint';
 
@@ -18,6 +19,27 @@ async function jsonFile<T>(filename: string): Promise<T | undefined> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
     throw failure('CLASSROOM_TTS_CHECKPOINT_INVALID', '已保存语音检查点无法读取，已停止重复合成。', error);
   }
+}
+
+/** Resume the original delivery contract, including legacy requests without
+ * instructions. A deployment must not invalidate paid bytes or unknown calls. */
+export async function resolveClassroomTtsDelivery(input: {
+  audioDir: string;
+  identity: Record<string, unknown>;
+  delivery: TeachingTtsDelivery;
+}): Promise<TeachingTtsDelivery> {
+  const identityFile = path.join(input.audioDir, `.tts-${fingerprintGenerationValue(input.identity)}.request.json`);
+  const saved = await jsonFile<{ instruction?: unknown; ssml?: unknown }>(identityFile);
+  if (!saved) return input.delivery;
+  const delivery: TeachingTtsDelivery = {};
+  for (const key of ['instruction', 'ssml'] as const) {
+    if (saved[key] === undefined) continue;
+    if (typeof saved[key] !== 'string' || !saved[key].trim()) {
+      throw failure('CLASSROOM_TTS_CHECKPOINT_INVALID', '已保存语音表达要求无效，已停止重复合成。');
+    }
+    delivery[key] = saved[key];
+  }
+  return delivery;
 }
 
 /** Publish a complete owner directory, then hold it only until the durable
@@ -192,7 +214,8 @@ export async function restoreOrGenerateClassroomTts(input: {
       await writeClassroomMediaAtomically(`${identityFile}.rejected-${saved.fingerprint}.json`, JSON.stringify({
         schemaVersion: 1, fingerprint: saved.fingerprint, rejection: rejected,
       }), true);
-      await writeClassroomMediaAtomically(identityFile, JSON.stringify({ fingerprint }));
+      await writeClassroomMediaAtomically(identityFile, JSON.stringify({ fingerprint,
+        instruction: input.request.instruction, ssml: input.request.ssml }));
     }
     return rotate;
   };
@@ -226,7 +249,8 @@ export async function restoreOrGenerateClassroomTts(input: {
       await input.beforeProvider?.();
       await fs.mkdir(input.audioDir, { recursive: true });
       releaseIdentity = await lockRequestIdentity(identityFile);
-      await writeClassroomMediaAtomically(identityFile, JSON.stringify({ fingerprint }), true);
+      await writeClassroomMediaAtomically(identityFile, JSON.stringify({ fingerprint,
+        instruction: input.request.instruction, ssml: input.request.ssml }), true);
       await verifyIdentity(true);
       const paid = await readResult();
       if (paid) return paid;

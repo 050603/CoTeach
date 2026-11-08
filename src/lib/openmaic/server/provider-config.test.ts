@@ -100,4 +100,14 @@ describe('server generation concurrency configuration', () => {
       dimensions: 1024,
     });
   });
+
+  it('resolves a native OpenAI embedding key without requiring a redundant base URL', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('DATABASE_URL', '');
+    vi.stubEnv('EMBEDDING_OPENAI_API_KEY', 'test-key');
+    vi.stubEnv('EMBEDDING_OPENAI_BASE_URL', '');
+    await initializeServerProviderConfig();
+    expect(resolveServerEmbeddingProvider()).toMatchObject({ providerId: 'openai-embedding',
+      baseUrl: 'https://api.openai.com/v1', model: 'text-embedding-3-small', dimensions: 1024 });
+  });
 });

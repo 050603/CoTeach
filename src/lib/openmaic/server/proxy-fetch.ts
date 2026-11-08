@@ -1,8 +1,8 @@
 /**
  * Proxy-aware fetch for server-side use.
  *
- * Automatically routes requests through HTTP/HTTPS proxy when
- * the standard environment variables are set:
+ * Uses an explicit provider proxy first, then the managed OpenAI proxy for
+ * api.openai.com, then the deployment/standard environment variables:
  *   - OPENPBL_OUTBOUND_PROXY (preferred, scoped to explicit proxyFetch calls)
  *   - https_proxy / HTTPS_PROXY
  *   - http_proxy / HTTP_PROXY
@@ -28,7 +28,8 @@ import { createLogger } from '@openmaic/lib/logger';
 
 const log = createLogger('ProxyFetch');
 
-import { resolveProxyUrl, shouldBypassProxy } from '@/lib/network/proxy-routing';
+import { shouldBypassProxy } from '@/lib/network/proxy-routing';
+import { resolveServerProxyUrl } from './provider-proxy';
 export { resolveProxyUrl, shouldBypassProxy } from '@/lib/network/proxy-routing';
 
 let cachedAgent: ProxyAgent | null = null;
@@ -51,7 +52,7 @@ function getProxyAgent(proxyUrl: string | undefined): ProxyAgent | undefined {
 }
 
 /**
- * Drop-in replacement for fetch() that respects proxy env vars.
+ * Drop-in replacement for fetch() that respects provider and deployment proxies.
  * Falls back to global fetch when no proxy is configured, when the target
  * is a loopback address, or when the target matches no_proxy / NO_PROXY.
  */
@@ -68,7 +69,7 @@ export async function proxyFetch(
   if (!parsed || !['http:', 'https:'].includes(parsed.protocol) || shouldBypassProxy(parsed)) {
     return fetch(input, init);
   }
-  const agent = getProxyAgent(proxyUrl?.trim() || resolveProxyUrl());
+  const agent = getProxyAgent(await resolveServerProxyUrl(parsed, proxyUrl));
   if (!agent) return fetch(input, init);
 
   // Never log signed URL queries, request paths, or proxy credentials.

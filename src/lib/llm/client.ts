@@ -31,7 +31,9 @@ import type {
 } from "../session/types";
 import { DEFAULT_EVALUATION_FLOWS, TEACHER_FINAL_EVALUATION_FLOWS } from "../session/types";
 import { getActiveAiSettings } from "./settings";
-import { isOpenAIReasoningChatModel } from "./openai-chat";
+import { isOpenAIReasoningChatModel, shouldUseOpenAIResponsesApi } from "./openai-chat";
+import { normalizeOpenAIResponse, normalizeOpenAIResponseStream, openAIResponsesBody } from "./openai-responses";
+import { getCanonicalModelId } from "@openmaic/lib/ai/model-aliases";
 import {
   thinkingConfigFromPreset,
   type LlmThinkingScenarioId,
@@ -207,16 +209,19 @@ async function* callLLMStreamWithoutCapacity(
   const settings = await getActiveAiSettings();
   const endpoint = settings.endpoint || env("OPENPBL_LLM_ENDPOINT");
   const apiKey = settings.apiKey || env("OPENPBL_LLM_API_KEY");
-  const model = settings.model || env("OPENPBL_LLM_MODEL");
+  const configuredModel = settings.model || env("OPENPBL_LLM_MODEL");
+  const model = configuredModel && shouldUseOpenAIResponsesApi(settings.providerId, configuredModel, endpoint)
+    ? getCanonicalModelId('openai', configuredModel) : configuredModel;
 
   if (!endpoint || !apiKey || !model) throw new LlmNotConfiguredError();
 
   const thinkingBody = await legacyScenarioThinkingBody(settings, opts.thinkingScenario, model, endpoint);
-  const observe = startClassroomAiCall("legacy-chat-stream", "openai.chat", model);
+  const responsesApi = shouldUseOpenAIResponsesApi(settings.providerId, model, endpoint);
+  const observe = startClassroomAiCall("legacy-chat-stream", responsesApi ? "openai.responses" : "openai.chat", model);
   let outcome: "response" | "failed" | "aborted" = "aborted";
   let streamUsage: LegacyChatCompletion["usage"];
   try {
-    const url = endpoint.replace(/\/+$/, "") + "/chat/completions";
+    const url = endpoint.replace(/\/+$/, "") + (responsesApi ? "/responses" : "/chat/completions");
     const timeoutMs = resolveLlmRequestTimeoutMs(opts.requestClass ?? "standard");
     const { signal, timeoutSignal } = withTimeout(opts.abortSignal, timeoutMs);
 
@@ -228,16 +233,17 @@ async function* callLLMStreamWithoutCapacity(
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
         },
-        body: JSON.stringify({
+        body: JSON.stringify((responsesApi ? openAIResponsesBody : (body: Record<string, unknown>) => body)({
           model,
           messages,
           ...(!isOpenAIReasoningChatModel(model) ? { temperature: 0.5 } : {}),
           ...thinkingBody,
           stream: true,
           stream_options: { include_usage: true },
-        }),
+        })),
         signal,
       }, settings.proxy);
+      if (responsesApi) res = normalizeOpenAIResponseStream(res);
     } catch (err) {
       opts.abortSignal?.throwIfAborted();
       if (timeoutSignal.aborted) throw new LlmTimeoutError(timeoutMs);
@@ -306,7 +312,7 @@ async function* callLLMStreamWithoutCapacity(
           if (parsed.usage) streamUsage = parsed.usage;
           const choice = parsed?.choices?.[0];
           if (choice?.finish_reason) finishReason = choice.finish_reason;
-          if (finishReason === "length" || finishReason === "content_filter") {
+          if (finishReason && finishReason !== "stop") {
             throw new LlmCallFailedError(`LLM 流式回答未完成（${finishReason}）`);
           }
           if (choice?.delta?.content) yield choice.delta.content;
@@ -434,11 +440,15 @@ async function callChatCompletionsWithoutCourseLimit(
   const settings = await getActiveAiSettings();
   const endpoint = settings.endpoint || env("OPENPBL_LLM_ENDPOINT");
   const apiKey = settings.apiKey || env("OPENPBL_LLM_API_KEY");
-  const model = settings.model || env("OPENPBL_LLM_MODEL");
+  const configuredModel = settings.model || env("OPENPBL_LLM_MODEL");
+  const model = configuredModel && shouldUseOpenAIResponsesApi(settings.providerId, configuredModel, endpoint)
+    ? getCanonicalModelId('openai', configuredModel) : configuredModel;
 
   if (!endpoint || !apiKey || !model) throw new LlmNotConfiguredError();
 
-  const url = endpoint.replace(/\/+$/, "") + "/chat/completions";
+  const responsesApi = shouldUseOpenAIResponsesApi(settings.providerId, model, endpoint);
+  const provider = responsesApi ? "openai.responses" : "openai.chat";
+  const url = endpoint.replace(/\/+$/, "") + (responsesApi ? "/responses" : "/chat/completions");
   const reasoningChatModel = isOpenAIReasoningChatModel(model);
   const { signal, timeoutSignal } = withTimeout(opts.abortSignal, opts.timeoutMs);
   const courseGeneration = isCourseGenerationLlmContext();
@@ -448,7 +458,7 @@ async function callChatCompletionsWithoutCourseLimit(
   opts.abortSignal?.throwIfAborted();
   // Reserve before starting usage observation: a deferred job has sent no provider request.
   await opts.beforeRequest?.();
-  const finishObservation = startClassroomAiCall("legacy-chat", "openai.chat", model);
+  const finishObservation = startClassroomAiCall("legacy-chat", provider, model);
   const inputCharacters = messages.reduce((sum, message) => sum + message.content.length, 0);
   let data: LegacyChatCompletion | undefined;
   let content: string | undefined;
@@ -470,7 +480,7 @@ async function callChatCompletionsWithoutCourseLimit(
     const outputCharacters = content?.length ?? rawResponse?.length ?? 0;
     await reportCourseGenerationTokenUsage(data?.usage?.total_tokens ?? (rejected && !hasProviderCounts ? 0 : undefined),
       rejected ? 0 : inputCharacters + outputCharacters + reasoningCharacters,
-      { source: "legacy-course-authoring", modelId: model, provider: "openai.chat", outcome,
+      { source: "legacy-course-authoring", modelId: model, provider, outcome,
         inputTokens: data?.usage?.prompt_tokens, outputTokens: data?.usage?.completion_tokens,
         cacheReadTokens: data?.usage?.prompt_tokens_details?.cached_tokens ?? data?.usage?.prompt_cache_hit_tokens,
         cacheWriteTokens: data?.usage?.prompt_tokens_details?.cache_write_tokens ?? data?.usage?.cache_write_tokens,
@@ -479,7 +489,7 @@ async function callChatCompletionsWithoutCourseLimit(
         ...(rejected && !hasProviderCounts ? { inputTokens: 0, outputTokens: 0, usageSource: "estimated" as const } : {}) });
   };
   const adoptResponse = (payload: LegacyChatCompletion) => {
-    data = payload;
+    data = responsesApi ? normalizeOpenAIResponse(payload as Parameters<typeof normalizeOpenAIResponse>[0]) : payload;
     const message = data?.choices?.[0]?.message;
     content = typeof message?.content === "string" ? message.content : undefined;
     reasoningCharacters = typeof message?.reasoning_content === "string" ? message.reasoning_content.length : 0;
@@ -569,13 +579,13 @@ async function callChatCompletionsWithoutCourseLimit(
   };
 
   async function doFetch(useJsonMode: boolean): Promise<Response> {
-    return proxyFetch(url, {
+    const response = await proxyFetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${apiKey}`,
       },
-      body: JSON.stringify({
+      body: JSON.stringify((responsesApi ? openAIResponsesBody : (body: Record<string, unknown>) => body)({
         model,
         messages,
         ...(!reasoningChatModel ? { temperature: 0.5 } : {}),
@@ -585,9 +595,10 @@ async function callChatCompletionsWithoutCourseLimit(
           : {}),
         ...(useJsonMode ? { response_format: { type: "json_object" } } : {}),
         ...(opts.onTextDelta ? { stream: true, stream_options: { include_usage: true } } : {}),
-      }),
+      })),
       signal,
     }, settings.proxy);
+    return responsesApi && opts.onTextDelta ? normalizeOpenAIResponseStream(response) : response;
   }
 
   try {
@@ -629,7 +640,7 @@ async function callChatCompletionsWithoutCourseLimit(
       adoptResponse(await res.json() as LegacyChatCompletion);
     }
     const finishReason = data?.choices?.[0]?.finish_reason;
-    const incomplete = courseGeneration && finishReason !== "stop";
+    const incomplete = (courseGeneration || responsesApi) && finishReason !== "stop";
     await recordUsage(opts.abortSignal?.aborted ? "aborted" : incomplete || !content ? "failed" : "response");
     opts.abortSignal?.throwIfAborted();
     if (incomplete) {

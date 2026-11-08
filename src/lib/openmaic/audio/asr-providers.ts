@@ -151,6 +151,7 @@ import { experimental_transcribe as transcribe } from 'ai';
 import type { ASRModelConfig } from './types';
 import { isCustomASRProvider } from './types';
 import { ASR_PROVIDERS } from './constants';
+import { resolveOpenAIAsrModel } from './openai-audio-catalog';
 
 /**
  * Result of ASR transcription
@@ -299,6 +300,42 @@ async function transcribeOpenAIWhisper(
   config: ASRModelConfig,
   audioBuffer: Buffer | Blob,
 ): Promise<ASRTranscriptionResult> {
+  const modelId = config.providerId === 'openai-whisper'
+    ? resolveOpenAIAsrModel(config.modelId, config.baseUrl) : config.modelId || 'gpt-4o-mini-transcribe';
+  if (modelId.startsWith('gpt-live-transcribe')) {
+    throw new Error('GPT-Live-Transcribe requires the Live API; choose GPT-Transcribe for file transcription.');
+  }
+  // GPT-Transcribe uses languages[] rather than the legacy singular language.
+  // Keep this request explicit: older SDKs do not carry the current model schema.
+  if (/^gpt-transcribe(?:-|$)/.test(modelId) || modelId === 'gpt-4o-transcribe-diarize') {
+    const baseUrl = (config.baseUrl || ASR_PROVIDERS['openai-whisper'].defaultBaseUrl || '').replace(/\/+$/, '');
+    const audioBlob = await toAudioBlob(audioBuffer);
+    const header = Buffer.from(await audioBlob.slice(0, 12).arrayBuffer());
+    const extension = audioBlob.type.includes('wav') || detectWavBytes(header) ? 'wav'
+      : /mpeg|mp3/.test(audioBlob.type) || header.toString('ascii', 0, 3) === 'ID3' || (header[0] === 0xff && (header[1] & 0xe0) === 0xe0) ? 'mp3'
+        : /mp4|m4a/.test(audioBlob.type) || header.toString('ascii', 4, 8) === 'ftyp' ? 'm4a'
+          : audioBlob.type.includes('ogg') || header.toString('ascii', 0, 4) === 'OggS' ? 'ogg'
+            : audioBlob.type.includes('flac') || header.toString('ascii', 0, 4) === 'fLaC' ? 'flac' : 'webm';
+    const fileName = audioBlob instanceof File && /\.(mp3|mp4|mpeg|mpga|m4a|wav|webm|flac|ogg)$/i.test(audioBlob.name)
+      ? audioBlob.name : `audio.${extension}`;
+    const body = new FormData();
+    body.set('file', audioBlob, fileName);
+    body.set('model', modelId);
+    if (modelId === 'gpt-4o-transcribe-diarize') body.set('chunking_strategy', 'auto');
+    if (config.language && config.language !== 'auto') {
+      body.set(modelId === 'gpt-4o-transcribe-diarize' ? 'language' : 'languages[]', config.language);
+    }
+    const response = await proxyFetch(`${baseUrl}/audio/transcriptions`, {
+      method: 'POST', headers: getOptionalBearerAuthHeaders(config.apiKey), body,
+    });
+    if (!response.ok) {
+      const error = await response.json().catch(() => undefined);
+      throw new Error(`OpenAI transcription API error: ${error?.error?.message || response.statusText}`);
+    }
+    const result = await response.json();
+    if (typeof result.text !== 'string') throw new Error('OpenAI transcription returned an invalid transcript');
+    return { text: result.text };
+  }
   const openai = createOpenAI({
     fetch: proxyFetch,
     apiKey: config.apiKey!,
@@ -318,7 +355,7 @@ async function transcribeOpenAIWhisper(
 
   try {
     const result = await transcribe({
-      model: openai.transcription(config.modelId || 'gpt-4o-mini-transcribe'),
+      model: openai.transcription(modelId),
       audio: audioData,
       providerOptions: {
         openai: {

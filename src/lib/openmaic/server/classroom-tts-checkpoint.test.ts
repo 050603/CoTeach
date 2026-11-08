@@ -5,7 +5,7 @@ import path from 'node:path';
 import { hostname } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
-import { restoreOrGenerateClassroomTts } from './classroom-tts-checkpoint';
+import { resolveClassroomTtsDelivery, restoreOrGenerateClassroomTts } from './classroom-tts-checkpoint';
 
 let directory: string;
 beforeEach(async () => { directory = await fs.mkdtemp(path.join(os.tmpdir(), 'classroom-tts-recovery-')); });
@@ -23,6 +23,28 @@ function request() {
 }
 
 describe('durable classroom synthesis result', () => {
+  it('pins new delivery instructions for response replay after a policy update', async () => {
+    const first = request();
+    const instruction = await resolveClassroomTtsDelivery({ ...first, delivery: { instruction: 'natural teaching v1', ssml: '<speak>原文</speak>' } });
+    expect(instruction).toEqual({ instruction: 'natural teaching v1', ssml: '<speak>原文</speak>' });
+    await restoreOrGenerateClassroomTts({ ...first, request: { ...first.request, ...instruction } });
+    const restarted = request();
+    const retained = await resolveClassroomTtsDelivery({ ...restarted, delivery: { instruction: 'natural teaching v2', ssml: '<speak rate="0.8">原文</speak>' } });
+    expect(retained).toEqual(instruction);
+    expect((await restoreOrGenerateClassroomTts({ ...restarted,
+      request: { ...restarted.request, ...retained } })).audio.toString()).toBe('paid-original-audio');
+    expect(restarted.generate).not.toHaveBeenCalled();
+  });
+
+  it('replays legacy paid audio without adding new delivery instructions', async () => {
+    await restoreOrGenerateClassroomTts(request());
+    const restarted = request();
+    const instruction = await resolveClassroomTtsDelivery({ ...restarted, delivery: { instruction: 'natural teaching', ssml: '<speak>原文</speak>' } });
+    expect(instruction).toEqual({});
+    expect((await restoreOrGenerateClassroomTts(restarted)).audio.toString()).toBe('paid-original-audio');
+    expect(restarted.generate).not.toHaveBeenCalled();
+  });
+
   it('reuses paid bytes across a fresh caller without invoking the provider or slot', async () => {
     const first = request();
     expect(await restoreOrGenerateClassroomTts(first)).toEqual({ audio: Buffer.from('paid-original-audio'), format: 'wav' });
@@ -52,6 +74,7 @@ describe('durable classroom synthesis result', () => {
     input.generate.mockImplementation(async () => { throw new Error('connection lost after submission'); });
     await expect(restoreOrGenerateClassroomTts(input)).rejects.toMatchObject({ code: 'CLASSROOM_TTS_RESULT_UNKNOWN' });
     const restarted = request();
+    expect(await resolveClassroomTtsDelivery({ ...restarted, delivery: { instruction: 'new teaching policy' } })).toEqual({});
     await expect(restoreOrGenerateClassroomTts(restarted)).rejects.toMatchObject({ code: 'CLASSROOM_TTS_RESULT_UNKNOWN' });
     expect(input.generate).toHaveBeenCalledTimes(1);
     expect(restarted.generate).not.toHaveBeenCalled();

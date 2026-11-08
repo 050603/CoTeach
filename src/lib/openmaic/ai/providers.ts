@@ -9,7 +9,8 @@
  * - OpenAI-compatible providers (DeepSeek, Qwen, Kimi, GLM, SiliconFlow, Doubao, Tencent, Xiaomi, Lemonade, etc.)
  *
  * Sources:
- * - https://platform.openai.com/docs/models
+ * - https://developers.openai.com/api/docs/models (synced 2026-11-08)
+ * - https://developers.openai.com/api/docs/guides/latest-model
  * - https://platform.claude.com/docs/en/about-claude/models/overview
  * - https://ai.google.dev/gemini-api/docs/models
  * - https://api-docs.deepseek.com/quick_start/pricing
@@ -26,7 +27,7 @@
  */
 
 import { createOpenAI } from '@ai-sdk/openai';
-import { isOpenAIReasoningChatModel } from '@/lib/llm/openai-chat';
+import { isOpenAIReasoningChatModel, shouldUseOpenAIResponsesApi } from '@/lib/llm/openai-chat';
 import { registerModelProviderIdentity } from './model-provider-identity';
 import { shouldBypassProxy } from '@/lib/network/proxy-routing';
 import { createAzure } from '@ai-sdk/azure';
@@ -97,7 +98,7 @@ export const PROVIDERS: Record<ProviderId, ProviderConfig> = {
         capabilities: { streaming: true, tools: true, vision: true },
       })),
       {
-        id: 'gpt-5.6',
+        id: 'gpt-5.6-sol',
         name: 'GPT-5.6 Sol',
         contextWindow: 1050000,
         outputWindow: 128000,
@@ -1676,18 +1677,6 @@ function createBedrockCredentialProvider(): BedrockCredentialProvider {
   };
 }
 
-function shouldUseOpenAIResponsesApi(providerId: ProviderId, modelId: string): boolean {
-  if (providerId !== 'openai') return false;
-
-  return (
-    /^gpt-6(?:[.-]|$)/.test(modelId) ||
-    /^gpt-5\.\d+-pro(?:-|$)/.test(modelId) ||
-    /^gpt-5\.6(?:-|$)/.test(modelId) ||
-    /^gpt-5\.5(?:-|$)/.test(modelId) ||
-    /^gpt-5\.[3-9]-codex(?:-|$)/.test(modelId)
-  );
-}
-
 function usesOfficialDeepSeekEndpoint(providerId: ProviderId, baseUrl?: string): boolean {
   if (providerId !== 'deepseek') return false;
   try {
@@ -1944,10 +1933,11 @@ export function getModel(config: ModelConfig): ModelWithInfo {
       }
 
       const openai = createOpenAI(openaiOptions);
-      const apiModelId = usesOfficialDeepSeekEndpoint(config.providerId, effectiveBaseUrl)
+      const apiModelId = (usesOfficialDeepSeekEndpoint(config.providerId, effectiveBaseUrl)
+        || shouldUseOpenAIResponsesApi(config.providerId, config.modelId, effectiveBaseUrl))
         ? getCanonicalModelId(config.providerId, config.modelId)
         : config.modelId;
-      model = shouldUseOpenAIResponsesApi(config.providerId, apiModelId)
+      model = shouldUseOpenAIResponsesApi(config.providerId, apiModelId, effectiveBaseUrl)
         ? openai.responses(apiModelId)
         : openai.chat(apiModelId);
       if (isOpenAIReasoningChatModel(apiModelId)) {

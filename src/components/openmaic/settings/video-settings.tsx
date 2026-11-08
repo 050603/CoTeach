@@ -7,7 +7,7 @@ import { Button } from '@openmaic/components/ui/button';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@openmaic/components/ui/dialog';
 import { useI18n } from '@openmaic/lib/hooks/use-i18n';
 import { useSettingsStore } from '@openmaic/lib/store/settings';
-import { VIDEO_PROVIDERS } from '@openmaic/lib/media/video-provider-config';
+import { SORA_SHUTDOWN_MESSAGE, VIDEO_PROVIDERS } from '@openmaic/lib/media/video-provider-config';
 import {
   Loader2,
   CheckCircle2,
@@ -27,7 +27,7 @@ interface VideoSettingsProps {
 }
 
 export function VideoSettings({ selectedProviderId }: VideoSettingsProps) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   const videoModelId = useSettingsStore((state) => state.videoModelId);
   const videoProvidersConfig = useSettingsStore((state) => state.videoProvidersConfig);
@@ -137,6 +137,19 @@ export function VideoSettings({ selectedProviderId }: VideoSettingsProps) {
       customModels: newCustomModels,
     });
   };
+
+  if (selectedProviderId === 'sora') {
+    return (
+      <div className="space-y-3 max-w-3xl text-sm">
+        <p>{locale === 'zh-CN'
+          ? 'OpenAI 已于 2026 年 9 月 24 日关闭 Sora 模型和视频 API，目前未提供替代视频 API。请选择其他视频供应商。'
+          : SORA_SHUTDOWN_MESSAGE}</p>
+        <a className="underline underline-offset-4" href="https://developers.openai.com/api/docs/deprecations#2026-03-24-sora-2-video-generation-models-and-videos-api" target="_blank" rel="noreferrer">
+          {locale === 'zh-CN' ? 'OpenAI 官方停用公告' : 'OpenAI deprecation notice'}
+        </a>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6 max-w-3xl">

@@ -16,6 +16,41 @@ describe('playback settings', () => {
     expect(useSettingsStore.getInitialState().autoPlayLecture).toBe(true);
   });
 
+  it.each([
+    ['', 'gpt-image-2.6-flare'],
+    ['https://gateway.example/v1', 'gpt-image-1'],
+  ])('rehydrates retired image selection for endpoint %s', async (baseUrl, expected) => {
+    localStorage.setItem('settings-storage', JSON.stringify({ version: 5, state: {
+      imageProviderId: 'openai-image', imageModelId: 'gpt-image-1',
+      imageProvidersConfig: { 'openai-image': { apiKey: 'test', baseUrl, enabled: true } },
+    } }));
+    const { useSettingsStore } = await import('./settings');
+    await useSettingsStore.persist.rehydrate();
+    expect(useSettingsStore.getState().imageModelId).toBe(expected);
+  });
+
+  it('rehydrates current audio defaults with a compatible Realtime voice', async () => {
+    localStorage.setItem('settings-storage', JSON.stringify({ version: 5, state: {
+      ttsProviderId: 'openai-tts', ttsVoice: 'nova',
+      ttsProvidersConfig: { 'openai-tts': { apiKey: 'test', baseUrl: '', enabled: true } },
+    } }));
+    const { useSettingsStore } = await import('./settings');
+    await useSettingsStore.persist.rehydrate();
+    expect(useSettingsStore.getState().ttsProvidersConfig['openai-tts'].modelId).toBe('gpt-realtime-2.1-mini');
+    expect(useSettingsStore.getState().ttsVoice).toBe('marin');
+  });
+
+  it('retains the legacy Speech default for a custom gateway without a saved model', async () => {
+    localStorage.setItem('settings-storage', JSON.stringify({ version: 5, state: {
+      ttsProviderId: 'openai-tts', ttsVoice: 'nova',
+      ttsProvidersConfig: { 'openai-tts': { apiKey: 'test', baseUrl: 'https://gateway.example/v1', enabled: true } },
+    } }));
+    const { useSettingsStore } = await import('./settings');
+    await useSettingsStore.persist.rehydrate();
+    expect(useSettingsStore.getState().ttsProvidersConfig['openai-tts'].modelId).toBe('gpt-4o-mini-tts');
+    expect(useSettingsStore.getState().ttsVoice).toBe('nova');
+  });
+
   it('applies the new default once to existing browser settings', async () => {
     localStorage.setItem(
       'settings-storage',

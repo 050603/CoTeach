@@ -9,7 +9,7 @@ import { generateTTS } from './tts-providers';
 afterEach(() => mocks.proxyFetch.mockReset());
 
 const providers: Array<[string, Partial<TTSModelConfig>]> = [
-  ['OpenAI', { providerId: 'openai-tts' }],
+  ['OpenAI Speech API', { providerId: 'openai-tts', modelId: 'gpt-4o-mini-tts' }],
   ['Azure', { providerId: 'azure-tts' }],
   ['GLM', { providerId: 'glm-tts' }],
   ['MiniMax', { providerId: 'minimax-tts' }],
@@ -72,7 +72,7 @@ describe('TTS provider cancellation', () => {
       if (!address || typeof address === 'string') throw new Error('Expected local TCP server');
       mocks.proxyFetch.mockImplementation((url: string, init: RequestInit) => fetch(url, init));
       const controller = new AbortController();
-      const work = generateTTS({ providerId, apiKey: 'secret', baseUrl: `http://127.0.0.1:${address.port}`, voice: 'voice', signal: controller.signal }, 'sample');
+      const work = generateTTS({ providerId, modelId: providerId === 'openai-tts' ? 'gpt-4o-mini-tts' : undefined, apiKey: 'secret', baseUrl: `http://127.0.0.1:${address.port}`, voice: 'voice', signal: controller.signal }, 'sample');
       const rejected = expect(work).rejects.toMatchObject({ name: 'AbortError' });
       await started;
       controller.abort();

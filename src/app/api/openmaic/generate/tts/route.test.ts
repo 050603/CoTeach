@@ -29,6 +29,7 @@ vi.mock('@openmaic/lib/server/interactive-tts', () => ({
 
 import { POST } from './route';
 import { TTSRateLimitError } from '@openmaic/lib/audio/tts-providers';
+import { TEACHING_TTS_INSTRUCTION } from '@openmaic/lib/audio/teaching-tts';
 
 function request(ttsScenario: string, ttsVoice: string) {
   return new Request('http://localhost/api/openmaic/generate/tts', {
@@ -71,6 +72,8 @@ describe('POST /api/openmaic/generate/tts scenario routing', () => {
       expect.objectContaining({
         modelId: 'qwen-audio-3.0-tts-plus',
         voice: 'longanlingxin',
+        instruction: TEACHING_TTS_INSTRUCTION,
+        ssml: '<speak rate="0.700">测试语音</speak>',
       }),
       '测试语音',
     );
@@ -86,6 +89,8 @@ describe('POST /api/openmaic/generate/tts scenario routing', () => {
       }),
       '测试语音',
     );
+    expect(mocks.generateTTS.mock.calls[0][0]).not.toHaveProperty('instruction');
+    expect(mocks.generateTTS.mock.calls[0][0]).not.toHaveProperty('ssml');
   });
 
   it('forwards the request cancellation signal to shared synthesis', async () => {

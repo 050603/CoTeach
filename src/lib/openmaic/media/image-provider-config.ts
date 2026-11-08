@@ -1,6 +1,7 @@
 /** Browser-safe provider metadata; network implementations live in image-providers.ts. */
 import type { ImageProviderId, ImageProviderConfig } from './types';
 import { QWEN_IMAGE_MODELS } from './qwen-image-catalog';
+import { OPENAI_IMAGE_MODELS } from './openai-image-catalog';
 
 export const IMAGE_PROVIDERS: Record<ImageProviderId, ImageProviderConfig> = {
   seedream: {
@@ -22,14 +23,7 @@ export const IMAGE_PROVIDERS: Record<ImageProviderId, ImageProviderConfig> = {
     name: 'OpenAI Image',
     requiresApiKey: true,
     defaultBaseUrl: 'https://api.openai.com/v1',
-    models: [
-      { id: 'gpt-image-2', name: 'GPT Image 2' },
-      { id: 'gpt-image-2-2026-04-21', name: 'GPT Image 2 (2026-04-21)' },
-      { id: 'gpt-image-1.5', name: 'GPT Image 1.5' },
-      { id: 'gpt-image-1', name: 'GPT Image 1' },
-      { id: 'gpt-image-1-mini', name: 'GPT Image 1 Mini' },
-      { id: 'chatgpt-image-latest', name: 'ChatGPT Image Latest' },
-    ],
+    models: OPENAI_IMAGE_MODELS.map((model) => ({ ...model })),
     supportedAspectRatios: ['16:9', '4:3', '1:1', '9:16'],
   },
   'qwen-image': {

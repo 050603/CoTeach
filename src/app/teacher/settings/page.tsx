@@ -49,6 +49,7 @@ import { resolveTeacherReturnHref } from "@/lib/navigation/teacher-return";
 import {
   getProviderConnectionPresentation,
   getProviderStatePresentation,
+  getOpenAIRequestPreview,
 } from "@/lib/teacher/ai-service-settings";
 import type { ProviderSection } from "@/lib/openmaic-bridge/provider-config-editor";
 import { qualifyModelForProvider, splitModelIds } from "@/lib/openmaic-bridge/model-id";
@@ -182,11 +183,13 @@ function getInitialTtsScenarioConfigs(
   })) as TtsScenarioConfigs;
 }
 
-function getProviderRequestPreview(provider: ProviderMeta, baseUrl: string): string {
+function getProviderRequestPreview(provider: ProviderMeta, baseUrl: string, modelId = ""): string {
   if (provider.type === "bedrock") return "AWS SDK · Converse API";
 
   const endpoint = (baseUrl.trim() || provider.defaultBaseUrl || "").replace(/\/+$/, "");
   if (!endpoint) return "保存服务地址后显示";
+  const openAIEndpoint = getOpenAIRequestPreview(provider.id, endpoint, modelId);
+  if (openAIEndpoint) return openAIEndpoint;
   if (provider.id.includes("embedding")) return `${endpoint}/embeddings`;
 
   switch (provider.type) {
@@ -425,6 +428,18 @@ function getProvidersForTab(tab: TabKey): ProviderMeta[] {
       }));
     case "embedding":
       return [
+        {
+          id: "openai-embedding",
+          name: "OpenAI 向量服务",
+          requiresApiKey: true,
+          defaultBaseUrl: "https://api.openai.com/v1",
+          models: [
+            { id: "text-embedding-3-small", name: "Text Embedding 3 Small" },
+            { id: "text-embedding-3-large", name: "Text Embedding 3 Large" },
+          ],
+          defaultModelId: "text-embedding-3-small",
+          description: "调用 OpenAI Embeddings API，按教材索引要求输出 1024 维向量。",
+        },
         {
           id: "ollama-embedding",
           name: "本地 Ollama 向量服务",
@@ -2251,6 +2266,7 @@ function LlmConfigForm({
     providerType: provider.type,
     baseUrl: editBaseUrl,
     defaultBaseUrl: provider.defaultBaseUrl,
+    modelId: testModel,
   });
 
   return (
@@ -2308,7 +2324,7 @@ function LlmConfigForm({
               </button>
             ) : null}
             <span className="mt-1 block break-all text-xs leading-5 text-stone-500">
-              调用目标：{getProviderRequestPreview(provider, editBaseUrl)}
+              调用目标：{getProviderRequestPreview(provider, editBaseUrl, testModel)}
             </span>
           </Field>
         </div>
@@ -2453,6 +2469,13 @@ function ModalityConfigForm({
   ])].map((id) => providerModelMap.get(id) ?? { id, name: id });
   const isTts = Boolean(onTestTtsScenario);
 
+  if (provider.id === "sora") {
+    return <div className="p-5 text-sm leading-6 text-stone-600">
+      <p>Sora 视频 API 已于 2026 年 9 月 24 日停用，当前无法启用或测试。</p>
+      <a className="text-[var(--pbl-teacher)] underline" href="https://developers.openai.com/api/docs/deprecations" target="_blank" rel="noreferrer">查看 OpenAI 官方停用公告</a>
+    </div>;
+  }
+
   return (
     <div>
       <ConfigSection
@@ -2491,6 +2514,11 @@ function ModalityConfigForm({
               <RefreshCw size={13} />
               恢复默认地址
             </button>
+          ) : null}
+          {provider.id.startsWith("openai-") || provider.id === "sora" ? (
+            <span className="mt-1 block break-all text-xs leading-5 text-stone-500">
+              调用目标：{getProviderRequestPreview(provider, editBaseUrl, editDefaultModel || modelIds[0] || provider.defaultModelId)}
+            </span>
           ) : null}
         </Field>
       </div>

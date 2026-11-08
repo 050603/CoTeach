@@ -25,6 +25,7 @@ import {
   type TtsScenarioId,
 } from '@openmaic/lib/audio/tts-scenarios';
 import { qwenAudioTtsModelForVoice } from '@openmaic/lib/audio/qwen-audio-tts-catalog';
+import { teachingTtsDelivery } from '@openmaic/lib/audio/teaching-tts';
 import { createLogger } from '@openmaic/lib/logger';
 import { apiError, apiSuccess } from '@openmaic/lib/server/api-response';
 import { validateUrlForSSRF } from '@openmaic/lib/server/ssrf-guard';
@@ -131,6 +132,7 @@ export async function POST(req: NextRequest) {
       modelId,
       voice,
       speed: ttsSpeed ?? 1.0,
+      ...(scenario === 'course-generation' ? teachingTtsDelivery(ttsProviderId, voice, text, ttsSpeed ?? 1) : {}),
       apiKey,
       baseUrl,
       providerOptions: ttsProviderOptions,

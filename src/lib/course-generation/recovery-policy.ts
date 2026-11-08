@@ -41,18 +41,26 @@ export function generationRecoveryState(request: unknown): GenerationRecoverySta
     ? state as GenerationRecoveryState : { schemaVersion: 1, cycles: {} };
 }
 
-function failureDetail(error: string | null): string {
-  if (!error) return '';
+function structuredFailure(error: string | null): Record<string, unknown> {
   const prefix = 'OPENPBL_COURSE_GENERATION_FAILURE_V1:';
-  if (error.startsWith(prefix)) {
-    try { const parsed = recoveryRecord(JSON.parse(error.slice(prefix.length))); return `${parsed.code ?? ''} ${parsed.message ?? ''}`.trim(); }
-    catch { return error; }
+  if (error?.startsWith(prefix)) {
+    try { return recoveryRecord(JSON.parse(error.slice(prefix.length))); }
+    catch { /* Legacy text follows below. */ }
   }
-  return error;
+  return {};
 }
+
+function failureDetail(error: string | null): string {
+  const parsed = structuredFailure(error);
+  return Object.keys(parsed).length ? `${parsed.code ?? ''} ${parsed.message ?? ''}`.trim() : error ?? '';
+}
+
+const DATABASE_FAILURE_CODE = /^P(?:1001|1002|1017|2024|2028|2034)$/u;
 
 function failureCategoryFromCode(code: unknown): GenerationFailureCategory | undefined {
   if (typeof code !== 'string') return;
+  if (DATABASE_FAILURE_CODE.test(code)) return 'infrastructure';
+  if (code === 'COURSE_REQUIRED_RESOURCES_INCOMPLETE') return 'finalization';
   if (/^(?:PREPARATION_SOURCE_CHANGED|SOURCE_CHANGED|GENERATION_JOB_EXECUTION_LOST|ANIMATION_REPAIR_SOURCE_CHANGED)$/u.test(code)) return 'source-conflict';
   if (/^(?:IMAGE_PROVIDER_NOT_CONFIGURED|VIDEO_PROVIDER_NOT_CONFIGURED|INVALID_API_KEY|INSUFFICIENT_BALANCE|UNAUTHORIZED|FORBIDDEN)$/u.test(code)) return 'configuration';
   if (/^diagram-(?:allocation|geometry)$/u.test(code)) return 'capacity';
@@ -64,11 +72,7 @@ function failureCategoryFromCode(code: unknown): GenerationFailureCategory | und
 }
 
 export function classifyGenerationRecoveryFailure(error: string | null, code?: unknown): GenerationFailureCategory {
-  let persisted: Record<string, unknown> = {};
-  const prefix = 'OPENPBL_COURSE_GENERATION_FAILURE_V1:';
-  if (error?.startsWith(prefix)) {
-    try { persisted = recoveryRecord(JSON.parse(error.slice(prefix.length))); } catch { /* Legacy text follows below. */ }
-  }
+  const persisted = structuredFailure(error);
   // Structured identity owns strategy selection. A teacher-facing wrapper may
   // mention another resource or symptom and must not redirect source repair.
   const category = failureCategoryFromCode(code) ?? failureCategoryFromCode(persisted.code);
@@ -168,6 +172,26 @@ export function planGenerationRecovery(kind: 'design' | 'content', job: CourseGe
       target.response = {};
       target.started = false;
     }
+  }
+  const failureCode = metadata.code ?? structuredFailure(job.error).code;
+  if (kind === 'content' && typeof failureCode === 'string' && DATABASE_FAILURE_CODE.test(failureCode)) {
+    // A failed storage operation says nothing about the quality of a paid
+    // draft. Resume its exact checkpoints; never reset an authoring identity.
+    // Unknown provider results remain protected by their existing receipts.
+    target.artifactId = 'job-persistence';
+    target.stage = 'persistence';
+    target.response = {};
+    target.started = false;
+  }
+  if (kind === 'content' && failureCode === 'COURSE_REQUIRED_RESOURCES_INCOMPLETE'
+    && Array.isArray(recoveryRecord(recoveryRecord(saved.courseFinalization).generated).scenes)) {
+    // Resource validation happens after the complete classroom is durable.
+    // Restore it and recheck files; old native authoring hashes do not license
+    // a replacement of already saved pages, narration or paid requests.
+    target.artifactId = 'course-resources';
+    target.stage = 'resources';
+    target.response = {};
+    target.started = false;
   }
   const source = generationRecoverySourceFingerprint(job.request);
   const cycleId = fingerprintGenerationValue({ kind, source, artifactId: target.artifactId, stage: target.stage });

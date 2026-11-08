@@ -8,6 +8,32 @@ import {
 } from './providers';
 
 describe('OpenMAIC provider catalog synchronization', () => {
+  it('resolves a saved GPT-5.6 alias only when calling the official OpenAI endpoint', () => {
+    const native = getModel({ providerId: 'openai', modelId: 'gpt-5.6', apiKey: 'test-key' });
+    expect((native.model as { modelId: string }).modelId).toBe('gpt-5.6-sol');
+    expect(native.modelInfo).toMatchObject({ id: 'gpt-5.6-sol', capabilities: { thinking: { defaultEffort: 'medium' } } });
+    const gateway = getModel({ providerId: 'openai', modelId: 'gpt-5.6', apiKey: 'test-key', baseUrl: 'https://gateway.internal/v1' });
+    expect((gateway.model as { modelId: string }).modelId).toBe('gpt-5.6');
+  });
+
+  it.each(['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-luna'])(
+    'matches official text, vision, reasoning and API capabilities for %s', (modelId) => {
+      const supportsNone = modelId === 'gpt-6.1-terra' || modelId === 'gpt-6-luna';
+      expect(getModelInfo('openai', modelId)).toMatchObject({
+        contextWindow: 1_050_000, outputWindow: 128_000,
+        capabilities: { vision: true, streaming: true, tools: true, thinking: {
+          effortValues: [...(supportsNone ? ['none'] : []), 'low', 'medium', 'high', 'xhigh', 'max'],
+          defaultEffort: 'medium', toggleable: supportsNone,
+        } },
+      });
+      expect((getModel({ providerId: 'openai', modelId, apiKey: 'test-key' }).model as { provider: string }).provider)
+        .toBe('openai.responses');
+      expect((getModel({ providerId: 'openai', modelId, apiKey: 'test-key',
+        baseUrl: 'https://gateway.internal/v1' }).model as { provider: string }).provider)
+        .toBe('openai.chat');
+    },
+  );
+
   it('recognizes the deployed dated vision model without replacing its configured API ID', () => {
     const { model, modelInfo } = getModel({ providerId: 'deepseek', modelId: 'deepseek-v4.1-flash-1017',
       apiKey: 'test-key', baseUrl: 'https://deployment.cn-beijing.maas.aliyuncs.com/compatible-mode/v1' });
@@ -98,7 +124,7 @@ describe('OpenMAIC provider catalog synchronization', () => {
   });
 
   it('includes current upstream model generations', () => {
-    expect(getProvider('openai')?.models.some((model) => model.id === 'gpt-5.6')).toBe(true);
+    expect(getProvider('openai')?.models.some((model) => model.id === 'gpt-5.6-sol')).toBe(true);
     expect(getProvider('anthropic')?.models.some((model) => model.id === 'claude-sonnet-5')).toBe(
       true,
     );

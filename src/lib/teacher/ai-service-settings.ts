@@ -1,3 +1,6 @@
+import { shouldUseOpenAIResponsesApi } from '@/lib/llm/openai-chat';
+import { getOpenAIRealtimeTtsUrl, isOpenAIRealtimeTtsModel } from '@/lib/openmaic/audio/openai-audio-catalog';
+
 export type ProviderSavedState = {
   hasApiKey?: boolean;
   enabled?: boolean;
@@ -60,11 +63,13 @@ export function getProviderConnectionPresentation({
   providerType,
   baseUrl,
   defaultBaseUrl,
+  modelId = '',
 }: {
   providerId: string;
   providerType?: string;
   baseUrl?: string;
   defaultBaseUrl?: string;
+  modelId?: string;
 }): ProviderConnectionPresentation {
   const effectiveUrl = normalizedEndpoint(baseUrl || defaultBaseUrl);
   const officialUrl = normalizedEndpoint(defaultBaseUrl);
@@ -115,7 +120,9 @@ export function getProviderConnectionPresentation({
     return {
       mode: "official",
       label: "官方直连",
-      protocol: protocolLabel(providerType),
+      protocol: providerId === 'openai'
+        ? shouldUseOpenAIResponsesApi(providerId, modelId, effectiveUrl) ? 'OpenAI Responses' : 'OpenAI Chat Completions'
+        : protocolLabel(providerType),
       tone: "success",
       credentialHint: `密钥必须由 ${providerId === "deepseek" ? "DeepSeek 开放平台" : "该服务商"}签发，并与当前服务地址匹配。`,
     };
@@ -218,4 +225,21 @@ export function getProviderStatePresentation({
     tone: "neutral",
     model: undefined,
   };
+}
+/** Show the same native OpenAI workflow that the request builders select. */
+export function getOpenAIRequestPreview(providerId: string, baseUrl: string, modelId: string): string | undefined {
+  const endpoint = baseUrl.trim().replace(/\/+$/, '');
+  if (providerId === 'openai') {
+    return `${endpoint}/${shouldUseOpenAIResponsesApi(providerId, modelId, endpoint) ? 'responses' : 'chat/completions'}`;
+  }
+  if (providerId === 'openai-image') return `${endpoint}/images/generations`;
+  if (providerId === 'openai-whisper') return `${endpoint}/audio/transcriptions`;
+  if (providerId === 'openai-embedding') return `${endpoint}/embeddings`;
+  if (providerId === 'sora') return 'Sora API 已于 2026-09-24 停用';
+  if (providerId === 'openai-tts') {
+    if (!isOpenAIRealtimeTtsModel(modelId)) return `${endpoint}/audio/speech`;
+    try { return getOpenAIRealtimeTtsUrl(endpoint, modelId) || '请填写有效的服务地址'; }
+    catch { return '请填写有效的服务地址'; }
+  }
+  return undefined;
 }

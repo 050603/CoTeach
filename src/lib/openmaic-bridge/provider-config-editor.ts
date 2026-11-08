@@ -139,13 +139,19 @@ export async function saveProviderEntry(
   providerId: string,
   entry: ProviderEntry,
 ): Promise<void> {
-  entry = normalizeManagedProviderCatalog(section, providerId, entry);
   if (isProviderDatabaseConfigured()) {
     await providerPrisma.$transaction(async (tx) => {
       // NULL ownerId is not covered by PostgreSQL's composite uniqueness.
       // Serialize global settings across processes, including first insertion.
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${`provider:${section}:${providerId}`}))::text`;
       const existing = await tx.providerCredential.findFirst({ where: { ownerId: null, name: section, provider: providerId } });
+      const retained = existing ? providerRowToEntry({ ...existing, secret: '' }) : undefined;
+      entry = normalizeManagedProviderCatalog(section, providerId, {
+        ...retained, ...entry,
+        baseUrl: entry.baseUrl || retained?.baseUrl,
+        models: entry.models?.length ? entry.models : retained?.models,
+        defaultModel: entry.defaultModel || retained?.defaultModel,
+      });
       const apiKey = entry.apiKey || (existing ? decodeProviderSecret(existing.secret, `${section}:${providerId}`) : '');
       const data = { secret: encodeProviderSecret(apiKey, `${section}:${providerId}`), config: providerConfigJson(entry, existing?.config), status: 'ACTIVE' };
       if (existing) await tx.providerCredential.update({ where: { id: existing.id }, data });
@@ -159,6 +165,12 @@ export async function saveProviderEntry(
     const sectionKey = section === 'web-search' ? 'web-search' : section;
     if (!data[sectionKey]) data[sectionKey] = {};
     const existing = data[sectionKey]![providerId] ?? {};
+    entry = normalizeManagedProviderCatalog(section, providerId, {
+      ...existing, ...entry,
+      baseUrl: entry.baseUrl || existing.baseUrl,
+      models: entry.models?.length ? entry.models : existing.models,
+      defaultModel: entry.defaultModel || existing.defaultModel,
+    });
     // 空输入表示保留已存 API key；只有传入非空值时才替换。
     const apiKey = entry.apiKey || existing.apiKey || '';
     data[sectionKey]![providerId] = {

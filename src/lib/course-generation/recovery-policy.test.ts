@@ -19,6 +19,54 @@ function next(previous: CourseGenerationJob, snapshots: SavedGenerationCheckpoin
 }
 
 describe('durable generation recovery policy', () => {
+  it('resumes resource validation from the saved full classroom without replacing paid page content', () => {
+    const snapshots = attempted();
+    snapshots.failureMetadata = { code: 'COURSE_REQUIRED_RESOURCES_INCOMPLETE' };
+    snapshots.courseFinalization = { schemaVersion: 1, inputFingerprint: 'adopted-input',
+      generated: { scenes: [{ id: 'saved-page', actions: [{ audioUrl: '/saved.wav' }] }] },
+      assetsCompletedAt: 'saved-assets' };
+    const before = JSON.stringify(snapshots);
+    const initial = job({ error: '课程草稿已保存，必需资源尚未就绪' });
+    expect(planGenerationRecovery('content', initial, snapshots)).toMatchObject({
+      category: 'finalization', strategy: 'resume', artifactId: 'course-resources', stage: 'resources',
+      requestState: 'not-started', remainingContentCalls: 2,
+    });
+    expect(JSON.stringify(snapshots)).toBe(before);
+    expect(planGenerationRecovery('content', next(initial, snapshots, 'resume-resource-audit'), snapshots))
+      .toMatchObject({ available: false, action: 'inspect' });
+  });
+  it.each(['P1001', 'P1002', 'P1017', 'P2024', 'P2028', 'P2034'])(
+    'resumes checkpoints after %s without authorizing a replacement of a paid draft', (code) => {
+      const snapshots = attempted();
+      snapshots.stages = [{ pageKey: 'page-2', stage: 'content', inputFingerprint: 'native-compiled-input' }];
+      snapshots.authoringResponses = [{ pageKey: 'page-2', stage: 'content', inputFingerprint: 'authoring-input',
+        complete: true, text: '{"retained":"paid draft"}' }];
+      snapshots.failureMetadata = { code, artifactId: 'page-6', stage: 'restoring' };
+      const initial = job({ error: 'Page content failed' });
+      const before = JSON.stringify(snapshots);
+      expect(planGenerationRecovery('content', initial, snapshots)).toMatchObject({
+        category: 'infrastructure', strategy: 'resume', artifactId: 'job-persistence', stage: 'persistence',
+        requestState: 'not-started', remainingContentCalls: 2,
+      });
+      expect(JSON.stringify(snapshots)).toBe(before);
+      const resumed = next(initial, snapshots, 'resume-storage');
+      expect(planGenerationRecovery('content', resumed, snapshots)).toMatchObject({ available: false, action: 'inspect' });
+    });
+  it('uses a persisted database code without page metadata and retains unknown request guards', () => {
+    const initial = job({ error: 'OPENPBL_COURSE_GENERATION_FAILURE_V1:' + JSON.stringify({ code: 'P2028', message: 'Commit expired' }) });
+    expect(planGenerationRecovery('content', initial, attempted())).toMatchObject({ strategy: 'resume', stage: 'persistence' });
+    expect(planGenerationRecovery('content', job({ error: 'P2028 in original teaching material' }), attempted()))
+      .toMatchObject({ strategy: 'targeted-repair', requestState: 'unknown' });
+  });
+  it('retains the design first-draft replay path and its source guards after a database failure', () => {
+    const snapshots = saved({ failureMetadata: { code: 'P2028' },
+      knowledgeStructureAttempt: { attemptsStarted: 1 },
+      knowledgeStructure: { status: 'response-complete', complete: true, rawResponse: '{"saved":"design"}' },
+    });
+    expect(planGenerationRecovery('design', job(), snapshots)).toMatchObject({
+      strategy: 'recompile', artifactId: 'knowledgePoints', stage: 'knowledge-structure', requestState: 'complete',
+    });
+  });
   it('resumes an unstarted request after runtime assets are restored without spending a replacement method', () => {
     const snapshots = saved({ failureMetadata: {
       code: 'COURSE_GENERATION_PROMPT_UNAVAILABLE', artifactId: 'page-1', stage: 'content',

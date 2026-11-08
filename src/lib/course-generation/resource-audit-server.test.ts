@@ -435,6 +435,51 @@ describe("final course resource audit", () => {
     }));
   });
 
+  it.each(['percent', 'utf8', 'charset', 'base64', 'charset-base64', 'raw'] as const)(
+    'validates a saved %s SVG image without reporting a missing file or rewriting its source', async encoding => {
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><text x="2" y="20">感知 + 决策</text></svg>';
+      const src = encoding === 'base64' || encoding === 'charset-base64'
+        ? `data:image/svg+xml;${encoding === 'charset-base64' ? 'charset=utf-8;' : ''}base64,${Buffer.from(svg).toString('base64')}`
+        : `data:image/svg+xml${encoding === 'charset' ? ';charset=utf-8' : encoding === 'utf8' ? ';utf8' : ''},${encoding === 'raw' ? svg : encodeURIComponent(svg)}`;
+      const course = { id: 'course-inline', aiLearningClassroomId: 'classroom-inline',
+        content: { _openmaicSceneOutlines: [] } } as unknown as Course;
+      const classroom = { id: 'classroom-inline', scenes: [{ id: 'scene', type: 'slide', title: '闭环原图',
+        actions: [], content: { type: 'slide', canvas: { elements: [{ id: 'original-figure', type: 'image', src }] } },
+      }] } as unknown as PersistedClassroomData;
+      const before = JSON.stringify(classroom);
+      const { auditCourseGeneratedResources } = await import('./resource-audit-server');
+      const { assertRequiredClassroomResources } = await import('./resource-readiness');
+      const audit = await auditCourseGeneratedResources(course.id, { course, classroom }, { reviewContent: false });
+      expect(audit.issues.filter(issue => issue.type === 'media')).toEqual([]);
+      expect(() => assertRequiredClassroomResources({ issues: audit.issues,
+        enableImageGeneration: true, enableVideoGeneration: false, enableTTS: false })).not.toThrow();
+      expect(JSON.stringify(classroom)).toBe(before);
+      expect(remoteFetch).not.toHaveBeenCalled();
+    });
+
+  it.each([
+    ['bad-percent', 'data:image/svg+xml;charset=utf-8,%invalid'],
+    ['broken-svg', 'data:image/svg+xml;charset=utf-8,%3Csvg%3E'],
+    ['invalid-base64', 'data:image/svg+xml;base64,%%%'],
+    ['unknown-encoding', 'data:image/svg+xml;charset=utf-16,%3Csvg%3E'],
+    ['misplaced-base64', 'data:image/svg+xml;base64;charset=utf-8,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"></svg>').toString('base64')],
+    ['unescaped-fragment', 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect fill="#fff" width="80" height="40"/></svg>'],
+    ['oversized-bytes', 'data:image/svg+xml;charset=utf-8,' + '图'.repeat(Math.floor(25 * 1024 * 1024 / 3) + 1)],
+  ])('keeps invalid or oversized inline images blocked: %s', async (_name, src) => {
+    const course = { id: 'course-inline', aiLearningClassroomId: 'classroom-inline',
+      content: { _openmaicSceneOutlines: [] } } as unknown as Course;
+    const classroom = { id: 'classroom-inline', scenes: [{ id: 'scene', type: 'slide', title: '无效图片',
+      actions: [], content: { type: 'slide', canvas: { elements: [{ id: 'image', type: 'image', src }] } },
+    }] } as unknown as PersistedClassroomData;
+    const { auditCourseGeneratedResources } = await import('./resource-audit-server');
+    const { assertRequiredClassroomResources } = await import('./resource-readiness');
+    const audit = await auditCourseGeneratedResources(course.id, { course, classroom }, { reviewContent: false });
+    expect(audit.issues).toContainEqual(expect.objectContaining({ id: 'media:image:image' }));
+    expect(() => assertRequiredClassroomResources({ issues: audit.issues,
+      enableImageGeneration: true, enableVideoGeneration: false, enableTTS: false })).toThrow('必需资源尚未就绪');
+    expect(remoteFetch).not.toHaveBeenCalled();
+  });
+
   it("ignores old media failures once the current page has a valid replacement or no media", async () => {
     const course = {
       id: "course-replaced", aiLearningClassroomId: "classroom-replaced",

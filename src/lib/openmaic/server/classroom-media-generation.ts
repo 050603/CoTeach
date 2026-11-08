@@ -19,6 +19,7 @@ import { classroomAudioStoragePath } from './classroom-asset-recovery';
 import { generateImage } from '@openmaic/lib/media/image-providers';
 import { generateVideo, normalizeVideoOptions } from '@openmaic/lib/media/video-providers';
 import { generateTTS, downloadTTSProviderAudioResult } from '@openmaic/lib/audio/tts-providers';
+import { teachingTtsDelivery } from '@openmaic/lib/audio/teaching-tts';
 import { DEFAULT_TTS_VOICES, DEFAULT_TTS_MODELS, TTS_PROVIDERS } from '@openmaic/lib/audio/constants';
 import { IMAGE_PROVIDERS } from '@openmaic/lib/media/image-providers';
 import { VIDEO_PROVIDERS } from '@openmaic/lib/media/video-providers';
@@ -62,7 +63,7 @@ import {
 } from '@openmaic/lib/server/speech-alignment';
 import { proxyFetch } from '@openmaic/lib/server/proxy-fetch';
 import { restoreOrGenerateClassroomMedia, writeClassroomMediaAtomically } from './classroom-media-checkpoint';
-import { restoreOrGenerateClassroomTts } from './classroom-tts-checkpoint';
+import { resolveClassroomTtsDelivery, restoreOrGenerateClassroomTts } from './classroom-tts-checkpoint';
 import { currentGenerationExecution } from '@/lib/course-generation/execution-context';
 import {
   hasPblRoutingMetadata,
@@ -948,6 +949,11 @@ export async function generateTTSForClassroom(
     try {
       throwIfAborted(signal);
       const { runtime, timing } = task;
+      const identity = { classroomId, sceneId: task.sceneId, actionId: task.actionId, text: task.speechAction.text,
+        timing: { providerId: timing.providerId, modelId: timing.modelId, voiceId: timing.voiceId,
+          speed: timing.speed, language: timing.language } };
+      const requestedDelivery = teachingTtsDelivery(runtime.providerId, timing.voiceId || runtime.voice, task.speechAction.text, timing.speed ?? 1);
+      const delivery = durable ? await resolveClassroomTtsDelivery({ audioDir, identity, delivery: requestedDelivery }) : requestedDelivery;
       let useQwenDownloadTransport = Boolean(durable && recovery.retryUnknownRequestId && runtime.providerId === 'qwen-tts');
       const synthesized = await withGenerationRetry(
         async () => {
@@ -961,6 +967,7 @@ export async function generateTTSForClassroom(
             voice: timing.voiceId || runtime.voice,
             speed: timing.speed ?? 1,
             language: timing.language,
+            ...delivery,
             signal,
             ...(useQwenDownloadTransport ? { providerOptions: { qwenTransport: 'download' } } : {}),
           };
@@ -996,17 +1003,17 @@ export async function generateTTSForClassroom(
               outcomeIsKnown: () => !providerInvoked || providerResultPublished ? true : undefined,
               ...generationProviderQuotaLedger({ source: 'tts', requestFingerprint: createHash('sha256')
                 .update(JSON.stringify({ sceneId: task.sceneId, actionId: task.actionId, text: task.speechAction.text,
-                  providerId: config.providerId, modelId: config.modelId, voice: config.voice, speed: config.speed, language: config.language }))
+                  providerId: config.providerId, modelId: config.modelId, voice: config.voice, speed: config.speed,
+                  ...delivery, language: config.language }))
                 .digest('hex') }),
             }, operation);
           try {
             result = durable ? await restoreOrGenerateClassroomTts({
               audioDir,
-              identity: { classroomId, sceneId: task.sceneId, actionId: task.actionId, text: task.speechAction.text,
-                timing: { providerId: timing.providerId, modelId: timing.modelId, voiceId: timing.voiceId,
-                  speed: timing.speed, language: timing.language } },
+              identity,
               request: { providerId: runtime.providerId, modelId: config.modelId, baseUrl: runtime.baseUrl,
-                voice: config.voice, speed: config.speed, language: config.language },
+                voice: config.voice, speed: config.speed, language: config.language,
+                ...delivery },
               retryRequestId: recovery.retryUnknownRequestId,
               wasProviderInvoked: () => providerInvoked,
               beforeProvider: () => assertClassroomMutationOwnership(classroomId),

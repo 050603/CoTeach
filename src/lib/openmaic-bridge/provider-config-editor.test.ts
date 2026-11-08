@@ -22,6 +22,16 @@ it('retains encrypted keys on empty input and merges saved config', async () => 
   const data = mocks.update.mock.calls[0][0].data;
   expect(decodeProviderSecret(data.secret, 'tts:voice')).toBe('retained'); expect(data.config).toEqual({ defaultVoice: 'voice-a', enabled: false });
 });
+it('normalizes catalogs against the retained gateway endpoint when an update omits its URL', async () => {
+  mocks.first.mockResolvedValue({ id: 'credential', name: 'image', provider: 'openai-image',
+    secret: encodeProviderSecret('retained', 'image:openai-image'), config: {
+      baseUrl: 'https://gateway.example/v1', models: ['gpt-image-1'], defaultModel: 'gpt-image-1',
+    } });
+  await saveProviderEntry('image', 'openai-image', { apiKey: '', models: ['gpt-image-1'], enabled: true });
+  expect(mocks.update.mock.calls[0][0].data.config).toMatchObject({
+    baseUrl: 'https://gateway.example/v1', models: ['gpt-image-1'], defaultModel: 'gpt-image-1', enabled: true,
+  });
+});
 it('clears thinking overrides without changing the saved provider connection', async () => {
   mocks.first.mockResolvedValue({
     id: 'credential',

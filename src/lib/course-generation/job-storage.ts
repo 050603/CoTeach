@@ -20,6 +20,9 @@ export type CourseGenerationJob = {
   createdAt: Date; updatedAt: Date;
 };
 export type CourseDesignGenerationJob = CourseGenerationJob;
+type ProgressSnapshot = Pick<CourseGenerationJob,
+  'step' | 'progress' | 'message' | 'scenesGenerated' | 'totalScenes' | 'estimatedRemainingSeconds'
+  | 'activePages' | 'stageProgress' | 'currentStage' | 'events' | 'lastHeartbeatAt' | 'leaseExpiresAt'>;
 type Filter = string | number | boolean | Date | null | { in?: string[]; not?: string; lt?: Date; lte?: Date; gt?: Date };
 export type JobWhere = { [K in keyof CourseGenerationJob]?: Filter } & { OR?: JobWhere[]; AND?: JobWhere[] };
 type Patch = Partial<{ [K in keyof CourseGenerationJob]: CourseGenerationJob[K] | null | { increment: number } | Prisma.InputJsonValue | typeof Prisma.JsonNull }>;
@@ -248,6 +251,37 @@ function storage(kind: JobKind) {
         if (!row) throw new Error("GENERATION_JOB_NOT_FOUND");
         return projectGenerationJob(await tx.generationJob.update({ where: { id: row.id }, data: updateData(row, input.data) }));
       });
+    },
+    /** Display snapshots never need the adopted request or saved classroom.
+     * Keep the existing writer lock, but merge on the UPDATE target in one
+     * statement: no client-side transaction can expire between SQL and COMMIT.
+     * PostgreSQL rechecks the target's execution guard after a row-lock wait.
+     */
+    async updateProgress(input: { id: string; executionId: string; data: ProgressSnapshot }) {
+      const { step, progress, lastHeartbeatAt, leaseExpiresAt, ...state } = input.data;
+      const patch = JSON.stringify({ ...state, leaseExpiresAt });
+      const rows = await prisma.$queryRaw<Array<{ progress: number; version: number; scenesGenerated: number }>>`
+        WITH writer AS MATERIALIZED (
+          SELECT pg_advisory_xact_lock(hashtextextended(${`generation-jobs:${kind}`}, 0))
+        )
+        UPDATE "GenerationJob" AS job SET
+          step = ${step}, progress = GREATEST(job.progress, ${progress}),
+          "heartbeatAt" = ${lastHeartbeatAt}, "updatedAt" = NOW(),
+          trace = COALESCE(job.trace, '{}'::jsonb) || jsonb_build_object(
+            'schemaVersion', 1,
+            'state', COALESCE(job.trace->'state', '{}'::jsonb) || ${patch}::jsonb || jsonb_build_object(
+              'version', COALESCE((job.trace#>>'{state,version}')::integer, 1) + 1,
+              'scenesGenerated', GREATEST(COALESCE((job.trace#>>'{state,scenesGenerated}')::integer, 0), ${state.scenesGenerated})
+            )
+          )
+        FROM writer
+        WHERE job.id = ${input.id} AND job."targetType" = 'CLASSROOM_TEMPLATE'
+          AND job."jobType" = ${kind} AND job.status = 'RUNNING'
+          AND job.trace#>>'{state,executionId}' = ${input.executionId}
+        RETURNING job.progress, (job.trace#>>'{state,version}')::integer AS version,
+          (job.trace#>>'{state,scenesGenerated}')::integer AS "scenesGenerated"`;
+      if (!rows[0]) throw new Error('GENERATION_JOB_EXECUTION_LOST');
+      return { ...input.data, ...rows[0] };
     },
     async updateMany(input: { where: JobWhere; data: Patch }) {
       return runMutationTransaction(async (tx) => {

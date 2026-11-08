@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { withScheduledProviderCall } from '@/lib/course-generation/shared-provider-quota';
 import { generationProviderQuotaLedger } from '@/lib/course-generation/provider-quota-ledger';
+import { resolveOpenAIImageModel } from './openai-image-catalog';
 /**
  * Image Generation Service -- routes to provider adapters
  */
@@ -62,6 +63,9 @@ export async function generateImage(
 ): Promise<ImageGenerationResult> {
   options.signal?.throwIfAborted();
   if (!IMAGE_PROVIDERS[config.providerId]) throw new Error(`Unsupported image provider: ${config.providerId}`);
+  if (config.providerId === 'openai-image') {
+    config = { ...config, model: resolveOpenAIImageModel(config.model, config.baseUrl) };
+  }
   const requestFingerprint = createHash('sha256').update(JSON.stringify({ providerId: config.providerId,
     model: config.model, ...options, signal: undefined })).digest('hex');
   return withScheduledProviderCall({ kind: 'image', providerId: config.providerId, modelId: config.model,

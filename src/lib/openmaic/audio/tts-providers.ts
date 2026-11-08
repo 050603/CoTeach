@@ -105,6 +105,8 @@ import { isCustomTTSProvider } from './types';
 import { TTS_PROVIDERS } from './constants';
 import { splitConcatenatedJsonObjects } from './json-stream';
 import { hasWavHeader, normalizePlayableWav } from './wav-container';
+import { isOpenAIRealtimeTtsModel, normalizeOpenAITtsVoice, resolveOpenAITtsModel } from './openai-audio-catalog';
+import { generateOpenAIRealtimePcm } from './openai-realtime-tts';
 import { normalizeQwenAudioTtsSelection } from './qwen-audio-tts-catalog';
 import {
   VOXCPM_VLLM_MODEL_ID,
@@ -181,7 +183,8 @@ export async function generateTTS(
     providerResultKnown = true; await config.onProviderAudioResult?.(result);
   } };
   const requestFingerprint = createHash('sha256').update(JSON.stringify({ providerId: config.providerId,
-    modelId: config.modelId, voice: config.voice, speed: config.speed, format: config.format, text })).digest('hex');
+    modelId: config.modelId, voice: config.voice, speed: config.speed, instruction: config.instruction, ssml: config.ssml,
+    format: config.format, text })).digest('hex');
   try {
     const result = await withScheduledProviderCall({ kind: 'tts', providerId: config.providerId, modelId: config.modelId,
       maxConcurrency: generationProviderReadyConcurrency('tts', config.providerId, getTtsConcurrencyLimit(config.providerId)),
@@ -255,9 +258,15 @@ async function generateOpenAITTS(
   config: TTSModelConfig,
   text: string,
 ): Promise<TTSGenerationResult> {
-  const baseUrl = config.baseUrl || TTS_PROVIDERS['openai-tts'].defaultBaseUrl;
+  const baseUrl = (config.baseUrl || TTS_PROVIDERS['openai-tts'].defaultBaseUrl || '').replace(/\/+$/, '');
+  // Custom OpenAI-compatible providers retain the Speech API contract.
+  const modelId = config.providerId === 'openai-tts'
+    ? resolveOpenAITtsModel(config.modelId, config.baseUrl) : config.modelId || 'gpt-4o-mini-tts';
+  if (config.providerId === 'openai-tts' && isOpenAIRealtimeTtsModel(modelId)) {
+    const pcm = await generateOpenAIRealtimePcm(config, text, baseUrl, modelId);
+    return { audio: pcmToWav(pcm, 24000, 16, 1), format: 'wav' };
+  }
 
-  // Use gpt-4o-mini-tts for best quality and intelligent realtime applications
   const response = await proxyFetch(`${baseUrl}/audio/speech`, {
     method: 'POST',
     signal: config.signal,
@@ -266,10 +275,12 @@ async function generateOpenAITTS(
       'Content-Type': 'application/json; charset=utf-8',
     },
     body: JSON.stringify({
-      model: config.modelId || 'gpt-4o-mini-tts',
+      model: modelId,
       input: text,
-      voice: config.voice,
+      voice: config.providerId === 'openai-tts' ? normalizeOpenAITtsVoice(modelId, config.voice) : config.voice,
       speed: config.speed || 1.0,
+      ...(config.format ? { response_format: config.format } : {}),
+      ...(modelId.startsWith('gpt-4o-mini-tts') && config.instruction ? { instructions: config.instruction } : {}),
     }),
   });
 
@@ -281,11 +292,11 @@ async function generateOpenAITTS(
 
   const arrayBuffer = await response.arrayBuffer();
   const contentType = response.headers.get('content-type') || '';
-  const format = getAudioResponseFormat(contentType);
+  const format = config.format || getAudioResponseFormat(contentType);
   const audio = new Uint8Array(arrayBuffer);
   return {
-    audio: format === 'wav' ? normalizePlayableWav(audio) : audio,
-    format,
+    audio: config.format === 'pcm' ? pcmToWav(audio, 24000, 16, 1) : format === 'wav' ? normalizePlayableWav(audio) : audio,
+    format: config.format === 'pcm' ? 'wav' : format,
   };
 }
 
@@ -748,11 +759,13 @@ async function generateQwenTTS(config: TTSModelConfig, text: string): Promise<TT
     body: JSON.stringify({
       model: selection.modelId,
       input: {
-        text,
+        text: config.ssml || text,
+        ...(config.ssml ? { enable_ssml: true } : {}),
         voice: selection.voiceId,
         format: 'wav',
         sample_rate: 24000,
         rate,
+        ...(config.instruction ? { instruction: config.instruction } : {}),
         ...(languageHint ? { language_hints: [languageHint] } : {}),
       },
     }),

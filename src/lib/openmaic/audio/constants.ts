@@ -43,6 +43,9 @@ import {
   VOXCPM_VLLM_MODEL_ID,
 } from './voxcpm';
 import {
+  DEFAULT_OPENAI_TTS_MODEL_ID, DEFAULT_OPENAI_ASR_MODEL_ID, OPENAI_TTS_MODELS, OPENAI_ASR_MODELS, getOpenAITtsVoiceModelIds,
+} from './openai-audio-catalog';
+import {
   DEFAULT_QWEN_AUDIO_TTS_MODEL_ID,
   DEFAULT_QWEN_AUDIO_TTS_VOICE,
   QWEN_AUDIO_TTS_MODELS,
@@ -92,12 +95,8 @@ export const TTS_PROVIDERS: Record<BuiltInTTSProviderId, TTSProviderConfig> = {
     maxConcurrency: 4,
     defaultBaseUrl: 'https://api.openai.com/v1',
     icon: '/logos/openai.svg',
-    models: [
-      { id: 'gpt-4o-mini-tts', name: 'GPT-4o Mini TTS' },
-      { id: 'tts-1', name: 'TTS-1' },
-      { id: 'tts-1-hd', name: 'TTS-1 HD' },
-    ],
-    defaultModelId: 'gpt-4o-mini-tts',
+    models: OPENAI_TTS_MODELS,
+    defaultModelId: DEFAULT_OPENAI_TTS_MODEL_ID,
     voices: [
       // Recommended voices (best quality)
       {
@@ -106,7 +105,6 @@ export const TTS_PROVIDERS: Record<BuiltInTTSProviderId, TTSProviderConfig> = {
         language: 'en',
         gender: 'neutral',
         description: 'voiceMarin',
-        compatibleModels: ['gpt-4o-mini-tts'],
       },
       {
         id: 'cedar',
@@ -114,7 +112,6 @@ export const TTS_PROVIDERS: Record<BuiltInTTSProviderId, TTSProviderConfig> = {
         language: 'en',
         gender: 'neutral',
         description: 'voiceCedar',
-        compatibleModels: ['gpt-4o-mini-tts'],
       },
       // Standard voices (alphabetical)
       {
@@ -194,8 +191,8 @@ export const TTS_PROVIDERS: Record<BuiltInTTSProviderId, TTSProviderConfig> = {
         gender: 'neutral',
         description: 'voiceVerse',
       },
-    ],
-    supportedFormats: ['mp3', 'opus', 'aac', 'flac'],
+    ].map(voice => ({ ...voice, gender: voice.gender as 'male' | 'female' | 'neutral', compatibleModels: getOpenAITtsVoiceModelIds(voice.id) })),
+    supportedFormats: ['wav', 'mp3', 'opus', 'aac', 'flac', 'pcm'],
     speedRange: { min: 0.25, max: 4.0, default: 1.0 },
   },
 
@@ -699,16 +696,12 @@ export const TTS_PROVIDERS: Record<BuiltInTTSProviderId, TTSProviderConfig> = {
 export const ASR_PROVIDERS: Record<BuiltInASRProviderId, ASRProviderConfig> = {
   'openai-whisper': {
     id: 'openai-whisper',
-    name: 'OpenAI Whisper',
+    name: 'OpenAI Transcription',
     requiresApiKey: true,
     defaultBaseUrl: 'https://api.openai.com/v1',
     icon: '/logos/openai.svg',
-    models: [
-      { id: 'gpt-4o-mini-transcribe', name: 'GPT-4o Mini Transcribe' },
-      { id: 'gpt-4o-transcribe', name: 'GPT-4o Transcribe' },
-      { id: 'whisper-1', name: 'Whisper-1' },
-    ],
-    defaultModelId: 'gpt-4o-mini-transcribe',
+    models: OPENAI_ASR_MODELS,
+    defaultModelId: DEFAULT_OPENAI_ASR_MODEL_ID,
     supportedLanguages: [
       // OpenAI Whisper supports 58 languages (as of official docs)
       // Source: https://platform.openai.com/docs/guides/speech-to-text
@@ -955,7 +948,7 @@ export const DEFAULT_TTS_VOICES: Record<BuiltInTTSProviderId, string> = {
 };
 
 export const DEFAULT_TTS_MODELS: Record<BuiltInTTSProviderId, string> = {
-  'openai-tts': 'gpt-4o-mini-tts',
+  'openai-tts': DEFAULT_OPENAI_TTS_MODEL_ID,
   'azure-tts': '',
   'glm-tts': 'glm-tts',
   'qwen-tts': DEFAULT_QWEN_AUDIO_TTS_MODEL_ID,

@@ -1,5 +1,7 @@
 'use client';
 
+import { resolveOpenAIAsrModel } from '@openmaic/lib/audio/openai-audio-catalog';
+
 import { useState, useRef } from 'react';
 import { Label } from '@openmaic/components/ui/label';
 import { Input } from '@openmaic/components/ui/input';
@@ -50,6 +52,9 @@ export function ASRSettings({ selectedProviderId }: ASRSettingsProps) {
   const asrProvider = ASR_PROVIDERS[selectedProviderId as keyof typeof ASR_PROVIDERS];
   const isCustom = isCustomASRProvider(selectedProviderId);
   const providerConfig = asrProvidersConfig[selectedProviderId];
+  const effectiveModelId = selectedProviderId === 'openai-whisper'
+    ? resolveOpenAIAsrModel(providerConfig?.modelId, providerConfig?.baseUrl)
+    : providerConfig?.modelId || asrProvider?.defaultModelId || '';
   const isServerConfigured = !!providerConfig?.isServerConfigured;
   const builtInModels = asrProvider?.models ?? [];
   const builtInModelMap = new Map(builtInModels.map((model) => [model.id, model]));
@@ -146,12 +151,7 @@ export function ASRSettings({ selectedProviderId }: ASRSettingsProps) {
               const formData = new FormData();
               formData.append('audio', uploadAudio.blob, uploadAudio.fileName);
               formData.append('providerId', selectedProviderId);
-              formData.append(
-                'modelId',
-                asrProvidersConfig[selectedProviderId]?.modelId ||
-                  asrProvider?.defaultModelId ||
-                  '',
-              );
+              formData.append('modelId', effectiveModelId);
               formData.append('language', asrLanguage);
               const apiKeyValue = asrProvidersConfig[selectedProviderId]?.apiKey;
               if (apiKeyValue?.trim()) formData.append('apiKey', apiKeyValue);
@@ -359,7 +359,7 @@ export function ASRSettings({ selectedProviderId }: ASRSettingsProps) {
         <div className="space-y-2">
           <Label className="text-sm">{t('settings.defaultModel')}</Label>
           <Select
-            value={asrProvidersConfig[selectedProviderId]?.modelId || asrProvider?.defaultModelId}
+            value={effectiveModelId}
             onValueChange={(value) => setASRProviderConfig(selectedProviderId, { modelId: value })}
           >
             <SelectTrigger>

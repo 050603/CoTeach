@@ -168,6 +168,8 @@ EnvironmentFile=%h/.config/openpbl/course-read.env
 
 教师与学生共用的文本模型、TTS/ASR、图片/视频、PDF 和教材向量请求统一使用服务器托管出口；本机地址与 `NO_PROXY` 排除项保持直连。应用服务清除会话继承的 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY`，生产出口使用 `OPENPBL_OUTBOUND_PROXY` 或服务商显式代理配置。DNS64 查询默认有 2 秒上限（`OPENPBL_NAT64_DNS_TIMEOUT_MS`），相同域名的并发查询合并，失败不会进入缓存。
 
+需要单独控制 OpenAI 出口时，可将托管语言供应商 `openai` 的 `proxy` 指向独立的本机 HTTP CONNECT 代理。官方 `api.openai.com` 的 HTTP 请求（含 Speech API）和 Realtime TTS WebSocket 共用该配置，优先于默认部署出口；其他供应商及本机、`NO_PROXY` 地址保留原有路由。代理关闭时 OpenAI 请求直接报连接失败，不回退默认出口或自动开启代理。Mihomo 应仅监听回环地址，关闭 TUN、系统路由与 DNS 接管，并按需手动启停；不要为接通 OpenAI 修改全局代理变量。
+
 浏览器媒体下载保留独立 SSRF 校验与 DNS 地址绑定，使用 `OPENPBL_NAT64_PREFIXES` 配置运营者信任的 NAT64 `/96` 前缀，将已经校验的公网 IPv4 合成为固定 IPv6；TLS 仍校验原始媒体域名。服务模板列出的前缀属于当前公网 NAT64 出口，迁移到原生双栈服务器时可移除，切换自有 NAT64 时应同步替换。不能用普通代理转发替代此接口的地址安全校验。
 
 脱离 SSH 运行需确保用户已启用 linger（`loginctl show-user "$USER" -p Linger`），`openpbl.service` 已启用开机启动，依赖端口由 systemd 服务托管；本地 Ollama 也应由系统服务托管。AI 设置不应引用电脑上的端口或 SSH 临时转发。验收除健康检查外还应包含文本流式回答、语音合成/识别、媒体下载和教材向量调用；认证失败应修正相应服务商的 API Key 与 Base URL，不能靠增加重试修复。

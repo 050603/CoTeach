@@ -15,6 +15,9 @@ import type { AgentVoiceOverride } from '@openmaic/lib/audio/voice-resolver';
 import type { TtsScenarioConfigs } from '@openmaic/lib/audio/tts-scenarios';
 import { isCustomTTSProvider, isCustomASRProvider } from '@openmaic/lib/audio/types';
 import { ASR_PROVIDERS, DEFAULT_TTS_VOICES, TTS_PROVIDERS } from '@openmaic/lib/audio/constants';
+import { DEFAULT_OPENAI_TTS_MODEL_ID, DEFAULT_OPENAI_ASR_MODEL_ID,
+  OPENAI_TTS_MODELS, normalizeOpenAITtsVoice, resolveOpenAITtsModel,
+  resolveOpenAIAsrModel } from '@openmaic/lib/audio/openai-audio-catalog';
 import {
   DEFAULT_QWEN_AUDIO_TTS_MODEL_ID,
   normalizeQwenAudioTtsSelection,
@@ -24,6 +27,7 @@ import { PDF_PROVIDERS } from '@openmaic/lib/pdf/constants';
 import type { PDFProviderId } from '@openmaic/lib/pdf/types';
 import type { ImageProviderId, VideoProviderId } from '@openmaic/lib/media/types';
 import { IMAGE_PROVIDERS } from '@openmaic/lib/media/image-provider-config';
+import { resolveOpenAIImageModel } from '@openmaic/lib/media/openai-image-catalog';
 import { VIDEO_PROVIDERS } from '@openmaic/lib/media/video-provider-config';
 import { WEB_SEARCH_PROVIDERS } from '@openmaic/lib/web-search/constants';
 import type { BaiduSubSources, WebSearchProviderId } from '@openmaic/lib/web-search/types';
@@ -420,7 +424,7 @@ const getDefaultAudioConfig = () => ({
     // configured (API key or server-managed), so "enabled" is a user opt-OUT,
     // not the visibility gate. A server-configured provider must not be hidden
     // by a stale default (#665).
-    'openai-tts': { apiKey: '', baseUrl: '', enabled: true },
+    'openai-tts': { apiKey: '', baseUrl: '', modelId: DEFAULT_OPENAI_TTS_MODEL_ID, enabled: true },
     'azure-tts': { apiKey: '', baseUrl: '', enabled: true },
     'glm-tts': { apiKey: '', baseUrl: '', enabled: true },
     'qwen-tts': {
@@ -453,7 +457,7 @@ const getDefaultAudioConfig = () => ({
     { apiKey: string; baseUrl: string; modelId?: string; enabled: boolean }
   >,
   asrProvidersConfig: {
-    'openai-whisper': { apiKey: '', baseUrl: '', enabled: true },
+    'openai-whisper': { apiKey: '', baseUrl: '', modelId: DEFAULT_OPENAI_ASR_MODEL_ID, enabled: true },
     'browser-native': { apiKey: '', baseUrl: '', enabled: true },
     'qwen-asr': { apiKey: '', baseUrl: '', enabled: false },
     'azure-asr': { apiKey: '', baseUrl: '', enabled: false },
@@ -621,6 +625,16 @@ function ensureBuiltInAudioProviders(state: Partial<SettingsState>): void {
       qwenConfig.defaultVoice = selection.voiceId;
       if (state.ttsProviderId === 'qwen-tts') state.ttsVoice = selection.voiceId;
     }
+    const openAIConfig = state.ttsProvidersConfig['openai-tts'];
+    if (openAIConfig) {
+      const native = !openAIConfig.baseUrl || /^https:\/\/api\.openai\.com(?:\/|$)/.test(openAIConfig.baseUrl);
+      openAIConfig.modelId = resolveOpenAITtsModel(openAIConfig.modelId, openAIConfig.baseUrl);
+      if (native && OPENAI_TTS_MODELS.some(model => model.id === openAIConfig.modelId)) {
+        const voice = state.ttsProviderId === 'openai-tts' ? state.ttsVoice : openAIConfig.defaultVoice;
+        openAIConfig.defaultVoice = normalizeOpenAITtsVoice(openAIConfig.modelId, voice || '');
+        if (state.ttsProviderId === 'openai-tts') state.ttsVoice = openAIConfig.defaultVoice;
+      }
+    }
   }
 
   if (state.asrProvidersConfig) {
@@ -628,6 +642,10 @@ function ensureBuiltInAudioProviders(state: Partial<SettingsState>): void {
       if (!state.asrProvidersConfig[providerId]) {
         state.asrProvidersConfig[providerId] = defaultAudioConfig.asrProvidersConfig[providerId];
       }
+    }
+    const openAIConfig = state.asrProvidersConfig['openai-whisper'];
+    if (openAIConfig) {
+      openAIConfig.modelId = resolveOpenAIAsrModel(openAIConfig.modelId, openAIConfig.baseUrl);
     }
   }
 }
@@ -697,6 +715,9 @@ function ensureBuiltInImageProviders(state: Partial<SettingsState>): void {
       state.imageProvidersConfig![providerId] = defaultConfig[providerId];
     }
   });
+  if (state.imageProviderId === 'openai-image') {
+    state.imageModelId = resolveOpenAIImageModel(state.imageModelId, state.imageProvidersConfig['openai-image']?.baseUrl);
+  }
 }
 
 /**

@@ -1,5 +1,7 @@
 'use client';
 
+import { getOpenAIRealtimeTtsUrl, isOpenAIRealtimeTtsModel, resolveOpenAITtsModel } from '@openmaic/lib/audio/openai-audio-catalog';
+
 import { useState, useEffect, useRef, type ReactNode } from 'react';
 import { Label } from '@openmaic/components/ui/label';
 import { Input } from '@openmaic/components/ui/input';
@@ -116,7 +118,9 @@ export function TTSSettings({ selectedProviderId }: TTSSettingsProps) {
           'default'
         : DEFAULT_TTS_VOICES[selectedProviderId as keyof typeof DEFAULT_TTS_VOICES] || 'default';
   const configuredModelId =
-    ttsProvidersConfig[selectedProviderId]?.modelId || ttsProvider?.defaultModelId || '';
+    selectedProviderId === 'openai-tts'
+      ? resolveOpenAITtsModel(providerConfig?.modelId, providerConfig?.baseUrl)
+      : providerConfig?.modelId || ttsProvider?.defaultModelId || '';
   const qwenSelection = selectedProviderId === 'qwen-tts'
     ? normalizeQwenAudioTtsSelection(configuredModelId, effectiveVoice)
     : undefined;
@@ -229,7 +233,9 @@ export function TTSSettings({ selectedProviderId }: TTSSettingsProps) {
   })();
   const requestUrl =
     effectiveBaseUrl && endpointPath
-      ? selectedProviderId === 'voxcpm-tts'
+      ? selectedProviderId === 'openai-tts' && isOpenAIRealtimeTtsModel(effectiveModelId)
+        ? getOpenAIRealtimeTtsUrl(effectiveBaseUrl, effectiveModelId)
+        : selectedProviderId === 'voxcpm-tts'
         ? buildVoxCPMBackendUrl(effectiveBaseUrl, voxcpmBackend)
         : effectiveBaseUrl + endpointPath
       : '';

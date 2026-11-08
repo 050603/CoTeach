@@ -484,12 +484,12 @@ function buildConfig(yamlData: YamlData): ServerConfig {
     yamlData.image,
   ));
 
-  const providers = applyBedrockProviderConfig(
+  const providers = normalizeManagedProviderCatalogSection('providers', applyBedrockProviderConfig(
     loadEnvSection(LLM_ENV_MAP, yamlData.providers, {
       keylessProviders: new Set(['ollama', 'lemonade', BEDROCK_PROVIDER_ID]),
     }),
     yamlData.providers,
-  );
+  ));
 
   return {
     providers,
@@ -499,9 +499,9 @@ function buildConfig(yamlData: YamlData): ServerConfig {
         keylessProviders: new Set(['voxcpm-tts', 'lemonade-tts']),
       }),
     ),
-    asr: loadEnvSection(ASR_ENV_MAP, yamlData.asr, {
+    asr: normalizeManagedProviderCatalogSection('asr', loadEnvSection(ASR_ENV_MAP, yamlData.asr, {
       keylessProviders: new Set(['lemonade-asr']),
-    }),
+    })),
     pdf: loadEnvSection(PDF_ENV_MAP, yamlData.pdf, {
       requiresBaseUrl: true,
       baseUrlOptionalProviders: new Set(['mineru-cloud']),
@@ -509,10 +509,11 @@ function buildConfig(yamlData: YamlData): ServerConfig {
     image,
     video: loadEnvSection(VIDEO_ENV_MAP, yamlData.video),
     webSearch: loadEnvSection(WEB_SEARCH_ENV_MAP, yamlData['web-search']),
-    embedding: loadEnvSection(EMBEDDING_ENV_MAP, yamlData.embedding, {
+    embedding: normalizeManagedProviderCatalogSection('embedding', loadEnvSection(EMBEDDING_ENV_MAP, yamlData.embedding, {
       requiresBaseUrl: true,
       keylessProviders: KEYLESS_EMBEDDING_PROVIDERS,
-    }),
+      baseUrlOptionalProviders: new Set(['openai-embedding']),
+    })),
     ttsDisabled: collectDisabledTTS(yamlData.tts),
   };
 }

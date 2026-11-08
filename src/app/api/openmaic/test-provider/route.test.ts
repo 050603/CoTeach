@@ -9,6 +9,10 @@ vi.mock('@/lib/auth/session-version', () => ({ hasCurrentSessionVersion: mocks.c
 vi.mock('@/lib/openmaic-bridge/provider-config-editor', () => ({ getProviderEntry: mocks.get }));
 vi.mock('@openmaic/lib/server/ssrf-guard', () => ({ validateUrlForSSRF: mocks.ssrf }));
 vi.mock('@openmaic/lib/pdf/pdf-providers', () => ({ parsePDF: mocks.pdf }));
+vi.mock('@/lib/course-generation/shared-provider-quota', () => ({
+  withScheduledProviderCall: (_request: unknown, work: () => Promise<unknown>) => work(),
+}));
+vi.mock('@/lib/course-generation/provider-quota-ledger', () => ({ generationProviderQuotaLedger: () => ({}) }));
 vi.mock('@openmaic/lib/media/media-request', () => ({
   fetchMediaRequest: mocks.media,
   mediaGenerationFailure: (message: string) => new Error(message),
@@ -66,25 +70,25 @@ describe('teacher provider diagnostics credential boundary', () => {
 
   it('still generates the teacher diagnostic using a retained key at its saved endpoint', async () => {
     const response = await POST(request({ baseUrl: `${stored.baseUrl}/`, model: 'selected-image' }));
-    expect(response.status).toBe(200);
+    expect(response.status, JSON.stringify(await response.clone().json())).toBe(200);
     expect(mocks.media).toHaveBeenCalledWith(`${stored.baseUrl}/images/generations`, expect.objectContaining({
       headers: expect.objectContaining({ Authorization: `Bearer ${stored.apiKey}` }),
       body: expect.stringContaining('selected-image'),
-    }));
+    }), { phase: 'submission' });
     expect(JSON.stringify(await response.json())).not.toContain(stored.apiKey);
   });
 
   it('accepts the provider catalog endpoint when the saved key uses its default URL', async () => {
     mocks.get.mockResolvedValue({ apiKey: stored.apiKey, models: stored.models });
     expect((await POST(request({ baseUrl: 'https://api.openai.com/v1' }))).status).toBe(200);
-    expect(mocks.media).toHaveBeenCalledWith('https://api.openai.com/v1/images/generations', expect.anything());
+    expect(mocks.media).toHaveBeenCalledWith('https://api.openai.com/v1/images/generations', expect.anything(), { phase: 'submission' });
   });
 
   it('permits a teacher to explicitly test a new endpoint with a newly supplied key', async () => {
     expect((await POST(request({ baseUrl: 'https://different.example/v1', apiKey: 'new-synthetic-key' }))).status).toBe(200);
     expect(mocks.media).toHaveBeenCalledWith('https://different.example/v1/images/generations', expect.objectContaining({
       headers: expect.objectContaining({ Authorization: 'Bearer new-synthetic-key' }),
-    }));
+    }), { phase: 'submission' });
   });
 
   it('binds a retained MinerU Cloud key to its shared default endpoint without making a PDF network request', async () => {

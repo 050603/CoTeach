@@ -1362,8 +1362,9 @@ async function persistProgress(
       enableTTS: (job.request as unknown as Partial<PersistedCourseGenerationRequest>).enableTTS,
     }),
   });
-  const updated = await contentGenerationJobs.update({
-    where: { id: job.id, status: "running", executionId: job.executionId },
+  if (!job.executionId) throw new CourseGenerationExecutionLostError();
+  const updated = await contentGenerationJobs.updateProgress({
+    id: job.id, executionId: job.executionId,
     data: {
       step: event.step,
       progress: event.progress,
@@ -1371,13 +1372,12 @@ async function persistProgress(
       scenesGenerated: event.scenesGenerated,
       totalScenes: event.totalScenes,
       estimatedRemainingSeconds: remaining,
-      activePages: (progress.activePages ?? []) as unknown as Prisma.InputJsonValue,
-      stageProgress: (progress.stageProgress ?? job.stageProgress ?? []) as unknown as Prisma.InputJsonValue,
+      activePages: (progress.activePages ?? []) as unknown as Prisma.JsonValue,
+      stageProgress: (progress.stageProgress ?? job.stageProgress ?? []) as unknown as Prisma.JsonValue,
       currentStage: progress.stage ?? null,
-      events: events as unknown as Prisma.InputJsonValue,
+      events: events as unknown as Prisma.JsonValue,
       lastHeartbeatAt: new Date(),
       leaseExpiresAt: leaseDeadline(),
-      version: { increment: 1 },
     },
   });
   Object.assign(job, updated);

@@ -1,6 +1,9 @@
 /** Browser-safe provider metadata; network implementations live in video-providers.ts. */
 import type { VideoProviderId, VideoProviderConfig } from './types';
 
+// https://developers.openai.com/api/docs/deprecations#2026-03-24-sora-2-video-generation-models-and-videos-api
+export const SORA_SHUTDOWN_MESSAGE = 'OpenAI Sora models and the Videos API shut down on 2026-09-24. OpenAI provides no replacement video API.';
+
 export const VIDEO_PROVIDERS: Record<VideoProviderId, VideoProviderConfig> = {
   seedance: {
     id: 'seedance',
@@ -65,7 +68,7 @@ export const VIDEO_PROVIDERS: Record<VideoProviderId, VideoProviderConfig> = {
   },
   sora: {
     id: 'sora',
-    name: 'Sora',
+    name: 'Sora (retired 2026-09-24)',
     requiresApiKey: true,
     models: [],
     supportedAspectRatios: ['16:9', '1:1', '9:16'],
