@@ -107,7 +107,7 @@ describe("saved course outline and blueprint details", () => {
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "查看大纲与蓝图" })); });
     fireEvent.click(screen.getByRole("button", { name: "返回生成进度" }));
     expect(screen.getByLabelText("补充课程生成要求（可选）")).toHaveValue("正在修改的新要求");
-    expect(screen.getByRole("button", { name: "关闭深度交互，使用普通模式" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: "关闭深度交互，使用讲授模式" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: /语音：/ })).toHaveAttribute("aria-pressed", "false");
   });
 });

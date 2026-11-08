@@ -6,7 +6,7 @@ import type {
 } from '@openmaic/dsl';
 import type { Action } from '@openmaic/lib/types/action';
 import { isWhiteboardAction } from '@openmaic/lib/types/action';
-import type { SceneOutline } from '@openmaic/lib/types/generation';
+import type { GeneratedSlideContent, SceneOutline } from '@openmaic/lib/types/generation';
 import { createLogger } from '@openmaic/lib/logger';
 import { estimateSpeechDurationSec } from '@openmaic/lib/audio/tts-timing';
 import { orderedActionExecutionEntries } from '../whiteboard/action-timeline';
@@ -67,6 +67,75 @@ export interface SlideTargetInventoryItem {
   };
   latex?: string;
   imageType?: string;
+}
+
+/** Only an adopted process contract can require traversal; a relation or a
+ * comparison does not become a process because its nodes are adjacent. */
+export function processGuidanceRegions(outline: SceneOutline, content: GeneratedSlideContent) {
+  const diagram = outline.visualIntent?.diagram;
+  const process = diagram && (diagram.topology === 'sequence' || diagram.topology === 'cycle'
+    || /流程|步骤|循环|分支|路径|状态变化|行动.*状态/u.test(outline.visualIntent?.observationGoal ?? '')
+    || outline.teachingToolPlan?.some(plan => plan.tool === 'laser-pointer'));
+  if (!process) return [];
+  const elements = new Set(content.elements.map(element => element.id));
+  return (content.relationshipPresentation?.regions ?? []).flatMap(region => {
+    if (region.mode !== 'diagram' && region.mode !== 'steps' && region.mode !== 'phased') return [];
+    const nodes = region.nodes.flatMap(node => {
+      const elementIds = (region.nodeElementIds[node.id] ?? []).filter(id => elements.has(id));
+      return elementIds.length ? [{ ...node, elementIds }] : [];
+    });
+    const ids = new Set(nodes.map(node => node.id));
+    const edges = region.edges.filter(edge => ids.has(edge.from) && ids.has(edge.to));
+    return nodes.length >= 2 && edges.length ? [{ id: region.id, nodes, edges }] : [];
+  });
+}
+
+/** Waypoints claim a continuous traversal, so each native diagram transition
+ * must follow an authored edge. Separate cues may revisit independent groups. */
+export function hasValidProcessLaserConnections(content: GeneratedSlideContent,
+  targets: readonly { elementId: string }[]): boolean {
+  const regions = content.relationshipPresentation?.regions ?? [];
+  const nodes = new Map(regions.flatMap(region => Object.entries(region.nodeElementIds)
+    .flatMap(([nodeId, elementIds]) => elementIds.map(elementId => [elementId, { region, nodeId }] as const))));
+  return targets.every((target, index) => {
+    if (!index) return true;
+    const before = nodes.get(targets[index - 1].elementId), after = nodes.get(target.elementId);
+    if (!before || !after) return true;
+    return before.region.id === after.region.id && before.region.edges.some(edge => edge.from === before.nodeId && edge.to === after.nodeId);
+  });
+}
+
+/** Report absent process traversal without fabricating a speech anchor or time.
+ * Separate anchored cues are valid when the explanation crosses paragraphs. */
+export function diagnoseMissingProcessGuidance(input: {
+  outline: SceneOutline; content: GeneratedSlideContent; actions: readonly Action[];
+}): Array<{ id: string; severity: 'warning'; code: 'missing-required-cue'; message: string }> {
+  const speeches = input.actions.filter((action): action is Extract<Action, { type: 'speech' }> => action.type === 'speech');
+  if (!speeches.some(speech => speech.text.trim())) return [];
+  const speechById = new Map(speeches.map((speech, index) => [speech.id, { speech, index }]));
+  return processGuidanceRegions(input.outline, input.content).flatMap(region => {
+    const nodeByElement = new Map(region.nodes.flatMap(node => node.elementIds.map(id => [id, node.id] as const)));
+    const positions = input.actions.flatMap(action => {
+      if (action.type !== 'laser' || !action.speechId) return [];
+      const owner = speechById.get(action.speechId);
+      if (!owner) return [];
+      return [action, ...(action.waypoints ?? [])].flatMap(target => {
+        const nodeId = nodeByElement.get(target.elementId);
+        const anchor = target.speechAnchor && findSpeechCueAnchorRange(owner.speech.text, target.speechAnchor);
+        return nodeId && anchor ? [{ nodeId, segment: owner.index, character: anchor.start }] : [];
+      });
+    }).sort((left, right) => left.segment - right.segment || left.character - right.character);
+    const traversed = positions.some((position, index) => {
+      const next = positions[index + 1];
+      return next && (next.segment > position.segment || next.character > position.character)
+        && region.edges.some(edge => edge.from === position.nodeId && edge.to === next.nodeId);
+    });
+    const namedNodes = region.nodes.filter(node => speeches.some(speech => speech.text.includes(node.label)));
+    const indicated = new Set(positions.map(position => position.nodeId));
+    return traversed && namedNodes.every(node => indicated.has(node.id)) ? [] : [{ id: `${input.outline.id}:process-guidance:${region.id}`, severity: 'warning' as const,
+      code: 'missing-required-cue' as const,
+      message: `流程图“${region.nodes.map(node => node.label).join('、')}”缺少沿真实连接随讲解移动的激光指示，已保留原讲稿与其他有效动作` }];
+  });
 }
 
 interface NarrationSource {

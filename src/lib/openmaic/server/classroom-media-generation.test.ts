@@ -102,6 +102,70 @@ describe('classroom media URL and placeholder backfill', () => {
     expect(findUnresolvedClassroomMedia(outlines, scenes)).toEqual([]);
   });
 
+  it('binds one generated case illustration to PPT and every board page without changing timing or healthy images', () => {
+    const mediaId = 'case-page:media-1';
+    const outlines = [{ id: 'case-page', mediaGenerations: [{ type: 'image', elementId: mediaId, prompt: '情境' }] }] as SceneOutline[];
+    const scenes = [{ id: 'scene', outlineId: 'case-page', type: 'slide',
+      content: { canvas: { elements: [{ id: 'picture', type: 'image', src: mediaId }] } },
+      actions: [
+        { id: 'page-1', type: 'wb_draw_image', src: mediaId, groupId: 'case-board', speechId: 'facts', speechAnchor: { quote: '小林' } },
+        { id: 'page-2', type: 'wb_draw_image', src: mediaId, groupId: 'case-board', speechId: 'facts', speechAnchor: { quote: '然后' } },
+        { id: 'adopted', type: 'wb_draw_image', src: '/adopted-photo.png' },
+      ] }] as unknown as Scene[];
+    const originalActions = structuredClone(scenes[0]!.actions!);
+    expect(findUnresolvedClassroomMedia(outlines, scenes)).toHaveLength(1);
+    replaceMediaPlaceholders(scenes, { [mediaId]: '/generated-scene.png' }, outlines);
+    expect((scenes[0]!.content as { canvas: { elements: Array<{ src: string }> } }).canvas.elements[0]!.src).toBe('/generated-scene.png');
+    expect(scenes[0]!.actions).toEqual(originalActions.map(action => action.type === 'wb_draw_image' && action.src === mediaId
+      ? { ...action, src: '/generated-scene.png' } : action));
+    expect(findUnresolvedClassroomMedia(outlines, scenes)).toEqual([]);
+    const saved = structuredClone(scenes);
+    replaceMediaPlaceholders(scenes, { [mediaId]: '/generated-scene.png' }, outlines);
+    expect(scenes).toEqual(saved);
+  });
+
+  it('detects and restores a board-only case image when the PPT was already saved with its URL', () => {
+    const mediaId = 'case-page:media-1';
+    const outlines = [{ id: 'case-page', mediaGenerations: [{ type: 'image', elementId: mediaId, prompt: '情境' }] }] as SceneOutline[];
+    const scenes = [{ id: 'scene', outlineId: 'case-page', type: 'slide',
+      content: { canvas: { elements: [{ id: 'picture', type: 'image', src: '/saved-scene.png' }] } },
+      actions: [{ id: 'board', type: 'wb_draw_image', src: mediaId }] }] as unknown as Scene[];
+    expect(findUnresolvedClassroomMedia(outlines, scenes)).toEqual([
+      { elementId: mediaId, type: 'image', error: '页面仍包含未解析的媒体占位符' },
+    ]);
+    replaceMediaPlaceholders(scenes, { [mediaId]: '/saved-scene.png' }, outlines);
+    expect(scenes[0]!.actions![0]).toMatchObject({ src: '/saved-scene.png' });
+    expect(findUnresolvedClassroomMedia(outlines, scenes)).toEqual([]);
+  });
+
+  it('resolves legacy board aliases only for an unambiguous adopted image plan', () => {
+    const scenes = [{ id: 'scene', outlineId: 'case-page', type: 'slide', content: {},
+      actions: [{ id: 'board', type: 'wb_draw_image', src: 'gen_img_1' }] }] as unknown as Scene[];
+    const outlines = [{ id: 'case-page', mediaGenerations: [{ type: 'image', elementId: 'gen_img_original', prompt: '情境' }] }] as SceneOutline[];
+    const ambiguous = structuredClone(scenes);
+    replaceMediaPlaceholders(scenes, { gen_img_original: '/scene.png' }, outlines);
+    expect(scenes[0]!.actions![0]).toMatchObject({ src: '/scene.png' });
+    replaceMediaPlaceholders(ambiguous, { gen_img_original: '/one.png', gen_img_other: '/two.png' }, [
+      { ...outlines[0]!, mediaGenerations: [...outlines[0]!.mediaGenerations!, { type: 'image', elementId: 'gen_img_other', prompt: '另一图' }] },
+    ]);
+    expect(ambiguous[0]!.actions![0]).toMatchObject({ src: 'gen_img_1' });
+    replaceMediaPlaceholders(ambiguous, { gen_img_original: '/one.png' }, [
+      { ...outlines[0]!, mediaGenerations: [...outlines[0]!.mediaGenerations!, { type: 'image', elementId: 'gen_img_other', prompt: '另一图' }] },
+    ]);
+    expect(ambiguous[0]!.actions![0]).toMatchObject({ src: 'gen_img_1' });
+    const failedOnly = structuredClone(ambiguous);
+    replaceMediaPlaceholders(failedOnly, { unrelated: '/other.png' }, outlines);
+    expect(failedOnly[0]!.actions![0]).toMatchObject({ src: 'gen_img_1' });
+  });
+
+  it('reports a raw board placeholder even when an old saved scene has no media plan', () => {
+    const scenes = [{ id: 'scene', type: 'slide', content: {},
+      actions: [{ id: 'board', type: 'wb_draw_image', src: 'gen_img_missing' }] }] as unknown as Scene[];
+    expect(findUnresolvedClassroomMedia([], scenes)).toEqual([
+      { elementId: 'gen_img_missing', type: 'image', error: '媒体生成计划缺失，无法生成真实资源' },
+    ]);
+  });
+
   it('reports an unresolved deterministic media ID instead of marking the batch complete', () => {
     const mediaId = 'teaching-section-1-page-1:media-1';
     const outlines = [{

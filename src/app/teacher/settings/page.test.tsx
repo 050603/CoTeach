@@ -55,6 +55,80 @@ describe("TeacherProfilePanel", () => {
 });
 
 describe("ThinkingScenarioPanel", () => {
+  it("exposes every supported Gemini thinking level and preserves the chosen scenario", () => {
+    const onChange = vi.fn();
+    render(<ThinkingScenarioPanel providerId="google" modelId="gemini-3.6-flash"
+      configs={{ "course-planning": "low" }} restoring={false} onChange={onChange} onRestore={vi.fn()} />);
+    const planning = screen.getByRole("combobox", { name: /^课程规划/ });
+    expect(planning).toBeEnabled();
+    expect(planning).toHaveValue("low");
+    expect(Array.from(planning.querySelectorAll("option"), (option) => option.value))
+      .toEqual(["baseline", "minimal", "low", "medium", "high"]);
+    expect(screen.queryByRole("option", { name: "关闭思考" })).not.toBeInTheDocument();
+    fireEvent.change(planning, { target: { value: "minimal" } });
+    expect(onChange).toHaveBeenCalledWith("course-planning", "minimal");
+  });
+
+  it.each([["none", "minimal"], ["max", "medium"]] as const)(
+    "shows the effective Gemini level for the retained %s override", (preset, level) => {
+      render(<ThinkingScenarioPanel providerId="google" modelId="gemini-3.6-flash"
+        configs={{ "course-planning": preset }} restoring={false} onChange={vi.fn()} onRestore={vi.fn()} />);
+      expect(screen.getByRole("combobox", { name: /^课程规划/ })).toHaveValue(level);
+    },
+  );
+
+  it("shows the effective low effort when a retained disabled override is unsupported by Sol", () => {
+    render(<ThinkingScenarioPanel providerId="openai" modelId="gpt-6.1-sol"
+      configs={{ "course-planning": "none" }} restoring={false} onChange={vi.fn()} onRestore={vi.fn()} />);
+    expect(screen.getByRole("combobox", { name: /^课程规划/ })).toHaveValue("low");
+  });
+
+  it("exposes the configurable GPT-6.1 Sol depths with a medium baseline", () => {
+    const onChange = vi.fn();
+    render(
+      <ThinkingScenarioPanel
+        providerId="openai"
+        modelId="gpt-6.1-sol"
+        configs={{}}
+        restoring={false}
+        onChange={onChange}
+        onRestore={vi.fn()}
+      />,
+    );
+
+    const planning = screen.getByRole("combobox", { name: /^课程规划/ });
+    expect(planning).toBeEnabled();
+    expect(planning).toHaveValue("baseline");
+    expect(Array.from(planning.querySelectorAll("option"), (option) => option.value))
+      .toEqual(["baseline", "low", "medium", "high", "xhigh", "max"]);
+    expect(screen.getAllByRole("option", {
+      name: "Baseline（当前默认：中等 / medium）",
+    }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("option", { name: "关闭思考" })).not.toBeInTheDocument();
+    fireEvent.change(planning, { target: { value: "xhigh" } });
+    expect(onChange).toHaveBeenCalledWith("course-planning", "xhigh");
+  });
+
+  it("allows GPT-6 Luna thinking to be disabled", () => {
+    const onChange = vi.fn();
+    render(
+      <ThinkingScenarioPanel
+        providerId="openai"
+        modelId="gpt-6-luna"
+        configs={{}}
+        restoring={false}
+        onChange={onChange}
+        onRestore={vi.fn()}
+      />,
+    );
+
+    const planning = screen.getByRole("combobox", { name: /^课程规划/ });
+    expect(planning).toBeEnabled();
+    expect(screen.getAllByRole("option", { name: "关闭思考" }).length).toBeGreaterThan(0);
+    fireEvent.change(planning, { target: { value: "none" } });
+    expect(onChange).toHaveBeenCalledWith("course-planning", "none");
+  });
+
   it("shows baseline by default and exposes DeepSeek V4.1 depth options", () => {
     const onChange = vi.fn();
     render(

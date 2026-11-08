@@ -32,8 +32,10 @@ import {
 } from '@openmaic/lib/generation/outline-generator';
 import { splitLongStudentSlides } from '@openmaic/lib/generation/student-slide-duration-policy';
 import { resolveOutlinePromptPlan } from '@openmaic/lib/generation/outline-prompt-plan';
+import { applyInteractionModeToOutlines, interactionModePrompt, outlineInteractionPlanningVariables } from '@openmaic/lib/generation/interaction-mode-policy';
 import {
   buildOpenMaicBaselineOutlinePrompt,
+  applyContinuousLectureOutlinePrompt,
   shouldUseOpenMaicBaselineOutlines,
 } from '@openmaic/lib/generation/openmaic-baseline';
 import { MAX_PDF_CONTENT_CHARS, MAX_VISION_IMAGES } from '@openmaic/lib/constants/generation';
@@ -396,7 +398,8 @@ export async function POST(req: NextRequest) {
 
     // Check if Interactive Mode or server-enabled Task Engine mode is enabled.
     const taskEngineMode = resolveVocationalActive(requirements);
-    const promptPlan = resolveOutlinePromptPlan(requirements, taskEngineMode);
+    const modeVariables = outlineInteractionPlanningVariables(requirements);
+    const promptPlan = resolveOutlinePromptPlan(requirements, taskEngineMode, modeVariables.lecturePlanning, !modeVariables.legacyOperationPlanning);
     const promptId = promptPlan.promptId;
     const useOpenMaicBaseline = shouldUseOpenMaicBaselineOutlines(
       requirements,
@@ -440,12 +443,19 @@ export async function POST(req: NextRequest) {
             ? JSON.stringify(requirements.ttsTimingContext, null, 2)
             : 'No explicit calibration; use the conservative natural-speed fallback.',
           deepInteractionMode: promptPlan.deepInteractionMode,
-          standardMode: !promptPlan.deepInteractionMode,
+          ...modeVariables,
+          standardMode: !promptPlan.deepInteractionMode && !modeVariables.lecturePlanning,
           generationMode: promptPlan.generationMode,
         });
 
     if (!prompts) {
       return apiError('INTERNAL_ERROR', 500, 'Prompt template not found');
+    }
+    if (!useOpenMaicBaseline) {
+      const current = applyContinuousLectureOutlinePrompt(requirements, prompts);
+      prompts.system = current.system;
+      prompts.user = current.user;
+      if (!modeVariables.lecturePlanning) prompts.system = [prompts.system, interactionModePrompt(requirements)].filter(Boolean).join('\n\n');
     }
 
     log.info(
@@ -584,7 +594,7 @@ export async function POST(req: NextRequest) {
                   const normalized = taskEngineMode
                     ? normalizeTaskEngineOutline(enrichedBase, requirements.requirement)
                     : sanitizeNonTaskEngineOutline(enrichedBase);
-                  const enriched = ensureUniqueOutlineId(normalized, usedOutlineIds);
+                  const enriched = ensureUniqueOutlineId(applyInteractionModeToOutlines([normalized], requirements)[0]!, usedOutlineIds);
                   parsedOutlines.push(enriched);
 
                   const event = JSON.stringify({
@@ -660,9 +670,10 @@ export async function POST(req: NextRequest) {
             const contractOutlines = requirements.pblProfile?.generationTemplate === 'pbl-six-stage'
               ? enforcePblOutlineContract(parsedOutlines, requirements)
               : parsedOutlines;
+            const modeOutlines = applyInteractionModeToOutlines(contractOutlines, requirements);
             const normalizedOutlines = useOpenMaicBaseline
-              ? contractOutlines
-              : normalizeSceneOutlinesForDuration(splitLongStudentSlides(contractOutlines));
+              ? modeOutlines
+              : normalizeSceneOutlinesForDuration(splitLongStudentSlides(modeOutlines));
             const uniquifiedOutlines = uniquifyMediaElementIds(normalizedOutlines);
             // Send done event with all outlines
             const doneEvent = JSON.stringify({

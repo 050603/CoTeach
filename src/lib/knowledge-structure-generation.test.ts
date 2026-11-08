@@ -1,3 +1,4 @@
+import { teachingInteractionCapabilities } from '@/lib/openmaic/generation/interaction-mode-policy';
 import { describe, expect, it, vi } from "vitest";
 import { DURABLE_GENERATION_TRANSIENT_RETRIES } from "@/lib/llm/request-policy";
 import {
@@ -59,6 +60,17 @@ const orderedTextbookEvidence: CourseEvidenceSnapshot = {
 };
 
 describe("reviewed knowledge structure generation", () => {
+  it.each(['standard', 'deep-interaction'] as const)('plans earliest knowledge responsibilities under %s without another call or content removal', async (generationMode) => {
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify(candidate));
+    const result = await generateKnowledgeStructureOnce(input,
+      { teachingCapabilities: teachingInteractionCapabilities({ generationMode }) }, { aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    const system = aiCall.mock.calls[0]![0] as string;
+    expect(system).toContain(generationMode === 'standard' ? '讲授模式的上游教学合同' : '深度交互的上游教学合同');
+    expect(system).toContain(generationMode === 'standard' ? '不先设计操作页再转成讲授页' : '没有固定数量或类型配额');
+    expect(result.knowledgePoints.map((point) => point.name)).toEqual(candidate.knowledgePoints.map((point) => point.name));
+  });
+
   it('retrieves complete relevant attachment paragraphs for first pass and review without sending the entire document', async () => {
     const unrelated = Array.from({ length: 80 }, (_, i) => `# 几何专题${i}\n${'几何图形的面积计算。'.repeat(70)}`).join('\n');
     const adopted = '# 自然语言处理\n自然语言处理使用文本分类。\n1. 准备数据\n2. 建立分类器\n3. 评价分类结果\n前提是训练与评价数据彼此独立。';

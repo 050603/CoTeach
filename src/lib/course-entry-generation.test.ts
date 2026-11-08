@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   compileCourseEntryPackage,
+  buildCourseEntryGenerationMessages,
+  buildCourseEntryReviewMessages,
   generateCourseEntryPackage,
   normalizeCourseEntryBlueprint,
   validateCourseEntryBlueprint,
@@ -145,6 +147,38 @@ function reviewerResponse(blueprint: CourseEntryBlueprint, verdict: "passed" | "
 }
 
 describe("course entry generation", () => {
+  it.each(['standard', 'deep-interaction'] as const)('plans %s responsibilities in both existing authoring calls', generationMode => {
+    const configured = { ...input, generationMode, knowledgePoints: [...input.knowledgePoints, { ...input.knowledgePoints[0], id: 'third' }] };
+    for (const messages of [buildCourseEntryGenerationMessages(configured), buildCourseEntryReviewMessages(configured, validBlueprint(), [])]) {
+      const payload = JSON.parse(messages[1].content);
+      expect(payload.platformContext.teachingCapabilities.mode).toBe(generationMode);
+      expect(payload.platformContext.extensionInstruction).toContain(generationMode === 'standard' ? '此阶段直接设计可讲清的课程' : '也允许全部讲授');
+      const schema = payload.output ?? payload.requiredOutput;
+      expect(JSON.stringify(schema)).toContain('sceneType');
+    }
+  });
+  it('does not derive new interaction quotas from application kind and preserves missing-mode legacy compilation', () => {
+    const blueprint = validBlueprint();
+    blueprint.extensions = ['slide', 'interactive'].map((sceneType, index) => ({
+      kind: 'application', title: `迁移比较 ${index}`, objective: '比较样本用途', keyPoints: ['训练和检验分开'],
+      anchorKnowledgePointIds: ['kp-evaluation'], noveltyStatement: '迁移到新样本', generationGuidance: '观察数据用途并解释判断',
+      sceneType: sceneType as 'slide' | 'interactive',
+    }));
+    const normalized = normalizeCourseEntryBlueprint(blueprint);
+    const extensions = (generationMode?: CourseEntryGenerationInput['generationMode']) => compileCourseEntryPackage(
+      { ...input, ...(generationMode ? { generationMode } : {}) }, normalized, '保留已确认事实', '2026-08-12T00:00:00.000Z',
+    ).plan.branches.filter(branch => branch.kind === 'application');
+    expect(extensions('standard').map(branch => branch.sceneType)).toEqual(['slide', 'slide']);
+    expect(extensions('deep-interaction').map(branch => branch.sceneType)).toEqual(['slide', 'interactive']);
+    expect(extensions().map(branch => branch.sceneType)).toEqual(['interactive', 'interactive']);
+    expect(extensions('standard')[1]).toMatchObject({ objective: blueprint.extensions[1].objective, keyPoints: blueprint.extensions[1].keyPoints });
+    for (const messages of [buildCourseEntryGenerationMessages(input), buildCourseEntryReviewMessages(input, validBlueprint(), [])]) {
+      expect(messages[1].content).not.toContain('teachingCapabilities');
+      expect(messages[1].content).not.toContain('sceneType');
+      expect(messages[1].content).not.toContain('extensionInstruction');
+    }
+  });
+
   it("compiles one source of truth into graph, one-question and one-resource loops", () => {
     const blueprint = validBlueprint();
     expect(validateCourseEntryBlueprint(blueprint, input)).toEqual([]);
@@ -169,6 +203,9 @@ describe("course entry generation", () => {
     const result = await generateCourseEntryPackage(input, { modelCall, maxModelCalls: 2, now: "2026-08-12T00:00:00.000Z" });
 
     expect(modelCall).toHaveBeenCalledTimes(2);
+    expect(modelCall.mock.calls.map((call) => call[1]?.thinkingScenario)).toEqual([
+      "course-planning", "course-planning",
+    ]);
     expect(modelCall.mock.calls.map((call) => call[1]?.requestClass)).toEqual([
       "long-generation",
       "standard",

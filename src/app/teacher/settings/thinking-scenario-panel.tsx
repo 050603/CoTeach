@@ -3,8 +3,10 @@
 import { Loader2, RefreshCw, SlidersHorizontal } from "lucide-react";
 
 import { getCatalogThinkingCapability } from "@openmaic/lib/ai/model-metadata";
+import { pickThinkingEffort, pickThinkingLevel } from "@openmaic/lib/ai/thinking-config";
 import {
   LLM_THINKING_SCENARIOS,
+  thinkingConfigFromPreset,
   type LlmThinkingScenarioConfigs,
   type LlmThinkingScenarioId,
   type ThinkingScenarioPreset,
@@ -69,9 +71,11 @@ export function ThinkingScenarioPanel({
   const capability = modelId ? getCatalogThinkingCapability(providerId, modelId) : undefined;
   const effortOptions: ThinkingScenarioPreset[] = capability?.control === "effort"
     ? ["baseline", ...(capability.effortValues ?? [])]
-    : capability && capability.control !== "none"
-      ? ["baseline", ...(capability.toggleable ? ["none" as const] : []), "high"]
-      : ["baseline"];
+    : capability?.control === "level"
+      ? ["baseline", ...(capability.levelValues ?? [])]
+      : capability && capability.control !== "none"
+        ? ["baseline", ...(capability.toggleable ? ["none" as const] : []), "high"]
+        : ["baseline"];
   const options = [...new Set(effortOptions)];
   const configurable = options.length > 1;
   const baselineDescription = getBaselineDescription(capability);
@@ -115,7 +119,15 @@ export function ThinkingScenarioPanel({
 
       <div className="mt-4 overflow-hidden rounded-[8px] border border-stone-200 bg-stone-50/60 divide-y divide-stone-200">
         {LLM_THINKING_SCENARIOS.map((scenario) => {
-          const value = configs[scenario.id] ?? "baseline";
+          const savedValue = configs[scenario.id] ?? "baseline";
+          // A retained override from another model must show the same fallback
+          // the request adapter will send, rather than appearing to be baseline.
+          const value = options.includes(savedValue) ? savedValue
+            : capability?.control === "effort"
+              ? pickThinkingEffort(capability, thinkingConfigFromPreset(savedValue) ?? {}) ?? "baseline"
+              : capability?.control === "level"
+                ? pickThinkingLevel(capability, thinkingConfigFromPreset(savedValue) ?? {}) ?? "baseline"
+                : "baseline";
           return (
             <div
               key={scenario.id}
@@ -129,7 +141,7 @@ export function ThinkingScenarioPanel({
               </label>
               <select
                 id={`thinking-${scenario.id}`}
-                value={options.includes(value) ? value : "baseline"}
+                value={value}
                 disabled={!configurable}
                 onChange={(event) => onChange(
                   scenario.id,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { PPTElement, PPTLineElement, RelationshipPresentation } from '@openmaic/dsl';
-import { compileMeasuredDiagramComponent, DiagramAllocationError, measureDiagramAllocations, reserveDiagramAllocation,
+import { compileDiagramComponent, compileMeasuredDiagramComponent, DiagramAllocationError, measureDiagramAllocations, reserveDiagramAllocation,
   type DiagramComponent, validateDiagramPlan } from '../src/diagram-compiler.js';
 import { generateSceneContent } from '../src/scene-generator.js';
 import { restoredComponentAuthoringContract } from '../src/restored-component-authoring-contract.js';
@@ -55,6 +55,7 @@ function properlyCrosses(first: PPTLineElement, second: PPTLineElement): boolean
 function expectVisibleConnectors(elements: PPTElement[], component: DiagramComponent) {
   const lines = elementsOfType(elements, 'line'), labels = elementsOfType(elements, 'text').filter((label) => label.id.includes('-edge-label-'));
   const nodes = elementsOfType(elements, 'shape');
+  const treatment: boolean[] = [];
   for (const label of labels) for (const node of nodes) {
     const stroke = (node.outline?.width ?? 0) / 2;
     const gap = Math.max(node.left - stroke - label.left - label.width,
@@ -79,13 +80,100 @@ function expectVisibleConnectors(elements: PPTElement[], component: DiagramCompo
     const pathLength = samples.slice(1).reduce((sum, next, step) => sum
       + Math.hypot(next[0] - samples[step]![0], next[1] - samples[step]![1]), 0);
     expect(pathLength - radius).toBeGreaterThanOrEqual(Math.max(8, line.width * 3) - 0.05);
-    for (const label of labels) for (let step = 0; step <= 256; step += 1) {
-      expect(distanceToBox(point(line, step / 256), label)).toBeGreaterThanOrEqual(8 + line.width / 2 - 0.05);
+    for (const label of labels) {
+      const owned = label.id === `${component.id}-edge-label-${index}`;
+      const onRoute = samples.some(sample => distanceToBox(sample, label) === 0);
+      if (owned) treatment.push(onRoute);
+      if (owned && onRoute) {
+        expect(label.fill).toBe('#FFFFFF');
+        expect(elements.indexOf(label)).toBeGreaterThan(elements.indexOf(line));
+        let remaining = pathLength / 2;
+        let middle: [number, number] = samples[0]!;
+        for (let step = 1; step < samples.length; step++) {
+          const a = samples[step - 1]!, b = samples[step]!, length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+          if (remaining <= length) {
+            const t = remaining / length;
+            middle = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            break;
+          }
+          remaining -= length;
+        }
+        expect(Math.hypot(label.left + label.width / 2 - middle[0], label.top + label.height / 2 - middle[1]))
+          .toBeLessThan(0.25);
+        expect(distanceToBox(samples[0]!, label)).toBeGreaterThanOrEqual(8);
+        let visible = 0;
+        for (let step = 1; step < samples.length; step++) {
+          const a = samples[step - 1]!, b = samples[step]!;
+          const middle: [number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+          if (distanceToBox(middle, label) > line.width / 2) visible += Math.hypot(b[0] - a[0], b[1] - a[1]);
+        }
+        expect(visible / pathLength).toBeGreaterThanOrEqual(0.2 - 0.01);
+        expect(distanceToBox(end, label)).toBeGreaterThanOrEqual(radius + 8 - 0.05);
+      } else for (const sample of samples) {
+        expect(distanceToBox(sample, label)).toBeGreaterThanOrEqual(8 + line.width / 2 - 0.05);
+      }
     }
   }
+  expect(new Set(treatment).size).toBeLessThanOrEqual(1);
 }
 
 describe('first-pass relationship geometry', () => {
+  it('keeps every caption on its own arrow in a narrow mutual-influence graph without changing its facts', async () => {
+    const graph: DiagramComponent = { type: 'diagram', id: 'mutual-influence', topology: 'graph',
+      left: 510, top: 126, width: 440, height: 360,
+      nodes: [{ id: 'a', label: '决策主体甲' }, { id: 'b', label: '决策主体乙' },
+        { id: 'payoff', label: '共同影响下的收益结果' }],
+      edges: [{ from: 'a', to: 'b', label: '甲的行动改变乙的处境与收益' },
+        { from: 'b', to: 'a', label: '乙的策略改变甲的处境与收益' },
+        { from: 'a', to: 'payoff', label: '甲的行动影响收益结果' },
+        { from: 'b', to: 'payoff', label: '乙的行动影响收益结果' }] };
+    const original = structuredClone(graph);
+    let presentation: RelationshipPresentation | undefined;
+    const elements = await compileMeasuredDiagramComponent(graph, measure, { nodeFontSize: 18,
+      preserveNativeComposition: true, allowFontReduction: false, onPresentation: value => { presentation = value; } });
+    const lines = elementsOfType(elements, 'line'), labels = elementsOfType(elements, 'text');
+    expect(lines).toHaveLength(4); expect(labels).toHaveLength(4);
+    for (const [index, label] of labels.entries()) {
+      expect(Array.from({ length: 257 }, (_, step) => distanceToBox(point(lines[index]!, step / 256), label))
+        .some(distance => distance === 0)).toBe(true);
+      expect(label.content.replace(/<[^>]+>/gu, '').replace(/\s/gu, ''))
+        .toBe(graph.edges![index]!.label);
+    }
+    expectVisibleConnectors(elements, graph);
+    expect(presentation!.regions[0]!.nodes).toEqual(graph.nodes);
+    expect(presentation!.regions[0]!.edges.map(({ from, to, label }) => ({ from, to, label }))).toEqual(graph.edges);
+    expect(presentation!.regions[0]!.frames).toHaveLength(1);
+    expect(graph).toEqual(original);
+  });
+
+  it.each([false, true])('uses one label treatment for the entire graph (one oversized caption: %s)', (oversized) => {
+    const graph: DiagramComponent = { type: 'diagram', id: 'consistent-captions', topology: 'sequence',
+      orientation: 'horizontal', left: 50, top: 140, width: 750, height: 250,
+      nodes: [{ id: 'a', label: '甲' }, { id: 'b', label: '乙' }, { id: 'c', label: '丙' }],
+      edges: [{ from: 'a', to: 'b', label: '影响' },
+        { from: 'b', to: 'c', label: oversized ? '改变后续条件与结果' : '反馈' }] };
+    const original = structuredClone(graph);
+    const elements = compileDiagramComponent(graph);
+    const lines = elementsOfType(elements, 'line');
+    const labels = elementsOfType(elements, 'text');
+    expect(labels).toHaveLength(2);
+    for (const [index, label] of labels.entries()) {
+      const line = lines[index]!;
+      expect(label.content).toContain(graph.edges![index]!.label);
+      expect(Array.from({ length: 257 }, (_, step) => distanceToBox(point(line, step / 256), label))
+        .some(distance => distance === 0)).toBe(!oversized);
+    }
+    if (oversized) {
+      const line = lines[1]!, label = labels[1]!;
+      const [start, end] = [point(line, 0), point(line, 1)];
+      // Even with ideal horizontal centering, this full caption leaves less
+      // than 20% of its own shaft. The short first label must move out too.
+      expect(1 - label.width / Math.hypot(end[0] - start[0], end[1] - start[1])).toBeLessThan(0.2);
+    }
+    expectVisibleConnectors(elements, graph);
+    expect(graph).toEqual(original);
+  });
+
   it.each(['horizontal', 'vertical'] as const)('measures one semantic group title with the same physical %s endpoints and explicit direction', async (orientation) => {
     const plan = { topology: 'graph' as const, rendering: 'directed-segment' as const,
       nodes: [{ id: 'ray-source', label: '光源', mark: 'point' as const },
@@ -365,10 +453,10 @@ describe('first-pass relationship geometry', () => {
       .toEqual(graph.edges);
     expect(presentation!.regions[0]!.groups).toEqual(graph.graphGroups);
     expect(presentation!.regions[0]!.frames).toHaveLength(1);
-    expect(presentation!.layoutVersion).toBe('measured-relations-v6');
+    expect(presentation!.layoutVersion).toBe('measured-relations-v8');
     expect(diagnostics).toEqual([]);
     expectVisibleConnectors(elements, graph);
-  });
+  }, 15000);
 
   it.each([290, 360])('routes both directions outside endpoint cards in a %ipx column', async (width) => {
     const graph: DiagramComponent = { type: 'diagram', id: `bidirectional-${width}`, topology: 'graph',
@@ -553,5 +641,61 @@ describe('first-pass relationship geometry', () => {
     expect(reviewPresentation!.regions[0]!.frames).toHaveLength(1);
     expect(reviewPresentation!.regions[0]!.edges.map(({ from, to, label }) => ({ from, to, label }))).toEqual(plan.edges);
     expect(diagnostics.join('\n')).toContain('without a fit claim');
+  });
+});
+
+
+describe('measured graph rank spacing', () => {
+  const plan: DiagramComponent = { type: 'diagram', id: 'game-decisions', topology: 'graph',
+    left: 50, top: 126, width: 600, height: 386.5,
+    nodes: [{ id: 'board0', label: '当前棋局' }, { id: 'ai', label: '程序落子' },
+      { id: 'opp', label: '对手落子' }, { id: 'board1', label: '新棋局' },
+      { id: 'ai2', label: '程序下一步' }, { id: 'outcome', label: '最终胜负' }],
+    edges: [{ from: 'board0', to: 'ai', label: '据当前棋局选择' },
+      { from: 'ai', to: 'opp', label: '轮到对手回应' },
+      { from: 'opp', to: 'board1', label: '改变棋局' },
+      { from: 'board1', to: 'ai2', label: '影响下一步选择' },
+      { from: 'ai', to: 'outcome', label: '共同影响' },
+      { from: 'opp', to: 'outcome', label: '共同影响' }] };
+
+  it.each([18, 16])('fits five ranks and cross-rank convergence at adopted %ipx without hiding content', async (fontSize) => {
+    const allocations = await measureDiagramAllocations(plan, measure, { left: 50, top: 126, maxWidth: 600, maxHeight: 386.5 },
+      // Capacity passes the adopted font without native authoring's flag.
+      { nodeFontSize: fontSize });
+    expect(allocations.some((allocation) => allocation.width === 600 && allocation.height <= 386.5)).toBe(true);
+    let presentation: RelationshipPresentation | undefined;
+    const elements = await compileMeasuredDiagramComponent(plan, measure, { preserveNativeComposition: true,
+      nodeFontSize: fontSize, allowFontReduction: false, allowPhases: false,
+      onPresentation: (value) => { presentation = value; } });
+    expect(elementsOfType(elements, 'shape')).toHaveLength(6);
+    expect(elementsOfType(elements, 'line')).toHaveLength(6);
+    const labels = elementsOfType(elements, 'text').filter((element) => element.id.includes('-edge-label-'));
+    expect(labels).toHaveLength(6);
+    expect(labels.every((element) => element.content.includes('font-size:16px'))).toBe(true);
+    expect(elementsOfType(elements, 'shape').every((element) => element.text?.content.includes(`font-size:${fontSize}px`))).toBe(true);
+    expect(presentation!.layoutVersion).toBe('measured-relations-v8');
+    expect(presentation!.regions[0]!.frames).toHaveLength(1);
+    expect(presentation!.regions[0]!.nodes).toEqual(plan.nodes);
+    expect(presentation!.regions[0]!.edges.map(({ from, to, label }) => ({ from, to, label }))).toEqual(plan.edges);
+    for (const element of elements) {
+      if (element.type === 'line') continue;
+      expect(element.left).toBeGreaterThanOrEqual(plan.left);
+      expect(element.top).toBeGreaterThanOrEqual(plan.top);
+      expect(element.left + element.width).toBeLessThanOrEqual(plan.left + plan.width + 0.001);
+      expect(element.top + element.height).toBeLessThanOrEqual(plan.top + plan.height + 0.001);
+    }
+    expectVisibleConnectors(elements, plan);
+    await expect(compileMeasuredDiagramComponent({ ...plan, width: 900, height: 250 }, measure, {
+      preserveNativeComposition: true, nodeFontSize: fontSize, allowFontReduction: false, allowPhases: false,
+      onPresentation: () => {},
+    })).rejects.toBeInstanceOf(DiagramAllocationError);
+  });
+
+  it('retains the established complete geometry when that already fits', async () => {
+    const original = { ...plan, top: 50, width: 900, height: 462.5 };
+    const legacy = await compileMeasuredDiagramComponent(original, measure, { nodeFontSize: 18, allowFontReduction: false });
+    const native = await compileMeasuredDiagramComponent(original, measure, { nodeFontSize: 18, allowFontReduction: false,
+      preserveNativeComposition: true });
+    expect(native).toEqual(legacy);
   });
 });

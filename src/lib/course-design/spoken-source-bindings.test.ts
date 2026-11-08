@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createSpokenSourceResolver, UnknownSpokenSourceBlockError, type SpokenSourceBlock } from './spoken-source-bindings';
+import { createSpokenReferenceResolver, createSpokenSourceResolver, UnknownSpokenSourceBlockError, type SpokenSourceBlock } from './spoken-source-bindings';
+import { indexGenerationReferenceDocument, selectGenerationReferenceSources, type ReferenceMaterial } from './reference-source-context';
 
 function block(wrapper: string, original: string, text = '同一版本的完整原文。'): SpokenSourceBlock {
   return { id: `${wrapper}:${original}`, text,
@@ -128,5 +129,60 @@ describe('adopted spoken source bindings', () => {
   it('rejects conflicting duplicate canonical IDs instead of selecting the last catalog entry', () => {
     const source = [block('process', 'step', '原文一。'), block('process', 'step', '原文二。')];
     expect(() => createSpokenSourceResolver(source)('process:step')).toThrow('存在歧义');
+  });
+});
+
+describe('sent non-textbook paragraph references', () => {
+  const material = (id = 'package-reference:package:2:original'): ReferenceMaterial => {
+    const content = '# 原始案例\n当前动作改变后续状态，应在反馈后重新读取状态。';
+    return { id, fileName: '原资料.md', mimeType: 'text/markdown', content,
+      sourceDocument: indexGenerationReferenceDocument(id, content) };
+  };
+  const selected = (materials: ReferenceMaterial[]) => selectGenerationReferenceSources(materials).blocks;
+
+  it('verifies the complete sent paragraph identity without manufacturing a textbook binding', () => {
+    const materials = [material()], sent = selected(materials), before = structuredClone(sent);
+    const resolve = createSpokenReferenceResolver(materials, sent, []);
+    expect(resolve(sent[1]!.id)).toEqual(sent[1]);
+    expect(resolve(sent[1]!.id)).not.toHaveProperty('textbookId');
+    expect(resolve(sent[1]!.id)).not.toHaveProperty('evidenceItemId');
+    expect(resolve('an-unknown-reference')).toBeUndefined();
+    expect(sent).toEqual(before);
+  });
+
+  it('resolves deduplicated text only through an actual sent reference or original block', () => {
+    const materials = [material('one'), material('two')], originals = selected(materials);
+    const first = originals[1]!, second = originals[3]!;
+    const sent = [first, { ...second, text: undefined, textRef: first.id }];
+    expect(createSpokenReferenceResolver(materials, sent, [])(second.id)).toEqual(second);
+    const textbookPointer = [{ ...second, text: undefined, textRef: 'book:original' }];
+    expect(createSpokenReferenceResolver(materials, textbookPointer, [{ id: 'book:original', text: second.text }])(second.id)).toEqual(second);
+  });
+
+  it('does not authorize another paragraph merely because its document is supplied', () => {
+    const materials = [material()], originals = selected(materials);
+    const resolve = createSpokenReferenceResolver(materials, [originals[0]], []);
+    expect(resolve(originals[1]!.id)).toBeUndefined();
+  });
+
+  it.each(['documentId', 'documentFingerprint', 'text'] as const)('rejects a real sent paragraph with conflicting %s', (field) => {
+    const materials = [material()], sent = selected(materials);
+    const changed = { ...sent[1]!, [field]: 'another identity or original text' };
+    expect(() => createSpokenReferenceResolver(materials, [changed], [])(changed.id)).toThrow('来源身份或正文不一致');
+  });
+
+  it('rejects changed original content rather than reopening a different revision', () => {
+    const original = material(), sent = selected([original]);
+    const changed = { ...original, content: `${original.content}另一版本。`, sourceDocument: undefined };
+    expect(() => createSpokenReferenceResolver([changed], sent, [])(sent[1]!.id)).toThrow('原段不存在或版本已改变');
+  });
+
+  it('rejects missing or circular textRef pointers and conflicting duplicate identities', () => {
+    const materials = [material()], original = selected(materials)[1]!;
+    const missing = { ...original, text: undefined, textRef: 'not-sent' };
+    expect(() => createSpokenReferenceResolver(materials, [missing], [])(original.id)).toThrow('缺少实际正文');
+    const circular = { ...original, text: undefined, textRef: original.id };
+    expect(() => createSpokenReferenceResolver(materials, [circular], [])(original.id)).toThrow('回指循环');
+    expect(() => createSpokenReferenceResolver(materials, [original, { ...original, text: '冲突正文' }], [])(original.id)).toThrow('身份存在歧义');
   });
 });

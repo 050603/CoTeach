@@ -343,6 +343,7 @@ export async function resumeSavedCourseDesignFirstDraft(
       const locked = request.resumeFromOutlineReview && request.resumeReviewKind === "outline"
         || preserveAcceptedPagePlans;
       const capacity = await prepareTeachingPageCapacity(outlines, {
+        nativeLectureAuthoring: true,
         adoptedDisplayText: adoptedDisplayTextForPolicy(resolveCourseGenerationPolicyPins(request, 'saved-job').generationPolicyVersion),
         nonPptOutlineIds: outlines.filter((page) => usesFullPageTeachingAnimation(page, {
           enableInteractiveWhiteboard: request.options?.enableInteractiveWhiteboard,

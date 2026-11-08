@@ -174,7 +174,7 @@ describe("FastCourseGenerator knowledge references", () => {
     render(<FastCourseGenerator {...props} />);
     await screen.findByRole("button", { name: "开始生成课程" });
     await waitFor(() => expect(screen.getByLabelText("补充课程生成要求（可选）")).toHaveValue(expectedBrief));
-    expect(screen.getByText("生成设置", { selector: "summary", exact: false })).toHaveTextContent(replacement ? "普通交互" : "深度交互");
+    expect(screen.getByText("生成设置", { selector: "summary", exact: false })).toHaveTextContent(replacement ? "讲授模式" : "深度交互");
     if (!replacement) expect(screen.getByText("教师案例.md")).toBeTruthy();
   });
 
@@ -301,7 +301,7 @@ describe("FastCourseGenerator knowledge references", () => {
     expect(responseToggle.getAttribute("aria-pressed")).toBe("false");
     expect(deepToggle.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(deepToggle);
-    expect(screen.getByRole("button", { name: "关闭深度交互，使用普通模式" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "关闭深度交互，使用讲授模式" }).getAttribute("aria-pressed")).toBe("true");
     expect(responseToggle.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(responseToggle);
     expect(screen.getByRole("button", { name: "关闭深度作答，使用普通检测" }).getAttribute("aria-pressed")).toBe("true");

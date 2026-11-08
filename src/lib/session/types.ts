@@ -939,6 +939,10 @@ export type TeachingContentContribution =
       claimRefs: import("@/lib/course-design/knowledge-authoring").AuthoringClaimRef[]; elementRefs?: TeachingCaseElementRef[] };
 
 export type TeachingExplanationNode = {
+  /** @deprecated Saved metadata only; continuous lecture playback ignores it. */
+  pauseAfter?: "thinking" | "observation";
+  /** Case invention is never promoted to source evidence. */
+  caseOrigin?: "source" | "adapted" | "fictional";
   id: string;
   kind: "term" | "concept" | "relation" | "mechanism" | "example" | "condition" | "misconception";
   content: string;
@@ -1000,6 +1004,7 @@ export type TeachingPresentationItem = {
 };
 
 export type TeachingBlueprintPage = {
+  casePresentation?: import("@/lib/openmaic/types/teaching-case").TeachingCasePresentation;
   id: string;
   /** Entire-page animation uses its final frame as the static/exported slide. */
   teachingSurface?: "ppt" | "animation" | "mixed";
@@ -1064,6 +1069,8 @@ export type TeachingBlueprintPage = {
 };
 
 export type TeachingBlueprintSection = {
+  /** @deprecated Saved identity only; never enables questions, pauses or case-board switching. */
+  guidedTeachingPolicy?: "guided-case-v1" | "guided-case-v2";
   /** Only new first drafts separate student operation from page transitions. */
   timingPolicy?: 'separate-operation-v1';
   transitionDurationSec?: number;

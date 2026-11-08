@@ -95,7 +95,7 @@ ${JSON_STUDENT_PROMPT_CONTRACT}`,
             .map((item) => item.content.replace(/<[^>]+>/g, " ").slice(0, 500)),
         }),
       },
-    ], { jsonMode: true, abortSignal: request.signal });
+    ], { jsonMode: true, abortSignal: request.signal, thinkingScenario: "classroom-interaction" });
     const parsed = parseLLMJson<Partial<Decision>>(raw);
     const decision: Decision = {
       decision:

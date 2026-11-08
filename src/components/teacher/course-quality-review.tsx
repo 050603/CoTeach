@@ -359,12 +359,12 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
   const fullCheckDisabled = !snapshot || qualityRunning || pageCheckActive || busy !== null;
 
   return <>
-  <section aria-label="课程质量与教师终审" className="overflow-hidden rounded-[14px] border border-stone-200 bg-white" hidden={!visible}>
-    <header className="border-b border-stone-200 bg-stone-50/55 px-4 py-3 sm:px-5">
+  <section aria-label="课程质量与教师终审" className="overflow-hidden bg-white" hidden={!visible}>
+    <header className="border-b border-stone-200 bg-stone-50/55 px-4 py-3 sm:px-7">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="max-w-3xl">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-black text-stone-950">课程检查与教师终审</h2>
+            <h2 className="text-base font-semibold text-stone-950">课程检查与教师终审</h2>
             {snapshot?.teacherReview && !blockingIssues.length ? <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">{snapshot.audioPublication ? '沿用原内容终审' : '当前版本已终审'}</span> : null}
           </div>
           <p className="mt-0.5 text-xs leading-5 text-stone-500">确定影响授课的故障需要先修正；教学疑点和页面建议由教师结合课堂意图核对。</p>
@@ -382,15 +382,15 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
     </header>
 
     {!snapshot ? <div className="grid min-h-40 place-items-center px-6 py-10 text-sm text-stone-500"><span className="inline-flex items-center gap-2"><Loader2 className="animate-spin" size={16} />正在读取当前课程版本…</span></div> : <>
-      {snapshot.audioPublication ? <p className="border-b border-stone-200 bg-stone-50 px-4 py-3 text-xs leading-6 text-stone-600 sm:px-5">
+      {snapshot.audioPublication ? <p className="border-b border-stone-200 bg-stone-50 px-4 py-3 text-xs leading-6 text-stone-600 sm:px-7">
         音频已更新并重新同步页面动作，课件与题目沿用已审核版本。下方保留原内容与页面检查记录；本次音频更新未新增教师听审记录。
       </p> : null}
-      {reviewScope?.kind === 'test-lesson' ? <p className="border-b border-stone-200 bg-stone-50 px-4 py-3 text-xs leading-6 text-stone-600 sm:px-5">
+      {reviewScope?.kind === 'test-lesson' ? <p className="border-b border-stone-200 bg-stone-50 px-4 py-3 text-xs leading-6 text-stone-600 sm:px-7">
         当前检查范围：{reviewScope.checkedSectionTitle || '已生成的单节测试样本'}。
         {reviewScope.unreviewedSectionCount !== undefined ? `其余 ${reviewScope.unreviewedSectionCount} 个小节未检查` : `其余 ${reviewScope.uncheckedOutlineCount} 个计划页面未检查`}，不计为缺失；生成完整课程后再终审发布。
       </p> : null}
-      <div aria-live="polite" className="grid gap-px border-b border-stone-200 bg-stone-200 md:grid-cols-3">
-        <ReviewStatusCard
+      <div aria-live="polite" className="divide-y divide-stone-200 border-b border-stone-200">
+        <ReviewStatusRow
           actionLabel={qualityRunning ? '检查进行中' : snapshot.quality ? '仅重查内容' : '检查内容'}
           actionDisabled={qualityRunning || busy !== null}
           actionLoading={busy === 'content'}
@@ -407,7 +407,7 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
           status={snapshot.quality?.status === 'completed' ? '已检查' : snapshot.quality?.status === 'failed' ? '未完成' : qualityRunning ? '检查中' : '未检查'}
           tone={snapshot.quality?.status === 'failed' ? 'warning' : snapshot.quality?.status === 'completed' ? 'success' : 'neutral'}
         />
-        <ReviewStatusCard
+        <ReviewStatusRow
           actionLabel={pageCheckActive ? '检查进行中' : pages.length ? '重新检查页面' : '检查页面'}
           actionDisabled={pageCheckActive || busy !== null}
           actionLoading={busy === 'pages'}
@@ -422,7 +422,7 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
           status={!slides.length ? '无需检查' : allRendered && pages.length ? '已检查' : pageCheckActive ? '检查中' : pages.length ? '未完成' : '未检查'}
           tone={allRendered && pages.length ? 'success' : 'neutral'}
         />
-        <ReviewStatusCard
+        <ReviewStatusRow
           detail={blockingIssues.length
             ? `${blockingIssues.length} 项必须先修正，暂不能确认发布`
             : snapshot.audioPublication && teacherConfirmedAt ? `原内容已于 ${teacherConfirmedAt} 完成教师终审，音频已更新`
@@ -446,7 +446,7 @@ export function CourseQualityReview({ courseId, onDecisionChange, onOpenPage, on
         <p><strong>内容检查未完成：</strong>{snapshot.quality.error || '检查服务暂时不可用'}。你仍可根据课程资料和实际预览完成人工终审。</p>
       </div> : null}
 
-      <section className="px-4 py-4 sm:px-5" aria-labelledby="review-issues-title">
+      <section className="px-4 py-4 sm:px-7" aria-labelledby="review-issues-title">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h3 className="text-sm font-black text-stone-950" id="review-issues-title">按类别查看检查结果</h3>
@@ -544,11 +544,11 @@ function SourceReviewList({ courseId, items, onOpenPage, scenes, summary, return
       <div><h4 className="text-sm font-black text-stone-950" id="generation-review-title">授课前来源与构造说明{items.length ? `（${items.length} 项）` : ''}</h4><p className="mt-1 text-xs leading-5 text-stone-500">示意数据、构造案例与待核事实集中列在这里。</p></div>
       <span className="rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-bold text-amber-800">教师参考 · 不阻断发布</span>
     </div>
-    {items.length ? <ul className="mt-3 grid gap-3 lg:grid-cols-2">{items.map((item) => {
+    {items.length ? <ul className="mt-3 divide-y divide-stone-200">{items.map((item) => {
       const scene = item.sceneId ? scenes.find((entry) => entry.id === item.sceneId) : item.outlineId ? scenes.find((entry) => entry.outlineId === item.outlineId || entry.id === item.outlineId) : undefined;
       const outlineId = scene?.outlineId ?? item.outlineId ?? scene?.id;
       const sceneIndex = scene ? scenes.findIndex((entry) => entry.id === scene.id) : -1;
-      return <li className="border-l-2 border-amber-300 bg-amber-50/45 px-4 py-3" key={item.id}>
+      return <li className="py-4" key={item.id}>
         <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold"><span className="text-amber-900">{REVIEW_KIND_LABEL[item.kind]}</span><span className="text-stone-300">/</span><span className="text-stone-500">{PROVENANCE_LABEL[item.provenance]}</span>{scene ? <span className="text-stone-500">第 {sceneIndex + 1} 页 · {scene.title}</span> : null}</div>
         <p className="mt-2 text-sm font-bold leading-6 text-stone-900">{item.content}</p>
         <p className="mt-1 text-xs leading-5 text-stone-600"><strong>教学用途：</strong>{item.teachingPurpose}</p>
@@ -559,7 +559,7 @@ function SourceReviewList({ courseId, items, onOpenPage, scenes, summary, return
   </section>;
 }
 
-function ReviewStatusCard({
+function ReviewStatusRow({
   actionDisabled = false,
   actionLabel,
   actionLoading = false,
@@ -587,15 +587,15 @@ function ReviewStatusCard({
   const toneClass = tone === 'success' ? 'bg-emerald-50 text-emerald-800'
     : tone === 'warning' ? 'bg-amber-50 text-amber-900'
       : tone === 'danger' ? 'bg-rose-50 text-rose-800' : 'bg-stone-100 text-stone-600';
-  return <div className="flex flex-col bg-white px-4 py-3">
-    <div className="flex items-center gap-2">
+  return <div className="flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-4 sm:px-7">
+    <div className="min-w-0 flex-1 basis-64"><div className="flex items-center gap-2">
       <span className={`grid size-8 shrink-0 place-items-center rounded-[8px] ${toneClass}`}>{icon}</span>
       <p className="min-w-0 flex-1 text-sm font-black text-stone-950">{label}</p>
       <span className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${toneClass}`}>{status}</span>
     </div>
-    <p className="mt-2 flex-1 text-xs leading-5 text-stone-500">{detail}</p>
-    {actionLabel && onAction ? <button
-      className="mt-1 inline-flex min-h-11 items-center gap-1 self-start text-xs font-bold text-[var(--pbl-teacher)] hover:underline disabled:cursor-not-allowed disabled:text-stone-400 disabled:no-underline"
+    <p className="mt-2 text-xs leading-5 text-stone-500">{detail}</p></div>
+    <div className="flex flex-wrap items-center gap-x-4">{actionLabel && onAction ? <button
+      className="inline-flex min-h-11 items-center gap-1 self-start text-xs font-bold text-[var(--pbl-teacher)] hover:underline disabled:cursor-not-allowed disabled:text-stone-400 disabled:no-underline"
       disabled={actionDisabled}
       onClick={onAction}
       type="button"
@@ -605,6 +605,6 @@ function ReviewStatusCard({
       disabled={actionDisabled}
       onClick={onRetry}
       type="button"
-    >{retryLabel}<ChevronRight size={13} /></button> : null}
+    >{retryLabel}<ChevronRight size={13} /></button> : null}</div>
   </div>;
 }

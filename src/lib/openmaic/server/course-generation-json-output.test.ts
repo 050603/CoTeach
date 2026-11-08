@@ -6,6 +6,9 @@ import { createCourseGenerationAiCall, withCourseGenerationAiCallContext } from 
 vi.mock('@/lib/llm/classroom-capacity', () => ({
   withClassroomAiCapacity: (fn: () => Promise<unknown>) => fn(),
 }));
+vi.mock('@/lib/course-generation/shared-provider-quota', () => ({
+  withScheduledProviderCall: (_request: unknown, run: () => unknown) => run(),
+}));
 
 const draft = JSON.stringify({ sections: [{ pages: [{
   taskConnection: { mode: 'none', rationale: '独立说明更清楚' },

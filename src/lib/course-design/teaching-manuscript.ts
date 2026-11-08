@@ -5,7 +5,7 @@ import type { NarrationModuleOutput } from '@/lib/openmaic/generation/action-bin
 /** Read-only execution view of the blueprint's canonical spoken nodes. */
 export type TeachingManuscript = {
   sectionId: string;
-  segments: Array<{ id: string; text: string }>;
+  segments: Array<{ id: string; text: string; pauseAfter?: "thinking" | "observation" }>;
 };
 
 export function teachingManuscripts(blueprint: TeachingBlueprint | undefined): TeachingManuscript[] {

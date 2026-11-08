@@ -3,6 +3,12 @@ import { getCourse, updateCourse } from "@/lib/session/server-store";
 import { authorizeTemplateRequest } from "@/lib/platform/template-access";
 import type { KnowledgePoint, OpenMaicSceneOutlineSnapshot } from "@/lib/session/types";
 
+import { contentGenerationJobs, designGenerationJobs } from '@/lib/course-generation/job-storage';
+import { resolveCourseGenerationPolicyPins, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
+import { resolveCourseGenerationMode } from '@/lib/openmaic/generation/outline-prompt-plan';
+import { usesUpfrontInteractionPlanning } from '@/lib/openmaic/generation/interaction-mode-policy';
+import { recoveryRecord } from '@/lib/course-generation/recovery-policy';
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -47,7 +53,16 @@ export async function POST(request: Request) {
     ? requestedMainScenes
     : course.content._openmaicSceneOutlines ?? [];
   try {
+    const job = await contentGenerationJobs.findUnique({ where: { courseId: course.id } })
+      ?? await designGenerationJobs.findUnique({ where: { courseId: course.id } });
+    const originalRequest = recoveryRecord(job?.request);
+    // New saved contracts resolve the same default/legacy alias as main-course
+    // authoring. Only historical or missing pins retain the original prompts.
+    const savedPins = resolveCourseGenerationPolicyPins(originalRequest as CourseGenerationPolicyPins, 'saved-job');
+    const generationMode = usesUpfrontInteractionPlanning(savedPins)
+      ? resolveCourseGenerationMode(originalRequest) : undefined;
     const result = await generateCourseEntryPackage({
+      ...(generationMode ? { generationMode } : {}),
       course: {
         name: course.name,
         subject: course.subject,

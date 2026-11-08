@@ -1,12 +1,18 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { AiProviderSettings, PublicAiProviderSettings } from "@/lib/session/types";
+import type { LlmThinkingScenarioConfigs } from "@openmaic/lib/ai/thinking-scenarios";
+import type { ProviderId } from "@openmaic/lib/types/provider";
 
 const DATA_DIR = path.join(process.cwd(), ".openpbl-data");
 const SETTINGS_FILE = path.join(DATA_DIR, "ai-settings.json");
 
 // Transport configuration is server-owned and never persisted by the legacy UI.
-type ActiveAiSettings = AiProviderSettings & { proxy?: string };
+type ActiveAiSettings = AiProviderSettings & {
+  proxy?: string;
+  providerId?: ProviderId;
+  thinkingScenarioConfigs?: LlmThinkingScenarioConfigs;
+};
 
 async function ensureDataDir() {
   await mkdir(DATA_DIR, { recursive: true });
@@ -96,6 +102,8 @@ async function readSettingsFromServerProviders(): Promise<ActiveAiSettings | nul
         model,
         apiKey: entry.apiKey,
         proxy: resolveProxy(providerId),
+        providerId: providerId as ProviderId,
+        thinkingScenarioConfigs: entry.thinkingScenarioConfigs,
       };
     }
     return null;

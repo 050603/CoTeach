@@ -62,6 +62,7 @@ export async function editCourseDesignStage<T>(
           jsonMode: true,
           abortSignal: input.abortSignal,
           requestClass: "standard",
+          thinkingScenario: "course-planning",
           maxTransientRetries: DURABLE_GENERATION_TRANSIENT_RETRIES,
         },
       );

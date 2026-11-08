@@ -5,7 +5,7 @@ import type { TextMeasure } from './text-layout-compiler.js';
 import { compileGraphicalRelationship } from './relationship-graphical.js';
 
 /** Included in page/cache fingerprints when the relationship projection changes. */
-export const RELATIONSHIP_LAYOUT_VERSION = 'measured-relations-v6' as const;
+export const RELATIONSHIP_LAYOUT_VERSION = 'measured-relations-v8' as const;
 
 export interface RelationshipEdge { id: string; from: string; to: string; label?: string }
 type Region = RelationshipPresentation['regions'][number];

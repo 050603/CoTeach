@@ -9,6 +9,7 @@ export type PromptId =
   | 'requirements-to-outlines'
   | 'interactive-outlines'
   | 'task-engine-outlines'
+  | 'task-lecture-outlines'
   | 'web-search-query-rewrite'
   | 'slide-content'
   | 'quiz-content'
@@ -28,7 +29,9 @@ export type PromptId =
   | 'agent-system-wb-student'
   | 'director'
   | 'pbl-design'
-  | 'pbl-course';
+  | 'pbl-course'
+  | 'pbl-course-capabilities'
+  | 'task-engine-capabilities';
 
 /**
  * Snippet identifier

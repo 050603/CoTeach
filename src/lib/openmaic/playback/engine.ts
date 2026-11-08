@@ -58,6 +58,7 @@ import { useCanvasStore } from '@openmaic/lib/store/canvas';
 import { useSettingsStore } from '@openmaic/lib/store/settings';
 import { useSceneRuntimeErrors } from '@openmaic/lib/store/scene-runtime-errors';
 import { isTTSProviderEnabled } from '@openmaic/lib/audio/provider-enablement';
+import { getTimelinePauseDurationMs, normalizeRetiredGuidedActions } from '@openmaic/lib/utils/speech-pause';
 import { createLogger } from '@openmaic/lib/logger';
 import {
   normalizeSlideActivityPause,
@@ -71,8 +72,6 @@ import {
   resolveSpeechCueEnd,
   speechCueSentenceEnd,
 } from '@openmaic/lib/generation/speech-cue-boundaries';
-
-const MAX_PASSIVE_TIMELINE_PAUSE_MS = 400;
 
 export function shouldUseBrowserNativeTtsFallback(options: {
   hasText: boolean;
@@ -343,11 +342,13 @@ export class PlaybackEngine {
     // as well as generation time so persisted classrooms are fixed immediately.
     this.scenes = scenes.map((scene) => {
       if (!scene.actions) return scene;
+      const actions = normalizeRetiredGuidedActions(scene.actions, scene.outlineId ?? scene.id);
+      scene = { ...scene, actions };
       if (scene.type === 'interactive') {
-        return { ...scene, actions: normalizeStudentActivityPause(scene.actions) };
+        return { ...scene, actions: normalizeStudentActivityPause(actions) };
       }
       if (scene.type === 'slide') {
-        return { ...scene, actions: normalizeSlideActivityPause(scene.actions) };
+        return { ...scene, actions: normalizeSlideActivityPause(actions) };
       }
       return scene;
     });
@@ -755,6 +756,7 @@ export class PlaybackEngine {
   /** Whether all remaining actions have been consumed (no speech left to play) */
   isExhausted(): boolean {
     if (this.activeActivity) return false;
+    if (this.speechTimerIsTimelinePause && this.speechTimerRemaining > 0) return false;
     let si = this.sceneIndex;
     let ai = this.actionIndex;
     while (si < this.scenes.length) {
@@ -1376,22 +1378,15 @@ export class PlaybackEngine {
           || validAlignmentSpans(speechAction)?.at(-1)?.endMs || 0;
         this.prepareWhiteboardDrawing(speechAction, drawingDuration);
         this.updateWhiteboardDrawing(speechStartRatio * drawingDuration);
-        const timelinePauseSec = Number(
-          (speechAction as SpeechAction & {
-            timelinePauseSec?: number;
-            timelinePausePurpose?: 'page-transition';
-          }).timelinePauseSec,
-        );
-        if (Number.isFinite(timelinePauseSec) && timelinePauseSec > 0) {
+        const timelinePause = speechAction as SpeechAction & {
+          timelinePauseSec?: number;
+          timelinePausePurpose?: string;
+        };
+        const pauseMs = getTimelinePauseDurationMs(timelinePause.timelinePauseSec, timelinePause.timelinePausePurpose);
+        if (pauseMs > 0) {
           this.actionEngine.clearEffects();
           this.activeEffectRange = null;
-          // Passive slide pauses must not leave the classroom looking stuck
-          // after narration. Keep a brief visual beat, while real quiz and
-          // interaction gates below continue to honor their full duration.
-          const pauseMs = Math.min(
-            timelinePauseSec * 1000,
-            MAX_PASSIVE_TIMELINE_PAUSE_MS,
-          );
+          // Historical passive waits retain the brief transition cap.
           this.speechTimerStart = Date.now();
           this.speechTimerRemaining = pauseMs;
           this.speechTimerIsActivityPause = false;

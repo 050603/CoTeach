@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { SignJWT } from "jose";
 import { readFileSync } from "node:fs";
 import JSZip from "jszip";
@@ -143,6 +143,68 @@ async function mockGeneration(page: Page, withConflicts = false, startAtEntry = 
 async function assertNoHorizontalOverflow(page: Page) {
   const size = await page.evaluate(() => ({ viewport: document.documentElement.clientWidth, content: document.documentElement.scrollWidth }));
   expect(size.content).toBeLessThanOrEqual(size.viewport + 1);
+}
+
+async function expectTeacherActionColors(control: Locator, hovered: boolean) {
+  await expect.poll(async () => control.evaluate((element, hover) => {
+    const probe = document.createElement('span');
+    probe.hidden = true;
+    probe.style.backgroundColor = `var(--pbl-teacher${hover ? '-hover' : ''})`;
+    element.append(probe);
+    const expected = getComputedStyle(probe).backgroundColor;
+    const actual = getComputedStyle(element);
+    const luminance = (color: string) => {
+      const channels = color.match(/[\d.]+/g)!.slice(0, 3).map((value) => {
+        const channel = Number(value) / 255;
+        return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+      });
+      return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+    };
+    const background = luminance(actual.backgroundColor);
+    const foreground = luminance(actual.color);
+    const contrast = (Math.max(background, foreground) + 0.05) / (Math.min(background, foreground) + 0.05);
+    const result = {
+      backgroundMatchesTheme: actual.backgroundColor === expected,
+      color: actual.color,
+      readable: contrast >= 4.5,
+    };
+    probe.remove();
+    return result;
+  }, hovered)).toEqual({ backgroundMatchesTheme: true, color: 'rgb(255, 255, 255)', readable: true });
+}
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 600 }, { width: 1920, height: 1080 }]) {
+  test(`teacher actions retain readable colors on hover ${viewport.width}x${viewport.height}`, async ({ page }, info) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize(viewport);
+    const fixture = await mockGeneration(page);
+    const upload = page.getByLabel('上传课堂资源包').locator('..');
+    await expectTeacherActionColors(upload, false);
+    await upload.hover();
+    await expectTeacherActionColors(upload, true);
+    const zip = new JSZip(); zip.file('课堂资料.txt', 'API parsing fixture');
+    await page.getByLabel('上传课堂资源包').setInputFiles({ name: '教学资源包.zip', mimeType: 'application/zip', buffer: await zip.generateAsync({ type: 'nodebuffer' }) });
+    const confirm = page.getByRole('button', { name: '确认并保存教学要求', exact: true });
+    await expect(confirm).toBeDisabled();
+    await page.getByLabel('项目学习驱动问题（必填）').fill('如何为真实学习者设计一节有证据支持的人工智能课程？');
+    await expect(confirm).toBeEnabled();
+    await confirm.scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    await confirm.focus();
+    await page.keyboard.press('Shift+Tab');
+    await page.keyboard.press('Tab');
+    await expect(confirm).toBeFocused();
+    await expectTeacherActionColors(confirm, false);
+    await confirm.hover();
+    await expectTeacherActionColors(confirm, true);
+    await page.screenshot({ path: info.outputPath('confirm-hover.png') });
+    await assertNoHorizontalOverflow(page);
+    await confirm.click();
+    await expect(page.getByRole('region', { name: '已采用的课程资料' })).toBeVisible();
+    expect(fixture.writes.filter((write) => write.path.endsWith('/resource-package') && (write.body as { action?: string }).action === 'confirm')).toHaveLength(1);
+    expect(fixture.unexpected).toEqual([]);
+    expect(fixture.pageErrors).toEqual([]);
+  });
 }
 
 async function screenshot(page: Page, info: TestInfo, name: string) {

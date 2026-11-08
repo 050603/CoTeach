@@ -1100,7 +1100,7 @@ export function FastCourseGenerator({
 
   const packageGenerationSettings = (
         <details className="rounded-xl border border-slate-200 bg-white px-5 py-3 sm:px-6">
-          <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-900">生成设置<span className="ml-2 font-normal text-slate-500">{generationScope === "test-lesson" ? "测试一节" : "完整课程"} · {assessmentMode === "constructed-response" ? "综合简答" : "普通检测"} · {generationMode === "deep-interaction" ? "深度交互" : "普通交互"}</span></summary>
+          <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-900">生成设置<span className="ml-2 font-normal text-slate-500">{generationScope === "test-lesson" ? "测试一节" : "完整课程"} · {assessmentMode === "constructed-response" ? "综合简答" : "普通检测"} · {generationMode === "deep-interaction" ? "深度交互" : "讲授模式"}</span></summary>
           <fieldset className="space-y-5 border-t border-slate-100 py-4" disabled={submitting}>
             <div role="group" aria-label="生成内容选项" className="flex flex-wrap gap-3">
               <OptionToggle active={options.enableImageGeneration} description="为适合的课堂页面生成配图" icon={ImageIcon} label="图片" onClick={() => setOptions((current) => ({ ...current, enableImageGeneration: !current.enableImageGeneration }))} />
@@ -1111,7 +1111,7 @@ export function FastCourseGenerator({
             <div className="grid gap-3 sm:grid-cols-3">
               <GenerationModeButton active={generationScope === "test-lesson"} ariaLabel={generationScope === "test-lesson" ? "关闭测试模式，生成完整课程" : "开启单节测试模式"} icon={FlaskConical} label="测试一节" description="先生成完整设计，再选择一节试用；测试结果不能直接发布。" onClick={() => setGenerationScope((current) => current === "test-lesson" ? "full-course" : "test-lesson")} />
               <GenerationModeButton active={assessmentMode === "constructed-response"} ariaLabel={assessmentMode === "constructed-response" ? "关闭深度作答，使用普通检测" : "开启深度作答模式"} icon={PenLine} label="深度作答" description="每小节用一道综合简答题检测理解；默认使用多种客观题。" onClick={() => setAssessmentMode((current) => current === "constructed-response" ? "adaptive" : "constructed-response")} />
-              <GenerationModeButton active={generationMode === "deep-interaction"} ariaLabel={generationMode === "deep-interaction" ? "关闭深度交互，使用普通模式" : "开启深度交互模式"} icon={Sparkles} label="深度交互" description="在适合的知识点安排模拟、编程与探索。" onClick={() => setGenerationMode((current) => current === "deep-interaction" ? "standard" : "deep-interaction")} />
+              <GenerationModeButton active={generationMode === "deep-interaction"} ariaLabel={generationMode === "deep-interaction" ? "关闭深度交互，使用讲授模式" : "开启深度交互模式"} icon={Sparkles} label="深度交互" description="在适合的知识点安排模拟、编程与探索。" onClick={() => setGenerationMode((current) => current === "deep-interaction" ? "standard" : "deep-interaction")} />
             </div>
           </fieldset>
         </details>
@@ -1119,7 +1119,7 @@ export function FastCourseGenerator({
 
   const generationSettings = preparationMode === "resource-package" ? packageGenerationSettings : (
     <section aria-label="生成设置" className={styles.generationSettings}>
-      <header><h2>课程生成设置</h2><p>选择生成范围与课堂形式，确认后按以下设置生成。</p><span>{generationScope === "test-lesson" ? "测试一节" : "完整课程"} · {assessmentMode === "constructed-response" ? "综合简答" : "普通检测"} · {generationMode === "deep-interaction" ? "深度交互" : "普通交互"}</span></header>
+      <header><h2>课程生成设置</h2><p>选择生成范围与课堂形式，确认后按以下设置生成。</p><span>{generationScope === "test-lesson" ? "测试一节" : "完整课程"} · {assessmentMode === "constructed-response" ? "综合简答" : "普通检测"} · {generationMode === "deep-interaction" ? "深度交互" : "讲授模式"}</span></header>
       <div className={styles.settingGroups}>
         <GenerationChoiceGroup label="生成范围" value={generationScope} onChange={setGenerationScope} disabled={submitting} choices={[
           { value: "full-course", label: "完整课程", description: "生成全部知识讲授内容，完成检查后可发布。" },
@@ -1130,7 +1130,7 @@ export function FastCourseGenerator({
           { value: "constructed-response", label: "综合简答", description: "每小节用一道综合简答题，引导学生解释思路。" },
         ]} />
         <GenerationChoiceGroup label="交互方式" value={generationMode} onChange={setGenerationMode} disabled={submitting} choices={[
-          { value: "standard", label: "普通交互", description: "通过讲解与练习推进知识学习。" },
+          { value: "standard", label: "讲授模式", description: "通过连续讲解、案例示范与节末检测推进，不生成操作互动页。" },
           { value: "deep-interaction", label: "深度交互", description: "在适合的知识点安排模拟、编程与探索。" },
         ]} />
       </div>

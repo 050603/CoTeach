@@ -67,6 +67,8 @@ export function pickThinkingLevel(
   const allowed = thinking.levelValues;
   if (!allowed?.length) return undefined;
   if (config.level && allowed.includes(config.level)) return config.level;
+  const effortLevel = allowed.find((level) => level === config.effort);
+  if (effortLevel) return effortLevel;
 
   const mode = getThinkingMode(config);
   if (mode === 'disabled') {

@@ -29,7 +29,7 @@ function fixture() {
 }
 
 describe('relationship frame projection', () => {
-  it.each(['measured-relations-v2', 'measured-relations-v3', 'measured-relations-v4', 'measured-relations-v5', 'measured-relations-v6'] as const)('projects %s while continuing to read earlier saved presentations', (version) => {
+  it.each(['measured-relations-v2', 'measured-relations-v3', 'measured-relations-v4', 'measured-relations-v5', 'measured-relations-v6', 'measured-relations-v7', 'measured-relations-v8'] as const)('projects %s while continuing to read earlier saved presentations', (version) => {
     const { slide } = fixture();
     const graphical = structuredClone(slide);
     graphical.relationshipPresentation!.layoutVersion = version;

@@ -350,7 +350,7 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 390, height: 844 
     const interaction = settings.getByRole('radiogroup', { name: '交互方式', exact: true });
     await expect(scope.getByRole('radio', { name: '完整课程', exact: true })).toBeChecked();
     await expect(assessment.getByRole('radio', { name: '普通检测', exact: true })).toBeChecked();
-    await expect(interaction.getByRole('radio', { name: '普通交互', exact: true })).toBeChecked();
+    await expect(interaction.getByRole('radio', { name: '讲授模式', exact: true })).toBeChecked();
     await scope.getByRole('radio', { name: '单节测试', exact: true }).check();
     await expect(scope.getByRole('radio', { name: '完整课程', exact: true })).not.toBeChecked();
     await expect(settings).toContainText('测试一节');

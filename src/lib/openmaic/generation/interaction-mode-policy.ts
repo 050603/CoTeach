@@ -1,0 +1,141 @@
+import type { SceneOutline, UserRequirements } from '../types/generation';
+import { resolveCourseGenerationMode } from './outline-prompt-plan';
+
+type InteractionRequirements = Pick<UserRequirements, 'generationMode' | 'interactiveMode' | 'generationPolicyVersion'>;
+
+/** Only the live contract retires guided questioning; saved prompts keep identity. */
+export function usesContinuousLecturePolicy(requirements: Pick<InteractionRequirements, 'generationPolicyVersion'>): boolean {
+  return requirements.generationPolicyVersion === undefined
+    || requirements.generationPolicyVersion === 'course-first-pass-v57-continuous-lecture-and-whole-page-authoring'
+    || requirements.generationPolicyVersion === 'course-first-pass-v58-teacher-explanation-and-guidance'
+    || requirements.generationPolicyVersion === 'course-first-pass-v59-ppt-case-context-planning'
+    || requirements.generationPolicyVersion === 'course-first-pass-v60-concise-knowledge-topic-names';
+}
+
+/** Direct calls are new requests. Durable legacy jobs resolve their saved pin
+ * before reaching authoring, so an explicit older contract stays unchanged. */
+export function usesExplicitInteractionOptIn(requirements: Pick<InteractionRequirements, 'generationPolicyVersion'>): boolean {
+  return requirements.generationPolicyVersion === undefined
+    || requirements.generationPolicyVersion === 'course-first-pass-v52-guided-thinking-and-case-context'
+    || requirements.generationPolicyVersion === 'course-first-pass-v53-upfront-capabilities-and-illustrated-cases'
+    || requirements.generationPolicyVersion === 'course-first-pass-v54-case-image-state-consistency'
+    || requirements.generationPolicyVersion === 'course-first-pass-v55-relation-led-visual-teaching'
+    || requirements.generationPolicyVersion === 'course-first-pass-v56-background-case-provenance-and-inline-labels'
+    || requirements.generationPolicyVersion === 'course-first-pass-v57-continuous-lecture-and-whole-page-authoring'
+    || requirements.generationPolicyVersion === 'course-first-pass-v58-teacher-explanation-and-guidance'
+    || requirements.generationPolicyVersion === 'course-first-pass-v59-ppt-case-context-planning'
+    || requirements.generationPolicyVersion === 'course-first-pass-v60-concise-knowledge-topic-names';
+}
+
+/** New authoring selects supported responsibilities before any outline exists. */
+export function usesUpfrontInteractionPlanning(requirements: Pick<InteractionRequirements, 'generationPolicyVersion'>): boolean {
+  return requirements.generationPolicyVersion === undefined
+    || requirements.generationPolicyVersion === 'course-first-pass-v53-upfront-capabilities-and-illustrated-cases'
+    || requirements.generationPolicyVersion === 'course-first-pass-v54-case-image-state-consistency'
+    || requirements.generationPolicyVersion === 'course-first-pass-v55-relation-led-visual-teaching'
+    || requirements.generationPolicyVersion === 'course-first-pass-v56-background-case-provenance-and-inline-labels'
+    || requirements.generationPolicyVersion === 'course-first-pass-v57-continuous-lecture-and-whole-page-authoring'
+    || requirements.generationPolicyVersion === 'course-first-pass-v58-teacher-explanation-and-guidance'
+    || requirements.generationPolicyVersion === 'course-first-pass-v59-ppt-case-context-planning'
+    || requirements.generationPolicyVersion === 'course-first-pass-v60-concise-knowledge-topic-names';
+}
+
+export function teachingInteractionCapabilities(requirements: InteractionRequirements) {
+  const mode = resolveCourseGenerationMode(requirements);
+  return {
+    version: 'upfront-interaction-v1' as const,
+    mode,
+    teachingPageTypes: mode === 'standard' ? ['slide'] as const : ['slide', 'interactive'] as const,
+    studentOperationEnabled: mode === 'deep-interaction',
+    completeExplanationRequired: true,
+    thinkingQuestionsInLecture: !usesContinuousLecturePolicy(requirements),
+    sectionAssessment: 'separately-configured' as const,
+    visualResources: 'separately-configured' as const,
+  };
+}
+
+export function upfrontInteractionPlanningPrompt(requirements: InteractionRequirements): string {
+  if (!usesUpfrontInteractionPlanning(requirements)) return '';
+  const prompt = resolveCourseGenerationMode(requirements) === 'standard'
+    ? '讲授模式的上游教学合同：从知识分组、小节目标与页面职责规划开始，以完整讲授、可见示范、具体问题后的思考停顿和节末检测达成目标。知识范围、核心原理、案例事实、推理、操作方法及安全边界均完整保留；需要理解操作的内容规划为教师示范和解释，不把必教内容寄托在学生操作控件、隐藏配置或后续纠错。知识规划的 description/masteryBoundary 说明应教范围与理解表现，不预设交互执行器或完成门槛。讲授页只有 slide，节末 quiz 独立按检测配置规划，白板、动画与图片分别遵守资源能力。此阶段直接设计可讲清的课程，不先设计操作页再转成讲授页。'
+    : '深度交互的上游教学合同：先保证完整知识、推理、具体案例与可见材料，再按实际学习价值决定是否安排学生操作。只有操纵、实验、编程或探索能增加理解时，才规划具有真实对象、可观察变化和明确任务的 interactive；没有固定数量或类型配额，也允许全部讲授。核心解释不得只藏在控件或回答反馈中。节末检测及白板、动画、图片分别按自身配置规划，不能用互动代替必要知识或占用额外时间。';
+  const lecture = usesContinuousLecturePolicy(requirements)
+    ? prompt.replace('具体问题后的思考停顿和', '连续解释和') : prompt;
+  // Entry points resolve new requests to the latest pinned policy; an absent saved pin must not
+  // silently replace an already purchased upstream planning prompt.
+  if (requirements.generationPolicyVersion !== 'course-first-pass-v59-ppt-case-context-planning'
+    && requirements.generationPolicyVersion !== 'course-first-pass-v60-concise-knowledge-topic-names') return lecture;
+  return `${lecture}\n课程情境的页面职责：案例材料由PPT实际呈现。知识分组与小节安排时，识别已采用的较大或贯穿情境，把建立情境和后续分析所需的页面职责与时间一起纳入原预算；需要学生持续查看多个对象、目标、条件或样例时，后续页面规划安排清楚的情境呈现页，再展开分析，不把完整情境埋在讲稿或内部描述里。简短的辅助例子可与概念同页，不规定案例数、页数或固定栏目。跨页沿用同一案例事实和对象身份，每个分析页保留当前判断所需的条件与材料，不要求学生凭记忆补全。教材原图优先保留；启用图像生成且情境插图能帮助观察时，可通过既有图片规划表达对象、场景和动作，精确文字、数据与关系仍用原生PPT元素。插图不能代替必要案例事实，不以装饰增加图片，也不恢复案例专用白板、提问等待或额外生成阶段。`;
+}
+
+export function outlineInteractionPlanningVariables(requirements: InteractionRequirements) {
+  const upfront = usesUpfrontInteractionPlanning(requirements);
+  const lecturePlanning = upfront && resolveCourseGenerationMode(requirements) === 'standard';
+  return { lecturePlanning, operationPlanning: !lecturePlanning,
+    legacyOperationPlanning: !upfront, upfrontOperationPlanning: upfront && !lecturePlanning };
+}
+
+export function isLectureOnlyMode(requirements: InteractionRequirements): boolean {
+  return usesExplicitInteractionOptIn(requirements) && resolveCourseGenerationMode(requirements) === 'standard';
+}
+
+export function interactionModePrompt(requirements: InteractionRequirements): string {
+  const prompt = isLectureOnlyMode(requirements)
+    ? 'Teacher-selected lecture mode: do not create interactive scenes or student-operation widgets. Use slide scenes with complete case context, materials and explanation independent of any widget. Natural questions, predictions, comparisons and brief thinking pauses belong in the lecture; they do not require a separate interactive page or a submission/completion gate. Keep section quizzes and separately enabled whiteboard, animation and image resources. Describe only supplied case facts and established results; never invent an operation result to replace a widget.'
+    : '';
+  return usesContinuousLecturePolicy(requirements)
+    ? prompt.replace('Natural questions, predictions, comparisons and brief thinking pauses belong in the lecture; they do not require a separate interactive page or a submission/completion gate.',
+      'Teach the complete explanation continuously. Do not add independent question segments, thinking or observation waits, or automatic case-board switches. Independent answering belongs in the configured section quiz or interactive task.')
+    : prompt;
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+/** Reuse the already authored lecture without an extra model call. Source
+ * responses retain the original widget; this projection never invents its
+ * results or interprets executor configuration as student-facing facts. */
+export function projectInteractivePageToLecture<T extends object>(input: T): { page: T; diagnostic?: string } {
+  const source = input as Record<string, unknown>;
+  if (source.type !== 'interactive') return { page: input };
+  const page: Record<string, unknown> = { ...source, type: 'slide' };
+  for (const key of ['widgetType', 'widgetOutline', 'interactiveConfig', 'interactionPlan', 'learningTask', 'responseInputs', 'widgetOutlineResponseInputs']) delete page[key];
+  if (page.detailKind === 'interactive-practice') page.detailKind = 'knowledge-explanation';
+  if (Array.isArray(page.teachingToolPlan)) page.teachingToolPlan = page.teachingToolPlan.filter((plan) => record(plan)?.tool !== 'interactive-widget');
+  if (Array.isArray(page.resourceTypes)) page.resourceTypes = [...new Set(['ppt', ...page.resourceTypes.filter((type) => !['interactive-demo', 'code-interactive'].includes(String(type)))])];
+  const brief = record(page.teachingBrief);
+  if (brief) {
+    const next = { ...brief };
+    for (const key of ['interactionPlan', 'interactivePolicy', 'pageTask']) delete next[key];
+    page.teachingBrief = next;
+  }
+  const planned = record(page.plannedTiming);
+  if (planned) {
+    const next: Record<string, unknown> = { ...planned, learnerActivitySec: 0,
+      ...(typeof planned.narrationSec === 'number' && typeof planned.learnerActivitySec === 'number'
+        ? { narrationSec: planned.narrationSec + planned.learnerActivitySec } : {}) };
+    delete next.completionPolicy;
+    page.plannedTiming = next;
+  }
+  const timing = record(page.timingPlan);
+  if (timing) {
+    const next: Record<string, unknown> = { ...timing, pageKind: 'slide', operationSec: 0, studentActivitySec: 0,
+      ...(typeof timing.narrationSec === 'number' && typeof timing.studentActivitySec === 'number'
+        ? { narrationSec: timing.narrationSec + timing.studentActivitySec } : {}),
+      ...(typeof timing.targetDurationSec === 'number' && typeof timing.studentActivitySec === 'number'
+        ? { targetDurationSec: timing.targetDurationSec + timing.studentActivitySec } : {}) };
+    for (const key of ['recommendedStudentActivitySec', 'taskComplexity', 'taskFitsBudget']) delete next[key];
+    page.timingPlan = next;
+  }
+  const diagnostic = `${typeof page.title === 'string' ? page.title : '页面'}：未开启深度交互，已保留现有正文、案例与显示材料并转为讲授页；已移除操作提交与完成门槛，未补造操作结果。`;
+  return { page: page as T, diagnostic };
+}
+
+export function applyInteractionModeToOutlines(outlines: readonly SceneOutline[], requirements: InteractionRequirements): SceneOutline[] {
+  if (!isLectureOnlyMode(requirements)) return [...outlines];
+  return outlines.map((outline) => {
+    const { page, diagnostic } = projectInteractivePageToLecture(outline);
+    return diagnostic ? { ...page, qualityDiagnostics: [...new Set([...(page.qualityDiagnostics ?? []), diagnostic])] } : page;
+  });
+}

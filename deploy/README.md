@@ -206,7 +206,7 @@ AI 模式复用 AI 服务设置中的默认语言模型及连接配置。第一�
 
 当前生产服务模板设置 `OPENPBL_ALIGNMENT_FORCE_CPU=1`、隐藏 CUDA 设备并限制 CPU 推理为八线程，使用固定模型、普通 attention 和 FP32 精度。CPU 模式在设备选择阶段不探测 CUDA。切换 GPU 前核对宿主驱动、实际模型兼容性和资源，再调整环境并执行真实对齐验收；服务健康不能替代触发时间误差验证。
 
-可选的 TITAN Xp GPU 路径使用 PyTorch CUDA 11.8 wheel 中与 `sm_61` 二进制兼容的 Pascal `sm_60` 内核。安装校验会执行真实 FP32 CUDA 运算并加载固定模型；可抛出的 CUDA 异常、wheel 不支持当前架构或模型加载失败时自动改用 CPU。推理严格单并发，应用侧按音频内容、讲稿、语言和对齐版本写入 `.openpbl-data/speech-alignment-cache`。可用 `OPENPBL_SPEECH_ALIGNMENT_CACHE_DIR` 更换缓存目录。应用对可重试技术故障最多请求三次，并以同一总超时守护请求、响应读取和退避；同步修复仅处理未完成或指纹失效的语音，保留已验证的时间线。
+可选的 TITAN Xp GPU 路径使用 PyTorch CUDA 11.8 wheel 中与 `sm_61` 二进制兼容的 Pascal `sm_60` 内核。安装校验会执行真实 FP32 CUDA 运算并加载固定模型；可抛出的 CUDA 异常、wheel 不支持当前架构或模型加载失败时自动改用 CPU。推理严格单并发，应用侧按音频内容、讲稿、语言和对齐版本写入 `.openpbl-data/speech-alignment-cache`。可用 `OPENPBL_SPEECH_ALIGNMENT_CACHE_DIR` 更换缓存目录。同一应用进程按服务地址串行准入不同页面的对齐请求，排队支持取消且不消耗该片段的执行超时；跨进程遇到明确 `503/SERVICE_BUSY` 时，按 `Retry-After` 或有界延迟等待，并受既有总超时约束，不消耗技术故障的三次请求额度。其他可重试技术故障仍最多请求三次，请求、响应读取和退避共用总超时。组装阶段的对齐服务繁忙或不可达沿保存检查点继续，保留模型、语音及已验证的时间线，不授权重发结果未知的模型或 TTS 请求；同步修复仅处理未完成或指纹失效的语音。
 
 真实课程验收使用 `pnpm exec tsx scripts/evaluate-speech-alignment.ts <人工标注.json> --no-cache`。JSON 包含 `audioPath`、原始 `text`、可选 `language`，以及至少 20 个 `{ "quote", "occurrence", "expectedStartMs" }` 人工听音标注。命令输出每个触发误差、P95、推理耗时和实时率；P95 超过 300 毫秒时以失败状态退出。
 

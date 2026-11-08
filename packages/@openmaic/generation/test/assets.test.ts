@@ -14,6 +14,7 @@ const PBL_PROMPT_FILES = [
 
 const PROMPT_IDS = [
   'requirements-to-outlines',
+  'requirements-to-outlines-capabilities',
   'slide-content',
   'quiz-content',
   'simulation-content',
@@ -28,7 +29,7 @@ const PROMPT_IDS = [
   'pbl-actions',
 ] as const;
 
-const SNIPPET_IDS = [
+const TEMPLATE_SNIPPET_IDS = [
   'json-output-rules',
   'image-instructions',
   'video-instructions',
@@ -38,6 +39,9 @@ const SNIPPET_IDS = [
   'slide-generated-image-instructions',
   'slide-video-instructions',
 ] as const satisfies readonly SnippetId[];
+// The capability-aware outline generator loads this policy directly, rather
+// than interpolating it from a template.
+const SNIPPET_IDS = [...TEMPLATE_SNIPPET_IDS, 'lecture-only-outline-policy'] as const satisfies readonly SnippetId[];
 
 const GRANDFATHERED_NON_CAMEL_CASE_PLACEHOLDERS = [
   'slide-content/system.md: {{canvas_height}}',
@@ -117,7 +121,7 @@ describe('packaged prompt assets', () => {
       }
     }
 
-    expect([...references].sort()).toEqual([...SNIPPET_IDS].sort());
+    expect([...references].sort()).toEqual([...TEMPLATE_SNIPPET_IDS].sort());
     for (const snippetId of SNIPPET_IDS) {
       expect(loadSnippet(snippetId, PACKAGE_ROOT).length).toBeGreaterThan(0);
     }

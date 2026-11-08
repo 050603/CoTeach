@@ -104,6 +104,7 @@ const WORKLOAD_QUIZ_PROMPT = /^This section's first authoring plan already selec
 // version marker must not shave the same-task output/reasoning allowance.
 const NATIVE_SOURCE_CATALOG_MARKER = '## restored-native-prompt-v11-source-catalog-interning';
 const NATIVE_DOMAIN_PROFILE_MARKER = '## restored-native-prompt-v12-domain-profile-prompt-consistency';
+const NATIVE_VISUAL_PLAN_MARKER = '## restored-native-prompt-v13-adopted-visual-plan-and-single-display';
 const NATIVE_COMPLETE_DISPLAY_MARKER = '## restored-native-prompt-v10-complete-display-units-and-domain-segments';
 const NATIVE_SOURCE_CATALOG_COMPATIBILITY_BYTES = Math.max(0,
   new TextEncoder().encode(NATIVE_COMPLETE_DISPLAY_MARKER).byteLength
@@ -153,7 +154,10 @@ export function createCourseOutputBudget(options: {
       ? nativeHeadings.includes(NATIVE_SOURCE_CATALOG_MARKER) ? NATIVE_SOURCE_CATALOG_COMPATIBILITY_BYTES
         : nativeHeadings.includes(NATIVE_DOMAIN_PROFILE_MARKER) ? Math.max(0,
           new TextEncoder().encode(NATIVE_COMPLETE_DISPLAY_MARKER).byteLength
-            - new TextEncoder().encode(NATIVE_DOMAIN_PROFILE_MARKER).byteLength) : 0 : 0;
+            - new TextEncoder().encode(NATIVE_DOMAIN_PROFILE_MARKER).byteLength)
+          : nativeHeadings.includes(NATIVE_VISUAL_PLAN_MARKER) ? Math.max(0,
+            new TextEncoder().encode(NATIVE_COMPLETE_DISPLAY_MARKER).byteLength
+              - new TextEncoder().encode(NATIVE_VISUAL_PLAN_MARKER).byteLength) : 0 : 0;
     const inputAllowance = Math.ceil(
       (new TextEncoder().encode(`${system}\n${prompt}`).byteLength + compatibilityBytes + nativeCompatibilityBytes) / 2,
     );

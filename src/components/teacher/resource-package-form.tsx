@@ -21,7 +21,9 @@ const ROLES: Record<ResourcePackageRole, string> = {
   knowledge: "知识点文档", lessonPlan: "完整教案", launchPresentation: "教师课件",
 };
 const CONTROL = "min-h-11 w-full rounded-[10px] border border-stone-300 bg-white px-3 py-2 text-sm text-stone-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-500 disabled:bg-stone-50";
-const BUTTON = "inline-flex min-h-11 items-center justify-center gap-2 rounded-[10px] border border-stone-300 px-3 py-2 text-sm font-medium hover:bg-stone-50 disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-500";
+const BUTTON_BASE = "inline-flex min-h-11 items-center justify-center gap-2 rounded-[10px] border px-3 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-stone-500";
+const BUTTON = `${BUTTON_BASE} border-[var(--pbl-border)] bg-[var(--pbl-surface)] text-[var(--pbl-text)] hover:bg-[var(--pbl-surface-soft)]`;
+const PRIMARY_BUTTON = `${BUTTON_BASE} border-[var(--pbl-teacher)] bg-[var(--pbl-teacher)] text-white hover:bg-[var(--pbl-teacher-hover)]`;
 type PackageResponse = { job: ResourcePackageJobSnapshot | null; error?: string; message?: string; detail?: string };
 
 function Field({ label, value, onChange, multiline = false, numeric = false, min, max, hint, invalid = false }: {
@@ -262,7 +264,7 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
           <h2 className="text-xl font-semibold text-stone-950">{displayStep === "review" ? "核对课程资料" : "上传课程资源包"}</h2>
           <p className="max-w-2xl text-sm leading-6 text-stone-600">{displayStep === "review" ? "先看课程摘要，需要调整时展开对应分区。确认后的资料将作为生成依据。" : "上传已有的知识点、教案和启动课件，系统会自动整理课程要求。"}</p>
         </div>
-        <label className={`${BUTTON} ${!snapshot ? "border-[var(--pbl-teacher)] bg-[var(--pbl-teacher)] text-white hover:bg-[var(--pbl-teacher-hover)]" : ""} ${locked ? "cursor-not-allowed opacity-45" : "cursor-pointer"}`}>
+        <label className={`${snapshot ? BUTTON : PRIMARY_BUTTON} ${locked ? "cursor-not-allowed opacity-45" : "cursor-pointer"}`}>
           {busy ? <LoaderCircle aria-hidden className="size-4 animate-spin motion-reduce:animate-none" /> : <FileArchive aria-hidden className="size-4" />}
           {snapshot ? "更换资源包" : "上传资源包（必填）"}
           <input ref={uploadInputRef} accept=".zip,application/zip,application/x-zip-compressed" aria-label="上传课堂资源包" className="sr-only" disabled={locked} onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void upload(file); }} type="file" />
@@ -454,9 +456,9 @@ export function ResourcePackageForm({ courseId, teacherId, disabled, onConfirmed
         <div className="min-w-0"><p aria-live="polite" className="text-sm font-medium text-stone-800">{!dirty && snapshot.package?.confirmedAt ? "教学要求已确认，可开始生成课堂" : dirty ? "有修改待确认" : "请核对自动识别的教学要求"}</p>{validation.length ? <p className="mt-1 text-xs text-amber-800">还有 {validation.length} 项需要处理</p> : requiredPlanningIssues.length && !planningAcknowledged ? <p className="mt-1 text-xs text-amber-800">请先确认上游规划问题</p> : null}</div>
         <div className="flex flex-wrap gap-2">
         {dirty ? <button className={BUTTON} onClick={restoreParsedDraft} type="button"><RotateCcw aria-hidden className="size-4" />恢复本次解析结果</button> : null}
-        <button className={`${BUTTON} border-[var(--pbl-teacher)] bg-[var(--pbl-teacher)] text-white hover:bg-[var(--pbl-teacher-hover)]`} disabled={validation.length > 0 || (requiredPlanningIssues.length > 0 && !planningAcknowledged) || (!dirty && Boolean(snapshot.package?.confirmedAt))} onClick={() => void update({ action: "confirm", revision: snapshot.package?.revision, draft,
+        <button className={PRIMARY_BUTTON} disabled={validation.length > 0 || (requiredPlanningIssues.length > 0 && !planningAcknowledged) || (!dirty && Boolean(snapshot.package?.confirmedAt))} onClick={() => void update({ action: "confirm", revision: snapshot.package?.revision, draft,
           ...(snapshot.package?.planningIssueVersion && planningAcknowledged ? { acknowledgement: { issueVersion: snapshot.package.planningIssueVersion, issueIds: requiredPlanningIssues.map((issue) => issue.id) } } : {}) })} type="button">{busy ? <><LoaderCircle aria-hidden className="size-4 animate-spin motion-reduce:animate-none" />正在保存…</> : <><FileCheck2 aria-hidden className="size-4" />确认并保存教学要求</>}</button>
-        {snapshot.status === "blocked" && snapshot.package?.conflictVersion ? <button className={`${BUTTON} border-amber-600 bg-amber-100`} disabled={validation.length > 0} onClick={() => void update({ action: "adapt", revision: snapshot.package?.revision, conflictVersion: snapshot.package?.conflictVersion, draft })} type="button">按系统流程适配后继续</button> : null}
+        {snapshot.status === "blocked" && snapshot.package?.conflictVersion ? <button className={`${BUTTON_BASE} border-amber-600 bg-amber-100 text-amber-950 hover:bg-amber-200`} disabled={validation.length > 0} onClick={() => void update({ action: "adapt", revision: snapshot.package?.revision, conflictVersion: snapshot.package?.conflictVersion, draft })} type="button">按系统流程适配后继续</button> : null}
         </div>
       </div>
     </fieldset> : null}

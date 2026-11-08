@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ArrowRight,
@@ -10,7 +10,6 @@ import {
   Check,
   Download,
   BookOpen,
-  FlaskConical,
   Gauge,
   History,
   Layers3,
@@ -21,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { PreparationShell, preparationThemeClassName } from "@/components/teacher/preparation-shell";
-import { Button, FlowActionBar, Pill, toast } from "@/components/ui";
+import { Button, Pill, toast } from "@/components/ui";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { CoursePublishPathPreview } from "@/components/teacher/course-publish-path-preview";
@@ -49,7 +48,7 @@ import {
 } from "@/components/teacher/course-quality-review";
 import { downloadCoursePdf, downloadCoursePptx, downloadCourseResources } from "@/lib/course-resources/download-course-resources";
 import type { PptxExportProgress } from "@openmaic/lib/export/image-pptx";
-import { CourseDetailContent, CourseDetailMaterials, CourseDetailOverview, CourseDetailSettings, courseDetailStages, courseDetailActiveStages } from "./course-detail-panels";
+import { CourseDetailContent, CourseDetailMaterials, CourseDetailOverview, CourseDetailSettings, CourseDetailStageNav, courseDetailStages, courseDetailActiveStages } from "./course-detail-panels";
 import type { CourseGenerationInputSummary } from "@/lib/course-design/generation-input-summary";
 import styles from "./page.module.css";
 
@@ -126,7 +125,8 @@ export default function PreviewCoursePage() {
   const course = useCourse(params?.id);
   const hydrated = useHydrated();
   const resourceRepairInFlight = useRef(false);
-  const previewActionBarRef = useRef<HTMLDivElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const [compactNavigation, setCompactNavigation] = useState(false);
   const unknownMediaAuthorization = useRef<{ courseId: string; requestId: string } | null>(null);
   const { refreshKey: previewRefreshKey, previewClassroomId: livePreviewClassroomId } = useCourseGenerationPreviewSync({
     courseId: course?.id,
@@ -138,6 +138,17 @@ export default function PreviewCoursePage() {
   const [savingStageKey, setSavingStageKey] = useState<string>();
   const [stageSettingsError, setStageSettingsError] = useState("");
   const view = parsePreviewView(searchParams.get("view"));
+  const requestedStage = searchParams.get("stage");
+  useLayoutEffect(() => {
+    if (workspaceRef.current) workspaceRef.current.scrollTop = 0;
+  }, [view, requestedStage]);
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 767px)");
+    const update = () => setCompactNavigation(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
   const [studentSidebarCollapsed, setStudentSidebarCollapsed] = useState(true);
   const [resourceIssues, setResourceIssues] = useState<ResourceRepairIssue[]>([]);
   const [resourceAuditLoaded, setResourceAuditLoaded] = useState(false);
@@ -666,96 +677,125 @@ export default function PreviewCoursePage() {
 
   return (
     <PreparationShell backHref="/teacher/templates" backLabel="返回课程库" role="teacher" userName={user.name}
-      variant="bare" contentClassName={styles.detailContent} wide>
-      <main className={styles.detail}>
+      variant="bare" contentClassName={styles.detailContent} wide viewportLocked>
+      <main className={styles.detail} data-view={view}>
         <header className={styles.detailHeading}>
           <div className={styles.courseIdentity}>
-            <p className={styles.eyebrow}>{isTestLesson ? "测试一节 · 待扩展为完整课程" : "课程详情"}</p>
-            <h1>{course.name}</h1>
+            <h1 title={course.name}>{course.name}</h1>
             <div className={styles.courseMeta}>
               <span>{[course.subject, course.grade].filter(Boolean).join(" · ")}</span>
               {isTestLesson ? <Pill tone="amber">测试一节 · 不可发布</Pill> : isPublished ? <Pill tone="green">当前发布版本{publicationState?.publishedVersion ? ` v${publicationState.publishedVersion}` : ""}</Pill>
                 : hasDesignDraft && hasPublishedVersion ? <><Pill tone="green">当前发布 v{publicationState!.publishedVersion}</Pill><Pill tone="amber">草稿{publicationState?.draftVersion ? ` v${publicationState.draftVersion}` : ""} · 待完成 {pendingPublishCount} 项</Pill></>
                   : <Pill tone={readyToPublish ? "blue" : "amber"}>{readyToPublish ? "未发布 · 可以发布" : resourceAuditLoaded ? `待完成 ${pendingPublishCount} 项` : "正在核对资源"}</Pill>}
+              {isTestLesson ? <span className={styles.previewSummary}>预览“{testLessonTitle}” · {studentOutlines.length} 页 / 完整大纲 {classroomGenerationRun?.fullOutlineCount ?? studentOutlines.length} 页</span> : null}
             </div>
+            {(pptxProgress || pdfProgress || downloadingResources) ? <p className={styles.exportProgress} role="status">{downloadingResources ? "正在打包课程资源…" : pdfProgress ? pdfProgress.total ? `正在导出 PDF：${pdfProgress.completed}/${pdfProgress.total} 页` : "正在准备 PDF…" : pptxProgress?.total ? `正在导出 PPT：${pptxProgress.completed}/${pptxProgress.total} 页` : "正在准备 PPT…"}</p> : null}
           </div>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild><Button className="min-h-11" variant="outline" aria-label="课程更多操作"><MoreHorizontal size={18}/>更多</Button></DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className={cn("pbl-platform-theme min-w-56", preparationThemeClassName)}>
-              <DropdownMenuItem asChild><Link className="min-h-11" href={courseEditorHref(course.id, "versions", { returnTo: currentDetailHref })}><History size={16}/>版本记录</Link></DropdownMenuItem>
-              <DropdownMenuSeparator/>
-              <DropdownMenuItem className="min-h-11" disabled={pptxProgress !== null || pdfProgress !== null || downloadingResources || !hasDownloadableResources} onSelect={(event) => { event.preventDefault(); void downloadPptx(); }}><Download size={16}/>{pptxProgress ? pptxProgress.total ? `正在导出 ${pptxProgress.completed}/${pptxProgress.total} 页…` : "正在准备 PPT…" : "下载 PPT"}</DropdownMenuItem>
-              <DropdownMenuItem className="min-h-11" disabled={pdfProgress !== null || pptxProgress !== null || downloadingResources || !hasDownloadableResources} onSelect={(event) => { event.preventDefault(); void downloadPdf(); }}><Download size={16}/>{pdfProgress ? pdfProgress.total ? `正在导出 PDF ${pdfProgress.completed}/${pdfProgress.total} 页…` : "正在准备 PDF…" : "下载 PDF"}</DropdownMenuItem>
-              <DropdownMenuItem className="min-h-11" disabled={downloadingResources || pptxProgress !== null || pdfProgress !== null || !hasDownloadableResources} onSelect={(event) => { event.preventDefault(); void downloadResources(); }}><Download size={16}/>{downloadingResources ? "正在打包…" : "下载课程资源"}</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <div className={styles.detailActions}>
+            {isTestLesson ? <Button className="min-h-11" loading={continuingFullCourse} onClick={() => void continueFullCourse()}>{continuingFullCourse ? "正在启动完整课程" : "继续生成完整课程"}</Button>
+              : !isPublished ? <Button className="min-h-11" disabled={!readyToPublish || publishing} loading={publishing} onClick={() => void publish()}>{course.content.teachingTimingAudit?.complete && course.content.teachingTimingAudit.narrationDurationSource === "actual-audio" ? "按核查时长确认并发布" : reviewRequired ? "确认并发布" : "发布课程"}</Button>
+                : <Button className="min-h-11" onClick={() => router.push(`/teacher/teach/${course.id}/setup`)}>安排到教学班</Button>}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild><Button className="min-h-11" variant="outline" aria-label="课程更多操作"><MoreHorizontal size={18}/><span className={styles.moreLabel}>更多</span></Button></DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className={cn("pbl-platform-theme min-w-56", preparationThemeClassName)}>
+                <DropdownMenuItem asChild><Link className="min-h-11" href={courseEditorHref(course.id, "versions", { returnTo: currentDetailHref })}><History size={16}/>版本记录</Link></DropdownMenuItem>
+                <DropdownMenuSeparator/>
+                <DropdownMenuItem className="min-h-11" disabled={pptxProgress !== null || pdfProgress !== null || downloadingResources || !hasDownloadableResources} onSelect={(event) => { event.preventDefault(); void downloadPptx(); }}><Download size={16}/>{pptxProgress ? pptxProgress.total ? `正在导出 ${pptxProgress.completed}/${pptxProgress.total} 页…` : "正在准备 PPT…" : "下载 PPT"}</DropdownMenuItem>
+                <DropdownMenuItem className="min-h-11" disabled={pdfProgress !== null || pptxProgress !== null || downloadingResources || !hasDownloadableResources} onSelect={(event) => { event.preventDefault(); void downloadPdf(); }}><Download size={16}/>{pdfProgress ? pdfProgress.total ? `正在导出 PDF ${pdfProgress.completed}/${pdfProgress.total} 页…` : "正在准备 PDF…" : "下载 PDF"}</DropdownMenuItem>
+                <DropdownMenuItem className="min-h-11" disabled={downloadingResources || pptxProgress !== null || pdfProgress !== null || !hasDownloadableResources} onSelect={(event) => { event.preventDefault(); void downloadResources(); }}><Download size={16}/>{downloadingResources ? "正在打包…" : "下载课程资源"}</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         </header>
 
-        {isTestLesson ? <div className={styles.notice}><FlaskConical size={18}/><p>当前预览“{testLessonTitle}”，共 {studentOutlines.length} 页。完整大纲共 {classroomGenerationRun?.fullOutlineCount ?? studentOutlines.length} 页，继续生成时会保留已完成页面。</p></div> : null}
-        {(pptxProgress || pdfProgress || downloadingResources) ? <p className={styles.exportProgress} role="status">{downloadingResources ? "正在打包课程资源…" : pdfProgress ? pdfProgress.total ? `正在导出 PDF：${pdfProgress.completed}/${pdfProgress.total} 页` : "正在准备 PDF…" : pptxProgress?.total ? `正在导出 PPT：${pptxProgress.completed}/${pptxProgress.total} 页` : "正在准备 PPT…"}</p> : null}
+        <div className={styles.detailWorkspace}>
+          <aside className={styles.sidebar} aria-label="课程导航">
+            <nav className={styles.tabs} aria-label="课程详情" onKeyDown={(event) => {
+              if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+              const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
+              const current = tabs.indexOf(document.activeElement as HTMLButtonElement);
+              const target = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
+                : ["ArrowRight", "ArrowDown"].includes(event.key) ? (current + 1) % tabs.length : (current - 1 + tabs.length) % tabs.length;
+              event.preventDefault(); tabs[target]?.focus(); tabs[target]?.click();
+            }}>
+              <div aria-label="课程详情视图" role="tablist" aria-orientation={compactNavigation ? "horizontal" : "vertical"}>
+                <ViewTab active={view === "overview"} icon={<Layers3 size={17}/>} id="overview" label="课程总览" onClick={() => selectView("overview")}/>
+                <ViewTab active={view === "content"} icon={<BookOpenCheck size={17}/>} id="content" label="教学内容" onClick={() => selectView("content")}/>
+                <ViewTab active={view === "materials"} icon={<BookOpen size={17}/>} id="materials" label="课程资料" onClick={() => selectView("materials")}/>
+                <ViewTab active={view === "settings"} icon={<Settings2 size={17}/>} id="settings" label="课程设置" onClick={() => selectView("settings")}/>
+                <ViewTab active={view === "checks"} icon={<ShieldCheck size={17}/>} id="checks" label="检查与发布" onClick={() => selectView("checks")}/>
+              </div>
+            </nav>
+            {view === "content" ? <CourseDetailStageNav course={course} stageKey={stageKey} onSelectStage={selectStage}/> : <CourseDetailSections course={course} view={view}/>}
+            {!isPublished && !isTestLesson && publishBlockReason ? <button className={styles.publishHint} title={publishBlockReason} type="button" onClick={() => selectView("checks")}><ShieldCheck size={16}/><span>{publishBlockReason}</span><ArrowRight size={14}/></button> : null}
+          </aside>
 
-        <div className={styles.tabs} onKeyDown={(event) => {
-          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
-          const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
-          const current = tabs.indexOf(document.activeElement as HTMLButtonElement);
-          const target = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
-            : event.key === "ArrowRight" ? (current + 1) % tabs.length : (current - 1 + tabs.length) % tabs.length;
-          event.preventDefault(); tabs[target]?.focus(); tabs[target]?.click();
-        }}>
-          <div aria-label="课程详情视图" role="tablist">
-            <ViewTab active={view === "overview"} icon={<Layers3 size={17}/>} id="overview" label="课程总览" onClick={() => selectView("overview")}/>
-            <ViewTab active={view === "content"} icon={<BookOpenCheck size={17}/>} id="content" label="教学内容" onClick={() => selectView("content")}/>
-            <ViewTab active={view === "materials"} icon={<BookOpen size={17}/>} id="materials" label="课程资料" onClick={() => selectView("materials")}/>
-            <ViewTab active={view === "settings"} icon={<Settings2 size={17}/>} id="settings" label="课程设置" onClick={() => selectView("settings")}/>
-            <ViewTab active={view === "checks"} icon={<ShieldCheck size={17}/>} id="checks" label="检查与发布" onClick={() => selectView("checks")}/>
-          </div>
-        </div>
-
-        <div className={styles.workspace}>
-          {view === "overview" ? <div aria-labelledby="publish-tab-overview" id="publish-panel-overview" role="tabpanel"><CourseDetailOverview course={course} returnTo={currentDetailHref} onSelectStage={selectStage} onToggleStage={(key, enabled) => void toggleStage(key, enabled)} savingStageKey={savingStageKey} stageSettingsError={stageSettingsError}/></div> : null}
-          {view === "content" ? <div aria-labelledby="publish-tab-content" id="publish-panel-content" role="tabpanel">
-            <CourseDetailContent course={course} stageKey={stageKey} selectedOutline={selectedOutline} returnTo={currentDetailHref}
-              onSelectStage={selectStage} preview={<StudentClassroomExperience active={!activePreviewBranch} bottomBoundaryRef={previewActionBarRef}
-                classroomId={livePreviewClassroomId || classroomId} course={course} initialSceneId={requestedSceneId || selectedOutline?.id}
-                previewRefreshKey={previewRefreshKey} onActiveSceneChange={onPreviewSceneChange}
-                onSidebarCollapsedChange={setStudentSidebarCollapsed} sidebarCollapsed={studentSidebarCollapsed}/>}/>
-            {adaptivePlan && stageKey === "ai-learning" ? <details id="course-learning-path" className={styles.fold}><summary>个性化学习路径 · {activeAdaptiveBranches.length} 条</summary><CoursePublishPathPreview mainScenes={studentOutlines}
-              onPreviewBranch={(branch) => changeDetailLocation({ classroomId: branch.preparedResource?.classroomId })} plan={adaptivePlan}/></details> : null}
-          </div> : null}
-          {view === "materials" ? <div aria-labelledby="publish-tab-materials" id="publish-panel-materials" role="tabpanel"><CourseDetailMaterials course={course} returnTo={currentDetailHref} generationInput={generationInput} generationInputError={generationInputError}/></div> : null}
-          {view === "settings" ? <div aria-labelledby="publish-tab-settings" id="publish-panel-settings" role="tabpanel"><CourseDetailSettings course={course} returnTo={currentDetailHref}/></div> : null}
-          <div hidden={view !== "checks"} aria-labelledby="publish-tab-checks" id="publish-panel-checks" role="tabpanel" className={styles.checksPanel}>
-            <div className={styles.checksHeading}><div><h2>发布前检查</h2><p>查看资源完整性，核对课程建议并确认当前版本。</p></div><span>{resourceAuditLoaded ? `${readyCount}/${requiredChecks.length} 项必要条件就绪` : "正在核对课程资源"}</span></div>
-            {reviewRequired && !isTestLesson ? <CourseQualityReview courseId={courseId} returnTo={currentDetailHref}
-              onDecisionChange={setReviewDecision} onOpenPage={openReviewPage} onSummaryChange={setReviewSummary} visible={view === "checks"}/>
-              : <p className={styles.empty}>{isTestLesson ? "完成全课生成后再确认发布。" : "当前课程无需单独完成教师终审。"}</p>}
-            {view === "checks" ? <>
-              <PublicationStatusRail auditLoaded={resourceAuditLoaded} auditError={resourceAuditError} checks={prerequisitePublishChecks} course={course}
-                checkingTiming={checkingTiming} timingAuditError={timingAuditError}
-                animationRepair={animationRepair} onRepairAnimation={outlineId => void repairTeachingAnimation(outlineId)}
-                missingResourceIssues={missingResourceIssues} onOpenReview={() => selectView("checks")}
-                onRecheckTiming={() => void recheckAudioTiming()} onRepairResources={() => void retryMissingResources()}
-                onRetryUnknownMedia={() => void retryMissingResources(true)}
-                onRepairSpeech={() => void repairSpeechSynchronization()} onRetryAudit={() => setResourceRepairVersion((value) => value + 1)}
-                repairStatus={resourceRepairStatus} reviewRequired={reviewRequired} reviewSummary={reviewSummary}
-                speechStatus={speechSyncStatus} speechSyncIssues={speechSyncIssues} returnTo={currentDetailHref}/>
-              <details className={styles.fold}><summary>教学工具执行核对</summary><TeachingToolRunbook classroomId={classroomId} key={resourceRepairVersion} outlines={studentOutlines} title="AI 教学工具执行核对"/></details>
-            </> : null}
+          <div className={styles.workspace} ref={workspaceRef} data-course-detail-workspace>
+            {view === "overview" ? <div aria-labelledby="publish-tab-overview" id="publish-panel-overview" role="tabpanel"><WorkspaceHeading title="课程总览" description="了解课程目标、学习成果与完整教学流程。"/><CourseDetailOverview course={course} returnTo={currentDetailHref} onSelectStage={selectStage} onToggleStage={(key, enabled) => void toggleStage(key, enabled)} savingStageKey={savingStageKey} stageSettingsError={stageSettingsError}/></div> : null}
+            {view === "content" ? <div aria-labelledby="publish-tab-content" id="publish-panel-content" role="tabpanel">
+              <CourseDetailContent course={course} stageKey={stageKey} selectedOutline={selectedOutline} returnTo={currentDetailHref}
+                preview={<StudentClassroomExperience active={!activePreviewBranch}
+                  classroomId={livePreviewClassroomId || classroomId} course={course} initialSceneId={requestedSceneId || selectedOutline?.id}
+                  previewRefreshKey={previewRefreshKey} onActiveSceneChange={onPreviewSceneChange}
+                  onSidebarCollapsedChange={setStudentSidebarCollapsed} sidebarCollapsed={studentSidebarCollapsed}/>}/>
+              {adaptivePlan && stageKey === "ai-learning" ? <details id="course-learning-path" className={styles.fold}><summary>个性化学习路径 · {activeAdaptiveBranches.length} 条</summary><CoursePublishPathPreview mainScenes={studentOutlines}
+                onPreviewBranch={(branch) => changeDetailLocation({ classroomId: branch.preparedResource?.classroomId })} plan={adaptivePlan}/></details> : null}
+            </div> : null}
+            {view === "materials" ? <div aria-labelledby="publish-tab-materials" id="publish-panel-materials" role="tabpanel"><WorkspaceHeading title="课程资料" description="查阅课程来源、教材依据与授课资源。"/><CourseDetailMaterials course={course} returnTo={currentDetailHref} generationInput={generationInput} generationInputError={generationInputError}/></div> : null}
+            {view === "settings" ? <div aria-labelledby="publish-tab-settings" id="publish-panel-settings" role="tabpanel"><WorkspaceHeading title="课程设置" description="核对课程信息、时间安排与教学要求。"/><CourseDetailSettings course={course} returnTo={currentDetailHref}/></div> : null}
+            <div hidden={view !== "checks"} aria-labelledby="publish-tab-checks" id="publish-panel-checks" role="tabpanel" className={styles.checksPanel}>
+              <WorkspaceHeading title="检查与发布" description="查看资源完整性，核对课程建议并确认当前版本。" detail={resourceAuditLoaded ? `${readyCount}/${requiredChecks.length} 项必要条件就绪` : "正在核对课程资源"}/>
+              <div id="course-review" tabIndex={-1}>{reviewRequired && !isTestLesson ? <CourseQualityReview courseId={courseId} returnTo={currentDetailHref}
+                onDecisionChange={setReviewDecision} onOpenPage={openReviewPage} onSummaryChange={setReviewSummary} visible={view === "checks"}/>
+                : <p className={styles.empty}>{isTestLesson ? "完成全课生成后再确认发布。" : "当前课程无需单独完成教师终审。"}</p>}</div>
+              {view === "checks" ? <>
+                <PublicationStatusRail auditLoaded={resourceAuditLoaded} auditError={resourceAuditError} checks={prerequisitePublishChecks} course={course}
+                  checkingTiming={checkingTiming} timingAuditError={timingAuditError}
+                  animationRepair={animationRepair} onRepairAnimation={outlineId => void repairTeachingAnimation(outlineId)}
+                  missingResourceIssues={missingResourceIssues} onOpenReview={() => focusDetailSection("course-review")}
+                  onRecheckTiming={() => void recheckAudioTiming()} onRepairResources={() => void retryMissingResources()}
+                  onRetryUnknownMedia={() => void retryMissingResources(true)}
+                  onRepairSpeech={() => void repairSpeechSynchronization()} onRetryAudit={() => setResourceRepairVersion((value) => value + 1)}
+                  repairStatus={resourceRepairStatus} reviewRequired={reviewRequired} reviewSummary={reviewSummary}
+                  speechStatus={speechSyncStatus} speechSyncIssues={speechSyncIssues} returnTo={currentDetailHref}/>
+                <details className={`${styles.fold} ${styles.toolChecks}`} id="course-tool-checks" tabIndex={-1}><summary>教学工具执行核对</summary><TeachingToolRunbook classroomId={classroomId} key={resourceRepairVersion} outlines={studentOutlines} title="AI 教学工具执行核对"/></details>
+              </> : null}
+            </div>
           </div>
         </div>
       </main>
 
       {activePreviewBranch?.preparedResource?.classroomId ? <BranchClassroomPreview branch={activePreviewBranch} onClose={closeBranchPreview}/> : null}
-      <FlowActionBar ref={previewActionBarRef} persistent saveStatus={<div className={styles.actionStatus}>
-        {!isPublished && publishBlockReason ? <button type="button" onClick={() => selectView("checks")}>{publishBlockReason}<ArrowRight size={14}/></button>
-          : <span>{isPublished ? "已发布，可安排到教学班" : readyToPublish ? "课程已就绪，确认后可安排授课" : "正在核对课程资源"}</span>}
-      </div>}>
-        {isTestLesson ? <Button className="min-h-11" loading={continuingFullCourse} onClick={() => void continueFullCourse()}>{continuingFullCourse ? "正在启动完整课程" : "继续生成完整课程"}</Button>
-          : !isPublished ? <Button className="min-h-11" disabled={!readyToPublish || publishing} loading={publishing} onClick={() => void publish()}>{course.content.teachingTimingAudit?.complete && course.content.teachingTimingAudit.narrationDurationSource === "actual-audio" ? "按核查时长确认并发布" : reviewRequired ? "确认并发布" : "发布课程"}</Button>
-            : <Button className="min-h-11" onClick={() => router.push(`/teacher/teach/${course.id}/setup`)}>安排到教学班</Button>}
-      </FlowActionBar>
     </PreparationShell>
   );
+}
+
+function WorkspaceHeading({ title, description, detail }: { title: string; description: string; detail?: string }) {
+  return <header className={styles.workspaceHeading}><div><h2>{title}</h2><p>{description}</p></div>{detail ? <span>{detail}</span> : null}</header>;
+}
+
+function focusDetailSection(id: string) {
+  const section = document.getElementById(id);
+  section?.scrollIntoView({ block: "start", behavior: "instant" });
+  section?.focus({ preventScroll: true });
+}
+
+function CourseDetailSections({ course, view }: { course: Course; view: PreviewView }) {
+  const sections: [string, string][] = view === "overview" ? [["course-summary", "课程介绍"], ["course-stages", "教学流程"]]
+    : view === "materials" ? [
+      ["course-sources", course.content.preparationSource === "collaborative-preparation" ? "备课方案" : "原始资料"],
+      ["course-textbooks", "教材依据"], ["course-supplements", "生成补充资料"], ["course-learners", "教师补充与学情"],
+      ["course-generated-resources", "授课资源"], ...(course.resources?.length ? [["course-attachments", "课程附件"] as [string, string]] : []),
+    ] : view === "settings" ? [
+      ["course-basics", "基本信息"], ["course-timing", "时间安排"], ["course-deliverables", "任务与成果"],
+      ["course-assessment", "评价与反思"], ["course-paths", "学习路径"], ["course-ai-settings", "AI 与教学要求"],
+    ] : [["course-review", "教师终审"], ["course-publication-status", "资源与发布条件"], ["course-tool-checks", "教学工具"]];
+  return <nav aria-label="当前页章节" className={styles.sectionNavigation}><h2>本页内容</h2><div>{sections.map(([id, label]) =>
+    <a href={`#${id}`} key={id} onClick={(event) => {
+      event.preventDefault();
+      focusDetailSection(id);
+    }}>{label}</a>
+  )}</div></nav>;
 }
 
 function ViewTab({
@@ -775,12 +815,7 @@ function ViewTab({
     <button
       aria-controls={`publish-panel-${id}`}
       aria-selected={active}
-      className={cn(
-        "relative inline-flex min-h-11 items-center gap-2 rounded-t-[8px] border-b-2 px-4 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--pbl-teacher)]",
-        active
-          ? "border-[var(--pbl-teacher)] bg-[var(--pbl-teacher-soft)] text-[var(--pbl-teacher)]"
-          : "border-transparent text-stone-500 hover:bg-stone-50 hover:text-stone-800",
-      )}
+      className={styles.viewTab}
       id={`publish-tab-${id}`}
       onClick={onClick}
       role="tab"
@@ -887,7 +922,8 @@ function PublicationStatusRail({
   const speechNeedsAttention = !hasClassroom || speechStatus.status === "failed" || speechSyncIssues.length > 0;
   const reviewNeedsAttention = reviewRequired && ["blocked", "attention", "error"].includes(reviewStatus);
 
-  return <aside aria-label="课程发布状态" className={styles.statusRail}>
+  return <aside aria-label="课程发布状态" className={styles.statusRail} id="course-publication-status" tabIndex={-1}>
+    <h2 className={styles.statusHeading}>资源与发布条件</h2>
     <div className="space-y-3">
       {resourceNeedsAttention ? <details open={Boolean(requiredResourceIssues.length || auditError || repairStatus.status === "failed")} className={styles.fold}>
         <summary className="flex items-start justify-between gap-3">
@@ -916,7 +952,7 @@ function PublicationStatusRail({
         </>}
       </details> : <StatusSummaryRow label="课程资源" status={!auditLoaded ? "核对中" : repairStatus.status === "running" ? "补齐中" : "完整"} tone={auditLoaded && repairStatus.status !== "running" ? "success" : "neutral"} />}
 
-      {speechNeedsAttention ? <section className={cn("rounded-[12px] border px-4 py-4", speechStatus.status === "failed" ? "border-rose-200 bg-rose-50/60" : "border-amber-200 bg-amber-50/55")} role={speechStatus.status === "failed" ? "alert" : undefined}>
+      {speechNeedsAttention ? <section className={styles.statusSection} role={speechStatus.status === "failed" ? "alert" : undefined}>
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2"><AlertTriangle className={speechStatus.status === "failed" ? "text-rose-700" : "text-amber-700"} size={17} /><h2 className="text-sm font-black text-stone-950">朗读与动作同步</h2></div>
           <StatusBadge tone={speechStatus.status === "failed" ? "danger" : "warning"}>{!hasClassroom ? "待生成" : speechStatus.status === "running" ? `${speechStatus.completed ?? 0}/${speechStatus.total || "…"}` : speechStatus.status === "failed" ? "修复失败" : `${speechSyncIssues.length} 项待处理`}</StatusBadge>
@@ -938,11 +974,11 @@ function PublicationStatusRail({
         })}</ul>
       </details>)}
 
-      {reviewNeedsAttention ? <section className={cn("rounded-[12px] border px-4 py-4", reviewStatus === "blocked" || reviewStatus === "error" ? "border-rose-200 bg-rose-50/60" : "border-amber-200 bg-amber-50/55")}>
+      {reviewNeedsAttention ? <section className={styles.statusSection}>
         <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-black text-stone-950">教师终审</h2><StatusBadge tone={reviewStatus === "blocked" || reviewStatus === "error" ? "danger" : "warning"}>{reviewStatus === "blocked" ? "有阻断" : reviewStatus === "error" ? "读取失败" : "待核对"}</StatusBadge></div>
         <p className="mt-2 text-xs leading-5 text-stone-700">{reviewLabel}</p>
         <Button className="mt-3 min-h-11 w-full" onClick={onOpenReview} variant="outline">查看并处理检查结果</Button>
-      </section> : <section className="rounded-[12px] border border-stone-200 bg-white px-4 py-3">
+      </section> : <section className={styles.statusSection}>
         <div className="flex items-center justify-between gap-3"><h2 className="text-sm font-bold text-stone-900">教师终审</h2><StatusBadge tone={reviewStatus === "confirmed" || reviewStatus === "ready" ? "success" : "neutral"}>{reviewStatus === "confirmed" ? "已确认" : reviewStatus === "ready" ? "可确认" : "读取中"}</StatusBadge></div>
         <p className="mt-1 text-xs leading-5 text-stone-500">{reviewLabel}{savedReview ? ` · ${new Date(savedReview.confirmedAt).toLocaleDateString("zh-CN")}` : ""}</p>
         {reviewRequired ? <button className="mt-1 min-h-11 text-xs font-bold text-[var(--pbl-teacher)] hover:underline" onClick={onOpenReview} type="button">打开检查与终审</button> : null}
@@ -980,7 +1016,7 @@ function PublicationStatusRail({
 }
 
 function StatusSummaryRow({ label, status, tone }: { label: string; status: string; tone: "neutral" | "success" }) {
-  return <section className="flex min-h-12 items-center justify-between gap-3 rounded-[12px] border border-stone-200 bg-white px-4 py-2.5"><h2 className="text-sm font-bold text-stone-900">{label}</h2><StatusBadge tone={tone}>{status}</StatusBadge></section>;
+  return <section className={styles.statusSummary}><h3>{label}</h3><StatusBadge tone={tone}>{status}</StatusBadge></section>;
 }
 
 function StatusBadge({ children, tone }: { children: React.ReactNode; tone: "neutral" | "success" | "warning" | "danger" }) {
@@ -994,7 +1030,7 @@ function PublishReadiness({ checks }: { checks: PublishCheck[] }) {
   const requiredChecks = checks.filter((item) => !item.advisory);
   const readyCount = requiredChecks.filter((item) => item.done).length;
   return (
-    <details className="overflow-hidden rounded-[12px] border border-stone-200 bg-white">
+    <details className={styles.readiness}>
       <summary className="flex min-h-12 cursor-pointer list-none items-center justify-between gap-3 px-4 py-2.5 text-sm font-bold text-stone-700 focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--pbl-teacher)]"><span>查看发布条件与核对提示</span><span className="text-xs font-semibold text-stone-500">{readyCount}/{requiredChecks.length}</span></summary>
       <ul className="divide-y divide-stone-100 border-t border-stone-200">{checks.map((item) => <li className="flex gap-2.5 px-4 py-3" key={item.id}><span className={cn("mt-0.5 grid size-5 shrink-0 place-items-center rounded-full", item.done ? "bg-emerald-100 text-emerald-700" : "bg-amber-100 text-amber-700")}>{item.done ? <Check size={12} /> : <AlertTriangle size={11} />}</span><div><p className="text-xs font-bold text-stone-900">{item.label}{item.advisory ? <span className="ml-2 font-normal text-stone-500">教师参考</span> : null}</p><p className="mt-0.5 text-[11px] leading-5 text-stone-500">{item.detail}</p></div></li>)}</ul>
     </details>
@@ -1002,66 +1038,20 @@ function PublishReadiness({ checks }: { checks: PublishCheck[] }) {
 }
 
 function StudentClassroomExperience({
-  classroomId, course, initialSceneId, previewRefreshKey, onActiveSceneChange, onSidebarCollapsedChange, sidebarCollapsed, active = true, bottomBoundaryRef,
+  classroomId, course, initialSceneId, previewRefreshKey, onActiveSceneChange, onSidebarCollapsedChange, sidebarCollapsed, active = true,
 }: {
-  classroomId?: string; course: Course; initialSceneId?: string; previewRefreshKey: string; active?: boolean; bottomBoundaryRef: RefObject<HTMLDivElement | null>;
+  classroomId?: string; course: Course; initialSceneId?: string; previewRefreshKey: string; active?: boolean;
   onActiveSceneChange: (scene: Scene) => void; onSidebarCollapsedChange: (collapsed: boolean) => void; sidebarCollapsed: boolean;
 }) {
-  const slotRef = useRef<HTMLDivElement>(null);
-  const [viewport, setViewport] = useState<{ top: number; height: number } | null>(null);
-  useLayoutEffect(() => {
-    const slot = slotRef.current;
-    if (!slot) return;
-    let frame = 0;
-    let resize: ResizeObserver | null = null;
-    let observedFooter: HTMLDivElement | null = null;
-    const measure = () => {
-      frame = 0;
-      const rect = slot.getBoundingClientRect();
-      const visual = window.visualViewport;
-      const top = visual?.offsetTop ?? 0;
-      const bottom = top + (visual?.height ?? window.innerHeight);
-      if (observedFooter !== bottomBoundaryRef.current) {
-        if (observedFooter) resize?.unobserve(observedFooter);
-        observedFooter = bottomBoundaryRef.current;
-        if (observedFooter) resize?.observe(observedFooter);
-      }
-      const footer = observedFooter?.getBoundingClientRect();
-      const visibleTop = Math.max(rect.top, top);
-      const visibleBottom = Math.min(rect.bottom, bottom, footer && footer.height > 0 ? footer.top : bottom);
-      // Keep the outer document slot stable. Only the retained Stage viewport
-      // follows its visible part, so resizing cannot move the page scroll anchor.
-      const next = { top: Math.min(rect.height, Math.max(0, visibleTop - rect.top)), height: Math.max(0, visibleBottom - visibleTop) };
-      setViewport(current => current?.top === next.top && current.height === next.height ? current : next);
-    };
-    const schedule = () => { if (!frame) frame = window.requestAnimationFrame(measure); };
-    resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(schedule);
-    resize?.observe(slot);
-    measure();
-    // The fixed footer is a later sibling; its ref is set after this layout effect.
-    schedule();
-    window.addEventListener('resize', schedule);
-    window.addEventListener('scroll', schedule, true);
-    window.visualViewport?.addEventListener('resize', schedule);
-    window.visualViewport?.addEventListener('scroll', schedule);
-    return () => {
-      if (frame) window.cancelAnimationFrame(frame);
-      resize?.disconnect();
-      window.removeEventListener('resize', schedule);
-      window.removeEventListener('scroll', schedule, true);
-      window.visualViewport?.removeEventListener('resize', schedule);
-      window.visualViewport?.removeEventListener('scroll', schedule);
-    };
-  }, [bottomBoundaryRef, classroomId, initialSceneId, previewRefreshKey]);
   return <section aria-label="学生课堂课前预览" className={styles.previewSurface}>
-    {classroomId ? <div ref={slotRef} data-course-preview-slot className={styles.studentPlayer}><div data-course-preview-viewport className={styles.studentViewport} style={viewport ? { top: viewport.top, height: viewport.height } : undefined}><StudentStageHost active={active} backHref={courseDetailHref(course.id, { view: "content", stage: "ai-learning", sceneId: initialSceneId })}
+    {classroomId ? <div data-course-preview-slot className={styles.studentPlayer}><div data-course-preview-viewport className={styles.studentViewport}><StudentStageHost active={active} backHref={courseDetailHref(course.id, { view: "content", stage: "ai-learning", sceneId: initialSceneId })}
       className="h-full min-h-0" classroomId={classroomId} courseId={course.id} initialSceneId={initialSceneId}
       previewRefreshKey={previewRefreshKey} knowledgeGraph={course.content.knowledgeGraph} knowledgePoints={course.content.knowledgePoints}
       courseMindMap={course.content.courseMindMap} mode="teacher-preview" onActiveSceneChange={onActiveSceneChange}
       onSidebarCollapsedChange={onSidebarCollapsedChange} sidebarCollapsed={sidebarCollapsed} variant="embedded"/></div></div>
       : <div className={styles.previewEmpty}><Gauge size={32}/><h3>学习页面尚未生成</h3><p>完成课程生成后，可以在这里查看课件、音频、小测和互动内容。</p>
         <Link className={styles.textAction} href={`/teacher/prepare/${encodeURIComponent(course.id)}/verify`}>继续生成课程<ArrowRight size={15}/></Link></div>}
-    <p className={styles.previewNote}>课前预览使用实际课堂内容，操作不会记录为学生学习进度。</p>
+    <p className="sr-only">课前预览使用实际课堂内容，操作不会记录为学生学习进度。</p>
   </section>;
 }
 

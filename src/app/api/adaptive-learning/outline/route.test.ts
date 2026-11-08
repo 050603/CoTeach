@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { generateCourseEntryPackage, getCourse, updateCourse, authorizeTemplateRequest } = vi.hoisted(() => ({
+const { generateCourseEntryPackage, getCourse, updateCourse, authorizeTemplateRequest, findContentJob, findDesignJob } = vi.hoisted(() => ({
   generateCourseEntryPackage: vi.fn(),
+  findContentJob: vi.fn(),
+  findDesignJob: vi.fn(),
   authorizeTemplateRequest: vi.fn(),
   getCourse: vi.fn(),
   updateCourse: vi.fn(),
@@ -18,6 +20,8 @@ vi.mock("@/lib/session/server-store", () => ({
   updateCourse,
 }));
 
+vi.mock('@/lib/course-generation/job-storage', () => ({ contentGenerationJobs: { findUnique: findContentJob }, designGenerationJobs: { findUnique: findDesignJob } }));
+import { COURSE_GENERATION_POLICY_VERSION, PREVIOUS_GUIDED_GENERATION_POLICY_VERSION } from '@/lib/openmaic/generation/course-generation-policy';
 import { POST } from "./route";
 
 const knowledgePoint = {
@@ -47,6 +51,8 @@ const knowledgeGraph = {
 describe("POST /api/adaptive-learning/outline", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    findContentJob.mockResolvedValue(null);
+    findDesignJob.mockResolvedValue(null);
     authorizeTemplateRequest.mockResolvedValue("teacher");
     getCourse.mockResolvedValue({
       id: "course-1",
@@ -70,6 +76,53 @@ describe("POST /api/adaptive-learning/outline", () => {
       const course = await getCourse();
       return { courses: [updater(course)] };
     });
+  });
+
+  it.each([
+    [COURSE_GENERATION_POLICY_VERSION, 'standard', 'standard'],
+    ['course-first-pass-v53-upfront-capabilities-and-illustrated-cases', 'standard', 'standard'],
+    [COURSE_GENERATION_POLICY_VERSION, 'deep-interaction', 'deep-interaction'],
+    [COURSE_GENERATION_POLICY_VERSION, undefined, 'standard'],
+    ['course-first-pass-v53-upfront-capabilities-and-illustrated-cases', undefined, 'standard'],
+    [PREVIOUS_GUIDED_GENERATION_POLICY_VERSION, 'standard', undefined],
+    [undefined, 'deep-interaction', undefined],
+  ])('resolves effective mode only for a new-course contract (%s / %s)', async (generationPolicyVersion, generationMode, expected) => {
+    findContentJob.mockResolvedValue({ request: { generationPolicyVersion, generationMode } });
+    const response = await POST(new Request('http://localhost/api/adaptive-learning/outline', { method: 'POST',
+      body: JSON.stringify({ courseId: 'course-1', generationMode: 'deep-interaction' }) }));
+    expect(response.status).toBe(200);
+    const request = generateCourseEntryPackage.mock.calls[0][0];
+    if (expected) expect(request.generationMode).toBe(expected);
+    else expect(request).not.toHaveProperty('generationMode');
+    expect(generateCourseEntryPackage).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [COURSE_GENERATION_POLICY_VERSION, 'deep-interaction'],
+    ['course-first-pass-v53-upfront-capabilities-and-illustrated-cases', 'deep-interaction'],
+    [PREVIOUS_GUIDED_GENERATION_POLICY_VERSION, undefined],
+    [undefined, undefined],
+  ])('resolves interactiveMode compatibility only within the new saved contract %s', async (generationPolicyVersion, expected) => {
+    findContentJob.mockResolvedValue({ request: { generationPolicyVersion, interactiveMode: true } });
+    const response = await POST(new Request('http://localhost/api/adaptive-learning/outline', { method: 'POST',
+      body: JSON.stringify({ courseId: 'course-1' }) }));
+    expect(response.status).toBe(200);
+    const request = generateCourseEntryPackage.mock.calls[0][0];
+    if (expected) expect(request.generationMode).toBe(expected);
+    else expect(request).not.toHaveProperty('generationMode');
+  });
+
+  it('uses the locked design mode before a content job exists, but never overrides an existing content contract', async () => {
+    findDesignJob.mockResolvedValue({ request: { generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION, generationMode: 'standard' } });
+    const request = () => new Request('http://localhost/api/adaptive-learning/outline', { method: 'POST', body: JSON.stringify({ courseId: 'course-1' }) });
+    expect((await POST(request())).status).toBe(200);
+    expect(generateCourseEntryPackage.mock.calls[0][0].generationMode).toBe('standard');
+    findDesignJob.mockClear();
+    generateCourseEntryPackage.mockClear();
+    findContentJob.mockResolvedValue({ request: { generationPolicyVersion: PREVIOUS_GUIDED_GENERATION_POLICY_VERSION, generationMode: 'deep-interaction' } });
+    expect((await POST(request())).status).toBe(200);
+    expect(generateCourseEntryPackage.mock.calls[0][0]).not.toHaveProperty('generationMode');
+    expect(findDesignJob).not.toHaveBeenCalled();
   });
 
   it("atomically persists the graph and pretest package before returning success", async () => {
@@ -107,6 +160,8 @@ describe("POST /api/adaptive-learning/outline", () => {
     expect(response.status).toBe(status);
     expect(generateCourseEntryPackage).not.toHaveBeenCalled();
     expect(getCourse).not.toHaveBeenCalled();
+    expect(findContentJob).not.toHaveBeenCalled();
+    expect(findDesignJob).not.toHaveBeenCalled();
     expect(updateCourse).not.toHaveBeenCalled();
   });
 });

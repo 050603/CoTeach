@@ -26,6 +26,8 @@ import { invalidGeneratedOutput, isInvalidGeneratedOutput } from "@/lib/openmaic
 import { jsonrepair } from "jsonrepair";
 import { normalizeKnowledgeAuthoring, type KnowledgeAuthoring } from '@/lib/course-design/knowledge-authoring';
 
+import { upfrontInteractionPlanningPrompt, type teachingInteractionCapabilities } from '@/lib/openmaic/generation/interaction-mode-policy';
+
 type ModelCall = typeof callLLM;
 
 export const KNOWLEDGE_STRUCTURE_POLICY_VERSION = "textbook-evidence-mapping-v18-scope-plan";
@@ -46,6 +48,9 @@ export const KNOWLEDGE_STRUCTURE_COMPATIBLE_POLICY_VERSIONS: readonly string[] =
 ];
 
 export type KnowledgeStructureGenerationContext = {
+  teachingCapabilities?: ReturnType<typeof teachingInteractionCapabilities>;
+  /** Set only for newly pinned naming requests; historical paid prompts omit it. */
+  sectionNamingPolicy?: 'concise-knowledge-topics-v1';
   /** Upstream teacher requirements; textbook-driven courses may map, split, or merge them into lesson-owned nodes. */
   teacherKnowledgePoints?: Array<{
     id: string;
@@ -768,8 +773,10 @@ export async function generateKnowledgeStructureOnce(
   } = {},
 ): Promise<ReviewedKnowledgeStructure> {
   const prompt = buildKnowledgeGraphPrompt(input, context);
+  const planningMode = context.teachingCapabilities
+    ? upfrontInteractionPlanningPrompt({ generationMode: context.teachingCapabilities.mode }) : '';
   const messages = [
-    { role: "system", content: `${prompt.system}\n上游节点中的 teachingRole=core-concept 表示该父概念自身具有教学含义，必须作为基本含义、核心主张及其与下位知识关系的解释责任保留，不能降为分组标签。parentKnowledgePointId 指出的下位机制、原则或应用必须在上位概念建立之后或同页展开。纯目录不会带 core-concept 标记，不得为目录机械新增课程节点。masteryBoundary 表示学生完成本课后应达到的表现，不代表学生在课程开始前已经掌握。目录和学习目标可以预告后续概念名称，但前段讲解、例子、比较和练习不得把尚未讲授的概念当作已知；跨概念综合判断只能安排在相关概念均已建立之后。` },
+    { role: "system", content: `${planningMode ? `${planningMode}\n\n` : ''}${prompt.system}\n上游节点中的 teachingRole=core-concept 表示该父概念自身具有教学含义，必须作为基本含义、核心主张及其与下位知识关系的解释责任保留，不能降为分组标签。parentKnowledgePointId 指出的下位机制、原则或应用必须在上位概念建立之后或同页展开。纯目录不会带 core-concept 标记，不得为目录机械新增课程节点。masteryBoundary 表示学生完成本课后应达到的表现，不代表学生在课程开始前已经掌握。目录和学习目标可以预告后续概念名称，但前段讲解、例子、比较和练习不得把尚未讲授的概念当作已知；跨概念综合判断只能安排在相关概念均已建立之后。` },
     { role: "user", content: [prompt.user,
       "缺乏明确依据的先修关系保留待核对，不能按节点顺序或为了连通图谱编造必要关系。课程目标映射也必须有实质依据。",
       "本次仅生成知识规划：description/masteryBoundary 保留教师可确认的范围和目标，evidenceItemIds 定位采用原文，不生成正文、案例故事或答案。完整教材列表由实际来源机械绑定，不把规划说明当作已讲授全文；sourceSequenceReferences 不由模型编造或改写。"].join("\n\n") },
@@ -783,6 +790,7 @@ export async function generateKnowledgeStructureOnce(
           jsonMode: true,
           abortSignal: options.abortSignal,
           requestClass: "long-generation",
+          thinkingScenario: "course-planning",
           maxTransientRetries: 0,
         });
   // Persist before validation; a storage failure never replays the completed call.
@@ -1030,6 +1038,7 @@ export async function generateReviewedKnowledgeStructure(
         jsonMode: true,
         abortSignal: options.abortSignal,
         requestClass: "standard",
+        thinkingScenario: "course-planning",
         maxTransientRetries: DURABLE_GENERATION_TRANSIENT_RETRIES,
       },
     );
@@ -1066,6 +1075,7 @@ export async function generateReviewedKnowledgeStructure(
       jsonMode: true,
       abortSignal: options.abortSignal,
       requestClass: "standard",
+      thinkingScenario: "course-planning",
       maxTransientRetries: DURABLE_GENERATION_TRANSIENT_RETRIES,
     });
     const repaired = parseLLMJson<Record<string, unknown>>(repairedRaw);
@@ -1108,6 +1118,7 @@ export async function generateReviewedKnowledgeStructure(
         // This produces the complete graph, not merely a verdict. Deep
         // reasoning models need the long structured-generation budget.
         requestClass: "long-generation",
+        thinkingScenario: "course-planning",
         maxTransientRetries: DURABLE_GENERATION_TRANSIENT_RETRIES,
       });
       const parsed = parseLLMJson<Record<string, unknown>>(raw);
@@ -1184,6 +1195,7 @@ export async function generateReviewedKnowledgeStructure(
         jsonMode: true,
         abortSignal: options.abortSignal,
         requestClass: "quality-review",
+        thinkingScenario: "course-planning",
         maxTransientRetries: DURABLE_GENERATION_TRANSIENT_RETRIES,
       },
     );

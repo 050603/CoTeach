@@ -11,6 +11,7 @@ import { contentGenerationJobs } from './job-storage';
 import { fingerprintGenerationValue, fingerprintSceneOutline } from './page-checkpoints';
 import { adaptiveBranchGenerationSignature } from '@/lib/teacher/adaptive-resource-generation';
 import { buildAdaptiveBranchTeachingContext } from './adaptive-teaching-context';
+import { resolveCourseGenerationMode } from '@/lib/openmaic/generation/outline-prompt-plan';
 import { recoveryRecord } from './recovery-policy';
 import { resolveCourseGenerationPolicyPins, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 
@@ -69,7 +70,15 @@ export async function durableAdaptiveResource(course: Course, branch: AdaptiveBr
   if (typeof model !== 'string' || !model.trim()) throw strict('ADAPTIVE_RESOURCE_CONFIGURATION_REQUIRED', '个性化资源缺少已锁定的课程模型，请先确认生成配置。');
   const policyPins = resolveCourseGenerationPolicyPins(pinned as CourseGenerationPolicyPins | undefined,
     pinned ? 'saved-job' : 'new-request');
-  if (!pinned) await save('configuration', { generationModelString: model, sourceFingerprint, ...policyPins });
+  // Freeze the original course's effective mode with a new branch request.
+  // A paid historical configuration without this field retains its original
+  // input shape; never retrofit the current default into its fingerprints.
+  const savedMode = pinned?.generationMode;
+  const parentRequest = recoveryRecord(content?.request);
+  const generationMode = pinned
+    ? savedMode === 'deep-interaction' || savedMode === 'standard' ? savedMode : undefined
+    : resolveCourseGenerationMode(parentRequest);
+  if (!pinned) await save('configuration', { generationModelString: model, sourceFingerprint, ...policyPins, generationMode });
   const key = (...parts: unknown[]) => fingerprintGenerationValue(parts);
   const matches = (saved: Record<string, unknown> | undefined, outline: { id: string }, modelFingerprint: string, inputFingerprint?: string) =>
     saved && saved.pageKey === outline.id && saved.modelFingerprint === modelFingerprint && saved.inputFingerprint === inputFingerprint;
@@ -169,7 +178,7 @@ export async function durableAdaptiveResource(course: Course, branch: AdaptiveBr
     },
     onTeachingSectionCompleted: (sectionId, input, model, briefs) => save('teaching:' + sectionId, { input, model, briefs }),
   };
-  return { options, generationModelString: model, policyPins, sourceFingerprint, assertCurrent,
+  return { options, generationModelString: model, policyPins, generationMode, sourceFingerprint, assertCurrent,
     loadGenerated: async () => state.get('generated')?.value as GenerateClassroomResult | undefined,
     saveGenerated: (value: GenerateClassroomResult) => save('generated', { value }),
     loadSplit: async () => {

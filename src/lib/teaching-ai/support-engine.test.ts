@@ -77,6 +77,7 @@ describe("teaching AI support engine", () => {
     ];
     llmMock.callLLM.mockResolvedValueOnce(JSON.stringify({ dimensions: [{ dimensionId: "evidence", name: "证据质量", suggestedScore: 85, rationale: "作品已核验原始数据" }], overallComment: "证据明确" }));
     const result = await generateLiveEvaluation({ course: packageCourse, group });
+    expect(llmMock.callLLM.mock.calls.at(-1)![1]).toMatchObject({ thinkingScenario: "learning-assessment" });
     expect(result.dimensions[0]).toMatchObject({ dimensionId: "evidence", suggestedScore: 85 });
     const prompt = JSON.stringify(llmMock.callLLM.mock.calls[0]?.[0]);
     expect(prompt).toContain("已核验最新原始记录");
@@ -327,6 +328,7 @@ describe("teaching AI support engine", () => {
     }));
 
     const draft = await diagnoseGroupIdea({ course, group, tasks: [] });
+    expect(llmMock.callLLM.mock.calls.at(-1)![1]).toMatchObject({ thinkingScenario: "learning-assessment" });
 
     expect(draft.kind).toBe("idea-check");
     expect(draft.source).toBe("llm");
@@ -435,6 +437,7 @@ describe("teaching AI support engine", () => {
     }));
 
     const signals = await buildTeacherInterventionSignals(course, "group");
+    expect(llmMock.callLLM.mock.calls.at(-1)![1]).toMatchObject({ thinkingScenario: "ai-copilot" });
 
     expect(signals[0]?.groupId).toBe("g1");
     expect(signals[0]?.supportCard).toContain("10 分钟");

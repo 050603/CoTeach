@@ -105,9 +105,9 @@ it("uses confirmed class readiness in planning and invalidates cached plans when
   expect(prompt.system).toContain("Constructed examples or data must not be given a fabricated institution");
   expect(prompt.system).toContain("未启用图片或视频时不得请求对应种类");
   expect(prompt.user).toContain('"sharedContext"');
-  expect(prompt.user).toContain('"learningTask"');
+  expect(prompt.user).not.toContain('"learningTask"');
   expect(prompt.system).toContain('type=slide 的概念首次讲解页用规范名称作正式 PPT 标题');
-  expect(outputExample.sections[0].pages[0].title).toBe("slide 页用知识对象的正式标题，首次定义概念时用规范名称如项目式学习；interactive 页用具体任务名称");
+  expect(outputExample.sections[0].pages[0].title).toBe("讲授页用知识对象与本页实际解释侧面的正式标题");
   expect(prompt.user).not.toContain('"title":"学生可见标题"');
   expect(prompt.user).toContain('"taskConnection"');
   expect(prompt.user).toContain("可选最终任务情境");
@@ -121,9 +121,10 @@ it("uses confirmed class readiness in planning and invalidates cached plans when
   expect(prompt.system).toContain("供讲稿直接依据原始来源展开");
   expect(prompt.system).toContain("不要求教材定义原文上屏");
   expect(prompt.system).toContain("讲稿采用原有自然授课风格");
-  expect(prompt.system).toContain("type=slide 是讲授与示范页面，没有提交答案的入口");
-  expect(prompt.system).toContain("用具体案例展示事实、判断依据、推理过程和结论");
-  expect(prompt.user).toContain("learningTask 仅在具备实际作答控件的 interactive 页");
+  expect(prompt.system).toContain("sections[].pages 只输出完整讲授与示范的 slide");
+  expect(prompt.system).toContain("案例分析连续讲清完整情境、条件、判断依据与结论");
+  expect(prompt.system).not.toContain("留短暂思考后展开理由");
+  expect(prompt.user).toContain("讲授页的判断、步骤与案例示范在 example/concept 解释节点完整展开");
   expect(prompt.system).toContain("一个知识点可以跨多页");
   expect(prompt.system).toContain("知识点、讲授单元和 PPT 页面不是一一对应关系");
   expect(prompt.system).toContain("每个 explanationNode 用 knowledgePointIds 声明");
@@ -730,7 +731,7 @@ describe("teaching blueprint compiler", () => {
       changedConditions: ["划分单位从照片改为植物个体"],
       preservedConditions: ["照片内容和分类目标不变"],
     };
-    const blueprint = await generateTeachingBlueprint(input(), async () => JSON.stringify(candidate));
+    const blueprint = await generateTeachingBlueprint({ ...input(), generationMode: "deep-interaction" }, async () => JSON.stringify(candidate));
     const outline = teachingBlueprintToOutlines(blueprint, "使用简体中文")[0]!;
 
     expect(outline.type).toBe("interactive");
@@ -2671,6 +2672,26 @@ describe("teaching blueprint compiler", () => {
 
     expect(blueprint.sections[0]!.pages[0]!.type).toBe("slide");
     expect(ai).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps v55 source identity distinct from new v56 without changing their upfront capabilities", () => {
+    const oldInput = { ...input(), generationPolicyVersion: "course-first-pass-v55-relation-led-visual-teaching" as const };
+    const newInput = { ...oldInput, generationPolicyVersion: "course-first-pass-v56-background-case-provenance-and-inline-labels" as const };
+    const before = structuredClone(oldInput);
+    expect(teachingBlueprintInputFingerprint(newInput)).not.toBe(teachingBlueprintInputFingerprint(oldInput));
+    expect(teachingBlueprintInputFingerprint(newInput)).not.toBe(teachingBlueprintInputFingerprint(input()));
+    expect(buildTeachingBlueprintPrompt(newInput)).toEqual(buildTeachingBlueprintPrompt(oldInput));
+    expect(oldInput).toEqual(before);
+  });
+
+  it("keeps saved58 blueprint identity distinct from new59 case page planning", () => {
+    const saved = { ...input(), generationPolicyVersion: "course-first-pass-v58-teacher-explanation-and-guidance" as const };
+    const fresh = { ...saved, generationPolicyVersion: "course-first-pass-v59-ppt-case-context-planning" as const };
+    const before = structuredClone(saved);
+    expect(teachingBlueprintInputFingerprint(fresh)).not.toBe(teachingBlueprintInputFingerprint(saved));
+    expect(buildTeachingBlueprintPrompt(fresh).system).toContain("课程情境的页面职责");
+    expect(buildTeachingBlueprintPrompt(saved).system).not.toContain("课程情境的页面职责");
+    expect(saved).toEqual(before);
   });
 
   it("invalidates blueprint caches when assessment mode, time, or model-owned source input changes", () => {

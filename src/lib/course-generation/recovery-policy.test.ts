@@ -80,6 +80,35 @@ describe('durable generation recovery policy', () => {
       failureMetadata: { code, artifactId: 'page-5', stage: 'content' },
     }))).toMatchObject({ category });
   });
+  it.each(['SERVICE_BUSY', 'SERVICE_UNAVAILABLE'])(
+    'resumes assembling after %s without replacing completed authoring or media identities', (code) => {
+      // Native compilation retains the paid authoring receipt while projecting
+      // a different stage input. A stale authoring lookup must not own assembly.
+      const snapshots = saved({
+        stageAttempts: [{ schemaVersion: 1, pageKey: 'page-2', stage: 'content',
+          attemptsStarted: 1, inputFingerprint: 'before-native-compile', modelFingerprint: 'model', outlineFingerprint: 'outline' }],
+        stages: [{ schemaVersion: 1, pageKey: 'page-2', stage: 'content',
+          inputFingerprint: 'compiled-native-input', modelFingerprint: 'model', outlineFingerprint: 'outline', payload: { content: {} } }],
+        authoringResponses: [{ pageKey: 'page-2', stage: 'content', inputFingerprint: 'authoring-contract-input',
+          text: '{"retained":"paid response"}', complete: true }],
+        failureMetadata: { code, artifactId: 'page-1', stage: 'assembling' },
+      });
+      const initial = job({ error: `Speech alignment failed: ${code}` });
+      const before = JSON.stringify({ initial, snapshots });
+      const capability = planGenerationRecovery('content', initial, snapshots);
+      expect(capability).toMatchObject({ category: 'infrastructure', strategy: 'resume',
+        artifactId: 'page-1', stage: 'assembling', requestState: 'not-started' });
+      expect(JSON.stringify({ initial, snapshots })).toBe(before);
+      const continued = next(initial, snapshots, 'resume-alignment');
+      expect(planGenerationRecovery('content', continued, snapshots)).toMatchObject({ available: false, action: 'inspect' });
+    });
+  it('does not grant a content replay to an unknown provider request on service failure', () => {
+    const snapshots = attempted();
+    snapshots.failureMetadata = { code: 'SERVICE_BUSY', artifactId: 'page-2', stage: 'content' };
+    expect(planGenerationRecovery('content', job(), snapshots)).toMatchObject({
+      category: 'infrastructure', strategy: 'targeted-repair', requestState: 'unknown', stage: 'content',
+    });
+  });
   it('uses the serialized machine code before legacy message matching', () => {
     expect(classifyGenerationRecoveryFailure('OPENPBL_COURSE_GENERATION_FAILURE_V1:' + JSON.stringify({
       code: 'COURSE_GENERATION_INTERACTIVE_SOURCE_INVALID', message: 'diagram capacity failed',

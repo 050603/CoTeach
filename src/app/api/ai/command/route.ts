@@ -160,7 +160,7 @@ export async function POST(request: NextRequest) {
             { role: 'system', content: system },
             { role: 'user', content: promptInstruction },
           ],
-          { abortSignal: request.signal },
+          { abortSignal: request.signal, thinkingScenario: 'ai-copilot' },
         )) {
           generated += delta;
           writer.write({ delta, id: textId, type: 'text-delta' });

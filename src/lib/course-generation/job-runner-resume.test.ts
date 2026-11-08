@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { advanceGenerationRecovery, planGenerationRecovery, type SavedGenerationCheckpoints } from './recovery-policy';
+import type { CourseGenerationJob } from './job-storage';
 import type { Course } from '@/lib/session/types';
 import { cancelCourseGeneration, requeueCourseGenerationFromCheckpoints } from './job-runner';
 
@@ -66,6 +68,33 @@ describe('explicit checkpoint recovery lifecycle notification', () => {
       data: expect.objectContaining({ status: 'queued', activePages: [], stageProgress: [], currentStage: null,
         request: { ...failed.request, managedRecoveryCount: 0 } }),
     }));
+  });
+
+  it('keeps all paid request identities and checkpoints when alignment assembly resumes', async () => {
+    const original = { ...failed, error: 'Speech alignment service is busy.', request: {
+      ...failed.request, authoringRequestId: 'paid-authoring-request',
+    } } as unknown as CourseGenerationJob;
+    const snapshots = { pages: [{ pageKey: 'page-1', scene: { id: 'retained-page' } }],
+      stages: [{ pageKey: 'page-1', stage: 'content', inputFingerprint: 'compiled' }],
+      stageAttempts: [{ pageKey: 'page-1', stage: 'content', attemptsStarted: 1, inputFingerprint: 'source-input' }],
+      authoringResponses: [{ pageKey: 'page-1', stage: 'content', complete: true, text: 'saved paid response' }],
+      failureMetadata: { code: 'SERVICE_BUSY', artifactId: 'page-1', stage: 'assembling' },
+    } as unknown as SavedGenerationCheckpoints;
+    const capability = planGenerationRecovery('content', original, snapshots);
+    expect(capability.strategy).toBe('resume');
+    const generationRecovery = advanceGenerationRecovery(original, capability, 'resume-local-alignment');
+    const queued = { ...original, status: 'queued', version: 8 };
+    mocks.findUnique.mockResolvedValueOnce(original).mockResolvedValueOnce(queued);
+    mocks.replace.mockResolvedValue(queued);
+    await requeueCourseGenerationFromCheckpoints('course', { expectedVersion: 7,
+      regenerateFailedStages: capability.strategy === 'targeted-repair' || capability.strategy === 'alternate-generation',
+      generationRecovery });
+    const patch = mocks.replace.mock.calls[0][0];
+    expect(patch.checkpointPolicy).toEqual({ steps: [] });
+    expect(patch.data.request).toEqual({ ...original.request as object, managedRecoveryCount: 0, generationRecovery });
+    expect(patch.data.request.authoringRequestId).toBe('paid-authoring-request');
+    expect(patch.data.request).not.toHaveProperty('retryUnknownRequestId');
+    expect(mocks.checkpoints).not.toHaveBeenCalled();
   });
 
   it('does not emit a false course update when the failed/version compare-and-swap loses', async () => {

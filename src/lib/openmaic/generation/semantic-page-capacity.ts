@@ -1,6 +1,6 @@
 /** Shared visible-content contract and measured, pre-authoring page capacity. */
 import { createHash } from 'node:crypto';
-import { measureDiagramAllocations, measureNativeTableColumnLayout, type DiagramAllocation, type TextMeasure, type TextMeasureInput } from '@openmaic/generation';
+import { measureDiagramAllocations, measureNativeTableColumnLayout, validateDiagramPlan, type DiagramAllocation, type TextMeasure, type TextMeasureInput } from '@openmaic/generation';
 import type { TeachingExplanationNode, TeachingPresentationItem } from '@/lib/session/types';
 import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import { measureAuthoredSlideText, isSpatialMeasurementUnavailableError } from './slide-spatial-measurement';
@@ -408,7 +408,7 @@ function semanticGroups(outline: SceneOutline, sourcePageId: string, nodes: read
   const sequenceLabels = sourceSteps?.length
     ? sourceSteps.map((step) => sourceSequenceLabelKey(step.label))
     : relationship && ['sequence', 'process'].includes(relationship.kind)
-      ? relationship.readingOrder.map(normalizedClaim).filter(Boolean) : [];
+      ? (relationship.readingOrder ?? []).map(normalizedClaim).filter(Boolean) : [];
   const hasWholeSequence = (text: string): boolean => {
     if (sequenceLabels.length < 2 || new Set(sequenceLabels).size !== sequenceLabels.length) return false;
     const normalized = sourceSteps?.length ? compactSourceSequenceText(text) : normalizedClaim(text);
@@ -986,8 +986,17 @@ export async function evaluateSemanticPageCapacity(
   options: SemanticPageCapacityOptions = {},
 ): Promise<SemanticPageCapacityAssessment> {
   const measurementNotes: string[] = [];
+  const displayGroups = outline.displayGroups ?? outline.teachingBrief?.teachingPlan?.displayGroups;
+  // An explicit empty body is a complete diagram page, not permission to
+  // reconstruct display prose from its description or continuous manuscript.
+  const diagramOnlyDisplay = options.adoptedDisplayText === 'references-v1'
+    && Array.isArray(displayGroups) && displayGroups.length === 0;
+  if (diagramOnlyDisplay) {
+    if (!outline.visualIntent?.diagram) throw new Error('空展示正文需要完整可执行的关系图');
+    validateDiagramPlan(outline.visualIntent.diagram, outline.id);
+  }
   const annotation = outline.visualIntent?.diagram?.annotation?.trim();
-  if (annotation && options.useRestoredNativeDisplay?.(outline)) {
+  if (annotation && !diagramOnlyDisplay && options.useRestoredNativeDisplay?.(outline)) {
     const plan = outline.teachingBrief?.teachingPlan;
     const selectedDisplay = plan?.presentationItems?.length ? plan.presentationItems.map((item) => item.text)
       : plan?.presentationContent?.length ? plan.presentationContent : outline.keyPoints;
@@ -1014,7 +1023,7 @@ export async function evaluateSemanticPageCapacity(
   }
   const sourcePageId = options.sourcePageId ?? outline.spatialParentId ?? outline.id;
   const referenceDisplay = options.adoptedDisplayText === 'references-v1'
-    && Boolean((outline.displayGroups ?? outline.teachingBrief?.teachingPlan?.displayGroups)?.length);
+    && (diagramOnlyDisplay || Boolean(displayGroups?.length));
   const groups = semanticGroups(outline, sourcePageId, options.explanationNodes ?? [], options.resourceSequences, referenceDisplay);
   const base = { schemaVersion: 1 as const, planningVersion: referenceDisplay
     ? ADOPTED_REFERENCE_PAGE_CAPACITY_VERSION : SEMANTIC_PAGE_CAPACITY_VERSION,

@@ -1,4 +1,5 @@
 import type { AuthoringSourceBinding } from './knowledge-authoring';
+import { selectGenerationReferenceSources, type ReferenceMaterial, type ReferenceSourceBlock } from './reference-source-context';
 
 export type SpokenSourceBlock = {
   id: string;
@@ -107,5 +108,60 @@ export function createSpokenSourceResolver(
     }
     onNormalization?.({ ref, resolvedCanonicalIds: [...new Set(matches.map((block) => block.id))] });
     return bindings(matches);
+  };
+}
+
+/** Additional reference paragraphs have their own document/content identity.
+ * Verify only exact IDs in the immutable request; never manufacture a textbook
+ * binding or reopen an unsent paragraph because its document is available. */
+export function createSpokenReferenceResolver(
+  materials: readonly ReferenceMaterial[],
+  sentReferences: unknown,
+  originalBlocks: readonly Pick<SpokenSourceBlock, 'id' | 'text'>[],
+): (ref: string) => ReferenceSourceBlock | undefined {
+  const references = new Map<string, Record<string, unknown>[]>();
+  for (const value of Array.isArray(sentReferences) ? sentReferences : []) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
+    const record = value as Record<string, unknown>;
+    if (!nonempty(record.id)) continue;
+    references.set(record.id, [...(references.get(record.id) ?? []), record]);
+  }
+  const originals = new Map<string, string[]>();
+  for (const block of originalBlocks) originals.set(block.id, [...(originals.get(block.id) ?? []), block.text]);
+  const resolved = new Map<string, ReferenceSourceBlock>();
+  const oneReference = (id: string): Record<string, unknown> | undefined => {
+    const matches = references.get(id);
+    if (!matches) return undefined;
+    if (new Set(matches.map((value) => JSON.stringify(value))).size !== 1) {
+      throw new Error(`已发送参考资料原段身份存在歧义：${id}`);
+    }
+    return matches[0];
+  };
+  const sentText = (id: string, visited = new Set<string>()): string => {
+    if (visited.has(id)) throw new Error(`已发送参考资料原段回指循环：${id}`);
+    visited.add(id);
+    const sourceTexts = originals.get(id);
+    if (sourceTexts) {
+      if (new Set(sourceTexts).size !== 1 || !nonempty(sourceTexts[0])) throw new Error(`已发送原文正文身份存在歧义：${id}`);
+      return sourceTexts[0]!;
+    }
+    const reference = oneReference(id);
+    if (reference && nonempty(reference.text)) return reference.text;
+    if (reference && nonempty(reference.textRef)) return sentText(reference.textRef, visited);
+    throw new Error(`已发送参考资料原段缺少实际正文：${id}`);
+  };
+  return (ref) => {
+    const sent = oneReference(ref);
+    if (!sent) return undefined;
+    if (resolved.has(ref)) return resolved.get(ref);
+    const originals = selectGenerationReferenceSources(materials, { sourceBlockIds: [ref] }).blocks;
+    if (originals.length !== 1) throw new Error(`参考资料原段身份存在歧义：${ref}`);
+    const original = originals[0]!;
+    if (sent.documentId !== original.documentId || sent.documentFingerprint !== original.documentFingerprint
+      || sentText(ref) !== original.text) {
+      throw new Error(`参考资料原段与已发送来源身份或正文不一致：${ref}`);
+    }
+    resolved.set(ref, original);
+    return original;
   };
 }

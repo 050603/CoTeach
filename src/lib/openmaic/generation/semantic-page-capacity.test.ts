@@ -21,6 +21,86 @@ function outline(keyPoints: string[], patch: Partial<SceneOutline> = {}): SceneO
 }
 
 describe('semantic page capacity', () => {
+  it.each([false, true])('measures an explicit diagram-only page without importing speech or description (annotation: %s)', async (annotated) => {
+    const annotation = '分类维度不同，同一对象可以同时满足两类。';
+    const diagram: NonNullable<SceneOutline['visualIntent']>['diagram'] = {
+      topology: 'graph', nodes: [{ id: 'object', label: '同一个三角形' },
+        { id: 'sides', label: '等腰三角形' }, { id: 'angles', label: '直角三角形' }],
+      edges: [{ from: 'object', to: 'sides', label: '按边分类' }, { from: 'object', to: 'angles', label: '按角分类' }],
+      ...(annotated ? { annotation } : {}),
+    };
+    const speech = '两边相等且有一个直角，所以它同时符合两种分类。完整口头推理不得补到画面。';
+    const page = outline([], { title: '同一对象，不同分类维度', description: '这段页面规划不是实际展示正文',
+      displayGroups: [], visualIntent: { representation: 'native-diagram', observationGoal: '检查不同分类依据', diagram },
+      teachingBrief: { schemaVersion: 1, explanation: speech, examples: [], conditions: [], evidence: [], assessmentFocus: '',
+        manuscript: { sectionId: 'section', segmentIds: ['s1'] },
+        teachingPlan: { purpose: '', priorKnowledge: '', newContent: '', learnerQuestion: '', reasoningSteps: [],
+          takeaway: '', visibleContent: [speech], narrationFocus: [speech], introduces: ['s1'] } } });
+    const original = structuredClone(page);
+    const measured = vi.fn(measure);
+    const result = await evaluateSemanticPageCapacity(page, { measure: measured, adoptedDisplayText: 'references-v1',
+      useReferenceLectureTypography: () => true, useRestoredNativeDisplay: () => true,
+      explanationNodes: [{ id: 's1', kind: 'concept', content: speech, prerequisiteNodeIds: [], knowledgePointIds: ['k1'], provenance: 'derived' }] });
+    expect(result.planningVersion).toBe('semantic-page-capacity-v5-adopted-references');
+    expect(result.decision).toBe('fits');
+    expect(result.groups).toHaveLength(1);
+    expect(result.groups[0]).toMatchObject({ kind: 'diagram', visibleText: annotated ? annotation : '',
+      sourceNodeIds: ['s1'], narrationExpansion: [] });
+    expect(result.selectedLayout?.availableHeight).toBe(512.5 - 50 - result.titleHeight! - 8);
+    const measurements = measured.mock.calls.map(([input]) => input);
+    for (const text of [...diagram.nodes.map((node) => node.label), ...diagram.edges!.map((edge) => edge.label!),
+      ...(annotated ? [annotation] : [])]) expect(measurements.some((input) => input.text === text)).toBe(true);
+    expect(measurements.some((input) => input.text === speech || input.text === page.description)).toBe(false);
+    expect(result.measurementNotes).toBeUndefined();
+    expect(page).toEqual(original);
+  });
+
+  it.each(['missing', 'unknown-endpoint', 'no-edges'] as const)('does not exempt an empty body with a %s diagram', async (kind) => {
+    const page = outline([], { displayGroups: [], visualIntent: { representation: 'native-diagram', observationGoal: '',
+      ...(kind === 'missing' ? {} : { diagram: { topology: 'graph',
+        nodes: [{ id: 'a', label: '甲' }, { id: 'b', label: '乙' }],
+        edges: kind === 'no-edges' ? [] : [{ from: 'a', to: 'unknown' }] } }) } });
+    const measured = vi.fn(measure);
+    await expect(evaluateSemanticPageCapacity(page, { measure: measured, adoptedDisplayText: 'references-v1' })).rejects.toThrow();
+    expect(measured).not.toHaveBeenCalled();
+  });
+
+  it.each(['process', 'sequence'] as const)('measures a complete %s graph when optional readingOrder is absent', async (kind) => {
+    const statement = '行动改变状态后，下一轮依据新状态选择。';
+    const diagram = { topology: 'graph' as const,
+      nodes: [{ id: 'state', label: '当前状态' }, { id: 'action', label: '选择行动' }, { id: 'next', label: '后续状态' }],
+      edges: [{ from: 'state', to: 'action', label: '依据状态' }, { from: 'action', to: 'next', label: '改变状态' }] };
+    const page = outline([statement], { displayGroups: [{ kind: 'statement', text: statement }],
+      visualIntent: { representation: 'native-diagram', observationGoal: '观察状态变化', diagram },
+      teachingBrief: { schemaVersion: 1, explanation: '保留完整口播，不能反填成显示正文。',
+        examples: [], conditions: [], evidence: [], assessmentFocus: '', manuscript: { sectionId: 'section', segmentIds: ['s1'] },
+        teachingPlan: { purpose: '', priorKnowledge: '', newContent: '', learnerQuestion: '', reasoningSteps: [],
+          takeaway: '', visibleContent: [statement], narrationFocus: [],
+          visualRelationship: { kind, preferredForm: 'diagram', description: '观察完整真实路径', readingOrder: [], diagram } } } });
+    const options = { measure, adoptedDisplayText: 'references-v1' as const, useReferenceLectureTypography: () => true };
+    const expected = await evaluateSemanticPageCapacity(page, options);
+    // Saved source-authored pages may omit this optional reading hint. The
+    // graph still owns all explicit relationships, regardless of node order.
+    Reflect.deleteProperty(page.teachingBrief!.teachingPlan!.visualRelationship!, 'readingOrder');
+    const before = structuredClone(page), measured = vi.fn(measure);
+    const result = await evaluateSemanticPageCapacity(page, { ...options, measure: measured });
+    expect(result).toEqual(expected);
+    expect(result.decision).toBe('fits');
+    expect(result.groups.filter((group) => group.kind === 'text').map((group) => group.visibleText)).toEqual([statement]);
+    expect(result.groups.filter((group) => group.kind === 'diagram')).toHaveLength(1);
+    for (const label of [...diagram.nodes.map((node) => node.label), ...diagram.edges.map((edge) => edge.label)]) {
+      expect(measured.mock.calls.some(([input]) => input.text === label)).toBe(true);
+    }
+    expect(page).toEqual(before);
+    const overflow = structuredClone(page);
+    overflow.displayGroups = [{ kind: 'statement', text: statement.repeat(100) }];
+    overflow.keyPoints = [statement.repeat(100)];
+    const overloaded = await evaluateSemanticPageCapacity(overflow, options);
+    expect(overloaded.decision).toBe('page-overflow');
+    expect(overloaded.groups.find((group) => group.kind === 'text')?.visibleText).toBe(statement.repeat(100));
+    expect(overloaded.groups.filter((group) => group.kind === 'diagram')).toHaveLength(1);
+  });
+
   it('uses the real native8 safe region without a second unexecuted bottom reserve, preserving the legacy allowance', async () => {
     const page = outline(['完整采用的正文'], { title: '标题', displayGroups: [{ kind: 'statement', text: '完整采用的正文' }] });
     const measured: TextMeasure = async ({ text }) => ({ naturalWidth: 200,

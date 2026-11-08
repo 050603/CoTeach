@@ -347,6 +347,7 @@ function knowledgeSourceListContext(snapshot?: CourseEvidenceSnapshot): string {
 }
 
 export function buildKnowledgeGraphPrompt(input: GenerateInput, context?: {
+  sectionNamingPolicy?: 'concise-knowledge-topics-v1';
   pblOutline?: string;
   teacherRequiredKnowledgePoints?: string[];
   teacherKnowledgePoints?: Array<{ id: string; name: string; description: string; groupId?: string; groupName?: string;
@@ -402,6 +403,9 @@ export function buildKnowledgeGraphPrompt(input: GenerateInput, context?: {
   );
   const textbookEvidence = formatCourseEvidenceContext(context?.textbookEvidence, { deduplicateItems: true });
   const sourceLists = knowledgeSourceListContext(context?.textbookEvidence);
+  const sectionNamingRule = context?.sectionNamingPolicy === 'concise-knowledge-topics-v1'
+    ? '\n小节命名职责：groupName 会直接作为时长规划、课程目录和后续小节的名称，使用简洁、规范的知识主题名称，准确概括组内主要概念、关系、方法或应用重点。小节名称不用“是什么、为什么、如何、怎样、能否”等设问句式，不写课堂导入问句、目标表现句或口号；同一分组使用同一个主题名。名称的职责是让学生看清本节学什么，真实的问题分析与探究任务仍按原教学范围保留。name 使用明确的知识点名称，教师明确要求保留的精确 name 与严谨术语继续保留；来源篇章的原始标题留在来源证据中，不把来源的设问标题机械变成本课小节名。依据实际知识概括命名，不机械删除问号，不按固定字数截短，不因精炼名称删改教学内容、必要限定或来源身份。'
+    : '';
   const textbookDriven = Boolean(context?.textbookEvidence?.items.length);
   const originalConceptContextRule = textbookDriven
     ? "completeSourceBlocks 中的 source 保留完整原段自己的真实章节、版本和位置。子章节的概念要素、特征或流程可能依赖父章节直接引言给出的整体概念：分别依据这些原段建立整个理论、模式或方法与其组成要素的含义，不能拿‘在某方法中，某要素指……’替代整个方法的定义。父引言仅补全当前已采用段落的上位语境，不把兄弟章节或整章内容都扩为本课责任；保留原证据 ID 引用，并按各段自己的位置判断真正的知识关系。备课或设计自查是教师选择课堂模式与活动的依据，不能把其步骤填作学生课堂实施顺序或所选模式。"
@@ -446,7 +450,7 @@ ${stageList}
 	1. 先核对教学责任和理解需求，再给参考容量估计和知识图。${sourceScopeRule} 以学习者基础、知识关系和理解难点决定解释深度、分组方式、哪些相关点共用一个讲授单元或页面，以及是否增加真正必要的桥接或拓展节点；时间仅供参考，不用于删减理解责任。当前 ${constraints.recommendedKnowledgePointRange.min}-${constraints.recommendedKnowledgePointRange.max} 仅供没有结构化教学职责目录时估计独立目标容量，不是已确认知识点的数量上限。不得按知识点数量机械平均分钟，也不得以“每点给一个定义和例子”冒充讲清；保留已确认范围，超时如实估计，不以压缩案例或解释换取名义达标。
 	2. ${textbookDriven ? "已选择永久教材：按教材概念体系组织本课 knowledgePoints，允许把一个上游知识责任拆成多个教材节点，也允许一个教材节点覆盖多个上游责任。每个课程节点通过 sourceKnowledgePointIds 保留全部对应的上游 ID，并通过 evidenceItemIds 只引用上面提供的合法教材证据 ID；全部上游责任必须至少被一个本课节点映射。无法获得教材支持的内容必须明确作为 AI 补充，不得伪造教材出处。每项填写 teachingDepth（detailed|brief|extension）。" : "knowledgePoints 至少逐项包含教学职责目录和教师明确指定项。教学职责条目必须保留精确 id、name；来源 groupId/groupName 只用于追溯原目录，本课 groupId/groupName 可按教材或教学逻辑重新划分；每个来源条目的 sourceKnowledgePointIds 只填写它自己的来源 ID。教师指定项必须以完全相同的 name 分别保留。"} 每项填写 description、masteryBoundary 和 objectiveIndexes。masteryBoundary 表示完成本课后应达到的表现，不表示学生课前已经具备，也不得据此在课程前段直接使用后续待授概念。
 	2a. 知识结构先表达学科理解本身，再表达真实存在的应用迁移。驱动问题、最终成果和资料中的“任务关联”不自动成为每个节点的 masteryBoundary、groupName 或关系边；不能因为某知识将来可用于成果制作，就把它和最终任务强行合组或为它编造 application/transfer 边。只有当前知识目标本身要求任务应用，或存在可解释的真实迁移关系时才建立连接。
-3. 每个本课 knowledgePoint 必须填写 groupId 和 groupName，它们表示课堂小节的边界，组内知识点按可教学顺序连续排列。依据本课目标、学情与理解关系决定分组，教材章节层级可提供组织参考，多教材可以比较或综合，不要求复刻某本书的章节划分；教材末级标题仅列出原理、机制或步骤时，不机械地各立一节。教材只覆盖部分内容时，其余内容按教学逻辑分组，不虚构教材归属。围绕一个完整的概念、问题或技能，把定义、原理、机制、步骤和必要应用组织成连续的理解目标；只有后续内容具有可独立学习和检验的目标，才另开小节；一般关联或先修关系本身不足以合节。小节不设分钟、PPT 页数或知识点数量上限；完整教学可超出参考总课时，实际需要更多时间时如实估计。
+3. 每个本课 knowledgePoint 必须填写 groupId 和 groupName，它们表示课堂小节的边界，组内知识点按可教学顺序连续排列。依据本课目标、学情与理解关系决定分组，教材章节层级可提供组织参考，多教材可以比较或综合，不要求复刻某本书的章节划分；教材末级标题仅列出原理、机制或步骤时，不机械地各立一节。教材只覆盖部分内容时，其余内容按教学逻辑分组，不虚构教材归属。围绕一个完整的概念、问题或技能，把定义、原理、机制、步骤和必要应用组织成连续的理解目标；只有后续内容具有可独立学习和检验的目标，才另开小节；一般关联或先修关系本身不足以合节。小节不设分钟、PPT 页数或知识点数量上限；完整教学可超出参考总课时，实际需要更多时间时如实估计。${sectionNamingRule}
 4. 返回 knowledgeScopePlan 的范围理由 rationale，说明课程目标、学情与真实先备怎样支持实际教学路径；无需填写偏离教材顺序的 teachingOrderAdjustments。由 knowledgePoints 数组顺序表达实际计划，真正必要的知识依赖在图中说明。反向来源列表与处置状态由系统从 sourceKnowledgePointIds 派生，不输出 decisions。已确认教学职责项不得标为 embedded 或 deferred。
 5. knowledgeGraph.nodes 只输出 instructionalRole=prerequisite 的真实课前先修节点；本课节点由系统从 knowledgePoints 派生，边仍可引用本课 ID。先修节点不进入 knowledgePoints，不占用本课知识点数量，也不成为课后达标测目标。数量与时间遵循当前课程动态入口策略：${formatCourseEntryPolicy(entryPolicy)}。
 6. 本平台主要服务小学、初中、高中学生，也覆盖大学学习者。“知识启蒙”不代表课程主题没有前序知识。先按学段定位，再反推缺失会直接阻断本课目标的具体先修能力；填写 priorKnowledgeEvidence 和 diagnosticBoundary。高中自然语言处理等较深主题需要按实际目标核对训练集、验证集、测试集等真实前序概念，但不得机械照抄示例。不得虚构具体文件条款。

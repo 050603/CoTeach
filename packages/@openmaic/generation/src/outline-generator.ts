@@ -16,7 +16,7 @@ import { uniquifyMediaElementIds } from './outline-media.js';
 import type { ImageMapping, PdfImage, SceneOutline, UserRequirements } from './outline-types.js';
 import type { AICallFn, GenerationResult } from './pipeline-types.js';
 import { DIAGRAM_AUTHORING_CONTRACT } from './diagram-compiler.js';
-import { buildPrompt, PROMPT_IDS } from './prompts/index.js';
+import { buildPrompt, loadSnippet, PROMPT_IDS } from './prompts/index.js';
 
 export const DEFAULT_LANGUAGE_DIRECTIVE =
   'Teach in the language that matches the user requirement.';
@@ -99,7 +99,16 @@ export function buildOutlinePrompt(
   const mediaEnabled = imageEnabled || videoEnabled;
   const hasSourceImages = (pdfImages?.length ?? 0) > 0;
 
-  const prompts = buildPrompt(PROMPT_IDS.REQUIREMENTS_TO_OUTLINES, {
+  const prompts = buildPrompt(requirements.interactionPlanningMode
+    ? PROMPT_IDS.REQUIREMENTS_TO_OUTLINES_CAPABILITIES : PROMPT_IDS.REQUIREMENTS_TO_OUTLINES, {
+    upfrontPlanning: !!requirements.interactionPlanningMode,
+    interactiveSceneCountGuidance: requirements.interactionPlanningMode
+      ? 'Choose operations only when they add learning value; no fixed count or widget quota applies'
+      : 'Limit to **1-2 interactive scenes per course** (they are resource-intensive)',
+    lecturePlanning: requirements.interactionPlanningMode === 'lecture',
+    operationPlanning: requirements.interactionPlanningMode !== 'lecture',
+    legacyOperationPlanning: !requirements.interactionPlanningMode,
+    upfrontOperationPlanning: requirements.interactionPlanningMode === 'deep',
     requirement: requirements.requirement,
     pdfContent: pdfText ? pdfText.substring(0, MAX_PDF_CONTENT_CHARS) : 'None',
     availableImages: availableImagesText,
@@ -115,6 +124,7 @@ export function buildOutlinePrompt(
   if (!prompts) {
     throw new Error('Prompt template not found');
   }
+  if (requirements.lectureOnlyMode && !requirements.interactionPlanningMode) prompts.system += `\n\n${loadSnippet('lecture-only-outline-policy')}`;
 
   return context.diagramContract === 'explicit-graph-v1'
     ? { ...prompts, system: prompts.system.replace(/^- `diagram` \(optional, for a native process or relationship diagram\):.*$/mu,

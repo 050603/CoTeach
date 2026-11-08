@@ -3,6 +3,34 @@ import { describe, expect, test } from 'vitest';
 import { buildOutlinePrompt } from '@openmaic/generation';
 
 describe('buildOutlinePrompt golden output', () => {
+  test('opts into lecture-only authoring without changing the saved ordinary prompt', () => {
+    const saved = buildOutlinePrompt({ requirement: '案例讲解' });
+    const current = buildOutlinePrompt({ requirement: '案例讲解', lectureOnlyMode: true });
+    expect(current.user).toBe(saved.user);
+    expect(current.system).toContain(saved.system);
+    expect(current.system).toContain('do not output `interactive` scenes');
+    expect(saved.system).not.toContain('Lecture-only capability');
+  });
+  test('selects lecture vocabulary and example before authoring, without conflicting operation guidance', () => {
+    const prompt = buildOutlinePrompt({ requirement: '解释弹道运动并展示真实案例', interactionPlanningMode: 'lecture' });
+    expect(prompt.system).toContain('complete lesson');
+    expect(prompt.system).toContain('source facts, reasoning, practical methods and boundaries');
+    expect(prompt.system).not.toContain('Interactive Scene Guidelines');
+    expect(prompt.system).not.toContain('"type": "interactive"');
+    expect(prompt.system).not.toContain('widgetOutline');
+    expect(prompt.system).not.toContain('1-2 interactive scenes');
+    expect(prompt.user).toContain('"slide" | "quiz"');
+    expect(prompt.user).not.toContain('"slide" | "quiz" | "interactive"');
+    expect(`${prompt.system}${prompt.user}`).not.toMatch(/\{\{(?:#if|\/if)/);
+  });
+
+  test('current deep capability chooses operations by value without a fixed quota', () => {
+    const prompt = buildOutlinePrompt({ requirement: '解释弹道运动', interactionPlanningMode: 'deep' });
+    expect(prompt.system).toContain('Interactive Scene Guidelines');
+    expect(prompt.system).toContain('Choose operations only when they add learning value');
+    expect(prompt.system).not.toContain('1-2 interactive scenes');
+    expect(prompt.system).not.toContain('max 1-2 per course');
+  });
   test('plans formal knowledge headings on the first outline pass', () => {
     const prompt = buildOutlinePrompt({ requirement: '设计一节教学目标分类课' });
 

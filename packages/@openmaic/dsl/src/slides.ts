@@ -1028,7 +1028,7 @@ export interface SlideContentBinding {
  * frames; each region frame selects its own visible elements. */
 export interface RelationshipPresentation {
   version: 'relationship-presentation-v1';
-  layoutVersion: 'measured-relations-v1' | 'measured-relations-v2' | 'measured-relations-v3' | 'measured-relations-v4' | 'measured-relations-v5' | 'measured-relations-v6';
+  layoutVersion: 'measured-relations-v1' | 'measured-relations-v2' | 'measured-relations-v3' | 'measured-relations-v4' | 'measured-relations-v5' | 'measured-relations-v6' | 'measured-relations-v7' | 'measured-relations-v8';
   validation?: { status: 'needs-review'; diagnostics: string[] };
   regions: Array<{
     id: string;

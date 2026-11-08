@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
         content: `以下是服务端统一的学生对话质量规则，其优先级高于请求中附带的角色描述：\n${STUDENT_CONVERSATION_PROMPT_CONTRACT}`,
       },
       ...body.messages,
-    ], { abortSignal: req.signal });
+    ], { abortSignal: req.signal, thinkingScenario: "classroom-interaction" });
     return Response.json({ reply: reply ?? "" });
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);

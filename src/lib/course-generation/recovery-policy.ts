@@ -60,7 +60,7 @@ function failureCategoryFromCode(code: unknown): GenerationFailureCategory | und
   if (code === 'COURSE_GENERATION_INTERACTIVE_SOURCE_INVALID') return 'interactive';
   if (/^(?:LLM_STREAM_(?:INCOMPLETE|TRUNCATED)|INVALID_GENERATED_CONTENT|INVALID_CONTENT)$/u.test(code)) return 'invalid-output';
   if (/^(?:LLM_RETRY_BUDGET_EXHAUSTED|GENERATION_RECOVERY_BUDGET_EXHAUSTED|REVIEW_AUTHORING_RESULT_UNKNOWN)$/u.test(code)) return 'unknown-result';
-  if (/^(?:COURSE_GENERATION_PROMPT_UNAVAILABLE|LLM_(?:STREAM_IDLE_TIMEOUT|REQUEST_TIMEOUT|EXECUTION_BUDGET_EXCEEDED)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|P1001|P1002|P2024)$/u.test(code)) return 'infrastructure';
+  if (/^(?:SERVICE_BUSY|SERVICE_UNAVAILABLE|COURSE_GENERATION_PROMPT_UNAVAILABLE|LLM_(?:STREAM_IDLE_TIMEOUT|REQUEST_TIMEOUT|EXECUTION_BUDGET_EXCEEDED)|ECONNRESET|ECONNREFUSED|ETIMEDOUT|P1001|P1002|P2024)$/u.test(code)) return 'infrastructure';
 }
 
 export function classifyGenerationRecoveryFailure(error: string | null, code?: unknown): GenerationFailureCategory {
@@ -159,6 +159,15 @@ export function planGenerationRecovery(kind: 'design' | 'content', job: CourseGe
   if (kind === 'content' && typeof metadata.artifactId === 'string') {
     target.artifactId = metadata.artifactId;
     target.stage = metadata.stage === 'diagram' ? 'content' : typeof metadata.stage === 'string' ? metadata.stage : target.stage;
+    // Speech alignment runs after authoring. Older native-content attempts may
+    // have a pre-compilation input hash; they do not turn this local service
+    // failure into permission to replace a paid content request. Retain every
+    // checkpoint and let the existing media request identities guard resume.
+    if (metadata.stage === 'assembling'
+      && (metadata.code === 'SERVICE_BUSY' || metadata.code === 'SERVICE_UNAVAILABLE')) {
+      target.response = {};
+      target.started = false;
+    }
   }
   const source = generationRecoverySourceFingerprint(job.request);
   const cycleId = fingerprintGenerationValue({ kind, source, artifactId: target.artifactId, stage: target.stage });

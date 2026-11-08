@@ -13,7 +13,7 @@ import { modelProviderIdentity } from './model-provider-identity';
 import { createLogger } from '@openmaic/lib/logger';
 import { PROVIDERS } from './providers';
 import { thinkingContext } from './thinking-context';
-import { getModelMetadataKey } from './model-metadata';
+import { getCatalogThinkingCapability, getModelMetadataKey } from './model-metadata';
 import { getCanonicalModelId } from './model-aliases';
 import type { ThinkingCapability, ThinkingConfig } from '@openmaic/lib/types/provider';
 import {
@@ -198,8 +198,9 @@ function buildThinkingProviderOptions(
   const info = providerId
     ? MODEL_THINKING_MAP.get(getModelMetadataKey(providerId, lookupModelId))
     : UNIQUE_MODEL_THINKING_MAP.get(lookupModelId);
-  if (!info?.thinking) return undefined; // model has no thinking capability
-  const thinking = info.thinking;
+  const thinking = info?.thinking
+    ?? (providerId ? getCatalogThinkingCapability(providerId, lookupModelId) : undefined);
+  if (!thinking) return undefined;
   if (thinking.control === 'none') return undefined;
 
   const mode = getThinkingMode(config);

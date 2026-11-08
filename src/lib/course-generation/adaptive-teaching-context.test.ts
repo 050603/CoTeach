@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AdaptiveBranchOutline, AdaptiveLearningPlan, Course } from '@/lib/session/types';
-import { buildAdaptiveBranchTeachingContext } from './adaptive-teaching-context';
+import { buildAdaptiveBranchTeachingContext, buildAdaptiveBranchSceneOutline } from './adaptive-teaching-context';
 import { formatTeachingConstraintsForPrompt } from '@/lib/openmaic/pedagogy/teaching-constraints';
 import type { TeachingAnimationPolicy } from '@/lib/openmaic/teaching-animation/policy';
 
@@ -26,6 +26,36 @@ const plan = {
 } as unknown as AdaptiveLearningPlan;
 
 describe('adaptive branch teaching context', () => {
+  it.each(['standard', 'deep-interaction', undefined] as const)('preserves confirmed facts and selected mode %s before branch authoring', generationMode => {
+    const interactive = { ...branch, sceneType: 'interactive' as const };
+    const before = structuredClone(interactive);
+    const context = buildAdaptiveBranchTeachingContext(course, interactive, plan, generationMode);
+    const page = buildAdaptiveBranchSceneOutline(interactive, context);
+    expect(page.type).toBe(generationMode === 'standard' ? 'slide' : 'interactive');
+    expect(page).toMatchObject({ description: branch.objective, teachingObjective: branch.objective,
+      keyPoints: branch.keyPoints, knowledgePointIds: ['test'], targetDurationSec: 120 });
+    if (generationMode === 'deep-interaction') {
+      expect(context.generationMode).toBe(generationMode);
+      expect(page.widgetOutline).toEqual({ concept: branch.title, task: branch.objective,
+        knowledgePoints: branch.keyPoints, generationGuidance: branch.generationGuidance });
+      expect(context.requirement).toContain('没有固定数量或类型配额');
+    } else {
+      expect(page).not.toHaveProperty('widgetOutline');
+      expect(page).not.toHaveProperty('widgetType');
+      if (generationMode) expect(context.requirement).toContain('此阶段直接设计可讲清的课程');
+      else {
+        expect(context).not.toHaveProperty('generationMode');
+        expect(context.requirement).not.toContain('上游教学合同');
+      }
+    }
+    expect(interactive).toEqual(before);
+  });
+  it('does not turn a confirmed demonstration into an operation even in deep mode', () => {
+    const context = buildAdaptiveBranchTeachingContext(course, branch, plan, 'deep-interaction');
+    expect(buildAdaptiveBranchSceneOutline(branch, context)).toMatchObject({ type: 'slide', resourceTypes: ['ppt'] });
+    expect(buildAdaptiveBranchSceneOutline(branch, context)).not.toHaveProperty('widgetOutline');
+  });
+
   it.each([undefined, 'planned-first-pass-v1', 'planned-first-pass-v2', 'planned-ppt-routing-v1'] as const)('inherits only the parent course authoring version %s for adaptive resources', (teachingAnimationAuthoringVersion) => {
     const pinnedCourse: Course = { ...course, content: { ...course.content,
       classroomGenerationRun: { scope: 'full-course', status: 'completed', generatedOutlineIds: ['main'],

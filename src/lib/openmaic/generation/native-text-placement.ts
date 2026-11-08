@@ -36,7 +36,7 @@ function declaredPairs(outline: SceneOutline, points: readonly AuthoringContentI
   // Reading order alone never establishes cause, hierarchy, branch or adjacency.
   // Only an explicit simple teaching sequence/process may connect adjacent terms.
   if (!relation || !['sequence', 'process'].includes(relation.kind) || relation.diagram) return [];
-  const refs = relation.readingOrder.map((term) => {
+  const refs = (relation.readingOrder ?? []).map((term) => {
     const exact = points.filter((point) => point.id === term || point.text === term
       || point.text.split(/[：:]/u)[0]?.trim() === term.trim());
     return exact.length === 1 ? exact[0]!.id : undefined;
@@ -72,7 +72,7 @@ export function nativeTextRelationCaption(outline: SceneOutline, points: readonl
     };
     if (!completeChain(`从${labels.join('到')}`, '到')
       && !completeChain(labels.join('→'), '→') && !completeChain(labels.join('->'), '->')) continue;
-    const knownOrder = relation.readingOrder.map((term) => labels.indexOf(term.trim())).filter((index) => index >= 0);
+    const knownOrder = (relation.readingOrder ?? []).map((term) => labels.indexOf(term.trim())).filter((index) => index >= 0);
     if (knownOrder.some((index, order) => order > 0 && index <= knownOrder[order - 1]!)) continue;
     return { ref: point.id, text: point.text };
   }

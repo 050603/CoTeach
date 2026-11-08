@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Prisma } from '@prisma/client';
 import type { Course } from '@/lib/session/types';
 import type { Scene } from '@/lib/openmaic/types/stage';
 import type { CourseGenerationJob } from './job-storage';
@@ -94,6 +95,29 @@ beforeEach(() => {
   mocks.poster.mockReset().mockResolvedValue({ elements: [{ id: 'new-final-frame', type: 'image',
     src: '/new-final-frame.png', left: 0, top: 0, width: 1000, height: 562.5, rotate: 0, fixedRatio: true }] });
 });
+describe('teacher explanation guidance during isolated resource recovery', () => {
+  it.each([undefined, 'course-first-pass-v57-continuous-lecture-and-whole-page-authoring',
+    'course-first-pass-v58-teacher-explanation-and-guidance', 'course-first-pass-v59-ppt-case-context-planning'] as const)(
+    'retains saved narration and applies only the pinned guidance contract: %s', async generationPolicyVersion => {
+      mocks.job.request = { ...mocks.job.request as Prisma.JsonObject,
+        ...(generationPolicyVersion ? { generationPolicyVersion } : {}) };
+      const original = structuredClone(mocks.classroom);
+      const author = vi.spyOn(manuscriptVisualActions, 'generateManuscriptVisualActions').mockImplementationOnce(async input => {
+        expect(input.teacherExplanationGuidance).toBe(generationPolicyVersion === 'course-first-pass-v58-teacher-explanation-and-guidance'
+          || generationPolicyVersion === 'course-first-pass-v59-ppt-case-context-planning' ? true : undefined);
+        expect(input.narration.segments.map(segment => ({ id: segment.id, text: segment.text })))
+          .toEqual([{ id: 'speech', text }]);
+        throw new Error('guidance-contract-observed');
+      });
+      try {
+        await expect(runTeachingAnimationResourceRepair(await queued(), new AbortController().signal))
+          .rejects.toThrow('guidance-contract-observed');
+        expect(mocks.calls).not.toHaveBeenCalled();
+        expect(mocks.classroom).toEqual(original);
+      } finally { author.mockRestore(); }
+    });
+});
+
 function markAnimationPage() {
   const page = mocks.classroom.scenes[0];
   page.teachingSurface = 'animation';

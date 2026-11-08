@@ -35,7 +35,7 @@ export async function generatePreparationTurn(input: {
   const response = await callLLM([
     { role: "system", content: COLLABORATIVE_PREPARATION_PROMPT },
     { role: "user", content: JSON.stringify({ currentPlan: input.snapshot.plan, fieldOrigins: input.snapshot.fieldOrigins, conversation: input.snapshot.turns.map(({ role, content, question }) => ({ role, content, question })), sourceMaterials: input.sourceContext || "教师未提供教材或参考资料，可继续共创；内容不声称有教材证据。" }) },
-  ], { jsonMode: true, abortSignal: input.signal });
+  ], { jsonMode: true, abortSignal: input.signal, thinkingScenario: "course-planning" });
   await input.onResponse?.(response);
   return normalizePreparationResult(parseLLMJson<unknown>(response));
 }

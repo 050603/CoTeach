@@ -17,6 +17,7 @@ describe("collaborative preparation model", () => {
     mocks.call.mockResolvedValue(JSON.stringify({ message: "讨论学生易混淆之处。", plan: { grade: "四年级", totalMinutes: 45 }, question: { id: "depth", prompt: "这节课最想讲清什么？", options: [{ id: "a", label: "区分蒸发与沸腾", description: "比较发生条件" }, { id: "b", label: "蒸发快慢的因素", description: "设计控制变量实验" }] }, fieldOrigins: { grade: "teacher-stated", totalMinutes: "teacher-stated" } }));
     const result = await generatePreparationTurn({ snapshot, sourceContext: "采用教材原文：常温下也可发生蒸发。" });
     expect(result.plan).toMatchObject({ grade: "四年级", totalMinutes: 45 });
+    expect(mocks.call.mock.calls.at(-1)![1]).toMatchObject({ thinkingScenario: "course-planning" });
     const messages = mocks.call.mock.calls.at(-1)![0];
     expect(messages[1].content).toContain("四年级，45分钟");
     expect(messages[1].content).toContain("采用教材原文");

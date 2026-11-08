@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Course } from "@/lib/session/types";
+import type { Course, TeachingBlueprintSection } from "@/lib/session/types";
 import type { CourseDesignGenerationJob } from "@/lib/course-generation/job-storage";
 import type { QuickDesignRequest } from "./job-runner";
 import type { TeachingBlueprintInput } from "./teaching-blueprint";
@@ -51,10 +51,11 @@ import { teachingBlueprintInputFingerprint, teachingBlueprintContentFingerprint,
 import { fingerprintGenerationValue } from "@/lib/course-generation/page-checkpoints";
 import { assertSavedCourseDesignReplayInput, hasAcceptedSavedCourseDesignOutline,
   resumeSavedCourseDesignFirstDraft } from "./saved-first-draft-resume";
-import { generateSpokenTeachingBlueprint, LEGACY_SPOKEN_SECTION_POLICY as SPOKEN_SECTION_POLICY,
+import { buildSpokenSectionRequest, generateSpokenTeachingBlueprint, LEGACY_SPOKEN_SECTION_POLICY as SPOKEN_SECTION_POLICY,
   PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY, PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY,
   SPOKEN_SECTION_POLICY as NATIVE_SPOKEN_SECTION_POLICY, type SpokenSectionPolicy } from "./teaching-section-authoring";
 import { isUnrequestedSpokenSectionContinuation } from './saved-spoken-section-policy';
+import { indexGenerationReferenceDocument } from './reference-source-context';
 
 function sample() {
   const section = structuredClone(fixture.section);
@@ -211,6 +212,7 @@ describe("saved complete blueprint local resume", () => {
     expect(mocks.budget).toHaveBeenCalledTimes(1);
     expect(mocks.source).not.toHaveBeenCalled();
     expect(mocks.preflight.mock.calls[0][1]).toMatchObject({
+      nativeLectureAuthoring: true,
       explanationNodes: expect.arrayContaining(state.candidate.sections[0].units[0].explanationNodes.map((node) =>
         expect.objectContaining({ content: node.content }))),
       resourceDimensions: { "textbook-image-1": { width: 1600, height: 900 } }, lockedOutlineIds: [],
@@ -528,6 +530,39 @@ describe("saved complete spoken sections local resume", () => {
       .resolves.toBeUndefined();
   });
 
+  it('recovers complete saved additionalSources citations locally without author calls or fabricated textbook evidence', async () => {
+    const documentId = 'package-reference:package:2:original';
+    const content = '# 训练\n训练中根据当前状态选择行动，收到反馈后重新读取状态。';
+    const inputFor = state.inputFor;
+    state.inputFor = (course, request) => ({ ...inputFor(course, request), referenceMaterials: [
+      { id: documentId, fileName: '训练原段.md', mimeType: 'text/markdown', content,
+        sourceDocument: indexGenerationReferenceDocument(documentId, content) },
+    ] });
+    const { saved, spokenSections, rawTexts } = await spokenDraft(false, true);
+    const request = buildSpokenSectionRequest({ ...state.input, generationModelFingerprint: 'spoken-model-fingerprint' }, 0);
+    const original = JSON.parse(request.prompt).additionalSources.find((block: { text: string }) => block.text.includes('收到反馈'));
+    const response = spokenSections.find(row => row.step === 'design-authoring:spoken-section:1')!;
+    const raw = JSON.parse(response.state.rawResponse as string);
+    raw.segments[0].sourceRefs.push(original.id);
+    response.state.rawResponse = JSON.stringify(raw);
+    const before = structuredClone(saved);
+    await expect(resumeSavedCourseDesignFirstDraft('course-1', 'teacher-1')).resolves.toMatchObject({ status: 'queued',
+      request: { savedFirstDraftReplay: { spokenSectionCount: 2 } } });
+    expect(mocks.provider).not.toHaveBeenCalled();
+    expect(mocks.generate).not.toHaveBeenCalled();
+    expect(mocks.restore).not.toHaveBeenCalled();
+    expect(mocks.save).toHaveBeenCalledOnce();
+    const receipt = mocks.save.mock.calls[0][2];
+    expect(receipt).toMatchObject({ status: 'validated', authorCalls: 0, providerCalls: 0 });
+    expect(receipt.blueprint.sections[0].units[0].explanationNodes[0]).toMatchObject({ content: rawTexts[0], provenance: 'derived',
+      sourceBindings: [{ evidenceItemId: 'e1', sourceBlockIds: ['b1'], textbookId: 'book', revisionId: 'r1' }] });
+    expect(receipt.blueprint.sections[0].referenceSourceIds).toContain(original.id);
+    expect(receipt.blueprint.qualityDiagnostics).toContainEqual(expect.stringContaining(`参考资料原段引用已核对 [teaching-section-1:s1]：${original.id}`));
+    expect(receipt.sectionRawFingerprints[0].rawFingerprint).toBe(fingerprintGenerationValue(response.state.rawResponse));
+    expect(saved).toEqual(before);
+    await expect(assertSavedCourseDesignReplayInput(state.course, mocks.replace.mock.calls[0][0].data.request)).resolves.toBeUndefined();
+  });
+
   it('replays old raw responses and spent attempts after JSONB reorders the classroom budget', async () => {
     const originalInputFor = state.inputFor;
     state.inputFor = (course, request) => ({ ...originalInputFor(course, request),
@@ -582,6 +617,115 @@ describe("saved complete spoken sections local resume", () => {
     await expect(assertSavedCourseDesignReplayInput(state.course, queued!.request as unknown as QuickDesignRequest))
       .resolves.toBeUndefined();
   });
+
+  it.each(['single-object-table', 'incomplete-comparison', 'invalid-neighbor'] as const)(
+    'recovers a paid prefix with %s locally and preserves the unrequested suffix', async kind => {
+      state.request.generationPolicyVersion = 'course-first-pass-v59-ppt-case-context-planning';
+      const { saved, spokenSections, rawTexts } = await spokenDraft(false, true);
+      const response = spokenSections.find(row => row.step === 'design-authoring:spoken-section:1')!;
+      const raw = JSON.parse(response.state.rawResponse as string);
+      delete raw.pages[0].keyPoints;
+      raw.pages[0].displayGroups = [
+        { kind: 'statement', text: '保留实际案例条件。' },
+        kind === 'single-object-table'
+          ? { kind: 'comparison', subjects: ['训练材料'], rows: [{ dimension: '用途', values: ['学习模型参数，不能兼作独立检验。'] }] }
+          : kind === 'incomplete-comparison'
+            ? { kind: 'comparison', subjects: ['训练', '检验'], rows: [{ dimension: '用途', values: ['学习模型参数，不能兼作独立检验。'] }] }
+            : null,
+        { kind: 'statement', text: '保留原有结论。' },
+      ];
+      response.state.rawResponse = JSON.stringify(raw);
+      for (let index = spokenSections.length - 1; index >= 0; index--) {
+        if (spokenSections[index]!.step.endsWith('spoken-section:2')) spokenSections.splice(index, 1);
+      }
+      const before = structuredClone(saved), originalCourse = structuredClone(state.course);
+      const queued = await resumeSavedCourseDesignFirstDraft('course-1', 'teacher-1');
+      expect(queued).toMatchObject({ status: 'queued', request: { generationPolicyVersion: state.request.generationPolicyVersion,
+        authoringRequestId: state.request.authoringRequestId, savedFirstDraftReplay: { spokenSectionCount: 1 } } });
+      expect(mocks.provider).not.toHaveBeenCalled();
+      expect(mocks.generate).not.toHaveBeenCalled();
+      const receipt = mocks.save.mock.calls[0]![2];
+      expect(receipt).toMatchObject({ providerCalls: 0, authorCalls: 0, pendingSectionCount: 1,
+        sectionRawFingerprints: [{ step: 'spoken-section:1', rawFingerprint: fingerprintGenerationValue(response.state.rawResponse) }] });
+      const section = receipt.sections[0] as TeachingBlueprintSection;
+      expect(section.units[0]!.explanationNodes!.map(node => node.content)).toEqual([rawTexts[0]]);
+      expect(section.pages[0]!.keyPoints).toContain('保留实际案例条件。');
+      expect(section.pages[0]!.keyPoints).toContain('保留原有结论。');
+      expect(section.qualityDiagnostics).toContainEqual(expect.stringContaining('展示分组 2'));
+      expect(mocks.replace.mock.calls[0]![0]).toMatchObject({ checkpointPolicy: {},
+        where: { id: state.job.id, status: 'failed', version: state.job.version } });
+      expect(saved).toEqual(before);
+      expect(state.course).toEqual(originalCourse);
+      const replay = (queued!.request as unknown as QuickDesignRequest).savedFirstDraftReplay!;
+      expect(isUnrequestedSpokenSectionContinuation(replay, 'spoken-section:1', undefined)).toBe(false);
+      expect(isUnrequestedSpokenSectionContinuation(replay, 'spoken-section:2', undefined)).toBe(true);
+    },
+  );
+
+  it.each(['confirmed-background-reference', 'unattributed-handoff'] as const)(
+    'replays source28 %s without replacing its paid prefix or spending a suffix request', async (kind) => {
+      state.request.generationPolicyVersion = 'course-first-pass-v56-background-case-provenance-and-inline-labels';
+      state.course.content.knowledgeGraph = { nodes: [
+        { id: 'k1', label: '训练', description: '', level: 'core' },
+        { id: 'k2', label: '检验', description: '', level: 'core' },
+        { id: 'prereq-1', label: '已有分类知识', description: '', level: 'foundation', instructionalRole: 'prerequisite',
+          priorKnowledgeEvidence: '教师学情声明，不等于个体已掌握。' },
+      ], edges: [{ id: 'prior-training', source: 'prereq-1', target: 'k1', label: '理解训练所需背景',
+        type: 'required-prerequisite', strength: 'required' }] };
+      const { saved, spokenSections, rawTexts } = await spokenDraft(false, true);
+      const request = buildSpokenSectionRequest({ ...state.input, generationModelFingerprint: 'spoken-model-fingerprint' }, 0);
+      expect(request.authoringPolicy).toBe(NATIVE_SPOKEN_SECTION_POLICY);
+      expect(JSON.parse(request.prompt).learningBoundary.prerequisiteKnowledge).toContainEqual(expect.objectContaining({ id: 'prereq-1' }));
+      const response = spokenSections.find(row => row.step === 'design-authoring:spoken-section:1')!;
+      const raw = JSON.parse(response.state.rawResponse as string);
+      const handoffText = '接下来完成检测，作答后查看反馈并核对理由，再继续学习。';
+      if (kind === 'confirmed-background-reference') raw.segments[0].referencedKnowledgePointIds = ['prereq-1'];
+      else {
+        raw.segments.push({ id: 'assessment-handoff', kind: 'relation', text: handoffText, knowledgePointIds: [], sourceRefs: [] });
+        raw.pages[0].segmentIds.push('assessment-handoff');
+      }
+      response.state.rawResponse = JSON.stringify(raw);
+      for (let index = spokenSections.length - 1; index >= 0; index--) {
+        if (spokenSections[index]!.step.endsWith('spoken-section:2')) spokenSections.splice(index, 1);
+      }
+      const before = structuredClone(saved), courseBefore = structuredClone(state.course);
+      const queued = await resumeSavedCourseDesignFirstDraft('course-1', 'teacher-1');
+      expect(queued).toMatchObject({ status: 'queued', request: {
+        authoringRequestId: state.request.authoringRequestId, generationPolicyVersion: state.request.generationPolicyVersion,
+        savedFirstDraftReplay: { spokenSectionCount: 1, narrationModelFingerprint: 'spoken-model-fingerprint' },
+      } });
+      expect(mocks.provider).not.toHaveBeenCalled();
+      expect(mocks.generate).not.toHaveBeenCalled();
+      expect(mocks.preflight).not.toHaveBeenCalled();
+      expect(mocks.save).toHaveBeenCalledOnce();
+      expect(mocks.save.mock.calls[0]![1]).toMatch(/^course-design:local-blueprint-replay:/u);
+      const receipt = mocks.save.mock.calls[0]![2];
+      expect(receipt).toMatchObject({ status: 'validated', scope: 'saved-spoken-sections', authoringPolicy: request.authoringPolicy,
+        providerCalls: 0, authorCalls: 0, spokenSectionCount: 1, totalSectionCount: 2, pendingSectionCount: 1,
+        sectionRawFingerprints: [{ step: 'spoken-section:1', rawFingerprint: fingerprintGenerationValue(response.state.rawResponse) }] });
+      const section = receipt.sections[0] as TeachingBlueprintSection;
+      const nodes = section.units.flatMap(unit => unit.explanationNodes ?? []);
+      expect(nodes.find(node => node.id === 'teaching-section-1:s1')).toMatchObject({ content: rawTexts[0], knowledgePointIds: ['k1'],
+        sourceBindings: [{ evidenceItemId: 'e1', sourceBlockIds: ['b1'], textbookId: 'book', revisionId: 'r1' }],
+        ...(kind === 'confirmed-background-reference' ? { referencedKnowledgePointIds: ['prereq-1'] } : {}) });
+      expect(section.pages[0]!.knowledgePointIds).toEqual(['k1']);
+      if (kind === 'unattributed-handoff') {
+        expect(nodes.find(node => node.id === 'teaching-section-1:assessment-handoff'))
+          .toMatchObject({ content: handoffText, knowledgePointIds: [], sourceBindings: [] });
+        expect(section.pages[0]!.introducesNodeIds).toContain('teaching-section-1:assessment-handoff');
+        expect(section.qualityDiagnostics).toContainEqual(expect.stringContaining('不补造知识归属'));
+      } else expect(section.qualityDiagnostics).toContainEqual(expect.stringContaining('不推断学生已掌握'));
+      expect(saved).toEqual(before);
+      expect(state.course).toEqual(courseBefore);
+      expect(mocks.replace.mock.calls[0]![0]).toMatchObject({
+        where: { id: state.job.id, status: 'failed', version: state.job.version }, checkpointPolicy: {},
+      });
+      const replay = (queued!.request as unknown as QuickDesignRequest).savedFirstDraftReplay!;
+      expect(isUnrequestedSpokenSectionContinuation(replay, 'spoken-section:1', undefined)).toBe(false);
+      expect(isUnrequestedSpokenSectionContinuation(replay, 'spoken-section:2', undefined)).toBe(true);
+      expect(isUnrequestedSpokenSectionContinuation(replay, 'spoken-section:2', { attemptsStarted: 1 })).toBe(false);
+    },
+  );
 
   it('treats a valid unspent suffix attempt as unrequested while preserving the same request and all saved checkpoint identities', async () => {
     const { saved, rawTexts, spokenSections } = await spokenDraft();

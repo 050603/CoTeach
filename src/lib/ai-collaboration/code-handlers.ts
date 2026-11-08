@@ -304,6 +304,7 @@ async function callCodeModel(
     return await callLLM(messages, {
       jsonMode: true,
       abortSignal: signal,
+      thinkingScenario: "ai-copilot",
       maxTransientRetries: TRANSIENT_RETRIES,
       ...(text ? { onTextDelta: text.push, onTextReset: text.reset } : {}),
     });
@@ -313,6 +314,7 @@ async function callCodeModel(
     return callLLM(messages, {
       jsonMode: false,
       abortSignal: signal,
+      thinkingScenario: "ai-copilot",
       maxTransientRetries: TRANSIENT_RETRIES,
       ...(text ? { onTextDelta: text.push, onTextReset: text.reset } : {}),
     });

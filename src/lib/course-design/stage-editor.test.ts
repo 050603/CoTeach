@@ -43,6 +43,7 @@ describe("course design stage editor", () => {
     expect(modelCall.mock.calls[0][1]).toMatchObject({
       jsonMode: true,
       requestClass: "standard",
+      thinkingScenario: "course-planning",
       maxTransientRetries: DURABLE_GENERATION_TRANSIENT_RETRIES,
     });
   });

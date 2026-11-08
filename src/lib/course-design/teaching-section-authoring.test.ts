@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { buildSpokenSectionRequest, compileSpokenSection, generateSpokenTeachingBlueprint, spokenBlueprintIssues,
+import { buildSpokenSectionRequest, compileSpokenSection, generateSpokenTeachingBlueprint, spokenBlueprintIssues, spokenBlueprintCoverageDiagnostics,
   LEGACY_SPOKEN_SECTION_POLICY, PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY, PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY, PREVIOUS_COMPLETE_LECTURE_SPOKEN_SECTION_POLICY,
-  PREVIOUS_ORAL_SPOKEN_SECTION_POLICY, PREVIOUS_REQUIREMENT_SPOKEN_SECTION_POLICY, PREVIOUS_REFERENCE_SPOKEN_SECTION_POLICY, PREVIOUS_SCOPED_SPOKEN_SECTION_POLICY, PREVIOUS_TEACHING_SURFACE_SPOKEN_SECTION_POLICY, PREVIOUS_GENERATION_MODE_SPOKEN_SECTION_POLICY, PREVIOUS_OPERATION_SPOKEN_SECTION_POLICY, PREVIOUS_RESPONSE_EVIDENCE_SPOKEN_SECTION_POLICY, PREVIOUS_PAGE_REFERENCE_POLICY, PREVIOUS_PAGE_ROLE_SPOKEN_SECTION_POLICY, PREVIOUS_SCOPED_DISPLAY_SPOKEN_SECTION_POLICY, PREVIOUS_AUTHORITATIVE_VISIBLE_PLAN_SPOKEN_SECTION_POLICY, PREVIOUS_CONFIRMED_LEARNING_BOUNDARY_SPOKEN_SECTION_POLICY, PREVIOUS_EXPLICIT_INITIAL_VISIBILITY_SPOKEN_SECTION_POLICY, PREVIOUS_DIAGNOSTIC_PLANNING_METADATA_SPOKEN_SECTION_POLICY, PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY, PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY, SPOKEN_SECTION_POLICY, PREVIOUS_GRAPH_SPOKEN_SECTION_POLICY, savedSpokenSectionPolicy } from './teaching-section-authoring';
-import { adaptTeachingBlueprintResourceCapabilities, applyReviewedOutlinesToTeachingBlueprint, generateTeachingBlueprint, revalidateStoredTeachingBlueprint, teachingBlueprintToOutlines,
+  PREVIOUS_ORAL_SPOKEN_SECTION_POLICY, PREVIOUS_REQUIREMENT_SPOKEN_SECTION_POLICY, PREVIOUS_REFERENCE_SPOKEN_SECTION_POLICY, PREVIOUS_SCOPED_SPOKEN_SECTION_POLICY, PREVIOUS_TEACHING_SURFACE_SPOKEN_SECTION_POLICY, PREVIOUS_GENERATION_MODE_SPOKEN_SECTION_POLICY, PREVIOUS_OPERATION_SPOKEN_SECTION_POLICY, PREVIOUS_RESPONSE_EVIDENCE_SPOKEN_SECTION_POLICY, PREVIOUS_PAGE_REFERENCE_POLICY, PREVIOUS_PAGE_ROLE_SPOKEN_SECTION_POLICY, PREVIOUS_SCOPED_DISPLAY_SPOKEN_SECTION_POLICY, PREVIOUS_AUTHORITATIVE_VISIBLE_PLAN_SPOKEN_SECTION_POLICY, PREVIOUS_CONFIRMED_LEARNING_BOUNDARY_SPOKEN_SECTION_POLICY, PREVIOUS_EXPLICIT_INITIAL_VISIBILITY_SPOKEN_SECTION_POLICY, PREVIOUS_DIAGNOSTIC_PLANNING_METADATA_SPOKEN_SECTION_POLICY, PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY, PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY, PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY, PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY, PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY, PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY, PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY, PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY, PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY, PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY, SPOKEN_SECTION_POLICY, PREVIOUS_GRAPH_SPOKEN_SECTION_POLICY, savedSpokenSectionPolicy } from './teaching-section-authoring';
+import { buildTeachingBlueprintPrompt, adaptTeachingBlueprintResourceCapabilities, applyReviewedOutlinesToTeachingBlueprint, generateTeachingBlueprint, revalidateStoredTeachingBlueprint, teachingBlueprintToOutlines,
   validateTeachingBlueprintBudget, teachingBlueprintInputFingerprint, teachingBlueprintContentFingerprint, type TeachingBlueprintInput } from './teaching-blueprint';
-import { PPT_PAGE_PLANNING_CONTRACT, PPT_PAGE_PLANNING_VERSION } from './ppt-page-planning-contract';
+import { PPT_PAGE_PLANNING_CONTRACT, PPT_PAGE_PLANNING_VERSION, VISUAL_PAGE_PLANNING_VERSION } from './ppt-page-planning-contract';
 import { mergeSourceSequenceUses, scopeSourceSequenceContracts } from '@/lib/textbook/source-sequence-use';
 import { knowledgeLectureContentBudget } from '@/lib/classroom/knowledge-lecture-budget';
 import { indexGenerationReferenceDocument } from './reference-source-context';
@@ -74,6 +74,374 @@ function fishCaseInput(): TeachingBlueprintInput {
 }
 
 describe('source-first spoken sections', () => {
+  it('keeps paid source24–31 system, prompt and request identities byte-compatible', () => {
+    const policies = [PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY, PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY,
+      PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY, PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY,
+      PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY, PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY,
+      PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY, SPOKEN_SECTION_POLICY] as const;
+    const identities = policies.map((policy) => (['standard', 'deep-interaction'] as const).map((generationMode) => {
+      const source = { ...input(), generationMode, generationModelFingerprint: 'paid-authoring-model-identity' };
+      const first = compileSpokenSection(response(0), source, 0, buildSpokenSectionRequest(source, 0, [], policy));
+      const request = buildSpokenSectionRequest(source, 1, [first], policy);
+      return createHash('sha256').update(JSON.stringify({ system: request.system,
+        prompt: request.prompt, fingerprint: request.fingerprint })).digest('hex');
+    }));
+    expect(identities).toMatchInlineSnapshot(`
+      [
+        [
+          "caacd45c522200779acfb7d0193e4e0829ebcfecffe16f0bd4d659b5f822e97e",
+          "3934cfa0005a2d4a7934bf097210053e3e919d96ab266d8c0744f0209c17f196",
+        ],
+        [
+          "9e2b1021449eeb6926436a796b0b8e9b54e4c0d3170768d3b3276f5c1bcef4c6",
+          "3e44ab28fd166e1d07789d728e375a8032c11306f80b40fc722dbdcd1e94f4d9",
+        ],
+        [
+          "d553cace0f8c670378eb88873da33bb1543c08f00bf47196b18c9630681d5161",
+          "c304784dd9270e035c8d4645f83d5453c9bbfa783473e831465841bb3ce916a7",
+        ],
+        [
+          "6f8fd3cab275e2ec436ae0cf7c58ff789f7c7d7db14306c3806202596b3ece01",
+          "160cc135256eb218201d0c5ea6e5db6311985d55c2f359374bcf6ed949feadd9",
+        ],
+        [
+          "630092c5c47633dfb448827763188cd2a3f1fb524d65024f0f60f8d5440f65e0",
+          "c9d8a2ec784838210ff0eb09d6a9a741fb9bbde8e0488cdd39d3780c477646a6",
+        ],
+        [
+          "86b96063045294c23d122d34707be84dc3e61b6133c9313ac8c18d08c8914314",
+          "5bacca4c206af181d67f9df4ba2f0545a158b23bc13104a689610958d31d16e5",
+        ],
+        [
+          "dd9075994f4a32488b731c45a170cd6b36eb1852701fb9ce0d3ff6ae7d3d7c04",
+          "b370a53e3fffa1d5c7eeb67c13285d90f40e257aacea9783346f36b02a15ac00",
+        ],
+        [
+          "7531d70c0dc9803ecd25f04709cb939c15de8914604358336774b5c7e1e52958",
+          "f472b9527795de2655c6eb672d2af10793d45f932208a6b32f298bac2d16505e",
+        ],
+      ]
+    `);
+  });
+
+  it('compiles a complete saved section with a single-object table without reauthoring any page or speech', async () => {
+    const source = input();
+    source.sectionPlans = [source.sectionPlans![0]!];
+    const raw = JSON.parse(response(0));
+    delete raw.pages[0].keyPoints;
+    raw.pages[0].displayGroups = [
+      { kind: 'statement', text: '目标：覆盖率尽可能高、耗时尽可能短。' },
+      { kind: 'comparison', subjects: ['案例中的具体材料与功能'], rows: [
+        { dimension: '感知', values: ['碰撞传感器检测障碍。'] },
+        { dimension: '决策', values: ['电量不足时判断是否返回充电座。'] },
+      ] },
+      { kind: 'labeled-rows', rows: [{ label: '条件化推理', content: '未识别障碍可能影响动作，不是已经观察到的事故。' }] },
+    ];
+    const saved = JSON.stringify(raw), author = vi.fn(async () => saved), persist = vi.fn();
+    const blueprint = await generateSpokenTeachingBlueprint(source, 'saved-single-object-table', author, persist);
+    expect(author).toHaveBeenCalledTimes(1);
+    expect(persist).toHaveBeenCalledTimes(1);
+    expect(persist.mock.calls[0]![3]).toBe(saved);
+    const section = blueprint.sections[0]!, page = section.pages[0]!;
+    expect(page.keyPoints).toEqual([
+      '目标：覆盖率尽可能高、耗时尽可能短。', '案例中的具体材料与功能',
+      '感知：碰撞传感器检测障碍。', '决策：电量不足时判断是否返回充电座。',
+      '条件化推理：未识别障碍可能影响动作，不是已经观察到的事故。',
+    ]);
+    expect(section.units[0]!.explanationNodes!.map(node => node.content)).toEqual(raw.segments.map((s: { text: string }) => s.text));
+    expect(section.units[0]!.explanationNodes![0]!.sourceBindings).toEqual([
+      { evidenceItemId: 'e1', sourceBlockIds: ['b1'], textbookId: 'book', revisionId: 'r1' },
+    ]);
+    expect(section.qualityDiagnostics).toContainEqual(expect.stringContaining('单对象表格'));
+    expect(spokenBlueprintIssues(blueprint)).toEqual([]);
+    expect(teachingBlueprintToOutlines(blueprint, '中文')[0]!.keyPoints).toEqual(page.keyPoints);
+    expect(JSON.stringify(raw)).toBe(saved);
+  });
+
+  it('retains malformed display fields alongside valid groups and keeps structural diagnostics nonblocking', () => {
+    const source = input(), raw = JSON.parse(response(0));
+    delete raw.pages[0].keyPoints;
+    raw.pages[0].displayGroups = [
+      { kind: 'statement', text: '已建立的完整定义。' },
+      { kind: 'comparison', subjects: ['甲', '乙'], rows: [{ dimension: '条件', values: ['必要但非充分'] }] },
+      { kind: 'statement', text: '必须保留的结论与限制。' },
+    ];
+    const section = compileSpokenSection(JSON.stringify(raw), source, 0, buildSpokenSectionRequest(source, 0));
+    expect(section.pages[0]!.keyPoints).toEqual(['已建立的完整定义。', '甲', '乙', '条件', '必要但非充分', '必须保留的结论与限制。']);
+    expect(section.qualityDiagnostics).toContainEqual(expect.stringContaining('未推断对应关系'));
+  });
+
+  it('preserves an explicitly adopted inline SVG from the immutable original request as a required image', async () => {
+    const source = input();
+    source.sectionPlans = [source.sectionPlans![0]!];
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 180"><text x="20" y="40">当前状态</text><path d="M 20 60 L 120 60" stroke="#123456"/><text x="130" y="70">行动选择</text></svg>';
+    source.sourceEvidence!.items[0]!.completeSourceBlocks = [
+      { sourceBlockId: 'b1', content: svg }, { sourceBlockId: 'b2', content: '图一：根据当前状态选择行动。' },
+    ];
+    const raw = JSON.parse(response(0));
+    raw.pages[0].adoptedResources = [{ kind: 'source-svg', sourceRef: 'e1:b1', contentFrom: 'sourceBlocks',
+      preserveOriginal: true, captionSourceRef: 'e1:b2', caption: '不得采用作者臆造的图注' }];
+    const blueprint = await generateSpokenTeachingBlueprint(source, 'original-inline-svg', async () => JSON.stringify(raw));
+    const need = blueprint.sections[0]!.pages[0]!.resourceNeeds!.find(need => need.sourceImage)!;
+    expect(need).toMatchObject({ kind: 'source-image', required: true,
+      sourceImage: { sourceRef: 'e1:b1', captionSourceRef: 'e1:b2', caption: '图一：根据当前状态选择行动。', width: 400, height: 180 } });
+    expect(Buffer.from(need.sourceImage!.src.split(',')[1]!, 'base64').toString('utf8')).toBe(svg);
+    const outline = teachingBlueprintToOutlines(blueprint, '中文')[0]!;
+    expect(outline.suggestedImageIds).toContain(need.assetId);
+    expect(outline.teachingBrief!.resourceNeeds).toContainEqual(need);
+    expect(outline.visualIntent!.resourceRefs).toContainEqual(expect.objectContaining({ resourceId: need.assetId, kind: 'source-image', required: true }));
+    expect(outline.mediaGenerations ?? []).toHaveLength(0);
+  });
+
+  it.each(['empty', 'unknown-group', 'missing-title'] as const)('still rejects technically unusable pages (%s)', kind => {
+    const source = input(), raw = JSON.parse(response(0));
+    delete raw.pages[0].keyPoints;
+    raw.pages[0].displayGroups = kind === 'empty' ? [] : kind === 'unknown-group'
+      ? [{ kind: 'unknown', description: '规划说明不是页面正文' }] : [{ kind: 'statement', text: '完整正文。' }];
+    if (kind === 'missing-title') delete raw.pages[0].title;
+    expect(() => compileSpokenSection(JSON.stringify(raw), source, 0, buildSpokenSectionRequest(source, 0)))
+      .toThrow(new RegExp(`页面缺少实际标题、页面职责或显示内容（第 1 页.*${kind === 'missing-title' ? '标题' : '可执行显示内容'}`));
+  });
+
+  it('preserves paid source27 bytes and introduces background-only provenance in source28', () => {
+    const source = input();
+    const historical = buildSpokenSectionRequest(source, 0, [], PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY);
+    expect(createHash('sha256').update(historical.system).digest('hex'))
+      .toBe('e992e9f8e4c88c42ec6656fd19411a8bfffde905c55d0263ebec0e286324f9be');
+    expect(createHash('sha256').update(historical.prompt).digest('hex'))
+      .toBe('68970c7554a2295a53d070c8e1fa52db095fc24bc05260840a8b0ce4ce041f95');
+    expect(historical.fingerprint).toBe('f06d786fb28963f0ecc60f3cd02b84fbea65a1a724de4b28ebebfe6beefd89cd');
+    const current = buildSpokenSectionRequest(source, 0, [], PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY);
+    expect(current.authoringPolicy).toBe('source-spoken-section-v28-background-case-provenance');
+    expect(current.system).toContain('案例来源性质只写入caseOrigin、casePresentation.origin与真实来源引用等后台元数据');
+    expect(current.system).toContain('PPT、白板、图注、讲稿和课程末尾均不声明或强调案例是虚构');
+    expect(current.system).not.toContain('宿主在课程结尾统一补充一次教学示例说明');
+    expect(historical.system).toContain('宿主在课程结尾统一补充一次教学示例说明');
+    expect(current.prompt).toBe(historical.prompt);
+    expect(current.fingerprint).not.toBe(historical.fingerprint);
+    expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: historical.authoringPolicy, rawResponse: response(0) } }]))
+      .toBe(PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY);
+    expect(compileSpokenSection(response(0), source, 0, historical)).not.toHaveProperty('guidedTeachingPolicy');
+    const bytes = (request: typeof current) => Buffer.byteLength(request.budgetReference!.system + '\n' + request.budgetReference!.prompt);
+    expect(bytes(current)).toBeGreaterThanOrEqual(bytes(historical));
+  });
+
+  it('keeps disciplinary discussion of fiction and authored speech intact without a provenance scrubber', () => {
+    const source = input(), raw = JSON.parse(response(1));
+    const content = '小说中的虚构叙事通过人物视角组织情节，虚构不是人物事实的历史记录。';
+    raw.segments = [{ ...raw.segments[0], text: content, caseOrigin: 'source' }];
+    raw.pages[0].segmentIds = ['s1'];
+    raw.pages[0].displayGroups = [{ kind: 'statement', text: content }];
+    const compiled = compileSpokenSection(JSON.stringify(raw), source, 1, buildSpokenSectionRequest(source, 1));
+    expect(compiled.units[0]!.explanationNodes).toEqual([
+      expect.objectContaining({ content, caseOrigin: 'source' }),
+    ]);
+    expect(compiled.pages[0]!.displayGroups).toEqual(raw.pages[0].displayGroups);
+  });
+
+  it('keeps source26 request bytes while new drafts jointly choose the screen and speech roles', () => {
+    const source = input();
+    const historical = buildSpokenSectionRequest(source, 0, [], PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY);
+    expect(createHash('sha256').update(historical.system).digest('hex'))
+      .toBe('2e8764e1b4b80f3734e5d5a9162f0c1bde17d0e1d259a8cd0be4b2ac65b83cdb');
+    expect(createHash('sha256').update(historical.prompt).digest('hex'))
+      .toBe('4e503d7067506971a662d4327b6a66446bccee32e7b09693a092542099c96136');
+    expect(historical.fingerprint).toBe('9026477631da8afcbde0f1beeb7a8ca4743c8663606f9f5bd41dcf2bb63369df');
+    const current = buildSpokenSectionRequest(source, 0);
+    expect(current.fingerprint).not.toBe(historical.fingerprint);
+    expect(semanticRequest(current)).toEqual(semanticRequest(historical));
+    expect(JSON.parse(current.prompt).pagePlanningContract.visualPlanningVersion).toBe(VISUAL_PAGE_PLANNING_VERSION);
+    expect(current.system).toContain('不能先采纳一整页文字');
+    expect(current.system).toContain('多个维度的分类，各维度在 graphGroups 中独立组织其节点与边');
+    expect(current.system).toContain('未限定或未说明不等于“无”');
+    expect(current.system).toContain('只有同一维度的结果确实互斥时才画互斥分支');
+    expect(current.system).toContain('图中已准确表达的节点、边、方向及条件本身就是可见内容');
+    expect(current.system).toContain('标题准确使用学科规范术语');
+    expect(current.system).toContain('概念建立页的主图应解释一般机制');
+    expect(current.system).toContain('不把概念主图替换成某个例子的特殊流程');
+    expect(current.system).toContain('概括概念本质的完整短句');
+    expect(current.system).toContain('不因出现相似术语就被当作重复删掉');
+    expect(current.system).toContain('不强制四个栏目或固定左右栏');
+    expect(current.system).toContain('案例分析说明具体事实如何满足一般条件');
+    expect(current.system).toContain('图中对象的范围须与所教概念一致');
+    expect(current.system).toContain('边两端与标签的主语、对象和作用一致');
+    expect(current.system).toContain('不自动意味着互相直接改变对方策略或必须轮流回应');
+    expect(current.system).toContain('不要求再逐格承担一次新教职责');
+    expect(current.system).toContain('不逐格朗读表格');
+    expect(current.system).toContain('不得按行列轮流把每个单元格扩成一句再念完');
+    expect(current.system).toContain('分解系统中的一个动作不等于建立了另一个独立任务或类型');
+    expect(current.system).toContain('不能因为前页已经讲过限定就把当前结论说成无条件命题');
+    expect(current.system).not.toContain('它们是将实际上屏的完整正文');
+    expect(historical.system).not.toContain('不能先采纳一整页文字');
+    expect(current.budgetReference).toBeDefined();
+  });
+
+  it.each([
+    { subject: '数学', title: '同一对象的两个分类维度', speech: '同一个三角形既可以按边分为等腰三角形，也可以按角分为直角三角形。这两种分类依据不同，可以同时成立。',
+      nodes: [{ id: 'object', label: '同一个三角形' }, { id: 'sides', label: '等腰三角形' }, { id: 'angles', label: '直角三角形' }],
+      edges: [{ from: 'object', to: 'sides', label: '按边分类' }, { from: 'object', to: 'angles', label: '按角分类' }] },
+    { subject: '信息科技', title: '行动改变后续状态', speech: '机器人根据当前位置选择向前移动，移动使位置发生变化。下一次行动依据这个新位置决定，这才体现行动之间的时序依赖。',
+      nodes: [{ id: 'state', label: '当前位置' }, { id: 'action', label: '向前移动' }, { id: 'next', label: '新位置' }, { id: 'later', label: '下一次行动' }],
+      edges: [{ from: 'state', to: 'action', label: '依据当前状态选择' }, { from: 'action', to: 'next', label: '改变状态' }, { from: 'next', to: 'later', label: '影响后续选择' }] },
+    { subject: '科学', title: '闭环调节保留反馈', speech: '温度传感器测量温度，控制器依据温度控制加热器。加热改变温度，传感器再次测量，形成反馈。',
+      nodes: [{ id: 'sensor', label: '温度传感器' }, { id: 'control', label: '控制器' }, { id: 'heater', label: '加热器' }],
+      edges: [{ from: 'sensor', to: 'control', label: '传递测量温度' }, { from: 'control', to: 'heater', label: '控制加热' }, { from: 'heater', to: 'sensor', label: '温度变化后再次测量' }] },
+  ])('retains a complete $subject diagram without adding the manuscript as screen prose through review and restore', async (fixture) => {
+    const source = input();
+    source.subject = fixture.subject;
+    source.knowledgePoints = [source.knowledgePoints[0]!];
+    source.sectionPlans = [{ title: fixture.title, knowledgePointIds: ['k1'], teachingBudgetSec: 528 }];
+    source.sourceEvidence!.items[0]!.completeSourceBlocks = [{ sourceBlockId: 'b1', content: fixture.speech }];
+    const raw = JSON.parse(response(0));
+    raw.segments = [{ id: 's1', kind: 'mechanism', text: fixture.speech, knowledgePointIds: ['k1'], sourceRefs: ['e1:b1'] }];
+    raw.pages[0] = { title: fixture.title, type: 'slide', description: fixture.title, teachingObjective: fixture.title,
+      segmentIds: ['s1'], displayGroups: [], visualRelationship: { kind: 'system', preferredForm: 'diagram',
+        description: '观察已声明的真实关系及各边条件', readingOrder: fixture.nodes.map(n => n.id),
+        diagram: { topology: 'graph', nodes: fixture.nodes, edges: fixture.edges } } };
+    const author = vi.fn(async () => JSON.stringify(raw));
+    const blueprint = await generateSpokenTeachingBlueprint(source, 'diagram-only-fixture', author);
+    expect(author).toHaveBeenCalledTimes(1);
+    expect(spokenBlueprintIssues(blueprint)).toEqual([]);
+    const outlines = teachingBlueprintToOutlines(blueprint, '中文');
+    expect(outlines[0]!.displayGroups).toEqual([]);
+    expect(outlines[0]!.keyPoints).toEqual([]);
+    expect(outlines[0]!.visualIntent).toMatchObject({ representation: 'native-diagram',
+      diagram: { nodes: fixture.nodes, edges: fixture.edges } });
+    const confirmed = applyReviewedOutlinesToTeachingBlueprint(blueprint, outlines);
+    const restored = revalidateStoredTeachingBlueprint(confirmed, source).blueprint!;
+    expect(restored).toBeDefined();
+    expect(restored.sections[0]!.pages[0]!.displayGroups).toEqual([]);
+    expect(restored.sections[0]!.pages[0]!.visualRelationship?.diagram).toMatchObject({ nodes: fixture.nodes, edges: fixture.edges });
+    expect(restored.sections[0]!.units[0]!.explanationNodes![0]!.content).toBe(fixture.speech);
+    expect(teachingBlueprintToOutlines(restored, '中文')[0]!.keyPoints).toEqual([]);
+  });
+
+  it.each(['missing', 'unknown-endpoint', 'no-edges'] as const)('does not accept an empty body backed by a %s diagram', (kind) => {
+    const source = input(), raw = JSON.parse(response(0));
+    delete raw.pages[0].keyPoints;
+    raw.pages[0].displayGroups = [];
+    if (kind !== 'missing') raw.pages[0].visualRelationship = { kind: 'process', preferredForm: 'diagram',
+      diagram: { topology: 'graph', nodes: [{ id: 'a', label: '状态' }, { id: 'b', label: '下一状态' }],
+        edges: kind === 'no-edges' ? [] : [{ from: 'a', to: 'unknown' }] } };
+    expect(() => compileSpokenSection(JSON.stringify(raw), source, 0, buildSpokenSectionRequest(source, 0)))
+      .toThrow('显示内容');
+  });
+
+  it.each([
+    ['standard', '64f5e57211cdd1a711a147384798782df8be2054189210423d7e0d1f610c2018', '4e503d7067506971a662d4327b6a66446bccee32e7b09693a092542099c96136', '50ac4d06d626c0ad9da8e533eafc0152c2d9c019fbbc8c9d970b68fd4e27503b', '1cf98329394d9542a866db395bf515898b8c1cb233341ceab5d1e609ce756c32', 'd907657b1889dcb0f2f7546d7d407e414216ee13a9df91b30bd688696fa4ad39'],
+    ['deep', 'dddb9a748fd631b4b0b9ad06423e74e5415b96fbb4a253d8a87d402068721d37', 'fe508e344d77609af65b1b6bbc90823a6af050cbb328f5711ee49cdd3b9212ae', '777e025cdff79297aee36e8a958d6e8043fadf90816e74c97811481ab4a853a5', '98abc03ceb41744886276155ad2dcbca678a564357790cdb4a9dbef7e647cabb', 'f355c0c2807ec26a2fa98a089c030c7db0eab625e522c4aba1d0186b0645d3e7'],
+    ['board-off', '9e302175f161fbaa070b5b1254d0ff170ba4f59eb44143db279e8c9820bd8674', '4e503d7067506971a662d4327b6a66446bccee32e7b09693a092542099c96136', '2bee6b5f799a89c809b94a2633ec22589f860a915fc62d282ceda3f1216d25fc', '9bbd2bb38436f81962ba055a4713d6a30ab7888b84e4ba73d22c4bf808caa631', 'd907657b1889dcb0f2f7546d7d407e414216ee13a9df91b30bd688696fa4ad39'],
+  ] as const)('preserves frozen source25 request bytes and compilation for %s', (kind, systemHash, promptHash, fingerprint, requestHash, compiledHash) => {
+    const source = input();
+    if (kind === 'deep') source.generationMode = 'deep-interaction';
+    if (kind === 'board-off') source.enableInteractiveWhiteboard = false;
+    const request = buildSpokenSectionRequest(source, 0, [], PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY);
+    const digest = (value: unknown) => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
+    expect(digest(request.system)).toBe(systemHash);
+    expect(digest(request.prompt)).toBe(promptHash);
+    expect(request.fingerprint).toBe(fingerprint);
+    expect(digest(request)).toBe(requestHash);
+    const compiled = compileSpokenSection(response(0), source, 0, request);
+    expect(compiled).not.toHaveProperty('guidedTeachingPolicy');
+    // Keep the old complete-content hash after restoring only its retired
+    // envelope marker in this test. Compilation no longer emits that marker.
+    const legacyEnvelope = Object.fromEntries(Object.entries(compiled).flatMap(([key, value]) =>
+      key === 'order' ? [[key, value], ['guidedTeachingPolicy', 'guided-case-v2']] : [[key, value]]));
+    expect(digest(legacyEnvelope)).toBe(compiledHash);
+    expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: request.authoringPolicy, rawResponse: response(0) } }], SPOKEN_SECTION_POLICY))
+      .toBe(PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY);
+  });
+
+  it.each(['standard', 'deep-interaction'] as const)('separates image annotations from case object quantities in the source26 %s first draft', (mode) => {
+    const source = { ...input(), generationMode: mode };
+    const current = buildSpokenSectionRequest(source, 0, [], PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY);
+    const saved = buildSpokenSectionRequest(source, 0, [], PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY);
+    expect(current.authoringPolicy).toBe(PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY);
+    expect(current.system).toContain('插画不制作文字、数字标注或关系标签');
+    expect(current.system).toContain('不能因“无数字”而省略可数对象约束');
+    expect(current.system).toContain('只规划不涉及该状态的环境或对象局部');
+    expect(current.system).toContain('不能画出不同数量或状态');
+    expect(current.system).not.toContain('插画中不制作精确文字、数量或关系标签');
+    expect(current.system).not.toContain('图片表现观察对象和情境，不生成文字、精确数值');
+    expect(saved.system).toContain('插画中不制作精确文字、数量或关系标签');
+    expect(current.prompt).toBe(saved.prompt);
+    const referenceBytes = (request: typeof current) => Buffer.byteLength(request.budgetReference!.system + '\n' + request.budgetReference!.prompt);
+    expect(referenceBytes(current)).toBeGreaterThanOrEqual(referenceBytes(saved));
+    expect(current.fingerprint).not.toBe(saved.fingerprint);
+    expect(compileSpokenSection(response(0), source, 0, current)).not.toHaveProperty('guidedTeachingPolicy');
+  });
+
+  it.each(['exact-state', 'environment-only'] as const)('passes the authored %s image conditions through the existing media request without changing case facts', (choice) => {
+    const source = input(), raw = JSON.parse(response(0));
+    const caseText = '苗盘当前有2株，目标至少5株；小车每次补3株。现在应补苗还是结束？';
+    raw.segments[0] = { ...raw.segments[0], text: caseText, caseOrigin: 'fictional' };
+    raw.pages[0].casePresentation = { title: '补苗情境', origin: 'fictional', parts: [{ text: caseText, segmentIds: ['s1'] }], analysisSegmentId: 's2' };
+    raw.pages[0].caseObservation = { kind: 'generated-image', imageWouldHelp: true,
+      subjects: choice === 'exact-state' ? ['苗盘内恰好2株幼苗', '运苗小车'] : ['校园苗圃道路', '小车扶手局部'],
+      observableDifference: '小车运送位置与当前数量的观察位置分开', reason: '建立对象与位置关系',
+      composition: choice === 'exact-state' ? '只画苗盘内2株，其余格为空，不画更新后的5株，不画数字标签。' : '只画道路与小车扶手局部，画面不出现苗盘或任何可数幼苗，不暗示当前数量。' };
+    const compiled = compileSpokenSection(JSON.stringify(raw), source, 0, buildSpokenSectionRequest(source, 0));
+    const page = compiled.pages[0]!;
+    const image = page.resourceNeeds!.find(need => need.kind === 'image')!;
+    expect(image.prompt).toContain(raw.pages[0].caseObservation.composition);
+    expect(image.prompt).toContain('可见对象数量和状态必须符合上述案例条件');
+    expect(image.prompt).toContain('不绘制文字、数字标注');
+    expect(page.casePresentation!.parts[0]!.text).toBe(caseText);
+    expect(page.keyPoints).toContain(caseText);
+    expect(compiled.units[0]!.explanationNodes![0]!.content).toBe(caseText);
+    const historical = compileSpokenSection(JSON.stringify(raw), source, 0,
+      buildSpokenSectionRequest(source, 0, [], PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY));
+    expect(historical.pages[0]!.resourceNeeds!.find(need => need.kind === 'image')!.prompt)
+      .toContain('只表现对象与情境，不绘制文字、标签、数值或关系箭头。');
+  });
+
+  it('selects the same upfront capability for the non-spoken blueprint schema, preserving saved v52', () => {
+    const source = input();
+    const fresh = buildTeachingBlueprintPrompt(source);
+    const saved = buildTeachingBlueprintPrompt({ ...source, generationPolicyVersion: 'course-first-pass-v52-guided-thinking-and-case-context' });
+    const deep = buildTeachingBlueprintPrompt({ ...source, generationMode: 'deep-interaction' });
+    expect(fresh.system).toContain('sections[].pages 只输出完整讲授与示范的 slide');
+    expect(fresh.user).toContain('"type": "slide"');
+    for (const field of ['"widgetType"', '"widgetOutline"', '"learningTask"']) expect(fresh.user).not.toContain(field);
+    expect(saved.user).toContain('"type": "slide|interactive"');
+    expect(saved.user).toContain('"widgetOutline"');
+    expect(saved.system).not.toContain('讲授模式的上游教学合同');
+    expect(deep.user).toContain('"type": "slide|interactive"');
+    expect(deep.system).toContain('没有固定数量或类型配额');
+  });
+
+  it('authors standard pages with a lecture-only schema before compilation and retains the complete manuscript', () => {
+    const source = input(), request = buildSpokenSectionRequest(source, 0);
+    expect(request.system).toContain('type（只允许slide）');
+    expect(request.system).toContain('讲授、示范与检测职责和时间');
+    expect(request.system).not.toContain('pauseAfter');
+    expect(JSON.parse(request.prompt)).not.toHaveProperty('guidedTeaching');
+    for (const field of ['widgetType', 'widgetOutline', 'interactionPlan', 'learningTask']) expect(request.system).not.toContain(field);
+    expect(JSON.parse(request.prompt).teachingCapabilities).toMatchObject({
+      mode: 'standard', teachingPageTypes: ['slide'], studentOperationEnabled: false, completeExplanationRequired: true });
+    const raw = JSON.parse(response(0));
+    const compiled = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+    expect(compiled).not.toHaveProperty('guidedTeachingPolicy');
+    expect(compiled.pages.every(page => page.type === 'slide')).toBe(true);
+    expect(compiled.units[0]!.explanationNodes!.map(node => node.content)).toEqual(raw.segments.map((segment: { text: string }) => segment.text));
+    expect(compiled.qualityDiagnostics?.some(message => message.includes('转为讲授页')) ?? false).toBe(false);
+  });
+
+  it('keeps source24 prompt and compiler contract distinct from source25 capabilities', () => {
+    const source = input(), saved = buildSpokenSectionRequest(source, 0, [], PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY);
+    const current = buildSpokenSectionRequest(source, 0);
+    expect(saved.system).toContain('提供完整 learningTask、widgetType/widgetOutline');
+    expect(saved.system).toContain('讲授模式：只规划slide');
+    expect(JSON.parse(saved.prompt).guidedTeaching).not.toHaveProperty('teachingCapabilities');
+    expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: saved.authoringPolicy, rawResponse: response(0) } }])).toBe(PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY);
+    const archived = compileSpokenSection(response(0), source, 0, saved);
+    expect(archived).not.toHaveProperty('guidedTeachingPolicy');
+    expect(current.fingerprint).not.toBe(saved.fingerprint);
+    const bytes = (value: { system: string; prompt: string }) => Buffer.byteLength(value.system + value.prompt);
+    expect(bytes(current.budgetReference!)).toBeGreaterThanOrEqual(bytes(saved.budgetReference!));
+    expect(buildSpokenSectionRequest(source, 0, [], PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY)).toEqual(saved);
+  });
+
   it.each([
     ['neutral', '7fbfd298d96c9e12b25a52b820bb59d8ea5ba682079746fa25185d0cfc8c8581', '2b592f8446bdb5ed8422e0f52031fd35f064765d5c4f64444b83dfd2f448beca', '19f6c5b5ef9ea95e1062cd79cab7b02edb8da0966d50d5c6ea8787ebd403f0b2', 'e1301521f0f72a5d58c3a7ddf47c1c9c40f2d39291aef7095e913d4b50f0ec70'],
     ['confirmed', 'dcf530ee3c1618534327db826f0cc08a0b0b545d49ce0171f836afbadc1d317a', '9b8a767eebcdd3182a54f5dde9d404559017814474c4b9f92b9339122859b595', '6ec929266125242003782f3fc11526ff6c4298564d60ae6f6b612fa75abedc9d', 'e1301521f0f72a5d58c3a7ddf47c1c9c40f2d39291aef7095e913d4b50f0ec70'],
@@ -91,7 +459,7 @@ describe('source-first spoken sections', () => {
     const previous = index ? [compileSpokenSection(response(0), source, 0,
       buildSpokenSectionRequest(source, 0, [], PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY))] : [];
     const archived = buildSpokenSectionRequest(source, index, previous, PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY);
-    const current = buildSpokenSectionRequest(source, index, previous), raw = JSON.parse(response(index));
+    const current = buildSpokenSectionRequest(source, index, previous, PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY), raw = JSON.parse(response(index));
     if (index) raw.segments[0].knowledgePointIds = ['k2', 'k1'];
     const hash = (value: string) => createHash('sha256').update(value).digest('hex');
     expect(hash(archived.system)).toBe('ccb8659eb73d69b7eaa8dac5f046dfa9449c45b42e56665f21556856c00778f8');
@@ -111,7 +479,7 @@ describe('source-first spoken sections', () => {
       const raw = JSON.parse(response(index));
       return JSON.stringify({ assessmentPlan: raw.assessmentPlan, sharedContext: {}, segments: raw.segments, pages: raw.pages });
     });
-    const blueprint = await generateSpokenTeachingBlueprint(source, 'manuscript-before-page-projection', author);
+    const blueprint = await generateSpokenTeachingBlueprint(source, 'manuscript-before-page-projection', author, undefined, PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY);
     const request = author.mock.calls[0]![0] as ReturnType<typeof buildSpokenSectionRequest>;
     const old = buildSpokenSectionRequest(source, 0, [], PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY);
     expect(request.authoringPolicy).toBe('source-spoken-section-v23-manuscript-before-page-projection');
@@ -192,7 +560,7 @@ describe('source-first spoken sections', () => {
   });
 
   it('keeps source-required student reasoning in the first request, real targets, confirmation and saved replay', async () => {
-    const source = input();
+    const source = { ...input(), generationMode: 'deep-interaction' as const };
     const adoptedTask = '根据是否存在其他有目的主体、行动是否影响后续状态判断主导类别。类别可能嵌套，不要求唯一标签；请写清判断依据和推理链。';
     source.sourceEvidence!.items[0]!.completeSourceBlocks![0]!.content = adoptedTask;
     const raw = JSON.parse(response(0));
@@ -280,11 +648,11 @@ describe('source-first spoken sections', () => {
     const request = author.mock.calls[0]![0] as ReturnType<typeof buildSpokenSectionRequest>;
     expect(request.authoringPolicy).toBe(SPOKEN_SECTION_POLICY);
     expect(request.system).toContain('逐页相同的可见对象与讲解归属');
-    expect(request.system).toContain('多个独立自问、条件或判据各写为独立条目');
+    expect(request.system).toContain('多个独立自问、条件或判据各有独立可见落点');
     expect(request.system).toContain('不能替代未表示的额外判别维度或第三个问题');
     expect(request.system).toContain('本页须实际拥有内容对应的 displayGroups comparison');
     expect(request.system).toContain('其他页的表或关系不能代替本页必需观察材料');
-    expect(request.system).toContain('不能默许内容生成时因已有关系图而省略其余条目');
+    expect(request.system).toContain('图外仍必需的限定就近保留');
     expect(request.system).toContain('指称条目或步骤时，保留相同对象、数量与顺序');
     const outlines = teachingBlueprintToOutlines(blueprint, '中文');
     expect(outlines[0]!.displayGroups).toEqual(displayGroups);
@@ -297,7 +665,7 @@ describe('source-first spoken sections', () => {
   });
 
   it.each([PREVIOUS_PAGE_ROLE_SPOKEN_SECTION_POLICY, SPOKEN_SECTION_POLICY] as const)('uses page responsibility and task handoff in the actual %s call while v14 keeps its original ending contract', async (policy) => {
-    const source = input(), originalResponses = [response(0), response(1)];
+    const source = { ...input(), generationMode: 'deep-interaction' as const }, originalResponses = [response(0), response(1)];
     const author = vi.fn(async (_request, index: number) => originalResponses[index]!);
     const blueprint = await generateSpokenTeachingBlueprint(source, 'page-roles', author, undefined, policy);
     const request = author.mock.calls[1]![0] as ReturnType<typeof buildSpokenSectionRequest>;
@@ -446,7 +814,7 @@ describe('source-first spoken sections', () => {
   });
 
   it.each(['oral', 'captured'] as const)('keeps the adopted %s explanation mode in the task and canonical speech without inventing inputs', (mode) => {
-    const source = input(), raw = JSON.parse(response(0));
+    const source = { ...input(), generationMode: 'deep-interaction' as const }, raw = JSON.parse(response(0));
     const oral = mode === 'oral';
     const task = oral ? '选择后在课堂口头说明你依据的标准，系统只记录选择，不采集口头解释。'
       : '选择后在依据框输入判断标准，提交并保存自己的开放依据。';
@@ -470,7 +838,7 @@ describe('source-first spoken sections', () => {
   });
 
   it('rejects cross-page evidence references while preserving saved v12 task compilation', () => {
-    const source = input(), raw = JSON.parse(response(0));
+    const source = { ...input(), generationMode: 'deep-interaction' as const }, raw = JSON.parse(response(0));
     raw.pages[0] = { ...raw.pages[0], type: 'interactive', learningTask: { learnerAction: '写出自己的依据' },
       widgetType: 'game', widgetOutline: { gameType: 'quiz', responseInputs: [{ id: 'owned', targetId: 'own-input', answerForm: '开放文字', prompt: '说明依据' }] },
       interactionPlan: { version: 'guided-operation-v1', initialVisibleTargetIds: ['case'],
@@ -484,7 +852,7 @@ describe('source-first spoken sections', () => {
   });
 
   it.each(([PREVIOUS_PAGE_REFERENCE_POLICY, PREVIOUS_PAGE_ROLE_SPOKEN_SECTION_POLICY, PREVIOUS_SCOPED_DISPLAY_SPOKEN_SECTION_POLICY, PREVIOUS_AUTHORITATIVE_VISIBLE_PLAN_SPOKEN_SECTION_POLICY, PREVIOUS_CONFIRMED_LEARNING_BOUNDARY_SPOKEN_SECTION_POLICY, SPOKEN_SECTION_POLICY] as const).flatMap(policy => [false, true].flatMap(dual => ['responseInputs', 'widgetOutlineResponseInputs', 'both'].map(alias => ({policy, dual, alias})))))('normalizes complete page-level response aliases into the sole widget authority ($policy, dual=$dual, alias=$alias)', ({policy, dual, alias}) => {
-    const source = input(), raw = JSON.parse(response(0));
+    const source = { ...input(), generationMode: 'deep-interaction' as const }, raw = JSON.parse(response(0));
     const responseInputs = [{ id: 'reason-1', targetId: 'reason-1-input', answerForm: '开放文字', prompt: '说明第一题依据' },
       { id: 'reason-2', targetId: 'reason-2-input', answerForm: '文本或结构化推理', prompt: '说明第二题依据' }];
     raw.pages[0] = { ...raw.pages[0], type: 'interactive', learningTask: { learnerAction: '提交两题的真实判断依据' },
@@ -523,7 +891,7 @@ describe('source-first spoken sections', () => {
   });
 
   it.each(['conflict', 'unknown-reference', 'incomplete-alias', 'named-alias-conflict', 'named-alias-incomplete'] as const)('rejects conflicting or unexecutable v14 input aliases (%s)', (failure) => {
-    const source = input(), raw = JSON.parse(response(0));
+    const source = { ...input(), generationMode: 'deep-interaction' as const }, raw = JSON.parse(response(0));
     raw.pages[0] = { ...raw.pages[0], type: 'interactive', learningTask: { learnerAction: '提交真实依据' },
       responseInputs: [{ id: 'reason', targetId: 'reason-input', answerForm: '开放文字', prompt: '说明依据' }],
       widgetType: 'game', widgetOutline: { gameType: 'quiz', task: '提交真实依据' },
@@ -546,7 +914,7 @@ describe('source-first spoken sections', () => {
   });
 
   it('keeps later operation evidence in real DOM targets without forcing it into the initial teaching view', async () => {
-    const source = input(), raw = JSON.parse(response(0));
+    const source = { ...input(), generationMode: 'deep-interaction' as const }, raw = JSON.parse(response(0));
     raw.pages[0] = { ...raw.pages[0], type: 'interactive', learningTask: { learnerAction: '先观察情境，再写出自己的判断依据' },
       widgetType: 'game', widgetOutline: { gameType: 'quiz', responseInputs: [
         { id: 'reason', targetId: 'reason-input', answerForm: '开放文字依据', prompt: '说明你的判断依据' },
@@ -699,7 +1067,7 @@ describe('source-first spoken sections', () => {
   });
 
   it.each([true, false])('sends a repeated planning block once with reversible identity references (confirmed=%s)', async (confirmed) => {
-    const source = input(), context = '教师确认的范围、阶段任务与待验证驱动问题。'.repeat(24);
+    const source = { ...input(), generationMode: 'deep-interaction' as const }, context = '教师确认的范围、阶段任务与待验证驱动问题。'.repeat(24);
     source.nonTextbookSourceContext = context;
     source.confirmedTeachingContext = confirmed ? context : undefined;
     source.teacherBrief = `${context}\n系统能力约束完整保留。`;
@@ -767,13 +1135,73 @@ describe('source-first spoken sections', () => {
     expect(() => compileSpokenSection(capturedRaw[1]!, source, 1, legacyRequest)).toThrow('知识归属超出已确认范围');
   });
 
+  it('accepts only sent, confirmed background prerequisites as references even in the first section', () => {
+    const source = input();
+    source.knowledgeGraph = { nodes: [
+      { id: 'k1', label: '训练', description: '', level: 'core' }, { id: 'k2', label: '检验', description: '', level: 'core' },
+      { id: 'prior', label: '已有的分类知识', description: '', level: 'foundation', instructionalRole: 'prerequisite',
+        priorKnowledgeEvidence: '教师学情声明，不是个体掌握诊断。' },
+      { id: 'unsent', label: '另一节需要的背景', description: '', level: 'foundation', instructionalRole: 'prerequisite' },
+    ], edges: [
+      { id: 'required', source: 'prior', target: 'k1', label: '先备', type: 'required-prerequisite', strength: 'required' },
+      { id: 'later', source: 'unsent', target: 'k2', label: '先备', type: 'required-prerequisite', strength: 'required' },
+    ] };
+    const request = buildSpokenSectionRequest(source, 0), raw = JSON.parse(response(0));
+    const originalRequest = structuredClone(request);
+    raw.segments[0].referencedKnowledgePointIds = ['prior'];
+    const result = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+    const node = result.units[0]!.explanationNodes![0]!;
+    expect(node.knowledgePointIds).toEqual(['k1']);
+    expect(node.referencedKnowledgePointIds).toEqual(['prior']);
+    expect(node.content).toBe(raw.segments[0].text);
+    expect(result.qualityDiagnostics).toContainEqual(expect.stringContaining('不推断学生已掌握'));
+    expect(result.pages[0]!.knowledgePointIds).toEqual(['k1']);
+    expect(request).toEqual(originalRequest);
+    for (const ref of ['unsent', 'k2', 'invented']) {
+      raw.segments[0].referencedKnowledgePointIds = [ref];
+      expect(() => compileSpokenSection(JSON.stringify(raw), source, 0, request)).toThrow('知识归属超出已确认范围');
+    }
+    raw.segments[0].referencedKnowledgePointIds = ['prior'];
+    const withoutSentBoundary = { ...request, prompt: JSON.stringify({ ...JSON.parse(request.prompt), learningBoundary: {} }) };
+    expect(() => compileSpokenSection(JSON.stringify(raw), source, 0, withoutSentBoundary)).toThrow('知识归属超出已确认范围');
+    const withoutConfirmedGraph = { ...source, knowledgeGraph: undefined };
+    expect(() => compileSpokenSection(JSON.stringify(raw), withoutConfirmedGraph, 0, request)).toThrow('知识归属超出已确认范围');
+  });
+
+  it('preserves explicit empty teaching attribution through playback, confirmation and saved replay without crediting coverage', async () => {
+    const source = input(), raws = [JSON.parse(response(0)), JSON.parse(response(1))];
+    const handoff = { id: 'assessment-handoff', kind: 'relation', text: '接下来完成检测，作答后查看反馈，再继续学习。',
+      knowledgePointIds: [], sourceRefs: [] };
+    raws[0].segments.push(handoff); raws[0].pages[0].segmentIds.push(handoff.id);
+    const author = vi.fn(async (_request, index: number) => JSON.stringify(raws[index]));
+    const blueprint = await generateSpokenTeachingBlueprint(source, 'empty-attribution-replay', author);
+    const section = blueprint.sections[0]!, nodes = section.units[0]!.explanationNodes!;
+    expect(nodes.at(-1)).toMatchObject({ content: handoff.text, knowledgePointIds: [] });
+    expect(section.pages[0]!.knowledgePointIds).toEqual(['k1']);
+    expect(section.qualityDiagnostics).toContainEqual(expect.stringContaining('不补造知识归属，也不计入新教知识覆盖'));
+    const outlines = teachingBlueprintToOutlines(blueprint, '中文');
+    const { bindTeachingManuscript, teachingManuscripts } = await import('./teaching-manuscript');
+    expect(bindTeachingManuscript(outlines[0]!, teachingManuscripts(blueprint)).segments.at(-1)!.text).toBe(handoff.text);
+    const reviewed = applyReviewedOutlinesToTeachingBlueprint(blueprint, outlines);
+    expect(revalidateStoredTeachingBlueprint(reviewed, source).blueprint!.sections[0]!.units[0]!.explanationNodes).toEqual(nodes);
+    const raw = structuredClone(raws[0]);
+    raw.segments.forEach((segment: { knowledgePointIds: string[] }) => { segment.knowledgePointIds = []; });
+    const request = buildSpokenSectionRequest(source, 0);
+    const unattributed = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+    expect(unattributed.pages[0]!.knowledgePointIds).toEqual([]);
+    expect(spokenBlueprintCoverageDiagnostics({ ...blueprint, sections: [unattributed, blueprint.sections[1]!] }, source))
+      .toContainEqual(expect.stringContaining('k1'));
+    delete raw.segments[0].knowledgePointIds;
+    expect(() => compileSpokenSection(JSON.stringify(raw), source, 0, request)).toThrow('知识归属超出已确认范围');
+  });
+
   it('reuses the complete production-labeled teacher context without dropping its channel, text or capability suffix', () => {
     const source = input(), context = '完整教师要求与尚待解释的问题前提。'.repeat(40);
     source.nonTextbookSourceContext = `教师补充要求：${context}`;
     source.teacherBrief = `${context}\n系统能力约束完整保留。`;
     const original = structuredClone(source);
     const old = buildSpokenSectionRequest(source, 0, [], PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY);
-    const current = buildSpokenSectionRequest(source, 0), payload = JSON.parse(current.prompt);
+    const current = buildSpokenSectionRequest(source, 0, [], PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY), payload = JSON.parse(current.prompt);
     expect(payload.additionalSourceContext).toBe(source.nonTextbookSourceContext);
     expect(payload.teacherBrief).toEqual({ contextRef: 'additionalSourceContext', start: '教师补充要求：'.length,
       suffix: '\n系统能力约束完整保留。' });
@@ -993,7 +1421,7 @@ describe('source-first spoken sections', () => {
   });
 
   it('accepts archived diagram and interactive kind hints without replacing the real graph or adopted task', () => {
-    const source = input(), raw = JSON.parse(response(0));
+    const source = { ...input(), generationMode: 'deep-interaction' as const }, raw = JSON.parse(response(0));
     const graph = { kind: 'diagram', description: '两个主体通过共同环境相互耦合', preferredForm: 'diagram', topology: 'graph',
       nodes: [{ id: 'a', label: '主体甲' }, { id: 'env', label: '共同环境' }, { id: 'b', label: '主体乙' }],
       edges: [{ from: 'a', to: 'env', label: '甲的行动' }, { from: 'env', to: 'a', label: '甲的新状态' },
@@ -1065,7 +1493,7 @@ describe('source-first spoken sections', () => {
   });
 
   it('binds actual interactive paragraphs and reserves operation separately from page transitions', async () => {
-    const source = input(), raw = JSON.parse(response(0));
+    const source = { ...input(), generationMode: 'deep-interaction' as const }, raw = JSON.parse(response(0));
     raw.pages[0] = { ...raw.pages[0], segmentIds: ['s1'], title: '先观察数据用途' };
     raw.pages.push({ ...raw.pages[0], title: '比较独立检验的反馈', segmentIds: ['s2'], type: 'interactive',
       learningTask: { learnerAction: '切换是否混入测试数据，比较两次结果' },
@@ -1122,7 +1550,7 @@ describe('source-first spoken sections', () => {
   });
 
   it('retains the required operation estimate and complete speech when a task exceeds the nominal section budget', () => {
-    const source = input(), raw = JSON.parse(response(0));
+    const source = { ...input(), generationMode: 'deep-interaction' as const }, raw = JSON.parse(response(0));
     raw.pages[0] = { ...raw.pages[0], type: 'interactive', learningTask: { learnerAction: '执行并解释两个完整实验' },
       widgetType: 'simulation', widgetOutline: { concept: '比较实验结果' },
       interactionPlan: { version: 'guided-operation-v1', initialVisibleTargetIds: [],
@@ -1138,7 +1566,7 @@ describe('source-first spoken sections', () => {
 
   it.each([undefined, null, [], { version: 'guided-operation-v1', stages: [{ id: 'operate', segmentIds: ['s1'], operation: '运行实验' }] }])(
     'retains executable first drafts when optional interaction planning is missing or incomplete (%j)', (interactionPlan) => {
-      const source = input(), raw = JSON.parse(response(0));
+      const source = { ...input(), generationMode: 'deep-interaction' as const }, raw = JSON.parse(response(0));
       raw.pages[0] = { ...raw.pages[0], type: 'interactive', interactionPlan,
         learningTask: { learnerAction: '改变样本量并记录实验结果' }, widgetType: 'simulation',
         widgetOutline: { concept: '样本与结果', keyVariables: ['样本量'] } };
@@ -1154,7 +1582,7 @@ describe('source-first spoken sections', () => {
     });
 
   it('retains the source identity boundary for unknown versions and cross-page interactive paragraph references', () => {
-    const source = input(), raw = JSON.parse(response(0));
+    const source = { ...input(), generationMode: 'deep-interaction' as const }, raw = JSON.parse(response(0));
     raw.pages[0] = { ...raw.pages[0], type: 'interactive', learningTask: { learnerAction: '运行实验' },
       widgetType: 'simulation', widgetOutline: { concept: '实验结果' },
       interactionPlan: { version: 'future-contract', stages: [] } };
@@ -1163,6 +1591,37 @@ describe('source-first spoken sections', () => {
     raw.pages[0].interactionPlan = { version: 'guided-operation-v1', stages: [{ id: 'operate', segmentIds: ['unowned'] }] };
     expect(() => compileSpokenSection(JSON.stringify(raw), source, 0, request)).toThrow('讲稿引用超出本页实际段落');
   });
+
+  it.each(['standard', 'deep-interaction'] as const)('compiles source24 interaction suggestions only under the selected %s capability', (generationMode) => {
+    const source = { ...input(), generationMode }, raw = JSON.parse(response(0));
+    raw.pages[0] = { ...raw.pages[0], type: 'interactive', learningTask: { learnerAction: '比较两次实验的条件与给定记录' },
+      widgetType: 'simulation', widgetOutline: { concept: '给定实验条件', keyVariables: ['条件'] },
+      interactionPlan: { version: 'guided-operation-v1', initialVisibleTargetIds: ['experiment'],
+        stages: [{ id: 'compare', targetIds: ['experiment'], segmentIds: ['s1', 's2'],
+          operation: '比较给定记录', feedback: '显示记录之间的差异', completion: '记录差异并说明依据' }], estimatedOperationSec: 45 } };
+    raw.interactionDecision = { selected: true, reason: '用相同的具体材料比较条件与结果' };
+    const before = JSON.stringify(raw), request = buildSpokenSectionRequest(source, 0);
+    const section = compileSpokenSection(before, source, 0, request), page = section.pages[0]!;
+    expect(request.authoringPolicy).toBe(SPOKEN_SECTION_POLICY);
+    expect(page.keyPoints).toEqual(raw.pages[0].keyPoints);
+    expect(section.units[0]!.explanationNodes!.map((node) => node.content))
+      .toEqual(raw.segments.map((segment: { text: string }) => segment.text));
+    if (generationMode === 'standard') {
+      expect(page.type).toBe('slide');
+      expect(page).not.toHaveProperty('widgetOutline');
+      expect(page).not.toHaveProperty('interactionPlan');
+      expect(page).not.toHaveProperty('learningTask');
+      expect(section.learnerActivityDurationSec).toBe(0);
+      expect(section.qualityDiagnostics).toContainEqual(expect.stringContaining('未开启深度交互'));
+    } else {
+      expect(page.type).toBe('interactive');
+      expect(page.widgetOutline).toEqual(raw.pages[0].widgetOutline);
+      expect(page.interactionPlan?.estimatedOperationSec).toBe(45);
+      expect(section.learnerActivityDurationSec).toBe(45);
+    }
+    expect(JSON.stringify(raw)).toBe(before);
+  });
+
   it('applies the selected generation mode to fresh authoring and preserves saved v10 requests', () => {
     const standard = buildSpokenSectionRequest(input(), 0);
     const source = { ...input(), generationMode: 'deep-interaction' as const };
@@ -1170,7 +1629,7 @@ describe('source-first spoken sections', () => {
     expect(JSON.parse(deep.prompt).generationMode).toBe('deep-interaction');
     expect(JSON.parse(standard.prompt).generationMode).toBe('standard');
     expect(deep.system).toContain('深度交互已开启');
-    expect(standard.system).toContain('普通模式：以讲解');
+    expect(standard.system).toContain('本次讲授页面 type 仅为 slide');
     expect(deep.fingerprint).not.toBe(standard.fingerprint);
     expect(deep.system).toContain('明确完成条件');
     const saved = buildSpokenSectionRequest(source, 0, [], PREVIOUS_TEACHING_SURFACE_SPOKEN_SECTION_POLICY);
@@ -1314,6 +1773,43 @@ describe('source-first spoken sections', () => {
     const checking = JSON.parse(buildSpokenSectionRequest(source, 1).prompt).additionalSources;
     expect(training.map((block: { text?: string }) => block.text).join('\n')).toBe('# 训练\n训练使用20个样本。');
     expect(checking.map((block: { text?: string }) => block.text).join('\n')).toBe('# 检验\n检验使用10个样本。');
+  });
+
+  it('keeps a saved draft referencing actual additionalSources alongside valid textbook bindings', () => {
+    const source = input(), original = '# 训练\n训练与检验的原始案例：根据当前状态选择行动，收到反馈后重新判断。';
+    source.referenceMaterials = [{ id: 'package-reference:package:2:original', fileName: '原始案例.md', mimeType: 'text/markdown', content: original,
+      sourceDocument: indexGenerationReferenceDocument('package-reference:package:2:original', original) }];
+    const request = buildSpokenSectionRequest(source, 0), sent = JSON.parse(request.prompt);
+    const reference = sent.additionalSources.find((block: { text: string }) => block.text.includes('原始案例：'));
+    const raw = JSON.parse(response(0));
+    raw.segments[0].sourceRefs.push(reference.id);
+    const saved = JSON.stringify(raw), compiled = compileSpokenSection(saved, source, 0, request);
+    const node = compiled.units[0]!.explanationNodes![0]!;
+    expect(node).toMatchObject({ content: raw.segments[0].text, provenance: 'derived', sourceBindings: [request.sourceBlocks[0]!.source] });
+    expect(compiled.qualityDiagnostics).toContainEqual(expect.stringContaining(`参考资料原段引用已核对 [${node.id}]：${reference.id}`));
+    expect(compiled.referenceSourceIds).toContain(reference.id);
+    expect(compiled.units[0]!.sourceKind).toBe('course-source');
+    expect(JSON.stringify(raw)).toBe(saved);
+    expect(buildSpokenSectionRequest(source, 0)).toEqual(request);
+  });
+
+  it('replays deduplicated non-textbook citations using their own original document identities', () => {
+    const source = input(), original = '训练案例的完整原始叙述。'.repeat(24);
+    source.sourceEvidence = undefined;
+    source.referenceMaterials = ['first', 'second'].map((id) => ({ id, fileName: `${id}.md`, mimeType: 'text/markdown', content: original,
+      sourceDocument: indexGenerationReferenceDocument(id, original) }));
+    const request = buildSpokenSectionRequest(source, 0), sent = JSON.parse(request.prompt);
+    expect(sent.additionalSources[1]).toHaveProperty('textRef', sent.additionalSources[0].id);
+    const raw = JSON.parse(response(0));
+    raw.segments[0].sourceRefs = [sent.additionalSources[1].id];
+    const compiled = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+    expect(compiled.units[0]!.explanationNodes![0]).toMatchObject({ provenance: 'derived', sourceBindings: [] });
+    expect(compiled.units[0]!.sourceKind).toBe('course-source');
+    expect(compiled.qualityDiagnostics).toContainEqual(expect.stringContaining(sent.additionalSources[1].id));
+    const changed = structuredClone(request), payload = JSON.parse(changed.prompt);
+    payload.additionalSources[1].documentFingerprint = 'another-version';
+    changed.prompt = JSON.stringify(payload);
+    expect(() => compileSpokenSection(JSON.stringify(raw), source, 0, changed)).toThrow('来源身份或正文不一致');
   });
 
   it('recompiles a complete saved choice widget without changing its raw response or healthy sibling', () => {
@@ -1567,6 +2063,7 @@ describe('source-first spoken sections', () => {
     expect(payload.speechBudget.sectionTotalDurationSec).toBe(1350);
     expect(payload.speechBudget).not.toHaveProperty('teachingAndOperationBudgetSec');
     expect(payload.speechBudget.guidance).toContain('全部预计操作秒数');
+    expect(payload.speechBudget.guidance).not.toContain('思考观察停顿');
     expect(payload.classroomTimeBudget.guidance).toContain('不再次打折');
     const blueprint = await generateSpokenTeachingBlueprint(source, 'student-reserve', async (_request, index) => response(index));
     const outlines = teachingBlueprintToOutlines(blueprint, '中文');
@@ -1797,11 +2294,16 @@ describe('source-first spoken sections', () => {
     expect(combined.units.flatMap((unit) => unit.explanationNodes!.map((node) => node.content)))
       .toEqual(raw.segments.map((segment: { text: string }) => segment.text));
     expect(JSON.parse(request.prompt).pagePlanningContract).toEqual({
-      planningVersion: PPT_PAGE_PLANNING_CONTRACT.planningVersion, authority: 'pages.displayGroups/visualRelationship/interactionPlan',
-      renderedAuthority: ['displayGroups', 'visualRelationship', 'interactionPlan'],
+      planningVersion: PPT_PAGE_PLANNING_CONTRACT.planningVersion, visualPlanningVersion: VISUAL_PAGE_PLANNING_VERSION,
+      authoringPolicy: 'whole-page-composition-v1',
+      caseContextPlanningVersion: 'ppt-case-context-planning-v1',
+      caseContextRule: expect.stringContaining('PPT 承担案例与情境的可见呈现'),
+      authority: 'adopted-original-sources-and-page-teaching-responsibility',
+      renderedAuthority: ['displayGroups', 'visualRelationship', 'adopted-resources'],
       planningMetadata: ['description', 'teachingObjective', 'entryPoint', 'readingOrder', 'taskConnection'],
     });
-    expect(request.system).toContain('displayGroups 存在时是唯一展示正文');
+    expect(request.system).toContain('整页作者可准确提炼相关要点并组织层级');
+    expect(request.system).not.toContain('下游只布局，不改写或删减这些字段');
     expect(request.authoringPolicy).toBe(SPOKEN_SECTION_POLICY);
     expect(combined.pages[0]!.keyPoints).toEqual(['训练集用于学习模型参数。']);
     expect(combined.pages[0]).not.toHaveProperty('presentationItems');
@@ -2444,6 +2946,57 @@ describe('source-first spoken sections', () => {
     aspectRatio: '16:9',
   };
 
+  it('treats a null optional observation as absent while preserving authored words, valid resources and source bindings', () => {
+    const source = input(), raw = JSON.parse(response(0));
+    source.resourceCapabilities = { imageGenerationEnabled: true, videoGenerationEnabled: false };
+    raw.pages[0].resourceNeeds = [{ kind: 'image', purpose: '已有独立图片用途', prompt: '已确认的观察对象与构图', required: true }];
+    const request = buildSpokenSectionRequest(source, 0);
+    const baseline = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+    raw.pages[0].caseObservation = null;
+    const saved = JSON.stringify(raw);
+    const section = compileSpokenSection(saved, source, 0, request);
+    expect(section.pages).toEqual(baseline.pages);
+    expect(section.units).toEqual(baseline.units);
+    expect(section.pages[0]!.resourceNeeds).toEqual(raw.pages[0].resourceNeeds);
+    expect(section.pages[0]!.caseObservation).toBeUndefined();
+    expect(section.qualityDiagnostics).toContainEqual(expect.stringContaining('caseObservation 为 null'));
+    expect(JSON.stringify(raw)).toBe(saved);
+    expect(spokenBlueprintIssues({ sections: [section] } as never)).toEqual([]);
+  });
+
+  it('ignores only an idle invalid aspect ratio when the observation explicitly selects no image', () => {
+    const source = input(), raw = JSON.parse(response(0));
+    source.resourceCapabilities = { imageGenerationEnabled: false, videoGenerationEnabled: true };
+    raw.pages[0].resourceNeeds = [{ kind: 'video', purpose: '已有过程演示', prompt: '保持原过程与条件的演示', required: true }];
+    raw.pages[0].caseObservation = { kind: 'none', reason: '正文已完整说明，无需观察图' };
+    const request = buildSpokenSectionRequest(source, 0);
+    const baseline = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+    raw.pages[0].caseObservation.aspectRatio = '3:2';
+    const saved = JSON.stringify(raw);
+    const section = compileSpokenSection(saved, source, 0, request);
+    expect(section.pages).toEqual(baseline.pages);
+    expect(section.units).toEqual(baseline.units);
+    expect(section.pages[0]!.caseObservation).toMatchObject({ kind: 'none', imageWouldHelp: false });
+    expect(section.pages[0]!.caseObservation).not.toHaveProperty('aspectRatio');
+    expect(section.pages[0]!.resourceNeeds).toEqual(raw.pages[0].resourceNeeds);
+    expect(section.qualityDiagnostics).toContainEqual(expect.stringContaining('闲置图片比例 3:2 无效'));
+    expect(JSON.stringify(raw)).toBe(saved);
+    expect(spokenBlueprintIssues({ sections: [section] } as never)).toEqual([]);
+  });
+
+  it.each([
+    { observation: { kind: 'illustration' }, resources: [], error: '案例观察类型不可执行' },
+    { observation: { kind: 'source-image', resourceIds: ['unknown-figure'] }, resources: [], error: '观察图引用未知教材图片' },
+    { observation: { ...wetClothObservation, kind: 'generated-image', aspectRatio: '3:2' }, resources: [], error: '案例观察图片比例无效' },
+    { observation: null, resources: [{ kind: 'image', purpose: '缺失实际描述' }], error: '待生成媒体缺少可执行描述' },
+  ])('keeps real observation/media errors outside the two optional fallbacks: $error', ({ observation, resources, error }) => {
+    const source = input(), raw = JSON.parse(response(0));
+    source.resourceCapabilities = { imageGenerationEnabled: true, videoGenerationEnabled: false };
+    raw.pages[0].caseObservation = observation;
+    raw.pages[0].resourceNeeds = resources;
+    expect(() => compileSpokenSection(JSON.stringify(raw), source, 0, buildSpokenSectionRequest(source, 0))).toThrow(error);
+  });
+
   it('compiles a saved observation using type and a list of observable differences without rewriting its content', () => {
     const source = input();
     source.resourceCapabilities = { imageGenerationEnabled: true, videoGenerationEnabled: false };
@@ -2742,4 +3295,233 @@ it('keeps the scoped v7 graph prompt and source identity while fresh sections op
   expect(fresh.system).toContain('loop returns and loop exits');
   expect(fresh.sourceBlocks).toEqual(archived.sourceBlocks);
   expect(fresh.fingerprint).not.toBe(archived.fingerprint);
+});
+
+// Captured before source30 was added: these paid request and compiler receipts
+// cover both lecture and deep-operation modes, including their budget contract.
+it.each([
+  { mode: 'standard', system: '6bd88c5e76158b8b647a88fdb2fbf449df3f82fc76779c0b466714f68510dbb0',
+    prompt: '33876b0a940040b94f01a2cb554fe8df03d8754b18f66f2ea93b5f54e20858aa',
+    fingerprint: '7e046a19141bf9af2780ee026a21f31eac93e99bc45388cf3833e8a14194b881',
+    budgetReference: 'b4f96d0f6a5861adb78e076a312e427af1ead1c9cadc9c13d764ccfe6d6ec7ff',
+    compiled: 'e1301521f0f72a5d58c3a7ddf47c1c9c40f2d39291aef7095e913d4b50f0ec70' },
+  { mode: 'deep-interaction', system: '442410deaa16f3539883fb2e3be9031a00c787112b55529e3d3faac5ba91e57e',
+    prompt: '23093c08e2bcdd8df59184f7115b39c416bcda71d4a322caf37836632034c3e4',
+    fingerprint: 'ed5deb55762e66505b05dd5d1f8f3461ecb943c7889741b77a02a4ea60beb27e',
+    budgetReference: 'd1fd661b7b8c342e25388ad5c705ef77c4b25c854ac36acdff68453efac2e4ee',
+    compiled: 'ee4ab80fe7040f6b1ecd840d59dbb34e4d15b8ce97263bb34e03a9ee7828b805' },
+] as const)('replays frozen source29 request, budget and compiler bytes in $mode', (receipt) => {
+  const source = { ...input(), generationMode: receipt.mode };
+  const policy = savedSpokenSectionPolicy([{ state: { authoringPolicy: PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY,
+    rawResponse: response(0), attemptsStarted: 1 } }]);
+  expect(policy).toBe(PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY);
+  const request = buildSpokenSectionRequest(source, 0, [], policy);
+  const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+  expect(hash(request.system)).toBe(receipt.system);
+  expect(hash(request.prompt)).toBe(receipt.prompt);
+  expect(request.fingerprint).toBe(receipt.fingerprint);
+  expect(hash(JSON.stringify(request.budgetReference))).toBe(receipt.budgetReference);
+  expect(hash(JSON.stringify(compileSpokenSection(response(0), source, 0, request)))).toBe(receipt.compiled);
+  expect(request.system).not.toContain('教师讲授职责：');
+});
+
+it('uses teacher explanation in the first real author request while preserving source, scope, budget and authored reasoning', async () => {
+  const source = input();
+  source.knowledgePoints = [source.knowledgePoints[0]!];
+  source.sectionPlans = [{ title: '用迷宫解释序贯决策', knowledgePointIds: ['k1'], teachingBudgetSec: 528 }];
+  const definition = '序贯决策中，当前行动会改变后续状态，进而影响下一次决策。';
+  const caseFacts = '机器人要从迷宫入口走到出口，机器人只能根据当前所在位置和可走通道选择下一步。';
+  source.sourceEvidence!.items[0]!.completeSourceBlocks = [{ sourceBlockId: 'b1', content: definition + caseFacts }];
+  const raw = JSON.parse(response(0));
+  raw.segments = [
+    { id: 's1', kind: 'concept', text: definition, knowledgePointIds: ['k1'], sourceRefs: ['e1:b1'] },
+    { id: 's2', kind: 'example', text: caseFacts, knowledgePointIds: ['k1'], sourceRefs: ['e1:b1'], pauseAfter: 'observation' },
+    { id: 's3', kind: 'mechanism', text: '机器人走过一条通道，所在位置就变了。新的位置决定接下来有哪些通道可走，所以这次行动也改变了下一次选择的条件。不能只看这一步是否更接近出口，还要看走完以后能否继续走通。',
+      knowledgePointIds: ['k1'], sourceRefs: ['e1:b1'], pauseAfter: 'thinking' },
+  ];
+  const graph = { topology: 'graph', nodes: [{ id: 'a', label: '当前行动' }, { id: 'b', label: '后续状态' }, { id: 'c', label: '下一次决策' }],
+    edges: [{ from: 'a', to: 'b', label: '改变' }, { from: 'b', to: 'c', label: '影响' }] };
+  raw.pages[0] = { ...raw.pages[0], title: '行动改变后续选择', segmentIds: ['s1', 's2', 's3'],
+    keyPoints: [definition], visualRelationship: { kind: 'process', preferredForm: 'diagram', readingOrder: ['a', 'b', 'c'], diagram: graph },
+    casePresentation: { title: '迷宫中的选择', origin: 'source', parts: [{ text: caseFacts, segmentIds: ['s2'] }], analysisSegmentId: 's3' } };
+  const saved = JSON.stringify(raw);
+  const author = vi.fn<(request: ReturnType<typeof buildSpokenSectionRequest>) => Promise<string>>(async () => saved);
+  const persist = vi.fn<(section: ReturnType<typeof compileSpokenSection>,
+    request: ReturnType<typeof buildSpokenSectionRequest>, index: number, response: string) => Promise<void>>(async () => undefined);
+  const blueprint = await generateSpokenTeachingBlueprint(source, 'teacher-explanation-first-draft', author, persist, PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY);
+  expect(author).toHaveBeenCalledTimes(1);
+  expect(persist).toHaveBeenCalledTimes(1);
+  const request = author.mock.calls[0]![0] as ReturnType<typeof buildSpokenSectionRequest>;
+  expect(request.authoringPolicy).toBe('source-spoken-section-v30-teacher-led-explanation');
+  expect(request.system).toContain('原始资料提供事实、权威定义与适用边界，PPT 提供可见结构与观察材料，讲稿负责带领学生形成理解和判断');
+  expect(request.system).toContain('不能连续报出多个陌生术语或算法名称，再各跟一句定义就结束');
+  expect(request.system).toContain('条件、变化与结论之间实际成立的那一步');
+  expect(request.system).toContain('没有统一的例子数、设问数或每页结构配额');
+  expect(request.system).toContain('未确定版式时不用猜测“左边”“上方”等位置');
+  const historical = buildSpokenSectionRequest(source, 0, [], PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY);
+  expect(request.prompt).toBe(historical.prompt);
+  expect(request.sourceBlocks).toEqual(historical.sourceBlocks);
+  expect(request.budgetReference).toEqual(historical.budgetReference);
+  expect(request.fingerprint).not.toBe(historical.fingerprint);
+  const section = blueprint.sections[0]!;
+  expect(section).toEqual(compileSpokenSection(saved, source, 0, historical));
+  expect(section).not.toHaveProperty('guidedTeachingPolicy');
+  expect(section.units[0]!.explanationNodes!.map(node => node.content)).toEqual(raw.segments.map((segment: { text: string }) => segment.text));
+  expect(section.units[0]!.explanationNodes!.every(node => !('pauseAfter' in node))).toBe(true);
+  expect(section.units[0]!.explanationNodes![0]!.sourceBindings).toEqual([
+    { evidenceItemId: 'e1', sourceBlockIds: ['b1'], textbookId: 'book', revisionId: 'r1' },
+  ]);
+  expect(section.pages[0]!.introducesNodeIds).toEqual(['teaching-section-1:s1', 'teaching-section-1:s2', 'teaching-section-1:s3']);
+  expect(section.pages[0]!.keyPoints).toContain(caseFacts);
+  expect(section.pages[0]!.casePresentation!.parts[0]!.text).toBe(caseFacts);
+  expect(section.pages[0]!.visualRelationship).toMatchObject({ readingOrder: ['a', 'b', 'c'], diagram: graph });
+  expect(persist.mock.calls[0]).toEqual([section, request, 0, saved]);
+  expect(JSON.stringify(raw)).toBe(saved);
+});
+
+// Source30 was captured before case-context planning changed either authoring
+// prompt. Paid standard/deep requests and their compilation remain replayable.
+it.each([
+  { mode: 'standard', system: '3b28a8e1685a8497e6cd41a535e5de3f105d526239ebd82746695a151e384896',
+    prompt: '33876b0a940040b94f01a2cb554fe8df03d8754b18f66f2ea93b5f54e20858aa',
+    fingerprint: 'b812a248445c7eeab92b13873b9d5c823659f18ec99cf13af6c0599b5ceeac72',
+    budgetReference: 'b4f96d0f6a5861adb78e076a312e427af1ead1c9cadc9c13d764ccfe6d6ec7ff',
+    compiled: 'e1301521f0f72a5d58c3a7ddf47c1c9c40f2d39291aef7095e913d4b50f0ec70' },
+  { mode: 'deep-interaction', system: 'a89562b38a602542d19f8e125308b5f326849f01efaa319714080aed1cd5029a',
+    prompt: '23093c08e2bcdd8df59184f7115b39c416bcda71d4a322caf37836632034c3e4',
+    fingerprint: '310cee50324bec6b289d836b891a8031d223730f3730873fc39338645dd2e730',
+    budgetReference: 'd1fd661b7b8c342e25388ad5c705ef77c4b25c854ac36acdff68453efac2e4ee',
+    compiled: 'ee4ab80fe7040f6b1ecd840d59dbb34e4d15b8ce97263bb34e03a9ee7828b805' },
+] as const)('replays frozen source30 request, budget and compiler bytes in $mode', receipt => {
+  const source = { ...input(), generationMode: receipt.mode };
+  const policy = savedSpokenSectionPolicy([{ state: { authoringPolicy: PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY,
+    rawResponse: response(0), attemptsStarted: 1 } }]);
+  expect(policy).toBe(PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY);
+  const request = buildSpokenSectionRequest(source, 0, [], policy);
+  const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+  expect(hash(request.system)).toBe(receipt.system);
+  expect(hash(request.prompt)).toBe(receipt.prompt);
+  expect(request.fingerprint).toBe(receipt.fingerprint);
+  expect(hash(JSON.stringify(request.budgetReference))).toBe(receipt.budgetReference);
+  expect(hash(JSON.stringify(compileSpokenSection(response(0), source, 0, request)))).toBe(receipt.compiled);
+  expect(request.system).not.toContain('案例与情境页面职责：');
+});
+
+describe('first-draft PPT case context planning', () => {
+  const observation = { kind: 'generated-image', subjects: ['小鱼想象的鱼形牛', '真实牛'],
+    composition: '相同视角并排呈现想象形态与真实牛，留出原生文字区域',
+    observableDifference: '想象形态保留鱼形身体，有两只角、四条腿和花斑；真实牛保持正常身体结构。',
+    reason: '观察已有形态经验如何参与理解新信息', aspectRatio: '4:3' };
+  function caseDraft() {
+    return { learningObjective: '解释已有经验怎样参与理解新对象',
+      sharedContext: { learningPurpose: '对照描述与想象，识别已有经验的作用', caseId: 'fish-cow-adopted-case',
+        caseFacts: [fishCaseSource], stableTerms: ['小鱼', '牛'], fixedWording: [], conceptBoundaries: [] },
+      segments: [
+        { id: 'story', kind: 'example', text: fishCaseSource, knowledgePointIds: ['k1'], sourceRefs: ['e1:b1'] },
+        { id: 'analysis', kind: 'mechanism', text: '青蛙描述的角、腿和花斑进入了小鱼的想象，但它们仍被组合到鱼的形态上。新信息并没有让小鱼从零开始理解，它用已有的形态经验组织了这些特征。',
+          knowledgePointIds: ['k1'], sourceRefs: ['e1:b1'] },
+      ],
+      pages: [
+        { title: '小鱼听到的描述与想象', type: 'slide', segmentIds: ['story'],
+          description: '首次完整呈现后续分析需要的描述材料与想象形态', teachingObjective: '建立可共同观察的情境事实',
+          displayGroups: [{ kind: 'labeled-rows', rows: [
+            { label: '观察对象', content: '青蛙向池塘中的小鱼描述牛。' },
+            { label: '描述材料', content: '两只角、四条腿、在草地上吃草、身上有花斑。' },
+            { label: '小鱼的想象', content: '满足所描述特征，仍以鱼的形态为基础。' },
+          ] }], estimatedTeachingWeight: 1, caseObservation: observation },
+        { title: '已有经验怎样组织新信息', type: 'slide', segmentIds: ['analysis'],
+          description: '沿用同一情境中的可见特征，分析已有形态经验的作用', teachingObjective: '用案例事实解释已有经验参与理解',
+          displayGroups: [{ kind: 'statement', text: '角、四条腿和花斑满足了描述，但小鱼仍将它们组合在鱼的形态上。' }],
+          estimatedTeachingWeight: 2, caseObservation: observation },
+      ] };
+  }
+
+  it.each(['standard', 'deep-interaction'] as const)('plans substantive context pages before final page ownership in %s', mode => {
+    const source = { ...fishCaseInput(), generationMode: mode };
+    const archived = buildSpokenSectionRequest(source, 0, [], PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY);
+    const fresh = buildSpokenSectionRequest(source, 0);
+    expect(fresh.authoringPolicy).toBe('source-spoken-section-v31-ppt-case-context-planning');
+    expect(fresh.system).toContain('大情境、材料较多或贯穿多个概念的同一案例');
+    expect(fresh.system).toContain('对象、目标、已知条件和后续推理实际使用的材料或样例');
+    expect(fresh.system).toContain('先在本节与课程顺序中确定情境呈现、分析和其他页面的真实教学职责');
+    expect(fresh.system).toContain('简短辅助案例若能和当前解释共享视觉焦点，可在同页清楚呈现');
+    expect(fresh.system).toContain('后续分析页保留本次判断直接用到的具体事实、样例局部或约束');
+    expect(fresh.system).toContain('先复用已提供且适用的教材原图');
+    expect(fresh.system).toContain('精确案例文字、数值、标签、条件和连接由原生 displayGroups/visualRelationship 承担');
+    expect(fresh.system).toContain('完整沿用同一 caseObservation');
+    expect(fresh.system).toContain('不新增固定案例时段、强制设问、观察等待、白板切换或模型复审调用');
+    expect(fresh.system).not.toContain('案例材料与解释在同页连续讲授');
+    expect(fresh.system).not.toContain('案例故事、推理与口头过渡由连续讲稿承担');
+    expect(fresh.system).not.toContain('先一次写完本节连续授课正文，再为已有段落');
+    expect(fresh.system).toContain('教师讲授职责：');
+    expect(fresh.sourceBlocks).toEqual(archived.sourceBlocks);
+    expect(fresh.budgetReference).toEqual(archived.budgetReference);
+    expect(fresh.fingerprint).not.toBe(archived.fingerprint);
+    const payload = JSON.parse(fresh.prompt), oldPayload = JSON.parse(archived.prompt);
+    expect(payload.pagePlanningContract).toEqual({ ...oldPayload.pagePlanningContract,
+      caseContextPlanningVersion: 'ppt-case-context-planning-v1', caseContextRule: expect.stringContaining('不能只放在讲稿、description 或 sharedContext') });
+    delete payload.pagePlanningContract.caseContextPlanningVersion;
+    delete payload.pagePlanningContract.caseContextRule;
+    expect(payload).toEqual(oldPayload);
+  });
+
+  it('compiles visible case material, its local analysis and one reusable generated illustration in the first response', async () => {
+    const source = fishCaseInput();
+    source.resourceCapabilities = { imageGenerationEnabled: true, videoGenerationEnabled: false };
+    const raw = caseDraft(), saved = JSON.stringify(raw);
+    const author = vi.fn(async () => saved), persist = vi.fn(async () => undefined);
+    const blueprint = await generateSpokenTeachingBlueprint(source, 'ppt-case-context-source', author, persist);
+    expect(author).toHaveBeenCalledTimes(1);
+    expect(persist).toHaveBeenCalledTimes(1);
+    const section = blueprint.sections[0]!;
+    expect(section.pages).toHaveLength(2);
+    expect(section.sharedContext.caseId).toBe(raw.sharedContext.caseId);
+    expect(section.sharedContext.caseFacts).toEqual([fishCaseSource]);
+    expect(section.pages.map(page => page.displayGroups)).toEqual(raw.pages.map(page => page.displayGroups));
+    expect(section.pages[0]!.keyPoints.join(' ')).toContain('两只角、四条腿、在草地上吃草、身上有花斑');
+    expect(section.pages[1]!.keyPoints.join(' ')).toContain('组合在鱼的形态上');
+    expect(section.units[0]!.explanationNodes!.map(node => node.content)).toEqual(raw.segments.map(segment => segment.text));
+    for (const node of section.units[0]!.explanationNodes!) expect(node.sourceBindings).toEqual([
+      { evidenceItemId: 'e1', sourceBlockIds: ['b1'], textbookId: 'book', revisionId: 'r1' },
+    ]);
+    expect(section).not.toHaveProperty('guidedTeachingPolicy');
+    expect(section.pages.every(page => !page.casePresentation)).toBe(true);
+    expect(section.units[0]!.explanationNodes!.every(node => !('pauseAfter' in node))).toBe(true);
+    const outlines = teachingBlueprintToOutlines(blueprint, '中文');
+    const [context, analysis] = outlines;
+    expect(context!.mediaGenerations).toHaveLength(1);
+    expect(analysis!.mediaGenerations).toEqual(context!.mediaGenerations);
+    expect(context!.mediaGenerations![0]!.prompt).toContain(observation.observableDifference);
+    expect(context!.mediaGenerations![0]!.prompt).toContain('不绘制文字、数字标注、标签或关系箭头');
+    expect(context!.visualIntent!.resourceRefs).toContainEqual(expect.objectContaining({ kind: 'generated-image', required: true,
+      resourceId: context!.mediaGenerations![0]!.elementId }));
+    expect(JSON.stringify(raw)).toBe(saved);
+  });
+
+  it('retains an offered original figure and complete scenario text with generated images disabled', async () => {
+    const source = fishCaseInput();
+    source.resourceCapabilities = { imageGenerationEnabled: false, videoGenerationEnabled: false };
+    source.textbookFigures = [{ resourceId: 'fish-original', figureId: 'figure', knowledgePointIds: ['k1'],
+      relation: 'direct', required: true, sourceTitle: '案例原图' }];
+    const raw = caseDraft();
+    const originalObservation = { ...observation, kind: 'source-image', resourceIds: ['fish-original'] };
+    raw.pages = raw.pages.map(page => ({ ...page, caseObservation: originalObservation }));
+    const blueprint = await generateSpokenTeachingBlueprint(source, 'ppt-case-original', async () => JSON.stringify(raw));
+    const section = blueprint.sections[0]!;
+    expect(section.pages[0]!.displayGroups).toEqual(raw.pages[0]!.displayGroups);
+    expect(section.pages[0]!.resourceNeeds).toEqual([{ kind: 'source-image', assetId: 'fish-original',
+      required: true, purpose: observation.reason }]);
+    expect(section.pages.every(page => page.resourceNeeds!.every(need => need.kind !== 'image'))).toBe(true);
+    expect(teachingBlueprintToOutlines(blueprint, '中文')[0]!.mediaGenerations ?? []).toHaveLength(0);
+  });
+
+  it('keeps the adopted scenario identity and facts available for later sections without copying all prior pages', () => {
+    const source = input();
+    source.sourceEvidence!.items[0]!.completeSourceBlocks = [{ sourceBlockId: 'b1', content: fishCaseSource }];
+    const first = compileSpokenSection(JSON.stringify(caseDraft()), source, 0, buildSpokenSectionRequest(source, 0));
+    const next = JSON.parse(buildSpokenSectionRequest(source, 1, [first]).prompt);
+    expect(next.priorSharedContext[0]).toMatchObject({ caseId: 'fish-cow-adopted-case', caseFacts: [fishCaseSource] });
+    expect(next.pagePlanningContext.previousPages).toHaveLength(2);
+    expect(next.scope.knowledgePoints.map((point: { id: string }) => point.id)).toEqual(['k2']);
+  });
 });

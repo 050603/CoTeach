@@ -26,13 +26,15 @@ export function resolveOutlinePromptPlan(
     'pblProfile' | 'generationMode' | 'interactiveMode'
   >,
   taskEngineMode = false,
+  lecturePlanning = false,
+  upfrontPlanning = false,
 ): OutlinePromptPlan {
   const generationMode = resolveCourseGenerationMode(requirements);
   const deepInteractionMode = generationMode === 'deep-interaction';
   const promptId = requirements.pblProfile?.generationTemplate === 'pbl-six-stage'
-    ? PROMPT_IDS.PBL_COURSE
+    ? (upfrontPlanning ? PROMPT_IDS.PBL_COURSE_CAPABILITIES : PROMPT_IDS.PBL_COURSE)
     : taskEngineMode
-      ? PROMPT_IDS.TASK_ENGINE_OUTLINES
+      ? (lecturePlanning ? PROMPT_IDS.TASK_LECTURE_OUTLINES : upfrontPlanning ? PROMPT_IDS.TASK_ENGINE_CAPABILITIES : PROMPT_IDS.TASK_ENGINE_OUTLINES)
       : deepInteractionMode
         ? PROMPT_IDS.INTERACTIVE_OUTLINES
         : PROMPT_IDS.REQUIREMENTS_TO_OUTLINES;

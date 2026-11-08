@@ -10,6 +10,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./diagram": {
+      "types": "./dist/diagram-compiler.d.ts",
+      "import": "./dist/diagram-compiler.js"
     }
   },
   "files": [

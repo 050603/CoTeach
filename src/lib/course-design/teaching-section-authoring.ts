@@ -8,17 +8,21 @@ import { compileSectionAssessmentPlan } from '@/lib/openmaic/generation/terminal
 import { PBL_ASSESSMENT_WORKLOAD } from '@/lib/pbl-time-estimation';
 import { deriveTeachingLearningBoundaries } from './learning-boundary';
 import { invalidGeneratedOutput } from '@/lib/openmaic/generation/generated-output-retry';
-import { createSpokenSourceResolver, UnknownSpokenSourceBlockError, type SpokenSourceBlock } from './spoken-source-bindings';
+import { createSpokenReferenceResolver, createSpokenSourceResolver, UnknownSpokenSourceBlockError, type SpokenSourceBlock } from './spoken-source-bindings';
 import { indexGenerationReferenceDocument, selectGenerationReferenceSources } from './reference-source-context';
-import { PPT_PAGE_PLANNING_CONTRACT, PPT_PAGE_PLANNING_GUIDANCE, PPT_PAGE_PLANNING_VERSION, archivedPageRange } from './ppt-page-planning-contract';
+import { PPT_PAGE_PLANNING_CONTRACT, PPT_PAGE_PLANNING_GUIDANCE, PPT_PAGE_PLANNING_VERSION, VISUAL_PAGE_PLANNING_VERSION, VISUAL_PAGE_PLANNING_GUIDANCE, archivedPageRange } from './ppt-page-planning-contract';
 import { PPT_PAGE_PLANNING_CONTRACT as LEGACY_PAGE_CONTRACT, PPT_PAGE_PLANNING_GUIDANCE as LEGACY_PAGE_GUIDANCE } from './legacy-ppt-page-planning-contract';
 import type { SourceSequenceUse } from '@/lib/textbook/source-sequence-use';
 import type { CourseEvidenceItem } from '@/lib/textbook/course-evidence-types';
 import { loadSnippet } from '@/lib/openmaic/prompts';
-import { DIAGRAM_AUTHORING_CONTRACT } from '@openmaic/generation';
+import { DIAGRAM_AUTHORING_CONTRACT, validateDiagramPlan } from '@openmaic/generation';
 import { spokenSectionRequestFingerprint } from './spoken-section-request-identity';
 import { normalizeInteractiveWidgetContract } from '@/lib/openmaic/generation/interactive-widget-contract';
-import { normalizePageDisplayGroups, projectPageDisplayGroups } from './page-display-groups';
+import { GUIDED_TEACHING_CONTRACT, GUIDED_TEACHING_CONTRACT_V2, GUIDED_TEACHING_CONTRACT_V3, GUIDED_TEACHING_CONTRACT_V4 } from './legacy-guided-prompt-compat';
+import { compileSavedCasePresentation, includeSavedCasePresentation, CONTINUOUS_TEACHING_CONTRACT } from './continuous-teaching';
+import { projectInteractivePageToLecture, teachingInteractionCapabilities, upfrontInteractionPlanningPrompt } from '@/lib/openmaic/generation/interaction-mode-policy';
+import { recoverPageDisplayGroups, projectPageDisplayGroups } from './page-display-groups';
+import { adoptedSourceSvgResources } from './source-svg-resource';
 import type { InteractiveTeachingPlan } from '@openmaic/generation';
 
 export const LEGACY_SPOKEN_SECTION_POLICY = 'source-spoken-section-v1';
@@ -43,8 +47,22 @@ export const PREVIOUS_EXPLICIT_INITIAL_VISIBILITY_SPOKEN_SECTION_POLICY = 'sourc
 export const PREVIOUS_DIAGNOSTIC_PLANNING_METADATA_SPOKEN_SECTION_POLICY = 'source-spoken-section-v20-diagnostic-planning-metadata';
 export const PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY = 'source-spoken-section-v21-explicit-comparison-and-demonstration';
 export const PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY = 'source-spoken-section-v22-confirmed-context-and-prior-references';
-export const SPOKEN_SECTION_POLICY = 'source-spoken-section-v23-manuscript-before-page-projection';
-const isConfirmedContextSpokenPolicy = (policy: SpokenSectionPolicy) => policy === SPOKEN_SECTION_POLICY || policy === PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY;
+export const PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY = 'source-spoken-section-v23-manuscript-before-page-projection';
+export const PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY = 'source-spoken-section-v24-guided-thinking-and-case-context';
+export const PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY = 'source-spoken-section-v25-upfront-capabilities-and-illustrated-cases';
+export const PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY = 'source-spoken-section-v26-case-image-state-consistency';
+export const PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY = 'source-spoken-section-v27-relation-led-visual-teaching';
+export const PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY = 'source-spoken-section-v28-background-case-provenance';
+export const PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY = 'source-spoken-section-v29-continuous-lecture';
+export const PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY = 'source-spoken-section-v30-teacher-led-explanation';
+export const SPOKEN_SECTION_POLICY = 'source-spoken-section-v31-ppt-case-context-planning';
+const isContinuousSpokenPolicy = (policy: SpokenSectionPolicy) => policy === SPOKEN_SECTION_POLICY
+  || policy === PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY || policy === PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY;
+const isVisualSpokenPolicy = (policy: SpokenSectionPolicy) => isContinuousSpokenPolicy(policy) || policy === PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY || policy === PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY;
+const isCaseStateSpokenPolicy = (policy: SpokenSectionPolicy) => isVisualSpokenPolicy(policy) || policy === PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY;
+const isUpfrontSpokenPolicy = (policy: SpokenSectionPolicy) => isCaseStateSpokenPolicy(policy) || policy === PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY;
+const isGuidedSpokenPolicy = (policy: SpokenSectionPolicy) => isUpfrontSpokenPolicy(policy) || policy === PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY;
+const isConfirmedContextSpokenPolicy = (policy: SpokenSectionPolicy) => isGuidedSpokenPolicy(policy) || policy === PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY || policy === PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY;
 const isWorkloadFirstSpokenPolicy = (policy: SpokenSectionPolicy) => isConfirmedContextSpokenPolicy(policy) || policy === PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY;
 const isDiagnosticPlanningMetadataSpokenPolicy = (policy: SpokenSectionPolicy) => isWorkloadFirstSpokenPolicy(policy) || policy === PREVIOUS_DIAGNOSTIC_PLANNING_METADATA_SPOKEN_SECTION_POLICY;
 const isExplicitInitialVisibilitySpokenPolicy = (policy: SpokenSectionPolicy) => isDiagnosticPlanningMetadataSpokenPolicy(policy) || policy === PREVIOUS_EXPLICIT_INITIAL_VISIBILITY_SPOKEN_SECTION_POLICY;
@@ -57,7 +75,7 @@ const isGenerationModeSpokenPolicy = (policy: SpokenSectionPolicy) => isOperatio
 const isTeachingSurfaceSpokenPolicy = (policy: SpokenSectionPolicy) => isGenerationModeSpokenPolicy(policy) || policy === PREVIOUS_TEACHING_SURFACE_SPOKEN_SECTION_POLICY;
 const isCompleteLectureSpokenPolicy = (policy: SpokenSectionPolicy) => isTeachingSurfaceSpokenPolicy(policy) || policy === PREVIOUS_COMPLETE_LECTURE_SPOKEN_SECTION_POLICY;
 const isScopedSpokenPolicy = (policy: SpokenSectionPolicy) => isCompleteLectureSpokenPolicy(policy) || policy === PREVIOUS_GRAPH_SPOKEN_SECTION_POLICY || policy === PREVIOUS_SCOPED_SPOKEN_SECTION_POLICY;
-export type SpokenSectionPolicy = typeof SPOKEN_SECTION_POLICY | typeof PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY | typeof PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY | typeof PREVIOUS_DIAGNOSTIC_PLANNING_METADATA_SPOKEN_SECTION_POLICY | typeof PREVIOUS_EXPLICIT_INITIAL_VISIBILITY_SPOKEN_SECTION_POLICY | typeof PREVIOUS_CONFIRMED_LEARNING_BOUNDARY_SPOKEN_SECTION_POLICY | typeof PREVIOUS_AUTHORITATIVE_VISIBLE_PLAN_SPOKEN_SECTION_POLICY | typeof PREVIOUS_SCOPED_DISPLAY_SPOKEN_SECTION_POLICY | typeof PREVIOUS_PAGE_ROLE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_PAGE_REFERENCE_POLICY | typeof PREVIOUS_RESPONSE_EVIDENCE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_OPERATION_SPOKEN_SECTION_POLICY | typeof PREVIOUS_GENERATION_MODE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_TEACHING_SURFACE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_COMPLETE_LECTURE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_GRAPH_SPOKEN_SECTION_POLICY | typeof LEGACY_SPOKEN_SECTION_POLICY
+export type SpokenSectionPolicy = typeof SPOKEN_SECTION_POLICY | typeof PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY | typeof PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY | typeof PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY | typeof PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY | typeof PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY | typeof PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY | typeof PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY | typeof PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY | typeof PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY | typeof PREVIOUS_DIAGNOSTIC_PLANNING_METADATA_SPOKEN_SECTION_POLICY | typeof PREVIOUS_EXPLICIT_INITIAL_VISIBILITY_SPOKEN_SECTION_POLICY | typeof PREVIOUS_CONFIRMED_LEARNING_BOUNDARY_SPOKEN_SECTION_POLICY | typeof PREVIOUS_AUTHORITATIVE_VISIBLE_PLAN_SPOKEN_SECTION_POLICY | typeof PREVIOUS_SCOPED_DISPLAY_SPOKEN_SECTION_POLICY | typeof PREVIOUS_PAGE_ROLE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_PAGE_REFERENCE_POLICY | typeof PREVIOUS_RESPONSE_EVIDENCE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_OPERATION_SPOKEN_SECTION_POLICY | typeof PREVIOUS_GENERATION_MODE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_TEACHING_SURFACE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_COMPLETE_LECTURE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_GRAPH_SPOKEN_SECTION_POLICY | typeof LEGACY_SPOKEN_SECTION_POLICY
   | typeof PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_ORAL_SPOKEN_SECTION_POLICY
   | typeof PREVIOUS_REQUIREMENT_SPOKEN_SECTION_POLICY | typeof PREVIOUS_REFERENCE_SPOKEN_SECTION_POLICY | typeof PREVIOUS_SCOPED_SPOKEN_SECTION_POLICY;
 type RecordValue = Record<string, unknown>;
@@ -143,6 +161,14 @@ export function savedSpokenSectionPolicy(rows: readonly { state: unknown }[],
     if (!state || typeof state !== 'object' || Array.isArray(state)) return [];
     const value = state as RecordValue;
     if (value.authoringPolicy === SPOKEN_SECTION_POLICY) return [SPOKEN_SECTION_POLICY];
+    if (value.authoringPolicy === PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY) return [PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY];
+    if (value.authoringPolicy === PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY) return [PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY];
+    if (value.authoringPolicy === PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY) return [PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY];
+    if (value.authoringPolicy === PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY) return [PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY];
+    if (value.authoringPolicy === PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY) return [PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY];
+    if (value.authoringPolicy === PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY) return [PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY];
+    if (value.authoringPolicy === PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY) return [PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY];
+    if (value.authoringPolicy === PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY) return [PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY];
     if (value.authoringPolicy === PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY) return [PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY];
     if (value.authoringPolicy === PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY) return [PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY];
     if (value.authoringPolicy === PREVIOUS_DIAGNOSTIC_PLANNING_METADATA_SPOKEN_SECTION_POLICY) return [PREVIOUS_DIAGNOSTIC_PLANNING_METADATA_SPOKEN_SECTION_POLICY];
@@ -198,6 +224,7 @@ function pageResources(value: unknown, input: TeachingBlueprintInput): TeachingB
 /** The archived observation owns image requests; display text never invents a picture. */
 function nativePageResources(page: RecordValue, input: TeachingBlueprintInput, diagnostics: Set<string>,
   request: ReturnType<typeof buildSpokenSectionRequest>) {
+  const sourceSvgResources = adoptedSourceSvgResources(page.adoptedResources, request, diagnostics, text(page.title));
   // Older joint prompts named non-media resource kinds without specifying an
   // object shape. These are redundant planning hints, not paid-media requests
   // or a second authority for authored relationships and widget tasks.
@@ -207,7 +234,11 @@ function nativePageResources(page: RecordValue, input: TeachingBlueprintInput, d
     diagnostics.add(`${text(page.title)}：resourceNeeds 的 ${need} 字符串仅作资源提示，沿用 ${binding} 的实际配置；不据提示虚构资源，保留原始响应`);
     return false;
   }) : page.resourceNeeds;
-  const resources = pageResources(explicitNeeds, input) ?? [];
+  const resources = [...(pageResources(explicitNeeds, input) ?? []), ...sourceSvgResources];
+  if (page.caseObservation === null) {
+    diagnostics.add(`${text(page.title)}：caseObservation 为 null，未建立案例观察图计划；保留正文、有效资源和原始响应，不推断观察图或原文绑定`);
+    return { resourceNeeds: resources };
+  }
   const raw = page.caseObservation === undefined ? undefined : object(page.caseObservation);
   if (!raw) return { resourceNeeds: resources };
   // Some complete joint responses select an offered textbook figure using
@@ -234,8 +265,12 @@ function nativePageResources(page: RecordValue, input: TeachingBlueprintInput, d
   const observableDifference = observableTargets
     || (sourceReferenceWithoutKind ? text(raw.observationFocus) : '');
   const composition = text(raw.composition), resourceIds = list(raw.resourceIds);
-  const aspectRatio = text(raw.aspectRatio);
-  if (aspectRatio && !['16:9', '4:3', '1:1', '9:16'].includes(aspectRatio)) throw new Error('案例观察图片比例无效');
+  let aspectRatio = text(raw.aspectRatio);
+  if (aspectRatio && !['16:9', '4:3', '1:1', '9:16'].includes(aspectRatio)) {
+    if (kind !== 'none') throw new Error('案例观察图片比例无效');
+    diagnostics.add(`${text(page.title)}：已明确不使用案例观察图，闲置图片比例 ${aspectRatio} 无效，未采用该比例；保留无图决策、正文与原始响应`);
+    aspectRatio = '';
+  }
   const caseObservation: NonNullable<TeachingBlueprintPage['caseObservation']> = {
     kind: kind as 'none' | 'source-image' | 'generated-image', imageWouldHelp: kind !== 'none',
     reason, observableDifference, subjects, composition,
@@ -243,7 +278,7 @@ function nativePageResources(page: RecordValue, input: TeachingBlueprintInput, d
     ...(aspectRatio ? { aspectRatio: aspectRatio as '16:9' | '4:3' | '1:1' | '9:16' } : {}),
   };
   // One source of truth, including an explicit decision that no picture helps.
-  const retained = resources.filter((need) => need.kind !== 'image' && need.kind !== 'source-image');
+  const retained = resources.filter((need) => need.sourceImage || need.kind !== 'image' && need.kind !== 'source-image');
   if (raw.kind === undefined && raw.type !== undefined) diagnostics.add(`${text(page.title)}：案例观察类型字段已归一，保留原始响应与观察要求`);
   if (kind === 'generated-image') {
     if (input.resourceCapabilities?.imageGenerationEnabled === false) throw new Error('本次请求未启用图片生成');
@@ -252,7 +287,9 @@ function nativePageResources(page: RecordValue, input: TeachingBlueprintInput, d
       diagnostics.add(`${text(page.title)}：观察图缺少实际对象、观察目标或构图，保留页面首稿供复核`);
     } else retained.push({ kind: 'image', required: true, purpose: reason,
       prompt: [`观察对象与特征：${subjects.join('；')}`, `观察目标：${observableDifference}`,
-        `构图：${composition}`, '只表现对象与情境，不绘制文字、标签、数值或关系箭头。'].join('\n'),
+        `构图：${composition}`, isVisualSpokenPolicy(request.authoringPolicy)
+          ? '不绘制文字、数字标注、标签或关系箭头；可见对象数量和状态必须符合上述案例条件。若构图只呈现环境或局部，不画出暗示另一数量或状态的内容。'
+          : '只表现对象与情境，不绘制文字、标签、数值或关系箭头。'].join('\n'),
       ...(caseObservation.aspectRatio ? { aspectRatio: caseObservation.aspectRatio } : {}) });
   } else if (kind === 'source-image') {
     if (!resourceIds.length || resourceIds.some((id) => !input.textbookFigures?.some((figure) => figure.resourceId === id))) {
@@ -425,6 +462,18 @@ function nativeVisualRelationship(value: unknown, directedSegment = false): Teac
     ...(raw.kind === 'table' ? { kind: 'statement',
       ...(raw.preferredForm === undefined ? { preferredForm: 'table' as const } : {}) } : {}),
     ...(diagram ? { diagram: diagram as unknown as NonNullable<typeof relationship.diagram> } : {}) };
+}
+
+/** A real authored graph can be the visible lesson content without a second
+ * prose catalog. A description, reading order or invalid graph cannot. */
+function hasExecutableDiagram(relationship: TeachingBlueprintPage['visualRelationship']): boolean {
+  if (!relationship?.diagram) return false;
+  try {
+    validateDiagramPlan(relationship.diagram);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function nativeSequenceUses(value: unknown, page: TeachingBlueprintPage, nodes: readonly TeachingExplanationNode[],
@@ -627,7 +676,7 @@ const V22_AUTHORITATIVE_VISIBLE_PLAN_SYSTEM = V21_AUTHORITATIVE_VISIBLE_PLAN_SYS
   .replace('每段由页面 segmentIds 恰好拥有一次，页面串联后的顺序与 segments 一致，页面不是讲稿的事实来源。',
     'knowledgePointIds 声明本节实际新教归属；回顾 priorKnowledge 中已确认且确已先教的知识，另用 referencedKnowledgePointIds 保留其准确 id，不把前置回顾算成本节新教。未知或尚未讲授的后续知识不能伪装成先备。每段由页面 segmentIds 恰好拥有一次，页面串联后的顺序与 segments 一致，页面不是讲稿的事实来源。');
 
-const AUTHORITATIVE_VISIBLE_PLAN_SYSTEM = V22_AUTHORITATIVE_VISIBLE_PLAN_SYSTEM
+const V23_AUTHORITATIVE_VISIBLE_PLAN_SYSTEM = V22_AUTHORITATIVE_VISIBLE_PLAN_SYSTEM
   .replace('先统一本节概念边界，再按实际内容确定讲授页、综合比较页与学生操作页各自的可见对象和讲解职责，最后写连续 segments 并以 segmentIds 归属页面。',
     '先共同统一本节概念边界、解释主线、讲授与操作职责和时间，直接依据实际原文一次写出完整连续 segments，再按讲稿实际讲解的对象与顺序组织 pages 并以 segmentIds 保持完整归属。页面文案仍直接依据原资料独立准确提炼，不照搬大段讲稿，不从页面短句反向创造定义。')
   .replace('逐页相同的可见对象与讲解归属在本次首稿中确定。',
@@ -636,6 +685,27 @@ const AUTHORITATIVE_VISIBLE_PLAN_SYSTEM = V22_AUTHORITATIVE_VISIBLE_PLAN_SYSTEM
     '在同一次响应中依据完整连续讲稿确定必要表达与页面归属，展示正文仍直接依据原资料提炼，不照搬大段口播。')
   .replace('只返回一个 JSON 对象，先 assessmentPlan 与 sharedContext，再 pages，最后连续 segments。',
     '只返回一个 JSON 对象，依次输出 assessmentPlan 与 sharedContext、完整连续 segments、最后 pages。先一次写完本节连续授课正文，再为已有段落按顺序确定页面归属、准确提炼展示正文并实现实际指称对象，不按页重写讲稿。');
+
+const AUTHORITATIVE_VISIBLE_PLAN_SYSTEM = V23_AUTHORITATIVE_VISIBLE_PLAN_SYSTEM
+  .replace('教材案例完整采用，同一故事首次讲清，后面只调用推进新理解所需细节。', GUIDED_TEACHING_CONTRACT)
+  .replace('可设问并立即解释，不把必教解释留给测验反馈。', '可用设问引导思考并留短暂被动停顿，随后讲清依据和推理，不把必教解释留给测验反馈。')
+  .replace('segments 每项为 {"id":"s1","kind":"concept","text":"直接依据实际原文完整连贯讲授的段落","knowledgePointIds":["确认范围id"],"sourceRefs":["已给原文块id"]}',
+    'segments 每项含 id、kind、text、knowledgePointIds、sourceRefs；创设或改编的情境另含 caseOrigin:"source"|"adapted"|"fictional"，需要思考或观察的段落另含 pauseAfter:"thinking"|"observation"。每个承担新概念、因果推理或案例分析的小节，都选择一处有教学价值的实际问题，让学生预测、比较或解释，再分段展开理由；纯目录或回顾不强加提问。不把本节全部写成连续陈述，也不在问题段先把答案讲完。字段用法示意为 [{"id":"q","kind":"mechanism","text":"根据刚才的具体条件，你认为改变这一条件会怎样，为什么？","knowledgePointIds":["本节知识id"],"sourceRefs":[],"pauseAfter":"thinking"},{"id":"reason","kind":"mechanism","text":"随后完整说明原理和具体依据。","knowledgePointIds":["本节知识id"],"sourceRefs":["实际依据id"]}]。示意只说明段落顺序与字段，不照抄问句或内容。pages 的 casePresentation 与 displayGroups 在本次首稿共同承担可见材料，复杂或需建立情境的案例先用独立案例段落和 casePresentation，再用后续段落分析；不要把完整情境塞进同一分析段')
+  .replace('可以设问并立即展开解释，不把必教解释留给学生独立作答后的反馈。', '可以设问并留短暂思考停顿，随后完整展开解释，不依赖学生提交答案。');
+
+// Replace the text-first display instructions only for new joint drafts. The
+// preceding system remains byte-for-byte available to paid source24–26 calls.
+const VISUAL_AUTHORITATIVE_VISIBLE_PLAN_SYSTEM = AUTHORITATIVE_VISIBLE_PLAN_SYSTEM.split('\n').map((line) => {
+  if (line.startsWith('关键定义、事实、数量、否定、不确定性和必要条件准确采用')) return `关键定义、事实、数量、否定、不确定性与必要条件准确采用。先在 sharedContext.conceptBoundaries 明确判断对象、任务范围及各类判据的必要条件，再让实际图示、短标签、口诀、例子判断与讲稿每次归类均保持相同条件。动作次数、对象数量或表面外形不能代替原文要求的依赖、因果或相互作用条件，不能因为前页已经讲过限定就把当前结论说成无条件命题。分解系统中的一个动作不等于建立了另一个独立任务或类型；改变判断对象时直接具名，明确原结论为何适用。嵌套例子只有在每个子任务实际满足自身判据时才归类，不能为凑全所有类型强行贴标签。比较或转折保留完整命题的主语、量词、否定、适用条件和归属；科学讲解区分实际观察、解释与简化模型。${line.includes('科学讲解区分') ? line.slice(line.indexOf('科学讲解区分')) : ''}`;
+  if (line.startsWith('页面的实际展示合同只有')) return `${VISUAL_PAGE_PLANNING_GUIDANCE}\n页面的实际展示合同是 displayGroups、visualRelationship 的完整图示、已采用真实资源、互动页的 widgetOutline/interactionPlan。displayGroups 存在时是唯一展示正文，keyPoints 同源投影；图示同时承担其实际节点与关系。规划元数据不会自动显示。先选择表达职责，再采纳准确的屏显字段；下游只布局，不改写或删减这些字段。`;
+  if (line.startsWith('三种 displayGroups 的完整中性 JSON 示例')) return `字段示意：displayGroups 可为 [{"kind":"statement","text":"准确说明概念含义或本页核心命题的完整短句"}]、[{"kind":"labeled-rows","rows":[{"label":"必要条件","content":"该条件的准确内容"}]}] 或 [{"kind":"comparison","subjects":["甲","乙"],"rows":[{"dimension":"同一比较维度","values":["甲的关键特征","乙的关键特征"]}]}]。完整图的字段示意为 {"visualRelationship":{"kind":"process","preferredForm":"diagram","description":"学生观察该机制中各对象的一般作用关系","diagram":{"topology":"graph","nodes":[{"id":"a","label":"资料中的对象甲"},{"id":"b","label":"资料中的对象乙"}],"edges":[{"from":"a","to":"b","label":"资料支持的作用及条件"}]}}}。图与必要概念说明共同承担完整认识，不另抄逐节点清单。概念页与案例页采用各自准确的解释层级；实际对象、关系与形式均由本节资料决定，不照抄示例，不为拼图编造因果。`;
+  if (line.startsWith('连续讲稿面向学生自然讲授')) return line.replace('不照读整段教材或只念页面短句。',
+    '不照读整段教材或只念页面短句。表格用于对齐观察和回看已经讲过的事实，比较页讲稿承担新的辨析或联系：围绕具体判断或容易混淆的差别，结合相关维度解释依据，明确另一结论在什么条件下成立。不得按行列轮流把每个单元格扩成一句再念完，也不以“重点不是背表”等口号开场后继续逐格复述。已在展开页讲清的定义、属性和难点无需在综合页再完整重讲；仍首次承担的必教差异与边界必须讲清。问题不重复朗读完整表，只用当前判断所需条件；不为形式上的互动给每页都加相同设问。');
+  return line;
+}).join('\n').replace('pages 每项包含 title、type、description、displayGroups、teachingObjective、estimatedTeachingWeight、segmentIds，可按需要添加 entryPoint、taskConnection、visualRelationship、caseObservation',
+  'pages 每项包含 title、type、description、displayGroups、visualRelationship（每页记录所选表达与观察任务）、teachingObjective、estimatedTeachingWeight、segmentIds，可按需要添加 entryPoint、taskConnection、caseObservation')
+  .replace('先共同统一本节概念边界、解释主线、讲授与操作职责和时间，直接依据实际原文一次写出完整连续 segments，再按讲稿实际讲解的对象与顺序组织 pages 并以 segmentIds 保持完整归属。',
+  '先共同统一本节概念边界、解释主线、讲授与操作职责和时间、观察任务与表达方式，在同一次首稿中直接依据原文写完整连续 segments，并以 pages、segmentIds 实现同一教学设计，不等到末端排版再选择表达。');
 
 /** Exact complete context reuse, not source extraction or semantic rewriting. */
 function referenceRepeatedPlanningContexts(payload: RecordValue): RecordValue {
@@ -679,9 +749,106 @@ export type SpokenSectionRequest = { sectionId: string; system: string; prompt: 
   sourceBlocks: ReturnType<typeof spokenSectionSources>; authoringPolicy: SpokenSectionPolicy; fingerprint: string;
   budgetReference?: { system: string; prompt: string } };
 
+// First-draft teaching duties belong in authoring, before speech, page ownership
+// and subsequent visual cues become immutable. Saved drafts are never rewritten.
+const TEACHER_LED_EXPLANATION_CONTRACT = `教师讲授职责：原始资料提供事实、权威定义与适用边界，PPT 提供可见结构与观察材料，讲稿负责带领学生形成理解和判断。三者共享知识归属、真实关系与顺序，各自承担不同职责。segments.text 不是教材压缩稿，也不是把PPT每条短句扩成长句；把措辞口语化或加上“我们来看”仍不能代替解释。准确保留关键定义和必要条件，再用有依据的推理讲清其含义与用途，不把定义换成不严谨的口头类比。
+沿学生理解当前认识所需的解释主线连续讲授：说明眼前对象或任务中究竟要解决什么，具体事实为何支持当前判断，条件如何影响结果，方法在什么范围内能用。根据真实教学需要展开其中相关的推理，不把这些职责做成每页必填的固定步骤。结论不能只由“所以”“显然”连接到前文；需要推理的地方，说出条件、变化与结论之间实际成立的那一步。
+新术语按其在当前推理中的作用自然引入。原资料已有相关案例时，联系案例中的具体对象、行动或结果解释这个术语为何需要、在这里指什么；不能连续报出多个陌生术语或算法名称，再各跟一句定义就结束。名称本身是范围要求时仍准确保留；不为解释名称扩展尚未采用的算法细节。案例中的事实怎样满足概念条件、为什么支持当前结论，要在连续讲解中讲透，不能只讲故事后贴一个概念标签。已讲清的案例可调用必要细节，不反复重讲，也不另造例子替换指定案例。
+按一次听懂来组织完整口语句：对象明确，承接自然，让学生能跟上每一次实际判断或状态变化。删除没有新增理解的同义复述、报幕和“重点不是背诵”等口号，把时间用于必要解释；不能靠反复问句、频繁“注意”“记住”、假定学生回答或额外等待制造授课感。没有统一的例子数、设问数或每页结构配额，概念解释、案例分析、流程推演和比较辨析各按实际教学任务展开。
+讲稿与画面配合：讲图时说清当前观察的真实对象及它与下一对象的关系，沿本页实际 diagram 节点、完整连接和 readingOrder 展开，不把所有节点名称先念一遍再笼统总结。讲表时围绕有价值的区别与判断调用对应维度，不逐格扩读。指代“图中”“这一步”必须在本页有对应的可见材料；未确定版式时不用猜测“左边”“上方”等位置。口播中的对象名称和自然句子应使后续指示动作能准确绑定当前解释，不能把点击、移动、停留等执行指令读进讲稿，也不为动作拆碎正常口语或虚构节点。
+以上职责直接用于本次完整首稿，不增加讲稿副本、评分、复审调用或自动改写步骤。保留全部已确认知识范围、教学顺序、完整案例、来源引用、页面归属与当前时间预算；不删必教内容、不压缩必要解释或加速来适配时长，也不恢复强制设问、思考观察等待或案例自动切换介质。`;
+
+const PPT_CASE_CONTEXT_DISPLAY_RULE = 'PPT 承担案例与情境的可见呈现：必要对象、目标、条件、具体材料或样例进入实际 displayGroups、visualRelationship 或 caseObservation，不能只放在讲稿、description 或 sharedContext。完整推理与口头过渡由连续讲稿承担，图片不能代替必须准确阅读的案例事实。';
+const PPT_CASE_CONTEXT_PLANNING_CONTRACT = `案例与情境页面职责：不再由自动案例白板承载情境，PPT 必须让学生看见讲稿正在分析的真实案例材料。先在本节与课程前后顺序中判断情境规模、是否跨页贯穿、学生需要观察什么，再确定页面职责和段落归属。大情境、材料较多或贯穿多个概念的同一案例，应在首次使用前或首次使用时规划清楚的情境／样例呈现页，让学生能读懂对象、目标、已知条件和后续推理实际使用的材料或样例；这是建立案例认识的实质教学页，不是只放题名的过场页。保留材料自身完整的数量、否定、范围、状态与真实关系，不以泛化标题代替实际材料。不强制每节有案例或规定案例页数；简短辅助案例若能和当前解释共享视觉焦点，可在同页清楚呈现。
+${PPT_CASE_CONTEXT_DISPLAY_RULE} 后续分析页保留本次判断直接用到的具体事实、样例局部或约束，并与概念、依据和结论形成清楚层级；不能让学生只靠记忆前页情境，也不在每页全文重讲同一个故事。跨页或跨小节沿用同一已采用案例时，在已有 sharedContext.caseId/caseFacts 中保留稳定身份和原有事实，承接 priorSharedContext；按真实推理推进状态，不改对象、数量或条件来凑新例子，元数据不能代替页面可见材料。
+情境配图只在可观察的外形、动作、空间、场景或状态对照确实帮助理解时使用：先复用已提供且适用的教材原图；无合适原图且 resourceCapabilities.imageGenerationEnabled 允许时，在实际呈现情境的页面用现有 caseObservation.kind=generated-image 明确 subjects、observableDifference、composition、reason 和适当比例，由既有资源链路编译图片请求。多个页面需要同一未变化情景图时，完整沿用同一 caseObservation 的 subjects、observableDifference、composition、reason、aspectRatio，便于既有资源链路复用同一插图；不靠小幅改写重复生成。只有真实状态或视角变化且新的观察确有教学价值时才规划相应新图。插图展示学生需要观察的场景与差异，不为装饰配图；精确案例文字、数值、标签、条件和连接由原生 displayGroups/visualRelationship 承担，不能依赖图片生成模型画准确文字、数据或关系。图片生成关闭时使用原图与原生元素表达同样必要材料，不删除案例或虚构图像资源。
+案例事实及其讲稿继续直接依据本次实际采用的原始资料；共享案例身份不授权引入后续未教知识或未采用的事实。按实质观察与分析工作安排页面及连续讲授，守恒本节既有讲授、转换和检测预算，不新增固定案例时段、强制设问、观察等待、白板切换或模型复审调用。`;
+
+/** Select the current capability's instructions and output vocabulary before
+ * authoring. Historical requests keep their original complete prompt bytes. */
+function upfrontSpokenInteractionSystem(system: string, input: TeachingBlueprintInput): string {
+  const capability = upfrontInteractionPlanningPrompt({ generationMode: input.generationMode, generationPolicyVersion: 'course-first-pass-v56-background-case-provenance-and-inline-labels' });
+  if (input.generationMode === 'deep-interaction') return `${capability}\n\n${system}`;
+  return `${capability}\n\n${system.split('\n').map((line) => {
+    if (line.startsWith('互动执行合同：')) return '讲授页职责：所有已采用任务的情境、事实、步骤、判断依据与推理都在可见材料和连续讲稿中完整解释。操作方法用有依据的可见示范讲清，先给条件和具体问题，短暂思考后说明理由、结果与边界；不假称学生已操作、已提交或系统已采集依据。独立作答由既有 assessmentPlan 对应的节末检测承担，不能删减原来的学习目标或以答案短句代替推理。';
+    if (line.startsWith('课堂交互选型：')) return '课堂模式：本次讲授页面 type 仅为 slide；根 interactionDecision 固定 selected:false，并用 reason 简述该小节如何通过讲解、示范与思考问题完成学习目标。模式与选型理由仅作后台记录，不写进学生讲稿或PPT。';
+    return line
+      .replace('讲授与操作职责和时间', '讲授、示范、思考与检测职责和时间')
+      .replace('、互动页的 widgetOutline/interactionPlan', '、casePresentation 的案例情境')
+      .replace('再保留真实操作与页面转换', '再保留思考观察停顿与页面转换')
+      .replace('真实操作时间与每页转换', '思考观察停顿与每页转换')
+      .replace('确有操作价值时用完整 interactive。', '需要理解操作时，直接规划完整可见示范及其依据。')
+      .replace('最后一页是学生操作页就交接操作；', '最后一页讲清当前认识并自然交接节末检测；')
+      .replace(/interactive 页的全部讲稿段落只解释[^\n]*?操作反馈留在页面，不虚构学生已经回答或完成。/u, '')
+      .replace('diagram|interactive|video', 'diagram|video')
+      .replace('图由 visualRelationship.diagram、互动由实际 widgetOutline/interactionPlan 实现', '图由 visualRelationship.diagram 实现')
+      .replace('、learningTask、widgetType/widgetOutline、interactionPlan', '')
+      .replace('pages 每项包含 title、type、description', 'pages 每项包含 title、type（只允许slide）、description')
+      .replace('An interactive page explains only the prerequisites, situation and first operation of its current visible task, then hands control to learners. ', '')
+      .replace('interactive 页仍用实际学生交互，teachingSurface=ppt。', '');
+  }).join('\n')}`;
+}
+
 export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: number,
   previousSections: readonly TeachingBlueprintSection[] = [],
   authoringPolicy: SpokenSectionPolicy = SPOKEN_SECTION_POLICY): SpokenSectionRequest {
+  if (authoringPolicy === SPOKEN_SECTION_POLICY) {
+    const archived = buildSpokenSectionRequest(input, index, previousSections, PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY);
+    const payload = JSON.parse(archived.prompt) as RecordValue;
+    const planning = payload.pagePlanningContract as RecordValue;
+    planning.caseContextPlanningVersion = 'ppt-case-context-planning-v1';
+    planning.caseContextRule = PPT_CASE_CONTEXT_DISPLAY_RULE;
+    if (typeof planning.displayRule === 'string') planning.displayRule = planning.displayRule
+      .replace('案例故事、推理与口头过渡由连续讲稿承担。', `${PPT_CASE_CONTEXT_DISPLAY_RULE} `);
+    const system = archived.system
+      .replace('案例材料与解释在同页连续讲授', '案例材料在承担情境或分析职责的 PPT 页面清楚呈现，讲稿按真实推理连续讲授')
+      .replace('案例故事、推理与口头过渡由连续讲稿承担。', `${PPT_CASE_CONTEXT_DISPLAY_RULE} `)
+      .replace('完整解释、推理、故事和过渡由 segments 承担', '案例的必要事实和观察材料在页面实际可见，完整解释、推理和过渡由 segments 承担')
+      .replace('先一次写完本节连续授课正文，再为已有段落按顺序确定页面归属、准确提炼展示正文并实现实际指称对象，不按页重写讲稿。',
+        '先在本节与课程顺序中确定情境呈现、分析和其他页面的真实教学职责，在同一次响应中写完整连续授课正文，并让段落顺序、页面归属、展示材料与实际指称对象一致，不按页重写讲稿。')
+      .replace('教师讲授职责：', `${PPT_CASE_CONTEXT_PLANNING_CONTRACT}\n教师讲授职责：`);
+    const prompt = JSON.stringify(payload);
+    return { ...archived, system, prompt, authoringPolicy,
+      fingerprint: spokenSectionRequestFingerprint({ authoringPolicy, system, prompt }, input.generationModelFingerprint) };
+  }
+  if (authoringPolicy === PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY) {
+    const archived = buildSpokenSectionRequest(input, index, previousSections, PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY);
+    const system = archived.system.replace('连续讲稿面向学生自然讲授', `${TEACHER_LED_EXPLANATION_CONTRACT}\n连续讲稿面向学生自然讲授`);
+    return { ...archived, system, authoringPolicy,
+      fingerprint: spokenSectionRequestFingerprint({ authoringPolicy, system, prompt: archived.prompt }, input.generationModelFingerprint) };
+  }
+  if (authoringPolicy === PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY) {
+    const archived = buildSpokenSectionRequest(input, index, previousSections, PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY);
+    const payload = JSON.parse(archived.prompt) as RecordValue;
+    delete payload.guidedTeaching;
+    payload.teachingCapabilities = teachingInteractionCapabilities({ ...input, generationPolicyVersion: 'course-first-pass-v57-continuous-lecture-and-whole-page-authoring' });
+    const speechBudget = payload.speechBudget as RecordValue;
+    speechBudget.allocation = 'assessment-and-operation-before-narration';
+    speechBudget.guidance = String(speechBudget.guidance).replace('实际思考观察停顿秒数', '全部预计操作秒数');
+    const planning = payload.pagePlanningContract as RecordValue;
+    planning.authoringPolicy = 'whole-page-composition-v1';
+    planning.authority = 'adopted-original-sources-and-page-teaching-responsibility';
+    planning.renderedAuthority = ['displayGroups', 'visualRelationship', 'adopted-resources'];
+    const system = archived.system
+      .replace(GUIDED_TEACHING_CONTRACT_V4, CONTINUOUS_TEACHING_CONTRACT)
+      .replace(/segments 每项含 id、kind、text、knowledgePointIds、sourceRefs；[^\n]*?不要把完整情境塞进同一分析段/u,
+        'segments 每项含 id、kind、text、knowledgePointIds、sourceRefs；创设或改编的案例可用 caseOrigin:"source"|"adapted"|"fictional" 保留来源元数据。讲稿按真实推理自然分段，案例事实与分析连续展开，不强制独立设问或案例段')
+      .replace('以完整讲授、可见示范、具体问题后的思考停顿和节末检测达成目标', '以连续讲授、可见示范和节末检测达成目标')
+      .replace('先给条件和具体问题，短暂思考后说明理由、结果与边界', '根据具体条件连续说明理由、结果与边界')
+      .replace('通过讲解、示范与思考问题完成学习目标', '通过完整讲解与可见示范完成学习目标')
+      .replaceAll('讲授、示范、思考与检测职责和时间', '讲授、示范与检测职责和时间')
+      .replaceAll('思考观察停顿与', '')
+      .replace('可用设问引导思考并留短暂被动停顿，随后讲清依据和推理', '连续讲清具体情境、依据和推理')
+      .replace('可以设问并留短暂思考停顿，随后完整展开解释，不依赖学生提交答案。', '连续完整展开解释，不依赖学生提交答案。')
+      .replace('ppt 表示以PPT承担静态页面；有casePresentation时宿主可在情境段落打开原生案例板并在分析时返回PPT', 'ppt 表示由PPT承担静态页面，案例材料与解释在同页连续讲授')
+      .replace('下游只布局，不改写或删减这些字段。', '下游依据采用的原始资料和本页教学职责完成整页构图，可准确提炼、合并相关展示文案；必要事实、条件、数量和真实关系必须完整。')
+      .replace('displayGroups 存在时是唯一展示正文，keyPoints 同源投影', 'displayGroups 与 keyPoints 是本页采用内容的同源规划，整页作者可准确提炼相关要点并组织层级')
+      .replace('不为形式上的互动给每页都加相同设问。', '按实际内容连续展开讲解。');
+    const prompt = JSON.stringify(payload);
+    return { sectionId: archived.sectionId, sourceBlocks: archived.sourceBlocks, system, prompt, authoringPolicy,
+      budgetReference: archived.budgetReference ?? { system: archived.system, prompt: archived.prompt },
+      fingerprint: spokenSectionRequestFingerprint({ authoringPolicy, system, prompt }, input.generationModelFingerprint) };
+  }
   const plan = input.sectionPlans?.[index];
   if (!plan) throw new Error('小节口播缺少已确认的小节范围');
   const sectionId = `teaching-section-${index + 1}`;
@@ -692,7 +859,9 @@ export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: 
   const native = authoringPolicy !== LEGACY_SPOKEN_SECTION_POLICY;
   const points = input.knowledgePoints.filter((point) => pointIds.has(point.id));
   const scoped = isScopedSpokenPolicy(authoringPolicy);
-  const activeSystem = authoringPolicy === SPOKEN_SECTION_POLICY ? AUTHORITATIVE_VISIBLE_PLAN_SYSTEM
+  const activeSystem = isVisualSpokenPolicy(authoringPolicy) ? VISUAL_AUTHORITATIVE_VISIBLE_PLAN_SYSTEM
+    : isGuidedSpokenPolicy(authoringPolicy) ? AUTHORITATIVE_VISIBLE_PLAN_SYSTEM
+    : authoringPolicy === PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY ? V23_AUTHORITATIVE_VISIBLE_PLAN_SYSTEM
     : authoringPolicy === PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY ? V22_AUTHORITATIVE_VISIBLE_PLAN_SYSTEM
     : authoringPolicy === PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY ? V21_AUTHORITATIVE_VISIBLE_PLAN_SYSTEM
     : isAuthoritativeVisiblePlanSpokenPolicy(authoringPolicy) ? V20_AUTHORITATIVE_VISIBLE_PLAN_SYSTEM
@@ -792,6 +961,7 @@ export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: 
       guidance: '本节内容预算已按课堂总时长的75%折算，不再次打折。预设讲授、互动与检测共同使用内容预算；其余25%留给学生提问、操作、答题延长和自主发挥，不编排额外页面、口播或测验占用。保留必教知识、原文必要条件、推理与案例，先减少重复铺垫及可选拓展。' } } : {}),
     resourceCapabilities: input.resourceCapabilities,
     pagePlanningContract: scoped ? { planningVersion: PPT_PAGE_PLANNING_CONTRACT.planningVersion,
+      ...(isVisualSpokenPolicy(authoringPolicy) ? { visualPlanningVersion: VISUAL_PAGE_PLANNING_VERSION } : {}),
       authority: isAuthoritativeVisiblePlanSpokenPolicy(authoringPolicy) ? 'pages.displayGroups/visualRelationship/interactionPlan'
         : isOperationSpokenPolicy(authoringPolicy) ? 'pages.description/displayGroups/visualRelationship/interactionPlan'
         : PPT_PAGE_PLANNING_CONTRACT.authority,
@@ -841,10 +1011,22 @@ export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: 
     textbookFigures: input.textbookFigures?.filter((figure) => figure.knowledgePointIds.some((id) => pointIds.has(id))),
     sourceSequences: input.sourceSequences?.filter((sequence) => sequence.knowledgePointIds.some((id) => pointIds.has(id))),
   };
-  const prompt = JSON.stringify(isConfirmedContextSpokenPolicy(authoringPolicy) ? referenceRepeatedPlanningContexts(payload) : payload);
+  const guidedPayload = isGuidedSpokenPolicy(authoringPolicy) ? { ...payload,
+    ...(isUpfrontSpokenPolicy(authoringPolicy) && input.generationMode !== 'deep-interaction' ? {
+      speechBudget: { ...payload.speechBudget, allocation: 'assessment-and-thinking-before-narration',
+        guidance: payload.speechBudget.guidance.replace('全部预计操作秒数', '实际思考观察停顿秒数') },
+    } : {}), guidedTeaching: {
+    ...(isUpfrontSpokenPolicy(authoringPolicy) ? { teachingCapabilities: teachingInteractionCapabilities({ ...input, generationPolicyVersion: 'course-first-pass-v56-background-case-provenance-and-inline-labels' }) } : {}),
+    finalSection: index === input.sectionPlans!.length - 1,
+    earlierCreatedCases: previousSections.some((section) => section.pages.some((page) => page.casePresentation
+      && page.casePresentation.origin !== 'source') || section.units.some((unit) => unit.explanationNodes?.some((node) =>
+        node.caseOrigin === 'adapted' || node.caseOrigin === 'fictional'))),
+    thinkingPauseSec: 3, observationPauseSec: 5,
+  } } : payload;
+  const prompt = JSON.stringify(isConfirmedContextSpokenPolicy(authoringPolicy) ? referenceRepeatedPlanningContexts(guidedPayload) : guidedPayload);
   const narrationGuidance = isOperationSpokenPolicy(authoringPolicy)
     ? loadSnippet('adaptive-narration-policy').replace(LEGACY_ENDING_GUIDANCE,
-      authoringPolicy === SPOKEN_SECTION_POLICY ? MANUSCRIPT_FIRST_ENDING_GUIDANCE
+      (isGuidedSpokenPolicy(authoringPolicy) || authoringPolicy === PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY) ? MANUSCRIPT_FIRST_ENDING_GUIDANCE
         : (isAuthoritativeVisiblePlanSpokenPolicy(authoringPolicy) || authoringPolicy === PREVIOUS_SCOPED_DISPLAY_SPOKEN_SECTION_POLICY || authoringPolicy === PREVIOUS_PAGE_ROLE_SPOKEN_SECTION_POLICY) ? PAGE_ROLE_ENDING_GUIDANCE : CURRENT_ENDING_GUIDANCE)
     : loadSnippet('adaptive-narration-policy');
   const narrationSystem = isScopedSpokenPolicy(authoringPolicy)
@@ -873,12 +1055,39 @@ export function buildSpokenSectionRequest(input: TeachingBlueprintInput, index: 
     && isTeachingAnimationPolicy(input.teachingAnimationPolicy)
     ? `${baseSystem}\n\n整页讲解介质：先依据本页完整认识、原始资料和讲稿决定 teachingSurface，并写在每个 pages 条目的同级字段。ppt 表示普通PPT足以承担讲解，不再开白板；mixed 表示PPT与白板分别承担有实质必要的内容；animation 表示整页认识、条件、推理和案例均由互动白板动画承担，没有需要另看PPT的讲授部分。这时系统直接生成白板，不另外制作普通PPT，静态页面和PPT导出使用动画最终画面。animation 只用于确有可视推演价值的重难点，不能为了省资源把普通列表、目录、目标或总结强制改成动画；不要为了兼容PPT再编写第二套展示内容，也不写切回一张未使用PPT的讲词。保留完整教学事实、讲稿、数量、边界和真实顺序；瞬态过程按讲解出现，最终画面保留本页实际推演完成后的有意义结果，不强制展示所有历史对象。如果本页必须展示已有教材图片、真实观察材料或视频，且白板无法忠实承载，应选择 mixed 并让PPT实际承担这些内容，不能用自绘示意图替换指定教材图片。interactive 页仍用实际学生交互，teachingSurface=ppt。`
     : baseSystem;
-  const system = isGenerationModeSpokenPolicy(authoringPolicy)
+  const historicalInteractionSystem = isGenerationModeSpokenPolicy(authoringPolicy)
     ? `${surfaceSystem}\n\n课堂交互选型：generationMode 是教师选择的课程模式。${input.generationMode === 'deep-interaction'
       ? '深度交互已开启：主动检查本节原始资料与教学目标中适合操控变量、执行步骤、编程验证或比较观察反馈的知识点；当实际操作比静态讲解更有助于理解时，优先规划完整可操作的 interactive 页面。'
       : '普通模式：以讲解、完整示范和节末小测为主；仅在操作本身具有明确学习价值时使用 interactive，不主动扩展模拟、编程或探索活动。'}不设互动页配额，不为凑数把普通讲解改成互动。互动任务必须有实际可操作对象、可观察反馈和明确完成条件，支持重置与修正；不能只用下一步、查看详情或提前显示答案冒充互动。按已确认的资料、知识归属、教学顺序和原有内容预算设计，不能删减必教内容或占用学生机动时间。提供完整 learningTask、widgetType/widgetOutline，并在响应根对象的 interactionDecision 中输出 {"selected":是否实际安排了interactive,"reason":"具体知识点及操作价值；不安排时说明教学理由"}。选型理由只作生成记录，不写进学生讲稿或PPT。关闭深度交互只切回普通模式，不关闭节末小测、互动白板或必要的课中操作。`
     : surfaceSystem;
-  const reference = authoringPolicy === SPOKEN_SECTION_POLICY
+  const guidedSystem = isGuidedSpokenPolicy(authoringPolicy)
+    ? historicalInteractionSystem
+      .replace('普通模式：以讲解、完整示范和节末小测为主；仅在操作本身具有明确学习价值时使用 interactive，不主动扩展模拟、编程或探索活动。',
+        '讲授模式：只规划slide，不得生成interactive页面、widget或等待学生完成的执行门槛；实际情境、示范与解释完整写入讲稿及可见材料，不能依赖隐藏widget配置。')
+      .replace('ppt 表示普通PPT足以承担讲解，不再开白板', 'ppt 表示以PPT承担静态页面；有casePresentation时宿主可在情境段落打开原生案例板并在分析时返回PPT')
+      .replace('关闭深度交互只切回普通模式，不关闭节末小测、互动白板或必要的课中操作。',
+        '关闭深度交互即禁止interactive页面；自然提问、案例展示、已启用白板与教学动画、节末小测仍分别按其开关执行。')
+    : historicalInteractionSystem;
+  const illustratedSystem = isUpfrontSpokenPolicy(authoringPolicy)
+    ? upfrontSpokenInteractionSystem(guidedSystem.replace(GUIDED_TEACHING_CONTRACT,
+      authoringPolicy === PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY ? GUIDED_TEACHING_CONTRACT_V4
+        : isCaseStateSpokenPolicy(authoringPolicy) ? GUIDED_TEACHING_CONTRACT_V3 : GUIDED_TEACHING_CONTRACT_V2), input)
+    : guidedSystem;
+  const system = isCaseStateSpokenPolicy(authoringPolicy)
+    ? illustratedSystem.replace('图片表现观察对象和情境，不生成文字、精确数值、标签或箭头。',
+      '图片表现观察对象和情境，不生成文字、数字标注、标签或关系箭头。')
+    : illustratedSystem;
+  const reference = authoringPolicy === PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY
+    ? buildSpokenSectionRequest(input, index, previousSections, PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY)
+    : authoringPolicy === PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY
+    ? buildSpokenSectionRequest(input, index, previousSections, PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY)
+    : authoringPolicy === PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY
+    ? buildSpokenSectionRequest(input, index, previousSections, PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY)
+    : authoringPolicy === PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY
+    ? buildSpokenSectionRequest(input, index, previousSections, PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY)
+    : authoringPolicy === PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY
+    ? buildSpokenSectionRequest(input, index, previousSections, PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY)
+    : authoringPolicy === PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY
     ? buildSpokenSectionRequest(input, index, previousSections, PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY)
     : authoringPolicy === PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY
     ? buildSpokenSectionRequest(input, index, previousSections, PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY)
@@ -916,11 +1125,21 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   const plan = input.sectionPlans![index]!;
   const native = request.authoringPolicy !== LEGACY_SPOKEN_SECTION_POLICY;
   const allowed = new Set(plan.knowledgePointIds);
+  const sent = object(JSON.parse(request.prompt));
   const priorConfirmed = new Set(input.sectionPlans!.slice(0, index).flatMap((section) => section.knowledgePointIds));
-  const sentPrior = isConfirmedContextSpokenPolicy(request.authoringPolicy) ? JSON.parse(request.prompt).priorKnowledge : undefined;
+  const sentPrior = isConfirmedContextSpokenPolicy(request.authoringPolicy) ? sent.priorKnowledge : undefined;
+  // Background prerequisites already declared in the immutable request are
+  // references too, even in the first section. Require both the sent boundary
+  // and the confirmed graph; a catalog ID alone never grants permission.
+  const confirmedPrerequisites = new Set(deriveTeachingLearningBoundaries([...input.knowledgePoints],
+    input.knowledgeGraph, input.sectionPlans!)[index]?.prerequisiteKnowledge.map((point) => point.id));
+  const sentPrerequisites = object(sent.learningBoundary).prerequisiteKnowledge;
+  const backgroundReferences = new Set<string>(isConfirmedContextSpokenPolicy(request.authoringPolicy) && Array.isArray(sentPrerequisites)
+    ? sentPrerequisites.map((point) => text(object(point).id)).filter((id) => confirmedPrerequisites.has(id) && !allowed.has(id)) : []);
   const priorAllowed = new Set<string>(isConfirmedContextSpokenPolicy(request.authoringPolicy) && Array.isArray(sentPrior)
     ? sentPrior.flatMap((section) => list(object(section).knowledgePointIds))
       .filter((id) => priorConfirmed.has(id) && !allowed.has(id)) : []);
+  for (const id of backgroundReferences) priorAllowed.add(id);
   const sourceDiagnostics = new Set<string>();
   if (isCompleteLectureSpokenPolicy(request.authoringPolicy)
     && (JSON.parse(request.prompt).referenceRetrieval as { fallbackReason?: string } | undefined)?.fallbackReason === 'no-lexical-match') {
@@ -936,6 +1155,9 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
       return id ? [id] : [];
     }) : []);
   const requirementIds = new Set<string>();
+  const resolveReferenceSource = createSpokenReferenceResolver(input.referenceMaterials ?? [],
+    object(JSON.parse(request.prompt)).additionalSources, request.sourceBlocks);
+  const referencedOriginalIds = new Set<string>();
   const sequences = spokenSentSequences(input, request);
   const sourceCatalog = spokenCompilationSources(input, request);
   // This catalog can reject a real but unsent identity; it cannot authorize
@@ -977,13 +1199,20 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
     const explicitReferences = isConfirmedContextSpokenPolicy(request.authoringPolicy) ? list(segment.referencedKnowledgePointIds) : [];
     const pointIds = isConfirmedContextSpokenPolicy(request.authoringPolicy) ? declaredPointIds.filter((id) => allowed.has(id)) : declaredPointIds;
     const referencedKnowledgePointIds = [...new Set([...declaredPointIds.filter((id) => priorAllowed.has(id)), ...explicitReferences])];
+    const explicitlyUnattributed = Array.isArray(segment.knowledgePointIds) && segment.knowledgePointIds.length === 0;
     if (isConfirmedContextSpokenPolicy(request.authoringPolicy)
-      ? !pointIds.length && !referencedKnowledgePointIds.length
+      ? !pointIds.length && !referencedKnowledgePointIds.length && !explicitlyUnattributed
         || declaredPointIds.some((id) => !allowed.has(id) && !priorAllowed.has(id))
         || explicitReferences.some((id) => !priorAllowed.has(id))
       : !pointIds.length || pointIds.some((pointId) => !allowed.has(pointId))) throw new Error('口播段落知识归属超出已确认范围或为空');
-    if (referencedKnowledgePointIds.length) sourceDiagnostics.add(
-      `${stableId}：已确认前置知识 ${referencedKnowledgePointIds.join('、')} 作为回顾引用保留，不计为本节新教归属；原段落与原始声明保持可追溯`);
+    if (explicitlyUnattributed && !referencedKnowledgePointIds.length) sourceDiagnostics.add(
+      `${stableId}：未声明本节新教归属，保留完整口播和原页面段落绑定，不补造知识归属，也不计入新教知识覆盖`);
+    const backgroundIds = referencedKnowledgePointIds.filter((id) => backgroundReferences.has(id));
+    if (backgroundIds.length) sourceDiagnostics.add(
+      `${stableId}：已声明先备知识 ${backgroundIds.join('、')} 作为背景引用保留，不推断学生已掌握，也不计为本节新教归属`);
+    const previouslyTaughtIds = referencedKnowledgePointIds.filter((id) => !backgroundReferences.has(id));
+    if (previouslyTaughtIds.length) sourceDiagnostics.add(
+      `${stableId}：已确认前置知识 ${previouslyTaughtIds.join('、')} 作为回顾引用保留，不计为本节新教归属；原段落与原始声明保持可追溯`);
     for (const id of list(segment.requirementIds)) {
       if (!sentRequirementIds.has(id)) throw new Error(`口播段落引用未知教学要求：${id}`);
       requirementIds.add(id);
@@ -995,7 +1224,15 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
       return false;
     });
     let unverifiedSource = false;
+    let hasReferenceOriginal = false;
     const sourceBindings = [...new Map(sourceRefs.flatMap((ref) => {
+      const reference = resolveReferenceSource(ref);
+      if (reference) {
+        hasReferenceOriginal = true;
+        referencedOriginalIds.add(reference.id);
+        sourceDiagnostics.add(`参考资料原段引用已核对 [${stableId}]：${reference.id}；按已发送原段与文档版本保留非教材来源记录，不转换为教材原文绑定`);
+        return [];
+      }
       try {
         return resolveSource(ref);
       } catch (error) {
@@ -1008,20 +1245,42 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
       .map((binding) => [JSON.stringify(binding), binding])).values()];
     return { id: stableId, content, kind: kinds.has(text(segment.kind)) ? segment.kind as TeachingExplanationNode['kind'] : 'concept',
       knowledgePointIds: pointIds, ...(referencedKnowledgePointIds.length ? { referencedKnowledgePointIds } : {}), prerequisiteNodeIds: [],
-      provenance: unverifiedSource ? 'unverified' : sourceBindings.length ? 'derived' : 'general-knowledge', sourceBindings };
+      ...(isGuidedSpokenPolicy(request.authoringPolicy) && ['source', 'adapted', 'fictional'].includes(String(segment.caseOrigin))
+        ? { caseOrigin: segment.caseOrigin as TeachingExplanationNode['caseOrigin'] } : {}),
+      provenance: unverifiedSource ? 'unverified'
+        : isGuidedSpokenPolicy(request.authoringPolicy) && (segment.caseOrigin === 'adapted' || segment.caseOrigin === 'fictional')
+          ? 'constructed' : sourceBindings.length || hasReferenceOriginal ? 'derived' : 'general-knowledge', sourceBindings };
   });
   const unitId = `${request.sectionId}:unit`;
   const owned = new Set<string>();
   const pages: TeachingBlueprintPage[] = raw.pages.map((value, pageIndex) => {
-    const page = object(value), title = text(page.title);
+    const originalPage = object(value);
+    const projected = isGuidedSpokenPolicy(request.authoringPolicy) && input.generationMode !== 'deep-interaction'
+      ? projectInteractivePageToLecture(originalPage as RecordValue & { type: string }) : { page: originalPage };
+    if ('diagnostic' in projected && projected.diagnostic) sourceDiagnostics.add(String(projected.diagnostic));
+    const page = projected.page, title = text(page.title);
+    const visualRelationship = page.visualRelationship
+      ? native ? nativeVisualRelationship(page.visualRelationship, isWorkloadFirstSpokenPolicy(request.authoringPolicy))
+        : page.visualRelationship as TeachingBlueprintPage['visualRelationship'] : undefined;
+    const diagramOnly = isVisualSpokenPolicy(request.authoringPolicy) && hasExecutableDiagram(visualRelationship)
+      && (page.displayGroups === undefined || Array.isArray(page.displayGroups) && page.displayGroups.length === 0);
     let displayGroups: TeachingBlueprintPage['displayGroups'];
     if (native && page.displayGroups !== undefined) {
-      try { displayGroups = normalizePageDisplayGroups(page.displayGroups); }
-      catch (error) {
-        sourceDiagnostics.add(`${title}：展示语义结构无法采用，保留已有显示内容与原始响应；${error instanceof Error ? error.message : String(error)}`);
-      }
+      const recovered = diagramOnly ? { groups: [], diagnostics: [] } : recoverPageDisplayGroups(page.displayGroups);
+      displayGroups = recovered.groups;
+      for (const diagnostic of recovered.diagnostics) sourceDiagnostics.add(`${title}：${diagnostic}`);
     }
-    const keyPoints = displayGroups ? projectPageDisplayGroups(displayGroups) : list(page.keyPoints);
+    let keyPoints = displayGroups ? projectPageDisplayGroups(displayGroups) : list(page.keyPoints);
+    if (diagramOnly && !keyPoints.length) displayGroups = [];
+    // A dedicated situation page may legitimately keep its only body in the
+    // canonical case field. Project it before checking page executability.
+    if (isGuidedSpokenPolicy(request.authoringPolicy) && !keyPoints.length
+      && page.casePresentation && typeof page.casePresentation === 'object' && !Array.isArray(page.casePresentation)) {
+      const parts = (page.casePresentation as RecordValue).parts;
+      keyPoints = Array.isArray(parts) ? parts.flatMap((part) => part && typeof part === 'object'
+        && !Array.isArray(part) && text((part as RecordValue).text) ? [text((part as RecordValue).text)] : []) : [];
+      if (keyPoints.length) displayGroups = keyPoints.map((text) => ({ kind: 'statement' as const, text }));
+    }
     const ids = list(page.segmentIds).map((id) => {
       const mapped = idMap.get(id);
       if (!mapped || owned.has(mapped)) throw new Error('页面口播引用未知段落或重复段落');
@@ -1032,8 +1291,15 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
       ...(!text(page.description) ? ['description'] : []),
       ...(!text(page.teachingObjective) ? ['teachingObjective'] : []),
     ] : [];
-    if (!title || (native ? !keyPoints.length || !isDiagnosticPlanningMetadataSpokenPolicy(request.authoringPolicy) && missingPlanningMetadata.length > 0
-      : !Array.isArray(page.presentationItems) || !page.presentationItems.length)) throw new Error('页面缺少实际标题、页面职责或显示内容');
+    const missingExecutionFields = [
+      ...(!title ? ['标题'] : []),
+      ...(native ? [
+        ...(!keyPoints.length && !diagramOnly ? ['可执行显示内容'] : []),
+        ...(!isDiagnosticPlanningMetadataSpokenPolicy(request.authoringPolicy) ? missingPlanningMetadata : []),
+      ] : !Array.isArray(page.presentationItems) || !page.presentationItems.length ? ['显示条目'] : []),
+    ];
+    if (missingExecutionFields.length) throw new Error(
+      `页面缺少实际标题、页面职责或显示内容（第 ${pageIndex + 1} 页${title ? `「${title}」` : ''}：${missingExecutionFields.join('、')}）`);
     if (missingPlanningMetadata.length) sourceDiagnostics.add(
       `${title}：页面规划元数据缺失 [${missingPlanningMetadata.join('、')}]；未补造页面职责或教学目标，保留已有显示内容与完整讲稿并继续生成`);
     const presentationItems = native ? undefined : (page.presentationItems as unknown[]).map((value) => {
@@ -1088,8 +1354,7 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
       ...(native && page.taskConnection ? { taskConnection: page.taskConnection as TeachingBlueprintPage['taskConnection'] } : {}),
       introducesNodeIds: ids, deepensNodeIds: [], referencesNodeIds: [],
       ...resources,
-      ...(page.visualRelationship ? { visualRelationship: native ? nativeVisualRelationship(page.visualRelationship, isWorkloadFirstSpokenPolicy(request.authoringPolicy))
-        : page.visualRelationship as TeachingBlueprintPage['visualRelationship'] } : {}),
+      ...(visualRelationship ? { visualRelationship } : {}),
       ...(page.sourceSequenceUses ? { sourceSequenceUses: page.sourceSequenceUses as TeachingBlueprintPage['sourceSequenceUses'] } : {}),
       ...(type === 'interactive' ? { learningTask: page.learningTask as TeachingBlueprintPage['learningTask'],
         ...widget } : {}),
@@ -1115,6 +1380,20 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
   for (const page of pages) {
     page.knowledgePointIds = [...new Set(nodes.filter((node) => page.introducesNodeIds!.includes(node.id)).flatMap((node) => node.knowledgePointIds ?? []))];
     page.referencesNodeIds = [...new Set(page.presentationItems?.flatMap((item) => item.nodeIds) ?? [])].filter((id) => !page.introducesNodeIds!.includes(id));
+    if (isGuidedSpokenPolicy(request.authoringPolicy)) {
+      const rawPage = object(raw.pages[pages.indexOf(page)]);
+      page.casePresentation = compileSavedCasePresentation(rawPage.casePresentation, idMap, page.introducesNodeIds!,
+        (message) => sourceDiagnostics.add(`${page.title}：${message}`));
+      if (page.casePresentation) {
+        includeSavedCasePresentation(page);
+        if (page.casePresentation.origin !== 'source') for (const node of nodes) {
+          if (page.casePresentation.parts.some((part) => part.segmentIds.includes(node.id))) {
+            node.caseOrigin = page.casePresentation.origin;
+            if (node.provenance !== 'unverified') node.provenance = 'constructed';
+          }
+        }
+      }
+    }
     if (native) page.sourceSequenceUses = nativeSequenceUses(page.sourceSequenceUses, page, nodes, sequences, sourceCatalog, sourceDiagnostics);
     if (page.type === 'slide') {
       const speech = nodes.filter((node) => page.introducesNodeIds!.includes(node.id)).map((node) => node.content).join('');
@@ -1154,6 +1433,12 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
     : Math.max(0, Math.min(available, pages.length * 5));
   if (separateOperation && learnerActivityDurationSec < requestedOperationSec) sourceDiagnostics.add(
     `${plan.title}：任务预计操作 ${requestedOperationSec} 秒，内容预算内仅分配 ${learnerActivityDurationSec} 秒；保留完整任务与讲稿，操作仍等待实际完成，不声明时间适配`);
+  const teachingDurationSec = isGuidedSpokenPolicy(request.authoringPolicy)
+    ? Math.max(pages.length, duration - assessmentDurationSec - learnerActivityDurationSec - transitionDurationSec)
+    : duration - assessmentDurationSec - learnerActivityDurationSec - transitionDurationSec;
+  const executableDurationSec = teachingDurationSec + assessmentDurationSec + learnerActivityDurationSec + transitionDurationSec;
+  if (executableDurationSec > duration) sourceDiagnostics.add(
+    `${plan.title}：名义预算${duration}秒不足以容纳已规划的完整讲授、检测、操作与转换；实际可执行预算为${executableDurationSec}秒，保留完整首稿并记录超时，不声明时间适配`);
   const learningObjective = text(raw.learningObjective) || plan.title;
   // Older complete responses may state the cross-page context as one paragraph.
   // Keep it intact as context, without guessing a split into facts/boundaries or
@@ -1194,10 +1479,10 @@ export function compileSpokenSection(response: string, input: TeachingBlueprintI
     units: [{ id: unitId, title: plan.title, knowledgePointIds: [...plan.knowledgePointIds], learningOutcome: learningObjective,
       explanation: '', explanationNodes: nodes,
       ...(requirementIds.size ? { requirementIds: [...requirementIds] } : {}),
-      mechanism: '', workedExample: '', conditions: [], misconceptions: [], sourceKind: request.sourceBlocks.length ? 'course-source' : 'general-knowledge', evidenceQuotes: [] }],
+      mechanism: '', workedExample: '', conditions: [], misconceptions: [], sourceKind: request.sourceBlocks.length || referencedOriginalIds.size ? 'course-source' : 'general-knowledge', evidenceQuotes: [] }],
     pages, assessmentFocus: [learningObjective],
     understandingCriteria: { goals: [learningObjective], answerEssentials: [], misconceptions: [], supportingUnitIds: [unitId] },
-    teachingDurationSec: duration - assessmentDurationSec - learnerActivityDurationSec - transitionDurationSec,
+    teachingDurationSec,
     learnerActivityDurationSec, assessmentDurationSec };
 }
 
@@ -1217,7 +1502,8 @@ export function spokenBlueprintIssues(blueprint: TeachingBlueprint): string[] {
     for (const page of section.pages) {
       if (globalIds.has(page.id)) issues.push(`页面ID重复：${page.id}`);
       globalIds.add(page.id);
-      if (!page.presentationItems?.length && !page.keyPoints.length) issues.push(`${page.title}：没有实际显示内容`);
+      if (!page.presentationItems?.length && !page.keyPoints.length
+        && !(page.displayGroups?.length === 0 && hasExecutableDiagram(page.visualRelationship))) issues.push(`${page.title}：没有实际显示内容`);
     }
   }
   return issues;

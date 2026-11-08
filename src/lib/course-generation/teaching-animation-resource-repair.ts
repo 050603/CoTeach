@@ -10,7 +10,8 @@ import { resolveModel } from '@/lib/openmaic/server/resolve-model';
 import { resolveServerThinkingConfig } from '@/lib/openmaic/server/provider-config';
 import { createCourseGenerationAiCall, withCourseGenerationAiCallContext } from '@/lib/openmaic/server/course-generation-ai-call';
 import { createCourseOutputBudget, resolveCourseExecutionBudgetOptions } from '@/lib/openmaic/generation/course-output-budget';
-import { generateManuscriptVisualActions } from '@/lib/openmaic/generation/manuscript-visual-actions';
+import { generateManuscriptVisualActions, TEACHER_EXPLANATION_GUIDANCE_VERSION } from '@/lib/openmaic/generation/manuscript-visual-actions';
+import { usesTeacherExplanationGuidancePolicy } from '@/lib/openmaic/generation/course-generation-policy';
 import { preservesTeachingAnimationFacts, teachingAnimationFirstPassBudgetReference } from '@/lib/openmaic/generation/manuscript-teaching-animations';
 import { auditTeachingAnimationInBrowser } from '@/lib/openmaic/teaching-animation/browser-audit';
 import { createTeachingAnimationPosterSlide } from '@/lib/openmaic/server/animation-slide-poster';
@@ -43,6 +44,8 @@ const contentStrategies: readonly ContentStrategy[] = ['alternate-generation', '
 const repairFingerprint = (scene: Scene, outline: SceneOutline, request: PersistedCourseGenerationRequest) => fingerprintGenerationValue({
   scene, outline, model: request.generationModelString, source: request.updateTarget!.baseSourceFingerprint,
   policy: request.teachingAnimationPolicy,
+  ...(request.generationPolicyVersion && usesTeacherExplanationGuidancePolicy(request.generationPolicyVersion)
+    ? { teacherExplanationGuidancePolicy: TEACHER_EXPLANATION_GUIDANCE_VERSION } : {}),
   ...(request.teachingAnimationAuthoringVersion ? { teachingAnimationAuthoringVersion: request.teachingAnimationAuthoringVersion } : {}),
 });
 
@@ -359,6 +362,8 @@ export async function runTeachingAnimationResourceRepair(job: CourseGenerationJo
     const compiled = posterDraft ?? await generateManuscriptVisualActions({ outline: authoringOutline,
       content: scene.teachingSurface === 'animation' ? { elements: [] } : scene.content.type === 'slide' ? scene.content.canvas : neverSlide(),
       narration, teachingSourceContext: source, teachingAnimationPolicy: request.teachingAnimationPolicy,
+      ...(request.generationPolicyVersion && usesTeacherExplanationGuidancePolicy(request.generationPolicyVersion)
+        ? { teacherExplanationGuidance: true } : {}),
       teachingAnimationAuthoringVersion: request.teachingAnimationAuthoringVersion,
       aiCall: callFor('authoring'), skipLocalRepair: true,
       onFirstDraft: async (draft) => { await saveGenerationCheckpoint(job.id, prefix + 'draft', { fingerprint, draft }, { executionId }); },

@@ -662,6 +662,7 @@ async function callCollaborationModel(
       ...options,
       jsonMode: true,
       abortSignal: signal,
+      thinkingScenario: "ai-copilot",
       maxTransientRetries: COLLABORATION_TRANSIENT_RETRIES,
     });
   } catch (error) {
@@ -670,6 +671,7 @@ async function callCollaborationModel(
       ...options,
       jsonMode: false,
       abortSignal: signal,
+      thinkingScenario: "ai-copilot",
       maxTransientRetries: COLLABORATION_TRANSIENT_RETRIES,
     });
   }

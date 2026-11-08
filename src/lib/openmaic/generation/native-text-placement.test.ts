@@ -234,6 +234,23 @@ describe('legacy replay: first-response native text placement', () => {
     expect(blocked.candidates.some((entry) => entry.id === candidate.id)).toBe(false);
   });
 
+  it.each(['sequence', 'process'] as const)('does not invent adjacent connectors when a %s page omits optional readingOrder', async (kind) => {
+    const page = lectureOutline({ visualRelationship: { kind, preferredForm: 'text', description: '依次说明采用的概念', readingOrder: [] } });
+    const emptyOrder = await buildNativeTextPlacementPlan(page, points, { measure });
+    Reflect.deleteProperty(page.teachingBrief!.teachingPlan!.visualRelationship!, 'readingOrder');
+    const original = structuredClone(page);
+    const missingOrder = await buildNativeTextPlacementPlan(page, points, { measure });
+    expect(missingOrder).toEqual(emptyOrder);
+    expect(missingOrder.supported).toBe(true);
+    expect(missingOrder.candidates.length).toBeGreaterThan(0);
+    expect(missingOrder.candidates.every((candidate) => candidate.connectors.length === 0)).toBe(true);
+    expect(missingOrder.points).toEqual(points);
+    expect(page).toEqual(original);
+    page.teachingBrief!.teachingPlan!.visualRelationship!.description = '必须用箭头连接真实关系';
+    const unresolved = await buildNativeTextPlacementPlan(page, points, { measure });
+    expect(unresolved).toMatchObject({ supported: false, candidates: [] });
+  });
+
   it('uses the selected candidate in the existing first-response native compiler with one local authoring response', async () => {
     const plan = await buildNativeTextPlacementPlan(outline, points, { measure: measureAuthoredSlideText });
     const call = vi.fn(async (system: string, user: string) => {
@@ -349,6 +366,21 @@ describe('legacy replay: saved text-relationship first-input conflict', () => {
       expect(plan).toMatchObject({ supported: false, candidates: [] });
       expect(formatNativeTextPlacementPlan(plan)).toBe('');
     });
+
+  it('retains an explicitly adopted complete text chain when optional readingOrder is absent', async () => {
+    const page = structuredClone(conflictOutline);
+    const adopted = adoptedPageAuthoringContent(page);
+    page.teachingBrief!.teachingPlan!.visualRelationship!.readingOrder = [];
+    const emptyOrder = await buildNativeTextPlacementPlan(page, adopted, { measure });
+    Reflect.deleteProperty(page.teachingBrief!.teachingPlan!.visualRelationship!, 'readingOrder');
+    const original = structuredClone(page);
+    expect(nativeTextRelationCaption(page, adopted)).toEqual({ ref: 'adopted-content-4', text: texts[3] });
+    const missingOrder = await buildNativeTextPlacementPlan(page, adopted, { measure });
+    expect(missingOrder).toEqual(emptyOrder);
+    expect(missingOrder.candidates.length).toBeGreaterThan(0);
+    expect(missingOrder.candidates.every((candidate) => candidate.connectors.length === 0)).toBe(true);
+    expect(page).toEqual(original);
+  });
 
   it('retains explicit diagram topology and only offers complete anchored candidates when connectors are required', async () => {
     const page = structuredClone(conflictOutline);

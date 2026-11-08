@@ -618,8 +618,34 @@ export async function generateMediaForClassroom(
 }
 
 // ---------------------------------------------------------------------------
-// Placeholder replacement in scene content
+// The canvas and narrated whiteboard share the same generated asset identities.
+// Binding a board reference never submits another media request.
 // ---------------------------------------------------------------------------
+
+function replaceMediaReference(
+  reference: { src?: string; mediaRef?: string },
+  type: 'image' | 'video',
+  mediaMap: Record<string, string>,
+  plannedMedia: readonly MediaGenerationRequest[],
+): void {
+  if (type === 'video' && typeof reference.mediaRef === 'string' && mediaMap[reference.mediaRef]
+    && (!reference.src || reference.src === reference.mediaRef || isMediaPlaceholder(reference.src))) {
+    reference.src = mediaMap[reference.mediaRef];
+    return;
+  }
+  if (typeof reference.src !== 'string') return;
+  const exactUrl = mediaMap[reference.src];
+  if (exactUrl) {
+    reference.src = exactUrl;
+    return;
+  }
+  if (!isMediaPlaceholder(reference.src)) return;
+  // Retain the existing unique-plan alias compatibility. Ambiguous plans
+  // cannot choose a picture for either the slide or the case board.
+  const matches = plannedMedia.filter(request => request.type === type);
+  const onlyUrl = matches.length === 1 ? mediaMap[matches[0]!.elementId] : undefined;
+  if (onlyUrl) reference.src = onlyUrl;
+}
 
 export function replaceMediaPlaceholders(
   scenes: Scene[],
@@ -631,7 +657,7 @@ export function replaceMediaPlaceholders(
   const mediaByOutline = new Map(
     outlines.map((outline) => [
       outline.id,
-      (outline.mediaGenerations ?? []).filter((request) => Boolean(mediaMap[request.elementId])),
+      outline.mediaGenerations ?? [],
     ]),
   );
 
@@ -644,40 +670,15 @@ export function replaceMediaPlaceholders(
         };
       }
     )?.canvas;
-    if (!canvas?.elements) continue;
     const plannedMedia = scene.outlineId ? (mediaByOutline.get(scene.outlineId) ?? []) : [];
 
-    for (const el of canvas.elements) {
-      if (
-        el.type === 'video' &&
-        typeof el.mediaRef === 'string' &&
-        mediaMap[el.mediaRef] &&
-        (!el.src || el.src === el.mediaRef || isMediaPlaceholder(el.src))
-      ) {
-        el.src = mediaMap[el.mediaRef];
-        continue;
+    for (const element of canvas?.elements ?? []) {
+      if (element.type === 'image' || element.type === 'video') {
+        replaceMediaReference(element, element.type, mediaMap, plannedMedia);
       }
-      if ((el.type === 'image' || el.type === 'video') && typeof el.src === 'string') {
-        // Resolve an exact request key first. New teaching blueprints use
-        // stable `<outline-id>:media-<n>` keys, while older courses use
-        // `gen_img_*` / `gen_vid_*`. Requiring the legacy shape before this
-        // lookup left successfully generated files disconnected from slides.
-        const exactUrl = mediaMap[el.src];
-        if (exactUrl) {
-          el.src = exactUrl;
-          continue;
-        }
-
-        if (!isMediaPlaceholder(el.src)) continue;
-
-        // Some providers occasionally normalize the placeholder back to a
-        // sequential gen_img_1/gen_vid_1 ID instead of echoing the randomized
-        // ID from the confirmed outline. Media planning allows at most one
-        // generated asset per outline, so matching by outline and media type is
-        // deterministic and avoids leaving an empty image in the final page.
-        const matchedPlan = plannedMedia.filter((request) => request.type === el.type);
-        if (matchedPlan.length === 1) el.src = mediaMap[matchedPlan[0]!.elementId]!;
-      }
+    }
+    for (const action of scene.actions ?? []) {
+      if (action.type === 'wb_draw_image') replaceMediaReference(action, 'image', mediaMap, plannedMedia);
     }
   }
 }
@@ -703,11 +704,13 @@ export function findUnresolvedClassroomMedia(
   for (const scene of scenes) {
     if (scene.type !== 'slide') continue;
     const requests = scene.outlineId ? (requestsByOutlineId.get(scene.outlineId) ?? []) : [];
-    const elements = (
+    const canvasElements = (
       scene.content as {
         canvas?: { elements?: Array<{ src?: string; mediaRef?: string; type?: string }> };
       }
     )?.canvas?.elements ?? [];
+    const elements: Array<{ type?: string; src?: string; mediaRef?: string }> = [...canvasElements, ...(scene.actions ?? []).flatMap(action =>
+      action.type === 'wb_draw_image' ? [{ type: 'image' as const, src: action.src }] : [])];
 
     for (const request of requests) {
       const sameTypeRequests = requests.filter((candidate) => candidate.type === request.type);

@@ -119,6 +119,78 @@ describe('alignSpeechFile', () => {
     expect(await first).toEqual(await second);
   });
 
+  it('serializes different page clips against the shared single-inference service', async () => {
+    const { audioPath } = await fixture();
+    let finishFirst!: () => void;
+    let active = 0;
+    let maximum = 0;
+    const fetchImpl = vi.fn(async (_url: URL | RequestInfo, init?: RequestInit) => {
+      active += 1;
+      maximum = Math.max(maximum, active);
+      const { text } = JSON.parse(String(init?.body)) as { text: string };
+      if (text === '第一段') await new Promise<void>(resolve => { finishFirst = resolve; });
+      active -= 1;
+      return new Response(JSON.stringify(serviceResponse({
+        spans: [{ text, startChar: 0, endChar: text.length, startMs: 80, endMs: 800 }],
+      })));
+    }) as typeof fetch;
+    const input = { audioPath, cacheDir: false as const, fetchImpl };
+    const first = alignSpeechFile({ ...input, text: '第一段' });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce());
+    const second = alignSpeechFile({ ...input, text: '第二段' });
+    const third = alignSpeechFile({ ...input, text: '第三段' });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    finishFirst();
+    const results = await Promise.all([first, second, third]);
+    expect(results.map(result => result.spans[0]!.text)).toEqual(['第一段', '第二段', '第三段']);
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+    expect(maximum).toBe(1);
+  });
+
+  it('does not spend a waiting clip execution deadline before the preceding clip releases its lane', async () => {
+    const { audioPath } = await fixture();
+    let finishFirst!: (response: Response) => void;
+    const fetchImpl = vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishFirst = resolve; }))
+      .mockImplementationOnce(async (_url, init) => {
+        expect(init.signal.aborted).toBe(false);
+        return new Response(JSON.stringify(serviceResponse()));
+      }) as typeof fetch;
+    const first = alignSpeechFile({ audioPath, text: '人工 AI', language: 'Chinese', cacheDir: false, fetchImpl });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce());
+    const waiting = alignSpeechFile({ audioPath, text: '人工 AI', language: 'English', cacheDir: false, timeoutMs: 20, fetchImpl });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    finishFirst(new Response(JSON.stringify(serviceResponse())));
+    await expect(first).resolves.toHaveProperty('language', 'Chinese');
+    await expect(waiting).resolves.toHaveProperty('language', 'English');
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
+  it('cancels queued clips without releasing the preceding inference or blocking later pages', async () => {
+    const { audioPath } = await fixture();
+    let finishFirst!: (response: Response) => void;
+    const fetchImpl = vi.fn()
+      .mockImplementationOnce(() => new Promise<Response>(resolve => { finishFirst = resolve; }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(serviceResponse()))) as typeof fetch;
+    const input = { audioPath, text: '人工 AI', cacheDir: false as const, fetchImpl };
+    const first = alignSpeechFile({ ...input, language: 'Chinese' });
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce());
+    const controller = new AbortController();
+    const cancelled = alignSpeechFile({ ...input, language: 'English', signal: controller.signal });
+    const reason = new Error('queued page cancelled');
+    const rejected = expect(cancelled).rejects.toBe(reason);
+    const later = alignSpeechFile({ ...input, language: 'Japanese' });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    controller.abort(reason);
+    await rejected;
+    expect(fetchImpl).toHaveBeenCalledOnce();
+    finishFirst(new Response(JSON.stringify(serviceResponse())));
+    await Promise.all([first, later]);
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+
   it('rejects malformed spans instead of caching inaccurate timing', async () => {
     const { audioPath, cacheDir } = await fixture();
     const fetchImpl = vi.fn(async () => new Response(JSON.stringify(serviceResponse({
@@ -154,16 +226,31 @@ describe('alignSpeechFile', () => {
   });
 
   it.each([
-    { name: 'busy', response: () => new Response(JSON.stringify({ error: 'SERVICE_BUSY' }), { status: 503 }), code: 'SERVICE_BUSY', retryable: true, attempts: 3 },
-    { name: 'rejected', response: () => new Response(JSON.stringify({ error: 'INVALID_TIMESTAMPS' }), { status: 422 }), code: 'INVALID_SPANS', retryable: false, attempts: 1 },
-    { name: 'unreachable', response: () => { throw new TypeError('connection refused'); }, code: 'SERVICE_UNAVAILABLE', retryable: true, attempts: 3 },
-  ])('classifies $name errors and bounds retry attempts', async ({ response, code, retryable, attempts }) => {
+    { name: 'busy', response: () => new Response(JSON.stringify({ error: 'SERVICE_BUSY' }), { status: 503 }), code: 'SERVICE_BUSY', retryable: true, attempts: 1, timeoutMs: 30 },
+    { name: 'rejected', response: () => new Response(JSON.stringify({ error: 'INVALID_TIMESTAMPS' }), { status: 422 }), code: 'INVALID_SPANS', retryable: false, attempts: 1, timeoutMs: 10_000 },
+    { name: 'unreachable', response: () => { throw new TypeError('connection refused'); }, code: 'SERVICE_UNAVAILABLE', retryable: true, attempts: 3, timeoutMs: 10_000 },
+    { name: 'unavailable HTTP 503', response: () => new Response(JSON.stringify({ error: 'ALIGNMENT_FAILED' }), { status: 503 }), code: 'ALIGNMENT_REJECTED', retryable: true, attempts: 3, timeoutMs: 10_000 },
+  ])('classifies $name errors and bounds actual failures or admission wait', async ({ response, code, retryable, attempts, timeoutMs }) => {
     const { audioPath } = await fixture();
     const fetchImpl = vi.fn(async () => response()) as typeof fetch;
-    await expect(alignSpeechFile({ audioPath, text: '人工 AI', cacheDir: false, fetchImpl }))
+    await expect(alignSpeechFile({ audioPath, text: '人工 AI', cacheDir: false, fetchImpl, timeoutMs }))
       .rejects.toMatchObject({ code, retryable });
     expect(fetchImpl).toHaveBeenCalledTimes(attempts);
   });
+
+  it('waits through external service contention beyond three busy refusals and caches the actual result', async () => {
+    const { audioPath, cacheDir } = await fixture();
+    const fetchImpl = vi.fn();
+    for (let index = 0; index < 4; index += 1) fetchImpl.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'SERVICE_BUSY' }), { status: 503, headers: { 'Retry-After': '0' } }),
+    );
+    fetchImpl.mockResolvedValueOnce(new Response(JSON.stringify(serviceResponse())));
+    const input = { audioPath, text: '人工 AI', cacheDir, fetchImpl: fetchImpl as typeof fetch, timeoutMs: 10_000 };
+    const result = await alignSpeechFile(input);
+    expect(result.spans).toEqual(serviceResponse().spans);
+    expect(await alignSpeechFile(input)).toEqual(result);
+    expect(fetchImpl).toHaveBeenCalledTimes(5);
+  }, 12_000);
 
   it.each(['busy', 'unreachable', 'interrupted response'] as const)('recovers from a transient $name failure and caches only the successful alignment', async (failure) => {
     const { audioPath, cacheDir } = await fixture();

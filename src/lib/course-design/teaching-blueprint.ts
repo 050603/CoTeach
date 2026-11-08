@@ -36,6 +36,7 @@ import { buildTeachingSpeechBudget, type TeachingSpeechTiming } from './teaching
 import type { knowledgeLectureContentBudget } from '@/lib/classroom/knowledge-lecture-budget';
 import { REFERENCE_LECTURE_TYPOGRAPHY } from '@/lib/openmaic/generation/slide-presentation-typography';
 import { formatLecturePresentationReference } from '@/lib/openmaic/generation/lecture-presentation-reference';
+import { isLectureOnlyMode, projectInteractivePageToLecture, usesUpfrontInteractionPlanning, usesContinuousLecturePolicy, teachingInteractionCapabilities, upfrontInteractionPlanningPrompt } from "@/lib/openmaic/generation/interaction-mode-policy";
 import { spokenBlueprintCoverageDiagnostics, spokenBlueprintIssues } from './teaching-section-authoring';
 import { PPT_PAGE_PLANNING_VERSION } from './ppt-page-planning-contract';
 import { normalizePageDisplayGroups, projectPageDisplayGroups } from './page-display-groups';
@@ -92,6 +93,7 @@ function plannedAssessmentDurationSec(
 }
 
 export type TeachingBlueprintInput = {
+  generationPolicyVersion?: import("@/lib/openmaic/generation/course-generation-policy").CourseGenerationPolicyVersion;
   enableInteractiveWhiteboard?: boolean;
   /** New task board policy, preserved through saved manuscript replay. */
   whiteboardTeachingPolicy?: 'reasoning-board-v1';
@@ -549,6 +551,18 @@ function blueprintFingerprint(
     ...(input.classroomTimeBudget ? { classroomTimeBudget: input.classroomTimeBudget } : {}),
     assessmentMode: input.assessmentMode,
     generationMode: input.generationMode,
+    ...((!policy || policy === TEACHING_BLUEPRINT_POLICY_VERSION) && usesUpfrontInteractionPlanning(input)
+      ? { teachingCapabilities: teachingInteractionCapabilities(input) } : {}),
+    ...((input.generationPolicyVersion === "course-first-pass-v52-guided-thinking-and-case-context"
+      || input.generationPolicyVersion === "course-first-pass-v53-upfront-capabilities-and-illustrated-cases"
+      || input.generationPolicyVersion === "course-first-pass-v54-case-image-state-consistency"
+      || input.generationPolicyVersion === "course-first-pass-v55-relation-led-visual-teaching"
+      || input.generationPolicyVersion === "course-first-pass-v56-background-case-provenance-and-inline-labels"
+      || input.generationPolicyVersion === "course-first-pass-v57-continuous-lecture-and-whole-page-authoring"
+      || input.generationPolicyVersion === "course-first-pass-v58-teacher-explanation-and-guidance"
+      || input.generationPolicyVersion === "course-first-pass-v59-ppt-case-context-planning"
+      || input.generationPolicyVersion === "course-first-pass-v60-concise-knowledge-topic-names")
+      ? { generationPolicyVersion: input.generationPolicyVersion } : {}),
     teacherBrief: input.teacherBrief,
     teachingRequirements: input.teachingRequirements,
     sourceContext: input.sourceContext,
@@ -1402,6 +1416,7 @@ function normalizeEntryFactBasis(raw: unknown, context: ContributionContext): Te
 export function buildTeachingBlueprintPrompt(
   input: TeachingBlueprintInput,
 ): { system: string; user: string } {
+  const lecturePlanning = usesUpfrontInteractionPlanning(input) && input.generationMode !== 'deep-interaction';
   const boundaryGroups = input.sectionPlans?.length
     ? input.sectionPlans
     : groupKnowledgePointsBySection(input.knowledgePoints);
@@ -1512,8 +1527,22 @@ export function buildTeachingBlueprintPrompt(
     loadSnippet('teaching-accuracy-policy'),
     input.generationMode === "deep-interaction"
       ? "仅在操控变量、执行步骤或观察反馈能显著改善理解时安排 interactive，并提供完整 widgetType/widgetOutline；其余使用 slide。"
-      : "默认使用 slide；只有操作本身具有明确学习价值时才使用 interactive，不设互动页配额。",
-  ].join("\n");
+      : isLectureOnlyMode(input)
+        ? "讲授模式仅使用slide，不生成interactive、widget或等待学生完成的操作门槛；自然提问、案例白板与节末测验分别遵守其规则。完整情境与讲解独立于widget配置。"
+        : "默认使用 slide；只有操作本身具有明确学习价值时才使用 interactive，不设互动页配额。",
+  ].map((line) => {
+    if (!lecturePlanning) return line;
+    if (line.startsWith('sections[].pages 只输出') && usesContinuousLecturePolicy(input)) return 'sections[].pages 只输出完整讲授与示范的 slide。根据实际资料连续讲清全部事实、情境、推理、操作方法和边界，并实现相同的可见材料；不规划独立设问、被动等待或案例自动切白板。独立理解检测由既有节末 quiz 承担，保留完整知识映射与测验预算。';
+    if (line.startsWith('仅有真实作答操作的 interactive') && usesContinuousLecturePolicy(input)) return '案例分析连续讲清完整情境、条件、判断依据与结论；独立检测由既有节末小测承担。';
+    if (line.startsWith('sections[].pages 只输出')) return 'sections[].pages 只输出完整讲授与示范的 slide。先依据实际资料保留全部事实、情境、推理、操作方法和边界，在可见材料及实际解释节点中讲清；自然提出一个具体问题，留短暂思考后展开理由，不等待学生提交。独立理解检测由系统按每节 understandingCriteria.basis 和实际 units 自动生成一个正式 quiz，保留独立测验预算与完整知识映射，不在讲授 pages 中另造测验占位。';
+    if (line.startsWith('仅有真实作答操作的 interactive')) return '案例分析先呈现完整情境和已知条件，再提问并说明判断依据及结论；讲授过程的短暂思考不能替代完整示范，独立检测仍由节末小测承担。';
+    if (line.startsWith('讲授模式仅使用slide')) return '';
+    return line.replace('只有具备作答控件的 interactive 练习页才可在作答前保留答案。', '')
+      .replace('；type=interactive 可以用具体互动任务名称', '')
+      .replace(' 或 learningTask 的操作要求', '')
+      .replace('、页面 description 和 learningTask', '和页面 description')
+      .replace('page.description、learningTask 和理解标准', 'page.description 和理解标准');
+  }).filter(Boolean).join("\n");
   const returnExample = {
     "authoringContract": "blueprint-v5",
     "capacityConflict": "确有无法执行的内容冲突时如实说明，否则省略；必要解释超出参考时长不构成冲突",
@@ -1575,8 +1604,8 @@ export function buildTeachingBlueprintPrompt(
         "pages": [
           {
             "id": "局部唯一ID",
-            "title": "slide 页用知识对象的正式标题，首次定义概念时用规范名称如项目式学习；interactive 页用具体任务名称",
-            "type": "slide|interactive",
+            "title": lecturePlanning ? "讲授页用知识对象与本页实际解释侧面的正式标题" : "slide 页用知识对象的正式标题，首次定义概念时用规范名称如项目式学习；interactive 页用具体任务名称",
+            "type": lecturePlanning ? "slide" : "slide|interactive",
             "explanationNodes": [
               {
                 "id": "全课唯一稳定节点ID",
@@ -1643,6 +1672,7 @@ export function buildTeachingBlueprintPrompt(
               "preferredForm": "text|table|chart|diagram|illustration|mixed",
               "rationale": "为什么这种形式最能帮助当前学习者看懂，不是版式配额"
             },
+            ...(lecturePlanning ? {} : {
             "learningTask": {
               "learnerAction": "仅 interactive 页有实际作答控件时填写",
               "newContribution": "本页新增认识",
@@ -1650,20 +1680,23 @@ export function buildTeachingBlueprintPrompt(
               "caseUse": "introduce|reuse|variant|independent",
               "changedConditions": [],
               "preservedConditions": []
-            },
+            }
+            }),
             "resourceNeeds": [
               {
-                "kind": "diagram|video|interactive",
+                "kind": lecturePlanning ? "diagram|video" : "diagram|video|interactive",
                 "purpose": "对理解的作用",
                 "required": true,
-                "prompt": "视频或交互所需的实际教学材料",
+                "prompt": lecturePlanning ? "已启用视频所需的实际教学材料" : "视频或交互所需的实际教学材料",
                 "durationSec": 8
               }
             ],
+            ...(lecturePlanning ? {} : {
             "widgetType": "仅真实互动页使用 simulation|diagram|code|game|visualization3d|procedural-skill，slide省略此字段",
             "widgetOutline": {
               "teachingGoal": "仅真实互动页填写具体目标、操作步骤与反馈规则，slide省略此字段"
-            },
+            }
+            }),
             "reviewItems": []
           }
         ],
@@ -1804,8 +1837,10 @@ ${JSON.stringify(returnExample, null, 2)}
 
 节末检测由系统生成正式 quiz，不输出“小测”page。先完成实际讲授节点，再在 basis 中只用 operation 和实际 claimRefs/nodeIds 记录其理解责任，不另写目标答案句；方法比较以真实任务条件决定适合程度，不另写方法互斥的答案列表。
 
-约束：每个知识点必须且只能进入一个 unit，并至少进入一个 page；每个 explanationNode 正文直接写在首次讲授的 page 内，并用 unitId 归属已声明单元；deepens 只引用此前实际讲授的节点。页面映射由系统计算，不输出 page.unitIds、introducesNodeIds、referencesNodeIds、page.knowledgePointIds 或 section.knowledgePointIds；estimatedTeachingWeight 是同层相对权重，不是秒数，并须包含该页承担的导入、解释或收束工作量；learningTask 仅在具备实际作答控件的 interactive 页确有学习价值时提供；slide 页的判断示范在 example/concept 解释节点完整展开；presentationItems 只选学生需要查看的结论、判定依据和观察材料，不复制全部推理或每个节点；理解标准先于题目确定。输入时间仅作参考，解释清楚优先，必要超时允许；保留已确认的范围、严谨条件、名义时间分配与测验预留，不因参考时间漏讲或加速，也不因必要超时返回容量冲突。`;
-  return { system, user };
+约束：每个知识点必须且只能进入一个 unit，并至少进入一个 page；每个 explanationNode 正文直接写在首次讲授的 page 内，并用 unitId 归属已声明单元；deepens 只引用此前实际讲授的节点。页面映射由系统计算，不输出 page.unitIds、introducesNodeIds、referencesNodeIds、page.knowledgePointIds 或 section.knowledgePointIds；estimatedTeachingWeight 是同层相对权重，不是秒数，并须包含该页承担的导入、解释或收束工作量；${lecturePlanning ? "讲授页的判断、步骤与案例示范在 example/concept 解释节点完整展开" : "learningTask 仅在具备实际作答控件的 interactive 页确有学习价值时提供；slide 页的判断示范在 example/concept 解释节点完整展开"}；presentationItems 只选学生需要查看的结论、判定依据和观察材料，不复制全部推理或每个节点；理解标准先于题目确定。输入时间仅作参考，解释清楚优先，必要超时允许；保留已确认的范围、严谨条件、名义时间分配与测验预留，不因参考时间漏讲或加速，也不因必要超时返回容量冲突。`;
+  const capabilityPrompt = upfrontInteractionPlanningPrompt(input);
+  return capabilityPrompt ? { system: `${capabilityPrompt}\n\n${system}`, user: `教学能力：${JSON.stringify(teachingInteractionCapabilities(input))}\n${user}` }
+    : { system, user };
 }
 
 function normalizeRawBlueprint(
@@ -1821,6 +1856,7 @@ function normalizeRawBlueprint(
   const pageAuthored = compilePageOwnedTeachingNodes(value, { enforceTeachingOrder: reviewContent });
   value = pageAuthored.value;
   const structuralIssues: string[] = [...pageAuthored.issues];
+  const projectionDiagnostics: string[] = [];
   const sourceIssueAtoms = new Map<string, string[]>();
   const envelope = value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -2187,7 +2223,9 @@ function normalizeRawBlueprint(
         return normalized ? [normalized] : [];
       }))];
       const unitKnowledgeIds = [...new Set(unitIds.flatMap((id) => unitById.get(id)?.knowledgePointIds ?? []))];
-      const requestedType = rawPage.type === "interactive" ? "interactive" : "slide";
+      const interactiveProjection = isLectureOnlyMode(input) ? projectInteractivePageToLecture(rawPage) : { page: rawPage };
+      if ('diagnostic' in interactiveProjection && interactiveProjection.diagnostic) projectionDiagnostics.push(String(interactiveProjection.diagnostic));
+      const requestedType = interactiveProjection.page.type === "interactive" ? "interactive" : "slide";
       const widgetType = typeof rawPage.widgetType === "string" && WIDGET_TYPES.has(rawPage.widgetType as WidgetType)
         ? rawPage.widgetType as WidgetType
         : undefined;
@@ -2413,7 +2451,7 @@ function normalizeRawBlueprint(
       };
       if (rawPage.displayGroups !== undefined || acceptedPage?.displayGroups !== undefined) {
         try {
-          page.displayGroups = normalizePageDisplayGroups(rawPage.displayGroups ?? acceptedPage?.displayGroups);
+          page.displayGroups = normalizePageDisplayGroups(rawPage.displayGroups ?? acceptedPage?.displayGroups, page.visualRelationship?.diagram);
         } catch (error) {
           structuralIssues.push(`第 ${sectionIndex + 1} 节第 ${pageIndex + 1} 页展示分组无效：${error instanceof Error ? error.message : String(error)}`);
         }
@@ -2489,7 +2527,7 @@ function normalizeRawBlueprint(
           }
         }
       }
-      if (reviewContent && (!page.title || !page.description || page.keyPoints.length < 1 || (!basisAuthored && !page.teachingObjective) || !page.unitIds.length)) {
+      if (reviewContent && (!page.title || !page.description || (page.keyPoints.length < 1 && !(page.displayGroups?.length === 0 && page.visualRelationship?.diagram)) || (!basisAuthored && !page.teachingObjective) || !page.unitIds.length)) {
         structuralIssues.push(`第 ${sectionIndex + 1} 节第 ${pageIndex + 1} 页缺少必要字段或单元映射`);
       }
       if (reviewContent && !page.taskConnection) {
@@ -2989,8 +3027,9 @@ function normalizeRawBlueprint(
         ? [[point.id, point.authoring]] : [])),
     } : {}),
   };
+  if (projectionDiagnostics.length) blueprint.qualityDiagnostics = projectionDiagnostics;
   const exampleIssues = teachingExampleDiagnostics(timedSections, blueprint.knowledgeAuthoring ?? {});
-  if (exampleIssues.length) blueprint.qualityDiagnostics = [...new Set([...(acceptedPlan?.qualityDiagnostics ?? []), ...exampleIssues])];
+  if (exampleIssues.length) blueprint.qualityDiagnostics = [...new Set([...(blueprint.qualityDiagnostics ?? []), ...(acceptedPlan?.qualityDiagnostics ?? []), ...exampleIssues])];
   if (acceptedPlan) {
     try {
       structuralIssues.push(...validateTeachingBlueprintBudget(blueprint, teachingBlueprintToOutlines(blueprint, "使用简体中文"), { reviewContent }));
@@ -3028,7 +3067,7 @@ function restoreBlueprintDisplayProjection(blueprint: TeachingBlueprint): Teachi
   const sections = blueprint.sections.map((section) => {
     const pages = section.pages.map((page) => {
       if (!page.displayGroups) return page;
-      const displayGroups = normalizePageDisplayGroups(page.displayGroups)!;
+      const displayGroups = normalizePageDisplayGroups(page.displayGroups, page.visualRelationship?.diagram)!;
       const keyPoints = projectPageDisplayGroups(displayGroups);
       if (JSON.stringify(page.keyPoints) === JSON.stringify(keyPoints)) return page;
       changed = true;
@@ -3269,6 +3308,7 @@ function sectionTeachingBrief(
       ...(page?.resourceNeeds ? { resourceNeeds: page.resourceNeeds } : {}),
       ...(page ? { teachingPlan: { ...(page.teachingSurface ? { teachingSurface: page.teachingSurface } : {}), purpose: page.teachingObjective, priorKnowledge: '',
         ...(page.displayGroups ? { displayGroups: page.displayGroups } : {}),
+        ...(page.casePresentation ? { casePresentation: page.casePresentation } : {}),
         newContent: '', learnerQuestion: '', reasoningSteps: [],
         takeaway: presentation.join('；'), visibleContent: presentation, presentationContent: presentation,
         ...(!native ? { presentationItems: page.presentationItems, presentationTypography: REFERENCE_LECTURE_TYPOGRAPHY } : {}),
@@ -3501,7 +3541,7 @@ export function applyReviewedOutlinesToTeachingBlueprint(
         if (!brief?.manuscript || brief.manuscript.sectionId !== section.id) throw new Error(`页面“${outline.title}”缺少已保存口播引用`);
         page.title = outline.title;
         page.description = outline.description;
-        page.displayGroups = outline.displayGroups ? normalizePageDisplayGroups(outline.displayGroups) : undefined;
+        page.displayGroups = outline.displayGroups ? normalizePageDisplayGroups(outline.displayGroups, plan?.visualRelationship?.diagram ?? page.visualRelationship?.diagram) : undefined;
         page.keyPoints = page.displayGroups ? projectPageDisplayGroups(page.displayGroups) : [...outline.keyPoints];
         page.interactionPlan = outline.interactionPlan ?? brief.interactionPlan ?? page.interactionPlan;
         const native = section.pptPlanningVersion === PPT_PAGE_PLANNING_VERSION;
@@ -3539,7 +3579,7 @@ export function applyReviewedOutlinesToTeachingBlueprint(
         delete page.presentationItems;
       }
       page.keyPoints = [...outline.keyPoints];
-      page.displayGroups = outline.displayGroups ? normalizePageDisplayGroups(outline.displayGroups) : undefined;
+      page.displayGroups = outline.displayGroups ? normalizePageDisplayGroups(outline.displayGroups, plan?.visualRelationship?.diagram ?? page.visualRelationship?.diagram) : undefined;
       if (page.displayGroups) page.keyPoints = projectPageDisplayGroups(page.displayGroups);
       page.interactionPlan = outline.interactionPlan ?? brief.interactionPlan ?? page.interactionPlan;
       page.teachingObjective = outline.teachingObjective ?? page.teachingObjective;
@@ -3580,10 +3620,32 @@ export function applyReviewedOutlinesToTeachingBlueprint(
   return next;
 }
 
+/** Reclaim only the retired passive beats in saved guided drafts. Keep the
+ * canonical response and request identity intact; projection and validation
+ * share this same continuous-lecture view. Real interactive operation remains. */
+function continuousLectureBudget(blueprint: TeachingBlueprint): TeachingBlueprint {
+  let reclaimed = 0;
+  const sections = blueprint.sections.map((section) => {
+    if (!section.guidedTeachingPolicy || section.timingPolicy !== 'separate-operation-v1') return section;
+    const paused = section.units.flatMap((unit) => unit.explanationNodes ?? []).reduce((sum, node) =>
+      sum + (node.pauseAfter === 'thinking' ? 3 : node.pauseAfter === 'observation' ? 5 : 0), 0);
+    const seconds = Math.min(section.learnerActivityDurationSec, paused);
+    if (!seconds) return section;
+    reclaimed += seconds;
+    return { ...section, teachingDurationSec: section.teachingDurationSec + seconds,
+      learnerActivityDurationSec: section.learnerActivityDurationSec - seconds };
+  });
+  return reclaimed ? { ...blueprint, sections, budget: { ...blueprint.budget,
+    teachingDurationSec: blueprint.budget.teachingDurationSec + reclaimed,
+    learnerActivityDurationSec: blueprint.budget.learnerActivityDurationSec - reclaimed,
+    teachingRatio: (blueprint.budget.teachingDurationSec + reclaimed) / blueprint.budget.totalDurationSec } } : blueprint;
+}
+
 export function teachingBlueprintToOutlines(
   blueprint: TeachingBlueprint,
   languageDirective: string,
 ): Array<SceneOutline & OpenMaicSceneOutlineSnapshot> {
+  blueprint = continuousLectureBudget(blueprint);
   const spokenIssues = spokenBlueprintIssues(blueprint);
   if (spokenIssues.length) throw new Error(spokenIssues.join('；'));
   const result: Array<SceneOutline & OpenMaicSceneOutlineSnapshot> = [];
@@ -3860,6 +3922,7 @@ export function validateTeachingBlueprintBudget(
   outlines: readonly SceneOutline[],
   options: { reviewContent?: boolean } = {},
 ): string[] {
+  blueprint = continuousLectureBudget(blueprint);
   const issues: string[] = [];
   const sameIds = (left: readonly string[] | undefined, right: readonly string[]) => {
     const normalizedLeft = [...new Set(left ?? [])].sort();

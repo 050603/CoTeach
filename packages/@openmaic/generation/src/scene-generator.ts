@@ -67,6 +67,7 @@ import { nativeSlideCollisions } from './native-slide-collision.js';
 import { NativeContentBindings } from './native-content-bindings.js';
 import { nativeCompositionPrompt } from './native-composition-prompt.js';
 import { restoredComponentAuthoringContract } from './restored-component-authoring-contract.js';
+import { groundNativeDiagram } from './native-diagram-grounding.js';
 import { compileMeasuredDiagramComponent, measureDiagramAllocations, reserveDiagramAllocation, normalizeDiagramPlan, isDiagramComponent, normalizeDiagramComponent, type DiagramAllocation } from './diagram-compiler.js';
 import { compileFlowLayout, paginateMeasuredLayoutGroups, FlowLayoutFailure, type CompiledFlowPage } from './flow-layout-compiler.js';
 import { adoptChartPresentationTypography } from './chart-presentation-typography.js';
@@ -149,7 +150,8 @@ export interface SceneContentOptions {
   allowLegacyComponents?: boolean;
   /** Host browser measurement using the same fonts and CSS as playback. */
   textMeasure?: TextMeasure;
-  /** Immutable adopted display points; full source evidence remains a separate narration input. */
+  /** Exact historical display references, or optional source provenance when
+   * nativeAuthoringMode is whole-page. Full evidence remains a separate input. */
   authoringContent?: readonly AuthoringContentItem[];
   /** Current native contract's required OR units. Individual alternatives may
    * be optional catalog IDs, but the complete teaching unit is mandatory. */
@@ -163,6 +165,9 @@ export interface SceneContentOptions {
   };
   /** Use the archived native design prompt while retaining current measurement and topology fixes. */
   nativeDesignBaseline?: '4615a98d';
+  /** Whole-page composition from source meanings; exact reference slots stay
+   * readable for historical drafts but no longer define display coverage. */
+  nativeAuthoringMode?: 'whole-page';
   /** An adopted, measured whole-page composition. The graph must use a real
    * candidate within this width; absence preserves the historical preference. */
   nativeDiagramPlacement?: { kind: 'media-side' | 'media-stacked'; width: number };
@@ -377,6 +382,7 @@ export async function generateSceneContent(
     retainDiagramDraftOnAllocationFailure,
     retainNativeDraftOnMeasurementFailure,
     nativeDesignBaseline,
+    nativeAuthoringMode,
     nativeDiagramPlacement,
     allowExternalDiagramAnnotations,
   } = options;
@@ -438,6 +444,7 @@ export async function generateSceneContent(
         nativeDiagramPlacement,
         retainNativeDraftOnMeasurementFailure,
         authoringRequirements,
+        nativeAuthoringMode,
       );
     case 'quiz':
       return generateQuizContent(outline, aiCall, languageDirective, log, options.onFailure);
@@ -788,10 +795,12 @@ async function generateSlideContent(
   nativeDiagramPlacement?: SceneContentOptions['nativeDiagramPlacement'],
   retainNativeDraftOnMeasurementFailure = false,
   authoringRequirements?: readonly AuthoringContentRequirement[],
+  nativeAuthoringMode?: SceneContentOptions['nativeAuthoringMode'],
 ): Promise<GeneratedSlideContent | null> {
   // A source graph failure belongs to this outline. Reject it before authoring
   // another page that would receive the exact same invalid authoritative plan.
   if (outline.visualIntent?.diagram) normalizeDiagramPlan(outline.visualIntent.diagram, undefined, outline.id);
+  const diagramOnlyCatalog = Boolean(nativeDesignBaseline && authoringContent?.length === 0 && outline.visualIntent?.diagram);
   if (preserveNativeComposition && !outline.presentationTypography) {
     outline = { ...outline, presentationTypography: {
       bodyFontSize: 18, minimumBodyFontSize: 16, titleFontSize: 32, minimumTitleFontSize: 28,
@@ -1105,7 +1114,7 @@ async function generateSlideContent(
   let diagramAllocations: DiagramAllocation[] = [];
   if (useComponents && !useFlow && (!preserveNativeComposition || nativeDesignBaseline) && outline.visualIntent?.diagram && textMeasure) {
     try {
-      const measuredPlan = nativeDesignBaseline ? { ...outline.visualIntent.diagram, annotation: undefined }
+      const measuredPlan = nativeDesignBaseline && !diagramOnlyCatalog ? { ...outline.visualIntent.diagram, annotation: undefined }
         : outline.visualIntent.diagram;
       diagramAllocations = await measureDiagramAllocations(measuredPlan, textMeasure, diagramBounds, nativeDesignBaseline
         ? { nodeFontSize: outline.presentationTypography?.bodyFontSize, preserveNativeComposition: true } : {});
@@ -1178,7 +1187,7 @@ async function generateSlideContent(
     }
   }
   const authoring = useComponents ? (useFlow ? flowAuthoringContract(outline, authoringContent)
-    : nativeDesignBaseline ? restoredComponentAuthoringContract(outline, diagramAllocations, false, reservedDiagram ?? undefined, authoringContent, textAllocations, authoringRequirements)
+    : nativeDesignBaseline ? restoredComponentAuthoringContract(outline, diagramAllocations, false, reservedDiagram ?? undefined, authoringContent, textAllocations, authoringRequirements, nativeAuthoringMode === 'whole-page')
     : componentAuthoringContract(outline, diagramAllocations, authoringContent, textAllocations,
       preserveNativeComposition, advisoryMeasurements, diagramHints)) : undefined;
   if (authoring) userPrompt += `\n\n${authoring.user}`;
@@ -1252,6 +1261,13 @@ async function generateSlideContent(
 
   let flowPages: CompiledFlowPage[] | undefined;
   let relationshipPresentation: RelationshipPresentation | undefined;
+  const groundedNativeDiagram = nativeAuthoringMode === 'whole-page' && outline.visualIntent?.diagram
+    && !(generatedData.components ?? []).map(normalizeDiagramComponent).some(isDiagramComponent)
+    ? groundNativeDiagram(generatedData.elements as unknown as PPTElement[], outline.visualIntent.diagram, outline.id) : undefined;
+  if (groundedNativeDiagram) {
+    relationshipPresentation = groundedNativeDiagram;
+    contentBindings.relationship(groundedNativeDiagram);
+  }
   const fixedDiagramRegions: Array<{ left: number; top: number; width: number; height: number }> = [];
   if (useFlow && generatedData.layout) {
     try {
@@ -1285,8 +1301,11 @@ async function generateSlideContent(
       // Local text/label and flow blocks use kind. Accept that same diagram
       // discriminator at the native entrance before the strict owner gate.
       components = (generatedData.components ?? []).map(normalizeDiagramComponent);
-      const needsPlannedOwner = Boolean(nativeDesignBaseline && authoringContent?.length
-        && outline.visualIntent?.diagram && !components.some(isDiagramComponent));
+      // An explicitly empty catalog adopts a diagram-only page. Its complete
+      // plan was structurally validated before this request; it still owns the
+      // existing deterministic graph component without inventing body text.
+      const needsPlannedOwner = Boolean(nativeDesignBaseline && (authoringContent !== undefined || nativeAuthoringMode === 'whole-page')
+        && outline.visualIntent?.diagram && !groundedNativeDiagram && !components.some(isDiagramComponent));
       if (reservedDiagram) {
         const owner = components.findIndex(isDiagramComponent);
         if (owner >= 0) components[owner] = { ...components[owner] as Record<string, unknown>, ...reservedDiagram };
@@ -1406,7 +1425,7 @@ async function generateSlideContent(
             // Current plans can carry a long explanatory caption. Restored
             // native design owns selected display wording; the canonical
             // graph still owns every node, label, edge and sequence group.
-            ...(nativeDesignBaseline ? { annotation: component.annotation } : {}),
+            ...(nativeDesignBaseline && !diagramOnlyCatalog ? { annotation: component.annotation } : {}),
           } : component;
           const occupied = plannedOwner ? plannedOwnerObstacles : [...allocated, ...nativeObstacles.filter((box) =>
             !(box.left <= diagram.left && box.top <= diagram.top && box.left + box.width >= diagram.left + diagram.width
@@ -1498,7 +1517,7 @@ async function generateSlideContent(
           }
         } else throw new Error('Unknown first-draft component');
       }
-      if (nativeDesignBaseline && authoringContent?.length && authoringRequirements?.length) {
+      if (nativeDesignBaseline && nativeAuthoringMode !== 'whole-page' && authoringContent?.length && authoringRequirements?.length) {
         const surviving = [...measuredNative, ...compiled as unknown as PPTElement[]];
         const bound = new Set(contentBindings.resolve(surviving, new Map()).map(({ sourceContentId }) => sourceContentId));
         const missing = authoringRequirements.filter(({ alternatives }) =>

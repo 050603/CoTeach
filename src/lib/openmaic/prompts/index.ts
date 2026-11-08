@@ -27,6 +27,7 @@ export const PROMPT_IDS = {
   REQUIREMENTS_TO_OUTLINES: 'requirements-to-outlines',
   INTERACTIVE_OUTLINES: 'interactive-outlines',
   TASK_ENGINE_OUTLINES: 'task-engine-outlines',
+  TASK_LECTURE_OUTLINES: 'task-lecture-outlines',
   WEB_SEARCH_QUERY_REWRITE: 'web-search-query-rewrite',
   SLIDE_CONTENT: 'slide-content',
   QUIZ_CONTENT: 'quiz-content',
@@ -47,4 +48,6 @@ export const PROMPT_IDS = {
   DIRECTOR: 'director',
   PBL_DESIGN: 'pbl-design',
   PBL_COURSE: 'pbl-course',
+  PBL_COURSE_CAPABILITIES: 'pbl-course-capabilities',
+  TASK_ENGINE_CAPABILITIES: 'task-engine-capabilities',
 } as const satisfies Record<string, PromptId>;

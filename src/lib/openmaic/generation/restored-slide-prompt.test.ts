@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { buildPrompt, PROMPT_IDS } from '@openmaic/generation';
 import { restoredComponentAuthoringContract } from '../../../../packages/@openmaic/generation/src/restored-component-authoring-contract';
 import { ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION, ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION, prepareRestoredSlidePrompt,
-  referenceSlidePromptVersion, RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
+  referenceSlidePromptVersion, ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION as RESTORED_SLIDE_PROMPT_VERSION,
+  ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION as CURRENT_RESTORED_SLIDE_PROMPT_VERSION,
+  RESTORED_SLIDE_PROMPT_VERSION as WHOLE_PAGE_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
 
 const SOURCES_HEADING = '## Current adopted teaching sources and page responsibilities\n';
 const SOURCES_SUFFIX = '\nSource passages and course metadata';
@@ -54,6 +56,25 @@ function payload(prompt: string) {
 }
 
 describe('versioned restored native prompt preparation', () => {
+  it('prepares native14 as whole-page source-grounded composition while retaining native13 replay identity', () => {
+    const input = fixture();
+    const system = input.system.replace(RESTORED_SLIDE_PROMPT_VERSION, WHOLE_PAGE_SLIDE_PROMPT_VERSION);
+    const output = prepareRestoredSlidePrompt(system, input.prompt);
+    expect(referenceSlidePromptVersion('v14')).toBe(WHOLE_PAGE_SLIDE_PROMPT_VERSION);
+    expect(referenceSlidePromptVersion('v13')).toBe(CURRENT_RESTORED_SLIDE_PROMPT_VERSION);
+    expect(referenceSlidePromptVersion()).toBe(CURRENT_RESTORED_SLIDE_PROMPT_VERSION);
+    expect(output.system).toContain('Accurately condense wording and merge related points');
+    expect(output.system).toContain('sourceContentIds are optional provenance');
+    expect(output.system).toContain('Distinguish the core concept, example evidence');
+    expect(output.system).toContain('Fit backgrounds for short labels, definitions and notes closely around their complete content');
+    expect(output.system).toContain('In a text-only colored or highlighted card');
+    expect(output.system).not.toContain('#FFF7ED');
+    expect(output.system).toContain('10px padding on every side');
+    expect(output.system).not.toContain('Display each complete adopted prose unit once through exact reference slots');
+    expect(output.prompt.endsWith(suffix)).toBe(true);
+    expect(payload(output.prompt).originalTeachingSources).toEqual(context.originalTeachingSources);
+    expect(prepareRestoredSlidePrompt(output.system, output.prompt)).toEqual(output);
+  });
   it('keeps native8 bytes and tightens only native9 annotation authority in place', () => {
     const original = 'The planned annotation supplies explanatory evidence, not an obligation to repeat a full source paragraph inside the graph. Select a concise accurate annotation only if helpful, or display its needed meaning in nearby native text; include it explicitly as component.annotation and reserve measured space when selected.';
     const input = fixture(), system = `${input.system}\n${original}`;
@@ -73,7 +94,32 @@ describe('versioned restored native prompt preparation', () => {
     expect(referenceSlidePromptVersion('v9')).toBe(ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION);
     expect(referenceSlidePromptVersion('v10')).toBe(ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION);
     expect(referenceSlidePromptVersion('v11')).toBe(ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION);
-    expect(referenceSlidePromptVersion()).toBe(RESTORED_SLIDE_PROMPT_VERSION);
+    expect(referenceSlidePromptVersion('v12')).toBe(RESTORED_SLIDE_PROMPT_VERSION);
+    expect(referenceSlidePromptVersion('v13')).toBe(CURRENT_RESTORED_SLIDE_PROMPT_VERSION);
+    expect(referenceSlidePromptVersion()).toBe(CURRENT_RESTORED_SLIDE_PROMPT_VERSION);
+  });
+  it('uses native13 to compose the adopted visual plan while preserving every source, display duty and lecture word', () => {
+    const input = fixture();
+    const archived = prepareRestoredSlidePrompt(input.system, input.prompt);
+    const current = prepareRestoredSlidePrompt(input.system.replace(RESTORED_SLIDE_PROMPT_VERSION, CURRENT_RESTORED_SLIDE_PROMPT_VERSION), input.prompt);
+    expect(current.system).toContain('does not reselect its teaching representation');
+    expect(current.system).toContain('primary observation area');
+    expect(current.system).toContain('Preserve the adopted academic title and explanation level');
+    expect(current.system).toContain('a concept mechanism remains a general mechanism');
+    expect(current.system).toContain('Do not replace the adopted mechanism with a newly invented example');
+    expect(current.system).toContain('shared terminology does not make their distinct teaching duties redundant');
+    expect(current.system).toContain('conditions and quantities placed close');
+    expect(current.system).toContain('Align shared comparison dimensions');
+    expect(current.system).toContain('Display each complete adopted prose unit once');
+    expect(current.system).toContain('graphical labels do not excuse an unmatched prose duty');
+    expect(current.system).toContain('Leave useful whitespace instead of filling it with narration');
+    expect(current.system).toContain('Let the separately authored lecture explain reasoning');
+    expect(archived.system).not.toContain('does not reselect its teaching representation');
+    expect(current.prompt).toBe(archived.prompt);
+    expect(payload(current.prompt)).toEqual(payload(archived.prompt));
+    expect(current.prompt.endsWith(suffix)).toBe(true);
+    expect(prepareRestoredSlidePrompt(current.system, current.prompt)).toEqual(current);
+    expect(prepareRestoredSlidePrompt(archived.system, archived.prompt)).toEqual(archived);
   });
   it('interns native11 source records, preserving native10/9 request bodies, owners, graph and canonical lecture', () => {
     const passage = { sourceBlockId: 'block-1', textRef: 't1', source: { revisionId: 'book-revision',

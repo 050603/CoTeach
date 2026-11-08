@@ -39,6 +39,10 @@ export interface UserRequirements {
   userBio?: string;
   webSearch?: boolean;
   interactiveMode?: boolean;
+  /** Explicit caller capability; absent preserves the historical prompt. */
+  lectureOnlyMode?: boolean;
+  /** Current capability contract selected before outline authoring. */
+  interactionPlanningMode?: 'lecture' | 'deep';
   taskEngineMode?: boolean;
 }
 

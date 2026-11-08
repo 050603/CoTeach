@@ -126,6 +126,15 @@ export type TeachingResourceNeed = {
   required: boolean;
   /** Stable existing/textbook asset selected before page generation. */
   assetId?: string;
+  /** Passive original SVG supplied in the adopted source blocks; no upload or generation request. */
+  sourceImage?: {
+    sourceRef: string;
+    src: string;
+    width: number;
+    height: number;
+    captionSourceRef?: string;
+    caption?: string;
+  };
   prompt?: string;
   /** Optional image framing selected during the teaching design pass. */
   aspectRatio?: "16:9" | "4:3" | "1:1" | "9:16";
@@ -200,6 +209,7 @@ export type TeachingBrief = {
   sourceBindings?: import('@/lib/course-design/knowledge-authoring').AuthoringSourceBinding[];
   /** References into canonical blueprint speech; never a second writable body. */
   manuscript?: { sectionId: string; segmentIds: string[] };
+  guidedTeachingPolicy?: "guided-case-v1" | "guided-case-v2";
   schemaVersion: 1;
   designVersion?: string;
   sharedContext?: SharedTeachingContext;
@@ -218,6 +228,7 @@ export type TeachingBrief = {
     diagnostics?: string[];
   };
   teachingPlan?: {
+    casePresentation?: import("@/lib/openmaic/types/teaching-case").TeachingCasePresentation;
     displayGroups?: import('@openmaic/generation').PageDisplayGroup[];
     /** Chosen before resource authoring; absent keeps historical PPT generation. */
     teachingSurface?: "ppt" | "animation" | "mixed";

@@ -9,6 +9,7 @@ import { normalizeNativeAuthoringEnvelope } from './native-authoring-envelope';
 import { applyClassroomSlideAuthoringPolicy } from './classroom-slide-content-policy';
 import { nativeSemanticBindingIssues } from './slide-semantic-hierarchy';
 import { nativeDisplayFactItemIssues } from './native-display-fact-sets';
+import { passiveSourceSvg, readSourceSvgImage } from '@/lib/course-design/source-svg-resource';
 
 export const NATIVE_LECTURE_AUTHORING_VERSION = 'native-lecture-composition-v5-plain-sequence-rows';
 export const NATIVE_LECTURE_OPERATION = 'PPT_NATIVE_LECTURE_V1';
@@ -301,6 +302,15 @@ export async function nativeLectureImages(outline: SceneOutline, options: {
     const actual = await dimensions(src) ?? await dimensions(image.src);
     return { ...image, src, ...(actual ?? {}) };
   }));
+  // Inline originals have no upload record. Their verified source bytes and
+  // dimensions travel in the same brief as every other adopted resource.
+  for (const need of outline.teachingBrief?.resourceNeeds ?? []) {
+    if (need.kind !== 'source-image' || !need.assetId || !need.sourceImage) continue;
+    const source = readSourceSvgImage(need.sourceImage, need.assetId);
+    if (!source || images.some((image) => image.id === need.assetId)) continue;
+    images.push({ id: need.assetId, src: source.src, width: source.width, height: source.height,
+      pageNumber: 0, required: need.required, description: source.caption || need.purpose });
+  }
   const requests = (outline.mediaGenerations ?? []).filter((request) => request.type === 'image');
   const generatedIds = new Set([...requests.map((request) => request.elementId),
     ...(outline.visualIntent?.resourceRefs ?? []).filter((ref) => ref.kind === 'generated-image').map((ref) => ref.resourceId)]);
@@ -323,12 +333,23 @@ export async function nativeLectureImages(outline: SceneOutline, options: {
   }
   const concrete = (value: string | undefined): value is string => Boolean(value)
     && /^(?:data:image\/[^;,]+[;,]|https?:\/\/)/iu.test(value!);
-  const visionImageMapping = Object.fromEntries(images.flatMap((image) => {
+  const visionImageMapping = Object.fromEntries((await Promise.all(images.map(async (image) => {
     const original = options.assignedImages?.find((item) => item.id === image.id)?.src;
     const candidates = [original, image.src].filter(concrete);
-    const src = candidates.find((value) => value.startsWith('data:')) ?? candidates[0];
+    let src = candidates.find((value) => value.startsWith('data:')) ?? candidates[0];
+    // Vision providers accept raster images. Keep the full original SVG for
+    // PPT/export and rasterize only a passive preview, without external IO.
+    if (src?.startsWith('data:image/svg+xml;base64,')) {
+      const bytes = Buffer.from(src.slice(src.indexOf(',') + 1), 'base64');
+      if (!passiveSourceSvg(bytes.toString('utf8'))) return [];
+      try {
+        const sharp = (await import('sharp')).default;
+        const png = await sharp(bytes).resize({ width: 1600, height: 1200, fit: 'inside', withoutEnlargement: true }).png().toBuffer();
+        src = `data:image/png;base64,${png.toString('base64')}`;
+      } catch { return []; }
+    }
     return src ? [[image.id, src]] : [];
-  }));
+  }))).flat());
   return { images, visionImageMapping,
     imageMapping: { ...options.imageMapping, ...Object.fromEntries(images.map((image) => [image.id, image.src])) } };
 }

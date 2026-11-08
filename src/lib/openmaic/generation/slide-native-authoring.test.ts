@@ -375,7 +375,7 @@ describe('single-response native lecture composition', () => {
     const call = vi.fn(async () => JSON.stringify({ elements: [title] }));
     const failure = vi.fn();
     const content = await generateOpenMaicBaselineContent(page(), call, { ...options, onFailure: failure }) as GeneratedSlideContent;
-    expect(content.elements).toEqual([title]);
+    expect(content.elements).toEqual([{ ...title, vAlign: 'middle' }]);
     expect(content.displayItems).toBeUndefined();
     expect(content.qualityDiagnostics).toContainEqual(expect.stringContaining('Restored native display quantity:'));
     expect(call).toHaveBeenCalledTimes(1);

@@ -6,14 +6,18 @@ export const ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v
 export const ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v9-adopted-diagram-annotations';
 export const ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v10-complete-display-units-and-domain-segments';
 export const ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v11-source-catalog-interning';
-export const RESTORED_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v12-domain-profile-prompt-consistency';
-export type NativeReferencePromptVersion = 'v8' | 'v9' | 'v10' | 'v11' | 'v12';
+export const ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v12-domain-profile-prompt-consistency';
+export const ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v13-adopted-visual-plan-and-single-display';
+export const RESTORED_SLIDE_PROMPT_VERSION = 'restored-native-prompt-v14-whole-page-composition-and-visual-grounding';
+export type NativeReferencePromptVersion = 'v8' | 'v9' | 'v10' | 'v11' | 'v12' | 'v13' | 'v14';
 
-export function referenceSlidePromptVersion(version: NativeReferencePromptVersion = 'v12'): string {
+export function referenceSlidePromptVersion(version: NativeReferencePromptVersion = 'v13'): string {
   return version === 'v8' ? ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION : version === 'v9'
     ? ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION : version === 'v10'
       ? ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION : version === 'v11'
-        ? ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION : RESTORED_SLIDE_PROMPT_VERSION;
+        ? ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION : version === 'v12'
+          ? ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION : version === 'v14'
+            ? RESTORED_SLIDE_PROMPT_VERSION : ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION;
 }
 
 const AUTHORED_ANNOTATION_GUIDANCE = 'The planned annotation supplies explanatory evidence, not an obligation to repeat a full source paragraph inside the graph. Select a concise accurate annotation only if helpful, or display its needed meaning in nearby native text; include it explicitly as component.annotation and reserve measured space when selected.';
@@ -149,15 +153,21 @@ function hasDirectedSegmentOwner(prompt: string): boolean {
 
 const DOMAIN_SEGMENT_ADVICE = 'RELATIONSHIP_DOMAIN_SEGMENT_PRESENTATION_V1: The explicit directed-segment owner is a native domain drawing of its adopted endpoint objects and directed edge. Render point/surface endpoint marks with their complete labels and one visible straight arrow in the adopted direction. Keep the full arrow shaft, marker clearance and relation-label channel. Rounded relationship-node cards and card-navigation connectors do not implement this owner. Preserve every endpoint identity, label, direction and adopted condition in one complete static frame at the measured rectangle. If it cannot fit, retain the complete plan and its actual diagnostic; do not hide fields, change topology or invent steps.';
 
+const ADOPTED_VISUAL_PLAN_GUIDANCE = 'Follow this page\'s already adopted visual plan when composing one complete editable native page. The upstream plan has selected the diagram, comparison table, observation image or ordinary text; this layout call does not reselect its teaching representation, infer new connections or turn prose proximity into an arrow. Preserve the adopted academic title and explanation level: a concept mechanism remains a general mechanism, while a case diagram remains tied to its established scenario. Do not replace the adopted mechanism with a newly invented example or rewrite a formal title as a vague slogan. When a diagram is adopted, make its complete canonical objects and relationships the primary observation area, with necessary adopted conditions and quantities placed close to the objects they qualify. Give the adopted definition or core proposition, explanatory diagram, difficulty and judgment boundaries their appropriate visible weight; shared terminology does not make their distinct teaching duties redundant. Align shared comparison dimensions under their actual subjects; use a real table when the adopted plan calls for one. Display each complete adopted prose unit once through exact reference slots, choosing one complete row alternative and combining compatible paragraphs where readable. Keep every adopted field and the complete canonical diagram; graphical labels do not excuse an unmatched prose duty. Do not add duplicate summaries, copies of diagram labels or a prose retelling of every arrow beyond those existing adopted duties. Teaching completeness preserves distinct meanings, conditions and boundaries; it does not require repeating the same sentence across cards, tables and captions. Let the separately authored lecture explain reasoning, transitions and causal steps. Leave useful whitespace instead of filling it with narration, source paragraphs or invented conclusions. Preserve readable typography and clear visual hierarchy.';
+
+const WHOLE_PAGE_GUIDANCE = 'Author one complete editable native teaching page directly from the original sources and this page\'s teaching responsibilities. Accurately condense wording and merge related points while retaining every essential fact, quantity, qualification, comparison subject and real relationship. Display groups organize meaning; they do not freeze wording or prescribe text slots, box counts or a template. Use literal rich text with selective emphasis; sourceContentIds are optional provenance. Establish a clear reading order with a navy title, dark body text, aligned groups and useful whitespace on a light canvas. Distinguish the core concept, example evidence, explanatory relationship and conclusion through hierarchy and placement; avoid repeated padded cards, heavy left bars or identical label rows. Preserve every planned diagram node, edge, branch, return and condition, and include required observation images where the lecture uses them. A reference to a figure or position in the lecture must have a corresponding visible object in this page. Let the lecture supply deeper reasoning and transitions without substituting for the essential visible evidence. Do not add duplicate summaries or unsupported relationships.';
+
 /** Prepare only the explicitly versioned restored-native request. Callers
  * retain the original request as their output/time budget basis. */
 export function prepareRestoredSlidePrompt(system: string, prompt: string): { system: string; prompt: string } {
   const headings = system.split('\n').map((line) => line.trimEnd());
   if (!headings.includes('## PPT_RESTORED_NATIVE_4615')
-    || ![RESTORED_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION]
+    || ![RESTORED_SLIDE_PROMPT_VERSION, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION]
       .some((version) => headings.includes(`## ${version}`))) return { system, prompt };
 
-  const currentReference = headings.includes(`## ${RESTORED_SLIDE_PROMPT_VERSION}`)
+  const wholePage = headings.includes(`## ${RESTORED_SLIDE_PROMPT_VERSION}`);
+  const currentReference = headings.includes(`## ${ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION}`)
+    || headings.includes(`## ${ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION}`)
     || headings.includes(`## ${ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION}`)
     || headings.includes(`## ${ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION}`)
     || headings.includes(`## ${ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION}`);
@@ -176,22 +186,29 @@ export function prepareRestoredSlidePrompt(system: string, prompt: string): { sy
     'its keyPoints establish the visible meaning', 'displayResponsibilities establish the visible meaning',
   );
   if (currentReference) preparedSystem = preparedSystem.replace(AUTHORED_ANNOTATION_GUIDANCE, ADOPTED_ANNOTATION_GUIDANCE);
-  if (headings.includes(`## ${RESTORED_SLIDE_PROMPT_VERSION}`)
+  if (wholePage || headings.includes(`## ${ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION}`)
+    || headings.includes(`## ${ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION}`)
     || headings.includes(`## ${ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION}`)
     || headings.includes(`## ${ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION}`)) preparedSystem = preparedSystem.replace(
     /^Explicit branch edges, feedback, and sequenceGroups preserve the authoritative topology; independent sequences never gain cross-process connectors\.$/mu,
     'Explicit branch edges, feedback, and sequenceGroups preserve the authoritative topology; independent sequences never gain cross-process connectors. An explicitly adopted rendering:"directed-segment" is a domain drawing of its two real endpoint objects and one real directed edge, using point/surface marks rather than relationship cards. The host compiles that same native diagram owner; text describing how to draw it, a card-navigation connector or a later page cannot replace this visible drawing. Never infer this profile from topic words or invent additional endpoint objects.',
   );
   const preparedPrompt = (deduplicated ?? prompt).replace(/^5\. All TextElement `height` values[^\n]*(?:\n|$)/mu, '');
-  const interned = headings.includes(`## ${RESTORED_SLIDE_PROMPT_VERSION}`)
+  const interned = wholePage || headings.includes(`## ${ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION}`)
+    || headings.includes(`## ${ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION}`)
     || headings.includes(`## ${ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION}`) ? internOriginalSourceCatalog(preparedPrompt) : null;
   if (interned !== null) preparedSystem = preparedSystem.replace(
     'Original passages establish facts, quantities, negation, necessary conditions and real relationships.',
     'Original passages establish facts, quantities, negation, necessary conditions and real relationships. Resolve catalog passageRefs and sourceLocationRef through originalTeachingSources.catalog.passages and sourceLocations; textRef still resolves through its texts dictionary. These lossless references retain every passage, evidence identity and source location.',
   );
+  if (wholePage || headings.includes(`## ${ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION}`)) preparedSystem = preparedSystem.replace(
+    'Author one complete editable native page with readable typography and clear visual hierarchy.',
+    wholePage ? WHOLE_PAGE_GUIDANCE : ADOPTED_VISUAL_PLAN_GUIDANCE,
+  );
   return {
     system: preparedSystem,
-    prompt: headings.includes(`## ${RESTORED_SLIDE_PROMPT_VERSION}`) && hasDirectedSegmentOwner(preparedPrompt)
+    prompt: (wholePage || headings.includes(`## ${ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION}`)
+      || headings.includes(`## ${ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION}`)) && hasDirectedSegmentOwner(preparedPrompt)
       ? (interned ?? preparedPrompt).replace(/^RELATIONSHIP_GRAPHICAL_PRESENTATION_V3:[^\n]*$/mu, DOMAIN_SEGMENT_ADVICE)
       : interned ?? preparedPrompt,
   };

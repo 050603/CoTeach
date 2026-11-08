@@ -57,6 +57,8 @@ interface SequencePosition {
   /** Measured two-line connector captions for a compact horizontal backbone. */
   edgeLabelMaximumWidth?: number;
   graphFeedbackSide?: -1 | 1;
+  /** Reserve room around a curve's midpoint for centred inline text. */
+  inlineCaptionWidth?: number;
 }
 
 export interface DiagramAllocation { width: number; height: number }
@@ -176,6 +178,7 @@ const EDGE_FONT_SIZE = 16;
 const EDGE_LABEL_HEIGHT = Math.ceil(EDGE_FONT_SIZE * 1.2 + 20);
 const NODE_PADDING_X = 15;
 const NODE_PADDING_Y = 12;
+const NODE_OUTLINE_WIDTH = 2;
 const NODE_LINE_HEIGHT = 25;
 const NODE_MIN_WIDTH = 104;
 const NODE_MAX_WIDTH = 174;
@@ -351,7 +354,7 @@ function makeNode(node: PositionedNode, component: DiagramComponent, fontName: s
       : steps ? { left: node.rect.left + 40, width: node.rect.width - 40 } : {}), rotate: 0,
     viewBox: [100, 100], path: SHAPE_PATH, fixedRatio: false,
     fill: steps ? 'transparent' : component.nodeFill ?? '#FFF4E8',
-    ...(steps ? {} : { outline: { color: component.accentColor ?? '#D97706', width: 2, style: 'solid' as const } }),
+    ...(steps ? {} : { outline: { color: component.accentColor ?? '#D97706', width: NODE_OUTLINE_WIDTH, style: 'solid' as const } }),
     text: {
       content: `<p style="margin:0;text-align:${steps && !horizontalSteps ? 'left' : 'center'};font-family:${escapeHtml(fontName)};font-size:${fontSize}px;font-weight:${steps ? 400 : 700};line-height:1.25">${node.lines.map(escapeHtml).join('<br>')}</p>`,
       defaultFontName: fontName,
@@ -1290,21 +1293,28 @@ function positionBranch(component: DiagramComponent, options: DiagramCompilerOpt
 }
 
 function* positionNativeBranchCandidates(component: DiagramComponent, options: DiagramCompilerOptions,
-  edges: DirectedEdge[], suppliedLevels?: string[][]): Generator<SequencePosition> {
+  edges: DirectedEdge[], suppliedLevels?: string[][], measuredRankSpacing = false): Generator<SequencePosition> {
   // Successful established compositions are returned unchanged. A failed
   // initial wrap must not prevent trying a real rank-based local allocation.
-  try { yield positionBranch(component, options, edges, suppliedLevels); }
+  try { if (!measuredRankSpacing) yield positionBranch(component, options, edges, suppliedLevels); }
   catch (error) { if (!isDiagramGeometryError(error)) throw error; }
   const levels = suppliedLevels ?? branchLevels(component, edges);
   const depths = new Map(levels.flatMap((level, index) => level.map((id) => [id, index] as const)));
   const orientations = component.orientation ? [component.orientation === 'vertical'] : [true, false];
+  // Existing compositions retain priority. A graph may place a caption beside
+  // its connector, so the inter-rank band only needs the measured caption and
+  // the painted node clearance, not two connector clearance bands as well.
+  // Routing and all caption/arrow collision checks still validate the result.
   for (const labelSpacing of ['channels', 'compact', 'uniform', 'adjacent'] as const) for (const paddingY of [6, 5, 4]) for (const vertical of orientations) {
     const main = { left: component.left + 12, top: component.top + 12,
       width: component.width - 24, height: component.height - 24 };
     const gaps = levels.slice(0, -1).map((_, index) => {
       const labels = edges.filter((edge) => edge.label && depths.get(edge.from)! <= index && depths.get(edge.to)! > index);
-      return labels.length ? vertical ? 56 : Math.max(...labels.map((edge) => edgeLabelWidth(edge.label!, options))) + 12
-        : minimumStraightConnectorGap(CONNECTOR_WIDTH);
+      if (!labels.length) return minimumStraightConnectorGap(CONNECTOR_WIDTH);
+      const labelExtent = vertical ? EDGE_LABEL_HEIGHT : Math.max(...labels.map((edge) => edgeLabelWidth(edge.label!, options)));
+      return !measuredRankSpacing ? vertical ? 56 : labelExtent + 12
+        : Math.max(minimumStraightConnectorGap(CONNECTOR_WIDTH),
+          labelExtent + 2 * (LABEL_NODE_PAINT_CLEARANCE + NODE_OUTLINE_WIDTH / 2));
     });
     const alongSpace = vertical ? main.height : main.width;
     const acrossSpace = vertical ? main.width : main.height;
@@ -1467,7 +1477,7 @@ function* positionGraphCandidates(component: DiagramComponent, options: DiagramC
     try { yield* positionNativeSequenceCandidates(ordered, options, edges); }
     catch (error) { if (!isDiagramGeometryError(error)) throw error; }
   }
-  for (const compactReturns of [false, true]) for (const vertical of component.orientation ? [component.orientation === 'vertical'] : [true, false]) {
+  for (const measuredRankSpacing of [false, true]) for (const compactReturns of [false, true]) for (const vertical of component.orientation ? [component.orientation === 'vertical'] : [true, false]) {
     const labelExtent = Math.max(0, ...feedback.map((edge) => edge.label
       ? vertical ? edgeLabelWidth(edge.label, options) : EDGE_LABEL_HEIGHT : 0));
     // Established outside-band layouts stay first. Compact forks can have
@@ -1481,7 +1491,7 @@ function* positionGraphCandidates(component: DiagramComponent, options: DiagramC
       height: component.height - (vertical ? 0 : reserve * 2) };
     if (frame.width <= 0 || frame.height <= 0) continue;
     try {
-      for (const position of positionNativeBranchCandidates(frame, options, forward, levels)) {
+      for (const position of positionNativeBranchCandidates(frame, options, forward, levels, measuredRankSpacing)) {
         yield { ...position, graphLaneReserve: reserve };
       }
     } catch (error) { if (!isDiagramGeometryError(error)) throw error; }
@@ -1526,6 +1536,16 @@ function routeGraphEdge(component: DiagramComponent, position: SequencePosition,
       let lane = position.vertical
         ? component.left + (side < 0 ? 12 + laneIndex * 18 : component.width - 12 - laneIndex * 18)
         : component.top + (side < 0 ? 12 + laneIndex * 18 : component.height - 12 - laneIndex * 18);
+      if (position.inlineCaptionWidth) {
+        const low = position.vertical ? component.left : component.top;
+        const extent = position.vertical ? component.width : component.height;
+        const midpoint = low + (side < 0 ? position.inlineCaptionWidth / 2 + 4 : extent - position.inlineCaptionWidth / 2 - 4);
+        const fromCross = position.vertical ? from.rect.left + (side < 0 ? 0 : from.rect.width)
+          : from.rect.top + (side < 0 ? 0 : from.rect.height);
+        const toCross = position.vertical ? to.rect.left + (side < 0 ? 0 : to.rect.width)
+          : to.rect.top + (side < 0 ? 0 : to.rect.height);
+        lane = (midpoint - (fromCross + toCross) / 8) * 4 / 3;
+      }
       if (siblings.length > 1) {
         const extent = position.vertical
           ? side < 0 ? Math.min(...position.nodes.map((node) => node.rect.left)) : Math.max(...position.nodes.map((node) => node.rect.left + node.rect.width))
@@ -1565,7 +1585,7 @@ function routeGraphEdge(component: DiagramComponent, position: SequencePosition,
   fail('a graph edge crosses an unrelated node; enlarge the diagram container');
 }
 
-function segmentIntersectsRect(start: Point, end: Point, rect: Rect, clearance = 4): boolean {
+function segmentRectInterval(start: Point, end: Point, rect: Rect, clearance = 4): [number, number] | null {
   let low = 0;
   let high = 1;
   for (const [origin, destination, minimum, maximum] of [
@@ -1574,16 +1594,20 @@ function segmentIntersectsRect(start: Point, end: Point, rect: Rect, clearance =
   ]) {
     const delta = destination! - origin!;
     if (Math.abs(delta) < 0.0001) {
-      if (origin! < minimum! || origin! > maximum!) return false;
+      if (origin! < minimum! || origin! > maximum!) return null;
     } else {
       const first = (minimum! - origin!) / delta;
       const last = (maximum! - origin!) / delta;
       low = Math.max(low, Math.min(first, last));
       high = Math.min(high, Math.max(first, last));
-      if (low > high) return false;
+      if (low > high) return null;
     }
   }
-  return high >= 0 && low <= 1;
+  return high >= 0 && low <= 1 ? [Math.max(0, low), Math.min(1, high)] : null;
+}
+
+function segmentIntersectsRect(start: Point, end: Point, rect: Rect, clearance = 4): boolean {
+  return segmentRectInterval(start, end, rect, clearance) !== null;
 }
 
 function curvePoint(start: Point, end: Point, controls: [Point, Point], t: number): Point {
@@ -1616,6 +1640,45 @@ function edgeIntersectsRect(start: Point, end: Point, controls: [Point, Point] |
     previous = next;
   }
   return false;
+}
+
+/** Measure the opaque text box against actual shaft length, not the arrow's
+ * bounding-box area. Curves use the same finite route as collision checks.
+ * Keep at least 20% visible and a distinct final shaft before the arrowhead. */
+function inlineLabelFits(route: { start: Point; end: Point; controls?: [Point, Point] }, box: Rect,
+  strokeWidth = CONNECTOR_WIDTH): boolean {
+  let length = 0, hidden = 0, firstHiddenStart = Infinity, lastHiddenEnd = 0, previous = route.start;
+  const steps = route.controls ? 64 : 1;
+  for (let step = 1; step <= steps; step++) {
+    const next = route.controls ? curvePoint(route.start, route.end, route.controls, step / steps) : route.end;
+    const segmentLength = Math.hypot(next.x - previous.x, next.y - previous.y);
+    const interval = segmentRectInterval(previous, next, box, strokeWidth / 2);
+    if (interval) {
+      hidden += segmentLength * (interval[1] - interval[0]);
+      firstHiddenStart = Math.min(firstHiddenStart, length + segmentLength * interval[0]);
+      lastHiddenEnd = length + segmentLength * interval[1];
+    }
+    length += segmentLength; previous = next;
+  }
+  return hidden > 0 && length > 0 && (length - hidden) / length >= 0.2 - 0.000001
+    && firstHiddenStart >= minimumVisibleShaft(strokeWidth)
+    && length - lastHiddenEnd >= minimumVisibleShaft(strokeWidth);
+}
+
+/** The geometric half-length point, including unequal cubic end tangents. */
+function connectorMidpoint(route: { start: Point; end: Point; controls?: [Point, Point] }): Point {
+  if (!route.controls) return { x: (route.start.x + route.end.x) / 2, y: (route.start.y + route.end.y) / 2 };
+  const points = Array.from({ length: 65 }, (_, step) => curvePoint(route.start, route.end, route.controls!, step / 64));
+  const lengths = points.slice(1).map((point, index) => Math.hypot(point.x - points[index]!.x, point.y - points[index]!.y));
+  let remaining = lengths.reduce((sum, length) => sum + length, 0) / 2;
+  for (const [index, length] of lengths.entries()) {
+    if (remaining <= length) {
+      const a = points[index]!, b = points[index + 1]!, t = length ? remaining / length : 0;
+      return { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t };
+    }
+    remaining -= length;
+  }
+  return route.end;
 }
 
 /** Keep label boxes beside a route, including its own line and marker. The
@@ -1702,9 +1765,19 @@ function routeBranchEdge(component: DiagramComponent, position: SequencePosition
   // An edge may skip a level in a valid DAG. Route it outside the intervening
   // nodes instead of hiding it or synthesizing a chain through those nodes.
   for (const side of [-1, 1]) {
-    const lane = position.vertical
+    let lane = position.vertical
       ? component.left + (side < 0 ? 8 : component.width - 8)
       : component.top + (side < 0 ? 8 : component.height - 8);
+    if (position.inlineCaptionWidth) {
+      const low = position.vertical ? component.left : component.top;
+      const extent = position.vertical ? component.width : component.height;
+      const midpoint = low + (side < 0 ? position.inlineCaptionWidth / 2 + 4 : extent - position.inlineCaptionWidth / 2 - 4);
+      const fromCross = position.vertical ? from.rect.left + (side < 0 ? 0 : from.rect.width)
+        : from.rect.top + (side < 0 ? 0 : from.rect.height);
+      const toCross = position.vertical ? to.rect.left + (side < 0 ? 0 : to.rect.width)
+        : to.rect.top + (side < 0 ? 0 : to.rect.height);
+      lane = (midpoint - (fromCross + toCross) / 8) * 4 / 3;
+    }
     const controls: [Point, Point] = position.vertical
       ? [{ x: lane, y: center(from.rect).y }, { x: lane, y: center(to.rect).y }]
       : [{ x: center(from.rect).x, y: lane }, { x: center(to.rect).x, y: lane }];
@@ -1848,14 +1921,20 @@ function compileDirectedSegment(component: DiagramComponent, options: DiagramCom
   const elements: PPTElement[] = [origin, target, ...texts, makeLine(`${component.id}-edge-0`, start, end, color)];
   if (relation) {
     const labelOffset = LABEL_CONNECTOR_CLEARANCE + CONNECTOR_WIDTH / 2;
-    const box = vertical ? { left: component.left + cross - labelOffset - relation.width,
+    const outside = vertical ? { left: component.left + cross - labelOffset - relation.width,
       top: (start.y + end.y - relation.height) / 2, width: relation.width, height: relation.height }
       : { left: (start.x + end.x - relation.width) / 2, top: component.top + cross - labelOffset - relation.height,
         width: relation.width, height: relation.height };
+    const middle = { left: (start.x + end.x - relation.width) / 2,
+      top: (start.y + end.y - relation.height) / 2, width: relation.width, height: relation.height };
+    const box = inlineLabelFits({ start, end }, middle)
+      && ![origin, target, ...texts].some((node) => overlap(middle, node, LABEL_NODE_PAINT_CLEARANCE + stroke / 2))
+      ? middle : outside;
     if ([origin, target, ...texts].some((node) => overlap(box, node, LABEL_NODE_PAINT_CLEARANCE + stroke / 2))) {
       throw new DiagramGeometryError('directed-segment relation label overlaps an endpoint or its label');
     }
-    elements.push(makeText(`${component.id}-edge-label-0`, relation.text, box, EDGE_FONT_SIZE, component.textColor ?? '#334155', font, { weight: 400 }));
+    elements.push(makeText(`${component.id}-edge-label-0`, relation.text, box, EDGE_FONT_SIZE, component.textColor ?? '#334155', font,
+      { weight: 400, fill: '#FFFFFF' }));
   }
   const bounds = { left: component.left, top: component.top, width: component.width, height: component.height };
   if (elements.some((element) => element.type !== 'line' && !within(element, bounds))) {
@@ -1912,7 +1991,7 @@ export function compileDiagramComponent(component: DiagramComponent, options: Di
 }
 
 function renderDiagramPosition(component: DiagramComponent, options: DiagramCompilerOptions,
-  edges: DirectedEdge[], position: SequencePosition, bounds: Rect): PPTElement[] {
+  edges: DirectedEdge[], position: SequencePosition, bounds: Rect, requireInline = false): PPTElement[] {
   const byId = new Map(position.nodes.map((node) => [node.id, node]));
   const nodeStyle = component.presentation === 'steps'
     ? { ...component, orientation: position.vertical ? 'vertical' as const : 'horizontal' as const } : component;
@@ -2113,7 +2192,66 @@ function renderDiagramPosition(component: DiagramComponent, options: DiagramComp
         bounds: edgeBounds, maximumWidth: maximumLabelWidth });
     }
   }
-  for (const pending of pendingLabels) {
+  // Pick one treatment for the complete diagram. A failed inline candidate
+  // discards the whole inline set before the established outside placement.
+  // Opaque text is emitted after lines and retains its exact edge ownership.
+  const validLabel = (label: PPTTextElement, edgeIndex: number, existing: PPTTextElement[], inline: boolean): boolean =>
+    !position.nodes.some((node) => overlap(label, node.rect))
+    && !nodePaintBounds.some((node) => overlap(label, node, LABEL_NODE_PAINT_CLEARANCE))
+    && !existing.some((other) => overlap(label, other, 4))
+    && !routes.some((route, index) => (index !== edgeIndex || !inline)
+      && edgeIntersectsRect(route.start, route.end, route.controls, label, LABEL_CONNECTOR_CLEARANCE + CONNECTOR_WIDTH / 2)
+      || overlap(label, { left: route.end.x - ARROW_MARKER_RADIUS, top: route.end.y - ARROW_MARKER_RADIUS,
+        width: ARROW_MARKER_RADIUS * 2, height: ARROW_MARKER_RADIUS * 2 }, LABEL_CONNECTOR_CLEARANCE));
+  const placeInlineLabels = (wrap = false): PPTTextElement[] | undefined => {
+    const placed: PPTTextElement[] = [];
+    for (const pending of pendingLabels) {
+      const route = routes[pending.edgeIndex]!;
+      const maximumWidth = wrap ? Math.min(pending.maximumWidth ?? Infinity, pending.bounds.width * 0.3)
+        : pending.maximumWidth;
+      const label = [connectorMidpoint(route)]
+        .flatMap((point) => {
+          try {
+            return [edgeLabel(`${component.id}-edge-label-${pending.edgeIndex}`, pending.text,
+              point, pending.bounds, component, options, maximumWidth)];
+          } catch (error) {
+            if (!isDiagramFitError(error)) throw error;
+            return [];
+          }
+        }).find((candidate) => inlineLabelFits(route, candidate, lines[pending.edgeIndex]!.width)
+          && validLabel(candidate, pending.edgeIndex, placed, true));
+      if (!label) return undefined;
+      placed.push(label);
+    }
+    return placed;
+  };
+  const inlineLabels = placeInlineLabels() ?? placeInlineLabels(true) ?? [];
+  if (inlineLabels.length !== pendingLabels.length && requireInline) {
+    throw new DiagramGeometryError('edge label overlaps a connector or lacks a complete visible shaft');
+  }
+  // One bounded geometry candidate uses vacant rank space before sending a
+  // caption outside the graph. No extra model request or font reduction, and
+  // all routes are revalidated against their new, unchanged endpoint objects.
+  if (inlineLabels.length !== pendingLabels.length && component.topology === 'graph' && !position.groupPositions) {
+    const vertical = position.vertical;
+    const centres = position.nodes.map((node) => vertical ? center(node.rect).y : center(node.rect).x);
+    const first = Math.min(...centres), last = Math.max(...centres);
+    const start = (vertical ? bounds.top : bounds.left) + 4 + Math.max(...position.nodes
+      .filter((_, index) => centres[index] === first).map((node) => vertical ? node.rect.height : node.rect.width)) / 2;
+    const end = (vertical ? bounds.top + bounds.height : bounds.left + bounds.width) - 4 - Math.max(...position.nodes
+      .filter((_, index) => centres[index] === last).map((node) => vertical ? node.rect.height : node.rect.width)) / 2;
+    if (last > first && end - start > last - first + 1) {
+      const nodes = position.nodes.map((node, index) => ({ ...node, rect: { ...node.rect,
+        ...(vertical ? { top: start + (centres[index]! - first) / (last - first) * (end - start) - node.rect.height / 2 }
+          : { left: start + (centres[index]! - first) / (last - first) * (end - start) - node.rect.width / 2 }),
+      } }));
+      try { return renderDiagramPosition(component, options, edges, { ...position, nodes,
+        inlineCaptionWidth: vertical ? bounds.width * 0.3 : EDGE_LABEL_HEIGHT }, bounds, true); }
+      catch (error) { if (!isDiagramFitError(error)) throw error; }
+    }
+  }
+  if (inlineLabels.length === pendingLabels.length) labels.push(...inlineLabels);
+  for (const pending of inlineLabels.length === pendingLabels.length ? [] : pendingLabels) {
     let accepted: PPTTextElement | undefined;
     let lastError: Error | undefined;
     const rank = connectorLabelRanker(routes[pending.edgeIndex]!);

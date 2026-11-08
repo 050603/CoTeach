@@ -59,6 +59,8 @@ export interface UploadedDocument {
  * All details (topic, duration, style, etc.) should be included in the requirement text
  */
 export interface UserRequirements {
+  /** Durable jobs retain their adopted generation contract when resuming. */
+  generationPolicyVersion?: import('../generation/course-generation-policy').CourseGenerationPolicyVersion;
   /** False disables generated boards and animations; omission preserves saved behavior. */
   enableInteractiveWhiteboard?: boolean;
   /** Pinned on fresh jobs; absence preserves pre-existing authoring behavior. */
@@ -75,7 +77,7 @@ export interface UserRequirements {
   userBio?: string; // Student background for personalization
   /**
    * Course-planning strategy shared by streaming, background, legacy, and new-system generation.
-   * Standard mode chooses interactions only when they materially improve learning;
+   * Current standard mode excludes student-operation pages; saved policies keep their adopted behavior.
    * deep-interaction mode asks the planner for an interactive-first lesson.
    */
   generationMode?: CourseGenerationMode;
@@ -328,6 +330,8 @@ export interface SceneOutline {
   spatialSourceContext?: { description: string; teachingObjective?: string; coreMessage: string };
   id: string;
   type: 'slide' | 'quiz' | 'interactive' | 'pbl';
+  /** Teacher-private compilation findings, never student-facing lesson copy. */
+  qualityDiagnostics?: string[];
   title: string;
   description: string; // 1-2 sentences describing the purpose
   keyPoints: string[];

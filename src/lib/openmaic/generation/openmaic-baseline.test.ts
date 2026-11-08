@@ -14,6 +14,9 @@ import {
   OPENMAIC_GENERATION_BASELINE,
 } from './openmaic-baseline';
 
+import { COURSE_GENERATION_POLICY_VERSION } from './course-generation-policy';
+import { interactionModePrompt } from './interaction-mode-policy';
+
 const PINNED_PROMPT_HASHES = {
   'slide-content/system.md': 'f73e8a6d26908f1ee666833c4425427ab38c0d4a88da09b4b224f6719ec02fe3',
   'slide-content/user.md': '6e4fd25ae1428a8d6f45000caa73f6b661044a5f12a6dbdd55fede10802ff77d',
@@ -50,6 +53,37 @@ const outline: SceneOutline = {
 afterAll(async () => { await closeSpatialMeasurementBrowser(); });
 
 describe('pinned OpenMAIC generation baseline', () => {
+  it.each([undefined, COURSE_GENERATION_POLICY_VERSION] as const)(
+    'uses continuous teaching in both the inspected and actual upfront lecture request (%s)', async (generationPolicyVersion) => {
+      const requirements: UserRequirements = { requirement: '讲清条件、案例及真实流程', generationMode: 'standard', generationPolicyVersion };
+      const prompts = buildOpenMaicBaselineOutlinePrompt(requirements);
+      expect(prompts.system).toContain('Plan complete continuous explanations');
+      expect(prompts.system).not.toContain('concrete thinking questions and subsequent reasoning');
+      expect(prompts.system).toContain('Do not add independent question segments, thinking or observation waits, or automatic case-board switches');
+      expect(prompts.system.endsWith(interactionModePrompt(requirements))).toBe(true);
+      const ai = vi.fn(async (_system: string, _user: string) => JSON.stringify({ languageDirective: '中文', outlines: [{ ...outline, teachingBrief: undefined }] }));
+      const result = await generateOpenMaicBaselineOutlines(requirements, undefined, undefined, ai);
+      expect(result.success).toBe(true);
+      expect(ai).toHaveBeenCalledOnce();
+      expect({ system: ai.mock.calls[0]?.[0], user: ai.mock.calls[0]?.[1] }).toEqual(prompts);
+    },
+  );
+
+  it.each([
+    'course-first-pass-v52-guided-thinking-and-case-context',
+    'course-first-pass-v53-upfront-capabilities-and-illustrated-cases',
+    'course-first-pass-v54-case-image-state-consistency',
+    'course-first-pass-v55-relation-led-visual-teaching',
+    'course-first-pass-v56-background-case-provenance-and-inline-labels',
+  ] as const)('preserves the exact saved upstream request for %s', (generationPolicyVersion) => {
+    const requirements: UserRequirements = { requirement: '讲清条件、案例及真实流程', generationMode: 'standard', generationPolicyVersion };
+    const upstream = buildUpstreamOutlinePrompt({ requirement: requirements.requirement, interactiveMode: false, lectureOnlyMode: true,
+      ...(generationPolicyVersion === 'course-first-pass-v52-guided-thinking-and-case-context' ? {} : { interactionPlanningMode: 'lecture' as const }) });
+    const expected = generationPolicyVersion === 'course-first-pass-v52-guided-thinking-and-case-context'
+      ? { ...upstream, system: `${upstream.system}\n\n${interactionModePrompt(requirements)}` } : upstream;
+    expect(buildOpenMaicBaselineOutlinePrompt(requirements)).toEqual(expected);
+  });
+
   it.each(['五个场景均提交并查看反馈', '五个场景均正确判断并查看反馈'])(
     'preserves the adopted game completion condition through the production adapter: %s', async (completion) => {
       const widgetOutline = { gameType: 'quiz' as const, task: '依次判断五个原场景并查看本次反馈',
@@ -159,11 +193,12 @@ describe('pinned OpenMAIC generation baseline', () => {
     }).keyPoints).toEqual(['相同事实', '相同事实']);
   });
 
-  it('keeps the ordinary one-click outline prompt identical to the upstream package', () => {
+  it('keeps the saved ordinary one-click outline prompt identical to the upstream package', () => {
     const requirements = {
       requirement: '为初中生讲解随机抽样',
       userNickname: 'Learner',
       generationMode: 'standard' as const,
+      generationPolicyVersion: 'course-first-pass-v35-measured-section-pagination' as const,
       teachingSourceContext: 'CoTeach-only source',
     };
     const context = {
@@ -187,9 +222,10 @@ describe('pinned OpenMAIC generation baseline', () => {
     const requirements: UserRequirements = { requirement: '让学生改变抽样次数并比较估计值的波动', ...mode };
     const context = { pdfText: '抽样资料原文', imageGenerationEnabled: true };
     const prompts = buildOpenMaicBaselineOutlinePrompt(requirements, context);
-    const ordinary = buildOpenMaicBaselineOutlinePrompt({ ...requirements, generationMode: 'standard' }, context);
+    const ordinary = buildOpenMaicBaselineOutlinePrompt({ ...requirements, generationMode: 'standard',
+      generationPolicyVersion: 'course-first-pass-v35-measured-section-pagination' }, context);
     expect(prompts.user).toBe(ordinary.user);
-    expect(prompts.system.startsWith(ordinary.system)).toBe(true);
+    expect(prompts.system).toContain('Choose operations only when they add learning value');
     expect(prompts.system).toContain('Teacher-selected deep interaction');
     expect(prompts.system).toContain('visible consequence of changing it');
     expect(prompts.system).toContain('no fixed scene quota');
@@ -215,8 +251,9 @@ describe('pinned OpenMAIC generation baseline', () => {
     { generationMode: 'standard' as const },
     { interactiveMode: false },
     { generationMode: 'standard' as const, interactiveMode: true },
-  ])('preserves ordinary planning and its valuable interactions when deep mode is disabled: %j', async (mode) => {
-    const requirements: UserRequirements = { requirement: '理解变量关系', ...mode };
+  ])('preserves saved ordinary planning when replaying its old contract: %j', async (mode) => {
+    const requirements: UserRequirements = { requirement: '理解变量关系', ...mode,
+      generationPolicyVersion: 'course-first-pass-v35-measured-section-pagination' };
     const prompts = buildOpenMaicBaselineOutlinePrompt(requirements);
     expect(prompts).toEqual(buildUpstreamOutlinePrompt({ requirement: requirements.requirement }));
     const ai = vi.fn().mockResolvedValue(JSON.stringify({ languageDirective: '中文', outlines: [{
@@ -227,6 +264,41 @@ describe('pinned OpenMAIC generation baseline', () => {
     const result = await generateOpenMaicBaselineOutlines(requirements, undefined, undefined, ai);
     expect({ system: ai.mock.calls[0]?.[0], user: ai.mock.calls[0]?.[1] }).toEqual(prompts);
     expect(result.data?.outlines).toMatchObject([{ type: 'interactive', widgetType: 'simulation' }]);
+  });
+
+  it('authors a complete lecture directly with the selected schema and never needs a conversion on the normal path', async () => {
+    const original = { id: 'case', type: 'slide' as const, title: '训练与检验',
+      description: '先呈现训练和检验使用的两组记录，再解释各自用途与边界。',
+      keyPoints: ['训练记录用于学习参数', '检验记录用于检查未见样本表现'], order: 0 };
+    const ai = vi.fn(async (system: string, user: string) => {
+      expect(system).not.toContain('Interactive Scene Guidelines');
+      expect(system).not.toContain('"type": "interactive"');
+      expect(user).toContain('"slide" | "quiz"');
+      return JSON.stringify({ languageDirective: '中文', outlines: [original] });
+    });
+    const result = await generateOpenMaicBaselineOutlines({ requirement: '完整讲清训练与检验', generationMode: 'standard' }, undefined, undefined, ai);
+    expect(ai).toHaveBeenCalledOnce();
+    expect(result.data?.outlines[0]).toMatchObject({ type: 'slide', description: original.description, keyPoints: original.keyPoints });
+    expect(result.data?.outlines[0]?.qualityDiagnostics ?? []).toEqual([]);
+  });
+
+  it.each([{}, { generationMode: 'standard' as const }, { interactiveMode: false },
+    { generationMode: 'standard' as const, interactiveMode: true }])('projects an unrequested widget into a lecture without another model call: %j', async (mode) => {
+    const requirements: UserRequirements = { requirement: '理解变量关系', ...mode };
+    const prompts = buildOpenMaicBaselineOutlinePrompt(requirements);
+    expect(prompts.system).toContain('complete lesson');
+    expect(prompts.system).not.toContain('Interactive Scene Guidelines');
+    const ai = vi.fn().mockResolvedValue(JSON.stringify({ languageDirective: '中文', outlines: [{
+      id: 'case', type: 'interactive', title: '变量关系', description: '两杯同温水，一杯加盐，观察既有记录。',
+      keyPoints: ['采用的记录与条件'], order: 0, widgetType: 'simulation', widgetOutline: { concept: '变量关系' },
+    }, { id: 'quiz', type: 'quiz', title: '节末检测', description: '检验理解', keyPoints: ['变量关系'], order: 1,
+      quizConfig: { questionCount: 1, questionTypes: ['single'], difficulty: 'easy' } }] }));
+    const result = await generateOpenMaicBaselineOutlines(requirements, undefined, undefined, ai);
+    expect(ai).toHaveBeenCalledOnce();
+    expect(result.data?.outlines[0]).toMatchObject({ type: 'slide', description: '两杯同温水，一杯加盐，观察既有记录。',
+      keyPoints: ['采用的记录与条件'], qualityDiagnostics: [expect.stringContaining('未开启深度交互')] });
+    expect(result.data?.outlines[0]).not.toHaveProperty('widgetOutline');
+    expect(result.data?.outlines[1]?.type).toBe('quiz');
   });
 
   it('returns the upstream outline without manufacturing a page-level quiz', async () => {

@@ -406,12 +406,29 @@ function applySectionSave(course: Course, section: CourseDesignWorkspaceSectionK
       },
     };
   } else if (section === "blueprint") {
-    const { blueprint, outlines } = blueprintFrom(value, next, figures, sourceSequences);
+    const { blueprint, outlines: fullOutlines } = blueprintFrom(value, next, figures, sourceSequences);
+    const run = next.content.classroomGenerationRun;
+    let outlines = fullOutlines;
+    let classroomGenerationRun = run ? { ...run, fullOutlineCount: fullOutlines.length } : undefined;
+    if (run?.scope === "test-lesson") {
+      const selectedId = run.testLesson?.sectionId;
+      const selectedSections = typeof selectedId === "string" && selectedId.trim()
+        ? blueprint.sections.filter((candidate) => candidate.id === selectedId) : [];
+      const selectedOutlines = fullOutlines.filter((outline) => outline.lectureSectionId === selectedId);
+      if (selectedSections.length !== 1 || !selectedOutlines.length) {
+        throw new WorkspaceInputError("已选择的测试小节不在当前完整蓝图中，请重新加载后核对，原测试课已保留。", "TEST_LESSON_SCOPE_CONFLICT", 409);
+      }
+      outlines = selectedOutlines;
+      classroomGenerationRun = { ...run, fullOutlineCount: fullOutlines.length,
+        testLesson: { ...run.testLesson!, sectionTitle: selectedSections[0]!.title,
+          sceneOutlineIds: selectedOutlines.map((outline) => outline.id) } };
+    }
     next = {
       ...next,
       content: {
         ...next.content,
         teachingBlueprint: blueprint,
+        ...(classroomGenerationRun ? { classroomGenerationRun } : {}),
         _openmaicSceneOutlines: outlines,
         _openmaicScenesCount: outlines.length,
         lessonOutline: outlines.map((outline) => ({

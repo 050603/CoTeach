@@ -435,7 +435,7 @@ describe("FastCourseGenerator collaborative entry", () => {
     for (const label of ["生成范围", "课堂检测", "交互方式"]) expect(within(settings).getByRole("radiogroup", { name: label })).toBeVisible();
     expect(within(settings).getByRole("radio", { name: "完整课程" })).toBeChecked();
     expect(within(settings).getByRole("radio", { name: "普通检测" })).toBeChecked();
-    expect(within(settings).getByRole("radio", { name: "普通交互" })).toBeChecked();
+    expect(within(settings).getByRole("radio", { name: "讲授模式" })).toBeChecked();
     fireEvent.click(within(settings).getByRole("radio", { name: "深度交互" }));
     fireEvent.click(within(settings).getByRole("radio", { name: "单节测试" }));
     fireEvent.click(screen.getByRole("button", { name: /语音：/ }));
@@ -458,7 +458,7 @@ describe("FastCourseGenerator collaborative entry", () => {
     expect(screen.getByRole("button", { name: /语音：/ })).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(screen.getByRole("button", { name: "导入交接包" }));
     await screen.findByRole("button", { name: "开始生成课程" });
-    expect(screen.getByText("生成设置", { selector: "summary", exact: false })).toHaveTextContent("完整课程 · 综合简答 · 普通交互");
+    expect(screen.getByText("生成设置", { selector: "summary", exact: false })).toHaveTextContent("完整课程 · 综合简答 · 讲授模式");
   });
 
   it("prioritizes the current course source over browser memory and isolates an older package task's settings", async () => {
@@ -474,13 +474,13 @@ describe("FastCourseGenerator collaborative entry", () => {
     render(<FastCourseGenerator course={{ id: "source-course", content: { preparationSource: "collaborative-preparation" } } as Course} teacherId="teacher-1" onOpenDetailed={vi.fn()} simplified />);
     fireEvent.click(await screen.findByRole("button", { name: "查看完整方案" }));
     expect(screen.getByRole("button", { name: "AI 协同备课" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByRole("region", { name: "生成设置" })).toHaveTextContent("完整课程 · 普通检测 · 普通交互");
+    expect(screen.getByRole("region", { name: "生成设置" })).toHaveTextContent("完整课程 · 普通检测 · 讲授模式");
   });
 
   it("resumes a failed collaborative first draft without creating a task or reconfirming the plan", async () => {
     const confirmed = { sessionId: "session-1", revision: 3, confirmedAt: "2026-10-23T01:00:00Z", confirmedBy: "teacher-1", plan: plan(), referenceIds: [], textbookSelections: [] };
     const mutations: Array<{ url: string; method: string; body: unknown }> = [];
-    const job = { id: "saved-collaborative-job", status: "failed", step: "teachingOutline", stepIndex: 2, progress: 45, trace: [],
+    const job = { id: "saved-collaborative-job", status: "failed", version: 3, step: "teachingOutline", stepIndex: 2, progress: 45, trace: [],
       requestPreview: { preparationSessionId: confirmed.sessionId, preparationRevision: confirmed.revision, confirmedPreparation: confirmed },
     };
     vi.stubGlobal("fetch", vi.fn(async (url, init?: RequestInit) => {
@@ -493,12 +493,12 @@ describe("FastCourseGenerator collaborative entry", () => {
     course.content.preparationSource = "collaborative-preparation";
     course.content.confirmedPreparation = confirmed;
     render(<FastCourseGenerator course={course} teacherId="teacher-1" onOpenDetailed={vi.fn()} simplified />);
-    const resume = await screen.findByRole("button", { name: "继续已保存首稿" });
+    const resume = await screen.findByRole("button", { name: "恢复生成" });
     await screen.findByRole("button", { name: "查看完整方案" });
     expect(screen.getByRole("button", { name: "修改已有理解" })).toBeEnabled();
     fireEvent.click(resume);
-    await waitFor(() => expect(mutations).toEqual([{ url: "/api/courses/resume-course/design-generation", method: "PATCH", body: { action: "resume-saved-first-draft" } }]));
-    await waitFor(() => expect(screen.queryByRole("button", { name: "继续已保存首稿" })).toBeNull());
+    await waitFor(() => expect(mutations).toEqual([{ url: "/api/courses/resume-course/design-generation", method: "PATCH", body: { action: "recover", requestId: expect.any(String), expectedVersion: 3 } }]));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "恢复生成" })).toBeNull());
     expect(confirmed.revision).toBe(3);
   });
 

@@ -3,7 +3,8 @@ import type { PPTElement } from '@openmaic/dsl';
 import type { GeneratedSlideContent, SceneOutline } from '../types/generation';
 import type { NarrationModuleOutput } from './action-binding-types';
 import type { WbDrawTextAction } from '../types/action';
-import { compileManuscriptVisualActions, generateManuscriptVisualActions } from './manuscript-visual-actions';
+import { compileManuscriptVisualActions, generateManuscriptVisualActions,
+  TEACHER_EXPLANATION_GUIDANCE_VERSION } from './manuscript-visual-actions';
 import { calibrateGeneratedVisualCues } from './semantic-visual-cues';
 import { auditWhiteboardLayout } from '../whiteboard/layout';
 import { normalizeWhiteboardActionLayout } from './whiteboard-layout';
@@ -33,6 +34,93 @@ const focus = (quote: string, rowIndex: number, extra = {}) => ({ speechId: 'sav
   target: { elementId: 'cases', selector: { rowIndex } }, speechAnchor: { quote, occurrence: 0 }, ...extra });
 
 describe('visual orchestration on an immutable manuscript', () => {
+  it.each([
+    { route: 'PPT only', enableInteractiveWhiteboard: false },
+    { route: 'default' },
+    { route: 'reasoning', reasoningPolicy: true },
+    { route: 'demonstration', reasoningPolicy: true, demonstrationPolicy: true },
+    { route: 'planned PPT', teachingAnimationPolicy: 'teaching-animation-v5' as const,
+      teachingAnimationAuthoringVersion: PLANNED_FIRST_PASS_TEACHING_ANIMATION_AUTHORING_VERSION },
+    { route: 'mixed animation', teachingAnimationPolicy: 'teaching-animation-v5' as const },
+    { route: 'single-pass animation', teachingAnimationPolicy: 'teaching-animation-v6' as const },
+  ])('opts into teacher explanation guidance without changing historical $route requests', async options => {
+    const { route: _route, ...settings } = options;
+    const page: SceneOutline = { ...outline, teachingBrief: { schemaVersion: 1,
+      teachingPlan: { teachingSurface: options.route === 'planned PPT' ? 'ppt' : 'mixed' } } as SceneOutline['teachingBrief'] };
+    const text = '文章篇数不能说明来源是否独立。';
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify({ pageId: page.id, cues: [], teachingAnimations: [] }));
+    for (const flag of [undefined, false, true]) await generateManuscriptVisualActions({ outline: page, content,
+      narration: narration(text), ...settings, teacherExplanationGuidance: flag, aiCall, skipLocalRepair: true });
+    const [historical, explicitlyHistorical, current] = aiCall.mock.calls;
+    expect(explicitlyHistorical).toEqual(historical);
+    expect(historical[0]).not.toContain('TEACHER_EXPLANATION_GUIDANCE_V1:');
+    expect(current[0].split('\n\nTEACHER_EXPLANATION_GUIDANCE_V1:')[0]).toBe(historical[0]);
+    expect(current[1]).toBe(historical[1]);
+    expect(current[0]).toContain('exact saved spoken phrase, not an invented quotation copied from its label');
+    expect(current[0]).toContain('endSpeechAnchor');
+    expect(current[0]).toContain('never a cue for every sentence');
+    expect(current[0]).toContain('Do not supply milliseconds, coordinates, guessed timing');
+    expect(TEACHER_EXPLANATION_GUIDANCE_VERSION).toBe('teacher-explanation-guidance-v1');
+  });
+
+  it('moves from case evidence to the complete definition and exact comparison rows without rewriting speech', async () => {
+    const text = '两家网站都用了同一篇报道。篇数增加了，信息的出处却没增加。这里看的是信息是否各自取得。独立的关键在获取过程，而不是网页数量。再看各自去过现场的两个人。他们提供了各自取得的信息。';
+    const slide: GeneratedSlideContent = { elements: [...content.elements,
+      { ...content.elements[0], id: 'definition-title', content: '<p>独立来源</p>' },
+      { ...content.elements[0], id: 'definition-body', content: '<p>不同来源分别直接取得的信息，不包括共享同一原始出处的转载。</p>' },
+    ] as PPTElement[] };
+    const cues = [
+      focus('两家网站都用了同一篇报道', 1, { endSpeechAnchor: { quote: '信息的出处却没增加' } }),
+      { speechId: 'saved-id', type: 'spotlight',
+        target: { elementId: 'definition-title', targetElementIds: ['definition-title', 'definition-body'] },
+        speechAnchor: { quote: '这里看的是信息是否各自取得' },
+        endSpeechAnchor: { quote: '而不是网页数量' } },
+      focus('各自去过现场的两个人', 2, { endSpeechAnchor: { quote: '各自取得的信息' } }),
+    ];
+    const aiCall = vi.fn(async (system, prompt) => {
+      expect(system).toContain('then move to the concept or criterion');
+      expect(JSON.parse(prompt).segments).toEqual([{ id: 'saved-id', text }]);
+      return JSON.stringify({ pageId: outline.id, cues, segments: [{ id: 'wrong', text: '不执行的改写' }] });
+    });
+    const result = await generateManuscriptVisualActions({ outline, content: slide, narration: narration(text),
+      teacherExplanationGuidance: true, enableInteractiveWhiteboard: false, aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    expect(result.issues).toEqual([]);
+    const actions = result.actions.filter(action => action.type === 'spotlight');
+    expect(actions.map(action => [action.elementId, action.selector, action.targetElementIds])).toEqual([
+      ['cases', { rowIndex: 1 }, undefined],
+      ['definition-title', undefined, ['definition-title', 'definition-body']],
+      ['cases', { rowIndex: 2 }, undefined],
+    ]);
+    expect(actions.map(action => action.endSpeechAnchor?.quote)).toEqual([
+      '信息的出处却没增加', '而不是网页数量', '各自取得的信息',
+    ]);
+    expect(result.actions.filter(action => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text }]);
+    const timed = calibrateGeneratedVisualCues({ outline, elements: slide.elements,
+      actions: result.actions.map(action => action.type === 'speech' ? { ...action,
+        speechAlignment: { version: 'test', status: 'aligned' as const, textHash: 't', audioHash: 'a',
+          spans: Array.from(text, (text, index) => ({ text, startChar: index, endChar: index + 1,
+            startMs: index * 100, endMs: (index + 1) * 100 })) } } : action) });
+    expect(timed.filter(action => action.type === 'spotlight').map(action => action.endSpeechOffsetMs)).toEqual(
+      actions.map(action => (text.indexOf(action.endSpeechAnchor!.quote) + action.endSpeechAnchor!.quote.length) * 100),
+    );
+  });
+
+  it.each([
+    { target: { elementId: 'definition-not-on-slide' } },
+    { target: { elementId: 'cases', selector: { cellId: 'missing-cell' } } },
+    { target: { elementId: 'cases', selector: { rowIndex: 200 } } },
+    { speechAnchor: { quote: '转载同一篇报道' } },
+    { endSpeechAnchor: { quote: '讲稿里没有这个结论' } },
+  ])('keeps healthy teacher guidance while rejecting ungrounded targets and copied labels: %j', invalid => {
+    const text = '两家网站都用了同一篇报道。这不能算两份独立证据。';
+    const result = compileManuscriptVisualActions({ outline, content, narration: narration(text), teacherExplanationGuidance: true,
+      output: { pageId: outline.id, cues: [focus('同一篇报道', 1), focus('同一篇报道', 1, invalid)] } });
+    expect(result.actions.filter(action => action.type === 'spotlight')).toHaveLength(1);
+    expect(result.issues).toHaveLength(1);
+    expect(result.actions.filter(action => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text }]);
+  });
+
   it('retains a diagnosed first animation draft without buying an optional repair', async () => {
     const page: SceneOutline = { ...outline, teachingBrief: { schemaVersion: 1,
       teachingPlan: { teachingSurface: 'ppt' } } as SceneOutline['teachingBrief'] };
@@ -605,5 +693,237 @@ describe('progressive whiteboard orchestration on the saved manuscript', () => {
     expect(result.issues).toEqual([]);
     expect(result.actions).toEqual([{ id: 'saved-id', type: 'speech', text: '画面已经充分展示。' }]);
     expect(result.teachingToolPlan).toBeUndefined();
+  });
+});
+
+describe('source-grounded process guidance recovery', () => {
+  const labels = ['当前状态', '当前行动', '后续状态', '后续行动'];
+  const page: SceneOutline = { ...outline, visualIntent: { representation: 'native-diagram',
+    observationGoal: '沿真实流程讲解行动怎样影响后续状态',
+    diagram: { topology: 'sequence', nodes: labels.map((label, index) => ({ id: `step-${index}`, label })) } } };
+  const slide: GeneratedSlideContent = { elements: labels.map((label, index) => ({
+    id: `flow-${index}`, type: 'text', left: 50 + index * 220, top: 180, width: 180, height: 60, rotate: 0,
+    content: `<p>${label}</p>`, defaultFontName: 'Noto Sans SC', defaultColor: '#111111',
+  })), relationshipPresentation: { version: 'relationship-presentation-v1', layoutVersion: 'measured-relations-v8',
+    regions: [{ id: 'process', sourceFingerprint: 'source', mode: 'diagram',
+      nodes: labels.map((label, index) => ({ id: `step-${index}`, label })),
+      edges: [0, 1, 2].map(index => ({ id: `edge-${index}`, from: `step-${index}`, to: `step-${index + 1}` })),
+      elementIds: labels.map((_, index) => `flow-${index}`),
+      nodeElementIds: Object.fromEntries(labels.map((_, index) => [`step-${index}`, [`flow-${index}`]])),
+      edgeElementIds: {}, frames: [] }] } };
+  const manuscript: NarrationModuleOutput = { pageId: page.id, segments: [
+    { id: 'first', pageId: page.id, semanticIds: [], text: '观察眼前情形。执行这次操作。' },
+    { id: 'second', pageId: page.id, semanticIds: [], text: '操作后的局面改变。接下来再作选择。' },
+  ] };
+  const repairCues = [
+    { speechId: 'first', type: 'laser', target: { elementId: 'flow-0' }, speechAnchor: { quote: '观察眼前情形' } },
+    { speechId: 'first', type: 'laser', target: { elementId: 'flow-1' }, speechAnchor: { quote: '执行这次操作' } },
+    { speechId: 'second', type: 'laser', target: { elementId: 'flow-2' }, speechAnchor: { quote: '操作后的局面改变' } },
+    { speechId: 'second', type: 'laser', target: { elementId: 'flow-3' }, speechAnchor: { quote: '接下来再作选择' } },
+  ];
+  const diagnostics = (result: ReturnType<typeof compileManuscriptVisualActions>) =>
+    result.issues.filter(issue => issue.id.includes(':process-guidance:'));
+  const compileFlow = (cues: unknown[], overrides: Partial<Parameters<typeof compileManuscriptVisualActions>[0]> = {}) =>
+    compileManuscriptVisualActions({ outline: page, content: slide, narration: manuscript,
+      output: { pageId: page.id, cues }, ...overrides });
+
+  it('follows a teacher from a table comparison into the real process and releases at the spoken conclusion', async () => {
+    const text = '转发次数再多也只是同一份材料。分别去现场，才有各自取得的信息。接下来追踪一次选择的后果。先认清眼前处境，然后作出这次选择。新的局面由此形成，下一次选择也随之改变。所以不能只看眼前一步。';
+    const combined = { ...slide, elements: [...slide.elements, content.elements.find(element => element.id === 'cases')!] };
+    const cues = [
+      focus('转发次数再多', 1, { endSpeechAnchor: { quote: '只是同一份材料' } }),
+      focus('分别去现场', 2, { endSpeechAnchor: { quote: '各自取得的信息' } }),
+      { speechId: 'saved-id', type: 'laser', target: { elementId: 'flow-0' },
+        speechAnchor: { quote: '先认清眼前处境' }, waypoints: [
+          { target: { elementId: 'flow-1' }, speechAnchor: { quote: '作出这次选择' } },
+          { target: { elementId: 'flow-2' }, speechAnchor: { quote: '新的局面由此形成' } },
+          { target: { elementId: 'flow-3' }, speechAnchor: { quote: '下一次选择也随之改变' } },
+        ], endSpeechAnchor: { quote: '所以不能只看眼前一步' } },
+    ];
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify({ pageId: page.id, cues }));
+    const repairAiCall = vi.fn();
+    const result = await generateManuscriptVisualActions({ outline: page, content: combined,
+      narration: narration(text), teacherExplanationGuidance: true, enableInteractiveWhiteboard: false, aiCall, repairAiCall });
+    expect(aiCall).toHaveBeenCalledOnce(); expect(repairAiCall).not.toHaveBeenCalled();
+    expect(result.issues).toEqual([]);
+    expect(result.actions.filter(action => action.type === 'spotlight').map(action => action.selector)).toEqual([
+      { rowIndex: 1 }, { rowIndex: 2 },
+    ]);
+    const timed = calibrateGeneratedVisualCues({ outline: page, elements: combined.elements,
+      actions: result.actions.map(action => action.type === 'speech' ? { ...action,
+        speechAlignment: { version: 'test', status: 'aligned' as const, textHash: 't', audioHash: 'a',
+          spans: Array.from(text, (text, index) => ({ text, startChar: index, endChar: index + 1,
+            startMs: index * 100, endMs: (index + 1) * 100 })) } } : action) });
+    const laser = timed.find(action => action.type === 'laser');
+    expect(laser?.waypoints?.map(waypoint => [waypoint.elementId, waypoint.speechOffsetMs])).toEqual([
+      ['flow-1', text.indexOf('作出这次选择') * 100], ['flow-2', text.indexOf('新的局面由此形成') * 100],
+      ['flow-3', text.indexOf('下一次选择也随之改变') * 100],
+    ]);
+    expect(laser?.endSpeechOffsetMs).toBe((text.indexOf('所以不能只看眼前一步') + '所以不能只看眼前一步'.length) * 100);
+    expect(timed.filter(action => action.type === 'speech')).toEqual([
+      expect.objectContaining({ id: 'saved-id', text }),
+    ]);
+  });
+
+  it('rejects a new process cue that releases before its last waypoint without changing legacy compilation', () => {
+    const text = '先看处境。再作选择。然后形成新处境。最后决定后续行动。';
+    const speech = narration(text);
+    const cue = { speechId: 'saved-id', type: 'laser', target: { elementId: 'flow-0' },
+      speechAnchor: { quote: '先看处境' }, endSpeechAnchor: { quote: '再作选择' }, waypoints: [
+        { elementId: 'flow-1', speechAnchor: { quote: '再作选择' } },
+        { elementId: 'flow-2', speechAnchor: { quote: '形成新处境' } },
+        { elementId: 'flow-3', speechAnchor: { quote: '后续行动' } },
+      ] };
+    const old = compileFlow([cue], { narration: speech });
+    expect(old.actions.some(action => action.type === 'laser')).toBe(true);
+    const current = compileFlow([cue], { narration: speech, teacherExplanationGuidance: true });
+    expect(current.actions.some(action => action.type === 'laser')).toBe(false);
+    expect(current.issues.some(issue => issue.message.includes('早于最后一个流程节点'))).toBe(true);
+    expect(current.actions.filter(action => action.type === 'speech')).toEqual([{ id: 'saved-id', type: 'speech', text }]);
+  });
+
+  it('diagnoses a spotlight-only process without altering its playable first draft', () => {
+    const result = compileFlow([{ ...repairCues[0], type: 'spotlight' }]);
+    expect(diagnostics(result)).toHaveLength(1);
+    expect(result.actions.filter(action => action.type === 'speech').map(action => action.text))
+      .toEqual(manuscript.segments.map(segment => segment.text));
+    expect(result.actions.some(action => action.type === 'spotlight')).toBe(true);
+  });
+
+  it('keeps correctly anchored process lasers across speech paragraphs with exact audio timing', () => {
+    const result = compileFlow(repairCues);
+    expect(diagnostics(result)).toEqual([]);
+    const actions = result.actions.map(action => action.type === 'speech' ? { ...action,
+      speechAlignment: { version: 'test', status: 'aligned' as const, textHash: 't', audioHash: 'a',
+        spans: Array.from(action.text, (text, index) => ({ text, startChar: index, endChar: index + 1,
+          startMs: index * 100, endMs: (index + 1) * 100 })) } } : action);
+    const timed = calibrateGeneratedVisualCues({ outline: page, elements: slide.elements, actions });
+    expect(timed.filter(action => action.type === 'laser').map(action => action.speechOffsetMs)).toEqual([
+      0, manuscript.segments[0].text.indexOf('执行') * 100,
+      0, manuscript.segments[1].text.indexOf('接下来') * 100,
+    ]);
+    expect(timed.filter(action => action.type === 'laser').map(action => action.elementId))
+      .toEqual(['flow-0', 'flow-1', 'flow-2', 'flow-3']);
+  });
+
+  it('accepts a real two-node transition without treating a two-item comparison as a flow', () => {
+    const twoNodeSlide = structuredClone(slide);
+    const region = twoNodeSlide.relationshipPresentation!.regions[0];
+    region.nodes = region.nodes.slice(0, 2);
+    region.edges = region.edges.slice(0, 1);
+    region.nodeElementIds = Object.fromEntries(Object.entries(region.nodeElementIds).slice(0, 2));
+    const result = compileFlow([{ ...repairCues[0], waypoints: [{ elementId: 'flow-1',
+      speechAnchor: { quote: '执行这次操作' } }] }], { content: twoNodeSlide });
+    expect(result.issues).toEqual([]);
+    expect(result.actions.find(action => action.type === 'laser')?.waypoints).toHaveLength(1);
+  });
+
+  it('keeps provider-authored nested waypoint targets on real connections and exact spoken anchors', async () => {
+    const text = '当前状态影响当前行动，当前行动改变后续状态，后续状态影响后续行动。';
+    const response = { pageId: page.id, cues: [{ speechId: 'first', type: 'laser',
+      target: { elementId: 'flow-0' }, speechAnchor: { quote: '当前状态' }, waypoints: [
+        { target: { elementId: 'flow-1' }, speechAnchor: { quote: '当前行动', occurrence: 0 } },
+        { target: { elementId: 'flow-2' }, speechAnchor: { quote: '后续状态', occurrence: 0 } },
+        { target: { elementId: 'flow-3' }, speechAnchor: { quote: '后续行动' } },
+      ] }] };
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify(response));
+    const repairAiCall = vi.fn();
+    const result = await generateManuscriptVisualActions({ outline: page, content: slide,
+      narration: { pageId: page.id, segments: [{ ...manuscript.segments[0], text }] },
+      enableInteractiveWhiteboard: false, aiCall, repairAiCall });
+    expect(result.issues).toEqual([]);
+    expect(aiCall).toHaveBeenCalledOnce();
+    expect(repairAiCall).not.toHaveBeenCalled();
+    const timed = calibrateGeneratedVisualCues({ outline: page, elements: slide.elements,
+      actions: result.actions.map(action => action.type === 'speech' ? { ...action,
+        speechAlignment: { version: 'test', status: 'aligned' as const, textHash: 't', audioHash: 'a',
+          spans: Array.from(text, (text, index) => ({ text, startChar: index, endChar: index + 1,
+            startMs: index * 100, endMs: (index + 1) * 100 })) } } : action) });
+    const laser = timed.find(action => action.type === 'laser');
+    expect(laser?.waypoints?.map(waypoint => [waypoint.elementId, waypoint.speechOffsetMs])).toEqual([
+      ['flow-1', text.indexOf('当前行动') * 100], ['flow-2', text.indexOf('后续状态') * 100],
+      ['flow-3', text.indexOf('后续行动') * 100],
+    ]);
+    expect(timed.filter(action => action.type === 'speech').map(action => action.text)).toEqual([text]);
+  });
+
+  it.each([
+    { target: { elementId: 'missing' } },
+    { elementId: 'flow-2', target: { elementId: 'flow-1' } },
+    { target: { elementId: 'flow-2' } },
+    { target: { elementId: 'flow-1' }, speechAnchor: { quote: '未讲到的内容' } },
+  ])('still rejects ungrounded or conflicting nested waypoint targets: %j', invalid => {
+    const result = compileFlow([{ ...repairCues[0], waypoints: [{
+      speechAnchor: { quote: '执行这次操作' }, ...invalid,
+    }] }]);
+    expect(result.actions.some(action => action.type === 'laser')).toBe(false);
+    expect(result.issues.some(issue => issue.code === 'missing-required-cue')).toBe(true);
+    expect(result.actions.filter(action => action.type === 'speech').map(action => action.text))
+      .toEqual(manuscript.segments.map(segment => segment.text));
+  });
+
+  it('does not require lasers for an adopted comparison or classify adjacent text as a flow', () => {
+    const comparison = { ...page, visualIntent: { ...page.visualIntent!, observationGoal: '比较三个概念的静态关系',
+      diagram: { ...page.visualIntent!.diagram!, topology: 'branch' as const } } };
+    expect(diagnostics(compileFlow([], { outline: comparison }))).toEqual([]);
+    expect(diagnostics(compileFlow([], { content: { elements: slide.elements } }))).toEqual([]);
+  });
+
+  it('rejects a waypoint that skips a real intermediate process node', () => {
+    const result = compileFlow([{ ...repairCues[0], waypoints: [
+      { elementId: 'flow-2', speechAnchor: { quote: '执行这次操作' } },
+      { elementId: 'flow-3', speechAnchor: { quote: '。', occurrence: 1 } },
+    ] }]);
+    expect(result.actions.some(action => action.type === 'laser')).toBe(false);
+    expect(result.issues.some(issue => issue.message.includes('没有真实连线'))).toBe(true);
+  });
+
+  it.each([undefined, true])('makes one bounded repair that appends only valid missing cues with teacher contract %s', async teacherExplanationGuidance => {
+    const originalCue = { ...repairCues[0], type: 'spotlight' };
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify({ pageId: page.id, cues: [originalCue] }));
+    const repairAiCall = vi.fn(async (system, prompt) => {
+      expect(system).toContain('LOCAL_PPT_PROCESS_GUIDANCE_REPAIR');
+      expect(system.includes('TEACHER_EXPLANATION_GUIDANCE_V1:')).toBe(teacherExplanationGuidance === true);
+      const request = JSON.parse(prompt);
+      expect(request.existingCues).toEqual([originalCue]);
+      expect(request.actualSlide.relationshipPresentation).toEqual(slide.relationshipPresentation);
+      expect(request.segments).toEqual(manuscript.segments.map(({ id, text }) => ({ id, text })));
+      return JSON.stringify({ pageId: page.id, cues: repairCues, segments: [{ text: '不采用的改写' }] });
+    });
+    const onFirstDraft = vi.fn();
+    const result = await generateManuscriptVisualActions({ outline: page, content: slide, narration: manuscript,
+      enableInteractiveWhiteboard: false, teacherExplanationGuidance, aiCall, repairAiCall, onFirstDraft });
+    expect(aiCall).toHaveBeenCalledOnce();
+    expect(repairAiCall).toHaveBeenCalledOnce();
+    expect(onFirstDraft).not.toHaveBeenCalled();
+    expect(diagnostics(result)).toEqual([]);
+    expect(result.actions).toContainEqual(expect.objectContaining({ type: 'spotlight', elementId: 'flow-0' }));
+    expect(result.actions.filter(action => action.type === 'speech').map(action => action.text))
+      .toEqual(manuscript.segments.map(segment => segment.text));
+  });
+
+  it.each(['invalid-anchor', 'wrong-page', 'invalid-json', 'provider-timeout'] as const)(
+    'retains the first draft and diagnostics when a repair fails: %s', async failure => {
+      const raw = JSON.stringify({ pageId: page.id, cues: [{ ...repairCues[0], type: 'spotlight' }] });
+      const aiCall = vi.fn().mockResolvedValue(raw);
+      const repairAiCall = vi.fn(async () => {
+        if (failure === 'provider-timeout') throw Object.assign(new Error('timeout'), { code: 'LLM_REQUEST_TIMEOUT' });
+        return failure === 'invalid-json' ? '{' : JSON.stringify({ pageId: failure === 'wrong-page' ? 'other' : page.id,
+          cues: failure === 'invalid-anchor' ? [{ ...repairCues[0], speechAnchor: { quote: '不存在' } }] : repairCues });
+      });
+      const result = await generateManuscriptVisualActions({ outline: page, content: slide, narration: manuscript,
+        enableInteractiveWhiteboard: false, aiCall, repairAiCall });
+      expect(repairAiCall).toHaveBeenCalledOnce();
+      expect(diagnostics(result)).toHaveLength(1);
+      expect(result.actions.some(action => action.type === 'laser')).toBe(false);
+      expect(result.actions.some(action => action.type === 'spotlight')).toBe(true);
+    });
+
+  it('keeps source-version and permission failures authoritative during cue repair', async () => {
+    const error = Object.assign(new Error('identity changed'), { code: 'TASK_VERSION_CONFLICT' });
+    await expect(generateManuscriptVisualActions({ outline: page, content: slide, narration: manuscript,
+      enableInteractiveWhiteboard: false,
+      aiCall: vi.fn().mockResolvedValue(JSON.stringify({ pageId: page.id, cues: [] })),
+      repairAiCall: vi.fn().mockRejectedValue(error) })).rejects.toBe(error);
   });
 });

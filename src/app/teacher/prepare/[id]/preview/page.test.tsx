@@ -505,6 +505,33 @@ describe('course detail navigation and previews', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: '确认并发布' })).toBeEnabled());
   });
 
+  it.each(['overview', 'materials', 'settings', 'checks'])('locates a section in %s without leaving the current course context', (destination) => {
+    mocks.search = `view=${destination}&stage=ai-learning&sceneId=page-two`;
+    render(<PreviewCoursePage />);
+    const navigation = within(screen.getByRole('navigation', { name: '当前页章节' }));
+    const links = navigation.getAllByRole('link');
+    for (const link of links) expect(document.getElementById(link.getAttribute('href')!.slice(1))).not.toBeNull();
+    const last = links.at(-1)!;
+    const section = document.getElementById(last.getAttribute('href')!.slice(1))!;
+    section.scrollIntoView = vi.fn();
+    fireEvent.click(last);
+    expect(section.scrollIntoView).toHaveBeenCalledWith({ block: 'start', behavior: 'instant' });
+    expect(section).toHaveFocus();
+    expect(mocks.router.push).not.toHaveBeenCalled();
+    expect(mocks.router.replace).not.toHaveBeenCalled();
+  });
+
+  it('returns from the publication conditions to the review section without another navigation', async () => {
+    mocks.search = 'view=checks&stage=ai-learning&sceneId=page-two';
+    render(<PreviewCoursePage />);
+    const section = document.getElementById('course-review')!;
+    section.scrollIntoView = vi.fn();
+    fireEvent.click(await screen.findByRole('button', { name: '打开检查与终审' }));
+    expect(section.scrollIntoView).toHaveBeenCalledWith({ block: 'start', behavior: 'instant' });
+    expect(section).toHaveFocus();
+    expect(mocks.router.push).not.toHaveBeenCalled();
+  });
+
   it.each(['pages', 'student'])('keeps the old %s link working as a real page preview', async (view) => {
     mocks.search = `view=${view}&section=lesson-two&sceneId=page-two`;
     render(<PreviewCoursePage />);
@@ -532,38 +559,48 @@ describe('course detail navigation and previews', () => {
     expect(screen.getByRole('heading', { name: '教学概念' })).toBeVisible();
   });
 
-  it('keeps the preview document stable while its viewport excludes the measured fixed footer', async () => {
+  it('keeps the player in its slot while the surrounding content scrolls and pages change', () => {
     mocks.search = 'view=content&stage=ai-learning';
-    let slotTop = 200;
-    let footerTop = 840;
-    const originalRect = HTMLElement.prototype.getBoundingClientRect;
-    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      if (this.hasAttribute('data-course-preview-slot')) return { x: 0, y: slotTop, top: slotTop, bottom: slotTop + 700, left: 0, right: 1000, width: 1000, height: 700, toJSON: () => ({}) };
-      if (this.classList.contains('pbl-safe-bottom')) return { x: 0, y: footerTop, top: footerTop, bottom: 900, left: 0, right: 1000, width: 1000, height: 900 - footerTop, toJSON: () => ({}) };
-      return originalRect.call(this);
-    });
-    vi.stubGlobal('visualViewport', { offsetTop: 0, height: 900, addEventListener: vi.fn(), removeEventListener: vi.fn() });
-    let onResize: ResizeObserverCallback | undefined;
-    vi.stubGlobal('ResizeObserver', class { constructor(callback: ResizeObserverCallback) { onResize = callback; } observe() {} unobserve() {} disconnect() {} });
-    try {
-      const { container, rerender } = render(<PreviewCoursePage />);
-      const viewport = container.querySelector('[data-course-preview-viewport]');
-      const player = screen.getByTestId('classroom-preview');
-      await waitFor(() => expect(viewport).toHaveStyle({ top: '0px', height: '640px' }));
-      slotTop = -40;
-      fireEvent.scroll(window);
-      await waitFor(() => expect(viewport).toHaveStyle({ top: '40px', height: '660px' }));
-      footerTop = 600;
-      act(() => onResize?.([], {} as ResizeObserver));
-      await waitFor(() => expect(viewport).toHaveStyle({ top: '40px', height: '600px' }));
-      slotTop = 240;
-      mocks.search = 'view=content&stage=ai-learning&sceneId=page-two';
-      rerender(<PreviewCoursePage />);
-      await waitFor(() => expect(viewport).toHaveStyle({ top: '0px', height: '360px' }));
-      expect(screen.getByTestId('classroom-preview')).toBe(player);
-      expect(container.querySelector('[data-course-preview-slot]')).not.toHaveAttribute('style');
-    } finally { rectSpy.mockRestore(); }
+    const { container, rerender } = render(<PreviewCoursePage />);
+    const viewport = container.querySelector('[data-course-preview-viewport]');
+    const player = screen.getByTestId('classroom-preview');
+    fireEvent.scroll(window);
+    fireEvent.scroll(container.querySelector('[data-course-detail-workspace]')!);
+    expect(viewport).not.toHaveAttribute('style');
+    mocks.search = 'view=content&stage=ai-learning&sceneId=page-two';
+    rerender(<PreviewCoursePage />);
+    expect(screen.getByTestId('classroom-preview')).toBe(player);
+    expect(player).toHaveAttribute('data-scene', 'page-two');
+    expect(player).toHaveAttribute('data-mode', 'teacher-preview');
+    expect(viewport).not.toHaveAttribute('style');
   });
+
+  it('resets content scrolling when changing destination without losing the selected page', () => {
+    mocks.search = 'view=content&stage=ai-learning&sceneId=page-two';
+    const { container, rerender } = render(<PreviewCoursePage />);
+    const workspace = container.querySelector('[data-course-detail-workspace]')!;
+    workspace.scrollTop = 450;
+    mocks.search = 'view=settings&stage=ai-learning&sceneId=page-two';
+    rerender(<PreviewCoursePage />);
+    expect(workspace.scrollTop).toBe(0);
+    workspace.scrollTop = 320;
+    mocks.search = 'view=content&stage=ai-learning&sceneId=page-two';
+    rerender(<PreviewCoursePage />);
+    expect(workspace.scrollTop).toBe(0);
+    expect(screen.getByTestId('classroom-preview')).toHaveAttribute('data-scene', 'page-two');
+  });
+
+  it('consolidates the test lesson identity and page counts in the course header', () => {
+    course.content.classroomGenerationRun = { scope: 'test-lesson', status: 'completed', generatedOutlineIds: ['page-one', 'page-two'], fullOutlineCount: 29,
+      testLesson: { sectionId: 'lesson-one', sectionTitle: '决策类型', sceneOutlineIds: ['page-one', 'page-two'], durationSeconds: 120 } };
+    render(<PreviewCoursePage />);
+    const header = screen.getByRole('heading', { name: course.name }).closest('header')!;
+    expect(within(header).getByText('测试一节 · 不可发布')).toBeVisible();
+    expect(within(header).getByText('预览“决策类型” · 2 页 / 完整大纲 29 页')).toBeVisible();
+    expect(screen.queryByText(/待扩展为完整课程|当前预览/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '继续生成完整课程' })).toBeEnabled();
+  });
+
   it('keeps the main preview mounted and inactive while the complete branch runs in an isolated player', () => {
     mocks.search = 'view=content&stage=ai-learning&sceneId=page-two';
     course.content.adaptiveLearningPlan = { enabled: true, status: 'teacher-confirmed', timeBudgetMin: 5, thresholds: { enrichmentMasteryMin: 80 }, pretest: { questions: [] }, branches: [{

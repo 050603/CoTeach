@@ -27,9 +27,14 @@ import type {
   OpenMaicSceneOutlineSnapshot,
 } from "@/lib/session/types";
 
+import type { CourseGenerationMode } from '@/lib/openmaic/types/generation';
+import { teachingInteractionCapabilities, upfrontInteractionPlanningPrompt } from '@/lib/openmaic/generation/interaction-mode-policy';
+
 type ModelCall = typeof callLLM;
 
 export type CourseEntryGenerationInput = {
+  /** Only new capability-aware courses pass this; absence preserves legacy authoring. */
+  generationMode?: CourseGenerationMode;
   course: Pick<Course, "name" | "subject" | "grade" | "hours" | "summary" | "learningObjectives" | "learnerProfile" | "pblConfig">;
   knowledgePoints: KnowledgePoint[];
   knowledgeGraph?: KnowledgeGraph;
@@ -66,6 +71,7 @@ export type CourseEntryPrerequisiteBlueprint = {
 };
 
 export type CourseEntryExtensionBlueprint = {
+  sceneType?: "slide" | "interactive";
   kind: Exclude<AdaptiveBranchKind, "prerequisite">;
   title: string;
   objective: string;
@@ -184,6 +190,7 @@ function normalizeExtension(value: unknown): CourseEntryExtensionBlueprint {
     : "application";
   return {
     kind,
+    ...(raw.sceneType === "slide" || raw.sceneType === "interactive" ? { sceneType: raw.sceneType } : {}),
     title: text(raw.title),
     objective: text(raw.objective),
     keyPoints: strings(raw.keyPoints).slice(0, 5),
@@ -410,6 +417,7 @@ function outputSchema(input: CourseEntryGenerationInput) {
     }],
     extensions: Array.from({ length: target.recommendedMin }, () => ({
       kind: "worked-example|application|extension",
+      ...(input.generationMode ? { sceneType: input.generationMode === 'standard' ? 'slide' : 'slide|interactive（仅有实际操作价值时选择；不由 application 种类决定）' } : {}),
       title: "主课达标后才进入的高价值拓展",
       objective: "拓展目标",
       keyPoints: ["新增内容"],
@@ -423,6 +431,10 @@ function outputSchema(input: CourseEntryGenerationInput) {
 function platformContext(input: CourseEntryGenerationInput) {
   const entryPolicy = courseEntryPolicy(input);
   return {
+    ...(input.generationMode ? {
+      teachingCapabilities: teachingInteractionCapabilities(input),
+      extensionInstruction: upfrontInteractionPlanningPrompt(input),
+    } : {}),
     primaryAudience: "小学、初中、高中学生，兼顾大学学习者",
     targetStage: input.course.grade?.trim() || "K12 学段待确认",
     enlightenmentMeaning: "学生处在知识启蒙和系统学习阶段；不代表课程主题没有前序知识",
@@ -736,7 +748,9 @@ function compilePlan(
       mainCourseOverlapSceneIds: studentScenes
         .filter((scene) => scene.knowledgePointIds.some((id) => extension.anchorKnowledgePointIds.includes(id)))
         .map((scene) => scene.id),
-      sceneType: extension.kind === "application" ? "interactive" : "slide",
+      sceneType: input.generationMode === 'standard' ? 'slide'
+        : input.generationMode === 'deep-interaction' ? extension.sceneType === 'interactive' ? 'interactive' : 'slide'
+        : extension.kind === "application" ? "interactive" : "slide",
       targetDurationSec: 210,
       generationGuidance: `${extension.generationGuidance}。该资源是主课程中的插入片段，直接进入拓展内容，不得问候、欢迎、重新开场或正式告别；结尾只做迁移小结或自然衔接。`,
       trigger,
@@ -855,6 +869,7 @@ export async function generateCourseEntryPackage(
     jsonMode: true,
     abortSignal: options.abortSignal,
     requestClass: "long-generation",
+    thinkingScenario: "course-planning",
     maxTransientRetries: DURABLE_GENERATION_TRANSIENT_RETRIES,
   });
   const candidateParsed = parseJsonSafely(candidateRaw);
@@ -867,6 +882,7 @@ export async function generateCourseEntryPackage(
       jsonMode: true,
       abortSignal: options.abortSignal,
       requestClass: "standard",
+      thinkingScenario: "course-planning",
       maxTransientRetries: DURABLE_GENERATION_TRANSIENT_RETRIES,
     });
     const parsedReview = parseReviewerEnvelope(reviewRaw);

@@ -80,6 +80,7 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 1024, height: 576
     const generate = dialog.getByRole('button', { name: '生成所选小节', exact: true });
     await expect(content.getByRole('article')).toHaveCount(3);
     await expect(generate).toBeInViewport({ ratio: 1 });
+    await page.screenshot({ path: info.outputPath('outline-review.png'), animations: 'disabled' });
     if (viewport.width < 768) await dialog.getByRole('button', { name: /小节目录/ }).click();
     const search = dialog.getByRole('searchbox', { name: '搜索小节或页面' });
     await search.fill('知识小节 12');
@@ -97,7 +98,6 @@ for (const viewport of [{ width: 1280, height: 850 }, { width: 1024, height: 576
     await expect(generate).toBeInViewport({ ratio: 1 });
     await expect.poll(() => dialog.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
-    await page.screenshot({ path: info.outputPath('outline-review.png'), animations: 'disabled' });
     await generate.click();
     await expect(dialog.getByRole('alert')).toHaveText('验收用保存失败，请重试');
     expect(writes).toHaveLength(1);

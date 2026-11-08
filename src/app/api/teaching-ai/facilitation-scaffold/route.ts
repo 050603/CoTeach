@@ -37,7 +37,7 @@ export async function POST(request: Request) {
 
 ${TEACHER_FACING_PROMPT_CONTRACT}` },
       { role: "user", content: `课程：${course.name}\n主持支架：${scaffold.title}\n章节结构（仅用于确定顺序和范围，不得复述内部字段名）：${JSON.stringify(scaffold.sections)}\n真实证据：\n${evidence.join("\n")}\n请生成教师可审阅、可在课堂直接使用的主持草稿。` },
-    ], { abortSignal: request.signal });
+    ], { abortSignal: request.signal, thinkingScenario: "ai-copilot" });
   } catch (error) {
     if (request.signal.aborted || (error instanceof Error && error.name === "AbortError")) {
       return new Response(null, { status: 499 });

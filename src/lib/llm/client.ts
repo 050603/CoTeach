@@ -31,6 +31,11 @@ import type {
 } from "../session/types";
 import { DEFAULT_EVALUATION_FLOWS, TEACHER_FINAL_EVALUATION_FLOWS } from "../session/types";
 import { getActiveAiSettings } from "./settings";
+import { isOpenAIReasoningChatModel } from "./openai-chat";
+import {
+  thinkingConfigFromPreset,
+  type LlmThinkingScenarioId,
+} from "@openmaic/lib/ai/thinking-scenarios";
 import { withClassroomAiCapacity, withClassroomAiStream } from "./classroom-capacity";
 import { startClassroomAiCall } from "@/lib/observability/classroom-ai";
 import { proxyFetch } from "@openmaic/lib/server/proxy-fetch";
@@ -140,12 +145,26 @@ export type LlmCallOptions = {
   maxTransientRetries?: number;
   maxOutputTokens?: number;
   lightweightScreening?: boolean;
+  thinkingScenario?: LlmThinkingScenarioId;
   beforeRequest?: () => Promise<void>;
   /** Opt in to provider SSE while retaining the normal completion result and accounting. */
   onTextDelta?: (delta: string) => void;
   /** Discard an earlier draft before a transport retry starts. */
   onTextReset?: () => void;
 };
+
+async function legacyScenarioThinkingBody(
+  settings: Awaited<ReturnType<typeof getActiveAiSettings>>,
+  scenario: LlmThinkingScenarioId | undefined,
+  model: string,
+  endpoint: string,
+): Promise<Record<string, unknown>> {
+  if (!settings.providerId || !scenario) return {};
+  const thinking = thinkingConfigFromPreset(settings.thinkingScenarioConfigs?.[scenario]);
+  if (!thinking) return {};
+  const { getCompatThinkingBodyParams } = await import("@openmaic/lib/ai/providers");
+  return getCompatThinkingBodyParams(settings.providerId, model, thinking, endpoint) ?? {};
+}
 
 export async function callLLM(
   messages: ChatMessage[],
@@ -158,6 +177,7 @@ export async function callLLM(
     maxTransientRetries: opts.maxTransientRetries ?? 0,
     maxOutputTokens: opts.maxOutputTokens,
     lightweightScreening: opts.lightweightScreening,
+    thinkingScenario: opts.thinkingScenario,
     beforeRequest: opts.beforeRequest,
     onTextDelta: opts.onTextDelta,
     onTextReset: opts.onTextReset,
@@ -170,14 +190,14 @@ export async function callLLM(
  */
 export async function* callLLMStream(
   messages: ChatMessage[],
-  opts: { abortSignal?: AbortSignal; requestClass?: LlmRequestClass } = {},
+  opts: { abortSignal?: AbortSignal; requestClass?: LlmRequestClass; thinkingScenario?: LlmThinkingScenarioId } = {},
 ): AsyncGenerator<string, void, void> {
   yield* withClassroomAiStream(signal => callLLMStreamWithoutCapacity(messages, { ...opts, abortSignal: signal }), opts.abortSignal);
 }
 
 async function* callLLMStreamWithoutCapacity(
   messages: ChatMessage[],
-  opts: { abortSignal?: AbortSignal; requestClass?: LlmRequestClass } = {},
+  opts: { abortSignal?: AbortSignal; requestClass?: LlmRequestClass; thinkingScenario?: LlmThinkingScenarioId } = {},
 ): AsyncGenerator<string, void, void> {
   opts.abortSignal?.throwIfAborted();
   if (isLlmCoolingDown()) {
@@ -191,6 +211,7 @@ async function* callLLMStreamWithoutCapacity(
 
   if (!endpoint || !apiKey || !model) throw new LlmNotConfiguredError();
 
+  const thinkingBody = await legacyScenarioThinkingBody(settings, opts.thinkingScenario, model, endpoint);
   const observe = startClassroomAiCall("legacy-chat-stream", "openai.chat", model);
   let outcome: "response" | "failed" | "aborted" = "aborted";
   let streamUsage: LegacyChatCompletion["usage"];
@@ -210,7 +231,8 @@ async function* callLLMStreamWithoutCapacity(
         body: JSON.stringify({
           model,
           messages,
-          temperature: 0.5,
+          ...(!isOpenAIReasoningChatModel(model) ? { temperature: 0.5 } : {}),
+          ...thinkingBody,
           stream: true,
           stream_options: { include_usage: true },
         }),
@@ -332,6 +354,7 @@ async function callChatCompletions(
     maxTransientRetries: number;
     maxOutputTokens?: number;
     lightweightScreening?: boolean;
+    thinkingScenario?: LlmThinkingScenarioId;
     beforeRequest?: () => Promise<void>;
     onTextDelta?: (delta: string) => void;
     onTextReset?: () => void;
@@ -349,6 +372,7 @@ async function callChatCompletions(
           timeoutMs,
           maxOutputTokens: opts.maxOutputTokens,
           lightweightScreening: opts.lightweightScreening,
+          thinkingScenario: opts.thinkingScenario,
           beforeRequest: opts.beforeRequest,
           onTextDelta: opts.onTextDelta,
         }), { callId: randomUUID(), source: "legacy-course-authoring", attempt, transportRetry: attempt > 1 }),
@@ -401,7 +425,7 @@ function retainLegacyCourseResponse(error: unknown, rawResponse: string | undefi
 
 async function callChatCompletionsWithoutCourseLimit(
   messages: ChatMessage[],
-  opts: { jsonMode: boolean; abortSignal?: AbortSignal; timeoutMs: number; maxOutputTokens?: number; lightweightScreening?: boolean; beforeRequest?: () => Promise<void>; onTextDelta?: (delta: string) => void },
+  opts: { jsonMode: boolean; abortSignal?: AbortSignal; timeoutMs: number; maxOutputTokens?: number; lightweightScreening?: boolean; thinkingScenario?: LlmThinkingScenarioId; beforeRequest?: () => Promise<void>; onTextDelta?: (delta: string) => void },
 ): Promise<string> {
   if (isLlmCoolingDown()) {
     throw new LlmRateLimitError(Math.max(0, llmCooldownUntil - Date.now()));
@@ -415,10 +439,12 @@ async function callChatCompletionsWithoutCourseLimit(
   if (!endpoint || !apiKey || !model) throw new LlmNotConfiguredError();
 
   const url = endpoint.replace(/\/+$/, "") + "/chat/completions";
+  const reasoningChatModel = isOpenAIReasoningChatModel(model);
   const { signal, timeoutSignal } = withTimeout(opts.abortSignal, opts.timeoutMs);
   const courseGeneration = isCourseGenerationLlmContext();
   const thinkingBody = opts.lightweightScreening
-    ? (await import("./screening-request")).screeningThinkingBody(model, endpoint) : {};
+    ? (await import("./screening-request")).screeningThinkingBody(model, endpoint)
+    : await legacyScenarioThinkingBody(settings, opts.thinkingScenario, model, endpoint);
   opts.abortSignal?.throwIfAborted();
   // Reserve before starting usage observation: a deferred job has sent no provider request.
   await opts.beforeRequest?.();
@@ -552,9 +578,11 @@ async function callChatCompletionsWithoutCourseLimit(
       body: JSON.stringify({
         model,
         messages,
-        temperature: 0.5,
+        ...(!reasoningChatModel ? { temperature: 0.5 } : {}),
         ...thinkingBody,
-        ...(opts.maxOutputTokens !== undefined ? { max_tokens: opts.maxOutputTokens } : {}),
+        ...(opts.maxOutputTokens !== undefined
+          ? { [reasoningChatModel ? "max_completion_tokens" : "max_tokens"]: opts.maxOutputTokens }
+          : {}),
         ...(useJsonMode ? { response_format: { type: "json_object" } } : {}),
         ...(opts.onTextDelta ? { stream: true, stream_options: { include_usage: true } } : {}),
       }),
@@ -1706,6 +1734,7 @@ export async function generateCourseContent(
       jsonMode: true,
       abortSignal: opts?.signal,
       requestClass: requestClassForCourseContentAction(action),
+      thinkingScenario: "course-planning",
       maxTransientRetries: DURABLE_GENERATION_TRANSIENT_RETRIES,
     },
   );

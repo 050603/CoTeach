@@ -44,6 +44,7 @@ import {
   ensureServerProviderConfigInitialized,
   getServerProviders,
   initializeServerProviderConfig,
+  resolveServerThinkingConfig,
 } from '@openmaic/lib/server/provider-config';
 import { saveProviderEntry } from '@/lib/openmaic-bridge/provider-config-editor';
 import { GET } from '@/app/api/server-providers/route';
@@ -178,6 +179,21 @@ describe('global capability snapshot reuse without access caching', () => {
     await Promise.all([priorRefresh, saving]);
     expect(mocks.findMany).toHaveBeenCalledTimes(3);
     expect(getServerProviders().openai.defaultModel).toBe('saved-model');
+  });
+
+  it('applies saved thinking depths immediately and observes another process restoring baseline', async () => {
+    await ensureServerProviderConfigInitialized();
+    mocks.update.mockImplementation(async input => updateCredential(input));
+    await saveProviderEntry('providers', 'openai', {
+      apiKey: '', thinkingScenarioConfigs: { 'content-generation': 'max', 'course-planning': 'low' },
+    });
+    expect(resolveServerThinkingConfig('openai', 'scene-content')).toEqual({ mode: 'enabled', enabled: true, effort: 'max' });
+    expect(resolveServerThinkingConfig('openai', 'scene-outlines-stream')).toEqual({ mode: 'enabled', enabled: true, effort: 'low' });
+    expect(resolveServerThinkingConfig('openai', 'quiz-grade')).toBeUndefined();
+
+    mocks.rows = [{ ...mocks.rows[0], config: { defaultModel: 'gpt-6.1-sol', thinkingScenarioConfigs: {} } }];
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(resolveServerThinkingConfig('openai', 'scene-content')).toBeUndefined();
   });
 
   it('rechecks authentication for every request, including revocation after cache warmup', async () => {

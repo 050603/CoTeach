@@ -1,7 +1,13 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LLM_THINKING_SCENARIOS, type LlmThinkingScenarioConfigs } from "@openmaic/lib/ai/thinking-scenarios";
+import type { ProviderId } from "@openmaic/lib/types/provider";
 
-const mocks = vi.hoisted(() => ({ transport: vi.fn(), usage: vi.fn(), settings: { endpoint: "https://api.deepseek.com/v1", apiKey: "test-key", model: "deepseek-chat", proxy: "http://managed-proxy.internal:8080" } }));
+const mocks = vi.hoisted(() => ({ transport: vi.fn(), usage: vi.fn(), settings: {
+  endpoint: "https://api.deepseek.com/v1", apiKey: "test-key", model: "deepseek-chat", proxy: "http://managed-proxy.internal:8080",
+  providerId: undefined as ProviderId | undefined,
+  thinkingScenarioConfigs: undefined as LlmThinkingScenarioConfigs | undefined,
+} }));
 vi.mock("@openmaic/lib/server/proxy-fetch", () => ({ proxyFetch: mocks.transport }));
 vi.mock("./settings", () => ({
   getActiveAiSettings: async () => mocks.settings,
@@ -13,17 +19,120 @@ vi.mock("@/lib/course-generation/llm-concurrency", () => ({
   reportCourseGenerationTokenUsage: mocks.usage,
 }));
 
-import { callLLM, callLLMStream } from "./client";
+import { callLLM, callLLMStream, generateCourseContent } from "./client";
 
 describe("teacher and student LLM network transport", () => {
   beforeEach(() => {
     mocks.transport.mockReset();
     mocks.usage.mockReset();
     mocks.settings.endpoint = "https://api.deepseek.com/v1"; mocks.settings.model = "deepseek-chat";
+    mocks.settings.providerId = undefined; mocks.settings.thinkingScenarioConfigs = undefined;
     // A direct fetch must never bypass the deployment's managed transport.
     vi.stubGlobal("fetch", vi.fn(() => { throw new Error("unexpected direct network request"); }));
   });
   afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+
+  it.each(LLM_THINKING_SCENARIOS.map(({ id }) => id))("sends only the explicitly selected %s scenario override", async (scenario) => {
+    mocks.settings.providerId = "openai";
+    mocks.settings.model = "gpt-6.1-sol";
+    mocks.settings.thinkingScenarioConfigs = Object.fromEntries(
+      LLM_THINKING_SCENARIOS.map(({ id }) => [id, id === scenario ? "high" : "low"]),
+    );
+    mocks.transport.mockResolvedValue(Response.json({ choices: [{ message: { content: "OK" } }] }));
+    await callLLM([{ role: "user", content: "Say OK" }], { thinkingScenario: scenario });
+    expect(JSON.parse(mocks.transport.mock.calls[0][1].body)).toMatchObject({ reasoning_effort: "high" });
+  });
+
+  it("uses course-planning depth for the legacy course-content generation entry", async () => {
+    mocks.settings.providerId = "openai";
+    mocks.settings.model = "gpt-6.1-sol";
+    mocks.settings.thinkingScenarioConfigs = { "course-planning": "high", "content-generation": "low" };
+    mocks.transport.mockResolvedValue(Response.json({ choices: [{ message: { content: '{"pblOutline":"课程方案"}' } }] }));
+    const result = await generateCourseContent({ action: "pblOutline", input: {
+      name: "校园蒸发实验", subject: "科学", grade: "四年级", hours: 1, summary: "比较蒸发条件",
+      drivingQuestion: "如何验证温度对蒸发快慢的影响？", stages: [],
+    } });
+    expect(result.content.pblOutline).toBe("课程方案");
+    expect(JSON.parse(mocks.transport.mock.calls[0][1].body)).toMatchObject({ reasoning_effort: "high" });
+  });
+
+  it.each(["completion", "stream"] as const)("sends the saved course-planning depth in a legacy %s request", async (mode) => {
+    mocks.settings.providerId = "openai";
+    mocks.settings.model = "gpt-6.1-sol";
+    mocks.settings.thinkingScenarioConfigs = { "course-planning": "high", "content-generation": "low" };
+    mocks.transport.mockResolvedValue(mode === "completion"
+      ? Response.json({ choices: [{ message: { content: "OK" } }] })
+      : new Response('data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'));
+    if (mode === "completion") {
+      await expect(callLLM([{ role: "user", content: "Say OK" }], {
+        thinkingScenario: "course-planning",
+      })).resolves.toBe("OK");
+    } else {
+      const chunks: string[] = [];
+      for await (const chunk of callLLMStream([{ role: "user", content: "Say OK" }], {
+        thinkingScenario: "course-planning",
+      })) chunks.push(chunk);
+      expect(chunks).toEqual(["OK"]);
+    }
+    expect(JSON.parse(mocks.transport.mock.calls[0][1].body)).toMatchObject({ reasoning_effort: "high" });
+    expect(mocks.transport).toHaveBeenCalledOnce();
+  });
+
+  it("sends a saved thinking-off choice through the shared provider adapter", async () => {
+    mocks.settings.providerId = "openai";
+    mocks.settings.model = "gpt-6-luna";
+    mocks.settings.thinkingScenarioConfigs = { "course-planning": "none" };
+    mocks.transport.mockResolvedValue(Response.json({ choices: [{ message: { content: "OK" } }] }));
+    await callLLM([{ role: "user", content: "Say OK" }], { thinkingScenario: "course-planning" });
+    expect(JSON.parse(mocks.transport.mock.calls[0][1].body)).toMatchObject({ reasoning_effort: "none" });
+  });
+
+  it.each([undefined, "baseline"] as const)("omits thinking parameters for an unset or baseline scenario (%s)", async (preset) => {
+    mocks.settings.providerId = "openai";
+    mocks.settings.model = "gpt-6.1-sol";
+    mocks.settings.thinkingScenarioConfigs = { "course-planning": preset, "content-generation": "max" };
+    mocks.transport.mockResolvedValue(Response.json({ choices: [{ message: { content: "OK" } }] }));
+    await callLLM([{ role: "user", content: "Say OK" }], { thinkingScenario: "course-planning" });
+    const body = JSON.parse(mocks.transport.mock.calls[0][1].body);
+    expect(body).not.toHaveProperty("reasoning_effort");
+    expect(body).not.toHaveProperty("enable_thinking");
+    expect(body).not.toHaveProperty("thinking");
+  });
+
+  it("does not apply a saved scenario to an unclassified legacy request", async () => {
+    mocks.settings.providerId = "openai";
+    mocks.settings.model = "gpt-6.1-sol";
+    mocks.settings.thinkingScenarioConfigs = { "course-planning": "max" };
+    mocks.transport.mockResolvedValue(Response.json({ choices: [{ message: { content: "OK" } }] }));
+    await callLLM([{ role: "user", content: "Say OK" }]);
+    expect(JSON.parse(mocks.transport.mock.calls[0][1].body)).not.toHaveProperty("reasoning_effort");
+  });
+
+  it.each(['gpt-6.1-sol', 'gpt-6-astra', 'gpt-5.4-mini', 'o3'])(
+    'preserves the output budget with the supported parameter for %s', async (model) => {
+      mocks.settings.model = model;
+      mocks.transport.mockResolvedValue(Response.json({ choices: [{ message: { content: 'OK' } }] }));
+      await expect(callLLM([{ role: 'user', content: 'Say OK' }], { maxOutputTokens: 131072 })).resolves.toBe('OK');
+      const body = JSON.parse(mocks.transport.mock.calls[0][1].body);
+      expect(body).toMatchObject({ model, max_completion_tokens: 131072 });
+      expect(body).not.toHaveProperty('max_tokens');
+      expect(body).not.toHaveProperty('temperature');
+      expect(mocks.transport).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('keeps reasoning-model sampling parameters out of the legacy streaming request', async () => {
+    mocks.settings.model = 'gpt-6.1-sol';
+    mocks.transport.mockResolvedValue(new Response(
+      'data: {"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+    ));
+    const chunks: string[] = [];
+    for await (const chunk of callLLMStream([{ role: 'user', content: 'Say OK' }])) chunks.push(chunk);
+    expect(chunks).toEqual(['OK']);
+    const body = JSON.parse(mocks.transport.mock.calls[0][1].body);
+    expect(body).not.toHaveProperty('temperature');
+    expect(body).not.toHaveProperty('max_tokens');
+  });
 
   it("opts a normal completion into SSE without losing JSON mode, budget, proxy, or usage", async () => {
     const encoded = new TextEncoder().encode([
@@ -117,8 +226,12 @@ describe("teacher and student LLM network transport", () => {
     mocks.transport.mockResolvedValue(Response.json({ choices: [{ message: { content: "初筛" } }] }));
     mocks.settings.endpoint = "https://deployment.cn-beijing.maas.aliyuncs.com/compatible-mode/v1";
     mocks.settings.model = "deepseek-v4.1-flash-1017";
+    mocks.settings.providerId = "deepseek";
+    mocks.settings.thinkingScenarioConfigs = { "learning-assessment": "high" };
     const beforeRequest = vi.fn(async () => { expect(mocks.transport).not.toHaveBeenCalled(); });
-    await callLLM([{ role: "user", content: "作品" }], { maxOutputTokens: 1024, lightweightScreening: true, beforeRequest });
+    await callLLM([{ role: "user", content: "作品" }], {
+      maxOutputTokens: 1024, lightweightScreening: true, beforeRequest, thinkingScenario: "learning-assessment",
+    });
     expect(beforeRequest).toHaveBeenCalledTimes(1);
     expect(JSON.parse(mocks.transport.mock.calls[0][1].body)).toMatchObject({ max_tokens: 1024, enable_thinking: false });
     mocks.transport.mockClear();

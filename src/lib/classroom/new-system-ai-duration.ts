@@ -450,6 +450,7 @@ export async function generateNewSystemAiDurationRecommendation(
         jsonMode: true,
         abortSignal: options.abortSignal,
         requestClass: "long-generation",
+        thinkingScenario: "course-planning",
         maxTransientRetries: 0,
       });
   try {

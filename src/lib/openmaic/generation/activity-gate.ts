@@ -1,6 +1,7 @@
 import type { Action } from '@openmaic/lib/types/action';
 import type { SceneOutline } from '@openmaic/lib/types/generation';
 import { nanoid } from 'nanoid';
+import { normalizeRetiredGuidedActions } from '../utils/speech-pause';
 
 type ActivityPauseSpeechAction = Extract<Action, { type: 'speech' }> & {
   activityPauseSec: number;
@@ -193,6 +194,7 @@ export function normalizeStudentActivityPause(actions: Action[] | undefined): Ac
  * learner has completed the page task.
  */
 export function addStudentActivityPause(outline: SceneOutline, actions: Action[], executionPolicy?: 'learner-paced-v1'): Action[] {
+  actions = normalizeRetiredGuidedActions(actions, outline.id);
   const configuredActivitySec = Math.round(outline.timingPlan?.studentActivitySec ?? 0);
   if (outline.type === 'quiz' && hasThreeQuizNarrationPhases(actions)) {
     // Both waits share the existing activity allocation. Their durations are

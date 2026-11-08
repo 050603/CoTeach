@@ -1,10 +1,83 @@
 import { describe, expect, it } from 'vitest';
 import { isUnrequestedSpokenSectionContinuation, spokenSectionPolicyForSavedRequest } from './saved-spoken-section-policy';
-import { savedSpokenSectionPolicy, SPOKEN_SECTION_POLICY, PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY, PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY, PREVIOUS_DIAGNOSTIC_PLANNING_METADATA_SPOKEN_SECTION_POLICY, PREVIOUS_EXPLICIT_INITIAL_VISIBILITY_SPOKEN_SECTION_POLICY, PREVIOUS_CONFIRMED_LEARNING_BOUNDARY_SPOKEN_SECTION_POLICY, PREVIOUS_AUTHORITATIVE_VISIBLE_PLAN_SPOKEN_SECTION_POLICY, PREVIOUS_SCOPED_DISPLAY_SPOKEN_SECTION_POLICY, PREVIOUS_PAGE_ROLE_SPOKEN_SECTION_POLICY,
+import { savedSpokenSectionPolicy, SPOKEN_SECTION_POLICY, PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY, PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY, PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY, PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY, PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY, PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY, PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY, PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY, PREVIOUS_DIAGNOSTIC_PLANNING_METADATA_SPOKEN_SECTION_POLICY, PREVIOUS_EXPLICIT_INITIAL_VISIBILITY_SPOKEN_SECTION_POLICY, PREVIOUS_CONFIRMED_LEARNING_BOUNDARY_SPOKEN_SECTION_POLICY, PREVIOUS_AUTHORITATIVE_VISIBLE_PLAN_SPOKEN_SECTION_POLICY, PREVIOUS_SCOPED_DISPLAY_SPOKEN_SECTION_POLICY, PREVIOUS_PAGE_ROLE_SPOKEN_SECTION_POLICY,
   LEGACY_SPOKEN_SECTION_POLICY } from './teaching-section-authoring';
 import { COURSE_GENERATION_POLICY_VERSION, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 
 describe('source policy of a durable course request', () => {
+  it('keeps source31 for both saved59 and new60 without rewriting paid or unknown requests', () => {
+    const saved = { generationPolicyVersion: 'course-first-pass-v59-ppt-case-context-planning' } as const;
+    const before = structuredClone(saved);
+    expect(spokenSectionPolicyForSavedRequest(saved)).toBe(SPOKEN_SECTION_POLICY);
+    expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION })).toBe(SPOKEN_SECTION_POLICY);
+    for (const state of [{ attemptsStarted: 0 }, { authoringPolicy: SPOKEN_SECTION_POLICY, attemptsStarted: 1 },
+      { authoringPolicy: SPOKEN_SECTION_POLICY, rawResponse: '{}' }]) {
+      expect(savedSpokenSectionPolicy([{ state }], spokenSectionPolicyForSavedRequest(saved))).toBe(SPOKEN_SECTION_POLICY);
+    }
+    expect(saved).toEqual(before);
+  });
+  it('preserves saved58 source30 identity while new59 plans visible PPT case contexts', () => {
+    const saved = { generationPolicyVersion: 'course-first-pass-v58-teacher-explanation-and-guidance' } as const;
+    const before = structuredClone(saved);
+    expect(spokenSectionPolicyForSavedRequest(saved)).toBe(PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY);
+    for (const state of [{ attemptsStarted: 0 }, { authoringPolicy: PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY, attemptsStarted: 1 },
+      { authoringPolicy: PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY, rawResponse: '{}' }]) {
+      expect(savedSpokenSectionPolicy([{ state }], spokenSectionPolicyForSavedRequest(saved))).toBe(PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY);
+    }
+    expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION }))
+      .toBe('source-spoken-section-v31-ppt-case-context-planning');
+    expect(saved).toEqual(before);
+  });
+
+  it('keeps saved57 unstarted, paid and unknown-started sections on source29 while current requests use the new source contract', () => {
+    const saved = { generationPolicyVersion: 'course-first-pass-v57-continuous-lecture-and-whole-page-authoring' } as const;
+    const before = structuredClone(saved);
+    expect(spokenSectionPolicyForSavedRequest(saved)).toBe(PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY);
+    for (const state of [{ attemptsStarted: 0 }, { authoringPolicy: PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY, attemptsStarted: 1 },
+      { authoringPolicy: PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY, rawResponse: '{}' }]) {
+      expect(savedSpokenSectionPolicy([{ state }], spokenSectionPolicyForSavedRequest(saved))).toBe(PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY);
+    }
+    expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION })).toBe(SPOKEN_SECTION_POLICY);
+    expect(saved).toEqual(before);
+  });
+
+  it('keeps saved56 and its paid or unknown-started source28 contract while new57 uses continuous lecture', () => {
+    const saved = { generationPolicyVersion: 'course-first-pass-v56-background-case-provenance-and-inline-labels' } as const;
+    const original = structuredClone(saved);
+    const historical = spokenSectionPolicyForSavedRequest(saved);
+    expect(historical).toBe('source-spoken-section-v28-background-case-provenance');
+    expect(savedSpokenSectionPolicy([], historical)).toBe(historical);
+    for (const state of [{ authoringPolicy: historical, rawResponse: '{}' }, { authoringPolicy: historical, attemptsStarted: 1 }]) {
+      expect(savedSpokenSectionPolicy([{ state }], SPOKEN_SECTION_POLICY)).toBe(historical);
+    }
+    expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION })).toBe(SPOKEN_SECTION_POLICY);
+    expect(saved).toEqual(original);
+  });
+
+  it('keeps saved55 unstarted, paid and unknown-started sections on source27 while new56 uses source28', () => {
+    const saved = { generationPolicyVersion: 'course-first-pass-v55-relation-led-visual-teaching' } as const;
+    const before = structuredClone(saved);
+    const historical = spokenSectionPolicyForSavedRequest(saved);
+    expect(historical).toBe(PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY);
+    expect(historical).toBe('source-spoken-section-v27-relation-led-visual-teaching');
+    expect(savedSpokenSectionPolicy([], historical)).toBe(historical);
+    for (const rawResponse of ['{}', undefined]) {
+      expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: historical, attemptsStarted: 1,
+        ...(rawResponse ? { rawResponse } : {}) } }], SPOKEN_SECTION_POLICY)).toBe(historical);
+    }
+    expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION }))
+      .toBe(SPOKEN_SECTION_POLICY);
+    expect(saved).toEqual(before);
+  });
+
+  it('restores saved54 and a paid source26 response without adopting the new visual contract', () => {
+    const saved = { generationPolicyVersion: 'course-first-pass-v54-case-image-state-consistency' } as const;
+    const before = structuredClone(saved);
+    expect(spokenSectionPolicyForSavedRequest(saved)).toBe(PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY);
+    expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY,
+      attemptsStarted: 1, rawResponse: '{}' } }], SPOKEN_SECTION_POLICY)).toBe(PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY);
+    expect(saved).toEqual(before);
+  });
   it('keeps an unstarted saved43 section on source15 while a new request adopts source23', () => {
     const oldRequest = { generationPolicyVersion: 'course-first-pass-v43-bound-display-and-visible-stage' } as const;
     const emptyRows = [{ state: { attemptsStarted: 0 } }];
@@ -66,7 +139,36 @@ describe('source policy of a durable course request', () => {
     expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: historical, attemptsStarted: 1, rawResponse: '{}' } }], SPOKEN_SECTION_POLICY))
       .toBe(PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY);
     expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION })).toBe(SPOKEN_SECTION_POLICY);
-    expect(SPOKEN_SECTION_POLICY).toBe('source-spoken-section-v23-manuscript-before-page-projection');
+    expect(SPOKEN_SECTION_POLICY).toBe('source-spoken-section-v31-ppt-case-context-planning');
+    expect(saved).toEqual(before);
+  });
+
+  it('keeps saved51 and its paid source23 checkpoint on the exact manuscript-first contract', () => {
+    const saved = { generationPolicyVersion: 'course-first-pass-v51-manuscript-first-visible-projection' } as const;
+    const historical = spokenSectionPolicyForSavedRequest(saved);
+    expect(historical).toBe('source-spoken-section-v23-manuscript-before-page-projection');
+    expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: historical, rawResponse: '{}' } }], SPOKEN_SECTION_POLICY)).toBe(historical);
+  });
+
+  it('keeps saved53 and paid source25 checkpoints on the exact illustrated-case contract', () => {
+    const saved = { generationPolicyVersion: 'course-first-pass-v53-upfront-capabilities-and-illustrated-cases' } as const;
+    const before = structuredClone(saved), historical = spokenSectionPolicyForSavedRequest(saved);
+    expect(historical).toBe(PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY);
+    expect(historical).toBe('source-spoken-section-v25-upfront-capabilities-and-illustrated-cases');
+    expect(savedSpokenSectionPolicy([], historical)).toBe(historical);
+    expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: historical, attemptsStarted: 1, rawResponse: '{}' } }], SPOKEN_SECTION_POLICY)).toBe(historical);
+    expect(spokenSectionPolicyForSavedRequest({ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION })).toBe(SPOKEN_SECTION_POLICY);
+    expect(saved).toEqual(before);
+  });
+
+  it('keeps saved52 and paid guided-case source24 responses on their adopted contract', () => {
+    const saved = { generationPolicyVersion: 'course-first-pass-v52-guided-thinking-and-case-context' } as const;
+    const before = structuredClone(saved);
+    const historical = spokenSectionPolicyForSavedRequest(saved);
+    expect(historical).toBe(PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY);
+    expect(historical).toBe('source-spoken-section-v24-guided-thinking-and-case-context');
+    expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: historical, attemptsStarted: 1, rawResponse: '{}' } }], SPOKEN_SECTION_POLICY))
+      .toBe(historical);
     expect(saved).toEqual(before);
   });
 

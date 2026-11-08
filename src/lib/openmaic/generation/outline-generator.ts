@@ -34,10 +34,12 @@ import type { AICallFn, GenerationResult, GenerationCallbacks } from './pipeline
 import { createLogger } from '@openmaic/lib/logger';
 import { formatTeachingConstraintsForPrompt } from '@openmaic/lib/pedagogy/teaching-constraints';
 import { resolveOutlinePromptPlan } from './outline-prompt-plan';
+import { applyInteractionModeToOutlines, interactionModePrompt, outlineInteractionPlanningVariables } from './interaction-mode-policy';
 import { splitLongStudentSlides } from './student-slide-duration-policy';
 import { ensureTeachingToolPlans } from './teaching-tool-plan';
 import {
   generateOpenMaicBaselineOutlines,
+  applyContinuousLectureOutlinePrompt,
   shouldUseOpenMaicBaselineOutlines,
 } from './openmaic-baseline';
 const log = createLogger('Generation');
@@ -187,9 +189,12 @@ export async function generateSceneOutlinesFromRequirements(
 
   // Use simplified prompt variables
   const isPblCourse = requirements.pblProfile?.generationTemplate === 'pbl-six-stage';
+  const modeVariables = outlineInteractionPlanningVariables(requirements);
   const promptPlan = resolveOutlinePromptPlan(
     requirements,
     requirements.taskEngineMode === true,
+    modeVariables.lecturePlanning,
+    !modeVariables.legacyOperationPlanning,
   );
   const promptId = promptPlan.promptId;
   const prompts = buildPrompt(promptId, {
@@ -216,7 +221,8 @@ export async function generateSceneOutlinesFromRequirements(
       ? PBL_REQUIRED_TEACHER_RESOURCE_STAGE_KEYS.join(', ')
       : '',
     deepInteractionMode: promptPlan.deepInteractionMode,
-    standardMode: !promptPlan.deepInteractionMode,
+    ...modeVariables,
+    standardMode: !promptPlan.deepInteractionMode && !modeVariables.lecturePlanning,
     generationMode: promptPlan.generationMode,
   });
 
@@ -237,7 +243,8 @@ export async function generateSceneOutlinesFromRequirements(
     const system = options?.diagramContract === 'explicit-graph-v1'
       ? `${prompts.system.replace(/^- `diagram` \(optional, for a native process or relationship diagram\):.*$/mu, '')}\n${DIAGRAM_AUTHORING_CONTRACT}`
       : prompts.system;
-    const response = await outlineAiCall(system, prompts.user, visionImages);
+    const current = applyContinuousLectureOutlinePrompt(requirements, { system, user: prompts.user });
+    const response = await outlineAiCall([current.system, modeVariables.lecturePlanning ? '' : interactionModePrompt(requirements)].filter(Boolean).join('\n\n'), current.user, visionImages);
     const parsed = parseJsonResponse<
       { languageDirective: string; courseTitle?: string; outlines: SceneOutline[] } | SceneOutline[]
     >(response);
@@ -278,7 +285,7 @@ export async function generateSceneOutlinesFromRequirements(
     // Scene types and cadence are curriculum decisions made by the selected
     // outline planner. Do not manufacture interaction pages after planning:
     // that was the source of low-value "click next / view details" filler.
-    const contractOutlines = enforcePblOutlineContract(enriched, requirements);
+    const contractOutlines = applyInteractionModeToOutlines(enforcePblOutlineContract(enriched, requirements), requirements);
     const durationSafeOutlines = splitLongStudentSlides(contractOutlines);
     const parentActivities = (requirements.pblActivityCatalog ?? []).map((activity) => ({
       id: activity.activityId,

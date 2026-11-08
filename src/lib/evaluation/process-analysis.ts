@@ -39,6 +39,7 @@ export function validateProcessAnalysis(raw: unknown, evidence: PblProcessEviden
 export async function analyzeProcessEvidence(snapshot: ProcessEvidenceSnapshot, reportId: string, signal: AbortSignal,
   generate = (messages: Parameters<typeof callLLM>[0], abortSignal: AbortSignal) => callLLM(messages, {
     jsonMode: true, abortSignal, requestClass: "quality-review", maxOutputTokens: 5000, maxTransientRetries: 0,
+    thinkingScenario: "learning-assessment",
   })): Promise<RawPblProcessReport> {
   const base = { schemaVersion: 1 as const, id: reportId, instanceId: snapshot.instanceId, participationId: snapshot.participationId,
     studentId: snapshot.studentId, stageKey: snapshot.stageKey, generatedAt: new Date().toISOString(), snapshotAt: snapshot.snapshotAt, evidenceThrough: snapshot.evidenceThrough,

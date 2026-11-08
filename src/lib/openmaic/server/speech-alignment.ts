@@ -97,7 +97,40 @@ export class SpeechAlignmentError extends Error {
 }
 
 const inFlight = new Map<string, Promise<SpeechAlignmentResult>>();
+const serviceLanes = new Map<string, Promise<void>>();
 let alignmentDispatcher: Agent | undefined;
+
+/** The loopback aligner owns one inference lane. Pages share its local FIFO;
+ * cancelling a waiter never releases a slot still held by an earlier request. */
+async function withAlignmentLane<T>(origin: string, signal: AbortSignal | undefined, work: () => Promise<T>): Promise<T> {
+  signal?.throwIfAborted();
+  const previous = serviceLanes.get(origin) ?? Promise.resolve();
+  let release!: () => void;
+  const next = new Promise<void>((resolve) => { release = resolve; });
+  serviceLanes.set(origin, next);
+  void next.then(() => { if (serviceLanes.get(origin) === next) serviceLanes.delete(origin); });
+  let admitted = false;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const onAbort = () => {
+        signal?.removeEventListener('abort', onAbort);
+        reject(signal?.reason ?? new DOMException('Alignment queue cancelled.', 'AbortError'));
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+      void previous.then(() => {
+        signal?.removeEventListener('abort', onAbort);
+        resolve();
+      });
+      if (signal?.aborted) onAbort();
+    });
+    signal?.throwIfAborted();
+    admitted = true;
+    return await work();
+  } finally {
+    if (admitted) release();
+    else void previous.then(release);
+  }
+}
 
 export function normalizeSpeechAlignmentLanguage(language = 'Chinese'): string {
   const trimmed = language.trim();
@@ -298,65 +331,80 @@ async function requestAlignment(
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0) {
     throw new SpeechAlignmentError('INVALID_INPUT', 'Invalid speech alignment timeout.', false);
   }
-  const timeoutSignal = AbortSignal.timeout(timeoutMs);
-  const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
+  // Waiting behind other pages is admission time, not this clip's execution
+  // time. Web/worker contention can still return SERVICE_BUSY after admission.
+  return withAlignmentLane(serviceUrl.origin, input.signal, async () => {
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal = input.signal ? AbortSignal.any([input.signal, timeoutSignal]) : timeoutSignal;
 
-  const request: RequestInit & { dispatcher?: Agent } = {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      audioPath: path.resolve(input.audioPath),
-      text: input.text,
-      language: fingerprints.language,
-    }),
-    signal,
-    // CPU inference may take longer than Undici's default five-minute header
-    // timeout. One total deadline above bounds requests, body reads and backoff.
-    ...(!input.fetchImpl ? { dispatcher: alignmentDispatcher ??= new Agent({ headersTimeout: 0, bodyTimeout: 0 }) } : {}),
-  };
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      signal.throwIfAborted();
-      let response: Response;
-      let body: unknown;
+    const request: RequestInit & { dispatcher?: Agent } = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        audioPath: path.resolve(input.audioPath),
+        text: input.text,
+        language: fingerprints.language,
+      }),
+      signal,
+      // CPU inference may take longer than Undici's default five-minute header
+      // timeout. One total deadline above bounds requests, body reads and backoff.
+      ...(!input.fetchImpl ? { dispatcher: alignmentDispatcher ??= new Agent({ headersTimeout: 0, bodyTimeout: 0 }) } : {}),
+    };
+    let failures = 0;
+    for (;;) {
+      let busyDelayMs = RETRY_DELAY_MS;
       try {
-        response = await fetchImpl(new URL('/align', serviceUrl), request);
-        body = await response.json().catch((error: unknown) => {
-          if (error instanceof SyntaxError) return null;
-          throw error;
-        });
+        signal.throwIfAborted();
+        let response: Response;
+        let body: unknown;
+        try {
+          response = await fetchImpl(new URL('/align', serviceUrl), request);
+          body = await response.json().catch((error: unknown) => {
+            if (error instanceof SyntaxError) return null;
+            throw error;
+          });
+        } catch (error) {
+          throw new SpeechAlignmentError('SERVICE_UNAVAILABLE', 'Speech alignment service is unavailable.', true, { cause: error });
+        }
+        if (!response.ok) {
+          const serviceCode = isRecord(body) && typeof body.error === 'string' ? body.error : '';
+          if (response.status === 503 && serviceCode === 'SERVICE_BUSY') {
+            const retryAfter = response.headers.get('retry-after');
+            const seconds = retryAfter === null ? NaN : Number(retryAfter);
+            const delay = Number.isFinite(seconds) ? seconds * 1_000
+              : retryAfter ? Date.parse(retryAfter) - Date.now() : NaN;
+            if (Number.isFinite(delay)) busyDelayMs = Math.min(timeoutMs, Math.max(RETRY_DELAY_MS, delay));
+            throw new SpeechAlignmentError('SERVICE_BUSY', 'Speech alignment service is busy.', true);
+          }
+          if (response.status === 422 && [
+            'UNMAPPABLE_TOKEN', 'INVALID_SOURCE_RANGES', 'INVALID_TIMESTAMPS',
+          ].includes(serviceCode)) {
+            throw new SpeechAlignmentError('INVALID_SPANS', `Speech alignment failed: ${serviceCode}`, false);
+          }
+          throw new SpeechAlignmentError(
+            'ALIGNMENT_REJECTED',
+            `Speech alignment failed${serviceCode ? `: ${serviceCode}` : '.'}`,
+            response.status >= 500,
+          );
+        }
+        return validateResult(body, { text: input.text, ...fingerprints });
       } catch (error) {
-        throw new SpeechAlignmentError('SERVICE_UNAVAILABLE', 'Speech alignment service is unavailable.', true, { cause: error });
-      }
-      if (!response.ok) {
-        const serviceCode = isRecord(body) && typeof body.error === 'string' ? body.error : '';
-        if (response.status === 503 || serviceCode === 'SERVICE_BUSY') {
-          throw new SpeechAlignmentError('SERVICE_BUSY', 'Speech alignment service is busy.', true);
+        if (input.signal?.aborted) throw input.signal.reason ?? error;
+        if (signal.aborted || !(error instanceof SpeechAlignmentError) || !error.retryable) throw error;
+        // A definite busy refusal performed no inference. Give the existing
+        // service deadline to admission, preserving three attempts for genuine
+        // transport/service failures rather than exhausting them in three seconds.
+        const busy = error.code === 'SERVICE_BUSY';
+        if (!busy && ++failures >= MAX_REQUEST_ATTEMPTS) throw error;
+        try {
+          await waitForRetry(busy ? busyDelayMs : RETRY_DELAY_MS * 2 ** (failures - 1), undefined, { signal });
+        } catch (waitError) {
+          if (input.signal?.aborted) throw input.signal.reason ?? waitError;
+          throw error;
         }
-        if (response.status === 422 && [
-          'UNMAPPABLE_TOKEN', 'INVALID_SOURCE_RANGES', 'INVALID_TIMESTAMPS',
-        ].includes(serviceCode)) {
-          throw new SpeechAlignmentError('INVALID_SPANS', `Speech alignment failed: ${serviceCode}`, false);
-        }
-        throw new SpeechAlignmentError(
-          'ALIGNMENT_REJECTED',
-          `Speech alignment failed${serviceCode ? `: ${serviceCode}` : '.'}`,
-          response.status >= 500,
-        );
-      }
-      return validateResult(body, { text: input.text, ...fingerprints });
-    } catch (error) {
-      if (input.signal?.aborted) throw input.signal.reason ?? error;
-      if (signal.aborted || attempt + 1 >= MAX_REQUEST_ATTEMPTS
-        || !(error instanceof SpeechAlignmentError) || !error.retryable) throw error;
-      try {
-        await waitForRetry(RETRY_DELAY_MS * 2 ** attempt, undefined, { signal });
-      } catch (waitError) {
-        if (input.signal?.aborted) throw input.signal.reason ?? waitError;
-        throw error;
       }
     }
-  }
+  });
 }
 
 /**

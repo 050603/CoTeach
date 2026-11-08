@@ -1,3 +1,4 @@
+import { COURSE_GENERATION_POLICY_VERSION } from '@/lib/openmaic/generation/course-generation-policy';
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Course, AdaptiveBranchOutline } from '@/lib/session/types';
@@ -35,11 +36,55 @@ beforeEach(() => {
   mocks.transaction.mockImplementation(async fn => fn({ $queryRaw: vi.fn(), generationJob: { findUnique: mocks.findJob }, generationCheckpoint: { upsert: mocks.save } }));
 });
 describe('adaptive resources share durable stage identities in all production callers', () => {
+  it.each(['standard', 'deep-interaction'] as const)('pins original course mode %s rather than repair defaults and retains it on restart', async generationMode => {
+    mocks.content.mockResolvedValue({ id: 'canonical-content-job', request: { generationMode } });
+    const first = (await create())!;
+    expect(first.generationMode).toBe(generationMode);
+    const [configurationKey, configuration] = [...mocks.checkpoints].find(([key]) => key.endsWith(':configuration'))!;
+    expect(configuration).toMatchObject({ generationMode });
+    await first.options.onStageAuthoringResponse!({ outline, stage: 'content', modelFingerprint: 'model-hash', inputFingerprint: 'input-hash',
+      source: 'slide-visual-content', system: 'paid contract', prompt: 'original source', text: '{"paid":true}', complete: true });
+    mocks.content.mockResolvedValue({ id: 'canonical-content-job', request: { generationMode: generationMode === 'standard' ? 'deep-interaction' : 'standard' } });
+    const resumed = (await create())!;
+    expect(resumed.generationMode).toBe(generationMode);
+    expect(await resumed.options.loadStageAuthoringResponse!(outline, 'content', 'model-hash', 'input-hash'))
+      .toEqual({ text: '{"paid":true}', complete: true });
+    expect(mocks.checkpoints.get(configurationKey)).toEqual(configuration);
+  });
+  it.each([
+    [{ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION }, 'standard'],
+    [{ generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION, interactiveMode: true }, 'deep-interaction'],
+    [{ interactiveMode: true }, 'deep-interaction'],
+    [{ generationMode: 'standard', interactiveMode: true }, 'standard'],
+  ])('inherits the effective parent selection for a new configuration %#', async (request, expected) => {
+    mocks.content.mockResolvedValue({ id: 'canonical-content-job', request });
+    const result = (await create())!;
+    expect(result.generationMode).toBe(expected);
+    const configuration = [...mocks.checkpoints].find(([key]) => key.endsWith(':configuration'))![1];
+    expect(configuration).toMatchObject({ generationMode: expected });
+  });
+
+  it('does not retrofit a mode into an already-paid configuration without one', async () => {
+    await create();
+    const [key, configuration] = [...mocks.checkpoints].find(([key]) => key.endsWith(':configuration'))!;
+    const saved = { ...configuration as Record<string, unknown> };
+    delete saved.generationMode;
+    mocks.checkpoints.set(key, saved);
+    mocks.content.mockResolvedValue({ id: 'canonical-content-job', request: { generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION, interactiveMode: true } });
+    mocks.save.mockClear();
+    expect((await create())!.generationMode).toBeUndefined();
+    expect(mocks.checkpoints.get(key)).toEqual(saved);
+    expect(mocks.save).not.toHaveBeenCalled();
+  });
+  it('defaults only a new configuration without a reliable original selection to standard', async () => {
+    expect((await create())!.generationMode).toBe('standard');
+  });
+
   it('preserves offline compatibility without an owning execution', async () => { expect(await durableAdaptiveResource(course, branch)).toBeNull(); });
   it('pins the original model and replays an exact complete paid response after restart', async () => {
     const first = (await create())!; expect(first.generationModelString).toBe('locked/model');
     expect(first.policyPins).toEqual({ outputBudgetPolicy: 'course-output-budget-v3',
-      generationPolicyVersion: 'course-first-pass-v51-manuscript-first-visible-projection' });
+      generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION });
     await first.options.onStageAuthoringResponse!({ outline, stage: 'content', modelFingerprint: 'model-hash', inputFingerprint: 'input-hash',
       source: 'slide-visual-content', system: 'contract', prompt: 'actual source', text: '{"preserved":true}', complete: true });
     mocks.executionId = 'execution-2'; mocks.findJob.mockImplementation(async () => ({ targetType: 'CLASSROOM_TEMPLATE', targetId: 'course', status: 'RUNNING', trace: { state: { executionId: mocks.executionId } }, request: { generationModelString: 'new/default' } }));

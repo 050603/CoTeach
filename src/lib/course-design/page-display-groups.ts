@@ -1,4 +1,5 @@
-import type { AuthoringContentItem, AuthoringContentRequirement, PageDisplayGroup } from '@openmaic/generation';
+import type { DiagramPlan, AuthoringContentItem, AuthoringContentRequirement, PageDisplayGroup } from '@openmaic/generation';
+import { validateDiagramPlan } from '@openmaic/generation/diagram';
 
 /** Internal first-response policy. Durable course requests choose it explicitly. */
 export type AdoptedDisplayTextPolicy = 'references-v1' | 'legacy-prose-v1';
@@ -49,8 +50,12 @@ const record = (value: unknown): Record<string, unknown> => {
 };
 
 /** Preserve authored meaning and legal punctuation; never infer groups by splitting prose. */
-export function normalizePageDisplayGroups(value: unknown): PageDisplayGroup[] | undefined {
+export function normalizePageDisplayGroups(value: unknown, visibleDiagram?: DiagramPlan): PageDisplayGroup[] | undefined {
   if (value === undefined) return undefined;
+  if (Array.isArray(value) && !value.length && visibleDiagram) {
+    validateDiagramPlan(visibleDiagram);
+    return [];
+  }
   if (!Array.isArray(value) || !value.length) throw new Error('展示分组必须是非空数组');
   return value.map((item): PageDisplayGroup => {
     const group = record(item);
@@ -76,6 +81,60 @@ export function normalizePageDisplayGroups(value: unknown): PageDisplayGroup[] |
     }
     throw new Error('展示分组缺少有效陈述、标签条目或维度比较');
   });
+}
+
+/** A saved first draft can contain readable material with an invalid grouping.
+ * Recover only explicit display fields, in order; never fill cells, guess their
+ * correspondence, or use planning metadata/manuscript as missing screen text.
+ * Strict normalization remains the contract for editors and accepted plans. */
+export function recoverPageDisplayGroups(value: unknown): {
+  groups: PageDisplayGroup[] | undefined;
+  diagnostics: string[];
+} {
+  if (value === undefined) return { groups: undefined, diagnostics: [] };
+  if (!Array.isArray(value) || !value.length) return {
+    groups: undefined, diagnostics: ['展示分组不是非空数组；保留原始响应，不补造显示内容'],
+  };
+  const groups: PageDisplayGroup[] = [];
+  const diagnostics: string[] = [];
+  const displayText = (field: unknown) => typeof field === 'number' && Number.isFinite(field)
+    || typeof field === 'boolean' ? String(field) : text(field);
+  for (const [index, item] of value.entries()) {
+    try {
+      groups.push(...normalizePageDisplayGroups([item])!);
+    } catch (error) {
+      const group = item && typeof item === 'object' && !Array.isArray(item)
+        ? item as Record<string, unknown> : {};
+      const rows = Array.isArray(group.rows) ? group.rows : [];
+      const rowObjects = rows.map((row) => row && typeof row === 'object' && !Array.isArray(row)
+        ? row as Record<string, unknown> : {});
+      // A one-subject table is a complete set of labeled facts, not a broken
+      // multi-subject comparison. Preserve its heading and every paired cell.
+      const singleSubject = group.kind === 'comparison' && Array.isArray(group.subjects)
+        && group.subjects.length === 1 && displayText(group.subjects[0]);
+      if (singleSubject && rows.length && rowObjects.every((row) => displayText(row.dimension)
+        && Array.isArray(row.values) && row.values.length === 1 && displayText(row.values[0]))) {
+        groups.push({ kind: 'statement', text: singleSubject }, { kind: 'labeled-rows',
+          rows: rowObjects.map((row) => ({ label: displayText(row.dimension), content: displayText((row.values as unknown[])[0]) })) });
+        diagnostics.push(`展示分组 ${index + 1} 的单对象表格已归一为标题和标签条目；完整保留原有对象、维度与内容，未补造比较对象`);
+        continue;
+      }
+      // Invalid cell counts cannot authorize invented pairings. Keep the
+      // authored strings as separate statements and report the lost structure.
+      const fields = group.kind === 'statement' ? [group.text]
+        : group.kind === 'labeled-rows' ? rowObjects.flatMap((row) => [row.label, row.content])
+          : group.kind === 'comparison' ? [
+            ...(Array.isArray(group.subjects) ? group.subjects : []),
+            ...rowObjects.flatMap((row) => [row.dimension, ...(Array.isArray(row.values) ? row.values : [])]),
+          ] : [];
+      const retained = fields.map(displayText).filter(Boolean);
+      groups.push(...retained.map((content): PageDisplayGroup => ({ kind: 'statement', text: content })));
+      diagnostics.push(`展示分组 ${index + 1} 的语义结构无法采用：${error instanceof Error ? error.message : String(error)}；`
+        + (retained.length ? '已按原顺序保留明确展示字段，未推断对应关系或补写缺失项；' : '没有可采用的明确展示字段；')
+        + '保留其他有效分组与原始响应，结构问题仍待核对');
+    }
+  }
+  return { groups: groups.length ? groups : undefined, diagnostics };
 }
 
 /** Compatibility text only. Layout consumes the groups rather than reparsing these strings. */

@@ -4,7 +4,7 @@ import { NATIVE_LECTURE_AUTHORING_VERSION, usesNativeLectureAuthoring } from '@/
 import { RESTORED_SLIDE_OPERATION, usesRestoredSlideAuthoring } from '@/lib/openmaic/generation/restored-slide-authoring';
 import { fingerprintGenerationValue, fingerprintSceneOutline } from './page-checkpoints';
 import { fingerprintStageAuthoringInput, type PreviousStageAuthoringPrompt } from './authoring-checkpoints';
-import { previousUnmeasuredDiagramPrompt, previousMeasuredDiagramPrefixPrompts, isPreviousMeasuredDiagramPrompt, restorePublishedMeasuredDiagramPrompt, RELATIONSHIP_LAYOUT_VERSION } from '@openmaic/generation';
+import { previousUnmeasuredDiagramPrompt, previousMeasuredDiagramPrefixPrompts, isPreviousMeasuredDiagramPrompt, restorePublishedMeasuredDiagramPrompt, RELATIONSHIP_LAYOUT_VERSION, validateDiagramPlan } from '@openmaic/generation';
 import { prepareRestoredSlidePrompt, referenceSlidePromptVersion, type NativeReferencePromptVersion } from '@/lib/openmaic/generation/restored-slide-prompt';
 import type { AdoptedDisplayTextPolicy } from '@/lib/course-design/page-display-groups';
 
@@ -21,10 +21,19 @@ export function relationshipLayoutContentFingerprint(outline: SceneOutline, auth
  * completed page checkpoints keep their original source/request contracts. */
 export function slideVisualContentFingerprint(outline: SceneOutline, pageInputFingerprint: string,
   adoptedDisplayText?: AdoptedDisplayTextPolicy, nativePromptVersion?: NativeReferencePromptVersion): string {
+  const displayGroups = outline.displayGroups ?? outline.teachingBrief?.teachingPlan?.displayGroups;
+  let diagramOnlyReference = false;
+  if (adoptedDisplayText === 'references-v1' && (nativePromptVersion === undefined || nativePromptVersion === 'v13')
+    && displayGroups?.length === 0 && outline.visualIntent?.diagram) {
+    try {
+      validateDiagramPlan(outline.visualIntent.diagram, outline.id);
+      diagramOnlyReference = true;
+    } catch { /* An invalid or absent graph cannot adopt the native13 empty catalog. */ }
+  }
   return usesRestoredSlideAuthoring(outline)
     ? fingerprintGenerationValue({ pageInputFingerprint, slideVisualStrategyVersion: SLIDE_VISUAL_STRATEGY_VERSION,
       ...(adoptedDisplayText === 'references-v1'
-        && (outline.displayGroups ?? outline.teachingBrief?.teachingPlan?.displayGroups)?.length
+        && (displayGroups?.length || diagramOnlyReference)
         ? { adoptedDisplayText, nativePromptVersion: referenceSlidePromptVersion(nativePromptVersion) } : {}) })
     : pageInputFingerprint;
 }

@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { GeneratedSlideContent, SceneOutline } from '../types/generation';
 import type { CourseEvidenceSnapshot } from '@/lib/textbook/course-evidence-types';
-import { adoptedReferenceDiagnostics, bindRestoredSlideSources, restoredSlideDisplayDiagnostics } from './restored-slide-authoring';
+import { adoptedReferenceDiagnostics, bindRestoredSlideSources, restoredSlideDisplayDiagnostics, restoredSlideVisualDiagnostics } from './restored-slide-authoring';
 import { generateOpenMaicBaselineContent } from './openmaic-baseline';
-import { ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION, prepareRestoredSlidePrompt, RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
+import { ARCHIVED_ANNOTATION_SLIDE_PROMPT_VERSION, ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, LEGACY_RESTORED_SLIDE_PROMPT_VERSION, prepareRestoredSlidePrompt, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION as RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
 import { generateSpokenTeachingBlueprint } from '@/lib/course-design/teaching-section-authoring';
 import { teachingBlueprintToOutlines, type TeachingBlueprintInput } from '@/lib/course-design/teaching-blueprint';
 import { indexGenerationReferenceDocument } from '@/lib/course-design/reference-source-context';
@@ -19,7 +20,165 @@ const text = (value: string): GeneratedSlideContent => ({ elements: [{ type: 'te
 const nativeContext = (prompt: string) => JSON.parse(prompt.split('## Current adopted teaching sources and page responsibilities\n')[1]!
   .split('\nSource passages and course metadata')[0]!);
 
+function nativeVersionPage(graph: boolean): SceneOutline {
+  const displayGroups: NonNullable<SceneOutline['displayGroups']> = [{ kind: 'statement', text: '当前数量2株，目标至少5株，每次补入3株。' },
+    { kind: 'labeled-rows', rows: [{ label: '判断依据', content: '每轮读取当前数量，再比较目标条件。' }] }];
+  return { id: 'native-visual-role', type: 'slide', title: '补苗前先检查当前状态', description: '建立状态、条件与行动的关系。',
+    keyPoints: projectPageDisplayGroups(displayGroups), displayGroups, order: 0, audience: 'student', generationPurpose: 'knowledge-teaching',
+    ...(graph ? { visualIntent: { representation: 'native-diagram', observationGoal: '观察判断与行动的关系', diagram: { topology: 'graph',
+      nodes: [{ id: 'read', label: '读取当前数量' }, { id: 'check', label: '检查目标条件' }], edges: [{ from: 'read', to: 'check', label: '比较' }] } } } : {}) };
+}
+
 describe('restored native display compatibility', () => {
+  it('composes native14 from source meanings without fixed reference coverage or inserted duplicate paragraphs', async () => {
+    const page = nativeVersionPage(false);
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({ elements: [{
+      ...text('现有2株，每轮增加3株，达到至少5株时停止；每轮依据当前数量判断。').elements[0],
+      sourceContentIds: ['display-group-1-statement', 'display-group-2-row-1'],
+    }] }));
+    const result = await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true, adoptedDisplayText: 'references-v1',
+      nativePromptVersion: 'v14', textMeasure: async input => ({ naturalWidth: 200, height: 48, lines: [input.text] }) }) as GeneratedSlideContent;
+    expect(call).toHaveBeenCalledOnce();
+    const [system, prompt] = call.mock.calls[0]!;
+    expect(system).toContain('restored-native-prompt-v14-whole-page-composition-and-visual-grounding');
+    expect(system).toContain('Accurately condense wording');
+    expect(system).toContain('Use editorial split panels for definition plus example');
+    expect(system).toContain('pale #F1F5F9/#F8FAFC/#EFF6FF content surfaces');
+    expect(system).toContain('Use native text elements for mixed emphasis, colors, or font sizes');
+    expect(system).not.toContain('sole factual display text');
+    expect(prompt).not.toContain('Required display-reference ids');
+    expect(result.elements).toHaveLength(1);
+    expect(result.contentBindings).toContainEqual({ sourceContentId: 'display-group-1-statement', elementId: 'body' });
+    expect(result.qualityDiagnostics ?? []).not.toContainEqual(expect.stringMatching(/Adopted display reference missing|Unbound native teaching text|Missing adopted display unit/u));
+  });
+
+  it('repairs a missing required native14 diagram once while preserving the valid teaching scope', async () => {
+    const page = nativeVersionPage(true), diagram = page.visualIntent!.diagram!;
+    let attempt = 0;
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify(++attempt === 1 ? {
+      elements: [{ ...text('当前数量2株，目标至少5株，每次补入3株。每轮读取当前数量，再比较目标条件。').elements[0],
+        top: 130, left: 50, width: 900, height: 370 }],
+    } : {
+      elements: [{ ...text('当前数量2株，目标至少5株，每次补入3株。每轮读取当前数量，再比较目标条件。').elements[0], left: 50, width: 400 }],
+      components: [{ type: 'diagram', id: 'kept-graph', left: 510, top: 140, width: 440, height: 280, ...diagram }],
+    }));
+    const result = await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true, adoptedDisplayText: 'references-v1',
+      nativePromptVersion: 'v14', textMeasure: async input => ({ naturalWidth: 100,
+        height: 2 * input.padding + input.fontSize * input.lineHeight, lines: [input.text] }) }) as GeneratedSlideContent;
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(call.mock.calls[1]![1]).toContain('One bounded visual correction');
+    expect(restoredSlideVisualDiagnostics(result, diagram), JSON.stringify(result.qualityDiagnostics)).toEqual([]);
+    expect(JSON.stringify(result.elements)).toContain('每轮读取当前数量');
+  });
+
+  it('retains the original usable native14 draft if one bounded visual repair also misses the diagram', async () => {
+    const page = nativeVersionPage(true);
+    const call = vi.fn(async () => JSON.stringify({ elements: [{
+      ...text('当前数量2株，目标至少5株，每次补入3株。每轮读取当前数量，再比较目标条件。').elements[0],
+      top: 130, left: 50, width: 900, height: 370,
+    }] }));
+    const result = await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true, adoptedDisplayText: 'references-v1',
+      nativePromptVersion: 'v14', textMeasure: async input => ({ naturalWidth: 100, height: 48, lines: [input.text] }) }) as GeneratedSlideContent;
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(result.elements.find(({ id }) => id === 'body')).toBeDefined();
+    expect(result.qualityDiagnostics).toContainEqual(expect.stringContaining('Required native diagram node missing: read'));
+    expect(result.qualityDiagnostics).toContainEqual(expect.stringContaining('retained the original usable draft'));
+  });
+
+  it('does not mistake invisible or merely narrated node names for executable diagram objects', () => {
+    const page = nativeVersionPage(true), diagram = page.visualIntent!.diagram!;
+    const content = { ...text('读取当前数量→检查目标条件'), contentBindings: [{ sourceContentId: 'diagram-node:read', elementId: 'missing' }] };
+    expect(restoredSlideVisualDiagnostics(content, diagram)).toHaveLength(3);
+    expect(restoredSlideVisualDiagnostics(content, undefined)).toEqual([]);
+    expect(restoredSlideVisualDiagnostics(content, undefined, { representation: 'mixed', observationGoal: '观察三种结构。' }))
+      .toContainEqual(expect.stringContaining('Required teaching visual missing'));
+  });
+  it.each([
+    [false, '77ef3917238478fed0e806ec841f8d34954c02be47787fc98b11455f474d62ac', '93faffca1485f2d3ddf7fdc74453eec3914cf577fcd586d44b4e6a5af739dea0'],
+    [true, '986687bff45efe40c830c469e4189050240e6e5c8404e1d2074c5d9dd8572384', '5f915bd60ffd787c599866522783d73f7576c900cfb92c93d352ede1f6ba0a9c'],
+  ] as const)('keeps complete native12 authored and prepared request bytes frozen (graph: %s)', async (graph, originalHash, preparedHash) => {
+    const call = vi.fn(async (_system: string, _prompt: string, _images?: Array<{ id: string; src: string }>) => JSON.stringify({ elements: [{
+      type: 'text', id: 'body', left: 60, top: 140, width: 400, height: 120, rotate: 0, contentRef: 'display-group-1-statement',
+      defaultFontName: 'Noto Sans SC', defaultColor: '#334155',
+    }] }));
+    await generateOpenMaicBaselineContent(nativeVersionPage(graph), call, { componentAuthoring: true, adoptedDisplayText: 'references-v1',
+      nativePromptVersion: 'v12', textMeasure: async input => ({ naturalWidth: 100, height: 48, lines: [input.text] }) });
+    expect(call).toHaveBeenCalledOnce();
+    const [system, prompt, images] = call.mock.calls[0]!;
+    const original = { system, prompt, ...(images ? { images } : {}) };
+    const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+    expect(digest(original)).toBe(originalHash);
+    expect(digest(prepareRestoredSlidePrompt(system, prompt))).toBe(preparedHash);
+    expect(system).toContain(`## ${ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION}`);
+  });
+
+  it('authors the native13 visual plan in one call while keeping every adopted field and canonical relation', async () => {
+    const page = nativeVersionPage(true), diagram = page.visualIntent!.diagram!;
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({
+      elements: [{ ...text('').elements[0], left: 50, top: 140, width: 900, height: 48, contentRef: 'display-group-1-statement' },
+        { ...text('').elements[0], id: 'condition', left: 50, top: 200, width: 900, height: 48, contentRef: 'display-group-2-row-1' }],
+      components: [{ type: 'diagram', left: 50, top: 280, width: 900, height: 220, ...diagram }],
+    }));
+    const result = await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true, adoptedDisplayText: 'references-v1',
+      nativePromptVersion: 'v13', textMeasure: async input => ({ naturalWidth: 100, height: 48, lines: [input.text] }) }) as GeneratedSlideContent;
+    expect(call).toHaveBeenCalledOnce();
+    const [system, prompt] = call.mock.calls[0]!, provider = prepareRestoredSlidePrompt(system, prompt);
+    expect(system).toContain(`## ${RESTORED_SLIDE_PROMPT_VERSION}`);
+    expect(provider.system).toContain('Display each complete adopted prose unit once');
+    expect(provider.system).toContain('does not reselect its teaching representation');
+    expect(result.relationshipPresentation!.regions[0]!.nodes).toEqual(diagram.nodes);
+    expect(result.relationshipPresentation!.regions[0]!.edges.map(({ from, to, label }) => ({ from, to, label }))).toEqual(diagram.edges);
+    const visible = JSON.stringify(result.elements);
+    expect(visible.split('当前数量2株，目标至少5株，每次补入3株。')).toHaveLength(2);
+    expect(visible.split('每轮读取当前数量，再比较目标条件。')).toHaveLength(2);
+    expect(result.qualityDiagnostics ?? []).not.toContainEqual(expect.stringContaining('Adopted display reference missing'));
+  });
+
+  it('keeps a valid diagram-only native13 page on the explicit empty reference catalog', async () => {
+    const page = { ...nativeVersionPage(true), displayGroups: [], keyPoints: [] } satisfies SceneOutline;
+    const diagram = page.visualIntent!.diagram!;
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({
+      elements: [{ ...text(page.title).elements[0], id: 'title', top: 50, height: 60, textType: 'title' }],
+      components: [{ type: 'diagram', left: 50, top: 160, width: 900, height: 300, ...diagram }],
+    }));
+    const result = await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true, adoptedDisplayText: 'references-v1',
+      nativePromptVersion: 'v13', textMeasure: async input => ({ naturalWidth: 100, height: 48, lines: [input.text] }) }) as GeneratedSlideContent;
+    expect(call).toHaveBeenCalledOnce();
+    const [system, prompt] = call.mock.calls[0]!;
+    expect(system).toContain(`## ${RESTORED_SLIDE_PROMPT_VERSION}`);
+    expect(system).not.toContain(`## ${LEGACY_RESTORED_SLIDE_PROMPT_VERSION}`);
+    expect(nativeContext(prompt).displayResponsibilities).toEqual([]);
+    expect(nativeContext(prompt).displayGroups).toEqual([]);
+    expect(nativeContext(prompt).displayGroupReferences).toEqual([]);
+    expect(result.relationshipPresentation!.regions[0]!.nodes).toEqual(diagram.nodes);
+    expect(result.relationshipPresentation!.regions[0]!.edges.map(({ from, to, label }) => ({ from, to, label }))).toEqual(diagram.edges);
+    expect(result.contentBindings).toContainEqual(expect.objectContaining({ sourceContentId: 'diagram-node:read' }));
+    expect(JSON.stringify(result.elements)).not.toContain(page.description);
+    expect(JSON.stringify(result.elements)).not.toContain('当前数量2株，目标至少5株，每次补入3株。');
+  });
+
+  it('keeps native12 empty-body pages on their original native7 literal contract', async () => {
+    const page = { ...nativeVersionPage(true), displayGroups: [], keyPoints: [] } satisfies SceneOutline;
+    const call = vi.fn(async (_system: string, _prompt: string) => JSON.stringify({ elements: [] }));
+    await generateOpenMaicBaselineContent(page, call, { componentAuthoring: true, adoptedDisplayText: 'references-v1',
+      nativePromptVersion: 'v12', textMeasure: async input => ({ naturalWidth: 100, height: 48, lines: [input.text] }) });
+    expect(call).toHaveBeenCalledOnce();
+    const [system, prompt] = call.mock.calls[0]!;
+    expect(system).toContain(`## ${LEGACY_RESTORED_SLIDE_PROMPT_VERSION}`);
+    expect(system).not.toContain(`## ${RESTORED_SLIDE_PROMPT_VERSION}`);
+    expect(system).toContain('Write literal rich text in the native slots');
+    expect(nativeContext(prompt)).not.toHaveProperty('displayGroupReferences');
+  });
+
+  it.each(['missing', 'empty-nodes', 'unknown-endpoint'] as const)('rejects an empty native13 prose catalog with a %s diagram before authoring', async (invalid) => {
+    const page = { ...nativeVersionPage(true), displayGroups: [], keyPoints: [] } satisfies SceneOutline;
+    if (invalid === 'missing') delete page.visualIntent;
+    else if (invalid === 'empty-nodes') page.visualIntent!.diagram!.nodes = [];
+    else page.visualIntent!.diagram!.edges = [{ from: 'read', to: 'not-an-adopted-node' }];
+    const call = vi.fn(async () => '{}');
+    await expect(generateOpenMaicBaselineContent(page, call, { componentAuthoring: true, adoptedDisplayText: 'references-v1', nativePromptVersion: 'v13' })).rejects.toThrow();
+    expect(call).not.toHaveBeenCalled();
+  });
   it('makes complete labeled conditions mandatory in native10 and binds their exact compiler-owned visible paragraphs', async () => {
     const groups: NonNullable<SceneOutline['displayGroups']> = [{ kind: 'statement', text: '先观察，再检查条件。' },
       { kind: 'labeled-rows', rows: [{ label: '判断标准', content: '不能结合，或者结合后不能延续，都符合条件。' },

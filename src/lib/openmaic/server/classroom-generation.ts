@@ -1,6 +1,8 @@
 import { isTeachingAnimationPolicy, isTeachingAnimationAuthoringVersion } from '../teaching-animation/policy';
 import { fingerprintStageAuthoringInput, type PreviousStageAuthoringPrompt } from '@/lib/course-generation/authoring-checkpoints';
 import { assignCourseQuizPoints } from '@/lib/openmaic/quiz/course-scoring';
+import { applyInteractionModeToOutlines } from '../generation/interaction-mode-policy';
+import { normalizeRetiredGuidedActions } from '../utils/speech-pause';
 import { bindTeachingManuscript, type TeachingManuscript } from '@/lib/course-design/teaching-manuscript';
 import { NATIVE_RENDER_REPAIR_POLICY, repairNativeRenderOnce, type NativeRenderRepairResult } from '../generation/native-render-repair';
 import { buildAssessmentContext, buildQuizNarrationContext, ASSESSMENT_DEPENDENCY_VERSION, type CompletedTeachingEvidence } from '@openmaic/lib/generation/assessment-dependencies';
@@ -56,7 +58,7 @@ import {
   withTeachingSlideGuidance,
   restoreTeachingSemanticElementIds,
 } from '@openmaic/lib/generation/teaching-narration';
-import { generateManuscriptVisualActions, MANUSCRIPT_VISUAL_ACTION_VERSION, PPT_ONLY_VISUAL_ACTION_VERSION, REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION, DEMONSTRATION_MANUSCRIPT_VISUAL_ACTION_VERSION, TEACHING_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_RESILIENT_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_SINGLE_PASS_ANIMATION_VISUAL_ACTION_VERSION } from '../generation/manuscript-visual-actions';
+import { generateManuscriptVisualActions, MANUSCRIPT_VISUAL_ACTION_VERSION, PPT_ONLY_VISUAL_ACTION_VERSION, REASONING_MANUSCRIPT_VISUAL_ACTION_VERSION, DEMONSTRATION_MANUSCRIPT_VISUAL_ACTION_VERSION, TEACHING_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_HTML_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_AUTHORED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_DESIGNED_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_RESILIENT_ANIMATION_VISUAL_ACTION_VERSION, TEACHING_SINGLE_PASS_ANIMATION_VISUAL_ACTION_VERSION, TEACHER_EXPLANATION_GUIDANCE_VERSION } from '../generation/manuscript-visual-actions';
 import { auditTeachingAnimationInBrowser } from '../teaching-animation/browser-audit';
 import { restoreTeachingAnimationResources, teachingAnimationFirstPassBudgetReference } from '../generation/manuscript-teaching-animations';
 import { planTeachingAnimations } from '../teaching-animation/timeline';
@@ -137,6 +139,8 @@ import {
   usesSemanticInteractivePresentationPolicy,
   type CourseGenerationPolicyPins,
   MAX_COURSE_STAGE_MODEL_REQUESTS,
+  PREVIOUS_CONTINUOUS_GENERATION_POLICY_VERSION,
+  usesTeacherExplanationGuidancePolicy,
 } from '@openmaic/lib/generation/course-generation-policy';
 import type {
   GeneratedInteractiveContent,
@@ -249,7 +253,16 @@ export interface GenerateClassroomInput extends CourseGenerationPolicyPins {
   agentMode?: 'default' | 'generate';
 }
 
-export function resolveManuscriptVisualActionVersion(input: Pick<GenerateClassroomInput, 'enableInteractiveWhiteboard' | 'whiteboardTeachingPolicy' | 'whiteboardDemonstrationPolicy' | 'teachingAnimationPolicy' | 'teachingAnimationAuthoringVersion'>): string {
+export function resolveManuscriptVisualActionVersion(input: Pick<GenerateClassroomInput, 'enableInteractiveWhiteboard' | 'whiteboardTeachingPolicy' | 'whiteboardDemonstrationPolicy' | 'teachingAnimationPolicy' | 'teachingAnimationAuthoringVersion' | 'generationPolicyVersion'>): string {
+  const historical = historicalManuscriptVisualActionVersion(input);
+  if (input.generationPolicyVersion && usesTeacherExplanationGuidancePolicy(input.generationPolicyVersion)) {
+    return `${historical}:continuous-lecture-process-guidance-v1:${TEACHER_EXPLANATION_GUIDANCE_VERSION}`;
+  }
+  return input.generationPolicyVersion === PREVIOUS_CONTINUOUS_GENERATION_POLICY_VERSION
+    ? `${historical}:continuous-lecture-process-guidance-v1` : historical;
+}
+
+function historicalManuscriptVisualActionVersion(input: Pick<GenerateClassroomInput, 'enableInteractiveWhiteboard' | 'whiteboardTeachingPolicy' | 'whiteboardDemonstrationPolicy' | 'teachingAnimationPolicy' | 'teachingAnimationAuthoringVersion' | 'generationPolicyVersion'>): string {
   const version = input.enableInteractiveWhiteboard === false ? PPT_ONLY_VISUAL_ACTION_VERSION
     : input.teachingAnimationPolicy === 'teaching-animation-v6' ? TEACHING_SINGLE_PASS_ANIMATION_VISUAL_ACTION_VERSION
     : input.teachingAnimationPolicy === 'teaching-animation-v5' ? TEACHING_RESILIENT_ANIMATION_VISUAL_ACTION_VERSION
@@ -289,7 +302,7 @@ export function textbookImagesForOutline(
 
 export function missingRequiredTextbookImageIds(
   content: GeneratedSlideContent,
-  images: readonly TextbookImageInput[],
+  images: readonly Pick<PdfImage, 'id' | 'src' | 'required'>[],
 ): string[] {
   const renderedSources = new Set(content.elements.flatMap((element) => (
     element.type === 'image' && typeof element.src === 'string' ? [element.src] : []
@@ -657,7 +670,8 @@ export function normalizeSceneOutlinesForGeneration(outlines?: SceneOutline[]): 
     const raw = outline as SceneOutline & Record<string, unknown>;
     const type = SCENE_OUTLINE_TYPES.has(raw.type) ? raw.type : 'slide';
     const title = typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : `Scene ${index + 1}`;
-    const displayGroups = normalizePageDisplayGroups(raw.displayGroups ?? raw.teachingBrief?.teachingPlan?.displayGroups);
+    const displayGroups = normalizePageDisplayGroups(raw.displayGroups ?? raw.teachingBrief?.teachingPlan?.displayGroups,
+      raw.visualIntent?.diagram ?? raw.teachingBrief?.teachingPlan?.visualRelationship?.diagram);
     return {
       ...raw,
       id: typeof raw.id === 'string' && raw.id ? raw.id : `scene-${index + 1}`,
@@ -1140,7 +1154,7 @@ async function generateClassroomInternal(
   const agentProfileThinking = resolveServerThinkingConfig(providerId, 'agent-profiles')
     ?? planningThinking;
   const searchThinking = resolveServerThinkingConfig(providerId, 'web-search-query-rewrite')
-    ?? planningThinking;
+    ?? classroomThinking;
   const executionBudget = resolveCourseExecutionBudgetOptions();
   const generationModelFingerprint = fingerprintGenerationValue({
     modelString,
@@ -1301,7 +1315,7 @@ async function generateClassroomInternal(
   const reasoningPolicy = input.whiteboardTeachingPolicy === 'reasoning-board-v1';
   const teachingAnimationPolicy = isTeachingAnimationPolicy(input.teachingAnimationPolicy);
   const isAnimationTeachingPage = (outline: SceneOutline) => usesFullPageTeachingAnimation(outline, input);
-  const visualActionVersion = resolveManuscriptVisualActionVersion(input);
+  const visualActionVersion = resolveManuscriptVisualActionVersion({ ...input, generationPolicyVersion });
   const requirements: UserRequirements = {
     ...(input.enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard: input.enableInteractiveWhiteboard } : {}),
     ...(input.whiteboardTeachingPolicy ? { whiteboardTeachingPolicy: input.whiteboardTeachingPolicy } : {}),
@@ -1311,6 +1325,7 @@ async function generateClassroomInternal(
     requirement,
     teachingSourceContext: input.teachingSourceContext,
     generationMode: input.generationMode,
+    generationPolicyVersion,
     pblProfile: input.pblProfile,
     pblTeachingActivities: input.pblTeachingActivities,
     pblActivityCatalog: input.pblActivityCatalog,
@@ -1419,14 +1434,15 @@ async function generateClassroomInternal(
     generatedOutlines = outlinesResult.data.outlines;
   }
   const courseTitle = input.courseTitle || generatedCourseTitle;
-  const baseOutlines = enforcePblOutlineContract(
+  const baseOutlines = applyInteractionModeToOutlines(enforcePblOutlineContract(
     preparedOutlines.length > 0
       ? preparedOutlines
       : confirmedOutlines.length > 0
         ? confirmedOutlines
         : generatedOutlines,
     requirements,
-  ).map((outline) => input.enableInteractiveWhiteboard === false ? withoutInteractiveWhiteboard(outline) : outline);
+  ), requirements).map((outline) => input.enableInteractiveWhiteboard === false ? withoutInteractiveWhiteboard(outline) : outline);
+  for (const outline of baseOutlines) for (const diagnostic of outline.qualityDiagnostics ?? []) recordQualityDiagnostic(`${outline.title}：${diagnostic}`);
   const courseLanguage = resolveCourseLanguagePolicy({
     explicitDirective: input.languageDirective,
     generatedDirective: generatedLanguageDirective,
@@ -2043,13 +2059,17 @@ async function generateClassroomInternal(
     quizPolicy: 'grounded-section-quiz-v17-bound-premises-and-shared-speech-budget',
     assessmentPolicy: 'predeclared-understanding-standard-v3',
   }];
+  // The interaction opt-in pin governs outline selection, not the bytes of a generic existing widget.
+  // Retain historical paid page identities; actual lecture/scene contracts are fingerprinted below.
+  const pageRequirements = { ...requirements };
+  delete pageRequirements.generationPolicyVersion;
   const pageFingerprint = (safeOutline: SceneOutline, actualTaughtContext = '', quizNarrationContext = '',
     progression = confirmedProgression,
     policies: PageAuthoringPolicies = currentPageAuthoringPolicies) => fingerprintGenerationValue({
         courseTitle: courseTitle ?? null,
         courseLanguage,
         languageDirective,
-        requirements,
+        requirements: pageRequirements,
         agents,
         progression: stableCourseProgression(progression),
         actualTaughtContext,
@@ -2768,17 +2788,22 @@ async function generateClassroomInternal(
         whiteboardRepairPolicy: teachingAnimationPolicy ? `${input.teachingAnimationPolicy}-local-repair` : 'reasoning-board-v1-local-repair' });
       // A bounded local repair is its own durable request. Reusing the initial
       // context would replay its saved draft or spend an already-started budget.
-      const repairAiCall: AICallFn | undefined = reasoningPolicy || teachingAnimationPolicy ? async (system, prompt, images) => {
+      const repairAiCall: AICallFn | undefined = manuscriptVisualActions || reasoningPolicy || teachingAnimationPolicy ? async (system, prompt, images) => {
+        const processRepair = system.includes('LOCAL_PPT_PROCESS_GUIDANCE_REPAIR');
+        const repairFingerprint = processRepair ? fingerprintGenerationValue({ actionInputFingerprint,
+          pptProcessGuidanceRepairPolicy: 'continuous-lecture-process-guidance-v1' }) : whiteboardRepairFingerprint;
+        const repairSource = processRepair ? 'scene-ppt-process-guidance-repair'
+          : teachingAnimationPolicy ? 'scene-teaching-animation-repair' : 'scene-whiteboard-repair';
         let repairContext: Awaited<ReturnType<typeof pageCallContext>>;
-        try { repairContext = await pageCallContext(index, 'actions', whiteboardRepairFingerprint, undefined,
+        try { repairContext = await pageCallContext(index, 'actions', repairFingerprint, undefined,
           { kind: 'local-repair', parentInputFingerprint: actionInputFingerprint }); }
         catch (error) { throw Object.assign(new Error(`Could not read the repair request state: ${error instanceof Error ? error.message : String(error)}`, { cause: error }), { code: 'LLM_REPAIR_CONTEXT_PERSISTENCE_FAILED', isRetryable: false }); }
         const call = withCourseGenerationAiCallContext(actionAiCall, { ...repairContext,
           purpose: 'repair',
-          onResponse: (response) => repairContext.onResponse({ ...response, source: teachingAnimationPolicy ? 'scene-teaching-animation-repair' : 'scene-whiteboard-repair' }),
+          onResponse: (response) => repairContext.onResponse({ ...response, source: repairSource }),
         });
-        return recordStageAuthoringResponse(call, safeOutline, 'actions', whiteboardRepairFingerprint,
-          teachingAnimationPolicy ? 'scene-teaching-animation-repair' : 'scene-whiteboard-repair', [], actionInputFingerprint)(system, prompt, images);
+        return recordStageAuthoringResponse(call, safeOutline, 'actions', repairFingerprint,
+          repairSource, [], actionInputFingerprint)(system, prompt, images);
       } : undefined;
       await reportPageStage(index, safeOutline.title, 'actions');
       const restoredActionsPayload = await loadStage('actions', actionInputFingerprint, completedActionFingerprints);
@@ -2830,6 +2855,7 @@ async function generateClassroomInternal(
           const compiled = manuscriptVisualActions
             ? await validateAuthoringResponse(safeOutline, 'actions', actionInputFingerprint,
                 () => generateManuscriptVisualActions({ outline: safeOutline, content: slideContent, narration: teachingNarration,
+                  ...(usesTeacherExplanationGuidancePolicy(generationPolicyVersion) ? { teacherExplanationGuidance: true } : {}),
                   enableInteractiveWhiteboard: input.enableInteractiveWhiteboard,
                   skipLocalRepair: options.firstAuthoringOnly,
                   aiCall: contextualActionAiCall, repairAiCall, teachingSourceContext: visualSourceContext, reasoningPolicy,
@@ -2917,6 +2943,7 @@ async function generateClassroomInternal(
           return generated;
         });
       }
+      actions = normalizeRetiredGuidedActions(actions, safeOutline.id);
       if (input.enableInteractiveWhiteboard === false) {
         actions = withoutInteractiveWhiteboard({ actions }).actions;
         adoptedToolPlan = adoptedToolPlan?.filter((plan) => plan.tool !== 'whiteboard');

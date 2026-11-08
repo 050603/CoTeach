@@ -3,7 +3,7 @@ import type { ThinkingConfig } from '@openmaic/lib/types/provider';
 import { buildPrompt as buildPackagedPrompt } from '../../../../packages/@openmaic/generation/src/prompts/loader';
 import { buildPrompt as buildAppPrompt } from '../prompts/loader';
 import { assertCourseContextCapacity, calculateCourseExecutionDurationMs, createCourseOutputBudget, resolveCourseExecutionBudgetOptions } from './course-output-budget';
-import { ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
+import { ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION } from './restored-slide-prompt';
 
 describe('course total context capacity preflight', () => {
   it('reserves unchanged output as well as input and message framing', () => {
@@ -37,9 +37,27 @@ describe('course request output budgets', () => {
       for (const length of [0, 1, 100, 992, 1024, 1025, 5000]) {
         const prompt = '原始资料'.repeat(length);
         const system = `native schema\n## PPT_RESTORED_NATIVE_4615\n## ${ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION}`;
-        for (const version of [ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION]) {
+        for (const version of [ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION]) {
           const current = system.replace(ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, version);
           expect(budget(current, prompt)).toBe(budget(system, prompt));
+        }
+      }
+    },
+  );
+
+  it.each([undefined, { mode: 'disabled' as const }, { mode: 'enabled' as const, budgetTokens: 40_000 }])(
+    'keeps native13 and native14 output and reasoning at least at the complete native12 allowance (%j)', thinking => {
+      for (const policyVersion of ['course-output-budget-v2', 'course-output-budget-v3'] as const) {
+        for (const modelOutputWindow of [undefined, 131072]) {
+          const budget = createCourseOutputBudget({ resource: 'slide', policyVersion, thinking, modelOutputWindow });
+          for (const length of [0, 1, 992, 1024, 5000]) {
+            const originalSystem = `complete native schema\n## PPT_RESTORED_NATIVE_4615\n## ${ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION}`;
+            for (const version of [ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION]) {
+              const currentSystem = originalSystem.replace(ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, version);
+              const prompt = '完整采用正文与可见图式条件。'.repeat(length);
+              expect(budget(currentSystem, prompt)).toBeGreaterThanOrEqual(budget(originalSystem, prompt));
+            }
+          }
         }
       }
     },

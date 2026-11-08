@@ -9,6 +9,29 @@ import {
 } from './activity-gate';
 
 describe('addStudentActivityPause', () => {
+  it('removes retired thinking controls without deducting their duration from page timing', () => {
+    const outline = { id: 'page', type: 'slide', timingPlan: { studentActivitySec: 10 } } as SceneOutline;
+    const spoken: Action = { id: 'explain', type: 'speech', text: '解释判断依据。' };
+    const controls = [
+      { id: 'thinking', type: 'speech', text: '', timelinePauseSec: 3, timelinePausePurpose: 'guided-thinking' },
+      { id: 'case', type: 'speech', text: '', timelinePauseSec: 5, timelinePausePurpose: 'case-observation' },
+    ] as unknown as Action[];
+    expect(addStudentActivityPause(outline, [spoken, ...controls])).toEqual([
+      spoken, expect.objectContaining({ timelinePauseSec: 10, timelinePausePurpose: 'learner-reflection' }),
+    ]);
+  });
+
+  it('retains the full explicit operation allocation after removing retired controls', () => {
+    const spoken: Action = { id: 'guide', type: 'speech', text: '比较给定条件，再操作。' };
+    const outline = { id: 'page', type: 'interactive', timingPlan: { studentActivitySec: 60 },
+      interactionPlan: { version: 'guided-operation-v1', estimatedOperationSec: 60, stages: [] },
+    } as unknown as SceneOutline;
+    const result = addStudentActivityPause(outline, [spoken,
+      { id: 'think', type: 'speech', text: '', timelinePauseSec: 3, timelinePausePurpose: 'guided-thinking' } as unknown as Action]);
+    expect(result).toEqual([spoken, expect.objectContaining({ activityPauseSec: 60, activityCompletionPolicy: 'explicit-completion' })]);
+    expect(normalizeStudentActivityPause(JSON.parse(JSON.stringify(result)))).toEqual(result);
+  });
+
   it('retains an explicit guided task wait even when the allocated operation duration is zero', () => {
     const outline = { type: 'interactive', timingPlan: { studentActivitySec: 0 },
       interactionPlan: { version: 'guided-operation-v1', initialVisibleTargetIds: ['task'],

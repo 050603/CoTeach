@@ -13,6 +13,7 @@ import type { LoadedPrompt, PromptId, PromptVariableDefaults, SnippetId } from '
 const DEFAULT_PROMPTS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
 const PROMPT_VARIABLE_DEFAULTS = {
+  'requirements-to-outlines-capabilities': { operationPlanning: true, legacyOperationPlanning: true, interactiveSceneCountGuidance: 'Limit to **1-2 interactive scenes per course** (they are resource-intensive)' },
   'pbl-actions': {
     projectSummary:
       '(No generated milestones are available; introduce the project topic without inventing any.)',

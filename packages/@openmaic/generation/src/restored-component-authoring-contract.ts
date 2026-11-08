@@ -10,10 +10,11 @@ const PREVIOUS_GRAPHICAL_ADVICE = '\nRELATIONSHIP_GRAPHICAL_PRESENTATION_V2: The
 
 const RELATIONSHIP_ADVICE = '\nRELATIONSHIP_GRAPHICAL_PRESENTATION_V3: The host preserves the exact graph as complete readable graphical structure: distinct rounded node cards, routed directional arrows, relation-label channels and explicit condition branches. The default is one complete static frame. Capacity must never introduce steps, hidden nodes or prose rows naming source, relation and target. Only presentationMode="teaching-steps" explicitly requests a teaching progression. Keep every node, condition, edge label, return and independent group. Fit the measured rectangle by selecting its orientation and page composition; a larger reserved region or planned page split is required when it does not fit.';
 type RelationshipAdvice = boolean | 'v1' | 'v2';
+type ReservedDiagramAllocation = { left: number; top: number; width: number; height: number };
 
-export function restoredComponentAuthoringContract(outline: Pick<SceneOutline, 'visualIntent' | 'presentationTypography'>, diagramAllocations: DiagramAllocation[] = [], legacyRelationshipAdvice: RelationshipAdvice = false, reservedAllocation?: { left: number; top: number; width: number; height: number },
+export function restoredComponentAuthoringContract(outline: Pick<SceneOutline, 'visualIntent' | 'presentationTypography'>, diagramAllocations: DiagramAllocation[] = [], legacyRelationshipAdvice: RelationshipAdvice = false, reservedAllocation?: ReservedDiagramAllocation,
   authoringContent?: readonly AuthoringContentItem[], textAllocations?: readonly AuthoringTextAllocation[],
-  requirements?: readonly AuthoringContentRequirement[]): { system: string; user: string } {
+  requirements?: readonly AuthoringContentRequirement[], wholePageAuthoring = false): { system: string; user: string } {
   const contract = {
     system: `## Optional first-draft measured components
 Keep the complete native slide design: editable elements, shapes, tables, charts, rich text emphasis, borders, accent bars, pictures and the authored page hierarchy. Return {"background":...,"elements":[...],"components":[...]}. Components are optional local helpers; do not replace the page with a flow layout or split it into continuation pages. Preserve a coherent teaching page, with concise visible evidence and deeper spoken reasoning in narration.
@@ -28,6 +29,10 @@ Components compile inside their allocated rectangles in this same first response
       ? `Return native editable elements with exactly one local diagram component for this authoritative relationship: ${JSON.stringify(outline.visualIntent.diagram)}\nMeasured feasible diagram rectangles for complete node and edge labels, before an optional selected annotation: ${JSON.stringify(diagramAllocations)}${reservedAllocation ? `. HOST_RESERVED_DIAGRAM_RECTANGLE: ${JSON.stringify(reservedAllocation)}. Emit the planned diagram at exactly this measured rectangle. Compose the title and other foreground content outside it; the remaining native page layout and visual styling are yours.` : '. Choose one complete width/height pair or a rectangle at least as wide AND as high as one pair. A smaller arbitrary rectangle will not fit. You choose its left/top and the rest of the native page layout. Keep left >= 50, top >= 50, left+width <= 950 and top+height <= 512.5; reserve the page title and keep unrelated foreground content outside the chosen rectangle. The diagram is one local region, not the whole-page layout.'}`
         + (legacyRelationshipAdvice === true ? '' : legacyRelationshipAdvice === 'v1' ? PREVIOUS_RELATIONSHIP_ADVICE : legacyRelationshipAdvice === 'v2' ? PREVIOUS_GRAPHICAL_ADVICE : RELATIONSHIP_ADVICE)
       : 'Return native editable elements, with optional local text or label components only where helpful. Preserve the page composition and rich text styles.',
+  };
+  if (wholePageAuthoring) return {
+    system: `${contract.system}\n\n## Whole-page source-grounded composition\nCompose the entire teaching page with literal rich text. Accurately condense or combine source points, preserving facts, quantities, conditions and real relationships. Choose visual groups and reading order from meaning; source IDs do not impose immutable wording, one box per item, or a reference-slot quota. Optional sourceContentIds on native text, shape.text and table cells may identify the sources of a paraphrase. Exact contentRef/paragraphRefs remain accepted for convenient unchanged quotations, but are not required. Use measured text dimensions as optional examples; measure the actual authored wording and font. Do not insert copied catalog paragraphs to satisfy missing reference coverage. Preserve the complete planned diagram and required media. The authoritative graph may be drawn once with native labeled shapes/text and correctly directed native lines, or once with the measured local diagram component. Never include both copies. The component's reserved rectangle applies when choosing that component; a complete native drawing belongs to your whole-page composition and must visibly retain every exact node, directed edge and relation label.`,
+    user: `${contract.user.replace('Return native editable elements with exactly one local diagram component for this authoritative relationship:', 'Return native editable elements with one complete native drawing or exactly one local diagram component for this authoritative relationship:')}${authoringContent?.length ? `\nOptional source provenance catalog (not immutable display slots): ${JSON.stringify(authoringContent)}${textAllocations?.length ? `\nOptional source text measurement examples: ${JSON.stringify(textAllocations)}` : ''}` : ''}`,
   };
   // Absence preserves the exact published native7 prompt. The new reference
   // contract extends actual native slots, without a whole-page layout grammar.
@@ -104,13 +109,17 @@ export function previousMeasuredDiagramPrefixPrompts(outline: Pick<SceneOutline,
  * extra allocation keys and duplicate contract paragraphs are rejected. */
 function publishedMeasuredDiagramPrompt(outline: Pick<SceneOutline, 'visualIntent'>, prompt: string, allowEmpty = false): {
   before: string; after: string; allocations: DiagramAllocation[]; legacyAdvice: RelationshipAdvice;
+  reservedAllocation?: ReservedDiagramAllocation;
 } | null {
   const diagram = outline.visualIntent?.diagram;
   if (!diagram) return null;
   const prefix = `Return native editable elements with exactly one local diagram component for this authoritative relationship: ${JSON.stringify(diagram)}\nMeasured feasible diagram rectangles for complete node and edge labels, before an optional selected annotation: `;
   const start = prompt.indexOf(prefix);
   if (start < 0 || prompt.indexOf(prefix, start + prefix.length) >= 0) return null;
-  const end = prompt.indexOf('. Choose one complete width/height pair', start + prefix.length);
+  const reservedMarker = '. HOST_RESERVED_DIAGRAM_RECTANGLE: ';
+  const reservedStart = prompt.indexOf(reservedMarker, start + prefix.length);
+  const freeStart = prompt.indexOf('. Choose one complete width/height pair', start + prefix.length);
+  const end = reservedStart >= 0 && (freeStart < 0 || reservedStart < freeStart) ? reservedStart : freeStart;
   if (end < 0) return null;
   let parsed: unknown;
   try { parsed = JSON.parse(prompt.slice(start + prefix.length, end)); } catch { return null; }
@@ -119,10 +128,27 @@ function publishedMeasuredDiagramPrompt(outline: Pick<SceneOutline, 'visualInten
     && Number.isFinite(value.width) && value.width > 0 && Number.isFinite(value.height) && value.height > 0)) return null;
   const allocations: DiagramAllocation[] = parsed;
   if (new Set(allocations.map(value => JSON.stringify(value))).size !== allocations.length) return null;
+  let reservedAllocation: ReservedDiagramAllocation | undefined;
+  if (end === reservedStart) {
+    const reservedEnd = prompt.indexOf('. Emit the planned diagram at exactly this measured rectangle.', end + reservedMarker.length);
+    if (reservedEnd < 0 || prompt.indexOf(reservedMarker, reservedStart + reservedMarker.length) >= 0) return null;
+    let reserved: unknown;
+    try { reserved = JSON.parse(prompt.slice(end + reservedMarker.length, reservedEnd)); } catch { return null; }
+    if (!reserved || typeof reserved !== 'object' || Array.isArray(reserved)
+      || Object.keys(reserved).length !== 4
+      || !['left', 'top', 'width', 'height'].every(key => key in reserved
+        && typeof (reserved as Record<string, unknown>)[key] === 'number'
+        && Number.isFinite((reserved as Record<string, unknown>)[key]))) return null;
+    const rectangle = reserved as ReservedDiagramAllocation;
+    if (rectangle.left < 50 || rectangle.top < 50 || rectangle.width <= 0 || rectangle.height <= 0
+      || rectangle.left + rectangle.width > 950 || rectangle.top + rectangle.height > 512.5
+      || !allocations.some(pair => pair.width === rectangle.width && pair.height === rectangle.height)) return null;
+    reservedAllocation = rectangle;
+  }
   for (const legacyAdvice of [false, 'v2', 'v1', true] as const) {
-    const contract = restoredComponentAuthoringContract(outline, allocations, legacyAdvice).user;
+    const contract = restoredComponentAuthoringContract(outline, allocations, legacyAdvice, reservedAllocation).user;
     if (prompt.slice(start, start + contract.length) !== contract) continue;
-    return { before: prompt.slice(0, start), after: prompt.slice(start + contract.length), allocations, legacyAdvice };
+    return { before: prompt.slice(0, start), after: prompt.slice(start + contract.length), allocations, legacyAdvice, reservedAllocation };
   }
   return null;
 }
@@ -140,6 +166,7 @@ export function isPreviousMeasuredDiagramPrompt(outline: Pick<SceneOutline, 'vis
   const current = publishedMeasuredDiagramPrompt(outline, currentPrompt, true);
   const previous = publishedMeasuredDiagramPrompt(outline, previousPrompt, true);
   return Boolean(current && previous && current.before === previous.before && current.after === previous.after
+    && Boolean(current.reservedAllocation) === Boolean(previous.reservedAllocation)
     && previous.allocations.every(old => current.allocations.some(now => old.width >= now.width && old.height >= now.height)));
 }
 
@@ -150,7 +177,8 @@ export function restorePublishedMeasuredDiagramPrompt(outline: Pick<SceneOutline
   currentPrompt: string, savedProviderPrompt: string): string | null {
   const current = publishedMeasuredDiagramPrompt(outline, currentPrompt, true);
   const saved = publishedMeasuredDiagramPrompt(outline, savedProviderPrompt, true);
-  if (!current || !saved || !saved.allocations.every(old =>
+  if (!current || !saved || Boolean(current.reservedAllocation) !== Boolean(saved.reservedAllocation)
+    || !saved.allocations.every(old =>
     current.allocations.some(now => old.width >= now.width && old.height >= now.height))) return null;
-  return current.before + restoredComponentAuthoringContract(outline, saved.allocations, saved.legacyAdvice).user + current.after;
+  return current.before + restoredComponentAuthoringContract(outline, saved.allocations, saved.legacyAdvice, saved.reservedAllocation).user + current.after;
 }

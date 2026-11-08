@@ -12,6 +12,7 @@ export {
 
 export const PROMPT_IDS = {
   REQUIREMENTS_TO_OUTLINES: 'requirements-to-outlines',
+  REQUIREMENTS_TO_OUTLINES_CAPABILITIES: 'requirements-to-outlines-capabilities',
   SLIDE_CONTENT: 'slide-content',
   QUIZ_CONTENT: 'quiz-content',
   SIMULATION_CONTENT: 'simulation-content',

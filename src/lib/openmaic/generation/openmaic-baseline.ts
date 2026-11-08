@@ -50,6 +50,7 @@ import type { FigureSequenceContract } from '@/lib/textbook/course-visual-bindin
 import { applyClassroomSlideContentPolicy, CLASSROOM_SLIDE_CONTENT_POLICY } from './classroom-slide-content-policy';
 import { generateRestoredSlideContent } from './restored-slide-authoring';
 import { resolveCourseGenerationMode } from './outline-prompt-plan';
+import { applyInteractionModeToOutlines, interactionModePrompt, isLectureOnlyMode, usesUpfrontInteractionPlanning, usesContinuousLecturePolicy } from './interaction-mode-policy';
 
 export const OPENMAIC_GENERATION_BASELINE = {
   release: 'v1.0.3',
@@ -140,13 +141,45 @@ function adaptRequirementsToOpenMaicBaseline(
       ? resolveCourseGenerationMode(requirements) === 'deep-interaction'
       : requirements.interactiveMode,
     taskEngineMode: requirements.taskEngineMode,
+    ...(isLectureOnlyMode(requirements) ? { lectureOnlyMode: true } : {}),
+    ...(usesUpfrontInteractionPlanning(requirements) ? { interactionPlanningMode: resolveCourseGenerationMode(requirements) === 'standard' ? 'lecture' as const : 'deep' as const } : {}),
   };
+}
+
+/** Retire only the archived guided wording on current lecture requests.
+ * Saved policies preserve the exact upstream prompt and request identity. */
+export function applyContinuousLectureOutlinePrompt(
+  requirements: UserRequirements,
+  prompts: { system: string; user: string },
+): { system: string; user: string } {
+  if (!usesContinuousLecturePolicy(requirements)) return prompts;
+  const policy = interactionModePrompt(requirements);
+  if (!policy) return prompts;
+  const system = prompts.system
+    .replace('Plan explanations, examples, visible demonstrations, concrete thinking questions and subsequent reasoning directly as lecture pages.',
+      'Plan complete continuous explanations, examples and visible demonstrations directly as lecture pages.')
+    .replace('A useful prediction or comparison question and a short thinking pause belong within the lecture; follow with the full reasoning.',
+      'Develop the full reasoning continuously after the case facts.')
+    .replace('natural-speed narration, brief thinking/observation, transitions and assessments',
+      'natural-speed narration, transitions and assessments')
+    .replace('a concrete thinking question followed by reasons, then assessment', 'continuous reasoning, then assessment');
+  const user = prompts.user
+    .replace('reserve brief thinking and observation time for concrete questions and demonstrations;',
+      'reserve time for complete visible demonstrations;')
+    .replace('Ask a useful prediction or comparison question, leave a short thinking pause, then explain the answer.',
+      'Explain the adopted case and reasoning continuously.');
+  return { system: `${system}\n\n${policy}`, user };
 }
 
 function applyOutlineInteractionMode(
   requirements: UserRequirements,
   prompts: { system: string; user: string },
 ): { system: string; user: string } {
+  const continuous = applyContinuousLectureOutlinePrompt(requirements, prompts);
+  if (continuous !== prompts) return continuous;
+  const lecturePrompt = usesUpfrontInteractionPlanning(requirements) ? '' : interactionModePrompt(requirements);
+  if (usesUpfrontInteractionPlanning(requirements) && resolveCourseGenerationMode(requirements) === 'standard') return prompts;
+  if (lecturePrompt) return { ...prompts, system: `${prompts.system}\n\n${lecturePrompt}` };
   if (resolveCourseGenerationMode(requirements) !== 'deep-interaction') return prompts;
   return {
     ...prompts,
@@ -232,7 +265,7 @@ export async function generateOpenMaicBaselineOutlines(
     data: {
       languageDirective: result.data.languageDirective,
       courseTitle: result.data.courseTitle,
-      outlines: result.data.outlines.map((outline) => ({
+      outlines: applyInteractionModeToOutlines(result.data.outlines.map((outline) => ({
         ...outline,
         ...(outline.quizConfig
           ? {
@@ -244,7 +277,7 @@ export async function generateOpenMaicBaselineOutlines(
               },
             }
           : {}),
-      })) as SceneOutline[],
+      })) as SceneOutline[], requirements),
     },
   };
 }

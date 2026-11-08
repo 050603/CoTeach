@@ -26,6 +26,7 @@
  */
 
 import { createOpenAI } from '@ai-sdk/openai';
+import { isOpenAIReasoningChatModel } from '@/lib/llm/openai-chat';
 import { registerModelProviderIdentity } from './model-provider-identity';
 import { shouldBypassProxy } from '@/lib/network/proxy-routing';
 import { createAzure } from '@ai-sdk/azure';
@@ -83,6 +84,18 @@ export const PROVIDERS: Record<ProviderId, ProviderConfig> = {
     requiresApiKey: true,
     icon: '/logos/openai.svg',
     models: [
+      ...[
+        { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol' },
+        { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra' },
+        { id: 'gpt-6-astra', name: 'GPT-6 Astra' },
+        { id: 'gpt-6-sol', name: 'GPT-6 Sol' },
+        { id: 'gpt-6-luna', name: 'GPT-6 Luna' },
+      ].map((model) => ({
+        ...model,
+        contextWindow: 1050000,
+        outputWindow: 128000,
+        capabilities: { streaming: true, tools: true, vision: true },
+      })),
       {
         id: 'gpt-5.6',
         name: 'GPT-5.6 Sol',
@@ -1667,6 +1680,7 @@ function shouldUseOpenAIResponsesApi(providerId: ProviderId, modelId: string): b
   if (providerId !== 'openai') return false;
 
   return (
+    /^gpt-6(?:[.-]|$)/.test(modelId) ||
     /^gpt-5\.\d+-pro(?:-|$)/.test(modelId) ||
     /^gpt-5\.6(?:-|$)/.test(modelId) ||
     /^gpt-5\.5(?:-|$)/.test(modelId) ||
@@ -1936,6 +1950,22 @@ export function getModel(config: ModelConfig): ModelWithInfo {
       model = shouldUseOpenAIResponsesApi(config.providerId, apiModelId)
         ? openai.responses(apiModelId)
         : openai.chat(apiModelId);
+      if (isOpenAIReasoningChatModel(apiModelId)) {
+        // The SDK's catalog can lag configured models (e.g. GPT-6). Use its
+        // reasoning adapter for token limits, sampling and developer messages.
+        model = wrapLanguageModel({
+          model: adaptLegacyLanguageModelFileData(model),
+          middleware: {
+            transformParams: async ({ params }) => ({
+              ...params,
+              providerOptions: {
+                ...params.providerOptions,
+                openai: { ...params.providerOptions?.openai, forceReasoning: true },
+              },
+            }),
+          },
+        });
+      }
       // OpenAI-compatible providers (e.g. DeepSeek, Qwen) stream reasoning
       // either as a separate `reasoning_content` field (normalized to an inline
       // <think> block by compatFetch) or as native inline <think>.

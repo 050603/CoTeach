@@ -10,7 +10,7 @@ import {
   courseGenerationLlmRequestClass,
   withCourseGenerationAiCallContext,
 } from './course-generation-ai-call';
-import { ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, prepareRestoredSlidePrompt, RESTORED_SLIDE_PROMPT_VERSION } from '../generation/restored-slide-prompt';
+import { ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, prepareRestoredSlidePrompt, RESTORED_SLIDE_PROMPT_VERSION } from '../generation/restored-slide-prompt';
 import { reportCourseGenerationTokenUsage, runWithCourseGenerationLlmContext } from '@/lib/course-generation/llm-concurrency';
 import * as concurrency from '@/lib/course-generation/llm-concurrency';
 import * as sharedQuota from '@/lib/course-generation/shared-provider-quota';
@@ -145,11 +145,11 @@ describe('course generation model admission class', () => {
 });
 
 describe('course generation model input', () => {
-  it.each([true, false])('sends smaller reversible native11 source records with native10 budget and actual prepared context for streaming=%s', async (streamResponse) => {
+  it.each([true, false].flatMap(streamResponse => [ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION].map(version => ({ streamResponse, version }))))('sends reversible source records with preserved native10 budget for %j', async ({ streamResponse, version }) => {
     mocks.call.mockReset().mockResolvedValue({ text: '{"elements":[]}' });
     mocks.stream.mockReset().mockResolvedValue('{"elements":[]}');
     const originalSystem = `native schema\n## PPT_RESTORED_NATIVE_4615\n## ${ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION}\nOriginal passages establish facts, quantities, negation, necessary conditions and real relationships.`;
-    const system = originalSystem.replace(ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION);
+    const system = originalSystem.replace(ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, version);
     const source = { revisionId: 'original-revision', sectionPath: ['完整原始来源位置'.repeat(100)], startLine: 17, endLine: 24 };
     const prompt = `## Current adopted teaching sources and page responsibilities\n${JSON.stringify({ originalTeachingSources: {
       catalog: { texts: { t: '只有条件成立，才可以给出结论。' }, sources: {

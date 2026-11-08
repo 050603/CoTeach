@@ -65,7 +65,7 @@ describe("code AI receipts", () => {
       return true;
     });
     const task = await beginCodeRequest(input);
-    if (!('fail' in task)) throw new Error('Expected active execution');
+    if (!('fail' in task) || typeof task.fail !== 'function') throw new Error('Expected active execution');
     const fallback = Response.json({ error: fallbackCode, message: "请作为新消息发送。", retryable: false }, { status: 503 });
     await task.fail(error, fallback);
     expect(mocks.fail).toHaveBeenCalledWith(expect.objectContaining({ error: expectedCode }));

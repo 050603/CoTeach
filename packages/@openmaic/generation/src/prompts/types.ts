@@ -5,6 +5,7 @@
 /** Prompt template identifier for generation-owned prompts. */
 export type PromptId =
   | 'requirements-to-outlines'
+  | 'requirements-to-outlines-capabilities'
   | 'slide-content'
   | 'quiz-content'
   | 'simulation-content'
@@ -20,6 +21,7 @@ export type PromptId =
 
 /** Snippets referenced by generation-owned prompt templates. */
 export type SnippetId =
+  | 'lecture-only-outline-policy'
   | 'json-output-rules'
   | 'slide-title-guidelines'
   | 'image-instructions'

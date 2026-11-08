@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import { SLIDE_VISUAL_AUTHORING_VERSION, SLIDE_VISUAL_LAYOUT_VERSION, SLIDE_VISUAL_PROJECTION_OPERATION } from '@/lib/openmaic/generation/slide-visual-projection';
 import { NATIVE_LECTURE_AUTHORING_VERSION, NATIVE_LECTURE_OPERATION } from '@/lib/openmaic/generation/slide-native-authoring';
@@ -7,7 +7,7 @@ import { fingerprintStageAuthoringInput, restoreAuthoringResponse } from './auth
 import { legacySlideVisualContentFingerprint, previousSlideVisualContentFingerprints, previousSlideVisualRequestFingerprints, previousStoredSlideVisualRequestFingerprints, slideVisualContentFingerprint, slideVisualRequestFingerprint, SLIDE_VISUAL_STRATEGY_VERSION, relationshipLayoutContentFingerprint } from './slide-visual-checkpoints';
 import { restoredComponentAuthoringContract } from '../../../packages/@openmaic/generation/src/restored-component-authoring-contract';
 import { RESTORED_SLIDE_OPERATION } from '@/lib/openmaic/generation/restored-slide-authoring';
-import { ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION } from '@/lib/openmaic/generation/restored-slide-prompt';
+import { ARCHIVED_COMPLETE_DISPLAY_SLIDE_PROMPT_VERSION, ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, ARCHIVED_INTERNED_SOURCE_SLIDE_PROMPT_VERSION, ARCHIVED_REFERENCE_SLIDE_PROMPT_VERSION, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION, RESTORED_SLIDE_PROMPT_VERSION } from '@/lib/openmaic/generation/restored-slide-prompt';
 import { prepareRestoredSlidePrompt } from '@/lib/openmaic/generation/restored-slide-prompt';
 
 const page: SceneOutline = { id: 'page', type: 'slide', title: '支架撤除', description: '', keyPoints: [], order: 0,
@@ -18,6 +18,86 @@ const page: SceneOutline = { id: 'page', type: 'slide', title: '支架撤除', d
   } };
 
 describe('PPT-only visual checkpoint identities', () => {
+  it('isolates whole-page native14 requests while retaining exact native13 saved identities', () => {
+    const outline: SceneOutline = { ...page, displayGroups: [{ kind: 'statement', text: '当前行动改变后续状态。' }] };
+    const historical = slideVisualContentFingerprint(outline, 'same-source', 'references-v1', 'v13');
+    const current = slideVisualContentFingerprint(outline, 'same-source', 'references-v1', 'v14');
+    expect(current).not.toBe(historical);
+    expect(historical).toBe(slideVisualContentFingerprint(outline, 'same-source', 'references-v1'));
+    expect(current).toBe(fingerprintGenerationValue({ pageInputFingerprint: 'same-source',
+      slideVisualStrategyVersion: SLIDE_VISUAL_STRATEGY_VERSION, adoptedDisplayText: 'references-v1',
+      nativePromptVersion: RESTORED_SLIDE_PROMPT_VERSION }));
+  });
+  it('reads the paid native13 host-reserved response by its complete old key without another model call', async () => {
+    const outline: SceneOutline = { ...page, visualIntent: { representation: 'native-diagram', observationGoal: '双方共同影响结果',
+      diagram: { topology: 'graph', nodes: [{ id: 'a', label: '主体甲' }, { id: 'b', label: '主体乙' }, { id: 'c', label: '共同结果' }],
+        edges: [{ from: 'a', to: 'b', label: '相互影响' }, { from: 'b', to: 'a', label: '相互影响' },
+          { from: 'a', to: 'c', label: '共同作用' }, { from: 'b', to: 'c', label: '共同作用' }] } } };
+    const system = `## ${RESTORED_SLIDE_OPERATION}\n## ${ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION}\n## Text Height Lookup Table\nold table\n## Output Format\noriginal schema`;
+    const wrap = (height: number) => `original evidence\n5. All TextElement \`height\` values must be selected from the quick reference table in the system prompt\n${restoredComponentAuthoringContract(outline,
+      [{ width: 900, height: 200 }, { width: 700, height: height - 40 }, { width: 600, height }, { width: 440, height }],
+      false, { left: 510, top: 126, width: 440, height }).user}\noriginal narration`;
+    const original = wrap(360), current = wrap(320), images = [{ id: 'adopted-image', src: '/original.png' }];
+    const oldRequest = slideVisualRequestFingerprint('source', system, original, images);
+    const saved = { schemaVersion: 1 as const, pageKey: outline.id, stage: 'content' as const,
+      outlineFingerprint: fingerprintSceneOutline(outline), modelFingerprint: 'model',
+      inputFingerprint: fingerprintStageAuthoringInput(outline, 'content', oldRequest),
+      source: 'scene-content', complete: true as const, text: 'original paid native response',
+      systemCharacters: system.length, promptCharacters: original.length, ...prepareRestoredSlidePrompt(system, original) };
+    const before = structuredClone(saved);
+    const candidates = (patch: Partial<typeof saved> = {}, source = 'source', sys = system, prompt = current,
+      attachments = images, model = 'model', candidate = outline) => previousStoredSlideVisualRequestFingerprints(
+      candidate, source, model, sys, prompt, [{ ...saved, ...patch }], attachments);
+    expect(candidates()).toEqual([oldRequest]);
+    const provider = vi.fn(async () => 'new model response');
+    const currentRequest = slideVisualRequestFingerprint('source', system, current, images);
+    let restored: string | null = null;
+    for (const fingerprint of [currentRequest, ...candidates()]) {
+      restored = restoreAuthoringResponse({ outline, stage: 'content', modelFingerprint: 'model',
+        inputFingerprint: fingerprintStageAuthoringInput(outline, 'content', fingerprint), checkpoint: saved });
+      if (restored !== null) break;
+    }
+    const result = restored ?? await provider();
+    expect(result).toBe(saved.text);
+    expect(provider).not.toHaveBeenCalled();
+    expect(saved).toEqual(before);
+    expect(candidates({}, 'changed-source')).toEqual([]);
+    expect(candidates({}, 'source', system + 'changed')).toEqual([]);
+    expect(candidates({}, 'source', system, current + 'changed narration')).toEqual([]);
+    expect(candidates({}, 'source', system, current, [{ ...images[0]!, src: '/changed.png' }])).toEqual([]);
+    expect(candidates({}, 'source', system, current, images, 'changed-model')).toEqual([]);
+    expect(candidates({}, 'source', system, current, images, 'model', { ...outline, keyPoints: ['changed teaching scope'] })).toEqual([]);
+    expect(candidates({ inputFingerprint: 'unissued-key' })).toEqual([]);
+    // Even geometrically valid altered metadata is not an issued request.
+    expect(candidates({ prompt: saved.prompt.replace('"left":510,"top":126', '"left":500,"top":126') })).toEqual([]);
+    expect(candidates({ prompt: saved.prompt.replace('"left":510,"top":126,"width":440,"height":360',
+      '"left":510,"top":126,"width":440,"height":350') })).toEqual([]);
+  });
+
+  it('separates native13 unfinished requests while retaining exact native12 content and response guards', () => {
+    const outline: SceneOutline = { ...page, displayGroups: [{ kind: 'statement', text: '当前行动改变后续状态。' }] };
+    const original = slideVisualContentFingerprint(outline, 'same-source', 'references-v1', 'v12');
+    const current = slideVisualContentFingerprint(outline, 'same-source', 'references-v1', 'v13');
+    expect(original).toBe(fingerprintGenerationValue({ pageInputFingerprint: 'same-source', slideVisualStrategyVersion: SLIDE_VISUAL_STRATEGY_VERSION,
+      adoptedDisplayText: 'references-v1', nativePromptVersion: ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION }));
+    expect(current).not.toBe(original);
+    const checkpoint = { schemaVersion: 1 as const, pageKey: outline.id, stage: 'content' as const,
+      outlineFingerprint: fingerprintSceneOutline(outline), modelFingerprint: 'original-model', inputFingerprint: original,
+      payload: { content: { elements: ['accepted-native12-content'] } } };
+    expect(restoreSceneStageCheckpoint({ outline, stage: 'content', modelFingerprint: 'original-model', inputFingerprint: original, checkpoint })).toBe(checkpoint.payload);
+    expect(restoreSceneStageCheckpoint({ outline, stage: 'content', modelFingerprint: 'original-model', inputFingerprint: current, checkpoint })).toBeNull();
+    const originalSystem = `## ${RESTORED_SLIDE_OPERATION}\n## ${ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION}`;
+    const currentSystem = originalSystem.replace(ARCHIVED_DOMAIN_PROFILE_SLIDE_PROMPT_VERSION, ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION);
+    const rawFingerprint = fingerprintStageAuthoringInput(outline, 'content', slideVisualRequestFingerprint(original, originalSystem, 'unchanged original sources'));
+    const raw = { schemaVersion: 1 as const, pageKey: outline.id, stage: 'content' as const,
+      outlineFingerprint: fingerprintSceneOutline(outline), modelFingerprint: 'original-model', inputFingerprint: rawFingerprint,
+      source: 'scene-content', text: 'paid native12 response', complete: true as const,
+      systemCharacters: originalSystem.length, promptCharacters: 'unchanged original sources'.length };
+    expect(restoreAuthoringResponse({ outline, stage: 'content', modelFingerprint: 'original-model', inputFingerprint: rawFingerprint, checkpoint: raw })).toBe(raw.text);
+    const newFingerprint = fingerprintStageAuthoringInput(outline, 'content', slideVisualRequestFingerprint(current, currentSystem, 'unchanged original sources'));
+    expect(restoreAuthoringResponse({ outline, stage: 'content', modelFingerprint: 'original-model', inputFingerprint: newFingerprint, checkpoint: raw })).toBeNull();
+  });
+
   it('keeps literal identities exact and separates adopted display references only where groups exist', () => {
     const original = fingerprintGenerationValue({ pageInputFingerprint: 'source', slideVisualStrategyVersion: SLIDE_VISUAL_STRATEGY_VERSION });
     expect(slideVisualContentFingerprint(page, 'source')).toBe(original);
@@ -27,7 +107,7 @@ describe('PPT-only visual checkpoint identities', () => {
     expect(slideVisualContentFingerprint(grouped, 'source', 'legacy-prose-v1')).toBe(original);
     expect(slideVisualContentFingerprint(grouped, 'source', 'references-v1')).toBe(fingerprintGenerationValue({
       pageInputFingerprint: 'source', slideVisualStrategyVersion: SLIDE_VISUAL_STRATEGY_VERSION,
-      adoptedDisplayText: 'references-v1', nativePromptVersion: RESTORED_SLIDE_PROMPT_VERSION,
+      adoptedDisplayText: 'references-v1', nativePromptVersion: ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION,
     }));
     expect(slideVisualContentFingerprint(grouped, 'source', 'references-v1', 'v8')).toBe(fingerprintGenerationValue({
       pageInputFingerprint: 'source', slideVisualStrategyVersion: SLIDE_VISUAL_STRATEGY_VERSION,
@@ -52,6 +132,30 @@ describe('PPT-only visual checkpoint identities', () => {
     } } };
     expect(slideVisualContentFingerprint(briefOnly, 'source', 'references-v1'))
       .toBe(slideVisualContentFingerprint(grouped, 'source', 'references-v1'));
+  });
+  it('gives only valid native13 diagram-only empty catalogs their own unfinished identity', () => {
+    const original = slideVisualContentFingerprint(page, 'source', 'legacy-prose-v1');
+    const outline: SceneOutline = { ...page, displayGroups: [], visualIntent: {
+      representation: 'native-diagram', observationGoal: '观察状态判断与行动的关系',
+      diagram: { topology: 'graph', nodes: [{ id: 'read', label: '读取当前状态' }, { id: 'check', label: '检查条件' }],
+        edges: [{ from: 'read', to: 'check', label: '比较' }] },
+    } };
+    const current = slideVisualContentFingerprint(outline, 'source', 'references-v1', 'v13');
+    expect(current).toBe(fingerprintGenerationValue({ pageInputFingerprint: 'source', slideVisualStrategyVersion: SLIDE_VISUAL_STRATEGY_VERSION,
+      adoptedDisplayText: 'references-v1', nativePromptVersion: ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION }));
+    expect(slideVisualContentFingerprint(outline, 'source', 'references-v1')).toBe(current);
+    expect(slideVisualContentFingerprint(outline, 'source', 'references-v1', 'v12')).toBe(original);
+    expect(slideVisualContentFingerprint(outline, 'source', 'legacy-prose-v1', 'v13')).toBe(original);
+    const undefinedCatalog = { ...outline };
+    delete undefinedCatalog.displayGroups;
+    expect(slideVisualContentFingerprint(undefinedCatalog, 'source', 'references-v1', 'v13')).toBe(original);
+    expect(slideVisualContentFingerprint({ ...outline, visualIntent: undefined }, 'source', 'references-v1', 'v13')).toBe(original);
+    const invalid = { ...outline, visualIntent: { ...outline.visualIntent!, diagram: { ...outline.visualIntent!.diagram!, nodes: [] } } };
+    expect(slideVisualContentFingerprint(invalid, 'source', 'references-v1', 'v13')).toBe(original);
+    const briefCatalog: SceneOutline = { ...undefinedCatalog, teachingBrief: { ...page.teachingBrief!, teachingPlan: {
+      ...page.teachingBrief!.teachingPlan!, displayGroups: [],
+    } } };
+    expect(slideVisualContentFingerprint(briefCatalog, 'source', 'references-v1', 'v13')).toBe(current);
   });
   it('versions only compiled relationship content while replaying the exact pre-alternative paid response', () => {
     const outline: SceneOutline = { ...page, visualIntent: { representation: 'native-diagram', observationGoal: '保留顺序',
@@ -95,7 +199,7 @@ describe('PPT-only visual checkpoint identities', () => {
   it('matches actual prepared provider metadata against the original unprepared request identity', () => {
     const outline: SceneOutline = { ...page, visualIntent: { representation: 'native-diagram', observationGoal: '状态关系',
       diagram: { topology: 'graph', nodes: [{ id: 'a', label: '读取状态' }, { id: 'b', label: '判断状态' }], edges: [{ from: 'a', to: 'b' }] } } };
-    const system = `## ${RESTORED_SLIDE_OPERATION}\n## ${RESTORED_SLIDE_PROMPT_VERSION}\n## Text Height Lookup Table\nold height table\n## Output Format\noriginal schema`;
+    const system = `## ${RESTORED_SLIDE_OPERATION}\n## ${ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION}\n## Text Height Lookup Table\nold height table\n## Output Format\noriginal schema`;
     const wrap = (height: number) => `complete source\n5. All TextElement \`height\` values must be selected from the quick reference table in the system prompt\n${restoredComponentAuthoringContract(outline, [{ width: 900, height }]).user}\nfull manuscript`;
     const oldPrompt = wrap(240), current = wrap(160), provider = prepareRestoredSlidePrompt(system, oldPrompt);
     expect(provider.system).not.toBe(system); expect(provider.prompt).not.toBe(oldPrompt);
@@ -172,7 +276,7 @@ describe('PPT-only visual checkpoint identities', () => {
   it('isolates optimized unfinished requests while keeping accepted content identity stable', () => {
     const contentInput = slideVisualContentFingerprint(page, 'unchanged-source');
     const legacy = `native instructions\n## ${RESTORED_SLIDE_OPERATION}`;
-    const optimized = `${legacy}\n## ${RESTORED_SLIDE_PROMPT_VERSION}`;
+    const optimized = `${legacy}\n## ${ARCHIVED_VISUAL_PLAN_SLIDE_PROMPT_VERSION}`;
     expect(slideVisualRequestFingerprint(contentInput, optimized, 'same-source-and-narration'))
       .not.toBe(slideVisualRequestFingerprint(contentInput, legacy, 'same-source-and-narration'));
     expect(slideVisualContentFingerprint(page, 'unchanged-source')).toBe(contentInput);

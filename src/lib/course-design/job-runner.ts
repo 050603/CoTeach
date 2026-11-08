@@ -1,3 +1,4 @@
+import { teachingInteractionCapabilities, usesUpfrontInteractionPlanning } from '@/lib/openmaic/generation/interaction-mode-policy';
 import { courseWorkerScheduler } from '@/lib/course-generation/worker-scheduler';
 import { createCourseGenerationUsageRecorder } from '@/lib/course-generation/usage-ledger';
 import type { ConfirmedPreparation } from "@/lib/collaborative-preparation/types";
@@ -16,7 +17,7 @@ import {
 } from "@/lib/llm/client";
 import { generateProjectSkeleton } from "@/lib/teaching-ai/support-engine";
 import { createCourseOutputBudget, resolveCourseExecutionBudgetOptions, COURSE_EXECUTION_BUDGET_VERSION } from "@/lib/openmaic/generation/course-output-budget";
-import { resolveCourseGenerationPolicyPins, adoptedDisplayTextForPolicy, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
+import { resolveCourseGenerationPolicyPins, adoptedDisplayTextForPolicy, usesConciseKnowledgeTopicNamingPolicy, type CourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { buildCourseGenerationInput } from "@/lib/teacher/course-generation-input";
 import { formatTeachingConstraintsForChinesePrompt } from "@/lib/openmaic/pedagogy/teaching-constraints";
 import { getCourse, updateCourse } from "@/lib/session/server-store";
@@ -1933,7 +1934,8 @@ export async function inferCourseSeed(
   let response = options.initialResponse;
   if (response === undefined) {
     try {
-      response = await callLLM(messages, { jsonMode: true, abortSignal: signal, maxTransientRetries: 0 });
+      response = await callLLM(messages, { jsonMode: true, abortSignal: signal, maxTransientRetries: 0,
+        thinkingScenario: "course-planning" });
     } catch (error) {
       if (error && typeof error === 'object' && 'rawResponse' in error
         && typeof error.rawResponse === 'string') {
@@ -2086,7 +2088,8 @@ export async function generatePositioningDetails(
         },
       }),
     },
-  ], { jsonMode: true, abortSignal: signal, maxTransientRetries: DURABLE_GENERATION_TRANSIENT_RETRIES });
+  ], { jsonMode: true, abortSignal: signal, maxTransientRetries: DURABLE_GENERATION_TRANSIENT_RETRIES,
+    thinkingScenario: "course-planning" });
   const fallback = parseLLMJson<Record<string, unknown>>(fallbackResponse);
   const rawProfile = fallback.learnerProfile && typeof fallback.learnerProfile === "object"
     ? fallback.learnerProfile as Record<string, unknown>
@@ -2248,7 +2251,8 @@ export async function generateProjectDesign(
         },
       }),
     },
-  ], { jsonMode: true, abortSignal: signal, maxTransientRetries: DURABLE_GENERATION_TRANSIENT_RETRIES });
+  ], { jsonMode: true, abortSignal: signal, maxTransientRetries: DURABLE_GENERATION_TRANSIENT_RETRIES,
+    thinkingScenario: "course-planning" });
   return applyProjectDesignPayload(course, parseLLMJson<unknown>(response));
 }
 
@@ -2559,6 +2563,7 @@ export function buildTeachingBlueprintInput(
       voiceId: speechTiming.voiceId, language: speechTiming.language },
     assessmentMode: request.assessmentMode ?? "adaptive",
     generationMode: request.generationMode ?? "standard",
+    generationPolicyVersion: resolveCourseGenerationPolicyPins(request, 'saved-job').generationPolicyVersion,
     resourceCapabilities: {
       imageGenerationEnabled: request.options?.enableImageGeneration === true,
       videoGenerationEnabled: request.options?.enableVideoGeneration === true,
@@ -2951,6 +2956,7 @@ async function generateNewSystemTeachingBlueprintOutlines(
   );
   try {
     const prepared = await prepareTeachingPageCapacity(outlines, {
+      nativeLectureAuthoring: true,
       adoptedDisplayText: adoptedDisplayTextForPolicy(resolveCourseGenerationPolicyPins(request, 'saved-job').generationPolicyVersion),
       nonPptOutlineIds: outlines.filter((page) => usesFullPageTeachingAnimation(page, {
         enableInteractiveWhiteboard: request.options?.enableInteractiveWhiteboard,
@@ -3838,6 +3844,9 @@ async function runNewSystemCourseDesign(
     const packageKnowledgePoints = request.confirmedPreparation ? preparationTeachingPoints(request.confirmedPreparation) : resourcePackageTeachingPoints(request.resourcePackage);
     const packageKnowledgeNames = new Set(packageKnowledgePoints.map((point) => point.name.trim()));
     const knowledgeContext = {
+      ...(usesConciseKnowledgeTopicNamingPolicy(resolveCourseGenerationPolicyPins(request, 'saved-job').generationPolicyVersion)
+        ? { sectionNamingPolicy: 'concise-knowledge-topics-v1' as const } : {}),
+      ...(usesUpfrontInteractionPlanning(resolveCourseGenerationPolicyPins(request, 'saved-job')) ? { teachingCapabilities: teachingInteractionCapabilities(request) } : {}),
       teacherRequiredKnowledgePoints: (course.content.teacherRequiredKnowledgePoints ?? [])
         .filter((name) => !packageKnowledgeNames.has(name.trim())),
       teacherKnowledgePoints: packageKnowledgePoints,

@@ -7,7 +7,7 @@ import type {
   ProjectGroup,
   WorkPlanItem,
 } from "@/lib/session/types";
-import { callLLM, parseLLMJson } from "@/lib/llm/client";
+import { callLLM, parseLLMJson, type LlmCallOptions } from "@/lib/llm/client";
 import { buildCourseStageRequirementsContext } from "@/lib/resource-package/course-requirements";
 import { confirmedCourseRubric } from "@/lib/evaluation/course-rubric";
 import { throwIfAborted } from "@/lib/openmaic/generation/generation-retry";
@@ -117,14 +117,14 @@ const teacherDashboardAdviceCache = new Map<string, TeacherDashboardAdviceCacheE
 async function callLLMForJson<T = unknown>(
   systemPrompt: string,
   userPrompt: string,
-  opts: { abortSignal?: AbortSignal } = {},
+  opts: Pick<LlmCallOptions, "abortSignal" | "thinkingScenario">,
 ): Promise<T> {
   const text = await callLLM(
     [
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt },
     ],
-    { jsonMode: true, abortSignal: opts.abortSignal },
+    { jsonMode: true, abortSignal: opts.abortSignal, thinkingScenario: opts.thinkingScenario },
   );
   return parseLLMJson<T>(text);
 }
@@ -241,7 +241,7 @@ ${tasks.map((t) => `- ${t.task}，进度 ${t.progress}%`).join("\n") || "（暂�
 3. evidence：列出诊断依据，引用学生实际填写的内容
 
 仅返回 JSON：{ "diagnosis": "string", "suggestions": ["string"], "evidence": ["string"] }`,
-    { abortSignal: opts.abortSignal },
+    { abortSignal: opts.abortSignal, thinkingScenario: "learning-assessment" },
   );
 
   if (llmResult && llmResult.diagnosis) {
@@ -313,7 +313,7 @@ ${documentText}
 3. evidence：列出诊断依据，引用文档实际内容
 
 仅返回 JSON：{ "diagnosis": "string", "suggestions": ["string"], "evidence": ["string"] }`,
-    { abortSignal: opts.abortSignal },
+    { abortSignal: opts.abortSignal, thinkingScenario: "learning-assessment" },
   );
 
   if (llmResult && llmResult.diagnosis) {
@@ -377,7 +377,7 @@ AI 支架记录：${aiSupports.length} 条（已采纳 ${aiSupports.filter((s) =
 3. evidence：列出建议依据，引用学生已有材料和过程记录
 
 仅返回 JSON：{ "diagnosis": "string", "suggestions": ["string"], "evidence": ["string"] }`,
-    { abortSignal: opts.abortSignal },
+    { abortSignal: opts.abortSignal, thinkingScenario: "learning-assessment" },
   );
 
   if (llmResult && llmResult.diagnosis) {
@@ -512,7 +512,7 @@ ${context}
   }>(
     stageSystemPrompt("reflection"),
     userPrompt,
-    { abortSignal: opts.abortSignal },
+    { abortSignal: opts.abortSignal, thinkingScenario: "learning-assessment" },
   );
 
   if (llmResult && llmResult.diagnosis) {
@@ -616,7 +616,7 @@ ${JSON.stringify(promptRows)}
   const llmResult = await callLLMForJson<unknown>(
     stageSystemPrompt("reflection"),
     userPrompt,
-    { abortSignal: opts.abortSignal },
+    { abortSignal: opts.abortSignal, thinkingScenario: "learning-assessment" },
   );
   const draft = normalizeReflectionSummaryDraft(llmResult, new Set(aliasByStudentId.values()));
   if (!draft) return invalidAiResult("班级反思摘要");
@@ -741,7 +741,7 @@ ${course.groups.map((g) => {
 4. supportCard：1-2 句具体的教师干预建议（如"建议教师先确认学生卡点：选题偏离；再要求其在 10 分钟内提交一个可检查的小证据"）
 
 仅返回 JSON：{ "groups": [{ "groupId": "string", "riskLevel": "high"|"medium"|"low", "reasons": ["string"], "evidence": ["string"], "supportCard": "string" }] }`,
-    { abortSignal: opts.abortSignal },
+    { abortSignal: opts.abortSignal, thinkingScenario: "ai-copilot" },
   ).then((llmResult) => {
     if (Array.isArray(llmResult?.groups)) {
       // 将 LLM 结果与本地个人项目兼容容器合并。
@@ -1048,7 +1048,7 @@ ${JSON.stringify(evidenceSnapshot)}
 7. 事实摘要由系统根据原始记录计算，你只生成 actions，不得自行判断是否有人提交、是否完成或是否缺少数据。
 
 仅返回 JSON：{ "actions": [{ "title": "string", "detail": "string", "kind": "offline-task"|"patrol"|"next-step", "scope": "class"|"group"|"individual", "studentIds": ["string"], "evidenceKey": "issue-1" }] }`,
-    { abortSignal: opts.abortSignal },
+    { abortSignal: opts.abortSignal, thinkingScenario: "ai-copilot" },
   ).then((result) => {
     if (!Array.isArray(result?.actions)) return invalidAiResult("教师侧栏实时建议");
     const actions = result.actions.flatMap((action, sourceIndex) => {
@@ -1151,7 +1151,7 @@ ${formatTeachingConstraintsForChinesePrompt(teachingConstraints)}
 必须把以上学生画像、课程目标与课时容量视为硬约束：不得假定学生掌握未列出的前置知识，不得把一个短课时课程扩张成完整学期内容，也不得用少量重复活动填充长课时。
 
 ${targetInstructions[targetPart]}`,
-    { abortSignal: opts.abortSignal },
+    { abortSignal: opts.abortSignal, thinkingScenario: "course-planning" },
   );
 
   const learningObjectiveOptions = normalizeObjectiveOptions(
@@ -1264,7 +1264,7 @@ ${groups.map((g) => {
 3. suggestedQuestions：2-3 个教师可在汇报时追问的问题
 
 仅返回 JSON：{ "groups": [{ "groupId": "string", "diagnosis": "string", "risks": ["string"], "suggestedQuestions": ["string"] }] }`,
-    { abortSignal: opts.abortSignal },
+    { abortSignal: opts.abortSignal, thinkingScenario: "learning-assessment" },
   );
 
   if (llmResult?.groups?.length) {
@@ -1408,7 +1408,7 @@ ${decisions.length
 9. 若某维度证据不足，明确说明“证据不足，无法判断”；不得评价教师负责的现场表达、答辩和课堂通用表现
 
 仅返回 JSON：{ "summary": "string", "dimensions": [{ "dimensionId": "string", "name": "string", "score": 80, "rationale": "string", "evidenceIds": ["真实ID"], "evidenceGaps": [] }], "evidenceIds": ["真实ID"], "evidenceGaps": [], "confidence": "medium", "highlights": ["string"], "improvements": ["string"] }`,
-    { abortSignal: opts.abortSignal },
+    { abortSignal: opts.abortSignal, thinkingScenario: "learning-assessment" },
   );
 
   if (llmResult?.summary) {
@@ -1537,7 +1537,7 @@ ${rubricDimensions
 5. 上传文件名不代表已读取其内容。只能依据上方实际正文与教师观察评分；存在证据缺口时须在对应 rationale 中明确说明，不得捏造作品细节或把使用 AI 的次数当作质量。
 
 仅返回 JSON：{ "dimensions": [{ "dimensionId": "string", "name": "string", "suggestedScore": 80, "rationale": "string" }], "overallComment": "string" }`,
-    { abortSignal: opts.abortSignal },
+    { abortSignal: opts.abortSignal, thinkingScenario: "learning-assessment" },
   );
 
   if (llmResult?.dimensions?.length && llmResult.overallComment) {
@@ -1637,7 +1637,7 @@ export async function suggestProjectDirections(input: {
 2. 每个方向包含：title（方向名称）、description（50-100 字描述）、suggestedForm（建议成果形式）、keyQuestions（2-3 个引导问题）
 
 仅返回 JSON：{ "directions": [{ "title": "string", "description": "string", "suggestedForm": "string", "keyQuestions": ["string"] }] }`,
-    { abortSignal: opts.abortSignal },
+    { abortSignal: opts.abortSignal, thinkingScenario: "classroom-interaction" },
   );
 
   if (llmResult?.directions?.length) {

@@ -132,6 +132,9 @@ export function buildPrompt(
 ): { system: string; user: string } | null {
   const prompt = loadPrompt(promptId);
   if (!prompt) return null;
+  if (promptId === 'pbl-course-capabilities' || promptId === 'task-engine-capabilities') {
+    variables = { operationPlanning: true, legacyOperationPlanning: true, ...variables };
+  }
 
   return {
     system: interpolateVariables(

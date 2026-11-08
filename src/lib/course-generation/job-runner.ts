@@ -90,7 +90,7 @@ import {
   runAdaptiveResourcePool,
 } from "@/lib/course-generation/adaptive-resource-pool";
 import type { AdaptivePreparedBranchResource, CourseContent, KnowledgePoint, LessonOutlineSection, OpenMaicSceneOutlineSnapshot, TeachingBlueprintPage } from "@/lib/session/types";
-import { buildAdaptiveBranchTeachingContext } from "./adaptive-teaching-context";
+import { buildAdaptiveBranchTeachingContext, buildAdaptiveBranchSceneOutline } from "./adaptive-teaching-context";
 import { ensureTeachingToolPlans } from "@/lib/openmaic/generation/teaching-tool-plan";
 import { TeachingPagePreflightError } from '@/lib/openmaic/generation/teaching-page-preflight';
 import {
@@ -1557,27 +1557,9 @@ export async function generateAdaptiveBranchResource(
 
   try {
     return await (async () => {
-      const teachingContext = buildAdaptiveBranchTeachingContext(course, branch, plan);
-      const sceneOutline: SceneOutline = ensureTeachingToolPlans([{
-        id: `adaptive-${branch.id}`,
-        type: branch.sceneType ?? "slide",
-        title: branch.title,
-        description: branch.objective,
-        keyPoints: branch.keyPoints,
-        teachingObjective: branch.objective,
-        estimatedDuration: branch.targetDurationSec,
-        targetDurationSec: branch.targetDurationSec,
-        order: 0,
-        stageKey: "ai-learning",
-        stageLabel: "知识讲授",
-        audience: "student",
-        generationPurpose: "knowledge-teaching",
-        detailKind: "knowledge-explanation",
-        knowledgePointIds: teachingContext.knowledgePoints.map((point) => point.id),
-        ttsPolicy: "target-duration",
-        resourceTypes: branch.sceneType === "interactive" ? ["interactive-demo"] : ["ppt"],
-        narrationMode: "embedded-segment",
-      }], teachingContext.teachingAnimationPolicy)[0];
+      const teachingContext = buildAdaptiveBranchTeachingContext(course, branch, plan, durable?.generationMode);
+      const sceneOutline = ensureTeachingToolPlans([buildAdaptiveBranchSceneOutline(branch, teachingContext)],
+        teachingContext.teachingAnimationPolicy)[0];
       const generated = await durable?.loadGenerated() ?? await generateClassroom({
         courseTitle: `${course.name} · ${branch.title}`,
         ...teachingContext,

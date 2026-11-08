@@ -7,6 +7,9 @@ import { createCourseGenerationAiCall } from './course-generation-ai-call';
 vi.mock('@/lib/llm/classroom-capacity', () => ({
   withClassroomAiCapacity: (fn: () => Promise<unknown>) => fn(),
 }));
+vi.mock('@/lib/course-generation/shared-provider-quota', () => ({
+  withScheduledProviderCall: (_request: unknown, run: () => unknown) => run(),
+}));
 
 type ImageRequestPart = {
   type: string;

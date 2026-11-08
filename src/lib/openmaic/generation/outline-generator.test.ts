@@ -6,7 +6,10 @@ import {
   inferQuizOutlineDurationSec,
 } from "./outline-generator";
 import { buildOpenMaicBaselineOutlinePrompt } from "./openmaic-baseline";
-import type { SceneOutline } from "@openmaic/lib/types/generation";
+import { DEFAULT_PBL_COURSE_CONFIG } from '@/lib/pbl-course-config';
+import { COURSE_GENERATION_POLICY_VERSION } from './course-generation-policy';
+import { interactionModePrompt } from './interaction-mode-policy';
+import type { SceneOutline, UserRequirements } from "@openmaic/lib/types/generation";
 
 const legacyPblOutline: SceneOutline = {
   id: "legacy-pbl",
@@ -23,6 +26,51 @@ const legacyPblOutline: SceneOutline = {
 };
 
 describe("PBL outline fallbacks", () => {
+  it.each(['pbl', 'task'] as const)('keeps continuous explanation at the actual %s host entry while saved requests retain their wording', async (planner) => {
+    const base: UserRequirements = { requirement: '完整讲清能源转换的原理与案例', generationMode: 'standard',
+      ...(planner === 'pbl' ? { pblProfile: { ...DEFAULT_PBL_COURSE_CONFIG, generationTemplate: 'pbl-six-stage' } } : { taskEngineMode: true }) };
+    const capture = async (generationPolicyVersion: UserRequirements['generationPolicyVersion']) => {
+      let captured = { system: '', user: '' };
+      const result = await generateSceneOutlinesFromRequirements({ ...base, generationPolicyVersion }, undefined, undefined, async (system, user) => {
+        captured = { system, user };
+        return JSON.stringify({ languageDirective: '中文', outlines: [{ id: 'case', type: 'slide', title: '能源转换',
+          description: '完整说明原理与可见示范', keyPoints: ['原理与案例'], order: 0 }] });
+      });
+      expect(result.success).toBe(true);
+      return captured;
+    };
+    const current = await capture(COURSE_GENERATION_POLICY_VERSION);
+    expect(current.system.endsWith(interactionModePrompt(base))).toBe(true);
+    expect(current.system).toContain('Do not add independent question segments, thinking or observation waits');
+    expect(current.system + current.user).not.toMatch(/concrete thinking question followed by reasons|short thinking pause belong|brief thinking\/observation|reserve brief thinking and observation time|leave a short thinking pause/);
+    const saved = await capture('course-first-pass-v53-upfront-capabilities-and-illustrated-cases');
+    for (const generationPolicyVersion of [
+      'course-first-pass-v54-case-image-state-consistency', 'course-first-pass-v55-relation-led-visual-teaching',
+      'course-first-pass-v56-background-case-provenance-and-inline-labels',
+    ] as const) expect(await capture(generationPolicyVersion)).toEqual(saved);
+    expect(saved.system).not.toContain('Do not add independent question segments');
+    expect(saved.system).toContain(planner === 'pbl' ? 'a concrete thinking question followed by reasons' : 'a short thinking pause belong within the lecture');
+  });
+
+  it.each([undefined, 'course-first-pass-v35-measured-section-pagination' as const])(
+    'applies the same interaction opt-in to the specialized batch planner (saved policy=%s)', async (generationPolicyVersion) => {
+      let calls = 0;
+      let system = '';
+      const result = await generateSceneOutlinesFromRequirements({ requirement: '案例分析', taskEngineMode: true,
+        generationMode: 'standard', generationPolicyVersion }, undefined, undefined, async (prompt) => {
+        calls += 1;
+        system = prompt;
+        return JSON.stringify({ languageDirective: '中文', outlines: [{ id: 'case', type: 'interactive', title: '案例分析',
+          description: '已给案例的背景、行动与观察结果。', keyPoints: ['原案例事实'], order: 0,
+          widgetType: 'simulation', widgetOutline: { concept: '比较' } }] });
+      });
+      expect(calls).toBe(1);
+      expect(result.success).toBe(true);
+      expect(result.data?.outlines[0]).toMatchObject({ type: generationPolicyVersion ? 'interactive' : 'slide',
+        description: '已给案例的背景、行动与观察结果。' });
+      expect(system.includes('teacher selected lecture mode before planning')).toBe(!generationPolicyVersion);
+    },
+  );
   it('keeps PPT guidance but removes model-authored boards when the teacher disables them', async () => {
     let capturedSystem = '';
     const result = await generateSceneOutlinesFromRequirements({ requirement: '讲解变量关系',

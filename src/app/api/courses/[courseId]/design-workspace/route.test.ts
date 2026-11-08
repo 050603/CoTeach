@@ -46,6 +46,7 @@ import { GET, PATCH } from "./route";
 import { runQueuedCourseGenerationToCompletion } from "@/lib/course-generation/job-runner";
 import { bindTeachingManuscript, teachingManuscripts } from "@/lib/course-design/teaching-manuscript";
 import { PPT_PAGE_PLANNING_VERSION } from "@/lib/course-design/ppt-page-planning-contract";
+import { teachingBlueprintToOutlines } from "@/lib/course-design/teaching-blueprint";
 
 function fixture(): Course {
   const course = createPblTemplateCourse("course-1", {
@@ -83,6 +84,36 @@ function spokenBlueprint(): TeachingBlueprint {
   };
 }
 
+function fullSpokenBlueprint(): TeachingBlueprint {
+  const blueprint = spokenBlueprint(), base = blueprint.sections[0]!;
+  blueprint.sections = [6, 7, 13, 10, 9].map((count, index) => {
+    const section = structuredClone(base), unitId = `unit-${index + 1}`;
+    section.id = `section-${index + 1}`;
+    section.order = index;
+    section.title = `旧小节名${index + 1}`;
+    section.teachingDurationSec = count * 120;
+    section.assessmentDurationSec = 180;
+    section.units[0]!.id = unitId;
+    section.understandingCriteria.supportingUnitIds = [unitId];
+    section.units[0]!.explanationNodes = Array.from({ length: count }, (_, pageIndex) => ({
+      ...structuredClone(base.units[0]!.explanationNodes![0]!), id: `node-${index + 1}-${pageIndex + 1}`,
+      content: `小节${index + 1}第${pageIndex + 1}页的原始讲稿。`,
+    }));
+    section.pages = Array.from({ length: count }, (_, pageIndex) => ({ ...structuredClone(base.pages[0]!),
+      id: `page-${index + 1}-${pageIndex + 1}`, title: `小节${index + 1}页面${pageIndex + 1}`, unitIds: [unitId],
+      introducesNodeIds: [`node-${index + 1}-${pageIndex + 1}`],
+      presentationItems: [{ text: '屏幕简述', nodeIds: [`node-${index + 1}-${pageIndex + 1}`], role: 'key-point' as const }],
+    }));
+    return section;
+  });
+  blueprint.budget.teachingDurationSec = 45 * 120;
+  blueprint.budget.assessmentDurationSec = 5 * 180;
+  blueprint.budget.totalDurationSec = blueprint.budget.teachingDurationSec + blueprint.budget.assessmentDurationSec;
+  blueprint.budget.teachingRatio = blueprint.budget.teachingDurationSec / blueprint.budget.totalDurationSec;
+  blueprint.budget.assessmentRatio = blueprint.budget.assessmentDurationSec / blueprint.budget.totalDurationSec;
+  return blueprint;
+}
+
 describe("course design workspace route", () => {
   let course: Course;
   beforeEach(() => {
@@ -99,6 +130,82 @@ describe("course design workspace route", () => {
       course = { ...updater(course), version: (course.version ?? 0) + 1 };
       return { courses: [course] };
     });
+  });
+
+  it('saves the full blueprint while preserving the selected eight-page test projection and existing classroom resources', async () => {
+    course.content.teachingBlueprint = fullSpokenBlueprint();
+    const full = teachingBlueprintToOutlines(course.content.teachingBlueprint, '中文');
+    const selected = full.filter(outline => outline.lectureSectionId === 'section-2');
+    expect(full).toHaveLength(50);
+    expect(selected).toHaveLength(8);
+    course.content._openmaicSceneOutlines = selected;
+    course.content._openmaicScenesCount = 8;
+    course.content.moduleTimingPlan = buildNewSystemTimingPlan(105);
+    course.content.classroomGenerationRun = { scope: 'test-lesson', status: 'completed', generatedAt: '2026-11-08T02:00:00.000Z',
+      generatedOutlineIds: selected.map(outline => outline.id), fullOutlineCount: 50,
+      enableInteractiveWhiteboard: false, teachingAnimationPolicy: 'teaching-animation-v5',
+      testLesson: { sectionId: 'section-2', sectionTitle: '旧小节名2', sceneOutlineIds: selected.map(outline => outline.id), durationSeconds: 1020 } };
+    const original = structuredClone(course), edited = structuredClone(course.content.teachingBlueprint);
+    edited.sections.forEach((section, index) => { section.title = `知识主题${index + 1}`; });
+    const response = await PATCH(new Request('http://localhost/api/courses/course-1/design-workspace', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'save', section: 'blueprint', expectedVersion: 10, data: edited }),
+    }), { params: Promise.resolve({ courseId: course.id }) });
+    expect(response.status).toBe(200);
+    expect(course.content.teachingBlueprint!.sections.map(section => section.title)).toEqual(edited.sections.map(section => section.title));
+    expect(course.content._openmaicSceneOutlines).toHaveLength(8);
+    expect(course.content._openmaicSceneOutlines!.every(outline => outline.lectureSectionId === 'section-2')).toBe(true);
+    expect(course.content._openmaicSceneOutlines!.map(outline => outline.id)).toEqual(selected.map(outline => outline.id));
+    expect(course.content._openmaicScenesCount).toBe(8);
+    expect(course.content.lessonOutline).toHaveLength(8);
+    expect(course.content.knowledgeLectureSections).toHaveLength(1);
+    expect(course.content.knowledgeLectureSections![0]).toMatchObject({ id: 'section-2', title: '知识主题2' });
+    expect(course.content.classroomGenerationRun).toEqual({ ...original.content.classroomGenerationRun,
+      fullOutlineCount: 50, testLesson: { ...original.content.classroomGenerationRun!.testLesson!, sectionTitle: '知识主题2',
+        sceneOutlineIds: selected.map(outline => outline.id) } });
+    expect(course.content.moduleTimingPlan).toEqual(original.content.moduleTimingPlan);
+    expect(course.content.knowledgePoints).toEqual(original.content.knowledgePoints);
+    expect(course.content.teachingBlueprint!.sections.map(section => section.units)).toEqual(original.content.teachingBlueprint!.sections.map(section => section.units));
+    expect(course.aiLearningClassroomId).toBe(original.aiLearningClassroomId);
+    expect(course.content._openmaicClassroomId).toBe(original.content._openmaicClassroomId);
+    expect(updatePersistedClassroomForEditing).not.toHaveBeenCalled();
+    expect(runQueuedCourseGenerationToCompletion).not.toHaveBeenCalled();
+  });
+
+  it('retains the full outline projection for a full-course run', async () => {
+    course.content.teachingBlueprint = fullSpokenBlueprint();
+    const full = teachingBlueprintToOutlines(course.content.teachingBlueprint, '中文');
+    course.content.classroomGenerationRun = { scope: 'full-course', status: 'completed',
+      generatedOutlineIds: full.map(outline => outline.id), fullOutlineCount: 49, generatedAt: '2026-11-08T02:00:00.000Z' };
+    const response = await PATCH(new Request('http://localhost/api/courses/course-1/design-workspace', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'save', section: 'blueprint', expectedVersion: 10, data: course.content.teachingBlueprint }),
+    }), { params: Promise.resolve({ courseId: course.id }) });
+    expect(response.status).toBe(200);
+    expect(course.content._openmaicSceneOutlines).toHaveLength(50);
+    expect(course.content.lessonOutline).toHaveLength(50);
+    expect(course.content.knowledgeLectureSections).toHaveLength(5);
+    expect(course.content.classroomGenerationRun).toMatchObject({ scope: 'full-course', status: 'completed', fullOutlineCount: 50,
+      generatedOutlineIds: full.map(outline => outline.id), generatedAt: '2026-11-08T02:00:00.000Z' });
+  });
+
+  it.each(['missing', 'unknown', 'empty'] as const)('rejects a test run with %s section identity without broadening its projection', async mode => {
+    course.content.teachingBlueprint = fullSpokenBlueprint();
+    course.content._openmaicSceneOutlines = teachingBlueprintToOutlines(course.content.teachingBlueprint, '中文')
+      .filter(outline => outline.lectureSectionId === 'section-2');
+    course.content.classroomGenerationRun = { scope: 'test-lesson', status: 'completed', fullOutlineCount: 50, generatedOutlineIds: [],
+      ...(mode === 'missing' ? {} : { testLesson: { sectionId: mode === 'empty' ? '' : 'not-a-section', sectionTitle: '旧小节',
+        sceneOutlineIds: course.content._openmaicSceneOutlines.map(outline => outline.id), durationSeconds: 1020 } }) };
+    const original = structuredClone(course);
+    const response = await PATCH(new Request('http://localhost/api/courses/course-1/design-workspace', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'save', section: 'blueprint', expectedVersion: 10, data: course.content.teachingBlueprint }),
+    }), { params: Promise.resolve({ courseId: course.id }) });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'TEST_LESSON_SCOPE_CONFLICT' });
+    expect(course).toEqual(original);
+    expect(updatePersistedClassroomForEditing).not.toHaveBeenCalled();
+    expect(runQueuedCourseGenerationToCompletion).not.toHaveBeenCalled();
   });
 
   it.each([true, false])("recomputes the content reserve when a teacher edits a marked timing plan (submitted marker: %s)", async (includeMarker) => {
