@@ -1,3 +1,4 @@
+import { DEFAULT_STUDENT_TIME_RESERVE_PERCENT, isValidStudentTimeReservePercent } from "@/lib/classroom/knowledge-lecture-budget";
 import { courseGenerationRecoveryCapability, recoverCourseGeneration, GenerationRecoveryError } from '@/lib/course-generation/recovery';
 import { newCourseTeachingAnimationPolicy } from '@/lib/course-generation/animation-rollout';
 import { resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
@@ -115,6 +116,7 @@ async function responseJob(job: Awaited<ReturnType<typeof designGenerationJobs.f
       assessmentMode: request.assessmentMode === "constructed-response"
         ? "constructed-response"
         : "adaptive",
+      ...(request.studentTimeReservePercent !== undefined ? { studentTimeReservePercent: request.studentTimeReservePercent } : {}),
       options: request.options ?? null,
       referenceMaterials: (request.referenceMaterials ?? []).filter((material) => ![...packageDocumentIds].some((id) => material.id === id || material.id.startsWith(`${id}:part-`))).map((material) => ({
         id: material.id,
@@ -233,10 +235,14 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       generationScope?: unknown;
       generationMode?: unknown;
       assessmentMode?: unknown;
+      studentTimeReservePercent?: unknown;
       options?: Partial<NonNullable<QuickDesignRequest["options"]>>;
       referenceIds?: unknown;
       textbookSelections?: unknown;
     } | null;
+    if (body?.studentTimeReservePercent !== undefined && !isValidStudentTimeReservePercent(body.studentTimeReservePercent)) {
+      return Response.json({ error: "INVALID_STUDENT_TIME_RESERVE", detail: "学生机动时间须为 0%–15% 之间的整数。" }, { status: 400 });
+    }
     const answers = body?.supplementalAnswers && typeof body.supplementalAnswers === "object"
       ? body.supplementalAnswers as Record<string, unknown> : {};
     const supplementalBrief = typeof answers.brief === "string" ? answers.brief.trim().slice(0, 4_000) : "";
@@ -331,6 +337,11 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
       } : resolveCourseGenerationPolicyPins()),
       systemMode: getOpenPblSystemMode(),
       teacherBrief,
+      ...(body?.studentTimeReservePercent !== undefined
+        ? { studentTimeReservePercent: body.studentTimeReservePercent as number }
+        : previousRequest
+          ? previousRequest.studentTimeReservePercent !== undefined ? { studentTimeReservePercent: previousRequest.studentTimeReservePercent } : {}
+          : { studentTimeReservePercent: DEFAULT_STUDENT_TIME_RESERVE_PERCENT }),
       ...(confirmedPreparation ? { confirmedPreparation } : {}),
       ...(resourcePackage ? { resourcePackage, supplementalAnswers: { brief: supplementalBrief || teacherBrief } } : {}),
       referenceMaterials,
@@ -369,6 +380,7 @@ export async function POST(request: NextRequest, context: { params: Promise<{ co
     // Server default changes never turn an unchanged teacher request into a
     // new purchase or discard the model identity of its saved responses.
     if (!isSameCourseDesignRequest(previousRequest, quickRequest)) {
+      if (body?.studentTimeReservePercent === undefined) quickRequest.studentTimeReservePercent = DEFAULT_STUDENT_TIME_RESERVE_PERCENT;
       quickRequest.generationModelString = findServerDefaultModelString();
       Object.assign(quickRequest, resolveCourseGenerationPolicyPins());
     }

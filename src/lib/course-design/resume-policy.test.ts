@@ -41,6 +41,17 @@ const validOutlines: SceneOutline[] = [
 ];
 
 describe("quick-design resume policy", () => {
+  it("keeps reserve choices in the durable request identity and preserves missing historical values", () => {
+    const legacy = { courseId: "course", teacherBrief: "同一来源" };
+    for (const percent of [0, 10, 15]) {
+      const selected = { ...legacy, studentTimeReservePercent: percent };
+      expect(isSameCourseDesignRequest(selected, structuredClone(selected))).toBe(true);
+      expect(isSameCourseDesignRequest(legacy, selected)).toBe(false);
+      expect(isSameCourseDesignRequest(selected, { ...selected, studentTimeReservePercent: percent === 0 ? 15 : 0 })).toBe(false);
+    }
+    expect(isSameCourseDesignRequest(legacy, structuredClone(legacy))).toBe(true);
+  });
+
   it('keeps missing saved pins equivalent to the exact previous contract and separates fresh contracts', () => {
     const legacy = { courseId: 'course', teacherBrief: '同一份确认来源' };
     const previous = { ...legacy, outputBudgetPolicy: 'course-output-budget-v2',

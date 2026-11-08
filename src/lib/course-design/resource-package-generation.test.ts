@@ -6,6 +6,11 @@ import { buildNewSystemAiDurationMessages, normalizeNewSystemAiDurationRecommend
 import { buildNewSystemTimingPlan, isNewSystemAiTimingPlan } from "@/lib/classroom/new-system-course";
 import { createClassroomTimingState, deriveClassroomTimingSnapshot, pauseClassroomTiming, reconcileClassroomTimingState, resolveCourseTimingMinutes } from "@/lib/classroom/timing";
 import { canResumeCourseDesignWithPackageState, isSameCourseDesignRequest } from "./resume-policy";
+import type { TeachingBlueprint } from '@/lib/session/types';
+import type { PersistedCourseGenerationRequest } from '@/lib/course-generation/job-runner';
+import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
+import { teachingBlueprintToOutlines } from './teaching-blueprint';
+import { COURSE_GENERATION_POLICY_VERSION } from '@/lib/openmaic/generation/course-generation-policy';
 
 const { modelCall } = vi.hoisted(() => ({ modelCall: vi.fn() }));
 vi.mock("@/lib/llm/client", () => ({ callLLM: modelCall, parseLLMJson: JSON.parse }));
@@ -24,7 +29,103 @@ function confirmedPackage(): CourseResourcePackage {
   return { schemaVersion: 1, id: "package-1", revision: 3, source: { id: "zip-1", fileName: "教学.zip", url: "/private/zip" }, documents: {}, draft, confirmedAt: "2026-09-12T00:00:00Z" };
 }
 
+function adoptedTestUpdate() {
+  const course = createPblTemplateCourse('course-1');
+  const blueprint: TeachingBlueprint = { schemaVersion: 3, inputFingerprint: 'confirmed-source', assessmentMode: 'adaptive',
+    createdAt: '2026-11-08', budget: { totalDurationSec: 360, teachingDurationSec: 240, learnerActivityDurationSec: 0,
+      assessmentDurationSec: 120, teachingRatio: 2 / 3, assessmentRatio: 1 / 3 },
+    sections: [1, 2].map((index) => ({ id: `s${index}`, contentMode: 'spoken', title: `第${index}节`, order: index - 1,
+      knowledgePointIds: ['kp-1'], learningObjective: '解释原理', assessmentFocus: ['原理'],
+      sharedContext: { learningPurpose: '解释原理', caseId: '', caseFacts: [], stableTerms: [], fixedWording: [], conceptBoundaries: [] },
+      understandingCriteria: { goals: ['解释原理'], answerEssentials: ['说明关系'], misconceptions: [], supportingUnitIds: [`unit-${index}`] },
+      teachingDurationSec: 120, learnerActivityDurationSec: 0, assessmentDurationSec: 60,
+      units: [{ id: `unit-${index}`, title: '讲解', knowledgePointIds: ['kp-1'], learningOutcome: '解释原理',
+        explanation: '解释', mechanism: '机制', workedExample: '示例', conditions: [], misconceptions: [],
+        sourceKind: 'course-source', evidenceQuotes: [], explanationNodes: [{ id: `node-${index}`, kind: 'concept',
+          content: index === 1 ? '已采用的新首节讲稿。' : '保留的第二节讲稿。', knowledgePointIds: ['kp-1'],
+          prerequisiteNodeIds: [], provenance: 'course-source', sourceBindings: [] }] }],
+      pages: [{ id: `s${index}-page`, title: index === 1 ? '已采用的新首节页面' : '保留的第二节页面', type: 'slide',
+        unitIds: [`unit-${index}`], knowledgePointIds: ['kp-1'], description: '说明原理', keyPoints: ['说明关系'],
+        teachingObjective: '解释原理', introducesNodeIds: [`node-${index}`],
+        presentationItems: [{ text: '说明关系', nodeIds: [`node-${index}`], role: 'key-point' }] }],
+    })) };
+  const full = teachingBlueprintToOutlines(blueprint, '中文'), selected = full.filter((page) => page.lectureSectionId === 's1');
+  const testLesson = { sectionId: 's1', sectionTitle: '第1节', sceneOutlineIds: selected.map((page) => page.id), durationSeconds: 180 };
+  course.aiLearningClassroomId = 'adopted-candidate';
+  Object.assign(course.content, { resourcePackage: confirmedPackage(), teachingBlueprint: blueprint, _openmaicSceneOutlines: selected,
+    classroomGenerationRun: { scope: 'test-lesson', status: 'completed', fullOutlineCount: 4,
+      generatedOutlineIds: selected.map((page) => page.id), testLesson },
+    designWorkspaceRevision: { schemaVersion: 1, revision: 3, updatedAt: '2026-11-08', pendingUpdates: [],
+      sections: { classroom: { status: 'ready', revision: 3, manuallyEdited: false, updatedAt: '2026-11-08' } } } });
+  const request = { courseId: course.id, courseTitle: '课程', requirement: '已确认要求', sceneOutlines: selected, languageDirective: '中文',
+    generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION, outputBudgetPolicy: 'course-output-budget-v2',
+    generationScope: 'test-lesson', fullSceneCount: 4, testLesson,
+    updateTarget: { baseClassroomId: 'original-classroom', baseDesignRevision: 2,
+      baseBlueprintFingerprint: fingerprintGenerationValue(blueprint), affectedSectionIds: ['s1'],
+      affectedOutlineIds: selected.map((page) => page.id) } } satisfies PersistedCourseGenerationRequest;
+  return { course, request, result: { id: 'adopted-candidate' }, full, selected };
+}
+
 describe("confirmed resource package generation", () => {
+  it('restores the full blueprint after an adopted test update and keeps the new first section', async () => {
+    const { restoreFullCourseOutlinesAfterTestUpdate } = await import('./job-runner');
+    const { course, request, result, full, selected } = adoptedTestUpdate();
+    expect(request.sceneOutlines).toHaveLength(2);
+    const restored = restoreFullCourseOutlinesAfterTestUpdate(course, request, result);
+    expect(restored).toEqual(full);
+    expect(restored!.slice(0, selected.length)).toEqual(selected);
+    expect(restored![0]!.title).toBe('已采用的新首节页面');
+  }, 15_000);
+
+  it.each(['blueprint', 'revision', 'target', 'classroom', 'count', 'pending', 'unadopted'] as const)
+    ('rejects the blueprint fallback when the adopted test %s identity differs', async (changed) => {
+      const { restoreFullCourseOutlinesAfterTestUpdate } = await import('./job-runner');
+      const { course, request, result } = adoptedTestUpdate();
+      if (changed === 'blueprint') course.content.teachingBlueprint!.sections[0]!.units[0]!.explanationNodes![0]!.content = '旧稿或另一个版本';
+      if (changed === 'revision') course.content.designWorkspaceRevision!.revision++;
+      if (changed === 'target') request.testLesson.sectionId = 's2';
+      if (changed === 'classroom') course.aiLearningClassroomId = 'other-classroom';
+      if (changed === 'count') request.fullSceneCount = 44;
+      if (changed === 'pending') course.content.designWorkspaceRevision!.pendingUpdates = [{ id: 'new-edit', source: 'blueprint',
+        target: 'classroom', reason: '新修改', affectedSectionIds: ['s1'], affectedOutlineIds: [], includesManualEdits: false, createdAt: '2026-11-08' }];
+      if (changed === 'unadopted') course.content.designWorkspaceRevision!.revision = 2;
+      expect(restoreFullCourseOutlinesAfterTestUpdate(course, request, result)).toBeNull();
+    });
+
+  it('promotes an adopted bounded test candidate through the existing full-course queue', async () => {
+    const { promoteTestLessonToFullCourse } = await import('./job-runner');
+    const { contentGenerationJobs, designGenerationJobs, resourcePackageJobs } = await import('@/lib/course-generation/job-storage');
+    const courseStore = await import('@/lib/session/server-store');
+    const { course, request, result, full } = adoptedTestUpdate();
+    const designJob = { id: 'design-1', courseId: course.id, status: 'completed', request: {
+      courseId: course.id, teacherBrief: '', generationScope: 'test-lesson', resourcePackage: course.content.resourcePackage,
+      generationModelString: 'original:model', generationContractVersion: 3 } };
+    const contentJob = { id: 'content-1', courseId: course.id, version: 12, status: 'completed', request, result };
+    const spies = [
+      vi.spyOn(designGenerationJobs, 'findUnique').mockResolvedValue(designJob as never),
+      vi.spyOn(resourcePackageJobs, 'findUnique').mockResolvedValue({ status: 'ready' } as never),
+      vi.spyOn(courseStore, 'getCourse').mockResolvedValue(course),
+      vi.spyOn(contentGenerationJobs, 'findUnique').mockResolvedValueOnce(contentJob as never)
+        .mockResolvedValueOnce(contentJob as never).mockResolvedValue({ ...contentJob, status: 'queued' } as never),
+      vi.spyOn(designGenerationJobs, 'update').mockResolvedValue(designJob as never),
+    ];
+    const save = vi.spyOn(courseStore, 'updateCourse').mockResolvedValue(undefined as never);
+    const enqueue = vi.spyOn(contentGenerationJobs, 'replace').mockResolvedValue({ ...contentJob, status: 'queued' } as never);
+    try {
+      await promoteTestLessonToFullCourse(course.id);
+      expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ checkpointPolicy: 'prepared-outlines',
+        data: expect.objectContaining({ request: expect.objectContaining({ generationScope: 'full-course', fullSceneCount: 4,
+          generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION, outputBudgetPolicy: 'course-output-budget-v2',
+          generationModelString: 'original:model', sceneOutlines: full.map((outline) => expect.objectContaining(outline)) }) }) }));
+      const updater = save.mock.calls[0]![1];
+      expect(updater(course).content._openmaicSceneOutlines![0]!.title).toBe('已采用的新首节页面');
+      expect(() => updater({ ...course, version: (course.version ?? 0) + 1 })).toThrow('课程在继续生成前已更新');
+      expect(modelCall).not.toHaveBeenCalled();
+    } finally {
+      [...spies, save, enqueue].forEach((spy) => spy.mockRestore());
+    }
+  }, 15_000);
+
   it("adds new teacher-input defaults after course time is known without changing historical courses", async () => {
     const { applyDefaultCourseGenerationStagePlan, buildKnowledgePlanningCapacity } = await import("./job-runner");
     const original = createPblTemplateCourse("teacher-input", { hours: 2.25 });
@@ -41,6 +142,17 @@ describe("confirmed resource package generation", () => {
     expect(original.stages).toHaveLength(5);
     expect(modelCall).not.toHaveBeenCalled();
   }, 15_000);
+
+  it.each([0, 10, 15])("uses the explicit %s percent reserve for upstream knowledge capacity", async (studentTimeReservePercent) => {
+    const { applyResourcePackageGenerationInput, buildKnowledgePlanningCapacity } = await import("./job-runner");
+    const course = applyResourcePackageGenerationInput(createPblTemplateCourse("reserve-capacity"), confirmedPackage());
+    const capacity = buildKnowledgePlanningCapacity({ courseHours: course.hours, stagePlan: course.content.stagePlan, studentTimeReservePercent });
+    expect(capacity.planningDurationMin).toBe(80 * (100 - studentTimeReservePercent) / 100);
+    expect(capacity.durationRangeMin).toBe(capacity.planningDurationMin);
+    expect(capacity.durationRangeMax).toBe(capacity.planningDurationMin);
+    expect(capacity.explanationAndActivityMin + capacity.assessmentReserveMin).toBe(capacity.planningDurationMin);
+    expect(modelCall).not.toHaveBeenCalled();
+  });
 
   it.each(["default", "explicit"] as const)("preserves an existing %s plan when preparing generation defaults", async (stageMode) => {
     const { applyDefaultCourseGenerationStagePlan } = await import("./job-runner");

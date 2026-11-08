@@ -9,7 +9,14 @@ export function usesContinuousLecturePolicy(requirements: Pick<InteractionRequir
     || requirements.generationPolicyVersion === 'course-first-pass-v57-continuous-lecture-and-whole-page-authoring'
     || requirements.generationPolicyVersion === 'course-first-pass-v58-teacher-explanation-and-guidance'
     || requirements.generationPolicyVersion === 'course-first-pass-v59-ppt-case-context-planning'
-    || requirements.generationPolicyVersion === 'course-first-pass-v60-concise-knowledge-topic-names';
+    || requirements.generationPolicyVersion === 'course-first-pass-v60-concise-knowledge-topic-names'
+    || requirements.generationPolicyVersion === 'course-first-pass-v61-topic-titles-and-teaching-arc'
+    || requirements.generationPolicyVersion === 'course-first-pass-v62-coherent-case-thread-and-explanation'
+    || requirements.generationPolicyVersion === 'course-first-pass-v63-goal-led-instructional-design'
+    || requirements.generationPolicyVersion === 'course-first-pass-v64-teacher-priority-textbook-progression'
+    || requirements.generationPolicyVersion === 'course-first-pass-v65-teacher-led-material-library'
+    || requirements.generationPolicyVersion === 'course-first-pass-v66-teacher-led-selection'
+    || requirements.generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding';
 }
 
 /** Direct calls are new requests. Durable legacy jobs resolve their saved pin
@@ -24,7 +31,14 @@ export function usesExplicitInteractionOptIn(requirements: Pick<InteractionRequi
     || requirements.generationPolicyVersion === 'course-first-pass-v57-continuous-lecture-and-whole-page-authoring'
     || requirements.generationPolicyVersion === 'course-first-pass-v58-teacher-explanation-and-guidance'
     || requirements.generationPolicyVersion === 'course-first-pass-v59-ppt-case-context-planning'
-    || requirements.generationPolicyVersion === 'course-first-pass-v60-concise-knowledge-topic-names';
+    || requirements.generationPolicyVersion === 'course-first-pass-v60-concise-knowledge-topic-names'
+    || requirements.generationPolicyVersion === 'course-first-pass-v61-topic-titles-and-teaching-arc'
+    || requirements.generationPolicyVersion === 'course-first-pass-v62-coherent-case-thread-and-explanation'
+    || requirements.generationPolicyVersion === 'course-first-pass-v63-goal-led-instructional-design'
+    || requirements.generationPolicyVersion === 'course-first-pass-v64-teacher-priority-textbook-progression'
+    || requirements.generationPolicyVersion === 'course-first-pass-v65-teacher-led-material-library'
+    || requirements.generationPolicyVersion === 'course-first-pass-v66-teacher-led-selection'
+    || requirements.generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding';
 }
 
 /** New authoring selects supported responsibilities before any outline exists. */
@@ -37,7 +51,14 @@ export function usesUpfrontInteractionPlanning(requirements: Pick<InteractionReq
     || requirements.generationPolicyVersion === 'course-first-pass-v57-continuous-lecture-and-whole-page-authoring'
     || requirements.generationPolicyVersion === 'course-first-pass-v58-teacher-explanation-and-guidance'
     || requirements.generationPolicyVersion === 'course-first-pass-v59-ppt-case-context-planning'
-    || requirements.generationPolicyVersion === 'course-first-pass-v60-concise-knowledge-topic-names';
+    || requirements.generationPolicyVersion === 'course-first-pass-v60-concise-knowledge-topic-names'
+    || requirements.generationPolicyVersion === 'course-first-pass-v61-topic-titles-and-teaching-arc'
+    || requirements.generationPolicyVersion === 'course-first-pass-v62-coherent-case-thread-and-explanation'
+    || requirements.generationPolicyVersion === 'course-first-pass-v63-goal-led-instructional-design'
+    || requirements.generationPolicyVersion === 'course-first-pass-v64-teacher-priority-textbook-progression'
+    || requirements.generationPolicyVersion === 'course-first-pass-v65-teacher-led-material-library'
+    || requirements.generationPolicyVersion === 'course-first-pass-v66-teacher-led-selection'
+    || requirements.generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding';
 }
 
 export function teachingInteractionCapabilities(requirements: InteractionRequirements) {
@@ -61,11 +82,32 @@ export function upfrontInteractionPlanningPrompt(requirements: InteractionRequir
     : '深度交互的上游教学合同：先保证完整知识、推理、具体案例与可见材料，再按实际学习价值决定是否安排学生操作。只有操纵、实验、编程或探索能增加理解时，才规划具有真实对象、可观察变化和明确任务的 interactive；没有固定数量或类型配额，也允许全部讲授。核心解释不得只藏在控件或回答反馈中。节末检测及白板、动画、图片分别按自身配置规划，不能用互动代替必要知识或占用额外时间。';
   const lecture = usesContinuousLecturePolicy(requirements)
     ? prompt.replace('具体问题后的思考停顿和', '连续解释和') : prompt;
+  // The current design prompt owns selection and pedagogy once. This shared
+  // capability fragment only constrains the execution mode.
+  if (requirements.generationPolicyVersion === 'course-first-pass-v66-teacher-led-selection'
+    || requirements.generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding') return lecture
+    .replace('知识范围、核心原理、案例事实、推理、操作方法及安全边界均完整保留',
+      '必教知识范围、核心原理、本次采用案例的必要事实、推理、操作方法及安全边界均完整保留')
+    .replace('先保证完整知识、推理、具体案例与可见材料', '先保证必教知识、完整推理、选定案例的解释与可见材料');
+  const textbookProgression = requirements.generationPolicyVersion === 'course-first-pass-v64-teacher-priority-textbook-progression';
+  const materialLibrary = requirements.generationPolicyVersion === 'course-first-pass-v65-teacher-led-material-library';
+  const goalLedLecture = materialLibrary || textbookProgression || requirements.generationPolicyVersion === 'course-first-pass-v63-goal-led-instructional-design'
+    ? `${lecture.replace('知识范围、核心原理、案例事实、推理、操作方法及安全边界均完整保留',
+      '必教知识范围、核心原理、本次采用案例的必要事实、推理、操作方法及安全边界均完整保留')
+      .replace('先保证完整知识、推理、具体案例与可见材料', '先保证必教知识、完整推理、选定案例的解释与可见材料')}\n${materialLibrary
+      ? '教师明确的目标、范围、讲授顺序、教法和任务优先。教材与参考资料是素材库，提供准确的定义、事实、概念边界和可参考的解释关联；系统根据课程目标、学情和可用时间自主编排讲授顺序、主次、深度与例子，不默认照教材目录或逐段复述。选定主情境后，用持续解释把当前概念、具体条件、行动与结果连起来，让学生跟得上推理；必要时才引入有独立解释价值的辅助例子，先说明切换目的并建立新对象、任务和条件，再回扣概念，不把每个概念拆成互不相干的例子。案例分析先具名呈现所需材料，不从未给出的数值或产品细节自动新增资料缺口审查目标。教师指定任务、关键定义、实际采用素材的必要事实与真实关系完整保留；选材不等于省略解释，教学假设不冒充来源事实。'
+      : textbookProgression ? '教师明确的目标、范围、讲授顺序、教法和任务优先；未指定顺序或教法时，默认沿实际采用教材的概念建立、解释与应用逻辑规划。按学情和可用内容时间分配重点、讲授深度与选材，保留必要前提和完整推理；案例分析先具名交代对象、问题、条件与判断依据，不从未给出的数值或产品细节自动新增资料缺口审查目标。教材来源事实与教师要求保持各自身份，教师指定任务、关键定义、已采用案例的必要事实与真实关系完整保留，教学假设不冒充来源事实。'
+      : '教师确认目标、学情与可用内容时间决定教学路径；教材提供可核查的概念、事实及边界，目录、段落和并列例子不自动成为逐项授课清单。可重组解释顺序并选取或改编必要教学情境；教师指定任务、关键定义、已采用案例的必要事实与真实关系完整保留，创设条件不冒充来源事实。'}`
+    : lecture;
   // Entry points resolve new requests to the latest pinned policy; an absent saved pin must not
   // silently replace an already purchased upstream planning prompt.
   if (requirements.generationPolicyVersion !== 'course-first-pass-v59-ppt-case-context-planning'
-    && requirements.generationPolicyVersion !== 'course-first-pass-v60-concise-knowledge-topic-names') return lecture;
-  return `${lecture}\n课程情境的页面职责：案例材料由PPT实际呈现。知识分组与小节安排时，识别已采用的较大或贯穿情境，把建立情境和后续分析所需的页面职责与时间一起纳入原预算；需要学生持续查看多个对象、目标、条件或样例时，后续页面规划安排清楚的情境呈现页，再展开分析，不把完整情境埋在讲稿或内部描述里。简短的辅助例子可与概念同页，不规定案例数、页数或固定栏目。跨页沿用同一案例事实和对象身份，每个分析页保留当前判断所需的条件与材料，不要求学生凭记忆补全。教材原图优先保留；启用图像生成且情境插图能帮助观察时，可通过既有图片规划表达对象、场景和动作，精确文字、数据与关系仍用原生PPT元素。插图不能代替必要案例事实，不以装饰增加图片，也不恢复案例专用白板、提问等待或额外生成阶段。`;
+    && requirements.generationPolicyVersion !== 'course-first-pass-v60-concise-knowledge-topic-names'
+    && requirements.generationPolicyVersion !== 'course-first-pass-v61-topic-titles-and-teaching-arc'
+    && requirements.generationPolicyVersion !== 'course-first-pass-v62-coherent-case-thread-and-explanation'
+    && requirements.generationPolicyVersion !== 'course-first-pass-v63-goal-led-instructional-design'
+    && !textbookProgression && !materialLibrary) return goalLedLecture;
+  return `${goalLedLecture}\n课程情境的页面职责：案例材料由PPT实际呈现。知识分组与小节安排时，识别已采用的较大或贯穿情境，把建立情境和后续分析所需的页面职责与时间一起纳入原预算；需要学生持续查看多个对象、目标、条件或样例时，后续页面规划安排清楚的情境呈现页，再展开分析，不把完整情境埋在讲稿或内部描述里。简短的辅助例子可与概念同页，不规定案例数、页数或固定栏目。跨页沿用同一案例事实和对象身份，每个分析页保留当前判断所需的条件与材料，不要求学生凭记忆补全。教材原图优先保留；启用图像生成且情境插图能帮助观察时，可通过既有图片规划表达对象、场景和动作，精确文字、数据与关系仍用原生PPT元素。插图不能代替必要案例事实，不以装饰增加图片，也不恢复案例专用白板、提问等待或额外生成阶段。`;
 }
 
 export function outlineInteractionPlanningVariables(requirements: InteractionRequirements) {

@@ -179,6 +179,7 @@ describe('precisely adopted classroom media access', () => {
           { result: { path: ['id'], equals: 'source-test' } },
           { result: { path: ['teacherClassroomId'], equals: 'source-test' } },
           { checkpoints: { some: { step: 'classroom-media-origin:source-test', state: { path: ['classroomId'], equals: 'source-test' } } } },
+          { checkpoints: { some: { step: { startsWith: 'page:' }, state: { path: ['scene', 'stageId'], equals: 'source-test' } } } },
           { checkpoints: { some: { step: 'course-finalization', OR: [
             { state: { path: ['generated', 'id'], equals: 'source-test' } },
             { state: { path: ['split', 'studentClassroomId'], equals: 'source-test' } },
@@ -199,5 +200,53 @@ describe('precisely adopted classroom media access', () => {
     expect(mocks.templates).not.toHaveBeenCalled();
     mocks.authenticate.mockResolvedValue({ response: new Response('Unauthorized', { status: 401 }) });
     expect((await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'speech-1.mp3']))?.status).toBe(401);
+  });
+
+  describe('generation preview exact media capability', () => {
+    let checkpoints: Array<{ state: unknown }>;
+    beforeEach(() => {
+      mocks.templates.mockResolvedValue([{ id: 'original-template', versions: [] }]);
+      checkpoints = [{ state: { pageKey: 'page-one', scene: {
+        id: 'scene-one', stageId: 'source-test', title: '生成预览页', type: 'slide',
+        stageKey: 'ai-learning', audience: 'student', generationPurpose: 'knowledge-teaching',
+        content: { type: 'slide', canvas: { elements: [{ id: 'image', type: 'image', src: '/api/openmaic/classroom-media/source-test/media/figure.png' }] } },
+        actions: [{ id: 'speech', type: 'speech', audioUrl: exact }],
+      } } }];
+      mocks.jobs.mockImplementation(async (args: { select: { checkpoints?: unknown } }) => args.select.checkpoints
+        ? [{ checkpoints }] : [{ targetId: 'original-template' }]);
+    });
+
+    it('serves new checkpoint audio and images only for the active job template owner, without exposing the source classroom or sibling files', async () => {
+      const response = await mediaGET(request(), { params: Promise.resolve({ classroomId: 'source-test', path: ['audio', 'speech-1.mp3'] }) });
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('persisted-audio');
+      expect(await authorizeClassroomMediaRead(request(), 'source-test', ['media', 'figure.png'])).toBeNull();
+      expect((await authorizeLegacyClassroomRead(request(), 'source-test'))?.status).toBe(403);
+      expect((await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'private.mp3']))?.status).toBe(403);
+      expect(mocks.readFile).not.toHaveBeenCalled();
+      expect(mocks.jobs).toHaveBeenCalledWith({ where: {
+        targetType: 'CLASSROOM_TEMPLATE', jobType: 'COURSE_CONTENT', targetId: { in: ['original-template'] },
+        checkpoints: { some: { step: { startsWith: 'page:' }, state: { path: ['scene', 'stageId'], equals: 'source-test' } } },
+      }, select: { checkpoints: { where: { step: { startsWith: 'page:' }, state: { path: ['scene', 'stageId'], equals: 'source-test' } }, select: { state: true } } } });
+      mocks.templates.mockResolvedValue([]);
+      expect((await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'speech-1.mp3']))?.status).toBe(403);
+    });
+
+    it.each(['teacher-only', 'narration-only', 'malformed-page'])('does not treat %s checkpoint data as a visible media reference', async condition => {
+      const saved = checkpoints[0].state as { pageKey?: string; scene: { audience: string; content: unknown; actions: unknown[] } };
+      if (condition === 'teacher-only') saved.scene.audience = 'teacher';
+      if (condition === 'narration-only') { saved.scene.actions = [{ type: 'speech', text: exact }]; saved.scene.content = { type: 'slide', canvas: { elements: [] } }; }
+      if (condition === 'malformed-page') delete saved.pageKey;
+      expect((await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'speech-1.mp3']))?.status).toBe(403);
+    });
+
+    it.each(['student', 'foreign-teacher'])('denies %s access to draft checkpoint references', async identity => {
+      if (identity === 'student') {
+        mocks.authenticate.mockResolvedValue({ claims: { sub: 'student', role: 'student', sv: 1 } });
+        mocks.user.mockResolvedValue({ id: 'student', role: 'STUDENT', status: 'ACTIVE', sessionVersion: 1 });
+      } else mocks.sourceTemplates.mockResolvedValue([{ ownerId: 'other-owner' }]);
+      expect((await authorizeClassroomMediaRead(request(), 'source-test', ['audio', 'speech-1.mp3']))?.status).toBe(403);
+      expect(mocks.jobs.mock.calls.every(([args]) => !args.select.checkpoints)).toBe(true);
+    });
   });
 });

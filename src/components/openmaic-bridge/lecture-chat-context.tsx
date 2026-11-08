@@ -5,7 +5,7 @@ import type { Scene } from '@openmaic/lib/types/stage';
 import type { LectureChatPage } from '@/lib/courses/lecture-chat-types';
 import { MAX_LECTURE_REFERENCES } from '@/lib/courses/lecture-chat-references';
 
-export type LectureChatScope = { courseId: string; classroomId: string; studentId: string; readOnly?: boolean };
+export type LectureChatScope = { courseId: string; classroomId: string; studentId: string; readOnly?: boolean; teacherPreview?: boolean };
 const LectureChatContext = createContext<LectureChatScope | null>(null);
 
 export type LectureChatSelection = {
@@ -23,7 +23,7 @@ export type LectureChatSelection = {
 const LectureChatSelectionContext = createContext<LectureChatSelection | null>(null);
 
 export function LectureChatProvider({ children, scope }: { children: ReactNode; scope: LectureChatScope | null }) {
-  const scopeKey = scope ? JSON.stringify([scope.studentId, scope.courseId, scope.classroomId, !!scope.readOnly]) : 'off';
+  const scopeKey = scope ? JSON.stringify([scope.studentId, scope.courseId, scope.classroomId, !!scope.readOnly, !!scope.teacherPreview]) : 'off';
   return <LectureChatContext.Provider value={scope}>
     <SelectionProvider key={scopeKey} enabled={!!scope && !scope.readOnly}>{children}</SelectionProvider>
   </LectureChatContext.Provider>;

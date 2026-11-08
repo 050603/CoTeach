@@ -89,7 +89,7 @@ import {
   ADAPTIVE_RESOURCE_CONCURRENCY,
   runAdaptiveResourcePool,
 } from "@/lib/course-generation/adaptive-resource-pool";
-import type { AdaptivePreparedBranchResource, CourseContent, KnowledgePoint, LessonOutlineSection, OpenMaicSceneOutlineSnapshot, TeachingBlueprintPage } from "@/lib/session/types";
+import type { AdaptivePreparedBranchResource, Course, CourseContent, KnowledgePoint, LessonOutlineSection, OpenMaicSceneOutlineSnapshot, TeachingBlueprintPage } from "@/lib/session/types";
 import { buildAdaptiveBranchTeachingContext, buildAdaptiveBranchSceneOutline } from "./adaptive-teaching-context";
 import { ensureTeachingToolPlans } from "@/lib/openmaic/generation/teaching-tool-plan";
 import { TeachingPagePreflightError } from '@/lib/openmaic/generation/teaching-page-preflight';
@@ -1229,11 +1229,46 @@ export type PersistedCourseGenerationRequest = GenerateClassroomInput & {
     baseDesignRevision: number;
     baseClassroomId: string;
     baseClassroomRevision?: number;
+    baseBlueprintFingerprint?: string;
     baseSourceFingerprint?: string;
     affectedSectionIds: string[];
     affectedOutlineIds: string[];
   };
 };
+
+/** A bounded update owns separate files while retries keep the same destination. */
+export function courseGenerationResourceClassroomId(jobId: string,
+  request: PersistedCourseGenerationRequest, sourceEvidence: unknown): string {
+  return `gen-${fingerprintGenerationValue({ jobId,
+    preparationIdentity: request.preparationIdentity, resourcePackageIdentity: request.resourcePackageIdentity,
+    model: request.generationModelString, sourceEvidence,
+    ...(request.updateTarget ? { updateTarget: request.updateTarget,
+      authoringRequestId: request.authoringRequestId } : {}),
+  }).slice(0, 20)}`;
+}
+
+/** A test update carries the full-course count but executes only its adopted section. */
+export function testLessonGenerationEnvelopeSceneCount(request: PersistedCourseGenerationRequest,
+  course: Course, outlines: readonly SceneOutline[]): number | undefined {
+  if (request.generationScope !== 'test-lesson' || !request.updateTarget) return request.fullSceneCount;
+  const update = request.updateTarget, run = course.content.classroomGenerationRun;
+  const target = request.testLesson;
+  if (run?.scope !== 'test-lesson' || !target || run.status !== 'completed'
+    || fingerprintGenerationValue(target) !== fingerprintGenerationValue(run.testLesson)
+    || request.fullSceneCount !== run.fullOutlineCount
+    || update.baseDesignRevision !== course.content.designWorkspaceRevision?.revision
+    || update.baseClassroomId !== (course.aiLearningClassroomId || course.content._openmaicClassroomId)
+    || !update.baseBlueprintFingerprint
+    || update.baseBlueprintFingerprint !== fingerprintGenerationValue(course.content.teachingBlueprint)
+    || !update.affectedSectionIds.length || update.affectedSectionIds.some((id) => id !== target.sectionId)
+    || update.affectedOutlineIds.length !== target.sceneOutlineIds.length
+    || update.affectedOutlineIds.some((id) => !target.sceneOutlineIds.includes(id))
+    || outlines.some((outline) => outline.lectureSectionId !== target.sectionId
+      || !isOutlineWithinSourceSelection(outline, new Set(target.sceneOutlineIds)))) {
+    throw new Error('测试小节的局部更新来源或版本已变化，不能采用其它范围的请求。');
+  }
+  return new Set(outlines.flatMap((outline) => [...getOutlineSourcePageIds(outline)])).size;
+}
 
 export type CourseGenerationJobEvent = {
   step: string;
@@ -1972,8 +2007,9 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
     const timing = course?.content.moduleTimingPlan;
     const outlines = checkpointState.preparedOutlines.length ? checkpointState.preparedOutlines : generationInput.sceneOutlines ?? [];
     const isTestLesson = request.generationScope === "test-lesson";
+    const envelopeSceneCount = testLessonGenerationEnvelopeSceneCount(request, course, outlines);
     const testLessonIdsMatch = !isTestLesson || hasExactTestLessonBudget(
-      outlines, request.testLesson, request.fullSceneCount,
+      outlines, request.testLesson, envelopeSceneCount,
     );
     const updateBudgetMatches = !request.updateTarget || hasExactUpdateTargetBudget(
       outlines,
@@ -1981,7 +2017,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       request.updateTarget.affectedOutlineIds,
     );
     if (!course) throw new Error('课程不存在，无法生成课堂。');
-    if ((isTestLesson && !hasExactTestLessonSourceScope(outlines, request.testLesson, request.fullSceneCount))
+    if ((isTestLesson && !hasExactTestLessonSourceScope(outlines, request.testLesson, envelopeSceneCount))
       || (request.updateTarget && !hasCompatibleOutlineSourceIdentity(
         (course.content._openmaicSceneOutlines as SceneOutline[] ?? [])
           .filter((outline) => request.updateTarget!.affectedOutlineIds.includes(outline.id)), outlines))) {
@@ -2027,9 +2063,7 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
       loadTextbookImages: async images => await hydrateTextbookFigureBytes(images, controller.signal) ?? [],
       withTextbookImageSession: work => withGenerationResource('preparation', work, { signal: controller.signal }),
       ...(request.resourcePipelineVersion === 'section-resource-pipeline-v1' ? {
-        resourceClassroomId: `gen-${fingerprintGenerationValue({ jobId: job.id,
-          preparationIdentity: request.preparationIdentity, resourcePackageIdentity: request.resourcePackageIdentity,
-          model: request.generationModelString, sourceEvidence }).slice(0, 20)}`,
+        resourceClassroomId: courseGenerationResourceClassroomId(job.id, request, sourceEvidence),
       } : {}),
       ...nativeRenderRepairCheckpointCallbacks(job.id, executionId, fingerprintGenerationValue(effectiveRequest)),
       allowUnstartedCapacityReplan: Boolean(request.authoringRequestId
@@ -2078,7 +2112,8 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
           throw new Error('容量修复改变了已确认的页面来源或生成范围。');
         }
         if (!hasCompatibleOutlinePlan(generationInput.sceneOutlines ?? [], candidate)
-          || (isTestLesson && !hasExactTestLessonBudget(candidate, request.testLesson, request.fullSceneCount))
+          || (isTestLesson && !hasExactTestLessonBudget(candidate, request.testLesson,
+            testLessonGenerationEnvelopeSceneCount(request, latestCourse, candidate)))
           || (request.updateTarget && !hasExactUpdateTargetBudget(candidate,
             latestCourse.content._openmaicSceneOutlines as SceneOutline[] ?? [], request.updateTarget.affectedOutlineIds))
           || (!request.updateTarget && (!timing || !hasCompatibleKnowledgeLecturePageBudget(candidate, timing)))) {
@@ -2339,6 +2374,8 @@ async function runJobWithCourseGenerationContext(job: CourseGenerationJob): Prom
                   classroomId: split.studentClassroomId,
                   baseClassroomId: request.updateTarget!.baseClassroomId,
                   baseRevision: request.updateTarget!.baseDesignRevision,
+                  ...(request.updateTarget!.baseClassroomRevision !== undefined
+                    ? { baseClassroomRevision: request.updateTarget!.baseClassroomRevision } : {}),
                   affectedSectionIds: request.updateTarget!.affectedSectionIds,
                   affectedOutlineIds: request.updateTarget!.affectedOutlineIds,
                   generatedAt: new Date().toISOString(),

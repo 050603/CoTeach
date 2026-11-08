@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { allocateLectureBudget, knowledgeLectureBudgetBounds, knowledgeLectureContentBudget } from "./knowledge-lecture-budget";
+import { allocateLectureBudget, DEFAULT_STUDENT_TIME_RESERVE_PERCENT, isValidStudentTimeReservePercent, knowledgeLectureBudgetBounds, knowledgeLectureContentBudget, recalculateKnowledgeLectureContentBudget } from "./knowledge-lecture-budget";
 import { emptyResourcePackageDraft, RESOURCE_PACKAGE_STAGE_LABELS, type CourseStagePlan, type ResourcePackageStageKey } from "@/lib/resource-package/types";
 
 function explicitStagePlan(stageMinutes: [ResourcePackageStageKey, number][]): CourseStagePlan {
@@ -11,6 +11,36 @@ function explicitStagePlan(stageMinutes: [ResourcePackageStageKey, number][]): C
 }
 
 describe("knowledge lecture hard budget", () => {
+  it("retains the exact legacy serialized shape while fresh requests can choose a reserve", () => {
+    expect(DEFAULT_STUDENT_TIME_RESERVE_PERCENT).toBe(15);
+    expect(JSON.stringify(knowledgeLectureContentBudget(3600))).toBe('{"policyVersion":"ai-lecture-content-75-percent-v1","contentRatio":0.75,"totalDurationSec":3600,"contentDurationSec":2700,"studentReserveDurationSec":900}');
+  });
+
+  it.each([0, 1, 5, 10, 15])("allocates an explicit %s percent reserve exactly once", (percent) => {
+    const budget = knowledgeLectureContentBudget(3600, percent);
+    expect(budget).toEqual({ policyVersion: "ai-lecture-content-student-reserve-v2", contentRatio: (100 - percent) / 100,
+      totalDurationSec: 3600, contentDurationSec: 36 * (100 - percent), studentReserveDurationSec: 36 * percent });
+    expect(isValidStudentTimeReservePercent(percent)).toBe(true);
+    expect(recalculateKnowledgeLectureContentBudget(1800, budget)).toEqual(knowledgeLectureContentBudget(1800, percent));
+  });
+
+  it.each([-1, 16, 25, 1.5, NaN, Infinity, "10", null])("rejects invalid reserve %s", (percent) => {
+    expect(isValidStudentTimeReservePercent(percent)).toBe(false);
+    expect(() => knowledgeLectureContentBudget(3600, percent as number)).toThrow();
+  });
+
+  it("recalculates historical budgets without adopting the new default", () => {
+    expect(recalculateKnowledgeLectureContentBudget(1800, knowledgeLectureContentBudget(3600))).toEqual(knowledgeLectureContentBudget(1800));
+    expect(knowledgeLectureContentBudget(61.9, 15)).toMatchObject({ totalDurationSec: 61, contentDurationSec: 51, studentReserveDurationSec: 10 });
+  });
+
+  it.each([null, {}, { policyVersion: "unknown", contentRatio: 0.85 },
+    { ...knowledgeLectureContentBudget(3600), contentRatio: 0.85 },
+    { ...knowledgeLectureContentBudget(3600, 15), contentRatio: 0.75 },
+    { ...knowledgeLectureContentBudget(3600, 15), contentRatio: 0.851 },
+    { ...knowledgeLectureContentBudget(3600, 15), studentReserveDurationSec: 0 }])("rejects a malformed saved budget %j", (budget) => {
+    expect(() => recalculateKnowledgeLectureContentBudget(1800, budget)).toThrow();
+  });
   it.each([[60, 2700, 900], [45, 2025, 675], [1, 45, 15], [0, 0, 0]])(
     "reserves student time inside a %s minute classroom slot", (minutes, contentDurationSec, studentReserveDurationSec) => {
       const budget = knowledgeLectureContentBudget(minutes * 60);

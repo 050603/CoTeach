@@ -54,6 +54,8 @@
 .content[data-wide] { max-width: 1536px; }
 .shell[data-viewport-locked] { height: 100dvh; display: flex; flex-direction: column; }
 .shell[data-viewport-locked] .content { min-height: 0; flex: 1; padding-bottom: 16px; }
+.shell[data-viewport-locked][data-wide] :global(.pbl-platform-topbar-inner) { max-width: none; padding-inline: 24px; }
+.shell[data-viewport-locked][data-wide] .context { max-width: none; padding-inline: 24px; }
 .theme :global(.pbl-teacher-create-button) { box-shadow: none; }
 .theme :global(.pbl-dialog-primary), .theme :global(.pbl-dialog-secondary) { min-height: 44px; font-size: 13px; }
 .theme:global(.pbl-platform-dialog) { border-radius: 12px; }
@@ -74,6 +76,8 @@
 .theme :global(.pbl-template-card details[open]) { z-index: 21; }
 .theme :global(.pbl-template-card-main:focus-visible) { outline: 2px solid var(--pbl-teacher); outline-offset: -3px; }
 @media (max-width: 767px) {
+  .shell[data-viewport-locked][data-wide] :global(.pbl-platform-topbar-inner),
+  .shell[data-viewport-locked][data-wide] .context { padding-inline: 12px; }
   .context { flex-wrap: wrap; gap: 4px 12px; padding: 4px 16px; }
   .courseName { max-width: 100%; }
   .contextEnd:empty { display: none; }

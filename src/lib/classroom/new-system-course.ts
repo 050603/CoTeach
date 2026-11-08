@@ -3,7 +3,7 @@ import type {
   PblTimingRecommendationConfidence,
 } from "@/lib/pbl-time-model";
 import type { Course, KnowledgePoint, OpenMaicSceneOutlineSnapshot, TeachingOutlineSection } from "@/lib/session/types";
-import { allocateLectureBudget, isKnowledgeLectureBudgetInRange, knowledgeLectureContentBudget } from "./knowledge-lecture-budget";
+import { allocateLectureBudget, isKnowledgeLectureBudgetInRange, knowledgeLectureContentBudget, recalculateKnowledgeLectureContentBudget } from "./knowledge-lecture-budget";
 import { getEnabledResourcePackageStages, isConfigurableResourcePackageStagePlan, resourcePackageStageTimingIssues, type CourseStagePlan } from "@/lib/resource-package/types";
 import { hasPendingCourseDesignUpdates } from "@/lib/course-design/workspace";
 import { hasCourseAudioPublicationIdentity } from "@/lib/course-quality-review/teacher-review";
@@ -63,6 +63,7 @@ export function buildNewSystemAiTimingPlan(
   recommendation: NewSystemAiDurationRecommendation,
   knowledgePoints: readonly KnowledgePoint[],
   generatedAt: string = new Date().toISOString(),
+  studentTimeReservePercent?: number,
 ): PblModuleTimingPlan {
   const totalMinutes = Math.max(1, Math.round(recommendation.durationMin));
   const knownPointIds = new Set(knowledgePoints.map((point) => point.id));
@@ -84,7 +85,7 @@ export function buildNewSystemAiTimingPlan(
   return {
     schemaVersion: 1,
     totalMinutes,
-    knowledgeLectureContentBudget: knowledgeLectureContentBudget(totalMinutes * 60),
+    knowledgeLectureContentBudget: knowledgeLectureContentBudget(totalMinutes * 60, studentTimeReservePercent),
     status: "confirmed",
     allocations: clusterBudgets.map((budget, index) => ({
       id: `new-system-ai-learning-${budget.clusterId}`,
@@ -125,6 +126,14 @@ export function buildNewSystemAiTimingPlan(
     generatedAt,
     confirmedAt: generatedAt,
   };
+}
+
+/** A changed reserve reuses the adopted cluster shares without another model call. */
+export function applyKnowledgeLectureStudentTimeReserve(timing: PblModuleTimingPlan, studentTimeReservePercent: number): PblModuleTimingPlan {
+  const expected = knowledgeLectureContentBudget(timing.totalMinutes * 60, studentTimeReservePercent);
+  const saved = timing.knowledgeLectureContentBudget;
+  if (saved && Object.entries(expected).every(([key, value]) => saved[key as keyof typeof saved] === value)) return timing;
+  return { ...timing, knowledgeLectureContentBudget: expected };
 }
 
 /** Deterministic compatibility helper used only when no model judgment exists. */
@@ -212,16 +221,18 @@ export function hasExactKnowledgeLecturePageBudget(
     && Math.abs(durations.reduce<number>((sum, seconds) => sum + (seconds ?? 0), 0) - minutes * 60) < 0.001;
 }
 
-/** New content plans reserve a quarter of the nominal stage; saved plans remain usable. */
+/** Both historical and configurable content plans retain their adopted student reserve. */
 export function hasCompatibleKnowledgeLecturePageBudget(
   outlines: ReadonlyArray<Pick<OpenMaicSceneOutlineSnapshot, "targetDurationSec" | "estimatedDuration">>,
   timing: PblModuleTimingPlan,
 ): boolean {
   if (!Number.isFinite(timing.totalMinutes) || timing.totalMinutes <= 0) return false;
-  const expected = knowledgeLectureContentBudget(timing.totalMinutes * 60);
   const budget = timing.knowledgeLectureContentBudget;
   if (budget !== undefined) {
-    if (!budget || budget.policyVersion !== expected.policyVersion
+    let expected: ReturnType<typeof knowledgeLectureContentBudget>;
+    try { expected = recalculateKnowledgeLectureContentBudget(timing.totalMinutes * 60, budget); }
+    catch { return false; }
+    if (budget.policyVersion !== expected.policyVersion
       || budget.totalDurationSec !== expected.totalDurationSec
       || budget.contentDurationSec !== expected.contentDurationSec
       || budget.studentReserveDurationSec !== expected.studentReserveDurationSec
@@ -230,7 +241,7 @@ export function hasCompatibleKnowledgeLecturePageBudget(
   }
   // Only plans without the new policy marker may retain the old full-stage
   // allocation. Never stretch or rewrite their completed pages to retrofit it.
-  return hasExactKnowledgeLecturePageBudget(outlines, expected.contentDurationSec / 60)
+  return hasExactKnowledgeLecturePageBudget(outlines, knowledgeLectureContentBudget(timing.totalMinutes * 60).contentDurationSec / 60)
     || hasExactKnowledgeLecturePageBudget(outlines, timing.totalMinutes);
 }
 

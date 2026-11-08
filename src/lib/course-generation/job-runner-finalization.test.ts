@@ -3,8 +3,9 @@ import type { SceneOutline } from '@/lib/openmaic/types/generation';
 import type { Scene } from '@openmaic/lib/types/stage';
 import type { FigureSequenceContract } from '@/lib/textbook/course-visual-binding';
 import { fingerprintGenerationValue, fingerprintSceneOutline, type SceneStageCheckpointSnapshot } from './page-checkpoints';
-import { fingerprintCourseFinalizationRequest, restoreCourseFinalizationCheckpoint, restoreCompletedTestLessonContext, restoreOrGenerateFinalizedClassroom, type PersistedCourseGenerationRequest } from './job-runner';
+import { courseGenerationResourceClassroomId, testLessonGenerationEnvelopeSceneCount, hasExactTestLessonBudget, fingerprintCourseFinalizationRequest, restoreCourseFinalizationCheckpoint, restoreCompletedTestLessonContext, restoreOrGenerateFinalizedClassroom, type PersistedCourseGenerationRequest } from './job-runner';
 import type { TeachingManuscript } from '@/lib/course-design/teaching-manuscript';
+import { createPblTemplateCourse } from '@/lib/platform/pbl-template';
 
 const original = [
   { id: 'a', type: 'slide', title: 'A', description: 'Explain A', keyPoints: [], order: 0, targetDurationSec: 120 },
@@ -18,6 +19,69 @@ const expanded: SceneOutline[] = [
 const request = { courseId: 'isolated', courseTitle: 'Course', requirement: 'Confirmed input', sceneOutlines: original, enableTTS: true } as PersistedCourseGenerationRequest;
 const generated = { stage: { id: 'classroom' }, scenes: expanded.map((outline) => ({ id: outline.id, outlineId: outline.id, actions: [{ id: `${outline.id}:speech`, type: 'speech', text: '讲解', audioUrl: `/audio/${outline.id}.wav` }] })), assetContext: { outlines: expanded } };
 const checkpoint = (inputFingerprint: string) => ({ schemaVersion: 1, inputFingerprint, generated, split: { studentClassroomId: 'classroom', studentScenes: generated.scenes, teacherScenes: [] }, assetsCompletedAt: 'legacy-incorrect-completed-marker' });
+
+describe('bounded candidate resource storage', () => {
+  function testUpdate() {
+    const course = createPblTemplateCourse('bounded-test');
+    course.aiLearningClassroomId = 'base-classroom';
+    course.content.teachingBlueprint = { schemaVersion: 3, inputFingerprint: 'source', createdAt: '2026-11-08',
+      assessmentMode: 'adaptive', sections: [], budget: { totalDurationSec: 150, teachingDurationSec: 120,
+        learnerActivityDurationSec: 0, assessmentDurationSec: 30, teachingRatio: 0.8, assessmentRatio: 0.2 } };
+    const outlines = original.map((outline) => ({ ...outline, lectureSectionId: 'selected-section' }));
+    const testLesson = { sectionId: 'selected-section', sectionTitle: 'Selected', sceneOutlineIds: ['a', 'b'], durationSeconds: 150 };
+    course.content.classroomGenerationRun = { scope: 'test-lesson', status: 'completed',
+      fullOutlineCount: 44, generatedOutlineIds: ['a', 'b'], testLesson };
+    course.content.designWorkspaceRevision = { schemaVersion: 1, revision: 2, updatedAt: '2026-11-08', sections: {}, pendingUpdates: [] };
+    const candidate: PersistedCourseGenerationRequest = { ...request, courseId: course.id, sceneOutlines: outlines,
+      generationScope: 'test-lesson', fullSceneCount: 44, testLesson,
+      updateTarget: { baseClassroomId: 'base-classroom', baseDesignRevision: 2,
+        baseBlueprintFingerprint: fingerprintGenerationValue(course.content.teachingBlueprint),
+        affectedSectionIds: ['selected-section'], affectedOutlineIds: ['a', 'b'] } };
+    return { course, candidate, outlines };
+  }
+
+  it('validates the local test budget while retaining the full-course request count', () => {
+    const { course, candidate, outlines } = testUpdate();
+    const count = testLessonGenerationEnvelopeSceneCount(candidate, course, outlines);
+    expect(count).toBe(2);
+    expect(hasExactTestLessonBudget(outlines, candidate.testLesson, count)).toBe(true);
+    expect(candidate.fullSceneCount).toBe(44);
+    expect(testLessonGenerationEnvelopeSceneCount({ ...candidate, updateTarget: undefined }, course, outlines)).toBe(44);
+    const foreign = [...outlines, { ...outlines[0]!, id: 'unselected-page' }];
+    expect(() => testLessonGenerationEnvelopeSceneCount(candidate, course, foreign)).toThrow('局部更新来源或版本已变化');
+  });
+
+  it.each(['section', 'target', 'blueprint', 'revision', 'classroom', 'full-count'] as const)
+    ('rejects a bounded test request after its %s identity changes', (changed) => {
+      const { course, candidate, outlines } = testUpdate();
+      if (changed === 'section') outlines[0]!.lectureSectionId = 'other-section';
+      if (changed === 'target') candidate.testLesson = { ...candidate.testLesson!, sectionTitle: 'Changed confirmed target' };
+      if (changed === 'blueprint') candidate.updateTarget!.baseBlueprintFingerprint = 'different-blueprint';
+      if (changed === 'revision') course.content.designWorkspaceRevision!.revision++;
+      if (changed === 'classroom') course.aiLearningClassroomId = 'other-classroom';
+      if (changed === 'full-count') candidate.fullSceneCount = 43;
+      expect(() => testLessonGenerationEnvelopeSceneCount(candidate, course, outlines)).toThrow('局部更新来源或版本已变化');
+    });
+
+  it('keeps the existing full-generation destination and isolates repeatable candidate files', () => {
+    const sourceEvidence = { snapshotId: 'confirmed-textbook' };
+    const originalRequest = { ...request, generationModelString: 'provider:original-model',
+      resourcePackageIdentity: { id: 'package', revision: 2 } };
+    const baseId = courseGenerationResourceClassroomId('same-content-job', originalRequest, sourceEvidence);
+    expect(baseId).toBe(`gen-${fingerprintGenerationValue({ jobId: 'same-content-job',
+      preparationIdentity: undefined, resourcePackageIdentity: originalRequest.resourcePackageIdentity,
+      model: originalRequest.generationModelString, sourceEvidence }).slice(0, 20)}`);
+    const candidate = { ...originalRequest, authoringRequestId: 'explicit-update-1',
+      updateTarget: { baseClassroomId: baseId, baseClassroomRevision: 3, baseDesignRevision: 2,
+        affectedSectionIds: ['section-1'], affectedOutlineIds: ['a', 'b'] } };
+    const candidateId = courseGenerationResourceClassroomId('same-content-job', candidate, sourceEvidence);
+    expect(candidateId).not.toBe(baseId);
+    expect(courseGenerationResourceClassroomId('same-content-job', structuredClone(candidate), sourceEvidence)).toBe(candidateId);
+    expect(courseGenerationResourceClassroomId('same-content-job', { ...candidate, authoringRequestId: 'explicit-update-2' }, sourceEvidence))
+      .not.toBe(candidateId);
+    expect(originalRequest).not.toHaveProperty('updateTarget');
+  });
+});
 
 describe('canonical speech identity at finalization recovery', () => {
   const manuscripts: TeachingManuscript[] = [{ sectionId: 'spoken-section', segments: [{ id: 'paragraph', text: '已确认的完整口播。' }] }];

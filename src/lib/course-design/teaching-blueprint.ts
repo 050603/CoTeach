@@ -1,3 +1,4 @@
+import { reconcileReviewedTeachingMaterials } from './page-teaching-materials';
 import type {
   AssessmentMode,
   CourseGenerationMode,
@@ -120,11 +121,14 @@ export type TeachingBlueprintInput = {
   totalDurationSec: number;
   /** Full classroom slot and protected student reserve; totalDurationSec is already the content share. */
   classroomTimeBudget?: ReturnType<typeof knowledgeLectureContentBudget>;
+  studentTimeReservePercent?: number;
   /** Same configured natural-speed voice used later by classroom generation. */
   speechTiming?: TeachingSpeechTiming;
   assessmentMode: AssessmentMode;
   generationMode: CourseGenerationMode;
   teacherBrief?: string;
+  /** Generated organization guidance stays distinct from explicit teacher requirements. */
+  teachingOrganizationReference?: string;
   teachingRequirements?: CourseTeachingRequirements;
   sourceContext?: string;
   /** Adopted non-textbook materials only; separate from retrieved textbook passages. */
@@ -549,6 +553,7 @@ function blueprintFingerprint(
     teachingOrder: input.teachingOrder,
     totalDurationSec: input.totalDurationSec,
     ...(input.classroomTimeBudget ? { classroomTimeBudget: input.classroomTimeBudget } : {}),
+    ...(input.studentTimeReservePercent !== undefined ? { studentTimeReservePercent: input.studentTimeReservePercent } : {}),
     assessmentMode: input.assessmentMode,
     generationMode: input.generationMode,
     ...((!policy || policy === TEACHING_BLUEPRINT_POLICY_VERSION) && usesUpfrontInteractionPlanning(input)
@@ -561,9 +566,14 @@ function blueprintFingerprint(
       || input.generationPolicyVersion === "course-first-pass-v57-continuous-lecture-and-whole-page-authoring"
       || input.generationPolicyVersion === "course-first-pass-v58-teacher-explanation-and-guidance"
       || input.generationPolicyVersion === "course-first-pass-v59-ppt-case-context-planning"
-      || input.generationPolicyVersion === "course-first-pass-v60-concise-knowledge-topic-names")
+      || input.generationPolicyVersion === "course-first-pass-v60-concise-knowledge-topic-names"
+      || input.generationPolicyVersion === "course-first-pass-v61-topic-titles-and-teaching-arc"
+      || input.generationPolicyVersion === "course-first-pass-v62-coherent-case-thread-and-explanation"
+      || input.generationPolicyVersion === "course-first-pass-v63-goal-led-instructional-design"
+      || input.generationPolicyVersion === "course-first-pass-v64-teacher-priority-textbook-progression")
       ? { generationPolicyVersion: input.generationPolicyVersion } : {}),
     teacherBrief: input.teacherBrief,
+    ...(input.teachingOrganizationReference !== undefined ? { teachingOrganizationReference: input.teachingOrganizationReference } : {}),
     teachingRequirements: input.teachingRequirements,
     sourceContext: input.sourceContext,
     sourceConceptStatements: input.sourceConceptStatements,
@@ -1782,7 +1792,7 @@ ${formatTeachingConstraintsForChinesePrompt(input.teachingConstraints)}
 AI 讲授前已完成的教学阶段（只供承接，绝不能作为本次 PPT 的页面或讲解任务）：${input.precedingStageActivities?.length ? JSON.stringify(input.precedingStageActivities) : "无；本次从首个新知识直接开始"}
 统一教学要求（必须用 requirementIds 追踪落实；冲突只展示，不得自行覆盖教师已确认边界）：${JSON.stringify(input.teachingRequirements ?? { schemaVersion: 1, items: [], conflicts: [] })}
 知识学习内容设计时长：${input.totalDurationSec / 60} 分钟
-${input.classroomTimeBudget ? `课堂知识学习阶段总时长 ${input.classroomTimeBudget.totalDurationSec / 60} 分钟；本次仅按其中 75% 设计预设内容，另留 ${input.classroomTimeBudget.studentReserveDurationSec / 60} 分钟给学生提问、操作、答题延长与自主发挥。总内容设计时长已完成一次折算，不再打折，也不得把学生余量补成额外页面、讲稿、练习或测验。所有预设教学、互动和检测共同使用本次内容预算。` : ''}
+${input.classroomTimeBudget ? `课堂知识学习阶段总时长 ${input.classroomTimeBudget.totalDurationSec / 60} 分钟；本次仅按其中 ${Math.round(input.classroomTimeBudget.contentRatio * 100)}% 设计预设内容，另留 ${input.classroomTimeBudget.studentReserveDurationSec / 60} 分钟给学生提问、操作、答题延长与自主发挥。总内容设计时长已完成一次折算，不再打折，也不得把学生余量补成额外页面、讲稿、练习或测验。所有预设教学、互动和检测共同使用本次内容预算。` : ''}
 首次正文预算参考（同次规划，完整引句与估计停顿计入估时；操作、观察和切换单独预留，不重复计入朗读；必要超时允许）：${JSON.stringify(lectureSpeechBudget)}
 每节单位预算是自然语速的参考总量，各页份额按新增认识灵活分配，不以逐页下限填充。清晰完整的解释优先于命中参考时长，必要超出预计时长允许，不把时间偏差作为质量通过或失败的条件。保留全部必教内容、严谨条件、名义时间分配和测验预留，继续消除重复定义、重复故事与重复铺垫；不得靠加速、删教案或新增审查修复调用匹配预算。
 讲授要求：只为本次 AI 知识讲授的必要承接、新知识解释、推理、例子、操作、短测和正式收束估时；不套用固定讲解比例，也不按知识点数量机械分配题目或分钟。每个节末小测要容纳答题前引导、提交后解析引导、确认理解后的跨节理由，以及学生作答和读解析；小节顺序应使这些承接能依据真实知识关系讲清。首个页面开始实质讲授，不重新制作前一阶段教师已经完成的导入。承接和结尾写清真实关系，避免重复铺垫；必要推理与案例不能为控制预计时间而省略。
@@ -3308,6 +3318,7 @@ function sectionTeachingBrief(
       ...(page?.resourceNeeds ? { resourceNeeds: page.resourceNeeds } : {}),
       ...(page ? { teachingPlan: { ...(page.teachingSurface ? { teachingSurface: page.teachingSurface } : {}), purpose: page.teachingObjective, priorKnowledge: '',
         ...(page.displayGroups ? { displayGroups: page.displayGroups } : {}),
+        ...(page.teachingMaterialDisplayGroups ? { teachingMaterialDisplayGroups: page.teachingMaterialDisplayGroups } : {}),
         ...(page.casePresentation ? { casePresentation: page.casePresentation } : {}),
         newContent: '', learnerQuestion: '', reasoningSteps: [],
         takeaway: presentation.join('；'), visibleContent: presentation, presentationContent: presentation,
@@ -3352,6 +3363,7 @@ function sectionTeachingBrief(
     ...(page?.interactionPlan ? { interactionPlan: page.interactionPlan } : {}),
     ...(page ? { teachingPlan: {
       ...(page.displayGroups ? { displayGroups: page.displayGroups } : {}),
+        ...(page.teachingMaterialDisplayGroups ? { teachingMaterialDisplayGroups: page.teachingMaterialDisplayGroups } : {}),
       ...(page.teachingSurface ? { teachingSurface: page.teachingSurface } : {}),
       purpose: page.teachingObjective,
       priorKnowledge: priorPages.length
@@ -3617,7 +3629,7 @@ export function applyReviewedOutlinesToTeachingBlueprint(
   if (spokenIssues.length) throw new Error(spokenIssues.join('；'));
   const timingDiagnostics = assessmentWorkloadDiagnostics(next);
   if (timingDiagnostics.length) next.qualityDiagnostics = [...new Set([...(next.qualityDiagnostics ?? []), ...timingDiagnostics])];
-  return next;
+  return reconcileReviewedTeachingMaterials(next, blueprint);
 }
 
 /** Reclaim only the retired passive beats in saved guided drafts. Keep the
@@ -3783,6 +3795,7 @@ export function teachingBlueprintToOutlines(
         description: page.description,
         keyPoints: visibleKeyPoints,
         ...(page.displayGroups ? { displayGroups: page.displayGroups } : {}),
+        ...(page.teachingMaterialDisplayGroups ? { teachingMaterialDisplayGroups: page.teachingMaterialDisplayGroups } : {}),
         ...(page.interactionPlan ? { interactionPlan: page.interactionPlan } : {}),
         teachingObjective: page.teachingObjective,
         teachingBrief,

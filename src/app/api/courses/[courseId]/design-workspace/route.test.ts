@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   publication: vi.fn(),
   figures: vi.fn(),
   hydrate: vi.fn(),
+  audit: vi.fn(),
 }));
 
 vi.mock("@/lib/platform/template-access", () => ({ authorizeTemplateRequest: mocks.authorize }));
@@ -39,11 +40,15 @@ vi.mock("@/lib/textbook/course-evidence", () => ({
   resolveCourseTextbookFigures: mocks.figures,
   hydrateCourseEvidenceFigureReferences: mocks.hydrate,
 }));
+vi.mock("@/lib/course-generation/resource-audit-server", () => ({ auditCourseGeneratedResources: mocks.audit }));
 
 import { readClassroom, updatePersistedClassroomForEditing } from '@/lib/openmaic/server/classroom-storage';
 import { animationResourceSourceFingerprint } from '@/lib/course-generation/teaching-animation-resource-state';
 import { GET, PATCH } from "./route";
 import { runQueuedCourseGenerationToCompletion } from "@/lib/course-generation/job-runner";
+import { contentGenerationJobs } from "@/lib/course-generation/job-storage";
+import { fingerprintGenerationValue } from "@/lib/course-generation/page-checkpoints";
+import { COURSE_GENERATION_POLICY_VERSION } from "@/lib/openmaic/generation/course-generation-policy";
 import { bindTeachingManuscript, teachingManuscripts } from "@/lib/course-design/teaching-manuscript";
 import { PPT_PAGE_PLANNING_VERSION } from "@/lib/course-design/ppt-page-planning-contract";
 import { teachingBlueprintToOutlines } from "@/lib/course-design/teaching-blueprint";
@@ -126,10 +131,130 @@ describe("course design workspace route", () => {
     mocks.publication.mockResolvedValue({ latestVersion: 2, publishedVersion: 1, draftVersion: 2 });
     mocks.figures.mockResolvedValue([]);
     mocks.hydrate.mockImplementation(async (items) => items);
+    mocks.audit.mockResolvedValue({ issues: [] });
+    vi.mocked(readClassroom).mockReset();
+    vi.mocked(updatePersistedClassroomForEditing).mockReset();
     mocks.updateCourse.mockImplementation(async (_id: string, updater: (value: Course) => Course) => {
       course = { ...updater(course), version: (course.version ?? 0) + 1 };
       return { courses: [course] };
     });
+  });
+
+  function testLessonCourse() {
+    course.content.teachingBlueprint = fullSpokenBlueprint();
+    const full = teachingBlueprintToOutlines(course.content.teachingBlueprint, '中文');
+    const selected = full.filter((outline) => outline.lectureSectionId === 'section-1');
+    course.content._openmaicSceneOutlines = selected;
+    course.content.classroomGenerationRun = { scope: 'test-lesson', status: 'completed',
+      generatedOutlineIds: selected.map((outline) => outline.id), fullOutlineCount: full.length,
+      enableInteractiveWhiteboard: false,
+      testLesson: { sectionId: 'section-1', sectionTitle: '旧小节名1',
+        sceneOutlineIds: selected.map((outline) => outline.id), durationSeconds: 900 } };
+    course.content.designWorkspaceRevision = { schemaVersion: 1, revision: 2,
+      updatedAt: '2026-11-08', sections: {}, pendingUpdates: [] };
+    return { full, selected };
+  }
+
+  it('queues only the adopted test section with its model, sources, budget and classroom revision', async () => {
+    const { selected } = testLessonCourse();
+    const previous = { requirement: '原要求', generationModelString: 'provider:original-model',
+      generationPolicyVersion: 'course-first-pass-v63-goal-led-instructional-design',
+      outputBudgetPolicy: 'course-output-budget-v2', resourcePipelineVersion: 'section-resource-pipeline-v1',
+      resourcePackageIdentity: { id: 'confirmed-package', revision: 2 }, enableInteractiveWhiteboard: false };
+    mocks.contentJob.mockResolvedValue({ id: 'content-job', version: 74, status: 'completed', request: previous });
+    vi.mocked(readClassroom).mockResolvedValue({ id: 'classroom-1', revision: 3, scenes: [] } as never);
+    const original = structuredClone(course);
+    const response = await PATCH(new Request('http://localhost/api/courses/course-1/design-workspace', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'generate-classroom-candidate', expectedVersion: 10, sectionIds: ['section-1'] }),
+    }), { params: Promise.resolve({ courseId: course.id }) });
+    expect(response.status).toBe(202);
+    expect(contentGenerationJobs.replace).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'content-job', version: 74, status: 'completed' },
+      data: expect.objectContaining({ totalScenes: 7, request: expect.objectContaining({
+        generationScope: 'test-lesson', fullSceneCount: 50, testLesson: original.content.classroomGenerationRun!.testLesson,
+        generationModelString: previous.generationModelString, outputBudgetPolicy: previous.outputBudgetPolicy,
+        generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION,
+        resourcePipelineVersion: previous.resourcePipelineVersion, resourcePackageIdentity: previous.resourcePackageIdentity,
+        enableInteractiveWhiteboard: false, authoringRequestId: expect.any(String), sceneOutlines: selected,
+        updateTarget: { baseDesignRevision: 2, baseClassroomId: 'classroom-1', baseClassroomRevision: 3,
+          baseBlueprintFingerprint: fingerprintGenerationValue(original.content.teachingBlueprint),
+          affectedSectionIds: ['section-1'], affectedOutlineIds: selected.map((outline) => outline.id) },
+      }) }),
+    }));
+    expect(course).toEqual(original);
+    expect(updatePersistedClassroomForEditing).not.toHaveBeenCalled();
+  });
+
+  it('rejects a candidate request outside the selected test section before replacing a job', async () => {
+    testLessonCourse();
+    const response = await PATCH(new Request('http://localhost/api/courses/course-1/design-workspace', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'generate-classroom-candidate', expectedVersion: 10, sectionIds: ['section-2'] }),
+    }), { params: Promise.resolve({ courseId: course.id }) });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'TEST_LESSON_SCOPE_CONFLICT' });
+    expect(contentGenerationJobs.replace).not.toHaveBeenCalled();
+  });
+
+  it.each(['test-lesson', 'full-course'] as const)('adopts a candidate while retaining the %s run boundary', async (scope) => {
+    const { full, selected } = testLessonCourse();
+    if (scope === 'full-course') {
+      course.content._openmaicSceneOutlines = full;
+      course.content.classroomGenerationRun = { scope, status: 'completed', fullOutlineCount: full.length,
+        generatedOutlineIds: full.map((outline) => outline.id) };
+    }
+    const run = structuredClone(course.content.classroomGenerationRun!);
+    const candidate = { id: 'candidate', target: 'classroom' as const, classroomId: 'candidate-room',
+      baseClassroomId: 'classroom-1', baseClassroomRevision: 3, baseRevision: 2,
+      affectedSectionIds: ['section-1'], affectedOutlineIds: selected.map((outline) => outline.id), generatedAt: '2026-11-08' };
+    course.content.designWorkspaceRevision!.candidateUpdates = [candidate];
+    course.content.courseMindMap = { schemaVersion: 1, sourceFingerprint: 'old-lecture-source', bindingFingerprint: '',
+      rootId: 'old', nodes: [{ id: 'old', label: '旧讲授', knowledgePointIds: [] }], relations: [], bindings: [], diagnostics: [] };
+    const base = { id: 'classroom-1', revision: 3, stage: { id: 'classroom-1', name: '教师确认的课堂配置' },
+      scenes: (scope === 'full-course' ? full : selected)
+        .map((outline) => ({ id: `old-${outline.id}`, outlineId: outline.id, stageId: 'classroom-1',
+          actions: [{ id: 'manual-action', type: 'laser' },
+            { id: 'old-audio', type: 'speech', audioUrl: '/api/openmaic/classroom-media/classroom-1/audio/old.wav' }] })) };
+    const generated = { id: 'candidate-room', revision: 1, stage: { id: 'candidate-room', name: '生成的临时配置' },
+      scenes: selected.map((outline) => ({ id: `new-${outline.id}`, outlineId: outline.id, stageId: 'candidate-room',
+        actions: [{ id: 'new-audio', type: 'speech', audioUrl: '/api/openmaic/classroom-media/candidate-room/audio/new.wav' }] })) };
+    const originalBase = structuredClone(base);
+    vi.mocked(readClassroom).mockImplementation(async (id) => (id === base.id ? base : generated) as never);
+    vi.mocked(updatePersistedClassroomForEditing).mockResolvedValue({ ...generated, revision: 2 } as never);
+    const response = await PATCH(new Request('http://localhost/api/courses/course-1/design-workspace', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'adopt-classroom-candidate', expectedVersion: 10, candidateId: 'candidate' }),
+    }), { params: Promise.resolve({ courseId: course.id }) });
+    expect(response.status).toBe(200);
+    expect(course.content.classroomGenerationRun).toMatchObject({ ...run,
+      generatedOutlineIds: (scope === 'full-course' ? full : selected).map((outline) => outline.id) });
+    expect(course.content._openmaicScenesCount).toBe(scope === 'full-course' ? 50 : 7);
+    expect(course.aiLearningClassroomId).toBe('candidate-room');
+    expect(course.content.courseMindMap).toBeUndefined();
+    const scenes = (scope === 'full-course' ? [...generated.scenes, ...base.scenes.slice(selected.length)] : generated.scenes)
+      .map((scene) => ({ ...scene, stageId: 'candidate-room' }));
+    const stage = { ...base.stage, id: 'candidate-room' };
+    expect(updatePersistedClassroomForEditing).toHaveBeenCalledWith('candidate-room', { stage, scenes }, 1);
+    expect(mocks.audit).toHaveBeenCalledWith(course.id, expect.objectContaining({
+      classroom: expect.objectContaining({ id: 'candidate-room', stage, scenes }),
+    }));
+    expect(base).toEqual(originalBase);
+  });
+
+  it('rejects a candidate from another section even when its base revision matches', async () => {
+    testLessonCourse();
+    course.content.designWorkspaceRevision!.candidateUpdates = [{ id: 'candidate', target: 'classroom',
+      classroomId: 'candidate-room', baseClassroomId: 'classroom-1', baseRevision: 2,
+      affectedSectionIds: ['section-2'], affectedOutlineIds: ['page-2-1'], generatedAt: '2026-11-08' }];
+    const response = await PATCH(new Request('http://localhost/api/courses/course-1/design-workspace', {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'adopt-classroom-candidate', expectedVersion: 10, candidateId: 'candidate' }),
+    }), { params: Promise.resolve({ courseId: course.id }) });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'TEST_LESSON_SCOPE_CONFLICT' });
+    expect(updatePersistedClassroomForEditing).not.toHaveBeenCalled();
+    expect(mocks.updateCourse).not.toHaveBeenCalled();
   });
 
   it('saves the full blueprint while preserving the selected eight-page test projection and existing classroom resources', async () => {
@@ -226,6 +351,25 @@ describe("course design workspace route", () => {
       knowledgeLectureContentBudget: { totalDurationSec: 2400, contentDurationSec: 1800, studentReserveDurationSec: 600,
         contentRatio: 0.75, policyVersion: "ai-lecture-content-75-percent-v1" } });
     expect(course.content.teachingOutline?.[0]?.durationMin).toBe(40);
+  });
+
+  it.each([0, 10, 15])("retains the adopted %s percent reserve after a timing edit", async (percent) => {
+    const { knowledgeLectureContentBudget } = await import("@/lib/classroom/knowledge-lecture-budget");
+    course.hours = 2.5;
+    course.content.moduleTimingPlan = buildNewSystemTimingPlan(60);
+    course.content.moduleTimingPlan.knowledgeLectureContentBudget = knowledgeLectureContentBudget(3600, percent);
+    course.content.moduleTimingPlan.allocations[0]!.knowledgePointIds = ["kp-1"];
+    const edited = structuredClone(course.content.moduleTimingPlan);
+    edited.totalMinutes = 40;
+    edited.allocations[0]!.durationMin = 40;
+    // An incidental client marker cannot replace the adopted reserve.
+    edited.knowledgeLectureContentBudget = knowledgeLectureContentBudget(3600, percent === 0 ? 15 : 0);
+    const response = await PATCH(new Request("http://localhost/api/courses/course-1/design-workspace", {
+      method: "PATCH", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "save", section: "timing", expectedVersion: 10, data: edited }),
+    }), { params: Promise.resolve({ courseId: course.id }) });
+    expect(response.status).toBe(200);
+    expect(course.content.moduleTimingPlan.knowledgeLectureContentBudget).toEqual(knowledgeLectureContentBudget(2400, percent));
   });
 
   it("preserves a saved timing plan without introducing the new reserve policy during a teacher edit", async () => {
@@ -435,6 +579,39 @@ describe("course design workspace route", () => {
     expect(await response.json()).toMatchObject({ error: 'BLUEPRINT_SOURCE_CONFLICT' });
     expect(course.content.teachingBlueprint).toEqual(original);
   });
+
+  it.each(['unchanged', 'reordered', 'concept-edited', 'edited', 'deleted'] as const)(
+    'reconciles protected material when saving the blueprint (%s)', async change => {
+      const saved = spokenBlueprint(), section = saved.sections[0]!, page = section.pages[0]!;
+      section.pptPlanningVersion = PPT_PAGE_PLANNING_VERSION;
+      const material = { kind: 'statement' as const, text: '比较时保持设备状态相同。' };
+      const concept = { kind: 'statement' as const, text: '观察条件与结果的关系。' };
+      page.displayGroups = [material, concept];
+      page.teachingMaterialDisplayGroups = [material];
+      course.content.teachingBlueprint = saved;
+      const edited = structuredClone(saved), target = edited.sections[0]!.pages[0]!;
+      if (change === 'reordered') target.displayGroups = [concept, material];
+      if (change === 'concept-edited') target.displayGroups = [material, { ...concept, text: '教师调整概念讲解。' }];
+      if (change === 'edited') {
+        target.displayGroups = [{ ...material, text: '教师修改后的设备状态。' }, concept];
+        // Client-provided replacement markers cannot inherit saved protection.
+        target.teachingMaterialDisplayGroups = [target.displayGroups[0]!];
+      }
+      if (change === 'deleted') target.displayGroups = [concept];
+      const response = await PATCH(new Request('http://localhost/api/courses/course-1/design-workspace', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'save', section: 'blueprint', expectedVersion: 10, data: edited }),
+      }), { params: Promise.resolve({ courseId: course.id }) });
+      expect(response.status).toBe(200);
+      const result = course.content.teachingBlueprint!, resultPage = result.sections[0]!.pages[0]!;
+      expect(resultPage.displayGroups).toEqual(target.displayGroups);
+      expect(resultPage.teachingMaterialDisplayGroups).toEqual(change === 'edited' || change === 'deleted' ? undefined : [material]);
+      expect(result.qualityDiagnostics?.some(item => item.includes('原材料保护已失效')) ?? false)
+        .toBe(change === 'edited' || change === 'deleted');
+      expect(course.content._openmaicSceneOutlines?.[0]?.teachingMaterialDisplayGroups)
+        .toEqual(resultPage.teachingMaterialDisplayGroups);
+      expect(runQueuedCourseGenerationToCompletion).not.toHaveBeenCalled();
+    });
 
   it("saves the teacher's canonical lecture and independently derives display points", async () => {
     course.content.teachingBlueprint = spokenBlueprint();

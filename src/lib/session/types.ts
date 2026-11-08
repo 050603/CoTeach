@@ -855,6 +855,8 @@ export type OpenMaicSceneOutlineSnapshot = {
   description?: string;
   keyPoints?: string[];
   displayGroups?: import('@openmaic/generation').PageDisplayGroup[];
+  /** Concrete material facts projected from the same spoken analysis; preserve exact display text. */
+  teachingMaterialDisplayGroups?: import('@openmaic/generation').PageDisplayGroup[];
   interactionPlan?: import('@openmaic/generation').InteractiveTeachingPlan;
   teachingObjective?: string;
   estimatedDuration?: number;
@@ -941,6 +943,8 @@ export type TeachingContentContribution =
 export type TeachingExplanationNode = {
   /** @deprecated Saved metadata only; continuous lecture playback ignores it. */
   pauseAfter?: "thinking" | "observation";
+  /** Same-page concrete materials actually analyzed; raw declarations remain in the saved response. */
+  materialRefs?: string[];
   /** Case invention is never promoted to source evidence. */
   caseOrigin?: "source" | "adapted" | "fictional";
   id: string;
@@ -1026,6 +1030,8 @@ export type TeachingBlueprintPage = {
   keyPoints: string[];
   /** Semantic display authority; keyPoints is a compatibility projection when present. */
   displayGroups?: import('@openmaic/generation').PageDisplayGroup[];
+  /** Concrete material facts projected from the same spoken analysis; preserve exact display text. */
+  teachingMaterialDisplayGroups?: import('@openmaic/generation').PageDisplayGroup[];
   interactionPlan?: import('@openmaic/generation').InteractiveTeachingPlan;
   /** Display wording and its teaching responsibility; legacy pages use keyPoints. */
   presentationItems?: TeachingPresentationItem[];
@@ -1991,6 +1997,8 @@ export type KnowledgePoint = {
   authoring?: import("@/lib/course-design/knowledge-authoring").KnowledgeAuthoring;
   /** Immutable source-list identities, not proof that the lists were taught. */
   sourceSequenceReferences?: import("@/lib/textbook/course-evidence-types").KnowledgeSourceSequenceReference[];
+  /** Executable original-material choice made in the existing knowledge-planning call. */
+  teachingSelection?: import("@/lib/course-design/teaching-material-selection").TeachingMaterialSelection;
   teachingDepth?: "detailed" | "brief" | "extension";
   /** A core concept needs an explicit definition before its detail concepts. */
   teachingRole?: "core-concept" | "detail-concept";

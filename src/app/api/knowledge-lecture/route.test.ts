@@ -22,6 +22,7 @@ const store = vi.hoisted(() => ({
   scope: vi.fn(),
   access: vi.fn(),
   readExplanation: vi.fn(),
+  previewPage: vi.fn(),
   claims: null as { role: string; sub: string } | null,
 }));
 vi.mock("@/lib/ai-collaboration/audit-outbox", () => ({ appendDurableAiInteractionEvents: vi.fn(async () => {}) }));
@@ -30,6 +31,7 @@ vi.mock("@/lib/courses/knowledge-lecture-attempts", async (importOriginal) => ({
 vi.mock("@/lib/courses/knowledge-tutor-requests", () => ({ claimTutorRequest: store.claimTutor, finishTutorRequest: store.finishTutor, failTutorRequest: store.failTutor }));
 vi.mock("@/lib/auth/request-guards", () => ({ requireSameOrigin: () => null, authenticateRequest: store.authenticate }));
 vi.mock("@/lib/courses/student-state-scope", () => ({ resolveStudentStateScope: store.scope }));
+vi.mock("@/lib/courses/teacher-preview-context", () => ({ loadTeacherPreviewPage: store.previewPage }));
 vi.mock("@/lib/auth/session", () => ({
   isAuthConfigured: () => store.authConfigured,
   readAuthFromRequest: vi.fn(async () => store.claims),
@@ -94,6 +96,74 @@ describe("knowledge lecture server-authoritative grading", () => {
             commentPrompt: "说明变量关系", knowledgePointIds: ["kp-1"] },
         ] } }],
     } as PersistedClassroomData;
+  });
+
+  describe("teacher preview explanation resources", () => {
+    const previewRequest = (extra: Record<string, unknown> = {}) => request({}, {
+      action: "preview-explanation", classroomId: "classroom-1", questionId: "choice-1", studentId: undefined, ...extra,
+    });
+    beforeEach(() => {
+      store.authConfigured = true;
+      store.claims = { role: "teacher", sub: "teacher-1" };
+      store.previewPage.mockImplementation(async () => ({ content: store.course!.content, scene: store.classroom!.scenes[0] }));
+    });
+
+    it("reads the saved student explanation without a student, attempt, model call or learning mutation", async () => {
+      const explanation = { id: "saved-explanation", questionFingerprint: "fingerprint", text: "真实共享讲解", boardNotes: [], source: "prepared" };
+      store.readExplanation.mockResolvedValue(explanation);
+      const before = JSON.stringify(store.course);
+      const response = await POST(previewRequest());
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ explanation, resultSource: "shared" });
+      expect(store.authenticate).toHaveBeenCalledWith(expect.any(Request), "teacher");
+      expect(store.previewPage).toHaveBeenCalledWith("course-1", { role: "teacher", sub: "teacher-1", sv: 1 },
+        { classroomId: "classroom-1", sceneId: "runtime-quiz-1" });
+      expect(store.readExplanation).toHaveBeenCalledWith(expect.objectContaining({ classroomId: "classroom-1", sceneId: "runtime-quiz-1" }));
+      expect(callLLM).not.toHaveBeenCalled();
+      expect(store.claimTutor).not.toHaveBeenCalled();
+      expect(updateCourse).not.toHaveBeenCalled();
+      expect(JSON.stringify(store.course)).toBe(before);
+    });
+
+    it("falls back only to the authored answer and analysis", async () => {
+      const response = await POST(previewRequest({ referenceAnswer: "浏览器伪造内容", analysis: "虚构分析" }));
+      expect(response.status).toBe(200);
+      const payload = await response.json();
+      expect(payload.resultSource).toBe("reference");
+      expect(payload.explanation.text).toContain("A");
+      expect(payload.explanation.text).not.toContain("浏览器伪造");
+      expect(payload.explanation.text).not.toContain("虚构");
+      expect(callLLM).not.toHaveBeenCalled();
+    });
+
+    it("uses exactly the student's submitted fingerprint and prepared explanation for the same authored evidence", async () => {
+      store.course!.content.teachingBlueprint!.sections[0].units[0].evidenceQuotes = ["教材原始证据"];
+      store.claims = { role: "student", sub: "student-1" };
+      const submission = await POST(request({ "choice-1": "A", "short-1": "" }));
+      expect(submission.status).toBe(200);
+      const { attempt } = await submission.json() as { attempt: KnowledgeLectureAttempt };
+      const fingerprint = attempt.questions.find(question => question.questionId === "choice-1")!.authoredQuestionFingerprint;
+      const explanation = { id: "exact-shared-resource", questionFingerprint: fingerprint, text: "学生同一已保存讲解", boardNotes: [], source: "prepared" };
+      store.readExplanation.mockImplementation(async input => input.questionFingerprint === fingerprint ? explanation : null);
+      const student = await POST(request({}, { action: "tutor-explain", attemptId: attempt.id, questionId: "choice-1" }));
+      const studentPayload = await student.json();
+      const studentInput = store.readExplanation.mock.calls.at(-1)![0];
+      store.claims = { role: "teacher", sub: "teacher-1" };
+      const teacher = await POST(previewRequest());
+      expect(await teacher.json()).toEqual(studentPayload);
+      expect(studentPayload).toEqual({ explanation, resultSource: "shared" });
+      expect(store.readExplanation.mock.calls.at(-1)![0]).toEqual(studentInput);
+      expect(callLLM).not.toHaveBeenCalled();
+    });
+
+    it("rejects a student or a question outside the authorized server scene", async () => {
+      store.claims = { role: "student", sub: "student-1" };
+      expect((await POST(previewRequest())).status).toBe(403);
+      expect(store.previewPage).not.toHaveBeenCalled();
+      store.claims = { role: "teacher", sub: "teacher-1" };
+      expect((await POST(previewRequest({ questionId: "foreign-question" }))).status).toBe(404);
+      expect(store.readExplanation).not.toHaveBeenCalled();
+    });
   });
 
   it("uses the narrow service for durable quiz submissions without updating a complete Course", async () => {

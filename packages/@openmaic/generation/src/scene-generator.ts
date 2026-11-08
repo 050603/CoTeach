@@ -1517,7 +1517,7 @@ async function generateSlideContent(
           }
         } else throw new Error('Unknown first-draft component');
       }
-      if (nativeDesignBaseline && nativeAuthoringMode !== 'whole-page' && authoringContent?.length && authoringRequirements?.length) {
+      if (nativeDesignBaseline && authoringContent?.length && authoringRequirements?.length) {
         const surviving = [...measuredNative, ...compiled as unknown as PPTElement[]];
         const bound = new Set(contentBindings.resolve(surviving, new Map()).map(({ sourceContentId }) => sourceContentId));
         const missing = authoringRequirements.filter(({ alternatives }) =>

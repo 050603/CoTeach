@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
 import type { SceneOutline } from '../types/generation';
 import { applyInteractionModeToOutlines, interactionModePrompt, isLectureOnlyMode, projectInteractivePageToLecture, usesUpfrontInteractionPlanning, teachingInteractionCapabilities, outlineInteractionPlanningVariables, upfrontInteractionPlanningPrompt } from './interaction-mode-policy';
 
@@ -16,6 +17,80 @@ const interactive: SceneOutline = {
 };
 
 describe('explicit interaction opt-in', () => {
+  it.each([
+    ['standard', 'f9283ec3952edc31ab8ab539d7646a483d48b7a342de09d9f1264e280b53ac3f'],
+    ['deep-interaction', '8df878ca85e2d9a65177bd027064334dd49adb0fffea98ce6470155ea33c6bff'],
+  ] as const)('preserves saved v66 %s prompt bytes and v67 execution capabilities', (generationMode, hash) => {
+    const saved = { generationMode, generationPolicyVersion: 'course-first-pass-v66-teacher-led-selection' as const };
+    const fresh = { generationMode, generationPolicyVersion: 'course-first-pass-v67-selected-materials-and-visible-grounding' as const };
+    expect(createHash('sha256').update(upfrontInteractionPlanningPrompt(saved)).digest('hex')).toBe(hash);
+    expect(upfrontInteractionPlanningPrompt(fresh)).toBe(upfrontInteractionPlanningPrompt(saved));
+    expect(teachingInteractionCapabilities(fresh)).toEqual(teachingInteractionCapabilities(saved));
+    expect(teachingInteractionCapabilities(fresh).thinkingQuestionsInLecture).toBe(false);
+    expect(outlineInteractionPlanningVariables(fresh)).toEqual(outlineInteractionPlanningVariables(saved));
+    expect(interactionModePrompt(fresh)).toBe(interactionModePrompt(saved));
+    expect(isLectureOnlyMode(fresh)).toBe(generationMode === 'standard');
+  });
+
+  it.each([
+    ['standard', '07cc37140b09a356245929e0c188359b6a9409711f6629590ecc7d0d7bb9b5b6'],
+    ['deep-interaction', '9d0d18365818a38183cbc41432a73458d7ea60c2a427a8177c716377bf0c367c'],
+  ] as const)('preserves saved v64 %s planning bytes while v65 authors from a material library', (generationMode, hash) => {
+    const saved = { generationMode, generationPolicyVersion: 'course-first-pass-v64-teacher-priority-textbook-progression' as const };
+    const before = structuredClone(saved);
+    expect(createHash('sha256').update(upfrontInteractionPlanningPrompt(saved)).digest('hex')).toBe(hash);
+    const current = { ...saved, generationPolicyVersion: 'course-first-pass-v65-teacher-led-material-library' as const };
+    const prompt = upfrontInteractionPlanningPrompt(current);
+    expect(prompt).toContain('教材与参考资料是素材库');
+    expect(prompt).toContain('自主编排讲授顺序、主次、深度与例子');
+    expect(prompt).toContain('选定主情境后，用持续解释');
+    expect(prompt).toContain('先说明切换目的并建立新对象、任务和条件');
+    expect(prompt).not.toContain('默认沿实际采用教材');
+    expect(teachingInteractionCapabilities(current)).toEqual(teachingInteractionCapabilities(saved));
+    expect(outlineInteractionPlanningVariables(current)).toEqual(outlineInteractionPlanningVariables(saved));
+    expect(interactionModePrompt(current)).toBe(interactionModePrompt(saved));
+    expect(saved).toEqual(before);
+  });
+
+  it.each(['standard', 'deep-interaction'] as const)('keeps new63 %s capabilities while changing only the goal-led material planning contract', generationMode => {
+    const saved = { generationMode, generationPolicyVersion: 'course-first-pass-v62-coherent-case-thread-and-explanation' as const };
+    const before = structuredClone(saved);
+    const fresh = { ...saved, generationPolicyVersion: 'course-first-pass-v63-goal-led-instructional-design' as const };
+    expect(teachingInteractionCapabilities(fresh)).toEqual(teachingInteractionCapabilities(saved));
+    expect(teachingInteractionCapabilities(fresh).thinkingQuestionsInLecture).toBe(false);
+    expect(upfrontInteractionPlanningPrompt(fresh)).toContain('目录、段落和并列例子不自动成为逐项授课清单');
+    expect(upfrontInteractionPlanningPrompt(fresh)).toContain('可重组解释顺序并选取或改编必要教学情境');
+    expect(upfrontInteractionPlanningPrompt(fresh)).toContain('教师指定任务、关键定义、已采用案例的必要事实与真实关系完整保留');
+    expect(upfrontInteractionPlanningPrompt(saved)).not.toContain('目录、段落和并列例子不自动成为逐项授课清单');
+    expect(upfrontInteractionPlanningPrompt(fresh)).not.toBe(upfrontInteractionPlanningPrompt(saved));
+    expect(interactionModePrompt(fresh)).toBe(interactionModePrompt(saved));
+    expect(outlineInteractionPlanningVariables(fresh)).toEqual(outlineInteractionPlanningVariables(saved));
+    expect(isLectureOnlyMode(fresh)).toBe(generationMode === 'standard');
+    expect(saved).toEqual(before);
+  });
+  it.each(['standard', 'deep-interaction'] as const)('keeps new62 %s capabilities and planning identical to saved61', generationMode => {
+    const saved = { generationMode, generationPolicyVersion: 'course-first-pass-v61-topic-titles-and-teaching-arc' as const };
+    const before = structuredClone(saved);
+    const fresh = { ...saved, generationPolicyVersion: 'course-first-pass-v62-coherent-case-thread-and-explanation' as const };
+    expect(teachingInteractionCapabilities(fresh)).toEqual(teachingInteractionCapabilities(saved));
+    expect(teachingInteractionCapabilities(fresh).thinkingQuestionsInLecture).toBe(false);
+    expect(upfrontInteractionPlanningPrompt(fresh)).toBe(upfrontInteractionPlanningPrompt(saved));
+    expect(upfrontInteractionPlanningPrompt(fresh)).toContain('课程情境的页面职责');
+    expect(interactionModePrompt(fresh)).toBe(interactionModePrompt(saved));
+    expect(outlineInteractionPlanningVariables(fresh)).toEqual(outlineInteractionPlanningVariables(saved));
+    expect(isLectureOnlyMode(fresh)).toBe(generationMode === 'standard');
+    expect(saved).toEqual(before);
+  });
+  it.each(['standard', 'deep-interaction'] as const)('keeps new61 %s resource and interaction planning on the continuous visible-case contract', generationMode => {
+    const saved = { generationMode, generationPolicyVersion: 'course-first-pass-v60-concise-knowledge-topic-names' as const };
+    const fresh = { ...saved, generationPolicyVersion: 'course-first-pass-v61-topic-titles-and-teaching-arc' as const };
+    expect(teachingInteractionCapabilities(fresh)).toEqual(teachingInteractionCapabilities(saved));
+    expect(teachingInteractionCapabilities(fresh).thinkingQuestionsInLecture).toBe(false);
+    expect(upfrontInteractionPlanningPrompt(fresh)).toBe(upfrontInteractionPlanningPrompt(saved));
+    expect(upfrontInteractionPlanningPrompt(fresh)).toContain('课程情境的页面职责');
+    expect(interactionModePrompt(fresh)).toBe(interactionModePrompt(saved));
+    expect(outlineInteractionPlanningVariables(fresh)).toEqual(outlineInteractionPlanningVariables(saved));
+  });
   it.each(['standard', 'deep-interaction'] as const)('keeps saved59 and new60 %s planning and capabilities identical', generationMode => {
     const saved = { generationMode, generationPolicyVersion: 'course-first-pass-v59-ppt-case-context-planning' as const };
     const fresh = { ...saved, generationPolicyVersion: 'course-first-pass-v60-concise-knowledge-topic-names' as const };
@@ -66,7 +141,7 @@ describe('explicit interaction opt-in', () => {
     expect(teachingInteractionCapabilities({ generationMode: 'deep-interaction' })).toMatchObject({ teachingPageTypes: ['slide', 'interactive'], studentOperationEnabled: true });
   });
 
-  it.each(['course-first-pass-v59-ppt-case-context-planning', 'course-first-pass-v58-teacher-explanation-and-guidance', 'course-first-pass-v57-continuous-lecture-and-whole-page-authoring', 'course-first-pass-v55-relation-led-visual-teaching',
+  it.each(['course-first-pass-v63-goal-led-instructional-design', 'course-first-pass-v62-coherent-case-thread-and-explanation', 'course-first-pass-v61-topic-titles-and-teaching-arc', 'course-first-pass-v60-concise-knowledge-topic-names', 'course-first-pass-v59-ppt-case-context-planning', 'course-first-pass-v58-teacher-explanation-and-guidance', 'course-first-pass-v57-continuous-lecture-and-whole-page-authoring', 'course-first-pass-v55-relation-led-visual-teaching',
     'course-first-pass-v56-background-case-provenance-and-inline-labels'] as const)(
     'retains upfront lecture and optional deep capabilities for %s', (generationPolicyVersion) => {
       expect(usesUpfrontInteractionPlanning({ generationPolicyVersion })).toBe(true);

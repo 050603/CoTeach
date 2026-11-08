@@ -3,6 +3,7 @@ import type { TeachingBlueprint, TeachingExplanationNode } from '@/lib/session/t
 import { applyReviewedOutlinesToTeachingBlueprint, generateTeachingBlueprint, revalidateStoredTeachingBlueprint, teachingBlueprintToOutlines,
   TEACHING_BLUEPRINT_COMPILED_BRIEF_VERSION, type TeachingBlueprintInput } from './teaching-blueprint';
 import { REFERENCE_LECTURE_TYPOGRAPHY } from '@/lib/openmaic/generation/slide-presentation-typography';
+import { PPT_PAGE_PLANNING_VERSION } from './ppt-page-planning-contract';
 
 const definition = '建构主义的核心机制：同化与顺应，说的是新信息进入时认知结构可能发生的两种变化。建构主义认为儿童的认知发展是通过与环境互动逐渐自我构建和成长的过程。同化是把新的信息或经验与个体已有认知结构相融合，学生依赖已有知识框架解释和理解新的刺激，不要求对现存认知结构作根本改变；顺应是当新信息与既有知识体系不兼容或发生冲突时，调整、重组或扩展认知结构以容纳新知识。';
 const mechanism = '小鱼先按鱼的形态解释牛的特征，原有结构没有改变。这些特征拼出的形象与牛的真实结构不一致，冲突出现，经青蛙引导与纠正，小鱼改组原有认知结构。';
@@ -62,6 +63,34 @@ function blueprint(): TeachingBlueprint {
 }
 
 describe('blueprint presentation through outline confirmation', () => {
+  it.each(['unchanged', 'reordered', 'concept-edited', 'edited', 'deleted'] as const)(
+    'reconciles protected material during outline confirmation (%s)', change => {
+      const saved = blueprint(), section = saved.sections[0]!, page = section.pages[0]!;
+      section.contentMode = 'spoken';
+      section.pptPlanningVersion = PPT_PAGE_PLANNING_VERSION;
+      const material = { kind: 'statement' as const, text: '比较时保持原有结构不变。' };
+      const concept = { kind: 'statement' as const, text: '观察新信息与已有结构的关系。' };
+      page.displayGroups = [material, concept];
+      page.teachingMaterialDisplayGroups = [material];
+      const reviewed = teachingBlueprintToOutlines(saved, '中文');
+      const original = structuredClone(saved);
+      const outline = reviewed.find(item => item.type === 'slide')!;
+      if (change === 'reordered') outline.displayGroups = [concept, material];
+      if (change === 'concept-edited') outline.displayGroups = [material, { ...concept, text: '教师调整概念讲解。' }];
+      if (change === 'edited') outline.displayGroups = [{ ...material, text: '教师修改后的比较条件。' }, concept];
+      if (change === 'deleted') outline.displayGroups = [concept];
+      const confirmed = applyReviewedOutlinesToTeachingBlueprint(saved, reviewed);
+      const result = confirmed.sections[0]!.pages[0]!;
+      expect(result.displayGroups).toEqual(outline.displayGroups);
+      expect(result.teachingMaterialDisplayGroups).toEqual(change === 'edited' || change === 'deleted' ? undefined : [material]);
+      expect(confirmed.qualityDiagnostics?.some(item => item.includes('原材料保护已失效')) ?? false)
+        .toBe(change === 'edited' || change === 'deleted');
+      expect(saved).toEqual(original);
+      const restored = teachingBlueprintToOutlines(confirmed, '中文').find(item => item.type === 'slide')!;
+      expect(restored.teachingMaterialDisplayGroups).toEqual(result.teachingMaterialDisplayGroups);
+      expect(restored.teachingBrief?.teachingPlan?.teachingMaterialDisplayGroups).toEqual(result.teachingMaterialDisplayGroups);
+    });
+
   function teacherFinalFixture() {
     const saved = blueprint();
     const section = saved.sections[0]!;

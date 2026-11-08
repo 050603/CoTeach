@@ -4,6 +4,10 @@ import { assertSourceSequencesInOutlines, type FigureSequenceContract } from './
 import { findSourceContentIssues, findSectionSourceContentIssues } from '@/lib/course-generation/source-content-acceptance';
 import { hasExplicitNativeSourceSequenceUse, mergeSourceSequenceUses, normalizeSourceSequenceUses, scopeSourceSequenceContracts, type SourceSequenceUse } from './source-sequence-use';
 import { PPT_PAGE_PLANNING_VERSION } from '@/lib/course-design/ppt-page-planning-contract';
+import { generateSpokenTeachingBlueprint, PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY } from '@/lib/course-design/teaching-section-authoring';
+import { teachingBlueprintToOutlines, type TeachingBlueprintInput } from '@/lib/course-design/teaching-blueprint';
+import { scopeCourseTextbookFigures } from './figure-use';
+import type { CourseTextbookFigureResource } from './course-evidence-types';
 
 const source = (id: string, labels: string[]): FigureSequenceContract => ({ resourceId: id,
   required: false, coveragePolicy: 'authored-scope', scope: 'knowledge-point',
@@ -24,6 +28,60 @@ function content(text: string): GeneratedSlideContent {
 }
 
 describe('goal-scoped textbook references', () => {
+  it.each([false, true])('keeps unselected source material optional through current spoken compilation (selected image: %s)', async (selectImage) => {
+    const original = '观察需要区分实际现象与解释。教材另列出完整的观察、猜想、验证流程。';
+    const input: TeachingBlueprintInput = {
+      courseTitle: '科学观察', subject: '科学', grade: '初中', projectContext: '',
+      learningObjectives: ['区分观察事实与解释'], assessmentMode: 'adaptive', generationMode: 'standard', totalDurationSec: 300,
+      knowledgePoints: [{ id: 'topic', name: '科学观察', description: '', level: 'core', evidenceItemIds: ['e1'] }],
+      sectionPlans: [{ title: '观察与解释', knowledgePointIds: ['topic'], teachingBudgetSec: 240 }],
+      sourceSequences: [{ ...first, knowledgePointIds: [...first.knowledgePointIds], orderedSteps: first.orderedSteps!.map(step => ({ ...step, sourceBlockId: step.sourceBlockId! })), sequenceSemantics: 'ordered-steps', scope: 'knowledge-point' }],
+      sourceEvidence: { schemaVersion: 2, version: 1, fingerprint: 'scope-source', createdAt: '', retrievalMode: 'hybrid',
+        selections: [], mappings: [], warnings: [], items: [{ id: 'e1', kind: 'source-block', title: '科学观察', content: original,
+          source: { textbookId: 'book', textbookTitle: '参考教材', revisionId: 'revision', revisionVersion: 1,
+            sectionPath: ['科学观察'], sourceBlockId: 'original' },
+          completeSourceBlocks: [{ sourceBlockId: 'original', content: original }] }] },
+      textbookFigures: ['selected', 'unused'].map((id) => ({ resourceId: `textbook_fig_${id}`,
+        figureId: id, knowledgePointIds: ['topic'], relation: 'direct', required: true, sourceTitle: '参考教材' })),
+    };
+    const author = async () => JSON.stringify({ learningObjective: '区分观察事实与解释',
+      assessmentPlan: { questionTypes: ['single', 'multiple'] },
+      interactionDecision: { selected: false, reason: '完整讲解观察事实与解释，节末检测理解。' },
+      segments: [{ id: 's1', kind: 'concept', text: '观察记录实际发生的现象；对现象原因的猜测是解释，需要另外的证据。',
+        knowledgePointIds: ['topic'], sourceRefs: ['e1:original'] }],
+      pages: [{ title: '观察事实与解释', type: 'slide', segmentIds: ['s1'],
+        description: '通过区分事实和解释认识观察，不展开完整探究流程。', teachingObjective: '区分事实和解释',
+        displayGroups: [{ kind: 'statement', text: '观察记录实际现象，解释说明可能原因。' }], estimatedTeachingWeight: 1,
+        ...(selectImage ? { caseObservation: { kind: 'source-image', resourceIds: ['textbook_fig_selected'],
+          imageWouldHelp: true, subjects: ['观察对象'], observableDifference: '可直接观察的现象',
+          composition: '使用原图', reason: '识别可观察事实' } } : {}),
+      }] });
+    const blueprint = await generateSpokenTeachingBlueprint(input, 'input', author);
+    const outlines = teachingBlueprintToOutlines(blueprint, '使用简体中文');
+    const pages = outlines.filter((page) => page.type === 'slide' && page.generationPurpose === 'knowledge-teaching');
+    expect(pages).toHaveLength(1);
+    expect(pages[0]!.teachingBrief!.teachingPlan!.sourceSequenceUses).toEqual([]);
+    expect(scopeSourceSequenceContracts([first, second], pages).map((contract) => contract.required)).toEqual([false, false]);
+    expect(scopeSourceSequenceContracts([first, second], pages)).toEqual(scopeSourceSequenceContracts([first, second], outlines));
+    expect(findSourceContentIssues([{ outline: pages[0]!, content: content(pages[0]!.keyPoints.join('。')) }], [first, second])).toEqual([]);
+    const figures: CourseTextbookFigureResource[] = ['selected', 'unused'].map((id) => ({
+      id: `textbook_fig_${id}`, figureId: id, assetId: `asset-${id}`, src: `/api/uploads/asset-${id}`,
+      pageNumber: 1, relation: 'direct', required: true, status: 'available', description: '观察对象',
+      sourceTitle: '参考教材', evidenceItemIds: ['e1'], knowledgePointIds: ['topic'],
+    }));
+    expect(scopeCourseTextbookFigures(figures, pages).map((figure) => figure.required)).toEqual([selectImage, false]);
+
+    // Historical paid drafts retain the absence of an explicit selection and
+    // their original source obligations; current defaults must not rewrite them.
+    const historical = await generateSpokenTeachingBlueprint(input, 'input', author, undefined,
+      PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY);
+    const historicalPages = teachingBlueprintToOutlines(historical, '使用简体中文')
+      .filter((page) => page.type === 'slide' && page.generationPurpose === 'knowledge-teaching');
+    expect(historicalPages[0]!.teachingBrief!.teachingPlan!.sourceSequenceUses).toBeUndefined();
+    expect(scopeSourceSequenceContracts([first], historicalPages)[0]!.required).toBe(true);
+    expect(scopeCourseTextbookFigures(figures, historicalPages).every((figure) => figure.required)).toBe(true);
+  });
+
   it('allows canonical cross-knowledge references only for the native contract', () => {
     const page = outline('观察', [{ resourceId: first.resourceId, coverage: 'selected', sourceStepIds: ['book-a-0'] }]);
     page.knowledgePointIds = ['application'];

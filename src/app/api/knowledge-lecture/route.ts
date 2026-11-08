@@ -33,13 +33,15 @@ import { gradeKnowledgeLectureQuestion } from "@/lib/courses/knowledge-lecture-g
 import type { QuizQuestion, Scene } from "@openmaic/lib/types/stage";
 import { selectStudentLearningScenes } from "@openmaic/lib/pbl/scene-routing";
 import { adaptiveReviewResources } from "@/lib/courses/adaptive-review-resources";
+import { loadTeacherPreviewPage } from "@/lib/courses/teacher-preview-context";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 type KnowledgeLectureRequest = {
-  action?: "record-attempt" | "retry-grading" | "tutor-message" | "tutor-explain" | "review-explanation";
+  action?: "record-attempt" | "retry-grading" | "tutor-message" | "tutor-explain" | "review-explanation" | "preview-explanation";
   courseId?: string;
+  classroomId?: string;
   studentId?: string;
   sectionId?: string;
   quizOutlineId?: string;
@@ -123,6 +125,43 @@ function referenceExplanation(
   ])).digest("hex");
   return { id: `reference-${fingerprint}`, questionFingerprint: fingerprint,
     text: parts.join("\n\n") || fallback, boardNotes: [], source: "reference" };
+}
+
+/** Preview the same saved explanation without manufacturing a learner or a submitted attempt. */
+async function previewExplanation(request: Request, body: KnowledgeLectureRequest): Promise<Response> {
+  const auth = await authenticateRequest(request, "teacher");
+  if ("response" in auth) return auth.response;
+  if (!isTeacherRole(auth.claims.role)) return Response.json({ error: "FORBIDDEN" }, { status: 403 });
+  const courseId = text(body.courseId, 160);
+  const classroomId = text(body.classroomId, 200);
+  const sceneId = text(body.runtimeSceneId, 160);
+  const questionId = text(body.questionId, 160);
+  if (!courseId || !classroomId || !sceneId || !questionId) return Response.json({ error: "INVALID_REQUEST" }, { status: 400 });
+  try {
+    const { content, scene } = await loadTeacherPreviewPage(courseId, auth.claims, { classroomId, sceneId });
+    const question = scene.content.type === "quiz" ? scene.content.questions.find(item => item.id === questionId) : undefined;
+    if (!question) return Response.json({ error: "QUESTION_CONTEXT_NOT_FOUND" }, { status: 404 });
+    const section = content.knowledgeLectureSections?.find(item => item.quizOutlineId === (scene.outlineId || scene.id));
+    const sectionUnits = content.teachingBlueprint?.sections.find(item => item.id === section?.id)?.units.map(item => item.id) ?? [];
+    const adoptedPoints = question.knowledgePointIds?.filter(id => section?.knowledgePointIds.includes(id)) ?? [];
+    const adoptedUnits = question.teachingUnitIds?.filter(id => sectionUnits.includes(id)) ?? [];
+    const evidence = knowledgeTutorEvidence(content, adoptedPoints.length ? adoptedPoints : section?.knowledgePointIds ?? [],
+      adoptedUnits.length ? adoptedUnits : sectionUnits);
+    const fingerprint = authoredQuestionFingerprint(question, evidence);
+    if (isOrdinaryQuestion(question)) {
+      const explanation = await readPreparedExplanation({ classroomId, sceneId, questionFingerprint: fingerprint });
+      if (explanation) return Response.json({ explanation, resultSource: "shared" });
+    }
+    const answer = question.answer?.map(value => {
+      const option = question.options?.find(item => item.value === value);
+      return option ? `${value}（${option.label}）` : value;
+    }).join("、");
+    const matchingAnswer = question.matchingPairs?.map(pair => `${pair.left} → ${pair.right}`).join("；");
+    return Response.json({ explanation: referenceExplanation({ prompt: question.question, options: question.options,
+      referenceAnswer: question.referenceAnswer || (matchingAnswer ? `参考配对：${matchingAnswer}` : answer ? `参考答案：${answer}` : undefined),
+      authoredAnalysis: question.analysis, authoredQuestionFingerprint: fingerprint }, question.analysis,
+    "这道题尚未提供解析或参考答案。"), resultSource: "reference" });
+  } catch (error) { return legacyAiError(error); }
 }
 
 /** Review only reads authored resources and immutable answers; it never starts an AI task. */
@@ -342,6 +381,7 @@ export async function POST(request: NextRequest) {
   const csrfError = requireSameOrigin(request);
   if (csrfError) return csrfError;
   const body = await request.json().catch(() => null) as KnowledgeLectureRequest | null;
+  if (body?.action === "preview-explanation") return previewExplanation(request, body);
   const courseId = text(body?.courseId, 160);
   const studentId = text(body?.studentId, 160);
   if (!body?.action || !["record-attempt", "retry-grading", "tutor-message", "tutor-explain", "review-explanation"].includes(body.action) || !courseId || !studentId) {

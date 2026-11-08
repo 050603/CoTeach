@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { DEFAULT_STUDENT_TIME_RESERVE_PERCENT } from "@/lib/classroom/knowledge-lecture-budget";
 
 const draftSchema = z.object({
   sourceKey: z.string(),
@@ -7,6 +8,8 @@ const draftSchema = z.object({
   generationMode: z.enum(["standard", "deep-interaction"]),
   generationScope: z.enum(["full-course", "test-lesson"]),
   assessmentMode: z.enum(["adaptive", "constructed-response"]),
+  // Null identifies an unchanged historical task with its original reserve.
+  studentTimeReservePercent: z.number().int().min(0).max(DEFAULT_STUDENT_TIME_RESERVE_PERCENT).nullable().default(DEFAULT_STUDENT_TIME_RESERVE_PERCENT),
   options: z.object({ enableImageGeneration: z.boolean(), enableTTS: z.boolean(), enableVideoGeneration: z.boolean(), enableInteractiveWhiteboard: z.boolean().default(true) }),
   referenceMaterials: z.array(z.object({ id: z.string(), fileName: z.string(), fileType: z.string().optional(), mimeType: z.string().optional(), size: z.string().optional() })),
   textbookSelections: z.array(z.object({ revisionId: z.string(), primary: z.boolean(), sectionIds: z.array(z.string()) })),
@@ -15,7 +18,7 @@ const draftSchema = z.object({
 export type CourseGenerationInputDraft = z.infer<typeof draftSchema>;
 
 export type PreparationMode = "resource-package" | "collaborative-preparation";
-const settingsSchema = draftSchema.pick({ generationMode: true, generationScope: true, assessmentMode: true, options: true });
+const settingsSchema = draftSchema.pick({ generationMode: true, generationScope: true, assessmentMode: true, studentTimeReservePercent: true, options: true });
 export type CourseGenerationSettings = z.infer<typeof settingsSchema>;
 
 export function courseGenerationSettingsKey(teacherId: string, courseId: string, mode: PreparationMode): string {

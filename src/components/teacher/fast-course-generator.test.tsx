@@ -282,6 +282,30 @@ describe("FastCourseGenerator knowledge references", () => {
     });
   });
 
+  it.each([15, 10, 0])("submits and restores the %s percent student reserve", async (percent) => {
+    const posts: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/resource-package")) return Response.json({ job: confirmedPackageJob() });
+      if (init?.method === "POST" && String(input).endsWith("/design-generation")) posts.push(JSON.parse(String(init.body)));
+      return Response.json({ backgroundEnabled: true, job: null, textbooks: [] });
+    }));
+    const props = { course: { id: "reserve-course" } as Course, teacherId: "teacher", onOpenDetailed: vi.fn(), simplified: true };
+    const first = render(<FastCourseGenerator {...props} />);
+    await screen.findByRole("button", { name: "开始生成课程" });
+    fireEvent.click(screen.getByText("生成设置", { exact: false, selector: "summary" }));
+    expect(screen.getByRole("combobox", { name: "学生机动时间" })).toHaveValue("15");
+    fireEvent.change(screen.getByRole("combobox", { name: "学生机动时间" }), { target: { value: String(percent) } });
+    expect(screen.getByText(`预设内容占 AI 讲授阶段的 ${100 - percent}%，其余留给提问、操作和答题延长。`)).toBeVisible();
+    await waitFor(() => expect(JSON.parse(window.sessionStorage.getItem(courseGenerationDraftKey("teacher", "reserve-course"))!).studentTimeReservePercent).toBe(percent));
+    first.unmount();
+    render(<FastCourseGenerator {...props} />);
+    await screen.findByRole("button", { name: "开始生成课程" });
+    fireEvent.click(screen.getByText("生成设置", { exact: false, selector: "summary" }));
+    expect(screen.getByRole("combobox", { name: "学生机动时间" })).toHaveValue(String(percent));
+    fireEvent.click(screen.getByRole("button", { name: "开始生成课程" }));
+    await waitFor(() => expect(posts.at(-1)).toMatchObject({ studentTimeReservePercent: percent }));
+  });
+
   it("keeps deep interaction and deep response independent and submits both states", async () => {
     const requests: Array<{ method: string; body?: string }> = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {

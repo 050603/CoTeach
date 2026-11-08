@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { emptyResourcePackageDraft } from "@/lib/resource-package/types";
+import { COURSE_GENERATION_POLICY_VERSION } from "@/lib/openmaic/generation/course-generation-policy";
 
 const mocks = vi.hoisted(() => {
   class TestLessonPromotionError extends Error {
@@ -107,6 +108,27 @@ describe("saved course design details", () => {
       expect(response.status).toBe(202);
       expect(mocks.create.mock.lastCall?.[0].data.request.options.enableInteractiveWhiteboard).toBe(enabled !== false);
     }
+  });
+
+  it.each([undefined, 15, 10, 0])("persists student reserve %s for both preparation sources", async (studentTimeReservePercent) => {
+    mocks.references.mockResolvedValue([]);
+    const resourcePackage = { schemaVersion: 1, id: "package-1", revision: 3, source: { id: "zip-1" }, documents: {}, draft: emptyResourcePackageDraft(), confirmedAt: "2026-11-08T00:00:00Z" };
+    mocks.resolve.mockResolvedValue({ resourcePackage, referenceMaterials: [] });
+    mocks.preparation.mockResolvedValue({ sessionId: "prep-1", revision: 1, plan: { teacherRequirements: [] }, referenceIds: [], textbookSelections: [] });
+    mocks.create.mockImplementation(({ data }) => Promise.resolve(storedJob(data.request, "queued")));
+    for (const source of ["package", "collaborative"]) {
+      const response = await POST(request({ ...(source === "package" ? { resourcePackageId: "package-1", resourcePackageRevision: 3 } : { preparationSessionId: "prep-1", preparationRevision: 1 }), studentTimeReservePercent }), context);
+      expect(response.status).toBe(202);
+      expect(mocks.create.mock.lastCall?.[0].data.request.studentTimeReservePercent).toBe(studentTimeReservePercent ?? 15);
+      expect((await response.json()).job.requestPreview.studentTimeReservePercent).toBe(studentTimeReservePercent ?? 15);
+    }
+  });
+
+  it.each([-1, 16, 25, 1.5, "10", null])("rejects invalid reserve %s before creating a job", async (studentTimeReservePercent) => {
+    const response = await POST(request({ studentTimeReservePercent }), context);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: "INVALID_STUDENT_TIME_RESERVE" });
+    expect(mocks.create).not.toHaveBeenCalled();
   });
 
   it.each([true, false, null, undefined])('reports usage completeness %s with unknown legacy totals left unknown', async (tokenUsageIncomplete) => {
@@ -351,7 +373,8 @@ describe("resource-package design generation admission", () => {
     expect(mocks.references).toHaveBeenCalledWith({ courseId: 'course-1', uploadIds: ['source-1'], uploadedById: 'teacher-1' });
     expect(mocks.resolve).not.toHaveBeenCalled();
     expect(mocks.create.mock.calls[0][0].data.request).toMatchObject({ confirmedPreparation, teacherBrief: '保留推理过程', generationContractVersion: 3,
-      outputBudgetPolicy: 'course-output-budget-v3', generationPolicyVersion: 'course-first-pass-v51-manuscript-first-visible-projection' });
+      outputBudgetPolicy: 'course-output-budget-v3', generationPolicyVersion: COURSE_GENERATION_POLICY_VERSION,
+      studentTimeReservePercent: 15 });
     expect(mocks.create.mock.calls[0][0].data.request.resourcePackage).toBeUndefined();
     expect(await response.json()).toMatchObject({ job: { requestPreview: { preparationSessionId: 'preparation-1', preparationRevision: 4, confirmedPreparation } } });
   });
@@ -409,6 +432,7 @@ describe("resource-package design generation admission", () => {
     expect(previous.generationContractVersion).toBe(generationContractVersion);
     expect(previous).not.toHaveProperty('outputBudgetPolicy');
     expect(previous).not.toHaveProperty('generationPolicyVersion');
+    expect(previous).not.toHaveProperty('studentTimeReservePercent');
     expect(await response.json()).toMatchObject({ job: { tokenUsage: { totalTokens: 12345, calls: 3 } } });
   });
 

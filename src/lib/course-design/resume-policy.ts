@@ -81,6 +81,7 @@ function normalizedRequest(value: unknown): {
   generationScope: "full-course" | "test-lesson";
   generationContractVersion: 2 | 3 | null;
   assessmentMode: "adaptive" | "constructed-response";
+  studentTimeReservePercent: number | null;
   teacherBrief: string;
   enableImageGeneration: boolean;
   enableTTS: boolean;
@@ -126,6 +127,7 @@ function normalizedRequest(value: unknown): {
     assessmentMode: request.assessmentMode === "constructed-response"
       ? "constructed-response"
       : "adaptive",
+    studentTimeReservePercent: typeof request.studentTimeReservePercent === "number" ? request.studentTimeReservePercent : null,
     teacherBrief: request.teacherBrief.trim(),
     supplementalBrief: typeof answers.brief === "string" ? answers.brief.trim() : "",
     preparationSignature: request.confirmedPreparation ? stableContentSignature(request.confirmedPreparation) : null,

@@ -106,6 +106,7 @@ export function buildQuizNarrationContext(
   assessment: SceneOutline,
   completed: readonly CompletedTeachingEvidence[],
   progression: readonly SceneOutline[],
+  options?: { explicitContinuation?: boolean },
 ): string {
   if (assessment.type !== 'quiz') return '';
   const referenceGoals = Boolean(assessment.teachingBrief?.manuscript || assessment.teachingBrief?.authoring
@@ -132,7 +133,9 @@ export function buildQuizNarrationContext(
   const continuesIntoProject = nextOutline?.type === 'pbl'
     || nextOutline?.stageKey === 'make'
     || nextOutline?.stageKey === 'project-practice'
-    || (!nextOutline && assessment.stageKey === 'ai-learning' && assessment.narrationMode !== 'embedded-segment');
+    || (!options?.explicitContinuation && !nextOutline && assessment.stageKey === 'ai-learning' && assessment.narrationMode !== 'embedded-segment');
+  const futureKnowledge = options?.explicitContinuation && !nextOutline
+    ? assessment.teachingBrief?.learningBoundary?.futureKnowledge ?? [] : [];
   return JSON.stringify({
     currentSection: {
       ...(referenceGoals ? { sectionId: sectionIdentity(assessment),
@@ -145,7 +148,7 @@ export function buildQuizNarrationContext(
     precedingSection,
     continuation: nextOutline
       ? continuesIntoProject ? 'project-practice' : 'next-page'
-      : continuesIntoProject ? 'project-practice' : 'verified-course-end',
+      : continuesIntoProject ? 'project-practice' : futureKnowledge.length ? 'continues-knowledge-teaching' : 'verified-course-end',
     nextPage: nextOutline ? {
       type: nextOutline.type,
       stageLabel: nextOutline.stageLabel || (continuesIntoProject ? '项目实践' : undefined),
@@ -159,5 +162,9 @@ export function buildQuizNarrationContext(
     } : continuesIntoProject
       ? { type: 'pbl', stageLabel: '项目实践' }
       : null,
+    ...(futureKnowledge.length ? {
+      upcomingKnowledge: futureKnowledge.map(({ name }) => name),
+      instruction: '本小节之后仍有后续知识讲授。待学知识名称只用于简短预告，不是学生已经掌握的知识。衔接后续讲授，不得宣布整课结束或转入项目实践；未提供真实下一页面，不得编造页面标题、开场、活动或讲授细节。',
+    } : {}),
   });
 }

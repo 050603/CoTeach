@@ -230,6 +230,8 @@ export type TeachingBrief = {
   teachingPlan?: {
     casePresentation?: import("@/lib/openmaic/types/teaching-case").TeachingCasePresentation;
     displayGroups?: import('@openmaic/generation').PageDisplayGroup[];
+    /** Concrete materials shared by the page and its spoken analysis. */
+    teachingMaterialDisplayGroups?: import('@openmaic/generation').PageDisplayGroup[];
     /** Chosen before resource authoring; absent keeps historical PPT generation. */
     teachingSurface?: "ppt" | "animation" | "mixed";
     purpose: string;

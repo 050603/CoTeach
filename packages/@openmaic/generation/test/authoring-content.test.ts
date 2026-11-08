@@ -9,6 +9,26 @@ const catalog: readonly AuthoringContentItem[] = Object.freeze([
   Object.freeze({ id: 'optional', text: '补充示例。', required: false }),
 ]);
 
+describe('verified literal reference recovery', () => {
+  it('preserves existing inline emphasis only when the whole literal equals its adopted source', () => {
+    const html = '<p style="font-size:22px">条件满足后，<strong style="color:#123456">再选择</strong>方法。</p>';
+    const original = { elements: [{ type: 'text', contentRef: 'condition', content: html, preserveExactLiteral: true }] };
+    const restored = resolveAuthoringContent(original, catalog);
+    expect(restored.elements[0].content).toBe(html);
+    expect(restored.elements[0]).not.toHaveProperty('preserveExactLiteral');
+    const forged = resolveAuthoringContent({ elements: [{ type: 'text', contentRef: 'condition',
+      content: '<p>条件不满足也选择方法。</p>', preserveExactLiteral: true }] }, catalog);
+    expect(forged.elements[0].content).toContain(catalog[0].text);
+    expect(forged.elements[0].content).not.toContain('不满足');
+  });
+
+  it('does not merge distinct numeric or English tokens when verifying a supplied flag', () => {
+    const result = resolveAuthoringContent({ elements: [{ type: 'text', contentRef: 'number',
+      content: '<p>1&nbsp;2</p>', preserveExactLiteral: true }] }, [{ id: 'number', text: '12' }]);
+    expect(result.elements[0].content).toBe('<p>12</p>');
+  });
+});
+
 describe('immutable adopted presentation content', () => {
   it('validates complete OR representations independently of optional alternative catalog ids', () => {
     const content = [{ id: 'row', text: '条件：不能据此推断。', required: false },

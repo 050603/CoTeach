@@ -14,8 +14,9 @@ import type {
 export type LectureChatStoreScope = {
   courseId: string;
   studentId: string;
-  participationId: string;
-  offeringId: string;
+  participationId: string | null;
+  offeringId: string | null;
+  teacherPreview?: boolean;
   templateVersionId: string;
   classroomId: string;
   sceneId: string;
@@ -44,12 +45,15 @@ const object = (value: unknown): Record<string, unknown> => value && typeof valu
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue;
 const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const feature = 'lecture-chat';
+const scopeFeature = (scope: LectureChatStoreScope) => scope.teacherPreview ? 'teacher-preview-lecture-chat' : feature;
 export function lectureChatConversationId(scope: LectureChatStoreScope): string {
+  if (scope.teacherPreview) return `${scopeFeature(scope)}:${hash([scope.courseId, scope.studentId,
+    scope.templateVersionId, scope.classroomId, scope.sceneId, scope.sceneFingerprint])}`;
   return `${feature}:${hash([scope.participationId, scope.templateVersionId, scope.classroomId, scope.sceneId, scope.sceneFingerprint])}`;
 }
 function taskId(input: LectureChatRequest): string {
   // The same id cannot be silently reused on a different page or course version.
-  return `${feature}-request:${hash([input.courseId, input.studentId, input.requestId])}`;
+  return `${scopeFeature(input)}-request:${hash([input.courseId, input.studentId, input.requestId])}`;
 }
 function requestFingerprint(input: LectureChatRequest): string {
   return hash({ conversationId: lectureChatConversationId(input), studentId: input.studentId,
@@ -61,6 +65,7 @@ function savedRequest(input: LectureChatRequest) {
     offeringId: input.offeringId, templateVersionId: input.templateVersionId, classroomId: input.classroomId,
     sceneId: input.sceneId, sceneFingerprint: input.sceneFingerprint, pageTitle: input.pageTitle,
     sessionVersion: input.sessionVersion, requestId: input.requestId, message: input.message, position: input.position,
+    ...(input.teacherPreview ? { teacherPreview: true } : {}),
     ...(input.references?.length ? { references: input.references } : {}) };
 }
 function retainedAnswer(output: unknown): RetainedLectureChatAnswer | undefined {
@@ -174,16 +179,16 @@ export async function claimLectureChatRequest(input: LectureChatRequest, guard: 
     const conversationId = lectureChatConversationId(input);
     await tx.aiConversation.upsert({ where: { id: conversationId }, create: { id: conversationId,
       userId: input.studentId, participationId: input.participationId, offeringId: input.offeringId,
-      title: input.pageTitle, metadata: json({ schemaVersion: 1, feature, courseId: input.courseId,
+      title: input.pageTitle, metadata: json({ schemaVersion: 1, feature: scopeFeature(input), courseId: input.courseId,
         templateVersionId: input.templateVersionId, classroomId: input.classroomId,
         sceneId: input.sceneId, sceneFingerprint: input.sceneFingerprint }) }, update: {} });
     const token = randomUUID();
     const startedAt = new Date();
     await tx.aiTask.create({ data: { id, conversationId, offeringId: input.offeringId,
       createdById: input.studentId, taskType: 'LECTURE_CHAT', status: 'RUNNING', startedAt,
-      input: json({ ...savedRequest(input), feature, fingerprint, token, leaseUntil: new Date(startedAt.getTime() + TUTOR_LEASE_MS).toISOString() }) } });
+      input: json({ ...savedRequest(input), feature: scopeFeature(input), fingerprint, token, leaseUntil: new Date(startedAt.getTime() + TUTOR_LEASE_MS).toISOString() }) } });
     await tx.aiMessage.create({ data: { id: `${id}:student`, conversationId, userId: input.studentId,
-      role: 'user', content: input.message, metadata: json({ feature, requestId: input.requestId, position: input.position,
+      role: 'user', content: input.message, metadata: json({ feature: scopeFeature(input), requestId: input.requestId, position: input.position,
         ...(input.references?.length ? { references: input.references } : {}) }) } });
     return { run: true, token };
   }, { lowPriorityCourseId: input.courseId });
@@ -216,13 +221,13 @@ export async function finishLectureChatRequest(input: LectureChatRequest, token:
     }
     await guard(tx);
     await tx.aiMessage.create({ data: { id: `${id}:assistant`, conversationId: task.conversationId!, role: 'assistant',
-      content: answer, metadata: json({ feature, requestId: input.requestId, position: input.position, citations }) } });
+      content: answer, metadata: json({ feature: scopeFeature(input), requestId: input.requestId, position: input.position, citations }) } });
     await tx.aiTask.update({ where: { id }, data: { status: 'COMPLETED', completedAt: new Date(), error: null,
       output: json({ messageId: `${id}:assistant`, raw, citations }) } });
     await tx.aiConversation.update({ where: { id: task.conversationId! }, data: { updatedAt: new Date() } });
     return readThread(tx, input);
   }, { lowPriorityCourseId: input.courseId });
-  notifyProcessEvaluation(input.courseId, input.studentId);
+  if (!input.teacherPreview) notifyProcessEvaluation(input.courseId, input.studentId);
   return thread;
 }
 

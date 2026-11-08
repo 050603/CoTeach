@@ -8,12 +8,12 @@ vi.mock('./slide-layout-audit', () => ({ auditAndRepairSlideOnce: audit }));
 
 import { auditGeneratedSlideLocally, collectNarrationAdvisories, resolveCourseGenerationPolicyPins, adoptedDisplayTextForPolicy,
   usesActualQuizTiming, usesEditableEvidenceSubmissionPolicy, usesSemanticInteractivePresentationPolicy, nativePromptVersionForPolicy,
-  usesTeacherExplanationGuidancePolicy, usesConciseKnowledgeTopicNamingPolicy, PREVIOUS_PPT_CASE_CONTEXT_GENERATION_POLICY_VERSION, PREVIOUS_TEACHER_EXPLANATION_GENERATION_POLICY_VERSION, PREVIOUS_CONTINUOUS_GENERATION_POLICY_VERSION,
+  usesTeacherExplanationGuidancePolicy, usesConciseKnowledgeTopicNamingPolicy, PREVIOUS_COHERENT_CASE_GENERATION_POLICY_VERSION, PREVIOUS_TEACHING_ARC_GENERATION_POLICY_VERSION, PREVIOUS_CONCISE_TOPIC_GENERATION_POLICY_VERSION, PREVIOUS_PPT_CASE_CONTEXT_GENERATION_POLICY_VERSION, PREVIOUS_TEACHER_EXPLANATION_GENERATION_POLICY_VERSION, PREVIOUS_CONTINUOUS_GENERATION_POLICY_VERSION,
   PREVIOUS_SCOPED_CONTEXT_GENERATION_POLICY_VERSION,
   PREVIOUS_EVIDENCE_TASK_PLAN_GENERATION_POLICY_VERSION,
   PREVIOUS_DRAFT_CONTINUATION_GENERATION_POLICY_VERSION,
   PREVIOUS_EDITABLE_EVIDENCE_GENERATION_POLICY_VERSION, PREVIOUS_LEARNING_BOUNDARY_GENERATION_POLICY_VERSION,
-  COURSE_GENERATION_POLICY_VERSION, PREVIOUS_COURSE_GENERATION_POLICY_VERSION,
+  COURSE_GENERATION_POLICY_VERSION, PREVIOUS_TEXTBOOK_PROGRESSION_GENERATION_POLICY_VERSION, PREVIOUS_COURSE_GENERATION_POLICY_VERSION,
   PREVIOUS_AUTHORITATIVE_GENERATION_POLICY_VERSION,
   PREVIOUS_SCOPED_DISPLAY_GENERATION_POLICY_VERSION,
   PREVIOUS_BOUND_DISPLAY_GENERATION_POLICY_VERSION,
@@ -28,6 +28,13 @@ describe('shared first-pass course policy', () => {
   beforeEach(() => audit.mockReset());
 
   it.each([
+    ['course-first-pass-v67-selected-materials-and-visible-grounding', 'v14', true],
+    ['course-first-pass-v66-teacher-led-selection', 'v14', true],
+    ['course-first-pass-v65-teacher-led-material-library', 'v14', true],
+    ['course-first-pass-v64-teacher-priority-textbook-progression', 'v14', true],
+    ['course-first-pass-v63-goal-led-instructional-design', 'v14', true],
+    ['course-first-pass-v62-coherent-case-thread-and-explanation', 'v14', true],
+    ['course-first-pass-v61-topic-titles-and-teaching-arc', 'v14', true],
     ['course-first-pass-v60-concise-knowledge-topic-names', 'v14', true],
     ['course-first-pass-v59-ppt-case-context-planning', 'v14', true],
     ['course-first-pass-v58-teacher-explanation-and-guidance', 'v14', true],
@@ -94,6 +101,7 @@ describe('shared first-pass course policy', () => {
 
   it('opts in to teacher explanation only for new requests while preserving saved57 behavior', () => {
     expect(usesTeacherExplanationGuidancePolicy(COURSE_GENERATION_POLICY_VERSION)).toBe(true);
+    expect(usesTeacherExplanationGuidancePolicy(PREVIOUS_TEACHING_ARC_GENERATION_POLICY_VERSION)).toBe(true);
     expect(usesTeacherExplanationGuidancePolicy(PREVIOUS_TEACHER_EXPLANATION_GENERATION_POLICY_VERSION)).toBe(true);
     expect(usesTeacherExplanationGuidancePolicy(PREVIOUS_PPT_CASE_CONTEXT_GENERATION_POLICY_VERSION)).toBe(true);
     expect(usesTeacherExplanationGuidancePolicy(PREVIOUS_CONTINUOUS_GENERATION_POLICY_VERSION)).toBe(false);
@@ -103,8 +111,20 @@ describe('shared first-pass course policy', () => {
     expect(adoptedDisplayTextForPolicy(saved.generationPolicyVersion)).toBe('references-v1');
   });
 
-  it('pins concise topic naming only for new60 while saved59 retains all existing authoring policies', () => {
-    expect(COURSE_GENERATION_POLICY_VERSION).toBe('course-first-pass-v60-concise-knowledge-topic-names');
+  it('retains concise topic naming in new63 and saved62/61/60 while saved59 keeps its original naming policy', () => {
+    expect(COURSE_GENERATION_POLICY_VERSION).toBe('course-first-pass-v67-selected-materials-and-visible-grounding');
+    expect(usesConciseKnowledgeTopicNamingPolicy(PREVIOUS_TEXTBOOK_PROGRESSION_GENERATION_POLICY_VERSION)).toBe(true);
+    expect(usesTeacherExplanationGuidancePolicy(PREVIOUS_TEXTBOOK_PROGRESSION_GENERATION_POLICY_VERSION)).toBe(true);
+    expect(usesConciseKnowledgeTopicNamingPolicy(PREVIOUS_COHERENT_CASE_GENERATION_POLICY_VERSION)).toBe(true);
+    expect(usesTeacherExplanationGuidancePolicy(PREVIOUS_COHERENT_CASE_GENERATION_POLICY_VERSION)).toBe(true);
+    expect(resolveCourseGenerationPolicyPins({ generationPolicyVersion: PREVIOUS_COHERENT_CASE_GENERATION_POLICY_VERSION }, 'saved-job'))
+      .toMatchObject({ generationPolicyVersion: 'course-first-pass-v62-coherent-case-thread-and-explanation' });
+    expect(usesConciseKnowledgeTopicNamingPolicy(PREVIOUS_TEACHING_ARC_GENERATION_POLICY_VERSION)).toBe(true);
+    expect(resolveCourseGenerationPolicyPins({ generationPolicyVersion: PREVIOUS_TEACHING_ARC_GENERATION_POLICY_VERSION }, 'saved-job'))
+      .toMatchObject({ generationPolicyVersion: 'course-first-pass-v61-topic-titles-and-teaching-arc' });
+    expect(usesConciseKnowledgeTopicNamingPolicy(PREVIOUS_CONCISE_TOPIC_GENERATION_POLICY_VERSION)).toBe(true);
+    expect(resolveCourseGenerationPolicyPins({ generationPolicyVersion: PREVIOUS_CONCISE_TOPIC_GENERATION_POLICY_VERSION }, 'saved-job'))
+      .toMatchObject({ generationPolicyVersion: 'course-first-pass-v60-concise-knowledge-topic-names' });
     expect(usesConciseKnowledgeTopicNamingPolicy(COURSE_GENERATION_POLICY_VERSION)).toBe(true);
     expect(usesConciseKnowledgeTopicNamingPolicy(PREVIOUS_PPT_CASE_CONTEXT_GENERATION_POLICY_VERSION)).toBe(false);
     expect(resolveCourseGenerationPolicyPins({ generationPolicyVersion: PREVIOUS_PPT_CASE_CONTEXT_GENERATION_POLICY_VERSION }, 'saved-job'))

@@ -18,6 +18,8 @@ import type { LectureChatInput, LectureChatStreamEvent } from '@/lib/courses/lec
 import { MAX_LECTURE_REFERENCES } from '@/lib/courses/lecture-chat-references';
 import { resolveLectureChatReferenceImages } from '@/lib/courses/lecture-chat-reference-images';
 import { authorizeClassroomMediaRead } from '@/lib/platform/classroom-media-access';
+import { isTeacherRole } from '@/lib/auth/roles';
+import { loadTeacherPreviewLectureChatContext } from '@/lib/courses/teacher-preview-context';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -55,6 +57,8 @@ function parseInput(value: unknown): LectureChatInput {
   const ids = (body.referenceElementIds as unknown[] | undefined)?.map(requiredId);
   return { classroomId: requiredId(body.classroomId), sceneId: requiredId(body.sceneId), requestId: requiredId(body.requestId),
     message: body.message.trim(), actionIndex: Number(body.actionIndex),
+    ...(body.teacherPreview === true && body.teacherPreviewQuestionId !== undefined
+      ? { teacherPreviewQuestionId: requiredId(body.teacherPreviewQuestionId) } : {}),
     ...(ids ? { referenceElementIds: ids, ...(ids.length ? { referencePageFingerprint: requiredId(body.referencePageFingerprint) } : {}) } : {}),
     ...(body.mediaTimeMs === undefined ? {} : { mediaTimeMs: Number(body.mediaTimeMs) }) };
 }
@@ -71,14 +75,18 @@ function assertCurrent(context: LectureChatContext, expected: LectureChatContext
 }
 
 async function getHistory(request: Request, route: RouteContext): Promise<Response> {
-  const auth = await authenticateRequest(request, 'student');
+  const query = new URL(request.url).searchParams;
+  const teacherPreview = query.get('teacherPreview') === 'true';
+  const auth = await authenticateRequest(request, teacherPreview ? 'teacher' : 'student');
   if ('response' in auth) return auth.response;
-  if (auth.claims.role !== 'student' || !auth.claims.sub) return new Response(null, { status: 403 });
+  if (!auth.claims.sub || (teacherPreview ? !isTeacherRole(auth.claims.role) : auth.claims.role !== 'student')) return new Response(null, { status: 403 });
   try {
     const { courseId } = await route.params;
-    const query = new URL(request.url).searchParams;
-    const context = await loadLectureChatContext(courseId, auth.claims.sub,
-      { classroomId: requiredId(query.get('classroomId')), sceneId: requiredId(query.get('sceneId')) }, { actionIndex: 0 });
+    const page = { classroomId: requiredId(query.get('classroomId')), sceneId: requiredId(query.get('sceneId')),
+      ...(teacherPreview && query.has('teacherPreviewQuestionId')
+        ? { teacherPreviewQuestionId: requiredId(query.get('teacherPreviewQuestionId')) } : {}) };
+    const context = teacherPreview ? await loadTeacherPreviewLectureChatContext(courseId, auth.claims, page, { actionIndex: 0 })
+      : await loadLectureChatContext(courseId, auth.claims.sub, page, { actionIndex: 0 });
     if (context.sessionVersion !== auth.claims.sv) throw new PlatformError('UNAUTHORIZED', '登录状态已变化，请重新登录。', 401);
     return Response.json({ ...await readLectureChatHistory(context, context.writable), pageFingerprint: context.sceneFingerprint }, { headers: privateHeaders });
   } catch (error) { return errorResponse(error); }
@@ -87,17 +95,19 @@ async function getHistory(request: Request, route: RouteContext): Promise<Respon
 async function postQuestion(request: Request, route: RouteContext): Promise<Response> {
   const csrf = requireSameOrigin(request);
   if (csrf) return csrf;
-  const auth = await authenticateRequest(request, 'student');
+  let rawInput: unknown;
+  try { rawInput = await request.json(); }
+  catch { return errorResponse(new PlatformError('INVALID_LECTURE_CHAT_INPUT', '提问格式无效。', 400)); }
+  const teacherPreview = !!rawInput && typeof rawInput === 'object' && 'teacherPreview' in rawInput && rawInput.teacherPreview === true;
+  const auth = await authenticateRequest(request, teacherPreview ? 'teacher' : 'student');
   if ('response' in auth) return auth.response;
-  if (auth.claims.role !== 'student' || !auth.claims.sub) return new Response(null, { status: 403 });
+  if (!auth.claims.sub || (teacherPreview ? !isTeacherRole(auth.claims.role) : auth.claims.role !== 'student')) return new Response(null, { status: 403 });
   try {
     const { courseId } = await route.params;
-    let rawInput: unknown;
-    try { rawInput = await request.json(); }
-    catch { throw new PlatformError('INVALID_LECTURE_CHAT_INPUT', '提问格式无效。', 400); }
     const input = parseInput(rawInput);
-    const context = await loadLectureChatContext(courseId, auth.claims.sub, input,
-      { actionIndex: input.actionIndex, ...(input.mediaTimeMs === undefined ? {} : { mediaTimeMs: input.mediaTimeMs }) });
+    const position = { actionIndex: input.actionIndex, ...(input.mediaTimeMs === undefined ? {} : { mediaTimeMs: input.mediaTimeMs }) };
+    const context = teacherPreview ? await loadTeacherPreviewLectureChatContext(courseId, auth.claims, input, position)
+      : await loadLectureChatContext(courseId, auth.claims.sub, input, position);
     if (context.sessionVersion !== auth.claims.sv) throw new PlatformError('UNAUTHORIZED', '登录状态已变化，请重新登录。', 401);
     let references = input.referenceElementIds
       ? input.referenceElementIds.length ? resolveLectureChatReferences(context, input.referenceElementIds, input.referencePageFingerprint!) : [] : undefined;
@@ -112,9 +122,11 @@ async function postQuestion(request: Request, route: RouteContext): Promise<Resp
       offeringId: context.offeringId, templateVersionId: context.templateVersionId, classroomId: context.classroomId,
       sceneId: context.sceneId, sceneFingerprint: context.sceneFingerprint, pageTitle: context.pageTitle,
       sessionVersion: context.sessionVersion, position: context.position, message: input.message, requestId: input.requestId,
+      ...(teacherPreview ? { teacherPreview: true } : {}),
       ...(references?.length ? { references } : {}) };
     const guard = (newQuestion: boolean) => async (tx: Prisma.TransactionClient) => {
-      const fresh = await loadLectureChatContext(courseId, stored.studentId, input, stored.position, tx);
+      const fresh = teacherPreview ? await loadTeacherPreviewLectureChatContext(courseId, auth.claims, input, stored.position, tx)
+        : await loadLectureChatContext(courseId, stored.studentId, input, stored.position, tx);
       assertCurrent(fresh, context);
       if (newQuestion) assertWritable(fresh);
     };
@@ -172,7 +184,7 @@ async function postQuestion(request: Request, route: RouteContext): Promise<Resp
               if (!context.slideScene) throw new PlatformError('LECTURE_CHAT_REFERENCE_CHANGED', '页面内容已更新，请重新选择引用。', 409);
               let images: Awaited<ReturnType<typeof resolveLectureChatReferenceImages>>;
               try {
-                const mediaHeaders = new Headers({ 'x-openpbl-role': 'student' });
+                const mediaHeaders = new Headers({ 'x-openpbl-role': teacherPreview ? 'teacher' : 'student' });
                 const cookie = request.headers.get('cookie');
                 if (cookie) mediaHeaders.set('cookie', cookie);
                 images = await resolveLectureChatReferenceImages(context.slideScene, context.sceneFingerprint,
@@ -201,7 +213,8 @@ async function postQuestion(request: Request, route: RouteContext): Promise<Resp
                 { type: 'file', data: picture.image, mediaType: 'image/png' });
             }
             const filter = createLectureChatTextFilter();
-            await withClassroomAiUsage({ feature: 'lecture-chat', courseId, studentId: stored.studentId, requestId: input.requestId },
+            await withClassroomAiUsage({ feature: teacherPreview ? 'teacher-preview-lecture-chat' : 'lecture-chat', courseId,
+              ...(!teacherPreview ? { studentId: stored.studentId } : {}), requestId: input.requestId },
               () => withClassroomAiCapacity(async () => {
                 const result = streamLLM({ model: model.model,
                   system: lectureChatSystemPrompt(context, evidence, activeReferences),

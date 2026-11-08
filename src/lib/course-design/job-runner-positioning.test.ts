@@ -12,6 +12,71 @@ vi.mock("@/lib/llm/client", () => ({
 }));
 
 describe("quick positioning generation", () => {
+  it("passes goal-led planning to authoring as organization guidance while preserving v62 input", async () => {
+    const { buildTeachingBlueprintInput, prepareTeachingBlueprintInput } = await import("./job-runner");
+    const { buildSpokenSectionRequest } = await import("./teaching-section-authoring");
+    const { createPblTemplateCourse } = await import("@/lib/platform/pbl-template");
+    const course = createPblTemplateCourse("reference-grounded", { hours: 2 });
+    const rationale = "先从已知的选择过程建立概念，再用同一任务区别描述、决策与执行；不选重复承担相同作用的并列例子。";
+    const content = { ...course.content, knowledgePoints: [{ id: 'decision', name: '决策与执行',
+      description: '分清描述、选择与执行', groupId: 'decision', groupName: '决策职责', level: 'core' as const,
+    }], knowledgeScopePlan: {
+      schemaVersion: 1 as const, planningDurationMin: 10, durationRangeMin: 10, durationRangeMax: 10,
+      durationSource: 'course-range' as const, assessmentReserveMin: 2, explanationAndActivityMin: 8,
+      sourcePointCount: 0, targetPointCount: 0, rationale, decisions: [],
+    } };
+    const before = structuredClone(content);
+    const request = { courseId: course.id, teacherBrief: "面向初学者分步解释", generationModelString: "test-model" };
+    const previous = buildTeachingBlueprintInput(course, content, { ...request,
+      generationPolicyVersion: 'course-first-pass-v62-coherent-case-thread-and-explanation' }, 10);
+    const current = buildTeachingBlueprintInput(course, content, { ...request,
+      generationPolicyVersion: 'course-first-pass-v63-goal-led-instructional-design' }, 10);
+    expect(previous.teacherBrief).not.toContain(rationale);
+    expect(current.teacherBrief).toBe(`${previous.teacherBrief}\n已确认教学组织理由（范围与教法约束，不是事实证据或现成讲稿；按当前小节承担的责任采用）：\n${rationale}`);
+    expect(content).toEqual(before);
+    expect(current.knowledgePoints).toEqual(previous.knowledgePoints);
+    expect(current.sourceEvidence).toEqual(previous.sourceEvidence);
+    const prepared = await prepareTeachingBlueprintInput(course, content, { ...request,
+      generationPolicyVersion: 'course-first-pass-v63-goal-led-instructional-design' }, 10, 'same-model');
+    const sent = JSON.parse(buildSpokenSectionRequest(prepared.input, 0).prompt);
+    const teacherContext = typeof sent.teacherBrief === 'string' ? sent.teacherBrief
+      : `${sent.teacherBrief.prefix ?? ''}${sent[sent.teacherBrief.contextRef].slice(sent.teacherBrief.start ?? 0)}${sent.teacherBrief.suffix ?? ''}`;
+    expect(teacherContext).toBe(prepared.input.teacherBrief);
+    expect(teacherContext).toContain(rationale);
+    expect(teacherContext).toContain('不是事实证据或现成讲稿');
+    expect(JSON.stringify(sent.sourceBlocks ?? [])).not.toContain(rationale);
+    expect(JSON.stringify(sent.additionalSources ?? [])).not.toContain(rationale);
+    const textbookInput = await prepareTeachingBlueprintInput(course, content, { ...request,
+      generationPolicyVersion: 'course-first-pass-v64-teacher-priority-textbook-progression' }, 10, 'same-model');
+    const textbookRequest = buildSpokenSectionRequest(textbookInput.input, 0);
+    const textbookSent = JSON.parse(textbookRequest.prompt);
+    expect(textbookInput.input.teacherBrief).not.toContain(rationale);
+    expect(textbookInput.input.teacherBrief).toContain(request.teacherBrief);
+    expect(textbookSent.organizationReference).toEqual({
+      role: 'generated-scope-organization-reference-not-teacher-directive-or-factual-evidence', rationale,
+    });
+    expect(JSON.stringify(textbookSent.sourceBlocks ?? [])).not.toContain(rationale);
+    expect(JSON.stringify(textbookSent.additionalSources ?? [])).not.toContain(rationale);
+  }, 15_000);
+
+  it("carries the selected reserve from knowledge capacity through blueprint content time", async () => {
+    const { buildKnowledgePlanningCapacity, buildTeachingBlueprintInput } = await import("./job-runner");
+    const { createPblTemplateCourse } = await import("@/lib/platform/pbl-template");
+    const { knowledgeLectureContentBudget } = await import("@/lib/classroom/knowledge-lecture-budget");
+    const { buildNewSystemTimingPlan } = await import("@/lib/classroom/new-system-course");
+    const course = createPblTemplateCourse("selected-reserve", { hours: 2 });
+    for (const percent of [0, 10, 15]) {
+      const capacity = buildKnowledgePlanningCapacity({ courseHours: 2, studentTimeReservePercent: percent });
+      expect(capacity.planningDurationMin).toBe(knowledgeLectureContentBudget(24 * 60, percent).contentDurationSec / 60);
+      const budget = knowledgeLectureContentBudget(3600, percent);
+      const content = { ...course.content, moduleTimingPlan: { ...buildNewSystemTimingPlan(60), knowledgeLectureContentBudget: budget } };
+      const blueprint = buildTeachingBlueprintInput(course, content, { courseId: course.id, teacherBrief: "", studentTimeReservePercent: percent }, 60);
+      expect(blueprint.totalDurationSec).toBe(budget.contentDurationSec);
+      expect(blueprint.studentTimeReservePercent).toBe(percent);
+      expect(blueprint.classroomTimeBudget).toEqual(budget);
+    }
+  }, 15_000);
+
   it("uses the protected 45 minute design budget at both authoring entries and preserves legacy timing", async () => {
     const { buildTeachingBlueprintInput, buildOpenMaicKnowledgeLectureRequirement } = await import("./job-runner");
     const { createPblTemplateCourse } = await import("@/lib/platform/pbl-template");

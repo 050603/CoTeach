@@ -2859,6 +2859,48 @@ describe('classroom first-pass orchestration and checkpoint integration', () => 
     },
   );
 
+  it.each(['course-first-pass-v63-goal-led-instructional-design', 'course-first-pass-v64-teacher-priority-textbook-progression',
+    'course-first-pass-v65-teacher-led-material-library', 'course-first-pass-v66-teacher-led-selection',
+    'course-first-pass-v67-selected-materials-and-visible-grounding'] as const)
+    ('pins a bounded quiz knowledge handoff in the production request (%s)', async (generationPolicyVersion) => {
+      const first: SceneOutline = { ...outline, id: 'bounded-teaching', order: 0, lectureSectionId: 'bounded-section' };
+      const check: SceneOutline = { id: 'bounded-check', type: 'quiz', title: '第一节 · 节末小测',
+        description: '检测抽样依据', keyPoints: ['抽样依据'], order: 1, stageKey: 'ai-learning',
+        lectureSectionId: first.lectureSectionId, knowledgePointIds: ['sampling'],
+        quizConfig: { questionCount: 1, difficulty: 'medium', questionTypes: ['single'] },
+        teachingBrief: { schemaVersion: 1, explanation: '', examples: [], conditions: [], evidence: [], assessmentFocus: '',
+          learningBoundary: { prerequisiteKnowledge: [], previouslyTaughtKnowledge: [], currentKnowledge: [],
+            futureKnowledge: [{ id: 'experimental-control', name: '实验中的对照条件' }] } } };
+      mocks.ai.mockResolvedValue(JSON.stringify({ questions: [{ id: 'q1', type: 'single', question: '怎样减少抽样偏差？',
+        options: [{ value: 'a', label: '随机抽取' }, { value: 'b', label: '只问熟人' }], answer: 'a',
+        knowledgePointIds: ['sampling'], analysis: '随机抽取让总体成员获得入样机会。' }], phaseNarration: [
+        { type: 'text', phase: 'intro', content: '请独立判断抽样依据。' },
+        { type: 'text', phase: 'review-guidance', content: '提交后核对解析。' },
+        { type: 'text', phase: 'handoff', content: '接下来继续学习实验中的对照条件。' },
+      ] }));
+      await generateClassroom({ ...input, generationPolicyVersion }, { preparedOutlines: [first, check],
+        loadSceneCheckpoint: (saved, _index, stageId) => saved.type !== 'slide' ? null : ({
+          id: 'saved-bounded-teaching', stageId, outlineId: saved.id, type: 'slide', title: saved.title, order: saved.order,
+          content: { type: 'slide', canvas: { id: 'bounded-canvas', viewportSize: 1000,
+            viewportRatio: 0.5625, elements: content.elements } },
+          actions: [{ id: 'bounded-speech', type: 'speech', text: '抽样方式决定谁有机会进入样本。' }], createdAt: 1, updatedAt: 1,
+        } as Scene) });
+      expect(mocks.ai).toHaveBeenCalledOnce();
+      const prompt = mocks.ai.mock.calls[0]![1] as string;
+      if (generationPolicyVersion === 'course-first-pass-v64-teacher-priority-textbook-progression'
+        || generationPolicyVersion === 'course-first-pass-v65-teacher-led-material-library'
+        || generationPolicyVersion === 'course-first-pass-v66-teacher-led-selection'
+        || generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding') {
+        expect(prompt).toContain('"continuation":"continues-knowledge-teaching"');
+        expect(prompt).toContain('"upcomingKnowledge":["实验中的对照条件"]');
+        expect(prompt).toContain('"nextPage":null');
+        expect(prompt).not.toContain('"continuation":"project-practice"');
+      } else {
+        expect(prompt).toContain('"continuation":"project-practice"');
+        expect(prompt).not.toContain('"upcomingKnowledge":');
+      }
+    });
+
   it.each([false, true])('authors a section quiz with scope-only manuscript references and ordered waits (spoken=%s)', async (spoken) => {
     const first: SceneOutline = { ...outline, id: 'first-teaching', title: '抽样与偏差',
       order: 0, spatialParentId: 'first-teaching', lectureSectionId: 'section-a' };

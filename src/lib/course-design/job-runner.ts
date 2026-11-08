@@ -102,6 +102,7 @@ import {
 } from "@/lib/llm/request-policy";
 import {
   buildNewSystemAiTimingPlan,
+  applyKnowledgeLectureStudentTimeReserve,
   buildNewSystemAiTeachingOutline,
   isNewSystemAiTimingPlan,
   NEW_SYSTEM_AI_TIMING_POLICY_VERSION,
@@ -222,6 +223,8 @@ export type QuickDesignRequest = CourseGenerationPolicyPins & {
   /** Exact knowledge section explicitly chosen at the outline review checkpoint. */
   testSectionId?: string;
   teacherBrief: string;
+  /** Explicit on new tasks; missing historical tasks retain their 25% reserve. */
+  studentTimeReservePercent?: number;
   resourcePackage?: CourseResourcePackage;
   confirmedPreparation?: ConfirmedPreparation;
   supplementalAnswers?: { brief: string };
@@ -1597,6 +1600,39 @@ export function restoreCourseOutlineSnapshotForFullPromotion(
   };
 }
 
+/** Only the just-adopted bounded draft may supply a missing full request envelope. */
+export function restoreFullCourseOutlinesAfterTestUpdate(course: Course,
+  request: PersistedCourseGenerationRequest, result: unknown): Array<SceneOutline & OpenMaicSceneOutlineSnapshot> | null {
+  const update = request.updateTarget, run = course.content.classroomGenerationRun;
+  const revision = course.content.designWorkspaceRevision, blueprint = course.content.teachingBlueprint;
+  const resultId = result && typeof result === 'object' && !Array.isArray(result) && 'id' in result ? result.id : undefined;
+  const classroomId = course.aiLearningClassroomId || course.content._openmaicClassroomId;
+  if (request.generationScope !== 'test-lesson' || !update || run?.scope !== 'test-lesson'
+    || run.status !== 'completed' || !blueprint || !update.baseBlueprintFingerprint
+    || fingerprintGenerationValue(blueprint) !== update.baseBlueprintFingerprint
+    || fingerprintGenerationValue(run.testLesson) !== fingerprintGenerationValue(request.testLesson)
+    || run.fullOutlineCount !== request.fullSceneCount
+    || !revision || revision.revision !== update.baseDesignRevision + 1
+    || revision.sections.classroom?.revision !== revision.revision || revision.sections.classroom.status !== 'ready'
+    || revision.pendingUpdates.length > 0 || !classroomId || classroomId !== resultId || classroomId === update.baseClassroomId) return null;
+  try {
+    const fullOutlines = teachingBlueprintToOutlines(blueprint, request.languageDirective || ZH_CN_COURSE_LANGUAGE_DIRECTIVE);
+    const accepted = resolveGenerationOutlineSelection(course.content._openmaicSceneOutlines ?? [], request.testLesson?.sceneOutlineIds ?? []);
+    if (!accepted?.length || accepted.some((outline) => outline.lectureSectionId !== request.testLesson?.sectionId)) return null;
+    const executable = accepted.filter((outline): outline is SceneOutline & OpenMaicSceneOutlineSnapshot => (
+      ['slide', 'quiz', 'interactive', 'pbl'].includes(outline.type ?? '')
+      && typeof outline.description === 'string' && Array.isArray(outline.keyPoints)
+      && outline.keyPoints.every((point) => typeof point === 'string')
+      && typeof outline.order === 'number' && Number.isFinite(outline.order)
+    ));
+    if (executable.length !== accepted.length) return null;
+    return resolveFullCoursePromotionOutlines({ persistedOutlines: fullOutlines, acceptedTestOutlines: executable,
+      expectedFullSceneCount: request.fullSceneCount, testLesson: request.testLesson });
+  } catch {
+    return null;
+  }
+}
+
 function resourcePackageTeachingContext(resourcePackage?: CourseResourcePackage): string {
   if (!resourcePackage) return "";
   const draft = resourcePackage.draft;
@@ -1819,13 +1855,14 @@ export function applyDefaultCourseGenerationStagePlan(course: Course): Course {
 export function buildKnowledgePlanningCapacity(input: {
   courseHours: number;
   stagePlan?: CourseContent["stagePlan"];
+  studentTimeReservePercent?: number;
   assessmentMode?: AssessmentMode;
 }, options: { legacyStageTime?: boolean } = {}): NonNullable<KnowledgeStructureGenerationContext["teachingCapacity"]> {
   const bounds = knowledgeLectureBudgetBounds(input.courseHours, input.stagePlan);
   // Plan against the guaranteed budget. If the later duration judgment chooses
   // more time, it may deepen these targets instead of creating late new ones.
   const designMinutes = (minutes: number) => options.legacyStageTime
-    ? minutes : knowledgeLectureContentBudget(minutes * 60).contentDurationSec / 60;
+    ? minutes : knowledgeLectureContentBudget(minutes * 60, input.studentTimeReservePercent).contentDurationSec / 60;
   const planningDurationMin = designMinutes(bounds.minMinutes);
   const assessmentRatio = input.assessmentMode === "constructed-response" ? 0.18 : 0.12;
   const assessmentReserveMin = Math.min(
@@ -2406,7 +2443,7 @@ export function buildOpenMaicKnowledgeLectureRequirement(
   return [
     `请为《${course.name}》生成面向${course.grade}学生的知识讲授课程大纲。`,
     `学科：${course.subject}；AI 授知阶段总时长约 ${aiDurationMin} 分钟，其中本次需要规划的 PPT 讲授与必要互动约 ${lectureMinutes} 分钟，${timingBudget ? "内容预算内另有检测预留，由系统按教师选择的测验模式安排小节检测" : "其余时间由系统按教师选择的测验模式安排小节检测"}。`,
-    ...(timingBudget ? [`内容设计预算为 ${designMinutes} 分钟（阶段总时长的 75%，包含预设讲授、互动和检测）；另留 ${timingBudget.studentReserveDurationSec / 60} 分钟供学生提问、操作、答题延长和自主发挥。这部分余量不生成额外页面、讲稿或测验，不将内容扩满课堂总时长。`] : []),
+    ...(timingBudget ? [`内容设计预算为 ${designMinutes} 分钟（阶段总时长的 ${Math.round(timingBudget.contentRatio * 100)}%，包含预设讲授、互动和检测）；另留 ${timingBudget.studentReserveDurationSec / 60} 分钟供学生提问、操作、答题延长和自主发挥。这部分余量不生成额外页面、讲稿或测验，不将内容扩满课堂总时长。`] : []),
     `课程目标：${(course.learningObjectives ?? []).join("；") || course.summary}。`,
     formatTeachingConstraintsForChinesePrompt(buildCourseTeachingConstraints(course, content)),
     `教师补充要求：${teacherGenerationBrief(request) || "无"}。`,
@@ -2559,6 +2596,7 @@ export function buildTeachingBlueprintInput(
     teachingOrder: content.knowledgeScopePlan?.teachingOrder,
     totalDurationSec,
     ...(timingBudget ? { classroomTimeBudget: timingBudget } : {}),
+    ...(request.studentTimeReservePercent !== undefined ? { studentTimeReservePercent: request.studentTimeReservePercent } : {}),
     speechTiming: { providerId: speechTiming.providerId, modelId: speechTiming.modelId,
       voiceId: speechTiming.voiceId, language: speechTiming.language },
     assessmentMode: request.assessmentMode ?? "adaptive",
@@ -2568,7 +2606,14 @@ export function buildTeachingBlueprintInput(
       imageGenerationEnabled: request.options?.enableImageGeneration === true,
       videoGenerationEnabled: request.options?.enableVideoGeneration === true,
     },
-    teacherBrief: [teacherGenerationBrief(request), blueprintResourceCapabilityBrief(request)].filter(Boolean).join("\n"),
+    teacherBrief: [teacherGenerationBrief(request), blueprintResourceCapabilityBrief(request),
+      ...(request.generationPolicyVersion === 'course-first-pass-v63-goal-led-instructional-design'
+        && content.knowledgeScopePlan?.rationale
+        ? [`已确认教学组织理由（范围与教法约束，不是事实证据或现成讲稿；按当前小节承担的责任采用）：\n${content.knowledgeScopePlan.rationale}`]
+        : []),
+    ].filter(Boolean).join("\n"),
+    ...(['course-first-pass-v64-teacher-priority-textbook-progression', 'course-first-pass-v65-teacher-led-material-library', 'course-first-pass-v66-teacher-led-selection', 'course-first-pass-v67-selected-materials-and-visible-grounding'].includes(request.generationPolicyVersion ?? '') && content.knowledgeScopePlan?.rationale
+      ? { teachingOrganizationReference: content.knowledgeScopePlan.rationale } : {}),
     teachingRequirements: recoverCourseTeachingRequirements(content.teachingRequirements, request.resourcePackage),
     sourceContext,
     sourceEvidence: request.textbookEvidence,
@@ -3453,14 +3498,14 @@ export async function promoteTestLessonToFullCourse(
     course.content._openmaicSceneOutlines as Array<SceneOutline & OpenMaicSceneOutlineSnapshot> | undefined ?? [],
     testLesson?.sceneOutlineIds ?? [],
   );
-  const fullSceneOutlines = acceptedTestOutlines?.length
+  const fullSceneOutlines = (acceptedTestOutlines?.length
     && acceptedTestOutlines.every((outline) => outline.lectureSectionId === testLesson?.sectionId)
     ? resolveFullCoursePromotionOutlines({
         persistedOutlines: contentRequest.sceneOutlines as Array<SceneOutline & OpenMaicSceneOutlineSnapshot> | undefined,
         acceptedTestOutlines,
         expectedFullSceneCount: contentRequest.fullSceneCount,
         testLesson,
-      }) : null;
+      }) : null) ?? restoreFullCourseOutlinesAfterTestUpdate(course, contentRequest, contentJob.result);
   if (!testOutlineCount || !fullSceneOutlines) {
     throw new TestLessonPromotionError(
       "FULL_COURSE_OUTLINE_MISSING",
@@ -3487,15 +3532,20 @@ export async function promoteTestLessonToFullCourse(
   // Align all outline-backed fields with the promoted plan before enqueueing,
   // whether the current preview contains one section or the full course.
   const promotionCourse = restoreCourseOutlineSnapshotForFullPromotion(course, fullSceneOutlines);
-  await updateCourse(courseId, (current) => ({
-    ...current,
-    content: {
-      ...current.content,
-      lessonOutline: promotionCourse.content.lessonOutline,
-      _openmaicSceneOutlines: promotionCourse.content._openmaicSceneOutlines,
-      knowledgeLectureSections: promotionCourse.content.knowledgeLectureSections,
-    },
-  }));
+  await updateCourse(courseId, (current) => {
+    if (current.version !== course.version) throw new TestLessonPromotionError(
+      'TEST_LESSON_CHANGED', '课程在继续生成前已更新，请刷新后重新核对。', 409,
+    );
+    return {
+      ...current,
+      content: {
+        ...current.content,
+        lessonOutline: promotionCourse.content.lessonOutline,
+        _openmaicSceneOutlines: promotionCourse.content._openmaicSceneOutlines,
+        knowledgeLectureSections: promotionCourse.content.knowledgeLectureSections,
+      },
+    };
+  });
 
   await enqueueClassroomGeneration(
     promotionCourse,
@@ -3516,7 +3566,7 @@ export async function promoteTestLessonToFullCourse(
     designRequest.whiteboardDemonstrationPolicy,
     designRequest.teachingAnimationPolicy,
     designRequest.teachingAnimationAuthoringVersion,
-    resolveCourseGenerationPolicyPins(designRequest, 'saved-job'),
+    resolveCourseGenerationPolicyPins(contentRequest, 'saved-job'),
   );
   const promotedContentJob = await contentGenerationJobs.findUnique({ where: { courseId } });
   if (!promotedContentJob) {
@@ -3839,11 +3889,25 @@ async function runNewSystemCourseDesign(
     const teachingCapacity = buildKnowledgePlanningCapacity({
       courseHours: course.hours,
       stagePlan: course.content.stagePlan,
+      studentTimeReservePercent: request.studentTimeReservePercent,
       assessmentMode: request.assessmentMode ?? "adaptive",
     });
     const packageKnowledgePoints = request.confirmedPreparation ? preparationTeachingPoints(request.confirmedPreparation) : resourcePackageTeachingPoints(request.resourcePackage);
     const packageKnowledgeNames = new Set(packageKnowledgePoints.map((point) => point.name.trim()));
     const knowledgeContext = {
+      ...(['course-first-pass-v62-coherent-case-thread-and-explanation',
+        'course-first-pass-v63-goal-led-instructional-design', 'course-first-pass-v64-teacher-priority-textbook-progression', 'course-first-pass-v65-teacher-led-material-library', 'course-first-pass-v66-teacher-led-selection', 'course-first-pass-v67-selected-materials-and-visible-grounding'].includes(request.generationPolicyVersion ?? '')
+        ? { contentSelectionPolicy: 'duration-first-clear-explanation-v1' as const } : {}),
+      ...(request.generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding'
+        ? { instructionalDesignPolicy: 'teacher-led-selection-v3' as const }
+        : request.generationPolicyVersion === 'course-first-pass-v66-teacher-led-selection'
+        ? { instructionalDesignPolicy: 'teacher-led-selection-v2' as const }
+        : request.generationPolicyVersion === 'course-first-pass-v65-teacher-led-material-library'
+        ? { instructionalDesignPolicy: 'teacher-led-material-library-v1' as const }
+        : request.generationPolicyVersion === 'course-first-pass-v64-teacher-priority-textbook-progression'
+        ? { instructionalDesignPolicy: 'teacher-priority-textbook-progression-v1' as const }
+        : request.generationPolicyVersion === 'course-first-pass-v63-goal-led-instructional-design'
+        ? { instructionalDesignPolicy: 'goal-led-reference-grounded-v1' as const } : {}),
       ...(usesConciseKnowledgeTopicNamingPolicy(resolveCourseGenerationPolicyPins(request, 'saved-job').generationPolicyVersion)
         ? { sectionNamingPolicy: 'concise-knowledge-topics-v1' as const } : {}),
       ...(usesUpfrontInteractionPlanning(resolveCourseGenerationPolicyPins(request, 'saved-job')) ? { teachingCapabilities: teachingInteractionCapabilities(request) } : {}),
@@ -3860,7 +3924,8 @@ async function runNewSystemCourseDesign(
       courseHours: course.hours, stagePlan: course.content.stagePlan,
       assessmentMode: request.assessmentMode ?? "adaptive",
     }, { legacyStageTime: true }) };
-    const knowledgeIdentities = compatibleCourseDesignKnowledgeFingerprints(knowledgeInput, knowledgeContext, previousKnowledgeContext);
+    const knowledgeIdentities = compatibleCourseDesignKnowledgeFingerprints(knowledgeInput, knowledgeContext,
+      request.studentTimeReservePercent === undefined ? previousKnowledgeContext : undefined);
     const knowledgeInputFingerprint = knowledgeIdentities[0];
     const knowledgeModelFingerprint = await courseDesignModelFingerprint(request);
     const storedCheckpoints = await loadGenerationCheckpoints(job.id);
@@ -4066,6 +4131,15 @@ async function runNewSystemCourseDesign(
   let timingPlan = isNewSystemAiTimingPlan(course.content.moduleTimingPlan, course.hours, course.content.stagePlan)
     ? course.content.moduleTimingPlan
     : undefined;
+  if (timingPlan && request.studentTimeReservePercent !== undefined) {
+    const adoptedTimingPlan = applyKnowledgeLectureStudentTimeReserve(timingPlan, request.studentTimeReservePercent);
+    if (adoptedTimingPlan !== timingPlan) {
+      timingPlan = adoptedTimingPlan;
+      await updateCourseForDesignExecution(job, request.courseId, (current) => ({
+        ...current, content: { ...current.content, moduleTimingPlan: adoptedTimingPlan },
+      }));
+    }
+  }
   const resumeAtCapacity = request.resumeFromOutlineReview
     && request.resumeReviewKind === "capacity"
     && request.capacityDecisionAccepted === true
@@ -4083,6 +4157,7 @@ async function runNewSystemCourseDesign(
       teachingRequirements: course.content.teachingRequirements,
       referenceMaterials: request.referenceMaterials,
       stagePlan: course.content.stagePlan,
+      ...(request.studentTimeReservePercent !== undefined ? { studentTimeReservePercent: request.studentTimeReservePercent } : {}),
     };
     const durationInputFingerprint = fingerprintGenerationValue({
       schemaVersion: 2,
@@ -4166,6 +4241,8 @@ async function runNewSystemCourseDesign(
     timingPlan = buildNewSystemAiTimingPlan(
       durationRecommendation,
       course.content.knowledgePoints,
+      undefined,
+      request.studentTimeReservePercent,
     );
     if (hasFixedLectureBudget) timingPlan = { ...timingPlan, recommendationSource: "teacher" };
     await updateCourseForDesignExecution(job, request.courseId, (current) => ({

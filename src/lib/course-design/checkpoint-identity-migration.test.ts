@@ -18,6 +18,45 @@ const modelFingerprint = "same-model-and-output-budget";
 const malformedRaw = '{"knowledgePoints":[';
 
 describe("course design checkpoint identity migration", () => {
+  it('keeps goal-led design separate from paid v62 scopes without changing their saved response', () => {
+    const input: GenerateInput = { name: '分类', subject: '信息科技', grade: '七年级', hours: 2,
+      summary: '保留确认范围', drivingQuestion: '', stages: [] };
+    const context = { contentSelectionPolicy: 'duration-first-clear-explanation-v1' as const,
+      teachingCapacity: buildKnowledgePlanningCapacity({ courseHours: 2 }) };
+    const previousContext = { ...context,
+      teachingCapacity: buildKnowledgePlanningCapacity({ courseHours: 2 }, { legacyStageTime: true }) };
+    const v62Identities = compatibleCourseDesignKnowledgeFingerprints(input, context, previousContext);
+    const newContext = { ...context, instructionalDesignPolicy: 'goal-led-reference-grounded-v1' as const };
+    const identities = compatibleCourseDesignKnowledgeFingerprints(input, newContext,
+      { ...previousContext, instructionalDesignPolicy: newContext.instructionalDesignPolicy });
+    expect(identities.some(identity => v62Identities.includes(identity))).toBe(false);
+    const saved = { schemaVersion: 1, status: 'response-complete', inputFingerprint: v62Identities[0],
+      modelFingerprint, rawResponse: '已付费的 v62 知识规划', attemptsStarted: 1 };
+    expect(migrateCourseDesignCheckpointIdentity(saved, identities[0], modelFingerprint, identities)).toBe(saved);
+    expect(restoreCourseDesignStageResponse(saved, identities[0], modelFingerprint)).toBeNull();
+    expect(restoreCourseDesignStageResponse(saved, v62Identities[0], modelFingerprint)).toBe(saved.rawResponse);
+    expect(saved.attemptsStarted).toBe(1);
+  });
+
+  it('keeps duration-first selection separate from legacy scopes even across capacity compatibility projections', () => {
+    const input: GenerateInput = { name: '分类', subject: '信息科技', grade: '七年级', hours: 2,
+      summary: '保留确认范围', drivingQuestion: '', stages: [] };
+    const capacity = buildKnowledgePlanningCapacity({ courseHours: 2 });
+    const legacyCapacity = buildKnowledgePlanningCapacity({ courseHours: 2 }, { legacyStageTime: true });
+    const context = { contentSelectionPolicy: 'duration-first-clear-explanation-v1' as const, teachingCapacity: capacity };
+    const identities = compatibleCourseDesignKnowledgeFingerprints(input, context,
+      { ...context, teachingCapacity: legacyCapacity });
+    const previousIdentities = compatibleCourseDesignKnowledgeFingerprints(input, { teachingCapacity: capacity },
+      { teachingCapacity: legacyCapacity });
+    expect(identities.some(identity => previousIdentities.includes(identity))).toBe(false);
+    const previous = { schemaVersion: 1, status: 'validated', inputFingerprint: previousIdentities[0], modelFingerprint,
+      rawResponse: '已经付费的旧知识范围', attemptsStarted: 1 };
+    expect(migrateCourseDesignCheckpointIdentity(previous, identities[0], modelFingerprint, identities)).toBe(previous);
+    expect(restoreCourseDesignStageResponse(previous, identities[0], modelFingerprint)).toBeNull();
+    expect(previous.rawResponse).toBe('已经付费的旧知识范围');
+    expect(previous.attemptsStarted).toBe(1);
+  });
+
   it('preserves an authored graph and spent request across the student reserve policy change', () => {
     const input: GenerateInput = { name: '分类', subject: '信息科技', grade: '七年级', hours: 2,
       summary: '保留确认范围', drivingQuestion: '', stages: [] };

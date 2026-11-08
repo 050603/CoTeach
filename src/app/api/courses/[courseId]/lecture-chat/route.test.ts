@@ -8,11 +8,12 @@ import { createLectureChatTextFilter, lectureChatAnswer } from '@/lib/courses/le
 import type { Scene } from '@openmaic/lib/types/stage';
 
 const mocks = vi.hoisted(() => ({ auth: vi.fn(), origin: vi.fn(), context: vi.fn(), evidence: vi.fn(),
-  claim: vi.fn(), history: vi.fn(), retain: vi.fn(), finish: vi.fn(), fail: vi.fn(), model: vi.fn(), stream: vi.fn(), capacity: vi.fn(), images: vi.fn(), mediaAccess: vi.fn(), upload: vi.fn() }));
+  previewContext: vi.fn(), claim: vi.fn(), history: vi.fn(), retain: vi.fn(), finish: vi.fn(), fail: vi.fn(), model: vi.fn(), stream: vi.fn(), capacity: vi.fn(), images: vi.fn(), mediaAccess: vi.fn(), upload: vi.fn() }));
 vi.mock('@/lib/auth/request-guards', () => ({ authenticateRequest: mocks.auth, requireSameOrigin: mocks.origin }));
 vi.mock('@/lib/courses/lecture-chat-context', async importOriginal => ({ ...await importOriginal<typeof import('@/lib/courses/lecture-chat-context')>(),
   loadLectureChatContext: mocks.context, resolveLectureChatEvidence: mocks.evidence }));
 vi.mock('@/lib/courses/lecture-chat-reference-images', () => ({ resolveLectureChatReferenceImages: mocks.images }));
+vi.mock('@/lib/courses/teacher-preview-context', () => ({ loadTeacherPreviewLectureChatContext: mocks.previewContext }));
 vi.mock('@/lib/platform/classroom-media-access', () => ({ authorizeClassroomMediaRead: mocks.mediaAccess }));
 vi.mock('@/app/api/uploads/[id]/route', () => ({ GET: mocks.upload }));
 vi.mock('@/lib/courses/lecture-chat-store', () => ({ claimLectureChatRequest: mocks.claim, readLectureChatHistory: mocks.history,
@@ -222,6 +223,43 @@ describe('lecture reference requests', () => {
 });
 
 describe('private page-scoped lecture chat route', () => {
+  it('requires explicit teacher preview and uses the authenticated teacher for isolated durable history and replies', async () => {
+    mocks.auth.mockResolvedValue({ claims: { sub: 'teacher', role: 'teacher', sv: 2 } });
+    mocks.previewContext.mockResolvedValue({ ...context, teacherPreview: true, studentId: 'teacher', participationId: null, offeringId: null });
+    const history = await GET(new Request('https://app.test/api/courses/course/lecture-chat?teacherPreview=true&classroomId=lecture&sceneId=scene&studentId=intruder'), route);
+    expect(history.status).toBe(200);
+    expect(mocks.auth).toHaveBeenLastCalledWith(expect.any(Request), 'teacher');
+    expect(mocks.history).toHaveBeenLastCalledWith(expect.objectContaining({ teacherPreview: true, studentId: 'teacher' }), true);
+    const response = await POST(request({ ...input, teacherPreview: true, studentId: 'intruder' }), route);
+    expect((await events(response)).at(-1)?.type).toBe('done');
+    expect(mocks.context).not.toHaveBeenCalled();
+    expect(mocks.claim.mock.calls[0][0]).toMatchObject({ teacherPreview: true, studentId: 'teacher', participationId: null, offeringId: null });
+    expect(mocks.previewContext).toHaveBeenCalledWith('course', { sub: 'teacher', role: 'teacher', sv: 2 }, expect.anything(), expect.anything(), tx);
+    expect(mocks.stream.mock.calls[0][0].system).toContain('已授权的任课教师');
+  });
+
+  it('rejects a student trying to enter teacher preview and passes through fresh preview authorization failures', async () => {
+    expect((await POST(request({ ...input, teacherPreview: true }), route)).status).toBe(403);
+    expect(mocks.previewContext).not.toHaveBeenCalled();
+    mocks.auth.mockResolvedValue({ claims: { sub: 'teacher', role: 'teacher', sv: 2 } });
+    mocks.previewContext.mockRejectedValue(new PlatformError('FORBIDDEN_PAGE', '不属于当前课程', 403));
+    expect((await POST(request({ ...input, teacherPreview: true }), route)).status).toBe(403);
+    expect(mocks.claim).not.toHaveBeenCalled();
+  });
+
+  it('keeps teacher quiz histories and all fresh write guards on the selected question', async () => {
+    mocks.auth.mockResolvedValue({ claims: { sub: 'teacher', role: 'teacher', sv: 2 } });
+    mocks.previewContext.mockResolvedValue({ ...context, teacherPreview: true, studentId: 'teacher', participationId: null, offeringId: null });
+    expect((await GET(new Request('https://app.test/api/courses/course/lecture-chat?teacherPreview=true&classroomId=lecture&sceneId=scene&teacherPreviewQuestionId=question-one'), route)).status).toBe(200);
+    expect(mocks.previewContext).toHaveBeenLastCalledWith('course', expect.anything(),
+      { classroomId: 'lecture', sceneId: 'scene', teacherPreviewQuestionId: 'question-one' }, { actionIndex: 0 });
+    mocks.previewContext.mockClear();
+    const response = await POST(request({ ...input, teacherPreview: true, teacherPreviewQuestionId: 'question-one' }), route);
+    expect((await events(response)).at(-1)?.type).toBe('done');
+    for (const call of mocks.previewContext.mock.calls) expect(call[2]).toMatchObject({ teacherPreviewQuestionId: 'question-one' });
+    expect(mocks.context).not.toHaveBeenCalled();
+  });
+
   it('requires a student session and same-origin requests before reading the course', async () => {
     mocks.auth.mockResolvedValueOnce({ response: new Response(null, { status: 401 }) });
     expect((await POST(request(), route)).status).toBe(401);

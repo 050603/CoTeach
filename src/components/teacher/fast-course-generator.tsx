@@ -1,5 +1,6 @@
 "use client";
 
+import { DEFAULT_STUDENT_TIME_RESERVE_PERCENT } from "@/lib/classroom/knowledge-lecture-budget";
 import type { GenerationRecoveryCapability } from '@/lib/course-generation/recovery-policy';
 
 import {
@@ -116,6 +117,7 @@ type DesignJob = {
     testSectionId?: string;
     generationMode?: CourseGenerationMode;
     assessmentMode?: AssessmentMode;
+    studentTimeReservePercent?: number;
     options?: GenerationOptions | null;
     referenceMaterials?: UploadedKnowledgeReference[];
     textbookSelections?: CourseTextbookSelection[];
@@ -374,6 +376,7 @@ export function FastCourseGenerator({
   const [generationMode, setGenerationMode] = useState<CourseGenerationMode>("standard");
   const [generationScope, setGenerationScope] = useState<ClassroomGenerationScope>("full-course");
   const [assessmentMode, setAssessmentMode] = useState<AssessmentMode>("adaptive");
+  const [studentTimeReservePercent, setStudentTimeReservePercent] = useState<number | null>(DEFAULT_STUDENT_TIME_RESERVE_PERCENT);
   const [job, setJob] = useState<DesignJob | null>(null);
   const [classroomJob, setClassroomJob] = useState<ClassroomGenerationResponse["job"]>(null);
   const [backgroundEnabled, setBackgroundEnabled] = useState<boolean | null>(null);
@@ -419,6 +422,7 @@ export function FastCourseGenerator({
     && generationMode === (savedRequest?.generationMode ?? "standard")
     && generationScope === (savedRequest?.generationScope ?? "full-course")
     && assessmentMode === (savedRequest?.assessmentMode ?? "adaptive")
+    && studentTimeReservePercent === (savedRequest?.studentTimeReservePercent ?? null)
     && options.enableImageGeneration === (savedRequest?.options?.enableImageGeneration !== false)
     && options.enableTTS === (savedRequest?.options?.enableTTS !== false)
     && options.enableVideoGeneration === (savedRequest?.options?.enableVideoGeneration === true)
@@ -434,12 +438,12 @@ export function FastCourseGenerator({
 
   useEffect(() => {
     if (!jobLoaded || !teacherId) return;
-    const settings = { generationMode, generationScope, assessmentMode, options };
+    const settings = { generationMode, generationScope, assessmentMode, studentTimeReservePercent, options };
     modeSettings.current[preparationMode] = settings;
     try {
       window.localStorage.setItem(courseGenerationSettingsKey(teacherId, course.id, preparationMode), JSON.stringify(settings));
     } catch { /* Settings remain usable when browser storage is unavailable. */ }
-  }, [assessmentMode, course.id, generationMode, generationScope, jobLoaded, options, preparationMode, teacherId]);
+  }, [assessmentMode, studentTimeReservePercent, course.id, generationMode, generationScope, jobLoaded, options, preparationMode, teacherId]);
 
   const restoreCollaborativeSources = useCallback((references: UploadedKnowledgeReference[], textbooks: CourseTextbookSelection[]) => {
     if (collaborativeSourcesRestored.current) return;
@@ -451,11 +455,12 @@ export function FastCourseGenerator({
     setHasChosenMode(true);
     if (modeStorageKey) try { window.localStorage.setItem(modeStorageKey, mode); } catch { /* Optional browser preference. */ }
     if (mode === preparationMode) return;
-    modeSettings.current[preparationMode] = { generationMode, generationScope, assessmentMode, options };
+    modeSettings.current[preparationMode] = { generationMode, generationScope, assessmentMode, studentTimeReservePercent, options };
     const settings = modeSettings.current[mode];
     setGenerationMode(settings?.generationMode ?? "standard");
     setGenerationScope(settings?.generationScope ?? "full-course");
     setAssessmentMode(settings?.assessmentMode ?? "adaptive");
+    setStudentTimeReservePercent(settings ? settings.studentTimeReservePercent : DEFAULT_STUDENT_TIME_RESERVE_PERCENT);
     setOptions(settings?.options ?? { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false, enableInteractiveWhiteboard: true });
     setPreparationMode(mode);
   }
@@ -496,6 +501,7 @@ export function FastCourseGenerator({
         setGenerationMode(saved?.generationMode ?? "standard");
         setGenerationScope(saved?.generationScope ?? "full-course");
         setAssessmentMode(saved?.assessmentMode ?? "adaptive");
+        setStudentTimeReservePercent(saved ? saved.studentTimeReservePercent : DEFAULT_STUDENT_TIME_RESERVE_PERCENT);
         setOptions(saved?.options ?? { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false, enableInteractiveWhiteboard: true });
         setReferenceMaterials(saved?.referenceMaterials ?? []);
         setTextbookSelections(saved?.textbookSelections ?? []);
@@ -507,9 +513,9 @@ export function FastCourseGenerator({
 
   useEffect(() => {
     if (preparationMode !== "resource-package" || !inputStorageKey || restoredInputKey !== inputIdentity || running || job?.status === "completed") return;
-    const saved: CourseGenerationInputDraft = { sourceKey, jobId: job?.id ?? null, brief, generationMode, generationScope, assessmentMode, options, referenceMaterials, textbookSelections };
+    const saved: CourseGenerationInputDraft = { sourceKey, jobId: job?.id ?? null, brief, generationMode, generationScope, assessmentMode, studentTimeReservePercent, options, referenceMaterials, textbookSelections };
     try { window.sessionStorage.setItem(inputStorageKey, JSON.stringify(saved)); } catch { /* Input remains usable when session storage is unavailable. */ }
-  }, [assessmentMode, brief, generationMode, generationScope, inputIdentity, inputStorageKey, job?.id, job?.status, options, preparationMode, referenceMaterials, restoredInputKey, running, sourceKey, textbookSelections]);
+  }, [assessmentMode, studentTimeReservePercent, brief, generationMode, generationScope, inputIdentity, inputStorageKey, job?.id, job?.status, options, preparationMode, referenceMaterials, restoredInputKey, running, sourceKey, textbookSelections]);
 
   const applyPayload = useCallback((payload: ResponsePayload) => {
     setBackgroundEnabled(payload.backgroundEnabled);
@@ -537,6 +543,7 @@ export function FastCourseGenerator({
           generationMode: request.generationMode ?? "standard",
           generationScope: request.generationScope ?? "full-course",
           assessmentMode: request.assessmentMode ?? "adaptive",
+          studentTimeReservePercent: request.studentTimeReservePercent ?? null,
           options: {
             enableImageGeneration: request.options?.enableImageGeneration !== false,
             enableTTS: request.options?.enableTTS !== false,
@@ -552,6 +559,7 @@ export function FastCourseGenerator({
       setGenerationMode(settings?.generationMode ?? "standard");
       setGenerationScope(settings?.generationScope ?? "full-course");
       setAssessmentMode(settings?.assessmentMode ?? "adaptive");
+      setStudentTimeReservePercent(settings ? settings.studentTimeReservePercent : DEFAULT_STUDENT_TIME_RESERVE_PERCENT);
       setOptions(settings?.options ?? { enableImageGeneration: true, enableTTS: true, enableVideoGeneration: false, enableInteractiveWhiteboard: true });
       if (payload.job?.requestPreview && !payload.job.requestPreview.preparationSessionId && !payload.job.requestPreview.resourcePackageId && ["failed", "cancelled"].includes(payload.job.status)) {
         legacyInput.current = true;
@@ -684,6 +692,7 @@ export function FastCourseGenerator({
           generationMode,
           generationScope,
           assessmentMode,
+          ...(studentTimeReservePercent !== null ? { studentTimeReservePercent } : {}),
           options,
           referenceIds: preparation?.referenceIds ?? referenceMaterials.map((material) => material.id),
           textbookSelections: preparation?.textbookSelections ?? textbookSelections,
@@ -1098,10 +1107,25 @@ export function FastCourseGenerator({
     );
   }
 
+  const savedContentRatio = course.content?.moduleTimingPlan?.knowledgeLectureContentBudget?.contentRatio;
+  const savedStudentTimeReservePercent = savedContentRatio === undefined ? null : 100 - Math.round(savedContentRatio * 100);
+  const displayedStudentTimeReservePercent = studentTimeReservePercent ?? savedStudentTimeReservePercent;
+  const studentTimeReserveSetting = (
+    <label className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-slate-700">
+      <span className="font-medium text-slate-900">学生机动时间</span>
+      <select aria-label="学生机动时间" className="min-h-11 rounded-lg border border-slate-200 bg-white px-3 text-sm" disabled={submitting} value={studentTimeReservePercent ?? "legacy"} onChange={(event) => setStudentTimeReservePercent(Number(event.target.value))}>
+        {studentTimeReservePercent === null ? <option value="legacy" disabled>{savedStudentTimeReservePercent === null ? "沿用原任务" : `${savedStudentTimeReservePercent}%（原任务）`}</option> : null}
+        {Array.from({ length: DEFAULT_STUDENT_TIME_RESERVE_PERCENT + 1 }, (_, index) => DEFAULT_STUDENT_TIME_RESERVE_PERCENT - index).map((percent) => <option value={percent} key={percent}>{percent}%</option>)}
+      </select>
+      <span className="text-xs leading-6 text-slate-500">{displayedStudentTimeReservePercent === null ? "沿用原任务的时间安排，可选择新的预留比例。" : `预设内容占 AI 讲授阶段的 ${100 - displayedStudentTimeReservePercent}%，其余留给提问、操作和答题延长。`}</span>
+    </label>
+  );
+
   const packageGenerationSettings = (
         <details className="rounded-xl border border-slate-200 bg-white px-5 py-3 sm:px-6">
           <summary className="min-h-11 cursor-pointer py-3 text-sm font-semibold text-slate-900">生成设置<span className="ml-2 font-normal text-slate-500">{generationScope === "test-lesson" ? "测试一节" : "完整课程"} · {assessmentMode === "constructed-response" ? "综合简答" : "普通检测"} · {generationMode === "deep-interaction" ? "深度交互" : "讲授模式"}</span></summary>
           <fieldset className="space-y-5 border-t border-slate-100 py-4" disabled={submitting}>
+            {studentTimeReserveSetting}
             <div role="group" aria-label="生成内容选项" className="flex flex-wrap gap-3">
               <OptionToggle active={options.enableImageGeneration} description="为适合的课堂页面生成配图" icon={ImageIcon} label="图片" onClick={() => setOptions((current) => ({ ...current, enableImageGeneration: !current.enableImageGeneration }))} />
               <OptionToggle active={options.enableTTS} description="为授课内容生成中文语音" icon={Volume2} label="语音" onClick={() => setOptions((current) => ({ ...current, enableTTS: !current.enableTTS }))} />
@@ -1120,6 +1144,7 @@ export function FastCourseGenerator({
   const generationSettings = preparationMode === "resource-package" ? packageGenerationSettings : (
     <section aria-label="生成设置" className={styles.generationSettings}>
       <header><h2>课程生成设置</h2><p>选择生成范围与课堂形式，确认后按以下设置生成。</p><span>{generationScope === "test-lesson" ? "测试一节" : "完整课程"} · {assessmentMode === "constructed-response" ? "综合简答" : "普通检测"} · {generationMode === "deep-interaction" ? "深度交互" : "讲授模式"}</span></header>
+      <div className="mt-5">{studentTimeReserveSetting}</div>
       <div className={styles.settingGroups}>
         <GenerationChoiceGroup label="生成范围" value={generationScope} onChange={setGenerationScope} disabled={submitting} choices={[
           { value: "full-course", label: "完整课程", description: "生成全部知识讲授内容，完成检查后可发布。" },
@@ -1284,7 +1309,7 @@ function GenerationCheckpointPreview({
       <div className="min-h-0 flex-1 p-2 sm:p-3">
         <StudentStageHost
           backHref={`/teacher/prepare/${course.id}/verify`}
-          className="h-full min-h-[520px] overflow-hidden rounded-[10px] border border-stone-200 bg-white shadow-sm"
+          className="h-full min-h-0 overflow-hidden rounded-[10px] border border-stone-200 bg-white shadow-sm"
           classroomId={preview.classroomId}
           courseId={course.id}
           key={preview.classroomId}

@@ -30,7 +30,7 @@ export function PreparationShell({
 }: DashboardShellProps & { onNavigate?: (href: string) => void; active?: "classes" | "templates" | "textbooks"; contentClassName?: string }) {
   const hasContext = Boolean(currentCourse || headerSlot || headerEndSlot || saveStatus);
   return <PreparationSurface>
-    <div className={styles.shell} data-viewport-locked={viewportLocked || undefined}>
+    <div className={styles.shell} data-viewport-locked={viewportLocked || undefined} data-wide={wide || undefined}>
       <WorkspaceNav role="teacher" active={active} backHref={backHref} backLabel={backLabel}
         brandHref="/teacher/templates" fallbackDisplayName={userName} themeClassName={styles.theme} onNavigate={onNavigate}/>
       {hasContext ? <div className={styles.context}>

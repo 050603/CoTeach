@@ -1103,6 +1103,12 @@ async function generateClassroomInternal(
   backgroundAssets: Set<Promise<unknown>>,
 ): Promise<GenerateClassroomResult> {
   const { outputBudgetPolicy, generationPolicyVersion } = resolveCourseGenerationPolicyPins(input);
+  // Pin the new handoff semantics so historical paid context strings stay exact.
+  const quizNarrationContextOptions = generationPolicyVersion === 'course-first-pass-v64-teacher-priority-textbook-progression'
+    || generationPolicyVersion === 'course-first-pass-v65-teacher-led-material-library'
+    || generationPolicyVersion === 'course-first-pass-v66-teacher-led-selection'
+    || generationPolicyVersion === 'course-first-pass-v67-selected-materials-and-visible-grounding'
+    ? { explicitContinuation: true } : undefined;
   const adoptedDisplayText = adoptedDisplayTextForPolicy(generationPolicyVersion);
   const nativePromptVersion = nativePromptVersionForPolicy(generationPolicyVersion);
   if (input.enableInteractiveWhiteboard === false) {
@@ -2023,7 +2029,8 @@ async function generateClassroomInternal(
     // destination or course-end/project transition cannot reuse old handoff speech.
     const oldProgression = trial?.progression ?? [];
     if (nextPage(oldProgression)?.id !== nextPage(outlineContext)?.id
-      || buildQuizNarrationContext(page, [], oldProgression) !== buildQuizNarrationContext(page, [], outlineContext)) continue;
+      || buildQuizNarrationContext(page, [], oldProgression, quizNarrationContextOptions)
+        !== buildQuizNarrationContext(page, [], outlineContext, quizNarrationContextOptions)) continue;
     completedTrialQuizAuthoringOutlines.set(page.id, authoringOutline);
   }
   type PageAuthoringPolicies = { teachingNarrationPolicy: string; quizPolicy: string;
@@ -3510,13 +3517,14 @@ async function generateClassroomInternal(
       outline,
       index,
       buildAssessmentContext(outline, completedTeaching),
-      { quizNarrationContext: buildQuizNarrationContext(outline, completedTeaching, outlineContext),
+      { quizNarrationContext: buildQuizNarrationContext(outline, completedTeaching, outlineContext, quizNarrationContextOptions),
         // A completed trial could describe the next page before its narration
         // existed. Adding that later opening is a bridge change, not new quiz
         // teaching. Keep the exact actual assessment boundary and reconstruct
         // only the original trial's completed-teaching context.
         ...(completedTrialQuizAuthoringOutlines.has(outline.id) ? { completedTrialQuizContext: buildQuizNarrationContext(outline,
-          completedTeaching.filter((page) => completedTrialOutlines.has(page.outline.id)), trial?.progression ?? outlineContext) } : {}),
+          completedTeaching.filter((page) => completedTrialOutlines.has(page.outline.id)), trial?.progression ?? outlineContext,
+          quizNarrationContextOptions) } : {}),
       },
       );
     }),

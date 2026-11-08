@@ -77,6 +77,30 @@ describe("course generation requirements", () => {
     expect(buildPblCourseRequirement(course, content)).toContain('"totalMinutes": 45');
   });
 
+  it.each([0, 10, 15])("uses the saved %s percent reserve when teaching constraints are rebuilt", (percent) => {
+    const content = {
+      moduleTimingPlan: {
+        schemaVersion: 1 as const, totalMinutes: 60,
+        knowledgeLectureContentBudget: knowledgeLectureContentBudget(3600, percent),
+        status: "confirmed" as const,
+        allocations: [{ id: "knowledge", stageKey: "ai-learning" as const, activityKind: "knowledge" as const,
+          durationMin: 60, recommendedDurationMin: 60 }],
+        recommendedStageTotals: { launch: 0, knowledge: 60, proposal: 0, practice: 0, showcase: 0, reflection: 0, other: 0 },
+        generatedAt: "2026-11-08T00:00:00.000Z",
+      },
+    };
+    const before = structuredClone(content);
+    const constraints = buildCourseTeachingConstraints(course, content);
+    expect(constraints.totalMinutes).toBe(60 * (100 - percent) / 100);
+    expect(constraints.courseHours).toBe((100 - percent) / 100);
+    expect(content).toEqual(before);
+    const edited = { moduleTimingPlan: { ...content.moduleTimingPlan,
+      allocations: content.moduleTimingPlan.allocations.map((allocation) => ({ ...allocation, durationMin: 30 })) } };
+    const editedConstraints = buildCourseTeachingConstraints(course, edited);
+    expect(editedConstraints.courseHours).toBe((100 - percent) / 200);
+    expect(editedConstraints.totalMinutes).toBe(Math.round(30 * (100 - percent) / 100));
+  });
+
   it("removes legacy resource selections before serializing confirmed modules", () => {
     const requirement = buildPblCourseRequirement(course, {
       teachingOutline: [

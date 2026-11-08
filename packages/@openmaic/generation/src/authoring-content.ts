@@ -249,18 +249,33 @@ export function resolveAuthoringContent<T>(authored: T, items: readonly Authorin
     const resolved = texts(value);
     return resolved ? resolved.join('\n\n') : value;
   };
+  const keepExactLiteral = (slot: RecordValue, html: unknown, resolved: string[]): boolean => {
+    const requested = slot.preserveExactLiteral === true;
+    delete slot.preserveExactLiteral;
+    if (!requested || typeof html !== 'string') return false;
+    // Compiler-only recovery still verifies the actual literal. A supplied
+    // flag alone never overrides the adopted source; unknown entities simply
+    // fall back to normal exact reference rendering.
+    const plain = html.replace(/<[^>]*>/gu, '').replace(/&(#x[\da-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/giu, (entity, code: string) => {
+      if (!code.startsWith('#')) return ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' } as Record<string, string>)[code.toLowerCase()]!;
+      const point = code[1]?.toLowerCase() === 'x' ? parseInt(code.slice(2), 16) : Number(code.slice(1));
+      return Number.isInteger(point) && point >= 0 && point <= 0x10ffff ? String.fromCodePoint(point) : entity;
+    });
+    const normalize = (text: string) => text.replace(/\s+/gu, ' ').trim();
+    return normalize(plain) === normalize(resolved.join('\n'));
+  };
   const element = (value: unknown): void => {
     if (!record(value)) return;
     if (value.type === 'text') {
       const resolved = texts(value);
-      if (resolved) value.content = referenceHtml(resolved, value.content, false, typography?.bodyFontSize, takeEmphasis(value, resolved, onDiagnostic));
+      if (resolved && !keepExactLiteral(value, value.content, resolved)) value.content = referenceHtml(resolved, value.content, false, typography?.bodyFontSize, takeEmphasis(value, resolved, onDiagnostic));
     } else if (value.type === 'shape' && record(value.text)) {
       const resolved = texts(value.text);
-      if (resolved) value.text.content = referenceHtml(resolved, value.text.content, false, typography?.bodyFontSize, takeEmphasis(value.text, resolved, onDiagnostic));
+      if (resolved && !keepExactLiteral(value.text, value.text.content, resolved)) value.text.content = referenceHtml(resolved, value.text.content, false, typography?.bodyFontSize, takeEmphasis(value.text, resolved, onDiagnostic));
     } else if (value.type === 'table' && Array.isArray(value.data)) {
       for (const row of value.data) if (Array.isArray(row)) for (const tableCell of row) if (record(tableCell)) {
         const resolved = texts(tableCell);
-        if (resolved) tableCell.text = referenceHtml(resolved, tableCell.text, true, typography?.bodyFontSize, takeEmphasis(tableCell, resolved, onDiagnostic));
+        if (resolved && !keepExactLiteral(tableCell, tableCell.text, resolved)) tableCell.text = referenceHtml(resolved, tableCell.text, true, typography?.bodyFontSize, takeEmphasis(tableCell, resolved, onDiagnostic));
       }
     }
   };

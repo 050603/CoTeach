@@ -98,6 +98,37 @@ describe("KnowledgeLectureBoard question context", () => {
   });
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
+  it("uses teacher explanations and durable teacher follow-ups without student telemetry", async () => {
+    const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.includes('/settings')) return Response.json({ settings: audioSettings });
+      if (url.includes('/lecture-chat')) {
+        const lectureThread = { id: 'teacher-thread', page: { classroomId: 'classroom-1', sceneId: 'scene-1' }, pageTitle: '小测',
+          messages: init?.method === 'POST' ? [
+            { id: 'teacher-question', role: 'student', content: '为什么B错？', createdAt: attempt.submittedAt, requestId: 'request', position: { actionIndex: 0 } },
+            { id: 'teacher-reply', role: 'assistant', content: '反向变化表示一个增加而另一个减少。', createdAt: attempt.submittedAt, requestId: 'request', position: { actionIndex: 0 } },
+          ] : [] };
+        return init?.method === 'POST'
+          ? new Response(JSON.stringify({ type: 'done', thread: lectureThread }) + '\n')
+          : Response.json({ thread: lectureThread, requests: [], writable: true });
+      }
+      return Response.json({ explanation: { ...explanation, audioUrl: '/prepared.mp3' } });
+    });
+    vi.stubGlobal('fetch', fetch);
+    renderBoard({ teacherPreview: true, classroomId: 'classroom-1', studentId: '', initialThreads: [] });
+    await screen.findByLabelText('统一题目讲解');
+    const initial = fetch.mock.calls.find(([url]) => url === '/api/knowledge-lecture')!;
+    expect(requestBody(initial[1])).toEqual({ action: 'preview-explanation', courseId: 'course-1', classroomId: 'classroom-1', runtimeSceneId: 'scene-1', questionId: 'q1' });
+    expect(initial[1]?.headers).toMatchObject({ 'X-OpenPBL-Role': 'teacher' });
+    fireEvent.change(screen.getByPlaceholderText('把不明白的地方告诉助教…'), { target: { value: '为什么B错？' } });
+    fireEvent.click(screen.getByRole('button', { name: '发送追问' }));
+    await screen.findByText('反向变化表示一个增加而另一个减少。');
+    const followup = fetch.mock.calls.find(([url, init]) => url === '/api/courses/course-1/lecture-chat' && init?.method === 'POST')!;
+    expect(requestBody(followup[1])).toMatchObject({ teacherPreview: true, classroomId: 'classroom-1', sceneId: 'scene-1', actionIndex: 0, requestId: expect.any(String) });
+    expect(requestBody(followup[1])).not.toHaveProperty('studentId');
+    expect(telemetry.createLearningEvent).not.toHaveBeenCalled();
+    expect(telemetry.postLearningEvents).not.toHaveBeenCalled();
+  });
+
   it("places initial loading on the board and the single follow-up waiting cue in the chat", async () => {
     let resolveExplanation!: (response: Response) => void;
     let resolveFollowup!: (response: Response) => void;

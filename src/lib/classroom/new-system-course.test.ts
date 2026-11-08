@@ -4,6 +4,7 @@ import { getStagesForSystemMode } from "@/lib/system-mode";
 import { emptyResourcePackageDraft, getEnabledResourcePackageStages, RESOURCE_PACKAGE_STAGE_LABELS, type ResourcePackageStageKey } from "@/lib/resource-package/types";
 import {
   buildNewSystemAiTimingPlan,
+  applyKnowledgeLectureStudentTimeReserve,
   buildNewSystemAiTeachingOutline,
   buildNewSystemTimingPlan,
   getNewSystemCourseReadiness,
@@ -295,6 +296,32 @@ describe("new-system course contract", () => {
     expect(plan.allocations.map((item) => item.durationMin)).toEqual([12, 30]);
     expect(plan.allocations.every((item) => item.stageKey === "ai-learning")).toBe(true);
     expect(plan.recommendedStageTotals.knowledge).toBe(42);
+  });
+
+  it.each([0, 10, 15])("adopts a %s percent reserve without changing saved cluster shares", (percent) => {
+    const legacy = buildNewSystemTimingPlan(60, "2026-08-30T00:00:00.000Z");
+    const before = structuredClone(legacy);
+    const adopted = applyKnowledgeLectureStudentTimeReserve(legacy, percent);
+    expect(adopted.knowledgeLectureContentBudget).toMatchObject({ contentRatio: (100 - percent) / 100,
+      totalDurationSec: 3600, contentDurationSec: 36 * (100 - percent), studentReserveDurationSec: 36 * percent });
+    expect(adopted.allocations).toBe(legacy.allocations);
+    expect(adopted.totalMinutes).toBe(60);
+    expect(adopted.generatedAt).toBe(legacy.generatedAt);
+    expect(legacy).toEqual(before);
+    expect(applyKnowledgeLectureStudentTimeReserve(adopted, percent)).toBe(adopted);
+    const outlines = [{ targetDurationSec: adopted.knowledgeLectureContentBudget!.contentDurationSec }];
+    expect(hasCompatibleKnowledgeLecturePageBudget(outlines, adopted)).toBe(true);
+    expect(hasCompatibleKnowledgeLecturePageBudget([{ targetDurationSec: 2700 }], adopted)).toBe(false);
+    expect(hasCompatibleKnowledgeLecturePageBudget(outlines, { ...adopted,
+      knowledgeLectureContentBudget: { ...adopted.knowledgeLectureContentBudget!, studentReserveDurationSec: 0 } })).toBe(percent === 0);
+  });
+
+  it("stores a fresh reserve in the timing-plan factory", () => {
+    const plan = buildNewSystemAiTimingPlan({ durationMin: 60, rationale: "共享解释", confidence: "high",
+      teachingClusterBudgets: [{ clusterId: "shared", title: "共享知识", knowledgePointIds: ["kp"], durationMin: 60, rationale: "讲解与检测" }],
+      evidence: [], assumptions: [] }, [{ id: "kp", name: "概念", description: "定义" }], "2026-11-08T00:00:00.000Z", 15);
+    expect(plan.knowledgeLectureContentBudget).toMatchObject({ contentRatio: 0.85, contentDurationSec: 3060, studentReserveDurationSec: 540 });
+    expect(plan.allocations[0]?.durationMin).toBe(60);
   });
 
   it("does not add a semicolon after a strategy sentence's period", () => {

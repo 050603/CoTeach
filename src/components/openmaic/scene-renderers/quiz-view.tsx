@@ -34,6 +34,7 @@ import { gradeShortAnswerQuestion } from './quiz-grade-client';
 import matchingStyles from './matching-question.module.css';
 import { useLockedKnowledgeLectureAttempt } from '@/components/openmaic-bridge/knowledge-lecture-quiz-lock';
 import { StudentCourseReviewContext, useStudentCourseReview } from '@/components/openmaic-bridge/student-course-review-context';
+import { useTeacherPreviewLearning } from '@/components/openmaic-bridge/teacher-preview-context';
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -826,6 +827,8 @@ function isQuestionAnswered(question: QuizQuestion, answer: string | string[] | 
 
 export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = false, courseTotalPoints, readOnly: readOnlyProp = false }: QuizViewProps) {
   const courseReview = useStudentCourseReview();
+  const { quizStorageSceneId } = useTeacherPreviewLearning();
+  const storageSceneId = quizStorageSceneId(sceneId);
   const readOnly = readOnlyProp || courseReview;
   const { t, locale } = useI18n();
   const prefersReducedMotion = useReducedMotion();
@@ -859,7 +862,7 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
   }, [lockedAttempt, questions]);
 
   // Rehydrate submitted state from localStorage on first mount. Runs once.
-  const [initialSubmitted] = useState<SubmittedState>(() => lockedSubmitted ?? (readOnly ? null : readSubmittedState(sceneId)));
+  const [initialSubmitted] = useState<SubmittedState>(() => lockedSubmitted ?? (readOnly ? null : readSubmittedState(storageSceneId)));
 
   const [savedPhase, setPhase] = useState<Phase>(() => {
     if (initialSubmitted?.kind === 'reviewing') return 'reviewing';
@@ -904,7 +907,7 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
     updateCache: updateAnswersCache,
     clearCache: clearAnswersCache,
   } = useDraftCache<Record<string, string | string[]>>({
-    key: draftKey(sceneId),
+    key: draftKey(storageSceneId),
   });
 
   // Restore cached draft answers (only when there is no submitted state).
@@ -951,9 +954,9 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
     if (readOnly) return;
     setPhase('grading');
     clearAnswersCache();
-    writeSubmittedAnswers(sceneId, answers);
+    writeSubmittedAnswers(storageSceneId, answers);
     if (stagedPlayback) dispatchPlaybackActivityComplete({ sceneId, purpose: 'quiz-submit' });
-  }, [clearAnswersCache, answers, readOnly, sceneId, stagedPlayback]);
+  }, [clearAnswersCache, answers, readOnly, sceneId, stagedPlayback, storageSceneId]);
 
   // When entering grading phase, grade choice questions locally + call API for short-answer
   useEffect(() => {
@@ -986,13 +989,13 @@ export function QuizView({ questions, sceneId, quizOutlineId, stagedPlayback = f
 
       setResults(ordered);
       setPhase('reviewing');
-      writeSubmittedResults(sceneId, ordered);
+      writeSubmittedResults(storageSceneId, ordered);
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [phase, questions, answers, locale, readOnly, sceneId]);
+  }, [phase, questions, answers, locale, readOnly, storageSceneId]);
 
   const hasIncorrectAnswer = useMemo(
     () => results.some((result) => result.status === 'incorrect'),

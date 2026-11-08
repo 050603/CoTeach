@@ -77,6 +77,7 @@ describe("shared preparation navigation", () => {
     expect(retry).toHaveBeenCalledOnce();
     expect(screen.getByText("编辑器").closest("[data-wide]")).toHaveAttribute("data-wide", "true");
     expect(screen.getByRole("banner").parentElement).toHaveAttribute("data-viewport-locked", "true");
+    expect(screen.getByRole("banner").parentElement).toHaveAttribute("data-wide", "true");
 
     rerender(<PreparationShell role="teacher" viewportLocked><p>编辑器</p></PreparationShell>);
     expect(screen.getByRole("banner").nextElementSibling).toContainElement(screen.getByText("编辑器"));

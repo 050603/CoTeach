@@ -1,6 +1,9 @@
+import { isCourseMindMapSourceFingerprintCurrent } from '@/lib/course-mind-map/source';
 import { resolveCourseGenerationPolicyPins } from '@/lib/openmaic/generation/course-generation-policy';
 import { animationResourceSourceFingerprint } from '@/lib/course-generation/teaching-animation-resource-state';
+import { fingerprintGenerationValue } from '@/lib/course-generation/page-checkpoints';
 import { Prisma } from "@prisma/client";
+import { randomUUID } from "node:crypto";
 import { after } from "next/server";
 import { z } from "zod";
 import { authorizeTemplateRequest } from "@/lib/platform/template-access";
@@ -33,9 +36,10 @@ import {
 } from "@/lib/course-design/teaching-blueprint";
 import { ZH_CN_COURSE_LANGUAGE_DIRECTIVE } from "@/lib/openmaic/generation/course-language";
 import { PPT_PAGE_PLANNING_VERSION } from "@/lib/course-design/ppt-page-planning-contract";
+import { reconcileReviewedTeachingMaterials } from "@/lib/course-design/page-teaching-materials";
 import { deriveKnowledgeLectureSectionsFromOutlines } from "@/lib/knowledge-lecture";
 import { buildNewSystemAiTeachingOutline } from "@/lib/classroom/new-system-course";
-import { knowledgeLectureContentBudget } from "@/lib/classroom/knowledge-lecture-budget";
+import { recalculateKnowledgeLectureContentBudget } from "@/lib/classroom/knowledge-lecture-budget";
 import { contentGenerationJobs, designGenerationJobs } from "@/lib/course-generation/job-storage";
 import {
   estimatePersistedCourseGenerationSeconds,
@@ -200,10 +204,14 @@ function timingFrom(value: unknown, course: Course): PblModuleTimingPlan {
   if (stageBudget && Math.abs(stageBudget - plan.totalMinutes) > 0.001) {
     throw new WorkspaceInputError(`知识讲授总时长必须等于教案中的 ${stageBudget} 分钟。`);
   }
-  const usesContentBudget = plan.knowledgeLectureContentBudget !== undefined
-    || course.content.moduleTimingPlan?.knowledgeLectureContentBudget !== undefined;
+  const savedContentBudget = course.content.moduleTimingPlan?.knowledgeLectureContentBudget ?? plan.knowledgeLectureContentBudget;
+  let contentBudget: PblModuleTimingPlan["knowledgeLectureContentBudget"];
+  if (savedContentBudget !== undefined) {
+    try { contentBudget = recalculateKnowledgeLectureContentBudget(plan.totalMinutes * 60, savedContentBudget); }
+    catch { throw new WorkspaceInputError("学生机动时间预算无效，请重新读取时间规划后再保存。"); }
+  }
   return { ...plan,
-    ...(usesContentBudget ? { knowledgeLectureContentBudget: knowledgeLectureContentBudget(plan.totalMinutes * 60) } : {}),
+    ...(contentBudget ? { knowledgeLectureContentBudget: contentBudget } : {}),
     status: "confirmed", recommendationSource: "teacher", confirmedAt: new Date().toISOString() };
 }
 
@@ -286,7 +294,8 @@ function blueprintFrom(value: unknown, course: Course, figures: readonly CourseT
       throw new WorkspaceInputError(`小节“${section.title}”的页面引用了不存在的讲授单元。`);
     }
   }
-  const boundBlueprint = bindRequiredTextbookFiguresToBlueprint(blueprint, figures, sourceSequences);
+  const reviewedBlueprint = savedBlueprint ? reconcileReviewedTeachingMaterials(blueprint, savedBlueprint) : blueprint;
+  const boundBlueprint = bindRequiredTextbookFiguresToBlueprint(reviewedBlueprint, figures, sourceSequences);
   const qualityDiagnostics = [...(boundBlueprint.qualityDiagnostics ?? [])];
   const sequenceIssues = findBlueprintFigureSequenceIssues(boundBlueprint, [
     ...figures.map((figure) => ({ resourceId: figure.id, required: figure.required,
@@ -502,6 +511,15 @@ async function queueClassroomCandidate(
     throw new WorkspaceInputError("课程尚未生成完整课堂，请先完成一次课程生成。", "FULL_GENERATION_REQUIRED", 409);
   }
   const fullOutlines = course.content._openmaicSceneOutlines ?? [];
+  const run = course.content.classroomGenerationRun;
+  const testLesson = run?.scope === "test-lesson" ? run.testLesson : undefined;
+  if (run?.scope === "test-lesson" && (!testLesson?.sectionId || !testLesson.sceneOutlineIds.length
+    || sectionIds.some((id) => id !== testLesson.sectionId)
+    || fullOutlines.some((outline) => outline.lectureSectionId !== testLesson.sectionId)
+    || testLesson.sceneOutlineIds.some((id) => !fullOutlines.some((outline) => outline.id === id))
+    || fullOutlines.some((outline) => !testLesson.sceneOutlineIds.includes(outline.id)))) {
+    throw new WorkspaceInputError("局部更新必须保留当前测试小节的范围，请重新加载后核对。", "TEST_LESSON_SCOPE_CONFLICT", 409);
+  }
   const sectionIdSet = new Set(sectionIds);
   const affected = fullOutlines.filter((outline) => outline.lectureSectionId && sectionIdSet.has(outline.lectureSectionId));
   if (!affected.length || sectionIds.some((id) => !affected.some((outline) => outline.lectureSectionId === id))) {
@@ -516,22 +534,27 @@ async function queueClassroomCandidate(
   if (!previous.requirement || !previous.generationModelString) {
     throw new WorkspaceInputError("历史生成配置不完整，请重新生成整门课程。", "FULL_GENERATION_REQUIRED", 409);
   }
+  const baseClassroom = await readClassroom(baseClassroomId);
+  if (!baseClassroom) throw new WorkspaceInputError("原课堂资源已失效，请重新加载后核对。", "CANDIDATE_RESOURCE_MISSING", 409);
   const request: PersistedCourseGenerationRequest = {
     ...previous,
-    ...resolveCourseGenerationPolicyPins(),
+    generationPolicyVersion: resolveCourseGenerationPolicyPins().generationPolicyVersion,
     courseId: course.id,
+    authoringRequestId: randomUUID(),
     courseTitle: course.name,
     requirement: buildPblCourseRequirement(course, course.content, affected as SceneOutline[]),
     teachingConstraints: buildCourseTeachingConstraints(course, course.content),
-    generationScope: "full-course",
-    fullSceneCount: fullOutlines.length,
-    testLesson: undefined,
+    generationScope: testLesson ? "test-lesson" : "full-course",
+    fullSceneCount: testLesson ? run!.fullOutlineCount : fullOutlines.length,
+    testLesson,
     sceneOutlines: affected as SceneOutline[],
     knowledgePoints: course.content.knowledgePoints,
     moduleTimingPlan: course.content.moduleTimingPlan,
     updateTarget: {
       baseDesignRevision: revision.revision,
       baseClassroomId,
+      baseClassroomRevision: baseClassroom.revision ?? 0,
+      ...(course.content.teachingBlueprint ? { baseBlueprintFingerprint: fingerprintGenerationValue(course.content.teachingBlueprint) } : {}),
       affectedSectionIds: sectionIds,
       affectedOutlineIds: affected.map((outline) => outline.id),
     },
@@ -594,6 +617,15 @@ async function adoptClassroomCandidate(
   if (currentClassroomId !== candidate.baseClassroomId) {
     throw new WorkspaceInputError("课堂内容在候选生成后已经变化，请重新生成局部更新。", "CANDIDATE_STALE", 409);
   }
+  const run = course.content.classroomGenerationRun;
+  if (run?.scope === "test-lesson" && (!run.testLesson?.sectionId
+    || candidate.affectedSectionIds.some((id) => id !== run.testLesson!.sectionId)
+    || candidate.affectedOutlineIds.some((id) => !run.testLesson!.sceneOutlineIds.includes(id))
+    || (course.content._openmaicSceneOutlines ?? []).some((outline) => (
+      outline.lectureSectionId !== run.testLesson!.sectionId || !run.testLesson!.sceneOutlineIds.includes(outline.id)
+    )))) {
+    throw new WorkspaceInputError("候选页面超出当前测试小节，原测试课已保留。", "TEST_LESSON_SCOPE_CONFLICT", 409);
+  }
   const [base, generated, job] = await Promise.all([
     readClassroom(candidate.baseClassroomId),
     readClassroom(candidate.classroomId),
@@ -606,25 +638,27 @@ async function adoptClassroomCandidate(
     throw new WorkspaceInputError('原课堂或动画采用的来源已经修改，请重新生成候选。', 'CANDIDATE_STALE', 409);
   }
   const fullOutlineIds = (course.content._openmaicSceneOutlines ?? []).map((outline) => outline.id);
-  const mergedScenes = mergeCourseDesignClassroomScenes({
+  const merged = mergeCourseDesignClassroomScenes({
     outlineIds: fullOutlineIds,
     affectedOutlineIds: candidate.affectedOutlineIds,
     baseScenes: base.scenes,
     candidateScenes: generated.scenes,
   });
-  if (!mergedScenes) {
+  if (!merged) {
     throw new WorkspaceInputError("候选页面不完整，原课堂保持不变，请重新生成。", "CANDIDATE_INCOMPLETE", 409);
   }
+  const stage = { ...base.stage, id: candidate.classroomId };
+  const mergedScenes = merged.map((scene) => ({ ...scene, stageId: stage.id }));
   const audit = await auditCourseGeneratedResources(course.id, {
     course: { ...course, aiLearningClassroomId: candidate.classroomId,
       content: { ...course.content, _openmaicClassroomId: candidate.classroomId } },
-    classroom: { ...generated, stage: base.stage, scenes: mergedScenes },
+    classroom: { ...generated, stage, scenes: mergedScenes },
   });
   const missingOriginals = audit.issues.filter((issue) =>
     issue.id.startsWith("media:source-image:") || issue.id.startsWith("content:source-sequence:"));
   const persisted = await updatePersistedClassroomForEditing(
     candidate.classroomId,
-    { stage: base.stage, scenes: mergedScenes },
+    { stage, scenes: mergedScenes },
     generated.revision ?? 1,
   );
   const outlines = course.content._openmaicSceneOutlines ?? [];
@@ -653,6 +687,9 @@ async function adoptClassroomCandidate(
         teacherReview: undefined,
         renderReview: undefined,
         qualityReview: undefined,
+        courseMindMap: current.content.courseMindMap
+          && isCourseMindMapSourceFingerprintCurrent(current.content.courseMindMap.sourceFingerprint, current, mergedScenes)
+          ? current.content.courseMindMap : undefined,
         ...(current.content.teachingBlueprint && missingOriginals.length ? {
           teachingBlueprint: { ...current.content.teachingBlueprint, qualityDiagnostics: [...new Set([
             ...(current.content.teachingBlueprint.qualityDiagnostics ?? []),
@@ -672,10 +709,15 @@ async function adoptClassroomCandidate(
         _openmaicClassroomId: candidate.classroomId,
         _openmaicScenesCount: mergedScenes.length,
         classroomGenerationRun: {
-          scope: "full-course",
+          ...(current.content.classroomGenerationRun ?? {}),
+          ...(request?.teachingAnimationPolicy ? { teachingAnimationPolicy: request.teachingAnimationPolicy } : {}),
+          ...(request?.teachingAnimationAuthoringVersion ? { teachingAnimationAuthoringVersion: request.teachingAnimationAuthoringVersion } : {}),
+          ...(request?.enableInteractiveWhiteboard !== undefined ? { enableInteractiveWhiteboard: request.enableInteractiveWhiteboard } : {}),
+          scope: current.content.classroomGenerationRun?.scope ?? "full-course",
           status: "completed",
           generatedOutlineIds: fullOutlineIds,
-          fullOutlineCount: fullOutlineIds.length,
+          fullOutlineCount: current.content.classroomGenerationRun?.scope === "test-lesson"
+            ? current.content.classroomGenerationRun.fullOutlineCount : fullOutlineIds.length,
           generatedAt: new Date().toISOString(),
         },
         designWorkspaceRevision: {

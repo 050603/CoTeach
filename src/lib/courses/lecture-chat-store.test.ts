@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PlatformError } from '@/lib/platform/repository';
 import type { LectureChatCitation } from './lecture-chat-types';
+import { notifyProcessEvaluation } from '@/lib/evaluation/process-notifications';
 
 type Task = { id: string; conversationId: string; createdById: string; taskType: string;
   status: string; input: Record<string, unknown>; output?: unknown; error?: string | null;
@@ -21,6 +22,7 @@ const mocks = vi.hoisted(() => {
 vi.mock('@/lib/db/client', () => ({ prisma: { $transaction: mocks.snapshot } }));
 vi.mock('@/lib/db/transaction-retry', () => ({ runMutationTransaction: mocks.transaction }));
 vi.mock('@/lib/db/session-repository', () => ({ lockProjectedCourse: mocks.lock }));
+vi.mock('@/lib/evaluation/process-notifications', () => ({ notifyProcessEvaluation: vi.fn() }));
 
 import { claimLectureChatRequest, failLectureChatRequest, finishLectureChatRequest,
   lectureChatConversationId, readLectureChatHistory, retainLectureChatAnswer, type LectureChatRequest } from './lecture-chat-store';
@@ -92,6 +94,24 @@ describe('durable lecture reference receipts', () => {
 });
 
 describe('durable private lecture questions', () => {
+  it('isolates teacher preview receipts by teacher and course without learner associations or evaluation notifications', async () => {
+    const preview: LectureChatRequest = { ...request, studentId: 'teacher', teacherPreview: true,
+      participationId: null, offeringId: null };
+    const claim = await claimLectureChatRequest(preview, guard);
+    if (!claim.run) throw new Error('Expected preview claim');
+    const conversation = [...mocks.conversations.values()][0];
+    expect(conversation).toMatchObject({ userId: 'teacher', participationId: null, offeringId: null,
+      metadata: { feature: 'teacher-preview-lecture-chat' } });
+    expect(lectureChatConversationId(preview)).not.toBe(lectureChatConversationId({ ...preview, studentId: 'other-teacher' }));
+    expect(lectureChatConversationId(preview)).not.toBe(lectureChatConversationId({ ...preview, courseId: 'other-course' }));
+    expect(lectureChatConversationId(preview)).not.toBe(lectureChatConversationId(request));
+    await finishLectureChatRequest(preview, claim.token, '教师真实预览答复', [], '教师真实预览答复', guard);
+    expect(notifyProcessEvaluation).not.toHaveBeenCalled();
+    expect(await claimLectureChatRequest(preview, guard)).toMatchObject({ run: false, status: 'COMPLETED' });
+    expect((await readLectureChatHistory(preview, true)).thread.messages).toHaveLength(2);
+    expect((await readLectureChatHistory({ ...preview, studentId: 'other-teacher' }, true)).thread.messages).toEqual([]);
+  });
+
   it('coalesces concurrent duplicate requests before recording messages or calling the model', async () => {
     const claims = await Promise.all([claimLectureChatRequest(request, guard), claimLectureChatRequest(request, guard)]);
     expect(claims.filter(claim => claim.run)).toHaveLength(1);

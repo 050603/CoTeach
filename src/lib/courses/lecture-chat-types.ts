@@ -58,6 +58,9 @@ export type LectureChatHistory = {
 };
 
 export type LectureChatInput = LectureChatPage & LectureChatPosition & {
+  /** Explicit teacher sandbox; the server authenticates the actual actor. */
+  teacherPreview?: boolean;
+  teacherPreviewQuestionId?: string;
   message: string;
   requestId: string;
   /** Omit to allow a follow-up to inherit references; [] explicitly clears them. */

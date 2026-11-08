@@ -436,6 +436,8 @@ describe("FastCourseGenerator collaborative entry", () => {
     expect(within(settings).getByRole("radio", { name: "完整课程" })).toBeChecked();
     expect(within(settings).getByRole("radio", { name: "普通检测" })).toBeChecked();
     expect(within(settings).getByRole("radio", { name: "讲授模式" })).toBeChecked();
+    expect(within(settings).getByRole("combobox", { name: "学生机动时间" })).toHaveValue("15");
+    fireEvent.change(within(settings).getByRole("combobox", { name: "学生机动时间" }), { target: { value: "10" } });
     fireEvent.click(within(settings).getByRole("radio", { name: "深度交互" }));
     fireEvent.click(within(settings).getByRole("radio", { name: "单节测试" }));
     fireEvent.click(screen.getByRole("button", { name: /语音：/ }));
@@ -444,10 +446,13 @@ describe("FastCourseGenerator collaborative entry", () => {
     fireEvent.click(screen.getByText("生成设置", { selector: "summary", exact: false }));
     expect(screen.getByRole("button", { name: "开启深度交互模式" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "开启单节测试模式" })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: "学生机动时间" })).toHaveValue("15");
+    fireEvent.change(screen.getByRole("combobox", { name: "学生机动时间" }), { target: { value: "0" } });
     fireEvent.click(screen.getByRole("button", { name: "开启深度作答模式" }));
     fireEvent.click(screen.getByRole("button", { name: "AI 协同备课" }));
     fireEvent.click(await screen.findByRole("button", { name: "查看完整方案" }));
     expect(screen.getByRole("region", { name: "生成设置" })).toHaveTextContent("测试一节 · 普通检测 · 深度交互");
+    expect(screen.getByRole("combobox", { name: "学生机动时间" })).toHaveValue("10");
     first.unmount();
     window.sessionStorage.clear();
     render(<FastCourseGenerator {...input} />);
@@ -455,10 +460,13 @@ describe("FastCourseGenerator collaborative entry", () => {
     expect(screen.getByRole("region", { name: "生成设置" })).toHaveTextContent("测试一节 · 普通检测 · 深度交互");
     expect(screen.getByRole("radio", { name: "单节测试" })).toBeChecked();
     expect(screen.getByRole("radio", { name: "深度交互" })).toBeChecked();
+    expect(screen.getByRole("combobox", { name: "学生机动时间" })).toHaveValue("10");
     expect(screen.getByRole("button", { name: /语音：/ })).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(screen.getByRole("button", { name: "导入交接包" }));
     await screen.findByRole("button", { name: "开始生成课程" });
     expect(screen.getByText("生成设置", { selector: "summary", exact: false })).toHaveTextContent("完整课程 · 综合简答 · 讲授模式");
+    fireEvent.click(screen.getByText("生成设置", { selector: "summary", exact: false }));
+    expect(screen.getByRole("combobox", { name: "学生机动时间" })).toHaveValue("0");
   });
 
   it("prioritizes the current course source over browser memory and isolates an older package task's settings", async () => {
@@ -527,11 +535,12 @@ describe("FastCourseGenerator collaborative entry", () => {
     fireEvent.click(screen.getByRole("radio", { name: "综合简答" }));
     fireEvent.click(screen.getByRole("radio", { name: "深度交互" }));
     fireEvent.click(screen.getByRole("button", { name: /语音：/ }));
+    fireEvent.change(screen.getByRole("combobox", { name: "学生机动时间" }), { target: { value: "10" } });
     fireEvent.click(screen.getByRole("button", { name: "确认方案并开始生成" }));
     await waitFor(() => expect(requests.some((request) => request.url.endsWith("/design-generation") && request.method === "POST")).toBe(true));
     const generated = requests.find((request) => request.url.endsWith("/design-generation") && request.method === "POST")!;
     expect(generated.body).toMatchObject({ preparationSessionId: "session-1", preparationRevision: 3, referenceIds: [], textbookSelections: [],
-      generationScope: "test-lesson", assessmentMode: "constructed-response", generationMode: "deep-interaction", options: { enableTTS: false } });
+      generationScope: "test-lesson", assessmentMode: "constructed-response", generationMode: "deep-interaction", studentTimeReservePercent: 10, options: { enableTTS: false } });
     expect(generated.body).not.toHaveProperty("resourcePackageId");
     expect(generated.body).not.toHaveProperty("resourcePackageRevision");
   });

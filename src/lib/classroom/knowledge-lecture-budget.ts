@@ -2,21 +2,59 @@ import { isConfigurableResourcePackageStagePlan, resourcePackageStageTimingIssue
 
 export const KNOWLEDGE_LECTURE_CONTENT_POLICY_VERSION = "ai-lecture-content-75-percent-v1";
 export const KNOWLEDGE_LECTURE_CONTENT_RATIO = 0.75;
+export const DEFAULT_STUDENT_TIME_RESERVE_PERCENT = 15;
+export const CONFIGURABLE_KNOWLEDGE_LECTURE_CONTENT_POLICY_VERSION = "ai-lecture-content-student-reserve-v2";
+
+export function isValidStudentTimeReservePercent(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0
+    && value <= DEFAULT_STUDENT_TIME_RESERVE_PERCENT;
+}
 
 /** Convert the classroom slot once; planned content includes its own activities and quizzes. */
-export function knowledgeLectureContentBudget(totalDurationSec: number) {
+export function knowledgeLectureContentBudget(totalDurationSec: number, studentTimeReservePercent?: number) {
   if (!Number.isFinite(totalDurationSec) || totalDurationSec < 0) {
     throw new Error("知识讲授阶段时长必须为有效的非负秒数。");
   }
+  if (studentTimeReservePercent !== undefined && !isValidStudentTimeReservePercent(studentTimeReservePercent)) {
+    throw new Error("学生机动时间预留须为 0–15 之间的整数百分比。");
+  }
   const total = Math.floor(totalDurationSec);
-  const contentDurationSec = Math.floor(total * KNOWLEDGE_LECTURE_CONTENT_RATIO);
+  const contentRatio = studentTimeReservePercent === undefined
+    ? KNOWLEDGE_LECTURE_CONTENT_RATIO : (100 - studentTimeReservePercent) / 100;
+  const contentDurationSec = Math.floor(total * contentRatio);
   return {
-    policyVersion: KNOWLEDGE_LECTURE_CONTENT_POLICY_VERSION,
-    contentRatio: KNOWLEDGE_LECTURE_CONTENT_RATIO,
+    policyVersion: studentTimeReservePercent === undefined
+      ? KNOWLEDGE_LECTURE_CONTENT_POLICY_VERSION : CONFIGURABLE_KNOWLEDGE_LECTURE_CONTENT_POLICY_VERSION,
+    contentRatio,
     totalDurationSec: total,
     contentDurationSec,
     studentReserveDurationSec: total - contentDurationSec,
   };
+}
+
+/** Recalculate an edited slot using its saved policy, never today's defaults. */
+export function recalculateKnowledgeLectureContentBudget(totalDurationSec: number, savedBudget: unknown) {
+  if (!savedBudget || typeof savedBudget !== "object" || Array.isArray(savedBudget)) {
+    throw new Error("已保存的知识讲授内容预算无效。");
+  }
+  const budget = savedBudget as Record<string, unknown>;
+  let percent: number | undefined;
+  if (budget.policyVersion === KNOWLEDGE_LECTURE_CONTENT_POLICY_VERSION && budget.contentRatio === KNOWLEDGE_LECTURE_CONTENT_RATIO) {
+    percent = undefined;
+  } else if (budget.policyVersion === CONFIGURABLE_KNOWLEDGE_LECTURE_CONTENT_POLICY_VERSION && typeof budget.contentRatio === "number") {
+    percent = Math.round((1 - budget.contentRatio) * 100);
+    if (!isValidStudentTimeReservePercent(percent) || budget.contentRatio !== (100 - percent) / 100) {
+      throw new Error("已保存的学生机动时间预留比例无效。");
+    }
+  } else {
+    throw new Error("已保存的知识讲授内容预算策略或比例无效。");
+  }
+  if (typeof budget.totalDurationSec !== "number" || !Number.isInteger(budget.totalDurationSec) || budget.totalDurationSec < 0
+    || budget.contentDurationSec !== Math.floor(budget.totalDurationSec * (budget.contentRatio as number))
+    || budget.studentReserveDurationSec !== budget.totalDurationSec - (budget.contentDurationSec as number)) {
+    throw new Error("已保存的知识讲授内容预算时长无效。");
+  }
+  return knowledgeLectureContentBudget(totalDurationSec, percent);
 }
 
 /** Shared by planning, publishing and generation; never treat the whole course as the lecture budget. */

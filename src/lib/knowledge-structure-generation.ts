@@ -1,5 +1,6 @@
 import { callLLM, normalizeKnowledgeGraphOutput, parseLLMJson } from "@/lib/llm/client";
 import { buildKnowledgeGraphPrompt } from "@/lib/llm/prompts";
+import { normalizeTeachingMaterialSelection } from "@/lib/course-design/teaching-material-selection";
 import type { GenerateInput } from "@/lib/llm/types";
 import type {
   CourseContent,
@@ -51,6 +52,10 @@ export type KnowledgeStructureGenerationContext = {
   teachingCapabilities?: ReturnType<typeof teachingInteractionCapabilities>;
   /** Set only for newly pinned naming requests; historical paid prompts omit it. */
   sectionNamingPolicy?: 'concise-knowledge-topics-v1';
+  /** Select teaching methods and optional material before authoring; saved requests omit it. */
+  contentSelectionPolicy?: 'duration-first-clear-explanation-v1';
+  /** Pinned policy preserves paid request bytes; new requests prioritize teacher arrangements and textbook progression. */
+  instructionalDesignPolicy?: 'goal-led-reference-grounded-v1' | 'teacher-priority-textbook-progression-v1' | 'teacher-led-material-library-v1' | 'teacher-led-selection-v2' | 'teacher-led-selection-v3';
   /** Upstream teacher requirements; textbook-driven courses may map, split, or merge them into lesson-owned nodes. */
   teacherKnowledgePoints?: Array<{
     id: string;
@@ -489,9 +494,14 @@ function prepareKnowledgeStructureForTeacherReview(
         ? source.relatedIds.filter((value): value is string => typeof value === "string" && Boolean(value.trim()))
         : undefined,
       level: validLevel(source.level),
-      ...(textbookDriven ? { teachingDepth: source.teachingDepth === "detailed" || source.teachingDepth === "extension"
+      ...((textbookDriven || context.instructionalDesignPolicy === 'teacher-led-selection-v2'
+        || context.instructionalDesignPolicy === 'teacher-led-selection-v3') ? { teachingDepth: source.teachingDepth === "detailed" || source.teachingDepth === "extension"
         ? source.teachingDepth : "brief" as const } : {}),
       evidenceItemIds,
+      ...(context.instructionalDesignPolicy === 'teacher-led-selection-v3'
+        && (evidenceItemIds?.length || source.teachingSelection !== undefined)
+        ? { teachingSelection: normalizeTeachingMaterialSelection(source.teachingSelection,
+          context.textbookEvidence, evidenceItemIds) } : {}),
       ...(authoring ? { authoring } : {}),
       groupId,
       groupName,
@@ -708,7 +718,12 @@ function prepareKnowledgeStructureForTeacherReview(
       }
     : undefined;
 
-  const baseline = textbookDriven && context.textbookEvidence
+  const primaryIdentityResolved = (context.instructionalDesignPolicy !== 'teacher-priority-textbook-progression-v1'
+    && context.instructionalDesignPolicy !== 'teacher-led-material-library-v1'
+    && context.instructionalDesignPolicy !== 'teacher-led-selection-v2'
+    && context.instructionalDesignPolicy !== 'teacher-led-selection-v3')
+    || context.textbookEvidence?.selections.filter((selection) => selection.primary).length === 1;
+  const baseline = textbookDriven && context.textbookEvidence && primaryIdentityResolved
     ? textbookTeachingBaseline(knowledgePoints, context.textbookEvidence)
     : undefined;
   const pointIds = new Set(knowledgePoints.map((point) => point.id));

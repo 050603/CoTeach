@@ -45,6 +45,7 @@ import type {
 } from '@/lib/session/types';
 import { TeachingKnowledgeGraphProvider } from '@/components/openmaic-bridge/knowledge-graph-context';
 import { LectureChatProvider } from '@/components/openmaic-bridge/lecture-chat-context';
+import { TeacherPreviewLearningProvider } from '@/components/openmaic-bridge/teacher-preview-learning';
 import { StudentCourseReviewContext } from '@/components/openmaic-bridge/student-course-review-context';
 import { PLAYBACK_MODAL_BLOCK_EVENT, type PlaybackModalBlockDetail } from '@openmaic/lib/playback/activity-events';
 import {
@@ -384,6 +385,20 @@ export function StudentStageHost({
   const [previewStatus, setPreviewStatus] = useState<GenerationPreviewStatus>();
   const [previewSceneId, setPreviewSceneId] = useState<string>();
   const [previewSyncError, setPreviewSyncError] = useState<string>();
+  const [previewTeacherId, setPreviewTeacherId] = useState<string>();
+  const [previewStorageId] = useState(() => browserRandomUUID());
+  useEffect(() => {
+    if (mode !== 'teacher-preview' || !courseId) return;
+    const controller = new AbortController();
+    void readClassroomResource('/api/auth/me', {
+      cache: 'no-store', headers: { 'X-OpenPBL-Role': 'teacher' }, signal: controller.signal,
+    }).then(async response => response.ok ? response.json() : null).then(payload => {
+      if (controller.signal.aborted) return;
+      const id = payload?.user?.sub ?? payload?.user?.id;
+      setPreviewTeacherId(['teacher', 'admin'].includes(payload?.user?.role) && typeof id === 'string' ? id : undefined);
+    }).catch(() => { /* Playback remains available when identity cannot be read. */ });
+    return () => controller.abort();
+  }, [mode, courseId]);
   const previewPlaybackModeRef = useRef('idle');
   const previewRefreshRef = useRef<Promise<ClassroomPayload> | null>(null);
   const previewEpochRef = useRef(0);
@@ -1307,8 +1322,12 @@ export function StudentStageHost({
             ) : (
               <InstructorIdentityProvider value={instructorIdentity}>
                 <TeachingKnowledgeGraphProvider graph={knowledgeGraph} points={knowledgePoints} mindMap={courseMindMap}>
+                  <TeacherPreviewLearningProvider enabled={mode === 'teacher-preview'} courseId={courseId} classroomId={classroomId}
+                    teacherId={previewTeacherId ?? previewStorageId}>
                   <StudentCourseReviewContext.Provider value={readOnly}>
-                  <LectureChatProvider scope={mode === 'student' && !standalone && courseId && studentId ? { courseId, classroomId, studentId, readOnly } : null}>
+                  <LectureChatProvider scope={mode === 'teacher-preview' && courseId && previewTeacherId
+                    ? { courseId, classroomId, studentId: `teacher-preview:${previewTeacherId}`, teacherPreview: true }
+                    : mode === 'student' && !standalone && courseId && studentId ? { courseId, classroomId, studentId, readOnly } : null}>
                   <PlaybackPreparationContext.Provider value={previewStatus ? preparePreviewPlayback : undefined}>
                   <Stage
                     active={active}
@@ -1323,6 +1342,7 @@ export function StudentStageHost({
                   </PlaybackPreparationContext.Provider>
                   </LectureChatProvider>
                   </StudentCourseReviewContext.Provider>
+                  </TeacherPreviewLearningProvider>
                 </TeachingKnowledgeGraphProvider>
               </InstructorIdentityProvider>
             )}

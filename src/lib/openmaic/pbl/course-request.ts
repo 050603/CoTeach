@@ -11,7 +11,7 @@ import {
 } from "@/lib/pbl-time-model";
 import { deriveTeachingConstraints } from "@openmaic/lib/pedagogy/teaching-constraints";
 import { normalizeTeachingModuleResourceTypes } from "@/lib/pbl-outline-normalization";
-import { knowledgeLectureContentBudget } from "@/lib/classroom/knowledge-lecture-budget";
+import { recalculateKnowledgeLectureContentBudget } from "@/lib/classroom/knowledge-lecture-budget";
 
 export function buildCourseTeachingConstraints(
   course: Pick<Course, "name" | "subject" | "grade" | "hours" | "learningObjectives" | "pblConfig" | "learnerProfile">,
@@ -20,11 +20,11 @@ export function buildCourseTeachingConstraints(
   const knowledgeTeachingMinutes = content?.moduleTimingPlan?.allocations
     ?.filter((allocation) => allocation.stageKey === "ai-learning")
     .reduce((sum, allocation) => sum + Math.max(0, allocation.durationMin), 0);
-  // Allocate content from the nominal AI stage once. The remaining quarter
-  // belongs to student questions, operations and self-directed work.
+  // Allocate content from the nominal AI stage once using its adopted reserve.
   const teachingHours = knowledgeTeachingMinutes && knowledgeTeachingMinutes > 0
     ? content?.moduleTimingPlan?.knowledgeLectureContentBudget
-      ? knowledgeLectureContentBudget(knowledgeTeachingMinutes * 60).contentDurationSec / 3600
+      ? recalculateKnowledgeLectureContentBudget(knowledgeTeachingMinutes * 60,
+        content.moduleTimingPlan.knowledgeLectureContentBudget).contentDurationSec / 3600
       : knowledgeTeachingMinutes / 60
     : course.hours;
   return deriveTeachingConstraints({

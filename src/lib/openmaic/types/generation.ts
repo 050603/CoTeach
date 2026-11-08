@@ -337,6 +337,8 @@ export interface SceneOutline {
   keyPoints: string[];
   /** When present, owns visible wording; keyPoints is its compatibility projection. */
   displayGroups?: import('@openmaic/generation').PageDisplayGroup[];
+  /** Concrete material facts projected from the same spoken analysis; preserve exact display text. */
+  teachingMaterialDisplayGroups?: import('@openmaic/generation').PageDisplayGroup[];
   interactionPlan?: import('@openmaic/generation').InteractiveTeachingPlan;
   teachingObjective?: string;
   estimatedDuration?: number; // seconds

@@ -2694,6 +2694,28 @@ describe("teaching blueprint compiler", () => {
     expect(saved).toEqual(before);
   });
 
+  it("keeps saved62 blueprint identity distinct from new63 without mutating saved input", () => {
+    const saved = { ...input(), generationPolicyVersion: "course-first-pass-v62-coherent-case-thread-and-explanation" as const };
+    const fresh = { ...saved, generationPolicyVersion: "course-first-pass-v63-goal-led-instructional-design" as const };
+    const before = structuredClone(saved);
+    expect(teachingBlueprintInputFingerprint(fresh)).not.toBe(teachingBlueprintInputFingerprint(saved));
+    expect(buildTeachingBlueprintPrompt(fresh).system).toContain("目录、段落和并列例子不自动成为逐项授课清单");
+    expect(buildTeachingBlueprintPrompt(saved).system).not.toContain("目录、段落和并列例子不自动成为逐项授课清单");
+    expect(saved).toEqual(before);
+  });
+
+  it.each([0, 10, 15])("binds the explicit %s percent student reserve to blueprint text and identity", (percent) => {
+    const base = input();
+    const budget = knowledgeLectureContentBudget(3600, percent);
+    const fresh = { ...base, studentTimeReservePercent: percent, classroomTimeBudget: budget, totalDurationSec: budget.contentDurationSec };
+    const prompt = buildTeachingBlueprintPrompt(fresh);
+    expect(prompt.user).toContain(`本次仅按其中 ${100 - percent}% 设计预设内容`);
+    expect(prompt.user).toContain(`另留 ${budget.studentReserveDurationSec / 60} 分钟给学生`);
+    expect(prompt.user).not.toContain("75% 设计预设内容");
+    expect(teachingBlueprintInputFingerprint(fresh)).not.toBe(teachingBlueprintInputFingerprint({ ...fresh, studentTimeReservePercent: undefined }));
+    expect(teachingBlueprintInputFingerprint(fresh)).not.toBe(teachingBlueprintInputFingerprint({ ...fresh, classroomTimeBudget: knowledgeLectureContentBudget(3600) }));
+  });
+
   it("invalidates blueprint caches when assessment mode, time, or model-owned source input changes", () => {
     const base = input();
     const fingerprint = teachingBlueprintInputFingerprint(base);

@@ -150,13 +150,13 @@ export function LectureChat(props: LectureChatProps) {
   if (!scope || !page) {
     return props.children({ entry: null, transcript: null, expanded: false, active: false, hasContext: false, onPlayPause: props.onPlayPause });
   }
-  return <PageLectureChat {...props} courseId={scope.courseId} studentId={scope.studentId} page={page} readOnly={scope.readOnly}
+  return <PageLectureChat {...props} courseId={scope.courseId} studentId={scope.studentId} page={page} readOnly={scope.readOnly} teacherPreview={scope.teacherPreview}
     key={`${storageKey(scope.studentId, scope.courseId, page)}:${scope.readOnly ? 'review' : 'learning'}`} pageTitle={scene?.title || '当前讲解'} referenceElements={referenceElements} />;
 }
 
 function PageLectureChat({
-  courseId, studentId, page, pageTitle, referenceElements, readOnly = false, activeActionIndex, mediaTimeMs, knowledgeLabel, engineMode, onPlayPause, children,
-}: LectureChatProps & { courseId: string; studentId: string; page: LectureChatPage; pageTitle: string; referenceElements: PageReferenceElement[]; readOnly?: boolean }) {
+  courseId, studentId, page, pageTitle, referenceElements, readOnly = false, teacherPreview = false, activeActionIndex, mediaTimeMs, knowledgeLabel, engineMode, onPlayPause, children,
+}: LectureChatProps & { courseId: string; studentId: string; page: LectureChatPage; pageTitle: string; referenceElements: PageReferenceElement[]; readOnly?: boolean; teacherPreview?: boolean }) {
   const key = storageKey(studentId, courseId, page);
   const pageKey = JSON.stringify([page.classroomId, page.sceneId]);
   const selection = useLectureChatSelection();
@@ -229,7 +229,7 @@ function PageLectureChat({
   }, [activeActionIndex, mediaTimeMs, pageFingerprint, readOnly, referenceElements, selectedIds, selectionReady]);
 
   const endpoint = `/api/courses/${encodeURIComponent(courseId)}/lecture-chat`;
-  const historyUrl = `${endpoint}?${new URLSearchParams(page).toString()}`;
+  const historyUrl = `${endpoint}?${new URLSearchParams({ ...page, ...(teacherPreview ? { teacherPreview: 'true' } : {}) }).toString()}`;
 
   const blockPlayback = useCallback(() => {
     if (!blockedRef.current) {
@@ -253,7 +253,7 @@ function PageLectureChat({
   }, []);
 
   const readHistory = useCallback(async (signal: AbortSignal): Promise<LectureChatHistory> => {
-    const response = await fetch(historyUrl, { signal, cache: 'no-store' });
+    const response = await fetch(historyUrl, { signal, cache: 'no-store', ...(teacherPreview ? { headers: { 'X-OpenPBL-Role': 'teacher' } } : {}) });
     if (!response.ok) throw new Error((await responseFailure(response)).message);
     const history = await response.json() as LectureChatHistory;
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -261,7 +261,7 @@ function PageLectureChat({
     setPageFingerprint(history.pageFingerprint);
     setWritable(!readOnly && history.writable);
     return history;
-  }, [historyUrl, readOnly]);
+  }, [historyUrl, readOnly, teacherPreview]);
 
   const reconcile = useCallback((history: LectureChatHistory, question: PendingQuestion) => {
     const request = history.requests.find((item) => item.requestId === question.input.requestId);
@@ -399,8 +399,8 @@ function PageLectureChat({
     try {
       const response = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(question.input),
+        headers: { 'Content-Type': 'application/json', ...(teacherPreview ? { 'X-OpenPBL-Role': 'teacher' } : {}) },
+        body: JSON.stringify({ ...question.input, ...(teacherPreview ? { teacherPreview: true } : {}) }),
         signal: requestSignal,
       });
       if (controller.signal.aborted) return;

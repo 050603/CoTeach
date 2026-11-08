@@ -61,8 +61,8 @@ function controlledStream() {
   };
 }
 
-function view(onPlayPause = vi.fn(), props: Partial<React.ComponentProps<typeof LectureChat>> = {}, enabled = true, studentId = 'student-one') {
-  return <LectureChatProvider scope={enabled ? { courseId: 'course', classroomId: 'room', studentId } : null}>
+function view(onPlayPause = vi.fn(), props: Partial<React.ComponentProps<typeof LectureChat>> = {}, enabled = true, studentId = 'student-one', teacherPreview = false) {
+  return <LectureChatProvider scope={enabled ? { courseId: 'course', classroomId: 'room', studentId, teacherPreview } : null}>
     <ReferenceSelectionHarness />
     <LectureChat activeActionIndex={2} mediaTimeMs={1400} engineMode="paused" onPlayPause={onPlayPause} {...props}>
       {(slots) => <div>
@@ -107,6 +107,29 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe('lecture questions in the teaching rail', () => {
+  it('uses teacher preview authorization for history, questions and recovery without changing the student contract', async () => {
+    stage.scene = referenceSlide();
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      if (init?.method !== 'POST') return history();
+      const input = JSON.parse(String(init.body)) as LectureChatInput;
+      return stream([{ type: 'done', thread: completedThread(input) }]);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(view(vi.fn(), {}, true, 'teacher-preview', true));
+    await waitFor(() => expect(screen.getByRole('button', { name: '引用页面内容' })).toBeEnabled());
+    submit();
+    await screen.findByText('可以先观察共同特征，再按特征分类。');
+    const reads = fetchMock.mock.calls.filter(([, init]) => init?.method !== 'POST');
+    expect(reads.length).toBeGreaterThan(0);
+    for (const [url, init] of reads) {
+      expect(new URL(url, 'http://localhost').searchParams.get('teacherPreview')).toBe('true');
+      expect(init?.headers).toMatchObject({ 'X-OpenPBL-Role': 'teacher' });
+    }
+    const post = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')![1]!;
+    expect(JSON.parse(String(post.body))).toMatchObject({ teacherPreview: true, classroomId: 'room', sceneId: 'page-one' });
+    expect(post.headers).toMatchObject({ 'X-OpenPBL-Role': 'teacher' });
+  });
+
   it('pauses on reference mode, selects multiple elements, and retains immutable references in the sent question', async () => {
     stage.scene = referenceSlide();
     const inputs: LectureChatInput[] = [];

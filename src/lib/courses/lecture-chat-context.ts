@@ -17,8 +17,9 @@ import { lectureReferenceElement, MAX_LECTURE_REFERENCES } from './lecture-chat-
 export type LectureChatContext = {
   courseId: string;
   studentId: string;
-  participationId: string;
-  offeringId: string;
+  participationId: string | null;
+  offeringId: string | null;
+  teacherPreview?: boolean;
   templateVersionId: string;
   sessionVersion: number;
   classroomId: string;
@@ -73,7 +74,7 @@ type ContextRow = {
   progress: StudentAiProgress | null;
 };
 
-function pageText(scene: Scene): string {
+export function lectureChatPageText(scene: Scene): string {
   if (scene.content.type === 'interactive') return scene.title;
   if (scene.content.type !== 'slide') return '';
   const lines: string[] = [];
@@ -183,7 +184,7 @@ export async function loadLectureChatContext(
       && row.classroomStatus.toUpperCase() === 'TEACHING' && row.offeringStatus.toUpperCase() === 'OPEN' && !row.archivedAt,
     blockedByQuiz, knowledgePointIds, teachingUnitIds,
     knowledgePointNames: (content.knowledgePoints ?? []).filter(point => knowledgePointIds.includes(point.id)).map(point => point.name),
-    pageText: pageText(scene), narration: speeches.map(item => item.text).join('\n'),
+    pageText: lectureChatPageText(scene), narration: speeches.map(item => item.text).join('\n'),
     currentSpeech: currentSpeech?.text ?? '', content, slideScene: scene,
   };
 }

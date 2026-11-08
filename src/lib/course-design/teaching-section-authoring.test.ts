@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
+import { PREVIOUS_MATERIAL_LIBRARY_SPOKEN_SECTION_POLICY, PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY, PREVIOUS_GOAL_LED_SPOKEN_SECTION_POLICY, PREVIOUS_COHERENT_CASE_SPOKEN_SECTION_POLICY } from './teaching-section-authoring';
 import { describe, expect, it, vi } from 'vitest';
 import { buildSpokenSectionRequest, compileSpokenSection, generateSpokenTeachingBlueprint, spokenBlueprintIssues, spokenBlueprintCoverageDiagnostics,
   LEGACY_SPOKEN_SECTION_POLICY, PREVIOUS_NATIVE_SPOKEN_SECTION_POLICY, PREVIOUS_SOURCE_SPOKEN_SECTION_POLICY, PREVIOUS_COMPLETE_LECTURE_SPOKEN_SECTION_POLICY,
-  PREVIOUS_ORAL_SPOKEN_SECTION_POLICY, PREVIOUS_REQUIREMENT_SPOKEN_SECTION_POLICY, PREVIOUS_REFERENCE_SPOKEN_SECTION_POLICY, PREVIOUS_SCOPED_SPOKEN_SECTION_POLICY, PREVIOUS_TEACHING_SURFACE_SPOKEN_SECTION_POLICY, PREVIOUS_GENERATION_MODE_SPOKEN_SECTION_POLICY, PREVIOUS_OPERATION_SPOKEN_SECTION_POLICY, PREVIOUS_RESPONSE_EVIDENCE_SPOKEN_SECTION_POLICY, PREVIOUS_PAGE_REFERENCE_POLICY, PREVIOUS_PAGE_ROLE_SPOKEN_SECTION_POLICY, PREVIOUS_SCOPED_DISPLAY_SPOKEN_SECTION_POLICY, PREVIOUS_AUTHORITATIVE_VISIBLE_PLAN_SPOKEN_SECTION_POLICY, PREVIOUS_CONFIRMED_LEARNING_BOUNDARY_SPOKEN_SECTION_POLICY, PREVIOUS_EXPLICIT_INITIAL_VISIBILITY_SPOKEN_SECTION_POLICY, PREVIOUS_DIAGNOSTIC_PLANNING_METADATA_SPOKEN_SECTION_POLICY, PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY, PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY, PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY, PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY, PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY, PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY, PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY, PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY, PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY, PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY, SPOKEN_SECTION_POLICY, PREVIOUS_GRAPH_SPOKEN_SECTION_POLICY, savedSpokenSectionPolicy } from './teaching-section-authoring';
+  PREVIOUS_ORAL_SPOKEN_SECTION_POLICY, PREVIOUS_REQUIREMENT_SPOKEN_SECTION_POLICY, PREVIOUS_REFERENCE_SPOKEN_SECTION_POLICY, PREVIOUS_SCOPED_SPOKEN_SECTION_POLICY, PREVIOUS_TEACHING_SURFACE_SPOKEN_SECTION_POLICY, PREVIOUS_GENERATION_MODE_SPOKEN_SECTION_POLICY, PREVIOUS_OPERATION_SPOKEN_SECTION_POLICY, PREVIOUS_RESPONSE_EVIDENCE_SPOKEN_SECTION_POLICY, PREVIOUS_PAGE_REFERENCE_POLICY, PREVIOUS_PAGE_ROLE_SPOKEN_SECTION_POLICY, PREVIOUS_SCOPED_DISPLAY_SPOKEN_SECTION_POLICY, PREVIOUS_AUTHORITATIVE_VISIBLE_PLAN_SPOKEN_SECTION_POLICY, PREVIOUS_CONFIRMED_LEARNING_BOUNDARY_SPOKEN_SECTION_POLICY, PREVIOUS_EXPLICIT_INITIAL_VISIBILITY_SPOKEN_SECTION_POLICY, PREVIOUS_DIAGNOSTIC_PLANNING_METADATA_SPOKEN_SECTION_POLICY, PREVIOUS_EXPLICIT_COMPARISON_SPOKEN_SECTION_POLICY, PREVIOUS_CONFIRMED_CONTEXT_SPOKEN_SECTION_POLICY, PREVIOUS_MANUSCRIPT_FIRST_SPOKEN_SECTION_POLICY, PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY, PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY, PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY, PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY, PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY, PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY, PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY, PREVIOUS_PPT_CASE_CONTEXT_SPOKEN_SECTION_POLICY, PREVIOUS_TEACHING_ARC_SPOKEN_SECTION_POLICY, SPOKEN_SECTION_POLICY, PREVIOUS_GRAPH_SPOKEN_SECTION_POLICY, savedSpokenSectionPolicy } from './teaching-section-authoring';
 import { buildTeachingBlueprintPrompt, adaptTeachingBlueprintResourceCapabilities, applyReviewedOutlinesToTeachingBlueprint, generateTeachingBlueprint, revalidateStoredTeachingBlueprint, teachingBlueprintToOutlines,
   validateTeachingBlueprintBudget, teachingBlueprintInputFingerprint, teachingBlueprintContentFingerprint, type TeachingBlueprintInput } from './teaching-blueprint';
 import { PPT_PAGE_PLANNING_CONTRACT, PPT_PAGE_PLANNING_VERSION, VISUAL_PAGE_PLANNING_VERSION } from './ppt-page-planning-contract';
@@ -78,7 +79,7 @@ describe('source-first spoken sections', () => {
     const policies = [PREVIOUS_GUIDED_SPOKEN_SECTION_POLICY, PREVIOUS_ILLUSTRATED_SPOKEN_SECTION_POLICY,
       PREVIOUS_CASE_STATE_SPOKEN_SECTION_POLICY, PREVIOUS_VISUAL_SPOKEN_SECTION_POLICY,
       PREVIOUS_BACKGROUND_SPOKEN_SECTION_POLICY, PREVIOUS_CONTINUOUS_SPOKEN_SECTION_POLICY,
-      PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY, SPOKEN_SECTION_POLICY] as const;
+      PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY, PREVIOUS_PPT_CASE_CONTEXT_SPOKEN_SECTION_POLICY] as const;
     const identities = policies.map((policy) => (['standard', 'deep-interaction'] as const).map((generationMode) => {
       const source = { ...input(), generationMode, generationModelFingerprint: 'paid-authoring-model-identity' };
       const first = compileSpokenSection(response(0), source, 0, buildSpokenSectionRequest(source, 0, [], policy));
@@ -251,26 +252,20 @@ describe('source-first spoken sections', () => {
     expect(current.fingerprint).not.toBe(historical.fingerprint);
     expect(semanticRequest(current)).toEqual(semanticRequest(historical));
     expect(JSON.parse(current.prompt).pagePlanningContract.visualPlanningVersion).toBe(VISUAL_PAGE_PLANNING_VERSION);
-    expect(current.system).toContain('不能先采纳一整页文字');
-    expect(current.system).toContain('多个维度的分类，各维度在 graphGroups 中独立组织其节点与边');
-    expect(current.system).toContain('未限定或未说明不等于“无”');
-    expect(current.system).toContain('只有同一维度的结果确实互斥时才画互斥分支');
-    expect(current.system).toContain('图中已准确表达的节点、边、方向及条件本身就是可见内容');
-    expect(current.system).toContain('标题准确使用学科规范术语');
-    expect(current.system).toContain('概念建立页的主图应解释一般机制');
-    expect(current.system).toContain('不把概念主图替换成某个例子的特殊流程');
-    expect(current.system).toContain('概括概念本质的完整短句');
-    expect(current.system).toContain('不因出现相似术语就被当作重复删掉');
-    expect(current.system).toContain('不强制四个栏目或固定左右栏');
-    expect(current.system).toContain('案例分析说明具体事实如何满足一般条件');
-    expect(current.system).toContain('图中对象的范围须与所教概念一致');
-    expect(current.system).toContain('边两端与标签的主语、对象和作用一致');
-    expect(current.system).toContain('不自动意味着互相直接改变对方策略或必须轮流回应');
-    expect(current.system).toContain('不要求再逐格承担一次新教职责');
-    expect(current.system).toContain('不逐格朗读表格');
-    expect(current.system).toContain('不得按行列轮流把每个单元格扩成一句再念完');
-    expect(current.system).toContain('分解系统中的一个动作不等于建立了另一个独立任务或类型');
-    expect(current.system).toContain('不能因为前页已经讲过限定就把当前结论说成无条件命题');
+    expect(current.system).toContain('页面可准确提炼重点，不把全部口播逐句上屏');
+    expect(current.system).toContain('Independent graphs require graphGroups');
+    expect(current.system).toContain('不把未知性质补成“无”');
+    expect(current.system).toContain('不把并列、可重叠类别画成互斥分支');
+    expect(current.system).toContain('对象、目标、条件、状态与规则统一写入本页 teachingMaterials[].displayGroups');
+    expect(current.system).toContain('标题使用实际教授的知识对象及必要侧面名称');
+    expect(current.system).toContain('定义出现后，回到已建立的具体信息、动作或结果');
+    expect(current.system).toContain('不固定卡片模板或逐段套框');
+    expect(current.system).toContain('说明各自承担什么、为什么这一行为属于该功能');
+    expect(current.system).toContain('教学讲解顺序不等于领域因果');
+    expect(current.system).toContain('不能把两个相邻举例连成故事');
+    expect(current.system).toContain('沿页面真实 readingOrder、流程顺序或同一比较维度逐步说明依据与结论');
+    expect(current.system).toContain('不把术语表、多个孤例或流程标签连读当作解释');
+    expect(current.system).toContain('当前采用事实保留数量、否定、不确定性、判断范围及必要条件');
     expect(current.system).not.toContain('它们是将实际上屏的完整正文');
     expect(historical.system).not.toContain('不能先采纳一整页文字');
     expect(current.budgetReference).toBeDefined();
@@ -412,8 +407,8 @@ describe('source-first spoken sections', () => {
 
   it('authors standard pages with a lecture-only schema before compilation and retains the complete manuscript', () => {
     const source = input(), request = buildSpokenSectionRequest(source, 0);
-    expect(request.system).toContain('type（只允许slide）');
-    expect(request.system).toContain('讲授、示范与检测职责和时间');
+    expect(request.system).toContain('标准讲授只用slide');
+    expect(request.system).toContain('按 speechBudget.assessmentWorkload 留足全部检测、简短引导与转换需求');
     expect(request.system).not.toContain('pauseAfter');
     expect(JSON.parse(request.prompt)).not.toHaveProperty('guidedTeaching');
     for (const field of ['widgetType', 'widgetOutline', 'interactionPlan', 'learningTask']) expect(request.system).not.toContain(field);
@@ -583,13 +578,15 @@ describe('source-first spoken sections', () => {
     const firstRequest = author.mock.calls[0]![0] as ReturnType<typeof buildSpokenSectionRequest>;
     expect(firstRequest.authoringPolicy).toBe(SPOKEN_SECTION_POLICY);
     expect(JSON.parse(firstRequest.prompt).sourceBlocks[0].text).toBe(adoptedTask);
-    expect(firstRequest.system).toContain('learningTask、steps、widgetOutline 和 interactionPlan 保留实际采用任务的全部情境、数量、允许回答形式和完成条件');
-    expect(firstRequest.system).toContain('需要写出或提交的推理在 widgetOutline.responseInputs 中声明实际输入，不用选择标签后阅读系统解析代替');
+    expect(firstRequest.system).toContain('learningTask、steps、widgetOutline 和 interactionPlan 必须实现同一任务');
+    expect(firstRequest.system).toContain('保留真实任务、题目、允许答案形式、反馈、完成与重试方式');
+    expect(firstRequest.system).toContain('不能把学生说明、写出推理或提交依据弱化为选择标签后阅读系统解析');
+    expect(firstRequest.system).toContain('实际要记录、提交或保留开放依据的任务必须提供真实输入');
     expect(firstRequest.system).toContain('输入注册表只放在本页 widgetOutline.responseInputs 内');
     expect(firstRequest.system).toContain('interactionPlan.stages.responseEvidenceIds 只引用本页 responseInputs.id');
     expect(firstRequest.system).toContain('完成事件 payload.responses 中保存当前真实输入');
     expect(firstRequest.system).toContain('不能改成唯一标签答对或全部答对才完成');
-    expect(firstRequest.system).toContain('原任务与本节确认能力均没有这种要求时，不额外增加文字作答');
+    expect(firstRequest.system).toContain('没有这种来源要求时不额外增加文字作答');
     expect(firstRequest.system).toContain('不用固定措辞、关键词命中或字数阈值');
     const page = blueprint.sections[0]!.pages[0]!;
     expect(page.widgetOutline!.responseInputs).toEqual(responseInputs);
@@ -647,13 +644,13 @@ describe('source-first spoken sections', () => {
     const blueprint = await generateSpokenTeachingBlueprint(source, 'page-owned-v14', author);
     const request = author.mock.calls[0]![0] as ReturnType<typeof buildSpokenSectionRequest>;
     expect(request.authoringPolicy).toBe(SPOKEN_SECTION_POLICY);
-    expect(request.system).toContain('逐页相同的可见对象与讲解归属');
-    expect(request.system).toContain('多个独立自问、条件或判据各有独立可见落点');
-    expect(request.system).toContain('不能替代未表示的额外判别维度或第三个问题');
-    expect(request.system).toContain('本页须实际拥有内容对应的 displayGroups comparison');
-    expect(request.system).toContain('其他页的表或关系不能代替本页必需观察材料');
-    expect(request.system).toContain('图外仍必需的限定就近保留');
-    expect(request.system).toContain('指称条目或步骤时，保留相同对象、数量与顺序');
+    expect(request.system).toContain('对象、目标、条件、状态与规则统一写入本页 teachingMaterials[].displayGroups');
+    expect(request.system).toContain('多个独立规则分成独立行');
+    expect(request.system).toContain('图示元数据不能代替未进入节点的必要条件或判别维度');
+    expect(request.system).toContain('讲“表中”必须有本页 comparison 或真实表格资源');
+    expect(request.system).toContain('后续页恢复本步需要的具体材料，不靠学生记忆');
+    expect(request.system).toContain('完整图示保留所有实际节点及真实边');
+    expect(request.system).toContain('每个完整段落只写在所属页 segments 内');
     const outlines = teachingBlueprintToOutlines(blueprint, '中文');
     expect(outlines[0]!.displayGroups).toEqual(displayGroups);
     expect(outlines[0]!.keyPoints).toEqual(rows.map(row => `${row.label}：${row.content}`));
@@ -671,14 +668,23 @@ describe('source-first spoken sections', () => {
     const request = author.mock.calls[1]![0] as ReturnType<typeof buildSpokenSectionRequest>;
     expect(JSON.parse(request.prompt).position).toEqual({ index: 1, count: 2 });
     expect(request.authoringPolicy).toBe(policy);
-    expect(request.system).toContain(policy === SPOKEN_SECTION_POLICY
-      ? '先共同统一本节概念边界、解释主线、讲授与操作职责和时间'
-      : '先按实际内容确定讲授页、综合比较页与学生操作页各自的可见对象和讲解职责');
-    expect(request.system).toContain('结尾由当前页面职责决定，最后一页是学生操作页就交接操作');
-    expect(request.system).toContain('小节处于全课最后的位置，不触发额外全课复盘');
-    expect(request.system).toContain('interactive 页的全部讲稿段落只解释当前可见任务所必需的前提、情境与第一步操作');
-    expect(request.system).toContain('不承载与当前任务无关的全节知识回述');
-    expect(request.system).toContain('需要完整综合讲解的内容由已安排的可见讲授或比较 slide 承担');
+    if (policy === SPOKEN_SECTION_POLICY) {
+      expect(request.system).toContain('先保留必教目标、关键定义、必要条件');
+      expect(request.system).toContain('末页是操作页时不虚构操作完成');
+      expect(request.system).toContain('将简短讲授收束放在操作交接前的实际内容页');
+      expect(request.system).toContain('stage.segmentIds 只引用本页实际活动前段落');
+      expect(request.system).toContain('讲完完整指引后交接学生操作');
+      expect(request.system).toContain('收束只需自然一两句，不重新讲全段内容');
+      expect(request.system).toContain('完整解释由连续 segments 承担');
+      expect(request.system).toContain('不把必教推理交给后续测验反馈');
+    } else {
+      expect(request.system).toContain('先按实际内容确定讲授页、综合比较页与学生操作页各自的可见对象和讲解职责');
+      expect(request.system).toContain('结尾由当前页面职责决定，最后一页是学生操作页就交接操作');
+      expect(request.system).toContain('小节处于全课最后的位置，不触发额外全课复盘');
+      expect(request.system).toContain('interactive 页的全部讲稿段落只解释当前可见任务所必需的前提、情境与第一步操作');
+      expect(request.system).toContain('不承载与当前任务无关的全节知识回述');
+      expect(request.system).toContain('需要完整综合讲解的内容由已安排的可见讲授或比较 slide 承担');
+    }
     expect(request.system).not.toContain('最后小节才可收束全课');
     expect(request.system).toContain('End according to the current page responsibility');
     expect(request.system).toContain(policy === SPOKEN_SECTION_POLICY
@@ -1100,7 +1106,10 @@ describe('source-first spoken sections', () => {
     expect(request.system).toContain('不把节末 2–4 题、题型或选择题不写解释的规则移植到活动任务');
     expect(request.system).toContain('masteryBoundary 或原任务要求学生写出推理、说明依据时');
     expect(request.system).toContain('需要写出或提交的推理在 widgetOutline.responseInputs 中声明实际输入');
-    expect(Buffer.byteLength(request.prompt)).toBeLessThan(Buffer.byteLength(before.prompt));
+    const undeduplicated = { ...payload, teacherBrief: oldPayload.teacherBrief,
+      additionalSourceContext: oldPayload.additionalSourceContext,
+      ...(confirmed ? { confirmedTeachingContext: oldPayload.confirmedTeachingContext } : {}) };
+    expect(Buffer.byteLength(request.prompt)).toBeLessThan(Buffer.byteLength(JSON.stringify(undeduplicated)));
     const { createCourseOutputBudget } = await import('@/lib/openmaic/generation/course-output-budget');
     const budget = (value: typeof request) => createCourseOutputBudget({ resource: 'narration', minimumInput: value.budgetReference })(value.system, value.prompt);
     expect(budget(request)).toBeGreaterThanOrEqual(budget(before));
@@ -1332,8 +1341,10 @@ describe('source-first spoken sections', () => {
       allocation: 'assessment-and-operation-before-narration', assessmentWorkload: PBL_ASSESSMENT_WORKLOAD });
     expect(payload.speechBudget).not.toHaveProperty('assessmentReserveSec');
     expect(payload.speechBudget).not.toHaveProperty('teachingAndOperationBudgetSec');
-    expect(request.system).toContain('先依据本节完整教学目标和已采用任务，返回 assessmentPlan');
-    expect(request.system).toContain('逐题解析由实际界面承担，不再用长篇口播重复');
+    expect(request.system).toContain('依次输出 learningObjective、interactionDecision、assessmentPlan、sharedContext、pages');
+    expect(request.system).toContain('每页先确定实际采用的 teachingMaterials');
+    expect(request.system).toContain('按 speechBudget.assessmentWorkload 留足全部检测、简短引导与转换需求');
+    expect(request.system).toContain('不要输出题目和答案，也不靠缩短检测凑讲稿时间');
     expect(request.system).not.toContain(PPT_PAGE_PLANNING_CONTRACT.timingRule);
     const section = blueprint.sections[0]!;
     expect(section.assessmentPlan).toEqual({ policy: 'workload-first-v1', questionTypes: [...expectedTypes],
@@ -1534,7 +1545,7 @@ describe('source-first spoken sections', () => {
     expect(archived.system).toContain('深度交互已开启');
     expect(fresh.system).toContain('guided-operation-v1');
     expect(fresh.system).toContain('displayGroups');
-    expect(fresh.system).toContain('End according to the current page responsibility without another whole-lesson recap');
+    expect(fresh.system).toContain('收束只需自然一两句，不重新讲全段内容');
     expect(fresh.system).not.toContain('the final page should consolidate usable understanding');
     expect(JSON.parse(fresh.prompt).speechBudget).toMatchObject({ sectionTotalDurationSec: 300,
       assessmentMode: 'adaptive', allocation: 'assessment-and-operation-before-narration' });
@@ -1628,10 +1639,10 @@ describe('source-first spoken sections', () => {
     const deep = buildSpokenSectionRequest(source, 0);
     expect(JSON.parse(deep.prompt).generationMode).toBe('deep-interaction');
     expect(JSON.parse(standard.prompt).generationMode).toBe('standard');
-    expect(deep.system).toContain('深度交互已开启');
-    expect(standard.system).toContain('本次讲授页面 type 仅为 slide');
+    expect(deep.system).toContain('深度交互的上游教学合同');
+    expect(standard.system).toContain('标准讲授只用slide');
     expect(deep.fingerprint).not.toBe(standard.fingerprint);
-    expect(deep.system).toContain('明确完成条件');
+    expect(deep.system).toContain('完成权威来自实际 learningTask/widgetOutline');
     const saved = buildSpokenSectionRequest(source, 0, [], PREVIOUS_TEACHING_SURFACE_SPOKEN_SECTION_POLICY);
     expect(JSON.parse(saved.prompt)).not.toHaveProperty('generationMode');
     expect(saved.system).not.toContain('课堂交互选型');
@@ -1685,12 +1696,13 @@ describe('source-first spoken sections', () => {
     const source = { ...input(), teachingAnimationPolicy: 'teaching-animation-v5' as const };
     const current = buildSpokenSectionRequest(source, 0);
     const archived = buildSpokenSectionRequest(source, 0, [], PREVIOUS_COMPLETE_LECTURE_SPOKEN_SECTION_POLICY);
-    expect(current.system).toContain('整页讲解介质');
-    expect(current.system).toContain('不另外制作普通PPT');
+    expect(current.system).toContain('teachingSurface:ppt|mixed|animation');
+    expect(current.system).toContain('整页都由真实动画承担才用animation，不另造一张未讲PPT');
     expect(archived.system).not.toContain('整页讲解介质');
     expect(archived.system).toContain('讲授与检测职责');
     expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: archived.authoringPolicy } }])).toBe(PREVIOUS_COMPLETE_LECTURE_SPOKEN_SECTION_POLICY);
-    expect(buildSpokenSectionRequest({ ...source, enableInteractiveWhiteboard: false }, 0).system).not.toContain('整页讲解介质');
+    expect(buildSpokenSectionRequest({ ...source, enableInteractiveWhiteboard: false }, 0).system)
+      .toContain('不得规划白板或动画，teachingSurface 取 ppt');
     const raw = JSON.parse(response(0));
     raw.pages[0].teachingSurface = 'animation';
     expect(compileSpokenSection(JSON.stringify(raw), source, 0, current).pages[0]?.teachingSurface).toBe('animation');
@@ -1729,7 +1741,8 @@ describe('source-first spoken sections', () => {
       documentFingerprint: source.referenceMaterials[0]!.sourceDocument!.fingerprint }]);
     expect(sent.referenceRetrieval).toMatchObject({ omittedBlockCount: 0, fallbackReason: 'no-lexical-match' });
     expect(request.prompt.split(original)).toHaveLength(2);
-    expect(request.system).toContain('程序、变量、输入、数量、每步状态');
+    expect(request.system).toContain('先保留必教目标、关键定义、必要条件、教师指定任务和选中完整流程的真实步骤');
+    expect(request.system).toContain('原定义、对象、数量、否定、必要条件和真实关系保持准确');
     const raw = JSON.parse(response(0));
     raw.segments.forEach((segment: { sourceRefs: string[] }) => { segment.sourceRefs = []; });
     const section = compileSpokenSection(JSON.stringify(raw), source, 0, request);
@@ -1832,7 +1845,7 @@ describe('source-first spoken sections', () => {
     expect(archived.system).toContain('topology=graph');
     expect(archived.system).not.toContain('讲授与检测职责：');
     const current = buildSpokenSectionRequest(source, 0);
-    expect(current.system).toContain('讲授与检测在本次首稿中共同分配。');
+    expect(current.system).toContain('按 speechBudget.assessmentWorkload 留足全部检测、简短引导与转换需求');
     expect(current.fingerprint).not.toBe(archived.fingerprint);
     expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: PREVIOUS_GRAPH_SPOKEN_SECTION_POLICY, rawResponse: response(0) } }])).toBe(PREVIOUS_GRAPH_SPOKEN_SECTION_POLICY);
     expect(buildSpokenSectionRequest(source, 0, [], PREVIOUS_GRAPH_SPOKEN_SECTION_POLICY)).toEqual(archived);
@@ -2051,6 +2064,22 @@ describe('source-first spoken sections', () => {
     expect(buildSpokenSectionRequest({ ...legacyInput }, 0)).toEqual(legacy);
   });
 
+  it.each([0, 10, 15])('uses the explicit %s percent student reserve in section planning and identity', (percent) => {
+    const source = input();
+    source.studentTimeReservePercent = percent;
+    source.classroomTimeBudget = knowledgeLectureContentBudget(3600, percent);
+    source.totalDurationSec = source.classroomTimeBudget.contentDurationSec;
+    const request = buildSpokenSectionRequest(source, 0);
+    const payload = JSON.parse(request.prompt);
+    expect(payload.studentTimeReservePercent).toBe(percent);
+    expect(payload.classroomTimeBudget.guidance).toContain(`课堂总时长的${100 - percent}%折算`);
+    expect(payload.classroomTimeBudget.guidance).toContain(`其余${percent}%留给学生`);
+    expect(payload.classroomTimeBudget.guidance).not.toContain('75%');
+    expect(payload.classroomTimeBudget.contentDurationSec).toBe(36 * (100 - percent));
+    expect(request.fingerprint).not.toBe(buildSpokenSectionRequest({ ...source, studentTimeReservePercent: undefined }, 0).fingerprint);
+    expect(buildSpokenSectionRequest(source, 0)).toEqual(request);
+  });
+
   it('keeps compiled content at 45 minutes without spending the 15 minute student reserve', async () => {
     const source = input();
     source.classroomTimeBudget = knowledgeLectureContentBudget(3600);
@@ -2094,8 +2123,8 @@ describe('source-first spoken sections', () => {
     expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: PREVIOUS_ORAL_SPOKEN_SECTION_POLICY } }])).toBe(PREVIOUS_ORAL_SPOKEN_SECTION_POLICY);
     const next = buildSpokenSectionRequest(source, 0);
     expect(semanticRequest(next)).toEqual(semanticRequest(request));
-    expect(next.system).toContain('sourceBlocks 为空时 sourceRefs 必须为 []');
-    expect(next.system).toContain('segment.requirementIds');
+    expect(next.system).toContain('sourceRefs 不填教学要求或猜测ID，没有教材原文依据时为 []');
+    expect(next.system).toContain('教师指定任务通过 requirementIds 绑定');
     expect(request.system).not.toContain('引用身份：segments.sourceRefs');
   });
 
@@ -2295,7 +2324,22 @@ describe('source-first spoken sections', () => {
       .toEqual(raw.segments.map((segment: { text: string }) => segment.text));
     expect(JSON.parse(request.prompt).pagePlanningContract).toEqual({
       planningVersion: PPT_PAGE_PLANNING_CONTRACT.planningVersion, visualPlanningVersion: VISUAL_PAGE_PLANNING_VERSION,
-      authoringPolicy: 'whole-page-composition-v1',
+      authoringPolicy: 'whole-page-composition-v1', authoringShape: 'page-owned-materials-and-continuous-segments-v2',
+      materialVisibility: 'referenced-material-display-groups-projected-before-capacity-and-outline',
+      titleContract: 'instructional-knowledge-topic', explanationProgression: 'establish-premises-before-explanation-follow-visible-objects',
+      caseContinuity: 'when-case-based-reuse-established-situation-and-explain-switches',
+      contentSelection: { budgetScope: 'section-content-budget-after-student-reserve',
+        priority: 'required-understanding-before-optional-breadth', parallelExamples: 'select-by-explanatory-value-and-available-time', selectedMaterial: 'complete-context-and-reasoning' },
+      instructionalDesign: { authority: 'explicit-teacher-requirements-goals-learners-and-time',
+        sourceRole: 'material-library-authoritative-definitions-facts-and-relations',
+        textbookProgression: 'reference-explanatory-relations-not-mandatory-lesson-order',
+        teachingOrganization: 'system-selects-coherent-explanation-path-within-confirmed-scope',
+        mainSituation: 'when-case-based-sustain-concept-meaning-distinctions-and-mechanisms', caseSwitch: 'necessary-learning-gain-with-complete-setup',
+        depth: 'concrete-correspondence-and-reasoning-within-content-time', boundaryAnalysis: 'only-when-required-by-current-learning-task',
+        method: 'select-by-subject-goals-learners-and-time-without-fixed-template',
+        noTextbook: 'teacher-input-and-accurate-subject-knowledge-without-invented-sources',
+        exemplar: 'only-explicit-course-scope-and-requested-teaching-aspects',
+        authoringTask: expect.stringContaining('未选的旁例不进入口播或页面') },
       caseContextPlanningVersion: 'ppt-case-context-planning-v1',
       caseContextRule: expect.stringContaining('PPT 承担案例与情境的可见呈现'),
       authority: 'adopted-original-sources-and-page-teaching-responsibility',
@@ -2319,10 +2363,10 @@ describe('source-first spoken sections', () => {
     const source = input();
     source.sourceEvidence!.items[0]!.completeSourceBlocks![0]!.content = speech;
     const request = buildSpokenSectionRequest(source, 0);
-    expect(request.system).toContain('不加“教材指出”“教材中提到”“书中说”“根据提供的资料”等无教学作用的来源前缀');
-    expect(request.system).toContain('保留权威定义、事实、数量、否定、不确定性和必要条件');
-    expect(request.system).toContain('来源编号和证据关系放在 sourceRefs 等后台字段');
-    expect(request.system).toContain('比较不同作者观点、分析原文措辞或说明特定标准的适用范围');
+    expect(request.system).toContain('省去无教学作用的“教材指出”“根据资料”等来源前缀');
+    expect(request.system).toContain('当前采用事实保留数量、否定、不确定性、判断范围及必要条件');
+    expect(request.system).toContain('sourceRefs 与改编身份留后台');
+    expect(request.system).toContain('归属本身有教学意义时保留作者、文本或标准名称及其观点边界');
     expect(request.system).toContain('不将特定观点或有范围的规定讲成普遍结论');
     const authored = JSON.parse(response(0));
     authored.segments[0].text = speech;
@@ -2714,8 +2758,8 @@ describe('source-first spoken sections', () => {
     }
     const section = compileSpokenSection(JSON.stringify(raw), source, 0, request);
     if (bindingSource === 'other-book' || bindingSource === 'other-revision') {
-      expect(section.pages[0]!.sourceSequenceUses).toBeUndefined();
-      expect(section.pages[1]!.sourceSequenceUses).toBeUndefined();
+      expect(section.pages[0]!.sourceSequenceUses).toEqual([]);
+      expect(section.pages[1]!.sourceSequenceUses).toEqual([]);
       expect(section.pages[2]!.sourceSequenceUses).toEqual([]);
       expect(scopeSourceSequenceContracts(source.sourceSequences, section.pages)[0]!.required).toBe(false);
       expect(raw).toEqual(original);
@@ -3407,6 +3451,71 @@ it.each([
   expect(request.system).not.toContain('案例与情境页面职责：');
 });
 
+describe('AI lecture titles, entry and explanation progression', () => {
+  it.each(['standard', 'deep-interaction'] as const)('passes first, middle and final AI boundaries to the actual %s authoring calls', async generationMode => {
+    const source = { ...input(), generationMode };
+    source.knowledgePoints = [...source.knowledgePoints, { id: 'k3', name: '应用', description: '', level: 'application' }];
+    source.sectionPlans = [...source.sectionPlans!, { title: '应用', knowledgePointIds: ['k3'], teachingBudgetSec: 264 }];
+    const author = vi.fn(async (_request, index: number) => {
+      const draft = JSON.parse(response(index));
+      draft.pages[0].title = ['训练集的作用', '检验集的作用', '模型应用'][index];
+      if (index === 0) draft.segments[0].text = '同学们，欢迎来到今天的知识课堂。我们要学习训练与检验。先看一个识别水果的任务：模型要依据已标注的水果图片学习，再识别新图片。训练集用于学习模型参数。';
+      if (index === 2) draft.segments[1].text = '这段知识讲解就完成了，希望大家能将这些方法用在新的识别任务中。接下来通过检测看看自己的理解。';
+      return JSON.stringify(draft);
+    });
+    const blueprint = await generateSpokenTeachingBlueprint(source, 'ai-lecture-arc', author);
+    expect(author).toHaveBeenCalledTimes(3);
+    const requests = author.mock.calls.map(call => call[0] as ReturnType<typeof buildSpokenSectionRequest>);
+    expect(requests.map(request => JSON.parse(request.prompt).teachingArc)).toEqual([
+      { scope: 'ai-lecture-segment', sectionIndex: 0, sectionCount: 3, isOpeningSection: true, isFinalSection: false,
+        opening: 'welcome-and-concrete-entry', ending: 'continue-to-section-assessment' },
+      { scope: 'ai-lecture-segment', sectionIndex: 1, sectionCount: 3, isOpeningSection: false, isFinalSection: false,
+        opening: 'continue-established-understanding', ending: 'continue-to-section-assessment' },
+      { scope: 'ai-lecture-segment', sectionIndex: 2, sectionCount: 3, isOpeningSection: false, isFinalSection: true,
+        opening: 'continue-established-understanding', ending: 'brief-ai-lecture-close-before-assessment' },
+    ]);
+    for (const request of requests) {
+      expect(request.authoringPolicy).toBe(SPOKEN_SECTION_POLICY);
+      expect(request.system).toContain('标题使用实际教授的知识对象及必要侧面名称');
+      expect(request.system).toContain('不默认问句、栏目标签或总结结论');
+      expect(request.system).toContain('在第一页实际讲稿开头明确欢迎同学');
+      expect(request.system).toContain('最后一个实际讲授内容页的末段完成本页解释后');
+      expect(request.system).toContain('不声称学生已掌握、已做完检测或整堂课结束');
+      expect(request.system).toContain('先具名说明它属于哪个对象、任务和情境');
+      expect(request.system).toContain('一个点的必要解释讲清后再进入下一点');
+      expect(request.system).not.toContain('标题准确使用学科规范术语并点明本页核心关系或认识');
+      expect(request.system).not.toContain('首次小节简短自然进入');
+      expect(request.system).not.toContain('小节处于全课最后的位置，不触发额外全课复盘');
+    }
+    const { bindTeachingManuscript, teachingManuscripts } = await import('./teaching-manuscript');
+    const outlines = teachingBlueprintToOutlines(blueprint, '中文');
+    const teachingPages = outlines.filter(outline => outline.type === 'slide');
+    expect(teachingPages.map(page => page.title)).toEqual(['训练集的作用', '检验集的作用', '模型应用']);
+    expect(bindTeachingManuscript(teachingPages[0]!, teachingManuscripts(blueprint)).segments[0]!.text).toContain('同学们，欢迎');
+    expect(bindTeachingManuscript(teachingPages[2]!, teachingManuscripts(blueprint)).segments.at(-1)!.text).toContain('这段知识讲解就完成了');
+    expect(outlines.at(-1)!.type).toBe('quiz');
+  });
+
+  it('keeps the archived source32 opening and final request compatible with source31 compilation', () => {
+    const source = fishCaseInput();
+    const archived = buildSpokenSectionRequest(source, 0, [], PREVIOUS_PPT_CASE_CONTEXT_SPOKEN_SECTION_POLICY);
+    const fresh = buildSpokenSectionRequest(source, 0, [], PREVIOUS_TEACHING_ARC_SPOKEN_SECTION_POLICY);
+    const sent = JSON.parse(fresh.prompt), saved = JSON.parse(archived.prompt);
+    expect(sent.teachingArc).toMatchObject({ isOpeningSection: true, isFinalSection: true, sectionCount: 1 });
+    delete sent.teachingArc;
+    delete sent.pagePlanningContract.titleContract;
+    delete sent.pagePlanningContract.explanationProgression;
+    expect(sent).toEqual(saved);
+    expect(fresh.sourceBlocks).toEqual(archived.sourceBlocks);
+    expect(fresh.budgetReference).toEqual(archived.budgetReference);
+    expect(fresh.fingerprint).not.toBe(archived.fingerprint);
+    expect(buildSpokenSectionRequest(source, 0, [], PREVIOUS_PPT_CASE_CONTEXT_SPOKEN_SECTION_POLICY)).toEqual(archived);
+    expect(compileSpokenSection(response(0), source, 0, fresh)).toEqual(compileSpokenSection(response(0), source, 0, archived));
+    expect(teachingBlueprintInputFingerprint({ ...source, generationPolicyVersion: 'course-first-pass-v61-topic-titles-and-teaching-arc' }))
+      .not.toBe(teachingBlueprintInputFingerprint({ ...source, generationPolicyVersion: 'course-first-pass-v60-concise-knowledge-topic-names' }));
+  });
+});
+
 describe('first-draft PPT case context planning', () => {
   const observation = { kind: 'generated-image', subjects: ['小鱼想象的鱼形牛', '真实牛'],
     composition: '相同视角并排呈现想象形态与真实牛，留出原生文字区域',
@@ -3439,7 +3548,7 @@ describe('first-draft PPT case context planning', () => {
   it.each(['standard', 'deep-interaction'] as const)('plans substantive context pages before final page ownership in %s', mode => {
     const source = { ...fishCaseInput(), generationMode: mode };
     const archived = buildSpokenSectionRequest(source, 0, [], PREVIOUS_TEACHER_EXPLANATION_SPOKEN_SECTION_POLICY);
-    const fresh = buildSpokenSectionRequest(source, 0);
+    const fresh = buildSpokenSectionRequest(source, 0, [], PREVIOUS_PPT_CASE_CONTEXT_SPOKEN_SECTION_POLICY);
     expect(fresh.authoringPolicy).toBe('source-spoken-section-v31-ppt-case-context-planning');
     expect(fresh.system).toContain('大情境、材料较多或贯穿多个概念的同一案例');
     expect(fresh.system).toContain('对象、目标、已知条件和后续推理实际使用的材料或样例');
@@ -3524,4 +3633,537 @@ describe('first-draft PPT case context planning', () => {
     expect(next.pagePlanningContext.previousPages).toHaveLength(2);
     expect(next.scope.knowledgePoints.map((point: { id: string }) => point.id)).toEqual(['k2']);
   });
+});
+
+
+describe('teacher priority and textbook explanation progression', () => {
+  it.each([
+    ['standard', '5a0a467ba0b063c83f4c29c1611546c882dee33f17b20d06fadbedb73e2e256d'],
+    ['deep-interaction', '194776b2cafa26fef98332234b15e9a2745a6a3779818a545c9b34e63fe0648d'],
+  ] as const)('preserves paid source34 %s prompt bytes and request identity', (generationMode, expected) => {
+    const request = buildSpokenSectionRequest({ ...input(), generationMode,
+      generationModelFingerprint: 'paid-authoring-model-identity' }, 0, [], PREVIOUS_GOAL_LED_SPOKEN_SECTION_POLICY);
+    expect(createHash('sha256').update(JSON.stringify({ system: request.system,
+      prompt: request.prompt, fingerprint: request.fingerprint })).digest('hex')).toBe(expected);
+    expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: request.authoringPolicy, rawResponse: '{}' } }]))
+      .toBe(PREVIOUS_GOAL_LED_SPOKEN_SECTION_POLICY);
+  });
+
+  it.each(['standard', 'deep-interaction'] as const)('uses textbook logic by default without changing %s sources, scope or time', generationMode => {
+    const source = { ...input(), generationMode };
+    const before = structuredClone(source);
+    const old = buildSpokenSectionRequest(source, 0, [], PREVIOUS_GOAL_LED_SPOKEN_SECTION_POLICY);
+    const request = buildSpokenSectionRequest(source, 0, [], PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY);
+    const sent = JSON.parse(request.prompt), historical = JSON.parse(old.prompt);
+    expect(request.sourceBlocks).toEqual(old.sourceBlocks);
+    expect(sent.scope).toEqual(historical.scope);
+    expect(sent.learningBoundary).toEqual(historical.learningBoundary);
+    expect(sent.speechBudget).toEqual(historical.speechBudget);
+    expect(sent.pagePlanningContract.instructionalDesign).toMatchObject({
+      authority: 'explicit-teacher-requirements-before-reference-organization',
+      defaultProgression: 'adopted-textbook-explanation-order-when-unspecified',
+      boundaryAnalysis: 'only-when-required-by-current-learning-task',
+    });
+    expect(request.system).toContain('未明确指定顺序或教法时，默认沿实际采用教材');
+    expect(request.system).toContain('实际呈现本次用到的条件、可选项和判断依据');
+    expect(request.system).toContain('本身不是新增“资料缺口审查”的教学目标');
+    expect(request.system).toContain('讲稿中的“本案例”“这些条件”“当前材料”要有可识别的对象');
+    expect(request.system).not.toContain('教材目录、段落顺序、列举顺序和例子数量不自动成为课堂结构');
+    expect(request.system).not.toContain('不要只凭教材首次出现位置或生活熟悉度决定开场');
+    expect(request.fingerprint).not.toBe(old.fingerprint);
+    expect(source).toEqual(before);
+  });
+
+  it.each([120, 600])('preserves explicit teacher methods and %s second budget when selecting explanation depth', duration => {
+    const source = input();
+    source.teacherBrief = '先给出检验结果，再回到训练过程解释；使用对比法，不改用贯穿故事。';
+    source.totalDurationSec = duration;
+    source.sectionPlans = [source.sectionPlans![0]!];
+    source.sectionPlans[0]!.teachingBudgetSec = duration;
+    const before = structuredClone(source);
+    const request = buildSpokenSectionRequest(source, 0, [], PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY);
+    const old = buildSpokenSectionRequest(source, 0, [], PREVIOUS_GOAL_LED_SPOKEN_SECTION_POLICY);
+    const sent = JSON.parse(request.prompt), previous = JSON.parse(old.prompt);
+    expect(sent.teacherBrief).toEqual(previous.teacherBrief);
+    expect(sent.teachingRequirements).toEqual(previous.teachingRequirements);
+    expect(sent.speechBudget.sectionTotalDurationSec).toBe(duration);
+    expect(request.system).toContain('教师明确指定的目标、范围、讲授顺序、教法和任务优先');
+    expect(request.system).toContain('时间紧时减少作用重复的说明性例子和可选拓展');
+    expect(request.system).toContain('讲授深度不是把每段平均缩短');
+    expect(request.system).toContain('不新增规划副本、模型复审、自动润色调用');
+    expect(source).toEqual(before);
+  });
+
+  it('sends adopted textbook identities and original locations without treating retrieval order as explanation order', () => {
+    const source = input();
+    const item = source.sourceEvidence!.items[0]!;
+    item.source.sectionPosition = 9;
+    item.source.sourceBlockPosition = 42;
+    item.completeSourceBlocks![1]!.source = { ...item.source, sectionPath: ['前置概念'], sectionPosition: 2,
+      sourceBlockId: 'b2', sourceBlockPosition: 8 };
+    const unadopted = { ...structuredClone(item), id: 'unadopted', title: '另一章' };
+    source.sourceEvidence!.items.unshift(unadopted);
+    source.sourceEvidence!.selections = [{ revisionId: 'r1', primary: true, sectionIds: [] }];
+    const before = structuredClone(source);
+    const request = buildSpokenSectionRequest(source, 0, [], PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY), sent = JSON.parse(request.prompt);
+    expect(sent.referenceProgression.selections).toEqual(source.sourceEvidence!.selections);
+    expect(sent.referenceProgression.references).toEqual([expect.objectContaining({
+      evidenceItemId: 'e1', textbookId: 'book', revisionId: 'r1', sectionPosition: 9,
+      anchorSourceBlockPosition: 42, blocks: [{ sourceBlockId: 'b1' }, {
+        sourceBlockId: 'b2', sectionPath: ['前置概念'], sectionPosition: 2, sourceBlockPosition: 8,
+      }],
+    })]);
+    expect(sent.referenceProgression.locationRole).toBe('immutable-source-location-not-retrieval-order');
+    expect(request.sourceBlocks).toHaveLength(2);
+    expect(source).toEqual(before);
+  });
+});
+
+describe('goal-led instructional design from reference sources', () => {
+  it.each([
+    ['standard', 'c02c8ce3ebf704aeab67fe1ae3e588968d50fa67a7a6a3135c621bfb282b5646'],
+    ['deep-interaction', 'c88100df1632bbf818ed676c0cbfdbb0b72ffa8a667a6791e722f27292e438cd'],
+  ] as const)('keeps paid source33 %s request bytes and identity', (generationMode, expected) => {
+    const request = buildSpokenSectionRequest({ ...input(), generationMode,
+      generationModelFingerprint: 'paid-authoring-model-identity' }, 0, [], PREVIOUS_COHERENT_CASE_SPOKEN_SECTION_POLICY);
+    expect(createHash('sha256').update(JSON.stringify({ system: request.system,
+      prompt: request.prompt, fingerprint: request.fingerprint })).digest('hex')).toBe(expected);
+    expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: PREVIOUS_COHERENT_CASE_SPOKEN_SECTION_POLICY } }]))
+      .toBe(PREVIOUS_COHERENT_CASE_SPOKEN_SECTION_POLICY);
+  });
+
+  it.each([120, 600])('uses %s seconds to design understanding while preserving sources and explicit responsibilities', (duration) => {
+    const source = input();
+    source.totalDurationSec = duration;
+    source.sectionPlans = [source.sectionPlans![0]!];
+    source.sectionPlans![0]!.teachingBudgetSec = duration;
+    source.knowledgePoints[0]!.masteryBoundary = '说明训练如何改变模型参数';
+    source.teachingRequirements = { schemaVersion: 1, conflicts: [], items: [{ id: 'required-task',
+      kind: 'teacher-directive', source: 'teacher', text: '必须保留指定参数更新任务', sourceKnowledgePointIds: ['k1'] }] };
+    const request = buildSpokenSectionRequest(source, 0, [], PREVIOUS_GOAL_LED_SPOKEN_SECTION_POLICY);
+    const old = buildSpokenSectionRequest(source, 0, [], PREVIOUS_COHERENT_CASE_SPOKEN_SECTION_POLICY);
+    const sent = JSON.parse(request.prompt), historical = JSON.parse(old.prompt);
+    expect(sent.scope).toEqual(historical.scope);
+    expect(sent.teachingRequirements).toEqual(historical.teachingRequirements);
+    expect(request.sourceBlocks).toEqual(old.sourceBlocks);
+    expect(sent.speechBudget.sectionTotalDurationSec).toBe(duration);
+    expect(sent.speechBudget.guidance).not.toContain('各页份额与全节时长均可按解释需要调整，必要超时允许');
+    expect(sent.pagePlanningContract.instructionalDesign).toMatchObject({
+      authority: 'learning-goals-prior-knowledge-available-time', sourceRole: 'reference-evidence-not-recitation-outline',
+      explanationDepth: 'concrete-correspondence-and-reasoning',
+      caseSwitch: 'only-for-necessary-learning-not-covered-by-main-case',
+    });
+    expect(request.system).toContain('教材目录、段落顺序、列举顺序和例子数量不自动成为课堂结构');
+    expect(request.system).toContain('将概念中当前需要理解的含义对应到主任务已经呈现的具体信息');
+    expect(request.system).toContain('首次认识尚未讲清时，不同时插入另一产品对比、时点变化');
+    expect(request.system).toContain('先判断当前已建立的任务能否继续说明这一点');
+    expect(request.system).toContain('标记 caseOrigin 为 adapted/fictional');
+    expect(request.system).not.toContain('先按时间选择教法与材料：');
+    expect(request.system).not.toMatch(/扫地机器人|智能导学|导航/u);
+    expect(old.system).not.toContain('教学设计的依据与自由度');
+  });
+
+  it('compiles one selected teaching example without reproducing every source illustration or changing source facts', async () => {
+    const source = input();
+    source.sectionPlans = [source.sectionPlans![0]!];
+    const raw = JSON.parse(response(0));
+    raw.segments[0].text = '训练集用于学习模型参数。';
+    raw.segments[1] = { ...raw.segments[1], caseOrigin: 'fictional', sourceRefs: [],
+      text: '假设模型起初把这张图片分错。用训练样本调整参数后，再观察输出怎样变化。这个教学设定用于说明参数学习，不表示真实产品的测试结果。' };
+    const saved = JSON.stringify(raw), author = vi.fn(async () => saved), persist = vi.fn();
+    const result = await generateSpokenTeachingBlueprint(source, 'reference-grounded', author, persist);
+    expect(author).toHaveBeenCalledTimes(1);
+    expect(persist.mock.calls[0]![3]).toBe(saved);
+    const nodes = result.sections[0]!.units.flatMap((unit) => unit.explanationNodes ?? []);
+    expect(nodes.map((node) => node.content)).toEqual(raw.segments.map((segment: { text: string }) => segment.text));
+    expect(nodes[0]!.sourceBindings?.[0]).toMatchObject({ evidenceItemId: 'e1', sourceBlockIds: ['b1'] });
+    expect(nodes[1]).toMatchObject({ caseOrigin: 'fictional', provenance: 'constructed', sourceBindings: [] });
+    expect(nodes.some((node) => node.content.includes('教材中完整的对应案例'))).toBe(false);
+  });
+});
+
+describe('time-aware coherent case selection', () => {
+  it('uses the same complete sources while selecting explanations before drafting instead of covering each illustration', () => {
+    const source = fishCaseInput();
+    for (const duration of [120, 600]) {
+      source.sectionPlans![0]!.teachingBudgetSec = duration;
+      const request = buildSpokenSectionRequest(source, 0, [], PREVIOUS_COHERENT_CASE_SPOKEN_SECTION_POLICY);
+      const archived = buildSpokenSectionRequest(source, 0, [], PREVIOUS_TEACHING_ARC_SPOKEN_SECTION_POLICY);
+      const sent = JSON.parse(request.prompt);
+      expect(sent.pagePlanningContract.contentSelection).toEqual({
+        budgetScope: 'section-content-budget-after-student-reserve', priority: 'required-understanding-before-optional-breadth',
+        parallelExamples: 'select-by-explanatory-value-and-available-time', selectedMaterial: 'complete-context-and-reasoning',
+      });
+      expect(sent.pagePlanningContract.caseContinuity).toBe('choose-a-reusable-main-case-bridge-necessary-switches');
+      expect(request.sourceBlocks).toEqual(archived.sourceBlocks);
+      expect(request.system).toContain('时间紧时，同一认识的并列说明性例子可以只选一个讲透');
+      expect(request.system).toContain('必教目标、教师指定案例/任务、关键定义与严谨条件不得静默删去');
+      expect(request.system).toContain('来源中相邻的两个例举不自动属于同一系统');
+      expect(request.system).toContain('不能只因某个生活例排在教材前面或足够熟悉就用它开场，下一页又弃用');
+      expect(request.system).toContain('先说明为何需要换到哪一个对象/任务');
+      expect(request.system).not.toContain('逐一保留实际采用原文中的程序');
+      expect(archived.system).not.toContain('先按时间选择教法与材料');
+      expect(request.fingerprint).not.toBe(archived.fingerprint);
+    }
+  });
+
+  it('preserves explicitly named grouped case facts and term meanings for subsequent sections without joining cases', () => {
+    const source = fishCaseInput();
+    const raw = JSON.parse(response(0));
+    raw.sharedContext = {
+      learningPurpose: '用同一观察任务解释判断', caseId: 'main-task',
+      caseFacts: [{ caseId: 'main-task', facts: ['甲系统输出类别描述。', '甲系统没有给出行动选项。'] },
+        { caseId: 'other-task', facts: ['乙系统在给定授权规则下选择开门或拒绝。'] }],
+      stableTerms: [{ term: '描述', meaning: '表达当前对象的属性。' }], conceptBoundaries: ['两个系统没有已建立的因果连接。'],
+    };
+    const current = compileSpokenSection(JSON.stringify(raw), source, 0, buildSpokenSectionRequest(source, 0));
+    const archivedCoherent = compileSpokenSection(JSON.stringify(raw), source, 0,
+      buildSpokenSectionRequest(source, 0, [], PREVIOUS_COHERENT_CASE_SPOKEN_SECTION_POLICY));
+    expect(archivedCoherent.sharedContext).toEqual(current.sharedContext);
+    expect(current.sharedContext).toMatchObject({ caseId: 'main-task',
+      caseFacts: ['main-task：甲系统输出类别描述。', 'main-task：甲系统没有给出行动选项。', 'other-task：乙系统在给定授权规则下选择开门或拒绝。'],
+      stableTerms: ['描述：表达当前对象的属性。'] });
+    expect(current.qualityDiagnostics).toEqual(expect.arrayContaining([expect.stringContaining('已保留明确身份与全部事实')]));
+    const historical = compileSpokenSection(JSON.stringify(raw), source, 0,
+      buildSpokenSectionRequest(source, 0, [], PREVIOUS_TEACHING_ARC_SPOKEN_SECTION_POLICY));
+    expect(historical.sharedContext.caseFacts).toEqual([]);
+    expect(historical.sharedContext.stableTerms).toEqual([]);
+    // Context preservation never rewrites immutable speech.
+    expect(current.units[0]!.explanationNodes).toEqual(historical.units[0]!.explanationNodes);
+    const nextInput = { ...source, sectionPlans: [...source.sectionPlans!, { ...source.sectionPlans![0]!, title: '下一认识' }] };
+    const next = JSON.parse(buildSpokenSectionRequest(nextInput, 1, [current]).prompt);
+    expect(next.priorSharedContext[0]).toMatchObject({ caseId: 'main-task',
+      caseFacts: current.sharedContext.caseFacts, stableTerms: current.sharedContext.stableTerms });
+  });
+});
+
+
+describe('teacher-led teaching from a material library', () => {
+  it.each([["standard", "c7cc47a7faac46fd1adf201d4f087b3820cfda705c415719371daed800bec091"], ["deep-interaction", "10fc2bc40c651300547a2d2634cf2a7ad7957febc9df22aa02b3f332740412ca"]] as const)('preserves source36 %s bytes when adopting source37', (generationMode, hash) => {
+    const source = { ...input(), generationMode, generationModelFingerprint: 'paid-authoring-model-identity' };
+    const saved = buildSpokenSectionRequest(source, 0, [], PREVIOUS_MATERIAL_LIBRARY_SPOKEN_SECTION_POLICY);
+    expect(createHash('sha256').update(JSON.stringify({ system: saved.system, prompt: saved.prompt, fingerprint: saved.fingerprint })).digest('hex')).toBe(hash);
+    const fresh = buildSpokenSectionRequest(source, 0);
+    expect(fresh.system.length).toBeLessThan(saved.system.length);
+    expect(fresh.sourceBlocks).toEqual(saved.sourceBlocks);
+    expect(fresh.budgetReference).toEqual(saved.budgetReference);
+    expect(fresh.system).toContain('每页填写 sourceSequenceUses');
+    expect(fresh.system).toContain('依次输出 learningObjective、interactionDecision、assessmentPlan');
+    expect(fresh.system).toContain('普通检测在2–4题内');
+    expect(fresh.system).toContain('每个完整段落只写在所属页 segments 内');
+    expect(fresh.system).not.toContain('then project page-owned visible objects');
+    expect(fresh.system).not.toContain('完整拆页并同步 segmentIds');
+  });
+
+  it.each([
+    ['standard', '1d8d5fc08fe93ef0f6260872039e84b3e482116b5fe1899ca2ddbd353e7da5f4'],
+    ['deep-interaction', '2bb7085d8359fe8137b1eb78ffea88517c18c23876abc49b9f303561dd00a63e'],
+  ] as const)('keeps source35 %s paid request bytes and identity', (generationMode, expected) => {
+    const request = buildSpokenSectionRequest({ ...input(), generationMode,
+      generationModelFingerprint: 'paid-authoring-model-identity' }, 0, [], PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY);
+    expect(createHash('sha256').update(JSON.stringify({ system: request.system, prompt: request.prompt,
+      fingerprint: request.fingerprint })).digest('hex')).toBe(expected);
+    expect(savedSpokenSectionPolicy([{ state: { authoringPolicy: request.authoringPolicy, rawResponse: '{}' } }]))
+      .toBe(PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY);
+  });
+
+  it.each(['standard', 'deep-interaction'] as const)('selects a continuous explanation from reference materials in %s without adding a stage', async generationMode => {
+    const source = { ...input(), generationMode };
+    const before = structuredClone(source);
+    const old = buildSpokenSectionRequest(source, 0, [], PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY);
+    const request = buildSpokenSectionRequest(source, 0);
+    const sent = JSON.parse(request.prompt), previous = JSON.parse(old.prompt);
+    for (const field of ['scope', 'learningBoundary', 'speechBudget', 'teacherBrief', 'teachingRequirements']) {
+      expect(sent[field]).toEqual(previous[field]);
+    }
+    expect(request.sourceBlocks).toEqual(old.sourceBlocks);
+    expect(sent.pagePlanningContract).toMatchObject({
+      caseContinuity: 'when-case-based-reuse-established-situation-and-explain-switches',
+      instructionalDesign: { sourceRole: 'material-library-authoritative-definitions-facts-and-relations',
+        textbookProgression: 'reference-explanatory-relations-not-mandatory-lesson-order',
+        mainSituation: 'when-case-based-sustain-concept-meaning-distinctions-and-mechanisms',
+        caseSwitch: 'necessary-learning-gain-with-complete-setup' },
+    });
+    expect(request.system).toContain('教材是教学素材库，不是待转换成课堂的成稿');
+    expect(request.system).toContain('可保留适合的教材路径，也可围绕一个更有解释力的任务重新组织');
+    expect(request.system).toContain('定义出现后，回到已建立的具体信息、动作或结果');
+    expect(request.system).toContain('不能逐个摘取教材中的不同例子，各跟一句判断便当作讲清');
+    expect(request.system).toContain('没有时间建立和解释的辅助例子就不选');
+    expect(request.system).toContain('不自动产生资料缺口审查的教学目标');
+    expect(request.system).not.toContain('默认沿实际采用教材');
+    expect(request.system).not.toContain('不为展示教学设计而另造主线');
+    expect(request.system).not.toMatch(/扫地机器人|智能导学|开门|这是一只猫/u);
+    expect(request.fingerprint).not.toBe(old.fingerprint);
+    expect(source).toEqual(before);
+    const author = vi.fn(async () => response(0));
+    await generateSpokenTeachingBlueprint({ ...source, sectionPlans: [source.sectionPlans![0]!] }, 'materials', author);
+    expect(author).toHaveBeenCalledOnce();
+  });
+
+  it.each([120, 600])('preserves explicit teaching methods, scope, source facts and %s seconds of time', duration => {
+    const source = input();
+    source.teacherBrief = '按原理、结果、对照实验讲授，不采用贯穿故事。';
+    source.totalDurationSec = duration;
+    source.sectionPlans = [{ ...source.sectionPlans![0]!, teachingBudgetSec: duration }];
+    const old = buildSpokenSectionRequest(source, 0, [], PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY);
+    const request = buildSpokenSectionRequest(source, 0), sent = JSON.parse(request.prompt);
+    expect(sent.teacherBrief).toBe(source.teacherBrief);
+    expect(sent.speechBudget.sectionTotalDurationSec).toBe(duration);
+    expect(request.sourceBlocks).toEqual(old.sourceBlocks);
+    expect(request.system).toContain('教师明确指定的目标、范围、讲授顺序、教法和任务优先');
+    expect(request.system).toContain('不强制所有课讲故事');
+    expect(request.system).toContain('完整解释由连续 segments 承担');
+  });
+});
+
+
+it('places the current teaching task after the complete reference library without duplicating facts or planning stages', () => {
+  const source = input();
+  source.teacherBrief = '按实验现象、条件比较与解释组织讲授。';
+  source.teachingRequirements = { schemaVersion: 1, items: [], conflicts: [] };
+  const request = buildSpokenSectionRequest(source, 0);
+  const old = buildSpokenSectionRequest(source, 0, [], PREVIOUS_TEXTBOOK_PROGRESSION_SPOKEN_SECTION_POLICY);
+  const sent = JSON.parse(request.prompt), prior = JSON.parse(old.prompt);
+  expect(Object.keys(sent).slice(-7)).toEqual(['teacherBrief', 'teachingRequirements', 'scope',
+    'learningBoundary', 'speechBudget', 'teachingArc', 'pagePlanningContract']);
+  for (const key of ['sourceBlocks', 'additionalSources', 'speechBudget', 'scope', 'teachingRequirements']) {
+    expect(sent[key]).toEqual(prior[key]);
+  }
+  expect(request.sourceBlocks).toEqual(old.sourceBlocks);
+  expect(sent.pagePlanningContract.instructionalDesign.authoringTask).toContain('referencedKnowledgePointIds仅引用learningBoundary已有先备或已教ID');
+  expect(request.system).toContain('完整原文供核对事实，不等于逐项授课');
+  expect(request.system).not.toContain('保留原教材的事实、边界与教学顺序');
+});
+
+it.each([
+  ['数学', '从已知条件出发逐步证明，说明每一步使用的定理，不采用故事引入。'],
+  ['物理', '先观察对照实验，再比较变量与条件，依据现象解释规律。'],
+  ['语文', '先细读作品的具体语句，比较表达效果，再形成有文本依据的理解。'],
+])('authors teacher-only %s content without requiring a textbook or a case template', async (subject, teacherBrief) => {
+  const source = { ...input(), subject, teacherBrief, sourceEvidence: undefined,
+    sectionPlans: [input().sectionPlans![0]!] };
+  const request = buildSpokenSectionRequest(source, 0);
+  const sent = JSON.parse(request.prompt);
+  expect(request.sourceBlocks).toEqual([]);
+  expect(sent.teacherBrief).toBe(teacherBrief);
+  expect(sent.pagePlanningContract.instructionalDesign).toMatchObject({
+    method: 'select-by-subject-goals-learners-and-time-without-fixed-template',
+    noTextbook: 'teacher-input-and-accurate-subject-knowledge-without-invented-sources',
+    exemplar: 'only-explicit-course-scope-and-requested-teaching-aspects',
+  });
+  expect(request.system).toContain('不预设案例教学');
+  expect(request.system).toContain('不以存在教材为质量前提');
+  expect(request.system).toContain('caseId可为空、caseFacts可为空数组');
+  expect(request.system).not.toContain('再通过学生熟悉、可观察且与首个概念直接相关的生活情境进入讲授');
+  const raw = JSON.parse(response(0));
+  raw.sharedContext = { learningPurpose: teacherBrief, caseId: '', caseFacts: [], stableTerms: [], conceptBoundaries: [] };
+  raw.segments.forEach((segment: { sourceRefs: string[]; kind: string }) => { segment.sourceRefs = []; segment.kind = 'concept'; });
+  const author = vi.fn(async () => JSON.stringify(raw));
+  const blueprint = await generateSpokenTeachingBlueprint(source, 'teacher-only', author);
+  expect(author).toHaveBeenCalledOnce();
+  expect(blueprint.sections[0]!.sharedContext.caseId).toBe('');
+  expect(blueprint.sections[0]!.sharedContext.caseFacts).toEqual([]);
+  expect(blueprint.sections[0]!.units.flatMap(unit => unit.explanationNodes ?? []).every(node => !node.sourceBindings?.length)).toBe(true);
+});
+
+it('keeps a teacher-selected teaching exemplar inside that request rather than subsequent subjects', () => {
+  const source = input();
+  source.teacherBrief = '仅本课参考样例“雨后校园测量”如何建立观察条件，不复制其事实或页数。';
+  expect(buildSpokenSectionRequest(source, 0).prompt).toContain('雨后校园测量');
+  const other = buildSpokenSectionRequest({ ...input(), subject: '数学', sourceEvidence: undefined,
+    teacherBrief: '直接推导并证明命题。' }, 0);
+  expect(other.prompt + other.system).not.toContain('雨后校园测量');
+  expect(other.prompt + other.system).not.toMatch(/AC53D0A|扫地机器人/u);
+});
+
+
+it('cites teacher originals without a textbook through the actual independent source channel', () => {
+  const source = { ...input(), sourceEvidence: undefined,
+    referenceMaterials: [{ id: 'teacher-original', fileName: '训练说明.md', mimeType: 'text/markdown',
+      content: '# 训练\n训练集用于学习模型参数，检验使用独立数据。' }] };
+  const request = buildSpokenSectionRequest(source, 0), sent = JSON.parse(request.prompt);
+  expect(request.sourceBlocks).toEqual([]);
+  expect(request.system).toContain('sourceRefs 可引用本次发送的 additionalSources 原段准确ID');
+  expect(request.system).not.toContain('sourceBlocks 为空时 sourceRefs 必须为 []');
+  expect(request.system).not.toContain('没有教材原文依据时为 []');
+  const original = sent.additionalSources.find((block: { text?: string }) => block.text?.includes('用于学习'));
+  const raw = JSON.parse(response(0)); raw.segments[0].sourceRefs = [original.id];
+  const section = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+  expect(section.referenceSourceIds).toContain(original.id);
+  expect(section.units.flatMap(unit => unit.explanationNodes ?? []).map(node => node.content)).toContain(raw.segments[0].text);
+});
+
+
+it.each(['valid', 'unknown', 'non-svg', 'conflicting-id'] as const)('resolves the advertised source-image sourceRef contract (%s)', kind => {
+  const source = input();
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"><text x="5" y="25">真实原图</text></svg>';
+  source.sourceEvidence!.items[0]!.completeSourceBlocks![0]!.content = kind === 'non-svg' ? '这里只是文字，不是图片。' : svg;
+  const request = buildSpokenSectionRequest(source, 0), raw = JSON.parse(response(0));
+  raw.pages[0].resourceNeeds = [{ kind: 'source-image', sourceRef: kind === 'unknown' ? 'e1:missing' : 'e1:b1',
+    preserveOriginal: true, purpose: '解释原图中的真实对象', required: true,
+    ...(kind === 'conflicting-id' ? { assetId: 'another-image' } : {}) }];
+  if (kind !== 'valid') {
+    expect(() => compileSpokenSection(JSON.stringify(raw), source, 0, request)).toThrow(/原文图片|冲突/);
+    return;
+  }
+  const section = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+  const resource = section.pages[0]!.resourceNeeds!.find(need => need.sourceImage)!;
+  expect(resource).toMatchObject({ kind: 'source-image', required: true, purpose: '解释原图中的真实对象', sourceImage: { sourceRef: 'e1:b1' } });
+  expect(Buffer.from(resource.sourceImage!.src.split(',')[1]!, 'base64').toString('utf8')).toBe(svg);
+  expect(JSON.parse(JSON.stringify(raw)).pages[0].resourceNeeds[0].sourceRef).toBe('e1:b1');
+});
+
+describe('page-owned continuous spoken sections', () => {
+  function pageOwnedResponse() {
+    const raw = JSON.parse(response(0));
+    const originalPage = raw.pages[0];
+    raw.pages = raw.segments.map((segment: { id: string }, index: number) => ({ ...originalPage,
+      title: index === 0 ? '训练的用途' : '训练的具体例子', segments: [segment] }));
+    raw.pages.forEach((page: Record<string, unknown>) => { delete page.segmentIds; });
+    delete raw.segments;
+    return raw;
+  }
+
+  it('preserves each page speech, source binding and continuous order through section compilation', () => {
+    const source = input(), request = buildSpokenSectionRequest(source, 0);
+    const raw = pageOwnedResponse();
+    const section = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+    const nodes = section.units.flatMap(unit => unit.explanationNodes ?? []);
+    expect(nodes.map(node => node.content)).toEqual(raw.pages.flatMap((page: { segments: { text: string }[] }) =>
+      page.segments.map(segment => segment.text)));
+    expect(nodes[0]!.sourceBindings?.[0]).toMatchObject({ evidenceItemId: 'e1', sourceBlockIds: ['b1'] });
+    expect(section.pages.map(page => page.introducesNodeIds)).toEqual(nodes.map(node => [node.id]));
+    expect(section.pages.map(page => page.title)).toEqual(['训练的用途', '训练的具体例子']);
+    expect(raw).toEqual(pageOwnedResponse());
+  });
+
+  it('accepts a consistent duplicate representation without changing text or ownership', () => {
+    const source = input(), request = buildSpokenSectionRequest(source, 0);
+    const raw = pageOwnedResponse();
+    const expected = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+    raw.segments = raw.pages.flatMap((page: { segments: unknown[] }) => page.segments);
+    raw.pages.forEach((page: { segments: { id: string }[]; segmentIds?: string[] }) => {
+      page.segmentIds = page.segments.map(segment => segment.id);
+    });
+    expect(compileSpokenSection(JSON.stringify(raw), source, 0, request)).toEqual(expected);
+  });
+
+  it.each(['missing-page', 'non-array-page', 'root-text', 'root-order', 'root-non-array', 'page-ownership'] as const)(
+    'rejects missing, malformed or conflicting page-owned speech: %s', (kind) => {
+      const source = input(), raw = pageOwnedResponse();
+      if (kind === 'missing-page') delete raw.pages[1].segments;
+      if (kind === 'non-array-page') raw.pages[1].segments = {};
+      if (kind === 'root-text') {
+        raw.segments = structuredClone(raw.pages.flatMap((page: { segments: unknown[] }) => page.segments));
+        raw.segments[0].text = '另一套矛盾讲稿。';
+      }
+      if (kind === 'root-order') raw.segments = raw.pages.flatMap((page: { segments: unknown[] }) => page.segments).reverse();
+      if (kind === 'root-non-array') raw.segments = {};
+      if (kind === 'page-ownership') raw.pages[0].segmentIds = ['s2'];
+      expect(() => compileSpokenSection(JSON.stringify(raw), source, 0, buildSpokenSectionRequest(source, 0)))
+        .toThrow(/页内讲稿/);
+    });
+
+  it('keeps source36 on its original root-segment grammar', () => {
+    const source = input(), request = buildSpokenSectionRequest(source, 0, [], PREVIOUS_MATERIAL_LIBRARY_SPOKEN_SECTION_POLICY);
+    expect(() => compileSpokenSection(response(0), source, 0, request)).not.toThrow();
+    expect(() => compileSpokenSection(JSON.stringify(pageOwnedResponse()), source, 0, request)).toThrow('没有可执行的口播段落');
+  });
+});
+
+it.each(['e1:b1', 'e1:unknown'])('binds an observation only to an already verified inline original: %s', sourceRef => {
+  const source = input();
+  source.sourceEvidence!.items[0]!.completeSourceBlocks![0]!.content = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"><text x="5" y="25">原图</text></svg>';
+  const request = buildSpokenSectionRequest(source, 0), raw = JSON.parse(response(0));
+  raw.pages[0].resourceNeeds = [{ kind: 'source-image', sourceRef: 'e1:b1', preserveOriginal: true, required: true }];
+  raw.pages[0].caseObservation = { kind: 'source-image', resourceIds: [sourceRef],
+    imageWouldHelp: true, subjects: ['原图'], reason: '阅读原图' };
+  if (sourceRef !== 'e1:b1') {
+    expect(() => compileSpokenSection(JSON.stringify(raw), source, 0, request)).toThrow('观察图引用未知教材图片');
+    return;
+  }
+  const page = compileSpokenSection(JSON.stringify(raw), source, 0, request).pages[0]!;
+  expect(page.resourceNeeds).toHaveLength(1);
+  expect(page.resourceNeeds![0]!.sourceImage?.sourceRef).toBe(sourceRef);
+  expect(page.caseObservation!.resourceIds).toEqual([page.resourceNeeds![0]!.assetId]);
+  expect(raw.pages[0].caseObservation.resourceIds).toEqual([sourceRef]);
+});
+
+it('projects the confirmed material selection into the actual section request and keeps omitted originals archived', async () => {
+  const { buildAuthoringExcerptCatalog } = await import('./knowledge-authoring');
+  const { normalizeTeachingMaterialSelection } = await import('./teaching-material-selection');
+  const source = input(), before = structuredClone(source.sourceEvidence);
+  const catalog = buildAuthoringExcerptCatalog(source.sourceEvidence);
+  const block = catalog.evidenceItems[0]!.blocks[0]!;
+  source.knowledgePoints[0]!.teachingSelection = normalizeTeachingMaterialSelection({ schemaVersion: 1,
+    purpose: '解释训练集与参数的关系，旁例不承担本节目标',
+    excerptRefs: [{ evidenceItemId: 'e1', sourceBlockId: block.sourceBlockId, excerptId: block.wholeBlockExcerptId }] }, source.sourceEvidence, ['e1']);
+  const request = buildSpokenSectionRequest(source, 0), sent = JSON.parse(request.prompt);
+  expect(request.sourceBlocks.map(block => block.text)).toEqual(['训练集用于学习模型参数。']);
+  expect(JSON.stringify(sent.sourceBlocks)).not.toContain('教材中完整的对应案例');
+  expect(sent.scope.knowledgePoints[0].teachingSelection.purpose).toContain('参数');
+  expect(sent.materialSelection).toEqual({ applied: true, diagnostics: [] });
+  expect(source.sourceEvidence).toEqual(before);
+  expect(request.system).not.toContain('在首次使用时自然说明“假设”');
+  expect(request.system).not.toContain('新增条件需要时自然用“假设”建立');
+  expect(request.system).toContain('无须在PPT或讲稿声明假设、虚构或改编');
+});
+
+it('keeps concrete material conditions on the page and compiled outline with their spoken ownership', async () => {
+  const source = input();
+  source.sectionPlans = [source.sectionPlans![0]!];
+  const raw = JSON.parse(response(0));
+  const fact = '训练任务甲使用20条已标注留言学习参数，当前标签只有失物信息和活动通知。';
+  const group = { kind: 'statement', text: fact };
+  raw.pages[0].displayGroups = [{ kind: 'statement', text: '训练数据用于学习参数。' }];
+  raw.pages[0].teachingMaterials = [{ id: 'task-a', origin: 'source', sourceRefs: ['e1:b1'], displayGroups: [group] }];
+  raw.pages[0].segments = raw.segments.map((segment: object) => ({ ...segment, materialIds: ['task-a'], caseOrigin: 'source' }));
+  delete raw.pages[0].segmentIds;
+  delete raw.segments;
+  const saved = JSON.stringify(raw);
+  const blueprint = await generateSpokenTeachingBlueprint(source, 'material-ownership', async () => saved);
+  const section = blueprint.sections[0]!, page = section.pages[0]!;
+  expect(page.displayGroups).toContainEqual(group);
+  expect(page.teachingMaterialDisplayGroups).toEqual([group]);
+  expect(section.units[0]!.explanationNodes).toEqual(expect.arrayContaining([
+    expect.objectContaining({ materialRefs: ['task-a'], caseOrigin: 'adapted', provenance: 'constructed' }),
+  ]));
+  const outline = teachingBlueprintToOutlines(blueprint, '中文')[0]!;
+  expect(outline.teachingMaterialDisplayGroups).toEqual([group]);
+  expect(outline.teachingBrief?.teachingPlan?.teachingMaterialDisplayGroups).toEqual([group]);
+  expect(JSON.stringify(page.displayGroups)).not.toMatch(/假设|虚构|改编/u);
+  expect(section.qualityDiagnostics).toContainEqual(expect.stringContaining('无法在所引原文逐句核对'));
+  expect(JSON.stringify(raw)).toBe(saved);
+});
+
+it('does not send inherited example quotas as learner constraints in new authoring', async () => {
+  const { deriveTeachingConstraints } = await import('@/lib/openmaic/pedagogy/teaching-constraints');
+  const source = input();
+  source.teachingConstraints = deriveTeachingConstraints({ grade: '高中', subject: '信息科技', topic: '分类', hours: 1,
+    learningObjectives: [...source.learningObjectives], knowledgePoints: [...source.knowledgePoints] });
+  const sent = JSON.parse(buildSpokenSectionRequest(source, 0).prompt);
+  expect(sent.learners.constraints).not.toHaveProperty('scopeRule');
+  expect(sent.learners.constraints).not.toHaveProperty('gradeDefaults');
+  expect(sent.learners.constraints.learningObjectives).toEqual(source.learningObjectives);
+  expect(JSON.stringify(sent.learners)).not.toContain('compare at least two');
+});
+
+
+it('allows teacher-original citations in a source-free section even when other sections adopted textbooks', () => {
+  const source = input();
+  source.knowledgePoints[0]!.evidenceItemIds = [];
+  const original = '该训练任务保留20条有标签的留言用于参数学习。';
+  source.referenceMaterials = [{ id: 'teacher-only-section', fileName: '课堂原始资料.txt',
+    mimeType: 'text/plain', content: original, sourceDocument: indexGenerationReferenceDocument('teacher-only-section', original) }];
+  const request = buildSpokenSectionRequest(source, 0);
+  const sent = JSON.parse(request.prompt);
+  expect(source.sourceEvidence!.items.length).toBeGreaterThan(0);
+  expect(request.sourceBlocks).toEqual([]);
+  expect(sent.additionalSources).not.toHaveLength(0);
+  expect(request.system).toContain('sourceRefs 可引用本次发送的 additionalSources 原段准确ID');
+  expect(request.system).toContain('sourceBlocks 与 additionalSources 均为空时 sourceRefs 必须为 []');
+  const raw = JSON.parse(response(0));
+  raw.segments[0].sourceRefs = [sent.additionalSources[0].id];
+  const section = compileSpokenSection(JSON.stringify(raw), source, 0, request);
+  expect(section.units[0]!.explanationNodes![0]!.provenance).toBe('derived');
 });

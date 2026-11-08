@@ -1,4 +1,5 @@
 import { teachingInteractionCapabilities } from '@/lib/openmaic/generation/interaction-mode-policy';
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from "vitest";
 import { DURABLE_GENERATION_TRANSIENT_RETRIES } from "@/lib/llm/request-policy";
 import {
@@ -60,6 +61,525 @@ const orderedTextbookEvidence: CourseEvidenceSnapshot = {
 };
 
 describe("reviewed knowledge structure generation", () => {
+  it('preserves the paid v66 selection-v2 planning bytes', () => {
+    const context = { instructionalDesignPolicy: 'teacher-led-selection-v2' as const };
+    expect(createHash('sha256').update(JSON.stringify(buildKnowledgeGraphPrompt(input, context))).digest('hex'))
+      .toBe('0eb4083d13fdb47c0b35ee29c93981d21356f6368f974715dcf4b0346eca0d1b');
+    expect(createHash('sha256').update(JSON.stringify(buildAuthoritativeCourseBasisPrompt(input, context))).digest('hex'))
+      .toBe('e39a11f397108725a4f274f41dab1fcd1001c147b853d474d19e4313b4b0a1f0');
+  });
+
+  it.each(['valid', 'invalid'] as const)('persists executable %s source selection in the existing knowledge call and saved replay', async state => {
+    const textbookEvidence: CourseEvidenceSnapshot = {
+      ...orderedTextbookEvidence,
+      mappings: [{ sourceKnowledgePointId: 'upstream', sourceKnowledgePointName: '分类', status: 'direct',
+        evidenceItemIds: ['ev-1'], rationale: '对应概念和案例' }],
+      items: [{ ...orderedTextbookEvidence.items[0]!, completeSourceBlocks: [
+        { sourceBlockId: 'definition', content: '分类依据约定类别判断归属，判断标准需保持一致。' },
+        { sourceBlockId: 'case', content: '校园留言区分失物信息与活动通知。拾到雨伞的留言依据拾物信息归入失物信息。' },
+        { sourceBlockId: 'optional', content: '邮件和新闻也可以分类。' },
+      ] }],
+    };
+    const catalog = buildAuthoringExcerptCatalog(textbookEvidence);
+    const selected = catalog.evidenceItems[0]!.blocks.slice(0, 2).map(block => ({ evidenceItemId: 'ev-1',
+      sourceBlockId: block.sourceBlockId, excerptId: block.wholeBlockExcerptId }));
+    if (state === 'invalid') selected.push({ evidenceItemId: 'ev-1', sourceBlockId: 'optional', excerptId: 'invented' });
+    const context = { instructionalDesignPolicy: 'teacher-led-selection-v3' as const, textbookEvidence };
+    const raw = JSON.stringify({ ...candidate, authoringContract: 'knowledge-plan-v1',
+      knowledgePoints: candidate.knowledgePoints.map(point => ({ ...point, evidenceItemIds: ['ev-1'], teachingDepth: 'detailed',
+        teachingSelection: { schemaVersion: 1, purpose: '完整解释分类含义并用校园留言示范判断', excerptRefs: selected } })),
+    });
+    const aiCall = vi.fn().mockResolvedValue(raw);
+    const result = await generateKnowledgeStructureOnce(input, context, { aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    const prompt = aiCall.mock.calls[0]![1] as string;
+    expect(prompt).toContain('本次知识规划同时决定实际选材');
+    expect(prompt).toContain('为概念或判据引用原段不等于采用同段所有说明例子');
+    expect(prompt).toContain('所选例子的对象、前提、过程、依据与结果须有完整来源支持');
+    expect(prompt).toContain(selected[0]!.excerptId);
+    const saved = JSON.parse(JSON.stringify(result));
+    expect(saved.knowledgePoints[0].teachingSelection.status).toBe(state === 'valid' ? 'selected' : 'unresolved');
+    expect(saved.knowledgePoints[0].teachingSelection.excerptRefs).toHaveLength(2);
+    expect(saved.knowledgePoints[0].teachingSelection.sourceIdentities[0]).toMatchObject({ textbookId: 'book', revisionId: 'main' });
+    if (state === 'invalid') expect(saved.knowledgePoints[0].teachingSelection.diagnostics.join('')).toContain('invented');
+    const replayCall = vi.fn();
+    const replay = await generateKnowledgeStructureOnce(input, context, { initialResponse: raw, responseContract: 'knowledge-plan-v1', aiCall: replayCall });
+    expect(replayCall).not.toHaveBeenCalled();
+    expect(replay.knowledgePoints).toEqual(result.knowledgePoints);
+  });
+
+  it('does not manufacture a selection for a v3 course with no textbook adoption', async () => {
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify({ ...candidate, authoringContract: 'knowledge-plan-v1' }));
+    const result = await generateKnowledgeStructureOnce(input, { instructionalDesignPolicy: 'teacher-led-selection-v3' }, { aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    expect(result.knowledgePoints.every(point => point.teachingSelection === undefined)).toBe(true);
+    expect(aiCall.mock.calls[0]![1]).toContain('没有采用教材证据时可以省略 teachingSelection');
+  });
+
+  it('preserves the paid v65 material-library planning bytes', () => {
+    const context = { instructionalDesignPolicy: 'teacher-led-material-library-v1' as const };
+    expect(createHash('sha256').update(JSON.stringify(buildKnowledgeGraphPrompt(input, context))).digest('hex'))
+      .toBe('5aaf43ecc68e4b21ae0a9eef82947df5b2d44293e2b4d2ee453d3398dd0c5315');
+    expect(createHash('sha256').update(JSON.stringify(buildAuthoritativeCourseBasisPrompt(input, context))).digest('hex'))
+      .toBe('229620ad96f21c392696965ee42554f81dd532b1ea1899805b20f45d02dd0a62');
+  });
+
+  it.each([
+    { textbook: false, minutes: 5 }, { textbook: false, minutes: 30 },
+    { textbook: true, minutes: 5 }, { textbook: true, minutes: 30 },
+  ])('preserves mapped responsibilities and teaching depth in v2 ($textbook textbook, $minutes minutes)', async ({ textbook, minutes }) => {
+    const context = {
+      instructionalDesignPolicy: 'teacher-led-selection-v2' as const,
+      teacherKnowledgePoints: [
+        { id: 'source-meaning', name: '原始概念目录', description: '理解分类基本含义' },
+        { id: 'source-rule', name: '原始规则目录', description: '理解分类标准和必要条件' },
+      ],
+      teachingCapacity: { durationRangeMin: minutes, durationRangeMax: minutes, planningDurationMin: minutes,
+        durationSource: 'resource-package' as const, assessmentReserveMin: 1, explanationAndActivityMin: minutes - 1 },
+      ...(textbook ? { textbookEvidence: orderedTextbookEvidence } : {}),
+    };
+    const raw = JSON.stringify({ authoringContract: 'knowledge-plan-v1',
+      knowledgeScopePlan: { rationale: '直接比较定义与判据，保留核心解释；拓展作为非必教材料。' },
+      knowledgePoints: [
+        { id: 'combined', name: '分类的含义与判据', description: '共同解释概念和必要条件',
+          sourceKnowledgePointIds: ['source-meaning', 'source-rule'], teachingDepth: 'detailed' },
+        { id: 'application', name: '判断标准的应用', description: '简要说明已建立标准的应用',
+          sourceKnowledgePointIds: ['source-rule'], teachingDepth: 'brief' },
+        { id: 'transfer', name: '分类标准的迁移', description: '时间充足时采用的迁移',
+          sourceKnowledgePointIds: [], teachingDepth: 'extension' },
+      ].map(point => ({ ...point, evidenceItemIds: textbook ? ['ev-1'] : [], groupId: 'classification',
+        groupName: '文本分类', objectiveIndexes: [0], masteryBoundary: '能解释分类依据', level: 'core' })),
+      knowledgeGraph: { nodes: [], edges: [] },
+    });
+    const aiCall = vi.fn().mockResolvedValue(raw);
+    const result = await generateKnowledgeStructureOnce(input, context, { aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    const prompt = aiCall.mock.calls[0]![1] as string;
+    expect(prompt).toContain(`知识讲授内容预算：按 ${minutes} 分钟规划`);
+    expect(prompt).toContain('允许按理解关系重命名、拆分、合并与多对多映射');
+    expect(prompt).toContain('按当前知识选择直接解释、推导、比较、示范、探究或情境分析');
+    expect(prompt).toContain('不强制贯穿案例、主情境或固定三页');
+    expect(prompt).toContain('有教材时优先采用适用的教材概念组织、解释联系和代表案例');
+    expect(prompt).not.toContain('教学职责条目必须保留精确 id、name');
+    expect(prompt).not.toContain('每个精确 ID 是否都成为本课节点');
+    expect(prompt).not.toContain('为当前相互关联的教学目标选择一个能承接');
+    if (textbook) expect(prompt).toContain('引用某段原文不自动采用全部附带材料');
+    else expect(prompt).toContain('没有教材证据时 evidenceItemIds=[]');
+    expect(result.knowledgePoints.map(point => point.id)).toEqual(['combined', 'application', 'transfer']);
+    expect(result.knowledgePoints.map(point => point.teachingDepth)).toEqual(['detailed', 'brief', 'extension']);
+    expect(result.knowledgeScopePlan?.decisions.map(decision => decision.targetKnowledgePointIds))
+      .toEqual([['combined'], ['combined', 'application']]);
+    expect(result.knowledgePoints.map(point => point.evidenceItemIds))
+      .toEqual(textbook ? [['ev-1'], ['ev-1'], ['ev-1']] : [[], [], []]);
+    const replayCall = vi.fn();
+    const replay = await generateKnowledgeStructureOnce(input, context, {
+      initialResponse: raw, responseContract: 'knowledge-plan-v1', aiCall: replayCall,
+    });
+    expect(replayCall).not.toHaveBeenCalled();
+    expect(replay.knowledgePoints).toEqual(result.knowledgePoints);
+    expect(replay.knowledgeScopePlan?.decisions).toEqual(result.knowledgeScopePlan?.decisions);
+  });
+
+  it.each([
+    ['v63', 'goal-led-reference-grounded-v1',
+      '7c191bfcba70e3e5c0f8af2f0ef997839a5c6a9d94bcd0b76066f103a5edf8db',
+      '7b4f3b685e5acce27dc663f4c535768d6d4b166a6fa72f2c179182a910ade932',
+      '5918a14e0ce64ef765e680d493076c804a6c7fce60919042dcde158391268207'],
+    ['v64', 'teacher-priority-textbook-progression-v1', '4d8c7c76f008cbfef5f1e527b4a297350ee164a3b3308bfa09fca9c6f0ef21c2', 'e86ebfbcacaee36ffa6e7d3cdeaee21bd448672c265c75cf75275d0e96c070c4', 'c9b0e0f12d12290a8e5798fd97cd9a3ee15c9635db50ac8f48e0ca7a7cb83ccd'],
+  ] as const)('preserves %s knowledge planning request bytes', async (_version, instructionalDesignPolicy, productionHash, graphHash, basisHash) => {
+    const context = {
+      sectionNamingPolicy: 'concise-knowledge-topics-v1' as const,
+      contentSelectionPolicy: 'duration-first-clear-explanation-v1' as const,
+      instructionalDesignPolicy,
+      teachingCapacity: {
+        durationRangeMin: 5, durationRangeMax: 6, planningDurationMin: 5,
+        durationSource: 'resource-package' as const, assessmentReserveMin: 1, explanationAndActivityMin: 4,
+      },
+      teacherKnowledgePoints: [{ id: 'teacher-topic', name: '文本分类', description: '解释分类的含义和应用' }],
+      textbookEvidence: orderedTextbookEvidence,
+    };
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify(candidate));
+    await generateKnowledgeStructureOnce(input, context, { aiCall });
+    expect(createHash('sha256').update(JSON.stringify(aiCall.mock.calls[0])).digest('hex')).toBe(productionHash);
+    expect(createHash('sha256').update(JSON.stringify(buildKnowledgeGraphPrompt(input, context))).digest('hex')).toBe(graphHash);
+    expect(createHash('sha256').update(JSON.stringify(buildAuthoritativeCourseBasisPrompt(input, context))).digest('hex')).toBe(basisHash);
+  });
+
+  it.each([5, 30])('plans a continuing main context from a material library in the %s minute production request', async minutes => {
+    const referenceFact = '文本分类依据约定类别判断文本所属类别。教材先介绍概念，再列举留言、邮件和新闻三个应用，分类标准需要一致。';
+    const textbookEvidence: CourseEvidenceSnapshot = {
+      ...orderedTextbookEvidence,
+      mappings: ['teacher-meaning', 'teacher-task'].map(sourceKnowledgePointId => ({
+        sourceKnowledgePointId, sourceKnowledgePointName: '文本分类', status: 'direct',
+        evidenceItemIds: ['ev-2', 'ev-1'], rationale: '基本含义及标准的必要应用',
+      })),
+      items: [
+        { ...orderedTextbookEvidence.items[1]!, content: referenceFact },
+        { ...orderedTextbookEvidence.items[0]!, content: '依据类别含义，观察文本证据，说明判断标准和理由；资料未规定置信度阈值。' },
+      ],
+    };
+    const context = {
+      instructionalDesignPolicy: 'teacher-led-material-library-v1' as const,
+      teachingCapacity: { durationRangeMin: minutes, durationRangeMax: minutes, planningDurationMin: minutes,
+        durationSource: 'resource-package' as const, assessmentReserveMin: 1, explanationAndActivityMin: minutes - 1 },
+      teacherKnowledgePoints: [
+        { id: 'teacher-meaning', name: '分类基本含义', description: '建立类别和判断标准' },
+        { id: 'teacher-task', name: '分类应用', description: '同一对象上解释文本证据如何支持判断' },
+      ],
+      textbookEvidence,
+    };
+    const before = structuredClone(context);
+    const raw = JSON.stringify({ ...candidate, authoringContract: 'knowledge-plan-v1',
+      knowledgePoints: candidate.knowledgePoints.map((point, index) => ({ ...point,
+        evidenceItemIds: [index ? 'ev-1' : 'ev-2'], sourceKnowledgePointIds: [context.teacherKnowledgePoints[index]!.id] })),
+    });
+    const aiCall = vi.fn().mockResolvedValue(raw);
+    const result = await generateKnowledgeStructureOnce(input, context, { aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    const prompt = aiCall.mock.calls[0]![1] as string;
+    expect(prompt).toContain(`知识讲授内容预算：按 ${minutes} 分钟规划`);
+    expect(prompt).toContain('教师明确提出的目标、范围、顺序和教法优先');
+    expect(prompt).toContain('教材作为素材库提供权威定义、事实、边界和解释资源');
+    expect(prompt).toContain('其前后逻辑可参考，不能自动固定本课顺序');
+    expect(prompt).toContain('系统结合学生基础、理解障碍、目标和可用内容时间自主选择讲法');
+    expect(prompt).toContain('选择一个能承接概念建立、区别和机制解释的主情境');
+    expect(prompt).toContain('不为覆盖原文的每个例子而切换对象，不拼接一句话案例清单');
+    expect(prompt).toContain('后续分析须明确回指已经建立的对象和条件');
+    expect(prompt).toContain('说明原情境不能解释什么、新例的解释增益是什么');
+    expect(prompt).toContain('只规划这些教学责任与时间，不在此阶段编写案例故事、事实答案');
+    expect(prompt).toContain('不自动新增信息缺口审查的目标、节点或达标标准');
+    expect(prompt).toContain('时间增加时优先深化主情境的推理、机制和必要应用');
+    expect(prompt).toContain('不增加模型阶段、审校调用或质量阻断');
+    expect(prompt).toContain(referenceFact);
+    expect(prompt).toContain('"primaryRevisionId":"main"');
+    expect(prompt).not.toContain('以实际采用主教材原有的概念建立、解释与应用逻辑作为默认路径');
+    expect(prompt).not.toContain('未指定的顺序和教法沿实际采用主教材的解释关联');
+    expect(prompt).not.toContain('不跟随教材段落的出现顺序');
+    expect(prompt).not.toContain('深度规则：从具体例子逐步过渡到抽象解释');
+    expect(prompt).not.toContain('允许超出参考时间');
+    expect(prompt).not.toContain('扫地机器人');
+    expect(prompt).not.toContain('猫门禁');
+    const builtPrompt = buildKnowledgeGraphPrompt(input, context).user;
+    const schema = JSON.parse(builtPrompt.slice(builtPrompt.lastIndexOf('仅返回 JSON：') + '仅返回 JSON：'.length));
+    expect(schema.knowledgeScopePlan.rationale).toContain('自主讲法与连续主情境的教学责任');
+    expect(schema.knowledgePoints[0]).not.toHaveProperty('authoring');
+    expect(schema.knowledgePoints[0]).not.toHaveProperty('examples');
+    expect(result.knowledgePoints.map(point => point.id)).toEqual(['kp-nlp', 'kp-project']);
+    expect(result.knowledgeScopePlan?.teachingOrder?.baselineKnowledgePointIds).toEqual(['kp-project', 'kp-nlp']);
+    expect(result.knowledgeScopePlan?.decisions.map(decision => decision.targetKnowledgePointIds))
+      .toEqual([['kp-nlp'], ['kp-project']]);
+    expect(context).toEqual(before);
+    const replayCall = vi.fn();
+    const restored = await generateKnowledgeStructureOnce(input, context, {
+      initialResponse: raw, responseContract: 'knowledge-plan-v1', aiCall: replayCall,
+    });
+    expect(replayCall).not.toHaveBeenCalled();
+    expect(restored.knowledgePoints).toEqual(result.knowledgePoints);
+  });
+
+  it('keeps explicit teacher methods and a time budget when material-library design has no textbook', async () => {
+    const teacherRequest = '采用对比观察法，先比较两段文本，再解释分类含义；不要求新增其他案例。';
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify(candidate));
+    await generateKnowledgeStructureOnce({ ...input, summary: teacherRequest }, {
+      instructionalDesignPolicy: 'teacher-led-material-library-v1',
+    }, { aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    const prompt = aiCall.mock.calls[0]![1] as string;
+    expect(prompt).toContain(teacherRequest);
+    expect(prompt).toContain('教师明确提出的目标、范围、顺序和教法优先');
+    expect(prompt).toContain('课程内容预算：1 课时，共 60 分钟');
+    expect(prompt).toContain('未选择永久教材；依据教师确认的教学要求规划，不声称具有教材原文证据');
+    expect(prompt).not.toContain('知识点数量范围：');
+    expect(prompt).not.toContain('"primaryRevisionId"');
+    expect(prompt).not.toContain('未指定的顺序和教法沿实际采用主教材的解释关联');
+  });
+
+  it.each([5, 30])('uses teacher priority and the adopted textbook progression in the %s minute production request', async minutes => {
+    const mainFact = '文本分类先确定类别的含义，再观察文本证据，最后依据同一分类标准作出判断。教材未指定模型置信度阈值。';
+    const auxiliaryFact = '另一教材通过校园留言对比说明分类标准，不能用单个关键词保证判断正确。';
+    const textbookEvidence: CourseEvidenceSnapshot = {
+      ...orderedTextbookEvidence,
+      selections: [
+        { revisionId: 'auxiliary', primary: false, sectionIds: [] },
+        { revisionId: 'main', primary: true, sectionIds: [] },
+      ],
+      mappings: ['teacher-meaning', 'teacher-task'].map(sourceKnowledgePointId => ({
+        sourceKnowledgePointId, sourceKnowledgePointName: '文本分类', status: 'direct',
+        evidenceItemIds: ['ev-auxiliary', 'ev-2', 'ev-1'], rationale: '同一分类概念及必要应用',
+      })),
+      // Retrieval places the supplementary example and later source before the main concept.
+      items: [
+        { ...orderedTextbookEvidence.items[0]!, id: 'ev-auxiliary', kind: 'example', content: auxiliaryFact,
+          source: { ...orderedTextbookEvidence.items[0]!.source, revisionId: 'auxiliary', textbookTitle: '辅助教材' } },
+        { ...orderedTextbookEvidence.items[1]!, content: '在已建立的分类标准下分析文本证据并说明判断。' },
+        { ...orderedTextbookEvidence.items[0]!, content: mainFact },
+      ],
+    };
+    const context = {
+      sectionNamingPolicy: 'concise-knowledge-topics-v1' as const,
+      instructionalDesignPolicy: 'teacher-priority-textbook-progression-v1' as const,
+      teachingCapacity: { durationRangeMin: minutes, durationRangeMax: minutes, planningDurationMin: minutes,
+        durationSource: 'resource-package' as const, assessmentReserveMin: 1, explanationAndActivityMin: minutes - 1 },
+      teacherKnowledgePoints: [
+        { id: 'teacher-meaning', name: '分类基本含义', description: '先建立含义和必要条件' },
+        { id: 'teacher-task', name: '分类应用', description: '依据已建立标准完成分类并说明理由' },
+      ],
+      textbookEvidence,
+    };
+    const before = structuredClone(context);
+    const raw = JSON.stringify({ ...candidate, authoringContract: 'knowledge-plan-v1',
+      knowledgePoints: candidate.knowledgePoints.map((point, index) => ({ ...point,
+        evidenceItemIds: [index ? 'ev-2' : 'ev-1'], sourceKnowledgePointIds: [context.teacherKnowledgePoints[index]!.id] })),
+    });
+    const aiCall = vi.fn().mockResolvedValue(raw);
+    const result = await generateKnowledgeStructureOnce(input, context, { aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    const prompt = aiCall.mock.calls[0]![1] as string;
+    expect(prompt).toContain(`知识讲授内容预算：按 ${minutes} 分钟规划`);
+    expect(prompt).toContain(`课程内容预算：${minutes / 60} 课时，共 ${minutes} 分钟`);
+    expect(prompt).toContain('教师明确提出的目标、范围、顺序和教法优先');
+    expect(prompt).toContain('以实际采用主教材原有的概念建立、解释与应用逻辑作为默认路径');
+    expect(prompt).toContain('"primaryRevisionId":"main"');
+    expect(prompt).toContain('"primaryIdentityStatus":"confirmed"');
+    expect(prompt).toContain('不能把检索返回顺序当作教学顺序');
+    expect(prompt).toContain('多教材沿已选择主教材维持一条解释主线');
+    expect(prompt).toContain('先建立学生可见的前提、分析对象、当前要解决的问题、判断标准和必要推理');
+    expect(prompt).toContain('沿用前面的案例时明确回指当前对象和已知条件');
+    expect(prompt).toContain('不得自动增加“寻找材料信息缺口”或“证据不足审查”的目标、节点或达标标准');
+    expect(prompt).toContain('只有教师明确要求或本来学科目标确需边界分析时才安排');
+    expect(prompt).toContain('不能只缩句、压缩推理或省略情境来凑时长');
+    expect(prompt).toContain(mainFact);
+    expect(prompt).toContain(auxiliaryFact);
+    expect(prompt).not.toContain('不跟随教材段落的出现顺序');
+    expect(prompt).not.toContain('深度规则：从具体例子逐步过渡到抽象解释');
+    expect(prompt).not.toContain('以教材概念体系重新形成本课');
+    expect(prompt).not.toContain('允许比较、选择或综合主教材与辅助教材');
+    expect(prompt).not.toContain('允许超出参考时间');
+    const builtPrompt = buildKnowledgeGraphPrompt(input, context).user;
+    const schema = JSON.parse(builtPrompt.slice(builtPrompt.lastIndexOf('仅返回 JSON：') + '仅返回 JSON：'.length));
+    expect(schema.knowledgeScopePlan.rationale).toContain('教师明确安排及未指定部分所采用的教材解释主线');
+    expect(schema.knowledgePoints[0]).not.toHaveProperty('authoring');
+    expect(result.knowledgeScopePlan?.teachingOrder?.primaryRevisionId).toBe('main');
+    expect(result.knowledgeScopePlan?.decisions.map(decision => decision.targetKnowledgePointIds))
+      .toEqual([['kp-nlp'], ['kp-project']]);
+    expect(context).toEqual(before);
+    const replayCall = vi.fn();
+    const restored = await generateKnowledgeStructureOnce(input, context, {
+      initialResponse: raw, responseContract: 'knowledge-plan-v1', aiCall: replayCall,
+    });
+    expect(replayCall).not.toHaveBeenCalled();
+    expect(restored.knowledgePoints).toEqual(result.knowledgePoints);
+  });
+
+  it('retains explicit teacher sequencing and method without inventing a textbook or a fixed knowledge quota', async () => {
+    const teacherRequest = '先比较两段学生熟悉的文本，再解释分类含义；采用对比观察法。';
+    const teacherInput = { ...input, summary: teacherRequest };
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify(candidate));
+    await generateKnowledgeStructureOnce(teacherInput, {
+      instructionalDesignPolicy: 'teacher-priority-textbook-progression-v1',
+    }, { aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    const prompt = aiCall.mock.calls[0]![1] as string;
+    expect(prompt).toContain(teacherRequest);
+    expect(prompt).toContain('教师明确提出的目标、范围、顺序和教法优先');
+    expect(prompt).toContain('没有教材时依据实际参考资料与学科必要依赖建立连续讲授，不虚构教材逻辑');
+    expect(prompt).toContain('课程内容预算：1 课时，共 60 分钟');
+    expect(prompt).toContain('知识目标数量：不预设固定个数');
+    expect(prompt).not.toContain('知识点数量范围：');
+    expect(prompt).not.toContain('"primaryRevisionId"');
+    expect(prompt).not.toContain('不跟随教材段落的出现顺序');
+  });
+
+  it.each([
+    ['teacher-priority-textbook-progression-v1', 'missing'],
+    ['teacher-priority-textbook-progression-v1', 'ambiguous'],
+    ['teacher-led-material-library-v1', 'missing'],
+    ['teacher-led-material-library-v1', 'ambiguous'],
+  ] as const)('keeps %s / %s primary textbook identity unresolved without choosing the first retrieved book', async (instructionalDesignPolicy, state) => {
+    const textbookEvidence: CourseEvidenceSnapshot = {
+      ...orderedTextbookEvidence,
+      selections: state === 'missing' ? [] : [
+        { revisionId: 'main', primary: true, sectionIds: [] },
+        { revisionId: 'auxiliary', primary: true, sectionIds: [] },
+      ],
+      mappings: [{ sourceKnowledgePointId: 'teacher-topic', sourceKnowledgePointName: '文本分类', status: 'direct',
+        evidenceItemIds: ['ev-1'], rationale: '保留真实来源' }],
+    };
+    const before = structuredClone(textbookEvidence);
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify(candidate));
+    const result = await generateKnowledgeStructureOnce(input, {
+      instructionalDesignPolicy, textbookEvidence,
+    }, { aiCall });
+    const prompt = aiCall.mock.calls[0]![1] as string;
+    expect(prompt).toContain('"primaryIdentityStatus":"unresolved"');
+    expect(prompt).not.toContain('"primaryRevisionId"');
+    expect(prompt).toContain(instructionalDesignPolicy === 'teacher-led-material-library-v1'
+      ? '缺失或不唯一则保持不确定' : '主教材身份缺失或不唯一时如实保留身份不确定');
+    expect(result.knowledgeScopePlan?.teachingOrder).toBeUndefined();
+    expect(textbookEvidence).toEqual(before);
+    expect(aiCall).toHaveBeenCalledOnce();
+  });
+
+  it('preserves the paid topic-naming and capacity prompt bytes when content selection is not opted in', () => {
+    const context = { sectionNamingPolicy: 'concise-knowledge-topics-v1' as const, teachingCapacity: {
+      durationRangeMin: 5, durationRangeMax: 6, planningDurationMin: 5,
+      durationSource: 'resource-package' as const, assessmentReserveMin: 1, explanationAndActivityMin: 4,
+    } };
+    expect(createHash('sha256').update(JSON.stringify(buildKnowledgeGraphPrompt(input, context))).digest('hex'))
+      .toBe('57eece67cf3695a49bb86caf8b94ba7c6d8ff87126c562622085304718ed4730');
+    expect(createHash('sha256').update(JSON.stringify(buildAuthoritativeCourseBasisPrompt(input,
+      { teachingCapacity: context.teachingCapacity }))).digest('hex'))
+      .toBe('7bec2dafaefdbf4021e6ebc23d36416b2b5ea3b3d9d7d1fcb7084854d5fc49d9');
+  });
+
+  it('preserves v62 duration-first prompt bytes when goal-led instructional design is not opted in', () => {
+    const context = { sectionNamingPolicy: 'concise-knowledge-topics-v1' as const,
+      contentSelectionPolicy: 'duration-first-clear-explanation-v1' as const, teachingCapacity: {
+        durationRangeMin: 5, durationRangeMax: 6, planningDurationMin: 5,
+        durationSource: 'resource-package' as const, assessmentReserveMin: 1, explanationAndActivityMin: 4,
+      } };
+    expect(createHash('sha256').update(JSON.stringify(buildKnowledgeGraphPrompt(input, context))).digest('hex'))
+      .toBe('75cb87add1fb27268299ec81614701cdfc1841ae056c7b163abba0ba1f7bc2f4');
+    expect(createHash('sha256').update(JSON.stringify(buildAuthoritativeCourseBasisPrompt(input, context))).digest('hex'))
+      .toBe('a5d524aa87371446d5a843af8c2d6940a47e90e7fb38de0aacdab3638f480b79');
+  });
+
+  it('keeps goal-led design governed by time even without an explicit capacity projection', () => {
+    const context = { instructionalDesignPolicy: 'goal-led-reference-grounded-v1' as const };
+    const prompt = buildKnowledgeGraphPrompt(input, context).user;
+    expect(prompt).toContain('先依据可用内容预算选择教学路径');
+    expect(prompt).toContain('课程内容预算：1 课时，共 60 分钟');
+    expect(prompt).not.toContain('参考时长：');
+    expect(prompt).not.toContain('允许超出参考时间');
+    expect(prompt).not.toContain('仅供参考');
+  });
+
+  it.each([5, 30])('plans learning progression from goals and learners for a %s minute budget while grounding facts in references', async minutes => {
+    const sourceFact = '文本分类需要按预先约定的类别分配标签，不能由单个关键词保证判断正确。';
+    const textbookEvidence: CourseEvidenceSnapshot = { ...orderedTextbookEvidence,
+      mappings: ['teacher-meaning', 'teacher-task'].map(sourceKnowledgePointId => ({
+        sourceKnowledgePointId, sourceKnowledgePointName: '文本分类', status: 'direct',
+        evidenceItemIds: ['ev-1'], rationale: '分类概念与适用边界',
+      })), items: [
+      { ...orderedTextbookEvidence.items[0]!, title: '文本分类的边界', content: sourceFact },
+    ] };
+    const context = {
+      contentSelectionPolicy: 'duration-first-clear-explanation-v1' as const,
+      instructionalDesignPolicy: 'goal-led-reference-grounded-v1' as const,
+      teachingCapacity: { durationRangeMin: minutes, durationRangeMax: minutes, planningDurationMin: minutes,
+        durationSource: 'collaborative-preparation' as const, assessmentReserveMin: 1, explanationAndActivityMin: minutes - 1 },
+      teacherRequiredKnowledgePoints: ['自然语言处理基本任务'],
+      teacherKnowledgePoints: [
+        { id: 'teacher-meaning', name: '理解文本任务', description: '解释基本含义，不能只列举术语' },
+        { id: 'teacher-task', name: '指定分类任务', description: '完成校园文本分类，说明判断依据' },
+      ], textbookEvidence,
+    };
+    const before = structuredClone(context);
+    const raw = JSON.stringify({ ...candidate, authoringContract: 'knowledge-plan-v1',
+      knowledgePoints: candidate.knowledgePoints.map((point, index) => ({ ...point,
+        sourceKnowledgePointIds: [context.teacherKnowledgePoints[index]!.id], evidenceItemIds: ['ev-1'] })),
+    });
+    const aiCall = vi.fn().mockResolvedValue(raw);
+    const result = await generateKnowledgeStructureOnce(input, context, { aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    const prompt = aiCall.mock.calls[0]![1] as string;
+    expect(prompt).toContain(`知识讲授内容预算：按 ${minutes} 分钟规划`);
+    expect(prompt).toContain(`课程内容预算：${minutes / 60} 课时，共 ${minutes} 分钟`);
+    expect(prompt).toContain('课程由目标、学生基础和可用时长设计');
+    expect(prompt).toContain('不跟随教材段落的出现顺序');
+    expect(prompt).toContain('规划代表性主例如何承接概念建立、功能区别和机制解释');
+    expect(prompt).toContain('每一步说明前一步已建立什么、下一步需要回答什么');
+    expect(prompt).toContain('同一情境能解释下一概念时先继续展开');
+    expect(prompt).toContain('换例必须有明确的解释增益');
+    expect(prompt).toContain('也不强制每门课程讲故事');
+    expect(prompt).toContain('可在正文创作阶段改编或自建');
+    expect(prompt).toContain('不能改变权威定义、适用条件与真实流程关系');
+    expect(prompt).toContain('不提前编写案例故事或事实答案');
+    expect(prompt).toContain('通过 knowledgePoints 的 sourceKnowledgePointIds 显式映射');
+    expect(prompt).toContain('教师明确指定的案例或任务、构成概念边界所必需的对比、实际采用的完整流程及其真实步骤不按可选例子删掉');
+    expect(prompt).toContain(sourceFact);
+    expect(prompt).toContain('完成校园文本分类，说明判断依据');
+    expect(prompt).not.toContain('以教材概念体系重新形成本课');
+    expect(prompt).not.toContain('按教材概念体系组织本课');
+    expect(prompt).not.toContain('教材化课程节点');
+    expect(prompt).not.toContain('参考时长：');
+    expect(prompt).not.toContain('仅供参考');
+    expect(prompt).not.toContain('允许超出参考时间');
+    const schemaPrompt = buildKnowledgeGraphPrompt(input, context).user;
+    const schema = JSON.parse(schemaPrompt.slice(schemaPrompt.lastIndexOf('仅返回 JSON：') + '仅返回 JSON：'.length));
+    expect(schema.knowledgeScopePlan.rationale).toContain('目标、学生当前认识和内容预算');
+    expect(schema.knowledgeScopePlan.rationale).toContain('必要换例的解释价值');
+    expect(schema.knowledgePoints[0]).not.toHaveProperty('authoring');
+    expect(result.knowledgePoints.map(point => point.sourceKnowledgePointIds)).toEqual([
+      ['teacher-meaning'], ['teacher-task'],
+    ]);
+    expect(result.knowledgeScopePlan?.decisions.map(decision => decision.targetKnowledgePointIds))
+      .toEqual([['kp-nlp'], ['kp-project']]);
+    expect(context).toEqual(before);
+    const replayCall = vi.fn();
+    const restored = await generateKnowledgeStructureOnce(input, context, {
+      initialResponse: raw, responseContract: 'knowledge-plan-v1', aiCall: replayCall,
+    });
+    expect(replayCall).not.toHaveBeenCalled();
+    expect(restored.knowledgePoints).toEqual(result.knowledgePoints);
+  });
+
+  it.each([5, 30])('selects optional teaching material before authoring against the %s minute budget in one knowledge call', async minutes => {
+    const aiCall = vi.fn().mockResolvedValue(JSON.stringify(candidate));
+    const context = {
+      contentSelectionPolicy: 'duration-first-clear-explanation-v1' as const,
+      teachingCapacity: { durationRangeMin: minutes, durationRangeMax: minutes, planningDurationMin: minutes,
+        durationSource: 'resource-package' as const, assessmentReserveMin: 1, explanationAndActivityMin: minutes - 1 },
+      teacherRequiredKnowledgePoints: ['自然语言处理基本任务'],
+      textbookEvidence: orderedTextbookEvidence,
+    };
+    const result = await generateKnowledgeStructureOnce(input, context, { aiCall });
+    expect(aiCall).toHaveBeenCalledOnce();
+    const prompt = aiCall.mock.calls[0]![1] as string;
+    expect(prompt).toContain(`知识讲授内容预算：按 ${minutes} 分钟规划`);
+    expect(prompt).toContain(`约 ${minutes - 1} 分钟用于解释和必要活动`);
+    expect(prompt).toContain('该预算已扣除学生机动时间，不再次打折，也不占用学生余量');
+    expect(prompt).toContain('不能先穷举教材内容、并列例子和拓展，再靠压缩句子适配时间');
+    expect(prompt).toContain('同一作用的并列例子在时间紧时可选一个完整讲透');
+    expect(prompt).toContain('优先选择能贯穿相关概念的主例');
+    expect(prompt).toContain('没有时间建立新情境就不选它');
+    expect(prompt).toContain('时间较充裕时先深化已选主例');
+    expect(prompt).toContain('教师明确指定的案例或任务、构成概念边界所必需的对比、实际采用的完整流程及其真实步骤不按可选例子删掉');
+    expect(prompt).toContain('已确认教学职责项不得标为 embedded 或 deferred');
+    expect(prompt).toContain('本次只规划教师将确认的知识范围');
+    expect(prompt).toContain('不要返回本课 keyInfo、authoring、claims、derived、examples');
+    expect(prompt).toContain('仅返回 JSON：');
+    const schemaPrompt = buildKnowledgeGraphPrompt(input, context).user;
+    const schema = JSON.parse(schemaPrompt.slice(schemaPrompt.lastIndexOf('仅返回 JSON：') + '仅返回 JSON：'.length));
+    expect(schema.authoringContract).toBe('knowledge-plan-v1');
+    expect(schema.knowledgeScopePlan.rationale).toContain('说明可选材料取舍');
+    expect(prompt).not.toContain('完整教学可超出参考总课时');
+    expect(prompt).not.toContain('课程时长、小节预算与容量估算仅供参考');
+    expect(prompt).not.toContain('允许超出参考时间');
+    expect(result.knowledgePoints.map(point => point.id)).toEqual(candidate.knowledgePoints.map(point => point.id));
+    expect(result.knowledgeScopePlan).toMatchObject({ planningDurationMin: minutes, explanationAndActivityMin: minutes - 1 });
+  });
+
+  it('keeps an honest short-budget scope conflict executable and replays it without another call', async () => {
+    const rationale = '2分钟不足以完整讲清两个必教目标。只采用一个贯穿主例，暂不安排并列拓展，保留必教解释并记录真实超时。';
+    const raw = JSON.stringify({ ...candidate, authoringContract: 'knowledge-plan-v1', knowledgeScopePlan: { rationale } });
+    const context = { contentSelectionPolicy: 'duration-first-clear-explanation-v1' as const,
+      teachingCapacity: { durationRangeMin: 2, durationRangeMax: 2, planningDurationMin: 2,
+        durationSource: 'resource-package' as const, assessmentReserveMin: 1, explanationAndActivityMin: 1 } };
+    const aiCall = vi.fn().mockResolvedValue(raw);
+    const result = await generateKnowledgeStructureOnce(input, context, { aiCall });
+    expect(result.knowledgeScopePlan?.rationale).toBe(rationale);
+    expect(result.knowledgePoints.map(point => point.id)).toEqual(candidate.knowledgePoints.map(point => point.id));
+    expect(aiCall).toHaveBeenCalledOnce();
+    const replayCall = vi.fn();
+    const restored = await generateKnowledgeStructureOnce(input, context, {
+      initialResponse: raw, responseContract: 'knowledge-plan-v1', aiCall: replayCall,
+    });
+    expect(restored.knowledgeScopePlan?.rationale).toBe(rationale);
+    expect(restored.knowledgePoints).toEqual(result.knowledgePoints);
+    expect(replayCall).not.toHaveBeenCalled();
+  });
+
   it.each(['standard', 'deep-interaction'] as const)('plans earliest knowledge responsibilities under %s without another call or content removal', async (generationMode) => {
     const aiCall = vi.fn().mockResolvedValue(JSON.stringify(candidate));
     const result = await generateKnowledgeStructureOnce(input,

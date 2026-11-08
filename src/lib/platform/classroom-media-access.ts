@@ -6,6 +6,8 @@ import { authenticateRequest } from '@/lib/auth/request-guards';
 import { CLASSROOM_MEDIA_ORIGIN_PREFIX } from '@/lib/course-generation/classroom-media-origin';
 import { CLASSROOMS_DIR, isValidClassroomId } from '@openmaic/lib/server/classroom-storage';
 import { authorizeLegacyClassroomRead, canAccessLegacyCourse, getPlatformUser, preferredMediaAuthRole, type PlatformDb } from './access';
+import { selectStudentLearningScenes } from '@openmaic/lib/pbl/scene-routing';
+import type { Scene } from '@openmaic/lib/types/stage';
 
 const PREFIX = '/api/openmaic/classroom-media/';
 const referenceCache = new Map<string, { fingerprint: string; paths: Set<string> }>();
@@ -87,6 +89,13 @@ async function generatedMediaOwners(classroomId: string, database: PlatformDb): 
           step: CLASSROOM_MEDIA_ORIGIN_PREFIX + classroomId,
           state: { path: ['classroomId'], equals: classroomId },
         } } },
+        // Page stage ids are assigned by the server's resource pipeline before
+        // finalization. They establish origin for media already visible in the
+        // growing preview, without trusting editable generation requests.
+        { checkpoints: { some: {
+          step: { startsWith: 'page:' },
+          state: { path: ['scene', 'stageId'], equals: classroomId },
+        } } },
         { checkpoints: { some: {
           step: 'course-finalization',
           OR: [
@@ -123,7 +132,7 @@ export async function canReadReferencedClassroomMedia(
   const [templates, instances] = await Promise.all([
     isTeacherRole(user.role) ? database.classroomTemplate.findMany({
       where: { ...(isAdminRole(user.role) ? {} : { ownerId: user.id }), status: { in: ['ACTIVE', 'active'] } },
-      select: { versions: { orderBy: { version: 'desc' }, take: 1, select: { snapshot: true } } },
+      select: { id: true, versions: { orderBy: { version: 'desc' }, take: 1, select: { snapshot: true } } },
     }) : Promise.resolve([]),
     database.classroomInstance.findMany({
       where: isTeacherRole(user.role)
@@ -145,6 +154,31 @@ export async function canReadReferencedClassroomMedia(
   }
   for (const classroomId of classroomIds) {
     if ((await persistedMediaPaths(classroomId)).has(expectedPath)) return true;
+  }
+  if (isTeacherRole(user.role) && (isAdminRole(user.role) || sourceOwners.has(user.id))) {
+    const templateIds = templates.map(template => template.id).filter(Boolean);
+    if (!templateIds.length) return false;
+    // A preview capability covers only server-saved student-page media fields.
+    // It grants neither the source classroom JSON nor other files beside them.
+    const pageSource = { step: { startsWith: 'page:' }, state: { path: ['scene', 'stageId'], equals: sourceClassroomId } };
+    const previews = await database.generationJob.findMany({ where: {
+      targetType: 'CLASSROOM_TEMPLATE', jobType: 'COURSE_CONTENT', targetId: { in: templateIds },
+      checkpoints: { some: pageSource },
+    }, select: { checkpoints: { where: pageSource, select: { state: true } } } });
+    for (const preview of previews) {
+      const scenes = preview.checkpoints.flatMap(checkpoint => {
+        const value = checkpoint.state;
+        if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.pageKey !== 'string') return [];
+        const scene = value.scene;
+        if (!scene || typeof scene !== 'object' || Array.isArray(scene) || typeof scene.id !== 'string'
+          || typeof scene.title !== 'string' || typeof scene.type !== 'string' || !scene.content
+          || typeof scene.content !== 'object' || !Array.isArray(scene.actions)) return [];
+        return [scene as unknown as Scene];
+      });
+      const paths = new Set<string>();
+      collectMediaPaths(selectStudentLearningScenes(scenes), paths);
+      if (paths.has(expectedPath)) return true;
+    }
   }
   return false;
 }

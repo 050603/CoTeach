@@ -41,6 +41,33 @@ function durationInput(): NewSystemAiDurationInput {
 }
 
 describe("new-system AI duration judgment", () => {
+  it.each([0, 10, 15])("plans the chosen %s percent reserve while retaining nominal teacher minutes", (percent) => {
+    const input = durationInput();
+    input.studentTimeReservePercent = percent;
+    input.stagePlan = { schemaVersion: 2, source: "resource-package", stageMode: "explicit", totalMinutes: 60,
+      lessonCount: null, minutesPerLesson: null, evaluationCriteria: "", reflectionQuestions: [],
+      stages: [{ key: "ai-learning", title: "知识讲授", durationMin: 60, requirements: "", outputs: "", teacherActions: "", aiActions: "" }] };
+    const messages = buildNewSystemAiDurationMessages(input);
+    const payload = JSON.parse(messages[1].content);
+    expect(payload.course.contentDesignBudget).toMatchObject({ policyVersion: "ai-lecture-content-student-reserve-v2",
+      totalDurationSec: 3600, contentDurationSec: 36 * (100 - percent), studentReserveDurationSec: 36 * percent });
+    expect(payload.course.knowledgeLectureBudget).toMatchObject({ minMinutes: 60, maxMinutes: 60 });
+    expect(messages[0].content).toContain(`仅按其中 ${100 - percent}%`);
+    expect(messages[0].content).toContain(`教师已选择学生机动时间预留 ${percent}%`);
+    expect(messages[0].content).not.toContain("原计划 45 分钟");
+    expect(messages[0].content).not.toContain("75%");
+    expect(messages[0].content).toContain("必要解释可以超出参考时间");
+    expect(messages[0].content).toContain("不在返回值里重复打折");
+  });
+
+  it("uses the configured reserve for both ends of an unspecified AI-stage range", () => {
+    const messages = buildNewSystemAiDurationMessages({ ...durationInput(), studentTimeReservePercent: 15 });
+    const budgets = JSON.parse(messages[1].content).course.contentDesignBudget;
+    expect(budgets.min).toMatchObject({ totalDurationSec: 1440, contentDurationSec: 1224 });
+    expect(budgets.max).toMatchObject({ totalDurationSec: 2880, contentDurationSec: 2448 });
+    expect(messages[0].content).toContain("85% 设计预设课程内容，15% 留给学生");
+  });
+
   it("plans 45 minutes of content inside a confirmed 60 minute AI stage without shortening the slot", () => {
     const input = durationInput();
     input.stagePlan = { schemaVersion: 2, source: "resource-package", stageMode: "explicit", totalMinutes: 60,

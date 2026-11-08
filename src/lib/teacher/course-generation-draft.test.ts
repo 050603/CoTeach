@@ -1,15 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { courseGenerationDraftKey, readCourseGenerationDraft, type CourseGenerationInputDraft } from "./course-generation-draft";
+import { courseGenerationDraftKey, courseGenerationSettingsKey, readCourseGenerationDraft, readCourseGenerationSettings, type CourseGenerationInputDraft } from "./course-generation-draft";
 
 const draft: CourseGenerationInputDraft = {
   sourceKey: "package-1:3", jobId: "failed-job", brief: "保留教师未提交的要求",
-  generationMode: "deep-interaction", generationScope: "test-lesson", assessmentMode: "constructed-response",
+  generationMode: "deep-interaction", generationScope: "test-lesson", assessmentMode: "constructed-response", studentTimeReservePercent: 15,
   options: { enableImageGeneration: true, enableTTS: false, enableVideoGeneration: false, enableInteractiveWhiteboard: false },
   referenceMaterials: [{ id: "reference-1", fileName: "案例.md" }],
   textbookSelections: [{ revisionId: "revision-1", primary: true, sectionIds: ["section-1"] }],
 };
 
 describe("generation input draft ownership", () => {
+  it.each([15, 10, 0, null])("restores the selected reserve %s in both settings and drafts", (studentTimeReservePercent) => {
+    const saved = { ...draft, studentTimeReservePercent };
+    const storage = { getItem: () => JSON.stringify(saved) };
+    expect(readCourseGenerationDraft(storage, "key", draft.sourceKey, draft.jobId)?.studentTimeReservePercent).toBe(studentTimeReservePercent);
+    expect(readCourseGenerationSettings(storage, courseGenerationSettingsKey("teacher", "course", "resource-package"))?.studentTimeReservePercent).toBe(studentTimeReservePercent);
+  });
+
+  it("defaults old browser preferences to 15 percent without discarding their other choices", () => {
+    const { studentTimeReservePercent: _, ...legacy } = draft;
+    void _;
+    expect(readCourseGenerationSettings({ getItem: () => JSON.stringify(legacy) }, "key")).toMatchObject({ studentTimeReservePercent: 15, generationMode: "deep-interaction" });
+  });
+
+  it.each([-1, 16, 25, 1.5, "10"])("rejects invalid browser reserve %s", (studentTimeReservePercent) => {
+    expect(readCourseGenerationSettings({ getItem: () => JSON.stringify({ ...draft, studentTimeReservePercent }) }, "key")).toBeNull();
+  });
+
   it("defaults older saved settings to enabled while preserving explicit opt-out", () => {
     const legacyOptions = { enableImageGeneration: true, enableTTS: false, enableVideoGeneration: false };
     const read = (options: unknown) => readCourseGenerationDraft({ getItem: () => JSON.stringify({ ...draft, options }) }, "key", draft.sourceKey, draft.jobId);

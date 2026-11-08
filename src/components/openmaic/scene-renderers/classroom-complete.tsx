@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useReducer, useRef, type CSSProperties }
 import { ArrowRight } from 'lucide-react';
 import { useKnowledgeLectureQuizAttempts } from '@/components/openmaic-bridge/knowledge-lecture-quiz-lock';
 import { useStudentCourseReview } from '@/components/openmaic-bridge/student-course-review-context';
+import { useTeacherPreviewLearning } from '@/components/openmaic-bridge/teacher-preview-context';
 import { useI18n } from '@openmaic/lib/hooks/use-i18n';
 import { useStageStore } from '@openmaic/lib/store';
 import type { Scene } from '@openmaic/lib/types/stage';
@@ -57,7 +58,10 @@ interface ClassroomCompletePageProps {
   readonly readSubmission?: SubmissionReader;
 }
 
-export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmission = readSubmittedState }: ClassroomCompletePageProps) {
+export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmission: readSubmissionProp }: ClassroomCompletePageProps) {
+  const { quizStorageSceneId } = useTeacherPreviewLearning();
+  const readPreviewSubmission = useCallback<SubmissionReader>((sceneId) => readSubmittedState(quizStorageSceneId(sceneId)), [quizStorageSceneId]);
+  const readSubmission = readSubmissionProp ?? readPreviewSubmission;
   const readOnly = useStudentCourseReview();
   const { t } = useI18n();
   const headingId = useId();
@@ -74,7 +78,7 @@ export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmis
     };
     const onStorage = (event: StorageEvent) => {
       if (event.key === null || scenes.some((scene) =>
-        event.key === `quizAnswers:${scene.id}` || event.key === `quizResults:${scene.id}`)) refresh();
+        event.key === `quizAnswers:${quizStorageSceneId(scene.id)}` || event.key === `quizResults:${quizStorageSceneId(scene.id)}`)) refresh();
     };
     window.addEventListener('openpbl:knowledge-lecture-server-graded', onGraded);
     window.addEventListener('storage', onStorage);
@@ -82,7 +86,7 @@ export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmis
       window.removeEventListener('openpbl:knowledge-lecture-server-graded', onGraded);
       window.removeEventListener('storage', onStorage);
     };
-  }, [scenes, readSubmission, readOnly]);
+  }, [scenes, readSubmission, readOnly, quizStorageSceneId]);
 
   const { quiz, assessment } = summarizeScenes(scenes, (sceneId) => {
     const saved = readSubmission(sceneId);
@@ -148,6 +152,7 @@ export function ClassroomCompletePage({ scenes, title, onReviewScene, readSubmis
 }
 
 export function ClassroomCompletePageConnected({ onReviewScene }: { readonly onReviewScene?: (sceneId: string) => void }) {
+  const { quizStorageSceneId } = useTeacherPreviewLearning();
   const readOnly = useStudentCourseReview();
   const stage = useStageStore((state) => state.stage);
   const scenes = useStageStore((state) => state.scenes);
@@ -155,7 +160,7 @@ export function ClassroomCompletePageConnected({ onReviewScene }: { readonly onR
   const readSubmission = useCallback<SubmissionReader>((sceneId) => {
     const scene = scenes.find((item) => item.id === sceneId);
     const attempt = (scene?.outlineId ? attempts.get(scene.outlineId) : undefined) ?? attempts.get(sceneId);
-    if (!attempt) return readOnly ? null : readSubmittedState(sceneId);
+    if (!attempt) return readOnly ? null : readSubmittedState(quizStorageSceneId(sceneId));
     return {
       kind: 'reviewing',
       answers: Object.fromEntries(attempt.questions.map((question) => [question.questionId, question.rawAnswer ?? question.answer ?? ''])),
@@ -166,6 +171,6 @@ export function ClassroomCompletePageConnected({ onReviewScene }: { readonly onR
         earned: question.earned,
       })),
     };
-  }, [attempts, scenes, readOnly]);
+  }, [attempts, scenes, readOnly, quizStorageSceneId]);
   return <ClassroomCompletePage scenes={scenes} title={stage?.name ?? ''} onReviewScene={onReviewScene} readSubmission={readSubmission} />;
 }

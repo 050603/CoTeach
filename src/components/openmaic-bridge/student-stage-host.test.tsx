@@ -1,5 +1,6 @@
 import { enqueueLearningWrite, readLearningWrites } from "@/lib/browser/learning-outbox";
 import { useContext } from "react";
+import { useLectureChatScope, type LectureChatScope } from './lecture-chat-context';
 import { PlaybackPreparationContext } from "@openmaic/lib/contexts/playback-preparation-context";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -56,6 +57,7 @@ const settingsMock = vi.hoisted(() => ({
 }));
 
 const renderedStage = vi.hoisted(() => ({
+  chatScope: null as LectureChatScope | null,
   prepare: undefined as ((sceneId: string) => Promise<boolean>) | undefined,
   props: null as null | {
     autoplaySceneId?: string;
@@ -74,6 +76,7 @@ vi.mock("@openmaic/components/stage", () => ({
   Stage: (props: typeof renderedStage.props) => {
     renderedStage.props = props;
     renderedStage.prepare = useContext(PlaybackPreparationContext);
+    renderedStage.chatScope = useLectureChatScope();
     return <div>stage-ready</div>;
   },
 }));
@@ -220,6 +223,7 @@ describe("StudentStageHost reporting modes", () => {
     renderedStage.prepare = undefined;
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
+      if (url === '/api/auth/me') return Response.json({ user: { id: 'teacher-1', role: 'teacher' } });
       if (url.includes("/api/openmaic/classroom")) return classroomResponse();
       if (url.includes("/api/openmaic/progress")) {
         return Response.json({ data: { progress: {} } }, { status: 200 });
@@ -240,7 +244,9 @@ describe("StudentStageHost reporting modes", () => {
       { id: 'runtime-1', outlineId: 'outline-1', title: '首页', actions: [] },
       { id: 'runtime-2', outlineId: 'outline-2', title: '第二页', actions: [] },
     ];
-    vi.mocked(fetch).mockResolvedValue(Response.json({ success: true, classroom: { stage: { id: 'classroom-1' }, scenes } }));
+    vi.mocked(fetch).mockImplementation(async input => String(input) === '/api/auth/me'
+      ? Response.json({ user: { id: 'teacher-1', role: 'teacher' } })
+      : Response.json({ success: true, classroom: { stage: { id: 'classroom-1' }, scenes } }));
     const onActiveSceneChange = vi.fn();
     const view = render(<StudentStageHost backHref="/teacher" classroomId="classroom-1" courseId="course-1"
       mode="teacher-preview" initialSceneId="outline-2" onActiveSceneChange={onActiveSceneChange} />);
@@ -252,7 +258,7 @@ describe("StudentStageHost reporting modes", () => {
     view.rerender(<StudentStageHost backHref="/teacher" classroomId="classroom-1" courseId="course-1"
       mode="teacher-preview" initialSceneId="foreign-scene" onActiveSceneChange={onActiveSceneChange} />);
     expect(stageMock.state.currentSceneId).toBe('runtime-1');
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes('/api/openmaic/classroom'))).toHaveLength(1);
     expect(telemetryMock.postLearningEvents).not.toHaveBeenCalled();
   });
 
@@ -834,6 +840,7 @@ describe("StudentStageHost reporting modes", () => {
     expect(telemetryMock.postLearningEvents).not.toHaveBeenCalled();
     expect((fetch as ReturnType<typeof vi.fn>).mock.calls.some(([url]) => String(url).includes("/api/openmaic/progress"))).toBe(false);
     expect(shouldTrackStudentLearning("teacher-preview")).toBe(false);
+    await waitFor(() => expect(renderedStage.chatScope).toMatchObject({ teacherPreview: true, studentId: 'teacher-preview:teacher-1', courseId: 'course-1', classroomId: 'classroom-1' }));
   });
 
   it("filters every explicit teacher-only PBL scene before playback", () => {

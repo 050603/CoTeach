@@ -94,7 +94,8 @@ describe('continuous lecture and saved guided metadata compatibility', () => {
     expect(request.system).not.toContain('每个承担新概念、因果推理或案例分析的小节，都选择一处');
     expect(request.system).not.toContain('宿主直接排版案例图文板');
     expect(request.system).not.toContain('短暂思考后说明');
-    expect(request.system).toContain('直接依据已采用原文连续讲清概念、条件、推理和案例');
+    expect(request.system).toContain('先保留必教目标、关键定义、必要条件');
+    expect(request.system).toContain('每个完整段落只写在所属页 segments 内');
     expect(request.system).toContain('浅色画布、深蓝标题和深灰正文');
     const payload = JSON.parse(request.prompt);
     expect(payload).not.toHaveProperty('guidedTeaching');

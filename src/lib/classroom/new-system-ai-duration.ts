@@ -35,6 +35,8 @@ export type NewSystemAiDurationInput = {
   teachingRequirements?: CourseTeachingRequirements;
   referenceMaterials?: readonly GenerationReferenceMaterial[];
   stagePlan?: CourseStagePlan;
+  /** Missing on historical requests; only explicit values adopt configurable reserves. */
+  studentTimeReservePercent?: number;
 };
 
 export type KnowledgeTeachingCluster = {
@@ -166,13 +168,16 @@ export function buildNewSystemAiDurationMessages(input: NewSystemAiDurationInput
   const { courseMinutes: availableMinutes, minMinutes, maxMinutes, source } = knowledgeLectureBudgetBounds(input.course.hours, input.stagePlan);
   const fixed = source !== "recommended";
   const teachingClusters = deriveKnowledgeTeachingClusters(input.knowledgePoints, input.knowledgeGraph);
+  const contentBudget = (minutes: number) => knowledgeLectureContentBudget(minutes * 60, input.studentTimeReservePercent);
+  const contentPercent = Math.round(contentBudget(minMinutes).contentRatio * 100);
+  const reservePercent = 100 - contentPercent;
   return [
     {
       role: "system" as const,
       content: `你是 PBL 课程第二阶段“知识讲授”的教学时长规划专家。authoringContract 必须为 duration-v1。你为已确认知识图谱分配名义参考时长，投入依据是让当前学段学生真正理解知识并完成必要练习与低负担小节检测。名义计划用于课程安排，不是实际讲授上限；清晰完整优先，必要解释可以超出参考时间。
 
 关键规则：
-1. ${fixed ? `教师确认的教案名义计划为整课 ${availableMinutes} 分钟，第二阶段知识讲授 ${minMinutes} 分钟。课堂阶段保留这一总时长；预设课程内容仅按其中 75%（${knowledgeLectureContentBudget(minMinutes * 60).contentDurationSec / 60} 分钟）设计，另留 ${knowledgeLectureContentBudget(minMinutes * 60).studentReserveDurationSec / 60} 分钟给学生。` : `教师填写的 ${availableMinutes} 分钟是整节 PBL 课程参考时长。第二阶段名义分配仍按整课的 20%–40%，即 ${minMinutes}–${maxMinutes} 分钟安排，保留其他阶段的计划份额；选定阶段总时长后，仅按其 75% 设计预设课程内容，25% 留给学生。`}
+1. ${fixed ? `教师确认的教案名义计划为整课 ${availableMinutes} 分钟，第二阶段知识讲授 ${minMinutes} 分钟。课堂阶段保留这一总时长；预设课程内容仅按其中 ${contentPercent}%（${contentBudget(minMinutes).contentDurationSec / 60} 分钟）设计，另留 ${contentBudget(minMinutes).studentReserveDurationSec / 60} 分钟给学生。` : `教师填写的 ${availableMinutes} 分钟是整节 PBL 课程参考时长。第二阶段名义分配仍按整课的 20%–40%，即 ${minMinutes}–${maxMinutes} 分钟安排，保留其他阶段的计划份额；选定阶段总时长后，仅按其 ${contentPercent}% 设计预设课程内容，${reservePercent}% 留给学生。`}
 2. 上游知识要求已通过 sourceKnowledgePointIds 映射到教材化课程节点，并已按 groupId/groupName 形成可共同讲解的 teachingClusters；原始节点名称和解释不要求逐字保留。时间分配的最小单位是知识簇，不是单个知识点。${fixed ? "名义 durationMin 已锁定，只根据各知识簇的共同解释主线、抽象度、依赖深度与学生基础分配时间。" : "在上述范围内选择名义 durationMin，不在这个阶段删除或扩张知识点。"}确定总时长后再分配知识簇预算，最后才生成课程；不按页数反推名义总量，实际理解需要更多时间时在 rationale/evidence/assumptions 中如实记录。
 3. 多个紧密相关知识点共用一次概念引入、关系图、案例和判断过程，共享讲解只计一次。不得先给每个知识点设置最低分钟数再相加，不得输出逐知识点时间表，也不得用“知识点数量 × 单点分钟数”判断容量冲突。知识簇内每个知识点仍须获得可识别的解释责任，但不各自占用互斥时间。
 4. 普通模式只安排教学必要的互动；深度交互模式需给真实操作、观察反馈与修正留出时间，但不得用“点击下一步/查看详情”一类伪互动凑时长。
@@ -180,7 +185,7 @@ export function buildNewSystemAiDurationMessages(input: NewSystemAiDurationInput
 6. teachingClusterBudgets 必须逐项使用输入 teachingClusters 的精确 clusterId，成员完整沿用输入，不由模型重写；每个知识簇恰好出现一次；只输出 relativeWeight 表示相对投入，最终名义分钟数和总量守恒由系统计算，不重复输出 knowledgePointIds。需要更多实际讲授时间不构成 capacityConflict；在 rationale/evidence/assumptions 如实记录时间参考差异，并保留完整理解责任。capacityConflict 仅用于仍缺少必要前提、资源或教学动作等实质缺口，必须列出真实 unresolvedClusterIds，不能按知识点平均分钟数判断冲突，也不能用时间差宣布无法讲清。
 7. applicableRequirementIds 表示知识簇可承担的重点或难点，只返回真正影响本簇投入的 requirementIds 和简短时长理由；不要求每个相关簇重复落实；同一要求关联的每个来源知识主题至少有一个相关簇承担，全局未映射要求只选一个最相关簇。难点的具体障碍、讲法和理解证据由后续蓝图一次性编写，本阶段不输出 difficultyStrategies。分配相对投入时已考虑重点和难点，系统不再额外加权。学生阶段任务不占用讲授要求。不得压掉核心定义和必要解释，只能减少重复铺垫及可选扩展。
 8. learningBoundary 是该知识簇开讲时的权威学习边界。masteryBoundary 描述课程完成后的达成表现，绝不代表学生在开课时已经掌握。用于判断投入的教学例子、比较、分类与练习只能依赖 prerequisiteKnowledge、previouslyTaughtKnowledge，或先在本簇 currentKnowledge 中完整建立再使用的概念。futureKnowledge 只可在目录或学习目标中预告名称，不得作为当前理解前提、例子对象、判断选项或练习材料。跨概念综合判断必须安排到相关概念都进入 previouslyTaughtKnowledge/currentKnowledge 之后；若当前重点或难点原文使用了未来概念，应换成学生熟悉的具体行为、现象或课堂片段，不得据此提前搬入未来概念。
-9. 时间校准依据：原计划 45 分钟的内容在学生提问、答题和操作后约需 60 分钟，因此内容设计预算=课堂阶段总时长×75%。这 75% 共同容纳预设讲授、必要互动与小节检测，不是只缩短语音；其余 25% 是学生提问、操作、答题延长和自主发挥的机动余量，不用额外页面、讲稿或题目填满。durationMin 及知识簇分钟数仍表示名义阶段份额，后续系统统一折算一次，不在返回值里重复打折。保留全部必教知识、推理、案例前提和严谨条件，先减少重复铺垫与可选拓展；不能通过加速或截断必要讲解满足时间。
+9. ${input.studentTimeReservePercent === undefined ? '时间校准依据：原计划 45 分钟的内容在学生提问、答题和操作后约需 60 分钟，因此内容设计预算=课堂阶段总时长×75%。这 75% 共同容纳预设讲授、必要互动与小节检测，不是只缩短语音；其余 25% 是学生提问、操作、答题延长和自主发挥的机动余量，不用额外页面、讲稿或题目填满。' : `教师已选择学生机动时间预留 ${reservePercent}%，因此内容设计预算=课堂阶段总时长×${contentPercent}%。这 ${contentPercent}% 共同容纳预设讲授、必要互动与小节检测，不是只缩短语音；其余 ${reservePercent}% 是学生提问、操作、答题延长和自主发挥的机动余量，不用额外页面、讲稿或题目填满。`}durationMin 及知识簇分钟数仍表示名义阶段份额，后续系统统一折算一次，不在返回值里重复打折。保留全部必教知识、推理、案例前提和严谨条件，先减少重复铺垫与可选拓展；不能通过加速或截断必要讲解满足时间。
 
 只返回 JSON：{
   "authoringContract": "duration-v1",
@@ -205,9 +210,9 @@ export function buildNewSystemAiDurationMessages(input: NewSystemAiDurationInput
           teacherRequestedCourseHours: input.course.hours,
           availableMinutes,
           knowledgeLectureBudget: { minMinutes, maxMinutes, source, ...(!fixed ? { minRatio: 0.2, maxRatio: 0.4 } : {}) },
-          contentDesignBudget: fixed ? knowledgeLectureContentBudget(minMinutes * 60) : {
-            min: knowledgeLectureContentBudget(minMinutes * 60),
-            max: knowledgeLectureContentBudget(maxMinutes * 60),
+          contentDesignBudget: fixed ? contentBudget(minMinutes) : {
+            min: contentBudget(minMinutes),
+            max: contentBudget(maxMinutes),
           },
           summary: input.course.summary,
           learningObjectives: input.course.learningObjectives ?? [],

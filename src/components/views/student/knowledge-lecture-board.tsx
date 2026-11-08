@@ -28,6 +28,7 @@ import { ensureVoicesLoaded, resolveBrowserVoice } from "@openmaic/lib/audio/bro
 import styles from "./knowledge-lecture-board.module.css";
 import { InkStreamMarkdown } from "@/components/ai/ink-stream";
 import { AiThinkingStatus } from "@/components/ai/ai-thinking-status";
+import { readTeacherPreviewTutor, sendTeacherPreviewTutor } from "@/components/openmaic-bridge/teacher-preview-tutor";
 
 /** Keep the same receipt across a lost response or a page reload. */
 export async function fetchTutor(body: Record<string, unknown>): Promise<Response> {
@@ -132,6 +133,9 @@ export function KnowledgeLectureBoard({
   initialThreads,
   initialQuestionId,
   readOnly = false,
+  teacherPreview = false,
+  classroomId,
+  teacherId,
   onClose,
 }: {
   attempt: KnowledgeLectureAttempt;
@@ -141,6 +145,9 @@ export function KnowledgeLectureBoard({
   initialThreads: KnowledgeLectureTutorThread[];
   initialQuestionId?: string;
   readOnly?: boolean;
+  teacherPreview?: boolean;
+  classroomId?: string;
+  teacherId?: string;
   onClose: () => void;
 }) {
   const preferredIndex = initialQuestionId
@@ -161,16 +168,16 @@ export function KnowledgeLectureBoard({
   const [telemetryError, setTelemetryError] = useState<string>();
   const telemetryScopeRef = useRef<object | undefined>(undefined);
   const replayLearningEvents = useCallback(() => {
-    if (readOnly) return;
+    if (readOnly || teacherPreview) return;
     const scope = telemetryScopeRef.current;
     void flushLearningEvents(courseId, studentId).then(() => {
       if (scope && telemetryScopeRef.current === scope) setTelemetryError(undefined);
     }, () => {
       if (scope && telemetryScopeRef.current === scope) setTelemetryError("学习记录尚未同步，请保持页面打开；恢复连接或存储后会自动重试。");
     });
-  }, [courseId, studentId, readOnly]);
+  }, [courseId, studentId, readOnly, teacherPreview]);
   useEffect(() => {
-    if (readOnly) return;
+    if (readOnly || teacherPreview) return;
     const scope = {};
     telemetryScopeRef.current = scope;
     replayLearningEvents();
@@ -183,7 +190,7 @@ export function KnowledgeLectureBoard({
       window.removeEventListener("online", replayLearningEvents);
       window.removeEventListener("focus", replayLearningEvents);
     };
-  }, [replayLearningEvents, readOnly]);
+  }, [replayLearningEvents, readOnly, teacherPreview]);
   const [audioState, setAudioState] = useState<"idle" | "loading" | "playing" | "paused">("idle");
   const audioSettingsRef = useRef<Promise<TutorAudioSettings> | undefined>(undefined);
   const activeSynthesisAbortRef = useRef<AbortController | undefined>(undefined);
@@ -230,7 +237,10 @@ export function KnowledgeLectureBoard({
     setPendingExplanations(current => [...current, questionId]);
     setFailedQuestions(current => current.filter(id => id !== questionId));
     setError(undefined);
-    const body = {
+    const body = teacherPreview ? {
+        action: "preview-explanation", courseId, classroomId,
+        runtimeSceneId: attempt.runtimeSceneId, questionId: question.questionId,
+    } : {
         action: readOnly ? "review-explanation" : "tutor-explain",
         courseId,
         studentId,
@@ -242,10 +252,10 @@ export function KnowledgeLectureBoard({
     };
     // Unknown legacy short answers may still need durable deep-answer polling.
     // Legacy fill blanks return their shared resource before any personal claim.
-    const needsTutorReceipt = !readOnly && question.questionType === "short_answer" && question.questionFormat !== "fill_blank";
+    const needsTutorReceipt = !teacherPreview && !readOnly && question.questionType === "short_answer" && question.questionFormat !== "fill_blank";
     const request = needsTutorReceipt ? fetchTutor(body) : fetch("/api/knowledge-lecture", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-OpenPBL-Role": "student" },
+      headers: { "Content-Type": "application/json", "X-OpenPBL-Role": teacherPreview ? "teacher" : "student" },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(20_000),
     });
@@ -265,10 +275,24 @@ export function KnowledgeLectureBoard({
       setFailedQuestions(current => [...current, questionId]);
       if (activeQuestionRef.current === questionId) setError("助教讲解暂时无法加载，原题仍可查看。请点击重试讲解重新加载。");
     }).finally(() => setPendingExplanations(current => current.filter(id => id !== questionId)));
-  }, [attempt.id, attempt.runtimeSceneId, attempt.submittedAt, courseId, question, studentId, explanationRetry, readOnly]);
+  }, [attempt.id, attempt.runtimeSceneId, attempt.submittedAt, courseId, question, studentId, explanationRetry, readOnly, teacherPreview, classroomId]);
 
   useEffect(() => {
-    if (readOnly || !question || !explanation) return;
+    if (!teacherPreview || !classroomId || !question) return;
+    let active = true;
+    void readTeacherPreviewTutor({ courseId, classroomId, teacherId, sceneId: attempt.runtimeSceneId,
+      attemptId: attempt.id, questionId: question.questionId }).then(saved => {
+      if (active && saved.messages.length) setThreads(current => {
+        const existing = current.find(item => item.questionId === saved.questionId && item.attemptId === saved.attemptId);
+        if (existing && existing.messages.length >= saved.messages.length) return current;
+        return [...current.filter(item => item.questionId !== saved.questionId || item.attemptId !== saved.attemptId), saved];
+      });
+    }).catch(() => { /* A new question can still be sent when history is temporarily unavailable. */ });
+    return () => { active = false; };
+  }, [teacherPreview, classroomId, courseId, teacherId, attempt.id, attempt.runtimeSceneId, question]);
+
+  useEffect(() => {
+    if (readOnly || teacherPreview || !question || !explanation) return;
     const key = JSON.stringify([courseId, studentId, attempt.id, question.questionId, explanation.id]);
     if (viewedExplanationsRef.current.has(key)) return;
     viewedExplanationsRef.current.add(key);
@@ -286,7 +310,7 @@ export function KnowledgeLectureBoard({
       });
     }
     replayLearningEvents();
-  }, [attempt.id, attempt.runtimeSceneId, courseId, studentId, question, explanation, replayLearningEvents, readOnly]);
+  }, [attempt.id, attempt.runtimeSceneId, courseId, studentId, question, explanation, replayLearningEvents, readOnly, teacherPreview]);
 
   useEffect(() => {
     return () => {
@@ -478,21 +502,31 @@ export function KnowledgeLectureBoard({
     setPendingFollowupQuestionId(question.questionId);
     setError(undefined);
     try {
-      const response = await fetchTutor({
-        action: "tutor-message", courseId, studentId, attemptId: attempt.id,
-        questionId: question.questionId, options: question.options,
-        matchingOptions: question.matchingOptions, message: content,
-      });
-      const payload = await response.json() as { thread?: KnowledgeLectureTutorThread; error?: string };
-      if (!response.ok || !payload.thread) throw new Error(payload.error || "助教暂时没有回应");
+      let replyThread: KnowledgeLectureTutorThread;
+      if (teacherPreview) {
+        if (!classroomId) throw new Error("课程预览暂时不可提问，请重新打开课程。");
+        replyThread = await sendTeacherPreviewTutor({ courseId, classroomId, teacherId, sceneId: attempt.runtimeSceneId,
+          attemptId: attempt.id, questionId: question.questionId, practiceAnswer: question.answer }, question.prompt, content);
+      } else {
+        const response = await fetchTutor({
+          action: "tutor-message", courseId, studentId, attemptId: attempt.id,
+          questionId: question.questionId, options: question.options,
+          matchingOptions: question.matchingOptions, message: content,
+        });
+        const payload = await response.json() as { thread?: KnowledgeLectureTutorThread; error?: string };
+        if (!response.ok || !payload.thread) throw new Error(payload.error || "助教暂时没有回应");
+        replyThread = payload.thread;
+      }
       const existingMessageIds = new Set(thread?.messages.map((item) => item.id));
       setThreads((current) => [
-        ...current.filter((item) => item.id !== payload.thread!.id),
-        payload.thread!,
+        ...current.filter((item) => teacherPreview
+          ? item.questionId !== replyThread.questionId || item.attemptId !== replyThread.attemptId
+          : item.id !== replyThread.id),
+        replyThread,
       ]);
       if (activeQuestionRef.current === sendingQuestionId) {
         setMessage("");
-        const reply = payload.thread.messages.findLast((item) => item.role === "assistant");
+        const reply = replyThread.messages.findLast((item) => item.role === "assistant");
         if (reply && !existingMessageIds.has(reply.id)) {
           setFreshReplyId(reply.id);
           enqueueAudio({ id: `message:${reply.id}`, text: reply.content });

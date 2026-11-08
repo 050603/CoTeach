@@ -154,11 +154,52 @@ describe('assessment teaching dependencies', () => {
 
   it('grounds the final AI-learning quiz in the project-practice destination', () => {
     const final = page('final-check', { type: 'quiz', order: 3, stageKey: 'ai-learning' });
+    expect(buildQuizNarrationContext(final, [], [final])).toBe('{"currentSection":{},"precedingSection":[],"continuation":"project-practice","nextPage":{"type":"pbl","stageLabel":"项目实践"}}');
     const context = JSON.parse(buildQuizNarrationContext(final, [], [final]));
     expect(context).toMatchObject({ continuation: 'project-practice', nextPage: { stageLabel: '项目实践' } });
     const project = page('make', { type: 'pbl', order: 4, stageKey: 'make', title: '项目动手环节' });
     const explicit = JSON.parse(buildQuizNarrationContext(final, [], [final, project]));
     expect(explicit).toMatchObject({ continuation: 'project-practice', nextPage: { type: 'pbl', stageLabel: '项目实践' } });
     expect(explicit.nextPage).not.toHaveProperty('actualOpening');
+  });
+
+  it('continues a bounded section into declared future knowledge without inventing a next page', () => {
+    const check = { ...quiz, stageKey: 'ai-learning', teachingBrief: { ...quiz.teachingBrief!, learningBoundary: {
+      prerequisiteKnowledge: [], previouslyTaughtKnowledge: [], currentKnowledge: [],
+      futureKnowledge: [{ id: 'sequential', name: '序贯决策' }, { id: 'routes', name: '决策技术路线' }],
+    } } };
+    const old = buildQuizNarrationContext(check, [], [check]);
+    expect(buildQuizNarrationContext(check, [], [check], { explicitContinuation: false })).toBe(old);
+    expect(JSON.parse(old)).toMatchObject({ continuation: 'project-practice' });
+    const context = JSON.parse(buildQuizNarrationContext(check, [], [check], { explicitContinuation: true }));
+    expect(context).toMatchObject({ continuation: 'continues-knowledge-teaching', nextPage: null,
+      upcomingKnowledge: ['序贯决策', '决策技术路线'] });
+    expect(context.instruction).toContain('不得宣布整课结束或转入项目实践');
+    expect(context.instruction).toContain('不得编造页面标题');
+  });
+
+  it('does not infer a project destination from the AI-learning stage under explicit continuation', () => {
+    const final = page('final-check', { type: 'quiz', order: 3, stageKey: 'ai-learning' });
+    const context = JSON.parse(buildQuizNarrationContext(final, [], [final], { explicitContinuation: true }));
+    expect(context).toMatchObject({ continuation: 'verified-course-end', nextPage: null });
+    expect(context).not.toHaveProperty('upcomingKnowledge');
+  });
+
+  it.each([{ type: 'pbl' as const }, { stageKey: 'make' }, { stageKey: 'project-practice' }])
+    ('uses an actual project destination under explicit continuation (%j)', (destination) => {
+      const project = page('actual-project', { order: 11, title: '实际实践任务', ...destination });
+      const context = JSON.parse(buildQuizNarrationContext(quiz, [], [quiz, project], { explicitContinuation: true }));
+      expect(context).toMatchObject({ continuation: 'project-practice', nextPage: { title: '实际实践任务' } });
+    });
+
+  it('prefers the actual next teaching page to a future-knowledge agenda', () => {
+    const check = { ...quiz, teachingBrief: { ...quiz.teachingBrief!, learningBoundary: {
+      prerequisiteKnowledge: [], previouslyTaughtKnowledge: [], currentKnowledge: [],
+      futureKnowledge: [{ id: 'later', name: '再后面的知识' }],
+    } } };
+    const next = page('next', { order: 11, title: '实际下一页' });
+    const context = JSON.parse(buildQuizNarrationContext(check, [], [check, next], { explicitContinuation: true }));
+    expect(context).toMatchObject({ continuation: 'next-page', nextPage: { title: '实际下一页' } });
+    expect(context).not.toHaveProperty('upcomingKnowledge');
   });
 });
